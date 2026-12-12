@@ -1,0 +1,291 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn classify(x) {\n  if x < 0 {\n    'negative'\n  } else if x == 0 {\n    'zero'\n  } else {\n    'positive'\n  }\n}\n\n// `if` is an expression: it can be the value of a `let`.\nfn sign(x) {\n  let label = if x > 0 { 'positive' } else { 'negative' }\n  label\n}\n\nfn find(opt, fallback) {\n  if let Some(value) = opt {\n    value\n  } else {\n    fallback\n  }\n}\n\nfn isEmpty(shape) {\n  if let Shape::Empty = shape {\n    1\n  } else {\n    0\n  }\n}\n\n// As a statement, and with the `else` on the line after the closing `}`.\nfn later(x) {\n  if x {\n    1\n  }\n  else {\n    2\n  }\n}\n"
+input_file: crates/togi_syntax/tests/fixtures/ok/if_expressions.tg
+---
+0: TOGI_MODULE@0..555
+  0: TOGI_ITEM_LIST@0..554
+    0: TOGI_FN_DECLARATION@0..108
+      0: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      1: TOGI_NAME@3..11
+        0: IDENT@3..11 "classify" [] []
+      2: TOGI_PARAMETERS@11..15
+        0: L_PAREN@11..12 "(" [] []
+        1: TOGI_PARAMETER_LIST@12..13
+          0: TOGI_PARAMETER@12..13
+            0: TOGI_NAME@12..13
+              0: IDENT@12..13 "x" [] []
+            1: (empty)
+        2: R_PAREN@13..15 ")" [] [Whitespace(" ")]
+      3: TOGI_BLOCK_EXPRESSION@15..108
+        0: L_CURLY@15..16 "{" [] []
+        1: TOGI_STATEMENT_LIST@16..106
+          0: TOGI_EXPRESSION_STATEMENT@16..106
+            0: TOGI_IF_EXPRESSION@16..106
+              0: IF_KW@16..22 "if" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+              1: TOGI_EXPRESSION_CONDITION@22..28
+                0: TOGI_BINARY_EXPRESSION@22..28
+                  0: TOGI_PATH_EXPRESSION@22..24
+                    0: TOGI_PATH_SEGMENT_LIST@22..24
+                      0: TOGI_NAME@22..24
+                        0: IDENT@22..24 "x" [] [Whitespace(" ")]
+                    1: (empty)
+                  1: L_ANGLE@24..26 "<" [] [Whitespace(" ")]
+                  2: TOGI_NUMBER_LITERAL_EXPRESSION@26..28
+                    0: TOGI_NUMBER_LITERAL@26..28 "0" [] [Whitespace(" ")]
+              2: TOGI_BLOCK_EXPRESSION@28..49
+                0: L_CURLY@28..29 "{" [] []
+                1: TOGI_STATEMENT_LIST@29..44
+                  0: TOGI_EXPRESSION_STATEMENT@29..44
+                    0: TOGI_STRING_LITERAL_EXPRESSION@29..44
+                      0: TOGI_STRING_LITERAL@29..44 "'negative'" [Newline("\n"), Whitespace("    ")] []
+                2: R_CURLY@44..49 "}" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+              3: TOGI_ELSE_CLAUSE@49..106
+                0: ELSE_KW@49..54 "else" [] [Whitespace(" ")]
+                1: TOGI_IF_EXPRESSION@54..106
+                  0: IF_KW@54..57 "if" [] [Whitespace(" ")]
+                  1: TOGI_EXPRESSION_CONDITION@57..64
+                    0: TOGI_BINARY_EXPRESSION@57..64
+                      0: TOGI_PATH_EXPRESSION@57..59
+                        0: TOGI_PATH_SEGMENT_LIST@57..59
+                          0: TOGI_NAME@57..59
+                            0: IDENT@57..59 "x" [] [Whitespace(" ")]
+                        1: (empty)
+                      1: EQ2@59..62 "==" [] [Whitespace(" ")]
+                      2: TOGI_NUMBER_LITERAL_EXPRESSION@62..64
+                        0: TOGI_NUMBER_LITERAL@62..64 "0" [] [Whitespace(" ")]
+                  2: TOGI_BLOCK_EXPRESSION@64..81
+                    0: L_CURLY@64..65 "{" [] []
+                    1: TOGI_STATEMENT_LIST@65..76
+                      0: TOGI_EXPRESSION_STATEMENT@65..76
+                        0: TOGI_STRING_LITERAL_EXPRESSION@65..76
+                          0: TOGI_STRING_LITERAL@65..76 "'zero'" [Newline("\n"), Whitespace("    ")] []
+                    2: R_CURLY@76..81 "}" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+                  3: TOGI_ELSE_CLAUSE@81..106
+                    0: ELSE_KW@81..86 "else" [] [Whitespace(" ")]
+                    1: TOGI_BLOCK_EXPRESSION@86..106
+                      0: L_CURLY@86..87 "{" [] []
+                      1: TOGI_STATEMENT_LIST@87..102
+                        0: TOGI_EXPRESSION_STATEMENT@87..102
+                          0: TOGI_STRING_LITERAL_EXPRESSION@87..102
+                            0: TOGI_STRING_LITERAL@87..102 "'positive'" [Newline("\n"), Whitespace("    ")] []
+                      2: R_CURLY@102..106 "}" [Newline("\n"), Whitespace("  ")] []
+        2: R_CURLY@106..108 "}" [Newline("\n")] []
+    1: TOGI_FN_DECLARATION@108..248
+      0: FN_KW@108..171 "fn" [Newline("\n"), Newline("\n"), Comments("// `if` is an express ..."), Newline("\n")] [Whitespace(" ")]
+      1: TOGI_NAME@171..175
+        0: IDENT@171..175 "sign" [] []
+      2: TOGI_PARAMETERS@175..179
+        0: L_PAREN@175..176 "(" [] []
+        1: TOGI_PARAMETER_LIST@176..177
+          0: TOGI_PARAMETER@176..177
+            0: TOGI_NAME@176..177
+              0: IDENT@176..177 "x" [] []
+            1: (empty)
+        2: R_PAREN@177..179 ")" [] [Whitespace(" ")]
+      3: TOGI_BLOCK_EXPRESSION@179..248
+        0: L_CURLY@179..180 "{" [] []
+        1: TOGI_STATEMENT_LIST@180..246
+          0: TOGI_LET_STATEMENT@180..238
+            0: LET_KW@180..187 "let" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+            1: TOGI_IDENTIFIER_PATTERN@187..193
+              0: (empty)
+              1: TOGI_NAME@187..193
+                0: IDENT@187..193 "label" [] [Whitespace(" ")]
+            2: (empty)
+            3: EQ@193..195 "=" [] [Whitespace(" ")]
+            4: TOGI_IF_EXPRESSION@195..238
+              0: IF_KW@195..198 "if" [] [Whitespace(" ")]
+              1: TOGI_EXPRESSION_CONDITION@198..204
+                0: TOGI_BINARY_EXPRESSION@198..204
+                  0: TOGI_PATH_EXPRESSION@198..200
+                    0: TOGI_PATH_SEGMENT_LIST@198..200
+                      0: TOGI_NAME@198..200
+                        0: IDENT@198..200 "x" [] [Whitespace(" ")]
+                    1: (empty)
+                  1: R_ANGLE@200..202 ">" [] [Whitespace(" ")]
+                  2: TOGI_NUMBER_LITERAL_EXPRESSION@202..204
+                    0: TOGI_NUMBER_LITERAL@202..204 "0" [] [Whitespace(" ")]
+              2: TOGI_BLOCK_EXPRESSION@204..219
+                0: L_CURLY@204..206 "{" [] [Whitespace(" ")]
+                1: TOGI_STATEMENT_LIST@206..217
+                  0: TOGI_EXPRESSION_STATEMENT@206..217
+                    0: TOGI_STRING_LITERAL_EXPRESSION@206..217
+                      0: TOGI_STRING_LITERAL@206..217 "'positive'" [] [Whitespace(" ")]
+                2: R_CURLY@217..219 "}" [] [Whitespace(" ")]
+              3: TOGI_ELSE_CLAUSE@219..238
+                0: ELSE_KW@219..224 "else" [] [Whitespace(" ")]
+                1: TOGI_BLOCK_EXPRESSION@224..238
+                  0: L_CURLY@224..226 "{" [] [Whitespace(" ")]
+                  1: TOGI_STATEMENT_LIST@226..237
+                    0: TOGI_EXPRESSION_STATEMENT@226..237
+                      0: TOGI_STRING_LITERAL_EXPRESSION@226..237
+                        0: TOGI_STRING_LITERAL@226..237 "'negative'" [] [Whitespace(" ")]
+                  2: R_CURLY@237..238 "}" [] []
+            5: (empty)
+          1: TOGI_EXPRESSION_STATEMENT@238..246
+            0: TOGI_PATH_EXPRESSION@238..246
+              0: TOGI_PATH_SEGMENT_LIST@238..246
+                0: TOGI_NAME@238..246
+                  0: IDENT@238..246 "label" [Newline("\n"), Whitespace("  ")] []
+              1: (empty)
+        2: R_CURLY@246..248 "}" [Newline("\n")] []
+    2: TOGI_FN_DECLARATION@248..343
+      0: FN_KW@248..253 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      1: TOGI_NAME@253..257
+        0: IDENT@253..257 "find" [] []
+      2: TOGI_PARAMETERS@257..273
+        0: L_PAREN@257..258 "(" [] []
+        1: TOGI_PARAMETER_LIST@258..271
+          0: TOGI_PARAMETER@258..261
+            0: TOGI_NAME@258..261
+              0: IDENT@258..261 "opt" [] []
+            1: (empty)
+          1: COMMA@261..263 "," [] [Whitespace(" ")]
+          2: TOGI_PARAMETER@263..271
+            0: TOGI_NAME@263..271
+              0: IDENT@263..271 "fallback" [] []
+            1: (empty)
+        2: R_PAREN@271..273 ")" [] [Whitespace(" ")]
+      3: TOGI_BLOCK_EXPRESSION@273..343
+        0: L_CURLY@273..274 "{" [] []
+        1: TOGI_STATEMENT_LIST@274..341
+          0: TOGI_EXPRESSION_STATEMENT@274..341
+            0: TOGI_IF_EXPRESSION@274..341
+              0: IF_KW@274..280 "if" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+              1: TOGI_LET_CONDITION@280..302
+                0: LET_KW@280..284 "let" [] [Whitespace(" ")]
+                1: TOGI_VARIANT_PATTERN@284..296
+                  0: TOGI_PATH_SEGMENT_LIST@284..288
+                    0: TOGI_NAME@284..288
+                      0: IDENT@284..288 "Some" [] []
+                  1: TOGI_VARIANT_PATTERN_ARGUMENTS@288..296
+                    0: L_PAREN@288..289 "(" [] []
+                    1: TOGI_PATTERN_LIST@289..294
+                      0: TOGI_IDENTIFIER_PATTERN@289..294
+                        0: (empty)
+                        1: TOGI_NAME@289..294
+                          0: IDENT@289..294 "value" [] []
+                    2: R_PAREN@294..296 ")" [] [Whitespace(" ")]
+                2: EQ@296..298 "=" [] [Whitespace(" ")]
+                3: TOGI_PATH_EXPRESSION@298..302
+                  0: TOGI_PATH_SEGMENT_LIST@298..302
+                    0: TOGI_NAME@298..302
+                      0: IDENT@298..302 "opt" [] [Whitespace(" ")]
+                  1: (empty)
+              2: TOGI_BLOCK_EXPRESSION@302..318
+                0: L_CURLY@302..303 "{" [] []
+                1: TOGI_STATEMENT_LIST@303..313
+                  0: TOGI_EXPRESSION_STATEMENT@303..313
+                    0: TOGI_PATH_EXPRESSION@303..313
+                      0: TOGI_PATH_SEGMENT_LIST@303..313
+                        0: TOGI_NAME@303..313
+                          0: IDENT@303..313 "value" [Newline("\n"), Whitespace("    ")] []
+                      1: (empty)
+                2: R_CURLY@313..318 "}" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+              3: TOGI_ELSE_CLAUSE@318..341
+                0: ELSE_KW@318..323 "else" [] [Whitespace(" ")]
+                1: TOGI_BLOCK_EXPRESSION@323..341
+                  0: L_CURLY@323..324 "{" [] []
+                  1: TOGI_STATEMENT_LIST@324..337
+                    0: TOGI_EXPRESSION_STATEMENT@324..337
+                      0: TOGI_PATH_EXPRESSION@324..337
+                        0: TOGI_PATH_SEGMENT_LIST@324..337
+                          0: TOGI_NAME@324..337
+                            0: IDENT@324..337 "fallback" [Newline("\n"), Whitespace("    ")] []
+                        1: (empty)
+                  2: R_CURLY@337..341 "}" [Newline("\n"), Whitespace("  ")] []
+        2: R_CURLY@341..343 "}" [Newline("\n")] []
+    3: TOGI_FN_DECLARATION@343..425
+      0: FN_KW@343..348 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      1: TOGI_NAME@348..355
+        0: IDENT@348..355 "isEmpty" [] []
+      2: TOGI_PARAMETERS@355..363
+        0: L_PAREN@355..356 "(" [] []
+        1: TOGI_PARAMETER_LIST@356..361
+          0: TOGI_PARAMETER@356..361
+            0: TOGI_NAME@356..361
+              0: IDENT@356..361 "shape" [] []
+            1: (empty)
+        2: R_PAREN@361..363 ")" [] [Whitespace(" ")]
+      3: TOGI_BLOCK_EXPRESSION@363..425
+        0: L_CURLY@363..364 "{" [] []
+        1: TOGI_STATEMENT_LIST@364..423
+          0: TOGI_EXPRESSION_STATEMENT@364..423
+            0: TOGI_IF_EXPRESSION@364..423
+              0: IF_KW@364..370 "if" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+              1: TOGI_LET_CONDITION@370..395
+                0: LET_KW@370..374 "let" [] [Whitespace(" ")]
+                1: TOGI_VARIANT_PATTERN@374..387
+                  0: TOGI_PATH_SEGMENT_LIST@374..387
+                    0: TOGI_NAME@374..379
+                      0: IDENT@374..379 "Shape" [] []
+                    1: COLON2@379..381 "::" [] []
+                    2: TOGI_NAME@381..387
+                      0: IDENT@381..387 "Empty" [] [Whitespace(" ")]
+                  1: (empty)
+                2: EQ@387..389 "=" [] [Whitespace(" ")]
+                3: TOGI_PATH_EXPRESSION@389..395
+                  0: TOGI_PATH_SEGMENT_LIST@389..395
+                    0: TOGI_NAME@389..395
+                      0: IDENT@389..395 "shape" [] [Whitespace(" ")]
+                  1: (empty)
+              2: TOGI_BLOCK_EXPRESSION@395..407
+                0: L_CURLY@395..396 "{" [] []
+                1: TOGI_STATEMENT_LIST@396..402
+                  0: TOGI_EXPRESSION_STATEMENT@396..402
+                    0: TOGI_NUMBER_LITERAL_EXPRESSION@396..402
+                      0: TOGI_NUMBER_LITERAL@396..402 "1" [Newline("\n"), Whitespace("    ")] []
+                2: R_CURLY@402..407 "}" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+              3: TOGI_ELSE_CLAUSE@407..423
+                0: ELSE_KW@407..412 "else" [] [Whitespace(" ")]
+                1: TOGI_BLOCK_EXPRESSION@412..423
+                  0: L_CURLY@412..413 "{" [] []
+                  1: TOGI_STATEMENT_LIST@413..419
+                    0: TOGI_EXPRESSION_STATEMENT@413..419
+                      0: TOGI_NUMBER_LITERAL_EXPRESSION@413..419
+                        0: TOGI_NUMBER_LITERAL@413..419 "0" [Newline("\n"), Whitespace("    ")] []
+                  2: R_CURLY@419..423 "}" [Newline("\n"), Whitespace("  ")] []
+        2: R_CURLY@423..425 "}" [Newline("\n")] []
+    4: TOGI_FN_DECLARATION@425..554
+      0: FN_KW@425..504 "fn" [Newline("\n"), Newline("\n"), Comments("// As a statement, an ..."), Newline("\n")] [Whitespace(" ")]
+      1: TOGI_NAME@504..509
+        0: IDENT@504..509 "later" [] []
+      2: TOGI_PARAMETERS@509..513
+        0: L_PAREN@509..510 "(" [] []
+        1: TOGI_PARAMETER_LIST@510..511
+          0: TOGI_PARAMETER@510..511
+            0: TOGI_NAME@510..511
+              0: IDENT@510..511 "x" [] []
+            1: (empty)
+        2: R_PAREN@511..513 ")" [] [Whitespace(" ")]
+      3: TOGI_BLOCK_EXPRESSION@513..554
+        0: L_CURLY@513..514 "{" [] []
+        1: TOGI_STATEMENT_LIST@514..552
+          0: TOGI_EXPRESSION_STATEMENT@514..552
+            0: TOGI_IF_EXPRESSION@514..552
+              0: IF_KW@514..520 "if" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+              1: TOGI_EXPRESSION_CONDITION@520..522
+                0: TOGI_PATH_EXPRESSION@520..522
+                  0: TOGI_PATH_SEGMENT_LIST@520..522
+                    0: TOGI_NAME@520..522
+                      0: IDENT@520..522 "x" [] [Whitespace(" ")]
+                  1: (empty)
+              2: TOGI_BLOCK_EXPRESSION@522..533
+                0: L_CURLY@522..523 "{" [] []
+                1: TOGI_STATEMENT_LIST@523..529
+                  0: TOGI_EXPRESSION_STATEMENT@523..529
+                    0: TOGI_NUMBER_LITERAL_EXPRESSION@523..529
+                      0: TOGI_NUMBER_LITERAL@523..529 "1" [Newline("\n"), Whitespace("    ")] []
+                2: R_CURLY@529..533 "}" [Newline("\n"), Whitespace("  ")] []
+              3: TOGI_ELSE_CLAUSE@533..552
+                0: ELSE_KW@533..541 "else" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+                1: TOGI_BLOCK_EXPRESSION@541..552
+                  0: L_CURLY@541..542 "{" [] []
+                  1: TOGI_STATEMENT_LIST@542..548
+                    0: TOGI_EXPRESSION_STATEMENT@542..548
+                      0: TOGI_NUMBER_LITERAL_EXPRESSION@542..548
+                        0: TOGI_NUMBER_LITERAL@542..548 "2" [Newline("\n"), Whitespace("    ")] []
+                  2: R_CURLY@548..552 "}" [Newline("\n"), Whitespace("  ")] []
+        2: R_CURLY@552..554 "}" [Newline("\n")] []
+  1: EOF@554..555 "" [Newline("\n")] []

@@ -1,0 +1,25 @@
+// A line starting with a binary-only operator continues the previous
+// statement; a line starting with `-` starts a new statement (ADR-0008).
+fn pipeline(shapes) {
+  shapes
+    |> map(Shape::area)
+    |> fold(0, fn(sum, area) = sum + area)
+}
+
+fn chained(users) {
+  users
+    .filter(fn(user) = user.active)
+    .map(fn(user) = user.name)
+}
+
+fn product(a, b, c) {
+  let total = a
+    * b
+    / c
+  total
+}
+
+fn negative(x) {
+  x
+  -1
+}

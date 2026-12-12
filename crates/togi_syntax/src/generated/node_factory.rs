@@ -22,6 +22,20 @@ pub fn togi_array_expression(
     ],
   ))
 }
+pub fn togi_assignment_statement(
+  target: AnyTogiExpression,
+  eq_token: SyntaxToken,
+  value: AnyTogiExpression,
+) -> TogiAssignmentStatement {
+  TogiAssignmentStatement::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_ASSIGNMENT_STATEMENT,
+    [
+      Some(SyntaxElement::Node(target.into_syntax())),
+      Some(SyntaxElement::Token(eq_token)),
+      Some(SyntaxElement::Node(value.into_syntax())),
+    ],
+  ))
+}
 pub fn togi_await_expression(
   argument: AnyTogiExpression,
   dot_token: SyntaxToken,
@@ -110,6 +124,15 @@ pub fn togi_closure_expression(
     ],
   ))
 }
+pub fn togi_else_clause(else_token: SyntaxToken, body: AnyTogiElseBody) -> TogiElseClause {
+  TogiElseClause::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_ELSE_CLAUSE,
+    [
+      Some(SyntaxElement::Token(else_token)),
+      Some(SyntaxElement::Node(body.into_syntax())),
+    ],
+  ))
+}
 pub fn togi_expression_body(
   eq_token: SyntaxToken,
   expression: AnyTogiExpression,
@@ -120,6 +143,12 @@ pub fn togi_expression_body(
       Some(SyntaxElement::Token(eq_token)),
       Some(SyntaxElement::Node(expression.into_syntax())),
     ],
+  ))
+}
+pub fn togi_expression_condition(expression: AnyTogiExpression) -> TogiExpressionCondition {
+  TogiExpressionCondition::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_EXPRESSION_CONDITION,
+    [Some(SyntaxElement::Node(expression.into_syntax()))],
   ))
 }
 pub fn togi_expression_statement(expression: AnyTogiExpression) -> TogiExpressionStatement {
@@ -144,6 +173,88 @@ pub fn togi_fn_declaration(
     ],
   ))
 }
+pub fn togi_for_statement(
+  for_token: SyntaxToken,
+  pattern: AnyTogiPattern,
+  in_token: SyntaxToken,
+  iterable: AnyTogiExpression,
+  body: TogiBlockExpression,
+) -> TogiForStatement {
+  TogiForStatement::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_FOR_STATEMENT,
+    [
+      Some(SyntaxElement::Token(for_token)),
+      Some(SyntaxElement::Node(pattern.into_syntax())),
+      Some(SyntaxElement::Token(in_token)),
+      Some(SyntaxElement::Node(iterable.into_syntax())),
+      Some(SyntaxElement::Node(body.into_syntax())),
+    ],
+  ))
+}
+pub fn togi_identifier_pattern(name: TogiName) -> TogiIdentifierPatternBuilder {
+  TogiIdentifierPatternBuilder {
+    name,
+    mut_token: None,
+  }
+}
+pub struct TogiIdentifierPatternBuilder {
+  name: TogiName,
+  mut_token: Option<SyntaxToken>,
+}
+impl TogiIdentifierPatternBuilder {
+  pub fn with_mut_token(mut self, mut_token: SyntaxToken) -> Self {
+    self.mut_token = Some(mut_token);
+    self
+  }
+
+  pub fn build(self) -> TogiIdentifierPattern {
+    TogiIdentifierPattern::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_IDENTIFIER_PATTERN,
+      [
+        self.mut_token.map(|token| SyntaxElement::Token(token)),
+        Some(SyntaxElement::Node(self.name.into_syntax())),
+      ],
+    ))
+  }
+}
+pub fn togi_if_expression(
+  if_token: SyntaxToken,
+  condition: AnyTogiIfCondition,
+  then_branch: TogiBlockExpression,
+) -> TogiIfExpressionBuilder {
+  TogiIfExpressionBuilder {
+    if_token,
+    condition,
+    then_branch,
+    else_branch: None,
+  }
+}
+pub struct TogiIfExpressionBuilder {
+  if_token: SyntaxToken,
+  condition: AnyTogiIfCondition,
+  then_branch: TogiBlockExpression,
+  else_branch: Option<TogiElseClause>,
+}
+impl TogiIfExpressionBuilder {
+  pub fn with_else_branch(mut self, else_branch: TogiElseClause) -> Self {
+    self.else_branch = Some(else_branch);
+    self
+  }
+
+  pub fn build(self) -> TogiIfExpression {
+    TogiIfExpression::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_IF_EXPRESSION,
+      [
+        Some(SyntaxElement::Token(self.if_token)),
+        Some(SyntaxElement::Node(self.condition.into_syntax())),
+        Some(SyntaxElement::Node(self.then_branch.into_syntax())),
+        self
+          .else_branch
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+      ],
+    ))
+  }
+}
 pub fn togi_index_expression(
   object: AnyTogiExpression,
   l_brack_token: SyntaxToken,
@@ -159,6 +270,86 @@ pub fn togi_index_expression(
       Some(SyntaxElement::Token(r_brack_token)),
     ],
   ))
+}
+pub fn togi_let_condition(
+  let_token: SyntaxToken,
+  pattern: AnyTogiPattern,
+  eq_token: SyntaxToken,
+  expression: AnyTogiExpression,
+) -> TogiLetCondition {
+  TogiLetCondition::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_LET_CONDITION,
+    [
+      Some(SyntaxElement::Token(let_token)),
+      Some(SyntaxElement::Node(pattern.into_syntax())),
+      Some(SyntaxElement::Token(eq_token)),
+      Some(SyntaxElement::Node(expression.into_syntax())),
+    ],
+  ))
+}
+pub fn togi_let_else_clause(
+  else_token: SyntaxToken,
+  body: TogiBlockExpression,
+) -> TogiLetElseClause {
+  TogiLetElseClause::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_LET_ELSE_CLAUSE,
+    [
+      Some(SyntaxElement::Token(else_token)),
+      Some(SyntaxElement::Node(body.into_syntax())),
+    ],
+  ))
+}
+pub fn togi_let_statement(
+  let_token: SyntaxToken,
+  pattern: AnyTogiPattern,
+  eq_token: SyntaxToken,
+  initializer: AnyTogiExpression,
+) -> TogiLetStatementBuilder {
+  TogiLetStatementBuilder {
+    let_token,
+    pattern,
+    eq_token,
+    initializer,
+    type_annotation: None,
+    else_clause: None,
+  }
+}
+pub struct TogiLetStatementBuilder {
+  let_token: SyntaxToken,
+  pattern: AnyTogiPattern,
+  eq_token: SyntaxToken,
+  initializer: AnyTogiExpression,
+  type_annotation: Option<TogiTypeAnnotation>,
+  else_clause: Option<TogiLetElseClause>,
+}
+impl TogiLetStatementBuilder {
+  pub fn with_type_annotation(mut self, type_annotation: TogiTypeAnnotation) -> Self {
+    self.type_annotation = Some(type_annotation);
+    self
+  }
+
+  pub fn with_else_clause(mut self, else_clause: TogiLetElseClause) -> Self {
+    self.else_clause = Some(else_clause);
+    self
+  }
+
+  pub fn build(self) -> TogiLetStatement {
+    TogiLetStatement::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_LET_STATEMENT,
+      [
+        Some(SyntaxElement::Token(self.let_token)),
+        Some(SyntaxElement::Node(self.pattern.into_syntax())),
+        self
+          .type_annotation
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        Some(SyntaxElement::Token(self.eq_token)),
+        Some(SyntaxElement::Node(self.initializer.into_syntax())),
+        self
+          .else_clause
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+      ],
+    ))
+  }
 }
 pub fn togi_member_expression(
   object: AnyTogiExpression,
@@ -417,6 +608,34 @@ impl TogiReferenceTypeBuilder {
     ))
   }
 }
+pub fn togi_return_statement(return_token: SyntaxToken) -> TogiReturnStatementBuilder {
+  TogiReturnStatementBuilder {
+    return_token,
+    value: None,
+  }
+}
+pub struct TogiReturnStatementBuilder {
+  return_token: SyntaxToken,
+  value: Option<AnyTogiExpression>,
+}
+impl TogiReturnStatementBuilder {
+  pub fn with_value(mut self, value: AnyTogiExpression) -> Self {
+    self.value = Some(value);
+    self
+  }
+
+  pub fn build(self) -> TogiReturnStatement {
+    TogiReturnStatement::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_RETURN_STATEMENT,
+      [
+        Some(SyntaxElement::Token(self.return_token)),
+        self
+          .value
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+      ],
+    ))
+  }
+}
 pub fn togi_self(self_token: SyntaxToken) -> TogiSelf {
   TogiSelf::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_SELF, [Some(
     SyntaxElement::Token(self_token),
@@ -486,6 +705,20 @@ pub fn togi_tuple_expression(
     ],
   ))
 }
+pub fn togi_tuple_pattern(
+  l_paren_token: SyntaxToken,
+  elements: TogiPatternList,
+  r_paren_token: SyntaxToken,
+) -> TogiTuplePattern {
+  TogiTuplePattern::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_TUPLE_PATTERN,
+    [
+      Some(SyntaxElement::Token(l_paren_token)),
+      Some(SyntaxElement::Node(elements.into_syntax())),
+      Some(SyntaxElement::Token(r_paren_token)),
+    ],
+  ))
+}
 pub fn togi_turbofish(colon2_token: SyntaxToken, arguments: TogiTypeArguments) -> TogiTurbofish {
   TogiTurbofish::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_TURBOFISH, [
     Some(SyntaxElement::Token(colon2_token)),
@@ -525,6 +758,54 @@ pub fn togi_unary_expression(
       Some(SyntaxElement::Token(operator_token)),
       Some(SyntaxElement::Node(argument.into_syntax())),
     ],
+  ))
+}
+pub fn togi_variant_pattern(segments: TogiPathSegmentList) -> TogiVariantPatternBuilder {
+  TogiVariantPatternBuilder {
+    segments,
+    arguments: None,
+  }
+}
+pub struct TogiVariantPatternBuilder {
+  segments: TogiPathSegmentList,
+  arguments: Option<TogiVariantPatternArguments>,
+}
+impl TogiVariantPatternBuilder {
+  pub fn with_arguments(mut self, arguments: TogiVariantPatternArguments) -> Self {
+    self.arguments = Some(arguments);
+    self
+  }
+
+  pub fn build(self) -> TogiVariantPattern {
+    TogiVariantPattern::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_VARIANT_PATTERN,
+      [
+        Some(SyntaxElement::Node(self.segments.into_syntax())),
+        self
+          .arguments
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+      ],
+    ))
+  }
+}
+pub fn togi_variant_pattern_arguments(
+  l_paren_token: SyntaxToken,
+  fields: TogiPatternList,
+  r_paren_token: SyntaxToken,
+) -> TogiVariantPatternArguments {
+  TogiVariantPatternArguments::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_VARIANT_PATTERN_ARGUMENTS,
+    [
+      Some(SyntaxElement::Token(l_paren_token)),
+      Some(SyntaxElement::Node(fields.into_syntax())),
+      Some(SyntaxElement::Token(r_paren_token)),
+    ],
+  ))
+}
+pub fn togi_wildcard_pattern(value_token: SyntaxToken) -> TogiWildcardPattern {
+  TogiWildcardPattern::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_WILDCARD_PATTERN,
+    [Some(SyntaxElement::Token(value_token))],
   ))
 }
 pub fn togi_argument_list<I, S>(items: I, separators: S) -> TogiArgumentList
@@ -614,6 +895,27 @@ where
   let length = items.len() + separators.len();
   TogiPathSegmentList::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_PATH_SEGMENT_LIST,
+    (0 .. length).map(|index| {
+      if index % 2 == 0 {
+        Some(items.next()?.into_syntax().into())
+      } else {
+        Some(separators.next()?.into())
+      }
+    }),
+  ))
+}
+pub fn togi_pattern_list<I, S>(items: I, separators: S) -> TogiPatternList
+where
+  I: IntoIterator<Item = AnyTogiPattern>,
+  I::IntoIter: ExactSizeIterator,
+  S: IntoIterator<Item = TogiSyntaxToken>,
+  S::IntoIter: ExactSizeIterator,
+{
+  let mut items = items.into_iter();
+  let mut separators = separators.into_iter();
+  let length = items.len() + separators.len();
+  TogiPatternList::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_PATTERN_LIST,
     (0 .. length).map(|index| {
       if index % 2 == 0 {
         Some(items.next()?.into_syntax().into())
@@ -755,6 +1057,16 @@ where
 {
   TogiBogusItem::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_BOGUS_ITEM,
+    slots,
+  ))
+}
+pub fn togi_bogus_pattern<I>(slots: I) -> TogiBogusPattern
+where
+  I: IntoIterator<Item = Option<SyntaxElement>>,
+  I::IntoIter: ExactSizeIterator,
+{
+  TogiBogusPattern::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_BOGUS_PATTERN,
     slots,
   ))
 }

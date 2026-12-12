@@ -1,0 +1,115 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn parseId(opt) {\n  let Some(id) = opt else {\n    return 0\n  }\n  id\n}\n\n// An `else` on the line after the initializer still binds to the `let`.\nfn byDefault(opt) {\n  let x = unwrapOr(opt)\n  else {\n    0\n  }\n  x\n}\n"
+input_file: crates/togi_syntax/tests/fixtures/ok/let_else.tg
+---
+0: TOGI_MODULE@0..213
+  0: TOGI_ITEM_LIST@0..212
+    0: TOGI_FN_DECLARATION@0..69
+      0: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      1: TOGI_NAME@3..10
+        0: IDENT@3..10 "parseId" [] []
+      2: TOGI_PARAMETERS@10..16
+        0: L_PAREN@10..11 "(" [] []
+        1: TOGI_PARAMETER_LIST@11..14
+          0: TOGI_PARAMETER@11..14
+            0: TOGI_NAME@11..14
+              0: IDENT@11..14 "opt" [] []
+            1: (empty)
+        2: R_PAREN@14..16 ")" [] [Whitespace(" ")]
+      3: TOGI_BLOCK_EXPRESSION@16..69
+        0: L_CURLY@16..17 "{" [] []
+        1: TOGI_STATEMENT_LIST@17..67
+          0: TOGI_LET_STATEMENT@17..62
+            0: LET_KW@17..24 "let" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+            1: TOGI_VARIANT_PATTERN@24..33
+              0: TOGI_PATH_SEGMENT_LIST@24..28
+                0: TOGI_NAME@24..28
+                  0: IDENT@24..28 "Some" [] []
+              1: TOGI_VARIANT_PATTERN_ARGUMENTS@28..33
+                0: L_PAREN@28..29 "(" [] []
+                1: TOGI_PATTERN_LIST@29..31
+                  0: TOGI_IDENTIFIER_PATTERN@29..31
+                    0: (empty)
+                    1: TOGI_NAME@29..31
+                      0: IDENT@29..31 "id" [] []
+                2: R_PAREN@31..33 ")" [] [Whitespace(" ")]
+            2: (empty)
+            3: EQ@33..35 "=" [] [Whitespace(" ")]
+            4: TOGI_PATH_EXPRESSION@35..39
+              0: TOGI_PATH_SEGMENT_LIST@35..39
+                0: TOGI_NAME@35..39
+                  0: IDENT@35..39 "opt" [] [Whitespace(" ")]
+              1: (empty)
+            5: TOGI_LET_ELSE_CLAUSE@39..62
+              0: ELSE_KW@39..44 "else" [] [Whitespace(" ")]
+              1: TOGI_BLOCK_EXPRESSION@44..62
+                0: L_CURLY@44..45 "{" [] []
+                1: TOGI_STATEMENT_LIST@45..58
+                  0: TOGI_RETURN_STATEMENT@45..58
+                    0: RETURN_KW@45..57 "return" [Newline("\n"), Whitespace("    ")] [Whitespace(" ")]
+                    1: TOGI_NUMBER_LITERAL_EXPRESSION@57..58
+                      0: TOGI_NUMBER_LITERAL@57..58 "0" [] []
+                2: R_CURLY@58..62 "}" [Newline("\n"), Whitespace("  ")] []
+          1: TOGI_EXPRESSION_STATEMENT@62..67
+            0: TOGI_PATH_EXPRESSION@62..67
+              0: TOGI_PATH_SEGMENT_LIST@62..67
+                0: TOGI_NAME@62..67
+                  0: IDENT@62..67 "id" [Newline("\n"), Whitespace("  ")] []
+              1: (empty)
+        2: R_CURLY@67..69 "}" [Newline("\n")] []
+    1: TOGI_FN_DECLARATION@69..212
+      0: FN_KW@69..147 "fn" [Newline("\n"), Newline("\n"), Comments("// An `else` on the l ..."), Newline("\n")] [Whitespace(" ")]
+      1: TOGI_NAME@147..156
+        0: IDENT@147..156 "byDefault" [] []
+      2: TOGI_PARAMETERS@156..162
+        0: L_PAREN@156..157 "(" [] []
+        1: TOGI_PARAMETER_LIST@157..160
+          0: TOGI_PARAMETER@157..160
+            0: TOGI_NAME@157..160
+              0: IDENT@157..160 "opt" [] []
+            1: (empty)
+        2: R_PAREN@160..162 ")" [] [Whitespace(" ")]
+      3: TOGI_BLOCK_EXPRESSION@162..212
+        0: L_CURLY@162..163 "{" [] []
+        1: TOGI_STATEMENT_LIST@163..210
+          0: TOGI_LET_STATEMENT@163..206
+            0: LET_KW@163..170 "let" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+            1: TOGI_IDENTIFIER_PATTERN@170..172
+              0: (empty)
+              1: TOGI_NAME@170..172
+                0: IDENT@170..172 "x" [] [Whitespace(" ")]
+            2: (empty)
+            3: EQ@172..174 "=" [] [Whitespace(" ")]
+            4: TOGI_CALL_EXPRESSION@174..187
+              0: TOGI_PATH_EXPRESSION@174..182
+                0: TOGI_PATH_SEGMENT_LIST@174..182
+                  0: TOGI_NAME@174..182
+                    0: IDENT@174..182 "unwrapOr" [] []
+                1: (empty)
+              1: TOGI_CALL_ARGUMENTS@182..187
+                0: L_PAREN@182..183 "(" [] []
+                1: TOGI_ARGUMENT_LIST@183..186
+                  0: TOGI_PATH_EXPRESSION@183..186
+                    0: TOGI_PATH_SEGMENT_LIST@183..186
+                      0: TOGI_NAME@183..186
+                        0: IDENT@183..186 "opt" [] []
+                    1: (empty)
+                2: R_PAREN@186..187 ")" [] []
+            5: TOGI_LET_ELSE_CLAUSE@187..206
+              0: ELSE_KW@187..195 "else" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+              1: TOGI_BLOCK_EXPRESSION@195..206
+                0: L_CURLY@195..196 "{" [] []
+                1: TOGI_STATEMENT_LIST@196..202
+                  0: TOGI_EXPRESSION_STATEMENT@196..202
+                    0: TOGI_NUMBER_LITERAL_EXPRESSION@196..202
+                      0: TOGI_NUMBER_LITERAL@196..202 "0" [Newline("\n"), Whitespace("    ")] []
+                2: R_CURLY@202..206 "}" [Newline("\n"), Whitespace("  ")] []
+          1: TOGI_EXPRESSION_STATEMENT@206..210
+            0: TOGI_PATH_EXPRESSION@206..210
+              0: TOGI_PATH_SEGMENT_LIST@206..210
+                0: TOGI_NAME@206..210
+                  0: IDENT@206..210 "x" [Newline("\n"), Whitespace("  ")] []
+              1: (empty)
+        2: R_CURLY@210..212 "}" [Newline("\n")] []
+  1: EOF@212..213 "" [Newline("\n")] []

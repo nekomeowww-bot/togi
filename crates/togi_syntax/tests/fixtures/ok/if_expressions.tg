@@ -1,0 +1,41 @@
+fn classify(x) {
+  if x < 0 {
+    'negative'
+  } else if x == 0 {
+    'zero'
+  } else {
+    'positive'
+  }
+}
+
+// `if` is an expression: it can be the value of a `let`.
+fn sign(x) {
+  let label = if x > 0 { 'positive' } else { 'negative' }
+  label
+}
+
+fn find(opt, fallback) {
+  if let Some(value) = opt {
+    value
+  } else {
+    fallback
+  }
+}
+
+fn isEmpty(shape) {
+  if let Shape::Empty = shape {
+    1
+  } else {
+    0
+  }
+}
+
+// As a statement, and with the `else` on the line after the closing `}`.
+fn later(x) {
+  if x {
+    1
+  }
+  else {
+    2
+  }
+}

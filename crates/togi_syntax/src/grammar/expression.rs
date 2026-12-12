@@ -16,7 +16,14 @@ use biome_parser::{
   token_set,
 };
 
-use super::{list::Delimited, parse_function_body, parse_name, parse_parameters};
+use super::{
+  list::Delimited,
+  parse_block,
+  parse_function_body,
+  parse_name,
+  parse_parameters,
+  pattern::parse_pattern,
+};
 use crate::grammar::types::parse_type_arguments;
 #[allow(
   clippy::enum_glob_use,
@@ -222,6 +229,7 @@ fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
     T!['{'] => parse_record(p),
     T![fn] if p.lookahead(1) == T!['('] => parse_closure(p),
     T![new] => parse_new(p),
+    T![if] => parse_if_expression(p),
     ERROR_TOKEN => literal(p, TOGI_BOGUS_EXPRESSION), // the lexer already reported it
     _ => return Absent,
   };
@@ -274,6 +282,16 @@ fn parse_template(p: &mut TogiParser) -> CompletedMarker {
 /// `name`, `Type::item`, `self`, with an optional turbofish.
 fn parse_path(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
+  parse_path_segment_list(p);
+  if p.at(T![::]) {
+    parse_turbofish(p);
+  }
+  m.complete(p, TOGI_PATH_EXPRESSION)
+}
+
+/// `name (:: segment)*`, stopping before a turbofish `::<`. Shared with
+/// variant patterns (`Shape::Circle(radius)`).
+pub(super) fn parse_path_segment_list(p: &mut TogiParser) -> CompletedMarker {
   let segments = p.start();
   parse_path_segment(p);
   while p.at(T![::]) && p.lookahead(1) != T![<] {
@@ -284,11 +302,7 @@ fn parse_path(p: &mut TogiParser) -> CompletedMarker {
     }
     parse_path_segment(p);
   }
-  segments.complete(p, TOGI_PATH_SEGMENT_LIST);
-  if p.at(T![::]) {
-    parse_turbofish(p);
-  }
-  m.complete(p, TOGI_PATH_EXPRESSION)
+  segments.complete(p, TOGI_PATH_SEGMENT_LIST)
 }
 
 fn parse_path_segment(p: &mut TogiParser) {
@@ -422,4 +436,49 @@ fn parse_new(p: &mut TogiParser) -> CompletedMarker {
     p.error(p.err_builder("expected `(` with the constructor arguments", p.cur_range()));
   }
   m.complete(p, TOGI_NEW_EXPRESSION)
+}
+
+/// `if cond { ... }`, `if let pat = expr { ... }`, each with an optional
+/// `else` branch (`else { ... }` or `else if ...`). An `else` on the line
+/// after the closing `}` still binds to this `if`: it cannot start a
+/// statement, so the newline rule does not end the expression before it.
+fn parse_if_expression(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T![if]);
+  parse_if_condition(p);
+  if p.at(T!['{']) {
+    parse_block(p);
+  } else {
+    p.error(p.err_builder("expected `{` to start the if body", p.cur_range()));
+  }
+  if p.at(T![else]) {
+    let else_clause = p.start();
+    p.bump(T![else]);
+    if p.at(T![if]) {
+      parse_if_expression(p);
+    } else if p.at(T!['{']) {
+      parse_block(p);
+    } else {
+      p.error(p.err_builder("expected `{` or `if` after `else`", p.cur_range()));
+    }
+    else_clause.complete(p, TOGI_ELSE_CLAUSE);
+  }
+  m.complete(p, TOGI_IF_EXPRESSION)
+}
+
+/// An `if` condition: a plain expression, or `let pat = expr`. The condition
+/// expression stops before the `{` that opens the body, because a block is
+/// not an infix or postfix continuation.
+fn parse_if_condition(p: &mut TogiParser) {
+  let m = p.start();
+  if p.at(T![let]) {
+    p.bump(T![let]);
+    parse_pattern(p).or_add_diagnostic(p, |p, range| expected_node("pattern", range, p));
+    p.expect(T![=]);
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    m.complete(p, TOGI_LET_CONDITION);
+  } else {
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    m.complete(p, TOGI_EXPRESSION_CONDITION);
+  }
 }

@@ -1,0 +1,7 @@
+fn update(state, index, value) {
+  state.count = state.count + 1
+  state.items[index] = value
+  index = index + 1
+  self.title = 'x'
+  state
+}

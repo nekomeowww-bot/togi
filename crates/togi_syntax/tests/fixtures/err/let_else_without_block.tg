@@ -1,0 +1,4 @@
+fn f(opt) {
+  let Some(id) = opt else
+    return id
+}

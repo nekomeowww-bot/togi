@@ -28,6 +28,7 @@ TogiBogusItem = SyntaxElement*
 TogiBogusExpression = SyntaxElement*
 TogiBogusStatement = SyntaxElement*
 TogiBogusType = SyntaxElement*
+TogiBogusPattern = SyntaxElement*
 
 // A `.tg` / `.tgx` file.
 TogiModule =
@@ -87,10 +88,83 @@ TogiBlockExpression =
 TogiStatementList = AnyTogiStatement*
 
 AnyTogiStatement =
-  TogiExpressionStatement
+  TogiLetStatement
+  | TogiReturnStatement
+  | TogiForStatement
+  | TogiAssignmentStatement
+  | TogiExpressionStatement
   | TogiBogusStatement
 
 TogiExpressionStatement = expression: AnyTogiExpression
+
+// let pattern: Type = expr else { ... }   (`mut` lives on identifier patterns)
+TogiLetStatement =
+  'let'
+  pattern: AnyTogiPattern
+  type_annotation: TogiTypeAnnotation?
+  '='
+  initializer: AnyTogiExpression
+  else_clause: TogiLetElseClause?
+
+TogiLetElseClause =
+  'else'
+  body: TogiBlockExpression
+
+// return, return expr
+TogiReturnStatement =
+  'return'
+  value: AnyTogiExpression?
+
+// for pattern in iterable { ... }
+TogiForStatement =
+  'for'
+  pattern: AnyTogiPattern
+  'in'
+  iterable: AnyTogiExpression
+  body: TogiBlockExpression
+
+// target = value; the target reuses the expression grammar and the parser
+// diagnoses targets that are not a path, member or index expression.
+TogiAssignmentStatement =
+  target: AnyTogiExpression
+  '='
+  value: AnyTogiExpression
+
+// ---------------------------------------------------------------------------
+// Patterns (ticket 04 stub; ticket 05 adds literals, fields and records)
+
+AnyTogiPattern =
+  TogiWildcardPattern
+  | TogiIdentifierPattern
+  | TogiTuplePattern
+  | TogiVariantPattern
+  | TogiBogusPattern
+
+// The lexer emits `_` as an identifier; the parser checks the text.
+TogiWildcardPattern = value: 'ident'
+
+// mut? name
+TogiIdentifierPattern =
+  'mut'?
+  name: TogiName
+
+// (a, b)
+TogiTuplePattern =
+  '('
+  elements: TogiPatternList
+  ')'
+
+// Some(x), Shape::Circle(radius), Shape::Empty (qualified, no arguments)
+TogiVariantPattern =
+  segments: TogiPathSegmentList
+  arguments: TogiVariantPatternArguments?
+
+TogiVariantPatternArguments =
+  '('
+  fields: TogiPatternList
+  ')'
+
+TogiPatternList = (AnyTogiPattern (',' AnyTogiPattern)* ','?)
 
 // ---------------------------------------------------------------------------
 // Expressions
@@ -117,6 +191,7 @@ AnyTogiExpression =
   | TogiBinaryExpression
   | TogiRangeExpression
   | TogiPipeExpression
+  | TogiIfExpression
   | TogiBogusExpression
 
 TogiNumberLiteralExpression = value: 'togi_number_literal'
@@ -281,6 +356,35 @@ TogiPipeExpression =
   left: AnyTogiExpression
   '|>'
   right: AnyTogiExpression
+
+// if cond { ... } else if cond { ... } else { ... }
+// `if` is an expression, usable as a value as well as a statement.
+TogiIfExpression =
+  'if'
+  condition: AnyTogiIfCondition
+  then_branch: TogiBlockExpression
+  else_branch: TogiElseClause?
+
+AnyTogiIfCondition =
+  TogiLetCondition
+  | TogiExpressionCondition
+
+// if let pattern = expr { ... }
+TogiLetCondition =
+  'let'
+  pattern: AnyTogiPattern
+  '='
+  expression: AnyTogiExpression
+
+TogiExpressionCondition = expression: AnyTogiExpression
+
+TogiElseClause =
+  'else'
+  body: AnyTogiElseBody
+
+AnyTogiElseBody =
+  TogiBlockExpression
+  | TogiIfExpression
 
 // ---------------------------------------------------------------------------
 // Types (ticket 06 completes them)

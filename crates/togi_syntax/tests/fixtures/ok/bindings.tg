@@ -1,0 +1,24 @@
+// `let` bindings: plain, `mut`, destructuring, a type annotation, `_`.
+fn bindings(pair, opt) {
+  let plain = 1
+  let mut total = 0
+  total = total + plain
+  let (mut a, b) = pair
+  let _: Int = 3
+  let named: Int = 4
+  let Some(value) = opt
+  a + b + named + value
+}
+
+// Newlines inside record and array braces are ignored.
+fn literals(canvas) {
+  let opts = {
+    canvas,
+    antialias: true,
+  }
+  let xs = [
+    1,
+    2,
+  ]
+  opts
+}

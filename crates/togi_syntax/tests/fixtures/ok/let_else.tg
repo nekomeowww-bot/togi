@@ -1,0 +1,15 @@
+fn parseId(opt) {
+  let Some(id) = opt else {
+    return 0
+  }
+  id
+}
+
+// An `else` on the line after the initializer still binds to the `let`.
+fn byDefault(opt) {
+  let x = unwrapOr(opt)
+  else {
+    0
+  }
+  x
+}

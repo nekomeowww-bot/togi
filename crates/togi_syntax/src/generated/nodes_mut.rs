@@ -28,6 +28,31 @@ impl TogiArrayExpression {
     )
   }
 }
+impl TogiAssignmentStatement {
+  pub fn with_target(self, element: AnyTogiExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_eq_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_value(self, element: AnyTogiExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
 impl TogiAwaitExpression {
   pub fn with_argument(self, element: AnyTogiExpression) -> Self {
     Self::unwrap_cast(
@@ -179,6 +204,23 @@ impl TogiClosureExpression {
     )
   }
 }
+impl TogiElseClause {
+  pub fn with_else_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_body(self, element: AnyTogiElseBody) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
 impl TogiExpressionBody {
   pub fn with_eq_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
@@ -193,6 +235,15 @@ impl TogiExpressionBody {
       self
         .syntax
         .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiExpressionCondition {
+  pub fn with_expression(self, element: AnyTogiExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
     )
   }
 }
@@ -238,6 +289,95 @@ impl TogiFnDeclaration {
     )
   }
 }
+impl TogiForStatement {
+  pub fn with_for_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_pattern(self, element: AnyTogiPattern) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_in_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_iterable(self, element: AnyTogiExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_body(self, element: TogiBlockExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(4usize ..= 4usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiIdentifierPattern {
+  pub fn with_mut_token(self, element: Option<SyntaxToken>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      0usize ..= 0usize,
+      once(element.map(|element| element.into())),
+    ))
+  }
+
+  pub fn with_name(self, element: TogiName) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiIfExpression {
+  pub fn with_if_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_condition(self, element: AnyTogiIfCondition) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_then_branch(self, element: TogiBlockExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_else_branch(self, element: Option<TogiElseClause>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      3usize ..= 3usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+}
 impl TogiIndexExpression {
   pub fn with_object(self, element: AnyTogiExpression) -> Self {
     Self::unwrap_cast(
@@ -269,6 +409,103 @@ impl TogiIndexExpression {
         .syntax
         .splice_slots(3usize ..= 3usize, once(Some(element.into()))),
     )
+  }
+}
+impl TogiLetCondition {
+  pub fn with_let_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_pattern(self, element: AnyTogiPattern) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_eq_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_expression(self, element: AnyTogiExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiLetElseClause {
+  pub fn with_else_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_body(self, element: TogiBlockExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiLetStatement {
+  pub fn with_let_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_pattern(self, element: AnyTogiPattern) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_type_annotation(self, element: Option<TogiTypeAnnotation>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      2usize ..= 2usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+
+  pub fn with_eq_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_initializer(self, element: AnyTogiExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(4usize ..= 4usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_else_clause(self, element: Option<TogiLetElseClause>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      5usize ..= 5usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
   }
 }
 impl TogiMemberExpression {
@@ -603,6 +840,22 @@ impl TogiReferenceType {
     ))
   }
 }
+impl TogiReturnStatement {
+  pub fn with_return_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_value(self, element: Option<AnyTogiExpression>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      1usize ..= 1usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+}
 impl TogiSelf {
   pub fn with_self_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
@@ -714,6 +967,31 @@ impl TogiTupleExpression {
     )
   }
 }
+impl TogiTuplePattern {
+  pub fn with_l_paren_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_elements(self, element: TogiPatternList) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_r_paren_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+    )
+  }
+}
 impl TogiTurbofish {
   pub fn with_colon2_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
@@ -787,6 +1065,56 @@ impl TogiUnaryExpression {
       self
         .syntax
         .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiVariantPattern {
+  pub fn with_segments(self, element: TogiPathSegmentList) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_arguments(self, element: Option<TogiVariantPatternArguments>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      1usize ..= 1usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+}
+impl TogiVariantPatternArguments {
+  pub fn with_l_paren_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_fields(self, element: TogiPatternList) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_r_paren_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+    )
+  }
+}
+impl TogiWildcardPattern {
+  pub fn with_value_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
     )
   }
 }
