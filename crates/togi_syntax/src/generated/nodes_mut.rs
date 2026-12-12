@@ -1100,6 +1100,395 @@ impl TogiIndexExpression {
     )
   }
 }
+impl TogiJsxAttribute {
+  pub fn with_name(self, element: AnyTogiJsxTagName) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_initializer(self, element: Option<TogiJsxAttributeInitializerClause>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      1usize ..= 1usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+}
+impl TogiJsxAttributeInitializerClause {
+  pub fn with_eq_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_value(self, element: AnyTogiJsxAttributeValue) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiJsxClosingElement {
+  pub fn with_l_angle_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_slash_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_name(self, element: Option<AnyTogiJsxTagName>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      2usize ..= 2usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+
+  pub fn with_r_angle_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into()))),
+    )
+  }
+}
+impl TogiJsxClosingFragment {
+  pub fn with_l_angle_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_slash_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_r_angle_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+    )
+  }
+}
+impl TogiJsxElementExpression {
+  pub fn with_opening_tag(self, element: TogiJsxOpeningElement) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_children(self, element: TogiJsxChildList) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_closing_tag(self, element: TogiJsxClosingElement) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiJsxExpressionAttributeValue {
+  pub fn with_l_curly_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_expression(self, element: AnyTogiExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_r_curly_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+    )
+  }
+}
+impl TogiJsxExpressionChild {
+  pub fn with_l_curly_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_expression(self, element: Option<AnyTogiExpression>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      1usize ..= 1usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+
+  pub fn with_r_curly_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+    )
+  }
+}
+impl TogiJsxFragmentExpression {
+  pub fn with_opening_tag(self, element: TogiJsxOpeningFragment) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_children(self, element: TogiJsxChildList) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_closing_tag(self, element: TogiJsxClosingFragment) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiJsxMemberName {
+  pub fn with_object(self, element: AnyTogiJsxTagName) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_dot_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_member(self, element: TogiJsxName) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiJsxName {
+  pub fn with_value_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+}
+impl TogiJsxNamespaceName {
+  pub fn with_namespace(self, element: TogiJsxName) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_colon_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_name(self, element: TogiJsxName) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiJsxOpeningElement {
+  pub fn with_l_angle_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_name(self, element: AnyTogiJsxTagName) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_attributes(self, element: TogiJsxAttributeList) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_r_angle_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into()))),
+    )
+  }
+}
+impl TogiJsxOpeningFragment {
+  pub fn with_l_angle_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_r_angle_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
+    )
+  }
+}
+impl TogiJsxSelfClosingElementExpression {
+  pub fn with_l_angle_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_name(self, element: AnyTogiJsxTagName) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_attributes(self, element: TogiJsxAttributeList) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_slash_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_r_angle_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(4usize ..= 4usize, once(Some(element.into()))),
+    )
+  }
+}
+impl TogiJsxSpreadAttribute {
+  pub fn with_l_curly_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_dot3_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_argument(self, element: Option<AnyTogiExpression>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      2usize ..= 2usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+
+  pub fn with_r_curly_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into()))),
+    )
+  }
+}
+impl TogiJsxString {
+  pub fn with_value_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+}
+impl TogiJsxText {
+  pub fn with_value_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+}
 impl TogiLetCondition {
   pub fn with_let_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(

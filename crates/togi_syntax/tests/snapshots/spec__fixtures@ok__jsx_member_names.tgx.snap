@@ -1,0 +1,169 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn scene(geometry, material) = <THREE.Mesh geometry={geometry} material={material} />\n\nfn widget() = <Foo.Bar.Baz>content</Foo.Bar.Baz>\n\nfn icon() = <svg:path xml:lang=\"en\" d=\"M0 0\" />\n"
+input_file: crates/togi_syntax/tests/fixtures/ok/jsx_member_names.tgx
+---
+0: TOGI_MODULE@0..185
+  0: TOGI_ITEM_LIST@0..184
+    0: TOGI_FN_DECLARATION@0..85
+      0: (empty)
+      1: (empty)
+      2: (empty)
+      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@3..8
+        0: IDENT@3..8 "scene" [] []
+      6: (empty)
+      7: TOGI_PARAMETERS@8..29
+        0: L_PAREN@8..9 "(" [] []
+        1: TOGI_PARAMETER_LIST@9..27
+          0: TOGI_PARAMETER@9..17
+            0: TOGI_NAME@9..17
+              0: IDENT@9..17 "geometry" [] []
+            1: (empty)
+          1: COMMA@17..19 "," [] [Whitespace(" ")]
+          2: TOGI_PARAMETER@19..27
+            0: TOGI_NAME@19..27
+              0: IDENT@19..27 "material" [] []
+            1: (empty)
+        2: R_PAREN@27..29 ")" [] [Whitespace(" ")]
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_EXPRESSION_BODY@29..85
+        0: EQ@29..31 "=" [] [Whitespace(" ")]
+        1: TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION@31..85
+          0: L_ANGLE@31..32 "<" [] []
+          1: TOGI_JSX_MEMBER_NAME@32..43
+            0: TOGI_JSX_NAME@32..37
+              0: JSX_IDENT@32..37 "THREE" [] []
+            1: DOT@37..38 "." [] []
+            2: TOGI_JSX_NAME@38..43
+              0: JSX_IDENT@38..43 "Mesh" [] [Whitespace(" ")]
+          2: TOGI_JSX_ATTRIBUTE_LIST@43..83
+            0: TOGI_JSX_ATTRIBUTE@43..63
+              0: TOGI_JSX_NAME@43..51
+                0: JSX_IDENT@43..51 "geometry" [] []
+              1: TOGI_JSX_ATTRIBUTE_INITIALIZER_CLAUSE@51..63
+                0: EQ@51..52 "=" [] []
+                1: TOGI_JSX_EXPRESSION_ATTRIBUTE_VALUE@52..63
+                  0: L_CURLY@52..53 "{" [] []
+                  1: TOGI_PATH_EXPRESSION@53..61
+                    0: TOGI_PATH_SEGMENT_LIST@53..61
+                      0: TOGI_NAME@53..61
+                        0: IDENT@53..61 "geometry" [] []
+                    1: (empty)
+                  2: R_CURLY@61..63 "}" [] [Whitespace(" ")]
+            1: TOGI_JSX_ATTRIBUTE@63..83
+              0: TOGI_JSX_NAME@63..71
+                0: JSX_IDENT@63..71 "material" [] []
+              1: TOGI_JSX_ATTRIBUTE_INITIALIZER_CLAUSE@71..83
+                0: EQ@71..72 "=" [] []
+                1: TOGI_JSX_EXPRESSION_ATTRIBUTE_VALUE@72..83
+                  0: L_CURLY@72..73 "{" [] []
+                  1: TOGI_PATH_EXPRESSION@73..81
+                    0: TOGI_PATH_SEGMENT_LIST@73..81
+                      0: TOGI_NAME@73..81
+                        0: IDENT@73..81 "material" [] []
+                    1: (empty)
+                  2: R_CURLY@81..83 "}" [] [Whitespace(" ")]
+          3: SLASH@83..84 "/" [] []
+          4: R_ANGLE@84..85 ">" [] []
+    1: TOGI_FN_DECLARATION@85..135
+      0: (empty)
+      1: (empty)
+      2: (empty)
+      3: FN_KW@85..90 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@90..96
+        0: IDENT@90..96 "widget" [] []
+      6: (empty)
+      7: TOGI_PARAMETERS@96..99
+        0: L_PAREN@96..97 "(" [] []
+        1: TOGI_PARAMETER_LIST@97..97
+        2: R_PAREN@97..99 ")" [] [Whitespace(" ")]
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_EXPRESSION_BODY@99..135
+        0: EQ@99..101 "=" [] [Whitespace(" ")]
+        1: TOGI_JSX_ELEMENT_EXPRESSION@101..135
+          0: TOGI_JSX_OPENING_ELEMENT@101..114
+            0: L_ANGLE@101..102 "<" [] []
+            1: TOGI_JSX_MEMBER_NAME@102..113
+              0: TOGI_JSX_MEMBER_NAME@102..109
+                0: TOGI_JSX_NAME@102..105
+                  0: JSX_IDENT@102..105 "Foo" [] []
+                1: DOT@105..106 "." [] []
+                2: TOGI_JSX_NAME@106..109
+                  0: JSX_IDENT@106..109 "Bar" [] []
+              1: DOT@109..110 "." [] []
+              2: TOGI_JSX_NAME@110..113
+                0: JSX_IDENT@110..113 "Baz" [] []
+            2: TOGI_JSX_ATTRIBUTE_LIST@113..113
+            3: R_ANGLE@113..114 ">" [] []
+          1: TOGI_JSX_CHILD_LIST@114..121
+            0: TOGI_JSX_TEXT@114..121
+              0: JSX_TEXT_LITERAL@114..121 "content" [] []
+          2: TOGI_JSX_CLOSING_ELEMENT@121..135
+            0: L_ANGLE@121..122 "<" [] []
+            1: SLASH@122..123 "/" [] []
+            2: TOGI_JSX_MEMBER_NAME@123..134
+              0: TOGI_JSX_MEMBER_NAME@123..130
+                0: TOGI_JSX_NAME@123..126
+                  0: JSX_IDENT@123..126 "Foo" [] []
+                1: DOT@126..127 "." [] []
+                2: TOGI_JSX_NAME@127..130
+                  0: JSX_IDENT@127..130 "Bar" [] []
+              1: DOT@130..131 "." [] []
+              2: TOGI_JSX_NAME@131..134
+                0: JSX_IDENT@131..134 "Baz" [] []
+            3: R_ANGLE@134..135 ">" [] []
+    2: TOGI_FN_DECLARATION@135..184
+      0: (empty)
+      1: (empty)
+      2: (empty)
+      3: FN_KW@135..140 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@140..144
+        0: IDENT@140..144 "icon" [] []
+      6: (empty)
+      7: TOGI_PARAMETERS@144..147
+        0: L_PAREN@144..145 "(" [] []
+        1: TOGI_PARAMETER_LIST@145..145
+        2: R_PAREN@145..147 ")" [] [Whitespace(" ")]
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_EXPRESSION_BODY@147..184
+        0: EQ@147..149 "=" [] [Whitespace(" ")]
+        1: TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION@149..184
+          0: L_ANGLE@149..150 "<" [] []
+          1: TOGI_JSX_NAMESPACE_NAME@150..159
+            0: TOGI_JSX_NAME@150..153
+              0: JSX_IDENT@150..153 "svg" [] []
+            1: COLON@153..154 ":" [] []
+            2: TOGI_JSX_NAME@154..159
+              0: JSX_IDENT@154..159 "path" [] [Whitespace(" ")]
+          2: TOGI_JSX_ATTRIBUTE_LIST@159..182
+            0: TOGI_JSX_ATTRIBUTE@159..173
+              0: TOGI_JSX_NAMESPACE_NAME@159..167
+                0: TOGI_JSX_NAME@159..162
+                  0: JSX_IDENT@159..162 "xml" [] []
+                1: COLON@162..163 ":" [] []
+                2: TOGI_JSX_NAME@163..167
+                  0: JSX_IDENT@163..167 "lang" [] []
+              1: TOGI_JSX_ATTRIBUTE_INITIALIZER_CLAUSE@167..173
+                0: EQ@167..168 "=" [] []
+                1: TOGI_JSX_STRING@168..173
+                  0: JSX_STRING_LITERAL@168..173 "\"en\"" [] [Whitespace(" ")]
+            1: TOGI_JSX_ATTRIBUTE@173..182
+              0: TOGI_JSX_NAME@173..174
+                0: JSX_IDENT@173..174 "d" [] []
+              1: TOGI_JSX_ATTRIBUTE_INITIALIZER_CLAUSE@174..182
+                0: EQ@174..175 "=" [] []
+                1: TOGI_JSX_STRING@175..182
+                  0: JSX_STRING_LITERAL@175..182 "\"M0 0\"" [] [Whitespace(" ")]
+          3: SLASH@182..183 "/" [] []
+          4: R_ANGLE@183..184 ">" [] []
+  1: EOF@184..185 "" [Newline("\n")] []

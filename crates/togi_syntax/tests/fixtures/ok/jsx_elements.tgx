@@ -1,0 +1,15 @@
+fn greeting(name) = <div>Hello, {name}!</div>
+
+fn page() = (
+  <section>
+    <h1>Title</h1>
+    <p>
+      Text with "quotes", 'apostrophes' and a > sign.
+    </p>
+    <hr />
+  </section>
+)
+
+fn empty() = <span></span>
+
+fn blank() = <div>{/* nothing */}</div>

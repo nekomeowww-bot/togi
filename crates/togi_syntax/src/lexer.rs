@@ -3,6 +3,14 @@
 //! Every byte of the input ends up in exactly one token, so the parser can build
 //! a lossless tree. Bytes that start no token become `ERROR_TOKEN`s with a
 //! diagnostic; the lexer never fails.
+//!
+//! The token source drives this lexer one token at a time (not the whole file
+//! up front), because JSX needs different token shapes than regular code:
+//! text runs in element children and `"…"` attribute strings. The parser says
+//! which shape the next token should have with a [`LexContext`], in the style
+//! of Biome's lexer contexts. Regular code always uses [`LexContext::Regular`],
+//! so `.tg` lexing is exactly what it was before JSX existed; the old
+//! whole-file tokenize is kept as a wrapper over the step-by-step lexer.
 
 use biome_parser::diagnostic::ParseDiagnostic;
 use biome_rowan::{TextRange, TextSize};
@@ -21,6 +29,22 @@ pub struct Token {
   pub kind: TogiSyntaxKind,
   /// The byte range of the token in the source.
   pub range: TextRange,
+}
+
+/// How the next token should be scanned. The parser picks the context when it
+/// bumps a token that is followed by specially-shaped content (`>` of an
+/// opening tag, `=` before an attribute value, `}` closing a `{expr}` child).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LexContext {
+  /// Ordinary togi code.
+  #[default]
+  Regular,
+  /// JSX element children: a text run up to `<` or `{`, or those single
+  /// characters themselves.
+  JsxChild,
+  /// Right after an attribute `=`: a `"…"` JSX string, or ordinary lexing for
+  /// `'…'` strings, `{expr}` values and nested elements.
+  JsxAttributeValue,
 }
 
 #[derive(Default)]
@@ -78,6 +102,8 @@ enum RawToken {
   Dot,
   #[token("..")]
   Dot2,
+  #[token("...")]
+  Dot3,
   #[token("=")]
   Eq,
   #[token("==")]
@@ -166,6 +192,7 @@ const fn kind_of(raw: RawToken) -> TogiSyntaxKind {
     RawToken::Colon2 => COLON2,
     RawToken::Dot => DOT,
     RawToken::Dot2 => DOT2,
+    RawToken::Dot3 => DOT3,
     RawToken::Eq => EQ,
     RawToken::Eq2 => EQ2,
     RawToken::Neq => NEQ,
@@ -229,6 +256,7 @@ fn scan_string_chunk(source: &str, from: usize) -> (usize, ChunkEnd) {
 
 /// An interpolation that is open: the `{`s nested in it and where its string
 /// starts.
+#[derive(Debug, Clone)]
 struct Interpolation {
   depth: u32,
   string_start: usize,
@@ -243,12 +271,17 @@ fn unterminated_string(start: usize) -> ParseDiagnostic {
 #[derive(Default)]
 struct Strings {
   open: Vec<Interpolation>,
-  diagnostics: Vec<ParseDiagnostic>,
 }
 
 impl Strings {
   /// After an opening `'` at `start`: the token kind and where it ends.
-  fn quote(&mut self, source: &str, start: usize, after: usize) -> (TogiSyntaxKind, usize) {
+  fn quote(
+    &mut self,
+    source: &str,
+    start: usize,
+    after: usize,
+    diagnostics: &mut Vec<ParseDiagnostic>,
+  ) -> (TogiSyntaxKind, usize) {
     let (end, how) = scan_string_chunk(source, after);
     let kind = match how {
       ChunkEnd::Quote => TOGI_STRING_LITERAL,
@@ -260,7 +293,7 @@ impl Strings {
         TOGI_STRING_HEAD
       },
       ChunkEnd::Unterminated => {
-        self.diagnostics.push(unterminated_string(start));
+        diagnostics.push(unterminated_string(start));
         TOGI_STRING_LITERAL
       },
     };
@@ -276,7 +309,12 @@ impl Strings {
   /// After a `}`: either it closes an interpolation, and the string text up to
   /// the next `{` or the closing quote belongs to the token, or it is a plain
   /// brace.
-  fn close_brace(&mut self, source: &str, after: usize) -> (TogiSyntaxKind, usize) {
+  fn close_brace(
+    &mut self,
+    source: &str,
+    after: usize,
+    diagnostics: &mut Vec<ParseDiagnostic>,
+  ) -> (TogiSyntaxKind, usize) {
     let Some(open) = self.open.last_mut() else {
       return (R_CURLY, after);
     };
@@ -291,80 +329,253 @@ impl Strings {
     }
     self.open.pop();
     if how == ChunkEnd::Unterminated {
-      self.diagnostics.push(unterminated_string(string_start));
+      diagnostics.push(unterminated_string(string_start));
     }
     (TOGI_STRING_TAIL, end)
   }
 
   /// A string, interpolations included, ends on the line it starts.
-  fn line_break(&mut self) {
+  fn line_break(&mut self, diagnostics: &mut Vec<ParseDiagnostic>) {
     for open in std::mem::take(&mut self.open) {
-      self
-        .diagnostics
-        .push(unterminated_string(open.string_start));
+      diagnostics.push(unterminated_string(open.string_start));
     }
   }
 }
 
-/// Lexes the whole source. The last token is always an empty `EOF`.
-pub fn tokenize(source: &str) -> (Vec<Token>, Vec<ParseDiagnostic>) {
-  let mut tokens = Vec::new();
-  let mut strings = Strings::default();
-  let mut position = if source.starts_with('\u{FEFF}') {
-    tokens.push(Token {
-      kind: UNICODE_BOM,
-      range: text_range(0, 3),
-    });
-    3
-  } else {
-    0
-  };
-  while position < source.len() {
-    let mut lexer = RawToken::lexer_with_extras(&source[position ..], Extras {
+/// Where the lexer would resume from: the next token's start, the open
+/// interpolations, and how many diagnostics existed. Lookahead and re-lexing
+/// rewind to a checkpoint and scan again; diagnostics from the abandoned scan
+/// are dropped.
+#[derive(Debug, Clone)]
+pub struct LexerCheckpoint {
+  position: usize,
+  bom_pending: bool,
+  open: Vec<Interpolation>,
+  diagnostics_len: usize,
+}
+
+/// Scans one token at a time from the source, in whichever context the token
+/// source asks for.
+pub struct Lexer<'source> {
+  source: &'source str,
+  strings: Strings,
+  /// Byte offset where the next token starts.
+  position: usize,
+  bom_pending: bool,
+  diagnostics: Vec<ParseDiagnostic>,
+}
+
+impl<'source> Lexer<'source> {
+  pub fn new(source: &'source str) -> Self {
+    Self {
+      source,
+      strings: Strings::default(),
+      position: 0,
+      bom_pending: source.starts_with('\u{FEFF}'),
+      diagnostics: Vec::new(),
+    }
+  }
+
+  /// Moves the next token's start (used after re-lexing a name wider).
+  pub const fn set_position(&mut self, position: usize) {
+    self.position = position;
+  }
+
+  pub fn checkpoint(&self) -> LexerCheckpoint {
+    LexerCheckpoint {
+      position: self.position,
+      bom_pending: self.bom_pending,
+      open: self.strings.open.clone(),
+      diagnostics_len: self.diagnostics.len(),
+    }
+  }
+
+  pub fn rewind(&mut self, checkpoint: LexerCheckpoint) {
+    self.position = checkpoint.position;
+    self.bom_pending = checkpoint.bom_pending;
+    self.strings.open = checkpoint.open;
+    self.diagnostics.truncate(checkpoint.diagnostics_len);
+  }
+
+  pub fn finish(self) -> Vec<ParseDiagnostic> {
+    self.diagnostics
+  }
+
+  /// Scans the next token (trivia included) in `context`.
+  pub fn next_token(&mut self, context: LexContext) -> Token {
+    if self.bom_pending {
+      self.bom_pending = false;
+      self.position = 3;
+      return Token {
+        kind: UNICODE_BOM,
+        range: text_range(0, 3),
+      };
+    }
+    if self.position >= self.source.len() {
+      self.strings.line_break(&mut self.diagnostics);
+      return Token {
+        kind: EOF,
+        range: text_range(self.source.len(), self.source.len()),
+      };
+    }
+    match context {
+      LexContext::JsxChild => {
+        let first = self.source[self.position ..]
+          .chars()
+          .next()
+          .unwrap_or_default();
+        if first != '<' && first != '{' {
+          return self.jsx_text();
+        }
+      },
+      LexContext::JsxAttributeValue =>
+        if self.source[self.position ..].starts_with('"') {
+          return self.jsx_string();
+        },
+      LexContext::Regular => {},
+    }
+    self.regular_token()
+  }
+
+  /// A run of JSX child text up to the next `<` or `{` (or the end of the
+  /// file). Everything else, newlines and quotes included, is text.
+  fn jsx_text(&mut self) -> Token {
+    let start = self.position;
+    let rest = &self.source[start ..];
+    let end = rest
+      .char_indices()
+      .find(|(_, character)| *character == '<' || *character == '{')
+      .map_or(self.source.len(), |(index, _)| start + index);
+    self.position = end;
+    Token {
+      kind: JSX_TEXT_LITERAL,
+      range: text_range(start, end),
+    }
+  }
+
+  /// A `"…"` JSX attribute string: raw text up to the next `"`, newlines
+  /// included and no escapes (JSX strings have none). An unterminated string
+  /// runs to the end of the file and is reported at its opening quote.
+  fn jsx_string(&mut self) -> Token {
+    let start = self.position;
+    let rest = &self.source[start + 1 ..];
+    if let Some(index) = rest.find('"') {
+      self.position = start + 1 + index + 1;
+    } else {
+      self.position = self.source.len();
+      self.diagnostics.push(
+        ParseDiagnostic::new("unterminated JSX string", text_range(start, start + 1))
+          .with_hint("add the closing `\"`"),
+      );
+    }
+    Token {
+      kind: JSX_STRING_LITERAL,
+      range: text_range(start, self.position),
+    }
+  }
+
+  /// One ordinary togi token, as before JSX existed.
+  fn regular_token(&mut self) -> Token {
+    let position = self.position;
+    let mut lex = RawToken::lexer_with_extras(&self.source[position ..], Extras {
       offset: position,
       diagnostics: Vec::new(),
     });
-    let Some(raw) = lexer.next() else { break };
-    let start = position + lexer.span().start;
-    let after = position + lexer.span().end;
+    let Some(raw) = lex.next() else {
+      // `logos` yields nothing only on an empty slice; stay total and move on.
+      let character = self.source[position ..].chars().next().unwrap_or_default();
+      let end = position + character.len_utf8().max(1);
+      self.diagnostics.push(ParseDiagnostic::new(
+        format!("unexpected character `{character}`"),
+        text_range(position, end),
+      ));
+      self.position = end;
+      return Token {
+        kind: ERROR_TOKEN,
+        range: text_range(position, end),
+      };
+    };
+    let start = position + lex.span().start;
+    let after = position + lex.span().end;
     let (kind, end) = match raw {
       Ok(RawToken::Ident) => (
-        TogiSyntaxKind::from_keyword(lexer.slice()).unwrap_or(IDENT),
+        TogiSyntaxKind::from_keyword(lex.slice()).unwrap_or(IDENT),
         after,
       ),
-      Ok(RawToken::Quote) => strings.quote(source, start, after),
+      Ok(RawToken::Quote) => self
+        .strings
+        .quote(self.source, start, after, &mut self.diagnostics),
       Ok(RawToken::LCurly) => {
-        strings.open_brace();
+        self.strings.open_brace();
         (L_CURLY, after)
       },
-      Ok(RawToken::RCurly) => strings.close_brace(source, after),
+      Ok(RawToken::RCurly) => self
+        .strings
+        .close_brace(self.source, after, &mut self.diagnostics),
       Ok(RawToken::Newline) => {
-        strings.line_break();
+        self.strings.line_break(&mut self.diagnostics);
         (NEWLINE, after)
       },
       Ok(raw) => (kind_of(raw), after),
       Err(()) => {
-        let character = lexer.slice().chars().next().unwrap_or_default();
-        strings.diagnostics.push(ParseDiagnostic::new(
+        let character = lex.slice().chars().next().unwrap_or_default();
+        self.diagnostics.push(ParseDiagnostic::new(
           format!("unexpected character `{character}`"),
           text_range(start, after),
         ));
         (ERROR_TOKEN, after)
       },
     };
-    strings.diagnostics.append(&mut lexer.extras.diagnostics);
-    tokens.push(Token {
+    self.diagnostics.append(&mut lex.extras.diagnostics);
+    // A zero-width token would stall every caller; widen it to one character.
+    let end = if end > start {
+      end
+    } else {
+      let character = self.source[start ..].chars().next().unwrap_or_default();
+      start + character.len_utf8().max(1)
+    };
+    self.position = end;
+    Token {
       kind,
       range: text_range(start, end),
-    });
-    position = end;
+    }
   }
-  strings.line_break();
-  tokens.push(Token {
-    kind: EOF,
-    range: text_range(source.len(), source.len()),
-  });
-  let mut diagnostics = strings.diagnostics;
+}
+
+/// Extends a JSX name end over dashed segments: from `end` (just past an
+/// identifier or keyword), while `-` is directly followed by an identifier
+/// segment, consume both. `data-id` is one name; a trailing `-` is not
+/// consumed, so `<my->` still reports the stray `-`. Segments use the same
+/// identifier rule as every other token.
+pub fn dashed_name_end(source: &str, mut end: usize) -> usize {
+  while let Some(rest) = source[end ..].strip_prefix('-') {
+    let mut lex = RawToken::lexer(rest);
+    match lex.next() {
+      Some(Ok(RawToken::Ident)) if lex.span().end > lex.span().start => {
+        end += 1 + lex.span().end;
+      },
+      _ => break,
+    }
+  }
+  end
+}
+
+/// Lexes the whole source in regular mode. The last token is always an empty
+/// `EOF`. The token source uses the step-by-step [`Lexer`] instead; this
+/// wrapper remains for tests.
+#[cfg(test)]
+pub fn tokenize(source: &str) -> (Vec<Token>, Vec<ParseDiagnostic>) {
+  let mut lexer = Lexer::new(source);
+  let mut tokens = Vec::new();
+  loop {
+    let token = lexer.next_token(LexContext::Regular);
+    let is_eof = token.kind == EOF;
+    tokens.push(token);
+    if is_eof {
+      break;
+    }
+  }
+  let mut diagnostics = lexer.finish();
   diagnostics.sort_by_key(|diagnostic| diagnostic.span().map(TextRange::start));
   (tokens, diagnostics)
 }
@@ -411,6 +622,7 @@ mod tests {
   #[test]
   fn longest_punctuation_wins() {
     assert_eq!(kinds("|>::=>"), [PIPE_GT, COLON2, FAT_ARROW, EOF]);
+    assert_eq!(kinds("...."), [DOT3, DOT, EOF]);
   }
 
   #[test]
@@ -488,5 +700,62 @@ mod tests {
     assert_eq!(tokens[0].kind, MULTILINE_COMMENT);
     assert_eq!(tokens[1].kind, EOF);
     assert_eq!(diagnostics.len(), 1);
+  }
+
+  #[test]
+  fn jsx_contexts_shape_tokens() {
+    use super::{LexContext, Lexer};
+
+    let mut lexer = Lexer::new("<div>hi {x}</div>");
+    let mut kinds = Vec::new();
+    // `<div>` in regular mode, then children until the closing tag's `>`.
+    for context in [
+      LexContext::Regular,
+      LexContext::Regular,
+      LexContext::Regular,
+      LexContext::JsxChild,
+      LexContext::JsxChild,
+      LexContext::Regular,
+      LexContext::Regular,
+      LexContext::JsxChild,
+      LexContext::Regular,
+    ] {
+      kinds.push(lexer.next_token(context).kind);
+    }
+    assert_eq!(kinds, [
+      L_ANGLE,
+      IDENT,
+      R_ANGLE,
+      JSX_TEXT_LITERAL,
+      L_CURLY,
+      IDENT,
+      R_CURLY,
+      L_ANGLE,
+      SLASH
+    ]);
+
+    let mut lexer = Lexer::new("\"a\nb\" 'c{d}e'");
+    assert_eq!(
+      lexer.next_token(LexContext::JsxAttributeValue).kind,
+      JSX_STRING_LITERAL
+    );
+    assert_eq!(
+      lexer.next_token(LexContext::JsxAttributeValue).kind,
+      WHITESPACE
+    );
+    assert_eq!(
+      lexer.next_token(LexContext::JsxAttributeValue).kind,
+      TOGI_STRING_HEAD
+    );
+  }
+
+  #[test]
+  fn dashed_names_extend_over_segments() {
+    use super::dashed_name_end;
+
+    assert_eq!(dashed_name_end("data-id-x", 4), 9);
+    assert_eq!(dashed_name_end("my-", 2), 2);
+    assert_eq!(dashed_name_end("my-x:y", 2), 4);
+    assert_eq!(dashed_name_end("plain", 5), 5);
   }
 }

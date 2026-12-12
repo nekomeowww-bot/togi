@@ -186,6 +186,74 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiIndexExpression::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_JSX_ATTRIBUTE => {
+          let $pattern = $crate::TogiJsxAttribute::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_ATTRIBUTE_INITIALIZER_CLAUSE => {
+          let $pattern = $crate::TogiJsxAttributeInitializerClause::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_CLOSING_ELEMENT => {
+          let $pattern = $crate::TogiJsxClosingElement::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_CLOSING_FRAGMENT => {
+          let $pattern = $crate::TogiJsxClosingFragment::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_ELEMENT_EXPRESSION => {
+          let $pattern = $crate::TogiJsxElementExpression::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_EXPRESSION_ATTRIBUTE_VALUE => {
+          let $pattern = $crate::TogiJsxExpressionAttributeValue::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_EXPRESSION_CHILD => {
+          let $pattern = $crate::TogiJsxExpressionChild::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_FRAGMENT_EXPRESSION => {
+          let $pattern = $crate::TogiJsxFragmentExpression::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_MEMBER_NAME => {
+          let $pattern = $crate::TogiJsxMemberName::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_NAME => {
+          let $pattern = $crate::TogiJsxName::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_NAMESPACE_NAME => {
+          let $pattern = $crate::TogiJsxNamespaceName::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_OPENING_ELEMENT => {
+          let $pattern = $crate::TogiJsxOpeningElement::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_OPENING_FRAGMENT => {
+          let $pattern = $crate::TogiJsxOpeningFragment::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION => {
+          let $pattern = $crate::TogiJsxSelfClosingElementExpression::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_SPREAD_ATTRIBUTE => {
+          let $pattern = $crate::TogiJsxSpreadAttribute::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_STRING => {
+          let $pattern = $crate::TogiJsxString::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_TEXT => {
+          let $pattern = $crate::TogiJsxText::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_LET_CONDITION => {
           let $pattern = $crate::TogiLetCondition::new_unchecked(node);
           $body
@@ -504,6 +572,14 @@ macro_rules! map_syntax_node {
         },
         $crate::TogiSyntaxKind::TOGI_ITEM_LIST => {
           let $pattern = $crate::TogiItemList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_ATTRIBUTE_LIST => {
+          let $pattern = $crate::TogiJsxAttributeList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_JSX_CHILD_LIST => {
+          let $pattern = $crate::TogiJsxChildList::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_MATCH_ARM_LIST => {

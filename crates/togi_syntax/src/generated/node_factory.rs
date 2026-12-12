@@ -1056,6 +1056,301 @@ pub fn togi_index_expression(
     ],
   ))
 }
+pub fn togi_jsx_attribute(name: AnyTogiJsxTagName) -> TogiJsxAttributeBuilder {
+  TogiJsxAttributeBuilder {
+    name,
+    initializer: None,
+  }
+}
+pub struct TogiJsxAttributeBuilder {
+  name: AnyTogiJsxTagName,
+  initializer: Option<TogiJsxAttributeInitializerClause>,
+}
+impl TogiJsxAttributeBuilder {
+  pub fn with_initializer(mut self, initializer: TogiJsxAttributeInitializerClause) -> Self {
+    self.initializer = Some(initializer);
+    self
+  }
+
+  pub fn build(self) -> TogiJsxAttribute {
+    TogiJsxAttribute::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_JSX_ATTRIBUTE,
+      [
+        Some(SyntaxElement::Node(self.name.into_syntax())),
+        self
+          .initializer
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+      ],
+    ))
+  }
+}
+pub fn togi_jsx_attribute_initializer_clause(
+  eq_token: SyntaxToken,
+  value: AnyTogiJsxAttributeValue,
+) -> TogiJsxAttributeInitializerClause {
+  TogiJsxAttributeInitializerClause::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_JSX_ATTRIBUTE_INITIALIZER_CLAUSE,
+    [
+      Some(SyntaxElement::Token(eq_token)),
+      Some(SyntaxElement::Node(value.into_syntax())),
+    ],
+  ))
+}
+pub fn togi_jsx_closing_element(
+  l_angle_token: SyntaxToken,
+  slash_token: SyntaxToken,
+  r_angle_token: SyntaxToken,
+) -> TogiJsxClosingElementBuilder {
+  TogiJsxClosingElementBuilder {
+    l_angle_token,
+    slash_token,
+    r_angle_token,
+    name: None,
+  }
+}
+pub struct TogiJsxClosingElementBuilder {
+  l_angle_token: SyntaxToken,
+  slash_token: SyntaxToken,
+  r_angle_token: SyntaxToken,
+  name: Option<AnyTogiJsxTagName>,
+}
+impl TogiJsxClosingElementBuilder {
+  pub fn with_name(mut self, name: AnyTogiJsxTagName) -> Self {
+    self.name = Some(name);
+    self
+  }
+
+  pub fn build(self) -> TogiJsxClosingElement {
+    TogiJsxClosingElement::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_JSX_CLOSING_ELEMENT,
+      [
+        Some(SyntaxElement::Token(self.l_angle_token)),
+        Some(SyntaxElement::Token(self.slash_token)),
+        self
+          .name
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        Some(SyntaxElement::Token(self.r_angle_token)),
+      ],
+    ))
+  }
+}
+pub fn togi_jsx_closing_fragment(
+  l_angle_token: SyntaxToken,
+  slash_token: SyntaxToken,
+  r_angle_token: SyntaxToken,
+) -> TogiJsxClosingFragment {
+  TogiJsxClosingFragment::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_JSX_CLOSING_FRAGMENT,
+    [
+      Some(SyntaxElement::Token(l_angle_token)),
+      Some(SyntaxElement::Token(slash_token)),
+      Some(SyntaxElement::Token(r_angle_token)),
+    ],
+  ))
+}
+pub fn togi_jsx_element_expression(
+  opening_tag: TogiJsxOpeningElement,
+  children: TogiJsxChildList,
+  closing_tag: TogiJsxClosingElement,
+) -> TogiJsxElementExpression {
+  TogiJsxElementExpression::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_JSX_ELEMENT_EXPRESSION,
+    [
+      Some(SyntaxElement::Node(opening_tag.into_syntax())),
+      Some(SyntaxElement::Node(children.into_syntax())),
+      Some(SyntaxElement::Node(closing_tag.into_syntax())),
+    ],
+  ))
+}
+pub fn togi_jsx_expression_attribute_value(
+  l_curly_token: SyntaxToken,
+  expression: AnyTogiExpression,
+  r_curly_token: SyntaxToken,
+) -> TogiJsxExpressionAttributeValue {
+  TogiJsxExpressionAttributeValue::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_JSX_EXPRESSION_ATTRIBUTE_VALUE,
+    [
+      Some(SyntaxElement::Token(l_curly_token)),
+      Some(SyntaxElement::Node(expression.into_syntax())),
+      Some(SyntaxElement::Token(r_curly_token)),
+    ],
+  ))
+}
+pub fn togi_jsx_expression_child(
+  l_curly_token: SyntaxToken,
+  r_curly_token: SyntaxToken,
+) -> TogiJsxExpressionChildBuilder {
+  TogiJsxExpressionChildBuilder {
+    l_curly_token,
+    r_curly_token,
+    expression: None,
+  }
+}
+pub struct TogiJsxExpressionChildBuilder {
+  l_curly_token: SyntaxToken,
+  r_curly_token: SyntaxToken,
+  expression: Option<AnyTogiExpression>,
+}
+impl TogiJsxExpressionChildBuilder {
+  pub fn with_expression(mut self, expression: AnyTogiExpression) -> Self {
+    self.expression = Some(expression);
+    self
+  }
+
+  pub fn build(self) -> TogiJsxExpressionChild {
+    TogiJsxExpressionChild::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_JSX_EXPRESSION_CHILD,
+      [
+        Some(SyntaxElement::Token(self.l_curly_token)),
+        self
+          .expression
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        Some(SyntaxElement::Token(self.r_curly_token)),
+      ],
+    ))
+  }
+}
+pub fn togi_jsx_fragment_expression(
+  opening_tag: TogiJsxOpeningFragment,
+  children: TogiJsxChildList,
+  closing_tag: TogiJsxClosingFragment,
+) -> TogiJsxFragmentExpression {
+  TogiJsxFragmentExpression::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_JSX_FRAGMENT_EXPRESSION,
+    [
+      Some(SyntaxElement::Node(opening_tag.into_syntax())),
+      Some(SyntaxElement::Node(children.into_syntax())),
+      Some(SyntaxElement::Node(closing_tag.into_syntax())),
+    ],
+  ))
+}
+pub fn togi_jsx_member_name(
+  object: AnyTogiJsxTagName,
+  dot_token: SyntaxToken,
+  member: TogiJsxName,
+) -> TogiJsxMemberName {
+  TogiJsxMemberName::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_JSX_MEMBER_NAME,
+    [
+      Some(SyntaxElement::Node(object.into_syntax())),
+      Some(SyntaxElement::Token(dot_token)),
+      Some(SyntaxElement::Node(member.into_syntax())),
+    ],
+  ))
+}
+pub fn togi_jsx_name(value_token: SyntaxToken) -> TogiJsxName {
+  TogiJsxName::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_JSX_NAME, [
+    Some(SyntaxElement::Token(value_token)),
+  ]))
+}
+pub fn togi_jsx_namespace_name(
+  namespace: TogiJsxName,
+  colon_token: SyntaxToken,
+  name: TogiJsxName,
+) -> TogiJsxNamespaceName {
+  TogiJsxNamespaceName::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_JSX_NAMESPACE_NAME,
+    [
+      Some(SyntaxElement::Node(namespace.into_syntax())),
+      Some(SyntaxElement::Token(colon_token)),
+      Some(SyntaxElement::Node(name.into_syntax())),
+    ],
+  ))
+}
+pub fn togi_jsx_opening_element(
+  l_angle_token: SyntaxToken,
+  name: AnyTogiJsxTagName,
+  attributes: TogiJsxAttributeList,
+  r_angle_token: SyntaxToken,
+) -> TogiJsxOpeningElement {
+  TogiJsxOpeningElement::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_JSX_OPENING_ELEMENT,
+    [
+      Some(SyntaxElement::Token(l_angle_token)),
+      Some(SyntaxElement::Node(name.into_syntax())),
+      Some(SyntaxElement::Node(attributes.into_syntax())),
+      Some(SyntaxElement::Token(r_angle_token)),
+    ],
+  ))
+}
+pub fn togi_jsx_opening_fragment(
+  l_angle_token: SyntaxToken,
+  r_angle_token: SyntaxToken,
+) -> TogiJsxOpeningFragment {
+  TogiJsxOpeningFragment::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_JSX_OPENING_FRAGMENT,
+    [
+      Some(SyntaxElement::Token(l_angle_token)),
+      Some(SyntaxElement::Token(r_angle_token)),
+    ],
+  ))
+}
+pub fn togi_jsx_self_closing_element_expression(
+  l_angle_token: SyntaxToken,
+  name: AnyTogiJsxTagName,
+  attributes: TogiJsxAttributeList,
+  slash_token: SyntaxToken,
+  r_angle_token: SyntaxToken,
+) -> TogiJsxSelfClosingElementExpression {
+  TogiJsxSelfClosingElementExpression::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION,
+    [
+      Some(SyntaxElement::Token(l_angle_token)),
+      Some(SyntaxElement::Node(name.into_syntax())),
+      Some(SyntaxElement::Node(attributes.into_syntax())),
+      Some(SyntaxElement::Token(slash_token)),
+      Some(SyntaxElement::Token(r_angle_token)),
+    ],
+  ))
+}
+pub fn togi_jsx_spread_attribute(
+  l_curly_token: SyntaxToken,
+  dot3_token: SyntaxToken,
+  r_curly_token: SyntaxToken,
+) -> TogiJsxSpreadAttributeBuilder {
+  TogiJsxSpreadAttributeBuilder {
+    l_curly_token,
+    dot3_token,
+    r_curly_token,
+    argument: None,
+  }
+}
+pub struct TogiJsxSpreadAttributeBuilder {
+  l_curly_token: SyntaxToken,
+  dot3_token: SyntaxToken,
+  r_curly_token: SyntaxToken,
+  argument: Option<AnyTogiExpression>,
+}
+impl TogiJsxSpreadAttributeBuilder {
+  pub fn with_argument(mut self, argument: AnyTogiExpression) -> Self {
+    self.argument = Some(argument);
+    self
+  }
+
+  pub fn build(self) -> TogiJsxSpreadAttribute {
+    TogiJsxSpreadAttribute::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_JSX_SPREAD_ATTRIBUTE,
+      [
+        Some(SyntaxElement::Token(self.l_curly_token)),
+        Some(SyntaxElement::Token(self.dot3_token)),
+        self
+          .argument
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        Some(SyntaxElement::Token(self.r_curly_token)),
+      ],
+    ))
+  }
+}
+pub fn togi_jsx_string(value_token: SyntaxToken) -> TogiJsxString {
+  TogiJsxString::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_JSX_STRING, [
+    Some(SyntaxElement::Token(value_token)),
+  ]))
+}
+pub fn togi_jsx_text(value_token: SyntaxToken) -> TogiJsxText {
+  TogiJsxText::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_JSX_TEXT, [
+    Some(SyntaxElement::Token(value_token)),
+  ]))
+}
 pub fn togi_let_condition(
   let_token: SyntaxToken,
   pattern: AnyTogiPattern,
@@ -2284,6 +2579,30 @@ where
 {
   TogiItemList::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_ITEM_LIST,
+    items
+      .into_iter()
+      .map(|item| Some(item.into_syntax().into())),
+  ))
+}
+pub fn togi_jsx_attribute_list<I>(items: I) -> TogiJsxAttributeList
+where
+  I: IntoIterator<Item = AnyTogiJsxAttribute>,
+  I::IntoIter: ExactSizeIterator,
+{
+  TogiJsxAttributeList::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_JSX_ATTRIBUTE_LIST,
+    items
+      .into_iter()
+      .map(|item| Some(item.into_syntax().into())),
+  ))
+}
+pub fn togi_jsx_child_list<I>(items: I) -> TogiJsxChildList
+where
+  I: IntoIterator<Item = AnyTogiJsxChild>,
+  I::IntoIter: ExactSizeIterator,
+{
+  TogiJsxChildList::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_JSX_CHILD_LIST,
     items
       .into_iter()
       .map(|item| Some(item.into_syntax().into())),

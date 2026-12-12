@@ -62,6 +62,7 @@ const PUNCT: &[(&str, &str, &str)] = &[
   ("=>", "FAT_ARROW", "fat_arrow"),
   ("->", "THIN_ARROW", "thin_arrow"),
   ("#", "HASH", "hash"),
+  ("...", "DOT3", "dot3"),
 ];
 
 /// Reserved words: the language's own, the verification keywords of ADR-0029,
@@ -83,6 +84,9 @@ const LITERALS: &[&str] = &[
   "TOGI_STRING_HEAD",
   "TOGI_STRING_MIDDLE",
   "TOGI_STRING_TAIL",
+  "JSX_TEXT_LITERAL",
+  "JSX_STRING_LITERAL",
+  "JSX_IDENT",
 ];
 
 const TOKENS: &[&str] = &[

@@ -125,7 +125,7 @@ fn parse_variant_pattern(p: &mut TogiParser) -> CompletedMarker {
 /// identifier other than `_`, or a keyword used as a name, such as the
 /// `type` field of a tagged variant (`{ type: 'chat', .. }`). `mut` is
 /// excluded: it starts an identifier pattern instead.
-fn at_named_field(p: &TogiParser) -> bool {
+fn at_named_field(p: &mut TogiParser) -> bool {
   ((p.at(IDENT) && p.cur_text() != "_")
     || (TogiSyntaxKind::from_keyword(p.cur_text()).is_some() && p.cur_text() != "mut"))
     && p.lookahead(1) == T![:]

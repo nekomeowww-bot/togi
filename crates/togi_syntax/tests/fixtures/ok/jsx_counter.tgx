@@ -1,0 +1,9 @@
+// Reduced from the syntax tour's Counter: no `pub`, no record parameter
+// type and no `-> Jsx` return type, because those tickets are not finished.
+fn Counter(props) {
+  let (count, setCount) = useState(props.initial)
+  useEffect(fn() { document.title = '{props.label}: {count}' }, [count])
+  <button onClick={fn() = setCount(count + 1)}>
+    {props.label}: {count}
+  </button>
+}

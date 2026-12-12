@@ -2,6 +2,7 @@
 //! produce must match `togi.ungram`.
 
 mod expression;
+mod jsx;
 mod list;
 mod pattern;
 mod types;
@@ -391,7 +392,7 @@ fn parse_fn_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
 /// dotted or with arguments, followed by `::` (`Type::`, `Map<K, V>::`).
 /// A plain `name<T>(...)` is a generic function, not a method, so the angle
 /// brackets are skipped as a balanced run.
-fn at_method_receiver(p: &TogiParser) -> bool {
+fn at_method_receiver(p: &mut TogiParser) -> bool {
   if !p.at(IDENT) {
     return false;
   }

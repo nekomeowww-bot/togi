@@ -143,7 +143,7 @@ pub fn parse_field(p: &mut TogiParser) -> ParsedSyntax {
   Present(m.complete(p, TOGI_FIELD))
 }
 
-fn is_field_name_start(p: &TogiParser) -> bool {
+fn is_field_name_start(p: &mut TogiParser) -> bool {
   p.at(IDENT) || TogiSyntaxKind::from_keyword(p.cur_text()).is_some()
 }
 

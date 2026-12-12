@@ -59,6 +59,50 @@ impl TogiSyntaxKind {
       Self::COMMENT | Self::MULTILINE_COMMENT | Self::DOC_COMMENT
     )
   }
+
+  /// Whether this kind is a reserved word (the codegen keyword table).
+  #[must_use]
+  pub const fn is_keyword(self) -> bool {
+    matches!(
+      self,
+      Self::FN_KW
+        | Self::LET_KW
+        | Self::MUT_KW
+        | Self::IF_KW
+        | Self::ELSE_KW
+        | Self::MATCH_KW
+        | Self::FOR_KW
+        | Self::IN_KW
+        | Self::RETURN_KW
+        | Self::STRUCT_KW
+        | Self::ENUM_KW
+        | Self::TYPE_KW
+        | Self::EFFECT_KW
+        | Self::CTL_KW
+        | Self::HANDLE_KW
+        | Self::WITH_KW
+        | Self::IMPORT_KW
+        | Self::FROM_KW
+        | Self::EXPORT_KW
+        | Self::DEFAULT_KW
+        | Self::NEW_KW
+        | Self::UNSAFE_KW
+        | Self::SELF_KW
+        | Self::TRUE_KW
+        | Self::FALSE_KW
+        | Self::AWAIT_KW
+        | Self::TRY_KW
+        | Self::WHERE_KW
+        | Self::REQUIRES_KW
+        | Self::ENSURES_KW
+        | Self::INVARIANT_KW
+        | Self::DECREASES_KW
+        | Self::PUB_KW
+        | Self::CLASS_KW
+        | Self::IMPL_KW
+        | Self::AS_KW
+    )
+  }
 }
 
 impl SyntaxKind for TogiSyntaxKind {

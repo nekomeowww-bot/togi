@@ -19,6 +19,7 @@ use biome_parser::{
 
 use super::{
   expect_line_break,
+  jsx::{is_jsx_start, parse_jsx_tag},
   list::Delimited,
   parse_block,
   parse_contract_clauses,
@@ -59,13 +60,13 @@ const CONTINUATION: TokenSet<TogiSyntaxKind> = token_set![
 ];
 
 /// Whether a line break before the current token ends the expression.
-fn at_expression_end(p: &TogiParser) -> bool {
+fn at_expression_end(p: &mut TogiParser) -> bool {
   p.newlines_significant() && p.has_preceding_line_break() && !p.at_ts(CONTINUATION)
 }
 
 /// Whether the current token starts an operand (a primary, or a prefix
 /// operator applied to one).
-fn starts_operand(p: &TogiParser, lookahead: usize) -> bool {
+fn starts_operand(p: &mut TogiParser, lookahead: usize) -> bool {
   match p.lookahead(lookahead) {
     IDENT
     | TOGI_NUMBER_LITERAL
@@ -91,7 +92,7 @@ fn starts_operand(p: &TogiParser, lookahead: usize) -> bool {
 /// Inside `<...>` type arguments a `>` closes the brackets unless an operand
 /// follows it, in which case it is a `>` operator in a refinement predicate
 /// such as `Int where self > 0` (ADR-0029).
-fn at_type_argument_close(p: &TogiParser) -> bool {
+fn at_type_argument_close(p: &mut TogiParser) -> bool {
   p.at(T![>]) && p.in_type_arguments() && !starts_operand(p, 1)
 }
 
@@ -266,6 +267,7 @@ fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
     T![fn] if p.lookahead(1) == T!['('] => parse_closure(p),
     T![new] => parse_new(p),
     T![unsafe] => parse_unsafe_expression(p),
+    T![<] if is_jsx_start(p) => parse_jsx_tag(p, true),
     T![if] => parse_if_expression(p),
     T![match] => parse_match_expression(p),
     ERROR_TOKEN => literal(p, TOGI_BOGUS_EXPRESSION), // the lexer already reported it
@@ -283,7 +285,7 @@ pub(super) fn literal(p: &mut TogiParser, kind: TogiSyntaxKind) -> CompletedMark
 
 /// `'text {expr} text'`; the lexer splits it into a head, middle chunks and a
 /// tail.
-fn parse_template(p: &mut TogiParser) -> CompletedMarker {
+pub(super) fn parse_template(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(TOGI_STRING_HEAD);
   let elements = p.start();
