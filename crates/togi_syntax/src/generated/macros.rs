@@ -98,6 +98,22 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiLetStatement::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_LITERAL_PATTERN => {
+          let $pattern = $crate::TogiLiteralPattern::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_MATCH_ARM => {
+          let $pattern = $crate::TogiMatchArm::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_MATCH_EXPRESSION => {
+          let $pattern = $crate::TogiMatchExpression::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_MATCH_GUARD => {
+          let $pattern = $crate::TogiMatchGuard::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_MEMBER_EXPRESSION => {
           let $pattern = $crate::TogiMemberExpression::new_unchecked(node);
           $body
@@ -158,8 +174,20 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiRecordField::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_RECORD_PATTERN => {
+          let $pattern = $crate::TogiRecordPattern::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_RECORD_PATTERN_FIELD => {
+          let $pattern = $crate::TogiRecordPatternField::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_REFERENCE_TYPE => {
           let $pattern = $crate::TogiReferenceType::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_REST_PATTERN => {
+          let $pattern = $crate::TogiRestPattern::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_RETURN_STATEMENT => {
@@ -222,6 +250,10 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiVariantPatternArguments::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_VARIANT_PATTERN_FIELD => {
+          let $pattern = $crate::TogiVariantPatternField::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_WILDCARD_PATTERN => {
           let $pattern = $crate::TogiWildcardPattern::new_unchecked(node);
           $body
@@ -236,6 +268,10 @@ macro_rules! map_syntax_node {
         },
         $crate::TogiSyntaxKind::TOGI_BOGUS_ITEM => {
           let $pattern = $crate::TogiBogusItem::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_BOGUS_MATCH_ARM => {
+          let $pattern = $crate::TogiBogusMatchArm::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_BOGUS_PATTERN => {
@@ -262,6 +298,10 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiItemList::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_MATCH_ARM_LIST => {
+          let $pattern = $crate::TogiMatchArmList::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_PARAMETER_LIST => {
           let $pattern = $crate::TogiParameterList::new_unchecked(node);
           $body
@@ -276,6 +316,10 @@ macro_rules! map_syntax_node {
         },
         $crate::TogiSyntaxKind::TOGI_RECORD_MEMBER_LIST => {
           let $pattern = $crate::TogiRecordMemberList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_RECORD_PATTERN_FIELD_LIST => {
+          let $pattern = $crate::TogiRecordPatternFieldList::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_STATEMENT_LIST => {
@@ -296,6 +340,10 @@ macro_rules! map_syntax_node {
         },
         $crate::TogiSyntaxKind::TOGI_TYPE_NAME_LIST => {
           let $pattern = $crate::TogiTypeNameList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_VARIANT_PATTERN_FIELD_LIST => {
+          let $pattern = $crate::TogiVariantPatternFieldList::new_unchecked(node);
           $body
         },
         _ => unreachable!(),

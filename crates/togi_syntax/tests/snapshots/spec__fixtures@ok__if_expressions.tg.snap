@@ -161,7 +161,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/if_expressions.tg
                       0: IDENT@284..288 "Some" [] []
                   1: TOGI_VARIANT_PATTERN_ARGUMENTS@288..296
                     0: L_PAREN@288..289 "(" [] []
-                    1: TOGI_PATTERN_LIST@289..294
+                    1: TOGI_VARIANT_PATTERN_FIELD_LIST@289..294
                       0: TOGI_IDENTIFIER_PATTERN@289..294
                         0: (empty)
                         1: TOGI_NAME@289..294

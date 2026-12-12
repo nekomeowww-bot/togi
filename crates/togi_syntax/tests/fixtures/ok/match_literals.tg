@@ -1,0 +1,31 @@
+// Literal patterns: numbers (including negative ones), strings, booleans.
+fn classify(x) = match x {
+  0 => 'zero'
+  -1 => 'minus one'
+  -2.5 => 'negative fraction'
+  0xFF => 'big'
+  'yes' => 'affirmative'
+  true => 'on'
+  false => 'off'
+  _ => 'other'
+}
+
+// Literals nested in a tuple pattern.
+fn second(pair) = match pair {
+  (-1, 'x') => 1
+  (true, _) => 2
+  _ => 3
+}
+
+// Literals nested in a variant pattern.
+fn wrapped(opt) = match opt {
+  Some(-1) => 'minus'
+  Some('mid') => 'middle'
+  _ => 'else'
+}
+
+// A literal as a record field pattern.
+fn pingSeq(event) = match event {
+  { type: 'ping', seq: -1 } => 'first ping'
+  _ => 'other'
+}

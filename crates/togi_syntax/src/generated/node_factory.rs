@@ -351,6 +351,102 @@ impl TogiLetStatementBuilder {
     ))
   }
 }
+pub fn togi_literal_pattern(value_token: SyntaxToken) -> TogiLiteralPatternBuilder {
+  TogiLiteralPatternBuilder {
+    value_token,
+    minus_token: None,
+  }
+}
+pub struct TogiLiteralPatternBuilder {
+  value_token: SyntaxToken,
+  minus_token: Option<SyntaxToken>,
+}
+impl TogiLiteralPatternBuilder {
+  pub fn with_minus_token(mut self, minus_token: SyntaxToken) -> Self {
+    self.minus_token = Some(minus_token);
+    self
+  }
+
+  pub fn build(self) -> TogiLiteralPattern {
+    TogiLiteralPattern::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_LITERAL_PATTERN,
+      [
+        self.minus_token.map(|token| SyntaxElement::Token(token)),
+        Some(SyntaxElement::Token(self.value_token)),
+      ],
+    ))
+  }
+}
+pub fn togi_match_arm(
+  pattern: AnyTogiPattern,
+  fat_arrow_token: SyntaxToken,
+  body: AnyTogiExpression,
+) -> TogiMatchArmBuilder {
+  TogiMatchArmBuilder {
+    pattern,
+    fat_arrow_token,
+    body,
+    guard: None,
+    comma_token: None,
+  }
+}
+pub struct TogiMatchArmBuilder {
+  pattern: AnyTogiPattern,
+  fat_arrow_token: SyntaxToken,
+  body: AnyTogiExpression,
+  guard: Option<TogiMatchGuard>,
+  comma_token: Option<SyntaxToken>,
+}
+impl TogiMatchArmBuilder {
+  pub fn with_guard(mut self, guard: TogiMatchGuard) -> Self {
+    self.guard = Some(guard);
+    self
+  }
+
+  pub fn with_comma_token(mut self, comma_token: SyntaxToken) -> Self {
+    self.comma_token = Some(comma_token);
+    self
+  }
+
+  pub fn build(self) -> TogiMatchArm {
+    TogiMatchArm::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_MATCH_ARM, [
+      Some(SyntaxElement::Node(self.pattern.into_syntax())),
+      self
+        .guard
+        .map(|token| SyntaxElement::Node(token.into_syntax())),
+      Some(SyntaxElement::Token(self.fat_arrow_token)),
+      Some(SyntaxElement::Node(self.body.into_syntax())),
+      self.comma_token.map(|token| SyntaxElement::Token(token)),
+    ]))
+  }
+}
+pub fn togi_match_expression(
+  match_token: SyntaxToken,
+  subject: AnyTogiExpression,
+  l_curly_token: SyntaxToken,
+  arms: TogiMatchArmList,
+  r_curly_token: SyntaxToken,
+) -> TogiMatchExpression {
+  TogiMatchExpression::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_MATCH_EXPRESSION,
+    [
+      Some(SyntaxElement::Token(match_token)),
+      Some(SyntaxElement::Node(subject.into_syntax())),
+      Some(SyntaxElement::Token(l_curly_token)),
+      Some(SyntaxElement::Node(arms.into_syntax())),
+      Some(SyntaxElement::Token(r_curly_token)),
+    ],
+  ))
+}
+pub fn togi_match_guard(if_token: SyntaxToken, condition: AnyTogiExpression) -> TogiMatchGuard {
+  TogiMatchGuard::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_MATCH_GUARD,
+    [
+      Some(SyntaxElement::Token(if_token)),
+      Some(SyntaxElement::Node(condition.into_syntax())),
+    ],
+  ))
+}
 pub fn togi_member_expression(
   object: AnyTogiExpression,
   dot_token: SyntaxToken,
@@ -580,6 +676,34 @@ pub fn togi_record_field(
     ],
   ))
 }
+pub fn togi_record_pattern(
+  l_curly_token: SyntaxToken,
+  fields: TogiRecordPatternFieldList,
+  r_curly_token: SyntaxToken,
+) -> TogiRecordPattern {
+  TogiRecordPattern::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_RECORD_PATTERN,
+    [
+      Some(SyntaxElement::Token(l_curly_token)),
+      Some(SyntaxElement::Node(fields.into_syntax())),
+      Some(SyntaxElement::Token(r_curly_token)),
+    ],
+  ))
+}
+pub fn togi_record_pattern_field(
+  key: AnyTogiRecordKey,
+  colon_token: SyntaxToken,
+  pattern: AnyTogiPattern,
+) -> TogiRecordPatternField {
+  TogiRecordPatternField::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_RECORD_PATTERN_FIELD,
+    [
+      Some(SyntaxElement::Node(key.into_syntax())),
+      Some(SyntaxElement::Token(colon_token)),
+      Some(SyntaxElement::Node(pattern.into_syntax())),
+    ],
+  ))
+}
 pub fn togi_reference_type(names: TogiTypeNameList) -> TogiReferenceTypeBuilder {
   TogiReferenceTypeBuilder {
     names,
@@ -607,6 +731,12 @@ impl TogiReferenceTypeBuilder {
       ],
     ))
   }
+}
+pub fn togi_rest_pattern(dot2_token: SyntaxToken) -> TogiRestPattern {
+  TogiRestPattern::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_REST_PATTERN,
+    [Some(SyntaxElement::Token(dot2_token))],
+  ))
 }
 pub fn togi_return_statement(return_token: SyntaxToken) -> TogiReturnStatementBuilder {
   TogiReturnStatementBuilder {
@@ -790,7 +920,7 @@ impl TogiVariantPatternBuilder {
 }
 pub fn togi_variant_pattern_arguments(
   l_paren_token: SyntaxToken,
-  fields: TogiPatternList,
+  fields: TogiVariantPatternFieldList,
   r_paren_token: SyntaxToken,
 ) -> TogiVariantPatternArguments {
   TogiVariantPatternArguments::unwrap_cast(SyntaxNode::new_detached(
@@ -799,6 +929,20 @@ pub fn togi_variant_pattern_arguments(
       Some(SyntaxElement::Token(l_paren_token)),
       Some(SyntaxElement::Node(fields.into_syntax())),
       Some(SyntaxElement::Token(r_paren_token)),
+    ],
+  ))
+}
+pub fn togi_variant_pattern_field(
+  name: TogiName,
+  colon_token: SyntaxToken,
+  pattern: AnyTogiPattern,
+) -> TogiVariantPatternField {
+  TogiVariantPatternField::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_VARIANT_PATTERN_FIELD,
+    [
+      Some(SyntaxElement::Node(name.into_syntax())),
+      Some(SyntaxElement::Token(colon_token)),
+      Some(SyntaxElement::Node(pattern.into_syntax())),
     ],
   ))
 }
@@ -857,6 +1001,18 @@ where
 {
   TogiItemList::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_ITEM_LIST,
+    items
+      .into_iter()
+      .map(|item| Some(item.into_syntax().into())),
+  ))
+}
+pub fn togi_match_arm_list<I>(items: I) -> TogiMatchArmList
+where
+  I: IntoIterator<Item = AnyTogiMatchArm>,
+  I::IntoIter: ExactSizeIterator,
+{
+  TogiMatchArmList::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_MATCH_ARM_LIST,
     items
       .into_iter()
       .map(|item| Some(item.into_syntax().into())),
@@ -937,6 +1093,27 @@ where
   let length = items.len() + separators.len();
   TogiRecordMemberList::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_RECORD_MEMBER_LIST,
+    (0 .. length).map(|index| {
+      if index % 2 == 0 {
+        Some(items.next()?.into_syntax().into())
+      } else {
+        Some(separators.next()?.into())
+      }
+    }),
+  ))
+}
+pub fn togi_record_pattern_field_list<I, S>(items: I, separators: S) -> TogiRecordPatternFieldList
+where
+  I: IntoIterator<Item = AnyTogiRecordPatternField>,
+  I::IntoIter: ExactSizeIterator,
+  S: IntoIterator<Item = TogiSyntaxToken>,
+  S::IntoIter: ExactSizeIterator,
+{
+  let mut items = items.into_iter();
+  let mut separators = separators.into_iter();
+  let length = items.len() + separators.len();
+  TogiRecordPatternFieldList::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_RECORD_PATTERN_FIELD_LIST,
     (0 .. length).map(|index| {
       if index % 2 == 0 {
         Some(items.next()?.into_syntax().into())
@@ -1033,6 +1210,27 @@ where
     }),
   ))
 }
+pub fn togi_variant_pattern_field_list<I, S>(items: I, separators: S) -> TogiVariantPatternFieldList
+where
+  I: IntoIterator<Item = AnyTogiVariantPatternField>,
+  I::IntoIter: ExactSizeIterator,
+  S: IntoIterator<Item = TogiSyntaxToken>,
+  S::IntoIter: ExactSizeIterator,
+{
+  let mut items = items.into_iter();
+  let mut separators = separators.into_iter();
+  let length = items.len() + separators.len();
+  TogiVariantPatternFieldList::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_VARIANT_PATTERN_FIELD_LIST,
+    (0 .. length).map(|index| {
+      if index % 2 == 0 {
+        Some(items.next()?.into_syntax().into())
+      } else {
+        Some(separators.next()?.into())
+      }
+    }),
+  ))
+}
 pub fn togi_bogus<I>(slots: I) -> TogiBogus
 where
   I: IntoIterator<Item = Option<SyntaxElement>>,
@@ -1057,6 +1255,16 @@ where
 {
   TogiBogusItem::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_BOGUS_ITEM,
+    slots,
+  ))
+}
+pub fn togi_bogus_match_arm<I>(slots: I) -> TogiBogusMatchArm
+where
+  I: IntoIterator<Item = Option<SyntaxElement>>,
+  I::IntoIter: ExactSizeIterator,
+{
+  TogiBogusMatchArm::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_BOGUS_MATCH_ARM,
     slots,
   ))
 }

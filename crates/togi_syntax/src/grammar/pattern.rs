@@ -1,10 +1,18 @@
-//! Patterns: what `let`, `if let` and `for` bind. Ticket 04 scope is the
-//! wildcard, identifiers (optionally `mut`), tuples and simple variant calls
-//! such as `Some(x)`; ticket 05 adds literals, named fields and records.
+//! Patterns: what `let`, `let … else`, `if let`, `for` and `match` arms
+//! bind.
 //!
-//! A bare name with no arguments is an identifier pattern, so a nullary
-//! variant written bare (`None`) binds as an identifier for now; a name
-//! followed by `(` or `::` is a variant pattern.
+//! A bare name with no arguments is an identifier pattern, also for a
+//! nullary variant such as `None` or `Empty`: the parser cannot resolve
+//! names, so name resolution later decides whether it binds or refers to a
+//! variant. A name followed by `(` or `::` is a variant pattern.
+//!
+//! Variant and record fields bind by name (ADR-0008): `Rect(width, height)`
+//! puns, `Rect(width: w)` renames and `Rect(width, ..)` ignores the rest.
+//! A variant argument that is not a named field is a plain pattern — a
+//! nested pattern, or the payload of a newtype or type test such as
+//! `String(text)`. Whether a plain identifier punns or binds positionally
+//! depends on the variant's declared fields, which only resolution knows,
+//! so the parser keeps it as a plain pattern.
 
 use biome_parser::{
   CompletedMarker,
@@ -19,7 +27,10 @@ use super::{expression::parse_path_segment_list, list::Delimited, parse_name};
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
 )]
-use crate::{TogiSyntaxKind::*, parser::TogiParser};
+use crate::{
+  TogiSyntaxKind::{self, *},
+  parser::TogiParser,
+};
 
 pub fn parse_pattern(p: &mut TogiParser) -> ParsedSyntax {
   let marker = match p.cur() {
@@ -30,7 +41,11 @@ pub fn parse_pattern(p: &mut TogiParser) -> ParsedSyntax {
     },
     IDENT if p.lookahead(1) == T!['('] || p.lookahead(1) == T![::] => parse_variant_pattern(p),
     T![mut] | IDENT => parse_identifier_pattern(p),
+    TOGI_NUMBER_LITERAL | TOGI_STRING_LITERAL | T![true] | T![false] => parse_literal_pattern(p),
+    T![-] if p.lookahead(1) == TOGI_NUMBER_LITERAL => parse_literal_pattern(p),
     T!['('] => parse_tuple_pattern(p),
+    T!['{'] => parse_record_pattern(p),
+    T![..] => parse_rest_pattern(p),
     _ => return Absent,
   };
   Present(marker)
@@ -44,6 +59,18 @@ fn parse_identifier_pattern(p: &mut TogiParser) -> CompletedMarker {
   }
   parse_name(p).or_add_diagnostic(p, |p, range| expected_node("name", range, p));
   m.complete(p, TOGI_IDENTIFIER_PATTERN)
+}
+
+/// A number, string or boolean literal, with an optional `-` before a
+/// number. The caller has checked the token (and, after `-`, that a number
+/// follows).
+fn parse_literal_pattern(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  if p.at(T![-]) {
+    p.bump(T![-]);
+  }
+  p.bump_any();
+  m.complete(p, TOGI_LITERAL_PATTERN)
 }
 
 /// `(a, b)`; a parenthesised single pattern is a one-element tuple pattern.
@@ -64,6 +91,13 @@ fn parse_tuple_pattern(p: &mut TogiParser) -> CompletedMarker {
   m.complete(p, TOGI_TUPLE_PATTERN)
 }
 
+/// `..`
+fn parse_rest_pattern(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T![..]);
+  m.complete(p, TOGI_REST_PATTERN)
+}
+
 /// `Some(x)`, `Shape::Circle(radius)`, `Shape::Empty`
 fn parse_variant_pattern(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
@@ -73,11 +107,11 @@ fn parse_variant_pattern(p: &mut TogiParser) -> CompletedMarker {
     p.bump(T!['(']);
     p.with_newlines(false, |p| {
       Delimited {
-        list_kind: TOGI_PATTERN_LIST,
+        list_kind: TOGI_VARIANT_PATTERN_FIELD_LIST,
         close: T![')'],
         element_name: "pattern",
         bogus_kind: TOGI_BOGUS_PATTERN,
-        parse_element: parse_pattern,
+        parse_element: parse_variant_pattern_field,
       }
       .parse_list(p);
     });
@@ -85,4 +119,79 @@ fn parse_variant_pattern(p: &mut TogiParser) -> CompletedMarker {
     arguments.complete(p, TOGI_VARIANT_PATTERN_ARGUMENTS);
   }
   m.complete(p, TOGI_VARIANT_PATTERN)
+}
+
+/// Whether the current token can be a field name in `name: pattern`: an
+/// identifier other than `_`, or a keyword used as a name, such as the
+/// `type` field of a tagged variant (`{ type: 'chat', .. }`). `mut` is
+/// excluded: it starts an identifier pattern instead.
+fn at_named_field(p: &TogiParser) -> bool {
+  ((p.at(IDENT) && p.cur_text() != "_")
+    || (TogiSyntaxKind::from_keyword(p.cur_text()).is_some() && p.cur_text() != "mut"))
+    && p.lookahead(1) == T![:]
+}
+
+/// A field name: an identifier, or a keyword remapped as one, as with
+/// member names after `.`.
+fn parse_field_name(p: &mut TogiParser) {
+  if p.at(IDENT) {
+    parse_name(p).ok();
+  } else {
+    let m = p.start();
+    p.bump_remap(IDENT);
+    m.complete(p, TOGI_NAME);
+  }
+}
+
+/// One variant argument: a named field `width: w`, or any plain pattern.
+fn parse_variant_pattern_field(p: &mut TogiParser) -> ParsedSyntax {
+  if at_named_field(p) {
+    let m = p.start();
+    parse_field_name(p);
+    p.bump(T![:]);
+    parse_pattern(p).or_add_diagnostic(p, |p, range| expected_node("pattern", range, p));
+    return Present(m.complete(p, TOGI_VARIANT_PATTERN_FIELD));
+  }
+  parse_pattern(p)
+}
+
+/// `{ name, name: renamed, .. }`
+fn parse_record_pattern(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T!['{']);
+  p.with_newlines(false, |p| {
+    Delimited {
+      list_kind: TOGI_RECORD_PATTERN_FIELD_LIST,
+      close: T!['}'],
+      element_name: "record pattern field",
+      bogus_kind: TOGI_BOGUS_PATTERN,
+      parse_element: parse_record_pattern_field,
+    }
+    .parse_list(p);
+  });
+  p.expect(T!['}']);
+  m.complete(p, TOGI_RECORD_PATTERN)
+}
+
+/// One record field: `key: pattern`, or a shorthand (`name`, `mut name`,
+/// `_`) or `..`. A shorthand binds the field of the same name.
+fn parse_record_pattern_field(p: &mut TogiParser) -> ParsedSyntax {
+  let named = at_named_field(p) || (p.at(TOGI_STRING_LITERAL) && p.lookahead(1) == T![:]);
+  if named {
+    let m = p.start();
+    if p.at(TOGI_STRING_LITERAL) {
+      let key = p.start();
+      p.bump_any();
+      key.complete(p, TOGI_STRING_LITERAL_EXPRESSION);
+    } else {
+      parse_field_name(p);
+    }
+    p.bump(T![:]);
+    parse_pattern(p).or_add_diagnostic(p, |p, range| expected_node("pattern", range, p));
+    return Present(m.complete(p, TOGI_RECORD_PATTERN_FIELD));
+  }
+  match p.cur() {
+    IDENT | T![mut] | T![..] => parse_pattern(p),
+    _ => Absent,
+  }
 }

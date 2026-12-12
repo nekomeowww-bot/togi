@@ -1,0 +1,61 @@
+// Patterns in `let`, `if let` and `for` use the same grammar as match arms.
+
+// Record destructuring: punning, renaming and `..` rest.
+fn greet(user) {
+  let { name, age: years, .. } = user
+  'hello {name}, {years}'
+}
+
+// Nested tuples, a wildcard and a `mut` binding.
+fn parts(pair) {
+  let (a, (mut b, _)) = pair
+  b = b + a
+  b
+}
+
+// A record pattern in `let … else`.
+fn heading(user) {
+  let { name } = user else {
+    return 'anon'
+  }
+  name
+}
+
+// A variant pattern holding a record pattern, in `if let`.
+fn label(opt) {
+  if let Some({ text, .. }) = opt {
+    text
+  } else {
+    'none'
+  }
+}
+
+// A tuple pattern in `for`.
+fn total(entries) {
+  let mut sum = 0
+  for (key, value) in entries {
+    sum = sum + value
+  }
+  sum
+}
+
+// A string key and a `mut` shorthand field in a record pattern.
+fn contentType(headers) {
+  let { 'Content-Type': contentType, mut extra, .. } = headers
+  extra = contentType
+  extra
+}
+
+// A wildcard as a record field pattern.
+fn named(user) = match user {
+  { name: _ } => 'named'
+  _ => 'anon'
+}
+
+// A bare name is an identifier pattern until resolution, so bare `None`
+// binds here; a qualified nullary variant is a variant pattern.
+fn isNone(opt) = match opt {
+  None => 'bare'
+  Option::None => 'qualified'
+  Some(value) => value
+}

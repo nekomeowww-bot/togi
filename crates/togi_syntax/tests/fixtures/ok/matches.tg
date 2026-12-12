@@ -1,0 +1,65 @@
+// `match` is an expression, like `if`. Arms are separated by newlines; a
+// `-1` arm after another arm is its own arm, not a subtraction.
+fn sign(x) = match x {
+  0 => 'zero'
+  -1 => 'minus one'
+  _ => if x > 0 { 'positive' } else { 'negative' }
+}
+
+fn area(shape) = match shape {
+  Circle(radius) => Math.PI * radius * radius
+  Rect(width, height) => width * height
+  Shape::Empty => 0
+}
+
+// Arms can carry a guard, and commas separate arms on one line.
+fn classify(x) = match x {
+  0 => 'zero',
+  n if n > 0 => 'positive',
+  n if n < 0 => 'negative',
+}
+
+// A guard can be a type-predicate call (ADR-0019).
+fn describe(element) = match element {
+  value if isValidElement(value) => 'element'
+  _ => 'other'
+}
+
+// A trailing comma is accepted, and a match can be the value of a `let`.
+fn sizes(shape) {
+  let area = match shape {
+    Rect(width, height) => width * height,
+    _ => 0,
+  }
+  area
+}
+
+// As a statement. An arm body starting with `{` is a record literal, as
+// everywhere in expression position.
+fn respond(result) {
+  match result {
+    Ok(user) => { name: user.name }
+    Err(_) => { name: 'anon' }
+  }
+}
+
+// The subject can be a call chain; a match can nest in an arm body.
+fn current(id) = match loadUser(id).await {
+  Ok(user) => user
+  Err(_) => fallback
+}
+
+fn nested(x, y) = match x {
+  0 => match y {
+    0 => 'both zero'
+    _ => 'x zero'
+  }
+  _ => 'x'
+}
+
+// Decoding `Unknown`: a record pattern whose fields test literal and type.
+fn parseMessage(data) = match data {
+  { type: 'chat', text: String(text) } => Some(Chat(text))
+  { type: 'ping' } => Some(Ping)
+  _ => None
+}

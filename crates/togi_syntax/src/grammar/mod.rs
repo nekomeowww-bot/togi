@@ -39,7 +39,7 @@ pub fn parse_module(p: &mut TogiParser) {
 }
 
 /// Reports a second statement or item on the same line (ADR-0008).
-fn expect_line_break(p: &mut TogiParser, what: &str, end: TogiSyntaxKind) {
+pub fn expect_line_break(p: &mut TogiParser, what: &str, end: TogiSyntaxKind) {
   if !p.at(EOF) && !p.at(end) && !p.has_preceding_line_break() {
     p.error(p.err_builder(
       format!("expected a line break after the {what}"),
