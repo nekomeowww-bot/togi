@@ -360,7 +360,7 @@ impl TogiEffectRow {
     )
   }
 
-  pub fn with_effects(self, element: AnyTogiEffectRowEffects) -> Self {
+  pub fn with_effects(self, element: TogiEffectList) -> Self {
     Self::unwrap_cast(
       self
         .syntax

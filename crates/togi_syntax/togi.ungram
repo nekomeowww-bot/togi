@@ -82,21 +82,18 @@ TogiReturnType =
   '->'
   ty: AnyTogiType
 
-// with Async, Js   (ADR-0007), or with Async + Js as in effect aliases
+// with Async, Js   (ADR-0007): rows are comma-separated only; `+` appears
+// only in effect aliases (TogiEffectSum below).
 TogiEffectRow =
   'with'
-  effects: AnyTogiEffectRowEffects
-
-AnyTogiEffectRowEffects =
-  TogiEffectList
-  | TogiEffectSum
+  effects: TogiEffectList
 
 // Async, Js
 TogiEffectList = items: TogiNamedEffectList
 
 TogiNamedEffectList = (TogiEffect (',' TogiEffect)* ','?)
 
-// Async + Js + Log
+// Async + Js + Log (effect aliases only)
 TogiEffectSum =
   left: AnyTogiEffectTerm
   '+'

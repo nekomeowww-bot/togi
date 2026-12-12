@@ -257,7 +257,7 @@ pub fn togi_effect_list(items: TogiNamedEffectList) -> TogiEffectList {
     [Some(SyntaxElement::Node(items.into_syntax()))],
   ))
 }
-pub fn togi_effect_row(with_token: SyntaxToken, effects: AnyTogiEffectRowEffects) -> TogiEffectRow {
+pub fn togi_effect_row(with_token: SyntaxToken, effects: TogiEffectList) -> TogiEffectRow {
   TogiEffectRow::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_EFFECT_ROW, [
     Some(SyntaxElement::Token(with_token)),
     Some(SyntaxElement::Node(effects.into_syntax())),

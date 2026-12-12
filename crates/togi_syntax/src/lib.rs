@@ -89,14 +89,29 @@ impl Parse {
 pub fn parse(source: &str, file_kind: FileKind) -> Parse {
   let mut parser = parser::TogiParser::new(source, file_kind);
   grammar::parse_module(&mut parser);
-  let (events, diagnostics, trivia) = parser.finish();
+  let parser::Finished {
+    events,
+    diagnostics,
+    trivia,
+    mut fixes,
+  } = parser.finish();
   let mut sink = LosslessTreeSink::<TogiLanguage, TogiSyntaxFactory>::new(source, &trivia);
   process(&mut sink, events, diagnostics);
   let (root, diagnostics) = sink.finish();
-  Parse {
-    root,
-    diagnostics: diagnostics.into_iter().map(SyntaxDiagnostic::new).collect(),
-  }
+  let diagnostics = diagnostics
+    .into_iter()
+    .map(|diagnostic| {
+      let mut diagnostic_fixes = Vec::new();
+      if let Some(position) = fixes
+        .iter()
+        .position(|(range, _)| Some(*range) == diagnostic.span())
+      {
+        diagnostic_fixes.push(fixes.remove(position).1);
+      }
+      SyntaxDiagnostic::new(diagnostic, diagnostic_fixes)
+    })
+    .collect();
+  Parse { root, diagnostics }
 }
 
 /// Crate name.

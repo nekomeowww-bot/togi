@@ -526,7 +526,7 @@ impl SyntaxFactory for TogiSyntaxFactory {
         }
         slots.next_slot();
         if let Some(element) = &current_element {
-          if AnyTogiEffectRowEffects::can_cast(element.kind()) {
+          if TogiEffectList::can_cast(element.kind()) {
             slots.mark_present();
             current_element = elements.next();
           }

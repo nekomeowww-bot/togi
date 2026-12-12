@@ -804,7 +804,7 @@ impl TogiEffectRow {
     support::required_token(&self.syntax, 0usize)
   }
 
-  pub fn effects(&self) -> SyntaxResult<AnyTogiEffectRowEffects> {
+  pub fn effects(&self) -> SyntaxResult<TogiEffectList> {
     support::required_node(&self.syntax, 1usize)
   }
 }
@@ -819,7 +819,7 @@ impl Serialize for TogiEffectRow {
 #[derive(Serialize)]
 pub struct TogiEffectRowFields {
   pub with_token: SyntaxResult<SyntaxToken>,
-  pub effects: SyntaxResult<AnyTogiEffectRowEffects>,
+  pub effects: SyntaxResult<TogiEffectList>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiEffectSum {
@@ -4035,26 +4035,6 @@ impl AnyTogiContractClause {
   pub fn as_togi_requires_clause(&self) -> Option<&TogiRequiresClause> {
     match &self {
       AnyTogiContractClause::TogiRequiresClause(item) => Some(item),
-      _ => None,
-    }
-  }
-}
-#[derive(Clone, PartialEq, Eq, Hash, Serialize)]
-pub enum AnyTogiEffectRowEffects {
-  TogiEffectList(TogiEffectList),
-  TogiEffectSum(TogiEffectSum),
-}
-impl AnyTogiEffectRowEffects {
-  pub fn as_togi_effect_list(&self) -> Option<&TogiEffectList> {
-    match &self {
-      AnyTogiEffectRowEffects::TogiEffectList(item) => Some(item),
-      _ => None,
-    }
-  }
-
-  pub fn as_togi_effect_sum(&self) -> Option<&TogiEffectSum> {
-    match &self {
-      AnyTogiEffectRowEffects::TogiEffectSum(item) => Some(item),
       _ => None,
     }
   }
@@ -8797,70 +8777,6 @@ impl From<AnyTogiContractClause> for SyntaxElement {
     node.into()
   }
 }
-impl From<TogiEffectList> for AnyTogiEffectRowEffects {
-  fn from(node: TogiEffectList) -> AnyTogiEffectRowEffects {
-    AnyTogiEffectRowEffects::TogiEffectList(node)
-  }
-}
-impl From<TogiEffectSum> for AnyTogiEffectRowEffects {
-  fn from(node: TogiEffectSum) -> AnyTogiEffectRowEffects {
-    AnyTogiEffectRowEffects::TogiEffectSum(node)
-  }
-}
-impl AstNode for AnyTogiEffectRowEffects {
-  type Language = Language;
-
-  const KIND_SET: SyntaxKindSet<Language> = TogiEffectList::KIND_SET.union(TogiEffectSum::KIND_SET);
-
-  fn can_cast(kind: SyntaxKind) -> bool {
-    matches!(kind, TOGI_EFFECT_LIST | TOGI_EFFECT_SUM)
-  }
-
-  fn cast(syntax: SyntaxNode) -> Option<Self> {
-    let res = match syntax.kind() {
-      TOGI_EFFECT_LIST => AnyTogiEffectRowEffects::TogiEffectList(TogiEffectList { syntax }),
-      TOGI_EFFECT_SUM => AnyTogiEffectRowEffects::TogiEffectSum(TogiEffectSum { syntax }),
-      _ => return None,
-    };
-    Some(res)
-  }
-
-  fn syntax(&self) -> &SyntaxNode {
-    match self {
-      AnyTogiEffectRowEffects::TogiEffectList(it) => &it.syntax,
-      AnyTogiEffectRowEffects::TogiEffectSum(it) => &it.syntax,
-    }
-  }
-
-  fn into_syntax(self) -> SyntaxNode {
-    match self {
-      AnyTogiEffectRowEffects::TogiEffectList(it) => it.syntax,
-      AnyTogiEffectRowEffects::TogiEffectSum(it) => it.syntax,
-    }
-  }
-}
-impl std::fmt::Debug for AnyTogiEffectRowEffects {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    match self {
-      AnyTogiEffectRowEffects::TogiEffectList(it) => std::fmt::Debug::fmt(it, f),
-      AnyTogiEffectRowEffects::TogiEffectSum(it) => std::fmt::Debug::fmt(it, f),
-    }
-  }
-}
-impl From<AnyTogiEffectRowEffects> for SyntaxNode {
-  fn from(n: AnyTogiEffectRowEffects) -> SyntaxNode {
-    match n {
-      AnyTogiEffectRowEffects::TogiEffectList(it) => it.into(),
-      AnyTogiEffectRowEffects::TogiEffectSum(it) => it.into(),
-    }
-  }
-}
-impl From<AnyTogiEffectRowEffects> for SyntaxElement {
-  fn from(n: AnyTogiEffectRowEffects) -> SyntaxElement {
-    let node: SyntaxNode = n.into();
-    node.into()
-  }
-}
 impl From<TogiEffect> for AnyTogiEffectTerm {
   fn from(node: TogiEffect) -> AnyTogiEffectTerm {
     AnyTogiEffectTerm::TogiEffect(node)
@@ -10155,11 +10071,6 @@ impl std::fmt::Display for AnyTogiAttributeArgument {
   }
 }
 impl std::fmt::Display for AnyTogiContractClause {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    std::fmt::Display::fmt(self.syntax(), f)
-  }
-}
-impl std::fmt::Display for AnyTogiEffectRowEffects {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
   }
