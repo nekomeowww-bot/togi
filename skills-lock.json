@@ -1,0 +1,26 @@
+{
+  "skills": {
+    "ablation": {
+      "commit": "4afa0c5e99edd2c49e19c639467a59be9b61e711",
+      "computedHash": "d3fc559a6e2cf91f3c0e7ce88180f3912d441fdcf71bc57d2401d01a3e473fea",
+      "skillPath": "skills/ablation/SKILL.md",
+      "source": "kwaa/skills",
+      "sourceType": "github"
+    },
+    "kwaa-typescript-best-practices": {
+      "commit": "4afa0c5e99edd2c49e19c639467a59be9b61e711",
+      "computedHash": "d0ab2481f30cdc18f76230ef7620857e202b40ddade3026d36603396ed5f41c3",
+      "skillPath": "skills/kwaa-typescript-best-practices/SKILL.md",
+      "source": "kwaa/skills",
+      "sourceType": "github"
+    },
+    "kwaa-typescript-infra": {
+      "commit": "4afa0c5e99edd2c49e19c639467a59be9b61e711",
+      "computedHash": "35796dbcfd280e07c2151751a8be128848df02b48e68193b9dc21f72bf65c67e",
+      "skillPath": "skills/kwaa-typescript-infra/SKILL.md",
+      "source": "kwaa/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
