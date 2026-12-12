@@ -29,6 +29,7 @@ TogiBogusExpression = SyntaxElement*
 TogiBogusStatement = SyntaxElement*
 TogiBogusType = SyntaxElement*
 TogiBogusPattern = SyntaxElement*
+TogiBogusMatchArm = SyntaxElement*
 
 // A `.tg` / `.tgx` file.
 TogiModule =
@@ -299,22 +300,34 @@ TogiAssignmentStatement =
   value: AnyTogiExpression
 
 // ---------------------------------------------------------------------------
-// Patterns (ticket 04 stub; ticket 05 adds literals, fields and records)
+// Patterns
 
 AnyTogiPattern =
   TogiWildcardPattern
   | TogiIdentifierPattern
+  | TogiLiteralPattern
   | TogiTuplePattern
   | TogiVariantPattern
+  | TogiRecordPattern
+  | TogiRestPattern
   | TogiBogusPattern
 
 // The lexer emits `_` as an identifier; the parser checks the text.
 TogiWildcardPattern = value: 'ident'
 
-// mut? name
+// mut? name. A bare name with no arguments is always this node, also for a
+// nullary variant such as `None` or `Empty`: the parser cannot resolve
+// names, so name resolution later decides whether it binds or refers to a
+// variant. A name followed by `(` or `::` is a variant pattern instead.
 TogiIdentifierPattern =
   'mut'?
   name: TogiName
+
+// 1, -1, 'a', true. Strings are plain literals here, without interpolation;
+// a leading `-` is part of the pattern and applies to numbers only.
+TogiLiteralPattern =
+  '-'?
+  value: ('togi_number_literal' | 'togi_string_literal' | 'true' | 'false')
 
 // (a, b)
 TogiTuplePattern =
@@ -322,17 +335,62 @@ TogiTuplePattern =
   elements: TogiPatternList
   ')'
 
-// Some(x), Shape::Circle(radius), Shape::Empty (qualified, no arguments)
+TogiPatternList = (AnyTogiPattern (',' AnyTogiPattern)* ','?)
+
+// Some(x), Shape::Circle(radius), Shape::Empty (qualified, no arguments),
+// String(text) (a type-test pattern)
 TogiVariantPattern =
   segments: TogiPathSegmentList
   arguments: TogiVariantPatternArguments?
 
 TogiVariantPatternArguments =
   '('
-  fields: TogiPatternList
+  fields: TogiVariantPatternFieldList
   ')'
 
-TogiPatternList = (AnyTogiPattern (',' AnyTogiPattern)* ','?)
+TogiVariantPatternFieldList =
+  (AnyTogiVariantPatternField (',' AnyTogiVariantPatternField)* ','?)
+
+// A named field binds by name (`width: w`); any other pattern is a plain
+// element: a punned field name (`width`), a nested pattern, or the single
+// argument of a newtype or type test. Which of these it is depends on the
+// variant's fields, which only resolution knows.
+AnyTogiVariantPatternField =
+  TogiVariantPatternField
+  | AnyTogiPattern
+
+// width: w
+TogiVariantPatternField =
+  name: TogiName
+  ':'
+  pattern: AnyTogiPattern
+
+// { type: 'chat', text: String(text) }, { name, .. }
+TogiRecordPattern =
+  '{'
+  fields: TogiRecordPatternFieldList
+  '}'
+
+TogiRecordPatternFieldList =
+  (AnyTogiRecordPatternField (',' AnyTogiRecordPatternField)* ','?)
+
+// Shorthand fields pun (`name` binds the field of the same name) and rest
+// ignores the remaining fields; anything else needs an explicit key.
+AnyTogiRecordPatternField =
+  TogiRecordPatternField
+  | TogiIdentifierPattern
+  | TogiWildcardPattern
+  | TogiRestPattern
+  | TogiBogusPattern
+
+// name: renamed, 'Content-Type': value
+TogiRecordPatternField =
+  key: AnyTogiRecordKey
+  ':'
+  pattern: AnyTogiPattern
+
+// ..
+TogiRestPattern = '..'
 
 // ---------------------------------------------------------------------------
 // Expressions
@@ -360,6 +418,7 @@ AnyTogiExpression =
   | TogiRangeExpression
   | TogiPipeExpression
   | TogiIfExpression
+  | TogiMatchExpression
   | TogiBogusExpression
 
 TogiNumberLiteralExpression = value: 'togi_number_literal'
@@ -556,6 +615,40 @@ TogiElseClause =
 AnyTogiElseBody =
   TogiBlockExpression
   | TogiIfExpression
+
+// match subject { pattern => body, pattern if guard => body }
+// Arms are separated by newlines; a comma after an arm is accepted. A body
+// is an expression, so one starting with `{` is a record literal, as
+// everywhere in expression position.
+TogiMatchExpression =
+  'match'
+  subject: AnyTogiExpression
+  '{'
+  arms: TogiMatchArmList
+  '}'
+
+TogiMatchArmList = AnyTogiMatchArm*
+
+AnyTogiMatchArm =
+  TogiMatchArm
+  | TogiBogusMatchArm
+
+TogiMatchArm =
+  pattern: AnyTogiPattern
+  guard: TogiMatchGuard?
+  '=>'
+  body: AnyTogiArmBody
+  ','?
+
+// After `=>`, `{` starts a block; a record value is written `({ … })`.
+AnyTogiArmBody =
+  AnyTogiExpression
+  | TogiBlockExpression
+
+// if condition
+TogiMatchGuard =
+  'if'
+  condition: AnyTogiExpression
 
 // ---------------------------------------------------------------------------
 // Types

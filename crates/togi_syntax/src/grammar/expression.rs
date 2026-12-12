@@ -11,12 +11,14 @@ use biome_parser::{
   Parser,
   TokenSet,
   diagnostic::expected_node,
-  parse_lists::ParseSeparatedList,
+  parse_lists::{ParseNodeList, ParseSeparatedList},
+  parse_recovery::{ParseRecoveryTokenSet, RecoveryResult},
   parsed_syntax::ParsedSyntax::{self, Absent, Present},
   token_set,
 };
 
 use super::{
+  expect_line_break,
   list::Delimited,
   parse_block,
   parse_contract_clauses,
@@ -263,6 +265,7 @@ fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
     T![fn] if p.lookahead(1) == T!['('] => parse_closure(p),
     T![new] => parse_new(p),
     T![if] => parse_if_expression(p),
+    T![match] => parse_match_expression(p),
     ERROR_TOKEN => literal(p, TOGI_BOGUS_EXPRESSION), // the lexer already reported it
     _ => return Absent,
   };
@@ -517,5 +520,96 @@ fn parse_if_condition(p: &mut TogiParser) {
   } else {
     parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
     m.complete(p, TOGI_EXPRESSION_CONDITION);
+  }
+}
+
+/// `match subject { pattern (if guard)? => body }`; like `if`, an
+/// expression. The subject stops before the `{` that opens the arms,
+/// because a block is not an infix or postfix continuation. Inside the
+/// braces line breaks are significant again, whatever the context outside
+/// is, so that arms stay separated by newlines (and a `-1` arm is not glued
+/// to the body before it).
+fn parse_match_expression(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T![match]);
+  parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  if p.at(T!['{']) {
+    p.bump(T!['{']);
+    p.with_newlines(true, |p| MatchArmList.parse_list(p));
+  } else {
+    p.error(p.err_builder("expected `{` to start the match arms", p.cur_range()));
+  }
+  p.expect(T!['}']);
+  m.complete(p, TOGI_MATCH_EXPRESSION)
+}
+
+struct MatchArmList;
+
+impl ParseNodeList for MatchArmList {
+  type Kind = TogiSyntaxKind;
+  type Parser<'source> = TogiParser<'source>;
+
+  const LIST_KIND: Self::Kind = TOGI_MATCH_ARM_LIST;
+
+  fn parse_element(&mut self, p: &mut Self::Parser<'_>) -> ParsedSyntax {
+    parse_match_arm(p)
+  }
+
+  fn is_at_list_end(&self, p: &mut Self::Parser<'_>) -> bool {
+    p.at(T!['}']) || p.at(EOF)
+  }
+
+  fn recover(&mut self, p: &mut Self::Parser<'_>, parsed: ParsedSyntax) -> RecoveryResult {
+    // Recovery stops at the next line break, so a broken arm never swallows
+    // the arms after it.
+    parsed.or_recover_with_token_set(
+      p,
+      &ParseRecoveryTokenSet::new(TOGI_BOGUS_MATCH_ARM, token_set![T!['}']])
+        .enable_recovery_on_line_break(),
+      |p, range| expected_node("match arm", range, p),
+    )
+  }
+}
+
+/// `pattern (if guard)? => body`. The body is an expression, so one that
+/// starts with `{` is a record literal, as everywhere in expression
+/// position.
+fn parse_match_arm(p: &mut TogiParser) -> ParsedSyntax {
+  if p.at(T!['}']) || p.at(EOF) {
+    return Absent;
+  }
+  let m = p.start();
+  if parse_pattern(p).is_absent() {
+    p.error(expected_node("pattern", p.cur_range(), p));
+    if !p.at(T![=>]) {
+      // Let the list recover: skip the rest of this arm's line as bogus.
+      m.abandon(p);
+      return Absent;
+    }
+  }
+  if p.at(T![if]) {
+    let guard = p.start();
+    p.bump(T![if]);
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    guard.complete(p, TOGI_MATCH_GUARD);
+  }
+  p.expect(T![=>]);
+  parse_arm_body(p);
+  // A comma after an arm (including a trailing one) separates arms on one
+  // line; without one, the next arm must start on a new line. The comma
+  // belongs to the arm node, so the arm list holds nothing but arms.
+  if !p.eat(T![,]) {
+    expect_line_break(p, "match arm", T!['}']);
+  }
+  Present(m.complete(p, TOGI_MATCH_ARM))
+}
+
+/// The body after `=>`: `{` starts a block, anything else is an expression,
+/// so a record value is written `({ … })`.
+pub(super) fn parse_arm_body(p: &mut TogiParser) {
+  if p.at(T!['{']) {
+    parse_block(p);
+  } else {
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
   }
 }

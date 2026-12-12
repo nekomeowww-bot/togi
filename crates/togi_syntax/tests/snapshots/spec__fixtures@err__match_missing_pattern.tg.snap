@@ -1,0 +1,75 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn sign(x) = match x {\n  => 'zero'\n  _ => 'other'\n}\n"
+input_file: crates/togi_syntax/tests/fixtures/err/match_missing_pattern.tg
+---
+0: TOGI_MODULE@0..52
+  0: TOGI_ITEM_LIST@0..51
+    0: TOGI_FN_DECLARATION@0..51
+      0: (empty)
+      1: (empty)
+      2: (empty)
+      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@3..7
+        0: IDENT@3..7 "sign" [] []
+      6: (empty)
+      7: TOGI_PARAMETERS@7..11
+        0: L_PAREN@7..8 "(" [] []
+        1: TOGI_PARAMETER_LIST@8..9
+          0: TOGI_PARAMETER@8..9
+            0: TOGI_NAME@8..9
+              0: IDENT@8..9 "x" [] []
+            1: (empty)
+        2: R_PAREN@9..11 ")" [] [Whitespace(" ")]
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_EXPRESSION_BODY@11..51
+        0: EQ@11..13 "=" [] [Whitespace(" ")]
+        1: TOGI_MATCH_EXPRESSION@13..51
+          0: MATCH_KW@13..19 "match" [] [Whitespace(" ")]
+          1: TOGI_PATH_EXPRESSION@19..21
+            0: TOGI_PATH_SEGMENT_LIST@19..21
+              0: TOGI_NAME@19..21
+                0: IDENT@19..21 "x" [] [Whitespace(" ")]
+            1: (empty)
+          2: L_CURLY@21..22 "{" [] []
+          3: TOGI_MATCH_ARM_LIST@22..49
+            0: TOGI_MATCH_ARM@22..34
+              0: (empty)
+              1: (empty)
+              2: FAT_ARROW@22..28 "=>" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+              3: TOGI_STRING_LITERAL_EXPRESSION@28..34
+                0: TOGI_STRING_LITERAL@28..34 "'zero'" [] []
+              4: (empty)
+            1: TOGI_MATCH_ARM@34..49
+              0: TOGI_WILDCARD_PATTERN@34..39
+                0: IDENT@34..39 "_" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+              1: (empty)
+              2: FAT_ARROW@39..42 "=>" [] [Whitespace(" ")]
+              3: TOGI_STRING_LITERAL_EXPRESSION@42..49
+                0: TOGI_STRING_LITERAL@42..49 "'other'" [] []
+              4: (empty)
+          4: R_CURLY@49..51 "}" [Newline("\n")] []
+  1: EOF@51..52 "" [Newline("\n")] []
+
+## Diagnostics
+
+match_missing_pattern.tg:2:3 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Expected a pattern but instead found '=>'.
+  
+    1 │ fn sign(x) = match x {
+  > 2 │   => 'zero'
+      │   ^^
+    3 │   _ => 'other'
+    4 │ }
+  
+  i Expected a pattern here.
+  
+    1 │ fn sign(x) = match x {
+  > 2 │   => 'zero'
+      │   ^^
+    3 │   _ => 'other'
+    4 │ }

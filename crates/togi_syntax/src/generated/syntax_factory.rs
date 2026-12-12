@@ -22,6 +22,7 @@ impl SyntaxFactory for TogiSyntaxFactory {
       TOGI_BOGUS
       | TOGI_BOGUS_EXPRESSION
       | TOGI_BOGUS_ITEM
+      | TOGI_BOGUS_MATCH_ARM
       | TOGI_BOGUS_PATTERN
       | TOGI_BOGUS_STATEMENT
       | TOGI_BOGUS_TYPE => RawSyntaxNode::new(kind, children.into_iter().map(Some)),
@@ -1315,6 +1316,35 @@ impl SyntaxFactory for TogiSyntaxFactory {
         }
         slots.into_node(TOGI_LET_STATEMENT, children)
       },
+      TOGI_LITERAL_PATTERN => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<2usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [-] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if matches!(
+            element.kind(),
+            TOGI_NUMBER_LITERAL | TOGI_STRING_LITERAL | T![true] | T![false]
+          ) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_LITERAL_PATTERN.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_LITERAL_PATTERN, children)
+      },
       TOGI_LITERAL_TYPE => {
         let mut elements = (&children).into_iter();
         let mut slots: RawNodeSlots<1usize> = RawNodeSlots::default();
@@ -1333,6 +1363,120 @@ impl SyntaxFactory for TogiSyntaxFactory {
           return RawSyntaxNode::new(TOGI_LITERAL_TYPE.to_bogus(), children.into_iter().map(Some));
         }
         slots.into_node(TOGI_LITERAL_TYPE, children)
+      },
+      TOGI_MATCH_ARM => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<5usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if AnyTogiPattern::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiMatchGuard::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [=>] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if AnyTogiArmBody::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [,] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(TOGI_MATCH_ARM.to_bogus(), children.into_iter().map(Some));
+        }
+        slots.into_node(TOGI_MATCH_ARM, children)
+      },
+      TOGI_MATCH_EXPRESSION => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<5usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T![match] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if AnyTogiExpression::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['{'] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiMatchArmList::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['}'] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_MATCH_EXPRESSION.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_MATCH_EXPRESSION, children)
+      },
+      TOGI_MATCH_GUARD => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<2usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T![if] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if AnyTogiExpression::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(TOGI_MATCH_GUARD.to_bogus(), children.into_iter().map(Some));
+        }
+        slots.into_node(TOGI_MATCH_GUARD, children)
       },
       TOGI_MEMBER_EXPRESSION => {
         let mut elements = (&children).into_iter();
@@ -1824,6 +1968,72 @@ impl SyntaxFactory for TogiSyntaxFactory {
         }
         slots.into_node(TOGI_RECORD_FIELD, children)
       },
+      TOGI_RECORD_PATTERN => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['{'] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiRecordPatternFieldList::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['}'] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_RECORD_PATTERN.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_RECORD_PATTERN, children)
+      },
+      TOGI_RECORD_PATTERN_FIELD => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if AnyTogiRecordKey::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [:] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if AnyTogiPattern::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_RECORD_PATTERN_FIELD.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_RECORD_PATTERN_FIELD, children)
+      },
       TOGI_RECORD_TYPE => {
         let mut elements = (&children).into_iter();
         let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
@@ -1938,6 +2148,22 @@ impl SyntaxFactory for TogiSyntaxFactory {
           );
         }
         slots.into_node(TOGI_REQUIRES_CLAUSE, children)
+      },
+      TOGI_REST_PATTERN => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<1usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T![..] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(TOGI_REST_PATTERN.to_bogus(), children.into_iter().map(Some));
+        }
+        slots.into_node(TOGI_REST_PATTERN, children)
       },
       TOGI_RETURN_STATEMENT => {
         let mut elements = (&children).into_iter();
@@ -2613,7 +2839,7 @@ impl SyntaxFactory for TogiSyntaxFactory {
         }
         slots.next_slot();
         if let Some(element) = &current_element {
-          if TogiPatternList::can_cast(element.kind()) {
+          if TogiVariantPatternFieldList::can_cast(element.kind()) {
             slots.mark_present();
             current_element = elements.next();
           }
@@ -2633,6 +2859,39 @@ impl SyntaxFactory for TogiSyntaxFactory {
           );
         }
         slots.into_node(TOGI_VARIANT_PATTERN_ARGUMENTS, children)
+      },
+      TOGI_VARIANT_PATTERN_FIELD => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if TogiName::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [:] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if AnyTogiPattern::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_VARIANT_PATTERN_FIELD.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_VARIANT_PATTERN_FIELD, children)
       },
       TOGI_WILDCARD_PATTERN => {
         let mut elements = (&children).into_iter();
@@ -2681,6 +2940,7 @@ impl SyntaxFactory for TogiSyntaxFactory {
         true,
       ),
       TOGI_ITEM_LIST => Self::make_node_list_syntax(kind, children, AnyTogiItem::can_cast),
+      TOGI_MATCH_ARM_LIST => Self::make_node_list_syntax(kind, children, AnyTogiMatchArm::can_cast),
       TOGI_NAMED_EFFECT_LIST =>
         Self::make_separated_list_syntax(kind, children, TogiEffect::can_cast, T ! [,], true),
       TOGI_PARAMETER_LIST =>
@@ -2701,6 +2961,13 @@ impl SyntaxFactory for TogiSyntaxFactory {
         T ! [,],
         true,
       ),
+      TOGI_RECORD_PATTERN_FIELD_LIST => Self::make_separated_list_syntax(
+        kind,
+        children,
+        AnyTogiRecordPatternField::can_cast,
+        T ! [,],
+        true,
+      ),
       TOGI_STATEMENT_LIST =>
         Self::make_node_list_syntax(kind, children, AnyTogiStatement::can_cast),
       TOGI_TEMPLATE_ELEMENT_LIST =>
@@ -2717,6 +2984,13 @@ impl SyntaxFactory for TogiSyntaxFactory {
         Self::make_separated_list_syntax(kind, children, AnyTogiType::can_cast, T ! [|], false),
       TOGI_VARIANT_LIST =>
         Self::make_separated_list_syntax(kind, children, TogiEnumVariant::can_cast, T ! [,], true),
+      TOGI_VARIANT_PATTERN_FIELD_LIST => Self::make_separated_list_syntax(
+        kind,
+        children,
+        AnyTogiVariantPatternField::can_cast,
+        T ! [,],
+        true,
+      ),
       _ => unreachable!("Is {:?} a token?", kind),
     }
   }

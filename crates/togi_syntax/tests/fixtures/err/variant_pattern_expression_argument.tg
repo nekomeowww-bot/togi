@@ -1,0 +1,4 @@
+fn area(shape) = match shape {
+  Rect(1 + 2) => 0
+  _ => 1
+}
