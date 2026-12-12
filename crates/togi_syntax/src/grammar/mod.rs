@@ -22,7 +22,7 @@ use biome_rowan::TextRange;
 
 pub use self::expression::parse_expression;
 use self::{
-  expression::literal,
+  expression::{literal, parse_member_name},
   list::Delimited,
   pattern::parse_pattern,
   types::{parse_field, parse_reference_type, parse_type, parse_type_parameters},
@@ -568,8 +568,12 @@ fn parse_fn_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
   p.bump(T![fn]);
   if at_method_receiver(p) {
     parse_method_receiver(p).ok();
+    // Like `Type::name` in expressions, a method name may be a keyword
+    // (`fn Map::new()`, `fn Int::from(n)`).
+    parse_member_name(p);
+  } else {
+    parse_name(p).or_add_diagnostic(p, |p, range| expected_node("function name", range, p));
   }
-  parse_name(p).or_add_diagnostic(p, |p, range| expected_node("function name", range, p));
   parse_type_parameters(p).ok();
   parse_parameters(p);
   parse_return_type(p).ok();

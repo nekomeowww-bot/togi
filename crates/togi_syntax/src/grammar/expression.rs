@@ -322,7 +322,7 @@ fn parse_dot(p: &mut TogiParser, left: CompletedMarker) -> CompletedMarker {
 }
 
 /// A member name after `.`: any identifier or keyword, as in JavaScript.
-fn parse_member_name(p: &mut TogiParser) {
+pub(super) fn parse_member_name(p: &mut TogiParser) {
   if p.at(IDENT) || TogiSyntaxKind::from_keyword(p.cur_text()).is_some() {
     let m = p.start();
     p.bump_remap(IDENT);
@@ -542,11 +542,15 @@ pub(super) fn parse_path_segment_list(p: &mut TogiParser) -> CompletedMarker {
   parse_path_segment(p);
   while p.at(T![::]) && p.lookahead(1) != T![<] {
     p.bump(T![::]);
-    if !p.at(IDENT) && !p.at(T![self]) {
+    // After `::`, any keyword is a name, as after `.` (`Map::new`, `Int::from`).
+    if p.at(T![self]) {
+      literal(p, TOGI_SELF);
+    } else if p.at(IDENT) || TogiSyntaxKind::from_keyword(p.cur_text()).is_some() {
+      parse_member_name(p);
+    } else {
       p.error(expected_node("name", p.cur_range(), p));
       break;
     }
-    parse_path_segment(p);
   }
   segments.complete(p, TOGI_PATH_SEGMENT_LIST)
 }

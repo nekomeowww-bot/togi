@@ -1,5 +1,5 @@
-// Reduced from the syntax tour's Counter: no `pub`, no record parameter
-// type and no `-> Jsx` return type, because those tickets are not finished.
+// A minimal component: JSX as the last line of a block starts a new
+// statement (ADR-0008). The full Counter lives in `tour.tgx`.
 fn Counter(props) {
   let (count, setCount) = useState(props.initial)
   useEffect(fn() { document.title = '{props.label}: {count}' }, [count])
