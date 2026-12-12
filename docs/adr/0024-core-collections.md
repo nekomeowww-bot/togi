@@ -1,0 +1,10 @@
+# Core collections expose JavaScript's own methods; mutating ones need `let mut`
+
+togi's `Array`, `Map` and `String` are value types (ADR-0006) compiled to the JavaScript natives, and they expose JavaScript's own methods under the same names and semantics, so users never have to learn a parallel API. Methods that do not mutate (`map`, `filter`, `at`, `toSorted`, ...) are always available. Methods that mutate (`sort`, `push`, `splice`, `fill`, `Map.prototype.set`, ...) can only be called on a `let mut` binding, and value semantics are kept by copying when the value is aliased and still used later, as ADR-0006 already does; a pedantic lint points at each copy. `String` is immutable in JavaScript, so it has no such restriction.
+
+For arrays and maps that JavaScript keeps and mutates (three.js's `scene.children`), `JsArray<T>` and `JsMap<K, V>` are reference types over the same runtime objects: mutating them performs `Js` and is visible to everyone holding them. Because `.d.ts` does not say which kind an extern `T[]` is, function return values project to `Array<T>` (assumed fresh: `split`, `Object.keys`, `res.json()`) and property reads to `JsArray<T>` (assumed live), overridable in the `togi` field of `package.json`. Passing an `Array` to an extern parameter typed `readonly T[]` costs nothing; a mutable `T[]` parameter gets a copy unless the value is not used afterwards. Explicit conversions: `xs.toJs()` (a copy, elided when `xs` is dead afterwards), `Array::from(jsArray)` (a copy), and `unsafe { Array::fromJsUnchecked(jsArray) }` (no copy; the caller vouches that JavaScript keeps no reference).
+
+## Considered Options
+
+- **A curated, togi-specific method set**: rejected; users and language models reach for JavaScript's methods, and the only thing value semantics needs to prevent is mutation leaking through aliases, which the `let mut` rule already handles.
+- **Exposing the raw JavaScript array as `Array`**: rejected; `names.sort()` on a shared value would silently change it for every alias.
