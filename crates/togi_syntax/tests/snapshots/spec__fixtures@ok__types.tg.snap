@@ -8,13 +8,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
     0: TOGI_TYPE_ALIAS_DECLARATION@0..60
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@0..5 "type" [] [Whitespace(" ")]
-      4: TOGI_NAME@5..10
+      2: TYPE_KW@0..5 "type" [] [Whitespace(" ")]
+      3: TOGI_NAME@5..10
         0: IDENT@5..10 "User" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@10..12 "=" [] [Whitespace(" ")]
-      7: TOGI_RECORD_TYPE@12..60
+      4: (empty)
+      5: EQ@10..12 "=" [] [Whitespace(" ")]
+      6: TOGI_RECORD_TYPE@12..60
         0: L_CURLY@12..14 "{" [] [Whitespace(" ")]
         1: TOGI_FIELD_LIST@14..59
           0: TOGI_FIELD@14..21
@@ -58,26 +57,24 @@ input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
     1: TOGI_TYPE_ALIAS_DECLARATION@60..82
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@60..66 "type" [Newline("\n")] [Whitespace(" ")]
-      4: TOGI_NAME@66..78
+      2: TYPE_KW@60..66 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@66..78
         0: IDENT@66..78 "EmptyRecord" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@78..80 "=" [] [Whitespace(" ")]
-      7: TOGI_RECORD_TYPE@80..82
+      4: (empty)
+      5: EQ@78..80 "=" [] [Whitespace(" ")]
+      6: TOGI_RECORD_TYPE@80..82
         0: L_CURLY@80..81 "{" [] []
         1: TOGI_FIELD_LIST@81..81
         2: R_CURLY@81..82 "}" [] []
     2: TOGI_TYPE_ALIAS_DECLARATION@82..123
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@82..88 "type" [Newline("\n")] [Whitespace(" ")]
-      4: TOGI_NAME@88..94
+      2: TYPE_KW@82..88 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@88..94
         0: IDENT@88..94 "Align" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@94..96 "=" [] [Whitespace(" ")]
-      7: TOGI_UNION_TYPE@96..123
+      4: (empty)
+      5: EQ@94..96 "=" [] [Whitespace(" ")]
+      6: TOGI_UNION_TYPE@96..123
         0: TOGI_UNION_TYPE_LIST@96..123
           0: TOGI_LITERAL_TYPE@96..103
             0: TOGI_STRING_LITERAL@96..103 "'left'" [] [Whitespace(" ")]
@@ -90,13 +87,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
     3: TOGI_TYPE_ALIAS_DECLARATION@123..151
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@123..129 "type" [Newline("\n")] [Whitespace(" ")]
-      4: TOGI_NAME@129..140
+      2: TYPE_KW@123..129 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@129..140
         0: IDENT@129..140 "HttpStatus" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@140..142 "=" [] [Whitespace(" ")]
-      7: TOGI_UNION_TYPE@142..151
+      4: (empty)
+      5: EQ@140..142 "=" [] [Whitespace(" ")]
+      6: TOGI_UNION_TYPE@142..151
         0: TOGI_UNION_TYPE_LIST@142..151
           0: TOGI_LITERAL_TYPE@142..146
             0: TOGI_NUMBER_LITERAL@142..146 "200" [] [Whitespace(" ")]
@@ -106,13 +102,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
     4: TOGI_TYPE_ALIAS_DECLARATION@151..177
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@151..157 "type" [Newline("\n")] [Whitespace(" ")]
-      4: TOGI_NAME@157..162
+      2: TYPE_KW@151..157 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@157..162
         0: IDENT@157..162 "Pair" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@162..164 "=" [] [Whitespace(" ")]
-      7: TOGI_TUPLE_TYPE@164..177
+      4: (empty)
+      5: EQ@162..164 "=" [] [Whitespace(" ")]
+      6: TOGI_TUPLE_TYPE@164..177
         0: L_PAREN@164..165 "(" [] []
         1: TOGI_TUPLE_TYPE_ELEMENT_LIST@165..176
           0: TOGI_REFERENCE_TYPE@165..171
@@ -130,26 +125,24 @@ input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
     5: TOGI_TYPE_ALIAS_DECLARATION@177..195
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@177..183 "type" [Newline("\n")] [Whitespace(" ")]
-      4: TOGI_NAME@183..191
+      2: TYPE_KW@177..183 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@183..191
         0: IDENT@183..191 "Nothing" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@191..193 "=" [] [Whitespace(" ")]
-      7: TOGI_TUPLE_TYPE@193..195
+      4: (empty)
+      5: EQ@191..193 "=" [] [Whitespace(" ")]
+      6: TOGI_TUPLE_TYPE@193..195
         0: L_PAREN@193..194 "(" [] []
         1: TOGI_TUPLE_TYPE_ELEMENT_LIST@194..194
         2: R_PAREN@194..195 ")" [] []
     6: TOGI_TYPE_ALIAS_DECLARATION@195..216
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@195..201 "type" [Newline("\n")] [Whitespace(" ")]
-      4: TOGI_NAME@201..209
+      2: TYPE_KW@195..201 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@201..209
         0: IDENT@201..209 "Grouped" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@209..211 "=" [] [Whitespace(" ")]
-      7: TOGI_PARENTHESIZED_TYPE@211..216
+      4: (empty)
+      5: EQ@209..211 "=" [] [Whitespace(" ")]
+      6: TOGI_PARENTHESIZED_TYPE@211..216
         0: L_PAREN@211..212 "(" [] []
         1: TOGI_REFERENCE_TYPE@212..215
           0: TOGI_TYPE_NAME_LIST@212..215
@@ -160,13 +153,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
     7: TOGI_TYPE_ALIAS_DECLARATION@216..248
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@216..222 "type" [Newline("\n")] [Whitespace(" ")]
-      4: TOGI_NAME@222..229
+      2: TYPE_KW@216..222 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@222..229
         0: IDENT@222..229 "Nested" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@229..231 "=" [] [Whitespace(" ")]
-      7: TOGI_REFERENCE_TYPE@231..248
+      4: (empty)
+      5: EQ@229..231 "=" [] [Whitespace(" ")]
+      6: TOGI_REFERENCE_TYPE@231..248
         0: TOGI_TYPE_NAME_LIST@231..236
           0: TOGI_NAME@231..236
             0: IDENT@231..236 "Array" [] []
@@ -190,13 +182,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
     8: TOGI_TYPE_ALIAS_DECLARATION@248..282
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@248..254 "type" [Newline("\n")] [Whitespace(" ")]
-      4: TOGI_NAME@254..261
+      2: TYPE_KW@248..254 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@254..261
         0: IDENT@254..261 "Either" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@261..263 "=" [] [Whitespace(" ")]
-      7: TOGI_REFERENCE_TYPE@263..282
+      4: (empty)
+      5: EQ@261..263 "=" [] [Whitespace(" ")]
+      6: TOGI_REFERENCE_TYPE@263..282
         0: TOGI_TYPE_NAME_LIST@263..269
           0: TOGI_NAME@263..269
             0: IDENT@263..269 "Result" [] []
@@ -218,13 +209,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
     9: TOGI_TYPE_ALIAS_DECLARATION@282..326
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@282..288 "type" [Newline("\n")] [Whitespace(" ")]
-      4: TOGI_NAME@288..296
+      2: TYPE_KW@282..288 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@288..296
         0: IDENT@288..296 "Handler" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@296..298 "=" [] [Whitespace(" ")]
-      7: TOGI_FUNCTION_TYPE@298..326
+      4: (empty)
+      5: EQ@296..298 "=" [] [Whitespace(" ")]
+      6: TOGI_FUNCTION_TYPE@298..326
         0: FN_KW@298..300 "fn" [] []
         1: TOGI_FUNCTION_TYPE_PARAMETERS@300..306
           0: L_PAREN@300..301 "(" [] []
@@ -252,13 +242,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
     10: TOGI_TYPE_ALIAS_DECLARATION@326..366
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@326..332 "type" [Newline("\n")] [Whitespace(" ")]
-      4: TOGI_NAME@332..342
+      2: TYPE_KW@326..332 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@332..342
         0: IDENT@332..342 "Predicate" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@342..344 "=" [] [Whitespace(" ")]
-      7: TOGI_FUNCTION_TYPE@344..366
+      4: (empty)
+      5: EQ@342..344 "=" [] [Whitespace(" ")]
+      6: TOGI_FUNCTION_TYPE@344..366
         0: FN_KW@344..346 "fn" [] []
         1: TOGI_FUNCTION_TYPE_PARAMETERS@346..352
           0: L_PAREN@346..347 "(" [] []
@@ -286,13 +275,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
     11: TOGI_TYPE_ALIAS_DECLARATION@366..427
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@366..372 "type" [Newline("\n")] [Whitespace(" ")]
-      4: TOGI_NAME@372..381
+      2: TYPE_KW@366..372 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@372..381
         0: IDENT@372..381 "Callback" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@381..383 "=" [] [Whitespace(" ")]
-      7: TOGI_FUNCTION_TYPE@383..427
+      4: (empty)
+      5: EQ@381..383 "=" [] [Whitespace(" ")]
+      6: TOGI_FUNCTION_TYPE@383..427
         0: FN_KW@383..385 "fn" [] []
         1: TOGI_FUNCTION_TYPE_PARAMETERS@385..405
           0: L_PAREN@385..386 "(" [] []
@@ -342,13 +330,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
     12: TOGI_TYPE_ALIAS_DECLARATION@427..462
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@427..433 "type" [Newline("\n")] [Whitespace(" ")]
-      4: TOGI_NAME@433..442
+      2: TYPE_KW@427..433 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@433..442
         0: IDENT@433..442 "Positive" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@442..444 "=" [] [Whitespace(" ")]
-      7: TOGI_REFINEMENT_TYPE@444..462
+      4: (empty)
+      5: EQ@442..444 "=" [] [Whitespace(" ")]
+      6: TOGI_REFINEMENT_TYPE@444..462
         0: TOGI_REFERENCE_TYPE@444..448
           0: TOGI_TYPE_NAME_LIST@444..448
             0: TOGI_NAME@444..448
@@ -367,13 +354,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
     13: TOGI_TYPE_ALIAS_DECLARATION@462..503
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@462..468 "type" [Newline("\n")] [Whitespace(" ")]
-      4: TOGI_NAME@468..475
+      2: TYPE_KW@462..468 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@468..475
         0: IDENT@468..475 "Scores" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@475..477 "=" [] [Whitespace(" ")]
-      7: TOGI_REFERENCE_TYPE@477..503
+      4: (empty)
+      5: EQ@475..477 "=" [] [Whitespace(" ")]
+      6: TOGI_REFERENCE_TYPE@477..503
         0: TOGI_TYPE_NAME_LIST@477..482
           0: TOGI_NAME@477..482
             0: IDENT@477..482 "Array" [] []
@@ -400,13 +386,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
     14: TOGI_TYPE_ALIAS_DECLARATION@503..549
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: TYPE_KW@503..509 "type" [Newline("\n")] [Whitespace(" ")]
-      4: TOGI_NAME@509..516
+      2: TYPE_KW@503..509 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@509..516
         0: IDENT@509..516 "Lookup" [] [Whitespace(" ")]
-      5: (empty)
-      6: EQ@516..518 "=" [] [Whitespace(" ")]
-      7: TOGI_REFERENCE_TYPE@518..549
+      4: (empty)
+      5: EQ@516..518 "=" [] [Whitespace(" ")]
+      6: TOGI_REFERENCE_TYPE@518..549
         0: TOGI_TYPE_NAME_LIST@518..521
           0: TOGI_NAME@518..521
             0: IDENT@518..521 "Map" [] []

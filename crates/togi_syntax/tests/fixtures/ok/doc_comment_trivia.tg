@@ -1,0 +1,7 @@
+// Doc comments are trivia, so they can appear anywhere (ADR-0010).
+fn labelled() {
+  /** The value. */
+  let value = /** inline */ 1
+  /** Returned below. */
+  value
+}

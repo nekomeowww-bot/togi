@@ -8,13 +8,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
     0: TOGI_FN_DECLARATION@0..26
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@3..8
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..8
         0: IDENT@3..8 "chain" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@8..12
+      5: (empty)
+      6: TOGI_PARAMETERS@8..12
         0: L_PAREN@8..9 "(" [] []
         1: TOGI_PARAMETER_LIST@9..10
           0: TOGI_PARAMETER@9..10
@@ -22,10 +21,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
               0: IDENT@9..10 "x" [] []
             1: (empty)
         2: R_PAREN@10..12 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@12..26
+      10: TOGI_EXPRESSION_BODY@12..26
         0: EQ@12..14 "=" [] [Whitespace(" ")]
         1: TOGI_PROPAGATE_EXPRESSION@14..26
           0: TOGI_TRY_EXPRESSION@14..25
@@ -43,13 +42,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
     1: TOGI_FN_DECLARATION@26..56
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@26..30 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@30..38
+      2: FN_KW@26..30 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@30..38
         0: IDENT@30..38 "reversed" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@38..42
+      5: (empty)
+      6: TOGI_PARAMETERS@38..42
         0: L_PAREN@38..39 "(" [] []
         1: TOGI_PARAMETER_LIST@39..40
           0: TOGI_PARAMETER@39..40
@@ -57,10 +55,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
               0: IDENT@39..40 "x" [] []
             1: (empty)
         2: R_PAREN@40..42 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@42..56
+      10: TOGI_EXPRESSION_BODY@42..56
         0: EQ@42..44 "=" [] [Whitespace(" ")]
         1: TOGI_AWAIT_EXPRESSION@44..56
           0: TOGI_TRY_EXPRESSION@44..50
@@ -78,13 +76,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
     2: TOGI_FN_DECLARATION@56..104
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@56..60 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@60..65
+      2: FN_KW@56..60 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@60..65
         0: IDENT@60..65 "calls" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@65..69
+      5: (empty)
+      6: TOGI_PARAMETERS@65..69
         0: L_PAREN@65..66 "(" [] []
         1: TOGI_PARAMETER_LIST@66..67
           0: TOGI_PARAMETER@66..67
@@ -92,10 +89,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
               0: IDENT@66..67 "x" [] []
             1: (empty)
         2: R_PAREN@67..69 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@69..104
+      10: TOGI_EXPRESSION_BODY@69..104
         0: EQ@69..71 "=" [] [Whitespace(" ")]
         1: TOGI_MEMBER_EXPRESSION@71..104
           0: TOGI_CALL_EXPRESSION@71..98
@@ -157,20 +154,19 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
     3: TOGI_FN_DECLARATION@104..141
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@104..108 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@108..115
+      2: FN_KW@104..108 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@108..115
         0: IDENT@108..115 "promise" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@115..118
+      5: (empty)
+      6: TOGI_PARAMETERS@115..118
         0: L_PAREN@115..116 "(" [] []
         1: TOGI_PARAMETER_LIST@116..116
         2: R_PAREN@116..118 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@118..141
+      10: TOGI_EXPRESSION_BODY@118..141
         0: EQ@118..120 "=" [] [Whitespace(" ")]
         1: TOGI_CALL_EXPRESSION@120..141
           0: TOGI_MEMBER_EXPRESSION@120..131
@@ -203,13 +199,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
     4: TOGI_FN_DECLARATION@141..181
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@141..145 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@145..159
+      2: FN_KW@141..145 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@145..159
         0: IDENT@145..159 "keywordMembers" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@159..163
+      5: (empty)
+      6: TOGI_PARAMETERS@159..163
         0: L_PAREN@159..160 "(" [] []
         1: TOGI_PARAMETER_LIST@160..161
           0: TOGI_PARAMETER@160..161
@@ -217,10 +212,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
               0: IDENT@160..161 "x" [] []
             1: (empty)
         2: R_PAREN@161..163 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@163..181
+      10: TOGI_EXPRESSION_BODY@163..181
         0: EQ@163..165 "=" [] [Whitespace(" ")]
         1: TOGI_MEMBER_EXPRESSION@165..181
           0: TOGI_MEMBER_EXPRESSION@165..177
@@ -245,20 +240,19 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
     5: TOGI_FN_DECLARATION@181..219
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@181..185 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@185..190
+      2: FN_KW@181..185 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@185..190
         0: IDENT@185..190 "paths" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@190..193
+      5: (empty)
+      6: TOGI_PARAMETERS@190..193
         0: L_PAREN@190..191 "(" [] []
         1: TOGI_PARAMETER_LIST@191..191
         2: R_PAREN@191..193 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@193..219
+      10: TOGI_EXPRESSION_BODY@193..219
         0: EQ@193..195 "=" [] [Whitespace(" ")]
         1: TOGI_CALL_EXPRESSION@195..219
           0: TOGI_PATH_EXPRESSION@195..208
@@ -282,13 +276,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
     6: TOGI_FN_DECLARATION@219..265
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@219..223 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@223..232
+      2: FN_KW@219..223 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@223..232
         0: IDENT@223..232 "turbofish" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@232..236
+      5: (empty)
+      6: TOGI_PARAMETERS@232..236
         0: L_PAREN@232..233 "(" [] []
         1: TOGI_PARAMETER_LIST@233..234
           0: TOGI_PARAMETER@233..234
@@ -296,10 +289,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
               0: IDENT@233..234 "s" [] []
             1: (empty)
         2: R_PAREN@234..236 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@236..265
+      10: TOGI_EXPRESSION_BODY@236..265
         0: EQ@236..238 "=" [] [Whitespace(" ")]
         1: TOGI_CALL_EXPRESSION@238..265
           0: TOGI_PATH_EXPRESSION@238..262
@@ -340,20 +333,19 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
     7: TOGI_FN_DECLARATION@265..293
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@265..269 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@269..277
+      2: FN_KW@265..269 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@269..277
         0: IDENT@269..277 "receiver" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@277..280
+      5: (empty)
+      6: TOGI_PARAMETERS@277..280
         0: L_PAREN@277..278 "(" [] []
         1: TOGI_PARAMETER_LIST@278..278
         2: R_PAREN@278..280 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@280..293
+      10: TOGI_EXPRESSION_BODY@280..293
         0: EQ@280..282 "=" [] [Whitespace(" ")]
         1: TOGI_MEMBER_EXPRESSION@282..293
           0: TOGI_PATH_EXPRESSION@282..286

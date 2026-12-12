@@ -707,80 +707,6 @@ pub struct TogiContractClausesFields {
   pub items: TogiContractClauseList,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub struct TogiDocComment {
-  pub(crate) syntax: SyntaxNode,
-}
-impl TogiDocComment {
-  /// Create an AstNode from a SyntaxNode without checking its kind
-  ///
-  /// # Safety
-  /// This function must be guarded with a call to [AstNode::can_cast]
-  /// or a match on [SyntaxNode::kind]
-  #[inline]
-  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
-    Self { syntax }
-  }
-
-  pub fn as_fields(&self) -> TogiDocCommentFields {
-    TogiDocCommentFields {
-      value_token: self.value_token(),
-    }
-  }
-
-  pub fn value_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 0usize)
-  }
-}
-impl Serialize for TogiDocComment {
-  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-  where
-    S: Serializer,
-  {
-    self.as_fields().serialize(serializer)
-  }
-}
-#[derive(Serialize)]
-pub struct TogiDocCommentFields {
-  pub value_token: SyntaxResult<SyntaxToken>,
-}
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct TogiDocComments {
-  pub(crate) syntax: SyntaxNode,
-}
-impl TogiDocComments {
-  /// Create an AstNode from a SyntaxNode without checking its kind
-  ///
-  /// # Safety
-  /// This function must be guarded with a call to [AstNode::can_cast]
-  /// or a match on [SyntaxNode::kind]
-  #[inline]
-  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
-    Self { syntax }
-  }
-
-  pub fn as_fields(&self) -> TogiDocCommentsFields {
-    TogiDocCommentsFields {
-      items: self.items(),
-    }
-  }
-
-  pub fn items(&self) -> TogiDocCommentList {
-    support::list(&self.syntax, 0usize)
-  }
-}
-impl Serialize for TogiDocComments {
-  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-  where
-    S: Serializer,
-  {
-    self.as_fields().serialize(serializer)
-  }
-}
-#[derive(Serialize)]
-pub struct TogiDocCommentsFields {
-  pub items: TogiDocCommentList,
-}
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiEffect {
   pub(crate) syntax: SyntaxNode,
 }
@@ -1047,7 +973,6 @@ impl TogiEnumDeclaration {
 
   pub fn as_fields(&self) -> TogiEnumDeclarationFields {
     TogiEnumDeclarationFields {
-      doc_comments: self.doc_comments(),
       attributes: self.attributes(),
       export_token: self.export_token(),
       enum_token: self.enum_token(),
@@ -1059,40 +984,36 @@ impl TogiEnumDeclaration {
     }
   }
 
-  pub fn doc_comments(&self) -> Option<TogiDocComments> {
+  pub fn attributes(&self) -> Option<TogiAttributes> {
     support::node(&self.syntax, 0usize)
   }
 
-  pub fn attributes(&self) -> Option<TogiAttributes> {
-    support::node(&self.syntax, 1usize)
-  }
-
   pub fn export_token(&self) -> Option<SyntaxToken> {
-    support::token(&self.syntax, 2usize)
+    support::token(&self.syntax, 1usize)
   }
 
   pub fn enum_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 3usize)
+    support::required_token(&self.syntax, 2usize)
   }
 
   pub fn name(&self) -> SyntaxResult<TogiName> {
-    support::required_node(&self.syntax, 4usize)
+    support::required_node(&self.syntax, 3usize)
   }
 
   pub fn type_parameters(&self) -> Option<TogiTypeParameters> {
-    support::node(&self.syntax, 5usize)
+    support::node(&self.syntax, 4usize)
   }
 
   pub fn l_curly_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 6usize)
+    support::required_token(&self.syntax, 5usize)
   }
 
   pub fn variants(&self) -> TogiVariantList {
-    support::list(&self.syntax, 7usize)
+    support::list(&self.syntax, 6usize)
   }
 
   pub fn r_curly_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 8usize)
+    support::required_token(&self.syntax, 7usize)
   }
 }
 impl Serialize for TogiEnumDeclaration {
@@ -1105,7 +1026,6 @@ impl Serialize for TogiEnumDeclaration {
 }
 #[derive(Serialize)]
 pub struct TogiEnumDeclarationFields {
-  pub doc_comments: Option<TogiDocComments>,
   pub attributes: Option<TogiAttributes>,
   pub export_token: Option<SyntaxToken>,
   pub enum_token: SyntaxResult<SyntaxToken>,
@@ -1132,27 +1052,22 @@ impl TogiEnumVariant {
 
   pub fn as_fields(&self) -> TogiEnumVariantFields {
     TogiEnumVariantFields {
-      doc_comments: self.doc_comments(),
       attributes: self.attributes(),
       name: self.name(),
       fields: self.fields(),
     }
   }
 
-  pub fn doc_comments(&self) -> Option<TogiDocComments> {
+  pub fn attributes(&self) -> Option<TogiAttributes> {
     support::node(&self.syntax, 0usize)
   }
 
-  pub fn attributes(&self) -> Option<TogiAttributes> {
-    support::node(&self.syntax, 1usize)
-  }
-
   pub fn name(&self) -> SyntaxResult<TogiName> {
-    support::required_node(&self.syntax, 2usize)
+    support::required_node(&self.syntax, 1usize)
   }
 
   pub fn fields(&self) -> Option<TogiVariantFields> {
-    support::node(&self.syntax, 3usize)
+    support::node(&self.syntax, 2usize)
   }
 }
 impl Serialize for TogiEnumVariant {
@@ -1165,7 +1080,6 @@ impl Serialize for TogiEnumVariant {
 }
 #[derive(Serialize)]
 pub struct TogiEnumVariantFields {
-  pub doc_comments: Option<TogiDocComments>,
   pub attributes: Option<TogiAttributes>,
   pub name: SyntaxResult<TogiName>,
   pub fields: Option<TogiVariantFields>,
@@ -1353,7 +1267,6 @@ impl TogiFnDeclaration {
 
   pub fn as_fields(&self) -> TogiFnDeclarationFields {
     TogiFnDeclarationFields {
-      doc_comments: self.doc_comments(),
       attributes: self.attributes(),
       export_token: self.export_token(),
       fn_token: self.fn_token(),
@@ -1368,52 +1281,48 @@ impl TogiFnDeclaration {
     }
   }
 
-  pub fn doc_comments(&self) -> Option<TogiDocComments> {
+  pub fn attributes(&self) -> Option<TogiAttributes> {
     support::node(&self.syntax, 0usize)
   }
 
-  pub fn attributes(&self) -> Option<TogiAttributes> {
-    support::node(&self.syntax, 1usize)
-  }
-
   pub fn export_token(&self) -> Option<SyntaxToken> {
-    support::token(&self.syntax, 2usize)
+    support::token(&self.syntax, 1usize)
   }
 
   pub fn fn_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 3usize)
+    support::required_token(&self.syntax, 2usize)
   }
 
   pub fn receiver(&self) -> Option<TogiMethodReceiver> {
-    support::node(&self.syntax, 4usize)
+    support::node(&self.syntax, 3usize)
   }
 
   pub fn name(&self) -> SyntaxResult<TogiName> {
-    support::required_node(&self.syntax, 5usize)
+    support::required_node(&self.syntax, 4usize)
   }
 
   pub fn type_parameters(&self) -> Option<TogiTypeParameters> {
-    support::node(&self.syntax, 6usize)
+    support::node(&self.syntax, 5usize)
   }
 
   pub fn parameters(&self) -> SyntaxResult<TogiParameters> {
-    support::required_node(&self.syntax, 7usize)
+    support::required_node(&self.syntax, 6usize)
   }
 
   pub fn return_type(&self) -> Option<TogiReturnType> {
-    support::node(&self.syntax, 8usize)
+    support::node(&self.syntax, 7usize)
   }
 
   pub fn effects(&self) -> Option<TogiEffectRow> {
-    support::node(&self.syntax, 9usize)
+    support::node(&self.syntax, 8usize)
   }
 
   pub fn contracts(&self) -> Option<TogiContractClauses> {
-    support::node(&self.syntax, 10usize)
+    support::node(&self.syntax, 9usize)
   }
 
   pub fn body(&self) -> SyntaxResult<AnyTogiFunctionBody> {
-    support::required_node(&self.syntax, 11usize)
+    support::required_node(&self.syntax, 10usize)
   }
 }
 impl Serialize for TogiFnDeclaration {
@@ -1426,7 +1335,6 @@ impl Serialize for TogiFnDeclaration {
 }
 #[derive(Serialize)]
 pub struct TogiFnDeclarationFields {
-  pub doc_comments: Option<TogiDocComments>,
   pub attributes: Option<TogiAttributes>,
   pub export_token: Option<SyntaxToken>,
   pub fn_token: SyntaxResult<SyntaxToken>,
@@ -3175,7 +3083,6 @@ impl TogiStructDeclaration {
 
   pub fn as_fields(&self) -> TogiStructDeclarationFields {
     TogiStructDeclarationFields {
-      doc_comments: self.doc_comments(),
       attributes: self.attributes(),
       export_token: self.export_token(),
       struct_token: self.struct_token(),
@@ -3185,32 +3092,28 @@ impl TogiStructDeclaration {
     }
   }
 
-  pub fn doc_comments(&self) -> Option<TogiDocComments> {
+  pub fn attributes(&self) -> Option<TogiAttributes> {
     support::node(&self.syntax, 0usize)
   }
 
-  pub fn attributes(&self) -> Option<TogiAttributes> {
-    support::node(&self.syntax, 1usize)
-  }
-
   pub fn export_token(&self) -> Option<SyntaxToken> {
-    support::token(&self.syntax, 2usize)
+    support::token(&self.syntax, 1usize)
   }
 
   pub fn struct_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 3usize)
+    support::required_token(&self.syntax, 2usize)
   }
 
   pub fn name(&self) -> SyntaxResult<TogiName> {
-    support::required_node(&self.syntax, 4usize)
+    support::required_node(&self.syntax, 3usize)
   }
 
   pub fn type_parameters(&self) -> Option<TogiTypeParameters> {
-    support::node(&self.syntax, 5usize)
+    support::node(&self.syntax, 4usize)
   }
 
   pub fn fields(&self) -> Option<TogiStructFields> {
-    support::node(&self.syntax, 6usize)
+    support::node(&self.syntax, 5usize)
   }
 }
 impl Serialize for TogiStructDeclaration {
@@ -3223,7 +3126,6 @@ impl Serialize for TogiStructDeclaration {
 }
 #[derive(Serialize)]
 pub struct TogiStructDeclarationFields {
-  pub doc_comments: Option<TogiDocComments>,
   pub attributes: Option<TogiAttributes>,
   pub export_token: Option<SyntaxToken>,
   pub struct_token: SyntaxResult<SyntaxToken>,
@@ -3622,7 +3524,6 @@ impl TogiTypeAliasDeclaration {
 
   pub fn as_fields(&self) -> TogiTypeAliasDeclarationFields {
     TogiTypeAliasDeclarationFields {
-      doc_comments: self.doc_comments(),
       attributes: self.attributes(),
       export_token: self.export_token(),
       type_token: self.type_token(),
@@ -3633,36 +3534,32 @@ impl TogiTypeAliasDeclaration {
     }
   }
 
-  pub fn doc_comments(&self) -> Option<TogiDocComments> {
+  pub fn attributes(&self) -> Option<TogiAttributes> {
     support::node(&self.syntax, 0usize)
   }
 
-  pub fn attributes(&self) -> Option<TogiAttributes> {
-    support::node(&self.syntax, 1usize)
-  }
-
   pub fn export_token(&self) -> Option<SyntaxToken> {
-    support::token(&self.syntax, 2usize)
+    support::token(&self.syntax, 1usize)
   }
 
   pub fn type_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 3usize)
+    support::required_token(&self.syntax, 2usize)
   }
 
   pub fn name(&self) -> SyntaxResult<TogiName> {
-    support::required_node(&self.syntax, 4usize)
+    support::required_node(&self.syntax, 3usize)
   }
 
   pub fn type_parameters(&self) -> Option<TogiTypeParameters> {
-    support::node(&self.syntax, 5usize)
+    support::node(&self.syntax, 4usize)
   }
 
   pub fn eq_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 6usize)
+    support::required_token(&self.syntax, 5usize)
   }
 
   pub fn ty(&self) -> SyntaxResult<AnyTogiType> {
-    support::required_node(&self.syntax, 7usize)
+    support::required_node(&self.syntax, 6usize)
   }
 }
 impl Serialize for TogiTypeAliasDeclaration {
@@ -3675,7 +3572,6 @@ impl Serialize for TogiTypeAliasDeclaration {
 }
 #[derive(Serialize)]
 pub struct TogiTypeAliasDeclarationFields {
-  pub doc_comments: Option<TogiDocComments>,
   pub attributes: Option<TogiAttributes>,
   pub export_token: Option<SyntaxToken>,
   pub type_token: SyntaxResult<SyntaxToken>,
@@ -5377,95 +5273,6 @@ impl From<TogiContractClauses> for SyntaxElement {
     n.syntax.into()
   }
 }
-impl AstNode for TogiDocComment {
-  type Language = Language;
-
-  const KIND_SET: SyntaxKindSet<Language> =
-    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_DOC_COMMENT as u16));
-
-  fn can_cast(kind: SyntaxKind) -> bool {
-    kind == TOGI_DOC_COMMENT
-  }
-
-  fn cast(syntax: SyntaxNode) -> Option<Self> {
-    if Self::can_cast(syntax.kind()) {
-      Some(Self { syntax })
-    } else {
-      None
-    }
-  }
-
-  fn syntax(&self) -> &SyntaxNode {
-    &self.syntax
-  }
-
-  fn into_syntax(self) -> SyntaxNode {
-    self.syntax
-  }
-}
-impl std::fmt::Debug for TogiDocComment {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.debug_struct("TogiDocComment")
-      .field(
-        "value_token",
-        &support::DebugSyntaxResult(self.value_token()),
-      )
-      .finish()
-  }
-}
-impl From<TogiDocComment> for SyntaxNode {
-  fn from(n: TogiDocComment) -> SyntaxNode {
-    n.syntax
-  }
-}
-impl From<TogiDocComment> for SyntaxElement {
-  fn from(n: TogiDocComment) -> SyntaxElement {
-    n.syntax.into()
-  }
-}
-impl AstNode for TogiDocComments {
-  type Language = Language;
-
-  const KIND_SET: SyntaxKindSet<Language> =
-    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_DOC_COMMENTS as u16));
-
-  fn can_cast(kind: SyntaxKind) -> bool {
-    kind == TOGI_DOC_COMMENTS
-  }
-
-  fn cast(syntax: SyntaxNode) -> Option<Self> {
-    if Self::can_cast(syntax.kind()) {
-      Some(Self { syntax })
-    } else {
-      None
-    }
-  }
-
-  fn syntax(&self) -> &SyntaxNode {
-    &self.syntax
-  }
-
-  fn into_syntax(self) -> SyntaxNode {
-    self.syntax
-  }
-}
-impl std::fmt::Debug for TogiDocComments {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.debug_struct("TogiDocComments")
-      .field("items", &self.items())
-      .finish()
-  }
-}
-impl From<TogiDocComments> for SyntaxNode {
-  fn from(n: TogiDocComments) -> SyntaxNode {
-    n.syntax
-  }
-}
-impl From<TogiDocComments> for SyntaxElement {
-  fn from(n: TogiDocComments) -> SyntaxElement {
-    n.syntax.into()
-  }
-}
 impl AstNode for TogiEffect {
   type Language = Language;
 
@@ -5762,10 +5569,6 @@ impl std::fmt::Debug for TogiEnumDeclaration {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiEnumDeclaration")
       .field(
-        "doc_comments",
-        &support::DebugOptionalElement(self.doc_comments()),
-      )
-      .field(
         "attributes",
         &support::DebugOptionalElement(self.attributes()),
       )
@@ -5830,10 +5633,6 @@ impl AstNode for TogiEnumVariant {
 impl std::fmt::Debug for TogiEnumVariant {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiEnumVariant")
-      .field(
-        "doc_comments",
-        &support::DebugOptionalElement(self.doc_comments()),
-      )
       .field(
         "attributes",
         &support::DebugOptionalElement(self.attributes()),
@@ -6060,10 +5859,6 @@ impl AstNode for TogiFnDeclaration {
 impl std::fmt::Debug for TogiFnDeclaration {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiFnDeclaration")
-      .field(
-        "doc_comments",
-        &support::DebugOptionalElement(self.doc_comments()),
-      )
       .field(
         "attributes",
         &support::DebugOptionalElement(self.attributes()),
@@ -7894,10 +7689,6 @@ impl std::fmt::Debug for TogiStructDeclaration {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiStructDeclaration")
       .field(
-        "doc_comments",
-        &support::DebugOptionalElement(self.doc_comments()),
-      )
-      .field(
         "attributes",
         &support::DebugOptionalElement(self.attributes()),
       )
@@ -8341,10 +8132,6 @@ impl AstNode for TogiTypeAliasDeclaration {
 impl std::fmt::Debug for TogiTypeAliasDeclaration {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiTypeAliasDeclaration")
-      .field(
-        "doc_comments",
-        &support::DebugOptionalElement(self.doc_comments()),
-      )
       .field(
         "attributes",
         &support::DebugOptionalElement(self.attributes()),
@@ -10507,16 +10294,6 @@ impl std::fmt::Display for TogiContractClauses {
     std::fmt::Display::fmt(self.syntax(), f)
   }
 }
-impl std::fmt::Display for TogiDocComment {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    std::fmt::Display::fmt(self.syntax(), f)
-  }
-}
-impl std::fmt::Display for TogiDocComments {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    std::fmt::Display::fmt(self.syntax(), f)
-  }
-}
 impl std::fmt::Display for TogiEffect {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
@@ -11684,97 +11461,6 @@ impl IntoIterator for &TogiContractClauseList {
 impl IntoIterator for TogiContractClauseList {
   type IntoIter = AstNodeListIterator<Language, AnyTogiContractClause>;
   type Item = AnyTogiContractClause;
-
-  fn into_iter(self) -> Self::IntoIter {
-    self.iter()
-  }
-}
-#[derive(Clone, Eq, PartialEq, Hash)]
-pub struct TogiDocCommentList {
-  syntax_list: SyntaxList,
-}
-impl TogiDocCommentList {
-  /// Create an AstNode from a SyntaxNode without checking its kind
-  ///
-  /// # Safety
-  /// This function must be guarded with a call to [AstNode::can_cast]
-  /// or a match on [SyntaxNode::kind]
-  #[inline]
-  pub fn new_unchecked(syntax: SyntaxNode) -> Self {
-    Self {
-      syntax_list: syntax.into_list(),
-    }
-  }
-}
-impl AstNode for TogiDocCommentList {
-  type Language = Language;
-
-  const KIND_SET: SyntaxKindSet<Language> =
-    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_DOC_COMMENT_LIST as u16));
-
-  fn can_cast(kind: SyntaxKind) -> bool {
-    kind == TOGI_DOC_COMMENT_LIST
-  }
-
-  fn cast(syntax: SyntaxNode) -> Option<TogiDocCommentList> {
-    if Self::can_cast(syntax.kind()) {
-      Some(TogiDocCommentList {
-        syntax_list: syntax.into_list(),
-      })
-    } else {
-      None
-    }
-  }
-
-  fn syntax(&self) -> &SyntaxNode {
-    self.syntax_list.node()
-  }
-
-  fn into_syntax(self) -> SyntaxNode {
-    self.syntax_list.into_node()
-  }
-}
-impl Serialize for TogiDocCommentList {
-  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-  where
-    S: Serializer,
-  {
-    let mut seq = serializer.serialize_seq(Some(self.len()))?;
-    for e in self.iter() {
-      seq.serialize_element(&e)?;
-    }
-    seq.end()
-  }
-}
-impl AstNodeList for TogiDocCommentList {
-  type Language = Language;
-  type Node = TogiDocComment;
-
-  fn syntax_list(&self) -> &SyntaxList {
-    &self.syntax_list
-  }
-
-  fn into_syntax_list(self) -> SyntaxList {
-    self.syntax_list
-  }
-}
-impl Debug for TogiDocCommentList {
-  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-    f.write_str("TogiDocCommentList ")?;
-    f.debug_list().entries(self.iter()).finish()
-  }
-}
-impl IntoIterator for &TogiDocCommentList {
-  type IntoIter = AstNodeListIterator<Language, TogiDocComment>;
-  type Item = TogiDocComment;
-
-  fn into_iter(self) -> Self::IntoIter {
-    self.iter()
-  }
-}
-impl IntoIterator for TogiDocCommentList {
-  type IntoIter = AstNodeListIterator<Language, TogiDocComment>;
-  type Item = TogiDocComment;
 
   fn into_iter(self) -> Self::IntoIter {
     self.iter()

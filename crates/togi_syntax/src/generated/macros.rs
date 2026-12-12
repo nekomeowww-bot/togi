@@ -70,14 +70,6 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiContractClauses::new_unchecked(node);
           $body
         },
-        $crate::TogiSyntaxKind::TOGI_DOC_COMMENT => {
-          let $pattern = $crate::TogiDocComment::new_unchecked(node);
-          $body
-        },
-        $crate::TogiSyntaxKind::TOGI_DOC_COMMENTS => {
-          let $pattern = $crate::TogiDocComments::new_unchecked(node);
-          $body
-        },
         $crate::TogiSyntaxKind::TOGI_EFFECT => {
           let $pattern = $crate::TogiEffect::new_unchecked(node);
           $body
@@ -396,10 +388,6 @@ macro_rules! map_syntax_node {
         },
         $crate::TogiSyntaxKind::TOGI_CONTRACT_CLAUSE_LIST => {
           let $pattern = $crate::TogiContractClauseList::new_unchecked(node);
-          $body
-        },
-        $crate::TogiSyntaxKind::TOGI_DOC_COMMENT_LIST => {
-          let $pattern = $crate::TogiDocCommentList::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_FIELD_LIST => {

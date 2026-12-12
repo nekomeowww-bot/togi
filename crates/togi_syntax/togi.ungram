@@ -50,7 +50,6 @@ AnyTogiItem =
 // fn name(params) -> Type with e requires ... ensures ... = expr
 // fn Type::name(self, ...) { ... }  (ADR-0005)
 TogiFnDeclaration =
-  doc_comments: TogiDocComments?
   attributes: TogiAttributes?
   'export'?
   'fn'
@@ -153,14 +152,10 @@ TogiTypeAnnotation =
 TogiName = value: 'ident'
 
 // ---------------------------------------------------------------------------
-// Documentation comments and attributes (ADR-0010, ADR-0009)
-
-// /** ... */ attached to the item or variant that follows it
-TogiDocComments = items: TogiDocCommentList
-
-TogiDocCommentList = TogiDocComment*
-
-TogiDocComment = value: 'doc_comment'
+// Attributes (ADR-0009). Documentation comments (ADR-0010) are trivia, like
+// Biome's JSDoc: a doc comment is a comment trivia piece whose text starts
+// with `/**`, reachable through the hand-written `doc_comments` accessors in
+// `src/doc_comments.rs`, not through generated nodes.
 
 // #[derive(...)] #[test] ...
 TogiAttributes = items: TogiAttributeList
@@ -196,7 +191,6 @@ TogiAttributeAssignment =
 
 // struct Order(items: Array<Item>, total: Number)  |  struct UserId(String)
 TogiStructDeclaration =
-  doc_comments: TogiDocComments?
   attributes: TogiAttributes?
   'export'?
   'struct'
@@ -211,7 +205,6 @@ TogiStructFields =
 
 // enum Shape { Circle(radius: Number), Empty }
 TogiEnumDeclaration =
-  doc_comments: TogiDocComments?
   attributes: TogiAttributes?
   'export'?
   'enum'
@@ -224,7 +217,6 @@ TogiEnumDeclaration =
 TogiVariantList = (TogiEnumVariant (',' TogiEnumVariant)* ','?)
 
 TogiEnumVariant =
-  doc_comments: TogiDocComments?
   attributes: TogiAttributes?
   name: TogiName
   fields: TogiVariantFields?
@@ -236,7 +228,6 @@ TogiVariantFields =
 
 // type User = { name: String }
 TogiTypeAliasDeclaration =
-  doc_comments: TogiDocComments?
   attributes: TogiAttributes?
   'export'?
   'type'

@@ -8,13 +8,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/templates.tg
     0: TOGI_FN_DECLARATION@0..40
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@3..8
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..8
         0: IDENT@3..8 "greet" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@8..23
+      5: (empty)
+      6: TOGI_PARAMETERS@8..23
         0: L_PAREN@8..9 "(" [] []
         1: TOGI_PARAMETER_LIST@9..21
           0: TOGI_PARAMETER@9..21
@@ -28,10 +27,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/templates.tg
                     0: IDENT@15..21 "String" [] []
                 1: (empty)
         2: R_PAREN@21..23 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@23..40
+      10: TOGI_EXPRESSION_BODY@23..40
         0: EQ@23..25 "=" [] [Whitespace(" ")]
         1: TOGI_TEMPLATE_EXPRESSION@25..40
           0: TOGI_STRING_HEAD@25..33 "'hello {" [] []
@@ -46,13 +45,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/templates.tg
     1: TOGI_FN_DECLARATION@40..92
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@40..44 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@44..50
+      2: FN_KW@40..44 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@44..50
         0: IDENT@44..50 "nested" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@50..57
+      5: (empty)
+      6: TOGI_PARAMETERS@50..57
         0: L_PAREN@50..51 "(" [] []
         1: TOGI_PARAMETER_LIST@51..55
           0: TOGI_PARAMETER@51..55
@@ -60,10 +58,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/templates.tg
               0: IDENT@51..55 "user" [] []
             1: (empty)
         2: R_PAREN@55..57 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@57..92
+      10: TOGI_EXPRESSION_BODY@57..92
         0: EQ@57..59 "=" [] [Whitespace(" ")]
         1: TOGI_TEMPLATE_EXPRESSION@59..92
           0: TOGI_STRING_HEAD@59..63 "'a{" [] [Whitespace(" ")]
@@ -106,13 +104,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/templates.tg
     2: TOGI_FN_DECLARATION@92..125
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@92..96 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@96..103
+      2: FN_KW@92..96 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@96..103
         0: IDENT@96..103 "several" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@103..110
+      5: (empty)
+      6: TOGI_PARAMETERS@103..110
         0: L_PAREN@103..104 "(" [] []
         1: TOGI_PARAMETER_LIST@104..108
           0: TOGI_PARAMETER@104..105
@@ -125,10 +122,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/templates.tg
               0: IDENT@107..108 "b" [] []
             1: (empty)
         2: R_PAREN@108..110 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@110..125
+      10: TOGI_EXPRESSION_BODY@110..125
         0: EQ@110..112 "=" [] [Whitespace(" ")]
         1: TOGI_TEMPLATE_EXPRESSION@112..125
           0: TOGI_STRING_HEAD@112..114 "'{" [] []

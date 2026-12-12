@@ -49,20 +49,9 @@ fn doc_comments_attributes_and_signature_are_typed() {
     panic!("expected one function, got {items:?}");
   };
 
-  let docs: Vec<_> = function
-    .doc_comments()
-    .expect("doc comments")
-    .items()
-    .iter()
-    .collect();
+  let docs = function.doc_comments();
   assert_eq!(docs.len(), 1);
-  assert_eq!(
-    docs[0]
-      .value_token()
-      .expect("the doc comment token")
-      .text_trimmed(),
-    "/** Adds. */"
-  );
+  assert_eq!(docs[0].text(), "/** Adds. */");
 
   let attributes: Vec<_> = function
     .attributes()

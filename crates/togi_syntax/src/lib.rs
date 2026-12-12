@@ -10,6 +10,7 @@
 #[macro_use]
 mod generated;
 mod diagnostics;
+mod doc_comments;
 mod grammar;
 mod language;
 mod lexer;

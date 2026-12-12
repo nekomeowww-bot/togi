@@ -20,7 +20,8 @@ use biome_parser::{
 
 pub use self::expression::parse_expression;
 use self::{
-  list::Delimited, pattern::parse_pattern,
+  list::Delimited,
+  pattern::parse_pattern,
   types::{parse_field, parse_reference_type, parse_type, parse_type_parameters},
 };
 use crate::grammar::types::{parse_effect_row, parse_return_type};
@@ -34,15 +35,8 @@ use crate::{
 };
 
 /// Tokens that can start an item.
-const ITEM_START: TokenSet<TogiSyntaxKind> = token_set![
-  T![fn],
-  T![struct],
-  T![enum],
-  T![type],
-  T![export],
-  T![#],
-  DOC_COMMENT
-];
+const ITEM_START: TokenSet<TogiSyntaxKind> =
+  token_set![T![fn], T![struct], T![enum], T![type], T![export], T![#]];
 
 pub fn parse_module(p: &mut TogiParser) {
   let m = p.start();
@@ -102,7 +96,6 @@ impl ParseNodeList for ItemList {
 
 fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
   let m = p.start();
-  let has_doc_comment = parse_doc_comments(p).is_present();
   let has_attributes = parse_attributes(p).is_present();
   let has_export = p.at(T![export]);
   if has_export {
@@ -114,9 +107,9 @@ fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
     T![enum] => Present(parse_enum_declaration(p, m)),
     T![type] => Present(parse_type_alias_declaration(p, m)),
     _ => {
-      if has_doc_comment || has_attributes || has_export {
+      if has_attributes || has_export {
         p.error(p.err_builder(
-          "expected a declaration after the doc comment, attribute or `export`",
+          "expected a declaration after the attribute or `export`",
           p.cur_range(),
         ));
       }
@@ -126,25 +119,8 @@ fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
   }
 }
 
-/// `/** ... */` comments attached to the following item or variant (ADR-0010).
-/// Each one is its own token, so this list wraps them in a node the item can
-/// expose through a typed accessor; plain comments stay trivia.
-fn parse_doc_comments(p: &mut TogiParser) -> ParsedSyntax {
-  if !p.at(DOC_COMMENT) {
-    return Absent;
-  }
-  let m = p.start();
-  let list = p.start();
-  while p.at(DOC_COMMENT) {
-    let comment = p.start();
-    p.bump(DOC_COMMENT);
-    comment.complete(p, TOGI_DOC_COMMENT);
-  }
-  list.complete(p, TOGI_DOC_COMMENT_LIST);
-  Present(m.complete(p, TOGI_DOC_COMMENTS))
-}
-
-/// `#[...]` attributes on an item or variant (ADR-0009).
+/// `#[...]` attributes on an item or variant (ADR-0009). Doc comments
+/// (ADR-0010) are trivia, so they need no rule here; see `doc_comments.rs`.
 fn parse_attributes(p: &mut TogiParser) -> ParsedSyntax {
   if !p.at(T![#]) {
     return Absent;
@@ -322,11 +298,10 @@ fn parse_enum_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
 }
 
 fn parse_enum_variant(p: &mut TogiParser) -> ParsedSyntax {
-  if !p.at(IDENT) && !p.at(DOC_COMMENT) && !p.at(T![#]) {
+  if !p.at(IDENT) && !p.at(T![#]) {
     return Absent;
   }
   let m = p.start();
-  parse_doc_comments(p).ok();
   parse_attributes(p).ok();
   parse_name(p).or_add_diagnostic(p, |p, range| expected_node("variant name", range, p));
   if p.at(T!['(']) {
