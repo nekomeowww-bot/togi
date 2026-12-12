@@ -1,17 +1,17 @@
 [workspace]
 members = [
-  "./crates/syntax",
-  "./crates/hir",
-  "./crates/types",
-  "./crates/dts",
-  "./crates/codegen",
-  "./crates/verify",
-  "./crates/db",
-  "./crates/cli",
-  "./crates/fmt",
-  "./crates/lint",
-  "./crates/lsp",
-  "./crates/migrate",
+  "./crates/togi_syntax",
+  "./crates/togi_hir",
+  "./crates/togi_types",
+  "./crates/togi_dts",
+  "./crates/togi_codegen",
+  "./crates/togi_verify",
+  "./crates/togi_db",
+  "./crates/togi_cli",
+  "./crates/sumu_fmt",
+  "./crates/sumu_lint",
+  "./crates/sumu_lsp",
+  "./crates/sumu_migrate",
   "./crates/sumu_cli",
 ]
 resolver = "2"
@@ -29,18 +29,18 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-togi_syntax.path = "./crates/syntax"
-togi_hir.path = "./crates/hir"
-togi_types.path = "./crates/types"
-togi_dts.path = "./crates/dts"
-togi_codegen.path = "./crates/codegen"
-togi_verify.path = "./crates/verify"
-togi_db.path = "./crates/db"
-togi_cli.path = "./crates/cli"
-sumu_fmt.path = "./crates/fmt"
-sumu_lint.path = "./crates/lint"
-sumu_lsp.path = "./crates/lsp"
-sumu_migrate.path = "./crates/migrate"
+togi_syntax.path = "./crates/togi_syntax"
+togi_hir.path = "./crates/togi_hir"
+togi_types.path = "./crates/togi_types"
+togi_dts.path = "./crates/togi_dts"
+togi_codegen.path = "./crates/togi_codegen"
+togi_verify.path = "./crates/togi_verify"
+togi_db.path = "./crates/togi_db"
+togi_cli.path = "./crates/togi_cli"
+sumu_fmt.path = "./crates/sumu_fmt"
+sumu_lint.path = "./crates/sumu_lint"
+sumu_lsp.path = "./crates/sumu_lsp"
+sumu_migrate.path = "./crates/sumu_migrate"
 sumu_cli.path = "./crates/sumu_cli"
 
 [workspace.lints.rust]

@@ -7,7 +7,7 @@ togi (研ぎ) is a programming language that compiles to `.js` with `.d.ts` decl
 - **togi** is the compiler core: what constitutes a legal program (syntax, HIR, types, `.d.ts` and JS codegen, verification, and the `togi` CLI).
 - **sumu** (澄む) is the tooling brand, versioned in lockstep with togi: formatter, linter, LSP, codemods/migrations, and the `sumu` CLI.
 
-Both live in this monorepo and share the incremental database in `crates/db` (`togi_db`).
+Both live in this monorepo and share the incremental database in `crates/togi_db`.
 
 ## Development
 
@@ -25,5 +25,5 @@ Equivalent plain commands: `cargo build --workspace`, `cargo test --workspace`, 
 
 ## Layout
 
-- `crates/` — Rust workspace. Directory names omit the brand prefix; package names keep it (e.g. `crates/syntax` is `togi_syntax`, `crates/sumu_cli` is `sumu_cli`).
+- `crates/` — Rust workspace. Each directory is named after its package (e.g. `crates/togi_syntax`, `crates/sumu_cli`).
 - `packages/` — pnpm workspace: `togi`, `sumu`, and `@togi-lang/std`.
