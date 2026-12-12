@@ -37,3 +37,7 @@ coverage/
 # Editor / OS
 .DS_Store
 .idea/
+
+# private issue tracker docs
+.scratch
+docs/research

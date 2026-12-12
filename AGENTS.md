@@ -30,3 +30,17 @@ just build         # all of the above, Rust + JS
 - pnpm: pinned via root `packageManager` (`pnpm@12.3.4`), dependencies from the root catalog in `pnpm-workspace.yaml`, `workspace:` for internal deps, Turborepo only orchestrates package `build` scripts.
 - Packages export source (`./src/index.ts`) in the workspace and built files (`dist/`) via `publishConfig`.
 - Do not add oxc dependencies until codegen needs them.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are tracked as local Markdown files under `.scratch/<feature-slug>/` (local-only and gitignored). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Use the default canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, and `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: root `CONTEXT.md` and `docs/adr/`. See `docs/agents/domain.md`.
