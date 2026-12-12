@@ -1,10 +1,16 @@
 {
   description = "github:togi-lang/togi";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    fenix = {
+      url = "github:nix-community/fenix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
 
   outputs =
-    { nixpkgs, ... }:
+    { nixpkgs, fenix, ... }:
     let
       systems = [
         "x86_64-linux"
@@ -19,14 +25,15 @@
         system:
         let
           pkgs = import nixpkgs { inherit system; };
+          rust = fenix.packages.${system}.fromToolchainFile {
+            file = ./rust-toolchain.toml;
+            sha256 = "sha256-g4IRGaswD2lnu3POfqmHlVmEA9/e5KwTKvcfWJi4b30=";
+          };
         in
         {
           default = pkgs.mkShell {
             nativeBuildInputs = with pkgs; [
-              rustc
-              cargo
-              rustfmt
-              clippy
+              rust
               nodejs
               pnpm
               just

@@ -1,0 +1,12 @@
+# Monthly pinned nightly: bump to the first nightly of each month.
+# Must stay at or above the Rust version tsrs builds with (oxc-project/tsrs rust-toolchain.toml, currently 1.100.1).
+# Read by rustup, CI and the nix dev shell (fenix).
+[toolchain]
+channel = "nightly-2026-12-01"
+components = [
+  "clippy",
+  "rustfmt",
+  "rust-analyzer",
+  "rust-src"
+]
+profile = "minimal"

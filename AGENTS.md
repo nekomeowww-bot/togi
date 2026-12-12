@@ -24,6 +24,7 @@ just build         # all of the above, Rust + JS
 
 ## Conventions
 
+- Rust toolchain: pinned monthly nightly in `rust-toolchain.toml` (read by rustup, CI and the nix dev shell via fenix). Bump it to the first nightly of the month; it must stay at or above the Rust version tsrs requires.
 - Rust: edition 2024, workspace-inherited fields (`version.workspace = true`, etc.) and `[lints] workspace = true` in every crate. Clippy pedantic + nursery are `warn` workspace-wide and must pass with `-D warnings`; `unsafe_code` is forbidden. Wire inter-crate dependencies through `[workspace.dependencies]` (`<prefix>_<name>.path = "./crates/<prefix>_<name>"`).
 - Crate directories match their package names, brand prefix included: `crates/togi_syntax` -> `togi_syntax`. The two CLIs are `crates/togi_cli` (binary `togi`) and `crates/sumu_cli` (binary `sumu`).
 - TypeScript: ESM only, strict, shared `@moeru/tsconfig`, ESLint via `@moeru/eslint-config` (`moeru-lint`), Vitest with shared root config, tests in `test/`. Follow the installed `kwaa-typescript-best-practices` and `kwaa-typescript-infra` skills under `.agents/skills/`.

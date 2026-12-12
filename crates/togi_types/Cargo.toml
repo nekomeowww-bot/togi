@@ -7,7 +7,6 @@ license.workspace = true
 authors.workspace = true
 description = "Type checking and inference over HIR."
 readme.workspace = true
-homepage.workspace = true
 repository.workspace = true
 publish.workspace = true
 

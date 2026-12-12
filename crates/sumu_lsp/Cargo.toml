@@ -7,7 +7,6 @@ license.workspace = true
 authors.workspace = true
 description = "Language server for `.tg` / `.tgx` sources (sumu)."
 readme.workspace = true
-homepage.workspace = true
 repository.workspace = true
 publish.workspace = true
 
