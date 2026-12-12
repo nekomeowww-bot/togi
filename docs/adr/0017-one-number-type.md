@@ -1,0 +1,9 @@
+# One `Number` type, with `Int` as a refinement
+
+JavaScript has one number type, and separate integer and float types cause friction exactly where togi spends its time, at the JavaScript boundary (three.js code alone is full of `set(0, 1, 0)`). togi therefore has a single `Number`, compiled to `number`, and `Int` is a refinement of it ("is an integer", `Number.isInteger`), not a separate type. An `Int` is usable wherever a `Number` is expected; going the other way needs `floor`/`trunc`/`round` or the checked `Int::from(n)`, which returns `Option<Int>`. Integer literals, ranges and `len()` produce `Int`; `+`, `-`, `*` and `%` on `Int`s stay `Int`; `/` gives a `Number` (integer division is `a.div(b)`); a `let mut` binding takes the join of its assignments. `Int` is required for array indices and range bounds. `BigInt` stays a separate type, as it is in JavaScript. `Int` starts as a built-in qualifier in the checker and later becomes one instance of the general refinement types (ADR-0003).
+
+## Considered Options
+
+- **Separate `Int` and `Float`** (Rust, Gleam, ReScript, PureScript): rejected; it forces conversions or separate operators (`+.`) at every boundary, one of the most common complaints about Gleam and ReScript.
+- **Only `Number` with no integer guarantee** (TypeScript): rejected; it cannot catch `xs[1.5]`.
+- **`Int` guaranteed to stay in the safe-integer range**: rejected; `a + b` could no longer be proven to stay `Int`, which would bring checks back to every arithmetic operation. The two cases where the range matters are handled where they occur: integer literals that cannot be represented exactly are compile errors, and `#[derive(Decode)]` rejects `Int` fields outside `Number.isSafeInteger` (`JSON.parse` has already lost precision there) and suggests `BigInt` or `String`. Arithmetic overflow behaves as in JavaScript; users who care can define their own `SafeInt` refinement and have the verifier prove it.

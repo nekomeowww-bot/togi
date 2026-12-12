@@ -12,6 +12,6 @@ Required signatures keep method calls (`x.f()`, which need the receiver's type),
 ## Consequences
 
 - Literal unions (`'left' | 'center' | 'right'`) are written directly and map one-to-one to TypeScript. There are no general polymorphic variants.
-- Numbers are `Int` (checked to stay in JavaScript's safe-integer range), `Float` and `BigInt`, not Rust's sized integers.
+- There is one `Number` type with `Int` as a refinement, plus `BigInt` (ADR-0017), not Rust's sized integers.
 - Optional properties and "value or `undefined`" unions from `.d.ts` become `Option`.
 - Refinement types (`Int where 0 <= self`) are layered on top and checked with an SMT solver, Liquid Haskell style.
