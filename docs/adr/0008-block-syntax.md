@@ -1,6 +1,6 @@
 # Rust-like syntax with braces for blocks, kept light elsewhere
 
-Function bodies, `if`, `match` and loops use braces. Brace count is kept down elsewhere: single-expression functions use `= expr` (`fn double(x: Int) -> Int = x * 2`), closures have the same shape as named functions minus the name (`fn(x) = x * 2` or `fn(x) { ... }`), ADT constructors use parentheses (`Circle(radius: Float)`), and match arms are `pattern => expr`. There are no semicolons: a newline ends a statement unless the next line starts with an operator, `.` or `|>`, or the newline is inside brackets. Strings use single quotes with `'{expr}'` interpolation, the same embedding rule as JSX. Generics use `<T>`, with turbofish for explicit calls.
+Function bodies, `if`, `match` and loops use braces. Brace count is kept down elsewhere: single-expression functions use `= expr` (`fn double(x: Int) -> Int = x * 2`), closures have the same shape as named functions minus the name (`fn(x) = x * 2` or `fn(x) { ... }`), enum variants use parentheses (`Circle(radius: Number)`), and match arms are `pattern => expr`. There are no semicolons: a newline ends a statement unless the next line starts with an operator, `.` or `|>`, or the newline is inside brackets. Strings use single quotes with `'{expr}'` interpolation, the same embedding rule as JSX. Generics use `<T>`, with turbofish for explicit calls.
 
 ## Considered Options
 

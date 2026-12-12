@@ -1,6 +1,6 @@
-# Bidirectional HM with rows, nominal ADTs and no subtyping
+# Bidirectional HM with rows, nominal enums and no subtyping
 
-togi checks types bidirectionally with Hindley-Milner unification inside function bodies. Every named function declares its signature; closures and locals are inferred, and local `let` bindings are not generalised. Records are structural and row-polymorphic (`type User = { name: String }` is an alias, like a TypeScript object type); algebraic data types are nominal and compile to discriminated unions. There is no subtyping in the core language.
+togi checks types bidirectionally with Hindley-Milner unification inside function bodies. Every named function declares its signature; closures and locals are inferred, and local `let` bindings are not generalised. Records are structural and row-polymorphic (`type User = { name: String }` is an alias, like a TypeScript object type); algebraic data types are nominal `enum`s and compile to discriminated unions (ADR-0020). There is no subtyping in the core language.
 
 Required signatures keep method calls (`x.f()`, which need the receiver's type), `.d.ts` emission and error messages tractable; full program-wide inference would trade all three for less typing.
 
