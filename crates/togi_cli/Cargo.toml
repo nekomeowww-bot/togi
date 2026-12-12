@@ -18,4 +18,8 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-togi_db.workspace = true
+clap.workspace = true
+togi_syntax.workspace = true
+
+[dev-dependencies]
+insta.workspace = true

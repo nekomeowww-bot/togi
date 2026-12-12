@@ -37,6 +37,8 @@ sumu_fmt.path = "./crates/sumu_fmt"
 sumu_lint.path = "./crates/sumu_lint"
 
 # Biome (ADR-0026): pre-1.0, pinned exactly; bump together.
+biome_diagnostics = "=0.7.3"
+biome_parser = "=0.7.3"
 biome_rowan = "=0.7.3"
 biome_string_case = "=0.7.3"
 
@@ -45,6 +47,10 @@ biome_syntax_codegen.path = "./vendor/biome_syntax_codegen"
 biome_ungrammar.path = "./vendor/biome_ungrammar"
 
 anyhow = "1.0.104"
+clap = { version = "4.6.10", features = ["derive"] }
+insta = { version = "1.49.0", features = ["glob"] }
+logos = "0.16.1"
+proptest = "1.12.0"
 serde = "1.0.229"
 
 [workspace.lints.rust]

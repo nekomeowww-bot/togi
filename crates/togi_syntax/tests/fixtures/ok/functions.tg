@@ -1,0 +1,7 @@
+// Items are separated by line breaks.
+fn answer() = 42
+
+/** A documented function. */
+fn mask() = 0xFF_FF
+
+fn big() = 10n /* trailing comment */

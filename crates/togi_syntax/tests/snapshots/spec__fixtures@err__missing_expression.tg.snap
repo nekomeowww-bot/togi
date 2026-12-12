@@ -1,0 +1,43 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn a() =\nfn b() = 2\n"
+input_file: crates/togi_syntax/tests/fixtures/err/missing_expression.tg
+---
+0: TOGI_MODULE@0..20
+  0: TOGI_ITEM_LIST@0..19
+    0: TOGI_FN_DECLARATION@0..8
+      0: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      1: TOGI_NAME@3..4
+        0: IDENT@3..4 "a" [] []
+      2: L_PAREN@4..5 "(" [] []
+      3: R_PAREN@5..7 ")" [] [Whitespace(" ")]
+      4: EQ@7..8 "=" [] []
+      5: (empty)
+    1: TOGI_FN_DECLARATION@8..19
+      0: FN_KW@8..12 "fn" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_NAME@12..13
+        0: IDENT@12..13 "b" [] []
+      2: L_PAREN@13..14 "(" [] []
+      3: R_PAREN@14..16 ")" [] [Whitespace(" ")]
+      4: EQ@16..18 "=" [] [Whitespace(" ")]
+      5: TOGI_NUMBER_LITERAL_EXPRESSION@18..19
+        0: TOGI_NUMBER_LITERAL@18..19 "2" [] []
+  1: EOF@19..20 "" [Newline("\n")] []
+
+## Diagnostics
+
+missing_expression.tg:2:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Expected an expression but instead found 'fn'.
+  
+    1 │ fn a() =
+  > 2 │ fn b() = 2
+      │ ^^
+    3 │ 
+  
+  i Expected an expression here.
+  
+    1 │ fn a() =
+  > 2 │ fn b() = 2
+      │ ^^
+    3 │

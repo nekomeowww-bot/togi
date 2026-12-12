@@ -1,0 +1,8 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: ""
+input_file: crates/togi_syntax/tests/fixtures/ok/empty.tg
+---
+0: TOGI_MODULE@0..0
+  0: TOGI_ITEM_LIST@0..0
+  1: EOF@0..0 "" [] []

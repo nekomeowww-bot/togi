@@ -1,0 +1,10 @@
+---
+source: crates/togi_cli/tests/parse.rs
+expression: "togi_parse(\"ok/functions.ts\")"
+---
+exit code: Some(2)
+
+--- stdout ---
+
+--- stderr ---
+error: ok/functions.ts is not a .tg or .tgx file

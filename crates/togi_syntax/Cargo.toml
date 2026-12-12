@@ -11,8 +11,15 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+biome_diagnostics.workspace = true
+biome_parser.workspace = true
 biome_rowan = { workspace = true, features = ["serde"] }
+logos.workspace = true
 serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+insta.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true
