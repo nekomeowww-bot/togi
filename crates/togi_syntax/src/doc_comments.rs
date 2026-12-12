@@ -15,6 +15,10 @@
 use biome_rowan::{AstNode, SyntaxTriviaPiece};
 
 use crate::{
+  TogiEffectAliasDeclaration,
+  TogiEffectCtlOperation,
+  TogiEffectDeclaration,
+  TogiEffectFnOperation,
   TogiEnumDeclaration,
   TogiEnumVariant,
   TogiFnDeclaration,
@@ -57,5 +61,9 @@ doc_comments_accessor!(
   TogiStructDeclaration,
   TogiEnumDeclaration,
   TogiTypeAliasDeclaration,
+  TogiEffectDeclaration,
+  TogiEffectAliasDeclaration,
+  TogiEffectFnOperation,
+  TogiEffectCtlOperation,
   TogiEnumVariant
 );

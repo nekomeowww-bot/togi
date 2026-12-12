@@ -42,6 +42,8 @@ AnyTogiItem =
   | TogiStructDeclaration
   | TogiEnumDeclaration
   | TogiTypeAliasDeclaration
+  | TogiEffectDeclaration
+  | TogiEffectAliasDeclaration
   | TogiBogusItem
 
 // ---------------------------------------------------------------------------
@@ -234,6 +236,48 @@ TogiTypeAliasDeclaration =
   ty: AnyTogiType
 
 // ---------------------------------------------------------------------------
+// Effects and handlers (ADR-0016, ADR-0007)
+
+// effect Log { fn log(message: String) -> () }
+TogiEffectDeclaration =
+  attributes: TogiAttributes?
+  'export'?
+  'effect'
+  name: TogiName
+  '{'
+  operations: TogiEffectOperationList
+  '}'
+
+TogiEffectOperationList = AnyTogiEffectOperation*
+
+AnyTogiEffectOperation =
+  TogiEffectFnOperation
+  | TogiEffectCtlOperation
+
+// fn log(message: String) -> ()
+TogiEffectFnOperation =
+  'fn'
+  name: TogiName
+  parameters: TogiParameters
+  return_type: TogiReturnType?
+
+// ctl abort(reason: String) -> Never
+TogiEffectCtlOperation =
+  'ctl'
+  name: TogiName
+  parameters: TogiParameters
+  return_type: TogiReturnType?
+
+// effect App = Async + Js + Log
+TogiEffectAliasDeclaration =
+  attributes: TogiAttributes?
+  'export'?
+  'effect'
+  name: TogiName
+  '='
+  effects: AnyTogiEffectTerm
+
+// ---------------------------------------------------------------------------
 // Blocks and statements
 
 TogiBlockExpression =
@@ -348,6 +392,7 @@ AnyTogiExpression =
   | TogiRangeExpression
   | TogiPipeExpression
   | TogiIfExpression
+  | TogiHandleExpression
   | TogiBogusExpression
 
 TogiNumberLiteralExpression = value: 'togi_number_literal'
@@ -544,6 +589,40 @@ TogiElseClause =
 AnyTogiElseBody =
   TogiBlockExpression
   | TogiIfExpression
+
+// handle checkout(items) { return(order) => Ok(order) abort(reason) => Err(reason) }
+TogiHandleExpression =
+  'handle'
+  expression: AnyTogiExpression
+  '{'
+  clauses: TogiHandlerClauseList
+  '}'
+
+TogiHandlerClauseList = AnyTogiHandlerClause*
+
+AnyTogiHandlerClause =
+  TogiOperationClause
+  | TogiReturnClause
+
+// abort(reason) => Err(reason)
+TogiOperationClause =
+  name: TogiName
+  parameters: TogiParameters
+  '=>'
+  body: AnyTogiHandlerClauseBody
+
+// return(order) => Ok(order)
+TogiReturnClause =
+  'return'
+  parameters: TogiParameters
+  '=>'
+  body: AnyTogiHandlerClauseBody
+
+// After `=>`, `{` starts a block, never a record literal (parenthesize a
+// record body as `=> ({ ... })`).
+AnyTogiHandlerClauseBody =
+  AnyTogiExpression
+  | TogiBlockExpression
 
 // ---------------------------------------------------------------------------
 // Types

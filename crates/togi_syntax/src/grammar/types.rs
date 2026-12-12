@@ -278,6 +278,21 @@ pub fn parse_effect_row(p: &mut TogiParser) -> ParsedSyntax {
   Present(m.complete(p, TOGI_EFFECT_ROW))
 }
 
+/// `Async + Js + Log` in an effect alias (ADR-0007): a left-associative sum
+/// of effect names and variables; a single name is a one-effect alias.
+pub fn parse_effect_sum(p: &mut TogiParser) -> ParsedSyntax {
+  let Present(first) = parse_effect(p) else {
+    return Absent;
+  };
+  let mut left = first;
+  while p.eat(T![+]) {
+    let sum = left.precede(p);
+    parse_effect(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));
+    left = sum.complete(p, TOGI_EFFECT_SUM);
+  }
+  Present(left)
+}
+
 fn parse_effect(p: &mut TogiParser) -> ParsedSyntax {
   if !p.at(IDENT) {
     return Absent;

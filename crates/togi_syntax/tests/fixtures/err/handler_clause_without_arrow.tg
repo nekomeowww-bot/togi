@@ -1,0 +1,4 @@
+fn run() =
+  handle work() {
+    abort(reason) Err(reason)
+  }

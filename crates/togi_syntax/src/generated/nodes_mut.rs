@@ -342,6 +342,172 @@ impl TogiEffect {
     )
   }
 }
+impl TogiEffectAliasDeclaration {
+  pub fn with_attributes(self, element: Option<TogiAttributes>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      0usize ..= 0usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+
+  pub fn with_export_token(self, element: Option<SyntaxToken>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      1usize ..= 1usize,
+      once(element.map(|element| element.into())),
+    ))
+  }
+
+  pub fn with_effect_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_name(self, element: TogiName) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_eq_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(4usize ..= 4usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_effects(self, element: AnyTogiEffectTerm) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(5usize ..= 5usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiEffectCtlOperation {
+  pub fn with_ctl_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_name(self, element: TogiName) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_parameters(self, element: TogiParameters) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_return_type(self, element: Option<TogiReturnType>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      3usize ..= 3usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+}
+impl TogiEffectDeclaration {
+  pub fn with_attributes(self, element: Option<TogiAttributes>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      0usize ..= 0usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+
+  pub fn with_export_token(self, element: Option<SyntaxToken>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      1usize ..= 1usize,
+      once(element.map(|element| element.into())),
+    ))
+  }
+
+  pub fn with_effect_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_name(self, element: TogiName) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_l_curly_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(4usize ..= 4usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_operations(self, element: TogiEffectOperationList) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(5usize ..= 5usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_r_curly_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(6usize ..= 6usize, once(Some(element.into()))),
+    )
+  }
+}
+impl TogiEffectFnOperation {
+  pub fn with_fn_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_name(self, element: TogiName) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_parameters(self, element: TogiParameters) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_return_type(self, element: Option<TogiReturnType>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      3usize ..= 3usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+}
 impl TogiEffectList {
   pub fn with_items(self, element: TogiNamedEffectList) -> Self {
     Self::unwrap_cast(
@@ -757,6 +923,47 @@ impl TogiGenericParameter {
     )
   }
 }
+impl TogiHandleExpression {
+  pub fn with_handle_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_expression(self, element: AnyTogiExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_l_curly_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_clauses(self, element: TogiHandlerClauseList) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_r_curly_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(4usize ..= 4usize, once(Some(element.into()))),
+    )
+  }
+}
 impl TogiIdentifierPattern {
   pub fn with_mut_token(self, element: Option<SyntaxToken>) -> Self {
     Self::unwrap_cast(self.syntax.splice_slots(
@@ -1078,6 +1285,39 @@ impl TogiNumberLiteralExpression {
     )
   }
 }
+impl TogiOperationClause {
+  pub fn with_name(self, element: TogiName) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_parameters(self, element: TogiParameters) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_fat_arrow_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_body(self, element: AnyTogiHandlerClauseBody) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
 impl TogiParameter {
   pub fn with_name(self, element: TogiName) -> Self {
     Self::unwrap_cast(
@@ -1382,6 +1622,39 @@ impl TogiRequiresClause {
       self
         .syntax
         .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiReturnClause {
+  pub fn with_return_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_parameters(self, element: TogiParameters) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_fat_arrow_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_body(self, element: AnyTogiHandlerClauseBody) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into_syntax().into()))),
     )
   }
 }

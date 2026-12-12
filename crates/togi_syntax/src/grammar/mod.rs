@@ -24,7 +24,7 @@ use self::{
   pattern::parse_pattern,
   types::{parse_field, parse_reference_type, parse_type, parse_type_parameters},
 };
-use crate::grammar::types::{parse_effect_row, parse_return_type};
+use crate::grammar::types::{parse_effect_row, parse_effect_sum, parse_return_type};
 #[allow(
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
@@ -35,8 +35,15 @@ use crate::{
 };
 
 /// Tokens that can start an item.
-const ITEM_START: TokenSet<TogiSyntaxKind> =
-  token_set![T![fn], T![struct], T![enum], T![type], T![export], T![#]];
+const ITEM_START: TokenSet<TogiSyntaxKind> = token_set![
+  T![effect],
+  T![fn],
+  T![struct],
+  T![enum],
+  T![type],
+  T![export],
+  T![#]
+];
 
 pub fn parse_module(p: &mut TogiParser) {
   let m = p.start();
@@ -106,6 +113,7 @@ fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
     T![struct] => Present(parse_struct_declaration(p, m)),
     T![enum] => Present(parse_enum_declaration(p, m)),
     T![type] => Present(parse_type_alias_declaration(p, m)),
+    T![effect] => Present(parse_effect_declaration(p, m)),
     _ => {
       if has_attributes || has_export {
         p.error(p.err_builder(
@@ -332,6 +340,76 @@ fn parse_type_alias_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarke
     parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
   }
   m.complete(p, TOGI_TYPE_ALIAS_DECLARATION)
+}
+
+/// `effect Log { fn log(message: String) -> () }` (ADR-0016) or the alias
+/// `effect App = Async + Js + Log` (ADR-0007). The two shapes share the
+/// `effect name` prefix and complete as different node kinds.
+fn parse_effect_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
+  p.bump(T![effect]);
+  parse_name(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));
+  if p.at(T![=]) {
+    p.bump(T![=]);
+    parse_effect_sum(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));
+    return m.complete(p, TOGI_EFFECT_ALIAS_DECLARATION);
+  }
+  if p.at(T!['{']) {
+    p.bump(T!['{']);
+    p.with_newlines(true, |p| EffectOperationList.parse_list(p));
+    p.expect(T!['}']);
+  } else {
+    p.error(p.err_builder(
+      "expected `{` with the effect operations or `=` with an effect alias",
+      p.cur_range(),
+    ));
+  }
+  m.complete(p, TOGI_EFFECT_DECLARATION)
+}
+
+struct EffectOperationList;
+
+impl ParseNodeList for EffectOperationList {
+  type Kind = TogiSyntaxKind;
+  type Parser<'source> = TogiParser<'source>;
+
+  const LIST_KIND: Self::Kind = TOGI_EFFECT_OPERATION_LIST;
+
+  fn parse_element(&mut self, p: &mut Self::Parser<'_>) -> ParsedSyntax {
+    let operation = parse_effect_operation(p);
+    if operation.is_present() {
+      expect_line_break(p, "effect operation", T!['}']);
+    }
+    operation
+  }
+
+  fn is_at_list_end(&self, p: &mut Self::Parser<'_>) -> bool {
+    p.at(T!['}'])
+  }
+
+  fn recover(&mut self, p: &mut Self::Parser<'_>, parsed: ParsedSyntax) -> RecoveryResult {
+    parsed.or_recover_with_token_set(
+      p,
+      &ParseRecoveryTokenSet::new(TOGI_BOGUS, token_set![T!['}']]).enable_recovery_on_line_break(),
+      |p, range| expected_node("effect operation", range, p),
+    )
+  }
+}
+
+/// `fn log(message: String) -> ()` or `ctl abort(reason: String) -> Never`.
+/// An operation is a signature only: typed parameters and an optional return
+/// type (an omitted `-> ()` reads the same as on functions, ADR-0008).
+fn parse_effect_operation(p: &mut TogiParser) -> ParsedSyntax {
+  let kind = match p.cur() {
+    T![fn] => TOGI_EFFECT_FN_OPERATION,
+    T![ctl] => TOGI_EFFECT_CTL_OPERATION,
+    _ => return Absent,
+  };
+  let m = p.start();
+  p.bump_any();
+  parse_name(p).or_add_diagnostic(p, |p, range| expected_node("operation name", range, p));
+  parse_parameters(p);
+  parse_return_type(p).ok();
+  Present(m.complete(p, kind))
 }
 
 pub fn parse_name(p: &mut TogiParser) -> ParsedSyntax {
