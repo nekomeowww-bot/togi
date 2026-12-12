@@ -79,7 +79,8 @@ fn starts_operand(p: &TogiParser, lookahead: usize) -> bool {
     | T![-]
     | T![+]
     | T![!]
-    | T![new] => true,
+    | T![new]
+    | T![unsafe] => true,
     T![fn] => p.lookahead(lookahead + 1) == T!['('],
     _ => false,
   }
@@ -262,6 +263,7 @@ fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
     T!['{'] => parse_record(p),
     T![fn] if p.lookahead(1) == T!['('] => parse_closure(p),
     T![new] => parse_new(p),
+    T![unsafe] => parse_unsafe_expression(p),
     T![if] => parse_if_expression(p),
     ERROR_TOKEN => literal(p, TOGI_BOGUS_EXPRESSION), // the lexer already reported it
     _ => return Absent,
@@ -270,7 +272,7 @@ fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
 }
 
 /// A node holding exactly the current token.
-fn literal(p: &mut TogiParser, kind: TogiSyntaxKind) -> CompletedMarker {
+pub(super) fn literal(p: &mut TogiParser, kind: TogiSyntaxKind) -> CompletedMarker {
   let m = p.start();
   p.bump_any();
   m.complete(p, kind)
@@ -473,6 +475,21 @@ fn parse_new(p: &mut TogiParser) -> CompletedMarker {
     p.error(p.err_builder("expected `(` with the constructor arguments", p.cur_range()));
   }
   m.complete(p, TOGI_NEW_EXPRESSION)
+}
+
+/// `unsafe { ... }`: an expression wrapping a block (ADR-0024 uses it as a
+/// value, `unsafe { Array::fromJsUnchecked(jsArray) }`), so it works anywhere
+/// an expression does, including as a statement. The block's own statements
+/// follow the usual newline rule.
+fn parse_unsafe_expression(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T![unsafe]);
+  if p.at(T!['{']) {
+    parse_block(p);
+  } else {
+    p.error(p.err_builder("expected `{` after `unsafe`", p.cur_range()));
+  }
+  m.complete(p, TOGI_UNSAFE_EXPRESSION)
 }
 
 /// `if cond { ... }`, `if let pat = expr { ... }`, each with an optional

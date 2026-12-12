@@ -38,11 +38,91 @@ TogiModule =
 TogiItemList = AnyTogiItem*
 
 AnyTogiItem =
-  TogiFnDeclaration
+  TogiImportDeclaration
+  | TogiExportNamedDeclaration
+  | TogiExportAllDeclaration
+  | TogiExportDefaultDeclaration
+  | TogiFnDeclaration
   | TogiStructDeclaration
   | TogiEnumDeclaration
   | TogiTypeAliasDeclaration
+  | TogiLetStatement
+  | TogiAssignmentStatement
+  | TogiExpressionStatement
   | TogiBogusItem
+
+// ---------------------------------------------------------------------------
+// Modules: imports and re-exports (ADR-0018, ADR-0031)
+// import { a, b as c } from 'x'  |  import X from 'x'  |  import * as X from 'x'
+
+TogiImportDeclaration =
+  'import'
+  specifiers: AnyTogiImportSpecifiers?
+  source_clause: TogiModuleSourceClause?
+
+AnyTogiImportSpecifiers =
+  TogiImportDefaultSpecifier
+  | TogiNamespaceSpecifier
+  | TogiNamedImports
+
+TogiImportDefaultSpecifier = name: TogiName
+
+TogiNamespaceSpecifier =
+  '*'
+  'as'
+  name: TogiName
+
+TogiNamedImports =
+  '{'
+  specifiers: TogiImportSpecifierList
+  '}'
+
+TogiImportSpecifierList = (TogiImportSpecifier (',' TogiImportSpecifier)* ','?)
+
+TogiImportSpecifier =
+  name: TogiName
+  'as'?
+  alias: TogiName?
+
+// from './math.tg'
+TogiModuleSourceClause =
+  'from'
+  source: TogiStringLiteralExpression
+
+// export { a, b } from './a.tg'  |  export { a, b }
+TogiExportNamedDeclaration =
+  doc_comments: TogiDocComments?
+  attributes: TogiAttributes?
+  'export'
+  '{'
+  specifiers: TogiExportSpecifierList
+  '}'
+  source_clause: TogiModuleSourceClause?
+
+TogiExportSpecifierList = (TogiExportSpecifier (',' TogiExportSpecifier)* ','?)
+
+TogiExportSpecifier =
+  name: TogiName
+  'as'?
+  alias: TogiName?
+
+// export * from './a.tg'  |  export * as a from './a.tg'
+TogiExportAllDeclaration =
+  doc_comments: TogiDocComments?
+  attributes: TogiAttributes?
+  'export'
+  '*'
+  'as'?
+  name: TogiName?
+  source_clause: TogiModuleSourceClause?
+
+// export default expr
+TogiExportDefaultDeclaration =
+  doc_comments: TogiDocComments?
+  attributes: TogiAttributes?
+  'export'
+  'default'
+  expression: AnyTogiExpression
 
 // ---------------------------------------------------------------------------
 // Functions
@@ -360,6 +440,7 @@ AnyTogiExpression =
   | TogiRangeExpression
   | TogiPipeExpression
   | TogiIfExpression
+  | TogiUnsafeExpression
   | TogiBogusExpression
 
 TogiNumberLiteralExpression = value: 'togi_number_literal'
@@ -527,6 +608,11 @@ TogiPipeExpression =
   left: AnyTogiExpression
   '|>'
   right: AnyTogiExpression
+
+// unsafe { ... } (ADR-0024: `unsafe { Array::fromJsUnchecked(jsArray) }` is a value)
+TogiUnsafeExpression =
+  'unsafe'
+  body: TogiBlockExpression
 
 // if cond { ... } else if cond { ... } else { ... }
 // `if` is an expression, usable as a value as well as a statement.
