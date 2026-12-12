@@ -1,0 +1,6 @@
+/** One. */
+/** Two. */
+fn documented() = 1
+/** Documented, then a plain comment. */
+/* just a comment */
+fn plain() = 2

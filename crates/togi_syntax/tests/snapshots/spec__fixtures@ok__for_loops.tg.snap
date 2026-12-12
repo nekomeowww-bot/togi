@@ -6,10 +6,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/for_loops.tg
 0: TOGI_MODULE@0..278
   0: TOGI_ITEM_LIST@0..277
     0: TOGI_FN_DECLARATION@0..78
-      0: FN_KW@0..3 "fn" [] [Whitespace(" ")]
-      1: TOGI_NAME@3..8
+      0: (empty)
+      1: (empty)
+      2: (empty)
+      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@3..8
         0: IDENT@3..8 "total" [] []
-      2: TOGI_PARAMETERS@8..13
+      6: (empty)
+      7: TOGI_PARAMETERS@8..13
         0: L_PAREN@8..9 "(" [] []
         1: TOGI_PARAMETER_LIST@9..11
           0: TOGI_PARAMETER@9..11
@@ -17,7 +22,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/for_loops.tg
               0: IDENT@9..11 "xs" [] []
             1: (empty)
         2: R_PAREN@11..13 ")" [] [Whitespace(" ")]
-      3: TOGI_BLOCK_EXPRESSION@13..78
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_BLOCK_EXPRESSION@13..78
         0: L_CURLY@13..14 "{" [] []
         1: TOGI_STATEMENT_LIST@14..76
           0: TOGI_LET_STATEMENT@14..32
@@ -74,10 +82,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/for_loops.tg
               1: (empty)
         2: R_CURLY@76..78 "}" [Newline("\n")] []
     1: TOGI_FN_DECLARATION@78..192
-      0: FN_KW@78..83 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      1: TOGI_NAME@83..93
+      0: (empty)
+      1: (empty)
+      2: (empty)
+      3: FN_KW@78..83 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@83..93
         0: IDENT@83..93 "pairsTotal" [] []
-      2: TOGI_PARAMETERS@93..101
+      6: (empty)
+      7: TOGI_PARAMETERS@93..101
         0: L_PAREN@93..94 "(" [] []
         1: TOGI_PARAMETER_LIST@94..99
           0: TOGI_PARAMETER@94..99
@@ -85,7 +98,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/for_loops.tg
               0: IDENT@94..99 "pairs" [] []
             1: (empty)
         2: R_PAREN@99..101 ")" [] [Whitespace(" ")]
-      3: TOGI_BLOCK_EXPRESSION@101..192
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_BLOCK_EXPRESSION@101..192
         0: L_CURLY@101..102 "{" [] []
         1: TOGI_STATEMENT_LIST@102..190
           0: TOGI_LET_STATEMENT@102..122
@@ -151,10 +167,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/for_loops.tg
               1: (empty)
         2: R_CURLY@190..192 "}" [Newline("\n")] []
     2: TOGI_FN_DECLARATION@192..277
-      0: FN_KW@192..197 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      1: TOGI_NAME@197..202
+      0: (empty)
+      1: (empty)
+      2: (empty)
+      3: FN_KW@192..197 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@197..202
         0: IDENT@197..202 "count" [] []
-      2: TOGI_PARAMETERS@202..206
+      6: (empty)
+      7: TOGI_PARAMETERS@202..206
         0: L_PAREN@202..203 "(" [] []
         1: TOGI_PARAMETER_LIST@203..204
           0: TOGI_PARAMETER@203..204
@@ -162,7 +183,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/for_loops.tg
               0: IDENT@203..204 "n" [] []
             1: (empty)
         2: R_PAREN@204..206 ")" [] [Whitespace(" ")]
-      3: TOGI_BLOCK_EXPRESSION@206..277
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_BLOCK_EXPRESSION@206..277
         0: L_CURLY@206..207 "{" [] []
         1: TOGI_STATEMENT_LIST@207..275
           0: TOGI_LET_STATEMENT@207..226

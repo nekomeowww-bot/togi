@@ -19,12 +19,13 @@ use biome_parser::{
 use super::{
   list::Delimited,
   parse_block,
+  parse_contract_clauses,
   parse_function_body,
   parse_name,
   parse_parameters,
   pattern::parse_pattern,
 };
-use crate::grammar::types::parse_type_arguments;
+use crate::grammar::types::{parse_effect_row, parse_return_type, parse_type_arguments};
 #[allow(
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
@@ -60,6 +61,37 @@ fn at_expression_end(p: &TogiParser) -> bool {
   p.newlines_significant() && p.has_preceding_line_break() && !p.at_ts(CONTINUATION)
 }
 
+/// Whether the current token starts an operand (a primary, or a prefix
+/// operator applied to one).
+fn starts_operand(p: &TogiParser, lookahead: usize) -> bool {
+  match p.lookahead(lookahead) {
+    IDENT
+    | TOGI_NUMBER_LITERAL
+    | TOGI_STRING_LITERAL
+    | TOGI_STRING_HEAD
+    | ERROR_TOKEN
+    | T![true]
+    | T![false]
+    | T![self]
+    | T!['(']
+    | T!['[']
+    | T!['{']
+    | T![-]
+    | T![+]
+    | T![!]
+    | T![new] => true,
+    T![fn] => p.lookahead(lookahead + 1) == T!['('],
+    _ => false,
+  }
+}
+
+/// Inside `<...>` type arguments a `>` closes the brackets unless an operand
+/// follows it, in which case it is a `>` operator in a refinement predicate
+/// such as `Int where self > 0` (ADR-0029).
+fn at_type_argument_close(p: &TogiParser) -> bool {
+  p.at(T![>]) && p.in_type_arguments() && !starts_operand(p, 1)
+}
+
 pub fn parse_expression(p: &mut TogiParser) -> ParsedSyntax {
   parse_binary(p, 0)
 }
@@ -89,6 +121,7 @@ fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
   while let Some((power, node)) = infix(p.cur())
     && power >= min_power
     && !at_expression_end(p)
+    && !at_type_argument_close(p)
   {
     let m = left.precede(p);
     p.bump_any();
@@ -405,11 +438,15 @@ fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
   }
 }
 
-/// `fn(x) = x * 2` or `fn(x) { ... }`
+/// `fn(x) = x * 2` or `fn(x) { ... }`, with the same optional return type,
+/// effect row and contract clauses as a named function (ADR-0008).
 fn parse_closure(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(T![fn]);
   parse_parameters(p);
+  parse_return_type(p).ok();
+  parse_effect_row(p).ok();
+  parse_contract_clauses(p).ok();
   parse_function_body(p);
   m.complete(p, TOGI_CLOSURE_EXPRESSION)
 }

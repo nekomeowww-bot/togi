@@ -6,10 +6,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/bindings.tg
 0: TOGI_MODULE@0..440
   0: TOGI_ITEM_LIST@0..439
     0: TOGI_FN_DECLARATION@0..268
-      0: FN_KW@0..75 "fn" [Comments("// `let` bindings: pl ..."), Newline("\n")] [Whitespace(" ")]
-      1: TOGI_NAME@75..83
+      0: (empty)
+      1: (empty)
+      2: (empty)
+      3: FN_KW@0..75 "fn" [Comments("// `let` bindings: pl ..."), Newline("\n")] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@75..83
         0: IDENT@75..83 "bindings" [] []
-      2: TOGI_PARAMETERS@83..95
+      6: (empty)
+      7: TOGI_PARAMETERS@83..95
         0: L_PAREN@83..84 "(" [] []
         1: TOGI_PARAMETER_LIST@84..93
           0: TOGI_PARAMETER@84..88
@@ -22,7 +27,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/bindings.tg
               0: IDENT@90..93 "opt" [] []
             1: (empty)
         2: R_PAREN@93..95 ")" [] [Whitespace(" ")]
-      3: TOGI_BLOCK_EXPRESSION@95..268
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_BLOCK_EXPRESSION@95..268
         0: L_CURLY@95..96 "{" [] []
         1: TOGI_STATEMENT_LIST@96..266
           0: TOGI_LET_STATEMENT@96..112
@@ -172,10 +180,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/bindings.tg
                 1: (empty)
         2: R_CURLY@266..268 "}" [Newline("\n")] []
     1: TOGI_FN_DECLARATION@268..439
-      0: FN_KW@268..329 "fn" [Newline("\n"), Newline("\n"), Comments("// Newlines inside re ..."), Newline("\n")] [Whitespace(" ")]
-      1: TOGI_NAME@329..337
+      0: (empty)
+      1: (empty)
+      2: (empty)
+      3: FN_KW@268..329 "fn" [Newline("\n"), Newline("\n"), Comments("// Newlines inside re ..."), Newline("\n")] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@329..337
         0: IDENT@329..337 "literals" [] []
-      2: TOGI_PARAMETERS@337..346
+      6: (empty)
+      7: TOGI_PARAMETERS@337..346
         0: L_PAREN@337..338 "(" [] []
         1: TOGI_PARAMETER_LIST@338..344
           0: TOGI_PARAMETER@338..344
@@ -183,7 +196,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/bindings.tg
               0: IDENT@338..344 "canvas" [] []
             1: (empty)
         2: R_PAREN@344..346 ")" [] [Whitespace(" ")]
-      3: TOGI_BLOCK_EXPRESSION@346..439
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_BLOCK_EXPRESSION@346..439
         0: L_CURLY@346..347 "{" [] []
         1: TOGI_STATEMENT_LIST@347..437
           0: TOGI_LET_STATEMENT@347..399

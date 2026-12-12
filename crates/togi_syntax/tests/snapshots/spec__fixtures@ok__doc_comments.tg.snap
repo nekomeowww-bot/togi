@@ -1,0 +1,56 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "/** One. */\n/** Two. */\nfn documented() = 1\n/** Documented, then a plain comment. */\n/* just a comment */\nfn plain() = 2\n"
+input_file: crates/togi_syntax/tests/fixtures/ok/doc_comments.tg
+---
+0: TOGI_MODULE@0..121
+  0: TOGI_ITEM_LIST@0..120
+    0: TOGI_FN_DECLARATION@0..43
+      0: TOGI_DOC_COMMENTS@0..23
+        0: TOGI_DOC_COMMENT_LIST@0..23
+          0: TOGI_DOC_COMMENT@0..11
+            0: DOC_COMMENT@0..11 "/** One. */" [] []
+          1: TOGI_DOC_COMMENT@11..23
+            0: DOC_COMMENT@11..23 "/** Two. */" [Newline("\n")] []
+      1: (empty)
+      2: (empty)
+      3: FN_KW@23..27 "fn" [Newline("\n")] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@27..37
+        0: IDENT@27..37 "documented" [] []
+      6: (empty)
+      7: TOGI_PARAMETERS@37..40
+        0: L_PAREN@37..38 "(" [] []
+        1: TOGI_PARAMETER_LIST@38..38
+        2: R_PAREN@38..40 ")" [] [Whitespace(" ")]
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_EXPRESSION_BODY@40..43
+        0: EQ@40..42 "=" [] [Whitespace(" ")]
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@42..43
+          0: TOGI_NUMBER_LITERAL@42..43 "1" [] []
+    1: TOGI_FN_DECLARATION@43..120
+      0: TOGI_DOC_COMMENTS@43..84
+        0: TOGI_DOC_COMMENT_LIST@43..84
+          0: TOGI_DOC_COMMENT@43..84
+            0: DOC_COMMENT@43..84 "/** Documented, then a plain comment. */" [Newline("\n")] []
+      1: (empty)
+      2: (empty)
+      3: FN_KW@84..109 "fn" [Newline("\n"), Comments("/* just a comment */"), Newline("\n")] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@109..114
+        0: IDENT@109..114 "plain" [] []
+      6: (empty)
+      7: TOGI_PARAMETERS@114..117
+        0: L_PAREN@114..115 "(" [] []
+        1: TOGI_PARAMETER_LIST@115..115
+        2: R_PAREN@115..117 ")" [] [Whitespace(" ")]
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_EXPRESSION_BODY@117..120
+        0: EQ@117..119 "=" [] [Whitespace(" ")]
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@119..120
+          0: TOGI_NUMBER_LITERAL@119..120 "2" [] []
+  1: EOF@120..121 "" [Newline("\n")] []

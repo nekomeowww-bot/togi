@@ -6,10 +6,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/unterminated_interpolation.tg
 0: TOGI_MODULE@0..30
   0: TOGI_ITEM_LIST@0..29
     0: TOGI_FN_DECLARATION@0..18
-      0: FN_KW@0..3 "fn" [] [Whitespace(" ")]
-      1: TOGI_NAME@3..4
+      0: (empty)
+      1: (empty)
+      2: (empty)
+      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@3..4
         0: IDENT@3..4 "a" [] []
-      2: TOGI_PARAMETERS@4..8
+      6: (empty)
+      7: TOGI_PARAMETERS@4..8
         0: L_PAREN@4..5 "(" [] []
         1: TOGI_PARAMETER_LIST@5..6
           0: TOGI_PARAMETER@5..6
@@ -17,7 +22,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/unterminated_interpolation.tg
               0: IDENT@5..6 "x" [] []
             1: (empty)
         2: R_PAREN@6..8 ")" [] [Whitespace(" ")]
-      3: TOGI_EXPRESSION_BODY@8..18
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_EXPRESSION_BODY@8..18
         0: EQ@8..10 "=" [] [Whitespace(" ")]
         1: TOGI_TEMPLATE_EXPRESSION@10..18
           0: TOGI_STRING_HEAD@10..17 "'x is {" [] []
@@ -30,14 +38,22 @@ input_file: crates/togi_syntax/tests/fixtures/err/unterminated_interpolation.tg
                 1: (empty)
               1: (empty)
     1: TOGI_FN_DECLARATION@18..29
-      0: FN_KW@18..22 "fn" [Newline("\n")] [Whitespace(" ")]
-      1: TOGI_NAME@22..23
+      0: (empty)
+      1: (empty)
+      2: (empty)
+      3: FN_KW@18..22 "fn" [Newline("\n")] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@22..23
         0: IDENT@22..23 "b" [] []
-      2: TOGI_PARAMETERS@23..26
+      6: (empty)
+      7: TOGI_PARAMETERS@23..26
         0: L_PAREN@23..24 "(" [] []
         1: TOGI_PARAMETER_LIST@24..24
         2: R_PAREN@24..26 ")" [] [Whitespace(" ")]
-      3: TOGI_EXPRESSION_BODY@26..29
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_EXPRESSION_BODY@26..29
         0: EQ@26..28 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@28..29
           0: TOGI_NUMBER_LITERAL@28..29 "1" [] []

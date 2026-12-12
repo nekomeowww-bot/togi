@@ -6,10 +6,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/let_else_without_block.tg
 0: TOGI_MODULE@0..54
   0: TOGI_ITEM_LIST@0..53
     0: TOGI_FN_DECLARATION@0..53
-      0: FN_KW@0..3 "fn" [] [Whitespace(" ")]
-      1: TOGI_NAME@3..4
+      0: (empty)
+      1: (empty)
+      2: (empty)
+      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@3..4
         0: IDENT@3..4 "f" [] []
-      2: TOGI_PARAMETERS@4..10
+      6: (empty)
+      7: TOGI_PARAMETERS@4..10
         0: L_PAREN@4..5 "(" [] []
         1: TOGI_PARAMETER_LIST@5..8
           0: TOGI_PARAMETER@5..8
@@ -17,7 +22,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/let_else_without_block.tg
               0: IDENT@5..8 "opt" [] []
             1: (empty)
         2: R_PAREN@8..10 ")" [] [Whitespace(" ")]
-      3: TOGI_BLOCK_EXPRESSION@10..53
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_BLOCK_EXPRESSION@10..53
         0: L_CURLY@10..11 "{" [] []
         1: TOGI_STATEMENT_LIST@11..51
           0: TOGI_LET_STATEMENT@11..37
