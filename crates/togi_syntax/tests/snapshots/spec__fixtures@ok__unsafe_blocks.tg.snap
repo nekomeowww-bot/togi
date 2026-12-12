@@ -8,13 +8,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
     0: TOGI_FN_DECLARATION@0..63
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@3..9
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..9
         0: IDENT@3..9 "fromJs" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@9..19
+      5: (empty)
+      6: TOGI_PARAMETERS@9..19
         0: L_PAREN@9..10 "(" [] []
         1: TOGI_PARAMETER_LIST@10..17
           0: TOGI_PARAMETER@10..17
@@ -22,10 +21,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
               0: IDENT@10..17 "jsArray" [] []
             1: (empty)
         2: R_PAREN@17..19 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@19..63
+      10: TOGI_EXPRESSION_BODY@19..63
         0: EQ@19..21 "=" [] [Whitespace(" ")]
         1: TOGI_UNSAFE_EXPRESSION@21..63
           0: UNSAFE_KW@21..28 "unsafe" [] [Whitespace(" ")]
@@ -55,13 +54,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
     1: TOGI_FN_DECLARATION@63..174
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@63..68 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@68..72
+      2: FN_KW@63..68 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@68..72
         0: IDENT@68..72 "cast" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@72..82
+      5: (empty)
+      6: TOGI_PARAMETERS@72..82
         0: L_PAREN@72..73 "(" [] []
         1: TOGI_PARAMETER_LIST@73..80
           0: TOGI_PARAMETER@73..80
@@ -69,10 +67,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
               0: IDENT@73..80 "jsArray" [] []
             1: (empty)
         2: R_PAREN@80..82 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_BLOCK_EXPRESSION@82..174
+      10: TOGI_BLOCK_EXPRESSION@82..174
         0: L_CURLY@82..83 "{" [] []
         1: TOGI_STATEMENT_LIST@83..172
           0: TOGI_LET_STATEMENT@83..167
@@ -133,13 +131,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
     2: TOGI_FN_DECLARATION@174..246
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@174..179 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@179..184
+      2: FN_KW@174..179 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@179..184
         0: IDENT@179..184 "touch" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@184..194
+      5: (empty)
+      6: TOGI_PARAMETERS@184..194
         0: L_PAREN@184..185 "(" [] []
         1: TOGI_PARAMETER_LIST@185..192
           0: TOGI_PARAMETER@185..192
@@ -147,10 +144,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
               0: IDENT@185..192 "jsArray" [] []
             1: (empty)
         2: R_PAREN@192..194 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_BLOCK_EXPRESSION@194..246
+      10: TOGI_BLOCK_EXPRESSION@194..246
         0: L_CURLY@194..195 "{" [] []
         1: TOGI_STATEMENT_LIST@195..244
           0: TOGI_EXPRESSION_STATEMENT@195..240

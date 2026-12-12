@@ -63,8 +63,10 @@ enum RawToken {
   Whitespace,
   #[regex(r"//[^\r\n\u{2028}\u{2029}]*", allow_greedy = true)]
   Comment,
-  /// `/** ... */` is a documentation comment (ADR-0010), not trivia: its own
-  /// token kind lets the parser attach it to the following item.
+  /// `/** ... */` is a documentation comment (ADR-0010). It keeps its own
+  /// token kind in the lexer, but the token source classifies it as comment
+  /// trivia, so it can appear anywhere; the `doc_comments` accessors recover
+  /// it from that trivia by its `/**` prefix.
   #[token("/**", block_comment)]
   DocComment,
   #[token("/*", block_comment)]

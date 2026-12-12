@@ -7,26 +7,24 @@ input_file: crates/togi_syntax/tests/fixtures/ok/exports.tg
   0: TOGI_ITEM_LIST@0..198
     0: TOGI_EXPORT_NAMED_DECLARATION@0..33
       0: (empty)
-      1: (empty)
-      2: EXPORT_KW@0..7 "export" [] [Whitespace(" ")]
-      3: L_CURLY@7..9 "{" [] [Whitespace(" ")]
-      4: TOGI_EXPORT_SPECIFIER_LIST@9..14
+      1: EXPORT_KW@0..7 "export" [] [Whitespace(" ")]
+      2: L_CURLY@7..9 "{" [] [Whitespace(" ")]
+      3: TOGI_EXPORT_SPECIFIER_LIST@9..14
         0: TOGI_EXPORT_SPECIFIER@9..14
           0: TOGI_NAME@9..14
             0: IDENT@9..14 "Size" [] [Whitespace(" ")]
           1: (empty)
           2: (empty)
-      5: R_CURLY@14..16 "}" [] [Whitespace(" ")]
-      6: TOGI_MODULE_SOURCE_CLAUSE@16..33
+      4: R_CURLY@14..16 "}" [] [Whitespace(" ")]
+      5: TOGI_MODULE_SOURCE_CLAUSE@16..33
         0: FROM_KW@16..21 "from" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@21..33
           0: TOGI_STRING_LITERAL@21..33 "'./shape.tg'" [] []
     1: TOGI_EXPORT_NAMED_DECLARATION@33..87
       0: (empty)
-      1: (empty)
-      2: EXPORT_KW@33..41 "export" [Newline("\n")] [Whitespace(" ")]
-      3: L_CURLY@41..43 "{" [] [Whitespace(" ")]
-      4: TOGI_EXPORT_SPECIFIER_LIST@43..69
+      1: EXPORT_KW@33..41 "export" [Newline("\n")] [Whitespace(" ")]
+      2: L_CURLY@41..43 "{" [] [Whitespace(" ")]
+      3: TOGI_EXPORT_SPECIFIER_LIST@43..69
         0: TOGI_EXPORT_SPECIFIER@43..61
           0: TOGI_NAME@43..49
             0: IDENT@43..49 "clamp" [] [Whitespace(" ")]
@@ -39,53 +37,49 @@ input_file: crates/togi_syntax/tests/fixtures/ok/exports.tg
             0: IDENT@63..69 "round" [] [Whitespace(" ")]
           1: (empty)
           2: (empty)
-      5: R_CURLY@69..71 "}" [] [Whitespace(" ")]
-      6: TOGI_MODULE_SOURCE_CLAUSE@71..87
+      4: R_CURLY@69..71 "}" [] [Whitespace(" ")]
+      5: TOGI_MODULE_SOURCE_CLAUSE@71..87
         0: FROM_KW@71..76 "from" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@76..87
           0: TOGI_STRING_LITERAL@76..87 "'./math.tg'" [] []
     2: TOGI_EXPORT_ALL_DECLARATION@87..115
       0: (empty)
-      1: (empty)
-      2: EXPORT_KW@87..95 "export" [Newline("\n")] [Whitespace(" ")]
-      3: STAR@95..97 "*" [] [Whitespace(" ")]
+      1: EXPORT_KW@87..95 "export" [Newline("\n")] [Whitespace(" ")]
+      2: STAR@95..97 "*" [] [Whitespace(" ")]
+      3: (empty)
       4: (empty)
-      5: (empty)
-      6: TOGI_MODULE_SOURCE_CLAUSE@97..115
+      5: TOGI_MODULE_SOURCE_CLAUSE@97..115
         0: FROM_KW@97..102 "from" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@102..115
           0: TOGI_STRING_LITERAL@102..115 "'./shapes.tg'" [] []
     3: TOGI_EXPORT_ALL_DECLARATION@115..153
       0: (empty)
-      1: (empty)
-      2: EXPORT_KW@115..123 "export" [Newline("\n")] [Whitespace(" ")]
-      3: STAR@123..125 "*" [] [Whitespace(" ")]
-      4: AS_KW@125..128 "as" [] [Whitespace(" ")]
-      5: TOGI_NAME@128..135
+      1: EXPORT_KW@115..123 "export" [Newline("\n")] [Whitespace(" ")]
+      2: STAR@123..125 "*" [] [Whitespace(" ")]
+      3: AS_KW@125..128 "as" [] [Whitespace(" ")]
+      4: TOGI_NAME@128..135
         0: IDENT@128..135 "shapes" [] [Whitespace(" ")]
-      6: TOGI_MODULE_SOURCE_CLAUSE@135..153
+      5: TOGI_MODULE_SOURCE_CLAUSE@135..153
         0: FROM_KW@135..140 "from" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@140..153
           0: TOGI_STRING_LITERAL@140..153 "'./shapes.tg'" [] []
     4: TOGI_EXPORT_NAMED_DECLARATION@153..175
       0: (empty)
-      1: (empty)
-      2: EXPORT_KW@153..161 "export" [Newline("\n")] [Whitespace(" ")]
-      3: L_CURLY@161..163 "{" [] [Whitespace(" ")]
-      4: TOGI_EXPORT_SPECIFIER_LIST@163..174
+      1: EXPORT_KW@153..161 "export" [Newline("\n")] [Whitespace(" ")]
+      2: L_CURLY@161..163 "{" [] [Whitespace(" ")]
+      3: TOGI_EXPORT_SPECIFIER_LIST@163..174
         0: TOGI_EXPORT_SPECIFIER@163..174
           0: TOGI_NAME@163..174
             0: IDENT@163..174 "localThing" [] [Whitespace(" ")]
           1: (empty)
           2: (empty)
-      5: R_CURLY@174..175 "}" [] []
-      6: (empty)
+      4: R_CURLY@174..175 "}" [] []
+      5: (empty)
     5: TOGI_EXPORT_DEFAULT_DECLARATION@175..198
       0: (empty)
-      1: (empty)
-      2: EXPORT_KW@175..183 "export" [Newline("\n")] [Whitespace(" ")]
-      3: DEFAULT_KW@183..191 "default" [] [Whitespace(" ")]
-      4: TOGI_PATH_EXPRESSION@191..198
+      1: EXPORT_KW@175..183 "export" [Newline("\n")] [Whitespace(" ")]
+      2: DEFAULT_KW@183..191 "default" [] [Whitespace(" ")]
+      3: TOGI_PATH_EXPRESSION@191..198
         0: TOGI_PATH_SEGMENT_LIST@191..198
           0: TOGI_NAME@191..198
             0: IDENT@191..198 "handler" [] []

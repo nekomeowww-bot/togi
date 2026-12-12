@@ -1,0 +1,35 @@
+// The checkout example of ADR-0007, in multi-line form: clauses are separated
+// by line breaks, not by the `;` of the ADR's one-line spelling.
+fn checkout(items: Array<Item>) -> Order with Abort, Log {
+  if items.is_empty() {
+    abort('empty cart')
+  }
+  log('checking out')
+  Order(items, total: 0)
+}
+
+fn runCheckout(items: Array<Item>) -> Result<Order, String> =
+  handle checkout(items) {
+    return(order) => Ok(order)
+    abort(reason) => Err(reason)
+    log(message) => console.log(message)
+  }
+
+fn withFallback() =
+  handle attempt() {
+    abort(reason) => {
+      let message = reason
+      Err(message)
+    }
+    return(value) => Ok(value)
+  }
+
+fn travelled(items: Array<Item>) {
+  let result = handle checkout(items) {
+    return(order) => Ok(order)
+  }
+  result
+}
+
+// As with match arms, commas separate clauses on one line.
+fn tryCheckout(items) = handle checkout(items) { return(order) => Ok(order), abort(reason) => Err(reason) }

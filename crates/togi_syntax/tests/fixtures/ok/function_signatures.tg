@@ -2,7 +2,7 @@ fn double(x: Int) -> Int = x * 2
 fn maybe(x: Int) { x }
 fn retry<T, e>(times: Int, action: fn() -> Result<T, Unknown> with e) -> Result<T, Unknown> with e = action()
 export fn load(id: Int) -> Result<String, String> with Async, Js = 'x'
-export fn save(id: Int) -> Result<String, String> with Async + Js = 'x'
+export fn save(id: Int) -> Result<String, String> with Async, Js = 'x'
 fn Shape::area(self) -> Number = 0
 fn Map<K, V>::size(self) -> Int = 0
 fn clamp(x: Int) -> Int

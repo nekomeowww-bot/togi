@@ -26,7 +26,7 @@ use self::{
   pattern::parse_pattern,
   types::{parse_field, parse_reference_type, parse_type, parse_type_parameters},
 };
-use crate::grammar::types::{parse_effect_row, parse_return_type};
+use crate::grammar::types::{parse_effect_row, parse_effect_sum, parse_return_type};
 #[allow(
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
@@ -42,6 +42,7 @@ use crate::{
 /// line that starts with one of these, so a junk line between items stays one
 /// bogus item without swallowing the statement after it.
 const ITEM_START: TokenSet<TogiSyntaxKind> = token_set![
+  T![effect],
   T![fn],
   T![struct],
   T![enum],
@@ -63,7 +64,6 @@ const ITEM_START: TokenSet<TogiSyntaxKind> = token_set![
   T![+],
   T![!],
   IDENT,
-  DOC_COMMENT,
   TOGI_NUMBER_LITERAL,
   TOGI_STRING_LITERAL,
   TOGI_STRING_HEAD,
@@ -131,7 +131,6 @@ fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
     return Present(parse_import_declaration(p));
   }
   let m = p.start();
-  let has_doc_comment = parse_doc_comments(p).is_present();
   let has_attributes = parse_attributes(p).is_present();
   let has_export = p.at(T![export]);
   if has_export {
@@ -150,10 +149,11 @@ fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
     T![struct] => Present(parse_struct_declaration(p, m)),
     T![enum] => Present(parse_enum_declaration(p, m)),
     T![type] => Present(parse_type_alias_declaration(p, m)),
+    T![effect] => Present(parse_effect_declaration(p, m)),
     _ =>
-      if has_doc_comment || has_attributes || has_export {
+      if has_attributes || has_export {
         p.error(p.err_builder(
-          "expected a declaration after the doc comment, attribute or `export`",
+          "expected a declaration after the attribute or `export`",
           p.cur_range(),
         ));
         m.abandon(p);
@@ -303,25 +303,8 @@ fn parse_export_default_declaration(p: &mut TogiParser, m: Marker) -> CompletedM
   m.complete(p, TOGI_EXPORT_DEFAULT_DECLARATION)
 }
 
-/// `/** ... */` comments attached to the following item or variant (ADR-0010).
-/// Each one is its own token, so this list wraps them in a node the item can
-/// expose through a typed accessor; plain comments stay trivia.
-fn parse_doc_comments(p: &mut TogiParser) -> ParsedSyntax {
-  if !p.at(DOC_COMMENT) {
-    return Absent;
-  }
-  let m = p.start();
-  let list = p.start();
-  while p.at(DOC_COMMENT) {
-    let comment = p.start();
-    p.bump(DOC_COMMENT);
-    comment.complete(p, TOGI_DOC_COMMENT);
-  }
-  list.complete(p, TOGI_DOC_COMMENT_LIST);
-  Present(m.complete(p, TOGI_DOC_COMMENTS))
-}
-
-/// `#[...]` attributes on an item or variant (ADR-0009).
+/// `#[...]` attributes on an item or variant (ADR-0009). Doc comments
+/// (ADR-0010) are trivia, so they need no rule here; see `doc_comments.rs`.
 fn parse_attributes(p: &mut TogiParser) -> ParsedSyntax {
   if !p.at(T![#]) {
     return Absent;
@@ -499,11 +482,10 @@ fn parse_enum_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
 }
 
 fn parse_enum_variant(p: &mut TogiParser) -> ParsedSyntax {
-  if !p.at(IDENT) && !p.at(DOC_COMMENT) && !p.at(T![#]) {
+  if !p.at(IDENT) && !p.at(T![#]) {
     return Absent;
   }
   let m = p.start();
-  parse_doc_comments(p).ok();
   parse_attributes(p).ok();
   parse_name(p).or_add_diagnostic(p, |p, range| expected_node("variant name", range, p));
   if p.at(T!['(']) {
@@ -534,6 +516,76 @@ fn parse_type_alias_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarke
     parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
   }
   m.complete(p, TOGI_TYPE_ALIAS_DECLARATION)
+}
+
+/// `effect Log { fn log(message: String) -> () }` (ADR-0016) or the alias
+/// `effect App = Async + Js + Log` (ADR-0007). The two shapes share the
+/// `effect name` prefix and complete as different node kinds.
+fn parse_effect_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
+  p.bump(T![effect]);
+  parse_name(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));
+  if p.at(T![=]) {
+    p.bump(T![=]);
+    parse_effect_sum(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));
+    return m.complete(p, TOGI_EFFECT_ALIAS_DECLARATION);
+  }
+  if p.at(T!['{']) {
+    p.bump(T!['{']);
+    p.with_newlines(true, |p| EffectOperationList.parse_list(p));
+    p.expect(T!['}']);
+  } else {
+    p.error(p.err_builder(
+      "expected `{` with the effect operations or `=` with an effect alias",
+      p.cur_range(),
+    ));
+  }
+  m.complete(p, TOGI_EFFECT_DECLARATION)
+}
+
+struct EffectOperationList;
+
+impl ParseNodeList for EffectOperationList {
+  type Kind = TogiSyntaxKind;
+  type Parser<'source> = TogiParser<'source>;
+
+  const LIST_KIND: Self::Kind = TOGI_EFFECT_OPERATION_LIST;
+
+  fn parse_element(&mut self, p: &mut Self::Parser<'_>) -> ParsedSyntax {
+    let operation = parse_effect_operation(p);
+    if operation.is_present() {
+      expect_line_break(p, "effect operation", T!['}']);
+    }
+    operation
+  }
+
+  fn is_at_list_end(&self, p: &mut Self::Parser<'_>) -> bool {
+    p.at(T!['}'])
+  }
+
+  fn recover(&mut self, p: &mut Self::Parser<'_>, parsed: ParsedSyntax) -> RecoveryResult {
+    parsed.or_recover_with_token_set(
+      p,
+      &ParseRecoveryTokenSet::new(TOGI_BOGUS, token_set![T!['}']]).enable_recovery_on_line_break(),
+      |p, range| expected_node("effect operation", range, p),
+    )
+  }
+}
+
+/// `fn log(message: String) -> ()` or `ctl abort(reason: String) -> Never`.
+/// An operation is a signature only: typed parameters and an optional return
+/// type (an omitted `-> ()` reads the same as on functions, ADR-0008).
+fn parse_effect_operation(p: &mut TogiParser) -> ParsedSyntax {
+  let kind = match p.cur() {
+    T![fn] => TOGI_EFFECT_FN_OPERATION,
+    T![ctl] => TOGI_EFFECT_CTL_OPERATION,
+    _ => return Absent,
+  };
+  let m = p.start();
+  p.bump_any();
+  parse_name(p).or_add_diagnostic(p, |p, range| expected_node("operation name", range, p));
+  parse_parameters(p);
+  parse_return_type(p).ok();
+  Present(m.complete(p, kind))
 }
 
 pub fn parse_name(p: &mut TogiParser) -> ParsedSyntax {

@@ -16,6 +16,7 @@ use biome_parser::{
 };
 
 use super::{list::Delimited, parse_expression, parse_name};
+use crate::diagnostics::{Fix, TextEdit};
 #[allow(
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
@@ -223,8 +224,10 @@ pub fn parse_return_type(p: &mut TogiParser) -> ParsedSyntax {
 }
 
 /// `with Async, Js`: a row of effect names and lowercase effect variables
-/// (ADR-0007). A `+`-separated row, as in effect aliases (`Async + Js`), is
-/// accepted too and becomes a sum tree; a trailing comma is allowed.
+/// (ADR-0007), separated by commas only; a trailing comma is allowed. `+`
+/// appears only in effect aliases, so a `+` here is a diagnostic whose fix
+/// replaces it with `,`; the token is remapped to a comma so the row still
+/// parses as a plain list.
 pub fn parse_effect_row(p: &mut TogiParser) -> ParsedSyntax {
   if !p.at(T![with]) {
     return Absent;
@@ -239,25 +242,55 @@ pub fn parse_effect_row(p: &mut TogiParser) -> ParsedSyntax {
     list.precede(p).complete(p, TOGI_EFFECT_LIST);
     return Present(m.complete(p, TOGI_EFFECT_ROW));
   };
-  if p.at(T![+]) {
-    let mut left = first;
-    while p.eat(T![+]) {
-      let sum = left.precede(p);
+  let list = first.precede(p);
+  loop {
+    if p.at(T![+]) {
+      let range = p.cur_range();
+      p.error(
+        p.err_builder(
+          "expected `,` between effects in a `with` row, not `+`",
+          range,
+        )
+        .with_hint(
+          "separate effects with commas (`with Async, Log`); use `+` only in an effect alias",
+        ),
+      );
+      p.add_fix(range, Fix {
+        message: "replace `+` with `,`".to_owned(),
+        edits: vec![TextEdit {
+          range,
+          replacement: ",".to_owned(),
+        }],
+      });
+      p.bump_remap(T![,]);
       parse_effect(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));
-      left = sum.complete(p, TOGI_EFFECT_SUM);
-    }
-  } else {
-    let list = first.precede(p);
-    while p.eat(T![,]) {
+    } else if p.eat(T![,]) {
       if !p.at(IDENT) {
         break;
       }
       parse_effect(p).ok();
+    } else {
+      break;
     }
-    let list = list.complete(p, TOGI_NAMED_EFFECT_LIST);
-    list.precede(p).complete(p, TOGI_EFFECT_LIST);
   }
+  let list = list.complete(p, TOGI_NAMED_EFFECT_LIST);
+  list.precede(p).complete(p, TOGI_EFFECT_LIST);
   Present(m.complete(p, TOGI_EFFECT_ROW))
+}
+
+/// `Async + Js + Log` in an effect alias (ADR-0007): a left-associative sum
+/// of effect names and variables; a single name is a one-effect alias.
+pub fn parse_effect_sum(p: &mut TogiParser) -> ParsedSyntax {
+  let Present(first) = parse_effect(p) else {
+    return Absent;
+  };
+  let mut left = first;
+  while p.eat(T![+]) {
+    let sum = left.precede(p);
+    parse_effect(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));
+    left = sum.complete(p, TOGI_EFFECT_SUM);
+  }
+  Present(left)
 }
 
 fn parse_effect(p: &mut TogiParser) -> ParsedSyntax {

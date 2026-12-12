@@ -50,6 +50,8 @@ AnyTogiItem =
   | TogiLetStatement
   | TogiAssignmentStatement
   | TogiExpressionStatement
+  | TogiEffectDeclaration
+  | TogiEffectAliasDeclaration
   | TogiBogusItem
 
 // ---------------------------------------------------------------------------
@@ -92,7 +94,6 @@ TogiModuleSourceClause =
 
 // export { a, b } from './a.tg'  |  export { a, b }
 TogiExportNamedDeclaration =
-  doc_comments: TogiDocComments?
   attributes: TogiAttributes?
   'export'
   '{'
@@ -109,7 +110,6 @@ TogiExportSpecifier =
 
 // export * from './a.tg'  |  export * as a from './a.tg'
 TogiExportAllDeclaration =
-  doc_comments: TogiDocComments?
   attributes: TogiAttributes?
   'export'
   '*'
@@ -119,7 +119,6 @@ TogiExportAllDeclaration =
 
 // export default expr
 TogiExportDefaultDeclaration =
-  doc_comments: TogiDocComments?
   attributes: TogiAttributes?
   'export'
   'default'
@@ -131,7 +130,6 @@ TogiExportDefaultDeclaration =
 // fn name(params) -> Type with e requires ... ensures ... = expr
 // fn Type::name(self, ...) { ... }  (ADR-0005)
 TogiFnDeclaration =
-  doc_comments: TogiDocComments?
   attributes: TogiAttributes?
   'export'?
   'fn'
@@ -164,21 +162,18 @@ TogiReturnType =
   '->'
   ty: AnyTogiType
 
-// with Async, Js   (ADR-0007), or with Async + Js as in effect aliases
+// with Async, Js   (ADR-0007): rows are comma-separated only; `+` appears
+// only in effect aliases (TogiEffectSum below).
 TogiEffectRow =
   'with'
-  effects: AnyTogiEffectRowEffects
-
-AnyTogiEffectRowEffects =
-  TogiEffectList
-  | TogiEffectSum
+  effects: TogiEffectList
 
 // Async, Js
 TogiEffectList = items: TogiNamedEffectList
 
 TogiNamedEffectList = (TogiEffect (',' TogiEffect)* ','?)
 
-// Async + Js + Log
+// Async + Js + Log (effect aliases only)
 TogiEffectSum =
   left: AnyTogiEffectTerm
   '+'
@@ -234,14 +229,10 @@ TogiTypeAnnotation =
 TogiName = value: 'ident'
 
 // ---------------------------------------------------------------------------
-// Documentation comments and attributes (ADR-0010, ADR-0009)
-
-// /** ... */ attached to the item or variant that follows it
-TogiDocComments = items: TogiDocCommentList
-
-TogiDocCommentList = TogiDocComment*
-
-TogiDocComment = value: 'doc_comment'
+// Attributes (ADR-0009). Documentation comments (ADR-0010) are trivia, like
+// Biome's JSDoc: a doc comment is a comment trivia piece whose text starts
+// with `/**`, reachable through the hand-written `doc_comments` accessors in
+// `src/doc_comments.rs`, not through generated nodes.
 
 // #[derive(...)] #[test] ...
 TogiAttributes = items: TogiAttributeList
@@ -277,7 +268,6 @@ TogiAttributeAssignment =
 
 // struct Order(items: Array<Item>, total: Number)  |  struct UserId(String)
 TogiStructDeclaration =
-  doc_comments: TogiDocComments?
   attributes: TogiAttributes?
   'export'?
   'struct'
@@ -292,7 +282,6 @@ TogiStructFields =
 
 // enum Shape { Circle(radius: Number), Empty }
 TogiEnumDeclaration =
-  doc_comments: TogiDocComments?
   attributes: TogiAttributes?
   'export'?
   'enum'
@@ -305,7 +294,6 @@ TogiEnumDeclaration =
 TogiVariantList = (TogiEnumVariant (',' TogiEnumVariant)* ','?)
 
 TogiEnumVariant =
-  doc_comments: TogiDocComments?
   attributes: TogiAttributes?
   name: TogiName
   fields: TogiVariantFields?
@@ -317,7 +305,6 @@ TogiVariantFields =
 
 // type User = { name: String }
 TogiTypeAliasDeclaration =
-  doc_comments: TogiDocComments?
   attributes: TogiAttributes?
   'export'?
   'type'
@@ -325,6 +312,48 @@ TogiTypeAliasDeclaration =
   type_parameters: TogiTypeParameters?
   '='
   ty: AnyTogiType
+
+// ---------------------------------------------------------------------------
+// Effects and handlers (ADR-0016, ADR-0007)
+
+// effect Log { fn log(message: String) -> () }
+TogiEffectDeclaration =
+  attributes: TogiAttributes?
+  'export'?
+  'effect'
+  name: TogiName
+  '{'
+  operations: TogiEffectOperationList
+  '}'
+
+TogiEffectOperationList = AnyTogiEffectOperation*
+
+AnyTogiEffectOperation =
+  TogiEffectFnOperation
+  | TogiEffectCtlOperation
+
+// fn log(message: String) -> ()
+TogiEffectFnOperation =
+  'fn'
+  name: TogiName
+  parameters: TogiParameters
+  return_type: TogiReturnType?
+
+// ctl abort(reason: String) -> Never
+TogiEffectCtlOperation =
+  'ctl'
+  name: TogiName
+  parameters: TogiParameters
+  return_type: TogiReturnType?
+
+// effect App = Async + Js + Log
+TogiEffectAliasDeclaration =
+  attributes: TogiAttributes?
+  'export'?
+  'effect'
+  name: TogiName
+  '='
+  effects: AnyTogiEffectTerm
 
 // ---------------------------------------------------------------------------
 // Blocks and statements
@@ -503,6 +532,7 @@ AnyTogiExpression =
   | TogiJsxElementExpression
   | TogiJsxFragmentExpression
   | TogiJsxSelfClosingElementExpression
+  | TogiHandleExpression
   | TogiBogusExpression
 
 TogiNumberLiteralExpression = value: 'togi_number_literal'
@@ -822,9 +852,8 @@ TogiJsxSpreadAttribute =
   '}'
 
 // match subject { pattern => body, pattern if guard => body }
-// Arms are separated by newlines; a comma after an arm is accepted. A body
-// is an expression, so one starting with `{` is a record literal, as
-// everywhere in expression position.
+// Arms are separated by newlines; a comma after an arm is accepted. After
+// `=>`, `{` starts a block (AnyTogiArmBody).
 TogiMatchExpression =
   'match'
   subject: AnyTogiExpression
@@ -845,7 +874,8 @@ TogiMatchArm =
   body: AnyTogiArmBody
   ','?
 
-// After `=>`, `{` starts a block; a record value is written `({ … })`.
+// After `=>` (match arms, handler clauses), `{` starts a block; a record
+// value is written `({ … })`.
 AnyTogiArmBody =
   AnyTogiExpression
   | TogiBlockExpression
@@ -854,6 +884,36 @@ AnyTogiArmBody =
 TogiMatchGuard =
   'if'
   condition: AnyTogiExpression
+
+// handle checkout(items) { return(order) => Ok(order) abort(reason) => Err(reason) }
+TogiHandleExpression =
+  'handle'
+  expression: AnyTogiExpression
+  '{'
+  clauses: TogiHandlerClauseList
+  '}'
+
+TogiHandlerClauseList = AnyTogiHandlerClause*
+
+AnyTogiHandlerClause =
+  TogiOperationClause
+  | TogiReturnClause
+
+// abort(reason) => Err(reason)
+TogiOperationClause =
+  name: TogiName
+  parameters: TogiParameters
+  '=>'
+  body: AnyTogiArmBody
+  ','?
+
+// return(order) => Ok(order)
+TogiReturnClause =
+  'return'
+  parameters: TogiParameters
+  '=>'
+  body: AnyTogiArmBody
+  ','?
 
 // ---------------------------------------------------------------------------
 // Types

@@ -6,8 +6,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/test_functions.tg
 0: TOGI_MODULE@0..187
   0: TOGI_ITEM_LIST@0..186
     0: TOGI_FN_DECLARATION@0..61
-      0: (empty)
-      1: TOGI_ATTRIBUTES@0..7
+      0: TOGI_ATTRIBUTES@0..7
         0: TOGI_ATTRIBUTE_LIST@0..7
           0: TOGI_ATTRIBUTE@0..7
             0: HASH@0..1 "#" [] []
@@ -16,20 +15,20 @@ input_file: crates/togi_syntax/tests/fixtures/ok/test_functions.tg
               0: IDENT@2..6 "test" [] []
             3: (empty)
             4: R_BRACK@6..7 "]" [] []
-      2: (empty)
-      3: FN_KW@7..11 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@11..27
+      1: (empty)
+      2: FN_KW@7..11 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@11..27
         0: IDENT@11..27 "areaOfUnitCircle" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@27..30
+      5: (empty)
+      6: TOGI_PARAMETERS@27..30
         0: L_PAREN@27..28 "(" [] []
         1: TOGI_PARAMETER_LIST@28..28
         2: R_PAREN@28..30 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_BLOCK_EXPRESSION@30..61
+      10: TOGI_BLOCK_EXPRESSION@30..61
         0: L_CURLY@30..31 "{" [] []
         1: TOGI_STATEMENT_LIST@31..59
           0: TOGI_LET_STATEMENT@31..52
@@ -51,8 +50,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/test_functions.tg
               1: (empty)
         2: R_CURLY@59..61 "}" [Newline("\n")] []
     1: TOGI_FN_DECLARATION@61..127
-      0: (empty)
-      1: TOGI_ATTRIBUTES@61..70
+      0: TOGI_ATTRIBUTES@61..70
         0: TOGI_ATTRIBUTE_LIST@61..70
           0: TOGI_ATTRIBUTE@61..70
             0: HASH@61..64 "#" [Newline("\n"), Newline("\n")] []
@@ -61,13 +59,13 @@ input_file: crates/togi_syntax/tests/fixtures/ok/test_functions.tg
               0: IDENT@65..69 "test" [] []
             3: (empty)
             4: R_BRACK@69..70 "]" [] []
-      2: (empty)
-      3: FN_KW@70..74 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@74..88
+      1: (empty)
+      2: FN_KW@70..74 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@74..88
         0: IDENT@74..88 "emptySumIsZero" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@88..105
+      5: (empty)
+      6: TOGI_PARAMETERS@88..105
         0: L_PAREN@88..89 "(" [] []
         1: TOGI_PARAMETER_LIST@89..103
           0: TOGI_PARAMETER@89..103
@@ -89,16 +87,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/test_functions.tg
                       1: (empty)
                   2: R_ANGLE@102..103 ">" [] []
         2: R_PAREN@103..105 ")" [] [Whitespace(" ")]
-      8: TOGI_RETURN_TYPE@105..113
+      7: TOGI_RETURN_TYPE@105..113
         0: THIN_ARROW@105..108 "->" [] [Whitespace(" ")]
         1: TOGI_REFERENCE_TYPE@108..113
           0: TOGI_TYPE_NAME_LIST@108..113
             0: TOGI_NAME@108..113
               0: IDENT@108..113 "Bool" [] [Whitespace(" ")]
           1: (empty)
+      8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@113..127
+      10: TOGI_EXPRESSION_BODY@113..127
         0: EQ@113..115 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@115..127
           0: TOGI_CALL_EXPRESSION@115..123
@@ -120,8 +118,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/test_functions.tg
           2: TOGI_NUMBER_LITERAL_EXPRESSION@126..127
             0: TOGI_NUMBER_LITERAL@126..127 "0" [] []
     2: TOGI_FN_DECLARATION@127..186
-      0: (empty)
-      1: TOGI_ATTRIBUTES@127..136
+      0: TOGI_ATTRIBUTES@127..136
         0: TOGI_ATTRIBUTE_LIST@127..136
           0: TOGI_ATTRIBUTE@127..136
             0: HASH@127..130 "#" [Newline("\n"), Newline("\n")] []
@@ -130,26 +127,26 @@ input_file: crates/togi_syntax/tests/fixtures/ok/test_functions.tg
               0: IDENT@131..135 "test" [] []
             3: (empty)
             4: R_BRACK@135..136 "]" [] []
-      2: (empty)
-      3: FN_KW@136..140 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@140..149
+      1: (empty)
+      2: FN_KW@136..140 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@140..149
         0: IDENT@140..149 "touchesJs" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@149..152
+      5: (empty)
+      6: TOGI_PARAMETERS@149..152
         0: L_PAREN@149..150 "(" [] []
         1: TOGI_PARAMETER_LIST@150..150
         2: R_PAREN@150..152 ")" [] [Whitespace(" ")]
-      8: (empty)
-      9: TOGI_EFFECT_ROW@152..160
+      7: (empty)
+      8: TOGI_EFFECT_ROW@152..160
         0: WITH_KW@152..157 "with" [] [Whitespace(" ")]
         1: TOGI_EFFECT_LIST@157..160
           0: TOGI_NAMED_EFFECT_LIST@157..160
             0: TOGI_EFFECT@157..160
               0: TOGI_NAME@157..160
                 0: IDENT@157..160 "Js" [] [Whitespace(" ")]
-      10: (empty)
-      11: TOGI_BLOCK_EXPRESSION@160..186
+      9: (empty)
+      10: TOGI_BLOCK_EXPRESSION@160..186
         0: L_CURLY@160..161 "{" [] []
         1: TOGI_STATEMENT_LIST@161..184
           0: TOGI_EXPRESSION_STATEMENT@161..184

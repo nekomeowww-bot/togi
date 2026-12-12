@@ -7,8 +7,15 @@ use biome_parser::{
   prelude::*,
   token_source::Trivia,
 };
+use biome_rowan::TextRange;
 
-use crate::{FileKind, TogiSyntaxKind, lexer::LexContext, token_source::TogiTokenSource};
+use crate::{
+  FileKind,
+  TogiSyntaxKind,
+  diagnostics::Fix,
+  lexer::LexContext,
+  token_source::TogiTokenSource,
+};
 
 pub struct TogiParser<'source> {
   context: ParserContext<TogiSyntaxKind>,
@@ -21,6 +28,10 @@ pub struct TogiParser<'source> {
   /// expression there (a refinement predicate) can tell a closing `>` from a
   /// `>` operator.
   type_argument_depth: usize,
+  /// Machine-applicable fixes for diagnostics, keyed by the diagnostic's span:
+  /// `biome_parser` diagnostics carry hints but no edits, so fixes travel
+  /// alongside and [`crate::SyntaxDiagnostic`] picks them up by span.
+  fixes: Vec<(TextRange, Fix)>,
 }
 
 impl<'source> TogiParser<'source> {
@@ -31,6 +42,7 @@ impl<'source> TogiParser<'source> {
       file_kind,
       newlines_significant: vec![true],
       type_argument_depth: 0,
+      fixes: Vec::new(),
     }
   }
 
@@ -61,6 +73,11 @@ impl<'source> TogiParser<'source> {
     result
   }
 
+  /// Attaches a machine-applicable fix to the diagnostic at `diagnostic`.
+  pub fn add_fix(&mut self, diagnostic: TextRange, fix: Fix) {
+    self.fixes.push((diagnostic, fix));
+  }
+
   /// Whether JSX is allowed (`.tgx` only).
   pub const fn file_kind(&self) -> FileKind {
     self.file_kind
@@ -82,21 +99,24 @@ impl<'source> TogiParser<'source> {
     self.source.re_lex_in_context(context)
   }
 
-  pub fn finish(
-    self,
-  ) -> (
-    Vec<Event<TogiSyntaxKind>>,
-    Vec<ParseDiagnostic>,
-    Vec<Trivia>,
-  ) {
+  pub fn finish(self) -> Finished {
     let (trivia, lexer_diagnostics) = self.source.finish();
     let (events, parse_diagnostics) = self.context.finish();
-    (
+    Finished {
       events,
-      merge_diagnostics(lexer_diagnostics, parse_diagnostics),
+      diagnostics: merge_diagnostics(lexer_diagnostics, parse_diagnostics),
       trivia,
-    )
+      fixes: self.fixes,
+    }
   }
+}
+
+/// What a finished parse hands to the tree sink.
+pub struct Finished {
+  pub events: Vec<Event<TogiSyntaxKind>>,
+  pub diagnostics: Vec<ParseDiagnostic>,
+  pub trivia: Vec<Trivia>,
+  pub fixes: Vec<(TextRange, Fix)>,
 }
 
 impl<'source> Parser for TogiParser<'source> {

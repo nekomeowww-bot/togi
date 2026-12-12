@@ -31,11 +31,8 @@ pub struct SyntaxDiagnostic {
 }
 
 impl SyntaxDiagnostic {
-  pub(crate) const fn new(inner: ParseDiagnostic) -> Self {
-    Self {
-      inner,
-      fixes: Vec::new(),
-    }
+  pub(crate) const fn new(inner: ParseDiagnostic, fixes: Vec<Fix>) -> Self {
+    Self { inner, fixes }
   }
 
   /// The message, without location.

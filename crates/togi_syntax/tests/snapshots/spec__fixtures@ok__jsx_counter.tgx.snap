@@ -8,13 +8,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_counter.tgx
     0: TOGI_FN_DECLARATION@0..381
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@0..153 "fn" [Comments("// Reduced from the s ..."), Newline("\n"), Comments("// type and no `-> Js ..."), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@153..160
+      2: FN_KW@0..153 "fn" [Comments("// Reduced from the s ..."), Newline("\n"), Comments("// type and no `-> Js ..."), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@153..160
         0: IDENT@153..160 "Counter" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@160..168
+      5: (empty)
+      6: TOGI_PARAMETERS@160..168
         0: L_PAREN@160..161 "(" [] []
         1: TOGI_PARAMETER_LIST@161..166
           0: TOGI_PARAMETER@161..166
@@ -22,10 +21,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_counter.tgx
               0: IDENT@161..166 "props" [] []
             1: (empty)
         2: R_PAREN@166..168 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_BLOCK_EXPRESSION@168..381
+      10: TOGI_BLOCK_EXPRESSION@168..381
         0: L_CURLY@168..169 "{" [] []
         1: TOGI_STATEMENT_LIST@169..379
           0: TOGI_LET_STATEMENT@169..219

@@ -8,40 +8,38 @@ input_file: crates/togi_syntax/tests/fixtures/err/unterminated_string.tg
     0: TOGI_FN_DECLARATION@0..14
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@3..4
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..4
         0: IDENT@3..4 "a" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@4..7
+      5: (empty)
+      6: TOGI_PARAMETERS@4..7
         0: L_PAREN@4..5 "(" [] []
         1: TOGI_PARAMETER_LIST@5..5
         2: R_PAREN@5..7 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@7..14
+      10: TOGI_EXPRESSION_BODY@7..14
         0: EQ@7..9 "=" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@9..14
           0: TOGI_STRING_LITERAL@9..14 "'open" [] []
     1: TOGI_FN_DECLARATION@14..25
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@14..18 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@18..19
+      2: FN_KW@14..18 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@18..19
         0: IDENT@18..19 "b" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@19..22
+      5: (empty)
+      6: TOGI_PARAMETERS@19..22
         0: L_PAREN@19..20 "(" [] []
         1: TOGI_PARAMETER_LIST@20..20
         2: R_PAREN@20..22 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@22..25
+      10: TOGI_EXPRESSION_BODY@22..25
         0: EQ@22..24 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@24..25
           0: TOGI_NUMBER_LITERAL@24..25 "1" [] []

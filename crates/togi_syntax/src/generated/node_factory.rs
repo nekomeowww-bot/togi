@@ -246,22 +246,190 @@ pub fn togi_contract_clauses(items: TogiContractClauseList) -> TogiContractClaus
     [Some(SyntaxElement::Node(items.into_syntax()))],
   ))
 }
-pub fn togi_doc_comment(value_token: SyntaxToken) -> TogiDocComment {
-  TogiDocComment::unwrap_cast(SyntaxNode::new_detached(
-    TogiSyntaxKind::TOGI_DOC_COMMENT,
-    [Some(SyntaxElement::Token(value_token))],
-  ))
-}
-pub fn togi_doc_comments(items: TogiDocCommentList) -> TogiDocComments {
-  TogiDocComments::unwrap_cast(SyntaxNode::new_detached(
-    TogiSyntaxKind::TOGI_DOC_COMMENTS,
-    [Some(SyntaxElement::Node(items.into_syntax()))],
-  ))
-}
 pub fn togi_effect(name: TogiName) -> TogiEffect {
   TogiEffect::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_EFFECT, [
     Some(SyntaxElement::Node(name.into_syntax())),
   ]))
+}
+pub fn togi_effect_alias_declaration(
+  effect_token: SyntaxToken,
+  name: TogiName,
+  eq_token: SyntaxToken,
+  effects: AnyTogiEffectTerm,
+) -> TogiEffectAliasDeclarationBuilder {
+  TogiEffectAliasDeclarationBuilder {
+    effect_token,
+    name,
+    eq_token,
+    effects,
+    attributes: None,
+    export_token: None,
+  }
+}
+pub struct TogiEffectAliasDeclarationBuilder {
+  effect_token: SyntaxToken,
+  name: TogiName,
+  eq_token: SyntaxToken,
+  effects: AnyTogiEffectTerm,
+  attributes: Option<TogiAttributes>,
+  export_token: Option<SyntaxToken>,
+}
+impl TogiEffectAliasDeclarationBuilder {
+  pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
+    self.attributes = Some(attributes);
+    self
+  }
+
+  pub fn with_export_token(mut self, export_token: SyntaxToken) -> Self {
+    self.export_token = Some(export_token);
+    self
+  }
+
+  pub fn build(self) -> TogiEffectAliasDeclaration {
+    TogiEffectAliasDeclaration::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_EFFECT_ALIAS_DECLARATION,
+      [
+        self
+          .attributes
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        self.export_token.map(|token| SyntaxElement::Token(token)),
+        Some(SyntaxElement::Token(self.effect_token)),
+        Some(SyntaxElement::Node(self.name.into_syntax())),
+        Some(SyntaxElement::Token(self.eq_token)),
+        Some(SyntaxElement::Node(self.effects.into_syntax())),
+      ],
+    ))
+  }
+}
+pub fn togi_effect_ctl_operation(
+  ctl_token: SyntaxToken,
+  name: TogiName,
+  parameters: TogiParameters,
+) -> TogiEffectCtlOperationBuilder {
+  TogiEffectCtlOperationBuilder {
+    ctl_token,
+    name,
+    parameters,
+    return_type: None,
+  }
+}
+pub struct TogiEffectCtlOperationBuilder {
+  ctl_token: SyntaxToken,
+  name: TogiName,
+  parameters: TogiParameters,
+  return_type: Option<TogiReturnType>,
+}
+impl TogiEffectCtlOperationBuilder {
+  pub fn with_return_type(mut self, return_type: TogiReturnType) -> Self {
+    self.return_type = Some(return_type);
+    self
+  }
+
+  pub fn build(self) -> TogiEffectCtlOperation {
+    TogiEffectCtlOperation::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_EFFECT_CTL_OPERATION,
+      [
+        Some(SyntaxElement::Token(self.ctl_token)),
+        Some(SyntaxElement::Node(self.name.into_syntax())),
+        Some(SyntaxElement::Node(self.parameters.into_syntax())),
+        self
+          .return_type
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+      ],
+    ))
+  }
+}
+pub fn togi_effect_declaration(
+  effect_token: SyntaxToken,
+  name: TogiName,
+  l_curly_token: SyntaxToken,
+  operations: TogiEffectOperationList,
+  r_curly_token: SyntaxToken,
+) -> TogiEffectDeclarationBuilder {
+  TogiEffectDeclarationBuilder {
+    effect_token,
+    name,
+    l_curly_token,
+    operations,
+    r_curly_token,
+    attributes: None,
+    export_token: None,
+  }
+}
+pub struct TogiEffectDeclarationBuilder {
+  effect_token: SyntaxToken,
+  name: TogiName,
+  l_curly_token: SyntaxToken,
+  operations: TogiEffectOperationList,
+  r_curly_token: SyntaxToken,
+  attributes: Option<TogiAttributes>,
+  export_token: Option<SyntaxToken>,
+}
+impl TogiEffectDeclarationBuilder {
+  pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
+    self.attributes = Some(attributes);
+    self
+  }
+
+  pub fn with_export_token(mut self, export_token: SyntaxToken) -> Self {
+    self.export_token = Some(export_token);
+    self
+  }
+
+  pub fn build(self) -> TogiEffectDeclaration {
+    TogiEffectDeclaration::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_EFFECT_DECLARATION,
+      [
+        self
+          .attributes
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        self.export_token.map(|token| SyntaxElement::Token(token)),
+        Some(SyntaxElement::Token(self.effect_token)),
+        Some(SyntaxElement::Node(self.name.into_syntax())),
+        Some(SyntaxElement::Token(self.l_curly_token)),
+        Some(SyntaxElement::Node(self.operations.into_syntax())),
+        Some(SyntaxElement::Token(self.r_curly_token)),
+      ],
+    ))
+  }
+}
+pub fn togi_effect_fn_operation(
+  fn_token: SyntaxToken,
+  name: TogiName,
+  parameters: TogiParameters,
+) -> TogiEffectFnOperationBuilder {
+  TogiEffectFnOperationBuilder {
+    fn_token,
+    name,
+    parameters,
+    return_type: None,
+  }
+}
+pub struct TogiEffectFnOperationBuilder {
+  fn_token: SyntaxToken,
+  name: TogiName,
+  parameters: TogiParameters,
+  return_type: Option<TogiReturnType>,
+}
+impl TogiEffectFnOperationBuilder {
+  pub fn with_return_type(mut self, return_type: TogiReturnType) -> Self {
+    self.return_type = Some(return_type);
+    self
+  }
+
+  pub fn build(self) -> TogiEffectFnOperation {
+    TogiEffectFnOperation::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_EFFECT_FN_OPERATION,
+      [
+        Some(SyntaxElement::Token(self.fn_token)),
+        Some(SyntaxElement::Node(self.name.into_syntax())),
+        Some(SyntaxElement::Node(self.parameters.into_syntax())),
+        self
+          .return_type
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+      ],
+    ))
+  }
 }
 pub fn togi_effect_list(items: TogiNamedEffectList) -> TogiEffectList {
   TogiEffectList::unwrap_cast(SyntaxNode::new_detached(
@@ -269,7 +437,7 @@ pub fn togi_effect_list(items: TogiNamedEffectList) -> TogiEffectList {
     [Some(SyntaxElement::Node(items.into_syntax()))],
   ))
 }
-pub fn togi_effect_row(with_token: SyntaxToken, effects: AnyTogiEffectRowEffects) -> TogiEffectRow {
+pub fn togi_effect_row(with_token: SyntaxToken, effects: TogiEffectList) -> TogiEffectRow {
   TogiEffectRow::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_EFFECT_ROW, [
     Some(SyntaxElement::Token(with_token)),
     Some(SyntaxElement::Node(effects.into_syntax())),
@@ -320,7 +488,6 @@ pub fn togi_enum_declaration(
     l_curly_token,
     variants,
     r_curly_token,
-    doc_comments: None,
     attributes: None,
     export_token: None,
     type_parameters: None,
@@ -332,17 +499,11 @@ pub struct TogiEnumDeclarationBuilder {
   l_curly_token: SyntaxToken,
   variants: TogiVariantList,
   r_curly_token: SyntaxToken,
-  doc_comments: Option<TogiDocComments>,
   attributes: Option<TogiAttributes>,
   export_token: Option<SyntaxToken>,
   type_parameters: Option<TogiTypeParameters>,
 }
 impl TogiEnumDeclarationBuilder {
-  pub fn with_doc_comments(mut self, doc_comments: TogiDocComments) -> Self {
-    self.doc_comments = Some(doc_comments);
-    self
-  }
-
   pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
     self.attributes = Some(attributes);
     self
@@ -363,9 +524,6 @@ impl TogiEnumDeclarationBuilder {
       TogiSyntaxKind::TOGI_ENUM_DECLARATION,
       [
         self
-          .doc_comments
-          .map(|token| SyntaxElement::Node(token.into_syntax())),
-        self
           .attributes
           .map(|token| SyntaxElement::Node(token.into_syntax())),
         self.export_token.map(|token| SyntaxElement::Token(token)),
@@ -384,23 +542,16 @@ impl TogiEnumDeclarationBuilder {
 pub fn togi_enum_variant(name: TogiName) -> TogiEnumVariantBuilder {
   TogiEnumVariantBuilder {
     name,
-    doc_comments: None,
     attributes: None,
     fields: None,
   }
 }
 pub struct TogiEnumVariantBuilder {
   name: TogiName,
-  doc_comments: Option<TogiDocComments>,
   attributes: Option<TogiAttributes>,
   fields: Option<TogiVariantFields>,
 }
 impl TogiEnumVariantBuilder {
-  pub fn with_doc_comments(mut self, doc_comments: TogiDocComments) -> Self {
-    self.doc_comments = Some(doc_comments);
-    self
-  }
-
   pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
     self.attributes = Some(attributes);
     self
@@ -415,9 +566,6 @@ impl TogiEnumVariantBuilder {
     TogiEnumVariant::unwrap_cast(SyntaxNode::new_detached(
       TogiSyntaxKind::TOGI_ENUM_VARIANT,
       [
-        self
-          .doc_comments
-          .map(|token| SyntaxElement::Node(token.into_syntax())),
         self
           .attributes
           .map(|token| SyntaxElement::Node(token.into_syntax())),
@@ -436,7 +584,6 @@ pub fn togi_export_all_declaration(
   TogiExportAllDeclarationBuilder {
     export_token,
     star_token,
-    doc_comments: None,
     attributes: None,
     as_token: None,
     name: None,
@@ -446,18 +593,12 @@ pub fn togi_export_all_declaration(
 pub struct TogiExportAllDeclarationBuilder {
   export_token: SyntaxToken,
   star_token: SyntaxToken,
-  doc_comments: Option<TogiDocComments>,
   attributes: Option<TogiAttributes>,
   as_token: Option<SyntaxToken>,
   name: Option<TogiName>,
   source_clause: Option<TogiModuleSourceClause>,
 }
 impl TogiExportAllDeclarationBuilder {
-  pub fn with_doc_comments(mut self, doc_comments: TogiDocComments) -> Self {
-    self.doc_comments = Some(doc_comments);
-    self
-  }
-
   pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
     self.attributes = Some(attributes);
     self
@@ -483,9 +624,6 @@ impl TogiExportAllDeclarationBuilder {
       TogiSyntaxKind::TOGI_EXPORT_ALL_DECLARATION,
       [
         self
-          .doc_comments
-          .map(|token| SyntaxElement::Node(token.into_syntax())),
-        self
           .attributes
           .map(|token| SyntaxElement::Node(token.into_syntax())),
         Some(SyntaxElement::Token(self.export_token)),
@@ -510,7 +648,6 @@ pub fn togi_export_default_declaration(
     export_token,
     default_token,
     expression,
-    doc_comments: None,
     attributes: None,
   }
 }
@@ -518,15 +655,9 @@ pub struct TogiExportDefaultDeclarationBuilder {
   export_token: SyntaxToken,
   default_token: SyntaxToken,
   expression: AnyTogiExpression,
-  doc_comments: Option<TogiDocComments>,
   attributes: Option<TogiAttributes>,
 }
 impl TogiExportDefaultDeclarationBuilder {
-  pub fn with_doc_comments(mut self, doc_comments: TogiDocComments) -> Self {
-    self.doc_comments = Some(doc_comments);
-    self
-  }
-
   pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
     self.attributes = Some(attributes);
     self
@@ -536,9 +667,6 @@ impl TogiExportDefaultDeclarationBuilder {
     TogiExportDefaultDeclaration::unwrap_cast(SyntaxNode::new_detached(
       TogiSyntaxKind::TOGI_EXPORT_DEFAULT_DECLARATION,
       [
-        self
-          .doc_comments
-          .map(|token| SyntaxElement::Node(token.into_syntax())),
         self
           .attributes
           .map(|token| SyntaxElement::Node(token.into_syntax())),
@@ -560,7 +688,6 @@ pub fn togi_export_named_declaration(
     l_curly_token,
     specifiers,
     r_curly_token,
-    doc_comments: None,
     attributes: None,
     source_clause: None,
   }
@@ -570,16 +697,10 @@ pub struct TogiExportNamedDeclarationBuilder {
   l_curly_token: SyntaxToken,
   specifiers: TogiExportSpecifierList,
   r_curly_token: SyntaxToken,
-  doc_comments: Option<TogiDocComments>,
   attributes: Option<TogiAttributes>,
   source_clause: Option<TogiModuleSourceClause>,
 }
 impl TogiExportNamedDeclarationBuilder {
-  pub fn with_doc_comments(mut self, doc_comments: TogiDocComments) -> Self {
-    self.doc_comments = Some(doc_comments);
-    self
-  }
-
   pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
     self.attributes = Some(attributes);
     self
@@ -594,9 +715,6 @@ impl TogiExportNamedDeclarationBuilder {
     TogiExportNamedDeclaration::unwrap_cast(SyntaxNode::new_detached(
       TogiSyntaxKind::TOGI_EXPORT_NAMED_DECLARATION,
       [
-        self
-          .doc_comments
-          .map(|token| SyntaxElement::Node(token.into_syntax())),
         self
           .attributes
           .map(|token| SyntaxElement::Node(token.into_syntax())),
@@ -715,7 +833,6 @@ pub fn togi_fn_declaration(
     name,
     parameters,
     body,
-    doc_comments: None,
     attributes: None,
     export_token: None,
     receiver: None,
@@ -730,7 +847,6 @@ pub struct TogiFnDeclarationBuilder {
   name: TogiName,
   parameters: TogiParameters,
   body: AnyTogiFunctionBody,
-  doc_comments: Option<TogiDocComments>,
   attributes: Option<TogiAttributes>,
   export_token: Option<SyntaxToken>,
   receiver: Option<TogiMethodReceiver>,
@@ -740,11 +856,6 @@ pub struct TogiFnDeclarationBuilder {
   contracts: Option<TogiContractClauses>,
 }
 impl TogiFnDeclarationBuilder {
-  pub fn with_doc_comments(mut self, doc_comments: TogiDocComments) -> Self {
-    self.doc_comments = Some(doc_comments);
-    self
-  }
-
   pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
     self.attributes = Some(attributes);
     self
@@ -784,9 +895,6 @@ impl TogiFnDeclarationBuilder {
     TogiFnDeclaration::unwrap_cast(SyntaxNode::new_detached(
       TogiSyntaxKind::TOGI_FN_DECLARATION,
       [
-        self
-          .doc_comments
-          .map(|token| SyntaxElement::Node(token.into_syntax())),
         self
           .attributes
           .map(|token| SyntaxElement::Node(token.into_syntax())),
@@ -894,6 +1002,24 @@ pub fn togi_generic_parameter(name: TogiName) -> TogiGenericParameter {
   TogiGenericParameter::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_GENERIC_PARAMETER,
     [Some(SyntaxElement::Node(name.into_syntax()))],
+  ))
+}
+pub fn togi_handle_expression(
+  handle_token: SyntaxToken,
+  expression: AnyTogiExpression,
+  l_curly_token: SyntaxToken,
+  clauses: TogiHandlerClauseList,
+  r_curly_token: SyntaxToken,
+) -> TogiHandleExpression {
+  TogiHandleExpression::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_HANDLE_EXPRESSION,
+    [
+      Some(SyntaxElement::Token(handle_token)),
+      Some(SyntaxElement::Node(expression.into_syntax())),
+      Some(SyntaxElement::Token(l_curly_token)),
+      Some(SyntaxElement::Node(clauses.into_syntax())),
+      Some(SyntaxElement::Token(r_curly_token)),
+    ],
   ))
 }
 pub fn togi_identifier_pattern(name: TogiName) -> TogiIdentifierPatternBuilder {
@@ -1668,6 +1794,46 @@ pub fn togi_number_literal_expression(value_token: SyntaxToken) -> TogiNumberLit
     [Some(SyntaxElement::Token(value_token))],
   ))
 }
+pub fn togi_operation_clause(
+  name: TogiName,
+  parameters: TogiParameters,
+  fat_arrow_token: SyntaxToken,
+  body: AnyTogiArmBody,
+) -> TogiOperationClauseBuilder {
+  TogiOperationClauseBuilder {
+    name,
+    parameters,
+    fat_arrow_token,
+    body,
+    comma_token: None,
+  }
+}
+pub struct TogiOperationClauseBuilder {
+  name: TogiName,
+  parameters: TogiParameters,
+  fat_arrow_token: SyntaxToken,
+  body: AnyTogiArmBody,
+  comma_token: Option<SyntaxToken>,
+}
+impl TogiOperationClauseBuilder {
+  pub fn with_comma_token(mut self, comma_token: SyntaxToken) -> Self {
+    self.comma_token = Some(comma_token);
+    self
+  }
+
+  pub fn build(self) -> TogiOperationClause {
+    TogiOperationClause::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_OPERATION_CLAUSE,
+      [
+        Some(SyntaxElement::Node(self.name.into_syntax())),
+        Some(SyntaxElement::Node(self.parameters.into_syntax())),
+        Some(SyntaxElement::Token(self.fat_arrow_token)),
+        Some(SyntaxElement::Node(self.body.into_syntax())),
+        self.comma_token.map(|token| SyntaxElement::Token(token)),
+      ],
+    ))
+  }
+}
 pub fn togi_parameter(name: TogiName) -> TogiParameterBuilder {
   TogiParameterBuilder {
     name,
@@ -1930,6 +2096,46 @@ pub fn togi_rest_pattern(dot2_token: SyntaxToken) -> TogiRestPattern {
     [Some(SyntaxElement::Token(dot2_token))],
   ))
 }
+pub fn togi_return_clause(
+  return_token: SyntaxToken,
+  parameters: TogiParameters,
+  fat_arrow_token: SyntaxToken,
+  body: AnyTogiArmBody,
+) -> TogiReturnClauseBuilder {
+  TogiReturnClauseBuilder {
+    return_token,
+    parameters,
+    fat_arrow_token,
+    body,
+    comma_token: None,
+  }
+}
+pub struct TogiReturnClauseBuilder {
+  return_token: SyntaxToken,
+  parameters: TogiParameters,
+  fat_arrow_token: SyntaxToken,
+  body: AnyTogiArmBody,
+  comma_token: Option<SyntaxToken>,
+}
+impl TogiReturnClauseBuilder {
+  pub fn with_comma_token(mut self, comma_token: SyntaxToken) -> Self {
+    self.comma_token = Some(comma_token);
+    self
+  }
+
+  pub fn build(self) -> TogiReturnClause {
+    TogiReturnClause::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_RETURN_CLAUSE,
+      [
+        Some(SyntaxElement::Token(self.return_token)),
+        Some(SyntaxElement::Node(self.parameters.into_syntax())),
+        Some(SyntaxElement::Token(self.fat_arrow_token)),
+        Some(SyntaxElement::Node(self.body.into_syntax())),
+        self.comma_token.map(|token| SyntaxElement::Token(token)),
+      ],
+    ))
+  }
+}
 pub fn togi_return_statement(return_token: SyntaxToken) -> TogiReturnStatementBuilder {
   TogiReturnStatementBuilder {
     return_token,
@@ -1991,7 +2197,6 @@ pub fn togi_struct_declaration(
   TogiStructDeclarationBuilder {
     struct_token,
     name,
-    doc_comments: None,
     attributes: None,
     export_token: None,
     type_parameters: None,
@@ -2001,18 +2206,12 @@ pub fn togi_struct_declaration(
 pub struct TogiStructDeclarationBuilder {
   struct_token: SyntaxToken,
   name: TogiName,
-  doc_comments: Option<TogiDocComments>,
   attributes: Option<TogiAttributes>,
   export_token: Option<SyntaxToken>,
   type_parameters: Option<TogiTypeParameters>,
   fields: Option<TogiStructFields>,
 }
 impl TogiStructDeclarationBuilder {
-  pub fn with_doc_comments(mut self, doc_comments: TogiDocComments) -> Self {
-    self.doc_comments = Some(doc_comments);
-    self
-  }
-
   pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
     self.attributes = Some(attributes);
     self
@@ -2037,9 +2236,6 @@ impl TogiStructDeclarationBuilder {
     TogiStructDeclaration::unwrap_cast(SyntaxNode::new_detached(
       TogiSyntaxKind::TOGI_STRUCT_DECLARATION,
       [
-        self
-          .doc_comments
-          .map(|token| SyntaxElement::Node(token.into_syntax())),
         self
           .attributes
           .map(|token| SyntaxElement::Node(token.into_syntax())),
@@ -2164,7 +2360,6 @@ pub fn togi_type_alias_declaration(
     name,
     eq_token,
     ty,
-    doc_comments: None,
     attributes: None,
     export_token: None,
     type_parameters: None,
@@ -2175,17 +2370,11 @@ pub struct TogiTypeAliasDeclarationBuilder {
   name: TogiName,
   eq_token: SyntaxToken,
   ty: AnyTogiType,
-  doc_comments: Option<TogiDocComments>,
   attributes: Option<TogiAttributes>,
   export_token: Option<SyntaxToken>,
   type_parameters: Option<TogiTypeParameters>,
 }
 impl TogiTypeAliasDeclarationBuilder {
-  pub fn with_doc_comments(mut self, doc_comments: TogiDocComments) -> Self {
-    self.doc_comments = Some(doc_comments);
-    self
-  }
-
   pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
     self.attributes = Some(attributes);
     self
@@ -2205,9 +2394,6 @@ impl TogiTypeAliasDeclarationBuilder {
     TogiTypeAliasDeclaration::unwrap_cast(SyntaxNode::new_detached(
       TogiSyntaxKind::TOGI_TYPE_ALIAS_DECLARATION,
       [
-        self
-          .doc_comments
-          .map(|token| SyntaxElement::Node(token.into_syntax())),
         self
           .attributes
           .map(|token| SyntaxElement::Node(token.into_syntax())),
@@ -2452,13 +2638,13 @@ where
       .map(|item| Some(item.into_syntax().into())),
   ))
 }
-pub fn togi_doc_comment_list<I>(items: I) -> TogiDocCommentList
+pub fn togi_effect_operation_list<I>(items: I) -> TogiEffectOperationList
 where
-  I: IntoIterator<Item = TogiDocComment>,
+  I: IntoIterator<Item = AnyTogiEffectOperation>,
   I::IntoIter: ExactSizeIterator,
 {
-  TogiDocCommentList::unwrap_cast(SyntaxNode::new_detached(
-    TogiSyntaxKind::TOGI_DOC_COMMENT_LIST,
+  TogiEffectOperationList::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_EFFECT_OPERATION_LIST,
     items
       .into_iter()
       .map(|item| Some(item.into_syntax().into())),
@@ -2549,6 +2735,18 @@ where
         Some(separators.next()?.into())
       }
     }),
+  ))
+}
+pub fn togi_handler_clause_list<I>(items: I) -> TogiHandlerClauseList
+where
+  I: IntoIterator<Item = AnyTogiHandlerClause>,
+  I::IntoIter: ExactSizeIterator,
+{
+  TogiHandlerClauseList::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_HANDLER_CLAUSE_LIST,
+    items
+      .into_iter()
+      .map(|item| Some(item.into_syntax().into())),
   ))
 }
 pub fn togi_import_specifier_list<I, S>(items: I, separators: S) -> TogiImportSpecifierList

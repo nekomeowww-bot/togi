@@ -8,13 +8,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_fragments.tgx
     0: TOGI_FN_DECLARATION@0..32
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@3..7
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..7
         0: IDENT@3..7 "pair" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@7..14
+      5: (empty)
+      6: TOGI_PARAMETERS@7..14
         0: L_PAREN@7..8 "(" [] []
         1: TOGI_PARAMETER_LIST@8..12
           0: TOGI_PARAMETER@8..9
@@ -27,10 +26,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_fragments.tgx
               0: IDENT@11..12 "b" [] []
             1: (empty)
         2: R_PAREN@12..14 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@14..32
+      10: TOGI_EXPRESSION_BODY@14..32
         0: EQ@14..16 "=" [] [Whitespace(" ")]
         1: TOGI_JSX_FRAGMENT_EXPRESSION@16..32
           0: TOGI_JSX_OPENING_FRAGMENT@16..18
@@ -62,20 +61,19 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_fragments.tgx
     1: TOGI_FN_DECLARATION@32..93
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@32..37 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@37..44
+      2: FN_KW@32..37 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@37..44
         0: IDENT@37..44 "wrapped" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@44..47
+      5: (empty)
+      6: TOGI_PARAMETERS@44..47
         0: L_PAREN@44..45 "(" [] []
         1: TOGI_PARAMETER_LIST@45..45
         2: R_PAREN@45..47 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@47..93
+      10: TOGI_EXPRESSION_BODY@47..93
         0: EQ@47..49 "=" [] [Whitespace(" ")]
         1: TOGI_JSX_ELEMENT_EXPRESSION@49..93
           0: TOGI_JSX_OPENING_ELEMENT@49..54

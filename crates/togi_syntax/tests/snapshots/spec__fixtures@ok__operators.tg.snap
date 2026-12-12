@@ -8,13 +8,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
     0: TOGI_FN_DECLARATION@0..46
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@3..13
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..13
         0: IDENT@3..13 "arithmetic" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@13..23
+      5: (empty)
+      6: TOGI_PARAMETERS@13..23
         0: L_PAREN@13..14 "(" [] []
         1: TOGI_PARAMETER_LIST@14..21
           0: TOGI_PARAMETER@14..15
@@ -32,10 +31,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
               0: IDENT@20..21 "c" [] []
             1: (empty)
         2: R_PAREN@21..23 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@23..46
+      10: TOGI_EXPRESSION_BODY@23..46
         0: EQ@23..25 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@25..46
           0: TOGI_BINARY_EXPRESSION@25..35
@@ -80,13 +79,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
     1: TOGI_FN_DECLARATION@46..103
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@46..50 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@50..60
+      2: FN_KW@46..50 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@50..60
         0: IDENT@50..60 "comparison" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@60..67
+      5: (empty)
+      6: TOGI_PARAMETERS@60..67
         0: L_PAREN@60..61 "(" [] []
         1: TOGI_PARAMETER_LIST@61..65
           0: TOGI_PARAMETER@61..62
@@ -99,10 +97,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
               0: IDENT@64..65 "b" [] []
             1: (empty)
         2: R_PAREN@65..67 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@67..103
+      10: TOGI_EXPRESSION_BODY@67..103
         0: EQ@67..69 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@69..103
           0: TOGI_BINARY_EXPRESSION@69..85
@@ -151,13 +149,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
     2: TOGI_FN_DECLARATION@103..136
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@103..107 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@107..112
+      2: FN_KW@103..107 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@107..112
         0: IDENT@107..112 "unary" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@112..122
+      5: (empty)
+      6: TOGI_PARAMETERS@112..122
         0: L_PAREN@112..113 "(" [] []
         1: TOGI_PARAMETER_LIST@113..120
           0: TOGI_PARAMETER@113..114
@@ -175,10 +172,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
               0: IDENT@119..120 "c" [] []
             1: (empty)
         2: R_PAREN@120..122 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@122..136
+      10: TOGI_EXPRESSION_BODY@122..136
         0: EQ@122..124 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@124..136
           0: TOGI_UNARY_EXPRESSION@124..127
@@ -208,13 +205,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
     3: TOGI_FN_DECLARATION@136..160
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@136..140 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@140..146
+      2: FN_KW@136..140 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@140..146
         0: IDENT@140..146 "ranges" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@146..150
+      5: (empty)
+      6: TOGI_PARAMETERS@146..150
         0: L_PAREN@146..147 "(" [] []
         1: TOGI_PARAMETER_LIST@147..148
           0: TOGI_PARAMETER@147..148
@@ -222,10 +218,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
               0: IDENT@147..148 "n" [] []
             1: (empty)
         2: R_PAREN@148..150 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@150..160
+      10: TOGI_EXPRESSION_BODY@150..160
         0: EQ@150..152 "=" [] [Whitespace(" ")]
         1: TOGI_RANGE_EXPRESSION@152..160
           0: TOGI_NUMBER_LITERAL_EXPRESSION@152..153
@@ -243,13 +239,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
     4: TOGI_FN_DECLARATION@160..209
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@160..164 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@164..169
+      2: FN_KW@160..164 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@164..169
         0: IDENT@164..169 "pipes" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@169..174
+      5: (empty)
+      6: TOGI_PARAMETERS@169..174
         0: L_PAREN@169..170 "(" [] []
         1: TOGI_PARAMETER_LIST@170..172
           0: TOGI_PARAMETER@170..172
@@ -257,10 +252,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
               0: IDENT@170..172 "xs" [] []
             1: (empty)
         2: R_PAREN@172..174 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@174..209
+      10: TOGI_EXPRESSION_BODY@174..209
         0: EQ@174..176 "=" [] [Whitespace(" ")]
         1: TOGI_PIPE_EXPRESSION@176..209
           0: TOGI_PIPE_EXPRESSION@176..194
@@ -307,13 +302,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
     5: TOGI_FN_DECLARATION@209..244
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@209..213 "fn" [Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@213..221
+      2: FN_KW@209..213 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@213..221
         0: IDENT@213..221 "grouping" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@221..231
+      5: (empty)
+      6: TOGI_PARAMETERS@221..231
         0: L_PAREN@221..222 "(" [] []
         1: TOGI_PARAMETER_LIST@222..229
           0: TOGI_PARAMETER@222..223
@@ -331,10 +325,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
               0: IDENT@228..229 "c" [] []
             1: (empty)
         2: R_PAREN@229..231 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@231..244
+      10: TOGI_EXPRESSION_BODY@231..244
         0: EQ@231..233 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@233..244
           0: TOGI_PARENTHESIZED_EXPRESSION@233..241

@@ -8,13 +8,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
     0: TOGI_FN_DECLARATION@0..40
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@3..7
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..7
         0: IDENT@3..7 "view" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@7..14
+      5: (empty)
+      6: TOGI_PARAMETERS@7..14
         0: L_PAREN@7..8 "(" [] []
         1: TOGI_PARAMETER_LIST@8..12
           0: TOGI_PARAMETER@8..12
@@ -22,10 +21,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
               0: IDENT@8..12 "show" [] []
             1: (empty)
         2: R_PAREN@12..14 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@14..40
+      10: TOGI_EXPRESSION_BODY@14..40
         0: EQ@14..16 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@16..40
           0: TOGI_PATH_EXPRESSION@16..21
@@ -53,20 +52,19 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
     1: TOGI_FN_DECLARATION@40..82
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@40..45 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@45..49
+      2: FN_KW@40..45 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@45..49
         0: IDENT@45..49 "home" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@49..52
+      5: (empty)
+      6: TOGI_PARAMETERS@49..52
         0: L_PAREN@49..50 "(" [] []
         1: TOGI_PARAMETER_LIST@50..50
         2: R_PAREN@50..52 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_BLOCK_EXPRESSION@52..82
+      10: TOGI_BLOCK_EXPRESSION@52..82
         0: L_CURLY@52..53 "{" [] []
         1: TOGI_STATEMENT_LIST@53..80
           0: TOGI_RETURN_STATEMENT@53..80
@@ -91,20 +89,19 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
     2: TOGI_FN_DECLARATION@82..131
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@82..87 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@87..92
+      2: FN_KW@82..87 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@87..92
         0: IDENT@87..92 "boxed" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@92..95
+      5: (empty)
+      6: TOGI_PARAMETERS@92..95
         0: L_PAREN@92..93 "(" [] []
         1: TOGI_PARAMETER_LIST@93..93
         2: R_PAREN@93..95 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_BLOCK_EXPRESSION@95..131
+      10: TOGI_BLOCK_EXPRESSION@95..131
         0: L_CURLY@95..96 "{" [] []
         1: TOGI_STATEMENT_LIST@96..129
           0: TOGI_LET_STATEMENT@96..122
@@ -142,13 +139,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
     3: TOGI_FN_DECLARATION@131..174
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@131..136 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@136..140
+      2: FN_KW@131..136 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@136..140
         0: IDENT@136..140 "list" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@140..148
+      5: (empty)
+      6: TOGI_PARAMETERS@140..148
         0: L_PAREN@140..141 "(" [] []
         1: TOGI_PARAMETER_LIST@141..146
           0: TOGI_PARAMETER@141..146
@@ -156,10 +152,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
               0: IDENT@141..146 "items" [] []
             1: (empty)
         2: R_PAREN@146..148 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@148..174
+      10: TOGI_EXPRESSION_BODY@148..174
         0: EQ@148..150 "=" [] [Whitespace(" ")]
         1: TOGI_CALL_EXPRESSION@150..174
           0: TOGI_PATH_EXPRESSION@150..156
@@ -196,13 +192,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
     4: TOGI_FN_DECLARATION@174..200
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@174..179 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@179..186
+      2: FN_KW@174..179 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@179..186
         0: IDENT@179..186 "compare" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@186..193
+      5: (empty)
+      6: TOGI_PARAMETERS@186..193
         0: L_PAREN@186..187 "(" [] []
         1: TOGI_PARAMETER_LIST@187..191
           0: TOGI_PARAMETER@187..188
@@ -215,10 +210,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
               0: IDENT@190..191 "b" [] []
             1: (empty)
         2: R_PAREN@191..193 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@193..200
+      10: TOGI_EXPRESSION_BODY@193..200
         0: EQ@193..195 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@195..200
           0: TOGI_PATH_EXPRESSION@195..197
@@ -235,13 +230,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
     5: TOGI_FN_DECLARATION@200..258
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@200..205 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@205..218
+      2: FN_KW@200..205 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@205..218
         0: IDENT@205..218 "nestedInChild" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@218..225
+      5: (empty)
+      6: TOGI_PARAMETERS@218..225
         0: L_PAREN@218..219 "(" [] []
         1: TOGI_PARAMETER_LIST@219..223
           0: TOGI_PARAMETER@219..223
@@ -249,10 +243,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
               0: IDENT@219..223 "flag" [] []
             1: (empty)
         2: R_PAREN@223..225 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@225..258
+      10: TOGI_EXPRESSION_BODY@225..258
         0: EQ@225..227 "=" [] [Whitespace(" ")]
         1: TOGI_JSX_ELEMENT_EXPRESSION@227..258
           0: TOGI_JSX_OPENING_ELEMENT@227..232
@@ -297,20 +291,19 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
     6: TOGI_FN_DECLARATION@258..309
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@258..263 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@263..279
+      2: FN_KW@258..263 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@263..279
         0: IDENT@263..279 "attributeElement" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@279..282
+      5: (empty)
+      6: TOGI_PARAMETERS@279..282
         0: L_PAREN@279..280 "(" [] []
         1: TOGI_PARAMETER_LIST@280..280
         2: R_PAREN@280..282 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@282..309
+      10: TOGI_EXPRESSION_BODY@282..309
         0: EQ@282..284 "=" [] [Whitespace(" ")]
         1: TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION@284..309
           0: L_ANGLE@284..285 "<" [] []

@@ -154,7 +154,14 @@ impl SyntaxKind for TogiSyntaxKind {
   }
 
   fn is_trivia(self) -> bool {
-    matches!(self, Self::NEWLINE | Self::WHITESPACE)
+    matches!(
+      self,
+      Self::NEWLINE
+        | Self::WHITESPACE
+        | Self::COMMENT
+        | Self::MULTILINE_COMMENT
+        | Self::DOC_COMMENT
+    )
   }
 
   fn is_allowed_before_suppressions(&self) -> bool {
@@ -174,7 +181,10 @@ impl TryFrom<TogiSyntaxKind> for TriviaPieceKind {
       TogiSyntaxKind::NEWLINE => Ok(Self::Newline),
       TogiSyntaxKind::WHITESPACE => Ok(Self::Whitespace),
       TogiSyntaxKind::COMMENT => Ok(Self::SingleLineComment),
-      TogiSyntaxKind::MULTILINE_COMMENT => Ok(Self::MultiLineComment),
+      // Doc comments are trivia again (like Biome's JSDoc), so they share the
+      // multi-line comment classification; the `doc_comments` accessors tell
+      // them apart from plain `/* ... */` by their `/**` prefix.
+      TogiSyntaxKind::MULTILINE_COMMENT | TogiSyntaxKind::DOC_COMMENT => Ok(Self::MultiLineComment),
       _ => Err(()),
     }
   }

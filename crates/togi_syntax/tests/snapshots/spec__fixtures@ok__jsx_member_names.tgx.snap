@@ -8,13 +8,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_member_names.tgx
     0: TOGI_FN_DECLARATION@0..85
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@3..8
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..8
         0: IDENT@3..8 "scene" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@8..29
+      5: (empty)
+      6: TOGI_PARAMETERS@8..29
         0: L_PAREN@8..9 "(" [] []
         1: TOGI_PARAMETER_LIST@9..27
           0: TOGI_PARAMETER@9..17
@@ -27,10 +26,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_member_names.tgx
               0: IDENT@19..27 "material" [] []
             1: (empty)
         2: R_PAREN@27..29 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@29..85
+      10: TOGI_EXPRESSION_BODY@29..85
         0: EQ@29..31 "=" [] [Whitespace(" ")]
         1: TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION@31..85
           0: L_ANGLE@31..32 "<" [] []
@@ -72,20 +71,19 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_member_names.tgx
     1: TOGI_FN_DECLARATION@85..135
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@85..90 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@90..96
+      2: FN_KW@85..90 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@90..96
         0: IDENT@90..96 "widget" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@96..99
+      5: (empty)
+      6: TOGI_PARAMETERS@96..99
         0: L_PAREN@96..97 "(" [] []
         1: TOGI_PARAMETER_LIST@97..97
         2: R_PAREN@97..99 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@99..135
+      10: TOGI_EXPRESSION_BODY@99..135
         0: EQ@99..101 "=" [] [Whitespace(" ")]
         1: TOGI_JSX_ELEMENT_EXPRESSION@101..135
           0: TOGI_JSX_OPENING_ELEMENT@101..114
@@ -122,20 +120,19 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_member_names.tgx
     2: TOGI_FN_DECLARATION@135..184
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@135..140 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@140..144
+      2: FN_KW@135..140 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@140..144
         0: IDENT@140..144 "icon" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@144..147
+      5: (empty)
+      6: TOGI_PARAMETERS@144..147
         0: L_PAREN@144..145 "(" [] []
         1: TOGI_PARAMETER_LIST@145..145
         2: R_PAREN@145..147 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@147..184
+      10: TOGI_EXPRESSION_BODY@147..184
         0: EQ@147..149 "=" [] [Whitespace(" ")]
         1: TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION@149..184
           0: L_ANGLE@149..150 "<" [] []

@@ -8,13 +8,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/variant_pattern_fields.tg
     0: TOGI_FN_DECLARATION@0..261
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@0..76 "fn" [Comments("// Variant fields bin ..."), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@76..80
+      2: FN_KW@0..76 "fn" [Comments("// Variant fields bin ..."), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@76..80
         0: IDENT@76..80 "area" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@80..88
+      5: (empty)
+      6: TOGI_PARAMETERS@80..88
         0: L_PAREN@80..81 "(" [] []
         1: TOGI_PARAMETER_LIST@81..86
           0: TOGI_PARAMETER@81..86
@@ -22,10 +21,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/variant_pattern_fields.tg
               0: IDENT@81..86 "shape" [] []
             1: (empty)
         2: R_PAREN@86..88 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@88..261
+      10: TOGI_EXPRESSION_BODY@88..261
         0: EQ@88..90 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@90..261
           0: MATCH_KW@90..96 "match" [] [Whitespace(" ")]
@@ -183,13 +182,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/variant_pattern_fields.tg
     1: TOGI_FN_DECLARATION@261..476
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@261..413 "fn" [Newline("\n"), Newline("\n"), Comments("// Plain identifiers  ..."), Newline("\n"), Comments("// the fields are nam ..."), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@413..420
+      2: FN_KW@261..413 "fn" [Newline("\n"), Newline("\n"), Comments("// Plain identifiers  ..."), Newline("\n"), Comments("// the fields are nam ..."), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@413..420
         0: IDENT@413..420 "areaAny" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@420..428
+      5: (empty)
+      6: TOGI_PARAMETERS@420..428
         0: L_PAREN@420..421 "(" [] []
         1: TOGI_PARAMETER_LIST@421..426
           0: TOGI_PARAMETER@421..426
@@ -197,10 +195,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/variant_pattern_fields.tg
               0: IDENT@421..426 "shape" [] []
             1: (empty)
         2: R_PAREN@426..428 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@428..476
+      10: TOGI_EXPRESSION_BODY@428..476
         0: EQ@428..430 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@430..476
           0: MATCH_KW@430..436 "match" [] [Whitespace(" ")]
@@ -256,13 +254,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/variant_pattern_fields.tg
     2: TOGI_FN_DECLARATION@476..537
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@476..481 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@481..488
+      2: FN_KW@476..481 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@481..488
         0: IDENT@481..488 "widthOf" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@488..496
+      5: (empty)
+      6: TOGI_PARAMETERS@488..496
         0: L_PAREN@488..489 "(" [] []
         1: TOGI_PARAMETER_LIST@489..494
           0: TOGI_PARAMETER@489..494
@@ -270,10 +267,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/variant_pattern_fields.tg
               0: IDENT@489..494 "shape" [] []
             1: (empty)
         2: R_PAREN@494..496 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_BLOCK_EXPRESSION@496..537
+      10: TOGI_BLOCK_EXPRESSION@496..537
         0: L_CURLY@496..497 "{" [] []
         1: TOGI_STATEMENT_LIST@497..535
           0: TOGI_LET_STATEMENT@497..527
@@ -311,13 +308,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/variant_pattern_fields.tg
     3: TOGI_FN_DECLARATION@537..852
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@537..608 "fn" [Newline("\n"), Newline("\n"), Comments("// Nested named field ..."), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@608..616
+      2: FN_KW@537..608 "fn" [Newline("\n"), Newline("\n"), Comments("// Nested named field ..."), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@608..616
         0: IDENT@608..616 "describe" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@616..624
+      5: (empty)
+      6: TOGI_PARAMETERS@616..624
         0: L_PAREN@616..617 "(" [] []
         1: TOGI_PARAMETER_LIST@617..622
           0: TOGI_PARAMETER@617..622
@@ -325,10 +321,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/variant_pattern_fields.tg
               0: IDENT@617..622 "value" [] []
             1: (empty)
         2: R_PAREN@622..624 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@624..852
+      10: TOGI_EXPRESSION_BODY@624..852
         0: EQ@624..626 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@626..852
           0: MATCH_KW@626..632 "match" [] [Whitespace(" ")]

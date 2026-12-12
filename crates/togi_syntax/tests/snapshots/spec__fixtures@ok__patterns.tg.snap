@@ -8,13 +8,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
     0: TOGI_FN_DECLARATION@0..218
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@0..139 "fn" [Comments("// Patterns in `let`, ..."), Newline("\n"), Newline("\n"), Comments("// Record destructuri ..."), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@139..144
+      2: FN_KW@0..139 "fn" [Comments("// Patterns in `let`, ..."), Newline("\n"), Newline("\n"), Comments("// Record destructuri ..."), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@139..144
         0: IDENT@139..144 "greet" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@144..151
+      5: (empty)
+      6: TOGI_PARAMETERS@144..151
         0: L_PAREN@144..145 "(" [] []
         1: TOGI_PARAMETER_LIST@145..149
           0: TOGI_PARAMETER@145..149
@@ -22,10 +21,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
               0: IDENT@145..149 "user" [] []
             1: (empty)
         2: R_PAREN@149..151 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_BLOCK_EXPRESSION@151..218
+      10: TOGI_BLOCK_EXPRESSION@151..218
         0: L_CURLY@151..152 "{" [] []
         1: TOGI_STATEMENT_LIST@152..216
           0: TOGI_LET_STATEMENT@152..190
@@ -80,13 +79,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
     1: TOGI_FN_DECLARATION@218..333
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@218..273 "fn" [Newline("\n"), Newline("\n"), Comments("// Nested tuples, a w ..."), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@273..278
+      2: FN_KW@218..273 "fn" [Newline("\n"), Newline("\n"), Comments("// Nested tuples, a w ..."), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@273..278
         0: IDENT@273..278 "parts" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@278..285
+      5: (empty)
+      6: TOGI_PARAMETERS@278..285
         0: L_PAREN@278..279 "(" [] []
         1: TOGI_PARAMETER_LIST@279..283
           0: TOGI_PARAMETER@279..283
@@ -94,10 +92,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
               0: IDENT@279..283 "pair" [] []
             1: (empty)
         2: R_PAREN@283..285 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_BLOCK_EXPRESSION@285..333
+      10: TOGI_BLOCK_EXPRESSION@285..333
         0: L_CURLY@285..286 "{" [] []
         1: TOGI_STATEMENT_LIST@286..331
           0: TOGI_LET_STATEMENT@286..315
@@ -159,13 +157,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
     2: TOGI_FN_DECLARATION@333..452
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@333..377 "fn" [Newline("\n"), Newline("\n"), Comments("// A record pattern i ..."), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@377..384
+      2: FN_KW@333..377 "fn" [Newline("\n"), Newline("\n"), Comments("// A record pattern i ..."), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@377..384
         0: IDENT@377..384 "heading" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@384..391
+      5: (empty)
+      6: TOGI_PARAMETERS@384..391
         0: L_PAREN@384..385 "(" [] []
         1: TOGI_PARAMETER_LIST@385..389
           0: TOGI_PARAMETER@385..389
@@ -173,10 +170,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
               0: IDENT@385..389 "user" [] []
             1: (empty)
         2: R_PAREN@389..391 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_BLOCK_EXPRESSION@391..452
+      10: TOGI_BLOCK_EXPRESSION@391..452
         0: L_CURLY@391..392 "{" [] []
         1: TOGI_STATEMENT_LIST@392..450
           0: TOGI_LET_STATEMENT@392..443
@@ -216,13 +213,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
     3: TOGI_FN_DECLARATION@452..602
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@452..517 "fn" [Newline("\n"), Newline("\n"), Comments("// A variant pattern  ..."), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@517..522
+      2: FN_KW@452..517 "fn" [Newline("\n"), Newline("\n"), Comments("// A variant pattern  ..."), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@517..522
         0: IDENT@517..522 "label" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@522..528
+      5: (empty)
+      6: TOGI_PARAMETERS@522..528
         0: L_PAREN@522..523 "(" [] []
         1: TOGI_PARAMETER_LIST@523..526
           0: TOGI_PARAMETER@523..526
@@ -230,10 +226,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
               0: IDENT@523..526 "opt" [] []
             1: (empty)
         2: R_PAREN@526..528 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_BLOCK_EXPRESSION@528..602
+      10: TOGI_BLOCK_EXPRESSION@528..602
         0: L_CURLY@528..529 "{" [] []
         1: TOGI_STATEMENT_LIST@529..600
           0: TOGI_EXPRESSION_STATEMENT@529..600
@@ -289,13 +285,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
     4: TOGI_FN_DECLARATION@602..736
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@602..636 "fn" [Newline("\n"), Newline("\n"), Comments("// A tuple pattern in ..."), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@636..641
+      2: FN_KW@602..636 "fn" [Newline("\n"), Newline("\n"), Comments("// A tuple pattern in ..."), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@636..641
         0: IDENT@636..641 "total" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@641..651
+      5: (empty)
+      6: TOGI_PARAMETERS@641..651
         0: L_PAREN@641..642 "(" [] []
         1: TOGI_PARAMETER_LIST@642..649
           0: TOGI_PARAMETER@642..649
@@ -303,10 +298,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
               0: IDENT@642..649 "entries" [] []
             1: (empty)
         2: R_PAREN@649..651 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_BLOCK_EXPRESSION@651..736
+      10: TOGI_BLOCK_EXPRESSION@651..736
         0: L_CURLY@651..652 "{" [] []
         1: TOGI_STATEMENT_LIST@652..734
           0: TOGI_LET_STATEMENT@652..670
@@ -374,13 +369,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
     5: TOGI_FN_DECLARATION@736..923
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@736..806 "fn" [Newline("\n"), Newline("\n"), Comments("// A string key and a ..."), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@806..817
+      2: FN_KW@736..806 "fn" [Newline("\n"), Newline("\n"), Comments("// A string key and a ..."), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@806..817
         0: IDENT@806..817 "contentType" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@817..827
+      5: (empty)
+      6: TOGI_PARAMETERS@817..827
         0: L_PAREN@817..818 "(" [] []
         1: TOGI_PARAMETER_LIST@818..825
           0: TOGI_PARAMETER@818..825
@@ -388,10 +382,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
               0: IDENT@818..825 "headers" [] []
             1: (empty)
         2: R_PAREN@825..827 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_BLOCK_EXPRESSION@827..923
+      10: TOGI_BLOCK_EXPRESSION@827..923
         0: L_CURLY@827..828 "{" [] []
         1: TOGI_STATEMENT_LIST@828..921
           0: TOGI_LET_STATEMENT@828..891
@@ -446,13 +440,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
     6: TOGI_FN_DECLARATION@923..1036
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@923..969 "fn" [Newline("\n"), Newline("\n"), Comments("// A wildcard as a re ..."), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@969..974
+      2: FN_KW@923..969 "fn" [Newline("\n"), Newline("\n"), Comments("// A wildcard as a re ..."), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@969..974
         0: IDENT@969..974 "named" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@974..981
+      5: (empty)
+      6: TOGI_PARAMETERS@974..981
         0: L_PAREN@974..975 "(" [] []
         1: TOGI_PARAMETER_LIST@975..979
           0: TOGI_PARAMETER@975..979
@@ -460,10 +453,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
               0: IDENT@975..979 "user" [] []
             1: (empty)
         2: R_PAREN@979..981 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@981..1036
+      10: TOGI_EXPRESSION_BODY@981..1036
         0: EQ@981..983 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@983..1036
           0: MATCH_KW@983..989 "match" [] [Whitespace(" ")]
@@ -502,13 +495,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
     7: TOGI_FN_DECLARATION@1036..1276
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@1036..1179 "fn" [Newline("\n"), Newline("\n"), Comments("// A bare name is an  ..."), Newline("\n"), Comments("// binds here; a qual ..."), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@1179..1185
+      2: FN_KW@1036..1179 "fn" [Newline("\n"), Newline("\n"), Comments("// A bare name is an  ..."), Newline("\n"), Comments("// binds here; a qual ..."), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@1179..1185
         0: IDENT@1179..1185 "isNone" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@1185..1191
+      5: (empty)
+      6: TOGI_PARAMETERS@1185..1191
         0: L_PAREN@1185..1186 "(" [] []
         1: TOGI_PARAMETER_LIST@1186..1189
           0: TOGI_PARAMETER@1186..1189
@@ -516,10 +508,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
               0: IDENT@1186..1189 "opt" [] []
             1: (empty)
         2: R_PAREN@1189..1191 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@1191..1276
+      10: TOGI_EXPRESSION_BODY@1191..1276
         0: EQ@1191..1193 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@1193..1276
           0: MATCH_KW@1193..1199 "match" [] [Whitespace(" ")]

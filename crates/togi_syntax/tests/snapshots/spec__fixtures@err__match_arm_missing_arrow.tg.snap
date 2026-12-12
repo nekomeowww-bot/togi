@@ -8,13 +8,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/match_arm_missing_arrow.tg
     0: TOGI_FN_DECLARATION@0..50
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@3..7
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..7
         0: IDENT@3..7 "sign" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@7..11
+      5: (empty)
+      6: TOGI_PARAMETERS@7..11
         0: L_PAREN@7..8 "(" [] []
         1: TOGI_PARAMETER_LIST@8..9
           0: TOGI_PARAMETER@8..9
@@ -22,10 +21,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/match_arm_missing_arrow.tg
               0: IDENT@8..9 "x" [] []
             1: (empty)
         2: R_PAREN@9..11 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@11..50
+      10: TOGI_EXPRESSION_BODY@11..50
         0: EQ@11..13 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@13..50
           0: MATCH_KW@13..19 "match" [] [Whitespace(" ")]

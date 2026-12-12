@@ -1,0 +1,207 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "/** Logs messages. */\nexport effect Log {\n  fn log(message: String) -> ()\n}\n\neffect Abort {\n  ctl abort(reason: String) -> Never\n}\n\neffect Store {\n  fn get(key: String) -> Option<String>\n  fn put(key: String, value: String) -> ()\n  ctl transact(key: String) -> Never\n}\n\nexport effect App = Async + Js + Log\neffect Only = Js\n"
+input_file: crates/togi_syntax/tests/fixtures/ok/effects.tg
+---
+0: TOGI_MODULE@0..324
+  0: TOGI_ITEM_LIST@0..323
+    0: TOGI_EFFECT_DECLARATION@0..75
+      0: (empty)
+      1: EXPORT_KW@0..29 "export" [Comments("/** Logs messages. */"), Newline("\n")] [Whitespace(" ")]
+      2: EFFECT_KW@29..36 "effect" [] [Whitespace(" ")]
+      3: TOGI_NAME@36..40
+        0: IDENT@36..40 "Log" [] [Whitespace(" ")]
+      4: L_CURLY@40..41 "{" [] []
+      5: TOGI_EFFECT_OPERATION_LIST@41..73
+        0: TOGI_EFFECT_FN_OPERATION@41..73
+          0: FN_KW@41..47 "fn" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+          1: TOGI_NAME@47..50
+            0: IDENT@47..50 "log" [] []
+          2: TOGI_PARAMETERS@50..68
+            0: L_PAREN@50..51 "(" [] []
+            1: TOGI_PARAMETER_LIST@51..66
+              0: TOGI_PARAMETER@51..66
+                0: TOGI_NAME@51..58
+                  0: IDENT@51..58 "message" [] []
+                1: TOGI_TYPE_ANNOTATION@58..66
+                  0: COLON@58..60 ":" [] [Whitespace(" ")]
+                  1: TOGI_REFERENCE_TYPE@60..66
+                    0: TOGI_TYPE_NAME_LIST@60..66
+                      0: TOGI_NAME@60..66
+                        0: IDENT@60..66 "String" [] []
+                    1: (empty)
+            2: R_PAREN@66..68 ")" [] [Whitespace(" ")]
+          3: TOGI_RETURN_TYPE@68..73
+            0: THIN_ARROW@68..71 "->" [] [Whitespace(" ")]
+            1: TOGI_TUPLE_TYPE@71..73
+              0: L_PAREN@71..72 "(" [] []
+              1: TOGI_TUPLE_TYPE_ELEMENT_LIST@72..72
+              2: R_PAREN@72..73 ")" [] []
+      6: R_CURLY@73..75 "}" [Newline("\n")] []
+    1: TOGI_EFFECT_DECLARATION@75..130
+      0: (empty)
+      1: (empty)
+      2: EFFECT_KW@75..84 "effect" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@84..90
+        0: IDENT@84..90 "Abort" [] [Whitespace(" ")]
+      4: L_CURLY@90..91 "{" [] []
+      5: TOGI_EFFECT_OPERATION_LIST@91..128
+        0: TOGI_EFFECT_CTL_OPERATION@91..128
+          0: CTL_KW@91..98 "ctl" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+          1: TOGI_NAME@98..103
+            0: IDENT@98..103 "abort" [] []
+          2: TOGI_PARAMETERS@103..120
+            0: L_PAREN@103..104 "(" [] []
+            1: TOGI_PARAMETER_LIST@104..118
+              0: TOGI_PARAMETER@104..118
+                0: TOGI_NAME@104..110
+                  0: IDENT@104..110 "reason" [] []
+                1: TOGI_TYPE_ANNOTATION@110..118
+                  0: COLON@110..112 ":" [] [Whitespace(" ")]
+                  1: TOGI_REFERENCE_TYPE@112..118
+                    0: TOGI_TYPE_NAME_LIST@112..118
+                      0: TOGI_NAME@112..118
+                        0: IDENT@112..118 "String" [] []
+                    1: (empty)
+            2: R_PAREN@118..120 ")" [] [Whitespace(" ")]
+          3: TOGI_RETURN_TYPE@120..128
+            0: THIN_ARROW@120..123 "->" [] [Whitespace(" ")]
+            1: TOGI_REFERENCE_TYPE@123..128
+              0: TOGI_TYPE_NAME_LIST@123..128
+                0: TOGI_NAME@123..128
+                  0: IDENT@123..128 "Never" [] []
+              1: (empty)
+      6: R_CURLY@128..130 "}" [Newline("\n")] []
+    2: TOGI_EFFECT_DECLARATION@130..268
+      0: (empty)
+      1: (empty)
+      2: EFFECT_KW@130..139 "effect" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@139..145
+        0: IDENT@139..145 "Store" [] [Whitespace(" ")]
+      4: L_CURLY@145..146 "{" [] []
+      5: TOGI_EFFECT_OPERATION_LIST@146..266
+        0: TOGI_EFFECT_FN_OPERATION@146..186
+          0: FN_KW@146..152 "fn" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+          1: TOGI_NAME@152..155
+            0: IDENT@152..155 "get" [] []
+          2: TOGI_PARAMETERS@155..169
+            0: L_PAREN@155..156 "(" [] []
+            1: TOGI_PARAMETER_LIST@156..167
+              0: TOGI_PARAMETER@156..167
+                0: TOGI_NAME@156..159
+                  0: IDENT@156..159 "key" [] []
+                1: TOGI_TYPE_ANNOTATION@159..167
+                  0: COLON@159..161 ":" [] [Whitespace(" ")]
+                  1: TOGI_REFERENCE_TYPE@161..167
+                    0: TOGI_TYPE_NAME_LIST@161..167
+                      0: TOGI_NAME@161..167
+                        0: IDENT@161..167 "String" [] []
+                    1: (empty)
+            2: R_PAREN@167..169 ")" [] [Whitespace(" ")]
+          3: TOGI_RETURN_TYPE@169..186
+            0: THIN_ARROW@169..172 "->" [] [Whitespace(" ")]
+            1: TOGI_REFERENCE_TYPE@172..186
+              0: TOGI_TYPE_NAME_LIST@172..178
+                0: TOGI_NAME@172..178
+                  0: IDENT@172..178 "Option" [] []
+              1: TOGI_TYPE_ARGUMENTS@178..186
+                0: L_ANGLE@178..179 "<" [] []
+                1: TOGI_TYPE_ARGUMENT_LIST@179..185
+                  0: TOGI_REFERENCE_TYPE@179..185
+                    0: TOGI_TYPE_NAME_LIST@179..185
+                      0: TOGI_NAME@179..185
+                        0: IDENT@179..185 "String" [] []
+                    1: (empty)
+                2: R_ANGLE@185..186 ">" [] []
+        1: TOGI_EFFECT_FN_OPERATION@186..229
+          0: FN_KW@186..192 "fn" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+          1: TOGI_NAME@192..195
+            0: IDENT@192..195 "put" [] []
+          2: TOGI_PARAMETERS@195..224
+            0: L_PAREN@195..196 "(" [] []
+            1: TOGI_PARAMETER_LIST@196..222
+              0: TOGI_PARAMETER@196..207
+                0: TOGI_NAME@196..199
+                  0: IDENT@196..199 "key" [] []
+                1: TOGI_TYPE_ANNOTATION@199..207
+                  0: COLON@199..201 ":" [] [Whitespace(" ")]
+                  1: TOGI_REFERENCE_TYPE@201..207
+                    0: TOGI_TYPE_NAME_LIST@201..207
+                      0: TOGI_NAME@201..207
+                        0: IDENT@201..207 "String" [] []
+                    1: (empty)
+              1: COMMA@207..209 "," [] [Whitespace(" ")]
+              2: TOGI_PARAMETER@209..222
+                0: TOGI_NAME@209..214
+                  0: IDENT@209..214 "value" [] []
+                1: TOGI_TYPE_ANNOTATION@214..222
+                  0: COLON@214..216 ":" [] [Whitespace(" ")]
+                  1: TOGI_REFERENCE_TYPE@216..222
+                    0: TOGI_TYPE_NAME_LIST@216..222
+                      0: TOGI_NAME@216..222
+                        0: IDENT@216..222 "String" [] []
+                    1: (empty)
+            2: R_PAREN@222..224 ")" [] [Whitespace(" ")]
+          3: TOGI_RETURN_TYPE@224..229
+            0: THIN_ARROW@224..227 "->" [] [Whitespace(" ")]
+            1: TOGI_TUPLE_TYPE@227..229
+              0: L_PAREN@227..228 "(" [] []
+              1: TOGI_TUPLE_TYPE_ELEMENT_LIST@228..228
+              2: R_PAREN@228..229 ")" [] []
+        2: TOGI_EFFECT_CTL_OPERATION@229..266
+          0: CTL_KW@229..236 "ctl" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+          1: TOGI_NAME@236..244
+            0: IDENT@236..244 "transact" [] []
+          2: TOGI_PARAMETERS@244..258
+            0: L_PAREN@244..245 "(" [] []
+            1: TOGI_PARAMETER_LIST@245..256
+              0: TOGI_PARAMETER@245..256
+                0: TOGI_NAME@245..248
+                  0: IDENT@245..248 "key" [] []
+                1: TOGI_TYPE_ANNOTATION@248..256
+                  0: COLON@248..250 ":" [] [Whitespace(" ")]
+                  1: TOGI_REFERENCE_TYPE@250..256
+                    0: TOGI_TYPE_NAME_LIST@250..256
+                      0: TOGI_NAME@250..256
+                        0: IDENT@250..256 "String" [] []
+                    1: (empty)
+            2: R_PAREN@256..258 ")" [] [Whitespace(" ")]
+          3: TOGI_RETURN_TYPE@258..266
+            0: THIN_ARROW@258..261 "->" [] [Whitespace(" ")]
+            1: TOGI_REFERENCE_TYPE@261..266
+              0: TOGI_TYPE_NAME_LIST@261..266
+                0: TOGI_NAME@261..266
+                  0: IDENT@261..266 "Never" [] []
+              1: (empty)
+      6: R_CURLY@266..268 "}" [Newline("\n")] []
+    3: TOGI_EFFECT_ALIAS_DECLARATION@268..306
+      0: (empty)
+      1: EXPORT_KW@268..277 "export" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      2: EFFECT_KW@277..284 "effect" [] [Whitespace(" ")]
+      3: TOGI_NAME@284..288
+        0: IDENT@284..288 "App" [] [Whitespace(" ")]
+      4: EQ@288..290 "=" [] [Whitespace(" ")]
+      5: TOGI_EFFECT_SUM@290..306
+        0: TOGI_EFFECT_SUM@290..301
+          0: TOGI_EFFECT@290..296
+            0: TOGI_NAME@290..296
+              0: IDENT@290..296 "Async" [] [Whitespace(" ")]
+          1: PLUS@296..298 "+" [] [Whitespace(" ")]
+          2: TOGI_EFFECT@298..301
+            0: TOGI_NAME@298..301
+              0: IDENT@298..301 "Js" [] [Whitespace(" ")]
+        1: PLUS@301..303 "+" [] [Whitespace(" ")]
+        2: TOGI_EFFECT@303..306
+          0: TOGI_NAME@303..306
+            0: IDENT@303..306 "Log" [] []
+    4: TOGI_EFFECT_ALIAS_DECLARATION@306..323
+      0: (empty)
+      1: (empty)
+      2: EFFECT_KW@306..314 "effect" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@314..319
+        0: IDENT@314..319 "Only" [] [Whitespace(" ")]
+      4: EQ@319..321 "=" [] [Whitespace(" ")]
+      5: TOGI_EFFECT@321..323
+        0: TOGI_NAME@321..323
+          0: IDENT@321..323 "Js" [] []
+  1: EOF@323..324 "" [Newline("\n")] []

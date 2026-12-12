@@ -1,0 +1,17 @@
+/** Logs messages. */
+export effect Log {
+  fn log(message: String) -> ()
+}
+
+effect Abort {
+  ctl abort(reason: String) -> Never
+}
+
+effect Store {
+  fn get(key: String) -> Option<String>
+  fn put(key: String, value: String) -> ()
+  ctl transact(key: String) -> Never
+}
+
+export effect App = Async + Js + Log
+effect Only = Js

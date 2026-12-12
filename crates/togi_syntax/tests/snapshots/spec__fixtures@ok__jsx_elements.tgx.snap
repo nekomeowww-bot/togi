@@ -8,13 +8,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_elements.tgx
     0: TOGI_FN_DECLARATION@0..45
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@3..11
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..11
         0: IDENT@3..11 "greeting" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@11..18
+      5: (empty)
+      6: TOGI_PARAMETERS@11..18
         0: L_PAREN@11..12 "(" [] []
         1: TOGI_PARAMETER_LIST@12..16
           0: TOGI_PARAMETER@12..16
@@ -22,10 +21,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_elements.tgx
               0: IDENT@12..16 "name" [] []
             1: (empty)
         2: R_PAREN@16..18 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@18..45
+      10: TOGI_EXPRESSION_BODY@18..45
         0: EQ@18..20 "=" [] [Whitespace(" ")]
         1: TOGI_JSX_ELEMENT_EXPRESSION@20..45
           0: TOGI_JSX_OPENING_ELEMENT@20..25
@@ -56,20 +55,19 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_elements.tgx
     1: TOGI_FN_DECLARATION@45..188
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@45..50 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@50..54
+      2: FN_KW@45..50 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@50..54
         0: IDENT@50..54 "page" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@54..57
+      5: (empty)
+      6: TOGI_PARAMETERS@54..57
         0: L_PAREN@54..55 "(" [] []
         1: TOGI_PARAMETER_LIST@55..55
         2: R_PAREN@55..57 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@57..188
+      10: TOGI_EXPRESSION_BODY@57..188
         0: EQ@57..59 "=" [] [Whitespace(" ")]
         1: TOGI_PARENTHESIZED_EXPRESSION@59..188
           0: L_PAREN@59..60 "(" [] []
@@ -138,20 +136,19 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_elements.tgx
     2: TOGI_FN_DECLARATION@188..216
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@188..193 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@193..198
+      2: FN_KW@188..193 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@193..198
         0: IDENT@193..198 "empty" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@198..201
+      5: (empty)
+      6: TOGI_PARAMETERS@198..201
         0: L_PAREN@198..199 "(" [] []
         1: TOGI_PARAMETER_LIST@199..199
         2: R_PAREN@199..201 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@201..216
+      10: TOGI_EXPRESSION_BODY@201..216
         0: EQ@201..203 "=" [] [Whitespace(" ")]
         1: TOGI_JSX_ELEMENT_EXPRESSION@203..216
           0: TOGI_JSX_OPENING_ELEMENT@203..209
@@ -170,20 +167,19 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_elements.tgx
     3: TOGI_FN_DECLARATION@216..257
       0: (empty)
       1: (empty)
-      2: (empty)
-      3: FN_KW@216..221 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      4: (empty)
-      5: TOGI_NAME@221..226
+      2: FN_KW@216..221 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@221..226
         0: IDENT@221..226 "blank" [] []
-      6: (empty)
-      7: TOGI_PARAMETERS@226..229
+      5: (empty)
+      6: TOGI_PARAMETERS@226..229
         0: L_PAREN@226..227 "(" [] []
         1: TOGI_PARAMETER_LIST@227..227
         2: R_PAREN@227..229 ")" [] [Whitespace(" ")]
+      7: (empty)
       8: (empty)
       9: (empty)
-      10: (empty)
-      11: TOGI_EXPRESSION_BODY@229..257
+      10: TOGI_EXPRESSION_BODY@229..257
         0: EQ@229..231 "=" [] [Whitespace(" ")]
         1: TOGI_JSX_ELEMENT_EXPRESSION@231..257
           0: TOGI_JSX_OPENING_ELEMENT@231..236

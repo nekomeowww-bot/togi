@@ -4,11 +4,11 @@
 use biome_rowan::{AstNodeList, AstSeparatedList};
 use togi_syntax::{
   AnyTogiContractClause,
-  AnyTogiEffectRowEffects,
-  AnyTogiEffectTerm,
   AnyTogiItem,
   AnyTogiType,
   FileKind,
+  TextRange,
+  TextSize,
   TogiEffect,
   parse,
 };
@@ -23,21 +23,11 @@ fn effect_names(effect: &TogiEffect) -> String {
     .to_owned()
 }
 
-fn sum_names(term: &AnyTogiEffectTerm, names: &mut Vec<String>) {
-  match term {
-    AnyTogiEffectTerm::TogiEffect(effect) => names.push(effect_names(effect)),
-    AnyTogiEffectTerm::TogiEffectSum(sum) => {
-      sum_names(&sum.left().expect("the left effect"), names);
-      sum_names(&sum.right().expect("the right effect"), names);
-    },
-  }
-}
-
 #[test]
 fn doc_comments_attributes_and_signature_are_typed() {
   let source = "/** Adds. */\n\
                 #[derive(Eq)]\n\
-                export fn Shape::area<T, e>(self, x: Int) -> Int with Async + Js\n\
+                export fn Shape::area<T, e>(self, x: Int) -> Int with Async, Js\n\
                 requires 0 <= x\n\
                 ensures result >= x\n\
                 = x\n";
@@ -49,20 +39,9 @@ fn doc_comments_attributes_and_signature_are_typed() {
     panic!("expected one function, got {items:?}");
   };
 
-  let docs: Vec<_> = function
-    .doc_comments()
-    .expect("doc comments")
-    .items()
-    .iter()
-    .collect();
+  let docs = function.doc_comments();
   assert_eq!(docs.len(), 1);
-  assert_eq!(
-    docs[0]
-      .value_token()
-      .expect("the doc comment token")
-      .text_trimmed(),
-    "/** Adds. */"
-  );
+  assert_eq!(docs[0].text(), "/** Adds. */");
 
   let attributes: Vec<_> = function
     .attributes()
@@ -109,14 +88,15 @@ fn doc_comments_attributes_and_signature_are_typed() {
     .collect();
   assert_eq!(parameters, ["T", "e"]);
 
-  let Some(AnyTogiEffectRowEffects::TogiEffectSum(sum)) =
-    function.effects().expect("effects").effects().ok()
-  else {
-    panic!("expected a `+` effect row");
-  };
-  let mut names = Vec::new();
-  sum_names(&sum.left().expect("the left effect"), &mut names);
-  sum_names(&sum.right().expect("the right effect"), &mut names);
+  let names: Vec<String> = function
+    .effects()
+    .expect("effects")
+    .effects()
+    .expect("the effect list")
+    .items()
+    .iter()
+    .map(|effect| effect_names(&effect.expect("an effect")))
+    .collect();
   assert_eq!(names, ["Async", "Js"]);
 
   let clauses: Vec<_> = function
@@ -199,4 +179,37 @@ fn declarations_expose_their_parts() {
   assert_eq!(names, ["radius"]);
 
   assert!(matches!(alias.ty(), Ok(AnyTogiType::TogiUnionType(_))));
+}
+
+#[test]
+fn effect_row_plus_is_a_diagnostic_with_a_comma_fix() {
+  let source = "fn withPlus() with Async + Js = 1\n";
+  let parse = parse(source, FileKind::Tg);
+  assert!(parse.has_errors(), "a `+` row must not parse cleanly");
+  let [diagnostic] = parse.diagnostics() else {
+    panic!("expected one diagnostic, got {:?}", parse.diagnostics());
+  };
+  assert!(
+    diagnostic
+      .message()
+      .contains("expected `,` between effects"),
+    "unexpected message: {}",
+    diagnostic.message()
+  );
+  let [fix] = diagnostic.fixes() else {
+    panic!("expected one fix, got {:?}", diagnostic.fixes());
+  };
+  assert_eq!(fix.message, "replace `+` with `,`");
+  let [edit] = fix.edits.as_slice() else {
+    panic!("expected one edit, got {:?}", fix.edits);
+  };
+  let plus = source.find('+').expect("the `+` in the source");
+  assert_eq!(
+    edit.range,
+    TextRange::new(
+      TextSize::try_from(plus).expect("plus fits"),
+      TextSize::try_from(plus + 1).expect("plus fits")
+    )
+  );
+  assert_eq!(edit.replacement, ",");
 }

@@ -83,7 +83,8 @@ fn starts_operand(p: &mut TogiParser, lookahead: usize) -> bool {
     | T![+]
     | T![!]
     | T![new]
-    | T![unsafe] => true,
+    | T![unsafe]
+    | T![handle] => true,
     T![fn] => p.lookahead(lookahead + 1) == T!['('],
     _ => false,
   }
@@ -270,6 +271,7 @@ fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
     T![<] if is_jsx_start(p) => parse_jsx_tag(p, true),
     T![if] => parse_if_expression(p),
     T![match] => parse_match_expression(p),
+    T![handle] => parse_handle_expression(p),
     ERROR_TOKEN => literal(p, TOGI_BOGUS_EXPRESSION), // the lexer already reported it
     _ => return Absent,
   };
@@ -631,4 +633,82 @@ pub(super) fn parse_arm_body(p: &mut TogiParser) {
   } else {
     parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
   }
+}
+
+/// `handle expr { clauses }` (ADR-0007): an expression that interprets the
+/// effects performed by `expr`. The handled expression stops before the `{`
+/// that opens the clauses, because a block is not an infix or postfix
+/// continuation.
+fn parse_handle_expression(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T![handle]);
+  parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  if p.at(T!['{']) {
+    p.bump(T!['{']);
+    p.with_newlines(true, |p| HandlerClauseList.parse_list(p));
+    p.expect(T!['}']);
+  } else {
+    p.error(p.err_builder("expected `{` to start the handler clauses", p.cur_range()));
+  }
+  m.complete(p, TOGI_HANDLE_EXPRESSION)
+}
+
+struct HandlerClauseList;
+
+impl ParseNodeList for HandlerClauseList {
+  type Kind = TogiSyntaxKind;
+  type Parser<'source> = TogiParser<'source>;
+
+  const LIST_KIND: Self::Kind = TOGI_HANDLER_CLAUSE_LIST;
+
+  fn parse_element(&mut self, p: &mut Self::Parser<'_>) -> ParsedSyntax {
+    parse_handler_clause(p)
+  }
+
+  fn is_at_list_end(&self, p: &mut Self::Parser<'_>) -> bool {
+    p.at(T!['}'])
+  }
+
+  fn recover(&mut self, p: &mut Self::Parser<'_>, parsed: ParsedSyntax) -> RecoveryResult {
+    parsed.or_recover_with_token_set(
+      p,
+      &ParseRecoveryTokenSet::new(TOGI_BOGUS, token_set![T!['}']]).enable_recovery_on_line_break(),
+      |p, range| expected_node("handler clause", range, p),
+    )
+  }
+}
+
+/// `abort(reason) => Err(reason)` or the result-transforming
+/// `return(order) => Ok(order)` (ADR-0007). The parameters are the operation's
+/// argument binders, spelled like a parameter list; what a `ctl` clause binds
+/// as `resume` is a semantic question the parser does not settle (ADR-0016
+/// names it, but gives it no binder syntax).
+///
+/// Clauses are separated by line breaks, like statements: neither a trailing
+/// comma nor the `;` of ADR-0007's one-line spelling is accepted here.
+fn parse_handler_clause(p: &mut TogiParser) -> ParsedSyntax {
+  let m = p.start();
+  let kind = match p.cur() {
+    T![return] => {
+      p.bump(T![return]);
+      TOGI_RETURN_CLAUSE
+    },
+    IDENT => {
+      parse_name(p).ok();
+      TOGI_OPERATION_CLAUSE
+    },
+    _ => {
+      m.abandon(p);
+      return Absent;
+    },
+  };
+  parse_parameters(p);
+  p.expect(T![=>]);
+  parse_arm_body(p);
+  // As with match arms, a comma (trailing included) separates clauses on one
+  // line; without one, the next clause must start on a new line.
+  if !p.eat(T![,]) {
+    expect_line_break(p, "handler clause", T!['}']);
+  }
+  Present(m.complete(p, kind))
 }

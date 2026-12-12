@@ -3,13 +3,9 @@ source: crates/togi_syntax/tests/spec.rs
 description: "/** never closed\nfn ok() = 1\n"
 input_file: crates/togi_syntax/tests/fixtures/err/unterminated_doc_comment.tg
 ---
-0: TOGI_BOGUS@0..29
-  0: TOGI_BOGUS@0..29
-    0: TOGI_DOC_COMMENTS@0..29
-      0: TOGI_DOC_COMMENT_LIST@0..29
-        0: TOGI_DOC_COMMENT@0..29
-          0: DOC_COMMENT@0..29 "/** never closed\nfn ok() = 1\n" [] []
-  1: EOF@29..29 "" [] []
+0: TOGI_MODULE@0..29
+  0: TOGI_ITEM_LIST@0..0
+  1: EOF@0..29 "" [Comments("/** never closed\nfn o ...")] []
 
 ## Diagnostics
 
@@ -23,13 +19,3 @@ unterminated_doc_comment.tg:1:1 parse ━━━━━━━━━━━━━━
     3 │ 
   
   i add `*/` to close it
-  
-
-unterminated_doc_comment.tg:3:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  × expected a declaration after the doc comment, attribute or `export`
-  
-    1 │ /** never closed
-    2 │ fn ok() = 1
-  > 3 │ 
-      │
