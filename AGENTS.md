@@ -20,6 +20,7 @@ pnpm lint          # moeru-lint . (supports --fix)
 pnpm typecheck     # tsc -b tsconfig.lib.json tsconfig.node.json
 pnpm test          # vitest run
 just build         # all of the above, Rust + JS
+just codegen       # regenerate togi_syntax from crates/togi_syntax/togi.ungram
 ```
 
 ## Conventions
@@ -31,6 +32,8 @@ just build         # all of the above, Rust + JS
 - pnpm: pinned via root `packageManager` (`pnpm@12.3.4`), dependencies from the root catalog in `pnpm-workspace.yaml`, `workspace:` for internal deps, Turborepo only orchestrates package `build` scripts.
 - Packages export source (`./src/index.ts`) in the workspace and built files (`dist/`) via `publishConfig`.
 - Do not add oxc dependencies until codegen needs them.
+- Syntax kinds, typed AST nodes and node factories in `crates/togi_syntax/src/generated/` are generated from `crates/togi_syntax/togi.ungram`; edit the grammar and run `just codegen`, never the generated files. A test fails when they are stale.
+- `vendor/` holds unmodified copies of unpublished Biome crates (see `vendor/README.md`); do not edit them, re-copy from upstream instead.
 
 ## Agent skills
 

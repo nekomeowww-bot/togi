@@ -1,0 +1,16 @@
+# Vendored from https://github.com/biomejs/biome (crates/biome_syntax_codegen); see vendor/README.md.
+[package]
+name = "biome_syntax_codegen"
+version = "0.1.0"
+authors = ["Biome Developers and Contributors"]
+edition = "2024"
+description = "Biome utility to codegen a grammar for the parser"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+anyhow = "1.0.104"
+biome_string_case = "=0.7.3"
+biome_ungrammar = { path = "../biome_ungrammar" }
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
+quote = "1.0.47"

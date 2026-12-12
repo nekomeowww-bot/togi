@@ -1,0 +1,20 @@
+[package]
+name = "togi_syntax_codegen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Generates togi_syntax's kinds, typed AST and node factory from `togi.ungram`."
+readme.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+biome_string_case.workspace = true
+biome_syntax_codegen.workspace = true
+biome_ungrammar.workspace = true
+
+[lints]
+workspace = true

@@ -18,3 +18,6 @@ tab_spaces = 2
 unstable_features = true
 use_field_init_shorthand = true
 use_try_shorthand = true
+
+# Vendored third-party crates keep their upstream formatting.
+ignore = [ "vendor" ]

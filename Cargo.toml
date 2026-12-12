@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "./crates/togi_syntax",
+  "./crates/togi_syntax_codegen",
   "./crates/togi_hir",
   "./crates/togi_types",
   "./crates/togi_dts",
@@ -15,6 +16,7 @@ members = [
   "./crates/sumu_cli",
 ]
 resolver = "2"
+exclude = ["./vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -33,6 +35,17 @@ togi_types.path = "./crates/togi_types"
 togi_db.path = "./crates/togi_db"
 sumu_fmt.path = "./crates/sumu_fmt"
 sumu_lint.path = "./crates/sumu_lint"
+
+# Biome (ADR-0026): pre-1.0, pinned exactly; bump together.
+biome_rowan = "=0.7.3"
+biome_string_case = "=0.7.3"
+
+# Vendored, unpublished Biome crates used only by togi_syntax_codegen (see vendor/README.md).
+biome_syntax_codegen.path = "./vendor/biome_syntax_codegen"
+biome_ungrammar.path = "./vendor/biome_ungrammar"
+
+anyhow = "1.0.104"
+serde = "1.0.229"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

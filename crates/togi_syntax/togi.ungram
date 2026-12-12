@@ -1,0 +1,56 @@
+// The shape of togi's concrete syntax tree (ADR-0026).
+// It does not specify parsing rules (precedence, newlines, recovery); the parser does.
+// Run `just codegen` after editing this file.
+//
+// Legend:
+//
+//   //                  -- comment
+//   Name =              -- non-terminal definition
+//   'ident'             -- token (terminal)
+//   A B                 -- sequence
+//   A | B               -- alternation
+//   A*                  -- zero or more repetition
+//   (A (',' A)* ','?)   -- repetition of node A separated by ',' allowing a trailing ','
+//   (A (',' A)*)        -- repetition of node A separated by ',' without a trailing ','
+//   A?                  -- zero or one repetition
+//   label:A             -- name of the field on the AST node
+//
+// Naming conventions enforced by the codegen:
+//
+// - every node starts with `Togi`; unions start with `AnyTogi` and get no syntax kind
+// - lists end with `List`; bogus nodes start with `TogiBogus` and hold `SyntaxElement*`
+
+SyntaxElement = SyntaxElement
+
+// Bogus nodes keep broken code in the tree so that parsing never loses input.
+TogiBogus = SyntaxElement*
+TogiBogusItem = SyntaxElement*
+TogiBogusExpression = SyntaxElement*
+
+// A `.tg` / `.tgx` file.
+TogiModule =
+  items: TogiItemList
+  eof: 'EOF'
+
+TogiItemList = AnyTogiItem*
+
+AnyTogiItem =
+  TogiFnDeclaration
+  | TogiBogusItem
+
+// fn name() = expr
+TogiFnDeclaration =
+  'fn'
+  name: TogiName
+  '('
+  ')'
+  '='
+  body: AnyTogiExpression
+
+TogiName = value: 'ident'
+
+AnyTogiExpression =
+  TogiNumberLiteralExpression
+  | TogiBogusExpression
+
+TogiNumberLiteralExpression = value: 'togi_number_literal'

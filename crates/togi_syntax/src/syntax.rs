@@ -1,0 +1,113 @@
+//! The language definition that ties togi's generated kinds and nodes to
+//! `biome_rowan`.
+
+use biome_rowan::{Language, RawSyntaxKind, SyntaxKind, TreeBuilder, TriviaPieceKind};
+
+use crate::{TogiModule, TogiSyntaxFactory, TogiSyntaxKind, generated::kind_table::KINDS};
+
+/// togi as a `biome_rowan` language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct TogiLanguage;
+
+impl Language for TogiLanguage {
+  type Kind = TogiSyntaxKind;
+  type Root = TogiModule;
+}
+
+/// A node of togi's lossless syntax tree.
+pub type TogiSyntaxNode = biome_rowan::SyntaxNode<TogiLanguage>;
+/// A token of togi's lossless syntax tree, with its leading and trailing trivia.
+pub type TogiSyntaxToken = biome_rowan::SyntaxToken<TogiLanguage>;
+/// A node or a token.
+pub type TogiSyntaxElement = biome_rowan::SyntaxElement<TogiLanguage>;
+/// The child nodes of a node.
+pub type TogiSyntaxNodeChildren = biome_rowan::SyntaxNodeChildren<TogiLanguage>;
+/// The child nodes and tokens of a node.
+pub type TogiSyntaxElementChildren = biome_rowan::SyntaxElementChildren<TogiLanguage>;
+/// A list node.
+pub type TogiSyntaxList = biome_rowan::SyntaxList<TogiLanguage>;
+/// Builds togi trees from parser events.
+pub type TogiSyntaxTreeBuilder = TreeBuilder<'static, TogiLanguage, TogiSyntaxFactory>;
+
+impl From<u16> for TogiSyntaxKind {
+  fn from(raw: u16) -> Self {
+    KINDS[usize::from(raw)]
+  }
+}
+
+impl From<TogiSyntaxKind> for u16 {
+  fn from(kind: TogiSyntaxKind) -> Self {
+    kind as Self
+  }
+}
+
+impl TogiSyntaxKind {
+  /// Whether this kind is a comment.
+  #[must_use]
+  pub const fn is_comment(self) -> bool {
+    matches!(self, Self::COMMENT | Self::MULTILINE_COMMENT)
+  }
+}
+
+impl SyntaxKind for TogiSyntaxKind {
+  const EOF: Self = Self::EOF;
+  const TOMBSTONE: Self = Self::TOMBSTONE;
+
+  fn is_bogus(&self) -> bool {
+    matches!(
+      self,
+      Self::TOGI_BOGUS | Self::TOGI_BOGUS_ITEM | Self::TOGI_BOGUS_EXPRESSION
+    )
+  }
+
+  fn to_bogus(&self) -> Self {
+    match self {
+      Self::TOGI_FN_DECLARATION | Self::TOGI_BOGUS_ITEM => Self::TOGI_BOGUS_ITEM,
+      Self::TOGI_NUMBER_LITERAL_EXPRESSION | Self::TOGI_BOGUS_EXPRESSION =>
+        Self::TOGI_BOGUS_EXPRESSION,
+      _ => Self::TOGI_BOGUS,
+    }
+  }
+
+  fn to_raw(&self) -> RawSyntaxKind {
+    RawSyntaxKind(*self as u16)
+  }
+
+  fn from_raw(raw: RawSyntaxKind) -> Self {
+    Self::from(raw.0)
+  }
+
+  fn is_root(&self) -> bool {
+    *self == Self::TOGI_MODULE
+  }
+
+  fn is_list(&self) -> bool {
+    Self::is_list(*self)
+  }
+
+  fn is_trivia(self) -> bool {
+    matches!(self, Self::NEWLINE | Self::WHITESPACE)
+  }
+
+  fn is_allowed_before_suppressions(&self) -> bool {
+    *self == Self::UNICODE_BOM
+  }
+
+  fn to_string(&self) -> Option<&'static str> {
+    Self::to_string(self)
+  }
+}
+
+impl TryFrom<TogiSyntaxKind> for TriviaPieceKind {
+  type Error = ();
+
+  fn try_from(kind: TogiSyntaxKind) -> Result<Self, Self::Error> {
+    match kind {
+      TogiSyntaxKind::NEWLINE => Ok(Self::Newline),
+      TogiSyntaxKind::WHITESPACE => Ok(Self::Whitespace),
+      TogiSyntaxKind::COMMENT => Ok(Self::SingleLineComment),
+      TogiSyntaxKind::MULTILINE_COMMENT => Ok(Self::MultiLineComment),
+      _ => Err(()),
+    }
+  }
+}

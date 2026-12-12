@@ -11,6 +11,10 @@ togi *args:
 sumu *args:
   cargo run -p sumu_cli -- {{args}}
 
+# regenerate togi_syntax's kinds, typed AST and factory from togi.ungram
+codegen:
+  cargo run -p togi_syntax_codegen
+
 # format Rust and JS/TS sources
 fmt:
   cargo fmt --all
