@@ -1,0 +1,19 @@
+[package]
+name = "togi_verify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Verification of lowering, types, and generated output."
+readme.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+togi_hir.workspace = true
+togi_types.workspace = true

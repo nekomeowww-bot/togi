@@ -1,0 +1,18 @@
+[package]
+name = "togi_codegen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "JavaScript code generation from HIR."
+readme.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+togi_hir.workspace = true

@@ -1,0 +1,52 @@
+[workspace]
+members = [
+  "./crates/syntax",
+  "./crates/hir",
+  "./crates/types",
+  "./crates/dts",
+  "./crates/codegen",
+  "./crates/verify",
+  "./crates/db",
+  "./crates/cli",
+  "./crates/fmt",
+  "./crates/lint",
+  "./crates/lsp",
+  "./crates/migrate",
+  "./crates/sumu_cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+authors = ["togi-lang contributors"]
+edition = "2024"
+rust-version = "1.89"
+description = "togi: a language that compiles to JavaScript and TypeScript declarations"
+readme = "README.md"
+homepage = "https://github.com/togi-lang/togi"
+repository = "https://github.com/togi-lang/togi"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+togi_syntax.path = "./crates/syntax"
+togi_hir.path = "./crates/hir"
+togi_types.path = "./crates/types"
+togi_dts.path = "./crates/dts"
+togi_codegen.path = "./crates/codegen"
+togi_verify.path = "./crates/verify"
+togi_db.path = "./crates/db"
+togi_cli.path = "./crates/cli"
+sumu_fmt.path = "./crates/fmt"
+sumu_lint.path = "./crates/lint"
+sumu_lsp.path = "./crates/lsp"
+sumu_migrate.path = "./crates/migrate"
+sumu_cli.path = "./crates/sumu_cli"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }

@@ -1,0 +1,22 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug executable 'togi'",
+      "cargo": {
+        "args": [
+          "build",
+          "--bin=togi"
+        ],
+        "filter": {
+          "name": "togi",
+          "kind": "bin"
+        }
+      },
+      "cwd": "${workspaceFolder}",
+      "args": []
+    }
+  ]
+}
