@@ -1,0 +1,425 @@
+//! Expressions: a precedence loop over binary operators, prefix operators, and a
+//! postfix chain (`.member`, `.await`, `.try`, `?`, calls, indexing) on top of
+//! primary expressions.
+//!
+//! Line breaks follow ADR-0008: where they are significant, a line break ends the
+//! expression unless the next line starts with a token that cannot start an
+//! expression (a binary-only operator, `.` or `?`).
+
+use biome_parser::{
+  CompletedMarker,
+  Parser,
+  TokenSet,
+  diagnostic::expected_node,
+  parse_lists::ParseSeparatedList,
+  parsed_syntax::ParsedSyntax::{self, Absent, Present},
+  token_set,
+};
+
+use super::{list::Delimited, parse_function_body, parse_name, parse_parameters};
+use crate::grammar::types::parse_type_arguments;
+#[allow(
+  clippy::enum_glob_use,
+  reason = "syntax kinds read like grammar terminals"
+)]
+use crate::{
+  TogiSyntaxKind::{self, *},
+  parser::TogiParser,
+};
+
+/// Tokens that continue the expression on the previous line (ADR-0008). `<`,
+/// `-`, `+` and `!` are left out on purpose: a line starting with them always
+/// starts a new statement.
+const CONTINUATION: TokenSet<TogiSyntaxKind> = token_set![
+  T![*],
+  T![/],
+  T![%],
+  T![==],
+  T![!=],
+  T![>],
+  T![<=],
+  T![>=],
+  T![&&],
+  T![||],
+  T![|>],
+  T![..],
+  T![.],
+  T![?],
+  T![::],
+];
+
+/// Whether a line break before the current token ends the expression.
+fn at_expression_end(p: &TogiParser) -> bool {
+  p.newlines_significant() && p.has_preceding_line_break() && !p.at_ts(CONTINUATION)
+}
+
+pub fn parse_expression(p: &mut TogiParser) -> ParsedSyntax {
+  parse_binary(p, 0)
+}
+
+/// Binding power and node kind of an infix operator, lowest first.
+const fn infix(kind: TogiSyntaxKind) -> Option<(u8, TogiSyntaxKind)> {
+  let found = match kind {
+    T![|>] => (1, TOGI_PIPE_EXPRESSION),
+    T![..] => (2, TOGI_RANGE_EXPRESSION),
+    T![||] => (3, TOGI_BINARY_EXPRESSION),
+    T![&&] => (4, TOGI_BINARY_EXPRESSION),
+    T![==] | T![!=] => (5, TOGI_BINARY_EXPRESSION),
+    T![<] | T![>] | T![<=] | T![>=] => (6, TOGI_BINARY_EXPRESSION),
+    T![+] | T![-] => (7, TOGI_BINARY_EXPRESSION),
+    T![*] | T![/] | T![%] => (8, TOGI_BINARY_EXPRESSION),
+    _ => return None,
+  };
+  Some(found)
+}
+
+/// Parses operands joined by operators that bind at least as tightly as
+/// `min_power`. Every binary operator is left-associative.
+fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
+  let Present(mut left) = parse_unary(p) else {
+    return Absent;
+  };
+  while let Some((power, node)) = infix(p.cur())
+    && power >= min_power
+    && !at_expression_end(p)
+  {
+    let m = left.precede(p);
+    p.bump_any();
+    parse_binary(p, power + 1)
+      .or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    left = m.complete(p, node);
+  }
+  Present(left)
+}
+
+fn parse_unary(p: &mut TogiParser) -> ParsedSyntax {
+  if p.at_ts(token_set![T![-], T![+], T![!]]) {
+    let m = p.start();
+    p.bump_any();
+    parse_unary(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    return Present(m.complete(p, TOGI_UNARY_EXPRESSION));
+  }
+  let Present(primary) = parse_primary(p) else {
+    return Absent;
+  };
+  Present(parse_postfix(p, primary))
+}
+
+/// `.member`, `.await`, `.try`, `?`, calls and indexing, in any order.
+fn parse_postfix(p: &mut TogiParser, mut left: CompletedMarker) -> CompletedMarker {
+  loop {
+    if at_expression_end(p) {
+      return left;
+    }
+    left = match p.cur() {
+      T![.] => parse_dot(p, left),
+      T![?] => {
+        let m = left.precede(p);
+        p.bump(T![?]);
+        m.complete(p, TOGI_PROPAGATE_EXPRESSION)
+      },
+      T!['('] => {
+        let m = left.precede(p);
+        parse_call_arguments(p);
+        m.complete(p, TOGI_CALL_EXPRESSION)
+      },
+      T!['['] => {
+        let m = left.precede(p);
+        p.bump(T!['[']);
+        p.with_newlines(false, |p| {
+          parse_expression(p)
+            .or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+        });
+        p.expect(T![']']);
+        m.complete(p, TOGI_INDEX_EXPRESSION)
+      },
+      _ => return left,
+    };
+  }
+}
+
+/// `.await`, `.try` or `.member`. `.try(` is a member call (`Promise.try(fn)`),
+/// since calling a `Result` would be meaningless.
+fn parse_dot(p: &mut TogiParser, left: CompletedMarker) -> CompletedMarker {
+  let m = left.precede(p);
+  p.bump(T![.]);
+  match p.cur() {
+    T![await] => {
+      p.bump(T![await]);
+      m.complete(p, TOGI_AWAIT_EXPRESSION)
+    },
+    T![try] if p.lookahead(1) != T!['('] => {
+      p.bump(T![try]);
+      m.complete(p, TOGI_TRY_EXPRESSION)
+    },
+    _ => {
+      parse_member_name(p);
+      if p.at(T![::]) && p.lookahead(1) == T![<] {
+        parse_turbofish(p);
+      }
+      m.complete(p, TOGI_MEMBER_EXPRESSION)
+    },
+  }
+}
+
+/// A member name after `.`: any identifier or keyword, as in JavaScript.
+fn parse_member_name(p: &mut TogiParser) {
+  if p.at(IDENT) || TogiSyntaxKind::from_keyword(p.cur_text()).is_some() {
+    let m = p.start();
+    p.bump_remap(IDENT);
+    m.complete(p, TOGI_NAME);
+  } else {
+    p.error(expected_node("member name", p.cur_range(), p));
+  }
+}
+
+/// `::<T>`
+fn parse_turbofish(p: &mut TogiParser) {
+  let m = p.start();
+  p.bump(T![::]);
+  parse_type_arguments(p);
+  m.complete(p, TOGI_TURBOFISH);
+}
+
+/// `(a, name: b)`
+fn parse_call_arguments(p: &mut TogiParser) {
+  let m = p.start();
+  p.bump(T!['(']);
+  p.with_newlines(false, |p| {
+    Delimited {
+      list_kind: TOGI_ARGUMENT_LIST,
+      close: T![')'],
+      element_name: "argument",
+      bogus_kind: TOGI_BOGUS_EXPRESSION,
+      parse_element: parse_argument,
+    }
+    .parse_list(p);
+  });
+  p.expect(T![')']);
+  m.complete(p, TOGI_CALL_ARGUMENTS);
+}
+
+fn parse_argument(p: &mut TogiParser) -> ParsedSyntax {
+  if p.at(IDENT) && p.lookahead(1) == T![:] {
+    let m = p.start();
+    parse_name(p).ok();
+    p.bump(T![:]);
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    return Present(m.complete(p, TOGI_NAMED_ARGUMENT));
+  }
+  parse_expression(p)
+}
+
+fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
+  let parsed = match p.cur() {
+    TOGI_NUMBER_LITERAL => literal(p, TOGI_NUMBER_LITERAL_EXPRESSION),
+    TOGI_STRING_LITERAL => literal(p, TOGI_STRING_LITERAL_EXPRESSION),
+    T![true] | T![false] => literal(p, TOGI_BOOLEAN_LITERAL_EXPRESSION),
+    TOGI_STRING_HEAD => parse_template(p),
+    IDENT | T![self] => parse_path(p),
+    T!['('] => parse_parenthesized_or_tuple(p),
+    T!['['] => parse_array(p),
+    T!['{'] => parse_record(p),
+    T![fn] if p.lookahead(1) == T!['('] => parse_closure(p),
+    T![new] => parse_new(p),
+    ERROR_TOKEN => literal(p, TOGI_BOGUS_EXPRESSION), // the lexer already reported it
+    _ => return Absent,
+  };
+  Present(parsed)
+}
+
+/// A node holding exactly the current token.
+fn literal(p: &mut TogiParser, kind: TogiSyntaxKind) -> CompletedMarker {
+  let m = p.start();
+  p.bump_any();
+  m.complete(p, kind)
+}
+
+/// `'text {expr} text'`; the lexer splits it into a head, middle chunks and a
+/// tail.
+fn parse_template(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(TOGI_STRING_HEAD);
+  let elements = p.start();
+  loop {
+    let element = p.start();
+    p.with_newlines(false, |p| {
+      parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    });
+    match p.cur() {
+      TOGI_STRING_MIDDLE => {
+        p.bump(TOGI_STRING_MIDDLE);
+        element.complete(p, TOGI_TEMPLATE_ELEMENT);
+      },
+      TOGI_STRING_TAIL => {
+        p.bump(TOGI_STRING_TAIL);
+        element.complete(p, TOGI_TEMPLATE_ELEMENT);
+        break;
+      },
+      _ => {
+        // An unterminated string, which the lexer already reported, or junk in
+        // the interpolation.
+        if !p.has_preceding_line_break() && !p.at(EOF) {
+          p.error(p.err_builder("expected `}` to close the interpolation", p.cur_range()));
+        }
+        element.complete(p, TOGI_TEMPLATE_ELEMENT);
+        break;
+      },
+    }
+  }
+  elements.complete(p, TOGI_TEMPLATE_ELEMENT_LIST);
+  m.complete(p, TOGI_TEMPLATE_EXPRESSION)
+}
+
+/// `name`, `Type::item`, `self`, with an optional turbofish.
+fn parse_path(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  let segments = p.start();
+  parse_path_segment(p);
+  while p.at(T![::]) && p.lookahead(1) != T![<] {
+    p.bump(T![::]);
+    if !p.at(IDENT) && !p.at(T![self]) {
+      p.error(expected_node("name", p.cur_range(), p));
+      break;
+    }
+    parse_path_segment(p);
+  }
+  segments.complete(p, TOGI_PATH_SEGMENT_LIST);
+  if p.at(T![::]) {
+    parse_turbofish(p);
+  }
+  m.complete(p, TOGI_PATH_EXPRESSION)
+}
+
+fn parse_path_segment(p: &mut TogiParser) {
+  if p.at(T![self]) {
+    literal(p, TOGI_SELF);
+  } else {
+    parse_name(p).ok();
+  }
+}
+
+/// `(expr)`, `()`, `(a,)` or `(a, b)`.
+fn parse_parenthesized_or_tuple(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T!['(']);
+  let is_tuple = p.with_newlines(false, |p| {
+    let list = p.start();
+    if p.at(T![')']) {
+      list.complete(p, TOGI_TUPLE_ELEMENT_LIST);
+      return true;
+    }
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    if !p.at(T![,]) {
+      list.abandon(p);
+      return false;
+    }
+    while p.eat(T![,]) && !p.at(T![')']) {
+      parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    }
+    list.complete(p, TOGI_TUPLE_ELEMENT_LIST);
+    true
+  });
+  p.expect(T![')']);
+  m.complete(
+    p,
+    if is_tuple {
+      TOGI_TUPLE_EXPRESSION
+    } else {
+      TOGI_PARENTHESIZED_EXPRESSION
+    },
+  )
+}
+
+fn parse_array(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T!['[']);
+  p.with_newlines(false, |p| {
+    Delimited {
+      list_kind: TOGI_ARRAY_ELEMENT_LIST,
+      close: T![']'],
+      element_name: "expression",
+      bogus_kind: TOGI_BOGUS_EXPRESSION,
+      parse_element: parse_expression,
+    }
+    .parse_list(p);
+  });
+  p.expect(T![']']);
+  m.complete(p, TOGI_ARRAY_EXPRESSION)
+}
+
+/// `{ name, key: value, 'Content-Type': value }`. In expression position `{`
+/// always starts a record; blocks only appear as bodies.
+fn parse_record(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T!['{']);
+  p.with_newlines(false, |p| {
+    Delimited {
+      list_kind: TOGI_RECORD_MEMBER_LIST,
+      close: T!['}'],
+      element_name: "record field",
+      bogus_kind: TOGI_BOGUS,
+      parse_element: parse_record_member,
+    }
+    .parse_list(p);
+  });
+  p.expect(T!['}']);
+  m.complete(p, TOGI_RECORD_EXPRESSION)
+}
+
+fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
+  let m = p.start();
+  match p.cur() {
+    IDENT if p.lookahead(1) != T![:] => {
+      parse_name(p).ok();
+      Present(m.complete(p, TOGI_SHORTHAND_RECORD_FIELD))
+    },
+    IDENT | TOGI_STRING_LITERAL => {
+      if p.at(IDENT) {
+        parse_name(p).ok();
+      } else {
+        literal(p, TOGI_STRING_LITERAL_EXPRESSION);
+      }
+      p.expect(T![:]);
+      parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+      Present(m.complete(p, TOGI_RECORD_FIELD))
+    },
+    _ => {
+      m.abandon(p);
+      Absent
+    },
+  }
+}
+
+/// `fn(x) = x * 2` or `fn(x) { ... }`
+fn parse_closure(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T![fn]);
+  parse_parameters(p);
+  parse_function_body(p);
+  m.complete(p, TOGI_CLOSURE_EXPRESSION)
+}
+
+/// `new THREE.Mesh(a, b)`: the callee is a path with member accesses but no
+/// calls, so that the arguments belong to `new`.
+fn parse_new(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T![new]);
+  if p.at(IDENT) {
+    let mut callee = parse_path(p);
+    while p.at(T![.]) {
+      let member = callee.precede(p);
+      p.bump(T![.]);
+      parse_member_name(p);
+      callee = member.complete(p, TOGI_MEMBER_EXPRESSION);
+    }
+  } else {
+    p.error(expected_node("class name", p.cur_range(), p));
+  }
+  if p.at(T!['(']) {
+    parse_call_arguments(p);
+  } else {
+    p.error(p.err_builder("expected `(` with the constructor arguments", p.cur_range()));
+  }
+  m.complete(p, TOGI_NEW_EXPRESSION)
+}

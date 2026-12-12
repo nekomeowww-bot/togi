@@ -9,20 +9,26 @@ input_file: crates/togi_syntax/tests/fixtures/err/two_items_on_one_line.tg
       0: FN_KW@0..3 "fn" [] [Whitespace(" ")]
       1: TOGI_NAME@3..4
         0: IDENT@3..4 "a" [] []
-      2: L_PAREN@4..5 "(" [] []
-      3: R_PAREN@5..7 ")" [] [Whitespace(" ")]
-      4: EQ@7..9 "=" [] [Whitespace(" ")]
-      5: TOGI_NUMBER_LITERAL_EXPRESSION@9..11
-        0: TOGI_NUMBER_LITERAL@9..11 "1" [] [Whitespace(" ")]
+      2: TOGI_PARAMETERS@4..7
+        0: L_PAREN@4..5 "(" [] []
+        1: TOGI_PARAMETER_LIST@5..5
+        2: R_PAREN@5..7 ")" [] [Whitespace(" ")]
+      3: TOGI_EXPRESSION_BODY@7..11
+        0: EQ@7..9 "=" [] [Whitespace(" ")]
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@9..11
+          0: TOGI_NUMBER_LITERAL@9..11 "1" [] [Whitespace(" ")]
     1: TOGI_FN_DECLARATION@11..21
       0: FN_KW@11..14 "fn" [] [Whitespace(" ")]
       1: TOGI_NAME@14..15
         0: IDENT@14..15 "b" [] []
-      2: L_PAREN@15..16 "(" [] []
-      3: R_PAREN@16..18 ")" [] [Whitespace(" ")]
-      4: EQ@18..20 "=" [] [Whitespace(" ")]
-      5: TOGI_NUMBER_LITERAL_EXPRESSION@20..21
-        0: TOGI_NUMBER_LITERAL@20..21 "2" [] []
+      2: TOGI_PARAMETERS@15..18
+        0: L_PAREN@15..16 "(" [] []
+        1: TOGI_PARAMETER_LIST@16..16
+        2: R_PAREN@16..18 ")" [] [Whitespace(" ")]
+      3: TOGI_EXPRESSION_BODY@18..21
+        0: EQ@18..20 "=" [] [Whitespace(" ")]
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@20..21
+          0: TOGI_NUMBER_LITERAL@20..21 "2" [] []
   1: EOF@21..22 "" [Newline("\n")] []
 
 ## Diagnostics

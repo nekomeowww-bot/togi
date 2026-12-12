@@ -1,0 +1,120 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn numbers() = (0, 1_000, 3.25, 1e-9, 0xFF, 0o17, 0b1010, 10n)\nfn strings() = ('plain', 'it\\'s', 'escaped \\{brace}', '')\nfn booleans() = [true, false]\nfn unit() = ()\nfn single() = (1,)\n"
+input_file: crates/togi_syntax/tests/fixtures/ok/literals.tg
+---
+0: TOGI_MODULE@0..185
+  0: TOGI_ITEM_LIST@0..184
+    0: TOGI_FN_DECLARATION@0..62
+      0: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      1: TOGI_NAME@3..10
+        0: IDENT@3..10 "numbers" [] []
+      2: TOGI_PARAMETERS@10..13
+        0: L_PAREN@10..11 "(" [] []
+        1: TOGI_PARAMETER_LIST@11..11
+        2: R_PAREN@11..13 ")" [] [Whitespace(" ")]
+      3: TOGI_EXPRESSION_BODY@13..62
+        0: EQ@13..15 "=" [] [Whitespace(" ")]
+        1: TOGI_TUPLE_EXPRESSION@15..62
+          0: L_PAREN@15..16 "(" [] []
+          1: TOGI_TUPLE_ELEMENT_LIST@16..61
+            0: TOGI_NUMBER_LITERAL_EXPRESSION@16..17
+              0: TOGI_NUMBER_LITERAL@16..17 "0" [] []
+            1: COMMA@17..19 "," [] [Whitespace(" ")]
+            2: TOGI_NUMBER_LITERAL_EXPRESSION@19..24
+              0: TOGI_NUMBER_LITERAL@19..24 "1_000" [] []
+            3: COMMA@24..26 "," [] [Whitespace(" ")]
+            4: TOGI_NUMBER_LITERAL_EXPRESSION@26..30
+              0: TOGI_NUMBER_LITERAL@26..30 "3.25" [] []
+            5: COMMA@30..32 "," [] [Whitespace(" ")]
+            6: TOGI_NUMBER_LITERAL_EXPRESSION@32..36
+              0: TOGI_NUMBER_LITERAL@32..36 "1e-9" [] []
+            7: COMMA@36..38 "," [] [Whitespace(" ")]
+            8: TOGI_NUMBER_LITERAL_EXPRESSION@38..42
+              0: TOGI_NUMBER_LITERAL@38..42 "0xFF" [] []
+            9: COMMA@42..44 "," [] [Whitespace(" ")]
+            10: TOGI_NUMBER_LITERAL_EXPRESSION@44..48
+              0: TOGI_NUMBER_LITERAL@44..48 "0o17" [] []
+            11: COMMA@48..50 "," [] [Whitespace(" ")]
+            12: TOGI_NUMBER_LITERAL_EXPRESSION@50..56
+              0: TOGI_NUMBER_LITERAL@50..56 "0b1010" [] []
+            13: COMMA@56..58 "," [] [Whitespace(" ")]
+            14: TOGI_NUMBER_LITERAL_EXPRESSION@58..61
+              0: TOGI_NUMBER_LITERAL@58..61 "10n" [] []
+          2: R_PAREN@61..62 ")" [] []
+    1: TOGI_FN_DECLARATION@62..120
+      0: FN_KW@62..66 "fn" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_NAME@66..73
+        0: IDENT@66..73 "strings" [] []
+      2: TOGI_PARAMETERS@73..76
+        0: L_PAREN@73..74 "(" [] []
+        1: TOGI_PARAMETER_LIST@74..74
+        2: R_PAREN@74..76 ")" [] [Whitespace(" ")]
+      3: TOGI_EXPRESSION_BODY@76..120
+        0: EQ@76..78 "=" [] [Whitespace(" ")]
+        1: TOGI_TUPLE_EXPRESSION@78..120
+          0: L_PAREN@78..79 "(" [] []
+          1: TOGI_TUPLE_ELEMENT_LIST@79..119
+            0: TOGI_STRING_LITERAL_EXPRESSION@79..86
+              0: TOGI_STRING_LITERAL@79..86 "'plain'" [] []
+            1: COMMA@86..88 "," [] [Whitespace(" ")]
+            2: TOGI_STRING_LITERAL_EXPRESSION@88..95
+              0: TOGI_STRING_LITERAL@88..95 "'it\\'s'" [] []
+            3: COMMA@95..97 "," [] [Whitespace(" ")]
+            4: TOGI_STRING_LITERAL_EXPRESSION@97..115
+              0: TOGI_STRING_LITERAL@97..115 "'escaped \\{brace}'" [] []
+            5: COMMA@115..117 "," [] [Whitespace(" ")]
+            6: TOGI_STRING_LITERAL_EXPRESSION@117..119
+              0: TOGI_STRING_LITERAL@117..119 "''" [] []
+          2: R_PAREN@119..120 ")" [] []
+    2: TOGI_FN_DECLARATION@120..150
+      0: FN_KW@120..124 "fn" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_NAME@124..132
+        0: IDENT@124..132 "booleans" [] []
+      2: TOGI_PARAMETERS@132..135
+        0: L_PAREN@132..133 "(" [] []
+        1: TOGI_PARAMETER_LIST@133..133
+        2: R_PAREN@133..135 ")" [] [Whitespace(" ")]
+      3: TOGI_EXPRESSION_BODY@135..150
+        0: EQ@135..137 "=" [] [Whitespace(" ")]
+        1: TOGI_ARRAY_EXPRESSION@137..150
+          0: L_BRACK@137..138 "[" [] []
+          1: TOGI_ARRAY_ELEMENT_LIST@138..149
+            0: TOGI_BOOLEAN_LITERAL_EXPRESSION@138..142
+              0: TRUE_KW@138..142 "true" [] []
+            1: COMMA@142..144 "," [] [Whitespace(" ")]
+            2: TOGI_BOOLEAN_LITERAL_EXPRESSION@144..149
+              0: FALSE_KW@144..149 "false" [] []
+          2: R_BRACK@149..150 "]" [] []
+    3: TOGI_FN_DECLARATION@150..165
+      0: FN_KW@150..154 "fn" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_NAME@154..158
+        0: IDENT@154..158 "unit" [] []
+      2: TOGI_PARAMETERS@158..161
+        0: L_PAREN@158..159 "(" [] []
+        1: TOGI_PARAMETER_LIST@159..159
+        2: R_PAREN@159..161 ")" [] [Whitespace(" ")]
+      3: TOGI_EXPRESSION_BODY@161..165
+        0: EQ@161..163 "=" [] [Whitespace(" ")]
+        1: TOGI_TUPLE_EXPRESSION@163..165
+          0: L_PAREN@163..164 "(" [] []
+          1: TOGI_TUPLE_ELEMENT_LIST@164..164
+          2: R_PAREN@164..165 ")" [] []
+    4: TOGI_FN_DECLARATION@165..184
+      0: FN_KW@165..169 "fn" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_NAME@169..175
+        0: IDENT@169..175 "single" [] []
+      2: TOGI_PARAMETERS@175..178
+        0: L_PAREN@175..176 "(" [] []
+        1: TOGI_PARAMETER_LIST@176..176
+        2: R_PAREN@176..178 ")" [] [Whitespace(" ")]
+      3: TOGI_EXPRESSION_BODY@178..184
+        0: EQ@178..180 "=" [] [Whitespace(" ")]
+        1: TOGI_TUPLE_EXPRESSION@180..184
+          0: L_PAREN@180..181 "(" [] []
+          1: TOGI_TUPLE_ELEMENT_LIST@181..183
+            0: TOGI_NUMBER_LITERAL_EXPRESSION@181..182
+              0: TOGI_NUMBER_LITERAL@181..182 "1" [] []
+            1: COMMA@182..183 "," [] []
+          2: R_PAREN@183..184 ")" [] []
+  1: EOF@184..185 "" [Newline("\n")] []

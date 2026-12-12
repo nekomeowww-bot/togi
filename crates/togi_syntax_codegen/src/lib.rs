@@ -71,12 +71,18 @@ const PUNCT: &[(&str, &str, &str)] = &[
 const KEYWORDS: &[&str] = &[
   "fn", "let", "mut", "if", "else", "match", "for", "in", "return", "struct", "enum", "type",
   "effect", "ctl", "handle", "with", "import", "from", "export", "default", "new", "unsafe",
-  "self", "true", "false",
+  "self", "true", "false", "await", "try",
   "where", "requires", "ensures", "invariant", "decreases",
   "pub", "class", "impl", "as",
 ];
 
-const LITERALS: &[&str] = &["TOGI_NUMBER_LITERAL", "TOGI_STRING_LITERAL"];
+const LITERALS: &[&str] = &[
+  "TOGI_NUMBER_LITERAL",
+  "TOGI_STRING_LITERAL",
+  "TOGI_STRING_HEAD",
+  "TOGI_STRING_MIDDLE",
+  "TOGI_STRING_TAIL",
+];
 
 const TOKENS: &[&str] = &[
   "ERROR_TOKEN",

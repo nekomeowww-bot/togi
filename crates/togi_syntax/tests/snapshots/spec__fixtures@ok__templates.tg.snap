@@ -1,0 +1,126 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn greet(name: String) = 'hello {name}!'\nfn nested(user) = 'a{ f({ x: 'b{user.name}c' }) }d'\nfn several(a, b) = '{a} and {b}'\n"
+input_file: crates/togi_syntax/tests/fixtures/ok/templates.tg
+---
+0: TOGI_MODULE@0..126
+  0: TOGI_ITEM_LIST@0..125
+    0: TOGI_FN_DECLARATION@0..40
+      0: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      1: TOGI_NAME@3..8
+        0: IDENT@3..8 "greet" [] []
+      2: TOGI_PARAMETERS@8..23
+        0: L_PAREN@8..9 "(" [] []
+        1: TOGI_PARAMETER_LIST@9..21
+          0: TOGI_PARAMETER@9..21
+            0: TOGI_NAME@9..13
+              0: IDENT@9..13 "name" [] []
+            1: TOGI_TYPE_ANNOTATION@13..21
+              0: COLON@13..15 ":" [] [Whitespace(" ")]
+              1: TOGI_REFERENCE_TYPE@15..21
+                0: TOGI_TYPE_NAME_LIST@15..21
+                  0: TOGI_NAME@15..21
+                    0: IDENT@15..21 "String" [] []
+                1: (empty)
+        2: R_PAREN@21..23 ")" [] [Whitespace(" ")]
+      3: TOGI_EXPRESSION_BODY@23..40
+        0: EQ@23..25 "=" [] [Whitespace(" ")]
+        1: TOGI_TEMPLATE_EXPRESSION@25..40
+          0: TOGI_STRING_HEAD@25..33 "'hello {" [] []
+          1: TOGI_TEMPLATE_ELEMENT_LIST@33..40
+            0: TOGI_TEMPLATE_ELEMENT@33..40
+              0: TOGI_PATH_EXPRESSION@33..37
+                0: TOGI_PATH_SEGMENT_LIST@33..37
+                  0: TOGI_NAME@33..37
+                    0: IDENT@33..37 "name" [] []
+                1: (empty)
+              1: TOGI_STRING_TAIL@37..40 "}!'" [] []
+    1: TOGI_FN_DECLARATION@40..92
+      0: FN_KW@40..44 "fn" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_NAME@44..50
+        0: IDENT@44..50 "nested" [] []
+      2: TOGI_PARAMETERS@50..57
+        0: L_PAREN@50..51 "(" [] []
+        1: TOGI_PARAMETER_LIST@51..55
+          0: TOGI_PARAMETER@51..55
+            0: TOGI_NAME@51..55
+              0: IDENT@51..55 "user" [] []
+            1: (empty)
+        2: R_PAREN@55..57 ")" [] [Whitespace(" ")]
+      3: TOGI_EXPRESSION_BODY@57..92
+        0: EQ@57..59 "=" [] [Whitespace(" ")]
+        1: TOGI_TEMPLATE_EXPRESSION@59..92
+          0: TOGI_STRING_HEAD@59..63 "'a{" [] [Whitespace(" ")]
+          1: TOGI_TEMPLATE_ELEMENT_LIST@63..92
+            0: TOGI_TEMPLATE_ELEMENT@63..92
+              0: TOGI_CALL_EXPRESSION@63..89
+                0: TOGI_PATH_EXPRESSION@63..64
+                  0: TOGI_PATH_SEGMENT_LIST@63..64
+                    0: TOGI_NAME@63..64
+                      0: IDENT@63..64 "f" [] []
+                  1: (empty)
+                1: TOGI_CALL_ARGUMENTS@64..89
+                  0: L_PAREN@64..65 "(" [] []
+                  1: TOGI_ARGUMENT_LIST@65..87
+                    0: TOGI_RECORD_EXPRESSION@65..87
+                      0: L_CURLY@65..67 "{" [] [Whitespace(" ")]
+                      1: TOGI_RECORD_MEMBER_LIST@67..86
+                        0: TOGI_RECORD_FIELD@67..86
+                          0: TOGI_NAME@67..68
+                            0: IDENT@67..68 "x" [] []
+                          1: COLON@68..70 ":" [] [Whitespace(" ")]
+                          2: TOGI_TEMPLATE_EXPRESSION@70..86
+                            0: TOGI_STRING_HEAD@70..73 "'b{" [] []
+                            1: TOGI_TEMPLATE_ELEMENT_LIST@73..86
+                              0: TOGI_TEMPLATE_ELEMENT@73..86
+                                0: TOGI_MEMBER_EXPRESSION@73..82
+                                  0: TOGI_PATH_EXPRESSION@73..77
+                                    0: TOGI_PATH_SEGMENT_LIST@73..77
+                                      0: TOGI_NAME@73..77
+                                        0: IDENT@73..77 "user" [] []
+                                    1: (empty)
+                                  1: DOT@77..78 "." [] []
+                                  2: TOGI_NAME@78..82
+                                    0: IDENT@78..82 "name" [] []
+                                  3: (empty)
+                                1: TOGI_STRING_TAIL@82..86 "}c'" [] [Whitespace(" ")]
+                      2: R_CURLY@86..87 "}" [] []
+                  2: R_PAREN@87..89 ")" [] [Whitespace(" ")]
+              1: TOGI_STRING_TAIL@89..92 "}d'" [] []
+    2: TOGI_FN_DECLARATION@92..125
+      0: FN_KW@92..96 "fn" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_NAME@96..103
+        0: IDENT@96..103 "several" [] []
+      2: TOGI_PARAMETERS@103..110
+        0: L_PAREN@103..104 "(" [] []
+        1: TOGI_PARAMETER_LIST@104..108
+          0: TOGI_PARAMETER@104..105
+            0: TOGI_NAME@104..105
+              0: IDENT@104..105 "a" [] []
+            1: (empty)
+          1: COMMA@105..107 "," [] [Whitespace(" ")]
+          2: TOGI_PARAMETER@107..108
+            0: TOGI_NAME@107..108
+              0: IDENT@107..108 "b" [] []
+            1: (empty)
+        2: R_PAREN@108..110 ")" [] [Whitespace(" ")]
+      3: TOGI_EXPRESSION_BODY@110..125
+        0: EQ@110..112 "=" [] [Whitespace(" ")]
+        1: TOGI_TEMPLATE_EXPRESSION@112..125
+          0: TOGI_STRING_HEAD@112..114 "'{" [] []
+          1: TOGI_TEMPLATE_ELEMENT_LIST@114..125
+            0: TOGI_TEMPLATE_ELEMENT@114..122
+              0: TOGI_PATH_EXPRESSION@114..115
+                0: TOGI_PATH_SEGMENT_LIST@114..115
+                  0: TOGI_NAME@114..115
+                    0: IDENT@114..115 "a" [] []
+                1: (empty)
+              1: TOGI_STRING_MIDDLE@115..122 "} and {" [] []
+            1: TOGI_TEMPLATE_ELEMENT@122..125
+              0: TOGI_PATH_EXPRESSION@122..123
+                0: TOGI_PATH_SEGMENT_LIST@122..123
+                  0: TOGI_NAME@122..123
+                    0: IDENT@122..123 "b" [] []
+                1: (empty)
+              1: TOGI_STRING_TAIL@123..125 "}'" [] []
+  1: EOF@125..126 "" [Newline("\n")] []

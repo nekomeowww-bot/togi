@@ -1,9 +1,18 @@
 //! The language definition that ties togi's generated kinds and nodes to
 //! `biome_rowan`.
 
-use biome_rowan::{Language, RawSyntaxKind, SyntaxKind, TreeBuilder, TriviaPieceKind};
+use biome_rowan::{AstNode, Language, RawSyntaxKind, SyntaxKind, TreeBuilder, TriviaPieceKind};
 
-use crate::{TogiModule, TogiSyntaxFactory, TogiSyntaxKind, generated::kind_table::KINDS};
+use crate::{
+  AnyTogiExpression,
+  AnyTogiItem,
+  AnyTogiStatement,
+  AnyTogiType,
+  TogiModule,
+  TogiSyntaxFactory,
+  TogiSyntaxKind,
+  generated::kind_table::KINDS,
+};
 
 /// togi as a `biome_rowan` language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -56,16 +65,28 @@ impl SyntaxKind for TogiSyntaxKind {
   fn is_bogus(&self) -> bool {
     matches!(
       self,
-      Self::TOGI_BOGUS | Self::TOGI_BOGUS_ITEM | Self::TOGI_BOGUS_EXPRESSION
+      Self::TOGI_BOGUS
+        | Self::TOGI_BOGUS_ITEM
+        | Self::TOGI_BOGUS_STATEMENT
+        | Self::TOGI_BOGUS_EXPRESSION
+        | Self::TOGI_BOGUS_TYPE
     )
   }
 
+  /// A node whose children do not fit its slots becomes the bogus node of the
+  /// union it belongs to, so that its parent can still hold it.
   fn to_bogus(&self) -> Self {
-    match self {
-      Self::TOGI_FN_DECLARATION | Self::TOGI_BOGUS_ITEM => Self::TOGI_BOGUS_ITEM,
-      Self::TOGI_NUMBER_LITERAL_EXPRESSION | Self::TOGI_BOGUS_EXPRESSION =>
-        Self::TOGI_BOGUS_EXPRESSION,
-      _ => Self::TOGI_BOGUS,
+    let kind = *self;
+    if AnyTogiExpression::can_cast(kind) {
+      Self::TOGI_BOGUS_EXPRESSION
+    } else if AnyTogiStatement::can_cast(kind) {
+      Self::TOGI_BOGUS_STATEMENT
+    } else if AnyTogiItem::can_cast(kind) {
+      Self::TOGI_BOGUS_ITEM
+    } else if AnyTogiType::can_cast(kind) {
+      Self::TOGI_BOGUS_TYPE
+    } else {
+      Self::TOGI_BOGUS
     }
   }
 

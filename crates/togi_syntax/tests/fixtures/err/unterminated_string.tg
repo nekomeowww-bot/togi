@@ -1,0 +1,2 @@
+fn a() = 'open
+fn b() = 1

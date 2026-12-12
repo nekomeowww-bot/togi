@@ -14,6 +14,9 @@ pub struct TogiParser<'source> {
   context: ParserContext<TogiSyntaxKind>,
   source: TogiTokenSource<'source>,
   file_kind: FileKind,
+  /// Whether a line break ends the current statement (ADR-0008): yes in blocks
+  /// and at the top level, no inside `()`, `[]` and record braces.
+  newlines_significant: Vec<bool>,
 }
 
 impl<'source> TogiParser<'source> {
@@ -22,7 +25,22 @@ impl<'source> TogiParser<'source> {
       context: ParserContext::default(),
       source: TogiTokenSource::new(source),
       file_kind,
+      newlines_significant: vec![true],
     }
+  }
+
+  /// Whether a line break currently ends a statement.
+  pub fn newlines_significant(&self) -> bool {
+    self.newlines_significant.last().copied().unwrap_or(true)
+  }
+
+  /// Runs `parse` with line breaks significant or not, restoring the previous
+  /// setting afterwards.
+  pub fn with_newlines<T>(&mut self, significant: bool, parse: impl FnOnce(&mut Self) -> T) -> T {
+    self.newlines_significant.push(significant);
+    let result = parse(self);
+    self.newlines_significant.pop();
+    result
   }
 
   /// Whether JSX is allowed (`.tgx` only).
@@ -32,8 +50,7 @@ impl<'source> TogiParser<'source> {
   }
 
   /// The kind of the `n`th non-trivia token from the current one.
-  #[expect(dead_code, reason = "first used by expression parsing")]
-  pub fn nth(&self, n: usize) -> TogiSyntaxKind {
+  pub fn lookahead(&self, n: usize) -> TogiSyntaxKind {
     self.source.nth(n)
   }
 

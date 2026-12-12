@@ -69,6 +69,8 @@ pub enum TogiSyntaxKind {
   SELF_KW,
   TRUE_KW,
   FALSE_KW,
+  AWAIT_KW,
+  TRY_KW,
   WHERE_KW,
   REQUIRES_KW,
   ENSURES_KW,
@@ -80,20 +82,70 @@ pub enum TogiSyntaxKind {
   AS_KW,
   TOGI_NUMBER_LITERAL,
   TOGI_STRING_LITERAL,
+  TOGI_STRING_HEAD,
+  TOGI_STRING_MIDDLE,
+  TOGI_STRING_TAIL,
   ERROR_TOKEN,
   NEWLINE,
   WHITESPACE,
   IDENT,
   COMMENT,
   MULTILINE_COMMENT,
+  TOGI_ARGUMENT_LIST,
+  TOGI_ARRAY_ELEMENT_LIST,
+  TOGI_ARRAY_EXPRESSION,
+  TOGI_AWAIT_EXPRESSION,
+  TOGI_BINARY_EXPRESSION,
+  TOGI_BLOCK_EXPRESSION,
   TOGI_BOGUS,
   TOGI_BOGUS_EXPRESSION,
   TOGI_BOGUS_ITEM,
+  TOGI_BOGUS_STATEMENT,
+  TOGI_BOGUS_TYPE,
+  TOGI_BOOLEAN_LITERAL_EXPRESSION,
+  TOGI_CALL_ARGUMENTS,
+  TOGI_CALL_EXPRESSION,
+  TOGI_CLOSURE_EXPRESSION,
+  TOGI_EXPRESSION_BODY,
+  TOGI_EXPRESSION_STATEMENT,
   TOGI_FN_DECLARATION,
+  TOGI_INDEX_EXPRESSION,
   TOGI_ITEM_LIST,
+  TOGI_MEMBER_EXPRESSION,
   TOGI_MODULE,
   TOGI_NAME,
+  TOGI_NAMED_ARGUMENT,
+  TOGI_NEW_EXPRESSION,
   TOGI_NUMBER_LITERAL_EXPRESSION,
+  TOGI_PARAMETER,
+  TOGI_PARAMETERS,
+  TOGI_PARAMETER_LIST,
+  TOGI_PARENTHESIZED_EXPRESSION,
+  TOGI_PATH_EXPRESSION,
+  TOGI_PATH_SEGMENT_LIST,
+  TOGI_PIPE_EXPRESSION,
+  TOGI_PROPAGATE_EXPRESSION,
+  TOGI_RANGE_EXPRESSION,
+  TOGI_RECORD_EXPRESSION,
+  TOGI_RECORD_FIELD,
+  TOGI_RECORD_MEMBER_LIST,
+  TOGI_REFERENCE_TYPE,
+  TOGI_SELF,
+  TOGI_SHORTHAND_RECORD_FIELD,
+  TOGI_STATEMENT_LIST,
+  TOGI_STRING_LITERAL_EXPRESSION,
+  TOGI_TEMPLATE_ELEMENT,
+  TOGI_TEMPLATE_ELEMENT_LIST,
+  TOGI_TEMPLATE_EXPRESSION,
+  TOGI_TRY_EXPRESSION,
+  TOGI_TUPLE_ELEMENT_LIST,
+  TOGI_TUPLE_EXPRESSION,
+  TOGI_TURBOFISH,
+  TOGI_TYPE_ANNOTATION,
+  TOGI_TYPE_ARGUMENTS,
+  TOGI_TYPE_ARGUMENT_LIST,
+  TOGI_TYPE_NAME_LIST,
+  TOGI_UNARY_EXPRESSION,
   #[doc(hidden)]
   __LAST,
 }
@@ -111,14 +163,25 @@ impl TogiSyntaxKind {
 
   pub const fn is_literal(self) -> bool {
     match self {
-      TOGI_NUMBER_LITERAL | TOGI_STRING_LITERAL => true,
+      TOGI_NUMBER_LITERAL | TOGI_STRING_LITERAL | TOGI_STRING_HEAD | TOGI_STRING_MIDDLE
+      | TOGI_STRING_TAIL => true,
       _ => false,
     }
   }
 
   pub const fn is_list(self) -> bool {
     match self {
-      TOGI_ITEM_LIST => true,
+      TOGI_ARGUMENT_LIST
+      | TOGI_ARRAY_ELEMENT_LIST
+      | TOGI_ITEM_LIST
+      | TOGI_PARAMETER_LIST
+      | TOGI_PATH_SEGMENT_LIST
+      | TOGI_RECORD_MEMBER_LIST
+      | TOGI_STATEMENT_LIST
+      | TOGI_TEMPLATE_ELEMENT_LIST
+      | TOGI_TUPLE_ELEMENT_LIST
+      | TOGI_TYPE_ARGUMENT_LIST
+      | TOGI_TYPE_NAME_LIST => true,
       _ => false,
     }
   }
@@ -150,6 +213,8 @@ impl TogiSyntaxKind {
       "self" => SELF_KW,
       "true" => TRUE_KW,
       "false" => FALSE_KW,
+      "await" => AWAIT_KW,
+      "try" => TRY_KW,
       "where" => WHERE_KW,
       "requires" => REQUIRES_KW,
       "ensures" => ENSURES_KW,
@@ -224,6 +289,8 @@ impl TogiSyntaxKind {
       SELF_KW => "self",
       TRUE_KW => "true",
       FALSE_KW => "false",
+      AWAIT_KW => "await",
+      TRY_KW => "try",
       WHERE_KW => "where",
       REQUIRES_KW => "requires",
       ENSURES_KW => "ensures",
@@ -241,4 +308,4 @@ impl TogiSyntaxKind {
 }
 /// Utility macro for creating a SyntaxKind through simple macro syntax
 #[macro_export]
-macro_rules ! T { ['('] => { $ crate :: TogiSyntaxKind :: L_PAREN } ; [')'] => { $ crate :: TogiSyntaxKind :: R_PAREN } ; ['{'] => { $ crate :: TogiSyntaxKind :: L_CURLY } ; ['}'] => { $ crate :: TogiSyntaxKind :: R_CURLY } ; ['['] => { $ crate :: TogiSyntaxKind :: L_BRACK } ; [']'] => { $ crate :: TogiSyntaxKind :: R_BRACK } ; [,] => { $ crate :: TogiSyntaxKind :: COMMA } ; [;] => { $ crate :: TogiSyntaxKind :: SEMICOLON } ; [:] => { $ crate :: TogiSyntaxKind :: COLON } ; [::] => { $ crate :: TogiSyntaxKind :: COLON2 } ; [.] => { $ crate :: TogiSyntaxKind :: DOT } ; [..] => { $ crate :: TogiSyntaxKind :: DOT2 } ; [=] => { $ crate :: TogiSyntaxKind :: EQ } ; [==] => { $ crate :: TogiSyntaxKind :: EQ2 } ; [!=] => { $ crate :: TogiSyntaxKind :: NEQ } ; [<] => { $ crate :: TogiSyntaxKind :: L_ANGLE } ; [>] => { $ crate :: TogiSyntaxKind :: R_ANGLE } ; [<=] => { $ crate :: TogiSyntaxKind :: LTEQ } ; [>=] => { $ crate :: TogiSyntaxKind :: GTEQ } ; [+] => { $ crate :: TogiSyntaxKind :: PLUS } ; [-] => { $ crate :: TogiSyntaxKind :: MINUS } ; [*] => { $ crate :: TogiSyntaxKind :: STAR } ; [/] => { $ crate :: TogiSyntaxKind :: SLASH } ; [%] => { $ crate :: TogiSyntaxKind :: PERCENT } ; [!] => { $ crate :: TogiSyntaxKind :: BANG } ; [&&] => { $ crate :: TogiSyntaxKind :: AMP2 } ; [|] => { $ crate :: TogiSyntaxKind :: PIPE } ; [||] => { $ crate :: TogiSyntaxKind :: PIPE2 } ; [|>] => { $ crate :: TogiSyntaxKind :: PIPE_GT } ; [?] => { $ crate :: TogiSyntaxKind :: QUESTION } ; [=>] => { $ crate :: TogiSyntaxKind :: FAT_ARROW } ; [->] => { $ crate :: TogiSyntaxKind :: THIN_ARROW } ; [#] => { $ crate :: TogiSyntaxKind :: HASH } ; [fn] => { $ crate :: TogiSyntaxKind :: FN_KW } ; [let] => { $ crate :: TogiSyntaxKind :: LET_KW } ; [mut] => { $ crate :: TogiSyntaxKind :: MUT_KW } ; [if] => { $ crate :: TogiSyntaxKind :: IF_KW } ; [else] => { $ crate :: TogiSyntaxKind :: ELSE_KW } ; [match] => { $ crate :: TogiSyntaxKind :: MATCH_KW } ; [for] => { $ crate :: TogiSyntaxKind :: FOR_KW } ; [in] => { $ crate :: TogiSyntaxKind :: IN_KW } ; [return] => { $ crate :: TogiSyntaxKind :: RETURN_KW } ; [struct] => { $ crate :: TogiSyntaxKind :: STRUCT_KW } ; [enum] => { $ crate :: TogiSyntaxKind :: ENUM_KW } ; [type] => { $ crate :: TogiSyntaxKind :: TYPE_KW } ; [effect] => { $ crate :: TogiSyntaxKind :: EFFECT_KW } ; [ctl] => { $ crate :: TogiSyntaxKind :: CTL_KW } ; [handle] => { $ crate :: TogiSyntaxKind :: HANDLE_KW } ; [with] => { $ crate :: TogiSyntaxKind :: WITH_KW } ; [import] => { $ crate :: TogiSyntaxKind :: IMPORT_KW } ; [from] => { $ crate :: TogiSyntaxKind :: FROM_KW } ; [export] => { $ crate :: TogiSyntaxKind :: EXPORT_KW } ; [default] => { $ crate :: TogiSyntaxKind :: DEFAULT_KW } ; [new] => { $ crate :: TogiSyntaxKind :: NEW_KW } ; [unsafe] => { $ crate :: TogiSyntaxKind :: UNSAFE_KW } ; [self] => { $ crate :: TogiSyntaxKind :: SELF_KW } ; [true] => { $ crate :: TogiSyntaxKind :: TRUE_KW } ; [false] => { $ crate :: TogiSyntaxKind :: FALSE_KW } ; [where] => { $ crate :: TogiSyntaxKind :: WHERE_KW } ; [requires] => { $ crate :: TogiSyntaxKind :: REQUIRES_KW } ; [ensures] => { $ crate :: TogiSyntaxKind :: ENSURES_KW } ; [invariant] => { $ crate :: TogiSyntaxKind :: INVARIANT_KW } ; [decreases] => { $ crate :: TogiSyntaxKind :: DECREASES_KW } ; [pub] => { $ crate :: TogiSyntaxKind :: PUB_KW } ; [class] => { $ crate :: TogiSyntaxKind :: CLASS_KW } ; [impl] => { $ crate :: TogiSyntaxKind :: IMPL_KW } ; [as] => { $ crate :: TogiSyntaxKind :: AS_KW } ; [ident] => { $ crate :: TogiSyntaxKind :: IDENT } ; [EOF] => { $ crate :: TogiSyntaxKind :: EOF } ; [UNICODE_BOM] => { $ crate :: TogiSyntaxKind :: UNICODE_BOM } ; [#] => { $ crate :: TogiSyntaxKind :: HASH } ; }
+macro_rules ! T { ['('] => { $ crate :: TogiSyntaxKind :: L_PAREN } ; [')'] => { $ crate :: TogiSyntaxKind :: R_PAREN } ; ['{'] => { $ crate :: TogiSyntaxKind :: L_CURLY } ; ['}'] => { $ crate :: TogiSyntaxKind :: R_CURLY } ; ['['] => { $ crate :: TogiSyntaxKind :: L_BRACK } ; [']'] => { $ crate :: TogiSyntaxKind :: R_BRACK } ; [,] => { $ crate :: TogiSyntaxKind :: COMMA } ; [;] => { $ crate :: TogiSyntaxKind :: SEMICOLON } ; [:] => { $ crate :: TogiSyntaxKind :: COLON } ; [::] => { $ crate :: TogiSyntaxKind :: COLON2 } ; [.] => { $ crate :: TogiSyntaxKind :: DOT } ; [..] => { $ crate :: TogiSyntaxKind :: DOT2 } ; [=] => { $ crate :: TogiSyntaxKind :: EQ } ; [==] => { $ crate :: TogiSyntaxKind :: EQ2 } ; [!=] => { $ crate :: TogiSyntaxKind :: NEQ } ; [<] => { $ crate :: TogiSyntaxKind :: L_ANGLE } ; [>] => { $ crate :: TogiSyntaxKind :: R_ANGLE } ; [<=] => { $ crate :: TogiSyntaxKind :: LTEQ } ; [>=] => { $ crate :: TogiSyntaxKind :: GTEQ } ; [+] => { $ crate :: TogiSyntaxKind :: PLUS } ; [-] => { $ crate :: TogiSyntaxKind :: MINUS } ; [*] => { $ crate :: TogiSyntaxKind :: STAR } ; [/] => { $ crate :: TogiSyntaxKind :: SLASH } ; [%] => { $ crate :: TogiSyntaxKind :: PERCENT } ; [!] => { $ crate :: TogiSyntaxKind :: BANG } ; [&&] => { $ crate :: TogiSyntaxKind :: AMP2 } ; [|] => { $ crate :: TogiSyntaxKind :: PIPE } ; [||] => { $ crate :: TogiSyntaxKind :: PIPE2 } ; [|>] => { $ crate :: TogiSyntaxKind :: PIPE_GT } ; [?] => { $ crate :: TogiSyntaxKind :: QUESTION } ; [=>] => { $ crate :: TogiSyntaxKind :: FAT_ARROW } ; [->] => { $ crate :: TogiSyntaxKind :: THIN_ARROW } ; [#] => { $ crate :: TogiSyntaxKind :: HASH } ; [fn] => { $ crate :: TogiSyntaxKind :: FN_KW } ; [let] => { $ crate :: TogiSyntaxKind :: LET_KW } ; [mut] => { $ crate :: TogiSyntaxKind :: MUT_KW } ; [if] => { $ crate :: TogiSyntaxKind :: IF_KW } ; [else] => { $ crate :: TogiSyntaxKind :: ELSE_KW } ; [match] => { $ crate :: TogiSyntaxKind :: MATCH_KW } ; [for] => { $ crate :: TogiSyntaxKind :: FOR_KW } ; [in] => { $ crate :: TogiSyntaxKind :: IN_KW } ; [return] => { $ crate :: TogiSyntaxKind :: RETURN_KW } ; [struct] => { $ crate :: TogiSyntaxKind :: STRUCT_KW } ; [enum] => { $ crate :: TogiSyntaxKind :: ENUM_KW } ; [type] => { $ crate :: TogiSyntaxKind :: TYPE_KW } ; [effect] => { $ crate :: TogiSyntaxKind :: EFFECT_KW } ; [ctl] => { $ crate :: TogiSyntaxKind :: CTL_KW } ; [handle] => { $ crate :: TogiSyntaxKind :: HANDLE_KW } ; [with] => { $ crate :: TogiSyntaxKind :: WITH_KW } ; [import] => { $ crate :: TogiSyntaxKind :: IMPORT_KW } ; [from] => { $ crate :: TogiSyntaxKind :: FROM_KW } ; [export] => { $ crate :: TogiSyntaxKind :: EXPORT_KW } ; [default] => { $ crate :: TogiSyntaxKind :: DEFAULT_KW } ; [new] => { $ crate :: TogiSyntaxKind :: NEW_KW } ; [unsafe] => { $ crate :: TogiSyntaxKind :: UNSAFE_KW } ; [self] => { $ crate :: TogiSyntaxKind :: SELF_KW } ; [true] => { $ crate :: TogiSyntaxKind :: TRUE_KW } ; [false] => { $ crate :: TogiSyntaxKind :: FALSE_KW } ; [await] => { $ crate :: TogiSyntaxKind :: AWAIT_KW } ; [try] => { $ crate :: TogiSyntaxKind :: TRY_KW } ; [where] => { $ crate :: TogiSyntaxKind :: WHERE_KW } ; [requires] => { $ crate :: TogiSyntaxKind :: REQUIRES_KW } ; [ensures] => { $ crate :: TogiSyntaxKind :: ENSURES_KW } ; [invariant] => { $ crate :: TogiSyntaxKind :: INVARIANT_KW } ; [decreases] => { $ crate :: TogiSyntaxKind :: DECREASES_KW } ; [pub] => { $ crate :: TogiSyntaxKind :: PUB_KW } ; [class] => { $ crate :: TogiSyntaxKind :: CLASS_KW } ; [impl] => { $ crate :: TogiSyntaxKind :: IMPL_KW } ; [as] => { $ crate :: TogiSyntaxKind :: AS_KW } ; [ident] => { $ crate :: TogiSyntaxKind :: IDENT } ; [EOF] => { $ crate :: TogiSyntaxKind :: EOF } ; [UNICODE_BOM] => { $ crate :: TogiSyntaxKind :: UNICODE_BOM } ; [#] => { $ crate :: TogiSyntaxKind :: HASH } ; }

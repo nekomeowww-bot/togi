@@ -1,0 +1,4 @@
+fn options(canvas) = { canvas, antialias: true, 'Content-Type': 'json', }
+fn closures() = [fn(x) = x * 2, fn(x: Int) { x + 1 }, fn() = 0]
+fn constructed(geometry) = new THREE.Mesh(geometry, new THREE.MeshNormalMaterial())
+fn arrays() = [1, 2, 3,]

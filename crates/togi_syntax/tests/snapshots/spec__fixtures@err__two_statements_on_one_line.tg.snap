@@ -1,0 +1,48 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn a(x) {\n  x y\n}\n"
+input_file: crates/togi_syntax/tests/fixtures/err/two_statements_on_one_line.tg
+---
+0: TOGI_MODULE@0..18
+  0: TOGI_ITEM_LIST@0..17
+    0: TOGI_FN_DECLARATION@0..17
+      0: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      1: TOGI_NAME@3..4
+        0: IDENT@3..4 "a" [] []
+      2: TOGI_PARAMETERS@4..8
+        0: L_PAREN@4..5 "(" [] []
+        1: TOGI_PARAMETER_LIST@5..6
+          0: TOGI_PARAMETER@5..6
+            0: TOGI_NAME@5..6
+              0: IDENT@5..6 "x" [] []
+            1: (empty)
+        2: R_PAREN@6..8 ")" [] [Whitespace(" ")]
+      3: TOGI_BLOCK_EXPRESSION@8..17
+        0: L_CURLY@8..9 "{" [] []
+        1: TOGI_STATEMENT_LIST@9..15
+          0: TOGI_EXPRESSION_STATEMENT@9..14
+            0: TOGI_PATH_EXPRESSION@9..14
+              0: TOGI_PATH_SEGMENT_LIST@9..14
+                0: TOGI_NAME@9..14
+                  0: IDENT@9..14 "x" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+              1: (empty)
+          1: TOGI_EXPRESSION_STATEMENT@14..15
+            0: TOGI_PATH_EXPRESSION@14..15
+              0: TOGI_PATH_SEGMENT_LIST@14..15
+                0: TOGI_NAME@14..15
+                  0: IDENT@14..15 "y" [] []
+              1: (empty)
+        2: R_CURLY@15..17 "}" [Newline("\n")] []
+  1: EOF@17..18 "" [Newline("\n")] []
+
+## Diagnostics
+
+two_statements_on_one_line.tg:2:5 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × expected a line break after the statement
+  
+    1 │ fn a(x) {
+  > 2 │   x y
+      │     ^
+    3 │ }
+    4 │

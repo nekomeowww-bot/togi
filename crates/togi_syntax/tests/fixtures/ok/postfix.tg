@@ -1,0 +1,8 @@
+fn chain(x) = x.await.try?
+fn reversed(x) = x?.try.await
+fn calls(x) = f(x)(y)[0].method::<Int>(1).field
+fn promise() = Promise.try(fn() = 1)
+fn keywordMembers(x) = x.type.match.new
+fn paths() = Shape::Circle(radius: 1)
+fn turbofish(s) = Int::parse::<Array<Int>>(s)
+fn receiver() = self.radius

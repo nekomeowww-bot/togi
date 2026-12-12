@@ -1,0 +1,3 @@
+fn greet(name: String) = 'hello {name}!'
+fn nested(user) = 'a{ f({ x: 'b{user.name}c' }) }d'
+fn several(a, b) = '{a} and {b}'

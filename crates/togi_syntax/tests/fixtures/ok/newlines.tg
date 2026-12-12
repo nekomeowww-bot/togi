@@ -1,0 +1,19 @@
+fn pipeline(shapes) =
+  shapes
+    |> map(Shape::area)
+    |> fold(0, fn(sum, area) = sum + area)
+
+fn chained(users) = users
+  .filter(fn(user) = user.active)
+  .map(fn(user) = user.name)
+
+fn arguments(a, b) = f(
+  a,
+  b,
+)
+
+// A line starting with `-` starts a new statement: this block holds two.
+fn twoStatements(x) {
+  x
+  -1
+}

@@ -1,0 +1,6 @@
+fn arithmetic(a, b, c) = a + b * c - a / b % c
+fn comparison(a, b) = a < b && b >= a || a == b != false
+fn unary(a, b, c) = -a + !b * +c
+fn ranges(n) = 0..n + 1
+fn pipes(xs) = xs |> map(double) |> fold(0, add)
+fn grouping(a, b, c) = (a + b) * c

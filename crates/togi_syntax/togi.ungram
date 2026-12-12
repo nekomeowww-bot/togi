@@ -26,6 +26,8 @@ SyntaxElement = SyntaxElement
 TogiBogus = SyntaxElement*
 TogiBogusItem = SyntaxElement*
 TogiBogusExpression = SyntaxElement*
+TogiBogusStatement = SyntaxElement*
+TogiBogusType = SyntaxElement*
 
 // A `.tg` / `.tgx` file.
 TogiModule =
@@ -38,19 +40,265 @@ AnyTogiItem =
   TogiFnDeclaration
   | TogiBogusItem
 
-// fn name() = expr
+// ---------------------------------------------------------------------------
+// Functions
+
+// fn name(params) = expr  |  fn name(params) { ... }
 TogiFnDeclaration =
   'fn'
   name: TogiName
-  '('
-  ')'
+  parameters: TogiParameters
+  body: AnyTogiFunctionBody
+
+AnyTogiFunctionBody =
+  TogiExpressionBody
+  | TogiBlockExpression
+
+// = expr
+TogiExpressionBody =
   '='
-  body: AnyTogiExpression
+  expression: AnyTogiExpression
+
+TogiParameters =
+  '('
+  items: TogiParameterList
+  ')'
+
+TogiParameterList = (TogiParameter (',' TogiParameter)* ','?)
+
+TogiParameter =
+  name: TogiName
+  type_annotation: TogiTypeAnnotation?
+
+TogiTypeAnnotation =
+  ':'
+  ty: AnyTogiType
 
 TogiName = value: 'ident'
 
+// ---------------------------------------------------------------------------
+// Blocks and statements
+
+TogiBlockExpression =
+  '{'
+  statements: TogiStatementList
+  '}'
+
+TogiStatementList = AnyTogiStatement*
+
+AnyTogiStatement =
+  TogiExpressionStatement
+  | TogiBogusStatement
+
+TogiExpressionStatement = expression: AnyTogiExpression
+
+// ---------------------------------------------------------------------------
+// Expressions
+
 AnyTogiExpression =
   TogiNumberLiteralExpression
+  | TogiStringLiteralExpression
+  | TogiTemplateExpression
+  | TogiBooleanLiteralExpression
+  | TogiPathExpression
+  | TogiParenthesizedExpression
+  | TogiTupleExpression
+  | TogiArrayExpression
+  | TogiRecordExpression
+  | TogiClosureExpression
+  | TogiNewExpression
+  | TogiCallExpression
+  | TogiMemberExpression
+  | TogiIndexExpression
+  | TogiAwaitExpression
+  | TogiTryExpression
+  | TogiPropagateExpression
+  | TogiUnaryExpression
+  | TogiBinaryExpression
+  | TogiRangeExpression
+  | TogiPipeExpression
   | TogiBogusExpression
 
 TogiNumberLiteralExpression = value: 'togi_number_literal'
+
+TogiStringLiteralExpression = value: 'togi_string_literal'
+
+TogiBooleanLiteralExpression = value: ('true' | 'false')
+
+// 'text {expr} more {expr} end': the head runs up to the first `{`; each
+// element is an interpolated expression followed by the text up to the next `{`
+// (a middle chunk) or up to the closing quote (the tail).
+TogiTemplateExpression =
+  head: 'togi_string_head'
+  elements: TogiTemplateElementList
+
+TogiTemplateElementList = TogiTemplateElement*
+
+TogiTemplateElement =
+  expression: AnyTogiExpression
+  chunk: ('togi_string_middle' | 'togi_string_tail')
+
+// name, Type::item, Int::parse::<Int>
+TogiPathExpression =
+  segments: TogiPathSegmentList
+  type_arguments: TogiTurbofish?
+
+TogiPathSegmentList = (AnyTogiPathSegment ('::' AnyTogiPathSegment)*)
+
+AnyTogiPathSegment =
+  TogiName
+  | TogiSelf
+
+TogiSelf = 'self'
+
+// ::<T, U>
+TogiTurbofish =
+  '::'
+  arguments: TogiTypeArguments
+
+TogiParenthesizedExpression =
+  '('
+  expression: AnyTogiExpression
+  ')'
+
+// (), (a,), (a, b)
+TogiTupleExpression =
+  '('
+  elements: TogiTupleElementList
+  ')'
+
+TogiTupleElementList = (AnyTogiExpression (',' AnyTogiExpression)* ','?)
+
+TogiArrayExpression =
+  '['
+  elements: TogiArrayElementList
+  ']'
+
+TogiArrayElementList = (AnyTogiExpression (',' AnyTogiExpression)* ','?)
+
+// { name, key: value, 'Content-Type': value }
+TogiRecordExpression =
+  '{'
+  members: TogiRecordMemberList
+  '}'
+
+TogiRecordMemberList = (AnyTogiRecordMember (',' AnyTogiRecordMember)* ','?)
+
+AnyTogiRecordMember =
+  TogiRecordField
+  | TogiShorthandRecordField
+
+TogiRecordField =
+  key: AnyTogiRecordKey
+  ':'
+  value: AnyTogiExpression
+
+AnyTogiRecordKey =
+  TogiName
+  | TogiStringLiteralExpression
+
+TogiShorthandRecordField = name: TogiName
+
+// fn(x) = x * 2  |  fn(x) { ... }
+TogiClosureExpression =
+  'fn'
+  parameters: TogiParameters
+  body: AnyTogiFunctionBody
+
+// new THREE.Mesh(geometry, material)
+TogiNewExpression =
+  'new'
+  callee: AnyTogiExpression
+  arguments: TogiCallArguments
+
+TogiCallExpression =
+  callee: AnyTogiExpression
+  arguments: TogiCallArguments
+
+TogiCallArguments =
+  '('
+  items: TogiArgumentList
+  ')'
+
+TogiArgumentList = (AnyTogiArgument (',' AnyTogiArgument)* ','?)
+
+AnyTogiArgument =
+  AnyTogiExpression
+  | TogiNamedArgument
+
+// Circle(radius: 1)
+TogiNamedArgument =
+  name: TogiName
+  ':'
+  value: AnyTogiExpression
+
+TogiMemberExpression =
+  object: AnyTogiExpression
+  '.'
+  member: TogiName
+  type_arguments: TogiTurbofish?
+
+TogiIndexExpression =
+  object: AnyTogiExpression
+  '['
+  index: AnyTogiExpression
+  ']'
+
+// expr.await
+TogiAwaitExpression =
+  argument: AnyTogiExpression
+  '.'
+  'await'
+
+// expr.try
+TogiTryExpression =
+  argument: AnyTogiExpression
+  '.'
+  'try'
+
+// expr?
+TogiPropagateExpression =
+  argument: AnyTogiExpression
+  '?'
+
+TogiUnaryExpression =
+  operator: ('-' | '+' | '!')
+  argument: AnyTogiExpression
+
+TogiBinaryExpression =
+  left: AnyTogiExpression
+  operator: ('*' | '/' | '%' | '+' | '-' | '<' | '>' | '<=' | '>=' | '==' | '!=' | '&&' | '||')
+  right: AnyTogiExpression
+
+// a..b
+TogiRangeExpression =
+  start: AnyTogiExpression
+  '..'
+  end: AnyTogiExpression
+
+// value |> f(x)
+TogiPipeExpression =
+  left: AnyTogiExpression
+  '|>'
+  right: AnyTogiExpression
+
+// ---------------------------------------------------------------------------
+// Types (ticket 06 completes them)
+
+AnyTogiType =
+  TogiReferenceType
+  | TogiBogusType
+
+// Int, Array<String>, THREE.Mesh
+TogiReferenceType =
+  names: TogiTypeNameList
+  type_arguments: TogiTypeArguments?
+
+TogiTypeNameList = (TogiName ('.' TogiName)*)
+
+TogiTypeArguments =
+  '<'
+  items: TogiTypeArgumentList
+  '>'
+
+TogiTypeArgumentList = (AnyTogiType (',' AnyTogiType)* ','?)
