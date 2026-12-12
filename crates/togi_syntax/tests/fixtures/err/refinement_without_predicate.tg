@@ -1,0 +1,2 @@
+type Positive = Int where
+fn ok() = 1

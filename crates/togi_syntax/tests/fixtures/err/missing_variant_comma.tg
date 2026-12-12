@@ -1,0 +1,5 @@
+enum Shape {
+  Circle(radius: Number)
+  Empty,
+}
+fn ok() = 1

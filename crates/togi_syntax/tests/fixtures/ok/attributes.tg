@@ -1,0 +1,14 @@
+/** A shape that can be drawn. */
+#[derive(Eq, Inspect, Decode)]
+export enum Shape {
+  /** The circle variant. */
+  #[allow(dead_code)]
+  Circle(radius: Number),
+  Empty,
+}
+/** Loads a thing. */
+#[allow(unused, reason = 'demonstration')]
+#[extern('loadThing')]
+export fn loadThing(id: Int) -> String = 'x'
+#[test]
+fn example() = 1

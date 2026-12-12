@@ -38,17 +38,92 @@ TogiItemList = AnyTogiItem*
 
 AnyTogiItem =
   TogiFnDeclaration
+  | TogiStructDeclaration
+  | TogiEnumDeclaration
+  | TogiTypeAliasDeclaration
   | TogiBogusItem
 
 // ---------------------------------------------------------------------------
 // Functions
 
-// fn name(params) = expr  |  fn name(params) { ... }
+// fn name(params) -> Type with e requires ... ensures ... = expr
+// fn Type::name(self, ...) { ... }  (ADR-0005)
 TogiFnDeclaration =
+  doc_comments: TogiDocComments?
+  attributes: TogiAttributes?
+  'export'?
   'fn'
+  receiver: TogiMethodReceiver?
   name: TogiName
+  type_parameters: TogiTypeParameters?
   parameters: TogiParameters
+  return_type: TogiReturnType?
+  effects: TogiEffectRow?
+  contracts: TogiContractClauses?
   body: AnyTogiFunctionBody
+
+// Type::  -- the receiver of a method declaration
+TogiMethodReceiver =
+  ty: TogiReferenceType
+  '::'
+
+// '<T, e>'
+TogiTypeParameters =
+  '<'
+  parameters: TogiGenericParameterList
+  '>'
+
+TogiGenericParameterList = (TogiGenericParameter (',' TogiGenericParameter)* ','?)
+
+TogiGenericParameter = name: TogiName
+
+// '->' Type
+TogiReturnType =
+  '->'
+  ty: AnyTogiType
+
+// with Async, Js   (ADR-0007), or with Async + Js as in effect aliases
+TogiEffectRow =
+  'with'
+  effects: AnyTogiEffectRowEffects
+
+AnyTogiEffectRowEffects =
+  TogiEffectList
+  | TogiEffectSum
+
+// Async, Js
+TogiEffectList = items: TogiNamedEffectList
+
+TogiNamedEffectList = (TogiEffect (',' TogiEffect)* ','?)
+
+// Async + Js + Log
+TogiEffectSum =
+  left: AnyTogiEffectTerm
+  '+'
+  right: AnyTogiEffectTerm
+
+AnyTogiEffectTerm =
+  TogiEffect
+  | TogiEffectSum
+
+TogiEffect = name: TogiName
+
+// requires expr / ensures expr clauses between signature and body (ADR-0029)
+TogiContractClauses = items: TogiContractClauseList
+
+TogiContractClauseList = AnyTogiContractClause*
+
+AnyTogiContractClause =
+  TogiRequiresClause
+  | TogiEnsuresClause
+
+TogiRequiresClause =
+  'requires'
+  expression: AnyTogiExpression
+
+TogiEnsuresClause =
+  'ensures'
+  expression: AnyTogiExpression
 
 AnyTogiFunctionBody =
   TogiExpressionBody
@@ -75,6 +150,99 @@ TogiTypeAnnotation =
   ty: AnyTogiType
 
 TogiName = value: 'ident'
+
+// ---------------------------------------------------------------------------
+// Documentation comments and attributes (ADR-0010, ADR-0009)
+
+// /** ... */ attached to the item or variant that follows it
+TogiDocComments = items: TogiDocCommentList
+
+TogiDocCommentList = TogiDocComment*
+
+TogiDocComment = value: 'doc_comment'
+
+// #[derive(...)] #[test] ...
+TogiAttributes = items: TogiAttributeList
+
+TogiAttributeList = TogiAttribute*
+
+TogiAttribute =
+  '#'
+  '['
+  name: TogiName
+  arguments: TogiAttributeArguments?
+  ']'
+
+TogiAttributeArguments =
+  '('
+  items: TogiAttributeArgumentList
+  ')'
+
+TogiAttributeArgumentList = (AnyTogiAttributeArgument (',' AnyTogiAttributeArgument)* ','?)
+
+AnyTogiAttributeArgument =
+  TogiAttributeAssignment
+  | AnyTogiExpression
+
+// reason = '...'
+TogiAttributeAssignment =
+  name: TogiName
+  '='
+  value: AnyTogiExpression
+
+// ---------------------------------------------------------------------------
+// Structs, enums and type aliases (ADR-0021, ADR-0020)
+
+// struct Order(items: Array<Item>, total: Number)  |  struct UserId(String)
+TogiStructDeclaration =
+  doc_comments: TogiDocComments?
+  attributes: TogiAttributes?
+  'export'?
+  'struct'
+  name: TogiName
+  type_parameters: TogiTypeParameters?
+  fields: TogiStructFields?
+
+TogiStructFields =
+  '('
+  fields: TogiFieldList
+  ')'
+
+// enum Shape { Circle(radius: Number), Empty }
+TogiEnumDeclaration =
+  doc_comments: TogiDocComments?
+  attributes: TogiAttributes?
+  'export'?
+  'enum'
+  name: TogiName
+  type_parameters: TogiTypeParameters?
+  '{'
+  variants: TogiVariantList
+  '}'
+
+TogiVariantList = (TogiEnumVariant (',' TogiEnumVariant)* ','?)
+
+TogiEnumVariant =
+  doc_comments: TogiDocComments?
+  attributes: TogiAttributes?
+  name: TogiName
+  fields: TogiVariantFields?
+
+TogiVariantFields =
+  '('
+  fields: TogiFieldList
+  ')'
+
+// type User = { name: String }
+TogiTypeAliasDeclaration =
+  doc_comments: TogiDocComments?
+  attributes: TogiAttributes?
+  'export'?
+  'type'
+  name: TogiName
+  type_parameters: TogiTypeParameters?
+  '='
+  ty: AnyTogiType
 
 // ---------------------------------------------------------------------------
 // Blocks and statements
@@ -199,10 +367,13 @@ AnyTogiRecordKey =
 
 TogiShorthandRecordField = name: TogiName
 
-// fn(x) = x * 2  |  fn(x) { ... }
+// fn(x) = x * 2  |  fn(x) -> Int { ... }  (the named-function shape minus the name)
 TogiClosureExpression =
   'fn'
   parameters: TogiParameters
+  return_type: TogiReturnType?
+  effects: TogiEffectRow?
+  contracts: TogiContractClauses?
   body: AnyTogiFunctionBody
 
 // new THREE.Mesh(geometry, material)
@@ -283,10 +454,17 @@ TogiPipeExpression =
   right: AnyTogiExpression
 
 // ---------------------------------------------------------------------------
-// Types (ticket 06 completes them)
+// Types
 
 AnyTogiType =
   TogiReferenceType
+  | TogiRecordType
+  | TogiLiteralType
+  | TogiTupleType
+  | TogiParenthesizedType
+  | TogiFunctionType
+  | TogiUnionType
+  | TogiRefinementType
   | TogiBogusType
 
 // Int, Array<String>, THREE.Mesh
@@ -302,3 +480,59 @@ TogiTypeArguments =
   '>'
 
 TogiTypeArgumentList = (AnyTogiType (',' AnyTogiType)* ','?)
+
+// { name: String, email: Option<String> }
+TogiRecordType =
+  '{'
+  fields: TogiFieldList
+  '}'
+
+TogiFieldList = (TogiField (',' TogiField)* ','?)
+
+// name: Type, or a bare Type (a struct newtype field)
+TogiField =
+  name: TogiName?
+  ':'?
+  ty: AnyTogiType
+
+// 'left', 200, true
+TogiLiteralType = value: ('togi_string_literal' | 'togi_number_literal' | 'true' | 'false')
+
+// (String, Int), () for the unit type
+TogiTupleType =
+  '('
+  elements: TogiTupleTypeElementList
+  ')'
+
+TogiTupleTypeElementList = (AnyTogiType (',' AnyTogiType)* ','?)
+
+// (Int)
+TogiParenthesizedType =
+  '('
+  ty: AnyTogiType
+  ')'
+
+// 'left' | 'center' | 'right'
+TogiUnionType = types: TogiUnionTypeList
+
+TogiUnionTypeList = (AnyTogiType ('|' AnyTogiType)*)
+
+// Int where 0 <= self (ADR-0029)
+TogiRefinementType =
+  ty: AnyTogiType
+  'where'
+  predicate: AnyTogiExpression
+
+// fn(T) -> U with e
+TogiFunctionType =
+  'fn'
+  parameters: TogiFunctionTypeParameters
+  return_type: TogiReturnType?
+  effects: TogiEffectRow?
+
+TogiFunctionTypeParameters =
+  '('
+  items: TogiFunctionTypeParameterList
+  ')'
+
+TogiFunctionTypeParameterList = (AnyTogiType (',' AnyTogiType)* ','?)

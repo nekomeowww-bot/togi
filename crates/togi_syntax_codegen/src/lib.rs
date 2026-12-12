@@ -77,6 +77,7 @@ const KEYWORDS: &[&str] = &[
 ];
 
 const LITERALS: &[&str] = &[
+  "DOC_COMMENT",
   "TOGI_NUMBER_LITERAL",
   "TOGI_STRING_LITERAL",
   "TOGI_STRING_HEAD",

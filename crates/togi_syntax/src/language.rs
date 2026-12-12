@@ -54,7 +54,10 @@ impl TogiSyntaxKind {
   /// Whether this kind is a comment.
   #[must_use]
   pub const fn is_comment(self) -> bool {
-    matches!(self, Self::COMMENT | Self::MULTILINE_COMMENT)
+    matches!(
+      self,
+      Self::COMMENT | Self::MULTILINE_COMMENT | Self::DOC_COMMENT
+    )
   }
 }
 

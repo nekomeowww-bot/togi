@@ -39,6 +39,10 @@ enum RawToken {
   Whitespace,
   #[regex(r"//[^\r\n\u{2028}\u{2029}]*", allow_greedy = true)]
   Comment,
+  /// `/** ... */` is a documentation comment (ADR-0010), not trivia: its own
+  /// token kind lets the parser attach it to the following item.
+  #[token("/**", block_comment)]
+  DocComment,
   #[token("/*", block_comment)]
   MultilineComment,
   #[regex(r"[\p{ID_Start}$_][\p{ID_Continue}$\u{200C}\u{200D}]*")]
@@ -120,15 +124,21 @@ enum RawToken {
   Quote,
 }
 
-/// Consumes a `/* ... */` comment after its opening `/*`. An unterminated comment
-/// runs to the end of the file and is reported at its start.
+/// Consumes a `/* ... */` comment after its opening (`/*`, or `/**` for a doc
+/// comment). An unterminated comment runs to the end of the file and is reported
+/// at its start.
 fn block_comment(lex: &mut logos::Lexer<RawToken>) {
-  if let Some(end) = lex.remainder().find("*/") {
+  let opening = lex.span().end - lex.span().start;
+  // `/**/` closes at once: the third `*` is the doc-comment marker and the `*`
+  // of the closing `*/` at the same time.
+  if opening == 3 && lex.remainder().starts_with('/') {
+    lex.bump(1);
+  } else if let Some(end) = lex.remainder().find("*/") {
     lex.bump(end + 2);
   } else {
     let start = lex.extras.offset + lex.span().start;
     lex.bump(lex.remainder().len());
-    let range = text_range(start, start + 2);
+    let range = text_range(start, start + opening);
     lex.extras.diagnostics.push(
       ParseDiagnostic::new("unterminated block comment", range).with_hint("add `*/` to close it"),
     );
@@ -140,6 +150,7 @@ const fn kind_of(raw: RawToken) -> TogiSyntaxKind {
     RawToken::Newline => NEWLINE,
     RawToken::Whitespace => WHITESPACE,
     RawToken::Comment => COMMENT,
+    RawToken::DocComment => DOC_COMMENT,
     RawToken::MultilineComment => MULTILINE_COMMENT,
     RawToken::Ident => IDENT,
     RawToken::Number => TOGI_NUMBER_LITERAL,
@@ -457,6 +468,18 @@ mod tests {
     assert_eq!(diagnostics.len(), 1);
     let (_, diagnostics) = tokenize("'a{b\nfn");
     assert_eq!(diagnostics.len(), 1);
+  }
+
+  #[test]
+  fn doc_comments_are_their_own_token() {
+    assert_eq!(kinds("/** documented */ fn"), [
+      DOC_COMMENT,
+      WHITESPACE,
+      FN_KW,
+      EOF
+    ]);
+    assert_eq!(kinds("/**/"), [DOC_COMMENT, EOF]);
+    assert_eq!(kinds("/* plain */"), [MULTILINE_COMMENT, EOF]);
   }
 
   #[test]

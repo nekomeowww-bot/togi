@@ -17,6 +17,10 @@ pub struct TogiParser<'source> {
   /// Whether a line break ends the current statement (ADR-0008): yes in blocks
   /// and at the top level, no inside `()`, `[]` and record braces.
   newlines_significant: Vec<bool>,
+  /// How many `<...>` type arguments enclose the current position, so an
+  /// expression there (a refinement predicate) can tell a closing `>` from a
+  /// `>` operator.
+  type_argument_depth: usize,
 }
 
 impl<'source> TogiParser<'source> {
@@ -26,6 +30,7 @@ impl<'source> TogiParser<'source> {
       source: TogiTokenSource::new(source),
       file_kind,
       newlines_significant: vec![true],
+      type_argument_depth: 0,
     }
   }
 
@@ -40,6 +45,19 @@ impl<'source> TogiParser<'source> {
     self.newlines_significant.push(significant);
     let result = parse(self);
     self.newlines_significant.pop();
+    result
+  }
+
+  /// Whether the current position is inside `<...>` type arguments.
+  pub const fn in_type_arguments(&self) -> bool {
+    self.type_argument_depth > 0
+  }
+
+  /// Runs `parse` with the type-argument depth raised by one.
+  pub fn with_type_arguments<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> T {
+    self.type_argument_depth += 1;
+    let result = parse(self);
+    self.type_argument_depth -= 1;
     result
   }
 

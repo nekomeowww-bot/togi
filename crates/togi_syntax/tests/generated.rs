@@ -42,7 +42,8 @@ fn factory_tree_round_trips_through_typed_accessors() {
           token(TogiSyntaxKind::TOGI_NUMBER_LITERAL, "42", 0),
         )),
       )),
-    );
+    )
+    .build();
   let module = make::togi_module(
     make::togi_item_list([AnyTogiItem::TogiFnDeclaration(declaration)]),
     token(TogiSyntaxKind::EOF, "", 0),

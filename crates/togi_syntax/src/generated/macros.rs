@@ -18,6 +18,22 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiArrayExpression::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_ATTRIBUTE => {
+          let $pattern = $crate::TogiAttribute::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_ATTRIBUTE_ARGUMENTS => {
+          let $pattern = $crate::TogiAttributeArguments::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_ATTRIBUTE_ASSIGNMENT => {
+          let $pattern = $crate::TogiAttributeAssignment::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_ATTRIBUTES => {
+          let $pattern = $crate::TogiAttributes::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_AWAIT_EXPRESSION => {
           let $pattern = $crate::TogiAwaitExpression::new_unchecked(node);
           $body
@@ -46,6 +62,46 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiClosureExpression::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_CONTRACT_CLAUSES => {
+          let $pattern = $crate::TogiContractClauses::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_DOC_COMMENT => {
+          let $pattern = $crate::TogiDocComment::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_DOC_COMMENTS => {
+          let $pattern = $crate::TogiDocComments::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_EFFECT => {
+          let $pattern = $crate::TogiEffect::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_EFFECT_LIST => {
+          let $pattern = $crate::TogiEffectList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_EFFECT_ROW => {
+          let $pattern = $crate::TogiEffectRow::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_EFFECT_SUM => {
+          let $pattern = $crate::TogiEffectSum::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_ENSURES_CLAUSE => {
+          let $pattern = $crate::TogiEnsuresClause::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_ENUM_DECLARATION => {
+          let $pattern = $crate::TogiEnumDeclaration::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_ENUM_VARIANT => {
+          let $pattern = $crate::TogiEnumVariant::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_EXPRESSION_BODY => {
           let $pattern = $crate::TogiExpressionBody::new_unchecked(node);
           $body
@@ -54,16 +110,40 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiExpressionStatement::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_FIELD => {
+          let $pattern = $crate::TogiField::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_FN_DECLARATION => {
           let $pattern = $crate::TogiFnDeclaration::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_FUNCTION_TYPE => {
+          let $pattern = $crate::TogiFunctionType::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_FUNCTION_TYPE_PARAMETERS => {
+          let $pattern = $crate::TogiFunctionTypeParameters::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_GENERIC_PARAMETER => {
+          let $pattern = $crate::TogiGenericParameter::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_INDEX_EXPRESSION => {
           let $pattern = $crate::TogiIndexExpression::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_LITERAL_TYPE => {
+          let $pattern = $crate::TogiLiteralType::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_MEMBER_EXPRESSION => {
           let $pattern = $crate::TogiMemberExpression::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_METHOD_RECEIVER => {
+          let $pattern = $crate::TogiMethodReceiver::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_MODULE => {
@@ -98,6 +178,10 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiParenthesizedExpression::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_PARENTHESIZED_TYPE => {
+          let $pattern = $crate::TogiParenthesizedType::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_PATH_EXPRESSION => {
           let $pattern = $crate::TogiPathExpression::new_unchecked(node);
           $body
@@ -122,8 +206,24 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiRecordField::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_RECORD_TYPE => {
+          let $pattern = $crate::TogiRecordType::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_REFERENCE_TYPE => {
           let $pattern = $crate::TogiReferenceType::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_REFINEMENT_TYPE => {
+          let $pattern = $crate::TogiRefinementType::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_REQUIRES_CLAUSE => {
+          let $pattern = $crate::TogiRequiresClause::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_RETURN_TYPE => {
+          let $pattern = $crate::TogiReturnType::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_SELF => {
@@ -136,6 +236,14 @@ macro_rules! map_syntax_node {
         },
         $crate::TogiSyntaxKind::TOGI_STRING_LITERAL_EXPRESSION => {
           let $pattern = $crate::TogiStringLiteralExpression::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_STRUCT_DECLARATION => {
+          let $pattern = $crate::TogiStructDeclaration::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_STRUCT_FIELDS => {
+          let $pattern = $crate::TogiStructFields::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_TEMPLATE_ELEMENT => {
@@ -154,8 +262,16 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiTupleExpression::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_TUPLE_TYPE => {
+          let $pattern = $crate::TogiTupleType::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_TURBOFISH => {
           let $pattern = $crate::TogiTurbofish::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_TYPE_ALIAS_DECLARATION => {
+          let $pattern = $crate::TogiTypeAliasDeclaration::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_TYPE_ANNOTATION => {
@@ -166,8 +282,20 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiTypeArguments::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_TYPE_PARAMETERS => {
+          let $pattern = $crate::TogiTypeParameters::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_UNARY_EXPRESSION => {
           let $pattern = $crate::TogiUnaryExpression::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_UNION_TYPE => {
+          let $pattern = $crate::TogiUnionType::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_VARIANT_FIELDS => {
+          let $pattern = $crate::TogiVariantFields::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_BOGUS => {
@@ -198,8 +326,40 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiArrayElementList::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_ATTRIBUTE_ARGUMENT_LIST => {
+          let $pattern = $crate::TogiAttributeArgumentList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_ATTRIBUTE_LIST => {
+          let $pattern = $crate::TogiAttributeList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_CONTRACT_CLAUSE_LIST => {
+          let $pattern = $crate::TogiContractClauseList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_DOC_COMMENT_LIST => {
+          let $pattern = $crate::TogiDocCommentList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_FIELD_LIST => {
+          let $pattern = $crate::TogiFieldList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_FUNCTION_TYPE_PARAMETER_LIST => {
+          let $pattern = $crate::TogiFunctionTypeParameterList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_GENERIC_PARAMETER_LIST => {
+          let $pattern = $crate::TogiGenericParameterList::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_ITEM_LIST => {
           let $pattern = $crate::TogiItemList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_NAMED_EFFECT_LIST => {
+          let $pattern = $crate::TogiNamedEffectList::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_PARAMETER_LIST => {
@@ -226,12 +386,24 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiTupleElementList::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_TUPLE_TYPE_ELEMENT_LIST => {
+          let $pattern = $crate::TogiTupleTypeElementList::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_TYPE_ARGUMENT_LIST => {
           let $pattern = $crate::TogiTypeArgumentList::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_TYPE_NAME_LIST => {
           let $pattern = $crate::TogiTypeNameList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_UNION_TYPE_LIST => {
+          let $pattern = $crate::TogiUnionTypeList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_VARIANT_LIST => {
+          let $pattern = $crate::TogiVariantList::new_unchecked(node);
           $body
         },
         _ => unreachable!(),

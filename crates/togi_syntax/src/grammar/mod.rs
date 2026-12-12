@@ -7,6 +7,7 @@ mod types;
 
 use biome_parser::{
   CompletedMarker,
+  Marker,
   Parser,
   TokenSet,
   diagnostic::expected_node,
@@ -17,7 +18,11 @@ use biome_parser::{
 };
 
 pub use self::expression::parse_expression;
-use self::{list::Delimited, types::parse_type};
+use self::{
+  list::Delimited,
+  types::{parse_field, parse_reference_type, parse_type, parse_type_parameters},
+};
+use crate::grammar::types::{parse_effect_row, parse_return_type};
 #[allow(
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
@@ -28,7 +33,15 @@ use crate::{
 };
 
 /// Tokens that can start an item.
-const ITEM_START: TokenSet<TogiSyntaxKind> = token_set![T![fn]];
+const ITEM_START: TokenSet<TogiSyntaxKind> = token_set![
+  T![fn],
+  T![struct],
+  T![enum],
+  T![type],
+  T![export],
+  T![#],
+  DOC_COMMENT
+];
 
 pub fn parse_module(p: &mut TogiParser) {
   let m = p.start();
@@ -87,20 +100,262 @@ impl ParseNodeList for ItemList {
 }
 
 fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
+  let m = p.start();
+  let has_doc_comment = parse_doc_comments(p).is_present();
+  let has_attributes = parse_attributes(p).is_present();
+  let has_export = p.at(T![export]);
+  if has_export {
+    p.bump(T![export]);
+  }
   match p.cur() {
-    T![fn] => Present(parse_fn_declaration(p)),
-    _ => Absent,
+    T![fn] => Present(parse_fn_declaration(p, m)),
+    T![struct] => Present(parse_struct_declaration(p, m)),
+    T![enum] => Present(parse_enum_declaration(p, m)),
+    T![type] => Present(parse_type_alias_declaration(p, m)),
+    _ => {
+      if has_doc_comment || has_attributes || has_export {
+        p.error(p.err_builder(
+          "expected a declaration after the doc comment, attribute or `export`",
+          p.cur_range(),
+        ));
+      }
+      m.abandon(p);
+      Absent
+    },
   }
 }
 
-/// `fn name(params) = expr` or `fn name(params) { ... }`
-fn parse_fn_declaration(p: &mut TogiParser) -> CompletedMarker {
+/// `/** ... */` comments attached to the following item or variant (ADR-0010).
+/// Each one is its own token, so this list wraps them in a node the item can
+/// expose through a typed accessor; plain comments stay trivia.
+fn parse_doc_comments(p: &mut TogiParser) -> ParsedSyntax {
+  if !p.at(DOC_COMMENT) {
+    return Absent;
+  }
   let m = p.start();
+  let list = p.start();
+  while p.at(DOC_COMMENT) {
+    let comment = p.start();
+    p.bump(DOC_COMMENT);
+    comment.complete(p, TOGI_DOC_COMMENT);
+  }
+  list.complete(p, TOGI_DOC_COMMENT_LIST);
+  Present(m.complete(p, TOGI_DOC_COMMENTS))
+}
+
+/// `#[...]` attributes on an item or variant (ADR-0009).
+fn parse_attributes(p: &mut TogiParser) -> ParsedSyntax {
+  if !p.at(T![#]) {
+    return Absent;
+  }
+  let m = p.start();
+  let list = p.start();
+  while p.at(T![#]) {
+    parse_attribute(p);
+  }
+  list.complete(p, TOGI_ATTRIBUTE_LIST);
+  Present(m.complete(p, TOGI_ATTRIBUTES))
+}
+
+fn parse_attribute(p: &mut TogiParser) {
+  let m = p.start();
+  p.bump(T![#]);
+  p.expect(T!['[']);
+  parse_name(p).or_add_diagnostic(p, |p, range| expected_node("attribute name", range, p));
+  if p.at(T!['(']) {
+    let arguments = p.start();
+    p.bump(T!['(']);
+    p.with_newlines(false, |p| {
+      Delimited {
+        list_kind: TOGI_ATTRIBUTE_ARGUMENT_LIST,
+        close: T![')'],
+        element_name: "attribute argument",
+        bogus_kind: TOGI_BOGUS,
+        parse_element: parse_attribute_argument,
+      }
+      .parse_list(p);
+    });
+    p.expect(T![')']);
+    arguments.complete(p, TOGI_ATTRIBUTE_ARGUMENTS);
+  }
+  p.expect(T![']']);
+  m.complete(p, TOGI_ATTRIBUTE);
+}
+
+fn parse_attribute_argument(p: &mut TogiParser) -> ParsedSyntax {
+  if p.at(IDENT) && p.lookahead(1) == T![=] {
+    let m = p.start();
+    parse_name(p).ok();
+    p.bump(T![=]);
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    return Present(m.complete(p, TOGI_ATTRIBUTE_ASSIGNMENT));
+  }
+  parse_expression(p)
+}
+
+/// `fn name(params) -> Type with e requires ... ensures ... = expr`, or a
+/// method `fn Type::name(self, ...)`.
+fn parse_fn_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
   p.bump(T![fn]);
+  if at_method_receiver(p) {
+    parse_method_receiver(p).ok();
+  }
   parse_name(p).or_add_diagnostic(p, |p, range| expected_node("function name", range, p));
+  parse_type_parameters(p).ok();
   parse_parameters(p);
+  parse_return_type(p).ok();
+  parse_effect_row(p).ok();
+  parse_contract_clauses(p).ok();
   parse_function_body(p);
   m.complete(p, TOGI_FN_DECLARATION)
+}
+
+/// Whether the tokens at the cursor are a method receiver: a type name,
+/// dotted or with arguments, followed by `::` (`Type::`, `Map<K, V>::`).
+/// A plain `name<T>(...)` is a generic function, not a method, so the angle
+/// brackets are skipped as a balanced run.
+fn at_method_receiver(p: &TogiParser) -> bool {
+  if !p.at(IDENT) {
+    return false;
+  }
+  let mut index = 1;
+  while p.lookahead(index) == T![.] && p.lookahead(index + 1) == IDENT {
+    index += 2;
+  }
+  if p.lookahead(index) == T![<] {
+    let mut depth = 0_usize;
+    loop {
+      match p.lookahead(index) {
+        T![<] => depth += 1,
+        T![>] => {
+          depth -= 1;
+          if depth == 0 {
+            index += 1;
+            break;
+          }
+        },
+        EOF => return false,
+        _ => {},
+      }
+      index += 1;
+    }
+  }
+  p.lookahead(index) == T![::]
+}
+
+/// `Type::`, the receiver of a method declaration.
+fn parse_method_receiver(p: &mut TogiParser) -> ParsedSyntax {
+  let m = p.start();
+  parse_reference_type(p);
+  p.bump(T![::]);
+  Present(m.complete(p, TOGI_METHOD_RECEIVER))
+}
+
+/// `requires expr` and `ensures expr` clauses, in any order, between a
+/// function's signature and its body (ADR-0029). `result` in an `ensures`
+/// clause is an ordinary name.
+pub fn parse_contract_clauses(p: &mut TogiParser) -> ParsedSyntax {
+  if !p.at(T![requires]) && !p.at(T![ensures]) {
+    return Absent;
+  }
+  let m = p.start();
+  let list = p.start();
+  while p.at(T![requires]) || p.at(T![ensures]) {
+    let clause = p.start();
+    let kind = if p.at(T![requires]) {
+      p.bump(T![requires]);
+      TOGI_REQUIRES_CLAUSE
+    } else {
+      p.bump(T![ensures]);
+      TOGI_ENSURES_CLAUSE
+    };
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    clause.complete(p, kind);
+  }
+  list.complete(p, TOGI_CONTRACT_CLAUSE_LIST);
+  Present(m.complete(p, TOGI_CONTRACT_CLAUSES))
+}
+
+/// `struct Order(items: Array<Item>)` or the newtype `struct UserId(String)`.
+fn parse_struct_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
+  p.bump(T![struct]);
+  parse_name(p).or_add_diagnostic(p, |p, range| expected_node("struct name", range, p));
+  parse_type_parameters(p).ok();
+  if p.at(T!['(']) {
+    let fields = p.start();
+    p.bump(T!['(']);
+    p.with_newlines(false, |p| {
+      Delimited {
+        list_kind: TOGI_FIELD_LIST,
+        close: T![')'],
+        element_name: "field",
+        bogus_kind: TOGI_BOGUS,
+        parse_element: parse_field,
+      }
+      .parse_list(p);
+    });
+    p.expect(T![')']);
+    fields.complete(p, TOGI_STRUCT_FIELDS);
+  }
+  m.complete(p, TOGI_STRUCT_DECLARATION)
+}
+
+/// `enum Shape { Circle(radius: Number), Empty }` (ADR-0020).
+fn parse_enum_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
+  p.bump(T![enum]);
+  parse_name(p).or_add_diagnostic(p, |p, range| expected_node("enum name", range, p));
+  parse_type_parameters(p).ok();
+  p.expect(T!['{']);
+  p.with_newlines(false, |p| {
+    Delimited {
+      list_kind: TOGI_VARIANT_LIST,
+      close: T!['}'],
+      element_name: "variant",
+      bogus_kind: TOGI_BOGUS,
+      parse_element: parse_enum_variant,
+    }
+    .parse_list(p);
+  });
+  p.expect(T!['}']);
+  m.complete(p, TOGI_ENUM_DECLARATION)
+}
+
+fn parse_enum_variant(p: &mut TogiParser) -> ParsedSyntax {
+  if !p.at(IDENT) && !p.at(DOC_COMMENT) && !p.at(T![#]) {
+    return Absent;
+  }
+  let m = p.start();
+  parse_doc_comments(p).ok();
+  parse_attributes(p).ok();
+  parse_name(p).or_add_diagnostic(p, |p, range| expected_node("variant name", range, p));
+  if p.at(T!['(']) {
+    let fields = p.start();
+    p.bump(T!['(']);
+    p.with_newlines(false, |p| {
+      Delimited {
+        list_kind: TOGI_FIELD_LIST,
+        close: T![')'],
+        element_name: "field",
+        bogus_kind: TOGI_BOGUS,
+        parse_element: parse_field,
+      }
+      .parse_list(p);
+    });
+    p.expect(T![')']);
+    fields.complete(p, TOGI_VARIANT_FIELDS);
+  }
+  Present(m.complete(p, TOGI_ENUM_VARIANT))
+}
+
+/// `type User = { name: String }`: `type` only ever names a structural type.
+fn parse_type_alias_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
+  p.bump(T![type]);
+  parse_name(p).or_add_diagnostic(p, |p, range| expected_node("type name", range, p));
+  parse_type_parameters(p).ok();
+  if p.expect(T![=]) {
+    parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
+  }
+  m.complete(p, TOGI_TYPE_ALIAS_DECLARATION)
 }
 
 pub fn parse_name(p: &mut TogiParser) -> ParsedSyntax {
@@ -112,7 +367,7 @@ pub fn parse_name(p: &mut TogiParser) -> ParsedSyntax {
   Present(m.complete(p, TOGI_NAME))
 }
 
-/// `(a, b: T)`
+/// `(a, b: T)`. A method's first parameter may be `self`.
 fn parse_parameters(p: &mut TogiParser) {
   let m = p.start();
   if p.expect(T!['(']) {
@@ -132,11 +387,19 @@ fn parse_parameters(p: &mut TogiParser) {
 }
 
 fn parse_parameter(p: &mut TogiParser) -> ParsedSyntax {
-  if !p.at(IDENT) {
+  if !p.at(IDENT) && !p.at(T![self]) {
     return Absent;
   }
   let m = p.start();
-  parse_name(p).ok();
+  if p.at(T![self]) {
+    // `self` is a keyword token; a parameter name is an identifier node, so
+    // the token is remapped, as member names after `.` already are.
+    let name = p.start();
+    p.bump_remap(IDENT);
+    name.complete(p, TOGI_NAME);
+  } else {
+    parse_name(p).ok();
+  }
   if p.at(T![:]) {
     let annotation = p.start();
     p.bump(T![:]);

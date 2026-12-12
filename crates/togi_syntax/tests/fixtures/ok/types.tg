@@ -1,0 +1,15 @@
+type User = { id: Int, name: String, email: Option<String> }
+type EmptyRecord = {}
+type Align = 'left' | 'center' | 'right'
+type HttpStatus = 200 | 404
+type Pair = (String, Int)
+type Nothing = ()
+type Grouped = (Int)
+type Nested = Array<Array<Int>>
+type Either = Result<String, Int>
+type Handler = fn(Int) -> String with Async
+type Predicate = fn(Int) -> Bool with e
+type Callback = fn(fn(Int) -> String) -> Result<String, Int>
+type Positive = Int where 0 < self
+type Scores = Array<Int where 0 <= self>
+type Lookup = Map<String, Int where self > 0>

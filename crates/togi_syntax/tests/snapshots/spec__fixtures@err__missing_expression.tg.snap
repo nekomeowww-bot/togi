@@ -6,25 +6,41 @@ input_file: crates/togi_syntax/tests/fixtures/err/missing_expression.tg
 0: TOGI_MODULE@0..20
   0: TOGI_ITEM_LIST@0..19
     0: TOGI_FN_DECLARATION@0..8
-      0: FN_KW@0..3 "fn" [] [Whitespace(" ")]
-      1: TOGI_NAME@3..4
+      0: (empty)
+      1: (empty)
+      2: (empty)
+      3: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@3..4
         0: IDENT@3..4 "a" [] []
-      2: TOGI_PARAMETERS@4..7
+      6: (empty)
+      7: TOGI_PARAMETERS@4..7
         0: L_PAREN@4..5 "(" [] []
         1: TOGI_PARAMETER_LIST@5..5
         2: R_PAREN@5..7 ")" [] [Whitespace(" ")]
-      3: TOGI_EXPRESSION_BODY@7..8
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_EXPRESSION_BODY@7..8
         0: EQ@7..8 "=" [] []
         1: (empty)
     1: TOGI_FN_DECLARATION@8..19
-      0: FN_KW@8..12 "fn" [Newline("\n")] [Whitespace(" ")]
-      1: TOGI_NAME@12..13
+      0: (empty)
+      1: (empty)
+      2: (empty)
+      3: FN_KW@8..12 "fn" [Newline("\n")] [Whitespace(" ")]
+      4: (empty)
+      5: TOGI_NAME@12..13
         0: IDENT@12..13 "b" [] []
-      2: TOGI_PARAMETERS@13..16
+      6: (empty)
+      7: TOGI_PARAMETERS@13..16
         0: L_PAREN@13..14 "(" [] []
         1: TOGI_PARAMETER_LIST@14..14
         2: R_PAREN@14..16 ")" [] [Whitespace(" ")]
-      3: TOGI_EXPRESSION_BODY@16..19
+      8: (empty)
+      9: (empty)
+      10: (empty)
+      11: TOGI_EXPRESSION_BODY@16..19
         0: EQ@16..18 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@18..19
           0: TOGI_NUMBER_LITERAL@18..19 "2" [] []
