@@ -1,0 +1,7 @@
+let mut requestCount = 0
+let (host, port) = address()
+requestCount = requestCount + 1
+app.get('/health', fn(req) = req)
+app
+  .use('*', logger)
+  .listen(3000)

@@ -1,0 +1,13 @@
+#[test]
+fn areaOfUnitCircle() {
+  let area = 3.14159
+  area
+}
+
+#[test]
+fn emptySumIsZero(xs: Array<Int>) -> Bool = sum(xs) == 0
+
+#[test]
+fn touchesJs() with Js {
+  console.log('hello')
+}

@@ -429,6 +429,224 @@ impl TogiEnumVariantBuilder {
     ))
   }
 }
+pub fn togi_export_all_declaration(
+  export_token: SyntaxToken,
+  star_token: SyntaxToken,
+) -> TogiExportAllDeclarationBuilder {
+  TogiExportAllDeclarationBuilder {
+    export_token,
+    star_token,
+    doc_comments: None,
+    attributes: None,
+    as_token: None,
+    name: None,
+    source_clause: None,
+  }
+}
+pub struct TogiExportAllDeclarationBuilder {
+  export_token: SyntaxToken,
+  star_token: SyntaxToken,
+  doc_comments: Option<TogiDocComments>,
+  attributes: Option<TogiAttributes>,
+  as_token: Option<SyntaxToken>,
+  name: Option<TogiName>,
+  source_clause: Option<TogiModuleSourceClause>,
+}
+impl TogiExportAllDeclarationBuilder {
+  pub fn with_doc_comments(mut self, doc_comments: TogiDocComments) -> Self {
+    self.doc_comments = Some(doc_comments);
+    self
+  }
+
+  pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
+    self.attributes = Some(attributes);
+    self
+  }
+
+  pub fn with_as_token(mut self, as_token: SyntaxToken) -> Self {
+    self.as_token = Some(as_token);
+    self
+  }
+
+  pub fn with_name(mut self, name: TogiName) -> Self {
+    self.name = Some(name);
+    self
+  }
+
+  pub fn with_source_clause(mut self, source_clause: TogiModuleSourceClause) -> Self {
+    self.source_clause = Some(source_clause);
+    self
+  }
+
+  pub fn build(self) -> TogiExportAllDeclaration {
+    TogiExportAllDeclaration::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_EXPORT_ALL_DECLARATION,
+      [
+        self
+          .doc_comments
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        self
+          .attributes
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        Some(SyntaxElement::Token(self.export_token)),
+        Some(SyntaxElement::Token(self.star_token)),
+        self.as_token.map(|token| SyntaxElement::Token(token)),
+        self
+          .name
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        self
+          .source_clause
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+      ],
+    ))
+  }
+}
+pub fn togi_export_default_declaration(
+  export_token: SyntaxToken,
+  default_token: SyntaxToken,
+  expression: AnyTogiExpression,
+) -> TogiExportDefaultDeclarationBuilder {
+  TogiExportDefaultDeclarationBuilder {
+    export_token,
+    default_token,
+    expression,
+    doc_comments: None,
+    attributes: None,
+  }
+}
+pub struct TogiExportDefaultDeclarationBuilder {
+  export_token: SyntaxToken,
+  default_token: SyntaxToken,
+  expression: AnyTogiExpression,
+  doc_comments: Option<TogiDocComments>,
+  attributes: Option<TogiAttributes>,
+}
+impl TogiExportDefaultDeclarationBuilder {
+  pub fn with_doc_comments(mut self, doc_comments: TogiDocComments) -> Self {
+    self.doc_comments = Some(doc_comments);
+    self
+  }
+
+  pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
+    self.attributes = Some(attributes);
+    self
+  }
+
+  pub fn build(self) -> TogiExportDefaultDeclaration {
+    TogiExportDefaultDeclaration::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_EXPORT_DEFAULT_DECLARATION,
+      [
+        self
+          .doc_comments
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        self
+          .attributes
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        Some(SyntaxElement::Token(self.export_token)),
+        Some(SyntaxElement::Token(self.default_token)),
+        Some(SyntaxElement::Node(self.expression.into_syntax())),
+      ],
+    ))
+  }
+}
+pub fn togi_export_named_declaration(
+  export_token: SyntaxToken,
+  l_curly_token: SyntaxToken,
+  specifiers: TogiExportSpecifierList,
+  r_curly_token: SyntaxToken,
+) -> TogiExportNamedDeclarationBuilder {
+  TogiExportNamedDeclarationBuilder {
+    export_token,
+    l_curly_token,
+    specifiers,
+    r_curly_token,
+    doc_comments: None,
+    attributes: None,
+    source_clause: None,
+  }
+}
+pub struct TogiExportNamedDeclarationBuilder {
+  export_token: SyntaxToken,
+  l_curly_token: SyntaxToken,
+  specifiers: TogiExportSpecifierList,
+  r_curly_token: SyntaxToken,
+  doc_comments: Option<TogiDocComments>,
+  attributes: Option<TogiAttributes>,
+  source_clause: Option<TogiModuleSourceClause>,
+}
+impl TogiExportNamedDeclarationBuilder {
+  pub fn with_doc_comments(mut self, doc_comments: TogiDocComments) -> Self {
+    self.doc_comments = Some(doc_comments);
+    self
+  }
+
+  pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
+    self.attributes = Some(attributes);
+    self
+  }
+
+  pub fn with_source_clause(mut self, source_clause: TogiModuleSourceClause) -> Self {
+    self.source_clause = Some(source_clause);
+    self
+  }
+
+  pub fn build(self) -> TogiExportNamedDeclaration {
+    TogiExportNamedDeclaration::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_EXPORT_NAMED_DECLARATION,
+      [
+        self
+          .doc_comments
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        self
+          .attributes
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        Some(SyntaxElement::Token(self.export_token)),
+        Some(SyntaxElement::Token(self.l_curly_token)),
+        Some(SyntaxElement::Node(self.specifiers.into_syntax())),
+        Some(SyntaxElement::Token(self.r_curly_token)),
+        self
+          .source_clause
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+      ],
+    ))
+  }
+}
+pub fn togi_export_specifier(name: TogiName) -> TogiExportSpecifierBuilder {
+  TogiExportSpecifierBuilder {
+    name,
+    as_token: None,
+    alias: None,
+  }
+}
+pub struct TogiExportSpecifierBuilder {
+  name: TogiName,
+  as_token: Option<SyntaxToken>,
+  alias: Option<TogiName>,
+}
+impl TogiExportSpecifierBuilder {
+  pub fn with_as_token(mut self, as_token: SyntaxToken) -> Self {
+    self.as_token = Some(as_token);
+    self
+  }
+
+  pub fn with_alias(mut self, alias: TogiName) -> Self {
+    self.alias = Some(alias);
+    self
+  }
+
+  pub fn build(self) -> TogiExportSpecifier {
+    TogiExportSpecifier::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_EXPORT_SPECIFIER,
+      [
+        Some(SyntaxElement::Node(self.name.into_syntax())),
+        self.as_token.map(|token| SyntaxElement::Token(token)),
+        self
+          .alias
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+      ],
+    ))
+  }
+}
 pub fn togi_expression_body(
   eq_token: SyntaxToken,
   expression: AnyTogiExpression,
@@ -742,6 +960,86 @@ impl TogiIfExpressionBuilder {
     ))
   }
 }
+pub fn togi_import_declaration(import_token: SyntaxToken) -> TogiImportDeclarationBuilder {
+  TogiImportDeclarationBuilder {
+    import_token,
+    specifiers: None,
+    source_clause: None,
+  }
+}
+pub struct TogiImportDeclarationBuilder {
+  import_token: SyntaxToken,
+  specifiers: Option<AnyTogiImportSpecifiers>,
+  source_clause: Option<TogiModuleSourceClause>,
+}
+impl TogiImportDeclarationBuilder {
+  pub fn with_specifiers(mut self, specifiers: AnyTogiImportSpecifiers) -> Self {
+    self.specifiers = Some(specifiers);
+    self
+  }
+
+  pub fn with_source_clause(mut self, source_clause: TogiModuleSourceClause) -> Self {
+    self.source_clause = Some(source_clause);
+    self
+  }
+
+  pub fn build(self) -> TogiImportDeclaration {
+    TogiImportDeclaration::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_IMPORT_DECLARATION,
+      [
+        Some(SyntaxElement::Token(self.import_token)),
+        self
+          .specifiers
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        self
+          .source_clause
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+      ],
+    ))
+  }
+}
+pub fn togi_import_default_specifier(name: TogiName) -> TogiImportDefaultSpecifier {
+  TogiImportDefaultSpecifier::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_IMPORT_DEFAULT_SPECIFIER,
+    [Some(SyntaxElement::Node(name.into_syntax()))],
+  ))
+}
+pub fn togi_import_specifier(name: TogiName) -> TogiImportSpecifierBuilder {
+  TogiImportSpecifierBuilder {
+    name,
+    as_token: None,
+    alias: None,
+  }
+}
+pub struct TogiImportSpecifierBuilder {
+  name: TogiName,
+  as_token: Option<SyntaxToken>,
+  alias: Option<TogiName>,
+}
+impl TogiImportSpecifierBuilder {
+  pub fn with_as_token(mut self, as_token: SyntaxToken) -> Self {
+    self.as_token = Some(as_token);
+    self
+  }
+
+  pub fn with_alias(mut self, alias: TogiName) -> Self {
+    self.alias = Some(alias);
+    self
+  }
+
+  pub fn build(self) -> TogiImportSpecifier {
+    TogiImportSpecifier::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_IMPORT_SPECIFIER,
+      [
+        Some(SyntaxElement::Node(self.name.into_syntax())),
+        self.as_token.map(|token| SyntaxElement::Token(token)),
+        self
+          .alias
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+      ],
+    ))
+  }
+}
 pub fn togi_index_expression(
   object: AnyTogiExpression,
   l_brack_token: SyntaxToken,
@@ -996,6 +1294,18 @@ pub fn togi_module(items: TogiItemList, eof_token: SyntaxToken) -> TogiModule {
     Some(SyntaxElement::Token(eof_token)),
   ]))
 }
+pub fn togi_module_source_clause(
+  from_token: SyntaxToken,
+  source: TogiStringLiteralExpression,
+) -> TogiModuleSourceClause {
+  TogiModuleSourceClause::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_MODULE_SOURCE_CLAUSE,
+    [
+      Some(SyntaxElement::Token(from_token)),
+      Some(SyntaxElement::Node(source.into_syntax())),
+    ],
+  ))
+}
 pub fn togi_name(value_token: SyntaxToken) -> TogiName {
   TogiName::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_NAME, [Some(
     SyntaxElement::Token(value_token),
@@ -1012,6 +1322,34 @@ pub fn togi_named_argument(
       Some(SyntaxElement::Node(name.into_syntax())),
       Some(SyntaxElement::Token(colon_token)),
       Some(SyntaxElement::Node(value.into_syntax())),
+    ],
+  ))
+}
+pub fn togi_named_imports(
+  l_curly_token: SyntaxToken,
+  specifiers: TogiImportSpecifierList,
+  r_curly_token: SyntaxToken,
+) -> TogiNamedImports {
+  TogiNamedImports::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_NAMED_IMPORTS,
+    [
+      Some(SyntaxElement::Token(l_curly_token)),
+      Some(SyntaxElement::Node(specifiers.into_syntax())),
+      Some(SyntaxElement::Token(r_curly_token)),
+    ],
+  ))
+}
+pub fn togi_namespace_specifier(
+  star_token: SyntaxToken,
+  as_token: SyntaxToken,
+  name: TogiName,
+) -> TogiNamespaceSpecifier {
+  TogiNamespaceSpecifier::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_NAMESPACE_SPECIFIER,
+    [
+      Some(SyntaxElement::Token(star_token)),
+      Some(SyntaxElement::Token(as_token)),
+      Some(SyntaxElement::Node(name.into_syntax())),
     ],
   ))
 }
@@ -1644,6 +1982,18 @@ pub fn togi_union_type(types: TogiUnionTypeList) -> TogiUnionType {
     Some(SyntaxElement::Node(types.into_syntax())),
   ]))
 }
+pub fn togi_unsafe_expression(
+  unsafe_token: SyntaxToken,
+  body: TogiBlockExpression,
+) -> TogiUnsafeExpression {
+  TogiUnsafeExpression::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_UNSAFE_EXPRESSION,
+    [
+      Some(SyntaxElement::Token(unsafe_token)),
+      Some(SyntaxElement::Node(body.into_syntax())),
+    ],
+  ))
+}
 pub fn togi_variant_fields(
   l_paren_token: SyntaxToken,
   fields: TogiFieldList,
@@ -1819,6 +2169,27 @@ where
       .map(|item| Some(item.into_syntax().into())),
   ))
 }
+pub fn togi_export_specifier_list<I, S>(items: I, separators: S) -> TogiExportSpecifierList
+where
+  I: IntoIterator<Item = TogiExportSpecifier>,
+  I::IntoIter: ExactSizeIterator,
+  S: IntoIterator<Item = TogiSyntaxToken>,
+  S::IntoIter: ExactSizeIterator,
+{
+  let mut items = items.into_iter();
+  let mut separators = separators.into_iter();
+  let length = items.len() + separators.len();
+  TogiExportSpecifierList::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_EXPORT_SPECIFIER_LIST,
+    (0 .. length).map(|index| {
+      if index % 2 == 0 {
+        Some(items.next()?.into_syntax().into())
+      } else {
+        Some(separators.next()?.into())
+      }
+    }),
+  ))
+}
 pub fn togi_field_list<I, S>(items: I, separators: S) -> TogiFieldList
 where
   I: IntoIterator<Item = TogiField>,
@@ -1876,6 +2247,27 @@ where
   let length = items.len() + separators.len();
   TogiGenericParameterList::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_GENERIC_PARAMETER_LIST,
+    (0 .. length).map(|index| {
+      if index % 2 == 0 {
+        Some(items.next()?.into_syntax().into())
+      } else {
+        Some(separators.next()?.into())
+      }
+    }),
+  ))
+}
+pub fn togi_import_specifier_list<I, S>(items: I, separators: S) -> TogiImportSpecifierList
+where
+  I: IntoIterator<Item = TogiImportSpecifier>,
+  I::IntoIter: ExactSizeIterator,
+  S: IntoIterator<Item = TogiSyntaxToken>,
+  S::IntoIter: ExactSizeIterator,
+{
+  let mut items = items.into_iter();
+  let mut separators = separators.into_iter();
+  let length = items.len() + separators.len();
+  TogiImportSpecifierList::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_IMPORT_SPECIFIER_LIST,
     (0 .. length).map(|index| {
       if index % 2 == 0 {
         Some(items.next()?.into_syntax().into())

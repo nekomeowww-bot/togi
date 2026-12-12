@@ -1,10 +1,10 @@
 ---
 source: crates/togi_syntax/tests/spec.rs
-description: "fn a() = 1\nlet x = @ 2\nfn b() = 3\n"
+description: "fn a() = 1\n) 2\nfn b() = 3\n"
 input_file: crates/togi_syntax/tests/fixtures/err/junk_between_items.tg
 ---
-0: TOGI_MODULE@0..34
-  0: TOGI_ITEM_LIST@0..33
+0: TOGI_MODULE@0..26
+  0: TOGI_ITEM_LIST@0..25
     0: TOGI_FN_DECLARATION@0..10
       0: (empty)
       1: (empty)
@@ -25,61 +25,47 @@ input_file: crates/togi_syntax/tests/fixtures/err/junk_between_items.tg
         0: EQ@7..9 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@9..10
           0: TOGI_NUMBER_LITERAL@9..10 "1" [] []
-    1: TOGI_BOGUS_ITEM@10..22
-      0: LET_KW@10..15 "let" [Newline("\n")] [Whitespace(" ")]
-      1: IDENT@15..17 "x" [] [Whitespace(" ")]
-      2: EQ@17..19 "=" [] [Whitespace(" ")]
-      3: ERROR_TOKEN@19..21 "@" [] [Whitespace(" ")]
-      4: TOGI_NUMBER_LITERAL@21..22 "2" [] []
-    2: TOGI_FN_DECLARATION@22..33
+    1: TOGI_BOGUS_ITEM@10..14
+      0: R_PAREN@10..13 ")" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_NUMBER_LITERAL@13..14 "2" [] []
+    2: TOGI_FN_DECLARATION@14..25
       0: (empty)
       1: (empty)
       2: (empty)
-      3: FN_KW@22..26 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: FN_KW@14..18 "fn" [Newline("\n")] [Whitespace(" ")]
       4: (empty)
-      5: TOGI_NAME@26..27
-        0: IDENT@26..27 "b" [] []
+      5: TOGI_NAME@18..19
+        0: IDENT@18..19 "b" [] []
       6: (empty)
-      7: TOGI_PARAMETERS@27..30
-        0: L_PAREN@27..28 "(" [] []
-        1: TOGI_PARAMETER_LIST@28..28
-        2: R_PAREN@28..30 ")" [] [Whitespace(" ")]
+      7: TOGI_PARAMETERS@19..22
+        0: L_PAREN@19..20 "(" [] []
+        1: TOGI_PARAMETER_LIST@20..20
+        2: R_PAREN@20..22 ")" [] [Whitespace(" ")]
       8: (empty)
       9: (empty)
       10: (empty)
-      11: TOGI_EXPRESSION_BODY@30..33
-        0: EQ@30..32 "=" [] [Whitespace(" ")]
-        1: TOGI_NUMBER_LITERAL_EXPRESSION@32..33
-          0: TOGI_NUMBER_LITERAL@32..33 "3" [] []
-  1: EOF@33..34 "" [Newline("\n")] []
+      11: TOGI_EXPRESSION_BODY@22..25
+        0: EQ@22..24 "=" [] [Whitespace(" ")]
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@24..25
+          0: TOGI_NUMBER_LITERAL@24..25 "3" [] []
+  1: EOF@25..26 "" [Newline("\n")] []
 
 ## Diagnostics
 
 junk_between_items.tg:2:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × Expected an item but instead found 'let'.
+  × Expected an item but instead found ')'.
   
     1 │ fn a() = 1
-  > 2 │ let x = @ 2
-      │ ^^^
+  > 2 │ ) 2
+      │ ^
     3 │ fn b() = 3
     4 │ 
   
   i Expected an item here.
   
     1 │ fn a() = 1
-  > 2 │ let x = @ 2
-      │ ^^^
-    3 │ fn b() = 3
-    4 │ 
-  
-
-junk_between_items.tg:2:9 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  × unexpected character `@`
-  
-    1 │ fn a() = 1
-  > 2 │ let x = @ 2
-      │         ^
+  > 2 │ ) 2
+      │ ^
     3 │ fn b() = 3
     4 │

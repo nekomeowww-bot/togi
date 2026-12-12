@@ -20,7 +20,9 @@ use biome_parser::{
 
 pub use self::expression::parse_expression;
 use self::{
-  list::Delimited, pattern::parse_pattern,
+  expression::literal,
+  list::Delimited,
+  pattern::parse_pattern,
   types::{parse_field, parse_reference_type, parse_type, parse_type_parameters},
 };
 use crate::grammar::types::{parse_effect_row, parse_return_type};
@@ -33,15 +35,38 @@ use crate::{
   parser::TogiParser,
 };
 
-/// Tokens that can start an item.
+/// Tokens that can start an item at the top level: a declaration, an import
+/// or export, a doc comment or attribute, a top-level `let`, or the start of
+/// an expression or assignment statement. Item recovery stops at the next
+/// line that starts with one of these, so a junk line between items stays one
+/// bogus item without swallowing the statement after it.
 const ITEM_START: TokenSet<TogiSyntaxKind> = token_set![
   T![fn],
   T![struct],
   T![enum],
   T![type],
+  T![import],
   T![export],
+  T![let],
+  T![if],
+  T![new],
+  T![unsafe],
+  T![self],
+  T![true],
+  T![false],
   T![#],
-  DOC_COMMENT
+  T!['('],
+  T!['['],
+  T!['{'],
+  T![-],
+  T![+],
+  T![!],
+  IDENT,
+  DOC_COMMENT,
+  TOGI_NUMBER_LITERAL,
+  TOGI_STRING_LITERAL,
+  TOGI_STRING_HEAD,
+  ERROR_TOKEN
 ];
 
 pub fn parse_module(p: &mut TogiParser) {
@@ -101,6 +126,9 @@ impl ParseNodeList for ItemList {
 }
 
 fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
+  if p.at(T![import]) {
+    return Present(parse_import_declaration(p));
+  }
   let m = p.start();
   let has_doc_comment = parse_doc_comments(p).is_present();
   let has_attributes = parse_attributes(p).is_present();
@@ -108,22 +136,170 @@ fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
   if has_export {
     p.bump(T![export]);
   }
+  if has_export {
+    match p.cur() {
+      T!['{'] => return Present(parse_export_named_declaration(p, m)),
+      T![*] => return Present(parse_export_all_declaration(p, m)),
+      T![default] => return Present(parse_export_default_declaration(p, m)),
+      _ => {},
+    }
+  }
   match p.cur() {
     T![fn] => Present(parse_fn_declaration(p, m)),
     T![struct] => Present(parse_struct_declaration(p, m)),
     T![enum] => Present(parse_enum_declaration(p, m)),
     T![type] => Present(parse_type_alias_declaration(p, m)),
-    _ => {
+    _ =>
       if has_doc_comment || has_attributes || has_export {
         p.error(p.err_builder(
           "expected a declaration after the doc comment, attribute or `export`",
           p.cur_range(),
         ));
-      }
-      m.abandon(p);
-      Absent
-    },
+        m.abandon(p);
+        Absent
+      } else {
+        m.abandon(p);
+        parse_top_level_statement(p)
+      },
   }
+}
+
+/// A top-level `let`, assignment or expression statement: module-level code
+/// runs as in JavaScript (`app.get(...)`, ADR-0018), reusing the block
+/// statement nodes. `return` and `for` stay block-only.
+fn parse_top_level_statement(p: &mut TogiParser) -> ParsedSyntax {
+  match p.cur() {
+    T![let] => Present(parse_let_statement(p)),
+    _ => parse_expression_or_assignment_statement(p),
+  }
+}
+
+/// `import { a, b } from 'x'`, `import X from 'x'` or
+/// `import * as X from 'x'` (ADR-0018, ADR-0031). `import type` is not togi
+/// syntax: it fails here and gets a habit diagnostic in ticket 10.
+fn parse_import_declaration(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T![import]);
+  parse_import_specifiers(p)
+    .or_add_diagnostic(p, |p, range| expected_node("import specifiers", range, p));
+  if parse_module_source_clause(p).is_absent() {
+    p.error(p.err_builder("expected `from` and a module string", p.cur_range()));
+  }
+  m.complete(p, TOGI_IMPORT_DECLARATION)
+}
+
+fn parse_import_specifiers(p: &mut TogiParser) -> ParsedSyntax {
+  match p.cur() {
+    IDENT => {
+      let m = p.start();
+      parse_name(p).ok();
+      Present(m.complete(p, TOGI_IMPORT_DEFAULT_SPECIFIER))
+    },
+    T![*] => {
+      let m = p.start();
+      p.bump(T![*]);
+      p.expect(T![as]);
+      parse_name(p).or_add_diagnostic(p, |p, range| expected_node("namespace name", range, p));
+      Present(m.complete(p, TOGI_NAMESPACE_SPECIFIER))
+    },
+    T!['{'] => {
+      let m = p.start();
+      p.bump(T!['{']);
+      p.with_newlines(false, |p| {
+        Delimited {
+          list_kind: TOGI_IMPORT_SPECIFIER_LIST,
+          close: T!['}'],
+          element_name: "import specifier",
+          bogus_kind: TOGI_BOGUS,
+          parse_element: parse_import_specifier,
+        }
+        .parse_list(p);
+      });
+      p.expect(T!['}']);
+      Present(m.complete(p, TOGI_NAMED_IMPORTS))
+    },
+    _ => Absent,
+  }
+}
+
+/// `a` or `a as b` inside an import or export list.
+fn parse_module_specifier(p: &mut TogiParser, kind: TogiSyntaxKind) -> ParsedSyntax {
+  if !p.at(IDENT) {
+    return Absent;
+  }
+  let m = p.start();
+  parse_name(p).ok();
+  if p.at(T![as]) {
+    p.bump(T![as]);
+    parse_name(p).or_add_diagnostic(p, |p, range| expected_node("name", range, p));
+  }
+  Present(m.complete(p, kind))
+}
+
+fn parse_import_specifier(p: &mut TogiParser) -> ParsedSyntax {
+  parse_module_specifier(p, TOGI_IMPORT_SPECIFIER)
+}
+
+fn parse_export_specifier(p: &mut TogiParser) -> ParsedSyntax {
+  parse_module_specifier(p, TOGI_EXPORT_SPECIFIER)
+}
+
+/// `from './math.tg'`; the source is a plain string literal, never a template.
+fn parse_module_source_clause(p: &mut TogiParser) -> ParsedSyntax {
+  if !p.at(T![from]) {
+    return Absent;
+  }
+  let m = p.start();
+  p.bump(T![from]);
+  if p.at(TOGI_STRING_LITERAL) {
+    literal(p, TOGI_STRING_LITERAL_EXPRESSION);
+  } else {
+    p.error(p.err_builder("expected a module string", p.cur_range()));
+  }
+  Present(m.complete(p, TOGI_MODULE_SOURCE_CLAUSE))
+}
+
+/// `export { a, b } from './a.tg'`, or without `from` to export local names
+/// (ADR-0018). The marker already holds any doc comments, attributes and the
+/// `export` token.
+fn parse_export_named_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
+  p.bump(T!['{']);
+  p.with_newlines(false, |p| {
+    Delimited {
+      list_kind: TOGI_EXPORT_SPECIFIER_LIST,
+      close: T!['}'],
+      element_name: "export specifier",
+      bogus_kind: TOGI_BOGUS,
+      parse_element: parse_export_specifier,
+    }
+    .parse_list(p);
+  });
+  p.expect(T!['}']);
+  parse_module_source_clause(p).ok();
+  m.complete(p, TOGI_EXPORT_NAMED_DECLARATION)
+}
+
+/// `export * from './a.tg'` or `export * as ns from './a.tg'` (ADR-0018).
+fn parse_export_all_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
+  p.bump(T![*]);
+  if p.at(T![as]) {
+    p.bump(T![as]);
+    parse_name(p).or_add_diagnostic(p, |p, range| expected_node("namespace name", range, p));
+  }
+  parse_module_source_clause(p).ok();
+  m.complete(p, TOGI_EXPORT_ALL_DECLARATION)
+}
+
+/// `export default expr` (ADR-0018). The expression must start on the same
+/// line, as with `return`: a value on the next line is the next item.
+fn parse_export_default_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
+  p.bump(T![default]);
+  if p.has_preceding_line_break() {
+    p.error(p.err_builder("expected an expression after `default`", p.cur_range()));
+  } else {
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  }
+  m.complete(p, TOGI_EXPORT_DEFAULT_DECLARATION)
 }
 
 /// `/** ... */` comments attached to the following item or variant (ADR-0010).

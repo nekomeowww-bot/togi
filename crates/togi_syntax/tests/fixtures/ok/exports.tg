@@ -1,0 +1,6 @@
+export { Size } from './shape.tg'
+export { clamp as clampZero, round } from './math.tg'
+export * from './shapes.tg'
+export * as shapes from './shapes.tg'
+export { localThing }
+export default handler

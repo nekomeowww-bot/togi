@@ -1,0 +1,14 @@
+fn fromJs(jsArray) = unsafe { Array::fromJsUnchecked(jsArray) }
+
+fn cast(jsArray) {
+  let xs = unsafe {
+    let copied = Array::fromJsUnchecked(jsArray)
+    copied
+  }
+  xs
+}
+
+fn touch(jsArray) {
+  unsafe { Array::fromJsUnchecked(jsArray) }
+  0
+}
