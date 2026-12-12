@@ -5,6 +5,7 @@ togi has no classes (ADR-0005), yet library classes must be constructed, so `new
 ## Considered Options
 
 - **Rust's `pub` for ordinary exports, with `export` only for `export default`**: dropped; two spellings for one concept, and `pub` next to `import` looked inconsistent. `pub` stays reserved so that Rust habits get a diagnostic whose fix is `export`.
+- **`export type *` and `import type`** (TypeScript): not adopted. TypeScript needs them because single-file transpilers cannot tell types from values; togi always can, since types and values are separate namespaces (ADR-0023), so it erases type-only re-exports itself and writes `export type` into `.d.ts` where needed. Hiding a type's constructors is an abstract-type question for the type declaration, not for re-exports. Both forms get a diagnostic whose fix drops `type`.
 - **No `export *`**: dropped; keeping a barrel file in sync by hand is tedious (Rust has `pub use foo::*` for the same reason), and the compiler knows every module's exports statically, so the LSP and dead-code detection still see each name.
 
 ## Consequences
