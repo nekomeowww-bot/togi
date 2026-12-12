@@ -1,0 +1,3 @@
+# Types and values live in separate namespaces; variants resolve from the expected type
+
+As in TypeScript, types and values live in separate namespaces, so togi's `Number`, `String` and `Map` types do not clash with the JavaScript globals of the same name. `::` reaches items associated with a togi type (`Int::parse`, `Map::new`, `Shape::Circle`); `.` reaches members of a value (`Number.parseFloat`, `user.name`). An enum variant can always be written qualified (`Shape::Circle`); where bidirectional checking knows the expected type (patterns, arguments, returned values), the bare name (`Circle`) resolves against it.
