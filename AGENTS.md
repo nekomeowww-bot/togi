@@ -1,0 +1,32 @@
+# AGENTS.md
+
+## Overview
+
+togi (研ぎ) compiles `.tg` / `.tgx` sources to `.js` + `.d.ts` and interoperates with JS/TS. sumu (澄む) is the tooling brand (formatter, linter, LSP, codemods), versioned in lockstep with togi.
+
+- togi = what is a legal program: compiler core in `crates/{syntax,hir,types,dts,codegen,verify,db,cli}`.
+- sumu = developer tooling in `crates/{fmt,lint,lsp,migrate,sumu_cli}`.
+- JS side: `packages/{togi,sumu,std}` (`@togi-lang/std` is the standard library placeholder).
+
+## Commands
+
+```bash
+cargo build --workspace
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+pnpm install
+pnpm lint          # moeru-lint . (supports --fix)
+pnpm typecheck     # tsc -b tsconfig.lib.json tsconfig.node.json
+pnpm test          # vitest run
+just build         # all of the above, Rust + JS
+```
+
+## Conventions
+
+- Rust: edition 2024, workspace-inherited fields (`version.workspace = true`, etc.) and `[lints] workspace = true` in every crate. Clippy pedantic + nursery are `warn` workspace-wide and must pass with `-D warnings`; `unsafe_code` is forbidden. Wire inter-crate dependencies through `[workspace.dependencies]` (`<prefix>_<name>.path = "./crates/<name>"`).
+- Crate dirs omit the brand prefix, package names keep it: `crates/syntax` -> `togi_syntax`. The two CLIs are `crates/cli` (`togi_cli`, binary `togi`) and `crates/sumu_cli` (`sumu_cli`, binary `sumu`).
+- TypeScript: ESM only, strict, shared `@moeru/tsconfig`, ESLint via `@moeru/eslint-config` (`moeru-lint`), Vitest with shared root config, tests in `test/`. Follow the installed `kwaa-typescript-best-practices` and `kwaa-typescript-infra` skills under `.agents/skills/`.
+- pnpm: pinned via root `packageManager` (`pnpm@12.3.4`), dependencies from the root catalog in `pnpm-workspace.yaml`, `workspace:` for internal deps, Turborepo only orchestrates package `build` scripts.
+- Packages export source (`./src/index.ts`) in the workspace and built files (`dist/`) via `publishConfig`.
+- Do not add oxc dependencies until codegen needs them.

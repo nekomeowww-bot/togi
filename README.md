@@ -1,0 +1,29 @@
+# togi
+
+togi (研ぎ) is a programming language that compiles to `.js` with `.d.ts` declarations, interoperating with JavaScript and TypeScript. Source files use the `.tg` and `.tgx` extensions. The compiler is implemented in Rust; the JavaScript standard library lives in [`packages/std`](./packages/std).
+
+## togi vs sumu
+
+- **togi** is the compiler core: what constitutes a legal program (syntax, HIR, types, `.d.ts` and JS codegen, verification, and the `togi` CLI).
+- **sumu** (澄む) is the tooling brand, versioned in lockstep with togi: formatter, linter, LSP, codemods/migrations, and the `sumu` CLI.
+
+Both live in this monorepo and share the incremental database in `crates/db` (`togi_db`).
+
+## Development
+
+```bash
+just build        # cargo build --workspace && pnpm build
+just fmt          # cargo fmt + eslint --fix
+just lint         # cargo clippy -D warnings + pnpm lint
+just test         # cargo test --workspace + pnpm test
+just typecheck    # pnpm typecheck
+just togi --help  # run the togi CLI stub
+just sumu --help  # run the sumu CLI stub
+```
+
+Equivalent plain commands: `cargo build --workspace`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm install`, `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## Layout
+
+- `crates/` — Rust workspace. Directory names omit the brand prefix; package names keep it (e.g. `crates/syntax` is `togi_syntax`, `crates/sumu_cli` is `sumu_cli`).
+- `packages/` — pnpm workspace: `togi`, `sumu`, and `@togi-lang/std`.

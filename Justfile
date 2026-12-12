@@ -1,0 +1,31 @@
+# build all Rust crates and JS packages
+build:
+  cargo build --workspace
+  pnpm build
+
+# run the togi compiler (args example: just togi --help)
+togi *args:
+  cargo run -p togi_cli -- {{args}}
+
+# run the sumu tooling CLI (args example: just sumu --help)
+sumu *args:
+  cargo run -p sumu_cli -- {{args}}
+
+# format Rust and JS/TS sources
+fmt:
+  cargo fmt --all
+  pnpm exec eslint . --fix
+
+# lint Rust and JS/TS code (args example: just lint --fix for JS, clippy args for Rust)
+lint *args:
+  cargo clippy --workspace --all-targets {{args}} -- -D warnings
+  pnpm lint
+
+# test Rust and JS/TS code
+test:
+  cargo test --workspace
+  pnpm test
+
+# typecheck JS/TS packages
+typecheck:
+  pnpm typecheck
