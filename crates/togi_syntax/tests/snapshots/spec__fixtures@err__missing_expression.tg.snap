@@ -46,18 +46,13 @@ input_file: crates/togi_syntax/tests/fixtures/err/missing_expression.tg
 
 ## Diagnostics
 
-missing_expression.tg:2:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+missing_expression.tg:1:8 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × Expected an expression but instead found 'fn'.
+  × expected an expression after `=`
   
-    1 │ fn a() =
-  > 2 │ fn b() = 2
-      │ ^^
+  > 1 │ fn a() =
+      │        ^
+    2 │ fn b() = 2
     3 │ 
   
-  i Expected an expression here.
-  
-    1 │ fn a() =
-  > 2 │ fn b() = 2
-      │ ^^
-    3 │
+  i add the expression on the same line as the `=`

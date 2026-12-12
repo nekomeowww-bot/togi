@@ -36,15 +36,20 @@ input_file: crates/togi_syntax/tests/fixtures/err/jsx_in_tg.tg
 
 ## Diagnostics
 
-jsx_in_tg.tg:1:13 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+jsx_in_tg.tg:1:11 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × Expected an expression but instead found '<'.
+  × expected an expression after `=`
   
   > 1 │ fn view() = <div>hi</div>
-      │             ^
+      │           ^
     2 │ 
   
-  i Expected an expression here.
+  i add the expression on the same line as the `=`
+  
+
+jsx_in_tg.tg:1:13 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × expected a line break after the item
   
   > 1 │ fn view() = <div>hi</div>
       │             ^

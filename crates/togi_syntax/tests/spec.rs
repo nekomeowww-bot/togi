@@ -44,15 +44,15 @@ fn fixtures() {
         // Fixes travel beside the diagnostic rather than inside it, so the
         // snapshot spells them out after the rendered diagnostic.
         for fix in diagnostic.fixes() {
-          write!(snapshot, "fix: {}\n", fix.message).unwrap();
+          writeln!(snapshot, "fix: {}", fix.message).unwrap();
           for edit in &fix.edits {
             let (start, end) = (
               usize::from(edit.range.start()),
               usize::from(edit.range.end()),
             );
-            write!(
+            writeln!(
               snapshot,
-              "  {:?}: {:?} -> {:?}\n",
+              "  {:?}: {:?} -> {:?}",
               edit.range,
               &source[start .. end],
               edit.replacement

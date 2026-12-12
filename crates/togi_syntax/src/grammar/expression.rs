@@ -19,6 +19,7 @@ use biome_parser::{
 use biome_rowan::{TextRange, TextSize};
 
 use super::{
+  eat_semicolons,
   expect_line_break,
   jsx::{is_jsx_start, parse_jsx_tag},
   list::Delimited,
@@ -409,8 +410,8 @@ pub(super) fn literal(p: &mut TogiParser, kind: TogiSyntaxKind) -> CompletedMark
 }
 
 /// `'text {expr} text'`; the lexer splits it into a head, middle chunks and a
-/// tail. A backtick template (`\`text ${expr} text\``) lexes the same way and
-/// parses into this node (ADR-0008), except that each chunk ends with `${`
+/// tail. A backtick template string lexes the same way and parses into this
+/// node (ADR-0008), except that each chunk ends with `${`
 /// rather than `{`: the diagnostic's fix swaps the backticks for single
 /// quotes and drops each `$`, so the result is an ordinary togi string.
 pub(super) fn parse_template(p: &mut TogiParser) -> CompletedMarker {
@@ -845,8 +846,12 @@ fn parse_if_condition(p: &mut TogiParser) {
   if p.at(T![let]) {
     p.bump(T![let]);
     parse_pattern(p).or_add_diagnostic(p, |p, range| expected_node("pattern", range, p));
-    p.expect(T![=]);
-    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    if p.at(T![=]) {
+      super::parse_expression_after_eq(p).ok();
+    } else {
+      p.expect(T![=]);
+      parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    }
     m.complete(p, TOGI_LET_CONDITION);
   } else {
     parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
@@ -924,21 +929,33 @@ fn parse_match_arm(p: &mut TogiParser) -> ParsedSyntax {
     parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
     guard.complete(p, TOGI_MATCH_GUARD);
   }
+  let arrow_range = p.cur_range();
   p.expect(T![=>]);
-  parse_arm_body(p);
+  parse_arm_body(p, arrow_range);
   // A comma after an arm (including a trailing one) separates arms on one
   // line; without one, the next arm must start on a new line. The comma
   // belongs to the arm node, so the arm list holds nothing but arms.
-  if !p.eat(T![,]) {
+  if !p.eat(T![,]) && !eat_semicolons(p, T!['}']) {
     expect_line_break(p, "match arm", T!['}']);
   }
   Present(m.complete(p, TOGI_MATCH_ARM))
 }
 
 /// The body after `=>`: `{` starts a block, anything else is an expression,
-/// so a record value is written `({ … })`.
-pub(super) fn parse_arm_body(p: &mut TogiParser) {
-  if p.at(T!['{']) {
+/// so a record value is written `({ … })`. A body that starts on the next
+/// line is not this arm's body at all — it is the next arm, whose pattern it
+/// would otherwise swallow — so a missing body is reported at the `=>` and
+/// nothing is consumed.
+pub(super) fn parse_arm_body(p: &mut TogiParser, arrow_range: TextRange) {
+  if p.has_preceding_line_break() {
+    p.error(
+      p.err_builder("expected an expression after `=>`", arrow_range)
+        .with_hint(
+          "the arm body must start on the same line as the `=>` (a record value \
+         is written `({ … })`)",
+        ),
+    );
+  } else if p.at(T!['{']) {
     parse_block(p);
   } else {
     parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
@@ -1013,11 +1030,12 @@ fn parse_handler_clause(p: &mut TogiParser) -> ParsedSyntax {
     },
   };
   parse_parameters(p);
+  let arrow_range = p.cur_range();
   p.expect(T![=>]);
-  parse_arm_body(p);
+  parse_arm_body(p, arrow_range);
   // As with match arms, a comma (trailing included) separates clauses on one
   // line; without one, the next clause must start on a new line.
-  if !p.eat(T![,]) {
+  if !p.eat(T![,]) && !eat_semicolons(p, T!['}']) {
     expect_line_break(p, "handler clause", T!['}']);
   }
   Present(m.complete(p, kind))

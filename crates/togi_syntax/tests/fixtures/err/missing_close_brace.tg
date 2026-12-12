@@ -1,0 +1,4 @@
+fn a() {
+  let x = 1
+fn b() = 2
+fn c() = 3

@@ -97,7 +97,7 @@ pub fn expect_line_break(p: &mut TogiParser, what: &str, end: TogiSyntaxKind) {
 /// the line (or before the enclosing `}`/EOF) is simply removed. Returns
 /// whether a replacement already separates the next element from this one,
 /// so the caller can skip its line-break check.
-pub(super) fn eat_semicolons(p: &mut TogiParser, end: TogiSyntaxKind) -> bool {
+fn eat_semicolons(p: &mut TogiParser, end: TogiSyntaxKind) -> bool {
   let mut separated = false;
   while p.at(T![;]) {
     let range = p.cur_range();
@@ -153,7 +153,7 @@ const FOREIGN_HEAD_STOP: TokenSet<TogiSyntaxKind> = token_set![
 /// and the balanced `{ … }` body are kept flat inside the bogus node, so
 /// recovery stays local and the items after it still parse as items. The
 /// diagnostic says what to write instead; there is no mechanical fix.
-pub(super) fn parse_foreign_form(
+fn parse_foreign_form(
   p: &mut TogiParser,
   m: Marker,
   bogus_kind: TogiSyntaxKind,
@@ -556,8 +556,7 @@ fn parse_attribute_argument(p: &mut TogiParser) -> ParsedSyntax {
   if p.at(IDENT) && p.lookahead(1) == T![=] {
     let m = p.start();
     parse_name(p).ok();
-    p.bump(T![=]);
-    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    parse_expression_after_eq(p).ok();
     return Present(m.complete(p, TOGI_ATTRIBUTE_ASSIGNMENT));
   }
   parse_expression(p)
@@ -721,8 +720,17 @@ fn parse_type_alias_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarke
   p.bump(T![type]);
   parse_name(p).or_add_diagnostic(p, |p, range| expected_node("type name", range, p));
   parse_type_parameters(p).ok();
-  if p.expect(T![=]) {
-    parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
+  if p.at(T![=]) {
+    let eq_range = p.cur_range();
+    p.bump(T![=]);
+    if parse_type(p).is_absent() {
+      p.error(
+        p.err_builder("expected a type after `=`", eq_range)
+          .with_hint("add the type on the same line as the `=`"),
+      );
+    }
+  } else {
+    p.expect(T![=]);
   }
   m.complete(p, TOGI_TYPE_ALIAS_DECLARATION)
 }
@@ -853,13 +861,30 @@ fn parse_type_annotation(p: &mut TogiParser) {
   m.complete(p, TOGI_TYPE_ANNOTATION);
 }
 
+/// The expression after an `=` the caller is sitting on. A missing
+/// expression is reported at the `=` itself, not at the first token of the
+/// next line, which already starts something else.
+fn parse_expression_after_eq(p: &mut TogiParser) -> ParsedSyntax {
+  let eq_range = p.cur_range();
+  p.bump(T![=]);
+  match parse_expression(p) {
+    Present(expression) => Present(expression),
+    Absent => {
+      p.error(
+        p.err_builder("expected an expression after `=`", eq_range)
+          .with_hint("add the expression on the same line as the `=`"),
+      );
+      Absent
+    },
+  }
+}
+
 /// `= expr` or a block.
 fn parse_function_body(p: &mut TogiParser) {
   match p.cur() {
     T![=] => {
       let m = p.start();
-      p.bump(T![=]);
-      parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+      parse_expression_after_eq(p).ok();
       m.complete(p, TOGI_EXPRESSION_BODY);
     },
     T!['{'] => {
@@ -881,6 +906,21 @@ pub fn parse_block(p: &mut TogiParser) -> CompletedMarker {
   m.complete(p, TOGI_BLOCK_EXPRESSION)
 }
 
+/// Whether the current token starts a top-level item on a fresh line: the
+/// signature of a missing `}` above a block, where the block's statement
+/// list ends so the following items still parse as items. A closure
+/// statement (`fn(x) = …`) starts with `fn (` and is not an item start.
+fn at_item_line_start(p: &mut TogiParser) -> bool {
+  if !p.has_preceding_line_break() {
+    return false;
+  }
+  match p.cur() {
+    T![fn] => p.lookahead(1) == IDENT,
+    T![struct] | T![enum] | T![type] | T![effect] | T![import] | T![export] | T![#] => true,
+    _ => false,
+  }
+}
+
 struct StatementList;
 
 impl ParseNodeList for StatementList {
@@ -898,7 +938,7 @@ impl ParseNodeList for StatementList {
   }
 
   fn is_at_list_end(&self, p: &mut Self::Parser<'_>) -> bool {
-    p.at(T!['}'])
+    p.at(T!['}']) || at_item_line_start(p)
   }
 
   fn recover(&mut self, p: &mut Self::Parser<'_>, parsed: ParsedSyntax) -> RecoveryResult {
@@ -933,8 +973,7 @@ fn parse_let_statement(p: &mut TogiParser) -> CompletedMarker {
     parse_type_annotation(p);
   }
   if p.at(T![=]) {
-    p.bump(T![=]);
-    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    parse_expression_after_eq(p).ok();
   } else {
     p.error(p.err_builder("expected `=` after the pattern", p.cur_range()));
   }
@@ -997,8 +1036,7 @@ fn parse_expression_or_assignment_statement(p: &mut TogiParser) -> ParsedSyntax 
         p.cur_range(),
       ));
     }
-    p.bump(T![=]);
-    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    parse_expression_after_eq(p).ok();
     return Present(m.complete(p, TOGI_ASSIGNMENT_STATEMENT));
   }
   Present(m.complete(p, TOGI_EXPRESSION_STATEMENT))

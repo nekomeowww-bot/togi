@@ -1,0 +1,4 @@
+fn sign(x) = match x {
+  0 =>
+  _ => 'other'
+}

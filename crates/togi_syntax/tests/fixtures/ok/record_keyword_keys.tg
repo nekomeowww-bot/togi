@@ -1,0 +1,4 @@
+fn chat() = { type: 'chat', kind: 'sync', text: 'hi' }
+fn mixed(canvas) = { canvas, type: 'chat', 'Content-Type': 'json' }
+fn send(kind) = sendMessage(type: kind, fn: 'x')
+fn nested() = { meta: { type: 'ping' } }

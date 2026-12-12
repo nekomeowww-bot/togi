@@ -5,7 +5,7 @@
 
 use std::{fs, path::PathBuf};
 
-use togi_syntax::{FileKind, TextRange, parse};
+use togi_syntax::{AstNode, FileKind, TextRange, TogiSyntaxKind, parse};
 
 /// Fixtures whose diagnostics carry machine-applicable fixes.
 const FIXABLE: &[&str] = &[
@@ -91,6 +91,21 @@ fn applying_every_fix_yields_a_clean_parse() {
         .collect::<String>()
     );
   }
+}
+
+/// A missing `}` in the first function must not cascade: the items after it
+/// still parse as items (the err-fixture snapshot shows the same tree).
+#[test]
+fn missing_close_brace_still_parses_later_items() {
+  let (_, source, kind) = fixture("missing_close_brace.tg");
+  let parsed = parse(&source, kind);
+  assert!(parsed.has_errors());
+  let items = parsed.tree().items();
+  let mut kinds = Vec::new();
+  for item in &items {
+    kinds.push(item.syntax().kind());
+  }
+  assert_eq!(kinds, vec![TogiSyntaxKind::TOGI_FN_DECLARATION; 3]);
 }
 
 #[test]

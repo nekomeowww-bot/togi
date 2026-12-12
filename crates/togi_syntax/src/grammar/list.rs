@@ -4,10 +4,11 @@ use biome_parser::{
   CompletedMarker,
   Marker,
   Parser,
+  TokenSet,
   diagnostic::expected_node,
   parse_lists::ParseSeparatedList,
-  parse_recovery::{ParseRecoveryTokenSet, RecoveryResult},
-  parsed_syntax::ParsedSyntax,
+  parse_recovery::{ParseRecoveryTokenSet, RecoveryError, RecoveryResult},
+  parsed_syntax::ParsedSyntax::{self, Absent},
   token_set,
 };
 
@@ -19,6 +20,22 @@ use crate::{
   TogiSyntaxKind::{self, *},
   parser::TogiParser,
 };
+
+/// Keywords that start an item at the top level. Inside a delimited list
+/// (newlines ignored), a line starting with one of these ends the list by
+/// recovery instead of being swallowed as a bogus element: in
+/// `f(x,\nfn b() = 1` the `fn` line starts the next item, it is not an
+/// argument of `f`.
+const ITEM_KEYWORD_LINE_START: TokenSet<TogiSyntaxKind> = token_set![
+  T![fn],
+  T![struct],
+  T![enum],
+  T![type],
+  T![effect],
+  T![import],
+  T![export],
+  T![#],
+];
 
 pub struct Delimited<F> {
   pub list_kind: TogiSyntaxKind,
@@ -55,13 +72,32 @@ where
 
   fn recover(&mut self, p: &mut Self::Parser<'_>, parsed: ParsedSyntax) -> RecoveryResult {
     let element_name = self.element_name;
-    parsed.or_recover_with_token_set(
-      p,
-      &ParseRecoveryTokenSet::new(self.bogus_kind, token_set![T![,], T!['}'], T![')'], T![
-        ']'
-      ]]),
-      |p, range| expected_node(element_name, range, p),
-    )
+    match parsed {
+      ParsedSyntax::Present(item) => Ok(item),
+      Absent => {
+        if p.at(EOF) {
+          p.error(expected_node(element_name, p.cur_range(), p));
+          return Err(RecoveryError::Eof);
+        }
+        if p.at(self.close)
+          || p.at(T![,])
+          || (p.has_preceding_line_break() && p.at_ts(ITEM_KEYWORD_LINE_START))
+        {
+          // Already at a point where the caller can proceed (the close
+          // bracket, a separator, or the next item): report the missing
+          // element here and let the list end, consuming nothing.
+          p.error(expected_node(element_name, p.cur_range(), p));
+          return Err(RecoveryError::AlreadyRecovered);
+        }
+        Absent.or_recover_with_token_set(
+          p,
+          &ParseRecoveryTokenSet::new(self.bogus_kind, token_set![T![,], T!['}'], T![')'], T![
+            ']'
+          ]]),
+          |p, range| expected_node(element_name, range, p),
+        )
+      },
+    }
   }
 
   fn separating_element_kind(&mut self) -> Self::Kind {

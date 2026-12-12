@@ -1,0 +1,91 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn a() {\n  let x = 1\nfn b() = 2\nfn c() = 3\n"
+input_file: crates/togi_syntax/tests/fixtures/err/missing_close_brace.tg
+---
+0: TOGI_MODULE@0..43
+  0: TOGI_ITEM_LIST@0..42
+    0: TOGI_FN_DECLARATION@0..20
+      0: (empty)
+      1: (empty)
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..4
+        0: IDENT@3..4 "a" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@4..7
+        0: L_PAREN@4..5 "(" [] []
+        1: TOGI_PARAMETER_LIST@5..5
+        2: R_PAREN@5..7 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_BLOCK_EXPRESSION@7..20
+        0: L_CURLY@7..8 "{" [] []
+        1: TOGI_STATEMENT_LIST@8..20
+          0: TOGI_LET_STATEMENT@8..20
+            0: LET_KW@8..15 "let" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+            1: TOGI_IDENTIFIER_PATTERN@15..17
+              0: (empty)
+              1: TOGI_NAME@15..17
+                0: IDENT@15..17 "x" [] [Whitespace(" ")]
+            2: (empty)
+            3: EQ@17..19 "=" [] [Whitespace(" ")]
+            4: TOGI_NUMBER_LITERAL_EXPRESSION@19..20
+              0: TOGI_NUMBER_LITERAL@19..20 "1" [] []
+            5: (empty)
+        2: (empty)
+    1: TOGI_FN_DECLARATION@20..31
+      0: (empty)
+      1: (empty)
+      2: FN_KW@20..24 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@24..25
+        0: IDENT@24..25 "b" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@25..28
+        0: L_PAREN@25..26 "(" [] []
+        1: TOGI_PARAMETER_LIST@26..26
+        2: R_PAREN@26..28 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@28..31
+        0: EQ@28..30 "=" [] [Whitespace(" ")]
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@30..31
+          0: TOGI_NUMBER_LITERAL@30..31 "2" [] []
+    2: TOGI_FN_DECLARATION@31..42
+      0: (empty)
+      1: (empty)
+      2: FN_KW@31..35 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@35..36
+        0: IDENT@35..36 "c" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@36..39
+        0: L_PAREN@36..37 "(" [] []
+        1: TOGI_PARAMETER_LIST@37..37
+        2: R_PAREN@37..39 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@39..42
+        0: EQ@39..41 "=" [] [Whitespace(" ")]
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@41..42
+          0: TOGI_NUMBER_LITERAL@41..42 "3" [] []
+  1: EOF@42..43 "" [Newline("\n")] []
+
+## Diagnostics
+
+missing_close_brace.tg:3:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × expected `}` but instead found `fn`
+  
+    1 │ fn a() {
+    2 │   let x = 1
+  > 3 │ fn b() = 2
+      │ ^^
+    4 │ fn c() = 3
+    5 │ 
+  
+  i Remove fn
