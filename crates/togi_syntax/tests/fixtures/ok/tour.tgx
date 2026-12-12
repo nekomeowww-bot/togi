@@ -1,0 +1,287 @@
+// A tour of togi as specified by ADR-0001..0034.
+
+import { useEffect, useState } from 'react'
+import { Hono } from 'hono'
+import * as THREE from 'three'
+
+// ── Types ────────────────────────────────────────────────────────────────────
+
+/**
+ * A shape that can be drawn.
+ *
+ * @example
+ * ```togi
+ * inspect(Shape::Circle(radius: 1).area(), '3.141592653589793')
+ * ```
+ */
+#[derive(Eq, Inspect, Decode)]
+export enum Shape {
+  Circle(radius: Number),
+  Rect(width: Number, height: Number),
+  Empty,
+}
+
+#[tag('kind')]
+export enum Asset {
+  Image(type: String, src: String),
+  Font(family: String),
+}
+
+export type Align = 'left' | 'center' | 'right'
+
+// A refinement type: an `Int` that is never negative (ADR-0029).
+export type Count = Int where 0 <= self
+
+// Nominal records are `struct`s: no discriminant at runtime, and `derive`
+// and methods may attach to them (ADR-0021).
+export struct Item(name: String, price: Number)
+
+#[derive(Decode, Encode)]
+export struct User(id: Int, name: String, email: Option<String>)
+
+// A one-field `struct` is a zero-cost newtype (ADR-0021).
+export struct UserId(String)
+
+export struct Order(items: Array<Item>, total: Number)
+
+export struct DecodeError(message: String)
+
+export enum LoadError {
+  Network(cause: Unknown),
+  Shape(cause: DecodeError),
+}
+
+// ── Methods, patterns, pipes ─────────────────────────────────────────────────
+
+// Methods are functions on their type (ADR-0005). Bare variant names in the
+// patterns resolve against the type of `self` (ADR-0023); a field name in a
+// pattern binds the field of that name (ADR-0008).
+export fn Shape::area(self) -> Number = match self {
+  Circle(radius) => Math.PI * radius * radius
+  Rect(width, height) => width * height
+  Empty => 0
+}
+
+fn areaLabel(total: Number) -> String = 'total area: {total}'
+
+// Method syntax is the one way to call a collection method; pipes are for
+// free functions (ADR-0024).
+export fn totalArea(shapes: Array<Shape>) -> Number =
+  shapes
+    .map(Shape::area)
+    .reduce(fn(sum, area) = sum + area, 0)
+
+export fn totalAreaLabel(shapes: Array<Shape>) -> String =
+  shapes
+    |> totalArea
+    |> areaLabel
+
+// A line starting with `-` starts a new statement, so `-1` is its own arm
+// and is never read as a subtraction continuing `'zero'` (ADR-0008).
+export fn sign(x: Int) -> String = match x {
+  0 => 'zero'
+  -1 => 'minus one'
+  _ => {
+    if x > 0 { 'positive' } else { 'negative' }
+  }
+}
+
+// `Map` here is the togi value type compiled to the JavaScript native
+// (ADR-0024). Types and values live in separate namespaces, so the type
+// `Map<String, Int>` and the constructed value never clash (ADR-0023).
+// Mutating methods such as `set` need a `let mut` binding.
+export fn histogram(words: Array<String>) -> Map<String, Int> {
+  let mut counts = new Map()
+  for word in words {
+    counts.set(word, counts.get(word).unwrapOr(0) + 1)
+  }
+  counts
+}
+
+// Non-mutating collection methods are JavaScript's own, under their own
+// names; `toSorted` copies where `sort` would mutate (ADR-0024).
+export fn sortedNames(users: Array<User>) -> Array<String> =
+  users.map(fn(user) = user.name).toSorted()
+
+// ── Decoding Unknown ─────────────────────────────────────────────────────────
+
+export enum Message {
+  Chat(text: String),
+  Ping,
+}
+
+// Structural matching on `Unknown` generates the runtime checks (ADR-0004).
+export fn parseMessage(data: Unknown) -> Option<Message> = match data {
+  { type: 'chat', text: String(text) } => Some(Chat(text))
+  { type: 'ping' } => Some(Ping)
+  _ => None
+}
+
+// ── Effects ──────────────────────────────────────────────────────────────────
+
+export effect Log {
+  fn log(message: String) -> ()
+}
+
+effect Abort {
+  ctl abort(reason: String) -> Never
+}
+
+// An effect alias names a whole row once, instead of repeating it (ADR-0007).
+export effect App = Async + Js + Log
+
+// Rows are comma-separated; `+` appears only in effect aliases (ADR-0007).
+export fn checkout(items: Array<Item>) -> Order with Abort, Log {
+  if items.isEmpty() {
+    abort('empty cart')
+  }
+  log('checking out {items.len()} items')
+  Order(
+    items,
+    total: items
+      .map(fn(item) = item.price)
+      .reduce(fn(sum, price) = sum + price, 0),
+  )
+}
+
+// The `return` clause turns the handled `Order` into a `Result` (ADR-0007).
+// A handler body is ordinary code in this function, so its `console.log`
+// call puts `Js` on this function's row (ADR-0016).
+export fn runCheckout(items: Array<Item>) -> Result<Order, String> with Js =
+  handle checkout(items) {
+    return(order) => Ok(order)
+    abort(reason) => Err(reason)
+    log(message) => {
+      console.log(message)
+    }
+  }
+
+// `e` is an effect variable because it sits in effect position, lowercase
+// as in Koka (ADR-0007).
+export fn retry<T, e>(times: Count, action: fn() -> Result<T, Unknown> with e) -> Result<T, Unknown> with e {
+  let mut last = action()
+  for _ in 1..times {
+    if last.isOk() {
+      return last
+    }
+    last = action()
+  }
+  last
+}
+
+// ── Async, exceptions, JavaScript ────────────────────────────────────────────
+
+// The `Async` and `Js` pair that nearly every network call needs, named
+// once as an alias (ADR-0007, ADR-0016).
+effect Api = Async + Js
+
+/**
+ * Loads one user from the API.
+ *
+ * `.await` marks the suspension point and `.try` turns a JavaScript
+ * exception into a `Result` (ADR-0013); `?` then propagates the error.
+ */
+export fn loadUser(id: Int) -> Result<User, LoadError> with Api {
+  let response = fetch('/users/{id}').await.try.mapErr(fn(error) = LoadError::Network(cause: error))?
+  let json = response.json().await.try.mapErr(fn(error) = LoadError::Network(cause: error))?
+  User::decode(json).mapErr(fn(error) = LoadError::Shape(cause: error))
+}
+
+// Concurrency is an ordinary handled effect: `spawn`, `all` and `race` are
+// operations of `Task`, not of the native `Async` effect (ADR-0030).
+export fn loadAll(ids: Array<Int>) -> Array<Result<User, LoadError>> with Api, Task =
+  all(ids.map(loadUser))
+
+// ── React ────────────────────────────────────────────────────────────────────
+
+// A component returns `Jsx`, the element type of the configured JSX runtime
+// (ADR-0018). The closing tag starts a new statement even though it begins
+// with `<` (ADR-0008), so it is never glued to the `useEffect` line above.
+export fn Counter(props: { initial: Int, label: String }) -> Jsx {
+  let (count, setCount) = useState(props.initial)
+  useEffect(fn() { document.title = '{props.label}: {count}' }, [count])
+  <button onClick={fn() = setCount(count + 1)}>
+    {props.label}: {count}
+  </button>
+}
+
+// ── three.js ─────────────────────────────────────────────────────────────────
+
+// JavaScript classes are extern types: constructed with `new`, never
+// subclassed (ADR-0005, ADR-0018). The omitted `-> ()` is the unit return
+// type, as in Rust (ADR-0008).
+export fn startScene(canvas: HTMLCanvasElement) with Js {
+  let renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
+  let scene = new THREE.Scene()
+  let camera = new THREE.PerspectiveCamera(75, canvas.width / canvas.height, 0.1, 1000)
+  let mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshNormalMaterial())
+  scene.add(mesh)
+  camera.position.z = 3
+  renderer.setAnimationLoop(fn(time) {
+    mesh.rotation.y = time / 1000
+    renderer.render(scene, camera)
+  })
+}
+
+// three.js keeps `scene.children` live and mutates it, so it is a `JsArray`
+// reference type, not an `Array` value (ADR-0024). A snapshot normally
+// copies (`Array.from(children)`); the `unsafe` form below skips the copy,
+// and the caller vouches that JavaScript keeps no reference.
+export fn snapshotChildren(children: JsArray<THREE.Object3D>) -> Array<THREE.Object3D> =
+  unsafe { Array::fromJsUnchecked(children) }
+
+// ── Hono ─────────────────────────────────────────────────────────────────────
+
+let app = new Hono()
+
+app.get('/users/:id', fn(c) with App {
+  let Some(id) = Int::parse(c.req.param('id')) else {
+    return c.json({ error: 'bad id' }, 400)
+  }
+  match loadUser(id).await {
+    Ok(user) => c.json(User::encode(user))
+    Err(_) => {
+      let body = { error: 'not found' }
+      c.json(body, 404)
+    }
+  }
+})
+
+export default app
+
+// ── Contracts and refinements ────────────────────────────────────────────────
+
+// Contracts sit between the signature and the body, and `ensures` refers to
+// the return value as `result` (ADR-0029).
+export fn clamp(value: Int, min: Int, max: Int) -> Int
+  requires min <= max
+  ensures min <= result && result <= max
+= if value < min {
+  min
+} else if value > max {
+  max
+} else {
+  value
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+#[test]
+fn areaOfUnitCircle() {
+  inspect(Shape::Circle(radius: 1).area(), '3.141592653589793')
+}
+
+// A `#[test]` function with a parameter is a property test (ADR-0032).
+#[test]
+fn signIsNotEmpty(x: Int) -> Bool = sign(x).len() > 0
+
+// A test declares its effects like any exported function, so this one says
+// `with Js` for the `console.log` in `runCheckout`'s handler.
+#[test]
+fn checkoutAbortsOnEmptyCart() with Js {
+  let reason = match runCheckout([]) {
+    Ok(order) => 'checked out {order.total}'
+    Err(reason) => reason
+  }
+  inspect(reason, 'empty cart')
+}
