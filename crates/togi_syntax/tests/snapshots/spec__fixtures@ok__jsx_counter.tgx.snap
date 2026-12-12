@@ -1,0 +1,204 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "// Reduced from the syntax tour's Counter: no `pub`, no record parameter\n// type and no `-> Jsx` return type, because those tickets are not finished.\nfn Counter(props) {\n  let (count, setCount) = useState(props.initial)\n  useEffect(fn() { document.title = '{props.label}: {count}' }, [count])\n  <button onClick={fn() = setCount(count + 1)}>\n    {props.label}: {count}\n  </button>\n}\n"
+input_file: crates/togi_syntax/tests/fixtures/ok/jsx_counter.tgx
+---
+0: TOGI_MODULE@0..382
+  0: TOGI_ITEM_LIST@0..381
+    0: TOGI_FN_DECLARATION@0..381
+      0: FN_KW@0..153 "fn" [Comments("// Reduced from the s ..."), Newline("\n"), Comments("// type and no `-> Js ..."), Newline("\n")] [Whitespace(" ")]
+      1: TOGI_NAME@153..160
+        0: IDENT@153..160 "Counter" [] []
+      2: TOGI_PARAMETERS@160..168
+        0: L_PAREN@160..161 "(" [] []
+        1: TOGI_PARAMETER_LIST@161..166
+          0: TOGI_PARAMETER@161..166
+            0: TOGI_NAME@161..166
+              0: IDENT@161..166 "props" [] []
+            1: (empty)
+        2: R_PAREN@166..168 ")" [] [Whitespace(" ")]
+      3: TOGI_BLOCK_EXPRESSION@168..381
+        0: L_CURLY@168..169 "{" [] []
+        1: TOGI_STATEMENT_LIST@169..379
+          0: TOGI_LET_STATEMENT@169..219
+            0: LET_KW@169..176 "let" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+            1: TOGI_TUPLE_PATTERN@176..194
+              0: L_PAREN@176..177 "(" [] []
+              1: TOGI_PATTERN_LIST@177..192
+                0: TOGI_IDENTIFIER_PATTERN@177..182
+                  0: (empty)
+                  1: TOGI_NAME@177..182
+                    0: IDENT@177..182 "count" [] []
+                1: COMMA@182..184 "," [] [Whitespace(" ")]
+                2: TOGI_IDENTIFIER_PATTERN@184..192
+                  0: (empty)
+                  1: TOGI_NAME@184..192
+                    0: IDENT@184..192 "setCount" [] []
+              2: R_PAREN@192..194 ")" [] [Whitespace(" ")]
+            2: (empty)
+            3: EQ@194..196 "=" [] [Whitespace(" ")]
+            4: TOGI_CALL_EXPRESSION@196..219
+              0: TOGI_PATH_EXPRESSION@196..204
+                0: TOGI_PATH_SEGMENT_LIST@196..204
+                  0: TOGI_NAME@196..204
+                    0: IDENT@196..204 "useState" [] []
+                1: (empty)
+              1: TOGI_CALL_ARGUMENTS@204..219
+                0: L_PAREN@204..205 "(" [] []
+                1: TOGI_ARGUMENT_LIST@205..218
+                  0: TOGI_MEMBER_EXPRESSION@205..218
+                    0: TOGI_PATH_EXPRESSION@205..210
+                      0: TOGI_PATH_SEGMENT_LIST@205..210
+                        0: TOGI_NAME@205..210
+                          0: IDENT@205..210 "props" [] []
+                      1: (empty)
+                    1: DOT@210..211 "." [] []
+                    2: TOGI_NAME@211..218
+                      0: IDENT@211..218 "initial" [] []
+                    3: (empty)
+                2: R_PAREN@218..219 ")" [] []
+            5: (empty)
+          1: TOGI_EXPRESSION_STATEMENT@219..292
+            0: TOGI_CALL_EXPRESSION@219..292
+              0: TOGI_PATH_EXPRESSION@219..231
+                0: TOGI_PATH_SEGMENT_LIST@219..231
+                  0: TOGI_NAME@219..231
+                    0: IDENT@219..231 "useEffect" [Newline("\n"), Whitespace("  ")] []
+                1: (empty)
+              1: TOGI_CALL_ARGUMENTS@231..292
+                0: L_PAREN@231..232 "(" [] []
+                1: TOGI_ARGUMENT_LIST@232..291
+                  0: TOGI_CLOSURE_EXPRESSION@232..282
+                    0: FN_KW@232..234 "fn" [] []
+                    1: TOGI_PARAMETERS@234..237
+                      0: L_PAREN@234..235 "(" [] []
+                      1: TOGI_PARAMETER_LIST@235..235
+                      2: R_PAREN@235..237 ")" [] [Whitespace(" ")]
+                    2: TOGI_BLOCK_EXPRESSION@237..282
+                      0: L_CURLY@237..239 "{" [] [Whitespace(" ")]
+                      1: TOGI_STATEMENT_LIST@239..281
+                        0: TOGI_ASSIGNMENT_STATEMENT@239..281
+                          0: TOGI_MEMBER_EXPRESSION@239..254
+                            0: TOGI_PATH_EXPRESSION@239..247
+                              0: TOGI_PATH_SEGMENT_LIST@239..247
+                                0: TOGI_NAME@239..247
+                                  0: IDENT@239..247 "document" [] []
+                              1: (empty)
+                            1: DOT@247..248 "." [] []
+                            2: TOGI_NAME@248..254
+                              0: IDENT@248..254 "title" [] [Whitespace(" ")]
+                            3: (empty)
+                          1: EQ@254..256 "=" [] [Whitespace(" ")]
+                          2: TOGI_TEMPLATE_EXPRESSION@256..281
+                            0: TOGI_STRING_HEAD@256..258 "'{" [] []
+                            1: TOGI_TEMPLATE_ELEMENT_LIST@258..281
+                              0: TOGI_TEMPLATE_ELEMENT@258..273
+                                0: TOGI_MEMBER_EXPRESSION@258..269
+                                  0: TOGI_PATH_EXPRESSION@258..263
+                                    0: TOGI_PATH_SEGMENT_LIST@258..263
+                                      0: TOGI_NAME@258..263
+                                        0: IDENT@258..263 "props" [] []
+                                    1: (empty)
+                                  1: DOT@263..264 "." [] []
+                                  2: TOGI_NAME@264..269
+                                    0: IDENT@264..269 "label" [] []
+                                  3: (empty)
+                                1: TOGI_STRING_MIDDLE@269..273 "}: {" [] []
+                              1: TOGI_TEMPLATE_ELEMENT@273..281
+                                0: TOGI_PATH_EXPRESSION@273..278
+                                  0: TOGI_PATH_SEGMENT_LIST@273..278
+                                    0: TOGI_NAME@273..278
+                                      0: IDENT@273..278 "count" [] []
+                                  1: (empty)
+                                1: TOGI_STRING_TAIL@278..281 "}'" [] [Whitespace(" ")]
+                      2: R_CURLY@281..282 "}" [] []
+                  1: COMMA@282..284 "," [] [Whitespace(" ")]
+                  2: TOGI_ARRAY_EXPRESSION@284..291
+                    0: L_BRACK@284..285 "[" [] []
+                    1: TOGI_ARRAY_ELEMENT_LIST@285..290
+                      0: TOGI_PATH_EXPRESSION@285..290
+                        0: TOGI_PATH_SEGMENT_LIST@285..290
+                          0: TOGI_NAME@285..290
+                            0: IDENT@285..290 "count" [] []
+                        1: (empty)
+                    2: R_BRACK@290..291 "]" [] []
+                2: R_PAREN@291..292 ")" [] []
+          2: TOGI_EXPRESSION_STATEMENT@292..379
+            0: TOGI_JSX_ELEMENT_EXPRESSION@292..379
+              0: TOGI_JSX_OPENING_ELEMENT@292..340
+                0: L_ANGLE@292..296 "<" [Newline("\n"), Whitespace("  ")] []
+                1: TOGI_JSX_NAME@296..303
+                  0: JSX_IDENT@296..303 "button" [] [Whitespace(" ")]
+                2: TOGI_JSX_ATTRIBUTE_LIST@303..339
+                  0: TOGI_JSX_ATTRIBUTE@303..339
+                    0: TOGI_JSX_NAME@303..310
+                      0: JSX_IDENT@303..310 "onClick" [] []
+                    1: TOGI_JSX_ATTRIBUTE_INITIALIZER_CLAUSE@310..339
+                      0: EQ@310..311 "=" [] []
+                      1: TOGI_JSX_EXPRESSION_ATTRIBUTE_VALUE@311..339
+                        0: L_CURLY@311..312 "{" [] []
+                        1: TOGI_CLOSURE_EXPRESSION@312..338
+                          0: FN_KW@312..314 "fn" [] []
+                          1: TOGI_PARAMETERS@314..317
+                            0: L_PAREN@314..315 "(" [] []
+                            1: TOGI_PARAMETER_LIST@315..315
+                            2: R_PAREN@315..317 ")" [] [Whitespace(" ")]
+                          2: TOGI_EXPRESSION_BODY@317..338
+                            0: EQ@317..319 "=" [] [Whitespace(" ")]
+                            1: TOGI_CALL_EXPRESSION@319..338
+                              0: TOGI_PATH_EXPRESSION@319..327
+                                0: TOGI_PATH_SEGMENT_LIST@319..327
+                                  0: TOGI_NAME@319..327
+                                    0: IDENT@319..327 "setCount" [] []
+                                1: (empty)
+                              1: TOGI_CALL_ARGUMENTS@327..338
+                                0: L_PAREN@327..328 "(" [] []
+                                1: TOGI_ARGUMENT_LIST@328..337
+                                  0: TOGI_BINARY_EXPRESSION@328..337
+                                    0: TOGI_PATH_EXPRESSION@328..334
+                                      0: TOGI_PATH_SEGMENT_LIST@328..334
+                                        0: TOGI_NAME@328..334
+                                          0: IDENT@328..334 "count" [] [Whitespace(" ")]
+                                      1: (empty)
+                                    1: PLUS@334..336 "+" [] [Whitespace(" ")]
+                                    2: TOGI_NUMBER_LITERAL_EXPRESSION@336..337
+                                      0: TOGI_NUMBER_LITERAL@336..337 "1" [] []
+                                2: R_PAREN@337..338 ")" [] []
+                        2: R_CURLY@338..339 "}" [] []
+                3: R_ANGLE@339..340 ">" [] []
+              1: TOGI_JSX_CHILD_LIST@340..370
+                0: TOGI_JSX_TEXT@340..345
+                  0: JSX_TEXT_LITERAL@340..345 "\n    " [] []
+                1: TOGI_JSX_EXPRESSION_CHILD@345..358
+                  0: L_CURLY@345..346 "{" [] []
+                  1: TOGI_MEMBER_EXPRESSION@346..357
+                    0: TOGI_PATH_EXPRESSION@346..351
+                      0: TOGI_PATH_SEGMENT_LIST@346..351
+                        0: TOGI_NAME@346..351
+                          0: IDENT@346..351 "props" [] []
+                      1: (empty)
+                    1: DOT@351..352 "." [] []
+                    2: TOGI_NAME@352..357
+                      0: IDENT@352..357 "label" [] []
+                    3: (empty)
+                  2: R_CURLY@357..358 "}" [] []
+                2: TOGI_JSX_TEXT@358..360
+                  0: JSX_TEXT_LITERAL@358..360 ": " [] []
+                3: TOGI_JSX_EXPRESSION_CHILD@360..367
+                  0: L_CURLY@360..361 "{" [] []
+                  1: TOGI_PATH_EXPRESSION@361..366
+                    0: TOGI_PATH_SEGMENT_LIST@361..366
+                      0: TOGI_NAME@361..366
+                        0: IDENT@361..366 "count" [] []
+                    1: (empty)
+                  2: R_CURLY@366..367 "}" [] []
+                4: TOGI_JSX_TEXT@367..370
+                  0: JSX_TEXT_LITERAL@367..370 "\n  " [] []
+              2: TOGI_JSX_CLOSING_ELEMENT@370..379
+                0: L_ANGLE@370..371 "<" [] []
+                1: SLASH@371..372 "/" [] []
+                2: TOGI_JSX_NAME@372..378
+                  0: JSX_IDENT@372..378 "button" [] []
+                3: R_ANGLE@378..379 ">" [] []
+        2: R_CURLY@379..381 "}" [Newline("\n")] []
+  1: EOF@381..382 "" [Newline("\n")] []

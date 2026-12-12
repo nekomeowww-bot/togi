@@ -1,0 +1,56 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn view() = <div>hi</span>\n"
+input_file: crates/togi_syntax/tests/fixtures/err/jsx_mismatched_closing.tgx
+---
+0: TOGI_MODULE@0..27
+  0: TOGI_ITEM_LIST@0..26
+    0: TOGI_FN_DECLARATION@0..26
+      0: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      1: TOGI_NAME@3..7
+        0: IDENT@3..7 "view" [] []
+      2: TOGI_PARAMETERS@7..10
+        0: L_PAREN@7..8 "(" [] []
+        1: TOGI_PARAMETER_LIST@8..8
+        2: R_PAREN@8..10 ")" [] [Whitespace(" ")]
+      3: TOGI_EXPRESSION_BODY@10..26
+        0: EQ@10..12 "=" [] [Whitespace(" ")]
+        1: TOGI_JSX_ELEMENT_EXPRESSION@12..26
+          0: TOGI_JSX_OPENING_ELEMENT@12..17
+            0: L_ANGLE@12..13 "<" [] []
+            1: TOGI_JSX_NAME@13..16
+              0: JSX_IDENT@13..16 "div" [] []
+            2: TOGI_JSX_ATTRIBUTE_LIST@16..16
+            3: R_ANGLE@16..17 ">" [] []
+          1: TOGI_JSX_CHILD_LIST@17..19
+            0: TOGI_JSX_TEXT@17..19
+              0: JSX_TEXT_LITERAL@17..19 "hi" [] []
+          2: TOGI_JSX_CLOSING_ELEMENT@19..26
+            0: L_ANGLE@19..20 "<" [] []
+            1: SLASH@20..21 "/" [] []
+            2: TOGI_JSX_NAME@21..25
+              0: JSX_IDENT@21..25 "span" [] []
+            3: R_ANGLE@25..26 ">" [] []
+  1: EOF@26..27 "" [Newline("\n")] []
+
+## Diagnostics
+
+jsx_mismatched_closing.tgx:1:20 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × expected closing tag `</div>` but found `</span>`
+  
+  > 1 │ fn view() = <div>hi</span>
+      │                    ^^^^^^^
+    2 │ 
+  
+  i opening tag
+  
+  > 1 │ fn view() = <div>hi</span>
+      │             ^^^^^
+    2 │ 
+  
+  i closing tag
+  
+  > 1 │ fn view() = <div>hi</span>
+      │                    ^^^^^^^
+    2 │

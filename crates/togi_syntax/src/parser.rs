@@ -8,7 +8,7 @@ use biome_parser::{
   token_source::Trivia,
 };
 
-use crate::{FileKind, TogiSyntaxKind, token_source::TogiTokenSource};
+use crate::{FileKind, TogiSyntaxKind, lexer::LexContext, token_source::TogiTokenSource};
 
 pub struct TogiParser<'source> {
   context: ParserContext<TogiSyntaxKind>,
@@ -44,14 +44,24 @@ impl<'source> TogiParser<'source> {
   }
 
   /// Whether JSX is allowed (`.tgx` only).
-  #[expect(dead_code, reason = "JSX parsing arrives with ticket 09")]
   pub const fn file_kind(&self) -> FileKind {
     self.file_kind
   }
 
   /// The kind of the `n`th non-trivia token from the current one.
-  pub fn lookahead(&self, n: usize) -> TogiSyntaxKind {
+  pub fn lookahead(&mut self, n: usize) -> TogiSyntaxKind {
     self.source.nth(n)
+  }
+
+  /// Re-lexes the current token as a dashed JSX name (`data-id`).
+  pub fn re_lex_jsx_ident(&mut self) -> TogiSyntaxKind {
+    self.source.re_lex_jsx_ident()
+  }
+
+  /// Re-lexes the current token in a new lexing context (JSX child text over
+  /// a regularly-lexed word, during opening-tag recovery).
+  pub fn re_lex_in_context(&mut self, context: LexContext) -> TogiSyntaxKind {
+    self.source.re_lex_in_context(context)
   }
 
   pub fn finish(

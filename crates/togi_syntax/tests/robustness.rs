@@ -67,7 +67,7 @@ proptest! {
   }
 
   #[test]
-  fn togi_flavoured_text(source in r"[fnletmuxyz_0-9 ()=:{}<>|.,'/*#@\n\t-]{0,80}") {
+  fn togi_flavoured_text(source in r#"[fnletmuxyz_0-9 ()=:{}<>|.,'"/*#@\n\t-]{0,80}"#) {
     assert_lossless(&source);
   }
 

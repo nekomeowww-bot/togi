@@ -1,0 +1,5 @@
+fn scene(geometry, material) = <THREE.Mesh geometry={geometry} material={material} />
+
+fn widget() = <Foo.Bar.Baz>content</Foo.Bar.Baz>
+
+fn icon() = <svg:path xml:lang="en" d="M0 0" />

@@ -17,6 +17,7 @@ use biome_parser::{
 };
 
 use super::{
+  jsx::{is_jsx_start, parse_jsx_tag},
   list::Delimited,
   parse_block,
   parse_function_body,
@@ -229,6 +230,7 @@ fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
     T!['{'] => parse_record(p),
     T![fn] if p.lookahead(1) == T!['('] => parse_closure(p),
     T![new] => parse_new(p),
+    T![<] if is_jsx_start(p) => parse_jsx_tag(p, true),
     T![if] => parse_if_expression(p),
     ERROR_TOKEN => literal(p, TOGI_BOGUS_EXPRESSION), // the lexer already reported it
     _ => return Absent,
@@ -237,7 +239,7 @@ fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
 }
 
 /// A node holding exactly the current token.
-fn literal(p: &mut TogiParser, kind: TogiSyntaxKind) -> CompletedMarker {
+pub(super) fn literal(p: &mut TogiParser, kind: TogiSyntaxKind) -> CompletedMarker {
   let m = p.start();
   p.bump_any();
   m.complete(p, kind)
@@ -245,7 +247,7 @@ fn literal(p: &mut TogiParser, kind: TogiSyntaxKind) -> CompletedMarker {
 
 /// `'text {expr} text'`; the lexer splits it into a head, middle chunks and a
 /// tail.
-fn parse_template(p: &mut TogiParser) -> CompletedMarker {
+pub(super) fn parse_template(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(TOGI_STRING_HEAD);
   let elements = p.start();

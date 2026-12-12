@@ -596,6 +596,530 @@ impl SyntaxFactory for TogiSyntaxFactory {
         }
         slots.into_node(TOGI_INDEX_EXPRESSION, children)
       },
+      TOGI_JSX_ATTRIBUTE => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<2usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if AnyTogiJsxTagName::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiJsxAttributeInitializerClause::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_JSX_ATTRIBUTE.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_JSX_ATTRIBUTE, children)
+      },
+      TOGI_JSX_ATTRIBUTE_INITIALIZER_CLAUSE => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<2usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [=] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if AnyTogiJsxAttributeValue::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_JSX_ATTRIBUTE_INITIALIZER_CLAUSE.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_JSX_ATTRIBUTE_INITIALIZER_CLAUSE, children)
+      },
+      TOGI_JSX_CLOSING_ELEMENT => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<4usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [<] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [/] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if AnyTogiJsxTagName::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [>] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_JSX_CLOSING_ELEMENT.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_JSX_CLOSING_ELEMENT, children)
+      },
+      TOGI_JSX_CLOSING_FRAGMENT => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [<] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [/] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [>] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_JSX_CLOSING_FRAGMENT.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_JSX_CLOSING_FRAGMENT, children)
+      },
+      TOGI_JSX_ELEMENT_EXPRESSION => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if TogiJsxOpeningElement::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiJsxChildList::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiJsxClosingElement::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_JSX_ELEMENT_EXPRESSION.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_JSX_ELEMENT_EXPRESSION, children)
+      },
+      TOGI_JSX_EXPRESSION_ATTRIBUTE_VALUE => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['{'] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if AnyTogiExpression::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['}'] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_JSX_EXPRESSION_ATTRIBUTE_VALUE.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_JSX_EXPRESSION_ATTRIBUTE_VALUE, children)
+      },
+      TOGI_JSX_EXPRESSION_CHILD => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['{'] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if AnyTogiExpression::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['}'] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_JSX_EXPRESSION_CHILD.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_JSX_EXPRESSION_CHILD, children)
+      },
+      TOGI_JSX_FRAGMENT_EXPRESSION => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if TogiJsxOpeningFragment::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiJsxChildList::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiJsxClosingFragment::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_JSX_FRAGMENT_EXPRESSION.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_JSX_FRAGMENT_EXPRESSION, children)
+      },
+      TOGI_JSX_MEMBER_NAME => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if AnyTogiJsxTagName::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [.] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiJsxName::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_JSX_MEMBER_NAME.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_JSX_MEMBER_NAME, children)
+      },
+      TOGI_JSX_NAME => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<1usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == JSX_IDENT {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(TOGI_JSX_NAME.to_bogus(), children.into_iter().map(Some));
+        }
+        slots.into_node(TOGI_JSX_NAME, children)
+      },
+      TOGI_JSX_NAMESPACE_NAME => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if TogiJsxName::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [:] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiJsxName::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_JSX_NAMESPACE_NAME.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_JSX_NAMESPACE_NAME, children)
+      },
+      TOGI_JSX_OPENING_ELEMENT => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<4usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [<] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if AnyTogiJsxTagName::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiJsxAttributeList::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [>] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_JSX_OPENING_ELEMENT.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_JSX_OPENING_ELEMENT, children)
+      },
+      TOGI_JSX_OPENING_FRAGMENT => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<2usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [<] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [>] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_JSX_OPENING_FRAGMENT.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_JSX_OPENING_FRAGMENT, children)
+      },
+      TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<5usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [<] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if AnyTogiJsxTagName::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiJsxAttributeList::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [/] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [>] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION, children)
+      },
+      TOGI_JSX_SPREAD_ATTRIBUTE => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<4usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['{'] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T ! [...] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if AnyTogiExpression::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['}'] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_JSX_SPREAD_ATTRIBUTE.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_JSX_SPREAD_ATTRIBUTE, children)
+      },
+      TOGI_JSX_STRING => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<1usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == JSX_STRING_LITERAL {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(TOGI_JSX_STRING.to_bogus(), children.into_iter().map(Some));
+        }
+        slots.into_node(TOGI_JSX_STRING, children)
+      },
+      TOGI_JSX_TEXT => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<1usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == JSX_TEXT_LITERAL {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(TOGI_JSX_TEXT.to_bogus(), children.into_iter().map(Some));
+        }
+        slots.into_node(TOGI_JSX_TEXT, children)
+      },
       TOGI_LET_CONDITION => {
         let mut elements = (&children).into_iter();
         let mut slots: RawNodeSlots<4usize> = RawNodeSlots::default();
@@ -1595,6 +2119,9 @@ impl SyntaxFactory for TogiSyntaxFactory {
       TOGI_ARRAY_ELEMENT_LIST =>
         Self::make_separated_list_syntax(kind, children, AnyTogiExpression::can_cast, T ! [,], true),
       TOGI_ITEM_LIST => Self::make_node_list_syntax(kind, children, AnyTogiItem::can_cast),
+      TOGI_JSX_ATTRIBUTE_LIST =>
+        Self::make_node_list_syntax(kind, children, AnyTogiJsxAttribute::can_cast),
+      TOGI_JSX_CHILD_LIST => Self::make_node_list_syntax(kind, children, AnyTogiJsxChild::can_cast),
       TOGI_PARAMETER_LIST =>
         Self::make_separated_list_syntax(kind, children, TogiParameter::can_cast, T ! [,], true),
       TOGI_PATH_SEGMENT_LIST => Self::make_separated_list_syntax(

@@ -885,6 +885,815 @@ pub struct TogiIndexExpressionFields {
   pub r_brack_token: SyntaxResult<SyntaxToken>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxAttribute {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxAttribute {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxAttributeFields {
+    TogiJsxAttributeFields {
+      name: self.name(),
+      initializer: self.initializer(),
+    }
+  }
+
+  pub fn name(&self) -> SyntaxResult<AnyTogiJsxTagName> {
+    support::required_node(&self.syntax, 0usize)
+  }
+
+  pub fn initializer(&self) -> Option<TogiJsxAttributeInitializerClause> {
+    support::node(&self.syntax, 1usize)
+  }
+}
+impl Serialize for TogiJsxAttribute {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxAttributeFields {
+  pub name: SyntaxResult<AnyTogiJsxTagName>,
+  pub initializer: Option<TogiJsxAttributeInitializerClause>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxAttributeInitializerClause {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxAttributeInitializerClause {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxAttributeInitializerClauseFields {
+    TogiJsxAttributeInitializerClauseFields {
+      eq_token: self.eq_token(),
+      value: self.value(),
+    }
+  }
+
+  pub fn eq_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn value(&self) -> SyntaxResult<AnyTogiJsxAttributeValue> {
+    support::required_node(&self.syntax, 1usize)
+  }
+}
+impl Serialize for TogiJsxAttributeInitializerClause {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxAttributeInitializerClauseFields {
+  pub eq_token: SyntaxResult<SyntaxToken>,
+  pub value: SyntaxResult<AnyTogiJsxAttributeValue>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxClosingElement {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxClosingElement {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxClosingElementFields {
+    TogiJsxClosingElementFields {
+      l_angle_token: self.l_angle_token(),
+      slash_token: self.slash_token(),
+      name: self.name(),
+      r_angle_token: self.r_angle_token(),
+    }
+  }
+
+  pub fn l_angle_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn slash_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 1usize)
+  }
+
+  pub fn name(&self) -> Option<AnyTogiJsxTagName> {
+    support::node(&self.syntax, 2usize)
+  }
+
+  pub fn r_angle_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 3usize)
+  }
+}
+impl Serialize for TogiJsxClosingElement {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxClosingElementFields {
+  pub l_angle_token: SyntaxResult<SyntaxToken>,
+  pub slash_token: SyntaxResult<SyntaxToken>,
+  pub name: Option<AnyTogiJsxTagName>,
+  pub r_angle_token: SyntaxResult<SyntaxToken>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxClosingFragment {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxClosingFragment {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxClosingFragmentFields {
+    TogiJsxClosingFragmentFields {
+      l_angle_token: self.l_angle_token(),
+      slash_token: self.slash_token(),
+      r_angle_token: self.r_angle_token(),
+    }
+  }
+
+  pub fn l_angle_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn slash_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 1usize)
+  }
+
+  pub fn r_angle_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 2usize)
+  }
+}
+impl Serialize for TogiJsxClosingFragment {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxClosingFragmentFields {
+  pub l_angle_token: SyntaxResult<SyntaxToken>,
+  pub slash_token: SyntaxResult<SyntaxToken>,
+  pub r_angle_token: SyntaxResult<SyntaxToken>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxElementExpression {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxElementExpression {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxElementExpressionFields {
+    TogiJsxElementExpressionFields {
+      opening_tag: self.opening_tag(),
+      children: self.children(),
+      closing_tag: self.closing_tag(),
+    }
+  }
+
+  pub fn opening_tag(&self) -> SyntaxResult<TogiJsxOpeningElement> {
+    support::required_node(&self.syntax, 0usize)
+  }
+
+  pub fn children(&self) -> TogiJsxChildList {
+    support::list(&self.syntax, 1usize)
+  }
+
+  pub fn closing_tag(&self) -> SyntaxResult<TogiJsxClosingElement> {
+    support::required_node(&self.syntax, 2usize)
+  }
+}
+impl Serialize for TogiJsxElementExpression {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxElementExpressionFields {
+  pub opening_tag: SyntaxResult<TogiJsxOpeningElement>,
+  pub children: TogiJsxChildList,
+  pub closing_tag: SyntaxResult<TogiJsxClosingElement>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxExpressionAttributeValue {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxExpressionAttributeValue {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxExpressionAttributeValueFields {
+    TogiJsxExpressionAttributeValueFields {
+      l_curly_token: self.l_curly_token(),
+      expression: self.expression(),
+      r_curly_token: self.r_curly_token(),
+    }
+  }
+
+  pub fn l_curly_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn expression(&self) -> SyntaxResult<AnyTogiExpression> {
+    support::required_node(&self.syntax, 1usize)
+  }
+
+  pub fn r_curly_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 2usize)
+  }
+}
+impl Serialize for TogiJsxExpressionAttributeValue {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxExpressionAttributeValueFields {
+  pub l_curly_token: SyntaxResult<SyntaxToken>,
+  pub expression: SyntaxResult<AnyTogiExpression>,
+  pub r_curly_token: SyntaxResult<SyntaxToken>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxExpressionChild {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxExpressionChild {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxExpressionChildFields {
+    TogiJsxExpressionChildFields {
+      l_curly_token: self.l_curly_token(),
+      expression: self.expression(),
+      r_curly_token: self.r_curly_token(),
+    }
+  }
+
+  pub fn l_curly_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn expression(&self) -> Option<AnyTogiExpression> {
+    support::node(&self.syntax, 1usize)
+  }
+
+  pub fn r_curly_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 2usize)
+  }
+}
+impl Serialize for TogiJsxExpressionChild {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxExpressionChildFields {
+  pub l_curly_token: SyntaxResult<SyntaxToken>,
+  pub expression: Option<AnyTogiExpression>,
+  pub r_curly_token: SyntaxResult<SyntaxToken>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxFragmentExpression {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxFragmentExpression {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxFragmentExpressionFields {
+    TogiJsxFragmentExpressionFields {
+      opening_tag: self.opening_tag(),
+      children: self.children(),
+      closing_tag: self.closing_tag(),
+    }
+  }
+
+  pub fn opening_tag(&self) -> SyntaxResult<TogiJsxOpeningFragment> {
+    support::required_node(&self.syntax, 0usize)
+  }
+
+  pub fn children(&self) -> TogiJsxChildList {
+    support::list(&self.syntax, 1usize)
+  }
+
+  pub fn closing_tag(&self) -> SyntaxResult<TogiJsxClosingFragment> {
+    support::required_node(&self.syntax, 2usize)
+  }
+}
+impl Serialize for TogiJsxFragmentExpression {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxFragmentExpressionFields {
+  pub opening_tag: SyntaxResult<TogiJsxOpeningFragment>,
+  pub children: TogiJsxChildList,
+  pub closing_tag: SyntaxResult<TogiJsxClosingFragment>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxMemberName {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxMemberName {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxMemberNameFields {
+    TogiJsxMemberNameFields {
+      object: self.object(),
+      dot_token: self.dot_token(),
+      member: self.member(),
+    }
+  }
+
+  pub fn object(&self) -> SyntaxResult<AnyTogiJsxTagName> {
+    support::required_node(&self.syntax, 0usize)
+  }
+
+  pub fn dot_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 1usize)
+  }
+
+  pub fn member(&self) -> SyntaxResult<TogiJsxName> {
+    support::required_node(&self.syntax, 2usize)
+  }
+}
+impl Serialize for TogiJsxMemberName {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxMemberNameFields {
+  pub object: SyntaxResult<AnyTogiJsxTagName>,
+  pub dot_token: SyntaxResult<SyntaxToken>,
+  pub member: SyntaxResult<TogiJsxName>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxName {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxName {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxNameFields {
+    TogiJsxNameFields {
+      value_token: self.value_token(),
+    }
+  }
+
+  pub fn value_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+}
+impl Serialize for TogiJsxName {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxNameFields {
+  pub value_token: SyntaxResult<SyntaxToken>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxNamespaceName {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxNamespaceName {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxNamespaceNameFields {
+    TogiJsxNamespaceNameFields {
+      namespace: self.namespace(),
+      colon_token: self.colon_token(),
+      name: self.name(),
+    }
+  }
+
+  pub fn namespace(&self) -> SyntaxResult<TogiJsxName> {
+    support::required_node(&self.syntax, 0usize)
+  }
+
+  pub fn colon_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 1usize)
+  }
+
+  pub fn name(&self) -> SyntaxResult<TogiJsxName> {
+    support::required_node(&self.syntax, 2usize)
+  }
+}
+impl Serialize for TogiJsxNamespaceName {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxNamespaceNameFields {
+  pub namespace: SyntaxResult<TogiJsxName>,
+  pub colon_token: SyntaxResult<SyntaxToken>,
+  pub name: SyntaxResult<TogiJsxName>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxOpeningElement {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxOpeningElement {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxOpeningElementFields {
+    TogiJsxOpeningElementFields {
+      l_angle_token: self.l_angle_token(),
+      name: self.name(),
+      attributes: self.attributes(),
+      r_angle_token: self.r_angle_token(),
+    }
+  }
+
+  pub fn l_angle_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn name(&self) -> SyntaxResult<AnyTogiJsxTagName> {
+    support::required_node(&self.syntax, 1usize)
+  }
+
+  pub fn attributes(&self) -> TogiJsxAttributeList {
+    support::list(&self.syntax, 2usize)
+  }
+
+  pub fn r_angle_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 3usize)
+  }
+}
+impl Serialize for TogiJsxOpeningElement {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxOpeningElementFields {
+  pub l_angle_token: SyntaxResult<SyntaxToken>,
+  pub name: SyntaxResult<AnyTogiJsxTagName>,
+  pub attributes: TogiJsxAttributeList,
+  pub r_angle_token: SyntaxResult<SyntaxToken>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxOpeningFragment {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxOpeningFragment {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxOpeningFragmentFields {
+    TogiJsxOpeningFragmentFields {
+      l_angle_token: self.l_angle_token(),
+      r_angle_token: self.r_angle_token(),
+    }
+  }
+
+  pub fn l_angle_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn r_angle_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 1usize)
+  }
+}
+impl Serialize for TogiJsxOpeningFragment {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxOpeningFragmentFields {
+  pub l_angle_token: SyntaxResult<SyntaxToken>,
+  pub r_angle_token: SyntaxResult<SyntaxToken>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxSelfClosingElementExpression {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxSelfClosingElementExpression {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxSelfClosingElementExpressionFields {
+    TogiJsxSelfClosingElementExpressionFields {
+      l_angle_token: self.l_angle_token(),
+      name: self.name(),
+      attributes: self.attributes(),
+      slash_token: self.slash_token(),
+      r_angle_token: self.r_angle_token(),
+    }
+  }
+
+  pub fn l_angle_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn name(&self) -> SyntaxResult<AnyTogiJsxTagName> {
+    support::required_node(&self.syntax, 1usize)
+  }
+
+  pub fn attributes(&self) -> TogiJsxAttributeList {
+    support::list(&self.syntax, 2usize)
+  }
+
+  pub fn slash_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 3usize)
+  }
+
+  pub fn r_angle_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 4usize)
+  }
+}
+impl Serialize for TogiJsxSelfClosingElementExpression {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxSelfClosingElementExpressionFields {
+  pub l_angle_token: SyntaxResult<SyntaxToken>,
+  pub name: SyntaxResult<AnyTogiJsxTagName>,
+  pub attributes: TogiJsxAttributeList,
+  pub slash_token: SyntaxResult<SyntaxToken>,
+  pub r_angle_token: SyntaxResult<SyntaxToken>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxSpreadAttribute {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxSpreadAttribute {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxSpreadAttributeFields {
+    TogiJsxSpreadAttributeFields {
+      l_curly_token: self.l_curly_token(),
+      dot3_token: self.dot3_token(),
+      argument: self.argument(),
+      r_curly_token: self.r_curly_token(),
+    }
+  }
+
+  pub fn l_curly_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn dot3_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 1usize)
+  }
+
+  pub fn argument(&self) -> Option<AnyTogiExpression> {
+    support::node(&self.syntax, 2usize)
+  }
+
+  pub fn r_curly_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 3usize)
+  }
+}
+impl Serialize for TogiJsxSpreadAttribute {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxSpreadAttributeFields {
+  pub l_curly_token: SyntaxResult<SyntaxToken>,
+  pub dot3_token: SyntaxResult<SyntaxToken>,
+  pub argument: Option<AnyTogiExpression>,
+  pub r_curly_token: SyntaxResult<SyntaxToken>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxString {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxString {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxStringFields {
+    TogiJsxStringFields {
+      value_token: self.value_token(),
+    }
+  }
+
+  pub fn value_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+}
+impl Serialize for TogiJsxString {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxStringFields {
+  pub value_token: SyntaxResult<SyntaxToken>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiJsxText {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiJsxText {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiJsxTextFields {
+    TogiJsxTextFields {
+      value_token: self.value_token(),
+    }
+  }
+
+  pub fn value_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+}
+impl Serialize for TogiJsxText {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiJsxTextFields {
+  pub value_token: SyntaxResult<SyntaxToken>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiLetCondition {
   pub(crate) syntax: SyntaxNode,
 }
@@ -2528,6 +3337,9 @@ pub enum AnyTogiExpression {
   TogiClosureExpression(TogiClosureExpression),
   TogiIfExpression(TogiIfExpression),
   TogiIndexExpression(TogiIndexExpression),
+  TogiJsxElementExpression(TogiJsxElementExpression),
+  TogiJsxFragmentExpression(TogiJsxFragmentExpression),
+  TogiJsxSelfClosingElementExpression(TogiJsxSelfClosingElementExpression),
   TogiMemberExpression(TogiMemberExpression),
   TogiNewExpression(TogiNewExpression),
   TogiNumberLiteralExpression(TogiNumberLiteralExpression),
@@ -2603,6 +3415,29 @@ impl AnyTogiExpression {
   pub fn as_togi_index_expression(&self) -> Option<&TogiIndexExpression> {
     match &self {
       AnyTogiExpression::TogiIndexExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_jsx_element_expression(&self) -> Option<&TogiJsxElementExpression> {
+    match &self {
+      AnyTogiExpression::TogiJsxElementExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_jsx_fragment_expression(&self) -> Option<&TogiJsxFragmentExpression> {
+    match &self {
+      AnyTogiExpression::TogiJsxFragmentExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_jsx_self_closing_element_expression(
+    &self,
+  ) -> Option<&TogiJsxSelfClosingElementExpression> {
+    match &self {
+      AnyTogiExpression::TogiJsxSelfClosingElementExpression(item) => Some(item),
       _ => None,
     }
   }
@@ -2761,6 +3596,162 @@ impl AnyTogiItem {
   pub fn as_togi_fn_declaration(&self) -> Option<&TogiFnDeclaration> {
     match &self {
       AnyTogiItem::TogiFnDeclaration(item) => Some(item),
+      _ => None,
+    }
+  }
+}
+#[derive(Clone, PartialEq, Eq, Hash, Serialize)]
+pub enum AnyTogiJsxAttribute {
+  TogiJsxAttribute(TogiJsxAttribute),
+  TogiJsxSpreadAttribute(TogiJsxSpreadAttribute),
+}
+impl AnyTogiJsxAttribute {
+  pub fn as_togi_jsx_attribute(&self) -> Option<&TogiJsxAttribute> {
+    match &self {
+      AnyTogiJsxAttribute::TogiJsxAttribute(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_jsx_spread_attribute(&self) -> Option<&TogiJsxSpreadAttribute> {
+    match &self {
+      AnyTogiJsxAttribute::TogiJsxSpreadAttribute(item) => Some(item),
+      _ => None,
+    }
+  }
+}
+#[derive(Clone, PartialEq, Eq, Hash, Serialize)]
+pub enum AnyTogiJsxAttributeValue {
+  TogiJsxElementExpression(TogiJsxElementExpression),
+  TogiJsxExpressionAttributeValue(TogiJsxExpressionAttributeValue),
+  TogiJsxFragmentExpression(TogiJsxFragmentExpression),
+  TogiJsxSelfClosingElementExpression(TogiJsxSelfClosingElementExpression),
+  TogiJsxString(TogiJsxString),
+  TogiStringLiteralExpression(TogiStringLiteralExpression),
+  TogiTemplateExpression(TogiTemplateExpression),
+}
+impl AnyTogiJsxAttributeValue {
+  pub fn as_togi_jsx_element_expression(&self) -> Option<&TogiJsxElementExpression> {
+    match &self {
+      AnyTogiJsxAttributeValue::TogiJsxElementExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_jsx_expression_attribute_value(&self) -> Option<&TogiJsxExpressionAttributeValue> {
+    match &self {
+      AnyTogiJsxAttributeValue::TogiJsxExpressionAttributeValue(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_jsx_fragment_expression(&self) -> Option<&TogiJsxFragmentExpression> {
+    match &self {
+      AnyTogiJsxAttributeValue::TogiJsxFragmentExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_jsx_self_closing_element_expression(
+    &self,
+  ) -> Option<&TogiJsxSelfClosingElementExpression> {
+    match &self {
+      AnyTogiJsxAttributeValue::TogiJsxSelfClosingElementExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_jsx_string(&self) -> Option<&TogiJsxString> {
+    match &self {
+      AnyTogiJsxAttributeValue::TogiJsxString(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_string_literal_expression(&self) -> Option<&TogiStringLiteralExpression> {
+    match &self {
+      AnyTogiJsxAttributeValue::TogiStringLiteralExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_template_expression(&self) -> Option<&TogiTemplateExpression> {
+    match &self {
+      AnyTogiJsxAttributeValue::TogiTemplateExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+}
+#[derive(Clone, PartialEq, Eq, Hash, Serialize)]
+pub enum AnyTogiJsxChild {
+  TogiJsxElementExpression(TogiJsxElementExpression),
+  TogiJsxExpressionChild(TogiJsxExpressionChild),
+  TogiJsxFragmentExpression(TogiJsxFragmentExpression),
+  TogiJsxSelfClosingElementExpression(TogiJsxSelfClosingElementExpression),
+  TogiJsxText(TogiJsxText),
+}
+impl AnyTogiJsxChild {
+  pub fn as_togi_jsx_element_expression(&self) -> Option<&TogiJsxElementExpression> {
+    match &self {
+      AnyTogiJsxChild::TogiJsxElementExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_jsx_expression_child(&self) -> Option<&TogiJsxExpressionChild> {
+    match &self {
+      AnyTogiJsxChild::TogiJsxExpressionChild(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_jsx_fragment_expression(&self) -> Option<&TogiJsxFragmentExpression> {
+    match &self {
+      AnyTogiJsxChild::TogiJsxFragmentExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_jsx_self_closing_element_expression(
+    &self,
+  ) -> Option<&TogiJsxSelfClosingElementExpression> {
+    match &self {
+      AnyTogiJsxChild::TogiJsxSelfClosingElementExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_jsx_text(&self) -> Option<&TogiJsxText> {
+    match &self {
+      AnyTogiJsxChild::TogiJsxText(item) => Some(item),
+      _ => None,
+    }
+  }
+}
+#[derive(Clone, PartialEq, Eq, Hash, Serialize)]
+pub enum AnyTogiJsxTagName {
+  TogiJsxMemberName(TogiJsxMemberName),
+  TogiJsxName(TogiJsxName),
+  TogiJsxNamespaceName(TogiJsxNamespaceName),
+}
+impl AnyTogiJsxTagName {
+  pub fn as_togi_jsx_member_name(&self) -> Option<&TogiJsxMemberName> {
+    match &self {
+      AnyTogiJsxTagName::TogiJsxMemberName(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_jsx_name(&self) -> Option<&TogiJsxName> {
+    match &self {
+      AnyTogiJsxTagName::TogiJsxName(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_jsx_namespace_name(&self) -> Option<&TogiJsxNamespaceName> {
+    match &self {
+      AnyTogiJsxTagName::TogiJsxNamespaceName(item) => Some(item),
       _ => None,
     }
   }
@@ -3779,6 +4770,855 @@ impl From<TogiIndexExpression> for SyntaxNode {
 }
 impl From<TogiIndexExpression> for SyntaxElement {
   fn from(n: TogiIndexExpression) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxAttribute {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_ATTRIBUTE as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_ATTRIBUTE
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxAttribute {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxAttribute")
+      .field("name", &support::DebugSyntaxResult(self.name()))
+      .field(
+        "initializer",
+        &support::DebugOptionalElement(self.initializer()),
+      )
+      .finish()
+  }
+}
+impl From<TogiJsxAttribute> for SyntaxNode {
+  fn from(n: TogiJsxAttribute) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxAttribute> for SyntaxElement {
+  fn from(n: TogiJsxAttribute) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxAttributeInitializerClause {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_ATTRIBUTE_INITIALIZER_CLAUSE as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_ATTRIBUTE_INITIALIZER_CLAUSE
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxAttributeInitializerClause {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxAttributeInitializerClause")
+      .field("eq_token", &support::DebugSyntaxResult(self.eq_token()))
+      .field("value", &support::DebugSyntaxResult(self.value()))
+      .finish()
+  }
+}
+impl From<TogiJsxAttributeInitializerClause> for SyntaxNode {
+  fn from(n: TogiJsxAttributeInitializerClause) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxAttributeInitializerClause> for SyntaxElement {
+  fn from(n: TogiJsxAttributeInitializerClause) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxClosingElement {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_CLOSING_ELEMENT as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_CLOSING_ELEMENT
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxClosingElement {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxClosingElement")
+      .field(
+        "l_angle_token",
+        &support::DebugSyntaxResult(self.l_angle_token()),
+      )
+      .field(
+        "slash_token",
+        &support::DebugSyntaxResult(self.slash_token()),
+      )
+      .field("name", &support::DebugOptionalElement(self.name()))
+      .field(
+        "r_angle_token",
+        &support::DebugSyntaxResult(self.r_angle_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiJsxClosingElement> for SyntaxNode {
+  fn from(n: TogiJsxClosingElement) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxClosingElement> for SyntaxElement {
+  fn from(n: TogiJsxClosingElement) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxClosingFragment {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_CLOSING_FRAGMENT as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_CLOSING_FRAGMENT
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxClosingFragment {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxClosingFragment")
+      .field(
+        "l_angle_token",
+        &support::DebugSyntaxResult(self.l_angle_token()),
+      )
+      .field(
+        "slash_token",
+        &support::DebugSyntaxResult(self.slash_token()),
+      )
+      .field(
+        "r_angle_token",
+        &support::DebugSyntaxResult(self.r_angle_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiJsxClosingFragment> for SyntaxNode {
+  fn from(n: TogiJsxClosingFragment) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxClosingFragment> for SyntaxElement {
+  fn from(n: TogiJsxClosingFragment) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxElementExpression {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_ELEMENT_EXPRESSION as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_ELEMENT_EXPRESSION
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxElementExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxElementExpression")
+      .field(
+        "opening_tag",
+        &support::DebugSyntaxResult(self.opening_tag()),
+      )
+      .field("children", &self.children())
+      .field(
+        "closing_tag",
+        &support::DebugSyntaxResult(self.closing_tag()),
+      )
+      .finish()
+  }
+}
+impl From<TogiJsxElementExpression> for SyntaxNode {
+  fn from(n: TogiJsxElementExpression) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxElementExpression> for SyntaxElement {
+  fn from(n: TogiJsxElementExpression) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxExpressionAttributeValue {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_EXPRESSION_ATTRIBUTE_VALUE as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_EXPRESSION_ATTRIBUTE_VALUE
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxExpressionAttributeValue {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxExpressionAttributeValue")
+      .field(
+        "l_curly_token",
+        &support::DebugSyntaxResult(self.l_curly_token()),
+      )
+      .field("expression", &support::DebugSyntaxResult(self.expression()))
+      .field(
+        "r_curly_token",
+        &support::DebugSyntaxResult(self.r_curly_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiJsxExpressionAttributeValue> for SyntaxNode {
+  fn from(n: TogiJsxExpressionAttributeValue) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxExpressionAttributeValue> for SyntaxElement {
+  fn from(n: TogiJsxExpressionAttributeValue) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxExpressionChild {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_EXPRESSION_CHILD as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_EXPRESSION_CHILD
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxExpressionChild {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxExpressionChild")
+      .field(
+        "l_curly_token",
+        &support::DebugSyntaxResult(self.l_curly_token()),
+      )
+      .field(
+        "expression",
+        &support::DebugOptionalElement(self.expression()),
+      )
+      .field(
+        "r_curly_token",
+        &support::DebugSyntaxResult(self.r_curly_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiJsxExpressionChild> for SyntaxNode {
+  fn from(n: TogiJsxExpressionChild) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxExpressionChild> for SyntaxElement {
+  fn from(n: TogiJsxExpressionChild) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxFragmentExpression {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_FRAGMENT_EXPRESSION as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_FRAGMENT_EXPRESSION
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxFragmentExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxFragmentExpression")
+      .field(
+        "opening_tag",
+        &support::DebugSyntaxResult(self.opening_tag()),
+      )
+      .field("children", &self.children())
+      .field(
+        "closing_tag",
+        &support::DebugSyntaxResult(self.closing_tag()),
+      )
+      .finish()
+  }
+}
+impl From<TogiJsxFragmentExpression> for SyntaxNode {
+  fn from(n: TogiJsxFragmentExpression) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxFragmentExpression> for SyntaxElement {
+  fn from(n: TogiJsxFragmentExpression) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxMemberName {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_MEMBER_NAME as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_MEMBER_NAME
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxMemberName {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxMemberName")
+      .field("object", &support::DebugSyntaxResult(self.object()))
+      .field("dot_token", &support::DebugSyntaxResult(self.dot_token()))
+      .field("member", &support::DebugSyntaxResult(self.member()))
+      .finish()
+  }
+}
+impl From<TogiJsxMemberName> for SyntaxNode {
+  fn from(n: TogiJsxMemberName) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxMemberName> for SyntaxElement {
+  fn from(n: TogiJsxMemberName) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxName {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_NAME as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_NAME
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxName {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxName")
+      .field(
+        "value_token",
+        &support::DebugSyntaxResult(self.value_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiJsxName> for SyntaxNode {
+  fn from(n: TogiJsxName) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxName> for SyntaxElement {
+  fn from(n: TogiJsxName) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxNamespaceName {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_NAMESPACE_NAME as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_NAMESPACE_NAME
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxNamespaceName {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxNamespaceName")
+      .field("namespace", &support::DebugSyntaxResult(self.namespace()))
+      .field(
+        "colon_token",
+        &support::DebugSyntaxResult(self.colon_token()),
+      )
+      .field("name", &support::DebugSyntaxResult(self.name()))
+      .finish()
+  }
+}
+impl From<TogiJsxNamespaceName> for SyntaxNode {
+  fn from(n: TogiJsxNamespaceName) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxNamespaceName> for SyntaxElement {
+  fn from(n: TogiJsxNamespaceName) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxOpeningElement {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_OPENING_ELEMENT as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_OPENING_ELEMENT
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxOpeningElement {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxOpeningElement")
+      .field(
+        "l_angle_token",
+        &support::DebugSyntaxResult(self.l_angle_token()),
+      )
+      .field("name", &support::DebugSyntaxResult(self.name()))
+      .field("attributes", &self.attributes())
+      .field(
+        "r_angle_token",
+        &support::DebugSyntaxResult(self.r_angle_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiJsxOpeningElement> for SyntaxNode {
+  fn from(n: TogiJsxOpeningElement) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxOpeningElement> for SyntaxElement {
+  fn from(n: TogiJsxOpeningElement) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxOpeningFragment {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_OPENING_FRAGMENT as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_OPENING_FRAGMENT
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxOpeningFragment {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxOpeningFragment")
+      .field(
+        "l_angle_token",
+        &support::DebugSyntaxResult(self.l_angle_token()),
+      )
+      .field(
+        "r_angle_token",
+        &support::DebugSyntaxResult(self.r_angle_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiJsxOpeningFragment> for SyntaxNode {
+  fn from(n: TogiJsxOpeningFragment) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxOpeningFragment> for SyntaxElement {
+  fn from(n: TogiJsxOpeningFragment) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxSelfClosingElementExpression {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> = SyntaxKindSet::from_raw(RawSyntaxKind(
+    TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION as u16,
+  ));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxSelfClosingElementExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxSelfClosingElementExpression")
+      .field(
+        "l_angle_token",
+        &support::DebugSyntaxResult(self.l_angle_token()),
+      )
+      .field("name", &support::DebugSyntaxResult(self.name()))
+      .field("attributes", &self.attributes())
+      .field(
+        "slash_token",
+        &support::DebugSyntaxResult(self.slash_token()),
+      )
+      .field(
+        "r_angle_token",
+        &support::DebugSyntaxResult(self.r_angle_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiJsxSelfClosingElementExpression> for SyntaxNode {
+  fn from(n: TogiJsxSelfClosingElementExpression) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxSelfClosingElementExpression> for SyntaxElement {
+  fn from(n: TogiJsxSelfClosingElementExpression) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxSpreadAttribute {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_SPREAD_ATTRIBUTE as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_SPREAD_ATTRIBUTE
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxSpreadAttribute {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxSpreadAttribute")
+      .field(
+        "l_curly_token",
+        &support::DebugSyntaxResult(self.l_curly_token()),
+      )
+      .field("dot3_token", &support::DebugSyntaxResult(self.dot3_token()))
+      .field("argument", &support::DebugOptionalElement(self.argument()))
+      .field(
+        "r_curly_token",
+        &support::DebugSyntaxResult(self.r_curly_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiJsxSpreadAttribute> for SyntaxNode {
+  fn from(n: TogiJsxSpreadAttribute) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxSpreadAttribute> for SyntaxElement {
+  fn from(n: TogiJsxSpreadAttribute) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxString {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_STRING as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_STRING
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxString {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxString")
+      .field(
+        "value_token",
+        &support::DebugSyntaxResult(self.value_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiJsxString> for SyntaxNode {
+  fn from(n: TogiJsxString) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxString> for SyntaxElement {
+  fn from(n: TogiJsxString) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiJsxText {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_TEXT as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_TEXT
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiJsxText {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiJsxText")
+      .field(
+        "value_token",
+        &support::DebugSyntaxResult(self.value_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiJsxText> for SyntaxNode {
+  fn from(n: TogiJsxText) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiJsxText> for SyntaxElement {
+  fn from(n: TogiJsxText) -> SyntaxElement {
     n.syntax.into()
   }
 }
@@ -5614,6 +7454,21 @@ impl From<TogiIndexExpression> for AnyTogiExpression {
     AnyTogiExpression::TogiIndexExpression(node)
   }
 }
+impl From<TogiJsxElementExpression> for AnyTogiExpression {
+  fn from(node: TogiJsxElementExpression) -> AnyTogiExpression {
+    AnyTogiExpression::TogiJsxElementExpression(node)
+  }
+}
+impl From<TogiJsxFragmentExpression> for AnyTogiExpression {
+  fn from(node: TogiJsxFragmentExpression) -> AnyTogiExpression {
+    AnyTogiExpression::TogiJsxFragmentExpression(node)
+  }
+}
+impl From<TogiJsxSelfClosingElementExpression> for AnyTogiExpression {
+  fn from(node: TogiJsxSelfClosingElementExpression) -> AnyTogiExpression {
+    AnyTogiExpression::TogiJsxSelfClosingElementExpression(node)
+  }
+}
 impl From<TogiMemberExpression> for AnyTogiExpression {
   fn from(node: TogiMemberExpression) -> AnyTogiExpression {
     AnyTogiExpression::TogiMemberExpression(node)
@@ -5696,6 +7551,9 @@ impl AstNode for AnyTogiExpression {
     .union(TogiClosureExpression::KIND_SET)
     .union(TogiIfExpression::KIND_SET)
     .union(TogiIndexExpression::KIND_SET)
+    .union(TogiJsxElementExpression::KIND_SET)
+    .union(TogiJsxFragmentExpression::KIND_SET)
+    .union(TogiJsxSelfClosingElementExpression::KIND_SET)
     .union(TogiMemberExpression::KIND_SET)
     .union(TogiNewExpression::KIND_SET)
     .union(TogiNumberLiteralExpression::KIND_SET)
@@ -5723,6 +7581,9 @@ impl AstNode for AnyTogiExpression {
         | TOGI_CLOSURE_EXPRESSION
         | TOGI_IF_EXPRESSION
         | TOGI_INDEX_EXPRESSION
+        | TOGI_JSX_ELEMENT_EXPRESSION
+        | TOGI_JSX_FRAGMENT_EXPRESSION
+        | TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION
         | TOGI_MEMBER_EXPRESSION
         | TOGI_NEW_EXPRESSION
         | TOGI_NUMBER_LITERAL_EXPRESSION
@@ -5758,6 +7619,14 @@ impl AstNode for AnyTogiExpression {
       TOGI_IF_EXPRESSION => AnyTogiExpression::TogiIfExpression(TogiIfExpression { syntax }),
       TOGI_INDEX_EXPRESSION =>
         AnyTogiExpression::TogiIndexExpression(TogiIndexExpression { syntax }),
+      TOGI_JSX_ELEMENT_EXPRESSION =>
+        AnyTogiExpression::TogiJsxElementExpression(TogiJsxElementExpression { syntax }),
+      TOGI_JSX_FRAGMENT_EXPRESSION =>
+        AnyTogiExpression::TogiJsxFragmentExpression(TogiJsxFragmentExpression { syntax }),
+      TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION =>
+        AnyTogiExpression::TogiJsxSelfClosingElementExpression(
+          TogiJsxSelfClosingElementExpression { syntax },
+        ),
       TOGI_MEMBER_EXPRESSION =>
         AnyTogiExpression::TogiMemberExpression(TogiMemberExpression { syntax }),
       TOGI_NEW_EXPRESSION => AnyTogiExpression::TogiNewExpression(TogiNewExpression { syntax }),
@@ -5798,6 +7667,9 @@ impl AstNode for AnyTogiExpression {
       AnyTogiExpression::TogiClosureExpression(it) => &it.syntax,
       AnyTogiExpression::TogiIfExpression(it) => &it.syntax,
       AnyTogiExpression::TogiIndexExpression(it) => &it.syntax,
+      AnyTogiExpression::TogiJsxElementExpression(it) => &it.syntax,
+      AnyTogiExpression::TogiJsxFragmentExpression(it) => &it.syntax,
+      AnyTogiExpression::TogiJsxSelfClosingElementExpression(it) => &it.syntax,
       AnyTogiExpression::TogiMemberExpression(it) => &it.syntax,
       AnyTogiExpression::TogiNewExpression(it) => &it.syntax,
       AnyTogiExpression::TogiNumberLiteralExpression(it) => &it.syntax,
@@ -5826,6 +7698,9 @@ impl AstNode for AnyTogiExpression {
       AnyTogiExpression::TogiClosureExpression(it) => it.syntax,
       AnyTogiExpression::TogiIfExpression(it) => it.syntax,
       AnyTogiExpression::TogiIndexExpression(it) => it.syntax,
+      AnyTogiExpression::TogiJsxElementExpression(it) => it.syntax,
+      AnyTogiExpression::TogiJsxFragmentExpression(it) => it.syntax,
+      AnyTogiExpression::TogiJsxSelfClosingElementExpression(it) => it.syntax,
       AnyTogiExpression::TogiMemberExpression(it) => it.syntax,
       AnyTogiExpression::TogiNewExpression(it) => it.syntax,
       AnyTogiExpression::TogiNumberLiteralExpression(it) => it.syntax,
@@ -5855,6 +7730,9 @@ impl std::fmt::Debug for AnyTogiExpression {
       AnyTogiExpression::TogiClosureExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiIfExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiIndexExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiExpression::TogiJsxElementExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiExpression::TogiJsxFragmentExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiExpression::TogiJsxSelfClosingElementExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiMemberExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiNewExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiNumberLiteralExpression(it) => std::fmt::Debug::fmt(it, f),
@@ -5884,6 +7762,9 @@ impl From<AnyTogiExpression> for SyntaxNode {
       AnyTogiExpression::TogiClosureExpression(it) => it.into(),
       AnyTogiExpression::TogiIfExpression(it) => it.into(),
       AnyTogiExpression::TogiIndexExpression(it) => it.into(),
+      AnyTogiExpression::TogiJsxElementExpression(it) => it.into(),
+      AnyTogiExpression::TogiJsxFragmentExpression(it) => it.into(),
+      AnyTogiExpression::TogiJsxSelfClosingElementExpression(it) => it.into(),
       AnyTogiExpression::TogiMemberExpression(it) => it.into(),
       AnyTogiExpression::TogiNewExpression(it) => it.into(),
       AnyTogiExpression::TogiNumberLiteralExpression(it) => it.into(),
@@ -6101,6 +7982,405 @@ impl From<AnyTogiItem> for SyntaxNode {
 }
 impl From<AnyTogiItem> for SyntaxElement {
   fn from(n: AnyTogiItem) -> SyntaxElement {
+    let node: SyntaxNode = n.into();
+    node.into()
+  }
+}
+impl From<TogiJsxAttribute> for AnyTogiJsxAttribute {
+  fn from(node: TogiJsxAttribute) -> AnyTogiJsxAttribute {
+    AnyTogiJsxAttribute::TogiJsxAttribute(node)
+  }
+}
+impl From<TogiJsxSpreadAttribute> for AnyTogiJsxAttribute {
+  fn from(node: TogiJsxSpreadAttribute) -> AnyTogiJsxAttribute {
+    AnyTogiJsxAttribute::TogiJsxSpreadAttribute(node)
+  }
+}
+impl AstNode for AnyTogiJsxAttribute {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    TogiJsxAttribute::KIND_SET.union(TogiJsxSpreadAttribute::KIND_SET);
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    matches!(kind, TOGI_JSX_ATTRIBUTE | TOGI_JSX_SPREAD_ATTRIBUTE)
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    let res = match syntax.kind() {
+      TOGI_JSX_ATTRIBUTE => AnyTogiJsxAttribute::TogiJsxAttribute(TogiJsxAttribute { syntax }),
+      TOGI_JSX_SPREAD_ATTRIBUTE =>
+        AnyTogiJsxAttribute::TogiJsxSpreadAttribute(TogiJsxSpreadAttribute { syntax }),
+      _ => return None,
+    };
+    Some(res)
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    match self {
+      AnyTogiJsxAttribute::TogiJsxAttribute(it) => &it.syntax,
+      AnyTogiJsxAttribute::TogiJsxSpreadAttribute(it) => &it.syntax,
+    }
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    match self {
+      AnyTogiJsxAttribute::TogiJsxAttribute(it) => it.syntax,
+      AnyTogiJsxAttribute::TogiJsxSpreadAttribute(it) => it.syntax,
+    }
+  }
+}
+impl std::fmt::Debug for AnyTogiJsxAttribute {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      AnyTogiJsxAttribute::TogiJsxAttribute(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiJsxAttribute::TogiJsxSpreadAttribute(it) => std::fmt::Debug::fmt(it, f),
+    }
+  }
+}
+impl From<AnyTogiJsxAttribute> for SyntaxNode {
+  fn from(n: AnyTogiJsxAttribute) -> SyntaxNode {
+    match n {
+      AnyTogiJsxAttribute::TogiJsxAttribute(it) => it.into(),
+      AnyTogiJsxAttribute::TogiJsxSpreadAttribute(it) => it.into(),
+    }
+  }
+}
+impl From<AnyTogiJsxAttribute> for SyntaxElement {
+  fn from(n: AnyTogiJsxAttribute) -> SyntaxElement {
+    let node: SyntaxNode = n.into();
+    node.into()
+  }
+}
+impl From<TogiJsxElementExpression> for AnyTogiJsxAttributeValue {
+  fn from(node: TogiJsxElementExpression) -> AnyTogiJsxAttributeValue {
+    AnyTogiJsxAttributeValue::TogiJsxElementExpression(node)
+  }
+}
+impl From<TogiJsxExpressionAttributeValue> for AnyTogiJsxAttributeValue {
+  fn from(node: TogiJsxExpressionAttributeValue) -> AnyTogiJsxAttributeValue {
+    AnyTogiJsxAttributeValue::TogiJsxExpressionAttributeValue(node)
+  }
+}
+impl From<TogiJsxFragmentExpression> for AnyTogiJsxAttributeValue {
+  fn from(node: TogiJsxFragmentExpression) -> AnyTogiJsxAttributeValue {
+    AnyTogiJsxAttributeValue::TogiJsxFragmentExpression(node)
+  }
+}
+impl From<TogiJsxSelfClosingElementExpression> for AnyTogiJsxAttributeValue {
+  fn from(node: TogiJsxSelfClosingElementExpression) -> AnyTogiJsxAttributeValue {
+    AnyTogiJsxAttributeValue::TogiJsxSelfClosingElementExpression(node)
+  }
+}
+impl From<TogiJsxString> for AnyTogiJsxAttributeValue {
+  fn from(node: TogiJsxString) -> AnyTogiJsxAttributeValue {
+    AnyTogiJsxAttributeValue::TogiJsxString(node)
+  }
+}
+impl From<TogiStringLiteralExpression> for AnyTogiJsxAttributeValue {
+  fn from(node: TogiStringLiteralExpression) -> AnyTogiJsxAttributeValue {
+    AnyTogiJsxAttributeValue::TogiStringLiteralExpression(node)
+  }
+}
+impl From<TogiTemplateExpression> for AnyTogiJsxAttributeValue {
+  fn from(node: TogiTemplateExpression) -> AnyTogiJsxAttributeValue {
+    AnyTogiJsxAttributeValue::TogiTemplateExpression(node)
+  }
+}
+impl AstNode for AnyTogiJsxAttributeValue {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> = TogiJsxElementExpression::KIND_SET
+    .union(TogiJsxExpressionAttributeValue::KIND_SET)
+    .union(TogiJsxFragmentExpression::KIND_SET)
+    .union(TogiJsxSelfClosingElementExpression::KIND_SET)
+    .union(TogiJsxString::KIND_SET)
+    .union(TogiStringLiteralExpression::KIND_SET)
+    .union(TogiTemplateExpression::KIND_SET);
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    matches!(
+      kind,
+      TOGI_JSX_ELEMENT_EXPRESSION
+        | TOGI_JSX_EXPRESSION_ATTRIBUTE_VALUE
+        | TOGI_JSX_FRAGMENT_EXPRESSION
+        | TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION
+        | TOGI_JSX_STRING
+        | TOGI_STRING_LITERAL_EXPRESSION
+        | TOGI_TEMPLATE_EXPRESSION
+    )
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    let res = match syntax.kind() {
+      TOGI_JSX_ELEMENT_EXPRESSION =>
+        AnyTogiJsxAttributeValue::TogiJsxElementExpression(TogiJsxElementExpression { syntax }),
+      TOGI_JSX_EXPRESSION_ATTRIBUTE_VALUE =>
+        AnyTogiJsxAttributeValue::TogiJsxExpressionAttributeValue(TogiJsxExpressionAttributeValue {
+          syntax,
+        }),
+      TOGI_JSX_FRAGMENT_EXPRESSION =>
+        AnyTogiJsxAttributeValue::TogiJsxFragmentExpression(TogiJsxFragmentExpression { syntax }),
+      TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION =>
+        AnyTogiJsxAttributeValue::TogiJsxSelfClosingElementExpression(
+          TogiJsxSelfClosingElementExpression { syntax },
+        ),
+      TOGI_JSX_STRING => AnyTogiJsxAttributeValue::TogiJsxString(TogiJsxString { syntax }),
+      TOGI_STRING_LITERAL_EXPRESSION =>
+        AnyTogiJsxAttributeValue::TogiStringLiteralExpression(TogiStringLiteralExpression {
+          syntax,
+        }),
+      TOGI_TEMPLATE_EXPRESSION =>
+        AnyTogiJsxAttributeValue::TogiTemplateExpression(TogiTemplateExpression { syntax }),
+      _ => return None,
+    };
+    Some(res)
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    match self {
+      AnyTogiJsxAttributeValue::TogiJsxElementExpression(it) => &it.syntax,
+      AnyTogiJsxAttributeValue::TogiJsxExpressionAttributeValue(it) => &it.syntax,
+      AnyTogiJsxAttributeValue::TogiJsxFragmentExpression(it) => &it.syntax,
+      AnyTogiJsxAttributeValue::TogiJsxSelfClosingElementExpression(it) => &it.syntax,
+      AnyTogiJsxAttributeValue::TogiJsxString(it) => &it.syntax,
+      AnyTogiJsxAttributeValue::TogiStringLiteralExpression(it) => &it.syntax,
+      AnyTogiJsxAttributeValue::TogiTemplateExpression(it) => &it.syntax,
+    }
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    match self {
+      AnyTogiJsxAttributeValue::TogiJsxElementExpression(it) => it.syntax,
+      AnyTogiJsxAttributeValue::TogiJsxExpressionAttributeValue(it) => it.syntax,
+      AnyTogiJsxAttributeValue::TogiJsxFragmentExpression(it) => it.syntax,
+      AnyTogiJsxAttributeValue::TogiJsxSelfClosingElementExpression(it) => it.syntax,
+      AnyTogiJsxAttributeValue::TogiJsxString(it) => it.syntax,
+      AnyTogiJsxAttributeValue::TogiStringLiteralExpression(it) => it.syntax,
+      AnyTogiJsxAttributeValue::TogiTemplateExpression(it) => it.syntax,
+    }
+  }
+}
+impl std::fmt::Debug for AnyTogiJsxAttributeValue {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      AnyTogiJsxAttributeValue::TogiJsxElementExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiJsxAttributeValue::TogiJsxExpressionAttributeValue(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiJsxAttributeValue::TogiJsxFragmentExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiJsxAttributeValue::TogiJsxSelfClosingElementExpression(it) =>
+        std::fmt::Debug::fmt(it, f),
+      AnyTogiJsxAttributeValue::TogiJsxString(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiJsxAttributeValue::TogiStringLiteralExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiJsxAttributeValue::TogiTemplateExpression(it) => std::fmt::Debug::fmt(it, f),
+    }
+  }
+}
+impl From<AnyTogiJsxAttributeValue> for SyntaxNode {
+  fn from(n: AnyTogiJsxAttributeValue) -> SyntaxNode {
+    match n {
+      AnyTogiJsxAttributeValue::TogiJsxElementExpression(it) => it.into(),
+      AnyTogiJsxAttributeValue::TogiJsxExpressionAttributeValue(it) => it.into(),
+      AnyTogiJsxAttributeValue::TogiJsxFragmentExpression(it) => it.into(),
+      AnyTogiJsxAttributeValue::TogiJsxSelfClosingElementExpression(it) => it.into(),
+      AnyTogiJsxAttributeValue::TogiJsxString(it) => it.into(),
+      AnyTogiJsxAttributeValue::TogiStringLiteralExpression(it) => it.into(),
+      AnyTogiJsxAttributeValue::TogiTemplateExpression(it) => it.into(),
+    }
+  }
+}
+impl From<AnyTogiJsxAttributeValue> for SyntaxElement {
+  fn from(n: AnyTogiJsxAttributeValue) -> SyntaxElement {
+    let node: SyntaxNode = n.into();
+    node.into()
+  }
+}
+impl From<TogiJsxElementExpression> for AnyTogiJsxChild {
+  fn from(node: TogiJsxElementExpression) -> AnyTogiJsxChild {
+    AnyTogiJsxChild::TogiJsxElementExpression(node)
+  }
+}
+impl From<TogiJsxExpressionChild> for AnyTogiJsxChild {
+  fn from(node: TogiJsxExpressionChild) -> AnyTogiJsxChild {
+    AnyTogiJsxChild::TogiJsxExpressionChild(node)
+  }
+}
+impl From<TogiJsxFragmentExpression> for AnyTogiJsxChild {
+  fn from(node: TogiJsxFragmentExpression) -> AnyTogiJsxChild {
+    AnyTogiJsxChild::TogiJsxFragmentExpression(node)
+  }
+}
+impl From<TogiJsxSelfClosingElementExpression> for AnyTogiJsxChild {
+  fn from(node: TogiJsxSelfClosingElementExpression) -> AnyTogiJsxChild {
+    AnyTogiJsxChild::TogiJsxSelfClosingElementExpression(node)
+  }
+}
+impl From<TogiJsxText> for AnyTogiJsxChild {
+  fn from(node: TogiJsxText) -> AnyTogiJsxChild {
+    AnyTogiJsxChild::TogiJsxText(node)
+  }
+}
+impl AstNode for AnyTogiJsxChild {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> = TogiJsxElementExpression::KIND_SET
+    .union(TogiJsxExpressionChild::KIND_SET)
+    .union(TogiJsxFragmentExpression::KIND_SET)
+    .union(TogiJsxSelfClosingElementExpression::KIND_SET)
+    .union(TogiJsxText::KIND_SET);
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    matches!(
+      kind,
+      TOGI_JSX_ELEMENT_EXPRESSION
+        | TOGI_JSX_EXPRESSION_CHILD
+        | TOGI_JSX_FRAGMENT_EXPRESSION
+        | TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION
+        | TOGI_JSX_TEXT
+    )
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    let res = match syntax.kind() {
+      TOGI_JSX_ELEMENT_EXPRESSION =>
+        AnyTogiJsxChild::TogiJsxElementExpression(TogiJsxElementExpression { syntax }),
+      TOGI_JSX_EXPRESSION_CHILD =>
+        AnyTogiJsxChild::TogiJsxExpressionChild(TogiJsxExpressionChild { syntax }),
+      TOGI_JSX_FRAGMENT_EXPRESSION =>
+        AnyTogiJsxChild::TogiJsxFragmentExpression(TogiJsxFragmentExpression { syntax }),
+      TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION =>
+        AnyTogiJsxChild::TogiJsxSelfClosingElementExpression(TogiJsxSelfClosingElementExpression {
+          syntax,
+        }),
+      TOGI_JSX_TEXT => AnyTogiJsxChild::TogiJsxText(TogiJsxText { syntax }),
+      _ => return None,
+    };
+    Some(res)
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    match self {
+      AnyTogiJsxChild::TogiJsxElementExpression(it) => &it.syntax,
+      AnyTogiJsxChild::TogiJsxExpressionChild(it) => &it.syntax,
+      AnyTogiJsxChild::TogiJsxFragmentExpression(it) => &it.syntax,
+      AnyTogiJsxChild::TogiJsxSelfClosingElementExpression(it) => &it.syntax,
+      AnyTogiJsxChild::TogiJsxText(it) => &it.syntax,
+    }
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    match self {
+      AnyTogiJsxChild::TogiJsxElementExpression(it) => it.syntax,
+      AnyTogiJsxChild::TogiJsxExpressionChild(it) => it.syntax,
+      AnyTogiJsxChild::TogiJsxFragmentExpression(it) => it.syntax,
+      AnyTogiJsxChild::TogiJsxSelfClosingElementExpression(it) => it.syntax,
+      AnyTogiJsxChild::TogiJsxText(it) => it.syntax,
+    }
+  }
+}
+impl std::fmt::Debug for AnyTogiJsxChild {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      AnyTogiJsxChild::TogiJsxElementExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiJsxChild::TogiJsxExpressionChild(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiJsxChild::TogiJsxFragmentExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiJsxChild::TogiJsxSelfClosingElementExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiJsxChild::TogiJsxText(it) => std::fmt::Debug::fmt(it, f),
+    }
+  }
+}
+impl From<AnyTogiJsxChild> for SyntaxNode {
+  fn from(n: AnyTogiJsxChild) -> SyntaxNode {
+    match n {
+      AnyTogiJsxChild::TogiJsxElementExpression(it) => it.into(),
+      AnyTogiJsxChild::TogiJsxExpressionChild(it) => it.into(),
+      AnyTogiJsxChild::TogiJsxFragmentExpression(it) => it.into(),
+      AnyTogiJsxChild::TogiJsxSelfClosingElementExpression(it) => it.into(),
+      AnyTogiJsxChild::TogiJsxText(it) => it.into(),
+    }
+  }
+}
+impl From<AnyTogiJsxChild> for SyntaxElement {
+  fn from(n: AnyTogiJsxChild) -> SyntaxElement {
+    let node: SyntaxNode = n.into();
+    node.into()
+  }
+}
+impl From<TogiJsxMemberName> for AnyTogiJsxTagName {
+  fn from(node: TogiJsxMemberName) -> AnyTogiJsxTagName {
+    AnyTogiJsxTagName::TogiJsxMemberName(node)
+  }
+}
+impl From<TogiJsxName> for AnyTogiJsxTagName {
+  fn from(node: TogiJsxName) -> AnyTogiJsxTagName {
+    AnyTogiJsxTagName::TogiJsxName(node)
+  }
+}
+impl From<TogiJsxNamespaceName> for AnyTogiJsxTagName {
+  fn from(node: TogiJsxNamespaceName) -> AnyTogiJsxTagName {
+    AnyTogiJsxTagName::TogiJsxNamespaceName(node)
+  }
+}
+impl AstNode for AnyTogiJsxTagName {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> = TogiJsxMemberName::KIND_SET
+    .union(TogiJsxName::KIND_SET)
+    .union(TogiJsxNamespaceName::KIND_SET);
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    matches!(
+      kind,
+      TOGI_JSX_MEMBER_NAME | TOGI_JSX_NAME | TOGI_JSX_NAMESPACE_NAME
+    )
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    let res = match syntax.kind() {
+      TOGI_JSX_MEMBER_NAME => AnyTogiJsxTagName::TogiJsxMemberName(TogiJsxMemberName { syntax }),
+      TOGI_JSX_NAME => AnyTogiJsxTagName::TogiJsxName(TogiJsxName { syntax }),
+      TOGI_JSX_NAMESPACE_NAME =>
+        AnyTogiJsxTagName::TogiJsxNamespaceName(TogiJsxNamespaceName { syntax }),
+      _ => return None,
+    };
+    Some(res)
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    match self {
+      AnyTogiJsxTagName::TogiJsxMemberName(it) => &it.syntax,
+      AnyTogiJsxTagName::TogiJsxName(it) => &it.syntax,
+      AnyTogiJsxTagName::TogiJsxNamespaceName(it) => &it.syntax,
+    }
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    match self {
+      AnyTogiJsxTagName::TogiJsxMemberName(it) => it.syntax,
+      AnyTogiJsxTagName::TogiJsxName(it) => it.syntax,
+      AnyTogiJsxTagName::TogiJsxNamespaceName(it) => it.syntax,
+    }
+  }
+}
+impl std::fmt::Debug for AnyTogiJsxTagName {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      AnyTogiJsxTagName::TogiJsxMemberName(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiJsxTagName::TogiJsxName(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiJsxTagName::TogiJsxNamespaceName(it) => std::fmt::Debug::fmt(it, f),
+    }
+  }
+}
+impl From<AnyTogiJsxTagName> for SyntaxNode {
+  fn from(n: AnyTogiJsxTagName) -> SyntaxNode {
+    match n {
+      AnyTogiJsxTagName::TogiJsxMemberName(it) => it.into(),
+      AnyTogiJsxTagName::TogiJsxName(it) => it.into(),
+      AnyTogiJsxTagName::TogiJsxNamespaceName(it) => it.into(),
+    }
+  }
+}
+impl From<AnyTogiJsxTagName> for SyntaxElement {
+  fn from(n: AnyTogiJsxTagName) -> SyntaxElement {
     let node: SyntaxNode = n.into();
     node.into()
   }
@@ -6622,6 +8902,26 @@ impl std::fmt::Display for AnyTogiItem {
     std::fmt::Display::fmt(self.syntax(), f)
   }
 }
+impl std::fmt::Display for AnyTogiJsxAttribute {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for AnyTogiJsxAttributeValue {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for AnyTogiJsxChild {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for AnyTogiJsxTagName {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
 impl std::fmt::Display for AnyTogiPathSegment {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
@@ -6738,6 +9038,91 @@ impl std::fmt::Display for TogiIfExpression {
   }
 }
 impl std::fmt::Display for TogiIndexExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxAttribute {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxAttributeInitializerClause {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxClosingElement {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxClosingFragment {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxElementExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxExpressionAttributeValue {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxExpressionChild {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxFragmentExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxMemberName {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxName {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxNamespaceName {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxOpeningElement {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxOpeningFragment {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxSelfClosingElementExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxSpreadAttribute {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxString {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiJsxText {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
   }
@@ -7557,6 +9942,188 @@ impl IntoIterator for &TogiItemList {
 impl IntoIterator for TogiItemList {
   type IntoIter = AstNodeListIterator<Language, AnyTogiItem>;
   type Item = AnyTogiItem;
+
+  fn into_iter(self) -> Self::IntoIter {
+    self.iter()
+  }
+}
+#[derive(Clone, Eq, PartialEq, Hash)]
+pub struct TogiJsxAttributeList {
+  syntax_list: SyntaxList,
+}
+impl TogiJsxAttributeList {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self {
+      syntax_list: syntax.into_list(),
+    }
+  }
+}
+impl AstNode for TogiJsxAttributeList {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_ATTRIBUTE_LIST as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_ATTRIBUTE_LIST
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<TogiJsxAttributeList> {
+    if Self::can_cast(syntax.kind()) {
+      Some(TogiJsxAttributeList {
+        syntax_list: syntax.into_list(),
+      })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    self.syntax_list.node()
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax_list.into_node()
+  }
+}
+impl Serialize for TogiJsxAttributeList {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    let mut seq = serializer.serialize_seq(Some(self.len()))?;
+    for e in self.iter() {
+      seq.serialize_element(&e)?;
+    }
+    seq.end()
+  }
+}
+impl AstNodeList for TogiJsxAttributeList {
+  type Language = Language;
+  type Node = AnyTogiJsxAttribute;
+
+  fn syntax_list(&self) -> &SyntaxList {
+    &self.syntax_list
+  }
+
+  fn into_syntax_list(self) -> SyntaxList {
+    self.syntax_list
+  }
+}
+impl Debug for TogiJsxAttributeList {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    f.write_str("TogiJsxAttributeList ")?;
+    f.debug_list().entries(self.iter()).finish()
+  }
+}
+impl IntoIterator for &TogiJsxAttributeList {
+  type IntoIter = AstNodeListIterator<Language, AnyTogiJsxAttribute>;
+  type Item = AnyTogiJsxAttribute;
+
+  fn into_iter(self) -> Self::IntoIter {
+    self.iter()
+  }
+}
+impl IntoIterator for TogiJsxAttributeList {
+  type IntoIter = AstNodeListIterator<Language, AnyTogiJsxAttribute>;
+  type Item = AnyTogiJsxAttribute;
+
+  fn into_iter(self) -> Self::IntoIter {
+    self.iter()
+  }
+}
+#[derive(Clone, Eq, PartialEq, Hash)]
+pub struct TogiJsxChildList {
+  syntax_list: SyntaxList,
+}
+impl TogiJsxChildList {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self {
+      syntax_list: syntax.into_list(),
+    }
+  }
+}
+impl AstNode for TogiJsxChildList {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_JSX_CHILD_LIST as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_JSX_CHILD_LIST
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<TogiJsxChildList> {
+    if Self::can_cast(syntax.kind()) {
+      Some(TogiJsxChildList {
+        syntax_list: syntax.into_list(),
+      })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    self.syntax_list.node()
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax_list.into_node()
+  }
+}
+impl Serialize for TogiJsxChildList {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    let mut seq = serializer.serialize_seq(Some(self.len()))?;
+    for e in self.iter() {
+      seq.serialize_element(&e)?;
+    }
+    seq.end()
+  }
+}
+impl AstNodeList for TogiJsxChildList {
+  type Language = Language;
+  type Node = AnyTogiJsxChild;
+
+  fn syntax_list(&self) -> &SyntaxList {
+    &self.syntax_list
+  }
+
+  fn into_syntax_list(self) -> SyntaxList {
+    self.syntax_list
+  }
+}
+impl Debug for TogiJsxChildList {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    f.write_str("TogiJsxChildList ")?;
+    f.debug_list().entries(self.iter()).finish()
+  }
+}
+impl IntoIterator for &TogiJsxChildList {
+  type IntoIter = AstNodeListIterator<Language, AnyTogiJsxChild>;
+  type Item = AnyTogiJsxChild;
+
+  fn into_iter(self) -> Self::IntoIter {
+    self.iter()
+  }
+}
+impl IntoIterator for TogiJsxChildList {
+  type IntoIter = AstNodeListIterator<Language, AnyTogiJsxChild>;
+  type Item = AnyTogiJsxChild;
 
   fn into_iter(self) -> Self::IntoIter {
     self.iter()

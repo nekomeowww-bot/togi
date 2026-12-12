@@ -1,0 +1,18 @@
+fn view(show) = show && <div>shown</div>
+
+fn home() {
+  return <main>home</main>
+}
+
+fn boxed() {
+  let view = <p>boxed</p>
+  view
+}
+
+fn list(items) = render(<ul>{items}</ul>)
+
+fn compare(a, b) = a < b
+
+fn nestedInChild(flag) = <div>{flag && <b>yes</b>}</div>
+
+fn attributeElement() = <div id=<span>x</span> />

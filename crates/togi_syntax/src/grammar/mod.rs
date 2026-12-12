@@ -2,6 +2,7 @@
 //! produce must match `togi.ungram`.
 
 mod expression;
+mod jsx;
 mod list;
 mod pattern;
 mod types;

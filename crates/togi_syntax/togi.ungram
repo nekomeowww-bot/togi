@@ -192,6 +192,9 @@ AnyTogiExpression =
   | TogiRangeExpression
   | TogiPipeExpression
   | TogiIfExpression
+  | TogiJsxElementExpression
+  | TogiJsxFragmentExpression
+  | TogiJsxSelfClosingElementExpression
   | TogiBogusExpression
 
 TogiNumberLiteralExpression = value: 'togi_number_literal'
@@ -385,6 +388,122 @@ TogiElseClause =
 AnyTogiElseBody =
   TogiBlockExpression
   | TogiIfExpression
+
+// ---------------------------------------------------------------------------
+// JSX (ticket 09; `.tgx` files only, in expression primary position)
+//
+// <div a="b" c='d {e}' f={expr} {...props}>text {expr} <span /></div>
+TogiJsxElementExpression =
+  opening_tag: TogiJsxOpeningElement
+  children: TogiJsxChildList
+  closing_tag: TogiJsxClosingElement
+
+TogiJsxFragmentExpression =
+  opening_tag: TogiJsxOpeningFragment
+  children: TogiJsxChildList
+  closing_tag: TogiJsxClosingFragment
+
+TogiJsxSelfClosingElementExpression =
+  '<'
+  name: AnyTogiJsxTagName
+  attributes: TogiJsxAttributeList
+  '/'
+  '>'
+
+TogiJsxOpeningElement =
+  '<'
+  name: AnyTogiJsxTagName
+  attributes: TogiJsxAttributeList
+  '>'
+
+TogiJsxOpeningFragment =
+  '<'
+  '>'
+
+TogiJsxClosingElement =
+  '<'
+  '/'
+  name: AnyTogiJsxTagName?
+  '>'
+
+TogiJsxClosingFragment =
+  '<'
+  '/'
+  '>'
+
+AnyTogiJsxTagName =
+  TogiJsxName
+  | TogiJsxMemberName
+  | TogiJsxNamespaceName
+
+// One dashed name lexed as a single `jsx_ident` (`my-element`, `data-id`).
+TogiJsxName = value: 'jsx_ident'
+
+// THREE.Mesh
+TogiJsxMemberName =
+  object: AnyTogiJsxTagName
+  '.'
+  member: TogiJsxName
+
+// svg:path, xml:lang
+TogiJsxNamespaceName =
+  namespace: TogiJsxName
+  ':'
+  name: TogiJsxName
+
+TogiJsxChildList = AnyTogiJsxChild*
+
+AnyTogiJsxChild =
+  TogiJsxText
+  | TogiJsxExpressionChild
+  | TogiJsxElementExpression
+  | TogiJsxFragmentExpression
+  | TogiJsxSelfClosingElementExpression
+
+TogiJsxText = value: 'jsx_text_literal'
+
+// {expr}; empty braces (a comment container) are allowed.
+TogiJsxExpressionChild =
+  '{'
+  expression: AnyTogiExpression?
+  '}'
+
+TogiJsxAttributeList = AnyTogiJsxAttribute*
+
+AnyTogiJsxAttribute =
+  TogiJsxAttribute
+  | TogiJsxSpreadAttribute
+
+TogiJsxAttribute =
+  name: AnyTogiJsxTagName
+  initializer: TogiJsxAttributeInitializerClause?
+
+TogiJsxAttributeInitializerClause =
+  '='
+  value: AnyTogiJsxAttributeValue
+
+AnyTogiJsxAttributeValue =
+  TogiJsxString
+  | TogiJsxExpressionAttributeValue
+  | TogiStringLiteralExpression
+  | TogiTemplateExpression
+  | TogiJsxElementExpression
+  | TogiJsxFragmentExpression
+  | TogiJsxSelfClosingElementExpression
+
+// "..." (JSX habit: no interpolation, may span lines)
+TogiJsxString = value: 'jsx_string_literal'
+
+TogiJsxExpressionAttributeValue =
+  '{'
+  expression: AnyTogiExpression
+  '}'
+
+TogiJsxSpreadAttribute =
+  '{'
+  '...'
+  argument: AnyTogiExpression?
+  '}'
 
 // ---------------------------------------------------------------------------
 // Types (ticket 06 completes them)

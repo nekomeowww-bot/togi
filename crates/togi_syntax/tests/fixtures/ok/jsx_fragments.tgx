@@ -1,0 +1,3 @@
+fn pair(a, b) = <>{a} and {b}</>
+
+fn wrapped() = <div><><span>x</span><span>y</span></></div>
