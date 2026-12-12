@@ -56,16 +56,21 @@ AnyTogiItem =
 
 // ---------------------------------------------------------------------------
 // Modules: imports and re-exports (ADR-0018, ADR-0031)
+// Every ECMAScript import form is togi syntax (ADR-0031): a default binding
+// may be followed by named or namespace specifiers, and a side-effect import
+// has no bindings and no `from` (its source clause below has no `from`).
 // import { a, b as c } from 'x'  |  import X from 'x'  |  import * as X from 'x'
+// import X, { a } from 'x'  |  import X, * as Y from 'x'  |  import 'x'
 
 TogiImportDeclaration =
   'import'
+  default_specifier: TogiImportDefaultSpecifier?
+  ','?
   specifiers: AnyTogiImportSpecifiers?
   source_clause: TogiModuleSourceClause?
 
 AnyTogiImportSpecifiers =
-  TogiImportDefaultSpecifier
-  | TogiNamespaceSpecifier
+  TogiNamespaceSpecifier
   | TogiNamedImports
 
 TogiImportDefaultSpecifier = name: TogiName
@@ -82,14 +87,17 @@ TogiNamedImports =
 
 TogiImportSpecifierList = (TogiImportSpecifier (',' TogiImportSpecifier)* ','?)
 
+// The imported name may be any keyword (`default`); a keyword must be
+// renamed with `as`, because the alias is the local binding name.
 TogiImportSpecifier =
   name: TogiName
   'as'?
   alias: TogiName?
 
-// from './math.tg'
+// from './math.tg'; without `from` for a side-effect import:
+// import './styles.css'
 TogiModuleSourceClause =
-  'from'
+  'from'?
   source: TogiStringLiteralExpression
 
 // export { a, b } from './a.tg'  |  export { a, b }
@@ -103,6 +111,8 @@ TogiExportNamedDeclaration =
 
 TogiExportSpecifierList = (TogiExportSpecifier (',' TogiExportSpecifier)* ','?)
 
+// Both names may be any keyword: re-exporting `default`, and exporting a
+// local name `as default`, are both JavaScript.
 TogiExportSpecifier =
   name: TogiName
   'as'?

@@ -1,0 +1,2 @@
+import { default } from 'x'
+fn after() = 1

@@ -1168,16 +1168,30 @@ impl TogiImportDeclaration {
     )
   }
 
-  pub fn with_specifiers(self, element: Option<AnyTogiImportSpecifiers>) -> Self {
+  pub fn with_default_specifier(self, element: Option<TogiImportDefaultSpecifier>) -> Self {
     Self::unwrap_cast(self.syntax.splice_slots(
       1usize ..= 1usize,
       once(element.map(|element| element.into_syntax().into())),
     ))
   }
 
-  pub fn with_source_clause(self, element: Option<TogiModuleSourceClause>) -> Self {
+  pub fn with_comma_token(self, element: Option<SyntaxToken>) -> Self {
     Self::unwrap_cast(self.syntax.splice_slots(
       2usize ..= 2usize,
+      once(element.map(|element| element.into())),
+    ))
+  }
+
+  pub fn with_specifiers(self, element: Option<AnyTogiImportSpecifiers>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      3usize ..= 3usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+
+  pub fn with_source_clause(self, element: Option<TogiModuleSourceClause>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      4usize ..= 4usize,
       once(element.map(|element| element.into_syntax().into())),
     ))
   }
@@ -1922,12 +1936,11 @@ impl TogiModule {
   }
 }
 impl TogiModuleSourceClause {
-  pub fn with_from_token(self, element: SyntaxToken) -> Self {
-    Self::unwrap_cast(
-      self
-        .syntax
-        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
-    )
+  pub fn with_from_token(self, element: Option<SyntaxToken>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      0usize ..= 0usize,
+      once(element.map(|element| element.into())),
+    ))
   }
 
   pub fn with_source(self, element: TogiStringLiteralExpression) -> Self {

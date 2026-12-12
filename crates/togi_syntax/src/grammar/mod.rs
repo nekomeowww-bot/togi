@@ -365,10 +365,13 @@ fn parse_top_level_statement(p: &mut TogiParser) -> ParsedSyntax {
   }
 }
 
-/// `import { a, b } from 'x'`, `import X from 'x'` or
-/// `import * as X from 'x'` (ADR-0018, ADR-0031). `import type …` is the
-/// TypeScript habit: the `type` token is skipped as trivia and dropped by
-/// the diagnostic's fix, so the specifiers parse normally (ADR-0018).
+/// Every ECMAScript import form (ADR-0031): `import { a, b } from 'x'`,
+/// `import X from 'x'`, `import * as X from 'x'`, a default binding followed
+/// by named or namespace specifiers (`import X, { a } from 'x'`,
+/// `import X, * as Y from 'x'`), and the side-effect form `import 'x'` with
+/// no bindings and no `from`. `import type …` is the TypeScript habit: the
+/// `type` token is skipped as trivia and dropped by the diagnostic's fix, so
+/// the specifiers parse normally (ADR-0018).
 fn parse_import_declaration(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(T![import]);
@@ -390,21 +393,37 @@ fn parse_import_declaration(p: &mut TogiParser) -> CompletedMarker {
       }],
     });
   }
-  parse_import_specifiers(p)
-    .or_add_diagnostic(p, |p, range| expected_node("import specifiers", range, p));
-  if parse_module_source_clause(p).is_absent() {
-    p.error(p.err_builder("expected `from` and a module string", p.cur_range()));
+  if p.at(TOGI_STRING_LITERAL) {
+    // A side-effect import: `import './styles.css'`. The source clause has
+    // no `from` token (see `togi.ungram`).
+    parse_bare_module_source(p).ok();
+  } else {
+    let bindings = if p.at(IDENT) {
+      let default_marker = p.start();
+      parse_name(p).ok();
+      let default = Present(default_marker.complete(p, TOGI_IMPORT_DEFAULT_SPECIFIER));
+      if p.at(T![,]) {
+        p.bump(T![,]);
+        parse_import_specifiers(p)
+          .or_add_diagnostic(p, |p, range| expected_node("import specifiers", range, p));
+      }
+      default
+    } else {
+      parse_import_specifiers(p)
+    };
+    bindings.or_add_diagnostic(p, |p, range| expected_node("import specifiers", range, p));
+    if parse_module_source_clause(p).is_absent() {
+      p.error(p.err_builder("expected `from` and a module string", p.cur_range()));
+    }
   }
   m.complete(p, TOGI_IMPORT_DECLARATION)
 }
 
+/// The specifiers after a default binding, or standing alone: a namespace
+/// specifier or a named import list. A lone default binding is parsed by
+/// `parse_import_declaration` itself.
 fn parse_import_specifiers(p: &mut TogiParser) -> ParsedSyntax {
   match p.cur() {
-    IDENT => {
-      let m = p.start();
-      parse_name(p).ok();
-      Present(m.complete(p, TOGI_IMPORT_DEFAULT_SPECIFIER))
-    },
     T![*] => {
       let m = p.start();
       p.bump(T![*]);
@@ -432,26 +451,64 @@ fn parse_import_specifiers(p: &mut TogiParser) -> ParsedSyntax {
   }
 }
 
-/// `a` or `a as b` inside an import or export list.
-fn parse_module_specifier(p: &mut TogiParser, kind: TogiSyntaxKind) -> ParsedSyntax {
-  if !p.at(IDENT) {
+/// `a` or `a as b` inside an import or export list. The first name may be any
+/// keyword, as in JavaScript (`import { default as X } from 'x'`,
+/// `export { default } from './a.tg'`): in an import a keyword must be
+/// renamed with `as`, because the alias is the local binding name, which no
+/// keyword can be. An export's alias is an exported name instead, so it may
+/// be a keyword too (`export { handler as default }`); an import's alias is
+/// a binding name, so it may not.
+fn parse_module_specifier(p: &mut TogiParser, kind: TogiSyntaxKind, export: bool) -> ParsedSyntax {
+  if !p.at(IDENT) && !p.cur().is_keyword() {
     return Absent;
   }
   let m = p.start();
-  parse_name(p).ok();
+  let keyword = p
+    .cur()
+    .is_keyword()
+    .then(|| (p.cur_range(), p.cur_text().to_owned()));
+  parse_name_or_keyword(p).ok();
+  let mut has_as = false;
   if p.at(T![as]) {
+    has_as = true;
     p.bump(T![as]);
-    parse_name(p).or_add_diagnostic(p, |p, range| expected_node("name", range, p));
+    if export {
+      parse_name_or_keyword(p).or_add_diagnostic(p, |p, range| expected_node("name", range, p));
+    } else {
+      parse_name(p).or_add_diagnostic(p, |p, range| expected_node("name", range, p));
+    }
+  }
+  if !export
+    && !has_as
+    && let Some((range, keyword)) = keyword
+  {
+    p.error(
+      p.err_builder(
+        format!("`{keyword}` is a keyword and needs a local name in an import"),
+        range,
+      )
+      .with_hint(format!(
+        "rename it with `as`: `import {{ {keyword} as localName }} from '…'`"
+      )),
+    );
   }
   Present(m.complete(p, kind))
 }
 
 fn parse_import_specifier(p: &mut TogiParser) -> ParsedSyntax {
-  parse_module_specifier(p, TOGI_IMPORT_SPECIFIER)
+  parse_module_specifier(p, TOGI_IMPORT_SPECIFIER, false)
 }
 
 fn parse_export_specifier(p: &mut TogiParser) -> ParsedSyntax {
-  parse_module_specifier(p, TOGI_EXPORT_SPECIFIER)
+  parse_module_specifier(p, TOGI_EXPORT_SPECIFIER, true)
+}
+
+/// `'./styles.css'` with no `from`: the source of a side-effect import. The
+/// caller has checked that a plain string literal is next.
+fn parse_bare_module_source(p: &mut TogiParser) -> ParsedSyntax {
+  let m = p.start();
+  literal(p, TOGI_STRING_LITERAL_EXPRESSION);
+  Present(m.complete(p, TOGI_MODULE_SOURCE_CLAUSE))
 }
 
 /// `from './math.tg'`; the source is a plain string literal, never a template.
@@ -811,6 +868,22 @@ pub fn parse_name(p: &mut TogiParser) -> ParsedSyntax {
   }
   let m = p.start();
   p.bump(IDENT);
+  Present(m.complete(p, TOGI_NAME))
+}
+
+/// A name that may be a keyword, remapped to an identifier token so that it
+/// fits a `TogiName` slot: an imported or exported name such as `default`.
+/// The text keeps the keyword spelling; recording that it was a keyword is
+/// the caller's job, before this remaps it.
+fn parse_name_or_keyword(p: &mut TogiParser) -> ParsedSyntax {
+  if p.at(IDENT) {
+    return parse_name(p);
+  }
+  if !p.cur().is_keyword() {
+    return Absent;
+  }
+  let m = p.start();
+  p.bump_remap(IDENT);
   Present(m.complete(p, TOGI_NAME))
 }
 
