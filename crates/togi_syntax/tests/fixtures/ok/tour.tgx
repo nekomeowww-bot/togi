@@ -132,10 +132,10 @@ export effect App = Async + Js + Log
 
 // Rows are comma-separated; `+` appears only in effect aliases (ADR-0007).
 export fn checkout(items: Array<Item>) -> Order with Abort, Log {
-  if items.isEmpty() {
+  if items.length == 0 {
     abort('empty cart')
   }
-  log('checking out {items.len()} items')
+  log('checking out {items.length} items')
   Order(
     items,
     total: items
@@ -182,22 +182,22 @@ effect Api = Async + Js
  * exception into a `Result` (ADR-0013); `?` then propagates the error.
  */
 export fn loadUser(id: Int) -> Result<User, LoadError> with Api {
-  let response = fetch('/users/{id}').await.try.mapErr(fn(error) = LoadError::Network(cause: error))?
-  let json = response.json().await.try.mapErr(fn(error) = LoadError::Network(cause: error))?
-  User::decode(json).mapErr(fn(error) = LoadError::Shape(cause: error))
+  let response = fetch('/users/{id}').await.try.mapErr(LoadError::Network)?
+  let json = response.json().await.try.mapErr(LoadError::Network)?
+  User::decode(json).mapErr(LoadError::Shape)
 }
 
 // Concurrency is an ordinary handled effect: `spawn`, `all` and `race` are
 // operations of `Task`, not of the native `Async` effect (ADR-0030).
 export fn loadAll(ids: Array<Int>) -> Array<Result<User, LoadError>> with Api, Task =
-  all(ids.map(loadUser))
+  allMap(ids, loadUser)
 
 // ── React ────────────────────────────────────────────────────────────────────
 
 // A component returns `Jsx`, the element type of the configured JSX runtime
 // (ADR-0018). The closing tag starts a new statement even though it begins
 // with `<` (ADR-0008), so it is never glued to the `useEffect` line above.
-export fn Counter(props: { initial: Int, label: String }) -> Jsx {
+export fn Counter(props: { initial: Int, label: String }) -> Jsx with Js {
   let (count, setCount) = useState(props.initial)
   useEffect(fn() { document.title = '{props.label}: {count}' }, [count])
   <button onClick={fn() = setCount(count + 1)}>
@@ -234,7 +234,7 @@ export fn snapshotChildren(children: JsArray<THREE.Object3D>) -> Array<THREE.Obj
 
 let app = new Hono()
 
-app.get('/users/:id', fn(c) with App {
+app.get('/users/:id', fn(c) {
   let Some(id) = Int::parse(c.req.param('id')) else {
     return c.json({ error: 'bad id' }, 400)
   }
@@ -273,7 +273,7 @@ fn areaOfUnitCircle() {
 
 // A `#[test]` function with a parameter is a property test (ADR-0032).
 #[test]
-fn signIsNotEmpty(x: Int) -> Bool = sign(x).len() > 0
+fn signIsNotEmpty(x: Int) -> Bool = sign(x).length > 0
 
 // A test declares its effects like any exported function, so this one says
 // `with Js` for the `console.log` in `runCheckout`'s handler.

@@ -1,0 +1,32 @@
+// `while` and `while let` loops, with `break` and `continue` (ADR-0008).
+fn countdown(start) {
+  let mut n = start
+  while n > 0 {
+    n = n - 1
+  }
+}
+
+fn drain(items) {
+  let mut stack = items
+  while let Some(top) = stack.pop() {
+    if top == 0 {
+      continue
+    }
+    if top < 0 {
+      break
+    }
+    log(top)
+  }
+}
+
+fn firstNegative(xs) {
+  for x in xs {
+    if x < 0 {
+      return x
+    }
+  }
+  0
+}
+
+// The verification words of other languages are ordinary names in togi.
+fn names(invariant, decreases) = invariant + decreases

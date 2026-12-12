@@ -236,6 +236,15 @@ impl TogiBooleanLiteralExpression {
     )
   }
 }
+impl TogiBreakStatement {
+  pub fn with_break_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+}
 impl TogiCallArguments {
   pub fn with_l_paren_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
@@ -321,6 +330,15 @@ impl TogiClosureExpression {
       self
         .syntax
         .splice_slots(5usize ..= 5usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiContinueStatement {
+  pub fn with_continue_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
     )
   }
 }
@@ -3100,6 +3118,31 @@ impl TogiVariantPatternField {
   }
 
   pub fn with_pattern(self, element: AnyTogiPattern) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiWhileStatement {
+  pub fn with_while_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_condition(self, element: AnyTogiIfCondition) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_body(self, element: TogiBlockExpression) -> Self {
     Self::unwrap_cast(
       self
         .syntax

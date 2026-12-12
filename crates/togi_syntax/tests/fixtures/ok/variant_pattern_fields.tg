@@ -26,7 +26,7 @@ fn describe(value) = match value {
   Outer(inner: Rect(width: w, height)) => w + height
   UserId(42) => 'answer'
   String(text) => text
-  Buffer(bytes) => bytes.len()
+  Buffer(bytes) => bytes.length
   Image(type: mime, src) => src
   _ => 'other'
 }

@@ -54,6 +54,10 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiBooleanLiteralExpression::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_BREAK_STATEMENT => {
+          let $pattern = $crate::TogiBreakStatement::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_CALL_ARGUMENTS => {
           let $pattern = $crate::TogiCallArguments::new_unchecked(node);
           $body
@@ -64,6 +68,10 @@ macro_rules! map_syntax_node {
         },
         $crate::TogiSyntaxKind::TOGI_CLOSURE_EXPRESSION => {
           let $pattern = $crate::TogiClosureExpression::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_CONTINUE_STATEMENT => {
+          let $pattern = $crate::TogiContinueStatement::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_CONTRACT_CLAUSES => {
@@ -520,6 +528,10 @@ macro_rules! map_syntax_node {
         },
         $crate::TogiSyntaxKind::TOGI_VARIANT_PATTERN_FIELD => {
           let $pattern = $crate::TogiVariantPatternField::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_WHILE_STATEMENT => {
+          let $pattern = $crate::TogiWhileStatement::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_WILDCARD_PATTERN => {

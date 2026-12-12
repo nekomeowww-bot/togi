@@ -379,6 +379,9 @@ AnyTogiStatement =
   TogiLetStatement
   | TogiReturnStatement
   | TogiForStatement
+  | TogiWhileStatement
+  | TogiBreakStatement
+  | TogiContinueStatement
   | TogiAssignmentStatement
   | TogiExpressionStatement
   | TogiBogusStatement
@@ -410,6 +413,17 @@ TogiForStatement =
   'in'
   iterable: AnyTogiExpression
   body: TogiBlockExpression
+
+// while cond { ... }  |  while let pattern = expr { ... }
+TogiWhileStatement =
+  'while'
+  condition: AnyTogiIfCondition
+  body: TogiBlockExpression
+
+// break and continue take no label and no value (ADR-0008).
+TogiBreakStatement = 'break'
+
+TogiContinueStatement = 'continue'
 
 // target = value; the target reuses the expression grammar and the parser
 // diagnoses targets that are not a path, member or index expression.

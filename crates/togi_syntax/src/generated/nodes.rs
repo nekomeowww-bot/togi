@@ -511,6 +511,43 @@ pub struct TogiBooleanLiteralExpressionFields {
   pub value: SyntaxResult<SyntaxToken>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiBreakStatement {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiBreakStatement {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiBreakStatementFields {
+    TogiBreakStatementFields {
+      break_token: self.break_token(),
+    }
+  }
+
+  pub fn break_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+}
+impl Serialize for TogiBreakStatement {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiBreakStatementFields {
+  pub break_token: SyntaxResult<SyntaxToken>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiCallArguments {
   pub(crate) syntax: SyntaxNode,
 }
@@ -668,6 +705,43 @@ pub struct TogiClosureExpressionFields {
   pub effects: Option<TogiEffectRow>,
   pub contracts: Option<TogiContractClauses>,
   pub body: SyntaxResult<AnyTogiFunctionBody>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiContinueStatement {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiContinueStatement {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiContinueStatementFields {
+    TogiContinueStatementFields {
+      continue_token: self.continue_token(),
+    }
+  }
+
+  pub fn continue_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+}
+impl Serialize for TogiContinueStatement {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiContinueStatementFields {
+  pub continue_token: SyntaxResult<SyntaxToken>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiContractClauses {
@@ -6248,6 +6322,55 @@ pub struct TogiVariantPatternFieldFields {
   pub pattern: SyntaxResult<AnyTogiPattern>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiWhileStatement {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiWhileStatement {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiWhileStatementFields {
+    TogiWhileStatementFields {
+      while_token: self.while_token(),
+      condition: self.condition(),
+      body: self.body(),
+    }
+  }
+
+  pub fn while_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn condition(&self) -> SyntaxResult<AnyTogiIfCondition> {
+    support::required_node(&self.syntax, 1usize)
+  }
+
+  pub fn body(&self) -> SyntaxResult<TogiBlockExpression> {
+    support::required_node(&self.syntax, 2usize)
+  }
+}
+impl Serialize for TogiWhileStatement {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiWhileStatementFields {
+  pub while_token: SyntaxResult<SyntaxToken>,
+  pub condition: SyntaxResult<AnyTogiIfCondition>,
+  pub body: SyntaxResult<TogiBlockExpression>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiWildcardPattern {
   pub(crate) syntax: SyntaxNode,
 }
@@ -7218,10 +7341,13 @@ impl AnyTogiRecordPatternField {
 pub enum AnyTogiStatement {
   TogiAssignmentStatement(TogiAssignmentStatement),
   TogiBogusStatement(TogiBogusStatement),
+  TogiBreakStatement(TogiBreakStatement),
+  TogiContinueStatement(TogiContinueStatement),
   TogiExpressionStatement(TogiExpressionStatement),
   TogiForStatement(TogiForStatement),
   TogiLetStatement(TogiLetStatement),
   TogiReturnStatement(TogiReturnStatement),
+  TogiWhileStatement(TogiWhileStatement),
 }
 impl AnyTogiStatement {
   pub fn as_togi_assignment_statement(&self) -> Option<&TogiAssignmentStatement> {
@@ -7234,6 +7360,20 @@ impl AnyTogiStatement {
   pub fn as_togi_bogus_statement(&self) -> Option<&TogiBogusStatement> {
     match &self {
       AnyTogiStatement::TogiBogusStatement(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_break_statement(&self) -> Option<&TogiBreakStatement> {
+    match &self {
+      AnyTogiStatement::TogiBreakStatement(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_continue_statement(&self) -> Option<&TogiContinueStatement> {
+    match &self {
+      AnyTogiStatement::TogiContinueStatement(item) => Some(item),
       _ => None,
     }
   }
@@ -7262,6 +7402,13 @@ impl AnyTogiStatement {
   pub fn as_togi_return_statement(&self) -> Option<&TogiReturnStatement> {
     match &self {
       AnyTogiStatement::TogiReturnStatement(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_while_statement(&self) -> Option<&TogiWhileStatement> {
+    match &self {
+      AnyTogiStatement::TogiWhileStatement(item) => Some(item),
       _ => None,
     }
   }
@@ -7840,6 +7987,52 @@ impl From<TogiBooleanLiteralExpression> for SyntaxElement {
     n.syntax.into()
   }
 }
+impl AstNode for TogiBreakStatement {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_BREAK_STATEMENT as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_BREAK_STATEMENT
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiBreakStatement {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiBreakStatement")
+      .field(
+        "break_token",
+        &support::DebugSyntaxResult(self.break_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiBreakStatement> for SyntaxNode {
+  fn from(n: TogiBreakStatement) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiBreakStatement> for SyntaxElement {
+  fn from(n: TogiBreakStatement) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
 impl AstNode for TogiCallArguments {
   type Language = Language;
 
@@ -7986,6 +8179,52 @@ impl From<TogiClosureExpression> for SyntaxNode {
 }
 impl From<TogiClosureExpression> for SyntaxElement {
   fn from(n: TogiClosureExpression) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiContinueStatement {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_CONTINUE_STATEMENT as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_CONTINUE_STATEMENT
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiContinueStatement {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiContinueStatement")
+      .field(
+        "continue_token",
+        &support::DebugSyntaxResult(self.continue_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiContinueStatement> for SyntaxNode {
+  fn from(n: TogiContinueStatement) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiContinueStatement> for SyntaxElement {
+  fn from(n: TogiContinueStatement) -> SyntaxElement {
     n.syntax.into()
   }
 }
@@ -13591,6 +13830,54 @@ impl From<TogiVariantPatternField> for SyntaxElement {
     n.syntax.into()
   }
 }
+impl AstNode for TogiWhileStatement {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_WHILE_STATEMENT as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_WHILE_STATEMENT
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiWhileStatement {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiWhileStatement")
+      .field(
+        "while_token",
+        &support::DebugSyntaxResult(self.while_token()),
+      )
+      .field("condition", &support::DebugSyntaxResult(self.condition()))
+      .field("body", &support::DebugSyntaxResult(self.body()))
+      .finish()
+  }
+}
+impl From<TogiWhileStatement> for SyntaxNode {
+  fn from(n: TogiWhileStatement) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiWhileStatement> for SyntaxElement {
+  fn from(n: TogiWhileStatement) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
 impl AstNode for TogiWildcardPattern {
   type Language = Language;
 
@@ -15946,6 +16233,16 @@ impl From<TogiBogusStatement> for AnyTogiStatement {
     AnyTogiStatement::TogiBogusStatement(node)
   }
 }
+impl From<TogiBreakStatement> for AnyTogiStatement {
+  fn from(node: TogiBreakStatement) -> AnyTogiStatement {
+    AnyTogiStatement::TogiBreakStatement(node)
+  }
+}
+impl From<TogiContinueStatement> for AnyTogiStatement {
+  fn from(node: TogiContinueStatement) -> AnyTogiStatement {
+    AnyTogiStatement::TogiContinueStatement(node)
+  }
+}
 impl From<TogiExpressionStatement> for AnyTogiStatement {
   fn from(node: TogiExpressionStatement) -> AnyTogiStatement {
     AnyTogiStatement::TogiExpressionStatement(node)
@@ -15966,25 +16263,36 @@ impl From<TogiReturnStatement> for AnyTogiStatement {
     AnyTogiStatement::TogiReturnStatement(node)
   }
 }
+impl From<TogiWhileStatement> for AnyTogiStatement {
+  fn from(node: TogiWhileStatement) -> AnyTogiStatement {
+    AnyTogiStatement::TogiWhileStatement(node)
+  }
+}
 impl AstNode for AnyTogiStatement {
   type Language = Language;
 
   const KIND_SET: SyntaxKindSet<Language> = TogiAssignmentStatement::KIND_SET
     .union(TogiBogusStatement::KIND_SET)
+    .union(TogiBreakStatement::KIND_SET)
+    .union(TogiContinueStatement::KIND_SET)
     .union(TogiExpressionStatement::KIND_SET)
     .union(TogiForStatement::KIND_SET)
     .union(TogiLetStatement::KIND_SET)
-    .union(TogiReturnStatement::KIND_SET);
+    .union(TogiReturnStatement::KIND_SET)
+    .union(TogiWhileStatement::KIND_SET);
 
   fn can_cast(kind: SyntaxKind) -> bool {
     matches!(
       kind,
       TOGI_ASSIGNMENT_STATEMENT
         | TOGI_BOGUS_STATEMENT
+        | TOGI_BREAK_STATEMENT
+        | TOGI_CONTINUE_STATEMENT
         | TOGI_EXPRESSION_STATEMENT
         | TOGI_FOR_STATEMENT
         | TOGI_LET_STATEMENT
         | TOGI_RETURN_STATEMENT
+        | TOGI_WHILE_STATEMENT
     )
   }
 
@@ -15993,12 +16301,16 @@ impl AstNode for AnyTogiStatement {
       TOGI_ASSIGNMENT_STATEMENT =>
         AnyTogiStatement::TogiAssignmentStatement(TogiAssignmentStatement { syntax }),
       TOGI_BOGUS_STATEMENT => AnyTogiStatement::TogiBogusStatement(TogiBogusStatement { syntax }),
+      TOGI_BREAK_STATEMENT => AnyTogiStatement::TogiBreakStatement(TogiBreakStatement { syntax }),
+      TOGI_CONTINUE_STATEMENT =>
+        AnyTogiStatement::TogiContinueStatement(TogiContinueStatement { syntax }),
       TOGI_EXPRESSION_STATEMENT =>
         AnyTogiStatement::TogiExpressionStatement(TogiExpressionStatement { syntax }),
       TOGI_FOR_STATEMENT => AnyTogiStatement::TogiForStatement(TogiForStatement { syntax }),
       TOGI_LET_STATEMENT => AnyTogiStatement::TogiLetStatement(TogiLetStatement { syntax }),
       TOGI_RETURN_STATEMENT =>
         AnyTogiStatement::TogiReturnStatement(TogiReturnStatement { syntax }),
+      TOGI_WHILE_STATEMENT => AnyTogiStatement::TogiWhileStatement(TogiWhileStatement { syntax }),
       _ => return None,
     };
     Some(res)
@@ -16008,10 +16320,13 @@ impl AstNode for AnyTogiStatement {
     match self {
       AnyTogiStatement::TogiAssignmentStatement(it) => &it.syntax,
       AnyTogiStatement::TogiBogusStatement(it) => &it.syntax,
+      AnyTogiStatement::TogiBreakStatement(it) => &it.syntax,
+      AnyTogiStatement::TogiContinueStatement(it) => &it.syntax,
       AnyTogiStatement::TogiExpressionStatement(it) => &it.syntax,
       AnyTogiStatement::TogiForStatement(it) => &it.syntax,
       AnyTogiStatement::TogiLetStatement(it) => &it.syntax,
       AnyTogiStatement::TogiReturnStatement(it) => &it.syntax,
+      AnyTogiStatement::TogiWhileStatement(it) => &it.syntax,
     }
   }
 
@@ -16019,10 +16334,13 @@ impl AstNode for AnyTogiStatement {
     match self {
       AnyTogiStatement::TogiAssignmentStatement(it) => it.syntax,
       AnyTogiStatement::TogiBogusStatement(it) => it.syntax,
+      AnyTogiStatement::TogiBreakStatement(it) => it.syntax,
+      AnyTogiStatement::TogiContinueStatement(it) => it.syntax,
       AnyTogiStatement::TogiExpressionStatement(it) => it.syntax,
       AnyTogiStatement::TogiForStatement(it) => it.syntax,
       AnyTogiStatement::TogiLetStatement(it) => it.syntax,
       AnyTogiStatement::TogiReturnStatement(it) => it.syntax,
+      AnyTogiStatement::TogiWhileStatement(it) => it.syntax,
     }
   }
 }
@@ -16031,10 +16349,13 @@ impl std::fmt::Debug for AnyTogiStatement {
     match self {
       AnyTogiStatement::TogiAssignmentStatement(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiStatement::TogiBogusStatement(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiStatement::TogiBreakStatement(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiStatement::TogiContinueStatement(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiStatement::TogiExpressionStatement(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiStatement::TogiForStatement(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiStatement::TogiLetStatement(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiStatement::TogiReturnStatement(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiStatement::TogiWhileStatement(it) => std::fmt::Debug::fmt(it, f),
     }
   }
 }
@@ -16043,10 +16364,13 @@ impl From<AnyTogiStatement> for SyntaxNode {
     match n {
       AnyTogiStatement::TogiAssignmentStatement(it) => it.into(),
       AnyTogiStatement::TogiBogusStatement(it) => it.into(),
+      AnyTogiStatement::TogiBreakStatement(it) => it.into(),
+      AnyTogiStatement::TogiContinueStatement(it) => it.into(),
       AnyTogiStatement::TogiExpressionStatement(it) => it.into(),
       AnyTogiStatement::TogiForStatement(it) => it.into(),
       AnyTogiStatement::TogiLetStatement(it) => it.into(),
       AnyTogiStatement::TogiReturnStatement(it) => it.into(),
+      AnyTogiStatement::TogiWhileStatement(it) => it.into(),
     }
   }
 }
@@ -16459,6 +16783,11 @@ impl std::fmt::Display for TogiBooleanLiteralExpression {
     std::fmt::Display::fmt(self.syntax(), f)
   }
 }
+impl std::fmt::Display for TogiBreakStatement {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
 impl std::fmt::Display for TogiCallArguments {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
@@ -16470,6 +16799,11 @@ impl std::fmt::Display for TogiCallExpression {
   }
 }
 impl std::fmt::Display for TogiClosureExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiContinueStatement {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
   }
@@ -17040,6 +17374,11 @@ impl std::fmt::Display for TogiVariantPatternArguments {
   }
 }
 impl std::fmt::Display for TogiVariantPatternField {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiWhileStatement {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
   }

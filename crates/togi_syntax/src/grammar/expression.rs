@@ -845,7 +845,7 @@ fn parse_if_expression(p: &mut TogiParser) -> CompletedMarker {
 /// An `if` condition: a plain expression, or `let pat = expr`. The condition
 /// expression stops before the `{` that opens the body, because a block is
 /// not an infix or postfix continuation.
-fn parse_if_condition(p: &mut TogiParser) {
+pub(super) fn parse_if_condition(p: &mut TogiParser) {
   let m = p.start();
   if p.at(T![let]) {
     p.bump(T![let]);

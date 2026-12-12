@@ -22,7 +22,7 @@ use biome_rowan::TextRange;
 
 pub use self::expression::parse_expression;
 use self::{
-  expression::{literal, parse_member_name},
+  expression::{literal, parse_if_condition, parse_member_name},
   list::Delimited,
   pattern::parse_pattern,
   types::{parse_field, parse_reference_type, parse_type, parse_type_parameters},
@@ -1033,6 +1033,9 @@ fn parse_statement(p: &mut TogiParser) -> ParsedSyntax {
     T![let] => Present(parse_let_statement(p)),
     T![return] => Present(parse_return_statement(p)),
     T![for] => Present(parse_for_statement(p)),
+    T![while] => Present(parse_while_statement(p)),
+    T![break] => Present(literal(p, TOGI_BREAK_STATEMENT)),
+    T![continue] => Present(literal(p, TOGI_CONTINUE_STATEMENT)),
     _ => parse_expression_or_assignment_statement(p),
   }
 }
@@ -1091,6 +1094,20 @@ fn parse_for_statement(p: &mut TogiParser) -> CompletedMarker {
     p.error(p.err_builder("expected `{` to start the for body", p.cur_range()));
   }
   m.complete(p, TOGI_FOR_STATEMENT)
+}
+
+/// `while cond { ... }` or `while let pat = expr { ... }`; the condition is
+/// the same as an `if` condition.
+fn parse_while_statement(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T![while]);
+  parse_if_condition(p);
+  if p.at(T!['{']) {
+    parse_block(p);
+  } else {
+    p.error(p.err_builder("expected `{` to start the while body", p.cur_range()));
+  }
+  m.complete(p, TOGI_WHILE_STATEMENT)
 }
 
 /// An expression statement, or an assignment `target = value` when an `=`

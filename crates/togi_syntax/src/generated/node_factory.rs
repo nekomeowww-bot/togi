@@ -156,6 +156,12 @@ pub fn togi_boolean_literal_expression(value_token: SyntaxToken) -> TogiBooleanL
     [Some(SyntaxElement::Token(value_token))],
   ))
 }
+pub fn togi_break_statement(break_token: SyntaxToken) -> TogiBreakStatement {
+  TogiBreakStatement::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_BREAK_STATEMENT,
+    [Some(SyntaxElement::Token(break_token))],
+  ))
+}
 pub fn togi_call_arguments(
   l_paren_token: SyntaxToken,
   items: TogiArgumentList,
@@ -239,6 +245,12 @@ impl TogiClosureExpressionBuilder {
       ],
     ))
   }
+}
+pub fn togi_continue_statement(continue_token: SyntaxToken) -> TogiContinueStatement {
+  TogiContinueStatement::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_CONTINUE_STATEMENT,
+    [Some(SyntaxElement::Token(continue_token))],
+  ))
 }
 pub fn togi_contract_clauses(items: TogiContractClauseList) -> TogiContractClauses {
   TogiContractClauses::unwrap_cast(SyntaxNode::new_detached(
@@ -2628,6 +2640,20 @@ pub fn togi_variant_pattern_field(
       Some(SyntaxElement::Node(name.into_syntax())),
       Some(SyntaxElement::Token(colon_token)),
       Some(SyntaxElement::Node(pattern.into_syntax())),
+    ],
+  ))
+}
+pub fn togi_while_statement(
+  while_token: SyntaxToken,
+  condition: AnyTogiIfCondition,
+  body: TogiBlockExpression,
+) -> TogiWhileStatement {
+  TogiWhileStatement::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_WHILE_STATEMENT,
+    [
+      Some(SyntaxElement::Token(while_token)),
+      Some(SyntaxElement::Node(condition.into_syntax())),
+      Some(SyntaxElement::Node(body.into_syntax())),
     ],
   ))
 }

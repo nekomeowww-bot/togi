@@ -72,6 +72,9 @@ impl TogiSyntaxKind {
         | Self::ELSE_KW
         | Self::MATCH_KW
         | Self::FOR_KW
+        | Self::WHILE_KW
+        | Self::BREAK_KW
+        | Self::CONTINUE_KW
         | Self::IN_KW
         | Self::RETURN_KW
         | Self::STRUCT_KW
@@ -95,8 +98,6 @@ impl TogiSyntaxKind {
         | Self::WHERE_KW
         | Self::REQUIRES_KW
         | Self::ENSURES_KW
-        | Self::INVARIANT_KW
-        | Self::DECREASES_KW
         | Self::PUB_KW
         | Self::CLASS_KW
         | Self::IMPL_KW

@@ -70,10 +70,11 @@ const PUNCT: &[(&str, &str, &str)] = &[
 /// diagnostic (ADR-0008, ADR-0018).
 #[rustfmt::skip]
 const KEYWORDS: &[&str] = &[
-  "fn", "let", "mut", "if", "else", "match", "for", "in", "return", "struct", "enum", "type",
+  "fn", "let", "mut", "if", "else", "match", "for", "while", "break", "continue", "in", "return",
+  "struct", "enum", "type",
   "effect", "ctl", "handle", "with", "import", "from", "export", "default", "new", "unsafe",
   "self", "true", "false", "await", "try",
-  "where", "requires", "ensures", "invariant", "decreases",
+  "where", "requires", "ensures",
   "pub", "class", "impl", "as",
 ];
 
