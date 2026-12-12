@@ -1,0 +1,33 @@
+{
+  "name": "@togi-lang/workspace",
+  "type": "module",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.3.4",
+  "repository": "github:togi-lang/togi",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "build": "turbo build",
+    "lint": "moeru-lint .",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "typecheck": "tsc -b tsconfig.lib.json tsconfig.node.json"
+  },
+  "devDependencies": {
+    "@antfu/eslint-config": "catalog:",
+    "@moeru/eslint-config": "catalog:",
+    "@moeru/tsconfig": "catalog:",
+    "@types/node": "catalog:",
+    "@vitest/coverage-v8": "catalog:",
+    "eslint": "catalog:",
+    "eslint-plugin-oxlint": "catalog:",
+    "jiti": "catalog:",
+    "oxlint": "catalog:",
+    "pkgroll": "catalog:",
+    "turbo": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
