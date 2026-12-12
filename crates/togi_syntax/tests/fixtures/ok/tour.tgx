@@ -91,7 +91,7 @@ export fn sign(x: Int) -> String = match x {
 // `Map<String, Int>` and the constructed value never clash (ADR-0023).
 // Mutating methods such as `set` need a `let mut` binding.
 export fn histogram(words: Array<String>) -> Map<String, Int> {
-  let mut counts = new Map()
+  let mut counts = Map::new()
   for word in words {
     counts.set(word, counts.get(word).unwrapOr(0) + 1)
   }
@@ -225,7 +225,7 @@ export fn startScene(canvas: HTMLCanvasElement) with Js {
 
 // three.js keeps `scene.children` live and mutates it, so it is a `JsArray`
 // reference type, not an `Array` value (ADR-0024). A snapshot normally
-// copies (`Array.from(children)`); the `unsafe` form below skips the copy,
+// copies (`Array::from(children)`); the `unsafe` form below skips the copy,
 // and the caller vouches that JavaScript keeps no reference.
 export fn snapshotChildren(children: JsArray<THREE.Object3D>) -> Array<THREE.Object3D> =
   unsafe { Array::fromJsUnchecked(children) }
