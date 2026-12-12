@@ -1,8 +1,8 @@
-# `new` constructs extern classes only; `export default` is the one JavaScript-style export
+# `new` constructs extern classes only; `export` marks what a module exports, as in JavaScript
 
-togi has no classes (ADR-0005), yet library classes must be constructed, so `new` stays but only accepts extern types (`new THREE.Mesh(geometry, material)`); togi types are built with constructors and functions. Ordinary exports use `pub`, but platforms such as Cloudflare Workers and Bun require a default export, so a module may write `export default expr`. It mirrors the JavaScript `import ... from` syntax togi already uses and is what JavaScript programmers and language models write by habit; `export` is not otherwise a keyword. Components return `Jsx`, the element type of the configured JSX runtime (`jsxImportSource`), like TypeScript's `JSX.Element`.
+togi has no classes (ADR-0005), yet library classes must be constructed, so `new` stays but only accepts extern types (`new THREE.Mesh(geometry, material)`); togi types are built with constructors and functions. Exports are written as in JavaScript: `export fn`, `export struct`, `export enum`, `export type`, `export effect`, re-exports `export { Size } from './shape.tg'`, and `export default expr` for platforms such as Cloudflare Workers and Bun that require a default export. `import` and `export` then read as a pair, the source says what the emitted JavaScript says, and it is what JavaScript programmers and language models write by habit. Module visibility is defined in ADR-0031. Components return `Jsx`, the element type of the configured JSX runtime (`jsxImportSource`), like TypeScript's `JSX.Element`.
 
 ## Considered Options
 
-- **`Type::new(...)` or a plain call for extern classes**: rejected; it hides that a JavaScript constructor runs, and `new` is what every JavaScript example shows.
-- **`pub default expr`**: rejected; it would be togi-only spelling for a JavaScript-only concept.
+- **Rust's `pub` for ordinary exports, with `export` only for `export default`**: dropped; two spellings for one concept, and `pub` next to `import` looked inconsistent. `pub` stays reserved so that Rust habits get a diagnostic whose fix is `export`.
+- **`export *`**: not supported; it hides what a module exports from readers, agents and dead-code detection.
