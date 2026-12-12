@@ -10,8 +10,39 @@ use togi_syntax::{
   TextRange,
   TextSize,
   TogiEffect,
+  TogiImportDeclaration,
+  TogiImportSpecifier,
+  TogiName,
   parse,
 };
+
+fn name_text(name: &TogiName) -> String {
+  name.to_string().trim().to_owned()
+}
+
+fn default_name(declaration: &TogiImportDeclaration) -> String {
+  name_text(
+    &declaration
+      .default_specifier()
+      .expect("a default binding")
+      .name()
+      .expect("the default name"),
+  )
+}
+
+fn only_import_specifier(declaration: &TogiImportDeclaration) -> TogiImportSpecifier {
+  let specifiers: Vec<_> = declaration
+    .specifiers()
+    .expect("specifiers")
+    .as_togi_named_imports()
+    .expect("named imports")
+    .specifiers()
+    .iter()
+    .map(|specifier| specifier.expect("an import specifier"))
+    .collect();
+  assert_eq!(specifiers.len(), 1);
+  specifiers.into_iter().next().expect("the only specifier")
+}
 
 fn effect_names(effect: &TogiEffect) -> String {
   effect
@@ -179,6 +210,107 @@ fn declarations_expose_their_parts() {
   assert_eq!(names, ["radius"]);
 
   assert!(matches!(alias.ty(), Ok(AnyTogiType::TogiUnionType(_))));
+}
+
+#[test]
+fn import_forms_expose_their_parts() {
+  let source = "import React, { useState } from 'react'\n\
+                import X, * as Y from 'x'\n\
+                import './styles.css'\n\
+                import { default as DefaultThing } from 'x'\n\
+                export { default } from './a.tg'\n";
+  let parse = parse(source, FileKind::Tg);
+  assert!(!parse.has_errors(), "{:?}", parse.diagnostics());
+
+  let items: Vec<_> = parse.tree().items().iter().collect();
+  let [
+    AnyTogiItem::TogiImportDeclaration(first),
+    AnyTogiItem::TogiImportDeclaration(second),
+    AnyTogiItem::TogiImportDeclaration(side_effect),
+    AnyTogiItem::TogiImportDeclaration(keyword),
+    AnyTogiItem::TogiExportNamedDeclaration(exported),
+  ] = items.as_slice()
+  else {
+    panic!("expected four imports and one export, got {items:?}");
+  };
+
+  assert_eq!(default_name(first), "React");
+  assert!(first.comma_token().is_some(), "the separating comma");
+  assert!(
+    first
+      .specifiers()
+      .expect("specifiers")
+      .as_togi_named_imports()
+      .is_some(),
+    "named specifiers after the default"
+  );
+  assert!(
+    first
+      .source_clause()
+      .expect("a source clause")
+      .from_token()
+      .is_some(),
+    "`from` before the module string"
+  );
+
+  assert_eq!(default_name(second), "X");
+  assert_eq!(
+    name_text(
+      &second
+        .specifiers()
+        .expect("specifiers")
+        .as_togi_namespace_specifier()
+        .expect("a namespace specifier")
+        .name()
+        .expect("the namespace name")
+    ),
+    "Y"
+  );
+
+  assert!(side_effect.default_specifier().is_none(), "no bindings");
+  assert!(side_effect.specifiers().is_none(), "no bindings");
+  let source_clause = side_effect.source_clause().expect("a source clause");
+  assert!(
+    source_clause.from_token().is_none(),
+    "a side-effect import has no `from`"
+  );
+  assert_eq!(
+    source_clause
+      .source()
+      .expect("the module string")
+      .to_string(),
+    "'./styles.css'"
+  );
+
+  assert!(
+    keyword.default_specifier().is_none(),
+    "`default` here is a specifier name, not the default binding"
+  );
+  let specifier = only_import_specifier(keyword);
+  assert_eq!(
+    name_text(&specifier.name().expect("the imported name")),
+    "default"
+  );
+  assert_eq!(
+    name_text(&specifier.alias().expect("the local alias")),
+    "DefaultThing"
+  );
+
+  let exported_specifiers: Vec<_> = exported
+    .specifiers()
+    .iter()
+    .map(|specifier| specifier.expect("an export specifier"))
+    .collect();
+  assert_eq!(exported_specifiers.len(), 1);
+  let exported = &exported_specifiers[0];
+  assert_eq!(
+    name_text(&exported.name().expect("the exported name")),
+    "default"
+  );
+  assert!(
+    exported.alias().is_none(),
+    "`default` stands alone in a re-export"
+  );
 }
 
 #[test]

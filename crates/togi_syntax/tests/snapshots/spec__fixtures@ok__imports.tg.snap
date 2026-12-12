@@ -7,7 +7,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/imports.tg
   0: TOGI_ITEM_LIST@0..225
     0: TOGI_IMPORT_DECLARATION@0..40
       0: IMPORT_KW@0..7 "import" [] [Whitespace(" ")]
-      1: TOGI_NAMED_IMPORTS@7..24
+      1: (empty)
+      2: (empty)
+      3: TOGI_NAMED_IMPORTS@7..24
         0: L_CURLY@7..9 "{" [] [Whitespace(" ")]
         1: TOGI_IMPORT_SPECIFIER_LIST@9..22
           0: TOGI_IMPORT_SPECIFIER@9..14
@@ -22,13 +24,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/imports.tg
             1: (empty)
             2: (empty)
         2: R_CURLY@22..24 "}" [] [Whitespace(" ")]
-      2: TOGI_MODULE_SOURCE_CLAUSE@24..40
+      4: TOGI_MODULE_SOURCE_CLAUSE@24..40
         0: FROM_KW@24..29 "from" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@29..40
           0: TOGI_STRING_LITERAL@29..40 "'./math.tg'" [] []
     1: TOGI_IMPORT_DECLARATION@40..84
       0: IMPORT_KW@40..48 "import" [Newline("\n")] [Whitespace(" ")]
-      1: TOGI_NAMED_IMPORTS@48..68
+      1: (empty)
+      2: (empty)
+      3: TOGI_NAMED_IMPORTS@48..68
         0: L_CURLY@48..50 "{" [] [Whitespace(" ")]
         1: TOGI_IMPORT_SPECIFIER_LIST@50..66
           0: TOGI_IMPORT_SPECIFIER@50..66
@@ -38,7 +42,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/imports.tg
             2: TOGI_NAME@57..66
               0: IDENT@57..66 "absolute" [] [Whitespace(" ")]
         2: R_CURLY@66..68 "}" [] [Whitespace(" ")]
-      2: TOGI_MODULE_SOURCE_CLAUSE@68..84
+      4: TOGI_MODULE_SOURCE_CLAUSE@68..84
         0: FROM_KW@68..73 "from" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@73..84
           0: TOGI_STRING_LITERAL@73..84 "'./math.tg'" [] []
@@ -47,7 +51,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/imports.tg
       1: TOGI_IMPORT_DEFAULT_SPECIFIER@92..97
         0: TOGI_NAME@92..97
           0: IDENT@92..97 "Math" [] [Whitespace(" ")]
-      2: TOGI_MODULE_SOURCE_CLAUSE@97..113
+      2: (empty)
+      3: (empty)
+      4: TOGI_MODULE_SOURCE_CLAUSE@97..113
         0: FROM_KW@97..102 "from" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@102..113
           0: TOGI_STRING_LITERAL@102..113 "'./math.tg'" [] []
@@ -56,24 +62,30 @@ input_file: crates/togi_syntax/tests/fixtures/ok/imports.tg
       1: TOGI_IMPORT_DEFAULT_SPECIFIER@121..127
         0: TOGI_NAME@121..127
           0: IDENT@121..127 "React" [] [Whitespace(" ")]
-      2: TOGI_MODULE_SOURCE_CLAUSE@127..139
+      2: (empty)
+      3: (empty)
+      4: TOGI_MODULE_SOURCE_CLAUSE@127..139
         0: FROM_KW@127..132 "from" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@132..139
           0: TOGI_STRING_LITERAL@132..139 "'react'" [] []
     4: TOGI_IMPORT_DECLARATION@139..177
       0: IMPORT_KW@139..147 "import" [Newline("\n")] [Whitespace(" ")]
-      1: TOGI_NAMESPACE_SPECIFIER@147..159
+      1: (empty)
+      2: (empty)
+      3: TOGI_NAMESPACE_SPECIFIER@147..159
         0: STAR@147..149 "*" [] [Whitespace(" ")]
         1: AS_KW@149..152 "as" [] [Whitespace(" ")]
         2: TOGI_NAME@152..159
           0: IDENT@152..159 "shapes" [] [Whitespace(" ")]
-      2: TOGI_MODULE_SOURCE_CLAUSE@159..177
+      4: TOGI_MODULE_SOURCE_CLAUSE@159..177
         0: FROM_KW@159..164 "from" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@164..177
           0: TOGI_STRING_LITERAL@164..177 "'./shapes.tg'" [] []
     5: TOGI_IMPORT_DECLARATION@177..225
       0: IMPORT_KW@177..185 "import" [Newline("\n")] [Whitespace(" ")]
-      1: TOGI_NAMED_IMPORTS@185..208
+      1: (empty)
+      2: (empty)
+      3: TOGI_NAMED_IMPORTS@185..208
         0: L_CURLY@185..186 "{" [] []
         1: TOGI_IMPORT_SPECIFIER_LIST@186..205
           0: TOGI_IMPORT_SPECIFIER@186..194
@@ -89,7 +101,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/imports.tg
             2: (empty)
           3: COMMA@204..205 "," [] []
         2: R_CURLY@205..208 "}" [Newline("\n")] [Whitespace(" ")]
-      2: TOGI_MODULE_SOURCE_CLAUSE@208..225
+      4: TOGI_MODULE_SOURCE_CLAUSE@208..225
         0: FROM_KW@208..213 "from" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@213..225
           0: TOGI_STRING_LITERAL@213..225 "'./lists.tg'" [] []

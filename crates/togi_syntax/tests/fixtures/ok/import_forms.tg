@@ -1,0 +1,8 @@
+import React, { useState } from 'react'
+import X, * as Y from 'x'
+import './styles.css'
+import { default as DefaultThing } from 'x'
+import { type as Kind } from './kinds.tg'
+export { default } from './a.tg'
+export { default as Foo } from './a.tg'
+export { handler as default }

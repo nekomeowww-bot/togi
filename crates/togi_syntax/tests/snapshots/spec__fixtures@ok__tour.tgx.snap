@@ -7,7 +7,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
   0: TOGI_ITEM_LIST@0..10456
     0: TOGI_IMPORT_DECLARATION@0..94
       0: IMPORT_KW@0..58 "import" [Comments("// A tour of togi as  ..."), Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      1: TOGI_NAMED_IMPORTS@58..82
+      1: (empty)
+      2: (empty)
+      3: TOGI_NAMED_IMPORTS@58..82
         0: L_CURLY@58..60 "{" [] [Whitespace(" ")]
         1: TOGI_IMPORT_SPECIFIER_LIST@60..80
           0: TOGI_IMPORT_SPECIFIER@60..69
@@ -22,13 +24,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
             1: (empty)
             2: (empty)
         2: R_CURLY@80..82 "}" [] [Whitespace(" ")]
-      2: TOGI_MODULE_SOURCE_CLAUSE@82..94
+      4: TOGI_MODULE_SOURCE_CLAUSE@82..94
         0: FROM_KW@82..87 "from" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@87..94
           0: TOGI_STRING_LITERAL@87..94 "'react'" [] []
     1: TOGI_IMPORT_DECLARATION@94..122
       0: IMPORT_KW@94..102 "import" [Newline("\n")] [Whitespace(" ")]
-      1: TOGI_NAMED_IMPORTS@102..111
+      1: (empty)
+      2: (empty)
+      3: TOGI_NAMED_IMPORTS@102..111
         0: L_CURLY@102..104 "{" [] [Whitespace(" ")]
         1: TOGI_IMPORT_SPECIFIER_LIST@104..109
           0: TOGI_IMPORT_SPECIFIER@104..109
@@ -37,18 +41,20 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
             1: (empty)
             2: (empty)
         2: R_CURLY@109..111 "}" [] [Whitespace(" ")]
-      2: TOGI_MODULE_SOURCE_CLAUSE@111..122
+      4: TOGI_MODULE_SOURCE_CLAUSE@111..122
         0: FROM_KW@111..116 "from" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@116..122
           0: TOGI_STRING_LITERAL@116..122 "'hono'" [] []
     2: TOGI_IMPORT_DECLARATION@122..153
       0: IMPORT_KW@122..130 "import" [Newline("\n")] [Whitespace(" ")]
-      1: TOGI_NAMESPACE_SPECIFIER@130..141
+      1: (empty)
+      2: (empty)
+      3: TOGI_NAMESPACE_SPECIFIER@130..141
         0: STAR@130..132 "*" [] [Whitespace(" ")]
         1: AS_KW@132..135 "as" [] [Whitespace(" ")]
         2: TOGI_NAME@135..141
           0: IDENT@135..141 "THREE" [] [Whitespace(" ")]
-      2: TOGI_MODULE_SOURCE_CLAUSE@141..153
+      4: TOGI_MODULE_SOURCE_CLAUSE@141..153
         0: FROM_KW@141..146 "from" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@146..153
           0: TOGI_STRING_LITERAL@146..153 "'three'" [] []

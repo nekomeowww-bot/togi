@@ -7,7 +7,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_import_type.tg
   0: TOGI_ITEM_LIST@0..104
     0: TOGI_IMPORT_DECLARATION@0..38
       0: IMPORT_KW@0..7 "import" [] [Whitespace(" ")]
-      1: TOGI_NAMED_IMPORTS@7..20
+      1: (empty)
+      2: (empty)
+      3: TOGI_NAMED_IMPORTS@7..20
         0: L_CURLY@7..13 " {" [Skipped("type")] []
         1: TOGI_IMPORT_SPECIFIER_LIST@13..18
           0: TOGI_IMPORT_SPECIFIER@13..18
@@ -16,18 +18,20 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_import_type.tg
             1: (empty)
             2: (empty)
         2: R_CURLY@18..20 " }" [] []
-      2: TOGI_MODULE_SOURCE_CLAUSE@20..38
+      4: TOGI_MODULE_SOURCE_CLAUSE@20..38
         0: FROM_KW@20..25 " from" [] []
         1: TOGI_STRING_LITERAL_EXPRESSION@25..38
           0: TOGI_STRING_LITERAL@25..38 " './shape.tg'" [] []
     1: TOGI_IMPORT_DECLARATION@38..81
       0: IMPORT_KW@38..45 "\nimport" [] []
-      1: TOGI_NAMESPACE_SPECIFIER@45..62
+      1: (empty)
+      2: (empty)
+      3: TOGI_NAMESPACE_SPECIFIER@45..62
         0: STAR@45..52 " type *" [] []
         1: AS_KW@52..55 " as" [] []
         2: TOGI_NAME@55..62
           0: IDENT@55..62 " shapes" [] []
-      2: TOGI_MODULE_SOURCE_CLAUSE@62..81
+      4: TOGI_MODULE_SOURCE_CLAUSE@62..81
         0: FROM_KW@62..67 " from" [] []
         1: TOGI_STRING_LITERAL_EXPRESSION@67..81
           0: TOGI_STRING_LITERAL@67..81 " './shapes.tg'" [] []

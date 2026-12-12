@@ -2212,6 +2212,8 @@ impl TogiImportDeclaration {
   pub fn as_fields(&self) -> TogiImportDeclarationFields {
     TogiImportDeclarationFields {
       import_token: self.import_token(),
+      default_specifier: self.default_specifier(),
+      comma_token: self.comma_token(),
       specifiers: self.specifiers(),
       source_clause: self.source_clause(),
     }
@@ -2221,12 +2223,20 @@ impl TogiImportDeclaration {
     support::required_token(&self.syntax, 0usize)
   }
 
-  pub fn specifiers(&self) -> Option<AnyTogiImportSpecifiers> {
+  pub fn default_specifier(&self) -> Option<TogiImportDefaultSpecifier> {
     support::node(&self.syntax, 1usize)
   }
 
+  pub fn comma_token(&self) -> Option<SyntaxToken> {
+    support::token(&self.syntax, 2usize)
+  }
+
+  pub fn specifiers(&self) -> Option<AnyTogiImportSpecifiers> {
+    support::node(&self.syntax, 3usize)
+  }
+
   pub fn source_clause(&self) -> Option<TogiModuleSourceClause> {
-    support::node(&self.syntax, 2usize)
+    support::node(&self.syntax, 4usize)
   }
 }
 impl Serialize for TogiImportDeclaration {
@@ -2240,6 +2250,8 @@ impl Serialize for TogiImportDeclaration {
 #[derive(Serialize)]
 pub struct TogiImportDeclarationFields {
   pub import_token: SyntaxResult<SyntaxToken>,
+  pub default_specifier: Option<TogiImportDefaultSpecifier>,
+  pub comma_token: Option<SyntaxToken>,
   pub specifiers: Option<AnyTogiImportSpecifiers>,
   pub source_clause: Option<TogiModuleSourceClause>,
 }
@@ -3764,8 +3776,8 @@ impl TogiModuleSourceClause {
     }
   }
 
-  pub fn from_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 0usize)
+  pub fn from_token(&self) -> Option<SyntaxToken> {
+    support::token(&self.syntax, 0usize)
   }
 
   pub fn source(&self) -> SyntaxResult<TogiStringLiteralExpression> {
@@ -3782,7 +3794,7 @@ impl Serialize for TogiModuleSourceClause {
 }
 #[derive(Serialize)]
 pub struct TogiModuleSourceClauseFields {
-  pub from_token: SyntaxResult<SyntaxToken>,
+  pub from_token: Option<SyntaxToken>,
   pub source: SyntaxResult<TogiStringLiteralExpression>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -6720,18 +6732,10 @@ impl AnyTogiIfCondition {
 }
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
 pub enum AnyTogiImportSpecifiers {
-  TogiImportDefaultSpecifier(TogiImportDefaultSpecifier),
   TogiNamedImports(TogiNamedImports),
   TogiNamespaceSpecifier(TogiNamespaceSpecifier),
 }
 impl AnyTogiImportSpecifiers {
-  pub fn as_togi_import_default_specifier(&self) -> Option<&TogiImportDefaultSpecifier> {
-    match &self {
-      AnyTogiImportSpecifiers::TogiImportDefaultSpecifier(item) => Some(item),
-      _ => None,
-    }
-  }
-
   pub fn as_togi_named_imports(&self) -> Option<&TogiNamedImports> {
     match &self {
       AnyTogiImportSpecifiers::TogiNamedImports(item) => Some(item),
@@ -9471,6 +9475,14 @@ impl std::fmt::Debug for TogiImportDeclaration {
         &support::DebugSyntaxResult(self.import_token()),
       )
       .field(
+        "default_specifier",
+        &support::DebugOptionalElement(self.default_specifier()),
+      )
+      .field(
+        "comma_token",
+        &support::DebugOptionalElement(self.comma_token()),
+      )
+      .field(
         "specifiers",
         &support::DebugOptionalElement(self.specifiers()),
       )
@@ -11039,7 +11051,10 @@ impl AstNode for TogiModuleSourceClause {
 impl std::fmt::Debug for TogiModuleSourceClause {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiModuleSourceClause")
-      .field("from_token", &support::DebugSyntaxResult(self.from_token()))
+      .field(
+        "from_token",
+        &support::DebugOptionalElement(self.from_token()),
+      )
       .field("source", &support::DebugSyntaxResult(self.source()))
       .finish()
   }
@@ -14721,11 +14736,6 @@ impl From<AnyTogiIfCondition> for SyntaxElement {
     node.into()
   }
 }
-impl From<TogiImportDefaultSpecifier> for AnyTogiImportSpecifiers {
-  fn from(node: TogiImportDefaultSpecifier) -> AnyTogiImportSpecifiers {
-    AnyTogiImportSpecifiers::TogiImportDefaultSpecifier(node)
-  }
-}
 impl From<TogiNamedImports> for AnyTogiImportSpecifiers {
   fn from(node: TogiNamedImports) -> AnyTogiImportSpecifiers {
     AnyTogiImportSpecifiers::TogiNamedImports(node)
@@ -14739,21 +14749,15 @@ impl From<TogiNamespaceSpecifier> for AnyTogiImportSpecifiers {
 impl AstNode for AnyTogiImportSpecifiers {
   type Language = Language;
 
-  const KIND_SET: SyntaxKindSet<Language> = TogiImportDefaultSpecifier::KIND_SET
-    .union(TogiNamedImports::KIND_SET)
-    .union(TogiNamespaceSpecifier::KIND_SET);
+  const KIND_SET: SyntaxKindSet<Language> =
+    TogiNamedImports::KIND_SET.union(TogiNamespaceSpecifier::KIND_SET);
 
   fn can_cast(kind: SyntaxKind) -> bool {
-    matches!(
-      kind,
-      TOGI_IMPORT_DEFAULT_SPECIFIER | TOGI_NAMED_IMPORTS | TOGI_NAMESPACE_SPECIFIER
-    )
+    matches!(kind, TOGI_NAMED_IMPORTS | TOGI_NAMESPACE_SPECIFIER)
   }
 
   fn cast(syntax: SyntaxNode) -> Option<Self> {
     let res = match syntax.kind() {
-      TOGI_IMPORT_DEFAULT_SPECIFIER =>
-        AnyTogiImportSpecifiers::TogiImportDefaultSpecifier(TogiImportDefaultSpecifier { syntax }),
       TOGI_NAMED_IMPORTS => AnyTogiImportSpecifiers::TogiNamedImports(TogiNamedImports { syntax }),
       TOGI_NAMESPACE_SPECIFIER =>
         AnyTogiImportSpecifiers::TogiNamespaceSpecifier(TogiNamespaceSpecifier { syntax }),
@@ -14764,7 +14768,6 @@ impl AstNode for AnyTogiImportSpecifiers {
 
   fn syntax(&self) -> &SyntaxNode {
     match self {
-      AnyTogiImportSpecifiers::TogiImportDefaultSpecifier(it) => &it.syntax,
       AnyTogiImportSpecifiers::TogiNamedImports(it) => &it.syntax,
       AnyTogiImportSpecifiers::TogiNamespaceSpecifier(it) => &it.syntax,
     }
@@ -14772,7 +14775,6 @@ impl AstNode for AnyTogiImportSpecifiers {
 
   fn into_syntax(self) -> SyntaxNode {
     match self {
-      AnyTogiImportSpecifiers::TogiImportDefaultSpecifier(it) => it.syntax,
       AnyTogiImportSpecifiers::TogiNamedImports(it) => it.syntax,
       AnyTogiImportSpecifiers::TogiNamespaceSpecifier(it) => it.syntax,
     }
@@ -14781,7 +14783,6 @@ impl AstNode for AnyTogiImportSpecifiers {
 impl std::fmt::Debug for AnyTogiImportSpecifiers {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
-      AnyTogiImportSpecifiers::TogiImportDefaultSpecifier(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiImportSpecifiers::TogiNamedImports(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiImportSpecifiers::TogiNamespaceSpecifier(it) => std::fmt::Debug::fmt(it, f),
     }
@@ -14790,7 +14791,6 @@ impl std::fmt::Debug for AnyTogiImportSpecifiers {
 impl From<AnyTogiImportSpecifiers> for SyntaxNode {
   fn from(n: AnyTogiImportSpecifiers) -> SyntaxNode {
     match n {
-      AnyTogiImportSpecifiers::TogiImportDefaultSpecifier(it) => it.into(),
       AnyTogiImportSpecifiers::TogiNamedImports(it) => it.into(),
       AnyTogiImportSpecifiers::TogiNamespaceSpecifier(it) => it.into(),
     }

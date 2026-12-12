@@ -1089,16 +1089,30 @@ impl TogiIfExpressionBuilder {
 pub fn togi_import_declaration(import_token: SyntaxToken) -> TogiImportDeclarationBuilder {
   TogiImportDeclarationBuilder {
     import_token,
+    default_specifier: None,
+    comma_token: None,
     specifiers: None,
     source_clause: None,
   }
 }
 pub struct TogiImportDeclarationBuilder {
   import_token: SyntaxToken,
+  default_specifier: Option<TogiImportDefaultSpecifier>,
+  comma_token: Option<SyntaxToken>,
   specifiers: Option<AnyTogiImportSpecifiers>,
   source_clause: Option<TogiModuleSourceClause>,
 }
 impl TogiImportDeclarationBuilder {
+  pub fn with_default_specifier(mut self, default_specifier: TogiImportDefaultSpecifier) -> Self {
+    self.default_specifier = Some(default_specifier);
+    self
+  }
+
+  pub fn with_comma_token(mut self, comma_token: SyntaxToken) -> Self {
+    self.comma_token = Some(comma_token);
+    self
+  }
+
   pub fn with_specifiers(mut self, specifiers: AnyTogiImportSpecifiers) -> Self {
     self.specifiers = Some(specifiers);
     self
@@ -1114,6 +1128,10 @@ impl TogiImportDeclarationBuilder {
       TogiSyntaxKind::TOGI_IMPORT_DECLARATION,
       [
         Some(SyntaxElement::Token(self.import_token)),
+        self
+          .default_specifier
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        self.comma_token.map(|token| SyntaxElement::Token(token)),
         self
           .specifiers
           .map(|token| SyntaxElement::Node(token.into_syntax())),
@@ -1716,16 +1734,32 @@ pub fn togi_module(items: TogiItemList, eof_token: SyntaxToken) -> TogiModule {
   ]))
 }
 pub fn togi_module_source_clause(
-  from_token: SyntaxToken,
   source: TogiStringLiteralExpression,
-) -> TogiModuleSourceClause {
-  TogiModuleSourceClause::unwrap_cast(SyntaxNode::new_detached(
-    TogiSyntaxKind::TOGI_MODULE_SOURCE_CLAUSE,
-    [
-      Some(SyntaxElement::Token(from_token)),
-      Some(SyntaxElement::Node(source.into_syntax())),
-    ],
-  ))
+) -> TogiModuleSourceClauseBuilder {
+  TogiModuleSourceClauseBuilder {
+    source,
+    from_token: None,
+  }
+}
+pub struct TogiModuleSourceClauseBuilder {
+  source: TogiStringLiteralExpression,
+  from_token: Option<SyntaxToken>,
+}
+impl TogiModuleSourceClauseBuilder {
+  pub fn with_from_token(mut self, from_token: SyntaxToken) -> Self {
+    self.from_token = Some(from_token);
+    self
+  }
+
+  pub fn build(self) -> TogiModuleSourceClause {
+    TogiModuleSourceClause::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_MODULE_SOURCE_CLAUSE,
+      [
+        self.from_token.map(|token| SyntaxElement::Token(token)),
+        Some(SyntaxElement::Node(self.source.into_syntax())),
+      ],
+    ))
+  }
 }
 pub fn togi_name(value_token: SyntaxToken) -> TogiName {
   TogiName::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_NAME, [Some(
