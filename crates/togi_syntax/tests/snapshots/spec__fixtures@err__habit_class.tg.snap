@@ -1,0 +1,57 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "class Animal {\n  speak() { return 'woof'; }\n}\nstruct Cat(name: String)\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_class.tg
+---
+0: TOGI_MODULE@0..71
+  0: TOGI_ITEM_LIST@0..70
+    0: TOGI_BOGUS_ITEM@0..45
+      0: CLASS_KW@0..6 "class" [] [Whitespace(" ")]
+      1: IDENT@6..13 "Animal" [] [Whitespace(" ")]
+      2: L_CURLY@13..14 "{" [] []
+      3: IDENT@14..22 "speak" [Newline("\n"), Whitespace("  ")] []
+      4: L_PAREN@22..23 "(" [] []
+      5: R_PAREN@23..25 ")" [] [Whitespace(" ")]
+      6: L_CURLY@25..27 "{" [] [Whitespace(" ")]
+      7: RETURN_KW@27..34 "return" [] [Whitespace(" ")]
+      8: TOGI_STRING_LITERAL@34..40 "'woof'" [] []
+      9: SEMICOLON@40..42 ";" [] [Whitespace(" ")]
+      10: R_CURLY@42..43 "}" [] []
+      11: R_CURLY@43..45 "}" [Newline("\n")] []
+    1: TOGI_STRUCT_DECLARATION@45..70
+      0: (empty)
+      1: (empty)
+      2: STRUCT_KW@45..53 "struct" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@53..56
+        0: IDENT@53..56 "Cat" [] []
+      4: (empty)
+      5: TOGI_STRUCT_FIELDS@56..70
+        0: L_PAREN@56..57 "(" [] []
+        1: TOGI_FIELD_LIST@57..69
+          0: TOGI_FIELD@57..69
+            0: TOGI_NAME@57..61
+              0: IDENT@57..61 "name" [] []
+            1: COLON@61..63 ":" [] [Whitespace(" ")]
+            2: TOGI_REFERENCE_TYPE@63..69
+              0: TOGI_TYPE_NAME_LIST@63..69
+                0: TOGI_NAME@63..69
+                  0: IDENT@63..69 "String" [] []
+              1: (empty)
+        2: R_PAREN@69..70 ")" [] []
+  1: EOF@70..71 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_class.tg:1:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi has no `class` declarations
+  
+  > 1 │ class Animal {
+      │ ^^^^^^^^^^^^^^
+  > 2 │   speak() { return 'woof'; }
+  > 3 │ }
+      │ ^
+    4 │ struct Cat(name: String)
+    5 │ 
+  
+  i declare a `struct` and its methods as `fn Type::method(self, …) { … }`; construct extern classes with `new` (ADR-0005)

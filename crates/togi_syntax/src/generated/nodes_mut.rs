@@ -2203,6 +2203,39 @@ impl TogiPathExpression {
     ))
   }
 }
+impl TogiPipeClosureExpression {
+  pub fn with_l_pipe_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_parameters(self, element: TogiPipeParameterList) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_r_pipe_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_body(self, element: AnyTogiArmBody) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
 impl TogiPipeExpression {
   pub fn with_left(self, element: AnyTogiExpression) -> Self {
     Self::unwrap_cast(
@@ -2226,6 +2259,29 @@ impl TogiPipeExpression {
         .syntax
         .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
     )
+  }
+}
+impl TogiPipeParameter {
+  pub fn with_mut_token(self, element: Option<SyntaxToken>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      0usize ..= 0usize,
+      once(element.map(|element| element.into())),
+    ))
+  }
+
+  pub fn with_name(self, element: TogiName) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_type_annotation(self, element: Option<TogiTypeAnnotation>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      2usize ..= 2usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
   }
 }
 impl TogiPropagateExpression {

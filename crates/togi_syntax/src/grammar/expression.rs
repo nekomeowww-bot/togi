@@ -16,6 +16,7 @@ use biome_parser::{
   parsed_syntax::ParsedSyntax::{self, Absent, Present},
   token_set,
 };
+use biome_rowan::{TextRange, TextSize};
 
 use super::{
   expect_line_break,
@@ -26,9 +27,9 @@ use super::{
   parse_function_body,
   parse_name,
   parse_parameters,
+  parse_type_annotation,
   pattern::parse_pattern,
 };
-use crate::grammar::types::{parse_effect_row, parse_return_type, parse_type_arguments};
 #[allow(
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
@@ -36,6 +37,16 @@ use crate::grammar::types::{parse_effect_row, parse_return_type, parse_type_argu
 use crate::{
   TogiSyntaxKind::{self, *},
   parser::TogiParser,
+};
+use crate::{
+  diagnostics::{Fix, TextEdit},
+  grammar::types::{
+    parse_effect_row,
+    parse_field_name,
+    parse_return_type,
+    parse_type,
+    parse_type_arguments,
+  },
 };
 
 /// Tokens that continue the expression on the previous line (ADR-0008). `<`,
@@ -58,6 +69,90 @@ const CONTINUATION: TokenSet<TogiSyntaxKind> = token_set![
   T![?],
   T![::],
 ];
+
+/// The sub-range of `range` at byte offsets `start .. end` (offsets are token
+/// relative and small, so they always fit).
+fn sub_range(range: TextRange, start: usize, end: usize) -> TextRange {
+  TextRange::new(
+    range.start() + TextSize::try_from(start).expect("token offsets fit in TextSize"),
+    range.start() + TextSize::try_from(end).expect("token offsets fit in TextSize"),
+  )
+}
+
+/// Edits escaping every unescaped `'` in `text`, whose source range is `base`:
+/// a foreign string converted to a togi `'…'` string must not gain a bare
+/// quote from its own contents (`"it's"` would otherwise end early).
+fn escape_single_quotes(text: &str, base: TextRange) -> Vec<TextEdit> {
+  let mut edits = Vec::new();
+  let mut escaped = false;
+  for (index, character) in text.char_indices() {
+    if escaped {
+      escaped = false;
+    } else if character == '\\' {
+      escaped = true;
+    } else if character == '\'' {
+      let at = sub_range(base, index, index + 1);
+      edits.push(TextEdit {
+        range: at,
+        replacement: "\\'".to_owned(),
+      });
+    }
+  }
+  edits
+}
+
+/// Diagnoses a double-quoted or backtick plain string token at the cursor
+/// (ADR-0008): togi strings use single quotes. The token keeps the
+/// `TOGI_STRING_LITERAL` kind and parses as a string literal; the fix swaps
+/// the delimiters and escapes any bare `'` inside.
+pub(super) fn diagnose_foreign_string_literal(p: &mut TogiParser) {
+  let text = p.cur_text().to_owned();
+  let Some(delimiter) = text.chars().next().filter(|it| *it == '"' || *it == '`') else {
+    return;
+  };
+  let range = p.cur_range();
+  let terminated = text.len() >= 2 && text.ends_with(delimiter);
+  let inner_end = if terminated {
+    text.len() - 1
+  } else {
+    text.len()
+  };
+  let mut edits = vec![TextEdit {
+    range: sub_range(range, 0, 1),
+    replacement: "'".to_owned(),
+  }];
+  edits.extend(escape_single_quotes(
+    &text[1 .. inner_end],
+    sub_range(range, 1, inner_end),
+  ));
+  if terminated {
+    edits.push(TextEdit {
+      range: sub_range(range, inner_end, text.len()),
+      replacement: "'".to_owned(),
+    });
+  }
+  let (message, hint) = if delimiter == '"' {
+    (
+      "double-quoted strings are not togi syntax",
+      "togi strings use single quotes: '…'",
+    )
+  } else {
+    (
+      "backtick template strings are not togi syntax",
+      "togi strings use single quotes: '…{expr}…'",
+    )
+  };
+  p.error(p.err_builder(message, range).with_hint(hint));
+  p.add_fix(range, Fix {
+    message: "rewrite the string with single quotes".to_owned(),
+    edits,
+  });
+}
+
+/// Whether the current token is a keyword usable as a name, as after `.`.
+fn at_keyword_name(p: &mut TogiParser) -> bool {
+  TogiSyntaxKind::from_keyword(p.cur_text()).is_some()
+}
 
 /// Whether a line break before the current token ends the expression.
 fn at_expression_end(p: &mut TogiParser) -> bool {
@@ -178,6 +273,24 @@ fn parse_postfix(p: &mut TogiParser, mut left: CompletedMarker) -> CompletedMark
         p.expect(T![']']);
         m.complete(p, TOGI_INDEX_EXPRESSION)
       },
+      // `value as Type` is a TypeScript/Rust cast habit (ADR-0008): there is
+      // no such conversion in togi, so the operand and the type are kept in a
+      // bogus expression and the hint says what to write instead. `as` in
+      // import/export specifier lists never reaches the expression grammar.
+      T![as] => {
+        let range = p.cur_range();
+        let m = left.precede(p);
+        p.bump(T![as]);
+        p.error(
+          p.err_builder("`as` casts are not togi syntax", range)
+            .with_hint(
+              "convert the value explicitly: write a conversion function \
+             (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that",
+            ),
+        );
+        parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
+        m.complete(p, TOGI_BOGUS_EXPRESSION)
+      },
       _ => return left,
     };
   }
@@ -245,9 +358,11 @@ fn parse_call_arguments(p: &mut TogiParser) {
 }
 
 fn parse_argument(p: &mut TogiParser) -> ParsedSyntax {
-  if p.at(IDENT) && p.lookahead(1) == T![:] {
+  // A named argument's name may be any keyword, like a record key below
+  // (`send(type: 'chat')`).
+  if (p.at(IDENT) || at_keyword_name(p)) && p.lookahead(1) == T![:] {
     let m = p.start();
-    parse_name(p).ok();
+    parse_field_name(p);
     p.bump(T![:]);
     parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
     return Present(m.complete(p, TOGI_NAMED_ARGUMENT));
@@ -266,6 +381,8 @@ fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
     T!['['] => parse_array(p),
     T!['{'] => parse_record(p),
     T![fn] if p.lookahead(1) == T!['('] => parse_closure(p),
+    T![|] | T![||] => parse_pipe_closure(p),
+    T![class] | T![impl] => parse_foreign_expression(p),
     T![new] => parse_new(p),
     T![unsafe] => parse_unsafe_expression(p),
     T![<] if is_jsx_start(p) => parse_jsx_tag(p, true),
@@ -280,15 +397,50 @@ fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
 
 /// A node holding exactly the current token.
 pub(super) fn literal(p: &mut TogiParser, kind: TogiSyntaxKind) -> CompletedMarker {
+  // Double-quoted and backtick plain strings lex as string literals; flag
+  // them here so every string-literal position (expressions, module sources,
+  // record keys) gets the habit diagnostic (ADR-0008).
+  if kind == TOGI_STRING_LITERAL_EXPRESSION {
+    diagnose_foreign_string_literal(p);
+  }
   let m = p.start();
   p.bump_any();
   m.complete(p, kind)
 }
 
 /// `'text {expr} text'`; the lexer splits it into a head, middle chunks and a
-/// tail.
+/// tail. A backtick template (`\`text ${expr} text\``) lexes the same way and
+/// parses into this node (ADR-0008), except that each chunk ends with `${`
+/// rather than `{`: the diagnostic's fix swaps the backticks for single
+/// quotes and drops each `$`, so the result is an ordinary togi string.
 pub(super) fn parse_template(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
+  let head_text = p.cur_text().to_owned();
+  let head_range = p.cur_range();
+  let backtick = head_text.starts_with('`');
+  let mut edits: Vec<TextEdit> = Vec::new();
+  if backtick {
+    edits.push(TextEdit {
+      range: sub_range(head_range, 0, 1),
+      replacement: "'".to_owned(),
+    });
+    let inner_end = head_text.len().saturating_sub(2);
+    let inner = if head_text.ends_with("${") {
+      &head_text[1 .. inner_end]
+    } else {
+      &head_text[1 ..]
+    };
+    edits.extend(escape_single_quotes(
+      inner,
+      sub_range(head_range, 1, 1 + inner.len()),
+    ));
+    if head_text.ends_with("${") {
+      edits.push(TextEdit {
+        range: sub_range(head_range, inner_end, head_text.len()),
+        replacement: "{".to_owned(),
+      });
+    }
+  }
   p.bump(TOGI_STRING_HEAD);
   let elements = p.start();
   loop {
@@ -298,10 +450,16 @@ pub(super) fn parse_template(p: &mut TogiParser) -> CompletedMarker {
     });
     match p.cur() {
       TOGI_STRING_MIDDLE => {
+        if backtick {
+          collect_backtick_chunk_edits(p, &mut edits, true);
+        }
         p.bump(TOGI_STRING_MIDDLE);
         element.complete(p, TOGI_TEMPLATE_ELEMENT);
       },
       TOGI_STRING_TAIL => {
+        if backtick {
+          collect_backtick_chunk_edits(p, &mut edits, false);
+        }
         p.bump(TOGI_STRING_TAIL);
         element.complete(p, TOGI_TEMPLATE_ELEMENT);
         break;
@@ -318,7 +476,52 @@ pub(super) fn parse_template(p: &mut TogiParser) -> CompletedMarker {
     }
   }
   elements.complete(p, TOGI_TEMPLATE_ELEMENT_LIST);
-  m.complete(p, TOGI_TEMPLATE_EXPRESSION)
+  let completed = m.complete(p, TOGI_TEMPLATE_EXPRESSION);
+  if backtick {
+    let range = completed.range(p);
+    p.error(
+      p.err_builder("backtick template strings are not togi syntax", range)
+        .with_hint("togi strings use single quotes: '…{expr}…'"),
+    );
+    p.add_fix(range, Fix {
+      message: "rewrite the template string with single quotes and `{expr}`".to_owned(),
+      edits,
+    });
+  }
+  completed
+}
+
+/// Fix edits for one chunk of a backtick template after an interpolation: the
+/// chunk starts with the closing `}`, holds raw text (whose bare `'`s are
+/// escaped), and ends with `${` (a middle chunk) or the closing backtick (the
+/// tail).
+fn collect_backtick_chunk_edits(p: &mut TogiParser, edits: &mut Vec<TextEdit>, middle: bool) {
+  let text = p.cur_text().to_owned();
+  let range = p.cur_range();
+  let terminator = if middle { 2 } else { 1 };
+  let terminated = if middle {
+    text.ends_with("${")
+  } else {
+    text.ends_with('`')
+  };
+  let inner_end = if terminated {
+    text.len().saturating_sub(terminator)
+  } else {
+    text.len()
+  };
+  if text.len() > 1 {
+    edits.extend(escape_single_quotes(
+      &text[1 .. inner_end],
+      sub_range(range, 1, inner_end),
+    ));
+  }
+  if terminated {
+    let replacement = if middle { "{" } else { "'" };
+    edits.push(TextEdit {
+      range: sub_range(range, inner_end, text.len()),
+      replacement: replacement.to_owned(),
+    });
+  }
 }
 
 /// `name`, `Type::item`, `self`, with an optional turbofish.
@@ -425,16 +628,20 @@ fn parse_record(p: &mut TogiParser) -> CompletedMarker {
 
 fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
   let m = p.start();
+  // A key may be any keyword (`{ type: 'chat' }` as a value, as patterns
+  // already accepted); it is remapped to an identifier name, like member
+  // names after `.`.
+  let named_key = (p.at(IDENT) || at_keyword_name(p)) && p.lookahead(1) == T![:];
   match p.cur() {
     IDENT if p.lookahead(1) != T![:] => {
       parse_name(p).ok();
       Present(m.complete(p, TOGI_SHORTHAND_RECORD_FIELD))
     },
-    IDENT | TOGI_STRING_LITERAL => {
-      if p.at(IDENT) {
-        parse_name(p).ok();
-      } else {
+    _ if named_key || p.at(TOGI_STRING_LITERAL) => {
+      if p.at(TOGI_STRING_LITERAL) {
         literal(p, TOGI_STRING_LITERAL_EXPRESSION);
+      } else {
+        parse_field_name(p);
       }
       p.expect(T![:]);
       parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
@@ -458,6 +665,109 @@ fn parse_closure(p: &mut TogiParser) -> CompletedMarker {
   parse_contract_clauses(p).ok();
   parse_function_body(p);
   m.complete(p, TOGI_CLOSURE_EXPRESSION)
+}
+
+/// A `class`/`impl` form in expression position, kept flat in a bogus
+/// expression (see `parse_foreign_form` in `mod.rs`).
+fn parse_foreign_expression(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  super::parse_foreign_form(p, m, TOGI_BOGUS_EXPRESSION)
+}
+
+/// `|x| x * 2`, `|x: Int| { … }` or `|| 1`: the Rust closure habit (ADR-0008).
+/// The pipes become `fn(` and `)` (plus `=` for an expression body) under the
+/// fix, so the parameter text between them carries over unchanged. After
+/// `|…|` a `{` starts a block, as after `=>`.
+fn parse_pipe_closure(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  let mut edits: Vec<TextEdit> = Vec::new();
+  let empty = p.at(T![||]);
+  let mut closing: Option<TextRange> = None;
+  if empty {
+    closing = Some(p.cur_range());
+    p.bump(T![||]);
+    let list = p.start();
+    list.complete(p, TOGI_PIPE_PARAMETER_LIST);
+  } else {
+    let opening = p.cur_range();
+    p.bump(T![|]);
+    edits.push(TextEdit {
+      range: opening,
+      replacement: "fn(".to_owned(),
+    });
+    let list = p.start();
+    if !p.at(T![|]) && !p.at(EOF) {
+      parse_pipe_parameters(p);
+    }
+    list.complete(p, TOGI_PIPE_PARAMETER_LIST);
+    if p.at(T![|]) {
+      closing = Some(p.cur_range());
+      p.bump(T![|]);
+    } else {
+      p.error(p.err_builder(
+        "expected `|` to close the closure parameters",
+        p.cur_range(),
+      ));
+    }
+  }
+  let block_body = p.at(T!['{']);
+  if block_body {
+    parse_block(p);
+  } else {
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  }
+  if let Some(closing_range) = closing {
+    let replacement = if empty {
+      if block_body { "fn()" } else { "fn() =" }
+    } else if block_body {
+      ")"
+    } else {
+      ") ="
+    };
+    edits.push(TextEdit {
+      range: closing_range,
+      replacement: replacement.to_owned(),
+    });
+  }
+  let completed = m.complete(p, TOGI_PIPE_CLOSURE_EXPRESSION);
+  let range = completed.range(p);
+  p.error(
+    p.err_builder("`|x|` closures are not togi syntax", range)
+      .with_hint("togi closures are written like functions: `fn(x) = body` or `fn(x) { … }`"),
+  );
+  p.add_fix(range, Fix {
+    message: "rewrite the closure as `fn(x) = …`".to_owned(),
+    edits,
+  });
+  completed
+}
+
+/// The parameter names between the pipes of a pipe closure, comma-separated
+/// like a `fn` parameter list.
+fn parse_pipe_parameters(p: &mut TogiParser) {
+  loop {
+    if p.at(EOF) || p.at(T![|]) {
+      break;
+    }
+    let parameter = p.start();
+    if p.at(T![mut]) {
+      p.bump(T![mut]);
+    }
+    if parse_name(p).is_absent() {
+      p.error(expected_node("parameter name", p.cur_range(), p));
+      parameter.abandon(p);
+      break;
+    }
+    if p.at(T![:]) {
+      p.with_pipe_parameters(true, |p| {
+        parse_type_annotation(p);
+      });
+    }
+    parameter.complete(p, TOGI_PIPE_PARAMETER);
+    if !p.eat(T![,]) || p.at(T![|]) {
+      break;
+    }
+  }
 }
 
 /// `new THREE.Mesh(a, b)`: the callee is a path with member accesses but no

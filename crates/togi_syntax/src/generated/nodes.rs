@@ -4350,6 +4350,61 @@ pub struct TogiPathExpressionFields {
   pub type_arguments: Option<TogiTurbofish>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiPipeClosureExpression {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiPipeClosureExpression {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiPipeClosureExpressionFields {
+    TogiPipeClosureExpressionFields {
+      l_pipe_token: self.l_pipe_token(),
+      parameters: self.parameters(),
+      r_pipe_token: self.r_pipe_token(),
+      body: self.body(),
+    }
+  }
+
+  pub fn l_pipe_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn parameters(&self) -> TogiPipeParameterList {
+    support::list(&self.syntax, 1usize)
+  }
+
+  pub fn r_pipe_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 2usize)
+  }
+
+  pub fn body(&self) -> SyntaxResult<AnyTogiArmBody> {
+    support::required_node(&self.syntax, 3usize)
+  }
+}
+impl Serialize for TogiPipeClosureExpression {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiPipeClosureExpressionFields {
+  pub l_pipe_token: SyntaxResult<SyntaxToken>,
+  pub parameters: TogiPipeParameterList,
+  pub r_pipe_token: SyntaxResult<SyntaxToken>,
+  pub body: SyntaxResult<AnyTogiArmBody>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiPipeExpression {
   pub(crate) syntax: SyntaxNode,
 }
@@ -4397,6 +4452,55 @@ pub struct TogiPipeExpressionFields {
   pub left: SyntaxResult<AnyTogiExpression>,
   pub pipe_gt_token: SyntaxResult<SyntaxToken>,
   pub right: SyntaxResult<AnyTogiExpression>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiPipeParameter {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiPipeParameter {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiPipeParameterFields {
+    TogiPipeParameterFields {
+      mut_token: self.mut_token(),
+      name: self.name(),
+      type_annotation: self.type_annotation(),
+    }
+  }
+
+  pub fn mut_token(&self) -> Option<SyntaxToken> {
+    support::token(&self.syntax, 0usize)
+  }
+
+  pub fn name(&self) -> SyntaxResult<TogiName> {
+    support::required_node(&self.syntax, 1usize)
+  }
+
+  pub fn type_annotation(&self) -> Option<TogiTypeAnnotation> {
+    support::node(&self.syntax, 2usize)
+  }
+}
+impl Serialize for TogiPipeParameter {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiPipeParameterFields {
+  pub mut_token: Option<SyntaxToken>,
+  pub name: SyntaxResult<TogiName>,
+  pub type_annotation: Option<TogiTypeAnnotation>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiPropagateExpression {
@@ -6329,6 +6433,7 @@ pub enum AnyTogiExpression {
   TogiNumberLiteralExpression(TogiNumberLiteralExpression),
   TogiParenthesizedExpression(TogiParenthesizedExpression),
   TogiPathExpression(TogiPathExpression),
+  TogiPipeClosureExpression(TogiPipeClosureExpression),
   TogiPipeExpression(TogiPipeExpression),
   TogiPropagateExpression(TogiPropagateExpression),
   TogiRangeExpression(TogiRangeExpression),
@@ -6472,6 +6577,13 @@ impl AnyTogiExpression {
   pub fn as_togi_path_expression(&self) -> Option<&TogiPathExpression> {
     match &self {
       AnyTogiExpression::TogiPathExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_pipe_closure_expression(&self) -> Option<&TogiPipeClosureExpression> {
+    match &self {
+      AnyTogiExpression::TogiPipeClosureExpression(item) => Some(item),
       _ => None,
     }
   }
@@ -11523,6 +11635,58 @@ impl From<TogiPathExpression> for SyntaxElement {
     n.syntax.into()
   }
 }
+impl AstNode for TogiPipeClosureExpression {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_PIPE_CLOSURE_EXPRESSION as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_PIPE_CLOSURE_EXPRESSION
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiPipeClosureExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiPipeClosureExpression")
+      .field(
+        "l_pipe_token",
+        &support::DebugSyntaxResult(self.l_pipe_token()),
+      )
+      .field("parameters", &self.parameters())
+      .field(
+        "r_pipe_token",
+        &support::DebugSyntaxResult(self.r_pipe_token()),
+      )
+      .field("body", &support::DebugSyntaxResult(self.body()))
+      .finish()
+  }
+}
+impl From<TogiPipeClosureExpression> for SyntaxNode {
+  fn from(n: TogiPipeClosureExpression) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiPipeClosureExpression> for SyntaxElement {
+  fn from(n: TogiPipeClosureExpression) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
 impl AstNode for TogiPipeExpression {
   type Language = Language;
 
@@ -11568,6 +11732,57 @@ impl From<TogiPipeExpression> for SyntaxNode {
 }
 impl From<TogiPipeExpression> for SyntaxElement {
   fn from(n: TogiPipeExpression) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiPipeParameter {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_PIPE_PARAMETER as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_PIPE_PARAMETER
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiPipeParameter {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiPipeParameter")
+      .field(
+        "mut_token",
+        &support::DebugOptionalElement(self.mut_token()),
+      )
+      .field("name", &support::DebugSyntaxResult(self.name()))
+      .field(
+        "type_annotation",
+        &support::DebugOptionalElement(self.type_annotation()),
+      )
+      .finish()
+  }
+}
+impl From<TogiPipeParameter> for SyntaxNode {
+  fn from(n: TogiPipeParameter) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiPipeParameter> for SyntaxElement {
+  fn from(n: TogiPipeParameter) -> SyntaxElement {
     n.syntax.into()
   }
 }
@@ -13971,6 +14186,11 @@ impl From<TogiPathExpression> for AnyTogiExpression {
     AnyTogiExpression::TogiPathExpression(node)
   }
 }
+impl From<TogiPipeClosureExpression> for AnyTogiExpression {
+  fn from(node: TogiPipeClosureExpression) -> AnyTogiExpression {
+    AnyTogiExpression::TogiPipeClosureExpression(node)
+  }
+}
 impl From<TogiPipeExpression> for AnyTogiExpression {
   fn from(node: TogiPipeExpression) -> AnyTogiExpression {
     AnyTogiExpression::TogiPipeExpression(node)
@@ -14043,6 +14263,7 @@ impl AstNode for AnyTogiExpression {
     .union(TogiNumberLiteralExpression::KIND_SET)
     .union(TogiParenthesizedExpression::KIND_SET)
     .union(TogiPathExpression::KIND_SET)
+    .union(TogiPipeClosureExpression::KIND_SET)
     .union(TogiPipeExpression::KIND_SET)
     .union(TogiPropagateExpression::KIND_SET)
     .union(TogiRangeExpression::KIND_SET)
@@ -14076,6 +14297,7 @@ impl AstNode for AnyTogiExpression {
         | TOGI_NUMBER_LITERAL_EXPRESSION
         | TOGI_PARENTHESIZED_EXPRESSION
         | TOGI_PATH_EXPRESSION
+        | TOGI_PIPE_CLOSURE_EXPRESSION
         | TOGI_PIPE_EXPRESSION
         | TOGI_PROPAGATE_EXPRESSION
         | TOGI_RANGE_EXPRESSION
@@ -14127,6 +14349,8 @@ impl AstNode for AnyTogiExpression {
       TOGI_PARENTHESIZED_EXPRESSION =>
         AnyTogiExpression::TogiParenthesizedExpression(TogiParenthesizedExpression { syntax }),
       TOGI_PATH_EXPRESSION => AnyTogiExpression::TogiPathExpression(TogiPathExpression { syntax }),
+      TOGI_PIPE_CLOSURE_EXPRESSION =>
+        AnyTogiExpression::TogiPipeClosureExpression(TogiPipeClosureExpression { syntax }),
       TOGI_PIPE_EXPRESSION => AnyTogiExpression::TogiPipeExpression(TogiPipeExpression { syntax }),
       TOGI_PROPAGATE_EXPRESSION =>
         AnyTogiExpression::TogiPropagateExpression(TogiPropagateExpression { syntax }),
@@ -14171,6 +14395,7 @@ impl AstNode for AnyTogiExpression {
       AnyTogiExpression::TogiNumberLiteralExpression(it) => &it.syntax,
       AnyTogiExpression::TogiParenthesizedExpression(it) => &it.syntax,
       AnyTogiExpression::TogiPathExpression(it) => &it.syntax,
+      AnyTogiExpression::TogiPipeClosureExpression(it) => &it.syntax,
       AnyTogiExpression::TogiPipeExpression(it) => &it.syntax,
       AnyTogiExpression::TogiPropagateExpression(it) => &it.syntax,
       AnyTogiExpression::TogiRangeExpression(it) => &it.syntax,
@@ -14205,6 +14430,7 @@ impl AstNode for AnyTogiExpression {
       AnyTogiExpression::TogiNumberLiteralExpression(it) => it.syntax,
       AnyTogiExpression::TogiParenthesizedExpression(it) => it.syntax,
       AnyTogiExpression::TogiPathExpression(it) => it.syntax,
+      AnyTogiExpression::TogiPipeClosureExpression(it) => it.syntax,
       AnyTogiExpression::TogiPipeExpression(it) => it.syntax,
       AnyTogiExpression::TogiPropagateExpression(it) => it.syntax,
       AnyTogiExpression::TogiRangeExpression(it) => it.syntax,
@@ -14240,6 +14466,7 @@ impl std::fmt::Debug for AnyTogiExpression {
       AnyTogiExpression::TogiNumberLiteralExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiParenthesizedExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiPathExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiExpression::TogiPipeClosureExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiPipeExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiPropagateExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiRangeExpression(it) => std::fmt::Debug::fmt(it, f),
@@ -14275,6 +14502,7 @@ impl From<AnyTogiExpression> for SyntaxNode {
       AnyTogiExpression::TogiNumberLiteralExpression(it) => it.into(),
       AnyTogiExpression::TogiParenthesizedExpression(it) => it.into(),
       AnyTogiExpression::TogiPathExpression(it) => it.into(),
+      AnyTogiExpression::TogiPipeClosureExpression(it) => it.into(),
       AnyTogiExpression::TogiPipeExpression(it) => it.into(),
       AnyTogiExpression::TogiPropagateExpression(it) => it.into(),
       AnyTogiExpression::TogiRangeExpression(it) => it.into(),
@@ -16616,7 +16844,17 @@ impl std::fmt::Display for TogiPathExpression {
     std::fmt::Display::fmt(self.syntax(), f)
   }
 }
+impl std::fmt::Display for TogiPipeClosureExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
 impl std::fmt::Display for TogiPipeExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiPipeParameter {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
   }
@@ -19060,6 +19298,97 @@ impl IntoIterator for TogiPatternList {
 impl IntoIterator for &TogiPatternList {
   type IntoIter = AstSeparatedListNodesIterator<Language, AnyTogiPattern>;
   type Item = SyntaxResult<AnyTogiPattern>;
+
+  fn into_iter(self) -> Self::IntoIter {
+    self.iter()
+  }
+}
+#[derive(Clone, Eq, PartialEq, Hash)]
+pub struct TogiPipeParameterList {
+  syntax_list: SyntaxList,
+}
+impl TogiPipeParameterList {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self {
+      syntax_list: syntax.into_list(),
+    }
+  }
+}
+impl AstNode for TogiPipeParameterList {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_PIPE_PARAMETER_LIST as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_PIPE_PARAMETER_LIST
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<TogiPipeParameterList> {
+    if Self::can_cast(syntax.kind()) {
+      Some(TogiPipeParameterList {
+        syntax_list: syntax.into_list(),
+      })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    self.syntax_list.node()
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax_list.into_node()
+  }
+}
+impl Serialize for TogiPipeParameterList {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    let mut seq = serializer.serialize_seq(Some(self.len()))?;
+    for e in self.iter() {
+      seq.serialize_element(&e)?;
+    }
+    seq.end()
+  }
+}
+impl AstSeparatedList for TogiPipeParameterList {
+  type Language = Language;
+  type Node = TogiPipeParameter;
+
+  fn syntax_list(&self) -> &SyntaxList {
+    &self.syntax_list
+  }
+
+  fn into_syntax_list(self) -> SyntaxList {
+    self.syntax_list
+  }
+}
+impl Debug for TogiPipeParameterList {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    f.write_str("TogiPipeParameterList ")?;
+    f.debug_list().entries(self.elements()).finish()
+  }
+}
+impl IntoIterator for TogiPipeParameterList {
+  type IntoIter = AstSeparatedListNodesIterator<Language, TogiPipeParameter>;
+  type Item = SyntaxResult<TogiPipeParameter>;
+
+  fn into_iter(self) -> Self::IntoIter {
+    self.iter()
+  }
+}
+impl IntoIterator for &TogiPipeParameterList {
+  type IntoIter = AstSeparatedListNodesIterator<Language, TogiPipeParameter>;
+  type Item = SyntaxResult<TogiPipeParameter>;
 
   fn into_iter(self) -> Self::IntoIter {
     self.iter()

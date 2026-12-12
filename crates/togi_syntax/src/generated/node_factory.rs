@@ -1926,6 +1926,22 @@ impl TogiPathExpressionBuilder {
     ))
   }
 }
+pub fn togi_pipe_closure_expression(
+  l_pipe_token: SyntaxToken,
+  parameters: TogiPipeParameterList,
+  r_pipe_token: SyntaxToken,
+  body: AnyTogiArmBody,
+) -> TogiPipeClosureExpression {
+  TogiPipeClosureExpression::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_PIPE_CLOSURE_EXPRESSION,
+    [
+      Some(SyntaxElement::Token(l_pipe_token)),
+      Some(SyntaxElement::Node(parameters.into_syntax())),
+      Some(SyntaxElement::Token(r_pipe_token)),
+      Some(SyntaxElement::Node(body.into_syntax())),
+    ],
+  ))
+}
 pub fn togi_pipe_expression(
   left: AnyTogiExpression,
   pipe_gt_token: SyntaxToken,
@@ -1939,6 +1955,42 @@ pub fn togi_pipe_expression(
       Some(SyntaxElement::Node(right.into_syntax())),
     ],
   ))
+}
+pub fn togi_pipe_parameter(name: TogiName) -> TogiPipeParameterBuilder {
+  TogiPipeParameterBuilder {
+    name,
+    mut_token: None,
+    type_annotation: None,
+  }
+}
+pub struct TogiPipeParameterBuilder {
+  name: TogiName,
+  mut_token: Option<SyntaxToken>,
+  type_annotation: Option<TogiTypeAnnotation>,
+}
+impl TogiPipeParameterBuilder {
+  pub fn with_mut_token(mut self, mut_token: SyntaxToken) -> Self {
+    self.mut_token = Some(mut_token);
+    self
+  }
+
+  pub fn with_type_annotation(mut self, type_annotation: TogiTypeAnnotation) -> Self {
+    self.type_annotation = Some(type_annotation);
+    self
+  }
+
+  pub fn build(self) -> TogiPipeParameter {
+    TogiPipeParameter::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_PIPE_PARAMETER,
+      [
+        self.mut_token.map(|token| SyntaxElement::Token(token)),
+        Some(SyntaxElement::Node(self.name.into_syntax())),
+        self
+          .type_annotation
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+      ],
+    ))
+  }
 }
 pub fn togi_propagate_expression(
   argument: AnyTogiExpression,
@@ -2893,6 +2945,27 @@ where
   let length = items.len() + separators.len();
   TogiPatternList::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_PATTERN_LIST,
+    (0 .. length).map(|index| {
+      if index % 2 == 0 {
+        Some(items.next()?.into_syntax().into())
+      } else {
+        Some(separators.next()?.into())
+      }
+    }),
+  ))
+}
+pub fn togi_pipe_parameter_list<I, S>(items: I, separators: S) -> TogiPipeParameterList
+where
+  I: IntoIterator<Item = TogiPipeParameter>,
+  I::IntoIter: ExactSizeIterator,
+  S: IntoIterator<Item = TogiSyntaxToken>,
+  S::IntoIter: ExactSizeIterator,
+{
+  let mut items = items.into_iter();
+  let mut separators = separators.into_iter();
+  let length = items.len() + separators.len();
+  TogiPipeParameterList::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_PIPE_PARAMETER_LIST,
     (0 .. length).map(|index| {
       if index % 2 == 0 {
         Some(items.next()?.into_syntax().into())

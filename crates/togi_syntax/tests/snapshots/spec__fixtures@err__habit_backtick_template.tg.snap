@@ -1,0 +1,135 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn greet(name) = `hello ${name}!`\nfn plain() = `just text`\nfn quote() = `it's ${'fine'}`\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_backtick_template.tg
+---
+0: TOGI_MODULE@0..89
+  0: TOGI_ITEM_LIST@0..88
+    0: TOGI_FN_DECLARATION@0..33
+      0: (empty)
+      1: (empty)
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..8
+        0: IDENT@3..8 "greet" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@8..15
+        0: L_PAREN@8..9 "(" [] []
+        1: TOGI_PARAMETER_LIST@9..13
+          0: TOGI_PARAMETER@9..13
+            0: TOGI_NAME@9..13
+              0: IDENT@9..13 "name" [] []
+            1: (empty)
+        2: R_PAREN@13..15 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@15..33
+        0: EQ@15..17 "=" [] [Whitespace(" ")]
+        1: TOGI_TEMPLATE_EXPRESSION@17..33
+          0: TOGI_STRING_HEAD@17..26 "`hello ${" [] []
+          1: TOGI_TEMPLATE_ELEMENT_LIST@26..33
+            0: TOGI_TEMPLATE_ELEMENT@26..33
+              0: TOGI_PATH_EXPRESSION@26..30
+                0: TOGI_PATH_SEGMENT_LIST@26..30
+                  0: TOGI_NAME@26..30
+                    0: IDENT@26..30 "name" [] []
+                1: (empty)
+              1: TOGI_STRING_TAIL@30..33 "}!`" [] []
+    1: TOGI_FN_DECLARATION@33..58
+      0: (empty)
+      1: (empty)
+      2: FN_KW@33..37 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@37..42
+        0: IDENT@37..42 "plain" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@42..45
+        0: L_PAREN@42..43 "(" [] []
+        1: TOGI_PARAMETER_LIST@43..43
+        2: R_PAREN@43..45 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@45..58
+        0: EQ@45..47 "=" [] [Whitespace(" ")]
+        1: TOGI_STRING_LITERAL_EXPRESSION@47..58
+          0: TOGI_STRING_LITERAL@47..58 "`just text`" [] []
+    2: TOGI_FN_DECLARATION@58..88
+      0: (empty)
+      1: (empty)
+      2: FN_KW@58..62 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@62..67
+        0: IDENT@62..67 "quote" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@67..70
+        0: L_PAREN@67..68 "(" [] []
+        1: TOGI_PARAMETER_LIST@68..68
+        2: R_PAREN@68..70 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@70..88
+        0: EQ@70..72 "=" [] [Whitespace(" ")]
+        1: TOGI_TEMPLATE_EXPRESSION@72..88
+          0: TOGI_STRING_HEAD@72..80 "`it's ${" [] []
+          1: TOGI_TEMPLATE_ELEMENT_LIST@80..88
+            0: TOGI_TEMPLATE_ELEMENT@80..88
+              0: TOGI_STRING_LITERAL_EXPRESSION@80..86
+                0: TOGI_STRING_LITERAL@80..86 "'fine'" [] []
+              1: TOGI_STRING_TAIL@86..88 "}`" [] []
+  1: EOF@88..89 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_backtick_template.tg:1:18 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × backtick template strings are not togi syntax
+  
+  > 1 │ fn greet(name) = `hello ${name}!`
+      │                  ^^^^^^^^^^^^^^^^
+    2 │ fn plain() = `just text`
+    3 │ fn quote() = `it's ${'fine'}`
+  
+  i togi strings use single quotes: '…{expr}…'
+  
+
+fix: rewrite the template string with single quotes and `{expr}`
+  17..18: "`" -> "'"
+  24..26: "${" -> "{"
+  32..33: "`" -> "'"
+habit_backtick_template.tg:2:14 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × backtick template strings are not togi syntax
+  
+    1 │ fn greet(name) = `hello ${name}!`
+  > 2 │ fn plain() = `just text`
+      │              ^^^^^^^^^^^
+    3 │ fn quote() = `it's ${'fine'}`
+    4 │ 
+  
+  i togi strings use single quotes: '…{expr}…'
+  
+
+fix: rewrite the string with single quotes
+  47..48: "`" -> "'"
+  57..58: "`" -> "'"
+habit_backtick_template.tg:3:14 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × backtick template strings are not togi syntax
+  
+    1 │ fn greet(name) = `hello ${name}!`
+    2 │ fn plain() = `just text`
+  > 3 │ fn quote() = `it's ${'fine'}`
+      │              ^^^^^^^^^^^^^^^^
+    4 │ 
+  
+  i togi strings use single quotes: '…{expr}…'
+  
+
+fix: rewrite the template string with single quotes and `{expr}`
+  72..73: "`" -> "'"
+  75..76: "'" -> "\\'"
+  78..80: "${" -> "{"
+  87..88: "`" -> "'"

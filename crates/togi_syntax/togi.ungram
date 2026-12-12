@@ -515,6 +515,7 @@ AnyTogiExpression =
   | TogiArrayExpression
   | TogiRecordExpression
   | TogiClosureExpression
+  | TogiPipeClosureExpression
   | TogiNewExpression
   | TogiCallExpression
   | TogiMemberExpression
@@ -623,6 +624,22 @@ TogiClosureExpression =
   effects: TogiEffectRow?
   contracts: TogiContractClauses?
   body: AnyTogiFunctionBody
+
+// |x| x * 2  |  |x: Int| { ... }  |  || 1 -- the Rust closure habit (ADR-0008):
+// parsed into its own node so recovery stays local, and diagnosed with a fix
+// that rewrites the pipes to `fn(…)`; `||` is the empty-parameter spelling.
+TogiPipeClosureExpression =
+  l_pipe: '|'
+  parameters: TogiPipeParameterList
+  r_pipe: '|'
+  body: AnyTogiArmBody
+
+TogiPipeParameterList = (TogiPipeParameter (',' TogiPipeParameter)* ','?)
+
+TogiPipeParameter =
+  'mut'?
+  name: TogiName
+  type_annotation: TogiTypeAnnotation?
 
 // new THREE.Mesh(geometry, material)
 TogiNewExpression =

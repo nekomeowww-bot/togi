@@ -41,6 +41,25 @@ fn fixtures() {
       snapshot.push_str("\n## Diagnostics\n\n");
       for diagnostic in parse.diagnostics() {
         write!(snapshot, "{}", diagnostic.render(&name, &source)).unwrap();
+        // Fixes travel beside the diagnostic rather than inside it, so the
+        // snapshot spells them out after the rendered diagnostic.
+        for fix in diagnostic.fixes() {
+          write!(snapshot, "fix: {}\n", fix.message).unwrap();
+          for edit in &fix.edits {
+            let (start, end) = (
+              usize::from(edit.range.start()),
+              usize::from(edit.range.end()),
+            );
+            write!(
+              snapshot,
+              "  {:?}: {:?} -> {:?}\n",
+              edit.range,
+              &source[start .. end],
+              edit.replacement
+            )
+            .unwrap();
+          }
+        }
       }
     }
     insta::with_settings!({ description => source.as_str(), omit_expression => true }, {

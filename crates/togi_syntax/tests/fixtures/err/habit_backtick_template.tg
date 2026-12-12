@@ -1,0 +1,3 @@
+fn greet(name) = `hello ${name}!`
+fn plain() = `just text`
+fn quote() = `it's ${'fine'}`

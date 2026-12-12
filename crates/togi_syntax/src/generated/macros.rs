@@ -362,8 +362,16 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiPathExpression::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_PIPE_CLOSURE_EXPRESSION => {
+          let $pattern = $crate::TogiPipeClosureExpression::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_PIPE_EXPRESSION => {
           let $pattern = $crate::TogiPipeExpression::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_PIPE_PARAMETER => {
+          let $pattern = $crate::TogiPipeParameter::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_PROPAGATE_EXPRESSION => {
@@ -624,6 +632,10 @@ macro_rules! map_syntax_node {
         },
         $crate::TogiSyntaxKind::TOGI_PATTERN_LIST => {
           let $pattern = $crate::TogiPatternList::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_PIPE_PARAMETER_LIST => {
+          let $pattern = $crate::TogiPipeParameterList::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_RECORD_MEMBER_LIST => {

@@ -22,7 +22,11 @@ use biome_parser::{
   parsed_syntax::ParsedSyntax::{self, Absent, Present},
 };
 
-use super::{expression::parse_path_segment_list, list::Delimited, parse_name};
+use super::{
+  expression::{diagnose_foreign_string_literal, parse_path_segment_list},
+  list::Delimited,
+  parse_name,
+};
 #[allow(
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
@@ -68,6 +72,9 @@ fn parse_literal_pattern(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   if p.at(T![-]) {
     p.bump(T![-]);
+  }
+  if p.at(TOGI_STRING_LITERAL) {
+    diagnose_foreign_string_literal(p);
   }
   p.bump_any();
   m.complete(p, TOGI_LITERAL_PATTERN)
@@ -180,6 +187,7 @@ fn parse_record_pattern_field(p: &mut TogiParser) -> ParsedSyntax {
   if named {
     let m = p.start();
     if p.at(TOGI_STRING_LITERAL) {
+      diagnose_foreign_string_literal(p);
       let key = p.start();
       p.bump_any();
       key.complete(p, TOGI_STRING_LITERAL_EXPRESSION);

@@ -28,6 +28,10 @@ pub struct TogiParser<'source> {
   /// expression there (a refinement predicate) can tell a closing `>` from a
   /// `>` operator.
   type_argument_depth: usize,
+  /// Stack of whether a type there is a pipe-closure parameter annotation
+  /// (`|x: Int| …`): inside one, a `|` closes the parameter list rather than
+  /// starting the next member of a union type.
+  pipe_parameters: Vec<bool>,
   /// Machine-applicable fixes for diagnostics, keyed by the diagnostic's span:
   /// `biome_parser` diagnostics carry hints but no edits, so fixes travel
   /// alongside and [`crate::SyntaxDiagnostic`] picks them up by span.
@@ -42,6 +46,7 @@ impl<'source> TogiParser<'source> {
       file_kind,
       newlines_significant: vec![true],
       type_argument_depth: 0,
+      pipe_parameters: vec![false],
       fixes: Vec::new(),
     }
   }
@@ -63,6 +68,20 @@ impl<'source> TogiParser<'source> {
   /// Whether the current position is inside `<...>` type arguments.
   pub const fn in_type_arguments(&self) -> bool {
     self.type_argument_depth > 0
+  }
+
+  /// Whether a type here is a pipe-closure parameter annotation.
+  pub fn in_pipe_parameters(&self) -> bool {
+    self.pipe_parameters.last().copied().unwrap_or(false)
+  }
+
+  /// Runs `parse` with the pipe-parameter setting replaced, restoring the
+  /// previous setting afterwards.
+  pub fn with_pipe_parameters<T>(&mut self, value: bool, parse: impl FnOnce(&mut Self) -> T) -> T {
+    self.pipe_parameters.push(value);
+    let result = parse(self);
+    self.pipe_parameters.pop();
+    result
   }
 
   /// Runs `parse` with the type-argument depth raised by one.

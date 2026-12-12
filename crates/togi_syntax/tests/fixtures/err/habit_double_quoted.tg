@@ -1,0 +1,3 @@
+fn greet() = "hello"
+fn quote() = "it's fine"
+import { abs } from "./math.tg"

@@ -1,0 +1,3 @@
+pub fn greet() = 1
+pub struct Point(x: Int, y: Int)
+pub(crate) fn hidden() = 2

@@ -15,7 +15,12 @@ use biome_parser::{
   parsed_syntax::ParsedSyntax::{self, Absent, Present},
 };
 
-use super::{list::Delimited, parse_expression, parse_name};
+use super::{
+  expression::diagnose_foreign_string_literal,
+  list::Delimited,
+  parse_expression,
+  parse_name,
+};
 use crate::diagnostics::{Fix, TextEdit};
 #[allow(
   clippy::enum_glob_use,
@@ -36,7 +41,9 @@ pub fn parse_type(p: &mut TogiParser) -> ParsedSyntax {
     return Present(first);
   }
   let list = first.precede(p);
-  while p.eat(T![|]) {
+  // Inside a pipe-closure parameter annotation (`|x: Int| …`) a `|` closes
+  // the parameters instead of opening the next union member.
+  while !p.in_pipe_parameters() && p.eat(T![|]) {
     parse_refinement_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
   }
   let list = list.complete(p, TOGI_UNION_TYPE_LIST);
@@ -64,6 +71,9 @@ fn parse_primary_type(p: &mut TogiParser) -> ParsedSyntax {
     T!['('] => parse_tuple_or_parenthesized_type(p),
     T![fn] => parse_function_type(p),
     TOGI_STRING_LITERAL | TOGI_NUMBER_LITERAL | T![true] | T![false] => {
+      if p.at(TOGI_STRING_LITERAL) {
+        diagnose_foreign_string_literal(p);
+      }
       let m = p.start();
       p.bump_any();
       m.complete(p, TOGI_LITERAL_TYPE)
@@ -95,14 +105,18 @@ pub fn parse_type_arguments(p: &mut TogiParser) {
   p.bump(T![<]);
   p.with_type_arguments(|p| {
     p.with_newlines(false, |p| {
-      Delimited {
-        list_kind: TOGI_TYPE_ARGUMENT_LIST,
-        close: T![>],
-        element_name: "type",
-        bogus_kind: TOGI_BOGUS_TYPE,
-        parse_element: parse_type,
-      }
-      .parse_list(p);
+      // Inside `<…>` a `|` is a union separator again, even within a
+      // pipe-closure parameter annotation.
+      p.with_pipe_parameters(false, |p| {
+        Delimited {
+          list_kind: TOGI_TYPE_ARGUMENT_LIST,
+          close: T![>],
+          element_name: "type",
+          bogus_kind: TOGI_BOGUS_TYPE,
+          parse_element: parse_type,
+        }
+        .parse_list(p);
+      });
     });
   });
   p.expect(T![>]);
@@ -114,14 +128,16 @@ fn parse_record_type(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(T!['{']);
   p.with_newlines(false, |p| {
-    Delimited {
-      list_kind: TOGI_FIELD_LIST,
-      close: T!['}'],
-      element_name: "field",
-      bogus_kind: TOGI_BOGUS,
-      parse_element: parse_field,
-    }
-    .parse_list(p);
+    p.with_pipe_parameters(false, |p| {
+      Delimited {
+        list_kind: TOGI_FIELD_LIST,
+        close: T!['}'],
+        element_name: "field",
+        bogus_kind: TOGI_BOGUS,
+        parse_element: parse_field,
+      }
+      .parse_list(p);
+    });
   });
   p.expect(T!['}']);
   m.complete(p, TOGI_RECORD_TYPE)
@@ -161,21 +177,23 @@ fn parse_tuple_or_parenthesized_type(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(T!['(']);
   let is_tuple = p.with_newlines(false, |p| {
-    let list = p.start();
-    if p.at(T![')']) {
-      list.complete(p, TOGI_TUPLE_TYPE_ELEMENT_LIST);
-      return true;
-    }
-    parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
-    if !p.at(T![,]) {
-      list.abandon(p);
-      return false;
-    }
-    while p.eat(T![,]) && !p.at(T![')']) {
+    p.with_pipe_parameters(false, |p| {
+      let list = p.start();
+      if p.at(T![')']) {
+        list.complete(p, TOGI_TUPLE_TYPE_ELEMENT_LIST);
+        return true;
+      }
       parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
-    }
-    list.complete(p, TOGI_TUPLE_TYPE_ELEMENT_LIST);
-    true
+      if !p.at(T![,]) {
+        list.abandon(p);
+        return false;
+      }
+      while p.eat(T![,]) && !p.at(T![')']) {
+        parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
+      }
+      list.complete(p, TOGI_TUPLE_TYPE_ELEMENT_LIST);
+      true
+    })
   });
   p.expect(T![')']);
   m.complete(
@@ -195,14 +213,16 @@ fn parse_function_type(p: &mut TogiParser) -> CompletedMarker {
   let parameters = p.start();
   if p.expect(T!['(']) {
     p.with_newlines(false, |p| {
-      Delimited {
-        list_kind: TOGI_FUNCTION_TYPE_PARAMETER_LIST,
-        close: T![')'],
-        element_name: "type",
-        bogus_kind: TOGI_BOGUS_TYPE,
-        parse_element: parse_type,
-      }
-      .parse_list(p);
+      p.with_pipe_parameters(false, |p| {
+        Delimited {
+          list_kind: TOGI_FUNCTION_TYPE_PARAMETER_LIST,
+          close: T![')'],
+          element_name: "type",
+          bogus_kind: TOGI_BOGUS_TYPE,
+          parse_element: parse_type,
+        }
+        .parse_list(p);
+      });
     });
     p.expect(T![')']);
   }

@@ -1,0 +1,115 @@
+//! Habit diagnostics (ADR-0008): applying every fix attached to a habit
+//! fixture's diagnostics must yield a file that parses with no diagnostics.
+//! Habits with no mechanical fix (`impl` blocks, `class`, `as` casts) are
+//! covered by their err-fixture snapshots instead, and asserted fix-free here.
+
+use std::{fs, path::PathBuf};
+
+use togi_syntax::{FileKind, TextRange, parse};
+
+/// Fixtures whose diagnostics carry machine-applicable fixes.
+const FIXABLE: &[&str] = &[
+  "habit_pipe_closure.tg",
+  "habit_backtick_template.tg",
+  "habit_double_quoted.tg",
+  "habit_pub.tg",
+  "habit_import_type.tg",
+  "habit_export_type_star.tg",
+  "habit_semicolons.tg",
+  "effect_row_plus.tg",
+];
+
+/// Fixtures diagnosed without a fix: the diagnostic says what to write
+/// instead, but no single textual edit is always right.
+const UNFIXABLE: &[&str] = &["habit_impl_block.tg", "habit_class.tg", "habit_as_cast.tg"];
+
+fn fixture(name: &str) -> (PathBuf, String, FileKind) {
+  let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    .join("tests/fixtures/err")
+    .join(name);
+  let source = fs::read_to_string(&path).unwrap();
+  let kind = path
+    .extension()
+    .and_then(|it| it.to_str())
+    .and_then(FileKind::from_extension)
+    .unwrap();
+  (path, source, kind)
+}
+
+/// Applies every fix edit in `source`, checking the edits are in-bounds and
+/// do not overlap.
+fn apply_all_fixes(source: &str, ranges: &[(TextRange, String)]) -> String {
+  let mut edits: Vec<(usize, usize, &str)> = ranges
+    .iter()
+    .map(|(range, replacement)| {
+      (
+        usize::from(range.start()),
+        usize::from(range.end()),
+        replacement.as_str(),
+      )
+    })
+    .collect();
+  edits.sort_unstable();
+  for window in edits.windows(2) {
+    assert!(window[0].1 <= window[1].0, "fix edits overlap: {edits:?}");
+  }
+  let mut fixed = source.to_owned();
+  for (start, end, replacement) in edits.into_iter().rev() {
+    fixed.replace_range(start .. end, replacement);
+  }
+  fixed
+}
+
+#[test]
+fn applying_every_fix_yields_a_clean_parse() {
+  for name in FIXABLE {
+    let (path, source, kind) = fixture(name);
+    let parsed = parse(&source, kind);
+    assert!(
+      parsed.has_errors(),
+      "{} should not parse cleanly",
+      path.display()
+    );
+    let edits: Vec<(TextRange, String)> = parsed
+      .diagnostics()
+      .iter()
+      .flat_map(|diagnostic| diagnostic.fixes().iter())
+      .flat_map(|fix| fix.edits.iter())
+      .map(|edit| (edit.range, edit.replacement.clone()))
+      .collect();
+    assert!(!edits.is_empty(), "{} carries no fixes", path.display());
+    let fixed = apply_all_fixes(&source, &edits);
+    let reparsed = parse(&fixed, kind);
+    assert!(
+      !reparsed.has_errors(),
+      "{} after applying fixes:\n{fixed}\n{}",
+      path.display(),
+      reparsed
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.render("fixed", &fixed))
+        .collect::<String>()
+    );
+  }
+}
+
+#[test]
+fn unfixable_habits_carry_no_fix() {
+  for name in UNFIXABLE {
+    let (path, source, kind) = fixture(name);
+    let parsed = parse(&source, kind);
+    assert!(
+      parsed.has_errors(),
+      "{} should be diagnosed",
+      path.display()
+    );
+    for diagnostic in parsed.diagnostics() {
+      assert!(
+        diagnostic.fixes().is_empty(),
+        "{}: {:?}",
+        path.display(),
+        diagnostic.message()
+      );
+    }
+  }
+}

@@ -1,0 +1,64 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "export type * from './shapes.tg'\nexport type { Size } from './shape.tg'\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_export_type_star.tg
+---
+0: TOGI_MODULE@0..72
+  0: TOGI_ITEM_LIST@0..71
+    0: TOGI_EXPORT_ALL_DECLARATION@0..32
+      0: (empty)
+      1: EXPORT_KW@0..7 "export" [] [Whitespace(" ")]
+      2: STAR@7..13 " *" [Skipped("type")] []
+      3: (empty)
+      4: (empty)
+      5: TOGI_MODULE_SOURCE_CLAUSE@13..32
+        0: FROM_KW@13..18 " from" [] []
+        1: TOGI_STRING_LITERAL_EXPRESSION@18..32
+          0: TOGI_STRING_LITERAL@18..32 " './shapes.tg'" [] []
+    1: TOGI_EXPORT_NAMED_DECLARATION@32..71
+      0: (empty)
+      1: EXPORT_KW@32..39 "\nexport" [] []
+      2: L_CURLY@39..46 " type {" [] []
+      3: TOGI_EXPORT_SPECIFIER_LIST@46..51
+        0: TOGI_EXPORT_SPECIFIER@46..51
+          0: TOGI_NAME@46..51
+            0: IDENT@46..51 " Size" [] []
+          1: (empty)
+          2: (empty)
+      4: R_CURLY@51..53 " }" [] []
+      5: TOGI_MODULE_SOURCE_CLAUSE@53..71
+        0: FROM_KW@53..58 " from" [] []
+        1: TOGI_STRING_LITERAL_EXPRESSION@58..71
+          0: TOGI_STRING_LITERAL@58..71 " './shape.tg'" [] []
+  1: EOF@71..72 "\n" [] []
+
+## Diagnostics
+
+habit_export_type_star.tg:1:8 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × `export type` is not togi syntax
+  
+  > 1 │ export type * from './shapes.tg'
+      │        ^^^^
+    2 │ export type { Size } from './shape.tg'
+    3 │ 
+  
+  i drop `type`: write `export * from '…'` or `export { … } from '…'`; the compiler erases type-only re-exports itself (ADR-0018)
+  
+
+fix: drop `type`
+  7..11: "type" -> ""
+habit_export_type_star.tg:2:8 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × `export type` is not togi syntax
+  
+    1 │ export type * from './shapes.tg'
+  > 2 │ export type { Size } from './shape.tg'
+      │        ^^^^
+    3 │ 
+  
+  i drop `type`: write `export * from '…'` or `export { … } from '…'`; the compiler erases type-only re-exports itself (ADR-0018)
+  
+
+fix: drop `type`
+  40..44: "type" -> ""

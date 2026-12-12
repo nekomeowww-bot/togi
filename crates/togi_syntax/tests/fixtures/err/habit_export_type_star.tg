@@ -1,0 +1,2 @@
+export type * from './shapes.tg'
+export type { Size } from './shape.tg'

@@ -1,0 +1,99 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn toInt(value) = value as Int\nfn label(value) = value as String\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_as_cast.tg
+---
+0: TOGI_MODULE@0..65
+  0: TOGI_ITEM_LIST@0..64
+    0: TOGI_FN_DECLARATION@0..30
+      0: (empty)
+      1: (empty)
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..8
+        0: IDENT@3..8 "toInt" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@8..16
+        0: L_PAREN@8..9 "(" [] []
+        1: TOGI_PARAMETER_LIST@9..14
+          0: TOGI_PARAMETER@9..14
+            0: TOGI_NAME@9..14
+              0: IDENT@9..14 "value" [] []
+            1: (empty)
+        2: R_PAREN@14..16 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@16..30
+        0: EQ@16..18 "=" [] [Whitespace(" ")]
+        1: TOGI_BOGUS_EXPRESSION@18..30
+          0: TOGI_PATH_EXPRESSION@18..24
+            0: TOGI_PATH_SEGMENT_LIST@18..24
+              0: TOGI_NAME@18..24
+                0: IDENT@18..24 "value" [] [Whitespace(" ")]
+            1: (empty)
+          1: AS_KW@24..27 "as" [] [Whitespace(" ")]
+          2: TOGI_REFERENCE_TYPE@27..30
+            0: TOGI_TYPE_NAME_LIST@27..30
+              0: TOGI_NAME@27..30
+                0: IDENT@27..30 "Int" [] []
+            1: (empty)
+    1: TOGI_FN_DECLARATION@30..64
+      0: (empty)
+      1: (empty)
+      2: FN_KW@30..34 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@34..39
+        0: IDENT@34..39 "label" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@39..47
+        0: L_PAREN@39..40 "(" [] []
+        1: TOGI_PARAMETER_LIST@40..45
+          0: TOGI_PARAMETER@40..45
+            0: TOGI_NAME@40..45
+              0: IDENT@40..45 "value" [] []
+            1: (empty)
+        2: R_PAREN@45..47 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@47..64
+        0: EQ@47..49 "=" [] [Whitespace(" ")]
+        1: TOGI_BOGUS_EXPRESSION@49..64
+          0: TOGI_PATH_EXPRESSION@49..55
+            0: TOGI_PATH_SEGMENT_LIST@49..55
+              0: TOGI_NAME@49..55
+                0: IDENT@49..55 "value" [] [Whitespace(" ")]
+            1: (empty)
+          1: AS_KW@55..58 "as" [] [Whitespace(" ")]
+          2: TOGI_REFERENCE_TYPE@58..64
+            0: TOGI_TYPE_NAME_LIST@58..64
+              0: TOGI_NAME@58..64
+                0: IDENT@58..64 "String" [] []
+            1: (empty)
+  1: EOF@64..65 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_as_cast.tg:1:25 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × `as` casts are not togi syntax
+  
+  > 1 │ fn toInt(value) = value as Int
+      │                         ^^
+    2 │ fn label(value) = value as String
+    3 │ 
+  
+  i convert the value explicitly: write a conversion function (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that
+  
+
+habit_as_cast.tg:2:25 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × `as` casts are not togi syntax
+  
+    1 │ fn toInt(value) = value as Int
+  > 2 │ fn label(value) = value as String
+      │                         ^^
+    3 │ 
+  
+  i convert the value explicitly: write a conversion function (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that

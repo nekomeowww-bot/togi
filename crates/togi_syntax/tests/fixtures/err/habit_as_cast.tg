@@ -1,0 +1,2 @@
+fn toInt(value) = value as Int
+fn label(value) = value as String

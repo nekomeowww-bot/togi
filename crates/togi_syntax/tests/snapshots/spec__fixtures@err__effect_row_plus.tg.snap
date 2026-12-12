@@ -140,6 +140,8 @@ effect_row_plus.tg:2:23 parse ━━━━━━━━━━━━━━━━�
   i separate effects with commas (`with Async, Log`); use `+` only in an effect alias
   
 
+fix: replace `+` with `,`
+  101..102: "+" -> ","
 effect_row_plus.tg:4:33 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × expected `,` between effects in a `with` row, not `+`
@@ -154,6 +156,8 @@ effect_row_plus.tg:4:33 parse ━━━━━━━━━━━━━━━━�
   i separate effects with commas (`with Async, Log`); use `+` only in an effect alias
   
 
+fix: replace `+` with `,`
+  162..163: "+" -> ","
 effect_row_plus.tg:7:39 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × expected `,` between effects in a `with` row, not `+`
@@ -165,3 +169,7 @@ effect_row_plus.tg:7:39 parse ━━━━━━━━━━━━━━━━�
     8 │ 
   
   i separate effects with commas (`with Async, Log`); use `+` only in an effect alias
+  
+
+fix: replace `+` with `,`
+  221..222: "+" -> ","

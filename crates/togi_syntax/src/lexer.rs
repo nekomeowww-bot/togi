@@ -150,6 +150,10 @@ enum RawToken {
   Hash,
   #[token("'")]
   Quote,
+  #[token("`")]
+  Backtick,
+  #[token("\"")]
+  DoubleQuote,
 }
 
 /// Consumes a `/* ... */` comment after its opening (`/*`, or `/**` for a doc
@@ -216,7 +220,9 @@ const fn kind_of(raw: RawToken) -> TogiSyntaxKind {
     RawToken::FatArrow => FAT_ARROW,
     RawToken::ThinArrow => THIN_ARROW,
     RawToken::Hash => HASH,
-    RawToken::Quote => TOGI_STRING_LITERAL,
+    // `'`/`"`/`` ` `` openings are scanned by the string machinery in
+    // `regular_token`, never through `kind_of`; keep a mapping for totality.
+    RawToken::Quote | RawToken::Backtick | RawToken::DoubleQuote => TOGI_STRING_LITERAL,
   }
 }
 
@@ -234,6 +240,58 @@ enum ChunkEnd {
   Brace,
   /// At a line break or the end of the file: the string is unterminated.
   Unterminated,
+}
+
+/// Scans backtick-string text from `from` (just after a backtick or after the
+/// `}` closing an interpolation) and returns where the chunk ends, including
+/// its terminator. A template interpolation opens with `${`, not a bare `{`.
+fn scan_backtick_chunk(source: &str, from: usize) -> (usize, ChunkEnd) {
+  let mut chars = source[from ..].char_indices().peekable();
+  while let Some((index, character)) = chars.next() {
+    match character {
+      '\\' => match chars.peek() {
+        Some((_, '\r' | '\n' | '\u{2028}' | '\u{2029}')) | None =>
+          return (from + index + 1, ChunkEnd::Unterminated),
+        Some((_, '$')) => {
+          // `\${` is escaped text, not an interpolation opener.
+          chars.next();
+          if chars.peek().is_some_and(|(_, next)| *next == '{') {
+            chars.next();
+          }
+        },
+        Some(_) => {
+          chars.next();
+        },
+      },
+      '`' => return (from + index + 1, ChunkEnd::Quote),
+      '$' if chars.peek().is_some_and(|(_, next)| *next == '{') => {
+        chars.next();
+        return (from + index + 2, ChunkEnd::Brace);
+      },
+      '\r' | '\n' | '\u{2028}' | '\u{2029}' => return (from + index, ChunkEnd::Unterminated),
+      _ => {},
+    }
+  }
+  (source.len(), ChunkEnd::Unterminated)
+}
+
+/// Scans a double-quoted string from `from` (just after the opening `"`):
+/// raw text with backslash escapes, no interpolation, ending on its line.
+fn scan_double_quoted_chunk(source: &str, from: usize) -> (usize, ChunkEnd) {
+  let mut chars = source[from ..].char_indices();
+  while let Some((index, character)) = chars.next() {
+    match character {
+      '\\' => match chars.next() {
+        Some((_, '\r' | '\n' | '\u{2028}' | '\u{2029}')) | None =>
+          return (from + index + 1, ChunkEnd::Unterminated),
+        Some(_) => {},
+      },
+      '"' => return (from + index + 1, ChunkEnd::Quote),
+      '\r' | '\n' | '\u{2028}' | '\u{2029}' => return (from + index, ChunkEnd::Unterminated),
+      _ => {},
+    }
+  }
+  (source.len(), ChunkEnd::Unterminated)
 }
 
 /// Scans string text from `from` (just after `'` or after the `}` closing an
@@ -262,11 +320,24 @@ fn scan_string_chunk(source: &str, from: usize) -> (usize, ChunkEnd) {
 struct Interpolation {
   depth: u32,
   string_start: usize,
+  /// A backtick template string (`${…}` interpolations) rather than a togi
+  /// single-quoted string (`{…}` interpolations).
+  backtick: bool,
 }
 
 fn unterminated_string(start: usize) -> ParseDiagnostic {
   ParseDiagnostic::new("unterminated string", text_range(start, start + 1))
     .with_hint("strings end on the line they start; add the closing `'`")
+}
+
+fn unterminated_backtick(start: usize) -> ParseDiagnostic {
+  ParseDiagnostic::new("unterminated template string", text_range(start, start + 1))
+    .with_hint("template strings end on the line they start; add the closing backtick")
+}
+
+fn unterminated_double_quoted(start: usize) -> ParseDiagnostic {
+  ParseDiagnostic::new("unterminated string", text_range(start, start + 1))
+    .with_hint("strings end on the line they start; add the closing `\"`")
 }
 
 /// String state across tokens: the interpolations that are open.
@@ -291,6 +362,7 @@ impl Strings {
         self.open.push(Interpolation {
           depth: 0,
           string_start: start,
+          backtick: false,
         });
         TOGI_STRING_HEAD
       },
@@ -300,6 +372,48 @@ impl Strings {
       },
     };
     (kind, end)
+  }
+
+  /// After an opening backtick at `start`: like [`Strings::quote`], but for a
+  /// JavaScript template string, whose interpolations open with `${`.
+  fn backtick_quote(
+    &mut self,
+    source: &str,
+    start: usize,
+    after: usize,
+    diagnostics: &mut Vec<ParseDiagnostic>,
+  ) -> (TogiSyntaxKind, usize) {
+    let (end, how) = scan_backtick_chunk(source, after);
+    let kind = match how {
+      ChunkEnd::Quote => TOGI_STRING_LITERAL,
+      ChunkEnd::Brace => {
+        self.open.push(Interpolation {
+          depth: 0,
+          string_start: start,
+          backtick: true,
+        });
+        TOGI_STRING_HEAD
+      },
+      ChunkEnd::Unterminated => {
+        diagnostics.push(unterminated_backtick(start));
+        TOGI_STRING_LITERAL
+      },
+    };
+    (kind, end)
+  }
+
+  /// Scans a whole double-quoted string (no interpolation, so no state).
+  fn double_quoted(
+    source: &str,
+    start: usize,
+    after: usize,
+    diagnostics: &mut Vec<ParseDiagnostic>,
+  ) -> (TogiSyntaxKind, usize) {
+    let (end, how) = scan_double_quoted_chunk(source, after);
+    if how == ChunkEnd::Unterminated {
+      diagnostics.push(unterminated_double_quoted(start));
+    }
+    (TOGI_STRING_LITERAL, end)
   }
 
   fn open_brace(&mut self) {
@@ -325,13 +439,22 @@ impl Strings {
       return (R_CURLY, after);
     }
     let string_start = open.string_start;
-    let (end, how) = scan_string_chunk(source, after);
+    let backtick = open.backtick;
+    let (end, how) = if backtick {
+      scan_backtick_chunk(source, after)
+    } else {
+      scan_string_chunk(source, after)
+    };
     if how == ChunkEnd::Brace {
       return (TOGI_STRING_MIDDLE, end);
     }
     self.open.pop();
     if how == ChunkEnd::Unterminated {
-      diagnostics.push(unterminated_string(string_start));
+      diagnostics.push(if backtick {
+        unterminated_backtick(string_start)
+      } else {
+        unterminated_string(string_start)
+      });
     }
     (TOGI_STRING_TAIL, end)
   }
@@ -339,7 +462,11 @@ impl Strings {
   /// A string, interpolations included, ends on the line it starts.
   fn line_break(&mut self, diagnostics: &mut Vec<ParseDiagnostic>) {
     for open in std::mem::take(&mut self.open) {
-      diagnostics.push(unterminated_string(open.string_start));
+      diagnostics.push(if open.backtick {
+        unterminated_backtick(open.string_start)
+      } else {
+        unterminated_string(open.string_start)
+      });
     }
   }
 }
@@ -507,6 +634,12 @@ impl<'source> Lexer<'source> {
       Ok(RawToken::Quote) => self
         .strings
         .quote(self.source, start, after, &mut self.diagnostics),
+      Ok(RawToken::Backtick) =>
+        self
+          .strings
+          .backtick_quote(self.source, start, after, &mut self.diagnostics),
+      Ok(RawToken::DoubleQuote) =>
+        Strings::double_quoted(self.source, start, after, &mut self.diagnostics),
       Ok(RawToken::LCurly) => {
         self.strings.open_brace();
         (L_CURLY, after)
@@ -681,6 +814,27 @@ mod tests {
     assert_eq!(tokens[2].kind, FN_KW);
     assert_eq!(diagnostics.len(), 1);
     let (_, diagnostics) = tokenize("'a{b\nfn");
+    assert_eq!(diagnostics.len(), 1);
+  }
+
+  #[test]
+  fn foreign_strings_scan_like_togi_strings() {
+    // A double-quoted string is one token, braces and quotes inside included
+    // only as escapes dictate; a backtick template splits at `${…}` exactly
+    // like a togi string splits at `{…}`, and a plain backtick string is one
+    // token. The parser tells them apart by their opening character.
+    assert_eq!(kinds(r#""a {not} \"b\"""#), [TOGI_STRING_LITERAL, EOF]);
+    assert_eq!(kinds("`a${x}b`"), [
+      TOGI_STRING_HEAD,
+      IDENT,
+      TOGI_STRING_TAIL,
+      EOF
+    ]);
+    assert_eq!(kinds("`plain`"), [TOGI_STRING_LITERAL, EOF]);
+    assert_eq!(kinds(r"`a\${x}b`"), [TOGI_STRING_LITERAL, EOF]);
+    let (_, diagnostics) = tokenize("`open\nfn");
+    assert_eq!(diagnostics.len(), 1);
+    let (_, diagnostics) = tokenize("\"open\nfn");
     assert_eq!(diagnostics.len(), 1);
   }
 

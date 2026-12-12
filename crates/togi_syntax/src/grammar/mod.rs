@@ -18,6 +18,7 @@ use biome_parser::{
   parsed_syntax::ParsedSyntax::{self, Absent, Present},
   token_set,
 };
+use biome_rowan::TextRange;
 
 pub use self::expression::parse_expression;
 use self::{
@@ -26,7 +27,6 @@ use self::{
   pattern::parse_pattern,
   types::{parse_field, parse_reference_type, parse_type, parse_type_parameters},
 };
-use crate::grammar::types::{parse_effect_row, parse_effect_sum, parse_return_type};
 #[allow(
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
@@ -34,6 +34,10 @@ use crate::grammar::types::{parse_effect_row, parse_effect_sum, parse_return_typ
 use crate::{
   TogiSyntaxKind::{self, *},
   parser::TogiParser,
+};
+use crate::{
+  diagnostics::{Fix, TextEdit},
+  grammar::types::{parse_effect_row, parse_effect_sum, parse_return_type},
 };
 
 /// Tokens that can start an item at the top level: a declaration, an import
@@ -87,6 +91,117 @@ pub fn expect_line_break(p: &mut TogiParser, what: &str, end: TogiSyntaxKind) {
   }
 }
 
+/// Eats any `;` terminators after an item, statement or clause (ADR-0008):
+/// togi ends those with a line break, not a semicolon. A `;` with more code
+/// after it on the same line is replaced by a line break; a `;` at the end of
+/// the line (or before the enclosing `}`/EOF) is simply removed. Returns
+/// whether a replacement already separates the next element from this one,
+/// so the caller can skip its line-break check.
+pub(super) fn eat_semicolons(p: &mut TogiParser, end: TogiSyntaxKind) -> bool {
+  let mut separated = false;
+  while p.at(T![;]) {
+    let range = p.cur_range();
+    // The `;` becomes skipped trivia on the next token: no list node has a
+    // slot for it, and a stray token there would bogus-convert its parent.
+    p.parse_as_skipped_trivia_tokens(|p| p.bump(T![;]));
+    let at_end = p.at(end) || p.at(EOF);
+    let replace = !at_end && !p.has_preceding_line_break();
+    separated = separated || replace;
+    let (hint, fix_message, replacement) = if replace {
+      (
+        "replace the `;` with a line break",
+        "replace `;` with a line break",
+        "\n",
+      )
+    } else {
+      ("remove the `;`", "remove `;`", "")
+    };
+    p.error(
+      p.err_builder(
+        "unexpected `;`: togi ends statements with a line break",
+        range,
+      )
+      .with_hint(hint),
+    );
+    p.add_fix(range, Fix {
+      message: fix_message.to_owned(),
+      edits: vec![TextEdit {
+        range,
+        replacement: replacement.to_owned(),
+      }],
+    });
+  }
+  separated
+}
+
+/// Item keywords that can start the line after a broken foreign declaration
+/// (`impl`/`class` without a body brace): recovery stops there instead of
+/// swallowing the next item.
+const FOREIGN_HEAD_STOP: TokenSet<TogiSyntaxKind> = token_set![
+  T![fn],
+  T![struct],
+  T![enum],
+  T![type],
+  T![effect],
+  T![import],
+  T![export],
+  T![#],
+];
+
+/// Parses an `impl` block or a `class` declaration (ADR-0005, ADR-0008) into
+/// a bogus item/expression: the keyword, its head (`Type`, `Name extends …`),
+/// and the balanced `{ … }` body are kept flat inside the bogus node, so
+/// recovery stays local and the items after it still parse as items. The
+/// diagnostic says what to write instead; there is no mechanical fix.
+pub(super) fn parse_foreign_form(
+  p: &mut TogiParser,
+  m: Marker,
+  bogus_kind: TogiSyntaxKind,
+) -> CompletedMarker {
+  let is_impl = p.at(T![impl]);
+  p.bump_any();
+  while !p.at(T!['{']) && !p.at(EOF) {
+    if p.has_preceding_line_break() && p.at_ts(FOREIGN_HEAD_STOP) {
+      break;
+    }
+    p.bump_any();
+  }
+  if p.at(T!['{']) {
+    let mut depth = 0_usize;
+    loop {
+      if p.at(EOF) {
+        break;
+      }
+      if p.at(T!['{']) {
+        depth += 1;
+      } else if p.at(T!['}']) {
+        depth -= 1;
+      }
+      p.bump_any();
+      if depth == 0 {
+        break;
+      }
+    }
+  }
+  let completed = m.complete(p, bogus_kind);
+  let range = completed.range(p);
+  if is_impl {
+    p.error(
+      p.err_builder("togi has no `impl` blocks", range)
+        .with_hint("declare the method directly: `fn Type::method(self, …) { … }` (ADR-0005)"),
+    );
+  } else {
+    p.error(
+      p.err_builder("togi has no `class` declarations", range)
+        .with_hint(
+          "declare a `struct` and its methods as `fn Type::method(self, …) { … }`; \
+       construct extern classes with `new` (ADR-0005)",
+        ),
+    );
+  }
+  completed
+}
+
 struct ItemList;
 
 impl ParseNodeList for ItemList {
@@ -97,7 +212,7 @@ impl ParseNodeList for ItemList {
 
   fn parse_element(&mut self, p: &mut Self::Parser<'_>) -> ParsedSyntax {
     let item = parse_item(p);
-    if item.is_present() {
+    if item.is_present() && !eat_semicolons(p, EOF) {
       expect_line_break(p, "item", EOF);
     }
     item
@@ -132,11 +247,41 @@ fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
   }
   let m = p.start();
   let has_attributes = parse_attributes(p).is_present();
-  let has_export = p.at(T![export]);
-  if has_export {
+  // `pub` is the Rust spelling of `export` (ADR-0018): it is remapped to the
+  // export token so the declaration parses normally, and the diagnostic's
+  // fix rewrites it.
+  let has_export = if p.at(T![pub]) {
+    diagnose_pub(p);
+    true
+  } else if p.at(T![export]) {
     p.bump(T![export]);
-  }
+    true
+  } else {
+    false
+  };
   if has_export {
+    // `export type * …` / `export type { … }` is not togi syntax (ADR-0018);
+    // `export type Name = …` further down is, and is left alone.
+    if p.at(T![type]) && (p.lookahead(1) == T![*] || p.lookahead(1) == T!['{']) {
+      let range = p.cur_range();
+      // Skipped trivia, as for semicolons: the declaration that follows has
+      // no slot for a stray `type` token.
+      p.parse_as_skipped_trivia_tokens(|p| p.bump(T![type]));
+      p.error(
+        p.err_builder("`export type` is not togi syntax", range)
+          .with_hint(
+            "drop `type`: write `export * from '…'` or `export { … } from '…'`; \
+           the compiler erases type-only re-exports itself (ADR-0018)",
+          ),
+      );
+      p.add_fix(range, Fix {
+        message: "drop `type`".to_owned(),
+        edits: vec![TextEdit {
+          range,
+          replacement: String::new(),
+        }],
+      });
+    }
     match p.cur() {
       T!['{'] => return Present(parse_export_named_declaration(p, m)),
       T![*] => return Present(parse_export_all_declaration(p, m)),
@@ -150,6 +295,7 @@ fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
     T![enum] => Present(parse_enum_declaration(p, m)),
     T![type] => Present(parse_type_alias_declaration(p, m)),
     T![effect] => Present(parse_effect_declaration(p, m)),
+    T![impl] | T![class] => Present(parse_foreign_form(p, m, TOGI_BOGUS_ITEM)),
     _ =>
       if has_attributes || has_export {
         p.error(p.err_builder(
@@ -165,6 +311,50 @@ fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
   }
 }
 
+/// `pub` or `pub(crate)` before a declaration: the Rust habit (ADR-0018).
+/// The token is remapped to `export` (and any `(…)` restriction is swallowed
+/// with it) so the declaration parses as an exported one; the fix rewrites
+/// the whole `pub(…)` to `export`.
+fn diagnose_pub(p: &mut TogiParser) {
+  let start = p.cur_range();
+  p.bump_remap(T![export]);
+  let mut end = start.end();
+  if p.at(T!['(']) {
+    // The `(…)` restriction has no slot in the declaration either, so it is
+    // skipped as trivia along with the `pub` it followed.
+    p.parse_as_skipped_trivia_tokens(|p| {
+      let mut depth = 0_usize;
+      loop {
+        if p.at(EOF) {
+          break;
+        }
+        if p.at(T!['(']) {
+          depth += 1;
+        } else if p.at(T![')']) {
+          depth -= 1;
+        }
+        end = p.cur_range().end();
+        p.bump_any();
+        if depth == 0 {
+          break;
+        }
+      }
+    });
+  }
+  let range = TextRange::new(start.start(), end);
+  p.error(
+    p.err_builder("`pub` is not togi syntax", range)
+      .with_hint("togi marks exports with `export`, as in JavaScript (ADR-0018)"),
+  );
+  p.add_fix(range, Fix {
+    message: "replace `pub` with `export`".to_owned(),
+    edits: vec![TextEdit {
+      range,
+      replacement: "export".to_owned(),
+    }],
+  });
+}
+
 /// A top-level `let`, assignment or expression statement: module-level code
 /// runs as in JavaScript (`app.get(...)`, ADR-0018), reusing the block
 /// statement nodes. `return` and `for` stay block-only.
@@ -176,11 +366,30 @@ fn parse_top_level_statement(p: &mut TogiParser) -> ParsedSyntax {
 }
 
 /// `import { a, b } from 'x'`, `import X from 'x'` or
-/// `import * as X from 'x'` (ADR-0018, ADR-0031). `import type` is not togi
-/// syntax: it fails here and gets a habit diagnostic in ticket 10.
+/// `import * as X from 'x'` (ADR-0018, ADR-0031). `import type …` is the
+/// TypeScript habit: the `type` token is skipped as trivia and dropped by
+/// the diagnostic's fix, so the specifiers parse normally (ADR-0018).
 fn parse_import_declaration(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(T![import]);
+  if p.at(T![type]) && matches!(p.lookahead(1), T!['{'] | T![*] | IDENT) {
+    let range = p.cur_range();
+    p.parse_as_skipped_trivia_tokens(|p| p.bump(T![type]));
+    p.error(
+      p.err_builder("`import type` is not togi syntax", range)
+        .with_hint(
+          "drop `type`: togi knows types from values, so it erases type-only \
+         imports itself (ADR-0018)",
+        ),
+    );
+    p.add_fix(range, Fix {
+      message: "drop `type`".to_owned(),
+      edits: vec![TextEdit {
+        range,
+        replacement: String::new(),
+      }],
+    });
+  }
   parse_import_specifiers(p)
     .or_add_diagnostic(p, |p, range| expected_node("import specifiers", range, p));
   if parse_module_source_clause(p).is_absent() {
@@ -552,7 +761,7 @@ impl ParseNodeList for EffectOperationList {
 
   fn parse_element(&mut self, p: &mut Self::Parser<'_>) -> ParsedSyntax {
     let operation = parse_effect_operation(p);
-    if operation.is_present() {
+    if operation.is_present() && !eat_semicolons(p, T!['}']) {
       expect_line_break(p, "effect operation", T!['}']);
     }
     operation
@@ -682,7 +891,7 @@ impl ParseNodeList for StatementList {
 
   fn parse_element(&mut self, p: &mut Self::Parser<'_>) -> ParsedSyntax {
     let statement = parse_statement(p);
-    if statement.is_present() {
+    if statement.is_present() && !eat_semicolons(p, T!['}']) {
       expect_line_break(p, "statement", T!['}']);
     }
     statement

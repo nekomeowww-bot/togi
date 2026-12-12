@@ -1,0 +1,123 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "pub fn greet() = 1\npub struct Point(x: Int, y: Int)\npub(crate) fn hidden() = 2\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_pub.tg
+---
+0: TOGI_MODULE@0..79
+  0: TOGI_ITEM_LIST@0..78
+    0: TOGI_FN_DECLARATION@0..18
+      0: (empty)
+      1: EXPORT_KW@0..4 "pub" [] [Whitespace(" ")]
+      2: FN_KW@4..7 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@7..12
+        0: IDENT@7..12 "greet" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@12..15
+        0: L_PAREN@12..13 "(" [] []
+        1: TOGI_PARAMETER_LIST@13..13
+        2: R_PAREN@13..15 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@15..18
+        0: EQ@15..17 "=" [] [Whitespace(" ")]
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@17..18
+          0: TOGI_NUMBER_LITERAL@17..18 "1" [] []
+    1: TOGI_STRUCT_DECLARATION@18..51
+      0: (empty)
+      1: EXPORT_KW@18..23 "pub" [Newline("\n")] [Whitespace(" ")]
+      2: STRUCT_KW@23..30 "struct" [] [Whitespace(" ")]
+      3: TOGI_NAME@30..35
+        0: IDENT@30..35 "Point" [] []
+      4: (empty)
+      5: TOGI_STRUCT_FIELDS@35..51
+        0: L_PAREN@35..36 "(" [] []
+        1: TOGI_FIELD_LIST@36..50
+          0: TOGI_FIELD@36..42
+            0: TOGI_NAME@36..37
+              0: IDENT@36..37 "x" [] []
+            1: COLON@37..39 ":" [] [Whitespace(" ")]
+            2: TOGI_REFERENCE_TYPE@39..42
+              0: TOGI_TYPE_NAME_LIST@39..42
+                0: TOGI_NAME@39..42
+                  0: IDENT@39..42 "Int" [] []
+              1: (empty)
+          1: COMMA@42..44 "," [] [Whitespace(" ")]
+          2: TOGI_FIELD@44..50
+            0: TOGI_NAME@44..45
+              0: IDENT@44..45 "y" [] []
+            1: COLON@45..47 ":" [] [Whitespace(" ")]
+            2: TOGI_REFERENCE_TYPE@47..50
+              0: TOGI_TYPE_NAME_LIST@47..50
+                0: TOGI_NAME@47..50
+                  0: IDENT@47..50 "Int" [] []
+              1: (empty)
+        2: R_PAREN@50..51 ")" [] []
+    2: TOGI_FN_DECLARATION@51..78
+      0: (empty)
+      1: EXPORT_KW@51..55 "pub" [Newline("\n")] []
+      2: FN_KW@55..65 " fn" [Skipped("("), Skipped("crate"), Skipped(")")] []
+      3: (empty)
+      4: TOGI_NAME@65..72
+        0: IDENT@65..72 " hidden" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@72..74
+        0: L_PAREN@72..73 "(" [] []
+        1: TOGI_PARAMETER_LIST@73..73
+        2: R_PAREN@73..74 ")" [] []
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@74..78
+        0: EQ@74..76 " =" [] []
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@76..78
+          0: TOGI_NUMBER_LITERAL@76..78 " 2" [] []
+  1: EOF@78..79 "\n" [] []
+
+## Diagnostics
+
+habit_pub.tg:1:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × `pub` is not togi syntax
+  
+  > 1 │ pub fn greet() = 1
+      │ ^^^
+    2 │ pub struct Point(x: Int, y: Int)
+    3 │ pub(crate) fn hidden() = 2
+  
+  i togi marks exports with `export`, as in JavaScript (ADR-0018)
+  
+
+fix: replace `pub` with `export`
+  0..3: "pub" -> "export"
+habit_pub.tg:2:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × `pub` is not togi syntax
+  
+    1 │ pub fn greet() = 1
+  > 2 │ pub struct Point(x: Int, y: Int)
+      │ ^^^
+    3 │ pub(crate) fn hidden() = 2
+    4 │ 
+  
+  i togi marks exports with `export`, as in JavaScript (ADR-0018)
+  
+
+fix: replace `pub` with `export`
+  19..22: "pub" -> "export"
+habit_pub.tg:3:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × `pub` is not togi syntax
+  
+    1 │ pub fn greet() = 1
+    2 │ pub struct Point(x: Int, y: Int)
+  > 3 │ pub(crate) fn hidden() = 2
+      │ ^^^^^^^^^^
+    4 │ 
+  
+  i togi marks exports with `export`, as in JavaScript (ADR-0018)
+  
+
+fix: replace `pub` with `export`
+  52..62: "pub(crate)" -> "export"
