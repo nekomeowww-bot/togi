@@ -14,7 +14,10 @@ The developer tooling: formatter, linter, LSP, and codemods. Lives in `crates/su
 A capability a function needs from its caller, tracked in its type (`-> T with Async, Log`) and interpreted by a handler. See ADR-0007.
 
 **Handler**:
-Code that interprets an effect's operations for a computation and may resume it at most once (one-shot).
+Code that interprets an effect's operations for a computation. For an `fn` operation it is a plain function; for a `ctl` operation it receives a one-shot `resume`. See ADR-0016.
+
+**Native effect**:
+One of the two effects that cannot be handled: `Async` and `Js` (may touch the JavaScript world). Avoid: "ambient effect".
 
 **Suspension point**:
 A place where an `Async` computation may yield to the event loop; always marked with postfix `.await`.
