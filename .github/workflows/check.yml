@@ -7,8 +7,9 @@ on:
   pull_request:
   workflow_dispatch:
 
-concurrency: ${{ github.workflow }}-${{ github.ref }}
-cancel-in-progress: true
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
