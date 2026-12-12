@@ -10,6 +10,27 @@ The language and its compiler core: what is a legal program. Lives in `crates/to
 **sumu**:
 The developer tooling: formatter, linter, LSP, and codemods. Lives in `crates/sumu_{fmt,lint,lsp,migrate,cli}`.
 
+**Effect**:
+A capability a function needs from its caller, tracked in its type (`-> T with Async, Log`) and interpreted by a handler. See ADR-0007.
+
+**Handler**:
+Code that interprets an effect's operations for a computation and may resume it at most once (one-shot).
+
+**Suspension point**:
+A place where an `Async` computation may yield to the event loop; always marked with postfix `.await`.
+
+**Extern type**:
+A type that comes from JavaScript/TypeScript (for example a three.js class). It is a reference type: togi can construct it, call its methods and write its fields, but not define or subclass it.
+
+**Opaque type**:
+A library type that togi cannot represent (for example a conditional type). It can be passed through but not inspected. Avoid: "unsupported type".
+
+**Unknown**:
+The type of untrusted values, including every `any` from `.d.ts`. Usable only after decoding. See ADR-0004.
+
+**Projection**:
+Translating a library's `.d.ts` types into togi types, producing full, partial or opaque results.
+
 ## Conventions
 
 - JS-side packages live in `packages/{togi,sumu,std}`; `@togi-lang/std` is the standard library placeholder.

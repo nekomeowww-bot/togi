@@ -1,0 +1,17 @@
+# Bidirectional HM with rows, nominal ADTs and no subtyping
+
+togi checks types bidirectionally with Hindley-Milner unification inside function bodies. Every named function declares its signature; closures and locals are inferred, and local `let` bindings are not generalised. Records are structural and row-polymorphic (`type User = { name: String }` is an alias, like a TypeScript object type); algebraic data types are nominal and compile to discriminated unions. There is no subtyping in the core language.
+
+Required signatures keep method calls (`x.f()`, which need the receiver's type), `.d.ts` emission and error messages tractable; full program-wide inference would trade all three for less typing.
+
+## Considered Options
+
+- **Full HM inference without required signatures**: rejected for the reasons above.
+- **TypeScript-style structural subtyping**: rejected; it is the root of most unsound casts. TypeScript constructs that need it live only at the FFI boundary: untagged unions (such as `string | Buffer | URL`) become extern union types that can only be taken apart by matching on runtime type, and overloaded extern functions are resolved bidirectionally from known argument types. togi's own functions cannot be overloaded.
+
+## Consequences
+
+- Literal unions (`'left' | 'center' | 'right'`) are written directly and map one-to-one to TypeScript. There are no general polymorphic variants.
+- Numbers are `Int` (checked to stay in JavaScript's safe-integer range), `Float` and `BigInt`, not Rust's sized integers.
+- Optional properties and "value or `undefined`" unions from `.d.ts` become `Option`.
+- Refinement types (`Int where 0 <= self`) are layered on top and checked with an SMT solver, Liquid Haskell style.
