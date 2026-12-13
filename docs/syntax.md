@@ -1,0 +1,891 @@
+# togi syntax reference
+
+togi compiles `.tg` and `.tgx` files to JavaScript (JS) with TypeScript
+declaration files. A `.tg` file is a module: one file, one unit of code
+that other files can import from.
+
+This page is for a TypeScript or Rust programmer who meets togi for the
+first time. Each code block shows one form.
+
+Code blocks have three kinds:
+
+- A block marked `togi build` compiles today, with no diagnostics. A
+  diagnostic is a compiler error or warning message.
+- A block marked `togi` only parses. The syntax is legal togi, but the
+  compiler does not build it yet. The table at the end says which is
+  which.
+- A block marked `togi error` fails on purpose. It shows a common
+  mistake from TypeScript or Rust, and the compiler reports it.
+
+A test checks every block in this page, so the examples cannot go
+stale. See "What the compiler supports today" at the end for the full
+list, and the architecture decision records (ADRs) in `docs/adr/` for
+the reasons behind each rule.
+
+## Bindings
+
+A binding is a name bound to a value. `let` makes a binding that
+cannot change. `let mut` makes a binding that can change. `_` binds
+and throws the value away.
+
+```togi build
+let name = 'Ada'
+let mut count = 1
+count = count + 1
+count += 1
+let (first, second) = (1, 2)
+console.log('{name} {count} {first} {second}')
+```
+
+A type annotation after the name is allowed, but the compiler does
+not check types yet (see the table at the end). Assignment is a
+statement, never a value: `x = 1` cannot sit inside an expression.
+Besides `=` there are `+=`, `-=`, `*=`, `/=`, and `%=`. There is no
+`++` or `--`; write `x += 1`. A later `let` with the same name
+shadows the earlier one. Shadowing means the new binding hides the
+old one in the code after it.
+
+## Functions and closures
+
+A function is declared with `fn name(params)`. With `= expr` the body
+is one expression. With `{ ... }` the body is a block, and the value
+of a block is its last expression.
+
+```togi build
+fn double(x: Int) -> Int = x * 2
+
+fn label(x) {
+  let doubled = double(x)
+  'value: {doubled}'
+}
+
+console.log(double(21))
+console.log(label(3))
+```
+
+`-> Type` is the return type. A `:` return type is a TypeScript
+habit; the compiler rejects it and suggests `->`. If the return type
+is omitted, the function returns `()`, the unit type: the type with
+one value, written `()`. Functions can call themselves (recursion).
+
+A closure is a function value written where a value is expected. It
+has the same shape as a named function, minus the name. The block
+form of a closure ends in `{ ... }`, like a function body.
+
+```togi build
+let inc = fn(x) = x + 1
+let greet = fn(name: String) {
+  'hi {name}'
+}
+console.log(inc(41))
+console.log(greet('Ada'))
+```
+
+Parameters are names only. A pattern (see below) cannot be a
+parameter: write `fn f(pair) { let (a, b) = pair ... }` instead.
+There are no optional parameters and no default parameter values
+today.
+
+Generic parameters use `<T>`: the letter `T` stands for a type that
+the caller chooses.
+
+```togi build
+fn first<T>(pair: Array<T>) -> T = pair[0]
+console.log(first([1, 2]))
+```
+
+`return expr` leaves the function early with a value. `return` with
+no value leaves with `()`. A nested `fn` declaration inside a block
+is not allowed; bind a closure with `let` instead.
+
+## Strings
+
+A string uses single quotes. Inside a string, `{expr}` is
+interpolation: the value of `expr` is written into the string.
+Single-quoted strings can nest inside an interpolation.
+
+```togi build
+fn up(text) = text
+let name = 'Ada'
+console.log('hi {name}')
+console.log('hi {up('ada')}')
+```
+
+The escape character is `\`. An escape writes a character that
+cannot be written directly. The known escapes are:
+
+| Escape | Writes |
+|---|---|
+| `\n` | a line break |
+| `\t` | a tab |
+| `\'` | a single quote |
+| `\\` | a backslash |
+| `\xNN` | the character with hex code `NN`, for example `\x41` |
+| `\u{...}` | the Unicode character, for example `\u{41}` writes `A` |
+| `\{` | a literal `{` (a brace that does not start interpolation) |
+
+```togi build
+console.log('it\'s')
+console.log('tab\there')
+console.log('A is \u{41}')
+console.log('json: \{"a": 1}')
+```
+
+An unknown escape is an error, so `'\d'` fails instead of silently
+becoming `d`. Write `\\d` for a literal backslash and a `d`, for
+example when a string holds a regular expression.
+
+```togi error
+console.log('\d')
+```
+
+A string ends on the line it starts. There are no multi-line
+strings, no raw strings, and no regular-expression literals today.
+Use `\n` for a line break inside a string, `\{` for a literal brace
+(in JSON, CSS, or a regular expression), and a normal string with
+`\\` escapes for a regular expression.
+
+## Numbers
+
+There is one number type, `Number`. `Int` is a refinement of it: an
+`Int` is a `Number` that is known to be a whole number. `BigInt` is
+a separate type, as in JS. Underscores in a literal are ignored, so
+`1_000` is one thousand.
+
+```togi build
+fn show(value) = console.log(value)
+show(42)
+show(1_000)
+show(3.25)
+show(1e-9)
+show(0xFF)
+show(0o17)
+show(0b1010)
+show(10n)
+```
+
+`==` on numbers is SameValueZero: `NaN == NaN` is true, and
+`0 == -0` is true. `NaN` is the JS value for "not a number";
+`Infinity` is the JS value for a number too large to write as a
+literal.
+
+## Records, arrays, and tuples
+
+A record is a set of named fields in braces. A field with no value
+is shorthand: `{ name }` means `{ name: name }`. A field name can
+also be a string, as in `{ 'Content-Type': 'json' }`.
+
+An array is a list of values in square brackets. A tuple is a fixed
+list of values in parentheses; at runtime a tuple is a JS array, so
+`(1, 'a')` becomes `[1, 'a']`. `(x)` is grouping, not a tuple.
+`(1,)` is a one-element tuple. `()` is the unit value.
+
+```togi build
+let user = { name: 'Ada', age: 36 }
+let scores = [1, 2, 3]
+let pair = (user.name, scores[0])
+console.log(user.name)
+console.log(pair[1])
+console.log({ user }.user.name)
+```
+
+Member access uses `.` (`user.name`). Indexing uses `[ ]`
+(`scores[0]`). Types and values are in separate namespaces, so the
+type `String` and the JS global `String` never clash.
+
+## Spread
+
+Spread copies elements. `...` in a record makes a new record with
+the fields of the old one, with later fields replaced. The base
+record is unchanged. Spread in an array adds elements. Spread in a
+call passes array elements as arguments.
+
+```togi build
+let base = { a: 1, b: 2 }
+let updated = { ...base, b: 3 }
+console.log(JSON.stringify(updated))
+console.log(JSON.stringify(base))
+console.log([...[1, 2], 3])
+fn join(a, b, c) = a + b + c
+console.log(join(...[1, 2, 3]))
+```
+
+Rust writes `{ ..base }` here. togi rejects it and suggests `...`.
+
+## Braces and `do`
+
+Braces mean different things in different positions:
+
+| Position | Meaning |
+|---|---|
+| after `=` or in an expression, `{ ... }` | a record |
+| as a function body, loop body, or `if` body, `{ ... }` | a block |
+| right after `=>` in a `match` arm, `{ ... }` | a block |
+| after the keyword `do`, `do { ... }` | a block used as an expression |
+
+A record after `=>` must be wrapped in parentheses, as in JS arrow
+functions that return an object. A block used as a value in any
+other expression position is written with `do`. The value of a
+`do` block, like any block, is its last expression. Postfix
+operators (see below) can apply to a whole `do` block.
+
+```togi build
+fn box() = { x: 1 }
+fn three() { 42 }
+let total = do {
+  let price = 10
+  price + 2
+}
+console.log(JSON.stringify(box()))
+console.log(three())
+console.log(total)
+```
+
+```togi build
+fn wrap(result) = match result {
+  Ok(value) => ({ value: value })
+  Err(_) => ({ value: 0 })
+}
+console.log(JSON.stringify(wrap(Ok(3))))
+```
+
+## `if`
+
+`if` is an expression: it produces a value and can be bound with
+`let`. `else` can sit on the line after the closing `}`.
+
+```togi build
+fn sign(x) {
+  if x > 0 {
+    'positive'
+  } else if x == 0 {
+    'zero'
+  }
+  else {
+    'negative'
+  }
+}
+console.log(sign(1))
+console.log(sign(0))
+console.log(sign(-1))
+```
+
+`if let pattern = expr { ... } else { ... }` runs the first block
+only when the pattern matches (see patterns below). `let pattern =
+expr else { ... }` is the same idea for a binding: the `else` block
+must leave the function or loop (with `return`, `break`, or
+`continue`).
+
+```togi build
+fn label(opt) {
+  if let Some(value) = opt {
+    'got {value}'
+  } else {
+    'none'
+  }
+}
+fn heading(opt) {
+  let Some(text) = opt else {
+    return 'anon'
+  }
+  text
+}
+console.log(label(Some(1)))
+console.log(label(None))
+console.log(heading(Some('Ada')))
+console.log(heading(None))
+```
+
+## `match` and patterns
+
+A pattern is a shape that a value is tested against, with names
+bound where the shape matches. A binding is any camelCase name: a
+name that starts with a small letter. A PascalCase name (a name
+that starts with a capital letter) in a pattern always names an
+enum variant or a constant, never a new binding. A misspelled
+variant is therefore an error, not a catch-all that binds
+everything. `_` matches anything and binds nothing.
+
+`match subject { arms }` is an expression. Each arm is
+`pattern => body`. Arms are separated by line breaks; a comma
+after an arm is allowed, so arms can also sit on one line.
+
+```togi build
+fn sign(x) = match x {
+  0 => 'zero'
+  -1 => 'minus one'
+  _ => 'other'
+}
+console.log(sign(0))
+console.log(sign(-1))
+console.log(match 2 { 1 => 'one', _ => 'many' })
+```
+
+Pattern forms:
+
+- A literal: `0`, `-1`, `'yes'`, `true`. A negative literal is its
+  own arm, never glued to the arm above.
+- A binding: `n` binds the whole value. With a guard, `n if n > 0`,
+  the arm matches only when the guard expression is true. A guard
+  can be any expression, including a type-predicate call (a
+  function that tests a value and returns `true` or `false`).
+- A variant or struct pattern: `Rect(width, height)` binds the
+  fields named `width` and `height` (punning: the field name is
+  used as the binding name). `Rect(width: w, height: h)` binds
+  fields to other names. In a multi-field pattern a bare name must
+  be a field name; any other binding is written `field: name`.
+  `Rect(width, ..)` ignores the rest of the fields. A single-field
+  variant binds positionally: `Some(x)`, `Circle(r)`, `UserId(raw)`
+  bind the one field whatever the name is.
+- A record pattern: `{ name, age: years, .. }`.
+- A tuple pattern: `(a, b)`. A tuple is an array at runtime, so
+  tuple patterns destructure arrays.
+- An array pattern: `[first, second]`, `[only]`, `[]`, and
+  `[first, ..rest]` with a rest binding, or `[first, ..]` to ignore
+  the tail. An array pattern without rest also checks the length.
+- An or-pattern: `1 | 2`, `Ok(value) | Err(value)`. Every
+  alternative must bind the same names.
+- A range pattern: `1..3` matches 1 and 2; `3..=5` matches 3, 4,
+  and 5. The endpoints are literals.
+- A type-test pattern: `String(s)`, `Number(n)`, `Bool(b)`,
+  `Array(xs)`. These test the runtime type of a value, as when
+  decoding an `Unknown` (an untrusted value whose type is not
+  known).
+- A numeric constant: `Number::NaN` and `Number::Infinity`. A bare
+  `NaN` would bind a new name and match every value, so the
+  qualified `::` form is required.
+
+```togi build
+enum Shape {
+  Circle(radius: Number),
+  Rect(width: Number, height: Number),
+  Empty,
+}
+fn describe(shape) = match shape {
+  Circle(radius) => 'circle {radius}'
+  Rect(width, height) => 'rect {width} by {height}'
+  Shape::Empty => 'empty'
+  _ => 'other'
+}
+fn widthOf(shape) = match shape {
+  Rect(width: w, ..) => w
+  Circle(radius) => radius
+  _ => 0
+}
+console.log(describe(Circle(1)))
+console.log(describe(Rect(width: 2, height: 3)))
+console.log(widthOf(Rect(width: 2, height: 3)))
+```
+
+```togi build
+fn classify(n) = match n {
+  1 | 2 => 'small'
+  3..=5 => 'mid'
+  6..10 => 'big'
+  _ => 'other'
+}
+fn firstOf(xs) = match xs {
+  [] => 'empty'
+  [only] => 'one {only}'
+  [head, ..tail] => 'head {head}, tail {tail.length}'
+  _ => 'other'
+}
+fn big(x) = match x {
+  v if v > 10 => 'big'
+  _ => 'small'
+}
+fn kindOf(value) = match value {
+  String(text) => 'string {text}'
+  Number::NaN => 'nan'
+  Number(n) => 'number {n}'
+  _ => 'other'
+}
+console.log(classify(4))
+console.log(firstOf([7, 8]))
+console.log(big(20))
+console.log(kindOf(NaN))
+```
+
+Patterns appear in `let`, `match`, `if let`, `while let`, `let ...
+else`, and `for`. A `mut` name in a pattern makes that binding
+mutable: `let (mut a, b) = pair`.
+
+## Loops and ranges
+
+`for pattern in expr { ... }` runs the block once per element.
+`while expr { ... }` runs while the condition is true. `break`
+leaves a loop; `continue` goes to the next round. `break` takes no
+value, and loops have no labels. An endless loop is `while true`.
+
+A range is `a..b` (the end is excluded) or `a..=b` (the end is
+included). A range is legal only in a `for` loop and in a pattern;
+a range used as a value is not supported yet.
+
+```togi build
+let mut total = 0
+for i in 1..=3 {
+  total = total + i
+}
+for [key, value] in [['a', 1], ['b', 2]] {
+  console.log('{key}={value}')
+}
+let mut n = 0
+while n < 2 {
+  if n == 1 {
+    break
+  }
+  n = n + 1
+}
+console.log(total)
+console.log(n)
+```
+
+## Newlines and continuation
+
+There are no semicolons. A line break ends a statement, unless:
+
+- the break is inside brackets (`( )`, `[ ]`, or `{ }`), or
+- the next line starts with a binary-only operator: `*`, `/`, `%`,
+  `==`, `!=`, `&&`, `||`, `>`, `>=`, `|>`, `.`, or `?`.
+
+A line that starts with `<`, `+`, `-`, or `!` always starts a new
+statement. That keeps a negative literal pattern (`-1 =>`) and a
+closing JSX tag from gluing to the line above. To split an
+arithmetic expression, end the line with the operator instead:
+
+```togi build
+let total = 1 +
+  2 * 3
+let xs = [1, 2]
+  .map(fn(x) = x + 1)
+  |> fn(ys) = ys.length
+console.log(total)
+console.log(xs)
+```
+
+A statement that starts with `+`, `-`, or `!` and does nothing is
+an error, because it almost always means the line above was meant
+to continue. An expression on the line after a bare `return` is an
+error for the same reason: write `return value` on one line.
+
+```togi error
+let a = 1
+let b = 2
+let total = a
+  + b
+console.log(total)
+```
+
+Comments: `//` to the end of the line, and `/* ... */` for a block.
+A documentation comment is `/** ... */` (TSDoc). Documentation
+comments pass through into the emitted `.d.ts` declaration file.
+
+```togi build
+// A greeting.
+/** Says hello.
+ *
+ * @example
+ * ```
+ * greet('Ada')
+ * ```
+ */
+fn greet(name) = 'hi {name}'
+console.log(greet('Ada'))
+```
+
+## Pipes
+
+The pipe operator `|>` inserts the left value as the first
+argument of the right side. `x |> f(a)` is `f(x, a)`. It is not
+the `%` placeholder of the Hack-style proposal. The right side can
+be a function name, a call, or a closure.
+
+```togi build
+fn sub(a, b) = a - b
+console.log(10 |> sub(3))
+console.log([1, 2] |> fn(xs) = xs.length)
+```
+
+## Types: `struct`, `enum`, and `type`
+
+A type annotation names the type of a parameter, a binding, or a
+return value. Types and values are separate namespaces.
+
+`struct` declares a nominal record type: a record with a name of
+its own. It compiles to a plain JS object with no tag. A one-field
+struct is a newtype: the value itself at runtime, with a branded
+type in the `.d.ts` file.
+
+`enum` declares a nominal algebraic data type: a type with named
+variants. A variant without data is its name as a string at
+runtime (`'Empty'`). A variant with data is an object whose tag
+field is `type` by default: `{ type: 'Circle', radius: 1 }`. A
+variant with data holds its fields by name when there is more than
+one field.
+
+`type` declares a structural alias: another name for a shape, with
+no runtime form of its own. A structural record type is written
+`{ name: String }`, like a TypeScript object type. A union of
+literals is written `'left' | 'center'`. There are no untagged
+unions of named types in togi's own types.
+
+Generic type parameters use `<T>`, as on functions.
+
+```togi build
+struct Point(x: Number, y: Number)
+struct UserId(String)
+enum Color {
+  Red,
+  Green,
+}
+type Align = 'left' | 'center'
+type Pair<T> = { first: T, second: T }
+let point = Point(x: 1, y: 2)
+let id = UserId('u-1')
+let align: Align = 'left'
+console.log(point.x)
+console.log(id)
+console.log(align)
+console.log(Red)
+```
+
+A field named like the tag is an error in a default-tagged enum;
+`#[tag('kind')]` picks another tag field (see attributes below).
+Every field of a multi-field struct, variant, or record type must
+have a name. Fields use parentheses, not braces:
+`struct Point(x: Number, y: Number)`.
+
+## Construction
+
+Construction means making a value of a `struct` or `enum` type by
+calling its name. The rules:
+
+- More than one field: every argument is named, in any order.
+  `Point(y: 2, x: 1)` is legal.
+- One field: the argument may be positional or named, as in
+  `UserId('a')`, `Circle(4)`, `Circle(radius: 4)`, and `Some(x)`.
+- A positional argument after a named one is an error.
+- A variant can be written qualified (`Shape::Circle(radius: 1)`)
+  or bare (`Circle(radius: 1)`), where the expected type is known.
+- A constructor is also a function value: `items.map(UserId)`
+  needs no closure. A variant without data is a value, not a
+  function: write `Red`, not `Red()`.
+
+```togi build
+struct Item(name: String, price: Number)
+struct UserId(String)
+let pen = Item(price: 2, name: 'pen')
+console.log(pen.name)
+console.log(UserId('u-1'))
+console.log(['a', 'b'].map(UserId))
+```
+
+```togi error
+struct P(x: Int, y: Int)
+console.log(P(1, 2))
+```
+
+## `Option` and `Result`
+
+`Option<T>` is a value that may be absent. `Some(x)` is `x` itself
+at runtime, and `None` is `undefined`. `Result<T, E>` is a value
+that succeeded (`Ok(value)`, runtime `{ ok: true, value: ... }`)
+or failed (`Err(error)`, runtime `{ ok: false, error: ... }`).
+
+```togi build
+fn first(opt) = match opt {
+  Some(value) => value
+  None => 0
+}
+fn show(result) = match result {
+  Ok(value) => 'ok {value}'
+  Err(error) => 'err {error}'
+}
+console.log(first(Some(42)))
+console.log(first(None))
+console.log(JSON.stringify(Ok(1)))
+console.log(show(Err('bad')))
+```
+
+`Some(None)` is planned by ADR-0015 (a nested absence is stored as
+a registered symbol) but is not supported yet: the compiler builds
+it today and the value is wrong. Matching `Some(None)` also does
+not work yet. See the table at the end.
+
+## Postfix `?`, `.try`, and `.await`
+
+Three operators sit after an expression. Order matters: the
+leftmost operator applies first.
+
+| Operator | Meaning |
+|---|---|
+| `expr.try` | Runs `expr`; a thrown JS exception becomes `Err(error)`. A success becomes `Ok(value)`. The error type is `Unknown`, because JS can throw any value. |
+| `expr?` | Unwraps an `Option` or `Result`. On `None` or `Err(...)`, the enclosing function returns at once (with `undefined`, or with the `Err`). On `Some` or `Ok`, the value is the unwrapped value. Legal only inside a function or closure. |
+| `expr.await` | Waits for a promise. The enclosing function becomes a JS `async` function. This marks a suspension point: a place where other tasks can run. |
+
+```togi build
+let parsed = JSON.parse('\{"a": 1}').try
+console.log(parsed.ok)
+fn valueOf(opt) {
+  let value = opt?
+  value + 1
+}
+console.log(valueOf(Some(41)))
+console.log(valueOf(None))
+fn load() {
+  let text = fetch('/users').await.try?
+  text
+}
+console.log('ok')
+```
+
+`?.` is not optional chaining. Written without a space, `?.` is
+`?` followed by a member access, and the compiler rejects it with
+a diagnostic that points to `.map(fn(a) = a.field)` or `match`.
+`x?.try` and `x?.await` are legal chains: propagate first, then
+`.try` or `.await`.
+
+```togi error
+fn city(user) {
+  let city = user?.city
+  city
+}
+```
+
+Prefix `await` and prefix `try` are not togi syntax; the compiler
+suggests the postfix forms.
+
+## Modules, imports, and exports
+
+Each file is a module. An item is private to its file unless it is
+exported. What other packages can see is decided by the `exports`
+field of `package.json`.
+
+A relative import must carry its source extension: `./math.tg`,
+`./view.tgx`, or `./ffi.js`. The compiler rewrites `.tg` and
+`.tgx` to `.js` in the output. An extensionless relative import
+(`'./math'`) is an error; the fix adds `.tg` when that file exists.
+A package specifier (`'react'`, `'node:fs/promises'`) resolves by
+Node's rules.
+
+One import brings in both the type and the value of a name. There
+is no `import type` and no `export type *`; both get a diagnostic
+whose fix drops `type`.
+
+```togi
+import { clamp, round } from './math.tg'
+import { abs as absolute } from './math.tg'
+import Math from './math.tg'
+import React from 'react'
+import * as shapes from './shapes.tg'
+import './styles.css'
+```
+
+```togi
+export fn helper(x) = x + 1
+export struct Point(x: Number, y: Number)
+export { localThing }
+export { Size } from './shape.tg'
+export * from './shapes.tg'
+export * as shapes from './shapes.tg'
+export default handler
+```
+
+`export fn`, `export struct`, `export enum`, `export type`, and
+`export default expr` build today. A relative re-export builds
+when the target file is in the package; on its own it cannot link,
+so the block above is parse-only in this page. Import cycles
+between togi modules are errors.
+
+## Attributes
+
+An attribute is `#[...]` before an item. A named attribute
+argument uses `:`, like a record field: `reason: 'demo'`. Rust
+writes `=`; togi rejects it and suggests `:`.
+
+Only one attribute builds today: `#[tag('kind')]` on an enum,
+which picks the tag field name. Every other attribute parses but
+does not build yet.
+
+```togi build
+#[tag('kind')]
+enum Asset {
+  Image(type: String, src: String),
+}
+console.log(JSON.stringify(Asset::Image(type: 'image/png', src: 'a.png')))
+```
+
+```togi
+#[derive(Eq, Inspect, Decode)]
+#[allow(unused, reason: 'demo')]
+#[extern('loadThing')]
+#[test]
+fn demo() = 1
+```
+
+## Effects (syntax only)
+
+An effect is a capability a function needs from its caller, such
+as logging or waiting. A handler is code that supplies that
+capability. Effect syntax parses today and does not build yet;
+this section is syntax only.
+
+An effect declaration lists operations. `fn` operations are plain
+functions in the handler. `ctl` operations receive a one-shot
+`resume`. An effect alias names a whole row once. Effects in a row
+are joined with `+`, in rows and in aliases alike.
+
+```togi
+export effect Log {
+  fn log(message: String) -> ()
+}
+effect Abort {
+  ctl abort(reason: String) -> Never
+}
+export effect App = Async + Js + Log
+fn send() with Abort + Log = abort('empty cart')
+fn retry<T, e>(action: fn() -> T with e) -> T with e = action()
+```
+
+`handle expr { ... }` runs a computation with handlers installed.
+A `return(value) => ...` clause transforms the result. The two
+native effects that cannot be handled are `Async` (waiting) and
+`Js` (touching the JS world).
+
+```togi
+fn run() = handle checkout() {
+  return(order) => Ok(order)
+  abort(reason) => Err(reason)
+  log(message) => {
+    console.log(message)
+  }
+}
+```
+
+## `unsafe` and `as`
+
+`unsafe { ... }` is a block that takes responsibility for what the
+compiler cannot check. Inside it, `value as Type` is a cast. The
+cast has no runtime form: the value passes through unchanged, so
+the caller vouches for the type. Outside `unsafe`, `as` is an
+error whose message points to `unsafe { ... }`; write a conversion
+function instead.
+
+```togi build
+fn widen(value) = unsafe { value as Int }
+console.log(widen(5))
+```
+
+```togi error
+fn label(value) = value as String
+```
+
+## TypeScript habit → togi
+
+The compiler reports a diagnostic with a fix for most of these.
+Apply the fix and the code parses.
+
+| You wrote (TypeScript) | Write (togi) |
+|---|---|
+| `let x = 1;` | `let x = 1` (a line break ends the statement) |
+| `"text"` or a backtick template | `'text'`; interpolation is `{expr}` with no `$` |
+| `'${x}'` | `'{x}'` (drop the `$`) |
+| `x => x * 2`, `(x) => x * 2` | `fn(x) = x * 2` |
+| `|x| x * 2` (Rust) | `fn(x) = x * 2` |
+| `x++`, `++x` | `x += 1` |
+| `async fn f() { ... }` | `fn f() { ... }` with `.await` inside |
+| `await p` | `p.await` |
+| `try JSON.parse(s)` | `JSON.parse(s).try` |
+| `const x = 1`, `var x = 2` | `let x = 1`; `let mut x = 2` when it changes |
+| `fn add(a: Int): Int` | `fn add(a: Int) -> Int` |
+| `interface Bar { x: Number }` | `type Bar = { x: Number }` |
+| `class Animal { ... }` | a `struct` — and, once methods build, `fn Animal::name(self)` |
+| `impl Point { ... }` (Rust) | `fn Point::name(self) { ... }` (syntax only today) |
+| `pub fn f() ...` (Rust) | `export fn f() ...` |
+| `import type { Size } from ...` | `import { Size } from ...` (drop `type`) |
+| `export type { Size } from ...` | `export { Size } from ...` |
+| `a ?? b` | `a.unwrapOr(b)` for an `Option`, or `match` |
+| `c ? x : y` | `if c { x } else { y }` |
+| `user?.city` | `user.map(fn(a) = a.city)` or `match` — `?.` is not optional chaining |
+| `id<Int>(3)` | `id::<Int>(3)` (turbofish; parses, does not build yet) |
+| `for (let k = 0; k < 3; k++) { ... }` | `for k in 0..3 { ... }` |
+| `for x of xs { ... }` | `for x in xs { ... }` |
+| `boolean`, `void`, `null` (types) | `Bool`, `()`, `None` |
+| `number`, `string` (types) | `Number`, `String` |
+| `Int[]` | `Array<Int>` |
+| `String?` | `Option<String>` |
+| `@test` | `#[test]` (parses, does not build yet) |
+| `{ ...base, b: 3 }` written in Rust as `{ ..base }` | `{ ...base, b: 3 }` |
+| `Ok(v) => { value: v }` | `Ok(v) => ({ value: v })` |
+| a record that holds statements | `do { ... }` |
+| `struct P { x: Number }` | `struct P(x: Number)` |
+| `effect App = Async, Log` | `effect App = Async + Log` |
+| `#[allow(unused, reason = 'x')]` | `#[allow(unused, reason: 'x')]` (parses only today) |
+
+## Rust habit → togi
+
+| You wrote (Rust) | Write (togi) |
+|---|---|
+| `pub fn f()`, `pub struct P(...)` | `export fn f()`, `export struct P(...)` |
+| `pub(crate) fn f()` | private (no `export`) or `export` — there is no crate visibility |
+| `impl Point { fn length(self) { ... } }` | `fn Point::length(self) { ... }` (syntax only today) |
+| `class`/`this` | no classes and no `this`; a `struct`, methods as functions, `self` in a method |
+| `let mut x = 1` | `let mut x = 1` (the same) |
+| `vec![]`, `println!(...)` | array literals and `console.log(...)`; togi has no macros |
+| `snake_case` function names | camelCase for values; PascalCase for types and variants |
+| `x as Int` | a conversion function, or `unsafe { x as Int }` |
+| `{ ..base, b: 3 }` | `{ ...base, b: 3 }` |
+| `#[allow(unused, reason = 'x')]` | `#[allow(unused, reason: 'x')]` |
+| `enum E { V { x: Int } }` | `enum E { V(x: Int) }` |
+| `loop { ... }` | `while true { ... }` |
+| `match x { ... }` with `->` arms | arms use `=>`; `->` is for return types |
+| `Option<T>`, `Result<T, E>`, `if let`, `let ... else`, `a..b`, `a..=b` | the same |
+| `Vec<T>`, `HashMap<K, V>` | `Array<T>`, `Map<K, V>` (JS names; `Map::new()` parses but does not build yet) |
+| `String::from(...)`, `Int::parse(...)` | qualified constructor paths build (`Shape::Circle(...)`); associated functions such as `Map::new()` parse but do not build yet |
+
+## What the compiler supports today
+
+"Compiles" means the construct builds to JS with no diagnostics.
+"Parses only" means the syntax is legal, but building reports
+`not supported yet: ...`. "Not syntax" means the parser rejects
+the form (usually with a diagnostic that shows the togi form).
+
+| Construct | Today |
+|---|---|
+| Bindings (`let`, `let mut`, `_`, patterns in `let`), assignment, shadowing | Compiles |
+| Functions (`fn name = expr`, block bodies), closures, recursion, generic `<T>` parameters on functions, structs, enums, and type aliases | Compiles |
+| Strings, interpolation, escapes (`\n`, `\t`, `\'`, `\\`, `\xNN`, `\u{...}`, `\{`) | Compiles |
+| Numbers (`1_000`, hex/octal/binary, `3.25`, `1e-9`, `10n`), `NaN == NaN`, `Number::NaN` / `Number::Infinity` in patterns and values | Compiles |
+| Records, arrays, tuples (tuples are arrays at runtime), spread (`...`) in records, arrays, and calls, `do { ... }` blocks | Compiles |
+| Braces: record after `=`; block as a body or after `=>`; `({ ... })` for a record arm | Compiles |
+| `if` expressions, `if let`, `let ... else`, `while let` | Compiles |
+| `match` arms on one line (commas) or many lines; patterns: literals, bindings, punning, `field: name`, single-field positional, `..` rest, record, tuple, array with `..rest`, or-patterns, ranges `a..b` / `a..=b`, guards, type tests (`String(s)`), `Number::NaN` | Compiles |
+| Loops: `for x in xs`, `for i in 0..n`, `for i in 1..=n`, `while`, `while let`, `break`, `continue` | Compiles |
+| Pipes (`x |> f(a)` is `f(x, a)`), member access, indexing, calls, `new` for extern classes | Compiles |
+| `struct`, `enum`, `type` declarations; construction (named for multi-field, positional for one field, constructor as a value, qualified `Shape::Circle(...)`) | Compiles |
+| `Option` / `Result` construction and matching (`Some`, `None`, `Ok`, `Err`) | Compiles |
+| Postfix `.try`, `.await`, and `?` inside a function; chains such as `fetch(...).await.try?` | Compiles |
+| Relative imports with `.tg` / `.tgx` / `.js` (in a package), package imports (`'react'`, `'node:fs/promises'`), namespace/default/side-effect imports, `export` declarations, `export default`, re-exports in a package | Compiles |
+| `#[tag('kind')]` on an enum; `unsafe { ... }` and `as` inside it; `//`, `/* ... */`, `/** ... */` comments | Compiles |
+| Methods (`fn Type::name(self)`) | Parses only |
+| Effect declarations, effect aliases, effect rows (`with Async + Log`), effect rows in function types and closures, `handle` expressions | Parses only |
+| JSX in `.tgx` files (in `.tg` files it does not parse) | Parses only |
+| Attributes other than `#[tag(...)]`: `#[derive(...)]`, `#[allow(...)]`, `#[extern(...)]`, `#[test]` | Parses only |
+| Refinement types (`Int where 0 <= self`), contracts (`requires` / `ensures`) | Parses only |
+| Turbofish type arguments (`id::<Int>(3)`), named arguments for ordinary functions, associated paths (`Map::new()`, `Int::from(...)`) | Parses only |
+| Ranges as values (`let r = 1..3`), `self` paths | Parses only |
+| Nested `None` (`Some(None)`, matching `Some(None)`) | Parses only — planned by ADR-0015, not supported yet (see the note in the `Option` section) |
+| Optional or default parameters, patterns as function parameters, nested `fn` declarations in a block | Not syntax |
+| Multi-line strings, raw strings, regular-expression literals, `null` as a value, `class`, `impl`, `interface`, macros | Not syntax |
+
+Two limits are worth knowing. First, the compiler does not check
+types yet: a wrong annotation still builds, and a mismatch such as
+`fn add(a: Int) -> String = a + 1` is reported nowhere. Second,
+`match` completeness is not checked yet, so a non-exhaustive
+`match` throws at runtime instead of failing to compile.
+
+## Naming
+
+Values and functions are camelCase. Types, enum variants, structs,
+and components are PascalCase. Associated items use `::`
+(`Shape::Circle`); members of a value use `.` (`user.name`).

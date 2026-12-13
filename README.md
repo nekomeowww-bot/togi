@@ -9,6 +9,10 @@ togi (研ぎ) is a programming language that compiles to `.js` with `.d.ts` decl
 
 Both live in this monorepo and share the incremental database in `crates/togi_db`.
 
+## Documentation
+
+- [Syntax reference](./docs/syntax.md): every togi construct with a short example, plus a table of what the compiler supports today.
+
 ## Development
 
 ```bash
