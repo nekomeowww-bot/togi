@@ -48,9 +48,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/unterminated_string.tg
 
 ## Diagnostics
 
-unterminated_string.tg:1:10 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+unterminated_string.tg:1:10 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × unterminated string
+  × togi/syntax: unterminated string
   
   > 1 │ fn a() = 'open
       │          ^

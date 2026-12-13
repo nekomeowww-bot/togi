@@ -37,9 +37,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/jsx_in_tg.tg
 
 ## Diagnostics
 
-jsx_in_tg.tg:1:11 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+jsx_in_tg.tg:1:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected an expression after `=`
+  × togi/syntax: expected an expression after `=`
   
   > 1 │ fn view() = <div>hi</div>
       │           ^
@@ -48,9 +48,9 @@ jsx_in_tg.tg:1:11 parse ━━━━━━━━━━━━━━━━━━�
   i add the expression on the same line as the `=`
   
 
-jsx_in_tg.tg:1:13 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+jsx_in_tg.tg:1:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected a line break after the item
+  × togi/syntax: expected a line break after the item
   
   > 1 │ fn view() = <div>hi</div>
       │             ^

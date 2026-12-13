@@ -1,0 +1,144 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "let xs = [1, 2, 3]\nlet a = xs.map(x => x * 2)\nlet b = xs.map((x) => x + 1)\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_arrow_closure.tg
+---
+0: TOGI_MODULE@0..75
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..74
+    0: TOGI_LET_STATEMENT@0..18
+      0: LET_KW@0..4 "let" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@4..7
+        0: (empty)
+        1: TOGI_NAME@4..7
+          0: IDENT@4..7 "xs" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@7..9 "=" [] [Whitespace(" ")]
+      4: TOGI_ARRAY_EXPRESSION@9..18
+        0: L_BRACK@9..10 "[" [] []
+        1: TOGI_ARRAY_ELEMENT_LIST@10..17
+          0: TOGI_NUMBER_LITERAL_EXPRESSION@10..11
+            0: TOGI_NUMBER_LITERAL@10..11 "1" [] []
+          1: COMMA@11..13 "," [] [Whitespace(" ")]
+          2: TOGI_NUMBER_LITERAL_EXPRESSION@13..14
+            0: TOGI_NUMBER_LITERAL@13..14 "2" [] []
+          3: COMMA@14..16 "," [] [Whitespace(" ")]
+          4: TOGI_NUMBER_LITERAL_EXPRESSION@16..17
+            0: TOGI_NUMBER_LITERAL@16..17 "3" [] []
+        2: R_BRACK@17..18 "]" [] []
+      5: (empty)
+    1: TOGI_LET_STATEMENT@18..45
+      0: LET_KW@18..23 "let" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@23..25
+        0: (empty)
+        1: TOGI_NAME@23..25
+          0: IDENT@23..25 "a" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@25..27 "=" [] [Whitespace(" ")]
+      4: TOGI_CALL_EXPRESSION@27..45
+        0: TOGI_MEMBER_EXPRESSION@27..33
+          0: TOGI_PATH_EXPRESSION@27..29
+            0: TOGI_PATH_SEGMENT_LIST@27..29
+              0: TOGI_NAME@27..29
+                0: IDENT@27..29 "xs" [] []
+            1: (empty)
+          1: DOT@29..30 "." [] []
+          2: TOGI_NAME@30..33
+            0: IDENT@30..33 "map" [] []
+          3: (empty)
+        1: TOGI_CALL_ARGUMENTS@33..45
+          0: L_PAREN@33..34 "(" [] []
+          1: TOGI_ARGUMENT_LIST@34..44
+            0: TOGI_BOGUS_EXPRESSION@34..44
+              0: IDENT@34..36 "x" [] [Whitespace(" ")]
+              1: FAT_ARROW@36..39 "=>" [] [Whitespace(" ")]
+              2: TOGI_BINARY_EXPRESSION@39..44
+                0: TOGI_PATH_EXPRESSION@39..41
+                  0: TOGI_PATH_SEGMENT_LIST@39..41
+                    0: TOGI_NAME@39..41
+                      0: IDENT@39..41 "x" [] [Whitespace(" ")]
+                  1: (empty)
+                1: STAR@41..43 "*" [] [Whitespace(" ")]
+                2: TOGI_NUMBER_LITERAL_EXPRESSION@43..44
+                  0: TOGI_NUMBER_LITERAL@43..44 "2" [] []
+          2: R_PAREN@44..45 ")" [] []
+      5: (empty)
+    2: TOGI_LET_STATEMENT@45..74
+      0: LET_KW@45..50 "let" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@50..52
+        0: (empty)
+        1: TOGI_NAME@50..52
+          0: IDENT@50..52 "b" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@52..54 "=" [] [Whitespace(" ")]
+      4: TOGI_CALL_EXPRESSION@54..74
+        0: TOGI_MEMBER_EXPRESSION@54..60
+          0: TOGI_PATH_EXPRESSION@54..56
+            0: TOGI_PATH_SEGMENT_LIST@54..56
+              0: TOGI_NAME@54..56
+                0: IDENT@54..56 "xs" [] []
+            1: (empty)
+          1: DOT@56..57 "." [] []
+          2: TOGI_NAME@57..60
+            0: IDENT@57..60 "map" [] []
+          3: (empty)
+        1: TOGI_CALL_ARGUMENTS@60..74
+          0: L_PAREN@60..61 "(" [] []
+          1: TOGI_ARGUMENT_LIST@61..73
+            0: TOGI_BOGUS_EXPRESSION@61..73
+              0: TOGI_PARENTHESIZED_EXPRESSION@61..65
+                0: L_PAREN@61..62 "(" [] []
+                1: TOGI_PATH_EXPRESSION@62..63
+                  0: TOGI_PATH_SEGMENT_LIST@62..63
+                    0: TOGI_NAME@62..63
+                      0: IDENT@62..63 "x" [] []
+                  1: (empty)
+                2: R_PAREN@63..65 ")" [] [Whitespace(" ")]
+              1: FAT_ARROW@65..68 "=>" [] [Whitespace(" ")]
+              2: TOGI_BINARY_EXPRESSION@68..73
+                0: TOGI_PATH_EXPRESSION@68..70
+                  0: TOGI_PATH_SEGMENT_LIST@68..70
+                    0: TOGI_NAME@68..70
+                      0: IDENT@68..70 "x" [] [Whitespace(" ")]
+                  1: (empty)
+                1: PLUS@70..72 "+" [] [Whitespace(" ")]
+                2: TOGI_NUMBER_LITERAL_EXPRESSION@72..73
+                  0: TOGI_NUMBER_LITERAL@72..73 "1" [] []
+          2: R_PAREN@73..74 ")" [] []
+      5: (empty)
+  2: EOF@74..75 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_arrow_closure.tg:2:16 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-arrow-closure: `=>` closures are not togi syntax (`x => e` and `(x) => e`)
+  
+    1 │ let xs = [1, 2, 3]
+  > 2 │ let a = xs.map(x => x * 2)
+      │                ^^^^^^^^^^
+    3 │ let b = xs.map((x) => x + 1)
+    4 │ 
+  
+  i togi closures are written like functions: `fn(x) = e`
+  
+
+fix: rewrite the closure as `fn(x) = …`
+  34..35: "x" -> "fn(x)"
+  36..38: "=>" -> "="
+habit_arrow_closure.tg:3:16 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-arrow-closure: `=>` closures are not togi syntax (`x => e` and `(x) => e`)
+  
+    1 │ let xs = [1, 2, 3]
+    2 │ let a = xs.map(x => x * 2)
+  > 3 │ let b = xs.map((x) => x + 1)
+      │                ^^^^^^^^^^^^
+    4 │ 
+  
+  i togi closures are written like functions: `fn(x) = e`
+  
+
+fix: rewrite the closure as `fn(x) = …`
+  61..61: "" -> "fn"
+  65..67: "=>" -> "="

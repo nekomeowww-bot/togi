@@ -38,9 +38,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/effect_without_body.tg
 
 ## Diagnostics
 
-effect_without_body.tg:2:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+effect_without_body.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected `{` with the effect operations or `=` with an effect alias
+  × togi/syntax: expected `{` with the effect operations or `=` with an effect alias
   
     1 │ effect Broken
   > 2 │ fn ok() = 1

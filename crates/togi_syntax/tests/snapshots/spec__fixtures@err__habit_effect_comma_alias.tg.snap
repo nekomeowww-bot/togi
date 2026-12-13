@@ -1,0 +1,40 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "effect App = Async, Log\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_effect_comma_alias.tg
+---
+0: TOGI_MODULE@0..24
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..23
+    0: TOGI_EFFECT_ALIAS_DECLARATION@0..23
+      0: (empty)
+      1: (empty)
+      2: EFFECT_KW@0..7 "effect" [] [Whitespace(" ")]
+      3: TOGI_NAME@7..11
+        0: IDENT@7..11 "App" [] [Whitespace(" ")]
+      4: EQ@11..13 "=" [] [Whitespace(" ")]
+      5: TOGI_EFFECT_SUM@13..23
+        0: TOGI_EFFECT@13..18
+          0: TOGI_NAME@13..18
+            0: IDENT@13..18 "Async" [] []
+        1: PLUS@18..20 "," [] [Whitespace(" ")]
+        2: TOGI_EFFECT@20..23
+          0: TOGI_NAME@20..23
+            0: IDENT@20..23 "Log" [] []
+  2: EOF@23..24 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_effect_comma_alias.tg:1:19 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-effect-comma: expected `+` between effects, not `,`
+  
+  > 1 │ effect App = Async, Log
+      │                   ^
+    2 │ 
+  
+  i join effects with `+` (`with Async + Log`, `effect App = Async + Log`)
+  
+
+fix: replace `,` with `+`
+  18..19: "," -> "+"

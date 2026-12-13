@@ -60,9 +60,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/unterminated_interpolation.tg
 
 ## Diagnostics
 
-unterminated_interpolation.tg:1:11 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+unterminated_interpolation.tg:1:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × unterminated string
+  × togi/syntax: unterminated string
   
   > 1 │ fn a(x) = 'x is {x
       │           ^

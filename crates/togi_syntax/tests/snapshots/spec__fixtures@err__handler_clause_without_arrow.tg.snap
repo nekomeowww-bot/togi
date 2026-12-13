@@ -70,15 +70,13 @@ input_file: crates/togi_syntax/tests/fixtures/err/handler_clause_without_arrow.t
 
 ## Diagnostics
 
-handler_clause_without_arrow.tg:3:19 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+handler_clause_without_arrow.tg:3:19 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected `=>` but instead found `Err`
+  × togi/syntax: expected `=>` but instead found `Err`
   
     1 │ fn run() =
     2 │   handle work() {
   > 3 │     abort(reason) Err(reason)
       │                   ^^^
     4 │   }
-    5 │ 
-  
-  i Remove Err
+    5 │

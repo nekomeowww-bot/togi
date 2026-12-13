@@ -54,16 +54,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/missing_type.tg
 
 ## Diagnostics
 
-missing_type.tg:1:9 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+missing_type.tg:1:9 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × Expected a type but instead found ')'.
-  
-  > 1 │ fn f(x: ) = 1
-      │         ^
-    2 │ fn ok() = 2
-    3 │ 
-  
-  i Expected a type here.
+  × togi/syntax: expected a type but instead found `)`
   
   > 1 │ fn f(x: ) = 1
       │         ^

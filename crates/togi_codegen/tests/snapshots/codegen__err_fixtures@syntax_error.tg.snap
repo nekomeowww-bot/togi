@@ -3,18 +3,11 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "fn greet(name) {\n  console.log(name)\n"
 input_file: crates/togi_codegen/tests/fixtures/err/syntax_error.tg
 ---
-syntax_error.tg:3:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+syntax_error.tg:1:16 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected `}` but instead the file ends
+  × togi/syntax: expected `}` to close the block opened here
   
-    1 │ fn greet(name) {
+  > 1 │ fn greet(name) {
+      │                ^
     2 │   console.log(name)
-  > 3 │ 
-      │ 
-  
-  i the file ends here
-  
-    1 │ fn greet(name) {
-    2 │   console.log(name)
-  > 3 │ 
-      │
+    3 │

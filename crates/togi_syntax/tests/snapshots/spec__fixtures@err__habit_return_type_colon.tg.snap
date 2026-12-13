@@ -1,0 +1,81 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn add(a: Int, b: Int): Int = a + b\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_return_type_colon.tg
+---
+0: TOGI_MODULE@0..36
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..35
+    0: TOGI_FN_DECLARATION@0..35
+      0: (empty)
+      1: (empty)
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..6
+        0: IDENT@3..6 "add" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@6..22
+        0: L_PAREN@6..7 "(" [] []
+        1: TOGI_PARAMETER_LIST@7..21
+          0: TOGI_PARAMETER@7..13
+            0: TOGI_NAME@7..8
+              0: IDENT@7..8 "a" [] []
+            1: TOGI_TYPE_ANNOTATION@8..13
+              0: COLON@8..10 ":" [] [Whitespace(" ")]
+              1: TOGI_REFERENCE_TYPE@10..13
+                0: TOGI_TYPE_NAME_LIST@10..13
+                  0: TOGI_NAME@10..13
+                    0: IDENT@10..13 "Int" [] []
+                1: (empty)
+          1: COMMA@13..15 "," [] [Whitespace(" ")]
+          2: TOGI_PARAMETER@15..21
+            0: TOGI_NAME@15..16
+              0: IDENT@15..16 "b" [] []
+            1: TOGI_TYPE_ANNOTATION@16..21
+              0: COLON@16..18 ":" [] [Whitespace(" ")]
+              1: TOGI_REFERENCE_TYPE@18..21
+                0: TOGI_TYPE_NAME_LIST@18..21
+                  0: TOGI_NAME@18..21
+                    0: IDENT@18..21 "Int" [] []
+                1: (empty)
+        2: R_PAREN@21..22 ")" [] []
+      7: TOGI_RETURN_TYPE@22..28
+        0: THIN_ARROW@22..24 ":" [] [Whitespace(" ")]
+        1: TOGI_REFERENCE_TYPE@24..28
+          0: TOGI_TYPE_NAME_LIST@24..28
+            0: TOGI_NAME@24..28
+              0: IDENT@24..28 "Int" [] [Whitespace(" ")]
+          1: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@28..35
+        0: EQ@28..30 "=" [] [Whitespace(" ")]
+        1: TOGI_BINARY_EXPRESSION@30..35
+          0: TOGI_PATH_EXPRESSION@30..32
+            0: TOGI_PATH_SEGMENT_LIST@30..32
+              0: TOGI_NAME@30..32
+                0: IDENT@30..32 "a" [] [Whitespace(" ")]
+            1: (empty)
+          1: PLUS@32..34 "+" [] [Whitespace(" ")]
+          2: TOGI_PATH_EXPRESSION@34..35
+            0: TOGI_PATH_SEGMENT_LIST@34..35
+              0: TOGI_NAME@34..35
+                0: IDENT@34..35 "b" [] []
+            1: (empty)
+  2: EOF@35..36 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_return_type_colon.tg:1:23 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-return-type: expected `->` for a return type, not `:`
+  
+  > 1 │ fn add(a: Int, b: Int): Int = a + b
+      │                       ^
+    2 │ 
+  
+  i return types use `-> Type`: `fn name() -> Int = …`
+  
+
+fix: replace `:` with `->`
+  22..23: ":" -> "->"

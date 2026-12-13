@@ -68,9 +68,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_increment.tg
 
 ## Diagnostics
 
-habit_increment.tg:3:4 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_increment.tg:3:4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi has no `++`
+  × togi/habit-increment: togi has no `++`
   
     1 │ fn bump() {
     2 │   let mut i = 0
@@ -84,9 +84,9 @@ habit_increment.tg:3:4 parse ━━━━━━━━━━━━━━━━━
 
 fix: replace `++` with `+= 1`
   31..33: "++" -> " += 1"
-habit_increment.tg:4:4 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_increment.tg:4:4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi has no `--`
+  × togi/habit-increment: togi has no `--`
   
     2 │   let mut i = 0
     3 │   i++
@@ -100,9 +100,9 @@ habit_increment.tg:4:4 parse ━━━━━━━━━━━━━━━━━
 
 fix: replace `--` with `-= 1`
   37..39: "--" -> " -= 1"
-habit_increment.tg:5:3 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_increment.tg:5:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi has no `++`
+  × togi/habit-increment: togi has no `++`
   
     3 │   i++
     4 │   i--
@@ -117,9 +117,9 @@ habit_increment.tg:5:3 parse ━━━━━━━━━━━━━━━━━
 fix: replace `++` with `+= 1`
   42..44: "++" -> ""
   45..45: "" -> " += 1"
-habit_increment.tg:6:3 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_increment.tg:6:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi has no `--`
+  × togi/habit-increment: togi has no `--`
   
     4 │   i--
     5 │   ++i

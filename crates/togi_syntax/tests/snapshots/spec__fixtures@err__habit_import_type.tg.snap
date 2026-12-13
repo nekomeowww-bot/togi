@@ -66,9 +66,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_import_type.tg
 
 ## Diagnostics
 
-habit_import_type.tg:1:8 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_import_type.tg:1:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × `import type` is not togi syntax
+  × togi/habit-import-type: `import type` is not togi syntax
   
   > 1 │ import type { Size } from './shape.tg'
       │        ^^^^
@@ -80,9 +80,9 @@ habit_import_type.tg:1:8 parse ━━━━━━━━━━━━━━━━�
 
 fix: drop `type`
   7..11: "type" -> ""
-habit_import_type.tg:2:8 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_import_type.tg:2:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × `import type` is not togi syntax
+  × togi/habit-import-type: `import type` is not togi syntax
   
     1 │ import type { Size } from './shape.tg'
   > 2 │ import type * as shapes from './shapes.tg'

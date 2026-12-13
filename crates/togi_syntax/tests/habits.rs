@@ -19,11 +19,39 @@ const FIXABLE: &[&str] = &[
   "effect_row_comma.tg",
   "habit_record_dotdot_spread.tg",
   "habit_attribute_equals.tg",
+  "habit_arrow_closure.tg",
+  "habit_async_fn.tg",
+  "habit_await_prefix.tg",
+  "habit_try_prefix.tg",
+  "habit_return_type_colon.tg",
+  "habit_const_var.tg",
+  "habit_loop.tg",
+  "habit_for_of.tg",
+  "habit_nullish.tg",
+  "habit_ternary.tg",
+  "habit_turbofish.tg",
+  "habit_brace_fields.tg",
+  "habit_arm_record.tg",
+  "habit_record_statements.tg",
+  "habit_types.tg",
+  "habit_at_test.tg",
+  "habit_effect_comma_alias.tg",
+  "habit_template_dollar.tg",
 ];
 
 /// Fixtures diagnosed without a fix: the diagnostic says what to write
 /// instead, but no single textual edit is always right.
-const UNFIXABLE: &[&str] = &["habit_impl_block.tg", "habit_class.tg", "habit_as_cast.tg"];
+const UNFIXABLE: &[&str] = &[
+  "habit_impl_block.tg",
+  "habit_class.tg",
+  "habit_as_cast.tg",
+  "habit_interface.tg",
+  "habit_for_c_style.tg",
+  "habit_optional_chain.tg",
+  "habit_template_brace.tg",
+  "habit_leading_operator.tg",
+  "habit_return_newline.tg",
+];
 
 fn fixture(name: &str) -> (PathBuf, String, FileKind) {
   let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

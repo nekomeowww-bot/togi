@@ -108,9 +108,6 @@ impl RelatedLocation {
   }
 }
 
-/// The code of a wrapped syntax diagnostic: the Biome `parse` category.
-const SYNTAX_CODE: &str = "parse";
-
 #[derive(Debug, Clone)]
 enum Kind {
   /// A parser diagnostic, retained whole so its rendering (detail frames,
@@ -138,8 +135,8 @@ impl Diagnostic {
   #[must_use]
   pub fn from_syntax(diagnostic: &SyntaxDiagnostic) -> Self {
     Self {
-      code: SYNTAX_CODE.to_owned(),
-      message: diagnostic.message(),
+      code: diagnostic.code().to_owned(),
+      message: diagnostic.message().to_owned(),
       range: diagnostic.range(),
       fixes: diagnostic.fixes().to_vec(),
       related: Vec::new(),
@@ -189,7 +186,8 @@ impl Diagnostic {
     Self::new(UNSUPPORTED_CODE, message, range)
   }
 
-  /// The stable code: `parse` for syntax errors, `togi/…` for later stages.
+  /// The stable code: `togi/syntax` (or a `togi/habit-…` code) for syntax
+  /// errors, `togi/…` for later stages.
   #[must_use]
   pub fn code(&self) -> &str {
     &self.code
@@ -280,15 +278,15 @@ impl biome_diagnostics::Diagnostic for Diagnostic {
 
   fn message(&self, fmt: &mut biome_diagnostics::console::fmt::Formatter<'_>) -> io::Result<()> {
     match &self.kind {
-      Kind::Syntax(diagnostic) => biome_diagnostics::Diagnostic::message(diagnostic.inner(), fmt),
+      Kind::Syntax(diagnostic) =>
+        fmt.write_str(&format!("{}: {}", self.code, diagnostic.message())),
       Kind::Semantic => fmt.write_str(&self.to_string()),
     }
   }
 
   fn description(&self, fmt: &mut std::fmt::Formatter<'_>) -> fmt::Result {
     match &self.kind {
-      Kind::Syntax(diagnostic) =>
-        biome_diagnostics::Diagnostic::description(diagnostic.inner(), fmt),
+      Kind::Syntax(diagnostic) => write!(fmt, "{}: {}", self.code, diagnostic.message()),
       Kind::Semantic => write!(fmt, "{self}"),
     }
   }

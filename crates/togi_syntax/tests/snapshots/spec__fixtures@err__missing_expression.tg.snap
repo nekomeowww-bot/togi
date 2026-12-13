@@ -47,9 +47,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/missing_expression.tg
 
 ## Diagnostics
 
-missing_expression.tg:1:8 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+missing_expression.tg:1:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected an expression after `=`
+  × togi/syntax: expected an expression after `=`
   
   > 1 │ fn a() =
       │        ^

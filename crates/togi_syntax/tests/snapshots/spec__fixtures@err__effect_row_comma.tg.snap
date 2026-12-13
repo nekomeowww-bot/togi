@@ -125,9 +125,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/effect_row_comma.tg
 
 ## Diagnostics
 
-effect_row_comma.tg:2:22 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+effect_row_comma.tg:2:22 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected `+` between effects, not `,`
+  × togi/habit-effect-comma: expected `+` between effects, not `,`
   
     1 │ // `with` rows join effects with `+` (ADR-0007); a comma gets a fix to `+`.
   > 2 │ fn named() with Async, Log = 1
@@ -140,9 +140,9 @@ effect_row_comma.tg:2:22 parse ━━━━━━━━━━━━━━━━�
 
 fix: replace `,` with `+`
   97..98: "," -> "+"
-effect_row_comma.tg:4:32 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+effect_row_comma.tg:4:32 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected `+` between effects, not `,`
+  × togi/habit-effect-comma: expected `+` between effects, not `,`
   
     2 │ fn named() with Async, Log = 1
     3 │ fn withClosure() {
@@ -156,9 +156,9 @@ effect_row_comma.tg:4:32 parse ━━━━━━━━━━━━━━━━�
 
 fix: replace `,` with `+`
   157..158: "," -> "+"
-effect_row_comma.tg:7:38 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+effect_row_comma.tg:7:38 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected `+` between effects, not `,`
+  × togi/habit-effect-comma: expected `+` between effects, not `,`
   
     5 │   handler
     6 │ }

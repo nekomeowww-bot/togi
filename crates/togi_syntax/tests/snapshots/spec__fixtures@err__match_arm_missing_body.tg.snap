@@ -57,9 +57,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/match_arm_missing_body.tg
 
 ## Diagnostics
 
-match_arm_missing_body.tg:2:5 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+match_arm_missing_body.tg:2:5 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected an expression after `=>`
+  × togi/syntax: expected an expression after `=>`
   
     1 │ fn sign(x) = match x {
   > 2 │   0 =>

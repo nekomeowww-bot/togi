@@ -12,9 +12,9 @@ match_missing_braces.tg:1:15 ━━━━━━━━━━━━━━━━━
     2 │ 
   
 
-match_missing_braces.tg:2:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+match_missing_braces.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected `{` to start the match arms
+  × togi/syntax: expected `{` to start the match arms
   
     1 │ let x = match y
   > 2 │ 

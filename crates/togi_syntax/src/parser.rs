@@ -2,7 +2,7 @@
 
 use biome_parser::{
   ParserContext,
-  diagnostic::{ParseDiagnostic, merge_diagnostics},
+  diagnostic::ParseDiagnostic,
   event::Event,
   prelude::*,
   token_source::Trivia,
@@ -146,6 +146,27 @@ impl<'source> TogiParser<'source> {
       fixes: self.fixes,
     }
   }
+}
+
+/// Merges lexer and parser diagnostics in source order. At the same start
+/// the parser diagnostic wins (it is the more specific habit message; the
+/// lexer one is the raw unexpected-character report it replaces), keeping
+/// one diagnostic per mistake.
+fn merge_diagnostics(
+  lexer: Vec<ParseDiagnostic>,
+  parse: Vec<ParseDiagnostic>,
+) -> Vec<ParseDiagnostic> {
+  let parse_starts: Vec<_> = parse.iter().filter_map(ParseDiagnostic::span).collect();
+  let mut merged: Vec<ParseDiagnostic> = lexer
+    .into_iter()
+    .filter(|d| {
+      d.span()
+        .is_none_or(|span| !parse_starts.iter().any(|s| s.start() == span.start()))
+    })
+    .collect();
+  merged.extend(parse);
+  merged.sort_by_key(|d| d.span().map_or(u32::MAX, |s| u32::from(s.start())));
+  merged
 }
 
 /// What a finished parse hands to the tree sink.

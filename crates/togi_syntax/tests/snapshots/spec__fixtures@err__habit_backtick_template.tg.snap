@@ -84,9 +84,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_backtick_template.tg
 
 ## Diagnostics
 
-habit_backtick_template.tg:1:18 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_backtick_template.tg:1:18 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × backtick template strings are not togi syntax
+  × togi/habit-string-quote: backtick template strings are not togi syntax
   
   > 1 │ fn greet(name) = `hello ${name}!`
       │                  ^^^^^^^^^^^^^^^^
@@ -100,9 +100,9 @@ fix: rewrite the template string with single quotes and `{expr}`
   17..18: "`" -> "'"
   24..26: "${" -> "{"
   32..33: "`" -> "'"
-habit_backtick_template.tg:2:14 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_backtick_template.tg:2:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × backtick template strings are not togi syntax
+  × togi/habit-string-quote: backtick template strings are not togi syntax
   
     1 │ fn greet(name) = `hello ${name}!`
   > 2 │ fn plain() = `just text`
@@ -116,9 +116,9 @@ habit_backtick_template.tg:2:14 parse ━━━━━━━━━━━━━━
 fix: rewrite the string with single quotes
   47..48: "`" -> "'"
   57..58: "`" -> "'"
-habit_backtick_template.tg:3:14 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_backtick_template.tg:3:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × backtick template strings are not togi syntax
+  × togi/habit-string-quote: backtick template strings are not togi syntax
   
     1 │ fn greet(name) = `hello ${name}!`
     2 │ fn plain() = `just text`

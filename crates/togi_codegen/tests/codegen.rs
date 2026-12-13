@@ -454,7 +454,7 @@ fn meaning_fix_diagnostics_carry_machine_applicable_fixes() {
   check(
     "pattern_field.tg",
     &["togi/pattern-field"],
-    "Rect(width: h, height: w)",
+    "Rect(height: h, width: w)",
   );
   check(
     "unknown_variant.tg",

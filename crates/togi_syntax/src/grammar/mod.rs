@@ -22,7 +22,7 @@ use biome_rowan::TextRange;
 
 pub use self::expression::parse_expression;
 use self::{
-  expression::{literal, parse_if_condition, parse_member_name},
+  expression::{literal, parse_if_condition, parse_member_name, starts_operand},
   list::Delimited,
   pattern::parse_pattern,
   types::{parse_field, parse_reference_type, parse_type, parse_type_parameters},
@@ -94,6 +94,18 @@ pub fn expect_line_break(p: &mut TogiParser, what: &str, end: TogiSyntaxKind) {
       format!("expected a line break after the {what}"),
       p.cur_range(),
     ));
+  }
+}
+
+/// Expects the `}` closing a block opened at `open_range`. An unclosed
+/// block is reported at its opening brace, not at whatever follows it
+/// (ADR-0008): the token found there usually starts the next item, which
+/// still parses as an item.
+pub fn expect_closing_brace(p: &mut TogiParser, open_range: TextRange) {
+  if p.at(T!['}']) {
+    p.bump(T!['}']);
+  } else {
+    p.error(p.err_builder("expected `}` to close the block opened here", open_range));
   }
 }
 
@@ -208,6 +220,88 @@ fn parse_foreign_form(
   completed
 }
 
+/// `@test` or `@[test]`: the attribute habit. The `@` (and any brackets)
+/// and the name stay flat in a bogus item; the fix rewrites `@test` to
+/// `#[test]`.
+fn parse_at_attribute(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  let at_range = p.cur_range();
+  p.bump_any();
+  let bracketed = p.at(T!['[']);
+  if bracketed {
+    p.bump(T!['[']);
+  }
+  let name_end = match parse_name(p) {
+    Present(name) => name.range(p).end(),
+    Absent => at_range.end(),
+  };
+  if bracketed && p.at(T![']']) {
+    p.bump(T![']']);
+  }
+  let completed = m.complete(p, TOGI_BOGUS_ITEM);
+  let _ = completed;
+  p.error(
+    p.err_builder("`@` is not togi syntax", at_range)
+      .with_hint("attributes use `#[…]`: write `#[test]`"),
+  );
+  let mut edits = vec![TextEdit {
+    range: at_range,
+    replacement: if bracketed {
+      "#".to_owned()
+    } else {
+      "#[".to_owned()
+    },
+  }];
+  if !bracketed {
+    edits.push(TextEdit {
+      range: TextRange::empty(name_end),
+      replacement: "]".to_owned(),
+    });
+  }
+  p.add_fix(at_range, Fix {
+    message: "rewrite `@test` as `#[test]`".to_owned(),
+    edits,
+  });
+  completed
+}
+
+/// `interface Bar { x: Number }`: the TypeScript habit, kept flat in a
+/// bogus item like `impl`/`class` so recovery stays local. No fix: the
+/// declaration must be rewritten as a structural type.
+fn parse_interface_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
+  p.bump(IDENT);
+  while !p.at(T!['{']) && !p.at(EOF) {
+    if p.has_preceding_line_break() && p.at_ts(FOREIGN_HEAD_STOP) {
+      break;
+    }
+    p.bump_any();
+  }
+  if p.at(T!['{']) {
+    let mut depth = 0_usize;
+    loop {
+      if p.at(EOF) {
+        break;
+      }
+      if p.at(T!['{']) {
+        depth += 1;
+      } else if p.at(T!['}']) {
+        depth -= 1;
+      }
+      p.bump_any();
+      if depth == 0 {
+        break;
+      }
+    }
+  }
+  let completed = m.complete(p, TOGI_BOGUS_ITEM);
+  let range = completed.range(p);
+  p.error(
+    p.err_builder("`interface` is not togi syntax", range)
+      .with_hint("declare a structural type: `type Bar = { x: Number }`"),
+  );
+  completed
+}
+
 struct ItemList;
 
 impl ParseNodeList for ItemList {
@@ -248,6 +342,32 @@ impl ParseNodeList for ItemList {
 }
 
 fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
+  // `@test` is the attribute habit (ADR-0008): kept in a bogus item, with a
+  // fix to `#[test]`. The lexer stays silent on `@` so this is the only
+  // diagnostic.
+  if p.at(ERROR_TOKEN) && p.cur_text() == "@" {
+    return Present(parse_at_attribute(p));
+  }
+  // `async fn`: a function is async when it awaits (ADR-0007), so drop the
+  // keyword as skipped trivia and parse the declaration normally.
+  if p.at(IDENT) && p.cur_text() == "async" && p.lookahead(1) == T![fn] {
+    let range = p.cur_range();
+    p.parse_as_skipped_trivia_tokens(|p| p.bump(IDENT));
+    p.error(
+      p.err_builder("`async` is not togi syntax", range)
+        .with_hint(
+          "a function is async when it awaits: drop `async`, write `fn name() { … }`, \
+         and use `.await` inside",
+        ),
+    );
+    p.add_fix(range, Fix {
+      message: "drop `async`".to_owned(),
+      edits: vec![TextEdit {
+        range,
+        replacement: String::new(),
+      }],
+    });
+  }
   if p.at(T![import]) {
     return Present(parse_import_declaration(p));
   }
@@ -294,6 +414,10 @@ fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
       T![default] => return Present(parse_export_default_declaration(p, m)),
       _ => {},
     }
+  }
+  // `interface Name { … }` is the TypeScript habit: a structural `type`.
+  if p.at(IDENT) && p.cur_text() == "interface" {
+    return Present(parse_interface_declaration(p, m));
   }
   match p.cur() {
     T![fn] => Present(parse_fn_declaration(p, m)),
@@ -738,12 +862,54 @@ pub fn parse_contract_clauses(p: &mut TogiParser) -> ParsedSyntax {
   Present(m.complete(p, TOGI_CONTRACT_CLAUSES))
 }
 
+/// `{ … }` fields of a struct or variant (a Rust/TS habit): parsed as a
+/// plain field list, diagnosed at the opening brace, with a fix that
+/// rewrites the braces to parentheses.
+fn parse_brace_fields(p: &mut TogiParser, fields_kind: TogiSyntaxKind, example: &str) {
+  let open_range = p.cur_range();
+  let fields = p.start();
+  p.bump(T!['{']);
+  p.with_newlines(false, |p| {
+    Delimited {
+      list_kind: TOGI_FIELD_LIST,
+      close: T!['}'],
+      element_name: "field",
+      bogus_kind: TOGI_BOGUS,
+      parse_element: parse_field,
+    }
+    .parse_list(p);
+  });
+  let close_range = p.cur_range();
+  expect_closing_brace(p, open_range);
+  fields.complete(p, fields_kind);
+  p.error(
+    p.err_builder("fields use `( … )`, not `{ … }`", open_range)
+      .with_hint(format!("declare the fields in parentheses: `{example}`")),
+  );
+  p.add_fix(open_range, Fix {
+    message: "replace `{ … }` with `( … )`".to_owned(),
+    edits: vec![
+      TextEdit {
+        range: open_range,
+        replacement: "(".to_owned(),
+      },
+      TextEdit {
+        range: close_range,
+        replacement: ")".to_owned(),
+      },
+    ],
+  });
+}
+
 /// `struct Order(items: Array<Item>)` or the newtype `struct UserId(String)`.
 fn parse_struct_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
   p.bump(T![struct]);
   parse_name(p).or_add_diagnostic(p, |p, range| expected_node("struct name", range, p));
   parse_type_parameters(p).ok();
-  if p.at(T!['(']) {
+  // `struct P { x: Number }` is the Rust/TS habit: fields use `( … )`.
+  if p.at(T!['{']) {
+    parse_brace_fields(p, TOGI_STRUCT_FIELDS, "struct Point(x: Number, y: Number)");
+  } else if p.at(T!['(']) {
     let fields = p.start();
     p.bump(T!['(']);
     p.with_newlines(false, |p| {
@@ -767,6 +933,7 @@ fn parse_enum_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
   p.bump(T![enum]);
   parse_name(p).or_add_diagnostic(p, |p, range| expected_node("enum name", range, p));
   parse_type_parameters(p).ok();
+  let open_range = p.cur_range();
   p.expect(T!['{']);
   p.with_newlines(false, |p| {
     Delimited {
@@ -778,7 +945,7 @@ fn parse_enum_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
     }
     .parse_list(p);
   });
-  p.expect(T!['}']);
+  expect_closing_brace(p, open_range);
   m.complete(p, TOGI_ENUM_DECLARATION)
 }
 
@@ -789,7 +956,10 @@ fn parse_enum_variant(p: &mut TogiParser) -> ParsedSyntax {
   let m = p.start();
   parse_attributes(p).ok();
   parse_name(p).or_add_diagnostic(p, |p, range| expected_node("variant name", range, p));
-  if p.at(T!['(']) {
+  // `Circle { radius: Number }` is the Rust habit: fields use `( … )`.
+  if p.at(T!['{']) {
+    parse_brace_fields(p, TOGI_VARIANT_FIELDS, "Circle(radius: Number)");
+  } else if p.at(T!['(']) {
     let fields = p.start();
     p.bump(T!['(']);
     p.with_newlines(false, |p| {
@@ -840,9 +1010,10 @@ fn parse_effect_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
     return m.complete(p, TOGI_EFFECT_ALIAS_DECLARATION);
   }
   if p.at(T!['{']) {
+    let open_range = p.cur_range();
     p.bump(T!['{']);
     p.with_newlines(true, |p| EffectOperationList.parse_list(p));
-    p.expect(T!['}']);
+    expect_closing_brace(p, open_range);
   } else {
     p.error(p.err_builder(
       "expected `{` with the effect operations or `=` with an effect alias",
@@ -1022,9 +1193,10 @@ fn parse_function_body(p: &mut TogiParser) {
 /// `{ statements }`, where line breaks separate statements.
 pub fn parse_block(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
+  let open_range = p.cur_range();
   p.bump(T!['{']);
   p.with_newlines(true, |p| StatementList.parse_list(p));
-  p.expect(T!['}']);
+  expect_closing_brace(p, open_range);
   m.complete(p, TOGI_BLOCK_EXPRESSION)
 }
 
@@ -1074,6 +1246,15 @@ impl ParseNodeList for StatementList {
 }
 
 fn parse_statement(p: &mut TogiParser) -> ParsedSyntax {
+  // `const`/`var` are the JS habit for `let`; `loop { … }` is Rust's for
+  // `while true { … }` (ADR-0008). Both parse as their togi form under a
+  // habit diagnostic.
+  if p.at(IDENT) && matches!(p.cur_text(), "const" | "var") {
+    return Present(parse_let_statement(p));
+  }
+  if p.at(IDENT) && p.cur_text() == "loop" {
+    return Present(parse_loop_statement(p));
+  }
   match p.cur() {
     T![let] => Present(parse_let_statement(p)),
     T![return] => Present(parse_return_statement(p)),
@@ -1090,9 +1271,54 @@ fn parse_statement(p: &mut TogiParser) -> ParsedSyntax {
 /// An `else` on the line after the initializer still binds to this `let`:
 /// it cannot start a statement, so the newline rule does not end the
 /// statement before it.
+/// `loop { … }`: kept in a bogus statement; the fix rewrites the keyword
+/// to `while true`, after which the block parses as a `while` body.
+fn parse_loop_statement(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  let range = p.cur_range();
+  p.bump(IDENT);
+  if p.at(T!['{']) {
+    parse_block(p);
+  } else {
+    p.error(p.err_builder("expected `{` after `loop`", p.cur_range()));
+  }
+  let completed = m.complete(p, TOGI_BOGUS_STATEMENT);
+  p.error(
+    p.err_builder("`loop` is not togi syntax", range)
+      .with_hint("an endless loop is `while true { … }`"),
+  );
+  p.add_fix(range, Fix {
+    message: "replace `loop` with `while true`".to_owned(),
+    edits: vec![TextEdit {
+      range,
+      replacement: "while true".to_owned(),
+    }],
+  });
+  completed
+}
+
 fn parse_let_statement(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
-  p.bump(T![let]);
+  if p.at(T![let]) {
+    p.bump(T![let]);
+  } else {
+    // `const x = …` / `var x = …`: remapped to `let` so the statement
+    // parses normally under its habit diagnostic.
+    let range = p.cur_range();
+    let keyword = p.cur_text().to_owned();
+    p.bump_remap(T![let]);
+    p.error(
+      p.err_builder(format!("`{keyword}` is not togi syntax"), range)
+        .with_hint("declare with `let`: `let name = …` (`let mut name = …` when it changes)"),
+    );
+    p.add_fix(range, Fix {
+      message: format!("replace `{keyword}` with `let`"),
+      edits: vec![TextEdit {
+        range,
+        replacement: "let".to_owned(),
+      }],
+    });
+  }
   parse_pattern(p).or_add_diagnostic(p, |p, range| expected_node("pattern", range, p));
   if p.at(T![:]) {
     parse_type_annotation(p);
@@ -1122,6 +1348,19 @@ fn parse_return_statement(p: &mut TogiParser) -> CompletedMarker {
   p.bump(T![return]);
   if !p.has_preceding_line_break() {
     parse_expression(p).ok();
+  } else if starts_operand(p, 0) {
+    // `return⏎value`: the value is a new (dead) statement, never the
+    // returned one — say so instead of silently returning nothing.
+    p.error(
+      p.err_builder(
+        "an expression on the line after `return` is a new statement",
+        p.cur_range(),
+      )
+      .with_hint(
+        "put the value on the same line as the `return`: `return value`; \
+         a line break after `return` ends it",
+      ),
+    );
   }
   m.complete(p, TOGI_RETURN_STATEMENT)
 }
@@ -1130,8 +1369,60 @@ fn parse_return_statement(p: &mut TogiParser) -> CompletedMarker {
 fn parse_for_statement(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(T![for]);
+  // `for (let k = 0; k < 3; k++) { … }` is the C-style habit: the whole
+  // parenthesized head and the body stay in one bogus statement, so the
+  // body produces no further diagnostics.
+  if p.at(T!['(']) && p.lookahead(1) == T![let] {
+    let mut depth = 0_usize;
+    loop {
+      if p.at(EOF) {
+        break;
+      }
+      if p.at(T!['(']) {
+        depth += 1;
+      } else if p.at(T![')']) {
+        depth -= 1;
+      }
+      p.bump_any();
+      if depth == 0 {
+        break;
+      }
+    }
+    if p.at(T!['{']) {
+      parse_block(p);
+    }
+    let completed = m.complete(p, TOGI_BOGUS_STATEMENT);
+    p.error(
+      p.err_builder(
+        "C-style `for` loops are not togi syntax",
+        completed.range(p),
+      )
+      .with_hint(
+        "iterate over a range: `for k in 0..3 { … }`, or `0..=3` when the \
+           end is included; there is no `++` step",
+      ),
+    );
+    return completed;
+  }
   parse_pattern(p).or_add_diagnostic(p, |p, range| expected_node("pattern", range, p));
-  p.expect(T![in]);
+  // `for x of xs` is the JS habit: `of` remaps to `in` under its diagnostic.
+  if p.at(IDENT) && p.cur_text() == "of" {
+    let range = p.cur_range();
+    p.bump_remap(T![in]);
+    p.error(
+      p.err_builder("expected `in` in a `for` loop, not `of`", range)
+        .with_hint("iterate with `in`: `for x in xs`"),
+    );
+    p.add_fix(range, Fix {
+      message: "replace `of` with `in`".to_owned(),
+      edits: vec![TextEdit {
+        range,
+        replacement: "in".to_owned(),
+      }],
+    });
+  } else {
+    p.expect(T![in]);
+  }
   parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
   if p.at(T!['{']) {
     parse_block(p);
@@ -1163,6 +1454,9 @@ fn parse_expression_or_assignment_statement(p: &mut TogiParser) -> ParsedSyntax 
   if p.at_ts(INCREMENT) {
     return parse_prefix_increment(p, m);
   }
+  let first_kind = p.cur();
+  let first_range = p.cur_range();
+  let first_text = p.cur_text().to_owned();
   let expression = parse_expression(p);
   if expression.is_absent() {
     m.abandon(p);
@@ -1183,6 +1477,22 @@ fn parse_expression_or_assignment_statement(p: &mut TogiParser) -> ParsedSyntax 
     }
     parse_expression_after_eq(p).ok();
     return Present(m.complete(p, TOGI_ASSIGNMENT_STATEMENT));
+  }
+  // A statement starting with unary `+`/`-`/`!` and followed by more
+  // statements computes a value nobody uses: the usual cause is a leading
+  // operator meant to continue the line above (ADR-0008). A final
+  // expression in a block is the block's value, so it is left alone.
+  if matches!(first_kind, T![+] | T![-] | T![!]) && !p.at(T!['}']) && !p.at(EOF) {
+    p.error(
+      p.err_builder(
+        "a line starting with a unary operator is a new statement",
+        first_range,
+      )
+      .with_hint(format!(
+        "this line does not continue the line above; to continue it, \
+         end the previous line with `{first_text}` instead"
+      )),
+    );
   }
   Present(m.complete(p, TOGI_EXPRESSION_STATEMENT))
 }

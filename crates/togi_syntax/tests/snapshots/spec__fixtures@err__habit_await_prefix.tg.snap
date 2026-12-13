@@ -1,0 +1,49 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "let p = await fetch('/users')\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_await_prefix.tg
+---
+0: TOGI_MODULE@0..30
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..29
+    0: TOGI_LET_STATEMENT@0..29
+      0: LET_KW@0..4 "let" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@4..6
+        0: (empty)
+        1: TOGI_NAME@4..6
+          0: IDENT@4..6 "p" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@6..8 "=" [] [Whitespace(" ")]
+      4: TOGI_BOGUS_EXPRESSION@8..29
+        0: AWAIT_KW@8..14 "await" [] [Whitespace(" ")]
+        1: TOGI_CALL_EXPRESSION@14..29
+          0: TOGI_PATH_EXPRESSION@14..19
+            0: TOGI_PATH_SEGMENT_LIST@14..19
+              0: TOGI_NAME@14..19
+                0: IDENT@14..19 "fetch" [] []
+            1: (empty)
+          1: TOGI_CALL_ARGUMENTS@19..29
+            0: L_PAREN@19..20 "(" [] []
+            1: TOGI_ARGUMENT_LIST@20..28
+              0: TOGI_STRING_LITERAL_EXPRESSION@20..28
+                0: TOGI_STRING_LITERAL@20..28 "'/users'" [] []
+            2: R_PAREN@28..29 ")" [] []
+      5: (empty)
+  2: EOF@29..30 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_await_prefix.tg:1:9 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-await: prefix `await` is not togi syntax
+  
+  > 1 │ let p = await fetch('/users')
+      │         ^^^^^
+    2 │ 
+  
+  i write the postfix form: `value.await`
+  
+
+fix: rewrite `await e` as `e.await`
+  8..14: "await " -> ""
+  29..29: "" -> ".await"

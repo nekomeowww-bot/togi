@@ -45,9 +45,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/two_statements_on_one_line.tg
 
 ## Diagnostics
 
-two_statements_on_one_line.tg:2:5 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+two_statements_on_one_line.tg:2:5 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected a line break after the statement
+  × togi/syntax: expected a line break after the statement
   
     1 │ fn a(x) {
   > 2 │   x y

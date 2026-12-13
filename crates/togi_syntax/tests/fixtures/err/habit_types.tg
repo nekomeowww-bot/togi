@@ -1,0 +1,4 @@
+fn a(x: boolean) -> void = x
+fn b() -> null = None
+fn c(x: Int[]) = x
+fn d(x: String?) = x

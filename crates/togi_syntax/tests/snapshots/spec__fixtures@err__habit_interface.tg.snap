@@ -1,0 +1,32 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "interface Bar {\n  x: Number\n}\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_interface.tg
+---
+0: TOGI_MODULE@0..30
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..29
+    0: TOGI_BOGUS_ITEM@0..29
+      0: IDENT@0..10 "interface" [] [Whitespace(" ")]
+      1: IDENT@10..14 "Bar" [] [Whitespace(" ")]
+      2: L_CURLY@14..15 "{" [] []
+      3: IDENT@15..19 "x" [Newline("\n"), Whitespace("  ")] []
+      4: COLON@19..21 ":" [] [Whitespace(" ")]
+      5: IDENT@21..27 "Number" [] []
+      6: R_CURLY@27..29 "}" [Newline("\n")] []
+  2: EOF@29..30 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_interface.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-interface: `interface` is not togi syntax
+  
+  > 1 │ interface Bar {
+      │ ^^^^^^^^^^^^^^^
+  > 2 │   x: Number
+  > 3 │ }
+      │ ^
+    4 │ 
+  
+  i declare a structural type: `type Bar = { x: Number }`

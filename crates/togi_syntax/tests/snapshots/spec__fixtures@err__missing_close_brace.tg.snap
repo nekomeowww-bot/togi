@@ -78,15 +78,11 @@ input_file: crates/togi_syntax/tests/fixtures/err/missing_close_brace.tg
 
 ## Diagnostics
 
-missing_close_brace.tg:3:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+missing_close_brace.tg:1:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected `}` but instead found `fn`
+  × togi/syntax: expected `}` to close the block opened here
   
-    1 │ fn a() {
+  > 1 │ fn a() {
+      │        ^
     2 │   let x = 1
-  > 3 │ fn b() = 2
-      │ ^^
-    4 │ fn c() = 3
-    5 │ 
-  
-  i Remove fn
+    3 │ fn b() = 2

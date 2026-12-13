@@ -681,6 +681,54 @@ pub fn function_body(db: &dyn Db, file: SourceFile, item: ItemId) -> Body {
   function_body_with_source_map(db, file, item).body
 }
 
+/// Ranges semantic stages must not diagnose inside: every bogus node's
+/// range, plus the whole range of every item whose parse produced a
+/// diagnostic or that contains a bogus node.
+fn suppressed_ranges(parsed: &togi_db::ParsedFile) -> Vec<TextRange> {
+  use togi_syntax::TogiSyntaxKind::{
+    TOGI_BOGUS,
+    TOGI_BOGUS_EXPRESSION,
+    TOGI_BOGUS_ITEM,
+    TOGI_BOGUS_MATCH_ARM,
+    TOGI_BOGUS_PATTERN,
+    TOGI_BOGUS_STATEMENT,
+    TOGI_BOGUS_TYPE,
+  };
+  let Some(module) = parsed.module() else {
+    return Vec::new();
+  };
+  let bogus_kinds = [
+    TOGI_BOGUS,
+    TOGI_BOGUS_EXPRESSION,
+    TOGI_BOGUS_ITEM,
+    TOGI_BOGUS_MATCH_ARM,
+    TOGI_BOGUS_PATTERN,
+    TOGI_BOGUS_STATEMENT,
+    TOGI_BOGUS_TYPE,
+  ];
+  let overlaps = |a: TextRange, b: TextRange| a.start() <= b.end() && b.start() <= a.end();
+  let mut ranges: Vec<TextRange> = module
+    .syntax()
+    .descendants()
+    .filter(|node| bogus_kinds.contains(&node.kind()))
+    .map(|node| node.text_range_with_trivia())
+    .collect();
+  let syntax_ranges: Vec<TextRange> = parsed
+    .diagnostics()
+    .iter()
+    .filter_map(Diagnostic::range)
+    .collect();
+  for item in collect_items(&module) {
+    let range = item.range();
+    if syntax_ranges.iter().any(|syntax| overlaps(range, *syntax))
+      || ranges.iter().any(|bogus| overlaps(range, *bogus))
+    {
+      ranges.push(range);
+    }
+  }
+  ranges
+}
+
 /// Every diagnostic for a file, from every stage, in source order: syntax
 /// errors, lowering, module-level resolution and per-body resolution. The
 /// sort is stable, so diagnostics at the same range keep stage order.
@@ -695,16 +743,37 @@ pub fn module_diagnostics(db: &dyn Db, package: Package, file: SourceFile) -> Ve
   }
   let parsed = togi_db::parse(db, file);
   diagnostics.extend(parsed.diagnostics().iter().cloned());
+  // Cascade reduction (ADR-0008): a semantic diagnostic inside an item
+  // whose parse failed, or inside a bogus node, repeats the parse error in
+  // other words — suppress it. The parse diagnostic itself stands.
+  let suppress_ranges = suppressed_ranges(&parsed);
+  let keep = |diagnostic: &Diagnostic, out: &mut Vec<Diagnostic>| {
+    let suppressed = diagnostic.range().is_some_and(|range| {
+      suppress_ranges
+        .iter()
+        .any(|suppressed| range.start() <= suppressed.end() && suppressed.start() <= range.end())
+    });
+    if !suppressed {
+      out.push(diagnostic.clone());
+    }
+  };
   let tree_with = module_item_tree_with_source_map(db, file);
-  diagnostics.extend(tree_with.source_map.diagnostics.iter().cloned());
-  diagnostics.extend(crate::resolution::resolve_module(db, package, file).diagnostics);
+  for diagnostic in &tree_with.source_map.diagnostics {
+    keep(diagnostic, &mut diagnostics);
+  }
+  for diagnostic in &crate::resolution::resolve_module(db, package, file).diagnostics {
+    keep(diagnostic, &mut diagnostics);
+  }
   for item in &tree_with.tree.items {
-    diagnostics.extend(
-      function_body_with_source_map(db, file, item.id())
-        .source_map
-        .diagnostics,
-    );
-    diagnostics.extend(crate::resolution::resolve_body(db, package, file, item.id()).diagnostics);
+    for diagnostic in &function_body_with_source_map(db, file, item.id())
+      .source_map
+      .diagnostics
+    {
+      keep(diagnostic, &mut diagnostics);
+    }
+    for diagnostic in &crate::resolution::resolve_body(db, package, file, item.id()).diagnostics {
+      keep(diagnostic, &mut diagnostics);
+    }
   }
   diagnostics.sort_by_key(|diagnostic| {
     diagnostic
@@ -741,7 +810,7 @@ fn lower_fn_header(
   diagnostics: &mut Vec<Diagnostic>,
   map: &mut ItemSourceMap,
 ) -> Item {
-  map.name = decl.name().ok().map(|name| name.range());
+  map.name = decl.name().ok().map(|name| name_range(&name));
   if let Some(receiver) = decl.receiver() {
     diagnostics.push(Diagnostic::unsupported(
       "not supported yet: method declarations (fn Type::name)",
@@ -801,7 +870,7 @@ fn lower_struct_header(
   diagnostics: &mut Vec<Diagnostic>,
   map: &mut ItemSourceMap,
 ) -> Item {
-  map.name = decl.name().ok().map(|name| name.range());
+  map.name = decl.name().ok().map(|name| name_range(&name));
   if let Some(attributes) = decl.attributes() {
     diagnostics.push(Diagnostic::unsupported(
       "not supported yet: attributes",
@@ -834,7 +903,7 @@ fn lower_enum_header(
   diagnostics: &mut Vec<Diagnostic>,
   map: &mut ItemSourceMap,
 ) -> Item {
-  map.name = decl.name().ok().map(|name| name.range());
+  map.name = decl.name().ok().map(|name| name_range(&name));
   // `#[tag('kind')]` (ADR-0020) is supported on enums; every other
   // attribute keeps the unsupported diagnostic.
   let mut tag = "type".to_owned();
@@ -901,7 +970,7 @@ fn lower_alias_header(
   diagnostics: &mut Vec<Diagnostic>,
   map: &mut ItemSourceMap,
 ) -> Item {
-  map.name = decl.name().ok().map(|name| name.range());
+  map.name = decl.name().ok().map(|name| name_range(&name));
   if let Some(attributes) = decl.attributes() {
     diagnostics.push(Diagnostic::unsupported(
       "not supported yet: attributes",
@@ -955,7 +1024,7 @@ fn lower_import(
   if let Some(default) = decl.default_specifier()
     && let Ok(name) = default.name()
   {
-    ranges.push(name.range());
+    ranges.push(name_range(&name));
     bindings.push(ImportBinding {
       imported: "default".to_owned(),
       local: name_text(&name),
@@ -965,7 +1034,7 @@ fn lower_import(
   match decl.specifiers() {
     Some(AnyTogiImportSpecifiers::TogiNamespaceSpecifier(namespace)) => {
       if let Ok(name) = namespace.name() {
-        ranges.push(name.range());
+        ranges.push(name_range(&name));
         bindings.push(ImportBinding {
           imported: "*".to_owned(),
           local: name_text(&name),
@@ -1024,7 +1093,7 @@ fn lower_export_named(
     let Ok(name) = specifier.name() else {
       continue;
     };
-    ranges.push(name.range());
+    ranges.push(name_range(&name));
     specifiers.push(ExportSpecifierItem {
       name: name_text(&name),
       alias: specifier.alias().map(|alias| name_text(&alias)),
@@ -1114,7 +1183,7 @@ fn lower_params(
       ranges.push(
         name
           .clone()
-          .map_or_else(|| parameter.range(), |name| name.range()),
+          .map_or_else(|| parameter.range(), |name| name_range(&name)),
       );
       params.push(Param {
         name: name.map_or_else(|| "_".to_owned(), |name| name_text(&name)),
@@ -1149,7 +1218,7 @@ fn lower_generic_params(
     let Ok(name) = parameter.name() else {
       continue;
     };
-    ranges.push(name.range());
+    ranges.push(name_range(&name));
     names.push(name_text(&name));
   }
   (names, ranges)
@@ -1179,7 +1248,7 @@ fn lower_fields(list: &TogiFieldList, types: &mut TypeBuilder) -> (Vec<TypeField
     ranges.push(
       field
         .name()
-        .map_or_else(|| field.range(), |name| name.range()),
+        .map_or_else(|| field.range(), |name| name_range(&name)),
     );
     fields.push(TypeField {
       name: field.name().map(|name| name_text(&name)),
@@ -1187,6 +1256,17 @@ fn lower_fields(list: &TogiFieldList, types: &mut TypeBuilder) -> (Vec<TypeField
     });
   }
   (fields, ranges)
+}
+
+/// A name's range without its leading trivia: a node's range is its token
+/// plus the trivia before it, which would underline the newline above the
+/// name (and once leaked into diagnostic messages) — diagnostics point at
+/// the trimmed token only.
+fn name_range(name: &TogiName) -> TextRange {
+  name
+    .value_token()
+    .ok()
+    .map_or_else(|| name.range(), |token| token.text_trimmed_range())
 }
 
 fn name_text(name: &TogiName) -> String {
@@ -1265,7 +1345,7 @@ impl TypeBuilder {
             continue;
           };
           if first_range.is_none() {
-            first_range = Some(name.range());
+            first_range = Some(name_range(&name));
           }
           names.push(name_text(&name));
         }

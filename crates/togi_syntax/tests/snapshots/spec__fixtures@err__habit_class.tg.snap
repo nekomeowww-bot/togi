@@ -43,9 +43,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_class.tg
 
 ## Diagnostics
 
-habit_class.tg:1:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_class.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi has no `class` declarations
+  × togi/habit-class: togi has no `class` declarations
   
   > 1 │ class Animal {
       │ ^^^^^^^^^^^^^^

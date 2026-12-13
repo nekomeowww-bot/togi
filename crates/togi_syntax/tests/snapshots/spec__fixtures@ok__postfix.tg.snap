@@ -1,11 +1,11 @@
 ---
 source: crates/togi_syntax/tests/spec.rs
-description: "fn chain(x) = x.await.try?\nfn reversed(x) = x?.try.await\nfn calls(x) = f(x)(y)[0].method::<Int>(1).field\nfn promise() = Promise.try(fn() = 1)\nfn keywordMembers(x) = x.type.match.new\nfn paths() = Shape::Circle(radius: 1)\nfn turbofish(s) = Int::parse::<Array<Int>>(s)\nfn receiver() = self.radius\n"
+description: "fn chain(x) = x.await.try?\nfn reversed(x) = x?.try.await\nfn awaited(x) = x?.await\nfn calls(x) = f(x)(y)[0].method::<Int>(1).field\nfn promise() = Promise.try(fn() = 1)\nfn keywordMembers(x) = x.type.match.new\nfn paths() = Shape::Circle(radius: 1)\nfn turbofish(s) = Int::parse::<Array<Int>>(s)\nfn receiver() = self.radius\n"
 input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
 ---
-0: TOGI_MODULE@0..294
+0: TOGI_MODULE@0..319
   0: (empty)
-  1: TOGI_ITEM_LIST@0..293
+  1: TOGI_ITEM_LIST@0..318
     0: TOGI_FN_DECLARATION@0..26
       0: (empty)
       1: (empty)
@@ -74,288 +74,319 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
             2: TRY_KW@47..50 "try" [] []
           1: DOT@50..51 "." [] []
           2: AWAIT_KW@51..56 "await" [] []
-    2: TOGI_FN_DECLARATION@56..104
+    2: TOGI_FN_DECLARATION@56..81
       0: (empty)
       1: (empty)
       2: FN_KW@56..60 "fn" [Newline("\n")] [Whitespace(" ")]
       3: (empty)
-      4: TOGI_NAME@60..65
-        0: IDENT@60..65 "calls" [] []
+      4: TOGI_NAME@60..67
+        0: IDENT@60..67 "awaited" [] []
       5: (empty)
-      6: TOGI_PARAMETERS@65..69
-        0: L_PAREN@65..66 "(" [] []
-        1: TOGI_PARAMETER_LIST@66..67
-          0: TOGI_PARAMETER@66..67
-            0: TOGI_NAME@66..67
-              0: IDENT@66..67 "x" [] []
+      6: TOGI_PARAMETERS@67..71
+        0: L_PAREN@67..68 "(" [] []
+        1: TOGI_PARAMETER_LIST@68..69
+          0: TOGI_PARAMETER@68..69
+            0: TOGI_NAME@68..69
+              0: IDENT@68..69 "x" [] []
             1: (empty)
-        2: R_PAREN@67..69 ")" [] [Whitespace(" ")]
+        2: R_PAREN@69..71 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
       9: (empty)
-      10: TOGI_EXPRESSION_BODY@69..104
-        0: EQ@69..71 "=" [] [Whitespace(" ")]
-        1: TOGI_MEMBER_EXPRESSION@71..104
-          0: TOGI_CALL_EXPRESSION@71..98
-            0: TOGI_MEMBER_EXPRESSION@71..95
-              0: TOGI_INDEX_EXPRESSION@71..81
-                0: TOGI_CALL_EXPRESSION@71..78
-                  0: TOGI_CALL_EXPRESSION@71..75
-                    0: TOGI_PATH_EXPRESSION@71..72
-                      0: TOGI_PATH_SEGMENT_LIST@71..72
-                        0: TOGI_NAME@71..72
-                          0: IDENT@71..72 "f" [] []
-                      1: (empty)
-                    1: TOGI_CALL_ARGUMENTS@72..75
-                      0: L_PAREN@72..73 "(" [] []
-                      1: TOGI_ARGUMENT_LIST@73..74
-                        0: TOGI_PATH_EXPRESSION@73..74
-                          0: TOGI_PATH_SEGMENT_LIST@73..74
-                            0: TOGI_NAME@73..74
-                              0: IDENT@73..74 "x" [] []
-                          1: (empty)
-                      2: R_PAREN@74..75 ")" [] []
-                  1: TOGI_CALL_ARGUMENTS@75..78
-                    0: L_PAREN@75..76 "(" [] []
-                    1: TOGI_ARGUMENT_LIST@76..77
-                      0: TOGI_PATH_EXPRESSION@76..77
-                        0: TOGI_PATH_SEGMENT_LIST@76..77
-                          0: TOGI_NAME@76..77
-                            0: IDENT@76..77 "y" [] []
-                        1: (empty)
-                    2: R_PAREN@77..78 ")" [] []
-                1: L_BRACK@78..79 "[" [] []
-                2: TOGI_NUMBER_LITERAL_EXPRESSION@79..80
-                  0: TOGI_NUMBER_LITERAL@79..80 "0" [] []
-                3: R_BRACK@80..81 "]" [] []
-              1: DOT@81..82 "." [] []
-              2: TOGI_NAME@82..88
-                0: IDENT@82..88 "method" [] []
-              3: TOGI_TURBOFISH@88..95
-                0: COLON2@88..90 "::" [] []
-                1: TOGI_TYPE_ARGUMENTS@90..95
-                  0: L_ANGLE@90..91 "<" [] []
-                  1: TOGI_TYPE_ARGUMENT_LIST@91..94
-                    0: TOGI_REFERENCE_TYPE@91..94
-                      0: TOGI_TYPE_NAME_LIST@91..94
-                        0: TOGI_NAME@91..94
-                          0: IDENT@91..94 "Int" [] []
-                      1: (empty)
-                  2: R_ANGLE@94..95 ">" [] []
-            1: TOGI_CALL_ARGUMENTS@95..98
-              0: L_PAREN@95..96 "(" [] []
-              1: TOGI_ARGUMENT_LIST@96..97
-                0: TOGI_NUMBER_LITERAL_EXPRESSION@96..97
-                  0: TOGI_NUMBER_LITERAL@96..97 "1" [] []
-              2: R_PAREN@97..98 ")" [] []
-          1: DOT@98..99 "." [] []
-          2: TOGI_NAME@99..104
-            0: IDENT@99..104 "field" [] []
-          3: (empty)
-    3: TOGI_FN_DECLARATION@104..141
+      10: TOGI_EXPRESSION_BODY@71..81
+        0: EQ@71..73 "=" [] [Whitespace(" ")]
+        1: TOGI_AWAIT_EXPRESSION@73..81
+          0: TOGI_PROPAGATE_EXPRESSION@73..75
+            0: TOGI_PATH_EXPRESSION@73..74
+              0: TOGI_PATH_SEGMENT_LIST@73..74
+                0: TOGI_NAME@73..74
+                  0: IDENT@73..74 "x" [] []
+              1: (empty)
+            1: QUESTION@74..75 "?" [] []
+          1: DOT@75..76 "." [] []
+          2: AWAIT_KW@76..81 "await" [] []
+    3: TOGI_FN_DECLARATION@81..129
       0: (empty)
       1: (empty)
-      2: FN_KW@104..108 "fn" [Newline("\n")] [Whitespace(" ")]
+      2: FN_KW@81..85 "fn" [Newline("\n")] [Whitespace(" ")]
       3: (empty)
-      4: TOGI_NAME@108..115
-        0: IDENT@108..115 "promise" [] []
+      4: TOGI_NAME@85..90
+        0: IDENT@85..90 "calls" [] []
       5: (empty)
-      6: TOGI_PARAMETERS@115..118
-        0: L_PAREN@115..116 "(" [] []
-        1: TOGI_PARAMETER_LIST@116..116
-        2: R_PAREN@116..118 ")" [] [Whitespace(" ")]
+      6: TOGI_PARAMETERS@90..94
+        0: L_PAREN@90..91 "(" [] []
+        1: TOGI_PARAMETER_LIST@91..92
+          0: TOGI_PARAMETER@91..92
+            0: TOGI_NAME@91..92
+              0: IDENT@91..92 "x" [] []
+            1: (empty)
+        2: R_PAREN@92..94 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
       9: (empty)
-      10: TOGI_EXPRESSION_BODY@118..141
-        0: EQ@118..120 "=" [] [Whitespace(" ")]
-        1: TOGI_CALL_EXPRESSION@120..141
-          0: TOGI_MEMBER_EXPRESSION@120..131
-            0: TOGI_PATH_EXPRESSION@120..127
-              0: TOGI_PATH_SEGMENT_LIST@120..127
-                0: TOGI_NAME@120..127
-                  0: IDENT@120..127 "Promise" [] []
+      10: TOGI_EXPRESSION_BODY@94..129
+        0: EQ@94..96 "=" [] [Whitespace(" ")]
+        1: TOGI_MEMBER_EXPRESSION@96..129
+          0: TOGI_CALL_EXPRESSION@96..123
+            0: TOGI_MEMBER_EXPRESSION@96..120
+              0: TOGI_INDEX_EXPRESSION@96..106
+                0: TOGI_CALL_EXPRESSION@96..103
+                  0: TOGI_CALL_EXPRESSION@96..100
+                    0: TOGI_PATH_EXPRESSION@96..97
+                      0: TOGI_PATH_SEGMENT_LIST@96..97
+                        0: TOGI_NAME@96..97
+                          0: IDENT@96..97 "f" [] []
+                      1: (empty)
+                    1: TOGI_CALL_ARGUMENTS@97..100
+                      0: L_PAREN@97..98 "(" [] []
+                      1: TOGI_ARGUMENT_LIST@98..99
+                        0: TOGI_PATH_EXPRESSION@98..99
+                          0: TOGI_PATH_SEGMENT_LIST@98..99
+                            0: TOGI_NAME@98..99
+                              0: IDENT@98..99 "x" [] []
+                          1: (empty)
+                      2: R_PAREN@99..100 ")" [] []
+                  1: TOGI_CALL_ARGUMENTS@100..103
+                    0: L_PAREN@100..101 "(" [] []
+                    1: TOGI_ARGUMENT_LIST@101..102
+                      0: TOGI_PATH_EXPRESSION@101..102
+                        0: TOGI_PATH_SEGMENT_LIST@101..102
+                          0: TOGI_NAME@101..102
+                            0: IDENT@101..102 "y" [] []
+                        1: (empty)
+                    2: R_PAREN@102..103 ")" [] []
+                1: L_BRACK@103..104 "[" [] []
+                2: TOGI_NUMBER_LITERAL_EXPRESSION@104..105
+                  0: TOGI_NUMBER_LITERAL@104..105 "0" [] []
+                3: R_BRACK@105..106 "]" [] []
+              1: DOT@106..107 "." [] []
+              2: TOGI_NAME@107..113
+                0: IDENT@107..113 "method" [] []
+              3: TOGI_TURBOFISH@113..120
+                0: COLON2@113..115 "::" [] []
+                1: TOGI_TYPE_ARGUMENTS@115..120
+                  0: L_ANGLE@115..116 "<" [] []
+                  1: TOGI_TYPE_ARGUMENT_LIST@116..119
+                    0: TOGI_REFERENCE_TYPE@116..119
+                      0: TOGI_TYPE_NAME_LIST@116..119
+                        0: TOGI_NAME@116..119
+                          0: IDENT@116..119 "Int" [] []
+                      1: (empty)
+                  2: R_ANGLE@119..120 ">" [] []
+            1: TOGI_CALL_ARGUMENTS@120..123
+              0: L_PAREN@120..121 "(" [] []
+              1: TOGI_ARGUMENT_LIST@121..122
+                0: TOGI_NUMBER_LITERAL_EXPRESSION@121..122
+                  0: TOGI_NUMBER_LITERAL@121..122 "1" [] []
+              2: R_PAREN@122..123 ")" [] []
+          1: DOT@123..124 "." [] []
+          2: TOGI_NAME@124..129
+            0: IDENT@124..129 "field" [] []
+          3: (empty)
+    4: TOGI_FN_DECLARATION@129..166
+      0: (empty)
+      1: (empty)
+      2: FN_KW@129..133 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@133..140
+        0: IDENT@133..140 "promise" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@140..143
+        0: L_PAREN@140..141 "(" [] []
+        1: TOGI_PARAMETER_LIST@141..141
+        2: R_PAREN@141..143 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@143..166
+        0: EQ@143..145 "=" [] [Whitespace(" ")]
+        1: TOGI_CALL_EXPRESSION@145..166
+          0: TOGI_MEMBER_EXPRESSION@145..156
+            0: TOGI_PATH_EXPRESSION@145..152
+              0: TOGI_PATH_SEGMENT_LIST@145..152
+                0: TOGI_NAME@145..152
+                  0: IDENT@145..152 "Promise" [] []
               1: (empty)
-            1: DOT@127..128 "." [] []
-            2: TOGI_NAME@128..131
-              0: IDENT@128..131 "try" [] []
+            1: DOT@152..153 "." [] []
+            2: TOGI_NAME@153..156
+              0: IDENT@153..156 "try" [] []
             3: (empty)
-          1: TOGI_CALL_ARGUMENTS@131..141
-            0: L_PAREN@131..132 "(" [] []
-            1: TOGI_ARGUMENT_LIST@132..140
-              0: TOGI_CLOSURE_EXPRESSION@132..140
-                0: FN_KW@132..134 "fn" [] []
-                1: TOGI_PARAMETERS@134..137
-                  0: L_PAREN@134..135 "(" [] []
-                  1: TOGI_PARAMETER_LIST@135..135
-                  2: R_PAREN@135..137 ")" [] [Whitespace(" ")]
+          1: TOGI_CALL_ARGUMENTS@156..166
+            0: L_PAREN@156..157 "(" [] []
+            1: TOGI_ARGUMENT_LIST@157..165
+              0: TOGI_CLOSURE_EXPRESSION@157..165
+                0: FN_KW@157..159 "fn" [] []
+                1: TOGI_PARAMETERS@159..162
+                  0: L_PAREN@159..160 "(" [] []
+                  1: TOGI_PARAMETER_LIST@160..160
+                  2: R_PAREN@160..162 ")" [] [Whitespace(" ")]
                 2: (empty)
                 3: (empty)
                 4: (empty)
-                5: TOGI_EXPRESSION_BODY@137..140
-                  0: EQ@137..139 "=" [] [Whitespace(" ")]
-                  1: TOGI_NUMBER_LITERAL_EXPRESSION@139..140
-                    0: TOGI_NUMBER_LITERAL@139..140 "1" [] []
-            2: R_PAREN@140..141 ")" [] []
-    4: TOGI_FN_DECLARATION@141..181
+                5: TOGI_EXPRESSION_BODY@162..165
+                  0: EQ@162..164 "=" [] [Whitespace(" ")]
+                  1: TOGI_NUMBER_LITERAL_EXPRESSION@164..165
+                    0: TOGI_NUMBER_LITERAL@164..165 "1" [] []
+            2: R_PAREN@165..166 ")" [] []
+    5: TOGI_FN_DECLARATION@166..206
       0: (empty)
       1: (empty)
-      2: FN_KW@141..145 "fn" [Newline("\n")] [Whitespace(" ")]
+      2: FN_KW@166..170 "fn" [Newline("\n")] [Whitespace(" ")]
       3: (empty)
-      4: TOGI_NAME@145..159
-        0: IDENT@145..159 "keywordMembers" [] []
+      4: TOGI_NAME@170..184
+        0: IDENT@170..184 "keywordMembers" [] []
       5: (empty)
-      6: TOGI_PARAMETERS@159..163
-        0: L_PAREN@159..160 "(" [] []
-        1: TOGI_PARAMETER_LIST@160..161
-          0: TOGI_PARAMETER@160..161
-            0: TOGI_NAME@160..161
-              0: IDENT@160..161 "x" [] []
+      6: TOGI_PARAMETERS@184..188
+        0: L_PAREN@184..185 "(" [] []
+        1: TOGI_PARAMETER_LIST@185..186
+          0: TOGI_PARAMETER@185..186
+            0: TOGI_NAME@185..186
+              0: IDENT@185..186 "x" [] []
             1: (empty)
-        2: R_PAREN@161..163 ")" [] [Whitespace(" ")]
+        2: R_PAREN@186..188 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
       9: (empty)
-      10: TOGI_EXPRESSION_BODY@163..181
-        0: EQ@163..165 "=" [] [Whitespace(" ")]
-        1: TOGI_MEMBER_EXPRESSION@165..181
-          0: TOGI_MEMBER_EXPRESSION@165..177
-            0: TOGI_MEMBER_EXPRESSION@165..171
-              0: TOGI_PATH_EXPRESSION@165..166
-                0: TOGI_PATH_SEGMENT_LIST@165..166
-                  0: TOGI_NAME@165..166
-                    0: IDENT@165..166 "x" [] []
+      10: TOGI_EXPRESSION_BODY@188..206
+        0: EQ@188..190 "=" [] [Whitespace(" ")]
+        1: TOGI_MEMBER_EXPRESSION@190..206
+          0: TOGI_MEMBER_EXPRESSION@190..202
+            0: TOGI_MEMBER_EXPRESSION@190..196
+              0: TOGI_PATH_EXPRESSION@190..191
+                0: TOGI_PATH_SEGMENT_LIST@190..191
+                  0: TOGI_NAME@190..191
+                    0: IDENT@190..191 "x" [] []
                 1: (empty)
-              1: DOT@166..167 "." [] []
-              2: TOGI_NAME@167..171
-                0: IDENT@167..171 "type" [] []
+              1: DOT@191..192 "." [] []
+              2: TOGI_NAME@192..196
+                0: IDENT@192..196 "type" [] []
               3: (empty)
-            1: DOT@171..172 "." [] []
-            2: TOGI_NAME@172..177
-              0: IDENT@172..177 "match" [] []
+            1: DOT@196..197 "." [] []
+            2: TOGI_NAME@197..202
+              0: IDENT@197..202 "match" [] []
             3: (empty)
-          1: DOT@177..178 "." [] []
-          2: TOGI_NAME@178..181
-            0: IDENT@178..181 "new" [] []
+          1: DOT@202..203 "." [] []
+          2: TOGI_NAME@203..206
+            0: IDENT@203..206 "new" [] []
           3: (empty)
-    5: TOGI_FN_DECLARATION@181..219
+    6: TOGI_FN_DECLARATION@206..244
       0: (empty)
       1: (empty)
-      2: FN_KW@181..185 "fn" [Newline("\n")] [Whitespace(" ")]
+      2: FN_KW@206..210 "fn" [Newline("\n")] [Whitespace(" ")]
       3: (empty)
-      4: TOGI_NAME@185..190
-        0: IDENT@185..190 "paths" [] []
+      4: TOGI_NAME@210..215
+        0: IDENT@210..215 "paths" [] []
       5: (empty)
-      6: TOGI_PARAMETERS@190..193
-        0: L_PAREN@190..191 "(" [] []
-        1: TOGI_PARAMETER_LIST@191..191
-        2: R_PAREN@191..193 ")" [] [Whitespace(" ")]
+      6: TOGI_PARAMETERS@215..218
+        0: L_PAREN@215..216 "(" [] []
+        1: TOGI_PARAMETER_LIST@216..216
+        2: R_PAREN@216..218 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
       9: (empty)
-      10: TOGI_EXPRESSION_BODY@193..219
-        0: EQ@193..195 "=" [] [Whitespace(" ")]
-        1: TOGI_CALL_EXPRESSION@195..219
-          0: TOGI_PATH_EXPRESSION@195..208
-            0: TOGI_PATH_SEGMENT_LIST@195..208
-              0: TOGI_NAME@195..200
-                0: IDENT@195..200 "Shape" [] []
-              1: COLON2@200..202 "::" [] []
-              2: TOGI_NAME@202..208
-                0: IDENT@202..208 "Circle" [] []
+      10: TOGI_EXPRESSION_BODY@218..244
+        0: EQ@218..220 "=" [] [Whitespace(" ")]
+        1: TOGI_CALL_EXPRESSION@220..244
+          0: TOGI_PATH_EXPRESSION@220..233
+            0: TOGI_PATH_SEGMENT_LIST@220..233
+              0: TOGI_NAME@220..225
+                0: IDENT@220..225 "Shape" [] []
+              1: COLON2@225..227 "::" [] []
+              2: TOGI_NAME@227..233
+                0: IDENT@227..233 "Circle" [] []
             1: (empty)
-          1: TOGI_CALL_ARGUMENTS@208..219
-            0: L_PAREN@208..209 "(" [] []
-            1: TOGI_ARGUMENT_LIST@209..218
-              0: TOGI_NAMED_ARGUMENT@209..218
-                0: TOGI_NAME@209..215
-                  0: IDENT@209..215 "radius" [] []
-                1: COLON@215..217 ":" [] [Whitespace(" ")]
-                2: TOGI_NUMBER_LITERAL_EXPRESSION@217..218
-                  0: TOGI_NUMBER_LITERAL@217..218 "1" [] []
-            2: R_PAREN@218..219 ")" [] []
-    6: TOGI_FN_DECLARATION@219..265
+          1: TOGI_CALL_ARGUMENTS@233..244
+            0: L_PAREN@233..234 "(" [] []
+            1: TOGI_ARGUMENT_LIST@234..243
+              0: TOGI_NAMED_ARGUMENT@234..243
+                0: TOGI_NAME@234..240
+                  0: IDENT@234..240 "radius" [] []
+                1: COLON@240..242 ":" [] [Whitespace(" ")]
+                2: TOGI_NUMBER_LITERAL_EXPRESSION@242..243
+                  0: TOGI_NUMBER_LITERAL@242..243 "1" [] []
+            2: R_PAREN@243..244 ")" [] []
+    7: TOGI_FN_DECLARATION@244..290
       0: (empty)
       1: (empty)
-      2: FN_KW@219..223 "fn" [Newline("\n")] [Whitespace(" ")]
+      2: FN_KW@244..248 "fn" [Newline("\n")] [Whitespace(" ")]
       3: (empty)
-      4: TOGI_NAME@223..232
-        0: IDENT@223..232 "turbofish" [] []
+      4: TOGI_NAME@248..257
+        0: IDENT@248..257 "turbofish" [] []
       5: (empty)
-      6: TOGI_PARAMETERS@232..236
-        0: L_PAREN@232..233 "(" [] []
-        1: TOGI_PARAMETER_LIST@233..234
-          0: TOGI_PARAMETER@233..234
-            0: TOGI_NAME@233..234
-              0: IDENT@233..234 "s" [] []
+      6: TOGI_PARAMETERS@257..261
+        0: L_PAREN@257..258 "(" [] []
+        1: TOGI_PARAMETER_LIST@258..259
+          0: TOGI_PARAMETER@258..259
+            0: TOGI_NAME@258..259
+              0: IDENT@258..259 "s" [] []
             1: (empty)
-        2: R_PAREN@234..236 ")" [] [Whitespace(" ")]
+        2: R_PAREN@259..261 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
       9: (empty)
-      10: TOGI_EXPRESSION_BODY@236..265
-        0: EQ@236..238 "=" [] [Whitespace(" ")]
-        1: TOGI_CALL_EXPRESSION@238..265
-          0: TOGI_PATH_EXPRESSION@238..262
-            0: TOGI_PATH_SEGMENT_LIST@238..248
-              0: TOGI_NAME@238..241
-                0: IDENT@238..241 "Int" [] []
-              1: COLON2@241..243 "::" [] []
-              2: TOGI_NAME@243..248
-                0: IDENT@243..248 "parse" [] []
-            1: TOGI_TURBOFISH@248..262
-              0: COLON2@248..250 "::" [] []
-              1: TOGI_TYPE_ARGUMENTS@250..262
-                0: L_ANGLE@250..251 "<" [] []
-                1: TOGI_TYPE_ARGUMENT_LIST@251..261
-                  0: TOGI_REFERENCE_TYPE@251..261
-                    0: TOGI_TYPE_NAME_LIST@251..256
-                      0: TOGI_NAME@251..256
-                        0: IDENT@251..256 "Array" [] []
-                    1: TOGI_TYPE_ARGUMENTS@256..261
-                      0: L_ANGLE@256..257 "<" [] []
-                      1: TOGI_TYPE_ARGUMENT_LIST@257..260
-                        0: TOGI_REFERENCE_TYPE@257..260
-                          0: TOGI_TYPE_NAME_LIST@257..260
-                            0: TOGI_NAME@257..260
-                              0: IDENT@257..260 "Int" [] []
+      10: TOGI_EXPRESSION_BODY@261..290
+        0: EQ@261..263 "=" [] [Whitespace(" ")]
+        1: TOGI_CALL_EXPRESSION@263..290
+          0: TOGI_PATH_EXPRESSION@263..287
+            0: TOGI_PATH_SEGMENT_LIST@263..273
+              0: TOGI_NAME@263..266
+                0: IDENT@263..266 "Int" [] []
+              1: COLON2@266..268 "::" [] []
+              2: TOGI_NAME@268..273
+                0: IDENT@268..273 "parse" [] []
+            1: TOGI_TURBOFISH@273..287
+              0: COLON2@273..275 "::" [] []
+              1: TOGI_TYPE_ARGUMENTS@275..287
+                0: L_ANGLE@275..276 "<" [] []
+                1: TOGI_TYPE_ARGUMENT_LIST@276..286
+                  0: TOGI_REFERENCE_TYPE@276..286
+                    0: TOGI_TYPE_NAME_LIST@276..281
+                      0: TOGI_NAME@276..281
+                        0: IDENT@276..281 "Array" [] []
+                    1: TOGI_TYPE_ARGUMENTS@281..286
+                      0: L_ANGLE@281..282 "<" [] []
+                      1: TOGI_TYPE_ARGUMENT_LIST@282..285
+                        0: TOGI_REFERENCE_TYPE@282..285
+                          0: TOGI_TYPE_NAME_LIST@282..285
+                            0: TOGI_NAME@282..285
+                              0: IDENT@282..285 "Int" [] []
                           1: (empty)
-                      2: R_ANGLE@260..261 ">" [] []
-                2: R_ANGLE@261..262 ">" [] []
-          1: TOGI_CALL_ARGUMENTS@262..265
-            0: L_PAREN@262..263 "(" [] []
-            1: TOGI_ARGUMENT_LIST@263..264
-              0: TOGI_PATH_EXPRESSION@263..264
-                0: TOGI_PATH_SEGMENT_LIST@263..264
-                  0: TOGI_NAME@263..264
-                    0: IDENT@263..264 "s" [] []
+                      2: R_ANGLE@285..286 ">" [] []
+                2: R_ANGLE@286..287 ">" [] []
+          1: TOGI_CALL_ARGUMENTS@287..290
+            0: L_PAREN@287..288 "(" [] []
+            1: TOGI_ARGUMENT_LIST@288..289
+              0: TOGI_PATH_EXPRESSION@288..289
+                0: TOGI_PATH_SEGMENT_LIST@288..289
+                  0: TOGI_NAME@288..289
+                    0: IDENT@288..289 "s" [] []
                 1: (empty)
-            2: R_PAREN@264..265 ")" [] []
-    7: TOGI_FN_DECLARATION@265..293
+            2: R_PAREN@289..290 ")" [] []
+    8: TOGI_FN_DECLARATION@290..318
       0: (empty)
       1: (empty)
-      2: FN_KW@265..269 "fn" [Newline("\n")] [Whitespace(" ")]
+      2: FN_KW@290..294 "fn" [Newline("\n")] [Whitespace(" ")]
       3: (empty)
-      4: TOGI_NAME@269..277
-        0: IDENT@269..277 "receiver" [] []
+      4: TOGI_NAME@294..302
+        0: IDENT@294..302 "receiver" [] []
       5: (empty)
-      6: TOGI_PARAMETERS@277..280
-        0: L_PAREN@277..278 "(" [] []
-        1: TOGI_PARAMETER_LIST@278..278
-        2: R_PAREN@278..280 ")" [] [Whitespace(" ")]
+      6: TOGI_PARAMETERS@302..305
+        0: L_PAREN@302..303 "(" [] []
+        1: TOGI_PARAMETER_LIST@303..303
+        2: R_PAREN@303..305 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
       9: (empty)
-      10: TOGI_EXPRESSION_BODY@280..293
-        0: EQ@280..282 "=" [] [Whitespace(" ")]
-        1: TOGI_MEMBER_EXPRESSION@282..293
-          0: TOGI_PATH_EXPRESSION@282..286
-            0: TOGI_PATH_SEGMENT_LIST@282..286
-              0: TOGI_SELF@282..286
-                0: SELF_KW@282..286 "self" [] []
+      10: TOGI_EXPRESSION_BODY@305..318
+        0: EQ@305..307 "=" [] [Whitespace(" ")]
+        1: TOGI_MEMBER_EXPRESSION@307..318
+          0: TOGI_PATH_EXPRESSION@307..311
+            0: TOGI_PATH_SEGMENT_LIST@307..311
+              0: TOGI_SELF@307..311
+                0: SELF_KW@307..311 "self" [] []
             1: (empty)
-          1: DOT@286..287 "." [] []
-          2: TOGI_NAME@287..293
-            0: IDENT@287..293 "radius" [] []
+          1: DOT@311..312 "." [] []
+          2: TOGI_NAME@312..318
+            0: IDENT@312..318 "radius" [] []
           3: (empty)
-  2: EOF@293..294 "" [Newline("\n")] []
+  2: EOF@318..319 "" [Newline("\n")] []

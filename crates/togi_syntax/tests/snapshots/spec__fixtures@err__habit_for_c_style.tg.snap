@@ -1,0 +1,63 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "for (let k = 0; k < 3; k++) {\n  console.log(k)\n}\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_for_c_style.tg
+---
+0: TOGI_BOGUS@0..49
+  0: TOGI_BOGUS@0..48
+    0: TOGI_BOGUS_STATEMENT@0..48
+      0: FOR_KW@0..4 "for" [] [Whitespace(" ")]
+      1: L_PAREN@4..5 "(" [] []
+      2: LET_KW@5..9 "let" [] [Whitespace(" ")]
+      3: IDENT@9..11 "k" [] [Whitespace(" ")]
+      4: EQ@11..13 "=" [] [Whitespace(" ")]
+      5: TOGI_NUMBER_LITERAL@13..14 "0" [] []
+      6: SEMICOLON@14..16 ";" [] [Whitespace(" ")]
+      7: IDENT@16..18 "k" [] [Whitespace(" ")]
+      8: L_ANGLE@18..20 "<" [] [Whitespace(" ")]
+      9: TOGI_NUMBER_LITERAL@20..21 "3" [] []
+      10: SEMICOLON@21..23 ";" [] [Whitespace(" ")]
+      11: IDENT@23..24 "k" [] []
+      12: PLUS2@24..26 "++" [] []
+      13: R_PAREN@26..28 ")" [] [Whitespace(" ")]
+      14: TOGI_BLOCK_EXPRESSION@28..48
+        0: L_CURLY@28..29 "{" [] []
+        1: TOGI_STATEMENT_LIST@29..46
+          0: TOGI_EXPRESSION_STATEMENT@29..46
+            0: TOGI_CALL_EXPRESSION@29..46
+              0: TOGI_MEMBER_EXPRESSION@29..43
+                0: TOGI_PATH_EXPRESSION@29..39
+                  0: TOGI_PATH_SEGMENT_LIST@29..39
+                    0: TOGI_NAME@29..39
+                      0: IDENT@29..39 "console" [Newline("\n"), Whitespace("  ")] []
+                  1: (empty)
+                1: DOT@39..40 "." [] []
+                2: TOGI_NAME@40..43
+                  0: IDENT@40..43 "log" [] []
+                3: (empty)
+              1: TOGI_CALL_ARGUMENTS@43..46
+                0: L_PAREN@43..44 "(" [] []
+                1: TOGI_ARGUMENT_LIST@44..45
+                  0: TOGI_PATH_EXPRESSION@44..45
+                    0: TOGI_PATH_SEGMENT_LIST@44..45
+                      0: TOGI_NAME@44..45
+                        0: IDENT@44..45 "k" [] []
+                    1: (empty)
+                2: R_PAREN@45..46 ")" [] []
+        2: R_CURLY@46..48 "}" [Newline("\n")] []
+  1: EOF@48..49 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_for_c_style.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-for-loop: C-style `for` loops are not togi syntax
+  
+  > 1 │ for (let k = 0; k < 3; k++) {
+      │ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  > 2 │   console.log(k)
+  > 3 │ }
+      │ ^
+    4 │ 
+  
+  i iterate over a range: `for k in 0..3 { … }`, or `0..=3` when the end is included; there is no `++` step

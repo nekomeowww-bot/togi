@@ -70,14 +70,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/variant_pattern_expression_arg
 
 ## Diagnostics
 
-variant_pattern_expression_argument.tg:2:10 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+variant_pattern_expression_argument.tg:2:10 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected `,` but instead found `+`
+  × togi/syntax: expected `,` but instead found `+`
   
     1 │ fn area(shape) = match shape {
   > 2 │   Rect(1 + 2) => 0
       │          ^
     3 │   _ => 1
     4 │ }
-  
-  i Remove +

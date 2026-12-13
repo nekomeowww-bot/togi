@@ -1,0 +1,89 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "let a = 1\nlet b = 2\nlet total = a\n  + b\nconsole.log(total)\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_leading_operator.tg
+---
+0: TOGI_MODULE@0..59
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..58
+    0: TOGI_LET_STATEMENT@0..9
+      0: LET_KW@0..4 "let" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@4..6
+        0: (empty)
+        1: TOGI_NAME@4..6
+          0: IDENT@4..6 "a" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@6..8 "=" [] [Whitespace(" ")]
+      4: TOGI_NUMBER_LITERAL_EXPRESSION@8..9
+        0: TOGI_NUMBER_LITERAL@8..9 "1" [] []
+      5: (empty)
+    1: TOGI_LET_STATEMENT@9..19
+      0: LET_KW@9..14 "let" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@14..16
+        0: (empty)
+        1: TOGI_NAME@14..16
+          0: IDENT@14..16 "b" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@16..18 "=" [] [Whitespace(" ")]
+      4: TOGI_NUMBER_LITERAL_EXPRESSION@18..19
+        0: TOGI_NUMBER_LITERAL@18..19 "2" [] []
+      5: (empty)
+    2: TOGI_LET_STATEMENT@19..33
+      0: LET_KW@19..24 "let" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@24..30
+        0: (empty)
+        1: TOGI_NAME@24..30
+          0: IDENT@24..30 "total" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@30..32 "=" [] [Whitespace(" ")]
+      4: TOGI_PATH_EXPRESSION@32..33
+        0: TOGI_PATH_SEGMENT_LIST@32..33
+          0: TOGI_NAME@32..33
+            0: IDENT@32..33 "a" [] []
+        1: (empty)
+      5: (empty)
+    3: TOGI_EXPRESSION_STATEMENT@33..39
+      0: TOGI_UNARY_EXPRESSION@33..39
+        0: PLUS@33..38 "+" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+        1: TOGI_PATH_EXPRESSION@38..39
+          0: TOGI_PATH_SEGMENT_LIST@38..39
+            0: TOGI_NAME@38..39
+              0: IDENT@38..39 "b" [] []
+          1: (empty)
+    4: TOGI_EXPRESSION_STATEMENT@39..58
+      0: TOGI_CALL_EXPRESSION@39..58
+        0: TOGI_MEMBER_EXPRESSION@39..51
+          0: TOGI_PATH_EXPRESSION@39..47
+            0: TOGI_PATH_SEGMENT_LIST@39..47
+              0: TOGI_NAME@39..47
+                0: IDENT@39..47 "console" [Newline("\n")] []
+            1: (empty)
+          1: DOT@47..48 "." [] []
+          2: TOGI_NAME@48..51
+            0: IDENT@48..51 "log" [] []
+          3: (empty)
+        1: TOGI_CALL_ARGUMENTS@51..58
+          0: L_PAREN@51..52 "(" [] []
+          1: TOGI_ARGUMENT_LIST@52..57
+            0: TOGI_PATH_EXPRESSION@52..57
+              0: TOGI_PATH_SEGMENT_LIST@52..57
+                0: TOGI_NAME@52..57
+                  0: IDENT@52..57 "total" [] []
+              1: (empty)
+          2: R_PAREN@57..58 ")" [] []
+  2: EOF@58..59 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_leading_operator.tg:4:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-leading-operator: a line starting with a unary operator is a new statement
+  
+    2 │ let b = 2
+    3 │ let total = a
+  > 4 │   + b
+      │   ^
+    5 │ console.log(total)
+    6 │ 
+  
+  i this line does not continue the line above; to continue it, end the previous line with `+` instead

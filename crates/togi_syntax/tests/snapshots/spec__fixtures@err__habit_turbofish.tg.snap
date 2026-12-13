@@ -1,0 +1,54 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "let a = id<Int>(3)\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_turbofish.tg
+---
+0: TOGI_MODULE@0..19
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..18
+    0: TOGI_LET_STATEMENT@0..18
+      0: LET_KW@0..4 "let" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@4..6
+        0: (empty)
+        1: TOGI_NAME@4..6
+          0: IDENT@4..6 "a" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@6..8 "=" [] [Whitespace(" ")]
+      4: TOGI_CALL_EXPRESSION@8..18
+        0: TOGI_BOGUS_EXPRESSION@8..15
+          0: TOGI_PATH_SEGMENT_LIST@8..10
+            0: TOGI_NAME@8..10
+              0: IDENT@8..10 "id" [] []
+          1: TOGI_TYPE_ARGUMENTS@10..15
+            0: L_ANGLE@10..11 "<" [] []
+            1: TOGI_TYPE_ARGUMENT_LIST@11..14
+              0: TOGI_REFERENCE_TYPE@11..14
+                0: TOGI_TYPE_NAME_LIST@11..14
+                  0: TOGI_NAME@11..14
+                    0: IDENT@11..14 "Int" [] []
+                1: (empty)
+            2: R_ANGLE@14..15 ">" [] []
+        1: TOGI_CALL_ARGUMENTS@15..18
+          0: L_PAREN@15..16 "(" [] []
+          1: TOGI_ARGUMENT_LIST@16..17
+            0: TOGI_NUMBER_LITERAL_EXPRESSION@16..17
+              0: TOGI_NUMBER_LITERAL@16..17 "3" [] []
+          2: R_PAREN@17..18 ")" [] []
+      5: (empty)
+  2: EOF@18..19 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_turbofish.tg:1:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-turbofish: expected `::` before the type arguments
+  
+  > 1 │ let a = id<Int>(3)
+      │           ^
+    2 │ 
+  
+  i explicit type arguments use turbofish syntax: `id::<Int>(3)`
+  
+
+fix: insert `::` for turbofish syntax
+  10..10: "" -> "::"

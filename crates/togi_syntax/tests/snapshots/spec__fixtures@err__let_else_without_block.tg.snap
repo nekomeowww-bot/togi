@@ -64,9 +64,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/let_else_without_block.tg
 
 ## Diagnostics
 
-let_else_without_block.tg:3:5 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+let_else_without_block.tg:3:5 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected `{` in the let-else clause
+  × togi/syntax: expected `{` in the let-else clause
   
     1 │ fn f(opt) {
     2 │   let Some(id) = opt else

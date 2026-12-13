@@ -1,0 +1,2 @@
+let r = { let a = f()
+  a + 1 }

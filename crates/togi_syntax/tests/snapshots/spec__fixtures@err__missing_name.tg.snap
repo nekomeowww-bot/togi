@@ -47,16 +47,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/missing_name.tg
 
 ## Diagnostics
 
-missing_name.tg:1:4 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+missing_name.tg:1:4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × Expected a function name but instead found '('.
-  
-  > 1 │ fn () = 1
-      │    ^
-    2 │ fn ok() = 2
-    3 │ 
-  
-  i Expected a function name here.
+  × togi/syntax: expected a function name but instead found `(`
   
   > 1 │ fn () = 1
       │    ^

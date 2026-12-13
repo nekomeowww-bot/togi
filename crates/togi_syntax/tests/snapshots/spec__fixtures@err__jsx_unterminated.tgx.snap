@@ -42,9 +42,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/jsx_unterminated.tgx
 
 ## Diagnostics
 
-jsx_unterminated.tgx:1:13 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+jsx_unterminated.tgx:1:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × unterminated JSX element
+  × togi/syntax: unterminated JSX element
   
   > 1 │ fn view() = <div>hi
       │             ^^^^^

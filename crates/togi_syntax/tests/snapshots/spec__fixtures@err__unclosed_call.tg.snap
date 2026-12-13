@@ -66,16 +66,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/unclosed_call.tg
 
 ## Diagnostics
 
-unclosed_call.tg:2:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+unclosed_call.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × Expected an argument but instead found 'fn'.
-  
-    1 │ fn a(x) = f(x,
-  > 2 │ fn b() = 1
-      │ ^^
-    3 │ 
-  
-  i Expected an argument here.
+  × togi/syntax: expected an argument but instead found `fn`
   
     1 │ fn a(x) = f(x,
   > 2 │ fn b() = 1

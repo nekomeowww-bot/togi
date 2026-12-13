@@ -765,10 +765,14 @@ impl<'source> Lexer<'source> {
       // `logos` yields nothing only on an empty slice; stay total and move on.
       let character = self.source[position ..].chars().next().unwrap_or_default();
       let end = position + character.len_utf8().max(1);
-      self.diagnostics.push(ParseDiagnostic::new(
-        format!("unexpected character `{character}`"),
-        text_range(position, end),
-      ));
+      // `@` gets no lexer diagnostic: the parser reports it as the
+      // attribute habit (`#[test]`), which is the single intended message.
+      if character != '@' {
+        self.diagnostics.push(ParseDiagnostic::new(
+          format!("unexpected character `{character}`"),
+          text_range(position, end),
+        ));
+      }
       self.position = end;
       return Token {
         kind: ERROR_TOKEN,
@@ -805,10 +809,12 @@ impl<'source> Lexer<'source> {
       Ok(raw) => (kind_of(raw), after),
       Err(()) => {
         let character = lex.slice().chars().next().unwrap_or_default();
-        self.diagnostics.push(ParseDiagnostic::new(
-          format!("unexpected character `{character}`"),
-          text_range(start, after),
-        ));
+        if character != '@' {
+          self.diagnostics.push(ParseDiagnostic::new(
+            format!("unexpected character `{character}`"),
+            text_range(start, after),
+          ));
+        }
         (ERROR_TOKEN, after)
       },
     };
@@ -918,9 +924,14 @@ mod tests {
 
   #[test]
   fn unknown_characters_become_error_tokens() {
-    let (tokens, diagnostics) = tokenize("a @ b");
+    let (tokens, diagnostics) = tokenize("a ~ b");
     assert_eq!(tokens[2].kind, ERROR_TOKEN);
     assert_eq!(diagnostics.len(), 1);
+    // `@` is an error token too, but silent here: the parser reports it as
+    // the `#[…]` attribute habit, its single intended diagnostic.
+    let (tokens, diagnostics) = tokenize("a @ b");
+    assert_eq!(tokens[2].kind, ERROR_TOKEN);
+    assert!(diagnostics.is_empty());
   }
 
   #[test]

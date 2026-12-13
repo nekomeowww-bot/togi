@@ -1,0 +1,49 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "let label = c ? 'a' : 'b'\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_ternary.tg
+---
+0: TOGI_MODULE@0..26
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..25
+    0: TOGI_LET_STATEMENT@0..25
+      0: LET_KW@0..4 "let" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@4..10
+        0: (empty)
+        1: TOGI_NAME@4..10
+          0: IDENT@4..10 "label" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@10..12 "=" [] [Whitespace(" ")]
+      4: TOGI_BOGUS_EXPRESSION@12..25
+        0: TOGI_PATH_EXPRESSION@12..14
+          0: TOGI_PATH_SEGMENT_LIST@12..14
+            0: TOGI_NAME@12..14
+              0: IDENT@12..14 "c" [] [Whitespace(" ")]
+          1: (empty)
+        1: QUESTION@14..16 "?" [] [Whitespace(" ")]
+        2: TOGI_STRING_LITERAL_EXPRESSION@16..20
+          0: TOGI_STRING_LITERAL@16..20 "'a'" [] [Whitespace(" ")]
+        3: COLON@20..22 ":" [] [Whitespace(" ")]
+        4: TOGI_STRING_LITERAL_EXPRESSION@22..25
+          0: TOGI_STRING_LITERAL@22..25 "'b'" [] []
+      5: (empty)
+  2: EOF@25..26 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_ternary.tg:1:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-ternary: `? :` is not togi syntax
+  
+  > 1 │ let label = c ? 'a' : 'b'
+      │               ^
+    2 │ 
+  
+  i write an `if` expression: `if cond { x } else { y }`
+  
+
+fix: rewrite the ternary as an `if` expression
+  12..12: "" -> "if "
+  14..15: "?" -> "{"
+  20..21: ":" -> "} else {"
+  25..25: "" -> "}"

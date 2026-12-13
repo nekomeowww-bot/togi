@@ -78,9 +78,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_pub.tg
 
 ## Diagnostics
 
-habit_pub.tg:1:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_pub.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × `pub` is not togi syntax
+  × togi/habit-pub: `pub` is not togi syntax
   
   > 1 │ pub fn greet() = 1
       │ ^^^
@@ -92,9 +92,9 @@ habit_pub.tg:1:1 parse ━━━━━━━━━━━━━━━━━━━
 
 fix: replace `pub` with `export`
   0..3: "pub" -> "export"
-habit_pub.tg:2:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_pub.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × `pub` is not togi syntax
+  × togi/habit-pub: `pub` is not togi syntax
   
     1 │ pub fn greet() = 1
   > 2 │ pub struct Point(x: Int, y: Int)
@@ -107,9 +107,9 @@ habit_pub.tg:2:1 parse ━━━━━━━━━━━━━━━━━━━
 
 fix: replace `pub` with `export`
   19..22: "pub" -> "export"
-habit_pub.tg:3:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_pub.tg:3:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × `pub` is not togi syntax
+  × togi/habit-pub: `pub` is not togi syntax
   
     1 │ pub fn greet() = 1
     2 │ pub struct Point(x: Int, y: Int)

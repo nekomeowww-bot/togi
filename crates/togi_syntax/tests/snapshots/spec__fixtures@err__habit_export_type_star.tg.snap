@@ -35,9 +35,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_export_type_star.tg
 
 ## Diagnostics
 
-habit_export_type_star.tg:1:8 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_export_type_star.tg:1:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × `export type` is not togi syntax
+  × togi/habit-export-type: `export type` is not togi syntax
   
   > 1 │ export type * from './shapes.tg'
       │        ^^^^
@@ -49,9 +49,9 @@ habit_export_type_star.tg:1:8 parse ━━━━━━━━━━━━━━�
 
 fix: drop `type`
   7..11: "type" -> ""
-habit_export_type_star.tg:2:8 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_export_type_star.tg:2:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × `export type` is not togi syntax
+  × togi/habit-export-type: `export type` is not togi syntax
   
     1 │ export type * from './shapes.tg'
   > 2 │ export type { Size } from './shape.tg'

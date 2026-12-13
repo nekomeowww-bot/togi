@@ -1,0 +1,88 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn wrap(r) = match r {\n  Ok(v) => { value: v }\n}\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_arm_record.tg
+---
+0: TOGI_MODULE@0..49
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..48
+    0: TOGI_FN_DECLARATION@0..48
+      0: (empty)
+      1: (empty)
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..7
+        0: IDENT@3..7 "wrap" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@7..11
+        0: L_PAREN@7..8 "(" [] []
+        1: TOGI_PARAMETER_LIST@8..9
+          0: TOGI_PARAMETER@8..9
+            0: TOGI_NAME@8..9
+              0: IDENT@8..9 "r" [] []
+            1: (empty)
+        2: R_PAREN@9..11 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@11..48
+        0: EQ@11..13 "=" [] [Whitespace(" ")]
+        1: TOGI_MATCH_EXPRESSION@13..48
+          0: MATCH_KW@13..19 "match" [] [Whitespace(" ")]
+          1: TOGI_PATH_EXPRESSION@19..21
+            0: TOGI_PATH_SEGMENT_LIST@19..21
+              0: TOGI_NAME@19..21
+                0: IDENT@19..21 "r" [] [Whitespace(" ")]
+            1: (empty)
+          2: L_CURLY@21..22 "{" [] []
+          3: TOGI_MATCH_ARM_LIST@22..46
+            0: TOGI_MATCH_ARM@22..46
+              0: TOGI_VARIANT_PATTERN@22..31
+                0: TOGI_PATH_SEGMENT_LIST@22..27
+                  0: TOGI_NAME@22..27
+                    0: IDENT@22..27 "Ok" [Newline("\n"), Whitespace("  ")] []
+                1: TOGI_VARIANT_PATTERN_ARGUMENTS@27..31
+                  0: L_PAREN@27..28 "(" [] []
+                  1: TOGI_VARIANT_PATTERN_FIELD_LIST@28..29
+                    0: TOGI_IDENTIFIER_PATTERN@28..29
+                      0: (empty)
+                      1: TOGI_NAME@28..29
+                        0: IDENT@28..29 "v" [] []
+                  2: R_PAREN@29..31 ")" [] [Whitespace(" ")]
+              1: (empty)
+              2: FAT_ARROW@31..34 "=>" [] [Whitespace(" ")]
+              3: TOGI_RECORD_EXPRESSION@34..46
+                0: L_CURLY@34..36 "{" [] [Whitespace(" ")]
+                1: TOGI_RECORD_MEMBER_LIST@36..45
+                  0: TOGI_RECORD_FIELD@36..45
+                    0: TOGI_NAME@36..41
+                      0: IDENT@36..41 "value" [] []
+                    1: COLON@41..43 ":" [] [Whitespace(" ")]
+                    2: TOGI_PATH_EXPRESSION@43..45
+                      0: TOGI_PATH_SEGMENT_LIST@43..45
+                        0: TOGI_NAME@43..45
+                          0: IDENT@43..45 "v" [] [Whitespace(" ")]
+                      1: (empty)
+                2: R_CURLY@45..46 "}" [] []
+              4: (empty)
+          4: R_CURLY@46..48 "}" [Newline("\n")] []
+  2: EOF@48..49 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_arm_record.tg:2:12 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-arm-record: a `{` after `=>` starts a block, not a record
+  
+    1 │ fn wrap(r) = match r {
+  > 2 │   Ok(v) => { value: v }
+      │            ^^^^^^^^^^^^
+    3 │ }
+    4 │ 
+  
+  i wrap the record in parentheses: `({ value: v })`
+  
+
+fix: wrap the record in parentheses
+  34..34: "" -> "("
+  46..46: "" -> ")"

@@ -46,9 +46,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/import_keyword_without_as.tg
 
 ## Diagnostics
 
-import_keyword_without_as.tg:1:10 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+import_keyword_without_as.tg:1:10 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × `default` is a keyword and needs a local name in an import
+  × togi/syntax: `default` is a keyword and needs a local name in an import
   
   > 1 │ import { default } from 'x'
       │          ^^^^^^^

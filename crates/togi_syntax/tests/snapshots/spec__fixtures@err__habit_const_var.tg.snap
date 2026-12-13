@@ -1,0 +1,62 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "const a = 1\nvar b = 2\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_const_var.tg
+---
+0: TOGI_MODULE@0..22
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..21
+    0: TOGI_LET_STATEMENT@0..11
+      0: LET_KW@0..6 "const" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@6..8
+        0: (empty)
+        1: TOGI_NAME@6..8
+          0: IDENT@6..8 "a" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@8..10 "=" [] [Whitespace(" ")]
+      4: TOGI_NUMBER_LITERAL_EXPRESSION@10..11
+        0: TOGI_NUMBER_LITERAL@10..11 "1" [] []
+      5: (empty)
+    1: TOGI_LET_STATEMENT@11..21
+      0: LET_KW@11..16 "var" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@16..18
+        0: (empty)
+        1: TOGI_NAME@16..18
+          0: IDENT@16..18 "b" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@18..20 "=" [] [Whitespace(" ")]
+      4: TOGI_NUMBER_LITERAL_EXPRESSION@20..21
+        0: TOGI_NUMBER_LITERAL@20..21 "2" [] []
+      5: (empty)
+  2: EOF@21..22 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_const_var.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-let-keyword: `const` is not togi syntax
+  
+  > 1 │ const a = 1
+      │ ^^^^^
+    2 │ var b = 2
+    3 │ 
+  
+  i declare with `let`: `let name = …` (`let mut name = …` when it changes)
+  
+
+fix: replace `const` with `let`
+  0..5: "const" -> "let"
+habit_const_var.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-let-keyword: `var` is not togi syntax
+  
+    1 │ const a = 1
+  > 2 │ var b = 2
+      │ ^^^
+    3 │ 
+  
+  i declare with `let`: `let name = …` (`let mut name = …` when it changes)
+  
+
+fix: replace `var` with `let`
+  12..15: "var" -> "let"

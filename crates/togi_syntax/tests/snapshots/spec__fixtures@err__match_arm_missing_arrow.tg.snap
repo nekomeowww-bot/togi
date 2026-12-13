@@ -58,14 +58,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/match_arm_missing_arrow.tg
 
 ## Diagnostics
 
-match_arm_missing_arrow.tg:2:5 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+match_arm_missing_arrow.tg:2:5 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected `=>` but instead found `'zero'`
+  × togi/syntax: expected `=>` but instead found `'zero'`
   
     1 │ fn sign(x) = match x {
   > 2 │   0 'zero'
       │     ^^^^^^
     3 │   _ => 'other'
     4 │ }
-  
-  i Remove 'zero'

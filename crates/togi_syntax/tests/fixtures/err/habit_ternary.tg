@@ -1,0 +1,1 @@
+let label = c ? 'a' : 'b'

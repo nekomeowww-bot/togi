@@ -51,9 +51,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/two_lets_on_one_line.tg
 
 ## Diagnostics
 
-two_lets_on_one_line.tg:2:13 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+two_lets_on_one_line.tg:2:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected a line break after the statement
+  × togi/syntax: expected a line break after the statement
   
     1 │ fn f() {
   > 2 │   let x = 1 let y = 2

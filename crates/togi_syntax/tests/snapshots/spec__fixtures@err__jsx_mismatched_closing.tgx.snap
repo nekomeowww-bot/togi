@@ -43,9 +43,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/jsx_mismatched_closing.tgx
 
 ## Diagnostics
 
-jsx_mismatched_closing.tgx:1:20 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+jsx_mismatched_closing.tgx:1:20 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected closing tag `</div>` but found `</span>`
+  × togi/syntax: expected closing tag `</div>` but found `</span>`
   
   > 1 │ fn view() = <div>hi</span>
       │                    ^^^^^^^

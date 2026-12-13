@@ -1,0 +1,42 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "let city = user?.city\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_optional_chain.tg
+---
+0: TOGI_MODULE@0..22
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..21
+    0: TOGI_LET_STATEMENT@0..21
+      0: LET_KW@0..4 "let" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@4..9
+        0: (empty)
+        1: TOGI_NAME@4..9
+          0: IDENT@4..9 "city" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@9..11 "=" [] [Whitespace(" ")]
+      4: TOGI_MEMBER_EXPRESSION@11..21
+        0: TOGI_PROPAGATE_EXPRESSION@11..16
+          0: TOGI_PATH_EXPRESSION@11..15
+            0: TOGI_PATH_SEGMENT_LIST@11..15
+              0: TOGI_NAME@11..15
+                0: IDENT@11..15 "user" [] []
+            1: (empty)
+          1: QUESTION@15..16 "?" [] []
+        1: DOT@16..17 "." [] []
+        2: TOGI_NAME@17..21
+          0: IDENT@17..21 "city" [] []
+        3: (empty)
+      5: (empty)
+  2: EOF@21..22 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_optional_chain.tg:1:16 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-optional-chain: `?.` is not optional chaining in togi
+  
+  > 1 │ let city = user?.city
+      │                ^
+    2 │ 
+  
+  i written without a space, `?.` is `?` (return from the function) followed by a member access; for optional access write `.map(fn(a) = a.field)` or use `match`

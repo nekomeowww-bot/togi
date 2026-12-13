@@ -1,5 +1,6 @@
 fn chain(x) = x.await.try?
 fn reversed(x) = x?.try.await
+fn awaited(x) = x?.await
 fn calls(x) = f(x)(y)[0].method::<Int>(1).field
 fn promise() = Promise.try(fn() = 1)
 fn keywordMembers(x) = x.type.match.new

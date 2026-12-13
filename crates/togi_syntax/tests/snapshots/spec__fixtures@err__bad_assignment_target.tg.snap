@@ -43,9 +43,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/bad_assignment_target.tg
 
 ## Diagnostics
 
-bad_assignment_target.tg:2:13 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+bad_assignment_target.tg:2:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected a name, member or index to assign to
+  × togi/syntax: expected a name, member or index to assign to
   
     1 │ fn f() {
   > 2 │   compute() = 1

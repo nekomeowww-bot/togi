@@ -49,9 +49,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_record_dotdot_spread.tg
 
 ## Diagnostics
 
-habit_record_dotdot_spread.tg:2:22 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_record_dotdot_spread.tg:2:22 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × `..` is not spread syntax in a record
+  × togi/habit-record-spread: `..` is not spread syntax in a record
   
     1 │ // Rust's record update habit; spread is JavaScript's `...` (ADR-0008).
   > 2 │ fn updated(base) = { ..base, b: 3 }

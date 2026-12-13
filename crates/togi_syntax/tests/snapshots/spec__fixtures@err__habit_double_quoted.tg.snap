@@ -65,9 +65,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_double_quoted.tg
 
 ## Diagnostics
 
-habit_double_quoted.tg:1:14 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_double_quoted.tg:1:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × double-quoted strings are not togi syntax
+  × togi/habit-string-quote: double-quoted strings are not togi syntax
   
   > 1 │ fn greet() = "hello"
       │              ^^^^^^^
@@ -80,9 +80,9 @@ habit_double_quoted.tg:1:14 parse ━━━━━━━━━━━━━━━�
 fix: rewrite the string with single quotes
   13..14: "\"" -> "'"
   19..20: "\"" -> "'"
-habit_double_quoted.tg:2:14 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_double_quoted.tg:2:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × double-quoted strings are not togi syntax
+  × togi/habit-string-quote: double-quoted strings are not togi syntax
   
     1 │ fn greet() = "hello"
   > 2 │ fn quote() = "it's fine"
@@ -97,9 +97,9 @@ fix: rewrite the string with single quotes
   34..35: "\"" -> "'"
   37..38: "'" -> "\\'"
   44..45: "\"" -> "'"
-habit_double_quoted.tg:3:21 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_double_quoted.tg:3:21 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × double-quoted strings are not togi syntax
+  × togi/habit-string-quote: double-quoted strings are not togi syntax
   
     1 │ fn greet() = "hello"
     2 │ fn quote() = "it's fine"

@@ -949,6 +949,9 @@ fn walk_type(
 }
 
 fn unknown_message(kind: &str, name: &str, suggestion: Option<String>) -> String {
+  // A name's text never carries trivia into a message (ADR-0008): the
+  // trimmed spelling is the only one ever spelled out.
+  let name = name.trim();
   suggestion.map_or_else(
     || format!("unknown {kind} `{name}`"),
     |suggestion| format!("unknown {kind} `{name}`; did you mean `{suggestion}`?"),
@@ -956,14 +959,19 @@ fn unknown_message(kind: &str, name: &str, suggestion: Option<String>) -> String
 }
 
 /// The closest candidate to `name` by edit distance, if close enough for a
-/// shorter typo to be plausible. Ties break towards the lexicographically
-/// smallest candidate, so suggestions are deterministic.
+/// typo to be plausible. The threshold is tight relative to the name
+/// length — a one-letter name never gets a suggestion, a short one only a
+/// one-edit neighbour — so unrelated short names (`var` → `Map`,
+/// `m` → `p`) are not suggested. Ties break towards the lexicographically
+/// smallest candidate, so suggestions are deterministic. Callers pass
+/// only same-namespace, same-kind candidates that themselves resolve.
 fn did_you_mean(name: &str, candidates: &BTreeSet<String>) -> Option<String> {
-  if name.is_empty() {
+  let name = name.trim();
+  let length = name.chars().count();
+  if length <= 1 {
     return None;
   }
-  let length = name.chars().count();
-  let threshold = if length < 3 { 1 } else { (length / 3).max(2) };
+  let threshold = if length <= 4 { 1 } else { 2 };
   let mut best: Option<(usize, &str)> = None;
   for candidate in candidates {
     let distance = edit_distance(name, candidate);
@@ -976,6 +984,22 @@ fn did_you_mean(name: &str, candidates: &BTreeSet<String>) -> Option<String> {
     }
   }
   best.map(|(_, candidate)| candidate.to_owned())
+}
+
+/// The one declared field `name` evidently means — by prefix either way
+/// (`h` → `height`) or by close edit distance (`wdith` → `width`) — or
+/// `None` when it matches none or several.
+fn matched_field(name: &str, declared: &[String]) -> Option<String> {
+  let mut matches: BTreeSet<String> = declared
+    .iter()
+    .filter(|field| field.starts_with(name) || name.starts_with(field.as_str()))
+    .cloned()
+    .collect();
+  let candidates: BTreeSet<String> = declared.iter().cloned().collect();
+  if let Some(suggestion) = did_you_mean(name, &candidates) {
+    matches.insert(suggestion);
+  }
+  (matches.len() == 1).then(|| matches.into_iter().next().expect("one match"))
 }
 
 fn edit_distance(left: &str, right: &str) -> usize {
@@ -2137,33 +2161,41 @@ impl Resolver<'_> {
   }
 
   /// Reports a pattern field of a multi-field constructor that does not
-  /// name its field (`togi/pattern-field`); the fix names the next
-  /// unassigned field, which is the field the positional reading used to
-  /// assign.
+  /// name its field (`togi/pattern-field`). A machine-applicable fix is
+  /// offered only when the binder matches exactly one declared field by
+  /// prefix or by close edit distance (`h` → `height`, `wdith` → `width`):
+  /// mapping binders by position would bake in the very bug this
+  /// diagnostic exists for. Otherwise the message lists the fields and
+  /// carries no fix.
   fn unnamed_pattern_field(
     &mut self,
     display: &str,
     bind_name: Option<&String>,
-    next_unassigned: Option<&(usize, String)>,
+    declared: &[String],
     range: TextRange,
   ) {
+    let fields = declared
+      .iter()
+      .map(|field| format!("`{field}`"))
+      .collect::<Vec<_>>()
+      .join(", ");
+    let matched = bind_name.and_then(|name| matched_field(name, declared));
     let mut diagnostic = bind_name.map_or_else(
       || {
-        let write = next_unassigned.map_or_else(String::new, |(_, field_name)| {
-          format!("; write `{field_name}: …`")
-        });
         Diagnostic::new(
           PATTERN_FIELD_CODE,
           format!(
-            "patterns for `{display}` must name the field when it has more than one field{write}"
+            "patterns for `{display}` must name the field when it has more \
+             than one field; fields are {fields}"
           ),
           range,
         )
       },
       |name| {
-        let write = next_unassigned.map_or_else(String::new, |(_, field_name)| {
-          format!("; name the field: `{field_name}: {name}`")
-        });
+        let write = matched.as_ref().map_or_else(
+          || format!("; fields are {fields}"),
+          |field_name| format!("; name the field: `{field_name}: {name}`"),
+        );
         Diagnostic::new(
           PATTERN_FIELD_CODE,
           format!("`{display}` has no field `{name}`{write}"),
@@ -2171,7 +2203,7 @@ impl Resolver<'_> {
         )
       },
     );
-    if let Some((_, field_name)) = next_unassigned {
+    if let Some(field_name) = matched {
       diagnostic = diagnostic.with_fix(Fix {
         message: format!("name the field: `{field_name}: …`"),
         edits: vec![TextEdit {
@@ -2204,11 +2236,6 @@ impl Resolver<'_> {
     let mut fields = Vec::new();
     for field in written {
       let sub_range = self.pattern_range(field.pattern);
-      // The next declared field nobody has claimed, with its name.
-      let next_unassigned = assigned
-        .iter()
-        .position(|done| !*done)
-        .and_then(|index| target.fields[index].clone().map(|name| (index, name)));
       let bind_name = pattern_bind_name(body, field.pattern);
       let is_wildcard = matches!(
         body.patterns.get(index_of_pattern(field.pattern)),
@@ -2232,12 +2259,8 @@ impl Resolver<'_> {
             .position(|field_name| field_name.as_deref() == Some(name))
         });
         if picky && named_index.is_none() && !is_wildcard {
-          self.unnamed_pattern_field(
-            &display,
-            bind_name.as_ref(),
-            next_unassigned.as_ref(),
-            sub_range,
-          );
+          let declared: Vec<String> = target.fields.iter().filter_map(Clone::clone).collect();
+          self.unnamed_pattern_field(&display, bind_name.as_ref(), &declared, sub_range);
         }
         let index = named_index
           .filter(|index| !assigned[*index])

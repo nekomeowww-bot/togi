@@ -1,0 +1,74 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "async fn wait(ms: Int) {\n  delayed(ms).await\n}\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_async_fn.tg
+---
+0: TOGI_MODULE@0..47
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..46
+    0: TOGI_FN_DECLARATION@0..46
+      0: (empty)
+      1: (empty)
+      2: FN_KW@0..8 " fn" [Skipped("async")] []
+      3: (empty)
+      4: TOGI_NAME@8..13
+        0: IDENT@8..13 " wait" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@13..22
+        0: L_PAREN@13..14 "(" [] []
+        1: TOGI_PARAMETER_LIST@14..21
+          0: TOGI_PARAMETER@14..21
+            0: TOGI_NAME@14..16
+              0: IDENT@14..16 "ms" [] []
+            1: TOGI_TYPE_ANNOTATION@16..21
+              0: COLON@16..17 ":" [] []
+              1: TOGI_REFERENCE_TYPE@17..21
+                0: TOGI_TYPE_NAME_LIST@17..21
+                  0: TOGI_NAME@17..21
+                    0: IDENT@17..21 " Int" [] []
+                1: (empty)
+        2: R_PAREN@21..22 ")" [] []
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_BLOCK_EXPRESSION@22..46
+        0: L_CURLY@22..24 " {" [] []
+        1: TOGI_STATEMENT_LIST@24..44
+          0: TOGI_EXPRESSION_STATEMENT@24..44
+            0: TOGI_AWAIT_EXPRESSION@24..44
+              0: TOGI_CALL_EXPRESSION@24..38
+                0: TOGI_PATH_EXPRESSION@24..34
+                  0: TOGI_PATH_SEGMENT_LIST@24..34
+                    0: TOGI_NAME@24..34
+                      0: IDENT@24..34 "\n  delayed" [] []
+                  1: (empty)
+                1: TOGI_CALL_ARGUMENTS@34..38
+                  0: L_PAREN@34..35 "(" [] []
+                  1: TOGI_ARGUMENT_LIST@35..37
+                    0: TOGI_PATH_EXPRESSION@35..37
+                      0: TOGI_PATH_SEGMENT_LIST@35..37
+                        0: TOGI_NAME@35..37
+                          0: IDENT@35..37 "ms" [] []
+                      1: (empty)
+                  2: R_PAREN@37..38 ")" [] []
+              1: DOT@38..39 "." [] []
+              2: AWAIT_KW@39..44 "await" [] []
+        2: R_CURLY@44..46 "\n}" [] []
+  2: EOF@46..47 "\n" [] []
+
+## Diagnostics
+
+habit_async_fn.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-async: `async` is not togi syntax
+  
+  > 1 │ async fn wait(ms: Int) {
+      │ ^^^^^
+    2 │   delayed(ms).await
+    3 │ }
+  
+  i a function is async when it awaits: drop `async`, write `fn name() { … }`, and use `.await` inside
+  
+
+fix: drop `async`
+  0..5: "async" -> ""

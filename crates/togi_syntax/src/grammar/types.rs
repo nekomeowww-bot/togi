@@ -16,6 +16,7 @@ use biome_parser::{
 };
 
 use super::{
+  expect_closing_brace,
   expression::diagnose_foreign_string_literal,
   list::Delimited,
   parse_expression,
@@ -65,6 +66,13 @@ fn parse_refinement_type(p: &mut TogiParser) -> ParsedSyntax {
 }
 
 fn parse_primary_type(p: &mut TogiParser) -> ParsedSyntax {
+  // `boolean` / `void` / `null` are the TS spellings: diagnosed at the name
+  // with a fix to the togi type (the reference type still parses).
+  let habit_name = (p.at(IDENT)
+    && matches!(p.cur_text(), "boolean" | "void" | "null")
+    && p.lookahead(1) != T![.]
+    && p.lookahead(1) != T![<])
+  .then(|| (p.cur_range(), p.cur_text().to_owned()));
   let parsed = match p.cur() {
     IDENT => parse_reference_type(p),
     T!['{'] => parse_record_type(p),
@@ -80,6 +88,76 @@ fn parse_primary_type(p: &mut TogiParser) -> ParsedSyntax {
     },
     _ => return Absent,
   };
+  if let Some((range, name)) = habit_name {
+    let (replacement, hint) = match name.as_str() {
+      "boolean" => ("Bool", "write `Bool`"),
+      "void" => ("()", "write `()` when there is no return value"),
+      _ => ("None", "write `None` for an absent `Option` value"),
+    };
+    p.error(
+      p.err_builder(format!("`{name}` is not a togi type"), range)
+        .with_hint(hint),
+    );
+    p.add_fix(range, Fix {
+      message: format!("replace `{name}` with `{replacement}`"),
+      edits: vec![TextEdit {
+        range,
+        replacement: replacement.to_owned(),
+      }],
+    });
+  }
+  // `T[]` and `T?` are the TS spellings of `Array<T>` and `Option<T>`: the
+  // brackets stay flat under the enclosing node, with a fix that wraps the
+  // type it follows.
+  loop {
+    let type_start = parsed.range(p).start();
+    if p.at(T!['[']) && p.lookahead(1) == T![']'] {
+      let open = p.cur_range();
+      p.bump(T!['[']);
+      let close = p.cur_range();
+      p.bump(T![']']);
+      let range = biome_rowan::TextRange::new(open.start(), close.end());
+      p.error(
+        p.err_builder("`[]` after a type is not togi syntax", range)
+          .with_hint("write `Array<T>`: `Array<Int>`"),
+      );
+      p.add_fix(range, Fix {
+        message: "rewrite `T[]` as `Array<T>`".to_owned(),
+        edits: vec![
+          TextEdit {
+            range: biome_rowan::TextRange::empty(type_start),
+            replacement: "Array<".to_owned(),
+          },
+          TextEdit {
+            range,
+            replacement: ">".to_owned(),
+          },
+        ],
+      });
+    } else if p.at(T![?]) {
+      let range = p.cur_range();
+      p.bump(T![?]);
+      p.error(
+        p.err_builder("`?` after a type is not togi syntax", range)
+          .with_hint("write `Option<T>`: `Option<String>`"),
+      );
+      p.add_fix(range, Fix {
+        message: "rewrite `T?` as `Option<T>`".to_owned(),
+        edits: vec![
+          TextEdit {
+            range: biome_rowan::TextRange::empty(type_start),
+            replacement: "Option<".to_owned(),
+          },
+          TextEdit {
+            range,
+            replacement: ">".to_owned(),
+          },
+        ],
+      });
+    } else {
+      break;
+    }
+  }
   Present(parsed)
 }
 
@@ -126,6 +204,7 @@ pub fn parse_type_arguments(p: &mut TogiParser) {
 /// `{ name: String, email: Option<String> }`
 fn parse_record_type(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
+  let open_range = p.cur_range();
   p.bump(T!['{']);
   p.with_newlines(false, |p| {
     p.with_pipe_parameters(false, |p| {
@@ -139,7 +218,7 @@ fn parse_record_type(p: &mut TogiParser) -> CompletedMarker {
       .parse_list(p);
     });
   });
-  p.expect(T!['}']);
+  expect_closing_brace(p, open_range);
   m.complete(p, TOGI_RECORD_TYPE)
 }
 
@@ -237,8 +316,28 @@ fn parse_function_type(p: &mut TogiParser) -> CompletedMarker {
   m.complete(p, TOGI_FUNCTION_TYPE)
 }
 
-/// `-> Type`
+/// `-> Type`. A `: Type` (the TS habit) is remapped to `->` under a
+/// diagnostic whose fix rewrites it.
 pub fn parse_return_type(p: &mut TogiParser) -> ParsedSyntax {
+  if p.at(T![:]) {
+    let m = p.start();
+    let range = p.cur_range();
+    p.bump_remap(T![->]);
+    parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
+    let completed = m.complete(p, TOGI_RETURN_TYPE);
+    p.error(
+      p.err_builder("expected `->` for a return type, not `:`", range)
+        .with_hint("return types use `-> Type`: `fn name() -> Int = …`"),
+    );
+    p.add_fix(range, Fix {
+      message: "replace `:` with `->`".to_owned(),
+      edits: vec![TextEdit {
+        range,
+        replacement: "->".to_owned(),
+      }],
+    });
+    return Present(completed);
+  }
   if !p.at(T![->]) {
     return Absent;
   }

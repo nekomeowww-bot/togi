@@ -73,9 +73,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_impl_block.tg
 
 ## Diagnostics
 
-habit_impl_block.tg:2:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_impl_block.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi has no `impl` blocks
+  × togi/habit-impl: togi has no `impl` blocks
   
     1 │ struct Point(x: Int, y: Int)
   > 2 │ impl Point {

@@ -52,9 +52,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_attribute_equals.tg
 
 ## Diagnostics
 
-habit_attribute_equals.tg:2:24 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+habit_attribute_equals.tg:2:24 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × expected `:` for a named attribute argument, not `=`
+  × togi/habit-attribute-equals: expected `:` for a named attribute argument, not `=`
   
     1 │ // Named attribute arguments use `:` (ADR-0009); Rust's `=` gets a fix.
   > 2 │ #[allow(unused, reason = 'demonstration')]

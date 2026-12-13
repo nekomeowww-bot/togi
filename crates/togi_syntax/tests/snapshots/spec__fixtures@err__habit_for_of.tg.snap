@@ -1,0 +1,63 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "for x of xs {\n  console.log(x)\n}\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_for_of.tg
+---
+0: TOGI_MODULE@0..33
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..32
+    0: TOGI_FOR_STATEMENT@0..32
+      0: FOR_KW@0..4 "for" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@4..6
+        0: (empty)
+        1: TOGI_NAME@4..6
+          0: IDENT@4..6 "x" [] [Whitespace(" ")]
+      2: IN_KW@6..9 "of" [] [Whitespace(" ")]
+      3: TOGI_PATH_EXPRESSION@9..12
+        0: TOGI_PATH_SEGMENT_LIST@9..12
+          0: TOGI_NAME@9..12
+            0: IDENT@9..12 "xs" [] [Whitespace(" ")]
+        1: (empty)
+      4: TOGI_BLOCK_EXPRESSION@12..32
+        0: L_CURLY@12..13 "{" [] []
+        1: TOGI_STATEMENT_LIST@13..30
+          0: TOGI_EXPRESSION_STATEMENT@13..30
+            0: TOGI_CALL_EXPRESSION@13..30
+              0: TOGI_MEMBER_EXPRESSION@13..27
+                0: TOGI_PATH_EXPRESSION@13..23
+                  0: TOGI_PATH_SEGMENT_LIST@13..23
+                    0: TOGI_NAME@13..23
+                      0: IDENT@13..23 "console" [Newline("\n"), Whitespace("  ")] []
+                  1: (empty)
+                1: DOT@23..24 "." [] []
+                2: TOGI_NAME@24..27
+                  0: IDENT@24..27 "log" [] []
+                3: (empty)
+              1: TOGI_CALL_ARGUMENTS@27..30
+                0: L_PAREN@27..28 "(" [] []
+                1: TOGI_ARGUMENT_LIST@28..29
+                  0: TOGI_PATH_EXPRESSION@28..29
+                    0: TOGI_PATH_SEGMENT_LIST@28..29
+                      0: TOGI_NAME@28..29
+                        0: IDENT@28..29 "x" [] []
+                    1: (empty)
+                2: R_PAREN@29..30 ")" [] []
+        2: R_CURLY@30..32 "}" [Newline("\n")] []
+  2: EOF@32..33 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_for_of.tg:1:7 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-for-of: expected `in` in a `for` loop, not `of`
+  
+  > 1 │ for x of xs {
+      │       ^^
+    2 │   console.log(x)
+    3 │ }
+  
+  i iterate with `in`: `for x in xs`
+  
+
+fix: replace `of` with `in`
+  6..8: "of" -> "in"

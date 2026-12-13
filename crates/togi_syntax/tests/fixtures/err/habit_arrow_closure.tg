@@ -1,0 +1,3 @@
+let xs = [1, 2, 3]
+let a = xs.map(x => x * 2)
+let b = xs.map((x) => x + 1)

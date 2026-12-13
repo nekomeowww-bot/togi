@@ -29,9 +29,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/unterminated_comment.tg
 
 ## Diagnostics
 
-unterminated_comment.tg:2:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+unterminated_comment.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × unterminated block comment
+  × togi/syntax: unterminated block comment
   
     1 │ fn a() = 1
   > 2 │ /* never closed

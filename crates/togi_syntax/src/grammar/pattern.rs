@@ -23,6 +23,7 @@ use biome_parser::{
 };
 
 use super::{
+  expect_closing_brace,
   expression::{diagnose_foreign_string_literal, parse_path_segment_list},
   list::Delimited,
   parse_name,
@@ -243,6 +244,7 @@ fn parse_variant_pattern_field(p: &mut TogiParser) -> ParsedSyntax {
 /// `{ name, name: renamed, .. }`
 fn parse_record_pattern(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
+  let open_range = p.cur_range();
   p.bump(T!['{']);
   p.with_newlines(false, |p| {
     Delimited {
@@ -254,7 +256,7 @@ fn parse_record_pattern(p: &mut TogiParser) -> CompletedMarker {
     }
     .parse_list(p);
   });
-  p.expect(T!['}']);
+  expect_closing_brace(p, open_range);
   m.complete(p, TOGI_RECORD_PATTERN)
 }
 

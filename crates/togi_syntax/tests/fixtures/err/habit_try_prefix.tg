@@ -1,0 +1,1 @@
+let v = try JSON.parse('1')

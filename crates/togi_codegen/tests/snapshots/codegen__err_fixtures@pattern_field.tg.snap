@@ -5,7 +5,7 @@ input_file: crates/togi_codegen/tests/fixtures/err/pattern_field.tg
 ---
 pattern_field.tg:7:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi/pattern-field: `Shape::Rect` has no field `h`; name the field: `width: h`
+  × togi/pattern-field: `Shape::Rect` has no field `h`; name the field: `height: h`
   
     6 │ fn heightOf(s) = match s {
   > 7 │   Rect(h, w) => h
@@ -13,12 +13,12 @@ pattern_field.tg:7:8 ━━━━━━━━━━━━━━━━━━━�
     8 │   _ => 0
     9 │ }
   
-  i fix: name the field: `width: …`
+  i fix: name the field: `height: …`
   
 
 pattern_field.tg:7:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi/pattern-field: `Shape::Rect` has no field `w`; name the field: `height: w`
+  × togi/pattern-field: `Shape::Rect` has no field `w`; name the field: `width: w`
   
     6 │ fn heightOf(s) = match s {
   > 7 │   Rect(h, w) => h
@@ -26,4 +26,4 @@ pattern_field.tg:7:11 ━━━━━━━━━━━━━━━━━━━�
     8 │   _ => 0
     9 │ }
   
-  i fix: name the field: `height: …`
+  i fix: name the field: `width: …`

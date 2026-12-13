@@ -29,9 +29,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/unknown_string_escape.tg
 
 ## Diagnostics
 
-unknown_string_escape.tg:2:17 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+unknown_string_escape.tg:2:17 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × unknown escape `\d` in a string
+  × togi/syntax: unknown escape `\d` in a string
   
     1 │ // An unknown escape is an error (ADR-0008); write `\\d` for a regex digit.
   > 2 │ fn pattern() = '\d+'
