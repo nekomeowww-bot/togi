@@ -1,0 +1,5 @@
+export fn triple(n) = n * 3
+
+let offsetValue = 100
+
+export { offsetValue as offset }

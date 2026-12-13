@@ -15,8 +15,12 @@ pub use crate::diagnostic::{
   ASSIGN_TO_IMMUTABLE_CODE,
   DUPLICATE_ITEM_CODE,
   Diagnostic,
+  EXPORT_STAR_CLASH_CODE,
+  IMPORT_CYCLE_CODE,
+  MISSING_EXPORT_CODE,
   RelatedLocation,
   TAG_FIELD_CLASH_CODE,
+  UNRESOLVED_MODULE_CODE,
   UNRESOLVED_NAME_CODE,
   UNRESOLVED_TYPE_CODE,
   UNSUPPORTED_CODE,
@@ -120,6 +124,24 @@ pub fn parse(db: &dyn Db, file: SourceFile) -> ParsedFile {
     .map(Diagnostic::from_syntax)
     .collect();
   ParsedFile { root, diagnostics }
+}
+
+/// The file of `package` whose package-relative path equals `path`, if
+/// the package has one. Module resolution looks every relative `.tg`
+/// specifier up through this query, so an edit to one file never re-runs
+/// the lookup for another: the package input itself is unchanged by a
+/// text edit.
+#[salsa::tracked(returns(clone))]
+#[allow(
+  clippy::needless_pass_by_value,
+  reason = "salsa tracked queries take owned arguments"
+)]
+pub fn package_file(db: &dyn Db, package: Package, path: String) -> Option<SourceFile> {
+  package
+    .files(db)
+    .iter()
+    .find(|file| file.path(db) == path.as_str())
+    .copied()
 }
 
 /// Crate name.

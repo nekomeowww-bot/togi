@@ -49,6 +49,11 @@ AnyTogiItem =
   | TogiEnumDeclaration
   | TogiTypeAliasDeclaration
   | TogiLetStatement
+  | TogiForStatement
+  | TogiWhileStatement
+  | TogiReturnStatement
+  | TogiBreakStatement
+  | TogiContinueStatement
   | TogiAssignmentStatement
   | TogiExpressionStatement
   | TogiEffectDeclaration

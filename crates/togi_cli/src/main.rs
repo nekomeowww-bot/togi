@@ -1,8 +1,9 @@
 //! The `togi` compiler CLI.
 
 use std::{
+  collections::BTreeSet,
   fs,
-  path::{Path, PathBuf},
+  path::{Component, Path, PathBuf},
   process::ExitCode,
 };
 
@@ -24,13 +25,15 @@ enum Command {
     /// The file to parse.
     file: PathBuf,
   },
-  /// Compile a `.tg` file to JavaScript. Diagnostics go to stderr; the exit
-  /// code is 1 when there are any, 2 on usage or I/O errors.
+  /// Compile a `.tg` file (or a package directory: every `.tg` file under
+  /// `src/`, mirrored into `dist/`) to JavaScript. Diagnostics go to
+  /// stderr; the exit code is 1 when there are any (and nothing is
+  /// written), 2 on usage or I/O errors.
   Build {
-    /// The `.tg` file to compile.
-    file: PathBuf,
-    /// Write `<name>.js` (and its source map) here instead of next to the
-    /// source file.
+    /// The `.tg` file, or the package directory, to build.
+    path: PathBuf,
+    /// Write output here instead of next to the source file (single-file
+    /// builds) or `dist/` (directory builds).
     #[arg(long)]
     out_dir: Option<PathBuf>,
   },
@@ -39,11 +42,264 @@ enum Command {
 fn main() -> ExitCode {
   match Cli::parse().command {
     Command::Parse { file } => parse_file(&file),
-    Command::Build { file, out_dir } => build_file(&file, out_dir.as_deref()),
+    Command::Build { path, out_dir } => build(&path, out_dir.as_deref()),
   }
 }
 
-fn build_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
+fn build(path: &Path, out_dir: Option<&Path>) -> ExitCode {
+  if path.is_dir() {
+    build_package_dir(path, out_dir)
+  } else {
+    build_single_file(path, out_dir)
+  }
+}
+
+/// One source file read from disk, with its package-relative path.
+struct DiskFile {
+  rel: String,
+  text: String,
+  kind: FileKind,
+}
+
+/// Every `.tg`/`.tgx` file under `root`, recursively, sorted by
+/// package-relative (`/`-separated) path. An unreadable file is an I/O
+/// error (exit 2 at the caller).
+fn collect_disk_files(root: &Path) -> Result<Vec<DiskFile>, (PathBuf, std::io::Error)> {
+  fn walk(
+    base: &Path,
+    current: &Path,
+    out: &mut Vec<(String, PathBuf)>,
+  ) -> Result<(), (PathBuf, std::io::Error)> {
+    let entries = fs::read_dir(current).map_err(|error| (current.to_path_buf(), error))?;
+    let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+      if path.is_dir() {
+        walk(base, &path, out)?;
+      } else if path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| FileKind::from_extension(ext).is_some())
+      {
+        let rel = path
+          .strip_prefix(base)
+          .unwrap_or(&path)
+          .to_string_lossy()
+          .replace('\\', "/");
+        out.push((rel, path));
+      }
+    }
+    Ok(())
+  }
+  let mut found = Vec::new();
+  walk(root, root, &mut found)?;
+  found.sort();
+  let mut files = Vec::new();
+  for (rel, path) in found {
+    let text = fs::read_to_string(&path).map_err(|error| (path.clone(), error))?;
+    let kind = path
+      .extension()
+      .and_then(|ext| ext.to_str())
+      .and_then(FileKind::from_extension)
+      .expect("collect_disk_files only keeps .tg/.tgx files");
+    files.push(DiskFile { rel, text, kind });
+  }
+  Ok(files)
+}
+
+/// Prints every diagnostic of every file (in path order) to stderr and
+/// reports whether any existed.
+fn report_diagnostics(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+) -> bool {
+  let mut any = false;
+  for (disk, file) in files.iter().zip(file_ids) {
+    let diagnostics = togi_hir::module_diagnostics(db, package, *file);
+    if !diagnostics.is_empty() {
+      any = true;
+    }
+    for diagnostic in &diagnostics {
+      eprint!("{}", diagnostic.render(&disk.rel, &disk.text));
+    }
+  }
+  any
+}
+
+fn write_output(path: &Path, contents: &str) -> Result<(), std::io::Error> {
+  if let Some(parent) = path.parent() {
+    fs::create_dir_all(parent)?;
+  }
+  fs::write(path, contents)
+}
+
+fn build_package_dir(dir: &Path, out_dir: Option<&Path>) -> ExitCode {
+  let src = dir.join("src");
+  if !src.is_dir() {
+    eprintln!("error: {} has no src/ directory to build", dir.display());
+    return ExitCode::from(2);
+  }
+  let files = match collect_disk_files(&src) {
+    Ok(files) => files,
+    Err((path, error)) => {
+      eprintln!("error: cannot read {}: {error}", path.display());
+      return ExitCode::from(2);
+    },
+  };
+  if files.is_empty() {
+    eprintln!("error: no .tg files under {}", src.display());
+    return ExitCode::from(2);
+  }
+  let db = togi_db::Database::default();
+  let file_ids: Vec<togi_db::SourceFile> = files
+    .iter()
+    .map(|file| togi_db::SourceFile::new(&db, file.rel.clone(), file.text.clone(), file.kind))
+    .collect();
+  let package = togi_db::Package::new(&db, String::new(), file_ids.clone());
+  // Nothing is written while any diagnostic exists anywhere in the package.
+  if report_diagnostics(&db, package, &files, &file_ids) {
+    return ExitCode::FAILURE;
+  }
+  let out_root = out_dir.map_or_else(|| dir.join("dist"), Path::to_path_buf);
+  for (disk, file) in files.iter().zip(&file_ids) {
+    let emitted = togi_codegen::emit_js(&db, package, *file);
+    let (Some(code), Some(source_map)) = (emitted.code, emitted.source_map) else {
+      eprintln!(
+        "error: internal error: emission produced no code for {}",
+        disk.rel
+      );
+      return ExitCode::from(2);
+    };
+    let rel_path = Path::new(&disk.rel);
+    let js_path = out_root.join(rel_path.with_extension("js"));
+    if let Err(error) = write_output(&js_path, &code) {
+      eprintln!("error: cannot write {}: {error}", js_path.display());
+      return ExitCode::from(2);
+    }
+    let map_path = out_root.join(rel_path.with_extension("js.map"));
+    if let Err(error) = write_output(&map_path, &source_map) {
+      eprintln!("error: cannot write {}: {error}", map_path.display());
+      return ExitCode::from(2);
+    }
+  }
+  ExitCode::SUCCESS
+}
+
+/// Folds `.`/`..` components lexically (no filesystem access).
+fn normalize_path(path: &Path) -> PathBuf {
+  let mut absolute = false;
+  let mut parts: Vec<std::ffi::OsString> = Vec::new();
+  for component in path.components() {
+    match component {
+      Component::RootDir | Component::Prefix(_) => {
+        absolute = true;
+      },
+      Component::ParentDir =>
+        if parts.last().is_some_and(|last| last != "..") {
+          parts.pop();
+        } else if !absolute {
+          parts.push(std::ffi::OsString::from(".."));
+        },
+      Component::CurDir => {},
+      Component::Normal(part) => parts.push(part.to_owned()),
+    }
+  }
+  let mut out = if absolute {
+    PathBuf::from("/")
+  } else {
+    PathBuf::new()
+  };
+  out.extend(parts);
+  if out.as_os_str().is_empty() {
+    out.push(".");
+  }
+  out
+}
+
+fn absolute_normalized(path: &Path) -> PathBuf {
+  if path.is_absolute() {
+    normalize_path(path)
+  } else {
+    normalize_path(&std::env::current_dir().unwrap_or_default().join(path))
+  }
+}
+
+/// The files of a single-file build's package: the entry plus every
+/// `.tg` module it (transitively) names relatively, discovered
+/// breadth-first from the entry's imports and re-exports. A named file
+/// that cannot be read is an I/O error (exit 2 at the caller); a named
+/// file that does not exist is left to module resolution to report.
+fn discover_single_package(
+  db: &togi_db::Database,
+  entry_rel: &str,
+  entry_abs: &Path,
+  entry_dir: &Path,
+  source: String,
+  file_kind: FileKind,
+) -> Result<(Vec<DiskFile>, Vec<togi_db::SourceFile>), ExitCode> {
+  let mut disk_files: Vec<DiskFile> = Vec::new();
+  let mut file_ids: Vec<togi_db::SourceFile> = Vec::new();
+  let mut seen: BTreeSet<PathBuf> = BTreeSet::from([entry_abs.to_path_buf()]);
+  let mut queue: Vec<(String, PathBuf, String, FileKind)> = vec![(
+    entry_rel.to_owned(),
+    entry_abs.to_path_buf(),
+    source,
+    file_kind,
+  )];
+  while let Some((rel, _abs, text, kind)) = queue.first().cloned() {
+    queue.remove(0);
+    let source_id = togi_db::SourceFile::new(db, rel.clone(), text.clone(), kind);
+    let tree = togi_hir::module_item_tree(db, source_id);
+    disk_files.push(DiskFile {
+      rel: rel.clone(),
+      text,
+      kind,
+    });
+    file_ids.push(source_id);
+    for item in &tree.items {
+      let specifier = match item {
+        togi_hir::Item::Import(item) => item.source.as_deref(),
+        togi_hir::Item::ExportNamed(item) => item.source.as_deref(),
+        togi_hir::Item::ExportAll(item) => item.source.as_deref(),
+        _ => None,
+      };
+      let Some(specifier) = specifier else {
+        continue;
+      };
+      let Some(target_rel) = togi_hir::resolve_togi_specifier(&rel, specifier) else {
+        continue;
+      };
+      let target_abs = normalize_path(&entry_dir.join(&target_rel));
+      if seen.contains(&target_abs) {
+        continue;
+      }
+      let Some(target_kind) = target_abs
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(FileKind::from_extension)
+      else {
+        continue;
+      };
+      if !target_abs.is_file() {
+        continue;
+      }
+      let target_text = match fs::read_to_string(&target_abs) {
+        Ok(text) => text,
+        Err(error) => {
+          eprintln!("error: cannot read {}: {error}", target_abs.display());
+          return Err(ExitCode::from(2));
+        },
+      };
+      seen.insert(target_abs.clone());
+      queue.push((target_rel, target_abs, target_text, target_kind));
+    }
+  }
+  Ok((disk_files, file_ids))
+}
+
+fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
   let Some(file_kind) = file
     .extension()
     .and_then(|it| it.to_str())
@@ -59,28 +315,48 @@ fn build_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
       return ExitCode::from(2);
     },
   };
-  // Package-relative path: diagnostics and source maps name the file by its
-  // file name only, never by a host path.
-  let file_name = file
+  let entry_abs = absolute_normalized(file);
+  let entry_dir = entry_abs
+    .parent()
+    .map_or_else(|| PathBuf::from("/"), Path::to_path_buf);
+  let entry_rel = file
     .file_name()
     .and_then(|name| name.to_str())
     .unwrap_or("main.tg")
     .to_owned();
-  let db = togi_db::Database::default();
-  let source_file = togi_db::SourceFile::new(&db, file_name.clone(), source.clone(), file_kind);
-  // A single file is a one-file package (ADR-0035 inputs).
-  let _package = togi_db::Package::new(&db, String::new(), vec![source_file]);
 
-  let diagnostics = togi_hir::module_diagnostics(&db, source_file);
-  if !diagnostics.is_empty() {
-    for diagnostic in &diagnostics {
-      eprint!("{}", diagnostic.render(&file_name, &source));
-    }
+  // Only the entry is emitted (next to its source); the rest of the
+  // package exists so its imports resolve and check.
+  let db = togi_db::Database::default();
+  let (disk_files, file_ids) =
+    match discover_single_package(&db, &entry_rel, &entry_abs, &entry_dir, source, file_kind) {
+      Ok(found) => found,
+      Err(code) => return code,
+    };
+  // Deterministic diagnostic order (the entry's own name is its file name).
+  let mut order: Vec<usize> = (0 .. disk_files.len()).collect();
+  order.sort_by(|a, b| disk_files[*a].rel.cmp(&disk_files[*b].rel).then(a.cmp(b)));
+  let sorted_files: Vec<DiskFile> = order
+    .iter()
+    .map(|i| DiskFile {
+      rel: disk_files[*i].rel.clone(),
+      text: disk_files[*i].text.clone(),
+      kind: disk_files[*i].kind,
+    })
+    .collect();
+  let sorted_ids: Vec<togi_db::SourceFile> = order.iter().map(|i| file_ids[*i]).collect();
+  let package = togi_db::Package::new(&db, String::new(), sorted_ids.clone());
+  let entry_id = sorted_ids
+    .iter()
+    .find(|id| id.path(&db) == entry_rel.as_str())
+    .copied()
+    .expect("the entry file is always in its own package");
+  if report_diagnostics(&db, package, &sorted_files, &sorted_ids) {
     return ExitCode::FAILURE;
   }
-  let togi_codegen::EmitOutput { code, source_map } = togi_codegen::emit_js(&db, source_file);
-  let Some(code) = code else {
-    eprintln!("error: internal error: emission produced no code for {file_name}");
+  let emitted = togi_codegen::emit_js(&db, package, entry_id);
+  let Some(code) = emitted.code else {
+    eprintln!("error: internal error: emission produced no code for {entry_rel}");
     return ExitCode::from(2);
   };
   let out_dir = out_dir.map_or_else(
@@ -91,22 +367,18 @@ fn build_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
     },
     Path::to_path_buf,
   );
-  if let Err(error) = fs::create_dir_all(&out_dir) {
-    eprintln!("error: cannot create {}: {error}", out_dir.display());
-    return ExitCode::from(2);
-  }
   let stem = file
     .file_stem()
     .and_then(|name| name.to_str())
     .unwrap_or("main");
   let js_path = out_dir.join(format!("{stem}.js"));
-  if let Err(error) = fs::write(&js_path, &code) {
+  if let Err(error) = write_output(&js_path, &code) {
     eprintln!("error: cannot write {}: {error}", js_path.display());
     return ExitCode::from(2);
   }
-  if let Some(source_map) = source_map {
+  if let Some(source_map) = emitted.source_map {
     let map_path = out_dir.join(format!("{stem}.js.map"));
-    if let Err(error) = fs::write(&map_path, source_map) {
+    if let Err(error) = write_output(&map_path, &source_map) {
       eprintln!("error: cannot write {}: {error}", map_path.display());
       return ExitCode::from(2);
     }

@@ -1,0 +1,26 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "--- a.tg\nimport { bFn } from './b.tg'\n\nexport fn aFn() = bFn()\n\n--- b.tg\nimport { aFn } from './a.tg'\n\nexport fn bFn() = aFn()\n"
+---
+## a.tg
+
+a.tg:1:21 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/import-cycle: import cycle among togi modules: a.tg -> b.tg -> a.tg
+  
+  > 1 │ import { bFn } from './b.tg'
+      │                     ^^^^^^^^
+    2 │ 
+    3 │ export fn aFn() = bFn()
+  
+
+## b.tg
+
+b.tg:1:21 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/import-cycle: import cycle among togi modules: b.tg -> a.tg -> b.tg
+  
+  > 1 │ import { aFn } from './a.tg'
+      │                     ^^^^^^^^
+    2 │ 
+    3 │ export fn bFn() = aFn()

@@ -1,0 +1,3 @@
+import { thing } from './nope.tg'
+
+console.log(thing)

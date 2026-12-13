@@ -54,6 +54,11 @@ const ITEM_START: TokenSet<TogiSyntaxKind> = token_set![
   T![import],
   T![export],
   T![let],
+  T![for],
+  T![while],
+  T![return],
+  T![break],
+  T![continue],
   T![if],
   T![new],
   T![unsafe],
@@ -355,14 +360,13 @@ fn diagnose_pub(p: &mut TogiParser) {
   });
 }
 
-/// A top-level `let`, assignment or expression statement: module-level code
-/// runs as in JavaScript (`app.get(...)`, ADR-0018), reusing the block
-/// statement nodes. `return` and `for` stay block-only.
+/// A top-level statement: module-level code runs as in JavaScript
+/// (`app.get(...)`, ADR-0018), reusing the block statement nodes — `let`,
+/// `for`/`while`, assignment and expression statements, and (so the
+/// semantic stage can reject them with a diagnostic rather than a parse
+/// error) `return`, `break` and `continue`.
 fn parse_top_level_statement(p: &mut TogiParser) -> ParsedSyntax {
-  match p.cur() {
-    T![let] => Present(parse_let_statement(p)),
-    _ => parse_expression_or_assignment_statement(p),
-  }
+  parse_statement(p)
 }
 
 /// Every ECMAScript import form (ADR-0031): `import { a, b } from 'x'`,

@@ -1,0 +1,30 @@
+let mut total = 0
+
+for x in [1, 2, 3, 4] {
+  if x == 3 {
+    continue
+  }
+  total = total + x
+}
+
+console.log(total)
+
+for i in 0..4 {
+  console.log(i)
+}
+
+let mut n = 3
+
+while n > 0 {
+  console.log(n)
+  n = n - 1
+  if n == 1 {
+    break
+  }
+}
+
+let mut stack = [2, 1]
+
+while let Some(top) = stack.pop() {
+  console.log(top)
+}

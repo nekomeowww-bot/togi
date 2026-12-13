@@ -37,6 +37,19 @@ pub const AMBIGUOUS_VARIANT_CODE: &str = "togi/ambiguous-variant";
 /// The code of an enum variant field named like the discriminant tag.
 pub const TAG_FIELD_CLASH_CODE: &str = "togi/tag-field-clash";
 
+/// The code of an import or re-export of a name the target togi module
+/// does not export (ADR-0031).
+pub const MISSING_EXPORT_CODE: &str = "togi/missing-export";
+
+/// The code of a name brought in by two `export *` re-exports (ADR-0018).
+pub const EXPORT_STAR_CLASH_CODE: &str = "togi/export-star-clash";
+
+/// The code of an import cycle among togi modules (ADR-0031).
+pub const IMPORT_CYCLE_CODE: &str = "togi/import-cycle";
+
+/// The code of a relative `.tg` specifier naming no file in the package.
+pub const UNRESOLVED_MODULE_CODE: &str = "togi/unresolved-module";
+
 /// A second location a diagnostic points at, e.g. "first defined here" for a
 /// duplicate item. Rendered (by [`Diagnostic::render`]) as a log line plus a
 /// code frame under the main frame.

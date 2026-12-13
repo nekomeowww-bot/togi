@@ -46,6 +46,8 @@ use oxc_ast::{
     BinaryOperator,
     BindingPattern,
     Declaration,
+    ExportDefaultDeclarationKind,
+    ExportSpecifier,
     Expression,
     ForStatementInit,
     ForStatementLeft,
@@ -56,9 +58,12 @@ use oxc_ast::{
     FunctionType,
     IdentifierName,
     IdentifierReference,
+    ImportDeclarationSpecifier,
+    ImportOrExportKind,
     LogicalOperator,
     MemberExpression,
     ModuleDeclaration,
+    ModuleExportName,
     ObjectPropertyKind,
     PropertyKey,
     SimpleAssignmentTarget,
@@ -73,7 +78,7 @@ use oxc_ast::{
 };
 use oxc_codegen::{Codegen, CodegenOptions, IndentChar};
 use oxc_span::{SPAN, SourceType, Span};
-use togi_db::{Db, SourceFile};
+use togi_db::{Db, Package, SourceFile};
 use togi_hir::{
   self,
   BinaryOp,
@@ -112,8 +117,8 @@ pub struct EmitOutput {
 ///
 /// Returns no code while `module_diagnostics` is non-empty for the file.
 #[salsa::tracked(returns(clone))]
-pub fn emit_js(db: &dyn Db, file: SourceFile) -> EmitOutput {
-  if !togi_hir::module_diagnostics(db, file).is_empty() {
+pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
+  if !togi_hir::module_diagnostics(db, package, file).is_empty() {
     return EmitOutput::default();
   }
   let allocator = Allocator::default();
@@ -130,6 +135,9 @@ pub fn emit_js(db: &dyn Db, file: SourceFile) -> EmitOutput {
     scopes: vec![seed_module_scope(&tree.tree, &all_user_names)],
     all_user_names,
     final_module_scope,
+    package,
+    from_path: file.path(db).to_owned(),
+    used_names: collect_used_names(db, file, &tree.tree),
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
@@ -151,43 +159,79 @@ pub fn emit_js(db: &dyn Db, file: SourceFile) -> EmitOutput {
           emitter.lower_statement_into(&with.body, &with.source_map, stmt, &mut statements);
         }
       },
-      // Type declarations are erased from JavaScript. Imports carry a
-      // lowering diagnostic until module resolution implements them, so
-      // emission never reaches a clean module with one.
-      Item::Struct(_)
-      | Item::Enum(_)
-      | Item::TypeAlias(_)
-      | Item::Import(_)
-      | Item::Unsupported(_) => {},
+      Item::Import(import_item) => {
+        if let Some(statement) = emitter.lower_import(db, import_item, &tree.source_map) {
+          statements.push(statement);
+        }
+      },
+      Item::ExportNamed(named) => {
+        if let Some(statement) = emitter.lower_export_named(db, named, &tree.tree, &tree.source_map)
+        {
+          statements.push(statement);
+        }
+      },
+      Item::ExportAll(all) => {
+        if let Some(statement) = emitter.lower_export_all(all, &tree.source_map) {
+          statements.push(statement);
+        }
+      },
+      Item::ExportDefault(default_item) => {
+        let with = togi_hir::function_body_with_source_map(db, file, default_item.id);
+        statements.extend(emitter.lower_export_default(
+          default_item,
+          &with.body,
+          &with.source_map,
+          &tree.source_map,
+        ));
+      },
+      // Type declarations are erased from JavaScript.
+      Item::Struct(_) | Item::Enum(_) | Item::TypeAlias(_) | Item::Unsupported(_) => {},
     }
   }
 
-  let mut body = ArenaVec::new_in(&emitter.builder);
+  print_program(
+    &emitter.builder,
+    statements,
+    source_text,
+    source_owned.len(),
+    file.path(db),
+  )
+}
+
+/// Prints the lowered statements as a module: oxc codegen with a source
+/// map naming the package-relative `.tg` path, plus the
+/// `sourceMappingURL` comment for the `<stem>.js.map` written beside the
+/// JavaScript (so Node's `--enable-source-maps` finds it anywhere).
+fn print_program<'a>(
+  builder: &AstBuilder<'a>,
+  statements: Vec<Statement<'a>>,
+  source_text: &'a str,
+  source_len: usize,
+  source_path: &str,
+) -> EmitOutput {
+  let mut body = ArenaVec::new_in(builder);
   for statement in statements {
     body.push(statement);
   }
   let program = oxc_ast::ast::Program::new(
-    Span::new(0, u32::try_from(source_owned.len()).unwrap_or(u32::MAX)),
+    Span::new(0, u32::try_from(source_len).unwrap_or(u32::MAX)),
     SourceType::mjs(),
     source_text,
-    ArenaVec::new_in(&emitter.builder),
+    ArenaVec::new_in(builder),
     None,
-    ArenaVec::new_in(&emitter.builder),
+    ArenaVec::new_in(builder),
     body,
-    &emitter.builder,
+    builder,
   );
   let options = CodegenOptions {
     single_quote: true,
     indent_char: IndentChar::Space,
     indent_width: 2,
-    source_map_path: Some(PathBuf::from(file.path(db))),
+    source_map_path: Some(PathBuf::from(source_path)),
     ..CodegenOptions::default()
   };
   let output = Codegen::new().with_options(options).build(&program);
-  // The emitted pair is `<stem>.js` + `<stem>.js.map`; reference the map
-  // from the code so tools (Node's `--enable-source-maps`) find it next
-  // to the JavaScript, whatever directory the pair is written to.
-  let stem = PathBuf::from(file.path(db))
+  let stem = PathBuf::from(source_path)
     .file_stem()
     .and_then(|stem| stem.to_str())
     .unwrap_or("main")
@@ -242,11 +286,45 @@ impl Scope {
 fn seed_module_scope(tree: &togi_hir::ModuleItemTree, all_user_names: &BTreeSet<String>) -> Scope {
   let mut scope = Scope::default();
   for item in &tree.items {
-    if let Item::Function(item) = item {
-      scope.bind(&item.name, all_user_names);
+    match item {
+      Item::Function(item) => {
+        scope.bind(&item.name, all_user_names);
+      },
+      Item::Import(item) =>
+        for binding in &item.bindings {
+          scope.bind(&binding.local, all_user_names);
+        },
+      _ => {},
     }
   }
   scope
+}
+
+/// Names used as values in this module: every `Expr::Name` in every body,
+/// plus the local names a local `export { … }` re-exports (those name a
+/// binding without an expression mentioning it).
+fn collect_used_names(
+  db: &dyn Db,
+  file: SourceFile,
+  tree: &togi_hir::ModuleItemTree,
+) -> BTreeSet<String> {
+  let mut names = BTreeSet::new();
+  for item in &tree.items {
+    if let Item::ExportNamed(item) = item
+      && item.source.is_none()
+    {
+      for specifier in &item.specifiers {
+        names.insert(specifier.name.clone());
+      }
+    }
+    let with = togi_hir::function_body_with_source_map(db, file, item.id());
+    for expr in &with.body.exprs {
+      if let Expr::Name(name) = expr {
+        names.insert(name.clone());
+      }
+    }
+  }
+  names
 }
 
 /// Every name the user wrote anywhere in the module (bindings, references,
@@ -259,8 +337,24 @@ fn collect_user_names(
 ) -> BTreeSet<String> {
   let mut names = BTreeSet::new();
   for item in &tree.items {
-    if let Item::Function(item) = item {
-      names.insert(item.name.clone());
+    match item {
+      Item::Function(item) => {
+        names.insert(item.name.clone());
+      },
+      Item::Import(item) =>
+        for binding in &item.bindings {
+          names.insert(binding.local.clone());
+        },
+      Item::ExportNamed(item) =>
+        for specifier in &item.specifiers {
+          names.insert(specifier.name.clone());
+          names.insert(specifier.exported().to_owned());
+        },
+      Item::ExportAll(item) =>
+        if let Some(name) = &item.name {
+          names.insert(name.clone());
+        },
+      _ => {},
     }
     let with = togi_hir::function_body_with_source_map(db, file, item.id());
     for param in &with.body.params {
@@ -650,6 +744,15 @@ struct Emitter<'a> {
   scopes: Vec<Scope>,
   all_user_names: BTreeSet<String>,
   final_module_scope: Scope,
+  /// The package being emitted, for resolving relative `.tg` specifiers.
+  package: Package,
+  /// This module's package-relative path (the base for specifiers).
+  from_path: String,
+  /// Names referenced as values anywhere in this module (plus the local
+  /// names of local `export { … }` specifiers): an imported binding
+  /// outside this set — or one whose target export is type-only — is
+  /// erased from the emitted import.
+  used_names: BTreeSet<String>,
 }
 
 impl<'a> Emitter<'a> {
@@ -836,6 +939,267 @@ impl<'a> Emitter<'a> {
     } else {
       Statement::from(declaration)
     }
+  }
+
+  /// The expansion table of the `.tg` module `source` names from this
+  /// module, or `None` when it is not a relative togi specifier (or the
+  /// file is not in the package, which module resolution has already
+  /// diagnosed, so emission never runs).
+  fn target_exports(&self, db: &dyn Db, source: &str) -> Option<togi_hir::ModuleExports> {
+    let target_path = togi_hir::resolve_togi_specifier(&self.from_path, source)?;
+    let target = togi_db::package_file(db, self.package, target_path)?;
+    Some(togi_hir::module_exports(db, self.package, target))
+  }
+
+  fn module_export_name(&self, span: Span, name: &str) -> ModuleExportName<'a> {
+    if is_valid_ident(name) {
+      ModuleExportName::new_identifier_name(span, self.ident(name), &self.builder)
+    } else {
+      ModuleExportName::new_string_literal(span, self.alloc(name), None, &self.builder)
+    }
+  }
+
+  fn binding_identifier(&self, span: Span, name: &str) -> oxc_ast::ast::BindingIdentifier<'a> {
+    oxc_ast::ast::BindingIdentifier::new(span, self.ident(name), &self.builder)
+  }
+
+  fn source_literal(&self, span: Span, source: &str) -> oxc_ast::ast::StringLiteral<'a> {
+    oxc_ast::ast::StringLiteral::new(
+      span,
+      self.alloc(&togi_hir::rewrite_specifier(source)),
+      None,
+      &self.builder,
+    )
+  }
+
+  /// `import … from '…'`: relative `.tg` specifiers rewritten to `.js`,
+  /// everything else passed through (ADR-0031). A binding of a `.tg`
+  /// module is kept only when it names a JavaScript value there and is
+  /// used as a value here; type-only imports are erased.
+  fn lower_import(
+    &self,
+    db: &dyn Db,
+    item: &togi_hir::ImportItem,
+    tree_map: &ModuleItemTreeSourceMap,
+  ) -> Option<Statement<'a>> {
+    let item_map = tree_map.item(item.id);
+    let span = span_of(item_map.range);
+    let source = item.source.as_ref()?;
+    let source_span = item_map.source.map_or(span, span_of);
+    let target_exports = self.target_exports(db, source);
+    let side_effect_only = item.bindings.is_empty();
+    let mut specifiers = ArenaVec::new_in(&self.builder);
+    for (binding, range) in item.bindings.iter().zip(&item_map.imports) {
+      let binding_span = span_of(*range);
+      let keep = match (&target_exports, binding.kind) {
+        (None, _) => true,
+        (Some(_), togi_hir::ImportBindingKind::Namespace) =>
+          self.used_names.contains(&binding.local),
+        (Some(exports), togi_hir::ImportBindingKind::Default) =>
+          exports.exports_value("default") && self.used_names.contains(&binding.local),
+        (Some(exports), togi_hir::ImportBindingKind::Named) =>
+          exports.exports_value(&binding.imported) && self.used_names.contains(&binding.local),
+      };
+      if !keep {
+        continue;
+      }
+      let local_js = self.lookup(&binding.local);
+      let specifier = match binding.kind {
+        togi_hir::ImportBindingKind::Default =>
+          ImportDeclarationSpecifier::new_import_default_specifier(
+            binding_span,
+            self.binding_identifier(binding_span, &local_js),
+            &self.builder,
+          ),
+        togi_hir::ImportBindingKind::Namespace =>
+          ImportDeclarationSpecifier::new_import_namespace_specifier(
+            binding_span,
+            self.binding_identifier(binding_span, &local_js),
+            &self.builder,
+          ),
+        togi_hir::ImportBindingKind::Named => ImportDeclarationSpecifier::new_import_specifier(
+          binding_span,
+          self.module_export_name(binding_span, &binding.imported),
+          self.binding_identifier(binding_span, &local_js),
+          ImportOrExportKind::Value,
+          &self.builder,
+        ),
+      };
+      specifiers.push(specifier);
+    }
+    if !side_effect_only && specifiers.is_empty() {
+      return None;
+    }
+    let declaration = ModuleDeclaration::new_import_declaration(
+      span,
+      if side_effect_only {
+        None
+      } else {
+        Some(specifiers)
+      },
+      self.source_literal(source_span, source),
+      None,
+      None,
+      ImportOrExportKind::Value,
+      &self.builder,
+    );
+    Some(Statement::from(declaration))
+  }
+
+  /// Whether the local name `name` of this module carries a JavaScript
+  /// value (see `lower_import`'s elision rule), for local `export { … }`.
+  fn local_is_value(&self, db: &dyn Db, tree: &togi_hir::ModuleItemTree, name: &str) -> bool {
+    for item in &tree.items {
+      match item {
+        Item::Struct(item) if item.name == name => return false,
+        Item::Enum(item) if item.name == name => return false,
+        Item::TypeAlias(item) if item.name == name => return false,
+        Item::Function(item) if item.name == name => return true,
+        Item::Import(item) =>
+          for binding in &item.bindings {
+            if binding.local == name {
+              let Some(source) = &item.source else {
+                return true;
+              };
+              return self
+                .target_exports(db, source)
+                .is_none_or(|exports| match binding.kind {
+                  togi_hir::ImportBindingKind::Namespace => true,
+                  togi_hir::ImportBindingKind::Default => exports.exports_value("default"),
+                  togi_hir::ImportBindingKind::Named => exports.exports_value(&binding.imported),
+                });
+            }
+          },
+        _ => {},
+      }
+    }
+    true
+  }
+
+  /// `export { … }` (local) and `export { … } from '…'` (ADR-0018),
+  /// dropping type-only specifiers and specifiers already exported by
+  /// their declaration under the same name.
+  fn lower_export_named(
+    &self,
+    db: &dyn Db,
+    item: &togi_hir::ExportNamedItem,
+    tree: &togi_hir::ModuleItemTree,
+    tree_map: &ModuleItemTreeSourceMap,
+  ) -> Option<Statement<'a>> {
+    let item_map = tree_map.item(item.id);
+    let span = span_of(item_map.range);
+    let target_exports = item
+      .source
+      .as_deref()
+      .and_then(|source| self.target_exports(db, source));
+    let mut specifiers = ArenaVec::new_in(&self.builder);
+    for (specifier, range) in item.specifiers.iter().zip(&item_map.specifiers) {
+      let spec_span = span_of(*range);
+      let local = if item.source.is_none() {
+        if !self.local_is_value(db, tree, &specifier.name) {
+          continue;
+        }
+        // `export fn foo` already exports `foo`; repeating it in
+        // `export { foo }` would be a duplicate JS export.
+        let already_exported = tree.items.iter().any(|decl| match decl {
+          Item::Function(decl) =>
+            decl.exported && decl.name == specifier.name && specifier.exported() == specifier.name,
+          _ => false,
+        });
+        if already_exported {
+          continue;
+        }
+        let js = self.lookup(&specifier.name);
+        self.module_export_name(spec_span, &js)
+      } else {
+        if let Some(exports) = &target_exports
+          && !exports.exports_value(&specifier.name)
+        {
+          continue;
+        }
+        self.module_export_name(spec_span, &specifier.name)
+      };
+      specifiers.push(ExportSpecifier::new(
+        spec_span,
+        local,
+        self.module_export_name(spec_span, specifier.exported()),
+        ImportOrExportKind::Value,
+        &self.builder,
+      ));
+    }
+    if specifiers.is_empty() {
+      return None;
+    }
+    let declaration = match &item.source {
+      Some(source) => {
+        let source_span = item_map.source.map_or(span, span_of);
+        ModuleDeclaration::new_export_from_declaration(
+          span,
+          specifiers,
+          self.source_literal(source_span, source),
+          ImportOrExportKind::Value,
+          None,
+          &self.builder,
+        )
+      },
+      None => ModuleDeclaration::new_export_named_declaration(
+        span,
+        specifiers,
+        ImportOrExportKind::Value,
+        &self.builder,
+      ),
+    };
+    Some(Statement::from(declaration))
+  }
+
+  /// `export * from '…'` / `export * as ns from '…'`: JavaScript repeats
+  /// the re-export itself, so only the specifier is rewritten.
+  fn lower_export_all(
+    &self,
+    item: &togi_hir::ExportAllItem,
+    tree_map: &ModuleItemTreeSourceMap,
+  ) -> Option<Statement<'a>> {
+    let item_map = tree_map.item(item.id);
+    let span = span_of(item_map.range);
+    let source_span = item_map.source.map_or(span, span_of);
+    let exported = item
+      .name
+      .as_deref()
+      .map(|name| self.module_export_name(span, name));
+    let declaration = ModuleDeclaration::new_export_all_declaration(
+      span,
+      exported,
+      self.source_literal(source_span, item.source.as_ref()?),
+      None,
+      ImportOrExportKind::Value,
+      &self.builder,
+    );
+    Some(Statement::from(declaration))
+  }
+
+  /// `export default expr`: flattening statements for a complex
+  /// expression precede the export declaration.
+  fn lower_export_default(
+    &mut self,
+    item: &togi_hir::ExportDefaultItem,
+    body: &Body,
+    map: &BodySourceMap,
+    tree_map: &ModuleItemTreeSourceMap,
+  ) -> Vec<Statement<'a>> {
+    let Some(tail) = body.tail else {
+      return Vec::new();
+    };
+    let span = span_of(tree_map.item(item.id).range);
+    let mut sink = Vec::new();
+    let expression = self.lower_expr(body, map, tail, &mut sink);
+    sink.push(Statement::from(
+      ModuleDeclaration::new_export_default_declaration(
+        span,
+        ExportDefaultDeclarationKind::from(expression),
+        &self.builder,
+      ),
+    ));
+    sink
   }
 
   /// Function-body contents: statements, then the tail as `return`.

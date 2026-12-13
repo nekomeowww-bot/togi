@@ -1,0 +1,13 @@
+export { add as plus } from './math.tg'
+
+export { default as greet } from './defaulted.tg'
+
+export { triple, offset } from './extra.tg'
+
+export * from './starred.tg'
+
+export * as extraNs from './extra.tg'
+
+fn handler() = 'handled'
+
+export { handler as default }

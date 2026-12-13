@@ -12,7 +12,7 @@ use std::{
   process::Command,
 };
 
-use togi_db::{Database, SourceFile};
+use togi_db::{Database, Package, SourceFile};
 use togi_syntax::FileKind;
 
 fn node_path() -> PathBuf {
@@ -30,7 +30,7 @@ fn node_path() -> PathBuf {
   );
 }
 
-fn source_file(path: &Path, source: &str) -> (Database, SourceFile) {
+fn source_file(path: &Path, source: &str) -> (Database, Package, SourceFile) {
   let db = Database::default();
   let name = path.file_name().unwrap().to_string_lossy().into_owned();
   let kind = path
@@ -39,7 +39,57 @@ fn source_file(path: &Path, source: &str) -> (Database, SourceFile) {
     .and_then(FileKind::from_extension)
     .expect("fixtures are .tg files");
   let file = SourceFile::new(&db, name, source.to_owned(), kind);
-  (db, file)
+  let package = Package::new(&db, String::new(), vec![file]);
+  (db, package, file)
+}
+
+/// Every `.tg` file under `dir`, as (package-relative `/` path, host path,
+/// source text), sorted by relative path. A directory fixture is a
+/// package whose entry is `main.tg`.
+fn package_files(dir: &Path) -> Vec<(String, PathBuf, String)> {
+  fn walk(base: &Path, current: &Path, out: &mut Vec<(String, PathBuf, String)>) {
+    let mut entries: Vec<PathBuf> = fs::read_dir(current)
+      .unwrap()
+      .filter_map(Result::ok)
+      .map(|entry| entry.path())
+      .collect();
+    entries.sort();
+    for path in entries {
+      if path.is_dir() {
+        walk(base, &path, out);
+      } else if path.extension().is_some_and(|ext| ext == "tg") {
+        let rel = path
+          .strip_prefix(base)
+          .unwrap()
+          .to_string_lossy()
+          .replace('\\', "/");
+        let source = fs::read_to_string(&path).unwrap();
+        out.push((rel, path, source));
+      }
+    }
+  }
+  let mut files = Vec::new();
+  walk(dir, dir, &mut files);
+  files.sort();
+  files
+}
+
+/// A package built from `(relative path, host path, source)` triples.
+fn package_of(files: &[(String, PathBuf, String)]) -> (Database, Package, Vec<SourceFile>) {
+  let db = Database::default();
+  let sources: Vec<SourceFile> = files
+    .iter()
+    .map(|(rel, path, source)| {
+      let kind = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(FileKind::from_extension)
+        .expect("fixtures are .tg files");
+      SourceFile::new(&db, rel.clone(), source.clone(), kind)
+    })
+    .collect();
+  let package = Package::new(&db, String::new(), sources.clone());
+  (db, package, sources)
 }
 
 fn rendered(diagnostics: &[togi_db::Diagnostic], name: &str, source: &str) -> String {
@@ -54,16 +104,16 @@ fn run_fixtures() {
   let node = node_path();
   insta::glob!("fixtures/run/*.tg", |path| {
     let source = fs::read_to_string(path).unwrap();
-    let (db, file) = source_file(path, &source);
+    let (db, package, file) = source_file(path, &source);
     let name = path.file_name().unwrap().to_string_lossy();
-    let diagnostics = togi_hir::module_diagnostics(&db, file);
+    let diagnostics = togi_hir::module_diagnostics(&db, package, file);
     assert!(
       diagnostics.is_empty(),
       "{} must compile cleanly, got:\n{}",
       path.display(),
       rendered(&diagnostics, &name, &source)
     );
-    let emitted = togi_codegen::emit_js(&db, file);
+    let emitted = togi_codegen::emit_js(&db, package, file);
     let code = emitted.code.expect("a clean module emits code");
     let source_map = emitted.source_map.expect("emission includes a source map");
     // ADR-0033: the map names the package-relative `.tg` file (never an
@@ -131,18 +181,31 @@ fn run_fixture_output_has_no_helper_functions() {
   // source declared (at the top level); everything the compiler needs is
   // inline statements. Closures emit as arrows and do not count here.
   let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run");
-  let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+  let mut entries: Vec<PathBuf> = fs::read_dir(&dir)
     .unwrap()
     .filter_map(Result::ok)
     .map(|entry| entry.path())
-    .filter(|path| path.extension().is_some_and(|ext| ext == "tg"))
     .collect();
   entries.sort();
   assert!(!entries.is_empty(), "run fixtures exist");
-  for path in &entries {
-    let source = fs::read_to_string(path).unwrap();
-    let (db, file) = source_file(path, &source);
-    let tree = togi_hir::module_item_tree(&db, file);
+  // Each top-level entry is a fixture: a `.tg` file, or a package directory.
+  let mut checks: Vec<(PathBuf, Database, Package, SourceFile)> = Vec::new();
+  for entry in &entries {
+    if entry.is_dir() {
+      let files = package_files(entry);
+      let (db, package, sources) = package_of(&files);
+      for (file, source) in files.iter().zip(&sources) {
+        checks.push((file.1.clone(), db.clone(), package, *source));
+      }
+    } else if entry.extension().is_some_and(|ext| ext == "tg") {
+      let source = fs::read_to_string(entry).unwrap();
+      let (db, package, file) = source_file(entry, &source);
+      checks.push((entry.clone(), db, package, file));
+    }
+  }
+  assert!(!checks.is_empty(), "run fixtures exist");
+  for (path, db, package, file) in &checks {
+    let tree = togi_hir::module_item_tree(db, *file);
     let declared: std::collections::BTreeSet<&str> = tree
       .items
       .iter()
@@ -151,7 +214,7 @@ fn run_fixture_output_has_no_helper_functions() {
         _ => None,
       })
       .collect();
-    let emitted = togi_codegen::emit_js(&db, file);
+    let emitted = togi_codegen::emit_js(db, *package, *file);
     let code = emitted
       .code
       .unwrap_or_else(|| panic!("{} must emit code", path.display()));
@@ -187,16 +250,16 @@ fn source_map_stack_trace_points_at_tg() {
   let node = node_path();
   let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stack_trace.tg");
   let source = fs::read_to_string(&path).unwrap();
-  let (db, file) = source_file(&path, &source);
+  let (db, package, file) = source_file(&path, &source);
   let name = path.file_name().unwrap().to_string_lossy();
-  let diagnostics = togi_hir::module_diagnostics(&db, file);
+  let diagnostics = togi_hir::module_diagnostics(&db, package, file);
   assert!(
     diagnostics.is_empty(),
     "{} must compile cleanly, got:\n{}",
     path.display(),
     rendered(&diagnostics, &name, &source)
   );
-  let emitted = togi_codegen::emit_js(&db, file);
+  let emitted = togi_codegen::emit_js(&db, package, file);
   let code = emitted.code.expect("a clean module emits code");
   let source_map = emitted.source_map.expect("emission includes a source map");
   assert!(
@@ -250,8 +313,8 @@ fn variant_diagnostics_carry_machine_applicable_fixes() {
   let check = |file_name: &str, code: &str, expected: &str| {
     let path = dir.join(file_name);
     let source = fs::read_to_string(&path).unwrap();
-    let (db, file) = source_file(&path, &source);
-    let diagnostics = togi_hir::module_diagnostics(&db, file);
+    let (db, package, file) = source_file(&path, &source);
+    let diagnostics = togi_hir::module_diagnostics(&db, package, file);
     let diagnostic = diagnostics
       .iter()
       .find(|diagnostic| diagnostic.code() == code)
@@ -291,15 +354,15 @@ fn variant_diagnostics_carry_machine_applicable_fixes() {
 fn err_fixtures() {
   insta::glob!("fixtures/err/*.tg", |path| {
     let source = fs::read_to_string(path).unwrap();
-    let (db, file) = source_file(path, &source);
+    let (db, package, file) = source_file(path, &source);
     let name = path.file_name().unwrap().to_string_lossy();
-    let diagnostics = togi_hir::module_diagnostics(&db, file);
+    let diagnostics = togi_hir::module_diagnostics(&db, package, file);
     assert!(
       !diagnostics.is_empty(),
       "{} must produce at least one diagnostic",
       path.display()
     );
-    let emitted = togi_codegen::emit_js(&db, file);
+    let emitted = togi_codegen::emit_js(&db, package, file);
     assert!(
       emitted.code.is_none(),
       "{} must not emit code while it has diagnostics",
@@ -310,4 +373,137 @@ fn err_fixtures() {
       insta::assert_snapshot!(snapshot);
     });
   });
+}
+
+/// Directory run fixtures: a package (`main.tg` is the entry). Every
+/// module's JavaScript is snapshotted (sorted by path), the package is
+/// written to a temp dir mirroring its paths, and the entry is run with
+/// `node`; stdout/stderr/exit code join the same snapshot.
+#[test]
+fn run_package_fixtures() {
+  let node = node_path();
+  let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run");
+  let mut dirs: Vec<PathBuf> = fs::read_dir(&root)
+    .unwrap()
+    .filter_map(Result::ok)
+    .map(|entry| entry.path())
+    .filter(|path| path.is_dir())
+    .collect();
+  dirs.sort();
+  for dir in &dirs {
+    let fixture = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let files = package_files(dir);
+    assert!(!files.is_empty(), "{} has no .tg files", dir.display());
+    let (db, package, sources) = package_of(&files);
+    let dir_text = dir.display().to_string();
+    let mut all_diagnostics = String::new();
+    for ((rel, _, source), file) in files.iter().zip(&sources) {
+      let diagnostics = togi_hir::module_diagnostics(&db, package, *file);
+      all_diagnostics.push_str(&rendered(&diagnostics, rel, source));
+    }
+    assert!(
+      all_diagnostics.is_empty(),
+      "{} must compile cleanly, got:\n{}",
+      dir.display(),
+      all_diagnostics.replace(&dir_text, "<fixture>")
+    );
+
+    let temp = env::temp_dir().join(format!("togi-codegen-pkg-{}-{fixture}", std::process::id()));
+    fs::create_dir_all(&temp).unwrap();
+    fs::write(temp.join("package.json"), "{\"type\":\"module\"}\n").unwrap();
+    let mut snapshot = String::new();
+    for ((rel, _, _), file) in files.iter().zip(&sources) {
+      let emitted = togi_codegen::emit_js(&db, package, *file);
+      let code = emitted.code.expect("a clean module emits code");
+      let source_map = emitted.source_map.expect("emission includes a source map");
+      assert!(
+        source_map.contains(&format!("\"sources\":[\"{rel}\"]")),
+        "{}: source map sources must be the relative .tg path, got {source_map}",
+        dir.display()
+      );
+      let js_rel = Path::new(rel).with_extension("js");
+      let js_path = temp.join(&js_rel);
+      if let Some(parent) = js_path.parent() {
+        fs::create_dir_all(parent).unwrap();
+      }
+      fs::write(&js_path, &code).unwrap();
+      fs::write(
+        temp.join(Path::new(rel).with_extension("js.map")),
+        &source_map,
+      )
+      .unwrap();
+      let _ = write!(snapshot, "## {rel} → {}\n\n", js_rel.display());
+      snapshot.push_str(&code);
+      if !code.ends_with('\n') {
+        snapshot.push('\n');
+      }
+      snapshot.push('\n');
+    }
+    let output = Command::new(&node)
+      .arg(temp.join("main.js"))
+      .output()
+      .unwrap();
+    let temp_text = temp.display().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).replace(&temp_text, "<tmp>");
+    let stderr = String::from_utf8_lossy(&output.stderr).replace(&temp_text, "<tmp>");
+    let status = output.status.code().unwrap_or(-1);
+    let _ = write!(
+      snapshot,
+      "## Node\n\nexit code: {status}\n\nstdout:\n```\n{stdout}```\n\nstderr:\n```\n{stderr}```\n"
+    );
+    let description = files
+      .iter()
+      .map(|(rel, _, source)| format!("--- {rel}\n{source}"))
+      .collect::<Vec<_>>()
+      .join("\n");
+    insta::with_settings!({ description => description.as_str(), omit_expression => true }, {
+      insta::assert_snapshot!(format!("run_package_fixtures@{fixture}"), snapshot);
+    });
+  }
+}
+
+/// Directory err fixtures: a package that must produce diagnostics.
+/// Every file's rendered diagnostics (sorted by path) are snapshotted.
+#[test]
+fn err_package_fixtures() {
+  let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/err");
+  let mut dirs: Vec<PathBuf> = fs::read_dir(&root)
+    .unwrap()
+    .filter_map(Result::ok)
+    .map(|entry| entry.path())
+    .filter(|path| path.is_dir())
+    .collect();
+  dirs.sort();
+  for dir in &dirs {
+    let fixture = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let files = package_files(dir);
+    assert!(!files.is_empty(), "{} has no .tg files", dir.display());
+    let (db, package, sources) = package_of(&files);
+    let mut snapshot = String::new();
+    for ((rel, _, source), file) in files.iter().zip(&sources) {
+      let diagnostics = togi_hir::module_diagnostics(&db, package, *file);
+      assert!(
+        togi_codegen::emit_js(&db, package, *file).code.is_none() || diagnostics.is_empty(),
+        "{} ({rel}) must not emit code while it has diagnostics",
+        dir.display()
+      );
+      if !diagnostics.is_empty() {
+        let _ = write!(snapshot, "## {rel}\n\n");
+        snapshot.push_str(&rendered(&diagnostics, rel, source));
+      }
+    }
+    assert!(
+      !snapshot.is_empty(),
+      "{} must produce at least one diagnostic",
+      dir.display()
+    );
+    let description = files
+      .iter()
+      .map(|(rel, _, source)| format!("--- {rel}\n{source}"))
+      .collect::<Vec<_>>()
+      .join("\n");
+    insta::with_settings!({ description => description.as_str(), omit_expression => true }, {
+      insta::assert_snapshot!(format!("err_package_fixtures@{fixture}"), snapshot);
+    });
+  }
 }

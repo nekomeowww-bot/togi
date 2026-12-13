@@ -1,0 +1,15 @@
+for item in items {
+  log(item)
+}
+
+for index in 0..count {
+  log(index)
+}
+
+while ready {
+  poll()
+}
+
+while let Some(next) = queue.pop() {
+  process(next)
+}

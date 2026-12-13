@@ -1,0 +1,15 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "--- a.tg\nexport fn same() = 'a'\n\n--- b.tg\nexport fn same() = 'b'\n\n--- barrel.tg\nexport * from './a.tg'\n\nexport * from './b.tg'\n"
+---
+## barrel.tg
+
+barrel.tg:3:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/export-star-clash: `same` is brought in by both `export *` from `./a.tg` and `./b.tg`; export it explicitly to resolve the clash
+  
+    1 │ export * from './a.tg'
+    2 │ 
+  > 3 │ export * from './b.tg'
+      │               ^^^^^^^^
+    4 │

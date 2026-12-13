@@ -1,0 +1,14 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn stop() {\n  break\n}\n\nstop()\n"
+input_file: crates/togi_codegen/tests/fixtures/err/break_outside_loop.tg
+---
+break_outside_loop.tg:2:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/unsupported: not supported yet: `break` outside a loop
+  
+    1 │ fn stop() {
+  > 2 │   break
+      │   ^^^^^
+    3 │ }
+    4 │

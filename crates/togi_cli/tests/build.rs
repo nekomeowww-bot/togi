@@ -1,0 +1,175 @@
+//! `togi build` end-to-end: directory packages (`src/` → `dist/`),
+//! single files, exit codes, and byte-identical output (ADR-0033).
+
+use std::{
+  collections::BTreeMap,
+  env,
+  fs,
+  path::{Path, PathBuf},
+  process::Command,
+};
+
+fn bin() -> PathBuf {
+  PathBuf::from(env!("CARGO_BIN_EXE_togi"))
+}
+
+fn root(name: &str) -> PathBuf {
+  let dir = env::temp_dir().join(format!("togi-cli-{name}-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).unwrap();
+  dir
+}
+
+fn write(root: &Path, rel: &str, text: &str) {
+  let path = root.join(rel);
+  fs::create_dir_all(path.parent().unwrap()).unwrap();
+  fs::write(path, text).unwrap();
+}
+
+fn run(root: &Path, arg: &str) -> (i32, String, String) {
+  let output = Command::new(bin())
+    .arg("build")
+    .arg(root.join(arg))
+    .output()
+    .unwrap();
+  (
+    output.status.code().unwrap_or(-1),
+    String::from_utf8_lossy(&output.stdout).into_owned(),
+    String::from_utf8_lossy(&output.stderr).into_owned(),
+  )
+}
+
+fn dist_files(root: &Path) -> BTreeMap<String, Vec<u8>> {
+  fn walk(base: &Path, current: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+    for entry in fs::read_dir(current).unwrap().filter_map(Result::ok) {
+      let path = entry.path();
+      if path.is_dir() {
+        walk(base, &path, out);
+      } else {
+        let rel = path
+          .strip_prefix(base)
+          .unwrap()
+          .to_string_lossy()
+          .replace('\\', "/");
+        out.insert(rel, fs::read(&path).unwrap());
+      }
+    }
+  }
+  let dist = root.join("dist");
+  let mut out = BTreeMap::new();
+  if dist.is_dir() {
+    walk(&dist, &dist, &mut out);
+  }
+  out
+}
+
+const MAIN: &str = "import { add } from './math.tg'\n\nconsole.log(add(20, 22))\n";
+const MATH: &str = "export fn add(a, b) = a + b\n";
+
+#[test]
+fn build_directory_package() {
+  let dir = root("pkg");
+  write(&dir, "src/main.tg", MAIN);
+  write(&dir, "src/math.tg", MATH);
+
+  let (status, stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "build failed: {stdout}\n{stderr}");
+  let files = dist_files(&dir);
+  assert!(
+    files.contains_key("main.js") && files.contains_key("main.js.map"),
+    "dist must hold main.js and its map, got {:?}",
+    files.keys().collect::<Vec<_>>()
+  );
+  assert!(files.contains_key("math.js"), "dist must hold math.js");
+  let main_js = String::from_utf8_lossy(&files["main.js"]).into_owned();
+  assert!(
+    main_js.contains("from './math.js'"),
+    "the .tg specifier must be rewritten to .js, got:\n{main_js}"
+  );
+  assert!(
+    !main_js.contains(".tg'"),
+    "no .tg specifier may remain, got:\n{main_js}"
+  );
+  let map = String::from_utf8_lossy(&files["main.js.map"]).into_owned();
+  assert!(
+    map.contains("\"sources\":[\"main.tg\"]"),
+    "the map must name the package-relative source, got {map}"
+  );
+}
+
+#[test]
+fn build_directory_writes_nothing_on_error() {
+  let dir = root("err");
+  write(
+    &dir,
+    "src/main.tg",
+    "import { nope } from './a.tg'\n\nconsole.log(nope())\n",
+  );
+  write(&dir, "src/a.tg", "export fn yes() = 'yes'\n");
+
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 1, "a diagnostic must exit 1, stderr: {stderr}");
+  assert!(
+    stderr.contains("togi/missing-export"),
+    "stderr must name the missing export, got:\n{stderr}"
+  );
+  assert!(
+    dist_files(&dir).is_empty() && !dir.join("dist").exists(),
+    "nothing may be written while diagnostics exist"
+  );
+}
+
+#[test]
+fn build_directory_output_is_deterministic() {
+  let mut outputs = Vec::new();
+  for name in ["det-a", "det-b"] {
+    let dir = root(name);
+    write(&dir, "src/main.tg", MAIN);
+    write(&dir, "src/math.tg", MATH);
+    write(
+      &dir,
+      "src/sub/deep.tg",
+      "import { add } from '../math.tg'\n\nexport fn deep() = add(1, 2)\n",
+    );
+    write(
+      &dir,
+      "src/main.tg",
+      "import { add } from './math.tg'\nimport { deep } from './sub/deep.tg'\n\nconsole.log(add(20, 22))\nconsole.log(deep())\n",
+    );
+    let (status, _stdout, stderr) = run(&dir, ".");
+    assert_eq!(status, 0, "build in {name} failed: {stderr}");
+    let files = dist_files(&dir);
+    let dir_text = dir.display().to_string();
+    for (rel, bytes) in &files {
+      assert!(
+        !String::from_utf8_lossy(bytes).contains(&dir_text),
+        "{rel} must not contain the build directory path"
+      );
+    }
+    outputs.push(files);
+  }
+  assert_eq!(
+    outputs[0], outputs[1],
+    "output bytes must not depend on the directory"
+  );
+  assert_eq!(outputs[0].len(), 6, "three modules, js + map each");
+}
+
+#[test]
+fn build_single_file_resolves_imports() {
+  let dir = root("single");
+  write(&dir, "main.tg", MAIN);
+  write(&dir, "math.tg", MATH);
+
+  let (status, _stdout, stderr) = run(&dir, "main.tg");
+  assert_eq!(status, 0, "single-file build failed: {stderr}");
+  let js = fs::read_to_string(dir.join("main.js")).unwrap();
+  assert!(
+    js.contains("from './math.js'"),
+    "the .tg specifier must be rewritten to .js, got:\n{js}"
+  );
+  assert!(
+    dir.join("main.js.map").is_file(),
+    "the source map is written too"
+  );
+}

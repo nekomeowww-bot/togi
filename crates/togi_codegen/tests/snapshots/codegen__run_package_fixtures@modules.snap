@@ -1,0 +1,133 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "--- defaulted.tg\nlet greeting = fn(name) = 'hello ' + name\n\nexport default greeting\n\nexport fn loud() = 'LOUD'\n\n--- extra.tg\nexport fn triple(n) = n * 3\n\nlet offsetValue = 100\n\nexport { offsetValue as offset }\n\n--- main.tg\nimport { add, seven, Radius } from './math.tg'\nimport * as mathNs from './math.tg'\nimport greetDefault from './defaulted.tg'\nimport { Point } from './shapes.tg'\nimport './side.tg'\nimport { format } from 'node:util'\nimport { plus, greet, triple, offset, starValue, starWord, extraNs } from './reexports.tg'\nimport handled from './reexports.tg'\n\nfn firstX(p: Point) = p.x\n\nfn describeRadius(r: Radius) = r\n\nconsole.log(add(2, 3))\nconsole.log(mathNs.multiply(3, 4))\nconsole.log(greetDefault('Ada'))\nconsole.log(seven)\nconsole.log(firstX({ x: 9, y: 1 }))\nconsole.log(describeRadius(3))\nconsole.log(format('hi %s', 'node'))\nconsole.log(plus(10, 1))\nconsole.log(greet('Grace'))\nconsole.log(triple(5))\nconsole.log(offset)\nconsole.log(starValue())\nconsole.log(starWord)\nconsole.log(extraNs.triple(2))\nconsole.log(handled())\n\n--- math.tg\nexport type Radius = Number\n\nexport fn add(a, b) = a + b\n\nexport fn multiply(a, b) = a * b\n\nlet secret = 7\n\nexport { secret as seven }\n\n--- reexports.tg\nexport { add as plus } from './math.tg'\n\nexport { default as greet } from './defaulted.tg'\n\nexport { triple, offset } from './extra.tg'\n\nexport * from './starred.tg'\n\nexport * as extraNs from './extra.tg'\n\nfn handler() = 'handled'\n\nexport { handler as default }\n\n--- shapes.tg\nexport struct Point(x: Number, y: Number)\n\nexport fn origin() = Point(0, 0)\n\n--- side.tg\nconsole.log('side-effect loaded')\n\n--- starred.tg\nexport type StarKind = String\n\nexport fn starValue() = 'star'\n\nlet starWord = 'from-star'\n\nexport { starWord }\n"
+---
+## defaulted.tg → defaulted.js
+
+const greeting = (name) => 'hello ' + name;
+export default greeting;
+export function loud() {
+  return 'LOUD';
+}
+//# sourceMappingURL=defaulted.js.map
+
+## extra.tg → extra.js
+
+export function triple(n) {
+  return n * 3;
+}
+const offsetValue = 100;
+export { offsetValue as offset };
+//# sourceMappingURL=extra.js.map
+
+## main.tg → main.js
+
+import { add, seven } from './math.js';
+import * as mathNs from './math.js';
+import greetDefault from './defaulted.js';
+import './side.js';
+import { format } from 'node:util';
+import { plus, greet, triple, offset, starValue, starWord, extraNs } from './reexports.js';
+import handled from './reexports.js';
+function firstX(p) {
+  return p.x;
+}
+function describeRadius(r) {
+  return r;
+}
+console.log(add(2, 3));
+console.log(mathNs.multiply(3, 4));
+console.log(greetDefault('Ada'));
+console.log(seven);
+console.log(firstX({
+  x: 9,
+  y: 1
+}));
+console.log(describeRadius(3));
+console.log(format('hi %s', 'node'));
+console.log(plus(10, 1));
+console.log(greet('Grace'));
+console.log(triple(5));
+console.log(offset);
+console.log(starValue());
+console.log(starWord);
+console.log(extraNs.triple(2));
+console.log(handled());
+//# sourceMappingURL=main.js.map
+
+## math.tg → math.js
+
+export function add(a, b) {
+  return a + b;
+}
+export function multiply(a, b) {
+  return a * b;
+}
+const secret = 7;
+export { secret as seven };
+//# sourceMappingURL=math.js.map
+
+## reexports.tg → reexports.js
+
+export { add as plus } from './math.js';
+export { default as greet } from './defaulted.js';
+export { triple, offset } from './extra.js';
+export * from './starred.js';
+export * as extraNs from './extra.js';
+function handler() {
+  return 'handled';
+}
+export { handler as default };
+//# sourceMappingURL=reexports.js.map
+
+## shapes.tg → shapes.js
+
+export function origin() {
+  return {
+    x: 0,
+    y: 0
+  };
+}
+//# sourceMappingURL=shapes.js.map
+
+## side.tg → side.js
+
+console.log('side-effect loaded');
+//# sourceMappingURL=side.js.map
+
+## starred.tg → starred.js
+
+export function starValue() {
+  return 'star';
+}
+const starWord = 'from-star';
+export { starWord };
+//# sourceMappingURL=starred.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+side-effect loaded
+5
+12
+hello Ada
+7
+9
+3
+hi node
+11
+hello Grace
+15
+100
+star
+from-star
+6
+handled
+```
+
+stderr:
+```
+```

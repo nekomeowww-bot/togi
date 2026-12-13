@@ -1,0 +1,13 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "import { thing } from './nope.tg'\n\nconsole.log(thing)\n"
+input_file: crates/togi_codegen/tests/fixtures/err/unresolved_module.tg
+---
+unresolved_module.tg:1:23 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/unresolved-module: module `./nope.tg` was not found in this package
+  
+  > 1 │ import { thing } from './nope.tg'
+      │                       ^^^^^^^^^^^
+    2 │ 
+    3 │ console.log(thing)

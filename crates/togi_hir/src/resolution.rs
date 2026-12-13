@@ -14,8 +14,13 @@ use togi_db::{
   DUPLICATE_ITEM_CODE,
   Db,
   Diagnostic,
+  EXPORT_STAR_CLASH_CODE,
+  IMPORT_CYCLE_CODE,
+  MISSING_EXPORT_CODE,
+  Package,
   SourceFile,
   TAG_FIELD_CLASH_CODE,
+  UNRESOLVED_MODULE_CODE,
   UNRESOLVED_NAME_CODE,
   UNRESOLVED_TYPE_CODE,
 };
@@ -164,10 +169,11 @@ fn is_js_global(name: &str) -> bool {
 /// must not overflow the stack on deeply nested broken input.
 const MAX_DEPTH: usize = 512;
 
-/// Resolves a whole module: duplicate items (per namespace) and
-/// unresolved type names in signatures and type declarations.
+/// Resolves a whole module: duplicate items (per namespace), unresolved
+/// type names in signatures and type declarations, and the module links
+/// (missing exports, `export *` clashes, import cycles, ADR-0031/0018).
 #[salsa::tracked(returns(clone))]
-pub fn resolve_module(db: &dyn Db, file: SourceFile) -> ModuleResolution {
+pub fn resolve_module(db: &dyn Db, package: Package, file: SourceFile) -> ModuleResolution {
   let with = module_item_tree_with_source_map(db, file);
   let tree = &with.tree;
   let map = &with.source_map;
@@ -242,10 +248,270 @@ pub fn resolve_module(db: &dyn Db, file: SourceFile) -> ModuleResolution {
           0,
         );
       },
-      Item::TopLevel(_) | Item::Import(_) | Item::Unsupported(_) => {},
+      Item::TopLevel(_)
+      | Item::Import(_)
+      | Item::ExportNamed(_)
+      | Item::ExportAll(_)
+      | Item::ExportDefault(_)
+      | Item::Unsupported(_) => {},
     }
   }
+  diagnostics.extend(link_diagnostics(db, package, file, tree, map));
   ModuleResolution { diagnostics }
+}
+
+/// The exports a relative `.tg` specifier in another module resolves to.
+enum LinkTarget {
+  /// Not a relative togi path: passes through unchecked (ADR-0031).
+  External,
+  /// No file with the resolved package-relative path.
+  Missing,
+  /// The target module's expanded exports.
+  Found(crate::ModuleExports),
+}
+
+fn link_target(db: &dyn Db, package: Package, from_path: &str, source: &str) -> LinkTarget {
+  let Some(target_path) = crate::resolve_togi_specifier(from_path, source) else {
+    return LinkTarget::External;
+  };
+  togi_db::package_file(db, package, target_path).map_or(LinkTarget::Missing, |target| {
+    LinkTarget::Found(crate::lowering::module_exports(db, package, target))
+  })
+}
+
+/// The `togi/unresolved-module` diagnostic for a `.tg` specifier naming
+/// no file in the package.
+fn unresolved_module(source: &str, range: TextRange) -> Diagnostic {
+  Diagnostic::new(
+    UNRESOLVED_MODULE_CODE,
+    format!("module `{source}` was not found in this package"),
+    range,
+  )
+}
+
+fn missing_export(
+  source: &str,
+  imported: &str,
+  exports: &crate::ModuleExports,
+  range: TextRange,
+) -> Diagnostic {
+  let candidates: BTreeSet<String> = exports.names.iter().cloned().collect();
+  let message = did_you_mean(imported, &candidates).map_or_else(
+    || format!("module `{source}` does not export `{imported}`"),
+    |suggestion| {
+      format!("module `{source}` does not export `{imported}`; did you mean `{suggestion}`?")
+    },
+  );
+  Diagnostic::new(MISSING_EXPORT_CODE, message, range)
+}
+
+/// The names this module exports explicitly (never through `export *`),
+/// reporting a name exported twice (`togi/duplicate-item`): those names
+/// win over any star clash (ADR-0018).
+fn explicit_export_names(
+  tree: &ModuleItemTree,
+  map: &crate::ModuleItemTreeSourceMap,
+  diagnostics: &mut Vec<Diagnostic>,
+) -> BTreeSet<String> {
+  let mut explicit: BTreeSet<String> = BTreeSet::new();
+  let mut export_name = |name: &str, range: TextRange| {
+    if !explicit.insert(name.to_owned()) {
+      diagnostics.push(Diagnostic::new(
+        DUPLICATE_ITEM_CODE,
+        format!("duplicate export of `{name}`"),
+        range,
+      ));
+    }
+  };
+  for item in &tree.items {
+    let item_map = map.item(item.id());
+    let name_range = item_map.name.unwrap_or(item_map.range);
+    match item {
+      Item::Function(item) if item.exported => export_name(&item.name, name_range),
+      Item::Struct(item) if item.exported => export_name(&item.name, name_range),
+      Item::Enum(item) if item.exported => export_name(&item.name, name_range),
+      Item::TypeAlias(item) if item.exported => export_name(&item.name, name_range),
+      Item::ExportNamed(item) =>
+        for (specifier, range) in item.specifiers.iter().zip(&item_map.specifiers) {
+          export_name(specifier.exported(), *range);
+        },
+      Item::ExportAll(item) =>
+        if let Some(name) = &item.name {
+          export_name(name, item_map.range);
+        },
+      Item::ExportDefault(_) => export_name("default", item_map.range),
+      _ => {},
+    }
+  }
+  explicit
+}
+
+/// Cross-module checks for one module (ADR-0031, ADR-0018): every
+/// relative `.tg` import/re-export target must be in the package and
+/// export what is taken from it, no two `export *` may bring in the same
+/// name, and no import cycle may pass through this module.
+fn link_diagnostics(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+  tree: &ModuleItemTree,
+  map: &crate::ModuleItemTreeSourceMap,
+) -> Vec<Diagnostic> {
+  let mut diagnostics = Vec::new();
+  let from_path = file.path(db);
+  let explicit = explicit_export_names(tree, map, &mut diagnostics);
+  // (name, resolved target path, source as written) of the first star.
+  let mut star_names: BTreeMap<String, (String, String)> = BTreeMap::new();
+  for item in &tree.items {
+    let item_map = map.item(item.id());
+    let source_range = item_map.source.unwrap_or(item_map.range);
+    match item {
+      Item::Import(item) => {
+        let Some(source) = &item.source else {
+          continue;
+        };
+        match link_target(db, package, from_path, source) {
+          LinkTarget::External => {},
+          LinkTarget::Missing => diagnostics.push(unresolved_module(source, source_range)),
+          LinkTarget::Found(exports) => {
+            for (binding, range) in item.bindings.iter().zip(&item_map.imports) {
+              if binding.imported == "*" {
+                continue;
+              }
+              if !exports.exports(&binding.imported) {
+                let message = if binding.imported == "default" {
+                  format!("module `{source}` does not export a default value")
+                } else {
+                  missing_export(source, &binding.imported, &exports, *range)
+                    .message()
+                    .to_owned()
+                };
+                diagnostics.push(Diagnostic::new(MISSING_EXPORT_CODE, message, *range));
+              }
+            }
+          },
+        }
+      },
+      Item::ExportNamed(item) => {
+        let Some(source) = &item.source else {
+          continue;
+        };
+        match link_target(db, package, from_path, source) {
+          LinkTarget::External => {},
+          LinkTarget::Missing => diagnostics.push(unresolved_module(source, source_range)),
+          LinkTarget::Found(exports) => {
+            for (specifier, range) in item.specifiers.iter().zip(&item_map.specifiers) {
+              if !exports.exports(&specifier.name) {
+                diagnostics.push(missing_export(source, &specifier.name, &exports, *range));
+              }
+            }
+          },
+        }
+      },
+      Item::ExportAll(item) => {
+        if item.name.is_some() {
+          continue;
+        }
+        let Some(source) = &item.source else {
+          continue;
+        };
+        match link_target(db, package, from_path, source) {
+          LinkTarget::External => {},
+          LinkTarget::Missing => diagnostics.push(unresolved_module(source, source_range)),
+          LinkTarget::Found(exports) => {
+            let target_path = crate::resolve_togi_specifier(from_path, source).unwrap_or_default();
+            for name in &exports.names {
+              if name == "default" || explicit.contains(name) {
+                continue;
+              }
+              match star_names.get(name) {
+                Some((first_path, first_source)) if *first_path != target_path => {
+                  diagnostics.push(Diagnostic::new(
+                    EXPORT_STAR_CLASH_CODE,
+                    format!(
+                      "`{name}` is brought in by both `export *` from `{first_source}` and `{source}`; export it explicitly to resolve the clash"
+                    ),
+                    source_range,
+                  ));
+                },
+                Some(_) => {},
+                None => {
+                  star_names.insert(name.clone(), (target_path.clone(), source.clone()));
+                },
+              }
+            }
+          },
+        }
+      },
+      _ => {},
+    }
+  }
+  if let Some(diagnostic) = cycle_diagnostic(db, package, file, map) {
+    diagnostics.push(diagnostic);
+  }
+  diagnostics
+}
+
+/// The `togi/import-cycle` diagnostic for `file`, pointing at this
+/// module's own link into the cycle.
+fn cycle_diagnostic(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+  map: &crate::ModuleItemTreeSourceMap,
+) -> Option<Diagnostic> {
+  let cycle = import_cycle(db, package, file)?;
+  let next = cycle.get(1).cloned().unwrap_or_default();
+  let range = crate::lowering::module_links(db, package, file)
+    .iter()
+    .find(|(path, _, _)| path == &next)
+    .map_or_else(
+      || TextRange::empty(TextSize::from(0)),
+      |(_, _, id)| map.item(*id).source.unwrap_or_else(|| map.item(*id).range),
+    );
+  Some(Diagnostic::new(
+    IMPORT_CYCLE_CODE,
+    format!("import cycle among togi modules: {}", cycle.join(" -> ")),
+    range,
+  ))
+}
+
+/// The first import cycle that passes through `file`, as package-relative
+/// paths (`a.tg -> b.tg -> a.tg`), found by depth-first search over the
+/// module links in source order. A cycle not passing through `file` is
+/// reported when that module itself is resolved.
+fn import_cycle(db: &dyn Db, package: Package, file: SourceFile) -> Option<Vec<String>> {
+  fn visit(
+    db: &dyn Db,
+    package: Package,
+    current: SourceFile,
+    stack: &mut Vec<String>,
+    done: &mut BTreeSet<String>,
+  ) -> Option<Vec<String>> {
+    for (path, target, _) in crate::lowering::module_links(db, package, current) {
+      if let Some(position) = stack.iter().position(|seen| seen == &path) {
+        if position == 0 {
+          let mut cycle = stack.clone();
+          cycle.push(path);
+          return Some(cycle);
+        }
+        continue;
+      }
+      if done.contains(&path) {
+        continue;
+      }
+      stack.push(path);
+      let found = visit(db, package, target, stack, done);
+      stack.pop();
+      if found.is_some() {
+        return found;
+      }
+    }
+    done.insert(current.path(db).to_owned());
+    None
+  }
+  let start = file.path(db).to_owned();
+  visit(db, package, file, &mut vec![start], &mut BTreeSet::new())
 }
 
 /// `togi/tag-field-clash` diagnostics for one enum (ADR-0020): a
@@ -330,7 +596,12 @@ fn declared_type_names(tree: &ModuleItemTree) -> BTreeSet<String> {
         for binding in &item.bindings {
           names.insert(binding.local.clone());
         },
-      Item::Function(_) | Item::TopLevel(_) | Item::Unsupported(_) => {},
+      Item::Function(_)
+      | Item::TopLevel(_)
+      | Item::ExportNamed(_)
+      | Item::ExportAll(_)
+      | Item::ExportDefault(_)
+      | Item::Unsupported(_) => {},
     }
   }
   names
@@ -413,7 +684,11 @@ fn duplicate_diagnostics(
           &mut diagnostics,
         );
       },
-      Item::TopLevel(_) | Item::Unsupported(_) => {},
+      Item::TopLevel(_)
+      | Item::ExportNamed(_)
+      | Item::ExportAll(_)
+      | Item::ExportDefault(_)
+      | Item::Unsupported(_) => {},
     }
   }
   diagnostics
@@ -572,6 +847,9 @@ pub fn resolve_body(db: &dyn Db, file: SourceFile, item: ItemId) -> ResolvedBody
       | Item::Enum(_)
       | Item::TypeAlias(_)
       | Item::TopLevel(_)
+      | Item::ExportNamed(_)
+      | Item::ExportAll(_)
+      | Item::ExportDefault(_)
       | Item::Unsupported(_) => {},
     }
   }

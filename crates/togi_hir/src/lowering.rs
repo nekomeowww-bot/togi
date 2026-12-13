@@ -10,7 +10,9 @@
 //! diagnostic in the relevant source map, and emission refuses to run while
 //! any diagnostic exists.
 
-use togi_db::{AMBIGUOUS_VARIANT_CODE, Db, Diagnostic, SourceFile};
+use std::collections::BTreeSet;
+
+use togi_db::{AMBIGUOUS_VARIANT_CODE, Db, Diagnostic, Package, SourceFile};
 use togi_syntax::{
   AnyTogiArgument,
   AnyTogiArmBody,
@@ -57,6 +59,10 @@ use crate::{
   ConstructorTarget,
   EnumItem,
   EnumVariant,
+  ExportAllItem,
+  ExportDefaultItem,
+  ExportNamedItem,
+  ExportSpecifierItem,
   Expr,
   ExprId,
   FnItem,
@@ -127,7 +133,18 @@ pub fn module_item_tree_with_source_map(
         lower_alias_header(decl, id, &mut types, &mut diagnostics, &mut map),
       AnyTogiItem::TogiImportDeclaration(decl) =>
         lower_import(decl, id, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiExportNamedDeclaration(decl) =>
+        lower_export_named(decl, id, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiExportAllDeclaration(decl) =>
+        lower_export_all(decl, id, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiExportDefaultDeclaration(decl) =>
+        lower_export_default(decl, id, &mut diagnostics, &mut map),
       AnyTogiItem::TogiLetStatement(_)
+      | AnyTogiItem::TogiForStatement(_)
+      | AnyTogiItem::TogiWhileStatement(_)
+      | AnyTogiItem::TogiReturnStatement(_)
+      | AnyTogiItem::TogiBreakStatement(_)
+      | AnyTogiItem::TogiContinueStatement(_)
       | AnyTogiItem::TogiAssignmentStatement(_)
       | AnyTogiItem::TogiExpressionStatement(_) => Item::TopLevel(TopLevelItem { id }),
       AnyTogiItem::TogiBogusItem(_) => Item::Unsupported(UnsupportedItem {
@@ -171,19 +188,247 @@ pub fn module_item_tree(db: &dyn Db, file: SourceFile) -> ModuleItemTree {
   module_item_tree_with_source_map(db, file).tree
 }
 
-/// The names a module exports: `export fn` names, in declaration order.
+/// Which namespace(s) an exported name carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExportKind {
+  Value,
+  Type,
+}
+
+impl ExportKind {
+  fn add_to(self, exports: &mut ModuleExports, name: &str) {
+    if !exports.names.iter().any(|existing| existing == name) {
+      exports.names.push(name.to_owned());
+    }
+    let list = match self {
+      Self::Value => &mut exports.value_names,
+      Self::Type => &mut exports.type_names,
+    };
+    if !list.iter().any(|existing| existing == name) {
+      list.push(name.to_owned());
+    }
+  }
+
+  fn of(exports: &ModuleExports, name: &str) -> Option<Self> {
+    // A name cannot be both here: `value_names` and `type_names` are
+    // disjoint by construction (type declarations export no JS value).
+    if exports.value_names.iter().any(|n| n == name) {
+      Some(Self::Value)
+    } else if exports.type_names.iter().any(|n| n == name) {
+      Some(Self::Type)
+    } else {
+      None
+    }
+  }
+}
+
+/// Every module reachable from `file` through re-export edges, in
+/// breadth-first (source) order, `file` first.
+fn reexport_reachable(db: &dyn Db, package: Package, file: SourceFile) -> Vec<SourceFile> {
+  let mut modules: Vec<SourceFile> = vec![file];
+  let mut seen: BTreeSet<String> = BTreeSet::from([file.path(db).to_owned()]);
+  let mut index = 0;
+  while index < modules.len() {
+    let current = modules[index];
+    index += 1;
+    let tree = module_item_tree(db, current);
+    let from_path = current.path(db);
+    for item in &tree.items {
+      let source = match item {
+        Item::ExportNamed(item) => item.source.as_deref(),
+        Item::ExportAll(item) => item.source.as_deref(),
+        _ => None,
+      };
+      let Some(source) = source else {
+        continue;
+      };
+      let Some(target_path) = crate::resolve_togi_specifier(from_path, source) else {
+        continue;
+      };
+      if seen.insert(target_path.clone())
+        && let Some(target) = togi_db::package_file(db, package, target_path)
+      {
+        modules.push(target);
+      }
+    }
+  }
+  modules
+}
+
+/// The names a module exports, expanded through its re-exports.
+///
+/// Expansion is an iterative fixpoint over the modules reachable through
+/// re-export edges (never a recursive `module_exports` call, so an import
+/// cycle cannot become a salsa query cycle; cycles are diagnosed by
+/// module resolution instead). It reads only position-free item trees, so
+/// editing a function body in an exporter — or in this module — leaves
+/// the result equal and salsa backdates every importer.
 #[salsa::tracked(returns(clone))]
-pub fn module_exports(db: &dyn Db, file: SourceFile) -> ModuleExports {
-  let tree = module_item_tree(db, file);
-  let names = tree
-    .items
+pub fn module_exports(db: &dyn Db, package: Package, file: SourceFile) -> ModuleExports {
+  let modules = reexport_reachable(db, package, file);
+  let trees: Vec<ModuleItemTree> = modules.iter().map(|m| module_item_tree(db, *m)).collect();
+  // Per-module expansion tables, built by fixpoint: a re-export may name
+  // a module later in `modules`, and `export *` chains may be long.
+  let mut tables: Vec<ModuleExports> = modules.iter().map(|_| ModuleExports::default()).collect();
+  let mut changed = true;
+  while changed {
+    changed = false;
+    for (position, tree) in trees.iter().enumerate() {
+      let from_path = modules[position].path(db);
+      let mut next = tables[position].clone();
+      let add = |exports: &mut ModuleExports, kind: ExportKind, name: &str, changed: &mut bool| {
+        let before = exports.names.len() + exports.value_names.len() + exports.type_names.len();
+        kind.add_to(exports, name);
+        let after = exports.names.len() + exports.value_names.len() + exports.type_names.len();
+        *changed |= before != after;
+      };
+      for item in &tree.items {
+        match item {
+          Item::Function(item) if item.exported =>
+            add(&mut next, ExportKind::Value, &item.name, &mut changed),
+          Item::Struct(item) if item.exported =>
+            add(&mut next, ExportKind::Type, &item.name, &mut changed),
+          Item::Enum(item) if item.exported =>
+            add(&mut next, ExportKind::Type, &item.name, &mut changed),
+          Item::TypeAlias(item) if item.exported => {
+            add(&mut next, ExportKind::Type, &item.name, &mut changed);
+          },
+          Item::ExportDefault(_) => add(&mut next, ExportKind::Value, "default", &mut changed),
+          Item::ExportNamed(item) => match &item.source {
+            None =>
+              for specifier in &item.specifiers {
+                let kind = local_export_kind(tree, &specifier.name);
+                add(&mut next, kind, specifier.exported(), &mut changed);
+              },
+            Some(source) => {
+              let target_exports =
+                reexport_target_exports(db, package, &modules, &tables, from_path, source);
+              for specifier in &item.specifiers {
+                let kind = target_exports
+                  .as_ref()
+                  .and_then(|exports| ExportKind::of(exports, &specifier.name))
+                  .unwrap_or(ExportKind::Value);
+                add(&mut next, kind, specifier.exported(), &mut changed);
+              }
+              if target_exports.is_none_or(|exports| exports.has_unknown_star) {
+                next.has_unknown_star = true;
+              }
+            },
+          },
+          Item::ExportAll(item) => {
+            if let Some(name) = &item.name {
+              add(&mut next, ExportKind::Value, name, &mut changed);
+              continue;
+            }
+            let Some(source) = &item.source else {
+              next.has_unknown_star = true;
+              continue;
+            };
+            match reexport_target_exports(db, package, &modules, &tables, from_path, source) {
+              Some(exports) => {
+                for name in &exports.names {
+                  // `export *` never re-exports the default (JS rule).
+                  if name == "default" {
+                    continue;
+                  }
+                  if let Some(kind) = ExportKind::of(&exports, name) {
+                    add(&mut next, kind, name, &mut changed);
+                  }
+                }
+                if exports.has_unknown_star {
+                  next.has_unknown_star = true;
+                }
+              },
+              None => {
+                // A bare/`node:` target, or a `.tg` file missing from
+                // the package: its names cannot be listed here.
+                next.has_unknown_star = true;
+              },
+            }
+          },
+          _ => {},
+        }
+      }
+      if next != tables[position] {
+        changed = true;
+        tables[position] = next;
+      }
+    }
+    // One pass may only have learned its targets' tables; loop until a
+    // full pass adds nothing (bounded by the finite name set).
+  }
+  tables.into_iter().next().unwrap_or_default()
+}
+
+/// The expansion table of the module a re-export in the module at
+/// `from_path` names: the fixpoint table when the target is a package
+/// module already being expanded, `None` for a non-togi specifier or a
+/// `.tg` file the package does not contain.
+fn reexport_target_exports(
+  db: &dyn Db,
+  package: Package,
+  modules: &[SourceFile],
+  tables: &[ModuleExports],
+  from_path: &str,
+  source: &str,
+) -> Option<ModuleExports> {
+  let target_path = crate::resolve_togi_specifier(from_path, source)?;
+  let position = modules
     .iter()
-    .filter_map(|item| match item {
-      Item::Function(item) if item.exported => Some(item.name.clone()),
+    .position(|module| module.path(db) == target_path.as_str())?;
+  let _ = package;
+  Some(tables[position].clone())
+}
+
+/// The kind of a locally exported name: declarations decide (a `fn` or a
+/// top-level `let` is a value, a type declaration a type); anything else
+/// (an imported name re-exported locally, or an unknown name, which
+/// resolution reports elsewhere) is treated as a value.
+fn local_export_kind(tree: &ModuleItemTree, name: &str) -> ExportKind {
+  for item in &tree.items {
+    let is_type_decl = match item {
+      Item::Struct(item) => item.name == name,
+      Item::Enum(item) => item.name == name,
+      Item::TypeAlias(item) => item.name == name,
+      Item::Function(item) if item.name == name => return ExportKind::Value,
+      _ => false,
+    };
+    if is_type_decl {
+      return ExportKind::Type;
+    }
+  }
+  ExportKind::Value
+}
+
+/// The links a module declares to other modules, for cycle detection:
+/// every relative `.tg` target named by an import or a re-export, with
+/// the item that names it (for the diagnostic range).
+pub fn module_links(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+) -> Vec<(String, SourceFile, ItemId)> {
+  let tree = module_item_tree(db, file);
+  let from_path = file.path(db);
+  let mut links = Vec::new();
+  for item in &tree.items {
+    let source = match item {
+      Item::Import(item) => item.source.as_deref(),
+      Item::ExportNamed(item) => item.source.as_deref(),
+      Item::ExportAll(item) => item.source.as_deref(),
       _ => None,
-    })
-    .collect();
-  ModuleExports { names }
+    };
+    let Some(source) = source else {
+      continue;
+    };
+    let Some(target_path) = crate::resolve_togi_specifier(from_path, source) else {
+      continue;
+    };
+    if let Some(target) = togi_db::package_file(db, package, target_path.clone()) {
+      links.push((target_path, target, item.id()));
+    }
+  }
+  links
 }
 
 /// Lowers one item's body with its source map: a function body for `fn`
@@ -237,6 +482,31 @@ pub fn function_body_with_source_map(
         builder.lower_statement(&AnyTogiStatement::TogiExpressionStatement(stmt.clone()));
       builder.finish(Signature::default(), vec![statement], None)
     },
+    (Item::TopLevel(_), AnyTogiItem::TogiForStatement(stmt)) => {
+      let statement = builder.lower_statement(&AnyTogiStatement::TogiForStatement(stmt.clone()));
+      builder.finish(Signature::default(), vec![statement], None)
+    },
+    (Item::TopLevel(_), AnyTogiItem::TogiWhileStatement(stmt)) => {
+      let statement = builder.lower_statement(&AnyTogiStatement::TogiWhileStatement(stmt.clone()));
+      builder.finish(Signature::default(), vec![statement], None)
+    },
+    (Item::TopLevel(_), AnyTogiItem::TogiReturnStatement(stmt)) => {
+      let statement = builder.lower_statement(&AnyTogiStatement::TogiReturnStatement(stmt.clone()));
+      builder.finish(Signature::default(), vec![statement], None)
+    },
+    (Item::TopLevel(_), AnyTogiItem::TogiBreakStatement(stmt)) => {
+      let statement = builder.lower_statement(&AnyTogiStatement::TogiBreakStatement(stmt.clone()));
+      builder.finish(Signature::default(), vec![statement], None)
+    },
+    (Item::TopLevel(_), AnyTogiItem::TogiContinueStatement(stmt)) => {
+      let statement =
+        builder.lower_statement(&AnyTogiStatement::TogiContinueStatement(stmt.clone()));
+      builder.finish(Signature::default(), vec![statement], None)
+    },
+    (Item::ExportDefault(_), AnyTogiItem::TogiExportDefaultDeclaration(decl)) => {
+      let tail = decl.expression().ok().map(|expr| builder.lower_expr(&expr));
+      builder.finish(Signature::default(), Vec::new(), tail)
+    },
     _ => BodyWithSourceMap {
       body: Body::empty(Vec::new()),
       source_map: BodySourceMap::default(),
@@ -254,7 +524,7 @@ pub fn function_body(db: &dyn Db, file: SourceFile, item: ItemId) -> Body {
 /// errors, lowering, module-level resolution and per-body resolution. The
 /// sort is stable, so diagnostics at the same range keep stage order.
 #[salsa::tracked(returns(clone))]
-pub fn module_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
+pub fn module_diagnostics(db: &dyn Db, package: Package, file: SourceFile) -> Vec<Diagnostic> {
   let mut diagnostics = Vec::new();
   if file.kind(db) == FileKind::Tgx {
     diagnostics.push(Diagnostic::unsupported(
@@ -266,7 +536,7 @@ pub fn module_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
   diagnostics.extend(parsed.diagnostics().iter().cloned());
   let tree_with = module_item_tree_with_source_map(db, file);
   diagnostics.extend(tree_with.source_map.diagnostics.iter().cloned());
-  diagnostics.extend(crate::resolution::resolve_module(db, file).diagnostics);
+  diagnostics.extend(crate::resolution::resolve_module(db, package, file).diagnostics);
   for item in &tree_with.tree.items {
     diagnostics.extend(
       function_body_with_source_map(db, file, item.id())
@@ -501,18 +771,24 @@ fn lower_alias_header(
   })
 }
 
+/// The decoded source of a module source clause, recording the string
+/// token's range in `map` for linking diagnostics.
+fn module_source(
+  clause: Option<togi_syntax::TogiModuleSourceClause>,
+  map: &mut ItemSourceMap,
+) -> Option<String> {
+  let literal = clause?.source().ok()?;
+  let token = literal.value_token().ok()?;
+  map.source = Some(literal.range());
+  Some(decode_string_literal(token.text_trimmed()))
+}
+
 fn lower_import(
   decl: &togi_syntax::TogiImportDeclaration,
   id: ItemId,
-  diagnostics: &mut Vec<Diagnostic>,
+  _diagnostics: &mut Vec<Diagnostic>,
   map: &mut ItemSourceMap,
 ) -> Item {
-  // Bindings are lowered now so resolution can use them; the diagnostic
-  // keeps emission off until module resolution implements imports.
-  diagnostics.push(Diagnostic::unsupported(
-    "not supported yet: import declarations",
-    decl.range(),
-  ));
   let mut bindings = Vec::new();
   let mut ranges = Vec::new();
   if let Some(default) = decl.default_specifier()
@@ -557,16 +833,81 @@ fn lower_import(
     None => {},
   }
   map.imports = ranges;
-  let source = decl
-    .source_clause()
-    .and_then(|clause| clause.source().ok())
-    .and_then(|literal| literal.value_token().ok())
-    .map(|token| decode_string_literal(token.text_trimmed()));
+  let source = module_source(decl.source_clause(), map);
   Item::Import(ImportItem {
     id,
     bindings,
     source,
   })
+}
+
+fn lower_export_named(
+  decl: &togi_syntax::TogiExportNamedDeclaration,
+  id: ItemId,
+  diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
+) -> Item {
+  if let Some(attributes) = decl.attributes() {
+    diagnostics.push(Diagnostic::unsupported(
+      "not supported yet: attributes",
+      attributes.range(),
+    ));
+  }
+  let mut specifiers = Vec::new();
+  let mut ranges = Vec::new();
+  let list = decl.specifiers();
+  for specifier in &list {
+    let Ok(specifier) = specifier else {
+      continue;
+    };
+    let Ok(name) = specifier.name() else {
+      continue;
+    };
+    ranges.push(name.range());
+    specifiers.push(ExportSpecifierItem {
+      name: name_text(&name),
+      alias: specifier.alias().map(|alias| name_text(&alias)),
+    });
+  }
+  map.specifiers = ranges;
+  let source = module_source(decl.source_clause(), map);
+  Item::ExportNamed(ExportNamedItem {
+    id,
+    specifiers,
+    source,
+  })
+}
+
+fn lower_export_all(
+  decl: &togi_syntax::TogiExportAllDeclaration,
+  id: ItemId,
+  diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
+) -> Item {
+  if let Some(attributes) = decl.attributes() {
+    diagnostics.push(Diagnostic::unsupported(
+      "not supported yet: attributes",
+      attributes.range(),
+    ));
+  }
+  let name = decl.name().map(|name| name_text(&name));
+  let source = module_source(decl.source_clause(), map);
+  Item::ExportAll(ExportAllItem { id, name, source })
+}
+
+fn lower_export_default(
+  decl: &togi_syntax::TogiExportDefaultDeclaration,
+  id: ItemId,
+  diagnostics: &mut Vec<Diagnostic>,
+  _map: &mut ItemSourceMap,
+) -> Item {
+  if let Some(attributes) = decl.attributes() {
+    diagnostics.push(Diagnostic::unsupported(
+      "not supported yet: attributes",
+      attributes.range(),
+    ));
+  }
+  Item::ExportDefault(ExportDefaultItem { id })
 }
 
 /// Lowers the parameter/return/generic parts of a signature into `types`.
@@ -984,9 +1325,12 @@ fn builtin_variant(name: &str) -> Option<ConstructorTarget> {
 #[derive(Default)]
 struct BodyBuilder {
   decls: ModuleDecls,
-  /// `fn`/closure nesting depth: `?` early-returns, which is only
-  /// valid inside a function body.
+  /// `fn`/closure nesting depth: `?` and `return` are only valid inside
+  /// a function body.
   fn_depth: usize,
+  /// Loop nesting depth within the innermost closure: `break` and
+  /// `continue` are only valid inside a loop in the same closure.
+  loop_depth: usize,
   exprs: Vec<Expr>,
   expr_ranges: Vec<TextRange>,
   closure_param_ranges: Vec<Vec<TextRange>>,
@@ -1180,10 +1524,18 @@ impl BodyBuilder {
         },
         |expr| Statement::Expr(self.lower_expr(&expr)),
       ),
-      AnyTogiStatement::TogiReturnStatement(stmt) =>
-        Statement::Return(stmt.value().map(|expr| self.lower_expr(&expr))),
-      AnyTogiStatement::TogiBreakStatement(_) => Statement::Break,
-      AnyTogiStatement::TogiContinueStatement(_) => Statement::Continue,
+      AnyTogiStatement::TogiReturnStatement(stmt) => {
+        self.check_in_function(stmt.range());
+        Statement::Return(stmt.value().map(|expr| self.lower_expr(&expr)))
+      },
+      AnyTogiStatement::TogiBreakStatement(stmt) => {
+        self.check_in_loop(stmt.range(), "break");
+        Statement::Break
+      },
+      AnyTogiStatement::TogiContinueStatement(stmt) => {
+        self.check_in_loop(stmt.range(), "continue");
+        Statement::Continue
+      },
       AnyTogiStatement::TogiForStatement(stmt) => {
         let pattern = match stmt.pattern().ok() {
           Some(pattern) => self.lower_pattern(&pattern),
@@ -1202,10 +1554,7 @@ impl BodyBuilder {
             true,
           )),
         };
-        let body = match stmt.body().ok() {
-          Some(block) => self.lower_block_expr(&block),
-          None => self.unsupported_expr("bogus expressions".to_owned(), stmt.range(), true),
-        };
+        let body = self.lower_loop_body(stmt.body().ok(), stmt.range());
         Statement::For {
           pattern,
           iterable,
@@ -1221,10 +1570,7 @@ impl BodyBuilder {
             true,
           )),
         };
-        let body = match stmt.body().ok() {
-          Some(block) => self.lower_block_expr(&block),
-          None => self.unsupported_expr("bogus expressions".to_owned(), stmt.range(), true),
-        };
+        let body = self.lower_loop_body(stmt.body().ok(), stmt.range());
         Statement::While { condition, body }
       },
       other @ AnyTogiStatement::TogiBogusStatement(_) => {
@@ -1238,6 +1584,38 @@ impl BodyBuilder {
         }
         Statement::Unsupported { message }
       },
+    }
+  }
+
+  /// A loop body, lowered with `loop_depth` raised so `break`/`continue`
+  /// inside it check out.
+  fn lower_loop_body(&mut self, block: Option<TogiBlockExpression>, range: TextRange) -> ExprId {
+    self.loop_depth += 1;
+    let body = match block {
+      Some(block) => self.lower_block_expr(&block),
+      None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
+    };
+    self.loop_depth -= 1;
+    body
+  }
+
+  /// `return` (like `?`) is only valid inside a function or closure.
+  fn check_in_function(&mut self, range: TextRange) {
+    if self.fn_depth == 0 {
+      self.diagnostics.push(Diagnostic::unsupported(
+        "not supported yet: `return` outside a function",
+        range,
+      ));
+    }
+  }
+
+  /// `break`/`continue` are only valid inside a loop of the same closure.
+  fn check_in_loop(&mut self, range: TextRange, keyword: &str) {
+    if self.loop_depth == 0 {
+      self.diagnostics.push(Diagnostic::unsupported(
+        format!("not supported yet: `{keyword}` outside a loop"),
+        range,
+      ));
     }
   }
 
@@ -2104,6 +2482,8 @@ impl BodyBuilder {
       .and_then(|ret| ret.ty().ok())
       .map(|ty| self.types.lower_type(&ty));
     self.fn_depth += 1;
+    let outer_loop_depth = self.loop_depth;
+    self.loop_depth = 0;
     let body = match closure.body().ok() {
       Some(AnyTogiFunctionBody::TogiExpressionBody(expr_body)) => match expr_body.expression() {
         Ok(expr) => self.lower_expr(&expr),
@@ -2116,6 +2496,7 @@ impl BodyBuilder {
       },
       None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
     };
+    self.loop_depth = outer_loop_depth;
     self.fn_depth -= 1;
     let id = self.push_expr(
       Expr::Closure {
@@ -2413,6 +2794,11 @@ const fn item_label(item: &AnyTogiItem) -> &'static str {
     AnyTogiItem::TogiEnumDeclaration(_) => "enum declarations",
     AnyTogiItem::TogiTypeAliasDeclaration(_) => "type alias declarations",
     AnyTogiItem::TogiAssignmentStatement(_) => "assignment statements",
+    AnyTogiItem::TogiForStatement(_) => "for statements",
+    AnyTogiItem::TogiWhileStatement(_) => "while statements",
+    AnyTogiItem::TogiReturnStatement(_) => "return statements",
+    AnyTogiItem::TogiBreakStatement(_) => "break statements",
+    AnyTogiItem::TogiContinueStatement(_) => "continue statements",
     AnyTogiItem::TogiEffectDeclaration(_) => "effect declarations",
     AnyTogiItem::TogiEffectAliasDeclaration(_) => "effect alias declarations",
     AnyTogiItem::TogiLetStatement(_)
@@ -2474,7 +2860,7 @@ const fn expr_label(expr: &AnyTogiExpression) -> &'static str {
 mod tests {
   use std::sync::{Arc, Mutex};
 
-  use togi_db::SourceFile;
+  use togi_db::{Package, SourceFile};
   use togi_syntax::FileKind;
 
   use super::{decode_string_literal, function_body, module_exports};
@@ -2551,10 +2937,11 @@ mod tests {
       "export fn greet(name) = name\ngreet('x')\n".to_owned(),
       FileKind::Tg,
     );
+    let package = Package::new(&db, String::new(), vec![file]);
     let tree = crate::module_item_tree(&db, file);
     let item = tree.items[0].id();
     assert_eq!(param_names(&db, file, item), ["name"]);
-    assert_eq!(module_exports(&db, file).names, ["greet"]);
+    assert_eq!(module_exports(&db, package, file).names, ["greet"]);
 
     db.clear_log();
     // A comment above the function shifts every CST range below it but
@@ -2564,7 +2951,7 @@ mod tests {
       .to("// just a comment\nexport fn greet(name) = name\ngreet('x')\n".to_owned());
 
     assert_eq!(param_names(&db, file, item), ["name"]);
-    assert_eq!(module_exports(&db, file).names, ["greet"]);
+    assert_eq!(module_exports(&db, package, file).names, ["greet"]);
     let executed = db.will_execute();
     assert!(
       !executed.iter().any(|entry| entry.contains("param_names")),
@@ -2582,6 +2969,57 @@ mod tests {
         .any(|entry| entry.contains("module_item_tree_with_source_map")
           || entry.contains("function_body_with_source_map")),
       "the source-map queries should have re-checked after the edit: {executed:?}"
+    );
+  }
+
+  /// Ticket 06 / ADR-0035: editing one module's function body must not
+  /// re-execute `module_exports` — neither the edited module's own (its
+  /// item tree is position-free and backdates) nor an importer's that
+  /// re-exports from it (its expansion reads only that backdated tree).
+  #[test]
+  fn body_edit_does_not_reexecute_module_exports() {
+    use salsa::Setter as _;
+
+    let mut db = EventDatabase::default();
+    let exporter = SourceFile::new(
+      &db,
+      "a.tg".to_owned(),
+      "export fn greet(name) = 'hello ' + name\n".to_owned(),
+      FileKind::Tg,
+    );
+    let importer = SourceFile::new(
+      &db,
+      "b.tg".to_owned(),
+      "export { greet } from './a.tg'\nexport fn wrap() = greet('x')\n".to_owned(),
+      FileKind::Tg,
+    );
+    let package = Package::new(&db, String::new(), vec![exporter, importer]);
+    assert_eq!(module_exports(&db, package, exporter).names, ["greet"]);
+    assert_eq!(module_exports(&db, package, importer).names, [
+      "greet", "wrap"
+    ]);
+
+    db.clear_log();
+    exporter
+      .set_text(&mut db)
+      .to("export fn greet(name) = 'hi ' + name\n".to_owned());
+
+    assert_eq!(module_exports(&db, package, exporter).names, ["greet"]);
+    assert_eq!(module_exports(&db, package, importer).names, [
+      "greet", "wrap"
+    ]);
+    let executed = db.will_execute();
+    assert!(
+      !executed
+        .iter()
+        .any(|entry| entry.contains("module_exports")),
+      "module_exports re-executed after a body-only edit: {executed:?}"
+    );
+    assert!(
+      executed
+        .iter()
+        .any(|entry| entry.contains("module_item_tree_with_source_map")),
+      "the edited module's tree should still have re-checked: {executed:?}"
     );
   }
 

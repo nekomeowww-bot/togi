@@ -119,10 +119,17 @@ pub enum Item {
   Function(FnItem),
   /// A top-level statement (`let`, assignment or expression statement).
   TopLevel(TopLevelItem),
-  /// An `import` declaration. Its bindings are recorded for name resolution;
-  /// cross-module checking and JS emission arrive with module resolution
-  /// (the lowering diagnostic keeps emission off until then).
+  /// An `import` declaration. Its bindings are recorded for name resolution
+  /// and checked and emitted against the target module (ADR-0031).
   Import(ImportItem),
+  /// An `export { … }` declaration, exporting local names or re-exporting
+  /// them from another module (`source` is set for the re-export form).
+  ExportNamed(ExportNamedItem),
+  /// An `export * …` declaration (`name` is set for `export * as ns`).
+  ExportAll(ExportAllItem),
+  /// An `export default expr` declaration (ADR-0018); the expression is
+  /// its body (see `function_body`).
+  ExportDefault(ExportDefaultItem),
   /// A `struct` declaration. Erased from JavaScript; construction lowers
   /// to [`Expr::Construct`] with a [`ConstructorTarget`] from this item.
   Struct(StructItem),
@@ -144,6 +151,9 @@ impl Item {
       Self::Function(item) => item.id,
       Self::TopLevel(item) => item.id,
       Self::Import(item) => item.id,
+      Self::ExportNamed(item) => item.id,
+      Self::ExportAll(item) => item.id,
+      Self::ExportDefault(item) => item.id,
       Self::Struct(item) => item.id,
       Self::Enum(item) => item.id,
       Self::TypeAlias(item) => item.id,
@@ -210,6 +220,53 @@ pub struct ImportItem {
   pub bindings: Vec<ImportBinding>,
   /// The module specifier text, decoded, e.g. `./a.tg`.
   pub source: Option<String>,
+}
+
+/// One specifier of an `export { … }` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExportSpecifierItem {
+  /// The local name, or the name imported from the source module for a
+  /// re-export (`default` included).
+  pub name: String,
+  /// The exported name (`as …`), or `None` when it is `name` itself.
+  pub alias: Option<String>,
+}
+
+impl ExportSpecifierItem {
+  /// The exported name: the alias when written, else `name`.
+  #[must_use]
+  pub fn exported(&self) -> &str {
+    self.alias.as_deref().unwrap_or(&self.name)
+  }
+}
+
+/// An `export { … }` declaration (ADR-0018).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExportNamedItem {
+  /// The item's ID.
+  pub id: ItemId,
+  /// The specifiers, in source order.
+  pub specifiers: Vec<ExportSpecifierItem>,
+  /// The re-export source, decoded, when written (`from '…'`).
+  pub source: Option<String>,
+}
+
+/// An `export * …` declaration (ADR-0018).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExportAllItem {
+  /// The item's ID.
+  pub id: ItemId,
+  /// The namespace name for `export * as ns from '…'`.
+  pub name: Option<String>,
+  /// The module specifier text, decoded.
+  pub source: Option<String>,
+}
+
+/// An `export default expr` declaration (ADR-0018).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExportDefaultItem {
+  /// The item's ID.
+  pub id: ItemId,
 }
 
 /// A `struct` declaration.
@@ -367,6 +424,11 @@ pub struct ItemSourceMap {
   pub generic_params: Vec<TextRange>,
   /// Imported local-name ranges, parallel to the item's import bindings.
   pub imports: Vec<TextRange>,
+  /// Exported specifier name ranges, parallel to an `export { … }` item's
+  /// specifiers (the imported/local name token).
+  pub specifiers: Vec<TextRange>,
+  /// The module source string's range, for an import or re-export item.
+  pub source: Option<TextRange>,
   /// Field-name ranges of a `struct`/`enum` item: one inner vec per
   /// variant for an enum (parallel to its variants' fields), one inner
   /// vec for a struct. A bare field's range is the whole field.
@@ -376,12 +438,39 @@ pub struct ItemSourceMap {
   pub tag: Option<TextRange>,
 }
 
-/// A module's exported names. For this ticket: exported `fn` names only;
-/// re-exports and `export { … }` arrive with module resolution.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// A module's exported names, fully expanded through re-exports
+/// (`module_exports` below). Position-free like the rest of HIR, so an
+/// edit to a body leaves it equal and salsa backdates its importers.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct ModuleExports {
-  /// The exported names, in declaration order.
+  /// Every exported name (value and type, `default` included), in the
+  /// order they were brought in, without duplicates.
   pub names: Vec<String>,
+  /// The exported names that carry a JavaScript value: `fn`s, top-level
+  /// `let`s, `export default` expressions, and re-exports of those.
+  /// Type declarations are erased from `.js`, so they are not here.
+  pub value_names: Vec<String>,
+  /// The exported names that carry a type: `struct`/`enum` names and
+  /// type aliases (and re-exports of those).
+  pub type_names: Vec<String>,
+  /// Whether an `export *` (or an unresolved target) may bring in names
+  /// this table cannot list; importers then skip the missing-export
+  /// check for names not found above.
+  pub has_unknown_star: bool,
+}
+
+impl ModuleExports {
+  /// Whether `name` is exported by this module in either namespace.
+  #[must_use]
+  pub fn exports(&self, name: &str) -> bool {
+    self.has_unknown_star || self.names.iter().any(|exported| exported == name)
+  }
+
+  /// Whether `name` is exported as a JavaScript value.
+  #[must_use]
+  pub fn exports_value(&self, name: &str) -> bool {
+    self.value_names.iter().any(|exported| exported == name)
+  }
 }
 
 /// One function or closure parameter.
@@ -1088,6 +1177,57 @@ pub struct ResolvedBody {
   pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Whether `specifier` names a togi module inside the package.
+///
+/// That is a relative path (`./…` or `../…`) ending in `.tg` or `.tgx`
+/// (ADR-0031). Anything else — a bare package (`react`), a `node:` module,
+/// a non-togi relative path (`./styles.css`) — passes through unchecked.
+#[must_use]
+pub fn is_togi_specifier(specifier: &str) -> bool {
+  (specifier.starts_with("./") || specifier.starts_with("../"))
+    && std::path::Path::new(specifier)
+      .extension()
+      .is_some_and(|ext| ext.eq_ignore_ascii_case("tg") || ext.eq_ignore_ascii_case("tgx"))
+}
+
+/// The package-relative path a relative togi `specifier` names.
+///
+/// `.` and `..` segments are folded lexically (`..` past the package root
+/// is kept, so the result simply matches no file). `None` for a specifier
+/// that is not a relative togi path (see [`is_togi_specifier`]).
+#[must_use]
+pub fn resolve_togi_specifier(from_path: &str, specifier: &str) -> Option<String> {
+  if !is_togi_specifier(specifier) {
+    return None;
+  }
+  let mut segments: Vec<&str> = from_path
+    .rsplit_once('/')
+    .map_or_else(Vec::new, |(dir, _)| dir.split('/').collect());
+  for segment in specifier.split('/') {
+    match segment {
+      "" | "." => {},
+      ".." =>
+        if matches!(segments.last().copied(), Some("..") | None) {
+          segments.push("..");
+        } else {
+          segments.pop();
+        },
+      segment => segments.push(segment),
+    }
+  }
+  Some(segments.join("/"))
+}
+
+/// The JavaScript specifier for `specifier`: a relative `.tg`/`.tgx` path
+/// rewritten to `.js` (ADR-0031), everything else unchanged.
+#[must_use]
+pub fn rewrite_specifier(specifier: &str) -> String {
+  specifier
+    .strip_suffix(".tgx")
+    .or_else(|| specifier.strip_suffix(".tg"))
+    .map_or_else(|| specifier.to_owned(), |stem| format!("{stem}.js"))
+}
+
 fn id_index(id: u32) -> usize {
   usize::try_from(id).unwrap_or(usize::MAX)
 }
@@ -1108,5 +1248,40 @@ mod tests {
   #[test]
   fn name_is_stable() {
     assert_eq!(name(), "togi_hir");
+  }
+
+  #[test]
+  fn specifiers_resolve_inside_the_package() {
+    use super::{is_togi_specifier, resolve_togi_specifier, rewrite_specifier};
+
+    assert!(is_togi_specifier("./a.tg"));
+    assert!(is_togi_specifier("../lib/b.tgx"));
+    assert!(!is_togi_specifier("react"));
+    assert!(!is_togi_specifier("node:fs"));
+    assert!(!is_togi_specifier("./styles.css"));
+    assert!(!is_togi_specifier("a.tg"));
+
+    assert_eq!(
+      resolve_togi_specifier("main.tg", "./a.tg").as_deref(),
+      Some("a.tg")
+    );
+    assert_eq!(
+      resolve_togi_specifier("src/main.tg", "./sub/../a.tg").as_deref(),
+      Some("src/a.tg")
+    );
+    assert_eq!(
+      resolve_togi_specifier("src/deep/main.tg", "../../a.tg").as_deref(),
+      Some("a.tg")
+    );
+    assert_eq!(
+      resolve_togi_specifier("main.tg", "../a.tg").as_deref(),
+      Some("../a.tg")
+    );
+    assert_eq!(resolve_togi_specifier("main.tg", "react"), None);
+
+    assert_eq!(rewrite_specifier("./a.tg"), "./a.js");
+    assert_eq!(rewrite_specifier("../a.tgx"), "../a.js");
+    assert_eq!(rewrite_specifier("node:fs"), "node:fs");
+    assert_eq!(rewrite_specifier("./styles.css"), "./styles.css");
   }
 }

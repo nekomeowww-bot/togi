@@ -1,0 +1,28 @@
+import { add, seven, Radius } from './math.tg'
+import * as mathNs from './math.tg'
+import greetDefault from './defaulted.tg'
+import { Point } from './shapes.tg'
+import './side.tg'
+import { format } from 'node:util'
+import { plus, greet, triple, offset, starValue, starWord, extraNs } from './reexports.tg'
+import handled from './reexports.tg'
+
+fn firstX(p: Point) = p.x
+
+fn describeRadius(r: Radius) = r
+
+console.log(add(2, 3))
+console.log(mathNs.multiply(3, 4))
+console.log(greetDefault('Ada'))
+console.log(seven)
+console.log(firstX({ x: 9, y: 1 }))
+console.log(describeRadius(3))
+console.log(format('hi %s', 'node'))
+console.log(plus(10, 1))
+console.log(greet('Grace'))
+console.log(triple(5))
+console.log(offset)
+console.log(starValue())
+console.log(starWord)
+console.log(extraNs.triple(2))
+console.log(handled())

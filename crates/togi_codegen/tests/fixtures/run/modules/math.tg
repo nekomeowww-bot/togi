@@ -1,0 +1,9 @@
+export type Radius = Number
+
+export fn add(a, b) = a + b
+
+export fn multiply(a, b) = a * b
+
+let secret = 7
+
+export { secret as seven }

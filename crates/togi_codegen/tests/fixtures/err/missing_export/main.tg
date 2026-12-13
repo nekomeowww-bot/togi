@@ -1,0 +1,4 @@
+import { yes, nope } from './a.tg'
+
+console.log(yes())
+console.log(nope())

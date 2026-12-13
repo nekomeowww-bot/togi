@@ -1,0 +1,3 @@
+import { bFn } from './b.tg'
+
+export fn aFn() = bFn()

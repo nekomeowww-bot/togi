@@ -6883,6 +6883,8 @@ impl AnyTogiImportSpecifiers {
 pub enum AnyTogiItem {
   TogiAssignmentStatement(TogiAssignmentStatement),
   TogiBogusItem(TogiBogusItem),
+  TogiBreakStatement(TogiBreakStatement),
+  TogiContinueStatement(TogiContinueStatement),
   TogiEffectAliasDeclaration(TogiEffectAliasDeclaration),
   TogiEffectDeclaration(TogiEffectDeclaration),
   TogiEnumDeclaration(TogiEnumDeclaration),
@@ -6891,10 +6893,13 @@ pub enum AnyTogiItem {
   TogiExportNamedDeclaration(TogiExportNamedDeclaration),
   TogiExpressionStatement(TogiExpressionStatement),
   TogiFnDeclaration(TogiFnDeclaration),
+  TogiForStatement(TogiForStatement),
   TogiImportDeclaration(TogiImportDeclaration),
   TogiLetStatement(TogiLetStatement),
+  TogiReturnStatement(TogiReturnStatement),
   TogiStructDeclaration(TogiStructDeclaration),
   TogiTypeAliasDeclaration(TogiTypeAliasDeclaration),
+  TogiWhileStatement(TogiWhileStatement),
 }
 impl AnyTogiItem {
   pub fn as_togi_assignment_statement(&self) -> Option<&TogiAssignmentStatement> {
@@ -6907,6 +6912,20 @@ impl AnyTogiItem {
   pub fn as_togi_bogus_item(&self) -> Option<&TogiBogusItem> {
     match &self {
       AnyTogiItem::TogiBogusItem(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_break_statement(&self) -> Option<&TogiBreakStatement> {
+    match &self {
+      AnyTogiItem::TogiBreakStatement(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_continue_statement(&self) -> Option<&TogiContinueStatement> {
+    match &self {
+      AnyTogiItem::TogiContinueStatement(item) => Some(item),
       _ => None,
     }
   }
@@ -6967,6 +6986,13 @@ impl AnyTogiItem {
     }
   }
 
+  pub fn as_togi_for_statement(&self) -> Option<&TogiForStatement> {
+    match &self {
+      AnyTogiItem::TogiForStatement(item) => Some(item),
+      _ => None,
+    }
+  }
+
   pub fn as_togi_import_declaration(&self) -> Option<&TogiImportDeclaration> {
     match &self {
       AnyTogiItem::TogiImportDeclaration(item) => Some(item),
@@ -6981,6 +7007,13 @@ impl AnyTogiItem {
     }
   }
 
+  pub fn as_togi_return_statement(&self) -> Option<&TogiReturnStatement> {
+    match &self {
+      AnyTogiItem::TogiReturnStatement(item) => Some(item),
+      _ => None,
+    }
+  }
+
   pub fn as_togi_struct_declaration(&self) -> Option<&TogiStructDeclaration> {
     match &self {
       AnyTogiItem::TogiStructDeclaration(item) => Some(item),
@@ -6991,6 +7024,13 @@ impl AnyTogiItem {
   pub fn as_togi_type_alias_declaration(&self) -> Option<&TogiTypeAliasDeclaration> {
     match &self {
       AnyTogiItem::TogiTypeAliasDeclaration(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_while_statement(&self) -> Option<&TogiWhileStatement> {
+    match &self {
+      AnyTogiItem::TogiWhileStatement(item) => Some(item),
       _ => None,
     }
   }
@@ -15109,6 +15149,16 @@ impl From<TogiBogusItem> for AnyTogiItem {
     AnyTogiItem::TogiBogusItem(node)
   }
 }
+impl From<TogiBreakStatement> for AnyTogiItem {
+  fn from(node: TogiBreakStatement) -> AnyTogiItem {
+    AnyTogiItem::TogiBreakStatement(node)
+  }
+}
+impl From<TogiContinueStatement> for AnyTogiItem {
+  fn from(node: TogiContinueStatement) -> AnyTogiItem {
+    AnyTogiItem::TogiContinueStatement(node)
+  }
+}
 impl From<TogiEffectAliasDeclaration> for AnyTogiItem {
   fn from(node: TogiEffectAliasDeclaration) -> AnyTogiItem {
     AnyTogiItem::TogiEffectAliasDeclaration(node)
@@ -15149,6 +15199,11 @@ impl From<TogiFnDeclaration> for AnyTogiItem {
     AnyTogiItem::TogiFnDeclaration(node)
   }
 }
+impl From<TogiForStatement> for AnyTogiItem {
+  fn from(node: TogiForStatement) -> AnyTogiItem {
+    AnyTogiItem::TogiForStatement(node)
+  }
+}
 impl From<TogiImportDeclaration> for AnyTogiItem {
   fn from(node: TogiImportDeclaration) -> AnyTogiItem {
     AnyTogiItem::TogiImportDeclaration(node)
@@ -15157,6 +15212,11 @@ impl From<TogiImportDeclaration> for AnyTogiItem {
 impl From<TogiLetStatement> for AnyTogiItem {
   fn from(node: TogiLetStatement) -> AnyTogiItem {
     AnyTogiItem::TogiLetStatement(node)
+  }
+}
+impl From<TogiReturnStatement> for AnyTogiItem {
+  fn from(node: TogiReturnStatement) -> AnyTogiItem {
+    AnyTogiItem::TogiReturnStatement(node)
   }
 }
 impl From<TogiStructDeclaration> for AnyTogiItem {
@@ -15169,11 +15229,18 @@ impl From<TogiTypeAliasDeclaration> for AnyTogiItem {
     AnyTogiItem::TogiTypeAliasDeclaration(node)
   }
 }
+impl From<TogiWhileStatement> for AnyTogiItem {
+  fn from(node: TogiWhileStatement) -> AnyTogiItem {
+    AnyTogiItem::TogiWhileStatement(node)
+  }
+}
 impl AstNode for AnyTogiItem {
   type Language = Language;
 
   const KIND_SET: SyntaxKindSet<Language> = TogiAssignmentStatement::KIND_SET
     .union(TogiBogusItem::KIND_SET)
+    .union(TogiBreakStatement::KIND_SET)
+    .union(TogiContinueStatement::KIND_SET)
     .union(TogiEffectAliasDeclaration::KIND_SET)
     .union(TogiEffectDeclaration::KIND_SET)
     .union(TogiEnumDeclaration::KIND_SET)
@@ -15182,16 +15249,21 @@ impl AstNode for AnyTogiItem {
     .union(TogiExportNamedDeclaration::KIND_SET)
     .union(TogiExpressionStatement::KIND_SET)
     .union(TogiFnDeclaration::KIND_SET)
+    .union(TogiForStatement::KIND_SET)
     .union(TogiImportDeclaration::KIND_SET)
     .union(TogiLetStatement::KIND_SET)
+    .union(TogiReturnStatement::KIND_SET)
     .union(TogiStructDeclaration::KIND_SET)
-    .union(TogiTypeAliasDeclaration::KIND_SET);
+    .union(TogiTypeAliasDeclaration::KIND_SET)
+    .union(TogiWhileStatement::KIND_SET);
 
   fn can_cast(kind: SyntaxKind) -> bool {
     matches!(
       kind,
       TOGI_ASSIGNMENT_STATEMENT
         | TOGI_BOGUS_ITEM
+        | TOGI_BREAK_STATEMENT
+        | TOGI_CONTINUE_STATEMENT
         | TOGI_EFFECT_ALIAS_DECLARATION
         | TOGI_EFFECT_DECLARATION
         | TOGI_ENUM_DECLARATION
@@ -15200,10 +15272,13 @@ impl AstNode for AnyTogiItem {
         | TOGI_EXPORT_NAMED_DECLARATION
         | TOGI_EXPRESSION_STATEMENT
         | TOGI_FN_DECLARATION
+        | TOGI_FOR_STATEMENT
         | TOGI_IMPORT_DECLARATION
         | TOGI_LET_STATEMENT
+        | TOGI_RETURN_STATEMENT
         | TOGI_STRUCT_DECLARATION
         | TOGI_TYPE_ALIAS_DECLARATION
+        | TOGI_WHILE_STATEMENT
     )
   }
 
@@ -15212,6 +15287,9 @@ impl AstNode for AnyTogiItem {
       TOGI_ASSIGNMENT_STATEMENT =>
         AnyTogiItem::TogiAssignmentStatement(TogiAssignmentStatement { syntax }),
       TOGI_BOGUS_ITEM => AnyTogiItem::TogiBogusItem(TogiBogusItem { syntax }),
+      TOGI_BREAK_STATEMENT => AnyTogiItem::TogiBreakStatement(TogiBreakStatement { syntax }),
+      TOGI_CONTINUE_STATEMENT =>
+        AnyTogiItem::TogiContinueStatement(TogiContinueStatement { syntax }),
       TOGI_EFFECT_ALIAS_DECLARATION =>
         AnyTogiItem::TogiEffectAliasDeclaration(TogiEffectAliasDeclaration { syntax }),
       TOGI_EFFECT_DECLARATION =>
@@ -15226,13 +15304,16 @@ impl AstNode for AnyTogiItem {
       TOGI_EXPRESSION_STATEMENT =>
         AnyTogiItem::TogiExpressionStatement(TogiExpressionStatement { syntax }),
       TOGI_FN_DECLARATION => AnyTogiItem::TogiFnDeclaration(TogiFnDeclaration { syntax }),
+      TOGI_FOR_STATEMENT => AnyTogiItem::TogiForStatement(TogiForStatement { syntax }),
       TOGI_IMPORT_DECLARATION =>
         AnyTogiItem::TogiImportDeclaration(TogiImportDeclaration { syntax }),
       TOGI_LET_STATEMENT => AnyTogiItem::TogiLetStatement(TogiLetStatement { syntax }),
+      TOGI_RETURN_STATEMENT => AnyTogiItem::TogiReturnStatement(TogiReturnStatement { syntax }),
       TOGI_STRUCT_DECLARATION =>
         AnyTogiItem::TogiStructDeclaration(TogiStructDeclaration { syntax }),
       TOGI_TYPE_ALIAS_DECLARATION =>
         AnyTogiItem::TogiTypeAliasDeclaration(TogiTypeAliasDeclaration { syntax }),
+      TOGI_WHILE_STATEMENT => AnyTogiItem::TogiWhileStatement(TogiWhileStatement { syntax }),
       _ => return None,
     };
     Some(res)
@@ -15242,6 +15323,8 @@ impl AstNode for AnyTogiItem {
     match self {
       AnyTogiItem::TogiAssignmentStatement(it) => &it.syntax,
       AnyTogiItem::TogiBogusItem(it) => &it.syntax,
+      AnyTogiItem::TogiBreakStatement(it) => &it.syntax,
+      AnyTogiItem::TogiContinueStatement(it) => &it.syntax,
       AnyTogiItem::TogiEffectAliasDeclaration(it) => &it.syntax,
       AnyTogiItem::TogiEffectDeclaration(it) => &it.syntax,
       AnyTogiItem::TogiEnumDeclaration(it) => &it.syntax,
@@ -15250,10 +15333,13 @@ impl AstNode for AnyTogiItem {
       AnyTogiItem::TogiExportNamedDeclaration(it) => &it.syntax,
       AnyTogiItem::TogiExpressionStatement(it) => &it.syntax,
       AnyTogiItem::TogiFnDeclaration(it) => &it.syntax,
+      AnyTogiItem::TogiForStatement(it) => &it.syntax,
       AnyTogiItem::TogiImportDeclaration(it) => &it.syntax,
       AnyTogiItem::TogiLetStatement(it) => &it.syntax,
+      AnyTogiItem::TogiReturnStatement(it) => &it.syntax,
       AnyTogiItem::TogiStructDeclaration(it) => &it.syntax,
       AnyTogiItem::TogiTypeAliasDeclaration(it) => &it.syntax,
+      AnyTogiItem::TogiWhileStatement(it) => &it.syntax,
     }
   }
 
@@ -15261,6 +15347,8 @@ impl AstNode for AnyTogiItem {
     match self {
       AnyTogiItem::TogiAssignmentStatement(it) => it.syntax,
       AnyTogiItem::TogiBogusItem(it) => it.syntax,
+      AnyTogiItem::TogiBreakStatement(it) => it.syntax,
+      AnyTogiItem::TogiContinueStatement(it) => it.syntax,
       AnyTogiItem::TogiEffectAliasDeclaration(it) => it.syntax,
       AnyTogiItem::TogiEffectDeclaration(it) => it.syntax,
       AnyTogiItem::TogiEnumDeclaration(it) => it.syntax,
@@ -15269,10 +15357,13 @@ impl AstNode for AnyTogiItem {
       AnyTogiItem::TogiExportNamedDeclaration(it) => it.syntax,
       AnyTogiItem::TogiExpressionStatement(it) => it.syntax,
       AnyTogiItem::TogiFnDeclaration(it) => it.syntax,
+      AnyTogiItem::TogiForStatement(it) => it.syntax,
       AnyTogiItem::TogiImportDeclaration(it) => it.syntax,
       AnyTogiItem::TogiLetStatement(it) => it.syntax,
+      AnyTogiItem::TogiReturnStatement(it) => it.syntax,
       AnyTogiItem::TogiStructDeclaration(it) => it.syntax,
       AnyTogiItem::TogiTypeAliasDeclaration(it) => it.syntax,
+      AnyTogiItem::TogiWhileStatement(it) => it.syntax,
     }
   }
 }
@@ -15281,6 +15372,8 @@ impl std::fmt::Debug for AnyTogiItem {
     match self {
       AnyTogiItem::TogiAssignmentStatement(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiItem::TogiBogusItem(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiItem::TogiBreakStatement(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiItem::TogiContinueStatement(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiItem::TogiEffectAliasDeclaration(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiItem::TogiEffectDeclaration(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiItem::TogiEnumDeclaration(it) => std::fmt::Debug::fmt(it, f),
@@ -15289,10 +15382,13 @@ impl std::fmt::Debug for AnyTogiItem {
       AnyTogiItem::TogiExportNamedDeclaration(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiItem::TogiExpressionStatement(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiItem::TogiFnDeclaration(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiItem::TogiForStatement(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiItem::TogiImportDeclaration(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiItem::TogiLetStatement(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiItem::TogiReturnStatement(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiItem::TogiStructDeclaration(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiItem::TogiTypeAliasDeclaration(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiItem::TogiWhileStatement(it) => std::fmt::Debug::fmt(it, f),
     }
   }
 }
@@ -15301,6 +15397,8 @@ impl From<AnyTogiItem> for SyntaxNode {
     match n {
       AnyTogiItem::TogiAssignmentStatement(it) => it.into(),
       AnyTogiItem::TogiBogusItem(it) => it.into(),
+      AnyTogiItem::TogiBreakStatement(it) => it.into(),
+      AnyTogiItem::TogiContinueStatement(it) => it.into(),
       AnyTogiItem::TogiEffectAliasDeclaration(it) => it.into(),
       AnyTogiItem::TogiEffectDeclaration(it) => it.into(),
       AnyTogiItem::TogiEnumDeclaration(it) => it.into(),
@@ -15309,10 +15407,13 @@ impl From<AnyTogiItem> for SyntaxNode {
       AnyTogiItem::TogiExportNamedDeclaration(it) => it.into(),
       AnyTogiItem::TogiExpressionStatement(it) => it.into(),
       AnyTogiItem::TogiFnDeclaration(it) => it.into(),
+      AnyTogiItem::TogiForStatement(it) => it.into(),
       AnyTogiItem::TogiImportDeclaration(it) => it.into(),
       AnyTogiItem::TogiLetStatement(it) => it.into(),
+      AnyTogiItem::TogiReturnStatement(it) => it.into(),
       AnyTogiItem::TogiStructDeclaration(it) => it.into(),
       AnyTogiItem::TogiTypeAliasDeclaration(it) => it.into(),
+      AnyTogiItem::TogiWhileStatement(it) => it.into(),
     }
   }
 }
