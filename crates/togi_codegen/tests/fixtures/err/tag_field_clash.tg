@@ -1,0 +1,5 @@
+enum Asset {
+  Image(type: String, src: String),
+}
+
+console.log(JSON.stringify(Asset::Image(type: 'image/png', src: 'a.png')))

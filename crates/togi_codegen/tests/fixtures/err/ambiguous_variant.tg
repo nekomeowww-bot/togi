@@ -1,0 +1,11 @@
+enum Left {
+  Ping,
+  LeftOnly,
+}
+
+enum Right {
+  Ping,
+  RightOnly,
+}
+
+console.log(Ping)

@@ -1,0 +1,48 @@
+fn firstPlusOne(opt) {
+  let value = opt?
+  value + 1
+}
+
+console.log(firstPlusOne(Some(41)))
+console.log(firstPlusOne(None))
+
+fn greet(result) {
+  let name = result?
+  'got {name}'
+}
+
+console.log(greet(Ok('yes')))
+console.log(JSON.stringify(greet(Err('bad'))))
+
+let addOne = fn(opt) = opt? + 1
+
+console.log(addOne(Some(1)))
+console.log(addOne(None))
+
+let good = JSON.parse('\{"a": 1}').try
+console.log(JSON.stringify(good))
+
+let bad = JSON.parse('nope').try
+console.log(bad.ok)
+console.log(bad.error.name)
+
+let thrown = eval('throw 42').try
+console.log(JSON.stringify(thrown))
+
+let boom = fn() = eval('throw \'kapow\'')
+console.log(JSON.stringify(boom().try))
+
+fn load(text) {
+  let data = JSON.parse(text).try?
+  data.name
+}
+
+console.log(load('\{"name": "Ada"}'))
+console.log(load('nope').ok)
+
+fn parseAge(text) {
+  let parsed = JSON.parse(text).try?
+  parsed.age
+}
+
+console.log(parseAge('\{"age": 36}'))

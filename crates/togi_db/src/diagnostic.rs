@@ -31,6 +31,12 @@ pub const DUPLICATE_ITEM_CODE: &str = "togi/duplicate-item";
 /// The code of an assignment to a binding not declared `mut`.
 pub const ASSIGN_TO_IMMUTABLE_CODE: &str = "togi/assign-to-immutable";
 
+/// The code of a bare variant name matching variants of several enums.
+pub const AMBIGUOUS_VARIANT_CODE: &str = "togi/ambiguous-variant";
+
+/// The code of an enum variant field named like the discriminant tag.
+pub const TAG_FIELD_CLASH_CODE: &str = "togi/tag-field-clash";
+
 /// A second location a diagnostic points at, e.g. "first defined here" for a
 /// duplicate item. Rendered (by [`Diagnostic::render`]) as a log line plus a
 /// code frame under the main frame.
@@ -120,6 +126,14 @@ impl Diagnostic {
   #[must_use]
   pub fn with_related(mut self, message: impl Into<String>, range: TextRange) -> Self {
     self.related.push(RelatedLocation::new(message, range));
+    self
+  }
+
+  /// Adds a machine-applicable fix (see [`Fix`]), e.g. qualifying an
+  /// ambiguous bare variant or inserting a `#[tag(…)]` attribute.
+  #[must_use]
+  pub fn with_fix(mut self, fix: Fix) -> Self {
+    self.fixes.push(fix);
     self
   }
 
@@ -260,6 +274,12 @@ impl biome_diagnostics::Diagnostic for Diagnostic {
         for related in &self.related {
           visitor.record_log(biome_diagnostics::LogCategory::Info, &related.message)?;
         }
+        for fix in &self.fixes {
+          visitor.record_log(
+            biome_diagnostics::LogCategory::Info,
+            &format!("fix: {}", fix.message),
+          )?;
+        }
         Ok(())
       },
     }
@@ -319,6 +339,17 @@ impl biome_diagnostics::Diagnostic for RelatedDiagnostic {
       visitor.record_log(biome_diagnostics::LogCategory::Info, &related.message)?;
       visitor.record_frame(self.frame(&related.range))?;
     }
+    for fix in &self.inner.fixes {
+      visitor.record_log(
+        biome_diagnostics::LogCategory::Info,
+        &format!("fix: {}", fix.message),
+      )?;
+    }
+    Ok(())
+  }
+
+  fn verbose_advices(&self, visitor: &mut dyn biome_diagnostics::Visit) -> io::Result<()> {
+    let _ = visitor;
     Ok(())
   }
 }

@@ -15,10 +15,11 @@ use togi_db::{
   Db,
   Diagnostic,
   SourceFile,
+  TAG_FIELD_CLASH_CODE,
   UNRESOLVED_NAME_CODE,
   UNRESOLVED_TYPE_CODE,
 };
-use togi_syntax::{TextRange, TextSize};
+use togi_syntax::{Fix, TextEdit, TextRange, TextSize};
 
 use crate::{
   Body,
@@ -228,6 +229,7 @@ pub fn resolve_module(db: &dyn Db, file: SourceFile) -> ModuleResolution {
             );
           }
         }
+        diagnostics.extend(tag_clash_diagnostics(item, map.item(item.id)));
       },
       Item::TypeAlias(item) => {
         scope.extend(item.generic_params.iter().cloned());
@@ -244,6 +246,69 @@ pub fn resolve_module(db: &dyn Db, file: SourceFile) -> ModuleResolution {
     }
   }
   ModuleResolution { diagnostics }
+}
+
+/// `togi/tag-field-clash` diagnostics for one enum (ADR-0020): a
+/// variant field named like the discriminant collides with it in the
+/// runtime object; the fix picks a different discriminant with
+/// `#[tag('…')]` (inserted, or replacing an existing tag's value).
+fn tag_clash_diagnostics(
+  item: &crate::EnumItem,
+  item_map: &crate::ItemSourceMap,
+) -> Vec<Diagnostic> {
+  let mut out = Vec::new();
+  // A variant field named like the discriminant would collide
+  // with it in the runtime object (ADR-0020); the fix picks a
+  // different discriminant with `#[tag('…')]`.
+  let field_names: Vec<&str> = item
+    .variants
+    .iter()
+    .flat_map(|variant| variant.fields.iter())
+    .filter_map(|field| field.name.as_deref())
+    .collect();
+  let new_tag = ["kind", "tag", "discriminant"]
+    .iter()
+    .find(|candidate| !field_names.contains(candidate) && **candidate != item.tag)
+    .copied()
+    .unwrap_or("kind");
+  for (variant_index, variant) in item.variants.iter().enumerate() {
+    for (field_index, field) in variant.fields.iter().enumerate() {
+      if field.name.as_deref() == Some(item.tag.as_str()) {
+        let range = item_map
+          .field_ranges
+          .get(variant_index)
+          .and_then(|ranges| ranges.get(field_index))
+          .copied()
+          .unwrap_or(item_map.range);
+        let edit = item_map.tag.map_or_else(
+          || TextEdit {
+            range: TextRange::empty(item_map.range.start()),
+            replacement: format!("#[tag('{new_tag}')]\n"),
+          },
+          |tag_range| TextEdit {
+            range: tag_range,
+            replacement: format!("'{new_tag}'"),
+          },
+        );
+        out.push(
+          Diagnostic::new(
+            TAG_FIELD_CLASH_CODE,
+            format!(
+              "variant field `{}` clashes with the discriminant tag `{}`",
+              field.name.as_deref().unwrap_or_default(),
+              item.tag
+            ),
+            range,
+          )
+          .with_fix(Fix {
+            message: format!("use #[tag('{new_tag}')] as the discriminant"),
+            edits: vec![edit],
+          }),
+        );
+      }
+    }
+  }
+  out
 }
 
 /// The type names a module declares itself: `struct`/`enum`/alias names
@@ -814,10 +879,7 @@ impl Resolver<'_> {
         self.block_expr(&statements, tail);
       },
       Expr::Binary { left, right, .. } | Expr::Pipe { left, right } => {
-        let left = *left;
-        let right = *right;
-        self.expr(left);
-        self.expr(right);
+        self.pair_expr(*left, *right);
       },
       Expr::Unary { arg, .. } => {
         let arg = *arg;
@@ -828,10 +890,7 @@ impl Resolver<'_> {
         self.expr_each(&elements);
       },
       Expr::Record { fields } => {
-        let mut values = Vec::new();
-        for field in fields {
-          values.push(field.value);
-        }
+        let values: Vec<ExprId> = fields.iter().map(|field| field.value).collect();
         self.expr_each(&values);
       },
       Expr::Template { exprs, .. } => {
@@ -839,20 +898,27 @@ impl Resolver<'_> {
         self.expr_each(&exprs);
       },
       Expr::Range { start, end } => {
-        let start = *start;
-        let end = *end;
-        self.expr(start);
-        self.expr(end);
+        self.pair_expr(*start, *end);
       },
       Expr::Index { object, index } => {
-        let object = *object;
-        let index = *index;
-        self.expr(object);
-        self.expr(index);
+        self.pair_expr(*object, *index);
       },
       Expr::Unsafe(body) => {
         let body = *body;
         self.expr(body);
+      },
+      Expr::Try(argument) | Expr::Propagate(argument) => {
+        let argument = *argument;
+        self.expr(argument);
+      },
+      Expr::Match { subject, arms } => {
+        let subject = *subject;
+        let arms = arms.clone();
+        self.match_expr(subject, &arms);
+      },
+      Expr::Construct { args, .. } => {
+        let args = args.clone();
+        self.construct_args(&args);
       },
       Expr::If {
         condition,
@@ -864,12 +930,41 @@ impl Resolver<'_> {
         let else_branch = *else_branch;
         self.if_expr(condition, then_branch, else_branch);
       },
-      Expr::BooleanLiteral(_)
+      Expr::ConstructorValue(_)
+      | Expr::VariantValue(_)
+      | Expr::BooleanLiteral(_)
       | Expr::StringLiteral(_)
       | Expr::NumberLiteral(_)
       | Expr::Unsupported { .. } => {},
     }
     self.depth -= 1;
+  }
+
+  fn pair_expr(&mut self, left: ExprId, right: ExprId) {
+    self.expr(left);
+    self.expr(right);
+  }
+
+  fn construct_args(&mut self, args: &[crate::ConstructorArg]) {
+    for arg in args {
+      match arg {
+        crate::ConstructorArg::Positional(value) | crate::ConstructorArg::Named { value, .. } =>
+          self.expr(*value),
+      }
+    }
+  }
+
+  fn match_expr(&mut self, subject: ExprId, arms: &[crate::MatchArm]) {
+    self.expr(subject);
+    for arm in arms {
+      self.push_scope();
+      self.bind_pattern(arm.pattern);
+      if let Some(guard) = arm.guard {
+        self.expr(guard);
+      }
+      self.expr(arm.body);
+      self.pop_scope();
+    }
   }
 
   fn call_expr(&mut self, callee: ExprId, args: &[ExprId]) {
@@ -956,8 +1051,21 @@ fn pattern_binds(body: &Body, pattern: PatternId) -> Vec<(String, bool)> {
           go(body, field.pattern, out, depth + 1);
         }
       },
+      Some(Pattern::Variant(info)) => {
+        let fields = info.fields.clone();
+        for field in fields {
+          go(body, field.pattern, out, depth + 1);
+        }
+      },
+      Some(Pattern::TypeTest { pattern, .. }) => {
+        go(body, *pattern, out, depth + 1);
+      },
       Some(
-        Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. },
+        Pattern::Wildcard
+        | Pattern::Rest
+        | Pattern::Literal(_)
+        | Pattern::NumberConstant(_)
+        | Pattern::Unsupported { .. },
       )
       | None => {},
     }

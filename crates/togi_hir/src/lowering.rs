@@ -10,9 +10,11 @@
 //! diagnostic in the relevant source map, and emission refuses to run while
 //! any diagnostic exists.
 
-use togi_db::{Db, Diagnostic, SourceFile};
+use togi_db::{AMBIGUOUS_VARIANT_CODE, Db, Diagnostic, SourceFile};
 use togi_syntax::{
   AnyTogiArgument,
+  AnyTogiArmBody,
+  AnyTogiAttributeArgument,
   AnyTogiElseBody,
   AnyTogiExpression,
   AnyTogiFunctionBody,
@@ -26,10 +28,14 @@ use togi_syntax::{
   AnyTogiRecordPatternField,
   AnyTogiStatement,
   AnyTogiType,
+  AnyTogiVariantPatternField,
   AstNode,
   FileKind,
+  Fix,
+  TextEdit,
   TextRange,
   TextSize,
+  TogiAttributes,
   TogiBlockExpression,
   TogiCallArguments,
   TogiClosureExpression,
@@ -46,6 +52,9 @@ use crate::{
   Body,
   BodySourceMap,
   BodyWithSourceMap,
+  ConstructorArg,
+  ConstructorKind,
+  ConstructorTarget,
   EnumItem,
   EnumVariant,
   Expr,
@@ -60,10 +69,12 @@ use crate::{
   ItemId,
   ItemSourceMap,
   LiteralPattern,
+  MatchArm,
   ModuleExports,
   ModuleItemTree,
   ModuleItemTreeSourceMap,
   ModuleItemTreeWithSourceMap,
+  NumberConstant,
   Param,
   Pattern,
   PatternId,
@@ -78,6 +89,8 @@ use crate::{
   TypeId,
   UnaryOp,
   UnsupportedItem,
+  VariantPatternField,
+  VariantPatternInfo,
 };
 
 /// Lowers a module's item tree with its source map: names and kinds of
@@ -199,9 +212,13 @@ pub fn function_body_with_source_map(
       source_map: BodySourceMap::default(),
     };
   };
-  let mut builder = BodyBuilder::default();
+  let mut builder = BodyBuilder {
+    decls: ModuleDecls::from_tree(&tree),
+    ..BodyBuilder::default()
+  };
   match (item, cst_item) {
     (Item::Function(_), AnyTogiItem::TogiFnDeclaration(decl)) => {
+      builder.fn_depth = 1;
       let signature = builder.lower_fn_signature(decl);
       let (statements, tail) = lower_fn_body(&mut builder, decl);
       builder.finish(signature, statements, tail)
@@ -368,7 +385,8 @@ fn lower_struct_header(
   };
   let (generic_params, generic_ranges) = lower_generic_params(decl.type_parameters());
   map.generic_params = generic_ranges;
-  let fields = lower_opt_fields(decl.fields(), types);
+  let (fields, field_ranges) = lower_opt_fields(decl.fields(), types);
+  map.field_ranges = vec![field_ranges];
   Item::Struct(StructItem {
     id,
     name: name_text(&name_node),
@@ -386,11 +404,21 @@ fn lower_enum_header(
   map: &mut ItemSourceMap,
 ) -> Item {
   map.name = decl.name().ok().map(|name| name.range());
+  // `#[tag('kind')]` (ADR-0020) is supported on enums; every other
+  // attribute keeps the unsupported diagnostic.
+  let mut tag = "type".to_owned();
   if let Some(attributes) = decl.attributes() {
-    diagnostics.push(Diagnostic::unsupported(
-      "not supported yet: attributes",
-      attributes.range(),
-    ));
+    let (found, others) = extract_tag(&attributes);
+    if others {
+      diagnostics.push(Diagnostic::unsupported(
+        "not supported yet: attributes",
+        attributes.range(),
+      ));
+    }
+    if let Some((value, range)) = found {
+      tag = value;
+      map.tag = Some(range);
+    }
   }
   let Ok(name_node) = decl.name() else {
     return Item::Unsupported(UnsupportedItem {
@@ -401,6 +429,7 @@ fn lower_enum_header(
   let (generic_params, generic_ranges) = lower_generic_params(decl.type_parameters());
   map.generic_params = generic_ranges;
   let mut variants = Vec::new();
+  let mut field_ranges = Vec::new();
   let list = decl.variants();
   for variant in &list {
     let Ok(variant) = variant else {
@@ -416,16 +445,20 @@ fn lower_enum_header(
       .name()
       .ok()
       .map_or_else(String::new, |name| name_text(&name));
-    let fields = variant
-      .fields()
-      .map_or_else(Vec::new, |fields| lower_fields(&fields.fields(), types));
+    let (fields, ranges) = variant.fields().map_or_else(
+      || (Vec::new(), Vec::new()),
+      |fields| lower_fields(&fields.fields(), types),
+    );
+    field_ranges.push(ranges);
     variants.push(EnumVariant { name, fields });
   }
+  map.field_ranges = field_ranges;
   Item::Enum(EnumItem {
     id,
     name: name_text(&name_node),
     exported: decl.export_token().is_some(),
     generic_params,
+    tag,
     variants,
   })
 }
@@ -623,12 +656,16 @@ fn lower_generic_params(
 fn lower_opt_fields(
   fields: Option<togi_syntax::TogiStructFields>,
   types: &mut TypeBuilder,
-) -> Vec<TypeField> {
-  fields.map_or_else(Vec::new, |fields| lower_fields(&fields.fields(), types))
+) -> (Vec<TypeField>, Vec<TextRange>) {
+  fields.map_or_else(
+    || (Vec::new(), Vec::new()),
+    |fields| lower_fields(&fields.fields(), types),
+  )
 }
 
-fn lower_fields(list: &TogiFieldList, types: &mut TypeBuilder) -> Vec<TypeField> {
+fn lower_fields(list: &TogiFieldList, types: &mut TypeBuilder) -> (Vec<TypeField>, Vec<TextRange>) {
   let mut fields = Vec::new();
+  let mut ranges = Vec::new();
   for field in list {
     let Ok(field) = field else {
       continue;
@@ -637,12 +674,17 @@ fn lower_fields(list: &TogiFieldList, types: &mut TypeBuilder) -> Vec<TypeField>
       Ok(ty) => types.lower_type(&ty),
       Err(_) => types.push_unsupported("bogus types".to_owned(), field.range()),
     };
+    ranges.push(
+      field
+        .name()
+        .map_or_else(|| field.range(), |name| name.range()),
+    );
     fields.push(TypeField {
       name: field.name().map(|name| name_text(&name)),
       ty,
     });
   }
-  fields
+  (fields, ranges)
 }
 
 fn name_text(name: &TogiName) -> String {
@@ -650,6 +692,43 @@ fn name_text(name: &TogiName) -> String {
     .value_token()
     .ok()
     .map_or_else(String::new, |token| token.text_trimmed().to_owned())
+}
+
+/// Extracts a `#[tag('…')]` attribute (ADR-0020) from an enum's
+/// attributes: the tag value with its string token's range, and whether
+/// any other attribute was present (those stay unsupported).
+fn extract_tag(attributes: &TogiAttributes) -> (Option<(String, TextRange)>, bool) {
+  let mut found = None;
+  let mut others = false;
+  let list = attributes.items();
+  for attribute in &list {
+    let attribute = attribute;
+    let name = attribute
+      .name()
+      .ok()
+      .map_or_else(String::new, |name| name_text(&name));
+    if name != "tag" {
+      others = true;
+      continue;
+    }
+    if let Some(arguments) = attribute.arguments() {
+      let items = arguments.items();
+      for argument in &items {
+        if let Ok(AnyTogiAttributeArgument::AnyTogiExpression(
+          AnyTogiExpression::TogiStringLiteralExpression(literal),
+        )) = argument
+          && let Ok(token) = literal.value_token()
+        {
+          found = Some((decode_string_literal(token.text_trimmed()), literal.range()));
+          break;
+        }
+      }
+    }
+    if found.is_none() {
+      others = true;
+    }
+  }
+  (found, others)
 }
 
 /// Accumulates one type arena plus its parallel ranges and diagnostics.
@@ -709,7 +788,7 @@ impl TypeBuilder {
         self.push(Type::Tuple(elements), range)
       },
       AnyTogiType::TogiRecordType(record) => {
-        let fields = lower_fields(&record.fields(), self);
+        let (fields, _) = lower_fields(&record.fields(), self);
         self.push(Type::Record(fields), range)
       },
       AnyTogiType::TogiLiteralType(literal) => {
@@ -786,8 +865,128 @@ fn lower_fn_body(
   }
 }
 
+/// The module's own `struct`/`enum` declarations plus the built-in
+/// `Option`/`Result` targets, for resolving constructors and variant
+/// patterns at lowering time (stopgap until types exist: lowering is
+/// scope-blind, so a local binding named like a constructor is shadowed
+/// by the constructor reading).
+#[derive(Default)]
+struct ModuleDecls {
+  structs: Vec<StructItem>,
+  enums: Vec<EnumItem>,
+}
+
+impl ModuleDecls {
+  fn from_tree(tree: &ModuleItemTree) -> Self {
+    let mut decls = Self::default();
+    for item in &tree.items {
+      match item {
+        Item::Struct(item) => decls.structs.push(item.clone()),
+        Item::Enum(item) => decls.enums.push(item.clone()),
+        _ => {},
+      }
+    }
+    decls
+  }
+
+  fn struct_target(&self, name: &str) -> Option<ConstructorTarget> {
+    self
+      .structs
+      .iter()
+      .find(|item| item.name == name)
+      .map(|item| ConstructorTarget {
+        kind: ConstructorKind::Struct,
+        enum_name: String::new(),
+        name: item.name.clone(),
+        tag: String::new(),
+        fields: item.fields.iter().map(|field| field.name.clone()).collect(),
+      })
+  }
+
+  /// Every constructor a bare `name` could denote: each local enum
+  /// variant of that name (declaration order), then the built-in
+  /// `Option`/`Result` variants. More than one is ambiguous.
+  fn variant_candidates(&self, name: &str) -> Vec<ConstructorTarget> {
+    let mut candidates = Vec::new();
+    for item in &self.enums {
+      for variant in &item.variants {
+        if variant.name == name {
+          candidates.push(ConstructorTarget {
+            kind: ConstructorKind::Variant,
+            enum_name: item.name.clone(),
+            name: variant.name.clone(),
+            tag: item.tag.clone(),
+            fields: variant
+              .fields
+              .iter()
+              .map(|field| field.name.clone())
+              .collect(),
+          });
+        }
+      }
+    }
+    candidates.extend(builtin_variant(name));
+    candidates
+  }
+
+  /// Resolves `Type::Item` to a constructor, if it names a local enum
+  /// variant or a built-in `Option`/`Result` variant.
+  fn qualified_target(&self, ty: &str, item: &str) -> Option<ConstructorTarget> {
+    match ty {
+      "Option" => builtin_variant(item)
+        .filter(|target| matches!(target.kind, ConstructorKind::Some | ConstructorKind::None)),
+      "Result" => builtin_variant(item)
+        .filter(|target| matches!(target.kind, ConstructorKind::Ok | ConstructorKind::Err)),
+      _ => self
+        .enums
+        .iter()
+        .find(|enum_item| enum_item.name == ty)
+        .and_then(|enum_item| {
+          enum_item
+            .variants
+            .iter()
+            .find(|variant| variant.name == item)
+            .map(|variant| ConstructorTarget {
+              kind: ConstructorKind::Variant,
+              enum_name: enum_item.name.clone(),
+              name: variant.name.clone(),
+              tag: enum_item.tag.clone(),
+              fields: variant
+                .fields
+                .iter()
+                .map(|field| field.name.clone())
+                .collect(),
+            })
+        }),
+    }
+  }
+}
+
+/// The built-in `Option`/`Result` variants (ADR-0015), resolvable
+/// without an import.
+fn builtin_variant(name: &str) -> Option<ConstructorTarget> {
+  let (kind, fields) = match name {
+    "Some" => (ConstructorKind::Some, vec![Some("value".to_owned())]),
+    "None" => (ConstructorKind::None, Vec::new()),
+    "Ok" => (ConstructorKind::Ok, vec![Some("value".to_owned())]),
+    "Err" => (ConstructorKind::Err, vec![Some("error".to_owned())]),
+    _ => return None,
+  };
+  Some(ConstructorTarget {
+    kind,
+    enum_name: String::new(),
+    name: name.to_owned(),
+    tag: String::new(),
+    fields,
+  })
+}
+
 #[derive(Default)]
 struct BodyBuilder {
+  decls: ModuleDecls,
+  /// `fn`/closure nesting depth: `?` early-returns, which is only
+  /// valid inside a function body.
+  fn_depth: usize,
   exprs: Vec<Expr>,
   expr_ranges: Vec<TextRange>,
   closure_param_ranges: Vec<Vec<TextRange>>,
@@ -869,6 +1068,50 @@ impl BodyBuilder {
         .push(Diagnostic::unsupported(message.clone(), range));
     }
     self.push_expr(Expr::Unsupported { message }, range)
+  }
+
+  /// Reports a bare variant name that several enums in scope provide
+  /// (`togi/ambiguous-variant`) with a qualify-it fix naming the first
+  /// candidate. The caller lowers to that first candidate; emission is
+  /// blocked by the diagnostic either way.
+  fn ambiguous_variant(&mut self, name: &str, range: TextRange, candidates: &[ConstructorTarget]) {
+    if candidates.len() < 2 {
+      return;
+    }
+    let qualified = |target: &ConstructorTarget| {
+      if target.enum_name.is_empty() {
+        match target.kind {
+          ConstructorKind::Some | ConstructorKind::None => {
+            format!("Option::{}", target.name)
+          },
+          _ => format!("Result::{}", target.name),
+        }
+      } else {
+        format!("{}::{}", target.enum_name, target.name)
+      }
+    };
+    let listing = candidates
+      .iter()
+      .map(qualified)
+      .collect::<Vec<_>>()
+      .join(", ");
+    let first = qualified(&candidates[0]);
+    self.diagnostics.push(
+      Diagnostic::new(
+        AMBIGUOUS_VARIANT_CODE,
+        format!(
+          "ambiguous variant `{name}`: it belongs to several enums in scope ({listing}); qualify it"
+        ),
+        range,
+      )
+      .with_fix(Fix {
+        message: format!("qualify the variant as `{first}`"),
+        edits: vec![TextEdit {
+          range,
+          replacement: first,
+        }],
+      }),
+    );
   }
 
   /// Lowers a required sub-expression (quietly unsupported when missing;
@@ -1033,6 +1276,25 @@ impl BodyBuilder {
           .name()
           .ok()
           .map_or_else(String::new, |name| name_text(&name));
+        // A bare name that uniquely names an enum variant in scope is a
+        // variant pattern, not a binding (stopgap until types give the
+        // expected type, ADR-0023); `mut` always binds.
+        if name != "_" && identifier.mut_token().is_none() && !name.is_empty() {
+          let candidates = self.decls.variant_candidates(&name);
+          if !candidates.is_empty() {
+            if candidates.len() > 1 {
+              self.ambiguous_variant(&name, range, &candidates);
+            }
+            let target = candidates.into_iter().next().expect("candidates exist");
+            return self.push_pattern(
+              Pattern::Variant(VariantPatternInfo {
+                target,
+                fields: Vec::new(),
+              }),
+              range,
+            );
+          }
+        }
         let lowered = if name == "_" {
           Pattern::Wildcard
         } else {
@@ -1043,6 +1305,7 @@ impl BodyBuilder {
         };
         self.push_pattern(lowered, range)
       },
+      AnyTogiPattern::TogiVariantPattern(variant) => self.lower_variant_pattern(variant, range),
       AnyTogiPattern::TogiWildcardPattern(_) => self.push_pattern(Pattern::Wildcard, range),
       AnyTogiPattern::TogiRestPattern(_) => self.push_pattern(Pattern::Rest, range),
       AnyTogiPattern::TogiLiteralPattern(literal) => {
@@ -1078,20 +1341,196 @@ impl BodyBuilder {
         self.push_pattern(Pattern::Tuple(elements), range)
       },
       AnyTogiPattern::TogiRecordPattern(record) => self.lower_record_pattern(record, range),
-      other => {
-        let label = pattern_label(other);
-        let message = format!("not supported yet: {label}");
-        let lowered = Pattern::Unsupported {
-          message: message.clone(),
-        };
-        if !matches!(other, AnyTogiPattern::TogiBogusPattern(_)) {
-          self
-            .diagnostics
-            .push(Diagnostic::unsupported(message, range));
-        }
-        self.push_pattern(lowered, range)
-      },
+      AnyTogiPattern::TogiBogusPattern(_) => self.push_pattern(
+        Pattern::Unsupported {
+          message: "bogus patterns".to_owned(),
+        },
+        range,
+      ),
     }
+  }
+
+  fn lower_variant_fields(
+    &mut self,
+    target: &ConstructorTarget,
+    variant: &togi_syntax::TogiVariantPattern,
+    range: TextRange,
+  ) -> Vec<VariantPatternField> {
+    let mut assigned = vec![false; target.fields.len()];
+    let mut fields = Vec::new();
+    if let Some(arguments) = variant.arguments() {
+      let list = arguments.fields();
+      for field in &list {
+        match field {
+          Ok(AnyTogiVariantPatternField::TogiVariantPatternField(named)) => {
+            let key_name = named
+              .name()
+              .ok()
+              .map_or_else(String::new, |name| name_text(&name));
+            let index = target
+              .fields
+              .iter()
+              .position(|field_name| field_name.as_deref() == Some(key_name.as_str()));
+            let sub = match named.pattern().ok() {
+              Some(pattern) => self.lower_pattern(&pattern),
+              None => self.push_pattern(
+                Pattern::Unsupported {
+                  message: "bogus patterns".to_owned(),
+                },
+                range,
+              ),
+            };
+            if let Some(index) = index {
+              assigned[index] = true;
+            }
+            fields.push(VariantPatternField {
+              key: field_runtime_key(target, index, &key_name),
+              pattern: sub,
+            });
+          },
+          Ok(AnyTogiVariantPatternField::AnyTogiPattern(pattern)) => {
+            if matches!(pattern, AnyTogiPattern::TogiRestPattern(_)) {
+              continue;
+            }
+            let bind_name = match pattern {
+              AnyTogiPattern::TogiIdentifierPattern(ref identifier)
+                if identifier.mut_token().is_none() =>
+                identifier
+                  .name()
+                  .ok()
+                  .map(|name| name_text(&name))
+                  .filter(|name| name != "_"),
+              _ => None,
+            };
+            let index = bind_name
+              .as_deref()
+              .and_then(|name| {
+                target
+                  .fields
+                  .iter()
+                  .position(|field_name| field_name.as_deref() == Some(name))
+              })
+              .filter(|index| !assigned[*index])
+              .or_else(|| assigned.iter().position(|done| !*done));
+            let sub = self.lower_pattern(&pattern);
+            if let Some(index) = index {
+              assigned[index] = true;
+            }
+            let fallback = bind_name.unwrap_or_default();
+            fields.push(VariantPatternField {
+              key: field_runtime_key(target, index, &fallback),
+              pattern: sub,
+            });
+          },
+          Err(_) => {
+            let sub = self.push_pattern(
+              Pattern::Unsupported {
+                message: "bogus patterns".to_owned(),
+              },
+              range,
+            );
+            fields.push(VariantPatternField {
+              key: Some(String::new()),
+              pattern: sub,
+            });
+          },
+        }
+      }
+    }
+    fields
+  }
+
+  fn lower_variant_pattern(
+    &mut self,
+    variant: &togi_syntax::TogiVariantPattern,
+    range: TextRange,
+  ) -> PatternId {
+    let Some(segments) = path_segment_names(&variant.segments()) else {
+      self.diagnostics.push(Diagnostic::unsupported(
+        "not supported yet: self patterns".to_owned(),
+        range,
+      ));
+      return self.push_pattern(
+        Pattern::Unsupported {
+          message: "not supported yet: self patterns".to_owned(),
+        },
+        range,
+      );
+    };
+    if variant.arguments().is_none()
+      && segments.len() == 2
+      && segments[0] == "Number"
+      && (segments[1] == "NaN" || segments[1] == "Infinity")
+    {
+      let constant = if segments[1] == "NaN" {
+        NumberConstant::NaN
+      } else {
+        NumberConstant::Infinity
+      };
+      return self.push_pattern(Pattern::NumberConstant(constant), range);
+    }
+    let target = match segments.as_slice() {
+      [name] =>
+        if let Some(target) = self.decls.struct_target(name) {
+          Some(target)
+        } else {
+          let candidates = self.decls.variant_candidates(name);
+          match candidates.len() {
+            0 => None,
+            1 => candidates.into_iter().next(),
+            _ => {
+              self.ambiguous_variant(name, range, &candidates);
+              candidates.into_iter().next()
+            },
+          }
+        },
+      [ty, item] => self.decls.qualified_target(ty, item),
+      _ => None,
+    };
+    if let Some(target) = target {
+      let fields = self.lower_variant_fields(&target, variant, range);
+      return self.push_pattern(
+        Pattern::Variant(VariantPatternInfo { target, fields }),
+        range,
+      );
+    }
+    if segments.len() > 1 {
+      let message = "not supported yet: variant patterns with ::".to_owned();
+      self
+        .diagnostics
+        .push(Diagnostic::unsupported(message.clone(), range));
+      return self.push_pattern(Pattern::Unsupported { message }, range);
+    }
+    // A single-segment name that is no struct/variant is a type-test
+    // pattern (`String(s)`, ADR-0019): its one argument is the subject.
+    let type_name = segments.first().cloned().unwrap_or_default();
+    let mut sub = None;
+    if let Some(arguments) = variant.arguments() {
+      let list = arguments.fields();
+      for field in &list {
+        let lowered = match field {
+          Ok(AnyTogiVariantPatternField::TogiVariantPatternField(named)) => named
+            .pattern()
+            .ok()
+            .map(|pattern| self.lower_pattern(&pattern)),
+          Ok(AnyTogiVariantPatternField::AnyTogiPattern(pattern)) =>
+            Some(self.lower_pattern(&pattern)),
+          Err(_) => None,
+        };
+        if let Some(lowered) = lowered {
+          sub = Some(lowered);
+          break;
+        }
+      }
+    }
+    let sub = sub.unwrap_or_else(|| self.push_pattern(Pattern::Wildcard, range));
+    self.push_pattern(
+      Pattern::TypeTest {
+        type_name,
+        pattern: sub,
+      },
+      range,
+    )
   }
 
   fn lower_record_pattern(
@@ -1263,6 +1702,37 @@ impl BodyBuilder {
     args
   }
 
+  /// Constructor arguments: positional and named (`radius: 1`) alike.
+  fn lower_constructor_arguments(
+    &mut self,
+    arguments: &TogiCallArguments,
+    range: TextRange,
+  ) -> Vec<ConstructorArg> {
+    let mut args = Vec::new();
+    let list = arguments.items();
+    for argument in &list {
+      match argument {
+        Ok(AnyTogiArgument::AnyTogiExpression(arg)) => {
+          args.push(ConstructorArg::Positional(self.lower_expr(&arg)));
+        },
+        Ok(AnyTogiArgument::TogiNamedArgument(named)) => {
+          let key = named
+            .name()
+            .ok()
+            .map_or_else(String::new, |name| name_text(&name));
+          let value = self.lower_required_expr(named.value().ok(), range);
+          args.push(ConstructorArg::Named { key, value });
+        },
+        Err(_) => args.push(ConstructorArg::Positional(self.unsupported_expr(
+          "bogus expressions".to_owned(),
+          range,
+          true,
+        ))),
+      }
+    }
+    args
+  }
+
   fn lower_record(
     &mut self,
     record: &togi_syntax::TogiRecordExpression,
@@ -1324,6 +1794,46 @@ impl BodyBuilder {
       });
     }
     self.push_expr(Expr::Template { quasis, exprs }, range)
+  }
+
+  fn lower_match(
+    &mut self,
+    match_expr: &togi_syntax::TogiMatchExpression,
+    range: TextRange,
+  ) -> ExprId {
+    let subject = self.lower_required_expr(match_expr.subject().ok(), range);
+    let mut arms = Vec::new();
+    let list = match_expr.arms();
+    for arm in &list {
+      let Some(arm) = arm.as_togi_match_arm() else {
+        continue;
+      };
+      let arm_range = arm.range();
+      let pattern = match arm.pattern().ok() {
+        Some(pattern) => self.lower_pattern(&pattern),
+        None => self.push_pattern(
+          Pattern::Unsupported {
+            message: "bogus patterns".to_owned(),
+          },
+          arm_range,
+        ),
+      };
+      let guard = arm
+        .guard()
+        .and_then(|guard| guard.condition().ok())
+        .map(|condition| self.lower_expr(&condition));
+      let body = match arm.body().ok() {
+        Some(AnyTogiArmBody::TogiBlockExpression(block)) => self.lower_block_expr(&block),
+        Some(AnyTogiArmBody::AnyTogiExpression(expr)) => self.lower_expr(&expr),
+        None => self.unsupported_expr("bogus expressions".to_owned(), arm_range, true),
+      };
+      arms.push(MatchArm {
+        pattern,
+        guard,
+        body,
+      });
+    }
+    self.push_expr(Expr::Match { subject, arms }, range)
   }
 
   fn lower_if(&mut self, if_expr: &togi_syntax::TogiIfExpression, range: TextRange) -> ExprId {
@@ -1423,22 +1933,57 @@ impl BodyBuilder {
         },
         None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
       },
-      AnyTogiExpression::TogiCallExpression(call) => {
-        let Some(callee) = call.callee().ok() else {
-          return self.unsupported_expr("bogus expressions".to_owned(), range, true);
-        };
-        let callee = self.lower_expr(&callee);
-        let args = call.arguments().ok().map_or_else(Vec::new, |arguments| {
-          self.lower_arguments(&arguments, range)
-        });
-        self.push_expr(Expr::Call { callee, args }, range)
+      AnyTogiExpression::TogiCallExpression(call) => self.lower_call(call, range),
+      AnyTogiExpression::TogiMatchExpression(match_expr) => self.lower_match(match_expr, range),
+      AnyTogiExpression::TogiTryExpression(try_expr) => {
+        let argument = self.lower_required_expr(try_expr.argument().ok(), range);
+        self.push_expr(Expr::Try(argument), range)
       },
+      AnyTogiExpression::TogiPropagateExpression(propagate) => {
+        if self.fn_depth == 0 {
+          return self.unsupported_expr(
+            "not supported yet: `?` outside a function".to_owned(),
+            range,
+            false,
+          );
+        }
+        let argument = self.lower_required_expr(propagate.argument().ok(), range);
+        self.push_expr(Expr::Propagate(argument), range)
+      },
+      AnyTogiExpression::TogiAwaitExpression(_) => self.unsupported_expr(
+        "not supported yet: await expressions (.await)".to_owned(),
+        range,
+        false,
+      ),
       other => {
         let label = expr_label(other);
         let quiet = matches!(other, AnyTogiExpression::TogiBogusExpression(_));
         self.unsupported_expr(format!("not supported yet: {label}"), range, quiet)
       },
     }
+  }
+
+  fn lower_call(&mut self, call: &togi_syntax::TogiCallExpression, range: TextRange) -> ExprId {
+    let Some(callee) = call.callee().ok() else {
+      return self.unsupported_expr("bogus expressions".to_owned(), range, true);
+    };
+    // A call whose callee path names a struct or variant is a
+    // construction, with named arguments allowed (ADR-0021).
+    if let AnyTogiExpression::TogiPathExpression(path) = &callee
+      && path.type_arguments().is_none()
+      && let Some(segments) = path_segment_names(&path.segments())
+      && let Some(target) = self.call_target(&segments, callee.range())
+    {
+      let args = call.arguments().ok().map_or_else(Vec::new, |arguments| {
+        self.lower_constructor_arguments(&arguments, range)
+      });
+      return self.push_expr(Expr::Construct { target, args }, range);
+    }
+    let callee = self.lower_expr(&callee);
+    let args = call.arguments().ok().map_or_else(Vec::new, |arguments| {
+      self.lower_arguments(&arguments, range)
+    });
+    self.push_expr(Expr::Call { callee, args }, range)
   }
 
   fn lower_member(
@@ -1551,6 +2096,7 @@ impl BodyBuilder {
       .return_type()
       .and_then(|ret| ret.ty().ok())
       .map(|ty| self.types.lower_type(&ty));
+    self.fn_depth += 1;
     let body = match closure.body().ok() {
       Some(AnyTogiFunctionBody::TogiExpressionBody(expr_body)) => match expr_body.expression() {
         Ok(expr) => self.lower_expr(&expr),
@@ -1563,6 +2109,7 @@ impl BodyBuilder {
       },
       None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
     };
+    self.fn_depth -= 1;
     let id = self.push_expr(
       Expr::Closure {
         params,
@@ -1575,6 +2122,45 @@ impl BodyBuilder {
     id
   }
 
+  /// The value form of a constructor target used without a call: a
+  /// nullary variant is a value, anything with fields is a function.
+  fn constructor_value_expr(&mut self, target: ConstructorTarget, range: TextRange) -> ExprId {
+    if target.fields.is_empty()
+      && matches!(
+        target.kind,
+        ConstructorKind::Variant | ConstructorKind::None
+      )
+    {
+      self.push_expr(Expr::VariantValue(target), range)
+    } else {
+      self.push_expr(Expr::ConstructorValue(target), range)
+    }
+  }
+
+  /// Resolves a call callee's path segments to a constructor target, if
+  /// it names a struct, a unique (or first, when ambiguous) variant, or
+  /// a qualified variant.
+  fn call_target(&mut self, segments: &[String], range: TextRange) -> Option<ConstructorTarget> {
+    match segments {
+      [name] => {
+        if let Some(target) = self.decls.struct_target(name) {
+          return Some(target);
+        }
+        let candidates = self.decls.variant_candidates(name);
+        match candidates.len() {
+          0 => None,
+          1 => candidates.into_iter().next(),
+          _ => {
+            self.ambiguous_variant(name, range, &candidates);
+            candidates.into_iter().next()
+          },
+        }
+      },
+      [ty, item] => self.decls.qualified_target(ty, item),
+      _ => None,
+    }
+  }
+
   fn lower_path(&mut self, path: &togi_syntax::TogiPathExpression, range: TextRange) -> ExprId {
     if path.type_arguments().is_some() {
       return self.unsupported_expr(
@@ -1583,23 +2169,88 @@ impl BodyBuilder {
         false,
       );
     }
-    let list = path.segments();
-    let mut segments: Vec<String> = Vec::new();
-    for segment in &list {
-      match segment {
-        Ok(AnyTogiPathSegment::TogiName(name)) => segments.push(name_text(&name)),
-        Ok(AnyTogiPathSegment::TogiSelf(_)) => {
-          return self.unsupported_expr("not supported yet: self paths".to_owned(), range, false);
-        },
-        Err(_) => return self.unsupported_expr("bogus expressions".to_owned(), range, true),
-      }
-    }
+    let Some(segments) = path_segment_names(&path.segments()) else {
+      return self.unsupported_expr("not supported yet: self paths".to_owned(), range, false);
+    };
     match segments.as_slice() {
-      [name] => self.push_expr(Expr::Name(name.clone()), range),
+      [name] => {
+        if let Some(target) = self.decls.struct_target(name) {
+          return self.constructor_value_expr(target, range);
+        }
+        let candidates = self.decls.variant_candidates(name);
+        match candidates.len() {
+          0 => self.push_expr(Expr::Name(name.clone()), range),
+          1 => {
+            let target = candidates.into_iter().next().expect("one candidate");
+            self.constructor_value_expr(target, range)
+          },
+          _ => {
+            self.ambiguous_variant(name, range, &candidates);
+            let target = candidates.into_iter().next().expect("candidates exist");
+            self.constructor_value_expr(target, range)
+          },
+        }
+      },
+      [ty, item] if ty == "Number" && (item == "NaN" || item == "Infinity") =>
+        self.push_expr(Expr::Name(item.clone()), range),
+      [ty, item] => match self.decls.qualified_target(ty, item) {
+        Some(target) => self.constructor_value_expr(target, range),
+        None => self.unsupported_expr("not supported yet: paths with ::".to_owned(), range, false),
+      },
       [] => self.unsupported_expr("bogus expressions".to_owned(), range, true),
       _ => self.unsupported_expr("not supported yet: paths with ::".to_owned(), range, false),
     }
   }
+}
+
+/// The runtime key of a constructor field at `index`: `None` when the
+/// field is the value itself (`Some(x)`, a newtype struct), the declared
+/// name when written, the index as a string for a bare field type, and
+/// `fallback` when no declared field matched.
+fn field_runtime_key(
+  target: &ConstructorTarget,
+  index: Option<usize>,
+  fallback: &str,
+) -> Option<String> {
+  if target.kind == ConstructorKind::Some {
+    return None;
+  }
+  match index {
+    Some(index) => {
+      if target.kind == ConstructorKind::Struct
+        && target.fields.len() == 1
+        && target.fields[0].is_none()
+      {
+        return None;
+      }
+      Some(
+        target
+          .fields
+          .get(index)
+          .cloned()
+          .flatten()
+          .unwrap_or_else(|| index.to_string()),
+      )
+    },
+    None => Some(if fallback.is_empty() {
+      "0".to_owned()
+    } else {
+      fallback.to_owned()
+    }),
+  }
+}
+
+/// The names of a path's segments, or `None` for a `self` path or a
+/// bogus segment.
+fn path_segment_names(list: &togi_syntax::TogiPathSegmentList) -> Option<Vec<String>> {
+  let mut segments = Vec::new();
+  for segment in list {
+    match segment {
+      Ok(AnyTogiPathSegment::TogiName(name)) => segments.push(name_text(&name)),
+      Ok(AnyTogiPathSegment::TogiSelf(_)) | Err(_) => return None,
+    }
+  }
+  Some(segments)
 }
 
 fn binary_op(text: &str) -> Option<BinaryOp> {
@@ -1774,19 +2425,6 @@ const fn statement_label(stmt: &AnyTogiStatement) -> &'static str {
     | AnyTogiStatement::TogiLetStatement(_)
     | AnyTogiStatement::TogiReturnStatement(_)
     | AnyTogiStatement::TogiWhileStatement(_) => "bogus statements",
-  }
-}
-
-const fn pattern_label(pattern: &AnyTogiPattern) -> &'static str {
-  match pattern {
-    AnyTogiPattern::TogiVariantPattern(_) => "variant patterns",
-    AnyTogiPattern::TogiBogusPattern(_)
-    | AnyTogiPattern::TogiIdentifierPattern(_)
-    | AnyTogiPattern::TogiLiteralPattern(_)
-    | AnyTogiPattern::TogiRecordPattern(_)
-    | AnyTogiPattern::TogiRestPattern(_)
-    | AnyTogiPattern::TogiTuplePattern(_)
-    | AnyTogiPattern::TogiWildcardPattern(_) => "bogus patterns",
   }
 }
 

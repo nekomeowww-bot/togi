@@ -11,10 +11,12 @@ pub mod diagnostic;
 use togi_syntax::AstNode as _;
 
 pub use crate::diagnostic::{
+  AMBIGUOUS_VARIANT_CODE,
   ASSIGN_TO_IMMUTABLE_CODE,
   DUPLICATE_ITEM_CODE,
   Diagnostic,
   RelatedLocation,
+  TAG_FIELD_CLASH_CODE,
   UNRESOLVED_NAME_CODE,
   UNRESOLVED_TYPE_CODE,
   UNSUPPORTED_CODE,

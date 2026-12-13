@@ -1,0 +1,60 @@
+fn first(opt) = match opt {
+  Some(value) => value
+  None => 0
+}
+
+console.log(first(Some(42)))
+console.log(first(None))
+console.log(JSON.stringify(Some([1, 2])))
+console.log(None == undefined)
+console.log(JSON.stringify(Ok(3)))
+console.log(JSON.stringify(Err('bad')))
+
+fn describe(result) = match result {
+  Ok(value) => 'ok {value}'
+  Err(error) => 'err {error}'
+}
+
+console.log(describe(Ok('yes')))
+console.log(describe(Err('no')))
+
+fn label(opt) {
+  if let Some({ text, .. }) = opt {
+    text
+  } else {
+    'none'
+  }
+}
+
+console.log(label(Some({ text: 'hi', extra: 1 })))
+console.log(label(None))
+
+fn heading(opt) {
+  let Some({ text, .. }) = opt else {
+    return 'anon'
+  }
+  text
+}
+
+console.log(heading(Some({ text: 'Ada' })))
+console.log(heading(None))
+
+fn drain(stack) {
+  let mut count = 0
+  while let Some(top) = stack.pop() {
+    console.log(top)
+    count = count + 1
+  }
+  count
+}
+
+console.log(drain([1, 2, 3]))
+
+fn minusOne(opt) = match opt {
+  Some(-1) => 'minus'
+  _ => 'else'
+}
+
+console.log(minusOne(Some(-1)))
+console.log(minusOne(Some(1)))
+console.log(minusOne(None))

@@ -1,0 +1,145 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn first(opt) = match opt {\n  Some(value) => value\n  None => 0\n}\n\nconsole.log(first(Some(42)))\nconsole.log(first(None))\nconsole.log(JSON.stringify(Some([1, 2])))\nconsole.log(None == undefined)\nconsole.log(JSON.stringify(Ok(3)))\nconsole.log(JSON.stringify(Err('bad')))\n\nfn describe(result) = match result {\n  Ok(value) => 'ok {value}'\n  Err(error) => 'err {error}'\n}\n\nconsole.log(describe(Ok('yes')))\nconsole.log(describe(Err('no')))\n\nfn label(opt) {\n  if let Some({ text, .. }) = opt {\n    text\n  } else {\n    'none'\n  }\n}\n\nconsole.log(label(Some({ text: 'hi', extra: 1 })))\nconsole.log(label(None))\n\nfn heading(opt) {\n  let Some({ text, .. }) = opt else {\n    return 'anon'\n  }\n  text\n}\n\nconsole.log(heading(Some({ text: 'Ada' })))\nconsole.log(heading(None))\n\nfn drain(stack) {\n  let mut count = 0\n  while let Some(top) = stack.pop() {\n    console.log(top)\n    count = count + 1\n  }\n  count\n}\n\nconsole.log(drain([1, 2, 3]))\n\nfn minusOne(opt) = match opt {\n  Some(-1) => 'minus'\n  _ => 'else'\n}\n\nconsole.log(minusOne(Some(-1)))\nconsole.log(minusOne(Some(1)))\nconsole.log(minusOne(None))\n"
+input_file: crates/togi_codegen/tests/fixtures/run/option_result.tg
+---
+## JavaScript
+
+function first(opt) {
+  let _t0;
+  const _t1 = opt;
+  if (_t1 != null) {
+    const value = _t1;
+    _t0 = value;
+  } else {
+    if (_t1 == null) {
+      _t0 = 0;
+    } else {
+      throw new Error('non-exhaustive match');
+    }
+  }
+  return _t0;
+}
+console.log(first(42));
+console.log(first(undefined));
+console.log(JSON.stringify([1, 2]));
+let _t2;
+_t2 = undefined;
+console.log(_t2 === undefined || _t2 !== _t2 && undefined !== undefined);
+console.log(JSON.stringify({
+  ok: true,
+  value: 3
+}));
+console.log(JSON.stringify({
+  ok: false,
+  error: 'bad'
+}));
+function describe(result) {
+  let _t3;
+  const _t4 = result;
+  if (typeof _t4 === 'object' && _t4 != null && _t4.ok === true) {
+    const value = _t4.value;
+    _t3 = `ok ${value}`;
+  } else {
+    if (typeof _t4 === 'object' && _t4 != null && _t4.ok === false) {
+      const error = _t4.error;
+      _t3 = `err ${error}`;
+    } else {
+      throw new Error('non-exhaustive match');
+    }
+  }
+  return _t3;
+}
+console.log(describe({
+  ok: true,
+  value: 'yes'
+}));
+console.log(describe({
+  ok: false,
+  error: 'no'
+}));
+function label(opt) {
+  let _t5;
+  const _t6 = opt;
+  if (_t6 != null && _t6 != null) {
+    const text = _t6.text;
+    _t5 = text;
+  } else {
+    _t5 = 'none';
+  }
+  return _t5;
+}
+console.log(label({
+  text: 'hi',
+  extra: 1
+}));
+console.log(label(undefined));
+function heading(opt) {
+  const _t7 = opt;
+  if (!(_t7 != null && _t7 != null)) {
+    return 'anon';
+  }
+  const text = _t7.text;
+  return text;
+}
+console.log(heading({ text: 'Ada' }));
+console.log(heading(undefined));
+function drain(stack) {
+  let count = 0;
+  let _t8;
+  while ((_t8 = stack.pop()) && _t8 != null) {
+    const top = _t8;
+    console.log(top);
+    count = count + 1;
+  }
+  return count;
+}
+console.log(drain([
+  1,
+  2,
+  3
+]));
+function minusOne(opt) {
+  let _t9;
+  const _t10 = opt;
+  if (_t10 != null && _t10 === -1) {
+    _t9 = 'minus';
+  } else {
+    _t9 = 'else';
+  }
+  return _t9;
+}
+console.log(minusOne(-1));
+console.log(minusOne(1));
+console.log(minusOne(undefined));
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+42
+0
+[1,2]
+true
+{"ok":true,"value":3}
+{"ok":false,"error":"bad"}
+ok yes
+err no
+hi
+none
+Ada
+anon
+3
+2
+1
+3
+minus
+else
+else
+```
+
+stderr:
+```
+```

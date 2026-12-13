@@ -1,8 +1,0 @@
-fn classify(x) {
-  match x {
-    0 => 'zero'
-    _ => 'other'
-  }
-}
-
-console.log(classify(0))

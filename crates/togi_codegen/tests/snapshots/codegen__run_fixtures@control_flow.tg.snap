@@ -24,23 +24,21 @@ function countdown(n) {
 }
 function total(xs) {
   let sum = 0;
-  for (const _t0 of xs) {
-    const x = _t0;
+  for (const x of xs) {
     sum = sum + x;
   }
   return sum;
 }
 function countTo(n) {
   let seen = 0;
-  const _t2 = n;
-  for (let _t1 = 0; _t1 < _t2; _t1++) {
+  const _t1 = n;
+  for (let _t0 = 0; _t0 < _t1; _t0++) {
     seen = seen + 1;
   }
   return seen;
 }
 function firstNegative(xs) {
-  for (const _t3 of xs) {
-    const x = _t3;
+  for (const x of xs) {
     if (x < 0) {
       return x;
     }
@@ -49,9 +47,9 @@ function firstNegative(xs) {
 }
 function skipDemo() {
   let s = '';
-  const _t5 = 5;
-  for (let _t4 = 0; _t4 < _t5; _t4++) {
-    const i = _t4;
+  const _t3 = 5;
+  for (let _t2 = 0; _t2 < _t3; _t2++) {
+    const i = _t2;
     if (i === 2) {
       continue;
     }
@@ -83,10 +81,10 @@ console.log(firstNegative([
 ]));
 console.log(skipDemo());
 console.log(true ? 'arg-if' : 'no');
-let _t6;
+let _t4;
 const y = 3;
-_t6 = y * 2;
-console.log(_t6);
+_t4 = y * 2;
+console.log(_t4);
 
 ## Node
 

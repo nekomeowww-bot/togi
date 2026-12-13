@@ -153,6 +153,52 @@ fn run_fixture_output_has_no_helper_functions() {
   }
 }
 
+/// The ambiguous-variant and tag-clash diagnostics carry
+/// machine-applicable fixes: applying the edit textually yields the
+/// qualified name / the `#[tag(…)]` attribute.
+#[test]
+fn variant_diagnostics_carry_machine_applicable_fixes() {
+  let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/err");
+  let check = |file_name: &str, code: &str, expected: &str| {
+    let path = dir.join(file_name);
+    let source = fs::read_to_string(&path).unwrap();
+    let (db, file) = source_file(&path, &source);
+    let diagnostics = togi_hir::module_diagnostics(&db, file);
+    let diagnostic = diagnostics
+      .iter()
+      .find(|diagnostic| diagnostic.code() == code)
+      .unwrap_or_else(|| {
+        panic!("{file_name} must produce a {code} diagnostic, got {diagnostics:?}")
+      });
+    let fix = diagnostic
+      .fixes()
+      .first()
+      .unwrap_or_else(|| panic!("{code} diagnostic must carry a fix"));
+    assert_eq!(fix.edits.len(), 1, "{code} fix must be one textual edit");
+    let edit = &fix.edits[0];
+    assert_eq!(edit.replacement, expected, "{code} fix replacement");
+    // Applying the edit yields exactly the intended new source.
+    let start = u32::from(edit.range.start()) as usize;
+    let end = u32::from(edit.range.end()) as usize;
+    let mut applied = source;
+    applied.replace_range(start .. end, &edit.replacement);
+    assert!(
+      applied.contains(expected.trim_end()),
+      "{file_name}: applied fix missing {expected:?}:\n{applied}"
+    );
+  };
+  check(
+    "ambiguous_variant.tg",
+    "togi/ambiguous-variant",
+    "Left::Ping",
+  );
+  check(
+    "tag_field_clash.tg",
+    "togi/tag-field-clash",
+    "#[tag('kind')]\n",
+  );
+}
+
 #[test]
 fn err_fixtures() {
   insta::glob!("fixtures/err/*.tg", |path| {

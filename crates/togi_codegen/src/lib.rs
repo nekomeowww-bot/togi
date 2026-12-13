@@ -74,13 +74,18 @@ use togi_hir::{
   BinaryOp,
   Body,
   BodySourceMap,
+  ConstructorArg,
+  ConstructorKind,
+  ConstructorTarget,
   Expr,
   ExprId,
   ForIterable,
   IfCondition,
   Item,
   LiteralPattern,
+  MatchArm,
   ModuleItemTreeSourceMap,
+  NumberConstant,
   Param,
   Pattern,
   PatternId,
@@ -313,8 +318,144 @@ fn pattern_binds(body: &Body, pattern: PatternId, out: &mut Vec<(String, bool)>,
         pattern_binds(body, field.pattern, out, depth + 1);
       }
     },
-    Some(Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. })
+    Some(Pattern::Variant(info)) => {
+      let fields = info.fields.clone();
+      for field in fields {
+        pattern_binds(body, field.pattern, out, depth + 1);
+      }
+    },
+    Some(Pattern::TypeTest { pattern, .. }) => {
+      pattern_binds(body, *pattern, out, depth + 1);
+    },
+    Some(
+      Pattern::Wildcard
+      | Pattern::Rest
+      | Pattern::Literal(_)
+      | Pattern::NumberConstant(_)
+      | Pattern::Unsupported { .. },
+    )
     | None => {},
+  }
+}
+
+fn assigns_in_expr(body: &Body, id: ExprId, name: &str, depth: usize) -> bool {
+  if depth > 512 {
+    return false;
+  }
+  let Some(expr) = body.exprs.get(id.index()) else {
+    return false;
+  };
+  match expr {
+    Expr::Block { statements, tail } =>
+      statements
+        .iter()
+        .any(|stmt| assigns_in_stmt(body, stmt, name, depth + 1))
+        || tail.is_some_and(|tail| assigns_in_expr(body, tail, name, depth + 1)),
+    Expr::If {
+      condition,
+      then_branch,
+      else_branch,
+    } => {
+      let in_condition = match condition {
+        IfCondition::Expr(condition) => assigns_in_expr(body, *condition, name, depth + 1),
+        IfCondition::Let { value, .. } => assigns_in_expr(body, *value, name, depth + 1),
+      };
+      in_condition
+        || assigns_in_expr(body, *then_branch, name, depth + 1)
+        || else_branch.is_some_and(|else_id| assigns_in_expr(body, else_id, name, depth + 1))
+    },
+    Expr::Match { subject, arms } =>
+      assigns_in_expr(body, *subject, name, depth + 1)
+        || arms.iter().any(|arm| {
+          arm
+            .guard
+            .is_some_and(|guard| assigns_in_expr(body, guard, name, depth + 1))
+            || assigns_in_expr(body, arm.body, name, depth + 1)
+        }),
+    Expr::Closure { body: inner, .. } | Expr::Unsafe(inner) =>
+      assigns_in_expr(body, *inner, name, depth + 1),
+    Expr::Binary { left, right, .. } | Expr::Pipe { left, right } =>
+      assigns_in_expr(body, *left, name, depth + 1)
+        || assigns_in_expr(body, *right, name, depth + 1),
+    Expr::Unary { arg, .. } | Expr::Try(arg) | Expr::Propagate(arg) =>
+      assigns_in_expr(body, *arg, name, depth + 1),
+    Expr::Array(elements) | Expr::Tuple(elements) => elements
+      .iter()
+      .any(|e| assigns_in_expr(body, *e, name, depth + 1)),
+    Expr::Record { fields } => fields
+      .iter()
+      .any(|f| assigns_in_expr(body, f.value, name, depth + 1)),
+    Expr::Template { exprs, .. } => exprs
+      .iter()
+      .any(|e| assigns_in_expr(body, *e, name, depth + 1)),
+    Expr::Range { start, end } =>
+      assigns_in_expr(body, *start, name, depth + 1) || assigns_in_expr(body, *end, name, depth + 1),
+    Expr::New { callee, args } | Expr::Call { callee, args } =>
+      assigns_in_expr(body, *callee, name, depth + 1)
+        || args
+          .iter()
+          .any(|a| assigns_in_expr(body, *a, name, depth + 1)),
+    Expr::Index { object, index } =>
+      assigns_in_expr(body, *object, name, depth + 1)
+        || assigns_in_expr(body, *index, name, depth + 1),
+    Expr::Member { object, .. } => assigns_in_expr(body, *object, name, depth + 1),
+    Expr::Construct { args, .. } => args.iter().any(|arg| match arg {
+      ConstructorArg::Positional(value) | ConstructorArg::Named { value, .. } =>
+        assigns_in_expr(body, *value, name, depth + 1),
+    }),
+    Expr::Name(_)
+    | Expr::StringLiteral(_)
+    | Expr::NumberLiteral(_)
+    | Expr::BooleanLiteral(_)
+    | Expr::ConstructorValue(_)
+    | Expr::VariantValue(_)
+    | Expr::Unsupported { .. } => false,
+  }
+}
+fn assigns_in_stmt(body: &Body, stmt: &HirStatement, name: &str, depth: usize) -> bool {
+  if depth > 512 {
+    return false;
+  }
+  match stmt {
+    HirStatement::Assign { target, value } => {
+      let is_name = matches!(
+        body.exprs.get(target.index()),
+        Some(Expr::Name(target_name)) if target_name == name
+      );
+      is_name || assigns_in_expr(body, *value, name, depth + 1)
+    },
+    HirStatement::Let {
+      init, else_block, ..
+    } =>
+      assigns_in_expr(body, *init, name, depth + 1)
+        || else_block.is_some_and(|else_id| assigns_in_expr(body, else_id, name, depth + 1)),
+    HirStatement::Expr(expr) => assigns_in_expr(body, *expr, name, depth + 1),
+    HirStatement::Return(value) =>
+      value.is_some_and(|value| assigns_in_expr(body, value, name, depth + 1)),
+    HirStatement::For {
+      pattern: _,
+      iterable,
+      body: loop_body,
+    } => {
+      let in_iterable = match iterable {
+        ForIterable::Expr(iterable) => assigns_in_expr(body, *iterable, name, depth + 1),
+        ForIterable::Range { start, end } =>
+          assigns_in_expr(body, *start, name, depth + 1)
+            || assigns_in_expr(body, *end, name, depth + 1),
+      };
+      in_iterable || assigns_in_expr(body, *loop_body, name, depth + 1)
+    },
+    HirStatement::While {
+      condition,
+      body: loop_body,
+    } => {
+      let in_condition = match condition {
+        IfCondition::Expr(condition) => assigns_in_expr(body, *condition, name, depth + 1),
+        IfCondition::Let { value, .. } => assigns_in_expr(body, *value, name, depth + 1),
+      };
+      in_condition || assigns_in_expr(body, *loop_body, name, depth + 1)
+    },
+    HirStatement::Break | HirStatement::Continue | HirStatement::Unsupported { .. } => false,
   }
 }
 
@@ -324,6 +465,23 @@ struct IfParts {
   condition: IfCondition,
   then_branch: ExprId,
   else_branch: Option<ExprId>,
+  span: Span,
+}
+
+/// The parts of a `match`, bundled for the lowering helpers.
+#[derive(Clone, Copy)]
+struct MatchParts<'a> {
+  subject: ExprId,
+  arms: &'a [MatchArm],
+  target: Option<&'a str>,
+  span: Span,
+}
+
+/// Runtime context shared by the match arm emitters.
+#[derive(Clone, Copy)]
+struct MatchCtx<'a> {
+  subject_temp: &'a str,
+  target: Option<&'a str>,
   span: Span,
 }
 
@@ -614,6 +772,19 @@ impl<'a> Emitter<'a> {
           sink,
         );
       },
+      Expr::Match { subject, arms } => {
+        self.lower_match_into(
+          MatchParts {
+            subject,
+            arms: &arms,
+            target: Some(target),
+            span,
+          },
+          body,
+          map,
+          sink,
+        );
+      },
       Expr::Unsafe(block) => {
         self.push_scope();
         self.emit_block_contents(body, map, block, sink, Some(target));
@@ -734,6 +905,19 @@ impl<'a> Emitter<'a> {
           sink,
         );
       },
+      Expr::Match { subject, arms } => {
+        self.lower_match_into(
+          MatchParts {
+            subject,
+            arms: &arms,
+            target: None,
+            span,
+          },
+          body,
+          map,
+          sink,
+        );
+      },
       Expr::Unsafe(block) => {
         self.push_scope();
         self.emit_block_contents(body, map, block, sink, None);
@@ -836,6 +1020,52 @@ impl<'a> Emitter<'a> {
     }
   }
 
+  /// Whether `root` (a loop body) assigns to `name` anywhere nested.
+  fn body_assigns_to(body: &Body, root: ExprId, name: &str, depth: usize) -> bool {
+    assigns_in_expr(body, root, name, depth)
+  }
+
+  fn lower_for_plain_into(
+    &mut self,
+    pattern: PatternId,
+    iterable_expr: ExprId,
+    loop_body: ExprId,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let pattern_span = span_of(map.pattern_range(pattern));
+    let (name, mutable) = match body.pattern(pattern) {
+      Pattern::Bind { name, mutable } => (name.clone(), *mutable),
+      _ => (String::new(), false),
+    };
+    let right = self.lower_expr(body, map, iterable_expr, sink);
+    let mut body_sink = Vec::new();
+    self.push_scope();
+    let js = self.bind_here(&name);
+    self.emit_block_contents(body, map, loop_body, &mut body_sink, None);
+    self.pop_scope();
+    let kind = if mutable {
+      VariableDeclarationKind::Let
+    } else {
+      VariableDeclarationKind::Const
+    };
+    let left = ForStatementLeft::VariableDeclaration(self.variable_declaration_boxed(
+      pattern_span,
+      kind,
+      &js,
+      None,
+    ));
+    sink.push(Statement::new_for_of_statement(
+      pattern_span,
+      false,
+      left,
+      right,
+      self.block_statement(pattern_span, body_sink),
+      &self.builder,
+    ));
+  }
+
   fn lower_for_into(
     &mut self,
     pattern: PatternId,
@@ -846,6 +1076,20 @@ impl<'a> Emitter<'a> {
     sink: &mut Vec<Statement<'a>>,
   ) {
     let pattern_span = span_of(map.pattern_range(pattern));
+    // Readability (review of 03): a plain binding the body never
+    // assigns to iterates directly (`for (const x of xs)`); the hidden
+    // temporary is only for destructuring / assigning bodies.
+    let plain_bind = match body.pattern(pattern) {
+      Pattern::Bind { name, mutable } if name != "_" => Some((name.clone(), *mutable)),
+      _ => None,
+    };
+    if let Some((name, _mutable)) = plain_bind
+      && !Self::body_assigns_to(body, loop_body, &name, 0)
+      && let ForIterable::Expr(iterable_expr) = iterable
+    {
+      self.lower_for_plain_into(pattern, *iterable_expr, loop_body, body, map, sink);
+      return;
+    }
     let loop_var = self.fresh_temp();
     // The iterable and bounds evaluate outside the loop variable's scope.
     let right = match iterable {
@@ -1244,6 +1488,411 @@ impl<'a> Emitter<'a> {
     }
   }
 
+  fn throw_non_exhaustive(&self, span: Span) -> Statement<'a> {
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    arguments.push(Argument::from(Expression::new_string_literal(
+      span,
+      self.alloc("non-exhaustive match"),
+      None,
+      &self.builder,
+    )));
+    let error = Expression::new_new_expression(
+      span,
+      self.ident_expr(span, "Error"),
+      None,
+      arguments,
+      &self.builder,
+    );
+    Statement::new_throw_statement(span, error, &self.builder)
+  }
+
+  fn and_all(&self, span: Span, parts: Vec<Expression<'a>>) -> Expression<'a> {
+    parts
+      .into_iter()
+      .reduce(|acc, part| {
+        Expression::new_logical_expression(span, acc, LogicalOperator::And, part, &self.builder)
+      })
+      .unwrap_or_else(|| Expression::new_boolean_literal(span, true, &self.builder))
+  }
+
+  /// Evaluates the subject once into a temporary, then emits the arms.
+  /// With `target`, arm bodies assign their value there; without, they
+  /// are statements. A non-exhaustive match throws (ticket 04).
+  fn lower_match_into(
+    &mut self,
+    parts: MatchParts,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let MatchParts {
+      subject,
+      arms,
+      target,
+      span,
+    } = parts;
+    let subject_temp = self.fresh_temp();
+    let value = self.lower_expr(body, map, subject, sink);
+    sink.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &subject_temp,
+      Some(value),
+    ));
+    if arms.iter().any(|arm| arm.guard.is_some()) {
+      self.emit_match_flagged(
+        arms,
+        &MatchCtx {
+          subject_temp: &subject_temp,
+          target,
+          span,
+        },
+        body,
+        map,
+        sink,
+      );
+    } else {
+      let statements = self.emit_match_chain(
+        arms,
+        &MatchCtx {
+          subject_temp: &subject_temp,
+          target,
+          span,
+        },
+        body,
+        map,
+      );
+      sink.extend(statements);
+    }
+  }
+
+  /// Guard-free arms form a plain `if`/`else` chain.
+  fn emit_match_chain(
+    &mut self,
+    arms: &[MatchArm],
+    ctx: &MatchCtx,
+    body: &Body,
+    map: &BodySourceMap,
+  ) -> Vec<Statement<'a>> {
+    let subject_temp = ctx.subject_temp;
+    let target = ctx.target;
+    let span = ctx.span;
+    let Some(arm) = arms.first() else {
+      return vec![self.throw_non_exhaustive(span)];
+    };
+    let test = self.pattern_test(body, map, arm.pattern, subject_temp, &mut Vec::new(), 0);
+    let mut then_sink = Vec::new();
+    self.push_scope();
+    let mut path = Vec::new();
+    self.emit_pattern_bindings(
+      body,
+      map,
+      arm.pattern,
+      subject_temp,
+      &mut path,
+      &mut then_sink,
+    );
+    self.emit_arm_body(arm.body, target, body, map, &mut then_sink);
+    self.pop_scope();
+    match test {
+      None => then_sink,
+      Some(test) => {
+        let else_sink = self.emit_match_chain(&arms[1 ..], ctx, body, map);
+        vec![Statement::new_if_statement(
+          span,
+          test,
+          self.block_statement(span, then_sink),
+          Some(self.block_statement(span, else_sink)),
+          &self.builder,
+        )]
+      },
+    }
+  }
+
+  /// Arms with guards need the pattern bindings in scope for the guard,
+  /// so they emit under a `_matched` flag instead of an else chain:
+  /// bindings first, then `if (guard) { body; _matched = true }`.
+  fn emit_match_flagged(
+    &mut self,
+    arms: &[MatchArm],
+    ctx: &MatchCtx,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let subject_temp = ctx.subject_temp;
+    let target = ctx.target;
+    let span = ctx.span;
+    let matched = self.fresh_temp();
+    sink.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Let,
+      &matched,
+      Some(Expression::new_boolean_literal(span, false, &self.builder)),
+    ));
+    for arm in arms {
+      let arm_span = span_of(map.pattern_range(arm.pattern));
+      let test = self.pattern_test(body, map, arm.pattern, subject_temp, &mut Vec::new(), 0);
+      let mut arm_sink = Vec::new();
+      self.push_scope();
+      let mut path = Vec::new();
+      self.emit_pattern_bindings(
+        body,
+        map,
+        arm.pattern,
+        subject_temp,
+        &mut path,
+        &mut arm_sink,
+      );
+      if let Some(guard) = arm.guard {
+        let guard_expr = self.lower_expr(body, map, guard, &mut arm_sink);
+        let mut body_sink = Vec::new();
+        self.emit_arm_body(arm.body, target, body, map, &mut body_sink);
+        body_sink.push(self.assign_to(
+          arm_span,
+          &matched,
+          Expression::new_boolean_literal(arm_span, true, &self.builder),
+        ));
+        arm_sink.push(Statement::new_if_statement(
+          arm_span,
+          guard_expr,
+          self.block_statement(arm_span, body_sink),
+          None,
+          &self.builder,
+        ));
+      } else {
+        self.emit_arm_body(arm.body, target, body, map, &mut arm_sink);
+        arm_sink.push(self.assign_to(
+          arm_span,
+          &matched,
+          Expression::new_boolean_literal(arm_span, true, &self.builder),
+        ));
+      }
+      self.pop_scope();
+      let not_matched = Expression::new_unary_expression(
+        arm_span,
+        UnaryOperator::LogicalNot,
+        self.ident_expr(arm_span, &matched),
+        &self.builder,
+      );
+      let condition = match test {
+        Some(test) => self.and_all(arm_span, vec![not_matched, test]),
+        None => not_matched,
+      };
+      sink.push(Statement::new_if_statement(
+        arm_span,
+        condition,
+        self.block_statement(arm_span, arm_sink),
+        None,
+        &self.builder,
+      ));
+    }
+    let not_matched = Expression::new_unary_expression(
+      span,
+      UnaryOperator::LogicalNot,
+      self.ident_expr(span, &matched),
+      &self.builder,
+    );
+    sink.push(Statement::new_if_statement(
+      span,
+      not_matched,
+      self.block_statement(span, vec![self.throw_non_exhaustive(span)]),
+      None,
+      &self.builder,
+    ));
+  }
+
+  fn emit_arm_body(
+    &mut self,
+    body_id: ExprId,
+    target: Option<&str>,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    match body.expr(body_id).clone() {
+      Expr::Block { .. } => {
+        self.push_scope();
+        self.emit_block_contents(body, map, body_id, sink, target);
+        self.pop_scope();
+      },
+      _ => match target {
+        Some(target) => self.assign_expr_to(body_id, target, body, map, sink),
+        None => self.lower_expr_statement_into(body_id, body, map, sink),
+      },
+    }
+  }
+
+  /// `expr?.`/`expr?` (ADR-0013 companion): `?` early-returns on
+  /// `None`/`Err`. Stopgap until types decide Option-vs-Result: `null`
+  /// (via `== null`) returns `undefined`; an object with a boolean `ok`
+  /// unwraps as a `Result`, returning the `Err` object itself on
+  /// failure; anything else passes through unchanged.
+  fn lower_propagate(
+    &mut self,
+    argument: ExprId,
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let temp = self.fresh_temp();
+    sink.push(self.declare_temp(span, &temp));
+    self.assign_expr_to(argument, &temp, body, map, sink);
+    let result = self.fresh_temp();
+    sink.push(self.declare_temp(span, &result));
+    let is_null = Expression::new_binary_expression(
+      span,
+      self.ident_expr(span, &temp),
+      BinaryOperator::Equality,
+      Expression::new_null_literal(span, &self.builder),
+      &self.builder,
+    );
+    sink.push(Statement::new_if_statement(
+      span,
+      is_null,
+      self.block_statement(span, vec![Statement::new_return_statement(
+        span,
+        None,
+        &self.builder,
+      )]),
+      None,
+      &self.builder,
+    ));
+    let is_err = self.result_test(span, &temp, Some(false));
+    sink.push(Statement::new_if_statement(
+      span,
+      is_err,
+      self.block_statement(span, vec![Statement::new_return_statement(
+        span,
+        Some(self.ident_expr(span, &temp)),
+        &self.builder,
+      )]),
+      None,
+      &self.builder,
+    ));
+    let is_result = self.result_test(span, &temp, None);
+    let value = {
+      let property = IdentifierName::new(span, self.ident("value"), &self.builder);
+      Expression::new_static_member_expression(
+        span,
+        self.ident_expr(span, &temp),
+        property,
+        false,
+        &self.builder,
+      )
+    };
+    sink.push(self.assign_to(
+      span,
+      &result,
+      Expression::new_conditional_expression(
+        span,
+        is_result,
+        value,
+        self.ident_expr(span, &temp),
+        &self.builder,
+      ),
+    ));
+    self.ident_expr(span, &result)
+  }
+
+  /// `typeof temp === 'object' && temp !== null && typeof temp.ok ===
+  /// 'boolean'` (`&& temp.ok === want` when `want` is given).
+  fn result_test(&self, span: Span, temp: &str, want: Option<bool>) -> Expression<'a> {
+    let ok_member = || {
+      let property = IdentifierName::new(span, self.ident("ok"), &self.builder);
+      Expression::new_static_member_expression(
+        span,
+        self.ident_expr(span, temp),
+        property,
+        false,
+        &self.builder,
+      )
+    };
+    let mut parts = vec![
+      self.typeof_is(span, self.ident_expr(span, temp), "object"),
+      self.not_null(span, self.ident_expr(span, temp)),
+      self.typeof_is(span, ok_member(), "boolean"),
+    ];
+    if let Some(want) = want {
+      parts.push(Expression::new_binary_expression(
+        span,
+        ok_member(),
+        BinaryOperator::StrictEquality,
+        Expression::new_boolean_literal(span, want, &self.builder),
+        &self.builder,
+      ));
+    }
+    self.and_all(span, parts)
+  }
+
+  /// `expr.try` (ADR-0013): an inline `try`/`catch` producing a
+  /// `Result`: `{ ok: true, value }` on success, `{ ok: false, error }`
+  /// with whatever was thrown (Error or not) on failure.
+  fn lower_try(
+    &mut self,
+    argument: ExprId,
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let result = self.fresh_temp();
+    sink.push(self.declare_temp(span, &result));
+    let mut try_sink = Vec::new();
+    let value = self.lower_expr(body, map, argument, &mut try_sink);
+    try_sink.push(self.assign_to(
+      span,
+      &result,
+      self.make_object(span, vec![
+        (
+          "ok".to_owned(),
+          Expression::new_boolean_literal(span, true, &self.builder),
+        ),
+        ("value".to_owned(), value),
+      ]),
+    ));
+    let error_name = self.fresh_temp();
+    let catch_sink = vec![self.assign_to(
+      span,
+      &result,
+      self.make_object(span, vec![
+        (
+          "ok".to_owned(),
+          Expression::new_boolean_literal(span, false, &self.builder),
+        ),
+        ("error".to_owned(), self.ident_expr(span, &error_name)),
+      ]),
+    )];
+    let block_boxed = |emitter: &Self, statements: Vec<Statement<'a>>| {
+      let mut arena = ArenaVec::new_in(&emitter.builder);
+      for statement in statements {
+        arena.push(statement);
+      }
+      oxc_ast::ast::BlockStatement::boxed(span, arena, &emitter.builder)
+    };
+    let param = oxc_ast::ast::CatchParameter::new(
+      span,
+      BindingPattern::new_binding_identifier(span, self.ident(&error_name), &self.builder),
+      None,
+      &self.builder,
+    );
+    let handler = oxc_ast::ast::CatchClause::boxed(
+      span,
+      Some(param),
+      block_boxed(self, catch_sink),
+      &self.builder,
+    );
+    sink.push(Statement::new_try_statement(
+      span,
+      block_boxed(self, try_sink),
+      Some(handler),
+      None,
+      &self.builder,
+    ));
+    self.ident_expr(span, &result)
+  }
+
   /// A block that is a single tail expression (a ternary branch).
   fn branch_tail(body: &Body, branch_id: ExprId) -> Option<ExprId> {
     match body.exprs.get(branch_id.index()) {
@@ -1300,7 +1949,9 @@ impl<'a> Emitter<'a> {
         | Expr::StringLiteral(_)
         | Expr::NumberLiteral(_)
         | Expr::BooleanLiteral(_)
-        | Expr::Closure { .. },
+        | Expr::Closure { .. }
+        | Expr::ConstructorValue(_)
+        | Expr::VariantValue(_),
       ) => true,
       Some(Expr::Member { object, .. }) => self.is_pure(body, *object, depth + 1),
       Some(Expr::Index { object, index }) =>
@@ -1334,9 +1985,19 @@ impl<'a> Emitter<'a> {
       Some(Expr::Template { exprs, .. }) => exprs.iter().all(|e| self.is_pure(body, *e, depth + 1)),
       Some(Expr::Pipe { left, right }) =>
         self.is_pure(body, *left, depth + 1) && self.is_pure(body, *right, depth + 1),
+      Some(Expr::Construct { args, .. }) => args.iter().all(|arg| match arg {
+        ConstructorArg::Positional(value) | ConstructorArg::Named { value, .. } =>
+          self.is_pure(body, *value, depth + 1),
+      }),
       Some(Expr::If { .. }) => self.ternary_parts(body, id).is_some(),
       Some(
-        Expr::Block { .. } | Expr::Range { .. } | Expr::Unsafe(_) | Expr::Unsupported { .. },
+        Expr::Block { .. }
+        | Expr::Range { .. }
+        | Expr::Unsafe(_)
+        | Expr::Match { .. }
+        | Expr::Try(_)
+        | Expr::Propagate(_)
+        | Expr::Unsupported { .. },
       )
       | None => false,
     }
@@ -1471,7 +2132,23 @@ impl<'a> Emitter<'a> {
           self.emit_pattern_bindings(body, map, field.pattern, base_js, path, sink);
           path.pop();
         },
-      Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. } => {},
+      Pattern::Variant(info) =>
+        for field in info.fields {
+          if let Some(key) = &field.key {
+            path.push(PathSeg::Key(key.clone()));
+            self.emit_pattern_bindings(body, map, field.pattern, base_js, path, sink);
+            path.pop();
+          } else {
+            self.emit_pattern_bindings(body, map, field.pattern, base_js, path, sink);
+          }
+        },
+      Pattern::TypeTest { pattern, .. } =>
+        self.emit_pattern_bindings(body, map, pattern, base_js, path, sink),
+      Pattern::Wildcard
+      | Pattern::Rest
+      | Pattern::Literal(_)
+      | Pattern::NumberConstant(_)
+      | Pattern::Unsupported { .. } => {},
     }
   }
 
@@ -1500,6 +2177,103 @@ impl<'a> Emitter<'a> {
       };
     }
     expr
+  }
+
+  fn variant_pattern_test(
+    &mut self,
+    pattern: PatternId,
+    body: &Body,
+    map: &BodySourceMap,
+    base_js: &str,
+    path: &mut Vec<PathSeg>,
+    depth: usize,
+  ) -> Option<Expression<'a>> {
+    let span = span_of(map.pattern_range(pattern));
+    let Pattern::Variant(info) = body.pattern(pattern).clone() else {
+      return None;
+    };
+    let info = &info;
+    let mut tests: Vec<Expression<'a>> = Vec::new();
+    match info.target.kind {
+      ConstructorKind::Variant => {
+        if info.target.fields.is_empty() {
+          tests.push(Expression::new_binary_expression(
+            span,
+            self.path_expr(span, base_js, path),
+            BinaryOperator::StrictEquality,
+            Expression::new_string_literal(
+              span,
+              self.alloc(&info.target.name),
+              None,
+              &self.builder,
+            ),
+            &self.builder,
+          ));
+        } else {
+          // ADR-0020: first check the subject is an object (a
+          // string variant has typeof 'string'), then the tag.
+          tests.push(self.typeof_is(span, self.path_expr(span, base_js, path), "object"));
+          tests.push(self.not_null(span, self.path_expr(span, base_js, path)));
+          path.push(PathSeg::Key(info.target.tag.clone()));
+          tests.push(Expression::new_binary_expression(
+            span,
+            self.path_expr(span, base_js, path),
+            BinaryOperator::StrictEquality,
+            Expression::new_string_literal(
+              span,
+              self.alloc(&info.target.name),
+              None,
+              &self.builder,
+            ),
+            &self.builder,
+          ));
+          path.pop();
+        }
+      },
+      ConstructorKind::Some => tests.push(self.not_null(span, self.path_expr(span, base_js, path))),
+      ConstructorKind::None => tests.push(Expression::new_binary_expression(
+        span,
+        self.path_expr(span, base_js, path),
+        BinaryOperator::Equality,
+        Expression::new_null_literal(span, &self.builder),
+        &self.builder,
+      )),
+      ConstructorKind::Ok | ConstructorKind::Err => {
+        let want = info.target.kind == ConstructorKind::Ok;
+        tests.push(self.typeof_is(span, self.path_expr(span, base_js, path), "object"));
+        tests.push(self.not_null(span, self.path_expr(span, base_js, path)));
+        path.push(PathSeg::Key("ok".to_owned()));
+        tests.push(Expression::new_binary_expression(
+          span,
+          self.path_expr(span, base_js, path),
+          BinaryOperator::StrictEquality,
+          Expression::new_boolean_literal(span, want, &self.builder),
+          &self.builder,
+        ));
+        path.pop();
+      },
+      ConstructorKind::Struct => {
+        let is_newtype = info.target.fields.len() == 1 && info.target.fields[0].is_none();
+        if !is_newtype {
+          tests.push(self.not_null(span, self.path_expr(span, base_js, path)));
+        }
+      },
+    }
+    for field in &info.fields {
+      let pushed = field.key.is_some();
+      if let Some(key) = &field.key {
+        path.push(PathSeg::Key(key.clone()));
+      }
+      if let Some(test) = self.pattern_test(body, map, field.pattern, base_js, path, depth + 1) {
+        tests.push(test);
+      }
+      if pushed {
+        path.pop();
+      }
+    }
+    tests.into_iter().reduce(|acc, test| {
+      Expression::new_logical_expression(span, acc, LogicalOperator::And, test, &self.builder)
+    })
   }
 
   /// The match test for a pattern against the subject at `base_js`
@@ -1566,8 +2340,104 @@ impl<'a> Emitter<'a> {
         }
         Some(acc)
       },
+      Pattern::Variant(_) => self.variant_pattern_test(pattern, body, map, base_js, path, depth),
+      Pattern::TypeTest { type_name, pattern } => {
+        let mut test =
+          self.type_test_expr(span, || self.path_expr(span, base_js, path), &type_name);
+        if let Some(inner) = self.pattern_test(body, map, pattern, base_js, path, depth + 1) {
+          test = Expression::new_logical_expression(
+            span,
+            test,
+            LogicalOperator::And,
+            inner,
+            &self.builder,
+          );
+        }
+        Some(test)
+      },
+      Pattern::NumberConstant(constant) => {
+        let left = self.path_expr(span, base_js, path);
+        let right = match constant {
+          // ADR-0025: `Number::NaN` matches by SameValueZero, which for
+          // NaN is `x !== x`.
+          NumberConstant::NaN => self.path_expr(span, base_js, path),
+          NumberConstant::Infinity => self.ident_expr(span, "Infinity"),
+        };
+        let operator = match constant {
+          NumberConstant::NaN => BinaryOperator::StrictInequality,
+          NumberConstant::Infinity => BinaryOperator::StrictEquality,
+        };
+        Some(Expression::new_binary_expression(
+          span,
+          left,
+          operator,
+          right,
+          &self.builder,
+        ))
+      },
       Pattern::Bind { .. } | Pattern::Wildcard | Pattern::Rest | Pattern::Unsupported { .. } =>
         None,
+    }
+  }
+
+  fn typeof_is(&self, span: Span, expr: Expression<'a>, expected: &str) -> Expression<'a> {
+    let typeof_expr =
+      Expression::new_unary_expression(span, UnaryOperator::Typeof, expr, &self.builder);
+    Expression::new_binary_expression(
+      span,
+      typeof_expr,
+      BinaryOperator::StrictEquality,
+      Expression::new_string_literal(span, self.alloc(expected), None, &self.builder),
+      &self.builder,
+    )
+  }
+
+  /// The runtime test for a type-test pattern (ADR-0019): `typeof` for
+  /// the primitive type names, `Array.isArray` for `Array`, and
+  /// `instanceof` for everything else (classes such as `Buffer`).
+  fn type_test_expr(
+    &self,
+    span: Span,
+    mut subject: impl FnMut() -> Expression<'a>,
+    type_name: &str,
+  ) -> Expression<'a> {
+    match type_name {
+      "String" => self.typeof_is(span, subject(), "string"),
+      "Number" => self.typeof_is(span, subject(), "number"),
+      "Bool" | "Boolean" => self.typeof_is(span, subject(), "boolean"),
+      "BigInt" => self.typeof_is(span, subject(), "bigint"),
+      "Symbol" => self.typeof_is(span, subject(), "symbol"),
+      "Function" => self.typeof_is(span, subject(), "function"),
+      "Object" => {
+        let object = self.typeof_is(span, subject(), "object");
+        let not_null = self.not_null(span, subject());
+        Expression::new_logical_expression(
+          span,
+          object,
+          LogicalOperator::And,
+          not_null,
+          &self.builder,
+        )
+      },
+      "Array" => {
+        let array = self.ident_expr(span, "Array");
+        let property = IdentifierName::new(span, self.ident("isArray"), &self.builder);
+        let callee =
+          Expression::new_static_member_expression(span, array, property, false, &self.builder);
+        let mut arguments = ArenaVec::new_in(&self.builder);
+        arguments.push(Argument::from(subject()));
+        Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
+      },
+      _ => {
+        let js = self.lookup(type_name);
+        Expression::new_binary_expression(
+          span,
+          subject(),
+          BinaryOperator::Instanceof,
+          self.ident_expr(span, &js),
+          &self.builder,
+        )
+      },
     }
   }
 
@@ -1831,6 +2701,176 @@ impl<'a> Emitter<'a> {
     Expression::new_object_expression(span, properties, &self.builder)
   }
 
+  /// An object literal from key/value pairs (variant tags, struct
+  /// fields, `Ok`/`Err` results), each key a static identifier when it
+  /// is a valid one and a string literal otherwise.
+  fn make_object(&self, span: Span, properties: Vec<(String, Expression<'a>)>) -> Expression<'a> {
+    let mut lowered = ArenaVec::new_in(&self.builder);
+    for (key, value) in properties {
+      let property_key = if is_valid_ident(&key) {
+        PropertyKey::new_static_identifier(span, self.ident(&key), &self.builder)
+      } else {
+        PropertyKey::new_static_string_literal(span, self.alloc(&key), None, &self.builder)
+      };
+      let property =
+        oxc_ast::ast::ObjectProperty::boxed(span, property_key, value, false, &self.builder);
+      lowered.push(ObjectPropertyKind::ObjectProperty(property));
+    }
+    Expression::new_object_expression(span, lowered, &self.builder)
+  }
+
+  fn undefined_expr(&self, span: Span) -> Expression<'a> {
+    self.ident_expr(span, "undefined")
+  }
+
+  fn field_key(target: &ConstructorTarget, index: usize) -> String {
+    target
+      .fields
+      .get(index)
+      .cloned()
+      .flatten()
+      .unwrap_or_else(|| index.to_string())
+  }
+
+  /// Builds the runtime value of a constructor call from resolved
+  /// per-field slots (declaration order) plus any extra named arguments.
+  fn build_construct(
+    &self,
+    span: Span,
+    target: &ConstructorTarget,
+    slots: Vec<Option<Expression<'a>>>,
+    extras: Vec<(String, Expression<'a>)>,
+  ) -> Expression<'a> {
+    let first_slot = |slots: Vec<Option<Expression<'a>>>| {
+      slots
+        .into_iter()
+        .next()
+        .flatten()
+        .unwrap_or_else(|| self.undefined_expr(span))
+    };
+    match target.kind {
+      ConstructorKind::Struct => {
+        let is_newtype = target.fields.len() == 1 && target.fields[0].is_none();
+        if is_newtype {
+          return first_slot(slots);
+        }
+        let mut properties = Vec::new();
+        for (index, value) in slots.into_iter().enumerate() {
+          if let Some(value) = value {
+            properties.push((Self::field_key(target, index), value));
+          }
+        }
+        properties.extend(extras);
+        self.make_object(span, properties)
+      },
+      ConstructorKind::Variant => {
+        if target.fields.is_empty() {
+          return Expression::new_string_literal(
+            span,
+            self.alloc(&target.name),
+            None,
+            &self.builder,
+          );
+        }
+        let mut properties = vec![(
+          target.tag.clone(),
+          Expression::new_string_literal(span, self.alloc(&target.name), None, &self.builder),
+        )];
+        for (index, value) in slots.into_iter().enumerate() {
+          if let Some(value) = value {
+            properties.push((Self::field_key(target, index), value));
+          }
+        }
+        properties.extend(extras);
+        self.make_object(span, properties)
+      },
+      ConstructorKind::Some => first_slot(slots),
+      ConstructorKind::None => self.undefined_expr(span),
+      ConstructorKind::Ok => self.make_object(span, vec![
+        (
+          "ok".to_owned(),
+          Expression::new_boolean_literal(span, true, &self.builder),
+        ),
+        ("value".to_owned(), first_slot(slots)),
+      ]),
+      ConstructorKind::Err => self.make_object(span, vec![
+        (
+          "ok".to_owned(),
+          Expression::new_boolean_literal(span, false, &self.builder),
+        ),
+        ("error".to_owned(), first_slot(slots)),
+      ]),
+    }
+  }
+
+  /// Resolves constructor arguments to per-field slots: positionals fill
+  /// declaration slots in order, named arguments fill their field (or
+  /// become extra properties when the field is not declared).
+  fn resolve_slots(
+    target: &ConstructorTarget,
+    args: Vec<(Option<String>, Expression<'a>)>,
+  ) -> (Vec<Option<Expression<'a>>>, Vec<(String, Expression<'a>)>) {
+    let mut slots: Vec<Option<Expression<'a>>> = (0 .. target.fields.len()).map(|_| None).collect();
+    let mut extras = Vec::new();
+    let mut positional = 0_usize;
+    for (key, value) in args {
+      match key {
+        None => {
+          if positional < slots.len() {
+            slots[positional] = Some(value);
+          } else {
+            extras.push((positional.to_string(), value));
+          }
+          positional += 1;
+        },
+        Some(key) => {
+          if let Some(index) = target
+            .fields
+            .iter()
+            .position(|field| field.as_deref() == Some(key.as_str()))
+          {
+            slots[index] = Some(value);
+          } else {
+            extras.push((key, value));
+          }
+        },
+      }
+    }
+    (slots, extras)
+  }
+
+  /// A constructor used as a value: an inline arrow whose parameters
+  /// are the declared fields (ADR-0021). No helper is emitted; the
+  /// arrow body is the same construction a call would build.
+  fn lower_constructor_value(&self, span: Span, target: &ConstructorTarget) -> Expression<'a> {
+    let mut params: Vec<String> = Vec::new();
+    for (index, field) in target.fields.iter().enumerate() {
+      let mut name = field
+        .clone()
+        .filter(|name| is_valid_ident(name))
+        .unwrap_or_else(|| format!("_p{index}"));
+      while params.contains(&name) {
+        name.push('_');
+      }
+      params.push(name);
+    }
+    let slots: Vec<Option<Expression<'a>>> = params
+      .iter()
+      .map(|name| Some(self.ident_expr(span, name)))
+      .collect();
+    let body = self.build_construct(span, target, slots, Vec::new());
+    let formal = self.formal_params(&params, &[], span);
+    Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      formal,
+      None,
+      ArrowFunctionBody::from(body),
+      &self.builder,
+    )
+  }
+
   fn lower_template_expr(
     &mut self,
     quasis: &[String],
@@ -1860,6 +2900,49 @@ impl<'a> Emitter<'a> {
       lowered_quasis.push(element);
     }
     Expression::new_template_literal(span, lowered_quasis, lowered_exprs, &self.builder)
+  }
+
+  fn lower_if_expr(
+    &mut self,
+    id: ExprId,
+    parts: IfParts,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let span = parts.span;
+    self.lower_ternary(id, body, map, sink).unwrap_or_else(|| {
+      let temp = self.fresh_temp();
+      sink.push(self.declare_temp(span, &temp));
+      self.lower_if_to_target(parts, &temp, body, map, sink);
+      self.ident_expr(span, &temp)
+    })
+  }
+
+  fn lower_construct(
+    &mut self,
+    target: &ConstructorTarget,
+    args: &[ConstructorArg],
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let mut lowered = Vec::new();
+    for arg in args {
+      match arg {
+        ConstructorArg::Positional(value) => {
+          let value = self.lower_expr(body, map, *value, sink);
+          lowered.push((None, value));
+        },
+        ConstructorArg::Named { key, value } => {
+          let value = self.lower_expr(body, map, *value, sink);
+          lowered.push((Some(key.clone()), value));
+        },
+      }
+    }
+    let (slots, extras) = Self::resolve_slots(target, lowered);
+    self.build_construct(span, target, slots, extras)
   }
 
   fn lower_expr(
@@ -1894,6 +2977,22 @@ impl<'a> Emitter<'a> {
         let arguments = self.lower_args(body, map, &args, sink, None);
         Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
       },
+      Expr::Construct { target, args } =>
+        self.lower_construct(&target, &args, span, body, map, sink),
+      Expr::ConstructorValue(target) => self.lower_constructor_value(span, &target),
+      Expr::VariantValue(target) => match target.kind {
+        ConstructorKind::Variant =>
+          Expression::new_string_literal(span, self.alloc(&target.name), None, &self.builder),
+        _ => self.undefined_expr(span),
+      },
+      Expr::Match { .. } => {
+        let temp = self.fresh_temp();
+        sink.push(self.declare_temp(span, &temp));
+        self.assign_expr_to(id, &temp, body, map, sink);
+        self.ident_expr(span, &temp)
+      },
+      Expr::Try(argument) => self.lower_try(argument, span, body, map, sink),
+      Expr::Propagate(argument) => self.lower_propagate(argument, span, body, map, sink),
       Expr::New { callee, args } => {
         let callee = self.lower_expr(body, map, callee, sink);
         let arguments = self.lower_args(body, map, &args, sink, None);
@@ -1919,23 +3018,18 @@ impl<'a> Emitter<'a> {
         condition,
         then_branch,
         else_branch,
-      } => self.lower_ternary(id, body, map, sink).unwrap_or_else(|| {
-        let temp = self.fresh_temp();
-        sink.push(self.declare_temp(span, &temp));
-        self.lower_if_to_target(
-          IfParts {
-            condition,
-            then_branch,
-            else_branch,
-            span,
-          },
-          &temp,
-          body,
-          map,
-          sink,
-        );
-        self.ident_expr(span, &temp)
-      }),
+      } => self.lower_if_expr(
+        id,
+        IfParts {
+          condition,
+          then_branch,
+          else_branch,
+          span,
+        },
+        body,
+        map,
+        sink,
+      ),
       Expr::Unsafe(block) => {
         let temp = self.fresh_temp();
         sink.push(self.declare_temp(span, &temp));

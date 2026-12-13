@@ -20,8 +20,9 @@
 //! arrays, tuples, `if`/`unsafe` expressions, `new`, index access, tuple/
 //! record/literal patterns, top-level `let`/assignment/expression
 //! statements, and the type level (`struct`/`enum`/alias declarations,
-//! imports) far enough to resolve names. Enum construction/matching,
-//! `match`, `?` and `.try`/`.await` remain unsupported (later tickets).
+//! imports) far enough to resolve names. Struct/enum construction and
+//! matching (including the built-in `Option`/`Result`), `match`, `?`
+//! and `.try` are lowered; `.await` remains unsupported (ticket 05).
 //! Everything else becomes a `togi/unsupported` diagnostic (in the relevant
 //! source map) and an `Unsupported` HIR node, never a panic.
 
@@ -122,11 +123,11 @@ pub enum Item {
   /// cross-module checking and JS emission arrive with module resolution
   /// (the lowering diagnostic keeps emission off until then).
   Import(ImportItem),
-  /// A `struct` declaration. Erased from JavaScript; construction is a later
-  /// ticket, so the name is a type-namespace binding only for now.
+  /// A `struct` declaration. Erased from JavaScript; construction lowers
+  /// to [`Expr::Construct`] with a [`ConstructorTarget`] from this item.
   Struct(StructItem),
-  /// An `enum` declaration. Erased for now; variant resolution is a later
-  /// ticket, so variants are not value bindings yet.
+  /// An `enum` declaration. Erased from JavaScript; variants lower to
+  /// [`Expr::VariantValue`] / [`Expr::Construct`] (ADR-0020/0021).
   Enum(EnumItem),
   /// A `type` alias declaration.
   TypeAlias(TypeAliasItem),
@@ -237,6 +238,9 @@ pub struct EnumItem {
   pub exported: bool,
   /// Generic parameter names.
   pub generic_params: Vec<String>,
+  /// The discriminant key for variants with data: `type` by default, or
+  /// the `#[tag('…')]` argument (ADR-0020).
+  pub tag: String,
   /// Variants, in declaration order.
   pub variants: Vec<EnumVariant>,
 }
@@ -363,6 +367,13 @@ pub struct ItemSourceMap {
   pub generic_params: Vec<TextRange>,
   /// Imported local-name ranges, parallel to the item's import bindings.
   pub imports: Vec<TextRange>,
+  /// Field-name ranges of a `struct`/`enum` item: one inner vec per
+  /// variant for an enum (parallel to its variants' fields), one inner
+  /// vec for a struct. A bare field's range is the whole field.
+  pub field_ranges: Vec<Vec<TextRange>>,
+  /// The `#[tag('…')]` string token's range, when the item is an enum
+  /// with an explicit tag.
+  pub tag: Option<TextRange>,
 }
 
 /// A module's exported names. For this ticket: exported `fn` names only;
@@ -683,11 +694,107 @@ pub enum Pattern {
   },
   /// A literal pattern (`1`, `-1`, `'a'`, `true`); matches by equality.
   Literal(LiteralPattern),
-  /// A pattern outside the lowered subset (variant patterns arrive with
-  /// enum matching); the diagnostic is in [`BodySourceMap::diagnostics`].
+  /// A variant/struct pattern (`Circle(radius)`, `Shape::Empty`,
+  /// `Some(x)`, `Ok(v)`, `Order(items, …)`), resolved at lowering
+  /// against the module's declarations and the built-in `Option`/`Result`.
+  Variant(VariantPatternInfo),
+  /// A type-test pattern (`String(s)`): matches when the subject's
+  /// runtime type is `type_name` (ADR-0019), binding the sub-pattern.
+  TypeTest {
+    /// The tested type name, e.g. `String`.
+    type_name: String,
+    /// The pattern the subject matches against.
+    pattern: PatternId,
+  },
+  /// A qualified numeric constant pattern (`Number::NaN`,
+  /// `Number::Infinity`; ADR-0025).
+  NumberConstant(NumberConstant),
+  /// A pattern outside the lowered subset; the diagnostic is in
+  /// [`BodySourceMap::diagnostics`].
   Unsupported {
     /// What kind of pattern it is, e.g. `variant patterns`.
     message: String,
+  },
+}
+
+/// A resolved variant/struct pattern: its target plus the sub-patterns
+/// for the fields that were written (punned, positional, renamed or
+/// nested; a `..` rest simply leaves fields out).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VariantPatternInfo {
+  /// The constructor this pattern matches.
+  pub target: ConstructorTarget,
+  /// The field patterns, in writing order.
+  pub fields: Vec<VariantPatternField>,
+}
+
+/// One field of a variant pattern.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VariantPatternField {
+  /// The runtime key to extract from the subject, or `None` when the
+  /// field is the subject itself (a newtype struct, `Some(x)`).
+  pub key: Option<String>,
+  /// The pattern the field's value matches against.
+  pub pattern: PatternId,
+}
+
+/// A qualified numeric constant matched in a pattern (ADR-0025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NumberConstant {
+  /// `Number::NaN`: matches only `NaN` (`SameValueZero`).
+  NaN,
+  /// `Number::Infinity`: matches only `Infinity`.
+  Infinity,
+}
+
+/// What kind of constructor a [`ConstructorTarget`] describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConstructorKind {
+  /// A `struct` name: an object literal, or the bare value for a
+  /// one-field (newtype) struct (ADR-0021).
+  Struct,
+  /// A user `enum` variant: a string, or `{ tag: 'Name', … }` (ADR-0020).
+  Variant,
+  /// `Some(x)`: the value itself (ADR-0015).
+  Some,
+  /// `None`: `undefined` (ADR-0015).
+  None,
+  /// `Ok(x)`: `{ ok: true, value: x }` (ADR-0015).
+  Ok,
+  /// `Err(e)`: `{ ok: false, error: e }` (ADR-0015).
+  Err,
+}
+
+/// A resolved constructor target, with everything codegen needs to emit
+/// the runtime representation and to extract pattern fields: the
+/// declared field names in order (`None` for a bare field type).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ConstructorTarget {
+  /// Which representation this constructor has.
+  pub kind: ConstructorKind,
+  /// The owning `enum` name (`""` for a struct and for `Option`/`Result`
+  /// built-ins, whose `kind` already says which).
+  pub enum_name: String,
+  /// The struct name, or the variant name (`Some`, `Ok`, …).
+  pub name: String,
+  /// The discriminant key for a user variant with data (`type` unless
+  /// `#[tag('…')]` says otherwise); `""` for other kinds.
+  pub tag: String,
+  /// Declared fields, in order; `None` for a bare field type.
+  pub fields: Vec<Option<String>>,
+}
+
+/// One argument of a constructor call.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ConstructorArg {
+  /// A positional argument.
+  Positional(ExprId),
+  /// A named argument (`radius: 1`).
+  Named {
+    /// The field name.
+    key: String,
+    /// The argument expression.
+    value: ExprId,
   },
 }
 
@@ -762,6 +869,19 @@ pub struct RecordField {
   /// The field's value expression (a shorthand `{ name }` lowers to a
   /// [`Expr::Name`] of the same name).
   pub value: ExprId,
+}
+
+/// One arm of a [`Expr::Match`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MatchArm {
+  /// The arm's pattern.
+  pub pattern: PatternId,
+  /// The `if guard` expression, if any. It resolves (and binds) in a
+  /// scope that includes the pattern's bindings.
+  pub guard: Option<ExprId>,
+  /// The arm body: a [`Expr::Block`] for a `{ … }` body, otherwise the
+  /// body expression.
+  pub body: ExprId,
 }
 
 /// An expression in a body arena.
@@ -858,6 +978,48 @@ pub enum Expr {
   /// `unsafe { … }`: emits its body unchanged (ticket 03).
   Unsafe(
     /// The block expression.
+    ExprId,
+  ),
+  /// `match subject { pattern if guard => body, … }`.
+  Match {
+    /// The matched value.
+    subject: ExprId,
+    /// The arms, in order. A non-match at runtime falls through to a
+    /// thrown `Error` (exhaustiveness needs types).
+    arms: Vec<MatchArm>,
+  },
+  /// A constructor call with positional and/or named arguments
+  /// (`Order(items, total: …)`, `Shape::Circle(radius: 1)`,
+  /// `Some(x)`, `Ok(v)`), resolved at lowering.
+  Construct {
+    /// The constructor being invoked.
+    target: ConstructorTarget,
+    /// The arguments, as written.
+    args: Vec<ConstructorArg>,
+  },
+  /// A constructor used as a value (`UserId`, `Some`,
+  /// `LoadError::Network`): emits an inline arrow (ADR-0021).
+  ConstructorValue(
+    /// The constructor.
+    ConstructorTarget,
+  ),
+  /// A nullary variant as a value (`Empty`, `None`): a string, or
+  /// `undefined` for `None` (ADR-0015/0020).
+  VariantValue(
+    /// The variant.
+    ConstructorTarget,
+  ),
+  /// `expr?`: early-returns from the enclosing function on `None` /
+  /// `Err` (ADR-0013's companion; the stopgap at codegen decides
+  /// Option-vs-Result from the runtime shape).
+  Propagate(
+    /// The operand expression.
+    ExprId,
+  ),
+  /// `expr.try`: catches anything thrown evaluating the operand and
+  /// produces a `Result` (ADR-0013).
+  Try(
+    /// The operand expression.
     ExprId,
   ),
   /// `object.name`.

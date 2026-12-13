@@ -1,0 +1,12 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "console.log(Int::parse('1'))\n"
+input_file: crates/togi_codegen/tests/fixtures/err/unsupported_path.tg
+---
+unsupported_path.tg:1:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/unsupported: not supported yet: paths with ::
+  
+  > 1 │ console.log(Int::parse('1'))
+      │             ^^^^^^^^^^
+    2 │
