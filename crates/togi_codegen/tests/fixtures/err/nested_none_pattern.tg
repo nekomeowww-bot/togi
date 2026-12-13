@@ -1,0 +1,6 @@
+fn f(opt) = match opt {
+  Some(None) => 'inner'
+  _ => 'other'
+}
+
+console.log(f(Some(None)))

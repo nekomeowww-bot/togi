@@ -31,6 +31,10 @@ pub const DUPLICATE_ITEM_CODE: &str = "togi/duplicate-item";
 /// The code of an assignment to a binding not declared `mut`.
 pub const ASSIGN_TO_IMMUTABLE_CODE: &str = "togi/assign-to-immutable";
 
+/// The code of a closure assigning to a `let mut` binding declared
+/// outside the closure (ADR-0006).
+pub const MUTABLE_CAPTURE_CODE: &str = "togi/mutable-capture";
+
 /// The code of a bare variant name matching variants of several enums.
 pub const AMBIGUOUS_VARIANT_CODE: &str = "togi/ambiguous-variant";
 

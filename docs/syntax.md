@@ -45,6 +45,17 @@ Besides `=` there are `+=`, `-=`, `*=`, `/=`, and `%=`. There is no
 shadows the earlier one. Shadowing means the new binding hides the
 old one in the code after it.
 
+A closure may read a `let mut` binding from an enclosing function
+or the module, but it cannot assign to it (ADR-0006). Return the
+new value from the closure, or keep the state outside the closure.
+
+```togi error
+let mut count = 0
+let inc = fn() {
+  count = count + 1
+}
+```
+
 ## Functions and closures
 
 A function is declared with `fn name(params)`. With `= expr` the body
@@ -608,9 +619,14 @@ console.log(show(Err('bad')))
 ```
 
 `Some(None)` is planned by ADR-0015 (a nested absence is stored as
-a registered symbol) but is not supported yet: the compiler builds
-it today and the value is wrong. Matching `Some(None)` also does
-not work yet. See the table at the end.
+a registered symbol) but is not supported yet. The compiler
+reports `not supported yet: nested None (ADR-0015)` for a `None`
+value or pattern directly inside `Some(...)`, so the build fails
+instead of producing a wrong value. See the table at the end.
+
+```togi error
+let nested = Some(None)
+```
 
 ## Postfix `?`, `.try`, and `.await`
 
@@ -874,7 +890,7 @@ the form (usually with a diagnostic that shows the togi form).
 | Refinement types (`Int where 0 <= self`), contracts (`requires` / `ensures`) | Parses only |
 | Turbofish type arguments (`id::<Int>(3)`), named arguments for ordinary functions, associated paths (`Map::new()`, `Int::from(...)`) | Parses only |
 | Ranges as values (`let r = 1..3`), `self` paths | Parses only |
-| Nested `None` (`Some(None)`, matching `Some(None)`) | Parses only — planned by ADR-0015, not supported yet (see the note in the `Option` section) |
+| Nested `None` (`Some(None)`, matching `Some(None)`) | Parses only — planned by ADR-0015; building reports `not supported yet: nested None (ADR-0015)` (see the note in the `Option` section) |
 | Optional or default parameters, patterns as function parameters, nested `fn` declarations in a block | Not syntax |
 | Multi-line strings, raw strings, regular-expression literals, `null` as a value, `class`, `impl`, `interface`, macros | Not syntax |
 

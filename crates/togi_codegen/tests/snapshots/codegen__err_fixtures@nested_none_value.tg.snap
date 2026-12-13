@@ -1,0 +1,13 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "let nested = Some(None)\nconsole.log(nested == undefined)\n"
+input_file: crates/togi_codegen/tests/fixtures/err/nested_none_value.tg
+---
+nested_none_value.tg:1:19 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/unsupported: not supported yet: nested None (ADR-0015)
+  
+  > 1 │ let nested = Some(None)
+      │                   ^^^^
+    2 │ console.log(nested == undefined)
+    3 │

@@ -1,0 +1,27 @@
+fn demo() {
+  let mut count = 0
+  let read = fn() = count
+  for i in 1..=3 {
+    count += i
+  }
+  if true {
+    count = count + 10
+  }
+  let bumpOwn = fn() {
+    let mut own = 1
+    own += 2
+    own = own * 10
+    own
+  }
+  console.log(read())
+  console.log(bumpOwn())
+  count
+}
+
+console.log(demo())
+
+let mut total = 5
+let showTotal = fn() = total
+console.log(showTotal())
+total = 6
+console.log(showTotal())

@@ -1,0 +1,24 @@
+fn counter() {
+  let mut count = 0
+  let inc = fn() {
+    count = count + 1
+    count
+  }
+  inc()
+}
+
+let mut total = 0
+let bump = fn() {
+  total += 1
+}
+
+fn outer() {
+  let mut value = 0
+  let inner = fn() {
+    let middle = fn() {
+      value = 2
+    }
+    middle()
+  }
+  inner()
+}

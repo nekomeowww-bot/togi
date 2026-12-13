@@ -19,6 +19,7 @@ use togi_db::{
   IMPORT_CYCLE_CODE,
   MISSING_EXPORT_CODE,
   MISSING_EXTENSION_CODE,
+  MUTABLE_CAPTURE_CODE,
   OR_PATTERN_CODE,
   PATTERN_FIELD_CODE,
   POSITIONAL_AFTER_NAMED_CODE,
@@ -66,7 +67,6 @@ use crate::{
   VariantPatternField,
   VariantPatternInfo,
   lowering::{
-    function_body,
     function_body_with_source_map,
     module_exports,
     module_item_tree,
@@ -1562,6 +1562,13 @@ enum BindingKind {
 struct Binding {
   mutable: bool,
   kind: BindingKind,
+  /// How many closures enclose the binding's declaration (ADR-0006):
+  /// `0` at module and function level, incremented per nested closure.
+  /// An assignment from a greater depth captures the binding mutably.
+  closure_depth: usize,
+  /// Where the binding is declared, when this body knows it: the
+  /// related location of a `togi/mutable-capture` diagnostic.
+  range: Option<TextRange>,
 }
 
 /// Resolves one body: its parameters, statements and tail expression,
@@ -1589,6 +1596,8 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
         module_scope.insert(module_item.name.clone(), Binding {
           mutable: false,
           kind: BindingKind::Value,
+          closure_depth: 0,
+          range: None,
         });
       },
       Item::Import(module_item) =>
@@ -1600,6 +1609,8 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
           module_scope.insert(binding.local.clone(), Binding {
             mutable: false,
             kind,
+            closure_depth: 0,
+            range: None,
           });
         },
       Item::Struct(_)
@@ -1618,10 +1629,12 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
     Some(Item::TopLevel(_)) => Some(item),
     _ => None,
   };
-  for (name, mutable) in top_level_lets(db, package, file, tree, visible_before) {
+  for (name, mutable, range) in top_level_lets(db, package, file, tree, visible_before) {
     module_scope.insert(name, Binding {
       mutable,
       kind: BindingKind::Value,
+      closure_depth: 0,
+      range,
     });
   }
 
@@ -1642,10 +1655,12 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
     patterns: Vec::new(),
     ctor_exprs: BTreeSet::new(),
     depth: 0,
+    closure_depth: 0,
   };
   resolver.push_scope();
-  for param in &body.params {
-    resolver.bind(&param.name, param.mutable);
+  for (index, param) in body.params.iter().enumerate() {
+    let range = map.param_ranges.get(index).copied();
+    resolver.bind_with_range(&param.name, param.mutable, range);
   }
   for statement in &body.statements {
     resolver.statement(statement);
@@ -1670,8 +1685,8 @@ fn top_level_lets(
   file: SourceFile,
   tree: &ModuleItemTree,
   before: Option<ItemId>,
-) -> Vec<(String, bool)> {
-  let mut lets: Vec<(String, bool)> = Vec::new();
+) -> Vec<(String, bool, Option<TextRange>)> {
+  let mut lets: Vec<(String, bool, Option<TextRange>)> = Vec::new();
   for item in &tree.items {
     if let Some(before) = before
       && item.id().index() >= before.index()
@@ -1681,12 +1696,18 @@ fn top_level_lets(
     if !matches!(item, Item::TopLevel(_)) {
       continue;
     }
-    let body = function_body(db, file, item.id());
+    let with = function_body_with_source_map(db, file, item.id());
+    let body = &with.body;
     let resolved = resolve_body(db, package, file, item.id());
     let classified: BTreeMap<PatternId, ResolvedPattern> = resolved.patterns.into_iter().collect();
     for statement in &body.statements {
       if let Statement::Let { pattern, .. } = statement {
-        lets.extend(pattern_binds(&body, *pattern, &classified));
+        lets.extend(pattern_binds(
+          body,
+          *pattern,
+          &classified,
+          &with.source_map.pattern_ranges,
+        ));
       }
     }
   }
@@ -1706,6 +1727,7 @@ struct Resolver<'a> {
   patterns: Vec<(PatternId, ResolvedPattern)>,
   ctor_exprs: BTreeSet<ExprId>,
   depth: usize,
+  closure_depth: usize,
 }
 
 impl Resolver<'_> {
@@ -1717,7 +1739,12 @@ impl Resolver<'_> {
     self.scopes.pop();
   }
 
-  fn bind(&mut self, name: &str, mutable: bool) {
+  fn bind_leaf(&mut self, pattern: PatternId, name: &str, mutable: bool) {
+    let range = self.pattern_range(pattern);
+    self.bind_with_range(name, mutable, Some(range));
+  }
+
+  fn bind_with_range(&mut self, name: &str, mutable: bool, range: Option<TextRange>) {
     if name.is_empty() || name == "_" {
       return;
     }
@@ -1725,6 +1752,8 @@ impl Resolver<'_> {
       scope.insert(name.to_owned(), Binding {
         mutable,
         kind: BindingKind::Value,
+        closure_depth: self.closure_depth,
+        range,
       });
     }
   }
@@ -1771,6 +1800,62 @@ impl Resolver<'_> {
 
   fn record_pattern(&mut self, id: PatternId, resolved: ResolvedPattern) {
     self.patterns.push((id, resolved));
+  }
+
+  /// Whether `id` was classified as the built-in `None` constructor.
+  fn expr_is_none_ctor(&self, id: ExprId) -> bool {
+    self.exprs.iter().rev().any(|(expr, resolved)| {
+      *expr == id
+        && matches!(
+          resolved,
+          ResolvedExpr::Constructor(target) if target.kind == ConstructorKind::None
+        )
+    })
+  }
+
+  /// Whether `id` was classified as the built-in `None` constructor pattern.
+  fn pattern_is_none_ctor(&self, id: PatternId) -> bool {
+    self.patterns.iter().rev().any(|(pattern, resolved)| {
+      *pattern == id
+        && matches!(
+          resolved,
+          ResolvedPattern::Constructor(info) if info.target.kind == ConstructorKind::None
+        )
+    })
+  }
+
+  /// Reports a `None` value directly inside `Some(...)`
+  /// (`togi/unsupported`, ADR-0015): nested `None` is not implemented
+  /// yet, and flat emission would silently collapse it to `None`.
+  fn nested_none_value(&mut self, target: Option<&ConstructorTarget>, value: ExprId) {
+    if matches!(target, Some(target) if target.kind == ConstructorKind::Some)
+      && self.expr_is_none_ctor(value)
+    {
+      let range = self.expr_range(value);
+      self.diagnostics.push(Diagnostic::unsupported(
+        "not supported yet: nested None (ADR-0015)",
+        range,
+      ));
+    }
+  }
+
+  /// Reports a `None` pattern directly inside a `Some(...)` pattern
+  /// (`togi/unsupported`, ADR-0015): see [`Self::nested_none_value`].
+  /// Callers invoke this after binding the fields, so their patterns
+  /// are classified.
+  fn nested_none_pattern(&mut self, is_some: bool, fields: &[PathVariantField]) {
+    if !is_some {
+      return;
+    }
+    for field in fields {
+      if self.pattern_is_none_ctor(field.pattern) {
+        let range = self.pattern_range(field.pattern);
+        self.diagnostics.push(Diagnostic::unsupported(
+          "not supported yet: nested None (ADR-0015)",
+          range,
+        ));
+      }
+    }
   }
 
   /// Reports a bare variant name that several enums in scope provide
@@ -1962,7 +2047,7 @@ impl Resolver<'_> {
   /// binds — a local binding shadows a constructor of the same name.
   fn bind_pattern(&mut self, pattern: PatternId, test: bool) {
     match self.body.patterns.get(index_of_pattern(pattern)).cloned() {
-      Some(Pattern::Bind { name, mutable }) => self.bind(&name, mutable),
+      Some(Pattern::Bind { name, mutable }) => self.bind_leaf(pattern, &name, mutable),
       Some(Pattern::Identifier { name, mutable }) => {
         if test && !mutable && name != "_" && !name.is_empty() {
           let candidates = self.env.variant_candidates(&name);
@@ -1990,7 +2075,7 @@ impl Resolver<'_> {
             return;
           }
         }
-        self.bind(&name, mutable);
+        self.bind_leaf(pattern, &name, mutable);
       },
       Some(Pattern::Tuple(elements)) =>
         for element in elements {
@@ -2011,10 +2096,15 @@ impl Resolver<'_> {
           self.bind_pattern(*alternative, test);
           let classified: BTreeMap<PatternId, ResolvedPattern> =
             self.patterns.iter().cloned().collect();
-          let binds: BTreeSet<String> = pattern_binds(self.body, *alternative, &classified)
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
+          let binds: BTreeSet<String> = pattern_binds(
+            self.body,
+            *alternative,
+            &classified,
+            &self.map.pattern_ranges,
+          )
+          .into_iter()
+          .map(|(name, _, _)| name)
+          .collect();
           match &expected {
             None => expected = Some(binds),
             Some(first) if *first != binds => {
@@ -2090,6 +2180,7 @@ impl Resolver<'_> {
       _ => None,
     });
     if let Some(target) = target {
+      let is_some = target.kind == ConstructorKind::Some;
       let resolved_fields = self.assigned_fields(&target, fields);
       self.record_pattern(
         pattern,
@@ -2101,6 +2192,7 @@ impl Resolver<'_> {
       for field in fields {
         self.bind_pattern(field.pattern, test);
       }
+      self.nested_none_pattern(is_some, fields);
       return;
     }
     if let [name] = segments {
@@ -2110,6 +2202,7 @@ impl Resolver<'_> {
           self.ambiguous_variant(name, range, &candidates);
         }
         let target = candidates.into_iter().next().expect("candidates exist");
+        let is_some = target.kind == ConstructorKind::Some;
         let resolved_fields = self.assigned_fields(&target, fields);
         self.record_pattern(
           pattern,
@@ -2121,6 +2214,7 @@ impl Resolver<'_> {
         for field in fields {
           self.bind_pattern(field.pattern, test);
         }
+        self.nested_none_pattern(is_some, fields);
         return;
       }
       // A single-segment name that is no struct/variant is a
@@ -2436,6 +2530,19 @@ impl Resolver<'_> {
                 format!("cannot assign to `{name}` because it is not declared `mut`"),
                 range,
               ));
+            } else if binding.closure_depth < self.closure_depth {
+              let diagnostic = Diagnostic::new(
+                MUTABLE_CAPTURE_CODE,
+                format!(
+                  "cannot assign to `{name}` inside a closure because it is a `let mut` binding declared outside the closure; return the new value, or keep the state outside the closure"
+                ),
+                range,
+              );
+              let diagnostic = match binding.range {
+                Some(declared) => diagnostic.with_related("binding declared here", declared),
+                None => diagnostic,
+              };
+              self.diagnostics.push(diagnostic);
             },
           None if is_js_global(&name) => {
             self.diagnostics.push(Diagnostic::new(
@@ -2492,7 +2599,7 @@ impl Resolver<'_> {
         body,
       } => {
         let (params, return_type, body) = (params.clone(), *return_type, *body);
-        self.closure_expr(&params, return_type, body);
+        self.closure_expr(id, &params, return_type, body);
       },
       Expr::Block { statements, tail } => {
         let statements = statements.clone();
@@ -2606,6 +2713,7 @@ impl Resolver<'_> {
         CallArg::Named { value, .. } => {
           let value = *value;
           self.expr(value);
+          self.nested_none_value(target.as_ref(), value);
           seen_named = true;
           if !is_ctor {
             let range = self.expr_range(value);
@@ -2625,6 +2733,7 @@ impl Resolver<'_> {
         CallArg::Positional(value) => {
           let value = *value;
           self.expr(value);
+          self.nested_none_value(target.as_ref(), value);
           if let Some(target) = &target {
             let display = ctor_display(target);
             let range = self.expr_range(value);
@@ -2691,7 +2800,13 @@ impl Resolver<'_> {
     self.pop_scope();
   }
 
-  fn closure_expr(&mut self, params: &[crate::Param], return_type: Option<TypeId>, body: ExprId) {
+  fn closure_expr(
+    &mut self,
+    id: ExprId,
+    params: &[crate::Param],
+    return_type: Option<TypeId>,
+    body: ExprId,
+  ) {
     for param in params {
       if let Some(ty) = param.ty {
         self.resolve_type(ty);
@@ -2700,12 +2815,16 @@ impl Resolver<'_> {
     if let Some(ty) = return_type {
       self.resolve_type(ty);
     }
+    self.closure_depth += 1;
     self.push_scope();
-    for param in params {
-      self.bind(&param.name, param.mutable);
+    let param_ranges = self.map.closure_param_ranges.get(index_of_expr(id));
+    for (index, param) in params.iter().enumerate() {
+      let range = param_ranges.and_then(|ranges| ranges.get(index)).copied();
+      self.bind_with_range(&param.name, param.mutable, range);
     }
     self.expr(body);
     self.pop_scope();
+    self.closure_depth -= 1;
   }
 
   fn expr_each(&mut self, exprs: &[ExprId]) {
@@ -2744,12 +2863,14 @@ fn pattern_binds(
   body: &Body,
   pattern: PatternId,
   classified: &BTreeMap<PatternId, ResolvedPattern>,
-) -> Vec<(String, bool)> {
+  ranges: &[TextRange],
+) -> Vec<(String, bool, Option<TextRange>)> {
   fn go(
     body: &Body,
     pattern: PatternId,
     classified: &BTreeMap<PatternId, ResolvedPattern>,
-    out: &mut Vec<(String, bool)>,
+    ranges: &[TextRange],
+    out: &mut Vec<(String, bool, Option<TextRange>)>,
     depth: usize,
   ) {
     if depth > MAX_DEPTH {
@@ -2759,12 +2880,13 @@ fn pattern_binds(
       Some(Pattern::Bind { name, mutable } | Pattern::Identifier { name, mutable })
         if name != "_" && !name.is_empty() && !classified.contains_key(&pattern) =>
       {
-        out.push((name.clone(), *mutable));
+        let range = ranges.get(index_of_pattern(pattern)).copied();
+        out.push((name.clone(), *mutable, range));
       },
       Some(Pattern::Tuple(elements)) => {
         let elements = elements.clone();
         for element in elements {
-          go(body, element, classified, out, depth + 1);
+          go(body, element, classified, ranges, out, depth + 1);
         }
       },
       Some(Pattern::Array(elements)) => {
@@ -2772,7 +2894,7 @@ fn pattern_binds(
         for element in elements {
           match element {
             ArrayPatternElement::Pattern(pattern) | ArrayPatternElement::Rest(Some(pattern)) =>
-              go(body, pattern, classified, out, depth + 1),
+              go(body, pattern, classified, ranges, out, depth + 1),
             ArrayPatternElement::Rest(None) => {},
           }
         }
@@ -2781,17 +2903,17 @@ fn pattern_binds(
       // so the first alternative's bindings are the pattern's bindings.
       Some(Pattern::Or(alternatives)) =>
         if let Some(first) = alternatives.first().copied() {
-          go(body, first, classified, out, depth + 1);
+          go(body, first, classified, ranges, out, depth + 1);
         },
       Some(Pattern::Range { start, end, .. }) => {
         let (start, end) = (*start, *end);
-        go(body, start, classified, out, depth + 1);
-        go(body, end, classified, out, depth + 1);
+        go(body, start, classified, ranges, out, depth + 1);
+        go(body, end, classified, ranges, out, depth + 1);
       },
       Some(Pattern::Record { fields, .. }) => {
         let fields = fields.clone();
         for field in fields {
-          go(body, field.pattern, classified, out, depth + 1);
+          go(body, field.pattern, classified, ranges, out, depth + 1);
         }
       },
       Some(Pattern::PathVariant { fields, .. }) => {
@@ -2799,12 +2921,12 @@ fn pattern_binds(
         match classified.get(&pattern) {
           Some(ResolvedPattern::TypeTest) =>
             if let Some(first) = fields.first() {
-              go(body, first.pattern, classified, out, depth + 1);
+              go(body, first.pattern, classified, ranges, out, depth + 1);
             },
           Some(ResolvedPattern::NumberConstant(_)) => {},
           _ =>
             for field in fields {
-              go(body, field.pattern, classified, out, depth + 1);
+              go(body, field.pattern, classified, ranges, out, depth + 1);
             },
         }
       },
@@ -2812,7 +2934,7 @@ fn pattern_binds(
     }
   }
   let mut out = Vec::new();
-  go(body, pattern, classified, &mut out, 0);
+  go(body, pattern, classified, ranges, &mut out, 0);
   out
 }
 
