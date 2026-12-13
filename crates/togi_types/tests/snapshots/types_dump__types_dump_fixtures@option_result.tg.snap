@@ -1,0 +1,59 @@
+---
+source: crates/togi_types/tests/types_dump.rs
+description: "fn incOrZero(opt: Option<Int>) -> Int = opt.unwrapOr(0)\n\nfn doubleOpt(opt: Option<Int>) -> Option<Int> = opt.map(fn(x) = x * 2)\n\nfn chainOpt(opt: Option<Int>) -> Option<Int> = opt.andThen(fn(x) = Some(x + 1))\n\nfn fallbackOpt(opt: Option<Int>) -> Option<Int> = opt.orElse(fn() = Some(9))\n\nfn elseOpt(opt: Option<Int>) -> Int = opt.unwrapOrElse(fn() = 9)\n\nfn mappedRes(result: Result<Int, String>) -> Result<Int, String> = result.map(fn(x) = x + 1)\n\nfn relabeledRes(result: Result<Int, String>) -> Result<Int, Int> = result.mapErr(fn(e) = e.length)\n\nfn chainedRes(result: Result<Int, String>) -> Result<Int, String> = result.andThen(fn(x) = Ok(x + 1))\n\nfn recoveredRes(result: Result<Int, String>) -> Result<Int, String> = result.orElse(fn(e) = Ok(e.length))\n\nfn okOrErr(opt: Option<Int>) -> Result<Int, String> = opt.okOr('missing')\n\nfn valueOf(res: Result<Int, String>) -> Result<Int, String> {\n  let value = res?\n  Ok(value)\n}\n\nfn valueOfOpt(opt: Option<Int>) -> Option<Int> {\n  let inner = opt?\n  Some(inner)\n}\n\nfn tryText(text: String) -> Result<Unknown, Unknown> = JSON.parse(text).try\n\nfn makePending() -> Promise<Int> = panic('later')\n\nfn wrapValue<T>(value: T) -> Option<T> = Some(value)\n\nlet someVal: Option<Int> = Some(3)\nlet unwrapped = incOrZero(someVal)\nlet doubled = doubleOpt(someVal)\nlet chained = chainOpt(someVal)\nlet fallback = fallbackOpt(someVal)\nlet elsed = elseOpt(someVal)\nlet expected = someVal.expect('a value')\nlet plain = someVal.unwrap()\nlet has = someVal.isSome()\nlet missing = someVal.isNone()\n\nlet okVal: Result<Int, String> = Ok(4)\nlet errVal: Result<Int, String> = Err('nope')\nlet mapped = mappedRes(okVal)\nlet relabeled = relabeledRes(errVal)\nlet chainedResVal = chainedRes(okVal)\nlet recovered = recoveredRes(errVal)\nlet okSlot = okVal.ok()\nlet errSlot = errVal.err()\nlet isOkVal = okVal.isOk()\nlet isErrVal = errVal.isErr()\nlet resOr = errVal.unwrapOr(0)\nlet resElsed = errVal.unwrapOrElse(fn(e) = e.length)\nlet resExpected = okVal.expect('an ok')\nlet resPlain = okVal.unwrap()\nlet converted = okOrErr(someVal)\nlet propagated = valueOf(okVal)\nlet propagatedOpt = valueOfOpt(someVal)\nlet tried = tryText('1')\n\nlet pending = makePending()\nlet awaited = pending.await\n\nlet nestedVal: Option<Option<Int>> = Some(None)\nlet deepVal: Option<Option<Option<Int>>> = Some(Some(None))\nlet wrappedNone = wrapValue(None)\nlet wrappedUnit = wrapValue(())\nlet unitSlot: Option<()> = Some(())\n\nlet table: Map<String, Option<Int>> = new Map()\nlet lookedUp = table.get('key')\n\nconsole.log(unwrapped)\nconsole.log(awaited)\n"
+input_file: crates/togi_types/tests/fixtures/types/option_result.tg
+---
+fn incOrZero(opt: Option<Int>) -> Int
+fn doubleOpt(opt: Option<Int>) -> Option<Int>
+fn chainOpt(opt: Option<Int>) -> Option<Int>
+fn fallbackOpt(opt: Option<Int>) -> Option<Int>
+fn elseOpt(opt: Option<Int>) -> Int
+fn mappedRes(result: Result<Int, String>) -> Result<Int, String>
+fn relabeledRes(result: Result<Int, String>) -> Result<Int, Int>
+fn chainedRes(result: Result<Int, String>) -> Result<Int, String>
+fn recoveredRes(result: Result<Int, String>) -> Result<Int, String>
+fn okOrErr(opt: Option<Int>) -> Result<Int, String>
+fn valueOf(res: Result<Int, String>) -> Result<Int, String>
+  let value: Int
+fn valueOfOpt(opt: Option<Int>) -> Option<Int>
+  let inner: Int
+fn tryText(text: String) -> Result<Unknown, Unknown>
+fn makePending() -> Promise<Int>
+fn wrapValue<T>(value: T) -> Option<T>
+let someVal: Option<Int>
+let unwrapped: Int
+let doubled: Option<Int>
+let chained: Option<Int>
+let fallback: Option<Int>
+let elsed: Int
+let expected: Int
+let plain: Int
+let has: Bool
+let missing: Bool
+let okVal: Result<Int, String>
+let errVal: Result<Int, String>
+let mapped: Result<Int, String>
+let relabeled: Result<Int, Int>
+let chainedResVal: Result<Int, String>
+let recovered: Result<Int, String>
+let okSlot: Option<Int>
+let errSlot: Option<String>
+let isOkVal: Bool
+let isErrVal: Bool
+let resOr: Int
+let resElsed: Int
+let resExpected: Int
+let resPlain: Int
+let converted: Result<Int, String>
+let propagated: Result<Int, String>
+let propagatedOpt: Option<Int>
+let tried: Result<Unknown, Unknown>
+let pending: Promise<Int>
+let awaited: Int
+let nestedVal: Option<Option<Int>>
+let deepVal: Option<Option<Option<Int>>>
+let wrappedNone: Option<Option<Unknown>>
+let wrappedUnit: Option<()>
+let unitSlot: Option<()>
+let table: Map<String, Option<Int>>
+let lookedUp: Option<Option<Int>>

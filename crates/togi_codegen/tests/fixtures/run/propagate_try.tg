@@ -1,20 +1,23 @@
-fn firstPlusOne(opt: Option<Int>) {
+fn firstPlusOne(opt: Option<Int>) -> Option<Int> {
   let value = opt?
-  value + 1
+  Some(value + 1)
 }
 
 console.log(firstPlusOne(Some(41)))
 console.log(firstPlusOne(None))
 
-fn greet(result: Result<String, String>) {
+fn greet(result: Result<String, String>) -> Result<String, String> {
   let name = result?
-  'got {name}'
+  Ok('got {name}')
 }
 
-console.log(greet(Ok('yes')))
+console.log(greet(Ok('yes')).unwrapOr('err'))
 console.log(JSON.stringify(greet(Err('bad'))))
 
-let addOne = fn(opt) = opt? + 1
+let addOne = fn(opt: Option<Int>) -> Option<Int> {
+  let value = opt?
+  Some(value + 1)
+}
 
 console.log(addOne(Some(1)))
 console.log(addOne(None))

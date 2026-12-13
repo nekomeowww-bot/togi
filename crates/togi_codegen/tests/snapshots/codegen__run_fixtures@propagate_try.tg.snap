@@ -1,6 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn firstPlusOne(opt) {\n  let value = opt?\n  value + 1\n}\n\nconsole.log(firstPlusOne(Some(41)))\nconsole.log(firstPlusOne(None))\n\nfn greet(result) {\n  let name = result?\n  'got {name}'\n}\n\nconsole.log(greet(Ok('yes')))\nconsole.log(JSON.stringify(greet(Err('bad'))))\n\nlet addOne = fn(opt) = opt? + 1\n\nconsole.log(addOne(Some(1)))\nconsole.log(addOne(None))\n\nlet good = JSON.parse('\\{\"a\": 1}').try\nconsole.log(JSON.stringify(good))\n\nlet bad = JSON.parse('nope').try\nconsole.log(bad.ok)\nconsole.log(bad.error.name)\n\nlet thrown = eval('throw 42').try\nconsole.log(JSON.stringify(thrown))\n\nlet boom = fn() = eval('throw \\'kapow\\'')\nconsole.log(JSON.stringify(boom().try))\n\nfn load(text) {\n  let data = JSON.parse(text).try?\n  data.name\n}\n\nconsole.log(load('\\{\"name\": \"Ada\"}'))\nconsole.log(load('nope').ok)\n\nfn parseAge(text) {\n  let parsed = JSON.parse(text).try?\n  parsed.age\n}\n\nconsole.log(parseAge('\\{\"age\": 36}'))\n"
+description: "fn firstPlusOne(opt: Option<Int>) -> Option<Int> {\n  let value = opt?\n  Some(value + 1)\n}\n\nconsole.log(firstPlusOne(Some(41)))\nconsole.log(firstPlusOne(None))\n\nfn greet(result: Result<String, String>) -> Result<String, String> {\n  let name = result?\n  Ok('got {name}')\n}\n\nconsole.log(greet(Ok('yes')).unwrapOr('err'))\nconsole.log(JSON.stringify(greet(Err('bad'))))\n\nlet addOne = fn(opt: Option<Int>) -> Option<Int> {\n  let value = opt?\n  Some(value + 1)\n}\n\nconsole.log(addOne(Some(1)))\nconsole.log(addOne(None))\n\nlet good = JSON.parse('\\{\"a\": 1}').try\nconsole.log(JSON.stringify(good))\n\nlet bad = JSON.parse('nope').try\nconsole.log(bad.ok)\nconsole.log(bad.error.name)\n\nlet thrown = eval('throw 42').try\nconsole.log(JSON.stringify(thrown))\n\nlet boom = fn() = eval('throw \\'kapow\\'')\nconsole.log(JSON.stringify(boom().try))\n\nfn load(text: String) {\n  let data = JSON.parse(text).try?\n  data.name\n}\n\nconsole.log(load('\\{\"name\": \"Ada\"}'))\nconsole.log(load('nope').ok)\n\nfn parseAge(text: String) {\n  let parsed = JSON.parse(text).try?\n  parsed.age\n}\n\nconsole.log(parseAge('\\{\"age\": 36}'))\n"
 input_file: crates/togi_codegen/tests/fixtures/run/propagate_try.tg
 ---
 ## JavaScript
@@ -10,10 +10,7 @@ function firstPlusOne(opt) {
   if (opt == null) {
     return;
   }
-  if (typeof opt === 'object' && opt != null && typeof opt.ok === 'boolean' && opt.ok === false) {
-    return opt;
-  }
-  _t0 = typeof opt === 'object' && opt != null && typeof opt.ok === 'boolean' ? opt.value : opt;
+  _t0 = opt;
   const value = _t0;
   return value + 1;
 }
@@ -21,121 +18,97 @@ console.log(firstPlusOne(41));
 console.log(firstPlusOne(undefined));
 function greet(result) {
   let _t1;
-  if (result == null) {
-    return;
-  }
-  if (typeof result === 'object' && result != null && typeof result.ok === 'boolean' && result.ok === false) {
+  if (result.ok === false) {
     return result;
   }
-  _t1 = typeof result === 'object' && result != null && typeof result.ok === 'boolean' ? result.value : result;
+  _t1 = result.value;
   const name = _t1;
-  return `got ${name}`;
+  return {
+    ok: true,
+    value: `got ${name}`
+  };
 }
-console.log(greet({
+let _t2;
+const _t3 = greet({
   ok: true,
   value: 'yes'
-}));
+});
+const _t4 = 'err';
+_t2 = _t3.ok === true ? _t3.value : _t4;
+console.log(_t2);
 console.log(JSON.stringify(greet({
   ok: false,
   error: 'bad'
 })));
 const addOne = (opt) => {
-  let _t2;
+  let _t5;
   if (opt == null) {
     return;
   }
-  if (typeof opt === 'object' && opt != null && typeof opt.ok === 'boolean' && opt.ok === false) {
-    return opt;
-  }
-  _t2 = typeof opt === 'object' && opt != null && typeof opt.ok === 'boolean' ? opt.value : opt;
-  return _t2 + 1;
+  _t5 = opt;
+  const value = _t5;
+  return value + 1;
 };
 console.log(addOne(1));
 console.log(addOne(undefined));
-let _t3;
+let _t6;
 try {
-  _t3 = {
+  _t6 = {
     ok: true,
     value: JSON.parse('{"a": 1}')
   };
-} catch (_t4) {
-  _t3 = {
+} catch (_t7) {
+  _t6 = {
     ok: false,
-    error: _t4
+    error: _t7
   };
 }
-const good = _t3;
+const good = _t6;
 console.log(JSON.stringify(good));
-let _t5;
+let _t8;
 try {
-  _t5 = {
+  _t8 = {
     ok: true,
     value: JSON.parse('nope')
   };
-} catch (_t6) {
-  _t5 = {
+} catch (_t9) {
+  _t8 = {
     ok: false,
-    error: _t6
+    error: _t9
   };
 }
-const bad = _t5;
+const bad = _t8;
 console.log(bad.ok);
 console.log(bad.error.name);
-let _t7;
+let _t10;
 try {
-  _t7 = {
+  _t10 = {
     ok: true,
     value: eval('throw 42')
   };
-} catch (_t8) {
-  _t7 = {
+} catch (_t11) {
+  _t10 = {
     ok: false,
-    error: _t8
+    error: _t11
   };
 }
-const thrown = _t7;
+const thrown = _t10;
 console.log(JSON.stringify(thrown));
 const boom = () => eval('throw \'kapow\'');
-let _t9;
+let _t12;
 try {
-  _t9 = {
+  _t12 = {
     ok: true,
     value: boom()
   };
-} catch (_t10) {
-  _t9 = {
+} catch (_t13) {
+  _t12 = {
     ok: false,
-    error: _t10
+    error: _t13
   };
 }
-console.log(JSON.stringify(_t9));
+console.log(JSON.stringify(_t12));
 function load(text) {
-  let _t11;
-  let _t12;
-  try {
-    _t12 = {
-      ok: true,
-      value: JSON.parse(text)
-    };
-  } catch (_t13) {
-    _t12 = {
-      ok: false,
-      error: _t13
-    };
-  }
-  if (_t12 == null) {
-    return;
-  }
-  if (typeof _t12 === 'object' && _t12 != null && typeof _t12.ok === 'boolean' && _t12.ok === false) {
-    return _t12;
-  }
-  _t11 = typeof _t12 === 'object' && _t12 != null && typeof _t12.ok === 'boolean' ? _t12.value : _t12;
-  const data = _t11;
-  return data.name;
-}
-console.log(load('{"name": "Ada"}'));
-console.log(load('nope').ok);
-function parseAge(text) {
   let _t14;
   let _t15;
   try {
@@ -149,14 +122,34 @@ function parseAge(text) {
       error: _t16
     };
   }
-  if (_t15 == null) {
-    return;
-  }
-  if (typeof _t15 === 'object' && _t15 != null && typeof _t15.ok === 'boolean' && _t15.ok === false) {
+  if (_t15.ok === false) {
     return _t15;
   }
-  _t14 = typeof _t15 === 'object' && _t15 != null && typeof _t15.ok === 'boolean' ? _t15.value : _t15;
-  const parsed = _t14;
+  _t14 = _t15.value;
+  const data = _t14;
+  return data.name;
+}
+console.log(load('{"name": "Ada"}'));
+console.log(load('nope').ok);
+function parseAge(text) {
+  let _t17;
+  let _t18;
+  try {
+    _t18 = {
+      ok: true,
+      value: JSON.parse(text)
+    };
+  } catch (_t19) {
+    _t18 = {
+      ok: false,
+      error: _t19
+    };
+  }
+  if (_t18.ok === false) {
+    return _t18;
+  }
+  _t17 = _t18.value;
+  const parsed = _t17;
   return parsed.age;
 }
 console.log(parseAge('{"age": 36}'));

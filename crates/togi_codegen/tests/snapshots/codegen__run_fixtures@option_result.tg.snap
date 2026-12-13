@@ -53,8 +53,8 @@ console.log(describe({
 function label(opt) {
   let _t5;
   const _t6 = opt;
-  if (_t6 != null && _t6 != null) {
-    const text = _t6.text;
+  if (_t6 != null && (typeof _t6 === 'symbol' && Symbol.keyFor(_t6) !== undefined && Symbol.keyFor(_t6).startsWith('togi.none:') ? parseInt(Symbol.keyFor(_t6).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t6).slice(10), 10) - 1)) : _t6) != null) {
+    const text = (typeof _t6 === 'symbol' && Symbol.keyFor(_t6) !== undefined && Symbol.keyFor(_t6).startsWith('togi.none:') ? parseInt(Symbol.keyFor(_t6).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t6).slice(10), 10) - 1)) : _t6).text;
     _t5 = text;
   } else {
     _t5 = 'none';

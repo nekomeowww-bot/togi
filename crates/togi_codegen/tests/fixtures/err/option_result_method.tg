@@ -1,4 +1,0 @@
-fn a(x: Unknown) = x.unwrapOr(0)
-fn b(y: Unknown) = y.mapErr(fn(e) = e)
-fn c(z: Unknown) = z.isOk()
-fn d(w: Unknown) = w.map(fn(v) = v)

@@ -110,13 +110,10 @@ export async function loadTasks(path) {
   let _t0;
   let _t1;
   _t1 = await readText(path);
-  if (_t1 == null) {
-    return;
-  }
-  if (typeof _t1 === 'object' && _t1 != null && typeof _t1.ok === 'boolean' && _t1.ok === false) {
+  if (_t1.ok === false) {
     return _t1;
   }
-  _t0 = typeof _t1 === 'object' && _t1 != null && typeof _t1.ok === 'boolean' ? _t1.value : _t1;
+  _t0 = _t1.value;
   const text = _t0;
   return parseTasks(text);
 }
@@ -193,13 +190,10 @@ function collectTasks(rawTasks) {
     let _t12;
     let _t13;
     _t13 = decodeTask(rawTasks[index], index);
-    if (_t13 == null) {
-      return;
-    }
-    if (typeof _t13 === 'object' && _t13 != null && typeof _t13.ok === 'boolean' && _t13.ok === false) {
+    if (_t13.ok === false) {
       return _t13;
     }
-    _t12 = typeof _t13 === 'object' && _t13 != null && typeof _t13.ok === 'boolean' ? _t13.value : _t13;
+    _t12 = _t13.value;
     const task = _t12;
     tasks.push(task);
   }
@@ -219,13 +213,10 @@ function decodeTask(raw, index) {
     let _t16;
     let _t17;
     _t17 = priorityFor(priority, index);
-    if (_t17 == null) {
-      return;
-    }
-    if (typeof _t17 === 'object' && _t17 != null && typeof _t17.ok === 'boolean' && _t17.ok === false) {
+    if (_t17.ok === false) {
       return _t17;
     }
-    _t16 = typeof _t17 === 'object' && _t17 != null && typeof _t17.ok === 'boolean' ? _t17.value : _t17;
+    _t16 = _t17.value;
     const priority$1 = _t16;
     _t14 = {
       ok: true,

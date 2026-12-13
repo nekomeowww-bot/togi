@@ -25,6 +25,8 @@ pub use crate::{
   infer::{
     BindingType,
     BodyTypes,
+    IntrinsicCall,
+    PropagateKind,
     call_graph_sccs,
     dump_types,
     fn_return_type,

@@ -1,0 +1,5 @@
+fn f(result: Result<Int, String>) -> Result<Int, Int> {
+  let value = result?
+  Ok(value)
+}
+console.log(JSON.stringify(f(Err('bad'))))

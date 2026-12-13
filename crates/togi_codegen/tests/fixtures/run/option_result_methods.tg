@@ -1,0 +1,71 @@
+let someOpt: Option<Int> = Some(7)
+let noneOpt: Option<Int> = None
+
+console.log(someOpt.unwrapOr(0))
+console.log(noneOpt.unwrapOr(9))
+console.log(someOpt.unwrapOrElse(fn() = 99))
+console.log(noneOpt.unwrapOrElse(fn() = 99))
+console.log(someOpt.map(fn(x) = x + 1).unwrapOr(0))
+console.log(noneOpt.map(fn(x) = x + 1).unwrapOr(0))
+console.log(someOpt.andThen(fn(x) = Some(x * 2)).unwrapOr(0))
+console.log(someOpt.andThen(fn(x) = None).unwrapOr(5))
+console.log(noneOpt.andThen(fn(x) = Some(x)).unwrapOr(6))
+console.log(noneOpt.orElse(fn() = Some(3)).unwrapOr(0))
+console.log(someOpt.orElse(fn() = Some(3)).unwrapOr(0))
+console.log(someOpt.isSome(), noneOpt.isSome(), someOpt.isNone(), noneOpt.isNone())
+console.log(someOpt.expect('need some'))
+console.log(someOpt.unwrap())
+console.log(JSON.stringify(someOpt.okOr('bad')))
+console.log(JSON.stringify(noneOpt.okOr('bad')))
+console.log([1, 2].find(fn(x) = x > 1).unwrapOr(0))
+
+let okVal: Result<Int, String> = Ok(4)
+let errVal: Result<Int, String> = Err('nope')
+
+console.log(okVal.isOk(), errVal.isOk(), okVal.isErr(), errVal.isErr())
+console.log(okVal.unwrapOr(0))
+console.log(errVal.unwrapOr(9))
+console.log(okVal.unwrapOrElse(fn(e) = e.length))
+console.log(errVal.unwrapOrElse(fn(e) = e.length))
+console.log(JSON.stringify(okVal.map(fn(x) = x + 1)))
+console.log(JSON.stringify(errVal.map(fn(x) = x + 1)))
+console.log(JSON.stringify(okVal.mapErr(fn(e) = '{e}!')))
+console.log(JSON.stringify(errVal.mapErr(fn(e) = '{e}!')))
+console.log(JSON.stringify(okVal.andThen(fn(x) = Ok(x + 1))))
+console.log(JSON.stringify(okVal.andThen(fn(x) = Err('later'))))
+console.log(JSON.stringify(errVal.andThen(fn(x) = Ok(x + 1))))
+console.log(JSON.stringify(errVal.orElse(fn(e) = Ok(e.length))))
+console.log(JSON.stringify(okVal.orElse(fn(e) = Ok(0))))
+console.log(JSON.stringify(okVal.ok()))
+console.log(errVal.ok())
+console.log(JSON.stringify(errVal.err()))
+console.log(okVal.err())
+console.log(okVal.expect('need ok'))
+console.log(okVal.unwrap())
+
+fn boomOpt(opt: Option<Int>) -> Int = opt.unwrap()
+
+let caughtOpt = boomOpt(None).try
+console.log(caughtOpt.ok)
+console.log(caughtOpt.error.message)
+
+fn needOpt(opt: Option<Int>) -> Int = opt.expect('need a value')
+
+let caughtExpect = needOpt(None).try
+console.log(caughtExpect.ok)
+console.log(caughtExpect.error.message)
+
+fn boomRes(result: Result<Int, String>) -> Int = result.unwrap()
+
+let caughtRes = boomRes(Err('bad')).try
+console.log(caughtRes.ok)
+console.log(caughtRes.error.message)
+
+someOpt.unwrap()
+let picked = if someOpt.isSome() { someOpt.map(fn(x) = x + 10) } else { None }
+console.log(picked.unwrapOr(0))
+
+let stack = [5, 6]
+console.log(stack.pop().unwrapOr(0))
+console.log(stack.pop().unwrapOr(0))
+console.log(stack.pop().unwrapOr(9))

@@ -1,0 +1,406 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn describe2(opt: Option<Option<Int>>) -> String = match opt {\n  Some(None) => 'some-none'\n  Some(Some(value)) => 'some-some {value}'\n  None => 'none'\n}\n\nfn describe3(opt: Option<Option<Option<Int>>>) -> String = match opt {\n  Some(Some(None)) => 'some-some-none'\n  Some(Some(Some(value))) => 'some-some-some {value}'\n  Some(None) => 'some-none'\n  None => 'none'\n}\n\nlet nested: Option<Option<Int>> = Some(None)\nconsole.log(describe2(nested))\nconsole.log(describe2(None))\nconsole.log(describe2(Some(Some(7))))\n\nlet deep: Option<Option<Option<Int>>> = Some(Some(None))\nconsole.log(describe3(deep))\nconsole.log(describe3(Some(Some(Some(9)))))\nconsole.log(describe3(Some(None)))\nconsole.log(describe3(None))\n\nfn innerValue(opt: Option<Option<Int>>) -> Int = match opt {\n  Some(Some(value)) => value\n  Some(None) => -1\n  None => -2\n}\n\nconsole.log(innerValue(Some(None)))\nconsole.log(innerValue(None))\nconsole.log(innerValue(Some(Some(4))))\n\nfn viaIfLet(opt: Option<Option<Int>>) -> String {\n  if let Some(inner) = opt {\n    match inner {\n      Some(value) => 'got {value}'\n      None => 'inner none'\n    }\n  } else {\n    'outer none'\n  }\n}\n\nconsole.log(viaIfLet(Some(None)))\nconsole.log(viaIfLet(None))\nconsole.log(viaIfLet(Some(Some(3))))\n\nfn viaLetElse(opt: Option<Option<Int>>) -> String {\n  let Some(inner) = opt else {\n    return 'outer none'\n  }\n  match inner {\n    Some(value) => 'got {value}'\n    None => 'inner none'\n  }\n}\n\nconsole.log(viaLetElse(Some(None)))\nconsole.log(viaLetElse(None))\n\nfn unwrapOuter(opt: Option<Option<Int>>) -> Option<Int> = opt?\n\nconsole.log(unwrapOuter(Some(None)).isNone())\nconsole.log(unwrapOuter(None).isNone())\nconsole.log(unwrapOuter(Some(Some(5))).unwrapOr(0))\n\nlet unitOpt: Option<()> = Some(())\nlet noUnit: Option<()> = None\nconsole.log(unitOpt.isSome(), noUnit.isSome())\nconsole.log(match unitOpt {\n  Some(_) => 'unit present'\n  None => 'unit absent'\n})\n\nfn wrap<T>(x: T) -> Option<T> = Some(x)\n\nlet wrappedNone: Option<Option<Int>> = wrap(None)\nlet wrappedLabel = match wrappedNone {\n  Some(None) => 'wrapped-none'\n  Some(Some(_)) => 'wrapped-some'\n  None => 'wrapped-outer-none'\n}\nconsole.log(wrappedLabel)\nconsole.log(wrap(42).unwrapOr(0))\nconsole.log(wrap(()).isSome())\n\nlet table: Map<String, Option<Int>> = new Map()\ntable.set('present', None)\ntable.set('value', Some(5))\n\nfn lookupLabel(map: Map<String, Option<Int>>, key: String) -> String = match map.get(key) {\n  Some(None) => 'present-none'\n  Some(Some(value)) => 'present {value}'\n  None => 'missing'\n}\n\nconsole.log(lookupLabel(table, 'present'))\nconsole.log(lookupLabel(table, 'value'))\nconsole.log(lookupLabel(table, 'absent'))\nconsole.log(table.get('present').isSome())\nconsole.log(table.get('absent').isSome())\n\nfn popLabel(xs: Array<Option<Int>>) -> String = match xs.pop() {\n  Some(None) => 'popped-none'\n  Some(Some(value)) => 'popped {value}'\n  None => 'empty'\n}\n\nconsole.log(popLabel([None]))\nconsole.log(popLabel([Some(8)]))\nconsole.log(popLabel([]))\n\nfn atLabel(xs: Array<Option<Int>>, index: Int) -> String = match xs.at(index) {\n  Some(None) => 'at-none'\n  Some(Some(value)) => 'at {value}'\n  None => 'missing'\n}\n\nconsole.log(atLabel([None], 0))\nconsole.log(atLabel([Some(4)], 0))\nconsole.log(atLabel([], 3))\n\nlet boxed: Array<Option<Option<Int>>> = [None, Some(2)].map(Some)\nconsole.log(match boxed[0] {\n  Some(None) => 'boxed-none'\n  Some(Some(value)) => 'boxed {value}'\n  None => 'boxed-outer-none'\n})\nconsole.log(match boxed[1] {\n  Some(None) => 'inner-none'\n  Some(Some(value)) => 'inner {value}'\n  None => 'outer-none'\n})\n\nlet okNone: Result<Option<Int>, String> = Ok(None)\nconsole.log(okNone.ok().isSome())\nconsole.log(match okNone.ok() {\n  Some(None) => 'ok-none'\n  Some(Some(_)) => 'ok-some'\n  None => 'ok-err'\n})\n\nfn findLabel(xs: Array<Option<Int>>) -> String = match xs.find(fn(x) = true) {\n  Some(None) => 'found-none'\n  Some(Some(value)) => 'found {value}'\n  None => 'not-found'\n}\n\nconsole.log(findLabel([None, Some(1)]))\nconsole.log(findLabel([Some(2)]))\nconsole.log(findLabel([]))\n"
+input_file: crates/togi_codegen/tests/fixtures/run/nested_none.tg
+---
+## JavaScript
+
+function describe2(opt) {
+  let _t0;
+  const _t1 = opt;
+  if (_t1 != null && (_t1 === Symbol.for('togi.none:1') ? undefined : _t1) == null) {
+    _t0 = 'some-none';
+  } else if (_t1 != null && (_t1 === Symbol.for('togi.none:1') ? undefined : _t1) != null) {
+    const value = _t1 === Symbol.for('togi.none:1') ? undefined : _t1;
+    _t0 = `some-some ${value}`;
+  } else {
+    _t0 = 'none';
+  }
+  return _t0;
+}
+function describe3(opt) {
+  let _t2;
+  const _t3 = opt;
+  if (_t3 != null && (_t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) != null && ((_t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) == null) {
+    _t2 = 'some-some-none';
+  } else if (_t3 != null && (_t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) != null && ((_t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) != null) {
+    const value = (_t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3;
+    _t2 = `some-some-some ${value}`;
+  } else if (_t3 != null && (_t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) == null) {
+    _t2 = 'some-none';
+  } else {
+    _t2 = 'none';
+  }
+  return _t2;
+}
+let _t4;
+_t4 = undefined == null ? Symbol.for('togi.none:1') : undefined;
+const nested = _t4;
+console.log(describe2(nested));
+console.log(describe2(undefined));
+console.log(describe2(7 == null ? Symbol.for('togi.none:1') : 7));
+let _t5;
+const _t6 = undefined == null ? Symbol.for('togi.none:1') : undefined;
+_t5 = _t6 == null ? Symbol.for('togi.none:1') : _t6 === Symbol.for('togi.none:1') ? Symbol.for('togi.none:2') : _t6;
+const deep = _t5;
+console.log(describe3(deep));
+const _t7 = 9 == null ? Symbol.for('togi.none:1') : 9;
+console.log(describe3(_t7 == null ? Symbol.for('togi.none:1') : _t7 === Symbol.for('togi.none:1') ? Symbol.for('togi.none:2') : _t7));
+console.log(describe3(undefined == null ? Symbol.for('togi.none:1') : undefined === Symbol.for('togi.none:1') ? Symbol.for('togi.none:2') : undefined));
+console.log(describe3(undefined));
+function innerValue(opt) {
+  let _t8;
+  const _t9 = opt;
+  if (_t9 != null && (_t9 === Symbol.for('togi.none:1') ? undefined : _t9) != null) {
+    const value = _t9 === Symbol.for('togi.none:1') ? undefined : _t9;
+    _t8 = value;
+  } else if (_t9 != null && (_t9 === Symbol.for('togi.none:1') ? undefined : _t9) == null) {
+    _t8 = -1;
+  } else {
+    _t8 = -2;
+  }
+  return _t8;
+}
+console.log(innerValue(undefined == null ? Symbol.for('togi.none:1') : undefined));
+console.log(innerValue(undefined));
+console.log(innerValue(4 == null ? Symbol.for('togi.none:1') : 4));
+function viaIfLet(opt) {
+  let _t10;
+  const _t11 = opt;
+  if (_t11 != null) {
+    const inner = _t11 === Symbol.for('togi.none:1') ? undefined : _t11;
+    const _t12 = inner;
+    if (_t12 != null) {
+      const value = _t12;
+      _t10 = `got ${value}`;
+    } else {
+      _t10 = 'inner none';
+    }
+  } else {
+    _t10 = 'outer none';
+  }
+  return _t10;
+}
+console.log(viaIfLet(undefined == null ? Symbol.for('togi.none:1') : undefined));
+console.log(viaIfLet(undefined));
+console.log(viaIfLet(3 == null ? Symbol.for('togi.none:1') : 3));
+function viaLetElse(opt) {
+  const _t13 = opt;
+  if (!(_t13 != null)) {
+    return 'outer none';
+  }
+  const inner = _t13 === Symbol.for('togi.none:1') ? undefined : _t13;
+  let _t14;
+  const _t15 = inner;
+  if (_t15 != null) {
+    const value = _t15;
+    _t14 = `got ${value}`;
+  } else {
+    _t14 = 'inner none';
+  }
+  return _t14;
+}
+console.log(viaLetElse(undefined == null ? Symbol.for('togi.none:1') : undefined));
+console.log(viaLetElse(undefined));
+function unwrapOuter(opt) {
+  let _t16;
+  if (opt == null) {
+    return;
+  }
+  _t16 = opt === Symbol.for('togi.none:1') ? undefined : opt;
+  return _t16;
+}
+let _t17;
+const _t18 = unwrapOuter(undefined == null ? Symbol.for('togi.none:1') : undefined);
+_t17 = _t18 == null;
+console.log(_t17);
+let _t19;
+const _t20 = unwrapOuter(undefined);
+_t19 = _t20 == null;
+console.log(_t19);
+let _t21;
+const _t22 = unwrapOuter(5 == null ? Symbol.for('togi.none:1') : 5);
+const _t23 = 0;
+_t21 = _t22 == null ? _t23 : _t22;
+console.log(_t21);
+let _t24;
+_t24 = undefined == null ? Symbol.for('togi.none:1') : undefined;
+const unitOpt = _t24;
+const noUnit = undefined;
+let _t25;
+const _t26 = unitOpt;
+_t25 = _t26 != null;
+let _t27;
+const _t28 = noUnit;
+_t27 = _t28 != null;
+console.log(_t25, _t27);
+let _t29;
+const _t30 = unitOpt;
+if (_t30 != null) {
+  _t29 = 'unit present';
+} else {
+  _t29 = 'unit absent';
+}
+console.log(_t29);
+function wrap(x) {
+  return x == null ? Symbol.for('togi.none:1') : typeof x === 'symbol' && Symbol.keyFor(x) !== undefined && Symbol.keyFor(x).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(x).slice(10), 10) + 1)) : x;
+}
+const wrappedNone = wrap(undefined);
+let _t31;
+const _t32 = wrappedNone;
+if (_t32 != null && (_t32 === Symbol.for('togi.none:1') ? undefined : _t32) == null) {
+  _t31 = 'wrapped-none';
+} else if (_t32 != null && (_t32 === Symbol.for('togi.none:1') ? undefined : _t32) != null) {
+  _t31 = 'wrapped-some';
+} else {
+  _t31 = 'wrapped-outer-none';
+}
+const wrappedLabel = _t31;
+console.log(wrappedLabel);
+let _t33;
+const _t34 = wrap(42);
+const _t35 = 0;
+_t33 = _t34 == null ? _t35 : _t34;
+console.log(_t33);
+let _t36;
+const _t37 = wrap(undefined);
+_t36 = _t37 != null;
+console.log(_t36);
+const table = new Map();
+table.set('present', undefined);
+table.set('value', 5);
+function lookupLabel(map, key) {
+  let _t38;
+  const _t40 = map;
+  let _t41;
+  const _t42 = key;
+  if (_t40.has(_t42)) {
+    const _t43 = _t40.get(_t42);
+    _t41 = _t43 == null ? Symbol.for('togi.none:1') : _t43;
+  } else {
+    _t41 = undefined;
+  }
+  const _t39 = _t41;
+  if (_t39 != null && (_t39 === Symbol.for('togi.none:1') ? undefined : _t39) == null) {
+    _t38 = 'present-none';
+  } else if (_t39 != null && (_t39 === Symbol.for('togi.none:1') ? undefined : _t39) != null) {
+    const value = _t39 === Symbol.for('togi.none:1') ? undefined : _t39;
+    _t38 = `present ${value}`;
+  } else {
+    _t38 = 'missing';
+  }
+  return _t38;
+}
+console.log(lookupLabel(table, 'present'));
+console.log(lookupLabel(table, 'value'));
+console.log(lookupLabel(table, 'absent'));
+let _t44;
+const _t46 = table;
+let _t47;
+const _t48 = 'present';
+if (_t46.has(_t48)) {
+  const _t49 = _t46.get(_t48);
+  _t47 = _t49 == null ? Symbol.for('togi.none:1') : _t49;
+} else {
+  _t47 = undefined;
+}
+const _t45 = _t47;
+_t44 = _t45 != null;
+console.log(_t44);
+let _t50;
+const _t52 = table;
+let _t53;
+const _t54 = 'absent';
+if (_t52.has(_t54)) {
+  const _t55 = _t52.get(_t54);
+  _t53 = _t55 == null ? Symbol.for('togi.none:1') : _t55;
+} else {
+  _t53 = undefined;
+}
+const _t51 = _t53;
+_t50 = _t51 != null;
+console.log(_t50);
+function popLabel(xs) {
+  let _t56;
+  const _t58 = xs;
+  let _t59;
+  if (_t58.length > 0) {
+    const _t60 = _t58.pop();
+    _t59 = _t60 == null ? Symbol.for('togi.none:1') : _t60;
+  } else {
+    _t59 = undefined;
+  }
+  const _t57 = _t59;
+  if (_t57 != null && (_t57 === Symbol.for('togi.none:1') ? undefined : _t57) == null) {
+    _t56 = 'popped-none';
+  } else if (_t57 != null && (_t57 === Symbol.for('togi.none:1') ? undefined : _t57) != null) {
+    const value = _t57 === Symbol.for('togi.none:1') ? undefined : _t57;
+    _t56 = `popped ${value}`;
+  } else {
+    _t56 = 'empty';
+  }
+  return _t56;
+}
+console.log(popLabel([undefined]));
+console.log(popLabel([8]));
+console.log(popLabel([]));
+function atLabel(xs, index) {
+  let _t61;
+  const _t63 = xs;
+  let _t64;
+  const _t65 = index;
+  const _t66 = _t65 < 0 ? _t63.length + _t65 : _t65;
+  if (_t66 >= 0 && _t66 < _t63.length) {
+    _t64 = _t63[_t66] == null ? Symbol.for('togi.none:1') : _t63[_t66];
+  } else {
+    _t64 = undefined;
+  }
+  const _t62 = _t64;
+  if (_t62 != null && (_t62 === Symbol.for('togi.none:1') ? undefined : _t62) == null) {
+    _t61 = 'at-none';
+  } else if (_t62 != null && (_t62 === Symbol.for('togi.none:1') ? undefined : _t62) != null) {
+    const value = _t62 === Symbol.for('togi.none:1') ? undefined : _t62;
+    _t61 = `at ${value}`;
+  } else {
+    _t61 = 'missing';
+  }
+  return _t61;
+}
+console.log(atLabel([undefined], 0));
+console.log(atLabel([4], 0));
+console.log(atLabel([], 3));
+const boxed = [undefined, 2].map((value) => value == null ? Symbol.for('togi.none:1') : value);
+let _t67;
+const _t68 = boxed[0];
+if (_t68 != null && (_t68 === Symbol.for('togi.none:1') ? undefined : _t68) == null) {
+  _t67 = 'boxed-none';
+} else if (_t68 != null && (_t68 === Symbol.for('togi.none:1') ? undefined : _t68) != null) {
+  const value = _t68 === Symbol.for('togi.none:1') ? undefined : _t68;
+  _t67 = `boxed ${value}`;
+} else {
+  _t67 = 'boxed-outer-none';
+}
+console.log(_t67);
+let _t69;
+const _t70 = boxed[1];
+if (_t70 != null && (_t70 === Symbol.for('togi.none:1') ? undefined : _t70) == null) {
+  _t69 = 'inner-none';
+} else if (_t70 != null && (_t70 === Symbol.for('togi.none:1') ? undefined : _t70) != null) {
+  const value = _t70 === Symbol.for('togi.none:1') ? undefined : _t70;
+  _t69 = `inner ${value}`;
+} else {
+  _t69 = 'outer-none';
+}
+console.log(_t69);
+const okNone = {
+  ok: true,
+  value: undefined
+};
+let _t71;
+let _t73;
+const _t74 = okNone;
+if (_t74.ok === true) {
+  _t73 = _t74.value == null ? Symbol.for('togi.none:1') : _t74.value;
+} else {
+  _t73 = undefined;
+}
+const _t72 = _t73;
+_t71 = _t72 != null;
+console.log(_t71);
+let _t75;
+let _t77;
+const _t78 = okNone;
+if (_t78.ok === true) {
+  _t77 = _t78.value == null ? Symbol.for('togi.none:1') : _t78.value;
+} else {
+  _t77 = undefined;
+}
+const _t76 = _t77;
+if (_t76 != null && (_t76 === Symbol.for('togi.none:1') ? undefined : _t76) == null) {
+  _t75 = 'ok-none';
+} else if (_t76 != null && (_t76 === Symbol.for('togi.none:1') ? undefined : _t76) != null) {
+  _t75 = 'ok-some';
+} else {
+  _t75 = 'ok-err';
+}
+console.log(_t75);
+function findLabel(xs) {
+  let _t79;
+  const _t81 = xs;
+  let _t82;
+  const _t83 = (x) => true;
+  for (let _t84 = 0; _t84 < _t81.length; _t84++) {
+    const _t85 = _t81[_t84];
+    if (_t83(_t85, _t84, _t81)) {
+      _t82 = _t85 == null ? Symbol.for('togi.none:1') : _t85;
+      break;
+    }
+  }
+  const _t80 = _t82;
+  if (_t80 != null && (_t80 === Symbol.for('togi.none:1') ? undefined : _t80) == null) {
+    _t79 = 'found-none';
+  } else if (_t80 != null && (_t80 === Symbol.for('togi.none:1') ? undefined : _t80) != null) {
+    const value = _t80 === Symbol.for('togi.none:1') ? undefined : _t80;
+    _t79 = `found ${value}`;
+  } else {
+    _t79 = 'not-found';
+  }
+  return _t79;
+}
+console.log(findLabel([undefined, 1]));
+console.log(findLabel([2]));
+console.log(findLabel([]));
+//# sourceMappingURL=nested_none.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+some-none
+none
+some-some 7
+some-some-none
+some-some-some 9
+some-none
+none
+-1
+-2
+4
+inner none
+outer none
+got 3
+inner none
+outer none
+true
+true
+5
+true false
+unit present
+wrapped-none
+42
+true
+present-none
+present 5
+missing
+true
+false
+popped-none
+popped 8
+empty
+at-none
+at 4
+missing
+boxed-none
+inner 2
+true
+ok-none
+found-none
+found 2
+not-found
+```
+
+stderr:
+```
+```

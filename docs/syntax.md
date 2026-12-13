@@ -857,14 +857,38 @@ console.log(JSON.stringify(Ok(1)))
 console.log(show(Err('bad')))
 ```
 
-`Some(None)` is planned by ADR-0015 (a nested absence is stored as
-a registered symbol) but is not supported yet. The compiler
-reports `not supported yet: nested None (ADR-0015)` for a `None`
-value or pattern directly inside `Some(...)`, so the build fails
-instead of producing a wrong value. See the table at the end.
+When the payload type may itself be empty — an `Option`, `()`,
+`Unknown`, or a type parameter — `Some(None)` is stored as a
+registered symbol (`Symbol.for('togi.none:1')`, deeper nesting
+one level up per layer, ADR-0015), and construction and matching
+wrap and unwrap it symmetrically. So `Some(None)`, matching
+`Some(None)`, and a `Map` lookup that distinguishes a present
+`None` from a missing key all work.
 
-```togi error
-let nested = Some(None)
+```togi build
+fn label(opt: Option<Option<Int>>) -> String = match opt {
+  Some(None) => 'present none'
+  Some(Some(value)) => 'present {value}'
+  None => 'missing'
+}
+let nested: Option<Option<Int>> = Some(None)
+console.log(label(nested))
+console.log(label(None))
+```
+
+`Option` and `Result` have methods with Rust's names in
+camelCase (ADR-0024): `unwrapOr`, `unwrapOrElse`, `map`,
+`mapErr`, `andThen`, `orElse`, `isSome`, `isNone`, `isOk`,
+`isErr`, `ok`, `err`, `okOr`, `expect`, and `unwrap`. The
+compiler emits each call inline — no runtime helpers
+(ADR-0014) — and `expect` and `unwrap` panic with
+`throw new Error(...)`, like `panic`.
+
+```togi build
+fn firstOrZero(opt: Option<Int>) -> Int = opt.unwrapOr(0)
+fn doubled(opt: Option<Int>) -> Option<Int> = opt.map(fn(x) = x * 2)
+console.log(firstOrZero(None))
+console.log(doubled(Some(21)).unwrapOr(0))
 ```
 
 ## Postfix `?`, `.try`, and `.await`
@@ -875,15 +899,15 @@ leftmost operator applies first.
 | Operator | Meaning |
 |---|---|
 | `expr.try` | Runs `expr`; a thrown JS exception becomes `Err(error)`. A success becomes `Ok(value)`. The error type is `Unknown`, because JS can throw any value. |
-| `expr?` | Unwraps an `Option` or `Result`. On `None` or `Err(...)`, the enclosing function returns at once (with `undefined`, or with the `Err`). On `Some` or `Ok`, the value is the unwrapped value. Legal only inside a function or closure. |
+| `expr?` | Unwraps an `Option` or `Result`. On `None` or `Err(...)`, the enclosing function returns at once (with `undefined`, or with the `Err`). On `Some` or `Ok`, the value is the unwrapped value. Legal only inside a function or closure, and the enclosing function's return type must match: `?` on an `Option` returns from an `Option` function, `?` on a `Result<T, E>` from a `Result<_, E>` function (convert first with `.okOr(...)` or `.mapErr(...)` otherwise). |
 | `expr.await` | Waits for a promise. The enclosing function becomes a JS `async` function. This marks a suspension point: a place where other tasks can run. |
 
 ```togi build
 let parsed = JSON.parse('\{"a": 1}').try
 console.log(parsed.ok)
-fn valueOf(opt: Option<Int>) {
+fn valueOf(opt: Option<Int>) -> Option<Int> {
   let value = opt?
-  value + 1
+  Some(value + 1)
 }
 console.log(valueOf(Some(41)))
 console.log(valueOf(None))
@@ -896,9 +920,9 @@ console.log('ok')
 
 `?.` is not optional chaining. Written without a space, `?.` is
 `?` followed by a member access, and the compiler rejects it with
-a diagnostic that points to `match` first:
-`match user { Some(u) => u.city, None => … }`. (`Option`/`Result`
-methods such as `.map` are not supported yet.)
+a diagnostic that points at the alternatives: a method such as
+`user.map(fn(u) = u.city)`, or `match` first:
+`match user { Some(u) => u.city, None => … }`.
 `x?.try` and `x?.await` are legal chains: propagate first, then
 `.try` or `.await`.
 
@@ -1099,9 +1123,9 @@ Apply the fix and the code parses.
 | `pub fn f() ...` (Rust) | `export fn f() ...` |
 | `import type { Size } from ...` | `import { Size } from ...` (drop `type`) |
 | `export type { Size } from ...` | `export { Size } from ...` |
-| `a ?? b` | `match` first: `match value { Some(v) => v, None => default }` (`Option` methods such as `.unwrapOr` are not supported yet) |
+| `a ?? b` | `value.unwrapOr(default)` for an `Option`, or `match` first: `match value { Some(v) => v, None => default }` |
 | `c ? x : y` | `if c { x } else { y }` |
-| `user?.city` | `match` first: `match user { Some(u) => u.city, None => … }` — `?.` is not optional chaining, and `Option` methods are not supported yet |
+| `user?.city` | `user.map(fn(u) = u.city)` for an `Option`, or `match` first: `match user { Some(u) => u.city, None => … }` — `?.` is not optional chaining |
 | `switch (x) { case 1: … }` | `match x { 1 => … }` |
 | `typeof x == 'string'` | a type-test pattern: `match x { String(s) => …, _ => … }` |
 | `x == null` | `x == None` for an absent `Option` value (`undefined` is accepted as a JS global; togi has no `null` value) |
@@ -1173,7 +1197,7 @@ the form (usually with a diagnostic that shows the togi form).
 | `struct`, `enum`, `type` declarations; construction (named for multi-field, punning a bare field-named argument, positional for one field, a leading spread updating a multi-field struct, an unnamed single variant field stored under `value`, constructor as a value, qualified `Shape::Circle(...)`; a bare variant named like a JS global is the global in value position) | Compiles |
 | `panic(message)` / `unreachable()` (inline `throw new Error(…)`; `return`/`break`/`continue` as `Never` expressions in arm and `= expr` bodies) | Compiles |
 | `Option` / `Result` construction and matching (`Some`, `None`, `Ok`, `Err`) | Compiles |
-| `Option` / `Result` methods (`.unwrapOr`, `.unwrapOrElse`, `.unwrap`, `.expect`, `.mapErr`, `.andThen`, `.orElse`, `.isSome`, `.isNone`, `.isOk`, `.isErr`, `.ok`, `.err`, `.okOr`) | Not supported yet — building reports `not supported yet: Option/Result methods`; use `match` meanwhile (`map`/`filter` stay JavaScript calls) |
+| `Option` / `Result` methods (`.unwrapOr`, `.unwrapOrElse`, `.unwrap`, `.expect`, `.map`, `.mapErr`, `.andThen`, `.orElse`, `.isSome`, `.isNone`, `.isOk`, `.isErr`, `.ok`, `.err`, `.okOr`) | Compiles — each call is emitted inline (temporaries and conditionals, no helpers, ADR-0014); `expect`/`unwrap` panic with `throw new Error(...)` |
 | Value semantics / copying (ADR-0006: mutating `a` after `let b = a` never changes `b`) | Not implemented yet — records and arrays alias (two names, one JS object); `mut` controls rebinding only (see Bindings) |
 | `.d.ts` output (TypeScript declaration files, ADR-0001) | Not implemented yet — `togi build` writes `.js` and `.js.map` only, for a single file and for a package |
 | Postfix `.try`, `.await`, and `?` inside a function; chains such as `fetch(...).await.try?` | Compiles |
@@ -1186,7 +1210,7 @@ the form (usually with a diagnostic that shows the togi form).
 | Refinement types (`Int where 0 <= self`), contracts (`requires` / `ensures`) | Parses only |
 | Turbofish type arguments (`id::<Int>(3)`), named arguments for ordinary functions, associated paths (`Map::new()`, `Int::from(...)`) | Parses only |
 | Ranges as values (`let r = 1..3`), `self` paths | Parses only |
-| Nested `None` (`Some(None)`, matching `Some(None)`) | Parses only — planned by ADR-0015; building reports `not supported yet: nested None (ADR-0015)` (see the note in the `Option` section) |
+| Nested `None` (`Some(None)`, matching `Some(None)`, `Map<K, Option<V>>` lookups, a generic `wrap<T>(x: T) -> Option<T>`) | Compiles — a nested absence is stored as `Symbol.for('togi.none:n')` and wrapped/unwrapped inline (ADR-0015, see the `Option` section) |
 | Optional or default parameters, patterns as function parameters, nested `fn` declarations in a block | Not syntax |
 | Regular-expression literals, `null` as a value, `throw` statements, `try`/`catch` blocks, `switch`, `typeof`, `===`/`!==`, a unary left operand of `**`, `class`, `impl`, `interface`, macros | Not syntax |
 

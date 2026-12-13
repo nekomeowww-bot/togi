@@ -40,4 +40,4 @@ habit_nullish.tg:1:11 ━━━━━━━━━━━━━━━━━━━�
       │           ^^
     2 │ 
   
-  i use `match` first: `match value { Some(v) => v, None => default }` (`Option`/`Result` methods such as `.unwrapOr` are not supported yet)
+  i for an `Option` use `.unwrapOr(default)`; otherwise use `match` first: `match value { Some(v) => v, None => default }`

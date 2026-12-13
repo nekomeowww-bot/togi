@@ -1,0 +1,5 @@
+fn f(result: Result<Int, String>) -> Option<Int> {
+  let value = result?
+  Some(value)
+}
+console.log(f(Err('bad')))

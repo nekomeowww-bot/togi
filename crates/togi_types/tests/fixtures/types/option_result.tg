@@ -1,0 +1,80 @@
+fn incOrZero(opt: Option<Int>) -> Int = opt.unwrapOr(0)
+
+fn doubleOpt(opt: Option<Int>) -> Option<Int> = opt.map(fn(x) = x * 2)
+
+fn chainOpt(opt: Option<Int>) -> Option<Int> = opt.andThen(fn(x) = Some(x + 1))
+
+fn fallbackOpt(opt: Option<Int>) -> Option<Int> = opt.orElse(fn() = Some(9))
+
+fn elseOpt(opt: Option<Int>) -> Int = opt.unwrapOrElse(fn() = 9)
+
+fn mappedRes(result: Result<Int, String>) -> Result<Int, String> = result.map(fn(x) = x + 1)
+
+fn relabeledRes(result: Result<Int, String>) -> Result<Int, Int> = result.mapErr(fn(e) = e.length)
+
+fn chainedRes(result: Result<Int, String>) -> Result<Int, String> = result.andThen(fn(x) = Ok(x + 1))
+
+fn recoveredRes(result: Result<Int, String>) -> Result<Int, String> = result.orElse(fn(e) = Ok(e.length))
+
+fn okOrErr(opt: Option<Int>) -> Result<Int, String> = opt.okOr('missing')
+
+fn valueOf(res: Result<Int, String>) -> Result<Int, String> {
+  let value = res?
+  Ok(value)
+}
+
+fn valueOfOpt(opt: Option<Int>) -> Option<Int> {
+  let inner = opt?
+  Some(inner)
+}
+
+fn tryText(text: String) -> Result<Unknown, Unknown> = JSON.parse(text).try
+
+fn makePending() -> Promise<Int> = panic('later')
+
+fn wrapValue<T>(value: T) -> Option<T> = Some(value)
+
+let someVal: Option<Int> = Some(3)
+let unwrapped = incOrZero(someVal)
+let doubled = doubleOpt(someVal)
+let chained = chainOpt(someVal)
+let fallback = fallbackOpt(someVal)
+let elsed = elseOpt(someVal)
+let expected = someVal.expect('a value')
+let plain = someVal.unwrap()
+let has = someVal.isSome()
+let missing = someVal.isNone()
+
+let okVal: Result<Int, String> = Ok(4)
+let errVal: Result<Int, String> = Err('nope')
+let mapped = mappedRes(okVal)
+let relabeled = relabeledRes(errVal)
+let chainedResVal = chainedRes(okVal)
+let recovered = recoveredRes(errVal)
+let okSlot = okVal.ok()
+let errSlot = errVal.err()
+let isOkVal = okVal.isOk()
+let isErrVal = errVal.isErr()
+let resOr = errVal.unwrapOr(0)
+let resElsed = errVal.unwrapOrElse(fn(e) = e.length)
+let resExpected = okVal.expect('an ok')
+let resPlain = okVal.unwrap()
+let converted = okOrErr(someVal)
+let propagated = valueOf(okVal)
+let propagatedOpt = valueOfOpt(someVal)
+let tried = tryText('1')
+
+let pending = makePending()
+let awaited = pending.await
+
+let nestedVal: Option<Option<Int>> = Some(None)
+let deepVal: Option<Option<Option<Int>>> = Some(Some(None))
+let wrappedNone = wrapValue(None)
+let wrappedUnit = wrapValue(())
+let unitSlot: Option<()> = Some(())
+
+let table: Map<String, Option<Int>> = new Map()
+let lookedUp = table.get('key')
+
+console.log(unwrapped)
+console.log(awaited)

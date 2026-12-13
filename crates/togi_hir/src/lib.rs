@@ -1196,8 +1196,8 @@ pub enum Expr {
   // classified as a constructor (see `ResolvedBody`); a constructor used
   // as a value is a classified `Name`, `Path` or `Member` (ADR-0021).
   /// `expr?`: early-returns from the enclosing function on `None` /
-  /// `Err` (ADR-0013's companion; the stopgap at codegen decides
-  /// Option-vs-Result from the runtime shape).
+  /// `Err` (ADR-0013's companion; inference types the operand and
+  /// codegen emits only the check its type calls for).
   Propagate(
     /// The operand expression.
     ExprId,

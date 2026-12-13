@@ -1,0 +1,14 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn f(opt: Option<Int>) -> Result<Int, String> {\n  let value = opt?\n  Ok(value)\n}\nconsole.log(JSON.stringify(f(None)))\n"
+input_file: crates/togi_codegen/tests/fixtures/err/propagate_option_in_result.tg
+---
+propagate_option_in_result.tg:2:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/type-mismatch: `?` on an Option returns `None` early, so the function must return an Option, found Result<Int, String>; convert it first with `.okOr(...)`
+  
+    1 │ fn f(opt: Option<Int>) -> Result<Int, String> {
+  > 2 │   let value = opt?
+      │               ^^^^
+    3 │   Ok(value)
+    4 │ }

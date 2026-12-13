@@ -395,9 +395,9 @@ fn parse_question_habit(p: &mut TogiParser, left: CompletedMarker) -> (Completed
       p.err_builder("`?.` is not optional chaining in togi", question_range)
         .with_hint(
           "written without a space, `?.` is `?` (return from the function) \
-             followed by a member access; for optional access use `match` first: \
-             `match user { Some(u) => u.city, None => … }` \
-             (`Option`/`Result` methods such as `.map` are not supported yet)",
+             followed by a member access; for optional access use a method \
+             such as `.map(fn(u) = u.city)`, or `match` first: \
+             `match user { Some(u) => u.city, None => … }`",
         ),
     );
   } else if p.lookahead(1) == T![?] {
@@ -413,12 +413,11 @@ fn parse_question_habit(p: &mut TogiParser, left: CompletedMarker) -> (Completed
     }
     let completed = m.complete(p, TOGI_BOGUS_EXPRESSION);
     let range = TextRange::new(question_range.start(), second_end);
-    // No machine fix: the `match` rewrite depends on the scrutinee, and
-    // the old `.unwrapOr(…)` rewrite names a method that is not supported
-    // yet (it is reported as `togi/unsupported`).
+    // No machine fix: which rewrite is right depends on the operand
+    // (an `Option` default, a `Result` default, or a `match`).
     p.error(p.err_builder("`??` is not togi syntax", range).with_hint(
-      "use `match` first: `match value { Some(v) => v, None => default }` \
-             (`Option`/`Result` methods such as `.unwrapOr` are not supported yet)",
+      "for an `Option` use `.unwrapOr(default)`; otherwise use `match` \
+             first: `match value { Some(v) => v, None => default }`",
     ));
     return (completed, true);
   } else if ternary_ahead(p) {

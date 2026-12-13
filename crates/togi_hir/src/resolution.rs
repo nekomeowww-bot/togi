@@ -201,29 +201,6 @@ fn is_js_global(name: &str) -> bool {
 /// must not overflow the stack on deeply nested broken input.
 const MAX_DEPTH: usize = 512;
 
-/// Method names that exist only on togi's `Option`/`Result` (the spec's
-/// list): calling one builds JavaScript that crashes or silently does
-/// something else (`Array.prototype.map`, a missing method), so the call
-/// is reported `togi/unsupported` until the methods exist. `map` and
-/// `filter` are deliberately absent: they cannot be told apart from
-/// JavaScript's without types, and stay JavaScript calls.
-pub const OPTION_RESULT_METHODS: &[&str] = &[
-  "unwrapOr",
-  "unwrapOrElse",
-  "unwrap",
-  "expect",
-  "mapErr",
-  "andThen",
-  "orElse",
-  "isSome",
-  "isNone",
-  "isOk",
-  "isErr",
-  "ok",
-  "err",
-  "okOr",
-];
-
 /// Resolves a whole module: duplicate items (per namespace), unresolved
 /// type names in signatures and type declarations, and the module links
 /// (missing exports, `export *` clashes, import cycles, ADR-0031/0018).
@@ -1963,62 +1940,6 @@ impl Resolver<'_> {
       })
   }
 
-  /// Whether `id` was classified as the built-in `None` constructor.
-  fn expr_is_none_ctor(&self, id: ExprId) -> bool {
-    self.exprs.iter().rev().any(|(expr, resolved)| {
-      *expr == id
-        && matches!(
-          resolved,
-          ResolvedExpr::Constructor(target) if target.kind == ConstructorKind::None
-        )
-    })
-  }
-
-  /// Whether `id` was classified as the built-in `None` constructor pattern.
-  fn pattern_is_none_ctor(&self, id: PatternId) -> bool {
-    self.patterns.iter().rev().any(|(pattern, resolved)| {
-      *pattern == id
-        && matches!(
-          resolved,
-          ResolvedPattern::Constructor(info) if info.target.kind == ConstructorKind::None
-        )
-    })
-  }
-
-  /// Reports a `None` value directly inside `Some(...)`
-  /// (`togi/unsupported`, ADR-0015): nested `None` is not implemented
-  /// yet, and flat emission would silently collapse it to `None`.
-  fn nested_none_value(&mut self, target: Option<&ConstructorTarget>, value: ExprId) {
-    if matches!(target, Some(target) if target.kind == ConstructorKind::Some)
-      && self.expr_is_none_ctor(value)
-    {
-      let range = self.expr_range(value);
-      self.diagnostics.push(Diagnostic::unsupported(
-        "not supported yet: nested None (ADR-0015)",
-        range,
-      ));
-    }
-  }
-
-  /// Reports a `None` pattern directly inside a `Some(...)` pattern
-  /// (`togi/unsupported`, ADR-0015): see [`Self::nested_none_value`].
-  /// Callers invoke this after binding the fields, so their patterns
-  /// are classified.
-  fn nested_none_pattern(&mut self, is_some: bool, fields: &[PathVariantField]) {
-    if !is_some {
-      return;
-    }
-    for field in fields {
-      if self.pattern_is_none_ctor(field.pattern) {
-        let range = self.pattern_range(field.pattern);
-        self.diagnostics.push(Diagnostic::unsupported(
-          "not supported yet: nested None (ADR-0015)",
-          range,
-        ));
-      }
-    }
-  }
-
   /// Reports a `PascalCase` pattern name that is no variant or constant in
   /// scope (`togi/unknown-variant`, ADR-0008): such a name never becomes a
   /// binding, so a misspelled variant cannot silently catch every value.
@@ -2322,7 +2243,6 @@ impl Resolver<'_> {
       _ => None,
     });
     if let Some(target) = target {
-      let is_some = target.kind == ConstructorKind::Some;
       let resolved_fields = self.assigned_fields(&target, fields, true);
       self.record_pattern(
         pattern,
@@ -2334,7 +2254,7 @@ impl Resolver<'_> {
       for field in fields {
         self.bind_pattern(field.pattern, test);
       }
-      self.nested_none_pattern(is_some, fields);
+
       return;
     }
     if let [name] = segments {
@@ -2348,7 +2268,7 @@ impl Resolver<'_> {
         // that may belong to another candidate.
         let diagnose = candidates.len() == 1;
         let target = candidates.into_iter().next().expect("candidates exist");
-        let is_some = target.kind == ConstructorKind::Some;
+
         let resolved_fields = self.assigned_fields(&target, fields, diagnose);
         self.record_pattern(
           pattern,
@@ -2360,7 +2280,7 @@ impl Resolver<'_> {
         for field in fields {
           self.bind_pattern(field.pattern, test);
         }
-        self.nested_none_pattern(is_some, fields);
+
         return;
       }
       // A single-segment name that is no struct/variant is a
@@ -3039,36 +2959,6 @@ impl Resolver<'_> {
     }
   }
 
-  /// Reports a call to an `Option`/`Result`-only method name
-  /// (`.unwrapOr`, `.mapErr`, …; see [`OPTION_RESULT_METHODS`]) when the
-  /// callee is not a constructor: calling one compiles to JavaScript
-  /// that crashes or silently does something else, so it is reported
-  /// `togi/unsupported` instead, pointing at the method name.
-  fn check_option_result_method(&mut self, callee: ExprId, is_not_ctor: bool) {
-    if !is_not_ctor {
-      return;
-    }
-    let Some(Expr::Member { name, .. }) = self.body.exprs.get(index_of_expr(callee)) else {
-      return;
-    };
-    if !OPTION_RESULT_METHODS.contains(&name.as_str()) {
-      return;
-    }
-    let name = name.clone();
-    let callee_range = self.expr_range(callee);
-    let name_len = TextSize::from(u32::try_from(name.len()).unwrap_or(u32::MAX));
-    let start = TextSize::from(
-      u32::from(callee_range.end())
-        .saturating_sub(u32::from(name_len))
-        .max(u32::from(callee_range.start())),
-    );
-    let range = TextRange::new(start, callee_range.end());
-    self.diagnostics.push(Diagnostic::unsupported(
-      format!("not supported yet: Option/Result methods: `.{name}`; use `match` instead"),
-      range,
-    ));
-  }
-
   fn call_expr(&mut self, callee: ExprId, args: &[CallArg]) {
     self.expr(callee);
     // Named arguments belong to constructor calls (ADR-0021); anywhere
@@ -3077,7 +2967,6 @@ impl Resolver<'_> {
     let target = self.ctor_target_of(callee);
     let never_kind = self.never_kind_of(callee);
     let callee_resolved = self.callee_resolved(callee);
-    self.check_option_result_method(callee, target.is_none());
     if let Some(kind) = never_kind {
       self.check_never_call(callee, args, kind);
     }
@@ -3108,7 +2997,7 @@ impl Resolver<'_> {
         CallArg::Named { value, .. } => {
           let value = *value;
           self.expr(value);
-          self.nested_none_value(target.as_ref(), value);
+
           seen_named = true;
           if !is_ctor && never_kind.is_none() && callee_resolved {
             let range = self.expr_range(value);
@@ -3143,7 +3032,7 @@ impl Resolver<'_> {
         CallArg::Positional(value) => {
           let value = *value;
           self.expr(value);
-          self.nested_none_value(target.as_ref(), value);
+
           if let Some(target) = &target {
             // The field this positional argument fills, when naming it
             // is possible and it is not already named in the call.

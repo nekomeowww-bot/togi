@@ -1,2 +1,0 @@
-let nested = Some(None)
-console.log(nested == undefined)

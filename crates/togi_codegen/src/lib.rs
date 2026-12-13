@@ -156,6 +156,11 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
     expr_resolved: BTreeMap::new(),
     pattern_resolved: BTreeMap::new(),
     exhaustive_matches: BTreeSet::new(),
+    propagates: BTreeMap::new(),
+    intrinsic_calls: BTreeMap::new(),
+    some_payloads: BTreeMap::new(),
+    expr_types: BTreeMap::new(),
+    pattern_types: BTreeMap::new(),
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
@@ -839,6 +844,45 @@ struct MatchCtx<'a> {
   exhaustive: bool,
 }
 
+/// The parts of a `?` lowering, bundled for the helpers.
+#[derive(Clone, Copy)]
+struct PropagateParts<'a> {
+  /// The propagate expression itself (its typed kind is keyed by it).
+  id: ExprId,
+  argument: ExprId,
+  target: &'a str,
+  span: Span,
+}
+
+/// The parts of an intrinsic method call, bundled for the helpers.
+#[derive(Clone, Copy)]
+struct IntrinsicParts<'a> {
+  /// The call expression itself (its intrinsic record is keyed by it).
+  id: ExprId,
+  object: ExprId,
+  name: &'a str,
+  args: &'a [CallArg],
+  span: Span,
+}
+
+/// The parts of a presence-checked built-in member call, bundled.
+#[derive(Clone, Copy)]
+struct SpecialParts<'a> {
+  object: ExprId,
+  name: &'a str,
+  args: &'a [CallArg],
+  span: Span,
+}
+
+/// The parts of a constructor call lowering, bundled for the helpers.
+#[derive(Clone, Copy)]
+struct ConstructParts<'a> {
+  target: &'a ConstructorTarget,
+  args: &'a [CallArg],
+  span: Span,
+  call_id: Option<ExprId>,
+}
+
 /// A segment of a pattern-access path from a subject temporary.
 #[derive(Clone)]
 enum PathSeg {
@@ -854,6 +898,11 @@ enum PathSeg {
     /// How many trailing elements the slice excludes.
     trailing: usize,
   },
+  /// Unwrap one `Option` layer (ADR-0015): the value so far is the
+  /// encoded `Option<T>`; the segment yields the encoded `T`,
+  /// shifting a `togi.none:n` marker down one level (or to
+  /// `undefined` at level 1) when `T` may be empty.
+  DecodeOption(togi_types::Type),
 }
 
 struct Emitter<'a> {
@@ -879,6 +928,20 @@ struct Emitter<'a> {
   /// Matches of the current body inference proved exhaustive, by
   /// arena index.
   exhaustive_matches: BTreeSet<u32>,
+  /// How each `?` of the current body was typed (typed `Option`,
+  /// typed `Result`, or `Dynamic` for an opaque operand).
+  propagates: BTreeMap<u32, togi_types::PropagateKind>,
+  /// Intrinsic `Option`/`Result` calls of the current body, by
+  /// call-expression arena index.
+  intrinsic_calls: BTreeMap<u32, togi_types::IntrinsicCall>,
+  /// Payload types of `Some(…)` constructions of the current body.
+  some_payloads: BTreeMap<u32, togi_types::Type>,
+  /// Pruned expression types of the current body (the receiver
+  /// types intrinsic and built-in member calls dispatch on).
+  expr_types: BTreeMap<u32, togi_types::Type>,
+  /// Pruned pattern subject types of the current body (the
+  /// `Option<T>` a `Some` pattern decodes against).
+  pattern_types: BTreeMap<u32, togi_types::Type>,
 }
 
 impl<'a> Emitter<'a> {
@@ -912,8 +975,34 @@ impl<'a> Emitter<'a> {
     }
     self.exhaustive_matches = types
       .exhaustive_matches
-      .into_iter()
+      .iter()
+      .copied()
       .map(|id| id.0)
+      .collect();
+    self.propagates = types
+      .propagates
+      .iter()
+      .map(|(id, kind)| (id.0, *kind))
+      .collect();
+    self.intrinsic_calls = types
+      .intrinsic_calls
+      .iter()
+      .map(|(id, call)| (id.0, call.clone()))
+      .collect();
+    self.some_payloads = types
+      .some_payloads
+      .iter()
+      .map(|(id, ty)| (id.0, ty.clone()))
+      .collect();
+    self.expr_types = types
+      .expr_types
+      .iter()
+      .map(|(id, ty)| (id.0, ty.clone()))
+      .collect();
+    self.pattern_types = types
+      .pattern_types
+      .iter()
+      .map(|(id, ty)| (id.0, ty.clone()))
       .collect();
   }
 
@@ -1023,6 +1112,23 @@ impl<'a> Emitter<'a> {
     self.pattern_resolved.get(&id.0)
   }
 
+  /// The decode segment a `Some` pattern's payload needs
+  /// (ADR-0015): when the payload type may be empty, bindings and
+  /// nested tests read the decoded payload, not the raw subject.
+  /// An opaque subject (`Unknown`/`Extern`, whose payload type is
+  /// unknown) decodes against `Unknown`, marker depths unbounded.
+  fn some_decode_seg(&self, pattern: PatternId, target: &ConstructorTarget) -> Option<PathSeg> {
+    if target.kind != ConstructorKind::Some {
+      return None;
+    }
+    let inner = self
+      .pattern_types
+      .get(&pattern.0)
+      .and_then(togi_types::Type::option_inner)
+      .unwrap_or_else(togi_types::Type::unknown);
+    inner.may_be_empty().then_some(PathSeg::DecodeOption(inner))
+  }
+
   /// Whether pattern `id` was classified as a constructor pattern.
   fn pattern_is_ctor(&self, id: PatternId) -> bool {
     matches!(
@@ -1034,7 +1140,12 @@ impl<'a> Emitter<'a> {
   /// Emits a classified constructor as a value: a nullary variant is
   /// its string (or `undefined` for `None`), anything else an inline
   /// arrow (ADR-0020/0021).
-  fn ctor_value(&self, span: Span, target: &ConstructorTarget) -> Expression<'a> {
+  fn ctor_value(
+    &self,
+    span: Span,
+    target: &ConstructorTarget,
+    id: Option<ExprId>,
+  ) -> Expression<'a> {
     if target.fields.is_empty()
       && matches!(
         target.kind,
@@ -1047,7 +1158,8 @@ impl<'a> Emitter<'a> {
         _ => self.undefined_expr(span),
       }
     } else {
-      self.lower_constructor_value(span, target)
+      let payload_ty = id.and_then(|id| self.some_payloads.get(&id.0).cloned());
+      self.lower_constructor_value(span, target, payload_ty.as_ref())
     }
   }
 
@@ -1716,7 +1828,36 @@ impl<'a> Emitter<'a> {
         self.lower_try_to(argument, span, target, body, map, sink);
       },
       Expr::Propagate(argument) => {
-        self.lower_propagate_to(argument, span, target, body, map, sink);
+        self.lower_propagate_to(
+          PropagateParts {
+            id,
+            argument,
+            target,
+            span,
+          },
+          body,
+          map,
+          sink,
+        );
+      },
+      // An intrinsic method call likewise writes straight to
+      // `target` instead of through its own result temporary.
+      Expr::Call { callee, args, .. } if self.intrinsic_calls.contains_key(&id.0) => {
+        if let Some(Expr::Member { object, name }) = body.exprs.get(callee.index()).cloned() {
+          self.lower_intrinsic_to(
+            IntrinsicParts {
+              id,
+              object,
+              name: &name,
+              args: &args,
+              span,
+            },
+            target,
+            body,
+            map,
+            sink,
+          );
+        }
       },
       // Simple expressions — and ternary-eligible `if`s, which
       // `lower_expr` renders as a conditional expression.
@@ -1871,7 +2012,25 @@ impl<'a> Emitter<'a> {
         self.lower_try(argument, span, body, map, sink);
       },
       Expr::Propagate(argument) => {
-        self.lower_propagate(argument, span, body, map, sink);
+        self.lower_propagate(id, argument, span, body, map, sink);
+      },
+      // As a statement, an intrinsic call needs no result
+      // expression statement after its own statements either.
+      Expr::Call { callee, args, .. } if self.intrinsic_calls.contains_key(&id.0) => {
+        if let Some(Expr::Member { object, name }) = body.exprs.get(callee.index()).cloned() {
+          let _ = self.lower_intrinsic(
+            IntrinsicParts {
+              id,
+              object,
+              name: &name,
+              args: &args,
+              span,
+            },
+            body,
+            map,
+            sink,
+          );
+        }
       },
       _ => {
         let value = self.lower_expr(body, map, id, sink);
@@ -2718,13 +2877,17 @@ impl<'a> Emitter<'a> {
     }
   }
 
-  /// `expr?.`/`expr?` (ADR-0013 companion): `?` early-returns on
-  /// `None`/`Err`. Stopgap until types decide Option-vs-Result: `null`
-  /// (via `== null`) returns `undefined`; an object with a boolean `ok`
-  /// unwraps as a `Result`, returning the `Err` object itself on
-  /// failure; anything else passes through unchanged.
+  /// `expr?` (ADR-0013 companion): `?` early-returns on
+  /// `None`/`Err`. Inference typed the operand (see
+  /// `BodyTypes::propagates`), so only the one check its type
+  /// calls for is emitted: an `Option` tests `== null` and
+  /// returns `undefined` (decoding a nested-`None` payload, see
+  /// ADR-0015); a `Result` tests `.ok === false` and returns the
+  /// `Err` object itself. An opaque (`Extern`/`Unknown`) operand
+  /// keeps the runtime shape test as a fallback.
   fn lower_propagate(
     &mut self,
+    id: ExprId,
     argument: ExprId,
     span: Span,
     body: &Body,
@@ -2733,7 +2896,17 @@ impl<'a> Emitter<'a> {
   ) -> Expression<'a> {
     let result = self.fresh_temp();
     sink.push(self.declare_temp(span, &result));
-    self.lower_propagate_to(argument, span, &result, body, map, sink);
+    self.lower_propagate_to(
+      PropagateParts {
+        id,
+        argument,
+        target: &result,
+        span,
+      },
+      body,
+      map,
+      sink,
+    );
     self.ident_expr(span, &result)
   }
 
@@ -2746,13 +2919,17 @@ impl<'a> Emitter<'a> {
   /// into one (a `.try` operand writes that temporary directly).
   fn lower_propagate_to(
     &mut self,
-    argument: ExprId,
-    span: Span,
-    target: &str,
+    parts: PropagateParts<'_>,
     body: &Body,
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) {
+    let PropagateParts {
+      id,
+      argument,
+      target,
+      span,
+    } = parts;
     let mut temp = if self.is_simple_name(body, argument)
       && let Some(Expr::Name(name)) = body.exprs.get(argument.index())
     {
@@ -2765,9 +2942,79 @@ impl<'a> Emitter<'a> {
       sink.push(self.declare_temp(span, &temp));
       self.assign_expr_to(argument, &temp, body, map, sink);
     }
+    let kind = self
+      .propagates
+      .get(&id.0)
+      .copied()
+      .unwrap_or(togi_types::PropagateKind::Dynamic);
+    let return_none = Statement::new_return_statement(span, None, &self.builder);
+    match kind {
+      togi_types::PropagateKind::Option => {
+        let is_null = Expression::new_binary_expression(
+          span,
+          self.ident_expr(span, &temp),
+          BinaryOperator::Equality,
+          Expression::new_null_literal(span, &self.builder),
+          &self.builder,
+        );
+        sink.push(Statement::new_if_statement(
+          span,
+          is_null,
+          self.block_statement(span, vec![return_none]),
+          None,
+          &self.builder,
+        ));
+        let payload_ty = self
+          .expr_types
+          .get(&argument.0)
+          .and_then(togi_types::Type::option_inner)
+          .unwrap_or_else(togi_types::Type::unknown);
+        let value = self.decode_option_expr(span, &payload_ty, || self.ident_expr(span, &temp));
+        sink.push(self.assign_to(span, target, value));
+      },
+      togi_types::PropagateKind::Result => {
+        let is_err = Expression::new_binary_expression(
+          span,
+          self.member_expr(span, self.ident_expr(span, &temp), "ok"),
+          BinaryOperator::StrictEquality,
+          Expression::new_boolean_literal(span, false, &self.builder),
+          &self.builder,
+        );
+        sink.push(Statement::new_if_statement(
+          span,
+          is_err,
+          self.block_statement(span, vec![Statement::new_return_statement(
+            span,
+            Some(self.ident_expr(span, &temp)),
+            &self.builder,
+          )]),
+          None,
+          &self.builder,
+        ));
+        let value = self.member_expr(span, self.ident_expr(span, &temp), "value");
+        sink.push(self.assign_to(span, target, value));
+      },
+      togi_types::PropagateKind::Dynamic => {
+        self.lower_propagate_dynamic(span, &temp, target, sink);
+      },
+    }
+  }
+
+  /// The runtime-shape fallback for an opaque (`Extern`/`Unknown`)
+  /// `?` operand: `null` returns `undefined`; an object with a
+  /// boolean `ok` unwraps as a `Result`, returning the `Err`
+  /// object itself on failure; anything else passes through.
+  fn lower_propagate_dynamic(
+    &self,
+    span: Span,
+    temp: &str,
+    target: &str,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let return_none = Statement::new_return_statement(span, None, &self.builder);
     let is_null = Expression::new_binary_expression(
       span,
-      self.ident_expr(span, &temp),
+      self.ident_expr(span, temp),
       BinaryOperator::Equality,
       Expression::new_null_literal(span, &self.builder),
       &self.builder,
@@ -2775,47 +3022,28 @@ impl<'a> Emitter<'a> {
     sink.push(Statement::new_if_statement(
       span,
       is_null,
-      self.block_statement(span, vec![Statement::new_return_statement(
-        span,
-        None,
-        &self.builder,
-      )]),
+      self.block_statement(span, vec![return_none]),
       None,
       &self.builder,
     ));
-    let is_err = self.result_test(span, &temp, Some(false));
+    let is_err = self.result_test(span, temp, Some(false));
     sink.push(Statement::new_if_statement(
       span,
       is_err,
       self.block_statement(span, vec![Statement::new_return_statement(
         span,
-        Some(self.ident_expr(span, &temp)),
+        Some(self.ident_expr(span, temp)),
         &self.builder,
       )]),
       None,
       &self.builder,
     ));
-    let is_result = self.result_test(span, &temp, None);
-    let value = {
-      let property = IdentifierName::new(span, self.ident("value"), &self.builder);
-      Expression::new_static_member_expression(
-        span,
-        self.ident_expr(span, &temp),
-        property,
-        false,
-        &self.builder,
-      )
-    };
+    let is_result = self.result_test(span, temp, None);
+    let value = self.member_expr(span, self.ident_expr(span, temp), "value");
     sink.push(self.assign_to(
       span,
       target,
-      Expression::new_conditional_expression(
-        span,
-        is_result,
-        value,
-        self.ident_expr(span, &temp),
-        &self.builder,
-      ),
+      self.conditional_expr(span, is_result, value, self.ident_expr(span, temp)),
     ));
   }
 
@@ -3009,13 +3237,27 @@ impl<'a> Emitter<'a> {
       Some(Expr::Member { object, .. }) => self.is_pure(body, *object, depth + 1),
       Some(Expr::Index { object, index }) =>
         self.is_pure(body, *object, depth + 1) && self.is_pure(body, *index, depth + 1),
-      Some(Expr::Call { callee, args, .. }) =>
+      Some(Expr::Call { callee, args, .. }) => {
+        // Intrinsic methods, specially-encoded `Some` calls and
+        // presence-checked member calls emit statements into the
+        // sink, so they are never pure expressions (a ternary or
+        // `let` inlining them would hoist those statements).
+        if self.intrinsic_calls.contains_key(&id.0)
+          || self.special_member_payload(body, *callee).is_some()
+          || self
+            .some_payloads
+            .get(&id.0)
+            .is_some_and(togi_types::Type::may_be_empty)
+        {
+          return false;
+        }
         self.never_kind_of(*callee).is_none()
           && self.is_pure(body, *callee, depth + 1)
           && args.iter().all(|arg| match arg {
             CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
               self.is_pure(body, *value, depth + 1),
-          }),
+          })
+      },
       Some(Expr::New { callee, args }) =>
         self.is_pure(body, *callee, depth + 1)
           && args.iter().all(|arg| self.is_pure(body, *arg, depth + 1)),
@@ -3157,6 +3399,10 @@ impl<'a> Emitter<'a> {
   /// The leaf bindings of a pattern, each with the access path it extracts
   /// from: used to merge an or-pattern's alternatives, whose bindings for
   /// one name may come from different paths.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per pattern form, mirroring emit_pattern_bindings"
+  )]
   fn collect_leaf_binds(
     &self,
     body: &Body,
@@ -3217,6 +3463,10 @@ impl<'a> Emitter<'a> {
         },
       Pattern::Identifier { .. } =>
         if let Some(ResolvedPattern::Constructor(info)) = self.resolved_pattern(pattern).cloned() {
+          let seg = self.some_decode_seg(pattern, &info.target);
+          if let Some(seg) = seg.clone() {
+            path.push(seg);
+          }
           for field in info.fields {
             if let Some(key) = &field.key {
               path.push(PathSeg::Key(key.clone()));
@@ -3226,9 +3476,16 @@ impl<'a> Emitter<'a> {
               self.collect_leaf_binds(body, field.pattern, path, out, depth + 1);
             }
           }
+          if seg.is_some() {
+            path.pop();
+          }
         },
       Pattern::PathVariant { fields, .. } => match self.resolved_pattern(pattern).cloned() {
-        Some(ResolvedPattern::Constructor(info)) =>
+        Some(ResolvedPattern::Constructor(info)) => {
+          let seg = self.some_decode_seg(pattern, &info.target);
+          if let Some(seg) = seg.clone() {
+            path.push(seg);
+          }
           for field in info.fields {
             if let Some(key) = &field.key {
               path.push(PathSeg::Key(key.clone()));
@@ -3237,7 +3494,11 @@ impl<'a> Emitter<'a> {
             } else {
               self.collect_leaf_binds(body, field.pattern, path, out, depth + 1);
             }
-          },
+          }
+          if seg.is_some() {
+            path.pop();
+          }
+        },
         Some(ResolvedPattern::TypeTest) =>
           if let Some(first) = fields.first() {
             self.collect_leaf_binds(body, first.pattern, path, out, depth + 1);
@@ -3318,6 +3579,10 @@ impl<'a> Emitter<'a> {
 
   /// Emits the bindings of `pattern` extracted from the subject at
   /// `base_js` (through `path`), in the current scope.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per pattern form, mirroring collect_leaf_binds"
+  )]
   fn emit_pattern_bindings(
     &mut self,
     body: &Body,
@@ -3388,6 +3653,10 @@ impl<'a> Emitter<'a> {
         // A classified bare variant: its fields (none, for a bare
         // name) bind from the subject itself.
         if let Some(ResolvedPattern::Constructor(info)) = self.resolved_pattern(pattern).cloned() {
+          let seg = self.some_decode_seg(pattern, &info.target);
+          if let Some(seg) = seg.clone() {
+            path.push(seg);
+          }
           for field in info.fields {
             if let Some(key) = &field.key {
               path.push(PathSeg::Key(key.clone()));
@@ -3397,10 +3666,17 @@ impl<'a> Emitter<'a> {
               self.emit_pattern_bindings(body, map, field.pattern, base_js, path, sink);
             }
           }
+          if seg.is_some() {
+            path.pop();
+          }
         }
       },
       Pattern::PathVariant { fields, .. } => match self.resolved_pattern(pattern).cloned() {
-        Some(ResolvedPattern::Constructor(info)) =>
+        Some(ResolvedPattern::Constructor(info)) => {
+          let seg = self.some_decode_seg(pattern, &info.target);
+          if let Some(seg) = seg.clone() {
+            path.push(seg);
+          }
           for field in info.fields {
             if let Some(key) = &field.key {
               path.push(PathSeg::Key(key.clone()));
@@ -3409,7 +3685,11 @@ impl<'a> Emitter<'a> {
             } else {
               self.emit_pattern_bindings(body, map, field.pattern, base_js, path, sink);
             }
-          },
+          }
+          if seg.is_some() {
+            path.pop();
+          }
+        },
         Some(ResolvedPattern::TypeTest) =>
           if let Some(first) = fields.first() {
             self.emit_pattern_bindings(body, map, first.pattern, base_js, path, sink);
@@ -3476,6 +3756,10 @@ impl<'a> Emitter<'a> {
             )));
           }
           Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
+        },
+        PathSeg::DecodeOption(payload_ty) => {
+          let prefix: Vec<PathSeg> = path[.. position].to_vec();
+          self.decode_option_expr(span, payload_ty, || self.path_expr(span, base_js, &prefix))
         },
       };
     }
@@ -3567,6 +3851,10 @@ impl<'a> Emitter<'a> {
         }
       },
     }
+    let seg = self.some_decode_seg(pattern, &info.target);
+    if let Some(seg) = seg.clone() {
+      path.push(seg);
+    }
     for field in &info.fields {
       let pushed = field.key.is_some();
       if let Some(key) = &field.key {
@@ -3578,6 +3866,9 @@ impl<'a> Emitter<'a> {
       if pushed {
         path.pop();
       }
+    }
+    if seg.is_some() {
+      path.pop();
     }
     tests.into_iter().reduce(|acc, test| {
       Expression::new_logical_expression(span, acc, LogicalOperator::And, test, &self.builder)
@@ -4171,7 +4462,17 @@ impl<'a> Emitter<'a> {
       if let Some(target) = self.ctor_of_expr(callee).cloned() {
         let mut all_args = vec![CallArg::Positional(left)];
         all_args.extend(args);
-        return self.lower_construct(&target, &all_args, span, body, map, sink);
+        return self.lower_construct(
+          ConstructParts {
+            target: &target,
+            args: &all_args,
+            span,
+            call_id: Some(right),
+          },
+          body,
+          map,
+          sink,
+        );
       }
       let callee = self.lower_expr(body, map, callee, sink);
       let first = self.lower_expr(body, map, left, sink);
@@ -4317,6 +4618,346 @@ impl<'a> Emitter<'a> {
     self.ident_expr(span, "undefined")
   }
 
+  /// `base.name` as a static member expression.
+  fn member_expr(&self, span: Span, base: Expression<'a>, name: &str) -> Expression<'a> {
+    let property = IdentifierName::new(span, self.ident(name), &self.builder);
+    Expression::new_static_member_expression(span, base, property, false, &self.builder)
+  }
+
+  /// A call expression from already-lowered parts.
+  fn call_expr(
+    &self,
+    span: Span,
+    callee: Expression<'a>,
+    args: Vec<Expression<'a>>,
+  ) -> Expression<'a> {
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    for arg in args {
+      arguments.push(Argument::from(arg));
+    }
+    Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
+  }
+
+  /// `Symbol.for('togi.none:<n>')` (ADR-0015's nested-`None` marker).
+  fn none_symbol_expr(&self, span: Span, level: usize) -> Expression<'a> {
+    let key = format!("togi.none:{level}");
+    let callee = self.member_expr(span, self.ident_expr(span, "Symbol"), "for");
+    self.call_expr(span, callee, vec![Expression::new_string_literal(
+      span,
+      self.alloc(&key),
+      None,
+      &self.builder,
+    )])
+  }
+
+  /// `Symbol.for('togi.none:' + <depth expression>)`, the dynamic
+  /// form used when a generic/`Unknown` payload can carry a marker
+  /// of any depth.
+  fn none_symbol_dynamic_expr(&self, span: Span, depth: Expression<'a>) -> Expression<'a> {
+    let key = Expression::new_binary_expression(
+      span,
+      Expression::new_string_literal(span, self.alloc("togi.none:"), None, &self.builder),
+      BinaryOperator::Addition,
+      depth,
+      &self.builder,
+    );
+    let callee = self.member_expr(span, self.ident_expr(span, "Symbol"), "for");
+    self.call_expr(span, callee, vec![key])
+  }
+
+  /// `parseInt(Symbol.keyFor(<expr>).slice(10), 10)`: the depth of
+  /// a nested-`None` marker (the prefix `togi.none:` is 10 bytes).
+  fn none_depth_expr(
+    &self,
+    span: Span,
+    mut make: impl FnMut() -> Expression<'a>,
+  ) -> Expression<'a> {
+    let key_for = self.call_expr(
+      span,
+      self.member_expr(span, self.ident_expr(span, "Symbol"), "keyFor"),
+      vec![make()],
+    );
+    let sliced = self.call_expr(span, self.member_expr(span, key_for, "slice"), vec![
+      self.lower_number(span, "10"),
+    ]);
+    self.call_expr(span, self.ident_expr(span, "parseInt"), vec![
+      sliced,
+      self.lower_number(span, "10"),
+    ])
+  }
+
+  /// Whether the expression is a `togi.none:n` marker symbol:
+  /// `typeof e === 'symbol' && Symbol.keyFor(e) !== undefined &&
+  /// Symbol.keyFor(e).startsWith('togi.none:')`.
+  fn is_none_symbol_expr(
+    &self,
+    span: Span,
+    make: &mut impl FnMut() -> Expression<'a>,
+  ) -> Expression<'a> {
+    let typed = Expression::new_binary_expression(
+      span,
+      Expression::new_unary_expression(span, UnaryOperator::Typeof, make(), &self.builder),
+      BinaryOperator::StrictEquality,
+      Expression::new_string_literal(span, self.alloc("symbol"), None, &self.builder),
+      &self.builder,
+    );
+    let registered = Expression::new_binary_expression(
+      span,
+      self.symbol_key_for_expr(span, make()),
+      BinaryOperator::StrictInequality,
+      self.undefined_expr(span),
+      &self.builder,
+    );
+    let prefixed = self.call_expr(
+      span,
+      self.member_expr(span, self.symbol_key_for_expr(span, make()), "startsWith"),
+      vec![Expression::new_string_literal(
+        span,
+        self.alloc("togi.none:"),
+        None,
+        &self.builder,
+      )],
+    );
+    self.and_all(span, vec![typed, registered, prefixed])
+  }
+
+  /// `Symbol.keyFor(<expr>)`.
+  fn symbol_key_for_expr(&self, span: Span, expr: Expression<'a>) -> Expression<'a> {
+    self.call_expr(
+      span,
+      self.member_expr(span, self.ident_expr(span, "Symbol"), "keyFor"),
+      vec![expr],
+    )
+  }
+
+  fn conditional_expr(
+    &self,
+    span: Span,
+    test: Expression<'a>,
+    consequent: Expression<'a>,
+    alternate: Expression<'a>,
+  ) -> Expression<'a> {
+    Expression::new_conditional_expression(span, test, consequent, alternate, &self.builder)
+  }
+
+  /// `<e> === Symbol.for('togi.none:<level>')`.
+  fn is_none_level_expr(&self, span: Span, expr: Expression<'a>, level: usize) -> Expression<'a> {
+    Expression::new_binary_expression(
+      span,
+      expr,
+      BinaryOperator::StrictEquality,
+      self.none_symbol_expr(span, level),
+      &self.builder,
+    )
+  }
+
+  /// Encodes a payload of type `payload_ty` as an `Option` value
+  /// (ADR-0015): the identity when the payload cannot be empty;
+  /// otherwise an empty payload (`undefined`, or a marker `n`)
+  /// becomes marker `n + 1` so `Some(None)` never collapses into
+  /// `None`. `make` rebuilds the payload expression per use; it
+  /// must be cheap and side-effect free (a temporary, a parameter,
+  /// or a rebuilt pure path).
+  fn encode_some_expr(
+    &self,
+    span: Span,
+    payload_ty: &togi_types::Type,
+    make: impl FnMut() -> Expression<'a>,
+  ) -> Expression<'a> {
+    if !payload_ty.may_be_empty() {
+      let mut make = make;
+      return make();
+    }
+    let mut make = make;
+    if let Some(max) = payload_ty.none_marker_max() {
+      let mut alternate = make();
+      for level in (1 ..= max).rev() {
+        alternate = self.conditional_expr(
+          span,
+          self.is_none_level_expr(span, make(), level),
+          self.none_symbol_expr(span, level + 1),
+          alternate,
+        );
+      }
+      let is_null = Expression::new_binary_expression(
+        span,
+        make(),
+        BinaryOperator::Equality,
+        Expression::new_null_literal(span, &self.builder),
+        &self.builder,
+      );
+      self.conditional_expr(span, is_null, self.none_symbol_expr(span, 1), alternate)
+    } else {
+      let is_null = Expression::new_binary_expression(
+        span,
+        make(),
+        BinaryOperator::Equality,
+        Expression::new_null_literal(span, &self.builder),
+        &self.builder,
+      );
+      let deeper = {
+        let depth = Expression::new_binary_expression(
+          span,
+          self.none_depth_expr(span, &mut make),
+          BinaryOperator::Addition,
+          self.lower_number(span, "1"),
+          &self.builder,
+        );
+        self.none_symbol_dynamic_expr(span, depth)
+      };
+      self.conditional_expr(
+        span,
+        is_null,
+        self.none_symbol_expr(span, 1),
+        self.conditional_expr(
+          span,
+          self.is_none_symbol_expr(span, &mut make),
+          deeper,
+          make(),
+        ),
+      )
+    }
+  }
+
+  /// Decodes an encoded `Option<T>` value to the encoded `T`
+  /// (ADR-0015): the identity when `T` cannot be empty; otherwise
+  /// a marker `n` shifts down one level (marker 1 is the empty
+  /// `T`: `undefined`), the mirror image of [`Self::encode_some_expr`].
+  fn decode_option_expr(
+    &self,
+    span: Span,
+    payload_ty: &togi_types::Type,
+    make: impl FnMut() -> Expression<'a>,
+  ) -> Expression<'a> {
+    if !payload_ty.may_be_empty() {
+      let mut make = make;
+      return make();
+    }
+    let mut make = make;
+    match payload_ty.none_marker_max() {
+      Some(max) => {
+        let mut alternate = make();
+        for level in (1 ..= max + 1).rev() {
+          let shifted = if level == 1 {
+            self.undefined_expr(span)
+          } else {
+            self.none_symbol_expr(span, level - 1)
+          };
+          alternate = self.conditional_expr(
+            span,
+            self.is_none_level_expr(span, make(), level),
+            shifted,
+            alternate,
+          );
+        }
+        alternate
+      },
+      None => self.conditional_expr(
+        span,
+        self.is_none_symbol_expr(span, &mut make),
+        self.conditional_expr(
+          span,
+          Expression::new_binary_expression(
+            span,
+            self.none_depth_expr(span, &mut make),
+            BinaryOperator::StrictEquality,
+            self.lower_number(span, "1"),
+            &self.builder,
+          ),
+          self.undefined_expr(span),
+          self.none_symbol_dynamic_expr(
+            span,
+            Expression::new_binary_expression(
+              span,
+              self.none_depth_expr(span, &mut make),
+              BinaryOperator::Subtraction,
+              self.lower_number(span, "1"),
+              &self.builder,
+            ),
+          ),
+        ),
+        make(),
+      ),
+    }
+  }
+
+  /// Rebuilds a side-effect-free expression (identifier, literal,
+  /// or a member/index chain of them) from its shape; `None` for
+  /// anything that must be evaluated only once.
+  fn rebuild_pure(&self, span: Span, expr: &Expression<'a>) -> Option<Expression<'a>> {
+    match expr {
+      Expression::Identifier(reference) => {
+        let name = reference.name.as_str().to_owned();
+        Some(self.ident_expr(span, &name))
+      },
+      Expression::StringLiteral(literal) => Some(Expression::new_string_literal(
+        span,
+        self.alloc(literal.value.as_str()?),
+        None,
+        &self.builder,
+      )),
+      Expression::NumericLiteral(literal) =>
+        Some(self.lower_number(span, &literal.value.to_string())),
+      Expression::BooleanLiteral(literal) => Some(Expression::new_boolean_literal(
+        span,
+        literal.value,
+        &self.builder,
+      )),
+      Expression::NullLiteral(_) => Some(Expression::new_null_literal(span, &self.builder)),
+      Expression::StaticMemberExpression(member) => {
+        let object = self.rebuild_pure(span, &member.object)?;
+        let property = member.property.name.as_str().to_owned();
+        Some(self.member_expr(span, object, &property))
+      },
+      Expression::ComputedMemberExpression(member) => {
+        let object = self.rebuild_pure(span, &member.object)?;
+        let index = self.rebuild_pure(span, &member.expression)?;
+        Some(Expression::new_computed_member_expression(
+          span,
+          object,
+          index,
+          false,
+          &self.builder,
+        ))
+      },
+      Expression::UnaryExpression(unary) => {
+        let argument = self.rebuild_pure(span, &unary.argument)?;
+        Some(Expression::new_unary_expression(
+          span,
+          unary.operator,
+          argument,
+          &self.builder,
+        ))
+      },
+      _ => None,
+    }
+  }
+
+  /// Encodes an already-lowered `Some` payload expression whose
+  /// type may be empty: pure shapes rebuild per use, anything else
+  /// is evaluated once into a temporary in `sink` first.
+  fn encode_some_value(
+    &mut self,
+    span: Span,
+    payload_ty: &togi_types::Type,
+    value: Expression<'a>,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    if !payload_ty.may_be_empty() || self.rebuild_pure(span, &value).is_none() {
+      if !payload_ty.may_be_empty() {
+        return value;
+      }
+      let temp = self.fresh_temp();
+      sink.push(self.variable_statement(span, VariableDeclarationKind::Const, &temp, Some(value)));
+      return self.encode_some_expr(span, payload_ty, || self.ident_expr(span, &temp));
+    }
+    self.encode_some_expr(span, payload_ty, || {
+      self
+        .rebuild_pure(span, &value)
+        .unwrap_or_else(|| self.undefined_expr(span))
+    })
+  }
+
   fn field_key(target: &ConstructorTarget, index: usize) -> String {
     // A variant's unnamed single field is stored under `value` (ADR-0021).
     if target.kind == ConstructorKind::Variant
@@ -4443,7 +5084,12 @@ impl<'a> Emitter<'a> {
   /// A constructor used as a value: an inline arrow whose parameters
   /// are the declared fields (ADR-0021). No helper is emitted; the
   /// arrow body is the same construction a call would build.
-  fn lower_constructor_value(&self, span: Span, target: &ConstructorTarget) -> Expression<'a> {
+  fn lower_constructor_value(
+    &self,
+    span: Span,
+    target: &ConstructorTarget,
+    payload_ty: Option<&togi_types::Type>,
+  ) -> Expression<'a> {
     let mut params: Vec<String> = Vec::new();
     for (index, field) in target.fields.iter().enumerate() {
       let mut name = field
@@ -4459,7 +5105,13 @@ impl<'a> Emitter<'a> {
       .iter()
       .map(|name| Some(self.ident_expr(span, name)))
       .collect();
-    let body = self.build_construct(span, target, slots, Vec::new());
+    // A `Some` used as a function value encodes its parameter
+    // exactly like a directly written `Some(…)` call (ADR-0015).
+    let body = match payload_ty {
+      Some(payload_ty) if target.kind == ConstructorKind::Some =>
+        self.encode_some_expr(span, payload_ty, || self.ident_expr(span, &params[0])),
+      _ => self.build_construct(span, target, slots, Vec::new()),
+    };
     let formal = self.formal_params(&params, &[], span);
     Expression::new_arrow_function_expression(
       span,
@@ -4538,13 +5190,17 @@ impl<'a> Emitter<'a> {
 
   fn lower_construct(
     &mut self,
-    target: &ConstructorTarget,
-    args: &[CallArg],
-    span: Span,
+    parts: ConstructParts<'_>,
     body: &Body,
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
+    let ConstructParts {
+      target,
+      args,
+      span,
+      call_id,
+    } = parts;
     let multi_named = target.fields.len() > 1 && target.fields.iter().all(Option::is_some);
     // Constructor punning (ADR-0021): a bare name argument naming a field
     // is that field (`Config(host, port)`), in any order.
@@ -4612,21 +5268,773 @@ impl<'a> Emitter<'a> {
         },
       }
     }
-    let (slots, extras) = Self::resolve_slots(target, lowered);
+    let (mut slots, extras) = Self::resolve_slots(target, lowered);
+    // `Some(x)` with a possibly-empty payload type wraps an empty
+    // `x` in the next `togi.none:n` marker (ADR-0015); the payload
+    // was evaluated exactly once above.
+    if target.kind == ConstructorKind::Some
+      && let Some(payload_ty) = call_id.and_then(|id| self.some_payloads.get(&id.0).cloned())
+      && let Some(slot) = slots.first_mut()
+      && slot.is_some()
+    {
+      let value = slot.take().expect("checked above");
+      *slot = Some(self.encode_some_value(span, &payload_ty, value, sink));
+    }
     self.build_construct(span, target, slots, extras)
+  }
+
+  /// Evaluates call argument `index` once into a temporary
+  /// declared in `sink` (before any branch the method emits, so
+  /// eager arguments stay eager and closures are created once),
+  /// and returns the temporary's name.
+  fn arg_temp(
+    &mut self,
+    args: &[CallArg],
+    index: usize,
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> String {
+    let temp = self.fresh_temp();
+    let (value_span, value) = match args.get(index) {
+      Some(CallArg::Positional(id) | CallArg::Named { value: id, .. }) => {
+        let arg_span = span_of(map.expr_range(*id));
+        (arg_span, self.lower_expr(body, map, *id, sink))
+      },
+      _ => (span, self.undefined_expr(span)),
+    };
+    sink.push(self.variable_statement(
+      value_span,
+      VariableDeclarationKind::Const,
+      &temp,
+      Some(value),
+    ));
+    temp
+  }
+
+  /// `recv.ok === want` for a `Result` receiver temporary.
+  fn result_ok_test(&self, span: Span, recv: &str, want: bool) -> Expression<'a> {
+    Expression::new_binary_expression(
+      span,
+      self.member_expr(span, self.ident_expr(span, recv), "ok"),
+      BinaryOperator::StrictEquality,
+      Expression::new_boolean_literal(span, want, &self.builder),
+      &self.builder,
+    )
+  }
+
+  /// `recv.<field>` for a `Result` receiver temporary.
+  fn result_field(&self, span: Span, recv: &str, field: &str) -> Expression<'a> {
+    self.member_expr(span, self.ident_expr(span, recv), field)
+  }
+
+  /// Pushes `if (test) { then } else { else }` (no `else` when the
+  /// else statements are empty) into `sink`.
+  fn push_if_else(
+    &self,
+    span: Span,
+    test: Expression<'a>,
+    then_sink: Vec<Statement<'a>>,
+    else_sink: Vec<Statement<'a>>,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let alternate = (!else_sink.is_empty()).then(|| self.else_statement(span, else_sink));
+    sink.push(Statement::new_if_statement(
+      span,
+      test,
+      self.block_statement(span, then_sink),
+      alternate,
+      &self.builder,
+    ));
+  }
+
+  /// `throw new Error(<message>)` for `unwrap`/`expect` (ADR-0013's
+  /// panic shape, inline — no helper, ADR-0014).
+  fn error_throw(&self, span: Span, message: Expression<'a>) -> Statement<'a> {
+    self.throw_statement(span, NeverKind::Panic, Some(message))
+  }
+
+  /// Emits an intrinsic `Option`/`Result` method call (inference
+  /// recorded it in `intrinsic_calls`) into `sink`, returning a
+  /// temporary holding the result. The receiver is evaluated once
+  /// into its own temporary; closures passed to the method are
+  /// called directly in the branch that needs them.
+  fn lower_intrinsic(
+    &mut self,
+    parts: IntrinsicParts<'_>,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let result = self.fresh_temp();
+    sink.push(self.declare_temp(parts.span, &result));
+    self.lower_intrinsic_to(parts, &result, body, map, sink);
+    self.ident_expr(parts.span, &result)
+  }
+
+  /// `lower_intrinsic` writing straight to the caller's `target`.
+  fn lower_intrinsic_to(
+    &mut self,
+    parts: IntrinsicParts<'_>,
+    target: &str,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let IntrinsicParts {
+      id,
+      object,
+      name,
+      args,
+      span,
+    } = parts;
+    let is_result = self
+      .intrinsic_calls
+      .get(&id.0)
+      .is_some_and(|call| call.is_result);
+    let recv = self.fresh_temp();
+    let recv_value = self.lower_expr(body, map, object, sink);
+    sink.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &recv,
+      Some(recv_value),
+    ));
+    let parts = IntrinsicParts {
+      id,
+      object,
+      name,
+      args,
+      span,
+    };
+    if is_result {
+      self.intrinsic_result_to(parts, &recv, target, body, map, sink);
+    } else {
+      self.intrinsic_option_to(parts, &recv, target, body, map, sink);
+    }
+  }
+
+  /// The `Option<T>` intrinsic methods, emitted inline against the
+  /// receiver temporary `recv` (the encoded `Option`, `null`-ish
+  /// when `None`). Payloads decode per ADR-0015.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one match arm per intrinsic method, each a branch or two"
+  )]
+  fn intrinsic_option_to(
+    &mut self,
+    parts: IntrinsicParts<'_>,
+    recv: &str,
+    target: &str,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let IntrinsicParts {
+      id,
+      object,
+      name,
+      args,
+      span,
+    } = parts;
+    let inner_ty = self
+      .expr_types
+      .get(&object.0)
+      .and_then(togi_types::Type::option_inner)
+      .unwrap_or_else(togi_types::Type::unknown);
+    let is_none = |emitter: &Self| {
+      Expression::new_binary_expression(
+        span,
+        emitter.ident_expr(span, recv),
+        BinaryOperator::Equality,
+        Expression::new_null_literal(span, &emitter.builder),
+        &emitter.builder,
+      )
+    };
+    let decode = |emitter: &Self| {
+      emitter.decode_option_expr(span, &inner_ty, || emitter.ident_expr(span, recv))
+    };
+    let assign = |emitter: &Self, value: Expression<'a>| emitter.assign_to(span, target, value);
+    match name {
+      "isSome" => sink.push(assign(
+        self,
+        Expression::new_binary_expression(
+          span,
+          self.ident_expr(span, recv),
+          BinaryOperator::Inequality,
+          Expression::new_null_literal(span, &self.builder),
+          &self.builder,
+        ),
+      )),
+      "isNone" => sink.push(assign(self, is_none(self))),
+      "unwrapOr" => {
+        let default = self.arg_temp(args, 0, span, body, map, sink);
+        sink.push(assign(
+          self,
+          self.conditional_expr(
+            span,
+            is_none(self),
+            self.ident_expr(span, &default),
+            decode(self),
+          ),
+        ));
+      },
+      "unwrapOrElse" => {
+        let func = self.arg_temp(args, 0, span, body, map, sink);
+        self.push_if_else(
+          span,
+          is_none(self),
+          vec![assign(
+            self,
+            self.call_expr(span, self.ident_expr(span, &func), Vec::new()),
+          )],
+          vec![assign(self, decode(self))],
+          sink,
+        );
+      },
+      "map" => {
+        let func = self.arg_temp(args, 0, span, body, map, sink);
+        let out_ty = self
+          .expr_types
+          .get(&id.0)
+          .and_then(togi_types::Type::option_inner)
+          .unwrap_or_else(togi_types::Type::unknown);
+        let call = self.call_expr(span, self.ident_expr(span, &func), vec![decode(self)]);
+        let mut else_sink = Vec::new();
+        let value = self.encode_some_value(span, &out_ty, call, &mut else_sink);
+        else_sink.push(assign(self, value));
+        self.push_if_else(
+          span,
+          is_none(self),
+          vec![assign(self, self.undefined_expr(span))],
+          else_sink,
+          sink,
+        );
+      },
+      "andThen" => {
+        let func = self.arg_temp(args, 0, span, body, map, sink);
+        self.push_if_else(
+          span,
+          is_none(self),
+          vec![assign(self, self.undefined_expr(span))],
+          vec![assign(
+            self,
+            self.call_expr(span, self.ident_expr(span, &func), vec![decode(self)]),
+          )],
+          sink,
+        );
+      },
+      "orElse" => {
+        let func = self.arg_temp(args, 0, span, body, map, sink);
+        self.push_if_else(
+          span,
+          is_none(self),
+          vec![assign(
+            self,
+            self.call_expr(span, self.ident_expr(span, &func), Vec::new()),
+          )],
+          vec![assign(self, self.ident_expr(span, recv))],
+          sink,
+        );
+      },
+      "expect" => {
+        let message = self.arg_temp(args, 0, span, body, map, sink);
+        self.push_if_else(
+          span,
+          is_none(self),
+          vec![self.error_throw(span, self.ident_expr(span, &message))],
+          vec![assign(self, decode(self))],
+          sink,
+        );
+      },
+      "unwrap" => {
+        let message = Expression::new_string_literal(
+          span,
+          self.alloc("called `Option::unwrap()` on a `None` value"),
+          None,
+          &self.builder,
+        );
+        self.push_if_else(
+          span,
+          is_none(self),
+          vec![self.error_throw(span, message)],
+          vec![assign(self, decode(self))],
+          sink,
+        );
+      },
+      "okOr" => {
+        let error = self.arg_temp(args, 0, span, body, map, sink);
+        self.push_if_else(
+          span,
+          is_none(self),
+          vec![assign(
+            self,
+            self.make_object(span, vec![
+              (
+                "ok".to_owned(),
+                Expression::new_boolean_literal(span, false, &self.builder),
+              ),
+              ("error".to_owned(), self.ident_expr(span, &error)),
+            ]),
+          )],
+          vec![assign(
+            self,
+            self.make_object(span, vec![
+              (
+                "ok".to_owned(),
+                Expression::new_boolean_literal(span, true, &self.builder),
+              ),
+              ("value".to_owned(), decode(self)),
+            ]),
+          )],
+          sink,
+        );
+      },
+      _ => sink.push(assign(self, decode(self))),
+    }
+  }
+
+  /// The `Result<T, E>` intrinsic methods, emitted inline against
+  /// the receiver temporary `recv` (always the `{ ok, … }` object).
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one match arm per intrinsic method, each a branch or two"
+  )]
+  fn intrinsic_result_to(
+    &mut self,
+    parts: IntrinsicParts<'_>,
+    recv: &str,
+    target: &str,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let IntrinsicParts {
+      id,
+      name,
+      args,
+      span,
+      ..
+    } = parts;
+    let assign = |emitter: &Self, value: Expression<'a>| emitter.assign_to(span, target, value);
+    let ok_object = |emitter: &Self, value: Expression<'a>| {
+      emitter.make_object(span, vec![
+        (
+          "ok".to_owned(),
+          Expression::new_boolean_literal(span, true, &emitter.builder),
+        ),
+        ("value".to_owned(), value),
+      ])
+    };
+    let err_object = |emitter: &Self, value: Expression<'a>| {
+      emitter.make_object(span, vec![
+        (
+          "ok".to_owned(),
+          Expression::new_boolean_literal(span, false, &emitter.builder),
+        ),
+        ("error".to_owned(), value),
+      ])
+    };
+    match name {
+      "isOk" => sink.push(assign(self, self.result_ok_test(span, recv, true))),
+      "isErr" => sink.push(assign(self, self.result_ok_test(span, recv, false))),
+      "unwrapOr" => {
+        let default = self.arg_temp(args, 0, span, body, map, sink);
+        sink.push(assign(
+          self,
+          self.conditional_expr(
+            span,
+            self.result_ok_test(span, recv, true),
+            self.result_field(span, recv, "value"),
+            self.ident_expr(span, &default),
+          ),
+        ));
+      },
+      "unwrapOrElse" => {
+        let func = self.arg_temp(args, 0, span, body, map, sink);
+        self.push_if_else(
+          span,
+          self.result_ok_test(span, recv, true),
+          vec![assign(self, self.result_field(span, recv, "value"))],
+          vec![assign(
+            self,
+            self.call_expr(span, self.ident_expr(span, &func), vec![
+              self.result_field(span, recv, "error"),
+            ]),
+          )],
+          sink,
+        );
+      },
+      "map" => {
+        let func = self.arg_temp(args, 0, span, body, map, sink);
+        self.push_if_else(
+          span,
+          self.result_ok_test(span, recv, true),
+          vec![assign(
+            self,
+            ok_object(
+              self,
+              self.call_expr(span, self.ident_expr(span, &func), vec![
+                self.result_field(span, recv, "value"),
+              ]),
+            ),
+          )],
+          vec![assign(self, self.ident_expr(span, recv))],
+          sink,
+        );
+      },
+      "mapErr" => {
+        let func = self.arg_temp(args, 0, span, body, map, sink);
+        self.push_if_else(
+          span,
+          self.result_ok_test(span, recv, true),
+          vec![assign(self, self.ident_expr(span, recv))],
+          vec![assign(
+            self,
+            err_object(
+              self,
+              self.call_expr(span, self.ident_expr(span, &func), vec![
+                self.result_field(span, recv, "error"),
+              ]),
+            ),
+          )],
+          sink,
+        );
+      },
+      "andThen" => {
+        let func = self.arg_temp(args, 0, span, body, map, sink);
+        self.push_if_else(
+          span,
+          self.result_ok_test(span, recv, true),
+          vec![assign(
+            self,
+            self.call_expr(span, self.ident_expr(span, &func), vec![
+              self.result_field(span, recv, "value"),
+            ]),
+          )],
+          vec![assign(self, self.ident_expr(span, recv))],
+          sink,
+        );
+      },
+      "orElse" => {
+        let func = self.arg_temp(args, 0, span, body, map, sink);
+        self.push_if_else(
+          span,
+          self.result_ok_test(span, recv, true),
+          vec![assign(self, self.ident_expr(span, recv))],
+          vec![assign(
+            self,
+            self.call_expr(span, self.ident_expr(span, &func), vec![
+              self.result_field(span, recv, "error"),
+            ]),
+          )],
+          sink,
+        );
+      },
+      "expect" => {
+        let message = self.arg_temp(args, 0, span, body, map, sink);
+        self.push_if_else(
+          span,
+          self.result_ok_test(span, recv, true),
+          vec![assign(self, self.result_field(span, recv, "value"))],
+          vec![self.error_throw(span, self.ident_expr(span, &message))],
+          sink,
+        );
+      },
+      "unwrap" => {
+        let message = Expression::new_string_literal(
+          span,
+          self.alloc("called `Result::unwrap()` on an `Err` value"),
+          None,
+          &self.builder,
+        );
+        self.push_if_else(
+          span,
+          self.result_ok_test(span, recv, true),
+          vec![assign(self, self.result_field(span, recv, "value"))],
+          vec![self.error_throw(span, message)],
+          sink,
+        );
+      },
+      "ok" | "err" => {
+        let (field, want_ok) = if name == "ok" {
+          ("value", true)
+        } else {
+          ("error", false)
+        };
+        let payload_ty = self
+          .expr_types
+          .get(&id.0)
+          .and_then(togi_types::Type::option_inner)
+          .unwrap_or_else(togi_types::Type::unknown);
+        let encoded =
+          self.encode_some_expr(span, &payload_ty, || self.result_field(span, recv, field));
+        self.push_if_else(
+          span,
+          self.result_ok_test(span, recv, want_ok),
+          vec![assign(self, encoded)],
+          vec![assign(self, self.undefined_expr(span))],
+          sink,
+        );
+      },
+      _ => sink.push(assign(self, self.result_field(span, recv, "value"))),
+    }
+  }
+
+  /// The payload type for which a built-in member call must wrap
+  /// its payload in `Some` encoding (ADR-0015): `Map.get` with a
+  /// possibly-empty value type, `Array.at`/`pop` with a
+  /// possibly-empty element type. `None` (an ordinary JavaScript
+  /// call suffices) otherwise.
+  fn special_member_payload(&self, body: &Body, callee: ExprId) -> Option<togi_types::Type> {
+    let Some(Expr::Member { object, name }) = body.exprs.get(callee.index()) else {
+      return None;
+    };
+    let receiver_ty = self.expr_types.get(&object.0)?;
+    let (payload, special) = match (name.as_str(), receiver_ty.data()) {
+      ("get", togi_types::TypeData::Map(_, value)) => ((**value).clone(), value.may_be_empty()),
+      ("at" | "pop" | "find", togi_types::TypeData::Array(elem)) =>
+        ((**elem).clone(), elem.may_be_empty()),
+      _ => return None,
+    };
+    special.then_some(payload)
+  }
+
+  /// Emits a `Map.get`/`Array.at`/`Array.pop` call whose payload
+  /// type may be empty (see [`Self::special_member_payload`]):
+  /// presence is tested (`Map.has`, a bounds check, a length
+  /// check before the pop) so a present empty payload stays
+  /// distinct from a missing one, and a present payload is
+  /// `Some`-encoded (ADR-0015).
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one presence-checked arm per member (get/at/pop)"
+  )]
+  fn lower_special_option_member(
+    &mut self,
+    parts: SpecialParts<'_>,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    let SpecialParts {
+      object,
+      name,
+      args,
+      span,
+    } = parts;
+    let receiver_ty = self.expr_types.get(&object.0)?.clone();
+    let payload_ty = match (name, receiver_ty.data()) {
+      ("get", togi_types::TypeData::Map(_, value)) => (**value).clone(),
+      ("at" | "pop" | "find", togi_types::TypeData::Array(elem)) => (**elem).clone(),
+      _ => return None,
+    };
+    let recv = self.fresh_temp();
+    let recv_value = self.lower_expr(body, map, object, sink);
+    sink.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &recv,
+      Some(recv_value),
+    ));
+    let result = self.fresh_temp();
+    sink.push(self.declare_temp(span, &result));
+    let assign = |emitter: &Self, value: Expression<'a>| emitter.assign_to(span, &result, value);
+    match name {
+      "get" => {
+        let key = self.arg_temp(args, 0, span, body, map, sink);
+        let has = self.call_expr(
+          span,
+          self.member_expr(span, self.ident_expr(span, &recv), "has"),
+          vec![self.ident_expr(span, &key)],
+        );
+        let payload = self.call_expr(
+          span,
+          self.member_expr(span, self.ident_expr(span, &recv), "get"),
+          vec![self.ident_expr(span, &key)],
+        );
+        let mut then_sink = Vec::new();
+        let encoded = self.encode_some_value(span, &payload_ty, payload, &mut then_sink);
+        then_sink.push(assign(self, encoded));
+        self.push_if_else(
+          span,
+          has,
+          then_sink,
+          vec![assign(self, self.undefined_expr(span))],
+          sink,
+        );
+      },
+      "at" => {
+        let index = self.arg_temp(args, 0, span, body, map, sink);
+        let normalized = self.fresh_temp();
+        let length = |emitter: &Self| emitter.length_of(span, emitter.ident_expr(span, &recv));
+        let index_expr = Expression::new_binary_expression(
+          span,
+          length(self),
+          BinaryOperator::Addition,
+          self.ident_expr(span, &index),
+          &self.builder,
+        );
+        let adjusted = self.conditional_expr(
+          span,
+          Expression::new_binary_expression(
+            span,
+            self.ident_expr(span, &index),
+            BinaryOperator::LessThan,
+            self.lower_number(span, "0"),
+            &self.builder,
+          ),
+          index_expr,
+          self.ident_expr(span, &index),
+        );
+        sink.push(self.variable_statement(
+          span,
+          VariableDeclarationKind::Const,
+          &normalized,
+          Some(adjusted),
+        ));
+        let at_least_zero = Expression::new_binary_expression(
+          span,
+          self.ident_expr(span, &normalized),
+          BinaryOperator::GreaterEqualThan,
+          self.lower_number(span, "0"),
+          &self.builder,
+        );
+        let in_bounds = Expression::new_binary_expression(
+          span,
+          self.ident_expr(span, &normalized),
+          BinaryOperator::LessThan,
+          length(self),
+          &self.builder,
+        );
+        let payload = Expression::new_computed_member_expression(
+          span,
+          self.ident_expr(span, &recv),
+          self.ident_expr(span, &normalized),
+          false,
+          &self.builder,
+        );
+        let mut then_sink = Vec::new();
+        let encoded = self.encode_some_value(span, &payload_ty, payload, &mut then_sink);
+        then_sink.push(assign(self, encoded));
+        self.push_if_else(
+          span,
+          self.and_all(span, vec![at_least_zero, in_bounds]),
+          then_sink,
+          vec![assign(self, self.undefined_expr(span))],
+          sink,
+        );
+      },
+      "pop" => {
+        let non_empty = Expression::new_binary_expression(
+          span,
+          self.length_of(span, self.ident_expr(span, &recv)),
+          BinaryOperator::GreaterThan,
+          self.lower_number(span, "0"),
+          &self.builder,
+        );
+        let payload = self.call_expr(
+          span,
+          self.member_expr(span, self.ident_expr(span, &recv), "pop"),
+          Vec::new(),
+        );
+        let mut then_sink = Vec::new();
+        let encoded = self.encode_some_value(span, &payload_ty, payload, &mut then_sink);
+        then_sink.push(assign(self, encoded));
+        self.push_if_else(
+          span,
+          non_empty,
+          then_sink,
+          vec![assign(self, self.undefined_expr(span))],
+          sink,
+        );
+      },
+      "find" => {
+        // A found empty element (`undefined`) must stay distinct
+        // from no match, and re-checking with `findIndex` would
+        // call the predicate twice: walk the array inline instead.
+        let func = self.arg_temp(args, 0, span, body, map, sink);
+        let index = self.fresh_temp();
+        let elem = self.fresh_temp();
+        let init = ForStatementInit::VariableDeclaration(self.variable_declaration_boxed(
+          span,
+          VariableDeclarationKind::Let,
+          &index,
+          Some(self.lower_number(span, "0")),
+        ));
+        let test = Expression::new_binary_expression(
+          span,
+          self.ident_expr(span, &index),
+          BinaryOperator::LessThan,
+          self.length_of(span, self.ident_expr(span, &recv)),
+          &self.builder,
+        );
+        let update_target = SimpleAssignmentTarget::AssignmentTargetIdentifier(
+          IdentifierReference::boxed(span, self.ident(&index), &self.builder),
+        );
+        let update = Expression::new_update_expression(
+          span,
+          UpdateOperator::Increment,
+          false,
+          update_target,
+          &self.builder,
+        );
+        let mut loop_sink = Vec::new();
+        let element = Expression::new_computed_member_expression(
+          span,
+          self.ident_expr(span, &recv),
+          self.ident_expr(span, &index),
+          false,
+          &self.builder,
+        );
+        loop_sink.push(self.variable_statement(
+          span,
+          VariableDeclarationKind::Const,
+          &elem,
+          Some(element),
+        ));
+        let matched = self.call_expr(span, self.ident_expr(span, &func), vec![
+          self.ident_expr(span, &elem),
+          self.ident_expr(span, &index),
+          self.ident_expr(span, &recv),
+        ]);
+        let encoded = self.encode_some_expr(span, &payload_ty, || self.ident_expr(span, &elem));
+        let mut then_sink = vec![assign(self, encoded)];
+        then_sink.push(Statement::new_break_statement(span, None, &self.builder));
+        loop_sink.push(Statement::new_if_statement(
+          span,
+          matched,
+          self.block_statement(span, then_sink),
+          None,
+          &self.builder,
+        ));
+        sink.push(Statement::new_for_statement(
+          span,
+          Some(init),
+          Some(test),
+          Some(update),
+          self.block_statement(span, loop_sink),
+          &self.builder,
+        ));
+      },
+      _ => return None,
+    }
+    Some(self.ident_expr(span, &result))
   }
 
   /// A call whose callee resolution classified as a constructor is a
   /// construction; anything else is a plain JavaScript call.
   fn lower_call_or_construct(
     &mut self,
+    id: ExprId,
     callee: ExprId,
     args: &[CallArg],
-    span: Span,
     body: &Body,
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
+    let span = span_of(map.expr_range(id));
     // `panic(…)`/`unreachable(…)`: a throw statement into the sink, with
     // a placeholder value that statement contexts discard (the throw
     // never returns to it).
@@ -4640,7 +6048,48 @@ impl<'a> Emitter<'a> {
       return self.undefined_expr(span);
     }
     if let Some(target) = self.ctor_of_expr(callee).cloned() {
-      self.lower_construct(&target, args, span, body, map, sink)
+      self.lower_construct(
+        ConstructParts {
+          target: &target,
+          args,
+          span,
+          call_id: Some(id),
+        },
+        body,
+        map,
+        sink,
+      )
+    } else if let Some(Expr::Member { object, name }) = body.exprs.get(callee.index()).cloned()
+      && self.intrinsic_calls.contains_key(&id.0)
+    {
+      self.lower_intrinsic(
+        IntrinsicParts {
+          id,
+          object,
+          name: &name,
+          args,
+          span,
+        },
+        body,
+        map,
+        sink,
+      )
+    } else if let Some(Expr::Member { object, name }) = body.exprs.get(callee.index()).cloned()
+      && self.special_member_payload(body, callee).is_some()
+    {
+      self
+        .lower_special_option_member(
+          SpecialParts {
+            object,
+            name: &name,
+            args,
+            span,
+          },
+          body,
+          map,
+          sink,
+        )
+        .expect("special member checked above")
     } else {
       let callee = self.lower_expr(body, map, callee, sink);
       let arguments = self.lower_call_args(body, map, args, sink, None);
@@ -4666,7 +6115,7 @@ impl<'a> Emitter<'a> {
         let js = self.lookup(name);
         self.ident_expr(span, &js)
       },
-      |target| self.ctor_value(span, &target),
+      |target| self.ctor_value(span, &target, Some(id)),
     )
   }
 
@@ -4716,7 +6165,7 @@ impl<'a> Emitter<'a> {
       Expr::Name(name) => self.lower_name_expr(span, id, &name, sink),
       Expr::Return(_) | Expr::Break | Expr::Continue => self.lower_never_expr(body, map, id, sink),
       Expr::Path(_) => match self.expr_resolved.get(&id.0).cloned() {
-        Some(ResolvedExpr::Constructor(target)) => self.ctor_value(span, &target),
+        Some(ResolvedExpr::Constructor(target)) => self.ctor_value(span, &target, Some(id)),
         Some(ResolvedExpr::Number(name)) => self.ident_expr(span, &name),
         // Unclassified paths (and `Never`, which never applies to a `::`
         // path) carry a diagnostic; emission never runs.
@@ -4728,7 +6177,7 @@ impl<'a> Emitter<'a> {
       Expr::NumberLiteral(raw) => self.lower_number(span, &raw),
       Expr::Member { object, name } => {
         if let Some(target) = self.ctor_of_expr(id).cloned() {
-          return self.ctor_value(span, &target);
+          return self.ctor_value(span, &target, Some(id));
         }
         let object_expr = self.lower_expr(body, map, object, sink);
         let property = IdentifierName::new(span, self.ident(&name), &self.builder);
@@ -4740,7 +6189,7 @@ impl<'a> Emitter<'a> {
         Expression::new_computed_member_expression(span, object, index, false, &self.builder)
       },
       Expr::Call { callee, args, .. } =>
-        self.lower_call_or_construct(callee, &args, span, body, map, sink),
+        self.lower_call_or_construct(id, callee, &args, body, map, sink),
       Expr::Match { .. } => {
         let temp = self.fresh_temp();
         sink.push(self.declare_temp(span, &temp));
@@ -4748,7 +6197,7 @@ impl<'a> Emitter<'a> {
         self.ident_expr(span, &temp)
       },
       Expr::Try(argument) => self.lower_try(argument, span, body, map, sink),
-      Expr::Propagate(argument) => self.lower_propagate(argument, span, body, map, sink),
+      Expr::Propagate(argument) => self.lower_propagate(id, argument, span, body, map, sink),
       Expr::Await(argument) => self.lower_await(argument, span, body, map, sink),
       Expr::New { callee, args } => {
         let callee = self.lower_expr(body, map, callee, sink);

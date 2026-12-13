@@ -1,0 +1,153 @@
+fn describe2(opt: Option<Option<Int>>) -> String = match opt {
+  Some(None) => 'some-none'
+  Some(Some(value)) => 'some-some {value}'
+  None => 'none'
+}
+
+fn describe3(opt: Option<Option<Option<Int>>>) -> String = match opt {
+  Some(Some(None)) => 'some-some-none'
+  Some(Some(Some(value))) => 'some-some-some {value}'
+  Some(None) => 'some-none'
+  None => 'none'
+}
+
+let nested: Option<Option<Int>> = Some(None)
+console.log(describe2(nested))
+console.log(describe2(None))
+console.log(describe2(Some(Some(7))))
+
+let deep: Option<Option<Option<Int>>> = Some(Some(None))
+console.log(describe3(deep))
+console.log(describe3(Some(Some(Some(9)))))
+console.log(describe3(Some(None)))
+console.log(describe3(None))
+
+fn innerValue(opt: Option<Option<Int>>) -> Int = match opt {
+  Some(Some(value)) => value
+  Some(None) => -1
+  None => -2
+}
+
+console.log(innerValue(Some(None)))
+console.log(innerValue(None))
+console.log(innerValue(Some(Some(4))))
+
+fn viaIfLet(opt: Option<Option<Int>>) -> String {
+  if let Some(inner) = opt {
+    match inner {
+      Some(value) => 'got {value}'
+      None => 'inner none'
+    }
+  } else {
+    'outer none'
+  }
+}
+
+console.log(viaIfLet(Some(None)))
+console.log(viaIfLet(None))
+console.log(viaIfLet(Some(Some(3))))
+
+fn viaLetElse(opt: Option<Option<Int>>) -> String {
+  let Some(inner) = opt else {
+    return 'outer none'
+  }
+  match inner {
+    Some(value) => 'got {value}'
+    None => 'inner none'
+  }
+}
+
+console.log(viaLetElse(Some(None)))
+console.log(viaLetElse(None))
+
+fn unwrapOuter(opt: Option<Option<Int>>) -> Option<Int> = opt?
+
+console.log(unwrapOuter(Some(None)).isNone())
+console.log(unwrapOuter(None).isNone())
+console.log(unwrapOuter(Some(Some(5))).unwrapOr(0))
+
+let unitOpt: Option<()> = Some(())
+let noUnit: Option<()> = None
+console.log(unitOpt.isSome(), noUnit.isSome())
+console.log(match unitOpt {
+  Some(_) => 'unit present'
+  None => 'unit absent'
+})
+
+fn wrap<T>(x: T) -> Option<T> = Some(x)
+
+let wrappedNone: Option<Option<Int>> = wrap(None)
+let wrappedLabel = match wrappedNone {
+  Some(None) => 'wrapped-none'
+  Some(Some(_)) => 'wrapped-some'
+  None => 'wrapped-outer-none'
+}
+console.log(wrappedLabel)
+console.log(wrap(42).unwrapOr(0))
+console.log(wrap(()).isSome())
+
+let table: Map<String, Option<Int>> = new Map()
+table.set('present', None)
+table.set('value', Some(5))
+
+fn lookupLabel(map: Map<String, Option<Int>>, key: String) -> String = match map.get(key) {
+  Some(None) => 'present-none'
+  Some(Some(value)) => 'present {value}'
+  None => 'missing'
+}
+
+console.log(lookupLabel(table, 'present'))
+console.log(lookupLabel(table, 'value'))
+console.log(lookupLabel(table, 'absent'))
+console.log(table.get('present').isSome())
+console.log(table.get('absent').isSome())
+
+fn popLabel(xs: Array<Option<Int>>) -> String = match xs.pop() {
+  Some(None) => 'popped-none'
+  Some(Some(value)) => 'popped {value}'
+  None => 'empty'
+}
+
+console.log(popLabel([None]))
+console.log(popLabel([Some(8)]))
+console.log(popLabel([]))
+
+fn atLabel(xs: Array<Option<Int>>, index: Int) -> String = match xs.at(index) {
+  Some(None) => 'at-none'
+  Some(Some(value)) => 'at {value}'
+  None => 'missing'
+}
+
+console.log(atLabel([None], 0))
+console.log(atLabel([Some(4)], 0))
+console.log(atLabel([], 3))
+
+let boxed: Array<Option<Option<Int>>> = [None, Some(2)].map(Some)
+console.log(match boxed[0] {
+  Some(None) => 'boxed-none'
+  Some(Some(value)) => 'boxed {value}'
+  None => 'boxed-outer-none'
+})
+console.log(match boxed[1] {
+  Some(None) => 'inner-none'
+  Some(Some(value)) => 'inner {value}'
+  None => 'outer-none'
+})
+
+let okNone: Result<Option<Int>, String> = Ok(None)
+console.log(okNone.ok().isSome())
+console.log(match okNone.ok() {
+  Some(None) => 'ok-none'
+  Some(Some(_)) => 'ok-some'
+  None => 'ok-err'
+})
+
+fn findLabel(xs: Array<Option<Int>>) -> String = match xs.find(fn(x) = true) {
+  Some(None) => 'found-none'
+  Some(Some(value)) => 'found {value}'
+  None => 'not-found'
+}
+
+console.log(findLabel([None, Some(1)]))
+console.log(findLabel([Some(2)]))
+console.log(findLabel([]))

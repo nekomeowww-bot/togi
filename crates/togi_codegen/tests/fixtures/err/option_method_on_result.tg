@@ -1,0 +1,2 @@
+fn f(result: Result<Int, String>) -> Bool = result.isSome()
+console.log(f(Ok(1)))

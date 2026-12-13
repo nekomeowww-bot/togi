@@ -364,6 +364,51 @@ impl Type {
     }
   }
 
+  /// Whether a value of this type can be "empty" at runtime
+  /// (`undefined`): an `Option`, `()`, `Unknown`, `Extern`, a type
+  /// parameter, or a union with such a member (ADR-0015). When an
+  /// `Option<T>` wraps a possibly-empty `T`, the empty payload needs
+  /// a `Symbol.for('togi.none:n')` marker instead of `undefined` so
+  /// `Some(None)` stays distinct from `None`.
+  #[must_use]
+  pub fn may_be_empty(&self) -> bool {
+    match self.data() {
+      TypeData::Unit
+      | TypeData::Unknown
+      | TypeData::Extern
+      | TypeData::Var(_)
+      | TypeData::Param { .. } => true,
+      TypeData::Nominal { decl, .. } => decl.module == "core" && decl.name == "Option",
+      TypeData::Union(members) => members.iter().any(Self::may_be_empty),
+      _ => false,
+    }
+  }
+
+  /// The largest `n` for which `Symbol.for('togi.none:n')` can appear
+  /// in an encoded value of this type, or `None` when the depth is
+  /// unbounded (`Unknown`/`Extern`/parameter values can carry a
+  /// marker of any depth from generic code). `Some(0)` means the
+  /// encoding carries no markers at all.
+  #[must_use]
+  pub fn none_marker_max(&self) -> Option<usize> {
+    match self.data() {
+      TypeData::Unknown | TypeData::Extern | TypeData::Var(_) | TypeData::Param { .. } => None,
+      TypeData::Nominal { decl, args, .. } if decl.module == "core" && decl.name == "Option" => {
+        let inner = args.first()?;
+        if inner.may_be_empty() {
+          inner.none_marker_max().map(|max| max + 1)
+        } else {
+          Some(0)
+        }
+      },
+      TypeData::Union(members) => members
+        .iter()
+        .map(Self::none_marker_max)
+        .try_fold(0_usize, |acc, max| max.map(|max| acc.max(max))),
+      _ => Some(0),
+    }
+  }
+
   /// `Result<T, E>`'s `(T, E)`, if this is a `Result`.
   #[must_use]
   pub fn result_args(&self) -> Option<(Self, Self)> {

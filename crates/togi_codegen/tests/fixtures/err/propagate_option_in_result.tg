@@ -1,0 +1,5 @@
+fn f(opt: Option<Int>) -> Result<Int, String> {
+  let value = opt?
+  Ok(value)
+}
+console.log(JSON.stringify(f(None)))

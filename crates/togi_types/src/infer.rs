@@ -11,12 +11,15 @@
 //! `Extern`). Private functions without a return annotation get theirs
 //! inferred per strongly connected component of the module's call
 //! graph; a cyclic component without annotations is
-//! `togi/recursive-inference`. Everything owned by later tickets stays
-//! deliberately permissive this round: `?` by type and its return-type
-//! check, match exhaustiveness, `Option`/`Result` methods, methods on
-//! nominal types, and nested `None` are stopgaps in HIR/codegen (03–05).
-//! An unhandled shape synthesizes `Extern` or a fresh variable, so the
-//! stopgap code keeps compiling exactly as before. `Extern` is
+//! `togi/recursive-inference`. `?` is typed by its operand (with
+//! the return-type check deferred until the enclosing return
+//! settles), `.try` is `Result<T, Unknown>`, `.await` unwraps
+//! `Promise<T>`, and `Option`/`Result` intrinsic methods are
+//! recorded for codegen's inline emission (ticket 04); exhaustive
+//! matches (ticket 03) likewise. Methods on nominal types remain
+//! ticket 05.
+//! An unhandled shape synthesizes `Extern` or a fresh variable.
+//! `Extern` is
 //! assignable to and from everything (the interim JavaScript hole);
 //! `Unknown` accepts any argument but fits nothing else (ADR-0004).
 //!
@@ -138,6 +141,45 @@ pub struct BodyTypes {
   /// Matches over `Extern`/`Unknown` (which require a catch-all arm)
   /// are never listed, so their throw stays.
   pub exhaustive_matches: Vec<ExprId>,
+  /// How each `?` (propagate) expression was typed, by expression:
+  /// codegen emits only the check the operand's type calls for
+  /// (`Option` or `Result`); `Dynamic` (an `Extern`/`Unknown`
+  /// operand) keeps a runtime shape test.
+  pub propagates: Vec<(ExprId, PropagateKind)>,
+  /// The intrinsic `Option`/`Result` method each call expression
+  /// was typed as, by expression. Codegen emits these inline
+  /// (ADR-0014); a call with no entry is an ordinary call.
+  pub intrinsic_calls: Vec<(ExprId, IntrinsicCall)>,
+  /// For a `Some(…)` construction (call or constructor value), the
+  /// payload type `T` of the resulting `Option<T>`: when `T` may be
+  /// empty, codegen wraps an empty payload in the next
+  /// `togi.none:n` marker (ADR-0015).
+  pub some_payloads: Vec<(ExprId, Type)>,
+}
+
+/// Whether a `?` operand is an `Option`, a `Result`, or too opaque
+/// (`Extern`/`Unknown`) to tell statically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PropagateKind {
+  /// `Option<T>` — `None` returns `undefined` from the enclosing
+  /// function.
+  Option,
+  /// `Result<T, E>` — `Err` returns the whole `Err` object.
+  Result,
+  /// An `Extern`/`Unknown` operand: codegen tests the runtime
+  /// shape (null vs a boolean `ok` field).
+  Dynamic,
+}
+
+/// An intrinsic `Option`/`Result` method call (ADR-0024's names in
+/// camelCase), with the receiver kind inference settled on by the
+/// receiver's type.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct IntrinsicCall {
+  /// The method name as written (`.unwrapOr`, `.mapErr`, …).
+  pub method: String,
+  /// `true` for a `Result` receiver, `false` for an `Option`.
+  pub is_result: bool,
 }
 
 impl BodyTypes {
@@ -1232,6 +1274,17 @@ struct ArgRef {
   spread: bool,
 }
 
+/// One deferred `?`-against-return check: `err` is the operand
+/// `Result`'s error type (`None` for an `Option` operand), and
+/// `ret` is the enclosing function's return type as captured while
+/// its body was being checked (a variable that later binds).
+struct PropagateCheck {
+  expr: ExprId,
+  kind: PropagateKind,
+  err: Option<Type>,
+  ret: Type,
+}
+
 struct Checker<'a> {
   db: &'a dyn Db,
   package: Package,
@@ -1251,6 +1304,16 @@ struct Checker<'a> {
   pattern_choices: BTreeMap<PatternId, VariantPatternInfo>,
   /// Matches proven exhaustive over a concrete type.
   exhaustive_matches: BTreeSet<ExprId>,
+  /// How each `?` was typed (see [`BodyTypes::propagates`]).
+  propagates: BTreeMap<ExprId, PropagateKind>,
+  /// `?` checks deferred until the enclosing function's return
+  /// type is known (an inferred return is a variable while the
+  /// body is checked, and only later settles to `Option`/`Result`).
+  propagate_checks: Vec<PropagateCheck>,
+  /// Intrinsic method calls settled by inference.
+  intrinsic_calls: BTreeMap<ExprId, IntrinsicCall>,
+  /// Payload types of `Some(…)` constructions, by expression.
+  some_payloads: BTreeMap<ExprId, Type>,
   /// Usefulness states on the current recursion path (see
   /// [`Checker::useful`]).
   useful_active: std::collections::HashSet<UsefulState>,
@@ -1293,6 +1356,10 @@ impl<'a> Checker<'a> {
       expr_choices: BTreeMap::new(),
       pattern_choices: BTreeMap::new(),
       exhaustive_matches: BTreeSet::new(),
+      propagates: BTreeMap::new(),
+      propagate_checks: Vec::new(),
+      intrinsic_calls: BTreeMap::new(),
+      some_payloads: BTreeMap::new(),
       useful_active: std::collections::HashSet::new(),
       subs: BTreeMap::new(),
       next_var: 0,
@@ -1382,6 +1449,9 @@ impl<'a> Checker<'a> {
         }
       }
     }
+    // Deferred `?` checks run now that inferred return variables
+    // have settled, and before anything is pruned for the result.
+    self.check_propagates();
     if is_function {
       if let Some(ret) = &return_type {
         let pruned = self.prune(ret);
@@ -1450,6 +1520,21 @@ impl<'a> Checker<'a> {
         .map(|(id, info)| (*id, info.clone()))
         .collect(),
       exhaustive_matches: self.exhaustive_matches.iter().copied().collect(),
+      propagates: self
+        .propagates
+        .iter()
+        .map(|(id, kind)| (*id, *kind))
+        .collect(),
+      intrinsic_calls: self
+        .intrinsic_calls
+        .iter()
+        .map(|(id, call)| (*id, call.clone()))
+        .collect(),
+      some_payloads: self
+        .some_payloads
+        .iter()
+        .map(|(id, ty)| (*id, self.prune(ty)))
+        .collect(),
     }
   }
 
@@ -1631,6 +1716,12 @@ impl<'a> Checker<'a> {
     }
     if found.is_unknown() {
       return false;
+    }
+    if expected == found {
+      // Identical types fit trivially — in particular a variable
+      // fits itself, which `bind_var` would refuse as an occurs
+      // cycle (a constructor reusing the expected type's variable).
+      return true;
     }
     match (expected.data(), found.data()) {
       (TypeData::Var(id), _) => {
@@ -2751,6 +2842,13 @@ impl<'a> Checker<'a> {
       };
       let segments = self.path_segments(id);
       let ty = self.constructor_value_type(&target, &segments, expected);
+      if target.kind == ConstructorKind::Some
+        && let TypeData::Function { params, .. } = ty.data()
+        && let Some(payload) = params.first()
+      {
+        let payload = payload.clone();
+        self.some_payloads.insert(id, payload);
+      }
       return (ty, false);
     }
     if let Some(ResolvedExpr::Number(_)) = self.resolved_exprs.get(&id) {
@@ -2817,7 +2915,7 @@ impl<'a> Checker<'a> {
     let result = match expr {
       Expr::Propagate(inner) => {
         let operand = self.infer(*inner, None);
-        (self.propagate_result(&operand), false)
+        (self.propagate_result(id, *inner, &operand), false)
       },
       // ADR-0013: anything thrown becomes the `Unknown` error slot.
       Expr::Try(inner) => {
@@ -3218,7 +3316,9 @@ impl<'a> Checker<'a> {
         let (decl, args) = (decl.clone(), args.clone());
         if decl.module == "core" && decl.name == "Result" {
           return match name {
-            "ok" | "isOk" | "isErr" => Type::bool_(),
+            "isOk" | "isErr" => Type::bool_(),
+            "ok" => Type::option(args.first().cloned().unwrap_or_else(Type::unknown)),
+            "err" => Type::option(args.get(1).cloned().unwrap_or_else(Type::unknown)),
             "value" => args.first().cloned().unwrap_or_else(Type::unknown),
             "error" => args.get(1).cloned().unwrap_or_else(Type::unknown),
             _ => Type::extern_(),
@@ -3545,7 +3645,13 @@ impl<'a> Checker<'a> {
         target
       };
       let segments = self.path_segments(callee);
-      return self.constructor_call(&target, &segments, arg_refs, expected);
+      let result = self.constructor_call(&target, &segments, arg_refs, expected);
+      if target.kind == ConstructorKind::Some
+        && let Some(inner) = result.option_inner()
+      {
+        self.some_payloads.insert(call_id, inner);
+      }
+      return result;
     }
     if let Some(ResolvedExpr::Never(_)) = self.resolved_exprs.get(&callee) {
       for arg in arg_refs {
@@ -3565,6 +3671,11 @@ impl<'a> Checker<'a> {
     // optional trailing arguments may simply be absent.
     if let Some(Expr::Member { object, name }) = self.body.exprs.get(callee.index()).cloned() {
       let object_ty = self.infer(object, None);
+      if let Some(result) =
+        self.apply_intrinsic(call_id, callee, &name, &object_ty, arg_refs, expected)
+      {
+        return result;
+      }
       if let Some(fn_ty) = self.member_function_type(&object_ty, &name) {
         self.expr_types.insert(callee, fn_ty.clone());
         return self.apply_builtin_member(&fn_ty, arg_refs);
@@ -3601,6 +3712,284 @@ impl<'a> Checker<'a> {
       }
     }
     (*ret).clone()
+  }
+
+  /// Infers one argument of an intrinsic method call against its
+  /// expected type; a missing or spread argument infers unchecked.
+  fn intrinsic_arg(&mut self, args: &[ArgRef], index: usize, expected: Option<&Type>) -> Type {
+    match args.get(index) {
+      Some(arg) if !arg.spread => self.infer(arg.expr, expected),
+      Some(arg) => self.infer(arg.expr, None),
+      None => expected.cloned().unwrap_or_else(|| self.fresh()),
+    }
+  }
+
+  /// The payload type an expected `Option`/`Result` would pin for
+  /// a method whose result is an `Option`/`Result` (the `U` in
+  /// `map`/`andThen`), when the call site wrote one.
+  fn expected_inner(&self, expected: Option<&Type>, is_result: bool) -> Option<Type> {
+    let expected = self.resolve(expected?);
+    if is_result {
+      expected.result_args().map(|(ok, _)| ok)
+    } else {
+      expected.option_inner()
+    }
+  }
+
+  /// Types a call to an `Option`/`Result` intrinsic method
+  /// (ADR-0024 names, the spec's list): the receiver's type picks
+  /// the method table, `Option<T>` methods are separate from
+  /// `Result<T, E>` ones, and the call is recorded for codegen's
+  /// inline emission. `None` when the name is no intrinsic, when
+  /// `map` belongs to a collection receiver, or when the receiver
+  /// is `Extern`/`Unknown` (the interim hole: an ordinary member
+  /// call, unchecked). A variable receiver binds to the table the
+  /// method name (or an expected `Option`/`Result` result) calls
+  /// for; an ambiguous method defaults to `Option`, as `?` does.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "receiver classification plus the two method tables' shared framing"
+  )]
+  fn apply_intrinsic(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    name: &str,
+    object_ty: &Type,
+    arg_refs: &[ArgRef],
+    expected: Option<&Type>,
+  ) -> Option<Type> {
+    const ZERO_ARG: [&str; 7] = ["isSome", "isNone", "isOk", "isErr", "ok", "err", "unwrap"];
+    let is_intrinsic = matches!(
+      name,
+      "unwrapOr"
+        | "unwrapOrElse"
+        | "expect"
+        | "map"
+        | "andThen"
+        | "orElse"
+        | "okOr"
+        | "mapErr"
+        | "ok"
+        | "err"
+    ) || ZERO_ARG.contains(&name);
+    if !is_intrinsic {
+      return None;
+    }
+    let pruned = self.resolve(object_ty);
+    let result_only = matches!(name, "isOk" | "isErr" | "ok" | "err" | "mapErr");
+    let option_only = matches!(name, "isSome" | "isNone" | "okOr");
+    let (is_result, ok_ty, err_ty): (bool, Type, Option<Type>) =
+      if let Some(inner) = pruned.option_inner() {
+        (false, inner, None)
+      } else if let Some((ok, err)) = pruned.result_args() {
+        (true, ok, Some(err))
+      } else if matches!(pruned.data(), TypeData::Extern | TypeData::Unknown)
+        || name == "map" && !matches!(pruned.data(), TypeData::Var(_))
+      {
+        // The opaque hole, and `map` on a collection receiver
+        // (an ordinary JavaScript call, handled by the caller).
+        return None;
+      } else if let TypeData::Var(id) = pruned.data() {
+        let id = *id;
+        let from_expected = !result_only
+          && matches!(name, "map" | "andThen" | "orElse")
+          && expected.is_some_and(|ty| self.resolve(ty).result_args().is_some());
+        let ok = self.fresh();
+        if result_only || from_expected {
+          let err = self.fresh();
+          let _ = self.bind_var(id, &Type::result(ok.clone(), err.clone()));
+          (true, ok, Some(err))
+        } else {
+          let _ = self.bind_var(id, &Type::option(ok.clone()));
+          (false, ok, None)
+        }
+      } else {
+        self.issues.push(TypeIssue::new(
+          TYPE_MISMATCH_CODE,
+          format!(
+            "`{name}` is an Option/Result method, found {}",
+            pruned.print_abbreviated()
+          ),
+          IssueAt::Expr(callee),
+        ));
+        for arg in arg_refs {
+          let _ = self.infer(arg.expr, None);
+        }
+        return Some(Type::extern_());
+      };
+    self.intrinsic_calls.insert(call_id, IntrinsicCall {
+      method: name.to_owned(),
+      is_result,
+    });
+    if (option_only && is_result) || (result_only && !is_result) {
+      let (owner, other) = if is_result {
+        ("Result", "an Option")
+      } else {
+        ("Option", "a Result")
+      };
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!("`{name}` is a {owner} method, not {other} value"),
+        IssueAt::Expr(callee),
+      ));
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      return Some(Type::extern_());
+    }
+    let arity = usize::from(!ZERO_ARG.contains(&name));
+    if arg_refs.len() != arity {
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!("expected {arity} arguments, found {}", arg_refs.len()),
+        IssueAt::Expr(call_id),
+      ));
+    }
+    let (param, ret) = if is_result {
+      let err = err_ty.unwrap_or_else(Type::unknown);
+      self.result_intrinsic(name, &ok_ty, &err, arg_refs, expected)
+    } else {
+      self.option_intrinsic(name, &ok_ty, arg_refs, expected)
+    };
+    let params = param.map_or_else(Vec::new, |param| vec![param]);
+    self
+      .expr_types
+      .insert(callee, Type::function(params, ret.clone()));
+    Some(ret)
+  }
+
+  /// The `Option<T>` intrinsic method tables: each arm infers the
+  /// (at most one) argument against the type the method dictates
+  /// and returns the argument type and the result type.
+  fn option_intrinsic(
+    &mut self,
+    name: &str,
+    ok_ty: &Type,
+    arg_refs: &[ArgRef],
+    expected: Option<&Type>,
+  ) -> (Option<Type>, Type) {
+    match name {
+      "unwrapOr" => {
+        self.intrinsic_arg(arg_refs, 0, Some(ok_ty));
+        (Some(ok_ty.clone()), ok_ty.clone())
+      },
+      "unwrapOrElse" => {
+        let fn_ty = Type::function(Vec::new(), ok_ty.clone());
+        self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
+        (Some(fn_ty), ok_ty.clone())
+      },
+      "map" => {
+        let out = self
+          .expected_inner(expected, false)
+          .unwrap_or_else(|| self.fresh());
+        let fn_ty = Type::function(vec![ok_ty.clone()], out.clone());
+        self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
+        (Some(fn_ty), Type::option(out))
+      },
+      "andThen" => {
+        let out = self
+          .expected_inner(expected, false)
+          .unwrap_or_else(|| self.fresh());
+        let fn_ty = Type::function(vec![ok_ty.clone()], Type::option(out.clone()));
+        self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
+        (Some(fn_ty), Type::option(out))
+      },
+      "orElse" => {
+        let fn_ty = Type::function(Vec::new(), Type::option(ok_ty.clone()));
+        self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
+        (Some(fn_ty), Type::option(ok_ty.clone()))
+      },
+      "expect" => {
+        let message = Type::string();
+        self.intrinsic_arg(arg_refs, 0, Some(&message));
+        (Some(message), ok_ty.clone())
+      },
+      "okOr" => {
+        let err = match expected {
+          Some(ty) => self
+            .resolve(ty)
+            .result_args()
+            .map_or_else(|| self.fresh(), |(_, err)| err),
+          None => self.fresh(),
+        };
+        self.intrinsic_arg(arg_refs, 0, Some(&err));
+        (Some(err.clone()), Type::result(ok_ty.clone(), err))
+      },
+      "isSome" | "isNone" => (None, Type::bool_()),
+      _ => (None, ok_ty.clone()),
+    }
+  }
+
+  /// The `Result<T, E>` intrinsic method tables: `map` transforms
+  /// the `Ok` value, `mapErr` the error, `ok`/`err` project to
+  /// `Option`, and the rest mirror `Option`'s payload rules.
+  fn result_intrinsic(
+    &mut self,
+    name: &str,
+    ok_ty: &Type,
+    err_ty: &Type,
+    arg_refs: &[ArgRef],
+    expected: Option<&Type>,
+  ) -> (Option<Type>, Type) {
+    match name {
+      "unwrapOr" => {
+        self.intrinsic_arg(arg_refs, 0, Some(ok_ty));
+        (Some(ok_ty.clone()), ok_ty.clone())
+      },
+      "unwrapOrElse" => {
+        let fn_ty = Type::function(vec![err_ty.clone()], ok_ty.clone());
+        self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
+        (Some(fn_ty), ok_ty.clone())
+      },
+      "map" => {
+        let out = self
+          .expected_inner(expected, true)
+          .unwrap_or_else(|| self.fresh());
+        let fn_ty = Type::function(vec![ok_ty.clone()], out.clone());
+        self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
+        (Some(fn_ty), Type::result(out, err_ty.clone()))
+      },
+      "mapErr" => {
+        let out = expected
+          .and_then(|ty| self.resolve(ty).result_args())
+          .map_or_else(|| self.fresh(), |(_, err)| err);
+        let fn_ty = Type::function(vec![err_ty.clone()], out.clone());
+        self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
+        (Some(fn_ty), Type::result(ok_ty.clone(), out))
+      },
+      "andThen" => {
+        let out = self
+          .expected_inner(expected, true)
+          .unwrap_or_else(|| self.fresh());
+        let fn_ty = Type::function(
+          vec![ok_ty.clone()],
+          Type::result(out.clone(), err_ty.clone()),
+        );
+        self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
+        (Some(fn_ty), Type::result(out, err_ty.clone()))
+      },
+      "orElse" => {
+        let out = expected
+          .and_then(|ty| self.resolve(ty).result_args())
+          .map_or_else(|| self.fresh(), |(_, err)| err);
+        let fn_ty = Type::function(
+          vec![err_ty.clone()],
+          Type::result(ok_ty.clone(), out.clone()),
+        );
+        self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
+        (Some(fn_ty), Type::result(ok_ty.clone(), out))
+      },
+      "expect" => {
+        let message = Type::string();
+        self.intrinsic_arg(arg_refs, 0, Some(&message));
+        (Some(message), ok_ty.clone())
+      },
+      "ok" => (None, Type::option(ok_ty.clone())),
+      "err" => (None, Type::option(err_ty.clone())),
+      "isOk" | "isErr" => (None, Type::bool_()),
+      _ => (None, ok_ty.clone()),
+    }
   }
 
   /// Resolves a turbofish call (`id::<String>(…)`) to its function's
@@ -4055,26 +4444,136 @@ impl<'a> Checker<'a> {
     (result, expected.is_some())
   }
 
-  fn propagate_result(&mut self, operand: &Type) -> Type {
+  /// Types one `?` (propagate) operand and records how codegen
+  /// must emit it: the operand's type decides `Option` vs `Result`
+  /// (an `Extern`/`Unknown` operand stays `Dynamic`), and the
+  /// early return is checked against the enclosing function's
+  /// return type once that settles (see [`Self::check_propagates`]).
+  fn propagate_result(&mut self, at: ExprId, inner: ExprId, operand: &Type) -> Type {
     let pruned = self.resolve(operand);
-    if let Some(inner) = pruned.option_inner() {
-      return inner;
-    }
-    if let Some((ok, _)) = pruned.result_args() {
-      return ok;
-    }
-    if let TypeData::Var(id) = pruned.data() {
-      // An unknown operand is read as an `Option` of a fresh inner type
-      // (the common case this round); the inner variable is distinct
-      // from the operand variable so using the unwrapped value does
-      // not rebind the operand itself.
+    let (result, kind, err) = if let Some(inner) = pruned.option_inner() {
+      (inner, PropagateKind::Option, None)
+    } else if let Some((ok, err)) = pruned.result_args() {
+      (ok, PropagateKind::Result, Some(err))
+    } else if let TypeData::Var(id) = pruned.data() {
+      // An unconstrained operand is read as an `Option` of a fresh
+      // inner type (the common case); the inner variable is
+      // distinct from the operand variable so using the unwrapped
+      // value does not rebind the operand itself.
       let id = *id;
       let inner = self.fresh();
       let option_ty = Type::option(inner.clone());
       let _ = self.bind_var(id, &option_ty);
-      return inner;
+      (inner, PropagateKind::Option, None)
+    } else if matches!(pruned.data(), TypeData::Extern | TypeData::Unknown) {
+      (pruned, PropagateKind::Dynamic, None)
+    } else {
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!(
+          "expected Option or Result, found {}",
+          pruned.print_abbreviated()
+        ),
+        IssueAt::Expr(inner),
+      ));
+      (Type::extern_(), PropagateKind::Dynamic, None)
+    };
+    self.propagates.insert(at, kind);
+    if kind != PropagateKind::Dynamic
+      && let Some(ret) = self.return_stack.last().cloned()
+    {
+      self.propagate_checks.push(PropagateCheck {
+        expr: at,
+        kind,
+        err,
+        ret,
+      });
     }
-    pruned
+    result
+  }
+
+  /// Checks every deferred `?` against the return type its
+  /// enclosing function settled on: an `Option` may only propagate
+  /// out of an `Option`-returning function (an early `return` with
+  /// no value is its `None`), a `Result<T, E>` only out of a
+  /// `Result<_, E>` with the same error type, with a conversion
+  /// hint for the mismatches a one-method fix repairs. An unsettled
+  /// (still a variable), `Extern` or `Unknown` return is the
+  /// interim hole and is not reported.
+  fn check_propagates(&mut self) {
+    for check in std::mem::take(&mut self.propagate_checks) {
+      let ret = self.resolve(&check.ret);
+      self.check_propagate_one(&check, &ret);
+    }
+  }
+
+  fn check_propagate_one(&mut self, check: &PropagateCheck, ret: &Type) {
+    let ret_pruned = self.prune(ret);
+    let shown = ret_pruned.print_abbreviated();
+    let hint = |message: String, issues: &mut Vec<TypeIssue>| {
+      issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        message,
+        IssueAt::Expr(check.expr),
+      ));
+    };
+    match check.kind {
+      PropagateKind::Option => {
+        if ret.option_inner().is_some()
+          || matches!(
+            ret.data(),
+            TypeData::Var(_) | TypeData::Extern | TypeData::Unknown | TypeData::Never
+          )
+        {
+          return;
+        }
+        let convert = if ret.result_args().is_some() {
+          "; convert it first with `.okOr(...)`"
+        } else {
+          ""
+        };
+        hint(
+          format!(
+            "`?` on an Option returns `None` early, so the function must return an Option, found {shown}{convert}"
+          ),
+          &mut self.issues,
+        );
+      },
+      PropagateKind::Result => {
+        if let Some((_, ret_err)) = ret.result_args() {
+          let err = check.err.clone().unwrap_or_else(Type::unknown);
+          if self.assignable_snapshot(&ret_err, &err) {
+            return;
+          }
+          let err_shown = self.prune(&err).print_abbreviated();
+          hint(
+            format!(
+              "`?` on a Result with error type {err_shown} returns its `Err` early, but the function returns {shown}; convert the error with `.mapErr(...)`"
+            ),
+            &mut self.issues,
+          );
+          return;
+        }
+        if matches!(
+          ret.data(),
+          TypeData::Var(_) | TypeData::Extern | TypeData::Unknown | TypeData::Never
+        ) {
+          return;
+        }
+        let convert = if ret.option_inner().is_some() {
+          "; convert it first with `.ok()`"
+        } else {
+          ""
+        };
+        hint(
+          format!(
+            "`?` on a Result returns its `Err` early, so the function must return a Result, found {shown}{convert}"
+          ),
+          &mut self.issues,
+        );
+      },
+      PropagateKind::Dynamic => {},
+    }
   }
 
   fn unary_result(&mut self, op: UnaryOp, operand: &Type, at_id: ExprId) -> Type {

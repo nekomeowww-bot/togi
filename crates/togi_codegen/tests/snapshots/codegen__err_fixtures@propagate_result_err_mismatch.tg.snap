@@ -1,0 +1,14 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn f(result: Result<Int, String>) -> Result<Int, Int> {\n  let value = result?\n  Ok(value)\n}\nconsole.log(JSON.stringify(f(Err('bad'))))\n"
+input_file: crates/togi_codegen/tests/fixtures/err/propagate_result_err_mismatch.tg
+---
+propagate_result_err_mismatch.tg:2:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/type-mismatch: `?` on a Result with error type String returns its `Err` early, but the function returns Result<Int, Int>; convert the error with `.mapErr(...)`
+  
+    1 │ fn f(result: Result<Int, String>) -> Result<Int, Int> {
+  > 2 │   let value = result?
+      │               ^^^^^^^
+    3 │   Ok(value)
+    4 │ }

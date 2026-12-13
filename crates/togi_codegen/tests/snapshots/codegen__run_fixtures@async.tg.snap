@@ -1,6 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn delayed(value: Unknown) = new Promise(fn(resolve) {\n  setTimeout(fn() = resolve(value), 1)\n})\n\nfn failingWith(message: String) = new Promise(fn(resolve, reject) {\n  setTimeout(fn() = reject(message), 1)\n})\n\nfn greet() {\n  let name = delayed('Ada').await\n  'hello {name}'\n}\n\nconsole.log(greet().await)\n\nlet plusOne = fn() = delayed(41).await + 1\n\nconsole.log(plusOne().await)\n\nlet showValue = fn() {\n  let value = delayed('from-closure').await\n  console.log(value)\n}\n\nshowValue().await\n\nlet makeFetcher = fn() = fn() = delayed(7).await\n\nconsole.log(makeFetcher()().await)\n\nfn makeDelayed() = fn() = delayed('sync-fn').await\n\nconsole.log(makeDelayed()().await)\n\nlet topValue = delayed('top-level').await\n\nconsole.log(topValue)\n\nlet settledOk = delayed('fine').await.try\n\nconsole.log(JSON.stringify(settledOk))\n\nlet settledErr = failingWith('boom').await.try\n\nconsole.log(JSON.stringify(settledErr))\n\nfn attempt(ok: Bool) {\n  let pending = if ok { delayed('yes') } else { failingWith('nope') }\n  let value = pending.await.try?\n  'got {value}'\n}\n\nconsole.log(attempt(true).await)\nconsole.log(JSON.stringify(attempt(false).await))\n\nlet wrapped = delayed('rev').try.await\n\nconsole.log(wrapped.ok)\nconsole.log(wrapped.value.await)\n\nfn pick(flag: Bool) {\n  let picked = if flag { delayed('then').await } else { delayed('else').await }\n  picked\n}\n\nconsole.log(pick(true).await)\nconsole.log(pick(false).await)\n\nfn unwrap(result: Unknown) = match result {\n  Ok(value) => value.await\n  Err(error) => 'err {error}'\n  _ => 'unknown'\n}\n\nconsole.log(unwrap(Ok(delayed('matched'))).await)\nconsole.log(unwrap(Err('bad')).await)\n\nfn forward() {\n  console.log(delayed('in-arg').await)\n}\n\nforward().await\n"
+description: "fn delayed(value: Unknown) = new Promise(fn(resolve) {\n  setTimeout(fn() = resolve(value), 1)\n})\n\nfn failingWith(message: String) = new Promise(fn(resolve, reject) {\n  setTimeout(fn() = reject(message), 1)\n})\n\nfn greet() {\n  let name = delayed('Ada').await\n  'hello {name}'\n}\n\nconsole.log(greet().await)\n\nlet plusOne = fn() = delayed(41).await + 1\n\nconsole.log(plusOne().await)\n\nlet showValue = fn() {\n  let value = delayed('from-closure').await\n  console.log(value)\n}\n\nshowValue().await\n\nlet makeFetcher = fn() = fn() = delayed(7).await\n\nconsole.log(makeFetcher()().await)\n\nfn makeDelayed() = fn() = delayed('sync-fn').await\n\nconsole.log(makeDelayed()().await)\n\nlet topValue = delayed('top-level').await\n\nconsole.log(topValue)\n\nlet settledOk = delayed('fine').await.try\n\nconsole.log(JSON.stringify(settledOk))\n\nlet settledErr = failingWith('boom').await.try\n\nconsole.log(JSON.stringify(settledErr))\n\nfn attempt(ok: Bool) -> Unknown {\n  let pending = if ok { delayed('yes') } else { failingWith('nope') }\n  let value = pending.await.try?\n  'got {value}'\n}\n\nconsole.log(attempt(true).await)\nconsole.log(JSON.stringify(attempt(false).await))\n\nlet wrapped = delayed('rev').try.await\n\nconsole.log(wrapped.ok)\nconsole.log(wrapped.value.await)\n\nfn pick(flag: Bool) {\n  let picked = if flag { delayed('then').await } else { delayed('else').await }\n  picked\n}\n\nconsole.log(pick(true).await)\nconsole.log(pick(false).await)\n\nfn unwrap(result: Unknown) = match result {\n  Ok(value) => value.await\n  Err(error) => 'err {error}'\n  _ => 'unknown'\n}\n\nconsole.log(unwrap(Ok(delayed('matched'))).await)\nconsole.log(unwrap(Err('bad')).await)\n\nfn forward() {\n  console.log(delayed('in-arg').await)\n}\n\nforward().await\n"
 input_file: crates/togi_codegen/tests/fixtures/run/async.tg
 ---
 ## JavaScript
@@ -78,13 +78,10 @@ async function attempt(ok) {
       error: _t6
     };
   }
-  if (_t5 == null) {
-    return;
-  }
-  if (typeof _t5 === 'object' && _t5 != null && typeof _t5.ok === 'boolean' && _t5.ok === false) {
+  if (_t5.ok === false) {
     return _t5;
   }
-  _t4 = typeof _t5 === 'object' && _t5 != null && typeof _t5.ok === 'boolean' ? _t5.value : _t5;
+  _t4 = _t5.value;
   const value = _t4;
   return `got ${value}`;
 }
