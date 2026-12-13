@@ -1,0 +1,20 @@
+---
+source: crates/togi_types/tests/types_dump.rs
+description: "// Pattern parameters (ticket 02): annotated tuple/record params on\n// named functions and closures taking their types from the expected\n// function type.\nfn addPair((a, b): (Int, Int)) -> Int = a + b\n\nfn greet({ name }: { name: String }) -> String = 'hi {name}'\n\nfn nested(((a, b), { label }): ((Int, Int), { label: String })) -> String =\n  '{label}: {a + b}'\n\nlet sumPair: fn((Int, Int)) -> Int = ((a, b)) => a + b\n\nlet nameOf: fn({ name: String }) -> String = ({ name }) => name\n\nexport fn demo() -> Int = addPair((19, 23)) + sumPair((1, 1))\n"
+input_file: crates/togi_types/tests/fixtures/types/pattern_parameters.tg
+---
+fn addPair((a, b): (Int, Int)) -> Int
+  let a: Int
+  let b: Int
+fn greet({ name }: { name: String }) -> String
+  let name: String
+fn nested(((a, b), { label }): ((Int, Int), { label: String })) -> String
+  let a: Int
+  let b: Int
+  let label: String
+let a: Int
+let b: Int
+let sumPair: fn((Int, Int)) -> Int
+let name: String
+let nameOf: fn({ name: String }) -> String
+fn demo() -> Int

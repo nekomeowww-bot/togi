@@ -111,13 +111,17 @@ impl TypeIssue {
 /// One lowered function parameter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ParamSig {
-  /// The parameter name.
+  /// The parameter name (a fresh `$param<index>` placeholder for a
+  /// pattern parameter; see `togi_hir::Param`).
   pub name: String,
   /// Its annotation, lowered; `None` when the parameter is unannotated
   /// (a `togi/missing-annotation` issue is recorded alongside).
   pub ty: Option<Type>,
   /// Whether declared `mut`.
   pub mutable: bool,
+  /// The written pattern text for a pattern parameter (diagnostics and
+  /// dumps); `None` for a plain name.
+  pub pattern_text: Option<String>,
 }
 
 /// A lowered function signature.
@@ -340,19 +344,26 @@ pub fn item_signature(
       }
     }
     if ty.is_none() && param.name != "self" {
-      issues.push(TypeIssue::new(
-        MISSING_ANNOTATION_CODE,
-        format!(
-          "parameter `{}` needs a type annotation (write `{}: <type>`)",
-          param.name, param.name
-        ),
-        at_param,
-      ));
+      let message = param.pattern_text.as_ref().map_or_else(
+        || {
+          format!(
+            "parameter `{}` needs a type annotation (write `{}: <type>`)",
+            param.name, param.name
+          )
+        },
+        |pattern| {
+          format!(
+            "parameter pattern `{pattern}` needs a type annotation (write `{pattern}: <type>`)"
+          )
+        },
+      );
+      issues.push(TypeIssue::new(MISSING_ANNOTATION_CODE, message, at_param));
     }
     params.push(ParamSig {
       name: param.name.clone(),
       ty,
       mutable: param.mutable,
+      pattern_text: param.pattern_text.clone(),
     });
   }
   let return_type = fn_item

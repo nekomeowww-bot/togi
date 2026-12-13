@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_elements.tgx
         0: L_PAREN@11..12 "(" [] []
         1: TOGI_PARAMETER_LIST@12..16
           0: TOGI_PARAMETER@12..16
-            0: TOGI_NAME@12..16
-              0: IDENT@12..16 "name" [] []
+            0: TOGI_IDENTIFIER_PATTERN@12..16
+              0: (empty)
+              1: TOGI_NAME@12..16
+                0: IDENT@12..16 "name" [] []
             1: (empty)
         2: R_PAREN@16..18 ")" [] [Whitespace(" ")]
       7: (empty)

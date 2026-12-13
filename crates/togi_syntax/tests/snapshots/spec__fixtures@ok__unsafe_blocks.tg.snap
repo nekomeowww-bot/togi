@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
         0: L_PAREN@9..10 "(" [] []
         1: TOGI_PARAMETER_LIST@10..17
           0: TOGI_PARAMETER@10..17
-            0: TOGI_NAME@10..17
-              0: IDENT@10..17 "jsArray" [] []
+            0: TOGI_IDENTIFIER_PATTERN@10..17
+              0: (empty)
+              1: TOGI_NAME@10..17
+                0: IDENT@10..17 "jsArray" [] []
             1: (empty)
         2: R_PAREN@17..19 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -64,8 +66,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
         0: L_PAREN@72..73 "(" [] []
         1: TOGI_PARAMETER_LIST@73..80
           0: TOGI_PARAMETER@73..80
-            0: TOGI_NAME@73..80
-              0: IDENT@73..80 "jsArray" [] []
+            0: TOGI_IDENTIFIER_PATTERN@73..80
+              0: (empty)
+              1: TOGI_NAME@73..80
+                0: IDENT@73..80 "jsArray" [] []
             1: (empty)
         2: R_PAREN@80..82 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -141,8 +145,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
         0: L_PAREN@255..256 "(" [] []
         1: TOGI_PARAMETER_LIST@256..261
           0: TOGI_PARAMETER@256..261
-            0: TOGI_NAME@256..261
-              0: IDENT@256..261 "value" [] []
+            0: TOGI_IDENTIFIER_PATTERN@256..261
+              0: (empty)
+              1: TOGI_NAME@256..261
+                0: IDENT@256..261 "value" [] []
             1: (empty)
         2: R_PAREN@261..263 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -181,8 +187,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
         0: L_PAREN@298..299 "(" [] []
         1: TOGI_PARAMETER_LIST@299..306
           0: TOGI_PARAMETER@299..306
-            0: TOGI_NAME@299..306
-              0: IDENT@299..306 "jsArray" [] []
+            0: TOGI_IDENTIFIER_PATTERN@299..306
+              0: (empty)
+              1: TOGI_NAME@299..306
+                0: IDENT@299..306 "jsArray" [] []
             1: (empty)
         2: R_PAREN@306..308 ")" [] [Whitespace(" ")]
       7: (empty)

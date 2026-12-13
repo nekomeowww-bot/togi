@@ -1,0 +1,11 @@
+// A local `fn` captures like a closure (ADR-0006): it may read an
+// outer `let mut` but not rebind it.
+fn demo() -> Int {
+  let mut count = 0
+  fn bump() -> Int {
+    count = count + 1
+    count
+  }
+  bump()
+}
+console.log(demo())

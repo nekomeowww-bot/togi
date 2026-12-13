@@ -1872,6 +1872,7 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
     let range = map.param_ranges.get(index).copied();
     resolver.bind_with_range(&param.name, param.mutable, range);
   }
+  resolver.hoist_local_fns(&body.statements);
   for statement in &body.statements {
     resolver.statement(statement);
   }
@@ -2681,8 +2682,23 @@ impl Resolver<'_> {
     );
   }
 
+  /// Pre-binds a block's local `fn` names (ticket 04): they are
+  /// hoisted within the block, callable before their line and
+  /// mutually recursive with siblings.
+  fn hoist_local_fns(&mut self, statements: &[Statement]) {
+    for statement in statements {
+      if let Statement::LocalFn { name, .. } = statement {
+        self.bind_with_range(name, false, None);
+      }
+    }
+  }
+
   fn statement(&mut self, statement: &Statement) {
     match statement {
+      Statement::LocalFn { definition, .. } => {
+        let definition = *definition;
+        self.expr(definition);
+      },
       Statement::Let {
         pattern,
         init,
@@ -3299,6 +3315,7 @@ impl Resolver<'_> {
 
   fn block_expr(&mut self, statements: &[Statement], tail: Option<ExprId>) {
     self.push_scope();
+    self.hoist_local_fns(statements);
     for statement in statements {
       self.statement(statement);
     }

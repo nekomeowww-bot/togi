@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/for_loops.tg
         0: L_PAREN@8..9 "(" [] []
         1: TOGI_PARAMETER_LIST@9..11
           0: TOGI_PARAMETER@9..11
-            0: TOGI_NAME@9..11
-              0: IDENT@9..11 "xs" [] []
+            0: TOGI_IDENTIFIER_PATTERN@9..11
+              0: (empty)
+              1: TOGI_NAME@9..11
+                0: IDENT@9..11 "xs" [] []
             1: (empty)
         2: R_PAREN@11..13 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -93,8 +95,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/for_loops.tg
         0: L_PAREN@93..94 "(" [] []
         1: TOGI_PARAMETER_LIST@94..99
           0: TOGI_PARAMETER@94..99
-            0: TOGI_NAME@94..99
-              0: IDENT@94..99 "pairs" [] []
+            0: TOGI_IDENTIFIER_PATTERN@94..99
+              0: (empty)
+              1: TOGI_NAME@94..99
+                0: IDENT@94..99 "pairs" [] []
             1: (empty)
         2: R_PAREN@99..101 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -177,8 +181,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/for_loops.tg
         0: L_PAREN@202..203 "(" [] []
         1: TOGI_PARAMETER_LIST@203..204
           0: TOGI_PARAMETER@203..204
-            0: TOGI_NAME@203..204
-              0: IDENT@203..204 "n" [] []
+            0: TOGI_IDENTIFIER_PATTERN@203..204
+              0: (empty)
+              1: TOGI_NAME@203..204
+                0: IDENT@203..204 "n" [] []
             1: (empty)
         2: R_PAREN@204..206 ")" [] [Whitespace(" ")]
       7: (empty)

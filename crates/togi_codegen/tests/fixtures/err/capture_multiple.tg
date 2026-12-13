@@ -1,0 +1,4 @@
+// At most one capture hole per call (togi/multiple-captures).
+fn add(a: Int, b: Int) -> Int = a + b
+let f = add(_, _)
+console.log(f(1))

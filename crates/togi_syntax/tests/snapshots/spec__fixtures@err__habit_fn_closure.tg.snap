@@ -29,8 +29,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_fn_closure.tg
             0: L_PAREN@17..18 "(" [] []
             1: TOGI_PARAMETER_LIST@18..19
               0: TOGI_PARAMETER@18..19
-                0: TOGI_NAME@18..19
-                  0: IDENT@18..19 "x" [] []
+                0: TOGI_IDENTIFIER_PATTERN@18..19
+                  0: (empty)
+                  1: TOGI_NAME@18..19
+                    0: IDENT@18..19 "x" [] []
                 1: (empty)
             2: R_PAREN@19..21 ")" [] [Whitespace(" ")]
           2: (empty)
@@ -70,8 +72,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_fn_closure.tg
             0: L_PAREN@44..45 "(" [] []
             1: TOGI_PARAMETER_LIST@45..51
               0: TOGI_PARAMETER@45..51
-                0: TOGI_NAME@45..46
-                  0: IDENT@45..46 "x" [] []
+                0: TOGI_IDENTIFIER_PATTERN@45..46
+                  0: (empty)
+                  1: TOGI_NAME@45..46
+                    0: IDENT@45..46 "x" [] []
                 1: TOGI_TYPE_ANNOTATION@46..51
                   0: COLON@46..48 ":" [] [Whitespace(" ")]
                   1: TOGI_REFERENCE_TYPE@48..51
@@ -123,8 +127,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_fn_closure.tg
             0: L_PAREN@84..85 "(" [] []
             1: TOGI_PARAMETER_LIST@85..86
               0: TOGI_PARAMETER@85..86
-                0: TOGI_NAME@85..86
-                  0: IDENT@85..86 "y" [] []
+                0: TOGI_IDENTIFIER_PATTERN@85..86
+                  0: (empty)
+                  1: TOGI_NAME@85..86
+                    0: IDENT@85..86 "y" [] []
                 1: (empty)
             2: R_PAREN@86..88 ")" [] [Whitespace(" ")]
           2: (empty)
@@ -197,8 +203,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_fn_closure.tg
             0: L_PAREN@137..138 "(" [] []
             1: TOGI_PARAMETER_LIST@138..139
               0: TOGI_PARAMETER@138..139
-                0: TOGI_NAME@138..139
-                  0: IDENT@138..139 "x" [] []
+                0: TOGI_IDENTIFIER_PATTERN@138..139
+                  0: (empty)
+                  1: TOGI_NAME@138..139
+                    0: IDENT@138..139 "x" [] []
                 1: (empty)
             2: R_PAREN@139..141 ")" [] [Whitespace(" ")]
           2: (empty)

@@ -30,6 +30,7 @@ use super::{
   parse_block,
   parse_contract_clauses,
   parse_name,
+  parse_parameter,
   parse_parameters,
   parse_type_annotation,
   pattern::parse_pattern,
@@ -727,6 +728,7 @@ fn parse_primary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
     IDENT if p.cur_text() == "null" => parse_null_habit(p),
     T![/] => parse_regex_habit(p),
     IDENT if p.lookahead(1) == T![=>] => parse_arrow_closure_ident(p),
+    T![mut] if p.lookahead(1) == IDENT && p.lookahead(2) == T![=>] => parse_arrow_closure_ident(p),
     IDENT | T![self] => parse_path(p),
     T!['('] if arrow_parameters_ahead(p) => parse_arrow_closure_parameters(p),
     T!['('] => parse_parenthesized_or_tuple(p),
@@ -1821,9 +1823,9 @@ fn arrow_parameters_ahead(p: &mut TogiParser) -> bool {
 /// left of `=>` is a pattern instead, so arms never reach this rule.
 fn parse_arrow_closure_ident(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
-  let parameter = p.start();
-  parse_name(p).ok();
-  parameter.complete(p, TOGI_PARAMETER);
+  // One bare parameter (`x => …`, `mut x => …`): the full parameter rule,
+  // so a bare `mut` binds like a parenthesized one.
+  let _ = parse_parameter(p);
   let arrow_range = p.cur_range();
   p.bump(T![=>]);
   parse_arm_body(p, arrow_range);

@@ -131,8 +131,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/attributes.tg
         0: L_PAREN@279..280 "(" [] []
         1: TOGI_PARAMETER_LIST@280..287
           0: TOGI_PARAMETER@280..287
-            0: TOGI_NAME@280..282
-              0: IDENT@280..282 "id" [] []
+            0: TOGI_IDENTIFIER_PATTERN@280..282
+              0: (empty)
+              1: TOGI_NAME@280..282
+                0: IDENT@280..282 "id" [] []
             1: TOGI_TYPE_ANNOTATION@282..287
               0: COLON@282..284 ":" [] [Whitespace(" ")]
               1: TOGI_REFERENCE_TYPE@284..287

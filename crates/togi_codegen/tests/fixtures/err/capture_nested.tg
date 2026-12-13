@@ -1,0 +1,5 @@
+// A capture hole must be a whole direct argument: nested in an
+// array or under a spread it keeps the ordinary `_` error.
+fn add(a: Int, b: Int) -> Int = a + b
+let f = add([_], 1)
+let g = add(..._, 1)

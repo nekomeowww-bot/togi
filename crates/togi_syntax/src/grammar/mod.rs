@@ -17,6 +17,7 @@ use biome_parser::{
   parse_recovery::{ParseRecoveryTokenSet, RecoveryError, RecoveryResult},
   parsed_syntax::ParsedSyntax::{self, Absent, Present},
   token_set,
+  token_source::TokenSource,
 };
 use biome_rowan::TextRange;
 
@@ -1133,18 +1134,19 @@ fn parse_parameters(p: &mut TogiParser) {
 }
 
 fn parse_parameter(p: &mut TogiParser) -> ParsedSyntax {
-  if !p.at(IDENT) && !p.at(T![self]) {
-    return Absent;
-  }
   let m = p.start();
   if p.at(T![self]) {
-    // `self` is a keyword token; a parameter name is an identifier node, so
-    // the token is remapped, as member names after `.` already are.
+    // `self` stays a name (a method's receiver is never a pattern): it is
+    // an identifier pattern whose name token is the remapped `self`
+    // keyword, as member names after `.` already are.
+    let pattern = p.start();
     let name = p.start();
     p.bump_remap(IDENT);
     name.complete(p, TOGI_NAME);
-  } else {
-    parse_name(p).ok();
+    pattern.complete(p, TOGI_IDENTIFIER_PATTERN);
+  } else if parse_pattern(p).is_absent() {
+    m.abandon(p);
+    return Absent;
   }
   // `a?: Int` is the TypeScript optional-parameter habit (ADR-0008): the
   // `?` is skipped as trivia and the annotation still parses.
@@ -1279,17 +1281,37 @@ pub fn parse_block(p: &mut TogiParser) -> CompletedMarker {
 
 /// Whether the current token starts a top-level item on a fresh line: the
 /// signature of a missing `}` above a block, where the block's statement
-/// list ends so the following items still parse as items. A closure
-/// statement (`fn(x) = …`) starts with `fn (` and is not an item start.
+/// list ends so the following items still parse as items. A local `fn`
+/// (`fn name(…)`, ticket 04) is a statement inside the block, so a `fn`
+/// ends the list only at column zero — the flush-left shape of the
+/// items after a missing `}` — never when indented as block content.
 fn at_item_line_start(p: &mut TogiParser) -> bool {
   if !p.has_preceding_line_break() {
     return false;
   }
   match p.cur() {
-    T![fn] => p.lookahead(1) == IDENT,
-    T![struct] | T![enum] | T![type] | T![effect] | T![import] | T![export] | T![#] => true,
+    T![fn] => p.lookahead(1) == IDENT && at_column_zero(p),
+    // `export fn` does not end the block: inside a block it is the
+    // local-`fn` diagnostic (ticket 04), handled as a statement.
+    T![export] => p.lookahead(1) != T![fn],
+    T![struct] | T![enum] | T![type] | T![effect] | T![import] | T![#] => true,
     _ => false,
   }
+}
+
+/// Whether the current token is the first thing on its line (no
+/// indentation): how top-level items after a missing `}` present.
+fn at_column_zero(p: &TogiParser) -> bool {
+  let offset = usize::from(p.cur_range().start());
+  let before = &p.source().text()[.. offset.min(p.source().text().len())];
+  before.rsplit('\n').next().is_none_or(str::is_empty)
+}
+
+/// Whether the cursor starts a local `fn` declaration: `fn` plus a plain
+/// name (no method receiver) opening a parameter list or generics. A
+/// `fn (` closure head is an expression, not a declaration.
+fn at_local_fn(p: &mut TogiParser) -> bool {
+  p.at(T![fn]) && p.lookahead(1) == IDENT && (p.lookahead(2) == T!['('] || p.lookahead(2) == T![<])
 }
 
 struct StatementList;
@@ -1340,6 +1362,30 @@ fn parse_statement(p: &mut TogiParser) -> ParsedSyntax {
   // `switch (x) { case … }` is the JavaScript habit for `match` (ADR-0008).
   if p.at(IDENT) && p.cur_text() == "switch" && switch_ahead(p) {
     return Present(parse_switch_habit(p, TOGI_BOGUS_STATEMENT));
+  }
+  // A local `fn` declaration (ticket 04): hoisted within the block. An
+  // `export` before it is diagnosed and dropped by the fix — a local
+  // `fn` is private to its block.
+  if at_local_fn(p) {
+    let m = p.start();
+    return Present(parse_fn_declaration(p, m));
+  }
+  if p.at(T![export]) && p.lookahead(1) == T![fn] {
+    let m = p.start();
+    let range = p.cur_range();
+    p.bump(T![export]);
+    p.error(
+      p.err_builder("a local `fn` cannot be exported", range)
+        .with_hint("drop `export`: a `fn` declared inside a block is private to that block"),
+    );
+    p.add_fix(range, Fix {
+      message: "remove `export`".to_owned(),
+      edits: vec![TextEdit {
+        range,
+        replacement: String::new(),
+      }],
+    });
+    return Present(parse_fn_declaration(p, m));
   }
   match p.cur() {
     T![let] => Present(parse_let_statement(p)),

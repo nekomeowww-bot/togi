@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/if_expressions.tg
         0: L_PAREN@11..12 "(" [] []
         1: TOGI_PARAMETER_LIST@12..13
           0: TOGI_PARAMETER@12..13
-            0: TOGI_NAME@12..13
-              0: IDENT@12..13 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@12..13
+              0: (empty)
+              1: TOGI_NAME@12..13
+                0: IDENT@12..13 "x" [] []
             1: (empty)
         2: R_PAREN@13..15 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -91,8 +93,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/if_expressions.tg
         0: L_PAREN@175..176 "(" [] []
         1: TOGI_PARAMETER_LIST@176..177
           0: TOGI_PARAMETER@176..177
-            0: TOGI_NAME@176..177
-              0: IDENT@176..177 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@176..177
+              0: (empty)
+              1: TOGI_NAME@176..177
+                0: IDENT@176..177 "x" [] []
             1: (empty)
         2: R_PAREN@177..179 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -157,13 +161,17 @@ input_file: crates/togi_syntax/tests/fixtures/ok/if_expressions.tg
         0: L_PAREN@257..258 "(" [] []
         1: TOGI_PARAMETER_LIST@258..271
           0: TOGI_PARAMETER@258..261
-            0: TOGI_NAME@258..261
-              0: IDENT@258..261 "opt" [] []
+            0: TOGI_IDENTIFIER_PATTERN@258..261
+              0: (empty)
+              1: TOGI_NAME@258..261
+                0: IDENT@258..261 "opt" [] []
             1: (empty)
           1: COMMA@261..263 "," [] [Whitespace(" ")]
           2: TOGI_PARAMETER@263..271
-            0: TOGI_NAME@263..271
-              0: IDENT@263..271 "fallback" [] []
+            0: TOGI_IDENTIFIER_PATTERN@263..271
+              0: (empty)
+              1: TOGI_NAME@263..271
+                0: IDENT@263..271 "fallback" [] []
             1: (empty)
         2: R_PAREN@271..273 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -230,8 +238,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/if_expressions.tg
         0: L_PAREN@355..356 "(" [] []
         1: TOGI_PARAMETER_LIST@356..361
           0: TOGI_PARAMETER@356..361
-            0: TOGI_NAME@356..361
-              0: IDENT@356..361 "shape" [] []
+            0: TOGI_IDENTIFIER_PATTERN@356..361
+              0: (empty)
+              1: TOGI_NAME@356..361
+                0: IDENT@356..361 "shape" [] []
             1: (empty)
         2: R_PAREN@361..363 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -288,8 +298,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/if_expressions.tg
         0: L_PAREN@509..510 "(" [] []
         1: TOGI_PARAMETER_LIST@510..511
           0: TOGI_PARAMETER@510..511
-            0: TOGI_NAME@510..511
-              0: IDENT@510..511 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@510..511
+              0: (empty)
+              1: TOGI_NAME@510..511
+                0: IDENT@510..511 "x" [] []
             1: (empty)
         2: R_PAREN@511..513 ")" [] [Whitespace(" ")]
       7: (empty)

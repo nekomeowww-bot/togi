@@ -58,8 +58,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/keyword_path_segments.tg
         0: L_PAREN@125..126 "(" [] []
         1: TOGI_PARAMETER_LIST@126..138
           0: TOGI_PARAMETER@126..138
-            0: TOGI_NAME@126..130
-              0: IDENT@126..130 "text" [] []
+            0: TOGI_IDENTIFIER_PATTERN@126..130
+              0: (empty)
+              1: TOGI_NAME@126..130
+                0: IDENT@126..130 "text" [] []
             1: TOGI_TYPE_ANNOTATION@130..138
               0: COLON@130..132 ":" [] [Whitespace(" ")]
               1: TOGI_REFERENCE_TYPE@132..138
@@ -103,8 +105,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/keyword_path_segments.tg
         0: L_PAREN@168..169 "(" [] []
         1: TOGI_PARAMETER_LIST@169..177
           0: TOGI_PARAMETER@169..177
-            0: TOGI_NAME@169..177
-              0: IDENT@169..177 "children" [] []
+            0: TOGI_IDENTIFIER_PATTERN@169..177
+              0: (empty)
+              1: TOGI_NAME@169..177
+                0: IDENT@169..177 "children" [] []
             1: (empty)
         2: R_PAREN@177..179 ")" [] [Whitespace(" ")]
       7: (empty)

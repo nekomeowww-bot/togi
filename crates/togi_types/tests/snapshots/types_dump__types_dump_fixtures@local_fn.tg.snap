@@ -1,0 +1,8 @@
+---
+source: crates/togi_types/tests/types_dump.rs
+description: "// Local `fn` declarations (ticket 04): hoisted calls, mutual\n// recursion, parameter annotations required, return types inferred\n// when not recursive.\nfn demo() -> Int {\n  let a = fact(5)\n  fn fact(n: Int) -> Int = if n <= 1 { 1 } else { n * fact(n - 1) }\n  fn isEven(n: Int) -> Bool = if n == 0 { true } else { isOdd(n - 1) }\n  fn isOdd(n: Int) -> Bool = if n == 0 { false } else { isEven(n - 1) }\n  fn inc(x: Int) = x + 1\n  a + inc(1) + if isEven(4) { 1 } else { 0 }\n}\n\nexport fn outer() -> Int = demo()\n"
+input_file: crates/togi_types/tests/fixtures/types/local_fn.tg
+---
+fn demo() -> Int
+  let a: Int
+fn outer() -> Int

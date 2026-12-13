@@ -142,10 +142,38 @@ console.log(inc(41))
 console.log(greet('Ada'))
 ```
 
-Parameters are names only. A pattern (see below) cannot be a
-parameter: write `fn f(pair) { let (a, b) = pair ... }` instead.
-There are no optional parameters and no default parameter values
-today.
+A parameter may be a pattern (see Patterns below), not only a name:
+`fn f((a, b): (Int, Int))`, `({ name }) => name`, `mut x`. The
+pattern must match every value of the parameter type — an
+irrefutable pattern — or it is `togi/refutable-parameter`: write a
+plain name and `match` inside instead. A method's `self` stays a
+plain name. A named function still needs an annotation on every
+parameter, pattern or not; a closure takes its pattern's type from
+where it is used. There are no optional parameters and no default
+parameter values today.
+
+```togi build
+fn sumPair((a, b): (Int, Int)) -> Int = a + b
+console.log(sumPair((19, 23)))
+let nameOf = ({ name }) => name
+console.log(nameOf({ name: 'Ada' }))
+```
+
+A call with `_` as a whole argument captures it: `f(a, _)` is a
+one-parameter closure `x => f(a, x)`, as in Gleam. At most one `_`
+per call (`togi/multiple-captures`); it is not nested inside another
+argument, not under a spread, and not in `new`. It works for plain,
+method, qualified and constructor calls, named hole included
+(`Point(x: _, y: 0)`). The closure's parameter type is the hole's
+parameter type. The other arguments are evaluated on each call of
+the closure, not once when it is created: `add(f(), _)` calls `f`
+every time the closure runs.
+
+```togi build
+fn add(a: Int, b: Int) -> Int = a + b
+let inc = add(1, _)
+console.log(inc(41))
+```
 
 Generic parameters use `<T>`: the letter `T` stands for a type that
 the caller chooses.
@@ -156,8 +184,24 @@ console.log(first([1, 2]))
 ```
 
 `return expr` leaves the function early with a value. `return` with
-no value leaves with `()`. A nested `fn` declaration inside a block
-is not allowed; bind a closure with `let` instead.
+no value leaves with `()`.
+
+A `fn` declaration may also appear inside a block. It is hoisted
+within its block — callable before its line and mutually recursive
+with its sibling `fn`s — and captures reads of outer bindings like
+a closure, so it may read an outer `let mut` but not rebind it
+(ADR-0006). The annotation rules are those of a private function:
+parameter types are required, and the return type is inferred
+unless the function is recursive. A local `fn` cannot be exported.
+
+```togi build
+fn demo() -> Int {
+  let a = fact(5)
+  fn fact(n: Int) -> Int = if n <= 1 { 1 } else { n * fact(n - 1) }
+  a
+}
+console.log(demo())
+```
 
 `return`, `break`, and `continue` are also expressions. Their type
 is `Never`: the type with no values, for code that never produces
@@ -696,6 +740,15 @@ be a function name, a call, or a closure.
 fn sub(a: Int, b: Int) = a - b
 console.log(10 |> sub(3))
 console.log([1, 2] |> xs => xs.length)
+```
+
+A pipe can also fill a capture hole (see Functions and closures):
+`x |> f(a, _)` puts `x` in the hole's position and emits the plain
+call `f(a, x)` — no closure is created.
+
+```togi build
+fn sub(a: Int, b: Int) = a - b
+console.log(10 |> sub(_, 3))
 ```
 
 An arrow closure body extends as far as possible, pipes included:
@@ -1369,7 +1422,9 @@ the form (usually with a diagnostic that shows the togi form).
 | Nested `None` (`Some(None)`, matching `Some(None)`, `Map<K, Option<V>>` lookups, a generic `wrap<T>(x: T) -> Option<T>`) | Compiles — a nested absence is stored as `Symbol.for('togi.none:n')` and wrapped/unwrapped inline (ADR-0015, see the `Option` section) |
 | Type checking of togi's own types: parameter annotations required, exported return types required (private returns inferred), mismatches (`togi/type-mismatch`, naming the parameter at a call), record excess/missing fields and unknown field access (`togi/excess-field`, `togi/no-field`), nominal `struct`/`enum` construction and patterns, generics and turbofish, `Int` rules, `==` same-type rule, compile-time `match` exhaustiveness, method resolution, `?` against the return type | Compiles — a violation is a compile error (see Type checking) |
 | Values from JavaScript: JS globals, npm and `node:` imports, and members, calls, indexes, and `new` on such values; `Array`/`String`/`Map`/`Set` members outside the built-in table; `undefined` | Not checked yet — typed `Extern`, the interim hole that ADR-0019's shadow-TypeScript checking closes; `Unknown` is checked strictly (only patterns and type tests narrow it) |
-| Optional or default parameters, patterns as function parameters, nested `fn` declarations in a block | Not syntax |
+| Optional or default parameters | Not syntax |
+| Irrefutable patterns as function parameters (`fn f((a, b): (Int, Int))`); a refutable one is `togi/refutable-parameter` | Compiles |
+| Local `fn` declarations inside a block (hoisted; `export` there is an error) | Compiles |
 | Regular-expression literals, `null` as a value, `throw` statements, `try`/`catch` blocks, `switch`, `typeof`, `===`/`!==`, a unary left operand of `**`, `class`, `impl`, `interface`, macros | Not syntax |
 
 Three limits are worth knowing. First, type checking covers

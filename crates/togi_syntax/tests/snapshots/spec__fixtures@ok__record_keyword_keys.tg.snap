@@ -59,8 +59,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/record_keyword_keys.tg
         0: L_PAREN@63..64 "(" [] []
         1: TOGI_PARAMETER_LIST@64..70
           0: TOGI_PARAMETER@64..70
-            0: TOGI_NAME@64..70
-              0: IDENT@64..70 "canvas" [] []
+            0: TOGI_IDENTIFIER_PATTERN@64..70
+              0: (empty)
+              1: TOGI_NAME@64..70
+                0: IDENT@64..70 "canvas" [] []
             1: (empty)
         2: R_PAREN@70..72 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -101,8 +103,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/record_keyword_keys.tg
         0: L_PAREN@130..131 "(" [] []
         1: TOGI_PARAMETER_LIST@131..135
           0: TOGI_PARAMETER@131..135
-            0: TOGI_NAME@131..135
-              0: IDENT@131..135 "kind" [] []
+            0: TOGI_IDENTIFIER_PATTERN@131..135
+              0: (empty)
+              1: TOGI_NAME@131..135
+                0: IDENT@131..135 "kind" [] []
             1: (empty)
         2: R_PAREN@135..137 ")" [] [Whitespace(" ")]
       7: (empty)

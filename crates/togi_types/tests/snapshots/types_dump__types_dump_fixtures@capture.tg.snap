@@ -1,0 +1,13 @@
+---
+source: crates/togi_types/tests/types_dump.rs
+description: "// Function capture (ticket 03): the closure's parameter type is the\n// hole's parameter type, for plain, method, pipe and constructor calls.\nfn add(a: Int, b: Int) -> Int = a + b\n\nlet inc = add(1, _)\n\nlet plusOne = 41 |> add(1, _)\n\nstruct Point(x: Int, y: Int)\n\nfn Point::addX(self, dx: Int) -> Point = Point(x: self.x + dx, y: self.y)\n\nlet moved = Point(x: 1, y: 2).addX(_)\n\nlet make = Point(x: _, y: 0)\n\nexport fn demo() -> Int = inc(plusOne) + moved(1).x + make(2).y\n"
+input_file: crates/togi_types/tests/fixtures/types/capture.tg
+---
+fn add(a: Int, b: Int) -> Int
+let inc: fn(Int) -> Int
+let plusOne: Int
+struct Point(x: Int, y: Int)
+fn Point::addX(self: Point, dx: Int) -> Point
+let moved: fn(Int) -> Point
+let make: fn(Int) -> Point
+fn demo() -> Int

@@ -1,0 +1,7 @@
+// A recursive local `fn` needs a return type, like a private
+// function (togi/recursive-inference).
+fn demo() -> Int {
+  fn countdown(n: Int) = if n <= 0 { 0 } else { countdown(n - 1) }
+  countdown(3)
+}
+console.log(demo())

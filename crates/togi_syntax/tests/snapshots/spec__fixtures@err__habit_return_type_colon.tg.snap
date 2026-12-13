@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_return_type_colon.tg
         0: L_PAREN@6..7 "(" [] []
         1: TOGI_PARAMETER_LIST@7..21
           0: TOGI_PARAMETER@7..13
-            0: TOGI_NAME@7..8
-              0: IDENT@7..8 "a" [] []
+            0: TOGI_IDENTIFIER_PATTERN@7..8
+              0: (empty)
+              1: TOGI_NAME@7..8
+                0: IDENT@7..8 "a" [] []
             1: TOGI_TYPE_ANNOTATION@8..13
               0: COLON@8..10 ":" [] [Whitespace(" ")]
               1: TOGI_REFERENCE_TYPE@10..13
@@ -29,8 +31,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_return_type_colon.tg
                 1: (empty)
           1: COMMA@13..15 "," [] [Whitespace(" ")]
           2: TOGI_PARAMETER@15..21
-            0: TOGI_NAME@15..16
-              0: IDENT@15..16 "b" [] []
+            0: TOGI_IDENTIFIER_PATTERN@15..16
+              0: (empty)
+              1: TOGI_NAME@15..16
+                0: IDENT@15..16 "b" [] []
             1: TOGI_TYPE_ANNOTATION@16..21
               0: COLON@16..18 ":" [] [Whitespace(" ")]
               1: TOGI_REFERENCE_TYPE@18..21

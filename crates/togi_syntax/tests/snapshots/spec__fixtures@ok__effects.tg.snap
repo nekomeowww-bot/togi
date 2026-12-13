@@ -22,8 +22,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/effects.tg
             0: L_PAREN@50..51 "(" [] []
             1: TOGI_PARAMETER_LIST@51..66
               0: TOGI_PARAMETER@51..66
-                0: TOGI_NAME@51..58
-                  0: IDENT@51..58 "message" [] []
+                0: TOGI_IDENTIFIER_PATTERN@51..58
+                  0: (empty)
+                  1: TOGI_NAME@51..58
+                    0: IDENT@51..58 "message" [] []
                 1: TOGI_TYPE_ANNOTATION@58..66
                   0: COLON@58..60 ":" [] [Whitespace(" ")]
                   1: TOGI_REFERENCE_TYPE@60..66
@@ -55,8 +57,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/effects.tg
             0: L_PAREN@103..104 "(" [] []
             1: TOGI_PARAMETER_LIST@104..118
               0: TOGI_PARAMETER@104..118
-                0: TOGI_NAME@104..110
-                  0: IDENT@104..110 "reason" [] []
+                0: TOGI_IDENTIFIER_PATTERN@104..110
+                  0: (empty)
+                  1: TOGI_NAME@104..110
+                    0: IDENT@104..110 "reason" [] []
                 1: TOGI_TYPE_ANNOTATION@110..118
                   0: COLON@110..112 ":" [] [Whitespace(" ")]
                   1: TOGI_REFERENCE_TYPE@112..118
@@ -89,8 +93,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/effects.tg
             0: L_PAREN@155..156 "(" [] []
             1: TOGI_PARAMETER_LIST@156..167
               0: TOGI_PARAMETER@156..167
-                0: TOGI_NAME@156..159
-                  0: IDENT@156..159 "key" [] []
+                0: TOGI_IDENTIFIER_PATTERN@156..159
+                  0: (empty)
+                  1: TOGI_NAME@156..159
+                    0: IDENT@156..159 "key" [] []
                 1: TOGI_TYPE_ANNOTATION@159..167
                   0: COLON@159..161 ":" [] [Whitespace(" ")]
                   1: TOGI_REFERENCE_TYPE@161..167
@@ -122,8 +128,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/effects.tg
             0: L_PAREN@195..196 "(" [] []
             1: TOGI_PARAMETER_LIST@196..222
               0: TOGI_PARAMETER@196..207
-                0: TOGI_NAME@196..199
-                  0: IDENT@196..199 "key" [] []
+                0: TOGI_IDENTIFIER_PATTERN@196..199
+                  0: (empty)
+                  1: TOGI_NAME@196..199
+                    0: IDENT@196..199 "key" [] []
                 1: TOGI_TYPE_ANNOTATION@199..207
                   0: COLON@199..201 ":" [] [Whitespace(" ")]
                   1: TOGI_REFERENCE_TYPE@201..207
@@ -133,8 +141,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/effects.tg
                     1: (empty)
               1: COMMA@207..209 "," [] [Whitespace(" ")]
               2: TOGI_PARAMETER@209..222
-                0: TOGI_NAME@209..214
-                  0: IDENT@209..214 "value" [] []
+                0: TOGI_IDENTIFIER_PATTERN@209..214
+                  0: (empty)
+                  1: TOGI_NAME@209..214
+                    0: IDENT@209..214 "value" [] []
                 1: TOGI_TYPE_ANNOTATION@214..222
                   0: COLON@214..216 ":" [] [Whitespace(" ")]
                   1: TOGI_REFERENCE_TYPE@216..222
@@ -157,8 +167,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/effects.tg
             0: L_PAREN@244..245 "(" [] []
             1: TOGI_PARAMETER_LIST@245..256
               0: TOGI_PARAMETER@245..256
-                0: TOGI_NAME@245..248
-                  0: IDENT@245..248 "key" [] []
+                0: TOGI_IDENTIFIER_PATTERN@245..248
+                  0: (empty)
+                  1: TOGI_NAME@245..248
+                    0: IDENT@245..248 "key" [] []
                 1: TOGI_TYPE_ANNOTATION@248..256
                   0: COLON@248..250 ":" [] [Whitespace(" ")]
                   1: TOGI_REFERENCE_TYPE@250..256

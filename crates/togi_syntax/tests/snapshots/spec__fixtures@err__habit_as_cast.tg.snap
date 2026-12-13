@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_as_cast.tg
         0: L_PAREN@8..9 "(" [] []
         1: TOGI_PARAMETER_LIST@9..14
           0: TOGI_PARAMETER@9..14
-            0: TOGI_NAME@9..14
-              0: IDENT@9..14 "value" [] []
+            0: TOGI_IDENTIFIER_PATTERN@9..14
+              0: (empty)
+              1: TOGI_NAME@9..14
+                0: IDENT@9..14 "value" [] []
             1: (empty)
         2: R_PAREN@14..16 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -51,8 +53,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_as_cast.tg
         0: L_PAREN@39..40 "(" [] []
         1: TOGI_PARAMETER_LIST@40..45
           0: TOGI_PARAMETER@40..45
-            0: TOGI_NAME@40..45
-              0: IDENT@40..45 "value" [] []
+            0: TOGI_IDENTIFIER_PATTERN@40..45
+              0: (empty)
+              1: TOGI_NAME@40..45
+                0: IDENT@40..45 "value" [] []
             1: (empty)
         2: R_PAREN@45..47 ")" [] [Whitespace(" ")]
       7: (empty)

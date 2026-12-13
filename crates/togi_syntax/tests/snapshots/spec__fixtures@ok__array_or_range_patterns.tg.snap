@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/array_or_range_patterns.tg
         0: L_PAREN@87..88 "(" [] []
         1: TOGI_PARAMETER_LIST@88..92
           0: TOGI_PARAMETER@88..92
-            0: TOGI_NAME@88..92
-              0: IDENT@88..92 "pair" [] []
+            0: TOGI_IDENTIFIER_PATTERN@88..92
+              0: (empty)
+              1: TOGI_NAME@88..92
+                0: IDENT@88..92 "pair" [] []
             1: (empty)
         2: R_PAREN@92..94 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -72,8 +74,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/array_or_range_patterns.tg
         0: L_PAREN@147..148 "(" [] []
         1: TOGI_PARAMETER_LIST@148..150
           0: TOGI_PARAMETER@148..150
-            0: TOGI_NAME@148..150
-              0: IDENT@148..150 "xs" [] []
+            0: TOGI_IDENTIFIER_PATTERN@148..150
+              0: (empty)
+              1: TOGI_NAME@148..150
+                0: IDENT@148..150 "xs" [] []
             1: (empty)
         2: R_PAREN@150..152 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -172,8 +176,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/array_or_range_patterns.tg
         0: L_PAREN@334..335 "(" [] []
         1: TOGI_PARAMETER_LIST@335..336
           0: TOGI_PARAMETER@335..336
-            0: TOGI_NAME@335..336
-              0: IDENT@335..336 "n" [] []
+            0: TOGI_IDENTIFIER_PATTERN@335..336
+              0: (empty)
+              1: TOGI_NAME@335..336
+                0: IDENT@335..336 "n" [] []
             1: (empty)
         2: R_PAREN@336..338 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -253,8 +259,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/array_or_range_patterns.tg
         0: L_PAREN@430..431 "(" [] []
         1: TOGI_PARAMETER_LIST@431..437
           0: TOGI_PARAMETER@431..437
-            0: TOGI_NAME@431..437
-              0: IDENT@431..437 "result" [] []
+            0: TOGI_IDENTIFIER_PATTERN@431..437
+              0: (empty)
+              1: TOGI_NAME@431..437
+                0: IDENT@431..437 "result" [] []
             1: (empty)
         2: R_PAREN@437..439 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -327,8 +335,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/array_or_range_patterns.tg
         0: L_PAREN@572..573 "(" [] []
         1: TOGI_PARAMETER_LIST@573..578
           0: TOGI_PARAMETER@573..578
-            0: TOGI_NAME@573..578
-              0: IDENT@573..578 "table" [] []
+            0: TOGI_IDENTIFIER_PATTERN@573..578
+              0: (empty)
+              1: TOGI_NAME@573..578
+                0: IDENT@573..578 "table" [] []
             1: (empty)
         2: R_PAREN@578..580 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -447,8 +457,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/array_or_range_patterns.tg
         0: L_PAREN@759..760 "(" [] []
         1: TOGI_PARAMETER_LIST@760..762
           0: TOGI_PARAMETER@760..762
-            0: TOGI_NAME@760..762
-              0: IDENT@760..762 "xs" [] []
+            0: TOGI_IDENTIFIER_PATTERN@760..762
+              0: (empty)
+              1: TOGI_NAME@760..762
+                0: IDENT@760..762 "xs" [] []
             1: (empty)
         2: R_PAREN@762..764 ")" [] [Whitespace(" ")]
       7: (empty)

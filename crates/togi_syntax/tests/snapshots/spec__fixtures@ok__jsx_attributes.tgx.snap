@@ -18,13 +18,17 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_attributes.tgx
         0: L_PAREN@7..8 "(" [] []
         1: TOGI_PARAMETER_LIST@8..18
           0: TOGI_PARAMETER@8..11
-            0: TOGI_NAME@8..11
-              0: IDENT@8..11 "url" [] []
+            0: TOGI_IDENTIFIER_PATTERN@8..11
+              0: (empty)
+              1: TOGI_NAME@8..11
+                0: IDENT@8..11 "url" [] []
             1: (empty)
           1: COMMA@11..13 "," [] [Whitespace(" ")]
           2: TOGI_PARAMETER@13..18
-            0: TOGI_NAME@13..18
-              0: IDENT@13..18 "label" [] []
+            0: TOGI_IDENTIFIER_PATTERN@13..18
+              0: (empty)
+              1: TOGI_NAME@13..18
+                0: IDENT@13..18 "label" [] []
             1: (empty)
         2: R_PAREN@18..20 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -93,13 +97,17 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_attributes.tgx
         0: L_PAREN@92..93 "(" [] []
         1: TOGI_PARAMETER_LIST@93..105
           0: TOGI_PARAMETER@93..98
-            0: TOGI_NAME@93..98
-              0: IDENT@93..98 "value" [] []
+            0: TOGI_IDENTIFIER_PATTERN@93..98
+              0: (empty)
+              1: TOGI_NAME@93..98
+                0: IDENT@93..98 "value" [] []
             1: (empty)
           1: COMMA@98..100 "," [] [Whitespace(" ")]
           2: TOGI_PARAMETER@100..105
-            0: TOGI_NAME@100..105
-              0: IDENT@100..105 "props" [] []
+            0: TOGI_IDENTIFIER_PATTERN@100..105
+              0: (empty)
+              1: TOGI_NAME@100..105
+                0: IDENT@100..105 "props" [] []
             1: (empty)
         2: R_PAREN@105..107 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -161,8 +169,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_attributes.tgx
         0: L_PAREN@186..187 "(" [] []
         1: TOGI_PARAMETER_LIST@187..192
           0: TOGI_PARAMETER@187..192
-            0: TOGI_NAME@187..192
-              0: IDENT@187..192 "label" [] []
+            0: TOGI_IDENTIFIER_PATTERN@187..192
+              0: (empty)
+              1: TOGI_NAME@187..192
+                0: IDENT@187..192 "label" [] []
             1: (empty)
         2: R_PAREN@192..194 ")" [] [Whitespace(" ")]
       7: (empty)

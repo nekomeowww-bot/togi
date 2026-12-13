@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
         0: L_PAREN@9..10 "(" [] []
         1: TOGI_PARAMETER_LIST@10..16
           0: TOGI_PARAMETER@10..16
-            0: TOGI_NAME@10..11
-              0: IDENT@10..11 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@10..11
+              0: (empty)
+              1: TOGI_NAME@10..11
+                0: IDENT@10..11 "x" [] []
             1: TOGI_TYPE_ANNOTATION@11..16
               0: COLON@11..13 ":" [] [Whitespace(" ")]
               1: TOGI_REFERENCE_TYPE@13..16
@@ -60,8 +62,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
         0: L_PAREN@41..42 "(" [] []
         1: TOGI_PARAMETER_LIST@42..48
           0: TOGI_PARAMETER@42..48
-            0: TOGI_NAME@42..43
-              0: IDENT@42..43 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@42..43
+              0: (empty)
+              1: TOGI_NAME@42..43
+                0: IDENT@42..43 "x" [] []
             1: TOGI_TYPE_ANNOTATION@43..48
               0: COLON@43..45 ":" [] [Whitespace(" ")]
               1: TOGI_REFERENCE_TYPE@45..48
@@ -105,8 +109,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
         0: L_PAREN@70..71 "(" [] []
         1: TOGI_PARAMETER_LIST@71..124
           0: TOGI_PARAMETER@71..81
-            0: TOGI_NAME@71..76
-              0: IDENT@71..76 "times" [] []
+            0: TOGI_IDENTIFIER_PATTERN@71..76
+              0: (empty)
+              1: TOGI_NAME@71..76
+                0: IDENT@71..76 "times" [] []
             1: TOGI_TYPE_ANNOTATION@76..81
               0: COLON@76..78 ":" [] [Whitespace(" ")]
               1: TOGI_REFERENCE_TYPE@78..81
@@ -116,8 +122,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
                 1: (empty)
           1: COMMA@81..83 "," [] [Whitespace(" ")]
           2: TOGI_PARAMETER@83..124
-            0: TOGI_NAME@83..89
-              0: IDENT@83..89 "action" [] []
+            0: TOGI_IDENTIFIER_PATTERN@83..89
+              0: (empty)
+              1: TOGI_NAME@83..89
+                0: IDENT@83..89 "action" [] []
             1: TOGI_TYPE_ANNOTATION@89..124
               0: COLON@89..91 ":" [] [Whitespace(" ")]
               1: TOGI_FUNCTION_TYPE@91..124
@@ -204,8 +212,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
         0: L_PAREN@180..181 "(" [] []
         1: TOGI_PARAMETER_LIST@181..188
           0: TOGI_PARAMETER@181..188
-            0: TOGI_NAME@181..183
-              0: IDENT@181..183 "id" [] []
+            0: TOGI_IDENTIFIER_PATTERN@181..183
+              0: (empty)
+              1: TOGI_NAME@181..183
+                0: IDENT@181..183 "id" [] []
             1: TOGI_TYPE_ANNOTATION@183..188
               0: COLON@183..185 ":" [] [Whitespace(" ")]
               1: TOGI_REFERENCE_TYPE@185..188
@@ -262,8 +272,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
         0: L_PAREN@252..253 "(" [] []
         1: TOGI_PARAMETER_LIST@253..260
           0: TOGI_PARAMETER@253..260
-            0: TOGI_NAME@253..255
-              0: IDENT@253..255 "id" [] []
+            0: TOGI_IDENTIFIER_PATTERN@253..255
+              0: (empty)
+              1: TOGI_NAME@253..255
+                0: IDENT@253..255 "id" [] []
             1: TOGI_TYPE_ANNOTATION@255..260
               0: COLON@255..257 ":" [] [Whitespace(" ")]
               1: TOGI_REFERENCE_TYPE@257..260
@@ -326,8 +338,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
         0: L_PAREN@324..325 "(" [] []
         1: TOGI_PARAMETER_LIST@325..329
           0: TOGI_PARAMETER@325..329
-            0: TOGI_NAME@325..329
-              0: IDENT@325..329 "self" [] []
+            0: TOGI_IDENTIFIER_PATTERN@325..329
+              0: (empty)
+              1: TOGI_NAME@325..329
+                0: IDENT@325..329 "self" [] []
             1: (empty)
         2: R_PAREN@329..331 ")" [] [Whitespace(" ")]
       7: TOGI_RETURN_TYPE@331..341
@@ -375,8 +389,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
         0: L_PAREN@363..364 "(" [] []
         1: TOGI_PARAMETER_LIST@364..368
           0: TOGI_PARAMETER@364..368
-            0: TOGI_NAME@364..368
-              0: IDENT@364..368 "self" [] []
+            0: TOGI_IDENTIFIER_PATTERN@364..368
+              0: (empty)
+              1: TOGI_NAME@364..368
+                0: IDENT@364..368 "self" [] []
             1: (empty)
         2: R_PAREN@368..370 ")" [] [Whitespace(" ")]
       7: TOGI_RETURN_TYPE@370..377
@@ -404,8 +420,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
         0: L_PAREN@389..390 "(" [] []
         1: TOGI_PARAMETER_LIST@390..396
           0: TOGI_PARAMETER@390..396
-            0: TOGI_NAME@390..391
-              0: IDENT@390..391 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@390..391
+              0: (empty)
+              1: TOGI_NAME@390..391
+                0: IDENT@390..391 "x" [] []
             1: TOGI_TYPE_ANNOTATION@391..396
               0: COLON@391..393 ":" [] [Whitespace(" ")]
               1: TOGI_REFERENCE_TYPE@393..396
@@ -476,8 +494,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
         0: L_PAREN@473..474 "(" [] []
         1: TOGI_PARAMETER_LIST@474..480
           0: TOGI_PARAMETER@474..480
-            0: TOGI_NAME@474..475
-              0: IDENT@474..475 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@474..475
+              0: (empty)
+              1: TOGI_NAME@474..475
+                0: IDENT@474..475 "x" [] []
             1: TOGI_TYPE_ANNOTATION@475..480
               0: COLON@475..477 ":" [] [Whitespace(" ")]
               1: TOGI_REFERENCE_TYPE@477..480
@@ -540,8 +560,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
         0: L_PAREN@541..542 "(" [] []
         1: TOGI_PARAMETER_LIST@542..548
           0: TOGI_PARAMETER@542..548
-            0: TOGI_NAME@542..543
-              0: IDENT@542..543 "f" [] []
+            0: TOGI_IDENTIFIER_PATTERN@542..543
+              0: (empty)
+              1: TOGI_NAME@542..543
+                0: IDENT@542..543 "f" [] []
             1: TOGI_TYPE_ANNOTATION@543..548
               0: COLON@543..545 ":" [] [Whitespace(" ")]
               1: TOGI_REFERENCE_TYPE@545..548
@@ -577,8 +599,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
         0: EQ@568..570 "=" [] [Whitespace(" ")]
         1: TOGI_CLOSURE_EXPRESSION@570..580
           0: TOGI_PARAMETER@570..572
-            0: TOGI_NAME@570..572
-              0: IDENT@570..572 "x" [] [Whitespace(" ")]
+            0: TOGI_IDENTIFIER_PATTERN@570..572
+              0: (empty)
+              1: TOGI_NAME@570..572
+                0: IDENT@570..572 "x" [] [Whitespace(" ")]
             1: (empty)
           1: FAT_ARROW@572..575 "=>" [] [Whitespace(" ")]
           2: TOGI_BINARY_EXPRESSION@575..580

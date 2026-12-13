@@ -1,0 +1,38 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "// Refutable parameter patterns (togi/refutable-parameter): a variant\n// pattern matches only some values of its type.\nfn unbox(Some(x): Option<Int>) -> Int = x\n\nfn head([first, ..rest]: Array<Int>) -> Int = first\n\nlet describe: fn(Option<Int>) -> Int = (Some(x)) => x\n"
+input_file: crates/togi_codegen/tests/fixtures/err/refutable_parameter.tg
+---
+refutable_parameter.tg:3:10 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/refutable-parameter: refutable parameter pattern: a parameter pattern must match every value of its type
+  
+    1 │ // Refutable parameter patterns (togi/refutable-parameter): a variant
+    2 │ // pattern matches only some values of its type.
+  > 3 │ fn unbox(Some(x): Option<Int>) -> Int = x
+      │          ^^^^^^^
+    4 │ 
+    5 │ fn head([first, ..rest]: Array<Int>) -> Int = first
+  
+
+refutable_parameter.tg:5:9 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/refutable-parameter: refutable parameter pattern: a parameter pattern must match every value of its type
+  
+    3 │ fn unbox(Some(x): Option<Int>) -> Int = x
+    4 │ 
+  > 5 │ fn head([first, ..rest]: Array<Int>) -> Int = first
+      │         ^^^^^^^^^^^^^^^
+    6 │ 
+    7 │ let describe: fn(Option<Int>) -> Int = (Some(x)) => x
+  
+
+refutable_parameter.tg:7:41 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/refutable-parameter: refutable parameter pattern: a parameter pattern must match every value of its type
+  
+    5 │ fn head([first, ..rest]: Array<Int>) -> Int = first
+    6 │ 
+  > 7 │ let describe: fn(Option<Int>) -> Int = (Some(x)) => x
+      │                                         ^^^^^^^
+    8 │

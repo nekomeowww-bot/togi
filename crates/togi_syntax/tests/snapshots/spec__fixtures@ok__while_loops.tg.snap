@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/while_loops.tg
         0: L_PAREN@86..87 "(" [] []
         1: TOGI_PARAMETER_LIST@87..92
           0: TOGI_PARAMETER@87..92
-            0: TOGI_NAME@87..92
-              0: IDENT@87..92 "start" [] []
+            0: TOGI_IDENTIFIER_PATTERN@87..92
+              0: (empty)
+              1: TOGI_NAME@87..92
+                0: IDENT@87..92 "start" [] []
             1: (empty)
         2: R_PAREN@92..94 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -87,8 +89,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/while_loops.tg
         0: L_PAREN@161..162 "(" [] []
         1: TOGI_PARAMETER_LIST@162..167
           0: TOGI_PARAMETER@162..167
-            0: TOGI_NAME@162..167
-              0: IDENT@162..167 "items" [] []
+            0: TOGI_IDENTIFIER_PATTERN@162..167
+              0: (empty)
+              1: TOGI_NAME@162..167
+                0: IDENT@162..167 "items" [] []
             1: (empty)
         2: R_PAREN@167..169 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -216,8 +220,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/while_loops.tg
         0: L_PAREN@343..344 "(" [] []
         1: TOGI_PARAMETER_LIST@344..346
           0: TOGI_PARAMETER@344..346
-            0: TOGI_NAME@344..346
-              0: IDENT@344..346 "xs" [] []
+            0: TOGI_IDENTIFIER_PATTERN@344..346
+              0: (empty)
+              1: TOGI_NAME@344..346
+                0: IDENT@344..346 "xs" [] []
             1: (empty)
         2: R_PAREN@346..348 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -283,13 +289,17 @@ input_file: crates/togi_syntax/tests/fixtures/ok/while_loops.tg
         0: L_PAREN@494..495 "(" [] []
         1: TOGI_PARAMETER_LIST@495..515
           0: TOGI_PARAMETER@495..504
-            0: TOGI_NAME@495..504
-              0: IDENT@495..504 "invariant" [] []
+            0: TOGI_IDENTIFIER_PATTERN@495..504
+              0: (empty)
+              1: TOGI_NAME@495..504
+                0: IDENT@495..504 "invariant" [] []
             1: (empty)
           1: COMMA@504..506 "," [] [Whitespace(" ")]
           2: TOGI_PARAMETER@506..515
-            0: TOGI_NAME@506..515
-              0: IDENT@506..515 "decreases" [] []
+            0: TOGI_IDENTIFIER_PATTERN@506..515
+              0: (empty)
+              1: TOGI_NAME@506..515
+                0: IDENT@506..515 "decreases" [] []
             1: (empty)
         2: R_PAREN@515..517 ")" [] [Whitespace(" ")]
       7: (empty)

@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/do_and_spread.tg
         0: L_PAREN@162..163 "(" [] []
         1: TOGI_PARAMETER_LIST@163..168
           0: TOGI_PARAMETER@163..168
-            0: TOGI_NAME@163..168
-              0: IDENT@163..168 "price" [] []
+            0: TOGI_IDENTIFIER_PATTERN@163..168
+              0: (empty)
+              1: TOGI_NAME@163..168
+                0: IDENT@163..168 "price" [] []
             1: (empty)
         2: R_PAREN@168..170 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -144,8 +146,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/do_and_spread.tg
         0: L_PAREN@386..387 "(" [] []
         1: TOGI_PARAMETER_LIST@387..391
           0: TOGI_PARAMETER@387..391
-            0: TOGI_NAME@387..391
-              0: IDENT@387..391 "base" [] []
+            0: TOGI_IDENTIFIER_PATTERN@387..391
+              0: (empty)
+              1: TOGI_NAME@387..391
+                0: IDENT@387..391 "base" [] []
             1: (empty)
         2: R_PAREN@391..393 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -183,8 +187,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/do_and_spread.tg
         0: L_PAREN@422..423 "(" [] []
         1: TOGI_PARAMETER_LIST@423..425
           0: TOGI_PARAMETER@423..425
-            0: TOGI_NAME@423..425
-              0: IDENT@423..425 "xs" [] []
+            0: TOGI_IDENTIFIER_PATTERN@423..425
+              0: (empty)
+              1: TOGI_NAME@423..425
+                0: IDENT@423..425 "xs" [] []
             1: (empty)
         2: R_PAREN@425..427 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -218,8 +224,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/do_and_spread.tg
         0: L_PAREN@452..453 "(" [] []
         1: TOGI_PARAMETER_LIST@453..457
           0: TOGI_PARAMETER@453..457
-            0: TOGI_NAME@453..457
-              0: IDENT@453..457 "args" [] []
+            0: TOGI_IDENTIFIER_PATTERN@453..457
+              0: (empty)
+              1: TOGI_NAME@453..457
+                0: IDENT@453..457 "args" [] []
             1: (empty)
         2: R_PAREN@457..459 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -311,8 +319,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/do_and_spread.tg
             1: TOGI_ARGUMENT_LIST@534..544
               0: TOGI_CLOSURE_EXPRESSION@534..544
                 0: TOGI_PARAMETER@534..536
-                  0: TOGI_NAME@534..536
-                    0: IDENT@534..536 "x" [] [Whitespace(" ")]
+                  0: TOGI_IDENTIFIER_PATTERN@534..536
+                    0: (empty)
+                    1: TOGI_NAME@534..536
+                      0: IDENT@534..536 "x" [] [Whitespace(" ")]
                   1: (empty)
                 1: FAT_ARROW@536..539 "=>" [] [Whitespace(" ")]
                 2: TOGI_BINARY_EXPRESSION@539..544

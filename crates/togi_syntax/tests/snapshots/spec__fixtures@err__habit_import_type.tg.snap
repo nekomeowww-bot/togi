@@ -48,8 +48,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_import_type.tg
         0: L_PAREN@89..90 "(" [] []
         1: TOGI_PARAMETER_LIST@90..95
           0: TOGI_PARAMETER@90..95
-            0: TOGI_NAME@90..95
-              0: IDENT@90..95 "shape" [] []
+            0: TOGI_IDENTIFIER_PATTERN@90..95
+              0: (empty)
+              1: TOGI_NAME@90..95
+                0: IDENT@90..95 "shape" [] []
             1: (empty)
         2: R_PAREN@95..96 ")" [] []
       7: (empty)

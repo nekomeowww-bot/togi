@@ -16,8 +16,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
       3: EQ@140..142 "=" [] [Whitespace(" ")]
       4: TOGI_CLOSURE_EXPRESSION@142..152
         0: TOGI_PARAMETER@142..144
-          0: TOGI_NAME@142..144
-            0: IDENT@142..144 "x" [] [Whitespace(" ")]
+          0: TOGI_IDENTIFIER_PATTERN@142..144
+            0: (empty)
+            1: TOGI_NAME@142..144
+              0: IDENT@142..144 "x" [] [Whitespace(" ")]
           1: (empty)
         1: FAT_ARROW@144..147 "=>" [] [Whitespace(" ")]
         2: TOGI_BINARY_EXPRESSION@147..152
@@ -43,13 +45,17 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
           0: L_PAREN@161..162 "(" [] []
           1: TOGI_PARAMETER_LIST@162..166
             0: TOGI_PARAMETER@162..163
-              0: TOGI_NAME@162..163
-                0: IDENT@162..163 "x" [] []
+              0: TOGI_IDENTIFIER_PATTERN@162..163
+                0: (empty)
+                1: TOGI_NAME@162..163
+                  0: IDENT@162..163 "x" [] []
               1: (empty)
             1: COMMA@163..165 "," [] [Whitespace(" ")]
             2: TOGI_PARAMETER@165..166
-              0: TOGI_NAME@165..166
-                0: IDENT@165..166 "y" [] []
+              0: TOGI_IDENTIFIER_PATTERN@165..166
+                0: (empty)
+                1: TOGI_NAME@165..166
+                  0: IDENT@165..166 "y" [] []
               1: (empty)
           2: R_PAREN@166..168 ")" [] [Whitespace(" ")]
         1: FAT_ARROW@168..171 "=>" [] [Whitespace(" ")]
@@ -79,8 +85,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
           0: L_PAREN@185..186 "(" [] []
           1: TOGI_PARAMETER_LIST@186..192
             0: TOGI_PARAMETER@186..192
-              0: TOGI_NAME@186..187
-                0: IDENT@186..187 "x" [] []
+              0: TOGI_IDENTIFIER_PATTERN@186..187
+                0: (empty)
+                1: TOGI_NAME@186..187
+                  0: IDENT@186..187 "x" [] []
               1: TOGI_TYPE_ANNOTATION@187..192
                 0: COLON@187..189 ":" [] [Whitespace(" ")]
                 1: TOGI_REFERENCE_TYPE@189..192
@@ -127,8 +135,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
       3: EQ@225..227 "=" [] [Whitespace(" ")]
       4: TOGI_CLOSURE_EXPRESSION@227..255
         0: TOGI_PARAMETER@227..229
-          0: TOGI_NAME@227..229
-            0: IDENT@227..229 "x" [] [Whitespace(" ")]
+          0: TOGI_IDENTIFIER_PATTERN@227..229
+            0: (empty)
+            1: TOGI_NAME@227..229
+              0: IDENT@227..229 "x" [] [Whitespace(" ")]
           1: (empty)
         1: FAT_ARROW@229..232 "=>" [] [Whitespace(" ")]
         2: TOGI_BLOCK_EXPRESSION@232..255
@@ -170,14 +180,18 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
       3: EQ@267..269 "=" [] [Whitespace(" ")]
       4: TOGI_CLOSURE_EXPRESSION@269..284
         0: TOGI_PARAMETER@269..271
-          0: TOGI_NAME@269..271
-            0: IDENT@269..271 "x" [] [Whitespace(" ")]
+          0: TOGI_IDENTIFIER_PATTERN@269..271
+            0: (empty)
+            1: TOGI_NAME@269..271
+              0: IDENT@269..271 "x" [] [Whitespace(" ")]
           1: (empty)
         1: FAT_ARROW@271..274 "=>" [] [Whitespace(" ")]
         2: TOGI_CLOSURE_EXPRESSION@274..284
           0: TOGI_PARAMETER@274..276
-            0: TOGI_NAME@274..276
-              0: IDENT@274..276 "y" [] [Whitespace(" ")]
+            0: TOGI_IDENTIFIER_PATTERN@274..276
+              0: (empty)
+              1: TOGI_NAME@274..276
+                0: IDENT@274..276 "y" [] [Whitespace(" ")]
             1: (empty)
           1: FAT_ARROW@276..279 "=>" [] [Whitespace(" ")]
           2: TOGI_BINARY_EXPRESSION@279..284
@@ -224,13 +238,17 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
           0: L_PAREN@317..318 "(" [] []
           1: TOGI_PARAMETER_LIST@318..322
             0: TOGI_PARAMETER@318..319
-              0: TOGI_NAME@318..319
-                0: IDENT@318..319 "x" [] []
+              0: TOGI_IDENTIFIER_PATTERN@318..319
+                0: (empty)
+                1: TOGI_NAME@318..319
+                  0: IDENT@318..319 "x" [] []
               1: (empty)
             1: COMMA@319..321 "," [] [Whitespace(" ")]
             2: TOGI_PARAMETER@321..322
-              0: TOGI_NAME@321..322
-                0: IDENT@321..322 "y" [] []
+              0: TOGI_IDENTIFIER_PATTERN@321..322
+                0: (empty)
+                1: TOGI_NAME@321..322
+                  0: IDENT@321..322 "y" [] []
               1: (empty)
           2: R_PAREN@322..324 ")" [] [Whitespace(" ")]
         1: FAT_ARROW@324..327 "=>" [] [Whitespace(" ")]
@@ -263,8 +281,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
       3: EQ@354..356 "=" [] [Whitespace(" ")]
       4: TOGI_CLOSURE_EXPRESSION@356..374
         0: TOGI_PARAMETER@356..358
-          0: TOGI_NAME@356..358
-            0: IDENT@356..358 "x" [] [Whitespace(" ")]
+          0: TOGI_IDENTIFIER_PATTERN@356..358
+            0: (empty)
+            1: TOGI_NAME@356..358
+              0: IDENT@356..358 "x" [] [Whitespace(" ")]
           1: (empty)
         1: FAT_ARROW@358..361 "=>" [] [Whitespace(" ")]
         2: TOGI_PARENTHESIZED_EXPRESSION@361..374
@@ -294,8 +314,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
       3: EQ@389..391 "=" [] [Whitespace(" ")]
       4: TOGI_CLOSURE_EXPRESSION@391..403
         0: TOGI_PARAMETER@391..393
-          0: TOGI_NAME@391..393
-            0: IDENT@391..393 "x" [] [Whitespace(" ")]
+          0: TOGI_IDENTIFIER_PATTERN@391..393
+            0: (empty)
+            1: TOGI_NAME@391..393
+              0: IDENT@391..393 "x" [] [Whitespace(" ")]
           1: (empty)
         1: FAT_ARROW@393..395 "=>" [] []
         2: TOGI_BINARY_EXPRESSION@395..403
@@ -339,8 +361,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
           1: TOGI_ARGUMENT_LIST@431..441
             0: TOGI_CLOSURE_EXPRESSION@431..441
               0: TOGI_PARAMETER@431..433
-                0: TOGI_NAME@431..433
-                  0: IDENT@431..433 "x" [] [Whitespace(" ")]
+                0: TOGI_IDENTIFIER_PATTERN@431..433
+                  0: (empty)
+                  1: TOGI_NAME@431..433
+                    0: IDENT@431..433 "x" [] [Whitespace(" ")]
                 1: (empty)
               1: FAT_ARROW@433..436 "=>" [] [Whitespace(" ")]
               2: TOGI_BINARY_EXPRESSION@436..441
@@ -367,8 +391,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
           0: L_PAREN@457..458 "(" [] []
           1: TOGI_PARAMETER_LIST@458..475
             0: TOGI_PARAMETER@458..475
-              0: TOGI_NAME@458..459
-                0: IDENT@458..459 "f" [] []
+              0: TOGI_IDENTIFIER_PATTERN@458..459
+                0: (empty)
+                1: TOGI_NAME@458..459
+                  0: IDENT@458..459 "f" [] []
               1: TOGI_TYPE_ANNOTATION@459..475
                 0: COLON@459..461 ":" [] [Whitespace(" ")]
                 1: TOGI_FUNCTION_TYPE@461..475
@@ -418,8 +444,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
           0: L_PAREN@498..499 "(" [] []
           1: TOGI_CLOSURE_EXPRESSION@499..505
             0: TOGI_PARAMETER@499..501
-              0: TOGI_NAME@499..501
-                0: IDENT@499..501 "x" [] [Whitespace(" ")]
+              0: TOGI_IDENTIFIER_PATTERN@499..501
+                0: (empty)
+                1: TOGI_NAME@499..501
+                  0: IDENT@499..501 "x" [] [Whitespace(" ")]
               1: (empty)
             1: FAT_ARROW@501..504 "=>" [] [Whitespace(" ")]
             2: TOGI_PATH_EXPRESSION@504..505
@@ -447,8 +475,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
         0: L_PAREN@518..519 "(" [] []
         1: TOGI_PARAMETER_LIST@519..546
           0: TOGI_PARAMETER@519..546
-            0: TOGI_NAME@519..522
-              0: IDENT@519..522 "opt" [] []
+            0: TOGI_IDENTIFIER_PATTERN@519..522
+              0: (empty)
+              1: TOGI_NAME@519..522
+                0: IDENT@519..522 "opt" [] []
             1: TOGI_TYPE_ANNOTATION@522..546
               0: COLON@522..524 ":" [] [Whitespace(" ")]
               1: TOGI_REFERENCE_TYPE@524..546
@@ -530,8 +560,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
               2: FAT_ARROW@594..597 "=>" [] [Whitespace(" ")]
               3: TOGI_CLOSURE_EXPRESSION@597..606
                 0: TOGI_PARAMETER@597..599
-                  0: TOGI_NAME@597..599
-                    0: IDENT@597..599 "x" [] [Whitespace(" ")]
+                  0: TOGI_IDENTIFIER_PATTERN@597..599
+                    0: (empty)
+                    1: TOGI_NAME@597..599
+                      0: IDENT@597..599 "x" [] [Whitespace(" ")]
                   1: (empty)
                 1: FAT_ARROW@599..602 "=>" [] [Whitespace(" ")]
                 2: TOGI_CALL_EXPRESSION@602..606
@@ -559,8 +591,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
               2: FAT_ARROW@616..619 "=>" [] [Whitespace(" ")]
               3: TOGI_CLOSURE_EXPRESSION@619..625
                 0: TOGI_PARAMETER@619..621
-                  0: TOGI_NAME@619..621
-                    0: IDENT@619..621 "x" [] [Whitespace(" ")]
+                  0: TOGI_IDENTIFIER_PATTERN@619..621
+                    0: (empty)
+                    1: TOGI_NAME@619..621
+                      0: IDENT@619..621 "x" [] [Whitespace(" ")]
                   1: (empty)
                 1: FAT_ARROW@621..624 "=>" [] [Whitespace(" ")]
                 2: TOGI_NUMBER_LITERAL_EXPRESSION@624..625

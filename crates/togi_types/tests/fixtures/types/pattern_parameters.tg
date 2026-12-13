@@ -1,0 +1,15 @@
+// Pattern parameters (ticket 02): annotated tuple/record params on
+// named functions and closures taking their types from the expected
+// function type.
+fn addPair((a, b): (Int, Int)) -> Int = a + b
+
+fn greet({ name }: { name: String }) -> String = 'hi {name}'
+
+fn nested(((a, b), { label }): ((Int, Int), { label: String })) -> String =
+  '{label}: {a + b}'
+
+let sumPair: fn((Int, Int)) -> Int = ((a, b)) => a + b
+
+let nameOf: fn({ name: String }) -> String = ({ name }) => name
+
+export fn demo() -> Int = addPair((19, 23)) + sumPair((1, 1))

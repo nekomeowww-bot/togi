@@ -1,0 +1,15 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "// A recursive local `fn` needs a return type, like a private\n// function (togi/recursive-inference).\nfn demo() -> Int {\n  fn countdown(n: Int) = if n <= 0 { 0 } else { countdown(n - 1) }\n  countdown(3)\n}\nconsole.log(demo())\n"
+input_file: crates/togi_codegen/tests/fixtures/err/local_fn_recursive_no_return.tg
+---
+local_fn_recursive_no_return.tg:4:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/recursive-inference: function `countdown` is recursive and needs a return type
+  
+    2 │ // function (togi/recursive-inference).
+    3 │ fn demo() -> Int {
+  > 4 │   fn countdown(n: Int) = if n <= 0 { 0 } else { countdown(n - 1) }
+      │   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    5 │   countdown(3)
+    6 │ }

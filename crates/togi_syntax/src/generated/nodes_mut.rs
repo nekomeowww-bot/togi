@@ -2277,7 +2277,7 @@ impl TogiOrPattern {
   }
 }
 impl TogiParameter {
-  pub fn with_name(self, element: TogiName) -> Self {
+  pub fn with_pattern(self, element: AnyTogiPattern) -> Self {
     Self::unwrap_cast(
       self
         .syntax

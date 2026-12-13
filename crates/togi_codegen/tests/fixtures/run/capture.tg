@@ -1,0 +1,37 @@
+// Function capture (ADR-0008): `_` as a whole call argument turns
+// the call into a one-parameter closure over a fresh name.
+fn add(a: Int, b: Int) -> Int = a + b
+let inc = add(1, _)
+console.log(inc(41))
+
+fn apply(f: fn(Int) -> Int, v: Int) -> Int = f(v)
+console.log(apply(add(1, _), 41))
+
+// The other arguments evaluate on each call (Gleam's desugaring):
+// `add(bump(), _)` calls `bump` per invocation, not once.
+let mut calls = 0
+fn bump() -> Int {
+  calls = calls + 1
+  calls
+}
+let plusBump = add(bump(), _)
+console.log(plusBump(0))
+console.log(plusBump(0))
+
+// Pipes place the value in the hole (not the first position) and
+// emit the plain call — no closure.
+fn join2(a: String, b: String) -> String = a + b
+console.log('x' |> join2('pre-', _))
+console.log(41 |> add(1, _))
+console.log(21 |> add(_, 21))
+
+struct Point(x: Int, y: Int)
+
+fn Point::addX(self, dx: Int) -> Point = Point(x: self.x + dx, y: self.y)
+
+let moved = Point(x: 1, y: 2).addX(_)
+console.log(JSON.stringify(moved(10)))
+
+// A named-argument hole captures a constructor's field.
+let make = Point(x: _, y: 0)
+console.log(JSON.stringify(make(5)))

@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/newlines.tg
         0: L_PAREN@11..12 "(" [] []
         1: TOGI_PARAMETER_LIST@12..18
           0: TOGI_PARAMETER@12..18
-            0: TOGI_NAME@12..18
-              0: IDENT@12..18 "shapes" [] []
+            0: TOGI_IDENTIFIER_PATTERN@12..18
+              0: (empty)
+              1: TOGI_NAME@12..18
+                0: IDENT@12..18 "shapes" [] []
             1: (empty)
         2: R_PAREN@18..20 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -71,13 +73,17 @@ input_file: crates/togi_syntax/tests/fixtures/ok/newlines.tg
                     0: L_PAREN@70..71 "(" [] []
                     1: TOGI_PARAMETER_LIST@71..80
                       0: TOGI_PARAMETER@71..74
-                        0: TOGI_NAME@71..74
-                          0: IDENT@71..74 "sum" [] []
+                        0: TOGI_IDENTIFIER_PATTERN@71..74
+                          0: (empty)
+                          1: TOGI_NAME@71..74
+                            0: IDENT@71..74 "sum" [] []
                         1: (empty)
                       1: COMMA@74..76 "," [] [Whitespace(" ")]
                       2: TOGI_PARAMETER@76..80
-                        0: TOGI_NAME@76..80
-                          0: IDENT@76..80 "area" [] []
+                        0: TOGI_IDENTIFIER_PATTERN@76..80
+                          0: (empty)
+                          1: TOGI_NAME@76..80
+                            0: IDENT@76..80 "area" [] []
                         1: (empty)
                     2: R_PAREN@80..82 ")" [] [Whitespace(" ")]
                   1: FAT_ARROW@82..85 "=>" [] [Whitespace(" ")]
@@ -106,8 +112,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/newlines.tg
         0: L_PAREN@108..109 "(" [] []
         1: TOGI_PARAMETER_LIST@109..114
           0: TOGI_PARAMETER@109..114
-            0: TOGI_NAME@109..114
-              0: IDENT@109..114 "users" [] []
+            0: TOGI_IDENTIFIER_PATTERN@109..114
+              0: (empty)
+              1: TOGI_NAME@109..114
+                0: IDENT@109..114 "users" [] []
             1: (empty)
         2: R_PAREN@114..116 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -133,8 +141,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/newlines.tg
                 1: TOGI_ARGUMENT_LIST@134..153
                   0: TOGI_CLOSURE_EXPRESSION@134..153
                     0: TOGI_PARAMETER@134..139
-                      0: TOGI_NAME@134..139
-                        0: IDENT@134..139 "user" [] [Whitespace(" ")]
+                      0: TOGI_IDENTIFIER_PATTERN@134..139
+                        0: (empty)
+                        1: TOGI_NAME@134..139
+                          0: IDENT@134..139 "user" [] [Whitespace(" ")]
                       1: (empty)
                     1: FAT_ARROW@139..142 "=>" [] [Whitespace(" ")]
                     2: TOGI_MEMBER_EXPRESSION@142..153
@@ -157,8 +167,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/newlines.tg
             1: TOGI_ARGUMENT_LIST@162..179
               0: TOGI_CLOSURE_EXPRESSION@162..179
                 0: TOGI_PARAMETER@162..167
-                  0: TOGI_NAME@162..167
-                    0: IDENT@162..167 "user" [] [Whitespace(" ")]
+                  0: TOGI_IDENTIFIER_PATTERN@162..167
+                    0: (empty)
+                    1: TOGI_NAME@162..167
+                      0: IDENT@162..167 "user" [] [Whitespace(" ")]
                   1: (empty)
                 1: FAT_ARROW@167..170 "=>" [] [Whitespace(" ")]
                 2: TOGI_MEMBER_EXPRESSION@170..179
@@ -184,13 +196,17 @@ input_file: crates/togi_syntax/tests/fixtures/ok/newlines.tg
         0: L_PAREN@194..195 "(" [] []
         1: TOGI_PARAMETER_LIST@195..199
           0: TOGI_PARAMETER@195..196
-            0: TOGI_NAME@195..196
-              0: IDENT@195..196 "a" [] []
+            0: TOGI_IDENTIFIER_PATTERN@195..196
+              0: (empty)
+              1: TOGI_NAME@195..196
+                0: IDENT@195..196 "a" [] []
             1: (empty)
           1: COMMA@196..198 "," [] [Whitespace(" ")]
           2: TOGI_PARAMETER@198..199
-            0: TOGI_NAME@198..199
-              0: IDENT@198..199 "b" [] []
+            0: TOGI_IDENTIFIER_PATTERN@198..199
+              0: (empty)
+              1: TOGI_NAME@198..199
+                0: IDENT@198..199 "b" [] []
             1: (empty)
         2: R_PAREN@199..201 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -232,8 +248,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/newlines.tg
         0: L_PAREN@309..310 "(" [] []
         1: TOGI_PARAMETER_LIST@310..311
           0: TOGI_PARAMETER@310..311
-            0: TOGI_NAME@310..311
-              0: IDENT@310..311 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@310..311
+              0: (empty)
+              1: TOGI_NAME@310..311
+                0: IDENT@310..311 "x" [] []
             1: (empty)
         2: R_PAREN@311..313 ")" [] [Whitespace(" ")]
       7: (empty)

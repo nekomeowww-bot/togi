@@ -4544,12 +4544,12 @@ impl TogiParameter {
 
   pub fn as_fields(&self) -> TogiParameterFields {
     TogiParameterFields {
-      name: self.name(),
+      pattern: self.pattern(),
       type_annotation: self.type_annotation(),
     }
   }
 
-  pub fn name(&self) -> SyntaxResult<TogiName> {
+  pub fn pattern(&self) -> SyntaxResult<AnyTogiPattern> {
     support::required_node(&self.syntax, 0usize)
   }
 
@@ -4567,7 +4567,7 @@ impl Serialize for TogiParameter {
 }
 #[derive(Serialize)]
 pub struct TogiParameterFields {
-  pub name: SyntaxResult<TogiName>,
+  pub pattern: SyntaxResult<AnyTogiPattern>,
   pub type_annotation: Option<TogiTypeAnnotation>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -7972,6 +7972,7 @@ pub enum AnyTogiStatement {
   TogiBreakStatement(TogiBreakStatement),
   TogiContinueStatement(TogiContinueStatement),
   TogiExpressionStatement(TogiExpressionStatement),
+  TogiFnDeclaration(TogiFnDeclaration),
   TogiForStatement(TogiForStatement),
   TogiLetStatement(TogiLetStatement),
   TogiReturnStatement(TogiReturnStatement),
@@ -8009,6 +8010,13 @@ impl AnyTogiStatement {
   pub fn as_togi_expression_statement(&self) -> Option<&TogiExpressionStatement> {
     match &self {
       AnyTogiStatement::TogiExpressionStatement(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_fn_declaration(&self) -> Option<&TogiFnDeclaration> {
+    match &self {
+      AnyTogiStatement::TogiFnDeclaration(item) => Some(item),
       _ => None,
     }
   }
@@ -12632,7 +12640,7 @@ impl AstNode for TogiParameter {
 impl std::fmt::Debug for TogiParameter {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiParameter")
-      .field("name", &support::DebugSyntaxResult(self.name()))
+      .field("pattern", &support::DebugSyntaxResult(self.pattern()))
       .field(
         "type_annotation",
         &support::DebugOptionalElement(self.type_annotation()),
@@ -17676,6 +17684,11 @@ impl From<TogiExpressionStatement> for AnyTogiStatement {
     AnyTogiStatement::TogiExpressionStatement(node)
   }
 }
+impl From<TogiFnDeclaration> for AnyTogiStatement {
+  fn from(node: TogiFnDeclaration) -> AnyTogiStatement {
+    AnyTogiStatement::TogiFnDeclaration(node)
+  }
+}
 impl From<TogiForStatement> for AnyTogiStatement {
   fn from(node: TogiForStatement) -> AnyTogiStatement {
     AnyTogiStatement::TogiForStatement(node)
@@ -17704,6 +17717,7 @@ impl AstNode for AnyTogiStatement {
     .union(TogiBreakStatement::KIND_SET)
     .union(TogiContinueStatement::KIND_SET)
     .union(TogiExpressionStatement::KIND_SET)
+    .union(TogiFnDeclaration::KIND_SET)
     .union(TogiForStatement::KIND_SET)
     .union(TogiLetStatement::KIND_SET)
     .union(TogiReturnStatement::KIND_SET)
@@ -17717,6 +17731,7 @@ impl AstNode for AnyTogiStatement {
         | TOGI_BREAK_STATEMENT
         | TOGI_CONTINUE_STATEMENT
         | TOGI_EXPRESSION_STATEMENT
+        | TOGI_FN_DECLARATION
         | TOGI_FOR_STATEMENT
         | TOGI_LET_STATEMENT
         | TOGI_RETURN_STATEMENT
@@ -17734,6 +17749,7 @@ impl AstNode for AnyTogiStatement {
         AnyTogiStatement::TogiContinueStatement(TogiContinueStatement { syntax }),
       TOGI_EXPRESSION_STATEMENT =>
         AnyTogiStatement::TogiExpressionStatement(TogiExpressionStatement { syntax }),
+      TOGI_FN_DECLARATION => AnyTogiStatement::TogiFnDeclaration(TogiFnDeclaration { syntax }),
       TOGI_FOR_STATEMENT => AnyTogiStatement::TogiForStatement(TogiForStatement { syntax }),
       TOGI_LET_STATEMENT => AnyTogiStatement::TogiLetStatement(TogiLetStatement { syntax }),
       TOGI_RETURN_STATEMENT =>
@@ -17751,6 +17767,7 @@ impl AstNode for AnyTogiStatement {
       AnyTogiStatement::TogiBreakStatement(it) => &it.syntax,
       AnyTogiStatement::TogiContinueStatement(it) => &it.syntax,
       AnyTogiStatement::TogiExpressionStatement(it) => &it.syntax,
+      AnyTogiStatement::TogiFnDeclaration(it) => &it.syntax,
       AnyTogiStatement::TogiForStatement(it) => &it.syntax,
       AnyTogiStatement::TogiLetStatement(it) => &it.syntax,
       AnyTogiStatement::TogiReturnStatement(it) => &it.syntax,
@@ -17765,6 +17782,7 @@ impl AstNode for AnyTogiStatement {
       AnyTogiStatement::TogiBreakStatement(it) => it.syntax,
       AnyTogiStatement::TogiContinueStatement(it) => it.syntax,
       AnyTogiStatement::TogiExpressionStatement(it) => it.syntax,
+      AnyTogiStatement::TogiFnDeclaration(it) => it.syntax,
       AnyTogiStatement::TogiForStatement(it) => it.syntax,
       AnyTogiStatement::TogiLetStatement(it) => it.syntax,
       AnyTogiStatement::TogiReturnStatement(it) => it.syntax,
@@ -17780,6 +17798,7 @@ impl std::fmt::Debug for AnyTogiStatement {
       AnyTogiStatement::TogiBreakStatement(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiStatement::TogiContinueStatement(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiStatement::TogiExpressionStatement(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiStatement::TogiFnDeclaration(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiStatement::TogiForStatement(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiStatement::TogiLetStatement(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiStatement::TogiReturnStatement(it) => std::fmt::Debug::fmt(it, f),
@@ -17795,6 +17814,7 @@ impl From<AnyTogiStatement> for SyntaxNode {
       AnyTogiStatement::TogiBreakStatement(it) => it.into(),
       AnyTogiStatement::TogiContinueStatement(it) => it.into(),
       AnyTogiStatement::TogiExpressionStatement(it) => it.into(),
+      AnyTogiStatement::TogiFnDeclaration(it) => it.into(),
       AnyTogiStatement::TogiForStatement(it) => it.into(),
       AnyTogiStatement::TogiLetStatement(it) => it.into(),
       AnyTogiStatement::TogiReturnStatement(it) => it.into(),

@@ -81,8 +81,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/top_level_statements.tg
             1: COMMA@103..105 "," [] [Whitespace(" ")]
             2: TOGI_CLOSURE_EXPRESSION@105..115
               0: TOGI_PARAMETER@105..109
-                0: TOGI_NAME@105..109
-                  0: IDENT@105..109 "req" [] [Whitespace(" ")]
+                0: TOGI_IDENTIFIER_PATTERN@105..109
+                  0: (empty)
+                  1: TOGI_NAME@105..109
+                    0: IDENT@105..109 "req" [] [Whitespace(" ")]
                 1: (empty)
               1: FAT_ARROW@109..112 "=>" [] [Whitespace(" ")]
               2: TOGI_PATH_EXPRESSION@112..115

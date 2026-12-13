@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/compound_assignment.tg
         0: L_PAREN@8..9 "(" [] []
         1: TOGI_PARAMETER_LIST@9..11
           0: TOGI_PARAMETER@9..11
-            0: TOGI_NAME@9..11
-              0: IDENT@9..11 "xs" [] []
+            0: TOGI_IDENTIFIER_PATTERN@9..11
+              0: (empty)
+              1: TOGI_NAME@9..11
+                0: IDENT@9..11 "xs" [] []
             1: (empty)
         2: R_PAREN@11..13 ")" [] [Whitespace(" ")]
       7: (empty)

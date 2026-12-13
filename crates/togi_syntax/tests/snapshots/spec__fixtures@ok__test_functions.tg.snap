@@ -70,8 +70,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/test_functions.tg
         0: L_PAREN@88..89 "(" [] []
         1: TOGI_PARAMETER_LIST@89..103
           0: TOGI_PARAMETER@89..103
-            0: TOGI_NAME@89..91
-              0: IDENT@89..91 "xs" [] []
+            0: TOGI_IDENTIFIER_PATTERN@89..91
+              0: (empty)
+              1: TOGI_NAME@89..91
+                0: IDENT@89..91 "xs" [] []
             1: TOGI_TYPE_ANNOTATION@91..103
               0: COLON@91..93 ":" [] [Whitespace(" ")]
               1: TOGI_REFERENCE_TYPE@93..103

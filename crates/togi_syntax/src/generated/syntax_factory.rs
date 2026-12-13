@@ -3069,7 +3069,7 @@ impl SyntaxFactory for TogiSyntaxFactory {
         let mut slots: RawNodeSlots<2usize> = RawNodeSlots::default();
         let mut current_element = elements.next();
         if let Some(element) = &current_element {
-          if TogiName::can_cast(element.kind()) {
+          if AnyTogiPattern::can_cast(element.kind()) {
             slots.mark_present();
             current_element = elements.next();
           }

@@ -1,0 +1,45 @@
+// Pattern parameters (ADR-0008): a non-name pattern lowers to a fresh
+// parameter destructured at the top of the body.
+fn addPair((a, b): (Int, Int)) -> Int = a + b
+console.log(addPair((19, 23)))
+
+fn greet({ name, age }: { name: String, age: Int }) -> String = '{name} is {age}'
+console.log(greet({ name: 'Ada', age: 36 }))
+
+fn nested(((a, b), { label }): ((Int, Int), { label: String })) -> String =
+  '{label}: {a + b}'
+console.log(nested(((19, 23), { label: 'sum' })))
+
+fn bump(mut x: Int) -> Int {
+  x = x + 1
+  x
+}
+console.log(bump(41))
+
+fn swap((mut a, mut b): (Int, Int)) -> (Int, Int) {
+  let t = a
+  a = b
+  b = t
+  (a, b)
+}
+console.log(JSON.stringify(swap((1, 2))))
+
+fn whole([..all]: Array<Int>) -> Array<Int> = all
+console.log(JSON.stringify(whole([1, 2, 3])))
+
+struct Point(x: Int, y: Int)
+
+fn Point::shift(self, (dx, dy): (Int, Int)) -> Point =
+  Point(x: self.x + dx, y: self.y + dy)
+
+fn xOf(Point(x, y): Point) -> Int = x + y
+console.log(xOf(Point(x: 19, y: 23).shift((1, 1))))
+
+let sumPair = ((a, b)) => a + b
+console.log(sumPair((20, 22)))
+
+let personName = ({ name }) => name
+console.log(personName({ name: 'Bo', age: 3 }))
+
+let annotated: fn((Int, Int)) -> Int = ((a, b)) => a * b
+console.log(annotated((6, 7)))

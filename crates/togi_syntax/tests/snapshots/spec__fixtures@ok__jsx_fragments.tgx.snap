@@ -18,13 +18,17 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_fragments.tgx
         0: L_PAREN@7..8 "(" [] []
         1: TOGI_PARAMETER_LIST@8..12
           0: TOGI_PARAMETER@8..9
-            0: TOGI_NAME@8..9
-              0: IDENT@8..9 "a" [] []
+            0: TOGI_IDENTIFIER_PATTERN@8..9
+              0: (empty)
+              1: TOGI_NAME@8..9
+                0: IDENT@8..9 "a" [] []
             1: (empty)
           1: COMMA@9..11 "," [] [Whitespace(" ")]
           2: TOGI_PARAMETER@11..12
-            0: TOGI_NAME@11..12
-              0: IDENT@11..12 "b" [] []
+            0: TOGI_IDENTIFIER_PATTERN@11..12
+              0: (empty)
+              1: TOGI_NAME@11..12
+                0: IDENT@11..12 "b" [] []
             1: (empty)
         2: R_PAREN@12..14 ")" [] [Whitespace(" ")]
       7: (empty)

@@ -17,6 +17,7 @@ use togi_db::{
   Db,
   Diagnostic,
   MULTILINE_INDENT_CODE,
+  MULTIPLE_CAPTURES_CODE,
   Package,
   SourceFile,
   UNKNOWN_VARIANT_CODE,
@@ -638,8 +639,11 @@ pub fn function_body_with_source_map(
   match (item, cst_item) {
     (Item::Function(_), AnyTogiItem::TogiFnDeclaration(decl)) => {
       builder.fn_depth = 1;
-      let signature = builder.lower_fn_signature(decl);
-      let (statements, tail) = lower_fn_body(&mut builder, decl);
+      let mut signature = builder.lower_fn_signature(decl);
+      let parameters = syntax_parameters(decl.parameters().ok());
+      let param_lets = builder.param_pattern_lets(&parameters, &mut signature.params);
+      let (mut statements, tail) = lower_fn_body(&mut builder, decl);
+      statements.splice(0 .. 0, param_lets);
       builder.finish(signature, statements, tail)
     },
     (Item::TopLevel(_), AnyTogiItem::TogiLetStatement(stmt)) => {
@@ -1364,6 +1368,15 @@ fn lower_signature_parts(
   }
 }
 
+/// The parameter nodes of a parameter list, bogus ones dropped (they
+/// already carry a Param placeholder from `lower_params`).
+fn syntax_parameters(parameters: Option<TogiParameters>) -> Vec<TogiParameter> {
+  parameters.map_or_else(Vec::new, |parameters| {
+    let list = parameters.items();
+    (&list).into_iter().flatten().collect()
+  })
+}
+
 fn lower_params(
   parameters: &TogiParameters,
   types: &mut TypeBuilder,
@@ -1371,9 +1384,9 @@ fn lower_params(
   let list = parameters.items();
   let mut params = Vec::new();
   let mut ranges = Vec::new();
-  for parameter in &list {
+  for (index, parameter) in (&list).into_iter().enumerate() {
     if let Ok(parameter) = parameter {
-      let (param, range) = lower_parameter(&parameter, types);
+      let (param, range) = lower_parameter(&parameter, types, index);
       ranges.push(range);
       params.push(param);
     } else {
@@ -1382,31 +1395,87 @@ fn lower_params(
         name: "_".to_owned(),
         mutable: false,
         ty: None,
+        pattern: None,
+        pattern_text: None,
       });
     }
   }
   (params, ranges)
 }
 
-/// One parameter: its name (or `_` for a bogus one), its range, and its
-/// lowered type annotation when it has one.
-fn lower_parameter(parameter: &TogiParameter, types: &mut TypeBuilder) -> (Param, TextRange) {
-  let name = parameter.name().ok();
+/// One parameter: its name (or a fresh placeholder for a pattern
+/// parameter), its range, and its lowered type annotation when it has
+/// one. A plain binding identifier (`x`, `mut x`, `self`) keeps its
+/// name; anything else (tuple/record/array/variant patterns, literals,
+/// `_`, a bare `PascalCase` name that resolution may classify as a
+/// variant) becomes `$param<index>` with the written pattern text kept
+/// for diagnostics — the body lowering destructures it with a
+/// synthetic `let` (see `BodyBuilder::param_pattern_lets`).
+fn lower_parameter(
+  parameter: &TogiParameter,
+  types: &mut TypeBuilder,
+  index: usize,
+) -> (Param, TextRange) {
   let ty = parameter
     .type_annotation()
     .and_then(|annotation| annotation.ty().ok())
     .map(|ty| types.lower_type(&ty));
-  let range = name
-    .clone()
-    .map_or_else(|| parameter.range(), |name| name_range(&name));
-  (
-    Param {
-      name: name.map_or_else(|| "_".to_owned(), |name| name_text(&name)),
-      mutable: false,
-      ty,
+  let plain: Option<(String, bool, TextRange)> = match parameter.pattern().ok() {
+    Some(AnyTogiPattern::TogiWildcardPattern(_)) =>
+      Some(("_".to_owned(), false, parameter.range())),
+    Some(AnyTogiPattern::TogiIdentifierPattern(identifier)) => {
+      let name = identifier
+        .name()
+        .ok()
+        .map_or_else(String::new, |name| name_text(&name));
+      let mutable = identifier.mut_token().is_some();
+      // `self`, `mut x` and a lowercase name always bind; a bare
+      // PascalCase name may be a nullary variant, so it stays a pattern.
+      let binds = name == "self"
+        || mutable
+        || name
+          .chars()
+          .next()
+          .is_some_and(|c| c.is_lowercase() || c == '_');
+      binds.then(|| {
+        let range = identifier
+          .name()
+          .ok()
+          .map_or_else(|| parameter.range(), |name| name_range(&name));
+        (name, mutable, range)
+      })
     },
-    range,
-  )
+    _ => None,
+  };
+  if let Some((name, mutable, range)) = plain {
+    (
+      Param {
+        name,
+        mutable,
+        ty,
+        pattern: None,
+        pattern_text: None,
+      },
+      range,
+    )
+  } else {
+    let pattern_text = parameter.pattern().ok().map(|pattern| {
+      let text = pattern.syntax().text_trimmed().to_string();
+      text.split_whitespace().collect::<Vec<_>>().join(" ")
+    });
+    (
+      Param {
+        name: format!("$param{index}"),
+        mutable: false,
+        ty,
+        pattern: None,
+        pattern_text,
+      },
+      parameter
+        .pattern()
+        .map_or_else(|_| parameter.range(), |pattern| pattern.range()),
+    )
+  }
 }
 
 fn lower_generic_params(
@@ -1780,6 +1849,7 @@ impl BodyBuilder {
 
   fn lower_statement(&mut self, stmt: &AnyTogiStatement) -> Statement {
     match stmt {
+      AnyTogiStatement::TogiFnDeclaration(stmt) => self.lower_local_fn(stmt),
       AnyTogiStatement::TogiLetStatement(stmt) => self.lower_let(stmt),
       AnyTogiStatement::TogiAssignmentStatement(stmt) => {
         let target = stmt.target().ok();
@@ -1904,6 +1974,88 @@ impl BodyBuilder {
         range,
       ));
     }
+  }
+
+  /// The synthetic `let <pattern> = $param<index>` statements that
+  /// destructure pattern parameters at the top of a body (ticket 02;
+  /// the fresh-parameter-plus-destructure choice from the spec, so
+  /// codegen never emits a JS destructuring parameter). Records each
+  /// pattern on its [`Param`] for the refutability check in `togi_types`.
+  fn param_pattern_lets(
+    &mut self,
+    parameters: &[TogiParameter],
+    params: &mut [Param],
+  ) -> Vec<Statement> {
+    let mut lets = Vec::new();
+    for (parameter, param) in parameters.iter().zip(params.iter_mut()) {
+      if param.pattern_text.is_none() {
+        continue;
+      }
+      let Some(pattern) = parameter.pattern().ok() else {
+        continue;
+      };
+      let range = pattern.range();
+      let pattern_id = self.lower_pattern(&pattern);
+      param.pattern = Some(pattern_id);
+      let init = self.push_expr(Expr::Name(param.name.clone()), range);
+      lets.push(Statement::Let {
+        pattern: pattern_id,
+        init,
+        ty: None,
+        else_block: None,
+      });
+    }
+    lets
+  }
+
+  /// A local `fn` declaration (ticket 04): lowered like a closure
+  /// over its parameters (pattern parameters destructured at the top
+  /// of the body, as for named functions), with its written return
+  /// type kept for the checker. The statement is hoisted by
+  /// resolution/types/codegen pre-binding its name in the block scope.
+  fn lower_local_fn(&mut self, decl: &togi_syntax::TogiFnDeclaration) -> Statement {
+    let range = decl.range();
+    let name = decl
+      .name()
+      .ok()
+      .map_or_else(String::new, |name| name_text(&name));
+    let (mut params, param_ranges) = decl.parameters().ok().map_or_else(
+      || (Vec::new(), Vec::new()),
+      |parameters| lower_params(&parameters, &mut self.types),
+    );
+    let return_type = decl
+      .return_type()
+      .and_then(|ret| ret.ty().ok())
+      .map(|ty| self.types.lower_type(&ty));
+    let syntax_params = syntax_parameters(decl.parameters().ok());
+    let param_lets = self.param_pattern_lets(&syntax_params, &mut params);
+    self.fn_depth += 1;
+    let outer_loop_depth = self.loop_depth;
+    self.loop_depth = 0;
+    let (mut statements, tail) = lower_fn_body(self, decl);
+    self.loop_depth = outer_loop_depth;
+    self.fn_depth -= 1;
+    statements.splice(0 .. 0, param_lets);
+    let is_block = matches!(
+      decl.body().ok(),
+      Some(AnyTogiFunctionBody::TogiBlockExpression(_))
+    );
+    let body = if is_block || !statements.is_empty() {
+      let body_range = decl.body().ok().map_or(range, |body| body.range());
+      self.push_expr(Expr::Block { statements, tail }, body_range)
+    } else {
+      tail.unwrap_or_else(|| self.unsupported_expr("bogus expressions".to_owned(), range, true))
+    };
+    let definition = self.push_expr(
+      Expr::Closure {
+        params,
+        return_type,
+        body,
+      },
+      range,
+    );
+    self.closure_param_ranges[definition.index()] = param_ranges;
+    Statement::LocalFn { name, definition }
   }
 
   fn lower_let(&mut self, stmt: &TogiLetStatement) -> Statement {
@@ -2360,13 +2512,17 @@ impl BodyBuilder {
   }
 
   /// Neutral call arguments: positional and named (`radius: 1`) alike.
-  /// Resolution decides whether named arguments are allowed here.
+  /// Resolution decides whether named arguments are allowed here. A
+  /// whole-argument `_` (ticket 03 capture) lowers to the capture
+  /// parameter name and is reported in the holes list (argument index
+  /// plus range) for `lower_call` to wrap or replace.
   fn lower_call_arguments(
     &mut self,
     arguments: &TogiCallArguments,
     range: TextRange,
-  ) -> Vec<CallArg> {
+  ) -> (Vec<CallArg>, Vec<(usize, TextRange)>) {
     let mut args = Vec::new();
+    let mut holes = Vec::new();
     let list = arguments.items();
     for argument in &list {
       match argument {
@@ -2375,14 +2531,27 @@ impl BodyBuilder {
           args.push(CallArg::Spread(value));
         },
         Ok(AnyTogiArgument::AnyTogiExpression(arg)) => {
-          args.push(CallArg::Positional(self.lower_expr(&arg)));
+          if let Some(hole_range) = capture_hole_range(&arg) {
+            holes.push((args.len(), hole_range));
+            let value = self.push_expr(Expr::Name("$capture".to_owned()), hole_range);
+            args.push(CallArg::Positional(value));
+          } else {
+            args.push(CallArg::Positional(self.lower_expr(&arg)));
+          }
         },
         Ok(AnyTogiArgument::TogiNamedArgument(named)) => {
           let key = named
             .name()
             .ok()
             .map_or_else(String::new, |name| name_text(&name));
-          let value = self.lower_required_expr(named.value().ok(), range);
+          let value_node = named.value().ok();
+          let value = match value_node.as_ref().and_then(capture_hole_range) {
+            Some(hole_range) => {
+              holes.push((args.len(), hole_range));
+              self.push_expr(Expr::Name("$capture".to_owned()), hole_range)
+            },
+            None => self.lower_required_expr(value_node, range),
+          };
           args.push(CallArg::Named { key, value });
         },
         Err(_) => args.push(CallArg::Positional(self.unsupported_expr(
@@ -2392,7 +2561,7 @@ impl BodyBuilder {
         ))),
       }
     }
-    args
+    (args, holes)
   }
 
   fn lower_record(
@@ -2611,11 +2780,7 @@ impl BodyBuilder {
       AnyTogiExpression::TogiRecordExpression(record) => self.lower_record(record, range),
       AnyTogiExpression::TogiTemplateExpression(template) => self.lower_template(template, range),
       AnyTogiExpression::TogiIfExpression(if_expr) => self.lower_if(if_expr, range),
-      AnyTogiExpression::TogiPipeExpression(pipe) => {
-        let left = self.lower_required_expr(pipe.left().ok(), range);
-        let right = self.lower_required_expr(pipe.right().ok(), range);
-        self.push_expr(Expr::Pipe { left, right }, range)
-      },
+      AnyTogiExpression::TogiPipeExpression(pipe) => self.lower_pipe(pipe, range),
       AnyTogiExpression::TogiRangeExpression(_)
       | AnyTogiExpression::TogiDoExpression(_)
       | AnyTogiExpression::TogiSpreadExpression(_)
@@ -2642,7 +2807,7 @@ impl BodyBuilder {
         },
         None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
       },
-      AnyTogiExpression::TogiCallExpression(call) => self.lower_call(call, range),
+      AnyTogiExpression::TogiCallExpression(call) => self.lower_call(call, range, None),
       AnyTogiExpression::TogiMatchExpression(match_expr) => self.lower_match(match_expr, range),
       AnyTogiExpression::TogiTryExpression(try_expr) => {
         let argument = self.lower_required_expr(try_expr.argument().ok(), range);
@@ -2732,7 +2897,31 @@ impl BodyBuilder {
     }
   }
 
-  fn lower_call(&mut self, call: &togi_syntax::TogiCallExpression, range: TextRange) -> ExprId {
+  /// Lowers a pipe. `x |> f(a, _)`: the piped value takes the hole
+  /// (ticket 03), emitted as the plain call `f(a, x)` with no closure.
+  fn lower_pipe(&mut self, pipe: &togi_syntax::TogiPipeExpression, range: TextRange) -> ExprId {
+    let left = self.lower_required_expr(pipe.left().ok(), range);
+    if let Ok(AnyTogiExpression::TogiCallExpression(call)) = pipe.right()
+      && call_hole_count(&call) > 0
+    {
+      self.lower_call(&call, range, Some(left))
+    } else {
+      let right = self.lower_required_expr(pipe.right().ok(), range);
+      self.push_expr(Expr::Pipe { left, right }, range)
+    }
+  }
+
+  /// Lowers a call, applying capture (ticket 03): with a `_` hole and
+  /// no pipe replacement the call becomes a one-parameter closure
+  /// over `$capture` (the other arguments then evaluate on each
+  /// call, as in Gleam's desugaring); with a pipe replacement the
+  /// piped value takes the hole's place and the call stays a call.
+  fn lower_call(
+    &mut self,
+    call: &togi_syntax::TogiCallExpression,
+    range: TextRange,
+    hole_replacement: Option<ExprId>,
+  ) -> ExprId {
     let Some(callee) = call.callee().ok() else {
       return self.unsupported_expr("bogus expressions".to_owned(), range, true);
     };
@@ -2752,17 +2941,55 @@ impl BodyBuilder {
       },
       _ => (self.lower_expr(&callee), Vec::new()),
     };
-    let args = call.arguments().ok().map_or_else(Vec::new, |arguments| {
-      self.lower_call_arguments(&arguments, range)
-    });
-    self.push_expr(
+    let (mut args, holes) = call.arguments().ok().map_or_else(
+      || (Vec::new(), Vec::new()),
+      |arguments| self.lower_call_arguments(&arguments, range),
+    );
+    if holes.len() > 1 {
+      self.diagnostics.push(Diagnostic::new(
+        MULTIPLE_CAPTURES_CODE,
+        "multiple `_` captures in one call: a call can capture at most one argument",
+        holes[1].1,
+      ));
+    }
+    if let Some(replacement) = hole_replacement
+      && !holes.is_empty()
+    {
+      for (index, _) in &holes {
+        match &mut args[*index] {
+          CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } => {
+            *value = replacement;
+          },
+        }
+      }
+    }
+    let call_id = self.push_expr(
       Expr::Call {
         callee,
         args,
         type_args,
       },
       range,
-    )
+    );
+    if hole_replacement.is_some() || holes.is_empty() {
+      return call_id;
+    }
+    let id = self.push_expr(
+      Expr::Closure {
+        params: vec![Param {
+          name: "$capture".to_owned(),
+          mutable: false,
+          ty: None,
+          pattern: None,
+          pattern_text: None,
+        }],
+        return_type: None,
+        body: call_id,
+      },
+      range,
+    );
+    self.closure_param_ranges[id.index()] = vec![holes[0].1];
+    id
   }
 
   /// Lowers turbofish type arguments (`::<A, B>`) into the body's type
@@ -2872,15 +3099,22 @@ impl BodyBuilder {
   fn lower_closure(&mut self, closure: &TogiClosureExpression, range: TextRange) -> ExprId {
     // An arrow closure declares no return type, effect row or contracts
     // (ADR-0008): its type is inferred, so `return_type` stays `None`.
-    let (params, param_ranges) = match closure.parameters() {
+    let (mut params, param_ranges) = match closure.parameters() {
       Ok(AnyTogiClosureParameters::TogiParameters(parameters)) =>
         lower_params(&parameters, &mut self.types),
       Ok(AnyTogiClosureParameters::TogiParameter(parameter)) => {
-        let (param, param_range) = lower_parameter(&parameter, &mut self.types);
+        let (param, param_range) = lower_parameter(&parameter, &mut self.types, 0);
         (vec![param], vec![param_range])
       },
       Err(_) => (Vec::new(), Vec::new()),
     };
+    let syntax_params = match closure.parameters() {
+      Ok(AnyTogiClosureParameters::TogiParameters(parameters)) =>
+        syntax_parameters(Some(parameters)),
+      Ok(AnyTogiClosureParameters::TogiParameter(parameter)) => vec![parameter],
+      Err(_) => Vec::new(),
+    };
+    let param_lets = self.param_pattern_lets(&syntax_params, &mut params);
     self.fn_depth += 1;
     let outer_loop_depth = self.loop_depth;
     self.loop_depth = 0;
@@ -2888,6 +3122,30 @@ impl BodyBuilder {
       Some(AnyTogiArmBody::TogiBlockExpression(block)) => self.lower_block_expr(&block),
       Some(AnyTogiArmBody::AnyTogiExpression(expr)) => self.lower_expr(&expr),
       None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
+    };
+    // Destructure pattern parameters at the top of the body: prepend to
+    // a block body, or wrap an expression body in a one-statement block.
+    let body = if param_lets.is_empty() {
+      body
+    } else {
+      match self.exprs.get(body.index()).cloned() {
+        Some(Expr::Block { statements, tail }) => {
+          let mut all = param_lets;
+          all.extend(statements);
+          self.exprs[body.index()] = Expr::Block {
+            statements: all,
+            tail,
+          };
+          body
+        },
+        _ => self.push_expr(
+          Expr::Block {
+            statements: param_lets,
+            tail: Some(body),
+          },
+          range,
+        ),
+      }
     };
     self.loop_depth = outer_loop_depth;
     self.fn_depth -= 1;
@@ -2942,6 +3200,61 @@ fn path_segment_names(list: &togi_syntax::TogiPathSegmentList) -> Option<Vec<Str
     }
   }
   Some(segments)
+}
+
+/// Whether an argument expression is a capture hole: a whole `_`
+/// (ticket 03), optionally parenthesized. A `_` nested inside a
+/// larger argument, or under a spread, is not a hole.
+fn capture_hole_range(expression: &AnyTogiExpression) -> Option<TextRange> {
+  match expression {
+    AnyTogiExpression::TogiPathExpression(path) if path.type_arguments().is_none() => {
+      let segments = path.segments();
+      let mut found = None;
+      let mut count = 0_usize;
+      for segment in &segments {
+        count += 1;
+        if let Ok(AnyTogiPathSegment::TogiName(name)) = segment
+          && name_text(&name) == "_"
+        {
+          found = Some(expression.range());
+        }
+      }
+      (count == 1).then_some(found).flatten()
+    },
+    AnyTogiExpression::TogiParenthesizedExpression(paren) => paren
+      .expression()
+      .ok()
+      .and_then(|inner| capture_hole_range(&inner)),
+    _ => None,
+  }
+}
+
+/// How many capture holes a call's arguments carry (syntactic count,
+/// for the pipe lowering decision).
+fn call_hole_count(call: &togi_syntax::TogiCallExpression) -> usize {
+  let Some(arguments) = call.arguments().ok() else {
+    return 0;
+  };
+  let list = arguments.items();
+  let mut holes = 0_usize;
+  for argument in &list {
+    match argument {
+      Ok(AnyTogiArgument::AnyTogiExpression(arg)) =>
+        if capture_hole_range(&arg).is_some() {
+          holes += 1;
+        },
+      Ok(AnyTogiArgument::TogiNamedArgument(named)) => {
+        if named
+          .value()
+          .is_ok_and(|value| capture_hole_range(&value).is_some())
+        {
+          holes += 1;
+        }
+      },
+      Err(_) => {},
+    }
+  }
+  holes
 }
 
 fn binary_op(text: &str) -> Option<BinaryOp> {
@@ -3382,6 +3695,7 @@ const fn item_label(item: &AnyTogiItem) -> &'static str {
 const fn statement_label(stmt: &AnyTogiStatement) -> &'static str {
   match stmt {
     AnyTogiStatement::TogiBogusStatement(_)
+    | AnyTogiStatement::TogiFnDeclaration(_)
     | AnyTogiStatement::TogiAssignmentStatement(_)
     | AnyTogiStatement::TogiBreakStatement(_)
     | AnyTogiStatement::TogiContinueStatement(_)

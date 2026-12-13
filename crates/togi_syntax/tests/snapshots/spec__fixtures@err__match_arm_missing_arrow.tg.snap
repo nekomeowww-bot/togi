@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/match_arm_missing_arrow.tg
         0: L_PAREN@7..8 "(" [] []
         1: TOGI_PARAMETER_LIST@8..9
           0: TOGI_PARAMETER@8..9
-            0: TOGI_NAME@8..9
-              0: IDENT@8..9 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@8..9
+              0: (empty)
+              1: TOGI_NAME@8..9
+                0: IDENT@8..9 "x" [] []
             1: (empty)
         2: R_PAREN@9..11 ")" [] [Whitespace(" ")]
       7: (empty)

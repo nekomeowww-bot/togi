@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_record_dotdot_spread.tg
         0: L_PAREN@82..83 "(" [] []
         1: TOGI_PARAMETER_LIST@83..87
           0: TOGI_PARAMETER@83..87
-            0: TOGI_NAME@83..87
-              0: IDENT@83..87 "base" [] []
+            0: TOGI_IDENTIFIER_PATTERN@83..87
+              0: (empty)
+              1: TOGI_NAME@83..87
+                0: IDENT@83..87 "base" [] []
             1: (empty)
         2: R_PAREN@87..89 ")" [] [Whitespace(" ")]
       7: (empty)

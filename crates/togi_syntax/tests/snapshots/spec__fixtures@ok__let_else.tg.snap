@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/let_else.tg
         0: L_PAREN@10..11 "(" [] []
         1: TOGI_PARAMETER_LIST@11..14
           0: TOGI_PARAMETER@11..14
-            0: TOGI_NAME@11..14
-              0: IDENT@11..14 "opt" [] []
+            0: TOGI_IDENTIFIER_PATTERN@11..14
+              0: (empty)
+              1: TOGI_NAME@11..14
+                0: IDENT@11..14 "opt" [] []
             1: (empty)
         2: R_PAREN@14..16 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -78,8 +80,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/let_else.tg
         0: L_PAREN@156..157 "(" [] []
         1: TOGI_PARAMETER_LIST@157..160
           0: TOGI_PARAMETER@157..160
-            0: TOGI_NAME@157..160
-              0: IDENT@157..160 "opt" [] []
+            0: TOGI_IDENTIFIER_PATTERN@157..160
+              0: (empty)
+              1: TOGI_NAME@157..160
+                0: IDENT@157..160 "opt" [] []
             1: (empty)
         2: R_PAREN@160..162 ")" [] [Whitespace(" ")]
       7: (empty)

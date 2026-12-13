@@ -44,8 +44,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/handler_clause_without_arrow.t
                 0: L_PAREN@38..39 "(" [] []
                 1: TOGI_PARAMETER_LIST@39..45
                   0: TOGI_PARAMETER@39..45
-                    0: TOGI_NAME@39..45
-                      0: IDENT@39..45 "reason" [] []
+                    0: TOGI_IDENTIFIER_PATTERN@39..45
+                      0: (empty)
+                      1: TOGI_NAME@39..45
+                        0: IDENT@39..45 "reason" [] []
                     1: (empty)
                 2: R_PAREN@45..47 ")" [] [Whitespace(" ")]
               2: (empty)

@@ -1,0 +1,68 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "// Local `fn` declarations (ADR-0008): hoisted within the block,\n// mutually recursive, capturing reads of outer bindings like\n// closures, emitted as nested JS `function` declarations.\nfn demo() -> Int {\n  let a = fact(5)\n  fn fact(n: Int) -> Int = if n <= 1 { 1 } else { n * fact(n - 1) }\n  fn isEven(n: Int) -> Bool = if n == 0 { true } else { isOdd(n - 1) }\n  fn isOdd(n: Int) -> Bool = if n == 0 { false } else { isEven(n - 1) }\n  let base = 40\n  fn addBase(x: Int) -> Int = x + base\n  fn total((x, y): (Int, Int)) -> Int {\n    let s = x + y\n    s\n  }\n  a + addBase(1) + total((19, 23)) + if isEven(4) { 1 } else { 0 }\n}\nconsole.log(demo())\n\nfn classify(n: Int) -> String {\n  fn sign(v: Int) -> String = if v < 0 { 'neg' } else { 'nonneg' }\n  sign(n)\n}\nconsole.log(classify(-1))\nconsole.log(classify(3))\n\nlet picked = if true {\n  fn answer() -> Int = 42\n  answer()\n} else {\n  0\n}\nconsole.log(picked)\n"
+input_file: crates/togi_codegen/tests/fixtures/run/local_fn.tg
+---
+## JavaScript
+
+function demo() {
+  const a = fact(5);
+  function fact(n) {
+    return n <= 1 ? 1 : n * fact(n - 1);
+  }
+  function isEven(n) {
+    return n === 0 ? true : isOdd(n - 1);
+  }
+  function isOdd(n) {
+    return n === 0 ? false : isEven(n - 1);
+  }
+  const base = 40;
+  function addBase(x) {
+    return x + base;
+  }
+  function total($param0) {
+    const _t0 = $param0;
+    const x = _t0[0];
+    const y = _t0[1];
+    const s = x + y;
+    return s;
+  }
+  return a + addBase(1) + total([19, 23]) + (isEven(4) ? 1 : 0);
+}
+console.log(demo());
+function classify(n) {
+  function sign(v) {
+    return v < 0 ? 'neg' : 'nonneg';
+  }
+  return sign(n);
+}
+console.log(classify(-1));
+console.log(classify(3));
+let _t1;
+if (true) {
+  function answer() {
+    return 42;
+  }
+  _t1 = answer();
+} else {
+  _t1 = 0;
+}
+const picked = _t1;
+console.log(picked);
+//# sourceMappingURL=local_fn.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+204
+neg
+nonneg
+42
+```
+
+stderr:
+```
+```

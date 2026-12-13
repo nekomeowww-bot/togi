@@ -16,8 +16,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_arrow_record_body.tg
       3: EQ@6..8 "=" [] [Whitespace(" ")]
       4: TOGI_CLOSURE_EXPRESSION@8..24
         0: TOGI_PARAMETER@8..10
-          0: TOGI_NAME@8..10
-            0: IDENT@8..10 "x" [] [Whitespace(" ")]
+          0: TOGI_IDENTIFIER_PATTERN@8..10
+            0: (empty)
+            1: TOGI_NAME@8..10
+              0: IDENT@8..10 "x" [] [Whitespace(" ")]
           1: (empty)
         1: FAT_ARROW@10..13 "=>" [] [Whitespace(" ")]
         2: TOGI_RECORD_EXPRESSION@13..24

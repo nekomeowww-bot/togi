@@ -1,0 +1,28 @@
+// Local `fn` declarations (ADR-0008, ticket 04): block statements,
+// hoisted within the block, with `= expr` and block bodies, pattern
+// parameters, and mutual recursion.
+fn demo() -> Int {
+  let a = fact(5)
+  fn fact(n: Int) -> Int = if n <= 1 { 1 } else { n * fact(n - 1) }
+  fn isEven(n: Int) -> Bool = if n == 0 { true } else { isOdd(n - 1) }
+  fn isOdd(n: Int) -> Bool = if n == 0 { false } else { isEven(n - 1) }
+  fn total((a, b): (Int, Int)) -> Int {
+    let s = a + b
+    s
+  }
+  a + total((1, 2))
+}
+
+fn outer() -> Int {
+  if true {
+    fn inner() -> Int = 41
+    inner() + 1
+  } else {
+    0
+  }
+}
+
+fn generic(x: Int) -> Int {
+  fn id<T>(v: T) -> T = v
+  id(x)
+}

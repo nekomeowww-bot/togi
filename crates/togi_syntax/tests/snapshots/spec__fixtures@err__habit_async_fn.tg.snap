@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_async_fn.tg
         0: L_PAREN@13..14 "(" [] []
         1: TOGI_PARAMETER_LIST@14..21
           0: TOGI_PARAMETER@14..21
-            0: TOGI_NAME@14..16
-              0: IDENT@14..16 "ms" [] []
+            0: TOGI_IDENTIFIER_PATTERN@14..16
+              0: (empty)
+              1: TOGI_NAME@14..16
+                0: IDENT@14..16 "ms" [] []
             1: TOGI_TYPE_ANNOTATION@16..21
               0: COLON@16..17 ":" [] []
               1: TOGI_REFERENCE_TYPE@17..21

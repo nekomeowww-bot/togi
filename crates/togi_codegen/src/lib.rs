@@ -714,7 +714,10 @@ fn assigns_in_stmt(body: &Body, stmt: &HirStatement, name: &str, depth: usize) -
       };
       in_condition || assigns_in_expr(body, *loop_body, name, depth + 1)
     },
-    HirStatement::Break | HirStatement::Continue | HirStatement::Unsupported { .. } => false,
+    HirStatement::LocalFn { .. }
+    | HirStatement::Break
+    | HirStatement::Continue
+    | HirStatement::Unsupported { .. } => false,
   }
 }
 
@@ -839,7 +842,10 @@ fn stmt_contains_await(body: &Body, stmt: &HirStatement, depth: usize) -> bool {
       };
       in_condition || expr_contains_await(body, *loop_body, depth + 1)
     },
-    HirStatement::Break | HirStatement::Continue | HirStatement::Unsupported { .. } => false,
+    HirStatement::LocalFn { .. }
+    | HirStatement::Break
+    | HirStatement::Continue
+    | HirStatement::Unsupported { .. } => false,
   }
 }
 
@@ -1615,6 +1621,18 @@ impl<'a> Emitter<'a> {
     )
   }
 
+  /// Pre-binds a statement list's local `fn` names in the innermost
+  /// scope (ticket 04 hoisting): references before the declaration
+  /// line — and recursive or sibling references inside the bodies —
+  /// resolve to the nested `function` declaration's JavaScript name.
+  fn pre_bind_local_fns(&mut self, statements: &[HirStatement]) {
+    for statement in statements {
+      if let HirStatement::LocalFn { name, .. } = statement {
+        self.bind_here(name);
+      }
+    }
+  }
+
   fn bind_params(&mut self, params: &[Param]) -> Vec<String> {
     params
       .iter()
@@ -1979,6 +1997,7 @@ impl<'a> Emitter<'a> {
     tail: Option<ExprId>,
     sink: &mut Vec<Statement<'a>>,
   ) {
+    self.pre_bind_local_fns(statements);
     for stmt in statements {
       self.lower_statement_into(body, map, stmt, sink);
     }
@@ -2014,6 +2033,7 @@ impl<'a> Emitter<'a> {
     let Expr::Block { statements, tail } = body.expr(block_id).clone() else {
       return;
     };
+    self.pre_bind_local_fns(&statements);
     for stmt in &statements {
       self.lower_statement_into(body, map, stmt, sink);
     }
@@ -2148,6 +2168,10 @@ impl<'a> Emitter<'a> {
     sink: &mut Vec<Statement<'a>>,
   ) {
     match stmt {
+      HirStatement::LocalFn { name, definition } => {
+        let (name, definition) = (name.clone(), *definition);
+        self.emit_local_fn(&name, definition, body, map, sink);
+      },
       HirStatement::Let {
         pattern,
         init,
@@ -4635,6 +4659,69 @@ impl<'a> Emitter<'a> {
     AssignmentTarget::from(SimpleAssignmentTarget::AssignmentTargetIdentifier(
       reference,
     ))
+  }
+
+  /// Emits a local `fn` (ticket 04) as a nested JS `function`
+  /// declaration — hoisting comes from JavaScript. The name was
+  /// pre-bound by `pre_bind_local_fns`, so recursive and sibling
+  /// references inside the body resolve through the outer scope.
+  fn emit_local_fn(
+    &mut self,
+    name: &str,
+    id: ExprId,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let span = span_of(map.expr_range(id));
+    let Expr::Closure {
+      params,
+      body: closure_body,
+      ..
+    } = body.expr(id).clone()
+    else {
+      return;
+    };
+    let js_name = self.lookup(name);
+    let ranges = map
+      .closure_param_ranges
+      .get(id.index())
+      .map_or(&[][..], Vec::as_slice);
+    self.push_scope();
+    let js_names = self.bind_params(&params);
+    let formal = self.formal_params(&js_names, ranges, span);
+    let mut inner = Vec::new();
+    if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
+      self.emit_body_contents(body, map, &statements, tail, &mut inner);
+    } else if self.is_never_statement_expr(body, closure_body) {
+      self.lower_expr_statement_into(closure_body, body, map, &mut inner);
+    } else {
+      let value = self.lower_expr(body, map, closure_body, &mut inner);
+      let return_span = span_of(map.expr_range(closure_body));
+      inner.push(Statement::new_return_statement(
+        return_span,
+        Some(value),
+        &self.builder,
+      ));
+    }
+    self.pop_scope();
+    let function_body = self.function_body_boxed(span, inner);
+    let binding = oxc_ast::ast::BindingIdentifier::new(span, self.ident(&js_name), &self.builder);
+    let declaration = Declaration::new_function_declaration(
+      span,
+      FunctionType::FunctionDeclaration,
+      Some(binding),
+      false,
+      expr_contains_await(body, closure_body, 0),
+      false,
+      None,
+      None,
+      formal,
+      None,
+      Some(function_body),
+      &self.builder,
+    );
+    sink.push(Statement::from(declaration));
   }
 
   fn lower_closure(

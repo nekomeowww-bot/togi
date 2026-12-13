@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/variant_pattern_fields.tg
         0: L_PAREN@80..81 "(" [] []
         1: TOGI_PARAMETER_LIST@81..86
           0: TOGI_PARAMETER@81..86
-            0: TOGI_NAME@81..86
-              0: IDENT@81..86 "shape" [] []
+            0: TOGI_IDENTIFIER_PATTERN@81..86
+              0: (empty)
+              1: TOGI_NAME@81..86
+                0: IDENT@81..86 "shape" [] []
             1: (empty)
         2: R_PAREN@86..88 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -192,8 +194,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/variant_pattern_fields.tg
         0: L_PAREN@416..417 "(" [] []
         1: TOGI_PARAMETER_LIST@417..422
           0: TOGI_PARAMETER@417..422
-            0: TOGI_NAME@417..422
-              0: IDENT@417..422 "shape" [] []
+            0: TOGI_IDENTIFIER_PATTERN@417..422
+              0: (empty)
+              1: TOGI_NAME@417..422
+                0: IDENT@417..422 "shape" [] []
             1: (empty)
         2: R_PAREN@422..424 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -272,8 +276,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/variant_pattern_fields.tg
         0: L_PAREN@499..500 "(" [] []
         1: TOGI_PARAMETER_LIST@500..505
           0: TOGI_PARAMETER@500..505
-            0: TOGI_NAME@500..505
-              0: IDENT@500..505 "shape" [] []
+            0: TOGI_IDENTIFIER_PATTERN@500..505
+              0: (empty)
+              1: TOGI_NAME@500..505
+                0: IDENT@500..505 "shape" [] []
             1: (empty)
         2: R_PAREN@505..507 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -326,8 +332,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/variant_pattern_fields.tg
         0: L_PAREN@627..628 "(" [] []
         1: TOGI_PARAMETER_LIST@628..633
           0: TOGI_PARAMETER@628..633
-            0: TOGI_NAME@628..633
-              0: IDENT@628..633 "value" [] []
+            0: TOGI_IDENTIFIER_PATTERN@628..633
+              0: (empty)
+              1: TOGI_NAME@628..633
+                0: IDENT@628..633 "value" [] []
             1: (empty)
         2: R_PAREN@633..635 ")" [] [Whitespace(" ")]
       7: (empty)

@@ -45,12 +45,14 @@ fn parameter_names(parameters: &TogiParameters) -> Vec<String> {
     .items()
     .iter()
     .map(|parameter| {
-      name_text(
-        &parameter
-          .expect("a parameter")
-          .name()
-          .expect("the parameter name"),
-      )
+      let pattern = parameter
+        .expect("a parameter")
+        .pattern()
+        .expect("the parameter pattern");
+      let Some(identifier) = pattern.as_togi_identifier_pattern() else {
+        panic!("expected an identifier parameter pattern, got {pattern:?}");
+      };
+      name_text(&identifier.name().expect("the parameter name"))
     })
     .collect()
 }

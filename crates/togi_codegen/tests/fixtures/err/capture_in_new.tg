@@ -1,0 +1,3 @@
+// Capture does not apply to `new`: the `_` keeps its ordinary error.
+let z = new Thing(_)
+console.log(z)

@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/records_and_closures.tg
         0: L_PAREN@10..11 "(" [] []
         1: TOGI_PARAMETER_LIST@11..17
           0: TOGI_PARAMETER@11..17
-            0: TOGI_NAME@11..17
-              0: IDENT@11..17 "canvas" [] []
+            0: TOGI_IDENTIFIER_PATTERN@11..17
+              0: (empty)
+              1: TOGI_NAME@11..17
+                0: IDENT@11..17 "canvas" [] []
             1: (empty)
         2: R_PAREN@17..19 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -71,8 +73,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/records_and_closures.tg
           1: TOGI_ARRAY_ELEMENT_LIST@91..133
             0: TOGI_CLOSURE_EXPRESSION@91..101
               0: TOGI_PARAMETER@91..93
-                0: TOGI_NAME@91..93
-                  0: IDENT@91..93 "x" [] [Whitespace(" ")]
+                0: TOGI_IDENTIFIER_PATTERN@91..93
+                  0: (empty)
+                  1: TOGI_NAME@91..93
+                    0: IDENT@91..93 "x" [] [Whitespace(" ")]
                 1: (empty)
               1: FAT_ARROW@93..96 "=>" [] [Whitespace(" ")]
               2: TOGI_BINARY_EXPRESSION@96..101
@@ -90,8 +94,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/records_and_closures.tg
                 0: L_PAREN@103..104 "(" [] []
                 1: TOGI_PARAMETER_LIST@104..110
                   0: TOGI_PARAMETER@104..110
-                    0: TOGI_NAME@104..105
-                      0: IDENT@104..105 "x" [] []
+                    0: TOGI_IDENTIFIER_PATTERN@104..105
+                      0: (empty)
+                      1: TOGI_NAME@104..105
+                        0: IDENT@104..105 "x" [] []
                     1: TOGI_TYPE_ANNOTATION@105..110
                       0: COLON@105..107 ":" [] [Whitespace(" ")]
                       1: TOGI_REFERENCE_TYPE@107..110
@@ -137,8 +143,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/records_and_closures.tg
         0: L_PAREN@149..150 "(" [] []
         1: TOGI_PARAMETER_LIST@150..158
           0: TOGI_PARAMETER@150..158
-            0: TOGI_NAME@150..158
-              0: IDENT@150..158 "geometry" [] []
+            0: TOGI_IDENTIFIER_PATTERN@150..158
+              0: (empty)
+              1: TOGI_NAME@150..158
+                0: IDENT@150..158 "geometry" [] []
             1: (empty)
         2: R_PAREN@158..160 ")" [] [Whitespace(" ")]
       7: (empty)

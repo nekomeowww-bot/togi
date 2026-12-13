@@ -9,6 +9,7 @@ use togi_syntax::{AstNode, FileKind, TextRange, TogiSyntaxKind, parse};
 
 /// Fixtures whose diagnostics carry machine-applicable fixes.
 const FIXABLE: &[&str] = &[
+  "habit_export_local_fn.tg",
   "habit_fn_closure.tg",
   "habit_pipe_closure.tg",
   "habit_arrow_record_body.tg",

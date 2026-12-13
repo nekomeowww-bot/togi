@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
         0: L_PAREN@259..260 "(" [] []
         1: TOGI_PARAMETER_LIST@260..266
           0: TOGI_PARAMETER@260..266
-            0: TOGI_NAME@260..266
-              0: IDENT@260..266 "result" [] []
+            0: TOGI_IDENTIFIER_PATTERN@260..266
+              0: (empty)
+              1: TOGI_NAME@260..266
+                0: IDENT@260..266 "result" [] []
             1: (empty)
         2: R_PAREN@266..268 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -110,8 +112,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
         0: L_PAREN@437..438 "(" [] []
         1: TOGI_PARAMETER_LIST@438..439
           0: TOGI_PARAMETER@438..439
-            0: TOGI_NAME@438..439
-              0: IDENT@438..439 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@438..439
+              0: (empty)
+              1: TOGI_NAME@438..439
+                0: IDENT@438..439 "x" [] []
             1: (empty)
         2: R_PAREN@439..441 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -138,8 +142,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
         0: L_PAREN@498..499 "(" [] []
         1: TOGI_PARAMETER_LIST@499..501
           0: TOGI_PARAMETER@499..501
-            0: TOGI_NAME@499..501
-              0: IDENT@499..501 "ns" [] []
+            0: TOGI_IDENTIFIER_PATTERN@499..501
+              0: (empty)
+              1: TOGI_NAME@499..501
+                0: IDENT@499..501 "ns" [] []
             1: (empty)
         2: R_PAREN@501..503 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -254,8 +260,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
         1: PIPE_GT@722..725 "|>" [] [Whitespace(" ")]
         2: TOGI_CLOSURE_EXPRESSION@725..749
           0: TOGI_PARAMETER@725..727
-            0: TOGI_NAME@725..727
-              0: IDENT@725..727 "a" [] [Whitespace(" ")]
+            0: TOGI_IDENTIFIER_PATTERN@725..727
+              0: (empty)
+              1: TOGI_NAME@725..727
+                0: IDENT@725..727 "a" [] [Whitespace(" ")]
             1: (empty)
           1: FAT_ARROW@727..730 "=>" [] [Whitespace(" ")]
           2: TOGI_PIPE_EXPRESSION@730..749
@@ -271,8 +279,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
             1: PIPE_GT@736..739 "|>" [] [Whitespace(" ")]
             2: TOGI_CLOSURE_EXPRESSION@739..749
               0: TOGI_PARAMETER@739..741
-                0: TOGI_NAME@739..741
-                  0: IDENT@739..741 "b" [] [Whitespace(" ")]
+                0: TOGI_IDENTIFIER_PATTERN@739..741
+                  0: (empty)
+                  1: TOGI_NAME@739..741
+                    0: IDENT@739..741 "b" [] [Whitespace(" ")]
                 1: (empty)
               1: FAT_ARROW@741..744 "=>" [] [Whitespace(" ")]
               2: TOGI_BINARY_EXPRESSION@744..749
@@ -323,8 +333,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
         0: L_PAREN@901..902 "(" [] []
         1: TOGI_PARAMETER_LIST@902..908
           0: TOGI_PARAMETER@902..908
-            0: TOGI_NAME@902..908
-              0: IDENT@902..908 "action" [] []
+            0: TOGI_IDENTIFIER_PATTERN@902..908
+              0: (empty)
+              1: TOGI_NAME@902..908
+                0: IDENT@902..908 "action" [] []
             1: (empty)
         2: R_PAREN@908..910 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -348,8 +360,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
                 0: L_PAREN@935..936 "(" [] []
                 1: TOGI_PARAMETER_LIST@936..942
                   0: TOGI_PARAMETER@936..942
-                    0: TOGI_NAME@936..942
-                      0: IDENT@936..942 "reason" [] []
+                    0: TOGI_IDENTIFIER_PATTERN@936..942
+                      0: (empty)
+                      1: TOGI_NAME@936..942
+                        0: IDENT@936..942 "reason" [] []
                     1: (empty)
                 2: R_PAREN@942..944 ")" [] [Whitespace(" ")]
               2: FAT_ARROW@944..946 "=>" [] []

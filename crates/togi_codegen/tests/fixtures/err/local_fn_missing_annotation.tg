@@ -1,0 +1,7 @@
+// Local `fn` parameters need type annotations, like private
+// functions (togi/missing-annotation).
+fn demo() -> Int {
+  fn add(a, b: Int) -> Int = a + b
+  add(1, 2)
+}
+console.log(demo())

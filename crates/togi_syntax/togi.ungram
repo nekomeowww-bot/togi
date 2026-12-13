@@ -229,8 +229,10 @@ TogiParameters =
 
 TogiParameterList = (TogiParameter (',' TogiParameter)* ','?)
 
+// One parameter: a pattern (`x`, `mut x`, `(a, b)`, `{ name }`, …) plus
+// an optional `: Type`. A method's `self` parses as identifier pattern.
 TogiParameter =
-  name: TogiName
+  pattern: AnyTogiPattern
   type_annotation: TogiTypeAnnotation?
 
 TogiTypeAnnotation =
@@ -377,7 +379,8 @@ TogiBlockExpression =
 TogiStatementList = AnyTogiStatement*
 
 AnyTogiStatement =
-  TogiLetStatement
+  TogiFnDeclaration
+  | TogiLetStatement
   | TogiReturnStatement
   | TogiForStatement
   | TogiWhileStatement

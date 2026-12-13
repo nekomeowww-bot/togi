@@ -132,6 +132,14 @@ pub const NON_EXHAUSTIVE_MATCH_CODE: &str = "togi/non-exhaustive-match";
 /// continues.
 pub const UNREACHABLE_ARM_CODE: &str = "togi/unreachable-arm";
 
+/// A function or closure parameter pattern that does not match every
+/// value of the parameter type (ADR-0008 "Functional forms").
+pub const REFUTABLE_PARAMETER_CODE: &str = "togi/refutable-parameter";
+
+/// More than one `_` capture hole in a single call (ADR-0008
+/// "Functional forms", ticket 03).
+pub const MULTIPLE_CAPTURES_CODE: &str = "togi/multiple-captures";
+
 /// A call `value.name(…)` on a nominal receiver that names no method
 /// (and no field of function type) of the receiver's type.
 pub const NO_METHOD_CODE: &str = "togi/no-method";

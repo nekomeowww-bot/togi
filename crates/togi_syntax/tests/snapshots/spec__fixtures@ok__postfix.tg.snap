@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
         0: L_PAREN@8..9 "(" [] []
         1: TOGI_PARAMETER_LIST@9..10
           0: TOGI_PARAMETER@9..10
-            0: TOGI_NAME@9..10
-              0: IDENT@9..10 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@9..10
+              0: (empty)
+              1: TOGI_NAME@9..10
+                0: IDENT@9..10 "x" [] []
             1: (empty)
         2: R_PAREN@10..12 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -52,8 +54,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
         0: L_PAREN@38..39 "(" [] []
         1: TOGI_PARAMETER_LIST@39..40
           0: TOGI_PARAMETER@39..40
-            0: TOGI_NAME@39..40
-              0: IDENT@39..40 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@39..40
+              0: (empty)
+              1: TOGI_NAME@39..40
+                0: IDENT@39..40 "x" [] []
             1: (empty)
         2: R_PAREN@40..42 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -86,8 +90,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
         0: L_PAREN@67..68 "(" [] []
         1: TOGI_PARAMETER_LIST@68..69
           0: TOGI_PARAMETER@68..69
-            0: TOGI_NAME@68..69
-              0: IDENT@68..69 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@68..69
+              0: (empty)
+              1: TOGI_NAME@68..69
+                0: IDENT@68..69 "x" [] []
             1: (empty)
         2: R_PAREN@69..71 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -117,8 +123,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
         0: L_PAREN@90..91 "(" [] []
         1: TOGI_PARAMETER_LIST@91..92
           0: TOGI_PARAMETER@91..92
-            0: TOGI_NAME@91..92
-              0: IDENT@91..92 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@91..92
+              0: (empty)
+              1: TOGI_NAME@91..92
+                0: IDENT@91..92 "x" [] []
             1: (empty)
         2: R_PAREN@92..94 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -235,8 +243,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
         0: L_PAREN@183..184 "(" [] []
         1: TOGI_PARAMETER_LIST@184..185
           0: TOGI_PARAMETER@184..185
-            0: TOGI_NAME@184..185
-              0: IDENT@184..185 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@184..185
+              0: (empty)
+              1: TOGI_NAME@184..185
+                0: IDENT@184..185 "x" [] []
             1: (empty)
         2: R_PAREN@185..187 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -312,8 +322,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
         0: L_PAREN@256..257 "(" [] []
         1: TOGI_PARAMETER_LIST@257..258
           0: TOGI_PARAMETER@257..258
-            0: TOGI_NAME@257..258
-              0: IDENT@257..258 "s" [] []
+            0: TOGI_IDENTIFIER_PATTERN@257..258
+              0: (empty)
+              1: TOGI_NAME@257..258
+                0: IDENT@257..258 "s" [] []
             1: (empty)
         2: R_PAREN@258..260 ")" [] [Whitespace(" ")]
       7: (empty)

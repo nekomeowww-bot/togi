@@ -1,0 +1,122 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "// Pattern parameters (ADR-0008): a non-name pattern lowers to a fresh\n// parameter destructured at the top of the body.\nfn addPair((a, b): (Int, Int)) -> Int = a + b\nconsole.log(addPair((19, 23)))\n\nfn greet({ name, age }: { name: String, age: Int }) -> String = '{name} is {age}'\nconsole.log(greet({ name: 'Ada', age: 36 }))\n\nfn nested(((a, b), { label }): ((Int, Int), { label: String })) -> String =\n  '{label}: {a + b}'\nconsole.log(nested(((19, 23), { label: 'sum' })))\n\nfn bump(mut x: Int) -> Int {\n  x = x + 1\n  x\n}\nconsole.log(bump(41))\n\nfn swap((mut a, mut b): (Int, Int)) -> (Int, Int) {\n  let t = a\n  a = b\n  b = t\n  (a, b)\n}\nconsole.log(JSON.stringify(swap((1, 2))))\n\nfn whole([..all]: Array<Int>) -> Array<Int> = all\nconsole.log(JSON.stringify(whole([1, 2, 3])))\n\nstruct Point(x: Int, y: Int)\n\nfn Point::shift(self, (dx, dy): (Int, Int)) -> Point =\n  Point(x: self.x + dx, y: self.y + dy)\n\nfn xOf(Point(x, y): Point) -> Int = x + y\nconsole.log(xOf(Point(x: 19, y: 23).shift((1, 1))))\n\nlet sumPair = ((a, b)) => a + b\nconsole.log(sumPair((20, 22)))\n\nlet personName = ({ name }) => name\nconsole.log(personName({ name: 'Bo', age: 3 }))\n\nlet annotated: fn((Int, Int)) -> Int = ((a, b)) => a * b\nconsole.log(annotated((6, 7)))\n"
+input_file: crates/togi_codegen/tests/fixtures/run/pattern_parameters.tg
+---
+## JavaScript
+
+function addPair($param0) {
+  const _t0 = $param0;
+  const a = _t0[0];
+  const b = _t0[1];
+  return a + b;
+}
+console.log(addPair([19, 23]));
+function greet($param0) {
+  const _t1 = $param0;
+  const name = _t1.name;
+  const age = _t1.age;
+  return `${name} is ${age}`;
+}
+console.log(greet({
+  name: 'Ada',
+  age: 36
+}));
+function nested($param0) {
+  const _t2 = $param0;
+  const a = _t2[0][0];
+  const b = _t2[0][1];
+  const label = _t2[1].label;
+  return `${label}: ${a + b}`;
+}
+console.log(nested([[19, 23], { label: 'sum' }]));
+function bump(x) {
+  x = x + 1;
+  return x;
+}
+console.log(bump(41));
+function swap($param0) {
+  const _t3 = $param0;
+  let a = _t3[0];
+  let b = _t3[1];
+  const t = a;
+  a = b;
+  b = t;
+  return [a, b];
+}
+console.log(JSON.stringify(swap([1, 2])));
+function whole($param0) {
+  const _t4 = $param0;
+  const all = _t4.slice(0);
+  return all;
+}
+console.log(JSON.stringify(whole([
+  1,
+  2,
+  3
+])));
+function Point$shift(self, $param1) {
+  const _t5 = $param1;
+  const dx = _t5[0];
+  const dy = _t5[1];
+  return {
+    x: self.x + dx,
+    y: self.y + dy
+  };
+}
+function xOf($param0) {
+  const _t6 = $param0;
+  const x = _t6.x;
+  const y = _t6.y;
+  return x + y;
+}
+console.log(xOf(Point$shift({
+  x: 19,
+  y: 23
+}, [1, 1])));
+const sumPair = ($param0) => {
+  const _t7 = $param0;
+  const a = _t7[0];
+  const b = _t7[1];
+  return a + b;
+};
+console.log(sumPair([20, 22]));
+const personName = ($param0) => {
+  const _t8 = $param0;
+  const name = _t8.name;
+  return name;
+};
+console.log(personName({
+  name: 'Bo',
+  age: 3
+}));
+const annotated = ($param0) => {
+  const _t9 = $param0;
+  const a = _t9[0];
+  const b = _t9[1];
+  return a * b;
+};
+console.log(annotated([6, 7]));
+//# sourceMappingURL=pattern_parameters.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+42
+Ada is 36
+sum: 42
+42
+[2,1]
+[1,2,3]
+44
+42
+Bo
+42
+```
+
+stderr:
+```
+```

@@ -1,0 +1,7 @@
+// Refutable parameter patterns (togi/refutable-parameter): a variant
+// pattern matches only some values of its type.
+fn unbox(Some(x): Option<Int>) -> Int = x
+
+fn head([first, ..rest]: Array<Int>) -> Int = first
+
+let describe: fn(Option<Int>) -> Int = (Some(x)) => x

@@ -1,0 +1,5 @@
+fn demo() -> Int {
+  export fn five() -> Int = 5
+  five()
+}
+console.log(demo())

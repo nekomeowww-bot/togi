@@ -49,6 +49,7 @@ use togi_db::{
   NON_EXHAUSTIVE_MATCH_CODE,
   Package,
   RECURSIVE_INFERENCE_CODE,
+  REFUTABLE_PARAMETER_CODE,
   SourceFile,
   TYPE_MISMATCH_CODE,
   UNREACHABLE_ARM_CODE,
@@ -613,8 +614,19 @@ fn walk_statements(
   if depth > MAX_DEPTH {
     return;
   }
+  // Local `fn` names are hoisted over the whole statement list, so
+  // references to them never count as references to an item of the
+  // same name (ticket 04).
+  for statement in statements {
+    if let Statement::LocalFn { name, .. } = statement {
+      bound.insert(name.clone());
+    }
+  }
   for statement in statements {
     match statement {
+      Statement::LocalFn { definition, .. } => {
+        walk_expr(body, *definition, bound, targets, edges, depth + 1);
+      },
       Statement::Let {
         pattern,
         init,
@@ -985,6 +997,11 @@ pub fn infer_body_diagnostics(
           .get(index as usize)
           .copied()
           .unwrap_or(empty),
+        IssueAt::ClosureParam { expr, index } if issue.code == MISSING_ANNOTATION_CODE => map
+          .closure_param_ranges
+          .get(expr.index())
+          .and_then(|ranges| ranges.get(index as usize).copied())
+          .unwrap_or_else(|| map.expr_ranges.get(expr.index()).copied().unwrap_or(empty)),
         IssueAt::ClosureParam { expr, .. } =>
           map.expr_ranges.get(expr.index()).copied().unwrap_or(empty),
         IssueAt::Receiver | IssueAt::Item => map.expr_ranges.first().copied().unwrap_or(empty),
@@ -1178,10 +1195,11 @@ fn dump_fn(
     .params
     .iter()
     .map(|param| {
+      let display = param.pattern_text.as_deref().unwrap_or(&param.name);
       param
         .ty
         .as_ref()
-        .map_or_else(|| param.name.clone(), |ty| format!("{}: {ty}", param.name))
+        .map_or_else(|| display.to_owned(), |ty| format!("{display}: {ty}"))
     })
     .collect();
   let display = sig.receiver_type_name.as_ref().map_or_else(
@@ -1476,6 +1494,10 @@ struct Checker<'a> {
   issues: Vec<TypeIssue>,
   expr_types: BTreeMap<ExprId, Type>,
   pattern_types: BTreeMap<PatternId, Type>,
+  /// Patterns written as parameters (destructured by a synthetic
+  /// `let` at the top of the body): exhaustiveness-checked for
+  /// refutability (`togi/refutable-parameter`).
+  param_patterns: BTreeSet<PatternId>,
   bindings: Vec<(String, Type, PatternId)>,
   /// Stack of enclosing-function return expectations (annotations or a
   /// fresh variable for an inferred return).
@@ -1522,6 +1544,11 @@ impl<'a> Checker<'a> {
       issues: Vec::new(),
       expr_types: BTreeMap::new(),
       pattern_types: BTreeMap::new(),
+      param_patterns: body
+        .params
+        .iter()
+        .filter_map(|param| param.pattern)
+        .collect(),
       bindings: Vec::new(),
       return_stack: Vec::new(),
       depth: 0,
@@ -1589,6 +1616,7 @@ impl<'a> Checker<'a> {
     } else {
       Vec::new()
     };
+    self.hoist_local_fns(&self.body.statements.clone());
     for statement in self.body.statements.clone() {
       self.process_statement(&statement);
     }
@@ -2741,8 +2769,103 @@ impl<'a> Checker<'a> {
     (instantiated, map)
   }
 
+  /// Pre-binds a block's local `fn` names to fresh variables
+  /// (ticket 04 hoisting): calls before the declaration line and
+  /// sibling recursion resolve against them, and each definition
+  /// unifies its variable with the closure type when processed.
+  fn hoist_local_fns(&mut self, statements: &[Statement]) {
+    for statement in statements {
+      if let Statement::LocalFn { name, .. } = statement {
+        let ty = self.fresh();
+        if let Some(scope) = self.scopes.last_mut()
+          && !scope.contains_key(name)
+        {
+          scope.insert(name.clone(), ty);
+        }
+      }
+    }
+  }
+
+  /// Types one local `fn` definition (ticket 04): parameter types are
+  /// required, as for private functions; a (self-)recursive one needs
+  /// a return type; the inferred closure type unifies with the
+  /// hoisted variable for its name.
+  fn process_local_fn(&mut self, name: &str, definition: ExprId) {
+    let Some(Expr::Closure {
+      params,
+      return_type,
+      ..
+    }) = self.body.exprs.get(definition.index()).cloned()
+    else {
+      return;
+    };
+    for (index, param) in params.iter().enumerate() {
+      if param.ty.is_none() {
+        let message = param.pattern_text.as_ref().map_or_else(
+          || {
+            format!(
+              "parameter `{}` needs a type annotation (write `{}: <type>`)",
+              param.name, param.name
+            )
+          },
+          |pattern| {
+            format!(
+              "parameter pattern `{pattern}` needs a type annotation (write `{pattern}: <type>`)"
+            )
+          },
+        );
+        self.issues.push(TypeIssue::new(
+          MISSING_ANNOTATION_CODE,
+          message,
+          IssueAt::ClosureParam {
+            expr: definition,
+            index: u16::try_from(index).unwrap_or(u16::MAX),
+          },
+        ));
+      }
+    }
+    if return_type.is_none() && self.local_fn_is_recursive(definition, name) {
+      self.issues.push(TypeIssue::new(
+        RECURSIVE_INFERENCE_CODE,
+        format!("function `{name}` is recursive and needs a return type"),
+        IssueAt::Expr(definition),
+      ));
+    }
+    let ty = self.infer(definition, None);
+    let variable = self
+      .scopes
+      .last()
+      .and_then(|scope| scope.get(name).cloned());
+    if let Some(variable) = &variable {
+      let _ = self.assignable(variable, &ty);
+    }
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.insert(name.to_owned(), ty);
+    }
+  }
+
+  /// Whether a local `fn` body references its own name (through the
+  /// call-graph reference walk, with its parameters bound).
+  fn local_fn_is_recursive(&self, definition: ExprId, name: &str) -> bool {
+    let mut targets = BTreeMap::new();
+    targets.insert(name.to_owned(), 0_usize);
+    let mut edges = BTreeSet::new();
+    walk_expr(
+      &self.body,
+      definition,
+      &BTreeSet::new(),
+      &targets,
+      &mut edges,
+      0,
+    );
+    edges.contains(&0)
+  }
+
   fn process_statement(&mut self, statement: &Statement) {
     match statement {
+      Statement::LocalFn { name, definition } => {
+        self.process_local_fn(name, *definition);
+      },
       Statement::Let {
         pattern,
         init,
@@ -2760,7 +2883,10 @@ impl<'a> Checker<'a> {
           },
           None => self.infer(*init, None),
         };
-        self.bind_pattern(*pattern, subject);
+        self.bind_pattern(*pattern, subject.clone());
+        if self.param_patterns.contains(pattern) {
+          self.check_refutable_parameter(*pattern, &subject);
+        }
       },
       Statement::Assign {
         target,
@@ -3846,6 +3972,9 @@ impl<'a> Checker<'a> {
       };
       scope.insert(param.name.clone(), ty.clone());
       param_tys.push(ty);
+      if let Some(pattern) = param.pattern {
+        self.param_patterns.insert(pattern);
+      }
     }
     let annotated_ret = return_type
       .map(|ty_id| self.body_type(ty_id, false, IssueAt::ClosureParam { expr: id, index: 0 }));
@@ -5320,6 +5449,7 @@ impl<'a> Checker<'a> {
     expected: Option<&Type>,
   ) -> (Type, bool) {
     self.scopes.push(BTreeMap::new());
+    self.hoist_local_fns(statements);
     for statement in statements {
       self.process_statement(statement);
     }
@@ -5834,6 +5964,40 @@ impl<'a> Checker<'a> {
         } else {
           Type::int()
         },
+    }
+  }
+
+  /// A parameter pattern must match every value of the parameter
+  /// type (`togi/refutable-parameter`): normalized with the match
+  /// exhaustiveness machinery, the pattern is refutable when `_` is
+  /// still useful against it. Subjects the analysis cannot read
+  /// (still a variable after binding, `Unknown`/`Extern`, or a
+  /// normalized pattern containing an opaque test) are not reported.
+  fn check_refutable_parameter(&mut self, pattern: PatternId, subject: &Type) {
+    let subject = self.resolve(subject);
+    if matches!(
+      subject.data(),
+      TypeData::Var(_) | TypeData::Unknown | TypeData::Extern | TypeData::Never
+    ) {
+      return;
+    }
+    let normalized = self.normalize_pattern(pattern, &subject, 0);
+    if pat_contains_opaque(&normalized) {
+      return;
+    }
+    let useful = self.useful(
+      &[vec![normalized]],
+      &[Pat::Wildcard],
+      std::slice::from_ref(&subject),
+      &[0],
+      0,
+    );
+    if useful.is_some() {
+      self.issues.push(TypeIssue::new(
+        REFUTABLE_PARAMETER_CODE,
+        "refutable parameter pattern: a parameter pattern must match every value of its type",
+        IssueAt::Pattern(pattern),
+      ));
     }
   }
 
@@ -7497,6 +7661,23 @@ fn unescape_string_literal(inner: &str) -> String {
     }
   }
   out
+}
+
+/// Whether a normalized pattern contains a test the exhaustiveness
+/// analysis could not read against its subject type.
+fn pat_contains_opaque(pat: &Pat) -> bool {
+  match pat {
+    Pat::Opaque | Pat::Never => true,
+    Pat::Wildcard | Pat::Lit(_) => false,
+    Pat::Or(alternatives) => alternatives.iter().any(pat_contains_opaque),
+    Pat::Array(ap) =>
+      ap.prefix
+        .iter()
+        .chain(ap.suffix.iter())
+        .any(pat_contains_opaque)
+        || pat_contains_opaque(&ap.middle),
+    Pat::Ctor(ctor) => ctor.args.iter().any(pat_contains_opaque),
+  }
 }
 
 /// Renders a pattern (a witness) in togi syntax for diagnostics:

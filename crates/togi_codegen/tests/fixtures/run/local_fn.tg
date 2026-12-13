@@ -1,0 +1,32 @@
+// Local `fn` declarations (ADR-0008): hoisted within the block,
+// mutually recursive, capturing reads of outer bindings like
+// closures, emitted as nested JS `function` declarations.
+fn demo() -> Int {
+  let a = fact(5)
+  fn fact(n: Int) -> Int = if n <= 1 { 1 } else { n * fact(n - 1) }
+  fn isEven(n: Int) -> Bool = if n == 0 { true } else { isOdd(n - 1) }
+  fn isOdd(n: Int) -> Bool = if n == 0 { false } else { isEven(n - 1) }
+  let base = 40
+  fn addBase(x: Int) -> Int = x + base
+  fn total((x, y): (Int, Int)) -> Int {
+    let s = x + y
+    s
+  }
+  a + addBase(1) + total((19, 23)) + if isEven(4) { 1 } else { 0 }
+}
+console.log(demo())
+
+fn classify(n: Int) -> String {
+  fn sign(v: Int) -> String = if v < 0 { 'neg' } else { 'nonneg' }
+  sign(n)
+}
+console.log(classify(-1))
+console.log(classify(3))
+
+let picked = if true {
+  fn answer() -> Int = 42
+  answer()
+} else {
+  0
+}
+console.log(picked)

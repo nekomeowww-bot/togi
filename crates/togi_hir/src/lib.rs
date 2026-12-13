@@ -563,13 +563,23 @@ impl ModuleExports {
 /// One function or closure parameter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Param {
-  /// The parameter name.
+  /// The parameter name. For a pattern parameter this is a fresh
+  /// placeholder (`$param<index>`, unwritable in source): the pattern
+  /// itself is destructured by a synthetic `let` at the top of the body
+  /// (see lowering), so resolution, types and codegen only ever see
+  /// ordinary bindings.
   pub name: String,
-  /// Whether declared `mut` (parameters cannot be in `fn(…)` form; the
-  /// flag is kept so every binder looks the same to resolution).
+  /// Whether declared `mut` (`mut x`).
   pub mutable: bool,
   /// The `: Type` annotation, if any, in the owning arena.
   pub ty: Option<TypeId>,
+  /// The parameter pattern, when written as one, in the owning body's
+  /// pattern arena. Always `None` in an item tree (signatures carry no
+  /// patterns; `pattern_text` is the display form there).
+  pub pattern: Option<PatternId>,
+  /// The written pattern text (whitespace collapsed), for diagnostics
+  /// and type dumps; `None` for a plain name parameter.
+  pub pattern_text: Option<String>,
 }
 
 /// A lowered type. Only lowered far enough to resolve names: composite
@@ -791,6 +801,17 @@ pub enum Statement {
   Break,
   /// `continue`.
   Continue,
+  /// A local `fn` declaration (ticket 04): hoisted within its block,
+  /// callable before its line and mutually recursive with sibling
+  /// local `fn`s. `definition` is a [`Expr::Closure`] expression (its
+  /// `return_type` carries the written `-> Type`, if any) in the same
+  /// arena; emission writes it as a nested JS `function` declaration.
+  LocalFn {
+    /// The function's name.
+    name: String,
+    /// The closure expression holding params, return type and body.
+    definition: ExprId,
+  },
   /// `for pattern in iterable { … }`.
   For {
     /// The loop-variable pattern.

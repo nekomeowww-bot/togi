@@ -1,0 +1,15 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "// Local `fn` parameters need type annotations, like private\n// functions (togi/missing-annotation).\nfn demo() -> Int {\n  fn add(a, b: Int) -> Int = a + b\n  add(1, 2)\n}\nconsole.log(demo())\n"
+input_file: crates/togi_codegen/tests/fixtures/err/local_fn_missing_annotation.tg
+---
+local_fn_missing_annotation.tg:4:10 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/missing-annotation: parameter `a` needs a type annotation (write `a: <type>`)
+  
+    2 │ // functions (togi/missing-annotation).
+    3 │ fn demo() -> Int {
+  > 4 │   fn add(a, b: Int) -> Int = a + b
+      │          ^
+    5 │   add(1, 2)
+    6 │ }

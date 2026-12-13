@@ -1996,14 +1996,14 @@ pub fn togi_or_pattern(
     Some(SyntaxElement::Node(right.into_syntax())),
   ]))
 }
-pub fn togi_parameter(name: TogiName) -> TogiParameterBuilder {
+pub fn togi_parameter(pattern: AnyTogiPattern) -> TogiParameterBuilder {
   TogiParameterBuilder {
-    name,
+    pattern,
     type_annotation: None,
   }
 }
 pub struct TogiParameterBuilder {
-  name: TogiName,
+  pattern: AnyTogiPattern,
   type_annotation: Option<TogiTypeAnnotation>,
 }
 impl TogiParameterBuilder {
@@ -2014,7 +2014,7 @@ impl TogiParameterBuilder {
 
   pub fn build(self) -> TogiParameter {
     TogiParameter::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_PARAMETER, [
-      Some(SyntaxElement::Node(self.name.into_syntax())),
+      Some(SyntaxElement::Node(self.pattern.into_syntax())),
       self
         .type_annotation
         .map(|token| SyntaxElement::Node(token.into_syntax())),

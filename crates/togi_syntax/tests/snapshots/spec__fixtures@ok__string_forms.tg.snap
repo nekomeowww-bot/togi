@@ -132,8 +132,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/string_forms.tg
         0: L_PAREN@273..274 "(" [] []
         1: TOGI_PARAMETER_LIST@274..278
           0: TOGI_PARAMETER@274..278
-            0: TOGI_NAME@274..278
-              0: IDENT@274..278 "name" [] []
+            0: TOGI_IDENTIFIER_PATTERN@274..278
+              0: (empty)
+              1: TOGI_NAME@274..278
+                0: IDENT@274..278 "name" [] []
             1: (empty)
         2: R_PAREN@278..280 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -213,8 +215,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/string_forms.tg
         0: L_PAREN@424..425 "(" [] []
         1: TOGI_PARAMETER_LIST@425..430
           0: TOGI_PARAMETER@425..430
-            0: TOGI_NAME@425..430
-              0: IDENT@425..430 "value" [] []
+            0: TOGI_IDENTIFIER_PATTERN@425..430
+              0: (empty)
+              1: TOGI_NAME@425..430
+                0: IDENT@425..430 "value" [] []
             1: (empty)
         2: R_PAREN@430..432 ")" [] [Whitespace(" ")]
       7: (empty)

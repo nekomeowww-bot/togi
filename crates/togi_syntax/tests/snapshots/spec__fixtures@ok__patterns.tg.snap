@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         0: L_PAREN@144..145 "(" [] []
         1: TOGI_PARAMETER_LIST@145..149
           0: TOGI_PARAMETER@145..149
-            0: TOGI_NAME@145..149
-              0: IDENT@145..149 "user" [] []
+            0: TOGI_IDENTIFIER_PATTERN@145..149
+              0: (empty)
+              1: TOGI_NAME@145..149
+                0: IDENT@145..149 "user" [] []
             1: (empty)
         2: R_PAREN@149..151 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -89,8 +91,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         0: L_PAREN@278..279 "(" [] []
         1: TOGI_PARAMETER_LIST@279..283
           0: TOGI_PARAMETER@279..283
-            0: TOGI_NAME@279..283
-              0: IDENT@279..283 "pair" [] []
+            0: TOGI_IDENTIFIER_PATTERN@279..283
+              0: (empty)
+              1: TOGI_NAME@279..283
+                0: IDENT@279..283 "pair" [] []
             1: (empty)
         2: R_PAREN@283..285 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -167,8 +171,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         0: L_PAREN@384..385 "(" [] []
         1: TOGI_PARAMETER_LIST@385..389
           0: TOGI_PARAMETER@385..389
-            0: TOGI_NAME@385..389
-              0: IDENT@385..389 "user" [] []
+            0: TOGI_IDENTIFIER_PATTERN@385..389
+              0: (empty)
+              1: TOGI_NAME@385..389
+                0: IDENT@385..389 "user" [] []
             1: (empty)
         2: R_PAREN@389..391 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -223,8 +229,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         0: L_PAREN@522..523 "(" [] []
         1: TOGI_PARAMETER_LIST@523..526
           0: TOGI_PARAMETER@523..526
-            0: TOGI_NAME@523..526
-              0: IDENT@523..526 "opt" [] []
+            0: TOGI_IDENTIFIER_PATTERN@523..526
+              0: (empty)
+              1: TOGI_NAME@523..526
+                0: IDENT@523..526 "opt" [] []
             1: (empty)
         2: R_PAREN@526..528 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -295,8 +303,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         0: L_PAREN@641..642 "(" [] []
         1: TOGI_PARAMETER_LIST@642..649
           0: TOGI_PARAMETER@642..649
-            0: TOGI_NAME@642..649
-              0: IDENT@642..649 "entries" [] []
+            0: TOGI_IDENTIFIER_PATTERN@642..649
+              0: (empty)
+              1: TOGI_NAME@642..649
+                0: IDENT@642..649 "entries" [] []
             1: (empty)
         2: R_PAREN@649..651 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -379,8 +389,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         0: L_PAREN@817..818 "(" [] []
         1: TOGI_PARAMETER_LIST@818..825
           0: TOGI_PARAMETER@818..825
-            0: TOGI_NAME@818..825
-              0: IDENT@818..825 "headers" [] []
+            0: TOGI_IDENTIFIER_PATTERN@818..825
+              0: (empty)
+              1: TOGI_NAME@818..825
+                0: IDENT@818..825 "headers" [] []
             1: (empty)
         2: R_PAREN@825..827 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -450,8 +462,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         0: L_PAREN@974..975 "(" [] []
         1: TOGI_PARAMETER_LIST@975..979
           0: TOGI_PARAMETER@975..979
-            0: TOGI_NAME@975..979
-              0: IDENT@975..979 "user" [] []
+            0: TOGI_IDENTIFIER_PATTERN@975..979
+              0: (empty)
+              1: TOGI_NAME@975..979
+                0: IDENT@975..979 "user" [] []
             1: (empty)
         2: R_PAREN@979..981 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -505,8 +519,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         0: L_PAREN@1185..1186 "(" [] []
         1: TOGI_PARAMETER_LIST@1186..1189
           0: TOGI_PARAMETER@1186..1189
-            0: TOGI_NAME@1186..1189
-              0: IDENT@1186..1189 "opt" [] []
+            0: TOGI_IDENTIFIER_PATTERN@1186..1189
+              0: (empty)
+              1: TOGI_NAME@1186..1189
+                0: IDENT@1186..1189 "opt" [] []
             1: (empty)
         2: R_PAREN@1189..1191 ")" [] [Whitespace(" ")]
       7: (empty)

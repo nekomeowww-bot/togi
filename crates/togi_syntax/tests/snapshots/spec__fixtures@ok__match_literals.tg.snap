@@ -18,8 +18,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/match_literals.tg
         0: L_PAREN@86..87 "(" [] []
         1: TOGI_PARAMETER_LIST@87..88
           0: TOGI_PARAMETER@87..88
-            0: TOGI_NAME@87..88
-              0: IDENT@87..88 "x" [] []
+            0: TOGI_IDENTIFIER_PATTERN@87..88
+              0: (empty)
+              1: TOGI_NAME@87..88
+                0: IDENT@87..88 "x" [] []
             1: (empty)
         2: R_PAREN@88..90 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -120,8 +122,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/match_literals.tg
         0: L_PAREN@305..306 "(" [] []
         1: TOGI_PARAMETER_LIST@306..310
           0: TOGI_PARAMETER@306..310
-            0: TOGI_NAME@306..310
-              0: IDENT@306..310 "pair" [] []
+            0: TOGI_IDENTIFIER_PATTERN@306..310
+              0: (empty)
+              1: TOGI_NAME@306..310
+                0: IDENT@306..310 "pair" [] []
             1: (empty)
         2: R_PAREN@310..312 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -192,8 +196,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/match_literals.tg
         0: L_PAREN@424..425 "(" [] []
         1: TOGI_PARAMETER_LIST@425..428
           0: TOGI_PARAMETER@425..428
-            0: TOGI_NAME@425..428
-              0: IDENT@425..428 "opt" [] []
+            0: TOGI_IDENTIFIER_PATTERN@425..428
+              0: (empty)
+              1: TOGI_NAME@425..428
+                0: IDENT@425..428 "opt" [] []
             1: (empty)
         2: R_PAREN@428..430 ")" [] [Whitespace(" ")]
       7: (empty)
@@ -265,8 +271,10 @@ input_file: crates/togi_syntax/tests/fixtures/ok/match_literals.tg
         0: L_PAREN@559..560 "(" [] []
         1: TOGI_PARAMETER_LIST@560..565
           0: TOGI_PARAMETER@560..565
-            0: TOGI_NAME@560..565
-              0: IDENT@560..565 "event" [] []
+            0: TOGI_IDENTIFIER_PATTERN@560..565
+              0: (empty)
+              1: TOGI_NAME@560..565
+                0: IDENT@560..565 "event" [] []
             1: (empty)
         2: R_PAREN@565..567 ")" [] [Whitespace(" ")]
       7: (empty)
