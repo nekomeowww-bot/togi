@@ -128,12 +128,20 @@ cannot be written directly. The known escapes are:
 | Escape | Writes |
 |---|---|
 | `\n` | a line break |
+| `\r` | a carriage return |
 | `\t` | a tab |
+| `\0` | a NUL character |
+| `\b` | a backspace |
+| `\f` | a form feed |
+| `\v` | a vertical tab |
 | `\'` | a single quote |
+| `\"` | a double quote |
 | `\\` | a backslash |
 | `\xNN` | the character with hex code `NN`, for example `\x41` |
+| `\uNNNN` | the Unicode character with hex code `NNNN` |
 | `\u{...}` | the Unicode character, for example `\u{41}` writes `A` |
 | `\{` | a literal `{` (a brace that does not start interpolation) |
+| `\}` | a literal `}` |
 
 ```togi build
 console.log('it\'s')
@@ -150,11 +158,50 @@ example when a string holds a regular expression.
 console.log('\d')
 ```
 
-A string ends on the line it starts. There are no multi-line
-strings, no raw strings, and no regular-expression literals today.
-Use `\n` for a line break inside a string, `\{` for a literal brace
-(in JSON, CSS, or a regular expression), and a normal string with
-`\\` escapes for a regular expression.
+A plain string ends on the line it starts. Use `\n` for a line break
+inside a plain string. There are no regular-expression literals today:
+write a pattern as a string, for example `new RegExp('\\d+')`.
+
+A raw string has no escapes and no interpolation: every character
+between the quotes is the value, braces included. Write `r'…'`. When
+the text holds a `'`, add `#` characters after the `r` and after the
+closing quote, as many as the text needs: `r#'…'#`, `r##'…'##`. A raw
+string ends on the line it starts, like a plain string.
+
+```togi build
+console.log(JSON.parse(r'{"a": 1}'))
+console.log(new RegExp(r'\d{2,3}').test('a12'))
+console.log(r#'it's {fine}'#)
+```
+
+A multi-line string uses three quotes, `'''…'''`. It interpolates and
+takes escapes like a plain string. The line break right after the
+opening `'''` is not part of the value. The indentation of the line
+that holds the closing `'''` is removed from every line, so a line
+indented less than the closing `'''` is an error. `r'''…'''` is the
+raw form: no escapes and no interpolation, with the same indentation
+rule.
+
+```togi build
+let name = 'you'
+let poem = '''
+  roses are red
+  for {name}
+  '''
+console.log(poem)
+console.log(r'''
+  {"a": 1}
+  ''')
+```
+
+When an interpolation does not parse, or the name in it does not
+resolve, the compiler reports the `{` once and suggests `\{` for a
+literal brace or a raw string. The suggested fix rewrites the whole
+string as `r'…'` when it has no other interpolation or escape.
+
+```togi error
+let css = '.btn { display }'
+```
 
 ## Numbers
 
@@ -870,7 +917,7 @@ the form (usually with a diagnostic that shows the togi form).
 |---|---|
 | Bindings (`let`, `let mut`, `_`, patterns in `let`), assignment, shadowing | Compiles |
 | Functions (`fn name = expr`, block bodies), closures, recursion, generic `<T>` parameters on functions, structs, enums, and type aliases | Compiles |
-| Strings, interpolation, escapes (`\n`, `\t`, `\'`, `\\`, `\xNN`, `\u{...}`, `\{`) | Compiles |
+| Strings (plain, raw `r'…'`, multi-line `'''…'''`, raw multi-line), interpolation, escapes (`\n`, `\r`, `\t`, `\0`, `\b`, `\f`, `\v`, `\'`, `\"`, `\\`, `\xNN`, `\uNNNN`, `\u{...}`, `\{`, `\}`) | Compiles |
 | Numbers (`1_000`, hex/octal/binary, `3.25`, `1e-9`, `10n`), `NaN == NaN`, `Number::NaN` / `Number::Infinity` in patterns and values | Compiles |
 | Records, arrays, tuples (tuples are arrays at runtime), spread (`...`) in records, arrays, and calls, `do { ... }` blocks | Compiles |
 | Braces: record after `=`; block as a body or after `=>`; `({ ... })` for a record arm | Compiles |
@@ -892,7 +939,7 @@ the form (usually with a diagnostic that shows the togi form).
 | Ranges as values (`let r = 1..3`), `self` paths | Parses only |
 | Nested `None` (`Some(None)`, matching `Some(None)`) | Parses only — planned by ADR-0015; building reports `not supported yet: nested None (ADR-0015)` (see the note in the `Option` section) |
 | Optional or default parameters, patterns as function parameters, nested `fn` declarations in a block | Not syntax |
-| Multi-line strings, raw strings, regular-expression literals, `null` as a value, `class`, `impl`, `interface`, macros | Not syntax |
+| Regular-expression literals, `null` as a value, `class`, `impl`, `interface`, macros | Not syntax |
 
 Two limits are worth knowing. First, the compiler does not check
 types yet: a wrong annotation still builds, and a mismatch such as

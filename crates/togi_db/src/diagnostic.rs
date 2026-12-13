@@ -76,6 +76,10 @@ pub const POSITIONAL_AFTER_NAMED_CODE: &str = "togi/positional-after-named";
 /// declaration (ADR-0021: every field must have a name then).
 pub const UNNAMED_FIELD_CODE: &str = "togi/unnamed-field";
 
+/// The code of a line in a `'''…'''` string that does not start with the
+/// indentation of its closing `'''` (ADR-0008).
+pub const MULTILINE_INDENT_CODE: &str = "togi/multiline-indent";
+
 /// The code of a relative module specifier with no file extension
 /// (ADR-0031: the extension is required).
 pub const MISSING_EXTENSION_CODE: &str = "togi/missing-extension";

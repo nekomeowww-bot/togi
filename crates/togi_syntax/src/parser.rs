@@ -115,6 +115,25 @@ impl<'source> TogiParser<'source> {
     self.fixes.push((diagnostic, fix));
   }
 
+  /// How many parser diagnostics exist now, for rewinding to this point with
+  /// [`TogiParser::truncate_diagnostics`] (a failed interpolation replaces
+  /// the errors inside it with one diagnostic at its `{`).
+  pub fn diagnostics_len(&self) -> usize {
+    self.context.diagnostics().len()
+  }
+
+  /// Drops parser diagnostics and fixes added after the given lengths, both
+  /// taken from [`TogiParser::diagnostics_len`] and [`TogiParser::fixes_len`].
+  pub fn truncate_diagnostics(&mut self, diagnostics_len: usize, fixes_len: usize) {
+    self.context_mut().truncate_diagnostics(diagnostics_len);
+    self.fixes.truncate(fixes_len);
+  }
+
+  /// How many fixes exist now (see [`TogiParser::truncate_diagnostics`]).
+  pub const fn fixes_len(&self) -> usize {
+    self.fixes.len()
+  }
+
   /// Whether JSX is allowed (`.tgx` only).
   pub const fn file_kind(&self) -> FileKind {
     self.file_kind

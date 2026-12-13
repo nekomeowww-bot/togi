@@ -76,7 +76,11 @@ const ITEM_START: TokenSet<TogiSyntaxKind> = token_set![
   IDENT,
   TOGI_NUMBER_LITERAL,
   TOGI_STRING_LITERAL,
+  TOGI_RAW_STRING_LITERAL,
+  TOGI_MULTILINE_STRING_LITERAL,
+  TOGI_RAW_MULTILINE_STRING_LITERAL,
   TOGI_STRING_HEAD,
+  TOGI_MULTILINE_STRING_HEAD,
   ERROR_TOKEN
 ];
 
@@ -522,7 +526,7 @@ fn parse_import_declaration(p: &mut TogiParser) -> CompletedMarker {
       }],
     });
   }
-  if p.at(TOGI_STRING_LITERAL) {
+  if p.cur().is_plain_string_literal() {
     // A side-effect import: `import './styles.css'`. The source clause has
     // no `from` token (see `togi.ungram`).
     parse_bare_module_source(p).ok();
@@ -647,7 +651,7 @@ fn parse_module_source_clause(p: &mut TogiParser) -> ParsedSyntax {
   }
   let m = p.start();
   p.bump(T![from]);
-  if p.at(TOGI_STRING_LITERAL) {
+  if p.cur().is_plain_string_literal() {
     literal(p, TOGI_STRING_LITERAL_EXPRESSION);
   } else {
     p.error(p.err_builder("expected a module string", p.cur_range()));

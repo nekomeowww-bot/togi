@@ -1,0 +1,4 @@
+// CSS in a plain string: `{ display }` parses as an interpolation of a
+// name that does not resolve, so the brace itself is reported.
+let css = '.btn { display }'
+console.log(css)

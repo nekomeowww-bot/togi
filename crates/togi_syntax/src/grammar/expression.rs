@@ -8,6 +8,7 @@
 
 use biome_parser::{
   CompletedMarker,
+  Marker,
   Parser,
   TokenSet,
   diagnostic::expected_node,
@@ -170,7 +171,11 @@ pub(super) fn starts_operand(p: &mut TogiParser, lookahead: usize) -> bool {
     IDENT
     | TOGI_NUMBER_LITERAL
     | TOGI_STRING_LITERAL
+    | TOGI_RAW_STRING_LITERAL
+    | TOGI_MULTILINE_STRING_LITERAL
+    | TOGI_RAW_MULTILINE_STRING_LITERAL
     | TOGI_STRING_HEAD
+    | TOGI_MULTILINE_STRING_HEAD
     | ERROR_TOKEN
     | T![true]
     | T![false]
@@ -563,9 +568,12 @@ fn parse_argument(p: &mut TogiParser) -> ParsedSyntax {
 fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
   let parsed = match p.cur() {
     TOGI_NUMBER_LITERAL => literal(p, TOGI_NUMBER_LITERAL_EXPRESSION),
-    TOGI_STRING_LITERAL => literal(p, TOGI_STRING_LITERAL_EXPRESSION),
+    TOGI_STRING_LITERAL
+    | TOGI_RAW_STRING_LITERAL
+    | TOGI_MULTILINE_STRING_LITERAL
+    | TOGI_RAW_MULTILINE_STRING_LITERAL => literal(p, TOGI_STRING_LITERAL_EXPRESSION),
     T![true] | T![false] => literal(p, TOGI_BOOLEAN_LITERAL_EXPRESSION),
-    TOGI_STRING_HEAD => parse_template(p),
+    TOGI_STRING_HEAD | TOGI_MULTILINE_STRING_HEAD => parse_template(p),
     IDENT if p.lookahead(1) == T![=>] => parse_arrow_closure_ident(p),
     IDENT | T![self] => parse_path(p),
     T!['('] => {
@@ -644,31 +652,141 @@ fn diagnose_template_dollar(p: &mut TogiParser, dollar_range: TextRange) {
   });
 }
 
-/// One `{expr}` interpolation of a template string. `'{{x}}'` is the
-/// Python/C# escaping habit: `{{` with no space starts a record
-/// interpolation, not a literal brace.
-fn parse_template_interpolation(p: &mut TogiParser, prev_chunk_end: TextSize) {
-  let double_brace = p.at(T!['{']) && p.cur_range().start() == prev_chunk_end;
-  let parsed = p.with_newlines(false, |p| parse_expression(p));
-  let parsed = match parsed {
-    Present(expression) => Present(expression),
+/// Whether the current token ends an interpolation element (the text up to
+/// the next `{`, or the string's tail).
+fn at_template_chunk(p: &mut TogiParser) -> bool {
+  matches!(
+    p.cur(),
+    TOGI_STRING_MIDDLE
+      | TOGI_STRING_TAIL
+      | TOGI_MULTILINE_STRING_MIDDLE
+      | TOGI_MULTILINE_STRING_TAIL
+  )
+}
+
+/// A template whose interpolation failed to parse was probably literal text
+/// with a brace in it (`'{"a": 1}'`, `'{}'`, CSS): drop the errors inside
+/// the interpolation (including any "double-quoted string" report for text
+/// that was never a string) and report the `{` once. The string becomes a
+/// bogus expression holding every token, and recovery eats the rest of the
+/// interpolation so the tokens after the string still parse. `m` is the
+/// template's marker, `elements` and `element` the open list and element
+/// markers inside it.
+#[allow(clippy::too_many_arguments)]
+fn fail_template_at_brace(
+  p: &mut TogiParser,
+  m: Marker,
+  elements: Marker,
+  element: Marker,
+  brace_range: TextRange,
+  diagnostics_before: usize,
+  fixes_before: usize,
+  multiline: bool,
+  completed_elements: usize,
+) -> CompletedMarker {
+  p.truncate_diagnostics(diagnostics_before, fixes_before);
+  element.abandon(p);
+  elements.abandon(p);
+  let mut more_interp = false;
+  loop {
+    match p.cur() {
+      TOGI_STRING_MIDDLE | TOGI_MULTILINE_STRING_MIDDLE => {
+        more_interp = true;
+        p.bump_any();
+        break;
+      },
+      TOGI_STRING_TAIL | TOGI_MULTILINE_STRING_TAIL => {
+        p.bump_any();
+        break;
+      },
+      EOF => break,
+      _ if !multiline && p.has_preceding_line_break() => break,
+      _ => p.bump_any(),
+    }
+  }
+  let completed = m.complete(p, TOGI_BOGUS_EXPRESSION);
+  let range = completed.range(p);
+  let (start, end) = (usize::from(range.start()), usize::from(range.end()));
+  let source = p.source().text();
+  let interior = if end >= start + 2 {
+    source.get(start + 1 .. end - 1).unwrap_or("")
+  } else {
+    ""
+  };
+  // A raw string keeps the text exactly, but only when nothing else in the
+  // string interpolates or escapes (or would end a raw string early);
+  // otherwise escaping this one brace is the smaller change.
+  let raw_ok = !multiline
+    && completed_elements == 0
+    && !more_interp
+    && !interior.contains('\\')
+    && !interior.contains('\'');
+  let (fix_message, edits) = if raw_ok {
+    ("rewrite the string as a raw string `r'…'`", vec![
+      TextEdit {
+        range: TextRange::empty(range.start()),
+        replacement: "r".to_owned(),
+      },
+    ])
+  } else {
+    ("escape the `{` as `\\{`", vec![TextEdit {
+      range: TextRange::empty(brace_range.start()),
+      replacement: "\\".to_owned(),
+    }])
+  };
+  p.error(p.err_builder(crate::BRACE_INTERPOLATION_MESSAGE, brace_range));
+  p.add_fix(brace_range, Fix {
+    message: fix_message.to_owned(),
+    edits,
+  });
+  completed
+}
+
+/// Fix edits converting a backtick template's head chunk to a togi string:
+/// swap the opening backtick for `'`, escape bare `'`s in the text, and
+/// swap a trailing `${` for `{`.
+fn backtick_head_edits(head_text: &str, head_range: TextRange, edits: &mut Vec<TextEdit>) {
+  edits.push(TextEdit {
+    range: sub_range(head_range, 0, 1),
+    replacement: "'".to_owned(),
+  });
+  let inner_end = head_text.len().saturating_sub(2);
+  let inner = if head_text.ends_with("${") {
+    &head_text[1 .. inner_end]
+  } else {
+    &head_text[1 ..]
+  };
+  edits.extend(escape_single_quotes(
+    inner,
+    sub_range(head_range, 1, 1 + inner.len()),
+  ));
+  if head_text.ends_with("${") {
+    edits.push(TextEdit {
+      range: sub_range(head_range, inner_end, head_text.len()),
+      replacement: "{".to_owned(),
+    });
+  }
+}
+
+/// Diagnostics for one template interpolation that the brace-failure path
+/// did not claim: a record interpolation right after the opening brace
+/// (`'{{x}}'`, the Python/C# escaping habit) or no expression at all.
+fn diagnose_template_interpolation(p: &mut TogiParser, parsed: ParsedSyntax, double_brace: bool) {
+  match parsed {
+    Present(expression) =>
+      if double_brace && expression.kind(p) == TOGI_RECORD_EXPRESSION {
+        let range = expression.range(p);
+        p.error(
+          p.err_builder("`{{` starts a record interpolation in a togi string", range)
+            .with_hint(
+              "a literal brace is written `\\{`; to interpolate a record, \
+             write `{ ({ … }) }` with spaces around it",
+            ),
+        );
+      },
     Absent => {
       p.error(expected_node("expression", p.cur_range(), p));
-      Absent
     },
-  };
-  if double_brace
-    && let Present(expression) = &parsed
-    && expression.kind(p) == TOGI_RECORD_EXPRESSION
-  {
-    let range = expression.range(p);
-    p.error(
-      p.err_builder("`{{` starts a record interpolation in a togi string", range)
-        .with_hint(
-          "a literal brace is written `\\{`; to interpolate a record, \
-         write `{ ({ … }) }` with spaces around it",
-        ),
-    );
   }
 }
 
@@ -676,29 +794,11 @@ pub(super) fn parse_template(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   let head_text = p.cur_text().to_owned();
   let head_range = p.cur_range();
+  let multiline = p.cur() == TOGI_MULTILINE_STRING_HEAD;
   let backtick = head_text.starts_with('`');
   let mut edits: Vec<TextEdit> = Vec::new();
   if backtick {
-    edits.push(TextEdit {
-      range: sub_range(head_range, 0, 1),
-      replacement: "'".to_owned(),
-    });
-    let inner_end = head_text.len().saturating_sub(2);
-    let inner = if head_text.ends_with("${") {
-      &head_text[1 .. inner_end]
-    } else {
-      &head_text[1 ..]
-    };
-    edits.extend(escape_single_quotes(
-      inner,
-      sub_range(head_range, 1, 1 + inner.len()),
-    ));
-    if head_text.ends_with("${") {
-      edits.push(TextEdit {
-        range: sub_range(head_range, inner_end, head_text.len()),
-        replacement: "{".to_owned(),
-      });
-    }
+    backtick_head_edits(&head_text, head_range, &mut edits);
   }
   // `'${x}'` is the JS habit: the `$` is literal text here, and only the
   // `{x}` interpolates — diagnosed per chunk with a fix that drops the `$`.
@@ -708,14 +808,43 @@ pub(super) fn parse_template(p: &mut TogiParser) -> CompletedMarker {
       sub_range(head_range, head_text.len() - 2, head_text.len() - 1),
     );
   }
-  p.bump(TOGI_STRING_HEAD);
+  p.bump_any();
   let elements = p.start();
   let mut prev_chunk_end = head_range.end();
+  let mut completed_elements = 0_usize;
   loop {
     let element = p.start();
-    parse_template_interpolation(p, prev_chunk_end);
+    // The `{` of this interpolation is the last byte of the previous chunk.
+    // `'{{x}}'` is the Python/C# escaping habit: `{{` with no space starts a
+    // record interpolation, not a literal brace.
+    let brace_range = TextRange::new(prev_chunk_end - TextSize::from(1_u32), prev_chunk_end);
+    let double_brace = p.at(T!['{']) && p.cur_range().start() == prev_chunk_end;
+    let diagnostics_before = p.diagnostics_len();
+    let fixes_before = p.fixes_len();
+    let parsed = p.with_newlines(false, |p| parse_expression(p));
+    let inner_failed = parsed.is_absent() || p.diagnostics_len() > diagnostics_before;
+    // A string the lexer already gave up on (its line ended, or the file
+    // did) keeps the lexer's diagnostic; there is no interpolation left to
+    // blame a brace for.
+    let unterminated =
+      !at_template_chunk(p) && (p.at(EOF) || (!multiline && p.has_preceding_line_break()));
+    let junk_after = !at_template_chunk(p) && !unterminated;
+    if (inner_failed || junk_after) && !backtick && !unterminated {
+      return fail_template_at_brace(
+        p,
+        m,
+        elements,
+        element,
+        brace_range,
+        diagnostics_before,
+        fixes_before,
+        multiline,
+        completed_elements,
+      );
+    }
+    diagnose_template_interpolation(p, parsed, double_brace);
     match p.cur() {
-      TOGI_STRING_MIDDLE => {
+      TOGI_STRING_MIDDLE | TOGI_MULTILINE_STRING_MIDDLE => {
         if backtick {
           collect_backtick_chunk_edits(p, &mut edits, true);
         } else {
@@ -726,20 +855,22 @@ pub(super) fn parse_template(p: &mut TogiParser) -> CompletedMarker {
             diagnose_template_dollar(p, sub_range(range, text.len() - 2, text.len() - 1));
           }
         }
-        p.bump(TOGI_STRING_MIDDLE);
+        p.bump_any();
         element.complete(p, TOGI_TEMPLATE_ELEMENT);
+        completed_elements += 1;
       },
-      TOGI_STRING_TAIL => {
+      TOGI_STRING_TAIL | TOGI_MULTILINE_STRING_TAIL => {
         if backtick {
           collect_backtick_chunk_edits(p, &mut edits, false);
         }
-        p.bump(TOGI_STRING_TAIL);
+        p.bump_any();
         element.complete(p, TOGI_TEMPLATE_ELEMENT);
         break;
       },
       _ => {
         // An unterminated string, which the lexer already reported, or junk in
-        // the interpolation.
+        // the interpolation (a backtick template, whose own diagnostic below
+        // covers it).
         if !p.has_preceding_line_break() && !p.at(EOF) {
           p.error(p.err_builder("expected `}` to close the interpolation", p.cur_range()));
         }
@@ -961,8 +1092,8 @@ fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
       parse_name(p).ok();
       Present(m.complete(p, TOGI_SHORTHAND_RECORD_FIELD))
     },
-    _ if named_key || p.at(TOGI_STRING_LITERAL) => {
-      if p.at(TOGI_STRING_LITERAL) {
+    _ if named_key || p.cur().is_plain_string_literal() => {
+      if p.cur().is_plain_string_literal() {
         literal(p, TOGI_STRING_LITERAL_EXPRESSION);
       } else {
         parse_field_name(p);
@@ -1474,7 +1605,8 @@ pub(super) fn parse_arm_body(p: &mut TogiParser, arrow_range: TextRange) {
 /// by `:`.
 fn at_record_start(p: &mut TogiParser) -> bool {
   let first = p.lookahead(1);
-  (first == IDENT || first == TOGI_STRING_LITERAL || first.is_keyword()) && p.lookahead(2) == T![:]
+  (first == IDENT || first.is_plain_string_literal() || first.is_keyword())
+    && p.lookahead(2) == T![:]
 }
 
 /// `handle expr { clauses }` (ADR-0007): an expression that interprets the

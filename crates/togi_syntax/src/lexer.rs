@@ -358,6 +358,80 @@ fn scan_string_chunk(
   (source.len(), ChunkEnd::Unterminated)
 }
 
+/// Scans multi-line string text from `from` (just after `'''` or after the
+/// `}` closing an interpolation) and returns where the chunk ends, including
+/// its terminator: the closing `'''` or an interpolation `{`. Line breaks are
+/// ordinary content, and escapes follow the same rules as single-line strings.
+fn scan_multiline_chunk(
+  source: &str,
+  from: usize,
+  diagnostics: &mut Vec<ParseDiagnostic>,
+) -> (usize, ChunkEnd) {
+  let mut chars = source[from ..].char_indices().peekable();
+  while let Some((index, character)) = chars.next() {
+    match character {
+      '\\' => match chars.next() {
+        None => return (source.len(), ChunkEnd::Unterminated),
+        Some((escaped_at, escaped)) => {
+          // A backslash before a line break is an escaped line break here,
+          // not the end of the string (the single-line scan ends there).
+          if !matches!(escaped, '\r' | '\n' | '\u{2028}' | '\u{2029}')
+            && scan_escape(
+              source,
+              from,
+              index,
+              escaped_at,
+              escaped,
+              &mut chars,
+              diagnostics,
+            )
+          {
+            return (from + index + 1, ChunkEnd::Unterminated);
+          }
+        },
+      },
+      '\'' if source[from + index ..].starts_with("'''") =>
+        return (from + index + 3, ChunkEnd::Quote),
+      '{' => return (from + index + 1, ChunkEnd::Brace),
+      _ => {},
+    }
+  }
+  (source.len(), ChunkEnd::Unterminated)
+}
+
+/// Scans a raw single-line string body from `from` (just after the opening
+/// `'`): no escapes and no interpolation, closed by `'` followed by `hashes`
+/// `#` characters. Returns where it ends, including the closing delimiter,
+/// and whether the closing delimiter was found.
+fn scan_raw_chunk(source: &str, from: usize, hashes: usize) -> (usize, bool) {
+  for (index, character) in source[from ..].char_indices() {
+    match character {
+      '\r' | '\n' | '\u{2028}' | '\u{2029}' => return (from + index, false),
+      '\'' => {
+        let after_quote = from + index + 1;
+        let following = source[after_quote ..]
+          .chars()
+          .take_while(|next| *next == '#')
+          .count();
+        if following >= hashes {
+          return (after_quote + hashes, true);
+        }
+      },
+      _ => {},
+    }
+  }
+  (source.len(), false)
+}
+
+/// Scans a raw multi-line string body from `from` (just after `r'''`): no
+/// escapes and no interpolation, closed by `'''`. Returns where it ends,
+/// including the closing delimiter, and whether it was found.
+fn scan_raw_multiline_chunk(source: &str, from: usize) -> (usize, bool) {
+  source[from ..]
+    .find("'''")
+    .map_or((source.len(), false), |index| (from + index + 3, true))
+}
+
 /// Validates one escape in a single-quoted string chunk (the backslash at
 /// `index` and the escaped character at `escaped_at` are already consumed):
 /// `\u{…}` / `\uNNNN` and `\xNN` must be well-formed, an unknown
@@ -456,7 +530,8 @@ fn scan_escape(
         )
         .with_hint(
           "write `\\\\` for a literal backslash, then the character; known escapes are \
-           `\\n`, `\\t`, `\\'`, `\\xNN`, `\\u{…}` and `\\{`",
+           `\\n`, `\\r`, `\\t`, `\\0`, `\\b`, `\\f`, `\\v`, `\\'`, `\\\"`, `\\\\`, `\\xNN`, \
+           `\\u{…}`, `\\{` and `\\}`",
         ),
       );
       false
@@ -474,6 +549,9 @@ struct Interpolation {
   /// A backtick template string (`${…}` interpolations) rather than a togi
   /// single-quoted string (`{…}` interpolations).
   backtick: bool,
+  /// A `'''…'''` multi-line string: line breaks inside its interpolations do
+  /// not end it, unlike a single-line string's.
+  multiline: bool,
 }
 
 fn unterminated_string(start: usize) -> ParseDiagnostic {
@@ -489,6 +567,16 @@ fn unterminated_backtick(start: usize) -> ParseDiagnostic {
 fn unterminated_double_quoted(start: usize) -> ParseDiagnostic {
   ParseDiagnostic::new("unterminated string", text_range(start, start + 1))
     .with_hint("strings end on the line they start; add the closing `\"`")
+}
+
+fn unterminated_raw_string(start: usize) -> ParseDiagnostic {
+  ParseDiagnostic::new("unterminated string", text_range(start, start + 1))
+    .with_hint("raw strings end on the line they start; add the closing `'`")
+}
+
+fn unterminated_multiline_string(start: usize) -> ParseDiagnostic {
+  ParseDiagnostic::new("unterminated string", text_range(start, start + 1))
+    .with_hint("add the closing `'''`")
 }
 
 /// String state across tokens: the interpolations that are open.
@@ -514,6 +602,7 @@ impl Strings {
           depth: 0,
           string_start: start,
           backtick: false,
+          multiline: false,
         });
         TOGI_STRING_HEAD
       },
@@ -523,6 +612,70 @@ impl Strings {
       },
     };
     (kind, end)
+  }
+
+  /// After an opening `'''` at `start`: a multi-line string chunk, which only
+  /// an interpolation or the closing `'''` ends.
+  fn multiline_quote(
+    &mut self,
+    source: &str,
+    start: usize,
+    after: usize,
+    diagnostics: &mut Vec<ParseDiagnostic>,
+  ) -> (TogiSyntaxKind, usize) {
+    let (end, how) = scan_multiline_chunk(source, after, diagnostics);
+    let kind = match how {
+      ChunkEnd::Quote => TOGI_MULTILINE_STRING_LITERAL,
+      ChunkEnd::Brace => {
+        self.open.push(Interpolation {
+          depth: 0,
+          string_start: start,
+          backtick: false,
+          multiline: true,
+        });
+        TOGI_MULTILINE_STRING_HEAD
+      },
+      ChunkEnd::Unterminated => {
+        diagnostics.push(unterminated_multiline_string(start));
+        TOGI_MULTILINE_STRING_LITERAL
+      },
+    };
+    (kind, end)
+  }
+
+  /// A raw string starting at `start` (the `r`), where `after` is just past
+  /// the `r`: `r'…'`, `r#'…'#` (any number of `#`) or `r'''…'''`. Returns
+  /// `None` when what follows the `r` opens no raw string, so the `r` stays
+  /// an ordinary identifier.
+  fn raw_quote(
+    source: &str,
+    start: usize,
+    after: usize,
+    diagnostics: &mut Vec<ParseDiagnostic>,
+  ) -> Option<(TogiSyntaxKind, usize)> {
+    let rest = &source[after ..];
+    if let Some(body) = rest.strip_prefix("'''") {
+      let body_start = after + 3;
+      let (end, closed) = scan_raw_multiline_chunk(source, body_start);
+      if !closed {
+        diagnostics.push(unterminated_multiline_string(start));
+      }
+      let _ = body;
+      return Some((TOGI_RAW_MULTILINE_STRING_LITERAL, end));
+    }
+    let hashes = rest
+      .chars()
+      .take_while(|character| *character == '#')
+      .count();
+    if !rest[hashes ..].starts_with('\'') {
+      return None;
+    }
+    let body_start = after + hashes + 1;
+    let (end, closed) = scan_raw_chunk(source, body_start, hashes);
+    if !closed {
+      diagnostics.push(unterminated_raw_string(start));
+    }
+    Some((TOGI_RAW_STRING_LITERAL, end))
   }
 
   /// After an opening backtick at `start`: like [`Strings::quote`], but for a
@@ -542,6 +695,7 @@ impl Strings {
           depth: 0,
           string_start: start,
           backtick: true,
+          multiline: false,
         });
         TOGI_STRING_HEAD
       },
@@ -591,34 +745,63 @@ impl Strings {
     }
     let string_start = open.string_start;
     let backtick = open.backtick;
+    let multiline = open.multiline;
     let (end, how) = if backtick {
       scan_backtick_chunk(source, after)
+    } else if multiline {
+      scan_multiline_chunk(source, after, diagnostics)
     } else {
       scan_string_chunk(source, after, diagnostics)
     };
     if how == ChunkEnd::Brace {
-      return (TOGI_STRING_MIDDLE, end);
+      return (
+        if multiline {
+          TOGI_MULTILINE_STRING_MIDDLE
+        } else {
+          TOGI_STRING_MIDDLE
+        },
+        end,
+      );
     }
     self.open.pop();
     if how == ChunkEnd::Unterminated {
       diagnostics.push(if backtick {
         unterminated_backtick(string_start)
+      } else if multiline {
+        unterminated_multiline_string(string_start)
       } else {
         unterminated_string(string_start)
       });
     }
-    (TOGI_STRING_TAIL, end)
+    (
+      if multiline {
+        TOGI_MULTILINE_STRING_TAIL
+      } else {
+        TOGI_STRING_TAIL
+      },
+      end,
+    )
   }
 
-  /// A string, interpolations included, ends on the line it starts.
-  fn line_break(&mut self, diagnostics: &mut Vec<ParseDiagnostic>) {
+  /// A single-line string, interpolations included, ends on the line it
+  /// starts; a multi-line string's interpolations survive line breaks (its
+  /// chunks hold them), but not the end of the file.
+  fn line_break(&mut self, diagnostics: &mut Vec<ParseDiagnostic>, at_eof: bool) {
+    let mut kept = Vec::new();
     for open in std::mem::take(&mut self.open) {
+      if open.multiline && !at_eof {
+        kept.push(open);
+        continue;
+      }
       diagnostics.push(if open.backtick {
         unterminated_backtick(open.string_start)
+      } else if open.multiline {
+        unterminated_multiline_string(open.string_start)
       } else {
         unterminated_string(open.string_start)
       });
     }
+    self.open = kept;
   }
 }
 
@@ -692,7 +875,7 @@ impl<'source> Lexer<'source> {
       };
     }
     if self.position >= self.source.len() {
-      self.strings.line_break(&mut self.diagnostics);
+      self.strings.line_break(&mut self.diagnostics, true);
       return Token {
         kind: EOF,
         range: text_range(self.source.len(), self.source.len()),
@@ -782,10 +965,18 @@ impl<'source> Lexer<'source> {
     let start = position + lex.span().start;
     let after = position + lex.span().end;
     let (kind, end) = match raw {
+      // Exactly `r` followed by `'`/`#`…`'`/`'''` is a raw string; a longer
+      // identifier (`bar'x'`) lexes as the identifier it always was.
+      Ok(RawToken::Ident) if lex.slice() == "r" =>
+        Strings::raw_quote(self.source, start, after, &mut self.diagnostics)
+          .unwrap_or((IDENT, after)),
       Ok(RawToken::Ident) => (
         TogiSyntaxKind::from_keyword(lex.slice()).unwrap_or(IDENT),
         after,
       ),
+      Ok(RawToken::Quote) if self.source[start ..].starts_with("'''") => self
+        .strings
+        .multiline_quote(self.source, start, start + 3, &mut self.diagnostics),
       Ok(RawToken::Quote) => self
         .strings
         .quote(self.source, start, after, &mut self.diagnostics),
@@ -803,7 +994,7 @@ impl<'source> Lexer<'source> {
         .strings
         .close_brace(self.source, after, &mut self.diagnostics),
       Ok(RawToken::Newline) => {
-        self.strings.line_break(&mut self.diagnostics);
+        self.strings.line_break(&mut self.diagnostics, false);
         (NEWLINE, after)
       },
       Ok(raw) => (kind_of(raw), after),
@@ -968,7 +1159,7 @@ mod tests {
         diagnostics[0].message
       );
     }
-    for source in [r"'\n\t\'\\\{A'", r"'\x41'", r"'A'"] {
+    for source in [r"'\n\t\'\\\{A'", r"'\x41'", r"'A'", r#"'\r\0\"\}\b\f\v'"#] {
       let (_, diagnostics) = tokenize(source);
       assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
     }
@@ -1032,6 +1223,50 @@ mod tests {
     let (_, diagnostics) = tokenize("`open\nfn");
     assert_eq!(diagnostics.len(), 1);
     let (_, diagnostics) = tokenize("\"open\nfn");
+    assert_eq!(diagnostics.len(), 1);
+  }
+
+  #[test]
+  fn raw_strings_are_one_token_without_interpolation() {
+    assert_eq!(kinds(r"r'\d{2,3} \n {x}'"), [TOGI_RAW_STRING_LITERAL, EOF]);
+    assert_eq!(kinds(r"r#'it's'#"), [TOGI_RAW_STRING_LITERAL, EOF]);
+    assert_eq!(kinds(r"r##'a '# b'##"), [TOGI_RAW_STRING_LITERAL, EOF]);
+    assert_eq!(kinds("r''"), [TOGI_RAW_STRING_LITERAL, EOF]);
+    let (_, diagnostics) = tokenize("r'open\nfn");
+    assert_eq!(diagnostics.len(), 1);
+    // Only exactly `r` starts a raw string: a longer identifier followed by
+    // a quote keeps lexing as the identifier and the string it always was.
+    assert_eq!(kinds("bar'x'"), [IDENT, TOGI_STRING_LITERAL, EOF]);
+    assert_eq!(kinds("r 'x'"), [
+      IDENT,
+      WHITESPACE,
+      TOGI_STRING_LITERAL,
+      EOF
+    ]);
+  }
+
+  #[test]
+  fn multiline_strings_span_lines() {
+    assert_eq!(kinds("'''\n  a {x} b\n  '''"), [
+      TOGI_MULTILINE_STRING_HEAD,
+      IDENT,
+      TOGI_MULTILINE_STRING_TAIL,
+      EOF
+    ]);
+    assert_eq!(kinds("'''\n  plain\n  '''"), [
+      TOGI_MULTILINE_STRING_LITERAL,
+      EOF
+    ]);
+    assert_eq!(kinds("r'''\n  {raw}\n  '''"), [
+      TOGI_RAW_MULTILINE_STRING_LITERAL,
+      EOF
+    ]);
+    assert_eq!(kinds("''''''"), [TOGI_MULTILINE_STRING_LITERAL, EOF]);
+    // An interpolation expression may itself span lines in a multi-line
+    // string (its line breaks are inside the interpolation, not the text).
+    let (_, diagnostics) = tokenize("'''\n  {f(\n    1)}\n  '''");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let (_, diagnostics) = tokenize("'''\n  open\nfn");
     assert_eq!(diagnostics.len(), 1);
   }
 

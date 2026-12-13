@@ -1,0 +1,15 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "// The middle line is indented less than the closing `'''` (ADR-0008).\nlet s = '''\n  ok\nbad\n  '''\nconsole.log(s)\n"
+input_file: crates/togi_codegen/tests/fixtures/err/multiline_under_indented.tg
+---
+multiline_under_indented.tg:4:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/multiline-indent: this line does not start with the indentation of the closing `'''`
+  
+    2 │ let s = '''
+    3 │   ok
+  > 4 │ bad
+      │ ^
+    5 │   '''
+    6 │ console.log(s)

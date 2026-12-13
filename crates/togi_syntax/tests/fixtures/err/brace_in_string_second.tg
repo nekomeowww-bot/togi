@@ -1,0 +1,2 @@
+// A second, failing interpolation: the fix escapes this brace only.
+fn f(name) = 'hi {name} { color: red }'

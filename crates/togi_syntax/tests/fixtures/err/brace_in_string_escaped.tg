@@ -1,0 +1,2 @@
+// The string already has an escape, so the fix escapes the brace.
+let s = 'a\n{ color: red }'

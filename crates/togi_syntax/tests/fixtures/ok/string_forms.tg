@@ -1,0 +1,27 @@
+// Every string form (ADR-0008): plain, raw, multi-line and raw multi-line.
+fn plain() = 'it\'s \{fine}'
+fn json() = r'{"a": 1}'
+fn quoted() = r#'it's {fine} \n'#
+fn manyHashes() = r##'a '# b'##
+fn regex() = r'\d{2,3}'
+fn multi() = '''
+  first
+  second
+  '''
+fn multiInterp(name) = '''
+  hello {name}
+  bye {name.length}
+  '''
+fn rawMulti() = r'''
+  {"a": 1}
+  \n stays raw
+  '''
+fn escapes() = '\r\0\"\}\b\f\v'
+fn asPattern(value) = match value {
+  r'a{b}' => 'raw'
+  '''multi
+  line''' => 'multi'
+  _ => 'other'
+}
+let keyed = { r'k{v}': 1, 'plain': 2 }
+let typed: 'left' | r'right' = 'left'

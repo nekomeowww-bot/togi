@@ -37,6 +37,11 @@ const FIXABLE: &[&str] = &[
   "habit_at_test.tg",
   "habit_effect_comma_alias.tg",
   "habit_template_dollar.tg",
+  "brace_in_string_json.tg",
+  "brace_in_string_empty.tg",
+  "brace_in_string_css.tg",
+  "brace_in_string_second.tg",
+  "brace_in_string_escaped.tg",
 ];
 
 /// Fixtures diagnosed without a fix: the diagnostic says what to write

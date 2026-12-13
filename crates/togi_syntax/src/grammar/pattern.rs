@@ -90,7 +90,13 @@ fn parse_pattern_atom(p: &mut TogiParser) -> ParsedSyntax {
     },
     IDENT if p.lookahead(1) == T!['('] || p.lookahead(1) == T![::] => parse_variant_pattern(p),
     T![mut] | IDENT => parse_identifier_pattern(p),
-    TOGI_NUMBER_LITERAL | TOGI_STRING_LITERAL | T![true] | T![false] => parse_literal_pattern(p),
+    TOGI_NUMBER_LITERAL
+    | TOGI_STRING_LITERAL
+    | TOGI_RAW_STRING_LITERAL
+    | TOGI_MULTILINE_STRING_LITERAL
+    | TOGI_RAW_MULTILINE_STRING_LITERAL
+    | T![true]
+    | T![false] => parse_literal_pattern(p),
     T![-] if p.lookahead(1) == TOGI_NUMBER_LITERAL => parse_literal_pattern(p),
     T!['('] => parse_tuple_pattern(p),
     T!['['] => parse_array_pattern(p),
@@ -119,7 +125,7 @@ fn parse_literal_pattern(p: &mut TogiParser) -> CompletedMarker {
   if p.at(T![-]) {
     p.bump(T![-]);
   }
-  if p.at(TOGI_STRING_LITERAL) {
+  if p.cur().is_plain_string_literal() {
     diagnose_foreign_string_literal(p);
   }
   p.bump_any();
@@ -263,10 +269,10 @@ fn parse_record_pattern(p: &mut TogiParser) -> CompletedMarker {
 /// One record field: `key: pattern`, or a shorthand (`name`, `mut name`,
 /// `_`) or `..`. A shorthand binds the field of the same name.
 fn parse_record_pattern_field(p: &mut TogiParser) -> ParsedSyntax {
-  let named = at_named_field(p) || (p.at(TOGI_STRING_LITERAL) && p.lookahead(1) == T![:]);
+  let named = at_named_field(p) || (p.cur().is_plain_string_literal() && p.lookahead(1) == T![:]);
   if named {
     let m = p.start();
-    if p.at(TOGI_STRING_LITERAL) {
+    if p.cur().is_plain_string_literal() {
       diagnose_foreign_string_literal(p);
       let key = p.start();
       p.bump_any();

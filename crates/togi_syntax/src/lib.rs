@@ -21,7 +21,13 @@ use biome_parser::{event::process, tree_sink::LosslessTreeSink};
 pub use biome_rowan::{AstNode, SyntaxResult, TextRange, TextSize, TriviaPieceKind};
 
 pub use crate::{
-  diagnostics::{Fix, SyntaxDiagnostic, TextEdit},
+  diagnostics::{
+    BRACE_INTERPOLATION_CODE,
+    BRACE_INTERPOLATION_MESSAGE,
+    Fix,
+    SyntaxDiagnostic,
+    TextEdit,
+  },
   generated::{node_factory as make, *},
   language::*,
 };

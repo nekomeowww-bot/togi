@@ -5627,11 +5627,11 @@ impl TogiStringLiteralExpression {
 
   pub fn as_fields(&self) -> TogiStringLiteralExpressionFields {
     TogiStringLiteralExpressionFields {
-      value_token: self.value_token(),
+      value: self.value(),
     }
   }
 
-  pub fn value_token(&self) -> SyntaxResult<SyntaxToken> {
+  pub fn value(&self) -> SyntaxResult<SyntaxToken> {
     support::required_token(&self.syntax, 0usize)
   }
 }
@@ -5645,7 +5645,7 @@ impl Serialize for TogiStringLiteralExpression {
 }
 #[derive(Serialize)]
 pub struct TogiStringLiteralExpressionFields {
-  pub value_token: SyntaxResult<SyntaxToken>,
+  pub value: SyntaxResult<SyntaxToken>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiStructDeclaration {
@@ -5823,12 +5823,12 @@ impl TogiTemplateExpression {
 
   pub fn as_fields(&self) -> TogiTemplateExpressionFields {
     TogiTemplateExpressionFields {
-      head_token: self.head_token(),
+      head: self.head(),
       elements: self.elements(),
     }
   }
 
-  pub fn head_token(&self) -> SyntaxResult<SyntaxToken> {
+  pub fn head(&self) -> SyntaxResult<SyntaxToken> {
     support::required_token(&self.syntax, 0usize)
   }
 
@@ -5846,7 +5846,7 @@ impl Serialize for TogiTemplateExpression {
 }
 #[derive(Serialize)]
 pub struct TogiTemplateExpressionFields {
-  pub head_token: SyntaxResult<SyntaxToken>,
+  pub head: SyntaxResult<SyntaxToken>,
   pub elements: TogiTemplateElementList,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -13523,10 +13523,7 @@ impl AstNode for TogiStringLiteralExpression {
 impl std::fmt::Debug for TogiStringLiteralExpression {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiStringLiteralExpression")
-      .field(
-        "value_token",
-        &support::DebugSyntaxResult(self.value_token()),
-      )
+      .field("value", &support::DebugSyntaxResult(self.value()))
       .finish()
   }
 }
@@ -13724,7 +13721,7 @@ impl AstNode for TogiTemplateExpression {
 impl std::fmt::Debug for TogiTemplateExpression {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiTemplateExpression")
-      .field("head_token", &support::DebugSyntaxResult(self.head_token()))
+      .field("head", &support::DebugSyntaxResult(self.head()))
       .field("elements", &self.elements())
       .finish()
   }

@@ -12,7 +12,17 @@
 
 use std::collections::BTreeSet;
 
-use togi_db::{Db, Diagnostic, Package, SourceFile};
+use togi_db::{
+  AMBIGUOUS_VARIANT_CODE,
+  Db,
+  Diagnostic,
+  MULTILINE_INDENT_CODE,
+  Package,
+  SourceFile,
+  UNKNOWN_VARIANT_CODE,
+  UNRESOLVED_NAME_CODE,
+  UNRESOLVED_TYPE_CODE,
+};
 use togi_syntax::{
   AnyTogiArgument,
   AnyTogiArmBody,
@@ -775,12 +785,189 @@ pub fn module_diagnostics(db: &dyn Db, package: Package, file: SourceFile) -> Ve
       keep(diagnostic, &mut diagnostics);
     }
   }
+  // An interpolation that parses but does not resolve (`'.btn { display }'`)
+  // was probably literal text: its inner diagnostics become one report at
+  // the `{` (ADR-0008), exactly as the parser does for a failed parse.
+  replace_failed_interpolations(&parsed, file.text(db), &mut diagnostics);
   diagnostics.sort_by_key(|diagnostic| {
     diagnostic
       .range()
       .map_or(0, |range| u32::from(range.start()))
   });
   diagnostics
+}
+
+/// Diagnostic codes that mean an interpolation expression did not resolve.
+const RESOLUTION_CODES: &[&str] = &[
+  UNRESOLVED_NAME_CODE,
+  UNRESOLVED_TYPE_CODE,
+  UNKNOWN_VARIANT_CODE,
+  AMBIGUOUS_VARIANT_CODE,
+];
+
+/// One interpolation whose expression failed to resolve: its `{`, its
+/// expression's range, the whole string's range, and how many elements the
+/// string has.
+struct FailedInterpolation {
+  brace: TextRange,
+  expression: TextRange,
+  string: TextRange,
+  elements: usize,
+  /// Whether the raw-string fix applies (plain single-quoted strings only;
+  /// a multi-line string gets the `\{` fix).
+  single_line: bool,
+}
+
+/// Replaces unresolved-name-style diagnostics inside a single-quoted
+/// string's interpolation with one brace diagnostic (its fix rewrites the
+/// string as raw when nothing else in it interpolates or escapes, and
+/// escapes this one brace otherwise). Nested failures keep only the
+/// innermost, so a string reports one brace per literal-text mistake.
+fn replace_failed_interpolations(
+  parsed: &togi_db::ParsedFile,
+  source: &str,
+  diagnostics: &mut Vec<Diagnostic>,
+) {
+  let Some(module) = parsed.module() else {
+    return;
+  };
+  let failed = failed_interpolations(&module, diagnostics);
+  if failed.is_empty() {
+    return;
+  }
+  diagnostics.retain(|diagnostic| {
+    !(is_resolution_failure(diagnostic)
+      && diagnostic.range().is_some_and(|range| {
+        failed
+          .iter()
+          .any(|candidate| range_inside(range, candidate.expression))
+      }))
+  });
+  for candidate in &failed {
+    diagnostics.push(brace_diagnostic(candidate, source));
+  }
+}
+
+fn is_resolution_failure(diagnostic: &Diagnostic) -> bool {
+  RESOLUTION_CODES.contains(&diagnostic.code())
+}
+
+fn range_inside(range: TextRange, outer: TextRange) -> bool {
+  range.start() >= outer.start() && range.end() <= outer.end()
+}
+
+/// Every interpolation in `module` whose expression carries a resolution
+/// failure, keeping only innermost ones (an outer interpolation whose only
+/// failure is a nested string's brace reports at the inner brace).
+fn failed_interpolations(
+  module: &TogiModule,
+  diagnostics: &[Diagnostic],
+) -> Vec<FailedInterpolation> {
+  use togi_syntax::TogiSyntaxKind::{TOGI_STRING_HEAD, TOGI_TEMPLATE_EXPRESSION};
+
+  let mut failed: Vec<FailedInterpolation> = Vec::new();
+  for node in module.syntax().descendants() {
+    if node.kind() != TOGI_TEMPLATE_EXPRESSION {
+      continue;
+    }
+    let Some(template) = togi_syntax::TogiTemplateExpression::cast(node) else {
+      continue;
+    };
+    let Ok(head) = template.head() else {
+      continue;
+    };
+    // Backtick templates already carry their habit diagnostic, so their
+    // interpolations keep their own errors.
+    if head.text_trimmed().starts_with('`') {
+      continue;
+    }
+    let single_line = head.kind() == TOGI_STRING_HEAD;
+    let string_range = template.range();
+    let element_list = template.elements();
+    let mut elements = Vec::new();
+    for element in &element_list {
+      elements.push(element);
+    }
+    let mut prev_chunk_end = head.text_range().end();
+    for element in &elements {
+      let brace = TextRange::new(prev_chunk_end - TextSize::from(1_u32), prev_chunk_end);
+      if let Ok(expression) = element.expression()
+        && let Some(chunk) = element.chunk().ok()
+      {
+        let expression_range = expression.range();
+        if diagnostics.iter().any(|diagnostic| {
+          is_resolution_failure(diagnostic)
+            && diagnostic
+              .range()
+              .is_some_and(|range| range_inside(range, expression_range))
+        }) {
+          failed.push(FailedInterpolation {
+            brace,
+            expression: expression_range,
+            string: string_range,
+            elements: elements.len(),
+            single_line,
+          });
+        }
+        prev_chunk_end = chunk.text_range().end();
+      }
+    }
+  }
+  let keep: Vec<bool> = failed
+    .iter()
+    .enumerate()
+    .map(|(index, candidate)| {
+      !failed.iter().enumerate().any(|(other_index, other)| {
+        other_index != index && range_inside(other.brace, candidate.expression)
+      })
+    })
+    .collect();
+  failed
+    .into_iter()
+    .zip(keep)
+    .filter_map(|(candidate, keep)| keep.then_some(candidate))
+    .collect()
+}
+
+/// The brace diagnostic for one [`FailedInterpolation`]: its fix rewrites
+/// the string as raw when nothing else in it interpolates or escapes (and
+/// no `'` would end the raw string early), and escapes this one brace
+/// otherwise.
+fn brace_diagnostic(candidate: &FailedInterpolation, source: &str) -> Diagnostic {
+  let (start, end) = (
+    usize::from(candidate.string.start()),
+    usize::from(candidate.string.end()),
+  );
+  let interior = if end >= start + 2 {
+    source.get(start + 1 .. end - 1).unwrap_or("")
+  } else {
+    ""
+  };
+  let raw_ok = candidate.single_line
+    && candidate.elements == 1
+    && !interior.contains('\\')
+    && !interior.contains('\'');
+  let (message, replacement, at) = if raw_ok {
+    (
+      "rewrite the string as a raw string `r'…'`",
+      "r",
+      candidate.string.start(),
+    )
+  } else {
+    ("escape the `{` as `\\{`", "\\", candidate.brace.start())
+  };
+  Diagnostic::new(
+    togi_syntax::BRACE_INTERPOLATION_CODE,
+    togi_syntax::BRACE_INTERPOLATION_MESSAGE,
+    candidate.brace,
+  )
+  .with_fix(togi_syntax::Fix {
+    message: message.to_owned(),
+    edits: vec![togi_syntax::TextEdit {
+      range: TextRange::empty(at),
+      replacement: replacement.to_owned(),
+    }],
+  })
 }
 
 fn collect_items(module: &TogiModule) -> Vec<AnyTogiItem> {
@@ -1008,7 +1195,7 @@ fn module_source(
   map: &mut ItemSourceMap,
 ) -> Option<String> {
   let literal = clause?.source().ok()?;
-  let token = literal.value_token().ok()?;
+  let token = literal.value().ok()?;
   map.source = Some(literal.range());
   Some(decode_string_literal(token.text_trimmed()))
 }
@@ -1299,7 +1486,7 @@ fn extract_tag(attributes: &TogiAttributes) -> (Option<(String, TextRange)>, boo
         if let Ok(AnyTogiAttributeArgument::AnyTogiExpression(
           AnyTogiExpression::TogiStringLiteralExpression(literal),
         )) = argument
-          && let Ok(token) = literal.value_token()
+          && let Ok(token) = literal.value()
         {
           found = Some((decode_string_literal(token.text_trimmed()), literal.range()));
           break;
@@ -2231,26 +2418,65 @@ impl BodyBuilder {
     template: &togi_syntax::TogiTemplateExpression,
     range: TextRange,
   ) -> ExprId {
-    let head = template
-      .head_token()
-      .ok()
+    let head_token = template.head().ok();
+    let head = head_token
+      .as_ref()
       .map_or_else(String::new, |token| token.text_trimmed().to_owned());
-    let mut quasis = vec![decode_template_head(&head)];
+    // A `'''…'''` template: its chunks use `'''` delimiters and the closing
+    // line's indentation comes out of every line (ADR-0008).
+    let multiline = head_token
+      .as_ref()
+      .is_some_and(|token| token.kind() == togi_syntax::TogiSyntaxKind::TOGI_MULTILINE_STRING_HEAD);
+    let mut quasis = vec![if multiline {
+      decode_multiline_head(&head)
+    } else {
+      decode_template_head(&head)
+    }];
     let mut exprs = Vec::new();
+    // Source range of each chunk token, for multi-line indentation errors.
+    let mut chunk_ranges: Vec<(TextRange, usize)> =
+      vec![head_token.as_ref().map_or((range, 0), |token| {
+        (token.text_range(), if multiline { 3 } else { 1 })
+      })];
     let list = template.elements();
     for element in &list {
       let expr = self.lower_required_expr(element.expression().ok(), range);
       exprs.push(expr);
-      let chunk = element
-        .chunk()
-        .ok()
+      let chunk_token = element.chunk().ok();
+      let chunk = chunk_token
+        .as_ref()
         .map_or_else(String::new, |token| token.text_trimmed().to_owned());
+      if let Some(token) = &chunk_token {
+        chunk_ranges.push((token.text_range(), 1));
+      }
       // The tail chunk ends at the closing quote; middles end at `{`.
-      quasis.push(if chunk.ends_with('\'') || chunk.ends_with('"') {
+      quasis.push(if multiline {
+        if chunk.ends_with("'''") {
+          decode_multiline_tail(&chunk)
+        } else {
+          decode_template_middle(&chunk)
+        }
+      } else if chunk.ends_with('\'') || chunk.ends_with('"') {
         decode_template_tail(&chunk)
       } else {
         decode_template_middle(&chunk)
       });
+    }
+    if multiline {
+      let (dedented, errors) = dedent_quasis(&quasis);
+      quasis = dedented;
+      for (quasi, position) in errors {
+        let range = chunk_ranges
+          .get(quasi)
+          .map_or(range, |(chunk_range, content_start)| {
+            approximate_range(*chunk_range, *content_start, position)
+          });
+        self.diagnostics.push(Diagnostic::new(
+          MULTILINE_INDENT_CODE,
+          "this line does not start with the indentation of the closing `'''`",
+          range,
+        ));
+      }
     }
     self.push_expr(Expr::Template { quasis, exprs }, range)
   }
@@ -2329,11 +2555,19 @@ impl BodyBuilder {
         Some(token) => self.push_expr(Expr::NumberLiteral(token.text_trimmed().to_owned()), range),
         None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
       },
-      AnyTogiExpression::TogiStringLiteralExpression(literal) => match literal.value_token().ok() {
-        Some(token) => self.push_expr(
-          Expr::StringLiteral(decode_string_literal(token.text_trimmed())),
-          range,
-        ),
+      AnyTogiExpression::TogiStringLiteralExpression(literal) => match literal.value().ok() {
+        Some(token) => {
+          let (value, errors) =
+            decode_string_literal_inner(token.text_trimmed(), token.text_range());
+          for error_range in errors {
+            self.diagnostics.push(Diagnostic::new(
+              MULTILINE_INDENT_CODE,
+              "this line does not start with the indentation of the closing `'''`",
+              error_range,
+            ));
+          }
+          self.push_expr(Expr::StringLiteral(value), range)
+        },
         None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
       },
       AnyTogiExpression::TogiPathExpression(path) => self.lower_path(path, range),
@@ -2663,10 +2897,8 @@ fn binary_op(text: &str) -> Option<BinaryOp> {
 fn record_key_text(key: &AnyTogiRecordKey) -> String {
   match key {
     AnyTogiRecordKey::TogiName(name) => name_text(name),
-    AnyTogiRecordKey::TogiStringLiteralExpression(literal) => literal
-      .value_token()
-      .ok()
-      .map_or_else(String::new, |token| {
+    AnyTogiRecordKey::TogiStringLiteralExpression(literal) =>
+      literal.value().ok().map_or_else(String::new, |token| {
         decode_string_literal(token.text_trimmed())
       }),
   }
@@ -2700,11 +2932,70 @@ fn decode_template_tail(raw: &str) -> String {
   decode_escapes(inner)
 }
 
-/// Decodes a plain (interpolation-free) string literal token: strips the
-/// quotes and resolves backslash escapes with JavaScript semantics for the
-/// common escapes (`\'`, `\n`, `\u{…}`); an unknown escape keeps the escaped
-/// character. The grammar defines no other escape rules yet.
+/// Decodes a `'''…{` multi-line template head.
+fn decode_multiline_head(raw: &str) -> String {
+  let inner = raw.strip_prefix("'''").unwrap_or(raw);
+  let inner = inner.strip_suffix('{').unwrap_or(inner);
+  decode_escapes(inner)
+}
+
+/// Decodes a `}…'''` multi-line template tail.
+fn decode_multiline_tail(raw: &str) -> String {
+  let inner = raw.strip_prefix('}').unwrap_or(raw);
+  let inner = inner.strip_suffix("'''").unwrap_or(inner);
+  decode_escapes(inner)
+}
+
+/// Decodes a plain (interpolation-free) string literal token in any form:
+/// `'…'` (escapes resolved), raw `r'…'` / `r#'…'#` (text as-is),
+/// `'''…'''` (escapes resolved, common indentation removed) and
+/// `r'''…'''` (text as-is, common indentation removed). An unknown escape
+/// keeps the escaped character.
 fn decode_string_literal(raw: &str) -> String {
+  decode_string_literal_inner(raw, TextRange::empty(TextSize::from(0))).0
+}
+
+/// [`decode_string_literal`] plus the ranges of any multi-line lines that
+/// are indented less than the closing `'''`, mapped into the token at
+/// `range` (approximate past an escape sequence, where decoded and source
+/// offsets drift).
+fn decode_string_literal_inner(raw: &str, range: TextRange) -> (String, Vec<TextRange>) {
+  if let Some(inner) = raw.strip_prefix("r'''") {
+    let body = inner.strip_suffix("'''").unwrap_or(inner);
+    let (quasis, errors) = dedent_quasis(&[body.to_owned()]);
+    return (
+      quasis.into_iter().next().unwrap_or_default(),
+      indent_error_ranges(range, 4, errors),
+    );
+  }
+  if let Some(inner) = raw.strip_prefix("'''") {
+    let body = inner.strip_suffix("'''").unwrap_or(inner);
+    let (quasis, errors) = dedent_quasis(&[decode_escapes(body)]);
+    return (
+      quasis.into_iter().next().unwrap_or_default(),
+      indent_error_ranges(range, 3, errors),
+    );
+  }
+  if let Some(rest) = raw.strip_prefix('r') {
+    let hashes = rest
+      .chars()
+      .take_while(|character| *character == '#')
+      .count();
+    if rest[hashes ..].starts_with('\'') {
+      let prefix_len = 1 + hashes + 1;
+      let suffix_len = 1 + hashes;
+      let body = if raw.len() >= prefix_len + suffix_len
+        && raw.ends_with(&format!("'{}", "#".repeat(hashes)))
+      {
+        &raw[prefix_len .. raw.len() - suffix_len]
+      } else if raw.len() >= prefix_len {
+        &raw[prefix_len ..]
+      } else {
+        raw
+      };
+      return (body.to_owned(), Vec::new());
+    }
+  }
   let inner = if raw.len() >= 2
     && ((raw.starts_with('\'') && raw.ends_with('\''))
       || (raw.starts_with('"') && raw.ends_with('"')))
@@ -2713,7 +3004,218 @@ fn decode_string_literal(raw: &str) -> String {
   } else {
     raw
   };
-  decode_escapes(inner)
+  (decode_escapes(inner), Vec::new())
+}
+
+/// Maps dedent error positions in the single decoded quasi of a plain
+/// multi-line token back to source ranges inside that token.
+fn indent_error_ranges(
+  range: TextRange,
+  content_start: usize,
+  errors: Vec<(usize, usize)>,
+) -> Vec<TextRange> {
+  errors
+    .into_iter()
+    .map(|(_, position)| approximate_range(range, content_start, position))
+    .collect()
+}
+
+/// The one-byte source range at `content_start + position` inside `chunk`,
+/// clamped to the chunk.
+fn approximate_range(chunk: TextRange, content_start: usize, position: usize) -> TextRange {
+  let start = usize::from(chunk.start());
+  let end = usize::from(chunk.end());
+  let mut at = start + content_start + position;
+  if at >= end {
+    at = end.saturating_sub(1);
+  }
+  if at < start {
+    at = start;
+  }
+  let size = |offset: usize| TextSize::try_from(offset).expect("sources are smaller than 4 GiB");
+  TextRange::new(size(at), size((at + 1).min(end).max(at)))
+}
+
+/// Removes the common indentation of a `'''…'''` string (ADR-0008): the
+/// indentation of the closing `'''` line, which is itself dropped along
+/// with the line break before it, and one leading line break after the
+/// opening `'''`. Lines are logical, across interpolation boundaries: an
+/// interpolation in the middle of a line does not restart it, and a line
+/// starting with an interpolation has no indentation of its own. Blank
+/// lines are emptied without complaint. Returns the rewritten quasis and
+/// the (quasi, byte position) of every non-blank line that does not start
+/// with the closing indentation, for the caller to map to a range. The
+/// first line is exempt when the opening `'''` is not followed by a line
+/// break (there its text starts on the opening line itself).
+fn dedent_quasis(quasis: &[String]) -> (Vec<String>, Vec<(usize, usize)>) {
+  let mut items: Vec<DedentItem> = Vec::new();
+  for (index, quasi) in quasis.iter().enumerate() {
+    if index > 0 {
+      items.push(DedentItem::Expr(index));
+    }
+    for (position, character) in quasi.char_indices() {
+      items.push(DedentItem::Ch(index, position, character));
+    }
+  }
+  let mut removed = vec![false; items.len()];
+  let char_item = |items: &[DedentItem], quasi: usize, position: usize| {
+    items
+      .iter()
+      .position(|item| matches!(item, DedentItem::Ch(q, p, _) if *q == quasi && *p == position))
+  };
+  let mut stripped_opening = false;
+  if let Some(first) = quasis.first() {
+    if first.starts_with("\r\n") {
+      stripped_opening = true;
+      if let Some(at) = char_item(&items, 0, 0) {
+        removed[at] = true;
+      }
+      if let Some(at) = char_item(&items, 0, 1) {
+        removed[at] = true;
+      }
+    } else if first.starts_with('\n') || first.starts_with('\r') {
+      stripped_opening = true;
+      if let Some(at) = char_item(&items, 0, 0) {
+        removed[at] = true;
+      }
+    }
+  }
+  let indent = closing_indentation(&items, &mut removed);
+  let errors = dedent_lines(&items, &mut removed, &indent, stripped_opening);
+  let mut rewritten: Vec<String> = quasis.iter().map(|_| String::new()).collect();
+  for (index, item) in items.iter().enumerate() {
+    if removed[index] {
+      continue;
+    }
+    if let DedentItem::Ch(quasi, _, character) = item {
+      rewritten[*quasi].push(*character);
+    }
+  }
+  (rewritten, errors)
+}
+
+/// One logical unit of a multi-line string while dedenting: a decoded
+/// character (its quasi index and byte position in it) or an interpolation
+/// boundary (the quasi index that follows it).
+#[derive(Clone, Copy)]
+enum DedentItem {
+  Ch(usize, usize, char),
+  Expr(usize),
+}
+
+/// The indentation of the closing `'''` line: the whitespace after the last
+/// line break when nothing but whitespace follows it. Those items and the
+/// line break before them are marked removed (the closing line is not
+/// content); when other content shares the closing line there is no
+/// indentation to remove.
+fn closing_indentation(items: &[DedentItem], removed: &mut [bool]) -> Vec<char> {
+  let Some(separator) = items
+    .iter()
+    .rposition(|item| matches!(item, DedentItem::Ch(_, _, '\n')))
+  else {
+    return Vec::new();
+  };
+  let suffix = &items[separator + 1 ..];
+  if !suffix
+    .iter()
+    .all(|item| matches!(item, DedentItem::Ch(_, _, ' ' | '\t')))
+  {
+    return Vec::new();
+  }
+  let indent = suffix
+    .iter()
+    .filter_map(|item| match item {
+      DedentItem::Ch(_, _, character) => Some(*character),
+      DedentItem::Expr(_) => None,
+    })
+    .collect();
+  removed[separator] = true;
+  for slot in removed.iter_mut().skip(separator + 1) {
+    *slot = true;
+  }
+  indent
+}
+
+/// Removes `indent` from the start of every non-blank line of `items`
+/// (logical lines, across interpolation boundaries), emptying blank lines,
+/// and returns the (quasi, byte position) of lines that do not start with
+/// it. The first line is exempt when the opening `'''` was not followed by
+/// a line break.
+fn dedent_lines(
+  items: &[DedentItem],
+  removed: &mut [bool],
+  indent: &[char],
+  stripped_opening: bool,
+) -> Vec<(usize, usize)> {
+  let mut lines: Vec<Vec<usize>> = vec![Vec::new()];
+  for (index, item) in items.iter().enumerate() {
+    if removed[index] {
+      continue;
+    }
+    match item {
+      DedentItem::Ch(_, _, '\n') => lines.push(Vec::new()),
+      _ => lines
+        .last_mut()
+        .expect("the first line always exists")
+        .push(index),
+    }
+  }
+  let mut errors = Vec::new();
+  for (line_number, line) in lines.iter().enumerate() {
+    if line_number == 0 && !stripped_opening {
+      continue;
+    }
+    let mut content: &[usize] = line;
+    // A `\r` before the line break belongs to the break, not the line.
+    if content
+      .last()
+      .is_some_and(|&at| matches!(items[at], DedentItem::Ch(_, _, '\r')))
+    {
+      content = &content[.. content.len() - 1];
+    }
+    if content.is_empty() {
+      continue;
+    }
+    let has_expr = content
+      .iter()
+      .any(|&at| matches!(items[at], DedentItem::Expr(_)));
+    let blank = !has_expr
+      && content
+        .iter()
+        .all(|&at| matches!(items[at], DedentItem::Ch(_, _, ' ' | '\t')));
+    if blank {
+      for &at in content {
+        removed[at] = true;
+      }
+      continue;
+    }
+    if indent.is_empty() {
+      continue;
+    }
+    let mut prefix_end = 0_usize;
+    for &at in content {
+      match items[at] {
+        DedentItem::Ch(_, _, ' ' | '\t') => prefix_end += 1,
+        _ => break,
+      }
+    }
+    let matches_indent = prefix_end >= indent.len()
+      && content[.. indent.len()].iter().enumerate().all(|(offset, &at)| {
+        matches!(items[at], DedentItem::Ch(_, _, character) if character == indent[offset])
+      });
+    if matches_indent {
+      for &at in &content[.. indent.len()] {
+        removed[at] = true;
+      }
+    } else {
+      let position = match items[content[0]] {
+        DedentItem::Ch(quasi, position, _) => (quasi, position),
+        DedentItem::Expr(next) => (next, 0),
+      };
+      errors.push(position);
+    }
+  }
+  errors
 }
 
 fn decode_escapes(inner: &str) -> String {
@@ -3036,5 +3538,25 @@ mod tests {
     assert_eq!(decode_string_literal("''"), "");
     assert_eq!(decode_string_literal(r"'a\nb\t\\'"), "a\nb\t\\");
     assert_eq!(decode_string_literal(r"'Aé'"), "Aé");
+    assert_eq!(decode_string_literal(r#"'\r\0\"\}'"#), "\r\0\"}");
+  }
+
+  #[test]
+  fn decodes_raw_and_multiline_strings() {
+    // Raw strings keep their text exactly: no escapes, no interpolation.
+    assert_eq!(decode_string_literal(r"r'a\n{x}'"), r"a\n{x}");
+    assert_eq!(decode_string_literal(r"r#'it's'#"), "it's");
+    assert_eq!(decode_string_literal(r"r##'a '# b'##"), "a '# b");
+    // Multi-line strings lose the opening line break and the closing
+    // indentation (blank lines are emptied, extra indentation stays).
+    assert_eq!(decode_string_literal("'''\n  a\n  b\n  '''"), "a\nb");
+    assert_eq!(
+      decode_string_literal("'''\n  a\n\n    b\n  '''"),
+      "a\n\n  b"
+    );
+    assert_eq!(decode_string_literal("r'''\n  a\\b\n  '''"), "a\\b");
+    assert_eq!(decode_string_literal("'''\n  '''"), "");
+    // Under-indented lines keep their text (and are reported in lowering).
+    assert_eq!(decode_string_literal("'''\n  a\nbad\n  '''"), "a\nbad");
   }
 }
