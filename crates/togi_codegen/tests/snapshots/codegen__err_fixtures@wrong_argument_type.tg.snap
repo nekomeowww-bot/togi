@@ -1,0 +1,14 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn greet(name: String) -> String = 'hi {name}'\n\nconsole.log(greet(42))\n"
+input_file: crates/togi_codegen/tests/fixtures/err/wrong_argument_type.tg
+---
+wrong_argument_type.tg:3:19 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/type-mismatch: expected String, found Int (parameter `name` of `greet`)
+  
+    1 │ fn greet(name: String) -> String = 'hi {name}'
+    2 │ 
+  > 3 │ console.log(greet(42))
+      │                   ^^
+    4 │

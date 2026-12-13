@@ -1,0 +1,6 @@
+fn load(result: Result<Int, String>) -> Int {
+  let value = result?
+  value
+}
+
+console.log(load(Err('bad')))

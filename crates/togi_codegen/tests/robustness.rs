@@ -1,11 +1,11 @@
-//! The whole pipeline (`parse` → HIR → resolution → `emit_js`) never
-//! panics, whatever the input. The strategies mirror
-//! `togi_syntax`'s property test (`crates/togi_syntax/tests/robustness.rs`),
-//! which lives in the syntax crate because only parsing is its
-//! concern; the same generated inputs are run through emission here,
-//! where the downstream crates are reachable without a dependency
-//! cycle. A diagnostic (or no code) is a fine outcome — a panic is
-//! not.
+//! The whole pipeline (`parse` → HIR → resolution → type inference
+//! → `emit_js`) never panics, whatever the input. The strategies
+//! mirror `togi_syntax`'s property test
+//! (`crates/togi_syntax/tests/robustness.rs`), which lives in the
+//! syntax crate because only parsing is its concern; the same
+//! generated inputs are run through emission here, where the
+//! downstream crates are reachable without a dependency cycle. A
+//! diagnostic (or no code) is a fine outcome — a panic is not.
 
 use std::fs;
 
@@ -13,9 +13,10 @@ use proptest::prelude::*;
 use togi_db::{Database, Package, SourceFile};
 use togi_syntax::FileKind;
 
-/// Runs one source text through `emit_js` as both a `.tg` and a
-/// `.tgx` file, discarding the output: only the absence of a panic
-/// is asserted.
+/// Runs one source text through inference (`dump_types`, which
+/// drives the signature and body queries) and `emit_js` as both a
+/// `.tg` and a `.tgx` file, discarding the output: only the
+/// absence of a panic is asserted.
 fn emit_no_panic(source: &str) {
   for kind in [FileKind::Tg, FileKind::Tgx] {
     let db = Database::default();
@@ -25,19 +26,47 @@ fn emit_no_panic(source: &str) {
     };
     let file = SourceFile::new(&db, name.to_owned(), source.to_owned(), kind);
     let package = Package::new(&db, String::new(), vec![file]);
+    let _dumped = togi_types::dump_types(&db, package, file);
     let _emitted = togi_codegen::emit_js(&db, package, file);
   }
 }
 
-/// Every `togi_syntax` fixture, as mutation seeds.
-fn fixtures() -> Vec<String> {
-  let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../togi_syntax/tests/fixtures");
-  let mut sources = Vec::new();
-  for dir in ["ok", "err"] {
-    for entry in fs::read_dir(format!("{root}/{dir}")).unwrap() {
-      sources.push(fs::read_to_string(entry.unwrap().path()).unwrap());
+/// Every `.tg` source under `dir`, recursively.
+fn collect_tg(dir: &std::path::Path, out: &mut Vec<String>) {
+  for entry in fs::read_dir(dir).unwrap() {
+    let path = entry.unwrap().path();
+    if path.is_dir() {
+      collect_tg(&path, out);
+    } else if path.extension().is_some_and(|ext| ext == "tg") {
+      out.push(fs::read_to_string(path).unwrap());
     }
   }
+}
+
+/// Mutation seeds: every `togi_syntax` fixture, plus the codegen
+/// run/err fixtures and the `togi_types` dump fixtures, whose
+/// shapes (generics, matches, methods, nested patterns) mutated
+/// inputs drive through inference paths the syntax fixtures alone
+/// never reach.
+fn fixtures() -> Vec<String> {
+  let manifest = env!("CARGO_MANIFEST_DIR");
+  let mut sources = Vec::new();
+  for dir in ["ok", "err"] {
+    collect_tg(
+      &std::path::Path::new(manifest).join(format!("../togi_syntax/tests/fixtures/{dir}")),
+      &mut sources,
+    );
+  }
+  for dir in ["run", "err"] {
+    collect_tg(
+      &std::path::Path::new(manifest).join(format!("tests/fixtures/{dir}")),
+      &mut sources,
+    );
+  }
+  collect_tg(
+    &std::path::Path::new(manifest).join("../togi_types/tests/fixtures/types"),
+    &mut sources,
+  );
   sources
 }
 

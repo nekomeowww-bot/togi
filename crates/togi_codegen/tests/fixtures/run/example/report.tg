@@ -1,21 +1,28 @@
 // Turning tasks (and the failures that stop them loading) into
 // lines a person can read in a terminal.
 
-import { Task, TaskError, Priority, Status, statusOf } from './models.tg'
+import { Task, TaskError, Status, statusOf } from './models.tg'
 
 export fn summarize(tasks: Array<Task>) -> Array<String> {
   let mut lines = ['tasks: {tasks.length}']
   let mut doneCount = 0
   for index in 0..tasks.length {
     let task = tasks[index]
-    if task.done {
+    if task.isDone() {
       doneCount = doneCount + 1
     }
     lines.push(describeTask(task))
   }
+  let next = firstMatching(tasks, fn(task) = !task.isDone())
+    .map(fn(task) = task.title)
+    .unwrapOr('nothing pending')
+  lines.push('next: {next}')
   lines.push('done: {doneCount} of {tasks.length}')
   lines
 }
+
+fn firstMatching<T>(items: Array<T>, keep: fn(T) -> Bool) -> Option<T> =
+  items.find(keep)
 
 export fn describeError(error: TaskError) -> String =
   match error {
@@ -26,7 +33,7 @@ export fn describeError(error: TaskError) -> String =
 
 fn describeTask(task: Task) -> String {
   let status = statusLabel(statusOf(task))
-  let priority = priorityLabel(task.priority)
+  let priority = task.priority.label()
   '#{task.id} {task.title} ({priority}, {status})'
 }
 
@@ -35,11 +42,4 @@ fn statusLabel(status: Status) =
     Completed(_) => 'done'
     Pending(_) => 'pending'
     Failed(_) => 'failed'
-  }
-
-fn priorityLabel(priority: Priority) =
-  match priority {
-    High => 'high'
-    Medium => 'medium'
-    Low => 'low'
   }

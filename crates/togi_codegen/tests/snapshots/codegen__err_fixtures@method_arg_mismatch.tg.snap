@@ -5,7 +5,7 @@ input_file: crates/togi_codegen/tests/fixtures/err/method_arg_mismatch.tg
 ---
 method_arg_mismatch.tg:6:37 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi/type-mismatch: expected Number, found String
+  × togi/type-mismatch: expected Number, found String (parameter `dx` of `Point::moveBy`)
   
     5 │ let p = Point(x: 1, y: 2)
   > 6 │ console.log(JSON.stringify(p.moveBy('far')))

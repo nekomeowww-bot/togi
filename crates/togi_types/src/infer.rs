@@ -44,6 +44,7 @@ use togi_db::{
   INT_EXPECTED_CODE,
   MISSING_ANNOTATION_CODE,
   MISSING_RETURN_TYPE_CODE,
+  NO_FIELD_CODE,
   NO_METHOD_CODE,
   NON_EXHAUSTIVE_MATCH_CODE,
   Package,
@@ -1395,6 +1396,31 @@ struct ArgRef {
   expr: ExprId,
   named: Option<String>,
   spread: bool,
+}
+
+/// The callee and parameter names a call's argument mismatches are
+/// labelled with (`expected String, found Int (parameter `name` of
+/// `greet`)`), when the callee's signature is known.
+struct ArgContext {
+  callee: String,
+  params: Vec<String>,
+}
+
+impl ArgContext {
+  /// The context for a signature's parameters as its arguments
+  /// receive them (`self` skipped for a method signature).
+  fn from_signature(sig: &crate::signatures::FnSignature, callee: String) -> Self {
+    let skip = usize::from(sig.has_self);
+    Self {
+      callee,
+      params: sig
+        .params
+        .iter()
+        .skip(skip)
+        .map(|param| param.name.clone())
+        .collect(),
+    }
+  }
 }
 
 /// One deferred `?`-against-return check: `err` is the operand
@@ -3129,7 +3155,11 @@ impl<'a> Checker<'a> {
         self
           .member_method_value(id, *object, &object_ty, name)
           .map_or_else(
-            || (self.member_result(&object_ty, name), false),
+            || {
+              let result = self.member_result(&object_ty, name);
+              self.check_no_field(id, &object_ty, name);
+              (result, false)
+            },
             |ty| (ty, false),
           )
       },
@@ -3466,6 +3496,67 @@ impl<'a> Checker<'a> {
     }
   }
 
+  /// The field names a receiver type is known to have, with the
+  /// spelling a `togi/no-field` message uses for it: a record type's
+  /// declared fields, or a nominal struct's. `None` for every other
+  /// receiver (enums search their variants leniently, `Extern` /
+  /// `Unknown` / variables are the interim hole, collections and the
+  /// core types have their own member tables).
+  fn known_field_names(&mut self, object_ty: &Type) -> Option<(String, Vec<String>)> {
+    let pruned = self.resolve(object_ty);
+    match pruned.data().clone() {
+      TypeData::Record { fields, .. } => Some((
+        "record".to_owned(),
+        fields.into_iter().map(|(name, _)| name).collect(),
+      )),
+      TypeData::Nominal { name, .. } => {
+        let record = self.nominal_as_record(&pruned)?;
+        let fields = match record.data() {
+          TypeData::Record { fields, .. } => fields
+            .iter()
+            .map(|(field_name, _)| field_name.clone())
+            .collect(),
+          _ => Vec::new(),
+        };
+        Some((format!("`{name}`"), fields))
+      },
+      _ => None,
+    }
+  }
+
+  /// Reports `togi/no-field` (with a did-you-mean over the known
+  /// fields) when a member access or call names no field of a
+  /// receiver whose fields are known — the misspelling a newcomer
+  /// meets as a silent `undefined` at runtime today.
+  fn check_no_field(&mut self, id: ExprId, object_ty: &Type, name: &str) {
+    let Some((display, fields)) = self.known_field_names(object_ty) else {
+      return;
+    };
+    if fields.iter().any(|field| field == name) {
+      return;
+    }
+    let suggestion = method_suggestion(name, &fields);
+    let suffix = match suggestion {
+      Some(suggestion) => format!("; did you mean `{suggestion}`?"),
+      // No close field: name the fields that do exist, when the
+      // list is short enough to read at a glance.
+      None if fields.len() <= 8 => format!(
+        "; its fields are {}",
+        fields
+          .iter()
+          .map(|field| format!("`{field}`"))
+          .collect::<Vec<_>>()
+          .join(", ")
+      ),
+      None => String::new(),
+    };
+    self.issues.push(TypeIssue::new(
+      NO_FIELD_CODE,
+      format!("{display} has no field `{name}`{suffix}"),
+      IssueAt::Expr(id),
+    ));
+  }
+
   fn member_result(&mut self, object_ty: &Type, name: &str) -> Type {
     let pruned = self.resolve(object_ty);
     match pruned.data() {
@@ -3609,6 +3700,7 @@ impl<'a> Checker<'a> {
       })
       .unwrap_or_default();
     let mut lowered: Vec<(String, Type)> = Vec::new();
+    let mut has_spread = false;
     for field in fields {
       match field {
         RecordField::Field { key, value } => {
@@ -3643,11 +3735,19 @@ impl<'a> Checker<'a> {
           }
         },
         RecordField::Spread(spread_id) => {
+          has_spread = true;
           let _ = self.infer(*spread_id, None);
         },
       }
     }
     let record_ty = Type::record(lowered);
+    // A fresh literal missing a field the expected record type
+    // declares (a spread may supply it): the named missing-field
+    // error, instead of silence — this literal is not re-checked
+    // against the expected type below.
+    if let Some(expected_ty) = &expected_record {
+      self.check_record_missing(id, &record_ty, expected_ty, &expected_fields, has_spread);
+    }
     // A record literal where a struct is expected: suggest the
     // constructor instead of a bare mismatch (ADR-0021).
     if let Some(expected_ty) = &expected_resolved
@@ -3666,6 +3766,52 @@ impl<'a> Checker<'a> {
       return (record_ty, true);
     }
     (record_ty, expected_record.is_some())
+  }
+
+  /// Reports `togi/no-field` for each field `expected` declares
+  /// that the fresh literal `record_ty` does not provide (a spread
+  /// in the literal may supply them).
+  fn check_record_missing(
+    &mut self,
+    id: ExprId,
+    record_ty: &Type,
+    expected: &Type,
+    expected_fields: &BTreeMap<String, Type>,
+    has_spread: bool,
+  ) {
+    if has_spread {
+      return;
+    }
+    let provided: BTreeSet<&str> = match record_ty.data() {
+      TypeData::Record { fields, .. } => fields.iter().map(|(name, _)| name.as_str()).collect(),
+      _ => BTreeSet::new(),
+    };
+    let missing: Vec<String> = expected_fields
+      .keys()
+      .filter(|name| !provided.contains(name.as_str()))
+      .cloned()
+      .collect();
+    if missing.is_empty() {
+      return;
+    }
+    let listing = missing
+      .iter()
+      .map(|name| format!("`{name}`"))
+      .collect::<Vec<_>>()
+      .join(", ");
+    let plural = if missing.len() == 1 {
+      "field"
+    } else {
+      "fields"
+    };
+    self.issues.push(TypeIssue::new(
+      NO_FIELD_CODE,
+      format!(
+        "record literal is missing {plural} {listing} (expected by `{}`)",
+        expected.print_abbreviated()
+      ),
+      IssueAt::Expr(id),
+    ));
   }
 
   fn infer_closure(
@@ -3818,7 +3964,7 @@ impl<'a> Checker<'a> {
         target
       };
       let segments = self.path_segments(callee);
-      let result = self.constructor_call(&target, &segments, arg_refs, expected);
+      let result = self.constructor_call(call_id, &target, &segments, arg_refs, expected);
       if target.kind == ConstructorKind::Some
         && let Some(inner) = result.option_inner()
       {
@@ -3864,14 +4010,19 @@ impl<'a> Checker<'a> {
         self.expr_types.insert(callee, fn_ty.clone());
         return self.apply_builtin_member(&fn_ty, arg_refs);
       }
+      self.check_no_field(callee, &object_ty, &name);
       let member_ty = self.member_result(&object_ty, &name);
       self.expr_types.insert(callee, member_ty.clone());
-      return self.apply_function(call_id, callee, &member_ty, arg_refs);
+      return self.apply_function(call_id, callee, &member_ty, arg_refs, None);
     }
     // A pipe reuses this with the left value already inferred; a plain
     // call infers the callee here.
+    let segments = self.path_segments(callee);
+    let context = self
+      .resolve_callee_signature(&segments)
+      .map(|(sig, _)| ArgContext::from_signature(&sig, sig.name.clone()));
     let callee_ty = self.infer(callee, None);
-    self.apply_function(call_id, callee, &callee_ty, arg_refs)
+    self.apply_function(call_id, callee, &callee_ty, arg_refs, context.as_ref())
   }
 
   /// The declaration origin of a nominal receiver type, when it is a
@@ -4149,12 +4300,28 @@ impl<'a> Checker<'a> {
         IssueAt::Expr(call_id),
       ));
     }
+    let type_name = decl_key_of(self.db, origin).name;
+    let context = ArgContext::from_signature(&method.signature, format!("{type_name}::{name}"));
     for (index, arg) in arg_refs.iter().enumerate() {
       if arg.spread {
         let _ = self.infer(arg.expr, None);
       } else if let Some(expected) = explicit.get(index) {
         let expected = expected.clone();
+        let before = self.issues.len();
         self.infer(arg.expr, Some(&expected));
+        if let Some(param) = context.params.get(index) {
+          for issue in &mut self.issues[before ..] {
+            if issue.at == IssueAt::Expr(arg.expr)
+              && issue.code == TYPE_MISMATCH_CODE
+              && issue.message.starts_with("expected ")
+            {
+              issue.message = format!(
+                "{} (parameter `{param}` of `{}`)",
+                issue.message, context.callee
+              );
+            }
+          }
+        }
       } else {
         let _ = self.infer(arg.expr, None);
       }
@@ -4204,7 +4371,11 @@ impl<'a> Checker<'a> {
     };
     self.record_method(call_id, callee, &method, None, arity);
     self.expr_types.insert(callee, fn_ty.clone());
-    self.apply_function(call_id, callee, &fn_ty, arg_refs)
+    let context = ArgContext::from_signature(
+      &method.signature,
+      format!("{}::{}", target.type_name, target.method),
+    );
+    self.apply_function(call_id, callee, &fn_ty, arg_refs, Some(&context))
   }
 
   /// The type of a member used as a value naming a method (no field
@@ -4579,7 +4750,8 @@ impl<'a> Checker<'a> {
     });
     let fn_ty = self.instantiate_signature(&sig, inferred_ret.as_ref(), Some(&given));
     self.expr_types.insert(callee, fn_ty.clone());
-    Some(self.apply_function(call_id, callee, &fn_ty, arg_refs))
+    let context = ArgContext::from_signature(&sig, sig.name.clone());
+    Some(self.apply_function(call_id, callee, &fn_ty, arg_refs, Some(&context)))
   }
 
   /// The signature a plain callee path names: a same-module function
@@ -4645,6 +4817,7 @@ impl<'a> Checker<'a> {
     callee: ExprId,
     callee_ty: &Type,
     arg_refs: &[ArgRef],
+    context: Option<&ArgContext>,
   ) -> Type {
     let pruned = self.resolve(callee_ty);
     match pruned.data().clone() {
@@ -4666,7 +4839,27 @@ impl<'a> Checker<'a> {
             let _ = self.infer(arg.expr, None);
           } else if let Some(expected) = params.get(index) {
             let expected = expected.clone();
+            let before = self.issues.len();
             self.infer(arg.expr, Some(&expected));
+            // Label a mismatch at this argument with the parameter
+            // it was checked against, when the callee's signature
+            // names it: "expected String, found Int (parameter
+            // `name` of `greet`)".
+            if let Some(context) = context
+              && let Some(param) = context.params.get(index)
+            {
+              for issue in &mut self.issues[before ..] {
+                if issue.at == IssueAt::Expr(arg.expr)
+                  && issue.code == TYPE_MISMATCH_CODE
+                  && issue.message.starts_with("expected ")
+                {
+                  issue.message = format!(
+                    "{} (parameter `{param}` of `{}`)",
+                    issue.message, context.callee
+                  );
+                }
+              }
+            }
           } else {
             let _ = self.infer(arg.expr, None);
           }
@@ -4705,6 +4898,7 @@ impl<'a> Checker<'a> {
 
   fn constructor_call(
     &mut self,
+    call_id: ExprId,
     target: &ConstructorTarget,
     segments: &[String],
     args: &[ArgRef],
@@ -4766,12 +4960,168 @@ impl<'a> Checker<'a> {
         Type::result(ok_ty, checked)
       },
       ConstructorKind::Struct | ConstructorKind::Variant =>
-        self.constructor_nominal_call(target, segments, args, expected),
+        self.constructor_nominal_call(call_id, target, segments, args, expected),
     }
+  }
+
+  /// Checks a constructor call's arguments against its fields:
+  /// infers each argument against its field's type, reports a named
+  /// argument naming no field, and reports fields no argument
+  /// provides at the whole call.
+  fn check_constructor_args(
+    &mut self,
+    call_id: ExprId,
+    target: &ConstructorTarget,
+    is_variant: bool,
+    fields: &[FieldSig],
+    args: &[ArgRef],
+  ) {
+    // Every field named (multi-field constructors take named
+    // arguments only, ADR-0021): a named argument naming no field
+    // is `togi/no-field` (not a positional fill), and a field no
+    // argument provides is missing-field, reported at the whole
+    // call. A spread supplies the rest, so it silences both.
+    let all_named = !fields.is_empty() && fields.iter().all(|field| field.name.is_some());
+    let field_names: Vec<String> = fields
+      .iter()
+      .filter_map(|field| field.name.clone())
+      .collect();
+    let display = if is_variant && !target.enum_name.is_empty() {
+      format!("{}::{}", target.enum_name, target.name)
+    } else {
+      target.name.clone()
+    };
+    let mut provided: BTreeSet<String> = BTreeSet::new();
+    let mut has_spread = false;
+    let mut positional = 0_usize;
+    for arg in args {
+      if arg.spread {
+        has_spread = true;
+        let _ = self.infer(arg.expr, None);
+        continue;
+      }
+      if let Some(key) = &arg.named {
+        if all_named && !field_names.contains(key) {
+          let suggestion = method_suggestion(key, &field_names);
+          let suffix = suggestion.map_or_else(String::new, |s| format!("; did you mean `{s}`?"));
+          let listing = field_names
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+          self.issues.push(TypeIssue::new(
+            NO_FIELD_CODE,
+            format!("`{display}` has no field `{key}`{suffix}; its fields are {listing}"),
+            IssueAt::Expr(arg.expr),
+          ));
+          let _ = self.infer(arg.expr, None);
+          continue;
+        }
+        if field_names.contains(key) {
+          provided.insert(key.clone());
+        }
+        let field_ty = self.constructor_field_type(fields, positional, arg);
+        match field_ty {
+          Some(field_ty) => {
+            self.infer(arg.expr, Some(&field_ty));
+          },
+          None => {
+            let _ = self.infer(arg.expr, None);
+          },
+        }
+        continue;
+      }
+      // Punning: a bare field-named argument on a multi-field
+      // constructor provides that field.
+      let punned = (fields.len() > 1)
+        .then(|| match self.body.exprs.get(arg.expr.index()) {
+          Some(Expr::Name(name)) if field_names.contains(name) => Some(name.clone()),
+          _ => None,
+        })
+        .flatten();
+      // A positional argument fills the next field no earlier
+      // argument provided (its unnamed/named form is resolution's
+      // diagnostic to give; typing it against that field avoids a
+      // cascade here).
+      let slot = if punned.is_some() || !all_named {
+        positional
+      } else {
+        fields
+          .iter()
+          .enumerate()
+          .find(|(_, field)| {
+            field
+              .name
+              .as_ref()
+              .is_some_and(|name| !provided.contains(name))
+          })
+          .map_or(positional, |(index, _)| index)
+      };
+      if let Some(name) = &punned {
+        provided.insert(name.clone());
+      } else if let Some(name) = fields.get(slot).and_then(|field| field.name.clone()) {
+        provided.insert(name);
+      }
+      let field_ty = self.constructor_field_type(fields, slot, arg);
+      match field_ty {
+        Some(field_ty) => {
+          self.infer(arg.expr, Some(&field_ty));
+        },
+        None => {
+          let _ = self.infer(arg.expr, None);
+        },
+      }
+      positional += 1;
+    }
+    if all_named && !has_spread {
+      self.report_missing_fields(call_id, &display, &field_names, &provided);
+    }
+  }
+
+  /// Reports `togi/no-field` at a constructor call for every field
+  /// no argument provided, spelling the full construction.
+  fn report_missing_fields(
+    &mut self,
+    call_id: ExprId,
+    display: &str,
+    field_names: &[String],
+    provided: &BTreeSet<String>,
+  ) {
+    let missing: Vec<String> = field_names
+      .iter()
+      .filter(|name| !provided.contains(*name))
+      .cloned()
+      .collect();
+    if missing.is_empty() {
+      return;
+    }
+    let listing = missing
+      .iter()
+      .map(|name| format!("`{name}`"))
+      .collect::<Vec<_>>()
+      .join(", ");
+    let spelling = field_names
+      .iter()
+      .map(|name| format!("{name}: …"))
+      .collect::<Vec<_>>()
+      .join(", ");
+    let plural = if missing.len() == 1 {
+      "field"
+    } else {
+      "fields"
+    };
+    self.issues.push(TypeIssue::new(
+      NO_FIELD_CODE,
+      format!(
+        "`{display}` is missing {plural} {listing}; construct it with `{display}({spelling})`"
+      ),
+      IssueAt::Expr(call_id),
+    ));
   }
 
   fn constructor_nominal_call(
     &mut self,
+    call_id: ExprId,
     target: &ConstructorTarget,
     segments: &[String],
     args: &[ArgRef],
@@ -4820,23 +5170,7 @@ impl<'a> Checker<'a> {
       Some(ty) if ty.nominal_decl() == Some(&decl) => (*ty).clone(),
       _ => nominal_ty,
     };
-    let mut positional = 0_usize;
-    for arg in args {
-      if arg.spread {
-        let _ = self.infer(arg.expr, None);
-        continue;
-      }
-      let field_ty = self.constructor_field_type(&fields, positional, arg);
-      match field_ty {
-        Some(field_ty) => {
-          self.infer(arg.expr, Some(&field_ty));
-        },
-        None => {
-          let _ = self.infer(arg.expr, None);
-        },
-      }
-      positional += 1;
-    }
+    self.check_constructor_args(call_id, target, is_variant, &fields, args);
     result_ty
   }
 
@@ -5080,7 +5414,7 @@ impl<'a> Checker<'a> {
         let convert = if ret.result_args().is_some() {
           "; convert it first with `.okOr(...)`"
         } else {
-          ""
+          "; change the function to return an Option, or handle the absent case here with `match` or `.unwrapOr(...)`"
         };
         hint(
           format!(
@@ -5113,7 +5447,7 @@ impl<'a> Checker<'a> {
         let convert = if ret.option_inner().is_some() {
           "; convert it first with `.ok()`"
         } else {
-          ""
+          "; change the function to return a Result, or handle the error here with `match` or `.unwrapOrElse(...)`"
         };
         hint(
           format!(
@@ -5593,7 +5927,9 @@ impl<'a> Checker<'a> {
         .join(", ");
       self.issues.push(TypeIssue::new(
         NON_EXHAUSTIVE_MATCH_CODE,
-        format!("non-exhaustive match: missing {listing}"),
+        format!(
+          "non-exhaustive match: missing {listing}; add an arm for each missing pattern, or a `_` catch-all arm"
+        ),
         IssueAt::Expr(match_id),
       ));
     }
@@ -7461,6 +7797,81 @@ mod tests {
         .any(|d| d.contains("togi/non-exhaustive-match")
           && d.contains("`Rect(..)`")
           && d.contains("`Empty`")),
+      "{diagnostics:?}"
+    );
+  }
+
+  #[test]
+  fn wrong_argument_names_the_parameter() {
+    let diagnostics =
+      check("fn greet(name: String) -> String = 'hi {name}'\n\nconsole.log(greet(42))\n");
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")
+        && d.contains("expected String, found Int")
+        && d.contains("parameter `name` of `greet`")),
+      "{diagnostics:?}"
+    );
+  }
+
+  #[test]
+  fn missing_and_unknown_fields_are_named() {
+    // A constructor call omitting a required field: the error
+    // names the field and shows the full construction.
+    let diagnostics =
+      check("struct User(name: String, age: Int)\n\nlet user = User(name: 'Ada')\n");
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/no-field")
+        && d.contains("missing field `age`")
+        && d.contains("User(name: …, age: …)")),
+      "{diagnostics:?}"
+    );
+    // A record literal missing a declared field.
+    let diagnostics = check(
+      "fn greet(user: { name: String, age: Int }) -> String = user.name\n\nlet x = greet({ name: 'Ada' })\n",
+    );
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/no-field") && d.contains("missing field `age`")),
+      "{diagnostics:?}"
+    );
+    // A misspelled field access names the fields that exist
+    // (and suggests the intended one when it is close).
+    let diagnostics = check(
+      "struct User(name: String, age: Int)\n\nlet user = User(name: 'Ada', age: 36)\nconsole.log(user.naem)\n",
+    );
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/no-field")
+        && d.contains("has no field `naem`")
+        && d.contains("its fields are `name`, `age`")),
+      "{diagnostics:?}"
+    );
+    let diagnostics = check(
+      "struct User(name: String, age: Int)\n\nlet user = User(name: 'Ada', age: 36)\nconsole.log(user.nam)\n",
+    );
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/no-field")
+        && d.contains("has no field `nam`")
+        && d.contains("did you mean `name`")),
+      "{diagnostics:?}"
+    );
+  }
+
+  #[test]
+  fn propagate_in_a_plain_function_says_how_to_handle_it() {
+    let diagnostics =
+      check("fn load(result: Result<Int, String>) -> Int {\n  let value = result?\n  value\n}\n");
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")
+        && d.contains("must return a Result")
+        && d.contains("handle the error here")),
+      "{diagnostics:?}"
+    );
+    let diagnostics = check("fn load(opt: Option<Int>) -> Int {\n  let value = opt?\n  value\n}\n");
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")
+        && d.contains("must return an Option")
+        && d.contains("handle the absent case here")),
       "{diagnostics:?}"
     );
   }

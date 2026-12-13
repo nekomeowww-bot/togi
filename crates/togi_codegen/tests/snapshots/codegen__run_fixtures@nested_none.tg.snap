@@ -8,10 +8,11 @@ input_file: crates/togi_codegen/tests/fixtures/run/nested_none.tg
 function describe2(opt) {
   let _t0;
   const _t1 = opt;
-  if (_t1 != null && (_t1 === Symbol.for('togi.none:1') ? undefined : _t1) == null) {
+  const _t2 = _t1 === Symbol.for('togi.none:1') ? undefined : _t1;
+  if (_t1 != null && _t2 == null) {
     _t0 = 'some-none';
-  } else if (_t1 != null && (_t1 === Symbol.for('togi.none:1') ? undefined : _t1) != null) {
-    const value = _t1 === Symbol.for('togi.none:1') ? undefined : _t1;
+  } else if (_t1 != null && _t2 != null) {
+    const value = _t2;
     _t0 = `some-some ${value}`;
   } else {
     _t0 = 'none';
@@ -19,333 +20,347 @@ function describe2(opt) {
   return _t0;
 }
 function describe3(opt) {
-  let _t2;
-  const _t3 = opt;
-  if (_t3 != null && (_t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) != null && ((_t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) == null) {
-    _t2 = 'some-some-none';
-  } else if (_t3 != null && (_t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) != null && ((_t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) != null) {
-    const value = (_t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3;
-    _t2 = `some-some-some ${value}`;
-  } else if (_t3 != null && (_t3 === Symbol.for('togi.none:1') ? undefined : _t3 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t3) == null) {
-    _t2 = 'some-none';
+  let _t3;
+  const _t4 = opt;
+  const _t5 = _t4 === Symbol.for('togi.none:1') ? undefined : _t4 === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : _t4;
+  const _t6 = _t5 === Symbol.for('togi.none:1') ? undefined : _t5;
+  if (_t4 != null && _t5 != null && _t6 == null) {
+    _t3 = 'some-some-none';
+  } else if (_t4 != null && _t5 != null && _t6 != null) {
+    const value = _t6;
+    _t3 = `some-some-some ${value}`;
+  } else if (_t4 != null && _t5 == null) {
+    _t3 = 'some-none';
   } else {
-    _t2 = 'none';
+    _t3 = 'none';
   }
-  return _t2;
+  return _t3;
 }
-let _t4;
-_t4 = undefined == null ? Symbol.for('togi.none:1') : undefined;
-const nested = _t4;
+let _t7;
+_t7 = undefined == null ? Symbol.for('togi.none:1') : undefined;
+const nested = _t7;
 console.log(describe2(nested));
 console.log(describe2(undefined));
 console.log(describe2(7 == null ? Symbol.for('togi.none:1') : 7));
-let _t5;
-const _t6 = undefined == null ? Symbol.for('togi.none:1') : undefined;
-_t5 = _t6 == null ? Symbol.for('togi.none:1') : _t6 === Symbol.for('togi.none:1') ? Symbol.for('togi.none:2') : _t6;
-const deep = _t5;
+let _t8;
+const _t9 = undefined == null ? Symbol.for('togi.none:1') : undefined;
+_t8 = _t9 == null ? Symbol.for('togi.none:1') : _t9 === Symbol.for('togi.none:1') ? Symbol.for('togi.none:2') : _t9;
+const deep = _t8;
 console.log(describe3(deep));
-const _t7 = 9 == null ? Symbol.for('togi.none:1') : 9;
-console.log(describe3(_t7 == null ? Symbol.for('togi.none:1') : _t7 === Symbol.for('togi.none:1') ? Symbol.for('togi.none:2') : _t7));
+const _t10 = 9 == null ? Symbol.for('togi.none:1') : 9;
+console.log(describe3(_t10 == null ? Symbol.for('togi.none:1') : _t10 === Symbol.for('togi.none:1') ? Symbol.for('togi.none:2') : _t10));
 console.log(describe3(undefined == null ? Symbol.for('togi.none:1') : undefined === Symbol.for('togi.none:1') ? Symbol.for('togi.none:2') : undefined));
 console.log(describe3(undefined));
 function innerValue(opt) {
-  let _t8;
-  const _t9 = opt;
-  if (_t9 != null && (_t9 === Symbol.for('togi.none:1') ? undefined : _t9) != null) {
-    const value = _t9 === Symbol.for('togi.none:1') ? undefined : _t9;
-    _t8 = value;
-  } else if (_t9 != null && (_t9 === Symbol.for('togi.none:1') ? undefined : _t9) == null) {
-    _t8 = -1;
+  let _t11;
+  const _t12 = opt;
+  const _t13 = _t12 === Symbol.for('togi.none:1') ? undefined : _t12;
+  if (_t12 != null && _t13 != null) {
+    const value = _t13;
+    _t11 = value;
+  } else if (_t12 != null && _t13 == null) {
+    _t11 = -1;
   } else {
-    _t8 = -2;
+    _t11 = -2;
   }
-  return _t8;
+  return _t11;
 }
 console.log(innerValue(undefined == null ? Symbol.for('togi.none:1') : undefined));
 console.log(innerValue(undefined));
 console.log(innerValue(4 == null ? Symbol.for('togi.none:1') : 4));
 function viaIfLet(opt) {
-  let _t10;
-  const _t11 = opt;
-  if (_t11 != null) {
-    const inner = _t11 === Symbol.for('togi.none:1') ? undefined : _t11;
-    const _t12 = inner;
-    if (_t12 != null) {
-      const value = _t12;
-      _t10 = `got ${value}`;
+  let _t14;
+  const _t15 = opt;
+  const _t16 = _t15 === Symbol.for('togi.none:1') ? undefined : _t15;
+  if (_t15 != null) {
+    const inner = _t16;
+    const _t17 = inner;
+    if (_t17 != null) {
+      const value = _t17;
+      _t14 = `got ${value}`;
     } else {
-      _t10 = 'inner none';
+      _t14 = 'inner none';
     }
   } else {
-    _t10 = 'outer none';
+    _t14 = 'outer none';
   }
-  return _t10;
+  return _t14;
 }
 console.log(viaIfLet(undefined == null ? Symbol.for('togi.none:1') : undefined));
 console.log(viaIfLet(undefined));
 console.log(viaIfLet(3 == null ? Symbol.for('togi.none:1') : 3));
 function viaLetElse(opt) {
-  const _t13 = opt;
-  if (!(_t13 != null)) {
+  const _t18 = opt;
+  const _t19 = _t18 === Symbol.for('togi.none:1') ? undefined : _t18;
+  if (!(_t18 != null)) {
     return 'outer none';
   }
-  const inner = _t13 === Symbol.for('togi.none:1') ? undefined : _t13;
-  let _t14;
-  const _t15 = inner;
-  if (_t15 != null) {
-    const value = _t15;
-    _t14 = `got ${value}`;
+  const inner = _t19;
+  let _t20;
+  const _t21 = inner;
+  if (_t21 != null) {
+    const value = _t21;
+    _t20 = `got ${value}`;
   } else {
-    _t14 = 'inner none';
+    _t20 = 'inner none';
   }
-  return _t14;
+  return _t20;
 }
 console.log(viaLetElse(undefined == null ? Symbol.for('togi.none:1') : undefined));
 console.log(viaLetElse(undefined));
 function unwrapOuter(opt) {
-  let _t16;
+  let _t22;
   if (opt == null) {
     return;
   }
-  _t16 = opt === Symbol.for('togi.none:1') ? undefined : opt;
-  return _t16;
+  _t22 = opt === Symbol.for('togi.none:1') ? undefined : opt;
+  return _t22;
 }
-let _t17;
-const _t18 = unwrapOuter(undefined == null ? Symbol.for('togi.none:1') : undefined);
-_t17 = _t18 == null;
-console.log(_t17);
-let _t19;
-const _t20 = unwrapOuter(undefined);
-_t19 = _t20 == null;
-console.log(_t19);
-let _t21;
-const _t22 = unwrapOuter(5 == null ? Symbol.for('togi.none:1') : 5);
-const _t23 = 0;
-_t21 = _t22 == null ? _t23 : _t22;
-console.log(_t21);
-let _t24;
-_t24 = undefined == null ? Symbol.for('togi.none:1') : undefined;
-const unitOpt = _t24;
-const noUnit = undefined;
+let _t23;
+const _t24 = unwrapOuter(undefined == null ? Symbol.for('togi.none:1') : undefined);
+_t23 = _t24 == null;
+console.log(_t23);
 let _t25;
-const _t26 = unitOpt;
-_t25 = _t26 != null;
+const _t26 = unwrapOuter(undefined);
+_t25 = _t26 == null;
+console.log(_t25);
 let _t27;
-const _t28 = noUnit;
-_t27 = _t28 != null;
-console.log(_t25, _t27);
-let _t29;
-const _t30 = unitOpt;
-if (_t30 != null) {
-  _t29 = 'unit present';
+const _t28 = unwrapOuter(5 == null ? Symbol.for('togi.none:1') : 5);
+const _t29 = 0;
+_t27 = _t28 == null ? _t29 : _t28;
+console.log(_t27);
+let _t30;
+_t30 = undefined == null ? Symbol.for('togi.none:1') : undefined;
+const unitOpt = _t30;
+const noUnit = undefined;
+let _t31;
+const _t32 = unitOpt;
+_t31 = _t32 != null;
+let _t33;
+const _t34 = noUnit;
+_t33 = _t34 != null;
+console.log(_t31, _t33);
+let _t35;
+const _t36 = unitOpt;
+const _t37 = _t36 === Symbol.for('togi.none:1') ? undefined : _t36;
+if (_t36 != null) {
+  _t35 = 'unit present';
 } else {
-  _t29 = 'unit absent';
+  _t35 = 'unit absent';
 }
-console.log(_t29);
+console.log(_t35);
 function wrap(x) {
   return x == null ? Symbol.for('togi.none:1') : typeof x === 'symbol' && Symbol.keyFor(x) !== undefined && Symbol.keyFor(x).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(x).slice(10), 10) + 1)) : x;
 }
 const wrappedNone = wrap(undefined);
-let _t31;
-const _t32 = wrappedNone;
-if (_t32 != null && (_t32 === Symbol.for('togi.none:1') ? undefined : _t32) == null) {
-  _t31 = 'wrapped-none';
-} else if (_t32 != null && (_t32 === Symbol.for('togi.none:1') ? undefined : _t32) != null) {
-  _t31 = 'wrapped-some';
+let _t38;
+const _t39 = wrappedNone;
+const _t40 = _t39 === Symbol.for('togi.none:1') ? undefined : _t39;
+if (_t39 != null && _t40 == null) {
+  _t38 = 'wrapped-none';
+} else if (_t39 != null && _t40 != null) {
+  _t38 = 'wrapped-some';
 } else {
-  _t31 = 'wrapped-outer-none';
+  _t38 = 'wrapped-outer-none';
 }
-const wrappedLabel = _t31;
+const wrappedLabel = _t38;
 console.log(wrappedLabel);
-let _t33;
-const _t34 = wrap(42);
-const _t35 = 0;
-_t33 = _t34 == null ? _t35 : _t34;
-console.log(_t33);
-let _t36;
-const _t37 = wrap(undefined);
-_t36 = _t37 != null;
-console.log(_t36);
+let _t41;
+const _t42 = wrap(42);
+const _t43 = 0;
+_t41 = _t42 == null ? _t43 : _t42;
+console.log(_t41);
+let _t44;
+const _t45 = wrap(undefined);
+_t44 = _t45 != null;
+console.log(_t44);
 const table = new Map();
 table.set('present', undefined);
 table.set('value', 5);
 function lookupLabel(map, key) {
-  let _t38;
-  const _t40 = map;
-  let _t41;
-  const _t42 = key;
-  if (_t40.has(_t42)) {
-    const _t43 = _t40.get(_t42);
-    _t41 = _t43 == null ? Symbol.for('togi.none:1') : _t43;
+  let _t46;
+  const _t48 = map;
+  let _t49;
+  const _t50 = key;
+  if (_t48.has(_t50)) {
+    const _t51 = _t48.get(_t50);
+    _t49 = _t51 == null ? Symbol.for('togi.none:1') : _t51;
   } else {
-    _t41 = undefined;
+    _t49 = undefined;
   }
-  const _t39 = _t41;
-  if (_t39 != null && (_t39 === Symbol.for('togi.none:1') ? undefined : _t39) == null) {
-    _t38 = 'present-none';
-  } else if (_t39 != null && (_t39 === Symbol.for('togi.none:1') ? undefined : _t39) != null) {
-    const value = _t39 === Symbol.for('togi.none:1') ? undefined : _t39;
-    _t38 = `present ${value}`;
+  const _t47 = _t49;
+  const _t52 = _t47 === Symbol.for('togi.none:1') ? undefined : _t47;
+  if (_t47 != null && _t52 == null) {
+    _t46 = 'present-none';
+  } else if (_t47 != null && _t52 != null) {
+    const value = _t52;
+    _t46 = `present ${value}`;
   } else {
-    _t38 = 'missing';
+    _t46 = 'missing';
   }
-  return _t38;
+  return _t46;
 }
 console.log(lookupLabel(table, 'present'));
 console.log(lookupLabel(table, 'value'));
 console.log(lookupLabel(table, 'absent'));
-let _t44;
-const _t46 = table;
-let _t47;
-const _t48 = 'present';
-if (_t46.has(_t48)) {
-  const _t49 = _t46.get(_t48);
-  _t47 = _t49 == null ? Symbol.for('togi.none:1') : _t49;
-} else {
-  _t47 = undefined;
-}
-const _t45 = _t47;
-_t44 = _t45 != null;
-console.log(_t44);
-let _t50;
-const _t52 = table;
 let _t53;
-const _t54 = 'absent';
-if (_t52.has(_t54)) {
-  const _t55 = _t52.get(_t54);
-  _t53 = _t55 == null ? Symbol.for('togi.none:1') : _t55;
+const _t55 = table;
+let _t56;
+const _t57 = 'present';
+if (_t55.has(_t57)) {
+  const _t58 = _t55.get(_t57);
+  _t56 = _t58 == null ? Symbol.for('togi.none:1') : _t58;
 } else {
-  _t53 = undefined;
+  _t56 = undefined;
 }
-const _t51 = _t53;
-_t50 = _t51 != null;
-console.log(_t50);
+const _t54 = _t56;
+_t53 = _t54 != null;
+console.log(_t53);
+let _t59;
+const _t61 = table;
+let _t62;
+const _t63 = 'absent';
+if (_t61.has(_t63)) {
+  const _t64 = _t61.get(_t63);
+  _t62 = _t64 == null ? Symbol.for('togi.none:1') : _t64;
+} else {
+  _t62 = undefined;
+}
+const _t60 = _t62;
+_t59 = _t60 != null;
+console.log(_t59);
 function popLabel(xs) {
-  let _t56;
-  const _t58 = xs;
-  let _t59;
-  if (_t58.length > 0) {
-    const _t60 = _t58.pop();
-    _t59 = _t60 == null ? Symbol.for('togi.none:1') : _t60;
+  let _t65;
+  const _t67 = xs;
+  let _t68;
+  if (_t67.length > 0) {
+    const _t69 = _t67.pop();
+    _t68 = _t69 == null ? Symbol.for('togi.none:1') : _t69;
   } else {
-    _t59 = undefined;
+    _t68 = undefined;
   }
-  const _t57 = _t59;
-  if (_t57 != null && (_t57 === Symbol.for('togi.none:1') ? undefined : _t57) == null) {
-    _t56 = 'popped-none';
-  } else if (_t57 != null && (_t57 === Symbol.for('togi.none:1') ? undefined : _t57) != null) {
-    const value = _t57 === Symbol.for('togi.none:1') ? undefined : _t57;
-    _t56 = `popped ${value}`;
+  const _t66 = _t68;
+  const _t70 = _t66 === Symbol.for('togi.none:1') ? undefined : _t66;
+  if (_t66 != null && _t70 == null) {
+    _t65 = 'popped-none';
+  } else if (_t66 != null && _t70 != null) {
+    const value = _t70;
+    _t65 = `popped ${value}`;
   } else {
-    _t56 = 'empty';
+    _t65 = 'empty';
   }
-  return _t56;
+  return _t65;
 }
 console.log(popLabel([undefined]));
 console.log(popLabel([8]));
 console.log(popLabel([]));
 function atLabel(xs, index) {
-  let _t61;
-  const _t63 = xs;
-  let _t64;
-  const _t65 = index;
-  const _t66 = _t65 < 0 ? _t63.length + _t65 : _t65;
-  if (_t66 >= 0 && _t66 < _t63.length) {
-    _t64 = _t63[_t66] == null ? Symbol.for('togi.none:1') : _t63[_t66];
+  let _t71;
+  const _t73 = xs;
+  let _t74;
+  const _t75 = index;
+  const _t76 = _t75 < 0 ? _t73.length + _t75 : _t75;
+  if (_t76 >= 0 && _t76 < _t73.length) {
+    _t74 = _t73[_t76] == null ? Symbol.for('togi.none:1') : _t73[_t76];
   } else {
-    _t64 = undefined;
+    _t74 = undefined;
   }
-  const _t62 = _t64;
-  if (_t62 != null && (_t62 === Symbol.for('togi.none:1') ? undefined : _t62) == null) {
-    _t61 = 'at-none';
-  } else if (_t62 != null && (_t62 === Symbol.for('togi.none:1') ? undefined : _t62) != null) {
-    const value = _t62 === Symbol.for('togi.none:1') ? undefined : _t62;
-    _t61 = `at ${value}`;
+  const _t72 = _t74;
+  const _t77 = _t72 === Symbol.for('togi.none:1') ? undefined : _t72;
+  if (_t72 != null && _t77 == null) {
+    _t71 = 'at-none';
+  } else if (_t72 != null && _t77 != null) {
+    const value = _t77;
+    _t71 = `at ${value}`;
   } else {
-    _t61 = 'missing';
+    _t71 = 'missing';
   }
-  return _t61;
+  return _t71;
 }
 console.log(atLabel([undefined], 0));
 console.log(atLabel([4], 0));
 console.log(atLabel([], 3));
 const boxed = [undefined, 2].map((value) => value == null ? Symbol.for('togi.none:1') : value);
-let _t67;
-const _t68 = boxed[0];
-if (_t68 != null && (_t68 === Symbol.for('togi.none:1') ? undefined : _t68) == null) {
-  _t67 = 'boxed-none';
-} else if (_t68 != null && (_t68 === Symbol.for('togi.none:1') ? undefined : _t68) != null) {
-  const value = _t68 === Symbol.for('togi.none:1') ? undefined : _t68;
-  _t67 = `boxed ${value}`;
+let _t78;
+const _t79 = boxed[0];
+const _t80 = _t79 === Symbol.for('togi.none:1') ? undefined : _t79;
+if (_t79 != null && _t80 == null) {
+  _t78 = 'boxed-none';
+} else if (_t79 != null && _t80 != null) {
+  const value = _t80;
+  _t78 = `boxed ${value}`;
 } else {
-  _t67 = 'boxed-outer-none';
+  _t78 = 'boxed-outer-none';
 }
-console.log(_t67);
-let _t69;
-const _t70 = boxed[1];
-if (_t70 != null && (_t70 === Symbol.for('togi.none:1') ? undefined : _t70) == null) {
-  _t69 = 'inner-none';
-} else if (_t70 != null && (_t70 === Symbol.for('togi.none:1') ? undefined : _t70) != null) {
-  const value = _t70 === Symbol.for('togi.none:1') ? undefined : _t70;
-  _t69 = `inner ${value}`;
+console.log(_t78);
+let _t81;
+const _t82 = boxed[1];
+const _t83 = _t82 === Symbol.for('togi.none:1') ? undefined : _t82;
+if (_t82 != null && _t83 == null) {
+  _t81 = 'inner-none';
+} else if (_t82 != null && _t83 != null) {
+  const value = _t83;
+  _t81 = `inner ${value}`;
 } else {
-  _t69 = 'outer-none';
+  _t81 = 'outer-none';
 }
-console.log(_t69);
+console.log(_t81);
 const okNone = {
   ok: true,
   value: undefined
 };
-let _t71;
-let _t73;
-const _t74 = okNone;
-if (_t74.ok === true) {
-  _t73 = _t74.value == null ? Symbol.for('togi.none:1') : _t74.value;
+let _t84;
+let _t86;
+const _t87 = okNone;
+if (_t87.ok === true) {
+  _t86 = _t87.value == null ? Symbol.for('togi.none:1') : _t87.value;
 } else {
-  _t73 = undefined;
+  _t86 = undefined;
 }
-const _t72 = _t73;
-_t71 = _t72 != null;
-console.log(_t71);
-let _t75;
-let _t77;
-const _t78 = okNone;
-if (_t78.ok === true) {
-  _t77 = _t78.value == null ? Symbol.for('togi.none:1') : _t78.value;
+const _t85 = _t86;
+_t84 = _t85 != null;
+console.log(_t84);
+let _t88;
+let _t90;
+const _t91 = okNone;
+if (_t91.ok === true) {
+  _t90 = _t91.value == null ? Symbol.for('togi.none:1') : _t91.value;
 } else {
-  _t77 = undefined;
+  _t90 = undefined;
 }
-const _t76 = _t77;
-if (_t76 != null && (_t76 === Symbol.for('togi.none:1') ? undefined : _t76) == null) {
-  _t75 = 'ok-none';
-} else if (_t76 != null && (_t76 === Symbol.for('togi.none:1') ? undefined : _t76) != null) {
-  _t75 = 'ok-some';
+const _t89 = _t90;
+const _t92 = _t89 === Symbol.for('togi.none:1') ? undefined : _t89;
+if (_t89 != null && _t92 == null) {
+  _t88 = 'ok-none';
+} else if (_t89 != null && _t92 != null) {
+  _t88 = 'ok-some';
 } else {
-  _t75 = 'ok-err';
+  _t88 = 'ok-err';
 }
-console.log(_t75);
+console.log(_t88);
 function findLabel(xs) {
-  let _t79;
-  const _t81 = xs;
-  let _t82;
-  const _t83 = (x) => true;
-  for (let _t84 = 0; _t84 < _t81.length; _t84++) {
-    const _t85 = _t81[_t84];
-    if (_t83(_t85, _t84, _t81)) {
-      _t82 = _t85 == null ? Symbol.for('togi.none:1') : _t85;
+  let _t93;
+  const _t95 = xs;
+  let _t96;
+  const _t97 = (x) => true;
+  for (let _t98 = 0; _t98 < _t95.length; _t98++) {
+    const _t99 = _t95[_t98];
+    if (_t97(_t99, _t98, _t95)) {
+      _t96 = _t99 == null ? Symbol.for('togi.none:1') : _t99;
       break;
     }
   }
-  const _t80 = _t82;
-  if (_t80 != null && (_t80 === Symbol.for('togi.none:1') ? undefined : _t80) == null) {
-    _t79 = 'found-none';
-  } else if (_t80 != null && (_t80 === Symbol.for('togi.none:1') ? undefined : _t80) != null) {
-    const value = _t80 === Symbol.for('togi.none:1') ? undefined : _t80;
-    _t79 = `found ${value}`;
+  const _t94 = _t96;
+  const _t100 = _t94 === Symbol.for('togi.none:1') ? undefined : _t94;
+  if (_t94 != null && _t100 == null) {
+    _t93 = 'found-none';
+  } else if (_t94 != null && _t100 != null) {
+    const value = _t100;
+    _t93 = `found ${value}`;
   } else {
-    _t79 = 'not-found';
+    _t93 = 'not-found';
   }
-  return _t79;
+  return _t93;
 }
 console.log(findLabel([undefined, 1]));
 console.log(findLabel([2]));

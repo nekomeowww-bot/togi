@@ -4,11 +4,20 @@
 
 export struct Task(id: Number, title: String, done: Bool, priority: Priority)
 
+export fn Task::isDone(self) -> Bool = self.done
+
 export enum Priority {
   Low,
   Medium,
   High,
 }
+
+export fn Priority::label(self) -> String =
+  match self {
+    Low => 'low'
+    Medium => 'medium'
+    High => 'high'
+  }
 
 export enum TaskError {
   ReadFailed(cause: String),

@@ -342,7 +342,10 @@ pub fn item_signature(
     if ty.is_none() && param.name != "self" {
       issues.push(TypeIssue::new(
         MISSING_ANNOTATION_CODE,
-        format!("parameter `{}` needs a type annotation", param.name),
+        format!(
+          "parameter `{}` needs a type annotation (write `{}: <type>`)",
+          param.name, param.name
+        ),
         at_param,
       ));
     }
@@ -359,7 +362,9 @@ pub fn item_signature(
   if fn_item.exported && return_type.is_none() {
     issues.push(TypeIssue::new(
       MISSING_RETURN_TYPE_CODE,
-      format!("exported function `{display_name}` needs a return type"),
+      format!(
+        "exported function `{display_name}` needs a return type (write `-> <type>` after the parameters)"
+      ),
       IssueAt::Item,
     ));
   }

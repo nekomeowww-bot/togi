@@ -1,0 +1,14 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "struct User(name: String, age: Int)\n\nfn greet(user: User) -> String = 'hi {user.name}'\n\nconsole.log(greet(User(name: 'Ada')))\n"
+input_file: crates/togi_codegen/tests/fixtures/err/missing_field.tg
+---
+missing_field.tg:5:19 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/no-field: `User` is missing field `age`; construct it with `User(name: …, age: …)`
+  
+    3 │ fn greet(user: User) -> String = 'hi {user.name}'
+    4 │ 
+  > 5 │ console.log(greet(User(name: 'Ada')))
+      │                   ^^^^^^^^^^^^^^^^^
+    6 │

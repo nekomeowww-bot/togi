@@ -5,7 +5,7 @@ input_file: crates/togi_codegen/tests/fixtures/err/record_to_struct.tg
 ---
 record_to_struct.tg:5:22 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi/type-mismatch: expected User, found { name: String }; construct a User with `User(name: …, age: …)`
+  × togi/type-mismatch: expected User, found { name: String }; construct a User with `User(name: …, age: …)` (parameter `u` of `greet`)
   
     3 │ fn greet(u: User) -> String = u.name
     4 │ 

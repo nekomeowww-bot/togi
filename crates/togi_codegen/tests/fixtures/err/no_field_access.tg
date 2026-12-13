@@ -1,0 +1,4 @@
+struct User(name: String, age: Int)
+
+let user = User(name: 'Ada', age: 36)
+console.log(user.naem)

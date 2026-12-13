@@ -40,8 +40,9 @@ let (first, second) = (1, 2)
 console.log('{name} {count} {first} {second}')
 ```
 
-A type annotation after the name is allowed, but the compiler does
-not check types yet (see the table at the end). Assignment is a
+A type annotation after the name is allowed, and the compiler
+checks it: a value of the wrong type is a compile error (see
+Type checking below). Assignment is a
 statement, never a value: `x = 1` cannot sit inside an expression.
 Besides `=` there are `+=`, `-=`, `*=`, `/=`, and `%=`. There is no
 `++` or `--`; write `x += 1`. A later `let` with the same name
@@ -110,23 +111,18 @@ console.log(label(3))
 ```
 
 `-> Type` is the return type. A `:` return type is a TypeScript
-habit; the compiler rejects it and suggests `->`. If the return type
-is omitted, the function does not thereby return `()`. The unit type
-`()` is the type with one value, written `()`; today the compiler
-does not check types, so an omitted `-> Type` imposes nothing, and
-the function returns the value of its body: the last expression of a
-block body, or the `= expr` expression. That is why `label` above
-returns a string and `fn three() { 42 }` returns `42`, with no
-`-> Type` written. A block whose last item is a statement returns
-JS `undefined` when called, which is the runtime form of `()`.
-Omission is accepted today on private and exported functions alike.
-Once types are checked, ADR-0003 says every named function declares
-its signature (`-> T`, with parameter types), while closures and
-locals are inferred; for effects (see Effects below), ADR-0007 says
-private functions have their effects inferred and exported functions
-must declare theirs. Expect named functions to need a `-> T`
-annotation later, even though the compiler accepts its omission
-now. Functions can call themselves (recursion).
+habit; the compiler rejects it and suggests `->`. Named functions
+declare their parameter types: a parameter without one is
+`togi/missing-annotation`, with a fix that inserts the type when
+the body determines it. An exported function must also write
+`-> Type`; without one it is `togi/missing-return-type`, again
+with a fix when the return type can be inferred. A private
+function may omit `-> Type`: the compiler infers it from the
+body (a recursive private function must write one). Closures and
+`let` bindings are inferred throughout. The unit type `()` is
+the type with one value, written `()`; a block whose last item
+is a statement returns JS `undefined` when called, which is the
+runtime form of `()`. Functions can call themselves (recursion).
 
 A closure is a function value written where a value is expected. It
 has the same shape as a named function, minus the name. The block
@@ -359,9 +355,9 @@ Rust writes `{ ..base }` here. togi rejects it and suggests `...`.
 Spread also updates a struct value in its construction: one leading
 spread copies the other fields, and later named fields replace them.
 `Point(...p, x: 5)` emits `{ ...p, x: 5 }`, and `p` is unchanged.
-There is at most one spread, and it must be first. The compiler does
-not check types yet, so the base need not be provably a value of the
-same struct: a spread of any record still emits the same update. A
+There is at most one spread, and it must be first. The spread
+base is not checked against the struct yet: a spread of any
+record still emits the same update. A
 spread in an enum-variant or single-field constructor is an error,
 because a variant update would copy its tag.
 
@@ -959,6 +955,92 @@ console.log(firstOrZero(None))
 console.log(doubled(Some(21)).unwrapOr(0))
 ```
 
+## Type checking
+
+The compiler checks togi's own types and reports mismatches as
+compile errors (ADR-0003). The rules in short:
+
+- A named function parameter needs a `: Type` annotation, and an
+  exported function needs `-> Type`. When the body determines the
+  type, the diagnostic carries a fix that inserts it. A private
+  function's return type is inferred; closures and `let` bindings
+  are inferred, and a closure's parameters come from the expected
+  function type when one is known.
+- A mismatch names the expected and found types
+  (`togi/type-mismatch`). At a call it also names the parameter:
+  `expected String, found Int (parameter \`name\` of \`greet\`)`.
+- Records are structural, with TypeScript's rule: a parameter's
+  record type is open (a value with more fields is accepted), but
+  a fresh record literal with an unknown field is
+  `togi/excess-field`, and one missing a declared field — or a
+  construction missing a field of its struct or variant — is
+  `togi/no-field`. Reading a field the type does not declare is
+  the same error. A record is never a `struct`: write the
+  constructor.
+- `match` exhaustiveness is checked at compile time (see `match`
+  and patterns): missing patterns are listed, and an unreachable
+  arm is a warning. Methods resolve by the receiver's nominal
+  type; a call naming no method is `togi/no-method`, with a
+  did-you-mean when one is close.
+- `Int` is a whole `Number`: integer literals are `Int`, an `Int`
+  fits where a `Number` is expected, `/` produces a `Number`,
+  and an index or range bound must be `Int`
+  (`togi/int-expected`). `==` needs both sides to have the same
+  type (ADR-0025).
+- `?` is typed by its operand and checked against the enclosing
+  function's return type (see Postfix below).
+
+Five mistakes a first-time user makes, and what the compiler says:
+
+```togi error
+fn greet(name: String) -> String = 'hi {name}'
+console.log(greet(42))
+```
+
+```togi error
+struct User(name: String, age: Int)
+let user = User(name: 'Ada')
+console.log(user.name)
+```
+
+```togi error
+enum Shape {
+  Circle(radius: Number),
+  Rect(width: Number, height: Number),
+  Empty,
+}
+fn area(shape: Shape) -> Number = match shape {
+  Circle(radius) => radius * radius
+}
+console.log(area(Shape::Empty))
+```
+
+```togi error
+fn add(a: Int, b) -> Int = a + b
+console.log(add(1, 2))
+```
+
+```togi error
+fn load(opt: Option<Int>) -> Result<Int, String> {
+  let value = opt?
+  Ok(value)
+}
+console.log(JSON.stringify(load(None)))
+```
+
+What is not checked: values that come from JavaScript. JS
+globals, npm and `node:` imports, and every member, call, index,
+and `new` on such a value have the interim type `Extern`
+(ADR-0019): `Extern` flows anywhere without a diagnostic, so
+`JSON.parse` and its friends are unchecked today. `undefined`
+is `Extern` too. A member of an `Array`, `String`, `Map`, or
+`Set` outside the built-in table (the common JS members are
+typed, including `length`, `size`, `map`, `find`, `get`, `has`)
+is likewise `Extern`. `Unknown` — a value whose type is not
+known, such as a caught error from `.try` — stays strict: only
+patterns and type tests narrow it. The table at the end repeats
+this split.
+
 ## Postfix `?`, `.try`, and `.await`
 
 Three operators sit after an expression. Order matters: the
@@ -1205,7 +1287,7 @@ Apply the fix and the code parses.
 | `type T = { a: Int; b: String }` | fields are separated by `,`: `{ a: Int, b: String }` |
 | `{ a: 1` then `b: 2 }` on the next line | add a `,` after each field: `{ a: 1, b: 2 }` |
 | `let y = (x = 2)` | assignment is a statement, not a value: write `x = 2` on its own line |
-| `id<Int>(3)` | `id::<Int>(3)` (turbofish; parses, does not build yet) |
+| `id<Int>(3)` | `id::<Int>(3)` (turbofish pins the type arguments) |
 | `for (let k = 0; k < 3; k++) { ... }` | `for k in 0..3 { ... }` |
 | `for x of xs { ... }` | `for x in xs { ... }` |
 | `boolean`, `void`, `null` (types) | `Bool`, `()`, `None` |
@@ -1276,21 +1358,22 @@ the form (usually with a diagnostic that shows the togi form).
 | JSX in `.tgx` files (in `.tg` files it does not parse) | Parses only |
 | Attributes other than `#[tag(...)]`: `#[derive(...)]`, `#[allow(...)]`, `#[extern(...)]`, `#[test]` | Parses only |
 | Refinement types (`Int where 0 <= self`), contracts (`requires` / `ensures`) | Parses only |
-| Turbofish type arguments (`id::<Int>(3)`), named arguments for ordinary functions, associated paths on built-in types (`Map::new()`, `Int::from(...)`) | Parses only (turbofish on methods of user types compiles) |
+| Turbofish type arguments (`id::<Int>(3)`) on functions and on methods of user types | Compiles |
+| Named arguments for ordinary functions, associated paths on built-in types (`Map::new()`, `Int::from(...)`) | Parses only |
 | Ranges as values (`let r = 1..3`) | Parses only (`self` paths compile inside methods) |
 | Nested `None` (`Some(None)`, matching `Some(None)`, `Map<K, Option<V>>` lookups, a generic `wrap<T>(x: T) -> Option<T>`) | Compiles — a nested absence is stored as `Symbol.for('togi.none:n')` and wrapped/unwrapped inline (ADR-0015, see the `Option` section) |
+| Type checking of togi's own types: parameter annotations required, exported return types required (private returns inferred), mismatches (`togi/type-mismatch`, naming the parameter at a call), record excess/missing fields and unknown field access (`togi/excess-field`, `togi/no-field`), nominal `struct`/`enum` construction and patterns, generics and turbofish, `Int` rules, `==` same-type rule, compile-time `match` exhaustiveness, method resolution, `?` against the return type | Compiles — a violation is a compile error (see Type checking) |
+| Values from JavaScript: JS globals, npm and `node:` imports, and members, calls, indexes, and `new` on such values; `Array`/`String`/`Map`/`Set` members outside the built-in table; `undefined` | Not checked yet — typed `Extern`, the interim hole that ADR-0019's shadow-TypeScript checking closes; `Unknown` is checked strictly (only patterns and type tests narrow it) |
 | Optional or default parameters, patterns as function parameters, nested `fn` declarations in a block | Not syntax |
 | Regular-expression literals, `null` as a value, `throw` statements, `try`/`catch` blocks, `switch`, `typeof`, `===`/`!==`, a unary left operand of `**`, `class`, `impl`, `interface`, macros | Not syntax |
 
-Three limits are worth knowing. First, type checking is only
-partly there: parameter types are required, exported functions
-need a return type, and mismatches in literals, `let` annotations,
-calls, and returns are compile errors (`togi/type-mismatch`) — but
-values that come from JavaScript (globals, package imports, and
-members of such values) are typed `Extern` and are not checked at
-all yet. That is the deliberate interim hole ADR-0019 closes:
-until then, `JSON.parse` and friends can flow anywhere unchecked.
-Second, `match` exhaustiveness is checked at compile time over
+Three limits are worth knowing. First, type checking covers
+togi's own types (see Type checking), but values that come from
+JavaScript (globals, package imports, and members of such
+values) are typed `Extern` and are not checked at all yet. That
+is the deliberate interim hole ADR-0019 closes: until then,
+`JSON.parse` and friends can flow anywhere unchecked. Second,
+`match` exhaustiveness is checked at compile time over
 togi's own types (see `match` and patterns); a `match` over an
 `Extern` or `Unknown` subject still needs a catch-all `_` arm and
 keeps a runtime throw behind it. Third,

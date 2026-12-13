@@ -164,6 +164,7 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
     method_calls: BTreeMap::new(),
     method_values: BTreeMap::new(),
     method_imports: BTreeMap::new(),
+    decode_temps: BTreeMap::new(),
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
@@ -991,6 +992,13 @@ struct Emitter<'a> {
   /// Cross-module method functions this module references, by
   /// declaring module path: emitted as imports at the top.
   method_imports: BTreeMap<String, BTreeSet<String>>,
+  /// Nested-`None` decode temporaries declared for the pattern
+  /// subject currently being matched, keyed by subject and path
+  /// (see [`Self::declare_decode_temps`]): each decode level is
+  /// computed once into a temporary instead of being rebuilt
+  /// inline at every test and binding. Saved and restored around
+  /// each subject site, so a nested match gets its own entries.
+  decode_temps: BTreeMap<String, String>,
 }
 
 impl<'a> Emitter<'a> {
@@ -1186,6 +1194,168 @@ impl<'a> Emitter<'a> {
       .and_then(togi_types::Type::option_inner)
       .unwrap_or_else(togi_types::Type::unknown);
     inner.may_be_empty().then_some(PathSeg::DecodeOption(inner))
+  }
+
+  /// The cache key of the decode at `path` under `base_js`:
+  /// subject and segment spellings joined, payload types printed
+  /// in togi syntax.
+  fn decode_key(base_js: &str, path: &[PathSeg]) -> String {
+    let mut key = String::from(base_js);
+    for seg in path {
+      key.push('|');
+      match seg {
+        PathSeg::Key(name) => {
+          key.push('k');
+          key.push_str(name);
+        },
+        PathSeg::Index(index) => {
+          key.push('i');
+          key.push_str(&index.to_string());
+        },
+        PathSeg::IndexFromEnd(offset) => {
+          key.push('e');
+          key.push_str(&offset.to_string());
+        },
+        PathSeg::Slice { start, trailing } => {
+          key.push('s');
+          key.push_str(&start.to_string());
+          key.push(':');
+          key.push_str(&trailing.to_string());
+        },
+        PathSeg::DecodeOption(payload_ty) => {
+          key.push('d');
+          key.push_str(&payload_ty.to_string());
+        },
+      }
+    }
+    key
+  }
+
+  /// Declares the decode at the end of `path` (whose last segment
+  /// is a [`PathSeg::DecodeOption`]) into `sink` once, unless an
+  /// earlier walk for the same subject already did: tests and
+  /// bindings then read the temporary instead of rebuilding the
+  /// decode chain at every use.
+  fn declare_decode_at(
+    &mut self,
+    span: Span,
+    base_js: &str,
+    path: &[PathSeg],
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let key = Self::decode_key(base_js, path);
+    if self.decode_temps.contains_key(&key) {
+      return;
+    }
+    let Some(PathSeg::DecodeOption(payload_ty)) = path.last() else {
+      return;
+    };
+    let payload_ty = payload_ty.clone();
+    let prefix: Vec<PathSeg> = path[.. path.len() - 1].to_vec();
+    let value =
+      self.decode_option_expr(span, &payload_ty, || self.path_expr(span, base_js, &prefix));
+    let temp = self.fresh_temp();
+    sink.push(self.variable_statement(span, VariableDeclarationKind::Const, &temp, Some(value)));
+    self.decode_temps.insert(key, temp);
+  }
+
+  /// Walks `pattern` through `path`, declaring a temporary for
+  /// every nested-`None` decode level it crosses (see
+  /// [`Self::declare_decode_at`]), mirroring the paths
+  /// [`Self::emit_pattern_bindings`] and the pattern tests read.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per pattern form, mirroring emit_pattern_bindings"
+  )]
+  fn declare_decode_temps(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    pattern: PatternId,
+    base_js: &str,
+    path: &mut Vec<PathSeg>,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let span = span_of(map.pattern_range(pattern));
+    match body.pattern(pattern).clone() {
+      Pattern::Tuple(elements) =>
+        for (index, element) in elements.into_iter().enumerate() {
+          path.push(PathSeg::Index(index));
+          self.declare_decode_temps(body, map, element, base_js, path, sink);
+          path.pop();
+        },
+      Pattern::Array(elements) => {
+        let (pre, post, rest_at) = array_layout(&elements);
+        for (index, element) in elements.into_iter().enumerate() {
+          match element {
+            ArrayPatternElement::Pattern(sub) => {
+              if rest_at.is_some() && index > pre {
+                path.push(PathSeg::IndexFromEnd(post + pre + 1 - index));
+              } else {
+                path.push(PathSeg::Index(index));
+              }
+              self.declare_decode_temps(body, map, sub, base_js, path, sink);
+              path.pop();
+            },
+            ArrayPatternElement::Rest(Some(sub)) => {
+              path.push(PathSeg::Slice {
+                start: pre,
+                trailing: post,
+              });
+              self.declare_decode_temps(body, map, sub, base_js, path, sink);
+              path.pop();
+            },
+            ArrayPatternElement::Rest(None) => {},
+          }
+        }
+      },
+      Pattern::Or(alternatives) =>
+        for alternative in alternatives {
+          let mut alt_path = path.clone();
+          self.declare_decode_temps(body, map, alternative, base_js, &mut alt_path, sink);
+        },
+      Pattern::Record { fields, .. } =>
+        for field in fields {
+          path.push(PathSeg::Key(field.key));
+          self.declare_decode_temps(body, map, field.pattern, base_js, path, sink);
+          path.pop();
+        },
+      Pattern::Identifier { .. } | Pattern::PathVariant { .. } => {
+        if let Some(ResolvedPattern::Constructor(info)) = self.resolved_pattern(pattern).cloned() {
+          let seg = self.some_decode_seg(pattern, &info.target);
+          if let Some(seg) = seg.clone() {
+            path.push(seg);
+            self.declare_decode_at(span, base_js, path, sink);
+          }
+          for field in info.fields {
+            if let Some(key) = &field.key {
+              path.push(PathSeg::Key(key.clone()));
+              self.declare_decode_temps(body, map, field.pattern, base_js, path, sink);
+              path.pop();
+            } else {
+              self.declare_decode_temps(body, map, field.pattern, base_js, path, sink);
+            }
+          }
+          if seg.is_some() {
+            path.pop();
+          }
+        } else if let Pattern::PathVariant { fields, .. } = body.pattern(pattern).clone()
+          && matches!(
+            self.resolved_pattern(pattern),
+            Some(ResolvedPattern::TypeTest)
+          )
+          && let Some(first) = fields.first()
+        {
+          self.declare_decode_temps(body, map, first.pattern, base_js, path, sink);
+        }
+      },
+      Pattern::Bind { .. }
+      | Pattern::Wildcard
+      | Pattern::Rest
+      | Pattern::Literal(_)
+      | Pattern::Range { .. }
+      | Pattern::Unsupported { .. } => {},
+    }
   }
 
   /// Whether pattern `id` was classified as a constructor pattern.
@@ -2201,6 +2371,11 @@ impl<'a> Emitter<'a> {
           sink.push(self.declare_temp(init_span, &subject));
           self.assign_expr_to(init, &subject, body, map, sink);
         }
+        let saved_decode_temps = std::mem::take(&mut self.decode_temps);
+        {
+          let mut path = Vec::new();
+          self.declare_decode_temps(body, map, pattern, &subject, &mut path, sink);
+        }
         if let Some(else_id) = else_block
           && let Some(test) = self.pattern_test(body, map, pattern, &subject, &mut Vec::new(), 0)
         {
@@ -2224,6 +2399,7 @@ impl<'a> Emitter<'a> {
         }
         let mut path = Vec::new();
         self.emit_pattern_bindings(body, map, pattern, &subject, &mut path, sink);
+        self.decode_temps = saved_decode_temps;
       },
     }
   }
@@ -2330,9 +2506,15 @@ impl<'a> Emitter<'a> {
     };
     let mut body_sink = Vec::new();
     self.push_scope();
+    let saved_decode_temps = std::mem::take(&mut self.decode_temps);
+    {
+      let mut path = Vec::new();
+      self.declare_decode_temps(body, map, pattern, &loop_var, &mut path, &mut body_sink);
+    }
     let mut path = Vec::new();
     self.emit_pattern_bindings(body, map, pattern, &loop_var, &mut path, &mut body_sink);
     self.emit_block_contents(body, map, loop_body, &mut body_sink, None);
+    self.decode_temps = saved_decode_temps;
     self.pop_scope();
     let js_body = self.block_statement(pattern_span, body_sink);
     match iterable {
@@ -2479,9 +2661,18 @@ impl<'a> Emitter<'a> {
           None => assign,
         };
         self.push_scope();
+        // The test above cannot read a decode temporary (the
+        // subject is re-evaluated each iteration), but the body's
+        // bindings decode once per iteration here.
+        let saved_decode_temps = std::mem::take(&mut self.decode_temps);
+        {
+          let mut path = Vec::new();
+          self.declare_decode_temps(body, map, pattern, &subject, &mut path, &mut body_sink);
+        }
         let mut path = Vec::new();
         self.emit_pattern_bindings(body, map, pattern, &subject, &mut path, &mut body_sink);
         self.emit_block_contents(body, map, loop_body, &mut body_sink, None);
+        self.decode_temps = saved_decode_temps;
         self.pop_scope();
         sink.push(Statement::new_while_statement(
           span,
@@ -2538,6 +2729,11 @@ impl<'a> Emitter<'a> {
           &subject,
           Some(value_expr),
         ));
+        let saved_decode_temps = std::mem::take(&mut self.decode_temps);
+        {
+          let mut path = Vec::new();
+          self.declare_decode_temps(body, map, pattern, &subject, &mut path, sink);
+        }
         let test = self.pattern_test(body, map, pattern, &subject, &mut Vec::new(), 0);
         let mut then_sink = Vec::new();
         self.push_scope();
@@ -2566,6 +2762,7 @@ impl<'a> Emitter<'a> {
             sink.push(self.block_statement(span, then_sink));
           },
         }
+        self.decode_temps = saved_decode_temps;
       },
     }
   }
@@ -2655,6 +2852,11 @@ impl<'a> Emitter<'a> {
           &subject,
           Some(value_expr),
         ));
+        let saved_decode_temps = std::mem::take(&mut self.decode_temps);
+        {
+          let mut path = Vec::new();
+          self.declare_decode_temps(body, map, pattern, &subject, &mut path, sink);
+        }
         let test = self.pattern_test(body, map, pattern, &subject, &mut Vec::new(), 0);
         let mut then_sink = Vec::new();
         self.push_scope();
@@ -2676,6 +2878,7 @@ impl<'a> Emitter<'a> {
             sink.push(self.block_statement(span, then_sink));
           },
         }
+        self.decode_temps = saved_decode_temps;
       },
     }
   }
@@ -2775,6 +2978,13 @@ impl<'a> Emitter<'a> {
       &subject_temp,
       Some(value),
     ));
+    // Decode each nested-`None` level once for the whole match:
+    // every arm's tests and bindings read these temporaries.
+    let saved_decode_temps = std::mem::take(&mut self.decode_temps);
+    for arm in arms {
+      let mut path = Vec::new();
+      self.declare_decode_temps(body, map, arm.pattern, &subject_temp, &mut path, sink);
+    }
     if arms.iter().any(|arm| arm.guard.is_some()) {
       self.emit_match_flagged(
         arms,
@@ -2809,6 +3019,7 @@ impl<'a> Emitter<'a> {
         sink.push(self.block_statement(span, statements));
       }
     }
+    self.decode_temps = saved_decode_temps;
   }
 
   /// Guard-free arms form a plain `if`/`else` chain.
@@ -3860,8 +4071,17 @@ impl<'a> Emitter<'a> {
           Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
         },
         PathSeg::DecodeOption(payload_ty) => {
-          let prefix: Vec<PathSeg> = path[.. position].to_vec();
-          self.decode_option_expr(span, payload_ty, || self.path_expr(span, base_js, &prefix))
+          // A decode declared for this subject reads its temporary;
+          // anything else (a path outside a pattern walk) rebuilds
+          // the decode inline as before.
+          let key = Self::decode_key(base_js, &path[..= position]);
+          self.decode_temps.get(&key).cloned().map_or_else(
+            || {
+              let prefix: Vec<PathSeg> = path[.. position].to_vec();
+              self.decode_option_expr(span, payload_ty, || self.path_expr(span, base_js, &prefix))
+            },
+            |temp| self.ident_expr(span, &temp),
+          )
         },
       };
     }

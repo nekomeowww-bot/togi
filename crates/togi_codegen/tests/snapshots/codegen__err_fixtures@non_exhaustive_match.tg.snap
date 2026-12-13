@@ -5,7 +5,7 @@ input_file: crates/togi_codegen/tests/fixtures/err/non_exhaustive_match.tg
 ---
 non_exhaustive_match.tg:7:35 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi/non-exhaustive-match: non-exhaustive match: missing `Rect(..)`, `Empty`
+  × togi/non-exhaustive-match: non-exhaustive match: missing `Rect(..)`, `Empty`; add an arm for each missing pattern, or a `_` catch-all arm
   
      5 │ }
      6 │ 
@@ -20,7 +20,7 @@ non_exhaustive_match.tg:7:35 ━━━━━━━━━━━━━━━━━
 
 non_exhaustive_match.tg:11:29 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi/non-exhaustive-match: non-exhaustive match: missing `_`
+  × togi/non-exhaustive-match: non-exhaustive match: missing `_`; add an arm for each missing pattern, or a `_` catch-all arm
   
      9 │ }
     10 │ 

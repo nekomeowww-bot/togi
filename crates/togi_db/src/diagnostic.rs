@@ -136,6 +136,11 @@ pub const UNREACHABLE_ARM_CODE: &str = "togi/unreachable-arm";
 /// (and no field of function type) of the receiver's type.
 pub const NO_METHOD_CODE: &str = "togi/no-method";
 
+/// A field access or construction naming a field the record, struct
+/// or variant does not have — or a construction omitting a required
+/// field.
+pub const NO_FIELD_CODE: &str = "togi/no-field";
+
 /// A method declaration whose receiver is not a `struct`/`enum`
 /// declared in this module (ADR-0021, ADR-0005): methods attach only
 /// to nominal types, in the module that declares the type.
