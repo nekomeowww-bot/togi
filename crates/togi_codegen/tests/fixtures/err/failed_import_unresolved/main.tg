@@ -2,7 +2,7 @@ import { Shape } from './nope.tg'
 
 let shapes = [Circle(1), Rect(width: 2, height: 3), Shape::Circle(4)]
 
-fn f(s) = match s {
+fn f(s: Unknown) = match s {
   Shape::Circle(r) => r
   _ => 0
 }

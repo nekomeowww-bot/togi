@@ -1,4 +1,4 @@
-fn setParam(count) {
+fn setParam(count: Int) {
   count = 2
 }
 

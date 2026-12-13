@@ -2,7 +2,7 @@
 // for priority, an enum with data for failures, and the status a
 // task is in once it has been looked at.
 
-export struct Task(id: Int, title: String, done: Bool, priority: Priority)
+export struct Task(id: Number, title: String, done: Bool, priority: Priority)
 
 export enum Priority {
   Low,

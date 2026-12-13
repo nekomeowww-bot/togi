@@ -1,6 +1,6 @@
 export type StarKind = String
 
-export fn starValue() = 'star'
+export fn starValue() -> String = 'star'
 
 let starWord = 'from-star'
 

@@ -1,0 +1,17 @@
+---
+source: crates/togi_types/tests/types_dump.rs
+description: "struct Point(x: Number, y: Number)\n\nenum Shape {\n  Circle(radius: Number),\n  Empty,\n}\n\ntype Pair<T> = { first: T, second: T }\n\nfn first<T>(pair: Pair<T>) -> T = pair.first\n\nfn makePoint(x: Int, y: Int) -> Point = Point(x: x, y: y)\n\nlet origin = makePoint(0, 0)\nlet pair: Pair<String> = { first: 'a', second: 'b' }\nlet picked = first(pair)\nlet shape: Shape = Circle(radius: 2)\n\nconsole.log(picked)\nconsole.log(origin.x)\n"
+input_file: crates/togi_types/tests/fixtures/types/records_generics.tg
+---
+struct Point(x: Number, y: Number)
+enum Shape {
+  Circle(radius: Number),
+  Empty,
+}
+type Pair<T> = { first: T, second: T }
+fn first<T>(pair: { first: T, second: T }) -> T
+fn makePoint(x: Int, y: Int) -> Point
+let origin: Point
+let pair: { first: String, second: String }
+let picked: String
+let shape: Shape

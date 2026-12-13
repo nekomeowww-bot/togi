@@ -13,7 +13,7 @@ let ys = [...xs, 3]
 console.log(JSON.stringify(ys))
 console.log(JSON.stringify(xs))
 
-fn join3(a, b, c) = 'joined {a}-{b}-{c}'
+fn join3(a: Int, b: Int, c: Int) = 'joined {a}-{b}-{c}'
 console.log(join3(...ys))
 
 // A `do` block is a multi-statement expression with the block's tail value.
@@ -55,7 +55,7 @@ for [key, value] in [['a', 1], ['b', 2]] {
 }
 
 // Refutable array patterns in `match`.
-fn describe(values) = match values {
+fn describe(values: Unknown) = match values {
   [] => 'empty'
   [only] => 'one {only}'
   [head, ..tail] => 'head {head} tail {tail.length}'
@@ -67,7 +67,7 @@ console.log(describe([8, 9, 10]))
 console.log(describe('nope'))
 
 // Or-patterns over literals, with bindings, and range patterns.
-fn size(n) = match n {
+fn size(n: Int) = match n {
   1 | 2 => 'small'
   3..=5 => 'mid'
   6..10 => 'big'
@@ -79,7 +79,7 @@ console.log(size(5))
 console.log(size(9))
 console.log(size(42))
 
-fn unwrapEither(result) = match result {
+fn unwrapEither(result: Unknown) = match result {
   Ok(value) | Err(value) => value
   _ => 'none'
 }
@@ -104,7 +104,7 @@ console.log('\u{41}')
 console.log('escaped \{brace}')
 
 // `as` inside `unsafe` compiles away to the value.
-fn widen(value) = unsafe { value as Int }
+fn widen(value: Int) = unsafe { value as Int }
 console.log(widen(5))
 let u = unsafe { 6 as Int }
 console.log(u)

@@ -30,7 +30,7 @@ console.log(JSON.stringify(['down'].map(LoadError::Network)))
 console.log(JSON.stringify([2].map(direct::Shape::Circle)))
 console.log(JSON.stringify(5 |> Shape::Circle))
 
-fn area(shape) = match shape {
+fn area(shape: Shape) = match shape {
   Shape::Circle(radius) => radius * radius
   Rect(width, height) => width * height
   Empty => 0

@@ -1,4 +1,4 @@
-fn bump(x) {
+fn bump(x: Int) {
   let x = x + 1
   let x = x + 1
   x
@@ -8,7 +8,7 @@ console.log(bump(10))
 
 let _t0 = 'user temp name'
 
-fn label(flag) {
+fn label(flag: Bool) {
   let _t1 = 'also user'
   let picked = if flag {
     let chosen = _t0

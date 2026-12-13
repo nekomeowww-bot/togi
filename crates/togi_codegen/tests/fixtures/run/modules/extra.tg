@@ -1,4 +1,4 @@
-export fn triple(n) = n * 3
+export fn triple(n: Int) -> Int = n * 3
 
 let offsetValue = 100
 

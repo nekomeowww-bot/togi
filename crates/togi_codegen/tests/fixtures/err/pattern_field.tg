@@ -3,7 +3,7 @@ enum Shape {
   Empty,
 }
 
-fn heightOf(s) = match s {
+fn heightOf(s: Shape) = match s {
   Rect(h, w) => h
   _ => 0
 }

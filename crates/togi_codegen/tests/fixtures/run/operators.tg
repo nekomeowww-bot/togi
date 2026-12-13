@@ -1,4 +1,4 @@
-fn side(label, value) {
+fn side(label: String, value: Int) {
   console.log(label)
   value
 }

@@ -130,7 +130,7 @@ fn run_fixtures() {
     let source = fs::read_to_string(path).unwrap();
     let (db, package, file) = source_file(path, &source);
     let name = path.file_name().unwrap().to_string_lossy();
-    let diagnostics = togi_hir::module_diagnostics(&db, package, file);
+    let diagnostics = togi_types::module_diagnostics(&db, package, file);
     assert!(
       diagnostics.is_empty(),
       "{} must compile cleanly, got:\n{}",
@@ -276,7 +276,7 @@ fn source_map_stack_trace_points_at_tg() {
   let source = fs::read_to_string(&path).unwrap();
   let (db, package, file) = source_file(&path, &source);
   let name = path.file_name().unwrap().to_string_lossy();
-  let diagnostics = togi_hir::module_diagnostics(&db, package, file);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
   assert!(
     diagnostics.is_empty(),
     "{} must compile cleanly, got:\n{}",
@@ -338,7 +338,7 @@ fn variant_diagnostics_carry_machine_applicable_fixes() {
     let path = dir.join(file_name);
     let source = fs::read_to_string(&path).unwrap();
     let (db, package, file) = source_file(&path, &source);
-    let diagnostics = togi_hir::module_diagnostics(&db, package, file);
+    let diagnostics = togi_types::module_diagnostics(&db, package, file);
     let diagnostic = diagnostics
       .iter()
       .find(|diagnostic| diagnostic.code() == code)
@@ -433,7 +433,7 @@ fn meaning_fix_diagnostics_carry_machine_applicable_fixes() {
     let path = dir.join(file_name);
     let source = fs::read_to_string(&path).unwrap();
     let (db, package, file) = source_file(&path, &source);
-    let diagnostics = togi_hir::module_diagnostics(&db, package, file);
+    let diagnostics = togi_types::module_diagnostics(&db, package, file);
     let mut edits = fix_edits(&diagnostics, codes, file_name);
     let applied = apply_fixes(&source, &mut edits);
     assert!(
@@ -441,7 +441,7 @@ fn meaning_fix_diagnostics_carry_machine_applicable_fixes() {
       "{file_name}: applied fixes missing {expected:?}:\n{applied}"
     );
     let (db, package, file) = source_file(&path, &applied);
-    let diagnostics = togi_hir::module_diagnostics(&db, package, file);
+    let diagnostics = togi_types::module_diagnostics(&db, package, file);
     assert!(
       diagnostics.is_empty(),
       "{file_name}: applied fixes must compile cleanly, got:\n{}",
@@ -490,7 +490,7 @@ fn meaning_fix_diagnostics_carry_machine_applicable_fixes() {
     .enumerate()
     .find(|(_, (rel, _, _))| rel == "main.tg")
     .expect("missing_extension package has a main.tg");
-  let diagnostics = togi_hir::module_diagnostics(&db, package, sources[main_index]);
+  let diagnostics = togi_types::module_diagnostics(&db, package, sources[main_index]);
   let mut edits = fix_edits(
     &diagnostics,
     &["togi/missing-extension"],
@@ -518,7 +518,7 @@ fn meaning_fix_diagnostics_carry_machine_applicable_fixes() {
     .collect();
   let (db, package, sources) = package_of(&rebuilt);
   for ((rel, _, source), file) in rebuilt.iter().zip(&sources) {
-    let diagnostics = togi_hir::module_diagnostics(&db, package, *file);
+    let diagnostics = togi_types::module_diagnostics(&db, package, *file);
     assert!(
       diagnostics.is_empty(),
       "missing_extension ({rel}): applied fix must compile cleanly, got:\n{}",
@@ -536,7 +536,7 @@ fn brace_in_string_fix_compiles() {
   let path = dir.join("brace_in_string.tg");
   let source = fs::read_to_string(&path).unwrap();
   let (db, package, file) = source_file(&path, &source);
-  let diagnostics = togi_hir::module_diagnostics(&db, package, file);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
   assert_eq!(
     diagnostics.len(),
     1,
@@ -554,7 +554,7 @@ fn brace_in_string_fix_compiles() {
     "brace_in_string.tg: applied fix missing the raw string:\n{applied}"
   );
   let (db, package, file) = source_file(&path, &applied);
-  let diagnostics = togi_hir::module_diagnostics(&db, package, file);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
   assert!(
     diagnostics.is_empty(),
     "brace_in_string.tg: applied fix must compile cleanly, got:\n{}",
@@ -572,7 +572,7 @@ fn err_fixtures() {
     let source = fs::read_to_string(path).unwrap();
     let (db, package, file) = source_file(path, &source);
     let name = path.file_name().unwrap().to_string_lossy();
-    let diagnostics = togi_hir::module_diagnostics(&db, package, file);
+    let diagnostics = togi_types::module_diagnostics(&db, package, file);
     assert!(
       !diagnostics.is_empty(),
       "{} must produce at least one diagnostic",
@@ -617,7 +617,7 @@ fn run_package_fixtures() {
     let dir_text = dir.display().to_string();
     let mut all_diagnostics = String::new();
     for ((rel, _, source), file) in files.iter().zip(&sources) {
-      let diagnostics = togi_hir::module_diagnostics(&db, package, *file);
+      let diagnostics = togi_types::module_diagnostics(&db, package, *file);
       all_diagnostics.push_str(&rendered(&diagnostics, rel, source));
     }
     assert!(
@@ -704,7 +704,7 @@ fn err_package_fixtures() {
     let (db, package, sources) = package_of(&files);
     let mut snapshot = String::new();
     for ((rel, _, source), file) in files.iter().zip(&sources) {
-      let diagnostics = togi_hir::module_diagnostics(&db, package, *file);
+      let diagnostics = togi_types::module_diagnostics(&db, package, *file);
       assert!(
         togi_codegen::emit_js(&db, package, *file).code.is_none() || diagnostics.is_empty(),
         "{} ({rel}) must not emit code while it has diagnostics",

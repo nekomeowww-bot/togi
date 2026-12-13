@@ -1,0 +1,36 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "type A = B\n\ntype B = A\n\nlet x: A = 1\n"
+input_file: crates/togi_codegen/tests/fixtures/err/cyclic_alias.tg
+---
+cyclic_alias.tg:1:6 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/cyclic-alias: cyclic type alias `A`
+  
+  > 1 │ type A = B
+      │      ^
+    2 │ 
+    3 │ type B = A
+  
+
+cyclic_alias.tg:3:6 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/cyclic-alias: cyclic type alias `B`
+  
+    1 │ type A = B
+    2 │ 
+  > 3 │ type B = A
+      │      ^
+    4 │ 
+    5 │ let x: A = 1
+  
+
+cyclic_alias.tg:5:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/cyclic-alias: cyclic type alias `A`
+  
+    3 │ type B = A
+    4 │ 
+  > 5 │ let x: A = 1
+      │        ^
+    6 │

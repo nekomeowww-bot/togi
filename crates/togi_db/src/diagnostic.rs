@@ -95,6 +95,30 @@ pub const NEW_CONSTRUCTOR_CODE: &str = "togi/new-constructor";
 /// (ADR-0031: the extension is required).
 pub const MISSING_EXTENSION_CODE: &str = "togi/missing-extension";
 
+/// The code of a value whose type does not match the expected type
+/// (ADR-0003).
+pub const TYPE_MISMATCH_CODE: &str = "togi/type-mismatch";
+
+/// The code of a named-function parameter without a `: Type` annotation
+/// (ADR-0003: parameter types are required).
+pub const MISSING_ANNOTATION_CODE: &str = "togi/missing-annotation";
+
+/// The code of an exported function without a `-> Type` return annotation
+/// (ADR-0003: an exported return type is part of the interface).
+pub const MISSING_RETURN_TYPE_CODE: &str = "togi/missing-return-type";
+
+/// The code of a `type` alias that (directly or indirectly) expands to
+/// itself.
+pub const CYCLIC_ALIAS_CODE: &str = "togi/cyclic-alias";
+
+/// The code of a fresh record literal carrying a field the expected
+/// record type does not declare (ADR-0003's excess-property rule).
+pub const EXCESS_FIELD_CODE: &str = "togi/excess-field";
+
+/// The code of a value used where an `Int` is required (an index, a
+/// range bound) that is not an `Int` (ADR-0017).
+pub const INT_EXPECTED_CODE: &str = "togi/int-expected";
+
 /// A second location a diagnostic points at, e.g. "first defined here" for a
 /// duplicate item. Rendered (by [`Diagnostic::render`]) as a log line plus a
 /// code frame under the main frame.

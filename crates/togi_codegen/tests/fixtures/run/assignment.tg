@@ -2,7 +2,7 @@ let mut count = 1
 count = 2
 console.log(count)
 
-fn bump(step) {
+fn bump(step: Int) {
   let mut total = step
   total = 3
   console.log(total)

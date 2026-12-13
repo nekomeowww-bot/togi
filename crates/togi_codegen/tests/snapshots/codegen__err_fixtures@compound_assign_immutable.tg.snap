@@ -1,13 +1,13 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn bump(n) {\n  let total = n\n  total += 1\n  total\n}\n"
+description: "fn bump(n: Int) {\n  let total = n\n  total += 1\n  total\n}\n"
 input_file: crates/togi_codegen/tests/fixtures/err/compound_assign_immutable.tg
 ---
 compound_assign_immutable.tg:3:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × togi/assign-to-immutable: cannot assign to `total` because it is not declared `mut`
   
-    1 │ fn bump(n) {
+    1 │ fn bump(n: Int) {
     2 │   let total = n
   > 3 │   total += 1
       │   ^^^^^
@@ -16,7 +16,7 @@ compound_assign_immutable.tg:3:3 ━━━━━━━━━━━━━━━�
   
   i binding declared here
   
-    1 │ fn bump(n) {
+    1 │ fn bump(n: Int) {
   > 2 │   let total = n
       │       ^^^^^
     3 │   total += 1

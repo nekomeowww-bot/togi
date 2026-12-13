@@ -1,4 +1,4 @@
-fn printTwice(word) {
+fn printTwice(word: String) {
   let once = word
   let mut shout = word
   console.log(once)

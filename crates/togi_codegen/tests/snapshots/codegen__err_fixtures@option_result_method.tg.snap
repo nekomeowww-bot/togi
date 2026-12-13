@@ -1,36 +1,36 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn a(x) = x.unwrapOr(0)\nfn b(y) = y.mapErr(fn(e) = e)\nfn c(z) = z.isOk()\nfn d(w) = w.map(fn(v) = v)\n"
+description: "fn a(x: Unknown) = x.unwrapOr(0)\nfn b(y: Unknown) = y.mapErr(fn(e) = e)\nfn c(z: Unknown) = z.isOk()\nfn d(w: Unknown) = w.map(fn(v) = v)\n"
 input_file: crates/togi_codegen/tests/fixtures/err/option_result_method.tg
 ---
-option_result_method.tg:1:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+option_result_method.tg:1:22 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × togi/unsupported: not supported yet: Option/Result methods: `.unwrapOr`; use `match` instead
   
-  > 1 │ fn a(x) = x.unwrapOr(0)
-      │             ^^^^^^^^
-    2 │ fn b(y) = y.mapErr(fn(e) = e)
-    3 │ fn c(z) = z.isOk()
+  > 1 │ fn a(x: Unknown) = x.unwrapOr(0)
+      │                      ^^^^^^^^
+    2 │ fn b(y: Unknown) = y.mapErr(fn(e) = e)
+    3 │ fn c(z: Unknown) = z.isOk()
   
 
-option_result_method.tg:2:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+option_result_method.tg:2:22 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × togi/unsupported: not supported yet: Option/Result methods: `.mapErr`; use `match` instead
   
-    1 │ fn a(x) = x.unwrapOr(0)
-  > 2 │ fn b(y) = y.mapErr(fn(e) = e)
-      │             ^^^^^^
-    3 │ fn c(z) = z.isOk()
-    4 │ fn d(w) = w.map(fn(v) = v)
+    1 │ fn a(x: Unknown) = x.unwrapOr(0)
+  > 2 │ fn b(y: Unknown) = y.mapErr(fn(e) = e)
+      │                      ^^^^^^
+    3 │ fn c(z: Unknown) = z.isOk()
+    4 │ fn d(w: Unknown) = w.map(fn(v) = v)
   
 
-option_result_method.tg:3:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+option_result_method.tg:3:22 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × togi/unsupported: not supported yet: Option/Result methods: `.isOk`; use `match` instead
   
-    1 │ fn a(x) = x.unwrapOr(0)
-    2 │ fn b(y) = y.mapErr(fn(e) = e)
-  > 3 │ fn c(z) = z.isOk()
-      │             ^^^^
-    4 │ fn d(w) = w.map(fn(v) = v)
+    1 │ fn a(x: Unknown) = x.unwrapOr(0)
+    2 │ fn b(y: Unknown) = y.mapErr(fn(e) = e)
+  > 3 │ fn c(z: Unknown) = z.isOk()
+      │                      ^^^^
+    4 │ fn d(w: Unknown) = w.map(fn(v) = v)
     5 │

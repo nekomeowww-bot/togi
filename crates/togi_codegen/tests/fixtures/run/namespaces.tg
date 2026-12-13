@@ -12,7 +12,7 @@ fn identity<T>(value: T) -> T = value
 let label: Label = 'point'
 console.log(identity(label))
 
-fn describe(point: Point) = console.log(point)
+fn describe(point: Unknown) = console.log(point)
 
 console.log(JSON.stringify([1, 2].map(Point)))
 

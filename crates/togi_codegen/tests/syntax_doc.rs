@@ -110,7 +110,7 @@ fn syntax_doc_blocks_match_the_compiler() {
     );
     let parsed = parse(&block.source, FileKind::Tg);
     let (db, package, file) = module(&block.source);
-    let diagnostics = togi_hir::module_diagnostics(&db, package, file);
+    let diagnostics = togi_types::module_diagnostics(&db, package, file);
     match block.kind {
       BlockKind::Error => {
         errors += 1;

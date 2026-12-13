@@ -5,11 +5,11 @@ enum Shape {
 
 struct Item(name: String, price: Number)
 
-fn probe(Circle) = Circle
+fn probe(Circle: String) = Circle
 
 console.log(probe('param-circle'))
 
-fn apply(Item) = Item('x')
+fn apply(Item: Unknown) = Item('x')
 
 console.log(apply(fn(name) = 'applied {name}'))
 

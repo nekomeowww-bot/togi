@@ -1,0 +1,12 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn add(a: Int, b: Int) -> String = a + b\n"
+input_file: crates/togi_codegen/tests/fixtures/err/type_mismatch_return.tg
+---
+type_mismatch_return.tg:1:36 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/type-mismatch: expected String, found Int
+  
+  > 1 │ fn add(a: Int, b: Int) -> String = a + b
+      │                                    ^^^^^
+    2 │

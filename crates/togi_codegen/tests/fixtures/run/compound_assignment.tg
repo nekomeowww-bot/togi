@@ -1,4 +1,4 @@
-fn tally(xs) {
+fn tally(xs: Array<Int>) {
   let mut total = 0
   let mut label = 'n:'
   for x in xs {

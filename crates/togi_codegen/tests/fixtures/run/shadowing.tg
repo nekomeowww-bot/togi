@@ -1,12 +1,12 @@
-fn parse(raw) = raw
+fn parse(raw: String) = raw
 
 let message = 'outer'
 
-fn showParam(message) {
+fn showParam(message: String) {
   console.log(message)
 }
 
-fn shout(word) {
+fn shout(word: String) {
   let loud = fn(word) = word
   loud(word)
 }

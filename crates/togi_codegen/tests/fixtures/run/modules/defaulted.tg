@@ -2,4 +2,4 @@ let greeting = fn(name) = 'hello ' + name
 
 export default greeting
 
-export fn loud() = 'LOUD'
+export fn loud() -> String = 'LOUD'

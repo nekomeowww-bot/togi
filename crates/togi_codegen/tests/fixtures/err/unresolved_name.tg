@@ -1,4 +1,4 @@
-fn greet(message) {
+fn greet(message: String) {
   console.log(mesage)
 }
 

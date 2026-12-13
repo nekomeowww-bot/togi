@@ -1,0 +1,16 @@
+fn sumAll(xs: Array<Int>) -> Int {
+  let mut sum = 0
+  for x in xs {
+    sum = sum + x
+  }
+  sum
+}
+
+let names = ['a', 'b']
+let firstName = names[0]
+let maybe: Option<Int> = Some(41)
+let nothing: Option<String> = None
+let pair = (1, 'one')
+
+console.log(sumAll([1, 2, 3]))
+console.log(firstName)

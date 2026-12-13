@@ -15,4 +15,4 @@ export enum LoadError {
   Other(cause: String),
 }
 
-export fn originItem() = Item(name: 'origin', price: 0)
+export fn originItem() -> Item = Item(name: 'origin', price: 0)

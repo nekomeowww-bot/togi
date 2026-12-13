@@ -1,21 +1,21 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn add(a) = a\n\nfn add(b) = b\n"
+description: "fn add(a: Unknown) = a\n\nfn add(b: Unknown) = b\n"
 input_file: crates/togi_codegen/tests/fixtures/err/duplicate_item.tg
 ---
 duplicate_item.tg:3:4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × togi/duplicate-item: duplicate item name `add`
   
-    1 │ fn add(a) = a
+    1 │ fn add(a: Unknown) = a
     2 │ 
-  > 3 │ fn add(b) = b
+  > 3 │ fn add(b: Unknown) = b
       │    ^^^
     4 │ 
   
   i first defined here
   
-  > 1 │ fn add(a) = a
+  > 1 │ fn add(a: Unknown) = a
       │    ^^^
     2 │ 
-    3 │ fn add(b) = b
+    3 │ fn add(b: Unknown) = b

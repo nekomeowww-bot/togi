@@ -1,13 +1,13 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn greet(message) {\n  console.log(mesage)\n}\n\ngreet('hi')\n"
+description: "fn greet(message: String) {\n  console.log(mesage)\n}\n\ngreet('hi')\n"
 input_file: crates/togi_codegen/tests/fixtures/err/unresolved_name.tg
 ---
 unresolved_name.tg:2:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × togi/unresolved-name: unknown name `mesage`; did you mean `message`?
   
-    1 │ fn greet(message) {
+    1 │ fn greet(message: String) {
   > 2 │   console.log(mesage)
       │               ^^^^^^
     3 │ }

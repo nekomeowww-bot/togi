@@ -1,5 +1,5 @@
 // Or-pattern alternatives must bind the same names.
-fn unwrapEither(result) = match result {
+fn unwrapEither(result: Unknown) = match result {
   Ok(value) | Err(other) => value
   _ => 'none'
 }

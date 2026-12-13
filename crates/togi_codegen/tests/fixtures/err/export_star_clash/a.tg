@@ -1,1 +1,1 @@
-export fn same() = 'a'
+export fn same() -> String = 'a'

@@ -1,13 +1,13 @@
-fn classify(x) {
+fn classify(x: Int) {
   if x < 0 { 'negative' } else if x == 0 { 'zero' } else { 'positive' }
 }
 
-fn sign(x) {
+fn sign(x: Int) {
   let label = if x > 0 { 'positive' } else { 'negative' }
   label
 }
 
-fn describe(x) {
+fn describe(x: Int) {
   if x > 10 {
     console.log('big')
   } else {
@@ -15,7 +15,7 @@ fn describe(x) {
   }
 }
 
-fn countdown(n) {
+fn countdown(n: Int) {
   let mut i = n
   while i > 0 {
     console.log(i)
@@ -23,7 +23,7 @@ fn countdown(n) {
   }
 }
 
-fn total(xs) {
+fn total(xs: Array<Int>) {
   let mut sum = 0
   for x in xs {
     sum = sum + x
@@ -31,7 +31,7 @@ fn total(xs) {
   sum
 }
 
-fn countTo(n) {
+fn countTo(n: Int) {
   let mut seen = 0
   for _ in 0..n {
     seen = seen + 1
@@ -39,7 +39,7 @@ fn countTo(n) {
   seen
 }
 
-fn firstNegative(xs) {
+fn firstNegative(xs: Array<Int>) {
   for x in xs {
     if x < 0 {
       return x

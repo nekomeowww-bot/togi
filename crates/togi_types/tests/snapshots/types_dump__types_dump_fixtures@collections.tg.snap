@@ -1,0 +1,13 @@
+---
+source: crates/togi_types/tests/types_dump.rs
+description: "fn sumAll(xs: Array<Int>) -> Int {\n  let mut sum = 0\n  for x in xs {\n    sum = sum + x\n  }\n  sum\n}\n\nlet names = ['a', 'b']\nlet firstName = names[0]\nlet maybe: Option<Int> = Some(41)\nlet nothing: Option<String> = None\nlet pair = (1, 'one')\n\nconsole.log(sumAll([1, 2, 3]))\nconsole.log(firstName)\n"
+input_file: crates/togi_types/tests/fixtures/types/collections.tg
+---
+fn sumAll(xs: Array<Int>) -> Int
+  let sum: Int
+  let x: Int
+let names: Array<String>
+let firstName: String
+let maybe: Option<Int>
+let nothing: Option<String>
+let pair: (Int, String)

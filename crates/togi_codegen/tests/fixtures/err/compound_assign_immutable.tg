@@ -1,4 +1,4 @@
-fn bump(n) {
+fn bump(n: Int) {
   let total = n
   total += 1
   total

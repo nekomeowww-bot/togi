@@ -1,13 +1,13 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "enum Shape {\n  Rect(width: Number, height: Number),\n  Empty,\n}\n\nfn heightOf(s) = match s {\n  Rect(h, w) => h\n  _ => 0\n}\n\nconsole.log(heightOf(Rect(width: 2, height: 3)))\n"
+description: "enum Shape {\n  Rect(width: Number, height: Number),\n  Empty,\n}\n\nfn heightOf(s: Shape) = match s {\n  Rect(h, w) => h\n  _ => 0\n}\n\nconsole.log(heightOf(Rect(width: 2, height: 3)))\n"
 input_file: crates/togi_codegen/tests/fixtures/err/pattern_field.tg
 ---
 pattern_field.tg:7:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × togi/pattern-field: `Shape::Rect` has no field `h`; name the field: `height: h`
   
-    6 │ fn heightOf(s) = match s {
+    6 │ fn heightOf(s: Shape) = match s {
   > 7 │   Rect(h, w) => h
       │        ^
     8 │   _ => 0
@@ -20,7 +20,7 @@ pattern_field.tg:7:11 ━━━━━━━━━━━━━━━━━━━�
 
   × togi/pattern-field: `Shape::Rect` has no field `w`; name the field: `width: w`
   
-    6 │ fn heightOf(s) = match s {
+    6 │ fn heightOf(s: Shape) = match s {
   > 7 │   Rect(h, w) => h
       │           ^
     8 │   _ => 0

@@ -1,4 +1,4 @@
-fn show(value) = console.log(value)
+fn show(value: Unknown) = console.log(value)
 
 let message = 'it\'s a literal'
 show(message)

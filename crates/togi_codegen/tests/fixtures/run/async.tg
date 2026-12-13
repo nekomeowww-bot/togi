@@ -1,8 +1,8 @@
-fn delayed(value) = new Promise(fn(resolve) {
+fn delayed(value: Unknown) = new Promise(fn(resolve) {
   setTimeout(fn() = resolve(value), 1)
 })
 
-fn failingWith(message) = new Promise(fn(resolve, reject) {
+fn failingWith(message: String) = new Promise(fn(resolve, reject) {
   setTimeout(fn() = reject(message), 1)
 })
 
@@ -44,7 +44,7 @@ let settledErr = failingWith('boom').await.try
 
 console.log(JSON.stringify(settledErr))
 
-fn attempt(ok) {
+fn attempt(ok: Bool) {
   let pending = if ok { delayed('yes') } else { failingWith('nope') }
   let value = pending.await.try?
   'got {value}'
@@ -58,7 +58,7 @@ let wrapped = delayed('rev').try.await
 console.log(wrapped.ok)
 console.log(wrapped.value.await)
 
-fn pick(flag) {
+fn pick(flag: Bool) {
   let picked = if flag { delayed('then').await } else { delayed('else').await }
   picked
 }
@@ -66,7 +66,7 @@ fn pick(flag) {
 console.log(pick(true).await)
 console.log(pick(false).await)
 
-fn unwrap(result) = match result {
+fn unwrap(result: Unknown) = match result {
   Ok(value) => value.await
   Err(error) => 'err {error}'
 }

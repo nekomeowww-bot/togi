@@ -56,7 +56,7 @@ console.log(JSON.stringify(failures))
 
 console.log(JSON.stringify(5 |> Shape::Circle))
 
-fn bumpEach(xs) {
+fn bumpEach(xs: Array<Int>) {
   for mut x in xs {
     x = x + 1
     console.log(x)

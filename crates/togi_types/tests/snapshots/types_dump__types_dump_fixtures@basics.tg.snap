@@ -1,0 +1,12 @@
+---
+source: crates/togi_types/tests/types_dump.rs
+description: "fn double(x: Int) = x * 2\n\nfn greet(name: String) -> String = 'hello {name}'\n\nexport fn shout(word: String) -> String = greet(word)\n\nlet count: Int = double(21)\nlet message = greet('Ada')\nlet numbers = [1, 2, 3]\nlet flag = count > 0\n\nconsole.log(shout(message))\n"
+input_file: crates/togi_types/tests/fixtures/types/basics.tg
+---
+fn double(x: Int) -> Int
+fn greet(name: String) -> String
+fn shout(word: String) -> String
+let count: Int
+let message: String
+let numbers: Array<Int>
+let flag: Bool

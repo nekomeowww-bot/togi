@@ -1,4 +1,4 @@
-fn greet(user) {
+fn greet(user: { name: String, age: Int }) {
   let { name, age: years, .. } = user
   console.log('hello {name}, {years}')
 }

@@ -23,6 +23,7 @@ togi_codegen.workspace = true
 togi_db.workspace = true
 togi_hir.workspace = true
 togi_syntax.workspace = true
+togi_types.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

@@ -125,10 +125,11 @@ pub struct EmitOutput {
 
 /// Emits a module's JavaScript (and source map) from its HIR.
 ///
-/// Returns no code while `module_diagnostics` is non-empty for the file.
+/// Returns no code while `togi_types::module_diagnostics` is non-empty
+/// for the file (syntax, lifting, resolution and type diagnostics).
 #[salsa::tracked(returns(clone))]
 pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
-  if !togi_hir::module_diagnostics(db, package, file).is_empty() {
+  if !togi_types::module_diagnostics(db, package, file).is_empty() {
     return EmitOutput::default();
   }
   let allocator = Allocator::default();

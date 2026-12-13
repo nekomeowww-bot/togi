@@ -4,7 +4,7 @@ enum Color {
   Blue,
 }
 
-fn name(c) = match c {
+fn name(c: Color) = match c {
   Gren => 'green'
   Red => 'red'
   _ => 'other'

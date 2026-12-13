@@ -1,0 +1,12 @@
+fn double(x: Int) = x * 2
+
+fn greet(name: String) -> String = 'hello {name}'
+
+export fn shout(word: String) -> String = greet(word)
+
+let count: Int = double(21)
+let message = greet('Ada')
+let numbers = [1, 2, 3]
+let flag = count > 0
+
+console.log(shout(message))

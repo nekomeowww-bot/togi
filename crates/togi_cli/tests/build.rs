@@ -65,7 +65,7 @@ fn dist_files(root: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 const MAIN: &str = "import { add } from './math.tg'\n\nconsole.log(add(20, 22))\n";
-const MATH: &str = "export fn add(a, b) = a + b\n";
+const MATH: &str = "export fn add(a: Int, b: Int) -> Int = a + b\n";
 
 #[test]
 fn build_directory_package() {
@@ -106,7 +106,7 @@ fn build_directory_writes_nothing_on_error() {
     "src/main.tg",
     "import { nope } from './a.tg'\n\nconsole.log(nope())\n",
   );
-  write(&dir, "src/a.tg", "export fn yes() = 'yes'\n");
+  write(&dir, "src/a.tg", "export fn yes() -> String = 'yes'\n");
 
   let (status, _stdout, stderr) = run(&dir, ".");
   assert_eq!(status, 1, "a diagnostic must exit 1, stderr: {stderr}");
@@ -130,7 +130,7 @@ fn build_directory_output_is_deterministic() {
     write(
       &dir,
       "src/sub/deep.tg",
-      "import { add } from '../math.tg'\n\nexport fn deep() = add(1, 2)\n",
+      "import { add } from '../math.tg'\n\nexport fn deep() -> Int = add(1, 2)\n",
     );
     write(
       &dir,
@@ -207,7 +207,7 @@ fn build_err_package_snapshot() {
         "src/main.tg",
         "import { nope } from './a.tg'\n\nconsole.log(nope())\n",
       ),
-      ("src/a.tg", "export fn yes() = 'yes'\n"),
+      ("src/a.tg", "export fn yes() -> String = 'yes'\n"),
     ],
     "."
   ));
@@ -247,7 +247,11 @@ fn failed_package_build_removes_stale_output() {
   assert_eq!(status, 0, "first build must succeed: {stderr}");
   assert!(dir.join("dist/main.js").is_file() && dir.join("dist/math.js").is_file());
 
-  write(&dir, "src/math.tg", "export fn add(a, b) = a + nope\n");
+  write(
+    &dir,
+    "src/math.tg",
+    "export fn add(a: Int, b: Int) -> Int = a + nope\n",
+  );
   let (status, _stdout, stderr) = run(&dir, ".");
   assert_eq!(status, 1, "broken build must exit 1, stderr: {stderr}");
   assert!(

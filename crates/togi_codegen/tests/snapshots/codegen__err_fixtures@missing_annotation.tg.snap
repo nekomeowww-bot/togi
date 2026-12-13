@@ -1,0 +1,12 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn add(a: Int, b) -> Int = a + b\n"
+input_file: crates/togi_codegen/tests/fixtures/err/missing_annotation.tg
+---
+missing_annotation.tg:1:16 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/missing-annotation: parameter `b` needs a type annotation
+  
+  > 1 │ fn add(a: Int, b) -> Int = a + b
+      │                ^
+    2 │

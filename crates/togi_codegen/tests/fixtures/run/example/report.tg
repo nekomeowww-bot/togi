@@ -30,14 +30,14 @@ fn describeTask(task: Task) -> String {
   '#{task.id} {task.title} ({priority}, {status})'
 }
 
-fn statusLabel(status) =
+fn statusLabel(status: Status) =
   match status {
     Completed(_) => 'done'
     Pending(_) => 'pending'
     Failed(_) => 'failed'
   }
 
-fn priorityLabel(priority) =
+fn priorityLabel(priority: Priority) =
   match priority {
     High => 'high'
     Medium => 'medium'

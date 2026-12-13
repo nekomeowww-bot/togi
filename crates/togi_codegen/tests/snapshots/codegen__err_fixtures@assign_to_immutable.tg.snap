@@ -1,13 +1,13 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn setParam(count) {\n  count = 2\n}\n\nlet total = 1\ntotal = 2\n"
+description: "fn setParam(count: Int) {\n  count = 2\n}\n\nlet total = 1\ntotal = 2\n"
 input_file: crates/togi_codegen/tests/fixtures/err/assign_to_immutable.tg
 ---
 assign_to_immutable.tg:2:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × togi/assign-to-immutable: cannot assign to `count` because it is not declared `mut`
   
-    1 │ fn setParam(count) {
+    1 │ fn setParam(count: Int) {
   > 2 │   count = 2
       │   ^^^^^
     3 │ }
@@ -15,7 +15,7 @@ assign_to_immutable.tg:2:3 ━━━━━━━━━━━━━━━━━�
   
   i binding declared here
   
-  > 1 │ fn setParam(count) {
+  > 1 │ fn setParam(count: Int) {
       │             ^^^^^
     2 │   count = 2
     3 │ }

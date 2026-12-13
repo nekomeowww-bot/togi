@@ -100,7 +100,7 @@ of a block is its last expression.
 ```togi build
 fn double(x: Int) -> Int = x * 2
 
-fn label(x) {
+fn label(x: Int) {
   let doubled = double(x)
   'value: {doubled}'
 }
@@ -164,7 +164,7 @@ one. A `Never` expression can be a `match` arm body or an `= expr`
 body, so the early-exit idiom needs no braces:
 
 ```togi build
-fn check(result) {
+fn check(result: Result<Int, String>) {
   match result {
     Ok(value) =>
       value + 1
@@ -185,7 +185,7 @@ interpolation: the value of `expr` is written into the string.
 Single-quoted strings can nest inside an interpolation.
 
 ```togi build
-fn up(text) = text
+fn up(text: String) = text
 let name = 'Ada'
 console.log('hi {name}')
 console.log('hi {up('ada')}')
@@ -280,7 +280,7 @@ a separate type, as in JS. Underscores in a literal are ignored, so
 `1_000` is one thousand.
 
 ```togi build
-fn show(value) = console.log(value)
+fn show(value: Unknown) = console.log(value)
 show(42)
 show(1_000)
 show(3.25)
@@ -350,7 +350,7 @@ let updated = { ...base, b: 3 }
 console.log(JSON.stringify(updated))
 console.log(JSON.stringify(base))
 console.log([...[1, 2], 3])
-fn join(a, b, c) = a + b + c
+fn join(a: Int, b: Int, c: Int) = a + b + c
 console.log(join(...[1, 2, 3]))
 ```
 
@@ -403,7 +403,7 @@ console.log(total)
 ```
 
 ```togi build
-fn wrap(result) = match result {
+fn wrap(result: Result<Int, Unknown>) = match result {
   Ok(value) => ({ value: value })
   Err(_) => ({ value: 0 })
 }
@@ -416,7 +416,7 @@ console.log(JSON.stringify(wrap(Ok(3))))
 `let`. `else` can sit on the line after the closing `}`.
 
 ```togi build
-fn sign(x) {
+fn sign(x: Int) {
   if x > 0 {
     'positive'
   } else if x == 0 {
@@ -438,14 +438,14 @@ must leave the function or loop (with `return`, `break`, or
 `continue`).
 
 ```togi build
-fn label(opt) {
+fn label(opt: Option<Int>) {
   if let Some(value) = opt {
     'got {value}'
   } else {
     'none'
   }
 }
-fn heading(opt) {
+fn heading(opt: Option<String>) {
   let Some(text) = opt else {
     return 'anon'
   }
@@ -476,7 +476,7 @@ Functions, the `Ok(value)` arm's body starts on the line after its
 `=>`.)
 
 ```togi build
-fn sign(x) = match x {
+fn sign(x: Int) = match x {
   0 => 'zero'
   -1 => 'minus one'
   _ => 'other'
@@ -526,13 +526,13 @@ enum Shape {
   Rect(width: Number, height: Number),
   Empty,
 }
-fn describe(shape) = match shape {
+fn describe(shape: Shape) = match shape {
   Circle(radius) => 'circle {radius}'
   Rect(width, height) => 'rect {width} by {height}'
   Shape::Empty => 'empty'
   _ => 'other'
 }
-fn widthOf(shape) = match shape {
+fn widthOf(shape: Shape) = match shape {
   Rect(width: w, ..) => w
   Circle(radius) => radius
   _ => 0
@@ -543,23 +543,23 @@ console.log(widthOf(Rect(width: 2, height: 3)))
 ```
 
 ```togi build
-fn classify(n) = match n {
+fn classify(n: Int) = match n {
   1 | 2 => 'small'
   3..=5 => 'mid'
   6..10 => 'big'
   _ => 'other'
 }
-fn firstOf(xs) = match xs {
+fn firstOf(xs: Array<Int>) = match xs {
   [] => 'empty'
   [only] => 'one {only}'
   [head, ..tail] => 'head {head}, tail {tail.length}'
   _ => 'other'
 }
-fn big(x) = match x {
+fn big(x: Int) = match x {
   v if v > 10 => 'big'
   _ => 'small'
 }
-fn kindOf(value) = match value {
+fn kindOf(value: Unknown) = match value {
   String(text) => 'string {text}'
   Number::NaN => 'nan'
   Number(n) => 'number {n}'
@@ -671,7 +671,7 @@ not appear in the output yet.
  * greet('Ada')
  * ```
  */
-fn greet(name) = 'hi {name}'
+fn greet(name: String) = 'hi {name}'
 console.log(greet('Ada'))
 ```
 
@@ -683,7 +683,7 @@ the `%` placeholder of the Hack-style proposal. The right side can
 be a function name, a call, or a closure.
 
 ```togi build
-fn sub(a, b) = a - b
+fn sub(a: Int, b: Int) = a - b
 console.log(10 |> sub(3))
 console.log([1, 2] |> fn(xs) = xs.length)
 ```
@@ -830,11 +830,11 @@ that succeeded (`Ok(value)`, runtime `{ ok: true, value: ... }`)
 or failed (`Err(error)`, runtime `{ ok: false, error: ... }`).
 
 ```togi build
-fn first(opt) = match opt {
+fn first(opt: Option<Int>) = match opt {
   Some(value) => value
   None => 0
 }
-fn show(result) = match result {
+fn show(result: Result<Unknown, String>) = match result {
   Ok(value) => 'ok {value}'
   Err(error) => 'err {error}'
 }
@@ -868,7 +868,7 @@ leftmost operator applies first.
 ```togi build
 let parsed = JSON.parse('\{"a": 1}').try
 console.log(parsed.ok)
-fn valueOf(opt) {
+fn valueOf(opt: Option<Int>) {
   let value = opt?
   value + 1
 }
@@ -914,7 +914,7 @@ never comes back as a value, so `.try` can still catch it where a
 failure is expected:
 
 ```togi build
-fn fail(flag) {
+fn fail(flag: Bool) {
   if flag {
     panic('kaboom')
   }
@@ -1051,7 +1051,7 @@ error whose message points to `unsafe { ... }`; write a conversion
 function instead.
 
 ```togi build
-fn widen(value) = unsafe { value as Int }
+fn widen(value: Int) = unsafe { value as Int }
 console.log(widen(5))
 ```
 
@@ -1177,9 +1177,15 @@ the form (usually with a diagnostic that shows the togi form).
 | Optional or default parameters, patterns as function parameters, nested `fn` declarations in a block | Not syntax |
 | Regular-expression literals, `null` as a value, `throw` statements, `try`/`catch` blocks, `switch`, `typeof`, `===`/`!==`, a unary left operand of `**`, `class`, `impl`, `interface`, macros | Not syntax |
 
-Three limits are worth knowing. First, the compiler does not check
-types yet: a wrong annotation still builds, and a mismatch such as
-`fn add(a: Int) -> String = a + 1` is reported nowhere. Second,
+Three limits are worth knowing. First, type checking is only
+partly there: parameter types are required, exported functions
+need a return type, and mismatches in literals, `let` annotations,
+calls, and returns are compile errors (`togi/type-mismatch`) — but
+values that come from JavaScript (globals, package imports, and
+members of such values) are typed `Extern` and are not checked at
+all yet. That is the deliberate interim hole ADR-0019 closes:
+until then, `JSON.parse` and friends can flow anywhere unchecked.
+Second,
 `match` completeness is not checked yet, so a non-exhaustive
 `match` throws at runtime instead of failing to compile. Third,
 records and arrays alias instead of copying, and no `.d.ts` file

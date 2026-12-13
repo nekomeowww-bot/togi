@@ -1857,6 +1857,7 @@ dependencies = [
  "togi_db",
  "togi_hir",
  "togi_syntax",
+ "togi_types",
 ]
 
 [[package]]
@@ -1874,6 +1875,7 @@ dependencies = [
  "togi_db",
  "togi_hir",
  "togi_syntax",
+ "togi_types",
 ]
 
 [[package]]
@@ -1936,7 +1938,11 @@ dependencies = [
 name = "togi_types"
 version = "0.1.0"
 dependencies = [
+ "insta",
+ "salsa",
+ "togi_db",
  "togi_hir",
+ "togi_syntax",
 ]
 
 [[package]]

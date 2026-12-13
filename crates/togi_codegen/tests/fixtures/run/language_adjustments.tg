@@ -4,7 +4,7 @@
 // punning, the struct update, the `value` key, and JS-global variant names.
 
 // `return` as an arm body; a body may also start on the line after `=>`.
-fn classify(result) {
+fn classify(result: Result<Int, String>) {
   match result {
     Ok(value) =>
       value + 1
@@ -15,7 +15,7 @@ console.log(classify(Ok(41)))
 console.log(classify(Err('bad')))
 
 // `break`/`continue` as arm bodies.
-fn total(ns) {
+fn total(ns: Array<Int>) {
   let mut sum = 0
   for n in ns {
     match n {
@@ -84,7 +84,7 @@ let label = match event {
 console.log(label)
 
 // `panic`/`unreachable` throw an `Error` inline (no helper).
-fn fail(flag) {
+fn fail(flag: Bool) {
   if flag {
     panic('kaboom')
   }
@@ -95,13 +95,13 @@ let caught = fail(true).try
 console.log(caught.ok)
 console.log(caught.error.message)
 
-fn impossible(x) = unreachable('no x')
+fn impossible(x: Int) = unreachable('no x')
 let safe = impossible(3).try
 console.log(safe.ok)
 console.log(safe.error.message)
 
 // Pointless but legal: `return` as an `= expr` body.
-fn pointless(x) = return x
+fn pointless(x: Int) = return x
 console.log(pointless(7))
 let early = fn(x) = return x
 console.log(early(8))

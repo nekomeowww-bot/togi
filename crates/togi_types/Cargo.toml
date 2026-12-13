@@ -14,4 +14,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+salsa.workspace = true
+togi_db.workspace = true
 togi_hir.workspace = true
+togi_syntax.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+salsa.workspace = true
+togi_db.workspace = true
+togi_syntax.workspace = true

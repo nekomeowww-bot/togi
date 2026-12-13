@@ -1,4 +1,4 @@
-fn kindOf(shape) {
+fn kindOf(shape: { kind: String }) {
   if let { kind } = shape {
     kind
   } else {
@@ -6,7 +6,7 @@ fn kindOf(shape) {
   }
 }
 
-fn zeroOr(x) {
+fn zeroOr(x: Int) {
   if let 0 = x {
     'zero'
   } else {
@@ -14,14 +14,14 @@ fn zeroOr(x) {
   }
 }
 
-fn heading(user) {
+fn heading(user: { name: String }) {
   let { name } = user else {
     return 'anon'
   }
   name
 }
 
-fn drainPairs(pairs) {
+fn drainPairs(pairs: Array<(Int, Int)>) {
   let mut i = 0
   while let (a, b) = pairs[i] {
     console.log(a + b)

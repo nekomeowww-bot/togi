@@ -1,4 +1,55 @@
-//! Type checking and inference over HIR.
+//! Type checking over HIR (ADR-0003, ADR-0035): interned types,
+//! signature lowering, and a first bidirectional body inference, all as
+//! salsa queries over `togi_hir`.
+//!
+//! The query layout follows what changes independently:
+//!
+//! * `item_signature`, `struct_fields`, `enum_variants` and
+//!   `type_alias_target` are position-free and read only item trees, so
+//!   editing a body never re-runs them (their problems are recorded as
+//!   position-free [`TypeIssue`]s).
+//! * `infer_body` is likewise position-free (pruned types plus issues
+//!   keyed by arena IDs); `signature_diagnostics`,
+//!   `infer_body_diagnostics` and `module_type_diagnostics` map issues
+//!   onto CST ranges.
+//! * `module_diagnostics` here is the whole-compiler gate: HIR's
+//!   diagnostics plus the type diagnostics above, in source order.
+//!   (`togi_hir::module_diagnostics` cannot call into this crate — the
+//!   dependency runs the other way — so composition lives here.)
+
+pub mod infer;
+pub mod signatures;
+pub mod ty;
+
+pub use crate::{
+  infer::{
+    BindingType,
+    BodyTypes,
+    dump_types,
+    infer_body,
+    infer_body_diagnostics,
+    module_diagnostics,
+    module_type_diagnostics,
+    signature_diagnostics,
+  },
+  signatures::{
+    AliasTarget,
+    DeclKind,
+    DeclOrigin,
+    FieldSig,
+    FnSignature,
+    IssueAt,
+    ParamSig,
+    StructFields,
+    TypeIssue,
+    VariantSig,
+    enum_variants,
+    item_signature,
+    struct_fields,
+    type_alias_target,
+  },
+  ty::{DeclKey, RowTail, Type, TypeData},
+};
 
 /// Crate name.
 pub const NAME: &str = "togi_types";

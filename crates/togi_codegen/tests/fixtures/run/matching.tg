@@ -4,7 +4,7 @@ enum Shape {
   Empty,
 }
 
-fn sign(x) = match x {
+fn sign(x: Int) = match x {
   0 => 'zero'
   -1 => 'minus one'
   _ => 'other'
@@ -14,7 +14,7 @@ console.log(sign(0))
 console.log(sign(-1))
 console.log(sign(3))
 
-fn classifyWord(word) = match word {
+fn classifyWord(word: String) = match word {
   'yes' => 'affirmative'
   'no' => 'negative'
   _ => 'other'
@@ -23,7 +23,7 @@ fn classifyWord(word) = match word {
 console.log(classifyWord('yes'))
 console.log(classifyWord('maybe'))
 
-fn truth(flag) = match flag {
+fn truth(flag: Bool) = match flag {
   true => 'on'
   false => 'off'
   _ => 'unknown'
@@ -32,7 +32,7 @@ fn truth(flag) = match flag {
 console.log(truth(true))
 console.log(truth(false))
 
-fn nanCheck(x) = match x {
+fn nanCheck(x: Number) = match x {
   Number::NaN => 'nan'
   _ => 'number'
 }
@@ -40,7 +40,7 @@ fn nanCheck(x) = match x {
 console.log(nanCheck(NaN))
 console.log(nanCheck(1))
 
-fn second(pair) = match pair {
+fn second(pair: Unknown) = match pair {
   (-1, 'x') => 1
   (true, _) => 2
   _ => 3
@@ -50,7 +50,7 @@ console.log(second((-1, 'x')))
 console.log(second((true, 9)))
 console.log(second((0, 'x')))
 
-fn area(shape) = match shape {
+fn area(shape: Shape) = match shape {
   Circle(radius) => radius * radius
   Rect(width, height) => width * height
   Shape::Empty => 0
@@ -60,7 +60,7 @@ console.log(area(Circle(radius: 3)))
 console.log(area(Rect(width: 2, height: 4)))
 console.log(area(Shape::Empty))
 
-fn widthOf(shape) = match shape {
+fn widthOf(shape: Shape) = match shape {
   Rect(width: w, ..) => w
   Circle(radius) => radius
   Empty => 0
@@ -71,7 +71,7 @@ console.log(widthOf(Rect(height: 5, width: 6)))
 console.log(widthOf(Circle(7)))
 console.log(widthOf(Empty))
 
-fn describeValue(value) = match value {
+fn describeValue(value: Unknown) = match value {
   { type: 'chat', text: String(text) } => text
   { type: 'ping' } => 'ping'
   _ => 'other'
@@ -81,7 +81,7 @@ console.log(describeValue({ type: 'chat', text: 'hello' }))
 console.log(describeValue({ type: 'chat', text: 42 }))
 console.log(describeValue({ type: 'ping' }))
 
-fn kindOf(value) = match value {
+fn kindOf(value: Unknown) = match value {
   String(text) => 'string: {text}'
   Number(n) => n + 1
   Array(xs) => xs.length
@@ -93,7 +93,7 @@ console.log(kindOf(41))
 console.log(kindOf([1, 2, 3]))
 console.log(kindOf(true))
 
-fn size(n) = match n {
+fn size(n: Int) = match n {
   v if v > 10 => 'big'
   v if v > 0 => 'small'
   _ => 'tiny'
@@ -103,7 +103,7 @@ console.log(size(20))
 console.log(size(5))
 console.log(size(-3))
 
-fn respond(result) {
+fn respond(result: Unknown) {
   match result {
     Ok(user) => console.log(user.name)
     Err(error) => console.log('err {error}')
@@ -119,7 +119,7 @@ console.log(match 2 {
   _ => 'many'
 })
 
-fn nested(x, y) = match x {
+fn nested(x: Int, y: Int) = match x {
   0 => match y {
     0 => 'both zero'
     _ => 'x zero'
@@ -131,7 +131,7 @@ console.log(nested(0, 0))
 console.log(nested(0, 1))
 console.log(nested(1, 0))
 
-fn onlyZero(x) = match x {
+fn onlyZero(x: Int) = match x {
   0 => 'zero'
 }
 

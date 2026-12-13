@@ -86,7 +86,8 @@ pub const BUILTIN_TYPES: &[&str] = &[
   "Promise", "Result", "Set", "String", "Unknown",
 ];
 
-/// The JavaScript globals a bare value name may fall back to (ADR-0019):
+/// The JavaScript globals a bare value name may fall back to (ADR-0019).
+///
 /// ECMAScript built-ins plus the common Web/Node globals, sorted (byte
 /// order). A fixed list, so resolution is deterministic and testable.
 pub const JS_GLOBALS: &[&str] = &[

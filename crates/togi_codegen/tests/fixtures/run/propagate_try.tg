@@ -1,4 +1,4 @@
-fn firstPlusOne(opt) {
+fn firstPlusOne(opt: Option<Int>) {
   let value = opt?
   value + 1
 }
@@ -6,7 +6,7 @@ fn firstPlusOne(opt) {
 console.log(firstPlusOne(Some(41)))
 console.log(firstPlusOne(None))
 
-fn greet(result) {
+fn greet(result: Result<String, String>) {
   let name = result?
   'got {name}'
 }
@@ -32,7 +32,7 @@ console.log(JSON.stringify(thrown))
 let boom = fn() = eval('throw \'kapow\'')
 console.log(JSON.stringify(boom().try))
 
-fn load(text) {
+fn load(text: String) {
   let data = JSON.parse(text).try?
   data.name
 }
@@ -40,7 +40,7 @@ fn load(text) {
 console.log(load('\{"name": "Ada"}'))
 console.log(load('nope').ok)
 
-fn parseAge(text) {
+fn parseAge(text: String) {
   let parsed = JSON.parse(text).try?
   parsed.age
 }

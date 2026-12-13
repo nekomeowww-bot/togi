@@ -1,13 +1,13 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn f(opt) = match opt {\n  Some(None) => 'inner'\n  _ => 'other'\n}\n\nconsole.log(f(Some(None)))\n"
+description: "fn f(opt: Unknown) = match opt {\n  Some(None) => 'inner'\n  _ => 'other'\n}\n\nconsole.log(f(Some(None)))\n"
 input_file: crates/togi_codegen/tests/fixtures/err/nested_none_pattern.tg
 ---
 nested_none_pattern.tg:2:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × togi/unsupported: not supported yet: nested None (ADR-0015)
   
-    1 │ fn f(opt) = match opt {
+    1 │ fn f(opt: Unknown) = match opt {
   > 2 │   Some(None) => 'inner'
       │        ^^^^
     3 │   _ => 'other'

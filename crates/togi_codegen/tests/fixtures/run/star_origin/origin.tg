@@ -1,4 +1,4 @@
-export fn same() = 'same-origin'
+export fn same() -> String = 'same-origin'
 
 let word = 'origin-word'
 

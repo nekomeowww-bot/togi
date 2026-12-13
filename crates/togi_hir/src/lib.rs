@@ -41,7 +41,7 @@ pub use crate::{
     module_item_tree,
     module_item_tree_with_source_map,
   },
-  resolution::{resolve_body, resolve_module},
+  resolution::{BUILTIN_TYPES, JS_GLOBALS, resolve_body, resolve_module},
 };
 
 /// Index of an item within its module's item tree.

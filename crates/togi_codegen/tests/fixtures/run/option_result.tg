@@ -1,4 +1,4 @@
-fn first(opt) = match opt {
+fn first(opt: Option<Int>) = match opt {
   Some(value) => value
   None => 0
 }
@@ -10,7 +10,7 @@ console.log(None == undefined)
 console.log(JSON.stringify(Ok(3)))
 console.log(JSON.stringify(Err('bad')))
 
-fn describe(result) = match result {
+fn describe(result: Result<String, String>) = match result {
   Ok(value) => 'ok {value}'
   Err(error) => 'err {error}'
 }
@@ -18,7 +18,7 @@ fn describe(result) = match result {
 console.log(describe(Ok('yes')))
 console.log(describe(Err('no')))
 
-fn label(opt) {
+fn label(opt: Option<Unknown>) {
   if let Some({ text, .. }) = opt {
     text
   } else {
@@ -29,7 +29,7 @@ fn label(opt) {
 console.log(label(Some({ text: 'hi', extra: 1 })))
 console.log(label(None))
 
-fn heading(opt) {
+fn heading(opt: Option<{ text: String }>) {
   let Some({ text, .. }) = opt else {
     return 'anon'
   }
@@ -39,7 +39,7 @@ fn heading(opt) {
 console.log(heading(Some({ text: 'Ada' })))
 console.log(heading(None))
 
-fn drain(stack) {
+fn drain(stack: Array<Int>) {
   let mut count = 0
   while let Some(top) = stack.pop() {
     console.log(top)
@@ -50,7 +50,7 @@ fn drain(stack) {
 
 console.log(drain([1, 2, 3]))
 
-fn minusOne(opt) = match opt {
+fn minusOne(opt: Option<Int>) = match opt {
   Some(-1) => 'minus'
   _ => 'else'
 }

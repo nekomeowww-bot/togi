@@ -5,12 +5,12 @@
 import { readFile } from 'node:fs/promises'
 import { Task, Priority, TaskError } from './models.tg'
 
-export fn loadTasks(path: String) {
+export fn loadTasks(path: String) -> Result<Array<Task>, TaskError> {
   let text = readText(path).await?
   parseTasks(text)
 }
 
-fn readText(path: String) {
+fn readText(path: String) -> Result<String, TaskError> {
   let read = readFile(path, 'utf8').await.try
   match read {
     Ok(text) => Ok(text)
@@ -26,7 +26,7 @@ export fn parseTasks(text: String) -> Result<Array<Task>, TaskError> {
   }
 }
 
-fn collectTasks(rawTasks) {
+fn collectTasks(rawTasks: Unknown) {
   let mut tasks = []
   for index in 0..rawTasks.length {
     let task = decodeTask(rawTasks[index], index)?
@@ -35,7 +35,7 @@ fn collectTasks(rawTasks) {
   Ok(tasks)
 }
 
-fn decodeTask(raw, index: Number) {
+fn decodeTask(raw: Unknown, index: Number) {
   match raw {
     { id: Number(id), title: String(title), done: Bool(done), priority: String(priority) } => {
       let priority = priorityFor(priority, index)?

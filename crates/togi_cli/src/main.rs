@@ -38,12 +38,25 @@ enum Command {
     #[arg(long)]
     out_dir: Option<PathBuf>,
   },
+  /// Type-check a `.tg` file (or a package directory: every `.tg` file
+  /// under `src/`) through the whole compiler without emitting anything.
+  /// Diagnostics go to stderr; the exit code is 1 when there are any, 2
+  /// on usage or I/O errors.
+  Check {
+    /// The `.tg` file, or the package directory, to check.
+    path: PathBuf,
+    /// Also dump the inferred/declared type of every signature and
+    /// `let` binding to stdout.
+    #[arg(long)]
+    types: bool,
+  },
 }
 
 fn main() -> ExitCode {
   match Cli::parse().command {
     Command::Parse { file } => parse_file(&file),
     Command::Build { path, out_dir } => build(&path, out_dir.as_deref()),
+    Command::Check { path, types } => check(&path, types),
   }
 }
 
@@ -52,6 +65,116 @@ fn build(path: &Path, out_dir: Option<&Path>) -> ExitCode {
     build_package_dir(path, out_dir)
   } else {
     build_single_file(path, out_dir)
+  }
+}
+
+fn check(path: &Path, types: bool) -> ExitCode {
+  if path.is_dir() {
+    check_package_dir(path, types)
+  } else {
+    check_single_file(path, types)
+  }
+}
+
+/// Prints the `--types` dump of every file: a `--- <path>` header, then
+/// the signatures and binding types from `togi_types::dump_types`.
+fn print_types(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+) {
+  for (disk, file) in files.iter().zip(file_ids) {
+    println!("--- {}", disk.rel);
+    print!("{}", togi_types::dump_types(db, package, *file));
+  }
+}
+
+fn check_package_dir(dir: &Path, types: bool) -> ExitCode {
+  let src = dir.join("src");
+  if !src.is_dir() {
+    eprintln!("error: {} has no src/ directory to check", dir.display());
+    return ExitCode::from(2);
+  }
+  let files = match collect_disk_files(&src) {
+    Ok(files) => files,
+    Err((path, error)) => {
+      eprintln!("error: cannot read {}: {error}", path.display());
+      return ExitCode::from(2);
+    },
+  };
+  if files.is_empty() {
+    eprintln!("error: no .tg files under {}", src.display());
+    return ExitCode::from(2);
+  }
+  let db = togi_db::Database::default();
+  let file_ids: Vec<togi_db::SourceFile> = files
+    .iter()
+    .map(|file| togi_db::SourceFile::new(&db, file.rel.clone(), file.text.clone(), file.kind))
+    .collect();
+  let package = togi_db::Package::new(&db, String::new(), file_ids.clone());
+  let any = report_diagnostics(&db, package, &files, &file_ids);
+  if types {
+    print_types(&db, package, &files, &file_ids);
+  }
+  if any {
+    ExitCode::FAILURE
+  } else {
+    ExitCode::SUCCESS
+  }
+}
+
+fn check_single_file(file: &Path, types: bool) -> ExitCode {
+  let Some(file_kind) = file
+    .extension()
+    .and_then(|it| it.to_str())
+    .and_then(FileKind::from_extension)
+  else {
+    eprintln!("error: {} is not a .tg or .tgx file", file.display());
+    return ExitCode::from(2);
+  };
+  let source = match fs::read_to_string(file) {
+    Ok(source) => source,
+    Err(error) => {
+      eprintln!("error: cannot read {}: {error}", file.display());
+      return ExitCode::from(2);
+    },
+  };
+  let entry_abs = absolute_normalized(file);
+  let entry_dir = entry_abs
+    .parent()
+    .map_or_else(|| PathBuf::from("/"), Path::to_path_buf);
+  let entry_rel = file
+    .file_name()
+    .and_then(|name| name.to_str())
+    .unwrap_or("main.tg")
+    .to_owned();
+  let db = togi_db::Database::default();
+  let (disk_files, file_ids) =
+    match discover_single_package(&db, &entry_rel, &entry_abs, &entry_dir, source, file_kind) {
+      Ok(found) => found,
+      Err(code) => return code,
+    };
+  let mut order: Vec<usize> = (0 .. disk_files.len()).collect();
+  order.sort_by(|a, b| disk_files[*a].rel.cmp(&disk_files[*b].rel).then(a.cmp(b)));
+  let sorted_files: Vec<DiskFile> = order
+    .iter()
+    .map(|i| DiskFile {
+      rel: disk_files[*i].rel.clone(),
+      text: disk_files[*i].text.clone(),
+      kind: disk_files[*i].kind,
+    })
+    .collect();
+  let sorted_ids: Vec<togi_db::SourceFile> = order.iter().map(|i| file_ids[*i]).collect();
+  let package = togi_db::Package::new(&db, String::new(), sorted_ids.clone());
+  let any = report_diagnostics(&db, package, &sorted_files, &sorted_ids);
+  if types {
+    print_types(&db, package, &sorted_files, &sorted_ids);
+  }
+  if any {
+    ExitCode::FAILURE
+  } else {
+    ExitCode::SUCCESS
   }
 }
 
@@ -118,7 +241,7 @@ fn report_diagnostics(
 ) -> bool {
   let mut any = false;
   for (disk, file) in files.iter().zip(file_ids) {
-    let diagnostics = togi_hir::module_diagnostics(db, package, *file);
+    let diagnostics = togi_types::module_diagnostics(db, package, *file);
     if !diagnostics.is_empty() {
       any = true;
     }

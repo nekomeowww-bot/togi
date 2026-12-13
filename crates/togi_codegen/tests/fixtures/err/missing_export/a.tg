@@ -1,1 +1,1 @@
-export fn yes() = 'yes'
+export fn yes() -> String = 'yes'
