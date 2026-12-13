@@ -42,6 +42,7 @@ use togi_db::{
   Db,
   Diagnostic,
   EFFECT_MISMATCH_CODE,
+  EFFECT_NAME_CLASH_CODE,
   EXCESS_FIELD_CODE,
   INT_EXPECTED_CODE,
   MISSING_ANNOTATION_CODE,
@@ -184,12 +185,18 @@ pub struct BodyTypes {
   /// `None` only for the provisional cycle value. Feeds the exported
   /// declaration rule and [`fn_effect_row`].
   pub effect_row: Option<EffectRow>,
-  /// Expressions codegen cannot emit yet because this ticket stops at
-  /// checking: `(expression, unsupported message)` for each performed
-  /// non-native operation and each `handle` (ADR-0007's evidence
-  /// passing is the next ticket). `togi_codegen` turns these into
-  /// `togi/unsupported` diagnostics.
+  /// Expressions codegen still cannot emit: `(expression, unsupported
+  /// message)` for each performed, valued or handled `ctl` operation
+  /// (ADR-0016). `fn` operations and `handle` emit by evidence passing
+  /// (ADR-0007), so they are not listed. `togi_codegen` turns these
+  /// into `togi/unsupported` diagnostics.
   pub effect_uses: Vec<(ExprId, String)>,
+  /// For each `handle` expression, its operation clauses' resolved
+  /// `(effect name, operation name)` pairs in written order (`return`
+  /// clauses excluded): codegen groups clauses by effect name into
+  /// the handlers object, and the HIR clause alone does not name its
+  /// effect. Only clean, fully resolved handles are recorded.
+  pub handle_effects: Vec<(ExprId, Vec<(String, String)>)>,
 }
 
 /// A call resolved to a user method (ADR-0005), for codegen.
@@ -469,6 +476,64 @@ fn union_rows(a: &EffectRow, b: &EffectRow) -> EffectRow {
     }
   }
   row
+}
+
+/// The first pair of *different* effects sharing one name in `row`
+/// (`(name, first declaration, clashing declaration)`), if any: such
+/// a row cannot be an evidence object, which is keyed by effect name
+/// (ADR-0007).
+fn effect_name_clash(row: &EffectRow) -> Option<(String, DeclKey, DeclKey)> {
+  for (index, app) in row.effects.iter().enumerate() {
+    if app.is_native() {
+      continue;
+    }
+    if let Some(other) = row.effects[.. index]
+      .iter()
+      .find(|other| !other.is_native() && other.name == app.name && other.decl != app.decl)
+    {
+      return Some((app.name.clone(), other.decl.clone(), app.decl.clone()));
+    }
+  }
+  None
+}
+
+/// Every function row embedded in `ty` (at any depth), outermost
+/// first — for the effect-name-clash scan in [`Checker::run`].
+fn collect_function_rows(ty: &Type, out: &mut Vec<EffectRow>) {
+  match ty.data() {
+    TypeData::Function {
+      params,
+      ret,
+      effects,
+    } => {
+      out.push(effects.clone());
+      for param in params {
+        collect_function_rows(param, out);
+      }
+      collect_function_rows(ret, out);
+    },
+    TypeData::Record { fields, .. } =>
+      for (_, field_ty) in fields {
+        collect_function_rows(field_ty, out);
+      },
+    TypeData::Tuple(elems) | TypeData::Union(elems) =>
+      for elem in elems {
+        collect_function_rows(elem, out);
+      },
+    TypeData::Array(elem) | TypeData::Set(elem) => {
+      collect_function_rows(elem, out);
+    },
+    TypeData::Map(key, value) => {
+      collect_function_rows(key, out);
+      collect_function_rows(value, out);
+    },
+    TypeData::Promise(elem) => collect_function_rows(elem, out),
+    TypeData::Nominal { args, .. } =>
+      for arg in args {
+        collect_function_rows(arg, out);
+      },
+    _ => {},
+  }
 }
 
 /// Computes the shared performed row of a recursive SCC by fixpoint:
@@ -1903,6 +1968,9 @@ struct Checker<'a> {
   /// Expressions codegen cannot emit yet (see
   /// [`BodyTypes::effect_uses`]).
   effect_uses: Vec<(ExprId, String)>,
+  /// Resolved operation-clause effects per `handle` (see
+  /// [`BodyTypes::handle_effects`]).
+  handle_effects: BTreeMap<ExprId, Vec<(String, String)>>,
   /// Extra effects from the last failed function-row assignability,
   /// consumed by [`Checker::mismatch`] to name `togi/effect-mismatch`.
   effect_mismatch_extra: Option<Vec<String>>,
@@ -1966,6 +2034,7 @@ impl<'a> Checker<'a> {
       pending_async: BTreeSet::new(),
       call_rows: BTreeMap::new(),
       effect_uses: Vec::new(),
+      handle_effects: BTreeMap::new(),
       effect_mismatch_extra: None,
       scc_overrides: None,
       scopes: vec![BTreeMap::new()],
@@ -2120,7 +2189,7 @@ impl<'a> Checker<'a> {
     } else {
       return_type = None;
     }
-    let expr_types = self
+    let expr_types: Vec<(ExprId, Type)> = self
       .body
       .exprs
       .iter()
@@ -2161,7 +2230,58 @@ impl<'a> Checker<'a> {
         pattern: *pattern,
       })
       .collect();
-    let param_types = param_vars.iter().map(|ty| self.prune(ty)).collect();
+    let param_types: Vec<Type> = param_vars.iter().map(|ty| self.prune(ty)).collect();
+    // Effect-name clashes (ADR-0007): two different effects sharing
+    // one name make a row unusable as a handlers object. Reported
+    // once per clashing name per body, at the first place the row
+    // appears (performed site, declared row, then expression and
+    // parameter types in order).
+    {
+      let mut candidates: Vec<(String, DeclKey, DeclKey, IssueAt)> = Vec::new();
+      let mut consider = |row: &EffectRow, at: IssueAt| -> () {
+        if let Some((name, first, second)) = effect_name_clash(row)
+          && !candidates.iter().any(|(seen, _, _, _)| seen == &name)
+        {
+          candidates.push((name, first, second, at));
+        }
+      };
+      if let Some((_, _, second)) = effect_name_clash(&performed) {
+        let at = performed_at
+          .get(&second)
+          .map_or(IssueAt::Item, |id| IssueAt::Expr(*id));
+        consider(&performed, at);
+      }
+      if let Some(declared) = &self.signature.effects {
+        consider(declared, IssueAt::Item);
+      }
+      for (id, ty) in &expr_types {
+        let mut rows = Vec::new();
+        collect_function_rows(ty, &mut rows);
+        for row in &rows {
+          consider(row, IssueAt::Expr(*id));
+        }
+      }
+      for (index, ty) in param_types.iter().enumerate() {
+        let mut rows = Vec::new();
+        collect_function_rows(ty, &mut rows);
+        for row in &rows {
+          consider(
+            row,
+            IssueAt::Param(u16::try_from(index).unwrap_or(u16::MAX)),
+          );
+        }
+      }
+      for (name, first, second, at) in candidates {
+        self.issues.push(TypeIssue::new(
+          EFFECT_NAME_CLASH_CODE,
+          format!(
+            "two different effects are both named `{name}` (`{}`, `{}`) in one row; handlers are keyed by effect name",
+            first.module, second.module
+          ),
+          at,
+        ));
+      }
+    }
     BodyTypes {
       expr_types,
       pattern_types,
@@ -2207,6 +2327,9 @@ impl<'a> Checker<'a> {
         .collect(),
       effect_row: Some(performed),
       effect_uses: std::mem::take(&mut self.effect_uses),
+      handle_effects: std::mem::take(&mut self.handle_effects)
+        .into_iter()
+        .collect(),
     }
   }
 
@@ -4245,13 +4368,11 @@ impl<'a> Checker<'a> {
         ));
         return (Type::extern_(), true);
       }
-      self.effect_uses.push((
-        id,
-        format!(
-          "not supported yet: performing operation `{}::{}`",
-          target.effect, target.operation
-        ),
-      ));
+      if target.ctl {
+        self
+          .effect_uses
+          .push((id, "not supported yet: ctl operations".to_owned()));
+      }
       return (
         self.operation_type(&target).unwrap_or_else(Type::extern_),
         false,
@@ -5208,8 +5329,8 @@ impl<'a> Checker<'a> {
   /// do not join the enclosing row), every operation of each handled
   /// effect must have a clause, clause bodies are ordinary code of
   /// the enclosing function (their effects join its row), and a
-  /// `return` clause transforms the result. Codegen records the use:
-  /// emission is the next ticket.
+  /// `return` clause transforms the result. Codegen emits it by
+  /// evidence passing (ADR-0007) from the recorded clause effects.
   #[allow(
     clippy::too_many_lines,
     reason = "clause resolution, coverage check, and clause-body typing in one pass"
@@ -5221,10 +5342,8 @@ impl<'a> Checker<'a> {
     clauses: &[HandlerClause],
     expected: Option<&Type>,
   ) -> (Type, bool) {
-    self
-      .effect_uses
-      .push((id, "not supported yet: handle expressions".to_owned()));
     let mut resolved: Vec<ResolvedClause> = Vec::new();
+    let mut clause_effects: Vec<(String, String)> = Vec::new();
     let mut handled: Vec<DeclKey> = Vec::new();
     let mut return_clause: Option<&HandlerClause> = None;
     for clause in clauses {
@@ -5262,6 +5381,7 @@ impl<'a> Checker<'a> {
             ));
           }
           let (decl, _, _) = candidates[0].clone();
+          clause_effects.push((decl.name.clone(), name.clone()));
           let Some(operation) = decl
             .operations
             .iter()
@@ -5292,6 +5412,36 @@ impl<'a> Checker<'a> {
             return_clause = Some(clause);
           },
       }
+    }
+    if !clause_effects.is_empty() {
+      self.handle_effects.insert(id, clause_effects);
+    }
+    // Two different effects sharing one name cannot both be handled
+    // here: the handlers object is keyed by effect name (ADR-0007).
+    for (index, first) in handled.iter().enumerate() {
+      if let Some(second) = handled[index + 1 ..]
+        .iter()
+        .find(|second| second.name == first.name && *second != first)
+      {
+        self.issues.push(TypeIssue::new(
+          EFFECT_NAME_CLASH_CODE,
+          format!(
+            "two different effects are both named `{}` (`{}`, `{}`) in one row; handlers are keyed by effect name",
+            first.name, first.module, second.module
+          ),
+          IssueAt::Expr(id),
+        ));
+        break;
+      }
+    }
+    if let Some(clause) = resolved.iter().find(|clause| clause.operation.ctl) {
+      self.effect_uses.push((
+        id,
+        format!(
+          "not supported yet: handling ctl operation `{}::{}`",
+          clause.decl.name, clause.operation.name
+        ),
+      ));
     }
     // Every operation of each handled effect must be covered.
     let mut seen_effects: Vec<DeclKey> = Vec::new();
@@ -5593,10 +5743,10 @@ impl<'a> Checker<'a> {
   }
 
   /// Applies a call performing an effect operation: arguments are
-  /// checked against the operation signature, the operation's effect
-  /// joins the performed row (unless handled), and codegen records
-  /// the use (emission is the next ticket). Performing a `ctl`
-  /// operation is `togi/unsupported` here (ADR-0016).
+  /// checked against the operation signature and the operation's
+  /// effect joins the performed row (unless handled); codegen emits
+  /// it by evidence passing (ADR-0007). Performing a `ctl` operation
+  /// is `togi/unsupported` here (ADR-0016).
   fn apply_operation(
     &mut self,
     call_id: ExprId,
@@ -5626,14 +5776,9 @@ impl<'a> Checker<'a> {
         "not supported yet: ctl operations".to_owned(),
         IssueAt::Expr(call_id),
       ));
-    } else {
-      self.effect_uses.push((
-        call_id,
-        format!(
-          "not supported yet: performing operation `{}::{}`",
-          target.effect, target.operation
-        ),
-      ));
+      self
+        .effect_uses
+        .push((call_id, "not supported yet: ctl operations".to_owned()));
     }
     let Some(fn_ty) = self.operation_type(&target) else {
       for arg in arg_refs {

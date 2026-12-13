@@ -1,0 +1,8 @@
+import * as a from './a.tg'
+import * as b from './b.tg'
+
+fn both() {
+  a::Log::log('a')
+  b::Log::log('b')
+  'done'
+}

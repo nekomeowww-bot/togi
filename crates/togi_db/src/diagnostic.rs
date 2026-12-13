@@ -176,6 +176,10 @@ pub const MISSING_HANDLER_CLAUSE_CODE: &str = "togi/missing-handler-clause";
 /// A bare operation name provided by several effects in scope.
 pub const AMBIGUOUS_OPERATION_CODE: &str = "togi/ambiguous-operation";
 
+/// Two different effects with one name in a single row: handlers are
+/// keyed by effect name, so such a row has no evidence object (ADR-0007).
+pub const EFFECT_NAME_CLASH_CODE: &str = "togi/effect-name-clash";
+
 /// A method declaration whose receiver is not a `struct`/`enum`
 /// declared in this module (ADR-0021, ADR-0005): methods attach only
 /// to nominal types, in the module that declares the type.

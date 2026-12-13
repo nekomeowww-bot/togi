@@ -1,0 +1,69 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "effect Log {\n  fn log(message: String) -> ()\n}\nfn shout(m: String) -> String {\n  log(m)\n  m.toUpperCase()\n}\nfn run() -> Array<String> = handle ['a', 'b'].map(shout) {\n  log(message) => console.log('log {message}')\n}\nfn run2() -> Array<String> = handle ['c'].map(m => shout(m)) {\n  log(message) => console.log('log {message}')\n}\nfn run3() -> String = handle shout('d') {\n  return(x) => '{x}!'\n  log(message) => console.log('log {message}')\n}\nconsole.log(run(), run2(), run3())\nfn run4() -> String = handle 'e' |> shout {\n  log(message) => console.log('log {message}')\n}\nfn apply<e>(f: fn(String) -> String with e, x: String) -> String with e = f(x)\nfn run5() -> String = handle apply(shout, 'f') {\n  log(message) => console.log('log {message}')\n}\nconsole.log(run4(), run5())\n"
+input_file: crates/togi_codegen/tests/fixtures/run/effect_function_values.tg
+---
+## JavaScript
+
+function shout(m, $h) {
+  $h.Log.log(m);
+  return m.toUpperCase();
+}
+function run() {
+  {
+    const $h = { Log: { log: (message) => console.log(`log ${message}`) } };
+    return ['a', 'b'].map((_t0) => shout(_t0, $h));
+  }
+}
+function run2() {
+  {
+    const $h = { Log: { log: (message) => console.log(`log ${message}`) } };
+    return ['c'].map((m) => shout(m, $h));
+  }
+}
+function run3() {
+  let _t1;
+  {
+    const $h = { Log: { log: (message) => console.log(`log ${message}`) } };
+    _t1 = shout('d', $h);
+  }
+  return ((x) => `${x}!`)(_t1);
+}
+console.log(run(), run2(), run3());
+function run4() {
+  {
+    const $h = { Log: { log: (message) => console.log(`log ${message}`) } };
+    return shout('e', $h);
+  }
+}
+function apply(f, x, $h) {
+  return f(x, $h);
+}
+function run5() {
+  {
+    const $h = { Log: { log: (message) => console.log(`log ${message}`) } };
+    return apply((_t2) => shout(_t2, $h), 'f', $h);
+  }
+}
+console.log(run4(), run5());
+//# sourceMappingURL=effect_function_values.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+log a
+log b
+log c
+log d
+[ 'A', 'B' ] [ 'C' ] D!
+log e
+log f
+E F
+```
+
+stderr:
+```
+```

@@ -1,0 +1,8 @@
+export effect Log {
+  fn log(message: String) -> ()
+}
+
+export fn greet(name: String) -> String with Log {
+  log('hello {name}')
+  'hi {name}'
+}

@@ -33,6 +33,21 @@
 //!   inside the `try` block and catches the rejection (ADR-0013). A
 //!   `fn` or closure whose own body (not nested closures) contains an
 //!   await is emitted `async`; top-level awaits stay top-level.
+//! * **Effects.** `fn` operations emit by evidence passing (ADR-0007):
+//!   a function whose row contains a handled (non-native) effect or an
+//!   effect variable takes a trailing `$h` handlers parameter — an
+//!   object keyed by effect name, each value an object of operation
+//!   functions — performing `log(x)` emits `$h.Log.log(x)`, a call to
+//!   an effectful callee passes the current `$h`, and `handle` builds
+//!   `{ ...$h, Log: { log: (message) => … } }` in a block (clause
+//!   bodies run with the outer evidence). Closures defined where
+//!   evidence is in scope capture that variable lexically instead of
+//!   taking a parameter, so a closure handed to JavaScript keeps its
+//!   handlers (ADR-0016); closures defined with no evidence in scope
+//!   take the parameter. No runtime helpers (ADR-0014). The intended
+//!   `.d.ts` shape (emission is out of scope here): the trailing
+//!   parameter declared as
+//!   `handlers: { Log: { log(message: string): void } }`.
 
 use std::{
   collections::{BTreeMap, BTreeSet},
@@ -123,17 +138,11 @@ pub struct EmitOutput {
   pub source_map: Option<String>,
 }
 
-/// The `togi/unsupported` diagnostics for effect code this round
-/// checks but cannot yet emit: performing a non-native (`fn`)
-/// operation, using one as a value, and `handle` expressions
-/// (ADR-0007). Evidence passing is the next ticket: functions whose
-/// row contains a handled effect or an effect variable will take a
-/// trailing `$h` handlers parameter (`{ Log: { log(message) } }`,
-/// keyed by effect name), `handle` will build that object, and the
-/// `.d.ts` side will declare it as
-/// `handlers: { Log: { log(message: string): void } }`. Until then
-/// emission refuses while any of these exist; code whose only
-/// effects are the natives `Js`/`Async` emits exactly as before.
+/// The `togi/unsupported` diagnostics for effect code codegen still
+/// cannot emit: performing, valuing or handling a `ctl` operation
+/// (ADR-0016). `fn` operations and `handle` emit by evidence passing
+/// (ADR-0007, see the module docs), so they produce no diagnostics
+/// here; emission refuses while any of these exist.
 #[salsa::tracked(returns(clone), no_eq)]
 pub fn effect_codegen_diagnostics(
   db: &dyn Db,
@@ -218,6 +227,10 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
     decode_temps: BTreeMap::new(),
     guard_paths: BTreeMap::new(),
     guard_depth: 0,
+    evidence: None,
+    callee: None,
+    handle_effects: BTreeMap::new(),
+    operation_arities: BTreeMap::new(),
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
@@ -229,12 +242,15 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
         let saved = std::mem::replace(&mut emitter.scopes[0], emitter.final_module_scope.clone());
         emitter.set_resolved(db, file, fn_item.id);
         let with = togi_hir::function_body_with_source_map(db, file, fn_item.id);
+        let needs_evidence =
+          row_needs_evidence(&togi_types::fn_effect_row(db, package, file, fn_item.id));
         let statement = emitter.lower_function(
           fn_item,
           &tree.tree,
           &with.body,
           &with.source_map,
           &tree.source_map,
+          needs_evidence,
         );
         emitter.scopes[0] = saved;
         statements.push(statement);
@@ -1018,6 +1034,31 @@ struct SpecialParts<'a> {
   span: Span,
 }
 
+/// The parts of a method call lowering, bundled for the helpers.
+#[derive(Clone, Copy)]
+struct MethodCallParts<'a> {
+  /// The callee expression (its type decides the evidence argument).
+  callee_id: ExprId,
+  /// The resolved method call.
+  call: &'a togi_types::MethodCall,
+  /// The written arguments.
+  args: &'a [CallArg],
+  span: Span,
+}
+
+/// The parts of a `handle` lowering, bundled for the helpers.
+#[derive(Clone, Copy)]
+struct HandleParts<'a> {
+  /// The `handle` expression itself (its clause effects key it).
+  id: ExprId,
+  /// The handled expression.
+  expr: ExprId,
+  /// The handler clauses, in order.
+  clauses: &'a [togi_hir::HandlerClause],
+  /// Where the handled value goes.
+  target: &'a ValueTarget,
+}
+
 /// The parts of a constructor call lowering, bundled for the helpers.
 #[derive(Clone, Copy)]
 struct ConstructParts<'a> {
@@ -1047,6 +1088,13 @@ enum PathSeg {
   /// shifting a `togi.none:n` marker down one level (or to
   /// `undefined` at level 1) when `T` may be empty.
   DecodeOption(togi_types::Type),
+}
+
+/// Whether an effect row needs evidence passing (ADR-0007): it
+/// contains a handled (non-native) effect or an effect variable.
+/// Natives (`Async`/`Js`) have no evidence.
+fn row_needs_evidence(row: &togi_types::EffectRow) -> bool {
+  row.effects.iter().any(|app| !app.is_native()) || !row.vars.is_empty()
 }
 
 struct Emitter<'a> {
@@ -1114,6 +1162,25 @@ struct Emitter<'a> {
   /// `let`, match arm, closure parameter, …) suppresses substitution
   /// for that name.
   guard_depth: usize,
+  /// The evidence variable (`$h`, `$h1`, …) in scope for the code
+  /// being lowered, if any: a function's trailing `$h` parameter, a
+  /// `handle` block's handlers constant, or the variable those
+  /// shadow. `None` at module top level and inside a function whose
+  /// row needs no evidence. Saved and restored around every function
+  /// boundary and `handle` (clause bodies keep the outer evidence).
+  evidence: Option<String>,
+  /// The callee being lowered at a call site: a function name there
+  /// receives the evidence as a trailing argument, so it is not
+  /// wrapped like a function value (see `evidence_bound_value`).
+  callee: Option<ExprId>,
+  /// Resolved operation-clause effects per `handle` of the current
+  /// body (see `BodyTypes::handle_effects`), by arena index.
+  handle_effects: BTreeMap<u32, Vec<(String, String)>>,
+  /// Declared parameter counts of the effect operations the current
+  /// body names, by expression arena index: an operation used as a
+  /// value with no evidence in scope becomes a forwarding arrow
+  /// over exactly these parameters plus `$h`.
+  operation_arities: BTreeMap<u32, usize>,
 }
 
 impl<'a> Emitter<'a> {
@@ -1186,6 +1253,33 @@ impl<'a> Emitter<'a> {
       .iter()
       .map(|(id, value)| (id.0, value.clone()))
       .collect();
+    self.handle_effects = types
+      .handle_effects
+      .iter()
+      .map(|(id, effects)| (id.0, effects.clone()))
+      .collect();
+    // Declared arities of the operations this body names, for
+    // operation values lowered with no evidence in scope.
+    self.operation_arities = BTreeMap::new();
+    let mut arity_cache: BTreeMap<(String, u32, String), Option<usize>> = BTreeMap::new();
+    for (index, resolved) in &self.expr_resolved {
+      let ResolvedExpr::Operation(target) = resolved else {
+        continue;
+      };
+      let key = (target.module.clone(), target.item, target.operation.clone());
+      let arity = arity_cache.entry(key).or_insert_with(|| {
+        let origin = togi_db::package_file(db, self.package, target.module.clone())?;
+        let decl = togi_types::effect_decl(db, self.package, origin, togi_hir::ItemId(target.item));
+        decl
+          .operations
+          .iter()
+          .find(|operation| operation.name == target.operation)
+          .map(|operation| operation.params.len())
+      });
+      if let Some(arity) = arity {
+        self.operation_arities.insert(*index, *arity);
+      }
+    }
   }
 
   /// The constructor target `id` was classified as, if any.
@@ -1528,6 +1622,129 @@ impl<'a> Emitter<'a> {
         return candidate;
       }
     }
+  }
+
+  /// The next evidence variable name after `base` (`$h` for none,
+  /// `$h1` after `$h`, and so on), skipping every name the user wrote
+  /// and every name already declared in an enclosing scope.
+  fn evidence_name_after(&self, base: Option<&str>) -> String {
+    let mut suffix = base.map_or(0_u32, |current| {
+      current
+        .strip_prefix("$h")
+        .and_then(|digits| digits.parse::<u32>().ok())
+        .map_or(1, |n| n + 1)
+    });
+    loop {
+      let candidate = if suffix == 0 {
+        "$h".to_owned()
+      } else {
+        format!("$h{suffix}")
+      };
+      let taken = self.all_user_names.contains(&candidate)
+        || self
+          .scopes
+          .iter()
+          .any(|scope| scope.js_names.contains(&candidate));
+      if !taken && Some(candidate.as_str()) != base {
+        return candidate;
+      }
+      suffix += 1;
+    }
+  }
+
+  /// Whether `id`'s (pruned) type is a function whose row contains
+  /// a handled effect or an effect variable.
+  fn expr_needs_evidence(&self, id: ExprId) -> bool {
+    self
+      .expr_types
+      .get(&id.0)
+      .and_then(togi_types::Type::effect_row)
+      .is_some_and(|row| row_needs_evidence(&row))
+  }
+
+  /// Whether the function `id` names needs the evidence argument at
+  /// a call: its (pruned) type's row contains a handled effect or an
+  /// effect variable. Operation callees are excluded — performing
+  /// one is the `$h.Effect.op(…)` member call itself, which takes no
+  /// trailing argument.
+  fn callee_needs_evidence(&self, id: ExprId) -> bool {
+    !matches!(
+      self.expr_resolved.get(&id.0),
+      Some(ResolvedExpr::Operation(_))
+    ) && self.expr_needs_evidence(id)
+  }
+
+  /// The current evidence variable as an expression, or `undefined`
+  /// where none is in scope (a checked program performs no effect
+  /// there, so a callee that ignores the argument stays correct).
+  fn evidence_argument(&self, span: Span) -> Expression<'a> {
+    self.evidence.as_ref().map_or_else(
+      || self.undefined_expr(span),
+      |name| self.ident_expr(span, name),
+    )
+  }
+
+  /// Appends the evidence argument to a lowered argument list when
+  /// the callee needs it.
+  fn append_evidence_argument(
+    &self,
+    span: Span,
+    arguments: &mut ArenaVec<'a, Argument<'a>>,
+    needs: bool,
+  ) {
+    if needs {
+      let argument = self.evidence_argument(span);
+      arguments.push(Argument::from(argument));
+    }
+  }
+
+  /// `$evidence.Effect.operation` as a member expression.
+  fn operation_member_expr(
+    &self,
+    span: Span,
+    target: &togi_hir::OperationTarget,
+    evidence: &str,
+  ) -> Expression<'a> {
+    let effect = self.member_expr(span, self.ident_expr(span, evidence), &target.effect);
+    self.member_expr(span, effect, &target.operation)
+  }
+
+  /// An effect operation as a value: the handler function itself
+  /// (`$h.Log.log`) where evidence is in scope; with none in scope,
+  /// a forwarding arrow over the operation's parameters plus a
+  /// trailing `$h` parameter, so a later effectful call can supply
+  /// the evidence.
+  fn operation_expr(
+    &mut self,
+    span: Span,
+    id: ExprId,
+    target: &togi_hir::OperationTarget,
+  ) -> Expression<'a> {
+    if let Some(evidence) = self.evidence.clone() {
+      return self.operation_member_expr(span, target, &evidence);
+    }
+    let Some(&arity) = self.operation_arities.get(&id.0) else {
+      return self.operation_member_expr(span, target, "$h");
+    };
+    let mut names: Vec<String> = (0 .. arity).map(|_| self.fresh_temp()).collect();
+    let evidence = self.evidence_name_after(None);
+    names.push(evidence.clone());
+    let formal = self.formal_params(&names, &[], span);
+    let arguments: Vec<Expression<'a>> = names[.. arity]
+      .iter()
+      .map(|name| self.ident_expr(span, name))
+      .collect();
+    let callee = self.operation_member_expr(span, target, &evidence);
+    let call = self.call_expr(span, callee, arguments);
+    Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      formal,
+      None,
+      ArrowFunctionBody::from(call),
+      &self.builder,
+    )
   }
 
   /// Pushes the scope owning a new JavaScript block (the caller wraps
@@ -1977,7 +2194,10 @@ impl<'a> Emitter<'a> {
   /// destructuring pattern is emitted as one (and its synthetic
   /// prologue `let` in `statements` is reported in the returned
   /// skip set); every other parameter binds its (possibly fresh
-  /// `$param<index>`) name plainly and keeps the prologue.
+  /// `$param<index>`) name plainly and keeps the prologue. When
+  /// `evidence_param` is given, it is appended as a trailing plain
+  /// parameter and reserved in the current scope (evidence passing,
+  /// ADR-0007).
   fn bind_and_formal_params(
     &mut self,
     params: &[Param],
@@ -1985,6 +2205,7 @@ impl<'a> Emitter<'a> {
     fallback: Span,
     body: &Body,
     statements: &[HirStatement],
+    evidence_param: Option<&str>,
   ) -> (
     oxc_allocator::ArenaBox<'a, FormalParameters<'a>>,
     BTreeSet<usize>,
@@ -2009,6 +2230,14 @@ impl<'a> Emitter<'a> {
         BindingPattern::new_binding_identifier(param_span, self.ident(&js), &self.builder)
       };
       formal.push(FormalParameter::new_plain(fallback, binding, &self.builder));
+    }
+    if let Some(evidence) = evidence_param {
+      let binding =
+        BindingPattern::new_binding_identifier(fallback, self.ident(evidence), &self.builder);
+      formal.push(FormalParameter::new_plain(fallback, binding, &self.builder));
+      if let Some(scope) = self.scopes.last_mut() {
+        scope.js_names.insert(evidence.to_owned());
+      }
     }
     let mut skip = BTreeSet::new();
     if !converted.is_empty() {
@@ -2040,9 +2269,14 @@ impl<'a> Emitter<'a> {
     body: &Body,
     map: &BodySourceMap,
     tree_map: &ModuleItemTreeSourceMap,
+    needs_evidence: bool,
   ) -> Statement<'a> {
     let item_map = tree_map.item(item.id);
     let span = span_of(item_map.range);
+    // A module-level function (methods included) cannot capture
+    // evidence lexically (there is none at module scope), so an
+    // effectful row takes the trailing `$h` parameter (ADR-0007).
+    let evidence_param = needs_evidence.then(|| self.evidence_name_after(None));
     self.push_scope();
     let (params, skip) = self.bind_and_formal_params(
       &body.params,
@@ -2050,7 +2284,10 @@ impl<'a> Emitter<'a> {
       span,
       body,
       &body.statements,
+      evidence_param.as_deref(),
     );
+    let saved_evidence = self.evidence.clone();
+    self.evidence = evidence_param;
     let mut statements = Vec::new();
     self.emit_body_contents(
       body,
@@ -2060,6 +2297,7 @@ impl<'a> Emitter<'a> {
       &skip,
       &mut statements,
     );
+    self.evidence = saved_evidence;
     self.pop_scope();
     let function_body = self.function_body_boxed(span, statements);
     let id = oxc_ast::ast::BindingIdentifier::new(
@@ -2162,6 +2400,34 @@ impl<'a> Emitter<'a> {
     self.ident_expr(span, js_name)
   }
 
+  /// Whether `imported` from the `.tg` module `source` names an
+  /// effect operation (following re-exports to its declaring effect):
+  /// operations are togi-level values with no JavaScript export —
+  /// performing one is `$h.Effect.op(…)`, never a call of an imported
+  /// binding — so import and re-export specifiers naming them are
+  /// erased like type-only names.
+  fn export_is_operation(&self, db: &dyn Db, source: &str, imported: &str) -> bool {
+    let Some(target_path) = togi_hir::resolve_togi_specifier(&self.from_path, source) else {
+      return false;
+    };
+    let Some(target) = togi_db::package_file(db, self.package, target_path) else {
+      return false;
+    };
+    let Some((origin_file, origin_name)) = togi_types::signatures::export_origin(
+      db,
+      self.package,
+      target,
+      imported,
+      &mut BTreeSet::new(),
+    ) else {
+      return false;
+    };
+    let tree = togi_hir::module_item_tree(db, origin_file);
+    tree.items.iter().any(|item| {
+      matches!(item, Item::Effect(effect) if effect.operations.iter().any(|operation| operation.name == origin_name))
+    })
+  }
+
   /// `import … from '…'`: relative `.tg` specifiers rewritten to `.js`,
   /// everything else passed through (ADR-0031). A binding of a `.tg`
   /// module is kept only when it names a JavaScript value there and is
@@ -2188,7 +2454,9 @@ impl<'a> Emitter<'a> {
         (Some(exports), togi_hir::ImportBindingKind::Default) =>
           exports.exports_value("default") && self.used_names.contains(&binding.local),
         (Some(exports), togi_hir::ImportBindingKind::Named) =>
-          exports.exports_value(&binding.imported) && self.used_names.contains(&binding.local),
+          exports.exports_value(&binding.imported)
+            && self.used_names.contains(&binding.local)
+            && !self.export_is_operation(db, source, &binding.imported),
       };
       if !keep {
         continue;
@@ -2244,6 +2512,16 @@ impl<'a> Emitter<'a> {
         Item::Struct(item) if item.name == name => return false,
         Item::Enum(item) if item.name == name => return false,
         Item::TypeAlias(item) if item.name == name => return false,
+        // An operation name carries no JavaScript value either (see
+        // `export_is_operation`).
+        Item::Effect(item)
+          if item
+            .operations
+            .iter()
+            .any(|operation| operation.name == name) =>
+        {
+          return false;
+        },
         Item::Function(item) if item.name == name || item.js_name() == name => return true,
         Item::Import(item) =>
           for binding in &item.bindings {
@@ -2256,7 +2534,9 @@ impl<'a> Emitter<'a> {
                 .is_none_or(|exports| match binding.kind {
                   togi_hir::ImportBindingKind::Namespace => true,
                   togi_hir::ImportBindingKind::Default => exports.exports_value("default"),
-                  togi_hir::ImportBindingKind::Named => exports.exports_value(&binding.imported),
+                  togi_hir::ImportBindingKind::Named =>
+                    exports.exports_value(&binding.imported)
+                      && !self.export_is_operation(db, source, &binding.imported),
                 });
             }
           },
@@ -2303,7 +2583,11 @@ impl<'a> Emitter<'a> {
         self.module_export_name(spec_span, &js)
       } else {
         if let Some(exports) = &target_exports
-          && !exports.exports_value(&specifier.name)
+          && (!exports.exports_value(&specifier.name)
+            || item
+              .source
+              .as_deref()
+              .is_some_and(|source| self.export_is_operation(db, source, &specifier.name)))
         {
           continue;
         }
@@ -2517,6 +2801,19 @@ impl<'a> Emitter<'a> {
             self.emit_block_contents(body, map, id, sink, ValueTarget::Return);
             self.pop_scope();
           },
+          Expr::Handle { expr, clauses } => {
+            self.lower_handle_to(
+              HandleParts {
+                id,
+                expr,
+                clauses: &clauses,
+                target: &ValueTarget::Return,
+              },
+              body,
+              map,
+              sink,
+            );
+          },
           _ => {
             let value = self.lower_expr(body, map, id, sink);
             sink.push(Statement::new_return_statement(
@@ -2532,6 +2829,10 @@ impl<'a> Emitter<'a> {
 
   /// Evaluates `id` and assigns the result to the already-declared
   /// JavaScript variable `target`, flattening conditionals into `sink`.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per flattening expression kind, mirroring emit_value_to"
+  )]
   fn assign_expr_to(
     &mut self,
     id: ExprId,
@@ -2592,6 +2893,20 @@ impl<'a> Emitter<'a> {
         self.push_inline_scope();
         self.emit_block_contents(body, map, id, sink, ValueTarget::assign(target));
         self.pop_scope();
+      },
+      Expr::Handle { expr, clauses } => {
+        let target = ValueTarget::assign(target);
+        self.lower_handle_to(
+          HandleParts {
+            id,
+            expr,
+            clauses: &clauses,
+            target: &target,
+          },
+          body,
+          map,
+          sink,
+        );
       },
       // `.try` and `?` write their result straight to `target` (the
       // caller declared it), instead of producing their own temporary
@@ -2781,6 +3096,19 @@ impl<'a> Emitter<'a> {
         self.push_inline_scope();
         self.emit_block_contents(body, map, id, sink, ValueTarget::Discard);
         self.pop_scope();
+      },
+      Expr::Handle { expr, clauses } => {
+        self.lower_handle_to(
+          HandleParts {
+            id,
+            expr,
+            clauses: &clauses,
+            target: &ValueTarget::Discard,
+          },
+          body,
+          map,
+          sink,
+        );
       },
       // As statements, `.try`/`?` need no result expression statement
       // after their own statements (`_t;` would say nothing).
@@ -6182,12 +6510,28 @@ impl<'a> Emitter<'a> {
       .closure_param_ranges
       .get(id.index())
       .map_or(&[][..], Vec::as_slice);
+    // Like an arrow: capture the evidence in scope when there is
+    // one, otherwise take the trailing `$h` parameter (ADR-0007).
+    let needs_evidence = self.expr_needs_evidence(id);
+    let evidence_param =
+      (needs_evidence && self.evidence.is_none()).then(|| self.evidence_name_after(None));
     self.push_scope();
     let block_statements: &[HirStatement] = match body.expr(closure_body) {
       Expr::Block { statements, .. } => statements,
       _ => &[],
     };
-    let (formal, skip) = self.bind_and_formal_params(&params, ranges, span, body, block_statements);
+    let (formal, skip) = self.bind_and_formal_params(
+      &params,
+      ranges,
+      span,
+      body,
+      block_statements,
+      evidence_param.as_deref(),
+    );
+    let saved_evidence = self.evidence.clone();
+    if let Some(evidence) = &evidence_param {
+      self.evidence = Some(evidence.clone());
+    }
     let mut inner = Vec::new();
     if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
@@ -6198,6 +6542,7 @@ impl<'a> Emitter<'a> {
       // from each branch instead of assigning a temporary first.
       self.emit_value_to(closure_body, ValueTarget::Return, body, map, &mut inner);
     }
+    self.evidence = saved_evidence;
     self.pop_scope();
     let function_body = self.function_body_boxed(span, inner);
     let binding = oxc_ast::ast::BindingIdentifier::new(span, self.ident(&js_name), &self.builder);
@@ -6218,25 +6563,36 @@ impl<'a> Emitter<'a> {
     sink.push(Statement::from(declaration));
   }
 
-  fn lower_closure(
+  /// A closure over `params`/`closure_body`: the shared arrow
+  /// lowering for arrows and handler clauses. `evidence_param`, when
+  /// given, is the trailing `$h` parameter and the evidence in
+  /// scope inside the body; otherwise the enclosing evidence (if
+  /// any) is captured lexically.
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the arrow parts bundled like the other lowering helpers"
+  )]
+  fn lower_arrow(
     &mut self,
     body: &Body,
     map: &BodySourceMap,
-    id: ExprId,
+    span: Span,
     params: &[Param],
     closure_body: ExprId,
+    ranges: &[TextRange],
+    evidence_param: Option<&str>,
   ) -> Expression<'a> {
-    let span = span_of(map.expr_range(id));
-    let ranges = map
-      .closure_param_ranges
-      .get(id.index())
-      .map_or(&[][..], Vec::as_slice);
     self.push_scope();
     let block_statements: &[HirStatement] = match body.expr(closure_body) {
       Expr::Block { statements, .. } => statements,
       _ => &[],
     };
-    let (formal, skip) = self.bind_and_formal_params(params, ranges, span, body, block_statements);
+    let (formal, skip) =
+      self.bind_and_formal_params(params, ranges, span, body, block_statements, evidence_param);
+    let saved_evidence = self.evidence.clone();
+    if let Some(evidence) = evidence_param {
+      self.evidence = Some(evidence.to_owned());
+    }
     let mut inner = Vec::new();
     let arrow_body = if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
@@ -6275,6 +6631,7 @@ impl<'a> Emitter<'a> {
         ArrowFunctionBody::FunctionBody(self.function_body_boxed(return_span, inner))
       }
     };
+    self.evidence = saved_evidence;
     self.pop_scope();
     Expression::new_arrow_function_expression(
       span,
@@ -6285,6 +6642,205 @@ impl<'a> Emitter<'a> {
       arrow_body,
       &self.builder,
     )
+  }
+
+  /// An arrow closure (ADR-0008): where its row needs evidence and
+  /// an evidence variable is in scope at the definition, it captures
+  /// that variable lexically — so a closure handed to JavaScript
+  /// (`.map`, a callback) keeps the handlers in scope when it was
+  /// created (ADR-0016), and JavaScript's own call arguments never
+  /// land in a `$h` parameter. With no evidence in scope it takes
+  /// the trailing `$h` parameter instead (ADR-0007).
+  fn lower_closure(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    id: ExprId,
+    params: &[Param],
+    closure_body: ExprId,
+  ) -> Expression<'a> {
+    let span = span_of(map.expr_range(id));
+    let ranges = map
+      .closure_param_ranges
+      .get(id.index())
+      .map_or(&[][..], Vec::as_slice);
+    let evidence_param = (self.expr_needs_evidence(id) && self.evidence.is_none())
+      .then(|| self.evidence_name_after(None));
+    self.lower_arrow(
+      body,
+      map,
+      span,
+      params,
+      closure_body,
+      ranges,
+      evidence_param.as_deref(),
+    )
+  }
+
+  /// A handler clause (`op(params) => body`, or the `return` clause)
+  /// as a plain arrow: it always runs with the evidence in scope at
+  /// the `handle` (the outer evidence), captured lexically.
+  fn lower_clause_arrow(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    span: Span,
+    params: &[Param],
+    clause_body: ExprId,
+  ) -> Expression<'a> {
+    self.lower_arrow(body, map, span, params, clause_body, &[], None)
+  }
+
+  /// The handlers object a `handle` builds: the outer evidence
+  /// spread (when there is one), then one `{ Page: { op: arrow } }`
+  /// entry per handled effect, clauses grouped by effect name in
+  /// first-appearance order. Clause arrows are lowered with the
+  /// outer evidence in scope, so clause bodies run as ordinary
+  /// enclosing code (ADR-0007).
+  fn handlers_object(
+    &mut self,
+    span: Span,
+    clauses: &[togi_hir::HandlerClause],
+    clause_effects: &[(String, String)],
+    body: &Body,
+    map: &BodySourceMap,
+  ) -> Expression<'a> {
+    let mut properties = ArenaVec::new_in(&self.builder);
+    if let Some(evidence) = &self.evidence {
+      let spread = self.ident_expr(span, evidence);
+      properties.push(ObjectPropertyKind::SpreadProperty(SpreadElement::boxed(
+        span,
+        spread,
+        &self.builder,
+      )));
+    }
+    let mut groups: Vec<(String, Vec<(String, Expression<'a>)>)> = Vec::new();
+    let mut effects = clause_effects.iter();
+    for clause in clauses {
+      let togi_hir::HandlerClause::Operation {
+        name,
+        params,
+        body: clause_body,
+      } = clause
+      else {
+        continue;
+      };
+      let Some((effect, _)) = effects.next() else {
+        continue;
+      };
+      let arrow = self.lower_clause_arrow(body, map, span, params, *clause_body);
+      let group_index = groups
+        .iter()
+        .position(|(seen, _)| seen == effect)
+        .unwrap_or_else(|| {
+          groups.push((effect.clone(), Vec::new()));
+          groups.len() - 1
+        });
+      groups[group_index].1.push((name.clone(), arrow));
+    }
+    for (effect, operations) in groups {
+      let mut op_properties = ArenaVec::new_in(&self.builder);
+      for (operation, arrow) in operations {
+        op_properties.push(self.field_property(span, &operation, arrow));
+      }
+      let object = Expression::new_object_expression(span, op_properties, &self.builder);
+      properties.push(self.field_property(span, &effect, object));
+    }
+    Expression::new_object_expression(span, properties, &self.builder)
+  }
+
+  /// A `handle` expression lowered for `target` (ADR-0007): a block
+  /// declaring the new evidence (`const $h1 = { ...$h, Log: { … } }`,
+  /// or just the new object with no outer evidence), the handled
+  /// expression evaluated inside it with that evidence, then — when
+  /// a `return(x) => …` clause is written — its arrow applied to
+  /// the result with the outer evidence restored. Without a return
+  /// clause the handled value goes straight to the target, in tail
+  /// position returning from inside the block.
+  fn lower_handle_to(
+    &mut self,
+    parts: HandleParts<'_>,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let HandleParts {
+      id,
+      expr,
+      clauses,
+      target,
+    } = parts;
+    let span = span_of(map.expr_range(id));
+    let outer_evidence = self.evidence.clone();
+    let clause_effects = self.handle_effects.get(&id.0).cloned().unwrap_or_default();
+    let return_clause = clauses.iter().find_map(|clause| match clause {
+      togi_hir::HandlerClause::Return { params, body } => Some((params.clone(), *body)),
+      togi_hir::HandlerClause::Operation { .. } => None,
+    });
+    // Built first, with the outer evidence in scope: the clause
+    // arrows capture it lexically from the enclosing scope.
+    let object = self.handlers_object(span, clauses, &clause_effects, body, map);
+    let new_evidence = self.evidence_name_after(outer_evidence.as_deref());
+    let mut block: Vec<Statement<'a>> = vec![self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &new_evidence,
+      Some(object),
+    )];
+    let temp = return_clause.as_ref().map(|_| self.fresh_temp());
+    self.push_scope();
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.js_names.insert(new_evidence.clone());
+    }
+    let saved_evidence = self.evidence.clone();
+    self.evidence = Some(new_evidence);
+    if let Some(temp) = &temp {
+      self.assign_expr_to(expr, temp, body, map, &mut block);
+    } else {
+      match target {
+        ValueTarget::Assign(name) => {
+          let name = name.clone();
+          self.assign_expr_to(expr, &name, body, map, &mut block);
+        },
+        ValueTarget::Return => {
+          self.emit_value_to(expr, ValueTarget::Return, body, map, &mut block);
+        },
+        ValueTarget::Discard => {
+          self.lower_expr_statement_into(expr, body, map, &mut block);
+        },
+      }
+    }
+    self.evidence = saved_evidence;
+    self.pop_scope();
+    // The return-clause temporary is declared outside the block:
+    // the clause arrow is applied after the block ends.
+    if let Some(temp) = &temp {
+      sink.push(self.declare_temp(span, temp));
+    }
+    sink.push(self.block_statement(span, block));
+    if let (Some((params, clause_body)), Some(temp)) = (return_clause, temp) {
+      let arrow = self.lower_clause_arrow(body, map, span, &params, clause_body);
+      let mut arguments = ArenaVec::new_in(&self.builder);
+      arguments.push(Argument::from(self.ident_expr(span, &temp)));
+      let applied =
+        Expression::new_call_expression(span, arrow, None, arguments, false, &self.builder);
+      match target {
+        ValueTarget::Assign(name) => {
+          let name = name.clone();
+          sink.push(self.assign_to(span, &name, applied));
+        },
+        ValueTarget::Return => {
+          sink.push(Statement::new_return_statement(
+            span,
+            Some(applied),
+            &self.builder,
+          ));
+        },
+        ValueTarget::Discard => {
+          sink.push(self.expr_statement(span, applied));
+        },
+      }
+    }
   }
 
   fn lower_args(
@@ -6391,15 +6947,39 @@ impl<'a> Emitter<'a> {
           sink,
         );
       }
-      let callee = self.lower_expr(body, map, callee, sink);
+      // A method call in pipe position goes through the same
+      // `Type$name(receiver, …)` lowering as a direct call, with the
+      // piped value as its first explicit argument.
+      if let Some(call) = self.method_calls.get(&right.0).cloned() {
+        let mut all_args = vec![CallArg::Positional(left)];
+        all_args.extend(args);
+        return self.lower_method_call(
+          MethodCallParts {
+            callee_id: callee,
+            call: &call,
+            args: &all_args,
+            span,
+          },
+          body,
+          map,
+          sink,
+        );
+      }
+      let saved_callee = self.callee.replace(callee);
+      let lowered_callee = self.lower_expr(body, map, callee, sink);
+      self.callee = saved_callee;
       let first = self.lower_expr(body, map, left, sink);
-      let arguments = self.lower_call_args(body, map, &args, sink, Some(first));
-      Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
+      let mut arguments = self.lower_call_args(body, map, &args, sink, Some(first));
+      self.append_evidence_argument(span, &mut arguments, self.callee_needs_evidence(callee));
+      Expression::new_call_expression(span, lowered_callee, None, arguments, false, &self.builder)
     } else {
-      let callee = self.lower_expr(body, map, right, sink);
+      let saved_callee = self.callee.replace(right);
+      let lowered_callee = self.lower_expr(body, map, right, sink);
+      self.callee = saved_callee;
       let first = self.lower_expr(body, map, left, sink);
-      let arguments = self.lower_args(body, map, &[], sink, Some(first));
-      Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
+      let mut arguments = self.lower_args(body, map, &[], sink, Some(first));
+      self.append_evidence_argument(span, &mut arguments, self.callee_needs_evidence(right));
+      Expression::new_call_expression(span, lowered_callee, None, arguments, false, &self.builder)
     }
   }
 
@@ -7945,42 +8525,83 @@ impl<'a> Emitter<'a> {
   /// call (whose first written argument is the receiver already).
   fn lower_method_call(
     &mut self,
-    span: Span,
-    call: &togi_types::MethodCall,
-    args: &[CallArg],
+    parts: MethodCallParts<'_>,
     body: &Body,
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
+    let MethodCallParts {
+      callee_id,
+      call,
+      args,
+      span,
+    } = parts;
     let callee = self.method_fn_expr(span, &call.js_name, &call.module);
     let receiver = call
       .receiver
       .map(|object| self.lower_expr(body, map, object, sink));
-    let arguments = self.lower_call_args(body, map, args, sink, receiver);
+    let mut arguments = self.lower_call_args(body, map, args, sink, receiver);
+    self.append_evidence_argument(span, &mut arguments, self.callee_needs_evidence(callee_id));
     Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
   }
 
-  /// A bound method value (`shape.area`): an arrow forwarding its
-  /// arguments after the receiver, `(...theirs) => Type$name(shape, …)`.
+  /// A method used as a value: a bound member (`shape.area`) is an
+  /// arrow forwarding its arguments after the receiver,
+  /// `(...theirs) => Type$name(shape, …)`; a qualified path
+  /// (`Shape::area`) is the plain module-level function. When the
+  /// method's row needs evidence (ADR-0007), the forwarding arrow
+  /// also forwards the evidence in scope at this value — captured
+  /// lexically where there is some, or taken as a trailing `$h`
+  /// parameter where there is none — so a method value handed to
+  /// JavaScript keeps its handlers (ADR-0016).
   fn bound_method_value(
     &mut self,
     span: Span,
+    id: ExprId,
     value: &togi_types::MethodValue,
     body: &Body,
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
-    let Some(object) = value.receiver else {
+    let needs_evidence = self.expr_needs_evidence(id);
+    if value.receiver.is_none() && !(needs_evidence && self.evidence.is_some()) {
       return self.method_fn_expr(span, &value.js_name, &value.module);
+    }
+    let receiver = value
+      .receiver
+      .map(|object| self.lower_expr(body, map, object, sink));
+    // A qualified value's function type still carries `self` first;
+    // a bound receiver is already supplied, so only the explicit
+    // parameters remain.
+    let param_count = if value.receiver.is_none() {
+      self
+        .expr_types
+        .get(&id.0)
+        .map_or(value.arity, |ty| match ty.data() {
+          togi_types::TypeData::Function { params, .. } => params.len(),
+          _ => value.arity,
+        })
+    } else {
+      value.arity
     };
-    let receiver = self.lower_expr(body, map, object, sink);
-    let names: Vec<String> = (0 .. value.arity).map(|_| self.fresh_temp()).collect();
+    let mut names: Vec<String> = (0 .. param_count).map(|_| self.fresh_temp()).collect();
+    let evidence_param =
+      (needs_evidence && self.evidence.is_none()).then(|| self.evidence_name_after(None));
+    if let Some(evidence) = &evidence_param {
+      names.push(evidence.clone());
+    }
     let formal = self.formal_params(&names, &[], span);
     let callee = self.method_fn_expr(span, &value.js_name, &value.module);
     let mut arguments = ArenaVec::new_in(&self.builder);
-    arguments.push(Argument::from(receiver));
+    if let Some(receiver) = receiver {
+      arguments.push(Argument::from(receiver));
+    }
     for name in &names {
       arguments.push(Argument::from(self.ident_expr(span, name)));
+    }
+    if needs_evidence && evidence_param.is_none() {
+      let evidence = self.evidence_argument(span);
+      arguments.push(Argument::from(evidence));
     }
     let call = Expression::new_call_expression(span, callee, None, arguments, false, &self.builder);
     Expression::new_arrow_function_expression(
@@ -8031,7 +8652,17 @@ impl<'a> Emitter<'a> {
         sink,
       )
     } else if let Some(call) = self.method_calls.get(&id.0).cloned() {
-      self.lower_method_call(span, &call, args, body, map, sink)
+      self.lower_method_call(
+        MethodCallParts {
+          callee_id: callee,
+          call: &call,
+          args,
+          span,
+        },
+        body,
+        map,
+        sink,
+      )
     } else if let Some(Expr::Member { object, name }) = body.exprs.get(callee.index()).cloned()
       && self.intrinsic_calls.contains_key(&id.0)
     {
@@ -8064,9 +8695,12 @@ impl<'a> Emitter<'a> {
         )
         .expect("special member checked above")
     } else {
-      let callee = self.lower_expr(body, map, callee, sink);
-      let arguments = self.lower_call_args(body, map, args, sink, None);
-      Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
+      let saved_callee = self.callee.replace(callee);
+      let lowered_callee = self.lower_expr(body, map, callee, sink);
+      self.callee = saved_callee;
+      let mut arguments = self.lower_call_args(body, map, args, sink, None);
+      self.append_evidence_argument(span, &mut arguments, self.callee_needs_evidence(callee));
+      Expression::new_call_expression(span, lowered_callee, None, arguments, false, &self.builder)
     }
   }
 
@@ -8086,16 +8720,21 @@ impl<'a> Emitter<'a> {
     Some(self.path_expr(span, base, path))
   }
 
-  /// A bare name: a constructor value, a `panic`/`unreachable` throw, an
-  /// ordinary (possibly renamed) reference, or — inside a folding
-  /// guard — the pattern binding's access path.
+  /// A bare name: an effect operation (`log` — the handler function
+  /// in the evidence object), a constructor value, a
+  /// `panic`/`unreachable` throw, an ordinary (possibly renamed)
+  /// reference, or — inside a folding guard — the pattern binding's
+  /// access path.
   fn lower_name_expr(
-    &self,
+    &mut self,
     span: Span,
     id: ExprId,
     name: &str,
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
+    if let Some(ResolvedExpr::Operation(target)) = self.expr_resolved.get(&id.0).cloned() {
+      return self.operation_expr(span, id, &target);
+    }
     if let Some(kind) = self.never_kind_of(id) {
       sink.push(self.throw_statement(span, kind, None));
       return self.undefined_expr(span);
@@ -8105,12 +8744,52 @@ impl<'a> Emitter<'a> {
     {
       return path_expr;
     }
-    self.ctor_of_expr(id).cloned().map_or_else(
-      || {
-        let js = self.lookup(name);
-        self.ident_expr(span, &js)
-      },
-      |target| self.ctor_value(span, &target, Some(id)),
+    if let Some(target) = self.ctor_of_expr(id).cloned() {
+      return self.ctor_value(span, &target, Some(id));
+    }
+    let js = self.lookup(name);
+    let value = self.ident_expr(span, &js);
+    self.evidence_bound_value(span, id, value)
+  }
+
+  /// A function used as a value (not called here) whose row needs
+  /// evidence, where evidence is in scope: a forwarding arrow over its
+  /// declared parameters that appends the evidence,
+  /// `(a, b) => f(a, b, $h)`, so a function handed to JavaScript keeps
+  /// its handlers (ADR-0016) and `[].map(f)`'s extra index argument
+  /// never lands in the evidence slot. Otherwise the value unchanged.
+  fn evidence_bound_value(
+    &mut self,
+    span: Span,
+    id: ExprId,
+    value: Expression<'a>,
+  ) -> Expression<'a> {
+    if self.callee == Some(id) || self.evidence.is_none() || !self.expr_needs_evidence(id) {
+      return value;
+    }
+    let Some(param_count) = self.expr_types.get(&id.0).and_then(|ty| match ty.data() {
+      togi_types::TypeData::Function { params, .. } => Some(params.len()),
+      _ => None,
+    }) else {
+      return value;
+    };
+    let names: Vec<String> = (0 .. param_count).map(|_| self.fresh_temp()).collect();
+    let formal = self.formal_params(&names, &[], span);
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    for name in &names {
+      arguments.push(Argument::from(self.ident_expr(span, name)));
+    }
+    let evidence = self.evidence_argument(span);
+    arguments.push(Argument::from(evidence));
+    let call = Expression::new_call_expression(span, value, None, arguments, false, &self.builder);
+    Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      formal,
+      None,
+      ArrowFunctionBody::from(call),
+      &self.builder,
     )
   }
 
@@ -8167,14 +8846,22 @@ impl<'a> Emitter<'a> {
         Some(ResolvedExpr::Constructor(target)) => self.ctor_value(span, &target, Some(id)),
         Some(ResolvedExpr::Number(name)) => self.ident_expr(span, &name),
         // A qualified method value (`Shape::area`) is the plain
-        // module-level function.
-        Some(ResolvedExpr::Method(target)) =>
-          self.method_fn_expr(span, &target.js_name, &target.module),
+        // module-level function — or, when its row needs evidence
+        // and evidence is in scope here, a forwarding arrow that
+        // captures it (see `bound_method_value`).
+        Some(ResolvedExpr::Method(target)) => {
+          if let Some(value) = self.method_values.get(&id.0).cloned() {
+            self.bound_method_value(span, id, &value, body, map, sink)
+          } else {
+            self.method_fn_expr(span, &target.js_name, &target.module)
+          }
+        },
+        // A qualified operation (`Log::log`): the handler function
+        // in the evidence object.
+        Some(ResolvedExpr::Operation(target)) => self.operation_expr(span, id, &target),
         // Unclassified paths (and `Never`, which never applies to a `::`
-        // path) carry a diagnostic; emission never runs. An operation
-        // value likewise never reaches output (the codegen gate).
-        Some(ResolvedExpr::Never(_) | ResolvedExpr::Operation(_)) | None =>
-          Expression::new_null_literal(span, &self.builder),
+        // path) carry a diagnostic; emission never runs.
+        Some(ResolvedExpr::Never(_)) | None => Expression::new_null_literal(span, &self.builder),
       },
       Expr::StringLiteral(value) =>
         Expression::new_string_literal(span, self.alloc(&value), None, &self.builder),
@@ -8184,8 +8871,14 @@ impl<'a> Emitter<'a> {
         if let Some(target) = self.ctor_of_expr(id).cloned() {
           return self.ctor_value(span, &target, Some(id));
         }
+        // A member that resolution classified as an effect operation
+        // (`ns::Log::log` written with a member chain): the handler
+        // function in the evidence object, never a plain member read.
+        if let Some(ResolvedExpr::Operation(target)) = self.expr_resolved.get(&id.0).cloned() {
+          return self.operation_expr(span, id, &target);
+        }
         if let Some(value) = self.method_values.get(&id.0).cloned() {
-          return self.bound_method_value(span, &value, body, map, sink);
+          return self.bound_method_value(span, id, &value, body, map, sink);
         }
         let object_expr = self.lower_expr(body, map, object, sink);
         let property = IdentifierName::new(span, self.ident(&name), &self.builder);
@@ -8205,10 +8898,25 @@ impl<'a> Emitter<'a> {
         self.ident_expr(span, &temp)
       },
       Expr::Try(argument) => self.lower_try(argument, span, body, map, sink),
-      // Unreachable in practice: `handle` stops emission at the
-      // codegen gate (see `effect_codegen_diagnostics`); lowering the
-      // operand keeps this total without inventing semantics.
-      Expr::Handle { expr, .. } => self.lower_expr(body, map, expr, sink),
+      // A `handle` in expression position flattens like a block:
+      // its block writes a temporary, which is the value here.
+      Expr::Handle { expr, clauses } => {
+        let temp = self.fresh_temp();
+        sink.push(self.declare_temp(span, &temp));
+        let target = ValueTarget::assign(&temp);
+        self.lower_handle_to(
+          HandleParts {
+            id,
+            expr,
+            clauses: &clauses,
+            target: &target,
+          },
+          body,
+          map,
+          sink,
+        );
+        self.ident_expr(span, &temp)
+      },
       Expr::Propagate(argument) => self.lower_propagate(id, argument, span, body, map, sink),
       Expr::Await(argument) => self.lower_await(argument, span, body, map, sink),
       Expr::New { callee, args } => {

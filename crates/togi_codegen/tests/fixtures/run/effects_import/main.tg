@@ -1,0 +1,12 @@
+import { Log, greet, log } from './log.tg'
+
+fn announce() -> String with Log {
+  log('announcing')
+  greet('Ada')
+}
+
+console.log(handle announce() {
+  log(message) => {
+    console.log('imported: {message}')
+  }
+})

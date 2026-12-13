@@ -1,0 +1,43 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "--- log.tg\nexport effect Log {\n  fn log(message: String) -> ()\n}\n\nexport fn greet(name: String) -> String with Log {\n  log('hello {name}')\n  'hi {name}'\n}\n\n--- main.tg\nimport { Log, greet, log } from './log.tg'\n\nfn announce() -> String with Log {\n  log('announcing')\n  greet('Ada')\n}\n\nconsole.log(handle announce() {\n  log(message) => {\n    console.log('imported: {message}')\n  }\n})\n"
+---
+## log.tg → log.js
+
+export function greet(name, $h) {
+  $h.Log.log(`hello ${name}`);
+  return `hi ${name}`;
+}
+//# sourceMappingURL=log.js.map
+
+## main.tg → main.js
+
+import { greet } from './log.js';
+function announce($h) {
+  $h.Log.log('announcing');
+  return greet('Ada', $h);
+}
+let _t0;
+{
+  const $h = { Log: { log: (message) => {
+    return console.log(`imported: ${message}`);
+  } } };
+  _t0 = announce($h);
+}
+console.log(_t0);
+//# sourceMappingURL=main.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+imported: announcing
+imported: hello Ada
+hi Ada
+```
+
+stderr:
+```
+```

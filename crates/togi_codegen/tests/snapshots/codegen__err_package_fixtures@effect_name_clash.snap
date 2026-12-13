@@ -1,0 +1,16 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "--- a.tg\nexport effect Log {\n  fn log(message: String) -> ()\n}\n\n--- b.tg\nexport effect Log {\n  fn log(message: String) -> ()\n}\n\n--- main.tg\nimport * as a from './a.tg'\nimport * as b from './b.tg'\n\nfn both() {\n  a::Log::log('a')\n  b::Log::log('b')\n  'done'\n}\n"
+---
+## main.tg
+
+main.tg:6:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/effect-name-clash: two different effects are both named `Log` (`a.tg`, `b.tg`) in one row; handlers are keyed by effect name
+  
+    4 │ fn both() {
+    5 │   a::Log::log('a')
+  > 6 │   b::Log::log('b')
+      │   ^^^^^^^^^^^^^^^^
+    7 │   'done'
+    8 │ }

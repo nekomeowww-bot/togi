@@ -1,0 +1,203 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "effect Log {\n  fn log(message: String) -> ()\n}\n\neffect State<S> {\n  fn get() -> S\n  fn set(s: S) -> ()\n}\n\nfn greet(name: String) -> String with Log {\n  log('hello {name}')\n  'hi {name}'\n}\n\nfn qualified() -> String with Log {\n  Log::log('qualified')\n  'q'\n}\n\nfn innerLog() -> String with Log {\n  log('from-inner')\n  'done'\n}\n\nfn nested() -> String with Log + Js = handle innerLog() {\n  log(message) => {\n    console.log('inner {message}')\n  }\n}\n\nfn runTransformed() -> Result<String, String> with Js = handle greet('Cy') {\n  return(text) => Ok(text)\n  log(message) => {\n    console.log('T {message}')\n  }\n}\n\nfn apply<T, e>(action: fn(T) -> T with e, value: T) -> T with e = action(value)\n\nfn shoutAll(names: Array<String>) -> Array<String> with Log {\n  names.map(name => {\n    log('shout {name}')\n    name\n  })\n}\n\nfn withLocal() -> String with Log {\n  fn localLog(message: String) -> () with Log {\n    log(message)\n  }\n  localLog('inside')\n  'local done'\n}\n\nstruct Counter(start: Int)\n\nfn Counter::announce(self) -> Int with Log {\n  log('count {self.start}')\n  self.start\n}\n\nfn bump() -> Int with State<Int> {\n  let current = get()\n  let next = current + 1\n  set(next)\n  next\n}\n\nfn delayed(value: String) = new Promise(resolve => {\n  setTimeout(() => resolve(value), 1)\n})\n\nfn fetchAndLog(id: String) -> String with Log + Async + Js {\n  let value = delayed(id).await\n  log('fetched {value}')\n  value\n}\n\nconsole.log(handle greet('Ada') {\n  log(message) => {\n    console.log('LOG: {message}')\n  }\n})\n\nconsole.log(handle greet('Bo') {\n  log(message) => {\n    console.log('fake: {message}')\n  }\n})\n\nconsole.log(handle qualified() {\n  log(message) => {\n    console.log('Q: {message}')\n  }\n})\n\nconsole.log(handle nested() {\n  log(message) => {\n    console.log('outer {message}')\n  }\n})\n\nconsole.log(JSON.stringify(runTransformed()))\n\nconsole.log(handle apply(text => {\n  log(text)\n  text\n}, 'via-apply') {\n  log(message) => {\n    console.log('apply: {message}')\n  }\n})\n\nconsole.log(JSON.stringify(handle shoutAll(['Di', 'Ed']) {\n  log(message) => {\n    console.log('M {message}')\n  }\n}))\n\nconsole.log(handle withLocal() {\n  log(message) => {\n    console.log('local: {message}')\n  }\n})\n\nlet counter = Counter(start: 7)\nconsole.log(handle counter.announce() {\n  log(message) => {\n    console.log('method: {message}')\n  }\n})\n\nconsole.log(handle fetchAndLog('Fi').await {\n  log(message) => {\n    console.log('A {message}')\n  }\n})\n\nconsole.log(handle bump() {\n  get() => 41\n  set(s) => {\n    console.log('state set to {s}')\n  }\n})\n"
+input_file: crates/togi_codegen/tests/fixtures/run/effects.tg
+---
+## JavaScript
+
+function greet(name, $h) {
+  $h.Log.log(`hello ${name}`);
+  return `hi ${name}`;
+}
+function qualified($h) {
+  $h.Log.log('qualified');
+  return 'q';
+}
+function innerLog($h) {
+  $h.Log.log('from-inner');
+  return 'done';
+}
+function nested($h) {
+  {
+    const $h1 = {
+      ...$h,
+      Log: { log: (message) => {
+        return console.log(`inner ${message}`);
+      } }
+    };
+    return innerLog($h1);
+  }
+}
+function runTransformed() {
+  let _t0;
+  {
+    const $h = { Log: { log: (message) => {
+      return console.log(`T ${message}`);
+    } } };
+    _t0 = greet('Cy', $h);
+  }
+  return ((text) => ({
+    ok: true,
+    value: text
+  }))(_t0);
+}
+function apply(action, value, $h) {
+  return action(value, $h);
+}
+function shoutAll(names, $h) {
+  return names.map((name) => {
+    $h.Log.log(`shout ${name}`);
+    return name;
+  });
+}
+function withLocal($h) {
+  function localLog(message) {
+    return $h.Log.log(message);
+  }
+  localLog('inside', $h);
+  return 'local done';
+}
+function Counter$announce(self, $h) {
+  $h.Log.log(`count ${self.start}`);
+  return self.start;
+}
+function bump($h) {
+  const current = $h.State.get();
+  const next = current + 1;
+  $h.State.set(next);
+  return next;
+}
+function delayed(value) {
+  return new Promise((resolve) => {
+    return setTimeout(() => resolve(value), 1);
+  });
+}
+async function fetchAndLog(id, $h) {
+  const value = await delayed(id);
+  $h.Log.log(`fetched ${value}`);
+  return value;
+}
+let _t1;
+{
+  const $h = { Log: { log: (message) => {
+    return console.log(`LOG: ${message}`);
+  } } };
+  _t1 = greet('Ada', $h);
+}
+console.log(_t1);
+let _t2;
+{
+  const $h = { Log: { log: (message) => {
+    return console.log(`fake: ${message}`);
+  } } };
+  _t2 = greet('Bo', $h);
+}
+console.log(_t2);
+let _t3;
+{
+  const $h = { Log: { log: (message) => {
+    return console.log(`Q: ${message}`);
+  } } };
+  _t3 = qualified($h);
+}
+console.log(_t3);
+let _t4;
+{
+  const $h = { Log: { log: (message) => {
+    return console.log(`outer ${message}`);
+  } } };
+  _t4 = nested($h);
+}
+console.log(_t4);
+console.log(JSON.stringify(runTransformed()));
+let _t5;
+{
+  const $h = { Log: { log: (message) => {
+    return console.log(`apply: ${message}`);
+  } } };
+  _t5 = apply((text) => {
+    $h.Log.log(text);
+    return text;
+  }, 'via-apply', $h);
+}
+console.log(_t5);
+let _t6;
+{
+  const $h = { Log: { log: (message) => {
+    return console.log(`M ${message}`);
+  } } };
+  _t6 = shoutAll(['Di', 'Ed'], $h);
+}
+console.log(JSON.stringify(_t6));
+let _t7;
+{
+  const $h = { Log: { log: (message) => {
+    return console.log(`local: ${message}`);
+  } } };
+  _t7 = withLocal($h);
+}
+console.log(_t7);
+const counter = { start: 7 };
+let _t8;
+{
+  const $h = { Log: { log: (message) => {
+    return console.log(`method: ${message}`);
+  } } };
+  _t8 = Counter$announce(counter, $h);
+}
+console.log(_t8);
+let _t9;
+{
+  const $h = { Log: { log: (message) => {
+    return console.log(`A ${message}`);
+  } } };
+  _t9 = await fetchAndLog('Fi', $h);
+}
+console.log(_t9);
+let _t10;
+{
+  const $h = { State: {
+    get: () => 41,
+    set: (s) => {
+      return console.log(`state set to ${s}`);
+    }
+  } };
+  _t10 = bump($h);
+}
+console.log(_t10);
+//# sourceMappingURL=effects.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+LOG: hello Ada
+hi Ada
+fake: hello Bo
+hi Bo
+Q: qualified
+q
+inner from-inner
+done
+T hello Cy
+{"ok":true,"value":"hi Cy"}
+apply: via-apply
+via-apply
+M shout Di
+M shout Ed
+["Di","Ed"]
+local: inside
+local done
+method: count 7
+7
+A fetched Fi
+Fi
+state set to 42
+42
+```
+
+stderr:
+```
+```

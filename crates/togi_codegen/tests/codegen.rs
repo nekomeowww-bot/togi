@@ -618,12 +618,13 @@ fn brace_in_string_fix_compiles() {
   );
 }
 
-/// Effect code checks in this round but does not emit: performing a
-/// non-native operation or a `handle` is `togi/unsupported` at
-/// codegen, while code whose only effects are `Js`/`Async` emits
-/// exactly as before.
+/// `fn` operations and `handle` emit by evidence passing (`$h`
+/// trailing parameter, `$h.Log.log(…)` performs, `handle` blocks
+/// building the handlers object), while `ctl` operations stay
+/// `togi/unsupported` at codegen and code whose only effects are
+/// `Js`/`Async` emits exactly as before.
 #[test]
-fn effect_codegen_unsupported() {
+fn effect_codegen_evidence() {
   let path = Path::new("effects.tg");
   let handled = "\
 effect Log {
@@ -650,15 +651,43 @@ handle greet() {
   );
   let codegen_diagnostics = togi_codegen::effect_codegen_diagnostics(&db, package, file);
   assert!(
-    codegen_diagnostics
+    codegen_diagnostics.is_empty(),
+    "handled fn-operation code has no codegen effect diagnostics, got: {codegen_diagnostics:?}"
+  );
+  let code = togi_codegen::emit_js(&db, package, file)
+    .code
+    .expect("handled code must emit by evidence passing");
+  assert!(
+    code.contains("function greet($h)") && code.contains("$h.Log.log('hello')"),
+    "greet must take `$h` and perform through it, got:\n{code}"
+  );
+  assert!(
+    code.contains("const $h = { Log: { log: (message)") && code.contains("greet($h)"),
+    "handle must build the handlers object and pass it, got:\n{code}"
+  );
+
+  // A `ctl` operation is still unsupported: performing one is a
+  // type-stage `togi/unsupported` and a codegen-stage one alike.
+  let ctl = "\
+effect Abort {
+  ctl abort(reason: String) -> Never
+}
+
+fn fail() -> Never with Abort = abort('empty cart')
+";
+  let (db, package, file) = source_file(path, ctl);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
+  assert!(
+    diagnostics
       .iter()
       .any(|diagnostic| diagnostic.code() == "togi/unsupported"
-        && diagnostic.message().contains("handle")),
-    "handle must be unsupported at codegen, got: {codegen_diagnostics:?}"
+        && diagnostic.message().contains("ctl operations")),
+    "performing a ctl operation must be unsupported, got:\n{}",
+    rendered(&diagnostics, "effects.tg", ctl)
   );
   assert!(
     togi_codegen::emit_js(&db, package, file).code.is_none(),
-    "handle must not emit code yet"
+    "ctl code must not emit code"
   );
 
   let plain = "\

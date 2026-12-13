@@ -1250,10 +1250,10 @@ fn demo() = 1
 
 An effect is a capability a function needs from its caller, such
 as logging or waiting. A handler is code that supplies that
-capability. Effects are checked today (declarations, rows,
-inference, the `.await` rules and `handle` typing); emitting
-`fn` operations and `handle` is the next step, so a build that
-performs one reports `not supported yet` for now.
+capability. Effects are checked and emitted today: `fn`
+operations and `handle` compile by evidence passing (see below);
+only `ctl` operations are still reported as `not supported yet`
+when performed or handled.
 
 An effect declaration lists operations, in the type namespace.
 `fn` operations are plain functions in the handler; `ctl`
@@ -1264,21 +1264,33 @@ call ambiguous (qualify it). An effect alias names a whole row
 once, expanded where used. Effects may be generic. Effects in a
 row are joined with `+`, in rows and in aliases alike.
 
-```togi
-export effect Log {
+```togi build
+effect Log {
   fn log(message: String) -> ()
-}
-effect Abort {
-  ctl abort(reason: String) -> Never
 }
 effect State<S> {
   fn get() -> S
   fn set(s: S) -> ()
 }
-export effect App = Async + Js + Log
-fn send() with Abort + Log = abort('empty cart')
-fn retry<T, e>(action: fn() -> T with e) -> T with e = action()
+effect App = Async + Js + Log
+
+fn greet(name: String) -> String with Log {
+  log('hello {name}')
+  'hi {name}'
+}
+
+console.log(handle greet('Ada') {
+  log(message) => {
+    console.log('LOG: {message}')
+  }
+})
 ```
+
+A `ctl` operation is declared the same way, with `ctl` in place
+of `fn`; performing or handling one still reports
+`not supported yet`. A higher-order function propagates an
+effect variable from its parameter type, as in
+`fn retry<T, e>(action: fn() -> T with e) -> T with e`.
 
 A function type carries an effect row: `fn(T) -> U with e`. The
 empty row is pure, and a type written without `with` is pure —
@@ -1330,17 +1342,66 @@ and every operation of a handled effect must have a clause. A
 by default). The expression's row is its own row minus the
 handled effects, plus the clause bodies' rows: a handler clause
 that calls `console.log` performs `Js` in the enclosing
-function. `ctl` operations are declared and checked, but
-performing or handling one reports `not supported yet`.
+function. Clause bodies run with the handlers that were in scope
+at the `handle`, not the new ones, and a nested `handle` shadows
+the outer one for the effects it handles. `ctl` operations are
+declared and checked, but performing or handling one reports
+`not supported yet`.
 
-```togi
-fn run() = handle checkout() {
-  return(order) => Ok(order)
-  abort(reason) => Err(reason)
+```togi build
+effect Log {
+  fn log(message: String) -> ()
+}
+
+fn greet(name: String) -> String with Log {
+  log('hello {name}')
+  'hi {name}'
+}
+
+fn runTransformed() -> Result<String, String> with Js = handle greet('Cy') {
+  return(text) => Ok(text)
   log(message) => {
-    console.log(message)
+    console.log('T {message}')
   }
 }
+
+console.log(JSON.stringify(runTransformed()))
+```
+
+In the emitted JavaScript, a function whose row contains a
+handled effect (or an effect variable) takes one extra trailing
+parameter: a handlers object keyed by effect name, holding one
+object of operation functions per effect. Performing `log(x)`
+emits `$h.Log.log(x)`, a call to such a function passes the
+handlers object in scope, and `handle` builds the object —
+extending the one in scope — and runs its expression with it.
+Two different effects with the same name in one row are
+`togi/effect-name-clash`, because the object is keyed by name.
+Methods and local `fn`s follow the same rule. No `.d.ts` file
+is emitted yet; when one is, this parameter will be declared as
+`handlers: { Log: { log(message: string): void } }`.
+
+A closure captures the handlers in scope where it is created,
+so a closure handed to JavaScript keeps them when JavaScript
+calls it later:
+
+```togi build
+effect Log {
+  fn log(message: String) -> ()
+}
+
+fn shoutAll(names: Array<String>) -> Array<String> with Log {
+  names.map(name => {
+    log('shout {name}')
+    name
+  })
+}
+
+console.log(JSON.stringify(handle shoutAll(['Di', 'Ed']) {
+  log(message) => {
+    console.log('M {message}')
+  }
+}))
 ```
 
 ## `unsafe` and `as`
@@ -1470,7 +1531,7 @@ the form (usually with a diagnostic that shows the togi form).
 | Relative imports with `.tg` / `.tgx` / `.js` (in a package), package imports (`'react'`, `'node:fs/promises'`), namespace/default/side-effect imports, `export` declarations, `export default`, re-exports in a package | Compiles |
 | `#[tag('kind')]` on an enum; `unsafe { ... }` and `as` inside it; `//`, `/* ... */`, `/** ... */` comments | Compiles |
 | Methods (`fn Type::name(self)`) and associated functions (`fn Type::new(…)`) on `struct`/`enum` types, dot calls, qualified calls and method values | Compiles — a method is emitted as a module-level `Type$name` function (the methods of an exported type are exported under that name); a method must be declared in the module that declares its type, and only on a `struct`/`enum` (see Methods) |
-| Effect declarations, effect aliases, effect rows (`with Async + Log`), effect rows in function types, inference (private functions; exported functions must declare), native `Async`/`Js`, the `.await` rules, `handle` typing | Checked — performing `fn` operations and `handle` do not emit yet (build reports `togi/unsupported`); `ctl` operations report `togi/unsupported` when performed or handled |
+| Effect declarations, effect aliases, effect rows (`with Async + Log`), effect rows in function types, inference (private functions; exported functions must declare), native `Async`/`Js`, the `.await` rules, `handle` | Compiles — `fn` operations and `handle` emit by evidence passing (a trailing `$h` handlers object keyed by effect name; a closure handed to JavaScript keeps the handlers in scope where it was created); `ctl` operations report `togi/unsupported` when performed or handled |
 | JSX in `.tgx` files (in `.tg` files it does not parse) | Parses only |
 | Attributes other than `#[tag(...)]`: `#[derive(...)]`, `#[allow(...)]`, `#[extern(...)]`, `#[test]` | Parses only |
 | Refinement types (`Int where 0 <= self`), contracts (`requires` / `ensures`) | Parses only |

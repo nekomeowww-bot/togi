@@ -257,9 +257,8 @@ fn report_diagnostics(
 
 /// Prints the codegen-stage effect diagnostics of every file (in path
 /// order) and reports whether any exist. Builds run this after the
-/// type gate: `handle`/operation code checks cleanly but cannot be
-/// emitted yet, so `check` (types only) passes it and `build` fails
-/// here with `togi/unsupported`.
+/// type gate: `fn` operations and `handle` emit by evidence passing,
+/// so only `ctl` operations fail here with `togi/unsupported`.
 fn report_effect_diagnostics(
   db: &togi_db::Database,
   package: togi_db::Package,
