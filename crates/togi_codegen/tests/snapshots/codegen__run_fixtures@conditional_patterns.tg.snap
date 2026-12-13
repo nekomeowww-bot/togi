@@ -1,45 +1,41 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn kindOf(shape) {\n  if let { kind } = shape {\n    kind\n  } else {\n    'none'\n  }\n}\n\nfn zeroOr(x) {\n  if let 0 = x {\n    'zero'\n  } else {\n    'other'\n  }\n}\n\nfn heading(user) {\n  let { name } = user else {\n    return 'anon'\n  }\n  name\n}\n\nfn drainPairs(pairs) {\n  let mut i = 0\n  while let (a, b) = pairs[i] {\n    console.log(a + b)\n    i = i + 1\n  }\n}\n\nconsole.log(kindOf({ kind: 'round' }))\nconsole.log(kindOf(undefined))\nconsole.log(zeroOr(0))\nconsole.log(zeroOr(9))\nconsole.log(heading({ name: 'Ada' }))\nconsole.log(heading(undefined))\ndrainPairs([(1, 2), (3, 4)])\n"
+assertion_line: 205
+description: "fn kindOf(shape: { kind: String }) {\n  if let { kind } = shape {\n    kind\n  } else {\n    'none'\n  }\n}\n\nfn zeroOr(x: Int) {\n  if let 0 = x {\n    'zero'\n  } else {\n    'other'\n  }\n}\n\nfn heading(user: { name: String }) {\n  let { name } = user else {\n    return 'anon'\n  }\n  name\n}\n\nfn drainPairs(pairs: Array<(Int, Int)>) {\n  let mut i = 0\n  while let (a, b) = pairs[i] {\n    console.log(a + b)\n    i = i + 1\n  }\n}\n\nconsole.log(kindOf({ kind: 'round' }))\nconsole.log(kindOf(undefined))\nconsole.log(zeroOr(0))\nconsole.log(zeroOr(9))\nconsole.log(heading({ name: 'Ada' }))\nconsole.log(heading(undefined))\ndrainPairs([(1, 2), (3, 4)])\n"
 input_file: crates/togi_codegen/tests/fixtures/run/conditional_patterns.tg
 ---
 ## JavaScript
 
 function kindOf(shape) {
-  let _t0;
-  const _t1 = shape;
-  if (_t1 != null) {
-    const kind = _t1.kind;
-    _t0 = kind;
+  const _t0 = shape;
+  if (_t0 != null) {
+    const kind = _t0.kind;
+    return kind;
   } else {
-    _t0 = 'none';
+    return 'none';
   }
-  return _t0;
 }
 function zeroOr(x) {
-  let _t2;
-  const _t3 = x;
-  if (_t3 === 0) {
-    _t2 = 'zero';
+  const _t1 = x;
+  if (_t1 === 0) {
+    return 'zero';
   } else {
-    _t2 = 'other';
+    return 'other';
   }
-  return _t2;
 }
 function heading(user) {
-  const _t4 = user;
-  if (!(_t4 != null)) {
+  if (!(user != null)) {
     return 'anon';
   }
-  const name = _t4.name;
+  const name = user.name;
   return name;
 }
 function drainPairs(pairs) {
   let i = 0;
-  let _t5;
-  while ((_t5 = pairs[i]) && _t5 != null) {
-    const a = _t5[0];
-    const b = _t5[1];
+  let _t2;
+  while ((_t2 = pairs[i]) && _t2 != null) {
+    const a = _t2[0];
+    const b = _t2[1];
     console.log(a + b);
     i = i + 1;
   }

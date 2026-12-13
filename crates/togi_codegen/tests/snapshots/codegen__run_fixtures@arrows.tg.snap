@@ -1,5 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
+assertion_line: 205
 description: "// Arrow closures (ADR-0008 \"Functional forms\"), in every parameter shape.\nlet double = x => x * 2\nlet add = (a, b) => a + b\nlet inc = (x: Int) => x + 1\nlet answer = () => 42\nlet blocky = x => {\n  let y = x + 1\n  y * 2\n}\nlet nested = x => y => x + y\nlet record = x => ({ name: x, double: x * 2 })\n\nconsole.log(double(21))\nconsole.log(add(19, 23))\nconsole.log(inc(41))\nconsole.log(answer())\nconsole.log(blocky(20))\nconsole.log(nested(19)(23))\nconsole.log(JSON.stringify(record(3)))\nconsole.log([1, 2, 3].map(x => x * 2))\n\n// A tuple is not a parameter list: no `=>` follows its `)`.\nlet (first, second) = (20, 22)\nconsole.log(first + second)\n\n// An arrow body extends as far as possible, pipes included, and a\n// newline right after `=>` continues the line.\nconsole.log(1 |> a => a + 1 |> b => b * 10)\nlet multiline = x =>\n  x + 1\nconsole.log(multiline(41))\n\n// Arrows in match arms: the left of the arm's `=>` is the pattern.\nlet choose = match Some(3) {\n  Some(n) => x => x + n\n  None => x => x\n}\nconsole.log(choose(39))\n\nfn apply(f: fn(Int) -> Int, value: Int) -> Int = f(value)\nconsole.log(apply(x => x + 1, 41))\n\n// An arrow whose body awaits is async, as any closure is.\nfn delayed(value: Unknown) = new Promise(resolve => {\n  setTimeout(() => resolve(value), 1)\n})\nlet later = () => delayed(41).await + 1\nconsole.log(later().await)\n"
 input_file: crates/togi_codegen/tests/fixtures/run/arrows.tg
 ---
@@ -37,15 +38,14 @@ console.log(first + second);
 console.log(((a) => ((b) => b * 10)(a + 1))(1));
 const multiline = (x) => x + 1;
 console.log(multiline(41));
-let _t1;
-const _t2 = 3;
-if (_t2 != null) {
-  const n = _t2;
-  _t1 = (x) => x + n;
+let choose;
+const _t1 = 3;
+if (_t1 !== undefined) {
+  const n = _t1;
+  choose = (x) => x + n;
 } else {
-  _t1 = (x) => x;
+  choose = (x) => x;
 }
-const choose = _t1;
 console.log(choose(39));
 function apply(f, value) {
   return f(value);

@@ -1,33 +1,31 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "// A `let` inside a match arm block may shadow the arm's pattern\n// binding (both declare into the arm's JavaScript block), and a\n// `let` in a nested branch block may shadow a parameter its own\n// initializer still reads (an unrenamed nested declaration would\n// put that read in the temporal dead zone): the later binding is\n// renamed instead of redeclared or shadowing.\n\nfn shout(pair) {\n  match pair {\n    (word, true) => {\n      let word = '{word}!'\n      word\n    }\n    _ => 'none'\n  }\n}\n\nconsole.log(shout(('hello', true)))\nconsole.log(shout(('hello', false)))\n\nfn bump(value) {\n  let result = if true {\n    let value = value + 1\n    value\n  } else {\n    value\n  }\n  result\n}\n\nconsole.log(bump(41))\n"
+assertion_line: 205
+description: "// A `let` inside a match arm block may shadow the arm's pattern\n// binding (both declare into the arm's JavaScript block), and a\n// `let` in a nested branch block may shadow a parameter its own\n// initializer still reads (an unrenamed nested declaration would\n// put that read in the temporal dead zone): the later binding is\n// renamed instead of redeclared or shadowing.\n\nfn shout(pair: (String, Bool)) {\n  match pair {\n    (word, true) => {\n      let word = '{word}!'\n      word\n    }\n    _ => 'none'\n  }\n}\n\nconsole.log(shout(('hello', true)))\nconsole.log(shout(('hello', false)))\n\nfn bump(value: Int) {\n  let result = if true {\n    let value = value + 1\n    value\n  } else {\n    value\n  }\n  result\n}\n\nconsole.log(bump(41))\n"
 input_file: crates/togi_codegen/tests/fixtures/run/shadowing_block.tg
 ---
 ## JavaScript
 
 function shout(pair) {
-  let _t0;
-  const _t1 = pair;
-  if (_t1 != null && _t1[1] === true) {
-    const word = _t1[0];
+  if (pair != null && pair[1] === true) {
+    const word = pair[0];
     const word$1 = `${word}!`;
-    _t0 = word$1;
+    return word$1;
   } else {
-    _t0 = 'none';
+    return 'none';
   }
-  return _t0;
 }
 console.log(shout(['hello', true]));
 console.log(shout(['hello', false]));
 function bump(value) {
-  let _t2;
+  let _t0;
   if (true) {
     const value$1 = value + 1;
-    _t2 = value$1;
+    _t0 = value$1;
   } else {
-    _t2 = value;
+    _t0 = value;
   }
-  const result = _t2;
+  const result = _t0;
   return result;
 }
 console.log(bump(41));

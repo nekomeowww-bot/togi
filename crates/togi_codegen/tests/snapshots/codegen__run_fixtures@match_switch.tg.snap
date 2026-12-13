@@ -1,0 +1,166 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+assertion_line: 205
+description: "// Switch emission: three or more arms on one discriminant (an enum\n// tag, a `#[tag]` key, or literals of the subject) with no guards\n// become a `switch`; below the threshold, with a guard, or with a\n// NaN arm, the match stays an `if` chain.\n\nenum Traffic {\n  Red(seconds: Int),\n  Yellow(seconds: Int),\n  Green(seconds: Int),\n}\n\nfn trafficLight(t: Traffic) -> String = match t {\n  Red(seconds) => 'red {seconds}'\n  Yellow(seconds) => 'yellow {seconds}'\n  Green(seconds) => 'green {seconds}'\n}\n\nconsole.log(trafficLight(Red(seconds: 5)))\nconsole.log(trafficLight(Yellow(seconds: 2)))\nconsole.log(trafficLight(Green(seconds: 30)))\n\nenum Direction {\n  North,\n  South,\n  East,\n  West,\n}\n\nfn directionName(d: Direction) -> String = match d {\n  North => 'north'\n  South => 'south'\n  East => 'east'\n  West => 'west'\n}\n\nconsole.log(directionName(North))\nconsole.log(directionName(West))\n\n#[tag('kind')]\nenum Media {\n  Image(src: String),\n  Audio(src: String),\n  Video(src: String),\n}\n\nfn mediaKind(m: Media) -> String = match m {\n  Image(src) => 'image {src}'\n  Audio(src) => 'audio {src}'\n  Video(src) => 'video {src}'\n}\n\nconsole.log(mediaKind(Image(src: 'a.png')))\nconsole.log(mediaKind(Video(src: 'b.mp4')))\n\nfn count(n: Int) -> String = match n {\n  0 => 'none'\n  1 => 'one'\n  2 => 'two'\n  _ => 'many'\n}\n\nconsole.log(count(0))\nconsole.log(count(2))\nconsole.log(count(9))\n\nfn small(n: Int) -> String = match n {\n  0 => 'zero'\n  1 => 'one'\n  _ => 'other'\n}\n\nconsole.log(small(1))\nconsole.log(small(5))\n\nfn nanOr(n: Number) -> String = match n {\n  Number::NaN => 'nan'\n  0 => 'zero'\n  1 => 'one'\n  _ => 'other'\n}\n\nconsole.log(nanOr(NaN))\nconsole.log(nanOr(1))\n\nfn signed(n: Int) -> String = match n {\n  v if v < 0 => 'negative'\n  0 => 'zero'\n  1 => 'one'\n  _ => 'other'\n}\n\nconsole.log(signed(-3))\nconsole.log(signed(0))\nconsole.log(signed(7))\n"
+input_file: crates/togi_codegen/tests/fixtures/run/match_switch.tg
+---
+## JavaScript
+
+function trafficLight(t) {
+  switch (t.type) {
+    case 'Red': {
+      const seconds = t.seconds;
+      return `red ${seconds}`;
+    }
+    case 'Yellow': {
+      const seconds = t.seconds;
+      return `yellow ${seconds}`;
+    }
+    case 'Green': {
+      const seconds = t.seconds;
+      return `green ${seconds}`;
+    }
+  }
+}
+console.log(trafficLight({
+  type: 'Red',
+  seconds: 5
+}));
+console.log(trafficLight({
+  type: 'Yellow',
+  seconds: 2
+}));
+console.log(trafficLight({
+  type: 'Green',
+  seconds: 30
+}));
+function directionName(d) {
+  switch (d) {
+    case 'North': {
+      return 'north';
+    }
+    case 'South': {
+      return 'south';
+    }
+    case 'East': {
+      return 'east';
+    }
+    case 'West': {
+      return 'west';
+    }
+  }
+}
+console.log(directionName('North'));
+console.log(directionName('West'));
+function mediaKind(m) {
+  switch (m.kind) {
+    case 'Image': {
+      const src = m.src;
+      return `image ${src}`;
+    }
+    case 'Audio': {
+      const src = m.src;
+      return `audio ${src}`;
+    }
+    case 'Video': {
+      const src = m.src;
+      return `video ${src}`;
+    }
+  }
+}
+console.log(mediaKind({
+  kind: 'Image',
+  src: 'a.png'
+}));
+console.log(mediaKind({
+  kind: 'Video',
+  src: 'b.mp4'
+}));
+function count(n) {
+  switch (n) {
+    case 0: {
+      return 'none';
+    }
+    case 1: {
+      return 'one';
+    }
+    case 2: {
+      return 'two';
+    }
+    default: {
+      return 'many';
+    }
+  }
+}
+console.log(count(0));
+console.log(count(2));
+console.log(count(9));
+function small(n) {
+  if (n === 0) {
+    return 'zero';
+  } else if (n === 1) {
+    return 'one';
+  } else {
+    return 'other';
+  }
+}
+console.log(small(1));
+console.log(small(5));
+function nanOr(n) {
+  if (n !== n) {
+    return 'nan';
+  } else if (n === 0) {
+    return 'zero';
+  } else if (n === 1) {
+    return 'one';
+  } else {
+    return 'other';
+  }
+}
+console.log(nanOr(NaN));
+console.log(nanOr(1));
+function signed(n) {
+  if (n < 0) {
+    const v = n;
+    return 'negative';
+  } else if (n === 0) {
+    return 'zero';
+  } else if (n === 1) {
+    return 'one';
+  } else {
+    return 'other';
+  }
+}
+console.log(signed(-3));
+console.log(signed(0));
+console.log(signed(7));
+//# sourceMappingURL=match_switch.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+red 5
+yellow 2
+green 30
+north
+west
+image a.png
+video b.mp4
+none
+two
+many
+one
+other
+nan
+one
+negative
+zero
+other
+```
+
+stderr:
+```
+```

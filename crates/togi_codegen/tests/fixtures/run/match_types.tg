@@ -1,0 +1,64 @@
+// Type-directed tests: a checked `Option` tests `!== undefined`, a
+// checked `Result` tests `.ok`, a known struct needs no null check —
+// while an `Unknown` subject keeps the defensive runtime checks. The
+// nested-`None` decode appears only for a may-be-empty payload.
+
+fn first(opt: Option<Int>) -> Int = match opt {
+  Some(value) => value
+  None => 0
+}
+
+console.log(first(Some(42)))
+console.log(first(None))
+
+fn label(opt: Option<String>) -> String = match opt {
+  Some(text) => 'got {text}'
+  None => 'nothing'
+}
+
+console.log(label(Some('hi')))
+console.log(label(None))
+
+fn nested(opt: Option<Option<Int>>) -> String = match opt {
+  Some(Some(value)) => 'inner {value}'
+  Some(None) => 'outer only'
+  None => 'nothing'
+}
+
+console.log(nested(Some(Some(3))))
+console.log(nested(Some(None)))
+console.log(nested(None))
+
+fn respond(result: Result<String, String>) {
+  match result {
+    Err(error) if error.length > 3 => console.log('long err {error}')
+    Err(error) => console.log('err {error}')
+    Ok(value) => console.log('ok {value}')
+  }
+  console.log('done')
+}
+
+respond(Ok('yes'))
+respond(Err('no'))
+respond(Err('badness'))
+
+struct Point(x: Int, y: Int)
+
+fn quadrant(p: Point) -> String = match p {
+  Point(x, y) if x >= 0 && y >= 0 => 'first'
+  Point(x, y) if x < 0 => 'left'
+  _ => 'other'
+}
+
+console.log(quadrant(Point(x: 1, y: 2)))
+console.log(quadrant(Point(x: -1, y: 2)))
+console.log(quadrant(Point(x: 1, y: -2)))
+
+fn describeUnknown(value: Unknown) -> String = match value {
+  Some(text) => 'some {text}'
+  _ => 'other'
+}
+
+console.log(describeUnknown(Some('hi')))
+console.log(describeUnknown(None))
+console.log(describeUnknown(42))

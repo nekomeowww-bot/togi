@@ -1,27 +1,25 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
+assertion_line: 205
 description: "fn first(opt: Option<Int>) = match opt {\n  Some(value) => value\n  None => 0\n}\n\nconsole.log(first(Some(42)))\nconsole.log(first(None))\nconsole.log(JSON.stringify(Some([1, 2])))\nconsole.log(None == undefined)\nconsole.log(JSON.stringify(Ok(3)))\nconsole.log(JSON.stringify(Err('bad')))\n\nfn describe(result: Result<String, String>) = match result {\n  Ok(value) => 'ok {value}'\n  Err(error) => 'err {error}'\n}\n\nconsole.log(describe(Ok('yes')))\nconsole.log(describe(Err('no')))\n\nfn label(opt: Option<Unknown>) {\n  if let Some({ text, .. }) = opt {\n    text\n  } else {\n    'none'\n  }\n}\n\nconsole.log(label(Some({ text: 'hi', extra: 1 })))\nconsole.log(label(None))\n\nfn heading(opt: Option<{ text: String }>) {\n  let Some({ text, .. }) = opt else {\n    return 'anon'\n  }\n  text\n}\n\nconsole.log(heading(Some({ text: 'Ada' })))\nconsole.log(heading(None))\n\nfn drain(stack: Array<Int>) {\n  let mut count = 0\n  while let Some(top) = stack.pop() {\n    console.log(top)\n    count = count + 1\n  }\n  count\n}\n\nconsole.log(drain([1, 2, 3]))\n\nfn minusOne(opt: Option<Int>) = match opt {\n  Some(-1) => 'minus'\n  _ => 'else'\n}\n\nconsole.log(minusOne(Some(-1)))\nconsole.log(minusOne(Some(1)))\nconsole.log(minusOne(None))\n"
 input_file: crates/togi_codegen/tests/fixtures/run/option_result.tg
 ---
 ## JavaScript
 
 function first(opt) {
-  let _t0;
-  const _t1 = opt;
-  if (_t1 != null) {
-    const value = _t1;
-    _t0 = value;
+  if (opt !== undefined) {
+    const value = opt;
+    return value;
   } else {
-    _t0 = 0;
+    return 0;
   }
-  return _t0;
 }
 console.log(first(42));
 console.log(first(undefined));
 console.log(JSON.stringify([1, 2]));
-let _t2;
-_t2 = undefined;
-console.log(_t2 === undefined || _t2 !== _t2 && undefined !== undefined);
+let _t0;
+_t0 = undefined;
+console.log(_t0 === undefined || _t0 !== _t0 && undefined !== undefined);
 console.log(JSON.stringify({
   ok: true,
   value: 3
@@ -31,16 +29,13 @@ console.log(JSON.stringify({
   error: 'bad'
 }));
 function describe(result) {
-  let _t3;
-  const _t4 = result;
-  if (typeof _t4 === 'object' && _t4 != null && _t4.ok === true) {
-    const value = _t4.value;
-    _t3 = `ok ${value}`;
+  if (result.ok) {
+    const value = result.value;
+    return `ok ${value}`;
   } else {
-    const error = _t4.error;
-    _t3 = `err ${error}`;
+    const error = result.error;
+    return `err ${error}`;
   }
-  return _t3;
 }
 console.log(describe({
   ok: true,
@@ -51,16 +46,14 @@ console.log(describe({
   error: 'no'
 }));
 function label(opt) {
-  let _t5;
-  const _t6 = opt;
-  const _t7 = typeof _t6 === 'symbol' && Symbol.keyFor(_t6) !== undefined && Symbol.keyFor(_t6).startsWith('togi.none:') ? parseInt(Symbol.keyFor(_t6).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t6).slice(10), 10) - 1)) : _t6;
-  if (_t6 != null && _t7 != null) {
-    const text = _t7.text;
-    _t5 = text;
+  const _t1 = opt;
+  const _t2 = typeof _t1 === 'symbol' && Symbol.keyFor(_t1) !== undefined && Symbol.keyFor(_t1).startsWith('togi.none:') ? parseInt(Symbol.keyFor(_t1).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t1).slice(10), 10) - 1)) : _t1;
+  if (_t1 !== undefined && _t2 != null) {
+    const text = _t2.text;
+    return text;
   } else {
-    _t5 = 'none';
+    return 'none';
   }
-  return _t5;
 }
 console.log(label({
   text: 'hi',
@@ -68,20 +61,19 @@ console.log(label({
 }));
 console.log(label(undefined));
 function heading(opt) {
-  const _t8 = opt;
-  if (!(_t8 != null && _t8 != null)) {
+  if (!(opt !== undefined)) {
     return 'anon';
   }
-  const text = _t8.text;
+  const text = opt.text;
   return text;
 }
 console.log(heading({ text: 'Ada' }));
 console.log(heading(undefined));
 function drain(stack) {
   let count = 0;
-  let _t9;
-  while ((_t9 = stack.pop()) && _t9 != null) {
-    const top = _t9;
+  let _t3;
+  while ((_t3 = stack.pop()) && _t3 !== undefined) {
+    const top = _t3;
     console.log(top);
     count = count + 1;
   }
@@ -93,14 +85,11 @@ console.log(drain([
   3
 ]));
 function minusOne(opt) {
-  let _t10;
-  const _t11 = opt;
-  if (_t11 != null && _t11 === -1) {
-    _t10 = 'minus';
+  if (opt !== undefined && opt === -1) {
+    return 'minus';
   } else {
-    _t10 = 'else';
+    return 'else';
   }
-  return _t10;
 }
 console.log(minusOne(-1));
 console.log(minusOne(1));

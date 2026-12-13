@@ -207,6 +207,48 @@ fn run_fixtures() {
   });
 }
 
+/// A guard folds into its arm condition exactly once: a
+/// side-effecting guard call appears once per arm in the emitted
+/// JavaScript (plus its definition), never re-emitted for the body.
+#[test]
+fn guard_side_effect_emitted_once_per_arm() {
+  let source = "\
+let mut calls = 0\n\
+fn probe(n: Int) -> Bool {\n\
+  calls = calls + 1\n\
+  n > 0\n\
+}\n\
+fn classify(n: Int) -> String = match n {\n\
+  v if probe(v) => 'positive'\n\
+  v if probe(v) => 'again'\n\
+  _ => 'other'\n\
+}\n\
+console.log(classify(5))\n\
+console.log(calls)\n";
+  let (db, package, file) = source_file(Path::new("guard_once.tg"), source);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
+  assert!(
+    diagnostics.is_empty(),
+    "guard_once.tg must compile cleanly, got:\n{}",
+    diagnostics
+      .iter()
+      .map(|diagnostic| diagnostic.render("guard_once.tg", source))
+      .collect::<String>()
+  );
+  let emitted = togi_codegen::emit_js(&db, package, file);
+  let code = emitted.code.expect("a clean module emits code");
+  // One definition (`function probe(`) plus one call site per arm.
+  assert_eq!(
+    code.matches("probe(").count(),
+    3,
+    "each guard must be emitted once per arm:\n{code}"
+  );
+  assert!(
+    !code.contains("_matched") && !code.contains("false;"),
+    "guards must not compile to a flag variable:\n{code}"
+  );
+}
+
 #[test]
 fn run_fixture_output_has_no_helper_functions() {
   // ADR-0014: emitted JavaScript may only declare the functions the

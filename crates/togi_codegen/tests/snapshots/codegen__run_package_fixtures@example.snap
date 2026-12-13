@@ -1,6 +1,7 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "--- main.tg\n// A small CLI-style program: load a task list from a JSON file\n// (the path is the first command-line argument, `tasks.json` in\n// the current directory by default) and print a summary of it.\n\nimport { loadTasks } from './tasks.tg'\nimport { describeError, summarize } from './report.tg'\n\nfn main() {\n  let path = if process.argv[2] { process.argv[2] } else { 'tasks.json' }\n  let result = loadTasks(path).await\n  match result {\n    Ok(tasks) => {\n      for line in summarize(tasks) {\n        console.log(line)\n      }\n    }\n    Err(error) => console.log('error: {describeError(error)}')\n  }\n}\n\nmain().await\n\n--- models.tg\n// The data a task list program works with: a record, a small enum\n// for priority, an enum with data for failures, and the status a\n// task is in once it has been looked at.\n\nexport struct Task(id: Number, title: String, done: Bool, priority: Priority)\n\nexport fn Task::isDone(self) -> Bool = self.done\n\nexport enum Priority {\n  Low,\n  Medium,\n  High,\n}\n\nexport fn Priority::label(self) -> String =\n  match self {\n    Low => 'low'\n    Medium => 'medium'\n    High => 'high'\n  }\n\nexport enum TaskError {\n  ReadFailed(cause: String),\n  ParseFailed(cause: String),\n  InvalidTask(index: Number, reason: String),\n}\n\nexport enum Status {\n  Pending(task: Task),\n  Completed(task: Task),\n  Failed(error: TaskError),\n}\n\nexport fn statusOf(task: Task) -> Status =\n  if task.done {\n    Completed(task: task)\n  } else {\n    Pending(task: task)\n  }\n\n--- report.tg\n// Turning tasks (and the failures that stop them loading) into\n// lines a person can read in a terminal.\n\nimport { Task, TaskError, Status, statusOf } from './models.tg'\n\nexport fn summarize(tasks: Array<Task>) -> Array<String> {\n  let mut lines = ['tasks: {tasks.length}']\n  let mut doneCount = 0\n  for index in 0..tasks.length {\n    let task = tasks[index]\n    if task.isDone() {\n      doneCount = doneCount + 1\n    }\n    lines.push(describeTask(task))\n  }\n  let next = firstMatching(tasks, fn(task) = !task.isDone())\n    .map(fn(task) = task.title)\n    .unwrapOr('nothing pending')\n  lines.push('next: {next}')\n  lines.push('done: {doneCount} of {tasks.length}')\n  lines\n}\n\nfn firstMatching<T>(items: Array<T>, keep: fn(T) -> Bool) -> Option<T> =\n  items.find(keep)\n\nexport fn describeError(error: TaskError) -> String =\n  match error {\n    TaskError::ReadFailed(cause) => 'could not read the task file ({cause})'\n    TaskError::ParseFailed(cause) => 'could not parse the task file ({cause})'\n    TaskError::InvalidTask(index, reason) => 'invalid task at {index}: {reason}'\n  }\n\nfn describeTask(task: Task) -> String {\n  let status = statusLabel(statusOf(task))\n  let priority = task.priority.label()\n  '#{task.id} {task.title} ({priority}, {status})'\n}\n\nfn statusLabel(status: Status) =\n  match status {\n    Completed(_) => 'done'\n    Pending(_) => 'pending'\n    Failed(_) => 'failed'\n  }\n\n--- tasks.tg\n// Reading and decoding the task list. JavaScript exceptions become\n// `Result` values with `.try` (ADR-0013), and failures travel back\n// as `TaskError` values, propagated with `?` and matched at the end.\n\nimport { readFile } from 'node:fs/promises'\nimport { Task, Priority, TaskError } from './models.tg'\n\nexport fn loadTasks(path: String) -> Result<Array<Task>, TaskError> {\n  let text = readText(path).await?\n  parseTasks(text)\n}\n\nfn readText(path: String) -> Result<String, TaskError> =\n  readFile(path, 'utf8').await.try.mapErr(fn(error) = TaskError::ReadFailed(error.message))\n\nexport fn parseTasks(text: String) -> Result<Array<Task>, TaskError> {\n  let parsed = JSON.parse(text).try\n  match parsed {\n    Ok(rawTasks) => collectTasks(rawTasks)\n    Err(error) => Err(TaskError::ParseFailed(error.message))\n  }\n}\n\nfn collectTasks(rawTasks: Unknown) {\n  let mut tasks = []\n  for index in 0..rawTasks.length {\n    let task = decodeTask(rawTasks[index], index)?\n    tasks.push(task)\n  }\n  Ok(tasks)\n}\n\nfn decodeTask(raw: Unknown, index: Number) {\n  match raw {\n    { id: Number(id), title: String(title), done: Bool(done), priority: String(priority) } => {\n      let priority = priorityFor(priority, index)?\n      Ok(Task(id: id, title: title, done: done, priority: priority))\n    }\n    _ => Err(TaskError::InvalidTask(index: index, reason: 'expected id, title, done and priority'))\n  }\n}\n\nfn priorityFor(priority: String, index: Number) -> Result<Priority, TaskError> =\n  match priority {\n    'low' => Ok(Low)\n    'medium' => Ok(Medium)\n    'high' => Ok(High)\n    _ => Err(TaskError::InvalidTask(index: index, reason: 'unknown priority {priority}'))\n  }\n"
+assertion_line: 697
+description: "--- main.tg\n// A small CLI-style program: load a task list from a JSON file\n// (the path is the first command-line argument, `tasks.json` in\n// the current directory by default) and print a summary of it.\n\nimport { loadTasks } from './tasks.tg'\nimport { describeError, summarize } from './report.tg'\n\nfn main() {\n  let path = if process.argv[2] { process.argv[2] } else { 'tasks.json' }\n  let result = loadTasks(path).await\n  match result {\n    Ok(tasks) => {\n      for line in summarize(tasks) {\n        console.log(line)\n      }\n    }\n    Err(error) => console.log('error: {describeError(error)}')\n  }\n}\n\nmain().await\n\n--- models.tg\n// The data a task list program works with: a record, a small enum\n// for priority, an enum with data for failures, and the status a\n// task is in once it has been looked at.\n\nexport struct Task(id: Number, title: String, done: Bool, priority: Priority)\n\nexport fn Task::isDone(self) -> Bool = self.done\n\nexport enum Priority {\n  Low,\n  Medium,\n  High,\n}\n\nexport fn Priority::label(self) -> String =\n  match self {\n    Low => 'low'\n    Medium => 'medium'\n    High => 'high'\n  }\n\nexport enum TaskError {\n  ReadFailed(cause: String),\n  ParseFailed(cause: String),\n  InvalidTask(index: Number, reason: String),\n}\n\nexport enum Status {\n  Pending(task: Task),\n  Completed(task: Task),\n  Failed(error: TaskError),\n}\n\nexport fn statusOf(task: Task) -> Status =\n  if task.done {\n    Completed(task: task)\n  } else {\n    Pending(task: task)\n  }\n\n--- report.tg\n// Turning tasks (and the failures that stop them loading) into\n// lines a person can read in a terminal.\n\nimport { Task, TaskError, Status, statusOf } from './models.tg'\n\nexport fn summarize(tasks: Array<Task>) -> Array<String> {\n  let mut lines = ['tasks: {tasks.length}']\n  let mut doneCount = 0\n  for index in 0..tasks.length {\n    let task = tasks[index]\n    if task.isDone() {\n      doneCount = doneCount + 1\n    }\n    lines.push(describeTask(task))\n  }\n  let next = firstMatching(tasks, task => !task.isDone())\n    .map(task => task.title)\n    .unwrapOr('nothing pending')\n  lines.push('next: {next}')\n  lines.push('done: {doneCount} of {tasks.length}')\n  lines\n}\n\nfn firstMatching<T>(items: Array<T>, keep: fn(T) -> Bool) -> Option<T> =\n  items.find(keep)\n\nexport fn describeError(error: TaskError) -> String =\n  match error {\n    TaskError::ReadFailed(cause) => 'could not read the task file ({cause})'\n    TaskError::ParseFailed(cause) => 'could not parse the task file ({cause})'\n    TaskError::InvalidTask(index, reason) => 'invalid task at {index}: {reason}'\n  }\n\nfn describeTask(task: Task) -> String {\n  let status = statusLabel(statusOf(task))\n  let priority = task.priority.label()\n  '#{task.id} {task.title} ({priority}, {status})'\n}\n\nfn statusLabel(status: Status) =\n  match status {\n    Completed(_) => 'done'\n    Pending(_) => 'pending'\n    Failed(_) => 'failed'\n  }\n\n--- tasks.tg\n// Reading and decoding the task list. JavaScript exceptions become\n// `Result` values with `.try` (ADR-0013), and failures travel back\n// as `TaskError` values, propagated with `?` and matched at the end.\n\nimport { readFile } from 'node:fs/promises'\nimport { Task, Priority, TaskError } from './models.tg'\n\nexport fn loadTasks(path: String) -> Result<Array<Task>, TaskError> {\n  let text = readText(path).await?\n  parseTasks(text)\n}\n\nfn readText(path: String) -> Result<String, TaskError> =\n  readFile(path, 'utf8').await.try.mapErr(error => TaskError::ReadFailed(error.message))\n\nexport fn parseTasks(text: String) -> Result<Array<Task>, TaskError> {\n  let parsed = JSON.parse(text).try\n  match parsed {\n    Ok(rawTasks) => collectTasks(rawTasks)\n    Err(error) => Err(TaskError::ParseFailed(error.message))\n  }\n}\n\nfn collectTasks(rawTasks: Unknown) {\n  let mut tasks = []\n  for index in 0..rawTasks.length {\n    let task = decodeTask(rawTasks[index], index)?\n    tasks.push(task)\n  }\n  Ok(tasks)\n}\n\nfn decodeTask(raw: Unknown, index: Number) {\n  match raw {\n    { id: Number(id), title: String(title), done: Bool(done), priority: String(priority) } => {\n      let priority = priorityFor(priority, index)?\n      Ok(Task(id: id, title: title, done: done, priority: priority))\n    }\n    _ => Err(TaskError::InvalidTask(index: index, reason: 'expected id, title, done and priority'))\n  }\n}\n\nfn priorityFor(priority: String, index: Number) -> Result<Priority, TaskError> =\n  match priority {\n    'low' => Ok(Low)\n    'medium' => Ok(Medium)\n    'high' => Ok(High)\n    _ => Err(TaskError::InvalidTask(index: index, reason: 'unknown priority {priority}'))\n  }\n"
 ---
 ## main.tg → main.js
 
@@ -9,18 +10,15 @@ import { describeError, summarize } from './report.js';
 async function main() {
   const path = process.argv[2] ? process.argv[2] : 'tasks.json';
   const result = await loadTasks(path);
-  let _t0;
-  const _t1 = result;
-  if (typeof _t1 === 'object' && _t1 != null && _t1.ok === true) {
-    const tasks = _t1.value;
+  if (result.ok) {
+    const tasks = result.value;
     for (const line of summarize(tasks)) {
       console.log(line);
     }
   } else {
-    const error = _t1.error;
-    _t0 = console.log(`error: ${describeError(error)}`);
+    const error = result.error;
+    return console.log(`error: ${describeError(error)}`);
   }
-  return _t0;
 }
 await main();
 //# sourceMappingURL=main.js.map
@@ -31,16 +29,17 @@ export function Task$isDone(self) {
   return self.done;
 }
 export function Priority$label(self) {
-  let _t0;
-  const _t1 = self;
-  if (_t1 === 'Low') {
-    _t0 = 'low';
-  } else if (_t1 === 'Medium') {
-    _t0 = 'medium';
-  } else {
-    _t0 = 'high';
+  switch (self) {
+    case 'Low': {
+      return 'low';
+    }
+    case 'Medium': {
+      return 'medium';
+    }
+    case 'High': {
+      return 'high';
+    }
   }
-  return _t0;
 }
 export function statusOf(task) {
   return task.done ? {
@@ -100,20 +99,21 @@ function firstMatching(items, keep) {
   return _t9;
 }
 export function describeError(error) {
-  let _t13;
-  const _t14 = error;
-  if (typeof _t14 === 'object' && _t14 != null && _t14.type === 'ReadFailed') {
-    const cause = _t14.cause;
-    _t13 = `could not read the task file (${cause})`;
-  } else if (typeof _t14 === 'object' && _t14 != null && _t14.type === 'ParseFailed') {
-    const cause = _t14.cause;
-    _t13 = `could not parse the task file (${cause})`;
-  } else {
-    const index = _t14.index;
-    const reason = _t14.reason;
-    _t13 = `invalid task at ${index}: ${reason}`;
+  switch (error.type) {
+    case 'ReadFailed': {
+      const cause = error.cause;
+      return `could not read the task file (${cause})`;
+    }
+    case 'ParseFailed': {
+      const cause = error.cause;
+      return `could not parse the task file (${cause})`;
+    }
+    case 'InvalidTask': {
+      const index = error.index;
+      const reason = error.reason;
+      return `invalid task at ${index}: ${reason}`;
+    }
   }
-  return _t13;
 }
 function describeTask(task) {
   const status = statusLabel(statusOf(task));
@@ -121,16 +121,17 @@ function describeTask(task) {
   return `#${task.id} ${task.title} (${priority}, ${status})`;
 }
 function statusLabel(status) {
-  let _t15;
-  const _t16 = status;
-  if (typeof _t16 === 'object' && _t16 != null && _t16.type === 'Completed') {
-    _t15 = 'done';
-  } else if (typeof _t16 === 'object' && _t16 != null && _t16.type === 'Pending') {
-    _t15 = 'pending';
-  } else {
-    _t15 = 'failed';
+  switch (status.type) {
+    case 'Completed': {
+      return 'done';
+    }
+    case 'Pending': {
+      return 'pending';
+    }
+    case 'Failed': {
+      return 'failed';
+    }
   }
-  return _t15;
 }
 //# sourceMappingURL=report.js.map
 
@@ -191,14 +192,12 @@ export function parseTasks(text) {
     };
   }
   const parsed = _t7;
-  let _t9;
-  const _t10 = parsed;
-  if (typeof _t10 === 'object' && _t10 != null && _t10.ok === true) {
-    const rawTasks = _t10.value;
-    _t9 = collectTasks(rawTasks);
+  if (parsed.ok) {
+    const rawTasks = parsed.value;
+    return collectTasks(rawTasks);
   } else {
-    const error = _t10.error;
-    _t9 = {
+    const error = parsed.error;
+    return {
       ok: false,
       error: {
         type: 'ParseFailed',
@@ -206,21 +205,20 @@ export function parseTasks(text) {
       }
     };
   }
-  return _t9;
 }
 function collectTasks(rawTasks) {
   let tasks = [];
-  const _t12 = rawTasks.length;
-  for (let _t11 = 0; _t11 < _t12; _t11++) {
-    const index = _t11;
-    let _t13;
-    let _t14;
-    _t14 = decodeTask(rawTasks[index], index);
-    if (_t14.ok === false) {
-      return _t14;
+  const _t10 = rawTasks.length;
+  for (let _t9 = 0; _t9 < _t10; _t9++) {
+    const index = _t9;
+    let _t11;
+    let _t12;
+    _t12 = decodeTask(rawTasks[index], index);
+    if (_t12.ok === false) {
+      return _t12;
     }
-    _t13 = _t14.value;
-    const task = _t13;
+    _t11 = _t12.value;
+    const task = _t11;
     tasks.push(task);
   }
   return {
@@ -229,22 +227,20 @@ function collectTasks(rawTasks) {
   };
 }
 function decodeTask(raw, index) {
-  let _t15;
-  const _t16 = raw;
-  if (_t16 != null && typeof _t16.id === 'number' && typeof _t16.title === 'string' && typeof _t16.done === 'boolean' && typeof _t16.priority === 'string') {
-    const id = _t16.id;
-    const title = _t16.title;
-    const done = _t16.done;
-    const priority = _t16.priority;
-    let _t17;
-    let _t18;
-    _t18 = priorityFor(priority, index);
-    if (_t18.ok === false) {
-      return _t18;
+  if (raw != null && typeof raw.id === 'number' && typeof raw.title === 'string' && typeof raw.done === 'boolean' && typeof raw.priority === 'string') {
+    const id = raw.id;
+    const title = raw.title;
+    const done = raw.done;
+    const priority = raw.priority;
+    let _t13;
+    let _t14;
+    _t14 = priorityFor(priority, index);
+    if (_t14.ok === false) {
+      return _t14;
     }
-    _t17 = _t18.value;
-    const priority$1 = _t17;
-    _t15 = {
+    _t13 = _t14.value;
+    const priority$1 = _t13;
+    return {
       ok: true,
       value: {
         id,
@@ -254,7 +250,7 @@ function decodeTask(raw, index) {
       }
     };
   } else {
-    _t15 = {
+    return {
       ok: false,
       error: {
         type: 'InvalidTask',
@@ -263,37 +259,38 @@ function decodeTask(raw, index) {
       }
     };
   }
-  return _t15;
 }
 function priorityFor(priority, index) {
-  let _t19;
-  const _t20 = priority;
-  if (_t20 === 'low') {
-    _t19 = {
-      ok: true,
-      value: 'Low'
-    };
-  } else if (_t20 === 'medium') {
-    _t19 = {
-      ok: true,
-      value: 'Medium'
-    };
-  } else if (_t20 === 'high') {
-    _t19 = {
-      ok: true,
-      value: 'High'
-    };
-  } else {
-    _t19 = {
-      ok: false,
-      error: {
-        type: 'InvalidTask',
-        index,
-        reason: `unknown priority ${priority}`
-      }
-    };
+  switch (priority) {
+    case 'low': {
+      return {
+        ok: true,
+        value: 'Low'
+      };
+    }
+    case 'medium': {
+      return {
+        ok: true,
+        value: 'Medium'
+      };
+    }
+    case 'high': {
+      return {
+        ok: true,
+        value: 'High'
+      };
+    }
+    default: {
+      return {
+        ok: false,
+        error: {
+          type: 'InvalidTask',
+          index,
+          reason: `unknown priority ${priority}`
+        }
+      };
+    }
   }
-  return _t19;
 }
 //# sourceMappingURL=tasks.js.map
 

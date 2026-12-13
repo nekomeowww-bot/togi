@@ -1,0 +1,94 @@
+// Switch emission: three or more arms on one discriminant (an enum
+// tag, a `#[tag]` key, or literals of the subject) with no guards
+// become a `switch`; below the threshold, with a guard, or with a
+// NaN arm, the match stays an `if` chain.
+
+enum Traffic {
+  Red(seconds: Int),
+  Yellow(seconds: Int),
+  Green(seconds: Int),
+}
+
+fn trafficLight(t: Traffic) -> String = match t {
+  Red(seconds) => 'red {seconds}'
+  Yellow(seconds) => 'yellow {seconds}'
+  Green(seconds) => 'green {seconds}'
+}
+
+console.log(trafficLight(Red(seconds: 5)))
+console.log(trafficLight(Yellow(seconds: 2)))
+console.log(trafficLight(Green(seconds: 30)))
+
+enum Direction {
+  North,
+  South,
+  East,
+  West,
+}
+
+fn directionName(d: Direction) -> String = match d {
+  North => 'north'
+  South => 'south'
+  East => 'east'
+  West => 'west'
+}
+
+console.log(directionName(North))
+console.log(directionName(West))
+
+#[tag('kind')]
+enum Media {
+  Image(src: String),
+  Audio(src: String),
+  Video(src: String),
+}
+
+fn mediaKind(m: Media) -> String = match m {
+  Image(src) => 'image {src}'
+  Audio(src) => 'audio {src}'
+  Video(src) => 'video {src}'
+}
+
+console.log(mediaKind(Image(src: 'a.png')))
+console.log(mediaKind(Video(src: 'b.mp4')))
+
+fn count(n: Int) -> String = match n {
+  0 => 'none'
+  1 => 'one'
+  2 => 'two'
+  _ => 'many'
+}
+
+console.log(count(0))
+console.log(count(2))
+console.log(count(9))
+
+fn small(n: Int) -> String = match n {
+  0 => 'zero'
+  1 => 'one'
+  _ => 'other'
+}
+
+console.log(small(1))
+console.log(small(5))
+
+fn nanOr(n: Number) -> String = match n {
+  Number::NaN => 'nan'
+  0 => 'zero'
+  1 => 'one'
+  _ => 'other'
+}
+
+console.log(nanOr(NaN))
+console.log(nanOr(1))
+
+fn signed(n: Int) -> String = match n {
+  v if v < 0 => 'negative'
+  0 => 'zero'
+  1 => 'one'
+  _ => 'other'
+}
+
+console.log(signed(-3))
+console.log(signed(0))
+console.log(signed(7))

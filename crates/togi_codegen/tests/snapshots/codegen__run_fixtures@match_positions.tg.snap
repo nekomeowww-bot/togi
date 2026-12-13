@@ -1,0 +1,105 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+assertion_line: 205
+description: "// Position-aware match emission: tail arms return, statement arms are\n// plain statements, and `let x = match` assigns `x` directly.\n\nenum Shape {\n  Circle(radius: Number),\n  Rect(width: Number, height: Number),\n  Empty,\n}\n\nfn describe(shape: Shape) = match shape {\n  Circle(radius) => 'circle {radius}'\n  Rect(width, height) => 'rect {width}x{height}'\n  Shape::Empty => 'empty'\n}\n\nconsole.log(describe(Circle(radius: 2)))\nconsole.log(describe(Rect(width: 3, height: 4)))\nconsole.log(describe(Shape::Empty))\n\nfn report(n: Int) {\n  match n {\n    0 => console.log('zero')\n    _ => console.log('other {n}')\n  }\n  console.log('done')\n}\n\nreport(0)\nreport(7)\n\nfn labelFor(n: Int) -> String {\n  let label = match n {\n    0 => 'zero'\n    1 => 'one'\n    _ => 'many'\n  }\n  label\n}\n\nconsole.log(labelFor(0))\nconsole.log(labelFor(1))\nconsole.log(labelFor(9))\n\nfn nestedTail(flag: Bool, n: Int) -> String {\n  if flag {\n    match n {\n      0 => 'flag zero'\n      _ => 'flag other'\n    }\n  } else {\n    'no flag'\n  }\n}\n\nconsole.log(nestedTail(true, 0))\nconsole.log(nestedTail(true, 3))\nconsole.log(nestedTail(false, 0))\n\nlet classify = (n: Int) => match n {\n  0 => 'zero'\n  _ => 'other'\n}\n\nconsole.log(classify(0))\nconsole.log(classify(4))\n"
+input_file: crates/togi_codegen/tests/fixtures/run/match_positions.tg
+---
+## JavaScript
+
+function describe(shape) {
+  if (shape.type === 'Circle') {
+    const radius = shape.radius;
+    return `circle ${radius}`;
+  } else if (shape.type === 'Rect') {
+    const width = shape.width;
+    const height = shape.height;
+    return `rect ${width}x${height}`;
+  } else {
+    return 'empty';
+  }
+}
+console.log(describe({
+  type: 'Circle',
+  radius: 2
+}));
+console.log(describe({
+  type: 'Rect',
+  width: 3,
+  height: 4
+}));
+console.log(describe('Empty'));
+function report(n) {
+  if (n === 0) {
+    console.log('zero');
+  } else {
+    console.log(`other ${n}`);
+  }
+  return console.log('done');
+}
+report(0);
+report(7);
+function labelFor(n) {
+  let label;
+  if (n === 0) {
+    label = 'zero';
+  } else if (n === 1) {
+    label = 'one';
+  } else {
+    label = 'many';
+  }
+  return label;
+}
+console.log(labelFor(0));
+console.log(labelFor(1));
+console.log(labelFor(9));
+function nestedTail(flag, n) {
+  if (flag) {
+    if (n === 0) {
+      return 'flag zero';
+    } else {
+      return 'flag other';
+    }
+  } else {
+    return 'no flag';
+  }
+}
+console.log(nestedTail(true, 0));
+console.log(nestedTail(true, 3));
+console.log(nestedTail(false, 0));
+const classify = (n) => {
+  if (n === 0) {
+    return 'zero';
+  } else {
+    return 'other';
+  }
+};
+console.log(classify(0));
+console.log(classify(4));
+//# sourceMappingURL=match_positions.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+circle 2
+rect 3x4
+empty
+zero
+done
+other 7
+done
+zero
+one
+many
+flag zero
+flag other
+no flag
+zero
+other
+```
+
+stderr:
+```
+```

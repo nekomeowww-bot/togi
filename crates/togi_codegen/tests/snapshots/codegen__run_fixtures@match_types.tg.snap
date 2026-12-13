@@ -1,0 +1,136 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+assertion_line: 205
+description: "// Type-directed tests: a checked `Option` tests `!== undefined`, a\n// checked `Result` tests `.ok`, a known struct needs no null check —\n// while an `Unknown` subject keeps the defensive runtime checks. The\n// nested-`None` decode appears only for a may-be-empty payload.\n\nfn first(opt: Option<Int>) -> Int = match opt {\n  Some(value) => value\n  None => 0\n}\n\nconsole.log(first(Some(42)))\nconsole.log(first(None))\n\nfn label(opt: Option<String>) -> String = match opt {\n  Some(text) => 'got {text}'\n  None => 'nothing'\n}\n\nconsole.log(label(Some('hi')))\nconsole.log(label(None))\n\nfn nested(opt: Option<Option<Int>>) -> String = match opt {\n  Some(Some(value)) => 'inner {value}'\n  Some(None) => 'outer only'\n  None => 'nothing'\n}\n\nconsole.log(nested(Some(Some(3))))\nconsole.log(nested(Some(None)))\nconsole.log(nested(None))\n\nfn respond(result: Result<String, String>) {\n  match result {\n    Err(error) if error.length > 3 => console.log('long err {error}')\n    Err(error) => console.log('err {error}')\n    Ok(value) => console.log('ok {value}')\n  }\n  console.log('done')\n}\n\nrespond(Ok('yes'))\nrespond(Err('no'))\nrespond(Err('badness'))\n\nstruct Point(x: Int, y: Int)\n\nfn quadrant(p: Point) -> String = match p {\n  Point(x, y) if x >= 0 && y >= 0 => 'first'\n  Point(x, y) if x < 0 => 'left'\n  _ => 'other'\n}\n\nconsole.log(quadrant(Point(x: 1, y: 2)))\nconsole.log(quadrant(Point(x: -1, y: 2)))\nconsole.log(quadrant(Point(x: 1, y: -2)))\n\nfn describeUnknown(value: Unknown) -> String = match value {\n  Some(text) => 'some {text}'\n  _ => 'other'\n}\n\nconsole.log(describeUnknown(Some('hi')))\nconsole.log(describeUnknown(None))\nconsole.log(describeUnknown(42))\n"
+input_file: crates/togi_codegen/tests/fixtures/run/match_types.tg
+---
+## JavaScript
+
+function first(opt) {
+  if (opt !== undefined) {
+    const value = opt;
+    return value;
+  } else {
+    return 0;
+  }
+}
+console.log(first(42));
+console.log(first(undefined));
+function label(opt) {
+  if (opt !== undefined) {
+    const text = opt;
+    return `got ${text}`;
+  } else {
+    return 'nothing';
+  }
+}
+console.log(label('hi'));
+console.log(label(undefined));
+function nested(opt) {
+  const _t0 = opt === Symbol.for('togi.none:1') ? undefined : opt;
+  if (opt !== undefined && _t0 !== undefined) {
+    const value = _t0;
+    return `inner ${value}`;
+  } else if (opt !== undefined && _t0 === undefined) {
+    return 'outer only';
+  } else {
+    return 'nothing';
+  }
+}
+console.log(nested(3 == null ? Symbol.for('togi.none:1') : 3));
+console.log(nested(undefined == null ? Symbol.for('togi.none:1') : undefined));
+console.log(nested(undefined));
+function respond(result) {
+  if (!result.ok && result.error.length > 3) {
+    const error = result.error;
+    console.log(`long err ${error}`);
+  } else if (!result.ok) {
+    const error = result.error;
+    console.log(`err ${error}`);
+  } else {
+    const value = result.value;
+    console.log(`ok ${value}`);
+  }
+  return console.log('done');
+}
+respond({
+  ok: true,
+  value: 'yes'
+});
+respond({
+  ok: false,
+  error: 'no'
+});
+respond({
+  ok: false,
+  error: 'badness'
+});
+function quadrant(p) {
+  if (p.x >= 0 && p.y >= 0) {
+    const x = p.x;
+    const y = p.y;
+    return 'first';
+  } else if (p.x < 0) {
+    const x = p.x;
+    const y = p.y;
+    return 'left';
+  } else {
+    return 'other';
+  }
+}
+console.log(quadrant({
+  x: 1,
+  y: 2
+}));
+console.log(quadrant({
+  x: -1,
+  y: 2
+}));
+console.log(quadrant({
+  x: 1,
+  y: -2
+}));
+function describeUnknown(value) {
+  const _t1 = typeof value === 'symbol' && Symbol.keyFor(value) !== undefined && Symbol.keyFor(value).startsWith('togi.none:') ? parseInt(Symbol.keyFor(value).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(value).slice(10), 10) - 1)) : value;
+  if (value != null) {
+    const text = _t1;
+    return `some ${text}`;
+  } else {
+    return 'other';
+  }
+}
+console.log(describeUnknown('hi'));
+console.log(describeUnknown(undefined));
+console.log(describeUnknown(42));
+//# sourceMappingURL=match_types.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+42
+0
+got hi
+nothing
+inner 3
+outer only
+nothing
+ok yes
+done
+err no
+done
+long err badness
+done
+first
+left
+other
+some hi
+other
+some 42
+```
+
+stderr:
+```
+```

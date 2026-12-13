@@ -1,20 +1,19 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn greet(user) {\n  let { name, age: years, .. } = user\n  console.log('hello {name}, {years}')\n}\n\nlet pair = (1, 2)\nlet (a, b) = pair\nconsole.log(a + b)\nconsole.log(pair)\n\nlet opts = { canvas: 'main', antialias: true, 'Content-Type': 'json' }\nconsole.log(opts.canvas)\nconsole.log(opts['Content-Type'])\nopts.antialias = false\nconsole.log(opts.antialias)\n\nlet xs = [1, 2, 3]\nconsole.log(xs[0] + xs[2])\nxs[1] = 20\nconsole.log(xs)\n\nlet user = { name: 'Ada', age: 36, extra: true }\ngreet(user)\n\nfn showPairs() {\n  for (k, v) in [['a', 1], ['b', 2]] {\n    console.log(k)\n    console.log(v)\n  }\n}\n\nshowPairs()\n\nlet (mut m, n) = (10, 20)\nm = m + n\nconsole.log(m)\n\nlet ((p, q), r) = ((1, 2), 3)\nconsole.log(p + q + r)\n\nlet canvas = 'c1'\nlet o2 = { canvas }\nconsole.log(o2.canvas)\n"
+assertion_line: 205
+description: "fn greet(user: { name: String, age: Int }) {\n  let { name, age: years, .. } = user\n  console.log('hello {name}, {years}')\n}\n\nlet pair = (1, 2)\nlet (a, b) = pair\nconsole.log(a + b)\nconsole.log(pair)\n\nlet opts = { canvas: 'main', antialias: true, 'Content-Type': 'json' }\nconsole.log(opts.canvas)\nconsole.log(opts['Content-Type'])\nopts.antialias = false\nconsole.log(opts.antialias)\n\nlet xs = [1, 2, 3]\nconsole.log(xs[0] + xs[2])\nxs[1] = 20\nconsole.log(xs)\n\nlet user = { name: 'Ada', age: 36, extra: true }\ngreet(user)\n\nfn showPairs() {\n  for (k, v) in [['a', 1], ['b', 2]] {\n    console.log(k)\n    console.log(v)\n  }\n}\n\nshowPairs()\n\nlet (mut m, n) = (10, 20)\nm = m + n\nconsole.log(m)\n\nlet ((p, q), r) = ((1, 2), 3)\nconsole.log(p + q + r)\n\nlet canvas = 'c1'\nlet o2 = { canvas }\nconsole.log(o2.canvas)\n"
 input_file: crates/togi_codegen/tests/fixtures/run/data.tg
 ---
 ## JavaScript
 
 function greet(user) {
-  const _t0 = user;
-  const name = _t0.name;
-  const years = _t0.age;
+  const name = user.name;
+  const years = user.age;
   return console.log(`hello ${name}, ${years}`);
 }
 const pair = [1, 2];
-const _t1 = pair;
-const a = _t1[0];
-const b = _t1[1];
+const a = pair[0];
+const b = pair[1];
 console.log(a + b);
 console.log(pair);
 const opts = {
@@ -41,23 +40,23 @@ const user = {
 };
 greet(user);
 function showPairs() {
-  for (const _t2 of [['a', 1], ['b', 2]]) {
-    const k = _t2[0];
-    const v = _t2[1];
+  for (const _t0 of [['a', 1], ['b', 2]]) {
+    const k = _t0[0];
+    const v = _t0[1];
     console.log(k);
     console.log(v);
   }
 }
 showPairs();
-const _t3 = [10, 20];
-let m = _t3[0];
-const n = _t3[1];
+const _t1 = [10, 20];
+let m = _t1[0];
+const n = _t1[1];
 m = m + n;
 console.log(m);
-const _t4 = [[1, 2], 3];
-const p = _t4[0][0];
-const q = _t4[0][1];
-const r = _t4[1];
+const _t2 = [[1, 2], 3];
+const p = _t2[0][0];
+const q = _t2[0][1];
+const r = _t2[1];
 console.log(p + q + r);
 const canvas = 'c1';
 const o2 = { canvas };

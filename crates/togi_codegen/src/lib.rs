@@ -129,6 +129,10 @@ pub struct EmitOutput {
 /// error for the file (syntax, lifting, resolution and type
 /// diagnostics; warnings such as unreachable arms do not stop it).
 #[salsa::tracked(returns(clone))]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one emitter construction plus the item loop"
+)]
 pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
   if togi_types::module_diagnostics(db, package, file)
     .iter()
@@ -165,6 +169,8 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
     method_values: BTreeMap::new(),
     method_imports: BTreeMap::new(),
     decode_temps: BTreeMap::new(),
+    guard_paths: BTreeMap::new(),
+    guard_depth: 0,
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
@@ -869,22 +875,41 @@ struct IfParts {
   span: Span,
 }
 
+/// Where a flattening expression's value goes: assigned to an
+/// already-declared variable, returned from the enclosing function
+/// (tail position), or discarded (statement position). Position-aware
+/// emission lets a `match` in tail position `return` from each arm and
+/// a statement `match` emit its arm bodies as plain statements, with
+/// no result temporary in either case.
+#[derive(Clone, PartialEq, Eq)]
+enum ValueTarget {
+  Assign(String),
+  Return,
+  Discard,
+}
+
+impl ValueTarget {
+  fn assign(name: &str) -> Self {
+    Self::Assign(name.to_owned())
+  }
+}
+
 /// The parts of a `match`, bundled for the lowering helpers.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct MatchParts<'a> {
   /// The match expression itself (its exhaustiveness is keyed by it).
   id: ExprId,
   subject: ExprId,
   arms: &'a [MatchArm],
-  target: Option<&'a str>,
+  target: ValueTarget,
   span: Span,
 }
 
 /// Runtime context shared by the match arm emitters.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct MatchCtx<'a> {
   subject_temp: &'a str,
-  target: Option<&'a str>,
+  target: ValueTarget,
   span: Span,
   /// Whether type checking proved the match exhaustive over a
   /// concrete type: the final runtime throw is then dropped.
@@ -933,7 +958,7 @@ struct ConstructParts<'a> {
 }
 
 /// A segment of a pattern-access path from a subject temporary.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum PathSeg {
   Key(String),
   Index(usize),
@@ -1005,6 +1030,20 @@ struct Emitter<'a> {
   /// inline at every test and binding. Saved and restored around
   /// each subject site, so a nested match gets its own entries.
   decode_temps: BTreeMap<String, String>,
+  /// Guard substitution for the match arm currently being tested:
+  /// pattern binding name → (subject base, access path). While a
+  /// guard lowers, a reference to a substituted name emits its access
+  /// path instead of an identifier, so the guard folds into the arm
+  /// condition (`_t.type === 'Rect' && _t.width > 10`) and the
+  /// bindings are only declared inside the arm body. Saved and
+  /// restored around each guard (a guard may contain a nested match
+  /// with guards of its own).
+  guard_paths: BTreeMap<String, (String, Vec<PathSeg>)>,
+  /// Scope depth at which the current guard started lowering: a
+  /// binding shadowing a substituted name inside the guard (a nested
+  /// `let`, match arm, closure parameter, …) suppresses substitution
+  /// for that name.
+  guard_depth: usize,
 }
 
 impl<'a> Emitter<'a> {
@@ -1633,11 +1672,295 @@ impl<'a> Emitter<'a> {
     }
   }
 
-  fn bind_params(&mut self, params: &[Param]) -> Vec<String> {
-    params
-      .iter()
-      .map(|param| self.bind_here(&param.name))
-      .collect()
+  /// Whether `pattern` maps 1:1 onto a JavaScript destructuring
+  /// parameter: record fields, tuples (and arrays without a
+  /// mid-pattern rest), nesting of those, a multi-field struct
+  /// pattern's fields by key, and a newtype struct's payload — with
+  /// no type tests, tag tests, literals or or-patterns. Wildcards
+  /// are only destructurable as tuple/array elisions (handled by
+  /// the parent pattern), never as a whole parameter.
+  fn pattern_destructurable(&self, body: &Body, pattern: PatternId, depth: usize) -> bool {
+    if depth > 512 {
+      return false;
+    }
+    match body.pattern(pattern).clone() {
+      Pattern::Bind { name, .. } =>
+        name != "_" && !name.is_empty() && !self.pattern_is_ctor(pattern),
+      Pattern::Identifier { name, .. } =>
+        if self.pattern_is_ctor(pattern) {
+          self.ctor_pattern_destructurable(body, pattern, depth)
+        } else {
+          name != "_" && !name.is_empty()
+        },
+      Pattern::Tuple(elements) => elements.into_iter().all(|element| {
+        matches!(body.pattern(element), Pattern::Wildcard | Pattern::Rest)
+          || self.pattern_destructurable(body, element, depth + 1)
+      }),
+      Pattern::Array(elements) => {
+        let last = elements.len().saturating_sub(1);
+        elements
+          .into_iter()
+          .enumerate()
+          .all(|(index, element)| match element {
+            ArrayPatternElement::Pattern(sub) =>
+              matches!(body.pattern(sub), Pattern::Wildcard)
+                || self.pattern_destructurable(body, sub, depth + 1),
+            ArrayPatternElement::Rest(Some(sub)) =>
+              index == last && self.pattern_destructurable(body, sub, depth + 1),
+            ArrayPatternElement::Rest(None) => index == last,
+          })
+      },
+      Pattern::Record { fields, .. } => fields
+        .into_iter()
+        .all(|field| self.pattern_destructurable(body, field.pattern, depth + 1)),
+      Pattern::PathVariant { .. } => self.ctor_pattern_destructurable(body, pattern, depth),
+      Pattern::Wildcard
+      | Pattern::Rest
+      | Pattern::Or(_)
+      | Pattern::Range { .. }
+      | Pattern::Literal(_)
+      | Pattern::Unsupported { .. } => false,
+    }
+  }
+
+  /// The struct-pattern arm of `pattern_destructurable`.
+  fn ctor_pattern_destructurable(&self, body: &Body, pattern: PatternId, depth: usize) -> bool {
+    let Some(ResolvedPattern::Constructor(info)) = self.resolved_pattern(pattern).cloned() else {
+      return false;
+    };
+    if info.target.kind != ConstructorKind::Struct {
+      return false;
+    }
+    let is_newtype = info.target.fields.len() == 1 && info.target.fields[0].is_none();
+    if is_newtype {
+      return info
+        .fields
+        .first()
+        .is_some_and(|field| self.pattern_destructurable(body, field.pattern, depth + 1));
+    }
+    info.fields.iter().all(|field| {
+      field.key.is_some() && self.pattern_destructurable(body, field.pattern, depth + 1)
+    })
+  }
+
+  /// The JavaScript destructuring pattern for a pattern
+  /// `pattern_destructurable` admitted, binding every leaf in the
+  /// current scope. `None` when the pattern is not destructurable
+  /// after all (the caller keeps the prologue).
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per pattern form, mirroring pattern_destructurable"
+  )]
+  fn destructure_pattern(
+    &mut self,
+    body: &Body,
+    pattern: PatternId,
+    span: Span,
+    depth: usize,
+  ) -> Option<BindingPattern<'a>> {
+    if depth > 512 {
+      return None;
+    }
+    match body.pattern(pattern).clone() {
+      Pattern::Bind { name, .. } | Pattern::Identifier { name, .. }
+        if !self.pattern_is_ctor(pattern) =>
+      {
+        let js = self.bind_here(&name);
+        Some(BindingPattern::new_binding_identifier(
+          span,
+          self.ident(&js),
+          &self.builder,
+        ))
+      },
+      Pattern::Tuple(elements) => {
+        let mut lowered = ArenaVec::new_in(&self.builder);
+        for element in elements {
+          if matches!(body.pattern(element), Pattern::Wildcard | Pattern::Rest) {
+            lowered.push(oxc_ast::ast::ArrayPatternElement::new_elision(
+              span,
+              &self.builder,
+            ));
+          } else {
+            lowered.push(
+              self
+                .destructure_pattern(body, element, span, depth + 1)?
+                .into(),
+            );
+          }
+        }
+        Some(BindingPattern::new_array_pattern(
+          span,
+          lowered,
+          None,
+          &self.builder,
+        ))
+      },
+      Pattern::Array(elements) => {
+        let mut lowered = ArenaVec::new_in(&self.builder);
+        let mut rest = None;
+        for element in elements {
+          match element {
+            ArrayPatternElement::Pattern(sub) =>
+              if matches!(body.pattern(sub), Pattern::Wildcard) {
+                lowered.push(oxc_ast::ast::ArrayPatternElement::new_elision(
+                  span,
+                  &self.builder,
+                ));
+              } else {
+                lowered.push(self.destructure_pattern(body, sub, span, depth + 1)?.into());
+              },
+            ArrayPatternElement::Rest(Some(sub)) => {
+              let argument = self.destructure_pattern(body, sub, span, depth + 1)?;
+              rest = Some(oxc_ast::ast::BindingRestElement::boxed(
+                span,
+                argument,
+                &self.builder,
+              ));
+            },
+            ArrayPatternElement::Rest(None) => {},
+          }
+        }
+        Some(BindingPattern::new_array_pattern(
+          span,
+          lowered,
+          rest,
+          &self.builder,
+        ))
+      },
+      Pattern::Record { fields, .. } => {
+        let fields: Vec<(String, PatternId)> = fields
+          .into_iter()
+          .map(|field| (field.key, field.pattern))
+          .collect();
+        self.object_destructure(body, span, &fields, depth)
+      },
+      Pattern::Identifier { .. } | Pattern::PathVariant { .. } => {
+        let Some(ResolvedPattern::Constructor(info)) = self.resolved_pattern(pattern).cloned()
+        else {
+          return None;
+        };
+        if info.target.kind != ConstructorKind::Struct {
+          return None;
+        }
+        let is_newtype = info.target.fields.len() == 1 && info.target.fields[0].is_none();
+        if is_newtype {
+          let first = info.fields.first()?;
+          self.destructure_pattern(body, first.pattern, span, depth + 1)
+        } else {
+          let fields: Vec<(String, PatternId)> = info
+            .fields
+            .iter()
+            .filter_map(|field| field.key.clone().map(|key| (key, field.pattern)))
+            .collect();
+          if fields.len() != info.fields.len() {
+            return None;
+          }
+          self.object_destructure(body, span, &fields, depth)
+        }
+      },
+      Pattern::Bind { .. }
+      | Pattern::Wildcard
+      | Pattern::Rest
+      | Pattern::Or(_)
+      | Pattern::Range { .. }
+      | Pattern::Literal(_)
+      | Pattern::Unsupported { .. } => None,
+    }
+  }
+
+  /// An object destructuring pattern over `(key, sub-pattern)` pairs.
+  fn object_destructure(
+    &mut self,
+    body: &Body,
+    span: Span,
+    fields: &[(String, PatternId)],
+    depth: usize,
+  ) -> Option<BindingPattern<'a>> {
+    let mut properties = ArenaVec::new_in(&self.builder);
+    for (key, sub) in fields {
+      let value = self.destructure_pattern(body, *sub, span, depth + 1)?;
+      let shorthand = is_valid_ident(key)
+        && matches!(&value, BindingPattern::BindingIdentifier(id) if id.name.as_str() == key.as_str());
+      let prop_key = if is_valid_ident(key) {
+        PropertyKey::new_static_identifier(span, self.ident(key), &self.builder)
+      } else {
+        PropertyKey::new_static_string_literal(span, self.alloc(key), None, &self.builder)
+      };
+      properties.push(oxc_ast::ast::BindingProperty::new(
+        span,
+        prop_key,
+        value,
+        shorthand,
+        &self.builder,
+      ));
+    }
+    Some(BindingPattern::new_object_pattern(
+      span,
+      properties,
+      None,
+      &self.builder,
+    ))
+  }
+
+  /// Binds the parameters and builds their formal-parameter list.
+  /// A pattern parameter that maps 1:1 onto a JavaScript
+  /// destructuring pattern is emitted as one (and its synthetic
+  /// prologue `let` in `statements` is reported in the returned
+  /// skip set); every other parameter binds its (possibly fresh
+  /// `$param<index>`) name plainly and keeps the prologue.
+  fn bind_and_formal_params(
+    &mut self,
+    params: &[Param],
+    ranges: &[TextRange],
+    fallback: Span,
+    body: &Body,
+    statements: &[HirStatement],
+  ) -> (
+    oxc_allocator::ArenaBox<'a, FormalParameters<'a>>,
+    BTreeSet<usize>,
+  ) {
+    let mut formal = ArenaVec::new_in(&self.builder);
+    let mut converted: Vec<(PatternId, String)> = Vec::new();
+    for (index, param) in params.iter().enumerate() {
+      let param_span = ranges.get(index).copied().map_or(fallback, span_of);
+      let mut destructured = None;
+      if let Some(pattern) = param.pattern
+        && self.pattern_destructurable(body, pattern, 0)
+      {
+        destructured = self.destructure_pattern(body, pattern, param_span, 0);
+        if destructured.is_some() {
+          converted.push((pattern, param.name.clone()));
+        }
+      }
+      let binding = if let Some(pattern) = destructured {
+        pattern
+      } else {
+        let js = self.bind_here(&param.name);
+        BindingPattern::new_binding_identifier(param_span, self.ident(&js), &self.builder)
+      };
+      formal.push(FormalParameter::new_plain(fallback, binding, &self.builder));
+    }
+    let mut skip = BTreeSet::new();
+    if !converted.is_empty() {
+      for (statement_index, statement) in statements.iter().enumerate() {
+        if let HirStatement::Let { pattern, init, .. } = statement {
+          let from_param = matches!(body.exprs.get(init.index()), Some(Expr::Name(name)) if converted.iter().any(|(converted_pattern, param_name)| converted_pattern == pattern && param_name == name));
+          if from_param {
+            skip.insert(statement_index);
+          }
+        }
+      }
+    }
+    (
+      FormalParameters::boxed(
+        fallback,
+        FormalParameterKind::UniqueFormalParameters,
+        formal,
+        None,
+        &self.builder,
+      ),
+      skip,
+    )
   }
 
   fn lower_function(
@@ -1651,10 +1974,22 @@ impl<'a> Emitter<'a> {
     let item_map = tree_map.item(item.id);
     let span = span_of(item_map.range);
     self.push_scope();
-    let js_names = self.bind_params(&body.params);
-    let params = self.formal_params(&js_names, &map.param_ranges, span);
+    let (params, skip) = self.bind_and_formal_params(
+      &body.params,
+      &map.param_ranges,
+      span,
+      body,
+      &body.statements,
+    );
     let mut statements = Vec::new();
-    self.emit_body_contents(body, map, &body.statements, body.tail, &mut statements);
+    self.emit_body_contents(
+      body,
+      map,
+      &body.statements,
+      body.tail,
+      &skip,
+      &mut statements,
+    );
     self.pop_scope();
     let function_body = self.function_body_boxed(span, statements);
     let id = oxc_ast::ast::BindingIdentifier::new(
@@ -1995,40 +2330,38 @@ impl<'a> Emitter<'a> {
     map: &BodySourceMap,
     statements: &[HirStatement],
     tail: Option<ExprId>,
+    skip_statements: &BTreeSet<usize>,
     sink: &mut Vec<Statement<'a>>,
   ) {
     self.pre_bind_local_fns(statements);
-    for stmt in statements {
+    for (index, stmt) in statements.iter().enumerate() {
+      // A synthetic pattern-parameter `let` whose parameter became a
+      // JavaScript destructuring parameter (see
+      // `bind_and_formal_params`) has nothing left to do.
+      if skip_statements.contains(&index) {
+        continue;
+      }
       self.lower_statement_into(body, map, stmt, sink);
     }
     if let Some(tail) = tail {
-      // A `Never` tail (`return …`/`break`/`panic(…)`) is a statement of
-      // its own; there is no value to return after it.
-      if self.is_never_statement_expr(body, tail) {
-        self.lower_expr_statement_into(tail, body, map, sink);
-      } else {
-        let span = span_of(map.expr_range(tail));
-        let value = self.lower_expr(body, map, tail, sink);
-        sink.push(Statement::new_return_statement(
-          span,
-          Some(value),
-          &self.builder,
-        ));
-      }
+      // The tail is in return position: a flattening tail (`match`,
+      // a nested block/`if`, …) returns from each branch instead of
+      // assigning a temporary that is then returned.
+      self.emit_value_to(tail, ValueTarget::Return, body, map, sink);
     }
   }
 
   /// A block expression's contents in the current scope (the caller
-  /// pushes/pops the scope owning this block). With `target`, the tail
-  /// assigns to that already-declared name; without, it is an expression
-  /// statement.
+  /// pushes/pops the scope owning this block). The tail goes to
+  /// `target`: assigned to that already-declared name, returned, or
+  /// emitted as an expression statement.
   fn emit_block_contents(
     &mut self,
     body: &Body,
     map: &BodySourceMap,
     block_id: ExprId,
     sink: &mut Vec<Statement<'a>>,
-    target: Option<&str>,
+    target: ValueTarget,
   ) {
     let Expr::Block { statements, tail } = body.expr(block_id).clone() else {
       return;
@@ -2038,15 +2371,92 @@ impl<'a> Emitter<'a> {
       self.lower_statement_into(body, map, stmt, sink);
     }
     if let Some(tail) = tail {
-      match target {
-        // Assigning through `assign_expr_to` lets a flattening tail
-        // (`.try`, `match`, a nested block, …) write the target
-        // directly instead of chaining through its own temporary.
-        Some(target) => self.assign_expr_to(tail, target, body, map, sink),
-        None => {
-          self.lower_expr_statement_into(tail, body, map, sink);
-        },
-      }
+      // Assigning through `assign_expr_to` lets a flattening tail
+      // (`.try`, `match`, a nested block, …) write the target
+      // directly instead of chaining through its own temporary.
+      self.emit_value_to(tail, target, body, map, sink);
+    }
+  }
+
+  /// Emits `id` for `target`: a `Never` expression is its own
+  /// statement; a flattening expression (`match`, a non-ternary `if`,
+  /// a block, `unsafe`) writes the target directly; anything else is
+  /// lowered to a value and assigned, returned, or stated as the
+  /// target calls for.
+  fn emit_value_to(
+    &mut self,
+    id: ExprId,
+    target: ValueTarget,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    match target {
+      ValueTarget::Assign(target) => self.assign_expr_to(id, &target, body, map, sink),
+      ValueTarget::Discard => self.lower_expr_statement_into(id, body, map, sink),
+      ValueTarget::Return => {
+        if self.is_never_statement_expr(body, id) {
+          self.lower_expr_statement_into(id, body, map, sink);
+          return;
+        }
+        let span = span_of(map.expr_range(id));
+        match body.expr(id).clone() {
+          Expr::Match { subject, arms } => {
+            self.lower_match_into(
+              MatchParts {
+                id,
+                subject,
+                arms: &arms,
+                target: ValueTarget::Return,
+                span,
+              },
+              body,
+              map,
+              sink,
+            );
+          },
+          Expr::If { .. } if self.ternary_parts(body, id).is_none() => {
+            let Expr::If {
+              condition,
+              then_branch,
+              else_branch,
+            } = body.expr(id).clone()
+            else {
+              unreachable!("checked by the match guard");
+            };
+            self.lower_if_to_target(
+              IfParts {
+                condition,
+                then_branch,
+                else_branch,
+                span,
+              },
+              &ValueTarget::Return,
+              body,
+              map,
+              sink,
+            );
+          },
+          Expr::Unsafe(block) => {
+            self.push_inline_scope();
+            self.emit_block_contents(body, map, block, sink, ValueTarget::Return);
+            self.pop_scope();
+          },
+          Expr::Block { .. } => {
+            self.push_inline_scope();
+            self.emit_block_contents(body, map, id, sink, ValueTarget::Return);
+            self.pop_scope();
+          },
+          _ => {
+            let value = self.lower_expr(body, map, id, sink);
+            sink.push(Statement::new_return_statement(
+              span,
+              Some(value),
+              &self.builder,
+            ));
+          },
+        }
+      },
     }
   }
 
@@ -2083,7 +2493,7 @@ impl<'a> Emitter<'a> {
             else_branch,
             span,
           },
-          target,
+          &ValueTarget::assign(target),
           body,
           map,
           sink,
@@ -2095,7 +2505,7 @@ impl<'a> Emitter<'a> {
             id,
             subject,
             arms: &arms,
-            target: Some(target),
+            target: ValueTarget::assign(target),
             span,
           },
           body,
@@ -2105,12 +2515,12 @@ impl<'a> Emitter<'a> {
       },
       Expr::Unsafe(block) => {
         self.push_inline_scope();
-        self.emit_block_contents(body, map, block, sink, Some(target));
+        self.emit_block_contents(body, map, block, sink, ValueTarget::assign(target));
         self.pop_scope();
       },
       Expr::Block { .. } => {
         self.push_inline_scope();
-        self.emit_block_contents(body, map, id, sink, Some(target));
+        self.emit_block_contents(body, map, id, sink, ValueTarget::assign(target));
         self.pop_scope();
       },
       // `.try` and `?` write their result straight to `target` (the
@@ -2284,7 +2694,7 @@ impl<'a> Emitter<'a> {
             id,
             subject,
             arms: &arms,
-            target: None,
+            target: ValueTarget::Discard,
             span,
           },
           body,
@@ -2294,12 +2704,12 @@ impl<'a> Emitter<'a> {
       },
       Expr::Unsafe(block) => {
         self.push_inline_scope();
-        self.emit_block_contents(body, map, block, sink, None);
+        self.emit_block_contents(body, map, block, sink, ValueTarget::Discard);
         self.pop_scope();
       },
       Expr::Block { .. } => {
         self.push_inline_scope();
-        self.emit_block_contents(body, map, id, sink, None);
+        self.emit_block_contents(body, map, id, sink, ValueTarget::Discard);
         self.pop_scope();
       },
       // As statements, `.try`/`?` need no result expression statement
@@ -2335,6 +2745,204 @@ impl<'a> Emitter<'a> {
     }
   }
 
+  /// Whether `let <name> = <init>` may assign `name` directly (see
+  /// the `Bind` arm of `lower_let_into`): the initializer reaches a
+  /// `match` (through blocks/`unsafe`), `name` would bind without
+  /// renaming, and nothing inside the initializer binds `name` in a
+  /// scope flattened into the enclosing JavaScript block.
+  fn direct_match_let_target(&self, body: &Body, init: ExprId, name: &str) -> bool {
+    fn reaches_match(body: &Body, id: ExprId, depth: usize) -> bool {
+      if depth > 512 {
+        return false;
+      }
+      match body.exprs.get(id.index()) {
+        Some(Expr::Match { .. }) => true,
+        Some(Expr::Block { tail, .. }) =>
+          tail.is_some_and(|tail| reaches_match(body, tail, depth + 1)),
+        Some(Expr::Unsafe(inner)) => reaches_match(body, *inner, depth + 1),
+        _ => false,
+      }
+    }
+    if !reaches_match(body, init, 0) {
+      return false;
+    }
+    let shadowed = self
+      .scopes
+      .iter()
+      .rev()
+      .skip(1)
+      .any(|scope| scope.map.get(name).is_some_and(|js| js == name));
+    // Scope-chain walk mirroring `bind_here_inner` (which is also what
+    // `bind_let_here` adds the shadow check to): stop at the js_block.
+    let mut taken_names: BTreeSet<String> = BTreeSet::new();
+    for scope in self.scopes.iter().rev() {
+      taken_names.extend(scope.js_names.iter().cloned());
+      if scope.js_block {
+        break;
+      }
+    }
+    !taken_names.contains(name) && !shadowed && !self.expr_binds_name(body, init, name, 0)
+  }
+
+  /// Whether `pattern` binds `name`.
+  fn pattern_binds_name(&self, body: &Body, pattern: PatternId, name: &str) -> bool {
+    let classified: BTreeMap<PatternId, ResolvedPattern> = self
+      .pattern_resolved
+      .iter()
+      .map(|(index, resolved)| (PatternId(*index), resolved.clone()))
+      .collect();
+    let mut binds = Vec::new();
+    pattern_binds(body, pattern, &classified, &mut binds, 0);
+    binds.iter().any(|(bound, _)| bound == name)
+  }
+
+  /// Whether lowering `id` binds `name` anywhere nested (pattern or
+  /// `let` bindings, closure parameters, local `fn`s) — a
+  /// conservative scan for `direct_match_let_target`.
+  fn expr_binds_name(&self, body: &Body, id: ExprId, name: &str, depth: usize) -> bool {
+    if depth > 512 {
+      return false;
+    }
+    match body.exprs.get(id.index()) {
+      Some(Expr::Block { statements, tail }) =>
+        statements
+          .iter()
+          .any(|stmt| self.stmt_binds_name(body, stmt, name, depth + 1))
+          || tail.is_some_and(|tail| self.expr_binds_name(body, tail, name, depth + 1)),
+      Some(Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      }) => {
+        let in_condition = match condition {
+          IfCondition::Expr(condition) => self.expr_binds_name(body, *condition, name, depth + 1),
+          IfCondition::Let { pattern, value } =>
+            self.pattern_binds_name(body, *pattern, name)
+              || self.expr_binds_name(body, *value, name, depth + 1),
+        };
+        in_condition
+          || self.expr_binds_name(body, *then_branch, name, depth + 1)
+          || else_branch.is_some_and(|else_id| self.expr_binds_name(body, else_id, name, depth + 1))
+      },
+      Some(Expr::Match { subject, arms }) =>
+        self.expr_binds_name(body, *subject, name, depth + 1)
+          || arms.iter().any(|arm| {
+            self.pattern_binds_name(body, arm.pattern, name)
+              || arm
+                .guard
+                .is_some_and(|guard| self.expr_binds_name(body, guard, name, depth + 1))
+              || self.expr_binds_name(body, arm.body, name, depth + 1)
+          }),
+      Some(Expr::Closure {
+        params,
+        body: inner,
+        ..
+      }) =>
+        params.iter().any(|param| {
+          param.name == name
+            || param
+              .pattern
+              .is_some_and(|pattern| self.pattern_binds_name(body, pattern, name))
+        }) || self.expr_binds_name(body, *inner, name, depth + 1),
+      Some(Expr::Unsafe(inner)) => self.expr_binds_name(body, *inner, name, depth + 1),
+      Some(Expr::Binary { left, right, .. } | Expr::Pipe { left, right }) =>
+        self.expr_binds_name(body, *left, name, depth + 1)
+          || self.expr_binds_name(body, *right, name, depth + 1),
+      Some(
+        Expr::Unary { arg, .. }
+        | Expr::Try(arg)
+        | Expr::Propagate(arg)
+        | Expr::Await(arg)
+        | Expr::Spread(arg),
+      ) => self.expr_binds_name(body, *arg, name, depth + 1),
+      Some(Expr::Return(value)) =>
+        value.is_some_and(|value| self.expr_binds_name(body, value, name, depth + 1)),
+      Some(Expr::Array(elements) | Expr::Tuple(elements)) => elements
+        .iter()
+        .any(|e| self.expr_binds_name(body, *e, name, depth + 1)),
+      Some(Expr::Record { fields }) => fields
+        .iter()
+        .any(|f| self.expr_binds_name(body, f.value(), name, depth + 1)),
+      Some(Expr::Template { exprs, .. }) => exprs
+        .iter()
+        .any(|e| self.expr_binds_name(body, *e, name, depth + 1)),
+      Some(Expr::Range { start, end, .. }) =>
+        self.expr_binds_name(body, *start, name, depth + 1)
+          || self.expr_binds_name(body, *end, name, depth + 1),
+      Some(Expr::New { callee, args }) =>
+        self.expr_binds_name(body, *callee, name, depth + 1)
+          || args
+            .iter()
+            .any(|a| self.expr_binds_name(body, *a, name, depth + 1)),
+      Some(Expr::Call { callee, args, .. }) =>
+        self.expr_binds_name(body, *callee, name, depth + 1)
+          || args.iter().any(|arg| match arg {
+            CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
+              self.expr_binds_name(body, *value, name, depth + 1),
+          }),
+      Some(Expr::Index { object, index }) =>
+        self.expr_binds_name(body, *object, name, depth + 1)
+          || self.expr_binds_name(body, *index, name, depth + 1),
+      Some(Expr::Member { object, .. }) => self.expr_binds_name(body, *object, name, depth + 1),
+      _ => false,
+    }
+  }
+
+  fn stmt_binds_name(&self, body: &Body, stmt: &HirStatement, name: &str, depth: usize) -> bool {
+    if depth > 512 {
+      return false;
+    }
+    match stmt {
+      HirStatement::Let {
+        pattern,
+        init,
+        else_block,
+        ..
+      } =>
+        self.pattern_binds_name(body, *pattern, name)
+          || self.expr_binds_name(body, *init, name, depth + 1)
+          || else_block.is_some_and(|id| self.expr_binds_name(body, id, name, depth + 1)),
+      HirStatement::Assign { target, value, .. } =>
+        self.expr_binds_name(body, *target, name, depth + 1)
+          || self.expr_binds_name(body, *value, name, depth + 1),
+      HirStatement::Expr(expr) => self.expr_binds_name(body, *expr, name, depth + 1),
+      HirStatement::Return(value) =>
+        value.is_some_and(|value| self.expr_binds_name(body, value, name, depth + 1)),
+      HirStatement::For {
+        pattern,
+        iterable,
+        body: loop_body,
+      } => {
+        let in_iterable = match iterable {
+          ForIterable::Expr(iterable) => self.expr_binds_name(body, *iterable, name, depth + 1),
+          ForIterable::Range { start, end, .. } =>
+            self.expr_binds_name(body, *start, name, depth + 1)
+              || self.expr_binds_name(body, *end, name, depth + 1),
+        };
+        self.pattern_binds_name(body, *pattern, name)
+          || in_iterable
+          || self.expr_binds_name(body, *loop_body, name, depth + 1)
+      },
+      HirStatement::While {
+        condition,
+        body: loop_body,
+      } => {
+        let in_condition = match condition {
+          IfCondition::Expr(condition) => self.expr_binds_name(body, *condition, name, depth + 1),
+          IfCondition::Let { pattern, value } =>
+            self.pattern_binds_name(body, *pattern, name)
+              || self.expr_binds_name(body, *value, name, depth + 1),
+        };
+        in_condition || self.expr_binds_name(body, *loop_body, name, depth + 1)
+      },
+      HirStatement::LocalFn {
+        name: fn_name,
+        definition,
+      } => fn_name == name || self.expr_binds_name(body, *definition, name, depth + 1),
+      HirStatement::Break | HirStatement::Continue | HirStatement::Unsupported { .. } => false,
+    }
+  }
+
   fn lower_let_into(
     &mut self,
     pattern: PatternId,
@@ -2359,6 +2967,25 @@ impl<'a> Emitter<'a> {
           let value = self.lower_expr(body, map, init, sink);
           let js = self.bind_let_here(&name);
           sink.push(self.variable_statement(pattern_span, kind, &js, Some(value)));
+        } else if self.direct_match_let_target(body, init, &name) {
+          // `let x = match …`: declare `x` up front and let each arm
+          // assign it directly (`let x; if … x = …`), instead of a
+          // temporary copied afterwards. The binding enters the
+          // scope only after the initializer lowered (its references
+          // to an outer `x` stay outer); the eligibility check
+          // guarantees the provisional name is the final one, and the
+          // copy below repairs the exotic case it missed.
+          sink.push(self.declare_temp(init_span, &name));
+          self.assign_expr_to(init, &name, body, map, sink);
+          let js = self.bind_let_here(&name);
+          if js != name {
+            sink.push(self.variable_statement(
+              pattern_span,
+              kind,
+              &js,
+              Some(self.ident_expr(init_span, &name)),
+            ));
+          }
         } else {
           let temp = self.fresh_temp();
           sink.push(self.declare_temp(init_span, &temp));
@@ -2380,21 +3007,30 @@ impl<'a> Emitter<'a> {
       },
       _ => {
         // Composite or literal pattern: evaluate the initializer once
-        // into a subject temporary, optionally guard with the `else`
-        // block, then extract each binding from the subject.
-        let subject = self.fresh_temp();
-        if self.is_pure(body, init, 0) {
-          let value = self.lower_expr(body, map, init, sink);
-          sink.push(self.variable_statement(
-            init_span,
-            VariableDeclarationKind::Const,
-            &subject,
-            Some(value),
-          ));
+        // into a subject temporary — or read a plain local in place
+        // (`let { name } = user`, and pattern-parameter prologues
+        // reading `$param0` directly, with no copy) — optionally guard
+        // with the `else` block, then extract each binding.
+        let subject = if self.is_simple_name(body, init)
+          && let Some(Expr::Name(init_name)) = body.exprs.get(init.index())
+        {
+          self.lookup(init_name)
         } else {
-          sink.push(self.declare_temp(init_span, &subject));
-          self.assign_expr_to(init, &subject, body, map, sink);
-        }
+          let subject = self.fresh_temp();
+          if self.is_pure(body, init, 0) {
+            let value = self.lower_expr(body, map, init, sink);
+            sink.push(self.variable_statement(
+              init_span,
+              VariableDeclarationKind::Const,
+              &subject,
+              Some(value),
+            ));
+          } else {
+            sink.push(self.declare_temp(init_span, &subject));
+            self.assign_expr_to(init, &subject, body, map, sink);
+          }
+          subject
+        };
         let saved_decode_temps = std::mem::take(&mut self.decode_temps);
         {
           let mut path = Vec::new();
@@ -2411,7 +3047,7 @@ impl<'a> Emitter<'a> {
           );
           let mut else_sink = Vec::new();
           self.push_scope();
-          self.emit_block_contents(body, map, else_id, &mut else_sink, None);
+          self.emit_block_contents(body, map, else_id, &mut else_sink, ValueTarget::Discard);
           self.pop_scope();
           sink.push(Statement::new_if_statement(
             pattern_span,
@@ -2452,7 +3088,7 @@ impl<'a> Emitter<'a> {
     let mut body_sink = Vec::new();
     self.push_scope();
     let js = self.bind_here(&name);
-    self.emit_block_contents(body, map, loop_body, &mut body_sink, None);
+    self.emit_block_contents(body, map, loop_body, &mut body_sink, ValueTarget::Discard);
     self.pop_scope();
     let kind = if mutable {
       VariableDeclarationKind::Let
@@ -2537,7 +3173,7 @@ impl<'a> Emitter<'a> {
     }
     let mut path = Vec::new();
     self.emit_pattern_bindings(body, map, pattern, &loop_var, &mut path, &mut body_sink);
-    self.emit_block_contents(body, map, loop_body, &mut body_sink, None);
+    self.emit_block_contents(body, map, loop_body, &mut body_sink, ValueTarget::Discard);
     self.decode_temps = saved_decode_temps;
     self.pop_scope();
     let js_body = self.block_statement(pattern_span, body_sink);
@@ -2649,7 +3285,7 @@ impl<'a> Emitter<'a> {
       IfCondition::Expr(condition) => {
         let test = self.lower_expr(body, map, condition, sink);
         self.push_scope();
-        self.emit_block_contents(body, map, loop_body, &mut body_sink, None);
+        self.emit_block_contents(body, map, loop_body, &mut body_sink, ValueTarget::Discard);
         self.pop_scope();
         sink.push(Statement::new_while_statement(
           span,
@@ -2695,7 +3331,7 @@ impl<'a> Emitter<'a> {
         }
         let mut path = Vec::new();
         self.emit_pattern_bindings(body, map, pattern, &subject, &mut path, &mut body_sink);
-        self.emit_block_contents(body, map, loop_body, &mut body_sink, None);
+        self.emit_block_contents(body, map, loop_body, &mut body_sink, ValueTarget::Discard);
         self.decode_temps = saved_decode_temps;
         self.pop_scope();
         sink.push(Statement::new_while_statement(
@@ -2729,7 +3365,7 @@ impl<'a> Emitter<'a> {
         // which is exactly the JS block's scope.
         let mut then_sink = Vec::new();
         self.push_scope();
-        self.emit_block_contents(body, map, then_branch, &mut then_sink, None);
+        self.emit_block_contents(body, map, then_branch, &mut then_sink, ValueTarget::Discard);
         self.pop_scope();
         let alternate = else_branch.map(|else_id| {
           let mut else_sink = Vec::new();
@@ -2763,7 +3399,7 @@ impl<'a> Emitter<'a> {
         self.push_scope();
         let mut path = Vec::new();
         self.emit_pattern_bindings(body, map, pattern, &subject, &mut path, &mut then_sink);
-        self.emit_block_contents(body, map, then_branch, &mut then_sink, None);
+        self.emit_block_contents(body, map, then_branch, &mut then_sink, ValueTarget::Discard);
         self.pop_scope();
         match test {
           Some(test) => {
@@ -2801,7 +3437,7 @@ impl<'a> Emitter<'a> {
     match body.expr(branch_id).clone() {
       Expr::Block { .. } => {
         self.push_scope();
-        self.emit_block_contents(body, map, branch_id, sink, None);
+        self.emit_block_contents(body, map, branch_id, sink, ValueTarget::Discard);
         self.pop_scope();
       },
       Expr::If {
@@ -2830,11 +3466,12 @@ impl<'a> Emitter<'a> {
     }
   }
 
-  /// An `if` in value position, assigning both branches to `target`.
+  /// An `if` in value position (`Assign`) or tail position
+  /// (`Return`), sending both branches to `target`.
   fn lower_if_to_target(
     &mut self,
     parts: IfParts,
-    target: &str,
+    target: &ValueTarget,
     body: &Body,
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
@@ -2848,7 +3485,7 @@ impl<'a> Emitter<'a> {
     let build_alternate = |emitter: &mut Self| {
       else_branch.map(|else_id| {
         let mut else_sink = Vec::new();
-        emitter.emit_branch_to_target(else_id, target, span, body, map, &mut else_sink);
+        emitter.emit_branch_to_target(else_id, target.clone(), span, body, map, &mut else_sink);
         emitter.else_statement(span, else_sink)
       })
     };
@@ -2857,7 +3494,7 @@ impl<'a> Emitter<'a> {
         let test = self.lower_expr(body, map, condition, sink);
         let mut then_sink = Vec::new();
         self.push_scope();
-        self.emit_block_contents(body, map, then_branch, &mut then_sink, Some(target));
+        self.emit_block_contents(body, map, then_branch, &mut then_sink, target.clone());
         self.pop_scope();
         sink.push(Statement::new_if_statement(
           span,
@@ -2886,7 +3523,7 @@ impl<'a> Emitter<'a> {
         self.push_scope();
         let mut path = Vec::new();
         self.emit_pattern_bindings(body, map, pattern, &subject, &mut path, &mut then_sink);
-        self.emit_block_contents(body, map, then_branch, &mut then_sink, Some(target));
+        self.emit_block_contents(body, map, then_branch, &mut then_sink, target.clone());
         self.pop_scope();
         match test {
           Some(test) => {
@@ -2910,7 +3547,7 @@ impl<'a> Emitter<'a> {
   fn emit_branch_to_target(
     &mut self,
     branch_id: ExprId,
-    target: &str,
+    target: ValueTarget,
     span: Span,
     body: &Body,
     map: &BodySourceMap,
@@ -2919,7 +3556,7 @@ impl<'a> Emitter<'a> {
     match body.expr(branch_id).clone() {
       Expr::Block { .. } => {
         self.push_scope();
-        self.emit_block_contents(body, map, branch_id, sink, Some(target));
+        self.emit_block_contents(body, map, branch_id, sink, target);
         self.pop_scope();
       },
       Expr::If {
@@ -2934,14 +3571,14 @@ impl<'a> Emitter<'a> {
             else_branch,
             span,
           },
-          target,
+          &target,
           body,
           map,
           sink,
         );
       },
       _ => {
-        self.assign_expr_to(branch_id, target, body, map, sink);
+        self.emit_value_to(branch_id, target, body, map, sink);
       },
     }
   }
@@ -2973,10 +3610,39 @@ impl<'a> Emitter<'a> {
       .unwrap_or_else(|| Expression::new_boolean_literal(span, true, &self.builder))
   }
 
-  /// Evaluates the subject once into a temporary, then emits the arms.
-  /// With `target`, arm bodies assign their value there; without, they
-  /// are statements. A match inference proved exhaustive over a
-  /// concrete type drops the final throw; other matches (an
+  /// The base expression every arm test and binding reads: the
+  /// subject itself when it is a plain local/parameter binding (arms
+  /// cannot rebind it before their tests run — assignments are
+  /// statements, and a guard runs only after its arm's test), and a
+  /// fresh temporary holding the evaluated subject otherwise.
+  fn subject_base(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    subject: ExprId,
+    span: Span,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> String {
+    if self.is_simple_name(body, subject)
+      && let Some(Expr::Name(name)) = body.exprs.get(subject.index())
+    {
+      return self.lookup(name);
+    }
+    let subject_temp = self.fresh_temp();
+    let value = self.lower_expr(body, map, subject, sink);
+    sink.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &subject_temp,
+      Some(value),
+    ));
+    subject_temp
+  }
+
+  /// Evaluates the subject once (or reads it in place, see
+  /// `subject_base`), then emits the arms to `target`: assigned,
+  /// returned, or as statements. A match inference proved exhaustive
+  /// over a concrete type drops the final throw; other matches (an
   /// `Extern`/`Unknown` subject, which must have a catch-all arm)
   /// keep it.
   fn lower_match_into(
@@ -2994,14 +3660,7 @@ impl<'a> Emitter<'a> {
       span,
     } = parts;
     let exhaustive = self.exhaustive_matches.contains(&id.0);
-    let subject_temp = self.fresh_temp();
-    let value = self.lower_expr(body, map, subject, sink);
-    sink.push(self.variable_statement(
-      span,
-      VariableDeclarationKind::Const,
-      &subject_temp,
-      Some(value),
-    ));
+    let subject_temp = self.subject_base(body, map, subject, span, sink);
     // Decode each nested-`None` level once for the whole match:
     // every arm's tests and bindings read these temporaries.
     let saved_decode_temps = std::mem::take(&mut self.decode_temps);
@@ -3009,31 +3668,25 @@ impl<'a> Emitter<'a> {
       let mut path = Vec::new();
       self.declare_decode_temps(body, map, arm.pattern, &subject_temp, &mut path, sink);
     }
-    if arms.iter().any(|arm| arm.guard.is_some()) {
-      self.emit_match_flagged(
-        arms,
-        &MatchCtx {
-          subject_temp: &subject_temp,
-          target,
-          span,
-          exhaustive,
-        },
-        body,
-        map,
-        sink,
-      );
+    let ctx = MatchCtx {
+      subject_temp: &subject_temp,
+      target,
+      span,
+      exhaustive,
+    };
+    if self.emit_match_switch(arms, &ctx, body, map, sink) {
+      // Emitted as a `switch`.
+    } else if arms.iter().any(|arm| arm.guard.is_some())
+      && !arms
+        .iter()
+        .all(|arm| arm.guard.is_none() || self.guard_bind_paths(body, arm).is_some())
+    {
+      // A guard that cannot fold into its arm condition (a binding
+      // extracted differently per or-alternative, an impure guard, …)
+      // keeps the flagged emission.
+      self.emit_match_flagged(arms, &ctx, body, map, sink);
     } else {
-      let statements = self.emit_match_chain(
-        arms,
-        &MatchCtx {
-          subject_temp: &subject_temp,
-          target,
-          span,
-          exhaustive,
-        },
-        body,
-        map,
-      );
+      let statements = self.emit_match_chain(arms, &ctx, body, map);
       // An arm emitted without a test (irrefutable, or the last arm of an
       // exhaustive match) declares its bindings directly; keep them in a
       // block so they cannot collide with names of the enclosing scope.
@@ -3046,7 +3699,659 @@ impl<'a> Emitter<'a> {
     self.decode_temps = saved_decode_temps;
   }
 
-  /// Guard-free arms form a plain `if`/`else` chain.
+  /// The access path of every binding a guarded arm's pattern
+  /// introduces, when the guard can fold into the arm condition:
+  /// bindings are pure paths from the subject, every or-alternative
+  /// extracts a given name from the same path, the guard assigns to
+  /// none of them, and the guard lowers without hoisted statements
+  /// (a pure expression in the `is_pure` sense — calls included, so a
+  /// side-effecting guard still runs exactly once, inside the
+  /// short-circuit condition). `None` keeps the flagged emission.
+  fn guard_bind_paths(
+    &self,
+    body: &Body,
+    arm: &MatchArm,
+  ) -> Option<BTreeMap<String, (String, Vec<PathSeg>)>> {
+    let guard = arm.guard?;
+    if !self.is_pure(body, guard, 0) {
+      return None;
+    }
+    let mut paths: BTreeMap<String, Vec<PathSeg>> = BTreeMap::new();
+    let mut path = Vec::new();
+    if !self.collect_guard_paths(body, arm.pattern, &mut path, &mut paths, 0) {
+      return None;
+    }
+    let names: Vec<String> = paths.keys().cloned().collect();
+    if names
+      .iter()
+      .any(|name| assigns_in_expr(body, guard, name, 0))
+    {
+      return None;
+    }
+    // An equality on a binding bypasses substitution in its
+    // SameValueZero expansion (operands are re-read as identifiers),
+    // so it stays flagged.
+    if Self::guard_equality_on(body, guard, &names, 0) {
+      return None;
+    }
+    // The subject base is filled in by the caller per arm subject;
+    // paths are relative to it (see `emit_match_chain`).
+    Some(
+      paths
+        .into_iter()
+        .map(|(name, path)| (name, (String::new(), path)))
+        .collect(),
+    )
+  }
+
+  /// Collects binding → access path for [`Self::guard_bind_paths`],
+  /// mirroring `collect_leaf_binds`; or-alternatives must agree on
+  /// every name's path.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per pattern form, mirroring collect_leaf_binds"
+  )]
+  fn collect_guard_paths(
+    &self,
+    body: &Body,
+    pattern: PatternId,
+    path: &mut Vec<PathSeg>,
+    out: &mut BTreeMap<String, Vec<PathSeg>>,
+    depth: usize,
+  ) -> bool {
+    if depth > 512 {
+      return true;
+    }
+    match body.pattern(pattern).clone() {
+      Pattern::Bind { name, .. } | Pattern::Identifier { name, .. }
+        if name != "_" && !self.pattern_is_ctor(pattern) =>
+        match out.get(&name) {
+          Some(existing) if *existing == *path => true,
+          Some(_) => false,
+          None => {
+            out.insert(name, path.clone());
+            true
+          },
+        },
+      Pattern::Tuple(elements) => {
+        for (index, element) in elements.into_iter().enumerate() {
+          path.push(PathSeg::Index(index));
+          let ok = self.collect_guard_paths(body, element, path, out, depth + 1);
+          path.pop();
+          if !ok {
+            return false;
+          }
+        }
+        true
+      },
+      Pattern::Array(elements) => {
+        let (pre, post, rest_at) = array_layout(&elements);
+        for (index, element) in elements.into_iter().enumerate() {
+          match element {
+            ArrayPatternElement::Pattern(sub) => {
+              if rest_at.is_some() && index > pre {
+                path.push(PathSeg::IndexFromEnd(post + pre + 1 - index));
+              } else {
+                path.push(PathSeg::Index(index));
+              }
+              let ok = self.collect_guard_paths(body, sub, path, out, depth + 1);
+              path.pop();
+              if !ok {
+                return false;
+              }
+            },
+            ArrayPatternElement::Rest(Some(sub)) => {
+              path.push(PathSeg::Slice {
+                start: pre,
+                trailing: post,
+              });
+              let ok = self.collect_guard_paths(body, sub, path, out, depth + 1);
+              path.pop();
+              if !ok {
+                return false;
+              }
+            },
+            ArrayPatternElement::Rest(None) => {},
+          }
+        }
+        true
+      },
+      Pattern::Or(alternatives) => {
+        for alternative in alternatives {
+          let mut alt_out: BTreeMap<String, Vec<PathSeg>> = BTreeMap::new();
+          let mut alt_path = path.clone();
+          if !self.collect_guard_paths(body, alternative, &mut alt_path, &mut alt_out, depth + 1) {
+            return false;
+          }
+          for (name, alt_path) in alt_out {
+            match out.get(&name) {
+              Some(existing) if *existing == alt_path => {},
+              Some(_) => return false,
+              None => {
+                out.insert(name, alt_path);
+              },
+            }
+          }
+        }
+        true
+      },
+      Pattern::Record { fields, .. } => {
+        for field in fields {
+          path.push(PathSeg::Key(field.key));
+          let ok = self.collect_guard_paths(body, field.pattern, path, out, depth + 1);
+          path.pop();
+          if !ok {
+            return false;
+          }
+        }
+        true
+      },
+      Pattern::Identifier { .. } => {
+        if let Some(ResolvedPattern::Constructor(info)) = self.resolved_pattern(pattern).cloned() {
+          self.collect_ctor_guard_paths(body, &info, pattern, path, out, depth)
+        } else {
+          true
+        }
+      },
+      Pattern::PathVariant { fields, .. } => match self.resolved_pattern(pattern).cloned() {
+        Some(ResolvedPattern::Constructor(info)) =>
+          self.collect_ctor_guard_paths(body, &info, pattern, path, out, depth),
+        Some(ResolvedPattern::TypeTest) => fields
+          .first()
+          .is_none_or(|first| self.collect_guard_paths(body, first.pattern, path, out, depth + 1)),
+        _ => true,
+      },
+      Pattern::Bind { .. }
+      | Pattern::Wildcard
+      | Pattern::Rest
+      | Pattern::Literal(_)
+      | Pattern::Range { .. }
+      | Pattern::Unsupported { .. } => true,
+    }
+  }
+
+  fn collect_ctor_guard_paths(
+    &self,
+    body: &Body,
+    info: &togi_hir::VariantPatternInfo,
+    pattern: PatternId,
+    path: &mut Vec<PathSeg>,
+    out: &mut BTreeMap<String, Vec<PathSeg>>,
+    depth: usize,
+  ) -> bool {
+    let seg = self.some_decode_seg(pattern, &info.target);
+    if let Some(seg) = seg.clone() {
+      path.push(seg);
+    }
+    let mut ok = true;
+    for field in &info.fields {
+      if let Some(key) = &field.key {
+        path.push(PathSeg::Key(key.clone()));
+        ok = self.collect_guard_paths(body, field.pattern, path, out, depth + 1) && ok;
+        path.pop();
+      } else {
+        ok = self.collect_guard_paths(body, field.pattern, path, out, depth + 1) && ok;
+      }
+    }
+    if seg.is_some() {
+      path.pop();
+    }
+    ok
+  }
+
+  /// Whether `id` contains an `==`/`!=` on an operand mentioning one
+  /// of `names` (see `guard_bind_paths`).
+  fn guard_equality_on(body: &Body, id: ExprId, names: &[String], depth: usize) -> bool {
+    if depth > 512 {
+      return false;
+    }
+    let Some(expr) = body.exprs.get(id.index()) else {
+      return false;
+    };
+    match expr.clone() {
+      Expr::Binary { op, left, right } =>
+        (matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+          && (Self::expr_mentions(body, left, names, 0)
+            || Self::expr_mentions(body, right, names, 0)))
+          || Self::guard_equality_on(body, left, names, depth + 1)
+          || Self::guard_equality_on(body, right, names, depth + 1),
+      Expr::Block { statements, tail } =>
+        statements.iter().any(|stmt| match stmt {
+          HirStatement::Let {
+            init, else_block, ..
+          } =>
+            Self::guard_equality_on(body, *init, names, depth + 1)
+              || else_block.is_some_and(|id| Self::guard_equality_on(body, id, names, depth + 1)),
+          HirStatement::Assign { value, .. } =>
+            Self::guard_equality_on(body, *value, names, depth + 1),
+          HirStatement::Expr(expr) | HirStatement::Return(Some(expr)) =>
+            Self::guard_equality_on(body, *expr, names, depth + 1),
+          _ => false,
+        }) || tail.is_some_and(|tail| Self::guard_equality_on(body, tail, names, depth + 1)),
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => {
+        let in_condition = match condition {
+          IfCondition::Expr(condition) =>
+            Self::guard_equality_on(body, condition, names, depth + 1),
+          IfCondition::Let { value, .. } => Self::guard_equality_on(body, value, names, depth + 1),
+        };
+        in_condition
+          || Self::guard_equality_on(body, then_branch, names, depth + 1)
+          || else_branch.is_some_and(|id| Self::guard_equality_on(body, id, names, depth + 1))
+      },
+      Expr::Match { subject, arms } =>
+        Self::guard_equality_on(body, subject, names, depth + 1)
+          || arms.iter().any(|arm| {
+            arm
+              .guard
+              .is_some_and(|guard| Self::guard_equality_on(body, guard, names, depth + 1))
+              || Self::guard_equality_on(body, arm.body, names, depth + 1)
+          }),
+      Expr::Closure { body: inner, .. } | Expr::Unsafe(inner) =>
+        Self::guard_equality_on(body, inner, names, depth + 1),
+      Expr::Pipe { left, right } =>
+        Self::guard_equality_on(body, left, names, depth + 1)
+          || Self::guard_equality_on(body, right, names, depth + 1),
+      Expr::Unary { arg, .. }
+      | Expr::Try(arg)
+      | Expr::Propagate(arg)
+      | Expr::Await(arg)
+      | Expr::Spread(arg) => Self::guard_equality_on(body, arg, names, depth + 1),
+      Expr::Return(value) =>
+        value.is_some_and(|value| Self::guard_equality_on(body, value, names, depth + 1)),
+      Expr::Array(elements) | Expr::Tuple(elements) => elements
+        .iter()
+        .any(|e| Self::guard_equality_on(body, *e, names, depth + 1)),
+      Expr::Record { fields } => fields
+        .iter()
+        .any(|f| Self::guard_equality_on(body, f.value(), names, depth + 1)),
+      Expr::Template { exprs, .. } => exprs
+        .iter()
+        .any(|e| Self::guard_equality_on(body, *e, names, depth + 1)),
+      Expr::Range { start, end, .. } =>
+        Self::guard_equality_on(body, start, names, depth + 1)
+          || Self::guard_equality_on(body, end, names, depth + 1),
+      Expr::New { callee, args } =>
+        Self::guard_equality_on(body, callee, names, depth + 1)
+          || args
+            .iter()
+            .any(|a| Self::guard_equality_on(body, *a, names, depth + 1)),
+      Expr::Call { callee, args, .. } =>
+        Self::guard_equality_on(body, callee, names, depth + 1)
+          || args.iter().any(|arg| match arg {
+            CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
+              Self::guard_equality_on(body, *value, names, depth + 1),
+          }),
+      Expr::Index { object, index } =>
+        Self::guard_equality_on(body, object, names, depth + 1)
+          || Self::guard_equality_on(body, index, names, depth + 1),
+      Expr::Member { object, .. } => Self::guard_equality_on(body, object, names, depth + 1),
+      Expr::Name(_)
+      | Expr::Path(_)
+      | Expr::StringLiteral(_)
+      | Expr::NumberLiteral(_)
+      | Expr::BooleanLiteral(_)
+      | Expr::Break
+      | Expr::Continue
+      | Expr::Unsupported { .. } => false,
+    }
+  }
+
+  /// Whether `id` mentions any of `names` as a bare name.
+  fn expr_mentions(body: &Body, id: ExprId, names: &[String], depth: usize) -> bool {
+    if depth > 512 {
+      return false;
+    }
+    let Some(expr) = body.exprs.get(id.index()) else {
+      return false;
+    };
+    match expr {
+      Expr::Name(name) => names.iter().any(|candidate| candidate == name),
+      Expr::Block { statements, tail } =>
+        statements.iter().any(|stmt| match stmt {
+          HirStatement::Let {
+            init, else_block, ..
+          } =>
+            Self::expr_mentions(body, *init, names, depth + 1)
+              || else_block.is_some_and(|id| Self::expr_mentions(body, id, names, depth + 1)),
+          HirStatement::Assign { target, value, .. } =>
+            Self::expr_mentions(body, *target, names, depth + 1)
+              || Self::expr_mentions(body, *value, names, depth + 1),
+          HirStatement::Expr(expr) | HirStatement::Return(Some(expr)) =>
+            Self::expr_mentions(body, *expr, names, depth + 1),
+          _ => false,
+        }) || tail.is_some_and(|tail| Self::expr_mentions(body, tail, names, depth + 1)),
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => {
+        let in_condition = match condition {
+          IfCondition::Expr(condition) => Self::expr_mentions(body, *condition, names, depth + 1),
+          IfCondition::Let { value, .. } => Self::expr_mentions(body, *value, names, depth + 1),
+        };
+        in_condition
+          || Self::expr_mentions(body, *then_branch, names, depth + 1)
+          || else_branch.is_some_and(|else_id| Self::expr_mentions(body, else_id, names, depth + 1))
+      },
+      Expr::Match { subject, arms } =>
+        Self::expr_mentions(body, *subject, names, depth + 1)
+          || arms.iter().any(|arm| {
+            arm
+              .guard
+              .is_some_and(|guard| Self::expr_mentions(body, guard, names, depth + 1))
+              || Self::expr_mentions(body, arm.body, names, depth + 1)
+          }),
+      Expr::Closure { body: inner, .. } | Expr::Unsafe(inner) =>
+        Self::expr_mentions(body, *inner, names, depth + 1),
+      Expr::Binary { left, right, .. } | Expr::Pipe { left, right } =>
+        Self::expr_mentions(body, *left, names, depth + 1)
+          || Self::expr_mentions(body, *right, names, depth + 1),
+      Expr::Unary { arg, .. }
+      | Expr::Try(arg)
+      | Expr::Propagate(arg)
+      | Expr::Await(arg)
+      | Expr::Spread(arg) => Self::expr_mentions(body, *arg, names, depth + 1),
+      Expr::Return(value) =>
+        value.is_some_and(|value| Self::expr_mentions(body, value, names, depth + 1)),
+      Expr::Array(elements) | Expr::Tuple(elements) => elements
+        .iter()
+        .any(|e| Self::expr_mentions(body, *e, names, depth + 1)),
+      Expr::Record { fields } => fields
+        .iter()
+        .any(|f| Self::expr_mentions(body, f.value(), names, depth + 1)),
+      Expr::Template { exprs, .. } => exprs
+        .iter()
+        .any(|e| Self::expr_mentions(body, *e, names, depth + 1)),
+      Expr::Range { start, end, .. } =>
+        Self::expr_mentions(body, *start, names, depth + 1)
+          || Self::expr_mentions(body, *end, names, depth + 1),
+      Expr::New { callee, args } =>
+        Self::expr_mentions(body, *callee, names, depth + 1)
+          || args
+            .iter()
+            .any(|a| Self::expr_mentions(body, *a, names, depth + 1)),
+      Expr::Call { callee, args, .. } =>
+        Self::expr_mentions(body, *callee, names, depth + 1)
+          || args.iter().any(|arg| match arg {
+            CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
+              Self::expr_mentions(body, *value, names, depth + 1),
+          }),
+      Expr::Index { object, index } =>
+        Self::expr_mentions(body, *object, names, depth + 1)
+          || Self::expr_mentions(body, *index, names, depth + 1),
+      Expr::Member { object, .. } => Self::expr_mentions(body, *object, names, depth + 1),
+      Expr::Path(_)
+      | Expr::StringLiteral(_)
+      | Expr::NumberLiteral(_)
+      | Expr::BooleanLiteral(_)
+      | Expr::Break
+      | Expr::Continue
+      | Expr::Unsupported { .. } => false,
+    }
+  }
+
+  /// Lowers a guard with its arm bindings substituted by their access
+  /// paths (see `guard_paths`), returning the guard expression.
+  /// Statements a flattening guard hoists (not expected for the pure
+  /// guards `guard_bind_paths` admits) land in `hoisted`.
+  fn lower_guard_folded(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    arm: &MatchArm,
+    subject_temp: &str,
+    hoisted: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    let guard = arm.guard?;
+    let mut paths = self.guard_bind_paths(body, arm)?;
+    for (base, _) in paths.values_mut() {
+      subject_temp.clone_into(base);
+    }
+    let saved_paths = std::mem::replace(&mut self.guard_paths, paths);
+    let saved_depth = self.guard_depth;
+    self.guard_depth = self.scopes.len();
+    let expr = self.lower_expr(body, map, guard, hoisted);
+    self.guard_paths = saved_paths;
+    self.guard_depth = saved_depth;
+    Some(expr)
+  }
+
+  /// Whether any or-pattern appears in `pattern`.
+  fn pattern_contains_or(&self, body: &Body, pattern: PatternId, depth: usize) -> bool {
+    if depth > 512 {
+      return false;
+    }
+    match body.pattern(pattern).clone() {
+      Pattern::Or(_) => true,
+      Pattern::Tuple(elements) => elements
+        .into_iter()
+        .any(|element| self.pattern_contains_or(body, element, depth + 1)),
+      Pattern::Array(elements) => elements.into_iter().any(|element| match element {
+        ArrayPatternElement::Pattern(sub) | ArrayPatternElement::Rest(Some(sub)) =>
+          self.pattern_contains_or(body, sub, depth + 1),
+        ArrayPatternElement::Rest(None) => false,
+      }),
+      Pattern::Record { fields, .. } => fields
+        .into_iter()
+        .any(|field| self.pattern_contains_or(body, field.pattern, depth + 1)),
+      Pattern::Identifier { .. } => {
+        if let Some(ResolvedPattern::Constructor(info)) = self.resolved_pattern(pattern).cloned() {
+          info
+            .fields
+            .iter()
+            .any(|field| self.pattern_contains_or(body, field.pattern, depth + 1))
+        } else {
+          false
+        }
+      },
+      Pattern::PathVariant { fields, .. } => {
+        if let Some(ResolvedPattern::Constructor(info)) = self.resolved_pattern(pattern).cloned() {
+          info
+            .fields
+            .iter()
+            .any(|field| self.pattern_contains_or(body, field.pattern, depth + 1))
+        } else {
+          fields
+            .into_iter()
+            .any(|field| self.pattern_contains_or(body, field.pattern, depth + 1))
+        }
+      },
+      Pattern::Bind { .. }
+      | Pattern::Wildcard
+      | Pattern::Rest
+      | Pattern::Literal(_)
+      | Pattern::Range { .. }
+      | Pattern::Unsupported { .. } => false,
+    }
+  }
+
+  /// Whether `pattern` only binds (or ignores) sub-values — no test
+  /// beyond the discriminant a `switch` arm already matched on:
+  /// bindings, wildcards, tuples and records of those. Array
+  /// patterns (length test), literals, nested constructors and type
+  /// tests disqualify.
+  fn pattern_bind_only(&self, body: &Body, pattern: PatternId, depth: usize) -> bool {
+    if depth > 512 {
+      return false;
+    }
+    match body.pattern(pattern).clone() {
+      Pattern::Bind { .. } | Pattern::Wildcard | Pattern::Rest => true,
+      Pattern::Identifier { .. } => !self.pattern_is_ctor(pattern),
+      Pattern::Tuple(elements) => elements
+        .into_iter()
+        .all(|element| self.pattern_bind_only(body, element, depth + 1)),
+      Pattern::Record { fields, .. } => fields
+        .into_iter()
+        .all(|field| self.pattern_bind_only(body, field.pattern, depth + 1)),
+      Pattern::Array(_)
+      | Pattern::Or(_)
+      | Pattern::Range { .. }
+      | Pattern::Literal(_)
+      | Pattern::PathVariant { .. }
+      | Pattern::Unsupported { .. } => false,
+    }
+  }
+
+  /// Emits the match as a `switch` when at least three arms test the
+  /// same discriminant (an enum tag, or literals of the subject),
+  /// no arm has a guard or an or-pattern, and every other arm is a
+  /// single catch-all in last position. Returns whether it emitted.
+  #[allow(clippy::too_many_lines, reason = "eligibility scan plus case emission")]
+  fn emit_match_switch(
+    &mut self,
+    arms: &[MatchArm],
+    ctx: &MatchCtx,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> bool {
+    let span = ctx.span;
+    // `disc`: `None` = the subject itself, `Some(key)` = `subject.key`.
+    let mut disc: Option<Option<String>> = None;
+    let mut cases: Vec<Option<Expression<'a>>> = Vec::with_capacity(arms.len());
+    let mut discriminant_arms = 0_usize;
+    let mut catch_all_at: Option<usize> = None;
+    for (index, arm) in arms.iter().enumerate() {
+      if arm.guard.is_some() || self.pattern_contains_or(body, arm.pattern, 0) {
+        return false;
+      }
+      let arm_span = span_of(map.pattern_range(arm.pattern));
+      let ctor = match body.pattern(arm.pattern).clone() {
+        Pattern::Identifier { .. } | Pattern::PathVariant { .. } => {
+          match self.resolved_pattern(arm.pattern).cloned() {
+            Some(ResolvedPattern::Constructor(info)) => Some(info),
+            _ => None,
+          }
+        },
+        _ => None,
+      };
+      let case_test: Option<Expression<'a>> = match body.pattern(arm.pattern).clone() {
+        Pattern::Literal(literal) => {
+          discriminant_arms += 1;
+          match &disc {
+            None => disc = Some(None),
+            Some(Some(_)) => return false,
+            Some(None) => {},
+          }
+          Some(self.literal_expr(arm_span, &literal))
+        },
+        _ if ctor.is_some() => {
+          let info = ctor.expect("checked above");
+          match info.target.kind {
+            ConstructorKind::Variant if self.subject_is_nominal(arm.pattern) => {
+              if !info
+                .fields
+                .iter()
+                .all(|field| self.pattern_bind_only(body, field.pattern, 0))
+              {
+                return false;
+              }
+              discriminant_arms += 1;
+              let arm_disc = if info.target.fields.is_empty() {
+                None
+              } else {
+                Some(info.target.tag.clone())
+              };
+              match &disc {
+                None => disc = Some(arm_disc),
+                Some(existing) if *existing == arm_disc => {},
+                Some(_) => return false,
+              }
+              Some(Expression::new_string_literal(
+                arm_span,
+                self.alloc(&info.target.name),
+                None,
+                &self.builder,
+              ))
+            },
+            _ => return false,
+          }
+        },
+        _ => {
+          // Only a catch-all (a pattern with no test) may sit outside
+          // the discriminant group, and only in last position.
+          if index + 1 != arms.len()
+            || catch_all_at.is_some()
+            || self
+              .pattern_test(body, map, arm.pattern, ctx.subject_temp, &mut Vec::new(), 0)
+              .is_some()
+          {
+            return false;
+          }
+          catch_all_at = Some(index);
+          None
+        },
+      };
+      cases.push(case_test);
+    }
+    if discriminant_arms < 3 {
+      return false;
+    }
+    let disc_key = disc.flatten();
+    let discriminant = disc_key.as_ref().map_or_else(
+      || self.ident_expr(span, ctx.subject_temp),
+      |key| self.path_expr(span, ctx.subject_temp, &[PathSeg::Key(key.clone())]),
+    );
+    let mut switch_cases = ArenaVec::new_in(&self.builder);
+    for (arm, case_test) in arms.iter().zip(cases) {
+      let arm_span = span_of(map.pattern_range(arm.pattern));
+      let mut case_sink = Vec::new();
+      self.push_scope();
+      let mut path = Vec::new();
+      self.emit_pattern_bindings(
+        body,
+        map,
+        arm.pattern,
+        ctx.subject_temp,
+        &mut path,
+        &mut case_sink,
+      );
+      self.emit_arm_body(arm.body, ctx.target.clone(), body, map, &mut case_sink);
+      self.pop_scope();
+      let returns = matches!(ctx.target, ValueTarget::Return)
+        && matches!(case_sink.last(), Some(Statement::ReturnStatement(_)));
+      let mut consequent = ArenaVec::new_in(&self.builder);
+      consequent.push(self.block_statement(arm_span, case_sink));
+      if !returns {
+        consequent.push(Statement::new_break_statement(
+          arm_span,
+          None,
+          &self.builder,
+        ));
+      }
+      switch_cases.push(oxc_ast::ast::SwitchCase::new(
+        arm_span,
+        case_test,
+        consequent,
+        &self.builder,
+      ));
+    }
+    if catch_all_at.is_none() && !ctx.exhaustive {
+      let mut consequent = ArenaVec::new_in(&self.builder);
+      consequent.push(self.throw_non_exhaustive(span));
+      switch_cases.push(oxc_ast::ast::SwitchCase::new(
+        span,
+        None,
+        consequent,
+        &self.builder,
+      ));
+    }
+    sink.push(Statement::new_switch_statement(
+      span,
+      discriminant,
+      switch_cases,
+      &self.builder,
+    ));
+    true
+  }
+
+  /// Arms form a plain `if`/`else if`/`else` chain; a foldable guard
+  /// (see `guard_bind_paths`) joins its arm's condition, with the
+  /// pattern bindings declared inside the arm body after the test.
   fn emit_match_chain(
     &mut self,
     arms: &[MatchArm],
@@ -3055,7 +4360,7 @@ impl<'a> Emitter<'a> {
     map: &BodySourceMap,
   ) -> Vec<Statement<'a>> {
     let subject_temp = ctx.subject_temp;
-    let target = ctx.target;
+    let target = ctx.target.clone();
     let span = ctx.span;
     let Some(arm) = arms.first() else {
       // No arms left: a proven-exhaustive match needs no fallthrough.
@@ -3066,6 +4371,8 @@ impl<'a> Emitter<'a> {
       };
     };
     let test = self.pattern_test(body, map, arm.pattern, subject_temp, &mut Vec::new(), 0);
+    let mut hoisted: Vec<Statement<'a>> = Vec::new();
+    let guard_expr = self.lower_guard_folded(body, map, arm, subject_temp, &mut hoisted);
     let mut then_sink = Vec::new();
     self.push_scope();
     let mut path = Vec::new();
@@ -3079,22 +4386,34 @@ impl<'a> Emitter<'a> {
     );
     self.emit_arm_body(arm.body, target, body, map, &mut then_sink);
     self.pop_scope();
-    // In a proven-exhaustive match the last arm needs no test: every
-    // value that reaches it matches.
+    // In a proven-exhaustive match the last arm needs no pattern test:
+    // every value that reaches it matches (a guard still gates it).
     let last_of_exhaustive = ctx.exhaustive && arms.len() == 1;
-    match test {
-      Some(test) if !last_of_exhaustive => {
-        let else_sink = self.emit_match_chain(&arms[1 ..], ctx, body, map);
-        let alternate = (!else_sink.is_empty()).then(|| self.else_statement(span, else_sink));
-        vec![Statement::new_if_statement(
-          span,
-          test,
-          self.block_statement(span, then_sink),
-          alternate,
-          &self.builder,
-        )]
-      },
-      _ => then_sink,
+    let condition = if last_of_exhaustive {
+      guard_expr
+    } else {
+      match (test, guard_expr) {
+        (Some(test), Some(guard)) => Some(self.and_all(span, vec![test, guard])),
+        (Some(test), None) => Some(test),
+        (None, guard) => guard,
+      }
+    };
+    if let Some(condition) = condition {
+      let else_sink = self.emit_match_chain(&arms[1 ..], ctx, body, map);
+      let alternate = (!else_sink.is_empty()).then(|| self.else_statement(span, else_sink));
+      let mut statements = hoisted;
+      statements.push(Statement::new_if_statement(
+        span,
+        condition,
+        self.block_statement(span, then_sink),
+        alternate,
+        &self.builder,
+      ));
+      statements
+    } else {
+      let mut statements = hoisted;
+      statements.extend(then_sink);
+      statements
     }
   }
 
@@ -3110,7 +4429,7 @@ impl<'a> Emitter<'a> {
     sink: &mut Vec<Statement<'a>>,
   ) {
     let subject_temp = ctx.subject_temp;
-    let target = ctx.target;
+    let target = ctx.target.clone();
     let span = ctx.span;
     let matched = self.fresh_temp();
     sink.push(self.variable_statement(
@@ -3136,7 +4455,7 @@ impl<'a> Emitter<'a> {
       if let Some(guard) = arm.guard {
         let guard_expr = self.lower_expr(body, map, guard, &mut arm_sink);
         let mut body_sink = Vec::new();
-        self.emit_arm_body(arm.body, target, body, map, &mut body_sink);
+        self.emit_arm_body(arm.body, target.clone(), body, map, &mut body_sink);
         body_sink.push(self.assign_to(
           arm_span,
           &matched,
@@ -3150,7 +4469,7 @@ impl<'a> Emitter<'a> {
           &self.builder,
         ));
       } else {
-        self.emit_arm_body(arm.body, target, body, map, &mut arm_sink);
+        self.emit_arm_body(arm.body, target.clone(), body, map, &mut arm_sink);
         arm_sink.push(self.assign_to(
           arm_span,
           &matched,
@@ -3196,7 +4515,7 @@ impl<'a> Emitter<'a> {
   fn emit_arm_body(
     &mut self,
     body_id: ExprId,
-    target: Option<&str>,
+    target: ValueTarget,
     body: &Body,
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
@@ -3207,10 +4526,7 @@ impl<'a> Emitter<'a> {
         self.emit_block_contents(body, map, body_id, sink, target);
         self.pop_scope();
       },
-      _ => match target {
-        Some(target) => self.assign_expr_to(body_id, target, body, map, sink),
-        None => self.lower_expr_statement_into(body_id, body, map, sink),
-      },
+      _ => self.emit_value_to(body_id, target, body, map, sink),
     }
   }
 
@@ -4117,6 +5433,46 @@ impl<'a> Emitter<'a> {
     Expression::new_static_member_expression(span, expr, property, false, &self.builder)
   }
 
+  /// The checked subject type of `pattern` (from `togi_types`), if
+  /// recorded. Type-directed tests read it to drop checks the type
+  /// already guarantees; an opaque subject (`Unknown`/`Extern`, a
+  /// type parameter, a union, or no recorded type) keeps today's
+  /// defensive checks.
+  fn pattern_subject_type(&self, pattern: PatternId) -> Option<togi_types::Type> {
+    self.pattern_types.get(&pattern.0).cloned()
+  }
+
+  /// Whether the checked type of `pattern` is a user-declared
+  /// nominal type (a `struct`/enum declaration — not the core
+  /// `Option`/`Result`), so its values are known non-null objects or
+  /// variant strings and only a tag distinguishes them.
+  fn subject_is_nominal(&self, pattern: PatternId) -> bool {
+    self
+      .pattern_subject_type(pattern)
+      .is_some_and(|ty| ty.nominal_decl().is_some_and(|decl| decl.module != "core"))
+  }
+
+  /// Whether field paths under `pattern` need no null check: the
+  /// checked type is a nominal declaration or a closed record.
+  /// (An open record — a parameter annotation such as
+  /// `{ name: String }` — still checks, so `let { name } = undefined`
+  /// falls through its `else` instead of throwing.)
+  fn subject_field_paths_known(&self, pattern: PatternId) -> bool {
+    self
+      .pattern_subject_type(pattern)
+      .is_some_and(|ty| match ty.data() {
+        togi_types::TypeData::Record { tail, .. } => {
+          matches!(tail, togi_types::RowTail::Closed)
+        },
+        togi_types::TypeData::Nominal { decl, .. } => decl.module != "core",
+        _ => false,
+      })
+  }
+
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per constructor kind, type-directed tests"
+  )]
   fn variant_pattern_test(
     &mut self,
     pattern: PatternId,
@@ -4148,10 +5504,15 @@ impl<'a> Emitter<'a> {
             &self.builder,
           ));
         } else {
-          // ADR-0020: first check the subject is an object (a
-          // string variant has typeof 'string'), then the tag.
-          tests.push(self.typeof_is(span, self.path_expr(span, base_js, path), "object"));
-          tests.push(self.not_null(span, self.path_expr(span, base_js, path)));
+          // A nominal enum subject is never null and reading its tag
+          // is safe for a string variant too: the tag test alone
+          // decides. Only an opaque subject keeps ADR-0020's
+          // defensive object check (a string variant has typeof
+          // 'string', and `null` must fall through, not throw).
+          if !self.subject_is_nominal(pattern) {
+            tests.push(self.typeof_is(span, self.path_expr(span, base_js, path), "object"));
+            tests.push(self.not_null(span, self.path_expr(span, base_js, path)));
+          }
           path.push(PathSeg::Key(info.target.tag.clone()));
           tests.push(Expression::new_binary_expression(
             span,
@@ -4168,31 +5529,83 @@ impl<'a> Emitter<'a> {
           path.pop();
         }
       },
-      ConstructorKind::Some => tests.push(self.not_null(span, self.path_expr(span, base_js, path))),
-      ConstructorKind::None => tests.push(Expression::new_binary_expression(
-        span,
-        self.path_expr(span, base_js, path),
-        BinaryOperator::Equality,
-        Expression::new_null_literal(span, &self.builder),
-        &self.builder,
-      )),
-      ConstructorKind::Ok | ConstructorKind::Err => {
-        let want = info.target.kind == ConstructorKind::Ok;
-        tests.push(self.typeof_is(span, self.path_expr(span, base_js, path), "object"));
-        tests.push(self.not_null(span, self.path_expr(span, base_js, path)));
-        path.push(PathSeg::Key("ok".to_owned()));
+      ConstructorKind::Some => {
+        // A known `Option<T>` is `undefined` exactly for `None` (a
+        // `Some` of a may-be-empty payload is a marker symbol, never
+        // `undefined`); an opaque subject also excludes `null`.
+        let is_option = self
+          .pattern_subject_type(pattern)
+          .is_some_and(|ty| ty.option_inner().is_some());
+        if is_option {
+          tests.push(Expression::new_binary_expression(
+            span,
+            self.path_expr(span, base_js, path),
+            BinaryOperator::StrictInequality,
+            self.undefined_expr(span),
+            &self.builder,
+          ));
+        } else {
+          tests.push(self.not_null(span, self.path_expr(span, base_js, path)));
+        }
+      },
+      ConstructorKind::None => {
+        let is_option = self
+          .pattern_subject_type(pattern)
+          .is_some_and(|ty| ty.option_inner().is_some());
         tests.push(Expression::new_binary_expression(
           span,
           self.path_expr(span, base_js, path),
-          BinaryOperator::StrictEquality,
-          Expression::new_boolean_literal(span, want, &self.builder),
+          if is_option {
+            BinaryOperator::StrictEquality
+          } else {
+            BinaryOperator::Equality
+          },
+          if is_option {
+            self.undefined_expr(span)
+          } else {
+            Expression::new_null_literal(span, &self.builder)
+          },
           &self.builder,
         ));
+      },
+      ConstructorKind::Ok | ConstructorKind::Err => {
+        let want = info.target.kind == ConstructorKind::Ok;
+        let is_result = self
+          .pattern_subject_type(pattern)
+          .is_some_and(|ty| ty.result_args().is_some());
+        if is_result {
+          // A known `Result` always carries its boolean `ok`.
+          path.push(PathSeg::Key("ok".to_owned()));
+          let ok_expr = self.path_expr(span, base_js, path);
+          tests.push(if want {
+            ok_expr
+          } else {
+            Expression::new_unary_expression(
+              span,
+              UnaryOperator::LogicalNot,
+              ok_expr,
+              &self.builder,
+            )
+          });
+        } else {
+          tests.push(self.typeof_is(span, self.path_expr(span, base_js, path), "object"));
+          tests.push(self.not_null(span, self.path_expr(span, base_js, path)));
+          path.push(PathSeg::Key("ok".to_owned()));
+          tests.push(Expression::new_binary_expression(
+            span,
+            self.path_expr(span, base_js, path),
+            BinaryOperator::StrictEquality,
+            Expression::new_boolean_literal(span, want, &self.builder),
+            &self.builder,
+          ));
+        }
         path.pop();
       },
       ConstructorKind::Struct => {
         let is_newtype = info.target.fields.len() == 1 && info.target.fields[0].is_none();
-        if !is_newtype {
+        // A known nominal struct is a non-null object; only an opaque
+        // subject keeps the null check.
+        if !is_newtype && !self.subject_is_nominal(pattern) {
           tests.push(self.not_null(span, self.path_expr(span, base_js, path)));
         }
       },
@@ -4336,22 +5749,29 @@ impl<'a> Emitter<'a> {
       Pattern::Or(_) => self.or_pattern_test(pattern, body, map, base_js, path, depth),
       Pattern::Range { .. } => self.range_pattern_test(pattern, body, map, base_js, path),
       Pattern::Record { fields, .. } => {
-        let mut acc = self.not_null(span, self.path_expr(span, base_js, path));
+        // A nominal/closed-record subject needs no null check on its
+        // field paths; an opaque or open-record subject keeps it, so
+        // a missing value falls through instead of throwing.
+        let mut acc = (!self.subject_field_paths_known(pattern))
+          .then(|| self.not_null(span, self.path_expr(span, base_js, path)));
         for field in fields {
           path.push(PathSeg::Key(field.key));
           if let Some(test) = self.pattern_test(body, map, field.pattern, base_js, path, depth + 1)
           {
-            acc = Expression::new_logical_expression(
-              span,
-              acc,
-              LogicalOperator::And,
-              test,
-              &self.builder,
-            );
+            acc = Some(match acc {
+              None => test,
+              Some(previous) => Expression::new_logical_expression(
+                span,
+                previous,
+                LogicalOperator::And,
+                test,
+                &self.builder,
+              ),
+            });
           }
           path.pop();
         }
-        Some(acc)
+        acc
       },
       Pattern::Identifier { .. } =>
         if self.pattern_is_ctor(pattern) {
@@ -4688,21 +6108,20 @@ impl<'a> Emitter<'a> {
       .get(id.index())
       .map_or(&[][..], Vec::as_slice);
     self.push_scope();
-    let js_names = self.bind_params(&params);
-    let formal = self.formal_params(&js_names, ranges, span);
+    let block_statements: &[HirStatement] = match body.expr(closure_body) {
+      Expr::Block { statements, .. } => statements,
+      _ => &[],
+    };
+    let (formal, skip) = self.bind_and_formal_params(&params, ranges, span, body, block_statements);
     let mut inner = Vec::new();
     if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
-      self.emit_body_contents(body, map, &statements, tail, &mut inner);
+      self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
     } else if self.is_never_statement_expr(body, closure_body) {
       self.lower_expr_statement_into(closure_body, body, map, &mut inner);
     } else {
-      let value = self.lower_expr(body, map, closure_body, &mut inner);
-      let return_span = span_of(map.expr_range(closure_body));
-      inner.push(Statement::new_return_statement(
-        return_span,
-        Some(value),
-        &self.builder,
-      ));
+      // A flattening body (`match`, a non-ternary `if`, …) returns
+      // from each branch instead of assigning a temporary first.
+      self.emit_value_to(closure_body, ValueTarget::Return, body, map, &mut inner);
     }
     self.pop_scope();
     let function_body = self.function_body_boxed(span, inner);
@@ -4738,11 +6157,14 @@ impl<'a> Emitter<'a> {
       .get(id.index())
       .map_or(&[][..], Vec::as_slice);
     self.push_scope();
-    let js_names = self.bind_params(params);
-    let formal = self.formal_params(&js_names, ranges, span);
+    let block_statements: &[HirStatement] = match body.expr(closure_body) {
+      Expr::Block { statements, .. } => statements,
+      _ => &[],
+    };
+    let (formal, skip) = self.bind_and_formal_params(params, ranges, span, body, block_statements);
     let mut inner = Vec::new();
     let arrow_body = if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
-      self.emit_body_contents(body, map, &statements, tail, &mut inner);
+      self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
       ArrowFunctionBody::FunctionBody(
         self.function_body_boxed(span_of(map.expr_range(closure_body)), inner),
       )
@@ -4750,6 +6172,17 @@ impl<'a> Emitter<'a> {
       // `x => return x` / `() => panic(…)`: the body is a statement;
       // there is no returned value after it.
       self.lower_expr_statement_into(closure_body, body, map, &mut inner);
+      ArrowFunctionBody::FunctionBody(
+        self.function_body_boxed(span_of(map.expr_range(closure_body)), inner),
+      )
+    } else if matches!(
+      body.expr(closure_body),
+      Expr::Match { .. } | Expr::Unsafe(_)
+    ) || (matches!(body.expr(closure_body), Expr::If { .. })
+      && self.ternary_parts(body, closure_body).is_none())
+    {
+      // A flattening body returns from each branch (tail position).
+      self.emit_value_to(closure_body, ValueTarget::Return, body, map, &mut inner);
       ArrowFunctionBody::FunctionBody(
         self.function_body_boxed(span_of(map.expr_range(closure_body)), inner),
       )
@@ -4992,7 +6425,7 @@ impl<'a> Emitter<'a> {
       };
       let field_span = span_of(map.expr_range(*value_id));
       let value = self.lower_expr(body, map, *value_id, sink);
-      let shorthand = matches!(body.exprs.get(value_id.index()), Some(Expr::Name(name)) if *name == *key && self.lookup(name) == *key && self.ctor_of_expr(*value_id).is_none());
+      let shorthand = matches!(body.exprs.get(value_id.index()), Some(Expr::Name(name)) if *name == *key && self.lookup(name) == *key && self.ctor_of_expr(*value_id).is_none() && self.guard_path_expr(field_span, name).is_none());
       let key = if is_valid_ident(key) {
         PropertyKey::new_static_identifier(field_span, self.ident(key), &self.builder)
       } else {
@@ -5576,7 +7009,7 @@ impl<'a> Emitter<'a> {
     self.lower_ternary(id, body, map, sink).unwrap_or_else(|| {
       let temp = self.fresh_temp();
       sink.push(self.declare_temp(span, &temp));
-      self.lower_if_to_target(parts, &temp, body, map, sink);
+      self.lower_if_to_target(parts, &ValueTarget::assign(&temp), body, map, sink);
       self.ident_expr(span, &temp)
     })
   }
@@ -6562,8 +7995,25 @@ impl<'a> Emitter<'a> {
     }
   }
 
-  /// A bare name: a constructor value, a `panic`/`unreachable` throw, or
-  /// an ordinary (possibly renamed) reference.
+  /// The access-path expression for `name` while a guard folds into
+  /// its arm condition (see `guard_paths`), unless a binding pushed
+  /// since the guard started shadows the name.
+  fn guard_path_expr(&self, span: Span, name: &str) -> Option<Expression<'a>> {
+    let (base, path) = self.guard_paths.get(name)?;
+    if self
+      .scopes
+      .iter()
+      .skip(self.guard_depth)
+      .any(|scope| scope.map.contains_key(name))
+    {
+      return None;
+    }
+    Some(self.path_expr(span, base, path))
+  }
+
+  /// A bare name: a constructor value, a `panic`/`unreachable` throw, an
+  /// ordinary (possibly renamed) reference, or — inside a folding
+  /// guard — the pattern binding's access path.
   fn lower_name_expr(
     &self,
     span: Span,
@@ -6574,6 +8024,11 @@ impl<'a> Emitter<'a> {
     if let Some(kind) = self.never_kind_of(id) {
       sink.push(self.throw_statement(span, kind, None));
       return self.undefined_expr(span);
+    }
+    if self.ctor_of_expr(id).is_none()
+      && let Some(path_expr) = self.guard_path_expr(span, name)
+    {
+      return path_expr;
     }
     self.ctor_of_expr(id).cloned().map_or_else(
       || {
@@ -6714,7 +8169,7 @@ impl<'a> Emitter<'a> {
         let temp = self.fresh_temp();
         sink.push(self.declare_temp(span, &temp));
         self.push_inline_scope();
-        self.emit_block_contents(body, map, block, sink, Some(&temp));
+        self.emit_block_contents(body, map, block, sink, ValueTarget::assign(&temp));
         self.pop_scope();
         self.ident_expr(span, &temp)
       },
@@ -6722,7 +8177,7 @@ impl<'a> Emitter<'a> {
         let temp = self.fresh_temp();
         sink.push(self.declare_temp(span, &temp));
         self.push_inline_scope();
-        self.emit_block_contents(body, map, id, sink, Some(&temp));
+        self.emit_block_contents(body, map, id, sink, ValueTarget::assign(&temp));
         self.pop_scope();
         self.ident_expr(span, &temp)
       },

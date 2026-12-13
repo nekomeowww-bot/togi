@@ -1,5 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
+assertion_line: 205
 description: "let mut total = 0\n\nfor x in [1, 2, 3, 4] {\n  if x == 3 {\n    continue\n  }\n  total = total + x\n}\n\nconsole.log(total)\n\nfor i in 0..4 {\n  console.log(i)\n}\n\nlet mut n = 3\n\nwhile n > 0 {\n  console.log(n)\n  n = n - 1\n  if n == 1 {\n    break\n  }\n}\n\nlet mut stack = [2, 1]\n\nwhile let Some(top) = stack.pop() {\n  console.log(top)\n}\n"
 input_file: crates/togi_codegen/tests/fixtures/run/top_level_loops.tg
 ---
@@ -33,7 +34,7 @@ while (n > 0) {
 }
 let stack = [2, 1];
 let _t2;
-while ((_t2 = stack.pop()) && _t2 != null) {
+while ((_t2 = stack.pop()) && _t2 !== undefined) {
   const top = _t2;
   console.log(top);
 }

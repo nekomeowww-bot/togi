@@ -1,5 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
+assertion_line: 697
 description: "--- main.tg\nimport { Shape, Point } from './shapes.tg'\nimport * as shapes from './shapes.tg'\n\nlet circle = Shape::Circle(radius: 3)\nconsole.log(circle.area())\nconsole.log(Shape::area(circle))\nconsole.log([circle, Shape::Empty].map(Shape::area))\nconsole.log(shapes::Shape::area(circle))\nconsole.log(shapes::Shape::Empty.area())\n\nlet p = Point(x: 3, y: 4)\nconsole.log(p.lengthSq())\nconsole.log(p.sum())\n\n--- shapes.tg\nexport enum Shape {\n  Circle(radius: Number),\n  Empty,\n}\n\nexport fn Shape::area(self) -> Number = match self {\n  Circle(radius) => radius * radius\n  Empty => 0\n}\n\nexport struct Point(x: Number, y: Number)\n\nfn Point::lengthSq(self) -> Number = self.x * self.x + self.y * self.y\n\nfn Point::sum(self) -> Number = self.x + self.y\n"
 ---
 ## main.tg → main.js
@@ -25,15 +26,12 @@ console.log(Point$sum(p));
 ## shapes.tg → shapes.js
 
 export function Shape$area(self) {
-  let _t0;
-  const _t1 = self;
-  if (typeof _t1 === 'object' && _t1 != null && _t1.type === 'Circle') {
-    const radius = _t1.radius;
-    _t0 = radius * radius;
+  if (self.type === 'Circle') {
+    const radius = self.radius;
+    return radius * radius;
   } else {
-    _t0 = 0;
+    return 0;
   }
-  return _t0;
 }
 export function Point$lengthSq(self) {
   return self.x * self.x + self.y * self.y;
