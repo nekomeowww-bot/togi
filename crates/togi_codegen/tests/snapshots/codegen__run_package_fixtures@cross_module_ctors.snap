@@ -1,6 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "--- barrel.tg\nexport { Shape, Item, UserId, Label, LoadError } from './shape.tg'\n\nexport * from './extra.tg'\n\nexport * as shapes from './shape.tg'\n\n--- extra.tg\nexport enum Extra {\n  Dot,\n  Ring(radius: Number),\n}\n\nexport struct Tag(label: String)\n\n--- main.tg\nimport { Shape, Item, UserId, Label, LoadError } from './shape.tg'\nimport { Shape as BarrelShape, Item as BarrelItem } from './barrel.tg'\nimport { Extra, Tag } from './barrel.tg'\nimport { shapes } from './barrel.tg'\nimport * as direct from './shape.tg'\n\nlet s = Shape::Circle(radius: 2)\nlet named = Item(name: 'pen', price: 3)\nlet positional = Item('book', 5)\nconsole.log(JSON.stringify([s, named, positional]))\nconsole.log(JSON.stringify(Shape::Empty))\nconsole.log(JSON.stringify(Empty))\nconsole.log(JSON.stringify(Circle(3)))\nconsole.log(JSON.stringify(Rect(width: 2, height: 4)))\nconsole.log(JSON.stringify(BarrelShape::Circle(radius: 7)))\nconsole.log(JSON.stringify(BarrelItem('via-barrel', 9)))\nconsole.log(JSON.stringify(shapes::Shape::Circle(radius: 11)))\nconsole.log(JSON.stringify(shapes::Item('ns-item', 12)))\nconsole.log(JSON.stringify(direct.Item('member-item', 13)))\nconsole.log(JSON.stringify(direct::Shape::Empty))\nconsole.log(JSON.stringify(Extra::Dot))\nconsole.log(JSON.stringify(Dot))\nconsole.log(JSON.stringify(Ring(6)))\nconsole.log(JSON.stringify(Tag('t1')))\nconsole.log(UserId('u-1'))\nconsole.log(JSON.stringify(['a', 'b'].map(UserId)))\nconsole.log(JSON.stringify(['x'].map(Label)))\nconsole.log(JSON.stringify([1, 2].map(Shape::Circle)))\nconsole.log(JSON.stringify(['down'].map(LoadError::Network)))\nconsole.log(JSON.stringify([2].map(direct::Shape::Circle)))\nconsole.log(JSON.stringify(5 |> Shape::Circle))\n\nfn area(shape) = match shape {\n  Shape::Circle(radius) => radius * radius\n  Rect(width, height) => width * height\n  Empty => 0\n}\n\nconsole.log(area(Shape::Circle(radius: 3)))\nconsole.log(area(Rect(width: 2, height: 4)))\nconsole.log(area(Shape::Empty))\n\nlet barrelItem = BarrelItem('barrel-pen', 8)\n\nlet viaBarrel = match barrelItem {\n  BarrelItem(name, price) => name\n  _ => 'none'\n}\n\nconsole.log(viaBarrel)\n\nlet viaNs = match shapes::Shape::Circle(radius: 4) {\n  shapes::Shape::Circle(radius) => radius\n  _ => 0\n}\n\nconsole.log(viaNs)\n\nlet itemPat = match named {\n  Item(name, price) => name\n  _ => 'none'\n}\n\nconsole.log(itemPat)\n\nlet tagged = Tag(label: 'hello')\n\nlet Tag(label) = tagged\n\nconsole.log(label)\n\n--- shape.tg\nexport enum Shape {\n  Circle(radius: Number),\n  Rect(width: Number, height: Number),\n  Empty,\n}\n\nexport struct Item(name: String, price: Number)\n\nexport struct UserId(String)\n\nexport struct Label(String)\n\nexport enum LoadError {\n  Network(cause: Unknown),\n  Other(cause: String),\n}\n\nexport fn originItem() = Item('origin', 0)\n"
+description: "--- barrel.tg\nexport { Shape, Item, UserId, Label, LoadError } from './shape.tg'\n\nexport * from './extra.tg'\n\nexport * as shapes from './shape.tg'\n\n--- extra.tg\nexport enum Extra {\n  Dot,\n  Ring(radius: Number),\n}\n\nexport struct Tag(label: String)\n\n--- main.tg\nimport { Shape, Item, UserId, Label, LoadError } from './shape.tg'\nimport { Shape as BarrelShape, Item as BarrelItem } from './barrel.tg'\nimport { Extra, Tag } from './barrel.tg'\nimport { shapes } from './barrel.tg'\nimport * as direct from './shape.tg'\n\nlet s = Shape::Circle(radius: 2)\nlet named = Item(name: 'pen', price: 3)\nlet positional = Item(name: 'book', price: 5)\nconsole.log(JSON.stringify([s, named, positional]))\nconsole.log(JSON.stringify(Shape::Empty))\nconsole.log(JSON.stringify(Empty))\nconsole.log(JSON.stringify(Circle(3)))\nconsole.log(JSON.stringify(Rect(width: 2, height: 4)))\nconsole.log(JSON.stringify(BarrelShape::Circle(radius: 7)))\nconsole.log(JSON.stringify(BarrelItem(name: 'via-barrel', price: 9)))\nconsole.log(JSON.stringify(shapes::Shape::Circle(radius: 11)))\nconsole.log(JSON.stringify(shapes::Item(name: 'ns-item', price: 12)))\nconsole.log(JSON.stringify(direct.Item(name: 'member-item', price: 13)))\nconsole.log(JSON.stringify(direct::Shape::Empty))\nconsole.log(JSON.stringify(Extra::Dot))\nconsole.log(JSON.stringify(Dot))\nconsole.log(JSON.stringify(Ring(6)))\nconsole.log(JSON.stringify(Tag('t1')))\nconsole.log(UserId('u-1'))\nconsole.log(JSON.stringify(['a', 'b'].map(UserId)))\nconsole.log(JSON.stringify(['x'].map(Label)))\nconsole.log(JSON.stringify([1, 2].map(Shape::Circle)))\nconsole.log(JSON.stringify(['down'].map(LoadError::Network)))\nconsole.log(JSON.stringify([2].map(direct::Shape::Circle)))\nconsole.log(JSON.stringify(5 |> Shape::Circle))\n\nfn area(shape: Shape) = match shape {\n  Shape::Circle(radius) => radius * radius\n  Rect(width, height) => width * height\n  Empty => 0\n}\n\nconsole.log(area(Shape::Circle(radius: 3)))\nconsole.log(area(Rect(width: 2, height: 4)))\nconsole.log(area(Shape::Empty))\n\nlet barrelItem = BarrelItem(name: 'barrel-pen', price: 8)\n\nlet viaBarrel = match barrelItem {\n  BarrelItem(name, price) => name\n}\n\nconsole.log(viaBarrel)\n\nlet viaNs = match shapes::Shape::Circle(radius: 4) {\n  shapes::Shape::Circle(radius) => radius\n  _ => 0\n}\n\nconsole.log(viaNs)\n\nlet itemPat = match named {\n  Item(name, price) => name\n}\n\nconsole.log(itemPat)\n\nlet tagged = Tag(label: 'hello')\n\nlet Tag(label) = tagged\n\nconsole.log(label)\n\n--- shape.tg\nexport enum Shape {\n  Circle(radius: Number),\n  Rect(width: Number, height: Number),\n  Empty,\n}\n\nexport struct Item(name: String, price: Number)\n\nexport struct UserId(String)\n\nexport struct Label(String)\n\nexport enum LoadError {\n  Network(cause: Unknown),\n  Other(cause: String),\n}\n\nexport fn originItem() -> Item = Item(name: 'origin', price: 0)\n"
 ---
 ## barrel.tg → barrel.js
 
@@ -100,10 +100,8 @@ function area(shape) {
     const width = _t1.width;
     const height = _t1.height;
     _t0 = width * height;
-  } else if (_t1 === 'Empty') {
-    _t0 = 0;
   } else {
-    throw new Error('non-exhaustive match');
+    _t0 = 0;
   }
   return _t0;
 }
@@ -123,12 +121,10 @@ const barrelItem = {
 };
 let _t2;
 const _t3 = barrelItem;
-if (_t3 != null) {
+{
   const name = _t3.name;
   const price = _t3.price;
   _t2 = name;
-} else {
-  _t2 = 'none';
 }
 const viaBarrel = _t2;
 console.log(viaBarrel);
@@ -147,12 +143,10 @@ const viaNs = _t4;
 console.log(viaNs);
 let _t6;
 const _t7 = named;
-if (_t7 != null) {
+{
   const name = _t7.name;
   const price = _t7.price;
   _t6 = name;
-} else {
-  _t6 = 'none';
 }
 const itemPat = _t6;
 console.log(itemPat);

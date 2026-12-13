@@ -1,0 +1,84 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "// ADR-0023: two enums share variant names. A bare variant resolves\n// from the expected type (patterns against the subject, values\n// against annotations and parameter types); \"unique in scope\" is\n// only the fallback when no expected type exists.\n\nenum Shape {\n  Circle(radius: Number),\n  Still,\n}\n\nenum Coin {\n  Circle(diameter: Number),\n  Still,\n}\n\nfn shapeLabel(shape: Shape) -> String = match shape {\n  Circle(radius) => 'shape circle {radius}'\n  Still => 'shape still'\n}\n\nfn coinLabel(coin: Coin) -> String = match coin {\n  Circle(diameter) => 'coin circle {diameter}'\n  Still => 'coin still'\n}\n\nfn takeShape(shape: Shape) -> Shape = shape\n\nfn takeCoin(coin: Coin) -> Coin = coin\n\nconsole.log(shapeLabel(Circle(radius: 3)))\nconsole.log(coinLabel(Circle(diameter: 4)))\nconsole.log(JSON.stringify(takeShape(Circle(5))))\nconsole.log(JSON.stringify(takeCoin(Circle(6))))\n\nlet coin: Coin = Circle(diameter: 7)\nconsole.log(coinLabel(coin))\n\nlet shape: Shape = Circle(radius: 8)\nconsole.log(shapeLabel(shape))\nconsole.log(shapeLabel(Still))\nconsole.log(coinLabel(Still))\n"
+input_file: crates/togi_codegen/tests/fixtures/run/ambiguous_variants.tg
+---
+## JavaScript
+
+function shapeLabel(shape) {
+  let _t0;
+  const _t1 = shape;
+  if (typeof _t1 === 'object' && _t1 != null && _t1.type === 'Circle') {
+    const radius = _t1.radius;
+    _t0 = `shape circle ${radius}`;
+  } else {
+    _t0 = 'shape still';
+  }
+  return _t0;
+}
+function coinLabel(coin) {
+  let _t2;
+  const _t3 = coin;
+  if (typeof _t3 === 'object' && _t3 != null && _t3.type === 'Circle') {
+    const diameter = _t3.diameter;
+    _t2 = `coin circle ${diameter}`;
+  } else {
+    _t2 = 'coin still';
+  }
+  return _t2;
+}
+function takeShape(shape) {
+  return shape;
+}
+function takeCoin(coin) {
+  return coin;
+}
+console.log(shapeLabel({
+  type: 'Circle',
+  radius: 3
+}));
+console.log(coinLabel({
+  type: 'Circle',
+  diameter: 4
+}));
+console.log(JSON.stringify(takeShape({
+  type: 'Circle',
+  radius: 5
+})));
+console.log(JSON.stringify(takeCoin({
+  type: 'Circle',
+  diameter: 6
+})));
+const coin = {
+  type: 'Circle',
+  diameter: 7
+};
+console.log(coinLabel(coin));
+const shape = {
+  type: 'Circle',
+  radius: 8
+};
+console.log(shapeLabel(shape));
+console.log(shapeLabel('Still'));
+console.log(coinLabel('Still'));
+//# sourceMappingURL=ambiguous_variants.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+shape circle 3
+coin circle 4
+{"type":"Circle","radius":5}
+{"type":"Circle","diameter":6}
+coin circle 7
+shape circle 8
+shape still
+coin still
+```
+
+stderr:
+```
+```

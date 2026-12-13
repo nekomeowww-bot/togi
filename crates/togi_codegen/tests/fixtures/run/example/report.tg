@@ -42,5 +42,4 @@ fn priorityLabel(priority: Priority) =
     High => 'high'
     Medium => 'medium'
     Low => 'low'
-    _ => 'unknown'
   }

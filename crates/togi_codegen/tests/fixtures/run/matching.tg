@@ -26,7 +26,6 @@ console.log(classifyWord('maybe'))
 fn truth(flag: Bool) = match flag {
   true => 'on'
   false => 'off'
-  _ => 'unknown'
 }
 
 console.log(truth(true))
@@ -64,7 +63,6 @@ fn widthOf(shape: Shape) = match shape {
   Rect(width: w, ..) => w
   Circle(radius) => radius
   Empty => 0
-  _ => -1
 }
 
 console.log(widthOf(Rect(height: 5, width: 6)))
@@ -107,6 +105,7 @@ fn respond(result: Unknown) {
   match result {
     Ok(user) => console.log(user.name)
     Err(error) => console.log('err {error}')
+    _ => console.log('unknown')
   }
 }
 
@@ -130,11 +129,3 @@ fn nested(x: Int, y: Int) = match x {
 console.log(nested(0, 0))
 console.log(nested(0, 1))
 console.log(nested(1, 0))
-
-fn onlyZero(x: Int) = match x {
-  0 => 'zero'
-}
-
-let blown = onlyZero(1).try
-console.log(blown.ok)
-console.log(blown.error.message)

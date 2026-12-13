@@ -530,7 +530,6 @@ fn describe(shape: Shape) = match shape {
   Circle(radius) => 'circle {radius}'
   Rect(width, height) => 'rect {width} by {height}'
   Shape::Empty => 'empty'
-  _ => 'other'
 }
 fn widthOf(shape: Shape) = match shape {
   Rect(width: w, ..) => w
@@ -553,7 +552,6 @@ fn firstOf(xs: Array<Int>) = match xs {
   [] => 'empty'
   [only] => 'one {only}'
   [head, ..tail] => 'head {head}, tail {tail.length}'
-  _ => 'other'
 }
 fn big(x: Int) = match x {
   v if v > 10 => 'big'
@@ -570,6 +568,17 @@ console.log(firstOf([7, 8]))
 console.log(big(20))
 console.log(kindOf(NaN))
 ```
+
+A `match` must cover every value of its subject type: a
+non-exhaustive `match` is a compile error (`togi/non-exhaustive-match`)
+naming the missing patterns, and an arm that earlier arms already
+cover is a warning (`togi/unreachable-arm`). Enum variants, `Bool`,
+tuples, records, and array lengths are checked exhaustively
+(`[]`, `[only]`, and `[head, ..tail]` together cover every array);
+`Number` and `String` literals are infinite domains, so they need a
+catch-all arm. A subject of type `Unknown` or `Extern` (a value that
+comes from JavaScript) always needs a catch-all `_` arm. A guarded
+arm (`v if v > 0`) never counts towards covering.
 
 Patterns appear in `let`, `match`, `if let`, `while let`, `let ...
 else`, and `for`. A `mut` name in a pattern makes that binding
@@ -783,14 +792,18 @@ calling its name. The rules:
   without `new`.
 - A positional argument after a named one is an error.
 - A variant can be written qualified (`Shape::Circle(radius: 1)`)
-  or bare (`Circle(radius: 1)`), when exactly one enum in scope has
-  that name and the name is not a JavaScript global (above). Until
-  type checking provides an expected type (ADR-0023), a bare variant
-  resolves anywhere in the module on that condition alone — not
-  only where an expected type is known: `let mut state = Idle` at
-  top level and `console.log(Red)` both work. If more than one enum
-  in scope has the name, the use is an ambiguous-variant error and
-  the name must be qualified.
+  or bare (`Circle(radius: 1)`), when the name is not a JavaScript
+  global (above). Wherever bidirectional checking knows an expected
+  type — a pattern against its subject, an argument, a return
+  value, an annotated `let` — the bare name resolves against it
+  (ADR-0023), so two enums may share a variant name: `Circle(1)`
+  means `Shape::Circle` where a `Shape` is expected and
+  `Coin::Circle` where a `Coin` is. Where no expected type exists,
+  a bare variant resolves only when exactly one enum in scope has
+  the name: `let mut state = Idle` at top level and
+  `console.log(Red)` both work. If several enums in scope have the
+  name and no expected type disambiguates, the use is an
+  ambiguous-variant error and the name must be qualified.
 - A constructor is also a function value: `items.map(UserId)`
   needs no closure. A variant without data is a value, not a
   function: write `Red`, not `Red()`.
@@ -1185,9 +1198,10 @@ values that come from JavaScript (globals, package imports, and
 members of such values) are typed `Extern` and are not checked at
 all yet. That is the deliberate interim hole ADR-0019 closes:
 until then, `JSON.parse` and friends can flow anywhere unchecked.
-Second,
-`match` completeness is not checked yet, so a non-exhaustive
-`match` throws at runtime instead of failing to compile. Third,
+Second, `match` exhaustiveness is checked at compile time over
+togi's own types (see `match` and patterns); a `match` over an
+`Extern` or `Unknown` subject still needs a catch-all `_` arm and
+keeps a runtime throw behind it. Third,
 records and arrays alias instead of copying, and no `.d.ts` file
 is emitted yet (see the two rows above).
 

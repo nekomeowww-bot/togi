@@ -232,7 +232,7 @@ fn collect_disk_files(root: &Path) -> Result<Vec<DiskFile>, (PathBuf, std::io::E
 }
 
 /// Prints every diagnostic of every file (in path order) to stderr and
-/// reports whether any existed.
+/// reports whether any error existed (warnings print but do not fail).
 fn report_diagnostics(
   db: &togi_db::Database,
   package: togi_db::Package,
@@ -242,7 +242,10 @@ fn report_diagnostics(
   let mut any = false;
   for (disk, file) in files.iter().zip(file_ids) {
     let diagnostics = togi_types::module_diagnostics(db, package, *file);
-    if !diagnostics.is_empty() {
+    if diagnostics
+      .iter()
+      .any(|diagnostic| !diagnostic.is_warning())
+    {
       any = true;
     }
     for diagnostic in &diagnostics {

@@ -125,11 +125,15 @@ pub struct EmitOutput {
 
 /// Emits a module's JavaScript (and source map) from its HIR.
 ///
-/// Returns no code while `togi_types::module_diagnostics` is non-empty
-/// for the file (syntax, lifting, resolution and type diagnostics).
+/// Returns no code while `togi_types::module_diagnostics` contains an
+/// error for the file (syntax, lifting, resolution and type
+/// diagnostics; warnings such as unreachable arms do not stop it).
 #[salsa::tracked(returns(clone))]
 pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
-  if !togi_types::module_diagnostics(db, package, file).is_empty() {
+  if togi_types::module_diagnostics(db, package, file)
+    .iter()
+    .any(|diagnostic| !diagnostic.is_warning())
+  {
     return EmitOutput::default();
   }
   let allocator = Allocator::default();
@@ -151,6 +155,7 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
     used_names: collect_used_names(db, package, file, &tree.tree),
     expr_resolved: BTreeMap::new(),
     pattern_resolved: BTreeMap::new(),
+    exhaustive_matches: BTreeSet::new(),
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
@@ -813,6 +818,8 @@ struct IfParts {
 /// The parts of a `match`, bundled for the lowering helpers.
 #[derive(Clone, Copy)]
 struct MatchParts<'a> {
+  /// The match expression itself (its exhaustiveness is keyed by it).
+  id: ExprId,
   subject: ExprId,
   arms: &'a [MatchArm],
   target: Option<&'a str>,
@@ -825,6 +832,11 @@ struct MatchCtx<'a> {
   subject_temp: &'a str,
   target: Option<&'a str>,
   span: Span,
+  /// Whether type checking proved the match exhaustive over a
+  /// concrete type: the final runtime throw is then dropped.
+  /// `Extern`/`Unknown` subjects keep it (they require a catch-all
+  /// arm, and inference never records them exhaustive).
+  exhaustive: bool,
 }
 
 /// A segment of a pattern-access path from a subject temporary.
@@ -864,6 +876,9 @@ struct Emitter<'a> {
   expr_resolved: BTreeMap<u32, ResolvedExpr>,
   /// Pattern classifications for the current body, by arena index.
   pattern_resolved: BTreeMap<u32, ResolvedPattern>,
+  /// Matches of the current body inference proved exhaustive, by
+  /// arena index.
+  exhaustive_matches: BTreeSet<u32>,
 }
 
 impl<'a> Emitter<'a> {
@@ -880,6 +895,25 @@ impl<'a> Emitter<'a> {
       .patterns
       .into_iter()
       .map(|(id, resolved)| (id.0, resolved))
+      .collect();
+    // Inference's final choices override resolution's first
+    // candidates for bare variants several enums provide (ADR-0023),
+    // and its exhaustive matches drop the runtime throw.
+    let types = togi_types::infer_body(db, self.package, file, item);
+    for (id, target) in types.expr_ctors {
+      self
+        .expr_resolved
+        .insert(id.0, ResolvedExpr::Constructor(target));
+    }
+    for (id, info) in types.pattern_ctors {
+      self
+        .pattern_resolved
+        .insert(id.0, ResolvedPattern::Constructor(info));
+    }
+    self.exhaustive_matches = types
+      .exhaustive_matches
+      .into_iter()
+      .map(|id| id.0)
       .collect();
   }
 
@@ -1654,6 +1688,7 @@ impl<'a> Emitter<'a> {
       Expr::Match { subject, arms } => {
         self.lower_match_into(
           MatchParts {
+            id,
             subject,
             arms: &arms,
             target: Some(target),
@@ -1809,6 +1844,7 @@ impl<'a> Emitter<'a> {
       Expr::Match { subject, arms } => {
         self.lower_match_into(
           MatchParts {
+            id,
             subject,
             arms: &arms,
             target: None,
@@ -2451,7 +2487,10 @@ impl<'a> Emitter<'a> {
 
   /// Evaluates the subject once into a temporary, then emits the arms.
   /// With `target`, arm bodies assign their value there; without, they
-  /// are statements. A non-exhaustive match throws (ticket 04).
+  /// are statements. A match inference proved exhaustive over a
+  /// concrete type drops the final throw; other matches (an
+  /// `Extern`/`Unknown` subject, which must have a catch-all arm)
+  /// keep it.
   fn lower_match_into(
     &mut self,
     parts: MatchParts,
@@ -2460,11 +2499,13 @@ impl<'a> Emitter<'a> {
     sink: &mut Vec<Statement<'a>>,
   ) {
     let MatchParts {
+      id,
       subject,
       arms,
       target,
       span,
     } = parts;
+    let exhaustive = self.exhaustive_matches.contains(&id.0);
     let subject_temp = self.fresh_temp();
     let value = self.lower_expr(body, map, subject, sink);
     sink.push(self.variable_statement(
@@ -2480,6 +2521,7 @@ impl<'a> Emitter<'a> {
           subject_temp: &subject_temp,
           target,
           span,
+          exhaustive,
         },
         body,
         map,
@@ -2492,11 +2534,19 @@ impl<'a> Emitter<'a> {
           subject_temp: &subject_temp,
           target,
           span,
+          exhaustive,
         },
         body,
         map,
       );
-      sink.extend(statements);
+      // An arm emitted without a test (irrefutable, or the last arm of an
+      // exhaustive match) declares its bindings directly; keep them in a
+      // block so they cannot collide with names of the enclosing scope.
+      if matches!(statements.as_slice(), [Statement::IfStatement(_)]) {
+        sink.extend(statements);
+      } else {
+        sink.push(self.block_statement(span, statements));
+      }
     }
   }
 
@@ -2512,7 +2562,12 @@ impl<'a> Emitter<'a> {
     let target = ctx.target;
     let span = ctx.span;
     let Some(arm) = arms.first() else {
-      return vec![self.throw_non_exhaustive(span)];
+      // No arms left: a proven-exhaustive match needs no fallthrough.
+      return if ctx.exhaustive {
+        Vec::new()
+      } else {
+        vec![self.throw_non_exhaustive(span)]
+      };
     };
     let test = self.pattern_test(body, map, arm.pattern, subject_temp, &mut Vec::new(), 0);
     let mut then_sink = Vec::new();
@@ -2528,18 +2583,22 @@ impl<'a> Emitter<'a> {
     );
     self.emit_arm_body(arm.body, target, body, map, &mut then_sink);
     self.pop_scope();
+    // In a proven-exhaustive match the last arm needs no test: every
+    // value that reaches it matches.
+    let last_of_exhaustive = ctx.exhaustive && arms.len() == 1;
     match test {
-      None => then_sink,
-      Some(test) => {
+      Some(test) if !last_of_exhaustive => {
         let else_sink = self.emit_match_chain(&arms[1 ..], ctx, body, map);
+        let alternate = (!else_sink.is_empty()).then(|| self.else_statement(span, else_sink));
         vec![Statement::new_if_statement(
           span,
           test,
           self.block_statement(span, then_sink),
-          Some(self.else_statement(span, else_sink)),
+          alternate,
           &self.builder,
         )]
       },
+      _ => then_sink,
     }
   }
 
@@ -2621,19 +2680,21 @@ impl<'a> Emitter<'a> {
         &self.builder,
       ));
     }
-    let not_matched = Expression::new_unary_expression(
-      span,
-      UnaryOperator::LogicalNot,
-      self.ident_expr(span, &matched),
-      &self.builder,
-    );
-    sink.push(Statement::new_if_statement(
-      span,
-      not_matched,
-      self.block_statement(span, vec![self.throw_non_exhaustive(span)]),
-      None,
-      &self.builder,
-    ));
+    if !ctx.exhaustive {
+      let not_matched = Expression::new_unary_expression(
+        span,
+        UnaryOperator::LogicalNot,
+        self.ident_expr(span, &matched),
+        &self.builder,
+      );
+      sink.push(Statement::new_if_statement(
+        span,
+        not_matched,
+        self.block_statement(span, vec![self.throw_non_exhaustive(span)]),
+        None,
+        &self.builder,
+      ));
+    }
   }
 
   fn emit_arm_body(

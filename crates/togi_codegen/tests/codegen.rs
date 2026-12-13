@@ -183,6 +183,14 @@ fn run_fixtures() {
     let stdout = String::from_utf8_lossy(&output.stdout).replace(&dir_text, "<tmp>");
     let stderr = String::from_utf8_lossy(&output.stderr).replace(&dir_text, "<tmp>");
     let status = output.status.code().unwrap_or(-1);
+    // A run fixture is a working program: a crash is a failure even when
+    // snapshots are being updated.
+    assert_eq!(
+      status,
+      0,
+      "{} exited with {status}:\n{stderr}",
+      path.display()
+    );
 
     let mut snapshot = String::from("## JavaScript\n\n");
     snapshot.push_str(&code);
@@ -579,9 +587,14 @@ fn err_fixtures() {
       path.display()
     );
     let emitted = togi_codegen::emit_js(&db, package, file);
+    // Warnings (an unreachable match arm) do not stop emission; an
+    // error diagnostic anywhere in the file does.
+    let has_error = diagnostics
+      .iter()
+      .any(|diagnostic| !diagnostic.is_warning());
     assert!(
-      emitted.code.is_none(),
-      "{} must not emit code while it has diagnostics",
+      !has_error || emitted.code.is_none(),
+      "{} must not emit code while it has errors",
       path.display()
     );
     let snapshot = rendered(&diagnostics, &name, &source);
@@ -670,6 +683,7 @@ fn run_package_fixtures() {
     let stdout = String::from_utf8_lossy(&output.stdout).replace(&temp_text, "<tmp>");
     let stderr = String::from_utf8_lossy(&output.stderr).replace(&temp_text, "<tmp>");
     let status = output.status.code().unwrap_or(-1);
+    assert_eq!(status, 0, "package fixture exited with {status}:\n{stderr}");
     let _ = write!(
       snapshot,
       "## Node\n\nexit code: {status}\n\nstdout:\n```\n{stdout}```\n\nstderr:\n```\n{stderr}```\n"
@@ -706,8 +720,9 @@ fn err_package_fixtures() {
     for ((rel, _, source), file) in files.iter().zip(&sources) {
       let diagnostics = togi_types::module_diagnostics(&db, package, *file);
       assert!(
-        togi_codegen::emit_js(&db, package, *file).code.is_none() || diagnostics.is_empty(),
-        "{} ({rel}) must not emit code while it has diagnostics",
+        togi_codegen::emit_js(&db, package, *file).code.is_none()
+          || diagnostics.iter().all(togi_db::Diagnostic::is_warning),
+        "{} ({rel}) must not emit code while it has errors",
         dir.display()
       );
       if !diagnostics.is_empty() {

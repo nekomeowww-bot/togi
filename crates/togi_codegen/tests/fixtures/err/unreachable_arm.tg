@@ -1,0 +1,19 @@
+enum Shape {
+  Circle(radius: Number),
+  Empty,
+}
+
+fn label(shape: Shape) -> String = match shape {
+  Circle(_) => 'circle'
+  _ => 'other'
+  Empty => 'empty'
+}
+
+fn describe(flag: Bool) -> String = match flag {
+  true => 'on'
+  false => 'off'
+  _ => 'other'
+}
+
+console.log(label(Shape::Empty))
+console.log(describe(true))

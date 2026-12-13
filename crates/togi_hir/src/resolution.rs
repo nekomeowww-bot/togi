@@ -10,7 +10,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use togi_db::{
-  AMBIGUOUS_VARIANT_CODE,
   ASSIGN_TO_IMMUTABLE_CODE,
   CONSTRUCTOR_SPREAD_CODE,
   DUPLICATE_ITEM_CODE,
@@ -1763,6 +1762,8 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
     diagnostics: Vec::new(),
     exprs: Vec::new(),
     patterns: Vec::new(),
+    expr_candidates: Vec::new(),
+    pattern_candidates: Vec::new(),
     ctor_exprs: BTreeSet::new(),
     depth: 0,
     closure_depth: 0,
@@ -1782,6 +1783,8 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
     diagnostics: resolver.diagnostics,
     exprs: resolver.exprs,
     patterns: resolver.patterns,
+    expr_candidates: resolver.expr_candidates,
+    pattern_candidates: resolver.pattern_candidates,
   }
 }
 
@@ -1835,6 +1838,8 @@ struct Resolver<'a> {
   diagnostics: Vec<Diagnostic>,
   exprs: Vec<(ExprId, ResolvedExpr)>,
   patterns: Vec<(PatternId, ResolvedPattern)>,
+  expr_candidates: Vec<(ExprId, Vec<ConstructorTarget>)>,
+  pattern_candidates: Vec<(PatternId, Vec<ConstructorTarget>)>,
   ctor_exprs: BTreeSet<ExprId>,
   depth: usize,
   closure_depth: usize,
@@ -1910,6 +1915,28 @@ impl Resolver<'_> {
 
   fn record_pattern(&mut self, id: PatternId, resolved: ResolvedPattern) {
     self.patterns.push((id, resolved));
+  }
+
+  /// Records a bare variant's full candidate set when several enums
+  /// provide the name (ADR-0023): the classification recorded beside
+  /// it is the first candidate, and type inference makes the final
+  /// choice from the expected type (reporting `togi/ambiguous-variant`
+  /// only when no expected type disambiguates).
+  fn record_expr_candidates(&mut self, id: ExprId, candidates: &[ConstructorTarget]) {
+    if candidates.len() > 1 {
+      self.expr_candidates.push((id, candidates.to_vec()));
+    }
+  }
+
+  fn record_pattern_candidates(&mut self, id: PatternId, candidates: &[ConstructorTarget]) {
+    if candidates.len() > 1 {
+      self.pattern_candidates.push((id, candidates.to_vec()));
+    }
+  }
+
+  /// Whether expression `id` is a bare variant with several candidates.
+  fn expr_is_ambiguous(&self, id: ExprId) -> bool {
+    self.expr_candidates.iter().any(|(expr, _)| *expr == id)
   }
 
   /// The constructor `id` was classified as, if any.
@@ -1990,48 +2017,6 @@ impl Resolver<'_> {
         ));
       }
     }
-  }
-
-  /// Reports a bare variant name that several enums in scope provide
-  /// (`togi/ambiguous-variant`) with a qualify-it fix naming the first
-  /// candidate. The caller classifies to that first candidate; emission
-  /// is blocked by the diagnostic either way.
-  fn ambiguous_variant(&mut self, name: &str, range: TextRange, candidates: &[ConstructorTarget]) {
-    if candidates.len() < 2 {
-      return;
-    }
-    let qualified = |target: &ConstructorTarget| {
-      if target.enum_name.is_empty() {
-        match target.kind {
-          ConstructorKind::Some | ConstructorKind::None => format!("Option::{}", target.name),
-          _ => format!("Result::{}", target.name),
-        }
-      } else {
-        format!("{}::{}", target.enum_name, target.name)
-      }
-    };
-    let listing = candidates
-      .iter()
-      .map(qualified)
-      .collect::<Vec<_>>()
-      .join(", ");
-    let first = qualified(&candidates[0]);
-    self.diagnostics.push(
-      Diagnostic::new(
-        AMBIGUOUS_VARIANT_CODE,
-        format!(
-          "ambiguous variant `{name}`: it belongs to several enums in scope ({listing}); qualify it"
-        ),
-        range,
-      )
-      .with_fix(Fix {
-        message: format!("qualify the variant as `{first}`"),
-        edits: vec![TextEdit {
-          range,
-          replacement: first,
-        }],
-      }),
-    );
   }
 
   /// Reports a `PascalCase` pattern name that is no variant or constant in
@@ -2125,10 +2110,7 @@ impl Resolver<'_> {
     }
     let candidates = self.env.variant_candidates(name);
     if !candidates.is_empty() {
-      if candidates.len() > 1 {
-        let range = self.expr_range(id);
-        self.ambiguous_variant(name, range, &candidates);
-      }
+      self.record_expr_candidates(id, &candidates);
       let target = candidates.into_iter().next().expect("candidates exist");
       self.record_expr(id, ResolvedExpr::Constructor(target));
       return;
@@ -2215,10 +2197,7 @@ impl Resolver<'_> {
         if test && !mutable && name != "_" && !name.is_empty() {
           let candidates = self.env.variant_candidates(&name);
           if !candidates.is_empty() {
-            if candidates.len() > 1 {
-              let range = self.pattern_range(pattern);
-              self.ambiguous_variant(&name, range, &candidates);
-            }
+            self.record_pattern_candidates(pattern, &candidates);
             let target = candidates.into_iter().next().expect("candidates exist");
             self.record_pattern(
               pattern,
@@ -2344,7 +2323,7 @@ impl Resolver<'_> {
     });
     if let Some(target) = target {
       let is_some = target.kind == ConstructorKind::Some;
-      let resolved_fields = self.assigned_fields(&target, fields);
+      let resolved_fields = self.assigned_fields(&target, fields, true);
       self.record_pattern(
         pattern,
         ResolvedPattern::Constructor(VariantPatternInfo {
@@ -2361,12 +2340,16 @@ impl Resolver<'_> {
     if let [name] = segments {
       let candidates = self.env.variant_candidates(name);
       if !candidates.is_empty() {
-        if candidates.len() > 1 {
-          self.ambiguous_variant(name, range, &candidates);
-        }
+        self.record_pattern_candidates(pattern, &candidates);
+        // With several candidates the field assignment (and its
+        // diagnostics) belong to whichever variant inference chooses
+        // by subject type; resolution assigns against the first only
+        // so sub-patterns still bind, without reporting field errors
+        // that may belong to another candidate.
+        let diagnose = candidates.len() == 1;
         let target = candidates.into_iter().next().expect("candidates exist");
         let is_some = target.kind == ConstructorKind::Some;
-        let resolved_fields = self.assigned_fields(&target, fields);
+        let resolved_fields = self.assigned_fields(&target, fields, diagnose);
         self.record_pattern(
           pattern,
           ResolvedPattern::Constructor(VariantPatternInfo {
@@ -2491,6 +2474,7 @@ impl Resolver<'_> {
     &mut self,
     target: &ConstructorTarget,
     written: &[PathVariantField],
+    diagnose: bool,
   ) -> Vec<VariantPatternField> {
     let body = self.body;
     let display = ctor_display(target);
@@ -2510,7 +2494,7 @@ impl Resolver<'_> {
           .fields
           .iter()
           .position(|field_name| field_name.as_deref() == Some(key_name.as_str()));
-        if index.is_none() && all_named {
+        if index.is_none() && all_named && diagnose {
           self.unknown_explicit_field(target, &display, key_name, sub_range);
         }
         (index, key_name.clone())
@@ -2522,7 +2506,7 @@ impl Resolver<'_> {
             .iter()
             .position(|field_name| field_name.as_deref() == Some(name))
         });
-        if picky && named_index.is_none() && !is_wildcard {
+        if picky && named_index.is_none() && !is_wildcard && diagnose {
           let declared: Vec<String> = target.fields.iter().filter_map(Clone::clone).collect();
           self.unnamed_pattern_field(&display, bind_name.as_ref(), &declared, sub_range);
         }
@@ -3178,6 +3162,14 @@ impl Resolver<'_> {
             if let Some(field) = &pun_field {
               claimed_fields.insert(field.clone());
               seen_named = true;
+            }
+            // A bare variant with several candidates is checked
+            // against whichever candidate inference chooses (ADR-0023):
+            // positional-argument diagnostics against the first
+            // candidate may belong to another.
+            if self.expr_is_ambiguous(callee) {
+              positional_index += 1;
+              continue;
             }
             self.check_positional_argument(
               target,

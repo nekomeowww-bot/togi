@@ -1,6 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "enum Shape {\n  Circle(radius: Number),\n  Rect(width: Number, height: Number),\n  Empty,\n}\n\nfn sign(x) = match x {\n  0 => 'zero'\n  -1 => 'minus one'\n  _ => 'other'\n}\n\nconsole.log(sign(0))\nconsole.log(sign(-1))\nconsole.log(sign(3))\n\nfn classifyWord(word) = match word {\n  'yes' => 'affirmative'\n  'no' => 'negative'\n  _ => 'other'\n}\n\nconsole.log(classifyWord('yes'))\nconsole.log(classifyWord('maybe'))\n\nfn truth(flag) = match flag {\n  true => 'on'\n  false => 'off'\n  _ => 'unknown'\n}\n\nconsole.log(truth(true))\nconsole.log(truth(false))\n\nfn nanCheck(x) = match x {\n  Number::NaN => 'nan'\n  _ => 'number'\n}\n\nconsole.log(nanCheck(NaN))\nconsole.log(nanCheck(1))\n\nfn second(pair) = match pair {\n  (-1, 'x') => 1\n  (true, _) => 2\n  _ => 3\n}\n\nconsole.log(second((-1, 'x')))\nconsole.log(second((true, 9)))\nconsole.log(second((0, 'x')))\n\nfn area(shape) = match shape {\n  Circle(radius) => radius * radius\n  Rect(width, height) => width * height\n  Shape::Empty => 0\n}\n\nconsole.log(area(Circle(radius: 3)))\nconsole.log(area(Rect(width: 2, height: 4)))\nconsole.log(area(Shape::Empty))\n\nfn widthOf(shape) = match shape {\n  Rect(width: w, ..) => w\n  Circle(radius) => radius\n  Empty => 0\n  _ => -1\n}\n\nconsole.log(widthOf(Rect(height: 5, width: 6)))\nconsole.log(widthOf(Circle(7)))\nconsole.log(widthOf(Empty))\n\nfn describeValue(value) = match value {\n  { type: 'chat', text: String(text) } => text\n  { type: 'ping' } => 'ping'\n  _ => 'other'\n}\n\nconsole.log(describeValue({ type: 'chat', text: 'hello' }))\nconsole.log(describeValue({ type: 'chat', text: 42 }))\nconsole.log(describeValue({ type: 'ping' }))\n\nfn kindOf(value) = match value {\n  String(text) => 'string: {text}'\n  Number(n) => n + 1\n  Array(xs) => xs.length\n  _ => 'other'\n}\n\nconsole.log(kindOf('hi'))\nconsole.log(kindOf(41))\nconsole.log(kindOf([1, 2, 3]))\nconsole.log(kindOf(true))\n\nfn size(n) = match n {\n  v if v > 10 => 'big'\n  v if v > 0 => 'small'\n  _ => 'tiny'\n}\n\nconsole.log(size(20))\nconsole.log(size(5))\nconsole.log(size(-3))\n\nfn respond(result) {\n  match result {\n    Ok(user) => console.log(user.name)\n    Err(error) => console.log('err {error}')\n  }\n}\n\nrespond(Ok({ name: 'Ada' }))\nrespond(Err('x'))\n\nconsole.log(match 2 {\n  1 => 'one'\n  2 => 'two'\n  _ => 'many'\n})\n\nfn nested(x, y) = match x {\n  0 => match y {\n    0 => 'both zero'\n    _ => 'x zero'\n  }\n  _ => 'x'\n}\n\nconsole.log(nested(0, 0))\nconsole.log(nested(0, 1))\nconsole.log(nested(1, 0))\n\nfn onlyZero(x) = match x {\n  0 => 'zero'\n}\n\nlet blown = onlyZero(1).try\nconsole.log(blown.ok)\nconsole.log(blown.error.message)\n"
+description: "enum Shape {\n  Circle(radius: Number),\n  Rect(width: Number, height: Number),\n  Empty,\n}\n\nfn sign(x: Int) = match x {\n  0 => 'zero'\n  -1 => 'minus one'\n  _ => 'other'\n}\n\nconsole.log(sign(0))\nconsole.log(sign(-1))\nconsole.log(sign(3))\n\nfn classifyWord(word: String) = match word {\n  'yes' => 'affirmative'\n  'no' => 'negative'\n  _ => 'other'\n}\n\nconsole.log(classifyWord('yes'))\nconsole.log(classifyWord('maybe'))\n\nfn truth(flag: Bool) = match flag {\n  true => 'on'\n  false => 'off'\n}\n\nconsole.log(truth(true))\nconsole.log(truth(false))\n\nfn nanCheck(x: Number) = match x {\n  Number::NaN => 'nan'\n  _ => 'number'\n}\n\nconsole.log(nanCheck(NaN))\nconsole.log(nanCheck(1))\n\nfn second(pair: Unknown) = match pair {\n  (-1, 'x') => 1\n  (true, _) => 2\n  _ => 3\n}\n\nconsole.log(second((-1, 'x')))\nconsole.log(second((true, 9)))\nconsole.log(second((0, 'x')))\n\nfn area(shape: Shape) = match shape {\n  Circle(radius) => radius * radius\n  Rect(width, height) => width * height\n  Shape::Empty => 0\n}\n\nconsole.log(area(Circle(radius: 3)))\nconsole.log(area(Rect(width: 2, height: 4)))\nconsole.log(area(Shape::Empty))\n\nfn widthOf(shape: Shape) = match shape {\n  Rect(width: w, ..) => w\n  Circle(radius) => radius\n  Empty => 0\n}\n\nconsole.log(widthOf(Rect(height: 5, width: 6)))\nconsole.log(widthOf(Circle(7)))\nconsole.log(widthOf(Empty))\n\nfn describeValue(value: Unknown) = match value {\n  { type: 'chat', text: String(text) } => text\n  { type: 'ping' } => 'ping'\n  _ => 'other'\n}\n\nconsole.log(describeValue({ type: 'chat', text: 'hello' }))\nconsole.log(describeValue({ type: 'chat', text: 42 }))\nconsole.log(describeValue({ type: 'ping' }))\n\nfn kindOf(value: Unknown) = match value {\n  String(text) => 'string: {text}'\n  Number(n) => n + 1\n  Array(xs) => xs.length\n  _ => 'other'\n}\n\nconsole.log(kindOf('hi'))\nconsole.log(kindOf(41))\nconsole.log(kindOf([1, 2, 3]))\nconsole.log(kindOf(true))\n\nfn size(n: Int) = match n {\n  v if v > 10 => 'big'\n  v if v > 0 => 'small'\n  _ => 'tiny'\n}\n\nconsole.log(size(20))\nconsole.log(size(5))\nconsole.log(size(-3))\n\nfn respond(result: Unknown) {\n  match result {\n    Ok(user) => console.log(user.name)\n    Err(error) => console.log('err {error}')\n    _ => console.log('unknown')\n  }\n}\n\nrespond(Ok({ name: 'Ada' }))\nrespond(Err('x'))\n\nconsole.log(match 2 {\n  1 => 'one'\n  2 => 'two'\n  _ => 'many'\n})\n\nfn nested(x: Int, y: Int) = match x {\n  0 => match y {\n    0 => 'both zero'\n    _ => 'x zero'\n  }\n  _ => 'x'\n}\n\nconsole.log(nested(0, 0))\nconsole.log(nested(0, 1))\nconsole.log(nested(1, 0))\n"
 input_file: crates/togi_codegen/tests/fixtures/run/matching.tg
 ---
 ## JavaScript
@@ -39,10 +39,8 @@ function truth(flag) {
   const _t5 = flag;
   if (_t5 === true) {
     _t4 = 'on';
-  } else if (_t5 === false) {
-    _t4 = 'off';
   } else {
-    _t4 = 'unknown';
+    _t4 = 'off';
   }
   return _t4;
 }
@@ -85,10 +83,8 @@ function area(shape) {
     const width = _t11.width;
     const height = _t11.height;
     _t10 = width * height;
-  } else if (_t11 === 'Empty') {
-    _t10 = 0;
   } else {
-    throw new Error('non-exhaustive match');
+    _t10 = 0;
   }
   return _t10;
 }
@@ -111,10 +107,8 @@ function widthOf(shape) {
   } else if (typeof _t13 === 'object' && _t13 != null && _t13.type === 'Circle') {
     const radius = _t13.radius;
     _t12 = radius;
-  } else if (_t13 === 'Empty') {
-    _t12 = 0;
   } else {
-    _t12 = -1;
+    _t12 = 0;
   }
   return _t12;
 }
@@ -197,9 +191,6 @@ function size(n) {
     _t18 = 'tiny';
     _t20 = true;
   }
-  if (!_t20) {
-    throw new Error('non-exhaustive match');
-  }
   return _t18;
 }
 console.log(size(20));
@@ -215,7 +206,7 @@ function respond(result) {
     const error = _t22.error;
     _t21 = console.log(`err ${error}`);
   } else {
-    throw new Error('non-exhaustive match');
+    _t21 = console.log('unknown');
   }
   return _t21;
 }
@@ -255,31 +246,6 @@ function nested(x, y) {
 console.log(nested(0, 0));
 console.log(nested(0, 1));
 console.log(nested(1, 0));
-function onlyZero(x) {
-  let _t28;
-  const _t29 = x;
-  if (_t29 === 0) {
-    _t28 = 'zero';
-  } else {
-    throw new Error('non-exhaustive match');
-  }
-  return _t28;
-}
-let _t30;
-try {
-  _t30 = {
-    ok: true,
-    value: onlyZero(1)
-  };
-} catch (_t31) {
-  _t30 = {
-    ok: false,
-    error: _t31
-  };
-}
-const blown = _t30;
-console.log(blown.ok);
-console.log(blown.error.message);
 //# sourceMappingURL=matching.js.map
 
 ## Node
@@ -322,8 +288,6 @@ two
 both zero
 x zero
 x
-false
-non-exhaustive match
 ```
 
 stderr:

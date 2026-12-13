@@ -1,0 +1,21 @@
+---
+source: crates/togi_types/tests/types_dump.rs
+description: "enum Shape {\n  Circle(radius: Number),\n  Empty,\n}\n\nenum Coin {\n  Circle(label: String),\n  Flat,\n}\n\nlet shape: Shape = Circle(radius: 1)\nlet coin: Coin = Circle(label: 'heads')\n\nfn size(shape: Shape) -> Number = match shape {\n  Circle(radius) => radius\n  Empty => 0\n}\n\nfn coinLabel(coin: Coin) -> String = match coin {\n  Circle(label) => label\n  Flat => 'flat'\n}\n\nlet shapeSize = size(shape)\nlet heads = coinLabel(coin)\n\nconsole.log(shapeSize)\nconsole.log(heads)\n"
+input_file: crates/togi_types/tests/fixtures/types/matching.tg
+---
+enum Shape {
+  Circle(radius: Number),
+  Empty,
+}
+enum Coin {
+  Circle(label: String),
+  Flat,
+}
+let shape: Shape
+let coin: Coin
+fn size(shape: Shape) -> Number
+  let radius: Number
+fn coinLabel(coin: Coin) -> String
+  let label: String
+let shapeSize: Number
+let heads: String

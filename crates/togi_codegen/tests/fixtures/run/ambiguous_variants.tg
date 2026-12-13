@@ -1,0 +1,41 @@
+// ADR-0023: two enums share variant names. A bare variant resolves
+// from the expected type (patterns against the subject, values
+// against annotations and parameter types); "unique in scope" is
+// only the fallback when no expected type exists.
+
+enum Shape {
+  Circle(radius: Number),
+  Still,
+}
+
+enum Coin {
+  Circle(diameter: Number),
+  Still,
+}
+
+fn shapeLabel(shape: Shape) -> String = match shape {
+  Circle(radius) => 'shape circle {radius}'
+  Still => 'shape still'
+}
+
+fn coinLabel(coin: Coin) -> String = match coin {
+  Circle(diameter) => 'coin circle {diameter}'
+  Still => 'coin still'
+}
+
+fn takeShape(shape: Shape) -> Shape = shape
+
+fn takeCoin(coin: Coin) -> Coin = coin
+
+console.log(shapeLabel(Circle(radius: 3)))
+console.log(coinLabel(Circle(diameter: 4)))
+console.log(JSON.stringify(takeShape(Circle(5))))
+console.log(JSON.stringify(takeCoin(Circle(6))))
+
+let coin: Coin = Circle(diameter: 7)
+console.log(coinLabel(coin))
+
+let shape: Shape = Circle(radius: 8)
+console.log(shapeLabel(shape))
+console.log(shapeLabel(Still))
+console.log(coinLabel(Still))

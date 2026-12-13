@@ -1,0 +1,9 @@
+enum First {
+  Circle(radius: Number),
+}
+
+enum Second {
+  Circle(diameter: Number),
+}
+
+console.log(Circle(1))

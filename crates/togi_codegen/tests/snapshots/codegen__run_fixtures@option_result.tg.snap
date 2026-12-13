@@ -1,6 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn first(opt) = match opt {\n  Some(value) => value\n  None => 0\n}\n\nconsole.log(first(Some(42)))\nconsole.log(first(None))\nconsole.log(JSON.stringify(Some([1, 2])))\nconsole.log(None == undefined)\nconsole.log(JSON.stringify(Ok(3)))\nconsole.log(JSON.stringify(Err('bad')))\n\nfn describe(result) = match result {\n  Ok(value) => 'ok {value}'\n  Err(error) => 'err {error}'\n}\n\nconsole.log(describe(Ok('yes')))\nconsole.log(describe(Err('no')))\n\nfn label(opt) {\n  if let Some({ text, .. }) = opt {\n    text\n  } else {\n    'none'\n  }\n}\n\nconsole.log(label(Some({ text: 'hi', extra: 1 })))\nconsole.log(label(None))\n\nfn heading(opt) {\n  let Some({ text, .. }) = opt else {\n    return 'anon'\n  }\n  text\n}\n\nconsole.log(heading(Some({ text: 'Ada' })))\nconsole.log(heading(None))\n\nfn drain(stack) {\n  let mut count = 0\n  while let Some(top) = stack.pop() {\n    console.log(top)\n    count = count + 1\n  }\n  count\n}\n\nconsole.log(drain([1, 2, 3]))\n\nfn minusOne(opt) = match opt {\n  Some(-1) => 'minus'\n  _ => 'else'\n}\n\nconsole.log(minusOne(Some(-1)))\nconsole.log(minusOne(Some(1)))\nconsole.log(minusOne(None))\n"
+description: "fn first(opt: Option<Int>) = match opt {\n  Some(value) => value\n  None => 0\n}\n\nconsole.log(first(Some(42)))\nconsole.log(first(None))\nconsole.log(JSON.stringify(Some([1, 2])))\nconsole.log(None == undefined)\nconsole.log(JSON.stringify(Ok(3)))\nconsole.log(JSON.stringify(Err('bad')))\n\nfn describe(result: Result<String, String>) = match result {\n  Ok(value) => 'ok {value}'\n  Err(error) => 'err {error}'\n}\n\nconsole.log(describe(Ok('yes')))\nconsole.log(describe(Err('no')))\n\nfn label(opt: Option<Unknown>) {\n  if let Some({ text, .. }) = opt {\n    text\n  } else {\n    'none'\n  }\n}\n\nconsole.log(label(Some({ text: 'hi', extra: 1 })))\nconsole.log(label(None))\n\nfn heading(opt: Option<{ text: String }>) {\n  let Some({ text, .. }) = opt else {\n    return 'anon'\n  }\n  text\n}\n\nconsole.log(heading(Some({ text: 'Ada' })))\nconsole.log(heading(None))\n\nfn drain(stack: Array<Int>) {\n  let mut count = 0\n  while let Some(top) = stack.pop() {\n    console.log(top)\n    count = count + 1\n  }\n  count\n}\n\nconsole.log(drain([1, 2, 3]))\n\nfn minusOne(opt: Option<Int>) = match opt {\n  Some(-1) => 'minus'\n  _ => 'else'\n}\n\nconsole.log(minusOne(Some(-1)))\nconsole.log(minusOne(Some(1)))\nconsole.log(minusOne(None))\n"
 input_file: crates/togi_codegen/tests/fixtures/run/option_result.tg
 ---
 ## JavaScript
@@ -11,10 +11,8 @@ function first(opt) {
   if (_t1 != null) {
     const value = _t1;
     _t0 = value;
-  } else if (_t1 == null) {
-    _t0 = 0;
   } else {
-    throw new Error('non-exhaustive match');
+    _t0 = 0;
   }
   return _t0;
 }
@@ -38,11 +36,9 @@ function describe(result) {
   if (typeof _t4 === 'object' && _t4 != null && _t4.ok === true) {
     const value = _t4.value;
     _t3 = `ok ${value}`;
-  } else if (typeof _t4 === 'object' && _t4 != null && _t4.ok === false) {
+  } else {
     const error = _t4.error;
     _t3 = `err ${error}`;
-  } else {
-    throw new Error('non-exhaustive match');
   }
   return _t3;
 }

@@ -34,16 +34,19 @@ use std::{
 };
 
 use togi_db::{
+  AMBIGUOUS_VARIANT_CODE,
   Db,
   Diagnostic,
   EXCESS_FIELD_CODE,
   INT_EXPECTED_CODE,
   MISSING_ANNOTATION_CODE,
   MISSING_RETURN_TYPE_CODE,
+  NON_EXHAUSTIVE_MATCH_CODE,
   Package,
   RECURSIVE_INFERENCE_CODE,
   SourceFile,
   TYPE_MISMATCH_CODE,
+  UNREACHABLE_ARM_CODE,
 };
 use togi_hir::{
   BinaryOp,
@@ -66,6 +69,8 @@ use togi_hir::{
   Statement,
   TypeId as HirTypeId,
   UnaryOp,
+  VariantPatternField,
+  VariantPatternInfo,
 };
 use togi_syntax::{Fix, TextEdit, TextRange, TextSize};
 
@@ -121,6 +126,18 @@ pub struct BodyTypes {
   pub param_types: Vec<Type>,
   /// Inference problems, in discovery order.
   pub issues: Vec<TypeIssue>,
+  /// The final constructor inference chose for a bare variant name
+  /// several enums provide (ADR-0023), by expression. Codegen emits
+  /// this choice instead of resolution's first candidate.
+  pub expr_ctors: Vec<(ExprId, ConstructorTarget)>,
+  /// The final constructor pattern inference chose for such a name,
+  /// with field runtime keys assigned against the chosen target.
+  pub pattern_ctors: Vec<(PatternId, VariantPatternInfo)>,
+  /// `match` expressions proven exhaustive over a concrete type:
+  /// codegen drops their runtime `non-exhaustive match` throw.
+  /// Matches over `Extern`/`Unknown` (which require a catch-all arm)
+  /// are never listed, so their throw stays.
+  pub exhaustive_matches: Vec<ExprId>,
 }
 
 impl BodyTypes {
@@ -834,6 +851,13 @@ pub fn infer_body_diagnostics(
   }
   let with = togi_hir::function_body_with_source_map(db, file, item);
   let map = &with.source_map;
+  // The fix for an ambiguous bare variant (ADR-0023) qualifies it as
+  // the first candidate; the candidate sets live in resolution.
+  let resolved = togi_hir::resolve_body(db, package, file, item);
+  let expr_candidates: BTreeMap<ExprId, Vec<ConstructorTarget>> =
+    resolved.expr_candidates.iter().cloned().collect();
+  let pattern_candidates: BTreeMap<PatternId, Vec<ConstructorTarget>> =
+    resolved.pattern_candidates.iter().cloned().collect();
   let empty = TextRange::empty(TextSize::from(0));
   let mut diagnostics: Vec<Diagnostic> = types
     .issues
@@ -852,7 +876,29 @@ pub fn infer_body_diagnostics(
           map.expr_ranges.get(expr.index()).copied().unwrap_or(empty),
         IssueAt::Item => map.expr_ranges.first().copied().unwrap_or(empty),
       };
-      Diagnostic::new(issue.code.clone(), issue.message.clone(), range)
+      let mut diagnostic = if issue.warning {
+        Diagnostic::warning(issue.code.clone(), issue.message.clone(), range)
+      } else {
+        Diagnostic::new(issue.code.clone(), issue.message.clone(), range)
+      };
+      if issue.code == AMBIGUOUS_VARIANT_CODE {
+        let candidates = match issue.at {
+          IssueAt::Expr(id) => expr_candidates.get(&id),
+          IssueAt::Pattern(id) => pattern_candidates.get(&id),
+          _ => None,
+        };
+        if let Some(first) = candidates.and_then(|candidates| candidates.first()) {
+          let qualified = qualified_variant_name(first);
+          diagnostic = diagnostic.with_fix(Fix {
+            message: format!("qualify the variant as `{qualified}`"),
+            edits: vec![TextEdit {
+              range,
+              replacement: qualified,
+            }],
+          });
+        }
+      }
+      diagnostic
     })
     .collect();
   diagnostics.sort_by_key(|diagnostic| {
@@ -1098,6 +1144,67 @@ fn contains_unknown(ty: &Type) -> bool {
   }
 }
 
+/// How a constructor is named qualified (`Shape::Rect`, `Option::Some`):
+/// the spelling an ambiguous-variant fix writes.
+fn qualified_variant_name(target: &ConstructorTarget) -> String {
+  if target.enum_name.is_empty() {
+    match target.kind {
+      ConstructorKind::Some | ConstructorKind::None => format!("Option::{}", target.name),
+      _ => format!("Result::{}", target.name),
+    }
+  } else {
+    format!("{}::{}", target.enum_name, target.name)
+  }
+}
+
+/// The runtime key of a constructor-pattern field at `index` for
+/// `target` (mirrors resolution's `field_runtime_key`): `None` when
+/// the field is the subject itself (a newtype struct, `Some(x)`),
+/// `value` for an unnamed single variant field, else the declared
+/// name (or `fallback` when no declared field matched).
+fn pattern_field_runtime_key(
+  target: &ConstructorTarget,
+  index: Option<usize>,
+  fallback: &str,
+) -> Option<String> {
+  if target.kind == ConstructorKind::Some {
+    return None;
+  }
+  let single_unnamed_variant = target.kind == ConstructorKind::Variant
+    && target.fields.len() == 1
+    && target.fields[0].is_none();
+  match index {
+    Some(index) => {
+      if target.kind == ConstructorKind::Struct
+        && target.fields.len() == 1
+        && target.fields[0].is_none()
+      {
+        return None;
+      }
+      if single_unnamed_variant {
+        return Some("value".to_owned());
+      }
+      Some(
+        target
+          .fields
+          .get(index)
+          .cloned()
+          .flatten()
+          .unwrap_or_else(|| index.to_string()),
+      )
+    },
+    None => Some(if fallback.is_empty() {
+      if single_unnamed_variant {
+        "value".to_owned()
+      } else {
+        "0".to_owned()
+      }
+    } else {
+      fallback.to_owned()
+    }),
+  }
+}
+
 /// The type of a number literal as written: `…n` is `BigInt`, an integer
 /// spelling is `Int`, anything with a fraction/exponent is `Number`.
 fn number_literal_type(text: &str) -> Type {
@@ -1135,6 +1242,18 @@ struct Checker<'a> {
   signature: crate::signatures::FnSignature,
   resolved_exprs: BTreeMap<ExprId, ResolvedExpr>,
   resolved_patterns: BTreeMap<PatternId, ResolvedPattern>,
+  /// Bare-variant candidate sets from resolution (ADR-0023), for the
+  /// names several enums in scope provide.
+  expr_candidates: BTreeMap<ExprId, Vec<ConstructorTarget>>,
+  pattern_candidates: BTreeMap<PatternId, Vec<ConstructorTarget>>,
+  /// The candidate inference chose, per expression/pattern.
+  expr_choices: BTreeMap<ExprId, ConstructorTarget>,
+  pattern_choices: BTreeMap<PatternId, VariantPatternInfo>,
+  /// Matches proven exhaustive over a concrete type.
+  exhaustive_matches: BTreeSet<ExprId>,
+  /// Usefulness states on the current recursion path (see
+  /// [`Checker::useful`]).
+  useful_active: std::collections::HashSet<UsefulState>,
   subs: BTreeMap<u32, Type>,
   next_var: u32,
   scopes: Vec<BTreeMap<String, Type>>,
@@ -1169,6 +1288,12 @@ impl<'a> Checker<'a> {
       signature,
       resolved_exprs: resolved.exprs.into_iter().collect(),
       resolved_patterns: resolved.patterns.into_iter().collect(),
+      expr_candidates: resolved.expr_candidates.into_iter().collect(),
+      pattern_candidates: resolved.pattern_candidates.into_iter().collect(),
+      expr_choices: BTreeMap::new(),
+      pattern_choices: BTreeMap::new(),
+      exhaustive_matches: BTreeSet::new(),
+      useful_active: std::collections::HashSet::new(),
       subs: BTreeMap::new(),
       next_var: 0,
       scopes: vec![BTreeMap::new()],
@@ -1214,6 +1339,10 @@ impl<'a> Checker<'a> {
     param_vars
   }
 
+  #[allow(
+    clippy::too_many_lines,
+    reason = "the whole-body driver: seed, statements, tail, prune"
+  )]
   fn run(&mut self) -> BodyTypes {
     let is_function = matches!(
       self.tree.items.get(self.item_id.index()),
@@ -1310,6 +1439,17 @@ impl<'a> Checker<'a> {
       return_type,
       param_types,
       issues: std::mem::take(&mut self.issues),
+      expr_ctors: self
+        .expr_choices
+        .iter()
+        .map(|(id, t)| (*id, t.clone()))
+        .collect(),
+      pattern_ctors: self
+        .pattern_choices
+        .iter()
+        .map(|(id, info)| (*id, info.clone()))
+        .collect(),
+      exhaustive_matches: self.exhaustive_matches.iter().copied().collect(),
     }
   }
 
@@ -1863,6 +2003,118 @@ impl<'a> Checker<'a> {
       ),
       at,
     ));
+  }
+
+  /// The declaration a constructor candidate belongs to: the core
+  /// `Option`/`Result` for the built-ins, else the enum (or struct)
+  /// its local name resolves to in this module.
+  fn candidate_decl(&self, target: &ConstructorTarget) -> Option<crate::ty::DeclKey> {
+    match target.kind {
+      ConstructorKind::Some | ConstructorKind::None => Some(crate::ty::DeclKey::core("Option")),
+      ConstructorKind::Ok | ConstructorKind::Err => Some(crate::ty::DeclKey::core("Result")),
+      ConstructorKind::Variant => {
+        if target.enum_name.is_empty() {
+          return None;
+        }
+        resolve_decl_for_path(
+          self.db,
+          self.package,
+          self.file,
+          std::slice::from_ref(&target.enum_name),
+        )
+        .map(|origin| decl_key_of(self.db, origin))
+      },
+      ConstructorKind::Struct => resolve_decl_for_path(
+        self.db,
+        self.package,
+        self.file,
+        std::slice::from_ref(&target.name),
+      )
+      .map(|origin| decl_key_of(self.db, origin)),
+    }
+  }
+
+  /// The nominal declaration an expected type names: the type itself,
+  /// or — for a constructor used as a function value — its return
+  /// type (`xs.map(Circle)` expects `fn(Number) -> Shape`).
+  fn expected_nominal_decl(&self, expected: &Type) -> Option<crate::ty::DeclKey> {
+    let resolved = self.resolve(expected);
+    match resolved.data() {
+      TypeData::Nominal { decl, .. } => Some(decl.clone()),
+      TypeData::Function { ret, .. } => match self.resolve(ret).data() {
+        TypeData::Nominal { decl, .. } => Some(decl.clone()),
+        _ => None,
+      },
+      _ => None,
+    }
+  }
+
+  /// Chooses the candidate `candidates` an expected type denotes
+  /// (ADR-0023): the one whose declaration the expected type names.
+  /// With no expected type that disambiguates (none written, or an
+  /// unbound variable / `Unknown` / `Extern` hole), the name is
+  /// `togi/ambiguous-variant` and the first candidate is the fallback
+  /// the choice records (emission is blocked by the diagnostic). A
+  /// concrete expected type no candidate matches falls back to the
+  /// first candidate too, leaving the ordinary type-mismatch
+  /// diagnostic to name the expected and found types.
+  fn choose_variant(
+    &mut self,
+    candidates: &[ConstructorTarget],
+    expected: Option<&Type>,
+    at: IssueAt,
+    name: &str,
+  ) -> ConstructorTarget {
+    let first = candidates
+      .first()
+      .expect("a candidate set is never empty")
+      .clone();
+    if candidates.len() == 1 {
+      return first;
+    }
+    if let Some(expected_ty) = expected {
+      if let Some(decl) = self.expected_nominal_decl(expected_ty) {
+        if let Some(found) = candidates
+          .iter()
+          .find(|candidate| self.candidate_decl(candidate).as_ref() == Some(&decl))
+        {
+          return found.clone();
+        }
+        return first;
+      }
+      let resolved = self.resolve(expected_ty);
+      // A function expected type disambiguates only through a
+      // concrete nominal return (`xs.map(Circle)` with the element
+      // function still a fresh variable does not).
+      let ret_is_open = match resolved.data() {
+        TypeData::Function { ret, .. } => matches!(
+          self.resolve(ret).data(),
+          TypeData::Var(_) | TypeData::Extern | TypeData::Unknown | TypeData::Never
+        ),
+        _ => false,
+      };
+      let concretely_wrong = !ret_is_open
+        && !matches!(
+          resolved.data(),
+          TypeData::Var(_) | TypeData::Extern | TypeData::Unknown | TypeData::Never
+        );
+      if concretely_wrong {
+        return first;
+      }
+    }
+    let listing = candidates
+      .iter()
+      .map(qualified_variant_name)
+      .collect::<Vec<_>>()
+      .join(", ");
+    self.issues.push(TypeIssue::new(
+      AMBIGUOUS_VARIANT_CODE,
+      format!(
+        "ambiguous variant `{name}`: it belongs to several enums in scope ({listing}); qualify it"
+      ),
+      at,
+    ));
+    first
   }
 
   fn lookup(&mut self, name: &str) -> Option<Type> {
@@ -2489,6 +2741,14 @@ impl<'a> Checker<'a> {
     if let Some(ResolvedExpr::Constructor(target)) = self.resolved_exprs.get(&id).cloned()
       && !matches!(expr, Expr::Call { .. })
     {
+      let target = if let Some(candidates) = self.expr_candidates.get(&id).cloned() {
+        let name = target.name.as_str();
+        let chosen = self.choose_variant(&candidates, expected, IssueAt::Expr(id), name);
+        self.expr_choices.insert(id, chosen.clone());
+        chosen
+      } else {
+        target
+      };
       let segments = self.path_segments(id);
       let ty = self.constructor_value_type(&target, &segments, expected);
       return (ty, false);
@@ -2518,17 +2778,17 @@ impl<'a> Checker<'a> {
         else_branch,
       } => self.infer_if(condition, *then_branch, *else_branch, expected),
       Expr::Pipe { left, right } => {
-        let result = self.infer_pipe(*left, *right);
+        let result = self.infer_pipe(*left, *right, expected);
         (result, false)
       },
       Expr::New { callee, args } => (self.infer_new(*callee, args), true),
-      Expr::Match { subject, arms } => self.infer_match(*subject, arms, expected),
+      Expr::Match { subject, arms } => self.infer_match(id, *subject, arms, expected),
       Expr::Call {
         callee,
         args,
         type_args,
       } => {
-        let result = self.infer_call(id, *callee, args, type_args);
+        let result = self.infer_call(id, *callee, args, type_args, expected);
         (result, false)
       },
       Expr::Closure {
@@ -2731,6 +2991,7 @@ impl<'a> Checker<'a> {
 
   fn infer_match(
     &mut self,
+    match_id: ExprId,
     subject: ExprId,
     arms: &[togi_hir::MatchArm],
     expected: Option<&Type>,
@@ -2764,6 +3025,7 @@ impl<'a> Checker<'a> {
         },
       ));
     }
+    self.analyze_match(match_id, &subject_ty, arms);
     (joined.unwrap_or_else(Type::unit), expected.is_some())
   }
 
@@ -3185,7 +3447,7 @@ impl<'a> Checker<'a> {
     Type::function(param_tys, ret_ty)
   }
 
-  fn infer_pipe(&mut self, left: ExprId, right: ExprId) -> Type {
+  fn infer_pipe(&mut self, left: ExprId, right: ExprId, expected: Option<&Type>) -> Type {
     let right_expr = self.body.exprs.get(right.index()).cloned();
     if let Some(Expr::Call {
       callee,
@@ -3220,14 +3482,14 @@ impl<'a> Checker<'a> {
           },
         });
       }
-      return self.apply_call(right, callee, &arg_refs, &type_args);
+      return self.apply_call(right, callee, &arg_refs, &type_args, expected);
     }
     let arg_refs = [ArgRef {
       expr: left,
       named: None,
       spread: false,
     }];
-    self.apply_call(right, right, &arg_refs, &[])
+    self.apply_call(right, right, &arg_refs, &[], expected)
   }
 
   fn infer_call(
@@ -3236,6 +3498,7 @@ impl<'a> Checker<'a> {
     callee: ExprId,
     args: &[CallArg],
     type_args: &[HirTypeId],
+    expected: Option<&Type>,
   ) -> Type {
     let arg_refs: Vec<ArgRef> = args
       .iter()
@@ -3257,7 +3520,7 @@ impl<'a> Checker<'a> {
         },
       })
       .collect();
-    self.apply_call(call_id, callee, &arg_refs, type_args)
+    self.apply_call(call_id, callee, &arg_refs, type_args, expected)
   }
 
   fn apply_call(
@@ -3266,10 +3529,23 @@ impl<'a> Checker<'a> {
     callee: ExprId,
     arg_refs: &[ArgRef],
     type_args: &[HirTypeId],
+    expected: Option<&Type>,
   ) -> Type {
     if let Some(ResolvedExpr::Constructor(target)) = self.resolved_exprs.get(&callee).cloned() {
+      // A bare variant several enums provide: the expected type of
+      // the whole call is what chooses among the candidates
+      // (ADR-0023); a qualified or unique constructor records no
+      // candidates and is used as resolved.
+      let target = if let Some(candidates) = self.expr_candidates.get(&callee).cloned() {
+        let name = target.name.as_str();
+        let chosen = self.choose_variant(&candidates, expected, IssueAt::Expr(callee), name);
+        self.expr_choices.insert(callee, chosen.clone());
+        chosen
+      } else {
+        target
+      };
       let segments = self.path_segments(callee);
-      return self.constructor_call(&target, &segments, arg_refs, None);
+      return self.constructor_call(&target, &segments, arg_refs, expected);
     }
     if let Some(ResolvedExpr::Never(_)) = self.resolved_exprs.get(&callee) {
       for arg in arg_refs {
@@ -4178,6 +4454,976 @@ impl<'a> Checker<'a> {
     }
   }
 
+  /// Exhaustiveness and unreachable-arm analysis for one `match`
+  /// (ticket 03), over the patterns normalized against the subject
+  /// type. The analysis is Maranget's usefulness algorithm (as in
+  /// rustc's `pattern_analysis`): a pattern vector `q` is *useful*
+  /// against a matrix of earlier rows when some value matches `q`
+  /// but no row. The match is exhaustive when `_` is not useful
+  /// against the unguarded arms; an arm is unreachable when its
+  /// pattern is not useful against the earlier unguarded arms (a
+  /// guarded arm's pattern counts for reachability, never coverage).
+  /// Subjects with no enumerable constructors (`Unknown`, `Extern`,
+  /// `String`, `Number`, …) are exhaustive only through a catch-all
+  /// arm: the witness `_` is then the missing pattern. `Extern` and
+  /// `Unknown` subjects additionally never record the match as
+  /// proven exhaustive, so codegen keeps their runtime throw.
+  fn analyze_match(&mut self, match_id: ExprId, subject_ty: &Type, arms: &[togi_hir::MatchArm]) {
+    let subject = self.resolve(subject_ty);
+    if matches!(subject.data(), TypeData::Never) {
+      self.exhaustive_matches.insert(match_id);
+      return;
+    }
+    if arms.is_empty() {
+      // A match with no arms is a syntax/lowering error already
+      // (for example `let x = match y`); analyzing it would only
+      // cascade a second diagnostic onto the broken construct.
+      return;
+    }
+    let pats: Vec<Pat> = arms
+      .iter()
+      .map(|arm| self.normalize_pattern(arm.pattern, &subject, 0))
+      .collect();
+    // Unreachable arms (a warning; emission continues).
+    let mut prior: Vec<Vec<Pat>> = Vec::new();
+    for (arm, pat) in arms.iter().zip(&pats) {
+      if self
+        .useful(
+          &prior,
+          std::slice::from_ref(pat),
+          std::slice::from_ref(&subject),
+          std::slice::from_ref(&0),
+          0,
+        )
+        .is_none()
+      {
+        self.issues.push(TypeIssue::warning(
+          UNREACHABLE_ARM_CODE,
+          "unreachable match arm: earlier arms already match this pattern",
+          IssueAt::Pattern(arm.pattern),
+        ));
+      }
+      if arm.guard.is_none() {
+        prior.push(vec![pat.clone()]);
+      }
+    }
+    // Coverage by the unguarded arms, collecting up to three missing
+    // witnesses for the diagnostic.
+    let mut rows: Vec<Vec<Pat>> = arms
+      .iter()
+      .zip(&pats)
+      .filter(|(arm, _)| arm.guard.is_none())
+      .map(|(_, pat)| vec![pat.clone()])
+      .collect();
+    let mut witnesses: Vec<String> = Vec::new();
+    for _ in 0 .. 3 {
+      match self.useful(
+        &rows,
+        &[Pat::Wildcard],
+        std::slice::from_ref(&subject),
+        std::slice::from_ref(&0),
+        0,
+      ) {
+        Some(witness) => {
+          witnesses.push(print_pat(&witness[0]));
+          rows.push(witness);
+        },
+        None => break,
+      }
+    }
+    if witnesses.is_empty() {
+      let open_subject = matches!(subject.data(), TypeData::Extern | TypeData::Unknown);
+      if !open_subject {
+        self.exhaustive_matches.insert(match_id);
+      }
+    } else {
+      let listing = witnesses
+        .iter()
+        .map(|witness| format!("`{witness}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+      self.issues.push(TypeIssue::new(
+        NON_EXHAUSTIVE_MATCH_CODE,
+        format!("non-exhaustive match: missing {listing}"),
+        IssueAt::Expr(match_id),
+      ));
+    }
+  }
+
+  /// The constructor information `target`'s fields carry in this
+  /// pattern's context: declared fields with types instantiated by
+  /// the subject's nominal arguments (or `Extern` when the subject
+  /// names no such declaration).
+  fn target_field_sigs(&mut self, target: &ConstructorTarget, subject: &Type) -> Vec<FieldSig> {
+    let expected_args: Vec<Type> = match self.resolve(subject).data() {
+      TypeData::Nominal { args, .. } => args.clone(),
+      _ => Vec::new(),
+    };
+    let variant = (target.kind == ConstructorKind::Variant).then_some(target.name.as_str());
+    self.constructor_origin(target, &[]).map_or_else(
+      || {
+        target
+          .fields
+          .iter()
+          .map(|name| FieldSig {
+            name: name.clone(),
+            ty: Type::extern_(),
+          })
+          .collect::<Vec<_>>()
+      },
+      |origin| self.constructor_fields(origin, variant, &expected_args).0,
+    )
+  }
+
+  /// Normalizes one pattern against a subject type for the
+  /// exhaustiveness analysis: bindings and `_` become wildcards,
+  /// constructors become [`Pat::Ctor`]s whose identity is the
+  /// declaration (so variants of different enums never unify),
+  /// literals become literal constructors, ranges of small integers
+  /// expand to their literals, and a pattern that cannot be read
+  /// against the subject (a type test on an opaque subject, a
+  /// record pattern on `Unknown`, …) becomes [`Pat::Opaque`] — a
+  /// specific test that covers nothing enumerable.
+  #[allow(clippy::too_many_lines, reason = "one arm per pattern form")]
+  fn normalize_pattern(&mut self, id: PatternId, subject: &Type, depth: usize) -> Pat {
+    if depth > 128 {
+      return Pat::Opaque;
+    }
+    let subject = self.resolve(subject);
+    let Some(pattern) = self.body.patterns.get(id.index()).cloned() else {
+      return Pat::Opaque;
+    };
+    match &pattern {
+      Pattern::Bind { .. } | Pattern::Wildcard | Pattern::Rest => Pat::Wildcard,
+      Pattern::Identifier { name, mutable } => {
+        match self.effective_pattern_info(id) {
+          Some(info) => self.normalize_ctor_pattern(id, &info, &subject, depth),
+          // A PascalCase name resolution could not classify is an
+          // unknown variant (already diagnosed): it binds nothing
+          // and must not read as a catch-all here.
+          None if !mutable && name.chars().next().is_some_and(char::is_uppercase) => Pat::Opaque,
+          None => Pat::Wildcard,
+        }
+      },
+      Pattern::Literal(literal) => Self::normalize_literal(literal, &subject),
+      Pattern::Range {
+        start,
+        end,
+        inclusive,
+      } => self.normalize_range(*start, *end, *inclusive, &subject, depth),
+      Pattern::Or(alternatives) => {
+        let alternatives = alternatives.clone();
+        Pat::Or(
+          alternatives
+            .iter()
+            .map(|alt| self.normalize_pattern(*alt, &subject, depth + 1))
+            .collect(),
+        )
+      },
+      Pattern::Tuple(elements) => {
+        let elements = elements.clone();
+        match subject.data().clone() {
+          TypeData::Tuple(elems) => {
+            let mut args = Vec::new();
+            for (index, element) in elements.iter().enumerate() {
+              let elem_ty = elems.get(index).cloned().unwrap_or_else(Type::extern_);
+              args.push(self.normalize_pattern(*element, &elem_ty, depth + 1));
+            }
+            while args.len() < elems.len() {
+              args.push(Pat::Wildcard);
+            }
+            let arg_names = vec![None; args.len()];
+            Pat::Ctor(CtorPat {
+              id: CtorId::Tuple,
+              args,
+              arg_names,
+              arg_types: elems,
+            })
+          },
+          _ => Pat::Opaque,
+        }
+      },
+      Pattern::Array(elements) => {
+        let elements = elements.clone();
+        match subject.data().clone() {
+          TypeData::Array(elem) => {
+            let elem_ty = (*elem).clone();
+            let mut prefix = Vec::new();
+            let mut suffix = Vec::new();
+            let mut middle: Option<Pat> = None;
+            let mut seen_rest = false;
+            for element in &elements {
+              match element {
+                togi_hir::ArrayPatternElement::Pattern(sub) => {
+                  let normalized = self.normalize_pattern(*sub, &elem_ty, depth + 1);
+                  if seen_rest {
+                    suffix.push(normalized);
+                  } else {
+                    prefix.push(normalized);
+                  }
+                },
+                togi_hir::ArrayPatternElement::Rest(Some(sub)) => {
+                  let array_ty = Type::array(elem_ty.clone());
+                  middle = Some(self.normalize_pattern(*sub, &array_ty, depth + 1));
+                  seen_rest = true;
+                },
+                togi_hir::ArrayPatternElement::Rest(None) => {
+                  middle = Some(Pat::Wildcard);
+                  seen_rest = true;
+                },
+              }
+            }
+            let exact = if seen_rest { None } else { Some(prefix.len()) };
+            Pat::Array(ArrayData {
+              prefix,
+              middle: Box::new(middle.unwrap_or(Pat::Wildcard)),
+              suffix,
+              exact,
+            })
+          },
+          _ => Pat::Opaque,
+        }
+      },
+      Pattern::Record { fields, .. } => {
+        let fields = fields.clone();
+        match subject.data().clone() {
+          TypeData::Record {
+            fields: subject_fields,
+            ..
+          } => {
+            let mut args = Vec::new();
+            let mut arg_types = Vec::new();
+            let mut arg_names = Vec::new();
+            for (name, ty) in &subject_fields {
+              arg_types.push(ty.clone());
+              arg_names.push(Some(name.clone()));
+              let sub = fields.iter().find(|field| field.key == *name);
+              args.push(sub.map_or(Pat::Wildcard, |field| {
+                self.normalize_pattern(field.pattern, ty, depth + 1)
+              }));
+            }
+            Pat::Ctor(CtorPat {
+              id: CtorId::Record,
+              args,
+              arg_names,
+              arg_types,
+            })
+          },
+          TypeData::Nominal {
+            decl,
+            args: decl_args,
+            ..
+          } => self
+            .nominal_decl_origin(&decl, crate::signatures::DeclKind::Struct)
+            .map_or(Pat::Opaque, |origin| {
+              let (sigs, _) = self.constructor_fields(origin, None, &decl_args);
+              let mut args = Vec::new();
+              let mut arg_types = Vec::new();
+              let mut arg_names = Vec::new();
+              for sig in &sigs {
+                arg_types.push(sig.ty.clone());
+                arg_names.push(sig.name.clone());
+                let sub = sig
+                  .name
+                  .as_ref()
+                  .and_then(|name| fields.iter().find(|field| field.key == *name));
+                args.push(sub.map_or(Pat::Wildcard, |field| {
+                  self.normalize_pattern(field.pattern, &sig.ty, depth + 1)
+                }));
+              }
+              Pat::Ctor(CtorPat {
+                id: CtorId::Struct(decl.clone()),
+                args,
+                arg_names,
+                arg_types,
+              })
+            }),
+          _ => Pat::Opaque,
+        }
+      },
+      Pattern::PathVariant {
+        segments, fields, ..
+      } => match self.resolved_patterns.get(&id).cloned() {
+        Some(ResolvedPattern::Constructor(_)) => {
+          let Some(info) = self.effective_pattern_info(id) else {
+            return Pat::Opaque;
+          };
+          let _ = (segments, fields);
+          self.normalize_ctor_pattern(id, &info, &subject, depth)
+        },
+        Some(ResolvedPattern::TypeTest) => {
+          let segments = segments.clone();
+          let fields = fields.clone();
+          self.normalize_type_test(&segments, &fields, &subject, depth)
+        },
+        Some(ResolvedPattern::NumberConstant(constant)) => match subject.data() {
+          TypeData::Number | TypeData::Int | TypeData::BigInt => Pat::Lit(match constant {
+            togi_hir::NumberConstant::NaN => LitKey::Float(f64::NAN.to_bits()),
+            togi_hir::NumberConstant::Infinity => LitKey::Float(f64::INFINITY.to_bits()),
+          }),
+          _ => Pat::Opaque,
+        },
+        None => Pat::Opaque,
+      },
+      Pattern::Unsupported { .. } => Pat::Opaque,
+    }
+  }
+
+  /// The origin of the declaration `decl` when it is a declaration of
+  /// `kind` in its module (the subject-side lookup of
+  /// [`Self::candidate_decl`]).
+  fn nominal_decl_origin(
+    &self,
+    decl: &crate::ty::DeclKey,
+    kind: crate::signatures::DeclKind,
+  ) -> Option<DeclOrigin> {
+    let file = togi_db::package_file(self.db, self.package, decl.module.clone())?;
+    let tree = togi_hir::module_item_tree(self.db, file);
+    let origin = local_decl(&tree, file, &decl.name)?;
+    (origin.kind == kind).then_some(origin)
+  }
+
+  /// The constructor pattern `info` (the effective, possibly
+  /// inference-chosen target) matches against the subject.
+  fn normalize_ctor_pattern(
+    &mut self,
+    _id: PatternId,
+    info: &VariantPatternInfo,
+    subject: &Type,
+    depth: usize,
+  ) -> Pat {
+    let target = &info.target;
+    match target.kind {
+      ConstructorKind::Some | ConstructorKind::Ok | ConstructorKind::Err => {
+        let payload = match target.kind {
+          ConstructorKind::Some => subject.option_inner().unwrap_or_else(Type::extern_),
+          ConstructorKind::Ok => subject
+            .result_args()
+            .map_or_else(Type::extern_, |(ok, _)| ok),
+          _ => subject
+            .result_args()
+            .map_or_else(Type::extern_, |(_, err)| err),
+        };
+        let arg = info.fields.first().map_or(Pat::Wildcard, |field| {
+          self.normalize_pattern(field.pattern, &payload, depth + 1)
+        });
+        Pat::Ctor(CtorPat {
+          id: CtorId::Core(target.name.clone()),
+          args: vec![arg],
+          arg_names: vec![None],
+          arg_types: vec![payload],
+        })
+      },
+      ConstructorKind::None => Pat::Ctor(CtorPat {
+        id: CtorId::Core("None".to_owned()),
+        args: Vec::new(),
+        arg_names: Vec::new(),
+        arg_types: Vec::new(),
+      }),
+      ConstructorKind::Variant | ConstructorKind::Struct => {
+        let sigs = self.target_field_sigs(target, subject);
+        let origin_decl = self.candidate_decl(target);
+        let mut args: Vec<Pat> = sigs.iter().map(|_| Pat::Wildcard).collect();
+        let mut arg_types: Vec<Type> = sigs.iter().map(|sig| sig.ty.clone()).collect();
+        let mut arg_names: Vec<Option<String>> = sigs.iter().map(|sig| sig.name.clone()).collect();
+        if args.is_empty() && !target.fields.is_empty() {
+          // No declaration was found; keep the written fields as
+          // opaque arguments under the target's own shape.
+          arg_types = target.fields.iter().map(|_| Type::extern_()).collect();
+          arg_names.clone_from(&target.fields);
+          args = target.fields.iter().map(|_| Pat::Wildcard).collect();
+        }
+        for field in &info.fields {
+          let Some(index) = field_index_for_key(&target.fields, field.key.as_deref()) else {
+            continue;
+          };
+          if index >= args.len() {
+            continue;
+          }
+          args[index] = self.normalize_pattern(field.pattern, &arg_types[index].clone(), depth + 1);
+        }
+        let id = match target.kind {
+          ConstructorKind::Variant => CtorId::Variant(
+            origin_decl.unwrap_or_else(|| {
+              crate::ty::DeclKey::new(target.enum_name.clone(), target.name.clone())
+            }),
+            target.name.clone(),
+          ),
+          _ => CtorId::Struct(origin_decl.unwrap_or_else(|| {
+            crate::ty::DeclKey::new(self.file.path(self.db).to_owned(), target.name.clone())
+          })),
+        };
+        Pat::Ctor(CtorPat {
+          id,
+          args,
+          arg_names,
+          arg_types,
+        })
+      },
+    }
+  }
+
+  /// A literal pattern against its subject type.
+  fn normalize_literal(literal: &togi_hir::LiteralPattern, subject: &Type) -> Pat {
+    use togi_hir::LiteralPattern;
+    match literal {
+      LiteralPattern::Bool(value) => match subject.data() {
+        TypeData::Bool => Pat::Ctor(CtorPat {
+          id: CtorId::Bool(*value),
+          args: Vec::new(),
+          arg_names: Vec::new(),
+          arg_types: Vec::new(),
+        }),
+        TypeData::Literal(text) => Pat::Lit(lit_key_from_type_text(text)),
+        TypeData::Union(_) => Pat::Lit(LitKey::Bool(*value)),
+        _ => Pat::Opaque,
+      },
+      LiteralPattern::String(value) => match subject.data() {
+        TypeData::Str | TypeData::Literal(_) | TypeData::Union(_) =>
+          Pat::Lit(LitKey::Str(value.clone())),
+        _ => Pat::Opaque,
+      },
+      LiteralPattern::Number(text) => match subject.data() {
+        TypeData::Number
+        | TypeData::Int
+        | TypeData::BigInt
+        | TypeData::Literal(_)
+        | TypeData::Union(_) => Pat::Lit(lit_key_number(text)),
+        _ => Pat::Opaque,
+      },
+    }
+  }
+
+  /// A range pattern: small integer ranges expand to their literal
+  /// patterns (so `3..=5` after a `4` arm is still useful); anything
+  /// else becomes one opaque literal constructor.
+  fn normalize_range(
+    &self,
+    start: PatternId,
+    end: PatternId,
+    inclusive: bool,
+    subject: &Type,
+    _depth: usize,
+  ) -> Pat {
+    let numeric_subject = matches!(
+      subject.data(),
+      TypeData::Number | TypeData::Int | TypeData::BigInt
+    );
+    if !numeric_subject {
+      return Pat::Opaque;
+    }
+    let endpoint = |id: PatternId| match self.body.patterns.get(id.index()) {
+      Some(Pattern::Literal(togi_hir::LiteralPattern::Number(text))) => parse_int_literal(text),
+      _ => None,
+    };
+    let (Some(lo), Some(hi)) = (endpoint(start), endpoint(end)) else {
+      return Pat::Lit(LitKey::Range(format!(
+        "{}..{}{}",
+        self.pattern_text(start),
+        if inclusive { "=" } else { "" },
+        self.pattern_text(end)
+      )));
+    };
+    let last = if inclusive { hi } else { hi.saturating_sub(1) };
+    if last < lo {
+      return Pat::Or(Vec::new());
+    }
+    let span = last.saturating_sub(lo);
+    if span > 1024 {
+      return Pat::Lit(LitKey::Range(format!("{lo}..={last}")));
+    }
+    Pat::Or(
+      (lo ..= last)
+        .map(|value| Pat::Lit(LitKey::Int(value)))
+        .collect(),
+    )
+  }
+
+  fn pattern_text(&self, id: PatternId) -> String {
+    match self.body.patterns.get(id.index()) {
+      Some(Pattern::Literal(togi_hir::LiteralPattern::Number(text))) => text.clone(),
+      _ => "_".to_owned(),
+    }
+  }
+
+  /// A type-test pattern (`String(s)`): against a subject of the
+  /// tested category it matches everything (its sub-pattern decides);
+  /// against a disjoint concrete subject it matches nothing; against
+  /// an opaque subject (`Unknown` decoding, ADR-0004) it is a
+  /// specific test that covers nothing enumerable.
+  fn normalize_type_test(
+    &mut self,
+    segments: &[String],
+    fields: &[togi_hir::PathVariantField],
+    subject: &Type,
+    depth: usize,
+  ) -> Pat {
+    let test = segments.first().map_or_default(String::as_str);
+    let matches_category = matches!(
+      (test, subject.data()),
+      ("String", TypeData::Str)
+        | ("Number", TypeData::Number | TypeData::Int)
+        | ("Int", TypeData::Int)
+        | ("BigInt", TypeData::BigInt)
+        | ("Bool", TypeData::Bool)
+        | ("Array", TypeData::Array(_))
+        | ("Map", TypeData::Map(..))
+        | ("Set", TypeData::Set(_))
+    );
+    let opaque_subject = matches!(
+      subject.data(),
+      TypeData::Unknown
+        | TypeData::Extern
+        | TypeData::Var(_)
+        | TypeData::Param { .. }
+        | TypeData::Never
+    );
+    if !matches_category {
+      return if opaque_subject {
+        Pat::Opaque
+      } else {
+        Pat::Never
+      };
+    }
+    fields.first().map_or(Pat::Wildcard, |field| {
+      self.normalize_pattern(field.pattern, subject, depth + 1)
+    })
+  }
+
+  /// The pattern information inference resolved for `id`: its final
+  /// choice when one was recorded, else resolution's classification.
+  fn effective_pattern_info(&self, id: PatternId) -> Option<VariantPatternInfo> {
+    if let Some(info) = self.pattern_choices.get(&id) {
+      return Some(info.clone());
+    }
+    match self.resolved_patterns.get(&id) {
+      Some(ResolvedPattern::Constructor(info)) => Some(info.clone()),
+      _ => None,
+    }
+  }
+
+  /// The constructors of one subject type's domain (Maranget's
+  /// signature), for splitting a wildcard column. Only domains with
+  /// finitely many constructors report `complete_possible`; the
+  /// caller decides completeness from which constructors the matrix
+  /// column actually mentions. Arrays split by length: exact
+  /// lengths up to the largest length any pattern in the column
+  /// distinguishes, then one unbounded length.
+  #[allow(clippy::too_many_lines, reason = "one arm per subject-type domain")]
+  fn domain_for(&mut self, ty: &Type, column: &[Pat], min_len: usize) -> DomainInfo {
+    let ty = self.resolve(ty);
+    match ty.data().clone() {
+      TypeData::Bool => DomainInfo {
+        ctors: [true, false]
+          .into_iter()
+          .map(|value| CtorInfo {
+            id: CtorId::Bool(value),
+            arg_types: Vec::new(),
+            arg_names: Vec::new(),
+          })
+          .collect(),
+        complete_possible: true,
+      },
+      TypeData::Unit => DomainInfo {
+        ctors: vec![CtorInfo {
+          id: CtorId::Unit,
+          arg_types: Vec::new(),
+          arg_names: Vec::new(),
+        }],
+        complete_possible: true,
+      },
+      TypeData::Tuple(elems) => DomainInfo {
+        ctors: vec![CtorInfo {
+          id: CtorId::Tuple,
+          arg_names: vec![None; elems.len()],
+          arg_types: elems,
+        }],
+        complete_possible: true,
+      },
+      TypeData::Record { fields, .. } => DomainInfo {
+        ctors: vec![CtorInfo {
+          id: CtorId::Record,
+          arg_types: fields
+            .iter()
+            .map(|(_, field_ty)| field_ty.clone())
+            .collect(),
+          arg_names: fields.iter().map(|(name, _)| Some(name.clone())).collect(),
+        }],
+        complete_possible: true,
+      },
+      TypeData::Array(elem) => Self::array_domain((*elem).clone(), column, min_len),
+      TypeData::Nominal { decl, args, .. } =>
+        if decl.module == "core" {
+          Self::core_domain(&decl.name, &args)
+        } else {
+          match self.nominal_decl_origin(&decl, crate::signatures::DeclKind::Enum) {
+            Some(origin) => {
+              let enums = enum_variants(self.db, self.package, origin.file, origin.item);
+              let ctors = enums
+                .variants
+                .iter()
+                .map(|variant| {
+                  let (fields, _) = self.constructor_fields(origin, Some(&variant.name), &args);
+                  CtorInfo {
+                    id: CtorId::Variant(decl.clone(), variant.name.clone()),
+                    arg_types: fields.iter().map(|field| field.ty.clone()).collect(),
+                    arg_names: fields.iter().map(|field| field.name.clone()).collect(),
+                  }
+                })
+                .collect();
+              DomainInfo {
+                ctors,
+                complete_possible: true,
+              }
+            },
+            None => match self.nominal_decl_origin(&decl, crate::signatures::DeclKind::Struct) {
+              Some(origin) => {
+                let fields = struct_fields(self.db, self.package, origin.file, origin.item);
+                let inst = self.instantiate_fields(&fields.owner, &fields.generic_params, &args);
+                DomainInfo {
+                  ctors: vec![CtorInfo {
+                    id: CtorId::Struct(decl.clone()),
+                    arg_types: fields
+                      .fields
+                      .iter()
+                      .map(|field| Self::subst_params(&inst, &field.ty))
+                      .collect(),
+                    arg_names: fields
+                      .fields
+                      .iter()
+                      .map(|field| field.name.clone())
+                      .collect(),
+                  }],
+                  complete_possible: true,
+                }
+              },
+              None => DomainInfo::opaque(),
+            },
+          }
+        },
+      TypeData::Literal(text) => DomainInfo {
+        ctors: vec![CtorInfo {
+          id: CtorId::Lit(lit_key_from_type_text(&text)),
+          arg_types: Vec::new(),
+          arg_names: Vec::new(),
+        }],
+        complete_possible: true,
+      },
+      TypeData::Union(members) => {
+        if !members.is_empty()
+          && members
+            .iter()
+            .all(|member| matches!(member.data(), TypeData::Literal(_)))
+        {
+          DomainInfo {
+            ctors: members
+              .iter()
+              .filter_map(|member| match member.data() {
+                TypeData::Literal(text) => Some(CtorInfo {
+                  id: CtorId::Lit(lit_key_from_type_text(text)),
+                  arg_types: Vec::new(),
+                  arg_names: Vec::new(),
+                }),
+                _ => None,
+              })
+              .collect(),
+            complete_possible: true,
+          }
+        } else {
+          DomainInfo::opaque()
+        }
+      },
+      _ => DomainInfo::opaque(),
+    }
+  }
+
+  fn core_domain(name: &str, args: &[Type]) -> DomainInfo {
+    let unknown = || Type::unknown();
+    let core = |variant: &str, arg_types: Vec<Type>| CtorInfo {
+      id: CtorId::Core(variant.to_owned()),
+      arg_types,
+      arg_names: vec![None],
+    };
+    match name {
+      "Option" => DomainInfo {
+        ctors: vec![
+          core("Some", vec![args.first().cloned().unwrap_or_else(unknown)]),
+          CtorInfo {
+            id: CtorId::Core("None".to_owned()),
+            arg_types: Vec::new(),
+            arg_names: Vec::new(),
+          },
+        ],
+        complete_possible: true,
+      },
+      "Result" => DomainInfo {
+        ctors: vec![
+          core("Ok", vec![args.first().cloned().unwrap_or_else(unknown)]),
+          core("Err", vec![args.get(1).cloned().unwrap_or_else(unknown)]),
+        ],
+        complete_possible: true,
+      },
+      _ => DomainInfo::opaque(),
+    }
+  }
+
+  /// An array domain split by length (see [`Self::domain_for`]).
+  fn array_domain(elem: Type, column: &[Pat], min_len: usize) -> DomainInfo {
+    fn visit(pat: &Pat, bounds: &mut (usize, usize)) {
+      match pat {
+        Pat::Array(ap) => {
+          let length = ap.exact.unwrap_or(ap.prefix.len() + ap.suffix.len());
+          bounds.0 = bounds.0.max(length);
+          bounds.1 = bounds.1.max(ap.suffix.len());
+        },
+        Pat::Or(alternatives) =>
+          for alternative in alternatives {
+            visit(alternative, bounds);
+          },
+        _ => {},
+      }
+    }
+    let mut bounds = (0_usize, 0_usize);
+    for pat in column {
+      visit(pat, &mut bounds);
+    }
+    let bound = min_len + bounds.0.saturating_sub(min_len).min(64);
+    let max_suffix = bounds.1;
+    let mut ctors: Vec<CtorInfo> = (min_len ..= bound)
+      .map(|length| CtorInfo {
+        id: CtorId::ArrayExact(length),
+        arg_types: vec![elem.clone(); length],
+        arg_names: vec![None; length],
+      })
+      .collect();
+    let lo = bound + 1;
+    let front = lo.saturating_sub(max_suffix);
+    let mut tail_types = vec![elem.clone(); front];
+    tail_types.push(Type::array(elem));
+    let mut tail_names = vec![None; front];
+    tail_names.push(None);
+    ctors.push(CtorInfo {
+      id: CtorId::ArrayInterval { lo, front },
+      arg_types: tail_types,
+      arg_names: tail_names,
+    });
+    DomainInfo {
+      ctors,
+      complete_possible: true,
+    }
+  }
+
+  /// Maranget's usefulness check: whether some value matches
+  /// `query` but no row of `matrix`, returning a witness vector
+  /// (in pattern form) when one exists. `mins` runs parallel to
+  /// `tys`: the minimum length of each array column (nonzero only
+  /// for an unbounded segment's tail argument).
+  /// [`Self::useful_inner`] with cycle detection: a state repeated
+  /// on the current path (a suffix array pattern over the
+  /// unbounded length reduces to itself) reads as not useful —
+  /// the coinductive fixed point — instead of descending forever.
+  fn useful(
+    &mut self,
+    matrix: &[Vec<Pat>],
+    query: &[Pat],
+    tys: &[Type],
+    mins: &[usize],
+    depth: usize,
+  ) -> Option<Vec<Pat>> {
+    let key = (matrix.to_vec(), query.to_vec(), tys.to_vec(), mins.to_vec());
+    if !self.useful_active.insert(key.clone()) {
+      return None;
+    }
+    let result = self.useful_inner(matrix, query, tys, mins, depth);
+    self.useful_active.remove(&key);
+    result
+  }
+
+  #[allow(clippy::too_many_lines, reason = "one arm per query-head shape")]
+  fn useful_inner(
+    &mut self,
+    matrix: &[Vec<Pat>],
+    query: &[Pat],
+    tys: &[Type],
+    mins: &[usize],
+    depth: usize,
+  ) -> Option<Vec<Pat>> {
+    if depth > 256 {
+      return Some(query.iter().map(|_| Pat::Wildcard).collect());
+    }
+    // A row of wildcards in every column matches every value `query`
+    // could match. Besides being sound, this shortcut is what keeps
+    // the check terminating on recursive types (`Array<Array<…>>`
+    // columns recur under wildcard splitting).
+    if matrix
+      .iter()
+      .any(|row| row.len() == query.len() && row.iter().all(is_wildcard_pat))
+    {
+      return None;
+    }
+    let Some((first_ty, rest_tys)) = tys.split_first() else {
+      return if matrix.is_empty() {
+        Some(Vec::new())
+      } else {
+        None
+      };
+    };
+    let first_min = mins.first().copied().unwrap_or(0);
+    let rest_mins: &[usize] = mins.get(1 ..).unwrap_or(&[]);
+    let Some((first, rest)) = query.split_first() else {
+      return if matrix.is_empty() {
+        Some(Vec::new())
+      } else {
+        None
+      };
+    };
+    match first {
+      Pat::Never => None,
+      Pat::Or(alternatives) => {
+        for alternative in alternatives {
+          let mut query2: Vec<Pat> = vec![alternative.clone()];
+          query2.extend(rest.iter().cloned());
+          if let Some(witness) = self.useful(matrix, &query2, tys, mins, depth + 1) {
+            return Some(witness);
+          }
+        }
+        None
+      },
+      Pat::Ctor(ctor) => {
+        let specialized = specialize_matrix(matrix, &ctor.id, ctor.args.len());
+        let mut query2: Vec<Pat> = ctor.args.clone();
+        query2.extend(rest.iter().cloned());
+        let mut tys2: Vec<Type> = ctor.arg_types.clone();
+        while tys2.len() < ctor.args.len() {
+          tys2.push(Type::extern_());
+        }
+        tys2.extend(rest_tys.iter().cloned());
+        let mut mins2 = ctor_arg_mins(&ctor.id, ctor.args.len());
+        mins2.extend(rest_mins.iter().copied());
+        let witness = self.useful(&specialized, &query2, &tys2, &mins2, depth + 1)?;
+        let (ctor_args, rest_witness) = witness.split_at(ctor.args.len().min(witness.len()));
+        let mut ctor_witness = ctor.clone();
+        ctor_witness.args = ctor_args.to_vec();
+        let mut out = vec![Pat::Ctor(ctor_witness)];
+        out.extend(rest_witness.iter().cloned());
+        Some(out)
+      },
+      Pat::Array(ap) => {
+        let mut column: Vec<Pat> = matrix
+          .iter()
+          .filter_map(|row| row.first().cloned())
+          .collect();
+        column.push(first.clone());
+        let elem_ty = match first_ty.data() {
+          TypeData::Array(elem) => (**elem).clone(),
+          _ => Type::unknown(),
+        };
+        let domain = Self::array_domain(elem_ty, &column, first_min);
+        for ctor in &domain.ctors {
+          let Some(args) = specialize_array_pat(ap, &ctor.id) else {
+            continue;
+          };
+          let specialized = specialize_matrix(matrix, &ctor.id, ctor.arg_types.len());
+          let mut query2 = args;
+          query2.extend(rest.iter().cloned());
+          let mut tys2 = ctor.arg_types.clone();
+          tys2.extend(rest_tys.iter().cloned());
+          let mut mins2 = ctor_arg_mins(&ctor.id, ctor.arg_types.len());
+          mins2.extend(rest_mins.iter().copied());
+          if let Some(witness) = self.useful(&specialized, &query2, &tys2, &mins2, depth + 1)
+            && let Some((ctor_args, rest_witness)) = witness.split_at_checked(ctor.arg_types.len())
+          {
+            let mut out = vec![Pat::Ctor(CtorPat {
+              id: ctor.id.clone(),
+              args: ctor_args.to_vec(),
+              arg_names: ctor.arg_names.clone(),
+              arg_types: ctor.arg_types.clone(),
+            })];
+            out.extend(rest_witness.iter().cloned());
+            return Some(out);
+          }
+        }
+        None
+      },
+      Pat::Wildcard => {
+        let column: Vec<Pat> = matrix
+          .iter()
+          .filter_map(|row| row.first().cloned())
+          .collect();
+        let domain = self.domain_for(first_ty, &column, first_min);
+        if domain.complete_possible
+          && domain
+            .ctors
+            .iter()
+            .all(|ctor| signature_covers(matrix, ctor))
+        {
+          for ctor in &domain.ctors {
+            let specialized = specialize_matrix(matrix, &ctor.id, ctor.arg_types.len());
+            let mut query2: Vec<Pat> = ctor.arg_types.iter().map(|_| Pat::Wildcard).collect();
+            query2.extend(rest.iter().cloned());
+            let mut tys2 = ctor.arg_types.clone();
+            tys2.extend(rest_tys.iter().cloned());
+            let mut mins2 = ctor_arg_mins(&ctor.id, ctor.arg_types.len());
+            mins2.extend(rest_mins.iter().copied());
+            if let Some(witness) = self.useful(&specialized, &query2, &tys2, &mins2, depth + 1)
+              && let Some((ctor_args, rest_witness)) =
+                witness.split_at_checked(ctor.arg_types.len())
+            {
+              let mut out = vec![Pat::Ctor(CtorPat {
+                id: ctor.id.clone(),
+                args: ctor_args.to_vec(),
+                arg_names: ctor.arg_names.clone(),
+                arg_types: ctor.arg_types.clone(),
+              })];
+              out.extend(rest_witness.iter().cloned());
+              return Some(out);
+            }
+          }
+          return None;
+        }
+        // Incomplete signature: the default matrix decides, and a
+        // missing constructor (or `_` for open domains) is the
+        // witness head.
+        let default = default_matrix(matrix);
+        let witness = self.useful(&default, rest, rest_tys, rest_mins, depth + 1)?;
+        let head = if domain.complete_possible {
+          domain
+            .ctors
+            .iter()
+            .find(|ctor| !signature_covers(matrix, ctor))
+            .map_or(Pat::Wildcard, |missing| {
+              Pat::Ctor(CtorPat {
+                id: missing.id.clone(),
+                args: missing.arg_types.iter().map(|_| Pat::Wildcard).collect(),
+                arg_names: missing.arg_names.clone(),
+                arg_types: missing.arg_types.clone(),
+              })
+            })
+        } else {
+          Pat::Wildcard
+        };
+        let mut out = vec![head];
+        out.extend(witness);
+        Some(out)
+      },
+      Pat::Lit(key) => {
+        let ctor_id = CtorId::Lit(key.clone());
+        let specialized = specialize_matrix(matrix, &ctor_id, 0);
+        let witness = self.useful(&specialized, rest, rest_tys, rest_mins, depth + 1)?;
+        let mut out = vec![first.clone()];
+        out.extend(witness);
+        Some(out)
+      },
+      Pat::Opaque => {
+        let default = default_matrix(matrix);
+        let witness = self.useful(&default, rest, rest_tys, rest_mins, depth + 1)?;
+        let mut out = vec![Pat::Opaque];
+        out.extend(witness);
+        Some(out)
+      },
+    }
+  }
+
   fn record_binding(&mut self, name: &str, ty: Type, at: PatternId) {
     self.bindings.push((name.to_owned(), ty.clone(), at));
     if let Some(scope) = self.scopes.last_mut() {
@@ -4247,15 +5493,86 @@ impl<'a> Checker<'a> {
     self.depth -= 1;
   }
 
+  /// The runtime field keys of a constructor pattern's written fields
+  /// against `target`, mirroring resolution's assignment (explicit
+  /// name, punning, then declaration order) without diagnostics: for
+  /// a bare variant inference chose among several candidates, the
+  /// keys resolution assigned belong to its first candidate.
+  fn recompute_pattern_fields(
+    &self,
+    target: &ConstructorTarget,
+    pattern: &Pattern,
+  ) -> Vec<VariantPatternField> {
+    let written = match pattern {
+      Pattern::PathVariant { fields, .. } => fields.clone(),
+      _ => Vec::new(),
+    };
+    let mut assigned = vec![false; target.fields.len()];
+    let mut fields = Vec::new();
+    for field in &written {
+      let bind_name = match self.body.patterns.get(field.pattern.index()) {
+        Some(Pattern::Bind { name, .. } | Pattern::Identifier { name, .. }) => Some(name.clone()),
+        _ => None,
+      };
+      let (index, fallback): (Option<usize>, String) = field.name.as_ref().map_or_else(
+        || {
+          let named_index = bind_name.as_deref().and_then(|name| {
+            target
+              .fields
+              .iter()
+              .position(|field_name| field_name.as_deref() == Some(name))
+          });
+          let index = named_index
+            .filter(|index| !assigned[*index])
+            .or_else(|| assigned.iter().position(|done| !*done));
+          (index, bind_name.unwrap_or_default())
+        },
+        |key_name| {
+          let index = target
+            .fields
+            .iter()
+            .position(|field_name| field_name.as_deref() == Some(key_name.as_str()));
+          (index, key_name.clone())
+        },
+      );
+      if let Some(index) = index {
+        assigned[index] = true;
+      }
+      fields.push(VariantPatternField {
+        key: pattern_field_runtime_key(target, index, &fallback),
+        pattern: field.pattern,
+      });
+    }
+    fields
+  }
+
   fn bind_resolved_pattern(
     &mut self,
-    _id: PatternId,
+    id: PatternId,
     pattern: &Pattern,
     resolved: &ResolvedPattern,
     subject: &Type,
   ) {
     match resolved {
       ResolvedPattern::Constructor(info) => {
+        // A bare variant several enums provide: the subject type
+        // chooses (ADR-0023), and the field keys are recomputed
+        // against the chosen target.
+        let effective: VariantPatternInfo = if let Some(candidates) =
+          self.pattern_candidates.get(&id).cloned()
+        {
+          let name = candidates.first().expect("candidates exist").name.clone();
+          let chosen = self.choose_variant(&candidates, Some(subject), IssueAt::Pattern(id), &name);
+          let recomputed = VariantPatternInfo {
+            fields: self.recompute_pattern_fields(&chosen, pattern),
+            target: chosen,
+          };
+          self.pattern_choices.insert(id, recomputed.clone());
+          recomputed
+        } else {
+          info.clone()
+        };
+        let info = &effective;
         let target = &info.target;
         // Core `Option`/`Result` patterns bind the payload type
         // directly (there is no declaration to look fields up in).
@@ -4393,6 +5710,550 @@ impl<'a> Checker<'a> {
       _ => Type::extern_(),
     }
   }
+}
+
+/// One usefulness state: (matrix, query, column types, column
+/// minimum lengths), the recursion key of [`Checker::useful`].
+type UsefulState = (Vec<Vec<Pat>>, Vec<Pat>, Vec<Type>, Vec<usize>);
+
+/// A pattern normalized for exhaustiveness analysis (see
+/// [`Checker::analyze_match`]). Bindings and `_` are wildcards;
+/// a constructor pattern carries its argument types (for the
+/// nested columns) and field names (for witness printing).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Pat {
+  Wildcard,
+  /// Matches nothing (a type test against a disjoint concrete type).
+  Never,
+  /// A specific test that covers nothing enumerable (a type test
+  /// or structural pattern against an opaque subject).
+  Opaque,
+  Lit(LitKey),
+  Ctor(CtorPat),
+  Array(ArrayData),
+  Or(Vec<Self>),
+}
+
+/// One array pattern normalized as prefix elements, a middle-slice
+/// pattern, and suffix elements (exact-length when `exact` is set,
+/// in which case the middle is empty).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ArrayData {
+  prefix: Vec<Pat>,
+  middle: Box<Pat>,
+  suffix: Vec<Pat>,
+  exact: Option<usize>,
+}
+
+/// A constructor pattern (or a witness constructor).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CtorPat {
+  id: CtorId,
+  args: Vec<Pat>,
+  arg_names: Vec<Option<String>>,
+  arg_types: Vec<Type>,
+}
+
+/// A literal constructor key. Numbers compare by value
+/// (`SameValueZero`, ADR-0025): integers as integers, other
+/// numbers by bit pattern with `-0` canonicalized to `0`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum LitKey {
+  Str(String),
+  Bool(bool),
+  Int(i128),
+  Float(u64),
+  BigInt(String),
+  /// A range that did not expand (opaque literal identity).
+  Range(String),
+}
+
+/// The identity of a constructor in a domain signature. Enum
+/// variants carry their declaration, so same-named variants of
+/// different enums never unify; arrays split by length.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum CtorId {
+  Variant(crate::ty::DeclKey, String),
+  Struct(crate::ty::DeclKey),
+  /// `Some` / `None` / `Ok` / `Err`.
+  Core(String),
+  Tuple,
+  Record,
+  Bool(bool),
+  Unit,
+  Lit(LitKey),
+  ArrayExact(usize),
+  ArrayInterval {
+    /// The smallest length in the unbounded segment.
+    lo: usize,
+    /// How many leading elements the segment's arguments split off
+    /// before the tail-array argument: the segment start minus the
+    /// longest suffix any pattern in the column carries, so suffix
+    /// elements always land in the tail slice.
+    front: usize,
+  },
+}
+
+/// One constructor of a domain signature.
+#[derive(Debug, Clone)]
+struct CtorInfo {
+  id: CtorId,
+  arg_types: Vec<Type>,
+  arg_names: Vec<Option<String>>,
+}
+
+/// A domain signature: its constructors, and whether they could
+/// jointly be complete (finite domains). Open domains (`String`,
+/// `Unknown`, …) report no constructors and never complete.
+#[derive(Debug, Clone)]
+struct DomainInfo {
+  ctors: Vec<CtorInfo>,
+  complete_possible: bool,
+}
+
+impl DomainInfo {
+  const fn opaque() -> Self {
+    Self {
+      ctors: Vec::new(),
+      complete_possible: false,
+    }
+  }
+}
+
+/// Whether `pat` matches every value of its column type.
+fn is_wildcard_pat(pat: &Pat) -> bool {
+  match pat {
+    Pat::Wildcard => true,
+    Pat::Or(alternatives) => !alternatives.is_empty() && alternatives.iter().all(is_wildcard_pat),
+    Pat::Array(ap) =>
+      ap.exact.is_none()
+        && ap.prefix.is_empty()
+        && ap.suffix.is_empty()
+        && matches!(ap.middle.as_ref(), Pat::Wildcard),
+    _ => false,
+  }
+}
+
+/// The default matrix: rows headed by a wildcard, column dropped.
+fn default_matrix(matrix: &[Vec<Pat>]) -> Vec<Vec<Pat>> {
+  matrix
+    .iter()
+    .filter_map(|row| match row.split_first() {
+      Some((first, _)) if is_wildcard_pat(first) => Some(row[1 ..].to_vec()),
+      _ => None,
+    })
+    .collect()
+}
+
+/// Whether any row of `matrix` matches constructor `ctor`.
+fn signature_covers(matrix: &[Vec<Pat>], ctor: &CtorInfo) -> bool {
+  matrix.iter().any(|row| {
+    row.split_first().is_some_and(|(first, rest)| {
+      !specialize_pat(first, rest, &ctor.id, ctor.arg_types.len()).is_empty()
+    })
+  })
+}
+
+/// Specializes every row of `matrix` by constructor `ctor_id`
+/// (Maranget's `S(·, c)`): rows headed by that constructor unwrap
+/// to their arguments, wildcard rows expand to wildcards, and
+/// other rows drop out.
+fn specialize_matrix(matrix: &[Vec<Pat>], ctor_id: &CtorId, argc: usize) -> Vec<Vec<Pat>> {
+  let mut out = Vec::new();
+  for row in matrix {
+    if let Some((first, rest)) = row.split_first() {
+      out.extend(specialize_pat(first, rest, ctor_id, argc));
+    }
+  }
+  out
+}
+
+fn specialize_pat(pat: &Pat, rest: &[Pat], ctor_id: &CtorId, argc: usize) -> Vec<Vec<Pat>> {
+  match pat {
+    Pat::Ctor(ctor) if ctor.id == *ctor_id => {
+      let mut ctor_args = ctor.args.clone();
+      ctor_args.resize(argc, Pat::Wildcard);
+      ctor_args.truncate(argc);
+      let mut row = ctor_args;
+      row.extend_from_slice(rest);
+      vec![row]
+    },
+    Pat::Lit(key) if *ctor_id == CtorId::Lit(key.clone()) => vec![rest.to_vec()],
+    Pat::Array(ap) => specialize_array_pat(ap, ctor_id).map_or_else(Vec::new, |mut args| {
+      args.extend_from_slice(rest);
+      vec![args]
+    }),
+    Pat::Or(alternatives) => alternatives
+      .iter()
+      .flat_map(|alternative| specialize_pat(alternative, rest, ctor_id, argc))
+      .collect(),
+    Pat::Wildcard if is_wildcard_pat(pat) => {
+      let mut row = vec![Pat::Wildcard; argc];
+      row.extend_from_slice(rest);
+      vec![row]
+    },
+    _ => Vec::new(),
+  }
+}
+
+/// Specializes an array pattern by a length constructor: exact
+/// lengths take elements front and back from the pattern; the
+/// unbounded length takes that many leading elements (the segment's
+/// `front` count, chosen so suffix elements always fall in the tail
+/// slice), then a tail-array pattern for the remainder. A
+/// middle-slice pattern other than a wildcard (or one matching only
+/// the empty slice) does not specialize against the unbounded
+/// length when its prefix is shorter than the front count.
+fn specialize_array_pat(ap: &ArrayData, ctor_id: &CtorId) -> Option<Vec<Pat>> {
+  let middle_is_wildcard = matches!(ap.middle.as_ref(), Pat::Wildcard);
+  let middle_matches_empty = matches!(
+    ap.middle.as_ref(),
+    Pat::Array(inner)
+      if inner.exact == Some(0) && inner.prefix.is_empty() && inner.suffix.is_empty()
+  );
+  match ctor_id {
+    CtorId::ArrayExact(length) => {
+      let length = *length;
+      let min = ap.prefix.len() + ap.suffix.len();
+      if ap.exact.is_some_and(|exact| exact != length) || length < min {
+        return None;
+      }
+      if !(middle_is_wildcard || (length == min && middle_matches_empty)) {
+        return None;
+      }
+      let mut args = vec![Pat::Wildcard; length];
+      for (index, pat) in ap.prefix.iter().enumerate() {
+        args[index] = pat.clone();
+      }
+      for (offset, pat) in ap.suffix.iter().enumerate() {
+        args[length - ap.suffix.len() + offset] = pat.clone();
+      }
+      Some(args)
+    },
+    CtorId::ArrayInterval { front, .. } => {
+      if ap.exact.is_some() {
+        return None;
+      }
+      let front = *front;
+      if !middle_is_wildcard && ap.prefix.len() < front {
+        return None;
+      }
+      let mut args: Vec<Pat> = (0 .. front)
+        .map(|index| ap.prefix.get(index).cloned().unwrap_or(Pat::Wildcard))
+        .collect();
+      let tail = if ap.prefix.len() >= front {
+        ArrayData {
+          prefix: ap.prefix[front ..].to_vec(),
+          middle: ap.middle.clone(),
+          suffix: ap.suffix.clone(),
+          exact: None,
+        }
+      } else {
+        ArrayData {
+          prefix: Vec::new(),
+          middle: Box::new(Pat::Wildcard),
+          suffix: ap.suffix.clone(),
+          exact: None,
+        }
+      };
+      args.push(Pat::Array(tail));
+      Some(args)
+    },
+    _ => None,
+  }
+}
+
+/// The minimum lengths of a constructor's argument columns: all
+/// zero except an unbounded array segment's tail argument,
+/// which holds at least `lo - front` elements (the segment's
+/// lengths minus the leading elements split off). Without this,
+/// a tail shorter than any segment value allows would read as a
+/// spurious missing pattern.
+fn ctor_arg_mins(id: &CtorId, argc: usize) -> Vec<usize> {
+  let mut mins = vec![0; argc];
+  if let CtorId::ArrayInterval { lo, front } = id
+    && let Some(last) = mins.last_mut()
+  {
+    *last = lo - front;
+  }
+  mins
+}
+
+/// The declared-field index a pattern field's runtime key names.
+fn field_index_for_key(fields: &[Option<String>], key: Option<&str>) -> Option<usize> {
+  match key {
+    None => (!fields.is_empty()).then_some(0),
+    Some(key) => {
+      if let Some(index) = fields
+        .iter()
+        .position(|field| field.as_deref() == Some(key))
+      {
+        return Some(index);
+      }
+      if key == "value" && fields.len() == 1 {
+        return Some(0);
+      }
+      key
+        .parse::<usize>()
+        .ok()
+        .filter(|index| *index < fields.len())
+    },
+  }
+}
+
+/// Parses an integer literal spelling (`1_000`, `0xFF`, `-1`) to
+/// its value.
+fn parse_int_literal(text: &str) -> Option<i128> {
+  let clean: String = text.chars().filter(|ch| *ch != '_').collect();
+  let (sign, rest) = clean.strip_prefix('-').map_or_else(
+    || (1_i128, clean.strip_prefix('+').unwrap_or(clean.as_str())),
+    |rest| (-1_i128, rest),
+  );
+  let rest = rest.strip_suffix('n').unwrap_or(rest);
+  let mut radix = 10_u32;
+  let mut digits = rest;
+  for (prefix, base) in [
+    ("0x", 16),
+    ("0X", 16),
+    ("0b", 2),
+    ("0B", 2),
+    ("0o", 8),
+    ("0O", 8),
+  ] {
+    if let Some(stripped) = rest.strip_prefix(prefix) {
+      radix = base;
+      digits = stripped;
+      break;
+    }
+  }
+  i128::from_str_radix(digits, radix)
+    .ok()
+    .map(|value| sign * value)
+}
+
+/// The literal key of a number literal as written.
+fn lit_key_number(text: &str) -> LitKey {
+  let clean: String = text.chars().filter(|ch| *ch != '_').collect();
+  if let Some(big) = clean.strip_suffix('n') {
+    return LitKey::BigInt(big.to_owned());
+  }
+  if let Some(value) = parse_int_literal(&clean) {
+    return LitKey::Int(value);
+  }
+  clean.parse::<f64>().map_or_else(
+    |_| LitKey::Range(clean.clone()),
+    |value| {
+      let canonical = if value == 0.0 { 0.0 } else { value };
+      LitKey::Float(canonical.to_bits())
+    },
+  )
+}
+
+/// The literal key of a literal *type's* text (`'left'`, `200`,
+/// `true` as written in an annotation).
+fn lit_key_from_type_text(text: &str) -> LitKey {
+  let text = text.trim();
+  if let Some(inner) = text
+    .strip_prefix('\'')
+    .and_then(|rest| rest.strip_suffix('\''))
+    .or_else(|| {
+      text
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    })
+  {
+    return LitKey::Str(unescape_string_literal(inner));
+  }
+  match text {
+    "true" => LitKey::Bool(true),
+    "false" => LitKey::Bool(false),
+    _ => lit_key_number(text),
+  }
+}
+
+/// Decodes the escapes of a quoted literal's inner text (the
+/// common JavaScript escapes; an unknown escape keeps its char).
+fn unescape_string_literal(inner: &str) -> String {
+  let mut out = String::new();
+  let mut chars = inner.chars();
+  while let Some(ch) = chars.next() {
+    if ch != '\\' {
+      out.push(ch);
+      continue;
+    }
+    match chars.next() {
+      Some('n') => out.push('\n'),
+      Some('r') => out.push('\r'),
+      Some('t') => out.push('\t'),
+      Some('0') => out.push('\0'),
+      Some('u') => {
+        // `\u{…}` (and a `\uXXXX` fallback keeps the `u`).
+        let mut hex = String::new();
+        let mut braced = false;
+        let mut peekable = chars.clone();
+        if peekable.next() == Some('{') {
+          braced = true;
+          chars.next();
+          for escaped in chars.by_ref() {
+            if escaped == '}' {
+              break;
+            }
+            hex.push(escaped);
+          }
+        }
+        let _ = braced;
+        match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+          Some(decoded) => out.push(decoded),
+          None => out.push('u'),
+        }
+      },
+      Some(other) => out.push(other),
+      None => out.push('\\'),
+    }
+  }
+  out
+}
+
+/// Renders a pattern (a witness) in togi syntax for diagnostics:
+/// `_`, literals, `Rect(..)`, `Some(_)`, `[_, ..]`, …
+fn print_pat(pat: &Pat) -> String {
+  match pat {
+    Pat::Wildcard | Pat::Opaque | Pat::Never => "_".to_owned(),
+    Pat::Lit(key) => print_lit_key(key),
+    Pat::Or(alternatives) => alternatives
+      .iter()
+      .map(print_pat)
+      .collect::<Vec<_>>()
+      .join(" | "),
+    Pat::Array(ap) => {
+      let mut parts: Vec<String> = ap.prefix.iter().map(print_pat).collect();
+      if ap.exact.is_none() {
+        parts.push("..".to_owned());
+      }
+      parts.extend(ap.suffix.iter().map(print_pat));
+      format!("[{}]", parts.join(", "))
+    },
+    Pat::Ctor(ctor) => print_ctor(ctor),
+  }
+}
+
+fn print_lit_key(key: &LitKey) -> String {
+  match key {
+    LitKey::Str(value) => format!(
+      "'{}'",
+      value
+        .replace('\\', "\\\\")
+        .replace('\'', "\\'")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
+        .replace('\0', "\\0")
+    ),
+    LitKey::Bool(value) => value.to_string(),
+    LitKey::Int(value) => value.to_string(),
+    LitKey::Float(bits) => {
+      let value = f64::from_bits(*bits);
+      if value.is_nan() {
+        "Number::NaN".to_owned()
+      } else if value == f64::INFINITY {
+        "Number::Infinity".to_owned()
+      } else if value == f64::NEG_INFINITY {
+        "-Number::Infinity".to_owned()
+      } else {
+        format!("{value}")
+      }
+    },
+    LitKey::BigInt(text) => format!("{text}n"),
+    LitKey::Range(text) => text.clone(),
+  }
+}
+
+fn print_ctor(ctor: &CtorPat) -> String {
+  match &ctor.id {
+    CtorId::Bool(value) => value.to_string(),
+    CtorId::Unit => "()".to_owned(),
+    CtorId::Lit(key) => print_lit_key(key),
+    CtorId::Core(name) =>
+      if ctor.args.is_empty() {
+        name.clone()
+      } else {
+        format!("{}({})", name, print_pat(&ctor.args[0]))
+      },
+    CtorId::Variant(_, name) => print_named_ctor(name, ctor),
+    CtorId::Struct(decl) => print_named_ctor(&decl.name, ctor),
+    CtorId::Tuple => {
+      let parts: Vec<String> = ctor.args.iter().map(print_pat).collect();
+      if parts.len() == 1 {
+        format!("({},)", parts[0])
+      } else {
+        format!("({})", parts.join(", "))
+      }
+    },
+    CtorId::Record => {
+      if ctor.args.iter().all(|arg| matches!(arg, Pat::Wildcard)) {
+        return "_".to_owned();
+      }
+      let mut parts: Vec<String> = Vec::new();
+      for (index, arg) in ctor.args.iter().enumerate() {
+        let name = ctor
+          .arg_names
+          .get(index)
+          .and_then(|name| name.as_ref())
+          .map_or("…", String::as_str);
+        if matches!(arg, Pat::Wildcard) {
+          continue;
+        }
+        parts.push(format!("{name}: {}", print_pat(arg)));
+      }
+      parts.push("..".to_owned());
+      format!("{{ {} }}", parts.join(", "))
+    },
+    CtorId::ArrayExact(_) => {
+      let parts: Vec<String> = ctor.args.iter().map(print_pat).collect();
+      format!("[{}]", parts.join(", "))
+    },
+    CtorId::ArrayInterval { lo, .. } =>
+      if *lo == 0 {
+        "_".to_owned()
+      } else {
+        let mut parts: Vec<String> = (0 .. *lo).map(|_| "_".to_owned()).collect();
+        parts.push("..".to_owned());
+        format!("[{}]", parts.join(", "))
+      },
+  }
+}
+
+/// Prints a variant/struct witness: `Name`, `Name(..)`, or named
+/// fields with a trailing `..` (multi-field constructors name
+/// their fields, ADR-0021).
+fn print_named_ctor(name: &str, ctor: &CtorPat) -> String {
+  if ctor.args.is_empty() {
+    return name.to_owned();
+  }
+  if ctor.args.iter().all(|arg| matches!(arg, Pat::Wildcard)) {
+    return format!("{name}(..)");
+  }
+  let multi = ctor.args.len() > 1;
+  let mut parts: Vec<String> = Vec::new();
+  for (index, arg) in ctor.args.iter().enumerate() {
+    let field_name = ctor.arg_names.get(index).and_then(|field| field.as_ref());
+    if multi && matches!(arg, Pat::Wildcard) {
+      continue;
+    }
+    parts.push(match field_name {
+      Some(field) if multi => format!("{field}: {}", print_pat(arg)),
+      _ => print_pat(arg),
+    });
+  }
+  if multi
+    && ctor
+      .args
+      .last()
+      .is_some_and(|arg| matches!(arg, Pat::Wildcard))
+  {
+    parts.push("..".to_owned());
+  }
+  format!("{name}({})", parts.join(", "))
 }
 
 #[cfg(test)]
@@ -4536,6 +6397,76 @@ mod tests {
       diagnostics
         .iter()
         .any(|d| d.contains("togi/missing-return-type")),
+      "{diagnostics:?}"
+    );
+  }
+
+  #[test]
+  fn non_exhaustive_match_lists_missing_variants() {
+    let diagnostics = check(
+      "enum Shape {\n  Circle(radius: Number),\n  Rect(width: Number, height: Number),\n  Empty,\n}\n\nfn area(shape: Shape) -> Number = match shape {\n  Circle(radius) => radius\n}\n",
+    );
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/non-exhaustive-match")
+          && d.contains("`Rect(..)`")
+          && d.contains("`Empty`")),
+      "{diagnostics:?}"
+    );
+  }
+
+  #[test]
+  fn guarded_arm_does_not_cover_and_unknown_needs_a_catch_all() {
+    // A guarded arm never counts towards coverage: `true` is still
+    // missing here.
+    let diagnostics = check(
+      "fn f(flag: Bool) -> String = match flag {\n  v if v == true => 'on'\n  false => 'off'\n}\n",
+    );
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/non-exhaustive-match") && d.contains("`true`")),
+      "{diagnostics:?}"
+    );
+    // An `Unknown` subject needs a catch-all arm (`_`).
+    let diagnostics = check(
+      "fn f(value: Unknown) -> String = match value {\n  Ok(v) => 'ok'\n  Err(e) => 'err'\n}\n",
+    );
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/non-exhaustive-match") && d.contains("`_`")),
+      "{diagnostics:?}"
+    );
+    let diagnostics =
+      check("fn f(value: Unknown) -> String = match value {\n  Ok(v) => 'ok'\n  _ => 'other'\n}\n");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  }
+
+  #[test]
+  fn unreachable_arm_is_a_warning() {
+    let diagnostics = diagnostics_of(
+      "fn f(flag: Bool) -> String = match flag {\n  true => 'on'\n  false => 'off'\n  _ => 'other'\n}\n",
+    );
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].code(), "togi/unreachable-arm");
+    assert!(diagnostics[0].is_warning(), "{diagnostics:?}");
+  }
+
+  #[test]
+  fn shared_variant_names_resolve_by_expected_type() {
+    let source = "enum Shape {\n  Circle(radius: Number),\n}\n\nenum Coin {\n  Circle(label: String),\n}\n\nfn takeShape(shape: Shape) -> Shape = shape\n\nfn takeCoin(coin: Coin) -> Coin = coin\n\nlet a = takeShape(Circle(1))\n\nlet b = takeCoin(Circle('x'))\n";
+    let diagnostics = check(source);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    // Without an expected type the same name is ambiguous.
+    let diagnostics = check(
+      "enum Shape {\n  Circle(radius: Number),\n}\n\nenum Coin {\n  Circle(label: String),\n}\n\nconsole.log(Circle(1))\n",
+    );
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/ambiguous-variant")),
       "{diagnostics:?}"
     );
   }

@@ -123,6 +123,15 @@ pub const INT_EXPECTED_CODE: &str = "togi/int-expected";
 /// without a return-type annotation (ADR-0003).
 pub const RECURSIVE_INFERENCE_CODE: &str = "togi/recursive-inference";
 
+/// A `match` that does not cover every value of its subject type
+/// (for `Extern`/`Unknown` subjects, one without a catch-all arm).
+pub const NON_EXHAUSTIVE_MATCH_CODE: &str = "togi/non-exhaustive-match";
+
+/// A `match` arm that can never be reached because earlier arms
+/// already cover its pattern. Reported as a warning: emission
+/// continues.
+pub const UNREACHABLE_ARM_CODE: &str = "togi/unreachable-arm";
+
 /// A second location a diagnostic points at, e.g. "first defined here" for a
 /// duplicate item. Rendered (by [`Diagnostic::render`]) as a log line plus a
 /// code frame under the main frame.
@@ -174,6 +183,7 @@ pub struct Diagnostic {
   range: Option<TextRange>,
   fixes: Vec<Fix>,
   related: Vec<RelatedLocation>,
+  warning: bool,
   kind: Kind,
 }
 
@@ -187,6 +197,7 @@ impl Diagnostic {
       range: diagnostic.range(),
       fixes: diagnostic.fixes().to_vec(),
       related: Vec::new(),
+      warning: false,
       kind: Kind::Syntax(diagnostic.clone()),
     }
   }
@@ -200,8 +211,25 @@ impl Diagnostic {
       range: Some(range),
       fixes: Vec::new(),
       related: Vec::new(),
+      warning: false,
       kind: Kind::Semantic,
     }
+  }
+
+  /// A warning diagnostic: printed like an error but it does not stop
+  /// emission or make `togi check`/`build` fail (for example an
+  /// unreachable `match` arm).
+  #[must_use]
+  pub fn warning(code: impl Into<String>, message: impl Into<String>, range: TextRange) -> Self {
+    let mut diagnostic = Self::new(code, message, range);
+    diagnostic.warning = true;
+    diagnostic
+  }
+
+  /// Whether this diagnostic is a warning rather than an error.
+  #[must_use]
+  pub const fn is_warning(&self) -> bool {
+    self.warning
   }
 
   /// Adds a related location (see [`RelatedLocation`]), e.g. the first
@@ -293,6 +321,7 @@ impl PartialEq for Diagnostic {
       && self.range == other.range
       && self.fixes == other.fixes
       && self.related == other.related
+      && self.warning == other.warning
   }
 }
 
@@ -306,6 +335,7 @@ impl Hash for Diagnostic {
     self.message.hash(state);
     self.range.hash(state);
     self.related.hash(state);
+    self.warning.hash(state);
   }
 }
 
@@ -320,6 +350,14 @@ impl biome_diagnostics::Diagnostic for Diagnostic {
     match &self.kind {
       Kind::Syntax(diagnostic) => biome_diagnostics::Diagnostic::category(diagnostic.inner()),
       Kind::Semantic => None,
+    }
+  }
+
+  fn severity(&self) -> biome_diagnostics::Severity {
+    match &self.kind {
+      Kind::Syntax(diagnostic) => biome_diagnostics::Diagnostic::severity(diagnostic.inner()),
+      Kind::Semantic if self.warning => biome_diagnostics::Severity::Warning,
+      Kind::Semantic => biome_diagnostics::Severity::Error,
     }
   }
 
@@ -401,6 +439,10 @@ impl RelatedDiagnostic {
 impl biome_diagnostics::Diagnostic for RelatedDiagnostic {
   fn category(&self) -> Option<&'static biome_diagnostics::Category> {
     biome_diagnostics::Diagnostic::category(&self.inner)
+  }
+
+  fn severity(&self) -> biome_diagnostics::Severity {
+    biome_diagnostics::Diagnostic::severity(&self.inner)
   }
 
   fn message(&self, fmt: &mut biome_diagnostics::console::fmt::Formatter<'_>) -> io::Result<()> {

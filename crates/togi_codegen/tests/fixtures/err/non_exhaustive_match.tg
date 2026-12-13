@@ -1,0 +1,13 @@
+enum Shape {
+  Circle(radius: Number),
+  Rect(width: Number, height: Number),
+  Empty,
+}
+
+fn area(shape: Shape) -> Number = match shape {
+  Circle(radius) => radius * radius
+}
+
+fn sign(x: Int) -> String = match x {
+  0 => 'zero'
+}

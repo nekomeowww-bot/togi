@@ -1,0 +1,28 @@
+enum Shape {
+  Circle(radius: Number),
+  Empty,
+}
+
+enum Coin {
+  Circle(label: String),
+  Flat,
+}
+
+let shape: Shape = Circle(radius: 1)
+let coin: Coin = Circle(label: 'heads')
+
+fn size(shape: Shape) -> Number = match shape {
+  Circle(radius) => radius
+  Empty => 0
+}
+
+fn coinLabel(coin: Coin) -> String = match coin {
+  Circle(label) => label
+  Flat => 'flat'
+}
+
+let shapeSize = size(shape)
+let heads = coinLabel(coin)
+
+console.log(shapeSize)
+console.log(heads)

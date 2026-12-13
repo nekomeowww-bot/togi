@@ -1346,6 +1346,14 @@ pub struct ResolvedBody {
   pub exprs: Vec<(ExprId, ResolvedExpr)>,
   /// Constructor classifications by pattern, in traversal order.
   pub patterns: Vec<(PatternId, ResolvedPattern)>,
+  /// Bare-variant candidate sets by expression, for names several
+  /// enums in scope provide (ADR-0023): resolution runs before types,
+  /// so it records every candidate (the `exprs` classification is the
+  /// first) and type inference makes the final choice from the
+  /// expected type. Only names with more than one candidate appear.
+  pub expr_candidates: Vec<(ExprId, Vec<ConstructorTarget>)>,
+  /// Bare-variant candidate sets by pattern, likewise.
+  pub pattern_candidates: Vec<(PatternId, Vec<ConstructorTarget>)>,
 }
 
 /// Whether `specifier` names a togi module inside the package.

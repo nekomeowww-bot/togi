@@ -78,6 +78,9 @@ pub struct TypeIssue {
   pub message: String,
   /// Where it happened.
   pub at: IssueAt,
+  /// Whether the issue is a warning (does not stop emission), rather
+  /// than an error.
+  pub warning: bool,
 }
 
 impl TypeIssue {
@@ -88,6 +91,16 @@ impl TypeIssue {
       code: code.into(),
       message: message.into(),
       at,
+      warning: false,
+    }
+  }
+
+  /// Builds a warning issue.
+  #[must_use]
+  pub fn warning(code: impl Into<String>, message: impl Into<String>, at: IssueAt) -> Self {
+    Self {
+      warning: true,
+      ..Self::new(code, message, at)
     }
   }
 }

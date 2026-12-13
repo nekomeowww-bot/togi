@@ -69,6 +69,7 @@ console.log(pick(false).await)
 fn unwrap(result: Unknown) = match result {
   Ok(value) => value.await
   Err(error) => 'err {error}'
+  _ => 'unknown'
 }
 
 console.log(unwrap(Ok(delayed('matched'))).await)

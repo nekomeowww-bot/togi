@@ -107,6 +107,38 @@ fn check_types_dumps_signatures_and_bindings() {
 }
 
 #[test]
+fn check_unreachable_arm_warns_but_passes() {
+  let dir = root("unreachable");
+  write(
+    &dir,
+    "main.tg",
+    "fn describe(flag: Bool) -> String = match flag {\n  true => 'on'\n  false => 'off'\n  _ => 'other'\n}\n\nconsole.log(describe(true))\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["main.tg"]);
+  assert_eq!(status, 0, "a warning must not fail check: {stderr}");
+  assert!(
+    stderr.contains("togi/unreachable-arm"),
+    "stderr must name the unreachable arm: {stderr}"
+  );
+}
+
+#[test]
+fn check_non_exhaustive_match_fails() {
+  let dir = root("nonexhaustive");
+  write(
+    &dir,
+    "main.tg",
+    "enum Shape {\n  Circle(radius: Number),\n  Empty,\n}\n\nfn area(shape: Shape) -> Number = match shape {\n  Circle(radius) => radius\n}\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["main.tg"]);
+  assert_eq!(status, 1, "a non-exhaustive match must exit 1: {stderr}");
+  assert!(
+    stderr.contains("togi/non-exhaustive-match: non-exhaustive match: missing `Empty`"),
+    "stderr must name the missing pattern: {stderr}"
+  );
+}
+
+#[test]
 fn check_single_file_sees_imported_modules() {
   let dir = root("imports");
   write(
