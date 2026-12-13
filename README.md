@@ -1,6 +1,6 @@
 # togi
 
-togi (研ぎ) is a programming language that compiles to `.js` with `.d.ts` declarations, interoperating with JavaScript and TypeScript. Source files use the `.tg` and `.tgx` extensions. The compiler is implemented in Rust; the JavaScript standard library lives in [`packages/std`](./packages/std).
+togi (研ぎ) is a programming language that compiles to `.js`, interoperating with JavaScript. TypeScript declaration (`.d.ts`) output is planned (ADR-0001) but is not emitted yet. Source files use the `.tg` and `.tgx` extensions. The compiler is implemented in Rust; the JavaScript standard library lives in [`packages/std`](./packages/std).
 
 ## togi vs sumu
 
