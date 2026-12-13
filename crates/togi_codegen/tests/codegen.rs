@@ -528,6 +528,8 @@ fn meaning_fix_diagnostics_carry_machine_applicable_fixes() {
     &["togi/new-constructor"],
     "let id = UserId('u-1')",
   );
+  check("missing_effects.tg", &["togi/missing-effects"], "with Js");
+  check("missing_await.tg", &["togi/missing-await"], "load().await");
 
   // The extensionless import lives in a package directory: the fix adds
   // `.tg` (the file that exists beside `main.tg`), and the rebuilt
@@ -613,6 +615,70 @@ fn brace_in_string_fix_compiles() {
   assert!(
     togi_codegen::emit_js(&db, package, file).code.is_some(),
     "brace_in_string.tg: applied fix must emit code"
+  );
+}
+
+/// Effect code checks in this round but does not emit: performing a
+/// non-native operation or a `handle` is `togi/unsupported` at
+/// codegen, while code whose only effects are `Js`/`Async` emits
+/// exactly as before.
+#[test]
+fn effect_codegen_unsupported() {
+  let path = Path::new("effects.tg");
+  let handled = "\
+effect Log {
+  fn log(message: String) -> ()
+}
+
+fn greet() -> String with Log {
+  log('hello')
+  'hi'
+}
+
+handle greet() {
+  log(message) => {
+    console.log(message)
+  }
+}
+";
+  let (db, package, file) = source_file(path, handled);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
+  assert!(
+    diagnostics.is_empty(),
+    "handled effect code must type-check cleanly, got:\n{}",
+    rendered(&diagnostics, "effects.tg", handled)
+  );
+  let codegen_diagnostics = togi_codegen::effect_codegen_diagnostics(&db, package, file);
+  assert!(
+    codegen_diagnostics
+      .iter()
+      .any(|diagnostic| diagnostic.code() == "togi/unsupported"
+        && diagnostic.message().contains("handle")),
+    "handle must be unsupported at codegen, got: {codegen_diagnostics:?}"
+  );
+  assert!(
+    togi_codegen::emit_js(&db, package, file).code.is_none(),
+    "handle must not emit code yet"
+  );
+
+  let plain = "\
+export fn shout() -> String with Js {
+  console.log('x')
+  'y'
+}
+";
+  let (db, package, file) = source_file(path, plain);
+  assert!(
+    togi_types::module_diagnostics(&db, package, file).is_empty(),
+    "Js-only code must type-check cleanly"
+  );
+  assert!(
+    togi_codegen::effect_codegen_diagnostics(&db, package, file).is_empty(),
+    "Js-only code has no codegen effect diagnostics"
+  );
+  assert!(
+    togi_codegen::emit_js(&db, package, file).code.is_some(),
+    "Js-only code must emit exactly as before"
   );
 }
 

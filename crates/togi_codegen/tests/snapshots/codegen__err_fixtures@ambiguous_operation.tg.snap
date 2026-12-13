@@ -1,0 +1,16 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "effect A {\n  fn ping() -> ()\n}\n\neffect B {\n  fn ping() -> ()\n}\n\nfn run() -> () with A = ping()\n"
+input_file: crates/togi_codegen/tests/fixtures/err/ambiguous_operation.tg
+---
+ambiguous_operation.tg:9:25 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/ambiguous-operation: ambiguous operation `ping`: it belongs to several effects in scope (A::ping, B::ping); qualify it
+  
+     7 │ }
+     8 │ 
+   > 9 │ fn run() -> () with A = ping()
+       │                         ^^^^
+    10 │ 
+  
+  i fix: qualify the operation as `A::ping`

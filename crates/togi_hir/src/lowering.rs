@@ -30,9 +30,12 @@ use togi_syntax::{
   AnyTogiArrayPatternElement,
   AnyTogiAttributeArgument,
   AnyTogiClosureParameters,
+  AnyTogiEffectOperation,
+  AnyTogiEffectTerm,
   AnyTogiElseBody,
   AnyTogiExpression,
   AnyTogiFunctionBody,
+  AnyTogiHandlerClause,
   AnyTogiIfCondition,
   AnyTogiImportSpecifiers,
   AnyTogiItem,
@@ -68,6 +71,10 @@ use crate::{
   BodySourceMap,
   BodyWithSourceMap,
   CallArg,
+  EffectAliasItem,
+  EffectItem,
+  EffectOperation,
+  EffectTermHir,
   EnumItem,
   EnumVariant,
   ExportAllItem,
@@ -78,6 +85,7 @@ use crate::{
   ExprId,
   FnItem,
   ForIterable,
+  HandlerClause,
   IfCondition,
   ImportBinding,
   ImportBindingKind,
@@ -141,6 +149,10 @@ pub fn module_item_tree_with_source_map(
         lower_enum_header(decl, id, &mut types, &mut diagnostics, &mut map),
       AnyTogiItem::TogiTypeAliasDeclaration(decl) =>
         lower_alias_header(decl, id, &mut types, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiEffectDeclaration(decl) =>
+        lower_effect_header(decl, id, &mut types, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiEffectAliasDeclaration(decl) =>
+        lower_effect_alias_header(decl, id, &mut types, &mut diagnostics, &mut map),
       AnyTogiItem::TogiImportDeclaration(decl) =>
         lower_import(decl, id, &mut diagnostics, &mut map),
       AnyTogiItem::TogiExportNamedDeclaration(decl) =>
@@ -161,17 +173,6 @@ pub fn module_item_tree_with_source_map(
         id,
         kind: "bogus items".to_owned(),
       }),
-      other => {
-        let kind = item_label(other);
-        diagnostics.push(Diagnostic::unsupported(
-          format!("not supported yet: {kind}"),
-          range,
-        ));
-        Item::Unsupported(UnsupportedItem {
-          id,
-          kind: kind.to_owned(),
-        })
-      },
     };
     items.push(lowered);
     item_maps.push(map);
@@ -286,6 +287,10 @@ pub fn module_exports(db: &dyn Db, package: Package, file: SourceFile) -> Module
 /// The per-module expansion tables of `module_exports`, built by
 /// fixpoint: a re-export may name a module later in the list, and
 /// `export *` chains may be long.
+#[allow(
+  clippy::too_many_lines,
+  reason = "one arm per item kind, each adding its exported names in both namespaces"
+)]
 fn expansion_tables(
   db: &dyn Db,
   package: Package,
@@ -316,6 +321,15 @@ fn expansion_tables(
           Item::Enum(item) if item.exported =>
             add(&mut next, ExportKind::Type, &item.name, &mut changed),
           Item::TypeAlias(item) if item.exported => {
+            add(&mut next, ExportKind::Type, &item.name, &mut changed);
+          },
+          Item::Effect(item) if item.exported => {
+            add(&mut next, ExportKind::Type, &item.name, &mut changed);
+            for operation in &item.operations {
+              add(&mut next, ExportKind::Value, &operation.name, &mut changed);
+            }
+          },
+          Item::EffectAlias(item) if item.exported => {
             add(&mut next, ExportKind::Type, &item.name, &mut changed);
           },
           Item::ExportDefault(_) => add(&mut next, ExportKind::Value, "default", &mut changed),
@@ -426,6 +440,15 @@ fn explicit_names_of(tree: &ModuleItemTree) -> BTreeSet<String> {
       Item::TypeAlias(item) if item.exported => {
         explicit.insert(item.name.clone());
       },
+      Item::Effect(item) if item.exported => {
+        explicit.insert(item.name.clone());
+        for operation in &item.operations {
+          explicit.insert(operation.name.clone());
+        }
+      },
+      Item::EffectAlias(item) if item.exported => {
+        explicit.insert(item.name.clone());
+      },
       Item::ExportDefault(_) => {
         explicit.insert("default".to_owned());
       },
@@ -472,6 +495,13 @@ fn ordered_export_names(
       Item::Struct(item) if item.exported => push(&item.name, out),
       Item::Enum(item) if item.exported => push(&item.name, out),
       Item::TypeAlias(item) if item.exported => push(&item.name, out),
+      Item::Effect(item) if item.exported => {
+        push(&item.name, out);
+        for operation in &item.operations {
+          push(&operation.name, out);
+        }
+      },
+      Item::EffectAlias(item) if item.exported => push(&item.name, out),
       Item::ExportDefault(_) => push("default", out),
       Item::ExportNamed(item) =>
         for specifier in &item.specifiers {
@@ -568,6 +598,17 @@ fn local_export_kind(tree: &ModuleItemTree, name: &str) -> ExportKind {
       Item::Struct(item) => item.name == name,
       Item::Enum(item) => item.name == name,
       Item::TypeAlias(item) => item.name == name,
+      Item::Effect(item) => {
+        if item
+          .operations
+          .iter()
+          .any(|operation| operation.name == name)
+        {
+          return ExportKind::Value;
+        }
+        item.name == name
+      },
+      Item::EffectAlias(item) => item.name == name,
       Item::Function(item) if item.name == name => return ExportKind::Value,
       _ => false,
     };
@@ -995,6 +1036,7 @@ struct Signature {
   generic_params: Vec<String>,
   generic_ranges: Vec<TextRange>,
   return_type: Option<TypeId>,
+  effects: Option<Vec<EffectTermHir>>,
 }
 
 fn lower_fn_header(
@@ -1029,11 +1071,19 @@ fn lower_fn_header(
     ));
   }
   if let Some(effects) = decl.effects() {
-    diagnostics.push(Diagnostic::unsupported(
-      "not supported yet: effect rows (with …)",
-      effects.range(),
-    ));
+    map.effects = Some(effects.range());
   }
+  // The missing-effects fix inserts after the return type when one is
+  // written, else after the parameter list.
+  map.signature_tail = Some(decl.return_type().map_or_else(
+    || {
+      decl
+        .parameters()
+        .ok()
+        .map_or(map.range, |params| params.range())
+    },
+    |ret| ret.range(),
+  ));
   if let Some(contracts) = decl.contracts() {
     diagnostics.push(Diagnostic::unsupported(
       "not supported yet: contracts (requires/ensures)",
@@ -1049,6 +1099,7 @@ fn lower_fn_header(
   let signature = lower_signature_parts(
     decl.parameters().ok(),
     decl.return_type(),
+    decl.effects(),
     decl.type_parameters(),
     types,
   );
@@ -1061,6 +1112,7 @@ fn lower_fn_header(
     params: signature.params,
     exported: decl.export_token().is_some(),
     return_type: signature.return_type,
+    effects: signature.effects,
     generic_params: signature.generic_params,
   })
 }
@@ -1200,6 +1252,109 @@ fn lower_alias_header(
     exported: decl.export_token().is_some(),
     generic_params,
     ty,
+  })
+}
+
+fn lower_effect_header(
+  decl: &togi_syntax::TogiEffectDeclaration,
+  id: ItemId,
+  types: &mut TypeBuilder,
+  diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
+) -> Item {
+  map.name = decl.name().ok().map(|name| name_range(&name));
+  if let Some(attributes) = decl.attributes() {
+    diagnostics.push(Diagnostic::unsupported(
+      "not supported yet: attributes",
+      attributes.range(),
+    ));
+  }
+  let Ok(name_node) = decl.name() else {
+    return Item::Unsupported(UnsupportedItem {
+      id,
+      kind: "bogus items".to_owned(),
+    });
+  };
+  let (generic_params, generic_ranges) = lower_generic_params(decl.type_parameters());
+  map.generic_params = generic_ranges;
+  let mut operations = Vec::new();
+  // Manual child scan, not the generated list accessor: mutated CST
+  // can leave the list slot holding a non-list node, and accessors
+  // panic there (the robustness property forbids panics).
+  let operation_nodes: Vec<_> = decl
+    .syntax()
+    .children()
+    .find(|child| child.kind() == togi_syntax::TogiSyntaxKind::TOGI_EFFECT_OPERATION_LIST)
+    .map_or_else(Vec::new, |list| list.children().collect());
+  for operation_node in &operation_nodes {
+    let Some(operation) = AnyTogiEffectOperation::cast(operation_node.clone()) else {
+      continue;
+    };
+    let (ctl, name, parameters, return_type) = match &operation {
+      AnyTogiEffectOperation::TogiEffectFnOperation(op) => (
+        false,
+        op.name().ok(),
+        op.parameters().ok(),
+        op.return_type(),
+      ),
+      AnyTogiEffectOperation::TogiEffectCtlOperation(op) =>
+        (true, op.name().ok(), op.parameters().ok(), op.return_type()),
+    };
+    let (params, _) = parameters.map_or_else(
+      || (Vec::new(), Vec::new()),
+      |parameters| lower_params(&parameters, types),
+    );
+    let return_type = return_type
+      .and_then(|ret| ret.ty().ok())
+      .map(|ty| types.lower_type(&ty));
+    operations.push(EffectOperation {
+      name: name.map_or_else(String::new, |name| name_text(&name)),
+      ctl,
+      params,
+      return_type,
+    });
+  }
+  Item::Effect(EffectItem {
+    id,
+    name: name_text(&name_node),
+    exported: decl.export_token().is_some(),
+    generic_params,
+    operations,
+  })
+}
+
+fn lower_effect_alias_header(
+  decl: &togi_syntax::TogiEffectAliasDeclaration,
+  id: ItemId,
+  types: &mut TypeBuilder,
+  diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
+) -> Item {
+  map.name = decl.name().ok().map(|name| name_range(&name));
+  if let Some(attributes) = decl.attributes() {
+    diagnostics.push(Diagnostic::unsupported(
+      "not supported yet: attributes",
+      attributes.range(),
+    ));
+  }
+  let Ok(name_node) = decl.name() else {
+    return Item::Unsupported(UnsupportedItem {
+      id,
+      kind: "bogus items".to_owned(),
+    });
+  };
+  let (generic_params, generic_ranges) = lower_generic_params(decl.type_parameters());
+  map.generic_params = generic_ranges;
+  let effects = decl
+    .effects()
+    .ok()
+    .map_or_else(Vec::new, |term| lower_effect_terms(&term, types));
+  Item::EffectAlias(EffectAliasItem {
+    id,
+    name: name_text(&name_node),
+    exported: decl.export_token().is_some(),
+    generic_params,
+    effects,
   })
 }
 
@@ -1348,6 +1503,7 @@ fn lower_export_default(
 fn lower_signature_parts(
   parameters: Option<TogiParameters>,
   return_type: Option<togi_syntax::TogiReturnType>,
+  effects: Option<togi_syntax::TogiEffectRow>,
   type_parameters: Option<TogiTypeParameters>,
   types: &mut TypeBuilder,
 ) -> Signature {
@@ -1358,6 +1514,9 @@ fn lower_signature_parts(
   let return_type = return_type
     .and_then(|ret| ret.ty().ok())
     .map(|ty| types.lower_type(&ty));
+  let effects = effects
+    .and_then(|row| row.effects().ok())
+    .map(|term| lower_effect_terms(&term, types));
   let (generic_params, generic_ranges) = lower_generic_params(type_parameters);
   Signature {
     params,
@@ -1365,6 +1524,44 @@ fn lower_signature_parts(
     generic_params,
     generic_ranges,
     return_type,
+    effects,
+  }
+}
+
+/// Lowers an effect sum (`Async + State<String> + e`) into flat terms.
+fn lower_effect_terms(term: &AnyTogiEffectTerm, types: &mut TypeBuilder) -> Vec<EffectTermHir> {
+  match term {
+    AnyTogiEffectTerm::TogiEffect(effect) => {
+      let name = effect
+        .name()
+        .ok()
+        .map_or_else(String::new, |name| name_text(&name));
+      let mut args = Vec::new();
+      if let Some(arguments) = effect.type_arguments() {
+        // Manual scan (see `lower_effect_header`): no panicking slot.
+        for child in arguments.syntax().children() {
+          if child.kind() != togi_syntax::TogiSyntaxKind::TOGI_TYPE_ARGUMENT_LIST {
+            continue;
+          }
+          for arg_node in child.children() {
+            if let Some(argument) = AnyTogiType::cast(arg_node) {
+              args.push(types.lower_type(&argument));
+            }
+          }
+        }
+      }
+      vec![EffectTermHir { name, args }]
+    },
+    AnyTogiEffectTerm::TogiEffectSum(sum) => {
+      let mut terms = Vec::new();
+      if let Ok(left) = sum.left() {
+        terms.extend(lower_effect_terms(&left, types));
+      }
+      if let Ok(right) = sum.right() {
+        terms.extend(lower_effect_terms(&right, types));
+      }
+      terms
+    },
   }
 }
 
@@ -1661,12 +1858,6 @@ impl TypeBuilder {
         Err(_) => self.push_unsupported("bogus types".to_owned(), range),
       },
       AnyTogiType::TogiFunctionType(function) => {
-        if let Some(effects) = function.effects() {
-          self.diagnostics.push(Diagnostic::unsupported(
-            "not supported yet: effect rows in function types",
-            effects.range(),
-          ));
-        }
         let mut params = Vec::new();
         if let Ok(parameters) = function.parameters() {
           let list = parameters.items();
@@ -1678,7 +1869,18 @@ impl TypeBuilder {
           .return_type()
           .and_then(|ret| ret.ty().ok())
           .map(|ty| self.lower_type(&ty));
-        self.push(Type::Function { params, ret }, range)
+        let effects = function
+          .effects()
+          .and_then(|row| row.effects().ok())
+          .map_or_else(Vec::new, |term| lower_effect_terms(&term, self));
+        self.push(
+          Type::Function {
+            params,
+            ret,
+            effects,
+          },
+          range,
+        )
       },
       AnyTogiType::TogiUnionType(union) => {
         let mut types = Vec::new();
@@ -1754,6 +1956,7 @@ impl BodyBuilder {
         params: signature.params,
         generic_params: signature.generic_params,
         return_type: signature.return_type,
+        effects: signature.effects,
         statements,
         tail,
         exprs: self.exprs,
@@ -1781,6 +1984,7 @@ impl BodyBuilder {
     let signature = lower_signature_parts(
       decl.parameters().ok(),
       decl.return_type(),
+      decl.effects(),
       decl.type_parameters(),
       &mut self.types,
     );
@@ -2027,6 +2231,10 @@ impl BodyBuilder {
       .return_type()
       .and_then(|ret| ret.ty().ok())
       .map(|ty| self.types.lower_type(&ty));
+    let effects = decl
+      .effects()
+      .and_then(|row| row.effects().ok())
+      .map(|term| lower_effect_terms(&term, &mut self.types));
     let syntax_params = syntax_parameters(decl.parameters().ok());
     let param_lets = self.param_pattern_lets(&syntax_params, &mut params);
     self.fn_depth += 1;
@@ -2050,6 +2258,7 @@ impl BodyBuilder {
       Expr::Closure {
         params,
         return_type,
+        effects,
         body,
       },
       range,
@@ -2710,6 +2919,56 @@ impl BodyBuilder {
     self.push_expr(Expr::Match { subject, arms }, range)
   }
 
+  fn lower_handle(
+    &mut self,
+    handle: &togi_syntax::TogiHandleExpression,
+    range: TextRange,
+  ) -> ExprId {
+    let expr = self.lower_required_expr(handle.expression().ok(), range);
+    let mut clauses = Vec::new();
+    // Manual child scan (see `lower_effect_header`): the generated
+    // list accessor panics on a mutated CST whose list slot holds a
+    // non-list node.
+    let clause_nodes: Vec<_> = handle
+      .syntax()
+      .children()
+      .find(|child| child.kind() == togi_syntax::TogiSyntaxKind::TOGI_HANDLER_CLAUSE_LIST)
+      .map_or_else(Vec::new, |list| list.children().collect());
+    for clause_node in &clause_nodes {
+      let Some(clause) = AnyTogiHandlerClause::cast(clause_node.clone()) else {
+        continue;
+      };
+      let (params, body_node, op_name) = match &clause {
+        AnyTogiHandlerClause::TogiOperationClause(clause) => (
+          clause.parameters().ok(),
+          clause.body().ok(),
+          Some(
+            clause
+              .name()
+              .ok()
+              .map_or_else(String::new, |name| name_text(&name)),
+          ),
+        ),
+        AnyTogiHandlerClause::TogiReturnClause(clause) =>
+          (clause.parameters().ok(), clause.body().ok(), None),
+      };
+      let (params, _) = params.map_or_else(
+        || (Vec::new(), Vec::new()),
+        |parameters| lower_params(&parameters, &mut self.types),
+      );
+      let body = match body_node {
+        Some(AnyTogiArmBody::TogiBlockExpression(block)) => self.lower_block_expr(&block),
+        Some(AnyTogiArmBody::AnyTogiExpression(body_expr)) => self.lower_expr(&body_expr),
+        None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
+      };
+      clauses.push(match op_name {
+        Some(name) => HandlerClause::Operation { name, params, body },
+        None => HandlerClause::Return { params, body },
+      });
+    }
+    self.push_expr(Expr::Handle { expr, clauses }, range)
+  }
+
   fn lower_if(&mut self, if_expr: &togi_syntax::TogiIfExpression, range: TextRange) -> ExprId {
     let condition = match if_expr.condition().ok() {
       Some(condition) => self.lower_condition(&condition),
@@ -2737,6 +2996,10 @@ impl BodyBuilder {
     )
   }
 
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per expression kind, each lowering into the arena"
+  )]
   fn lower_expr(&mut self, expr: &AnyTogiExpression) -> ExprId {
     let range = expr.range();
     match expr {
@@ -2808,6 +3071,7 @@ impl BodyBuilder {
         None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
       },
       AnyTogiExpression::TogiCallExpression(call) => self.lower_call(call, range, None),
+      AnyTogiExpression::TogiHandleExpression(handle) => self.lower_handle(handle, range),
       AnyTogiExpression::TogiMatchExpression(match_expr) => self.lower_match(match_expr, range),
       AnyTogiExpression::TogiTryExpression(try_expr) => {
         let argument = self.lower_required_expr(try_expr.argument().ok(), range);
@@ -2984,6 +3248,7 @@ impl BodyBuilder {
           pattern_text: None,
         }],
         return_type: None,
+        effects: None,
         body: call_id,
       },
       range,
@@ -3153,6 +3418,7 @@ impl BodyBuilder {
       Expr::Closure {
         params,
         return_type: None,
+        effects: None,
         body,
       },
       range,
@@ -3666,30 +3932,6 @@ fn decode_hex_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, digit
     .ok()
     .and_then(char::from_u32)
     .unwrap_or('\u{fffd}')
-}
-
-const fn item_label(item: &AnyTogiItem) -> &'static str {
-  match item {
-    AnyTogiItem::TogiImportDeclaration(_) => "import declarations",
-    AnyTogiItem::TogiExportNamedDeclaration(_) => "export declarations",
-    AnyTogiItem::TogiExportAllDeclaration(_) => "export * declarations",
-    AnyTogiItem::TogiExportDefaultDeclaration(_) => "export default declarations",
-    AnyTogiItem::TogiFnDeclaration(_) => "fn declarations",
-    AnyTogiItem::TogiStructDeclaration(_) => "struct declarations",
-    AnyTogiItem::TogiEnumDeclaration(_) => "enum declarations",
-    AnyTogiItem::TogiTypeAliasDeclaration(_) => "type alias declarations",
-    AnyTogiItem::TogiAssignmentStatement(_) => "assignment statements",
-    AnyTogiItem::TogiForStatement(_) => "for statements",
-    AnyTogiItem::TogiWhileStatement(_) => "while statements",
-    AnyTogiItem::TogiReturnStatement(_) => "return statements",
-    AnyTogiItem::TogiBreakStatement(_) => "break statements",
-    AnyTogiItem::TogiContinueStatement(_) => "continue statements",
-    AnyTogiItem::TogiEffectDeclaration(_) => "effect declarations",
-    AnyTogiItem::TogiEffectAliasDeclaration(_) => "effect alias declarations",
-    AnyTogiItem::TogiLetStatement(_)
-    | AnyTogiItem::TogiExpressionStatement(_)
-    | AnyTogiItem::TogiBogusItem(_) => "bogus items",
-  }
 }
 
 const fn statement_label(stmt: &AnyTogiStatement) -> &'static str {

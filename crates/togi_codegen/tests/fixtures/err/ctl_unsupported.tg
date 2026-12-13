@@ -1,0 +1,5 @@
+effect Abort {
+  ctl abort(reason: String) -> Never
+}
+
+fn run() -> Never = abort('empty cart')

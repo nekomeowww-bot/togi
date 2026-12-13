@@ -255,6 +255,28 @@ fn report_diagnostics(
   any
 }
 
+/// Prints the codegen-stage effect diagnostics of every file (in path
+/// order) and reports whether any exist. Builds run this after the
+/// type gate: `handle`/operation code checks cleanly but cannot be
+/// emitted yet, so `check` (types only) passes it and `build` fails
+/// here with `togi/unsupported`.
+fn report_effect_diagnostics(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+) -> bool {
+  let mut any = false;
+  for (disk, file) in files.iter().zip(file_ids) {
+    let diagnostics = togi_codegen::effect_codegen_diagnostics(db, package, *file);
+    any |= !diagnostics.is_empty();
+    for diagnostic in &diagnostics {
+      eprint!("{}", diagnostic.render(&disk.rel, &disk.text));
+    }
+  }
+  any
+}
+
 fn write_output(path: &Path, contents: &str) -> Result<(), std::io::Error> {
   if let Some(parent) = path.parent() {
     fs::create_dir_all(parent)?;
@@ -302,7 +324,9 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>) -> ExitCode {
   let out_root = out_dir.map_or_else(|| dir.join("dist"), Path::to_path_buf);
   // Nothing is written while any diagnostic exists anywhere in the
   // package; the stale outputs of an earlier build are deleted instead.
-  if report_diagnostics(&db, package, &files, &file_ids) {
+  if report_diagnostics(&db, package, &files, &file_ids)
+    || report_effect_diagnostics(&db, package, &files, &file_ids)
+  {
     for disk in &files {
       let rel_path = Path::new(&disk.rel);
       for stale in [
@@ -524,7 +548,9 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
   let map_path = out_dir.join(format!("{stem}.js.map"));
   // Nothing is written while any diagnostic exists; the stale outputs of
   // an earlier build are deleted instead.
-  if report_diagnostics(&db, package, &sorted_files, &sorted_ids) {
+  if report_diagnostics(&db, package, &sorted_files, &sorted_ids)
+    || report_effect_diagnostics(&db, package, &sorted_files, &sorted_ids)
+  {
     for stale in [&js_path, &map_path] {
       if let Err(error) = remove_stale_output(stale) {
         eprintln!(

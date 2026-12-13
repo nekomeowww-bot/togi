@@ -12,15 +12,18 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_effect_comma_alias.tg
       2: EFFECT_KW@0..7 "effect" [] [Whitespace(" ")]
       3: TOGI_NAME@7..11
         0: IDENT@7..11 "App" [] [Whitespace(" ")]
-      4: EQ@11..13 "=" [] [Whitespace(" ")]
-      5: TOGI_EFFECT_SUM@13..23
+      4: (empty)
+      5: EQ@11..13 "=" [] [Whitespace(" ")]
+      6: TOGI_EFFECT_SUM@13..23
         0: TOGI_EFFECT@13..18
           0: TOGI_NAME@13..18
             0: IDENT@13..18 "Async" [] []
+          1: (empty)
         1: PLUS@18..20 "," [] [Whitespace(" ")]
         2: TOGI_EFFECT@20..23
           0: TOGI_NAME@20..23
             0: IDENT@20..23 "Log" [] []
+          1: (empty)
   2: EOF@23..24 "" [Newline("\n")] []
 
 ## Diagnostics

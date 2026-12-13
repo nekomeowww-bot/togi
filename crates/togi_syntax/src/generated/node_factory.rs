@@ -291,10 +291,30 @@ pub fn togi_do_expression(do_token: SyntaxToken, body: TogiBlockExpression) -> T
     ],
   ))
 }
-pub fn togi_effect(name: TogiName) -> TogiEffect {
-  TogiEffect::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_EFFECT, [
-    Some(SyntaxElement::Node(name.into_syntax())),
-  ]))
+pub fn togi_effect(name: TogiName) -> TogiEffectBuilder {
+  TogiEffectBuilder {
+    name,
+    type_arguments: None,
+  }
+}
+pub struct TogiEffectBuilder {
+  name: TogiName,
+  type_arguments: Option<TogiTypeArguments>,
+}
+impl TogiEffectBuilder {
+  pub fn with_type_arguments(mut self, type_arguments: TogiTypeArguments) -> Self {
+    self.type_arguments = Some(type_arguments);
+    self
+  }
+
+  pub fn build(self) -> TogiEffect {
+    TogiEffect::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_EFFECT, [
+      Some(SyntaxElement::Node(self.name.into_syntax())),
+      self
+        .type_arguments
+        .map(|token| SyntaxElement::Node(token.into_syntax())),
+    ]))
+  }
 }
 pub fn togi_effect_alias_declaration(
   effect_token: SyntaxToken,
@@ -309,6 +329,7 @@ pub fn togi_effect_alias_declaration(
     effects,
     attributes: None,
     export_token: None,
+    type_parameters: None,
   }
 }
 pub struct TogiEffectAliasDeclarationBuilder {
@@ -318,6 +339,7 @@ pub struct TogiEffectAliasDeclarationBuilder {
   effects: AnyTogiEffectTerm,
   attributes: Option<TogiAttributes>,
   export_token: Option<SyntaxToken>,
+  type_parameters: Option<TogiTypeParameters>,
 }
 impl TogiEffectAliasDeclarationBuilder {
   pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
@@ -327,6 +349,11 @@ impl TogiEffectAliasDeclarationBuilder {
 
   pub fn with_export_token(mut self, export_token: SyntaxToken) -> Self {
     self.export_token = Some(export_token);
+    self
+  }
+
+  pub fn with_type_parameters(mut self, type_parameters: TogiTypeParameters) -> Self {
+    self.type_parameters = Some(type_parameters);
     self
   }
 
@@ -340,6 +367,9 @@ impl TogiEffectAliasDeclarationBuilder {
         self.export_token.map(|token| SyntaxElement::Token(token)),
         Some(SyntaxElement::Token(self.effect_token)),
         Some(SyntaxElement::Node(self.name.into_syntax())),
+        self
+          .type_parameters
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
         Some(SyntaxElement::Token(self.eq_token)),
         Some(SyntaxElement::Node(self.effects.into_syntax())),
       ],
@@ -399,6 +429,7 @@ pub fn togi_effect_declaration(
     r_curly_token,
     attributes: None,
     export_token: None,
+    type_parameters: None,
   }
 }
 pub struct TogiEffectDeclarationBuilder {
@@ -409,6 +440,7 @@ pub struct TogiEffectDeclarationBuilder {
   r_curly_token: SyntaxToken,
   attributes: Option<TogiAttributes>,
   export_token: Option<SyntaxToken>,
+  type_parameters: Option<TogiTypeParameters>,
 }
 impl TogiEffectDeclarationBuilder {
   pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
@@ -418,6 +450,11 @@ impl TogiEffectDeclarationBuilder {
 
   pub fn with_export_token(mut self, export_token: SyntaxToken) -> Self {
     self.export_token = Some(export_token);
+    self
+  }
+
+  pub fn with_type_parameters(mut self, type_parameters: TogiTypeParameters) -> Self {
+    self.type_parameters = Some(type_parameters);
     self
   }
 
@@ -431,6 +468,9 @@ impl TogiEffectDeclarationBuilder {
         self.export_token.map(|token| SyntaxElement::Token(token)),
         Some(SyntaxElement::Token(self.effect_token)),
         Some(SyntaxElement::Node(self.name.into_syntax())),
+        self
+          .type_parameters
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
         Some(SyntaxElement::Token(self.l_curly_token)),
         Some(SyntaxElement::Node(self.operations.into_syntax())),
         Some(SyntaxElement::Token(self.r_curly_token)),

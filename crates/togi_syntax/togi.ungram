@@ -194,7 +194,9 @@ AnyTogiEffectTerm =
   TogiEffect
   | TogiEffectSum
 
-TogiEffect = name: TogiName
+TogiEffect =
+  name: TogiName
+  type_arguments: TogiTypeArguments?
 
 // requires expr / ensures expr clauses between signature and body (ADR-0029)
 TogiContractClauses = items: TogiContractClauseList
@@ -330,11 +332,13 @@ TogiTypeAliasDeclaration =
 // Effects and handlers (ADR-0016, ADR-0007)
 
 // effect Log { fn log(message: String) -> () }
+// effect State<S> { fn get() -> S }  (ADR-0016: effects may be generic)
 TogiEffectDeclaration =
   attributes: TogiAttributes?
   'export'?
   'effect'
   name: TogiName
+  type_parameters: TogiTypeParameters?
   '{'
   operations: TogiEffectOperationList
   '}'
@@ -365,6 +369,7 @@ TogiEffectAliasDeclaration =
   'export'?
   'effect'
   name: TogiName
+  type_parameters: TogiTypeParameters?
   '='
   effects: AnyTogiEffectTerm
 

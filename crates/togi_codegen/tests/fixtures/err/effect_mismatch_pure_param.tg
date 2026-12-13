@@ -1,0 +1,10 @@
+effect Log {
+  fn log(message: String) -> ()
+}
+
+fn pure(action: fn() -> String) -> String = action()
+
+fn caller() -> String = pure(() => {
+  log('x')
+  'y'
+})

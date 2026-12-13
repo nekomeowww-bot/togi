@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use togi_db::{
+  AMBIGUOUS_OPERATION_CODE,
   ASSIGN_TO_IMMUTABLE_CODE,
   CONSTRUCTOR_SPREAD_CODE,
   DUPLICATE_ITEM_CODE,
@@ -218,6 +219,8 @@ pub fn resolve_module(db: &dyn Db, package: Package, file: SourceFile) -> Module
   for item in &tree.items {
     let mut scope = declared_types.clone();
     scope.extend(BUILTIN_TYPES.iter().map(|name| (*name).to_owned()));
+    scope.insert("Async".to_owned());
+    scope.insert("Js".to_owned());
     match item {
       Item::Function(item) => {
         scope.extend(item.generic_params.iter().cloned());
@@ -257,6 +260,60 @@ pub fn resolve_module(db: &dyn Db, package: Package, file: SourceFile) -> Module
             0,
           );
         }
+        if let Some(effects) = &item.effects {
+          let item_map = map.item(item.id);
+          let row_range = item_map.effects.or(item_map.name).unwrap_or(item_map.range);
+          walk_effect_terms(
+            &tree.types,
+            &map.type_ranges,
+            effects,
+            &scope,
+            &mut diagnostics,
+            0,
+            row_range,
+          );
+        }
+      },
+      Item::Effect(item) => {
+        scope.extend(item.generic_params.iter().cloned());
+        for operation in &item.operations {
+          for param in &operation.params {
+            if let Some(ty) = param.ty {
+              walk_type(
+                &tree.types,
+                &map.type_ranges,
+                ty,
+                &scope,
+                &mut diagnostics,
+                0,
+              );
+            }
+          }
+          if let Some(ty) = operation.return_type {
+            walk_type(
+              &tree.types,
+              &map.type_ranges,
+              ty,
+              &scope,
+              &mut diagnostics,
+              0,
+            );
+          }
+        }
+      },
+      Item::EffectAlias(item) => {
+        scope.extend(item.generic_params.iter().cloned());
+        let item_map = map.item(item.id);
+        let row_range = item_map.name.unwrap_or(item_map.range);
+        walk_effect_terms(
+          &tree.types,
+          &map.type_ranges,
+          &item.effects,
+          &scope,
+          &mut diagnostics,
+          0,
+          row_range,
+        );
       },
       Item::Struct(item) => {
         scope.extend(item.generic_params.iter().cloned());
@@ -488,6 +545,13 @@ fn explicit_export_names(
       Item::Struct(item) if item.exported => export_name(&item.name, name_range),
       Item::Enum(item) if item.exported => export_name(&item.name, name_range),
       Item::TypeAlias(item) if item.exported => export_name(&item.name, name_range),
+      Item::Effect(item) if item.exported => {
+        export_name(&item.name, name_range);
+        for operation in &item.operations {
+          export_name(&operation.name, name_range);
+        }
+      },
+      Item::EffectAlias(item) if item.exported => export_name(&item.name, name_range),
       Item::ExportNamed(item) =>
         for (specifier, range) in item.specifiers.iter().zip(&item_map.specifiers) {
           export_name(specifier.exported(), *range);
@@ -815,6 +879,12 @@ fn declared_type_names(tree: &ModuleItemTree) -> BTreeSet<String> {
       Item::TypeAlias(item) => {
         names.insert(item.name.clone());
       },
+      Item::Effect(item) => {
+        names.insert(item.name.clone());
+      },
+      Item::EffectAlias(item) => {
+        names.insert(item.name.clone());
+      },
       Item::Import(item) =>
         for binding in &item.bindings {
           names.insert(binding.local.clone());
@@ -869,6 +939,10 @@ fn check_keyed(
 /// type and once as a value (`struct Number` next to a JS-global `Number`
 /// use, or a `fn` sharing a struct's name) is not a duplicate; an import
 /// binding duplicates in both namespaces but is reported only once.
+#[allow(
+  clippy::too_many_lines,
+  reason = "one duplicate check per item kind, per namespace"
+)]
 fn duplicate_diagnostics(
   tree: &ModuleItemTree,
   map: &crate::ModuleItemTreeSourceMap,
@@ -952,6 +1026,26 @@ fn duplicate_diagnostics(
           &mut reported,
         );
       },
+      Item::Effect(item) => {
+        check_keyed(
+          &mut type_first,
+          &item.name,
+          &item.name,
+          item_map.name.unwrap_or(fallback),
+          &mut diagnostics,
+          &mut reported,
+        );
+      },
+      Item::EffectAlias(item) => {
+        check_keyed(
+          &mut type_first,
+          &item.name,
+          &item.name,
+          item_map.name.unwrap_or(fallback),
+          &mut diagnostics,
+          &mut reported,
+        );
+      },
       Item::TopLevel(_)
       | Item::ExportNamed(_)
       | Item::ExportAll(_)
@@ -1015,18 +1109,76 @@ fn walk_type(
       for field in fields {
         walk_type(types, ranges, field.ty, scope, diagnostics, depth + 1);
       },
-    Type::Function { params, ret } => {
+    Type::Function {
+      params,
+      ret,
+      effects,
+    } => {
       for param in params {
         walk_type(types, ranges, *param, scope, diagnostics, depth + 1);
       }
       if let Some(ret) = ret {
         walk_type(types, ranges, *ret, scope, diagnostics, depth + 1);
       }
+      walk_effect_terms(types, ranges, effects, scope, diagnostics, depth + 1, range);
     },
     Type::Refined(inner) => {
       walk_type(types, ranges, *inner, scope, diagnostics, depth + 1);
     },
     Type::Literal(_) | Type::Unsupported { .. } => {},
+  }
+}
+
+/// Checks the effect terms of a row (`with Log + State<String> + e`)
+/// against `scope` (which includes the native `Async`/`Js` and the
+/// enclosing item's generic parameters): a lowercase term must be a
+/// declared effect variable, any other term an effect or alias in
+/// scope. The term's type arguments are walked like any nested type.
+/// Diagnostics point at the type's range (the function type, row or
+/// item being walked carries no per-term range in HIR).
+#[allow(
+  clippy::too_many_arguments,
+  reason = "mirrors walk_type's diagnostic sink"
+)]
+fn walk_effect_terms(
+  types: &[Type],
+  ranges: &[TextRange],
+  terms: &[crate::EffectTermHir],
+  scope: &BTreeSet<String>,
+  diagnostics: &mut Vec<Diagnostic>,
+  depth: usize,
+  range: TextRange,
+) {
+  if depth > MAX_DEPTH {
+    return;
+  }
+  for term in terms {
+    let name = term.name.trim();
+    if name.is_empty() {
+      continue;
+    }
+    if name
+      .chars()
+      .next()
+      .is_some_and(|first| first.is_lowercase() || first == '_')
+    {
+      if !scope.contains(name) {
+        diagnostics.push(Diagnostic::new(
+          UNRESOLVED_TYPE_CODE,
+          unknown_message("effect variable", name, None),
+          range,
+        ));
+      }
+    } else if !scope.contains(name) {
+      diagnostics.push(Diagnostic::new(
+        UNRESOLVED_TYPE_CODE,
+        unknown_message("effect", name, did_you_mean(name, scope)),
+        range,
+      ));
+    }
+    for arg in &term.args {
+      walk_type(types, ranges, *arg, scope, diagnostics, depth + 1);
+    }
   }
 }
 
@@ -1192,6 +1344,15 @@ fn export_origin(
         return Some((module, exported.to_owned()));
       },
       Item::TypeAlias(item) if item.exported && item.name == exported => {
+        return Some((module, exported.to_owned()));
+      },
+      Item::Effect(item)
+        if item.exported
+          && (item.name == exported || item.operations.iter().any(|op| op.name == exported)) =>
+      {
+        return Some((module, exported.to_owned()));
+      },
+      Item::EffectAlias(item) if item.exported && item.name == exported => {
         return Some((module, exported.to_owned()));
       },
       Item::ExportDefault(_) if exported == "default" => {
@@ -1756,6 +1917,156 @@ enum BindingKind {
   ImportNamespace,
 }
 
+/// One effect whose operations are usable in a module, under a local
+/// name (its own, or an import alias).
+#[derive(Clone)]
+struct EffectEntry {
+  /// The name the effect is usable under here.
+  local_name: String,
+  /// The declaring module.
+  file: SourceFile,
+  /// The [`crate::Item::Effect`] item's index in that module.
+  item: u32,
+  /// The effect's declared name.
+  effect: String,
+  /// Whether the declaring effect is exported.
+  exported: bool,
+  /// Operations as `(name, ctl)` pairs, in declaration order.
+  operations: Vec<(String, bool)>,
+}
+
+impl EffectEntry {
+  /// The [`crate::OperationTarget`] for `operation` of this effect.
+  fn target(&self, operation: &str, ctl: bool, module_db: &dyn Db) -> crate::OperationTarget {
+    crate::OperationTarget {
+      effect: self.effect.clone(),
+      operation: operation.to_owned(),
+      module: self.file.path(module_db).to_owned(),
+      item: self.item,
+      exported: self.exported,
+      ctl,
+    }
+  }
+}
+
+/// The effects in scope for one module: its own declarations and the
+/// effects its imports bring in (traced to their origins).
+#[derive(Default)]
+struct EffectEnv {
+  entries: Vec<EffectEntry>,
+  /// Import bindings that name an operation directly (`import { log }`):
+  /// `(local name, effect entry, operation, ctl)`.
+  imported_operations: Vec<(String, EffectEntry, String, bool)>,
+}
+
+impl EffectEnv {
+  /// Every effect in scope providing operation `op`, deduplicated by
+  /// declaring item (the same effect under two local names is one).
+  fn candidates(&self, op: &str) -> Vec<EffectEntry> {
+    let mut out: Vec<EffectEntry> = Vec::new();
+    for entry in &self.entries {
+      if entry.operations.iter().any(|(name, _)| name == op)
+        && !out
+          .iter()
+          .any(|seen| seen.file == entry.file && seen.item == entry.item)
+      {
+        out.push(entry.clone());
+      }
+    }
+    out
+  }
+
+  /// The effect usable under `name`, if any.
+  fn by_local_name(&self, name: &str) -> Option<&EffectEntry> {
+    self.entries.iter().find(|entry| entry.local_name == name)
+  }
+}
+
+/// The effect entry for the `EffectItem` at `item` in `file`, usable
+/// under `local_name`.
+fn effect_entry_for(file: SourceFile, item: &crate::EffectItem, local_name: &str) -> EffectEntry {
+  EffectEntry {
+    local_name: local_name.to_owned(),
+    file,
+    item: u32::try_from(item.id.index()).unwrap_or(u32::MAX),
+    effect: item.name.clone(),
+    exported: item.exported,
+    operations: item
+      .operations
+      .iter()
+      .map(|op| (op.name.clone(), op.ctl))
+      .collect(),
+  }
+}
+
+/// The effect declaration `module` exports as `exported` (an effect
+/// name, or one of its operation names), traced to its origin.
+fn effect_origin_decl(
+  db: &dyn Db,
+  package: Package,
+  module: SourceFile,
+  exported: &str,
+) -> Option<EffectEntry> {
+  let (origin_file, origin_name) =
+    export_origin(db, package, module, exported, &mut BTreeSet::new())?;
+  let tree = module_item_tree(db, origin_file);
+  for item in &tree.items {
+    if let Item::Effect(item) = item
+      && (item.name == origin_name || item.operations.iter().any(|op| op.name == origin_name))
+    {
+      let entry = effect_entry_for(origin_file, item, exported);
+      return Some(entry);
+    }
+  }
+  None
+}
+
+/// The effects in scope in `file`: local declarations plus imported
+/// effects traced to their origins.
+fn effect_env(db: &dyn Db, package: Package, tree: &ModuleItemTree, file: SourceFile) -> EffectEnv {
+  let mut env = EffectEnv::default();
+  for item in &tree.items {
+    if let Item::Effect(item) = item {
+      env.entries.push(effect_entry_for(file, item, &item.name));
+    }
+  }
+  let from_path = file.path(db);
+  for item in &tree.items {
+    let Item::Import(import) = item else {
+      continue;
+    };
+    let Some(source) = import.source.as_deref() else {
+      continue;
+    };
+    let Some(target) = target_module(db, package, from_path, source) else {
+      continue;
+    };
+    for binding in &import.bindings {
+      if binding.kind == ImportBindingKind::Namespace {
+        continue;
+      }
+      if let Some(mut entry) = effect_origin_decl(db, package, target, &binding.imported) {
+        entry.local_name.clone_from(&binding.local);
+        if let Some((_, ctl)) = entry
+          .operations
+          .iter()
+          .find(|(op, _)| op == &binding.imported)
+        {
+          let ctl = *ctl;
+          env.imported_operations.push((
+            binding.local.clone(),
+            entry.clone(),
+            binding.imported.clone(),
+            ctl,
+          ));
+        }
+        env.entries.push(entry);
+      }
+    }
+  }
+  env
+}
+
 /// One visible binding.
 #[derive(Debug, Clone, Copy)]
 struct Binding {
@@ -1775,6 +2086,10 @@ struct Binding {
 /// the importing module's own item tree, the position-free item trees
 /// and export tables of the modules it imports constructors from, and
 /// this body's lowering — never on those modules' bodies.
+#[allow(
+  clippy::too_many_lines,
+  reason = "seeding the module scope, type scope and per-body resolver in one place"
+)]
 #[salsa::tracked(returns(clone))]
 pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemId) -> ResolvedBody {
   let with = function_body_with_source_map(db, file, item);
@@ -1785,6 +2100,7 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
   let from_path = file.path(db).to_owned();
 
   let (env, import_kinds) = ctor_env(db, package, &from_path, tree);
+  let effects = effect_env(db, package, tree, file);
 
   // Module-level value bindings are visible in every body regardless of
   // order: `fn` names and import locals.
@@ -1816,6 +2132,8 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
       | Item::Struct(_)
       | Item::Enum(_)
       | Item::TypeAlias(_)
+      | Item::Effect(_)
+      | Item::EffectAlias(_)
       | Item::TopLevel(_)
       | Item::ExportNamed(_)
       | Item::ExportAll(_)
@@ -1840,6 +2158,8 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
 
   let mut type_scope = declared_type_names(tree);
   type_scope.extend(BUILTIN_TYPES.iter().map(|name| (*name).to_owned()));
+  type_scope.insert("Async".to_owned());
+  type_scope.insert("Js".to_owned());
   type_scope.extend(body.generic_params.iter().cloned());
   // A method body also sees its receiver type's generic parameters.
   if let Some(Item::Function(fn_item)) = item.get(tree)
@@ -1856,6 +2176,7 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
     body,
     map,
     env: &env,
+    effects,
     scopes: vec![module_scope],
     type_scope,
     diagnostics: Vec::new(),
@@ -1937,6 +2258,7 @@ struct Resolver<'a> {
   body: &'a Body,
   map: &'a BodySourceMap,
   env: &'a CtorEnv,
+  effects: EffectEnv,
   scopes: Vec<BTreeMap<String, Binding>>,
   type_scope: BTreeSet<String>,
   diagnostics: Vec<Diagnostic>,
@@ -2096,6 +2418,49 @@ impl Resolver<'_> {
     self.diagnostics.push(diagnostic);
   }
 
+  /// Classifies a bare effect-operation name (see the call site in
+  /// `classify_name`), returning whether it classified one.
+  fn classify_operation_name(&mut self, id: ExprId, name: &str) -> bool {
+    let op_candidates = self.effects.candidates(name);
+    if op_candidates.is_empty() {
+      return false;
+    }
+    let entry = op_candidates[0].clone();
+    if let Some((_, ctl)) = entry.operations.iter().find(|(op, _)| op == name) {
+      let ctl = *ctl;
+      self.record_expr(
+        id,
+        ResolvedExpr::Operation(entry.target(name, ctl, self.db)),
+      );
+    }
+    if op_candidates.len() > 1 {
+      let listing = op_candidates
+        .iter()
+        .map(|candidate| format!("{}::{name}", candidate.local_name))
+        .collect::<Vec<_>>()
+        .join(", ");
+      let range = self.expr_range(id);
+      let qualified = format!("{}::{name}", entry.local_name);
+      self.diagnostics.push(
+        Diagnostic::new(
+          AMBIGUOUS_OPERATION_CODE,
+          format!(
+            "ambiguous operation `{name}`: it belongs to several effects in scope ({listing}); qualify it"
+          ),
+          range,
+        )
+        .with_fix(Fix {
+          message: format!("qualify the operation as `{qualified}`"),
+          edits: vec![TextEdit {
+            range,
+            replacement: qualified,
+          }],
+        }),
+      );
+    }
+    true
+  }
+
   /// Classifies a bare name: a lexical or module value binding wins
   /// (shadowing), then an imported/local struct, then a unique bare
   /// variant, then a JavaScript global; anything else is unresolved.
@@ -2104,6 +2469,21 @@ impl Resolver<'_> {
       return;
     }
     if self.lookup_lexical(name).is_some() {
+      return;
+    }
+    // An import naming an operation directly (`import { log } …`):
+    // classified like a bare operation of a local effect.
+    if let Some((_, entry, operation, ctl)) = self
+      .effects
+      .imported_operations
+      .iter()
+      .find(|(local, _, _, _)| local == name)
+    {
+      let (entry, operation, ctl) = (entry.clone(), operation.clone(), *ctl);
+      self.record_expr(
+        id,
+        ResolvedExpr::Operation(entry.target(&operation, ctl, self.db)),
+      );
       return;
     }
     match self.scopes.first().and_then(|scope| scope.get(name)) {
@@ -2154,6 +2534,13 @@ impl Resolver<'_> {
     };
     if let Some(kind) = never {
       self.record_expr(id, ResolvedExpr::Never(kind));
+      return;
+    }
+    // An effect operation (ADR-0016): a bare name provided by effects
+    // in scope. Two effects providing it make the bare call ambiguous
+    // (qualify it as `Effect::op`); the first candidate is recorded
+    // either way, and the diagnostic blocks emission.
+    if self.classify_operation_name(id, name) {
       return;
     }
     let candidates = self.env.variant_candidates(name);
@@ -2237,6 +2624,30 @@ impl Resolver<'_> {
     find_method_target(self.db, origin_file, &declared, method)
   }
 
+  /// The effect operation a qualified path denotes (`Log::log`, or
+  /// `namespace::Log::log` through a namespace import).
+  fn operation_target(&self, segments: &[String]) -> Option<crate::OperationTarget> {
+    match segments {
+      [effect, op] => {
+        if self.lookup_lexical(effect).is_some() {
+          return None;
+        }
+        let entry = self.effects.by_local_name(effect)?;
+        let (_, ctl) = entry.operations.iter().find(|(name, _)| name == op)?;
+        let ctl = *ctl;
+        Some(entry.target(op, ctl, self.db))
+      },
+      [namespace, effect, op] => {
+        let module = self.namespace_target(namespace)?;
+        let entry = effect_origin_decl(self.db, self.package, module, effect)?;
+        let (_, ctl) = entry.operations.iter().find(|(name, _)| name == op)?;
+        let ctl = *ctl;
+        Some(entry.target(op, ctl, self.db))
+      },
+      _ => None,
+    }
+  }
+
   fn classify_path(&mut self, id: ExprId, segments: &[String]) {
     if segments.len() == 2
       && segments[0] == "Number"
@@ -2247,6 +2658,8 @@ impl Resolver<'_> {
     }
     if let Some(target) = self.path_ctor_target(segments) {
       self.record_expr(id, ResolvedExpr::Constructor(target));
+    } else if let Some(target) = self.operation_target(segments) {
+      self.record_expr(id, ResolvedExpr::Operation(target));
     } else if let Some(target) = self.method_target(segments) {
       self.record_expr(id, ResolvedExpr::Method(target));
     } else if !segments
@@ -2843,6 +3256,10 @@ impl Resolver<'_> {
     }
   }
 
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per expression kind dispatching to its walker"
+  )]
   fn expr(&mut self, id: ExprId) {
     if self.depth > MAX_DEPTH {
       return;
@@ -2877,10 +3294,16 @@ impl Resolver<'_> {
       Expr::Closure {
         params,
         return_type,
+        effects,
         body,
       } => {
-        let (params, return_type, body) = (params.clone(), *return_type, *body);
-        self.closure_expr(id, &params, return_type, body);
+        let (params, return_type, body, effects) =
+          (params.clone(), *return_type, *body, effects.clone());
+        self.closure_expr(id, &params, return_type, effects.as_deref(), body);
+      },
+      Expr::Handle { expr, clauses } => {
+        let (expr, clauses) = (*expr, clauses.clone());
+        self.handle_expr(expr, &clauses);
       },
       Expr::Block { statements, tail } => {
         let statements = statements.clone();
@@ -3129,12 +3552,14 @@ impl Resolver<'_> {
           || self.env.imported_structs.contains_key(name)
           || is_js_global(name)
           || !self.env.variant_candidates(name).is_empty()
+          || !self.effects.candidates(name).is_empty()
       },
       Some(Expr::Path(segments)) =>
         !segments
           .first()
           .is_some_and(|first| self.env.failed_import_locals.contains(first))
           && (self.path_ctor_target(segments).is_some()
+            || self.operation_target(segments).is_some()
             || segments
               .first()
               .is_some_and(|first| self.namespace_target(first).is_some())),
@@ -3325,11 +3750,31 @@ impl Resolver<'_> {
     self.pop_scope();
   }
 
+  fn handle_expr(&mut self, expr: ExprId, clauses: &[crate::HandlerClause]) {
+    self.expr(expr);
+    for clause in clauses {
+      let (params, body) = match clause {
+        crate::HandlerClause::Operation { params, body, .. }
+        | crate::HandlerClause::Return { params, body } => (params, *body),
+      };
+      self.push_scope();
+      for param in params {
+        if let Some(ty) = param.ty {
+          self.resolve_type(ty);
+        }
+        self.bind_with_range(&param.name, param.mutable, None);
+      }
+      self.expr(body);
+      self.pop_scope();
+    }
+  }
+
   fn closure_expr(
     &mut self,
     id: ExprId,
     params: &[crate::Param],
     return_type: Option<TypeId>,
+    effects: Option<&[crate::EffectTermHir]>,
     body: ExprId,
   ) {
     for param in params {
@@ -3339,6 +3784,18 @@ impl Resolver<'_> {
     }
     if let Some(ty) = return_type {
       self.resolve_type(ty);
+    }
+    if let Some(effects) = effects {
+      let range = self.expr_range(id);
+      walk_effect_terms(
+        &self.body.types,
+        &self.map.type_ranges,
+        effects,
+        &self.type_scope,
+        &mut self.diagnostics,
+        0,
+        range,
+      );
     }
     self.closure_depth += 1;
     self.push_scope();

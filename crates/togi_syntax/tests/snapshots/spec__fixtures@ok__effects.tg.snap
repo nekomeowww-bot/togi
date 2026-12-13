@@ -12,8 +12,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/effects.tg
       2: EFFECT_KW@29..36 "effect" [] [Whitespace(" ")]
       3: TOGI_NAME@36..40
         0: IDENT@36..40 "Log" [] [Whitespace(" ")]
-      4: L_CURLY@40..41 "{" [] []
-      5: TOGI_EFFECT_OPERATION_LIST@41..73
+      4: (empty)
+      5: L_CURLY@40..41 "{" [] []
+      6: TOGI_EFFECT_OPERATION_LIST@41..73
         0: TOGI_EFFECT_FN_OPERATION@41..73
           0: FN_KW@41..47 "fn" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
           1: TOGI_NAME@47..50
@@ -40,15 +41,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/effects.tg
               0: L_PAREN@71..72 "(" [] []
               1: TOGI_TUPLE_TYPE_ELEMENT_LIST@72..72
               2: R_PAREN@72..73 ")" [] []
-      6: R_CURLY@73..75 "}" [Newline("\n")] []
+      7: R_CURLY@73..75 "}" [Newline("\n")] []
     1: TOGI_EFFECT_DECLARATION@75..130
       0: (empty)
       1: (empty)
       2: EFFECT_KW@75..84 "effect" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
       3: TOGI_NAME@84..90
         0: IDENT@84..90 "Abort" [] [Whitespace(" ")]
-      4: L_CURLY@90..91 "{" [] []
-      5: TOGI_EFFECT_OPERATION_LIST@91..128
+      4: (empty)
+      5: L_CURLY@90..91 "{" [] []
+      6: TOGI_EFFECT_OPERATION_LIST@91..128
         0: TOGI_EFFECT_CTL_OPERATION@91..128
           0: CTL_KW@91..98 "ctl" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
           1: TOGI_NAME@98..103
@@ -76,15 +78,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/effects.tg
                 0: TOGI_NAME@123..128
                   0: IDENT@123..128 "Never" [] []
               1: (empty)
-      6: R_CURLY@128..130 "}" [Newline("\n")] []
+      7: R_CURLY@128..130 "}" [Newline("\n")] []
     2: TOGI_EFFECT_DECLARATION@130..268
       0: (empty)
       1: (empty)
       2: EFFECT_KW@130..139 "effect" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
       3: TOGI_NAME@139..145
         0: IDENT@139..145 "Store" [] [Whitespace(" ")]
-      4: L_CURLY@145..146 "{" [] []
-      5: TOGI_EFFECT_OPERATION_LIST@146..266
+      4: (empty)
+      5: L_CURLY@145..146 "{" [] []
+      6: TOGI_EFFECT_OPERATION_LIST@146..266
         0: TOGI_EFFECT_FN_OPERATION@146..186
           0: FN_KW@146..152 "fn" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
           1: TOGI_NAME@152..155
@@ -186,35 +189,41 @@ input_file: crates/togi_syntax/tests/fixtures/ok/effects.tg
                 0: TOGI_NAME@261..266
                   0: IDENT@261..266 "Never" [] []
               1: (empty)
-      6: R_CURLY@266..268 "}" [Newline("\n")] []
+      7: R_CURLY@266..268 "}" [Newline("\n")] []
     3: TOGI_EFFECT_ALIAS_DECLARATION@268..306
       0: (empty)
       1: EXPORT_KW@268..277 "export" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
       2: EFFECT_KW@277..284 "effect" [] [Whitespace(" ")]
       3: TOGI_NAME@284..288
         0: IDENT@284..288 "App" [] [Whitespace(" ")]
-      4: EQ@288..290 "=" [] [Whitespace(" ")]
-      5: TOGI_EFFECT_SUM@290..306
+      4: (empty)
+      5: EQ@288..290 "=" [] [Whitespace(" ")]
+      6: TOGI_EFFECT_SUM@290..306
         0: TOGI_EFFECT_SUM@290..301
           0: TOGI_EFFECT@290..296
             0: TOGI_NAME@290..296
               0: IDENT@290..296 "Async" [] [Whitespace(" ")]
+            1: (empty)
           1: PLUS@296..298 "+" [] [Whitespace(" ")]
           2: TOGI_EFFECT@298..301
             0: TOGI_NAME@298..301
               0: IDENT@298..301 "Js" [] [Whitespace(" ")]
+            1: (empty)
         1: PLUS@301..303 "+" [] [Whitespace(" ")]
         2: TOGI_EFFECT@303..306
           0: TOGI_NAME@303..306
             0: IDENT@303..306 "Log" [] []
+          1: (empty)
     4: TOGI_EFFECT_ALIAS_DECLARATION@306..323
       0: (empty)
       1: (empty)
       2: EFFECT_KW@306..314 "effect" [Newline("\n")] [Whitespace(" ")]
       3: TOGI_NAME@314..319
         0: IDENT@314..319 "Only" [] [Whitespace(" ")]
-      4: EQ@319..321 "=" [] [Whitespace(" ")]
-      5: TOGI_EFFECT@321..323
+      4: (empty)
+      5: EQ@319..321 "=" [] [Whitespace(" ")]
+      6: TOGI_EFFECT@321..323
         0: TOGI_NAME@321..323
           0: IDENT@321..323 "Js" [] []
+        1: (empty)
   2: EOF@323..324 "" [Newline("\n")] []

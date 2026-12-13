@@ -51,10 +51,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/handlers.tg
           0: TOGI_EFFECT@191..197
             0: TOGI_NAME@191..197
               0: IDENT@191..197 "Abort" [] [Whitespace(" ")]
+            1: (empty)
           1: PLUS@197..199 "+" [] [Whitespace(" ")]
           2: TOGI_EFFECT@199..203
             0: TOGI_NAME@199..203
               0: IDENT@199..203 "Log" [] [Whitespace(" ")]
+            1: (empty)
       9: (empty)
       10: TOGI_BLOCK_EXPRESSION@203..313
         0: L_CURLY@203..204 "{" [] []

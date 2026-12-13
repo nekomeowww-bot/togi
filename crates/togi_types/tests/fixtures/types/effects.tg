@@ -1,0 +1,90 @@
+effect Log {
+  fn log(message: String) -> ()
+}
+
+effect State<S> {
+  fn get() -> S
+  fn set(s: S) -> ()
+}
+
+effect App = Async + Js + Log
+
+fn greet() -> String with Log {
+  log('hello')
+  'hi'
+}
+
+fn whisper() {
+  log('psst')
+  '…'
+}
+
+fn runLogged() -> String = handle greet() {
+  log(message) => {
+    console.log(message)
+  }
+}
+
+fn apply<T, e>(action: fn(T) -> T with e, value: T) -> T with e = action(value)
+
+fn load() -> String with Async = 'x'
+
+fn run() -> String with Async = apply(load, 'in').await
+
+fn bump() -> Int with State<Int> {
+  let current = get()
+  set(current + 1)
+  current
+}
+
+fn pureMath() -> Number = Math.max(1, 2)
+
+fn stringify(value: Unknown) -> String = JSON.stringify(value)
+
+fn announce() {
+  console.log('x')
+}
+
+fn readTitle() {
+  let title = document.title
+  'read'
+}
+
+fn writeTitle() {
+  document.title = 'togi'
+}
+
+fn makeDate() = new Date()
+
+fn qualified() {
+  Log::log('q')
+  'y'
+}
+
+fn runTransformed() -> Result<String, String> = handle greet() {
+  return(text) => Ok(text)
+  log(message) => {
+    console.log(message)
+  }
+}
+
+fn ping(n: Int) -> Int {
+  console.log(n)
+  pong(n - 1)
+}
+
+fn pong(n: Int) -> Int {
+  if n <= 0 { 0 } else { ping(n) }
+}
+
+let shoutIt = () => {
+  log('x')
+}
+
+export fn shout() -> String with Log = greet()
+
+export fn app() -> String with App {
+  log('a')
+  console.log(load().await)
+  'z'
+}

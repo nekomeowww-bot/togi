@@ -1246,17 +1246,23 @@ console.log(JSON.stringify(Asset::Image(type: 'image/png', src: 'a.png')))
 fn demo() = 1
 ```
 
-## Effects (syntax only)
+## Effects
 
 An effect is a capability a function needs from its caller, such
 as logging or waiting. A handler is code that supplies that
-capability. Effect syntax parses today and does not build yet;
-this section is syntax only.
+capability. Effects are checked today (declarations, rows,
+inference, the `.await` rules and `handle` typing); emitting
+`fn` operations and `handle` is the next step, so a build that
+performs one reports `not supported yet` for now.
 
-An effect declaration lists operations. `fn` operations are plain
-functions in the handler. `ctl` operations receive a one-shot
-`resume`. An effect alias names a whole row once. Effects in a row
-are joined with `+`, in rows and in aliases alike.
+An effect declaration lists operations, in the type namespace.
+`fn` operations are plain functions in the handler; `ctl`
+operations receive a one-shot `resume`. The operations are also
+values: `log('x')` performs `Log.log`, `Log::log('x')` works too,
+and two effects in scope with one operation name make the bare
+call ambiguous (qualify it). An effect alias names a whole row
+once, expanded where used. Effects may be generic. Effects in a
+row are joined with `+`, in rows and in aliases alike.
 
 ```togi
 export effect Log {
@@ -1265,15 +1271,67 @@ export effect Log {
 effect Abort {
   ctl abort(reason: String) -> Never
 }
+effect State<S> {
+  fn get() -> S
+  fn set(s: S) -> ()
+}
 export effect App = Async + Js + Log
 fn send() with Abort + Log = abort('empty cart')
 fn retry<T, e>(action: fn() -> T with e) -> T with e = action()
 ```
 
-`handle expr { ... }` runs a computation with handlers installed.
-A `return(value) => ...` clause transforms the result. The two
-native effects that cannot be handled are `Async` (waiting) and
-`Js` (touching the JS world).
+A function type carries an effect row: `fn(T) -> U with e`. The
+empty row is pure, and a type written without `with` is pure —
+passing an effectful closure there is an error that names the
+extra effects. A lowercase name is an effect variable, declared
+in `<…>` like a type parameter, and a call through it propagates
+it. Rows are unordered sets; duplicates collapse.
+
+Private functions infer their row, a recursive group shares one.
+An exported function must declare its row when it is not empty;
+the error carries a fix that writes the inferred row (natives
+last: `with Log + Async + Js`). Declaring more than the body
+needs is allowed.
+
+```togi build
+export fn greet(name: String) -> String with Js {
+  console.log('hello {name}')
+  'hi {name}'
+}
+```
+
+```togi error
+export fn greet(name: String) -> String {
+  console.log('hello {name}')
+  'hi {name}'
+}
+```
+
+Two effects are native and cannot be handled: `Async` (waiting)
+and `Js` (touching the JS world). A call, `new`, member write or
+member call on an `Extern` value performs `Js` — `console.log`
+included — except the pure built-ins: `Math.*`,
+`JSON.stringify`, `Number.isNaN` and friends, and the
+non-mutating `String`/`Array` methods. Reading a member does
+not perform `Js`, and `Option`/`Result` method calls are pure.
+Module top-level code may perform `Js` and `Async`; anything
+else at top level must be handled.
+
+Every call whose row definitely includes `Async` must be
+followed by `.await`, with a fix that inserts it; a call through
+an effect variable is not marked. `.await` on a value that is
+neither a `Promise`/`Extern` nor such a call is needless, and
+its fix removes it. `.await` itself performs `Async`.
+
+`handle expr { ... }` runs a computation with handlers
+installed. Each clause names an operation of a handled effect,
+and every operation of a handled effect must have a clause. A
+`return(value) => ...` clause transforms the result (identity
+by default). The expression's row is its own row minus the
+handled effects, plus the clause bodies' rows: a handler clause
+that calls `console.log` performs `Js` in the enclosing
+function. `ctl` operations are declared and checked, but
+performing or handling one reports `not supported yet`.
 
 ```togi
 fn run() = handle checkout() {
@@ -1412,7 +1470,7 @@ the form (usually with a diagnostic that shows the togi form).
 | Relative imports with `.tg` / `.tgx` / `.js` (in a package), package imports (`'react'`, `'node:fs/promises'`), namespace/default/side-effect imports, `export` declarations, `export default`, re-exports in a package | Compiles |
 | `#[tag('kind')]` on an enum; `unsafe { ... }` and `as` inside it; `//`, `/* ... */`, `/** ... */` comments | Compiles |
 | Methods (`fn Type::name(self)`) and associated functions (`fn Type::new(…)`) on `struct`/`enum` types, dot calls, qualified calls and method values | Compiles — a method is emitted as a module-level `Type$name` function (the methods of an exported type are exported under that name); a method must be declared in the module that declares its type, and only on a `struct`/`enum` (see Methods) |
-| Effect declarations, effect aliases, effect rows (`with Async + Log`), effect rows in function types, `handle` expressions | Parses only |
+| Effect declarations, effect aliases, effect rows (`with Async + Log`), effect rows in function types, inference (private functions; exported functions must declare), native `Async`/`Js`, the `.await` rules, `handle` typing | Checked — performing `fn` operations and `handle` do not emit yet (build reports `togi/unsupported`); `ctl` operations report `togi/unsupported` when performed or handled |
 | JSX in `.tgx` files (in `.tg` files it does not parse) | Parses only |
 | Attributes other than `#[tag(...)]`: `#[derive(...)]`, `#[allow(...)]`, `#[extern(...)]`, `#[test]` | Parses only |
 | Refinement types (`Int where 0 <= self`), contracts (`requires` / `ensures`) | Parses only |

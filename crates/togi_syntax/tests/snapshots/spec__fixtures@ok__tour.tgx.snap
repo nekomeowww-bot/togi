@@ -1376,8 +1376,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
       2: EFFECT_KW@4103..4110 "effect" [] [Whitespace(" ")]
       3: TOGI_NAME@4110..4114
         0: IDENT@4110..4114 "Log" [] [Whitespace(" ")]
-      4: L_CURLY@4114..4115 "{" [] []
-      5: TOGI_EFFECT_OPERATION_LIST@4115..4147
+      4: (empty)
+      5: L_CURLY@4114..4115 "{" [] []
+      6: TOGI_EFFECT_OPERATION_LIST@4115..4147
         0: TOGI_EFFECT_FN_OPERATION@4115..4147
           0: FN_KW@4115..4121 "fn" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
           1: TOGI_NAME@4121..4124
@@ -1404,15 +1405,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
               0: L_PAREN@4145..4146 "(" [] []
               1: TOGI_TUPLE_TYPE_ELEMENT_LIST@4146..4146
               2: R_PAREN@4146..4147 ")" [] []
-      6: R_CURLY@4147..4149 "}" [Newline("\n")] []
+      7: R_CURLY@4147..4149 "}" [Newline("\n")] []
     23: TOGI_EFFECT_DECLARATION@4149..4204
       0: (empty)
       1: (empty)
       2: EFFECT_KW@4149..4158 "effect" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
       3: TOGI_NAME@4158..4164
         0: IDENT@4158..4164 "Abort" [] [Whitespace(" ")]
-      4: L_CURLY@4164..4165 "{" [] []
-      5: TOGI_EFFECT_OPERATION_LIST@4165..4202
+      4: (empty)
+      5: L_CURLY@4164..4165 "{" [] []
+      6: TOGI_EFFECT_OPERATION_LIST@4165..4202
         0: TOGI_EFFECT_CTL_OPERATION@4165..4202
           0: CTL_KW@4165..4172 "ctl" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
           1: TOGI_NAME@4172..4177
@@ -1440,27 +1442,31 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
                 0: TOGI_NAME@4197..4202
                   0: IDENT@4197..4202 "Never" [] []
               1: (empty)
-      6: R_CURLY@4202..4204 "}" [Newline("\n")] []
+      7: R_CURLY@4202..4204 "}" [Newline("\n")] []
     24: TOGI_EFFECT_ALIAS_DECLARATION@4204..4321
       0: (empty)
       1: EXPORT_KW@4204..4292 "export" [Newline("\n"), Newline("\n"), Comments("// An effect alias na ..."), Newline("\n")] [Whitespace(" ")]
       2: EFFECT_KW@4292..4299 "effect" [] [Whitespace(" ")]
       3: TOGI_NAME@4299..4303
         0: IDENT@4299..4303 "App" [] [Whitespace(" ")]
-      4: EQ@4303..4305 "=" [] [Whitespace(" ")]
-      5: TOGI_EFFECT_SUM@4305..4321
+      4: (empty)
+      5: EQ@4303..4305 "=" [] [Whitespace(" ")]
+      6: TOGI_EFFECT_SUM@4305..4321
         0: TOGI_EFFECT_SUM@4305..4316
           0: TOGI_EFFECT@4305..4311
             0: TOGI_NAME@4305..4311
               0: IDENT@4305..4311 "Async" [] [Whitespace(" ")]
+            1: (empty)
           1: PLUS@4311..4313 "+" [] [Whitespace(" ")]
           2: TOGI_EFFECT@4313..4316
             0: TOGI_NAME@4313..4316
               0: IDENT@4313..4316 "Js" [] [Whitespace(" ")]
+            1: (empty)
         1: PLUS@4316..4318 "+" [] [Whitespace(" ")]
         2: TOGI_EFFECT@4318..4321
           0: TOGI_NAME@4318..4321
             0: IDENT@4318..4321 "Log" [] []
+          1: (empty)
     25: TOGI_FN_DECLARATION@4321..4670
       0: (empty)
       1: EXPORT_KW@4321..4387 "export" [Newline("\n"), Newline("\n"), Comments("// Rows join effects  ..."), Newline("\n")] [Whitespace(" ")]
@@ -1506,10 +1512,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
           0: TOGI_EFFECT@4433..4439
             0: TOGI_NAME@4433..4439
               0: IDENT@4433..4439 "Abort" [] [Whitespace(" ")]
+            1: (empty)
           1: PLUS@4439..4441 "+" [] [Whitespace(" ")]
           2: TOGI_EFFECT@4441..4445
             0: TOGI_NAME@4441..4445
               0: IDENT@4441..4445 "Log" [] [Whitespace(" ")]
+            1: (empty)
       9: (empty)
       10: TOGI_BLOCK_EXPRESSION@4445..4670
         0: L_CURLY@4445..4446 "{" [] []
@@ -1738,6 +1746,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
         1: TOGI_EFFECT@4948..4951
           0: TOGI_NAME@4948..4951
             0: IDENT@4948..4951 "Js" [] [Whitespace(" ")]
+          1: (empty)
       9: (empty)
       10: TOGI_EXPRESSION_BODY@4951..5102
         0: EQ@4951..4952 "=" [] []
@@ -1933,6 +1942,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
                   1: TOGI_EFFECT@5281..5282
                     0: TOGI_NAME@5281..5282
                       0: IDENT@5281..5282 "e" [] []
+                    1: (empty)
         2: R_PAREN@5282..5284 ")" [] [Whitespace(" ")]
       7: TOGI_RETURN_TYPE@5284..5306
         0: THIN_ARROW@5284..5287 "->" [] [Whitespace(" ")]
@@ -1960,6 +1970,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
         1: TOGI_EFFECT@5311..5313
           0: TOGI_NAME@5311..5313
             0: IDENT@5311..5313 "e" [] [Whitespace(" ")]
+          1: (empty)
       9: (empty)
       10: TOGI_BLOCK_EXPRESSION@5313..5440
         0: L_CURLY@5313..5314 "{" [] []
@@ -2062,15 +2073,18 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
       2: EFFECT_KW@5440..5738 "effect" [Newline("\n"), Newline("\n"), Comments("// ── Async, exce ..."), Newline("\n"), Newline("\n"), Comments("// The `Async` and `J ..."), Newline("\n"), Comments("// once as an alias ( ..."), Newline("\n")] [Whitespace(" ")]
       3: TOGI_NAME@5738..5742
         0: IDENT@5738..5742 "Api" [] [Whitespace(" ")]
-      4: EQ@5742..5744 "=" [] [Whitespace(" ")]
-      5: TOGI_EFFECT_SUM@5744..5754
+      4: (empty)
+      5: EQ@5742..5744 "=" [] [Whitespace(" ")]
+      6: TOGI_EFFECT_SUM@5744..5754
         0: TOGI_EFFECT@5744..5750
           0: TOGI_NAME@5744..5750
             0: IDENT@5744..5750 "Async" [] [Whitespace(" ")]
+          1: (empty)
         1: PLUS@5750..5752 "+" [] [Whitespace(" ")]
         2: TOGI_EFFECT@5752..5754
           0: TOGI_NAME@5752..5754
             0: IDENT@5752..5754 "Js" [] []
+          1: (empty)
     29: TOGI_FN_DECLARATION@5754..6196
       0: (empty)
       1: EXPORT_KW@5754..5947 "export" [Newline("\n"), Newline("\n"), Comments("/**\n * Loads one user ..."), Newline("\n")] [Whitespace(" ")]
@@ -2121,6 +2135,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
         1: TOGI_EFFECT@6000..6004
           0: TOGI_NAME@6000..6004
             0: IDENT@6000..6004 "Api" [] [Whitespace(" ")]
+          1: (empty)
       9: (empty)
       10: TOGI_BLOCK_EXPRESSION@6004..6196
         0: L_CURLY@6004..6005 "{" [] []
@@ -2335,10 +2350,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
           0: TOGI_EFFECT@6418..6422
             0: TOGI_NAME@6418..6422
               0: IDENT@6418..6422 "Api" [] [Whitespace(" ")]
+            1: (empty)
           1: PLUS@6422..6424 "+" [] [Whitespace(" ")]
           2: TOGI_EFFECT@6424..6429
             0: TOGI_NAME@6424..6429
               0: IDENT@6424..6429 "Task" [] [Whitespace(" ")]
+            1: (empty)
       9: (empty)
       10: TOGI_EXPRESSION_BODY@6429..6454
         0: EQ@6429..6430 "=" [] []
@@ -2417,6 +2434,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
         1: TOGI_EFFECT@6977..6980
           0: TOGI_NAME@6977..6980
             0: IDENT@6977..6980 "Js" [] [Whitespace(" ")]
+          1: (empty)
       9: (empty)
       10: TOGI_BLOCK_EXPRESSION@6980..7193
         0: L_CURLY@6980..6981 "{" [] []
@@ -2630,6 +2648,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
         1: TOGI_EFFECT@7641..7644
           0: TOGI_NAME@7641..7644
             0: IDENT@7641..7644 "Js" [] [Whitespace(" ")]
+          1: (empty)
       9: (empty)
       10: TOGI_BLOCK_EXPRESSION@7644..8083
         0: L_CURLY@7644..7645 "{" [] []
@@ -3636,6 +3655,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
         1: TOGI_EFFECT@10208..10211
           0: TOGI_NAME@10208..10211
             0: IDENT@10208..10211 "Js" [] [Whitespace(" ")]
+          1: (empty)
       9: (empty)
       10: TOGI_BLOCK_EXPRESSION@10211..10360
         0: L_CURLY@10211..10212 "{" [] []

@@ -83,7 +83,7 @@ use oxc_ast::{
 };
 use oxc_codegen::{Codegen, CodegenOptions, IndentChar};
 use oxc_span::{SPAN, SourceType, Span};
-use togi_db::{Db, Package, SourceFile};
+use togi_db::{Db, Diagnostic, Package, SourceFile};
 use togi_hir::{
   self,
   ArrayPatternElement,
@@ -123,21 +123,68 @@ pub struct EmitOutput {
   pub source_map: Option<String>,
 }
 
+/// The `togi/unsupported` diagnostics for effect code this round
+/// checks but cannot yet emit: performing a non-native (`fn`)
+/// operation, using one as a value, and `handle` expressions
+/// (ADR-0007). Evidence passing is the next ticket: functions whose
+/// row contains a handled effect or an effect variable will take a
+/// trailing `$h` handlers parameter (`{ Log: { log(message) } }`,
+/// keyed by effect name), `handle` will build that object, and the
+/// `.d.ts` side will declare it as
+/// `handlers: { Log: { log(message: string): void } }`. Until then
+/// emission refuses while any of these exist; code whose only
+/// effects are the natives `Js`/`Async` emits exactly as before.
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn effect_codegen_diagnostics(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+) -> Vec<Diagnostic> {
+  let tree = togi_hir::module_item_tree(db, file);
+  let mut diagnostics = Vec::new();
+  for item in &tree.items {
+    if !matches!(
+      item,
+      Item::Function(_) | Item::TopLevel(_) | Item::ExportDefault(_)
+    ) {
+      continue;
+    }
+    let types = togi_types::infer_body(db, package, file, item.id());
+    if types.effect_uses.is_empty() {
+      continue;
+    }
+    let with = togi_hir::function_body_with_source_map(db, file, item.id());
+    for (expr, message) in &types.effect_uses {
+      let range = with
+        .source_map
+        .expr_ranges
+        .get(expr.index())
+        .copied()
+        .unwrap_or_else(|| togi_syntax::TextRange::empty(togi_syntax::TextSize::from(0)));
+      diagnostics.push(Diagnostic::unsupported(message.clone(), range));
+    }
+  }
+  diagnostics
+}
+
 /// Emits a module's JavaScript (and source map) from its HIR.
 ///
 /// Returns no code while `togi_types::module_diagnostics` contains an
 /// error for the file (syntax, lifting, resolution and type
 /// diagnostics; warnings such as unreachable arms do not stop it).
-#[salsa::tracked(returns(clone))]
 #[allow(
   clippy::too_many_lines,
-  reason = "one emitter construction plus the item loop"
+  reason = "the gate checks plus the per-item emission dispatch in one query"
 )]
+#[salsa::tracked(returns(clone))]
 pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
   if togi_types::module_diagnostics(db, package, file)
     .iter()
     .any(|diagnostic| !diagnostic.is_warning())
   {
+    return EmitOutput::default();
+  }
+  if !effect_codegen_diagnostics(db, package, file).is_empty() {
     return EmitOutput::default();
   }
   let allocator = Allocator::default();
@@ -226,7 +273,12 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
         ));
       },
       // Type declarations are erased from JavaScript.
-      Item::Struct(_) | Item::Enum(_) | Item::TypeAlias(_) | Item::Unsupported(_) => {},
+      Item::Struct(_)
+      | Item::Enum(_)
+      | Item::TypeAlias(_)
+      | Item::Effect(_)
+      | Item::EffectAlias(_)
+      | Item::Unsupported(_) => {},
     }
   }
 
@@ -632,6 +684,15 @@ fn assigns_in_expr(body: &Body, id: ExprId, name: &str, depth: usize) -> bool {
         }),
     Expr::Closure { body: inner, .. } | Expr::Unsafe(inner) =>
       assigns_in_expr(body, *inner, name, depth + 1),
+    Expr::Handle { expr, clauses } =>
+      assigns_in_expr(body, *expr, name, depth + 1)
+        || clauses.iter().any(|clause| {
+          let body_id = match clause {
+            togi_hir::HandlerClause::Operation { body, .. }
+            | togi_hir::HandlerClause::Return { body, .. } => *body,
+          };
+          assigns_in_expr(body, body_id, name, depth + 1)
+        }),
     Expr::Binary { left, right, .. } | Expr::Pipe { left, right } =>
       assigns_in_expr(body, *left, name, depth + 1)
         || assigns_in_expr(body, *right, name, depth + 1),
@@ -767,6 +828,15 @@ fn expr_contains_await(body: &Body, id: ExprId, depth: usize) -> bool {
             || expr_contains_await(body, arm.body, depth + 1)
         }),
     Expr::Unsafe(inner) => expr_contains_await(body, *inner, depth + 1),
+    Expr::Handle { expr, clauses } =>
+      expr_contains_await(body, *expr, depth + 1)
+        || clauses.iter().any(|clause| {
+          let clause_body = match clause {
+            togi_hir::HandlerClause::Operation { body, .. }
+            | togi_hir::HandlerClause::Return { body, .. } => *body,
+          };
+          expr_contains_await(body, clause_body, depth + 1)
+        }),
     Expr::Binary { left, right, .. } | Expr::Pipe { left, right } =>
       expr_contains_await(body, *left, depth + 1) || expr_contains_await(body, *right, depth + 1),
     Expr::Unary { arg, .. } | Expr::Try(arg) | Expr::Propagate(arg) | Expr::Spread(arg) =>
@@ -3996,7 +4066,9 @@ impl<'a> Emitter<'a> {
       | Expr::BooleanLiteral(_)
       | Expr::Break
       | Expr::Continue
-      | Expr::Unsupported { .. } => false,
+      | Expr::Unsupported { .. }
+      // Unreachable at emission: `handle` fails the build (effects ticket 02).
+      | Expr::Handle { .. } => false,
     }
   }
 
@@ -4090,7 +4162,9 @@ impl<'a> Emitter<'a> {
       | Expr::BooleanLiteral(_)
       | Expr::Break
       | Expr::Continue
-      | Expr::Unsupported { .. } => false,
+      | Expr::Unsupported { .. }
+      // Unreachable at emission: `handle` fails the build (effects ticket 02).
+      | Expr::Handle { .. } => false,
     }
   }
 
@@ -4949,7 +5023,8 @@ impl<'a> Emitter<'a> {
         | Expr::Return(_)
         | Expr::Break
         | Expr::Continue
-        | Expr::Unsupported { .. },
+        | Expr::Unsupported { .. }
+        | Expr::Handle { .. },
       )
       | None => false,
     }
@@ -8073,6 +8148,10 @@ impl<'a> Emitter<'a> {
     }
   }
 
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per expression kind lowering into the sink"
+  )]
   fn lower_expr(
     &mut self,
     body: &Body,
@@ -8092,8 +8171,10 @@ impl<'a> Emitter<'a> {
         Some(ResolvedExpr::Method(target)) =>
           self.method_fn_expr(span, &target.js_name, &target.module),
         // Unclassified paths (and `Never`, which never applies to a `::`
-        // path) carry a diagnostic; emission never runs.
-        Some(ResolvedExpr::Never(_)) | None => Expression::new_null_literal(span, &self.builder),
+        // path) carry a diagnostic; emission never runs. An operation
+        // value likewise never reaches output (the codegen gate).
+        Some(ResolvedExpr::Never(_) | ResolvedExpr::Operation(_)) | None =>
+          Expression::new_null_literal(span, &self.builder),
       },
       Expr::StringLiteral(value) =>
         Expression::new_string_literal(span, self.alloc(&value), None, &self.builder),
@@ -8124,6 +8205,10 @@ impl<'a> Emitter<'a> {
         self.ident_expr(span, &temp)
       },
       Expr::Try(argument) => self.lower_try(argument, span, body, map, sink),
+      // Unreachable in practice: `handle` stops emission at the
+      // codegen gate (see `effect_codegen_diagnostics`); lowering the
+      // operand keeps this total without inventing semantics.
+      Expr::Handle { expr, .. } => self.lower_expr(body, map, expr, sink),
       Expr::Propagate(argument) => self.lower_propagate(id, argument, span, body, map, sink),
       Expr::Await(argument) => self.lower_await(argument, span, body, map, sink),
       Expr::New { callee, args } => {

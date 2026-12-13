@@ -1,0 +1,4 @@
+export fn shout() -> String {
+  console.log('x')
+  'y'
+}

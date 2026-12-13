@@ -68,6 +68,147 @@ pub enum RowTail {
   Var(u32),
 }
 
+/// One concrete effect in a row: an effect declaration (or a native
+/// `Async`/`Js`, whose [`DeclKey`] is in the pseudo-module `core`)
+/// applied to type arguments (`State<String>`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EffectApp {
+  /// The effect declaration this application is of.
+  pub decl: DeclKey,
+  /// The declared name (for printing; the identity is `decl`).
+  pub name: String,
+  /// Type arguments, in declaration order.
+  pub args: Vec<Type>,
+}
+
+impl EffectApp {
+  /// Whether this is a native effect (`Async` or `Js`).
+  #[must_use]
+  pub fn is_native(&self) -> bool {
+    self.decl.module == "core" && (self.name == "Async" || self.name == "Js")
+  }
+
+  /// Rendered as written in a row (`Log`, `State<String>`).
+  #[must_use]
+  pub fn display(&self) -> String {
+    if self.args.is_empty() {
+      self.name.clone()
+    } else {
+      let args: Vec<String> = self.args.iter().map(ToString::to_string).collect();
+      format!("{}<{}>", self.name, args.join(", "))
+    }
+  }
+}
+
+/// A row variable of an effect row.
+///
+/// [`EffectVar::Var`] is an inference variable and only exists while a
+/// body is being checked; [`EffectVar::Param`] is a rigid effect
+/// parameter declared by the enclosing generic function (`with e`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum EffectVar {
+  /// An inference row variable (internal to body checking).
+  Var(u32),
+  /// A declared effect parameter (`<T, e>`), rigid while checking the
+  /// declaring function and instantiated to a fresh variable at each
+  /// use.
+  Param {
+    /// The declaring item's owner key.
+    owner: String,
+    /// The parameter's index within the declaration.
+    index: u32,
+    /// The written name (`e`), for printing.
+    name: String,
+  },
+}
+
+impl EffectVar {
+  /// The written name of a declared effect parameter.
+  #[must_use]
+  pub fn param_name(&self) -> Option<&str> {
+    match self {
+      Self::Param { name, .. } => Some(name),
+      Self::Var(_) => None,
+    }
+  }
+}
+
+/// A function's effect row (ADR-0007).
+///
+/// A set of concrete effects plus row variables for the open tail.
+/// A written row carries at most one effect variable; an inferred
+/// row may accumulate several while a body is checked, and keeps
+/// them until it is pruned. Rows are unordered and duplicates
+/// collapse when the checker builds them; display sorts concrete
+/// effects with the natives last.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct EffectRow {
+  /// Concrete effects, in the order they were added.
+  pub effects: Vec<EffectApp>,
+  /// Row variables (the open tail).
+  pub vars: Vec<EffectVar>,
+}
+
+impl EffectRow {
+  /// The empty (pure, closed) row.
+  #[must_use]
+  pub const fn empty() -> Self {
+    Self {
+      effects: Vec::new(),
+      vars: Vec::new(),
+    }
+  }
+
+  /// Whether the row is empty (pure and closed).
+  #[must_use]
+  pub const fn is_empty(&self) -> bool {
+    self.effects.is_empty() && self.vars.is_empty()
+  }
+
+  /// The row joined with `+` as written in source, concrete effects
+  /// sorted with the natives last, then the row variables in order.
+  /// Empty for the pure row.
+  #[must_use]
+  pub fn display(&self) -> String {
+    let mut parts: Vec<String> = self
+      .sorted_effects()
+      .iter()
+      .map(EffectApp::display)
+      .collect();
+    for var in &self.vars {
+      if let Some(name) = var.param_name() {
+        parts.push(name.to_owned());
+      }
+      // An unbound inference variable prints as nothing: finished
+      // results prune it away (see the checker's row pruning).
+    }
+    parts.join(" + ")
+  }
+
+  /// The concrete effects in canonical display order: non-natives
+  /// first (by name), then `Async`, then `Js`.
+  #[must_use]
+  pub fn sorted_effects(&self) -> Vec<EffectApp> {
+    let mut sorted = self.effects.clone();
+    sorted.sort_by_key(|app| {
+      (
+        u8::from(app.is_native()),
+        app.name.clone(),
+        app.decl.module.clone(),
+        app.display(),
+      )
+    });
+    sorted.dedup();
+    sorted
+  }
+
+  /// Whether a concrete effect with this declaration is in the row.
+  #[must_use]
+  pub fn contains_decl(&self, decl: &DeclKey) -> bool {
+    self.effects.iter().any(|app| &app.decl == decl)
+  }
+}
+
 /// One interned type shape. See [`Type`] for the handle.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TypeData {
@@ -104,15 +245,14 @@ pub enum TypeData {
   Promise(Box<Type>),
   /// `(A, B)` — a tuple type (the unit type is [`TypeData::Unit`]).
   Tuple(Vec<Type>),
-  /// `fn(A, B) -> R`, with its effect row stored for round 2 (parsed and
-  /// kept, not checked yet).
+  /// `fn(A, B) -> R with Log`: the effect row is checked (ADR-0007).
   Function {
     /// Parameter types, in order.
     params: Vec<Type>,
     /// The return type.
     ret: Box<Type>,
-    /// Effect names as written (`with Abort + Log`), uninterpreted.
-    effects: Vec<String>,
+    /// The function's effect row.
+    effects: EffectRow,
   },
   /// `{ name: String, … }` with a [`RowTail`].
   Record {
@@ -269,11 +409,26 @@ impl Type {
   /// `fn(params) -> ret` with an empty effect row.
   #[must_use]
   pub fn function(params: Vec<Self>, ret: Self) -> Self {
+    Self::function_with_effects(params, ret, EffectRow::empty())
+  }
+
+  /// `fn(params) -> ret with …` with the given effect row.
+  #[must_use]
+  pub fn function_with_effects(params: Vec<Self>, ret: Self, effects: EffectRow) -> Self {
     Self::new(TypeData::Function {
       params,
       ret: Box::new(ret),
-      effects: Vec::new(),
+      effects,
     })
+  }
+
+  /// The effect row of a function type, if this is one.
+  #[must_use]
+  pub fn effect_row(&self) -> Option<EffectRow> {
+    match self.data() {
+      TypeData::Function { effects, .. } => Some(effects.clone()),
+      _ => None,
+    }
   }
 
   /// A closed record type.
@@ -483,7 +638,7 @@ impl fmt::Display for Type {
         }
         write!(f, ") -> {ret}")?;
         if !effects.is_empty() {
-          write!(f, " with {}", effects.join(" + "))?;
+          write!(f, " with {}", effects.display())?;
         }
         Ok(())
       },

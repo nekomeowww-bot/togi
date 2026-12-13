@@ -439,6 +439,13 @@ impl TogiEffect {
         .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
     )
   }
+
+  pub fn with_type_arguments(self, element: Option<TogiTypeArguments>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      1usize ..= 1usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
 }
 impl TogiEffectAliasDeclaration {
   pub fn with_attributes(self, element: Option<TogiAttributes>) -> Self {
@@ -471,11 +478,18 @@ impl TogiEffectAliasDeclaration {
     )
   }
 
+  pub fn with_type_parameters(self, element: Option<TogiTypeParameters>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      4usize ..= 4usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+
   pub fn with_eq_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(4usize ..= 4usize, once(Some(element.into()))),
+        .splice_slots(5usize ..= 5usize, once(Some(element.into()))),
     )
   }
 
@@ -483,7 +497,7 @@ impl TogiEffectAliasDeclaration {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(5usize ..= 5usize, once(Some(element.into_syntax().into()))),
+        .splice_slots(6usize ..= 6usize, once(Some(element.into_syntax().into()))),
     )
   }
 }
@@ -550,11 +564,18 @@ impl TogiEffectDeclaration {
     )
   }
 
+  pub fn with_type_parameters(self, element: Option<TogiTypeParameters>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      4usize ..= 4usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+
   pub fn with_l_curly_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(4usize ..= 4usize, once(Some(element.into()))),
+        .splice_slots(5usize ..= 5usize, once(Some(element.into()))),
     )
   }
 
@@ -562,7 +583,7 @@ impl TogiEffectDeclaration {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(5usize ..= 5usize, once(Some(element.into_syntax().into()))),
+        .splice_slots(6usize ..= 6usize, once(Some(element.into_syntax().into()))),
     )
   }
 
@@ -570,7 +591,7 @@ impl TogiEffectDeclaration {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(6usize ..= 6usize, once(Some(element.into()))),
+        .splice_slots(7usize ..= 7usize, once(Some(element.into()))),
     )
   }
 }

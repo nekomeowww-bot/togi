@@ -139,6 +139,11 @@ pub enum Item {
   Enum(EnumItem),
   /// A `type` alias declaration.
   TypeAlias(TypeAliasItem),
+  /// An `effect` declaration (ADR-0016): its operations are values in
+  /// the module's value namespace.
+  Effect(EffectItem),
+  /// An `effect alias` declaration (`effect App = Async + Log`).
+  EffectAlias(EffectAliasItem),
   /// Anything not lowered yet; the diagnostic lives in
   /// [`ModuleItemTreeSourceMap::diagnostics`].
   Unsupported(UnsupportedItem),
@@ -158,6 +163,8 @@ impl Item {
       Self::Struct(item) => item.id,
       Self::Enum(item) => item.id,
       Self::TypeAlias(item) => item.id,
+      Self::Effect(item) => item.id,
+      Self::EffectAlias(item) => item.id,
       Self::Unsupported(item) => item.id,
     }
   }
@@ -181,6 +188,9 @@ pub struct FnItem {
   pub exported: bool,
   /// The `->` return type, if any.
   pub return_type: Option<TypeId>,
+  /// The declared effect row (`with …`), if written; its type
+  /// arguments index the item tree's type arena.
+  pub effects: Option<Vec<EffectTermHir>>,
   /// Generic parameter names (`<T, E>`), which bind in the type namespace
   /// for this item's signature and body.
   pub generic_params: Vec<String>,
@@ -419,6 +429,63 @@ pub struct TypeAliasItem {
   pub ty: TypeId,
 }
 
+/// One term of an effect row as written (`Log`, `State<String>`, or the
+/// effect variable `e`): a name with type arguments in the owning
+/// arena. Lowering is neutral about what the name resolves to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EffectTermHir {
+  /// The effect name (or lowercase effect variable) as written.
+  pub name: String,
+  /// Type arguments, in the owning arena.
+  pub args: Vec<TypeId>,
+}
+
+/// An `effect` declaration (ADR-0016).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EffectItem {
+  /// The item's ID.
+  pub id: ItemId,
+  /// The effect name.
+  pub name: String,
+  /// Whether declared `export` (the effect and its operations are
+  /// exported).
+  pub exported: bool,
+  /// Generic parameter names (`<S>`) if the effect is generic.
+  pub generic_params: Vec<String>,
+  /// Operations, in declaration order.
+  pub operations: Vec<EffectOperation>,
+}
+
+/// One operation of an [`EffectItem`]: a `fn` operation (plain handler
+/// clause) or a `ctl` operation (one-shot `resume`, ADR-0016).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EffectOperation {
+  /// The operation name (a value in the module's value namespace).
+  pub name: String,
+  /// Whether declared `ctl`.
+  pub ctl: bool,
+  /// Parameters, in order; their types index the item tree's arena.
+  pub params: Vec<Param>,
+  /// The `->` return type, if any.
+  pub return_type: Option<TypeId>,
+}
+
+/// An `effect alias` declaration (`effect App = Async + Js + Log`,
+/// ADR-0007), expanded where used.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EffectAliasItem {
+  /// The item's ID.
+  pub id: ItemId,
+  /// The alias name.
+  pub name: String,
+  /// Whether declared `export`.
+  pub exported: bool,
+  /// Generic parameter names (`<S>`), if the alias is generic.
+  pub generic_params: Vec<String>,
+  /// The aliased row terms, in the item tree's arena.
+  pub effects: Vec<EffectTermHir>,
+}
+
 /// An item outside the lowered subset.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnsupportedItem {
@@ -520,6 +587,13 @@ pub struct ItemSourceMap {
   /// variant for an enum (parallel to its variants' fields), one inner
   /// vec for a struct. A bare field's range is the whole field.
   pub field_ranges: Vec<Vec<TextRange>>,
+  /// The declared effect row's whole range (`with …`) of a `fn` item,
+  /// when written.
+  pub effects: Option<TextRange>,
+  /// The range of the last signature element written before an effect
+  /// row would go (the return type, else the parameters) of a `fn`
+  /// item: the missing-effects fix inserts after it.
+  pub signature_tail: Option<TextRange>,
   /// The `#[tag('…')]` string token's range, when the item is an enum
   /// with an explicit tag.
   pub tag: Option<TextRange>,
@@ -601,12 +675,15 @@ pub enum Type {
   Record(Vec<TypeField>),
   /// A literal type, exactly as written (`'left'`, `200`, `true`).
   Literal(String),
-  /// `fn(A) -> B`.
+  /// `fn(A) -> B with Log` (the row is empty when no `with` was
+  /// written: a pure function type).
   Function {
     /// Parameter types, in the owning arena.
     params: Vec<TypeId>,
     /// Return type, in the owning arena.
     ret: Option<TypeId>,
+    /// The effect row terms, in the owning arena.
+    effects: Vec<EffectTermHir>,
   },
   /// `A | B`.
   Union(Vec<TypeId>),
@@ -636,6 +713,9 @@ pub struct Body {
   pub generic_params: Vec<String>,
   /// The `->` return type, if any, in this body's type arena.
   pub return_type: Option<TypeId>,
+  /// The owning `fn`'s declared effect row (`with …`), if written; its
+  /// type arguments index this body's type arena.
+  pub effects: Option<Vec<EffectTermHir>>,
   /// Statements before the tail, in order.
   pub statements: Vec<Statement>,
   /// The body's result expression, if any.
@@ -656,6 +736,7 @@ impl Body {
       params,
       generic_params: Vec::new(),
       return_type: None,
+      effects: None,
       statements: Vec::new(),
       tail: None,
       exprs: Vec::new(),
@@ -1179,6 +1260,31 @@ pub struct MatchArm {
   pub body: ExprId,
 }
 
+/// One clause of a [`Expr::Handle`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum HandlerClause {
+  /// `op(params) => body`: handles one operation of one effect; name
+  /// resolution and typing decide which effect the operation belongs
+  /// to. The parameters bind like a closure's (their annotations
+  /// index the body's type arena).
+  Operation {
+    /// The operation name as written.
+    name: String,
+    /// The clause parameters, in order.
+    params: Vec<Param>,
+    /// The clause body expression.
+    body: ExprId,
+  },
+  /// `return(value) => body`: transforms the handled expression's
+  /// result (identity when absent, ADR-0007).
+  Return {
+    /// The clause parameters (usually one), in order.
+    params: Vec<Param>,
+    /// The clause body expression.
+    body: ExprId,
+  },
+}
+
 /// An expression in a body arena.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Expr {
@@ -1359,8 +1465,18 @@ pub enum Expr {
     params: Vec<Param>,
     /// The `->` return type, if any (arrows declare none; always `None`).
     return_type: Option<TypeId>,
+    /// The declared effect row (`with …`), if written.
+    effects: Option<Vec<EffectTermHir>>,
     /// The closure body expression.
     body: ExprId,
+  },
+  /// `handle expr { clauses }` (ADR-0007): runs `expr` with handlers
+  /// for the effects the clauses name installed.
+  Handle {
+    /// The handled expression.
+    expr: ExprId,
+    /// The handler clauses, in order.
+    clauses: Vec<HandlerClause>,
   },
   /// `{ statements; tail }` as an expression: a closure/`fn` body, an
   /// `if`/`else` branch, a loop body, or an `unsafe` body.
@@ -1437,6 +1553,31 @@ pub enum ResolvedExpr {
     /// Which built-in.
     NeverKind,
   ),
+  /// The expression names this effect operation (bare `log(…)` or
+  /// qualified `Log::log(…)`).
+  Operation(
+    /// The resolved operation.
+    OperationTarget,
+  ),
+}
+
+/// An effect operation an expression resolves to (ADR-0016),
+/// traced to its declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OperationTarget {
+  /// The declaring effect's declared name (`Log`).
+  pub effect: String,
+  /// The operation name (`log`).
+  pub operation: String,
+  /// The declaring module's package-relative path.
+  pub module: String,
+  /// The [`Item::Effect`] item's index in its declaring module.
+  pub item: u32,
+  /// Whether a caller in another module may perform it (the effect
+  /// is exported, which exports its operations).
+  pub exported: bool,
+  /// Whether the operation is a `ctl` operation.
+  pub ctl: bool,
 }
 
 /// Which `Never`-returning built-in a name denotes (ADR-0013).

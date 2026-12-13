@@ -37,13 +37,19 @@ use std::{
 };
 
 use togi_db::{
+  AMBIGUOUS_OPERATION_CODE,
   AMBIGUOUS_VARIANT_CODE,
   Db,
   Diagnostic,
+  EFFECT_MISMATCH_CODE,
   EXCESS_FIELD_CODE,
   INT_EXPECTED_CODE,
   MISSING_ANNOTATION_CODE,
+  MISSING_AWAIT_CODE,
+  MISSING_EFFECTS_CODE,
+  MISSING_HANDLER_CLAUSE_CODE,
   MISSING_RETURN_TYPE_CODE,
+  NEEDLESS_AWAIT_CODE,
   NO_FIELD_CODE,
   NO_METHOD_CODE,
   NON_EXHAUSTIVE_MATCH_CODE,
@@ -52,7 +58,9 @@ use togi_db::{
   REFUTABLE_PARAMETER_CODE,
   SourceFile,
   TYPE_MISMATCH_CODE,
+  UNHANDLED_EFFECT_CODE,
   UNREACHABLE_ARM_CODE,
+  UNSUPPORTED_CODE,
 };
 use togi_hir::{
   BinaryOp,
@@ -63,11 +71,13 @@ use togi_hir::{
   Expr,
   ExprId,
   ForIterable,
+  HandlerClause,
   IfCondition,
   Item,
   ItemId,
   MethodTarget,
   ModuleItemTree,
+  OperationTarget,
   Pattern,
   PatternId,
   RecordField,
@@ -91,6 +101,7 @@ use crate::{
     TypeIssue,
     body_generics,
     decl_key_of,
+    effect_decl,
     enum_variants,
     item_signature,
     local_decl,
@@ -98,7 +109,7 @@ use crate::{
     struct_fields,
     visible_methods_of_decl,
   },
-  ty::{RowTail, Type, TypeData},
+  ty::{DeclKey, EffectApp, EffectRow, EffectVar, RowTail, Type, TypeData},
 };
 
 const MAX_DEPTH: usize = 256;
@@ -168,6 +179,17 @@ pub struct BodyTypes {
   /// Method expressions used as values (a qualified path
   /// `Shape::area`, or a bound member `shape.area`), by expression.
   pub method_values: Vec<(ExprId, MethodValue)>,
+  /// The row of effects this body performs, pruned (concrete effects
+  /// plus declared effect parameters; unbound row variables dropped).
+  /// `None` only for the provisional cycle value. Feeds the exported
+  /// declaration rule and [`fn_effect_row`].
+  pub effect_row: Option<EffectRow>,
+  /// Expressions codegen cannot emit yet because this ticket stops at
+  /// checking: `(expression, unsupported message)` for each performed
+  /// non-native operation and each `handle` (ADR-0007's evidence
+  /// passing is the next ticket). `togi_codegen` turns these into
+  /// `togi/unsupported` diagnostics.
+  pub effect_uses: Vec<(ExprId, String)>,
 }
 
 /// A call resolved to a user method (ADR-0005), for codegen.
@@ -362,6 +384,134 @@ fn fn_return_type_cycle_fn(
   _item: ItemId,
 ) -> Option<Type> {
   value
+}
+
+/// The effect row another body should see for `item`: its declared
+/// row when written, else its inferred performed row (pruned to
+/// concrete effects and declared effect parameters). A recursive
+/// group shares one row: a cyclic component's row is the union of its
+/// members' performed rows, computed SCC-wise by
+/// [`compute_scc_rows`] without a query cycle through `infer_body`.
+#[salsa::tracked(
+  returns(clone),
+  cycle_fn = fn_effect_row_cycle_fn,
+  cycle_initial = fn_effect_row_cycle_initial
+)]
+pub fn fn_effect_row(db: &dyn Db, package: Package, file: SourceFile, item: ItemId) -> EffectRow {
+  let signature = item_signature(db, package, file, item);
+  if signature.name.is_empty() {
+    return EffectRow::empty();
+  }
+  if let Some(row) = &signature.effects {
+    return row.clone();
+  }
+  let index = u32::try_from(item.index()).unwrap_or(u32::MAX);
+  let sccs = call_graph_sccs(db, package, file);
+  if let Some((component, true)) = sccs
+    .iter()
+    .find(|(item_index, _, _)| *item_index == index)
+    .map(|(_, component, cyclic)| (*component, *cyclic))
+  {
+    let members: Vec<ItemId> = sccs
+      .iter()
+      .filter(|(_, member_component, _)| *member_component == component)
+      .map(|(item_index, _, _)| ItemId(*item_index))
+      .collect();
+    return compute_scc_rows(db, package, file, &members)
+      .get(&item)
+      .cloned()
+      .unwrap_or_default();
+  }
+  infer_body(db, package, file, item)
+    .effect_row
+    .unwrap_or_default()
+}
+
+/// While a query cycle through this function is being resolved, its
+/// row is provisionally pure (see [`fn_effect_row_cycle_fn`]).
+fn fn_effect_row_cycle_initial(
+  _db: &dyn Db,
+  _id: salsa::Id,
+  _last: Option<&EffectRow>,
+  _package: Package,
+  _file: SourceFile,
+  _item: ItemId,
+) -> EffectRow {
+  EffectRow::empty()
+}
+
+/// Accepts the computed row once the cycle converges.
+#[allow(clippy::ref_option, reason = "salsa's cycle_fn signature is fixed")]
+fn fn_effect_row_cycle_fn(
+  _db: &dyn Db,
+  _cycle: &salsa::Cycle,
+  _last: &EffectRow,
+  value: EffectRow,
+  _package: Package,
+  _file: SourceFile,
+  _item: ItemId,
+) -> EffectRow {
+  value
+}
+
+/// The union of two rows (concrete effects and row variables,
+/// duplicates collapsed), declaration order preserved.
+fn union_rows(a: &EffectRow, b: &EffectRow) -> EffectRow {
+  let mut row = a.clone();
+  for app in &b.effects {
+    if !row.effects.contains(app) {
+      row.effects.push(app.clone());
+    }
+  }
+  for var in &b.vars {
+    if !row.vars.contains(var) {
+      row.vars.push(var.clone());
+    }
+  }
+  row
+}
+
+/// Computes the shared performed row of a recursive SCC by fixpoint:
+/// each member is checked directly (not through the `infer_body`
+/// query, so no cycle forms) with the group's current rows as
+/// overrides for intra-group calls, until the rows stop growing. A
+/// member's declared row, when written, is part of its row.
+fn compute_scc_rows(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+  members: &[ItemId],
+) -> BTreeMap<ItemId, EffectRow> {
+  let mut rows: BTreeMap<ItemId, EffectRow> = members
+    .iter()
+    .map(|member| {
+      (
+        *member,
+        item_signature(db, package, file, *member)
+          .effects
+          .unwrap_or_default(),
+      )
+    })
+    .collect();
+  for _ in 0 ..= members.len() {
+    let mut next = rows.clone();
+    for member in members {
+      let body = togi_hir::function_body(db, file, *member);
+      let mut checker = Checker::new(db, package, file, *member, &body);
+      checker.scc_overrides = Some(rows.clone());
+      let types = checker.run();
+      let mut row = types.effect_row.unwrap_or_default();
+      if let Some(declared) = &item_signature(db, package, file, *member).effects {
+        row = union_rows(&row, declared);
+      }
+      next.insert(*member, row);
+    }
+    if next == rows {
+      break;
+    }
+    rows = next;
+  }
+  rows
 }
 
 /// The strongly connected components of a module's name-reference graph
@@ -693,6 +843,10 @@ fn walk_statements(
   }
 }
 
+#[allow(
+  clippy::too_many_lines,
+  reason = "one arm per expression kind in the reference walk"
+)]
 fn walk_expr(
   body: &Body,
   id: ExprId,
@@ -711,7 +865,11 @@ fn walk_expr(
   // readable.
   if matches!(
     expr,
-    Expr::Closure { .. } | Expr::Block { .. } | Expr::If { .. } | Expr::Match { .. }
+    Expr::Closure { .. }
+      | Expr::Block { .. }
+      | Expr::If { .. }
+      | Expr::Match { .. }
+      | Expr::Handle { .. }
   ) {
     walk_scoped_expr(body, expr, bound, targets, edges, depth);
     return;
@@ -792,11 +950,12 @@ fn walk_expr(
       if let Some(inner) = value {
         walk_expr(body, *inner, bound, targets, edges, depth + 1);
       },
-    // Closure/Block/If/Match were handled by walk_scoped_expr above.
+    // Closure/Block/If/Match/Handle were handled by walk_scoped_expr above.
     Expr::Closure { .. }
     | Expr::Block { .. }
     | Expr::If { .. }
     | Expr::Match { .. }
+    | Expr::Handle { .. }
     | Expr::StringLiteral(_)
     | Expr::NumberLiteral(_)
     | Expr::BooleanLiteral(_)
@@ -876,6 +1035,20 @@ fn walk_scoped_expr(
         walk_expr(body, arm.body, &inner_bound, targets, edges, depth + 1);
       }
     },
+    Expr::Handle { expr, clauses } => {
+      walk_expr(body, *expr, bound, targets, edges, depth + 1);
+      for clause in clauses {
+        let (params, clause_body) = match clause {
+          HandlerClause::Operation { params, body, .. }
+          | HandlerClause::Return { params, body } => (params, *body),
+        };
+        let mut inner_bound = bound.clone();
+        for param in params {
+          inner_bound.insert(param.name.clone());
+        }
+        walk_expr(body, clause_body, &inner_bound, targets, edges, depth + 1);
+      }
+    },
     _ => {},
   }
 }
@@ -899,6 +1072,7 @@ pub fn signature_diagnostics(
     Some(Item::Enum(_)) => enum_variants(db, package, file, item).issues,
     Some(Item::TypeAlias(_)) =>
       crate::signatures::type_alias_target(db, package, file, item).issues,
+    Some(Item::Effect(_)) => effect_decl(db, package, file, item).issues,
     _ => Vec::new(),
   };
   let text = file.text(db).to_owned();
@@ -964,6 +1138,10 @@ pub fn signature_diagnostics(
 
 /// The body-inference diagnostics of one item, with CST ranges.
 #[salsa::tracked(returns(clone), no_eq)]
+#[allow(
+  clippy::too_many_lines,
+  reason = "the fix construction per diagnostic code"
+)]
 pub fn infer_body_diagnostics(
   db: &dyn Db,
   package: Package,
@@ -983,6 +1161,10 @@ pub fn infer_body_diagnostics(
     resolved.expr_candidates.iter().cloned().collect();
   let pattern_candidates: BTreeMap<PatternId, Vec<ConstructorTarget>> =
     resolved.pattern_candidates.iter().cloned().collect();
+  // The missing-effects fix needs the item's signature ranges (its
+  // declared row, or where a row would be inserted).
+  let tree_with = togi_hir::module_item_tree_with_source_map(db, file);
+  let item_map = tree_with.source_map.items.get(item.index());
   let empty = TextRange::empty(TextSize::from(0));
   let mut diagnostics: Vec<Diagnostic> = types
     .issues
@@ -1004,6 +1186,10 @@ pub fn infer_body_diagnostics(
           .unwrap_or_else(|| map.expr_ranges.get(expr.index()).copied().unwrap_or(empty)),
         IssueAt::ClosureParam { expr, .. } =>
           map.expr_ranges.get(expr.index()).copied().unwrap_or(empty),
+        IssueAt::Item if issue.code == MISSING_EFFECTS_CODE => item_map
+          .and_then(|item_map| item_map.name)
+          .or_else(|| map.expr_ranges.first().copied())
+          .unwrap_or(empty),
         IssueAt::Receiver | IssueAt::Item => map.expr_ranges.first().copied().unwrap_or(empty),
       };
       let mut diagnostic = if issue.warning {
@@ -1011,6 +1197,62 @@ pub fn infer_body_diagnostics(
       } else {
         Diagnostic::new(issue.code.clone(), issue.message.clone(), range)
       };
+      if issue.code == MISSING_EFFECTS_CODE
+        && let Some(item_map) = item_map
+        && let Some(performed) = &types.effect_row
+      {
+        // The fix writes the full inferred row (union with any
+        // declared row), sorted with the natives last.
+        let declared = item_signature(db, package, file, item).effects;
+        let merged = declared.as_ref().map_or_else(
+          || performed.clone(),
+          |declared| union_rows(declared, performed),
+        );
+        let row_text = merged.display();
+        if !row_text.is_empty() {
+          let fix = item_map.effects.map_or_else(
+            || {
+              item_map.signature_tail.map(|tail| Fix {
+                message: format!("declare the row `with {row_text}`"),
+                edits: vec![TextEdit {
+                  range: TextRange::empty(tail.end()),
+                  replacement: format!(" with {row_text}"),
+                }],
+              })
+            },
+            |row_range| {
+              Some(Fix {
+                message: format!("declare the row `with {row_text}`"),
+                edits: vec![TextEdit {
+                  range: row_range,
+                  replacement: format!("with {row_text}"),
+                }],
+              })
+            },
+          );
+          if let Some(fix) = fix {
+            diagnostic = diagnostic.with_fix(fix);
+          }
+        }
+      }
+      if issue.code == MISSING_AWAIT_CODE {
+        diagnostic = diagnostic.with_fix(Fix {
+          message: "add `.await`".to_owned(),
+          edits: vec![TextEdit {
+            range: TextRange::empty(range.end()),
+            replacement: ".await".to_owned(),
+          }],
+        });
+      }
+      if issue.code == NEEDLESS_AWAIT_CODE && u32::from(range.end()) >= 6 {
+        diagnostic = diagnostic.with_fix(Fix {
+          message: "remove the needless `.await`".to_owned(),
+          edits: vec![TextEdit {
+            range: TextRange::new(TextSize::from(u32::from(range.end()) - 6), range.end()),
+            replacement: String::new(),
+          }],
+        });
+      }
       if issue.code == AMBIGUOUS_VARIANT_CODE {
         let candidates = match issue.at {
           IssueAt::Expr(id) => expr_candidates.get(&id),
@@ -1156,6 +1398,33 @@ pub fn dump_types(db: &dyn Db, package: Package, file: SourceFile) -> String {
         let ty = target.ty.unwrap_or_else(Type::unknown);
         let _ = writeln!(out, "type {}{generics} = {ty}", alias_item.name);
       },
+      Item::Effect(effect_item) => {
+        let decl = effect_decl(db, package, file, effect_item.id);
+        let generics = dump_generics(&decl.generic_params);
+        let _ = writeln!(out, "effect {}{generics} {{", effect_item.name);
+        for operation in &decl.operations {
+          let kind = if operation.ctl { "ctl" } else { "fn" };
+          let params: Vec<String> = operation.params.iter().map(ToString::to_string).collect();
+          let _ = writeln!(
+            out,
+            "  {kind} {}({}) -> {}",
+            operation.name,
+            params.join(", "),
+            operation.ret
+          );
+        }
+        out.push_str("}\n");
+      },
+      Item::EffectAlias(alias_item) => {
+        let generics = dump_generics(&alias_item.generic_params);
+        let text = alias_item
+          .effects
+          .iter()
+          .map(|term| term.name.clone())
+          .collect::<Vec<_>>()
+          .join(" + ");
+        let _ = writeln!(out, "effect {}{generics} = {text}", alias_item.name);
+      },
       _ => {},
     }
   }
@@ -1206,9 +1475,15 @@ fn dump_fn(
     || fn_item.name.clone(),
     |type_name| format!("{type_name}::{}", fn_item.name),
   );
+  let row = sig.effects.or(inferred.effect_row).unwrap_or_default();
+  let row_text = if row.is_empty() {
+    String::new()
+  } else {
+    format!(" with {}", row.display())
+  };
   let _ = writeln!(
     out,
-    "fn {display}{generics}({}) -> {ret}",
+    "fn {display}{generics}({}) -> {ret}{row_text}",
     params.join(", ")
   );
   dump_bindings(out, &inferred.bindings, "  ");
@@ -1452,6 +1727,126 @@ struct PropagateCheck {
   ret: Type,
 }
 
+/// The native `Async` effect application.
+fn native_async_app() -> EffectApp {
+  EffectApp {
+    decl: DeclKey::core("Async"),
+    name: "Async".to_owned(),
+    args: Vec::new(),
+  }
+}
+
+/// The native `Js` effect application.
+fn native_js_app() -> EffectApp {
+  EffectApp {
+    decl: DeclKey::core("Js"),
+    name: "Js".to_owned(),
+    args: Vec::new(),
+  }
+}
+
+/// Whether every concrete effect and declared effect parameter of
+/// `performed` is named by `declared` (declaration-level: a generic
+/// `State<S>` row covers any instantiation). Used for the declared-row
+/// checks, where a larger declared row is allowed.
+fn row_subset_decl(performed: &EffectRow, declared: &EffectRow) -> bool {
+  performed
+    .effects
+    .iter()
+    .all(|app| declared.contains_decl(&app.decl))
+    && performed.vars.iter().all(|var| {
+      match var {
+      EffectVar::Var(_) => true,
+      EffectVar::Param { owner, index, .. } => declared.vars.iter().any(|declared_var| {
+        matches!(declared_var, EffectVar::Param{owner: o, index: i, ..} if o == owner && i == index)
+      }),
+    }
+    })
+}
+
+/// Whether `ty` mentions `Extern` or `Unknown` anywhere outside a
+/// function type (the interim JavaScript holes: such values may be
+/// promises at runtime — `new Promise(…)` infers `Unknown` today —
+/// so `.await` on them is not needless).
+fn type_mentions_extern(ty: &Type) -> bool {
+  fn go(ty: &Type, depth: usize) -> bool {
+    if depth > 32 {
+      return false;
+    }
+    match ty.data() {
+      TypeData::Extern | TypeData::Unknown => true,
+      TypeData::Array(elem) | TypeData::Set(elem) | TypeData::Promise(elem) => go(elem, depth + 1),
+      TypeData::Map(key, value) => go(key, depth + 1) || go(value, depth + 1),
+      TypeData::Tuple(elems) | TypeData::Union(elems) =>
+        elems.iter().any(|elem| go(elem, depth + 1)),
+      TypeData::Record { fields, .. } => fields.iter().any(|(_, ty)| go(ty, depth + 1)),
+      TypeData::Nominal { args, .. } => args.iter().any(|arg| go(arg, depth + 1)),
+      _ => false,
+    }
+  }
+  go(ty, 0)
+}
+
+/// Bare JavaScript-global calls known pure (no `Js`, ADR-0016's list).
+const PURE_BARE_GLOBALS: &[&str] = &[
+  "decodeURI",
+  "decodeURIComponent",
+  "encodeURI",
+  "encodeURIComponent",
+  "isFinite",
+  "isNaN",
+  "parseFloat",
+  "parseInt",
+];
+
+/// Whether the call path `segments` (a callee's flattened path) is on
+/// the pure built-in list: `Math.*`, `JSON.stringify`/`parse`,
+/// `Number.isNaN` and friends, and the pure bare globals. Everything
+/// else on an `Extern` value performs `Js`.
+fn is_pure_extern_callee(segments: &[String]) -> bool {
+  match segments {
+    [name] => PURE_BARE_GLOBALS.contains(&name.as_str()),
+    [first, member, ..] =>
+      (first == "Math")
+        || (first == "JSON" && matches!(member.as_str(), "stringify" | "parse"))
+        || (first == "Number"
+          && matches!(
+            member.as_str(),
+            "isNaN" | "isFinite" | "isInteger" | "parseInt" | "parseFloat"
+          ))
+        || (first == "String" && matches!(member.as_str(), "fromCharCode" | "fromCodePoint")),
+    _ => false,
+  }
+}
+
+/// One resolved `handle` operation clause: the effect and operation
+/// it names, with the clause's written parameters and body.
+struct ResolvedClause {
+  decl: crate::signatures::EffectDecl,
+  operation: crate::signatures::OperationSig,
+  params: Vec<togi_hir::Param>,
+  body: ExprId,
+}
+
+/// The effects performed so far in one function frame (the item body
+/// or one closure body). A `handle` pushes the handled declarations
+/// onto `handled` while its expression is checked, so performing
+/// them there does not join this frame's row; clause bodies are
+/// checked after the pop, so their effects do join it.
+#[derive(Debug, Clone, Default)]
+struct EffectFrame {
+  /// Concrete effects performed, in first-performed order.
+  effects: Vec<EffectApp>,
+  /// Row variables performed (unbound inference variables and rigid
+  /// effect parameters of the enclosing declaration).
+  vars: Vec<EffectVar>,
+  /// Stack of handled-effect declaration sets (nested `handle`s).
+  handled: Vec<BTreeSet<DeclKey>>,
+  /// First expression performing each declaration (for the
+  /// top-level unhandled-effect diagnostic).
+  performed_at: BTreeMap<DeclKey, ExprId>,
+}
+
 struct Checker<'a> {
   db: &'a dyn Db,
   package: Package,
@@ -1490,6 +1885,30 @@ struct Checker<'a> {
   useful_active: std::collections::HashSet<UsefulState>,
   subs: BTreeMap<u32, Type>,
   next_var: u32,
+  /// Row-variable substitutions (effect rows bound to row variables).
+  row_subs: BTreeMap<u32, EffectRow>,
+  next_row_var: u32,
+  /// Effect-parameter → fresh row variable cache for the
+  /// instantiation in progress (cleared at each entry point so one
+  /// parameter maps to one variable within an instantiation).
+  instantiate_row_vars: BTreeMap<(String, u32), u32>,
+  /// Per-function performed-effect frames (item body, then closures).
+  effect_frames: Vec<EffectFrame>,
+  /// Calls whose row definitely includes `Async` and were not yet
+  /// `.await`ed (drained as missing-await issues at the body end).
+  pending_async: BTreeSet<ExprId>,
+  /// The (instantiated) row of each call expression, for the
+  /// `.await` rule.
+  call_rows: BTreeMap<ExprId, EffectRow>,
+  /// Expressions codegen cannot emit yet (see
+  /// [`BodyTypes::effect_uses`]).
+  effect_uses: Vec<(ExprId, String)>,
+  /// Extra effects from the last failed function-row assignability,
+  /// consumed by [`Checker::mismatch`] to name `togi/effect-mismatch`.
+  effect_mismatch_extra: Option<Vec<String>>,
+  /// While computing a recursive SCC's shared rows directly, the
+  /// current per-item rows intra-group calls are checked against.
+  scc_overrides: Option<BTreeMap<ItemId, EffectRow>>,
   scopes: Vec<BTreeMap<String, Type>>,
   issues: Vec<TypeIssue>,
   expr_types: BTreeMap<ExprId, Type>,
@@ -1540,6 +1959,15 @@ impl<'a> Checker<'a> {
       useful_active: std::collections::HashSet::new(),
       subs: BTreeMap::new(),
       next_var: 0,
+      row_subs: BTreeMap::new(),
+      next_row_var: 0,
+      instantiate_row_vars: BTreeMap::new(),
+      effect_frames: Vec::new(),
+      pending_async: BTreeSet::new(),
+      call_rows: BTreeMap::new(),
+      effect_uses: Vec::new(),
+      effect_mismatch_extra: None,
+      scc_overrides: None,
       scopes: vec![BTreeMap::new()],
       issues: Vec::new(),
       expr_types: BTreeMap::new(),
@@ -1593,6 +2021,7 @@ impl<'a> Checker<'a> {
     reason = "the whole-body driver: seed, statements, tail, prune"
   )]
   fn run(&mut self) -> BodyTypes {
+    self.effect_frames.push(EffectFrame::default());
     let is_function = matches!(
       self.tree.items.get(self.item_id.index()),
       Some(Item::Function(_))
@@ -1635,6 +2064,54 @@ impl<'a> Checker<'a> {
     // Deferred `?` checks run now that inferred return variables
     // have settled, and before anything is pruned for the result.
     self.check_propagates();
+    // Effects: every definitely-async call not awaited is reported,
+    // and the performed row is settled against the declaration rule
+    // (exported functions must declare their row; top-level code may
+    // perform only the natives).
+    let performed_at: BTreeMap<DeclKey, ExprId> = self
+      .effect_frames
+      .first()
+      .map_or_else(BTreeMap::new, |frame| frame.performed_at.clone());
+    let performed_raw = self
+      .effect_frames
+      .first()
+      .map_or_else(EffectRow::empty, |frame| EffectRow {
+        effects: frame.effects.clone(),
+        vars: frame.vars.clone(),
+      });
+    let performed = self.prune_row(&performed_raw);
+    for id in std::mem::take(&mut self.pending_async) {
+      self.issues.push(TypeIssue::new(
+        MISSING_AWAIT_CODE,
+        "this call definitely performs `Async`, so it must be followed by `.await`".to_owned(),
+        IssueAt::Expr(id),
+      ));
+    }
+    let is_top_level = matches!(
+      self.tree.items.get(self.item_id.index()),
+      Some(Item::TopLevel(_) | Item::ExportDefault(_))
+    );
+    if is_top_level {
+      for app in &performed.effects {
+        if app.is_native() {
+          continue;
+        }
+        let at = performed_at
+          .get(&app.decl)
+          .map_or(IssueAt::Item, |id| IssueAt::Expr(*id));
+        self.issues.push(TypeIssue::new(
+          UNHANDLED_EFFECT_CODE,
+          format!(
+            "top-level code performs `{}`; handle it with `handle` or move it into a function",
+            app.display()
+          ),
+          at,
+        ));
+      }
+    }
+    if is_function && !performed.is_empty() {
+      self.check_declared_row(&performed);
+    }
     if is_function {
       if let Some(ret) = &return_type {
         let pruned = self.prune(ret);
@@ -1728,6 +2205,43 @@ impl<'a> Checker<'a> {
         .iter()
         .map(|(id, value)| (*id, value.clone()))
         .collect(),
+      effect_row: Some(performed),
+      effect_uses: std::mem::take(&mut self.effect_uses),
+    }
+  }
+
+  /// The export/declaration rule for one function's performed row
+  /// (ADR-0007): an exported function must declare a non-empty row;
+  /// any declared row must cover what the body performs. The fix is
+  /// added by the rangeful diagnostics from the stored row.
+  fn check_declared_row(&mut self, performed: &EffectRow) {
+    let name = self.signature.name.clone();
+    match &self.signature.effects {
+      None =>
+        if self.signature.exported {
+          self.issues.push(TypeIssue::new(
+            MISSING_EFFECTS_CODE,
+            format!(
+              "exported function `{name}` performs effects {} but does not declare them (write `with {}`)",
+              performed.display(),
+              performed.display()
+            ),
+            IssueAt::Item,
+          ));
+        },
+      Some(declared) =>
+        if !row_subset_decl(performed, declared) {
+          let merged = union_rows(declared, performed);
+          self.issues.push(TypeIssue::new(
+            MISSING_EFFECTS_CODE,
+            format!(
+              "function `{name}` performs effects {} that its row does not declare (write `with {}`)",
+              performed.display(),
+              merged.display()
+            ),
+            IssueAt::Item,
+          ));
+        },
     }
   }
 
@@ -1735,6 +2249,329 @@ impl<'a> Checker<'a> {
     let id = self.next_var;
     self.next_var += 1;
     Type::var(id)
+  }
+
+  /// A fresh effect-row inference variable.
+  const fn fresh_row_var(&mut self) -> u32 {
+    let id = self.next_row_var;
+    self.next_row_var += 1;
+    id
+  }
+
+  /// Resolves bound row variables in `row` (recursively, duplicates
+  /// collapsed); unbound variables and rigid parameters remain.
+  fn resolve_row(&self, row: &EffectRow) -> EffectRow {
+    self.resolve_row_seen(row, &mut BTreeSet::new())
+  }
+
+  fn resolve_row_seen(&self, row: &EffectRow, seen: &mut BTreeSet<u32>) -> EffectRow {
+    let mut out = EffectRow::empty();
+    for app in &row.effects {
+      if !out.effects.contains(app) {
+        out.effects.push(app.clone());
+      }
+    }
+    for var in &row.vars {
+      match var {
+        EffectVar::Param { .. } =>
+          if !out.vars.contains(var) {
+            out.vars.push(var.clone());
+          },
+        EffectVar::Var(id) => {
+          if !seen.insert(*id) {
+            continue;
+          }
+          if let Some(bound) = self.row_subs.get(id).cloned() {
+            let merged = self.resolve_row_seen(&bound, seen);
+            for app in merged.effects {
+              if !out.effects.contains(&app) {
+                out.effects.push(app);
+              }
+            }
+            for var in merged.vars {
+              if !out.vars.contains(&var) {
+                out.vars.push(var);
+              }
+            }
+          } else if !out.vars.contains(var) {
+            out.vars.push(var.clone());
+          }
+          seen.remove(id);
+        },
+      }
+    }
+    out
+  }
+
+  /// The finished form of a row: bound variables resolved, type
+  /// arguments pruned, unbound variables dropped, rigid parameters
+  /// kept.
+  fn prune_row(&self, row: &EffectRow) -> EffectRow {
+    let resolved = self.resolve_row(row);
+    EffectRow {
+      effects: resolved
+        .effects
+        .iter()
+        .map(|app| EffectApp {
+          decl: app.decl.clone(),
+          name: app.name.clone(),
+          args: app.args.iter().map(|arg| self.prune(arg)).collect(),
+        })
+        .collect(),
+      vars: resolved
+        .vars
+        .iter()
+        .filter(|var| matches!(var, EffectVar::Param { .. }))
+        .cloned()
+        .collect(),
+    }
+  }
+
+  /// Binds row variable `id` to `row` (which must not contain `id`).
+  /// An already-bound variable must accept the new row as well.
+  fn bind_row_var(&mut self, id: u32, row: &EffectRow) -> bool {
+    if self
+      .resolve_row(row)
+      .vars
+      .iter()
+      .any(|var| matches!(var, EffectVar::Var(other) if *other == id))
+    {
+      return false;
+    }
+    if let Some(existing) = self.row_subs.get(&id).cloned() {
+      return self.row_assignable(&existing, row);
+    }
+    self.row_subs.insert(id, row.clone());
+    true
+  }
+
+  /// Whether concrete effect `found` fits `expected` (same
+  /// declaration, arguments assignable).
+  fn app_assignable(&mut self, expected: &EffectApp, found: &EffectApp) -> bool {
+    expected.decl == found.decl
+      && expected.args.len() == found.args.len()
+      && expected
+        .args
+        .iter()
+        .zip(&found.args)
+        .all(|(expected_arg, found_arg)| {
+          let (expected_arg, found_arg) = (expected_arg.clone(), found_arg.clone());
+          self.assignable_snapshot(&expected_arg, &found_arg)
+        })
+  }
+
+  /// Set-based row assignability with a row variable for the open
+  /// tail (ADR-0007): every concrete effect of `found` must be named
+  /// by `expected` or bound into one of its row variables; a found
+  /// row variable binds to what `expected` names beyond `found`; a
+  /// found rigid parameter must be named by `expected` or bound into
+  /// one of its variables. Extra effects in `expected` are allowed
+  /// (a larger declared row).
+  fn row_assignable(&mut self, expected: &EffectRow, found: &EffectRow) -> bool {
+    let exp = self.resolve_row(expected);
+    let fnd = self.resolve_row(found);
+    let mut remaining: Vec<EffectApp> = Vec::new();
+    for app in &fnd.effects {
+      if !exp.effects.iter().any(|e| self.app_assignable(e, app)) {
+        remaining.push(app.clone());
+      }
+    }
+    let mut exp_vars = exp.vars.clone();
+    if !remaining.is_empty() {
+      if let Some(position) = exp_vars
+        .iter()
+        .position(|var| matches!(var, EffectVar::Var(_)))
+      {
+        let EffectVar::Var(vid) = exp_vars.remove(position) else {
+          return false;
+        };
+        let mut bind = EffectRow {
+          effects: remaining,
+          vars: Vec::new(),
+        };
+        bind.vars.extend(fnd.vars);
+        bind.vars.extend(exp_vars);
+        return self.bind_row_var(vid, &bind);
+      }
+      return false;
+    }
+    for var in &fnd.vars {
+      match var {
+        EffectVar::Var(id) => {
+          let id = *id;
+          let rem_effects: Vec<EffectApp> = exp
+            .effects
+            .iter()
+            .filter(|e| {
+              let e = (*e).clone();
+              !fnd.effects.iter().any(|f| {
+                let f = f.clone();
+                self.app_assignable(&e, &f)
+              })
+            })
+            .cloned()
+            .collect();
+          let bind = EffectRow {
+            effects: rem_effects,
+            vars: exp.vars.clone(),
+          };
+          if !self.bind_row_var(id, &bind) {
+            return false;
+          }
+        },
+        EffectVar::Param { .. } => {
+          if exp.vars.contains(var) {
+            continue;
+          }
+          if let Some(position) = exp_vars.iter().position(|v| matches!(v, EffectVar::Var(_))) {
+            let EffectVar::Var(vid) = exp_vars.remove(position) else {
+              return false;
+            };
+            let bind = EffectRow {
+              effects: Vec::new(),
+              vars: vec![var.clone()],
+            };
+            if !self.bind_row_var(vid, &bind) {
+              return false;
+            }
+            continue;
+          }
+          return false;
+        },
+      }
+    }
+    true
+  }
+
+  /// The effects (display strings) `found` performs beyond what
+  /// `expected` names, for `togi/effect-mismatch` messages.
+  fn extra_effect_names(&mut self, expected: &EffectRow, found: &EffectRow) -> Vec<String> {
+    let exp = self.resolve_row(expected);
+    let fnd = self.resolve_row(found);
+    let mut names: Vec<String> = fnd
+      .effects
+      .iter()
+      .filter(|app| !exp.effects.iter().any(|e| self.app_assignable(e, app)))
+      .map(EffectApp::display)
+      .collect();
+    // Canonical order: non-natives first, then Async, then Js.
+    let subset = EffectRow {
+      effects: fnd
+        .effects
+        .iter()
+        .filter(|app| names.contains(&app.display()))
+        .cloned()
+        .collect(),
+      vars: Vec::new(),
+    };
+    names = subset
+      .sorted_effects()
+      .iter()
+      .map(EffectApp::display)
+      .collect();
+    for var in &fnd.vars {
+      if let EffectVar::Param { name, .. } = var
+        && !exp.vars.contains(var)
+      {
+        names.push(name.clone());
+      }
+    }
+    names
+  }
+
+  /// Performs one concrete effect in the current frame, unless an
+  /// enclosing `handle` in this frame handles its declaration.
+  fn add_effect(&mut self, app: EffectApp, at: ExprId) {
+    let Some(frame) = self.effect_frames.last_mut() else {
+      return;
+    };
+    if frame
+      .handled
+      .iter()
+      .any(|handled| handled.contains(&app.decl))
+    {
+      return;
+    }
+    frame.performed_at.entry(app.decl.clone()).or_insert(at);
+    if !frame.effects.contains(&app) {
+      frame.effects.push(app);
+    }
+  }
+
+  /// Performs a whole (instantiated) row in the current frame.
+  fn add_row(&mut self, row: &EffectRow, at: ExprId) {
+    let resolved = self.resolve_row(row);
+    for app in resolved.effects {
+      self.add_effect(app, at);
+    }
+    if let Some(frame) = self.effect_frames.last_mut() {
+      for var in resolved.vars {
+        if !frame.vars.contains(&var) {
+          frame.vars.push(var);
+        }
+      }
+    }
+  }
+
+  /// Whether `row` definitely contains `Async` (named concretely,
+  /// not only through a variable).
+  fn row_definitely_async(&self, row: &EffectRow) -> bool {
+    let async_decl = DeclKey::core("Async");
+    self.resolve_row(row).contains_decl(&async_decl)
+  }
+
+  /// Whether the recorded call `call_id` definitely performs `Async`.
+  fn call_definitely_async(&self, call_id: ExprId) -> bool {
+    self
+      .call_rows
+      .get(&call_id)
+      .is_some_and(|row| self.row_definitely_async(row))
+  }
+
+  /// Instantiates a declared row for a use: type arguments are
+  /// substituted from `map`, and rigid effect parameters owned by
+  /// `owners` become fresh row variables of this checker (one
+  /// variable per parameter within the instantiation, via
+  /// `instantiate_row_vars`).
+  fn instantiate_effect_row(
+    &mut self,
+    row: &EffectRow,
+    owners: &[String],
+    map: &BTreeMap<(String, u32), Type>,
+  ) -> EffectRow {
+    EffectRow {
+      effects: row
+        .effects
+        .iter()
+        .map(|app| EffectApp {
+          decl: app.decl.clone(),
+          name: app.name.clone(),
+          args: app
+            .args
+            .iter()
+            .map(|arg| Self::subst_params(map, arg))
+            .collect(),
+        })
+        .collect(),
+      vars: row
+        .vars
+        .iter()
+        .map(|var| match var {
+          EffectVar::Param { owner, index, name } if owners.contains(owner) => {
+            let key = (owner.clone(), *index);
+            let vid = if let Some(existing) = self.instantiate_row_vars.get(&key) {
+              *existing
+            } else {
+              let fresh = self.fresh_row_var();
+              self.instantiate_row_vars.insert(key, fresh);
+              fresh
+            };
+            EffectVar::Var(vid)
+          },
+          other => other.clone(),
+        })
+        .collect(),
+    }
   }
 
   /// Resolves inference variables (and merged row variables) in `ty`
@@ -1750,6 +2587,7 @@ impl<'a> Checker<'a> {
     self.prune_seen(ty, &mut BTreeSet::new(), false)
   }
 
+  #[allow(clippy::too_many_lines, reason = "one arm per type shape")]
   fn prune_seen(&self, ty: &Type, seen: &mut BTreeSet<u32>, finished: bool) -> Type {
     match ty.data() {
       TypeData::Var(id) => {
@@ -1792,7 +2630,29 @@ impl<'a> Checker<'a> {
           .map(|param| self.prune_seen(param, seen, finished))
           .collect(),
         ret: Box::new(self.prune_seen(ret, seen, finished)),
-        effects: effects.clone(),
+        effects: if finished {
+          self.prune_row(effects)
+        } else {
+          // Working resolution keeps row variables convertible: expand
+          // bound ones but keep unbound variables in place.
+          let resolved = self.resolve_row(effects);
+          EffectRow {
+            effects: resolved
+              .effects
+              .iter()
+              .map(|app| EffectApp {
+                decl: app.decl.clone(),
+                name: app.name.clone(),
+                args: app
+                  .args
+                  .iter()
+                  .map(|arg| self.prune_seen(arg, seen, finished))
+                  .collect(),
+              })
+              .collect(),
+            vars: resolved.vars.clone(),
+          }
+        },
       }),
       TypeData::Record { fields, tail } => {
         let mut merged: Vec<(String, Type)> = fields
@@ -1867,9 +2727,17 @@ impl<'a> Checker<'a> {
         self.occurs(id, elem, depth + 1),
       TypeData::Map(a, b) => self.occurs(id, a, depth + 1) || self.occurs(id, b, depth + 1),
       TypeData::Tuple(elems) => elems.iter().any(|elem| self.occurs(id, elem, depth + 1)),
-      TypeData::Function { params, ret, .. } =>
+      TypeData::Function {
+        params,
+        ret,
+        effects,
+      } =>
         params.iter().any(|param| self.occurs(id, param, depth + 1))
-          || self.occurs(id, ret, depth + 1),
+          || self.occurs(id, ret, depth + 1)
+          || effects
+            .effects
+            .iter()
+            .any(|app| app.args.iter().any(|arg| self.occurs(id, arg, depth + 1))),
       TypeData::Record { fields, .. } => fields
         .iter()
         .any(|(_, field_ty)| self.occurs(id, field_ty, depth + 1)),
@@ -1895,6 +2763,10 @@ impl<'a> Checker<'a> {
   /// `Number` but not vice versa; `Never` fits everything; records are
   /// width-subtyped (a fresh literal's excess fields are reported by
   /// the literal checker, not here).
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per expected/found shape pairing"
+  )]
   fn assignable(&mut self, expected: &Type, found: &Type) -> bool {
     let expected = self.resolve(expected);
     let found = self.resolve(found);
@@ -1960,25 +2832,43 @@ impl<'a> Checker<'a> {
         TypeData::Function {
           params: ep,
           ret: er,
-          ..
+          effects: ee,
         },
         TypeData::Function {
           params: fp,
           ret: fr,
-          ..
+          effects: fe,
         },
       ) => {
         // Parameters are contravariant: a found function must accept
         // every argument the expected type promises to pass, and may
         // declare fewer parameters than the expected type has (the
         // rest are ignored, as in TypeScript — `xs.map(UserId)`).
-        let (ep, er, fp, fr) = (ep.clone(), er.clone(), fp.clone(), fr.clone());
-        fp.len() <= ep.len()
+        let (ep, er, ee, fp, fr, fe) = (
+          ep.clone(),
+          er.clone(),
+          ee.clone(),
+          fp.clone(),
+          fr.clone(),
+          fe.clone(),
+        );
+        let shape_ok = fp.len() <= ep.len()
           && fp
             .iter()
             .zip(ep.iter())
             .all(|(f, e)| self.assignable(&f.clone(), &e.clone()))
-          && self.assignable(&er, &fr)
+          && self.assignable(&er, &fr);
+        if !shape_ok {
+          return false;
+        }
+        if self.row_assignable(&ee, &fe) {
+          true
+        } else {
+          if self.effect_mismatch_extra.is_none() {
+            self.effect_mismatch_extra = Some(self.extra_effect_names(&ee, &fe));
+          }
+          false
+        }
       },
       (TypeData::Record { .. }, TypeData::Record { .. }) =>
         self.record_assignable(&expected, &found),
@@ -2016,10 +2906,18 @@ impl<'a> Checker<'a> {
   fn assignable_snapshot(&mut self, expected: &Type, found: &Type) -> bool {
     let saved = self.subs.clone();
     let saved_next = self.next_var;
+    let saved_rows = self.row_subs.clone();
+    let saved_next_row = self.next_row_var;
+    let saved_cache = self.instantiate_row_vars.clone();
+    let saved_extra = self.effect_mismatch_extra.clone();
     let ok = self.assignable(expected, found);
     if !ok {
       self.subs = saved;
       self.next_var = saved_next;
+      self.row_subs = saved_rows;
+      self.next_row_var = saved_next_row;
+      self.instantiate_row_vars = saved_cache;
+      self.effect_mismatch_extra = saved_extra;
     }
     ok
   }
@@ -2160,7 +3058,22 @@ impl<'a> Checker<'a> {
           .map(|param| Self::subst_params(map, param))
           .collect(),
         ret: Box::new(Self::subst_params(map, ret)),
-        effects: effects.clone(),
+        effects: EffectRow {
+          effects: effects
+            .effects
+            .iter()
+            .map(|app| EffectApp {
+              decl: app.decl.clone(),
+              name: app.name.clone(),
+              args: app
+                .args
+                .iter()
+                .map(|arg| Self::subst_params(map, arg))
+                .collect(),
+            })
+            .collect(),
+          vars: effects.vars.clone(),
+        },
       }),
       TypeData::Record { fields, tail } => Type::new(TypeData::Record {
         fields: fields
@@ -2232,10 +3145,12 @@ impl<'a> Checker<'a> {
           .map(|param| self.instantiate_with(map, only_owner, param))
           .collect();
         let lowered_ret = self.instantiate_with(map, only_owner, ret);
+        let owners = vec![only_owner.to_owned()];
+        let lowered_effects = self.instantiate_effect_row(effects, &owners, map);
         Type::new(TypeData::Function {
           params: lowered_params,
           ret: Box::new(lowered_ret),
-          effects: effects.clone(),
+          effects: lowered_effects,
         })
       },
       TypeData::Record { fields, tail } => {
@@ -2278,6 +3193,25 @@ impl<'a> Checker<'a> {
   fn mismatch(&mut self, at: IssueAt, expected: &Type, found: &Type) {
     let expected = self.prune(expected);
     let found = self.prune(found);
+    // A shape-matching function mismatch is about effects alone:
+    // name the extra effects under `togi/effect-mismatch`.
+    if let Some(extra) = self.effect_mismatch_extra.take()
+      && !extra.is_empty()
+      && matches!(expected.data(), TypeData::Function { .. })
+      && matches!(found.data(), TypeData::Function { .. })
+    {
+      self.issues.push(TypeIssue::new(
+        EFFECT_MISMATCH_CODE,
+        format!(
+          "expected {}, found {}; the found function performs {} which the expected type does not allow",
+          expected.print_abbreviated(),
+          found.print_abbreviated(),
+          extra.join(" + ")
+        ),
+        at,
+      ));
+      return;
+    }
     self.issues.push(TypeIssue::new(
       TYPE_MISMATCH_CODE,
       format!(
@@ -2548,9 +3482,11 @@ impl<'a> Checker<'a> {
     &mut self,
     sig: &crate::signatures::FnSignature,
     ret_override: Option<&Type>,
+    row_override: Option<&EffectRow>,
     given_args: Option<&[Type]>,
   ) -> Type {
     let sig = sig.clone();
+    self.instantiate_row_vars.clear();
     let mut map: BTreeMap<(String, u32), Type> = BTreeMap::new();
     if let Some(given) = given_args {
       for (index, ty) in given.iter().enumerate() {
@@ -2576,7 +3512,36 @@ impl<'a> Checker<'a> {
       },
       None => self.fresh(),
     };
-    Type::function(params, ret)
+    let owners = vec![owner.clone()];
+    let row = row_override
+      .or(sig.effects.as_ref())
+      .map_or_else(EffectRow::empty, |declared| {
+        self.instantiate_effect_row(declared, &owners, &map)
+      });
+    Type::function_with_effects(params, ret, row)
+  }
+
+  /// The row a same-module callee `item` should be checked against:
+  /// an SCC-compute override, else its declared row, else (when the
+  /// caller is not the callee itself) its inferred row from
+  /// [`fn_effect_row`].
+  fn callee_row(&self, sig: &crate::signatures::FnSignature, item: ItemId) -> Option<EffectRow> {
+    if let Some(row) = &sig.effects {
+      return Some(row.clone());
+    }
+    if let Some(override_row) = self
+      .scc_overrides
+      .as_ref()
+      .and_then(|overrides| overrides.get(&item).cloned())
+    {
+      return Some(override_row);
+    }
+    if item == self.item_id {
+      // A self-call: the body's own performed row already counts
+      // every direct effect; the recursive call adds nothing new.
+      return None;
+    }
+    Some(fn_effect_row(self.db, self.package, self.file, item))
   }
 
   /// The type of a same-module function used as a value: its annotated
@@ -2587,22 +3552,31 @@ impl<'a> Checker<'a> {
   /// as before SCC propagation existed.
   fn module_fn_type(&mut self, item: ItemId) -> Type {
     let sig = item_signature(self.db, self.package, self.file, item);
+    let row = self.callee_row(&sig, item);
     if sig.return_type.is_some() || self.in_same_cyclic_scc(item) {
-      return self.instantiate_signature(&sig, None, None);
+      return self.instantiate_signature(&sig, None, row.as_ref(), None);
     }
     match fn_return_type(self.db, self.package, self.file, item) {
-      Some(ret) if !contains_unknown(&ret) => self.instantiate_signature(&sig, Some(&ret), None),
-      _ => self.instantiate_signature(&sig, None, None),
+      Some(ret) if !contains_unknown(&ret) =>
+        self.instantiate_signature(&sig, Some(&ret), row.as_ref(), None),
+      _ => self.instantiate_signature(&sig, None, row.as_ref(), None),
     }
   }
 
-  fn signature_function_type(&mut self, sig: &crate::signatures::FnSignature) -> Type {
-    self.instantiate_signature(sig, None, None)
+  fn signature_function_type(
+    &mut self,
+    sig: &crate::signatures::FnSignature,
+    row_override: Option<&EffectRow>,
+  ) -> Type {
+    self.instantiate_signature(sig, None, row_override, None)
   }
 
   /// The signature of the imported function `name` refers to (traced
-  /// to its origin declaration).
-  fn imported_signature(&self, name: &str) -> Option<crate::signatures::FnSignature> {
+  /// to its origin declaration), with its origin item.
+  fn imported_signature(
+    &self,
+    name: &str,
+  ) -> Option<(crate::signatures::FnSignature, Option<(SourceFile, ItemId)>)> {
     for item in &self.tree.items {
       if let Item::Import(import) = item
         && let Some(binding) = import.bindings.iter().find(|binding| binding.local == name)
@@ -2626,11 +3600,9 @@ impl<'a> Checker<'a> {
             && fn_item.name == origin_name
             && !fn_item.is_method()
           {
-            return Some(item_signature(
-              self.db,
-              self.package,
-              origin_file,
-              fn_item.id,
+            return Some((
+              item_signature(self.db, self.package, origin_file, fn_item.id),
+              Some((origin_file, fn_item.id)),
             ));
           }
         }
@@ -2640,9 +3612,77 @@ impl<'a> Checker<'a> {
     None
   }
 
+  /// The row an imported callee performs: its declared row, else its
+  /// inferred row from its origin module.
+  fn imported_row(
+    &self,
+    sig: &crate::signatures::FnSignature,
+    origin: Option<(SourceFile, ItemId)>,
+  ) -> Option<EffectRow> {
+    if let Some(row) = &sig.effects {
+      return Some(row.clone());
+    }
+    origin.map(|(file, item)| fn_effect_row(self.db, self.package, file, item))
+  }
+
+  /// The function type of an imported effect operation `name`, if the
+  /// import names one (`import { log } from …`).
+  fn imported_operation_type(&mut self, name: &str) -> Option<Type> {
+    for item in &self.tree.items {
+      let Item::Import(import) = item else {
+        continue;
+      };
+      let Some(binding) = import.bindings.iter().find(|binding| binding.local == name) else {
+        continue;
+      };
+      if binding.kind != togi_hir::ImportBindingKind::Named {
+        return None;
+      }
+      let source = import.source.as_deref()?;
+      let target =
+        crate::signatures::target_module(self.db, self.package, self.file.path(self.db), source)?;
+      let (origin_file, origin_name) = crate::signatures::export_origin(
+        self.db,
+        self.package,
+        target,
+        &binding.imported,
+        &mut BTreeSet::new(),
+      )?;
+      let origin_tree = togi_hir::module_item_tree(self.db, origin_file);
+      for origin_item in &origin_tree.items {
+        if let Item::Effect(effect_item) = origin_item
+          && effect_item
+            .operations
+            .iter()
+            .any(|operation| operation.name == origin_name)
+        {
+          let target = OperationTarget {
+            effect: effect_item.name.clone(),
+            operation: origin_name.clone(),
+            module: origin_file.path(self.db).to_owned(),
+            item: u32::try_from(effect_item.id.index()).unwrap_or(u32::MAX),
+            exported: true,
+            ctl: effect_item
+              .operations
+              .iter()
+              .find(|operation| operation.name == origin_name)
+              .is_some_and(|operation| operation.ctl),
+          };
+          return self.operation_type(&target);
+        }
+      }
+      return None;
+    }
+    None
+  }
+
   fn import_binding_type(&mut self, name: &str) -> Option<Type> {
-    if let Some(sig) = self.imported_signature(name) {
-      return Some(self.signature_function_type(&sig));
+    if let Some((sig, origin)) = self.imported_signature(name) {
+      let row = self.imported_row(&sig, origin);
+      return Some(self.signature_function_type(&sig, row.as_ref()));
+    }
+    if let Some(ty) = self.imported_operation_type(name) {
+      return Some(ty);
     }
     // An import that names no origin function (a value, a namespace, a
     // JavaScript module) is the interim `Extern`.
@@ -2756,7 +3796,9 @@ impl<'a> Checker<'a> {
           .map_or_else(Vec::new, |found| found.fields.clone());
         (enums.owner.clone(), enums.generic_params, found)
       },
-      crate::signatures::DeclKind::Alias => (String::new(), Vec::new(), Vec::new()),
+      crate::signatures::DeclKind::Alias
+      | crate::signatures::DeclKind::Effect
+      | crate::signatures::DeclKind::EffectAlias => (String::new(), Vec::new(), Vec::new()),
     };
     let map = self.instantiate_fields(&owner, &generic_names, given_args);
     let instantiated = variant_fields
@@ -2861,6 +3903,7 @@ impl<'a> Checker<'a> {
     edges.contains(&0)
   }
 
+  #[allow(clippy::too_many_lines, reason = "one arm per statement kind")]
   fn process_statement(&mut self, statement: &Statement) {
     match statement {
       Statement::LocalFn { name, definition } => {
@@ -2894,6 +3937,18 @@ impl<'a> Checker<'a> {
         value,
       } => {
         let target_ty = self.infer(*target, None);
+        // A member/index write on an `Extern` value performs `Js`
+        // (reading a member does not).
+        let object_id = match self.body.exprs.get(target.index()) {
+          Some(Expr::Member { object, .. } | Expr::Index { object, .. }) => Some(*object),
+          _ => None,
+        };
+        if let Some(object) = object_id
+          && let Some(object_ty) = self.expr_types.get(&object).cloned()
+          && self.resolve(&object_ty).is_extern()
+        {
+          self.add_effect(native_js_app(), *target);
+        }
         match operator {
           Some(op) => {
             let value_ty = self.infer(*value, None);
@@ -3119,6 +4174,10 @@ impl<'a> Checker<'a> {
     result
   }
 
+  #[allow(
+    clippy::too_many_lines,
+    reason = "the expression dispatch, with scoped forms split out"
+  )]
   fn infer_inner(&mut self, id: ExprId, expr: &Expr, expected: Option<&Type>) -> (Type, bool) {
     // A qualified method path used as a value (`Shape::area`): the
     // method's function type, `self` included.
@@ -3169,6 +4228,35 @@ impl<'a> Checker<'a> {
       }
       return (ty, false);
     }
+    // An effect operation used as a value: its function type carries
+    // the effect's row, so calling it later performs the effect.
+    if let Some(ResolvedExpr::Operation(target)) = self.resolved_exprs.get(&id).cloned()
+      && !matches!(expr, Expr::Call { .. })
+    {
+      let origin_file = togi_db::package_file(self.db, self.package, target.module.clone());
+      if origin_file.is_some_and(|file| file != self.file) && !target.exported {
+        self.issues.push(TypeIssue::new(
+          NO_METHOD_CODE,
+          format!(
+            "`{}` has no operation `{}`",
+            target.effect, target.operation
+          ),
+          IssueAt::Expr(id),
+        ));
+        return (Type::extern_(), true);
+      }
+      self.effect_uses.push((
+        id,
+        format!(
+          "not supported yet: performing operation `{}::{}`",
+          target.effect, target.operation
+        ),
+      ));
+      return (
+        self.operation_type(&target).unwrap_or_else(Type::extern_),
+        false,
+      );
+    }
     if let Some(ResolvedExpr::Number(_)) = self.resolved_exprs.get(&id) {
       return (Type::number(), false);
     }
@@ -3194,25 +4282,37 @@ impl<'a> Checker<'a> {
         else_branch,
       } => self.infer_if(condition, *then_branch, *else_branch, expected),
       Expr::Pipe { left, right } => {
-        let result = self.infer_pipe(*left, *right, expected);
+        let result = self.infer_pipe(id, *left, *right, expected);
         (result, false)
       },
-      Expr::New { callee, args } => (self.infer_new(*callee, args), true),
+      Expr::New { callee, args } => (self.infer_new(id, *callee, args), true),
       Expr::Match { subject, arms } => self.infer_match(id, *subject, arms, expected),
+      Expr::Handle { expr, clauses } => self.infer_handle(id, *expr, clauses, expected),
       Expr::Call {
         callee,
         args,
         type_args,
       } => {
         let result = self.infer_call(id, *callee, args, type_args, expected);
+        if self.call_definitely_async(id) {
+          self.pending_async.insert(id);
+        }
         (result, false)
       },
       Expr::Closure {
         params,
         return_type,
+        effects,
         body,
       } => {
-        let ty = self.infer_closure(id, params, *return_type, *body, expected);
+        let ty = self.infer_closure(
+          id,
+          params,
+          *return_type,
+          effects.as_deref(),
+          *body,
+          expected,
+        );
         (ty, true)
       },
       Expr::Block { statements, tail } => self.infer_block(statements, *tail, expected),
@@ -3242,7 +4342,29 @@ impl<'a> Checker<'a> {
       },
       Expr::Await(inner) => {
         let operand = self.infer(*inner, None);
-        (self.await_result(&operand), false)
+        let result = self.await_result(&operand);
+        // The `.await` rule (ADR-0007): a definitely-async call must
+        // be awaited (here it is), a `Promise`/`Extern` value may be,
+        // anything else is needless. Awaiting performs `Async`.
+        let was_pending = self.pending_async.remove(inner);
+        let resolved = self.resolve(&operand);
+        let awaitable = was_pending
+          || matches!(resolved.data(), TypeData::Promise(_))
+          || resolved.is_extern()
+          || type_mentions_extern(&resolved);
+        if awaitable {
+          self.add_effect(native_async_app(), id);
+        } else {
+          self.issues.push(TypeIssue::new(
+            NEEDLESS_AWAIT_CODE,
+            format!(
+              "`.await` on a value of type {}; only a Promise or a call that definitely performs `Async` needs `.await`",
+              resolved.print_abbreviated()
+            ),
+            IssueAt::Expr(id),
+          ));
+        }
+        (result, false)
       },
       Expr::StringLiteral(value) => expected.map_or_else(
         || (Type::string(), false),
@@ -3570,17 +4692,22 @@ impl<'a> Checker<'a> {
   fn array_member_type(&mut self, elem: Type, name: &str) -> Option<Type> {
     let function = |params: Vec<Type>, ret: Type| Some(Type::function(params, ret));
     let array_ty = Type::array(elem.clone());
-    let pred = Type::function(
+    // Callbacks are effect-polymorphic: their row is a fresh row
+    // variable the performed-effects accumulator reads back after
+    // the argument is checked (ADR-0007).
+    let pred = Type::function_with_effects(
       vec![elem.clone(), Type::int(), array_ty.clone()],
       Type::bool_(),
+      self.fresh_callback_row(),
     );
     match name {
       "map" => {
         let out = self.fresh();
         function(
-          vec![Type::function(
+          vec![Type::function_with_effects(
             vec![elem, Type::int(), array_ty],
             out.clone(),
+            self.fresh_callback_row(),
           )],
           Type::array(out),
         )
@@ -3591,7 +4718,11 @@ impl<'a> Checker<'a> {
       "forEach" => {
         let out = self.fresh();
         function(
-          vec![Type::function(vec![elem, Type::int(), array_ty], out)],
+          vec![Type::function_with_effects(
+            vec![elem, Type::int(), array_ty],
+            out,
+            self.fresh_callback_row(),
+          )],
           Type::unit(),
         )
       },
@@ -3606,7 +4737,11 @@ impl<'a> Checker<'a> {
         let acc = self.fresh();
         function(
           vec![
-            Type::function(vec![acc.clone(), elem, Type::int(), array_ty], acc.clone()),
+            Type::function_with_effects(
+              vec![acc.clone(), elem, Type::int(), array_ty],
+              acc.clone(),
+              self.fresh_callback_row(),
+            ),
             acc.clone(),
           ],
           acc,
@@ -3940,20 +5075,50 @@ impl<'a> Checker<'a> {
     ));
   }
 
+  #[allow(
+    clippy::too_many_lines,
+    reason = "closure typing: parameters, body frame, declared/expected rows"
+  )]
   fn infer_closure(
     &mut self,
     id: ExprId,
     params: &[togi_hir::Param],
     return_type: Option<HirTypeId>,
+    effects: Option<&[togi_hir::EffectTermHir]>,
     body_id: ExprId,
     expected: Option<&Type>,
   ) -> Type {
     let expected_fn = expected.and_then(|ty| {
       let pruned = self.resolve(ty);
       match pruned.data().clone() {
-        TypeData::Function { params, ret, .. } => Some((params, (*ret).clone())),
+        TypeData::Function {
+          params,
+          ret,
+          effects,
+        } => Some((params, (*ret).clone(), effects)),
         _ => None,
       }
+    });
+    let declared_row = effects.map(|terms| {
+      let shim = ModuleItemTree {
+        items: self.tree.items.clone(),
+        types: self.body.types.clone(),
+      };
+      let generics = body_generics(&self.signature);
+      let mut ctx = LowerCtx::for_body(
+        self.db,
+        self.package,
+        self.file,
+        generics,
+        IssueAt::Expr(id),
+      );
+      let row = ctx.lower_effect_row(&shim, self.file, terms);
+      ctx.issues.iter().for_each(|issue| {
+        if !self.issues.contains(issue) {
+          self.issues.push(issue.clone());
+        }
+      });
+      row
     });
     let mut scope: BTreeMap<String, Type> = BTreeMap::new();
     let mut param_tys: Vec<Type> = Vec::new();
@@ -3963,7 +5128,7 @@ impl<'a> Checker<'a> {
           expr: id,
           index: u16::try_from(index).unwrap_or(u16::MAX),
         })
-      } else if let Some((expected_params, _)) = &expected_fn
+      } else if let Some((expected_params, _, _)) = &expected_fn
         && let Some(ty) = expected_params.get(index)
       {
         ty.clone()
@@ -3980,22 +5145,242 @@ impl<'a> Checker<'a> {
       .map(|ty_id| self.body_type(ty_id, false, IssueAt::ClosureParam { expr: id, index: 0 }));
     let ret_ty = annotated_ret
       .clone()
-      .or_else(|| expected_fn.as_ref().map(|(_, ret)| ret.clone()))
+      .or_else(|| expected_fn.as_ref().map(|(_, ret, _)| ret.clone()))
       .unwrap_or_else(|| self.fresh());
     self.scopes.push(scope);
     self.return_stack.push(ret_ty.clone());
+    // A closure gets a fresh row variable's worth of frame: what its
+    // body performs is the closure's own row (generalised for named
+    // functions only, ADR-0007).
+    self.effect_frames.push(EffectFrame::default());
     if annotated_ret.is_some() || expected_fn.is_some() {
       let _ = self.infer(body_id, Some(&ret_ty));
     } else {
       let body_ty = self.infer(body_id, None);
       let _ = self.assignable(&ret_ty, &body_ty);
     }
+    let performed = self.effect_frames.pop().unwrap_or_default();
     self.return_stack.pop();
     self.scopes.pop();
-    Type::function(param_tys, ret_ty)
+    let performed_row = EffectRow {
+      effects: performed.effects,
+      vars: performed.vars,
+    };
+    let closure_row = match &declared_row {
+      Some(declared) => {
+        if !row_subset_decl(&self.prune_row(&performed_row), declared) {
+          let extra = self.extra_effect_names(declared, &performed_row);
+          self.issues.push(TypeIssue::new(
+            EFFECT_MISMATCH_CODE,
+            format!(
+              "this closure performs {} which its declared row `with {}` does not allow",
+              extra.join(" + "),
+              declared.display()
+            ),
+            IssueAt::Expr(id),
+          ));
+        }
+        declared.clone()
+      },
+      None => performed_row,
+    };
+    if let Some((_, _, expected_row)) = &expected_fn
+      && !self.row_assignable(expected_row, &closure_row)
+    {
+      let extra = self.extra_effect_names(expected_row, &closure_row);
+      let expected_text =
+        expected.map_or_else(String::new, |ty| self.prune(ty).print_abbreviated());
+      self.issues.push(TypeIssue::new(
+        EFFECT_MISMATCH_CODE,
+        format!(
+          "expected {expected_text}, found a function performing {}; the expected type does not allow {}",
+          closure_row.display(),
+          extra.join(" + ")
+        ),
+        IssueAt::Expr(id),
+      ));
+    }
+    Type::function_with_effects(param_tys, ret_ty, closure_row)
   }
 
-  fn infer_pipe(&mut self, left: ExprId, right: ExprId, expected: Option<&Type>) -> Type {
+  /// Types `handle expr { clauses }` (ADR-0007): the handled
+  /// expression is checked with the handled effects available (they
+  /// do not join the enclosing row), every operation of each handled
+  /// effect must have a clause, clause bodies are ordinary code of
+  /// the enclosing function (their effects join its row), and a
+  /// `return` clause transforms the result. Codegen records the use:
+  /// emission is the next ticket.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "clause resolution, coverage check, and clause-body typing in one pass"
+  )]
+  fn infer_handle(
+    &mut self,
+    id: ExprId,
+    expr: ExprId,
+    clauses: &[HandlerClause],
+    expected: Option<&Type>,
+  ) -> (Type, bool) {
+    self
+      .effect_uses
+      .push((id, "not supported yet: handle expressions".to_owned()));
+    let mut resolved: Vec<ResolvedClause> = Vec::new();
+    let mut handled: Vec<DeclKey> = Vec::new();
+    let mut return_clause: Option<&HandlerClause> = None;
+    for clause in clauses {
+      match clause {
+        HandlerClause::Operation { name, params, body } => {
+          if name == "Async" || name == "Js" {
+            self.issues.push(TypeIssue::new(
+              TYPE_MISMATCH_CODE,
+              format!("`{name}` is a native effect and cannot be handled"),
+              IssueAt::Expr(id),
+            ));
+            continue;
+          }
+          let candidates = self.effects_for_operation(name);
+          if candidates.is_empty() {
+            self.issues.push(TypeIssue::new(
+              TYPE_MISMATCH_CODE,
+              format!("handler clause `{name}` names no operation of any effect in scope"),
+              IssueAt::Expr(id),
+            ));
+            continue;
+          }
+          if candidates.len() > 1 {
+            let listing = candidates
+              .iter()
+              .map(|(decl, _, _)| format!("{}::{name}", decl.name))
+              .collect::<Vec<_>>()
+              .join(", ");
+            self.issues.push(TypeIssue::new(
+              AMBIGUOUS_OPERATION_CODE,
+              format!(
+                "ambiguous operation `{name}` in handler clause: it belongs to several effects in scope ({listing})"
+              ),
+              IssueAt::Expr(id),
+            ));
+          }
+          let (decl, _, _) = candidates[0].clone();
+          let Some(operation) = decl
+            .operations
+            .iter()
+            .find(|operation| operation.name == *name)
+            .cloned()
+          else {
+            continue;
+          };
+          if operation.ctl {
+            self.issues.push(TypeIssue::new(
+              UNSUPPORTED_CODE,
+              "not supported yet: ctl operations".to_owned(),
+              IssueAt::Expr(id),
+            ));
+          }
+          if !handled.contains(&decl.decl) {
+            handled.push(decl.decl.clone());
+          }
+          resolved.push(ResolvedClause {
+            decl,
+            operation,
+            params: params.clone(),
+            body: *body,
+          });
+        },
+        HandlerClause::Return { .. } =>
+          if return_clause.is_none() {
+            return_clause = Some(clause);
+          },
+      }
+    }
+    // Every operation of each handled effect must be covered.
+    let mut seen_effects: Vec<DeclKey> = Vec::new();
+    for clause in &resolved {
+      if seen_effects.contains(&clause.decl.decl) {
+        continue;
+      }
+      seen_effects.push(clause.decl.decl.clone());
+      for operation in &clause.decl.operations {
+        if !resolved.iter().any(|candidate| {
+          candidate.decl.decl == clause.decl.decl && candidate.operation.name == operation.name
+        }) {
+          self.issues.push(TypeIssue::new(
+            MISSING_HANDLER_CLAUSE_CODE,
+            format!(
+              "handler for `{}` is missing a clause for operation `{}`",
+              clause.decl.name, operation.name
+            ),
+            IssueAt::Expr(id),
+          ));
+        }
+      }
+    }
+    let handled_set: BTreeSet<DeclKey> = handled.iter().cloned().collect();
+    if let Some(frame) = self.effect_frames.last_mut() {
+      frame.handled.push(handled_set);
+    }
+    let expr_ty = self.infer(expr, None);
+    if let Some(frame) = self.effect_frames.last_mut() {
+      frame.handled.pop();
+    }
+    // Clause bodies: ordinary code of the enclosing function.
+    for clause in &resolved {
+      self.instantiate_row_vars.clear();
+      let map = self.instantiate_params(&clause.decl.owner, &clause.decl.generic_params, &[]);
+      let ret_ty = Self::subst_params(&map, &clause.operation.ret);
+      self.scopes.push(BTreeMap::new());
+      for (index, param) in clause.params.iter().enumerate() {
+        let op_ty = clause
+          .operation
+          .params
+          .get(index)
+          .map_or_else(Type::unknown, |param_ty| Self::subst_params(&map, param_ty));
+        let ty = param.ty.map_or(op_ty, |ty_id| {
+          self.body_type(ty_id, true, IssueAt::Expr(clause.body))
+        });
+        if let Some(scope) = self.scopes.last_mut() {
+          scope.insert(param.name.clone(), ty);
+        }
+      }
+      // A clause written for fewer parameters than the operation has
+      // still binds the rest (by position in the signature there are
+      // none to name); extra written parameters are fresh above.
+      let _ = self.infer(clause.body, Some(&ret_ty));
+      self.scopes.pop();
+    }
+    let result = match return_clause {
+      Some(HandlerClause::Return { params, body }) => {
+        let ret_ty = expected.cloned().unwrap_or_else(|| self.fresh());
+        self.scopes.push(BTreeMap::new());
+        for (index, param) in params.iter().enumerate() {
+          let ty = if let Some(ty_id) = param.ty {
+            self.body_type(ty_id, true, IssueAt::Expr(*body))
+          } else if index == 0 {
+            expr_ty.clone()
+          } else {
+            self.fresh()
+          };
+          if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(param.name.clone(), ty);
+          }
+        }
+        let body_ty = self.infer(*body, Some(&ret_ty));
+        self.scopes.pop();
+        let _ = self.assignable(&ret_ty, &body_ty);
+        ret_ty
+      },
+      _ => expr_ty,
+    };
+    (result, false)
+  }
+
+  fn infer_pipe(
+    &mut self,
+    pipe_id: ExprId,
+    left: ExprId,
+    right: ExprId,
+    expected: Option<&Type>,
+  ) -> Type {
     let right_expr = self.body.exprs.get(right.index()).cloned();
     if let Some(Expr::Call {
       callee,
@@ -4030,14 +5415,22 @@ impl<'a> Checker<'a> {
           },
         });
       }
-      return self.apply_call(right, callee, &arg_refs, &type_args, expected);
+      let result = self.apply_call(right, callee, &arg_refs, &type_args, expected);
+      if self.call_definitely_async(right) {
+        self.pending_async.insert(pipe_id);
+      }
+      return result;
     }
     let arg_refs = [ArgRef {
       expr: left,
       named: None,
       spread: false,
     }];
-    self.apply_call(right, right, &arg_refs, &[], expected)
+    let result = self.apply_call(right, right, &arg_refs, &[], expected);
+    if self.call_definitely_async(right) {
+      self.pending_async.insert(pipe_id);
+    }
+    result
   }
 
   fn infer_call(
@@ -4107,6 +5500,10 @@ impl<'a> Checker<'a> {
       }
       return Type::never();
     }
+    // An effect operation call (`log(…)` performs `Log.log`).
+    if let Some(ResolvedExpr::Operation(target)) = self.resolved_exprs.get(&callee).cloned() {
+      return self.apply_operation(call_id, callee, &target, arg_refs);
+    }
     // A qualified method path (`Shape::area(…)`).
     if let Some(ResolvedExpr::Method(target)) = self.resolved_exprs.get(&callee).cloned() {
       return self.apply_method_path(call_id, callee, &target, arg_refs, type_args);
@@ -4137,7 +5534,7 @@ impl<'a> Checker<'a> {
       }
       if let Some(fn_ty) = self.member_function_type(&object_ty, &name) {
         self.expr_types.insert(callee, fn_ty.clone());
-        return self.apply_builtin_member(&fn_ty, arg_refs);
+        return self.apply_builtin_member(call_id, &fn_ty, arg_refs);
       }
       self.check_no_field(callee, &object_ty, &name);
       let member_ty = self.member_result(&object_ty, &name);
@@ -4152,6 +5549,172 @@ impl<'a> Checker<'a> {
       .map(|(sig, _)| ArgContext::from_signature(&sig, sig.name.clone()));
     let callee_ty = self.infer(callee, None);
     self.apply_function(call_id, callee, &callee_ty, arg_refs, context.as_ref())
+  }
+
+  /// Instantiates an effect operation's function type: the effect's
+  /// generic parameters become fresh variables, its declaration
+  /// becomes the row (`Log` for `Log.log`).
+  fn operation_type(&mut self, target: &OperationTarget) -> Option<Type> {
+    let file = togi_db::package_file(self.db, self.package, target.module.clone())?;
+    let decl = effect_decl(self.db, self.package, file, ItemId(target.item));
+    let operation = decl
+      .operations
+      .iter()
+      .find(|operation| operation.name == target.operation)?
+      .clone();
+    self.instantiate_row_vars.clear();
+    let map = self.instantiate_params(&decl.owner, &decl.generic_params, &[]);
+    let params: Vec<Type> = operation
+      .params
+      .iter()
+      .map(|param| Self::subst_params(&map, param))
+      .collect();
+    let ret = Self::subst_params(&map, &operation.ret);
+    let args: Vec<Type> = decl
+      .generic_params
+      .iter()
+      .enumerate()
+      .map(|(index, _)| {
+        map
+          .get(&(decl.owner.clone(), u32::try_from(index).unwrap_or(u32::MAX)))
+          .cloned()
+          .unwrap_or_else(Type::unknown)
+      })
+      .collect();
+    let app = EffectApp {
+      decl: decl.decl.clone(),
+      name: decl.name.clone(),
+      args,
+    };
+    Some(Type::function_with_effects(params, ret, EffectRow {
+      effects: vec![app],
+      vars: Vec::new(),
+    }))
+  }
+
+  /// Applies a call performing an effect operation: arguments are
+  /// checked against the operation signature, the operation's effect
+  /// joins the performed row (unless handled), and codegen records
+  /// the use (emission is the next ticket). Performing a `ctl`
+  /// operation is `togi/unsupported` here (ADR-0016).
+  fn apply_operation(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    target: &OperationTarget,
+    arg_refs: &[ArgRef],
+  ) -> Type {
+    let target = target.clone();
+    let origin_file = togi_db::package_file(self.db, self.package, target.module.clone());
+    if origin_file.is_some_and(|file| file != self.file) && !target.exported {
+      self.issues.push(TypeIssue::new(
+        NO_METHOD_CODE,
+        format!(
+          "`{}` has no operation `{}`",
+          target.effect, target.operation
+        ),
+        IssueAt::Expr(callee),
+      ));
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      return Type::extern_();
+    }
+    if target.ctl {
+      self.issues.push(TypeIssue::new(
+        UNSUPPORTED_CODE,
+        "not supported yet: ctl operations".to_owned(),
+        IssueAt::Expr(call_id),
+      ));
+    } else {
+      self.effect_uses.push((
+        call_id,
+        format!(
+          "not supported yet: performing operation `{}::{}`",
+          target.effect, target.operation
+        ),
+      ));
+    }
+    let Some(fn_ty) = self.operation_type(&target) else {
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      return Type::extern_();
+    };
+    self.expr_types.insert(callee, fn_ty.clone());
+    self.apply_function(call_id, callee, &fn_ty, arg_refs, None)
+  }
+
+  /// Every effect in scope (local and imported) whose declaration is
+  /// `decl`, with its file and item, for handler-clause resolution.
+  fn effects_for_operation(
+    &self,
+    operation: &str,
+  ) -> Vec<(crate::signatures::EffectDecl, SourceFile, ItemId)> {
+    let mut out: Vec<(crate::signatures::EffectDecl, SourceFile, ItemId)> = Vec::new();
+    let mut push = |decl: crate::signatures::EffectDecl, file: SourceFile, item: ItemId| {
+      if decl
+        .operations
+        .iter()
+        .any(|candidate| candidate.name == operation)
+        && !out.iter().any(|(seen, _, _)| seen.decl == decl.decl)
+      {
+        out.push((decl, file, item));
+      }
+    };
+    for item in &self.tree.items {
+      if let Item::Effect(effect_item) = item {
+        push(
+          effect_decl(self.db, self.package, self.file, effect_item.id),
+          self.file,
+          effect_item.id,
+        );
+      }
+    }
+    let from_path = self.file.path(self.db);
+    for item in &self.tree.items {
+      let Item::Import(import) = item else {
+        continue;
+      };
+      let Some(source) = import.source.as_deref() else {
+        continue;
+      };
+      let Some(target) = crate::signatures::target_module(self.db, self.package, from_path, source)
+      else {
+        continue;
+      };
+      for binding in &import.bindings {
+        if binding.kind == togi_hir::ImportBindingKind::Namespace {
+          continue;
+        }
+        let Some((origin_file, origin_name)) = crate::signatures::export_origin(
+          self.db,
+          self.package,
+          target,
+          &binding.imported,
+          &mut BTreeSet::new(),
+        ) else {
+          continue;
+        };
+        let origin_tree = togi_hir::module_item_tree(self.db, origin_file);
+        for origin_item in &origin_tree.items {
+          if let Item::Effect(effect_item) = origin_item
+            && (effect_item.name == origin_name
+              || effect_item
+                .operations
+                .iter()
+                .any(|candidate| candidate.name == origin_name))
+          {
+            push(
+              effect_decl(self.db, self.package, origin_file, effect_item.id),
+              origin_file,
+              effect_item.id,
+            );
+          }
+        }
+      }
+    }
+    out
   }
 
   /// The declaration origin of a nominal receiver type, when it is a
@@ -4259,7 +5822,31 @@ impl<'a> Checker<'a> {
     let ret = inferred_ret
       .or_else(|| sig.return_type.clone())
       .map_or_else(|| self.fresh(), |ty| Self::subst_params(&map, &ty));
-    Type::function(params, ret)
+    self.instantiate_row_vars.clear();
+    let row_source = sig.effects.clone().or_else(|| {
+      if method.file == self.file
+        && let Some(row) = self
+          .scc_overrides
+          .as_ref()
+          .and_then(|overrides| overrides.get(&method.item).cloned())
+      {
+        Some(row)
+      } else if is_self_call {
+        None
+      } else {
+        Some(fn_effect_row(
+          self.db,
+          self.package,
+          method.file,
+          method.item,
+        ))
+      }
+    });
+    let owners = vec![sig.owner.clone(), sig.type_owner];
+    let row = row_source.map_or_else(EffectRow::empty, |declared| {
+      self.instantiate_effect_row(&declared, &owners, &map)
+    });
+    Type::function_with_effects(params, ret, row)
   }
 
   /// Validates a turbofish on a method call against the method's own
@@ -4406,7 +5993,12 @@ impl<'a> Checker<'a> {
       return Some(Type::extern_());
     };
     let fn_ty = self.instantiate_method(&method, Some(object_ty), Some(&given));
-    let TypeData::Function { params, ret, .. } = fn_ty.data().clone() else {
+    let TypeData::Function {
+      params,
+      ret,
+      effects: row,
+    } = fn_ty.data().clone()
+    else {
       return Some(Type::extern_());
     };
     let explicit: &[Type] = if method.signature.has_self && !params.is_empty() {
@@ -4415,7 +6007,7 @@ impl<'a> Checker<'a> {
       &params
     };
     self.record_method(call_id, callee, &method, Some(object), explicit.len());
-    let dropped = Type::function(explicit.to_vec(), (*ret).clone());
+    let dropped = Type::function_with_effects(explicit.to_vec(), (*ret).clone(), row.clone());
     self.expr_types.insert(callee, dropped);
     let has_spread = arg_refs.iter().any(|arg| arg.spread);
     if !has_spread && explicit.len() != arg_refs.len() {
@@ -4455,6 +6047,8 @@ impl<'a> Checker<'a> {
         let _ = self.infer(arg.expr, None);
       }
     }
+    self.add_row(&row, call_id);
+    self.call_rows.insert(call_id, row);
     Some((*ret).clone())
   }
 
@@ -4525,24 +6119,29 @@ impl<'a> Checker<'a> {
     let methods = visible_methods_of_decl(self.db, self.package, origin, self.file);
     let method = methods.iter().find(|m| m.signature.name == name)?.clone();
     let fn_ty = self.instantiate_method(&method, Some(object_ty), None);
-    let TypeData::Function { params, ret, .. } = fn_ty.data() else {
+    let TypeData::Function {
+      params,
+      ret,
+      effects: row,
+    } = fn_ty.data().clone()
+    else {
       return Some(Type::extern_());
     };
     let explicit: Vec<Type> = if method.signature.has_self && !params.is_empty() {
       params[1 ..].to_vec()
     } else {
-      params.clone()
+      params
     };
     let arity = explicit.len();
     self.record_method_value(id, &method, Some(object), arity);
-    Some(Type::function(explicit, (**ret).clone()))
+    Some(Type::function_with_effects(explicit, (*ret).clone(), row))
   }
 
   /// Applies a built-in collection member's function type: arguments
   /// are checked positionally when a parameter type is known, extra
   /// arguments are inferred unchecked, and missing trailing
   /// (optional in JavaScript) arguments are not an error.
-  fn apply_builtin_member(&mut self, fn_ty: &Type, arg_refs: &[ArgRef]) -> Type {
+  fn apply_builtin_member(&mut self, call_id: ExprId, fn_ty: &Type, arg_refs: &[ArgRef]) -> Type {
     let TypeData::Function { params, ret, .. } = self.resolve(fn_ty).data().clone() else {
       for arg in arg_refs {
         let _ = self.infer(arg.expr, None);
@@ -4559,6 +6158,22 @@ impl<'a> Checker<'a> {
         let _ = self.infer(arg.expr, None);
       }
     }
+    // A callback handed to a built-in is invoked by it, so the
+    // callback's own row is performed here (effect-polymorphic
+    // `map`/`filter`/…, ADR-0007). The built-in itself is pure.
+    for (index, arg) in arg_refs.iter().enumerate() {
+      if arg.spread {
+        continue;
+      }
+      if let Some(param) = params.get(index) {
+        let param = self.resolve(param);
+        if let TypeData::Function { effects, .. } = param.data() {
+          let row = effects.clone();
+          self.add_row(&row, call_id);
+        }
+      }
+    }
+    self.call_rows.insert(call_id, EffectRow::empty());
     (*ret).clone()
   }
 
@@ -4700,11 +6315,33 @@ impl<'a> Checker<'a> {
     } else {
       self.option_intrinsic(name, &ok_ty, arg_refs, expected)
     };
+    // The intrinsic itself is pure (spec), but a callback it invokes
+    // performs its own effects here.
+    if let Some(param_ty) = &param
+      && let Some(row) = self.resolve(param_ty).effect_row()
+    {
+      self.add_row(&row, call_id);
+    }
     let params = param.map_or_else(Vec::new, |param| vec![param]);
     self
       .expr_types
       .insert(callee, Type::function(params, ret.clone()));
     Some(ret)
+  }
+
+  /// A fresh row variable row for an effect-polymorphic callback.
+  fn fresh_callback_row(&mut self) -> EffectRow {
+    EffectRow {
+      effects: Vec::new(),
+      vars: vec![EffectVar::Var(self.fresh_row_var())],
+    }
+  }
+
+  /// An intrinsic callback type: effect-polymorphic (a fresh row
+  /// variable), like the built-in collection callbacks.
+  fn callback_type(&mut self, params: Vec<Type>, ret: Type) -> Type {
+    let row = self.fresh_callback_row();
+    Type::function_with_effects(params, ret, row)
   }
 
   /// The `Option<T>` intrinsic method tables: each arm infers the
@@ -4723,7 +6360,7 @@ impl<'a> Checker<'a> {
         (Some(ok_ty.clone()), ok_ty.clone())
       },
       "unwrapOrElse" => {
-        let fn_ty = Type::function(Vec::new(), ok_ty.clone());
+        let fn_ty = self.callback_type(Vec::new(), ok_ty.clone());
         self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
         (Some(fn_ty), ok_ty.clone())
       },
@@ -4731,7 +6368,7 @@ impl<'a> Checker<'a> {
         let out = self
           .expected_inner(expected, false)
           .unwrap_or_else(|| self.fresh());
-        let fn_ty = Type::function(vec![ok_ty.clone()], out.clone());
+        let fn_ty = self.callback_type(vec![ok_ty.clone()], out.clone());
         self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
         (Some(fn_ty), Type::option(out))
       },
@@ -4739,12 +6376,12 @@ impl<'a> Checker<'a> {
         let out = self
           .expected_inner(expected, false)
           .unwrap_or_else(|| self.fresh());
-        let fn_ty = Type::function(vec![ok_ty.clone()], Type::option(out.clone()));
+        let fn_ty = self.callback_type(vec![ok_ty.clone()], Type::option(out.clone()));
         self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
         (Some(fn_ty), Type::option(out))
       },
       "orElse" => {
-        let fn_ty = Type::function(Vec::new(), Type::option(ok_ty.clone()));
+        let fn_ty = self.callback_type(Vec::new(), Type::option(ok_ty.clone()));
         self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
         (Some(fn_ty), Type::option(ok_ty.clone()))
       },
@@ -4786,7 +6423,7 @@ impl<'a> Checker<'a> {
         (Some(ok_ty.clone()), ok_ty.clone())
       },
       "unwrapOrElse" => {
-        let fn_ty = Type::function(vec![err_ty.clone()], ok_ty.clone());
+        let fn_ty = self.callback_type(vec![err_ty.clone()], ok_ty.clone());
         self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
         (Some(fn_ty), ok_ty.clone())
       },
@@ -4794,7 +6431,7 @@ impl<'a> Checker<'a> {
         let out = self
           .expected_inner(expected, true)
           .unwrap_or_else(|| self.fresh());
-        let fn_ty = Type::function(vec![ok_ty.clone()], out.clone());
+        let fn_ty = self.callback_type(vec![ok_ty.clone()], out.clone());
         self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
         (Some(fn_ty), Type::result(out, err_ty.clone()))
       },
@@ -4802,7 +6439,7 @@ impl<'a> Checker<'a> {
         let out = expected
           .and_then(|ty| self.resolve(ty).result_args())
           .map_or_else(|| self.fresh(), |(_, err)| err);
-        let fn_ty = Type::function(vec![err_ty.clone()], out.clone());
+        let fn_ty = self.callback_type(vec![err_ty.clone()], out.clone());
         self.intrinsic_arg(arg_refs, 0, Some(&fn_ty));
         (Some(fn_ty), Type::result(ok_ty.clone(), out))
       },
@@ -4810,7 +6447,7 @@ impl<'a> Checker<'a> {
         let out = self
           .expected_inner(expected, true)
           .unwrap_or_else(|| self.fresh());
-        let fn_ty = Type::function(
+        let fn_ty = self.callback_type(
           vec![ok_ty.clone()],
           Type::result(out.clone(), err_ty.clone()),
         );
@@ -4821,7 +6458,7 @@ impl<'a> Checker<'a> {
         let out = expected
           .and_then(|ty| self.resolve(ty).result_args())
           .map_or_else(|| self.fresh(), |(_, err)| err);
-        let fn_ty = Type::function(
+        let fn_ty = self.callback_type(
           vec![err_ty.clone()],
           Type::result(ok_ty.clone(), out.clone()),
         );
@@ -4852,7 +6489,7 @@ impl<'a> Checker<'a> {
     type_args: &[HirTypeId],
   ) -> Option<Type> {
     let segments = self.path_segments(callee);
-    let (sig, same_file_item) = self.resolve_callee_signature(&segments)?;
+    let (sig, origin_item) = self.resolve_callee_signature(&segments)?;
     if type_args.len() != sig.generic_params.len() {
       let expected = sig.generic_params.len();
       self.issues.push(TypeIssue::new(
@@ -4870,14 +6507,22 @@ impl<'a> Checker<'a> {
       .iter()
       .map(|id| self.body_type(*id, false, IssueAt::Expr(call_id)))
       .collect();
-    let inferred_ret = same_file_item.and_then(|item| {
+    let inferred_ret = origin_item.and_then(|(origin_file, item)| {
       if sig.return_type.is_some() {
         None
       } else {
-        fn_return_type(self.db, self.package, self.file, item).filter(|ret| !contains_unknown(ret))
+        fn_return_type(self.db, self.package, origin_file, item)
+          .filter(|ret| !contains_unknown(ret))
       }
     });
-    let fn_ty = self.instantiate_signature(&sig, inferred_ret.as_ref(), Some(&given));
+    let row = origin_item.and_then(|(origin_file, item)| {
+      if sig.effects.is_some() {
+        None
+      } else {
+        Some(fn_effect_row(self.db, self.package, origin_file, item))
+      }
+    });
+    let fn_ty = self.instantiate_signature(&sig, inferred_ret.as_ref(), row.as_ref(), Some(&given));
     self.expr_types.insert(callee, fn_ty.clone());
     let context = ArgContext::from_signature(&sig, sig.name.clone());
     Some(self.apply_function(call_id, callee, &fn_ty, arg_refs, Some(&context)))
@@ -4890,7 +6535,7 @@ impl<'a> Checker<'a> {
   fn resolve_callee_signature(
     &self,
     segments: &[String],
-  ) -> Option<(crate::signatures::FnSignature, Option<ItemId>)> {
+  ) -> Option<(crate::signatures::FnSignature, Option<(SourceFile, ItemId)>)> {
     let first = segments.first()?;
     if self.scopes.iter().any(|scope| scope.contains_key(first)) {
       return None;
@@ -4903,10 +6548,10 @@ impl<'a> Checker<'a> {
             && !fn_item.is_method()
           {
             let sig = item_signature(self.db, self.package, self.file, fn_item.id);
-            return Some((sig, Some(fn_item.id)));
+            return Some((sig, Some((self.file, fn_item.id))));
           }
         }
-        self.imported_signature(name).map(|sig| (sig, None))
+        self.imported_signature(name)
       },
       [namespace, exported] => {
         let module = crate::signatures::namespace_module(
@@ -4930,8 +6575,7 @@ impl<'a> Checker<'a> {
             && !fn_item.is_method()
           {
             let sig = item_signature(self.db, self.package, origin_file, fn_item.id);
-            let same_file = (origin_file == self.file).then_some(fn_item.id);
-            return Some((sig, same_file));
+            return Some((sig, Some((origin_file, fn_item.id))));
           }
         }
         None
@@ -4950,7 +6594,12 @@ impl<'a> Checker<'a> {
   ) -> Type {
     let pruned = self.resolve(callee_ty);
     match pruned.data().clone() {
-      TypeData::Function { params, ret, .. } => {
+      TypeData::Function {
+        params,
+        ret,
+        effects: row,
+      } => {
+        self.call_rows.insert(call_id, row.clone());
         let has_spread = arg_refs.iter().any(|arg| arg.spread);
         if !has_spread && params.len() != arg_refs.len() {
           self.issues.push(TypeIssue::new(
@@ -4993,6 +6642,10 @@ impl<'a> Checker<'a> {
             let _ = self.infer(arg.expr, None);
           }
         }
+        // The callee's row is performed by the call (after argument
+        // checking, so row variables the arguments pinned are read
+        // in their bound form).
+        self.add_row(&row, call_id);
         (*ret).clone()
       },
       TypeData::Var(id) => {
@@ -5009,6 +6662,12 @@ impl<'a> Checker<'a> {
         for arg in arg_refs {
           let _ = self.infer(arg.expr, None);
         }
+        // Every call on an `Extern` value performs `Js`, except the
+        // pure built-in list (one table: `is_pure_extern_callee`).
+        if pruned.is_extern() && !is_pure_extern_callee(&self.path_segments(callee)) {
+          self.add_effect(native_js_app(), call_id);
+        }
+        self.call_rows.insert(call_id, EffectRow::empty());
         Type::extern_()
       },
       _ => {
@@ -5420,10 +7079,14 @@ impl<'a> Checker<'a> {
     Type::string()
   }
 
-  fn infer_new(&mut self, callee: ExprId, args: &[ExprId]) -> Type {
-    let _ = self.infer(callee, None);
+  fn infer_new(&mut self, id: ExprId, callee: ExprId, args: &[ExprId]) -> Type {
+    let callee_ty = self.infer(callee, None);
     for arg in args {
       let _ = self.infer(*arg, None);
+    }
+    // `new` on an `Extern` value performs `Js`.
+    if self.resolve(&callee_ty).is_extern() {
+      self.add_effect(native_js_app(), id);
     }
     Type::extern_()
   }

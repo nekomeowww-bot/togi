@@ -5,7 +5,7 @@
 import { readFile } from 'node:fs/promises'
 import { Task, Priority, TaskError } from './models.tg'
 
-export fn loadTasks(path: String) -> Result<Array<Task>, TaskError> {
+export fn loadTasks(path: String) -> Result<Array<Task>, TaskError> with Async + Js {
   let text = readText(path).await?
   parseTasks(text)
 }

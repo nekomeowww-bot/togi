@@ -25,10 +25,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/effect_row_comma.tg
           0: TOGI_EFFECT@92..97
             0: TOGI_NAME@92..97
               0: IDENT@92..97 "Async" [] []
+            1: (empty)
           1: PLUS@97..99 "," [] [Whitespace(" ")]
           2: TOGI_EFFECT@99..103
             0: TOGI_NAME@99..103
               0: IDENT@99..103 "Log" [] [Whitespace(" ")]
+            1: (empty)
       9: (empty)
       10: TOGI_EXPRESSION_BODY@103..106
         0: EQ@103..105 "=" [] [Whitespace(" ")]
@@ -103,10 +105,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/effect_row_comma.tg
             0: TOGI_EFFECT@194..199
               0: TOGI_NAME@194..199
                 0: IDENT@194..199 "Async" [] []
+              1: (empty)
             1: PLUS@199..201 "," [] [Whitespace(" ")]
             2: TOGI_EFFECT@201..203
               0: TOGI_NAME@201..203
                 0: IDENT@201..203 "Js" [] []
+              1: (empty)
   2: EOF@203..204 "" [Newline("\n")] []
 
 ## Diagnostics

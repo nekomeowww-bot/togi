@@ -36,6 +36,11 @@ pub struct TogiParser<'source> {
   /// `as` cast there parses instead of getting the habit diagnostic
   /// (ADR-0004).
   unsafe_depth: usize,
+  /// How many delimited-list elements enclose the current position, so
+  /// an effect row there (`fn(T) -> U with e, value: T`) treats a
+  /// following comma as the list separator, not the effect-comma
+  /// habit (ADR-0007).
+  delimited_depth: usize,
   /// Machine-applicable fixes for diagnostics, keyed by the diagnostic's span:
   /// `biome_parser` diagnostics carry hints but no edits, so fixes travel
   /// alongside and [`crate::SyntaxDiagnostic`] picks them up by span.
@@ -52,6 +57,7 @@ impl<'source> TogiParser<'source> {
       type_argument_depth: 0,
       pipe_parameters: vec![false],
       unsafe_depth: 0,
+      delimited_depth: 0,
       fixes: Vec::new(),
     }
   }
@@ -107,6 +113,19 @@ impl<'source> TogiParser<'source> {
     self.unsafe_depth += 1;
     let result = parse(self);
     self.unsafe_depth -= 1;
+    result
+  }
+
+  /// Whether the current position is inside a delimited-list element.
+  pub const fn in_delimited_list(&self) -> bool {
+    self.delimited_depth > 0
+  }
+
+  /// Runs `parse` with the delimited-list depth raised by one.
+  pub fn with_delimited_element<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> T {
+    self.delimited_depth += 1;
+    let result = parse(self);
+    self.delimited_depth -= 1;
     result
   }
 

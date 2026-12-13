@@ -1036,11 +1036,18 @@ impl TogiEffect {
   }
 
   pub fn as_fields(&self) -> TogiEffectFields {
-    TogiEffectFields { name: self.name() }
+    TogiEffectFields {
+      name: self.name(),
+      type_arguments: self.type_arguments(),
+    }
   }
 
   pub fn name(&self) -> SyntaxResult<TogiName> {
     support::required_node(&self.syntax, 0usize)
+  }
+
+  pub fn type_arguments(&self) -> Option<TogiTypeArguments> {
+    support::node(&self.syntax, 1usize)
   }
 }
 impl Serialize for TogiEffect {
@@ -1054,6 +1061,7 @@ impl Serialize for TogiEffect {
 #[derive(Serialize)]
 pub struct TogiEffectFields {
   pub name: SyntaxResult<TogiName>,
+  pub type_arguments: Option<TogiTypeArguments>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiEffectAliasDeclaration {
@@ -1076,6 +1084,7 @@ impl TogiEffectAliasDeclaration {
       export_token: self.export_token(),
       effect_token: self.effect_token(),
       name: self.name(),
+      type_parameters: self.type_parameters(),
       eq_token: self.eq_token(),
       effects: self.effects(),
     }
@@ -1097,12 +1106,16 @@ impl TogiEffectAliasDeclaration {
     support::required_node(&self.syntax, 3usize)
   }
 
+  pub fn type_parameters(&self) -> Option<TogiTypeParameters> {
+    support::node(&self.syntax, 4usize)
+  }
+
   pub fn eq_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 4usize)
+    support::required_token(&self.syntax, 5usize)
   }
 
   pub fn effects(&self) -> SyntaxResult<AnyTogiEffectTerm> {
-    support::required_node(&self.syntax, 5usize)
+    support::required_node(&self.syntax, 6usize)
   }
 }
 impl Serialize for TogiEffectAliasDeclaration {
@@ -1119,6 +1132,7 @@ pub struct TogiEffectAliasDeclarationFields {
   pub export_token: Option<SyntaxToken>,
   pub effect_token: SyntaxResult<SyntaxToken>,
   pub name: SyntaxResult<TogiName>,
+  pub type_parameters: Option<TogiTypeParameters>,
   pub eq_token: SyntaxResult<SyntaxToken>,
   pub effects: SyntaxResult<AnyTogiEffectTerm>,
 }
@@ -1198,6 +1212,7 @@ impl TogiEffectDeclaration {
       export_token: self.export_token(),
       effect_token: self.effect_token(),
       name: self.name(),
+      type_parameters: self.type_parameters(),
       l_curly_token: self.l_curly_token(),
       operations: self.operations(),
       r_curly_token: self.r_curly_token(),
@@ -1220,16 +1235,20 @@ impl TogiEffectDeclaration {
     support::required_node(&self.syntax, 3usize)
   }
 
+  pub fn type_parameters(&self) -> Option<TogiTypeParameters> {
+    support::node(&self.syntax, 4usize)
+  }
+
   pub fn l_curly_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 4usize)
+    support::required_token(&self.syntax, 5usize)
   }
 
   pub fn operations(&self) -> TogiEffectOperationList {
-    support::list(&self.syntax, 5usize)
+    support::list(&self.syntax, 6usize)
   }
 
   pub fn r_curly_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 6usize)
+    support::required_token(&self.syntax, 7usize)
   }
 }
 impl Serialize for TogiEffectDeclaration {
@@ -1246,6 +1265,7 @@ pub struct TogiEffectDeclarationFields {
   pub export_token: Option<SyntaxToken>,
   pub effect_token: SyntaxResult<SyntaxToken>,
   pub name: SyntaxResult<TogiName>,
+  pub type_parameters: Option<TogiTypeParameters>,
   pub l_curly_token: SyntaxResult<SyntaxToken>,
   pub operations: TogiEffectOperationList,
   pub r_curly_token: SyntaxResult<SyntaxToken>,
@@ -9210,6 +9230,10 @@ impl std::fmt::Debug for TogiEffect {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiEffect")
       .field("name", &support::DebugSyntaxResult(self.name()))
+      .field(
+        "type_arguments",
+        &support::DebugOptionalElement(self.type_arguments()),
+      )
       .finish()
   }
 }
@@ -9265,6 +9289,10 @@ impl std::fmt::Debug for TogiEffectAliasDeclaration {
         &support::DebugSyntaxResult(self.effect_token()),
       )
       .field("name", &support::DebugSyntaxResult(self.name()))
+      .field(
+        "type_parameters",
+        &support::DebugOptionalElement(self.type_parameters()),
+      )
       .field("eq_token", &support::DebugSyntaxResult(self.eq_token()))
       .field("effects", &support::DebugSyntaxResult(self.effects()))
       .finish()
@@ -9371,6 +9399,10 @@ impl std::fmt::Debug for TogiEffectDeclaration {
         &support::DebugSyntaxResult(self.effect_token()),
       )
       .field("name", &support::DebugSyntaxResult(self.name()))
+      .field(
+        "type_parameters",
+        &support::DebugOptionalElement(self.type_parameters()),
+      )
       .field(
         "l_curly_token",
         &support::DebugSyntaxResult(self.l_curly_token()),

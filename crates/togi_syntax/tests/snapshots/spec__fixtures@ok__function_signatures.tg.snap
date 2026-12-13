@@ -160,6 +160,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
                   1: TOGI_EFFECT@123..124
                     0: TOGI_NAME@123..124
                       0: IDENT@123..124 "e" [] []
+                    1: (empty)
         2: R_PAREN@124..126 ")" [] [Whitespace(" ")]
       7: TOGI_RETURN_TYPE@126..148
         0: THIN_ARROW@126..129 "->" [] [Whitespace(" ")]
@@ -187,6 +188,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
         1: TOGI_EFFECT@153..155
           0: TOGI_NAME@153..155
             0: IDENT@153..155 "e" [] [Whitespace(" ")]
+          1: (empty)
       9: (empty)
       10: TOGI_EXPRESSION_BODY@155..165
         0: EQ@155..157 "=" [] [Whitespace(" ")]
@@ -251,10 +253,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
           0: TOGI_EFFECT@221..227
             0: TOGI_NAME@221..227
               0: IDENT@221..227 "Async" [] [Whitespace(" ")]
+            1: (empty)
           1: PLUS@227..229 "+" [] [Whitespace(" ")]
           2: TOGI_EFFECT@229..232
             0: TOGI_NAME@229..232
               0: IDENT@229..232 "Js" [] [Whitespace(" ")]
+            1: (empty)
       9: (empty)
       10: TOGI_EXPRESSION_BODY@232..237
         0: EQ@232..234 "=" [] [Whitespace(" ")]
@@ -311,10 +315,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
           0: TOGI_EFFECT@293..299
             0: TOGI_NAME@293..299
               0: IDENT@293..299 "Async" [] [Whitespace(" ")]
+            1: (empty)
           1: PLUS@299..301 "+" [] [Whitespace(" ")]
           2: TOGI_EFFECT@301..304
             0: TOGI_NAME@301..304
               0: IDENT@301..304 "Js" [] [Whitespace(" ")]
+            1: (empty)
       9: (empty)
       10: TOGI_EXPRESSION_BODY@304..309
         0: EQ@304..306 "=" [] [Whitespace(" ")]

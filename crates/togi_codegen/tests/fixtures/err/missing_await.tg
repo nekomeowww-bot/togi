@@ -1,0 +1,3 @@
+fn load() -> String with Async = 'x'
+
+fn run() -> String with Async = load()

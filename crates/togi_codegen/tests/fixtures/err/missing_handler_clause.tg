@@ -1,0 +1,15 @@
+effect Log {
+  fn log(message: String) -> ()
+  fn log2(message: String) -> ()
+}
+
+fn greet() -> String with Log {
+  log('hi')
+  'x'
+}
+
+fn run() -> String = handle greet() {
+  log(message) => {
+    console.log(message)
+  }
+}

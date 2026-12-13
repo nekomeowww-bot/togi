@@ -438,7 +438,7 @@ pub fn parse_effect_sum(p: &mut TogiParser) -> ParsedSyntax {
       p.bump(T![+]);
       parse_effect(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));
       left = sum.complete(p, TOGI_EFFECT_SUM);
-    } else if p.at(T![,]) {
+    } else if p.at(T![,]) && !p.in_delimited_list() {
       let range = p.cur_range();
       p.error(
         p.err_builder("expected `+` between effects, not `,`", range)
@@ -468,6 +468,10 @@ fn parse_effect(p: &mut TogiParser) -> ParsedSyntax {
   }
   let m = p.start();
   parse_name(p).ok();
+  // A generic effect application: `with State<String>` (ADR-0016).
+  if p.at(T![<]) {
+    parse_type_arguments(p);
+  }
   Present(m.complete(p, TOGI_EFFECT))
 }
 

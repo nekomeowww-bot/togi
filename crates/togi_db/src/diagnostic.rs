@@ -149,6 +149,33 @@ pub const NO_METHOD_CODE: &str = "togi/no-method";
 /// field.
 pub const NO_FIELD_CODE: &str = "togi/no-field";
 
+/// An exported function whose inferred effects are not declared
+/// (ADR-0007: exported functions must write their effect row).
+pub const MISSING_EFFECTS_CODE: &str = "togi/missing-effects";
+
+/// A function value whose effect row does not fit the expected row
+/// (for example an effectful closure where a pure `fn(T) -> U` is
+/// expected).
+pub const EFFECT_MISMATCH_CODE: &str = "togi/effect-mismatch";
+
+/// A call whose row definitely includes `Async` without a `.await`
+/// (ADR-0007).
+pub const MISSING_AWAIT_CODE: &str = "togi/missing-await";
+
+/// A `.await` on a value that is neither a `Promise`/`Extern` nor a
+/// call whose row definitely includes `Async`.
+pub const NEEDLESS_AWAIT_CODE: &str = "togi/needless-await";
+
+/// An unhandled non-native effect performed by module top-level code.
+pub const UNHANDLED_EFFECT_CODE: &str = "togi/unhandled-effect";
+
+/// A `handle` that does not cover every operation of an effect it
+/// handles (ADR-0007).
+pub const MISSING_HANDLER_CLAUSE_CODE: &str = "togi/missing-handler-clause";
+
+/// A bare operation name provided by several effects in scope.
+pub const AMBIGUOUS_OPERATION_CODE: &str = "togi/ambiguous-operation";
+
 /// A method declaration whose receiver is not a `struct`/`enum`
 /// declared in this module (ADR-0021, ADR-0005): methods attach only
 /// to nominal types, in the module that declares the type.

@@ -1,0 +1,9 @@
+effect A {
+  fn ping() -> ()
+}
+
+effect B {
+  fn ping() -> ()
+}
+
+fn run() -> () with A = ping()

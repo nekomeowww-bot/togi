@@ -59,7 +59,9 @@ where
   const LIST_KIND: Self::Kind = TOGI_BOGUS;
 
   fn parse_element(&mut self, p: &mut Self::Parser<'_>) -> ParsedSyntax {
-    (self.parse_element)(p)
+    // Inside a delimited element a comma separates elements, so an
+    // effect row's trailing comma is the separator, not the habit.
+    p.with_delimited_element(|p| (self.parse_element)(p))
   }
 
   fn finish_list(&mut self, p: &mut Self::Parser<'_>, m: Marker) -> CompletedMarker {

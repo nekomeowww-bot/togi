@@ -15,6 +15,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/effect_without_body.tg
       4: (empty)
       5: (empty)
       6: (empty)
+      7: (empty)
     1: TOGI_FN_DECLARATION@13..25
       0: (empty)
       1: (empty)

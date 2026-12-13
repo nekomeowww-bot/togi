@@ -1017,6 +1017,8 @@ fn parse_type_alias_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarke
 fn parse_effect_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
   p.bump(T![effect]);
   parse_name(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));
+  // A generic effect: `effect State<S> { … }` (ADR-0016).
+  parse_type_parameters(p).ok();
   if p.at(T![=]) {
     p.bump(T![=]);
     parse_effect_sum(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));

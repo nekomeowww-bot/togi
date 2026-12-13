@@ -43,7 +43,7 @@ use togi_hir::{
   TypeId,
 };
 
-use crate::ty::{DeclKey, RowTail, Type, TypeData};
+use crate::ty::{DeclKey, EffectApp, EffectRow, EffectVar, RowTail, Type, TypeData};
 
 /// Where a [`TypeIssue`] happened, without any CST range (ranges live in
 /// the rangeful diagnostic queries).
@@ -156,6 +156,10 @@ pub struct FnSignature {
   /// one records a `togi/missing-return-type` issue; a private one has
   /// its return type inferred by `infer_body`.
   pub return_type: Option<Type>,
+  /// The declared effect row (`with …`), if written. `None` means the
+  /// row is inferred (private) or a missing-effects problem (exported,
+  /// reported by body inference, which knows the performed row).
+  pub effects: Option<crate::ty::EffectRow>,
   /// Signature problems, in source order.
   pub issues: Vec<TypeIssue>,
 }
@@ -369,6 +373,10 @@ pub fn item_signature(
   let return_type = fn_item
     .return_type
     .map(|id| ctx.lower(&tree, file, id, false));
+  let effects = fn_item
+    .effects
+    .as_ref()
+    .map(|terms| ctx.lower_effect_row(&tree, file, terms));
   issues.extend(ctx.issues.iter().cloned());
   if fn_item.exported && return_type.is_none() {
     issues.push(TypeIssue::new(
@@ -395,6 +403,7 @@ pub fn item_signature(
     owner,
     params,
     return_type,
+    effects,
     issues,
   }
 }
@@ -476,7 +485,7 @@ fn receiver_info(
           let variants = enum_variants(db, package, file, origin.item);
           (variants.generic_params, variants.owner)
         },
-        DeclKind::Alias => (Vec::new(), String::new()),
+        DeclKind::Alias | DeclKind::Effect | DeclKind::EffectAlias => (Vec::new(), String::new()),
       };
       (names, owner, Some(decl))
     },
@@ -633,6 +642,108 @@ pub fn type_alias_target(
   }
 }
 
+/// One lowered effect operation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OperationSig {
+  /// The operation name.
+  pub name: String,
+  /// Whether declared `ctl`.
+  pub ctl: bool,
+  /// Parameter types, in order (an unannotated parameter is `Unknown`).
+  pub params: Vec<Type>,
+  /// The return type (`()` when omitted).
+  pub ret: Type,
+}
+
+/// A lowered `effect` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EffectDecl {
+  /// The effect name (empty for a non-effect item).
+  pub name: String,
+  /// The declaration key of the effect.
+  pub decl: DeclKey,
+  /// Generic parameter names, in order.
+  pub generic_params: Vec<String>,
+  /// The owner key for this declaration's generic parameters.
+  pub owner: String,
+  /// Operations, in declaration order.
+  pub operations: Vec<OperationSig>,
+  /// Lowering problems, in source order.
+  pub issues: Vec<TypeIssue>,
+}
+
+/// Lowers the `effect` item `item` in `file`: its operations' types
+/// with the effect's generic parameters rigid.
+#[salsa::tracked(returns(clone))]
+pub fn effect_decl(db: &dyn Db, package: Package, file: SourceFile, item: ItemId) -> EffectDecl {
+  let tree = togi_hir::module_item_tree(db, file);
+  let Some(Item::Effect(effect_item)) = item.get(&tree) else {
+    return EffectDecl {
+      name: String::new(),
+      decl: DeclKey::core(""),
+      generic_params: Vec::new(),
+      owner: String::new(),
+      operations: Vec::new(),
+      issues: Vec::new(),
+    };
+  };
+  let effect_item = effect_item.clone();
+  let path = file.path(db).to_owned();
+  let owner = owner_key(&path, &effect_item.name);
+  let mut ctx = LowerCtx::new(
+    db,
+    package,
+    file,
+    &tree,
+    generic_map(&owner, &effect_item.generic_params),
+  );
+  let mut operations = Vec::new();
+  for operation in &effect_item.operations {
+    let params = operation
+      .params
+      .iter()
+      .map(|param| {
+        param
+          .ty
+          .map_or_else(Type::unknown, |ty| ctx.lower(&tree, file, ty, true))
+      })
+      .collect();
+    let ret = operation
+      .return_type
+      .map_or_else(Type::unit, |ty| ctx.lower(&tree, file, ty, false));
+    operations.push(OperationSig {
+      name: operation.name.clone(),
+      ctl: operation.ctl,
+      params,
+      ret,
+    });
+  }
+  let mut issues = ctx.issues;
+  dedup_issues(&mut issues);
+  EffectDecl {
+    name: effect_item.name.clone(),
+    decl: DeclKey::new(path, effect_item.name.clone()),
+    generic_params: effect_item.generic_params,
+    owner,
+    operations,
+    issues,
+  }
+}
+
+/// Resolves the effect declaration `name` used in `file` (a local or
+/// imported effect) to its origin, if it is one.
+#[must_use]
+pub fn resolve_effect_origin(
+  db: &dyn Db,
+  package: Package,
+  tree: &ModuleItemTree,
+  file: SourceFile,
+  name: &str,
+) -> Option<DeclOrigin> {
+  let origin = resolve_type_path(db, package, tree, file, &[name.to_owned()])?;
+  (origin.kind == DeclKind::Effect).then_some(origin)
+}
+
 /// Drops exact duplicate issues (a cycle can be reported through two
 /// expansion paths); order is otherwise discovery order, and the
 /// rangeful queries sort by CST range anyway.
@@ -685,6 +796,10 @@ pub enum DeclKind {
   Enum,
   /// A `type` alias.
   Alias,
+  /// An `effect` declaration.
+  Effect,
+  /// An effect alias (`effect App = …`).
+  EffectAlias,
 }
 
 /// A type declaration traced to its origin: declaring file, item and kind.
@@ -706,6 +821,8 @@ pub fn decl_key_of(db: &dyn Db, origin: DeclOrigin) -> DeclKey {
     Some(Item::Struct(item)) => item.name.clone(),
     Some(Item::Enum(item)) => item.name.clone(),
     Some(Item::TypeAlias(item)) => item.name.clone(),
+    Some(Item::Effect(item)) => item.name.clone(),
+    Some(Item::EffectAlias(item)) => item.name.clone(),
     _ => String::new(),
   };
   DeclKey::new(origin.file.path(db).to_owned(), name)
@@ -730,6 +847,16 @@ pub fn local_decl(tree: &ModuleItemTree, file: SourceFile, name: &str) -> Option
         file,
         item: item.id,
         kind: DeclKind::Alias,
+      }),
+      Item::Effect(item) if item.name == name => Some(DeclOrigin {
+        file,
+        item: item.id,
+        kind: DeclKind::Effect,
+      }),
+      Item::EffectAlias(item) if item.name == name => Some(DeclOrigin {
+        file,
+        item: item.id,
+        kind: DeclKind::EffectAlias,
       }),
       _ => None,
     };
@@ -780,6 +907,15 @@ pub fn export_origin(
         return Some((module, exported.to_owned()));
       },
       Item::TypeAlias(item) if item.exported && item.name == exported => {
+        return Some((module, exported.to_owned()));
+      },
+      Item::Effect(item)
+        if item.exported
+          && (item.name == exported || item.operations.iter().any(|op| op.name == exported)) =>
+      {
+        return Some((module, exported.to_owned()));
+      },
+      Item::EffectAlias(item) if item.exported && item.name == exported => {
         return Some((module, exported.to_owned()));
       },
       Item::ExportDefault(_) if exported == "default" => {
@@ -1098,13 +1234,18 @@ impl<'a> LowerCtx<'a> {
         })
       },
       HirType::Literal(text) => Type::new(TypeData::Literal(text)),
-      HirType::Function { params, ret } => {
+      HirType::Function {
+        params,
+        ret,
+        effects,
+      } => {
         let lowered_params: Vec<Type> = params
           .iter()
           .map(|param| self.lower(tree, file, *param, false))
           .collect();
         let lowered_ret = ret.map_or_else(Type::unit, |ret| self.lower(tree, file, ret, false));
-        Type::function(lowered_params, lowered_ret)
+        let row = self.lower_effect_row(tree, file, &effects);
+        Type::function_with_effects(lowered_params, lowered_ret, row)
       },
       HirType::Union(members) => {
         let lowered: Vec<Type> = members
@@ -1140,6 +1281,9 @@ impl<'a> LowerCtx<'a> {
         DeclKind::Struct | DeclKind::Enum =>
           Type::nominal(decl_key_of(self.db, origin), lowered_args),
         DeclKind::Alias => self.expand_alias(origin, &lowered_args),
+        // An effect name in type position is not a type (resolution
+        // keeps it in the type namespace for rows); the interim hole.
+        DeclKind::Effect | DeclKind::EffectAlias => Type::extern_(),
       };
     }
     if names.len() != 1 {
@@ -1170,6 +1314,128 @@ impl<'a> LowerCtx<'a> {
       // `Jsx` and any other built-in name without a togi meaning yet.
       _ => Type::extern_(),
     }
+  }
+
+  /// Lowers an effect row as written (`with …` terms, in `tree`'s
+  /// arena): aliases expand where used, a lowercase term is the rigid
+  /// effect parameter of that name in the current generic map (or an
+  /// undeclared one, which resolution already reported), and the
+  /// natives `Async`/`Js` are always in scope.
+  pub fn lower_effect_row(
+    &mut self,
+    tree: &ModuleItemTree,
+    file: SourceFile,
+    terms: &[togi_hir::EffectTermHir],
+  ) -> EffectRow {
+    let mut row = EffectRow::empty();
+    for term in terms {
+      let lowered = self.lower_effect_term(tree, file, term);
+      for app in lowered.effects {
+        if !row.effects.contains(&app) {
+          row.effects.push(app);
+        }
+      }
+      for var in lowered.vars {
+        if !row.vars.contains(&var) {
+          row.vars.push(var);
+        }
+      }
+    }
+    row
+  }
+
+  fn lower_effect_term(
+    &mut self,
+    tree: &ModuleItemTree,
+    file: SourceFile,
+    term: &togi_hir::EffectTermHir,
+  ) -> EffectRow {
+    let name = term.name.as_str();
+    if name
+      .chars()
+      .next()
+      .is_some_and(|first| first.is_lowercase() || first == '_')
+    {
+      let var = match self.generics.get(name).map(|ty| ty.data().clone()) {
+        Some(TypeData::Param { owner, index, .. }) => EffectVar::Param {
+          owner,
+          index,
+          name: name.to_owned(),
+        },
+        _ => EffectVar::Param {
+          owner: owner_key(file.path(self.db), ""),
+          index: 0,
+          name: name.to_owned(),
+        },
+      };
+      return EffectRow {
+        effects: Vec::new(),
+        vars: vec![var],
+      };
+    }
+    let args: Vec<Type> = term
+      .args
+      .iter()
+      .map(|arg| self.lower(tree, file, *arg, false))
+      .collect();
+    let args_ref = &args;
+    let app = |decl: DeclKey, display: String| EffectRow {
+      effects: vec![EffectApp {
+        decl,
+        name: display,
+        args: args_ref.clone(),
+      }],
+      vars: Vec::new(),
+    };
+    match resolve_type_path(self.db, self.package, tree, file, &[name.to_owned()]) {
+      Some(origin) if origin.kind == DeclKind::EffectAlias =>
+        self.expand_effect_alias(origin, &args),
+      Some(origin) => {
+        let decl = decl_key_of(self.db, origin);
+        let display = decl.name.clone();
+        app(decl, display)
+      },
+      None if name == "Async" || name == "Js" => app(DeclKey::core(name), name.to_owned()),
+      None => app(
+        DeclKey::new(file.path(self.db).to_owned(), name),
+        name.to_owned(),
+      ),
+    }
+  }
+
+  /// Expands an effect alias (`effect App = Async + Log`) at a use
+  /// site, substituting the alias's generic parameters.
+  fn expand_effect_alias(&mut self, origin: DeclOrigin, args: &[Type]) -> EffectRow {
+    let key = decl_key_of(self.db, origin);
+    if self.visited.contains(&key) {
+      self.issues.push(TypeIssue::new(
+        CYCLIC_ALIAS_CODE,
+        format!("cyclic effect alias `{}`", key.name),
+        self.root_at,
+      ));
+      return EffectRow::empty();
+    }
+    let tree = togi_hir::module_item_tree(self.db, origin.file);
+    let Some(Item::EffectAlias(alias_item)) = origin.item.get(&tree) else {
+      return EffectRow::empty();
+    };
+    let alias_item = alias_item.clone();
+    let mut generics: BTreeMap<String, Type> = BTreeMap::new();
+    for (index, name) in alias_item.generic_params.iter().enumerate() {
+      generics.insert(
+        name.clone(),
+        args.get(index).cloned().unwrap_or_else(Type::unknown),
+      );
+    }
+    let saved = std::mem::replace(&mut self.generics, generics);
+    let saved_file = self.file;
+    self.file = origin.file;
+    self.visited.push(key);
+    let lowered = self.lower_effect_row(&tree, origin.file, &alias_item.effects);
+    self.visited.pop();
+    self.file = saved_file;
+    self.generics = saved;
+    lowered
   }
 
   fn expand_alias(&mut self, origin: DeclOrigin, args: &[Type]) -> Type {
