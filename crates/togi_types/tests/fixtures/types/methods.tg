@@ -1,0 +1,29 @@
+enum Shape {
+  Circle(radius: Number),
+  Empty,
+}
+
+export fn Shape::area(self) -> Number = match self {
+  Circle(radius) => radius * radius
+  Empty => 0
+}
+
+struct Pair<T>(first: T, second: T)
+
+fn Pair::swap(self) -> Pair<T> = Pair(first: self.second, second: self.first)
+
+fn Pair::mapFirst<U>(self, f: fn(T) -> U) -> (U, T) =
+  (f(self.first), self.second)
+
+struct Point(x: Number, y: Number)
+
+fn Point::origin() -> Point = Point(x: 0, y: 0)
+
+fn Point::sum(self) = self.x + self.y
+
+let pair = Pair(first: 1, second: 2)
+let swapped = pair.swap()
+let mapped = pair.mapFirst(fn(n) = n * 10)
+let total = Point::origin().sum()
+let circle = Shape::Circle(radius: 3)
+let areas = [circle].map(Shape::area)

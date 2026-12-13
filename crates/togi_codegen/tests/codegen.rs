@@ -238,11 +238,11 @@ fn run_fixture_output_has_no_helper_functions() {
   assert!(!checks.is_empty(), "run fixtures exist");
   for (path, db, package, file) in &checks {
     let tree = togi_hir::module_item_tree(db, *file);
-    let declared: std::collections::BTreeSet<&str> = tree
+    let declared: std::collections::BTreeSet<String> = tree
       .items
       .iter()
       .filter_map(|item| match item {
-        togi_hir::Item::Function(item) => Some(item.name.as_str()),
+        togi_hir::Item::Function(item) => Some(item.js_name()),
         _ => None,
       })
       .collect();

@@ -1,0 +1,6 @@
+import { Point } from './shapes.tg'
+
+fn Point::length(self) -> Number = self.x
+
+let p = Point(x: 1, y: 2)
+console.log(p.length())

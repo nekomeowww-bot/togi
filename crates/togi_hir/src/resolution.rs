@@ -204,6 +204,10 @@ const MAX_DEPTH: usize = 512;
 /// Resolves a whole module: duplicate items (per namespace), unresolved
 /// type names in signatures and type declarations, and the module links
 /// (missing exports, `export *` clashes, import cycles, ADR-0031/0018).
+#[allow(
+  clippy::too_many_lines,
+  reason = "one arm per item kind, each checking its signature types against the module scope"
+)]
 #[salsa::tracked(returns(clone))]
 pub fn resolve_module(db: &dyn Db, package: Package, file: SourceFile) -> ModuleResolution {
   let with = module_item_tree_with_source_map(db, file);
@@ -217,6 +221,20 @@ pub fn resolve_module(db: &dyn Db, package: Package, file: SourceFile) -> Module
     match item {
       Item::Function(item) => {
         scope.extend(item.generic_params.iter().cloned());
+        if let Some(receiver) = &item.receiver {
+          // A method's receiver type is checked like any signature
+          // type, and the receiver type's own generic parameters are
+          // in scope for the whole declaration (ADR-0021).
+          scope.extend(local_type_generic_params(tree, receiver.base_name()));
+          walk_type(
+            &tree.types,
+            &map.type_ranges,
+            receiver.ty,
+            &scope,
+            &mut diagnostics,
+            0,
+          );
+        }
         for param in &item.params {
           if let Some(ty) = param.ty {
             walk_type(
@@ -465,7 +483,8 @@ fn explicit_export_names(
     let item_map = map.item(item.id());
     let name_range = item_map.name.unwrap_or(item_map.range);
     match item {
-      Item::Function(item) if item.exported => export_name(&item.name, name_range),
+      Item::Function(item) if item.is_exported_value(tree) =>
+        export_name(&item.js_name(), name_range),
       Item::Struct(item) if item.exported => export_name(&item.name, name_range),
       Item::Enum(item) if item.exported => export_name(&item.name, name_range),
       Item::TypeAlias(item) if item.exported => export_name(&item.name, name_range),
@@ -767,6 +786,20 @@ fn tag_clash_diagnostics(
   out
 }
 
+/// The generic parameter names of the local `struct`/`enum` named
+/// `base` in `tree` (empty when there is none): a method on that type
+/// sees them in scope.
+fn local_type_generic_params(tree: &ModuleItemTree, base: &str) -> Vec<String> {
+  for item in &tree.items {
+    match item {
+      Item::Struct(item) if item.name == base => return item.generic_params.clone(),
+      Item::Enum(item) if item.name == base => return item.generic_params.clone(),
+      _ => {},
+    }
+  }
+  Vec::new()
+}
+
 /// The type names a module declares itself: `struct`/`enum`/alias names
 /// and import locals (imports bind both namespaces, ADR-0023).
 fn declared_type_names(tree: &ModuleItemTree) -> BTreeSet<String> {
@@ -797,6 +830,41 @@ fn declared_type_names(tree: &ModuleItemTree) -> BTreeSet<String> {
   names
 }
 
+/// One duplicate check under an explicit key (methods key by their
+/// JavaScript name, so same-named methods on different types coexist).
+#[allow(
+  clippy::too_many_arguments,
+  reason = "a diagnostic sink with its bookkeeping maps"
+)]
+fn check_keyed(
+  firsts: &mut BTreeMap<String, TextRange>,
+  key: &str,
+  display: &str,
+  range: TextRange,
+  diagnostics: &mut Vec<Diagnostic>,
+  reported: &mut BTreeSet<(String, u32)>,
+) {
+  if key.is_empty() {
+    return;
+  }
+  match firsts.get(key) {
+    Some(first) =>
+      if reported.insert((display.to_owned(), u32::from(range.start()))) {
+        diagnostics.push(
+          Diagnostic::new(
+            DUPLICATE_ITEM_CODE,
+            format!("duplicate item name `{display}`"),
+            range,
+          )
+          .with_related("first defined here", *first),
+        );
+      },
+    None => {
+      firsts.insert(key.to_owned(), range);
+    },
+  }
+}
+
 /// Duplicate item names within each namespace. A name defined once as a
 /// type and once as a value (`struct Number` next to a JS-global `Number`
 /// use, or a `fn` sharing a struct's name) is not a duplicate; an import
@@ -809,69 +877,79 @@ fn duplicate_diagnostics(
   let mut value_first: BTreeMap<String, TextRange> = BTreeMap::new();
   let mut type_first: BTreeMap<String, TextRange> = BTreeMap::new();
   let mut reported: BTreeSet<(String, u32)> = BTreeSet::new();
-  let mut check = |firsts: &mut BTreeMap<String, TextRange>,
-                   name: &str,
-                   range: TextRange,
-                   diagnostics: &mut Vec<Diagnostic>| {
-    if name.is_empty() {
-      return;
-    }
-    match firsts.get(name) {
-      Some(first) =>
-        if reported.insert((name.to_owned(), u32::from(range.start()))) {
-          diagnostics.push(
-            Diagnostic::new(
-              DUPLICATE_ITEM_CODE,
-              format!("duplicate item name `{name}`"),
-              range,
-            )
-            .with_related("first defined here", *first),
-          );
-        },
-      None => {
-        firsts.insert(name.to_owned(), range);
-      },
-    }
-  };
   for item in &tree.items {
     let item_map = map.item(item.id());
     let fallback = item_map.range;
     match item {
       Item::Function(item) => {
-        check(
+        // Methods live in their type's namespace (`Shape$area`):
+        // two types may declare a method of the same name, and a
+        // method never duplicates a plain function of its name.
+        let (key, display) = item.receiver.as_ref().map_or_else(
+          || (item.name.clone(), item.name.clone()),
+          |receiver| {
+            (
+              item.js_name(),
+              format!("{}::{}", receiver.base_name(), item.name),
+            )
+          },
+        );
+        check_keyed(
           &mut value_first,
-          &item.name,
+          &key,
+          &display,
           item_map.name.unwrap_or(fallback),
           &mut diagnostics,
+          &mut reported,
         );
       },
       Item::Import(item) =>
         for (binding, range) in item.bindings.iter().zip(&item_map.imports) {
-          check(&mut value_first, &binding.local, *range, &mut diagnostics);
-          check(&mut type_first, &binding.local, *range, &mut diagnostics);
+          check_keyed(
+            &mut value_first,
+            &binding.local,
+            &binding.local,
+            *range,
+            &mut diagnostics,
+            &mut reported,
+          );
+          check_keyed(
+            &mut type_first,
+            &binding.local,
+            &binding.local,
+            *range,
+            &mut diagnostics,
+            &mut reported,
+          );
         },
       Item::Struct(item) => {
-        check(
+        check_keyed(
           &mut type_first,
+          &item.name,
           &item.name,
           item_map.name.unwrap_or(fallback),
           &mut diagnostics,
+          &mut reported,
         );
       },
       Item::Enum(item) => {
-        check(
+        check_keyed(
           &mut type_first,
+          &item.name,
           &item.name,
           item_map.name.unwrap_or(fallback),
           &mut diagnostics,
+          &mut reported,
         );
       },
       Item::TypeAlias(item) => {
-        check(
+        check_keyed(
           &mut type_first,
+          &item.name,
           &item.name,
           item_map.name.unwrap_or(fallback),
           &mut diagnostics,
+          &mut reported,
         );
       },
       Item::TopLevel(_)
@@ -1104,7 +1182,7 @@ fn export_origin(
   // Direct declarations and explicit exports win over stars (ADR-0018).
   for item in &tree.items {
     match item {
-      Item::Function(item) if item.exported && item.name == exported => {
+      Item::Function(item) if item.exported && !item.is_method() && item.name == exported => {
         return Some((module, exported.to_owned()));
       },
       Item::Struct(item) if item.exported && item.name == exported => {
@@ -1266,6 +1344,41 @@ fn exported_decl(
   }
   namespace_export_target(db, package, module, exported, &mut BTreeSet::new())
     .map(ExportedDecl::Namespace)
+}
+
+/// The method `method` declared on the type `declared` in
+/// `origin_file`, if any: a `fn` item whose receiver names that type
+/// in its declaring module.
+fn find_method_target(
+  db: &dyn Db,
+  origin_file: SourceFile,
+  declared: &str,
+  method: &str,
+) -> Option<crate::MethodTarget> {
+  let tree = module_item_tree(db, origin_file);
+  let type_exported = tree.items.iter().any(|item| match item {
+    Item::Struct(item) => item.name == declared && item.exported,
+    Item::Enum(item) => item.name == declared && item.exported,
+    _ => false,
+  });
+  for item in &tree.items {
+    if let Item::Function(item) = item
+      && let Some(receiver) = &item.receiver
+      && receiver.base_name() == declared
+      && item.name == method
+    {
+      return Some(crate::MethodTarget {
+        js_name: format!("{declared}${method}"),
+        type_name: declared.to_owned(),
+        method: method.to_owned(),
+        module: origin_file.path(db).to_owned(),
+        item: u32::try_from(item.id.index()).unwrap_or(u32::MAX),
+        exported: item.exported || type_exported,
+        has_self: item.has_self(),
+      });
+    }
+  }
+  None
 }
 
 /// An enum declaration's constructor data, independent of the owning
@@ -1678,7 +1791,7 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
   let mut module_scope: BTreeMap<String, Binding> = BTreeMap::new();
   for module_item in &tree.items {
     match module_item {
-      Item::Function(module_item) => {
+      Item::Function(module_item) if !module_item.is_method() => {
         module_scope.insert(module_item.name.clone(), Binding {
           mutable: false,
           kind: BindingKind::Value,
@@ -1699,7 +1812,8 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
             range: None,
           });
         },
-      Item::Struct(_)
+      Item::Function(_)
+      | Item::Struct(_)
       | Item::Enum(_)
       | Item::TypeAlias(_)
       | Item::TopLevel(_)
@@ -1727,10 +1841,18 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
   let mut type_scope = declared_type_names(tree);
   type_scope.extend(BUILTIN_TYPES.iter().map(|name| (*name).to_owned()));
   type_scope.extend(body.generic_params.iter().cloned());
+  // A method body also sees its receiver type's generic parameters.
+  if let Some(Item::Function(fn_item)) = item.get(tree)
+    && let Some(receiver) = &fn_item.receiver
+  {
+    type_scope.extend(local_type_generic_params(tree, receiver.base_name()));
+  }
 
   let mut resolver = Resolver {
     db,
     package,
+    file,
+    tree,
     body,
     map,
     env: &env,
@@ -1807,6 +1929,10 @@ fn top_level_lets(
 struct Resolver<'a> {
   db: &'a dyn Db,
   package: Package,
+  /// The module being resolved (for method-path origins).
+  file: SourceFile,
+  /// This module's item tree (for import tracing).
+  tree: &'a ModuleItemTree,
   body: &'a Body,
   map: &'a BodySourceMap,
   env: &'a CtorEnv,
@@ -2069,6 +2195,47 @@ impl Resolver<'_> {
     }
   }
 
+  /// The method or associated function a `Type::name` (or
+  /// `namespace::Type::name`) path denotes, traced to the module that
+  /// declares `Type` (ADR-0005): resolution classifies the path
+  /// here; visibility and typing are the type checker's.
+  fn method_target(&self, segments: &[String]) -> Option<crate::MethodTarget> {
+    let first = segments.first()?;
+    if self.lookup_lexical(first).is_some() {
+      return None;
+    }
+    let (origin_file, declared) = match segments {
+      [ty, _method] => {
+        if self.value_shadowed(ty) {
+          return None;
+        }
+        let local = self.env.local_structs.contains_key(ty)
+          || self.env.local_enums.iter().any(|decl| decl.name == *ty);
+        if local {
+          (self.file, ty.clone())
+        } else {
+          let (import_item, binding) = import_binding(self.tree, ty)?;
+          let source = import_item.source.as_deref()?;
+          let target = target_module(self.db, self.package, self.file.path(self.db), source)?;
+          export_origin(
+            self.db,
+            self.package,
+            target,
+            &binding.imported,
+            &mut BTreeSet::new(),
+          )?
+        }
+      },
+      [namespace, ty, _method] => {
+        let module = self.namespace_target(namespace)?;
+        export_origin(self.db, self.package, module, ty, &mut BTreeSet::new())?
+      },
+      _ => return None,
+    };
+    let method = segments.last()?;
+    find_method_target(self.db, origin_file, &declared, method)
+  }
+
   fn classify_path(&mut self, id: ExprId, segments: &[String]) {
     if segments.len() == 2
       && segments[0] == "Number"
@@ -2079,6 +2246,8 @@ impl Resolver<'_> {
     }
     if let Some(target) = self.path_ctor_target(segments) {
       self.record_expr(id, ResolvedExpr::Constructor(target));
+    } else if let Some(target) = self.method_target(segments) {
+      self.record_expr(id, ResolvedExpr::Method(target));
     } else if !segments
       .first()
       .is_some_and(|first| self.env.failed_import_locals.contains(first))

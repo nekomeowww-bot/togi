@@ -1,0 +1,14 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "type Name = String\n\nfn Name::shout(self) -> String = self\n"
+input_file: crates/togi_codegen/tests/fixtures/err/method_on_alias.tg
+---
+method_on_alias.tg:3:4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/invalid-method-receiver: methods attach only to `struct`/`enum` types, not to the type alias `Name`
+  
+    1 │ type Name = String
+    2 │ 
+  > 3 │ fn Name::shout(self) -> String = self
+      │    ^^^^
+    4 │

@@ -1,0 +1,1 @@
+fn Int::twice(self) -> Int = self + self

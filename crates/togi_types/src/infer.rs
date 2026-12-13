@@ -44,6 +44,7 @@ use togi_db::{
   INT_EXPECTED_CODE,
   MISSING_ANNOTATION_CODE,
   MISSING_RETURN_TYPE_CODE,
+  NO_METHOD_CODE,
   NON_EXHAUSTIVE_MATCH_CODE,
   Package,
   RECURSIVE_INFERENCE_CODE,
@@ -63,6 +64,7 @@ use togi_hir::{
   IfCondition,
   Item,
   ItemId,
+  MethodTarget,
   ModuleItemTree,
   Pattern,
   PatternId,
@@ -83,6 +85,7 @@ use crate::{
     FieldSig,
     IssueAt,
     LowerCtx,
+    MethodDecl,
     TypeIssue,
     body_generics,
     decl_key_of,
@@ -91,6 +94,7 @@ use crate::{
     local_decl,
     resolve_decl_for_path,
     struct_fields,
+    visible_methods_of_decl,
   },
   ty::{RowTail, Type, TypeData},
 };
@@ -155,6 +159,45 @@ pub struct BodyTypes {
   /// empty, codegen wraps an empty payload in the next
   /// `togi.none:n` marker (ADR-0015).
   pub some_payloads: Vec<(ExprId, Type)>,
+  /// Calls inference resolved to a method or associated function on
+  /// a nominal type, by call expression: codegen emits
+  /// `Type$name(receiver, …)` (ADR-0005).
+  pub method_calls: Vec<(ExprId, MethodCall)>,
+  /// Method expressions used as values (a qualified path
+  /// `Shape::area`, or a bound member `shape.area`), by expression.
+  pub method_values: Vec<(ExprId, MethodValue)>,
+}
+
+/// A call resolved to a user method (ADR-0005), for codegen.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MethodCall {
+  /// The JavaScript function name (`Type$name`).
+  pub js_name: String,
+  /// The declaring module's package-relative path.
+  pub module: String,
+  /// Whether the method takes `self` (the receiver is explicit in
+  /// the emitted call either way).
+  pub has_self: bool,
+  /// The receiver expression for a dot call (`shape.area()`); `None`
+  /// for a qualified call (`Shape::area(shape)`), whose first
+  /// argument is the receiver.
+  pub receiver: Option<ExprId>,
+}
+
+/// A method used as a value, for codegen.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MethodValue {
+  /// The JavaScript function name (`Type$name`).
+  pub js_name: String,
+  /// The declaring module's package-relative path.
+  pub module: String,
+  /// The bound receiver expression for a member value
+  /// (`shape.area`); `None` for a qualified path (`Shape::area`),
+  /// which emits as the plain function.
+  pub receiver: Option<ExprId>,
+  /// The method's explicit parameter count (excluding `self`): a
+  /// bound member value forwards exactly this many arguments.
+  pub arity: usize,
 }
 
 /// Whether a `?` operand is an `Option`, a `Result`, or too opaque
@@ -397,9 +440,13 @@ fn name_targets(db: &dyn Db, file: SourceFile, tree: &ModuleItemTree) -> BTreeMa
   for item in &tree.items {
     match item {
       Item::Function(fn_item) => {
-        targets
-          .entry(fn_item.name.clone())
-          .or_insert_with(|| fn_item.id.index());
+        // Methods are referenced qualified (`Type::name`), never by
+        // their plain name.
+        let key = fn_item.receiver.as_ref().map_or_else(
+          || fn_item.name.clone(),
+          |receiver| format!("{}::{}", receiver.base_name(), fn_item.name),
+        );
+        targets.entry(key).or_insert_with(|| fn_item.id.index());
       },
       Item::TopLevel(_) | Item::ExportDefault(_) => {
         let body = togi_hir::function_body(db, file, item.id());
@@ -535,11 +582,23 @@ fn note_reference(
   targets: &BTreeMap<String, usize>,
   edges: &mut BTreeSet<usize>,
 ) {
-  if !bound.contains(name)
-    && let Some(index) = targets.get(name)
-  {
-    edges.insert(*index);
+  let _ = note_reference_found(name, bound, targets, edges);
+}
+
+/// Like [`note_reference`], reporting whether a target was found.
+fn note_reference_found(
+  name: &str,
+  bound: &BTreeSet<String>,
+  targets: &BTreeMap<String, usize>,
+  edges: &mut BTreeSet<usize>,
+) -> bool {
+  if bound.contains(name) {
+    return false;
   }
+  targets.get(name).is_some_and(|index| {
+    edges.insert(*index);
+    true
+  })
 }
 
 fn walk_statements(
@@ -647,7 +706,15 @@ fn walk_expr(
   match expr {
     Expr::Name(name) => note_reference(name, bound, targets, edges),
     Expr::Path(segments) =>
-      if let Some(first) = segments.first() {
+      if segments.len() == 2 {
+        // A qualified method reference targets the method item.
+        let qualified = format!("{}::{}", segments[0], segments[1]);
+        if !note_reference_found(&qualified, bound, targets, edges)
+          && let Some(first) = segments.first()
+        {
+          note_reference(first, bound, targets, edges);
+        }
+      } else if let Some(first) = segments.first() {
         note_reference(first, bound, targets, edges);
       },
     Expr::Member { object, .. } => walk_expr(body, *object, bound, targets, edges, depth + 1),
@@ -831,6 +898,9 @@ pub fn signature_diagnostics(
           .get(index as usize)
           .copied()
           .unwrap_or(item_map.range),
+        IssueAt::Receiver => item_map
+          .receiver
+          .unwrap_or_else(|| item_map.name.unwrap_or(item_map.range)),
         _ => item_map.name.unwrap_or(item_map.range),
       };
       let mut diagnostic = Diagnostic::new(issue.code.clone(), issue.message.clone(), range);
@@ -916,7 +986,7 @@ pub fn infer_body_diagnostics(
           .unwrap_or(empty),
         IssueAt::ClosureParam { expr, .. } =>
           map.expr_ranges.get(expr.index()).copied().unwrap_or(empty),
-        IssueAt::Item => map.expr_ranges.first().copied().unwrap_or(empty),
+        IssueAt::Receiver | IssueAt::Item => map.expr_ranges.first().copied().unwrap_or(empty),
       };
       let mut diagnostic = if issue.warning {
         Diagnostic::warning(issue.code.clone(), issue.message.clone(), range)
@@ -1113,10 +1183,13 @@ fn dump_fn(
         .map_or_else(|| param.name.clone(), |ty| format!("{}: {ty}", param.name))
     })
     .collect();
+  let display = sig.receiver_type_name.as_ref().map_or_else(
+    || fn_item.name.clone(),
+    |type_name| format!("{type_name}::{}", fn_item.name),
+  );
   let _ = writeln!(
     out,
-    "fn {}{generics}({}) -> {ret}",
-    fn_item.name,
+    "fn {display}{generics}({}) -> {ret}",
     params.join(", ")
   );
   dump_bindings(out, &inferred.bindings, "  ");
@@ -1184,6 +1257,56 @@ fn contains_unknown(ty: &Type) -> bool {
     TypeData::Union(members) => members.iter().any(contains_unknown),
     _ => false,
   }
+}
+
+/// The closest method name to `name` by edit distance, under the
+/// same tight threshold as name resolution's suggestions (ties break
+/// towards the lexicographically smallest candidate).
+fn method_suggestion(name: &str, candidates: &[String]) -> Option<String> {
+  let name = name.trim();
+  let length = name.chars().count();
+  if length <= 1 {
+    return None;
+  }
+  let threshold = if length <= 4 { 1 } else { 2 };
+  let mut best: Option<(usize, &str)> = None;
+  for candidate in candidates {
+    let candidate = candidate.as_str();
+    let distance = edit_distance(name, candidate);
+    if distance > threshold {
+      continue;
+    }
+    match best {
+      Some((best_distance, _)) if distance >= best_distance => {},
+      _ => best = Some((distance, candidate)),
+    }
+  }
+  best.map(|(_, candidate)| candidate.to_owned())
+}
+
+/// Levenshtein distance over chars (mirrors resolution's helper).
+fn edit_distance(left: &str, right: &str) -> usize {
+  let left: Vec<char> = left.chars().collect();
+  let right: Vec<char> = right.chars().collect();
+  if left.is_empty() {
+    return right.len();
+  }
+  if right.is_empty() {
+    return left.len();
+  }
+  let mut previous: Vec<usize> = (0 ..= right.len()).collect();
+  let mut current: Vec<usize> = vec![0; right.len() + 1];
+  for (i, left_char) in left.iter().enumerate() {
+    current[0] = i + 1;
+    for (j, right_char) in right.iter().enumerate() {
+      let cost = usize::from(left_char != right_char);
+      current[j + 1] = (previous[j + 1] + 1)
+        .min(current[j] + 1)
+        .min(previous[j] + cost);
+    }
+    std::mem::swap(&mut previous, &mut current);
+  }
+  previous[right.len()]
 }
 
 /// How a constructor is named qualified (`Shape::Rect`, `Option::Some`):
@@ -1314,6 +1437,10 @@ struct Checker<'a> {
   intrinsic_calls: BTreeMap<ExprId, IntrinsicCall>,
   /// Payload types of `Some(…)` constructions, by expression.
   some_payloads: BTreeMap<ExprId, Type>,
+  /// Method calls settled by inference, by call expression.
+  method_calls: BTreeMap<ExprId, MethodCall>,
+  /// Method values settled by inference, by expression.
+  method_values: BTreeMap<ExprId, MethodValue>,
   /// Usefulness states on the current recursion path (see
   /// [`Checker::useful`]).
   useful_active: std::collections::HashSet<UsefulState>,
@@ -1360,6 +1487,8 @@ impl<'a> Checker<'a> {
       propagate_checks: Vec::new(),
       intrinsic_calls: BTreeMap::new(),
       some_payloads: BTreeMap::new(),
+      method_calls: BTreeMap::new(),
+      method_values: BTreeMap::new(),
       useful_active: std::collections::HashSet::new(),
       subs: BTreeMap::new(),
       next_var: 0,
@@ -1534,6 +1663,16 @@ impl<'a> Checker<'a> {
         .some_payloads
         .iter()
         .map(|(id, ty)| (*id, self.prune(ty)))
+        .collect(),
+      method_calls: self
+        .method_calls
+        .iter()
+        .map(|(id, call)| (*id, call.clone()))
+        .collect(),
+      method_values: self
+        .method_values
+        .iter()
+        .map(|(id, value)| (*id, value.clone()))
         .collect(),
     }
   }
@@ -2236,7 +2375,7 @@ impl<'a> Checker<'a> {
   fn module_binding(&mut self, name: &str) -> Option<Type> {
     for item in self.tree.items.clone() {
       match &item {
-        Item::Function(fn_item) if fn_item.name == name => {
+        Item::Function(fn_item) if fn_item.name == name && !fn_item.is_method() => {
           return Some(self.module_fn_type(fn_item.id));
         },
         Item::TopLevel(top) => {
@@ -2431,6 +2570,7 @@ impl<'a> Checker<'a> {
         for origin_item in &origin_tree.items {
           if let Item::Function(fn_item) = origin_item
             && fn_item.name == origin_name
+            && !fn_item.is_method()
           {
             return Some(item_signature(
               self.db,
@@ -2828,6 +2968,32 @@ impl<'a> Checker<'a> {
   }
 
   fn infer_inner(&mut self, id: ExprId, expr: &Expr, expected: Option<&Type>) -> (Type, bool) {
+    // A qualified method path used as a value (`Shape::area`): the
+    // method's function type, `self` included.
+    if let Some(ResolvedExpr::Method(target)) = self.resolved_exprs.get(&id).cloned()
+      && !matches!(expr, Expr::Call { .. })
+    {
+      let Some(method) = self.method_decl_of(&target) else {
+        return (Type::extern_(), true);
+      };
+      if method.file != self.file && !target.exported {
+        self.issues.push(TypeIssue::new(
+          NO_METHOD_CODE,
+          format!("`{}` has no method `{}`", target.type_name, target.method),
+          IssueAt::Expr(id),
+        ));
+        return (Type::extern_(), true);
+      }
+      let fn_ty = self.instantiate_method(&method, None, None);
+      let arity = match fn_ty.data() {
+        TypeData::Function { params, .. } => params
+          .len()
+          .saturating_sub(usize::from(method.signature.has_self)),
+        _ => 0,
+      };
+      self.record_method_value(id, &method, None, arity);
+      return (fn_ty, false);
+    }
     // A classified constructor used as a value.
     if let Some(ResolvedExpr::Constructor(target)) = self.resolved_exprs.get(&id).cloned()
       && !matches!(expr, Expr::Call { .. })
@@ -2958,7 +3124,14 @@ impl<'a> Checker<'a> {
       Expr::Break | Expr::Continue => (Type::never(), true),
       Expr::Member { object, name } => {
         let object_ty = self.infer(*object, None);
-        (self.member_result(&object_ty, name), false)
+        // Access prefers a field over a same-named method; a method
+        // with no field twin is a bound function value.
+        self
+          .member_method_value(id, *object, &object_ty, name)
+          .map_or_else(
+            || (self.member_result(&object_ty, name), false),
+            |ty| (ty, false),
+          )
       },
       _ => return None,
     };
@@ -3659,6 +3832,10 @@ impl<'a> Checker<'a> {
       }
       return Type::never();
     }
+    // A qualified method path (`Shape::area(…)`).
+    if let Some(ResolvedExpr::Method(target)) = self.resolved_exprs.get(&callee).cloned() {
+      return self.apply_method_path(call_id, callee, &target, arg_refs, type_args);
+    }
     // A turbofish pins a generic function's type arguments instead of
     // inferring them from the arguments.
     if !type_args.is_empty()
@@ -3666,11 +3843,18 @@ impl<'a> Checker<'a> {
     {
       return result;
     }
-    // A member callee: infer the receiver once. A built-in collection
-    // member (the spec table) applies leniently — JavaScript's
-    // optional trailing arguments may simply be absent.
+    // A member callee: infer the receiver once. A user method on a
+    // nominal receiver wins over the intrinsic and built-in tables
+    // (and over a same-named field of function type, for calls); a
+    // built-in collection member (the spec table) applies leniently
+    // — JavaScript's optional trailing arguments may simply be absent.
     if let Some(Expr::Member { object, name }) = self.body.exprs.get(callee.index()).cloned() {
       let object_ty = self.infer(object, None);
+      if let Some(result) = self.apply_method_member(
+        call_id, callee, object, &name, &object_ty, arg_refs, type_args,
+      ) {
+        return result;
+      }
       if let Some(result) =
         self.apply_intrinsic(call_id, callee, &name, &object_ty, arg_refs, expected)
       {
@@ -3688,6 +3872,370 @@ impl<'a> Checker<'a> {
     // call infers the callee here.
     let callee_ty = self.infer(callee, None);
     self.apply_function(call_id, callee, &callee_ty, arg_refs)
+  }
+
+  /// The declaration origin of a nominal receiver type, when it is a
+  /// user `struct`/`enum` (never the core `Option`/`Result`).
+  fn nominal_origin(&self, ty: &Type) -> Option<DeclOrigin> {
+    let (decl, _) = match ty.data() {
+      TypeData::Nominal { decl, args, .. } => (decl.clone(), args.clone()),
+      _ => return None,
+    };
+    if decl.module == "core" {
+      return None;
+    }
+    let file = togi_db::package_file(self.db, self.package, decl.module)?;
+    let tree = togi_hir::module_item_tree(self.db, file);
+    let origin = local_decl(&tree, file, &decl.name)?;
+    (origin.kind != crate::signatures::DeclKind::Alias).then_some(origin)
+  }
+
+  /// Whether the nominal type `ty` declares a field (or, for an enum,
+  /// a variant field or the tag) named `name`.
+  fn has_nominal_field(&mut self, ty: &Type, name: &str) -> bool {
+    if self.nominal_field(ty, name).is_some() {
+      return true;
+    }
+    if let Some(record) = self.nominal_as_record(ty)
+      && let TypeData::Record { fields, .. } = record.data()
+    {
+      return fields.iter().any(|(field_name, _)| field_name == name);
+    }
+    false
+  }
+
+  /// The JavaScript name and declaring module of a resolved method.
+  fn method_js(&self, method: &MethodDecl) -> (String, String) {
+    let type_name = method
+      .signature
+      .receiver_type_name
+      .clone()
+      .unwrap_or_default();
+    (
+      format!("{}${}", type_name, method.signature.name),
+      method.file.path(self.db).to_owned(),
+    )
+  }
+
+  /// Instantiates a method signature into a function type (with the
+  /// `self` parameter included): the receiver type's parameters take
+  /// the receiver's arguments (fresh variables for a qualified call,
+  /// where the first argument binds them), and the method's own
+  /// generic parameters take a turbofish's types or fresh variables.
+  /// An unannotated private method's return type comes from
+  /// [`fn_return_type`] in its declaring module.
+  fn instantiate_method(
+    &mut self,
+    method: &MethodDecl,
+    receiver_ty: Option<&Type>,
+    given: Option<&[Type]>,
+  ) -> Type {
+    let sig = method.signature.clone();
+    let receiver_args: Vec<Type> =
+      receiver_ty.map_or_else(Vec::new, |ty| match self.resolve(ty).data() {
+        TypeData::Nominal { args, .. } => args.clone(),
+        _ => Vec::new(),
+      });
+    let mut map: BTreeMap<(String, u32), Type> = BTreeMap::new();
+    for index in 0 .. sig.type_generic_params.len() {
+      let ty = receiver_args
+        .get(index)
+        .cloned()
+        .unwrap_or_else(|| self.fresh());
+      map.insert(
+        (
+          sig.type_owner.clone(),
+          u32::try_from(index).unwrap_or(u32::MAX),
+        ),
+        ty,
+      );
+    }
+    for index in 0 .. sig.generic_params.len() {
+      let ty = given
+        .and_then(|given| given.get(index).cloned())
+        .unwrap_or_else(|| self.fresh());
+      map.insert(
+        (sig.owner.clone(), u32::try_from(index).unwrap_or(u32::MAX)),
+        ty,
+      );
+    }
+    let params: Vec<Type> = sig
+      .params
+      .iter()
+      .map(|param| {
+        param
+          .ty
+          .as_ref()
+          .map_or_else(|| self.fresh(), |ty| Self::subst_params(&map, ty))
+      })
+      .collect();
+    let is_self_call = (method.file, method.item) == (self.file, self.item_id);
+    let inferred_ret = if sig.return_type.is_none() && !is_self_call {
+      fn_return_type(self.db, self.package, method.file, method.item)
+        .filter(|ret| !contains_unknown(ret))
+    } else {
+      None
+    };
+    let ret = inferred_ret
+      .or_else(|| sig.return_type.clone())
+      .map_or_else(|| self.fresh(), |ty| Self::subst_params(&map, &ty));
+    Type::function(params, ret)
+  }
+
+  /// Validates a turbofish on a method call against the method's own
+  /// generic parameters, lowering the written types. `None` (with a
+  /// diagnostic already issued) on an arity mismatch.
+  fn method_given(
+    &mut self,
+    call_id: ExprId,
+    sig: &crate::signatures::FnSignature,
+    type_args: &[HirTypeId],
+  ) -> Option<Vec<Type>> {
+    if type_args.is_empty() {
+      return Some(Vec::new());
+    }
+    if type_args.len() != sig.generic_params.len() {
+      let expected = sig.generic_params.len();
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!(
+          "expected {expected} type argument{}, found {}",
+          if expected == 1 { "" } else { "s" },
+          type_args.len()
+        ),
+        IssueAt::Expr(call_id),
+      ));
+      return None;
+    }
+    Some(
+      type_args
+        .iter()
+        .map(|id| self.body_type(*id, false, IssueAt::Expr(call_id)))
+        .collect(),
+    )
+  }
+
+  /// Records a settled method call and its callee value for codegen.
+  fn record_method(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    method: &MethodDecl,
+    receiver: Option<ExprId>,
+    arity: usize,
+  ) {
+    let (js_name, module) = self.method_js(method);
+    self.method_calls.insert(call_id, MethodCall {
+      js_name: js_name.clone(),
+      module: module.clone(),
+      has_self: method.signature.has_self,
+      receiver,
+    });
+    self.method_values.insert(callee, MethodValue {
+      js_name,
+      module,
+      receiver,
+      arity,
+    });
+  }
+
+  /// Records only a method value (no call) for codegen.
+  fn record_method_value(
+    &mut self,
+    id: ExprId,
+    method: &MethodDecl,
+    receiver: Option<ExprId>,
+    arity: usize,
+  ) {
+    let (js_name, module) = self.method_js(method);
+    self.method_values.insert(id, MethodValue {
+      js_name,
+      module,
+      receiver,
+      arity,
+    });
+  }
+
+  /// The method `target` names, from its declaring module.
+  fn method_decl_of(&self, target: &MethodTarget) -> Option<MethodDecl> {
+    let file = togi_db::package_file(self.db, self.package, target.module.clone())?;
+    let item = ItemId(target.item);
+    Some(MethodDecl {
+      file,
+      item,
+      signature: item_signature(self.db, self.package, file, item),
+      exported: target.exported,
+    })
+  }
+
+  /// Reports `togi/no-method` for a receiver type with an optional
+  /// did-you-mean over its visible methods.
+  fn no_method(&mut self, callee: ExprId, type_name: &str, name: &str, methods: &[MethodDecl]) {
+    let candidates: Vec<String> = methods
+      .iter()
+      .map(|method| method.signature.name.clone())
+      .collect();
+    let suggestion = method_suggestion(name, &candidates);
+    let suffix = suggestion.map_or_else(String::new, |s| format!("; did you mean `{s}`?"));
+    self.issues.push(TypeIssue::new(
+      NO_METHOD_CODE,
+      format!("`{type_name}` has no method `{name}`{suffix}"),
+      IssueAt::Expr(callee),
+    ));
+  }
+
+  /// Applies a dot call to a method when the receiver's nominal type
+  /// declares one. `None` when the receiver is no user nominal type
+  /// (records, `Extern`, collections and core types keep their
+  /// existing member-call paths) or when a field of that name exists
+  /// (the field keeps the call — see `member_result`). A nominal
+  /// receiver with neither is `togi/no-method`.
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "a call-site bundle mirroring apply_intrinsic"
+  )]
+  fn apply_method_member(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    object: ExprId,
+    name: &str,
+    object_ty: &Type,
+    arg_refs: &[ArgRef],
+    type_args: &[HirTypeId],
+  ) -> Option<Type> {
+    let pruned = self.resolve(object_ty);
+    let origin = self.nominal_origin(&pruned)?;
+    let methods = visible_methods_of_decl(self.db, self.package, origin, self.file);
+    let Some(method) = methods.iter().find(|m| m.signature.name == name) else {
+      if self.has_nominal_field(&pruned, name) {
+        return None;
+      }
+      let type_name = decl_key_of(self.db, origin).name;
+      self.no_method(callee, &type_name, name, &methods);
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      return Some(Type::extern_());
+    };
+    let method = method.clone();
+    let Some(given) = self.method_given(call_id, &method.signature, type_args) else {
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      return Some(Type::extern_());
+    };
+    let fn_ty = self.instantiate_method(&method, Some(object_ty), Some(&given));
+    let TypeData::Function { params, ret, .. } = fn_ty.data().clone() else {
+      return Some(Type::extern_());
+    };
+    let explicit: &[Type] = if method.signature.has_self && !params.is_empty() {
+      &params[1 ..]
+    } else {
+      &params
+    };
+    self.record_method(call_id, callee, &method, Some(object), explicit.len());
+    let dropped = Type::function(explicit.to_vec(), (*ret).clone());
+    self.expr_types.insert(callee, dropped);
+    let has_spread = arg_refs.iter().any(|arg| arg.spread);
+    if !has_spread && explicit.len() != arg_refs.len() {
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!(
+          "expected {} arguments, found {}",
+          explicit.len(),
+          arg_refs.len()
+        ),
+        IssueAt::Expr(call_id),
+      ));
+    }
+    for (index, arg) in arg_refs.iter().enumerate() {
+      if arg.spread {
+        let _ = self.infer(arg.expr, None);
+      } else if let Some(expected) = explicit.get(index) {
+        let expected = expected.clone();
+        self.infer(arg.expr, Some(&expected));
+      } else {
+        let _ = self.infer(arg.expr, None);
+      }
+    }
+    Some((*ret).clone())
+  }
+
+  /// Applies a qualified call (`Type::name(…)`) to the method
+  /// resolution classified the callee path as.
+  fn apply_method_path(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    target: &MethodTarget,
+    arg_refs: &[ArgRef],
+    type_args: &[HirTypeId],
+  ) -> Type {
+    let Some(method) = self.method_decl_of(target) else {
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      return Type::extern_();
+    };
+    if method.file != self.file && !target.exported {
+      self.issues.push(TypeIssue::new(
+        NO_METHOD_CODE,
+        format!("`{}` has no method `{}`", target.type_name, target.method),
+        IssueAt::Expr(callee),
+      ));
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      return Type::extern_();
+    }
+    let Some(given) = self.method_given(call_id, &method.signature, type_args) else {
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      return Type::extern_();
+    };
+    let fn_ty = self.instantiate_method(&method, None, Some(&given));
+    let arity = match fn_ty.data() {
+      TypeData::Function { params, .. } => params
+        .len()
+        .saturating_sub(usize::from(method.signature.has_self)),
+      _ => 0,
+    };
+    self.record_method(call_id, callee, &method, None, arity);
+    self.expr_types.insert(callee, fn_ty.clone());
+    self.apply_function(call_id, callee, &fn_ty, arg_refs)
+  }
+
+  /// The type of a member used as a value naming a method (no field
+  /// of that name — fields win for access): the method's function
+  /// type without `self`.
+  fn member_method_value(
+    &mut self,
+    id: ExprId,
+    object: ExprId,
+    object_ty: &Type,
+    name: &str,
+  ) -> Option<Type> {
+    let pruned = self.resolve(object_ty);
+    let origin = self.nominal_origin(&pruned)?;
+    if self.has_nominal_field(&pruned, name) {
+      return None;
+    }
+    let methods = visible_methods_of_decl(self.db, self.package, origin, self.file);
+    let method = methods.iter().find(|m| m.signature.name == name)?.clone();
+    let fn_ty = self.instantiate_method(&method, Some(object_ty), None);
+    let TypeData::Function { params, ret, .. } = fn_ty.data() else {
+      return Some(Type::extern_());
+    };
+    let explicit: Vec<Type> = if method.signature.has_self && !params.is_empty() {
+      params[1 ..].to_vec()
+    } else {
+      params.clone()
+    };
+    let arity = explicit.len();
+    self.record_method_value(id, &method, Some(object), arity);
+    Some(Type::function(explicit, (**ret).clone()))
   }
 
   /// Applies a built-in collection member's function type: arguments
@@ -4051,6 +4599,7 @@ impl<'a> Checker<'a> {
         for item in &self.tree.items {
           if let Item::Function(fn_item) = item
             && fn_item.name == *name
+            && !fn_item.is_method()
           {
             let sig = item_signature(self.db, self.package, self.file, fn_item.id);
             return Some((sig, Some(fn_item.id)));
@@ -4077,6 +4626,7 @@ impl<'a> Checker<'a> {
         for item in &origin_tree.items {
           if let Item::Function(fn_item) = item
             && fn_item.name == origin_name
+            && !fn_item.is_method()
           {
             let sig = item_signature(self.db, self.package, origin_file, fn_item.id);
             let same_file = (origin_file == self.file).then_some(fn_item.id);

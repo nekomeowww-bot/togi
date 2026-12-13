@@ -835,6 +835,74 @@ struct UserId(String)
 let id = new UserId('u-1')
 ```
 
+## Methods
+
+A method is a function on a type (ADR-0005): `fn Type::name(self, …)`.
+There is no `impl` block and no `class`. The rules:
+
+- Methods attach only to nominal types — a `struct` or an `enum`
+  (ADR-0021) — and a method must be declared in the module that
+  declares its type, as in Rust and MoonBit. A method on a `type`
+  alias, on a built-in type such as `Int`, or in another module is
+  an error (`togi/invalid-method-receiver`) pointing at the receiver.
+- `self` is the first parameter and may be written without an
+  annotation (its type is the receiver type) or with one, as in
+  `fn Point::lengthSq(self: Point)`. An associated function has no
+  `self` parameter and is called qualified: `Point::origin()`.
+- A dot call on a struct or enum value resolves to the method by
+  the receiver's nominal type: `shape.area()`. The qualified form
+  passes the receiver explicitly: `Shape::area(shape)`. A dot call
+  on a record or on a value from JavaScript (`Extern`) stays an
+  ordinary member call.
+- A method is also a function value: `Shape::area` can be passed
+  where a function is expected, as in `shapes.map(Shape::area)`.
+  A member value, `shape.area`, binds the receiver.
+- When a method and a field of a struct share a name, the method
+  wins for calls (`counter.value()` calls the method) and the field
+  wins for plain access (`counter.value` is the field).
+- A call that names no method and no field of function type is
+  `togi/no-method`, with a did-you-mean suggestion over the type's
+  methods when one is close.
+- Generic types carry their parameters into their methods: with
+  `struct Pair<T>(first: T, second: T)`, the declaration
+  `fn Pair::swap(self) -> Pair<T>` sees `T` in scope; the receiver
+  may also be written `fn Pair<T>::swap(self)`. A method adds its
+  own parameters after the name, as in
+  `fn Pair::mapFirst<U>(self, f: fn(T) -> U)`. Annotating `self`
+  with a method parameter works too: `fn Pair::swap<T>(self: Pair<T>)`.
+- In JavaScript a method is a module-level function named
+  `Type$name` (for example `Shape$area`), and a call becomes
+  `Shape$area(shape)`. The methods of an exported type are exported
+  under that name, and a call in another module imports it.
+
+```togi build
+enum Shape {
+  Circle(radius: Number),
+  Rect(width: Number, height: Number),
+  Empty,
+}
+fn Shape::area(self) -> Number = match self {
+  Circle(radius) => radius * radius
+  Rect(width, height) => width * height
+  Empty => 0
+}
+struct Point(x: Number, y: Number)
+fn Point::origin() -> Point = Point(x: 0, y: 0)
+fn Point::lengthSq(self) -> Number = self.x * self.x + self.y * self.y
+let circle = Shape::Circle(radius: 2)
+console.log(circle.area())
+console.log(Shape::area(circle))
+console.log([circle, Shape::Empty].map(Shape::area))
+console.log(Point::origin().lengthSq())
+```
+
+```togi error
+struct Point(x: Number, y: Number)
+fn Point::length(self) -> Number = self.x
+let p = Point(x: 1, y: 2)
+console.log(p.lenght())
+```
+
 ## `Option` and `Result`
 
 `Option<T>` is a value that may be absent. `Some(x)` is `x` itself
@@ -1118,8 +1186,8 @@ Apply the fix and the code parses.
 | `const x = 1`, `var x = 2` | `let x = 1`; `let mut x = 2` when it changes |
 | `fn add(a: Int): Int` | `fn add(a: Int) -> Int` |
 | `interface Bar { x: Number }` | `type Bar = { x: Number }` |
-| `class Animal { ... }` | a `struct` — and, once methods build, `fn Animal::name(self)` |
-| `impl Point { ... }` (Rust) | `fn Point::name(self) { ... }` (syntax only today) |
+| `class Animal { ... }` | a `struct`, with methods as `fn Animal::name(self)` |
+| `impl Point { ... }` (Rust) | `fn Point::name(self) { ... }` |
 | `pub fn f() ...` (Rust) | `export fn f() ...` |
 | `import type { Size } from ...` | `import { Size } from ...` (drop `type`) |
 | `export type { Size } from ...` | `export { Size } from ...` |
@@ -1158,7 +1226,7 @@ Apply the fix and the code parses.
 |---|---|
 | `pub fn f()`, `pub struct P(...)` | `export fn f()`, `export struct P(...)` |
 | `pub(crate) fn f()` | private (no `export`) or `export` — there is no crate visibility |
-| `impl Point { fn length(self) { ... } }` | `fn Point::length(self) { ... }` (syntax only today) |
+| `impl Point { fn length(self) { ... } }` | `fn Point::length(self) { ... }` |
 | `class`/`this` | no classes and no `this`; a `struct`, methods as functions, `self` in a method |
 | `let mut x = 1` | `let mut x = 1` (the same) |
 | `vec![]`, `println!(...)` | array literals and `console.log(...)`; togi has no macros |
@@ -1173,7 +1241,7 @@ Apply the fix and the code parses.
 | `match x { ... }` with `->` arms | arms use `=>`; `->` is for return types |
 | `Option<T>`, `Result<T, E>`, `if let`, `let ... else`, `a..b`, `a..=b` | the same |
 | `Vec<T>`, `HashMap<K, V>` | `Array<T>`, `Map<K, V>` (JS names; `Map::new()` parses but does not build yet) |
-| `String::from(...)`, `Int::parse(...)` | qualified constructor paths build (`Shape::Circle(...)`); associated functions such as `Map::new()` parse but do not build yet |
+| `String::from(...)`, `Int::parse(...)` | qualified constructor paths and associated functions on user types build (`Shape::Circle(...)`, `Point::origin()`); associated paths on built-in types such as `Map::new()` parse but do not build yet |
 
 ## What the compiler supports today
 
@@ -1203,13 +1271,13 @@ the form (usually with a diagnostic that shows the togi form).
 | Postfix `.try`, `.await`, and `?` inside a function; chains such as `fetch(...).await.try?` | Compiles |
 | Relative imports with `.tg` / `.tgx` / `.js` (in a package), package imports (`'react'`, `'node:fs/promises'`), namespace/default/side-effect imports, `export` declarations, `export default`, re-exports in a package | Compiles |
 | `#[tag('kind')]` on an enum; `unsafe { ... }` and `as` inside it; `//`, `/* ... */`, `/** ... */` comments | Compiles |
-| Methods (`fn Type::name(self)`) | Parses only |
+| Methods (`fn Type::name(self)`) and associated functions (`fn Type::new(…)`) on `struct`/`enum` types, dot calls, qualified calls and method values | Compiles — a method is emitted as a module-level `Type$name` function (the methods of an exported type are exported under that name); a method must be declared in the module that declares its type, and only on a `struct`/`enum` (see Methods) |
 | Effect declarations, effect aliases, effect rows (`with Async + Log`), effect rows in function types and closures, `handle` expressions | Parses only |
 | JSX in `.tgx` files (in `.tg` files it does not parse) | Parses only |
 | Attributes other than `#[tag(...)]`: `#[derive(...)]`, `#[allow(...)]`, `#[extern(...)]`, `#[test]` | Parses only |
 | Refinement types (`Int where 0 <= self`), contracts (`requires` / `ensures`) | Parses only |
-| Turbofish type arguments (`id::<Int>(3)`), named arguments for ordinary functions, associated paths (`Map::new()`, `Int::from(...)`) | Parses only |
-| Ranges as values (`let r = 1..3`), `self` paths | Parses only |
+| Turbofish type arguments (`id::<Int>(3)`), named arguments for ordinary functions, associated paths on built-in types (`Map::new()`, `Int::from(...)`) | Parses only (turbofish on methods of user types compiles) |
+| Ranges as values (`let r = 1..3`) | Parses only (`self` paths compile inside methods) |
 | Nested `None` (`Some(None)`, matching `Some(None)`, `Map<K, Option<V>>` lookups, a generic `wrap<T>(x: T) -> Option<T>`) | Compiles — a nested absence is stored as `Symbol.for('togi.none:n')` and wrapped/unwrapped inline (ADR-0015, see the `Option` section) |
 | Optional or default parameters, patterns as function parameters, nested `fn` declarations in a block | Not syntax |
 | Regular-expression literals, `null` as a value, `throw` statements, `try`/`catch` blocks, `switch`, `typeof`, `===`/`!==`, a unary left operand of `**`, `class`, `impl`, `interface`, macros | Not syntax |

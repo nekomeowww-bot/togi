@@ -1,0 +1,26 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "--- main.tg\nimport { Point } from './shapes.tg'\n\nfn Point::length(self) -> Number = self.x\n\nlet p = Point(x: 1, y: 2)\nconsole.log(p.length())\n\n--- shapes.tg\nexport struct Point(x: Number, y: Number)\n"
+---
+## main.tg
+
+main.tg:3:4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/invalid-method-receiver: method `length` for type `Point` must be declared in the module that declares `Point` (`shapes.tg`)
+  
+    1 │ import { Point } from './shapes.tg'
+    2 │ 
+  > 3 │ fn Point::length(self) -> Number = self.x
+      │    ^^^^^
+    4 │ 
+    5 │ let p = Point(x: 1, y: 2)
+  
+
+main.tg:6:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/no-method: `Point` has no method `length`
+  
+    5 │ let p = Point(x: 1, y: 2)
+  > 6 │ console.log(p.length())
+      │             ^^^^^^^^
+    7 │

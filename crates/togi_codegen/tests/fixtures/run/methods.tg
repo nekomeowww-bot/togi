@@ -1,0 +1,77 @@
+enum Shape {
+  Circle(radius: Number),
+  Rect(width: Number, height: Number),
+  Empty,
+}
+
+export fn Shape::area(self) -> Number = match self {
+  Circle(radius) => radius * radius
+  Rect(width, height) => width * height
+  Empty => 0
+}
+
+fn Shape::label(self) -> String = 'area {self.area()}'
+
+struct Point(x: Number, y: Number)
+
+fn Point::origin() -> Point = Point(x: 0, y: 0)
+
+fn Point::moveBy(self, dx: Number, dy: Number) -> Point =
+  Point(x: self.x + dx, y: self.y + dy)
+
+fn Point::lengthSq(self: Point) -> Number = self.x * self.x + self.y * self.y
+
+fn Point::sum(self) = self.x + self.y
+
+struct UserId(String)
+
+fn UserId::display(self) -> String = 'user {self}'
+
+struct Pair<T>(first: T, second: T)
+
+fn Pair::swap(self) -> Pair<T> = Pair(first: self.second, second: self.first)
+
+fn Pair::mapFirst<U>(self, f: fn(T) -> U) -> (U, T) =
+  (f(self.first), self.second)
+
+struct Counter(value: Int)
+
+fn Counter::value(self) -> Int = self.value + 100
+
+fn Counter::step(self, n: Int) -> Int =
+  if n == 0 { self.value } else { self.step(n - 1) }
+
+let circle = Shape::Circle(radius: 3)
+let rect = Rect(width: 2, height: 4)
+console.log(circle.area())
+console.log(rect.area())
+console.log(Shape::Empty.area())
+console.log(Shape::area(circle))
+console.log(circle.label())
+console.log([circle, rect].map(Shape::area))
+let boundArea = rect.area
+console.log(boundArea())
+
+let p = Point::origin().moveBy(3, 4)
+console.log(JSON.stringify(p))
+console.log(p.lengthSq())
+console.log(p.sum())
+console.log(Point::lengthSq(p))
+
+let id = UserId('u-1')
+console.log(id.display())
+
+let pair = Pair(first: 1, second: 2)
+let swapped = pair.swap()
+console.log(JSON.stringify(swapped))
+console.log(JSON.stringify(Pair::swap(pair)))
+console.log(JSON.stringify(pair.mapFirst(fn(n) = n * 10)))
+console.log(JSON.stringify(pair.mapFirst::<String>(fn(n) = 'n{n}')))
+
+let counter = Counter(value: 5)
+console.log(counter.value)
+console.log(counter.value())
+console.log(counter.step(3))
+
+let moved = p.moveBy
+console.log(JSON.stringify(moved(10, 20)))

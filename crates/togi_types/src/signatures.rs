@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use togi_db::{
   CYCLIC_ALIAS_CODE,
   Db,
+  INVALID_METHOD_RECEIVER_CODE,
   MISSING_ANNOTATION_CODE,
   MISSING_RETURN_TYPE_CODE,
   Package,
@@ -64,6 +65,8 @@ pub enum IssueAt {
   },
   /// A type annotation in a body arena (a `let`/closure annotation).
   BodyType(TypeId),
+  /// The `Type` of a method receiver (`fn Type::name`).
+  Receiver,
   /// The item being lowered as a whole (its name range is used).
   Item,
 }
@@ -120,11 +123,25 @@ pub struct ParamSig {
 /// A lowered function signature.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct FnSignature {
-  /// The function name (empty for a non-function item).
+  /// The function name (empty for a non-function item; the method
+  /// name for a method).
   pub name: String,
   /// Whether declared `export`.
   pub exported: bool,
-  /// Generic parameter names, in order.
+  /// The receiver type's name for a method (`Shape` in
+  /// `fn Shape::area`); `None` for a plain function.
+  pub receiver_type_name: Option<String>,
+  /// Whether this method takes `self` as its first parameter.
+  pub has_self: bool,
+  /// The receiver type's generic parameter names, in scope for the
+  /// whole declaration (empty for plain functions and non-generic
+  /// receiver types).
+  pub type_generic_params: Vec<String>,
+  /// The owner key the receiver type's generic parameters carry
+  /// (`module path#type name`); empty for plain functions.
+  pub type_owner: String,
+  /// Generic parameter names, in order (the method's own `<…>`, for a
+  /// method).
   pub generic_params: Vec<String>,
   /// The owner key generic parameters of this function carry
   /// (`module path#function name`).
@@ -233,6 +250,10 @@ fn generic_map(owner: &str, names: &[String]) -> BTreeMap<String, Type> {
 ///
 /// Position-free: reading it never touches a source map, so a body edit
 /// leaves it untouched (see the module docs).
+#[allow(
+  clippy::too_many_lines,
+  reason = "signature lowering: receiver analysis, the parameter loop (with `self`), and the return type"
+)]
 #[salsa::tracked(returns(clone))]
 pub fn item_signature(
   db: &dyn Db,
@@ -246,23 +267,83 @@ pub fn item_signature(
   };
   let fn_item = fn_item.clone();
   let path = file.path(db).to_owned();
-  let owner = owner_key(&path, &fn_item.name);
-  let mut ctx = LowerCtx::new(
-    db,
-    package,
-    file,
-    &tree,
-    generic_map(&owner, &fn_item.generic_params),
+  let receiver = fn_item.receiver.clone();
+  let display_name = receiver.as_ref().map_or_else(
+    || fn_item.name.clone(),
+    |receiver| format!("{}::{}", receiver.base_name(), fn_item.name),
   );
+  let owner = owner_key(&path, &display_name);
   let mut issues = Vec::new();
+  let (type_generic_params, type_owner, receiver_decl) = receiver.as_ref().map_or_else(
+    || (Vec::new(), String::new(), None),
+    |receiver| {
+      receiver_info(
+        db,
+        package,
+        file,
+        &tree,
+        receiver,
+        &fn_item.name,
+        &mut issues,
+      )
+    },
+  );
+  let has_self = receiver.is_some()
+    && fn_item
+      .params
+      .first()
+      .is_some_and(|param| param.name == "self");
+  let mut generics = generic_map(&type_owner, &type_generic_params);
+  generics.extend(generic_map(&owner, &fn_item.generic_params));
+  let mut ctx = LowerCtx::new(db, package, file, &tree, generics);
   let mut params = Vec::new();
   for (index, param) in fn_item.params.iter().enumerate() {
-    let ty = param.ty.map(|id| ctx.lower(&tree, file, id, true));
+    let at_param = IssueAt::Param(u16::try_from(index).unwrap_or(u16::MAX));
+    if receiver.is_some() && index > 0 && param.name == "self" {
+      issues.push(TypeIssue::new(
+        INVALID_METHOD_RECEIVER_CODE,
+        "`self` must be the first parameter of a method".to_owned(),
+        at_param,
+      ));
+    }
+    let mut ty = param.ty.map(|id| ctx.lower(&tree, file, id, true));
+    if has_self && index == 0 {
+      // `self` needs no annotation: unannotated, its type is the
+      // receiver type; annotated, it must name the receiver type
+      // (its arguments may be the method's own generics, as in
+      // `fn Pair::swap<T>(self: Pair<T>)`).
+      let pattern = self_pattern(
+        db,
+        &mut ctx,
+        &tree,
+        file,
+        receiver.as_ref(),
+        &type_generic_params,
+      );
+      match (&ty, &pattern) {
+        (Some(annotated), Some(expected)) => {
+          if let (Some(found_decl), Some(expected_decl)) =
+            (annotated.nominal_decl(), expected.nominal_decl())
+            && found_decl != expected_decl
+          {
+            issues.push(TypeIssue::new(
+              INVALID_METHOD_RECEIVER_CODE,
+              format!(
+                "the `self` type `{annotated}` does not match the receiver type `{expected}`"
+              ),
+              at_param,
+            ));
+          }
+        },
+        (None, Some(pattern)) => ty = Some(pattern.clone()),
+        _ => {},
+      }
+    }
     if ty.is_none() && param.name != "self" {
       issues.push(TypeIssue::new(
         MISSING_ANNOTATION_CODE,
         format!("parameter `{}` needs a type annotation", param.name),
-        IssueAt::Param(u16::try_from(index).unwrap_or(u16::MAX)),
+        at_param,
       ));
     }
     params.push(ParamSig {
@@ -278,7 +359,7 @@ pub fn item_signature(
   if fn_item.exported && return_type.is_none() {
     issues.push(TypeIssue::new(
       MISSING_RETURN_TYPE_CODE,
-      format!("exported function `{}` needs a return type", fn_item.name),
+      format!("exported function `{display_name}` needs a return type"),
       IssueAt::Item,
     ));
   }
@@ -286,12 +367,151 @@ pub fn item_signature(
   FnSignature {
     name: fn_item.name.clone(),
     exported: fn_item.exported,
+    receiver_type_name: receiver.as_ref().map(|receiver| {
+      receiver_decl
+        .as_ref()
+        .map_or_else(|| receiver.base_name().to_owned(), |decl| decl.name.clone())
+    }),
+    has_self,
+    type_generic_params,
+    type_owner,
     generic_params: fn_item.generic_params,
     owner,
     params,
     return_type,
     issues,
   }
+}
+
+/// Built-in type names never declared by a togi module: naming one as
+/// a method receiver is the invalid-receiver error, not an unresolved
+/// name.
+fn is_builtin_type_name(name: &str) -> bool {
+  matches!(
+    name,
+    "Number"
+      | "Int"
+      | "BigInt"
+      | "Bool"
+      | "String"
+      | "Never"
+      | "Unknown"
+      | "Array"
+      | "JsArray"
+      | "Map"
+      | "JsMap"
+      | "Set"
+      | "Promise"
+      | "Option"
+      | "Result"
+      | "Jsx"
+  )
+}
+
+/// Analyzes a method receiver: the receiver type must name a
+/// `struct`/`enum` declared in this module (ADR-0021; methods live
+/// with their type, ADR-0005). Returns the type's generic parameter
+/// names and owner key (in scope for the declaration) and its
+/// declaration key, recording any invalid-receiver issue.
+#[allow(
+  clippy::type_complexity,
+  reason = "the receiver's generic names, owner and declaration key travel together"
+)]
+fn receiver_info(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+  tree: &ModuleItemTree,
+  receiver: &togi_hir::MethodReceiver,
+  method_name: &str,
+  issues: &mut Vec<TypeIssue>,
+) -> (Vec<String>, String, Option<DeclKey>) {
+  let base = receiver.base_name();
+  let origin = resolve_type_path(db, package, tree, file, &receiver.names);
+  match origin {
+    Some(origin) if origin.file != file => {
+      issues.push(TypeIssue::new(
+        INVALID_METHOD_RECEIVER_CODE,
+        format!(
+          "method `{method_name}` for type `{base}` must be declared in the module that \
+           declares `{base}` (`{}`)",
+          origin.file.path(db),
+        ),
+        IssueAt::Receiver,
+      ));
+      (Vec::new(), String::new(), None)
+    },
+    Some(origin) if origin.kind == DeclKind::Alias => {
+      issues.push(TypeIssue::new(
+        INVALID_METHOD_RECEIVER_CODE,
+        format!("methods attach only to `struct`/`enum` types, not to the type alias `{base}`"),
+        IssueAt::Receiver,
+      ));
+      (Vec::new(), String::new(), None)
+    },
+    Some(origin) => {
+      let decl = decl_key_of(db, origin);
+      let (names, owner) = match origin.kind {
+        DeclKind::Struct => {
+          let fields = struct_fields(db, package, file, origin.item);
+          (fields.generic_params, fields.owner)
+        },
+        DeclKind::Enum => {
+          let variants = enum_variants(db, package, file, origin.item);
+          (variants.generic_params, variants.owner)
+        },
+        DeclKind::Alias => (Vec::new(), String::new()),
+      };
+      (names, owner, Some(decl))
+    },
+    None if is_builtin_type_name(base) => {
+      issues.push(TypeIssue::new(
+        INVALID_METHOD_RECEIVER_CODE,
+        format!("methods attach only to `struct`/`enum` types, not to `{base}`"),
+        IssueAt::Receiver,
+      ));
+      (Vec::new(), String::new(), None)
+    },
+    None => (Vec::new(), String::new(), None),
+  }
+}
+
+/// The receiver type pattern of a method: the written receiver type
+/// lowered in the method's generic scope, padded with the receiver
+/// type's own parameters when written without arguments
+/// (`fn Pair::swap(self)`, or `fn Pair<T>::swap(self)`).
+fn self_pattern(
+  db: &dyn Db,
+  ctx: &mut LowerCtx<'_>,
+  tree: &ModuleItemTree,
+  file: SourceFile,
+  receiver: Option<&togi_hir::MethodReceiver>,
+  type_generic_params: &[String],
+) -> Option<Type> {
+  let receiver = receiver?;
+  let lowered = ctx.lower(tree, file, receiver.ty, false);
+  let TypeData::Nominal { decl, name, args } = lowered.data().clone() else {
+    return Some(lowered);
+  };
+  if args.len() >= type_generic_params.len() {
+    return Some(lowered);
+  }
+  let mut padded = args;
+  for (index, param_name) in type_generic_params.iter().enumerate().skip(padded.len()) {
+    let fallback = ctx.generics().get(param_name).cloned().unwrap_or_else(|| {
+      Type::param(
+        owner_key(file.path(db), &name),
+        u32::try_from(index).unwrap_or(u32::MAX),
+        param_name.clone(),
+      )
+    });
+    padded.push(fallback);
+  }
+  Some(Type::new(TypeData::Nominal {
+    decl,
+    name,
+    args: padded,
+  }))
 }
 
 /// Lowers the fields of the `struct` item `item` in `file`.
@@ -534,7 +754,7 @@ pub fn export_origin(
   let tree = togi_hir::module_item_tree(db, module);
   for item in &tree.items {
     match item {
-      Item::Function(item) if item.exported && item.name == exported => {
+      Item::Function(item) if item.exported && !item.is_method() && item.name == exported => {
         return Some((module, exported.to_owned()));
       },
       Item::Struct(item) if item.exported && item.name == exported => {
@@ -972,9 +1192,77 @@ impl<'a> LowerCtx<'a> {
 
 /// The `fn` item's generic map for annotations inside its body: written
 /// generic names map to rigid parameters owned by the item signature.
+///
+/// For a method, the receiver type's parameters are in scope too
+/// (owned by the type declaration); a method generic of the same
+/// name shadows the type's.
 #[must_use]
 pub fn body_generics(signature: &FnSignature) -> BTreeMap<String, Type> {
-  generic_map(&signature.owner, &signature.generic_params)
+  let mut generics = generic_map(&signature.type_owner, &signature.type_generic_params);
+  generics.extend(generic_map(&signature.owner, &signature.generic_params));
+  generics
+}
+
+/// One method declared on a nominal type, with its lowered signature.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MethodDecl {
+  /// The module declaring the type (and the method).
+  pub file: SourceFile,
+  /// The method item in that module.
+  pub item: ItemId,
+  /// The method's lowered signature.
+  pub signature: FnSignature,
+  /// Whether a caller in another module may use it (the method is
+  /// exported, or its type is).
+  pub exported: bool,
+}
+
+/// Every method declared on the type `origin` names, in declaration
+/// order. Methods live in the module that declares the type, so the
+/// scan is over that module's tree.
+#[must_use]
+pub fn methods_of_decl(db: &dyn Db, package: Package, origin: DeclOrigin) -> Vec<MethodDecl> {
+  let tree = togi_hir::module_item_tree(db, origin.file);
+  let declared = decl_key_of(db, origin).name;
+  let mut out = Vec::new();
+  for item in &tree.items {
+    let Item::Function(fn_item) = item else {
+      continue;
+    };
+    let Some(receiver) = &fn_item.receiver else {
+      continue;
+    };
+    if receiver.base_name() != declared {
+      continue;
+    }
+    // The receiver must name this very declaration in its module.
+    if local_decl(&tree, origin.file, &declared).is_none_or(|local| local.item != origin.item) {
+      continue;
+    }
+    out.push(MethodDecl {
+      file: origin.file,
+      item: fn_item.id,
+      signature: item_signature(db, package, origin.file, fn_item.id),
+      exported: fn_item.is_exported_value(&tree),
+    });
+  }
+  out
+}
+
+/// The methods of `origin` usable from `from_file`: every method from
+/// the same module, and exported ones (or methods of an exported
+/// type) from elsewhere.
+#[must_use]
+pub fn visible_methods_of_decl(
+  db: &dyn Db,
+  package: Package,
+  origin: DeclOrigin,
+  from_file: SourceFile,
+) -> Vec<MethodDecl> {
+  methods_of_decl(db, package, origin)
+    .into_iter()
+    .filter(|method| method.file == from_file || method.exported)
+    .collect()
 }
 
 /// The declaring item of a struct/enum by local name in `file` (through

@@ -1,0 +1,6 @@
+struct Point(x: Number, y: Number)
+
+fn Point::moveBy(self, dx: Number) -> Point = Point(x: self.x + dx, y: self.y)
+
+let p = Point(x: 1, y: 2)
+console.log(JSON.stringify(p.moveBy('far')))

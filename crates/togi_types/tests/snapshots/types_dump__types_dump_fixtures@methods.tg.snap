@@ -1,0 +1,23 @@
+---
+source: crates/togi_types/tests/types_dump.rs
+description: "enum Shape {\n  Circle(radius: Number),\n  Empty,\n}\n\nexport fn Shape::area(self) -> Number = match self {\n  Circle(radius) => radius * radius\n  Empty => 0\n}\n\nstruct Pair<T>(first: T, second: T)\n\nfn Pair::swap(self) -> Pair<T> = Pair(first: self.second, second: self.first)\n\nfn Pair::mapFirst<U>(self, f: fn(T) -> U) -> (U, T) =\n  (f(self.first), self.second)\n\nstruct Point(x: Number, y: Number)\n\nfn Point::origin() -> Point = Point(x: 0, y: 0)\n\nfn Point::sum(self) = self.x + self.y\n\nlet pair = Pair(first: 1, second: 2)\nlet swapped = pair.swap()\nlet mapped = pair.mapFirst(fn(n) = n * 10)\nlet total = Point::origin().sum()\nlet circle = Shape::Circle(radius: 3)\nlet areas = [circle].map(Shape::area)\n"
+input_file: crates/togi_types/tests/fixtures/types/methods.tg
+---
+enum Shape {
+  Circle(radius: Number),
+  Empty,
+}
+fn Shape::area(self: Shape) -> Number
+  let radius: Number
+struct Pair<T>(first: T, second: T)
+fn Pair::swap(self: Pair<T>) -> Pair<T>
+fn Pair::mapFirst<U>(self: Pair<T>, f: fn(T) -> U) -> (U, T)
+struct Point(x: Number, y: Number)
+fn Point::origin() -> Point
+fn Point::sum(self: Point) -> Number
+let pair: Pair<Int>
+let swapped: Pair<Int>
+let mapped: (Int, Int)
+let total: Number
+let circle: Shape
+let areas: Array<Number>

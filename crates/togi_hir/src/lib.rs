@@ -168,8 +168,12 @@ impl Item {
 pub struct FnItem {
   /// The item's ID.
   pub id: ItemId,
-  /// The function name.
+  /// The function name (the method name for a method declaration).
   pub name: String,
+  /// The `Type::` receiver when this is a method or associated
+  /// function declaration (`fn Type::name(…)`); `None` for a plain
+  /// function.
+  pub receiver: Option<MethodReceiver>,
   /// Parameters, in order. Their type annotations index the item tree's
   /// type arena.
   pub params: Vec<Param>,
@@ -180,6 +184,85 @@ pub struct FnItem {
   /// Generic parameter names (`<T, E>`), which bind in the type namespace
   /// for this item's signature and body.
   pub generic_params: Vec<String>,
+}
+
+impl FnItem {
+  /// Whether this item is a method or associated function declaration.
+  #[must_use]
+  pub const fn is_method(&self) -> bool {
+    self.receiver.is_some()
+  }
+
+  /// Whether the first parameter is `self` (a method, as opposed to an
+  /// associated function without a receiver value).
+  #[must_use]
+  pub fn has_self(&self) -> bool {
+    self.receiver.is_some()
+      && self
+        .params
+        .first()
+        .is_some_and(|param| param.name == "self")
+  }
+
+  /// The JavaScript name of this item: the plain name for a function,
+  /// `Type$name` for a method (the provisional emission shape of ADR-0005).
+  #[must_use]
+  pub fn js_name(&self) -> String {
+    self.receiver.as_ref().map_or_else(
+      || self.name.clone(),
+      |receiver| format!("{}${}", receiver.base_name(), self.name),
+    )
+  }
+
+  /// Whether this item is exported from its module as a JavaScript
+  /// value: a plain `export fn`, an `export fn Type::name`, or any
+  /// method (exported or not) of an exported type — an exported
+  /// type's methods are exported under their `Type$name` name.
+  #[must_use]
+  pub fn is_exported_value(&self, tree: &ModuleItemTree) -> bool {
+    if self.is_method() {
+      let type_exported = self.receiver.as_ref().is_some_and(|receiver| {
+        let base = receiver.base_name();
+        tree.items.iter().any(|item| match item {
+          Item::Struct(item) => item.name == base && item.exported,
+          Item::Enum(item) => item.name == base && item.exported,
+          _ => false,
+        })
+      });
+      self.exported || type_exported
+    } else {
+      self.exported
+    }
+  }
+}
+
+/// The `Type::` receiver of a method declaration (`fn Type::name(…)`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MethodReceiver {
+  /// The receiver type as written, in the item tree's type arena
+  /// (a reference type: `Pair`, `Pair<T>`, …).
+  pub ty: TypeId,
+  /// The receiver's name path segments as written (`["Pair"]`,
+  /// `["shapes", "Shape"]`).
+  pub names: Vec<String>,
+  /// The receiver's written type arguments, in the item tree's arena.
+  pub args: Vec<TypeId>,
+}
+
+impl MethodReceiver {
+  /// The receiver type's (last) name segment as written.
+  #[must_use]
+  pub fn base_name(&self) -> &str {
+    self.names.last().map_or("", String::as_str)
+  }
+
+  /// Whether the receiver names a generic type with no written type
+  /// arguments (`fn Pair::swap(…)`), in which case the type's own
+  /// parameters are in scope for the method.
+  #[must_use]
+  pub const fn has_written_args(&self) -> bool {
+    !self.args.is_empty()
+  }
 }
 
 /// A top-level statement item.
@@ -419,6 +502,9 @@ pub struct ItemSourceMap {
   pub range: TextRange,
   /// The declared name token's range (`fn`/`struct`/`enum`/`type` items).
   pub name: Option<TextRange>,
+  /// The `Type` of a method receiver (`fn Type::name`), for receiver
+  /// diagnostics; `None` for non-methods.
+  pub receiver: Option<TextRange>,
   /// Parameter name ranges, parallel to the item's parameters.
   pub params: Vec<TextRange>,
   /// Generic parameter name ranges, parallel to the item's generic params.
@@ -1280,10 +1366,32 @@ pub struct ModuleResolution {
   pub diagnostics: Vec<Diagnostic>,
 }
 
+/// A resolved method or associated function: a `Type::name` path
+/// naming a declaration in the module that declares `Type` (ADR-0005).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MethodTarget {
+  /// The JavaScript name (`Type$name`).
+  pub js_name: String,
+  /// The declaring type's declared name.
+  pub type_name: String,
+  /// The method name.
+  pub method: String,
+  /// The declaring module's package-relative path (`DeclKey` module).
+  pub module: String,
+  /// The method item's index in its declaring module.
+  pub item: u32,
+  /// Whether a caller in another module may use it (the method is
+  /// exported, or its type is).
+  pub exported: bool,
+  /// Whether the method takes `self` as its first parameter.
+  pub has_self: bool,
+}
+
 /// How name resolution classified one expression.
 ///
 /// Either a constructor (the expression is a callee, a constructor
-/// value, or a nullary variant) or a qualified numeric constant
+/// value, or a nullary variant), a method/associated function path
+/// (`Type::name`), or a qualified numeric constant
 /// (`Number::NaN` / `Number::Infinity` as a value).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ResolvedExpr {
@@ -1291,6 +1399,11 @@ pub enum ResolvedExpr {
   Constructor(
     /// The resolved constructor.
     ConstructorTarget,
+  ),
+  /// The expression names this method or associated function.
+  Method(
+    /// The resolved method.
+    MethodTarget,
   ),
   /// `Number::NaN` / `Number::Infinity`: the JavaScript global's name.
   Number(

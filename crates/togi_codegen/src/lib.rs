@@ -161,6 +161,9 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
     some_payloads: BTreeMap::new(),
     expr_types: BTreeMap::new(),
     pattern_types: BTreeMap::new(),
+    method_calls: BTreeMap::new(),
+    method_values: BTreeMap::new(),
+    method_imports: BTreeMap::new(),
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
@@ -172,8 +175,13 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
         let saved = std::mem::replace(&mut emitter.scopes[0], emitter.final_module_scope.clone());
         emitter.set_resolved(db, file, fn_item.id);
         let with = togi_hir::function_body_with_source_map(db, file, fn_item.id);
-        let statement =
-          emitter.lower_function(fn_item, &with.body, &with.source_map, &tree.source_map);
+        let statement = emitter.lower_function(
+          fn_item,
+          &tree.tree,
+          &with.body,
+          &with.source_map,
+          &tree.source_map,
+        );
         emitter.scopes[0] = saved;
         statements.push(statement);
       },
@@ -215,13 +223,46 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
     }
   }
 
+  // Cross-module method references become imports of the declaring
+  // module, placed ahead of the module's own statements.
+  let mut imports: Vec<Statement<'_>> = Vec::new();
+  for (module, names) in &emitter.method_imports {
+    imports.push(emitter.method_import_statement(module, names));
+  }
+  imports.extend(statements);
   print_program(
     &emitter.builder,
-    statements,
+    imports,
     source_text,
     source_owned.len(),
     file.path(db),
   )
+}
+
+/// The relative `.tg` specifier naming `module` from a module at
+/// `from_path` (both package-relative): `../` per directory to climb
+/// past the common prefix, `./` when none.
+fn relative_method_specifier(from_path: &str, module: &str) -> String {
+  let mut from_parts: Vec<&str> = from_path.split('/').collect();
+  from_parts.pop();
+  let module_parts: Vec<&str> = module.split('/').collect();
+  let mut common = 0_usize;
+  while common < from_parts.len()
+    && common < module_parts.len()
+    && from_parts[common] == module_parts[common]
+  {
+    common += 1;
+  }
+  let mut spec = String::new();
+  for _ in common .. from_parts.len() {
+    spec.push_str("../");
+  }
+  spec.push_str(&module_parts[common ..].join("/"));
+  if spec.starts_with('.') {
+    spec
+  } else {
+    format!("./{spec}")
+  }
 }
 
 /// Prints the lowered statements as a module: oxc codegen with a source
@@ -324,7 +365,7 @@ fn seed_module_scope(tree: &togi_hir::ModuleItemTree, all_user_names: &BTreeSet<
   for item in &tree.items {
     match item {
       Item::Function(item) => {
-        scope.bind(&item.name, all_user_names);
+        scope.bind(&item.js_name(), all_user_names);
       },
       Item::Import(item) =>
         for binding in &item.bindings {
@@ -400,6 +441,7 @@ fn collect_user_names(
     match item {
       Item::Function(item) => {
         names.insert(item.name.clone());
+        names.insert(item.js_name());
       },
       Item::Import(item) =>
         for binding in &item.bindings {
@@ -942,6 +984,13 @@ struct Emitter<'a> {
   /// Pruned pattern subject types of the current body (the
   /// `Option<T>` a `Some` pattern decodes against).
   pattern_types: BTreeMap<u32, togi_types::Type>,
+  /// Method calls inference resolved, by call-expression arena index.
+  method_calls: BTreeMap<u32, togi_types::MethodCall>,
+  /// Method values inference resolved, by expression arena index.
+  method_values: BTreeMap<u32, togi_types::MethodValue>,
+  /// Cross-module method functions this module references, by
+  /// declaring module path: emitted as imports at the top.
+  method_imports: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl<'a> Emitter<'a> {
@@ -1003,6 +1052,16 @@ impl<'a> Emitter<'a> {
       .pattern_types
       .iter()
       .map(|(id, ty)| (id.0, ty.clone()))
+      .collect();
+    self.method_calls = types
+      .method_calls
+      .iter()
+      .map(|(id, call)| (id.0, call.clone()))
+      .collect();
+    self.method_values = types
+      .method_values
+      .iter()
+      .map(|(id, value)| (id.0, value.clone()))
       .collect();
   }
 
@@ -1396,6 +1455,7 @@ impl<'a> Emitter<'a> {
   fn lower_function(
     &mut self,
     item: &togi_hir::FnItem,
+    tree: &togi_hir::ModuleItemTree,
     body: &Body,
     map: &BodySourceMap,
     tree_map: &ModuleItemTreeSourceMap,
@@ -1411,7 +1471,7 @@ impl<'a> Emitter<'a> {
     let function_body = self.function_body_boxed(span, statements);
     let id = oxc_ast::ast::BindingIdentifier::new(
       item_map.name.map_or(span, span_of),
-      self.ident(&item.name),
+      self.ident(&item.js_name()),
       &self.builder,
     );
     let declaration = Declaration::new_function_declaration(
@@ -1428,7 +1488,7 @@ impl<'a> Emitter<'a> {
       Some(function_body),
       &self.builder,
     );
-    if item.exported {
+    if item.is_exported_value(tree) {
       let export = ModuleDeclaration::new_export_declaration(span, declaration, &self.builder);
       Statement::from(export)
     } else {
@@ -1465,6 +1525,48 @@ impl<'a> Emitter<'a> {
       None,
       &self.builder,
     )
+  }
+
+  /// `import { Type$name, … } from '<declaring module>'` for the
+  /// cross-module methods this module references.
+  fn method_import_statement(&self, module: &str, names: &BTreeSet<String>) -> Statement<'a> {
+    let span = Span::new(0, 0);
+    let mut specifiers = ArenaVec::new_in(&self.builder);
+    for name in names {
+      let specifier = ImportDeclarationSpecifier::new_import_specifier(
+        span,
+        self.module_export_name(span, name),
+        self.binding_identifier(span, name),
+        ImportOrExportKind::Value,
+        &self.builder,
+      );
+      specifiers.push(specifier);
+    }
+    let specifier = relative_method_specifier(&self.from_path, module);
+    let declaration = ModuleDeclaration::new_import_declaration(
+      span,
+      Some(specifiers),
+      self.source_literal(span, &specifier),
+      None,
+      None,
+      ImportOrExportKind::Value,
+      &self.builder,
+    );
+    Statement::from(declaration)
+  }
+
+  /// The function expression for a method's JavaScript name,
+  /// registering a cross-module import when the method lives in
+  /// another module.
+  fn method_fn_expr(&mut self, span: Span, js_name: &str, module: &str) -> Expression<'a> {
+    if module != self.from_path {
+      self
+        .method_imports
+        .entry(module.to_owned())
+        .or_default()
+        .insert(js_name.to_owned());
+    }
+    self.ident_expr(span, js_name)
   }
 
   /// `import … from '…'`: relative `.tg` specifiers rewritten to `.js`,
@@ -1549,7 +1651,7 @@ impl<'a> Emitter<'a> {
         Item::Struct(item) if item.name == name => return false,
         Item::Enum(item) if item.name == name => return false,
         Item::TypeAlias(item) if item.name == name => return false,
-        Item::Function(item) if item.name == name => return true,
+        Item::Function(item) if item.name == name || item.js_name() == name => return true,
         Item::Import(item) =>
           for binding in &item.bindings {
             if binding.local == name {
@@ -6023,6 +6125,60 @@ impl<'a> Emitter<'a> {
     Some(self.ident_expr(span, &result))
   }
 
+  /// A method call: `Type$name(receiver, …)` for a dot call (the
+  /// receiver is emitted first), and the same shape for a qualified
+  /// call (whose first written argument is the receiver already).
+  fn lower_method_call(
+    &mut self,
+    span: Span,
+    call: &togi_types::MethodCall,
+    args: &[CallArg],
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let callee = self.method_fn_expr(span, &call.js_name, &call.module);
+    let receiver = call
+      .receiver
+      .map(|object| self.lower_expr(body, map, object, sink));
+    let arguments = self.lower_call_args(body, map, args, sink, receiver);
+    Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
+  }
+
+  /// A bound method value (`shape.area`): an arrow forwarding its
+  /// arguments after the receiver, `(...theirs) => Type$name(shape, …)`.
+  fn bound_method_value(
+    &mut self,
+    span: Span,
+    value: &togi_types::MethodValue,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let Some(object) = value.receiver else {
+      return self.method_fn_expr(span, &value.js_name, &value.module);
+    };
+    let receiver = self.lower_expr(body, map, object, sink);
+    let names: Vec<String> = (0 .. value.arity).map(|_| self.fresh_temp()).collect();
+    let formal = self.formal_params(&names, &[], span);
+    let callee = self.method_fn_expr(span, &value.js_name, &value.module);
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    arguments.push(Argument::from(receiver));
+    for name in &names {
+      arguments.push(Argument::from(self.ident_expr(span, name)));
+    }
+    let call = Expression::new_call_expression(span, callee, None, arguments, false, &self.builder);
+    Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      formal,
+      None,
+      ArrowFunctionBody::from(call),
+      &self.builder,
+    )
+  }
+
   /// A call whose callee resolution classified as a constructor is a
   /// construction; anything else is a plain JavaScript call.
   fn lower_call_or_construct(
@@ -6059,6 +6215,8 @@ impl<'a> Emitter<'a> {
         map,
         sink,
       )
+    } else if let Some(call) = self.method_calls.get(&id.0).cloned() {
+      self.lower_method_call(span, &call, args, body, map, sink)
     } else if let Some(Expr::Member { object, name }) = body.exprs.get(callee.index()).cloned()
       && self.intrinsic_calls.contains_key(&id.0)
     {
@@ -6167,6 +6325,10 @@ impl<'a> Emitter<'a> {
       Expr::Path(_) => match self.expr_resolved.get(&id.0).cloned() {
         Some(ResolvedExpr::Constructor(target)) => self.ctor_value(span, &target, Some(id)),
         Some(ResolvedExpr::Number(name)) => self.ident_expr(span, &name),
+        // A qualified method value (`Shape::area`) is the plain
+        // module-level function.
+        Some(ResolvedExpr::Method(target)) =>
+          self.method_fn_expr(span, &target.js_name, &target.module),
         // Unclassified paths (and `Never`, which never applies to a `::`
         // path) carry a diagnostic; emission never runs.
         Some(ResolvedExpr::Never(_)) | None => Expression::new_null_literal(span, &self.builder),
@@ -6178,6 +6340,9 @@ impl<'a> Emitter<'a> {
       Expr::Member { object, name } => {
         if let Some(target) = self.ctor_of_expr(id).cloned() {
           return self.ctor_value(span, &target, Some(id));
+        }
+        if let Some(value) = self.method_values.get(&id.0).cloned() {
+          return self.bound_method_value(span, &value, body, map, sink);
         }
         let object_expr = self.lower_expr(body, map, object, sink);
         let property = IdentifierName::new(span, self.ident(&name), &self.builder);

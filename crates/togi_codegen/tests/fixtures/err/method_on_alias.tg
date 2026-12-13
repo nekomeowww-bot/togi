@@ -1,0 +1,3 @@
+type Name = String
+
+fn Name::shout(self) -> String = self

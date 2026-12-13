@@ -132,6 +132,15 @@ pub const NON_EXHAUSTIVE_MATCH_CODE: &str = "togi/non-exhaustive-match";
 /// continues.
 pub const UNREACHABLE_ARM_CODE: &str = "togi/unreachable-arm";
 
+/// A call `value.name(…)` on a nominal receiver that names no method
+/// (and no field of function type) of the receiver's type.
+pub const NO_METHOD_CODE: &str = "togi/no-method";
+
+/// A method declaration whose receiver is not a `struct`/`enum`
+/// declared in this module (ADR-0021, ADR-0005): methods attach only
+/// to nominal types, in the module that declares the type.
+pub const INVALID_METHOD_RECEIVER_CODE: &str = "togi/invalid-method-receiver";
+
 /// A second location a diagnostic points at, e.g. "first defined here" for a
 /// duplicate item. Rendered (by [`Diagnostic::render`]) as a log line plus a
 /// code frame under the main frame.

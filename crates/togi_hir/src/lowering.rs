@@ -84,6 +84,7 @@ use crate::{
   ItemSourceMap,
   LiteralPattern,
   MatchArm,
+  MethodReceiver,
   ModuleExports,
   ModuleItemTree,
   ModuleItemTreeSourceMap,
@@ -305,8 +306,8 @@ fn expansion_tables(
       };
       for item in &tree.items {
         match item {
-          Item::Function(item) if item.exported =>
-            add(&mut next, ExportKind::Value, &item.name, &mut changed),
+          Item::Function(item) if item.is_exported_value(tree) =>
+            add(&mut next, ExportKind::Value, &item.js_name(), &mut changed),
           Item::Struct(item) if item.exported =>
             add(&mut next, ExportKind::Type, &item.name, &mut changed),
           Item::Enum(item) if item.exported =>
@@ -410,8 +411,8 @@ fn explicit_names_of(tree: &ModuleItemTree) -> BTreeSet<String> {
   let mut explicit = BTreeSet::new();
   for item in &tree.items {
     match item {
-      Item::Function(item) if item.exported => {
-        explicit.insert(item.name.clone());
+      Item::Function(item) if item.is_exported_value(tree) => {
+        explicit.insert(item.js_name());
       },
       Item::Struct(item) if item.exported => {
         explicit.insert(item.name.clone());
@@ -464,7 +465,7 @@ fn ordered_export_names(
   };
   for item in &tree.items {
     match item {
-      Item::Function(item) if item.exported => push(&item.name, out),
+      Item::Function(item) if item.is_exported_value(tree) => push(&item.js_name(), out),
       Item::Struct(item) if item.exported => push(&item.name, out),
       Item::Enum(item) if item.exported => push(&item.name, out),
       Item::TypeAlias(item) if item.exported => push(&item.name, out),
@@ -998,16 +999,23 @@ fn lower_fn_header(
   map: &mut ItemSourceMap,
 ) -> Item {
   map.name = decl.name().ok().map(|name| name_range(&name));
-  if let Some(receiver) = decl.receiver() {
-    diagnostics.push(Diagnostic::unsupported(
-      "not supported yet: method declarations (fn Type::name)",
-      receiver.range(),
-    ));
-    return Item::Unsupported(UnsupportedItem {
-      id,
-      kind: "method declarations".to_owned(),
-    });
-  }
+  // A method declaration (`fn Type::name(…)`): the receiver type is
+  // lowered into the item tree's arena like any signature type.
+  // Whether it names a `struct`/`enum` of this module is a type-level
+  // question `togi_types` answers; lowering stays neutral.
+  let receiver = decl.receiver().and_then(|receiver| {
+    let ty_node = receiver.ty().ok()?;
+    let ty = types.lower_type(&togi_syntax::AnyTogiType::TogiReferenceType(ty_node));
+    map.receiver = types.ranges.get(ty.index()).copied();
+    match types.types.get(ty.index()) {
+      Some(Type::Reference { names, args }) => Some(MethodReceiver {
+        ty,
+        names: names.clone(),
+        args: args.clone(),
+      }),
+      _ => None,
+    }
+  });
   if let Some(attributes) = decl.attributes() {
     diagnostics.push(Diagnostic::unsupported(
       "not supported yet: attributes",
@@ -1043,6 +1051,7 @@ fn lower_fn_header(
   Item::Function(FnItem {
     id,
     name: name_text(&name_node),
+    receiver,
     params: signature.params,
     exported: decl.export_token().is_some(),
     return_type: signature.return_type,
@@ -2913,7 +2922,7 @@ impl BodyBuilder {
       );
     }
     let Some(segments) = path_segment_names(&path.segments()) else {
-      return self.unsupported_expr("not supported yet: self paths".to_owned(), range, false);
+      return self.unsupported_expr("bogus expressions".to_owned(), range, true);
     };
     // Neutral: a single name stays a name and a `::` path stays a path;
     // resolution classifies constructors and numeric constants.
@@ -2925,14 +2934,16 @@ impl BodyBuilder {
   }
 }
 
-/// The names of a path's segments, or `None` for a `self` path or a
-/// bogus segment.
+/// The names of a path's segments, or `None` for a bogus segment. A
+/// `self` segment is the name `self` (a method's first parameter):
+/// `self`, `self.x` and `self::name` lower like any other name path.
 fn path_segment_names(list: &togi_syntax::TogiPathSegmentList) -> Option<Vec<String>> {
   let mut segments = Vec::new();
   for segment in list {
     match segment {
       Ok(AnyTogiPathSegment::TogiName(name)) => segments.push(name_text(&name)),
-      Ok(AnyTogiPathSegment::TogiSelf(_)) | Err(_) => return None,
+      Ok(AnyTogiPathSegment::TogiSelf(_)) => segments.push("self".to_owned()),
+      Err(_) => return None,
     }
   }
   Some(segments)
