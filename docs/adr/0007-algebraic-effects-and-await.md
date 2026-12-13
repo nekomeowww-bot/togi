@@ -4,8 +4,12 @@ Side effects are algebraic effects tracked in function types (`-> T with Async +
 
 `Async` is an effect, so higher-order functions such as `map` are effect-polymorphic and the function-colouring problem disappears. Every call whose effects definitely include `Async`, and every `Promise` value being awaited, must still be marked with a postfix `.await`, so suspension points (where other tasks can interleave) stay visible in plain text. Calls through an effect variable inside polymorphic code are not marked. Concurrency is explicit (`spawn`, `all`, `race`). The output is ordinary `async`/`await`, and `with Async` functions return `Promise` in `.d.ts`.
 
+
+`fn` operations compile by evidence passing (decided 2026-12): a function whose row has handled effects takes one extra, last JavaScript parameter, a handlers object keyed by effect name (two different effects with one name in the same row are an error) (`greet(name, $h)` calls `$h.Log.log(...)`), and its `.d.ts` declares that parameter (`handlers: { Log: { log(message: string): void } }`), so a JavaScript caller supplies handlers the way it injects any dependency. `handle` builds the object (extending the one in scope), a call passes the evidence it has, and a closure captures the evidence in scope when it is created. The native effects `Async` and `Js` have no evidence. A module-level handler stack was rejected: tasks interleaving at `.await` would see each other's handlers, and browsers have no `AsyncLocalStorage` to fix it.
+
 ## Considered Options
 
+- **Koka's implicit evidence vector** (its JavaScript backend keeps the current evidence in runtime state and restores it on every resumption, which works because Koka's own `async` is a `ctl` effect it schedules itself): rejected for togi, whose `.await` is native JavaScript `await`, so every suspension point and every callback handed to JavaScript would need save-and-restore code. An explicit parameter is the evidence-passing translation of Koka's own papers, needs no runtime, and stays readable output, the way Gleam and ReScript keep their JavaScript output plain.
 - **Implicit awaiting, as in Koka**: rejected. It hides suspension points, makes concurrency implicit, and goes against what JavaScript and Rust programmers and language models expect.
 - **`Promise` values with `.await` and no effect, as in Rust and JavaScript**: rejected. It brings back function colouring (`map_async`, `Promise.all` everywhere).
 
