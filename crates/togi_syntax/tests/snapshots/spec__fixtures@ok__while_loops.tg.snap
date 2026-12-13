@@ -4,7 +4,8 @@ description: "// `while` and `while let` loops, with `break` and `continue` (ADR
 input_file: crates/togi_syntax/tests/fixtures/ok/while_loops.tg
 ---
 0: TOGI_MODULE@0..541
-  0: TOGI_ITEM_LIST@0..540
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..540
     0: TOGI_FN_DECLARATION@0..151
       0: (empty)
       1: (empty)
@@ -308,4 +309,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/while_loops.tg
               0: TOGI_NAME@531..540
                 0: IDENT@531..540 "decreases" [] []
             1: (empty)
-  1: EOF@540..541 "" [Newline("\n")] []
+  2: EOF@540..541 "" [Newline("\n")] []

@@ -35,6 +35,13 @@ impl SyntaxDiagnostic {
     Self { inner, fixes }
   }
 
+  /// The underlying Biome diagnostic, for renderers that share the syntax
+  /// diagnostic representation (the shared diagnostic type in `togi_db`).
+  #[must_use]
+  pub const fn inner(&self) -> &ParseDiagnostic {
+    &self.inner
+  }
+
   /// The message, without location.
   #[must_use]
   pub fn message(&self) -> String {

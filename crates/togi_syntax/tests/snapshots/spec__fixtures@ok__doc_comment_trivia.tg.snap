@@ -4,7 +4,8 @@ description: "// Doc comments are trivia, so they can appear anywhere (ADR-0010)
 input_file: crates/togi_syntax/tests/fixtures/ok/doc_comment_trivia.tg
 ---
 0: TOGI_MODULE@0..169
-  0: TOGI_ITEM_LIST@0..168
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..168
     0: TOGI_FN_DECLARATION@0..168
       0: (empty)
       1: (empty)
@@ -41,4 +42,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/doc_comment_trivia.tg
                   0: IDENT@133..166 "value" [Newline("\n"), Whitespace("  "), Comments("/** Returned below. */"), Newline("\n"), Whitespace("  ")] []
               1: (empty)
         2: R_CURLY@166..168 "}" [Newline("\n")] []
-  1: EOF@168..169 "" [Newline("\n")] []
+  2: EOF@168..169 "" [Newline("\n")] []

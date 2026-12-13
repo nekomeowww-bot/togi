@@ -4,7 +4,8 @@ description: "import { clamp, round } from './math.tg'\nimport { abs as absolute
 input_file: crates/togi_syntax/tests/fixtures/ok/imports.tg
 ---
 0: TOGI_MODULE@0..226
-  0: TOGI_ITEM_LIST@0..225
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..225
     0: TOGI_IMPORT_DECLARATION@0..40
       0: IMPORT_KW@0..7 "import" [] [Whitespace(" ")]
       1: (empty)
@@ -105,4 +106,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/imports.tg
         0: FROM_KW@208..213 "from" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@213..225
           0: TOGI_STRING_LITERAL@213..225 "'./lists.tg'" [] []
-  1: EOF@225..226 "" [Newline("\n")] []
+  2: EOF@225..226 "" [Newline("\n")] []

@@ -6,7 +6,8 @@ exit code: Some(0)
 
 --- stdout ---
 0: TOGI_MODULE@0..146
-  0: TOGI_ITEM_LIST@0..145
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..145
     0: TOGI_FN_DECLARATION@0..55
       0: (empty)
       1: (empty)
@@ -64,7 +65,7 @@ exit code: Some(0)
         0: EQ@117..119 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@119..145
           0: TOGI_NUMBER_LITERAL@119..145 "10n" [] [Whitespace(" "), Comments("/* trailing comment */")]
-  1: EOF@145..146 "" [Newline("\n")] []
+  2: EOF@145..146 "" [Newline("\n")] []
 
 
 --- stderr ---

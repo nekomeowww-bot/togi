@@ -3802,17 +3802,22 @@ impl TogiModule {
 
   pub fn as_fields(&self) -> TogiModuleFields {
     TogiModuleFields {
+      bom_token: self.bom_token(),
       items: self.items(),
       eof_token: self.eof_token(),
     }
   }
 
+  pub fn bom_token(&self) -> Option<SyntaxToken> {
+    support::token(&self.syntax, 0usize)
+  }
+
   pub fn items(&self) -> TogiItemList {
-    support::list(&self.syntax, 0usize)
+    support::list(&self.syntax, 1usize)
   }
 
   pub fn eof_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 1usize)
+    support::required_token(&self.syntax, 2usize)
   }
 }
 impl Serialize for TogiModule {
@@ -3825,6 +3830,7 @@ impl Serialize for TogiModule {
 }
 #[derive(Serialize)]
 pub struct TogiModuleFields {
+  pub bom_token: Option<SyntaxToken>,
   pub items: TogiItemList,
   pub eof_token: SyntaxResult<SyntaxToken>,
 }
@@ -11246,6 +11252,10 @@ impl AstNode for TogiModule {
 impl std::fmt::Debug for TogiModule {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiModule")
+      .field(
+        "bom_token",
+        &support::DebugOptionalElement(self.bom_token()),
+      )
       .field("items", &self.items())
       .field("eof_token", &support::DebugSyntaxResult(self.eof_token()))
       .finish()

@@ -1,0 +1,30 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn printTwice(word) {\n  let once = word\n  let mut shout = word\n  console.log(once)\n  shout\n}\n\nprintTwice('togi')\nlet greeting = Math.max(1, 2)\nconsole.log(greeting)\n"
+input_file: crates/togi_codegen/tests/fixtures/run/bindings.tg
+---
+## JavaScript
+
+function printTwice(word) {
+  const once = word;
+  let shout = word;
+  console.log(once);
+  return shout;
+}
+printTwice('togi');
+const greeting = Math.max(1, 2);
+console.log(greeting);
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+togi
+2
+```
+
+stderr:
+```
+```

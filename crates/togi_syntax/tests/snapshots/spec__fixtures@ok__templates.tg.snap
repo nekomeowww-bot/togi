@@ -4,7 +4,8 @@ description: "fn greet(name: String) = 'hello {name}!'\nfn nested(user) = 'a{ f(
 input_file: crates/togi_syntax/tests/fixtures/ok/templates.tg
 ---
 0: TOGI_MODULE@0..126
-  0: TOGI_ITEM_LIST@0..125
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..125
     0: TOGI_FN_DECLARATION@0..40
       0: (empty)
       1: (empty)
@@ -144,4 +145,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/templates.tg
                     0: IDENT@122..123 "b" [] []
                 1: (empty)
               1: TOGI_STRING_TAIL@123..125 "}'" [] []
-  1: EOF@125..126 "" [Newline("\n")] []
+  2: EOF@125..126 "" [Newline("\n")] []

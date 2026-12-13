@@ -4,7 +4,8 @@ description: "/** One. */\n/** Two. */\nfn documented() = 1\n/** Documented, the
 input_file: crates/togi_syntax/tests/fixtures/ok/doc_comments.tg
 ---
 0: TOGI_MODULE@0..121
-  0: TOGI_ITEM_LIST@0..120
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..120
     0: TOGI_FN_DECLARATION@0..43
       0: (empty)
       1: (empty)
@@ -43,4 +44,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/doc_comments.tg
         0: EQ@117..119 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@119..120
           0: TOGI_NUMBER_LITERAL@119..120 "2" [] []
-  1: EOF@120..121 "" [Newline("\n")] []
+  2: EOF@120..121 "" [Newline("\n")] []

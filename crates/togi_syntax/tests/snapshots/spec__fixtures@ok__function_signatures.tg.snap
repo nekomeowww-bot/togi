@@ -4,7 +4,8 @@ description: "fn double(x: Int) -> Int = x * 2\nfn maybe(x: Int) { x }\nfn retry
 input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
 ---
 0: TOGI_MODULE@0..589
-  0: TOGI_ITEM_LIST@0..588
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..588
     0: TOGI_FN_DECLARATION@0..32
       0: (empty)
       1: (empty)
@@ -613,4 +614,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
                   0: TOGI_NAME@587..588
                     0: IDENT@587..588 "f" [] []
                 1: (empty)
-  1: EOF@588..589 "" [Newline("\n")] []
+  2: EOF@588..589 "" [Newline("\n")] []

@@ -4,7 +4,8 @@ description: "fn arithmetic(a, b, c) = a + b * c - a / b % c\nfn comparison(a, b
 input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
 ---
 0: TOGI_MODULE@0..245
-  0: TOGI_ITEM_LIST@0..244
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..244
     0: TOGI_FN_DECLARATION@0..46
       0: (empty)
       1: (empty)
@@ -352,4 +353,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
               0: TOGI_NAME@243..244
                 0: IDENT@243..244 "c" [] []
             1: (empty)
-  1: EOF@244..245 "" [Newline("\n")] []
+  2: EOF@244..245 "" [Newline("\n")] []

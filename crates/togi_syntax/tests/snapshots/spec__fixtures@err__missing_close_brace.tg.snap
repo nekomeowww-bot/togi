@@ -4,7 +4,8 @@ description: "fn a() {\n  let x = 1\nfn b() = 2\nfn c() = 3\n"
 input_file: crates/togi_syntax/tests/fixtures/err/missing_close_brace.tg
 ---
 0: TOGI_MODULE@0..43
-  0: TOGI_ITEM_LIST@0..42
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..42
     0: TOGI_FN_DECLARATION@0..20
       0: (empty)
       1: (empty)
@@ -73,7 +74,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/missing_close_brace.tg
         0: EQ@39..41 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@41..42
           0: TOGI_NUMBER_LITERAL@41..42 "3" [] []
-  1: EOF@42..43 "" [Newline("\n")] []
+  2: EOF@42..43 "" [Newline("\n")] []
 
 ## Diagnostics
 

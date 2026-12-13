@@ -14,4 +14,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+biome_diagnostics.workspace = true
+biome_rowan.workspace = true
+salsa.workspace = true
 togi_syntax.workspace = true

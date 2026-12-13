@@ -1,0 +1,24 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn greet(name) {\n  console.log(name)\n}\n\ngreet('hello from togi')\n"
+input_file: crates/togi_codegen/tests/fixtures/run/hello.tg
+---
+## JavaScript
+
+function greet(name) {
+  return console.log(name);
+}
+greet('hello from togi');
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+hello from togi
+```
+
+stderr:
+```
+```

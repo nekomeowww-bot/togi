@@ -4,7 +4,8 @@ description: "fn f() {\n  let = 1\n}\n"
 input_file: crates/togi_syntax/tests/fixtures/err/let_missing_pattern.tg
 ---
 0: TOGI_MODULE@0..21
-  0: TOGI_ITEM_LIST@0..20
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..20
     0: TOGI_FN_DECLARATION@0..20
       0: (empty)
       1: (empty)
@@ -32,7 +33,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/let_missing_pattern.tg
               0: TOGI_NUMBER_LITERAL@17..18 "1" [] []
             5: (empty)
         2: R_CURLY@18..20 "}" [Newline("\n")] []
-  1: EOF@20..21 "" [Newline("\n")] []
+  2: EOF@20..21 "" [Newline("\n")] []
 
 ## Diagnostics
 

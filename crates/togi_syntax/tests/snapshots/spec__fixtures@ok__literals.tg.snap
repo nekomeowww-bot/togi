@@ -4,7 +4,8 @@ description: "fn numbers() = (0, 1_000, 3.25, 1e-9, 0xFF, 0o17, 0b1010, 10n)\nfn
 input_file: crates/togi_syntax/tests/fixtures/ok/literals.tg
 ---
 0: TOGI_MODULE@0..185
-  0: TOGI_ITEM_LIST@0..184
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..184
     0: TOGI_FN_DECLARATION@0..62
       0: (empty)
       1: (empty)
@@ -152,4 +153,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/literals.tg
               0: TOGI_NUMBER_LITERAL@181..182 "1" [] []
             1: COMMA@182..183 "," [] []
           2: R_PAREN@183..184 ")" [] []
-  1: EOF@184..185 "" [Newline("\n")] []
+  2: EOF@184..185 "" [Newline("\n")] []

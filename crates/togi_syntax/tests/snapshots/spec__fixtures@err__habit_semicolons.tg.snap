@@ -4,7 +4,8 @@ description: "fn a() {\n  let x = 1;\n  let y = 2; x + y\n}\nfn b() = 3;\n"
 input_file: crates/togi_syntax/tests/fixtures/err/habit_semicolons.tg
 ---
 0: TOGI_MODULE@0..55
-  0: TOGI_ITEM_LIST@0..53
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..53
     0: TOGI_FN_DECLARATION@0..42
       0: (empty)
       1: (empty)
@@ -78,7 +79,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_semicolons.tg
         0: EQ@49..51 " =" [] []
         1: TOGI_NUMBER_LITERAL_EXPRESSION@51..53
           0: TOGI_NUMBER_LITERAL@51..53 " 3" [] []
-  1: EOF@53..55 ";\n" [] []
+  2: EOF@53..55 ";\n" [] []
 
 ## Diagnostics
 

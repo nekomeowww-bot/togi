@@ -4,7 +4,8 @@ description: "fn f() {\n  compute() = 1\n}\n"
 input_file: crates/togi_syntax/tests/fixtures/err/bad_assignment_target.tg
 ---
 0: TOGI_MODULE@0..27
-  0: TOGI_ITEM_LIST@0..26
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..26
     0: TOGI_FN_DECLARATION@0..26
       0: (empty)
       1: (empty)
@@ -38,7 +39,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/bad_assignment_target.tg
             2: TOGI_NUMBER_LITERAL_EXPRESSION@23..24
               0: TOGI_NUMBER_LITERAL@23..24 "1" [] []
         2: R_CURLY@24..26 "}" [Newline("\n")] []
-  1: EOF@26..27 "" [Newline("\n")] []
+  2: EOF@26..27 "" [Newline("\n")] []
 
 ## Diagnostics
 

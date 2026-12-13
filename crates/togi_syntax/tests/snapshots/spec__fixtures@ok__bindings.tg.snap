@@ -4,7 +4,8 @@ description: "// `let` bindings: plain, `mut`, destructuring, a type annotation,
 input_file: crates/togi_syntax/tests/fixtures/ok/bindings.tg
 ---
 0: TOGI_MODULE@0..440
-  0: TOGI_ITEM_LIST@0..439
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..439
     0: TOGI_FN_DECLARATION@0..268
       0: (empty)
       1: (empty)
@@ -250,4 +251,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/bindings.tg
                   0: IDENT@430..437 "opts" [Newline("\n"), Whitespace("  ")] []
               1: (empty)
         2: R_CURLY@437..439 "}" [Newline("\n")] []
-  1: EOF@439..440 "" [Newline("\n")] []
+  2: EOF@439..440 "" [Newline("\n")] []

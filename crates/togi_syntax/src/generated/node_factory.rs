@@ -1739,11 +1739,31 @@ pub fn togi_method_receiver(
     ],
   ))
 }
-pub fn togi_module(items: TogiItemList, eof_token: SyntaxToken) -> TogiModule {
-  TogiModule::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_MODULE, [
-    Some(SyntaxElement::Node(items.into_syntax())),
-    Some(SyntaxElement::Token(eof_token)),
-  ]))
+pub fn togi_module(items: TogiItemList, eof_token: SyntaxToken) -> TogiModuleBuilder {
+  TogiModuleBuilder {
+    items,
+    eof_token,
+    bom_token: None,
+  }
+}
+pub struct TogiModuleBuilder {
+  items: TogiItemList,
+  eof_token: SyntaxToken,
+  bom_token: Option<SyntaxToken>,
+}
+impl TogiModuleBuilder {
+  pub fn with_bom_token(mut self, bom_token: SyntaxToken) -> Self {
+    self.bom_token = Some(bom_token);
+    self
+  }
+
+  pub fn build(self) -> TogiModule {
+    TogiModule::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_MODULE, [
+      self.bom_token.map(|token| SyntaxElement::Token(token)),
+      Some(SyntaxElement::Node(self.items.into_syntax())),
+      Some(SyntaxElement::Token(self.eof_token)),
+    ]))
+  }
 }
 pub fn togi_module_source_clause(
   source: TogiStringLiteralExpression,

@@ -4,7 +4,8 @@ description: "class Animal {\n  speak() { return 'woof'; }\n}\nstruct Cat(name: 
 input_file: crates/togi_syntax/tests/fixtures/err/habit_class.tg
 ---
 0: TOGI_MODULE@0..71
-  0: TOGI_ITEM_LIST@0..70
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..70
     0: TOGI_BOGUS_ITEM@0..45
       0: CLASS_KW@0..6 "class" [] [Whitespace(" ")]
       1: IDENT@6..13 "Animal" [] [Whitespace(" ")]
@@ -38,7 +39,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_class.tg
                   0: IDENT@63..69 "String" [] []
               1: (empty)
         2: R_PAREN@69..70 ")" [] []
-  1: EOF@70..71 "" [Newline("\n")] []
+  2: EOF@70..71 "" [Newline("\n")] []
 
 ## Diagnostics
 

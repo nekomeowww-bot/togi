@@ -4,7 +4,8 @@ description: "fn options(canvas) = { canvas, antialias: true, 'Content-Type': 'j
 input_file: crates/togi_syntax/tests/fixtures/ok/records_and_closures.tg
 ---
 0: TOGI_MODULE@0..247
-  0: TOGI_ITEM_LIST@0..246
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..246
     0: TOGI_FN_DECLARATION@0..73
       0: (empty)
       1: (empty)
@@ -230,4 +231,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/records_and_closures.tg
               0: TOGI_NUMBER_LITERAL@243..244 "3" [] []
             5: COMMA@244..245 "," [] []
           2: R_BRACK@245..246 "]" [] []
-  1: EOF@246..247 "" [Newline("\n")] []
+  2: EOF@246..247 "" [Newline("\n")] []

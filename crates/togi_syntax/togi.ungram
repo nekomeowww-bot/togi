@@ -33,6 +33,7 @@ TogiBogusMatchArm = SyntaxElement*
 
 // A `.tg` / `.tgx` file.
 TogiModule =
+  bom: 'UNICODE_BOM'?
   items: TogiItemList
   eof: 'EOF'
 

@@ -4,7 +4,8 @@ description: "#[test]\nfn areaOfUnitCircle() {\n  let area = 3.14159\n  area\n}\
 input_file: crates/togi_syntax/tests/fixtures/ok/test_functions.tg
 ---
 0: TOGI_MODULE@0..187
-  0: TOGI_ITEM_LIST@0..186
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..186
     0: TOGI_FN_DECLARATION@0..61
       0: TOGI_ATTRIBUTES@0..7
         0: TOGI_ATTRIBUTE_LIST@0..7
@@ -168,4 +169,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/test_functions.tg
                     0: TOGI_STRING_LITERAL@176..183 "'hello'" [] []
                 2: R_PAREN@183..184 ")" [] []
         2: R_CURLY@184..186 "}" [Newline("\n")] []
-  1: EOF@186..187 "" [Newline("\n")] []
+  2: EOF@186..187 "" [Newline("\n")] []

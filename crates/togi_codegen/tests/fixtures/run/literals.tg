@@ -1,0 +1,15 @@
+fn show(value) = console.log(value)
+
+let message = 'it\'s a literal'
+show(message)
+show(42)
+show(1_000)
+show(0xFF)
+show(0b1010)
+show(10n)
+show(Math.max(2, 9))
+
+let mut count = 1
+show(count)
+
+let _ = console.log('discarded binding')

@@ -14,4 +14,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+salsa.workspace = true
+togi_db.workspace = true
 togi_syntax.workspace = true

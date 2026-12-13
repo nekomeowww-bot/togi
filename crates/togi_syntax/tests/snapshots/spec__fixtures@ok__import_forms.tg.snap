@@ -4,7 +4,8 @@ description: "import React, { useState } from 'react'\nimport X, * as Y from 'x'
 input_file: crates/togi_syntax/tests/fixtures/ok/import_forms.tg
 ---
 0: TOGI_MODULE@0..277
-  0: TOGI_ITEM_LIST@0..276
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..276
     0: TOGI_IMPORT_DECLARATION@0..39
       0: IMPORT_KW@0..7 "import" [] [Whitespace(" ")]
       1: TOGI_IMPORT_DEFAULT_SPECIFIER@7..12
@@ -128,4 +129,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/import_forms.tg
             0: IDENT@267..275 "default" [] [Whitespace(" ")]
       4: R_CURLY@275..276 "}" [] []
       5: (empty)
-  1: EOF@276..277 "" [Newline("\n")] []
+  2: EOF@276..277 "" [Newline("\n")] []

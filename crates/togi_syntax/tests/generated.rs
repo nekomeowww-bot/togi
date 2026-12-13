@@ -47,7 +47,8 @@ fn factory_tree_round_trips_through_typed_accessors() {
   let module = make::togi_module(
     make::togi_item_list([AnyTogiItem::TogiFnDeclaration(declaration)]),
     token(TogiSyntaxKind::EOF, "", 0),
-  );
+  )
+  .build();
 
   assert_eq!(module.to_string(), "fn answer() = 42");
 

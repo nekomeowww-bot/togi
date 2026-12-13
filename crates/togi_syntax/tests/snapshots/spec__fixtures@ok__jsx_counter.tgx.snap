@@ -4,7 +4,8 @@ description: "// A minimal component: JSX as the last line of a block starts a n
 input_file: crates/togi_syntax/tests/fixtures/ok/jsx_counter.tgx
 ---
 0: TOGI_MODULE@0..364
-  0: TOGI_ITEM_LIST@0..363
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..363
     0: TOGI_FN_DECLARATION@0..363
       0: (empty)
       1: (empty)
@@ -214,4 +215,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_counter.tgx
                   0: JSX_IDENT@354..360 "button" [] []
                 3: R_ANGLE@360..361 ">" [] []
         2: R_CURLY@361..363 "}" [Newline("\n")] []
-  1: EOF@363..364 "" [Newline("\n")] []
+  2: EOF@363..364 "" [Newline("\n")] []

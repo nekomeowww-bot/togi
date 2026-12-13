@@ -4,7 +4,8 @@ description: "fn parseId(opt) {\n  let Some(id) = opt else {\n    return 0\n  }\
 input_file: crates/togi_syntax/tests/fixtures/ok/let_else.tg
 ---
 0: TOGI_MODULE@0..213
-  0: TOGI_ITEM_LIST@0..212
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..212
     0: TOGI_FN_DECLARATION@0..69
       0: (empty)
       1: (empty)
@@ -126,4 +127,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/let_else.tg
                   0: IDENT@206..210 "x" [Newline("\n"), Whitespace("  ")] []
               1: (empty)
         2: R_CURLY@210..212 "}" [Newline("\n")] []
-  1: EOF@212..213 "" [Newline("\n")] []
+  2: EOF@212..213 "" [Newline("\n")] []

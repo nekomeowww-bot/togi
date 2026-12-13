@@ -4,7 +4,8 @@ description: "// Literal patterns: numbers (including negative ones), strings, b
 input_file: crates/togi_syntax/tests/fixtures/ok/match_literals.tg
 ---
 0: TOGI_MODULE@0..644
-  0: TOGI_ITEM_LIST@0..643
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..643
     0: TOGI_FN_DECLARATION@0..255
       0: (empty)
       1: (empty)
@@ -316,4 +317,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/match_literals.tg
                 0: TOGI_STRING_LITERAL@634..641 "'other'" [] []
               4: (empty)
           4: R_CURLY@641..643 "}" [Newline("\n")] []
-  1: EOF@643..644 "" [Newline("\n")] []
+  2: EOF@643..644 "" [Newline("\n")] []

@@ -4,7 +4,8 @@ description: "export struct Order(items: Array<Item>, total: Number)\nstruct Use
 input_file: crates/togi_syntax/tests/fixtures/ok/declarations.tg
 ---
 0: TOGI_MODULE@0..429
-  0: TOGI_ITEM_LIST@0..428
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..428
     0: TOGI_STRUCT_DECLARATION@0..54
       0: (empty)
       1: EXPORT_KW@0..7 "export" [] [Whitespace(" ")]
@@ -320,4 +321,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/declarations.tg
                   0: IDENT@425..427 "T" [] [Whitespace(" ")]
               1: (empty)
         2: R_CURLY@427..428 "}" [] []
-  1: EOF@428..429 "" [Newline("\n")] []
+  2: EOF@428..429 "" [Newline("\n")] []

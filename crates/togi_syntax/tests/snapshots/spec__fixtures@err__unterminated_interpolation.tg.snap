@@ -4,7 +4,8 @@ description: "fn a(x) = 'x is {x\nfn b() = 1\n"
 input_file: crates/togi_syntax/tests/fixtures/err/unterminated_interpolation.tg
 ---
 0: TOGI_MODULE@0..30
-  0: TOGI_ITEM_LIST@0..29
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..29
     0: TOGI_FN_DECLARATION@0..18
       0: (empty)
       1: (empty)
@@ -55,7 +56,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/unterminated_interpolation.tg
         0: EQ@26..28 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@28..29
           0: TOGI_NUMBER_LITERAL@28..29 "1" [] []
-  1: EOF@29..30 "" [Newline("\n")] []
+  2: EOF@29..30 "" [Newline("\n")] []
 
 ## Diagnostics
 

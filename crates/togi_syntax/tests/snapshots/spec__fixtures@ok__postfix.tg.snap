@@ -4,7 +4,8 @@ description: "fn chain(x) = x.await.try?\nfn reversed(x) = x?.try.await\nfn call
 input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
 ---
 0: TOGI_MODULE@0..294
-  0: TOGI_ITEM_LIST@0..293
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..293
     0: TOGI_FN_DECLARATION@0..26
       0: (empty)
       1: (empty)
@@ -357,4 +358,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/postfix.tg
           2: TOGI_NAME@287..293
             0: IDENT@287..293 "radius" [] []
           3: (empty)
-  1: EOF@293..294 "" [Newline("\n")] []
+  2: EOF@293..294 "" [Newline("\n")] []

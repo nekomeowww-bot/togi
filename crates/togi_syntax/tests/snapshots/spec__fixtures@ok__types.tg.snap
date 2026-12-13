@@ -4,7 +4,8 @@ description: "type User = { id: Int, name: String, email: Option<String> }\ntype
 input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
 ---
 0: TOGI_MODULE@0..550
-  0: TOGI_ITEM_LIST@0..549
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..549
     0: TOGI_TYPE_ALIAS_DECLARATION@0..60
       0: (empty)
       1: (empty)
@@ -421,4 +422,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/types.tg
                 2: TOGI_NUMBER_LITERAL_EXPRESSION@547..548
                   0: TOGI_NUMBER_LITERAL@547..548 "0" [] []
           2: R_ANGLE@548..549 ">" [] []
-  1: EOF@549..550 "" [Newline("\n")] []
+  2: EOF@549..550 "" [Newline("\n")] []

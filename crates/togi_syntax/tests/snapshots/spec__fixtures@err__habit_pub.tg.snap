@@ -4,7 +4,8 @@ description: "pub fn greet() = 1\npub struct Point(x: Int, y: Int)\npub(crate) f
 input_file: crates/togi_syntax/tests/fixtures/err/habit_pub.tg
 ---
 0: TOGI_MODULE@0..79
-  0: TOGI_ITEM_LIST@0..78
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..78
     0: TOGI_FN_DECLARATION@0..18
       0: (empty)
       1: EXPORT_KW@0..4 "pub" [] [Whitespace(" ")]
@@ -73,7 +74,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_pub.tg
         0: EQ@74..76 " =" [] []
         1: TOGI_NUMBER_LITERAL_EXPRESSION@76..78
           0: TOGI_NUMBER_LITERAL@76..78 " 2" [] []
-  1: EOF@78..79 "\n" [] []
+  2: EOF@78..79 "\n" [] []
 
 ## Diagnostics
 

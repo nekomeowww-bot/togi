@@ -4,7 +4,8 @@ description: "fn a(x) = x +\nfn b() = 1\n"
 input_file: crates/togi_syntax/tests/fixtures/err/missing_operand.tg
 ---
 0: TOGI_MODULE@0..25
-  0: TOGI_ITEM_LIST@0..24
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..24
     0: TOGI_FN_DECLARATION@0..13
       0: (empty)
       1: (empty)
@@ -53,7 +54,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/missing_operand.tg
         0: EQ@21..23 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@23..24
           0: TOGI_NUMBER_LITERAL@23..24 "1" [] []
-  1: EOF@24..25 "" [Newline("\n")] []
+  2: EOF@24..25 "" [Newline("\n")] []
 
 ## Diagnostics
 

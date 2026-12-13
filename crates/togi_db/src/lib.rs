@@ -1,4 +1,116 @@
-//! Shared incremental database used by the compiler and tooling.
+//! The shared salsa database every compiler stage after parsing runs on
+//! (ADR-0035): the inputs, the database itself, the `parse` query and the one
+//! diagnostic type all stages share.
+//!
+//! Later stages define their queries against [`Db`]: `togi_hir` owns lowering
+//! and name resolution, `togi_codegen` owns JavaScript emission. The CLI runs
+//! the same queries once; the LSP will keep one database alive between edits.
+
+pub mod diagnostic;
+
+use togi_syntax::AstNode as _;
+
+pub use crate::diagnostic::{Diagnostic, UNSUPPORTED_CODE};
+
+/// The salsa database trait every query takes. Stages add queries against
+/// `&dyn Db`; only [`Database`] (and future embedding types) implement it.
+#[salsa::db]
+pub trait Db: salsa::Database {}
+
+/// The concrete database: salsa storage and nothing else.
+#[salsa::db]
+#[derive(Clone, Default)]
+pub struct Database {
+  storage: salsa::Storage<Self>,
+}
+
+#[salsa::db]
+impl Db for Database {}
+
+#[salsa::db]
+impl salsa::Database for Database {}
+
+/// The salsa input types.
+// Generated constructors and setters carry no docs; the field docs above
+// each getter document the generated API.
+#[allow(missing_docs)]
+pub mod inputs;
+
+pub use crate::inputs::{Package, SourceFile};
+
+/// The result of parsing one file: the lossless tree root plus its syntax
+/// diagnostics, already wrapped in the shared [`Diagnostic`] type.
+///
+/// A raw [`togi_syntax::Parse`] cannot cross salsa's thread boundary (its
+/// rowan node is an `Rc`-like handle), so the tree is stored as a
+/// [`biome_rowan::SendNode`] and rebuilt on each access. Rebuilding is cheap:
+/// the green tree is shared, only cursor handles are recreated.
+#[derive(Debug, Clone)]
+pub struct ParsedFile {
+  root: biome_rowan::SendNode,
+  diagnostics: Vec<Diagnostic>,
+}
+
+impl ParsedFile {
+  /// The syntax tree root, rebuilt from the stored sendable handle.
+  ///
+  /// # Panics
+  ///
+  /// Never in practice: the handle is only built from a togi root node, and
+  /// this downcasts it back to the same language.
+  #[must_use]
+  pub fn syntax(&self) -> togi_syntax::TogiSyntaxNode {
+    self
+      .root
+      .clone()
+      .into_node()
+      .expect("the parser only produces a togi root node")
+  }
+
+  /// The typed root of the tree, if the root cast to a module.
+  ///
+  /// The parser wraps input whose root holds slots the module node cannot
+  /// (a leading byte-order mark today) in a bogus root; callers must treat
+  /// `None` as an empty module rather than panic. The `parse` query
+  /// sanitizes the known case, so this is belt and braces.
+  #[must_use]
+  pub fn module(&self) -> Option<togi_syntax::TogiModule> {
+    togi_syntax::TogiModule::cast(self.syntax())
+  }
+
+  /// Problems found while parsing, as shared diagnostics, in source order.
+  #[must_use]
+  pub fn diagnostics(&self) -> &[Diagnostic] {
+    &self.diagnostics
+  }
+
+  /// Whether any problem was found.
+  #[must_use]
+  pub const fn has_errors(&self) -> bool {
+    !self.diagnostics.is_empty()
+  }
+}
+
+/// Parses a source file into the lossless CST. Never fails: broken input
+/// yields bogus nodes and syntax diagnostics on the returned [`ParsedFile`].
+///
+/// `no_eq` because a CST is compared by identity, not value; a re-parse after
+/// a text change always counts as changed, which is what downstream queries
+/// want anyway.
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn parse(db: &dyn Db, file: SourceFile) -> ParsedFile {
+  let parsed = togi_syntax::parse(file.text(db), file.kind(db));
+  let root = parsed
+    .syntax()
+    .as_send()
+    .expect("the parser only produces a root node");
+  let diagnostics = parsed
+    .diagnostics()
+    .iter()
+    .map(Diagnostic::from_syntax)
+    .collect();
+  ParsedFile { root, diagnostics }
+}
 
 /// Crate name.
 pub const NAME: &str = "togi_db";
@@ -9,18 +121,69 @@ pub const fn name() -> &'static str {
   NAME
 }
 
-/// Returns the name of the `togi_syntax` dependency.
-#[must_use]
-pub const fn togi_syntax_name() -> &'static str {
-  togi_syntax::name()
-}
-
 #[cfg(test)]
 mod tests {
-  use super::name;
+  use togi_syntax::FileKind;
+
+  use super::{Database, Diagnostic, SourceFile, parse};
 
   #[test]
   fn name_is_stable() {
-    assert_eq!(name(), "togi_db");
+    assert_eq!(super::name(), "togi_db");
+  }
+
+  #[test]
+  fn parse_query_parses_the_input() {
+    let db = Database::default();
+    let file = SourceFile::new(
+      &db,
+      "hello.tg".to_owned(),
+      "fn greet(name) = name\n".to_owned(),
+      FileKind::Tg,
+    );
+    let parsed = parse(&db, file);
+    assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics());
+    assert_eq!(parsed.syntax().to_string(), "fn greet(name) = name\n");
+  }
+
+  #[test]
+  fn unsupported_diagnostic_renders_its_code_and_range() {
+    let source = "fn f(x) = x + 1\n";
+    let range = togi_syntax::TextRange::new(
+      togi_syntax::TextSize::from(10),
+      togi_syntax::TextSize::from(15),
+    );
+    let diagnostic = Diagnostic::unsupported("not supported yet: binary expressions", range);
+    let rendered = diagnostic.render("f.tg", source);
+    assert_eq!(diagnostic.code(), "togi/unsupported");
+    assert!(
+      rendered.contains("togi/unsupported: not supported yet: binary expressions"),
+      "{rendered}"
+    );
+    assert!(rendered.contains("f.tg:1:"), "{rendered}");
+  }
+
+  #[test]
+  fn parse_query_handles_a_leading_bom() {
+    let db = Database::default();
+    let file = SourceFile::new(
+      &db,
+      "bom.tg".to_owned(),
+      "\u{feff}fn bom() = 1\n".to_owned(),
+      FileKind::Tg,
+    );
+    let parsed = parse(&db, file);
+    assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics());
+    assert!(parsed.module().is_some());
+  }
+
+  #[test]
+  fn syntax_diagnostic_renders_like_togi_parse() {
+    let source = "fn broken(\n";
+    let parsed = togi_syntax::parse(source, FileKind::Tg);
+    assert!(parsed.has_errors());
+    let syntax = &parsed.diagnostics()[0];
+    let shared = Diagnostic::from_syntax(syntax);
+    assert_eq!(shared.render("b.tg", source), syntax.render("b.tg", source));
   }
 }

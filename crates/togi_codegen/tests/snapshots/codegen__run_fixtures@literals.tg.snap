@@ -1,0 +1,42 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn show(value) = console.log(value)\n\nlet message = 'it\\'s a literal'\nshow(message)\nshow(42)\nshow(1_000)\nshow(0xFF)\nshow(0b1010)\nshow(10n)\nshow(Math.max(2, 9))\n\nlet mut count = 1\nshow(count)\n\nlet _ = console.log('discarded binding')\n"
+input_file: crates/togi_codegen/tests/fixtures/run/literals.tg
+---
+## JavaScript
+
+function show(value) {
+  return console.log(value);
+}
+const message = 'it\'s a literal';
+show(message);
+show(42);
+show(1e3);
+show(255);
+show(10);
+show(10n);
+show(Math.max(2, 9));
+let count = 1;
+show(count);
+console.log('discarded binding');
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+it's a literal
+42
+1000
+255
+10
+10n
+9
+1
+discarded binding
+```
+
+stderr:
+```
+```

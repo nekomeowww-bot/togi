@@ -4,7 +4,8 @@ description: "/** Logs messages. */\nexport effect Log {\n  fn log(message: Stri
 input_file: crates/togi_syntax/tests/fixtures/ok/effects.tg
 ---
 0: TOGI_MODULE@0..324
-  0: TOGI_ITEM_LIST@0..323
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..323
     0: TOGI_EFFECT_DECLARATION@0..75
       0: (empty)
       1: EXPORT_KW@0..29 "export" [Comments("/** Logs messages. */"), Newline("\n")] [Whitespace(" ")]
@@ -204,4 +205,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/effects.tg
       5: TOGI_EFFECT@321..323
         0: TOGI_NAME@321..323
           0: IDENT@321..323 "Js" [] []
-  1: EOF@323..324 "" [Newline("\n")] []
+  2: EOF@323..324 "" [Newline("\n")] []

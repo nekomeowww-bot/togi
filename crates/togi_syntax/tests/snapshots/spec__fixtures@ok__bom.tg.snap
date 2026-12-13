@@ -3,7 +3,7 @@ source: crates/togi_syntax/tests/spec.rs
 description: "﻿fn bom() = 1\n"
 input_file: crates/togi_syntax/tests/fixtures/ok/bom.tg
 ---
-0: TOGI_BOGUS@0..16
+0: TOGI_MODULE@0..16
   0: UNICODE_BOM@0..3 "\u{feff}" [] []
   1: TOGI_ITEM_LIST@3..15
     0: TOGI_FN_DECLARATION@3..15

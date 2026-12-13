@@ -4,7 +4,8 @@ description: "// After `::`, any keyword is a name, as after `.` (ADR-0017, ADR-
 input_file: crates/togi_syntax/tests/fixtures/ok/keyword_path_segments.tg
 ---
 0: TOGI_MODULE@0..291
-  0: TOGI_ITEM_LIST@0..290
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..290
     0: TOGI_FN_DECLARATION@0..111
       0: (empty)
       1: (empty)
@@ -208,4 +209,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/keyword_path_segments.tg
                   1: (empty)
               2: R_PAREN@287..288 ")" [] []
         2: R_CURLY@288..290 "}" [Newline("\n")] []
-  1: EOF@290..291 "" [Newline("\n")] []
+  2: EOF@290..291 "" [Newline("\n")] []

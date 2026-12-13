@@ -4,7 +4,8 @@ description: "fn a() = 'open\nfn b() = 1\n"
 input_file: crates/togi_syntax/tests/fixtures/err/unterminated_string.tg
 ---
 0: TOGI_MODULE@0..26
-  0: TOGI_ITEM_LIST@0..25
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..25
     0: TOGI_FN_DECLARATION@0..14
       0: (empty)
       1: (empty)
@@ -43,7 +44,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/unterminated_string.tg
         0: EQ@22..24 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@24..25
           0: TOGI_NUMBER_LITERAL@24..25 "1" [] []
-  1: EOF@25..26 "" [Newline("\n")] []
+  2: EOF@25..26 "" [Newline("\n")] []
 
 ## Diagnostics
 

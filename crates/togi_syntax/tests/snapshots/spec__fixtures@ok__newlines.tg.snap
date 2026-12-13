@@ -4,7 +4,8 @@ description: "fn pipeline(shapes) =\n  shapes\n    |> map(Shape::area)\n    |> f
 input_file: crates/togi_syntax/tests/fixtures/ok/newlines.tg
 ---
 0: TOGI_MODULE@0..333
-  0: TOGI_ITEM_LIST@0..332
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..332
     0: TOGI_FN_DECLARATION@0..97
       0: (empty)
       1: (empty)
@@ -276,4 +277,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/newlines.tg
               1: TOGI_NUMBER_LITERAL_EXPRESSION@329..330
                 0: TOGI_NUMBER_LITERAL@329..330 "1" [] []
         2: R_CURLY@330..332 "}" [Newline("\n")] []
-  1: EOF@332..333 "" [Newline("\n")] []
+  2: EOF@332..333 "" [Newline("\n")] []

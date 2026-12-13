@@ -4,7 +4,8 @@ description: "fn run() =\n  handle work() {\n    abort(reason) Err(reason)\n  }\
 input_file: crates/togi_syntax/tests/fixtures/err/handler_clause_without_arrow.tg
 ---
 0: TOGI_MODULE@0..63
-  0: TOGI_ITEM_LIST@0..62
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..62
     0: TOGI_FN_DECLARATION@0..62
       0: (empty)
       1: (empty)
@@ -65,7 +66,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/handler_clause_without_arrow.t
                   2: R_PAREN@57..58 ")" [] []
               4: (empty)
           4: R_CURLY@58..62 "}" [Newline("\n"), Whitespace("  ")] []
-  1: EOF@62..63 "" [Newline("\n")] []
+  2: EOF@62..63 "" [Newline("\n")] []
 
 ## Diagnostics
 

@@ -4,7 +4,8 @@ description: "fn f(opt) {\n  let Some(id) = opt else\n    return id\n}\n"
 input_file: crates/togi_syntax/tests/fixtures/err/let_else_without_block.tg
 ---
 0: TOGI_MODULE@0..54
-  0: TOGI_ITEM_LIST@0..53
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..53
     0: TOGI_FN_DECLARATION@0..53
       0: (empty)
       1: (empty)
@@ -59,7 +60,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/let_else_without_block.tg
                   0: IDENT@49..51 "id" [] []
               1: (empty)
         2: R_CURLY@51..53 "}" [Newline("\n")] []
-  1: EOF@53..54 "" [Newline("\n")] []
+  2: EOF@53..54 "" [Newline("\n")] []
 
 ## Diagnostics
 

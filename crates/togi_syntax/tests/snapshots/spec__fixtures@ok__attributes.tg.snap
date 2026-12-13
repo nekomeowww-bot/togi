@@ -4,7 +4,8 @@ description: "/** A shape that can be drawn. */\n#[derive(Eq, Inspect, Decode)]\
 input_file: crates/togi_syntax/tests/fixtures/ok/attributes.tg
 ---
 0: TOGI_MODULE@0..331
-  0: TOGI_ITEM_LIST@0..330
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..330
     0: TOGI_ENUM_DECLARATION@0..172
       0: TOGI_ATTRIBUTES@0..64
         0: TOGI_ATTRIBUTE_LIST@0..64
@@ -180,4 +181,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/attributes.tg
         0: EQ@327..329 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@329..330
           0: TOGI_NUMBER_LITERAL@329..330 "1" [] []
-  1: EOF@330..331 "" [Newline("\n")] []
+  2: EOF@330..331 "" [Newline("\n")] []

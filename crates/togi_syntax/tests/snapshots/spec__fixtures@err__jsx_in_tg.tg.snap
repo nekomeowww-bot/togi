@@ -4,7 +4,8 @@ description: "fn view() = <div>hi</div>\n"
 input_file: crates/togi_syntax/tests/fixtures/err/jsx_in_tg.tg
 ---
 0: TOGI_MODULE@0..26
-  0: TOGI_ITEM_LIST@0..25
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..25
     0: TOGI_FN_DECLARATION@0..12
       0: (empty)
       1: (empty)
@@ -32,7 +33,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/jsx_in_tg.tg
       5: SLASH@20..21 "/" [] []
       6: IDENT@21..24 "div" [] []
       7: R_ANGLE@24..25 ">" [] []
-  1: EOF@25..26 "" [Newline("\n")] []
+  2: EOF@25..26 "" [Newline("\n")] []
 
 ## Diagnostics
 

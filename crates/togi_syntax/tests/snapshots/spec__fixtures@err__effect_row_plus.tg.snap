@@ -4,7 +4,8 @@ description: "// `with` rows are comma-separated only (ADR-0007); `+` is for eff
 input_file: crates/togi_syntax/tests/fixtures/err/effect_row_plus.tg
 ---
 0: TOGI_MODULE@0..226
-  0: TOGI_ITEM_LIST@0..225
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..225
     0: TOGI_FN_DECLARATION@0..110
       0: (empty)
       1: (empty)
@@ -123,7 +124,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/effect_row_plus.tg
               2: TOGI_EFFECT@223..225
                 0: TOGI_NAME@223..225
                   0: IDENT@223..225 "Js" [] []
-  1: EOF@225..226 "" [Newline("\n")] []
+  2: EOF@225..226 "" [Newline("\n")] []
 
 ## Diagnostics
 

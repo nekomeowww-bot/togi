@@ -4,7 +4,8 @@ description: "fn view() = <div id= >hi</div>\n"
 input_file: crates/togi_syntax/tests/fixtures/err/jsx_missing_attribute_value.tgx
 ---
 0: TOGI_MODULE@0..31
-  0: TOGI_ITEM_LIST@0..30
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..30
     0: TOGI_FN_DECLARATION@0..30
       0: (empty)
       1: (empty)
@@ -44,7 +45,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/jsx_missing_attribute_value.tg
             2: TOGI_JSX_NAME@26..29
               0: JSX_IDENT@26..29 "div" [] []
             3: R_ANGLE@29..30 ">" [] []
-  1: EOF@30..31 "" [Newline("\n")] []
+  2: EOF@30..31 "" [Newline("\n")] []
 
 ## Diagnostics
 

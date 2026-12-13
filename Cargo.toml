@@ -33,6 +33,7 @@ togi_syntax.path = "./crates/togi_syntax"
 togi_hir.path = "./crates/togi_hir"
 togi_types.path = "./crates/togi_types"
 togi_db.path = "./crates/togi_db"
+togi_codegen.path = "./crates/togi_codegen"
 sumu_fmt.path = "./crates/sumu_fmt"
 sumu_lint.path = "./crates/sumu_lint"
 
@@ -45,6 +46,16 @@ biome_string_case = "=0.7.3"
 # Vendored, unpublished Biome crates used only by togi_syntax_codegen (see vendor/README.md).
 biome_syntax_codegen.path = "./vendor/biome_syntax_codegen"
 biome_ungrammar.path = "./vendor/biome_ungrammar"
+
+# salsa (ADR-0035): pre-1.0, pinned exactly.
+salsa = "=0.28.7"
+
+# oxc codegen: pinned exactly to one version; bump together.
+oxc_ast = "=0.162.0"
+oxc_allocator = "=0.162.0"
+oxc_codegen = "=0.162.0"
+oxc_span = "=0.162.0"
+oxc_str = "=0.162.0"
 
 anyhow = "1.0.104"
 clap = { version = "4.6.10", features = ["derive"] }

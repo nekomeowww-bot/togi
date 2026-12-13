@@ -4,7 +4,8 @@ description: "type Positive = Int where\nfn ok() = 1\n"
 input_file: crates/togi_syntax/tests/fixtures/err/refinement_without_predicate.tg
 ---
 0: TOGI_MODULE@0..38
-  0: TOGI_ITEM_LIST@0..37
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..37
     0: TOGI_TYPE_ALIAS_DECLARATION@0..25
       0: (empty)
       1: (empty)
@@ -40,7 +41,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/refinement_without_predicate.t
         0: EQ@34..36 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@36..37
           0: TOGI_NUMBER_LITERAL@36..37 "1" [] []
-  1: EOF@37..38 "" [Newline("\n")] []
+  2: EOF@37..38 "" [Newline("\n")] []
 
 ## Diagnostics
 

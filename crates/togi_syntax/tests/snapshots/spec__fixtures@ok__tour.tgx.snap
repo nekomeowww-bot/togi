@@ -4,7 +4,8 @@ description: "// A tour of togi as specified by ADR-0001..0034.\n\nimport { useE
 input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
 ---
 0: TOGI_MODULE@0..10381
-  0: TOGI_ITEM_LIST@0..10380
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..10380
     0: TOGI_IMPORT_DECLARATION@0..94
       0: IMPORT_KW@0..58 "import" [Comments("// A tour of togi as  ..."), Newline("\n"), Newline("\n")] [Whitespace(" ")]
       1: (empty)
@@ -3733,4 +3734,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/tour.tgx
                     0: TOGI_STRING_LITERAL@10365..10377 "'empty cart'" [] []
                 2: R_PAREN@10377..10378 ")" [] []
         2: R_CURLY@10378..10380 "}" [Newline("\n")] []
-  1: EOF@10380..10381 "" [Newline("\n")] []
+  2: EOF@10380..10381 "" [Newline("\n")] []

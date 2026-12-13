@@ -4,7 +4,8 @@ description: "// A line starting with a binary-only operator continues the previ
 input_file: crates/togi_syntax/tests/fixtures/ok/statement_continuation.tg
 ---
 0: TOGI_MODULE@0..436
-  0: TOGI_ITEM_LIST@0..435
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..435
     0: TOGI_FN_DECLARATION@0..243
       0: (empty)
       1: (empty)
@@ -301,4 +302,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/statement_continuation.tg
               1: TOGI_NUMBER_LITERAL_EXPRESSION@432..433
                 0: TOGI_NUMBER_LITERAL@432..433 "1" [] []
         2: R_CURLY@433..435 "}" [Newline("\n")] []
-  1: EOF@435..436 "" [Newline("\n")] []
+  2: EOF@435..436 "" [Newline("\n")] []

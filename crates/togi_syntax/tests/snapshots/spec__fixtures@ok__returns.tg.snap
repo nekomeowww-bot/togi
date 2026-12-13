@@ -4,7 +4,8 @@ description: "// A block body with no return type is an implicit `-> ()`.\nfn lo
 input_file: crates/togi_syntax/tests/fixtures/ok/returns.tg
 ---
 0: TOGI_MODULE@0..211
-  0: TOGI_ITEM_LIST@0..210
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..210
     0: TOGI_FN_DECLARATION@0..98
       0: (empty)
       1: (empty)
@@ -142,4 +143,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/returns.tg
                     0: TOGI_STRING_LITERAL@201..207 "'done'" [] []
                 2: R_PAREN@207..208 ")" [] []
         2: R_CURLY@208..210 "}" [Newline("\n")] []
-  1: EOF@210..211 "" [Newline("\n")] []
+  2: EOF@210..211 "" [Newline("\n")] []

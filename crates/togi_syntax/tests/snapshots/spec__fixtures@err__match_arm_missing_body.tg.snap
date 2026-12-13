@@ -4,7 +4,8 @@ description: "fn sign(x) = match x {\n  0 =>\n  _ => 'other'\n}\n"
 input_file: crates/togi_syntax/tests/fixtures/err/match_arm_missing_body.tg
 ---
 0: TOGI_MODULE@0..47
-  0: TOGI_ITEM_LIST@0..46
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..46
     0: TOGI_FN_DECLARATION@0..46
       0: (empty)
       1: (empty)
@@ -52,7 +53,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/match_arm_missing_body.tg
                 0: TOGI_STRING_LITERAL@37..44 "'other'" [] []
               4: (empty)
           4: R_CURLY@44..46 "}" [Newline("\n")] []
-  1: EOF@46..47 "" [Newline("\n")] []
+  2: EOF@46..47 "" [Newline("\n")] []
 
 ## Diagnostics
 

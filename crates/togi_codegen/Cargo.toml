@@ -10,8 +10,19 @@ readme.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dev-dependencies]
+insta.workspace = true
+
 [lints]
 workspace = true
 
 [dependencies]
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_codegen.workspace = true
+oxc_span.workspace = true
+oxc_str.workspace = true
+salsa.workspace = true
+togi_db.workspace = true
 togi_hir.workspace = true
+togi_syntax.workspace = true

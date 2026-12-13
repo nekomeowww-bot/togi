@@ -4,7 +4,8 @@ description: "fn doubler() = |x| x * 2\nfn typed() = |x: Int| x + 1\nfn blocky()
 input_file: crates/togi_syntax/tests/fixtures/err/habit_pipe_closure.tg
 ---
 0: TOGI_MODULE@0..104
-  0: TOGI_ITEM_LIST@0..103
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..103
     0: TOGI_FN_DECLARATION@0..24
       0: (empty)
       1: (empty)
@@ -145,7 +146,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_pipe_closure.tg
           1: TOGI_PIPE_PARAMETER_LIST@97..97
           2: TOGI_STRING_LITERAL_EXPRESSION@97..103
             0: TOGI_STRING_LITERAL@97..103 "'none'" [] []
-  1: EOF@103..104 "" [Newline("\n")] []
+  2: EOF@103..104 "" [Newline("\n")] []
 
 ## Diagnostics
 

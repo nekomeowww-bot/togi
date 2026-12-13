@@ -4,7 +4,8 @@ description: "fn f() {\n  let x = 1 let y = 2\n}\n"
 input_file: crates/togi_syntax/tests/fixtures/err/two_lets_on_one_line.tg
 ---
 0: TOGI_MODULE@0..33
-  0: TOGI_ITEM_LIST@0..32
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..32
     0: TOGI_FN_DECLARATION@0..32
       0: (empty)
       1: (empty)
@@ -46,7 +47,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/two_lets_on_one_line.tg
               0: TOGI_NUMBER_LITERAL@29..30 "2" [] []
             5: (empty)
         2: R_CURLY@30..32 "}" [Newline("\n")] []
-  1: EOF@32..33 "" [Newline("\n")] []
+  2: EOF@32..33 "" [Newline("\n")] []
 
 ## Diagnostics
 

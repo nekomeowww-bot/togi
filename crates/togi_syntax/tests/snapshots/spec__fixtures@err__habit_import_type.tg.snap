@@ -4,7 +4,8 @@ description: "import type { Size } from './shape.tg'\nimport type * as shapes fr
 input_file: crates/togi_syntax/tests/fixtures/err/habit_import_type.tg
 ---
 0: TOGI_MODULE@0..105
-  0: TOGI_ITEM_LIST@0..104
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..104
     0: TOGI_IMPORT_DECLARATION@0..38
       0: IMPORT_KW@0..7 "import" [] [Whitespace(" ")]
       1: (empty)
@@ -61,7 +62,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_import_type.tg
             0: TOGI_NAME@98..104
               0: IDENT@98..104 " shape" [] []
           1: (empty)
-  1: EOF@104..105 "\n" [] []
+  2: EOF@104..105 "\n" [] []
 
 ## Diagnostics
 

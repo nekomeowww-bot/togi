@@ -4,7 +4,8 @@ description: "fn pair(a, b) = <>{a} and {b}</>\n\nfn wrapped() = <div><><span>x<
 input_file: crates/togi_syntax/tests/fixtures/ok/jsx_fragments.tgx
 ---
 0: TOGI_MODULE@0..94
-  0: TOGI_ITEM_LIST@0..93
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..93
     0: TOGI_FN_DECLARATION@0..32
       0: (empty)
       1: (empty)
@@ -130,4 +131,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_fragments.tgx
             2: TOGI_JSX_NAME@89..92
               0: JSX_IDENT@89..92 "div" [] []
             3: R_ANGLE@92..93 ">" [] []
-  1: EOF@93..94 "" [Newline("\n")] []
+  2: EOF@93..94 "" [Newline("\n")] []

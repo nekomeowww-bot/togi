@@ -4,7 +4,8 @@ description: "export type * from './shapes.tg'\nexport type { Size } from './sha
 input_file: crates/togi_syntax/tests/fixtures/err/habit_export_type_star.tg
 ---
 0: TOGI_MODULE@0..72
-  0: TOGI_ITEM_LIST@0..71
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..71
     0: TOGI_EXPORT_ALL_DECLARATION@0..32
       0: (empty)
       1: EXPORT_KW@0..7 "export" [] [Whitespace(" ")]
@@ -30,7 +31,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_export_type_star.tg
         0: FROM_KW@53..58 " from" [] []
         1: TOGI_STRING_LITERAL_EXPRESSION@58..71
           0: TOGI_STRING_LITERAL@58..71 " './shape.tg'" [] []
-  1: EOF@71..72 "\n" [] []
+  2: EOF@71..72 "\n" [] []
 
 ## Diagnostics
 

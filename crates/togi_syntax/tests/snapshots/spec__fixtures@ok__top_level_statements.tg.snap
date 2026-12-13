@@ -4,7 +4,8 @@ description: "let mut requestCount = 0\nlet (host, port) = address()\nrequestCou
 input_file: crates/togi_syntax/tests/fixtures/ok/top_level_statements.tg
 ---
 0: TOGI_MODULE@0..160
-  0: TOGI_ITEM_LIST@0..159
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..159
     0: TOGI_LET_STATEMENT@0..24
       0: LET_KW@0..4 "let" [] [Whitespace(" ")]
       1: TOGI_IDENTIFIER_PATTERN@4..21
@@ -135,4 +136,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/top_level_statements.tg
             0: TOGI_NUMBER_LITERAL_EXPRESSION@154..158
               0: TOGI_NUMBER_LITERAL@154..158 "3000" [] []
           2: R_PAREN@158..159 ")" [] []
-  1: EOF@159..160 "" [Newline("\n")] []
+  2: EOF@159..160 "" [Newline("\n")] []

@@ -4,8 +4,9 @@ description: "/** never closed\nfn ok() = 1\n"
 input_file: crates/togi_syntax/tests/fixtures/err/unterminated_doc_comment.tg
 ---
 0: TOGI_MODULE@0..29
-  0: TOGI_ITEM_LIST@0..0
-  1: EOF@0..29 "" [Comments("/** never closed\nfn o ...")] []
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..0
+  2: EOF@0..29 "" [Comments("/** never closed\nfn o ...")] []
 
 ## Diagnostics
 

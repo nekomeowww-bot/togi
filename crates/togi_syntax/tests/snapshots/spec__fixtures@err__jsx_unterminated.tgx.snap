@@ -4,7 +4,8 @@ description: "fn view() = <div>hi\n"
 input_file: crates/togi_syntax/tests/fixtures/err/jsx_unterminated.tgx
 ---
 0: TOGI_MODULE@0..20
-  0: TOGI_ITEM_LIST@0..20
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..20
     0: TOGI_FN_DECLARATION@0..20
       0: (empty)
       1: (empty)
@@ -37,7 +38,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/jsx_unterminated.tgx
             1: (empty)
             2: (empty)
             3: (empty)
-  1: EOF@20..20 "" [] []
+  2: EOF@20..20 "" [] []
 
 ## Diagnostics
 

@@ -4,7 +4,8 @@ description: "fn total(xs) {\n  let mut sum = 0\n  for x in xs {\n    sum = sum 
 input_file: crates/togi_syntax/tests/fixtures/ok/for_loops.tg
 ---
 0: TOGI_MODULE@0..278
-  0: TOGI_ITEM_LIST@0..277
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..277
     0: TOGI_FN_DECLARATION@0..78
       0: (empty)
       1: (empty)
@@ -238,4 +239,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/for_loops.tg
                   0: IDENT@268..275 "seen" [Newline("\n"), Whitespace("  ")] []
               1: (empty)
         2: R_CURLY@275..277 "}" [Newline("\n")] []
-  1: EOF@277..278 "" [Newline("\n")] []
+  2: EOF@277..278 "" [Newline("\n")] []

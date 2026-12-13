@@ -4,7 +4,8 @@ description: "fn view(show) = show && <div>shown</div>\n\nfn home() {\n  return 
 input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
 ---
 0: TOGI_MODULE@0..310
-  0: TOGI_ITEM_LIST@0..309
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..309
     0: TOGI_FN_DECLARATION@0..40
       0: (empty)
       1: (empty)
@@ -333,4 +334,4 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
                     3: R_ANGLE@305..307 ">" [] [Whitespace(" ")]
           3: SLASH@307..308 "/" [] []
           4: R_ANGLE@308..309 ">" [] []
-  1: EOF@309..310 "" [Newline("\n")] []
+  2: EOF@309..310 "" [Newline("\n")] []

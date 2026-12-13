@@ -4,7 +4,8 @@ description: "fn greet(name) = `hello ${name}!`\nfn plain() = `just text`\nfn qu
 input_file: crates/togi_syntax/tests/fixtures/err/habit_backtick_template.tg
 ---
 0: TOGI_MODULE@0..89
-  0: TOGI_ITEM_LIST@0..88
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..88
     0: TOGI_FN_DECLARATION@0..33
       0: (empty)
       1: (empty)
@@ -79,7 +80,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_backtick_template.tg
               0: TOGI_STRING_LITERAL_EXPRESSION@80..86
                 0: TOGI_STRING_LITERAL@80..86 "'fine'" [] []
               1: TOGI_STRING_TAIL@86..88 "}`" [] []
-  1: EOF@88..89 "" [Newline("\n")] []
+  2: EOF@88..89 "" [Newline("\n")] []
 
 ## Diagnostics
 

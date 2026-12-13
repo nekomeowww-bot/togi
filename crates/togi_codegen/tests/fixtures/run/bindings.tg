@@ -1,0 +1,10 @@
+fn printTwice(word) {
+  let once = word
+  let mut shout = word
+  console.log(once)
+  shout
+}
+
+printTwice('togi')
+let greeting = Math.max(1, 2)
+console.log(greeting)
