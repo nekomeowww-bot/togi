@@ -1,0 +1,18 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "type F = fn\n"
+input_file: crates/togi_codegen/tests/fixtures/err/fn_type_missing_parameters.tg
+---
+fn_type_missing_parameters.tg:2:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × expected `(` but instead the file ends
+  
+    1 │ type F = fn
+  > 2 │ 
+      │ 
+  
+  i the file ends here
+  
+    1 │ type F = fn
+  > 2 │ 
+      │

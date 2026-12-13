@@ -225,6 +225,11 @@ fn parse_function_type(p: &mut TogiParser) -> CompletedMarker {
       });
     });
     p.expect(T![')']);
+  } else {
+    // As in match arms: complete an empty list so the typed
+    // `items()` accessor never reads a vacant slot.
+    let items = p.start();
+    items.complete(p, TOGI_FUNCTION_TYPE_PARAMETER_LIST);
   }
   parameters.complete(p, TOGI_FUNCTION_TYPE_PARAMETERS);
   parse_return_type(p).ok();

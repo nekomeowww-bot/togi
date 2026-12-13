@@ -14,8 +14,11 @@
 //!   JavaScript expression, so they are flattened into statements assigning
 //!   a fresh temporary (`let _t0; if (c) { _t0 = a } …`), threaded through
 //!   a statement sink. A two-branch `if` whose parts are pure expressions
-//!   becomes `?:` instead. Temporaries are `_t0`, `_t1`, …, skipping every
-//!   name the user wrote anywhere in the module.
+//!   becomes `?:` instead. `.try`/`?` there write their result straight
+//!   to the caller's temporary instead of chaining through their own,
+//!   and a branch that is a single `if` prints as `else if`. Temporaries
+//!   are `_t0`, `_t1`, …, skipping every name the user wrote anywhere
+//!   in the module.
 //! * **Renaming.** JavaScript forbids redeclaring a `let` in one scope, but
 //!   togi `let` shadows (`let x = 1` then `let x = x + 1`). Codegen tracks
 //!   scopes mirroring the JS blocks it emits and renames later same-scope
@@ -258,10 +261,17 @@ fn print_program<'a>(
 
 /// One codegen scope: source name → JavaScript name, plus every JavaScript
 /// name declared in this scope (renaming must not collide within a scope).
+/// `js_block` marks the scope that owns a JavaScript block (a function
+/// body, a branch or loop body wrapped in braces, the module): renaming
+/// stops at it. Logical togi blocks flattened into an enclosing sink
+/// push a non-`js_block` scope instead — their declarations land in the
+/// enclosing JavaScript block, so a later binding there must not reuse
+/// their names (see `bind_here`).
 #[derive(Debug, Clone, Default)]
 struct Scope {
   map: BTreeMap<String, String>,
   js_names: BTreeSet<String>,
+  js_block: bool,
 }
 
 impl Scope {
@@ -291,7 +301,10 @@ impl Scope {
 /// their names JavaScript-side; a later top-level `let` of the same name
 /// renames instead of colliding).
 fn seed_module_scope(tree: &togi_hir::ModuleItemTree, all_user_names: &BTreeSet<String>) -> Scope {
-  let mut scope = Scope::default();
+  let mut scope = Scope {
+    js_block: true,
+    ..Scope::default()
+  };
   for item in &tree.items {
     match item {
       Item::Function(item) => {
@@ -886,7 +899,20 @@ impl<'a> Emitter<'a> {
     }
   }
 
+  /// Pushes the scope owning a new JavaScript block (the caller wraps
+  /// the emitted statements in braces, or a function body starts).
   fn push_scope(&mut self) {
+    self.scopes.push(Scope {
+      js_block: true,
+      ..Scope::default()
+    });
+  }
+
+  /// Pushes a logical togi block scope whose declarations are flattened
+  /// into the enclosing JavaScript block (no new braces): bindings are
+  /// scoped for name lookup, but their JavaScript names stay reserved
+  /// in the enclosing block (see `bind_here`).
+  fn push_inline_scope(&mut self) {
     self.scopes.push(Scope::default());
   }
 
@@ -896,11 +922,71 @@ impl<'a> Emitter<'a> {
 
   /// Binds `name` in the innermost scope; returns its JavaScript name.
   fn bind_here(&mut self, name: &str) -> String {
-    let all = &self.all_user_names;
-    self
+    self.bind_here_inner(name, false)
+  }
+
+  /// Binds a plain `let` (whose initializer was already lowered
+  /// against the enclosing scopes). When an enclosing scope binds
+  /// `name` to the same JavaScript name, this binding must rename
+  /// even across a JavaScript block boundary: a nested block's
+  /// `const name = …name…` would otherwise shadow the outer binding
+  /// for the whole block and read it in its temporal dead zone
+  /// (`fn bump(x) { let y = if c { let x = x + 1; … } … }`).
+  /// Parameters and pattern extractions need no such rename: they
+  /// have no initializer referencing the outer binding.
+  fn bind_let_here(&mut self, name: &str) -> String {
+    let shadowed = self
       .scopes
-      .last_mut()
-      .map_or_else(|| name.to_owned(), |scope| scope.bind(name, all))
+      .iter()
+      .rev()
+      .skip(1)
+      .any(|scope| scope.map.get(name).is_some_and(|js| js == name));
+    self.bind_here_inner(name, shadowed)
+  }
+
+  /// The name must be free in the whole enclosing JavaScript block —
+  /// flattened inline blocks declare into it too, so every scope out
+  /// to (and including) the owning `js_block` scope counts, and the
+  /// chosen name is recorded there so it stays reserved after inline
+  /// scopes pop. Without this a `let` shadowing a match-pattern
+  /// binding inside its arm block (or a parameter inside a flattened
+  /// block expression) redeclared the same JavaScript name.
+  fn bind_here_inner(&mut self, name: &str, shadowed_outer: bool) -> String {
+    if self.scopes.is_empty() {
+      return name.to_owned();
+    }
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    for scope in self.scopes.iter().rev() {
+      taken.extend(scope.js_names.iter().cloned());
+      if scope.js_block {
+        break;
+      }
+    }
+    let js = if taken.contains(name) || shadowed_outer {
+      let mut suffix = 1_u32;
+      loop {
+        let candidate = format!("{name}${suffix}");
+        if !taken.contains(&candidate) && !self.all_user_names.contains(&candidate) {
+          break candidate;
+        }
+        suffix += 1;
+      }
+    } else {
+      name.to_owned()
+    };
+    let block_index = self
+      .scopes
+      .iter()
+      .rposition(|scope| scope.js_block)
+      .unwrap_or(0);
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.js_names.insert(js.clone());
+      scope.map.insert(name.to_owned(), js.clone());
+    }
+    if let Some(scope) = self.scopes.get_mut(block_index) {
+      scope.js_names.insert(js.clone());
+    }
+    js
   }
 
   fn lookup(&self, name: &str) -> String {
@@ -962,6 +1048,21 @@ impl<'a> Emitter<'a> {
       body.push(statement);
     }
     Statement::new_block_statement(span, body, &self.builder)
+  }
+
+  /// The `else` counterpart of a branch's statements: a branch that is
+  /// a single `if` stays an `if`, so chains print as `else if` rather
+  /// than `else { if … }`; anything else keeps its block. A single
+  /// statement carries no hoisted declarations (those would precede
+  /// the `if` in the branch sink), so unwrapping cannot change which
+  /// scope a declaration lands in.
+  fn else_statement(&self, span: Span, mut statements: Vec<Statement<'a>>) -> Statement<'a> {
+    if let [Statement::IfStatement(_)] = statements.as_slice() {
+      return statements
+        .pop()
+        .expect("else_statement unwraps a verified single statement");
+    }
+    self.block_statement(span, statements)
   }
 
   fn function_body_boxed(
@@ -1352,12 +1453,11 @@ impl<'a> Emitter<'a> {
       self.lower_statement_into(body, map, stmt, sink);
     }
     if let Some(tail) = tail {
-      let span = span_of(map.expr_range(tail));
       match target {
-        Some(target) => {
-          let value = self.lower_expr(body, map, tail, sink);
-          sink.push(self.assign_to(span, target, value));
-        },
+        // Assigning through `assign_expr_to` lets a flattening tail
+        // (`.try`, `match`, a nested block, …) write the target
+        // directly instead of chaining through its own temporary.
+        Some(target) => self.assign_expr_to(tail, target, body, map, sink),
         None => {
           self.lower_expr_statement_into(tail, body, map, sink);
         },
@@ -1409,14 +1509,23 @@ impl<'a> Emitter<'a> {
         );
       },
       Expr::Unsafe(block) => {
-        self.push_scope();
+        self.push_inline_scope();
         self.emit_block_contents(body, map, block, sink, Some(target));
         self.pop_scope();
       },
       Expr::Block { .. } => {
-        self.push_scope();
+        self.push_inline_scope();
         self.emit_block_contents(body, map, id, sink, Some(target));
         self.pop_scope();
+      },
+      // `.try` and `?` write their result straight to `target` (the
+      // caller declared it), instead of producing their own temporary
+      // and chaining `target = _t` after it.
+      Expr::Try(argument) => {
+        self.lower_try_to(argument, span, target, body, map, sink);
+      },
+      Expr::Propagate(argument) => {
+        self.lower_propagate_to(argument, span, target, body, map, sink);
       },
       // Simple expressions — and ternary-eligible `if`s, which
       // `lower_expr` renders as a conditional expression.
@@ -1546,14 +1655,22 @@ impl<'a> Emitter<'a> {
         );
       },
       Expr::Unsafe(block) => {
-        self.push_scope();
+        self.push_inline_scope();
         self.emit_block_contents(body, map, block, sink, None);
         self.pop_scope();
       },
       Expr::Block { .. } => {
-        self.push_scope();
+        self.push_inline_scope();
         self.emit_block_contents(body, map, id, sink, None);
         self.pop_scope();
+      },
+      // As statements, `.try`/`?` need no result expression statement
+      // after their own statements (`_t;` would say nothing).
+      Expr::Try(argument) => {
+        self.lower_try(argument, span, body, map, sink);
+      },
+      Expr::Propagate(argument) => {
+        self.lower_propagate(argument, span, body, map, sink);
       },
       _ => {
         let value = self.lower_expr(body, map, id, sink);
@@ -1584,13 +1701,13 @@ impl<'a> Emitter<'a> {
         };
         if self.is_pure(body, init, 0) {
           let value = self.lower_expr(body, map, init, sink);
-          let js = self.bind_here(&name);
+          let js = self.bind_let_here(&name);
           sink.push(self.variable_statement(pattern_span, kind, &js, Some(value)));
         } else {
           let temp = self.fresh_temp();
           sink.push(self.declare_temp(init_span, &temp));
           self.assign_expr_to(init, &temp, body, map, sink);
-          let js = self.bind_here(&name);
+          let js = self.bind_let_here(&name);
           sink.push(self.variable_statement(
             pattern_span,
             kind,
@@ -1920,7 +2037,7 @@ impl<'a> Emitter<'a> {
         let alternate = else_branch.map(|else_id| {
           let mut else_sink = Vec::new();
           self.emit_branch_statement(else_id, body, map, &mut else_sink);
-          self.block_statement(span, else_sink)
+          self.else_statement(span, else_sink)
         });
         sink.push(Statement::new_if_statement(
           span,
@@ -1951,7 +2068,7 @@ impl<'a> Emitter<'a> {
             let alternate = else_branch.map(|else_id| {
               let mut else_sink = Vec::new();
               self.emit_branch_statement(else_id, body, map, &mut else_sink);
-              self.block_statement(span, else_sink)
+              self.else_statement(span, else_sink)
             });
             sink.push(Statement::new_if_statement(
               span,
@@ -2029,7 +2146,7 @@ impl<'a> Emitter<'a> {
       else_branch.map(|else_id| {
         let mut else_sink = Vec::new();
         emitter.emit_branch_to_target(else_id, target, span, body, map, &mut else_sink);
-        emitter.block_statement(span, else_sink)
+        emitter.else_statement(span, else_sink)
       })
     };
     match condition {
@@ -2234,7 +2351,7 @@ impl<'a> Emitter<'a> {
           span,
           test,
           self.block_statement(span, then_sink),
-          Some(self.block_statement(span, else_sink)),
+          Some(self.else_statement(span, else_sink)),
           &self.builder,
         )]
       },
@@ -2344,7 +2461,7 @@ impl<'a> Emitter<'a> {
   ) {
     match body.expr(body_id).clone() {
       Expr::Block { .. } => {
-        self.push_scope();
+        self.push_inline_scope();
         self.emit_block_contents(body, map, body_id, sink, target);
         self.pop_scope();
       },
@@ -2368,11 +2485,40 @@ impl<'a> Emitter<'a> {
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
-    let temp = self.fresh_temp();
-    sink.push(self.declare_temp(span, &temp));
-    self.assign_expr_to(argument, &temp, body, map, sink);
     let result = self.fresh_temp();
     sink.push(self.declare_temp(span, &result));
+    self.lower_propagate_to(argument, span, &result, body, map, sink);
+    self.ident_expr(span, &result)
+  }
+
+  /// `lower_propagate` writing its unwrapped value straight to the
+  /// already-declared `target`, instead of a fresh result temporary
+  /// the caller then copies (`target = _t`). A plain-name operand is
+  /// tested in place — reading it repeatedly is side-effect free and
+  /// nothing between the tests assigns to it — so it needs no
+  /// operand temporary either; any other operand is evaluated once
+  /// into one (a `.try` operand writes that temporary directly).
+  fn lower_propagate_to(
+    &mut self,
+    argument: ExprId,
+    span: Span,
+    target: &str,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let mut temp = if self.is_simple_name(body, argument)
+      && let Some(Expr::Name(name)) = body.exprs.get(argument.index())
+    {
+      self.lookup(name)
+    } else {
+      String::new()
+    };
+    if temp.is_empty() {
+      temp = self.fresh_temp();
+      sink.push(self.declare_temp(span, &temp));
+      self.assign_expr_to(argument, &temp, body, map, sink);
+    }
     let is_null = Expression::new_binary_expression(
       span,
       self.ident_expr(span, &temp),
@@ -2416,7 +2562,7 @@ impl<'a> Emitter<'a> {
     };
     sink.push(self.assign_to(
       span,
-      &result,
+      target,
       Expression::new_conditional_expression(
         span,
         is_result,
@@ -2425,7 +2571,6 @@ impl<'a> Emitter<'a> {
         &self.builder,
       ),
     ));
-    self.ident_expr(span, &result)
   }
 
   /// `typeof temp === 'object' && temp !== null && typeof temp.ok ===
@@ -2487,11 +2632,27 @@ impl<'a> Emitter<'a> {
   ) -> Expression<'a> {
     let result = self.fresh_temp();
     sink.push(self.declare_temp(span, &result));
+    self.lower_try_to(argument, span, &result, body, map, sink);
+    self.ident_expr(span, &result)
+  }
+
+  /// `lower_try` writing its `Result` straight to the
+  /// already-declared `target`, instead of a fresh temporary the
+  /// caller then copies (`target = _t`).
+  fn lower_try_to(
+    &mut self,
+    argument: ExprId,
+    span: Span,
+    target: &str,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
     let mut try_sink = Vec::new();
     let value = self.lower_expr(body, map, argument, &mut try_sink);
     try_sink.push(self.assign_to(
       span,
-      &result,
+      target,
       self.make_object(span, vec![
         (
           "ok".to_owned(),
@@ -2503,7 +2664,7 @@ impl<'a> Emitter<'a> {
     let error_name = self.fresh_temp();
     let catch_sink = vec![self.assign_to(
       span,
-      &result,
+      target,
       self.make_object(span, vec![
         (
           "ok".to_owned(),
@@ -2538,7 +2699,6 @@ impl<'a> Emitter<'a> {
       None,
       &self.builder,
     ));
-    self.ident_expr(span, &result)
   }
 
   /// A block that is a single tail expression (a ternary branch).
@@ -3791,7 +3951,7 @@ impl<'a> Emitter<'a> {
       Expr::Unsafe(block) => {
         let temp = self.fresh_temp();
         sink.push(self.declare_temp(span, &temp));
-        self.push_scope();
+        self.push_inline_scope();
         self.emit_block_contents(body, map, block, sink, Some(&temp));
         self.pop_scope();
         self.ident_expr(span, &temp)
@@ -3799,7 +3959,7 @@ impl<'a> Emitter<'a> {
       Expr::Block { .. } => {
         let temp = self.fresh_temp();
         sink.push(self.declare_temp(span, &temp));
-        self.push_scope();
+        self.push_inline_scope();
         self.emit_block_contents(body, map, id, sink, Some(&temp));
         self.pop_scope();
         self.ident_expr(span, &temp)

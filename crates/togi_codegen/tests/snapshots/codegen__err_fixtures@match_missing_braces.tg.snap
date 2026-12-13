@@ -1,0 +1,21 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "let x = match y\n"
+input_file: crates/togi_codegen/tests/fixtures/err/match_missing_braces.tg
+---
+match_missing_braces.tg:1:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/unresolved-name: unknown name `y`
+  
+  > 1 │ let x = match y
+      │               ^
+    2 │ 
+  
+
+match_missing_braces.tg:2:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × expected `{` to start the match arms
+  
+    1 │ let x = match y
+  > 2 │ 
+      │

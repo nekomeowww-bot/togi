@@ -1,0 +1,46 @@
+// Turning tasks (and the failures that stop them loading) into
+// lines a person can read in a terminal.
+
+import { Task, TaskError, Priority, Status, statusOf } from './models.tg'
+
+export fn summarize(tasks: Array<Task>) -> Array<String> {
+  let mut lines = ['tasks: {tasks.length}']
+  let mut doneCount = 0
+  for index in 0..tasks.length {
+    let task = tasks[index]
+    if task.done {
+      doneCount = doneCount + 1
+    }
+    lines.push(describeTask(task))
+  }
+  lines.push('done: {doneCount} of {tasks.length}')
+  lines
+}
+
+export fn describeError(error: TaskError) -> String =
+  match error {
+    TaskError::ReadFailed(cause) => 'could not read the task file ({cause})'
+    TaskError::ParseFailed(cause) => 'could not parse the task file ({cause})'
+    TaskError::InvalidTask(index, reason) => 'invalid task at {index}: {reason}'
+  }
+
+fn describeTask(task: Task) -> String {
+  let status = statusLabel(statusOf(task))
+  let priority = priorityLabel(task.priority)
+  '#{task.id} {task.title} ({priority}, {status})'
+}
+
+fn statusLabel(status) =
+  match status {
+    Completed(_) => 'done'
+    Pending(_) => 'pending'
+    Failed(_) => 'failed'
+  }
+
+fn priorityLabel(priority) =
+  match priority {
+    High => 'high'
+    Medium => 'medium'
+    Low => 'low'
+    _ => 'unknown'
+  }

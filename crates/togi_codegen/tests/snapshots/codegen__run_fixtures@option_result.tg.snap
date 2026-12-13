@@ -11,12 +11,10 @@ function first(opt) {
   if (_t1 != null) {
     const value = _t1;
     _t0 = value;
+  } else if (_t1 == null) {
+    _t0 = 0;
   } else {
-    if (_t1 == null) {
-      _t0 = 0;
-    } else {
-      throw new Error('non-exhaustive match');
-    }
+    throw new Error('non-exhaustive match');
   }
   return _t0;
 }
@@ -40,13 +38,11 @@ function describe(result) {
   if (typeof _t4 === 'object' && _t4 != null && _t4.ok === true) {
     const value = _t4.value;
     _t3 = `ok ${value}`;
+  } else if (typeof _t4 === 'object' && _t4 != null && _t4.ok === false) {
+    const error = _t4.error;
+    _t3 = `err ${error}`;
   } else {
-    if (typeof _t4 === 'object' && _t4 != null && _t4.ok === false) {
-      const error = _t4.error;
-      _t3 = `err ${error}`;
-    } else {
-      throw new Error('non-exhaustive match');
-    }
+    throw new Error('non-exhaustive match');
   }
   return _t3;
 }

@@ -4,6 +4,7 @@
 use std::{
   collections::BTreeMap,
   env,
+  fmt::Write as _,
   fs,
   path::{Path, PathBuf},
   process::Command,
@@ -153,6 +154,63 @@ fn build_directory_output_is_deterministic() {
     "output bytes must not depend on the directory"
   );
   assert_eq!(outputs[0].len(), 6, "three modules, js + map each");
+}
+
+/// One `togi build` run as a snapshot: exit code, stdout, stderr and
+/// the files written (`.js` contents in full; source maps by name —
+/// their contents are long deterministic JSON asserted byte-for-byte
+/// by the determinism test above). Package diagnostics render with
+/// paths relative to `src/`, so the snapshot is machine-independent.
+fn build_snapshot(name: &str, sources: &[(&str, &str)], target: &str) -> String {
+  let dir = root(name);
+  for (rel, text) in sources {
+    write(&dir, rel, text);
+  }
+  let (status, stdout, stderr) = run(&dir, target);
+  let mut snapshot = format!(
+    "exit code: {status}\n\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}\n--- files written ---\n"
+  );
+  let files = dist_files(&dir);
+  if files.is_empty() {
+    snapshot.push_str("(none)\n");
+  }
+  for (rel, bytes) in &files {
+    let _ = writeln!(snapshot, "## {rel}");
+    if Path::new(rel)
+      .extension()
+      .is_some_and(|ext| ext.eq_ignore_ascii_case("map"))
+    {
+      snapshot.push_str("<source map>\n\n");
+    } else {
+      snapshot.push_str(&String::from_utf8_lossy(bytes));
+      snapshot.push('\n');
+    }
+  }
+  snapshot
+}
+
+#[test]
+fn build_ok_package_snapshot() {
+  insta::assert_snapshot!(build_snapshot(
+    "snap-ok",
+    &[("src/main.tg", MAIN), ("src/math.tg", MATH)],
+    "."
+  ));
+}
+
+#[test]
+fn build_err_package_snapshot() {
+  insta::assert_snapshot!(build_snapshot(
+    "snap-err",
+    &[
+      (
+        "src/main.tg",
+        "import { nope } from './a.tg'\n\nconsole.log(nope())\n",
+      ),
+      ("src/a.tg", "export fn yes() = 'yes'\n"),
+    ],
+    "."
+  ));
 }
 
 #[test]

@@ -10,12 +10,10 @@ function sign(x) {
   const _t1 = x;
   if (_t1 === 0) {
     _t0 = 'zero';
+  } else if (_t1 === -1) {
+    _t0 = 'minus one';
   } else {
-    if (_t1 === -1) {
-      _t0 = 'minus one';
-    } else {
-      _t0 = 'other';
-    }
+    _t0 = 'other';
   }
   return _t0;
 }
@@ -27,12 +25,10 @@ function classifyWord(word) {
   const _t3 = word;
   if (_t3 === 'yes') {
     _t2 = 'affirmative';
+  } else if (_t3 === 'no') {
+    _t2 = 'negative';
   } else {
-    if (_t3 === 'no') {
-      _t2 = 'negative';
-    } else {
-      _t2 = 'other';
-    }
+    _t2 = 'other';
   }
   return _t2;
 }
@@ -43,12 +39,10 @@ function truth(flag) {
   const _t5 = flag;
   if (_t5 === true) {
     _t4 = 'on';
+  } else if (_t5 === false) {
+    _t4 = 'off';
   } else {
-    if (_t5 === false) {
-      _t4 = 'off';
-    } else {
-      _t4 = 'unknown';
-    }
+    _t4 = 'unknown';
   }
   return _t4;
 }
@@ -71,12 +65,10 @@ function second(pair) {
   const _t9 = pair;
   if (_t9 != null && _t9[0] === -1 && _t9[1] === 'x') {
     _t8 = 1;
+  } else if (_t9 != null && _t9[0] === true) {
+    _t8 = 2;
   } else {
-    if (_t9 != null && _t9[0] === true) {
-      _t8 = 2;
-    } else {
-      _t8 = 3;
-    }
+    _t8 = 3;
   }
   return _t8;
 }
@@ -89,18 +81,14 @@ function area(shape) {
   if (typeof _t11 === 'object' && _t11 != null && _t11.type === 'Circle') {
     const radius = _t11.radius;
     _t10 = radius * radius;
+  } else if (typeof _t11 === 'object' && _t11 != null && _t11.type === 'Rect') {
+    const width = _t11.width;
+    const height = _t11.height;
+    _t10 = width * height;
+  } else if (_t11 === 'Empty') {
+    _t10 = 0;
   } else {
-    if (typeof _t11 === 'object' && _t11 != null && _t11.type === 'Rect') {
-      const width = _t11.width;
-      const height = _t11.height;
-      _t10 = width * height;
-    } else {
-      if (_t11 === 'Empty') {
-        _t10 = 0;
-      } else {
-        throw new Error('non-exhaustive match');
-      }
-    }
+    throw new Error('non-exhaustive match');
   }
   return _t10;
 }
@@ -120,17 +108,13 @@ function widthOf(shape) {
   if (typeof _t13 === 'object' && _t13 != null && _t13.type === 'Rect') {
     const w = _t13.width;
     _t12 = w;
+  } else if (typeof _t13 === 'object' && _t13 != null && _t13.type === 'Circle') {
+    const radius = _t13.radius;
+    _t12 = radius;
+  } else if (_t13 === 'Empty') {
+    _t12 = 0;
   } else {
-    if (typeof _t13 === 'object' && _t13 != null && _t13.type === 'Circle') {
-      const radius = _t13.radius;
-      _t12 = radius;
-    } else {
-      if (_t13 === 'Empty') {
-        _t12 = 0;
-      } else {
-        _t12 = -1;
-      }
-    }
+    _t12 = -1;
   }
   return _t12;
 }
@@ -150,12 +134,10 @@ function describeValue(value) {
   if (_t15 != null && _t15.type === 'chat' && typeof _t15.text === 'string') {
     const text = _t15.text;
     _t14 = text;
+  } else if (_t15 != null && _t15.type === 'ping') {
+    _t14 = 'ping';
   } else {
-    if (_t15 != null && _t15.type === 'ping') {
-      _t14 = 'ping';
-    } else {
-      _t14 = 'other';
-    }
+    _t14 = 'other';
   }
   return _t14;
 }
@@ -174,18 +156,14 @@ function kindOf(value) {
   if (typeof _t17 === 'string') {
     const text = _t17;
     _t16 = `string: ${text}`;
+  } else if (typeof _t17 === 'number') {
+    const n = _t17;
+    _t16 = n + 1;
+  } else if (Array.isArray(_t17)) {
+    const xs = _t17;
+    _t16 = xs.length;
   } else {
-    if (typeof _t17 === 'number') {
-      const n = _t17;
-      _t16 = n + 1;
-    } else {
-      if (Array.isArray(_t17)) {
-        const xs = _t17;
-        _t16 = xs.length;
-      } else {
-        _t16 = 'other';
-      }
-    }
+    _t16 = 'other';
   }
   return _t16;
 }
@@ -233,13 +211,11 @@ function respond(result) {
   if (typeof _t22 === 'object' && _t22 != null && _t22.ok === true) {
     const user = _t22.value;
     _t21 = console.log(user.name);
+  } else if (typeof _t22 === 'object' && _t22 != null && _t22.ok === false) {
+    const error = _t22.error;
+    _t21 = console.log(`err ${error}`);
   } else {
-    if (typeof _t22 === 'object' && _t22 != null && _t22.ok === false) {
-      const error = _t22.error;
-      _t21 = console.log(`err ${error}`);
-    } else {
-      throw new Error('non-exhaustive match');
-    }
+    throw new Error('non-exhaustive match');
   }
   return _t21;
 }
@@ -255,12 +231,10 @@ let _t23;
 const _t24 = 2;
 if (_t24 === 1) {
   _t23 = 'one';
+} else if (_t24 === 2) {
+  _t23 = 'two';
 } else {
-  if (_t24 === 2) {
-    _t23 = 'two';
-  } else {
-    _t23 = 'many';
-  }
+  _t23 = 'many';
 }
 console.log(_t23);
 function nested(x, y) {
@@ -292,19 +266,17 @@ function onlyZero(x) {
   return _t28;
 }
 let _t30;
-let _t31;
 try {
-  _t31 = {
+  _t30 = {
     ok: true,
     value: onlyZero(1)
   };
-} catch (_t32) {
-  _t31 = {
+} catch (_t31) {
+  _t30 = {
     ok: false,
-    error: _t32
+    error: _t31
   };
 }
-_t30 = _t31;
 const blown = _t30;
 console.log(blown.ok);
 console.log(blown.error.message);

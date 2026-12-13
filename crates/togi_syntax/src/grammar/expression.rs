@@ -878,6 +878,11 @@ fn parse_match_expression(p: &mut TogiParser) -> CompletedMarker {
     p.with_newlines(true, |p| MatchArmList.parse_list(p));
   } else {
     p.error(p.err_builder("expected `{` to start the match arms", p.cur_range()));
+    // Still complete an (empty) arms list: the typed `arms()`
+    // accessor reads the slot as a list node and panics when the
+    // slot is empty, so a missing `{` must not leave it vacant.
+    let arms = p.start();
+    arms.complete(p, TOGI_MATCH_ARM_LIST);
   }
   p.expect(T!['}']);
   m.complete(p, TOGI_MATCH_EXPRESSION)

@@ -1,0 +1,54 @@
+// Reading and decoding the task list. JavaScript exceptions become
+// `Result` values with `.try` (ADR-0013), and failures travel back
+// as `TaskError` values, propagated with `?` and matched at the end.
+
+import { readFile } from 'node:fs/promises'
+import { Task, Priority, TaskError } from './models.tg'
+
+export fn loadTasks(path: String) {
+  let text = readText(path).await?
+  parseTasks(text)
+}
+
+fn readText(path: String) {
+  let read = readFile(path, 'utf8').await.try
+  match read {
+    Ok(text) => Ok(text)
+    Err(error) => Err(TaskError::ReadFailed(error.message))
+  }
+}
+
+export fn parseTasks(text: String) -> Result<Array<Task>, TaskError> {
+  let parsed = JSON.parse(text).try
+  match parsed {
+    Ok(rawTasks) => collectTasks(rawTasks)
+    Err(error) => Err(TaskError::ParseFailed(error.message))
+  }
+}
+
+fn collectTasks(rawTasks) {
+  let mut tasks = []
+  for index in 0..rawTasks.length {
+    let task = decodeTask(rawTasks[index], index)?
+    tasks.push(task)
+  }
+  Ok(tasks)
+}
+
+fn decodeTask(raw, index: Number) {
+  match raw {
+    { id: Number(id), title: String(title), done: Bool(done), priority: String(priority) } => {
+      let priority = priorityFor(priority, index)?
+      Ok(Task(id: id, title: title, done: done, priority: priority))
+    }
+    _ => Err(TaskError::InvalidTask(index: index, reason: 'expected id, title, done and priority'))
+  }
+}
+
+fn priorityFor(priority: String, index: Number) -> Result<Priority, TaskError> =
+  match priority {
+    'low' => Ok(Low)
+    'medium' => Ok(Medium)
+    'high' => Ok(High)
+    _ => Err(TaskError::InvalidTask(index: index, reason: 'unknown priority {priority}'))
+  }

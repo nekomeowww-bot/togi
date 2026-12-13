@@ -897,20 +897,27 @@ fn parse_name_or_keyword(p: &mut TogiParser) -> ParsedSyntax {
 
 /// `(a, b: T)`. A method's first parameter may be `self`.
 fn parse_parameters(p: &mut TogiParser) {
-  let m = p.start();
-  if p.expect(T!['(']) {
-    p.with_newlines(false, |p| {
-      Delimited {
-        list_kind: TOGI_PARAMETER_LIST,
-        close: T![')'],
-        element_name: "parameter",
-        bogus_kind: TOGI_BOGUS,
-        parse_element: parse_parameter,
-      }
-      .parse_list(p);
-    });
-    p.expect(T![')']);
+  // Without `(` there is no parameters node at all (the slot stays
+  // empty, as for struct fields): completing an empty node would
+  // leave its list slot missing, and the typed `items()` accessor
+  // panics on that shape instead of reading as no parameters.
+  if !p.at(T!['(']) {
+    p.expect(T!['(']);
+    return;
   }
+  let m = p.start();
+  p.bump(T!['(']);
+  p.with_newlines(false, |p| {
+    Delimited {
+      list_kind: TOGI_PARAMETER_LIST,
+      close: T![')'],
+      element_name: "parameter",
+      bogus_kind: TOGI_BOGUS,
+      parse_element: parse_parameter,
+    }
+    .parse_list(p);
+  });
+  p.expect(T![')']);
   m.complete(p, TOGI_PARAMETERS);
 }
 

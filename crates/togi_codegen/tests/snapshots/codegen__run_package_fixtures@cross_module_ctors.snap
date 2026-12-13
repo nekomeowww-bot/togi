@@ -96,18 +96,14 @@ function area(shape) {
   if (typeof _t1 === 'object' && _t1 != null && _t1.type === 'Circle') {
     const radius = _t1.radius;
     _t0 = radius * radius;
+  } else if (typeof _t1 === 'object' && _t1 != null && _t1.type === 'Rect') {
+    const width = _t1.width;
+    const height = _t1.height;
+    _t0 = width * height;
+  } else if (_t1 === 'Empty') {
+    _t0 = 0;
   } else {
-    if (typeof _t1 === 'object' && _t1 != null && _t1.type === 'Rect') {
-      const width = _t1.width;
-      const height = _t1.height;
-      _t0 = width * height;
-    } else {
-      if (_t1 === 'Empty') {
-        _t0 = 0;
-      } else {
-        throw new Error('non-exhaustive match');
-      }
-    }
+    throw new Error('non-exhaustive match');
   }
   return _t0;
 }

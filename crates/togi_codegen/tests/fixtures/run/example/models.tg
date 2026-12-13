@@ -1,0 +1,30 @@
+// The data a task list program works with: a record, a small enum
+// for priority, an enum with data for failures, and the status a
+// task is in once it has been looked at.
+
+export struct Task(id: Int, title: String, done: Bool, priority: Priority)
+
+export enum Priority {
+  Low,
+  Medium,
+  High,
+}
+
+export enum TaskError {
+  ReadFailed(cause: String),
+  ParseFailed(cause: String),
+  InvalidTask(index: Number, reason: String),
+}
+
+export enum Status {
+  Pending(task: Task),
+  Completed(task: Task),
+  Failed(error: TaskError),
+}
+
+export fn statusOf(task: Task) -> Status =
+  if task.done {
+    Completed(task: task)
+  } else {
+    Pending(task: task)
+  }

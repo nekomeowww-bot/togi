@@ -36,83 +36,75 @@ console.log(await makeDelayed()());
 const topValue = await delayed('top-level');
 console.log(topValue);
 let _t0;
-let _t1;
 try {
-  _t1 = {
+  _t0 = {
     ok: true,
     value: await delayed('fine')
   };
-} catch (_t2) {
-  _t1 = {
+} catch (_t1) {
+  _t0 = {
     ok: false,
-    error: _t2
+    error: _t1
   };
 }
-_t0 = _t1;
 const settledOk = _t0;
 console.log(JSON.stringify(settledOk));
-let _t3;
-let _t4;
+let _t2;
 try {
-  _t4 = {
+  _t2 = {
     ok: true,
     value: await failingWith('boom')
   };
-} catch (_t5) {
-  _t4 = {
+} catch (_t3) {
+  _t2 = {
     ok: false,
-    error: _t5
+    error: _t3
   };
 }
-_t3 = _t4;
-const settledErr = _t3;
+const settledErr = _t2;
 console.log(JSON.stringify(settledErr));
 async function attempt(ok) {
   const pending = ok ? delayed('yes') : failingWith('nope');
-  let _t6;
-  let _t7;
-  let _t8;
+  let _t4;
+  let _t5;
   try {
-    _t8 = {
+    _t5 = {
       ok: true,
       value: await pending
     };
-  } catch (_t9) {
-    _t8 = {
+  } catch (_t6) {
+    _t5 = {
       ok: false,
-      error: _t9
+      error: _t6
     };
   }
-  _t7 = _t8;
-  let _t10;
-  if (_t7 == null) {
+  if (_t5 == null) {
     return;
   }
-  if (typeof _t7 === 'object' && _t7 != null && typeof _t7.ok === 'boolean' && _t7.ok === false) {
-    return _t7;
+  if (typeof _t5 === 'object' && _t5 != null && typeof _t5.ok === 'boolean' && _t5.ok === false) {
+    return _t5;
   }
-  _t10 = typeof _t7 === 'object' && _t7 != null && typeof _t7.ok === 'boolean' ? _t7.value : _t7;
-  _t6 = _t10;
-  const value = _t6;
+  _t4 = typeof _t5 === 'object' && _t5 != null && typeof _t5.ok === 'boolean' ? _t5.value : _t5;
+  const value = _t4;
   return `got ${value}`;
 }
 console.log(await attempt(true));
 console.log(JSON.stringify(await attempt(false)));
-let _t11;
-let _t12;
+let _t7;
+let _t8;
 try {
-  _t12 = {
+  _t8 = {
     ok: true,
     value: delayed('rev')
   };
-} catch (_t13) {
-  _t12 = {
+} catch (_t9) {
+  _t8 = {
     ok: false,
-    error: _t13
+    error: _t9
   };
 }
-_t11 = await _t12;
-const wrapped = _t11;
+_t7 = await _t8;
+const wrapped = _t7;
 console.log(wrapped.ok);
 console.log(await wrapped.value);
 async function pick(flag) {
@@ -122,20 +114,18 @@ async function pick(flag) {
 console.log(await pick(true));
 console.log(await pick(false));
 async function unwrap(result) {
-  let _t14;
-  const _t15 = result;
-  if (typeof _t15 === 'object' && _t15 != null && _t15.ok === true) {
-    const value = _t15.value;
-    _t14 = await value;
+  let _t10;
+  const _t11 = result;
+  if (typeof _t11 === 'object' && _t11 != null && _t11.ok === true) {
+    const value = _t11.value;
+    _t10 = await value;
+  } else if (typeof _t11 === 'object' && _t11 != null && _t11.ok === false) {
+    const error = _t11.error;
+    _t10 = `err ${error}`;
   } else {
-    if (typeof _t15 === 'object' && _t15 != null && _t15.ok === false) {
-      const error = _t15.error;
-      _t14 = `err ${error}`;
-    } else {
-      throw new Error('non-exhaustive match');
-    }
+    throw new Error('non-exhaustive match');
   }
-  return _t14;
+  return _t10;
 }
 console.log(await unwrap({
   ok: true,

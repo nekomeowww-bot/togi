@@ -1,0 +1,31 @@
+// A `let` inside a match arm block may shadow the arm's pattern
+// binding (both declare into the arm's JavaScript block), and a
+// `let` in a nested branch block may shadow a parameter its own
+// initializer still reads (an unrenamed nested declaration would
+// put that read in the temporal dead zone): the later binding is
+// renamed instead of redeclared or shadowing.
+
+fn shout(pair) {
+  match pair {
+    (word, true) => {
+      let word = '{word}!'
+      word
+    }
+    _ => 'none'
+  }
+}
+
+console.log(shout(('hello', true)))
+console.log(shout(('hello', false)))
+
+fn bump(value) {
+  let result = if true {
+    let value = value + 1
+    value
+  } else {
+    value
+  }
+  result
+}
+
+console.log(bump(41))

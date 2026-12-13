@@ -1,0 +1,21 @@
+// A small CLI-style program: load a task list from a JSON file
+// (the path is the first command-line argument, `tasks.json` in
+// the current directory by default) and print a summary of it.
+
+import { loadTasks } from './tasks.tg'
+import { describeError, summarize } from './report.tg'
+
+fn main() {
+  let path = if process.argv[2] { process.argv[2] } else { 'tasks.json' }
+  let result = loadTasks(path).await
+  match result {
+    Ok(tasks) => {
+      for line in summarize(tasks) {
+        console.log(line)
+      }
+    }
+    Err(error) => console.log('error: {describeError(error)}')
+  }
+}
+
+main().await

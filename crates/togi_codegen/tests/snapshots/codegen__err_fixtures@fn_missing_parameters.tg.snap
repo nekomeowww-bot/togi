@@ -1,0 +1,50 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn a b(c) = c\n"
+input_file: crates/togi_codegen/tests/fixtures/err/fn_missing_parameters.tg
+---
+fn_missing_parameters.tg:1:6 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × expected `(` but instead found `b`
+  
+  > 1 │ fn a b(c) = c
+      │      ^
+    2 │ 
+  
+  i Remove b
+  
+
+fn_missing_parameters.tg:1:6 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/unresolved-name: unknown name `b`; did you mean `a`?
+  
+  > 1 │ fn a b(c) = c
+      │      ^
+    2 │ 
+  
+
+fn_missing_parameters.tg:1:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/unresolved-name: unknown name `c`; did you mean `a`?
+  
+  > 1 │ fn a b(c) = c
+      │        ^
+    2 │ 
+  
+
+fn_missing_parameters.tg:1:11 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × expected a name, member or index to assign to
+  
+  > 1 │ fn a b(c) = c
+      │           ^
+    2 │ 
+  
+
+fn_missing_parameters.tg:1:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/unresolved-name: unknown name `c`; did you mean `a`?
+  
+  > 1 │ fn a b(c) = c
+      │             ^
+    2 │

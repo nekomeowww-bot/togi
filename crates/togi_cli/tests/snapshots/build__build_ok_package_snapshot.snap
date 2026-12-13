@@ -1,0 +1,27 @@
+---
+source: crates/togi_cli/tests/build.rs
+expression: "build_snapshot(\"snap-ok\", &[(\"src/main.tg\", MAIN), (\"src/math.tg\", MATH)],\n\".\")"
+---
+exit code: 0
+
+--- stdout ---
+
+--- stderr ---
+
+--- files written ---
+## main.js
+import { add } from './math.js';
+console.log(add(20, 22));
+//# sourceMappingURL=main.js.map
+
+## main.js.map
+<source map>
+
+## math.js
+export function add(a, b) {
+  return a + b;
+}
+//# sourceMappingURL=math.js.map
+
+## math.js.map
+<source map>

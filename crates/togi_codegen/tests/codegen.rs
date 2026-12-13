@@ -74,6 +74,30 @@ fn package_files(dir: &Path) -> Vec<(String, PathBuf, String)> {
   files
 }
 
+/// Copies every non-`.tg` file under `current` into `temp`, mirroring
+/// its path relative to `base` (package-fixture data files, such as
+/// the example package's `tasks.json`).
+fn copy_data_files(base: &Path, current: &Path, temp: &Path) {
+  let mut entries: Vec<PathBuf> = fs::read_dir(current)
+    .unwrap()
+    .filter_map(Result::ok)
+    .map(|entry| entry.path())
+    .collect();
+  entries.sort();
+  for path in entries {
+    if path.is_dir() {
+      copy_data_files(base, &path, temp);
+    } else if path.extension().is_some_and(|ext| ext != "tg") {
+      let rel = path.strip_prefix(base).unwrap();
+      let target = temp.join(rel);
+      if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).unwrap();
+      }
+      fs::copy(&path, &target).unwrap();
+    }
+  }
+}
+
 /// A package built from `(relative path, host path, source)` triples.
 fn package_of(files: &[(String, PathBuf, String)]) -> (Database, Package, Vec<SourceFile>) {
   let db = Database::default();
@@ -377,8 +401,11 @@ fn err_fixtures() {
 
 /// Directory run fixtures: a package (`main.tg` is the entry). Every
 /// module's JavaScript is snapshotted (sorted by path), the package is
-/// written to a temp dir mirroring its paths, and the entry is run with
-/// `node`; stdout/stderr/exit code join the same snapshot.
+/// written to a temp dir mirroring its paths (any non-`.tg` files in
+/// the fixture — data files such as `tasks.json` — are copied
+/// verbatim), and the entry is run with `node` from that temp dir, so
+/// a program reading a relative path finds its fixture data;
+/// stdout/stderr/exit code join the same snapshot.
 #[test]
 fn run_package_fixtures() {
   let node = node_path();
@@ -411,6 +438,9 @@ fn run_package_fixtures() {
     let temp = env::temp_dir().join(format!("togi-codegen-pkg-{}-{fixture}", std::process::id()));
     fs::create_dir_all(&temp).unwrap();
     fs::write(temp.join("package.json"), "{\"type\":\"module\"}\n").unwrap();
+    // Data files ride along verbatim (mirroring their fixture paths);
+    // `.tg` sources are represented by their emitted `.js` below.
+    copy_data_files(dir, dir, &temp);
     let mut snapshot = String::new();
     for ((rel, _, _), file) in files.iter().zip(&sources) {
       let emitted = togi_codegen::emit_js(&db, package, *file);
@@ -440,6 +470,7 @@ fn run_package_fixtures() {
       snapshot.push('\n');
     }
     let output = Command::new(&node)
+      .current_dir(&temp)
       .arg(temp.join("main.js"))
       .output()
       .unwrap();

@@ -1869,6 +1869,7 @@ dependencies = [
  "oxc_codegen",
  "oxc_span",
  "oxc_str",
+ "proptest",
  "salsa",
  "togi_db",
  "togi_hir",
