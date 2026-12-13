@@ -112,8 +112,12 @@ enum RawToken {
   Eq,
   #[token("==")]
   Eq2,
+  #[token("===")]
+  Eq3,
   #[token("!=")]
   Neq,
+  #[token("!==")]
+  Neq2,
   #[token("<")]
   LAngle,
   #[token(">")]
@@ -128,6 +132,8 @@ enum RawToken {
   Minus,
   #[token("*")]
   Star,
+  #[token("**")]
+  Star2,
   #[token("/")]
   Slash,
   #[token("%")]
@@ -219,7 +225,9 @@ const fn kind_of(raw: RawToken) -> TogiSyntaxKind {
     RawToken::Dot2Eq => DOT2EQ,
     RawToken::Eq => EQ,
     RawToken::Eq2 => EQ2,
+    RawToken::Eq3 => EQ3,
     RawToken::Neq => NEQ,
+    RawToken::Neq2 => NEQ2,
     RawToken::LAngle => L_ANGLE,
     RawToken::RAngle => R_ANGLE,
     RawToken::LtEq => LTEQ,
@@ -227,6 +235,7 @@ const fn kind_of(raw: RawToken) -> TogiSyntaxKind {
     RawToken::Plus => PLUS,
     RawToken::Minus => MINUS,
     RawToken::Star => STAR,
+    RawToken::Star2 => STAR2,
     RawToken::Slash => SLASH,
     RawToken::Percent => PERCENT,
     RawToken::PlusEq => PLUS_EQ,

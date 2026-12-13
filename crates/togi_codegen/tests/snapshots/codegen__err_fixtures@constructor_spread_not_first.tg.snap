@@ -1,0 +1,13 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "struct Point(x: Number, y: Number)\n\nlet p = Point(x: 1, y: 2)\nlet moved = Point(x: 9, ...p)\n"
+input_file: crates/togi_codegen/tests/fixtures/err/constructor_spread_not_first.tg
+---
+constructor_spread_not_first.tg:4:28 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/constructor-spread: a struct-update spread must be the first argument and appear at most once: `Point(...p, x: 5)`
+  
+    3 │ let p = Point(x: 1, y: 2)
+  > 4 │ let moved = Point(x: 9, ...p)
+      │                            ^
+    5 │

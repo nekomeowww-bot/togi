@@ -58,10 +58,13 @@ use crate::{
 /// starts a new statement.
 const CONTINUATION: TokenSet<TogiSyntaxKind> = token_set![
   T![*],
+  T![**],
   T![/],
   T![%],
   T![==],
+  T![===],
   T![!=],
+  T![!==],
   T![>],
   T![<=],
   T![>=],
@@ -218,39 +221,103 @@ const fn infix(kind: TogiSyntaxKind) -> Option<(u8, TogiSyntaxKind)> {
     T![<] | T![>] | T![<=] | T![>=] => (6, TOGI_BINARY_EXPRESSION),
     T![+] | T![-] => (7, TOGI_BINARY_EXPRESSION),
     T![*] | T![/] | T![%] => (8, TOGI_BINARY_EXPRESSION),
+    T![**] => (9, TOGI_BINARY_EXPRESSION),
     _ => return None,
   };
   Some(found)
 }
 
 /// Parses operands joined by operators that bind at least as tightly as
-/// `min_power`. Every binary operator is left-associative.
+/// `min_power`. Every binary operator is left-associative except `**`,
+/// which is right-associative and binds tighter than `*` (ADR-0008).
+/// `===`/`!==` are the JavaScript strict-equality habits: diagnosed with a
+/// fix to `==`/`!=`, and remapped so the expression parses as that operator.
 fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
-  let Present(mut left) = parse_unary(p) else {
+  let Present(mut left) = parse_unary(p, min_power) else {
     return Absent;
   };
-  while let Some((power, node)) = infix(p.cur())
-    && power >= min_power
-    && !at_expression_end(p)
-    && !at_type_argument_close(p)
-  {
+  while !at_expression_end(p) && !at_type_argument_close(p) {
+    if matches!(p.cur(), T![===] | T![!==]) {
+      if min_power > 5 {
+        break;
+      }
+      let strict_range = p.cur_range();
+      let (remap, replacement, spelling) = if p.at(T![===]) {
+        (T![==], "==", "===")
+      } else {
+        (T![!=], "!=", "!==")
+      };
+      let m = left.precede(p);
+      p.bump_remap(remap);
+      parse_binary(p, 6).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+      left = m.complete(p, TOGI_BINARY_EXPRESSION);
+      p.error(
+        p.err_builder(format!("`{spelling}` is not togi syntax"), strict_range)
+          .with_hint(format!(
+            "togi equality is `{replacement}` (SameValueZero, ADR-0025: `NaN == NaN` is true)"
+          )),
+      );
+      p.add_fix(strict_range, Fix {
+        message: format!("replace `{spelling}` with `{replacement}`"),
+        edits: vec![TextEdit {
+          range: strict_range,
+          replacement: replacement.to_owned(),
+        }],
+      });
+      continue;
+    }
+    let Some((power, node)) = infix(p.cur()) else {
+      break;
+    };
+    if power < min_power {
+      break;
+    }
+    // JavaScript rejects a unary expression as the left operand of `**`
+    // (`-2 ** 2` is a SyntaxError there): diagnose it here, with a fix
+    // that parenthesizes the unary operand.
+    if p.at(T![**]) && left.kind(p) == TOGI_UNARY_EXPRESSION {
+      let left_range = left.range(p);
+      let star_range = p.cur_range();
+      p.error(
+        p.err_builder(
+          "a unary expression cannot be the left operand of `**`",
+          star_range,
+        )
+        .with_hint("parenthesize it: `(-2) ** 2`, or negate the power: `-(2 ** 2)`"),
+      );
+      p.add_fix(star_range, Fix {
+        message: "parenthesize the unary operand: `(-2) ** 2`".to_owned(),
+        edits: vec![
+          TextEdit {
+            range: TextRange::empty(left_range.start()),
+            replacement: "(".to_owned(),
+          },
+          TextEdit {
+            range: TextRange::empty(left_range.end()),
+            replacement: ")".to_owned(),
+          },
+        ],
+      });
+    }
+    let right_associative = p.at(T![**]);
     let m = left.precede(p);
     p.bump_any();
-    parse_binary(p, power + 1)
+    parse_binary(p, if right_associative { power } else { power + 1 })
       .or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
     left = m.complete(p, node);
   }
   Present(left)
 }
 
-fn parse_unary(p: &mut TogiParser) -> ParsedSyntax {
+fn parse_unary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
   if p.at_ts(token_set![T![-], T![+], T![!]]) {
     let m = p.start();
     p.bump_any();
-    parse_unary(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    parse_unary(p, min_power)
+      .or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
     return Present(m.complete(p, TOGI_UNARY_EXPRESSION));
   }
-  let Present(primary) = parse_primary(p) else {
+  let Present(primary) = parse_primary(p, min_power) else {
     return Absent;
   };
   Present(parse_postfix(p, primary))
@@ -565,7 +632,7 @@ fn parse_argument(p: &mut TogiParser) -> ParsedSyntax {
   parse_expression(p)
 }
 
-fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
+fn parse_primary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
   let parsed = match p.cur() {
     TOGI_NUMBER_LITERAL => literal(p, TOGI_NUMBER_LITERAL_EXPRESSION),
     TOGI_STRING_LITERAL
@@ -574,6 +641,14 @@ fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
     | TOGI_RAW_MULTILINE_STRING_LITERAL => literal(p, TOGI_STRING_LITERAL_EXPRESSION),
     T![true] | T![false] => literal(p, TOGI_BOOLEAN_LITERAL_EXPRESSION),
     TOGI_STRING_HEAD | TOGI_MULTILINE_STRING_HEAD => parse_template(p),
+    // `return`/`break`/`continue` are `Never` expressions (ADR-0008): as a
+    // primary they are usable as a match-arm body or an `= expr` body.
+    // In statement position the statement forms below (in `mod.rs`) win,
+    // because statements are parsed before expression statements.
+    T![return] => parse_return_expression(p, min_power),
+    T![break] => literal(p, TOGI_BREAK_EXPRESSION),
+    T![continue] => literal(p, TOGI_CONTINUE_EXPRESSION),
+    IDENT if p.cur_text() == "throw" => parse_throw_habit(p, TOGI_BOGUS_EXPRESSION),
     IDENT if p.lookahead(1) == T![=>] => parse_arrow_closure_ident(p),
     IDENT | T![self] => parse_path(p),
     T!['('] => {
@@ -615,6 +690,65 @@ fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
     _ => return Absent,
   };
   Present(parsed)
+}
+
+/// `return expr` as an expression (ADR-0008). The value must start on the
+/// same line, as for the statement form; it parses at the binding power the
+/// caller is already inside, so a `return` at the top of an `= expr` closure
+/// body ends before a following `|>` like the rest of that body.
+fn parse_return_expression(p: &mut TogiParser, min_power: u8) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T![return]);
+  if !p.has_preceding_line_break() {
+    parse_binary(p, min_power).ok();
+  } else if starts_operand(p, 0) {
+    p.error(
+      p.err_builder(
+        "an expression on the line after `return` is a new statement",
+        p.cur_range(),
+      )
+      .with_hint(
+        "put the value on the same line as the `return`: `return value`; \
+         a line break after `return` ends it",
+      ),
+    );
+  }
+  m.complete(p, TOGI_RETURN_EXPRESSION)
+}
+
+/// `throw e`: there is no `throw` statement in togi (ADR-0013). Kept in a
+/// bogus node (statement or expression, by `kind`) under a diagnostic whose
+/// fix rewrites it to `panic(e)`.
+pub(super) fn parse_throw_habit(p: &mut TogiParser, kind: TogiSyntaxKind) -> CompletedMarker {
+  let m = p.start();
+  let range = p.cur_range();
+  p.bump(IDENT);
+  let operand_end = match parse_expression(p) {
+    Present(operand) => operand.range(p).end(),
+    Absent => {
+      p.error(expected_node("expression", p.cur_range(), p));
+      range.end()
+    },
+  };
+  let completed = m.complete(p, kind);
+  p.error(
+    p.err_builder("`throw` is not togi syntax", range)
+      .with_hint("fail hard with the built-in `panic(message)`, or return an `Err(…)` (ADR-0013)"),
+  );
+  p.add_fix(range, Fix {
+    message: "rewrite `throw e` as `panic(e)`".to_owned(),
+    edits: vec![
+      TextEdit {
+        range,
+        replacement: "panic(".to_owned(),
+      },
+      TextEdit {
+        range: TextRange::empty(operand_end),
+        replacement: ")".to_owned(),
+      },
+    ],
+  });
+  completed
 }
 
 /// A node holding exactly the current token.
@@ -1111,6 +1245,9 @@ fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
 
 /// `fn(x) = x * 2` or `fn(x) { ... }`, with the same optional return type,
 /// effect row and contract clauses as a named function (ADR-0008).
+/// An `= expr` closure body ends before `|>`: `1 |> fn(a) = a + 1 |> f` is
+/// `(1 |> fn(a) = a + 1) |> f`, so the body parses at pipe-excluding binding
+/// power (power 2; a piped body is written with parentheses, `fn(a) = (a |> f)`).
 fn parse_closure(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(T![fn]);
@@ -1118,7 +1255,20 @@ fn parse_closure(p: &mut TogiParser) -> CompletedMarker {
   parse_return_type(p).ok();
   parse_effect_row(p).ok();
   parse_contract_clauses(p).ok();
-  parse_function_body(p);
+  if p.at(T![=]) {
+    let body = p.start();
+    let eq_range = p.cur_range();
+    p.bump(T![=]);
+    if parse_binary(p, 2).is_absent() {
+      p.error(
+        p.err_builder("expected an expression after `=`", eq_range)
+          .with_hint("add the expression on the same line as the `=`"),
+      );
+    }
+    body.complete(p, TOGI_EXPRESSION_BODY);
+  } else {
+    parse_function_body(p);
+  }
   m.complete(p, TOGI_CLOSURE_EXPRESSION)
 }
 
@@ -1130,7 +1280,7 @@ fn parse_prefix_habit(p: &mut TogiParser, word: &str, suffix: &str) -> Completed
   let keyword_range = p.cur_range();
   p.bump_any();
   let operand_start = p.cur_range().start();
-  let operand_end = match parse_unary(p) {
+  let operand_end = match parse_unary(p, 0) {
     Present(operand) => operand.range(p).end(),
     Absent => {
       p.error(expected_node("expression", p.cur_range(), p));
@@ -1557,18 +1707,16 @@ fn parse_match_arm(p: &mut TogiParser) -> ParsedSyntax {
 }
 
 /// The body after `=>`: `{` starts a block, anything else is an expression,
-/// so a record value is written `({ … })`. A body that starts on the next
-/// line is not this arm's body at all — it is the next arm, whose pattern it
-/// would otherwise swallow — so a missing body is reported at the `=>` and
-/// nothing is consumed.
+/// so a record value is written `({ … })`. A line ending in `=>` continues
+/// on the next line, like a line ending in `=` (ADR-0008): the body may
+/// start there. The one exception is a missing body, where the next line
+/// starts the next arm (`pattern => …`): that is reported at the `=>` and
+/// nothing is consumed, so the next arm still parses as an arm.
 pub(super) fn parse_arm_body(p: &mut TogiParser, arrow_range: TextRange) {
-  if p.has_preceding_line_break() {
+  if p.has_preceding_line_break() && next_line_starts_arm(p) {
     p.error(
       p.err_builder("expected an expression after `=>`", arrow_range)
-        .with_hint(
-          "the arm body must start on the same line as the `=>` (a record value \
-         is written `({ … })`)",
-        ),
+        .with_hint("add the arm body after the `=>` (a record value is written `({ … })`)"),
     );
   } else if p.at(T!['{']) && at_record_start(p) {
     // `=> { value: v }`: a `{` after `=>` starts a block, so a body that
@@ -1598,6 +1746,37 @@ pub(super) fn parse_arm_body(p: &mut TogiParser, arrow_range: TextRange) {
   } else {
     parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
   }
+}
+
+/// Whether the line at the cursor (just after a `=>` at a line end) starts
+/// another arm: a `=>` at bracket depth zero within the next few tokens,
+/// before a comma or the closing `}`. A body expression on that line has no
+/// top-level `=>`, so it is not mistaken for an arm.
+fn next_line_starts_arm(p: &mut TogiParser) -> bool {
+  let mut depth = 0_i32;
+  for index in 0 .. 32 {
+    let (kind, line_break) = p.lookahead_with_line_break(index);
+    // The scan stays on the line the body would start on: a token after a
+    // further line break belongs to a later arm, not to this line's shape.
+    if index > 0 && line_break && depth == 0 {
+      return false;
+    }
+    match kind {
+      T!['('] | T!['['] | T!['{'] => depth += 1,
+      T![')'] | T![']'] => depth -= 1,
+      T!['}'] => {
+        if depth == 0 {
+          return true;
+        }
+        depth -= 1;
+      },
+      T![=>] if depth == 0 => return true,
+      T![,] if depth == 0 => return false,
+      EOF => return true,
+      _ => {},
+    }
+  }
+  false
 }
 
 /// Whether the `{` at the cursor opens record fields (`name: value`)

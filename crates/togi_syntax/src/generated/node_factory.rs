@@ -198,6 +198,12 @@ pub fn togi_boolean_literal_expression(value_token: SyntaxToken) -> TogiBooleanL
     [Some(SyntaxElement::Token(value_token))],
   ))
 }
+pub fn togi_break_expression(break_token: SyntaxToken) -> TogiBreakExpression {
+  TogiBreakExpression::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_BREAK_EXPRESSION,
+    [Some(SyntaxElement::Token(break_token))],
+  ))
+}
 pub fn togi_break_statement(break_token: SyntaxToken) -> TogiBreakStatement {
   TogiBreakStatement::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_BREAK_STATEMENT,
@@ -301,6 +307,12 @@ impl TogiClosureExpressionBuilder {
       ],
     ))
   }
+}
+pub fn togi_continue_expression(continue_token: SyntaxToken) -> TogiContinueExpression {
+  TogiContinueExpression::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_CONTINUE_EXPRESSION,
+    [Some(SyntaxElement::Token(continue_token))],
+  ))
 }
 pub fn togi_continue_statement(continue_token: SyntaxToken) -> TogiContinueStatement {
   TogiContinueStatement::unwrap_cast(SyntaxNode::new_detached(
@@ -2334,6 +2346,34 @@ impl TogiReturnClauseBuilder {
         Some(SyntaxElement::Token(self.fat_arrow_token)),
         Some(SyntaxElement::Node(self.body.into_syntax())),
         self.comma_token.map(|token| SyntaxElement::Token(token)),
+      ],
+    ))
+  }
+}
+pub fn togi_return_expression(return_token: SyntaxToken) -> TogiReturnExpressionBuilder {
+  TogiReturnExpressionBuilder {
+    return_token,
+    value: None,
+  }
+}
+pub struct TogiReturnExpressionBuilder {
+  return_token: SyntaxToken,
+  value: Option<AnyTogiExpression>,
+}
+impl TogiReturnExpressionBuilder {
+  pub fn with_value(mut self, value: AnyTogiExpression) -> Self {
+    self.value = Some(value);
+    self
+  }
+
+  pub fn build(self) -> TogiReturnExpression {
+    TogiReturnExpression::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_RETURN_EXPRESSION,
+      [
+        Some(SyntaxElement::Token(self.return_token)),
+        self
+          .value
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
       ],
     ))
   }

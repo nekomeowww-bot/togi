@@ -1,0 +1,244 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "// The second syntax review's language adjustments (ADR-0008, 0013, 0021,\n// 0023): `Never` expressions as arm/`=` bodies, a line ending in `=>`, a\n// closure body ending before `|>`, `**`, `panic`/`unreachable`, constructor\n// punning, the struct update, the `value` key, and JS-global variant names.\n\n// `return` as an arm body; a body may also start on the line after `=>`.\nfn classify(result) {\n  match result {\n    Ok(value) =>\n      value + 1\n    Err(error) => return 'err {error}'\n  }\n}\nconsole.log(classify(Ok(41)))\nconsole.log(classify(Err('bad')))\n\n// `break`/`continue` as arm bodies.\nfn total(ns) {\n  let mut sum = 0\n  for n in ns {\n    match n {\n      0 => continue\n      99 => break\n      _ => { sum = sum + n }\n    }\n  }\n  sum\n}\nconsole.log(total([1, 0, 2, 99, 3]))\n\n// An `= expr` closure body ends before `|>`: the second pipe applies to\n// the first closure's result.\nconsole.log(1 |> fn(a) = a + 1 |> fn(b) = b * 10)\n\n// `**` is right-associative, binds tighter than `*`, and takes a unary\n// right operand; a unary left operand needs parentheses.\nconsole.log(2 ** 3 ** 2)\nconsole.log(2 * 3 ** 2)\nconsole.log((-2) ** 2)\nconsole.log(2 ** -1)\n\n// Constructor punning: a bare name matching a field is that field.\nstruct Config(host: String, port: Number, debug: Bool)\nlet host = 'localhost'\nlet port = 8080\nlet debug = true\nlet cfg = Config(debug, host, port)\nconsole.log(JSON.stringify(cfg))\n\n// Struct update: spread a struct value and override fields.\nstruct Point(x: Number, y: Number)\nlet p = Point(x: 1, y: 2)\nlet moved = Point(...p, x: 5)\nconsole.log(JSON.stringify(moved))\nconsole.log(JSON.stringify(p))\n\n// An unnamed single field of a variant is stored under `value`.\nenum ConfigError {\n  Parse(String),\n  Other,\n}\nlet err = Parse('bad json')\nconsole.log(JSON.stringify(err))\nlet msg = match err {\n  Parse(text) => text\n  _ => 'other'\n}\nconsole.log(msg)\n\n// A bare variant named like a JS global is the global in value position;\n// the variant is written qualified. In a pattern it is still the variant.\nenum Event {\n  Error(String),\n  Reset,\n}\nlet problem = new Error('boom')\nconsole.log(problem.message)\nlet event = Event::Error('evt boom')\nconsole.log(JSON.stringify(event))\nlet label = match event {\n  Error(text) => 'event {text}'\n  Reset => 'reset'\n}\nconsole.log(label)\n\n// `panic`/`unreachable` throw an `Error` inline (no helper).\nfn fail(flag) {\n  if flag {\n    panic('kaboom')\n  }\n  'fine'\n}\nconsole.log(fail(false))\nlet caught = fail(true).try\nconsole.log(caught.ok)\nconsole.log(caught.error.message)\n\nfn impossible(x) = unreachable('no x')\nlet safe = impossible(3).try\nconsole.log(safe.ok)\nconsole.log(safe.error.message)\n\n// Pointless but legal: `return` as an `= expr` body.\nfn pointless(x) = return x\nconsole.log(pointless(7))\nlet early = fn(x) = return x\nconsole.log(early(8))\n\n// `panic` in a `let` initializer flattens to a throw statement.\nfn explode() {\n  let x = panic('letter')\n  x\n}\nlet caughtLetter = explode().try\nconsole.log(caughtLetter.ok)\nconsole.log(caughtLetter.error.message)\n\n// `unreachable()` with no message throws `Error('unreachable')`.\nfn nowhere() = unreachable()\nlet caughtNowhere = nowhere().try\nconsole.log(caughtNowhere.ok)\nconsole.log(caughtNowhere.error.message)\n\n// A spread base need not be provably the same struct: it still spreads.\nlet fromRecord = Point(...{ x: 1, y: 2 }, x: 9)\nconsole.log(JSON.stringify(fromRecord))\n"
+input_file: crates/togi_codegen/tests/fixtures/run/language_adjustments.tg
+---
+## JavaScript
+
+function classify(result) {
+  let _t0;
+  const _t1 = result;
+  if (typeof _t1 === 'object' && _t1 != null && _t1.ok === true) {
+    const value = _t1.value;
+    _t0 = value + 1;
+  } else if (typeof _t1 === 'object' && _t1 != null && _t1.ok === false) {
+    const error = _t1.error;
+    return `err ${error}`;
+  } else {
+    throw new Error('non-exhaustive match');
+  }
+  return _t0;
+}
+console.log(classify({
+  ok: true,
+  value: 41
+}));
+console.log(classify({
+  ok: false,
+  error: 'bad'
+}));
+function total(ns) {
+  let sum = 0;
+  for (const n of ns) {
+    const _t2 = n;
+    if (_t2 === 0) {
+      continue;
+    } else if (_t2 === 99) {
+      break;
+    } else {
+      sum = sum + n;
+    }
+  }
+  return sum;
+}
+console.log(total([
+  1,
+  0,
+  2,
+  99,
+  3
+]));
+console.log(((b) => b * 10)(((a) => a + 1)(1)));
+console.log(2 ** 3 ** 2);
+console.log(2 * 3 ** 2);
+console.log((-2) ** 2);
+console.log(2 ** -1);
+const host = 'localhost';
+const port = 8080;
+const debug = true;
+const cfg = {
+  host,
+  port,
+  debug
+};
+console.log(JSON.stringify(cfg));
+const p = {
+  x: 1,
+  y: 2
+};
+const moved = {
+  ...p,
+  x: 5
+};
+console.log(JSON.stringify(moved));
+console.log(JSON.stringify(p));
+const err = {
+  type: 'Parse',
+  value: 'bad json'
+};
+console.log(JSON.stringify(err));
+let _t3;
+const _t4 = err;
+if (typeof _t4 === 'object' && _t4 != null && _t4.type === 'Parse') {
+  const text = _t4.value;
+  _t3 = text;
+} else {
+  _t3 = 'other';
+}
+const msg = _t3;
+console.log(msg);
+const problem = new Error('boom');
+console.log(problem.message);
+const event = {
+  type: 'Error',
+  value: 'evt boom'
+};
+console.log(JSON.stringify(event));
+let _t5;
+const _t6 = event;
+if (typeof _t6 === 'object' && _t6 != null && _t6.type === 'Error') {
+  const text = _t6.value;
+  _t5 = `event ${text}`;
+} else if (_t6 === 'Reset') {
+  _t5 = 'reset';
+} else {
+  throw new Error('non-exhaustive match');
+}
+const label = _t5;
+console.log(label);
+function fail(flag) {
+  if (flag) {
+    throw new Error('kaboom');
+  }
+  return 'fine';
+}
+console.log(fail(false));
+let _t7;
+try {
+  _t7 = {
+    ok: true,
+    value: fail(true)
+  };
+} catch (_t8) {
+  _t7 = {
+    ok: false,
+    error: _t8
+  };
+}
+const caught = _t7;
+console.log(caught.ok);
+console.log(caught.error.message);
+function impossible(x) {
+  throw new Error('no x');
+}
+let _t9;
+try {
+  _t9 = {
+    ok: true,
+    value: impossible(3)
+  };
+} catch (_t10) {
+  _t9 = {
+    ok: false,
+    error: _t10
+  };
+}
+const safe = _t9;
+console.log(safe.ok);
+console.log(safe.error.message);
+function pointless(x) {
+  return x;
+}
+console.log(pointless(7));
+const early = (x) => {
+  return x;
+};
+console.log(early(8));
+function explode() {
+  let _t11;
+  throw new Error('letter');
+  const x = _t11;
+  return x;
+}
+let _t12;
+try {
+  _t12 = {
+    ok: true,
+    value: explode()
+  };
+} catch (_t13) {
+  _t12 = {
+    ok: false,
+    error: _t13
+  };
+}
+const caughtLetter = _t12;
+console.log(caughtLetter.ok);
+console.log(caughtLetter.error.message);
+function nowhere() {
+  throw new Error('unreachable');
+}
+let _t14;
+try {
+  _t14 = {
+    ok: true,
+    value: nowhere()
+  };
+} catch (_t15) {
+  _t14 = {
+    ok: false,
+    error: _t15
+  };
+}
+const caughtNowhere = _t14;
+console.log(caughtNowhere.ok);
+console.log(caughtNowhere.error.message);
+const fromRecord = {
+  ...{
+    x: 1,
+    y: 2
+  },
+  x: 9
+};
+console.log(JSON.stringify(fromRecord));
+//# sourceMappingURL=language_adjustments.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+42
+err bad
+3
+20
+512
+18
+4
+0.5
+{"host":"localhost","port":8080,"debug":true}
+{"x":5,"y":2}
+{"x":1,"y":2}
+{"type":"Parse","value":"bad json"}
+bad json
+boom
+{"type":"Error","value":"evt boom"}
+event evt boom
+fine
+false
+kaboom
+false
+no x
+7
+8
+false
+letter
+false
+unreachable
+{"x":9,"y":2}
+```
+
+stderr:
+```
+```

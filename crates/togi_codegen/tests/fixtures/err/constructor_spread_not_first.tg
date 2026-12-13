@@ -1,0 +1,4 @@
+struct Point(x: Number, y: Number)
+
+let p = Point(x: 1, y: 2)
+let moved = Point(x: 9, ...p)

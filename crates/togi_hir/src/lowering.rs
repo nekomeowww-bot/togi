@@ -2581,6 +2581,9 @@ impl BodyBuilder {
         Some(inner) => self.lower_expr(&inner),
         None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
       },
+      AnyTogiExpression::TogiReturnExpression(_)
+      | AnyTogiExpression::TogiBreakExpression(_)
+      | AnyTogiExpression::TogiContinueExpression(_) => self.lower_never_expr(expr, range),
       AnyTogiExpression::TogiBinaryExpression(binary) => self.lower_binary(binary, range),
       AnyTogiExpression::TogiUnaryExpression(unary) => self.lower_unary(unary, range),
       AnyTogiExpression::TogiArrayExpression(array) => self.lower_array(array, range),
@@ -2683,6 +2686,27 @@ impl BodyBuilder {
       AnyTogiExpression::TogiCastExpression(cast) => match cast.argument().ok() {
         Some(argument) => self.lower_expr(&argument),
         None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
+      },
+      _ => self.unsupported_expr("bogus expressions".to_owned(), range, true),
+    }
+  }
+
+  /// `return`/`break`/`continue` as `Never` expressions, with the same
+  /// context checks as the statement forms.
+  fn lower_never_expr(&mut self, expr: &AnyTogiExpression, range: TextRange) -> ExprId {
+    match expr {
+      AnyTogiExpression::TogiReturnExpression(ret) => {
+        self.check_in_function(range);
+        let value = ret.value().map(|inner| self.lower_expr(&inner));
+        self.push_expr(Expr::Return(value), range)
+      },
+      AnyTogiExpression::TogiBreakExpression(_) => {
+        self.check_in_loop(range, "break");
+        self.push_expr(Expr::Break, range)
+      },
+      AnyTogiExpression::TogiContinueExpression(_) => {
+        self.check_in_loop(range, "continue");
+        self.push_expr(Expr::Continue, range)
       },
       _ => self.unsupported_expr("bogus expressions".to_owned(), range, true),
     }
@@ -2879,14 +2903,15 @@ fn binary_op(text: &str) -> Option<BinaryOp> {
     "+" => BinaryOp::Add,
     "-" => BinaryOp::Subtract,
     "*" => BinaryOp::Multiply,
+    "**" => BinaryOp::Power,
     "/" => BinaryOp::Divide,
     "%" => BinaryOp::Remainder,
     "<" => BinaryOp::LessThan,
     ">" => BinaryOp::GreaterThan,
     "<=" => BinaryOp::LessOrEqual,
     ">=" => BinaryOp::GreaterOrEqual,
-    "==" => BinaryOp::Equal,
-    "!=" => BinaryOp::NotEqual,
+    "==" | "===" => BinaryOp::Equal,
+    "!=" | "!==" => BinaryOp::NotEqual,
     "&&" => BinaryOp::And,
     "||" => BinaryOp::Or,
     _ => return None,
@@ -3356,6 +3381,9 @@ const fn expr_label(expr: &AnyTogiExpression) -> &'static str {
     | AnyTogiExpression::TogiDoExpression(_)
     | AnyTogiExpression::TogiSpreadExpression(_)
     | AnyTogiExpression::TogiUnaryExpression(_)
+    | AnyTogiExpression::TogiBreakExpression(_)
+    | AnyTogiExpression::TogiContinueExpression(_)
+    | AnyTogiExpression::TogiReturnExpression(_)
     | AnyTogiExpression::TogiUnsafeExpression(_) => "bogus expressions",
   }
 }

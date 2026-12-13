@@ -471,6 +471,11 @@ fn meaning_fix_diagnostics_carry_machine_applicable_fixes() {
     &["togi/positional-after-named"],
     "P(y: 1, x: 2)",
   );
+  check(
+    "new_constructor.tg",
+    &["togi/new-constructor"],
+    "let id = UserId('u-1')",
+  );
 
   // The extensionless import lives in a package directory: the fix adds
   // `.tg` (the file that exists beside `main.tg`), and the rebuilt

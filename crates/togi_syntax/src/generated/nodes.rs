@@ -603,6 +603,43 @@ pub struct TogiBooleanLiteralExpressionFields {
   pub value: SyntaxResult<SyntaxToken>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiBreakExpression {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiBreakExpression {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiBreakExpressionFields {
+    TogiBreakExpressionFields {
+      break_token: self.break_token(),
+    }
+  }
+
+  pub fn break_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+}
+impl Serialize for TogiBreakExpression {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiBreakExpressionFields {
+  pub break_token: SyntaxResult<SyntaxToken>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiBreakStatement {
   pub(crate) syntax: SyntaxNode,
 }
@@ -846,6 +883,43 @@ pub struct TogiClosureExpressionFields {
   pub effects: Option<TogiEffectRow>,
   pub contracts: Option<TogiContractClauses>,
   pub body: SyntaxResult<AnyTogiFunctionBody>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiContinueExpression {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiContinueExpression {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiContinueExpressionFields {
+    TogiContinueExpressionFields {
+      continue_token: self.continue_token(),
+    }
+  }
+
+  pub fn continue_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+}
+impl Serialize for TogiContinueExpression {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiContinueExpressionFields {
+  pub continue_token: SyntaxResult<SyntaxToken>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiContinueStatement {
@@ -5410,6 +5484,49 @@ pub struct TogiReturnClauseFields {
   pub comma_token: Option<SyntaxToken>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiReturnExpression {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiReturnExpression {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiReturnExpressionFields {
+    TogiReturnExpressionFields {
+      return_token: self.return_token(),
+      value: self.value(),
+    }
+  }
+
+  pub fn return_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn value(&self) -> Option<AnyTogiExpression> {
+    support::node(&self.syntax, 1usize)
+  }
+}
+impl Serialize for TogiReturnExpression {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiReturnExpressionFields {
+  pub return_token: SyntaxResult<SyntaxToken>,
+  pub value: Option<AnyTogiExpression>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiReturnStatement {
   pub(crate) syntax: SyntaxNode,
 }
@@ -6868,9 +6985,11 @@ pub enum AnyTogiExpression {
   TogiBinaryExpression(TogiBinaryExpression),
   TogiBogusExpression(TogiBogusExpression),
   TogiBooleanLiteralExpression(TogiBooleanLiteralExpression),
+  TogiBreakExpression(TogiBreakExpression),
   TogiCallExpression(TogiCallExpression),
   TogiCastExpression(TogiCastExpression),
   TogiClosureExpression(TogiClosureExpression),
+  TogiContinueExpression(TogiContinueExpression),
   TogiDoExpression(TogiDoExpression),
   TogiHandleExpression(TogiHandleExpression),
   TogiIfExpression(TogiIfExpression),
@@ -6889,6 +7008,7 @@ pub enum AnyTogiExpression {
   TogiPropagateExpression(TogiPropagateExpression),
   TogiRangeExpression(TogiRangeExpression),
   TogiRecordExpression(TogiRecordExpression),
+  TogiReturnExpression(TogiReturnExpression),
   TogiSpreadExpression(TogiSpreadExpression),
   TogiStringLiteralExpression(TogiStringLiteralExpression),
   TogiTemplateExpression(TogiTemplateExpression),
@@ -6933,6 +7053,13 @@ impl AnyTogiExpression {
     }
   }
 
+  pub fn as_togi_break_expression(&self) -> Option<&TogiBreakExpression> {
+    match &self {
+      AnyTogiExpression::TogiBreakExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
   pub fn as_togi_call_expression(&self) -> Option<&TogiCallExpression> {
     match &self {
       AnyTogiExpression::TogiCallExpression(item) => Some(item),
@@ -6950,6 +7077,13 @@ impl AnyTogiExpression {
   pub fn as_togi_closure_expression(&self) -> Option<&TogiClosureExpression> {
     match &self {
       AnyTogiExpression::TogiClosureExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_continue_expression(&self) -> Option<&TogiContinueExpression> {
+    match &self {
+      AnyTogiExpression::TogiContinueExpression(item) => Some(item),
       _ => None,
     }
   }
@@ -7078,6 +7212,13 @@ impl AnyTogiExpression {
   pub fn as_togi_record_expression(&self) -> Option<&TogiRecordExpression> {
     match &self {
       AnyTogiExpression::TogiRecordExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_return_expression(&self) -> Option<&TogiReturnExpression> {
+    match &self {
+      AnyTogiExpression::TogiReturnExpression(item) => Some(item),
       _ => None,
     }
   }
@@ -8495,6 +8636,52 @@ impl From<TogiBooleanLiteralExpression> for SyntaxElement {
     n.syntax.into()
   }
 }
+impl AstNode for TogiBreakExpression {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_BREAK_EXPRESSION as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_BREAK_EXPRESSION
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiBreakExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiBreakExpression")
+      .field(
+        "break_token",
+        &support::DebugSyntaxResult(self.break_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiBreakExpression> for SyntaxNode {
+  fn from(n: TogiBreakExpression) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiBreakExpression> for SyntaxElement {
+  fn from(n: TogiBreakExpression) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
 impl AstNode for TogiBreakStatement {
   type Language = Language;
 
@@ -8732,6 +8919,52 @@ impl From<TogiClosureExpression> for SyntaxNode {
 }
 impl From<TogiClosureExpression> for SyntaxElement {
   fn from(n: TogiClosureExpression) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiContinueExpression {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_CONTINUE_EXPRESSION as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_CONTINUE_EXPRESSION
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiContinueExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiContinueExpression")
+      .field(
+        "continue_token",
+        &support::DebugSyntaxResult(self.continue_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiContinueExpression> for SyntaxNode {
+  fn from(n: TogiContinueExpression) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiContinueExpression> for SyntaxElement {
+  fn from(n: TogiContinueExpression) -> SyntaxElement {
     n.syntax.into()
   }
 }
@@ -13270,6 +13503,53 @@ impl From<TogiReturnClause> for SyntaxElement {
     n.syntax.into()
   }
 }
+impl AstNode for TogiReturnExpression {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_RETURN_EXPRESSION as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_RETURN_EXPRESSION
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiReturnExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiReturnExpression")
+      .field(
+        "return_token",
+        &support::DebugSyntaxResult(self.return_token()),
+      )
+      .field("value", &support::DebugOptionalElement(self.value()))
+      .finish()
+  }
+}
+impl From<TogiReturnExpression> for SyntaxNode {
+  fn from(n: TogiReturnExpression) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiReturnExpression> for SyntaxElement {
+  fn from(n: TogiReturnExpression) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
 impl AstNode for TogiReturnStatement {
   type Language = Language;
 
@@ -15176,6 +15456,11 @@ impl From<TogiBooleanLiteralExpression> for AnyTogiExpression {
     AnyTogiExpression::TogiBooleanLiteralExpression(node)
   }
 }
+impl From<TogiBreakExpression> for AnyTogiExpression {
+  fn from(node: TogiBreakExpression) -> AnyTogiExpression {
+    AnyTogiExpression::TogiBreakExpression(node)
+  }
+}
 impl From<TogiCallExpression> for AnyTogiExpression {
   fn from(node: TogiCallExpression) -> AnyTogiExpression {
     AnyTogiExpression::TogiCallExpression(node)
@@ -15189,6 +15474,11 @@ impl From<TogiCastExpression> for AnyTogiExpression {
 impl From<TogiClosureExpression> for AnyTogiExpression {
   fn from(node: TogiClosureExpression) -> AnyTogiExpression {
     AnyTogiExpression::TogiClosureExpression(node)
+  }
+}
+impl From<TogiContinueExpression> for AnyTogiExpression {
+  fn from(node: TogiContinueExpression) -> AnyTogiExpression {
+    AnyTogiExpression::TogiContinueExpression(node)
   }
 }
 impl From<TogiDoExpression> for AnyTogiExpression {
@@ -15281,6 +15571,11 @@ impl From<TogiRecordExpression> for AnyTogiExpression {
     AnyTogiExpression::TogiRecordExpression(node)
   }
 }
+impl From<TogiReturnExpression> for AnyTogiExpression {
+  fn from(node: TogiReturnExpression) -> AnyTogiExpression {
+    AnyTogiExpression::TogiReturnExpression(node)
+  }
+}
 impl From<TogiSpreadExpression> for AnyTogiExpression {
   fn from(node: TogiSpreadExpression) -> AnyTogiExpression {
     AnyTogiExpression::TogiSpreadExpression(node)
@@ -15324,9 +15619,11 @@ impl AstNode for AnyTogiExpression {
     .union(TogiBinaryExpression::KIND_SET)
     .union(TogiBogusExpression::KIND_SET)
     .union(TogiBooleanLiteralExpression::KIND_SET)
+    .union(TogiBreakExpression::KIND_SET)
     .union(TogiCallExpression::KIND_SET)
     .union(TogiCastExpression::KIND_SET)
     .union(TogiClosureExpression::KIND_SET)
+    .union(TogiContinueExpression::KIND_SET)
     .union(TogiDoExpression::KIND_SET)
     .union(TogiHandleExpression::KIND_SET)
     .union(TogiIfExpression::KIND_SET)
@@ -15345,6 +15642,7 @@ impl AstNode for AnyTogiExpression {
     .union(TogiPropagateExpression::KIND_SET)
     .union(TogiRangeExpression::KIND_SET)
     .union(TogiRecordExpression::KIND_SET)
+    .union(TogiReturnExpression::KIND_SET)
     .union(TogiSpreadExpression::KIND_SET)
     .union(TogiStringLiteralExpression::KIND_SET)
     .union(TogiTemplateExpression::KIND_SET)
@@ -15361,9 +15659,11 @@ impl AstNode for AnyTogiExpression {
         | TOGI_BINARY_EXPRESSION
         | TOGI_BOGUS_EXPRESSION
         | TOGI_BOOLEAN_LITERAL_EXPRESSION
+        | TOGI_BREAK_EXPRESSION
         | TOGI_CALL_EXPRESSION
         | TOGI_CAST_EXPRESSION
         | TOGI_CLOSURE_EXPRESSION
+        | TOGI_CONTINUE_EXPRESSION
         | TOGI_DO_EXPRESSION
         | TOGI_HANDLE_EXPRESSION
         | TOGI_IF_EXPRESSION
@@ -15382,6 +15682,7 @@ impl AstNode for AnyTogiExpression {
         | TOGI_PROPAGATE_EXPRESSION
         | TOGI_RANGE_EXPRESSION
         | TOGI_RECORD_EXPRESSION
+        | TOGI_RETURN_EXPRESSION
         | TOGI_SPREAD_EXPRESSION
         | TOGI_STRING_LITERAL_EXPRESSION
         | TOGI_TEMPLATE_EXPRESSION
@@ -15404,10 +15705,14 @@ impl AstNode for AnyTogiExpression {
         AnyTogiExpression::TogiBogusExpression(TogiBogusExpression { syntax }),
       TOGI_BOOLEAN_LITERAL_EXPRESSION =>
         AnyTogiExpression::TogiBooleanLiteralExpression(TogiBooleanLiteralExpression { syntax }),
+      TOGI_BREAK_EXPRESSION =>
+        AnyTogiExpression::TogiBreakExpression(TogiBreakExpression { syntax }),
       TOGI_CALL_EXPRESSION => AnyTogiExpression::TogiCallExpression(TogiCallExpression { syntax }),
       TOGI_CAST_EXPRESSION => AnyTogiExpression::TogiCastExpression(TogiCastExpression { syntax }),
       TOGI_CLOSURE_EXPRESSION =>
         AnyTogiExpression::TogiClosureExpression(TogiClosureExpression { syntax }),
+      TOGI_CONTINUE_EXPRESSION =>
+        AnyTogiExpression::TogiContinueExpression(TogiContinueExpression { syntax }),
       TOGI_DO_EXPRESSION => AnyTogiExpression::TogiDoExpression(TogiDoExpression { syntax }),
       TOGI_HANDLE_EXPRESSION =>
         AnyTogiExpression::TogiHandleExpression(TogiHandleExpression { syntax }),
@@ -15441,6 +15746,8 @@ impl AstNode for AnyTogiExpression {
         AnyTogiExpression::TogiRangeExpression(TogiRangeExpression { syntax }),
       TOGI_RECORD_EXPRESSION =>
         AnyTogiExpression::TogiRecordExpression(TogiRecordExpression { syntax }),
+      TOGI_RETURN_EXPRESSION =>
+        AnyTogiExpression::TogiReturnExpression(TogiReturnExpression { syntax }),
       TOGI_SPREAD_EXPRESSION =>
         AnyTogiExpression::TogiSpreadExpression(TogiSpreadExpression { syntax }),
       TOGI_STRING_LITERAL_EXPRESSION =>
@@ -15466,9 +15773,11 @@ impl AstNode for AnyTogiExpression {
       AnyTogiExpression::TogiBinaryExpression(it) => &it.syntax,
       AnyTogiExpression::TogiBogusExpression(it) => &it.syntax,
       AnyTogiExpression::TogiBooleanLiteralExpression(it) => &it.syntax,
+      AnyTogiExpression::TogiBreakExpression(it) => &it.syntax,
       AnyTogiExpression::TogiCallExpression(it) => &it.syntax,
       AnyTogiExpression::TogiCastExpression(it) => &it.syntax,
       AnyTogiExpression::TogiClosureExpression(it) => &it.syntax,
+      AnyTogiExpression::TogiContinueExpression(it) => &it.syntax,
       AnyTogiExpression::TogiDoExpression(it) => &it.syntax,
       AnyTogiExpression::TogiHandleExpression(it) => &it.syntax,
       AnyTogiExpression::TogiIfExpression(it) => &it.syntax,
@@ -15487,6 +15796,7 @@ impl AstNode for AnyTogiExpression {
       AnyTogiExpression::TogiPropagateExpression(it) => &it.syntax,
       AnyTogiExpression::TogiRangeExpression(it) => &it.syntax,
       AnyTogiExpression::TogiRecordExpression(it) => &it.syntax,
+      AnyTogiExpression::TogiReturnExpression(it) => &it.syntax,
       AnyTogiExpression::TogiSpreadExpression(it) => &it.syntax,
       AnyTogiExpression::TogiStringLiteralExpression(it) => &it.syntax,
       AnyTogiExpression::TogiTemplateExpression(it) => &it.syntax,
@@ -15504,9 +15814,11 @@ impl AstNode for AnyTogiExpression {
       AnyTogiExpression::TogiBinaryExpression(it) => it.syntax,
       AnyTogiExpression::TogiBogusExpression(it) => it.syntax,
       AnyTogiExpression::TogiBooleanLiteralExpression(it) => it.syntax,
+      AnyTogiExpression::TogiBreakExpression(it) => it.syntax,
       AnyTogiExpression::TogiCallExpression(it) => it.syntax,
       AnyTogiExpression::TogiCastExpression(it) => it.syntax,
       AnyTogiExpression::TogiClosureExpression(it) => it.syntax,
+      AnyTogiExpression::TogiContinueExpression(it) => it.syntax,
       AnyTogiExpression::TogiDoExpression(it) => it.syntax,
       AnyTogiExpression::TogiHandleExpression(it) => it.syntax,
       AnyTogiExpression::TogiIfExpression(it) => it.syntax,
@@ -15525,6 +15837,7 @@ impl AstNode for AnyTogiExpression {
       AnyTogiExpression::TogiPropagateExpression(it) => it.syntax,
       AnyTogiExpression::TogiRangeExpression(it) => it.syntax,
       AnyTogiExpression::TogiRecordExpression(it) => it.syntax,
+      AnyTogiExpression::TogiReturnExpression(it) => it.syntax,
       AnyTogiExpression::TogiSpreadExpression(it) => it.syntax,
       AnyTogiExpression::TogiStringLiteralExpression(it) => it.syntax,
       AnyTogiExpression::TogiTemplateExpression(it) => it.syntax,
@@ -15543,9 +15856,11 @@ impl std::fmt::Debug for AnyTogiExpression {
       AnyTogiExpression::TogiBinaryExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiBogusExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiBooleanLiteralExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiExpression::TogiBreakExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiCallExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiCastExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiClosureExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiExpression::TogiContinueExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiDoExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiHandleExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiIfExpression(it) => std::fmt::Debug::fmt(it, f),
@@ -15564,6 +15879,7 @@ impl std::fmt::Debug for AnyTogiExpression {
       AnyTogiExpression::TogiPropagateExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiRangeExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiRecordExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiExpression::TogiReturnExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiSpreadExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiStringLiteralExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiTemplateExpression(it) => std::fmt::Debug::fmt(it, f),
@@ -15582,9 +15898,11 @@ impl From<AnyTogiExpression> for SyntaxNode {
       AnyTogiExpression::TogiBinaryExpression(it) => it.into(),
       AnyTogiExpression::TogiBogusExpression(it) => it.into(),
       AnyTogiExpression::TogiBooleanLiteralExpression(it) => it.into(),
+      AnyTogiExpression::TogiBreakExpression(it) => it.into(),
       AnyTogiExpression::TogiCallExpression(it) => it.into(),
       AnyTogiExpression::TogiCastExpression(it) => it.into(),
       AnyTogiExpression::TogiClosureExpression(it) => it.into(),
+      AnyTogiExpression::TogiContinueExpression(it) => it.into(),
       AnyTogiExpression::TogiDoExpression(it) => it.into(),
       AnyTogiExpression::TogiHandleExpression(it) => it.into(),
       AnyTogiExpression::TogiIfExpression(it) => it.into(),
@@ -15603,6 +15921,7 @@ impl From<AnyTogiExpression> for SyntaxNode {
       AnyTogiExpression::TogiPropagateExpression(it) => it.into(),
       AnyTogiExpression::TogiRangeExpression(it) => it.into(),
       AnyTogiExpression::TogiRecordExpression(it) => it.into(),
+      AnyTogiExpression::TogiReturnExpression(it) => it.into(),
       AnyTogiExpression::TogiSpreadExpression(it) => it.into(),
       AnyTogiExpression::TogiStringLiteralExpression(it) => it.into(),
       AnyTogiExpression::TogiTemplateExpression(it) => it.into(),
@@ -17705,6 +18024,11 @@ impl std::fmt::Display for TogiBooleanLiteralExpression {
     std::fmt::Display::fmt(self.syntax(), f)
   }
 }
+impl std::fmt::Display for TogiBreakExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
 impl std::fmt::Display for TogiBreakStatement {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
@@ -17726,6 +18050,11 @@ impl std::fmt::Display for TogiCastExpression {
   }
 }
 impl std::fmt::Display for TogiClosureExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiContinueExpression {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
   }
@@ -18186,6 +18515,11 @@ impl std::fmt::Display for TogiRestPattern {
   }
 }
 impl std::fmt::Display for TogiReturnClause {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiReturnExpression {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
   }

@@ -62,6 +62,10 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiBooleanLiteralExpression::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_BREAK_EXPRESSION => {
+          let $pattern = $crate::TogiBreakExpression::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_BREAK_STATEMENT => {
           let $pattern = $crate::TogiBreakStatement::new_unchecked(node);
           $body
@@ -80,6 +84,10 @@ macro_rules! map_syntax_node {
         },
         $crate::TogiSyntaxKind::TOGI_CLOSURE_EXPRESSION => {
           let $pattern = $crate::TogiClosureExpression::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_CONTINUE_EXPRESSION => {
+          let $pattern = $crate::TogiContinueExpression::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_CONTINUE_STATEMENT => {
@@ -448,6 +456,10 @@ macro_rules! map_syntax_node {
         },
         $crate::TogiSyntaxKind::TOGI_RETURN_CLAUSE => {
           let $pattern = $crate::TogiReturnClause::new_unchecked(node);
+          $body
+        },
+        $crate::TogiSyntaxKind::TOGI_RETURN_EXPRESSION => {
+          let $pattern = $crate::TogiReturnExpression::new_unchecked(node);
           $body
         },
         $crate::TogiSyntaxKind::TOGI_RETURN_STATEMENT => {

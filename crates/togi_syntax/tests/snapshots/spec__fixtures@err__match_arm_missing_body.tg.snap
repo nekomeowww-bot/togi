@@ -67,4 +67,4 @@ match_arm_missing_body.tg:2:5 ━━━━━━━━━━━━━━━━�
     3 │   _ => 'other'
     4 │ }
   
-  i the arm body must start on the same line as the `=>` (a record value is written `({ … })`)
+  i add the arm body after the `=>` (a record value is written `({ … })`)

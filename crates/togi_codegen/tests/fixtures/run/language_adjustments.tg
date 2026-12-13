@@ -1,0 +1,126 @@
+// The second syntax review's language adjustments (ADR-0008, 0013, 0021,
+// 0023): `Never` expressions as arm/`=` bodies, a line ending in `=>`, a
+// closure body ending before `|>`, `**`, `panic`/`unreachable`, constructor
+// punning, the struct update, the `value` key, and JS-global variant names.
+
+// `return` as an arm body; a body may also start on the line after `=>`.
+fn classify(result) {
+  match result {
+    Ok(value) =>
+      value + 1
+    Err(error) => return 'err {error}'
+  }
+}
+console.log(classify(Ok(41)))
+console.log(classify(Err('bad')))
+
+// `break`/`continue` as arm bodies.
+fn total(ns) {
+  let mut sum = 0
+  for n in ns {
+    match n {
+      0 => continue
+      99 => break
+      _ => { sum = sum + n }
+    }
+  }
+  sum
+}
+console.log(total([1, 0, 2, 99, 3]))
+
+// An `= expr` closure body ends before `|>`: the second pipe applies to
+// the first closure's result.
+console.log(1 |> fn(a) = a + 1 |> fn(b) = b * 10)
+
+// `**` is right-associative, binds tighter than `*`, and takes a unary
+// right operand; a unary left operand needs parentheses.
+console.log(2 ** 3 ** 2)
+console.log(2 * 3 ** 2)
+console.log((-2) ** 2)
+console.log(2 ** -1)
+
+// Constructor punning: a bare name matching a field is that field.
+struct Config(host: String, port: Number, debug: Bool)
+let host = 'localhost'
+let port = 8080
+let debug = true
+let cfg = Config(debug, host, port)
+console.log(JSON.stringify(cfg))
+
+// Struct update: spread a struct value and override fields.
+struct Point(x: Number, y: Number)
+let p = Point(x: 1, y: 2)
+let moved = Point(...p, x: 5)
+console.log(JSON.stringify(moved))
+console.log(JSON.stringify(p))
+
+// An unnamed single field of a variant is stored under `value`.
+enum ConfigError {
+  Parse(String),
+  Other,
+}
+let err = Parse('bad json')
+console.log(JSON.stringify(err))
+let msg = match err {
+  Parse(text) => text
+  _ => 'other'
+}
+console.log(msg)
+
+// A bare variant named like a JS global is the global in value position;
+// the variant is written qualified. In a pattern it is still the variant.
+enum Event {
+  Error(String),
+  Reset,
+}
+let problem = new Error('boom')
+console.log(problem.message)
+let event = Event::Error('evt boom')
+console.log(JSON.stringify(event))
+let label = match event {
+  Error(text) => 'event {text}'
+  Reset => 'reset'
+}
+console.log(label)
+
+// `panic`/`unreachable` throw an `Error` inline (no helper).
+fn fail(flag) {
+  if flag {
+    panic('kaboom')
+  }
+  'fine'
+}
+console.log(fail(false))
+let caught = fail(true).try
+console.log(caught.ok)
+console.log(caught.error.message)
+
+fn impossible(x) = unreachable('no x')
+let safe = impossible(3).try
+console.log(safe.ok)
+console.log(safe.error.message)
+
+// Pointless but legal: `return` as an `= expr` body.
+fn pointless(x) = return x
+console.log(pointless(7))
+let early = fn(x) = return x
+console.log(early(8))
+
+// `panic` in a `let` initializer flattens to a throw statement.
+fn explode() {
+  let x = panic('letter')
+  x
+}
+let caughtLetter = explode().try
+console.log(caughtLetter.ok)
+console.log(caughtLetter.error.message)
+
+// `unreachable()` with no message throws `Error('unreachable')`.
+fn nowhere() = unreachable()
+let caughtNowhere = nowhere().try
+console.log(caughtNowhere.ok)
+console.log(caughtNowhere.error.message)
+
+// A spread base need not be provably the same struct: it still spreads.
+let fromRecord = Point(...{ x: 1, y: 2 }, x: 9)
+console.log(JSON.stringify(fromRecord))

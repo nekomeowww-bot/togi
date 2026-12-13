@@ -1,0 +1,8 @@
+struct UserId(String)
+
+enum Event {
+  Error(String),
+}
+
+let id = new UserId('u-1')
+let e = new Event::Error('x')

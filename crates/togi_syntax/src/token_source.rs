@@ -21,7 +21,7 @@ use biome_rowan::{TextRange, TriviaPieceKind};
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
 )]
-use crate::TogiSyntaxKind::{self, EOF, IDENT, JSX_IDENT};
+use crate::TogiSyntaxKind::{self, EOF, IDENT, JSX_IDENT, NEWLINE};
 use crate::lexer::{LexContext, Lexer, LexerCheckpoint, Token, dashed_name_end};
 
 pub struct TogiTokenSource<'source> {
@@ -100,6 +100,37 @@ impl<'source> TogiTokenSource<'source> {
     };
     self.lexer.rewind(checkpoint);
     kind
+  }
+
+  /// Like [`Self::nth`], with whether a line break precedes the token: the
+  /// `n`th non-trivia token after the current one (`0` is the current one,
+  /// whose flag is the token source's own). Lets a lookahead scan stop at
+  /// the end of the line it started on.
+  pub fn nth_with_line_break(&mut self, n: usize) -> (TogiSyntaxKind, bool) {
+    if n == 0 {
+      return (self.current.kind, self.preceding_line_break);
+    }
+    let checkpoint = self.lexer.checkpoint();
+    let mut remaining = n;
+    let mut line_break = false;
+    let result = loop {
+      let token = self.lexer.next_token(LexContext::Regular);
+      if token.kind == NEWLINE {
+        line_break = true;
+      }
+      if TriviaPieceKind::try_from(token.kind).is_err() {
+        remaining -= 1;
+        if remaining == 0 {
+          break (token.kind, line_break);
+        }
+        line_break = false;
+      }
+      if token.kind == EOF {
+        break (EOF, line_break);
+      }
+    };
+    self.lexer.rewind(checkpoint);
+    result
   }
 
   fn usize_range(range: TextRange) -> (usize, usize) {

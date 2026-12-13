@@ -1,0 +1,2 @@
+panic()
+unreachable('one', 'two')

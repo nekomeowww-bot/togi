@@ -1,0 +1,14 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "enum Event {\n  Error(String),\n}\n\nlet e = Event::Error(...'x')\n"
+input_file: crates/togi_codegen/tests/fixtures/err/constructor_spread_variant.tg
+---
+constructor_spread_variant.tg:5:25 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/constructor-spread: `Event::Error` is an enum variant, so a spread cannot update it; spread updates a struct only: `Point(...p, x: 5)`
+  
+    3 │ }
+    4 │ 
+  > 5 │ let e = Event::Error(...'x')
+      │                         ^^^
+    6 │

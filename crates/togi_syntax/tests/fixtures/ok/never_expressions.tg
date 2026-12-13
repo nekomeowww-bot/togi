@@ -1,0 +1,44 @@
+// `return`, `break` and `continue` are `Never` expressions (ADR-0008):
+// they can be a match-arm body or an `= expr` body. A line ending in `=>`
+// continues on the next line, and an `= expr` closure body ends before `|>`.
+
+// A line may end with `=>` and continue on the next line, like `=`.
+fn classify(result) {
+  match result {
+    Ok(value) =>
+      value + 1
+    Err(error) => return Err(error)
+  }
+}
+
+// Pointless but legal: a `Never` expression as an `= expr` body.
+fn early(x) = return x
+
+// `break`/`continue` as arm bodies.
+fn total(ns) {
+  let mut sum = 0
+  for n in ns {
+    match n {
+      0 => continue
+      99 => break
+      _ => { sum = sum + n }
+    }
+  }
+  sum
+}
+
+// An `= expr` closure body ends before `|>`.
+let piped = 1 |> fn(a) = a + 1 |> fn(b) = b * 2
+
+// `**` is right-associative and binds tighter than `*`.
+console.log(2 ** 3 ** 2)
+
+// Handler clause bodies continue after a trailing `=>` too.
+fn run(action) = handle action {
+  abort(reason) =>
+    Err(reason)
+}
+
+// The built-ins (ADR-0013).
+console.log(panic('x'))
+console.log(unreachable())

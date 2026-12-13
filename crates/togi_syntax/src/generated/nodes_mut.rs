@@ -277,6 +277,15 @@ impl TogiBooleanLiteralExpression {
     )
   }
 }
+impl TogiBreakExpression {
+  pub fn with_break_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+}
 impl TogiBreakStatement {
   pub fn with_break_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
@@ -396,6 +405,15 @@ impl TogiClosureExpression {
       self
         .syntax
         .splice_slots(5usize ..= 5usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiContinueExpression {
+  pub fn with_continue_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
     )
   }
 }
@@ -2717,6 +2735,22 @@ impl TogiReturnClause {
     Self::unwrap_cast(self.syntax.splice_slots(
       4usize ..= 4usize,
       once(element.map(|element| element.into())),
+    ))
+  }
+}
+impl TogiReturnExpression {
+  pub fn with_return_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_value(self, element: Option<AnyTogiExpression>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      1usize ..= 1usize,
+      once(element.map(|element| element.into_syntax().into())),
     ))
   }
 }

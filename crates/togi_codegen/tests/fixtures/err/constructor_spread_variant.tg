@@ -1,0 +1,5 @@
+enum Event {
+  Error(String),
+}
+
+let e = Event::Error(...'x')

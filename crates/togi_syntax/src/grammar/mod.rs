@@ -22,7 +22,7 @@ use biome_rowan::TextRange;
 
 pub use self::expression::parse_expression;
 use self::{
-  expression::{literal, parse_if_condition, parse_member_name, starts_operand},
+  expression::{literal, parse_if_condition, parse_member_name, parse_throw_habit, starts_operand},
   list::Delimited,
   pattern::parse_pattern,
   types::{parse_field, parse_reference_type, parse_type, parse_type_parameters},
@@ -1258,6 +1258,11 @@ fn parse_statement(p: &mut TogiParser) -> ParsedSyntax {
   }
   if p.at(IDENT) && p.cur_text() == "loop" {
     return Present(parse_loop_statement(p));
+  }
+  // `throw e` is the JavaScript habit: there is no `throw` statement
+  // (ADR-0013); the habit diagnostic points to `panic(…)`.
+  if p.at(IDENT) && p.cur_text() == "throw" {
+    return Present(parse_throw_habit(p, TOGI_BOGUS_STATEMENT));
   }
   match p.cur() {
     T![let] => Present(parse_let_statement(p)),

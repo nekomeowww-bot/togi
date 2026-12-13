@@ -109,6 +109,26 @@ console.log(first([1, 2]))
 no value leaves with `()`. A nested `fn` declaration inside a block
 is not allowed; bind a closure with `let` instead.
 
+`return`, `break`, and `continue` are also expressions. Their type
+is `Never`: the type with no values, for code that never produces
+one. A `Never` expression can be a `match` arm body or an `= expr`
+body, so the early-exit idiom needs no braces:
+
+```togi build
+fn check(result) {
+  match result {
+    Ok(value) =>
+      value + 1
+    Err(error) => return Err(error)
+  }
+}
+console.log(check(Ok(41)))
+```
+
+`fn(x) = return x` is pointless but legal, for the same reason. In
+any other expression position a `Never` expression is flattened to
+the statement it stands for.
+
 ## Strings
 
 A string uses single quotes. Inside a string, `{expr}` is
@@ -225,7 +245,24 @@ show(10n)
 `==` on numbers is SameValueZero: `NaN == NaN` is true, and
 `0 == -0` is true. `NaN` is the JS value for "not a number";
 `Infinity` is the JS value for a number too large to write as a
-literal.
+literal. `===` and `!==` are not togi syntax: write `==` and `!=`.
+
+```togi error
+console.log(1 === 1)
+```
+
+`**` is exponentiation, as in JS. It is right-associative
+(`2 ** 3 ** 2` is `2 ** (3 ** 2)`, which is 512) and binds tighter
+than `*`. As in JS, a unary expression cannot sit on its left:
+`-2 ** 2` is an error, so write `(-2) ** 2` or `-(2 ** 2)`. A unary
+right operand is fine: `2 ** -1` is 0.5.
+
+```togi build
+console.log(2 ** 3 ** 2)
+console.log(2 * 3 ** 2)
+console.log((-2) ** 2)
+console.log(2 ** -1)
+```
 
 ## Records, arrays, and tuples
 
@@ -269,6 +306,23 @@ console.log(join(...[1, 2, 3]))
 ```
 
 Rust writes `{ ..base }` here. togi rejects it and suggests `...`.
+
+Spread also updates a struct value in its construction: one leading
+spread copies the other fields, and later named fields replace them.
+`Point(...p, x: 5)` emits `{ ...p, x: 5 }`, and `p` is unchanged.
+There is at most one spread, and it must be first. The compiler does
+not check types yet, so the base need not be provably a value of the
+same struct: a spread of any record still emits the same update. A
+spread in an enum-variant or single-field constructor is an error,
+because a variant update would copy its tag.
+
+```togi build
+struct Point(x: Number, y: Number)
+let p = Point(x: 1, y: 2)
+let moved = Point(...p, x: 5)
+console.log(JSON.stringify(moved))
+console.log(JSON.stringify(p))
+```
 
 ## Braces and `do`
 
@@ -366,7 +420,11 @@ everything. `_` matches anything and binds nothing.
 
 `match subject { arms }` is an expression. Each arm is
 `pattern => body`. Arms are separated by line breaks; a comma
-after an arm is allowed, so arms can also sit on one line.
+after an arm is allowed, so arms can also sit on one line. A line
+that ends with `=>` continues on the next line, like a line that
+ends with `=`: the body may start there. (In the example under
+Functions, the `Ok(value)` arm's body starts on the line after its
+`=>`.)
 
 ```togi build
 fn sign(x) = match x {
@@ -474,6 +532,20 @@ mutable: `let (mut a, b) = pair`.
 `while expr { ... }` runs while the condition is true. `break`
 leaves a loop; `continue` goes to the next round. `break` takes no
 value, and loops have no labels. An endless loop is `while true`.
+`break` and `continue` are `Never` expressions (see Functions), so
+they can be a `match` arm body inside a loop:
+
+```togi build
+let mut total = 0
+for i in 1..6 {
+  match i {
+    3 => continue
+    5 => break
+    _ => { total = total + i }
+  }
+}
+console.log(total)
+```
 
 A range is `a..b` (the end is excluded) or `a..=b` (the end is
 included). A range is legal only in a `for` loop and in a pattern;
@@ -564,6 +636,18 @@ console.log(10 |> sub(3))
 console.log([1, 2] |> fn(xs) = xs.length)
 ```
 
+An `= expr` closure body ends before `|>`:
+`1 |> fn(a) = a + 1 |> fn(b) = b * 2` is
+`(1 |> fn(a) = a + 1) |> fn(b) = b * 2`, so the second pipe applies
+to the first closure's result — even when the closure is not the
+last stage of the chain. To pipe inside the body, parenthesize it:
+`fn(a) = (a |> f)`. A named function's `= expr` body is not cut
+short this way: `fn g(x) = x |> f` pipes inside `g`.
+
+```togi build
+console.log(1 |> fn(a) = a + 1 |> fn(b) = b * 2)
+```
+
 ## Types: `struct`, `enum`, and `type`
 
 A type annotation names the type of a parameter, a binding, or a
@@ -579,7 +663,10 @@ variants. A variant without data is its name as a string at
 runtime (`'Empty'`). A variant with data is an object whose tag
 field is `type` by default: `{ type: 'Circle', radius: 1 }`. A
 variant with data holds its fields by name when there is more than
-one field.
+one field. A variant whose single field has no name stores it
+under `value`: `Parse(String)` is `{ type: 'Parse', value: '…' }`
+at runtime, in construction and in matching alike — never under
+`'0'`.
 
 `type` declares a structural alias: another name for a shape, with
 no runtime form of its own. A structural record type is written
@@ -619,12 +706,31 @@ Construction means making a value of a `struct` or `enum` type by
 calling its name. The rules:
 
 - More than one field: every argument is named, in any order.
-  `Point(y: 2, x: 1)` is legal.
+  `Point(y: 2, x: 1)` is legal. A bare identifier argument whose
+  name equals a field name is that field (punning, as in patterns
+  and records), in any order: with locals `host`, `port`, and
+  `debug` in scope, `Config(host, port, debug)` is
+  `Config(host: host, port: port, debug: debug)`. Any other
+  positional argument to a multi-field constructor is an error.
 - One field: the argument may be positional or named, as in
   `UserId('a')`, `Circle(4)`, `Circle(radius: 4)`, and `Some(x)`.
+- A multi-field struct can be updated with one leading spread:
+  `Point(...p, x: 5)` is `{ ...p, x: 5 }` (see Spread above). A
+  spread in an enum-variant or single-field constructor is an
+  error.
+- A bare variant whose name is a JavaScript global — `Error`,
+  `Event`, `Map`, `Response`, and the rest — is the global in
+  value position, so `Error('x')` and `new Error('x')` mean the
+  JS `Error` even when an enum in scope has an `Error` variant.
+  Declaring such a variant is fine; write it qualified
+  (`Event::Error`) to mean the variant in value position. In a
+  pattern a bare name still means the variant. `new` applied to
+  a togi struct or variant constructor is an error: call it
+  without `new`.
 - A positional argument after a named one is an error.
 - A variant can be written qualified (`Shape::Circle(radius: 1)`)
-  or bare (`Circle(radius: 1)`), where the expected type is known.
+  or bare (`Circle(radius: 1)`), when exactly one enum in scope has
+  that name and the name is not a JavaScript global (above).
 - A constructor is also a function value: `items.map(UserId)`
   needs no closure. A variant without data is a value, not a
   function: write `Red`, not `Red()`.
@@ -641,6 +747,19 @@ console.log(['a', 'b'].map(UserId))
 ```togi error
 struct P(x: Int, y: Int)
 console.log(P(1, 2))
+```
+
+```togi build
+struct Config(host: String, port: Number, debug: Bool)
+let host = 'localhost'
+let port = 8080
+let debug = true
+console.log(JSON.stringify(Config(debug, host, port)))
+```
+
+```togi error
+struct UserId(String)
+let id = new UserId('u-1')
 ```
 
 ## `Option` and `Result`
@@ -717,6 +836,39 @@ fn city(user) {
 
 Prefix `await` and prefix `try` are not togi syntax; the compiler
 suggests the postfix forms.
+
+## Failing hard: `panic` and `unreachable`
+
+There is no `throw` statement. To fail hard, call the built-ins
+`panic(message)` or `unreachable()`. Both have type `Never` (see
+Functions), so they can be a statement, an arm body, or an `= expr`
+body. `unreachable` takes no argument, or an optional message;
+`panic` takes exactly one message. Each compiles to an inline
+`throw new Error(message)` — with `Error('unreachable')` when no
+message is given — and no helper function is emitted. A panic
+never comes back as a value, so `.try` can still catch it where a
+failure is expected:
+
+```togi build
+fn fail(flag) {
+  if flag {
+    panic('kaboom')
+  }
+  'fine'
+}
+console.log(fail(false))
+let caught = fail(true).try
+console.log(caught.ok)
+console.log(caught.error.message)
+```
+
+Writing `throw e` is an error whose fix rewrites it to
+`panic(e)`. Where a failure is expected, return an `Err(…)` value
+instead of panicking.
+
+```togi error
+throw 'oops'
+```
 
 ## Modules, imports, and exports
 
@@ -856,6 +1008,9 @@ Apply the fix and the code parses.
 | `x => x * 2`, `(x) => x * 2` | `fn(x) = x * 2` |
 | `|x| x * 2` (Rust) | `fn(x) = x * 2` |
 | `x++`, `++x` | `x += 1` |
+| `a === b`, `a !== b` | `a == b`, `a != b` |
+| `throw e` | `panic(e)`, or return `Err(…)` where failure is expected |
+| `-2 ** 2` | `(-2) ** 2` or `-(2 ** 2)` (`**` itself is togi syntax) |
 | `async fn f() { ... }` | `fn f() { ... }` with `.await` inside |
 | `await p` | `p.await` |
 | `try JSON.parse(s)` | `JSON.parse(s).try` |
@@ -895,6 +1050,7 @@ Apply the fix and the code parses.
 | `class`/`this` | no classes and no `this`; a `struct`, methods as functions, `self` in a method |
 | `let mut x = 1` | `let mut x = 1` (the same) |
 | `vec![]`, `println!(...)` | array literals and `console.log(...)`; togi has no macros |
+| `panic!("...")` | `panic('...')` (the built-in, ADR-0013) |
 | `snake_case` function names | camelCase for values; PascalCase for types and variants |
 | `x as Int` | a conversion function, or `unsafe { x as Int }` |
 | `{ ..base, b: 3 }` | `{ ...base, b: 3 }` |
@@ -918,14 +1074,15 @@ the form (usually with a diagnostic that shows the togi form).
 | Bindings (`let`, `let mut`, `_`, patterns in `let`), assignment, shadowing | Compiles |
 | Functions (`fn name = expr`, block bodies), closures, recursion, generic `<T>` parameters on functions, structs, enums, and type aliases | Compiles |
 | Strings (plain, raw `r'…'`, multi-line `'''…'''`, raw multi-line), interpolation, escapes (`\n`, `\r`, `\t`, `\0`, `\b`, `\f`, `\v`, `\'`, `\"`, `\\`, `\xNN`, `\uNNNN`, `\u{...}`, `\{`, `\}`) | Compiles |
-| Numbers (`1_000`, hex/octal/binary, `3.25`, `1e-9`, `10n`), `NaN == NaN`, `Number::NaN` / `Number::Infinity` in patterns and values | Compiles |
-| Records, arrays, tuples (tuples are arrays at runtime), spread (`...`) in records, arrays, and calls, `do { ... }` blocks | Compiles |
+| Numbers (`1_000`, hex/octal/binary, `3.25`, `1e-9`, `10n`), `NaN == NaN`, `**` (right-associative; a unary left operand is an error), `Number::NaN` / `Number::Infinity` in patterns and values | Compiles |
+| Records, arrays, tuples (tuples are arrays at runtime), spread (`...`) in records, arrays, calls, and struct construction (`Point(...p, x: 5)`), `do { ... }` blocks | Compiles |
 | Braces: record after `=`; block as a body or after `=>`; `({ ... })` for a record arm | Compiles |
 | `if` expressions, `if let`, `let ... else`, `while let` | Compiles |
-| `match` arms on one line (commas) or many lines; patterns: literals, bindings, punning, `field: name`, single-field positional, `..` rest, record, tuple, array with `..rest`, or-patterns, ranges `a..b` / `a..=b`, guards, type tests (`String(s)`), `Number::NaN` | Compiles |
-| Loops: `for x in xs`, `for i in 0..n`, `for i in 1..=n`, `while`, `while let`, `break`, `continue` | Compiles |
-| Pipes (`x |> f(a)` is `f(x, a)`), member access, indexing, calls, `new` for extern classes | Compiles |
-| `struct`, `enum`, `type` declarations; construction (named for multi-field, positional for one field, constructor as a value, qualified `Shape::Circle(...)`) | Compiles |
+| `match` arms on one line (commas) or many lines, a body starting on the line after `=>`, `return`/`break`/`continue` as arm bodies; patterns: literals, bindings, punning, `field: name`, single-field positional, `..` rest, record, tuple, array with `..rest`, or-patterns, ranges `a..b` / `a..=b`, guards, type tests (`String(s)`), `Number::NaN` | Compiles |
+| Loops: `for x in xs`, `for i in 0..n`, `for i in 1..=n`, `while`, `while let`, `break`, `continue` (also as arm bodies inside a loop) | Compiles |
+| Pipes (`x |> f(a)` is `f(x, a)`; an `= expr` closure body ends before the next pipe), member access, indexing, calls, `new` for extern classes (`new` on a togi constructor is an error) | Compiles |
+| `struct`, `enum`, `type` declarations; construction (named for multi-field, punning a bare field-named argument, positional for one field, a leading spread updating a multi-field struct, an unnamed single variant field stored under `value`, constructor as a value, qualified `Shape::Circle(...)`; a bare variant named like a JS global is the global in value position) | Compiles |
+| `panic(message)` / `unreachable()` (inline `throw new Error(…)`; `return`/`break`/`continue` as `Never` expressions in arm and `= expr` bodies) | Compiles |
 | `Option` / `Result` construction and matching (`Some`, `None`, `Ok`, `Err`) | Compiles |
 | Postfix `.try`, `.await`, and `?` inside a function; chains such as `fetch(...).await.try?` | Compiles |
 | Relative imports with `.tg` / `.tgx` / `.js` (in a package), package imports (`'react'`, `'node:fs/promises'`), namespace/default/side-effect imports, `export` declarations, `export default`, re-exports in a package | Compiles |
@@ -939,7 +1096,7 @@ the form (usually with a diagnostic that shows the togi form).
 | Ranges as values (`let r = 1..3`), `self` paths | Parses only |
 | Nested `None` (`Some(None)`, matching `Some(None)`) | Parses only — planned by ADR-0015; building reports `not supported yet: nested None (ADR-0015)` (see the note in the `Option` section) |
 | Optional or default parameters, patterns as function parameters, nested `fn` declarations in a block | Not syntax |
-| Regular-expression literals, `null` as a value, `class`, `impl`, `interface`, macros | Not syntax |
+| Regular-expression literals, `null` as a value, `throw` statements, `===`/`!==`, a unary left operand of `**`, `class`, `impl`, `interface`, macros | Not syntax |
 
 Two limits are worth knowing. First, the compiler does not check
 types yet: a wrong annotation still builds, and a mismatch such as

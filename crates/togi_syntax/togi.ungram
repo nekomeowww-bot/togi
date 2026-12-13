@@ -590,6 +590,9 @@ AnyTogiExpression =
   | TogiDoExpression
   | TogiSpreadExpression
   | TogiCastExpression
+  | TogiReturnExpression
+  | TogiBreakExpression
+  | TogiContinueExpression
   | TogiUnsafeExpression
   | TogiJsxElementExpression
   | TogiJsxFragmentExpression
@@ -781,8 +784,19 @@ TogiUnaryExpression =
 
 TogiBinaryExpression =
   left: AnyTogiExpression
-  operator: ('*' | '/' | '%' | '+' | '-' | '<' | '>' | '<=' | '>=' | '==' | '!=' | '&&' | '||')
+  operator: ('*' | '**' | '/' | '%' | '+' | '-' | '<' | '>' | '<=' | '>=' | '==' | '!=' | '&&' | '||')
   right: AnyTogiExpression
+
+// `return expr` / `break` / `continue` as a `Never` expression (ADR-0008):
+// usable as a match-arm body or an `= expr` body, as well as in any other
+// expression position, where codegen flattens it to a statement.
+TogiReturnExpression =
+  'return'
+  value: AnyTogiExpression?
+
+TogiBreakExpression = 'break'
+
+TogiContinueExpression = 'continue'
 
 // a..b, a..=b
 TogiRangeExpression =

@@ -80,6 +80,17 @@ pub const UNNAMED_FIELD_CODE: &str = "togi/unnamed-field";
 /// indentation of its closing `'''` (ADR-0008).
 pub const MULTILINE_INDENT_CODE: &str = "togi/multiline-indent";
 
+/// The code of a call to a built-in `panic`/`unreachable` (ADR-0013) with
+/// the wrong arguments.
+pub const NEVER_CALL_CODE: &str = "togi/never-call";
+
+/// The code of a spread in a constructor call where spread is not allowed
+/// (a variant or single-field constructor, or not the sole first argument).
+pub const CONSTRUCTOR_SPREAD_CODE: &str = "togi/constructor-spread";
+
+/// The code of `new` applied to a togi struct or variant constructor.
+pub const NEW_CONSTRUCTOR_CODE: &str = "togi/new-constructor";
+
 /// The code of a relative module specifier with no file extension
 /// (ADR-0031: the extension is required).
 pub const MISSING_EXTENSION_CODE: &str = "togi/missing-extension";

@@ -144,6 +144,13 @@ impl<'source> TogiParser<'source> {
     self.source.nth(n)
   }
 
+  /// The kind of the `n`th non-trivia token from the current one, with
+  /// whether a line break precedes it (see
+  /// [`crate::token_source::TogiTokenSource::nth_with_line_break`]).
+  pub fn lookahead_with_line_break(&mut self, n: usize) -> (TogiSyntaxKind, bool) {
+    self.source.nth_with_line_break(n)
+  }
+
   /// Re-lexes the current token as a dashed JSX name (`data-id`).
   pub fn re_lex_jsx_ident(&mut self) -> TogiSyntaxKind {
     self.source.re_lex_jsx_ident()

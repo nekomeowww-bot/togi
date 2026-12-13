@@ -328,6 +328,7 @@ impl SyntaxFactory for TogiSyntaxFactory {
           if matches!(
             element.kind(),
             T ! [*]
+              | T ! [**]
               | T ! [/]
               | T ! [%]
               | T ! [+]
@@ -412,6 +413,25 @@ impl SyntaxFactory for TogiSyntaxFactory {
           );
         }
         slots.into_node(TOGI_BOOLEAN_LITERAL_EXPRESSION, children)
+      },
+      TOGI_BREAK_EXPRESSION => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<1usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T![break] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_BREAK_EXPRESSION.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_BREAK_EXPRESSION, children)
       },
       TOGI_BREAK_STATEMENT => {
         let mut elements = (&children).into_iter();
@@ -577,6 +597,25 @@ impl SyntaxFactory for TogiSyntaxFactory {
           );
         }
         slots.into_node(TOGI_CLOSURE_EXPRESSION, children)
+      },
+      TOGI_CONTINUE_EXPRESSION => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<1usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T![continue] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_CONTINUE_EXPRESSION.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_CONTINUE_EXPRESSION, children)
       },
       TOGI_CONTINUE_STATEMENT => {
         let mut elements = (&children).into_iter();
@@ -3641,6 +3680,32 @@ impl SyntaxFactory for TogiSyntaxFactory {
           );
         }
         slots.into_node(TOGI_RETURN_CLAUSE, children)
+      },
+      TOGI_RETURN_EXPRESSION => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<2usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T![return] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if AnyTogiExpression::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_RETURN_EXPRESSION.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_RETURN_EXPRESSION, children)
       },
       TOGI_RETURN_STATEMENT => {
         let mut elements = (&children).into_iter();

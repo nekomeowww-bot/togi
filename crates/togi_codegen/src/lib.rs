@@ -101,6 +101,7 @@ use togi_hir::{
   LiteralPattern,
   MatchArm,
   ModuleItemTreeSourceMap,
+  NeverKind,
   NumberConstant,
   Param,
   Pattern,
@@ -579,6 +580,7 @@ fn assigns_in_expr(body: &Body, id: ExprId, name: &str, depth: usize) -> bool {
     | Expr::Propagate(arg)
     | Expr::Await(arg)
     | Expr::Spread(arg) => assigns_in_expr(body, *arg, name, depth + 1),
+    Expr::Return(value) => value.is_some_and(|value| assigns_in_expr(body, value, name, depth + 1)),
     Expr::Array(elements) | Expr::Tuple(elements) => elements
       .iter()
       .any(|e| assigns_in_expr(body, *e, name, depth + 1)),
@@ -610,6 +612,8 @@ fn assigns_in_expr(body: &Body, id: ExprId, name: &str, depth: usize) -> bool {
     | Expr::StringLiteral(_)
     | Expr::NumberLiteral(_)
     | Expr::BooleanLiteral(_)
+    | Expr::Break
+    | Expr::Continue
     | Expr::Unsupported { .. } => false,
   }
 }
@@ -704,6 +708,7 @@ fn expr_contains_await(body: &Body, id: ExprId, depth: usize) -> bool {
       expr_contains_await(body, *left, depth + 1) || expr_contains_await(body, *right, depth + 1),
     Expr::Unary { arg, .. } | Expr::Try(arg) | Expr::Propagate(arg) | Expr::Spread(arg) =>
       expr_contains_await(body, *arg, depth + 1),
+    Expr::Return(value) => value.is_some_and(|value| expr_contains_await(body, value, depth + 1)),
     Expr::Array(elements) | Expr::Tuple(elements) => elements
       .iter()
       .any(|e| expr_contains_await(body, *e, depth + 1)),
@@ -737,6 +742,8 @@ fn expr_contains_await(body: &Body, id: ExprId, depth: usize) -> bool {
     | Expr::StringLiteral(_)
     | Expr::NumberLiteral(_)
     | Expr::BooleanLiteral(_)
+    | Expr::Break
+    | Expr::Continue
     | Expr::Unsupported { .. } => false,
   }
 }
@@ -880,6 +887,99 @@ impl<'a> Emitter<'a> {
     match self.expr_resolved.get(&id.0) {
       Some(ResolvedExpr::Constructor(target)) => Some(target),
       _ => None,
+    }
+  }
+
+  /// The `Never` built-in `id` was classified as (`panic`/`unreachable`).
+  fn never_kind_of(&self, id: ExprId) -> Option<NeverKind> {
+    match self.expr_resolved.get(&id.0) {
+      Some(ResolvedExpr::Never(kind)) => Some(*kind),
+      _ => None,
+    }
+  }
+
+  /// Whether `id` is a call to `panic`/`unreachable`, or a bare use of one
+  /// of those names: in both cases it is emitted as a throw statement.
+  fn is_never_call(&self, body: &Body, id: ExprId) -> bool {
+    match body.exprs.get(id.index()) {
+      Some(Expr::Call { callee, .. }) => self.never_kind_of(*callee).is_some(),
+      Some(Expr::Name(_)) => self.never_kind_of(id).is_some(),
+      _ => false,
+    }
+  }
+
+  /// Whether `id` must be emitted as a statement and yields no value:
+  /// a `return`/`break`/`continue` expression or a `panic`/`unreachable`
+  /// call (ADR-0008/0013).
+  fn is_never_statement_expr(&self, body: &Body, id: ExprId) -> bool {
+    matches!(
+      body.exprs.get(id.index()),
+      Some(Expr::Return(_) | Expr::Break | Expr::Continue)
+    ) || self.is_never_call(body, id)
+  }
+
+  /// `throw new Error(message)` for `panic`/`unreachable` (ADR-0013): an
+  /// inline throw through the statement sink, never a helper (ADR-0014).
+  /// With no message argument the built-in's own name is the message, so
+  /// `unreachable()` still throws an `Error`.
+  fn throw_statement(
+    &self,
+    span: Span,
+    kind: NeverKind,
+    argument: Option<Expression<'a>>,
+  ) -> Statement<'a> {
+    let default = match kind {
+      NeverKind::Panic => "panic",
+      NeverKind::Unreachable => "unreachable",
+    };
+    let message = argument.unwrap_or_else(|| {
+      Expression::new_string_literal(span, self.alloc(default), None, &self.builder)
+    });
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    arguments.push(Argument::from(message));
+    let error = Expression::new_new_expression(
+      span,
+      self.ident_expr(span, "Error"),
+      None,
+      arguments,
+      &self.builder,
+    );
+    Statement::new_throw_statement(span, error, &self.builder)
+  }
+
+  /// Emits a `panic`/`unreachable` call (or bare name) at `id` as a throw
+  /// statement into `sink`; returns whether `id` was one. The message
+  /// argument is lowered first, so any statements it hoists (a flattened
+  /// `match` subject, say) land before the throw.
+  fn emit_throw_for_never(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    id: ExprId,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> bool {
+    let span = span_of(map.expr_range(id));
+    match body.expr(id).clone() {
+      Expr::Call { callee, args } => {
+        let Some(kind) = self.never_kind_of(callee) else {
+          return false;
+        };
+        let argument = args.iter().find_map(|arg| match arg {
+          CallArg::Positional(value) => Some(*value),
+          _ => None,
+        });
+        let argument = argument.map(|value| self.lower_expr(body, map, value, sink));
+        sink.push(self.throw_statement(span, kind, argument));
+        true
+      },
+      Expr::Name(_) => {
+        let Some(kind) = self.never_kind_of(id) else {
+          return false;
+        };
+        sink.push(self.throw_statement(span, kind, None));
+        true
+      },
+      _ => false,
     }
   }
 
@@ -1464,13 +1564,19 @@ impl<'a> Emitter<'a> {
       self.lower_statement_into(body, map, stmt, sink);
     }
     if let Some(tail) = tail {
-      let span = span_of(map.expr_range(tail));
-      let value = self.lower_expr(body, map, tail, sink);
-      sink.push(Statement::new_return_statement(
-        span,
-        Some(value),
-        &self.builder,
-      ));
+      // A `Never` tail (`return …`/`break`/`panic(…)`) is a statement of
+      // its own; there is no value to return after it.
+      if self.is_never_statement_expr(body, tail) {
+        self.lower_expr_statement_into(tail, body, map, sink);
+      } else {
+        let span = span_of(map.expr_range(tail));
+        let value = self.lower_expr(body, map, tail, sink);
+        sink.push(Statement::new_return_statement(
+          span,
+          Some(value),
+          &self.builder,
+        ));
+      }
     }
   }
 
@@ -1515,6 +1621,15 @@ impl<'a> Emitter<'a> {
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) {
+    // A `panic`/`unreachable` call, or a `return`/`break`/`continue`
+    // expression, assigns nothing: its statement is the whole effect.
+    if self.emit_throw_for_never(body, map, id, sink) {
+      return;
+    }
+    if self.is_never_statement_expr(body, id) {
+      self.lower_expr(body, map, id, sink);
+      return;
+    }
     let span = span_of(map.expr_range(id));
     match body.expr(id).clone() {
       Expr::If {
@@ -1662,6 +1777,15 @@ impl<'a> Emitter<'a> {
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) {
+    if self.emit_throw_for_never(body, map, id, sink) {
+      return;
+    }
+    if self.is_never_statement_expr(body, id) {
+      // `lower_expr` emits the `return`/`break`/`continue` statement (and
+      // returns a placeholder value that must not become a statement).
+      self.lower_expr(body, map, id, sink);
+      return;
+    }
     let span = span_of(map.expr_range(id));
     match body.expr(id).clone() {
       Expr::If {
@@ -2812,9 +2936,9 @@ impl<'a> Emitter<'a> {
       return false;
     }
     match body.exprs.get(id.index()) {
+      Some(Expr::Name(_)) => self.never_kind_of(id).is_none(),
       Some(
-        Expr::Name(_)
-        | Expr::StringLiteral(_)
+        Expr::StringLiteral(_)
         | Expr::NumberLiteral(_)
         | Expr::BooleanLiteral(_)
         | Expr::Closure { .. }
@@ -2824,7 +2948,8 @@ impl<'a> Emitter<'a> {
       Some(Expr::Index { object, index }) =>
         self.is_pure(body, *object, depth + 1) && self.is_pure(body, *index, depth + 1),
       Some(Expr::Call { callee, args }) =>
-        self.is_pure(body, *callee, depth + 1)
+        self.never_kind_of(*callee).is_none()
+          && self.is_pure(body, *callee, depth + 1)
           && args.iter().all(|arg| match arg {
             CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
               self.is_pure(body, *value, depth + 1),
@@ -2864,6 +2989,9 @@ impl<'a> Emitter<'a> {
         | Expr::Match { .. }
         | Expr::Try(_)
         | Expr::Propagate(_)
+        | Expr::Return(_)
+        | Expr::Break
+        | Expr::Continue
         | Expr::Unsupported { .. },
       )
       | None => false,
@@ -3856,6 +3984,13 @@ impl<'a> Emitter<'a> {
       ArrowFunctionBody::FunctionBody(
         self.function_body_boxed(span_of(map.expr_range(closure_body)), inner),
       )
+    } else if self.is_never_statement_expr(body, closure_body) {
+      // `fn(x) = return x` / `fn() = panic(…)`: the body is a statement;
+      // there is no returned value after it.
+      self.lower_expr_statement_into(closure_body, body, map, &mut inner);
+      ArrowFunctionBody::FunctionBody(
+        self.function_body_boxed(span_of(map.expr_range(closure_body)), inner),
+      )
     } else {
       let value = self.lower_expr(body, map, closure_body, &mut inner);
       if inner.is_empty() {
@@ -4121,6 +4256,13 @@ impl<'a> Emitter<'a> {
   }
 
   fn field_key(target: &ConstructorTarget, index: usize) -> String {
+    // A variant's unnamed single field is stored under `value` (ADR-0021).
+    if target.kind == ConstructorKind::Variant
+      && target.fields.len() == 1
+      && target.fields[0].is_none()
+    {
+      return "value".to_owned();
+    }
     target
       .fields
       .get(index)
@@ -4316,6 +4458,22 @@ impl<'a> Emitter<'a> {
     })
   }
 
+  /// One `key: value` property of a struct-update object.
+  fn field_property(&self, span: Span, key: &str, value: Expression<'a>) -> ObjectPropertyKind<'a> {
+    let property_key = if is_valid_ident(key) {
+      PropertyKey::new_static_identifier(span, self.ident(key), &self.builder)
+    } else {
+      PropertyKey::new_static_string_literal(span, self.alloc(key), None, &self.builder)
+    };
+    ObjectPropertyKind::ObjectProperty(oxc_ast::ast::ObjectProperty::boxed(
+      span,
+      property_key,
+      value,
+      false,
+      &self.builder,
+    ))
+  }
+
   fn lower_construct(
     &mut self,
     target: &ConstructorTarget,
@@ -4325,14 +4483,66 @@ impl<'a> Emitter<'a> {
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
+    let multi_named = target.fields.len() > 1 && target.fields.iter().all(Option::is_some);
+    // Constructor punning (ADR-0021): a bare name argument naming a field
+    // is that field (`Config(host, port)`), in any order.
+    let pun_field = |value: ExprId| -> Option<String> {
+      if !multi_named {
+        return None;
+      }
+      match body.exprs.get(value.index()) {
+        Some(Expr::Name(name))
+          if target
+            .fields
+            .iter()
+            .any(|field| field.as_deref() == Some(name.as_str())) =>
+          Some(name.clone()),
+        _ => None,
+      }
+    };
+    // A struct update (`Point(...p, x: 5)`, ADR-0021) is a record spread
+    // followed by the written fields. Resolution guarantees the spread is
+    // the sole first argument of a multi-field struct call; a base that
+    // is not provably the same struct still spreads the same way.
+    if target.kind == ConstructorKind::Struct
+      && target.fields.len() > 1
+      && args.iter().any(|arg| matches!(arg, CallArg::Spread(_)))
+    {
+      let mut properties = ArenaVec::new_in(&self.builder);
+      for arg in args {
+        match arg {
+          CallArg::Spread(value) => {
+            let value_span = span_of(map.expr_range(*value));
+            let spread_value = self.lower_expr(body, map, *value, sink);
+            properties.push(ObjectPropertyKind::SpreadProperty(SpreadElement::boxed(
+              value_span,
+              spread_value,
+              &self.builder,
+            )));
+          },
+          CallArg::Named { key, value } => {
+            let value_span = span_of(map.expr_range(*value));
+            let lowered_value = self.lower_expr(body, map, *value, sink);
+            properties.push(self.field_property(value_span, key, lowered_value));
+          },
+          CallArg::Positional(value) => {
+            let value_span = span_of(map.expr_range(*value));
+            let lowered_value = self.lower_expr(body, map, *value, sink);
+            if let Some(field) = pun_field(*value) {
+              properties.push(self.field_property(value_span, &field, lowered_value));
+            }
+          },
+        }
+      }
+      return Expression::new_object_expression(span, properties, &self.builder);
+    }
     let mut lowered = Vec::new();
     for arg in args {
       match arg {
         CallArg::Positional(value) | CallArg::Spread(value) => {
-          // A spread into a constructor has no meaning; fall back to the
-          // value itself positionally.
+          let field = pun_field(*value);
           let value = self.lower_expr(body, map, *value, sink);
-          lowered.push((None, value));
+          lowered.push((field, value));
         },
         CallArg::Named { key, value } => {
           let value = self.lower_expr(body, map, *value, sink);
@@ -4355,12 +4565,80 @@ impl<'a> Emitter<'a> {
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
+    // `panic(…)`/`unreachable(…)`: a throw statement into the sink, with
+    // a placeholder value that statement contexts discard (the throw
+    // never returns to it).
+    if let Some(kind) = self.never_kind_of(callee) {
+      let argument = args.iter().find_map(|arg| match arg {
+        CallArg::Positional(value) => Some(*value),
+        _ => None,
+      });
+      let argument = argument.map(|value| self.lower_expr(body, map, value, sink));
+      sink.push(self.throw_statement(span, kind, argument));
+      return self.undefined_expr(span);
+    }
     if let Some(target) = self.ctor_of_expr(callee).cloned() {
       self.lower_construct(&target, args, span, body, map, sink)
     } else {
       let callee = self.lower_expr(body, map, callee, sink);
       let arguments = self.lower_call_args(body, map, args, sink, None);
       Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
+    }
+  }
+
+  /// A bare name: a constructor value, a `panic`/`unreachable` throw, or
+  /// an ordinary (possibly renamed) reference.
+  fn lower_name_expr(
+    &self,
+    span: Span,
+    id: ExprId,
+    name: &str,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    if let Some(kind) = self.never_kind_of(id) {
+      sink.push(self.throw_statement(span, kind, None));
+      return self.undefined_expr(span);
+    }
+    self.ctor_of_expr(id).cloned().map_or_else(
+      || {
+        let js = self.lookup(name);
+        self.ident_expr(span, &js)
+      },
+      |target| self.ctor_value(span, &target),
+    )
+  }
+
+  /// A `Never` expression in value position: emit its statement into the
+  /// sink (flattening, like `if`/`match`) and yield a placeholder
+  /// `undefined` that can never be observed, because the statement leaves
+  /// the function or loop — or throws — first.
+  fn lower_never_expr(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    id: ExprId,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let span = span_of(map.expr_range(id));
+    match body.expr(id).clone() {
+      Expr::Return(value) => {
+        let argument = value.map(|value| self.lower_expr(body, map, value, sink));
+        sink.push(Statement::new_return_statement(
+          span,
+          argument,
+          &self.builder,
+        ));
+        self.undefined_expr(span)
+      },
+      Expr::Break => {
+        sink.push(Statement::new_break_statement(span, None, &self.builder));
+        self.undefined_expr(span)
+      },
+      Expr::Continue => {
+        sink.push(Statement::new_continue_statement(span, None, &self.builder));
+        self.undefined_expr(span)
+      },
+      _ => self.undefined_expr(span),
     }
   }
 
@@ -4373,18 +4651,14 @@ impl<'a> Emitter<'a> {
   ) -> Expression<'a> {
     let span = span_of(map.expr_range(id));
     match body.expr(id).clone() {
-      Expr::Name(name) => self.ctor_of_expr(id).cloned().map_or_else(
-        || {
-          let js = self.lookup(&name);
-          self.ident_expr(span, &js)
-        },
-        |target| self.ctor_value(span, &target),
-      ),
+      Expr::Name(name) => self.lower_name_expr(span, id, &name, sink),
+      Expr::Return(_) | Expr::Break | Expr::Continue => self.lower_never_expr(body, map, id, sink),
       Expr::Path(_) => match self.expr_resolved.get(&id.0).cloned() {
         Some(ResolvedExpr::Constructor(target)) => self.ctor_value(span, &target),
         Some(ResolvedExpr::Number(name)) => self.ident_expr(span, &name),
-        // Unclassified paths carry a diagnostic; emission never runs.
-        None => Expression::new_null_literal(span, &self.builder),
+        // Unclassified paths (and `Never`, which never applies to a `::`
+        // path) carry a diagnostic; emission never runs.
+        Some(ResolvedExpr::Never(_)) | None => Expression::new_null_literal(span, &self.builder),
       },
       Expr::StringLiteral(value) =>
         Expression::new_string_literal(span, self.alloc(&value), None, &self.builder),
@@ -4500,6 +4774,7 @@ const fn binary_operator(op: BinaryOp) -> BinaryOperator {
   match op {
     BinaryOp::Subtract => BinaryOperator::Subtraction,
     BinaryOp::Multiply => BinaryOperator::Multiplication,
+    BinaryOp::Power => BinaryOperator::Exponential,
     BinaryOp::Divide => BinaryOperator::Division,
     BinaryOp::Remainder => BinaryOperator::Remainder,
     BinaryOp::LessThan => BinaryOperator::LessThan,

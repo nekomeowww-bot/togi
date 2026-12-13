@@ -995,6 +995,8 @@ pub enum BinaryOp {
   Subtract,
   /// `*`
   Multiply,
+  /// `**`
+  Power,
   /// `/`
   Divide,
   /// `%`
@@ -1212,6 +1214,17 @@ pub enum Expr {
     /// The operand expression.
     ExprId,
   ),
+  /// `return` / `return value` as a `Never` expression (ADR-0008): usable
+  /// as a match-arm body or an `= expr` body, and flattened to a statement
+  /// in any other expression position.
+  Return(
+    /// The returned value, if written.
+    Option<ExprId>,
+  ),
+  /// `break` as a `Never` expression (ADR-0008).
+  Break,
+  /// `continue` as a `Never` expression (ADR-0008).
+  Continue,
   /// `object.name`.
   Member {
     /// The object expression.
@@ -1279,6 +1292,21 @@ pub enum ResolvedExpr {
     /// `NaN` or `Infinity`.
     String,
   ),
+  /// A call to the built-in `panic`/`unreachable` (ADR-0013): emitted as
+  /// an inline `throw new Error(…)` statement, never a helper.
+  Never(
+    /// Which built-in.
+    NeverKind,
+  ),
+}
+
+/// Which `Never`-returning built-in a name denotes (ADR-0013).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NeverKind {
+  /// `panic(message)`.
+  Panic,
+  /// `unreachable()` / `unreachable(message)`.
+  Unreachable,
 }
 
 /// How name resolution classified one pattern.

@@ -1,0 +1,23 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "panic()\nunreachable('one', 'two')\n"
+input_file: crates/togi_codegen/tests/fixtures/err/never_call_arity.tg
+---
+never_call_arity.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/never-call: `panic` takes exactly one message argument: `panic('…')`
+  
+  > 1 │ panic()
+      │ ^^^^^
+    2 │ unreachable('one', 'two')
+    3 │ 
+  
+
+never_call_arity.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/never-call: `unreachable` takes at most one message argument: `unreachable()`
+  
+    1 │ panic()
+  > 2 │ unreachable('one', 'two')
+      │ ^^^^^^^^^^^
+    3 │

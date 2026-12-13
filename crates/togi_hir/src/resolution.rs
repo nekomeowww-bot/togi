@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use togi_db::{
   AMBIGUOUS_VARIANT_CODE,
   ASSIGN_TO_IMMUTABLE_CODE,
+  CONSTRUCTOR_SPREAD_CODE,
   DUPLICATE_ITEM_CODE,
   Db,
   Diagnostic,
@@ -20,6 +21,8 @@ use togi_db::{
   MISSING_EXPORT_CODE,
   MISSING_EXTENSION_CODE,
   MUTABLE_CAPTURE_CODE,
+  NEVER_CALL_CODE,
+  NEW_CONSTRUCTOR_CODE,
   OR_PATTERN_CODE,
   PATTERN_FIELD_CODE,
   POSITIONAL_AFTER_NAMED_CODE,
@@ -52,6 +55,7 @@ use crate::{
   ItemId,
   ModuleItemTree,
   ModuleResolution,
+  NeverKind,
   NumberConstant,
   PathVariantField,
   Pattern,
@@ -1443,10 +1447,17 @@ impl CtorEnv {
   }
 }
 
+/// Whether `target` is a variant whose single field has no name: it is
+/// stored under `value` (ADR-0021), not under `'0'`.
+fn single_unnamed_variant(target: &ConstructorTarget) -> bool {
+  target.kind == ConstructorKind::Variant && target.fields.len() == 1 && target.fields[0].is_none()
+}
+
 /// The runtime key of a constructor field at `index`: `None` when the
 /// field is the value itself (`Some(x)`, a newtype struct), the declared
-/// name when written, the index as a string for a bare field type, and
-/// `fallback` when no declared field matched.
+/// name when written, `value` for the unnamed single field of a variant,
+/// the index as a string for a bare field type, and `fallback` when no
+/// declared field matched.
 fn field_runtime_key(
   target: &ConstructorTarget,
   index: Option<usize>,
@@ -1463,6 +1474,9 @@ fn field_runtime_key(
       {
         return None;
       }
+      if single_unnamed_variant(target) {
+        return Some("value".to_owned());
+      }
       Some(
         target
           .fields
@@ -1473,7 +1487,11 @@ fn field_runtime_key(
       )
     },
     None => Some(if fallback.is_empty() {
-      "0".to_owned()
+      if single_unnamed_variant(target) {
+        "value".to_owned()
+      } else {
+        "0".to_owned()
+      }
     } else {
       fallback.to_owned()
     }),
@@ -1802,6 +1820,30 @@ impl Resolver<'_> {
     self.patterns.push((id, resolved));
   }
 
+  /// The constructor `id` was classified as, if any.
+  fn ctor_target_of(&self, id: ExprId) -> Option<ConstructorTarget> {
+    self
+      .exprs
+      .iter()
+      .rev()
+      .find_map(|(expr, resolved)| match resolved {
+        ResolvedExpr::Constructor(target) if *expr == id => Some(target.clone()),
+        _ => None,
+      })
+  }
+
+  /// The `Never` built-in `id` was classified as, if any.
+  fn never_kind_of(&self, id: ExprId) -> Option<NeverKind> {
+    self
+      .exprs
+      .iter()
+      .rev()
+      .find_map(|(expr, resolved)| match resolved {
+        ResolvedExpr::Never(kind) if *expr == id => Some(*kind),
+        _ => None,
+      })
+  }
+
   /// Whether `id` was classified as the built-in `None` constructor.
   fn expr_is_none_ctor(&self, id: ExprId) -> bool {
     self.exprs.iter().rev().any(|(expr, resolved)| {
@@ -1963,6 +2005,25 @@ impl Resolver<'_> {
     }
     if let Some(target) = self.env.local_structs.get(name).cloned() {
       self.record_expr(id, ResolvedExpr::Constructor(target));
+      return;
+    }
+    // A bare variant whose name is a JavaScript global resolves to the
+    // global in value position (ADR-0023): `Error('x')` with an
+    // `Event::Error` variant in scope is the global `Error`, and the
+    // variant must be qualified (`Event::Error`). Patterns are unaffected
+    // (they classify through `bind_pattern`/`path_pattern` below).
+    if is_js_global(name) {
+      return;
+    }
+    // The built-ins `panic`/`unreachable` (ADR-0013), resolved like a
+    // built-in variant unless a binding above shadowed them.
+    let never = match name {
+      "panic" => Some(NeverKind::Panic),
+      "unreachable" => Some(NeverKind::Unreachable),
+      _ => None,
+    };
+    if let Some(kind) = never {
+      self.record_expr(id, ResolvedExpr::Never(kind));
       return;
     }
     let candidates = self.env.variant_candidates(name);
@@ -2590,8 +2651,7 @@ impl Resolver<'_> {
       },
       Expr::New { callee, args } => {
         let args = args.clone();
-        self.expr(*callee);
-        self.expr_each(&args);
+        self.new_expr(id, *callee, &args);
       },
       Expr::Closure {
         params,
@@ -2608,10 +2668,6 @@ impl Resolver<'_> {
       },
       Expr::Binary { left, right, .. } | Expr::Pipe { left, right } => {
         self.pair_expr(*left, *right);
-      },
-      Expr::Unary { arg, .. } => {
-        let arg = *arg;
-        self.expr(arg);
       },
       Expr::Array(elements) | Expr::Tuple(elements) => {
         let elements = elements.clone();
@@ -2636,8 +2692,10 @@ impl Resolver<'_> {
         self.expr(body);
       },
       Expr::Try(argument)
+      | Expr::Unary { arg: argument, .. }
       | Expr::Propagate(argument)
       | Expr::Await(argument)
+      | Expr::Return(Some(argument))
       | Expr::Spread(argument) => {
         let argument = *argument;
         self.expr(argument);
@@ -2657,6 +2715,9 @@ impl Resolver<'_> {
       Expr::BooleanLiteral(_)
       | Expr::StringLiteral(_)
       | Expr::NumberLiteral(_)
+      | Expr::Return(None)
+      | Expr::Break
+      | Expr::Continue
       | Expr::Unsupported { .. } => {},
     }
     self.depth -= 1;
@@ -2665,6 +2726,36 @@ impl Resolver<'_> {
   fn pair_expr(&mut self, left: ExprId, right: ExprId) {
     self.expr(left);
     self.expr(right);
+  }
+
+  fn new_expr(&mut self, id: ExprId, callee: ExprId, args: &[ExprId]) {
+    self.expr(callee);
+    // `new` is for extern JavaScript classes (ADR-0018), never for a togi
+    // struct or variant constructor, which is a plain call. A bare name
+    // that is a JS global was not classified as a constructor above, so
+    // `new Error(…)` stays the global's `new` (ADR-0023).
+    if let Some(target) = self.ctor_target_of(callee) {
+      let display = ctor_display(&target);
+      let range = self.expr_range(id);
+      let callee_range = self.expr_range(callee);
+      self.diagnostics.push(
+        Diagnostic::new(
+          NEW_CONSTRUCTOR_CODE,
+          format!(
+            "`new` cannot construct a togi value: `{display}` is a togi constructor; call it without `new`: `{display}`"
+          ),
+          range,
+        )
+        .with_fix(Fix {
+          message: "drop `new`".to_owned(),
+          edits: vec![TextEdit {
+            range: TextRange::new(range.start(), callee_range.start()),
+            replacement: String::new(),
+          }],
+        }),
+      );
+    }
+    self.expr_each(args);
   }
 
   fn match_expr(&mut self, subject: ExprId, arms: &[crate::MatchArm]) {
@@ -2680,42 +2771,166 @@ impl Resolver<'_> {
     }
   }
 
+  /// `panic(message)` takes exactly one argument; `unreachable()` at most
+  /// one (ADR-0013). Named and spread arguments are never accepted here.
+  fn check_never_call(&mut self, callee: ExprId, args: &[CallArg], kind: NeverKind) {
+    let positional = args
+      .iter()
+      .filter(|arg| matches!(arg, CallArg::Positional(_)))
+      .count();
+    let has_named_or_spread = args
+      .iter()
+      .any(|arg| !matches!(arg, CallArg::Positional(_)));
+    let valid = !has_named_or_spread
+      && match kind {
+        NeverKind::Panic => positional == 1,
+        NeverKind::Unreachable => positional <= 1,
+      };
+    if !valid {
+      let message = match kind {
+        NeverKind::Panic => "`panic` takes exactly one message argument: `panic('…')`",
+        NeverKind::Unreachable =>
+          "`unreachable` takes at most one message argument: `unreachable()`",
+      };
+      self.diagnostics.push(Diagnostic::new(
+        NEVER_CALL_CODE,
+        message.to_owned(),
+        self.expr_range(callee),
+      ));
+    }
+  }
+
+  /// Reports a spread in a constructor call that is not a struct update
+  /// (`togi/constructor-spread`, ADR-0021).
+  fn check_constructor_spread(&mut self, target: &ConstructorTarget, value: ExprId) {
+    let display = ctor_display(target);
+    let message = if target.kind != ConstructorKind::Struct {
+      format!(
+        "`{display}` is an enum variant, so a spread cannot update it; spread updates a struct only: `Point(...p, x: 5)`"
+      )
+    } else if target.fields.len() <= 1 {
+      format!(
+        "`{display}` has at most one field, so a spread cannot update it; spread updates a multi-field struct only: `Point(...p, x: 5)`"
+      )
+    } else {
+      "a struct-update spread must be the first argument and appear at most once: `Point(...p, x: 5)`"
+        .to_owned()
+    };
+    self.diagnostics.push(Diagnostic::new(
+      CONSTRUCTOR_SPREAD_CODE,
+      message,
+      self.expr_range(value),
+    ));
+  }
+
+  /// Constructor punning (ADR-0021): the field a bare name argument puns,
+  /// when it names one of `target`'s fields on a multi-field constructor.
+  fn punned_field_name(&self, target: &ConstructorTarget, value: ExprId) -> Option<String> {
+    if !(target.fields.len() > 1 && target.fields.iter().all(Option::is_some)) {
+      return None;
+    }
+    match self.body.exprs.get(index_of_expr(value)) {
+      Some(Expr::Name(name))
+        if target
+          .fields
+          .iter()
+          .any(|field| field.as_deref() == Some(name.as_str())) =>
+        Some(name.clone()),
+      _ => None,
+    }
+  }
+
+  /// Reports a positional argument to a constructor that may not be
+  /// positional there (ADR-0021): after a named argument, or at all on a
+  /// multi-field constructor. A punned argument (`pun_field` set) is named.
+  fn check_positional_argument(
+    &mut self,
+    target: &ConstructorTarget,
+    value: ExprId,
+    field_name: Option<&String>,
+    seen_named: bool,
+    multi_named: bool,
+    pun_field: Option<&String>,
+  ) {
+    if pun_field.is_some() {
+      return;
+    }
+    let display = ctor_display(target);
+    let range = self.expr_range(value);
+    let named_fix = |diagnostic: Diagnostic, field_name: Option<&String>| match field_name {
+      Some(field_name) => diagnostic.with_fix(Fix {
+        message: format!("name the argument: `{field_name}: …`"),
+        edits: vec![TextEdit {
+          range: TextRange::empty(range.start()),
+          replacement: format!("{field_name}: "),
+        }],
+      }),
+      None => diagnostic,
+    };
+    if seen_named && (multi_named || target.fields.len() <= 1) {
+      let diagnostic = Diagnostic::new(
+        POSITIONAL_AFTER_NAMED_CODE,
+        format!(
+          "positional argument after named arguments in `{display}` construction; name the argument"
+        ),
+        range,
+      );
+      let diagnostic = if multi_named {
+        named_fix(diagnostic, field_name)
+      } else {
+        diagnostic
+      };
+      self.diagnostics.push(diagnostic);
+    } else if multi_named {
+      let write = field_name.as_ref().map_or_else(String::new, |field_name| {
+        format!("; write `{field_name}: …`")
+      });
+      let diagnostic = Diagnostic::new(
+        UNNAMED_CONSTRUCTION_CODE,
+        format!("`{display}` has more than one field, so every argument must be named{write}"),
+        range,
+      );
+      self.diagnostics.push(named_fix(diagnostic, field_name));
+    }
+  }
+
   fn call_expr(&mut self, callee: ExprId, args: &[CallArg]) {
     self.expr(callee);
     // Named arguments belong to constructor calls (ADR-0021); anywhere
     // else they stay `togi/unsupported`, as lowering reported before.
     let is_ctor = self.ctor_exprs.contains(&callee);
-    let target = self
-      .exprs
-      .iter()
-      .rev()
-      .find_map(|(id, resolved)| match resolved {
-        ResolvedExpr::Constructor(target) if *id == callee => Some(target.clone()),
-        _ => None,
-      });
+    let target = self.ctor_target_of(callee);
+    let never_kind = self.never_kind_of(callee);
+    if let Some(kind) = never_kind {
+      self.check_never_call(callee, args, kind);
+    }
     // A constructor with more than one named field takes only named
     // arguments (ADR-0021); a declaration that already errored for
     // unnamed fields is not reported again at its call sites.
     let multi_named = target
       .as_ref()
       .is_some_and(|target| target.fields.len() > 1 && target.fields.iter().all(Option::is_some));
-    let named_fields: BTreeSet<&str> = args
+    let mut claimed_fields: BTreeSet<String> = args
       .iter()
       .filter_map(|arg| match arg {
-        CallArg::Named { key, .. } => Some(key.as_str()),
+        CallArg::Named { key, .. } => Some(key.clone()),
         _ => None,
       })
       .collect();
+    let spread_count = args
+      .iter()
+      .filter(|arg| matches!(arg, CallArg::Spread(_)))
+      .count();
     let mut seen_named = false;
     let mut positional_index = 0_usize;
-    for arg in args {
+    for (arg_index, arg) in args.iter().enumerate() {
       match arg {
         CallArg::Named { value, .. } => {
           let value = *value;
           self.expr(value);
           self.nested_none_value(target.as_ref(), value);
           seen_named = true;
-          if !is_ctor {
+          if !is_ctor && never_kind.is_none() {
             let range = self.expr_range(value);
             self.diagnostics.push(Diagnostic::unsupported(
               "not supported yet: named arguments".to_owned(),
@@ -2726,17 +2941,30 @@ impl Resolver<'_> {
         CallArg::Spread(value) => {
           let value = *value;
           self.expr(value);
-          // A spread fills slots by position at codegen; it is not itself
-          // a positional argument to name, but it occupies a slot.
-          positional_index += 1;
+          // A struct update (`Point(...p, x: 5)`, ADR-0021): at most one
+          // spread, first, and only in a multi-field struct constructor.
+          // The base need not be provably the same struct (there are no
+          // types yet); it still emits `{ ...p, x: 5 }`.
+          let valid_spread = target.as_ref().is_some_and(|target| {
+            target.kind == ConstructorKind::Struct
+              && target.fields.len() > 1
+              && arg_index == 0
+              && spread_count == 1
+          });
+          if let Some(target) = &target
+            && !valid_spread
+          {
+            self.check_constructor_spread(target, value);
+          }
+          if !valid_spread {
+            positional_index += 1;
+          }
         },
         CallArg::Positional(value) => {
           let value = *value;
           self.expr(value);
           self.nested_none_value(target.as_ref(), value);
           if let Some(target) = &target {
-            let display = ctor_display(target);
-            let range = self.expr_range(value);
             // The field this positional argument fills, when naming it
             // is possible and it is not already named in the call.
             let field_name = target
@@ -2744,44 +2972,25 @@ impl Resolver<'_> {
               .get(positional_index)
               .cloned()
               .flatten()
-              .filter(|name| !named_fields.contains(name.as_str()));
-            let named_fix = |diagnostic: Diagnostic, field_name: &Option<String>| match field_name {
-              Some(field_name) => diagnostic.with_fix(Fix {
-                message: format!("name the argument: `{field_name}: …`"),
-                edits: vec![TextEdit {
-                  range: TextRange::empty(range.start()),
-                  replacement: format!("{field_name}: "),
-                }],
-              }),
-              None => diagnostic,
-            };
-            if seen_named && (multi_named || target.fields.len() <= 1) {
-              let diagnostic = Diagnostic::new(
-                POSITIONAL_AFTER_NAMED_CODE,
-                format!(
-                  "positional argument after named arguments in `{display}` construction; name the argument"
-                ),
-                range,
-              );
-              let diagnostic = if multi_named {
-                named_fix(diagnostic, &field_name)
-              } else {
-                diagnostic
-              };
-              self.diagnostics.push(diagnostic);
-            } else if multi_named {
-              let write = field_name.as_ref().map_or_else(String::new, |field_name| {
-                format!("; write `{field_name}: …`")
-              });
-              let diagnostic = Diagnostic::new(
-                UNNAMED_CONSTRUCTION_CODE,
-                format!(
-                  "`{display}` has more than one field, so every argument must be named{write}"
-                ),
-                range,
-              );
-              self.diagnostics.push(named_fix(diagnostic, &field_name));
+              .filter(|name| !claimed_fields.contains(name));
+            // Constructor punning (ADR-0021): a bare identifier argument
+            // whose name equals a field name is that field, as in patterns
+            // and records (`Config(host, port, debug)`). Any other
+            // positional argument to a multi-field constructor stays an
+            // error below.
+            let pun_field = self.punned_field_name(target, value);
+            if let Some(field) = &pun_field {
+              claimed_fields.insert(field.clone());
+              seen_named = true;
             }
+            self.check_positional_argument(
+              target,
+              value,
+              field_name.as_ref(),
+              seen_named,
+              multi_named,
+              pun_field.as_ref(),
+            );
           }
           positional_index += 1;
         },

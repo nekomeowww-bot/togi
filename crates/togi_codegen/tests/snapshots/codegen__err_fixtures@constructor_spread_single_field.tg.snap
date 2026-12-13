@@ -1,0 +1,14 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "struct UserId(String)\n\nlet id = UserId(...'x')\n"
+input_file: crates/togi_codegen/tests/fixtures/err/constructor_spread_single_field.tg
+---
+constructor_spread_single_field.tg:3:20 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/constructor-spread: `UserId` has at most one field, so a spread cannot update it; spread updates a multi-field struct only: `Point(...p, x: 5)`
+  
+    1 │ struct UserId(String)
+    2 │ 
+  > 3 │ let id = UserId(...'x')
+      │                    ^^^
+    4 │

@@ -1,0 +1,84 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "console.log(1 === 1)\nconsole.log(2 !== 3)\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_strict_equality.tg
+---
+0: TOGI_MODULE@0..42
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..41
+    0: TOGI_EXPRESSION_STATEMENT@0..20
+      0: TOGI_CALL_EXPRESSION@0..20
+        0: TOGI_MEMBER_EXPRESSION@0..11
+          0: TOGI_PATH_EXPRESSION@0..7
+            0: TOGI_PATH_SEGMENT_LIST@0..7
+              0: TOGI_NAME@0..7
+                0: IDENT@0..7 "console" [] []
+            1: (empty)
+          1: DOT@7..8 "." [] []
+          2: TOGI_NAME@8..11
+            0: IDENT@8..11 "log" [] []
+          3: (empty)
+        1: TOGI_CALL_ARGUMENTS@11..20
+          0: L_PAREN@11..12 "(" [] []
+          1: TOGI_ARGUMENT_LIST@12..19
+            0: TOGI_BINARY_EXPRESSION@12..19
+              0: TOGI_NUMBER_LITERAL_EXPRESSION@12..14
+                0: TOGI_NUMBER_LITERAL@12..14 "1" [] [Whitespace(" ")]
+              1: EQ2@14..18 "===" [] [Whitespace(" ")]
+              2: TOGI_NUMBER_LITERAL_EXPRESSION@18..19
+                0: TOGI_NUMBER_LITERAL@18..19 "1" [] []
+          2: R_PAREN@19..20 ")" [] []
+    1: TOGI_EXPRESSION_STATEMENT@20..41
+      0: TOGI_CALL_EXPRESSION@20..41
+        0: TOGI_MEMBER_EXPRESSION@20..32
+          0: TOGI_PATH_EXPRESSION@20..28
+            0: TOGI_PATH_SEGMENT_LIST@20..28
+              0: TOGI_NAME@20..28
+                0: IDENT@20..28 "console" [Newline("\n")] []
+            1: (empty)
+          1: DOT@28..29 "." [] []
+          2: TOGI_NAME@29..32
+            0: IDENT@29..32 "log" [] []
+          3: (empty)
+        1: TOGI_CALL_ARGUMENTS@32..41
+          0: L_PAREN@32..33 "(" [] []
+          1: TOGI_ARGUMENT_LIST@33..40
+            0: TOGI_BINARY_EXPRESSION@33..40
+              0: TOGI_NUMBER_LITERAL_EXPRESSION@33..35
+                0: TOGI_NUMBER_LITERAL@33..35 "2" [] [Whitespace(" ")]
+              1: NEQ@35..39 "!==" [] [Whitespace(" ")]
+              2: TOGI_NUMBER_LITERAL_EXPRESSION@39..40
+                0: TOGI_NUMBER_LITERAL@39..40 "3" [] []
+          2: R_PAREN@40..41 ")" [] []
+  2: EOF@41..42 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_strict_equality.tg:1:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/syntax: `===` is not togi syntax
+  
+  > 1 │ console.log(1 === 1)
+      │               ^^^
+    2 │ console.log(2 !== 3)
+    3 │ 
+  
+  i togi equality is `==` (SameValueZero, ADR-0025: `NaN == NaN` is true)
+  
+
+fix: replace `===` with `==`
+  14..17: "===" -> "=="
+habit_strict_equality.tg:2:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/syntax: `!==` is not togi syntax
+  
+    1 │ console.log(1 === 1)
+  > 2 │ console.log(2 !== 3)
+      │               ^^^
+    3 │ 
+  
+  i togi equality is `!=` (SameValueZero, ADR-0025: `NaN == NaN` is true)
+  
+
+fix: replace `!==` with `!=`
+  35..38: "!==" -> "!="
