@@ -13,12 +13,17 @@
 use togi_db::{Db, Diagnostic, SourceFile};
 use togi_syntax::{
   AnyTogiArgument,
+  AnyTogiElseBody,
   AnyTogiExpression,
   AnyTogiFunctionBody,
+  AnyTogiIfCondition,
   AnyTogiImportSpecifiers,
   AnyTogiItem,
   AnyTogiPathSegment,
   AnyTogiPattern,
+  AnyTogiRecordKey,
+  AnyTogiRecordMember,
+  AnyTogiRecordPatternField,
   AnyTogiStatement,
   AnyTogiType,
   AstNode,
@@ -26,6 +31,7 @@ use togi_syntax::{
   TextRange,
   TextSize,
   TogiBlockExpression,
+  TogiCallArguments,
   TogiClosureExpression,
   TogiFieldList,
   TogiLetStatement,
@@ -36,6 +42,7 @@ use togi_syntax::{
 };
 
 use crate::{
+  BinaryOp,
   Body,
   BodySourceMap,
   BodyWithSourceMap,
@@ -44,12 +51,15 @@ use crate::{
   Expr,
   ExprId,
   FnItem,
+  ForIterable,
+  IfCondition,
   ImportBinding,
   ImportBindingKind,
   ImportItem,
   Item,
   ItemId,
   ItemSourceMap,
+  LiteralPattern,
   ModuleExports,
   ModuleItemTree,
   ModuleItemTreeSourceMap,
@@ -57,6 +67,8 @@ use crate::{
   Param,
   Pattern,
   PatternId,
+  RecordField,
+  RecordPatternField,
   Statement,
   StructItem,
   TopLevelItem,
@@ -64,6 +76,7 @@ use crate::{
   TypeAliasItem,
   TypeField,
   TypeId,
+  UnaryOp,
   UnsupportedItem,
 };
 
@@ -858,6 +871,15 @@ impl BodyBuilder {
     self.push_expr(Expr::Unsupported { message }, range)
   }
 
+  /// Lowers a required sub-expression (quietly unsupported when missing;
+  /// the parser already reported the hole).
+  fn lower_required_expr(&mut self, expr: Option<AnyTogiExpression>, range: TextRange) -> ExprId {
+    match expr {
+      Some(expr) => self.lower_expr(&expr),
+      None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
+    }
+  }
+
   fn lower_block(&mut self, block: &TogiBlockExpression) -> (Vec<Statement>, Option<ExprId>) {
     let list = block.statements();
     let mut statements: Vec<AnyTogiStatement> = Vec::new();
@@ -907,7 +929,54 @@ impl BodyBuilder {
         },
         |expr| Statement::Expr(self.lower_expr(&expr)),
       ),
-      other => {
+      AnyTogiStatement::TogiReturnStatement(stmt) =>
+        Statement::Return(stmt.value().map(|expr| self.lower_expr(&expr))),
+      AnyTogiStatement::TogiBreakStatement(_) => Statement::Break,
+      AnyTogiStatement::TogiContinueStatement(_) => Statement::Continue,
+      AnyTogiStatement::TogiForStatement(stmt) => {
+        let pattern = match stmt.pattern().ok() {
+          Some(pattern) => self.lower_pattern(&pattern),
+          None => self.push_pattern(
+            Pattern::Unsupported {
+              message: "bogus patterns".to_owned(),
+            },
+            stmt.range(),
+          ),
+        };
+        let iterable = match stmt.iterable().ok() {
+          Some(iterable) => self.lower_for_iterable(&iterable),
+          None => ForIterable::Expr(self.unsupported_expr(
+            "bogus expressions".to_owned(),
+            stmt.range(),
+            true,
+          )),
+        };
+        let body = match stmt.body().ok() {
+          Some(block) => self.lower_block_expr(&block),
+          None => self.unsupported_expr("bogus expressions".to_owned(), stmt.range(), true),
+        };
+        Statement::For {
+          pattern,
+          iterable,
+          body,
+        }
+      },
+      AnyTogiStatement::TogiWhileStatement(stmt) => {
+        let condition = match stmt.condition().ok() {
+          Some(condition) => self.lower_condition(&condition),
+          None => IfCondition::Expr(self.unsupported_expr(
+            "bogus expressions".to_owned(),
+            stmt.range(),
+            true,
+          )),
+        };
+        let body = match stmt.body().ok() {
+          Some(block) => self.lower_block_expr(&block),
+          None => self.unsupported_expr("bogus expressions".to_owned(), stmt.range(), true),
+        };
+        Statement::While { condition, body }
+      },
+      other @ AnyTogiStatement::TogiBogusStatement(_) => {
         let label = statement_label(other);
         let range = other.range();
         let message = format!("not supported yet: {label}");
@@ -940,14 +1009,20 @@ impl BodyBuilder {
       Some(expr) => self.lower_expr(&expr),
       None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
     };
-    if stmt.else_clause().is_some() {
-      let message = "not supported yet: let-else statements".to_owned();
-      self
-        .diagnostics
-        .push(Diagnostic::unsupported(message.clone(), range));
-      return Statement::Unsupported { message };
+    let else_block = stmt
+      .else_clause()
+      .and_then(|clause| clause.body().ok())
+      .map(|block| {
+        let block_range = block.range();
+        let (statements, tail) = self.lower_block(&block);
+        self.push_expr(Expr::Block { statements, tail }, block_range)
+      });
+    Statement::Let {
+      pattern,
+      init,
+      ty,
+      else_block,
     }
-    Statement::Let { pattern, init, ty }
   }
 
   fn lower_pattern(&mut self, pattern: &AnyTogiPattern) -> PatternId {
@@ -969,6 +1044,40 @@ impl BodyBuilder {
         self.push_pattern(lowered, range)
       },
       AnyTogiPattern::TogiWildcardPattern(_) => self.push_pattern(Pattern::Wildcard, range),
+      AnyTogiPattern::TogiRestPattern(_) => self.push_pattern(Pattern::Rest, range),
+      AnyTogiPattern::TogiLiteralPattern(literal) => {
+        let text = literal
+          .value()
+          .ok()
+          .map_or_else(String::new, |token| token.text_trimmed().to_owned());
+        let lowered = if text.starts_with('\'') || text.starts_with('"') {
+          LiteralPattern::String(decode_string_literal(&text))
+        } else if text == "true" || text == "false" {
+          LiteralPattern::Bool(text == "true")
+        } else if literal.minus_token().is_some() && !text.starts_with('-') {
+          LiteralPattern::Number(format!("-{text}"))
+        } else {
+          LiteralPattern::Number(text)
+        };
+        self.push_pattern(Pattern::Literal(lowered), range)
+      },
+      AnyTogiPattern::TogiTuplePattern(tuple) => {
+        let list = tuple.elements();
+        let mut elements = Vec::new();
+        for element in &list {
+          match element {
+            Ok(element) => elements.push(self.lower_pattern(&element)),
+            Err(_) => elements.push(self.push_pattern(
+              Pattern::Unsupported {
+                message: "bogus patterns".to_owned(),
+              },
+              range,
+            )),
+          }
+        }
+        self.push_pattern(Pattern::Tuple(elements), range)
+      },
+      AnyTogiPattern::TogiRecordPattern(record) => self.lower_record_pattern(record, range),
       other => {
         let label = pattern_label(other);
         let message = format!("not supported yet: {label}");
@@ -983,6 +1092,265 @@ impl BodyBuilder {
         self.push_pattern(lowered, range)
       },
     }
+  }
+
+  fn lower_record_pattern(
+    &mut self,
+    record: &togi_syntax::TogiRecordPattern,
+    range: TextRange,
+  ) -> PatternId {
+    let list = record.fields();
+    let mut fields = Vec::new();
+    let mut has_rest = false;
+    for field in &list {
+      match field {
+        Ok(AnyTogiRecordPatternField::TogiRecordPatternField(field)) => {
+          let key = field
+            .key()
+            .ok()
+            .map_or_else(String::new, |key| record_key_text(&key));
+          let sub = match field.pattern().ok() {
+            Some(pattern) => self.lower_pattern(&pattern),
+            None => self.push_pattern(
+              Pattern::Unsupported {
+                message: "bogus patterns".to_owned(),
+              },
+              field.range(),
+            ),
+          };
+          fields.push(RecordPatternField { key, pattern: sub });
+        },
+        Ok(AnyTogiRecordPatternField::TogiIdentifierPattern(identifier)) => {
+          let name = identifier
+            .name()
+            .ok()
+            .map_or_else(String::new, |name| name_text(&name));
+          let lowered = if name == "_" {
+            Pattern::Wildcard
+          } else {
+            Pattern::Bind {
+              name: name.clone(),
+              mutable: identifier.mut_token().is_some(),
+            }
+          };
+          let sub = self.push_pattern(lowered, identifier.range());
+          fields.push(RecordPatternField {
+            key: name,
+            pattern: sub,
+          });
+        },
+        Ok(AnyTogiRecordPatternField::TogiWildcardPattern(node)) => {
+          let sub = self.push_pattern(Pattern::Wildcard, node.range());
+          fields.push(RecordPatternField {
+            key: "_".to_owned(),
+            pattern: sub,
+          });
+        },
+        Ok(AnyTogiRecordPatternField::TogiRestPattern(_)) => {
+          has_rest = true;
+        },
+        Ok(AnyTogiRecordPatternField::TogiBogusPattern(node)) => {
+          let sub = self.push_pattern(
+            Pattern::Unsupported {
+              message: "bogus patterns".to_owned(),
+            },
+            node.range(),
+          );
+          fields.push(RecordPatternField {
+            key: String::new(),
+            pattern: sub,
+          });
+        },
+        Err(_) => {
+          let sub = self.push_pattern(
+            Pattern::Unsupported {
+              message: "bogus patterns".to_owned(),
+            },
+            range,
+          );
+          fields.push(RecordPatternField {
+            key: String::new(),
+            pattern: sub,
+          });
+        },
+      }
+    }
+    self.push_pattern(Pattern::Record { fields, has_rest }, range)
+  }
+
+  fn lower_block_expr(&mut self, block: &TogiBlockExpression) -> ExprId {
+    let (statements, tail) = self.lower_block(block);
+    let range = block.range();
+    self.push_expr(Expr::Block { statements, tail }, range)
+  }
+
+  fn lower_condition(&mut self, condition: &AnyTogiIfCondition) -> IfCondition {
+    match condition {
+      AnyTogiIfCondition::TogiExpressionCondition(expr_condition) =>
+        match expr_condition.expression().ok() {
+          Some(expr) => IfCondition::Expr(self.lower_expr(&expr)),
+          None => IfCondition::Expr(self.unsupported_expr(
+            "bogus expressions".to_owned(),
+            expr_condition.range(),
+            true,
+          )),
+        },
+      AnyTogiIfCondition::TogiLetCondition(let_condition) => {
+        let range = let_condition.range();
+        let pattern = match let_condition.pattern().ok() {
+          Some(pattern) => self.lower_pattern(&pattern),
+          None => self.push_pattern(
+            Pattern::Unsupported {
+              message: "bogus patterns".to_owned(),
+            },
+            range,
+          ),
+        };
+        let value = match let_condition.expression().ok() {
+          Some(expr) => self.lower_expr(&expr),
+          None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
+        };
+        IfCondition::Let { pattern, value }
+      },
+    }
+  }
+
+  /// A `for` iterable: a range (through parentheses) becomes a counting
+  /// loop; anything else is a plain expression.
+  fn lower_for_iterable(&mut self, iterable: &AnyTogiExpression) -> ForIterable {
+    fn range_bounds(expr: &AnyTogiExpression) -> Option<(AnyTogiExpression, AnyTogiExpression)> {
+      match expr {
+        AnyTogiExpression::TogiRangeExpression(range) => range.start().ok().zip(range.end().ok()),
+        AnyTogiExpression::TogiParenthesizedExpression(paren) => paren
+          .expression()
+          .ok()
+          .and_then(|inner| range_bounds(&inner)),
+        _ => None,
+      }
+    }
+    if let Some((start, end)) = range_bounds(iterable) {
+      let range = iterable.range();
+      let start = self.lower_expr(&start);
+      let end = self.lower_expr(&end);
+      let _ = range;
+      ForIterable::Range { start, end }
+    } else {
+      ForIterable::Expr(self.lower_expr(iterable))
+    }
+  }
+
+  fn lower_arguments(&mut self, arguments: &TogiCallArguments, range: TextRange) -> Vec<ExprId> {
+    let mut args = Vec::new();
+    let list = arguments.items();
+    for argument in &list {
+      match argument {
+        Ok(AnyTogiArgument::AnyTogiExpression(arg)) => {
+          args.push(self.lower_expr(&arg));
+        },
+        Ok(AnyTogiArgument::TogiNamedArgument(named)) => {
+          let named_range = named.range();
+          args.push(self.unsupported_expr(
+            "not supported yet: named arguments".to_owned(),
+            named_range,
+            false,
+          ));
+        },
+        Err(_) => {
+          args.push(self.unsupported_expr("bogus expressions".to_owned(), range, true));
+        },
+      }
+    }
+    args
+  }
+
+  fn lower_record(
+    &mut self,
+    record: &togi_syntax::TogiRecordExpression,
+    range: TextRange,
+  ) -> ExprId {
+    let list = record.members();
+    let mut fields = Vec::new();
+    for member in &list {
+      match member {
+        Ok(AnyTogiRecordMember::TogiRecordField(field)) => {
+          let key = field
+            .key()
+            .ok()
+            .map_or_else(String::new, |key| record_key_text(&key));
+          let value = self.lower_required_expr(field.value().ok(), range);
+          fields.push(RecordField { key, value });
+        },
+        Ok(AnyTogiRecordMember::TogiShorthandRecordField(field)) => {
+          let name = field
+            .name()
+            .ok()
+            .map_or_else(String::new, |name| name_text(&name));
+          let value = self.push_expr(Expr::Name(name.clone()), field.range());
+          fields.push(RecordField { key: name, value });
+        },
+        Err(_) => fields.push(RecordField {
+          key: String::new(),
+          value: self.unsupported_expr("bogus expressions".to_owned(), range, true),
+        }),
+      }
+    }
+    self.push_expr(Expr::Record { fields }, range)
+  }
+
+  fn lower_template(
+    &mut self,
+    template: &togi_syntax::TogiTemplateExpression,
+    range: TextRange,
+  ) -> ExprId {
+    let head = template
+      .head_token()
+      .ok()
+      .map_or_else(String::new, |token| token.text_trimmed().to_owned());
+    let mut quasis = vec![decode_template_head(&head)];
+    let mut exprs = Vec::new();
+    let list = template.elements();
+    for element in &list {
+      let expr = self.lower_required_expr(element.expression().ok(), range);
+      exprs.push(expr);
+      let chunk = element
+        .chunk()
+        .ok()
+        .map_or_else(String::new, |token| token.text_trimmed().to_owned());
+      // The tail chunk ends at the closing quote; middles end at `{`.
+      quasis.push(if chunk.ends_with('\'') || chunk.ends_with('"') {
+        decode_template_tail(&chunk)
+      } else {
+        decode_template_middle(&chunk)
+      });
+    }
+    self.push_expr(Expr::Template { quasis, exprs }, range)
+  }
+
+  fn lower_if(&mut self, if_expr: &togi_syntax::TogiIfExpression, range: TextRange) -> ExprId {
+    let condition = match if_expr.condition().ok() {
+      Some(condition) => self.lower_condition(&condition),
+      None => IfCondition::Expr(self.unsupported_expr("bogus expressions".to_owned(), range, true)),
+    };
+    let then_branch = match if_expr.then_branch().ok() {
+      Some(block) => self.lower_block_expr(&block),
+      None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
+    };
+    let else_branch = if_expr
+      .else_branch()
+      .and_then(|clause| clause.body().ok())
+      .map(|body| match body {
+        AnyTogiElseBody::TogiBlockExpression(block) => self.lower_block_expr(&block),
+        AnyTogiElseBody::TogiIfExpression(nested) =>
+          self.lower_expr(&AnyTogiExpression::TogiIfExpression(nested)),
+      });
+    self.push_expr(
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      },
+      range,
+    )
   }
 
   fn lower_expr(&mut self, expr: &AnyTogiExpression) -> ExprId {
@@ -1001,51 +1369,68 @@ impl BodyBuilder {
       },
       AnyTogiExpression::TogiPathExpression(path) => self.lower_path(path, range),
       AnyTogiExpression::TogiClosureExpression(closure) => self.lower_closure(closure, range),
-      AnyTogiExpression::TogiMemberExpression(member) => {
-        if member.type_arguments().is_some() {
-          return self.unsupported_expr(
-            "not supported yet: turbofish type arguments".to_owned(),
-            range,
-            false,
-          );
-        }
-        let Some(object) = member.object().ok() else {
-          return self.unsupported_expr("bogus expressions".to_owned(), range, true);
-        };
-        let object = self.lower_expr(&object);
-        let name = member
-          .member()
+      AnyTogiExpression::TogiMemberExpression(member) => self.lower_member(member, range),
+      AnyTogiExpression::TogiBooleanLiteralExpression(literal) => match literal.value().ok() {
+        Some(token) => self.push_expr(Expr::BooleanLiteral(token.text_trimmed() == "true"), range),
+        None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
+      },
+      AnyTogiExpression::TogiParenthesizedExpression(paren) => match paren.expression().ok() {
+        Some(inner) => self.lower_expr(&inner),
+        None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
+      },
+      AnyTogiExpression::TogiBinaryExpression(binary) => self.lower_binary(binary, range),
+      AnyTogiExpression::TogiUnaryExpression(unary) => self.lower_unary(unary, range),
+      AnyTogiExpression::TogiArrayExpression(array) => self.lower_array(array, range),
+      AnyTogiExpression::TogiTupleExpression(tuple) => self.lower_tuple(tuple, range),
+      AnyTogiExpression::TogiRecordExpression(record) => self.lower_record(record, range),
+      AnyTogiExpression::TogiTemplateExpression(template) => self.lower_template(template, range),
+      AnyTogiExpression::TogiIfExpression(if_expr) => self.lower_if(if_expr, range),
+      AnyTogiExpression::TogiPipeExpression(pipe) => {
+        let left = self.lower_required_expr(pipe.left().ok(), range);
+        let right = self.lower_required_expr(pipe.right().ok(), range);
+        self.push_expr(Expr::Pipe { left, right }, range)
+      },
+      AnyTogiExpression::TogiRangeExpression(range_expr) => {
+        // Ranges lower only as `for` iterables (a counting loop); a range
+        // as a value would have to materialize an array.
+        self.diagnostics.push(Diagnostic::unsupported(
+          "not supported yet: range expressions outside for loops",
+          range,
+        ));
+        let start = self.lower_required_expr(range_expr.start().ok(), range);
+        let end = self.lower_required_expr(range_expr.end().ok(), range);
+        self.push_expr(Expr::Range { start, end }, range)
+      },
+      AnyTogiExpression::TogiNewExpression(new_expr) => {
+        let callee = self.lower_required_expr(new_expr.callee().ok(), range);
+        let args = new_expr
+          .arguments()
           .ok()
-          .map_or_else(String::new, |name| name_text(&name));
-        self.push_expr(Expr::Member { object, name }, range)
+          .map_or_else(Vec::new, |arguments| {
+            self.lower_arguments(&arguments, range)
+          });
+        self.push_expr(Expr::New { callee, args }, range)
+      },
+      AnyTogiExpression::TogiIndexExpression(index) => {
+        let object = self.lower_required_expr(index.object().ok(), range);
+        let idx = self.lower_required_expr(index.index().ok(), range);
+        self.push_expr(Expr::Index { object, index: idx }, range)
+      },
+      AnyTogiExpression::TogiUnsafeExpression(unsafe_expr) => match unsafe_expr.body().ok() {
+        Some(block) => {
+          let block_id = self.lower_block_expr(&block);
+          self.push_expr(Expr::Unsafe(block_id), range)
+        },
+        None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
       },
       AnyTogiExpression::TogiCallExpression(call) => {
         let Some(callee) = call.callee().ok() else {
           return self.unsupported_expr("bogus expressions".to_owned(), range, true);
         };
         let callee = self.lower_expr(&callee);
-        let mut args = Vec::new();
-        if let Ok(arguments) = call.arguments() {
-          let list = arguments.items();
-          for argument in &list {
-            match argument {
-              Ok(AnyTogiArgument::AnyTogiExpression(arg)) => {
-                args.push(self.lower_expr(&arg));
-              },
-              Ok(AnyTogiArgument::TogiNamedArgument(named)) => {
-                let named_range = named.range();
-                args.push(self.unsupported_expr(
-                  "not supported yet: named arguments".to_owned(),
-                  named_range,
-                  false,
-                ));
-              },
-              Err(_) => {
-                args.push(self.unsupported_expr("bogus expressions".to_owned(), range, true));
-              },
-            }
-          }
-        }
+        let args = call.arguments().ok().map_or_else(Vec::new, |arguments| {
+          self.lower_arguments(&arguments, range)
+        });
         self.push_expr(Expr::Call { callee, args }, range)
       },
       other => {
@@ -1054,6 +1439,95 @@ impl BodyBuilder {
         self.unsupported_expr(format!("not supported yet: {label}"), range, quiet)
       },
     }
+  }
+
+  fn lower_member(
+    &mut self,
+    member: &togi_syntax::TogiMemberExpression,
+    range: TextRange,
+  ) -> ExprId {
+    if member.type_arguments().is_some() {
+      return self.unsupported_expr(
+        "not supported yet: turbofish type arguments".to_owned(),
+        range,
+        false,
+      );
+    }
+    let Some(object) = member.object().ok() else {
+      return self.unsupported_expr("bogus expressions".to_owned(), range, true);
+    };
+    let object = self.lower_expr(&object);
+    let name = member
+      .member()
+      .ok()
+      .map_or_else(String::new, |name| name_text(&name));
+    self.push_expr(Expr::Member { object, name }, range)
+  }
+
+  fn lower_binary(
+    &mut self,
+    binary: &togi_syntax::TogiBinaryExpression,
+    range: TextRange,
+  ) -> ExprId {
+    let op_text = binary
+      .operator()
+      .ok()
+      .map_or_else(String::new, |token| token.text_trimmed().to_owned());
+    let Some(op) = binary_op(&op_text) else {
+      return self.unsupported_expr(
+        format!("not supported yet: binary operator `{op_text}`"),
+        range,
+        false,
+      );
+    };
+    let left = self.lower_required_expr(binary.left().ok(), range);
+    let right = self.lower_required_expr(binary.right().ok(), range);
+    self.push_expr(Expr::Binary { op, left, right }, range)
+  }
+
+  fn lower_unary(&mut self, unary: &togi_syntax::TogiUnaryExpression, range: TextRange) -> ExprId {
+    let op_text = unary
+      .operator()
+      .ok()
+      .map_or_else(String::new, |token| token.text_trimmed().to_owned());
+    let op = match op_text.as_str() {
+      "-" => UnaryOp::Negate,
+      "+" => UnaryOp::Plus,
+      "!" => UnaryOp::Not,
+      _ => {
+        return self.unsupported_expr(
+          format!("not supported yet: unary operator `{op_text}`"),
+          range,
+          false,
+        );
+      },
+    };
+    let arg = self.lower_required_expr(unary.argument().ok(), range);
+    self.push_expr(Expr::Unary { op, arg }, range)
+  }
+
+  fn lower_array(&mut self, array: &togi_syntax::TogiArrayExpression, range: TextRange) -> ExprId {
+    let list = array.elements();
+    let mut elements = Vec::new();
+    for element in &list {
+      match element {
+        Ok(element) => elements.push(self.lower_expr(&element)),
+        Err(_) => elements.push(self.unsupported_expr("bogus expressions".to_owned(), range, true)),
+      }
+    }
+    self.push_expr(Expr::Array(elements), range)
+  }
+
+  fn lower_tuple(&mut self, tuple: &togi_syntax::TogiTupleExpression, range: TextRange) -> ExprId {
+    let list = tuple.elements();
+    let mut elements = Vec::new();
+    for element in &list {
+      match element {
+        Ok(element) => elements.push(self.lower_expr(&element)),
+        Err(_) => elements.push(self.unsupported_expr("bogus expressions".to_owned(), range, true)),
+      }
+    }
+    self.push_expr(Expr::Tuple(elements), range)
   }
 
   fn lower_closure(&mut self, closure: &TogiClosureExpression, range: TextRange) -> ExprId {
@@ -1128,6 +1602,66 @@ impl BodyBuilder {
   }
 }
 
+fn binary_op(text: &str) -> Option<BinaryOp> {
+  Some(match text {
+    "+" => BinaryOp::Add,
+    "-" => BinaryOp::Subtract,
+    "*" => BinaryOp::Multiply,
+    "/" => BinaryOp::Divide,
+    "%" => BinaryOp::Remainder,
+    "<" => BinaryOp::LessThan,
+    ">" => BinaryOp::GreaterThan,
+    "<=" => BinaryOp::LessOrEqual,
+    ">=" => BinaryOp::GreaterOrEqual,
+    "==" => BinaryOp::Equal,
+    "!=" => BinaryOp::NotEqual,
+    "&&" => BinaryOp::And,
+    "||" => BinaryOp::Or,
+    _ => return None,
+  })
+}
+
+/// A record key: a name, or a string literal (decoded).
+fn record_key_text(key: &AnyTogiRecordKey) -> String {
+  match key {
+    AnyTogiRecordKey::TogiName(name) => name_text(name),
+    AnyTogiRecordKey::TogiStringLiteralExpression(literal) => literal
+      .value_token()
+      .ok()
+      .map_or_else(String::new, |token| {
+        decode_string_literal(token.text_trimmed())
+      }),
+  }
+}
+
+/// Decodes a template head token (`'text {`): drops the opening quote and
+/// the interpolation brace, then resolves escapes.
+fn decode_template_head(raw: &str) -> String {
+  let inner = raw
+    .strip_prefix('\'')
+    .or_else(|| raw.strip_prefix('"'))
+    .unwrap_or(raw);
+  let inner = inner.strip_suffix('{').unwrap_or(inner);
+  decode_escapes(inner)
+}
+
+/// Decodes a template middle chunk (`} text {`).
+fn decode_template_middle(raw: &str) -> String {
+  let inner = raw.strip_prefix('}').unwrap_or(raw);
+  let inner = inner.strip_suffix('{').unwrap_or(inner);
+  decode_escapes(inner)
+}
+
+/// Decodes a template tail chunk (`} text'`).
+fn decode_template_tail(raw: &str) -> String {
+  let inner = raw.strip_prefix('}').unwrap_or(raw);
+  let inner = inner
+    .strip_suffix('\'')
+    .or_else(|| inner.strip_suffix('"'))
+    .unwrap_or(inner);
+  decode_escapes(inner)
+}
+
 /// Decodes a plain (interpolation-free) string literal token: strips the
 /// quotes and resolves backslash escapes with JavaScript semantics for the
 /// common escapes (`\'`, `\n`, `\u{…}`); an unknown escape keeps the escaped
@@ -1141,6 +1675,10 @@ fn decode_string_literal(raw: &str) -> String {
   } else {
     raw
   };
+  decode_escapes(inner)
+}
+
+fn decode_escapes(inner: &str) -> String {
   let mut decoded = String::with_capacity(inner.len());
   let mut chars = inner.chars().peekable();
   while let Some(character) = chars.next() {
@@ -1227,63 +1765,63 @@ const fn item_label(item: &AnyTogiItem) -> &'static str {
 
 const fn statement_label(stmt: &AnyTogiStatement) -> &'static str {
   match stmt {
-    AnyTogiStatement::TogiAssignmentStatement(_) => "assignment statements",
-    AnyTogiStatement::TogiReturnStatement(_) => "return statements",
-    AnyTogiStatement::TogiForStatement(_) => "for statements",
-    AnyTogiStatement::TogiWhileStatement(_) => "while statements",
-    AnyTogiStatement::TogiBreakStatement(_) => "break statements",
-    AnyTogiStatement::TogiContinueStatement(_) => "continue statements",
     AnyTogiStatement::TogiBogusStatement(_)
+    | AnyTogiStatement::TogiAssignmentStatement(_)
+    | AnyTogiStatement::TogiBreakStatement(_)
+    | AnyTogiStatement::TogiContinueStatement(_)
+    | AnyTogiStatement::TogiExpressionStatement(_)
+    | AnyTogiStatement::TogiForStatement(_)
     | AnyTogiStatement::TogiLetStatement(_)
-    | AnyTogiStatement::TogiExpressionStatement(_) => "bogus statements",
+    | AnyTogiStatement::TogiReturnStatement(_)
+    | AnyTogiStatement::TogiWhileStatement(_) => "bogus statements",
   }
 }
 
 const fn pattern_label(pattern: &AnyTogiPattern) -> &'static str {
   match pattern {
-    AnyTogiPattern::TogiTuplePattern(_) => "tuple patterns",
     AnyTogiPattern::TogiVariantPattern(_) => "variant patterns",
-    AnyTogiPattern::TogiRecordPattern(_) => "record patterns",
-    AnyTogiPattern::TogiLiteralPattern(_) => "literal patterns",
-    AnyTogiPattern::TogiRestPattern(_) => "rest patterns",
     AnyTogiPattern::TogiBogusPattern(_)
-    | AnyTogiPattern::TogiWildcardPattern(_)
-    | AnyTogiPattern::TogiIdentifierPattern(_) => "bogus patterns",
+    | AnyTogiPattern::TogiIdentifierPattern(_)
+    | AnyTogiPattern::TogiLiteralPattern(_)
+    | AnyTogiPattern::TogiRecordPattern(_)
+    | AnyTogiPattern::TogiRestPattern(_)
+    | AnyTogiPattern::TogiTuplePattern(_)
+    | AnyTogiPattern::TogiWildcardPattern(_) => "bogus patterns",
   }
 }
 
 const fn expr_label(expr: &AnyTogiExpression) -> &'static str {
   match expr {
-    AnyTogiExpression::TogiArrayExpression(_) => "array expressions",
     AnyTogiExpression::TogiAwaitExpression(_) => "await expressions (.await)",
-    AnyTogiExpression::TogiBinaryExpression(_) => "binary expressions",
-    AnyTogiExpression::TogiBooleanLiteralExpression(_) => "boolean literals",
-    AnyTogiExpression::TogiClosureExpression(_) => "closures",
     AnyTogiExpression::TogiHandleExpression(_) => "handle expressions",
-    AnyTogiExpression::TogiIfExpression(_) => "if expressions",
-    AnyTogiExpression::TogiIndexExpression(_) => "index expressions",
     AnyTogiExpression::TogiJsxElementExpression(_)
     | AnyTogiExpression::TogiJsxFragmentExpression(_)
     | AnyTogiExpression::TogiJsxSelfClosingElementExpression(_) => "JSX expressions",
     AnyTogiExpression::TogiMatchExpression(_) => "match expressions",
-    AnyTogiExpression::TogiNewExpression(_) => "new expressions",
-    AnyTogiExpression::TogiParenthesizedExpression(_) => "parenthesized expressions",
     AnyTogiExpression::TogiPipeClosureExpression(_) => "pipe closures",
-    AnyTogiExpression::TogiPipeExpression(_) => "pipe expressions (|>)",
     AnyTogiExpression::TogiPropagateExpression(_) => "propagate expressions (?)",
-    AnyTogiExpression::TogiRangeExpression(_) => "range expressions",
-    AnyTogiExpression::TogiRecordExpression(_) => "record expressions",
-    AnyTogiExpression::TogiTemplateExpression(_) => "string interpolation",
     AnyTogiExpression::TogiTryExpression(_) => "try expressions (.try)",
-    AnyTogiExpression::TogiTupleExpression(_) => "tuple expressions",
-    AnyTogiExpression::TogiUnaryExpression(_) => "unary expressions",
-    AnyTogiExpression::TogiUnsafeExpression(_) => "unsafe blocks",
-    AnyTogiExpression::TogiBogusExpression(_)
+    AnyTogiExpression::TogiArrayExpression(_)
+    | AnyTogiExpression::TogiBinaryExpression(_)
+    | AnyTogiExpression::TogiBooleanLiteralExpression(_)
+    | AnyTogiExpression::TogiBogusExpression(_)
     | AnyTogiExpression::TogiCallExpression(_)
+    | AnyTogiExpression::TogiClosureExpression(_)
+    | AnyTogiExpression::TogiIfExpression(_)
+    | AnyTogiExpression::TogiIndexExpression(_)
     | AnyTogiExpression::TogiMemberExpression(_)
+    | AnyTogiExpression::TogiNewExpression(_)
     | AnyTogiExpression::TogiNumberLiteralExpression(_)
+    | AnyTogiExpression::TogiParenthesizedExpression(_)
     | AnyTogiExpression::TogiPathExpression(_)
-    | AnyTogiExpression::TogiStringLiteralExpression(_) => "bogus expressions",
+    | AnyTogiExpression::TogiPipeExpression(_)
+    | AnyTogiExpression::TogiRangeExpression(_)
+    | AnyTogiExpression::TogiRecordExpression(_)
+    | AnyTogiExpression::TogiStringLiteralExpression(_)
+    | AnyTogiExpression::TogiTemplateExpression(_)
+    | AnyTogiExpression::TogiTupleExpression(_)
+    | AnyTogiExpression::TogiUnaryExpression(_)
+    | AnyTogiExpression::TogiUnsafeExpression(_) => "bogus expressions",
   }
 }
 

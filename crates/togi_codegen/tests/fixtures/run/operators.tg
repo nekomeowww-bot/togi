@@ -1,0 +1,25 @@
+fn side(label, value) {
+  console.log(label)
+  value
+}
+
+console.log(1 + 2 * 3)
+console.log((1 + 2) * 3)
+console.log(10 % 3)
+console.log(10 / 4)
+console.log(-5 + +2)
+console.log(!(1 < 2))
+console.log(1 < 2 && 2 < 3 || false)
+console.log(2 >= 2)
+
+let nan = NaN
+console.log(nan == nan)
+console.log(nan != nan)
+console.log(0 == -0)
+
+let x = 1
+console.log(x == 1)
+console.log(x != 1)
+
+console.log(side('left', 1) == side('right', 1))
+console.log('a' + 'b')

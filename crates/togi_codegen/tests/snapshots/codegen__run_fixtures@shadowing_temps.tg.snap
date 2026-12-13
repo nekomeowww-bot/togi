@@ -1,0 +1,48 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn bump(x) {\n  let x = x + 1\n  let x = x + 1\n  x\n}\n\nconsole.log(bump(10))\n\nlet _t0 = 'user temp name'\n\nfn label(flag) {\n  let _t1 = 'also user'\n  let picked = if flag {\n    let chosen = _t0\n    chosen\n  } else {\n    let chosen = _t1\n    chosen\n  }\n  picked\n}\n\nconsole.log(label(true))\nconsole.log(label(false))\n\nlet y = 1\nlet y = y + 1\nconsole.log(y)\n"
+input_file: crates/togi_codegen/tests/fixtures/run/shadowing_temps.tg
+---
+## JavaScript
+
+function bump(x) {
+  const x$1 = x + 1;
+  const x$2 = x$1 + 1;
+  return x$2;
+}
+console.log(bump(10));
+const _t0 = 'user temp name';
+function label(flag) {
+  const _t1 = 'also user';
+  let _t2;
+  if (flag) {
+    const chosen = _t0;
+    _t2 = chosen;
+  } else {
+    const chosen = _t1;
+    _t2 = chosen;
+  }
+  const picked = _t2;
+  return picked;
+}
+console.log(label(true));
+console.log(label(false));
+const y = 1;
+const y$1 = y + 1;
+console.log(y$1);
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+12
+user temp name
+also user
+2
+```
+
+stderr:
+```
+```

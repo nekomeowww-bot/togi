@@ -1,0 +1,9 @@
+fn first(opt) {
+  if let Some(x) = opt {
+    x
+  } else {
+    0
+  }
+}
+
+console.log(first(1))

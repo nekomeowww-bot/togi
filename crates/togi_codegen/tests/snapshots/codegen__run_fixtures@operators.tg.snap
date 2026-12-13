@@ -1,0 +1,61 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn side(label, value) {\n  console.log(label)\n  value\n}\n\nconsole.log(1 + 2 * 3)\nconsole.log((1 + 2) * 3)\nconsole.log(10 % 3)\nconsole.log(10 / 4)\nconsole.log(-5 + +2)\nconsole.log(!(1 < 2))\nconsole.log(1 < 2 && 2 < 3 || false)\nconsole.log(2 >= 2)\n\nlet nan = NaN\nconsole.log(nan == nan)\nconsole.log(nan != nan)\nconsole.log(0 == -0)\n\nlet x = 1\nconsole.log(x == 1)\nconsole.log(x != 1)\n\nconsole.log(side('left', 1) == side('right', 1))\nconsole.log('a' + 'b')\n"
+input_file: crates/togi_codegen/tests/fixtures/run/operators.tg
+---
+## JavaScript
+
+function side(label, value) {
+  console.log(label);
+  return value;
+}
+console.log(1 + 2 * 3);
+console.log((1 + 2) * 3);
+console.log(10 % 3);
+console.log(10 / 4);
+console.log(-5 + +2);
+console.log(!(1 < 2));
+console.log(1 < 2 && 2 < 3 || false);
+console.log(2 >= 2);
+const nan = NaN;
+console.log(nan === nan || nan !== nan && nan !== nan);
+console.log(!(nan === nan || nan !== nan && nan !== nan));
+console.log(0 === -0);
+const x = 1;
+console.log(x === 1);
+console.log(x !== 1);
+let _t0;
+_t0 = side('left', 1);
+let _t1;
+_t1 = side('right', 1);
+console.log(_t0 === _t1 || _t0 !== _t0 && _t1 !== _t1);
+console.log('a' + 'b');
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+7
+9
+1
+2.5
+-3
+false
+true
+true
+true
+false
+true
+true
+false
+left
+right
+true
+ab
+```
+
+stderr:
+```
+```

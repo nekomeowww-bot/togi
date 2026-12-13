@@ -1,0 +1,117 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn classify(x) {\n  if x < 0 { 'negative' } else if x == 0 { 'zero' } else { 'positive' }\n}\n\nfn sign(x) {\n  let label = if x > 0 { 'positive' } else { 'negative' }\n  label\n}\n\nfn describe(x) {\n  if x > 10 {\n    console.log('big')\n  } else {\n    console.log('small')\n  }\n}\n\nfn countdown(n) {\n  let mut i = n\n  while i > 0 {\n    console.log(i)\n    i = i - 1\n  }\n}\n\nfn total(xs) {\n  let mut sum = 0\n  for x in xs {\n    sum = sum + x\n  }\n  sum\n}\n\nfn countTo(n) {\n  let mut seen = 0\n  for _ in 0..n {\n    seen = seen + 1\n  }\n  seen\n}\n\nfn firstNegative(xs) {\n  for x in xs {\n    if x < 0 {\n      return x\n    }\n  }\n  0\n}\n\nfn skipDemo() {\n  let mut s = ''\n  for i in 0..5 {\n    if i == 2 {\n      continue\n    }\n    if i == 4 {\n      break\n    }\n    s = s + '{i}'\n  }\n  s\n}\n\nconsole.log(classify(-1))\nconsole.log(classify(0))\nconsole.log(classify(5))\nconsole.log(sign(1))\nconsole.log(sign(-1))\ndescribe(20)\ndescribe(1)\ncountdown(3)\nconsole.log(total([1, 2, 3]))\nconsole.log(countTo(4))\nconsole.log(firstNegative([1, -2, 3]))\nconsole.log(skipDemo())\nconsole.log(if true { 'arg-if' } else { 'no' })\nconsole.log(unsafe {\n  let y = 3\n  y * 2\n})\n"
+input_file: crates/togi_codegen/tests/fixtures/run/control_flow.tg
+---
+## JavaScript
+
+function classify(x) {
+  return x < 0 ? 'negative' : x === 0 ? 'zero' : 'positive';
+}
+function sign(x) {
+  const label = x > 0 ? 'positive' : 'negative';
+  return label;
+}
+function describe(x) {
+  return x > 10 ? console.log('big') : console.log('small');
+}
+function countdown(n) {
+  let i = n;
+  while (i > 0) {
+    console.log(i);
+    i = i - 1;
+  }
+}
+function total(xs) {
+  let sum = 0;
+  for (const _t0 of xs) {
+    const x = _t0;
+    sum = sum + x;
+  }
+  return sum;
+}
+function countTo(n) {
+  let seen = 0;
+  const _t2 = n;
+  for (let _t1 = 0; _t1 < _t2; _t1++) {
+    seen = seen + 1;
+  }
+  return seen;
+}
+function firstNegative(xs) {
+  for (const _t3 of xs) {
+    const x = _t3;
+    if (x < 0) {
+      return x;
+    }
+  }
+  return 0;
+}
+function skipDemo() {
+  let s = '';
+  const _t5 = 5;
+  for (let _t4 = 0; _t4 < _t5; _t4++) {
+    const i = _t4;
+    if (i === 2) {
+      continue;
+    }
+    if (i === 4) {
+      break;
+    }
+    s = s + `${i}`;
+  }
+  return s;
+}
+console.log(classify(-1));
+console.log(classify(0));
+console.log(classify(5));
+console.log(sign(1));
+console.log(sign(-1));
+describe(20);
+describe(1);
+countdown(3);
+console.log(total([
+  1,
+  2,
+  3
+]));
+console.log(countTo(4));
+console.log(firstNegative([
+  1,
+  -2,
+  3
+]));
+console.log(skipDemo());
+console.log(true ? 'arg-if' : 'no');
+let _t6;
+const y = 3;
+_t6 = y * 2;
+console.log(_t6);
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+negative
+zero
+positive
+positive
+negative
+big
+small
+3
+2
+1
+6
+4
+-2
+013
+arg-if
+6
+```
+
+stderr:
+```
+```

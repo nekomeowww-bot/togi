@@ -1,6 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn show(value) = console.log(value)\n\nlet message = 'it\\'s a literal'\nshow(message)\nshow(42)\nshow(1_000)\nshow(0xFF)\nshow(0b1010)\nshow(10n)\nshow(Math.max(2, 9))\n\nlet mut count = 1\nshow(count)\n\nlet _ = console.log('discarded binding')\n"
+description: "fn show(value) = console.log(value)\n\nlet message = 'it\\'s a literal'\nshow(message)\nshow(42)\nshow(1_000)\nshow(0xFF)\nshow(0b1010)\nshow(0o17)\nshow(3.25)\nshow(1e-9)\nshow(10n)\nshow(1_000n)\nshow(0xFFn)\nshow(Math.max(2, 9))\nshow((1, 2))\nshow(())\nshow(true)\nshow((0xFF).toString(16))\nshow((1_000).toString())\n\nlet d = new Date(0)\nshow(d.getTime())\n\nlet mut count = 1\nshow(count)\n\nlet _ = console.log('discarded binding')\n"
 input_file: crates/togi_codegen/tests/fixtures/run/literals.tg
 ---
 ## JavaScript
@@ -14,8 +14,20 @@ show(42);
 show(1e3);
 show(255);
 show(10);
+show(15);
+show(3.25);
+show(1e-9);
 show(10n);
+show(1_000n);
+show(0xFFn);
 show(Math.max(2, 9));
+show([1, 2]);
+show(undefined);
+show(true);
+show(255 .toString(16));
+show(1e3.toString());
+const d = new Date(0);
+show(d.getTime());
 let count = 1;
 show(count);
 console.log('discarded binding');
@@ -31,8 +43,19 @@ it's a literal
 1000
 255
 10
+15
+3.25
+1e-9
 10n
+1000n
+255n
 9
+[ 1, 2 ]
+undefined
+true
+ff
+1000
+0
 1
 discarded binding
 ```

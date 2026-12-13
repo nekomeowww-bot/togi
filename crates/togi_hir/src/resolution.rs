@@ -25,11 +25,14 @@ use crate::{
   BodySourceMap,
   Expr,
   ExprId,
+  ForIterable,
+  IfCondition,
   Item,
   ItemId,
   ModuleItemTree,
   ModuleResolution,
   Pattern,
+  PatternId,
   ResolvedBody,
   Statement,
   Type,
@@ -565,11 +568,8 @@ fn top_level_lets(
     }
     let body = function_body(db, file, item.id());
     for statement in &body.statements {
-      if let Statement::Let { pattern, .. } = statement
-        && let Some(Pattern::Bind { name, mutable }) = body.patterns.get(index_of_pattern(*pattern))
-        && name != "_"
-      {
-        lets.push((name.clone(), *mutable));
+      if let Statement::Let { pattern, .. } = statement {
+        lets.extend(pattern_binds(&body, *pattern));
       }
     }
   }
@@ -600,6 +600,12 @@ impl Resolver<'_> {
     }
     if let Some(scope) = self.scopes.last_mut() {
       scope.insert(name.to_owned(), Binding { mutable });
+    }
+  }
+
+  fn bind_pattern(&mut self, pattern: PatternId) {
+    for (name, mutable) in pattern_binds(self.body, pattern) {
+      self.bind(&name, mutable);
     }
   }
 
@@ -655,18 +661,72 @@ impl Resolver<'_> {
 
   fn statement(&mut self, statement: &Statement) {
     match statement {
-      Statement::Let { pattern, init, ty } => {
+      Statement::Let {
+        pattern,
+        init,
+        ty,
+        else_block,
+      } => {
         if let Some(ty) = ty {
           self.resolve_type(*ty);
         }
+        let pattern = *pattern;
         let init = *init;
+        let else_block = *else_block;
         self.expr(init);
+        // The `else` block runs when the pattern does not match, so it
+        // cannot see the pattern's bindings.
+        if let Some(else_block) = else_block {
+          self.expr(else_block);
+        }
         // `let` binds only after its initializer: `let x = parse(x)`
         // refers to an outer `x`.
-        if let Some(Pattern::Bind { name, mutable }) =
-          self.body.patterns.get(index_of_pattern(*pattern))
-        {
-          self.bind(name, *mutable);
+        self.bind_pattern(pattern);
+      },
+      Statement::Return(value) =>
+        if let Some(value) = value {
+          let value = *value;
+          self.expr(value);
+        },
+      Statement::For {
+        pattern,
+        iterable,
+        body,
+      } => {
+        let pattern = *pattern;
+        let body = *body;
+        match iterable {
+          ForIterable::Expr(iterable) => {
+            let iterable = *iterable;
+            self.expr(iterable);
+          },
+          ForIterable::Range { start, end } => {
+            let start = *start;
+            let end = *end;
+            self.expr(start);
+            self.expr(end);
+          },
+        }
+        self.push_scope();
+        self.bind_pattern(pattern);
+        self.expr(body);
+        self.pop_scope();
+      },
+      Statement::While { condition, body } => {
+        let condition = *condition;
+        let body = *body;
+        match condition {
+          IfCondition::Expr(condition) => {
+            self.expr(condition);
+            self.expr(body);
+          },
+          IfCondition::Let { pattern, value } => {
+            self.expr(value);
+            self.push_scope();
+            self.bind_pattern(pattern);
+            self.expr(body);
+            self.pop_scope();
+          },
         }
       },
       Statement::Assign { target, value } => {
@@ -679,7 +739,7 @@ impl Resolver<'_> {
         let expr = *expr;
         self.expr(expr);
       },
-      Statement::Unsupported { .. } => {},
+      Statement::Break | Statement::Continue | Statement::Unsupported { .. } => {},
     }
   }
 
@@ -734,13 +794,9 @@ impl Resolver<'_> {
         let object = *object;
         self.expr(object);
       },
-      Expr::Call { callee, args } => {
-        let callee = *callee;
+      Expr::Call { callee, args } | Expr::New { callee, args } => {
         let args = args.clone();
-        self.expr(callee);
-        for arg in &args {
-          self.expr(*arg);
-        }
+        self.call_expr(*callee, &args);
       },
       Expr::Closure {
         params,
@@ -750,37 +806,165 @@ impl Resolver<'_> {
         let params = params.clone();
         let return_type = *return_type;
         let body = *body;
-        for param in &params {
-          if let Some(ty) = param.ty {
-            self.resolve_type(ty);
-          }
-        }
-        if let Some(ty) = return_type {
-          self.resolve_type(ty);
-        }
-        self.push_scope();
-        for param in &params {
-          self.bind(&param.name, param.mutable);
-        }
-        self.expr(body);
-        self.pop_scope();
+        self.closure_expr(&params, return_type, body);
       },
       Expr::Block { statements, tail } => {
         let statements = statements.clone();
         let tail = *tail;
-        self.push_scope();
-        for statement in &statements {
-          self.statement(statement);
-        }
-        if let Some(tail) = tail {
-          self.expr(tail);
-        }
-        self.pop_scope();
+        self.block_expr(&statements, tail);
       },
-      Expr::StringLiteral(_) | Expr::NumberLiteral(_) | Expr::Unsupported { .. } => {},
+      Expr::Binary { left, right, .. } | Expr::Pipe { left, right } => {
+        let left = *left;
+        let right = *right;
+        self.expr(left);
+        self.expr(right);
+      },
+      Expr::Unary { arg, .. } => {
+        let arg = *arg;
+        self.expr(arg);
+      },
+      Expr::Array(elements) | Expr::Tuple(elements) => {
+        let elements = elements.clone();
+        self.expr_each(&elements);
+      },
+      Expr::Record { fields } => {
+        let mut values = Vec::new();
+        for field in fields {
+          values.push(field.value);
+        }
+        self.expr_each(&values);
+      },
+      Expr::Template { exprs, .. } => {
+        let exprs = exprs.clone();
+        self.expr_each(&exprs);
+      },
+      Expr::Range { start, end } => {
+        let start = *start;
+        let end = *end;
+        self.expr(start);
+        self.expr(end);
+      },
+      Expr::Index { object, index } => {
+        let object = *object;
+        let index = *index;
+        self.expr(object);
+        self.expr(index);
+      },
+      Expr::Unsafe(body) => {
+        let body = *body;
+        self.expr(body);
+      },
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => {
+        let condition = *condition;
+        let then_branch = *then_branch;
+        let else_branch = *else_branch;
+        self.if_expr(condition, then_branch, else_branch);
+      },
+      Expr::BooleanLiteral(_)
+      | Expr::StringLiteral(_)
+      | Expr::NumberLiteral(_)
+      | Expr::Unsupported { .. } => {},
     }
     self.depth -= 1;
   }
+
+  fn call_expr(&mut self, callee: ExprId, args: &[ExprId]) {
+    self.expr(callee);
+    self.expr_each(args);
+  }
+
+  fn block_expr(&mut self, statements: &[Statement], tail: Option<ExprId>) {
+    self.push_scope();
+    for statement in statements {
+      self.statement(statement);
+    }
+    if let Some(tail) = tail {
+      self.expr(tail);
+    }
+    self.pop_scope();
+  }
+
+  fn closure_expr(&mut self, params: &[crate::Param], return_type: Option<TypeId>, body: ExprId) {
+    for param in params {
+      if let Some(ty) = param.ty {
+        self.resolve_type(ty);
+      }
+    }
+    if let Some(ty) = return_type {
+      self.resolve_type(ty);
+    }
+    self.push_scope();
+    for param in params {
+      self.bind(&param.name, param.mutable);
+    }
+    self.expr(body);
+    self.pop_scope();
+  }
+
+  fn expr_each(&mut self, exprs: &[ExprId]) {
+    for expr in exprs {
+      let expr = *expr;
+      self.expr(expr);
+    }
+  }
+
+  fn if_expr(&mut self, condition: IfCondition, then_branch: ExprId, else_branch: Option<ExprId>) {
+    match condition {
+      IfCondition::Expr(condition) => {
+        self.expr(condition);
+        self.expr(then_branch);
+      },
+      IfCondition::Let { pattern, value } => {
+        self.expr(value);
+        self.push_scope();
+        self.bind_pattern(pattern);
+        self.expr(then_branch);
+        self.pop_scope();
+      },
+    }
+    if let Some(else_branch) = else_branch {
+      self.expr(else_branch);
+    }
+  }
+}
+
+/// Every binding a pattern introduces, in source order (later bindings
+/// shadow earlier ones). Literals, wildcards and rests bind nothing.
+fn pattern_binds(body: &Body, pattern: PatternId) -> Vec<(String, bool)> {
+  fn go(body: &Body, pattern: PatternId, out: &mut Vec<(String, bool)>, depth: usize) {
+    if depth > MAX_DEPTH {
+      return;
+    }
+    match body.patterns.get(index_of_pattern(pattern)) {
+      Some(Pattern::Bind { name, mutable }) =>
+        if name != "_" && !name.is_empty() {
+          out.push((name.clone(), *mutable));
+        },
+      Some(Pattern::Tuple(elements)) => {
+        let elements = elements.clone();
+        for element in elements {
+          go(body, element, out, depth + 1);
+        }
+      },
+      Some(Pattern::Record { fields, .. }) => {
+        let fields = fields.clone();
+        for field in fields {
+          go(body, field.pattern, out, depth + 1);
+        }
+      },
+      Some(
+        Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. },
+      )
+      | None => {},
+    }
+  }
+  let mut out = Vec::new();
+  go(body, pattern, &mut out, 0);
+  out
 }
 
 fn index_of_expr(id: ExprId) -> usize {

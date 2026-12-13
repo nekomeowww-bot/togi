@@ -101,6 +101,59 @@ fn run_fixtures() {
 }
 
 #[test]
+fn run_fixture_output_has_no_helper_functions() {
+  // ADR-0014: emitted JavaScript may only declare the functions the
+  // source declared (at the top level); everything the compiler needs is
+  // inline statements. Closures emit as arrows and do not count here.
+  let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run");
+  let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+    .unwrap()
+    .filter_map(Result::ok)
+    .map(|entry| entry.path())
+    .filter(|path| path.extension().is_some_and(|ext| ext == "tg"))
+    .collect();
+  entries.sort();
+  assert!(!entries.is_empty(), "run fixtures exist");
+  for path in &entries {
+    let source = fs::read_to_string(path).unwrap();
+    let (db, file) = source_file(path, &source);
+    let tree = togi_hir::module_item_tree(&db, file);
+    let declared: std::collections::BTreeSet<&str> = tree
+      .items
+      .iter()
+      .filter_map(|item| match item {
+        togi_hir::Item::Function(item) => Some(item.name.as_str()),
+        _ => None,
+      })
+      .collect();
+    let emitted = togi_codegen::emit_js(&db, file);
+    let code = emitted
+      .code
+      .unwrap_or_else(|| panic!("{} must emit code", path.display()));
+    for line in code.lines() {
+      // Top-level `function name(` declarations only (column 0). An
+      // exported declaration is `export function name(`, which also
+      // starts away from column 0 in the `export` prefix sense — check
+      // both spellings.
+      let rest = line
+        .strip_prefix("function ")
+        .or_else(|| line.strip_prefix("export function "));
+      if let Some(rest) = rest {
+        let name = rest
+          .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+          .next()
+          .unwrap_or("");
+        assert!(
+          declared.contains(name),
+          "{}: helper function `{name}` in output, but the source declares only {declared:?}\n{code}",
+          path.display()
+        );
+      }
+    }
+  }
+}
+
+#[test]
 fn err_fixtures() {
   insta::glob!("fixtures/err/*.tg", |path| {
     let source = fs::read_to_string(path).unwrap();

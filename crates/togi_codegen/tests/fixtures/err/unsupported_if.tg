@@ -1,9 +1,0 @@
-fn classify(flag) {
-  if flag {
-    'yes'
-  } else {
-    'no'
-  }
-}
-
-console.log(classify('x'))

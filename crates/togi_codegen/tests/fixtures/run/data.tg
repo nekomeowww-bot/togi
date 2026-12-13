@@ -1,0 +1,43 @@
+fn greet(user) {
+  let { name, age: years, .. } = user
+  console.log('hello {name}, {years}')
+}
+
+let pair = (1, 2)
+let (a, b) = pair
+console.log(a + b)
+console.log(pair)
+
+let opts = { canvas: 'main', antialias: true, 'Content-Type': 'json' }
+console.log(opts.canvas)
+console.log(opts['Content-Type'])
+opts.antialias = false
+console.log(opts.antialias)
+
+let xs = [1, 2, 3]
+console.log(xs[0] + xs[2])
+xs[1] = 20
+console.log(xs)
+
+let user = { name: 'Ada', age: 36, extra: true }
+greet(user)
+
+fn showPairs() {
+  for (k, v) in [['a', 1], ['b', 2]] {
+    console.log(k)
+    console.log(v)
+  }
+}
+
+showPairs()
+
+let (mut m, n) = (10, 20)
+m = m + n
+console.log(m)
+
+let ((p, q), r) = ((1, 2), 3)
+console.log(p + q + r)
+
+let canvas = 'c1'
+let o2 = { canvas }
+console.log(o2.canvas)

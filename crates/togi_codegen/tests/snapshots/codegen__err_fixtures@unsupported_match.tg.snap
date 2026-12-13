@@ -1,0 +1,18 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn classify(x) {\n  match x {\n    0 => 'zero'\n    _ => 'other'\n  }\n}\n\nconsole.log(classify(0))\n"
+input_file: crates/togi_codegen/tests/fixtures/err/unsupported_match.tg
+---
+unsupported_match.tg:2:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/unsupported: not supported yet: match expressions
+  
+    1 │ fn classify(x) {
+  > 2 │   match x {
+      │   ^^^^^^^^^
+  > 3 │     0 => 'zero'
+  > 4 │     _ => 'other'
+  > 5 │   }
+      │   ^
+    6 │ }
+    7 │

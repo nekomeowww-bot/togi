@@ -14,12 +14,16 @@
 //!
 //! The lowered subset is still growing by ticket: `fn` items (block or
 //! `= expr` bodies), parameters with type annotations, closures with both
-//! body forms, blocks as closure bodies, top-level `let`/assignment/
-//! expression statements, identifier patterns, calls, member access, paths,
-//! plain string and number literals, assignment statements, and the type
-//! level (`struct`/`enum`/alias declarations, imports) far enough to resolve
-//! names. Everything else becomes a `togi/unsupported` diagnostic (in the
-//! relevant source map) and an `Unsupported` HIR node, never a panic.
+//! body forms, blocks/`let`-`else`/`for`/`while`/`break`/`continue`/
+//! `return` statements, all binary/unary operators and `|>`, plain and
+//! interpolated strings, all number literal forms, booleans, records,
+//! arrays, tuples, `if`/`unsafe` expressions, `new`, index access, tuple/
+//! record/literal patterns, top-level `let`/assignment/expression
+//! statements, and the type level (`struct`/`enum`/alias declarations,
+//! imports) far enough to resolve names. Enum construction/matching,
+//! `match`, `?` and `.try`/`.await` remain unsupported (later tickets).
+//! Everything else becomes a `togi/unsupported` diagnostic (in the relevant
+//! source map) and an `Unsupported` HIR node, never a panic.
 
 mod lowering;
 mod resolution;
@@ -569,7 +573,7 @@ impl BodySourceMap {
 /// A statement inside a body (or a block).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Statement {
-  /// `let pattern: Type = init`.
+  /// `let pattern: Type = init` and `let pattern = init else { … }`.
   Let {
     /// The bound pattern.
     pattern: PatternId,
@@ -577,6 +581,9 @@ pub enum Statement {
     init: ExprId,
     /// The `: Type` annotation, if any, in the body's type arena.
     ty: Option<TypeId>,
+    /// The `else { … }` block (a [`Expr::Block`] expression), if any. Its
+    /// scope does not include the pattern's bindings.
+    else_block: Option<ExprId>,
   },
   /// `target = value`. The target reuses the expression arena; resolution
   /// decides whether it may be assigned to.
@@ -588,15 +595,67 @@ pub enum Statement {
   },
   /// An expression evaluated for its side effects.
   Expr(ExprId),
+  /// `return` / `return value`.
+  Return(Option<ExprId>),
+  /// `break`.
+  Break,
+  /// `continue`.
+  Continue,
+  /// `for pattern in iterable { … }`.
+  For {
+    /// The loop-variable pattern.
+    pattern: PatternId,
+    /// What is iterated.
+    iterable: ForIterable,
+    /// The loop body, a [`Expr::Block`] expression.
+    body: ExprId,
+  },
+  /// `while cond { … }` / `while let pattern = expr { … }`.
+  While {
+    /// The loop condition.
+    condition: IfCondition,
+    /// The loop body, a [`Expr::Block`] expression.
+    body: ExprId,
+  },
   /// A statement outside the lowered subset; the diagnostic is in
   /// [`BodySourceMap::diagnostics`].
   Unsupported {
-    /// What kind of statement it is, e.g. `for statements`.
+    /// What kind of statement it is, e.g. `handle statements`.
     message: String,
   },
 }
 
-/// A pattern in a `let`.
+/// What a `for` statement iterates.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ForIterable {
+  /// An arbitrary iterable expression.
+  Expr(ExprId),
+  /// `start..end`: a counting loop (ADR-0008); both bounds are expressions.
+  Range {
+    /// The inclusive start bound.
+    start: ExprId,
+    /// The exclusive end bound.
+    end: ExprId,
+  },
+}
+
+/// The condition of an `if` or `while`: a plain expression, or
+/// `let pattern = expr` (an `if let` / `while let`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IfCondition {
+  /// A plain boolean expression.
+  Expr(ExprId),
+  /// `let pattern = value`: binds on a match; non-matching patterns take
+  /// the `else` branch (or end a `while let` loop).
+  Let {
+    /// The pattern to match.
+    pattern: PatternId,
+    /// The subject expression.
+    value: ExprId,
+  },
+}
+
+/// A pattern in a `let`, `for`, `if let` or `while let`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Pattern {
   /// `name` or `mut name`.
@@ -608,12 +667,101 @@ pub enum Pattern {
   },
   /// `_`.
   Wildcard,
-  /// A pattern outside the lowered subset; the diagnostic is in
-  /// [`BodySourceMap::diagnostics`].
+  /// `..` (only meaningful inside a tuple pattern, as a rest element).
+  Rest,
+  /// `(a, b)`: elements destructure by index.
+  Tuple(
+    /// The sub-patterns, in order.
+    Vec<PatternId>,
+  ),
+  /// `{ name, key: renamed, .. }`: fields destructure by key.
+  Record {
+    /// The field patterns, in order (`..` is not a field).
+    fields: Vec<RecordPatternField>,
+    /// Whether a `..` rest element was written (remaining fields ignored).
+    has_rest: bool,
+  },
+  /// A literal pattern (`1`, `-1`, `'a'`, `true`); matches by equality.
+  Literal(LiteralPattern),
+  /// A pattern outside the lowered subset (variant patterns arrive with
+  /// enum matching); the diagnostic is in [`BodySourceMap::diagnostics`].
   Unsupported {
-    /// What kind of pattern it is, e.g. `tuple patterns`.
+    /// What kind of pattern it is, e.g. `variant patterns`.
     message: String,
   },
+}
+
+/// One field of a record pattern.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RecordPatternField {
+  /// The field key (decoded, e.g. `Content-Type`).
+  pub key: String,
+  /// The pattern the field's value matches against.
+  pub pattern: PatternId,
+}
+
+/// A literal pattern's value.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum LiteralPattern {
+  /// A string literal, escapes already decoded.
+  String(String),
+  /// A number literal exactly as written, with a leading `-` if written
+  /// (`-1`, `0xFF`, `1_000`).
+  Number(String),
+  /// `true` / `false`.
+  Bool(bool),
+}
+
+/// A binary operator. `==`/`!=` follow ADR-0025 at codegen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BinaryOp {
+  /// `+`
+  Add,
+  /// `-`
+  Subtract,
+  /// `*`
+  Multiply,
+  /// `/`
+  Divide,
+  /// `%`
+  Remainder,
+  /// `<`
+  LessThan,
+  /// `>`
+  GreaterThan,
+  /// `<=`
+  LessOrEqual,
+  /// `>=`
+  GreaterOrEqual,
+  /// `==`
+  Equal,
+  /// `!=`
+  NotEqual,
+  /// `&&`
+  And,
+  /// `||`
+  Or,
+}
+
+/// A unary operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnaryOp {
+  /// `-`
+  Negate,
+  /// `+`
+  Plus,
+  /// `!`
+  Not,
+}
+
+/// One field of a record expression.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RecordField {
+  /// The field key (decoded, e.g. `Content-Type`).
+  pub key: String,
+  /// The field's value expression (a shorthand `{ name }` lowers to a
+  /// [`Expr::Name`] of the same name).
+  pub value: ExprId,
 }
 
 /// An expression in a body arena.
@@ -623,9 +771,95 @@ pub enum Expr {
   Name(String),
   /// A plain string literal, escapes already decoded.
   StringLiteral(String),
-  /// A number literal exactly as written in source (`1_000`, `0xFF_FF`, `10n`);
-  /// codegen normalizes it for JavaScript.
+  /// A number literal exactly as written in source (`1_000`, `0xFF_FF`, `10n`).
+  /// Codegen keeps this spelling in the output.
   NumberLiteral(String),
+  /// `true` / `false`.
+  BooleanLiteral(bool),
+  /// `left op right`.
+  Binary {
+    /// The operator.
+    op: BinaryOp,
+    /// The left operand.
+    left: ExprId,
+    /// The right operand.
+    right: ExprId,
+  },
+  /// `op argument` (`-`, `+`, `!`).
+  Unary {
+    /// The operator.
+    op: UnaryOp,
+    /// The operand.
+    arg: ExprId,
+  },
+  /// `[a, b]`.
+  Array(
+    /// The element expressions, in order.
+    Vec<ExprId>,
+  ),
+  /// `(a, b)` (and `()` / `(a,)`): tuples become JavaScript arrays.
+  Tuple(
+    /// The element expressions, in order.
+    Vec<ExprId>,
+  ),
+  /// `{ key: value, pun }`.
+  Record {
+    /// The fields, in order.
+    fields: Vec<RecordField>,
+  },
+  /// `'text {expr} more'`: template-literal parts. `quasis.len()` is
+  /// always `exprs.len() + 1`; quasi text is decoded.
+  Template {
+    /// The literal chunks around the interpolations.
+    quasis: Vec<String>,
+    /// The interpolated expressions, in order.
+    exprs: Vec<ExprId>,
+  },
+  /// `if cond { … } else if … { … } else { … }`. Branches are
+  /// [`Expr::Block`] expressions; an `else if` chain is an `If` expression.
+  If {
+    /// The condition.
+    condition: IfCondition,
+    /// The `then` block.
+    then_branch: ExprId,
+    /// The `else` block (or `else if`), when written.
+    else_branch: Option<ExprId>,
+  },
+  /// `left |> right`: `right(left)` when `right` is a call (the value
+  /// becomes its first argument), otherwise `right(left)`.
+  Pipe {
+    /// The piped value.
+    left: ExprId,
+    /// The receiving expression (usually a call).
+    right: ExprId,
+  },
+  /// `start..end`. Only `for` loops lower ranges (to a counting loop);
+  /// a range anywhere else is unsupported at lowering time.
+  Range {
+    /// The inclusive start bound.
+    start: ExprId,
+    /// The exclusive end bound.
+    end: ExprId,
+  },
+  /// `new callee(args…)`.
+  New {
+    /// The constructor expression.
+    callee: ExprId,
+    /// The argument expressions, in order.
+    args: Vec<ExprId>,
+  },
+  /// `object[index]`.
+  Index {
+    /// The object expression.
+    object: ExprId,
+    /// The index expression.
+    index: ExprId,
+  },
+  /// `unsafe { … }`: emits its body unchanged (ticket 03).
+  Unsafe(
+    /// The block expression.
+    ExprId,
+  ),
   /// `object.name`.
   Member {
     /// The object expression.
@@ -651,9 +885,8 @@ pub enum Expr {
     /// The closure body expression.
     body: ExprId,
   },
-  /// `{ statements; tail }` as an expression (a closure's block body for
-  /// now; bare blocks are not yet expressions in the grammar subset
-  /// lowered here).
+  /// `{ statements; tail }` as an expression: a closure/`fn` body, an
+  /// `if`/`else` branch, a loop body, or an `unsafe` body.
   Block {
     /// Statements before the tail, in order.
     statements: Vec<Statement>,
