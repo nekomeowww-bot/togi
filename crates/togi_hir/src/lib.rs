@@ -45,7 +45,7 @@ pub use crate::{
 };
 
 /// Index of an item within its module's item tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ItemId(
   /// The index.
   pub u32,
@@ -66,7 +66,7 @@ impl ItemId {
 }
 
 /// Index of an expression within a body's arena.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ExprId(
   /// The index.
   pub u32,
@@ -81,7 +81,7 @@ impl ExprId {
 }
 
 /// Index of a pattern within a body's arena.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PatternId(
   /// The index.
   pub u32,
@@ -130,11 +130,12 @@ pub enum Item {
   /// An `export default expr` declaration (ADR-0018); the expression is
   /// its body (see `function_body`).
   ExportDefault(ExportDefaultItem),
-  /// A `struct` declaration. Erased from JavaScript; construction lowers
-  /// to [`Expr::Construct`] with a [`ConstructorTarget`] from this item.
+  /// A `struct` declaration. Erased from JavaScript; construction is a
+  /// neutral call/path form that name resolution classifies (see
+  /// [`ResolvedBody`]).
   Struct(StructItem),
-  /// An `enum` declaration. Erased from JavaScript; variants lower to
-  /// [`Expr::VariantValue`] / [`Expr::Construct`] (ADR-0020/0021).
+  /// An `enum` declaration. Erased from JavaScript; variants are neutral
+  /// call/path forms that name resolution classifies (ADR-0020/0021).
   Enum(EnumItem),
   /// A `type` alias declaration.
   TypeAlias(TypeAliasItem),
@@ -759,13 +760,27 @@ pub enum IfCondition {
 }
 
 /// A pattern in a `let`, `for`, `if let` or `while let`.
+///
+/// Lowering is neutral about constructors: a bare identifier stays
+/// [`Pattern::Identifier`] and a name followed by `(` or `::` stays
+/// [`Pattern::PathVariant`] until name resolution classifies them (see
+/// [`ResolvedBody`]). [`Pattern::Bind`] is the unambiguous binding form
+/// produced for record-pattern shorthands (`{ name }`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Pattern {
-  /// `name` or `mut name`.
+  /// `name` or `mut name` as a record-pattern shorthand: always a binding.
   Bind {
     /// The bound name.
     name: String,
     /// Whether declared `mut`.
+    mutable: bool,
+  },
+  /// A bare identifier pattern (`name`, `mut name`): resolution decides
+  /// whether it binds or is a bare variant (ADR-0023's stopgap).
+  Identifier {
+    /// The name.
+    name: String,
+    /// Whether declared `mut` (always binds).
     mutable: bool,
   },
   /// `_`.
@@ -786,21 +801,19 @@ pub enum Pattern {
   },
   /// A literal pattern (`1`, `-1`, `'a'`, `true`); matches by equality.
   Literal(LiteralPattern),
-  /// A variant/struct pattern (`Circle(radius)`, `Shape::Empty`,
-  /// `Some(x)`, `Ok(v)`, `Order(items, …)`), resolved at lowering
-  /// against the module's declarations and the built-in `Option`/`Result`.
-  Variant(VariantPatternInfo),
-  /// A type-test pattern (`String(s)`): matches when the subject's
-  /// runtime type is `type_name` (ADR-0019), binding the sub-pattern.
-  TypeTest {
-    /// The tested type name, e.g. `String`.
-    type_name: String,
-    /// The pattern the subject matches against.
-    pattern: PatternId,
+  /// A path pattern (`Circle(radius)`, `Shape::Empty`, `Some(x)`,
+  /// `Order(items, …)`, `String(s)`, `Number::NaN`): resolution
+  /// classifies it as a constructor pattern, a type-test pattern
+  /// (ADR-0019) or a numeric constant (ADR-0025).
+  PathVariant {
+    /// The path segments as written (`["Shape", "Circle"]`).
+    segments: Vec<String>,
+    /// The written fields, in order (`..` is not a field).
+    fields: Vec<PathVariantField>,
+    /// Whether a `(…)` argument list was written (distinguishes
+    /// `Number::NaN` from `Number::NaN()`).
+    has_arguments: bool,
   },
-  /// A qualified numeric constant pattern (`Number::NaN`,
-  /// `Number::Infinity`; ADR-0025).
-  NumberConstant(NumberConstant),
   /// A pattern outside the lowered subset; the diagnostic is in
   /// [`BodySourceMap::diagnostics`].
   Unsupported {
@@ -809,9 +822,25 @@ pub enum Pattern {
   },
 }
 
-/// A resolved variant/struct pattern: its target plus the sub-patterns
-/// for the fields that were written (punned, positional, renamed or
-/// nested; a `..` rest simply leaves fields out).
+/// One written field of a [`Pattern::PathVariant`], before resolution.
+///
+/// An explicit `name: pattern` field carries its name; any other field
+/// (punned, positional, nested) carries `None` and resolution later
+/// assigns it to a declared field of the constructor it resolves to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PathVariantField {
+  /// The written field name (`width: w`), if any.
+  pub name: Option<String>,
+  /// The field's pattern.
+  pub pattern: PatternId,
+}
+
+/// A resolved variant/struct pattern.
+///
+/// Its target plus the sub-patterns for the fields that were written
+/// (punned, positional, renamed or nested; a `..` rest simply leaves
+/// fields out). Produced by name resolution ([`ResolvedPattern`]),
+/// not by lowering.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VariantPatternInfo {
   /// The constructor this pattern matches.
@@ -876,9 +905,11 @@ pub struct ConstructorTarget {
   pub fields: Vec<Option<String>>,
 }
 
-/// One argument of a constructor call.
+/// One argument of a call, positional or named (`radius: 1`). Named
+/// arguments are part of the neutral form; resolution allows them only
+/// on constructor calls.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum ConstructorArg {
+pub enum CallArg {
   /// A positional argument.
   Positional(ExprId),
   /// A named argument (`radius: 1`).
@@ -981,6 +1012,13 @@ pub struct MatchArm {
 pub enum Expr {
   /// A bare name.
   Name(String),
+  /// A `::` path (`Shape::Circle`, `Number::NaN`, a namespace path):
+  /// resolution classifies it as a constructor or a numeric constant, or
+  /// reports it unsupported. Lowering never decides.
+  Path(
+    /// The path segments, in order.
+    Vec<String>,
+  ),
   /// A plain string literal, escapes already decoded.
   StringLiteral(String),
   /// A number literal exactly as written in source (`1_000`, `0xFF_FF`, `10n`).
@@ -1080,27 +1118,9 @@ pub enum Expr {
     /// thrown `Error` (exhaustiveness needs types).
     arms: Vec<MatchArm>,
   },
-  /// A constructor call with positional and/or named arguments
-  /// (`Order(items, total: …)`, `Shape::Circle(radius: 1)`,
-  /// `Some(x)`, `Ok(v)`), resolved at lowering.
-  Construct {
-    /// The constructor being invoked.
-    target: ConstructorTarget,
-    /// The arguments, as written.
-    args: Vec<ConstructorArg>,
-  },
-  /// A constructor used as a value (`UserId`, `Some`,
-  /// `LoadError::Network`): emits an inline arrow (ADR-0021).
-  ConstructorValue(
-    /// The constructor.
-    ConstructorTarget,
-  ),
-  /// A nullary variant as a value (`Empty`, `None`): a string, or
-  /// `undefined` for `None` (ADR-0015/0020).
-  VariantValue(
-    /// The variant.
-    ConstructorTarget,
-  ),
+  // A constructor call is an ordinary `Call` whose callee resolution
+  // classified as a constructor (see `ResolvedBody`); a constructor used
+  // as a value is a classified `Name`, `Path` or `Member` (ADR-0021).
   /// `expr?`: early-returns from the enclosing function on `None` /
   /// `Err` (ADR-0013's companion; the stopgap at codegen decides
   /// Option-vs-Result from the runtime shape).
@@ -1127,12 +1147,12 @@ pub enum Expr {
     /// The member name.
     name: String,
   },
-  /// `callee(args…)`.
+  /// `callee(args…)`, with named arguments preserved neutrally.
   Call {
     /// The callee expression.
     callee: ExprId,
-    /// The argument expressions, in order.
-    args: Vec<ExprId>,
+    /// The argument expressions, as written.
+    args: Vec<CallArg>,
   },
   /// `fn(params) -> Type = expr` / `fn(params) { … }`. The body is an
   /// expression in the same arena: the tail expression for an `= expr`
@@ -1170,11 +1190,57 @@ pub struct ModuleResolution {
   pub diagnostics: Vec<Diagnostic>,
 }
 
-/// The diagnostics of resolving one body.
+/// How name resolution classified one expression.
+///
+/// Either a constructor (the expression is a callee, a constructor
+/// value, or a nullary variant) or a qualified numeric constant
+/// (`Number::NaN` / `Number::Infinity` as a value).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ResolvedExpr {
+  /// The expression names this constructor.
+  Constructor(
+    /// The resolved constructor.
+    ConstructorTarget,
+  ),
+  /// `Number::NaN` / `Number::Infinity`: the JavaScript global's name.
+  Number(
+    /// `NaN` or `Infinity`.
+    String,
+  ),
+}
+
+/// How name resolution classified one pattern.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ResolvedPattern {
+  /// A constructor pattern, with its field runtime keys assigned.
+  Constructor(
+    /// The resolved pattern: target plus written fields with keys.
+    VariantPatternInfo,
+  ),
+  /// A qualified numeric constant pattern (ADR-0025).
+  NumberConstant(
+    /// Which constant.
+    NumberConstant,
+  ),
+  /// A type-test pattern (`String(s)`, ADR-0019): the first written
+  /// field's pattern is the subject pattern.
+  TypeTest,
+}
+
+/// The result of resolving one body.
+///
+/// Resolution diagnostics plus the constructor classification side
+/// tables codegen consumes, keyed by arena IDs of the neutral body
+/// lowering produced; a classified expression or pattern is never
+/// also a plain name/binding.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ResolvedBody {
   /// Resolution diagnostics, in source order.
   pub diagnostics: Vec<Diagnostic>,
+  /// Constructor classifications by expression, in traversal order.
+  pub exprs: Vec<(ExprId, ResolvedExpr)>,
+  /// Constructor classifications by pattern, in traversal order.
+  pub patterns: Vec<(PatternId, ResolvedPattern)>,
 }
 
 /// Whether `specifier` names a togi module inside the package.

@@ -1,0 +1,59 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "enum Shape {\n  Circle(radius: Number),\n  Empty,\n}\n\nstruct Item(name: String, price: Number)\n\nfn probe(Circle) = Circle\n\nconsole.log(probe('param-circle'))\n\nfn apply(Item) = Item('x')\n\nconsole.log(apply(fn(name) = 'applied {name}'))\n\nlet Circle = 1\n\nconsole.log(Circle)\n\nlet shape = Shape::Circle(radius: 2)\n\nconsole.log(JSON.stringify(shape))\n\nlet viaMatch = match shape {\n  Shape::Circle(radius) => radius\n  Shape::Empty => 0\n}\n\nconsole.log(viaMatch)\nconsole.log(JSON.stringify(Item('pen', 3)))\n"
+input_file: crates/togi_codegen/tests/fixtures/run/constructor_shadowing.tg
+---
+## JavaScript
+
+function probe(Circle) {
+  return Circle;
+}
+console.log(probe('param-circle'));
+function apply(Item) {
+  return Item('x');
+}
+console.log(apply((name) => `applied ${name}`));
+const Circle = 1;
+console.log(Circle);
+const shape = {
+  type: 'Circle',
+  radius: 2
+};
+console.log(JSON.stringify(shape));
+let _t0;
+const _t1 = shape;
+if (typeof _t1 === 'object' && _t1 != null && _t1.type === 'Circle') {
+  const radius = _t1.radius;
+  _t0 = radius;
+} else {
+  if (_t1 === 'Empty') {
+    _t0 = 0;
+  } else {
+    throw new Error('non-exhaustive match');
+  }
+}
+const viaMatch = _t0;
+console.log(viaMatch);
+console.log(JSON.stringify({
+  name: 'pen',
+  price: 3
+}));
+//# sourceMappingURL=constructor_shadowing.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+param-circle
+applied x
+1
+{"type":"Circle","radius":2}
+2
+{"name":"pen","price":3}
+```
+
+stderr:
+```
+```

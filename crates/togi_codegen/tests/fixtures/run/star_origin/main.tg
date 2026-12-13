@@ -1,0 +1,4 @@
+import { same, word } from './barrel.tg'
+
+console.log(same())
+console.log(word)

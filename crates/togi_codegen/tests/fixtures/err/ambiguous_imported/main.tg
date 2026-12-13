@@ -1,0 +1,4 @@
+import { Left } from './a.tg'
+import { Right } from './b.tg'
+
+console.log(Ping)

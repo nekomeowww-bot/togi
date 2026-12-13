@@ -1,0 +1,49 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "--- barrel.tg\nexport * from './mid1.tg'\n\nexport * from './mid2.tg'\n\n--- main.tg\nimport { same, word } from './barrel.tg'\n\nconsole.log(same())\nconsole.log(word)\n\n--- mid1.tg\nexport * from './origin.tg'\n\n--- mid2.tg\nexport * from './origin.tg'\n\n--- origin.tg\nexport fn same() = 'same-origin'\n\nlet word = 'origin-word'\n\nexport { word }\n"
+---
+## barrel.tg → barrel.js
+
+export * from './mid1.js';
+export * from './mid2.js';
+//# sourceMappingURL=barrel.js.map
+
+## main.tg → main.js
+
+import { same, word } from './barrel.js';
+console.log(same());
+console.log(word);
+//# sourceMappingURL=main.js.map
+
+## mid1.tg → mid1.js
+
+export * from './origin.js';
+//# sourceMappingURL=mid1.js.map
+
+## mid2.tg → mid2.js
+
+export * from './origin.js';
+//# sourceMappingURL=mid2.js.map
+
+## origin.tg → origin.js
+
+export function same() {
+  return 'same-origin';
+}
+const word = 'origin-word';
+export { word };
+//# sourceMappingURL=origin.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+same-origin
+origin-word
+```
+
+stderr:
+```
+```

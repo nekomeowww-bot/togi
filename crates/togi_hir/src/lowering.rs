@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use togi_db::{AMBIGUOUS_VARIANT_CODE, Db, Diagnostic, Package, SourceFile};
+use togi_db::{Db, Diagnostic, Package, SourceFile};
 use togi_syntax::{
   AnyTogiArgument,
   AnyTogiArmBody,
@@ -33,8 +33,6 @@ use togi_syntax::{
   AnyTogiVariantPatternField,
   AstNode,
   FileKind,
-  Fix,
-  TextEdit,
   TextRange,
   TextSize,
   TogiAttributes,
@@ -54,9 +52,7 @@ use crate::{
   Body,
   BodySourceMap,
   BodyWithSourceMap,
-  ConstructorArg,
-  ConstructorKind,
-  ConstructorTarget,
+  CallArg,
   EnumItem,
   EnumVariant,
   ExportAllItem,
@@ -80,8 +76,8 @@ use crate::{
   ModuleItemTree,
   ModuleItemTreeSourceMap,
   ModuleItemTreeWithSourceMap,
-  NumberConstant,
   Param,
+  PathVariantField,
   Pattern,
   PatternId,
   RecordField,
@@ -95,8 +91,6 @@ use crate::{
   TypeId,
   UnaryOp,
   UnsupportedItem,
-  VariantPatternField,
-  VariantPatternInfo,
 };
 
 /// Lowers a module's item tree with its source map: names and kinds of
@@ -267,6 +261,21 @@ fn reexport_reachable(db: &dyn Db, package: Package, file: SourceFile) -> Vec<So
 pub fn module_exports(db: &dyn Db, package: Package, file: SourceFile) -> ModuleExports {
   let modules = reexport_reachable(db, package, file);
   let trees: Vec<ModuleItemTree> = modules.iter().map(|m| module_item_tree(db, *m)).collect();
+  let tables = expansion_tables(db, package, &modules, &trees);
+  let mut root = tables.into_iter().next().unwrap_or_default();
+  order_root_exports(db, &modules, &trees, &mut root);
+  root
+}
+
+/// The per-module expansion tables of `module_exports`, built by
+/// fixpoint: a re-export may name a module later in the list, and
+/// `export *` chains may be long.
+fn expansion_tables(
+  db: &dyn Db,
+  package: Package,
+  modules: &[SourceFile],
+  trees: &[ModuleItemTree],
+) -> Vec<ModuleExports> {
   // Per-module expansion tables, built by fixpoint: a re-export may name
   // a module later in `modules`, and `export *` chains may be long.
   let mut tables: Vec<ModuleExports> = modules.iter().map(|_| ModuleExports::default()).collect();
@@ -302,13 +311,32 @@ pub fn module_exports(db: &dyn Db, package: Package, file: SourceFile) -> Module
               },
             Some(source) => {
               let target_exports =
-                reexport_target_exports(db, package, &modules, &tables, from_path, source);
+                reexport_target_exports(db, package, modules, &tables, from_path, source);
               for specifier in &item.specifiers {
-                let kind = target_exports
-                  .as_ref()
-                  .and_then(|exports| ExportKind::of(exports, &specifier.name))
-                  .unwrap_or(ExportKind::Value);
-                add(&mut next, kind, specifier.exported(), &mut changed);
+                // Delayed until the target's kind for this name is
+                // known: guessing `Value` on an early pass (when the
+                // target's table is still empty) would stick, since
+                // the fixpoint only ever adds. An external or
+                // unknown-star target keeps the `Value` guess.
+                match &target_exports {
+                  None => add(
+                    &mut next,
+                    ExportKind::Value,
+                    specifier.exported(),
+                    &mut changed,
+                  ),
+                  Some(exports) =>
+                    if let Some(kind) = ExportKind::of(exports, &specifier.name) {
+                      add(&mut next, kind, specifier.exported(), &mut changed);
+                    } else if exports.has_unknown_star {
+                      add(
+                        &mut next,
+                        ExportKind::Value,
+                        specifier.exported(),
+                        &mut changed,
+                      );
+                    },
+                }
               }
               if target_exports.is_none_or(|exports| exports.has_unknown_star) {
                 next.has_unknown_star = true;
@@ -324,7 +352,7 @@ pub fn module_exports(db: &dyn Db, package: Package, file: SourceFile) -> Module
               next.has_unknown_star = true;
               continue;
             };
-            match reexport_target_exports(db, package, &modules, &tables, from_path, source) {
+            match reexport_target_exports(db, package, modules, &tables, from_path, source) {
               Some(exports) => {
                 for name in &exports.names {
                   // `export *` never re-exports the default (JS rule).
@@ -357,7 +385,141 @@ pub fn module_exports(db: &dyn Db, package: Package, file: SourceFile) -> Module
     // One pass may only have learned its targets' tables; loop until a
     // full pass adds nothing (bounded by the finite name set).
   }
-  tables.into_iter().next().unwrap_or_default()
+  tables
+}
+
+/// Reorders the root module's export lists into source order. The
+/// fixpoint above adds names in the pass they become known (a name
+/// re-exported from a later module arrives a pass after a local
+/// declaration below it), which scrambles the documented order; the
+/// ordered walk below is the order names are brought in.
+/// The names `tree` exports explicitly (never through `export *`).
+fn explicit_names_of(tree: &ModuleItemTree) -> BTreeSet<String> {
+  let mut explicit = BTreeSet::new();
+  for item in &tree.items {
+    match item {
+      Item::Function(item) if item.exported => {
+        explicit.insert(item.name.clone());
+      },
+      Item::Struct(item) if item.exported => {
+        explicit.insert(item.name.clone());
+      },
+      Item::Enum(item) if item.exported => {
+        explicit.insert(item.name.clone());
+      },
+      Item::TypeAlias(item) if item.exported => {
+        explicit.insert(item.name.clone());
+      },
+      Item::ExportDefault(_) => {
+        explicit.insert("default".to_owned());
+      },
+      Item::ExportNamed(item) =>
+        for specifier in &item.specifiers {
+          explicit.insert(specifier.exported().to_owned());
+        },
+      Item::ExportAll(item) =>
+        if let Some(name) = &item.name {
+          explicit.insert(name.clone());
+        },
+      _ => {},
+    }
+  }
+  explicit
+}
+
+/// Appends `position`'s exported names to `out` in source order,
+/// expanding stars through the modules being expanded.
+fn ordered_export_names(
+  db: &dyn Db,
+  modules: &[SourceFile],
+  trees: &[ModuleItemTree],
+  position: usize,
+  visiting: &mut BTreeSet<usize>,
+  out: &mut Vec<String>,
+) {
+  if !visiting.insert(position) {
+    return;
+  }
+  let Some(tree) = trees.get(position) else {
+    return;
+  };
+  let explicit = explicit_names_of(tree);
+  let from_path = modules[position].path(db).to_owned();
+  let push = |name: &str, out: &mut Vec<String>| {
+    if !out.iter().any(|existing| existing == name) {
+      out.push(name.to_owned());
+    }
+  };
+  for item in &tree.items {
+    match item {
+      Item::Function(item) if item.exported => push(&item.name, out),
+      Item::Struct(item) if item.exported => push(&item.name, out),
+      Item::Enum(item) if item.exported => push(&item.name, out),
+      Item::TypeAlias(item) if item.exported => push(&item.name, out),
+      Item::ExportDefault(_) => push("default", out),
+      Item::ExportNamed(item) =>
+        for specifier in &item.specifiers {
+          push(specifier.exported(), out);
+        },
+      Item::ExportAll(item) => {
+        if let Some(name) = &item.name {
+          push(name, out);
+          continue;
+        }
+        let Some(source) = &item.source else {
+          continue;
+        };
+        let Some(target_path) = crate::resolve_togi_specifier(&from_path, source) else {
+          continue;
+        };
+        let Some(target) = modules
+          .iter()
+          .position(|module| module.path(db) == target_path)
+        else {
+          continue;
+        };
+        let mut target_names = Vec::new();
+        ordered_export_names(db, modules, trees, target, visiting, &mut target_names);
+        for name in target_names {
+          if name != "default" && !explicit.contains(&name) {
+            push(&name, out);
+          }
+        }
+      },
+      _ => {},
+    }
+  }
+}
+
+fn order_root_exports(
+  db: &dyn Db,
+  modules: &[SourceFile],
+  trees: &[ModuleItemTree],
+  root: &mut ModuleExports,
+) {
+  let mut want = Vec::new();
+  ordered_export_names(db, modules, trees, 0, &mut BTreeSet::new(), &mut want);
+  let names = std::mem::take(&mut root.names);
+  root.names = want
+    .iter()
+    .filter(|name| names.contains(name))
+    .cloned()
+    .chain(names.iter().filter(|name| !want.contains(name)).cloned())
+    .collect();
+  let value_names = std::mem::take(&mut root.value_names);
+  root.value_names = root
+    .names
+    .iter()
+    .filter(|name| value_names.contains(name))
+    .cloned()
+    .collect();
+  let type_names = std::mem::take(&mut root.type_names);
+  root.type_names = root
+    .names
+    .iter()
+    .filter(|name| type_names.contains(name))
+    .cloned()
+    .collect();
 }
 
 /// The expansion table of the module a re-export in the module at
@@ -457,10 +619,7 @@ pub fn function_body_with_source_map(
       source_map: BodySourceMap::default(),
     };
   };
-  let mut builder = BodyBuilder {
-    decls: ModuleDecls::from_tree(&tree),
-    ..BodyBuilder::default()
-  };
+  let mut builder = BodyBuilder::default();
   match (item, cst_item) {
     (Item::Function(_), AnyTogiItem::TogiFnDeclaration(decl)) => {
       builder.fn_depth = 1;
@@ -543,7 +702,7 @@ pub fn module_diagnostics(db: &dyn Db, package: Package, file: SourceFile) -> Ve
         .source_map
         .diagnostics,
     );
-    diagnostics.extend(crate::resolution::resolve_body(db, file, item.id()).diagnostics);
+    diagnostics.extend(crate::resolution::resolve_body(db, package, file, item.id()).diagnostics);
   }
   diagnostics.sort_by_key(|diagnostic| {
     diagnostic
@@ -1206,125 +1365,8 @@ fn lower_fn_body(
   }
 }
 
-/// The module's own `struct`/`enum` declarations plus the built-in
-/// `Option`/`Result` targets, for resolving constructors and variant
-/// patterns at lowering time (stopgap until types exist: lowering is
-/// scope-blind, so a local binding named like a constructor is shadowed
-/// by the constructor reading).
-#[derive(Default)]
-struct ModuleDecls {
-  structs: Vec<StructItem>,
-  enums: Vec<EnumItem>,
-}
-
-impl ModuleDecls {
-  fn from_tree(tree: &ModuleItemTree) -> Self {
-    let mut decls = Self::default();
-    for item in &tree.items {
-      match item {
-        Item::Struct(item) => decls.structs.push(item.clone()),
-        Item::Enum(item) => decls.enums.push(item.clone()),
-        _ => {},
-      }
-    }
-    decls
-  }
-
-  fn struct_target(&self, name: &str) -> Option<ConstructorTarget> {
-    self
-      .structs
-      .iter()
-      .find(|item| item.name == name)
-      .map(|item| ConstructorTarget {
-        kind: ConstructorKind::Struct,
-        enum_name: String::new(),
-        name: item.name.clone(),
-        tag: String::new(),
-        fields: item.fields.iter().map(|field| field.name.clone()).collect(),
-      })
-  }
-
-  /// Every constructor a bare `name` could denote: each local enum
-  /// variant of that name (declaration order), then the built-in
-  /// `Option`/`Result` variants. More than one is ambiguous.
-  fn variant_candidates(&self, name: &str) -> Vec<ConstructorTarget> {
-    let mut candidates = Vec::new();
-    for item in &self.enums {
-      for variant in &item.variants {
-        if variant.name == name {
-          candidates.push(ConstructorTarget {
-            kind: ConstructorKind::Variant,
-            enum_name: item.name.clone(),
-            name: variant.name.clone(),
-            tag: item.tag.clone(),
-            fields: variant
-              .fields
-              .iter()
-              .map(|field| field.name.clone())
-              .collect(),
-          });
-        }
-      }
-    }
-    candidates.extend(builtin_variant(name));
-    candidates
-  }
-
-  /// Resolves `Type::Item` to a constructor, if it names a local enum
-  /// variant or a built-in `Option`/`Result` variant.
-  fn qualified_target(&self, ty: &str, item: &str) -> Option<ConstructorTarget> {
-    match ty {
-      "Option" => builtin_variant(item)
-        .filter(|target| matches!(target.kind, ConstructorKind::Some | ConstructorKind::None)),
-      "Result" => builtin_variant(item)
-        .filter(|target| matches!(target.kind, ConstructorKind::Ok | ConstructorKind::Err)),
-      _ => self
-        .enums
-        .iter()
-        .find(|enum_item| enum_item.name == ty)
-        .and_then(|enum_item| {
-          enum_item
-            .variants
-            .iter()
-            .find(|variant| variant.name == item)
-            .map(|variant| ConstructorTarget {
-              kind: ConstructorKind::Variant,
-              enum_name: enum_item.name.clone(),
-              name: variant.name.clone(),
-              tag: enum_item.tag.clone(),
-              fields: variant
-                .fields
-                .iter()
-                .map(|field| field.name.clone())
-                .collect(),
-            })
-        }),
-    }
-  }
-}
-
-/// The built-in `Option`/`Result` variants (ADR-0015), resolvable
-/// without an import.
-fn builtin_variant(name: &str) -> Option<ConstructorTarget> {
-  let (kind, fields) = match name {
-    "Some" => (ConstructorKind::Some, vec![Some("value".to_owned())]),
-    "None" => (ConstructorKind::None, Vec::new()),
-    "Ok" => (ConstructorKind::Ok, vec![Some("value".to_owned())]),
-    "Err" => (ConstructorKind::Err, vec![Some("error".to_owned())]),
-    _ => return None,
-  };
-  Some(ConstructorTarget {
-    kind,
-    enum_name: String::new(),
-    name: name.to_owned(),
-    tag: String::new(),
-    fields,
-  })
-}
-
 #[derive(Default)]
 struct BodyBuilder {
-  decls: ModuleDecls,
   /// `fn`/closure nesting depth: `?` and `return` are only valid inside
   /// a function body.
   fn_depth: usize,
@@ -1412,50 +1454,6 @@ impl BodyBuilder {
         .push(Diagnostic::unsupported(message.clone(), range));
     }
     self.push_expr(Expr::Unsupported { message }, range)
-  }
-
-  /// Reports a bare variant name that several enums in scope provide
-  /// (`togi/ambiguous-variant`) with a qualify-it fix naming the first
-  /// candidate. The caller lowers to that first candidate; emission is
-  /// blocked by the diagnostic either way.
-  fn ambiguous_variant(&mut self, name: &str, range: TextRange, candidates: &[ConstructorTarget]) {
-    if candidates.len() < 2 {
-      return;
-    }
-    let qualified = |target: &ConstructorTarget| {
-      if target.enum_name.is_empty() {
-        match target.kind {
-          ConstructorKind::Some | ConstructorKind::None => {
-            format!("Option::{}", target.name)
-          },
-          _ => format!("Result::{}", target.name),
-        }
-      } else {
-        format!("{}::{}", target.enum_name, target.name)
-      }
-    };
-    let listing = candidates
-      .iter()
-      .map(qualified)
-      .collect::<Vec<_>>()
-      .join(", ");
-    let first = qualified(&candidates[0]);
-    self.diagnostics.push(
-      Diagnostic::new(
-        AMBIGUOUS_VARIANT_CODE,
-        format!(
-          "ambiguous variant `{name}`: it belongs to several enums in scope ({listing}); qualify it"
-        ),
-        range,
-      )
-      .with_fix(Fix {
-        message: format!("qualify the variant as `{first}`"),
-        edits: vec![TextEdit {
-          range,
-          replacement: first,
-        }],
-      }),
-    );
   }
 
   /// Lowers a required sub-expression (quietly unsupported when missing;
@@ -1662,29 +1660,12 @@ impl BodyBuilder {
           .name()
           .ok()
           .map_or_else(String::new, |name| name_text(&name));
-        // A bare name that uniquely names an enum variant in scope is a
-        // variant pattern, not a binding (stopgap until types give the
-        // expected type, ADR-0023); `mut` always binds.
-        if name != "_" && identifier.mut_token().is_none() && !name.is_empty() {
-          let candidates = self.decls.variant_candidates(&name);
-          if !candidates.is_empty() {
-            if candidates.len() > 1 {
-              self.ambiguous_variant(&name, range, &candidates);
-            }
-            let target = candidates.into_iter().next().expect("candidates exist");
-            return self.push_pattern(
-              Pattern::Variant(VariantPatternInfo {
-                target,
-                fields: Vec::new(),
-              }),
-              range,
-            );
-          }
-        }
+        // Neutral: resolution decides whether this binds or is a bare
+        // variant (ADR-0023 stopgap); `mut` always binds there too.
         let lowered = if name == "_" {
           Pattern::Wildcard
         } else {
-          Pattern::Bind {
+          Pattern::Identifier {
             name,
             mutable: identifier.mut_token().is_some(),
           }
@@ -1736,13 +1717,15 @@ impl BodyBuilder {
     }
   }
 
+  /// The written fields of a path pattern, neutrally: an explicit
+  /// `name: pattern` keeps its name; anything else is positional/punned
+  /// until resolution assigns it to a declared field. A `..` rest is
+  /// dropped (unwritten fields simply do not appear).
   fn lower_variant_fields(
     &mut self,
-    target: &ConstructorTarget,
     variant: &togi_syntax::TogiVariantPattern,
     range: TextRange,
-  ) -> Vec<VariantPatternField> {
-    let mut assigned = vec![false; target.fields.len()];
+  ) -> Vec<PathVariantField> {
     let mut fields = Vec::new();
     if let Some(arguments) = variant.arguments() {
       let list = arguments.fields();
@@ -1753,10 +1736,6 @@ impl BodyBuilder {
               .name()
               .ok()
               .map_or_else(String::new, |name| name_text(&name));
-            let index = target
-              .fields
-              .iter()
-              .position(|field_name| field_name.as_deref() == Some(key_name.as_str()));
             let sub = match named.pattern().ok() {
               Some(pattern) => self.lower_pattern(&pattern),
               None => self.push_pattern(
@@ -1766,11 +1745,8 @@ impl BodyBuilder {
                 range,
               ),
             };
-            if let Some(index) = index {
-              assigned[index] = true;
-            }
-            fields.push(VariantPatternField {
-              key: field_runtime_key(target, index, &key_name),
+            fields.push(PathVariantField {
+              name: Some(key_name),
               pattern: sub,
             });
           },
@@ -1778,33 +1754,9 @@ impl BodyBuilder {
             if matches!(pattern, AnyTogiPattern::TogiRestPattern(_)) {
               continue;
             }
-            let bind_name = match pattern {
-              AnyTogiPattern::TogiIdentifierPattern(ref identifier)
-                if identifier.mut_token().is_none() =>
-                identifier
-                  .name()
-                  .ok()
-                  .map(|name| name_text(&name))
-                  .filter(|name| name != "_"),
-              _ => None,
-            };
-            let index = bind_name
-              .as_deref()
-              .and_then(|name| {
-                target
-                  .fields
-                  .iter()
-                  .position(|field_name| field_name.as_deref() == Some(name))
-              })
-              .filter(|index| !assigned[*index])
-              .or_else(|| assigned.iter().position(|done| !*done));
             let sub = self.lower_pattern(&pattern);
-            if let Some(index) = index {
-              assigned[index] = true;
-            }
-            let fallback = bind_name.unwrap_or_default();
-            fields.push(VariantPatternField {
-              key: field_runtime_key(target, index, &fallback),
+            fields.push(PathVariantField {
+              name: None,
               pattern: sub,
             });
           },
@@ -1815,8 +1767,8 @@ impl BodyBuilder {
               },
               range,
             );
-            fields.push(VariantPatternField {
-              key: Some(String::new()),
+            fields.push(PathVariantField {
+              name: None,
               pattern: sub,
             });
           },
@@ -1843,77 +1795,13 @@ impl BodyBuilder {
         range,
       );
     };
-    if variant.arguments().is_none()
-      && segments.len() == 2
-      && segments[0] == "Number"
-      && (segments[1] == "NaN" || segments[1] == "Infinity")
-    {
-      let constant = if segments[1] == "NaN" {
-        NumberConstant::NaN
-      } else {
-        NumberConstant::Infinity
-      };
-      return self.push_pattern(Pattern::NumberConstant(constant), range);
-    }
-    let target = match segments.as_slice() {
-      [name] =>
-        if let Some(target) = self.decls.struct_target(name) {
-          Some(target)
-        } else {
-          let candidates = self.decls.variant_candidates(name);
-          match candidates.len() {
-            0 => None,
-            1 => candidates.into_iter().next(),
-            _ => {
-              self.ambiguous_variant(name, range, &candidates);
-              candidates.into_iter().next()
-            },
-          }
-        },
-      [ty, item] => self.decls.qualified_target(ty, item),
-      _ => None,
-    };
-    if let Some(target) = target {
-      let fields = self.lower_variant_fields(&target, variant, range);
-      return self.push_pattern(
-        Pattern::Variant(VariantPatternInfo { target, fields }),
-        range,
-      );
-    }
-    if segments.len() > 1 {
-      let message = "not supported yet: variant patterns with ::".to_owned();
-      self
-        .diagnostics
-        .push(Diagnostic::unsupported(message.clone(), range));
-      return self.push_pattern(Pattern::Unsupported { message }, range);
-    }
-    // A single-segment name that is no struct/variant is a type-test
-    // pattern (`String(s)`, ADR-0019): its one argument is the subject.
-    let type_name = segments.first().cloned().unwrap_or_default();
-    let mut sub = None;
-    if let Some(arguments) = variant.arguments() {
-      let list = arguments.fields();
-      for field in &list {
-        let lowered = match field {
-          Ok(AnyTogiVariantPatternField::TogiVariantPatternField(named)) => named
-            .pattern()
-            .ok()
-            .map(|pattern| self.lower_pattern(&pattern)),
-          Ok(AnyTogiVariantPatternField::AnyTogiPattern(pattern)) =>
-            Some(self.lower_pattern(&pattern)),
-          Err(_) => None,
-        };
-        if let Some(lowered) = lowered {
-          sub = Some(lowered);
-          break;
-        }
-      }
-    }
-    let sub = sub.unwrap_or_else(|| self.push_pattern(Pattern::Wildcard, range));
+    let has_arguments = variant.arguments().is_some();
+    let fields = self.lower_variant_fields(variant, range);
     self.push_pattern(
-      Pattern::TypeTest {
-        type_name,
-        pattern: sub,
+      Pattern::PathVariant {
+        segments,
+        fields,
+        has_arguments,
       },
       range,
     )
@@ -2088,18 +1976,19 @@ impl BodyBuilder {
     args
   }
 
-  /// Constructor arguments: positional and named (`radius: 1`) alike.
-  fn lower_constructor_arguments(
+  /// Neutral call arguments: positional and named (`radius: 1`) alike.
+  /// Resolution decides whether named arguments are allowed here.
+  fn lower_call_arguments(
     &mut self,
     arguments: &TogiCallArguments,
     range: TextRange,
-  ) -> Vec<ConstructorArg> {
+  ) -> Vec<CallArg> {
     let mut args = Vec::new();
     let list = arguments.items();
     for argument in &list {
       match argument {
         Ok(AnyTogiArgument::AnyTogiExpression(arg)) => {
-          args.push(ConstructorArg::Positional(self.lower_expr(&arg)));
+          args.push(CallArg::Positional(self.lower_expr(&arg)));
         },
         Ok(AnyTogiArgument::TogiNamedArgument(named)) => {
           let key = named
@@ -2107,9 +1996,9 @@ impl BodyBuilder {
             .ok()
             .map_or_else(String::new, |name| name_text(&name));
           let value = self.lower_required_expr(named.value().ok(), range);
-          args.push(ConstructorArg::Named { key, value });
+          args.push(CallArg::Named { key, value });
         },
-        Err(_) => args.push(ConstructorArg::Positional(self.unsupported_expr(
+        Err(_) => args.push(CallArg::Positional(self.unsupported_expr(
           "bogus expressions".to_owned(),
           range,
           true,
@@ -2352,21 +2241,11 @@ impl BodyBuilder {
     let Some(callee) = call.callee().ok() else {
       return self.unsupported_expr("bogus expressions".to_owned(), range, true);
     };
-    // A call whose callee path names a struct or variant is a
-    // construction, with named arguments allowed (ADR-0021).
-    if let AnyTogiExpression::TogiPathExpression(path) = &callee
-      && path.type_arguments().is_none()
-      && let Some(segments) = path_segment_names(&path.segments())
-      && let Some(target) = self.call_target(&segments, callee.range())
-    {
-      let args = call.arguments().ok().map_or_else(Vec::new, |arguments| {
-        self.lower_constructor_arguments(&arguments, range)
-      });
-      return self.push_expr(Expr::Construct { target, args }, range);
-    }
+    // Neutral: the callee is an ordinary expression and named arguments
+    // are preserved; resolution classifies constructor calls.
     let callee = self.lower_expr(&callee);
     let args = call.arguments().ok().map_or_else(Vec::new, |arguments| {
-      self.lower_arguments(&arguments, range)
+      self.lower_call_arguments(&arguments, range)
     });
     self.push_expr(Expr::Call { callee, args }, range)
   }
@@ -2510,45 +2389,6 @@ impl BodyBuilder {
     id
   }
 
-  /// The value form of a constructor target used without a call: a
-  /// nullary variant is a value, anything with fields is a function.
-  fn constructor_value_expr(&mut self, target: ConstructorTarget, range: TextRange) -> ExprId {
-    if target.fields.is_empty()
-      && matches!(
-        target.kind,
-        ConstructorKind::Variant | ConstructorKind::None
-      )
-    {
-      self.push_expr(Expr::VariantValue(target), range)
-    } else {
-      self.push_expr(Expr::ConstructorValue(target), range)
-    }
-  }
-
-  /// Resolves a call callee's path segments to a constructor target, if
-  /// it names a struct, a unique (or first, when ambiguous) variant, or
-  /// a qualified variant.
-  fn call_target(&mut self, segments: &[String], range: TextRange) -> Option<ConstructorTarget> {
-    match segments {
-      [name] => {
-        if let Some(target) = self.decls.struct_target(name) {
-          return Some(target);
-        }
-        let candidates = self.decls.variant_candidates(name);
-        match candidates.len() {
-          0 => None,
-          1 => candidates.into_iter().next(),
-          _ => {
-            self.ambiguous_variant(name, range, &candidates);
-            candidates.into_iter().next()
-          },
-        }
-      },
-      [ty, item] => self.decls.qualified_target(ty, item),
-      _ => None,
-    }
-  }
-
   fn lower_path(&mut self, path: &togi_syntax::TogiPathExpression, range: TextRange) -> ExprId {
     if path.type_arguments().is_some() {
       return self.unsupported_expr(
@@ -2560,71 +2400,13 @@ impl BodyBuilder {
     let Some(segments) = path_segment_names(&path.segments()) else {
       return self.unsupported_expr("not supported yet: self paths".to_owned(), range, false);
     };
+    // Neutral: a single name stays a name and a `::` path stays a path;
+    // resolution classifies constructors and numeric constants.
     match segments.as_slice() {
-      [name] => {
-        if let Some(target) = self.decls.struct_target(name) {
-          return self.constructor_value_expr(target, range);
-        }
-        let candidates = self.decls.variant_candidates(name);
-        match candidates.len() {
-          0 => self.push_expr(Expr::Name(name.clone()), range),
-          1 => {
-            let target = candidates.into_iter().next().expect("one candidate");
-            self.constructor_value_expr(target, range)
-          },
-          _ => {
-            self.ambiguous_variant(name, range, &candidates);
-            let target = candidates.into_iter().next().expect("candidates exist");
-            self.constructor_value_expr(target, range)
-          },
-        }
-      },
-      [ty, item] if ty == "Number" && (item == "NaN" || item == "Infinity") =>
-        self.push_expr(Expr::Name(item.clone()), range),
-      [ty, item] => match self.decls.qualified_target(ty, item) {
-        Some(target) => self.constructor_value_expr(target, range),
-        None => self.unsupported_expr("not supported yet: paths with ::".to_owned(), range, false),
-      },
+      [name] => self.push_expr(Expr::Name(name.clone()), range),
       [] => self.unsupported_expr("bogus expressions".to_owned(), range, true),
-      _ => self.unsupported_expr("not supported yet: paths with ::".to_owned(), range, false),
+      _ => self.push_expr(Expr::Path(segments), range),
     }
-  }
-}
-
-/// The runtime key of a constructor field at `index`: `None` when the
-/// field is the value itself (`Some(x)`, a newtype struct), the declared
-/// name when written, the index as a string for a bare field type, and
-/// `fallback` when no declared field matched.
-fn field_runtime_key(
-  target: &ConstructorTarget,
-  index: Option<usize>,
-  fallback: &str,
-) -> Option<String> {
-  if target.kind == ConstructorKind::Some {
-    return None;
-  }
-  match index {
-    Some(index) => {
-      if target.kind == ConstructorKind::Struct
-        && target.fields.len() == 1
-        && target.fields[0].is_none()
-      {
-        return None;
-      }
-      Some(
-        target
-          .fields
-          .get(index)
-          .cloned()
-          .flatten()
-          .unwrap_or_else(|| index.to_string()),
-      )
-    },
-    None => Some(if fallback.is_empty() {
-      "0".to_owned()
-    } else {
-      fallback.to_owned()
-    }),
   }
 }
 

@@ -84,7 +84,7 @@ use togi_hir::{
   BinaryOp,
   Body,
   BodySourceMap,
-  ConstructorArg,
+  CallArg,
   ConstructorKind,
   ConstructorTarget,
   Expr,
@@ -99,6 +99,8 @@ use togi_hir::{
   Param,
   Pattern,
   PatternId,
+  ResolvedExpr,
+  ResolvedPattern,
   Statement as HirStatement,
   UnaryOp,
 };
@@ -128,7 +130,7 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
 
   let tree = togi_hir::module_item_tree_with_source_map(db, file);
   let all_user_names = collect_user_names(db, file, &tree.tree);
-  let final_module_scope = final_module_scope(db, file, &tree.tree, &all_user_names);
+  let final_module_scope = final_module_scope(db, package, file, &tree.tree, &all_user_names);
   let mut emitter = Emitter {
     builder,
     temp_counter: 0,
@@ -137,7 +139,9 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
     final_module_scope,
     package,
     from_path: file.path(db).to_owned(),
-    used_names: collect_used_names(db, file, &tree.tree),
+    used_names: collect_used_names(db, package, file, &tree.tree),
+    expr_resolved: BTreeMap::new(),
+    pattern_resolved: BTreeMap::new(),
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
@@ -147,6 +151,7 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
         // A `fn` body resolves against the final module scope (it sees
         // every top-level `let`, per resolution), not the sequential one.
         let saved = std::mem::replace(&mut emitter.scopes[0], emitter.final_module_scope.clone());
+        emitter.set_resolved(db, file, fn_item.id);
         let with = togi_hir::function_body_with_source_map(db, file, fn_item.id);
         let statement =
           emitter.lower_function(fn_item, &with.body, &with.source_map, &tree.source_map);
@@ -154,6 +159,7 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
         statements.push(statement);
       },
       Item::TopLevel(top_level) => {
+        emitter.set_resolved(db, file, top_level.id);
         let with = togi_hir::function_body_with_source_map(db, file, top_level.id);
         for stmt in &with.body.statements {
           emitter.lower_statement_into(&with.body, &with.source_map, stmt, &mut statements);
@@ -176,6 +182,7 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
         }
       },
       Item::ExportDefault(default_item) => {
+        emitter.set_resolved(db, file, default_item.id);
         let with = togi_hir::function_body_with_source_map(db, file, default_item.id);
         statements.extend(emitter.lower_export_default(
           default_item,
@@ -300,11 +307,15 @@ fn seed_module_scope(tree: &togi_hir::ModuleItemTree, all_user_names: &BTreeSet<
   scope
 }
 
-/// Names used as values in this module: every `Expr::Name` in every body,
-/// plus the local names a local `export { … }` re-exports (those name a
-/// binding without an expression mentioning it).
+/// Names used as values in this module: every plain `Expr::Name` in
+/// every body, plus the local names a local `export { … }` re-exports
+/// (those name a binding without an expression mentioning it). The
+/// object of a member resolution classified as a constructor
+/// (`shapes.Item`) is not a value use: the namespace import is erased
+/// when it is used only for construction.
 fn collect_used_names(
   db: &dyn Db,
+  package: Package,
   file: SourceFile,
   tree: &togi_hir::ModuleItemTree,
 ) -> BTreeSet<String> {
@@ -318,7 +329,27 @@ fn collect_used_names(
       }
     }
     let with = togi_hir::function_body_with_source_map(db, file, item.id());
-    for expr in &with.body.exprs {
+    let resolved = togi_hir::resolve_body(db, package, file, item.id());
+    let ctor_exprs: BTreeSet<u32> = resolved
+      .exprs
+      .iter()
+      .filter(|(_, resolved)| matches!(resolved, ResolvedExpr::Constructor(_)))
+      .map(|(id, _)| id.0)
+      .collect();
+    let mut skip: BTreeSet<u32> = BTreeSet::new();
+    for (index, expr) in with.body.exprs.iter().enumerate() {
+      let id = u32::try_from(index).unwrap_or(u32::MAX);
+      if ctor_exprs.contains(&id)
+        && let Expr::Member { object, .. } = expr
+      {
+        skip.insert(object.0);
+      }
+    }
+    for (index, expr) in with.body.exprs.iter().enumerate() {
+      let id = u32::try_from(index).unwrap_or(u32::MAX);
+      if skip.contains(&id) {
+        continue;
+      }
       if let Expr::Name(name) = expr {
         names.insert(name.clone());
       }
@@ -373,8 +404,14 @@ fn collect_user_names(
       }
     }
     for pattern in &with.body.patterns {
-      if let Pattern::Bind { name, .. } = pattern {
-        names.insert(name.clone());
+      match pattern {
+        Pattern::Bind { name, .. } | Pattern::Identifier { name, .. } => {
+          names.insert(name.clone());
+        },
+        Pattern::PathVariant { segments, .. } => {
+          names.extend(segments.iter().cloned());
+        },
+        _ => {},
       }
     }
   }
@@ -387,6 +424,7 @@ fn collect_user_names(
 /// where a function body sees all top-level `let`s.
 fn final_module_scope(
   db: &dyn Db,
+  package: Package,
   file: SourceFile,
   tree: &togi_hir::ModuleItemTree,
   all_user_names: &BTreeSet<String>,
@@ -397,10 +435,12 @@ fn final_module_scope(
       continue;
     }
     let body = togi_hir::function_body(db, file, item.id());
+    let resolved = togi_hir::resolve_body(db, package, file, item.id());
+    let classified: BTreeMap<PatternId, ResolvedPattern> = resolved.patterns.into_iter().collect();
     for statement in &body.statements {
       if let HirStatement::Let { pattern, .. } = statement {
         let mut binds = Vec::new();
-        pattern_binds(&body, *pattern, &mut binds, 0);
+        pattern_binds(&body, *pattern, &classified, &mut binds, 0);
         for (name, _) in binds {
           scope.bind(&name, all_user_names);
         }
@@ -410,45 +450,48 @@ fn final_module_scope(
   scope
 }
 
-/// Every binding a pattern introduces, in source order.
-fn pattern_binds(body: &Body, pattern: PatternId, out: &mut Vec<(String, bool)>, depth: usize) {
+/// Every binding a pattern introduces, in source order, given the
+/// classifications resolution recorded for the body (a classified bare
+/// variant binds nothing; a type test binds its first field only).
+fn pattern_binds(
+  body: &Body,
+  pattern: PatternId,
+  classified: &BTreeMap<PatternId, ResolvedPattern>,
+  out: &mut Vec<(String, bool)>,
+  depth: usize,
+) {
   if depth > 512 {
     return;
   }
   match body.patterns.get(pattern.index()) {
-    Some(Pattern::Bind { name, mutable }) =>
-      if name != "_" && !name.is_empty() {
-        out.push((name.clone(), *mutable));
+    Some(Pattern::Bind { name, mutable } | Pattern::Identifier { name, mutable })
+      if name != "_" && !name.is_empty() && !classified.contains_key(&pattern) =>
+    {
+      out.push((name.clone(), *mutable));
+    },
+    Some(Pattern::Tuple(elements)) =>
+      for element in elements.clone() {
+        pattern_binds(body, element, classified, out, depth + 1);
       },
-    Some(Pattern::Tuple(elements)) => {
-      let elements = elements.clone();
-      for element in elements {
-        pattern_binds(body, element, out, depth + 1);
-      }
-    },
-    Some(Pattern::Record { fields, .. }) => {
+    Some(Pattern::Record { fields, .. }) =>
+      for field in fields.clone() {
+        pattern_binds(body, field.pattern, classified, out, depth + 1);
+      },
+    Some(Pattern::PathVariant { fields, .. }) => {
       let fields = fields.clone();
-      for field in fields {
-        pattern_binds(body, field.pattern, out, depth + 1);
+      match classified.get(&pattern) {
+        Some(ResolvedPattern::TypeTest) =>
+          if let Some(first) = fields.first() {
+            pattern_binds(body, first.pattern, classified, out, depth + 1);
+          },
+        Some(ResolvedPattern::NumberConstant(_)) => {},
+        _ =>
+          for field in fields {
+            pattern_binds(body, field.pattern, classified, out, depth + 1);
+          },
       }
     },
-    Some(Pattern::Variant(info)) => {
-      let fields = info.fields.clone();
-      for field in fields {
-        pattern_binds(body, field.pattern, out, depth + 1);
-      }
-    },
-    Some(Pattern::TypeTest { pattern, .. }) => {
-      pattern_binds(body, *pattern, out, depth + 1);
-    },
-    Some(
-      Pattern::Wildcard
-      | Pattern::Rest
-      | Pattern::Literal(_)
-      | Pattern::NumberConstant(_)
-      | Pattern::Unsupported { .. },
-    )
-    | None => {},
+    _ => {},
   }
 }
 
@@ -504,25 +547,26 @@ fn assigns_in_expr(body: &Body, id: ExprId, name: &str, depth: usize) -> bool {
       .any(|e| assigns_in_expr(body, *e, name, depth + 1)),
     Expr::Range { start, end } =>
       assigns_in_expr(body, *start, name, depth + 1) || assigns_in_expr(body, *end, name, depth + 1),
-    Expr::New { callee, args } | Expr::Call { callee, args } =>
+    Expr::New { callee, args } =>
       assigns_in_expr(body, *callee, name, depth + 1)
         || args
           .iter()
           .any(|a| assigns_in_expr(body, *a, name, depth + 1)),
+    Expr::Call { callee, args } =>
+      assigns_in_expr(body, *callee, name, depth + 1)
+        || args.iter().any(|arg| match arg {
+          CallArg::Positional(value) | CallArg::Named { value, .. } =>
+            assigns_in_expr(body, *value, name, depth + 1),
+        }),
     Expr::Index { object, index } =>
       assigns_in_expr(body, *object, name, depth + 1)
         || assigns_in_expr(body, *index, name, depth + 1),
     Expr::Member { object, .. } => assigns_in_expr(body, *object, name, depth + 1),
-    Expr::Construct { args, .. } => args.iter().any(|arg| match arg {
-      ConstructorArg::Positional(value) | ConstructorArg::Named { value, .. } =>
-        assigns_in_expr(body, *value, name, depth + 1),
-    }),
     Expr::Name(_)
+    | Expr::Path(_)
     | Expr::StringLiteral(_)
     | Expr::NumberLiteral(_)
     | Expr::BooleanLiteral(_)
-    | Expr::ConstructorValue(_)
-    | Expr::VariantValue(_)
     | Expr::Unsupported { .. } => false,
   }
 }
@@ -628,27 +672,28 @@ fn expr_contains_await(body: &Body, id: ExprId, depth: usize) -> bool {
       .any(|e| expr_contains_await(body, *e, depth + 1)),
     Expr::Range { start, end } =>
       expr_contains_await(body, *start, depth + 1) || expr_contains_await(body, *end, depth + 1),
-    Expr::New { callee, args } | Expr::Call { callee, args } =>
+    Expr::New { callee, args } =>
       expr_contains_await(body, *callee, depth + 1)
         || args
           .iter()
           .any(|a| expr_contains_await(body, *a, depth + 1)),
+    Expr::Call { callee, args } =>
+      expr_contains_await(body, *callee, depth + 1)
+        || args.iter().any(|arg| match arg {
+          CallArg::Positional(value) | CallArg::Named { value, .. } =>
+            expr_contains_await(body, *value, depth + 1),
+        }),
     Expr::Index { object, index } =>
       expr_contains_await(body, *object, depth + 1) || expr_contains_await(body, *index, depth + 1),
     Expr::Member { object, .. } => expr_contains_await(body, *object, depth + 1),
-    Expr::Construct { args, .. } => args.iter().any(|arg| match arg {
-      ConstructorArg::Positional(value) | ConstructorArg::Named { value, .. } =>
-        expr_contains_await(body, *value, depth + 1),
-    }),
     // A closure's own awaits do not count here: they make only the
     // closure `async`, decided when the closure itself is lowered.
     Expr::Closure { .. }
     | Expr::Name(_)
+    | Expr::Path(_)
     | Expr::StringLiteral(_)
     | Expr::NumberLiteral(_)
     | Expr::BooleanLiteral(_)
-    | Expr::ConstructorValue(_)
-    | Expr::VariantValue(_)
     | Expr::Unsupported { .. } => false,
   }
 }
@@ -753,9 +798,71 @@ struct Emitter<'a> {
   /// outside this set — or one whose target export is type-only — is
   /// erased from the emitted import.
   used_names: BTreeSet<String>,
+  /// Resolution classifications for the body currently being emitted,
+  /// keyed by arena index (`ExprId.0` / `PatternId.0`).
+  expr_resolved: BTreeMap<u32, ResolvedExpr>,
+  /// Pattern classifications for the current body, by arena index.
+  pattern_resolved: BTreeMap<u32, ResolvedPattern>,
 }
 
 impl<'a> Emitter<'a> {
+  /// Loads the resolution side tables for one body item (closures in
+  /// the same body share them).
+  fn set_resolved(&mut self, db: &dyn Db, file: SourceFile, item: togi_hir::ItemId) {
+    let resolved = togi_hir::resolve_body(db, self.package, file, item);
+    self.expr_resolved = resolved
+      .exprs
+      .into_iter()
+      .map(|(id, resolved)| (id.0, resolved))
+      .collect();
+    self.pattern_resolved = resolved
+      .patterns
+      .into_iter()
+      .map(|(id, resolved)| (id.0, resolved))
+      .collect();
+  }
+
+  /// The constructor target `id` was classified as, if any.
+  fn ctor_of_expr(&self, id: ExprId) -> Option<&ConstructorTarget> {
+    match self.expr_resolved.get(&id.0) {
+      Some(ResolvedExpr::Constructor(target)) => Some(target),
+      _ => None,
+    }
+  }
+
+  /// The classification recorded for pattern `id`, if any.
+  fn resolved_pattern(&self, id: PatternId) -> Option<&ResolvedPattern> {
+    self.pattern_resolved.get(&id.0)
+  }
+
+  /// Whether pattern `id` was classified as a constructor pattern.
+  fn pattern_is_ctor(&self, id: PatternId) -> bool {
+    matches!(
+      self.resolved_pattern(id),
+      Some(ResolvedPattern::Constructor(_))
+    )
+  }
+
+  /// Emits a classified constructor as a value: a nullary variant is
+  /// its string (or `undefined` for `None`), anything else an inline
+  /// arrow (ADR-0020/0021).
+  fn ctor_value(&self, span: Span, target: &ConstructorTarget) -> Expression<'a> {
+    if target.fields.is_empty()
+      && matches!(
+        target.kind,
+        ConstructorKind::Variant | ConstructorKind::None
+      )
+    {
+      match target.kind {
+        ConstructorKind::Variant =>
+          Expression::new_string_literal(span, self.alloc(&target.name), None, &self.builder),
+        _ => self.undefined_expr(span),
+      }
+    } else {
+      self.lower_constructor_value(span, target)
+    }
+  }
+
   fn alloc(&self, text: &str) -> &'a str {
     self.builder.allocator().alloc_str(text)
   }
@@ -1467,7 +1574,9 @@ impl<'a> Emitter<'a> {
     let pattern_span = span_of(map.pattern_range(pattern));
     let init_span = span_of(map.expr_range(init));
     match body.pattern(pattern).clone() {
-      Pattern::Bind { name, mutable } if name != "_" => {
+      Pattern::Bind { name, mutable } | Pattern::Identifier { name, mutable }
+        if name != "_" && !self.pattern_is_ctor(pattern) =>
+      {
         let kind = if mutable {
           VariableDeclarationKind::Let
         } else {
@@ -1490,7 +1599,7 @@ impl<'a> Emitter<'a> {
           ));
         }
       },
-      Pattern::Bind { .. } | Pattern::Wildcard => {
+      Pattern::Bind { .. } | Pattern::Identifier { .. } | Pattern::Wildcard => {
         // `let _ = expr` binds nothing: keep the evaluation, drop the
         // binding. (An `else` here is dead: `_` always matches.)
         let value = self.lower_expr(body, map, init, sink);
@@ -1556,7 +1665,8 @@ impl<'a> Emitter<'a> {
   ) {
     let pattern_span = span_of(map.pattern_range(pattern));
     let (name, mutable) = match body.pattern(pattern) {
-      Pattern::Bind { name, mutable } => (name.clone(), *mutable),
+      Pattern::Bind { name, mutable } | Pattern::Identifier { name, mutable } =>
+        (name.clone(), *mutable),
       _ => (String::new(), false),
     };
     let right = self.lower_expr(body, map, iterable_expr, sink);
@@ -1600,7 +1710,9 @@ impl<'a> Emitter<'a> {
     // assigns to iterates directly (`for (const x of xs)`); the hidden
     // temporary is only for destructuring / assigning bodies.
     let plain_bind = match body.pattern(pattern) {
-      Pattern::Bind { name, mutable } if name != "_" => Some((name.clone(), *mutable)),
+      Pattern::Bind { name, mutable } | Pattern::Identifier { name, mutable }
+        if name != "_" && !self.pattern_is_ctor(pattern) =>
+        Some((name.clone(), *mutable)),
       _ => None,
     };
     if let Some((name, _mutable)) = plain_bind
@@ -2486,15 +2598,17 @@ impl<'a> Emitter<'a> {
         | Expr::NumberLiteral(_)
         | Expr::BooleanLiteral(_)
         | Expr::Closure { .. }
-        | Expr::ConstructorValue(_)
-        | Expr::VariantValue(_),
+        | Expr::Path(_),
       ) => true,
       Some(Expr::Member { object, .. }) => self.is_pure(body, *object, depth + 1),
       Some(Expr::Index { object, index }) =>
         self.is_pure(body, *object, depth + 1) && self.is_pure(body, *index, depth + 1),
       Some(Expr::Call { callee, args }) =>
         self.is_pure(body, *callee, depth + 1)
-          && args.iter().all(|arg| self.is_pure(body, *arg, depth + 1)),
+          && args.iter().all(|arg| match arg {
+            CallArg::Positional(value) | CallArg::Named { value, .. } =>
+              self.is_pure(body, *value, depth + 1),
+          }),
       Some(Expr::New { callee, args }) =>
         self.is_pure(body, *callee, depth + 1)
           && args.iter().all(|arg| self.is_pure(body, *arg, depth + 1)),
@@ -2507,8 +2621,8 @@ impl<'a> Emitter<'a> {
           // once unless they are simple names.
           return self.is_pure(body, *left, depth + 1)
             && self.is_pure(body, *right, depth + 1)
-            && Self::is_simple_name(body, *left)
-            && Self::is_simple_name(body, *right);
+            && self.is_simple_name(body, *left)
+            && self.is_simple_name(body, *right);
         }
         self.is_pure(body, *left, depth + 1) && self.is_pure(body, *right, depth + 1)
       },
@@ -2521,10 +2635,6 @@ impl<'a> Emitter<'a> {
       Some(Expr::Template { exprs, .. }) => exprs.iter().all(|e| self.is_pure(body, *e, depth + 1)),
       Some(Expr::Pipe { left, right }) =>
         self.is_pure(body, *left, depth + 1) && self.is_pure(body, *right, depth + 1),
-      Some(Expr::Construct { args, .. }) => args.iter().all(|arg| match arg {
-        ConstructorArg::Positional(value) | ConstructorArg::Named { value, .. } =>
-          self.is_pure(body, *value, depth + 1),
-      }),
       Some(Expr::If { .. }) => self.ternary_parts(body, id).is_some(),
       Some(
         Expr::Block { .. }
@@ -2539,8 +2649,11 @@ impl<'a> Emitter<'a> {
     }
   }
 
-  fn is_simple_name(body: &Body, id: ExprId) -> bool {
-    matches!(body.exprs.get(id.index()), Some(Expr::Name(_)))
+  /// A plain name reference codegen can re-emit verbatim. A classified
+  /// constructor name is not one: it lowers to a value, so equality
+  /// temp-binds it like any other operand.
+  fn is_simple_name(&self, body: &Body, id: ExprId) -> bool {
+    matches!(body.exprs.get(id.index()), Some(Expr::Name(_))) && self.ctor_of_expr(id).is_none()
   }
 
   fn is_non_nan_literal(body: &Body, id: ExprId) -> bool {
@@ -2583,7 +2696,7 @@ impl<'a> Emitter<'a> {
     // evaluated twice. Prepared operands are just JavaScript names,
     // rebuilt as fresh identifier nodes at each use.
     let mut prepare = |emitter: &mut Self, id: ExprId| -> String {
-      if Self::is_simple_name(body, id) {
+      if emitter.is_simple_name(body, id) {
         match body.exprs.get(id.index()) {
           Some(Expr::Name(name)) => emitter.lookup(name),
           _ => String::new(),
@@ -2643,7 +2756,9 @@ impl<'a> Emitter<'a> {
   ) {
     let span = span_of(map.pattern_range(pattern));
     match body.pattern(pattern).clone() {
-      Pattern::Bind { name, mutable } => {
+      Pattern::Bind { name, mutable } | Pattern::Identifier { name, mutable }
+        if !self.pattern_is_ctor(pattern) =>
+      {
         if name == "_" {
           return;
         }
@@ -2668,22 +2783,44 @@ impl<'a> Emitter<'a> {
           self.emit_pattern_bindings(body, map, field.pattern, base_js, path, sink);
           path.pop();
         },
-      Pattern::Variant(info) =>
-        for field in info.fields {
-          if let Some(key) = &field.key {
-            path.push(PathSeg::Key(key.clone()));
-            self.emit_pattern_bindings(body, map, field.pattern, base_js, path, sink);
-            path.pop();
-          } else {
-            self.emit_pattern_bindings(body, map, field.pattern, base_js, path, sink);
+      Pattern::Identifier { .. } => {
+        // A classified bare variant: its fields (none, for a bare
+        // name) bind from the subject itself.
+        if let Some(ResolvedPattern::Constructor(info)) = self.resolved_pattern(pattern).cloned() {
+          for field in info.fields {
+            if let Some(key) = &field.key {
+              path.push(PathSeg::Key(key.clone()));
+              self.emit_pattern_bindings(body, map, field.pattern, base_js, path, sink);
+              path.pop();
+            } else {
+              self.emit_pattern_bindings(body, map, field.pattern, base_js, path, sink);
+            }
           }
-        },
-      Pattern::TypeTest { pattern, .. } =>
-        self.emit_pattern_bindings(body, map, pattern, base_js, path, sink),
-      Pattern::Wildcard
+        }
+      },
+      Pattern::PathVariant { fields, .. } => match self.resolved_pattern(pattern).cloned() {
+        Some(ResolvedPattern::Constructor(info)) =>
+          for field in info.fields {
+            if let Some(key) = &field.key {
+              path.push(PathSeg::Key(key.clone()));
+              self.emit_pattern_bindings(body, map, field.pattern, base_js, path, sink);
+              path.pop();
+            } else {
+              self.emit_pattern_bindings(body, map, field.pattern, base_js, path, sink);
+            }
+          },
+        Some(ResolvedPattern::TypeTest) =>
+          if let Some(first) = fields.first() {
+            self.emit_pattern_bindings(body, map, first.pattern, base_js, path, sink);
+          },
+        _ => {},
+      },
+      // `Bind` reaches here only if the guard above failed, which it
+      // cannot for a record shorthand (never classified).
+      Pattern::Bind { .. }
+      | Pattern::Wildcard
       | Pattern::Rest
       | Pattern::Literal(_)
-      | Pattern::NumberConstant(_)
       | Pattern::Unsupported { .. } => {},
     }
   }
@@ -2725,7 +2862,7 @@ impl<'a> Emitter<'a> {
     depth: usize,
   ) -> Option<Expression<'a>> {
     let span = span_of(map.pattern_range(pattern));
-    let Pattern::Variant(info) = body.pattern(pattern).clone() else {
+    let Some(ResolvedPattern::Constructor(info)) = self.resolved_pattern(pattern).cloned() else {
       return None;
     };
     let info = &info;
@@ -2812,6 +2949,71 @@ impl<'a> Emitter<'a> {
     })
   }
 
+  /// The test for a path pattern, by its resolution classification:
+  /// a constructor test, a type test (ADR-0019), or a numeric-constant
+  /// test (ADR-0025).
+  fn path_pattern_test(
+    &mut self,
+    pattern: PatternId,
+    body: &Body,
+    map: &BodySourceMap,
+    base_js: &str,
+    path: &mut Vec<PathSeg>,
+    depth: usize,
+  ) -> Option<Expression<'a>> {
+    let span = span_of(map.pattern_range(pattern));
+    let (segments, fields) = match body.pattern(pattern) {
+      Pattern::PathVariant {
+        segments, fields, ..
+      } => (segments.clone(), fields.clone()),
+      _ => return None,
+    };
+    let segments = &segments;
+    let fields = &fields;
+    match self.resolved_pattern(pattern).cloned() {
+      Some(ResolvedPattern::Constructor(_)) =>
+        self.variant_pattern_test(pattern, body, map, base_js, path, depth),
+      Some(ResolvedPattern::TypeTest) => {
+        let type_name = segments.first().cloned().unwrap_or_default();
+        let mut test =
+          self.type_test_expr(span, || self.path_expr(span, base_js, path), &type_name);
+        if let Some(first) = fields.first()
+          && let Some(inner) = self.pattern_test(body, map, first.pattern, base_js, path, depth + 1)
+        {
+          test = Expression::new_logical_expression(
+            span,
+            test,
+            LogicalOperator::And,
+            inner,
+            &self.builder,
+          );
+        }
+        Some(test)
+      },
+      Some(ResolvedPattern::NumberConstant(constant)) => {
+        let left = self.path_expr(span, base_js, path);
+        let right = match constant {
+          // ADR-0025: `Number::NaN` matches by SameValueZero, which for
+          // NaN is `x !== x`.
+          NumberConstant::NaN => self.path_expr(span, base_js, path),
+          NumberConstant::Infinity => self.ident_expr(span, "Infinity"),
+        };
+        let operator = match constant {
+          NumberConstant::NaN => BinaryOperator::StrictInequality,
+          NumberConstant::Infinity => BinaryOperator::StrictEquality,
+        };
+        Some(Expression::new_binary_expression(
+          span,
+          left,
+          operator,
+          right,
+          &self.builder,
+        ))
+      },
+      None => None,
+    }
+  }
+
   /// The match test for a pattern against the subject at `base_js`
   /// (through `path`), or `None` when the pattern always matches.
   /// Tuple/record patterns also require a non-null subject so that
@@ -2876,41 +3078,14 @@ impl<'a> Emitter<'a> {
         }
         Some(acc)
       },
-      Pattern::Variant(_) => self.variant_pattern_test(pattern, body, map, base_js, path, depth),
-      Pattern::TypeTest { type_name, pattern } => {
-        let mut test =
-          self.type_test_expr(span, || self.path_expr(span, base_js, path), &type_name);
-        if let Some(inner) = self.pattern_test(body, map, pattern, base_js, path, depth + 1) {
-          test = Expression::new_logical_expression(
-            span,
-            test,
-            LogicalOperator::And,
-            inner,
-            &self.builder,
-          );
-        }
-        Some(test)
-      },
-      Pattern::NumberConstant(constant) => {
-        let left = self.path_expr(span, base_js, path);
-        let right = match constant {
-          // ADR-0025: `Number::NaN` matches by SameValueZero, which for
-          // NaN is `x !== x`.
-          NumberConstant::NaN => self.path_expr(span, base_js, path),
-          NumberConstant::Infinity => self.ident_expr(span, "Infinity"),
-        };
-        let operator = match constant {
-          NumberConstant::NaN => BinaryOperator::StrictInequality,
-          NumberConstant::Infinity => BinaryOperator::StrictEquality,
-        };
-        Some(Expression::new_binary_expression(
-          span,
-          left,
-          operator,
-          right,
-          &self.builder,
-        ))
-      },
+      Pattern::Identifier { .. } =>
+        if self.pattern_is_ctor(pattern) {
+          self.variant_pattern_test(pattern, body, map, base_js, path, depth)
+        } else {
+          None
+        },
+      Pattern::PathVariant { .. } =>
+        self.path_pattern_test(pattern, body, map, base_js, path, depth),
       Pattern::Bind { .. } | Pattern::Wildcard | Pattern::Rest | Pattern::Unsupported { .. } =>
         None,
     }
@@ -3086,12 +3261,30 @@ impl<'a> Emitter<'a> {
     sink: &mut Vec<Statement<'a>>,
     first: Option<Expression<'a>>,
   ) -> ArenaVec<'a, Argument<'a>> {
+    let call_args: Vec<CallArg> = args.iter().map(|arg| CallArg::Positional(*arg)).collect();
+    self.lower_call_args(body, map, &call_args, sink, first)
+  }
+
+  /// Argument lists of a plain (non-constructor) call. Named arguments
+  /// on such a call carry a diagnostic, so emission never reaches
+  /// them; their values lower positionally as a fallback.
+  fn lower_call_args(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    args: &[CallArg],
+    sink: &mut Vec<Statement<'a>>,
+    first: Option<Expression<'a>>,
+  ) -> ArenaVec<'a, Argument<'a>> {
     let mut arguments = ArenaVec::new_in(&self.builder);
     if let Some(first) = first {
       arguments.push(Argument::from(first));
     }
     for arg in args {
-      let value = self.lower_expr(body, map, *arg, sink);
+      let value_id = match arg {
+        CallArg::Positional(value) | CallArg::Named { value, .. } => *value,
+      };
+      let value = self.lower_expr(body, map, value_id, sink);
       arguments.push(Argument::from(value));
     }
     arguments
@@ -3138,9 +3331,16 @@ impl<'a> Emitter<'a> {
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
     if let Expr::Call { callee, args } = body.expr(right).clone() {
+      // A constructor call in pipe position takes the piped value as
+      // its first (positional) field.
+      if let Some(target) = self.ctor_of_expr(callee).cloned() {
+        let mut all_args = vec![CallArg::Positional(left)];
+        all_args.extend(args);
+        return self.lower_construct(&target, &all_args, span, body, map, sink);
+      }
       let callee = self.lower_expr(body, map, callee, sink);
       let first = self.lower_expr(body, map, left, sink);
-      let arguments = self.lower_args(body, map, &args, sink, Some(first));
+      let arguments = self.lower_call_args(body, map, &args, sink, Some(first));
       Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
     } else {
       let callee = self.lower_expr(body, map, right, sink);
@@ -3219,7 +3419,7 @@ impl<'a> Emitter<'a> {
     for field in fields {
       let field_span = span_of(map.expr_range(field.value));
       let value = self.lower_expr(body, map, field.value, sink);
-      let shorthand = matches!(body.exprs.get(field.value.index()), Some(Expr::Name(name)) if *name == field.key && self.lookup(name) == field.key);
+      let shorthand = matches!(body.exprs.get(field.value.index()), Some(Expr::Name(name)) if *name == field.key && self.lookup(name) == field.key && self.ctor_of_expr(field.value).is_none());
       let key = if is_valid_ident(&field.key) {
         PropertyKey::new_static_identifier(field_span, self.ident(&field.key), &self.builder)
       } else {
@@ -3458,7 +3658,7 @@ impl<'a> Emitter<'a> {
   fn lower_construct(
     &mut self,
     target: &ConstructorTarget,
-    args: &[ConstructorArg],
+    args: &[CallArg],
     span: Span,
     body: &Body,
     map: &BodySourceMap,
@@ -3467,11 +3667,11 @@ impl<'a> Emitter<'a> {
     let mut lowered = Vec::new();
     for arg in args {
       match arg {
-        ConstructorArg::Positional(value) => {
+        CallArg::Positional(value) => {
           let value = self.lower_expr(body, map, *value, sink);
           lowered.push((None, value));
         },
-        ConstructorArg::Named { key, value } => {
+        CallArg::Named { key, value } => {
           let value = self.lower_expr(body, map, *value, sink);
           lowered.push((Some(key.clone()), value));
         },
@@ -3479,6 +3679,26 @@ impl<'a> Emitter<'a> {
     }
     let (slots, extras) = Self::resolve_slots(target, lowered);
     self.build_construct(span, target, slots, extras)
+  }
+
+  /// A call whose callee resolution classified as a constructor is a
+  /// construction; anything else is a plain JavaScript call.
+  fn lower_call_or_construct(
+    &mut self,
+    callee: ExprId,
+    args: &[CallArg],
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    if let Some(target) = self.ctor_of_expr(callee).cloned() {
+      self.lower_construct(&target, args, span, body, map, sink)
+    } else {
+      let callee = self.lower_expr(body, map, callee, sink);
+      let arguments = self.lower_call_args(body, map, args, sink, None);
+      Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
+    }
   }
 
   fn lower_expr(
@@ -3490,15 +3710,27 @@ impl<'a> Emitter<'a> {
   ) -> Expression<'a> {
     let span = span_of(map.expr_range(id));
     match body.expr(id).clone() {
-      Expr::Name(name) => {
-        let js = self.lookup(&name);
-        self.ident_expr(span, &js)
+      Expr::Name(name) => self.ctor_of_expr(id).cloned().map_or_else(
+        || {
+          let js = self.lookup(&name);
+          self.ident_expr(span, &js)
+        },
+        |target| self.ctor_value(span, &target),
+      ),
+      Expr::Path(_) => match self.expr_resolved.get(&id.0).cloned() {
+        Some(ResolvedExpr::Constructor(target)) => self.ctor_value(span, &target),
+        Some(ResolvedExpr::Number(name)) => self.ident_expr(span, &name),
+        // Unclassified paths carry a diagnostic; emission never runs.
+        None => Expression::new_null_literal(span, &self.builder),
       },
       Expr::StringLiteral(value) =>
         Expression::new_string_literal(span, self.alloc(&value), None, &self.builder),
       Expr::BooleanLiteral(value) => Expression::new_boolean_literal(span, value, &self.builder),
       Expr::NumberLiteral(raw) => self.lower_number(span, &raw),
       Expr::Member { object, name } => {
+        if let Some(target) = self.ctor_of_expr(id).cloned() {
+          return self.ctor_value(span, &target);
+        }
         let object_expr = self.lower_expr(body, map, object, sink);
         let property = IdentifierName::new(span, self.ident(&name), &self.builder);
         Expression::new_static_member_expression(span, object_expr, property, false, &self.builder)
@@ -3508,19 +3740,8 @@ impl<'a> Emitter<'a> {
         let index = self.lower_expr(body, map, index, sink);
         Expression::new_computed_member_expression(span, object, index, false, &self.builder)
       },
-      Expr::Call { callee, args } => {
-        let callee = self.lower_expr(body, map, callee, sink);
-        let arguments = self.lower_args(body, map, &args, sink, None);
-        Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
-      },
-      Expr::Construct { target, args } =>
-        self.lower_construct(&target, &args, span, body, map, sink),
-      Expr::ConstructorValue(target) => self.lower_constructor_value(span, &target),
-      Expr::VariantValue(target) => match target.kind {
-        ConstructorKind::Variant =>
-          Expression::new_string_literal(span, self.alloc(&target.name), None, &self.builder),
-        _ => self.undefined_expr(span),
-      },
+      Expr::Call { callee, args } =>
+        self.lower_call_or_construct(callee, &args, span, body, map, sink),
       Expr::Match { .. } => {
         let temp = self.fresh_temp();
         sink.push(self.declare_temp(span, &temp));

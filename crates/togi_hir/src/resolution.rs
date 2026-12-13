@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use togi_db::{
+  AMBIGUOUS_VARIANT_CODE,
   ASSIGN_TO_IMMUTABLE_CODE,
   DUPLICATE_ITEM_CODE,
   Db,
@@ -29,21 +30,39 @@ use togi_syntax::{Fix, TextEdit, TextRange, TextSize};
 use crate::{
   Body,
   BodySourceMap,
+  CallArg,
+  ConstructorKind,
+  ConstructorTarget,
+  EnumItem,
   Expr,
   ExprId,
   ForIterable,
   IfCondition,
+  ImportBindingKind,
   Item,
   ItemId,
   ModuleItemTree,
   ModuleResolution,
+  NumberConstant,
+  PathVariantField,
   Pattern,
   PatternId,
   ResolvedBody,
+  ResolvedExpr,
+  ResolvedPattern,
   Statement,
+  StructItem,
   Type,
   TypeId,
-  lowering::{function_body, function_body_with_source_map, module_item_tree_with_source_map},
+  VariantPatternField,
+  VariantPatternInfo,
+  lowering::{
+    function_body,
+    function_body_with_source_map,
+    module_exports,
+    module_item_tree,
+    module_item_tree_with_source_map,
+  },
 };
 
 /// The built-in type names (the spec's list), sorted. They live only in
@@ -360,7 +379,10 @@ fn link_diagnostics(
   let mut diagnostics = Vec::new();
   let from_path = file.path(db);
   let explicit = explicit_export_names(tree, map, &mut diagnostics);
-  // (name, resolved target path, source as written) of the first star.
+  // (name, origin declaration key, source as written) of the first star.
+  // Two stars clash only when the same name comes from different origin
+  // declarations (ADR-0018): two barrels re-exporting one origin do not
+  // clash merely because their target files differ.
   let mut star_names: BTreeMap<String, (String, String)> = BTreeMap::new();
   for item in &tree.items {
     let item_map = map.item(item.id());
@@ -420,12 +442,19 @@ fn link_diagnostics(
           LinkTarget::Missing => diagnostics.push(unresolved_module(source, source_range)),
           LinkTarget::Found(exports) => {
             let target_path = crate::resolve_togi_specifier(from_path, source).unwrap_or_default();
+            let target_file = togi_db::package_file(db, package, target_path.clone());
             for name in &exports.names {
               if name == "default" || explicit.contains(name) {
                 continue;
               }
+              let origin = target_file
+                .and_then(|target| export_origin(db, package, target, name, &mut BTreeSet::new()));
+              let origin_key = origin.map_or_else(
+                || format!("{target_path}#{name}"),
+                |(origin_file, origin_name)| format!("{}#{origin_name}", origin_file.path(db)),
+              );
               match star_names.get(name) {
-                Some((first_path, first_source)) if *first_path != target_path => {
+                Some((first_origin, first_source)) if *first_origin != origin_key => {
                   diagnostics.push(Diagnostic::new(
                     EXPORT_STAR_CLASH_CODE,
                     format!(
@@ -436,7 +465,7 @@ fn link_diagnostics(
                 },
                 Some(_) => {},
                 None => {
-                  star_names.insert(name.clone(), (target_path.clone(), source.clone()));
+                  star_names.insert(name.clone(), (origin_key, source.clone()));
                 },
               }
             }
@@ -816,20 +845,511 @@ fn edit_distance(left: &str, right: &str) -> usize {
   previous[right.len()]
 }
 
-/// One visible binding. Only mutability matters to resolution for now.
+/// The module in `package` a relative togi `source` written in the
+/// module at `from_path` names, if any file has that path.
+fn target_module(
+  db: &dyn Db,
+  package: Package,
+  from_path: &str,
+  source: &str,
+) -> Option<SourceFile> {
+  let target_path = crate::resolve_togi_specifier(from_path, source)?;
+  togi_db::package_file(db, package, target_path)
+}
+
+/// The import binding introducing `local` in `tree`, if any.
+fn import_binding<'a>(
+  tree: &'a ModuleItemTree,
+  local: &str,
+) -> Option<(&'a crate::ImportItem, &'a crate::ImportBinding)> {
+  for item in &tree.items {
+    if let Item::Import(item) = item
+      && let Some(binding) = item.bindings.iter().find(|binding| binding.local == local)
+    {
+      return Some((item, binding));
+    }
+  }
+  None
+}
+
+/// The origin declaration of a name `module` exports as `exported`:
+/// the (file, local name) where the declaration actually lives, traced
+/// through local exports, re-exports (`export { … } from`, named or
+/// aliased) and `export *` chains. Reads only position-free item trees
+/// and `module_exports`, so a body edit in any exporter backdates it.
+/// `None` when the name is not exported (or only reachable through an
+/// external/unknown star).
+fn export_origin(
+  db: &dyn Db,
+  package: Package,
+  module: SourceFile,
+  exported: &str,
+  visited: &mut BTreeSet<(String, String)>,
+) -> Option<(SourceFile, String)> {
+  let path = module.path(db).to_owned();
+  if !visited.insert((path.clone(), exported.to_owned())) {
+    return Some((module, exported.to_owned()));
+  }
+  let tree = module_item_tree(db, module);
+  // Direct declarations and explicit exports win over stars (ADR-0018).
+  for item in &tree.items {
+    match item {
+      Item::Function(item) if item.exported && item.name == exported => {
+        return Some((module, exported.to_owned()));
+      },
+      Item::Struct(item) if item.exported && item.name == exported => {
+        return Some((module, exported.to_owned()));
+      },
+      Item::Enum(item) if item.exported && item.name == exported => {
+        return Some((module, exported.to_owned()));
+      },
+      Item::TypeAlias(item) if item.exported && item.name == exported => {
+        return Some((module, exported.to_owned()));
+      },
+      Item::ExportDefault(_) if exported == "default" => {
+        return Some((module, exported.to_owned()));
+      },
+      Item::ExportAll(item) if item.name.as_deref() == Some(exported) => {
+        return Some((module, exported.to_owned()));
+      },
+      Item::ExportNamed(item) =>
+        for specifier in &item.specifiers {
+          if specifier.exported() != exported {
+            continue;
+          }
+          return match &item.source {
+            None =>
+              if let Some((import_item, binding)) = import_binding(&tree, &specifier.name) {
+                if binding.kind == ImportBindingKind::Namespace {
+                  Some((module, specifier.name.clone()))
+                } else {
+                  target_module(db, package, &path, import_item.source.as_deref()?)
+                    .and_then(|target| {
+                      export_origin(db, package, target, &binding.imported, visited)
+                    })
+                    .or_else(|| Some((module, specifier.name.clone())))
+                }
+              } else {
+                Some((module, specifier.name.clone()))
+              },
+            Some(source) => target_module(db, package, &path, source)
+              .and_then(|target| export_origin(db, package, target, &specifier.name, visited))
+              .or_else(|| Some((module, exported.to_owned()))),
+          };
+        },
+      _ => {},
+    }
+  }
+  // Stars: follow the first target that exports the name.
+  for item in &tree.items {
+    if let Item::ExportAll(item) = item
+      && item.name.is_none()
+      && let Some(source) = &item.source
+      && let Some(target) = target_module(db, package, &path, source)
+      && module_exports(db, package, target).exports(exported)
+      && let Some(origin) = export_origin(db, package, target, exported, visited)
+    {
+      return Some(origin);
+    }
+  }
+  None
+}
+
+/// The module a namespace export `exported` of `module` stands for
+/// (`export * as ns from '…'`, or a re-export of such a namespace), so
+/// `ns::Enum::Variant` through a re-exported namespace still resolves.
+fn namespace_export_target(
+  db: &dyn Db,
+  package: Package,
+  module: SourceFile,
+  exported: &str,
+  visited: &mut BTreeSet<(String, String)>,
+) -> Option<SourceFile> {
+  let path = module.path(db).to_owned();
+  if !visited.insert((path.clone(), exported.to_owned())) {
+    return None;
+  }
+  let tree = module_item_tree(db, module);
+  for item in &tree.items {
+    match item {
+      Item::ExportAll(item) if item.name.as_deref() == Some(exported) => {
+        return item
+          .source
+          .as_deref()
+          .and_then(|source| target_module(db, package, &path, source));
+      },
+      Item::ExportNamed(item) =>
+        for specifier in &item.specifiers {
+          if specifier.exported() != exported {
+            continue;
+          }
+          return match &item.source {
+            None => {
+              let (import_item, binding) = import_binding(&tree, &specifier.name)?;
+              let source = import_item.source.as_deref()?;
+              let target = target_module(db, package, &path, source)?;
+              if binding.kind == ImportBindingKind::Namespace {
+                Some(target)
+              } else {
+                namespace_export_target(db, package, target, &binding.imported, visited)
+              }
+            },
+            Some(source) => {
+              let target = target_module(db, package, &path, source)?;
+              namespace_export_target(db, package, target, &specifier.name, visited)
+            },
+          };
+        },
+      _ => {},
+    }
+  }
+  for item in &tree.items {
+    if let Item::ExportAll(item) = item
+      && item.name.is_none()
+      && let Some(source) = &item.source
+      && let Some(target) = target_module(db, package, &path, source)
+      && module_exports(db, package, target).exports(exported)
+      && let Some(found) = namespace_export_target(db, package, target, exported, visited)
+    {
+      return Some(found);
+    }
+  }
+  None
+}
+
+/// What an exported name turned out to be, for constructor resolution.
+enum ExportedDecl {
+  /// A struct constructor target (from its declaration).
+  Struct(ConstructorTarget),
+  /// An enum declaration, usable under the importing module's local name.
+  Enum(EnumDecl),
+  /// A module namespace: further member/variant lookups go there.
+  Namespace(SourceFile),
+}
+
+/// Resolves what `module` exports as `exported` to a declaration:
+/// traced through re-exports and stars to the origin item tree.
+fn exported_decl(
+  db: &dyn Db,
+  package: Package,
+  module: SourceFile,
+  exported: &str,
+  local_name: &str,
+) -> Option<ExportedDecl> {
+  if let Some((origin_file, origin_name)) =
+    export_origin(db, package, module, exported, &mut BTreeSet::new())
+  {
+    let tree = module_item_tree(db, origin_file);
+    for item in &tree.items {
+      match item {
+        Item::Struct(item) if item.name == origin_name => {
+          return Some(ExportedDecl::Struct(struct_target(item)));
+        },
+        Item::Enum(item) if item.name == origin_name => {
+          let mut decl = EnumDecl::from_item(item, local_name);
+          decl.origin = (origin_file.path(db).to_owned(), origin_name);
+          return Some(ExportedDecl::Enum(decl));
+        },
+        _ => {},
+      }
+    }
+  }
+  namespace_export_target(db, package, module, exported, &mut BTreeSet::new())
+    .map(ExportedDecl::Namespace)
+}
+
+/// An enum declaration's constructor data, independent of the owning
+/// tree's type arena (field types never matter to resolution).
+#[derive(Debug, Clone)]
+struct EnumDecl {
+  /// The declaration this enum was traced to — `module path` + declared
+  /// name — so the same enum reached under two local names (a direct
+  /// import and a barrel alias) is one enum for bare-variant purposes.
+  origin: (String, String),
+  /// The name this enum is usable under in the importing module.
+  name: String,
+  /// The discriminant key (ADR-0020).
+  tag: String,
+  /// Variants in declaration order: name and declared field names.
+  variants: Vec<(String, Vec<Option<String>>)>,
+}
+
+impl EnumDecl {
+  fn from_item(item: &EnumItem, local_name: &str) -> Self {
+    Self {
+      origin: (String::new(), item.name.clone()),
+      name: local_name.to_owned(),
+      tag: item.tag.clone(),
+      variants: item
+        .variants
+        .iter()
+        .map(|variant| {
+          (
+            variant.name.clone(),
+            variant
+              .fields
+              .iter()
+              .map(|field| field.name.clone())
+              .collect(),
+          )
+        })
+        .collect(),
+    }
+  }
+
+  fn target(&self, variant: &str) -> Option<ConstructorTarget> {
+    self
+      .variants
+      .iter()
+      .find(|(name, _)| name == variant)
+      .map(|(name, fields)| ConstructorTarget {
+        kind: ConstructorKind::Variant,
+        enum_name: self.name.clone(),
+        name: name.clone(),
+        tag: self.tag.clone(),
+        fields: fields.clone(),
+      })
+  }
+}
+
+/// The constructor target of a struct declaration.
+fn struct_target(item: &StructItem) -> ConstructorTarget {
+  ConstructorTarget {
+    kind: ConstructorKind::Struct,
+    enum_name: String::new(),
+    name: item.name.clone(),
+    tag: String::new(),
+    fields: item.fields.iter().map(|field| field.name.clone()).collect(),
+  }
+}
+
+/// The built-in `Option`/`Result` variants (ADR-0015).
+fn builtin_variant(name: &str) -> Option<ConstructorTarget> {
+  let (kind, fields) = match name {
+    "Some" => (ConstructorKind::Some, vec![Some("value".to_owned())]),
+    "None" => (ConstructorKind::None, Vec::new()),
+    "Ok" => (ConstructorKind::Ok, vec![Some("value".to_owned())]),
+    "Err" => (ConstructorKind::Err, vec![Some("error".to_owned())]),
+    _ => return None,
+  };
+  Some(ConstructorTarget {
+    kind,
+    enum_name: String::new(),
+    name: name.to_owned(),
+    tag: String::new(),
+    fields,
+  })
+}
+
+/// The constructors in scope for one module: its own declarations, the
+/// declarations its imports bring in (traced to their origins), and its
+/// namespace imports. Built from position-free item trees only.
+#[derive(Default)]
+struct CtorEnv {
+  /// Local struct declarations, by name.
+  local_structs: BTreeMap<String, ConstructorTarget>,
+  /// Local enum declarations, in source order.
+  local_enums: Vec<EnumDecl>,
+  /// Imported structs, by local name.
+  imported_structs: BTreeMap<String, ConstructorTarget>,
+  /// Imported enums, in import order (each under its local name).
+  imported_enums: Vec<EnumDecl>,
+  /// Namespace imports (direct or through a re-exported namespace), by
+  /// local name: the module whose exports they stand for.
+  namespaces: BTreeMap<String, SourceFile>,
+}
+
+impl CtorEnv {
+  fn struct_in_scope(&self, name: &str) -> Option<ConstructorTarget> {
+    self
+      .local_structs
+      .get(name)
+      .or_else(|| self.imported_structs.get(name))
+      .cloned()
+  }
+
+  /// Every constructor a bare `name` could denote, in scope order:
+  /// local enums, imported enums, then built-in `Option`/`Result`.
+  fn variant_candidates(&self, name: &str) -> Vec<ConstructorTarget> {
+    let mut out = Vec::new();
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    for decl in self.local_enums.iter().chain(&self.imported_enums) {
+      // The same origin enum under two local names is one candidate.
+      if !seen.insert((decl.origin.0.clone(), decl.origin.1.clone())) {
+        continue;
+      }
+      if let Some(target) = decl.target(name) {
+        out.push(target);
+      }
+    }
+    if let Some(target) = builtin_variant(name) {
+      out.push(target);
+    }
+    out
+  }
+
+  /// Resolves `Type::Item` against the enums in scope (built-in
+  /// `Option`/`Result` first, as before) and then the imported/local
+  /// enums usable under `ty`.
+  fn qualified_variant(&self, ty: &str, item: &str) -> Option<ConstructorTarget> {
+    match ty {
+      "Option" => {
+        return builtin_variant(item)
+          .filter(|target| matches!(target.kind, ConstructorKind::Some | ConstructorKind::None));
+      },
+      "Result" => {
+        return builtin_variant(item)
+          .filter(|target| matches!(target.kind, ConstructorKind::Ok | ConstructorKind::Err));
+      },
+      _ => {},
+    }
+    for decl in self.local_enums.iter().chain(&self.imported_enums) {
+      if decl.name == ty
+        && let Some(target) = decl.target(item)
+      {
+        return Some(target);
+      }
+    }
+    None
+  }
+}
+
+/// The runtime key of a constructor field at `index`: `None` when the
+/// field is the value itself (`Some(x)`, a newtype struct), the declared
+/// name when written, the index as a string for a bare field type, and
+/// `fallback` when no declared field matched.
+fn field_runtime_key(
+  target: &ConstructorTarget,
+  index: Option<usize>,
+  fallback: &str,
+) -> Option<String> {
+  if target.kind == ConstructorKind::Some {
+    return None;
+  }
+  match index {
+    Some(index) => {
+      if target.kind == ConstructorKind::Struct
+        && target.fields.len() == 1
+        && target.fields[0].is_none()
+      {
+        return None;
+      }
+      Some(
+        target
+          .fields
+          .get(index)
+          .cloned()
+          .flatten()
+          .unwrap_or_else(|| index.to_string()),
+      )
+    },
+    None => Some(if fallback.is_empty() {
+      "0".to_owned()
+    } else {
+      fallback.to_owned()
+    }),
+  }
+}
+
+/// Builds the constructor environment of one module: its local
+/// declarations, plus what each import brings in (traced through
+/// re-exports to its origin declaration), and the binding kind each
+/// import local carries in the module scope.
+fn ctor_env(
+  db: &dyn Db,
+  package: Package,
+  from_path: &str,
+  tree: &ModuleItemTree,
+) -> (CtorEnv, BTreeMap<String, BindingKind>) {
+  let mut env = CtorEnv::default();
+  let mut import_kinds: BTreeMap<String, BindingKind> = BTreeMap::new();
+  for module_item in &tree.items {
+    match module_item {
+      Item::Struct(module_item) => {
+        env
+          .local_structs
+          .insert(module_item.name.clone(), struct_target(module_item));
+      },
+      Item::Enum(module_item) => {
+        let mut decl = EnumDecl::from_item(module_item, &module_item.name);
+        decl.origin = (from_path.to_owned(), module_item.name.clone());
+        env.local_enums.push(decl);
+      },
+      Item::Import(module_item) => {
+        let target_module = module_item
+          .source
+          .as_deref()
+          .and_then(|source| target_module(db, package, from_path, source));
+        for binding in &module_item.bindings {
+          let decl = match (target_module, binding.kind) {
+            (Some(module), ImportBindingKind::Namespace) => Some(ExportedDecl::Namespace(module)),
+            (Some(module), ImportBindingKind::Named) =>
+              exported_decl(db, package, module, &binding.imported, &binding.local),
+            (Some(module), ImportBindingKind::Default) =>
+              exported_decl(db, package, module, "default", &binding.local),
+            _ => None,
+          };
+          let kind = match decl {
+            Some(ExportedDecl::Struct(target)) => {
+              env.imported_structs.insert(binding.local.clone(), target);
+              BindingKind::ImportStruct
+            },
+            Some(ExportedDecl::Enum(decl)) => {
+              env.imported_enums.push(decl);
+              BindingKind::ImportEnum
+            },
+            Some(ExportedDecl::Namespace(module)) => {
+              env.namespaces.insert(binding.local.clone(), module);
+              BindingKind::ImportNamespace
+            },
+            None => BindingKind::Value,
+          };
+          import_kinds.insert(binding.local.clone(), kind);
+        }
+      },
+      _ => {},
+    }
+  }
+  (env, import_kinds)
+}
+
+/// What kind of binding a name holds, for constructor classification:
+/// a plain value binding shadows any constructor of the same name,
+/// while an imported struct/enum name is the constructor itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BindingKind {
+  /// A `let`, parameter, `fn` or ordinary import: a plain value.
+  Value,
+  /// An imported struct name: the struct constructor.
+  ImportStruct,
+  /// An imported enum name: usable qualified, or for bare variants.
+  ImportEnum,
+  /// A namespace import: a plain value, and a member namespace.
+  ImportNamespace,
+}
+
+/// One visible binding.
 #[derive(Debug, Clone, Copy)]
 struct Binding {
   mutable: bool,
+  kind: BindingKind,
 }
 
-/// Resolves one body: its parameters, statements and tail expression.
+/// Resolves one body: its parameters, statements and tail expression,
+/// classifying every constructor use (see [`ResolvedBody`]). Depends on
+/// the importing module's own item tree, the position-free item trees
+/// and export tables of the modules it imports constructors from, and
+/// this body's lowering — never on those modules' bodies.
 #[salsa::tracked(returns(clone))]
-pub fn resolve_body(db: &dyn Db, file: SourceFile, item: ItemId) -> ResolvedBody {
+pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemId) -> ResolvedBody {
   let with = function_body_with_source_map(db, file, item);
   let body = &with.body;
   let map = &with.source_map;
   let tree_with = module_item_tree_with_source_map(db, file);
   let tree = &tree_with.tree;
+  let from_path = file.path(db).to_owned();
+
+  let (env, import_kinds) = ctor_env(db, package, &from_path, tree);
 
   // Module-level value bindings are visible in every body regardless of
   // order: `fn` names and import locals.
@@ -837,11 +1357,21 @@ pub fn resolve_body(db: &dyn Db, file: SourceFile, item: ItemId) -> ResolvedBody
   for module_item in &tree.items {
     match module_item {
       Item::Function(module_item) => {
-        module_scope.insert(module_item.name.clone(), Binding { mutable: false });
+        module_scope.insert(module_item.name.clone(), Binding {
+          mutable: false,
+          kind: BindingKind::Value,
+        });
       },
       Item::Import(module_item) =>
         for binding in &module_item.bindings {
-          module_scope.insert(binding.local.clone(), Binding { mutable: false });
+          let kind = import_kinds
+            .get(&binding.local)
+            .copied()
+            .unwrap_or(BindingKind::Value);
+          module_scope.insert(binding.local.clone(), Binding {
+            mutable: false,
+            kind,
+          });
         },
       Item::Struct(_)
       | Item::Enum(_)
@@ -859,8 +1389,11 @@ pub fn resolve_body(db: &dyn Db, file: SourceFile, item: ItemId) -> ResolvedBody
     Some(Item::TopLevel(_)) => Some(item),
     _ => None,
   };
-  for (name, mutable) in top_level_lets(db, file, tree, visible_before) {
-    module_scope.insert(name, Binding { mutable });
+  for (name, mutable) in top_level_lets(db, package, file, tree, visible_before) {
+    module_scope.insert(name, Binding {
+      mutable,
+      kind: BindingKind::Value,
+    });
   }
 
   let mut type_scope = declared_type_names(tree);
@@ -868,11 +1401,17 @@ pub fn resolve_body(db: &dyn Db, file: SourceFile, item: ItemId) -> ResolvedBody
   type_scope.extend(body.generic_params.iter().cloned());
 
   let mut resolver = Resolver {
+    db,
+    package,
     body,
     map,
+    env: &env,
     scopes: vec![module_scope],
     type_scope,
     diagnostics: Vec::new(),
+    exprs: Vec::new(),
+    patterns: Vec::new(),
+    ctor_exprs: BTreeSet::new(),
     depth: 0,
   };
   resolver.push_scope();
@@ -887,14 +1426,18 @@ pub fn resolve_body(db: &dyn Db, file: SourceFile, item: ItemId) -> ResolvedBody
   }
   ResolvedBody {
     diagnostics: resolver.diagnostics,
+    exprs: resolver.exprs,
+    patterns: resolver.patterns,
   }
 }
 
 /// The bindings top-level `let` statements introduce, in execution order
 /// (later bindings shadow earlier ones). With `before`, only items ahead
-/// of that top-level item count.
+/// of that top-level item count. A pattern resolution classified as a
+/// bare variant binds nothing.
 fn top_level_lets(
   db: &dyn Db,
+  package: Package,
   file: SourceFile,
   tree: &ModuleItemTree,
   before: Option<ItemId>,
@@ -910,9 +1453,11 @@ fn top_level_lets(
       continue;
     }
     let body = function_body(db, file, item.id());
+    let resolved = resolve_body(db, package, file, item.id());
+    let classified: BTreeMap<PatternId, ResolvedPattern> = resolved.patterns.into_iter().collect();
     for statement in &body.statements {
       if let Statement::Let { pattern, .. } = statement {
-        lets.extend(pattern_binds(&body, *pattern));
+        lets.extend(pattern_binds(&body, *pattern, &classified));
       }
     }
   }
@@ -920,11 +1465,17 @@ fn top_level_lets(
 }
 
 struct Resolver<'a> {
+  db: &'a dyn Db,
+  package: Package,
   body: &'a Body,
   map: &'a BodySourceMap,
+  env: &'a CtorEnv,
   scopes: Vec<BTreeMap<String, Binding>>,
   type_scope: BTreeSet<String>,
   diagnostics: Vec<Diagnostic>,
+  exprs: Vec<(ExprId, ResolvedExpr)>,
+  patterns: Vec<(PatternId, ResolvedPattern)>,
+  ctor_exprs: BTreeSet<ExprId>,
   depth: usize,
 }
 
@@ -942,13 +1493,338 @@ impl Resolver<'_> {
       return;
     }
     if let Some(scope) = self.scopes.last_mut() {
-      scope.insert(name.to_owned(), Binding { mutable });
+      scope.insert(name.to_owned(), Binding {
+        mutable,
+        kind: BindingKind::Value,
+      });
     }
   }
 
-  fn bind_pattern(&mut self, pattern: PatternId) {
-    for (name, mutable) in pattern_binds(self.body, pattern) {
-      self.bind(&name, mutable);
+  /// Whether a lexical (non-module) binding shadows `name`.
+  fn lookup_lexical(&self, name: &str) -> Option<Binding> {
+    self
+      .scopes
+      .iter()
+      .skip(1)
+      .rev()
+      .find_map(|scope| scope.get(name).copied())
+  }
+
+  /// Whether a plain value binding (lexical, top-level `let`, `fn`, or
+  /// an ordinary import) shadows `name` as a constructor or namespace.
+  fn value_shadowed(&self, name: &str) -> bool {
+    if self.lookup_lexical(name).is_some() {
+      return true;
+    }
+    matches!(
+      self.scopes.first().and_then(|scope| scope.get(name)),
+      Some(Binding {
+        kind: BindingKind::Value,
+        ..
+      })
+    )
+  }
+
+  /// The module namespace import `name` stands for, unless shadowed.
+  fn namespace_target(&self, name: &str) -> Option<SourceFile> {
+    if self.value_shadowed(name) {
+      return None;
+    }
+    self.env.namespaces.get(name).copied()
+  }
+
+  fn record_expr(&mut self, id: ExprId, resolved: ResolvedExpr) {
+    if let ResolvedExpr::Constructor(_) = resolved {
+      self.ctor_exprs.insert(id);
+    }
+    self.exprs.push((id, resolved));
+  }
+
+  fn record_pattern(&mut self, id: PatternId, resolved: ResolvedPattern) {
+    self.patterns.push((id, resolved));
+  }
+
+  /// Reports a bare variant name that several enums in scope provide
+  /// (`togi/ambiguous-variant`) with a qualify-it fix naming the first
+  /// candidate. The caller classifies to that first candidate; emission
+  /// is blocked by the diagnostic either way.
+  fn ambiguous_variant(&mut self, name: &str, range: TextRange, candidates: &[ConstructorTarget]) {
+    if candidates.len() < 2 {
+      return;
+    }
+    let qualified = |target: &ConstructorTarget| {
+      if target.enum_name.is_empty() {
+        match target.kind {
+          ConstructorKind::Some | ConstructorKind::None => format!("Option::{}", target.name),
+          _ => format!("Result::{}", target.name),
+        }
+      } else {
+        format!("{}::{}", target.enum_name, target.name)
+      }
+    };
+    let listing = candidates
+      .iter()
+      .map(qualified)
+      .collect::<Vec<_>>()
+      .join(", ");
+    let first = qualified(&candidates[0]);
+    self.diagnostics.push(
+      Diagnostic::new(
+        AMBIGUOUS_VARIANT_CODE,
+        format!(
+          "ambiguous variant `{name}`: it belongs to several enums in scope ({listing}); qualify it"
+        ),
+        range,
+      )
+      .with_fix(Fix {
+        message: format!("qualify the variant as `{first}`"),
+        edits: vec![TextEdit {
+          range,
+          replacement: first,
+        }],
+      }),
+    );
+  }
+
+  /// Classifies a bare name: a lexical or module value binding wins
+  /// (shadowing), then an imported/local struct, then a unique bare
+  /// variant, then a JavaScript global; anything else is unresolved.
+  fn classify_name(&mut self, id: ExprId, name: &str) {
+    if name.is_empty() {
+      return;
+    }
+    if self.lookup_lexical(name).is_some() {
+      return;
+    }
+    match self.scopes.first().and_then(|scope| scope.get(name)) {
+      Some(Binding {
+        kind: BindingKind::Value | BindingKind::ImportNamespace,
+        ..
+      }) => return,
+      Some(Binding {
+        kind: BindingKind::ImportStruct,
+        ..
+      }) => {
+        if let Some(target) = self.env.imported_structs.get(name).cloned() {
+          self.record_expr(id, ResolvedExpr::Constructor(target));
+        }
+        return;
+      },
+      Some(Binding {
+        kind: BindingKind::ImportEnum,
+        ..
+      }) => {
+        // An enum name alone is not a value (its variants are).
+        if !is_js_global(name) {
+          let range = self.expr_range(id);
+          self.unresolved_name(name, range);
+        }
+        return;
+      },
+      None => {},
+    }
+    if let Some(target) = self.env.local_structs.get(name).cloned() {
+      self.record_expr(id, ResolvedExpr::Constructor(target));
+      return;
+    }
+    let candidates = self.env.variant_candidates(name);
+    if !candidates.is_empty() {
+      if candidates.len() > 1 {
+        let range = self.expr_range(id);
+        self.ambiguous_variant(name, range, &candidates);
+      }
+      let target = candidates.into_iter().next().expect("candidates exist");
+      self.record_expr(id, ResolvedExpr::Constructor(target));
+      return;
+    }
+    if !is_js_global(name) {
+      let range = self.expr_range(id);
+      self.unresolved_name(name, range);
+    }
+  }
+
+  /// The constructor a `::` path denotes, if any: a namespace path
+  /// (`ns::Struct`, `ns::Enum::Variant`) or a qualified variant.
+  fn path_ctor_target(&self, segments: &[String]) -> Option<ConstructorTarget> {
+    if segments.len() >= 2
+      && let Some(module) = self.namespace_target(&segments[0])
+    {
+      let by_namespace = match segments {
+        [_, item] => match exported_decl(self.db, self.package, module, item, item) {
+          Some(ExportedDecl::Struct(target)) => Some(target),
+          _ => None,
+        },
+        [_, ty, variant] => match exported_decl(self.db, self.package, module, ty, ty) {
+          Some(ExportedDecl::Enum(decl)) => decl.target(variant),
+          _ => None,
+        },
+        _ => None,
+      };
+      if by_namespace.is_some() {
+        return by_namespace;
+      }
+    }
+    match segments {
+      [ty, item] => self.env.qualified_variant(ty, item),
+      _ => None,
+    }
+  }
+
+  fn classify_path(&mut self, id: ExprId, segments: &[String]) {
+    if segments.len() == 2
+      && segments[0] == "Number"
+      && (segments[1] == "NaN" || segments[1] == "Infinity")
+    {
+      self.record_expr(id, ResolvedExpr::Number(segments[1].clone()));
+      return;
+    }
+    if let Some(target) = self.path_ctor_target(segments) {
+      self.record_expr(id, ResolvedExpr::Constructor(target));
+    } else {
+      let range = self.expr_range(id);
+      self.diagnostics.push(Diagnostic::unsupported(
+        "not supported yet: paths with ::".to_owned(),
+        range,
+      ));
+    }
+  }
+
+  /// A namespace member that is a struct (`shapes.Item` where
+  /// `shapes` is a namespace import) is that struct's constructor.
+  fn classify_member(&mut self, id: ExprId, object: ExprId, name: &str) {
+    if let Some(Expr::Name(ns)) = self.body.exprs.get(index_of_expr(object)).cloned()
+      && let Some(module) = self.namespace_target(&ns)
+      && let Some(ExportedDecl::Struct(target)) =
+        exported_decl(self.db, self.package, module, name, name)
+    {
+      self.record_expr(id, ResolvedExpr::Constructor(target));
+    }
+  }
+
+  /// Binds a pattern's names and classifies its constructor uses on
+  /// the way. In a *test* context (a match arm, `if let` / `while let`,
+  /// a `let … else` pattern) a bare identifier that uniquely names a
+  /// variant is that variant (binding nothing); in a plain binding
+  /// context (`let Circle = 1`, a `for` variable) every identifier
+  /// binds — a local binding shadows a constructor of the same name.
+  fn bind_pattern(&mut self, pattern: PatternId, test: bool) {
+    match self.body.patterns.get(index_of_pattern(pattern)).cloned() {
+      Some(Pattern::Bind { name, mutable }) => self.bind(&name, mutable),
+      Some(Pattern::Identifier { name, mutable }) => {
+        if test && !mutable && name != "_" && !name.is_empty() {
+          let candidates = self.env.variant_candidates(&name);
+          if !candidates.is_empty() {
+            if candidates.len() > 1 {
+              let range = self.pattern_range(pattern);
+              self.ambiguous_variant(&name, range, &candidates);
+            }
+            let target = candidates.into_iter().next().expect("candidates exist");
+            self.record_pattern(
+              pattern,
+              ResolvedPattern::Constructor(VariantPatternInfo {
+                target,
+                fields: Vec::new(),
+              }),
+            );
+            return;
+          }
+        }
+        self.bind(&name, mutable);
+      },
+      Some(Pattern::Tuple(elements)) =>
+        for element in elements {
+          self.bind_pattern(element, test);
+        },
+      Some(Pattern::Record { fields, .. }) =>
+        for field in fields {
+          self.bind_pattern(field.pattern, test);
+        },
+      Some(Pattern::PathVariant {
+        segments,
+        fields,
+        has_arguments,
+      }) => self.path_pattern(pattern, &segments, &fields, has_arguments, test),
+      _ => {},
+    }
+  }
+
+  /// Classifies a path pattern: a constructor pattern (fields bound
+  /// through their assignments), a numeric constant, a type test
+  /// (single-segment unknown), or unsupported (qualified unknown).
+  fn path_pattern(
+    &mut self,
+    pattern: PatternId,
+    segments: &[String],
+    fields: &[PathVariantField],
+    has_arguments: bool,
+    test: bool,
+  ) {
+    let range = self.pattern_range(pattern);
+    if !has_arguments
+      && segments.len() == 2
+      && segments[0] == "Number"
+      && (segments[1] == "NaN" || segments[1] == "Infinity")
+    {
+      let constant = if segments[1] == "NaN" {
+        NumberConstant::NaN
+      } else {
+        NumberConstant::Infinity
+      };
+      self.record_pattern(pattern, ResolvedPattern::NumberConstant(constant));
+      return;
+    }
+    let target = self.path_ctor_target(segments).or_else(|| match segments {
+      [name] => self.env.struct_in_scope(name),
+      _ => None,
+    });
+    if let Some(target) = target {
+      let resolved_fields = assigned_fields(self.body, &target, fields);
+      self.record_pattern(
+        pattern,
+        ResolvedPattern::Constructor(VariantPatternInfo {
+          target,
+          fields: resolved_fields,
+        }),
+      );
+      for field in fields {
+        self.bind_pattern(field.pattern, test);
+      }
+      return;
+    }
+    if let [name] = segments {
+      let candidates = self.env.variant_candidates(name);
+      if !candidates.is_empty() {
+        if candidates.len() > 1 {
+          self.ambiguous_variant(name, range, &candidates);
+        }
+        let target = candidates.into_iter().next().expect("candidates exist");
+        let resolved_fields = assigned_fields(self.body, &target, fields);
+        self.record_pattern(
+          pattern,
+          ResolvedPattern::Constructor(VariantPatternInfo {
+            target,
+            fields: resolved_fields,
+          }),
+        );
+        for field in fields {
+          self.bind_pattern(field.pattern, test);
+        }
+        return;
+      }
+      // A single-segment name that is no struct/variant is a
+      // type-test pattern (`String(s)`, ADR-0019).
+      self.record_pattern(pattern, ResolvedPattern::TypeTest);
+      if let Some(first) = fields.first() {
+        self.bind_pattern(first.pattern, test);
+      }
+    } else {
+      self.diagnostics.push(Diagnostic::unsupported(
+        "not supported yet: variant patterns with ::".to_owned(),
+        range,
+      ));
+      for field in fields {
+        self.bind_pattern(field.pattern, test);
+      }
     }
   }
 
@@ -974,6 +1850,16 @@ impl Resolver<'_> {
     self
       .map
       .expr_ranges
+      .get(index)
+      .copied()
+      .unwrap_or_else(|| TextRange::empty(TextSize::from(0)))
+  }
+
+  fn pattern_range(&self, id: PatternId) -> TextRange {
+    let index = usize::try_from(id.0).unwrap_or(usize::MAX);
+    self
+      .map
+      .pattern_ranges
       .get(index)
       .copied()
       .unwrap_or_else(|| TextRange::empty(TextSize::from(0)))
@@ -1023,8 +1909,9 @@ impl Resolver<'_> {
           self.expr(else_block);
         }
         // `let` binds only after its initializer: `let x = parse(x)`
-        // refers to an outer `x`.
-        self.bind_pattern(pattern);
+        // refers to an outer `x`. A `let … else` pattern is a test;
+        // a plain `let` pattern only binds.
+        self.bind_pattern(pattern, else_block.is_some());
       },
       Statement::Return(value) =>
         if let Some(value) = value {
@@ -1051,7 +1938,7 @@ impl Resolver<'_> {
           },
         }
         self.push_scope();
-        self.bind_pattern(pattern);
+        self.bind_pattern(pattern, false);
         self.expr(body);
         self.pop_scope();
       },
@@ -1066,7 +1953,7 @@ impl Resolver<'_> {
           IfCondition::Let { pattern, value } => {
             self.expr(value);
             self.push_scope();
-            self.bind_pattern(pattern);
+            self.bind_pattern(pattern, true);
             self.expr(body);
             self.pop_scope();
           },
@@ -1128,18 +2015,26 @@ impl Resolver<'_> {
     match expr {
       Expr::Name(name) => {
         let name = name.clone();
-        if !name.is_empty() && self.lookup(&name).is_none() && !is_js_global(&name) {
-          let range = self.expr_range(id);
-          self.unresolved_name(&name, range);
-        }
+        self.classify_name(id, &name);
       },
-      Expr::Member { object, .. } => {
+      Expr::Path(segments) => {
+        let segments = segments.clone();
+        self.classify_path(id, &segments);
+      },
+      Expr::Member { object, name } => {
         let object = *object;
+        let name = name.clone();
+        self.classify_member(id, object, &name);
         self.expr(object);
       },
-      Expr::Call { callee, args } | Expr::New { callee, args } => {
+      Expr::Call { callee, args } => {
         let args = args.clone();
         self.call_expr(*callee, &args);
+      },
+      Expr::New { callee, args } => {
+        let args = args.clone();
+        self.expr(*callee);
+        self.expr_each(&args);
       },
       Expr::Closure {
         params,
@@ -1194,10 +2089,6 @@ impl Resolver<'_> {
         let arms = arms.clone();
         self.match_expr(subject, &arms);
       },
-      Expr::Construct { args, .. } => {
-        let args = args.clone();
-        self.construct_args(&args);
-      },
       Expr::If {
         condition,
         then_branch,
@@ -1208,9 +2099,7 @@ impl Resolver<'_> {
         let else_branch = *else_branch;
         self.if_expr(condition, then_branch, else_branch);
       },
-      Expr::ConstructorValue(_)
-      | Expr::VariantValue(_)
-      | Expr::BooleanLiteral(_)
+      Expr::BooleanLiteral(_)
       | Expr::StringLiteral(_)
       | Expr::NumberLiteral(_)
       | Expr::Unsupported { .. } => {},
@@ -1223,20 +2112,11 @@ impl Resolver<'_> {
     self.expr(right);
   }
 
-  fn construct_args(&mut self, args: &[crate::ConstructorArg]) {
-    for arg in args {
-      match arg {
-        crate::ConstructorArg::Positional(value) | crate::ConstructorArg::Named { value, .. } =>
-          self.expr(*value),
-      }
-    }
-  }
-
   fn match_expr(&mut self, subject: ExprId, arms: &[crate::MatchArm]) {
     self.expr(subject);
     for arm in arms {
       self.push_scope();
-      self.bind_pattern(arm.pattern);
+      self.bind_pattern(arm.pattern, true);
       if let Some(guard) = arm.guard {
         self.expr(guard);
       }
@@ -1245,9 +2125,26 @@ impl Resolver<'_> {
     }
   }
 
-  fn call_expr(&mut self, callee: ExprId, args: &[ExprId]) {
+  fn call_expr(&mut self, callee: ExprId, args: &[CallArg]) {
     self.expr(callee);
-    self.expr_each(args);
+    // Named arguments belong to constructor calls (ADR-0021); anywhere
+    // else they stay `togi/unsupported`, as lowering reported before.
+    let is_ctor = self.ctor_exprs.contains(&callee);
+    for arg in args {
+      match arg {
+        CallArg::Positional(value) | CallArg::Named { value, .. } => {
+          let value = *value;
+          self.expr(value);
+          if matches!(arg, CallArg::Named { .. }) && !is_ctor {
+            let range = self.expr_range(value);
+            self.diagnostics.push(Diagnostic::unsupported(
+              "not supported yet: named arguments".to_owned(),
+              range,
+            ));
+          }
+        },
+      }
+    }
   }
 
   fn block_expr(&mut self, statements: &[Statement], tail: Option<ExprId>) {
@@ -1294,7 +2191,7 @@ impl Resolver<'_> {
       IfCondition::Let { pattern, value } => {
         self.expr(value);
         self.push_scope();
-        self.bind_pattern(pattern);
+        self.bind_pattern(pattern, true);
         self.expr(then_branch);
         self.pop_scope();
       },
@@ -1305,51 +2202,118 @@ impl Resolver<'_> {
   }
 }
 
+/// Assigns a constructor pattern's written fields to the declared
+/// fields of `target`: an explicit `name: pattern` field goes to its
+/// field; a punned identifier goes to a like-named unassigned field;
+/// anything else takes the next unassigned field.
+fn assigned_fields(
+  body: &Body,
+  target: &ConstructorTarget,
+  written: &[PathVariantField],
+) -> Vec<VariantPatternField> {
+  let mut assigned = vec![false; target.fields.len()];
+  let mut fields = Vec::new();
+  for field in written {
+    let (index, fallback): (Option<usize>, String) = field.name.as_ref().map_or_else(
+      || {
+        let bind_name = match body.patterns.get(index_of_pattern(field.pattern)) {
+          Some(
+            Pattern::Identifier {
+              name,
+              mutable: false,
+            }
+            | Pattern::Bind { name, .. },
+          ) if name != "_" => Some(name.clone()),
+          _ => None,
+        };
+        let index = bind_name
+          .as_deref()
+          .and_then(|name| {
+            target
+              .fields
+              .iter()
+              .position(|field_name| field_name.as_deref() == Some(name))
+          })
+          .filter(|index| !assigned[*index])
+          .or_else(|| assigned.iter().position(|done| !*done));
+        (index, bind_name.unwrap_or_default())
+      },
+      |key_name| {
+        let index = target
+          .fields
+          .iter()
+          .position(|field_name| field_name.as_deref() == Some(key_name.as_str()));
+        (index, key_name.clone())
+      },
+    );
+    if let Some(index) = index {
+      assigned[index] = true;
+    }
+    fields.push(VariantPatternField {
+      key: field_runtime_key(target, index, &fallback),
+      pattern: field.pattern,
+    });
+  }
+  fields
+}
+
 /// Every binding a pattern introduces, in source order (later bindings
-/// shadow earlier ones). Literals, wildcards and rests bind nothing.
-fn pattern_binds(body: &Body, pattern: PatternId) -> Vec<(String, bool)> {
-  fn go(body: &Body, pattern: PatternId, out: &mut Vec<(String, bool)>, depth: usize) {
+/// shadow earlier ones), given the classifications resolution recorded
+/// for this body: a classified bare variant binds nothing, a type-test
+/// pattern binds through its first field only. Literals, wildcards and
+/// rests bind nothing.
+fn pattern_binds(
+  body: &Body,
+  pattern: PatternId,
+  classified: &BTreeMap<PatternId, ResolvedPattern>,
+) -> Vec<(String, bool)> {
+  fn go(
+    body: &Body,
+    pattern: PatternId,
+    classified: &BTreeMap<PatternId, ResolvedPattern>,
+    out: &mut Vec<(String, bool)>,
+    depth: usize,
+  ) {
     if depth > MAX_DEPTH {
       return;
     }
     match body.patterns.get(index_of_pattern(pattern)) {
-      Some(Pattern::Bind { name, mutable }) =>
-        if name != "_" && !name.is_empty() {
-          out.push((name.clone(), *mutable));
-        },
+      Some(Pattern::Bind { name, mutable } | Pattern::Identifier { name, mutable })
+        if name != "_" && !name.is_empty() && !classified.contains_key(&pattern) =>
+      {
+        out.push((name.clone(), *mutable));
+      },
       Some(Pattern::Tuple(elements)) => {
         let elements = elements.clone();
         for element in elements {
-          go(body, element, out, depth + 1);
+          go(body, element, classified, out, depth + 1);
         }
       },
       Some(Pattern::Record { fields, .. }) => {
         let fields = fields.clone();
         for field in fields {
-          go(body, field.pattern, out, depth + 1);
+          go(body, field.pattern, classified, out, depth + 1);
         }
       },
-      Some(Pattern::Variant(info)) => {
-        let fields = info.fields.clone();
-        for field in fields {
-          go(body, field.pattern, out, depth + 1);
+      Some(Pattern::PathVariant { fields, .. }) => {
+        let fields = fields.clone();
+        match classified.get(&pattern) {
+          Some(ResolvedPattern::TypeTest) =>
+            if let Some(first) = fields.first() {
+              go(body, first.pattern, classified, out, depth + 1);
+            },
+          Some(ResolvedPattern::NumberConstant(_)) => {},
+          _ =>
+            for field in fields {
+              go(body, field.pattern, classified, out, depth + 1);
+            },
         }
       },
-      Some(Pattern::TypeTest { pattern, .. }) => {
-        go(body, *pattern, out, depth + 1);
-      },
-      Some(
-        Pattern::Wildcard
-        | Pattern::Rest
-        | Pattern::Literal(_)
-        | Pattern::NumberConstant(_)
-        | Pattern::Unsupported { .. },
-      )
-      | None => {},
+      _ => {},
     }
   }
   let mut out = Vec::new();
-  go(body, pattern, &mut out, 0);
+  go(body, pattern, classified, &mut out, 0);
   out
 }
 

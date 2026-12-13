@@ -1,0 +1,17 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "--- a.tg\nexport enum Left {\n  Ping,\n  Pong,\n}\n\n--- b.tg\nexport enum Right {\n  Ping,\n  Pong,\n}\n\n--- main.tg\nimport { Left } from './a.tg'\nimport { Right } from './b.tg'\n\nconsole.log(Ping)\n"
+---
+## main.tg
+
+main.tg:4:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/ambiguous-variant: ambiguous variant `Ping`: it belongs to several enums in scope (Left::Ping, Right::Ping); qualify it
+  
+    2 │ import { Right } from './b.tg'
+    3 │ 
+  > 4 │ console.log(Ping)
+      │             ^^^^
+    5 │ 
+  
+  i fix: qualify the variant as `Left::Ping`
