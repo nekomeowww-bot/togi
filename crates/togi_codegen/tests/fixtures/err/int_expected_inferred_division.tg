@@ -1,0 +1,5 @@
+fn halve(n: Int) = n / 2
+
+let xs = [1, 2, 3]
+
+let picked = xs[halve(4)]

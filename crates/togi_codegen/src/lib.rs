@@ -598,7 +598,7 @@ fn assigns_in_expr(body: &Body, id: ExprId, name: &str, depth: usize) -> bool {
         || args
           .iter()
           .any(|a| assigns_in_expr(body, *a, name, depth + 1)),
-    Expr::Call { callee, args } =>
+    Expr::Call { callee, args, .. } =>
       assigns_in_expr(body, *callee, name, depth + 1)
         || args.iter().any(|arg| match arg {
           CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
@@ -726,7 +726,7 @@ fn expr_contains_await(body: &Body, id: ExprId, depth: usize) -> bool {
         || args
           .iter()
           .any(|a| expr_contains_await(body, *a, depth + 1)),
-    Expr::Call { callee, args } =>
+    Expr::Call { callee, args, .. } =>
       expr_contains_await(body, *callee, depth + 1)
         || args.iter().any(|arg| match arg {
           CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
@@ -961,7 +961,7 @@ impl<'a> Emitter<'a> {
   ) -> bool {
     let span = span_of(map.expr_range(id));
     match body.expr(id).clone() {
-      Expr::Call { callee, args } => {
+      Expr::Call { callee, args, .. } => {
         let Some(kind) = self.never_kind_of(callee) else {
           return false;
         };
@@ -2948,7 +2948,7 @@ impl<'a> Emitter<'a> {
       Some(Expr::Member { object, .. }) => self.is_pure(body, *object, depth + 1),
       Some(Expr::Index { object, index }) =>
         self.is_pure(body, *object, depth + 1) && self.is_pure(body, *index, depth + 1),
-      Some(Expr::Call { callee, args }) =>
+      Some(Expr::Call { callee, args, .. }) =>
         self.never_kind_of(*callee).is_none()
           && self.is_pure(body, *callee, depth + 1)
           && args.iter().all(|arg| match arg {
@@ -4104,7 +4104,7 @@ impl<'a> Emitter<'a> {
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
-    if let Expr::Call { callee, args } = body.expr(right).clone() {
+    if let Expr::Call { callee, args, .. } = body.expr(right).clone() {
       // A constructor call in pipe position takes the piped value as
       // its first (positional) field.
       if let Some(target) = self.ctor_of_expr(callee).cloned() {
@@ -4678,7 +4678,7 @@ impl<'a> Emitter<'a> {
         let index = self.lower_expr(body, map, index, sink);
         Expression::new_computed_member_expression(span, object, index, false, &self.builder)
       },
-      Expr::Call { callee, args } =>
+      Expr::Call { callee, args, .. } =>
         self.lower_call_or_construct(callee, &args, span, body, map, sink),
       Expr::Match { .. } => {
         let temp = self.fresh_temp();

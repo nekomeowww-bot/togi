@@ -1,0 +1,106 @@
+struct Rect(width: Number, height: Number)
+
+enum Direction {
+  North,
+  South,
+}
+
+fn area(r: Rect) -> Number = if r.width > 0 { r.width * r.height } else { 0 }
+
+fn describeDirection(d: Direction) -> String = match d {
+  North => 'north'
+  South => 'south'
+}
+
+fn halve(n: Int) = n / 2
+
+fn total(xs: Array<Int>) -> Int {
+  let mut sum = 0
+  for rangeIndex in 0..xs.length {
+    sum = sum + xs[rangeIndex]
+  }
+  for x in xs {
+    if x == 0 {
+      continue
+    }
+    sum = sum + x
+  }
+  while sum < 0 {
+    sum = sum + 1
+  }
+  sum
+}
+
+fn flagged(flag: Bool) -> Bool = !flag && flag || false
+
+fn bigSum(a: BigInt, b: BigInt) -> BigInt = a + b
+
+fn greetAll(names: Array<String>) -> String = names.join(', ')
+
+fn shoutAll(names: Array<String>) -> Array<String> = names.map(fn(name) = name.toUpperCase())
+
+fn firstOver(xs: Array<Int>) -> Option<Int> = xs.find(fn(x) = x > 10)
+
+fn lookup(m: Map<String, Int>, key: String) -> Option<Int> = m.get(key)
+
+fn uniqueCount(s: Set<Int>) -> Int = s.size
+
+fn nameOf(r: { name: String }) -> String = r.name
+
+fn fail() -> String = panic('no')
+
+fn identify<T>(value: T) -> T = value
+
+fn boxed<T>(value: T) -> Array<T> = [value]
+
+let rect = Rect(width: 2, height: 3)
+let rectArea = area(rect)
+let moved = Rect(...rect, width: 5)
+let widened: Number = rect.width
+let narrowed = 1 == 2
+let sameString = 'a' == 'b'
+let pair = (1, 'one', true)
+let second = pair[1]
+let spreadArray = [...[1, 2], 3]
+let interpolated = 'area is {rectArea}'
+let verdict = match narrowed {
+  true => 'yes'
+  false => 'no'
+}
+let picked = identify('chosen')
+let pinned = identify::<String>('pinned')
+let boxedNumbers = boxed(42)
+let direction: Direction = North
+let label = describeDirection(direction)
+let halved = halve(7)
+let totalCount = total([1, 2, 3])
+let joined = greetAll(['a', 'b'])
+let shouted = shoutAll(['a'])
+let found = firstOver([1, 20])
+let table: Map<String, Int> = new Map()
+let maybeValue = lookup(table, 'key')
+let trimmed = '  padded  '.trim()
+let splitParts = 'a,b'.split(',')
+let upper = 'abc'.toUpperCase()
+let checked = 'abc'.startsWith('a')
+let padded = '7'.padStart(3, '0')
+let replaced = 'aaa'.replace('a', 'b')
+let contains = [1, 2].includes(2)
+let position = [1, 2].indexOf(2)
+let sliced = [1, 2, 3].slice(1)
+let doubled = [1, 2].map(fn(x) = x * 2)
+let filtered = [1, 2, 3].filter(fn(x) = x > 1)
+let flagResult = flagged(true)
+let bigTotal = bigSum(1n, 2n)
+let sumOrZero = match firstOver([3]) {
+  Some(value) => value
+  None => 0
+}
+let unique = uniqueCount(new Set())
+let wider = { name: 'Ada', age: 36 }
+let greetingName = nameOf(wider)
+let renamed = { ...wider, name: 'Grace' }
+
+console.log(rectArea)
+console.log(label)
+console.log(verdict)

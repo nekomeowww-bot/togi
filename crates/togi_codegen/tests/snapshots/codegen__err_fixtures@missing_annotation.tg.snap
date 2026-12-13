@@ -9,4 +9,6 @@ missing_annotation.tg:1:16 ━━━━━━━━━━━━━━━━━�
   
   > 1 │ fn add(a: Int, b) -> Int = a + b
       │                ^
-    2 │
+    2 │ 
+  
+  i fix: add type annotation `: Int`

@@ -1238,6 +1238,11 @@ pub enum Expr {
     callee: ExprId,
     /// The argument expressions, as written.
     args: Vec<CallArg>,
+    /// Turbofish type arguments written on the callee
+    /// (`id::<String>(…)`), indexing the body's type arena; empty when
+    /// none were written. Type-checking consumes them; emission erases
+    /// them.
+    type_args: Vec<TypeId>,
   },
   /// `fn(params) -> Type = expr` / `fn(params) { … }`. The body is an
   /// expression in the same arena: the tail expression for an `= expr`

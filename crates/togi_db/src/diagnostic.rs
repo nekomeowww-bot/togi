@@ -119,6 +119,10 @@ pub const EXCESS_FIELD_CODE: &str = "togi/excess-field";
 /// range bound) that is not an `Int` (ADR-0017).
 pub const INT_EXPECTED_CODE: &str = "togi/int-expected";
 
+/// The code of a private function in a recursive call-graph cycle
+/// without a return-type annotation (ADR-0003).
+pub const RECURSIVE_INFERENCE_CODE: &str = "togi/recursive-inference";
+
 /// A second location a diagnostic points at, e.g. "first defined here" for a
 /// duplicate item. Rendered (by [`Diagnostic::render`]) as a log line plus a
 /// code frame under the main frame.

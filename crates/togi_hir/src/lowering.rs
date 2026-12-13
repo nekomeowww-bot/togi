@@ -2570,9 +2570,9 @@ impl BodyBuilder {
         },
         None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
       },
-      AnyTogiExpression::TogiPathExpression(path) => self.lower_path(path, range),
+      AnyTogiExpression::TogiPathExpression(path) => self.lower_path(path, range, false),
       AnyTogiExpression::TogiClosureExpression(closure) => self.lower_closure(closure, range),
-      AnyTogiExpression::TogiMemberExpression(member) => self.lower_member(member, range),
+      AnyTogiExpression::TogiMemberExpression(member) => self.lower_member(member, range, false),
       AnyTogiExpression::TogiBooleanLiteralExpression(literal) => match literal.value().ok() {
         Some(token) => self.push_expr(Expr::BooleanLiteral(token.text_trimmed() == "true"), range),
         None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
@@ -2717,20 +2717,55 @@ impl BodyBuilder {
       return self.unsupported_expr("bogus expressions".to_owned(), range, true);
     };
     // Neutral: the callee is an ordinary expression and named arguments
-    // are preserved; resolution classifies constructor calls.
-    let callee = self.lower_expr(&callee);
+    // are preserved; resolution classifies constructor calls. Turbofish
+    // type arguments on a member/path callee are lowered into the call
+    // (emission erases them); anywhere else they stay unsupported.
+    let callee_range = callee.range();
+    let (callee, type_args) = match &callee {
+      AnyTogiExpression::TogiMemberExpression(member) => {
+        let type_args = self.lower_turbofish(member.type_arguments());
+        (self.lower_member(member, callee_range, true), type_args)
+      },
+      AnyTogiExpression::TogiPathExpression(path) => {
+        let type_args = self.lower_turbofish(path.type_arguments());
+        (self.lower_path(path, callee_range, true), type_args)
+      },
+      _ => (self.lower_expr(&callee), Vec::new()),
+    };
     let args = call.arguments().ok().map_or_else(Vec::new, |arguments| {
       self.lower_call_arguments(&arguments, range)
     });
-    self.push_expr(Expr::Call { callee, args }, range)
+    self.push_expr(
+      Expr::Call {
+        callee,
+        args,
+        type_args,
+      },
+      range,
+    )
+  }
+
+  /// Lowers turbofish type arguments (`::<A, B>`) into the body's type
+  /// arena, in written order.
+  fn lower_turbofish(&mut self, turbofish: Option<togi_syntax::TogiTurbofish>) -> Vec<TypeId> {
+    let Some(arguments) = turbofish.and_then(|turbofish| turbofish.arguments().ok()) else {
+      return Vec::new();
+    };
+    let list = arguments.items();
+    let mut lowered = Vec::new();
+    for argument in (&list).into_iter().flatten() {
+      lowered.push(self.types.lower_type(&argument));
+    }
+    lowered
   }
 
   fn lower_member(
     &mut self,
     member: &togi_syntax::TogiMemberExpression,
     range: TextRange,
+    allow_turbofish: bool,
   ) -> ExprId {
-    if member.type_arguments().is_some() {
+    if !allow_turbofish && member.type_arguments().is_some() {
       return self.unsupported_expr(
         "not supported yet: turbofish type arguments".to_owned(),
         range,
@@ -2864,8 +2899,13 @@ impl BodyBuilder {
     id
   }
 
-  fn lower_path(&mut self, path: &togi_syntax::TogiPathExpression, range: TextRange) -> ExprId {
-    if path.type_arguments().is_some() {
+  fn lower_path(
+    &mut self,
+    path: &togi_syntax::TogiPathExpression,
+    range: TextRange,
+    allow_turbofish: bool,
+  ) -> ExprId {
+    if !allow_turbofish && path.type_arguments().is_some() {
       return self.unsupported_expr(
         "not supported yet: turbofish type arguments".to_owned(),
         range,

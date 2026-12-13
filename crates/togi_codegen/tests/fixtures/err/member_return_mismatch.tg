@@ -1,0 +1,3 @@
+let xs = ['a', 'b']
+
+let joined: Int = xs.join(',')

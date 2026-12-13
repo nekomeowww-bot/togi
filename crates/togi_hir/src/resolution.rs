@@ -2777,7 +2777,7 @@ impl Resolver<'_> {
         self.classify_member(id, object, &name);
         self.expr(object);
       },
-      Expr::Call { callee, args } => {
+      Expr::Call { callee, args, .. } => {
         let args = args.clone();
         self.call_expr(*callee, &args);
       },

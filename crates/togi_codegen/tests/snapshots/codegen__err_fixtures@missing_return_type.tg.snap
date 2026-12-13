@@ -9,4 +9,6 @@ missing_return_type.tg:1:11 ━━━━━━━━━━━━━━━━━�
   
   > 1 │ export fn greet(name: String) = 'hi {name}'
       │           ^^^^^
-    2 │
+    2 │ 
+  
+  i fix: add return type `-> String`

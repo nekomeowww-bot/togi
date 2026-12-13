@@ -1,0 +1,14 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn halve(n: Int) = n / 2\n\nlet xs = [1, 2, 3]\n\nlet picked = xs[halve(4)]\n"
+input_file: crates/togi_codegen/tests/fixtures/err/int_expected_inferred_division.tg
+---
+int_expected_inferred_division.tg:5:17 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/int-expected: expected Int, found Number
+  
+    3 │ let xs = [1, 2, 3]
+    4 │ 
+  > 5 │ let picked = xs[halve(4)]
+      │                 ^^^^^^^^
+    6 │

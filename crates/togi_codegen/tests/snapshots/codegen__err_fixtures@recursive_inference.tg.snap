@@ -1,0 +1,36 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn countdown(n: Int) = if n <= 0 { 0 } else { countdown(n - 1) }\n\nfn ping(n: Int) = pong(n)\n\nfn pong(n: Int) = ping(n)\n"
+input_file: crates/togi_codegen/tests/fixtures/err/recursive_inference.tg
+---
+recursive_inference.tg:1:27 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/recursive-inference: function `countdown` is recursive and needs a return type
+  
+  > 1 │ fn countdown(n: Int) = if n <= 0 { 0 } else { countdown(n - 1) }
+      │                           ^
+    2 │ 
+    3 │ fn ping(n: Int) = pong(n)
+  
+
+recursive_inference.tg:3:19 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/recursive-inference: function `ping` is recursive and needs a return type
+  
+    1 │ fn countdown(n: Int) = if n <= 0 { 0 } else { countdown(n - 1) }
+    2 │ 
+  > 3 │ fn ping(n: Int) = pong(n)
+      │                   ^^^^
+    4 │ 
+    5 │ fn pong(n: Int) = ping(n)
+  
+
+recursive_inference.tg:5:19 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/recursive-inference: function `pong` is recursive and needs a return type
+  
+    3 │ fn ping(n: Int) = pong(n)
+    4 │ 
+  > 5 │ fn pong(n: Int) = ping(n)
+      │                   ^^^^
+    6 │

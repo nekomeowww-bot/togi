@@ -1,0 +1,3 @@
+fn id<T>(value: T) -> T = value
+
+let pinned = id::<String, Int>('a')

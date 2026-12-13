@@ -1,0 +1,12 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "let label = 'count: ' + 1\n"
+input_file: crates/togi_codegen/tests/fixtures/err/string_concat_mismatch.tg
+---
+string_concat_mismatch.tg:1:25 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/type-mismatch: expected String, found Int
+  
+  > 1 │ let label = 'count: ' + 1
+      │                         ^
+    2 │

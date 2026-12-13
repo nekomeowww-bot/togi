@@ -1,0 +1,12 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn same<T>(a: T, b: T) -> Bool = a == b\n"
+input_file: crates/togi_codegen/tests/fixtures/err/equality_generic_param.tg
+---
+equality_generic_param.tg:1:39 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/type-mismatch: `==` cannot compare values of generic type `T`
+  
+  > 1 │ fn same<T>(a: T, b: T) -> Bool = a == b
+      │                                       ^
+    2 │

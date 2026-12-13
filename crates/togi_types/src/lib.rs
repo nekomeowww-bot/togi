@@ -25,7 +25,9 @@ pub use crate::{
   infer::{
     BindingType,
     BodyTypes,
+    call_graph_sccs,
     dump_types,
+    fn_return_type,
     infer_body,
     infer_body_diagnostics,
     module_diagnostics,

@@ -1,0 +1,7 @@
+struct User(name: String, age: Int)
+
+fn greet(r: { name: String }) -> String = r.name
+
+let user = User(name: 'Ada', age: 36)
+
+let greeting = greet(user)

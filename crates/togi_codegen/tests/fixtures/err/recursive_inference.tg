@@ -1,0 +1,5 @@
+fn countdown(n: Int) = if n <= 0 { 0 } else { countdown(n - 1) }
+
+fn ping(n: Int) = pong(n)
+
+fn pong(n: Int) = ping(n)
