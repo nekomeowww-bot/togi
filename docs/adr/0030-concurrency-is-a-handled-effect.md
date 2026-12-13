@@ -5,10 +5,10 @@
 Because `Async` is direct style, calling an `Async` function already waits for it, so `ids.map(loadUser)` runs the loads one after another and yields results, not tasks. The operations therefore take closures, never promises:
 
 ```togi
-fn all<T, e>(tasks: Array<fn() -> T with e>) -> Array<T> with Task, e
-fn race<T, e>(tasks: Array<fn() -> T with e>) -> T with Task, e
-fn allMap<A, B, e>(items: Array<A>, f: fn(A) -> B with e) -> Array<B> with Task, e
-fn spawn<e>(task: fn() -> () with e) -> () with Task, e
+fn all<T, e>(tasks: Array<fn() -> T with e>) -> Array<T> with Task + e
+fn race<T, e>(tasks: Array<fn() -> T with e>) -> T with Task + e
+fn allMap<A, B, e>(items: Array<A>, f: fn(A) -> B with e) -> Array<B> with Task + e
+fn spawn<e>(task: fn() -> () with e) -> () with Task + e
 fn sleep(ms: Number) -> () with Task
 ```
 

@@ -4,4 +4,4 @@ togi (compiler core) decides what a legal program is; sumu (formatter, linter, L
 
 ## Consequences
 
-- sumu lint suppressions must carry a reason (`#[allow(lint, reason = '...')]`), and the formatter has no options.
+- sumu lint suppressions must carry a reason (`#[allow(lint, reason: '...')]`), and the formatter has no options.
