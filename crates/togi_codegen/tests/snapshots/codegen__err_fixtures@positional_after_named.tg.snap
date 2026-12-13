@@ -1,0 +1,16 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "struct P(x: Int, y: Int)\n\nconsole.log(P(y: 1, 2).x)\n"
+input_file: crates/togi_codegen/tests/fixtures/err/positional_after_named.tg
+---
+positional_after_named.tg:3:21 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/positional-after-named: positional argument after named arguments in `P` construction; name the argument
+  
+    1 │ struct P(x: Int, y: Int)
+    2 │ 
+  > 3 │ console.log(P(y: 1, 2).x)
+      │                     ^
+    4 │ 
+  
+  i fix: name the argument: `x: …`

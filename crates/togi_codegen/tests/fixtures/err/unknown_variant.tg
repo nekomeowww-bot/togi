@@ -1,0 +1,13 @@
+enum Color {
+  Red,
+  Green,
+  Blue,
+}
+
+fn name(c) = match c {
+  Gren => 'green'
+  Red => 'red'
+  _ => 'other'
+}
+
+console.log(name(Red))

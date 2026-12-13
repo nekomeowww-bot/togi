@@ -1,0 +1,7 @@
+enum Pair {
+  Two(Number, Number),
+}
+
+struct Scores(Number, Number)
+
+console.log('declared')

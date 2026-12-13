@@ -8,10 +8,10 @@ fn area(shape) = match shape {
   _ => 0
 }
 
-// Plain identifiers in a variant pattern are not a parse error even where
-// the fields are named differently: resolution decides what they mean.
+// Renaming a binder in a multi-field pattern names its field: a bare
+// name there must be a field name (punning), never a positional binder.
 fn areaAny(shape) = match shape {
-  Rect(w, h) => w * h
+  Rect(width: w, height: h) => w * h
   _ => 0
 }
 

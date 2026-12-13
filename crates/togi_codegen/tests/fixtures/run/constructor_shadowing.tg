@@ -27,4 +27,4 @@ let viaMatch = match shape {
 }
 
 console.log(viaMatch)
-console.log(JSON.stringify(Item('pen', 3)))
+console.log(JSON.stringify(Item(name: 'pen', price: 3)))

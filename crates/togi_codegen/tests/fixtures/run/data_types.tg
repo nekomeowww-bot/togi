@@ -20,7 +20,7 @@ enum LoadError {
   Shape(cause: String),
 }
 
-let order = Order([Item('pen', 2), Item(name: 'book', price: 5)], total: 7)
+let order = Order(items: [Item(name: 'pen', price: 2), Item(name: 'book', price: 5)], total: 7)
 console.log(JSON.stringify(order))
 
 let Order(items, total) = order

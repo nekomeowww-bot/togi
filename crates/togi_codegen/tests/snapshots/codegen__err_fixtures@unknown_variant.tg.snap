@@ -1,0 +1,16 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "enum Color {\n  Red,\n  Green,\n  Blue,\n}\n\nfn name(c) = match c {\n  Gren => 'green'\n  Red => 'red'\n  _ => 'other'\n}\n\nconsole.log(name(Red))\n"
+input_file: crates/togi_codegen/tests/fixtures/err/unknown_variant.tg
+---
+unknown_variant.tg:8:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/unknown-variant: unknown variant `Gren`; did you mean `Green`?
+  
+     7 │ fn name(c) = match c {
+   > 8 │   Gren => 'green'
+       │   ^^^^
+     9 │   Red => 'red'
+    10 │   _ => 'other'
+  
+  i fix: write `Green`

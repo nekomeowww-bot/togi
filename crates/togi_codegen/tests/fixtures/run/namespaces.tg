@@ -14,5 +14,7 @@ console.log(identity(label))
 
 fn describe(point: Point) = console.log(point)
 
+console.log(JSON.stringify([1, 2].map(Point)))
+
 describe('a-point')
 showNumber(42)

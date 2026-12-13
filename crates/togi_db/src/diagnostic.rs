@@ -53,6 +53,29 @@ pub const UNRESOLVED_MODULE_CODE: &str = "togi/unresolved-module";
 /// The code of an or-pattern whose alternatives bind different names.
 pub const OR_PATTERN_CODE: &str = "togi/or-pattern";
 
+/// The code of a `PascalCase` pattern name that is no variant or constant
+/// in scope (ADR-0008: such a name never binds).
+pub const UNKNOWN_VARIANT_CODE: &str = "togi/unknown-variant";
+
+/// The code of a pattern field that does not name a declared field of a
+/// multi-field constructor, or names a field the constructor lacks.
+pub const PATTERN_FIELD_CODE: &str = "togi/pattern-field";
+
+/// The code of a positional argument to a constructor with more than one
+/// field (ADR-0021: every argument must be named then).
+pub const UNNAMED_CONSTRUCTION_CODE: &str = "togi/unnamed-construction";
+
+/// The code of a positional constructor argument after a named one.
+pub const POSITIONAL_AFTER_NAMED_CODE: &str = "togi/positional-after-named";
+
+/// The code of an unnamed field of a multi-field struct or variant
+/// declaration (ADR-0021: every field must have a name then).
+pub const UNNAMED_FIELD_CODE: &str = "togi/unnamed-field";
+
+/// The code of a relative module specifier with no file extension
+/// (ADR-0031: the extension is required).
+pub const MISSING_EXTENSION_CODE: &str = "togi/missing-extension";
+
 /// A second location a diagnostic points at, e.g. "first defined here" for a
 /// duplicate item. Rendered (by [`Diagnostic::render`]) as a log line plus a
 /// code frame under the main frame.

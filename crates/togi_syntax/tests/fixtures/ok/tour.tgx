@@ -137,7 +137,7 @@ export fn checkout(items: Array<Item>) -> Order with Abort + Log {
   }
   log('checking out {items.length} items')
   Order(
-    items,
+    items: items,
     total: items
       .map(fn(item) = item.price)
       .reduce(fn(sum, price) = sum + price, 0),

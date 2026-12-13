@@ -374,6 +374,152 @@ fn variant_diagnostics_carry_machine_applicable_fixes() {
   );
 }
 
+/// Applies textual edits back-to-front, so earlier offsets stay valid.
+fn apply_fixes(source: &str, edits: &mut Vec<(usize, usize, String)>) -> String {
+  edits.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+  let mut applied = source.to_owned();
+  for (start, end, replacement) in edits.drain(..) {
+    applied.replace_range(start .. end, &replacement);
+  }
+  applied
+}
+
+/// The single textual edit of each diagnostic with one of `codes` (every
+/// such diagnostic must carry a fix).
+fn fix_edits(
+  diagnostics: &[togi_db::Diagnostic],
+  codes: &[&str],
+  file_name: &str,
+) -> Vec<(usize, usize, String)> {
+  let mut edits = Vec::new();
+  for diagnostic in diagnostics {
+    if !codes.contains(&diagnostic.code()) {
+      continue;
+    }
+    let fix = diagnostic
+      .fixes()
+      .first()
+      .unwrap_or_else(|| panic!("{file_name} must carry a fix for {}", diagnostic.code()));
+    assert_eq!(
+      fix.edits.len(),
+      1,
+      "{} fix must be one textual edit",
+      diagnostic.code()
+    );
+    let edit = &fix.edits[0];
+    edits.push((
+      u32::from(edit.range.start()) as usize,
+      u32::from(edit.range.end()) as usize,
+      edit.replacement.clone(),
+    ));
+  }
+  assert!(
+    !edits.is_empty(),
+    "{file_name} must produce a {codes:?} diagnostic"
+  );
+  edits
+}
+
+/// The meaning-fix diagnostics (ticket 02 of the syntax review) carry
+/// machine-applicable fixes: applying every fix for the codes a fixture
+/// produces, textually, yields source that compiles cleanly and emits.
+#[test]
+fn meaning_fix_diagnostics_carry_machine_applicable_fixes() {
+  let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/err");
+
+  let check = |file_name: &str, codes: &[&str], expected: &str| {
+    let path = dir.join(file_name);
+    let source = fs::read_to_string(&path).unwrap();
+    let (db, package, file) = source_file(&path, &source);
+    let diagnostics = togi_hir::module_diagnostics(&db, package, file);
+    let mut edits = fix_edits(&diagnostics, codes, file_name);
+    let applied = apply_fixes(&source, &mut edits);
+    assert!(
+      applied.contains(expected),
+      "{file_name}: applied fixes missing {expected:?}:\n{applied}"
+    );
+    let (db, package, file) = source_file(&path, &applied);
+    let diagnostics = togi_hir::module_diagnostics(&db, package, file);
+    assert!(
+      diagnostics.is_empty(),
+      "{file_name}: applied fixes must compile cleanly, got:\n{}",
+      rendered(&diagnostics, file_name, &applied)
+    );
+    assert!(
+      togi_codegen::emit_js(&db, package, file).code.is_some(),
+      "{file_name}: applied fixes must emit code"
+    );
+  };
+
+  check(
+    "pattern_field.tg",
+    &["togi/pattern-field"],
+    "Rect(width: h, height: w)",
+  );
+  check(
+    "unknown_variant.tg",
+    &["togi/unknown-variant"],
+    "Green => 'green'",
+  );
+  check(
+    "positional_construction.tg",
+    &["togi/unnamed-construction"],
+    "P(x: 1, y: 2)",
+  );
+  check(
+    "positional_after_named.tg",
+    &["togi/positional-after-named"],
+    "P(y: 1, x: 2)",
+  );
+
+  // The extensionless import lives in a package directory: the fix adds
+  // `.tg` (the file that exists beside `main.tg`), and the rebuilt
+  // package compiles cleanly.
+  let pkg_dir = dir.join("missing_extension");
+  let files = package_files(&pkg_dir);
+  let (db, package, sources) = package_of(&files);
+  let (main_index, _) = files
+    .iter()
+    .enumerate()
+    .find(|(_, (rel, _, _))| rel == "main.tg")
+    .expect("missing_extension package has a main.tg");
+  let diagnostics = togi_hir::module_diagnostics(&db, package, sources[main_index]);
+  let mut edits = fix_edits(
+    &diagnostics,
+    &["togi/missing-extension"],
+    "missing_extension/main.tg",
+  );
+  let applied_main = apply_fixes(&files[main_index].2, &mut edits);
+  assert!(
+    applied_main.contains("'./math.tg'"),
+    "missing_extension: applied fix missing './math.tg':\n{applied_main}"
+  );
+  let rebuilt: Vec<(String, PathBuf, String)> = files
+    .iter()
+    .enumerate()
+    .map(|(index, (rel, path, source))| {
+      (
+        rel.clone(),
+        path.clone(),
+        if index == main_index {
+          applied_main.clone()
+        } else {
+          source.clone()
+        },
+      )
+    })
+    .collect();
+  let (db, package, sources) = package_of(&rebuilt);
+  for ((rel, _, source), file) in rebuilt.iter().zip(&sources) {
+    let diagnostics = togi_hir::module_diagnostics(&db, package, *file);
+    assert!(
+      diagnostics.is_empty(),
+      "missing_extension ({rel}): applied fix must compile cleanly, got:\n{}",
+      rendered(&diagnostics, rel, source)
+    );
+  }
+}
+
 #[test]
 fn err_fixtures() {
   insta::glob!("fixtures/err/*.tg", |path| {

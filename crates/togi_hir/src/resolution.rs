@@ -18,10 +18,16 @@ use togi_db::{
   EXPORT_STAR_CLASH_CODE,
   IMPORT_CYCLE_CODE,
   MISSING_EXPORT_CODE,
+  MISSING_EXTENSION_CODE,
   OR_PATTERN_CODE,
+  PATTERN_FIELD_CODE,
+  POSITIONAL_AFTER_NAMED_CODE,
   Package,
   SourceFile,
   TAG_FIELD_CLASH_CODE,
+  UNKNOWN_VARIANT_CODE,
+  UNNAMED_CONSTRUCTION_CODE,
+  UNNAMED_FIELD_CODE,
   UNRESOLVED_MODULE_CODE,
   UNRESOLVED_NAME_CODE,
   UNRESOLVED_TYPE_CODE,
@@ -242,6 +248,11 @@ pub fn resolve_module(db: &dyn Db, package: Package, file: SourceFile) -> Module
             0,
           );
         }
+        diagnostics.extend(unnamed_field_diagnostics(
+          &item.name,
+          &item.fields,
+          map.item(item.id).field_ranges.first(),
+        ));
       },
       Item::Enum(item) => {
         scope.extend(item.generic_params.iter().cloned());
@@ -258,6 +269,14 @@ pub fn resolve_module(db: &dyn Db, package: Package, file: SourceFile) -> Module
           }
         }
         diagnostics.extend(tag_clash_diagnostics(item, map.item(item.id)));
+        for (index, variant) in item.variants.iter().enumerate() {
+          let display = format!("{}::{}", item.name, variant.name);
+          diagnostics.extend(unnamed_field_diagnostics(
+            &display,
+            &variant.fields,
+            map.item(item.id).field_ranges.get(index),
+          ));
+        }
       },
       Item::TypeAlias(item) => {
         scope.extend(item.generic_params.iter().cloned());
@@ -309,6 +328,99 @@ fn unresolved_module(source: &str, range: TextRange) -> Diagnostic {
     format!("module `{source}` was not found in this package"),
     range,
   )
+}
+
+/// `togi/unnamed-field` diagnostics for one struct or variant declaration
+/// (ADR-0021): a declaration with more than one field must name every
+/// field, because construction and matching then name fields too. One
+/// diagnostic per unnamed field, pointing at that field.
+fn unnamed_field_diagnostics(
+  display: &str,
+  fields: &[crate::TypeField],
+  field_ranges: Option<&Vec<TextRange>>,
+) -> Vec<Diagnostic> {
+  if fields.len() < 2 {
+    return Vec::new();
+  }
+  fields
+    .iter()
+    .enumerate()
+    .filter(|(_, field)| field.name.is_none())
+    .map(|(index, _)| {
+      let range = field_ranges
+        .and_then(|ranges| ranges.get(index))
+        .copied()
+        .unwrap_or_else(|| TextRange::empty(TextSize::from(0)));
+      Diagnostic::new(
+        UNNAMED_FIELD_CODE,
+        format!("`{display}` has more than one field, so every field must have a name"),
+        range,
+      )
+    })
+    .collect()
+}
+
+/// The package-relative path a relative `specifier` written in the module
+/// at `from_path` names, folding `.`/`..` lexically (`.` past the package
+/// root is kept, so the result simply matches no file).
+fn relative_package_path(from_path: &str, specifier: &str) -> String {
+  let mut segments: Vec<&str> = from_path
+    .rsplit_once('/')
+    .map_or_else(Vec::new, |(dir, _)| dir.split('/').collect());
+  for segment in specifier.split('/') {
+    match segment {
+      "" | "." => {},
+      ".." =>
+        if matches!(segments.last().copied(), Some("..") | None) {
+          segments.push("..");
+        } else {
+          segments.pop();
+        },
+      segment => segments.push(segment),
+    }
+  }
+  segments.join("/")
+}
+
+/// The `togi/missing-extension` diagnostic for a relative specifier with
+/// no extension (ADR-0031 requires one): `None` when `source` is not
+/// relative or already carries an extension (a `.css` side-effect import
+/// passes through unchecked). The fix appends the extension of the file
+/// that exists in the package (`.tg` first, then `.tgx`), when one does.
+fn missing_extension_diagnostic(
+  db: &dyn Db,
+  package: Package,
+  from_path: &str,
+  source: &str,
+  range: TextRange,
+) -> Option<Diagnostic> {
+  if !(source.starts_with("./") || source.starts_with("../")) {
+    return None;
+  }
+  if std::path::Path::new(source).extension().is_some() {
+    return None;
+  }
+  let resolved = relative_package_path(from_path, source);
+  let existing = ["tg", "tgx"]
+    .iter()
+    .find(|ext| togi_db::package_file(db, package, format!("{resolved}.{ext}")).is_some())
+    .map(|ext| (*ext).to_owned());
+  let message = existing.as_ref().map_or_else(
+    || format!("module `{source}` needs an extension (`.tg`, `.tgx` or `.js`)"),
+    |ext| format!("module `{source}` needs an extension; write `{source}.{ext}`"),
+  );
+  let mut diagnostic = Diagnostic::new(MISSING_EXTENSION_CODE, message, range);
+  if let Some(ext) = existing {
+    let at = TextSize::from(u32::from(range.end()).saturating_sub(1));
+    diagnostic = diagnostic.with_fix(Fix {
+      message: format!("add the `.{ext}` extension"),
+      edits: vec![TextEdit {
+        range: TextRange::empty(at),
+        replacement: format!(".{ext}"),
+      }],
+    });
+  }
+  Some(diagnostic)
 }
 
 fn missing_export(
@@ -368,6 +480,64 @@ fn explicit_export_names(
   explicit
 }
 
+/// The link checks of one `export *` item: its target must be in the
+/// package, and a name it brings in that an earlier star brought in from
+/// a different origin declaration clashes (`togi/export-star-clash`).
+/// `star_names` maps each name already seen to its origin key and the
+/// source that brought it in, in source order across items.
+fn export_all_diagnostics(
+  db: &dyn Db,
+  package: Package,
+  from_path: &str,
+  item: &crate::ExportAllItem,
+  source_range: TextRange,
+  explicit: &BTreeSet<String>,
+  star_names: &mut BTreeMap<String, (String, String)>,
+) -> Vec<Diagnostic> {
+  let mut diagnostics = Vec::new();
+  let Some(source) = item.source.as_deref() else {
+    return diagnostics;
+  };
+  if item.name.is_some() {
+    return diagnostics;
+  }
+  match link_target(db, package, from_path, source) {
+    LinkTarget::External => {},
+    LinkTarget::Missing => diagnostics.push(unresolved_module(source, source_range)),
+    LinkTarget::Found(exports) => {
+      let target_path = crate::resolve_togi_specifier(from_path, source).unwrap_or_default();
+      let target_file = togi_db::package_file(db, package, target_path.clone());
+      for name in &exports.names {
+        if name == "default" || explicit.contains(name) {
+          continue;
+        }
+        let origin = target_file
+          .and_then(|target| export_origin(db, package, target, name, &mut BTreeSet::new()));
+        let origin_key = origin.map_or_else(
+          || format!("{target_path}#{name}"),
+          |(origin_file, origin_name)| format!("{}#{origin_name}", origin_file.path(db)),
+        );
+        match star_names.get(name) {
+          Some((first_origin, first_source)) if *first_origin != origin_key => {
+            diagnostics.push(Diagnostic::new(
+              EXPORT_STAR_CLASH_CODE,
+              format!(
+                "`{name}` is brought in by both `export *` from `{first_source}` and `{source}`; export it explicitly to resolve the clash"
+              ),
+              source_range,
+            ));
+          },
+          Some(_) => {},
+          None => {
+            star_names.insert(name.clone(), (origin_key, source.to_owned()));
+          },
+        }
+      }
+    },
+  }
+  diagnostics
+}
+
 /// Cross-module checks for one module (ADR-0031, ADR-0018): every
 /// relative `.tg` import/re-export target must be in the package and
 /// export what is taken from it, no two `export *` may bring in the same
@@ -390,6 +560,21 @@ fn link_diagnostics(
   for item in &tree.items {
     let item_map = map.item(item.id());
     let source_range = item_map.source.unwrap_or(item_map.range);
+    // An extensionless relative specifier errors before any link check
+    // (and instead of them): there is no module to link against yet.
+    let item_source = match item {
+      Item::Import(item) => item.source.as_deref(),
+      Item::ExportNamed(item) => item.source.as_deref(),
+      Item::ExportAll(item) => item.source.as_deref(),
+      _ => None,
+    };
+    if let Some(source) = item_source
+      && let Some(diagnostic) =
+        missing_extension_diagnostic(db, package, from_path, source, source_range)
+    {
+      diagnostics.push(diagnostic);
+      continue;
+    }
     match item {
       Item::Import(item) => {
         let Some(source) = &item.source else {
@@ -434,46 +619,15 @@ fn link_diagnostics(
         }
       },
       Item::ExportAll(item) => {
-        if item.name.is_some() {
-          continue;
-        }
-        let Some(source) = &item.source else {
-          continue;
-        };
-        match link_target(db, package, from_path, source) {
-          LinkTarget::External => {},
-          LinkTarget::Missing => diagnostics.push(unresolved_module(source, source_range)),
-          LinkTarget::Found(exports) => {
-            let target_path = crate::resolve_togi_specifier(from_path, source).unwrap_or_default();
-            let target_file = togi_db::package_file(db, package, target_path.clone());
-            for name in &exports.names {
-              if name == "default" || explicit.contains(name) {
-                continue;
-              }
-              let origin = target_file
-                .and_then(|target| export_origin(db, package, target, name, &mut BTreeSet::new()));
-              let origin_key = origin.map_or_else(
-                || format!("{target_path}#{name}"),
-                |(origin_file, origin_name)| format!("{}#{origin_name}", origin_file.path(db)),
-              );
-              match star_names.get(name) {
-                Some((first_origin, first_source)) if *first_origin != origin_key => {
-                  diagnostics.push(Diagnostic::new(
-                    EXPORT_STAR_CLASH_CODE,
-                    format!(
-                      "`{name}` is brought in by both `export *` from `{first_source}` and `{source}`; export it explicitly to resolve the clash"
-                    ),
-                    source_range,
-                  ));
-                },
-                Some(_) => {},
-                None => {
-                  star_names.insert(name.clone(), (origin_key, source.clone()));
-                },
-              }
-            }
-          },
-        }
+        diagnostics.extend(export_all_diagnostics(
+          db,
+          package,
+          from_path,
+          item,
+          source_range,
+          &explicit,
+          &mut star_names,
+        ));
       },
       _ => {},
     }
@@ -848,6 +1002,31 @@ fn edit_distance(left: &str, right: &str) -> usize {
   previous[right.len()]
 }
 
+/// Whether `name` starts with an uppercase letter (`PascalCase`, ADR-0022):
+/// in a pattern such a name always denotes a variant or constant.
+fn is_pascal_case(name: &str) -> bool {
+  name.chars().next().is_some_and(char::is_uppercase)
+}
+
+/// How a constructor is named in diagnostics (`Shape::Rect`, `Item`).
+fn ctor_display(target: &ConstructorTarget) -> String {
+  if target.enum_name.is_empty() {
+    target.name.clone()
+  } else {
+    format!("{}::{}", target.enum_name, target.name)
+  }
+}
+
+/// The name a bare-identifier pattern binds, when it binds one (`_` and
+/// wildcards bind nothing).
+fn pattern_bind_name(body: &Body, pattern: PatternId) -> Option<String> {
+  match body.patterns.get(index_of_pattern(pattern)) {
+    Some(Pattern::Bind { name, .. } | Pattern::Identifier { name, .. }) if name != "_" =>
+      Some(name.clone()),
+    _ => None,
+  }
+}
+
 /// The module in `package` a relative togi `source` written in the
 /// module at `from_path` names, if any file has that path.
 fn target_module(
@@ -1189,6 +1368,29 @@ impl CtorEnv {
       out.push(target);
     }
     out
+  }
+
+  /// Every bare variant name usable in this module, plus the qualified
+  /// numeric constants: the candidates an unknown-variant suggestion is
+  /// drawn from.
+  fn variant_names(&self) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = [
+      "Some",
+      "None",
+      "Ok",
+      "Err",
+      "Number::NaN",
+      "Number::Infinity",
+    ]
+    .iter()
+    .map(|name| (*name).to_owned())
+    .collect();
+    for decl in self.local_enums.iter().chain(&self.imported_enums) {
+      for (variant, _) in &decl.variants {
+        names.insert(variant.clone());
+      }
+    }
+    names
   }
 
   /// Resolves `Type::Item` against the enums in scope (built-in
@@ -1589,6 +1791,30 @@ impl Resolver<'_> {
     );
   }
 
+  /// Reports a `PascalCase` pattern name that is no variant or constant in
+  /// scope (`togi/unknown-variant`, ADR-0008): such a name never becomes a
+  /// binding, so a misspelled variant cannot silently catch every value.
+  /// When a close variant or constant is in scope the diagnostic suggests
+  /// it and the fix writes it in place.
+  fn unknown_variant(&mut self, name: &str, range: TextRange) {
+    let suggestion = did_you_mean(name, &self.env.variant_names());
+    let mut diagnostic = Diagnostic::new(
+      UNKNOWN_VARIANT_CODE,
+      unknown_message("variant", name, suggestion.clone()),
+      range,
+    );
+    if let Some(suggestion) = suggestion {
+      diagnostic = diagnostic.with_fix(Fix {
+        message: format!("write `{suggestion}`"),
+        edits: vec![TextEdit {
+          range,
+          replacement: suggestion,
+        }],
+      });
+    }
+    self.diagnostics.push(diagnostic);
+  }
+
   /// Classifies a bare name: a lexical or module value binding wins
   /// (shadowing), then an imported/local struct, then a unique bare
   /// variant, then a JavaScript global; anything else is unresolved.
@@ -1731,6 +1957,14 @@ impl Resolver<'_> {
             );
             return;
           }
+          // A PascalCase name never binds (ADR-0008/0022): with no variant
+          // or constant behind it, it is an unknown variant, not a
+          // catch-all. CamelCase names and `_` still bind below.
+          if is_pascal_case(&name) {
+            let range = self.pattern_range(pattern);
+            self.unknown_variant(&name, range);
+            return;
+          }
         }
         self.bind(&name, mutable);
       },
@@ -1832,7 +2066,7 @@ impl Resolver<'_> {
       _ => None,
     });
     if let Some(target) = target {
-      let resolved_fields = assigned_fields(self.body, &target, fields);
+      let resolved_fields = self.assigned_fields(&target, fields);
       self.record_pattern(
         pattern,
         ResolvedPattern::Constructor(VariantPatternInfo {
@@ -1852,7 +2086,7 @@ impl Resolver<'_> {
           self.ambiguous_variant(name, range, &candidates);
         }
         let target = candidates.into_iter().next().expect("candidates exist");
-        let resolved_fields = assigned_fields(self.body, &target, fields);
+        let resolved_fields = self.assigned_fields(&target, fields);
         self.record_pattern(
           pattern,
           ResolvedPattern::Constructor(VariantPatternInfo {
@@ -1880,6 +2114,145 @@ impl Resolver<'_> {
         self.bind_pattern(field.pattern, test);
       }
     }
+  }
+
+  /// Reports an explicit pattern field `key_name: pattern` naming a field
+  /// `target` does not declare (`togi/pattern-field`).
+  fn unknown_explicit_field(
+    &mut self,
+    target: &ConstructorTarget,
+    display: &str,
+    key_name: &str,
+    range: TextRange,
+  ) {
+    let declared: BTreeSet<String> = target.fields.iter().flatten().cloned().collect();
+    let suffix = did_you_mean(key_name, &declared).map_or_else(String::new, |suggestion| {
+      format!("; did you mean `{suggestion}`?")
+    });
+    self.diagnostics.push(Diagnostic::new(
+      PATTERN_FIELD_CODE,
+      format!("`{display}` has no field `{key_name}`{suffix}"),
+      range,
+    ));
+  }
+
+  /// Reports a pattern field of a multi-field constructor that does not
+  /// name its field (`togi/pattern-field`); the fix names the next
+  /// unassigned field, which is the field the positional reading used to
+  /// assign.
+  fn unnamed_pattern_field(
+    &mut self,
+    display: &str,
+    bind_name: Option<&String>,
+    next_unassigned: Option<&(usize, String)>,
+    range: TextRange,
+  ) {
+    let mut diagnostic = bind_name.map_or_else(
+      || {
+        let write = next_unassigned.map_or_else(String::new, |(_, field_name)| {
+          format!("; write `{field_name}: …`")
+        });
+        Diagnostic::new(
+          PATTERN_FIELD_CODE,
+          format!(
+            "patterns for `{display}` must name the field when it has more than one field{write}"
+          ),
+          range,
+        )
+      },
+      |name| {
+        let write = next_unassigned.map_or_else(String::new, |(_, field_name)| {
+          format!("; name the field: `{field_name}: {name}`")
+        });
+        Diagnostic::new(
+          PATTERN_FIELD_CODE,
+          format!("`{display}` has no field `{name}`{write}"),
+          range,
+        )
+      },
+    );
+    if let Some((_, field_name)) = next_unassigned {
+      diagnostic = diagnostic.with_fix(Fix {
+        message: format!("name the field: `{field_name}: …`"),
+        edits: vec![TextEdit {
+          range: TextRange::empty(range.start()),
+          replacement: format!("{field_name}: "),
+        }],
+      });
+    }
+    self.diagnostics.push(diagnostic);
+  }
+
+  /// Assigns a constructor pattern's written fields to the declared
+  /// fields of `target` and reports the fields that do not name theirs
+  /// (`togi/pattern-field`, ADR-0008): an explicit `name: pattern` goes
+  /// to its field (unknown names are reported); in a pattern for a
+  /// constructor with more than one field a bare name must be a field
+  /// name (punning) and any other pattern must carry its field's name.
+  /// Single-field constructors bind positionally, and a declaration that
+  /// already errored for unnamed fields is not reported again here.
+  fn assigned_fields(
+    &mut self,
+    target: &ConstructorTarget,
+    written: &[PathVariantField],
+  ) -> Vec<VariantPatternField> {
+    let body = self.body;
+    let display = ctor_display(target);
+    let all_named = !target.fields.is_empty() && target.fields.iter().all(Option::is_some);
+    let picky = all_named && target.fields.len() > 1;
+    let mut assigned = vec![false; target.fields.len()];
+    let mut fields = Vec::new();
+    for field in written {
+      let sub_range = self.pattern_range(field.pattern);
+      // The next declared field nobody has claimed, with its name.
+      let next_unassigned = assigned
+        .iter()
+        .position(|done| !*done)
+        .and_then(|index| target.fields[index].clone().map(|name| (index, name)));
+      let bind_name = pattern_bind_name(body, field.pattern);
+      let is_wildcard = matches!(
+        body.patterns.get(index_of_pattern(field.pattern)),
+        Some(Pattern::Wildcard)
+      );
+      let (index, fallback): (Option<usize>, String) = if let Some(key_name) = &field.name {
+        let index = target
+          .fields
+          .iter()
+          .position(|field_name| field_name.as_deref() == Some(key_name.as_str()));
+        if index.is_none() && all_named {
+          self.unknown_explicit_field(target, &display, key_name, sub_range);
+        }
+        (index, key_name.clone())
+      } else {
+        // A punned name goes to the field of its name when there is one.
+        let named_index = bind_name.as_deref().and_then(|name| {
+          target
+            .fields
+            .iter()
+            .position(|field_name| field_name.as_deref() == Some(name))
+        });
+        if picky && named_index.is_none() && !is_wildcard {
+          self.unnamed_pattern_field(
+            &display,
+            bind_name.as_ref(),
+            next_unassigned.as_ref(),
+            sub_range,
+          );
+        }
+        let index = named_index
+          .filter(|index| !assigned[*index])
+          .or_else(|| assigned.iter().position(|done| !*done));
+        (index, bind_name.unwrap_or_default())
+      };
+      if let Some(index) = index {
+        assigned[index] = true;
+      }
+      fields.push(VariantPatternField {
+        key: field_runtime_key(target, index, &fallback),
+        pattern: field.pattern,
+      });
+    }
+    fields
   }
 
   fn lookup(&self, name: &str) -> Option<Binding> {
@@ -2182,18 +2555,103 @@ impl Resolver<'_> {
     // Named arguments belong to constructor calls (ADR-0021); anywhere
     // else they stay `togi/unsupported`, as lowering reported before.
     let is_ctor = self.ctor_exprs.contains(&callee);
+    let target = self
+      .exprs
+      .iter()
+      .rev()
+      .find_map(|(id, resolved)| match resolved {
+        ResolvedExpr::Constructor(target) if *id == callee => Some(target.clone()),
+        _ => None,
+      });
+    // A constructor with more than one named field takes only named
+    // arguments (ADR-0021); a declaration that already errored for
+    // unnamed fields is not reported again at its call sites.
+    let multi_named = target
+      .as_ref()
+      .is_some_and(|target| target.fields.len() > 1 && target.fields.iter().all(Option::is_some));
+    let named_fields: BTreeSet<&str> = args
+      .iter()
+      .filter_map(|arg| match arg {
+        CallArg::Named { key, .. } => Some(key.as_str()),
+        _ => None,
+      })
+      .collect();
+    let mut seen_named = false;
+    let mut positional_index = 0_usize;
     for arg in args {
       match arg {
-        CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } => {
+        CallArg::Named { value, .. } => {
           let value = *value;
           self.expr(value);
-          if matches!(arg, CallArg::Named { .. }) && !is_ctor {
+          seen_named = true;
+          if !is_ctor {
             let range = self.expr_range(value);
             self.diagnostics.push(Diagnostic::unsupported(
               "not supported yet: named arguments".to_owned(),
               range,
             ));
           }
+        },
+        CallArg::Spread(value) => {
+          let value = *value;
+          self.expr(value);
+          // A spread fills slots by position at codegen; it is not itself
+          // a positional argument to name, but it occupies a slot.
+          positional_index += 1;
+        },
+        CallArg::Positional(value) => {
+          let value = *value;
+          self.expr(value);
+          if let Some(target) = &target {
+            let display = ctor_display(target);
+            let range = self.expr_range(value);
+            // The field this positional argument fills, when naming it
+            // is possible and it is not already named in the call.
+            let field_name = target
+              .fields
+              .get(positional_index)
+              .cloned()
+              .flatten()
+              .filter(|name| !named_fields.contains(name.as_str()));
+            let named_fix = |diagnostic: Diagnostic, field_name: &Option<String>| match field_name {
+              Some(field_name) => diagnostic.with_fix(Fix {
+                message: format!("name the argument: `{field_name}: …`"),
+                edits: vec![TextEdit {
+                  range: TextRange::empty(range.start()),
+                  replacement: format!("{field_name}: "),
+                }],
+              }),
+              None => diagnostic,
+            };
+            if seen_named && (multi_named || target.fields.len() <= 1) {
+              let diagnostic = Diagnostic::new(
+                POSITIONAL_AFTER_NAMED_CODE,
+                format!(
+                  "positional argument after named arguments in `{display}` construction; name the argument"
+                ),
+                range,
+              );
+              let diagnostic = if multi_named {
+                named_fix(diagnostic, &field_name)
+              } else {
+                diagnostic
+              };
+              self.diagnostics.push(diagnostic);
+            } else if multi_named {
+              let write = field_name.as_ref().map_or_else(String::new, |field_name| {
+                format!("; write `{field_name}: …`")
+              });
+              let diagnostic = Diagnostic::new(
+                UNNAMED_CONSTRUCTION_CODE,
+                format!(
+                  "`{display}` has more than one field, so every argument must be named{write}"
+                ),
+                range,
+              );
+              self.diagnostics.push(named_fix(diagnostic, &field_name));
+            }
+          }
+          positional_index += 1;
         },
       }
     }
@@ -2252,61 +2710,6 @@ impl Resolver<'_> {
       self.expr(else_branch);
     }
   }
-}
-
-/// Assigns a constructor pattern's written fields to the declared
-/// fields of `target`: an explicit `name: pattern` field goes to its
-/// field; a punned identifier goes to a like-named unassigned field;
-/// anything else takes the next unassigned field.
-fn assigned_fields(
-  body: &Body,
-  target: &ConstructorTarget,
-  written: &[PathVariantField],
-) -> Vec<VariantPatternField> {
-  let mut assigned = vec![false; target.fields.len()];
-  let mut fields = Vec::new();
-  for field in written {
-    let (index, fallback): (Option<usize>, String) = field.name.as_ref().map_or_else(
-      || {
-        let bind_name = match body.patterns.get(index_of_pattern(field.pattern)) {
-          Some(
-            Pattern::Identifier {
-              name,
-              mutable: false,
-            }
-            | Pattern::Bind { name, .. },
-          ) if name != "_" => Some(name.clone()),
-          _ => None,
-        };
-        let index = bind_name
-          .as_deref()
-          .and_then(|name| {
-            target
-              .fields
-              .iter()
-              .position(|field_name| field_name.as_deref() == Some(name))
-          })
-          .filter(|index| !assigned[*index])
-          .or_else(|| assigned.iter().position(|done| !*done));
-        (index, bind_name.unwrap_or_default())
-      },
-      |key_name| {
-        let index = target
-          .fields
-          .iter()
-          .position(|field_name| field_name.as_deref() == Some(key_name.as_str()));
-        (index, key_name.clone())
-      },
-    );
-    if let Some(index) = index {
-      assigned[index] = true;
-    }
-    fields.push(VariantPatternField {
-      key: field_runtime_key(target, index, &fallback),
-      pattern: field.pattern,
-    });
-  }
-  fields
 }
 
 /// Every binding a pattern introduces, in source order (later bindings

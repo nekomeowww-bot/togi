@@ -1,6 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "struct Point(x: Number)\n\ntype Label = String\n\nfn showNumber(value: Number) {\n  console.log(value)\n  console.log(Number)\n}\n\nfn identity<T>(value: T) -> T = value\n\nlet label: Label = 'point'\nconsole.log(identity(label))\n\nfn describe(point: Point) = console.log(point)\n\ndescribe('a-point')\nshowNumber(42)\n"
+description: "struct Point(x: Number)\n\ntype Label = String\n\nfn showNumber(value: Number) {\n  console.log(value)\n  console.log(Number)\n}\n\nfn identity<T>(value: T) -> T = value\n\nlet label: Label = 'point'\nconsole.log(identity(label))\n\nfn describe(point: Point) = console.log(point)\n\nconsole.log(JSON.stringify([1, 2].map(Point)))\n\ndescribe('a-point')\nshowNumber(42)\n"
 input_file: crates/togi_codegen/tests/fixtures/run/namespaces.tg
 ---
 ## JavaScript
@@ -17,6 +17,7 @@ console.log(identity(label));
 function describe(point) {
   return console.log(point);
 }
+console.log(JSON.stringify([1, 2].map((x) => ({ x }))));
 describe('a-point');
 showNumber(42);
 //# sourceMappingURL=namespaces.js.map
@@ -28,6 +29,7 @@ exit code: 0
 stdout:
 ```
 point
+[{"x":1},{"x":2}]
 a-point
 42
 [Function: Number]
