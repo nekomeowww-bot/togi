@@ -248,72 +248,54 @@ pub fn parse_return_type(p: &mut TogiParser) -> ParsedSyntax {
   Present(m.complete(p, TOGI_RETURN_TYPE))
 }
 
-/// `with Async, Js`: a row of effect names and lowercase effect variables
-/// (ADR-0007), separated by commas only; a trailing comma is allowed. `+`
-/// appears only in effect aliases, so a `+` here is a diagnostic whose fix
-/// replaces it with `,`; the token is remapped to a comma so the row still
-/// parses as a plain list.
+/// `with Async + Js`: a row of effect names and lowercase effect variables
+/// (ADR-0007), joined with `+` exactly like an effect alias. A comma gets a
+/// diagnostic whose fix replaces it with `+`; the token is remapped to `+`
+/// so the row still parses as a plain sum.
 pub fn parse_effect_row(p: &mut TogiParser) -> ParsedSyntax {
   if !p.at(T![with]) {
     return Absent;
   }
   let m = p.start();
   p.bump(T![with]);
-  let Some(first) =
-    parse_effect(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p))
-  else {
-    let list = p.start();
-    let list = list.complete(p, TOGI_NAMED_EFFECT_LIST);
-    list.precede(p).complete(p, TOGI_EFFECT_LIST);
-    return Present(m.complete(p, TOGI_EFFECT_ROW));
-  };
-  let list = first.precede(p);
-  loop {
-    if p.at(T![+]) {
-      let range = p.cur_range();
-      p.error(
-        p.err_builder(
-          "expected `,` between effects in a `with` row, not `+`",
-          range,
-        )
-        .with_hint(
-          "separate effects with commas (`with Async, Log`); use `+` only in an effect alias",
-        ),
-      );
-      p.add_fix(range, Fix {
-        message: "replace `+` with `,`".to_owned(),
-        edits: vec![TextEdit {
-          range,
-          replacement: ",".to_owned(),
-        }],
-      });
-      p.bump_remap(T![,]);
-      parse_effect(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));
-    } else if p.eat(T![,]) {
-      if !p.at(IDENT) {
-        break;
-      }
-      parse_effect(p).ok();
-    } else {
-      break;
-    }
-  }
-  let list = list.complete(p, TOGI_NAMED_EFFECT_LIST);
-  list.precede(p).complete(p, TOGI_EFFECT_LIST);
+  parse_effect_sum(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));
   Present(m.complete(p, TOGI_EFFECT_ROW))
 }
 
-/// `Async + Js + Log` in an effect alias (ADR-0007): a left-associative sum
-/// of effect names and variables; a single name is a one-effect alias.
+/// `Async + Js + Log` in an effect row or alias (ADR-0007): a
+/// left-associative sum of effect names and variables; a single name is a
+/// one-effect alias. A comma between effects is diagnosed with a fix to `+`.
 pub fn parse_effect_sum(p: &mut TogiParser) -> ParsedSyntax {
   let Present(first) = parse_effect(p) else {
     return Absent;
   };
   let mut left = first;
-  while p.eat(T![+]) {
-    let sum = left.precede(p);
-    parse_effect(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));
-    left = sum.complete(p, TOGI_EFFECT_SUM);
+  loop {
+    if p.at(T![+]) {
+      let sum = left.precede(p);
+      p.bump(T![+]);
+      parse_effect(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));
+      left = sum.complete(p, TOGI_EFFECT_SUM);
+    } else if p.at(T![,]) {
+      let range = p.cur_range();
+      p.error(
+        p.err_builder("expected `+` between effects, not `,`", range)
+          .with_hint("join effects with `+` (`with Async + Log`, `effect App = Async + Log`)"),
+      );
+      p.add_fix(range, Fix {
+        message: "replace `,` with `+`".to_owned(),
+        edits: vec![TextEdit {
+          range,
+          replacement: "+".to_owned(),
+        }],
+      });
+      let sum = left.precede(p);
+      p.bump_remap(T![+]);
+      parse_effect(p).or_add_diagnostic(p, |p, range| expected_node("effect name", range, p));
+      left = sum.complete(p, TOGI_EFFECT_SUM);
+    } else {
+      break;
+    }
   }
   Present(left)
 }

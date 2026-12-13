@@ -1,0 +1,44 @@
+// Array patterns destructure by index, with a `..rest` tail (ADR-0008).
+fn headAndRest(pair) {
+  let [first, ..rest] = pair
+  first
+}
+
+fn describe(xs) = match xs {
+  [] => 'empty'
+  [only] => 'one: {only}'
+  [first, ..rest] => 'first: {first}'
+  _ => 'other'
+}
+
+// Or-patterns and literal ranges, inclusive and exclusive.
+fn classify(n) = match n {
+  1 | 2 => 'small'
+  3..=5 => 'mid'
+  6..10 => 'big'
+  _ => 'other'
+}
+
+fn either(result) = match result {
+  Ok(value) | Err(value) => value
+  _ => 'none'
+}
+
+// Array patterns in `for`, and an inclusive range loop.
+fn total(table) {
+  let mut sum = 0
+  for [key, value] in table {
+    sum = sum + value
+  }
+  for i in 1..=3 {
+    sum = sum + i
+  }
+  sum
+}
+
+// An array pattern refutable in `if let`.
+fn labeled(xs) = if let [name, ..] = xs {
+  name
+} else {
+  'anon'
+}

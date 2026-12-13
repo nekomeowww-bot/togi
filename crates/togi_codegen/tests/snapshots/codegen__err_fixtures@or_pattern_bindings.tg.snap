@@ -1,0 +1,15 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "// Or-pattern alternatives must bind the same names.\nfn unwrapEither(result) = match result {\n  Ok(value) | Err(other) => value\n  _ => 'none'\n}\n"
+input_file: crates/togi_codegen/tests/fixtures/err/or_pattern_bindings.tg
+---
+or_pattern_bindings.tg:3:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/or-pattern: or-pattern alternatives must bind the same names (the first binds `value`; this one binds `other`)
+  
+    1 │ // Or-pattern alternatives must bind the same names.
+    2 │ fn unwrapEither(result) = match result {
+  > 3 │   Ok(value) | Err(other) => value
+      │   ^^^^^^^^^^^^^^^^^^^^^^
+    4 │   _ => 'none'
+    5 │ }

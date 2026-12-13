@@ -1,0 +1,110 @@
+// `do` blocks, spread, array/or/range patterns, inclusive ranges, string
+// escapes and `as` in `unsafe` (ADR-0008, ADR-0004).
+
+// Spread in records: `{ ...base, b: 3 }` copies, the base is unchanged.
+let base = { a: 1, b: 2 }
+let updated = { ...base, b: 3 }
+console.log(JSON.stringify(updated))
+console.log(JSON.stringify(base))
+
+// Spread in arrays and calls.
+let xs = [1, 2]
+let ys = [...xs, 3]
+console.log(JSON.stringify(ys))
+console.log(JSON.stringify(xs))
+
+fn join3(a, b, c) = 'joined {a}-{b}-{c}'
+console.log(join3(...ys))
+
+// A `do` block is a multi-statement expression with the block's tail value.
+let r = do {
+  let a = 5
+  a + 1
+}
+console.log(r)
+
+fn doubled() = do {
+  let a = 21
+  a * 2
+}
+console.log(doubled())
+
+// Postfix `.try` applies to a whole `do` block.
+let good = do {
+  let a = 2
+  a * 3
+}.try
+console.log(JSON.stringify(good))
+
+let bad = do {
+  JSON.parse('nope')
+  1
+}.try
+console.log(JSON.stringify(bad))
+
+// Array patterns: fixed elements, a `..rest` tail, and `for` destructuring.
+let [first, ..rest] = [1, 2, 3]
+console.log(first)
+console.log(JSON.stringify(rest))
+
+let [x, y] = [10, 20]
+console.log('{x} {y}')
+
+for [key, value] in [['a', 1], ['b', 2]] {
+  console.log('{key}={value}')
+}
+
+// Refutable array patterns in `match`.
+fn describe(values) = match values {
+  [] => 'empty'
+  [only] => 'one {only}'
+  [head, ..tail] => 'head {head} tail {tail.length}'
+  _ => 'other'
+}
+console.log(describe([]))
+console.log(describe([7]))
+console.log(describe([8, 9, 10]))
+console.log(describe('nope'))
+
+// Or-patterns over literals, with bindings, and range patterns.
+fn size(n) = match n {
+  1 | 2 => 'small'
+  3..=5 => 'mid'
+  6..10 => 'big'
+  _ => 'other'
+}
+console.log(size(1))
+console.log(size(4))
+console.log(size(5))
+console.log(size(9))
+console.log(size(42))
+
+fn unwrapEither(result) = match result {
+  Ok(value) | Err(value) => value
+  _ => 'none'
+}
+console.log(unwrapEither(Ok(3)))
+console.log(unwrapEither(Err('bad')))
+
+// Inclusive and exclusive range loops.
+let mut total = 0
+for i in 1..=3 {
+  total = total + i
+}
+console.log(total)
+
+let mut subtotal = 0
+for i in 0..3 {
+  subtotal = subtotal + i
+}
+console.log(subtotal)
+
+// String escapes: `\u{…}` is a unicode escape, `\{` a literal brace.
+console.log('\u{41}')
+console.log('escaped \{brace}')
+
+// `as` inside `unsafe` compiles away to the value.
+fn widen(value) = unsafe { value as Int }
+console.log(widen(5))
+let u = unsafe { 6 as Int }
+console.log(u)

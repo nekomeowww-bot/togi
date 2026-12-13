@@ -1,0 +1,2 @@
+// Rust's record update habit; spread is JavaScript's `...` (ADR-0008).
+fn updated(base) = { ..base, b: 3 }

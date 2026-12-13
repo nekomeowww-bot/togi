@@ -36,7 +36,51 @@ use crate::{
   parser::TogiParser,
 };
 
+/// A pattern, with or-patterns (`p | q`) and literal range patterns
+/// (`1..=5`) around the atomic forms. An or-pattern may not start on the
+/// next line: the `|` must sit on the same line as the alternative before
+/// it, so a following match arm is never swallowed.
 pub fn parse_pattern(p: &mut TogiParser) -> ParsedSyntax {
+  let Present(first) = parse_range_pattern(p) else {
+    return Absent;
+  };
+  let mut left = first;
+  while p.at(T![|]) && !p.has_preceding_line_break() {
+    let m = left.precede(p);
+    p.bump(T![|]);
+    parse_range_pattern(p).or_add_diagnostic(p, |p, range| expected_node("pattern", range, p));
+    left = m.complete(p, TOGI_OR_PATTERN);
+  }
+  Present(left)
+}
+
+/// One atomic pattern, plus a literal range (`..` / `..=`) after a literal.
+fn parse_range_pattern(p: &mut TogiParser) -> ParsedSyntax {
+  let Present(left) = parse_pattern_atom(p) else {
+    return Absent;
+  };
+  if left.kind(p) != TOGI_LITERAL_PATTERN || !(p.at(T![..]) || p.at(T![..=])) {
+    return Present(left);
+  }
+  let m = left.precede(p);
+  p.bump_any();
+  match parse_pattern_atom(p) {
+    Present(end) =>
+      if end.kind(p) != TOGI_LITERAL_PATTERN {
+        let range = end.range(p);
+        p.error(
+          p.err_builder("range pattern endpoints must be literals", range)
+            .with_hint("write a literal endpoint: `1..=5`"),
+        );
+      },
+    Absent => {
+      p.error(expected_node("pattern", p.cur_range(), p));
+    },
+  }
+  Present(m.complete(p, TOGI_RANGE_PATTERN))
+}
+
+fn parse_pattern_atom(p: &mut TogiParser) -> ParsedSyntax {
   let marker = match p.cur() {
     IDENT if p.cur_text() == "_" => {
       let m = p.start();
@@ -48,6 +92,7 @@ pub fn parse_pattern(p: &mut TogiParser) -> ParsedSyntax {
     TOGI_NUMBER_LITERAL | TOGI_STRING_LITERAL | T![true] | T![false] => parse_literal_pattern(p),
     T![-] if p.lookahead(1) == TOGI_NUMBER_LITERAL => parse_literal_pattern(p),
     T!['('] => parse_tuple_pattern(p),
+    T!['['] => parse_array_pattern(p),
     T!['{'] => parse_record_pattern(p),
     T![..] => parse_rest_pattern(p),
     _ => return Absent,
@@ -96,6 +141,39 @@ fn parse_tuple_pattern(p: &mut TogiParser) -> CompletedMarker {
   });
   p.expect(T![')']);
   m.complete(p, TOGI_TUPLE_PATTERN)
+}
+
+/// `[a, b]`, `[first, ..rest]`
+fn parse_array_pattern(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T!['[']);
+  p.with_newlines(false, |p| {
+    Delimited {
+      list_kind: TOGI_ARRAY_PATTERN_ELEMENT_LIST,
+      close: T![']'],
+      element_name: "pattern",
+      bogus_kind: TOGI_BOGUS_PATTERN,
+      parse_element: parse_array_pattern_element,
+    }
+    .parse_list(p);
+  });
+  p.expect(T![']']);
+  m.complete(p, TOGI_ARRAY_PATTERN)
+}
+
+/// One array-pattern element: a plain pattern, or a rest `..rest` / `..`.
+fn parse_array_pattern_element(p: &mut TogiParser) -> ParsedSyntax {
+  if p.at(T![..]) {
+    let m = p.start();
+    p.bump(T![..]);
+    // The rest target is a pattern (`..rest`); a `,` or `]` right after the
+    // `..` means the rest binds nothing.
+    if !p.at(T![,]) && !p.at(T![']']) && !p.at(EOF) {
+      parse_pattern(p).or_add_diagnostic(p, |p, range| expected_node("pattern", range, p));
+    }
+    return Present(m.complete(p, TOGI_ARRAY_REST_PATTERN));
+  }
+  parse_pattern(p)
 }
 
 /// `..`

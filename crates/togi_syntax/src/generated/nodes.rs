@@ -82,6 +82,98 @@ pub struct TogiArrayExpressionFields {
   pub r_brack_token: SyntaxResult<SyntaxToken>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiArrayPattern {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiArrayPattern {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiArrayPatternFields {
+    TogiArrayPatternFields {
+      l_brack_token: self.l_brack_token(),
+      elements: self.elements(),
+      r_brack_token: self.r_brack_token(),
+    }
+  }
+
+  pub fn l_brack_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn elements(&self) -> TogiArrayPatternElementList {
+    support::list(&self.syntax, 1usize)
+  }
+
+  pub fn r_brack_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 2usize)
+  }
+}
+impl Serialize for TogiArrayPattern {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiArrayPatternFields {
+  pub l_brack_token: SyntaxResult<SyntaxToken>,
+  pub elements: TogiArrayPatternElementList,
+  pub r_brack_token: SyntaxResult<SyntaxToken>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiArrayRestPattern {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiArrayRestPattern {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiArrayRestPatternFields {
+    TogiArrayRestPatternFields {
+      dot2_token: self.dot2_token(),
+      pattern: self.pattern(),
+    }
+  }
+
+  pub fn dot2_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn pattern(&self) -> Option<AnyTogiPattern> {
+    support::node(&self.syntax, 1usize)
+  }
+}
+impl Serialize for TogiArrayRestPattern {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiArrayRestPatternFields {
+  pub dot2_token: SyntaxResult<SyntaxToken>,
+  pub pattern: Option<AnyTogiPattern>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiAssignmentStatement {
   pub(crate) syntax: SyntaxNode,
 }
@@ -258,7 +350,7 @@ impl TogiAttributeAssignment {
   pub fn as_fields(&self) -> TogiAttributeAssignmentFields {
     TogiAttributeAssignmentFields {
       name: self.name(),
-      eq_token: self.eq_token(),
+      colon_token: self.colon_token(),
       value: self.value(),
     }
   }
@@ -267,7 +359,7 @@ impl TogiAttributeAssignment {
     support::required_node(&self.syntax, 0usize)
   }
 
-  pub fn eq_token(&self) -> SyntaxResult<SyntaxToken> {
+  pub fn colon_token(&self) -> SyntaxResult<SyntaxToken> {
     support::required_token(&self.syntax, 1usize)
   }
 
@@ -286,7 +378,7 @@ impl Serialize for TogiAttributeAssignment {
 #[derive(Serialize)]
 pub struct TogiAttributeAssignmentFields {
   pub name: SyntaxResult<TogiName>,
-  pub eq_token: SyntaxResult<SyntaxToken>,
+  pub colon_token: SyntaxResult<SyntaxToken>,
   pub value: SyntaxResult<AnyTogiExpression>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -640,6 +732,55 @@ pub struct TogiCallExpressionFields {
   pub arguments: SyntaxResult<TogiCallArguments>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiCastExpression {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiCastExpression {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiCastExpressionFields {
+    TogiCastExpressionFields {
+      argument: self.argument(),
+      as_token: self.as_token(),
+      ty: self.ty(),
+    }
+  }
+
+  pub fn argument(&self) -> SyntaxResult<AnyTogiExpression> {
+    support::required_node(&self.syntax, 0usize)
+  }
+
+  pub fn as_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 1usize)
+  }
+
+  pub fn ty(&self) -> SyntaxResult<AnyTogiType> {
+    support::required_node(&self.syntax, 2usize)
+  }
+}
+impl Serialize for TogiCastExpression {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiCastExpressionFields {
+  pub argument: SyntaxResult<AnyTogiExpression>,
+  pub as_token: SyntaxResult<SyntaxToken>,
+  pub ty: SyntaxResult<AnyTogiType>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiClosureExpression {
   pub(crate) syntax: SyntaxNode,
 }
@@ -779,6 +920,49 @@ impl Serialize for TogiContractClauses {
 #[derive(Serialize)]
 pub struct TogiContractClausesFields {
   pub items: TogiContractClauseList,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiDoExpression {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiDoExpression {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiDoExpressionFields {
+    TogiDoExpressionFields {
+      do_token: self.do_token(),
+      body: self.body(),
+    }
+  }
+
+  pub fn do_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn body(&self) -> SyntaxResult<TogiBlockExpression> {
+    support::required_node(&self.syntax, 1usize)
+  }
+}
+impl Serialize for TogiDoExpression {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiDoExpressionFields {
+  pub do_token: SyntaxResult<SyntaxToken>,
+  pub body: SyntaxResult<TogiBlockExpression>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiEffect {
@@ -1066,43 +1250,6 @@ pub struct TogiEffectFnOperationFields {
   pub return_type: Option<TogiReturnType>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub struct TogiEffectList {
-  pub(crate) syntax: SyntaxNode,
-}
-impl TogiEffectList {
-  /// Create an AstNode from a SyntaxNode without checking its kind
-  ///
-  /// # Safety
-  /// This function must be guarded with a call to [AstNode::can_cast]
-  /// or a match on [SyntaxNode::kind]
-  #[inline]
-  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
-    Self { syntax }
-  }
-
-  pub fn as_fields(&self) -> TogiEffectListFields {
-    TogiEffectListFields {
-      items: self.items(),
-    }
-  }
-
-  pub fn items(&self) -> TogiNamedEffectList {
-    support::list(&self.syntax, 0usize)
-  }
-}
-impl Serialize for TogiEffectList {
-  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-  where
-    S: Serializer,
-  {
-    self.as_fields().serialize(serializer)
-  }
-}
-#[derive(Serialize)]
-pub struct TogiEffectListFields {
-  pub items: TogiNamedEffectList,
-}
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiEffectRow {
   pub(crate) syntax: SyntaxNode,
 }
@@ -1128,7 +1275,7 @@ impl TogiEffectRow {
     support::required_token(&self.syntax, 0usize)
   }
 
-  pub fn effects(&self) -> SyntaxResult<TogiEffectList> {
+  pub fn effects(&self) -> SyntaxResult<AnyTogiEffectTerm> {
     support::required_node(&self.syntax, 1usize)
   }
 }
@@ -1143,7 +1290,7 @@ impl Serialize for TogiEffectRow {
 #[derive(Serialize)]
 pub struct TogiEffectRowFields {
   pub with_token: SyntaxResult<SyntaxToken>,
-  pub effects: SyntaxResult<TogiEffectList>,
+  pub effects: SyntaxResult<AnyTogiEffectTerm>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiEffectSum {
@@ -4209,6 +4356,55 @@ pub struct TogiOperationClauseFields {
   pub comma_token: Option<SyntaxToken>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiOrPattern {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiOrPattern {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiOrPatternFields {
+    TogiOrPatternFields {
+      left: self.left(),
+      pipe_token: self.pipe_token(),
+      right: self.right(),
+    }
+  }
+
+  pub fn left(&self) -> SyntaxResult<AnyTogiPattern> {
+    support::required_node(&self.syntax, 0usize)
+  }
+
+  pub fn pipe_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 1usize)
+  }
+
+  pub fn right(&self) -> SyntaxResult<AnyTogiPattern> {
+    support::required_node(&self.syntax, 2usize)
+  }
+}
+impl Serialize for TogiOrPattern {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiOrPatternFields {
+  pub left: SyntaxResult<AnyTogiPattern>,
+  pub pipe_token: SyntaxResult<SyntaxToken>,
+  pub right: SyntaxResult<AnyTogiPattern>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiParameter {
   pub(crate) syntax: SyntaxNode,
 }
@@ -4655,7 +4851,7 @@ impl TogiRangeExpression {
   pub fn as_fields(&self) -> TogiRangeExpressionFields {
     TogiRangeExpressionFields {
       start: self.start(),
-      dot2_token: self.dot2_token(),
+      operator: self.operator(),
       end: self.end(),
     }
   }
@@ -4664,7 +4860,7 @@ impl TogiRangeExpression {
     support::required_node(&self.syntax, 0usize)
   }
 
-  pub fn dot2_token(&self) -> SyntaxResult<SyntaxToken> {
+  pub fn operator(&self) -> SyntaxResult<SyntaxToken> {
     support::required_token(&self.syntax, 1usize)
   }
 
@@ -4683,8 +4879,57 @@ impl Serialize for TogiRangeExpression {
 #[derive(Serialize)]
 pub struct TogiRangeExpressionFields {
   pub start: SyntaxResult<AnyTogiExpression>,
-  pub dot2_token: SyntaxResult<SyntaxToken>,
+  pub operator: SyntaxResult<SyntaxToken>,
   pub end: SyntaxResult<AnyTogiExpression>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiRangePattern {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiRangePattern {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiRangePatternFields {
+    TogiRangePatternFields {
+      start: self.start(),
+      operator: self.operator(),
+      end: self.end(),
+    }
+  }
+
+  pub fn start(&self) -> SyntaxResult<AnyTogiPattern> {
+    support::required_node(&self.syntax, 0usize)
+  }
+
+  pub fn operator(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 1usize)
+  }
+
+  pub fn end(&self) -> SyntaxResult<AnyTogiPattern> {
+    support::required_node(&self.syntax, 2usize)
+  }
+}
+impl Serialize for TogiRangePattern {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiRangePatternFields {
+  pub start: SyntaxResult<AnyTogiPattern>,
+  pub operator: SyntaxResult<SyntaxToken>,
+  pub end: SyntaxResult<AnyTogiPattern>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiRecordExpression {
@@ -5321,6 +5566,49 @@ impl Serialize for TogiShorthandRecordField {
 #[derive(Serialize)]
 pub struct TogiShorthandRecordFieldFields {
   pub name: SyntaxResult<TogiName>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiSpreadExpression {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiSpreadExpression {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiSpreadExpressionFields {
+    TogiSpreadExpressionFields {
+      dot3_token: self.dot3_token(),
+      argument: self.argument(),
+    }
+  }
+
+  pub fn dot3_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn argument(&self) -> SyntaxResult<AnyTogiExpression> {
+    support::required_node(&self.syntax, 1usize)
+  }
+}
+impl Serialize for TogiSpreadExpression {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiSpreadExpressionFields {
+  pub dot3_token: SyntaxResult<SyntaxToken>,
+  pub argument: SyntaxResult<AnyTogiExpression>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiStringLiteralExpression {
@@ -6454,6 +6742,26 @@ impl AnyTogiArmBody {
   }
 }
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
+pub enum AnyTogiArrayPatternElement {
+  AnyTogiPattern(AnyTogiPattern),
+  TogiArrayRestPattern(TogiArrayRestPattern),
+}
+impl AnyTogiArrayPatternElement {
+  pub fn as_any_togi_pattern(&self) -> Option<&AnyTogiPattern> {
+    match &self {
+      AnyTogiArrayPatternElement::AnyTogiPattern(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_array_rest_pattern(&self) -> Option<&TogiArrayRestPattern> {
+    match &self {
+      AnyTogiArrayPatternElement::TogiArrayRestPattern(item) => Some(item),
+      _ => None,
+    }
+  }
+}
+#[derive(Clone, PartialEq, Eq, Hash, Serialize)]
 pub enum AnyTogiAttributeArgument {
   AnyTogiExpression(AnyTogiExpression),
   TogiAttributeAssignment(TogiAttributeAssignment),
@@ -6561,7 +6869,9 @@ pub enum AnyTogiExpression {
   TogiBogusExpression(TogiBogusExpression),
   TogiBooleanLiteralExpression(TogiBooleanLiteralExpression),
   TogiCallExpression(TogiCallExpression),
+  TogiCastExpression(TogiCastExpression),
   TogiClosureExpression(TogiClosureExpression),
+  TogiDoExpression(TogiDoExpression),
   TogiHandleExpression(TogiHandleExpression),
   TogiIfExpression(TogiIfExpression),
   TogiIndexExpression(TogiIndexExpression),
@@ -6579,6 +6889,7 @@ pub enum AnyTogiExpression {
   TogiPropagateExpression(TogiPropagateExpression),
   TogiRangeExpression(TogiRangeExpression),
   TogiRecordExpression(TogiRecordExpression),
+  TogiSpreadExpression(TogiSpreadExpression),
   TogiStringLiteralExpression(TogiStringLiteralExpression),
   TogiTemplateExpression(TogiTemplateExpression),
   TogiTryExpression(TogiTryExpression),
@@ -6629,9 +6940,23 @@ impl AnyTogiExpression {
     }
   }
 
+  pub fn as_togi_cast_expression(&self) -> Option<&TogiCastExpression> {
+    match &self {
+      AnyTogiExpression::TogiCastExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
   pub fn as_togi_closure_expression(&self) -> Option<&TogiClosureExpression> {
     match &self {
       AnyTogiExpression::TogiClosureExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_do_expression(&self) -> Option<&TogiDoExpression> {
+    match &self {
+      AnyTogiExpression::TogiDoExpression(item) => Some(item),
       _ => None,
     }
   }
@@ -6753,6 +7078,13 @@ impl AnyTogiExpression {
   pub fn as_togi_record_expression(&self) -> Option<&TogiRecordExpression> {
     match &self {
       AnyTogiExpression::TogiRecordExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_spread_expression(&self) -> Option<&TogiSpreadExpression> {
+    match &self {
+      AnyTogiExpression::TogiSpreadExpression(item) => Some(item),
       _ => None,
     }
   }
@@ -7233,9 +7565,12 @@ impl AnyTogiPathSegment {
 }
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
 pub enum AnyTogiPattern {
+  TogiArrayPattern(TogiArrayPattern),
   TogiBogusPattern(TogiBogusPattern),
   TogiIdentifierPattern(TogiIdentifierPattern),
   TogiLiteralPattern(TogiLiteralPattern),
+  TogiOrPattern(TogiOrPattern),
+  TogiRangePattern(TogiRangePattern),
   TogiRecordPattern(TogiRecordPattern),
   TogiRestPattern(TogiRestPattern),
   TogiTuplePattern(TogiTuplePattern),
@@ -7243,6 +7578,13 @@ pub enum AnyTogiPattern {
   TogiWildcardPattern(TogiWildcardPattern),
 }
 impl AnyTogiPattern {
+  pub fn as_togi_array_pattern(&self) -> Option<&TogiArrayPattern> {
+    match &self {
+      AnyTogiPattern::TogiArrayPattern(item) => Some(item),
+      _ => None,
+    }
+  }
+
   pub fn as_togi_bogus_pattern(&self) -> Option<&TogiBogusPattern> {
     match &self {
       AnyTogiPattern::TogiBogusPattern(item) => Some(item),
@@ -7260,6 +7602,20 @@ impl AnyTogiPattern {
   pub fn as_togi_literal_pattern(&self) -> Option<&TogiLiteralPattern> {
     match &self {
       AnyTogiPattern::TogiLiteralPattern(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_or_pattern(&self) -> Option<&TogiOrPattern> {
+    match &self {
+      AnyTogiPattern::TogiOrPattern(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_range_pattern(&self) -> Option<&TogiRangePattern> {
+    match &self {
+      AnyTogiPattern::TogiRangePattern(item) => Some(item),
       _ => None,
     }
   }
@@ -7323,6 +7679,7 @@ impl AnyTogiRecordKey {
 pub enum AnyTogiRecordMember {
   TogiRecordField(TogiRecordField),
   TogiShorthandRecordField(TogiShorthandRecordField),
+  TogiSpreadExpression(TogiSpreadExpression),
 }
 impl AnyTogiRecordMember {
   pub fn as_togi_record_field(&self) -> Option<&TogiRecordField> {
@@ -7335,6 +7692,13 @@ impl AnyTogiRecordMember {
   pub fn as_togi_shorthand_record_field(&self) -> Option<&TogiShorthandRecordField> {
     match &self {
       AnyTogiRecordMember::TogiShorthandRecordField(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_spread_expression(&self) -> Option<&TogiSpreadExpression> {
+    match &self {
+      AnyTogiRecordMember::TogiSpreadExpression(item) => Some(item),
       _ => None,
     }
   }
@@ -7606,6 +7970,101 @@ impl From<TogiArrayExpression> for SyntaxElement {
     n.syntax.into()
   }
 }
+impl AstNode for TogiArrayPattern {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_ARRAY_PATTERN as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_ARRAY_PATTERN
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiArrayPattern {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiArrayPattern")
+      .field(
+        "l_brack_token",
+        &support::DebugSyntaxResult(self.l_brack_token()),
+      )
+      .field("elements", &self.elements())
+      .field(
+        "r_brack_token",
+        &support::DebugSyntaxResult(self.r_brack_token()),
+      )
+      .finish()
+  }
+}
+impl From<TogiArrayPattern> for SyntaxNode {
+  fn from(n: TogiArrayPattern) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiArrayPattern> for SyntaxElement {
+  fn from(n: TogiArrayPattern) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiArrayRestPattern {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_ARRAY_REST_PATTERN as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_ARRAY_REST_PATTERN
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiArrayRestPattern {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiArrayRestPattern")
+      .field("dot2_token", &support::DebugSyntaxResult(self.dot2_token()))
+      .field("pattern", &support::DebugOptionalElement(self.pattern()))
+      .finish()
+  }
+}
+impl From<TogiArrayRestPattern> for SyntaxNode {
+  fn from(n: TogiArrayRestPattern) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiArrayRestPattern> for SyntaxElement {
+  fn from(n: TogiArrayRestPattern) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
 impl AstNode for TogiAssignmentStatement {
   type Language = Language;
 
@@ -7788,7 +8247,10 @@ impl std::fmt::Debug for TogiAttributeAssignment {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiAttributeAssignment")
       .field("name", &support::DebugSyntaxResult(self.name()))
-      .field("eq_token", &support::DebugSyntaxResult(self.eq_token()))
+      .field(
+        "colon_token",
+        &support::DebugSyntaxResult(self.colon_token()),
+      )
       .field("value", &support::DebugSyntaxResult(self.value()))
       .finish()
   }
@@ -8174,6 +8636,51 @@ impl From<TogiCallExpression> for SyntaxElement {
     n.syntax.into()
   }
 }
+impl AstNode for TogiCastExpression {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_CAST_EXPRESSION as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_CAST_EXPRESSION
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiCastExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiCastExpression")
+      .field("argument", &support::DebugSyntaxResult(self.argument()))
+      .field("as_token", &support::DebugSyntaxResult(self.as_token()))
+      .field("ty", &support::DebugSyntaxResult(self.ty()))
+      .finish()
+  }
+}
+impl From<TogiCastExpression> for SyntaxNode {
+  fn from(n: TogiCastExpression) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiCastExpression> for SyntaxElement {
+  fn from(n: TogiCastExpression) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
 impl AstNode for TogiClosureExpression {
   type Language = Language;
 
@@ -8314,6 +8821,50 @@ impl From<TogiContractClauses> for SyntaxNode {
 }
 impl From<TogiContractClauses> for SyntaxElement {
   fn from(n: TogiContractClauses) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiDoExpression {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_DO_EXPRESSION as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_DO_EXPRESSION
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiDoExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiDoExpression")
+      .field("do_token", &support::DebugSyntaxResult(self.do_token()))
+      .field("body", &support::DebugSyntaxResult(self.body()))
+      .finish()
+  }
+}
+impl From<TogiDoExpression> for SyntaxNode {
+  fn from(n: TogiDoExpression) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiDoExpression> for SyntaxElement {
+  fn from(n: TogiDoExpression) -> SyntaxElement {
     n.syntax.into()
   }
 }
@@ -8576,49 +9127,6 @@ impl From<TogiEffectFnOperation> for SyntaxNode {
 }
 impl From<TogiEffectFnOperation> for SyntaxElement {
   fn from(n: TogiEffectFnOperation) -> SyntaxElement {
-    n.syntax.into()
-  }
-}
-impl AstNode for TogiEffectList {
-  type Language = Language;
-
-  const KIND_SET: SyntaxKindSet<Language> =
-    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_EFFECT_LIST as u16));
-
-  fn can_cast(kind: SyntaxKind) -> bool {
-    kind == TOGI_EFFECT_LIST
-  }
-
-  fn cast(syntax: SyntaxNode) -> Option<Self> {
-    if Self::can_cast(syntax.kind()) {
-      Some(Self { syntax })
-    } else {
-      None
-    }
-  }
-
-  fn syntax(&self) -> &SyntaxNode {
-    &self.syntax
-  }
-
-  fn into_syntax(self) -> SyntaxNode {
-    self.syntax
-  }
-}
-impl std::fmt::Debug for TogiEffectList {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.debug_struct("TogiEffectList")
-      .field("items", &self.items())
-      .finish()
-  }
-}
-impl From<TogiEffectList> for SyntaxNode {
-  fn from(n: TogiEffectList) -> SyntaxNode {
-    n.syntax
-  }
-}
-impl From<TogiEffectList> for SyntaxElement {
-  fn from(n: TogiEffectList) -> SyntaxElement {
     n.syntax.into()
   }
 }
@@ -11692,6 +12200,51 @@ impl From<TogiOperationClause> for SyntaxElement {
     n.syntax.into()
   }
 }
+impl AstNode for TogiOrPattern {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_OR_PATTERN as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_OR_PATTERN
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiOrPattern {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiOrPattern")
+      .field("left", &support::DebugSyntaxResult(self.left()))
+      .field("pipe_token", &support::DebugSyntaxResult(self.pipe_token()))
+      .field("right", &support::DebugSyntaxResult(self.right()))
+      .finish()
+  }
+}
+impl From<TogiOrPattern> for SyntaxNode {
+  fn from(n: TogiOrPattern) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiOrPattern> for SyntaxElement {
+  fn from(n: TogiOrPattern) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
 impl AstNode for TogiParameter {
   type Language = Language;
 
@@ -12167,7 +12720,7 @@ impl std::fmt::Debug for TogiRangeExpression {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiRangeExpression")
       .field("start", &support::DebugSyntaxResult(self.start()))
-      .field("dot2_token", &support::DebugSyntaxResult(self.dot2_token()))
+      .field("operator", &support::DebugSyntaxResult(self.operator()))
       .field("end", &support::DebugSyntaxResult(self.end()))
       .finish()
   }
@@ -12179,6 +12732,51 @@ impl From<TogiRangeExpression> for SyntaxNode {
 }
 impl From<TogiRangeExpression> for SyntaxElement {
   fn from(n: TogiRangeExpression) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiRangePattern {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_RANGE_PATTERN as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_RANGE_PATTERN
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiRangePattern {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiRangePattern")
+      .field("start", &support::DebugSyntaxResult(self.start()))
+      .field("operator", &support::DebugSyntaxResult(self.operator()))
+      .field("end", &support::DebugSyntaxResult(self.end()))
+      .finish()
+  }
+}
+impl From<TogiRangePattern> for SyntaxNode {
+  fn from(n: TogiRangePattern) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiRangePattern> for SyntaxElement {
+  fn from(n: TogiRangePattern) -> SyntaxElement {
     n.syntax.into()
   }
 }
@@ -12849,6 +13447,50 @@ impl From<TogiShorthandRecordField> for SyntaxNode {
 }
 impl From<TogiShorthandRecordField> for SyntaxElement {
   fn from(n: TogiShorthandRecordField) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiSpreadExpression {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_SPREAD_EXPRESSION as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_SPREAD_EXPRESSION
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiSpreadExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiSpreadExpression")
+      .field("dot3_token", &support::DebugSyntaxResult(self.dot3_token()))
+      .field("argument", &support::DebugSyntaxResult(self.argument()))
+      .finish()
+  }
+}
+impl From<TogiSpreadExpression> for SyntaxNode {
+  fn from(n: TogiSpreadExpression) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiSpreadExpression> for SyntaxElement {
+  fn from(n: TogiSpreadExpression) -> SyntaxElement {
     n.syntax.into()
   }
 }
@@ -14110,6 +14752,75 @@ impl From<AnyTogiArmBody> for SyntaxElement {
     node.into()
   }
 }
+impl From<TogiArrayRestPattern> for AnyTogiArrayPatternElement {
+  fn from(node: TogiArrayRestPattern) -> AnyTogiArrayPatternElement {
+    AnyTogiArrayPatternElement::TogiArrayRestPattern(node)
+  }
+}
+impl AstNode for AnyTogiArrayPatternElement {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    AnyTogiPattern::KIND_SET.union(TogiArrayRestPattern::KIND_SET);
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    match kind {
+      TOGI_ARRAY_REST_PATTERN => true,
+      k if AnyTogiPattern::can_cast(k) => true,
+      _ => false,
+    }
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    let res = match syntax.kind() {
+      TOGI_ARRAY_REST_PATTERN =>
+        AnyTogiArrayPatternElement::TogiArrayRestPattern(TogiArrayRestPattern { syntax }),
+      _ => {
+        if let Some(any_togi_pattern) = AnyTogiPattern::cast(syntax) {
+          return Some(AnyTogiArrayPatternElement::AnyTogiPattern(any_togi_pattern));
+        }
+        return None;
+      },
+    };
+    Some(res)
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    match self {
+      AnyTogiArrayPatternElement::TogiArrayRestPattern(it) => &it.syntax,
+      AnyTogiArrayPatternElement::AnyTogiPattern(it) => it.syntax(),
+    }
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    match self {
+      AnyTogiArrayPatternElement::TogiArrayRestPattern(it) => it.syntax,
+      AnyTogiArrayPatternElement::AnyTogiPattern(it) => it.into_syntax(),
+    }
+  }
+}
+impl std::fmt::Debug for AnyTogiArrayPatternElement {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      AnyTogiArrayPatternElement::AnyTogiPattern(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiArrayPatternElement::TogiArrayRestPattern(it) => std::fmt::Debug::fmt(it, f),
+    }
+  }
+}
+impl From<AnyTogiArrayPatternElement> for SyntaxNode {
+  fn from(n: AnyTogiArrayPatternElement) -> SyntaxNode {
+    match n {
+      AnyTogiArrayPatternElement::AnyTogiPattern(it) => it.into(),
+      AnyTogiArrayPatternElement::TogiArrayRestPattern(it) => it.into(),
+    }
+  }
+}
+impl From<AnyTogiArrayPatternElement> for SyntaxElement {
+  fn from(n: AnyTogiArrayPatternElement) -> SyntaxElement {
+    let node: SyntaxNode = n.into();
+    node.into()
+  }
+}
 impl From<TogiAttributeAssignment> for AnyTogiAttributeArgument {
   fn from(node: TogiAttributeAssignment) -> AnyTogiAttributeArgument {
     AnyTogiAttributeArgument::TogiAttributeAssignment(node)
@@ -14473,9 +15184,19 @@ impl From<TogiCallExpression> for AnyTogiExpression {
     AnyTogiExpression::TogiCallExpression(node)
   }
 }
+impl From<TogiCastExpression> for AnyTogiExpression {
+  fn from(node: TogiCastExpression) -> AnyTogiExpression {
+    AnyTogiExpression::TogiCastExpression(node)
+  }
+}
 impl From<TogiClosureExpression> for AnyTogiExpression {
   fn from(node: TogiClosureExpression) -> AnyTogiExpression {
     AnyTogiExpression::TogiClosureExpression(node)
+  }
+}
+impl From<TogiDoExpression> for AnyTogiExpression {
+  fn from(node: TogiDoExpression) -> AnyTogiExpression {
+    AnyTogiExpression::TogiDoExpression(node)
   }
 }
 impl From<TogiHandleExpression> for AnyTogiExpression {
@@ -14563,6 +15284,11 @@ impl From<TogiRecordExpression> for AnyTogiExpression {
     AnyTogiExpression::TogiRecordExpression(node)
   }
 }
+impl From<TogiSpreadExpression> for AnyTogiExpression {
+  fn from(node: TogiSpreadExpression) -> AnyTogiExpression {
+    AnyTogiExpression::TogiSpreadExpression(node)
+  }
+}
 impl From<TogiStringLiteralExpression> for AnyTogiExpression {
   fn from(node: TogiStringLiteralExpression) -> AnyTogiExpression {
     AnyTogiExpression::TogiStringLiteralExpression(node)
@@ -14602,7 +15328,9 @@ impl AstNode for AnyTogiExpression {
     .union(TogiBogusExpression::KIND_SET)
     .union(TogiBooleanLiteralExpression::KIND_SET)
     .union(TogiCallExpression::KIND_SET)
+    .union(TogiCastExpression::KIND_SET)
     .union(TogiClosureExpression::KIND_SET)
+    .union(TogiDoExpression::KIND_SET)
     .union(TogiHandleExpression::KIND_SET)
     .union(TogiIfExpression::KIND_SET)
     .union(TogiIndexExpression::KIND_SET)
@@ -14620,6 +15348,7 @@ impl AstNode for AnyTogiExpression {
     .union(TogiPropagateExpression::KIND_SET)
     .union(TogiRangeExpression::KIND_SET)
     .union(TogiRecordExpression::KIND_SET)
+    .union(TogiSpreadExpression::KIND_SET)
     .union(TogiStringLiteralExpression::KIND_SET)
     .union(TogiTemplateExpression::KIND_SET)
     .union(TogiTryExpression::KIND_SET)
@@ -14636,7 +15365,9 @@ impl AstNode for AnyTogiExpression {
         | TOGI_BOGUS_EXPRESSION
         | TOGI_BOOLEAN_LITERAL_EXPRESSION
         | TOGI_CALL_EXPRESSION
+        | TOGI_CAST_EXPRESSION
         | TOGI_CLOSURE_EXPRESSION
+        | TOGI_DO_EXPRESSION
         | TOGI_HANDLE_EXPRESSION
         | TOGI_IF_EXPRESSION
         | TOGI_INDEX_EXPRESSION
@@ -14654,6 +15385,7 @@ impl AstNode for AnyTogiExpression {
         | TOGI_PROPAGATE_EXPRESSION
         | TOGI_RANGE_EXPRESSION
         | TOGI_RECORD_EXPRESSION
+        | TOGI_SPREAD_EXPRESSION
         | TOGI_STRING_LITERAL_EXPRESSION
         | TOGI_TEMPLATE_EXPRESSION
         | TOGI_TRY_EXPRESSION
@@ -14676,8 +15408,10 @@ impl AstNode for AnyTogiExpression {
       TOGI_BOOLEAN_LITERAL_EXPRESSION =>
         AnyTogiExpression::TogiBooleanLiteralExpression(TogiBooleanLiteralExpression { syntax }),
       TOGI_CALL_EXPRESSION => AnyTogiExpression::TogiCallExpression(TogiCallExpression { syntax }),
+      TOGI_CAST_EXPRESSION => AnyTogiExpression::TogiCastExpression(TogiCastExpression { syntax }),
       TOGI_CLOSURE_EXPRESSION =>
         AnyTogiExpression::TogiClosureExpression(TogiClosureExpression { syntax }),
+      TOGI_DO_EXPRESSION => AnyTogiExpression::TogiDoExpression(TogiDoExpression { syntax }),
       TOGI_HANDLE_EXPRESSION =>
         AnyTogiExpression::TogiHandleExpression(TogiHandleExpression { syntax }),
       TOGI_IF_EXPRESSION => AnyTogiExpression::TogiIfExpression(TogiIfExpression { syntax }),
@@ -14710,6 +15444,8 @@ impl AstNode for AnyTogiExpression {
         AnyTogiExpression::TogiRangeExpression(TogiRangeExpression { syntax }),
       TOGI_RECORD_EXPRESSION =>
         AnyTogiExpression::TogiRecordExpression(TogiRecordExpression { syntax }),
+      TOGI_SPREAD_EXPRESSION =>
+        AnyTogiExpression::TogiSpreadExpression(TogiSpreadExpression { syntax }),
       TOGI_STRING_LITERAL_EXPRESSION =>
         AnyTogiExpression::TogiStringLiteralExpression(TogiStringLiteralExpression { syntax }),
       TOGI_TEMPLATE_EXPRESSION =>
@@ -14734,7 +15470,9 @@ impl AstNode for AnyTogiExpression {
       AnyTogiExpression::TogiBogusExpression(it) => &it.syntax,
       AnyTogiExpression::TogiBooleanLiteralExpression(it) => &it.syntax,
       AnyTogiExpression::TogiCallExpression(it) => &it.syntax,
+      AnyTogiExpression::TogiCastExpression(it) => &it.syntax,
       AnyTogiExpression::TogiClosureExpression(it) => &it.syntax,
+      AnyTogiExpression::TogiDoExpression(it) => &it.syntax,
       AnyTogiExpression::TogiHandleExpression(it) => &it.syntax,
       AnyTogiExpression::TogiIfExpression(it) => &it.syntax,
       AnyTogiExpression::TogiIndexExpression(it) => &it.syntax,
@@ -14752,6 +15490,7 @@ impl AstNode for AnyTogiExpression {
       AnyTogiExpression::TogiPropagateExpression(it) => &it.syntax,
       AnyTogiExpression::TogiRangeExpression(it) => &it.syntax,
       AnyTogiExpression::TogiRecordExpression(it) => &it.syntax,
+      AnyTogiExpression::TogiSpreadExpression(it) => &it.syntax,
       AnyTogiExpression::TogiStringLiteralExpression(it) => &it.syntax,
       AnyTogiExpression::TogiTemplateExpression(it) => &it.syntax,
       AnyTogiExpression::TogiTryExpression(it) => &it.syntax,
@@ -14769,7 +15508,9 @@ impl AstNode for AnyTogiExpression {
       AnyTogiExpression::TogiBogusExpression(it) => it.syntax,
       AnyTogiExpression::TogiBooleanLiteralExpression(it) => it.syntax,
       AnyTogiExpression::TogiCallExpression(it) => it.syntax,
+      AnyTogiExpression::TogiCastExpression(it) => it.syntax,
       AnyTogiExpression::TogiClosureExpression(it) => it.syntax,
+      AnyTogiExpression::TogiDoExpression(it) => it.syntax,
       AnyTogiExpression::TogiHandleExpression(it) => it.syntax,
       AnyTogiExpression::TogiIfExpression(it) => it.syntax,
       AnyTogiExpression::TogiIndexExpression(it) => it.syntax,
@@ -14787,6 +15528,7 @@ impl AstNode for AnyTogiExpression {
       AnyTogiExpression::TogiPropagateExpression(it) => it.syntax,
       AnyTogiExpression::TogiRangeExpression(it) => it.syntax,
       AnyTogiExpression::TogiRecordExpression(it) => it.syntax,
+      AnyTogiExpression::TogiSpreadExpression(it) => it.syntax,
       AnyTogiExpression::TogiStringLiteralExpression(it) => it.syntax,
       AnyTogiExpression::TogiTemplateExpression(it) => it.syntax,
       AnyTogiExpression::TogiTryExpression(it) => it.syntax,
@@ -14805,7 +15547,9 @@ impl std::fmt::Debug for AnyTogiExpression {
       AnyTogiExpression::TogiBogusExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiBooleanLiteralExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiCallExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiExpression::TogiCastExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiClosureExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiExpression::TogiDoExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiHandleExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiIfExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiIndexExpression(it) => std::fmt::Debug::fmt(it, f),
@@ -14823,6 +15567,7 @@ impl std::fmt::Debug for AnyTogiExpression {
       AnyTogiExpression::TogiPropagateExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiRangeExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiRecordExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiExpression::TogiSpreadExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiStringLiteralExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiTemplateExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiTryExpression(it) => std::fmt::Debug::fmt(it, f),
@@ -14841,7 +15586,9 @@ impl From<AnyTogiExpression> for SyntaxNode {
       AnyTogiExpression::TogiBogusExpression(it) => it.into(),
       AnyTogiExpression::TogiBooleanLiteralExpression(it) => it.into(),
       AnyTogiExpression::TogiCallExpression(it) => it.into(),
+      AnyTogiExpression::TogiCastExpression(it) => it.into(),
       AnyTogiExpression::TogiClosureExpression(it) => it.into(),
+      AnyTogiExpression::TogiDoExpression(it) => it.into(),
       AnyTogiExpression::TogiHandleExpression(it) => it.into(),
       AnyTogiExpression::TogiIfExpression(it) => it.into(),
       AnyTogiExpression::TogiIndexExpression(it) => it.into(),
@@ -14859,6 +15606,7 @@ impl From<AnyTogiExpression> for SyntaxNode {
       AnyTogiExpression::TogiPropagateExpression(it) => it.into(),
       AnyTogiExpression::TogiRangeExpression(it) => it.into(),
       AnyTogiExpression::TogiRecordExpression(it) => it.into(),
+      AnyTogiExpression::TogiSpreadExpression(it) => it.into(),
       AnyTogiExpression::TogiStringLiteralExpression(it) => it.into(),
       AnyTogiExpression::TogiTemplateExpression(it) => it.into(),
       AnyTogiExpression::TogiTryExpression(it) => it.into(),
@@ -15951,6 +16699,11 @@ impl From<AnyTogiPathSegment> for SyntaxElement {
     node.into()
   }
 }
+impl From<TogiArrayPattern> for AnyTogiPattern {
+  fn from(node: TogiArrayPattern) -> AnyTogiPattern {
+    AnyTogiPattern::TogiArrayPattern(node)
+  }
+}
 impl From<TogiBogusPattern> for AnyTogiPattern {
   fn from(node: TogiBogusPattern) -> AnyTogiPattern {
     AnyTogiPattern::TogiBogusPattern(node)
@@ -15964,6 +16717,16 @@ impl From<TogiIdentifierPattern> for AnyTogiPattern {
 impl From<TogiLiteralPattern> for AnyTogiPattern {
   fn from(node: TogiLiteralPattern) -> AnyTogiPattern {
     AnyTogiPattern::TogiLiteralPattern(node)
+  }
+}
+impl From<TogiOrPattern> for AnyTogiPattern {
+  fn from(node: TogiOrPattern) -> AnyTogiPattern {
+    AnyTogiPattern::TogiOrPattern(node)
+  }
+}
+impl From<TogiRangePattern> for AnyTogiPattern {
+  fn from(node: TogiRangePattern) -> AnyTogiPattern {
+    AnyTogiPattern::TogiRangePattern(node)
   }
 }
 impl From<TogiRecordPattern> for AnyTogiPattern {
@@ -15994,9 +16757,12 @@ impl From<TogiWildcardPattern> for AnyTogiPattern {
 impl AstNode for AnyTogiPattern {
   type Language = Language;
 
-  const KIND_SET: SyntaxKindSet<Language> = TogiBogusPattern::KIND_SET
+  const KIND_SET: SyntaxKindSet<Language> = TogiArrayPattern::KIND_SET
+    .union(TogiBogusPattern::KIND_SET)
     .union(TogiIdentifierPattern::KIND_SET)
     .union(TogiLiteralPattern::KIND_SET)
+    .union(TogiOrPattern::KIND_SET)
+    .union(TogiRangePattern::KIND_SET)
     .union(TogiRecordPattern::KIND_SET)
     .union(TogiRestPattern::KIND_SET)
     .union(TogiTuplePattern::KIND_SET)
@@ -16006,9 +16772,12 @@ impl AstNode for AnyTogiPattern {
   fn can_cast(kind: SyntaxKind) -> bool {
     matches!(
       kind,
-      TOGI_BOGUS_PATTERN
+      TOGI_ARRAY_PATTERN
+        | TOGI_BOGUS_PATTERN
         | TOGI_IDENTIFIER_PATTERN
         | TOGI_LITERAL_PATTERN
+        | TOGI_OR_PATTERN
+        | TOGI_RANGE_PATTERN
         | TOGI_RECORD_PATTERN
         | TOGI_REST_PATTERN
         | TOGI_TUPLE_PATTERN
@@ -16019,10 +16788,13 @@ impl AstNode for AnyTogiPattern {
 
   fn cast(syntax: SyntaxNode) -> Option<Self> {
     let res = match syntax.kind() {
+      TOGI_ARRAY_PATTERN => AnyTogiPattern::TogiArrayPattern(TogiArrayPattern { syntax }),
       TOGI_BOGUS_PATTERN => AnyTogiPattern::TogiBogusPattern(TogiBogusPattern { syntax }),
       TOGI_IDENTIFIER_PATTERN =>
         AnyTogiPattern::TogiIdentifierPattern(TogiIdentifierPattern { syntax }),
       TOGI_LITERAL_PATTERN => AnyTogiPattern::TogiLiteralPattern(TogiLiteralPattern { syntax }),
+      TOGI_OR_PATTERN => AnyTogiPattern::TogiOrPattern(TogiOrPattern { syntax }),
+      TOGI_RANGE_PATTERN => AnyTogiPattern::TogiRangePattern(TogiRangePattern { syntax }),
       TOGI_RECORD_PATTERN => AnyTogiPattern::TogiRecordPattern(TogiRecordPattern { syntax }),
       TOGI_REST_PATTERN => AnyTogiPattern::TogiRestPattern(TogiRestPattern { syntax }),
       TOGI_TUPLE_PATTERN => AnyTogiPattern::TogiTuplePattern(TogiTuplePattern { syntax }),
@@ -16035,9 +16807,12 @@ impl AstNode for AnyTogiPattern {
 
   fn syntax(&self) -> &SyntaxNode {
     match self {
+      AnyTogiPattern::TogiArrayPattern(it) => &it.syntax,
       AnyTogiPattern::TogiBogusPattern(it) => &it.syntax,
       AnyTogiPattern::TogiIdentifierPattern(it) => &it.syntax,
       AnyTogiPattern::TogiLiteralPattern(it) => &it.syntax,
+      AnyTogiPattern::TogiOrPattern(it) => &it.syntax,
+      AnyTogiPattern::TogiRangePattern(it) => &it.syntax,
       AnyTogiPattern::TogiRecordPattern(it) => &it.syntax,
       AnyTogiPattern::TogiRestPattern(it) => &it.syntax,
       AnyTogiPattern::TogiTuplePattern(it) => &it.syntax,
@@ -16048,9 +16823,12 @@ impl AstNode for AnyTogiPattern {
 
   fn into_syntax(self) -> SyntaxNode {
     match self {
+      AnyTogiPattern::TogiArrayPattern(it) => it.syntax,
       AnyTogiPattern::TogiBogusPattern(it) => it.syntax,
       AnyTogiPattern::TogiIdentifierPattern(it) => it.syntax,
       AnyTogiPattern::TogiLiteralPattern(it) => it.syntax,
+      AnyTogiPattern::TogiOrPattern(it) => it.syntax,
+      AnyTogiPattern::TogiRangePattern(it) => it.syntax,
       AnyTogiPattern::TogiRecordPattern(it) => it.syntax,
       AnyTogiPattern::TogiRestPattern(it) => it.syntax,
       AnyTogiPattern::TogiTuplePattern(it) => it.syntax,
@@ -16062,9 +16840,12 @@ impl AstNode for AnyTogiPattern {
 impl std::fmt::Debug for AnyTogiPattern {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
+      AnyTogiPattern::TogiArrayPattern(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiPattern::TogiBogusPattern(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiPattern::TogiIdentifierPattern(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiPattern::TogiLiteralPattern(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiPattern::TogiOrPattern(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiPattern::TogiRangePattern(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiPattern::TogiRecordPattern(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiPattern::TogiRestPattern(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiPattern::TogiTuplePattern(it) => std::fmt::Debug::fmt(it, f),
@@ -16076,9 +16857,12 @@ impl std::fmt::Debug for AnyTogiPattern {
 impl From<AnyTogiPattern> for SyntaxNode {
   fn from(n: AnyTogiPattern) -> SyntaxNode {
     match n {
+      AnyTogiPattern::TogiArrayPattern(it) => it.into(),
       AnyTogiPattern::TogiBogusPattern(it) => it.into(),
       AnyTogiPattern::TogiIdentifierPattern(it) => it.into(),
       AnyTogiPattern::TogiLiteralPattern(it) => it.into(),
+      AnyTogiPattern::TogiOrPattern(it) => it.into(),
+      AnyTogiPattern::TogiRangePattern(it) => it.into(),
       AnyTogiPattern::TogiRecordPattern(it) => it.into(),
       AnyTogiPattern::TogiRestPattern(it) => it.into(),
       AnyTogiPattern::TogiTuplePattern(it) => it.into(),
@@ -16169,14 +16953,23 @@ impl From<TogiShorthandRecordField> for AnyTogiRecordMember {
     AnyTogiRecordMember::TogiShorthandRecordField(node)
   }
 }
+impl From<TogiSpreadExpression> for AnyTogiRecordMember {
+  fn from(node: TogiSpreadExpression) -> AnyTogiRecordMember {
+    AnyTogiRecordMember::TogiSpreadExpression(node)
+  }
+}
 impl AstNode for AnyTogiRecordMember {
   type Language = Language;
 
-  const KIND_SET: SyntaxKindSet<Language> =
-    TogiRecordField::KIND_SET.union(TogiShorthandRecordField::KIND_SET);
+  const KIND_SET: SyntaxKindSet<Language> = TogiRecordField::KIND_SET
+    .union(TogiShorthandRecordField::KIND_SET)
+    .union(TogiSpreadExpression::KIND_SET);
 
   fn can_cast(kind: SyntaxKind) -> bool {
-    matches!(kind, TOGI_RECORD_FIELD | TOGI_SHORTHAND_RECORD_FIELD)
+    matches!(
+      kind,
+      TOGI_RECORD_FIELD | TOGI_SHORTHAND_RECORD_FIELD | TOGI_SPREAD_EXPRESSION
+    )
   }
 
   fn cast(syntax: SyntaxNode) -> Option<Self> {
@@ -16184,6 +16977,8 @@ impl AstNode for AnyTogiRecordMember {
       TOGI_RECORD_FIELD => AnyTogiRecordMember::TogiRecordField(TogiRecordField { syntax }),
       TOGI_SHORTHAND_RECORD_FIELD =>
         AnyTogiRecordMember::TogiShorthandRecordField(TogiShorthandRecordField { syntax }),
+      TOGI_SPREAD_EXPRESSION =>
+        AnyTogiRecordMember::TogiSpreadExpression(TogiSpreadExpression { syntax }),
       _ => return None,
     };
     Some(res)
@@ -16193,6 +16988,7 @@ impl AstNode for AnyTogiRecordMember {
     match self {
       AnyTogiRecordMember::TogiRecordField(it) => &it.syntax,
       AnyTogiRecordMember::TogiShorthandRecordField(it) => &it.syntax,
+      AnyTogiRecordMember::TogiSpreadExpression(it) => &it.syntax,
     }
   }
 
@@ -16200,6 +16996,7 @@ impl AstNode for AnyTogiRecordMember {
     match self {
       AnyTogiRecordMember::TogiRecordField(it) => it.syntax,
       AnyTogiRecordMember::TogiShorthandRecordField(it) => it.syntax,
+      AnyTogiRecordMember::TogiSpreadExpression(it) => it.syntax,
     }
   }
 }
@@ -16208,6 +17005,7 @@ impl std::fmt::Debug for AnyTogiRecordMember {
     match self {
       AnyTogiRecordMember::TogiRecordField(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiRecordMember::TogiShorthandRecordField(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiRecordMember::TogiSpreadExpression(it) => std::fmt::Debug::fmt(it, f),
     }
   }
 }
@@ -16216,6 +17014,7 @@ impl From<AnyTogiRecordMember> for SyntaxNode {
     match n {
       AnyTogiRecordMember::TogiRecordField(it) => it.into(),
       AnyTogiRecordMember::TogiShorthandRecordField(it) => it.into(),
+      AnyTogiRecordMember::TogiSpreadExpression(it) => it.into(),
     }
   }
 }
@@ -16724,6 +17523,11 @@ impl std::fmt::Display for AnyTogiArmBody {
     std::fmt::Display::fmt(self.syntax(), f)
   }
 }
+impl std::fmt::Display for AnyTogiArrayPatternElement {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
 impl std::fmt::Display for AnyTogiAttributeArgument {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
@@ -16849,6 +17653,16 @@ impl std::fmt::Display for TogiArrayExpression {
     std::fmt::Display::fmt(self.syntax(), f)
   }
 }
+impl std::fmt::Display for TogiArrayPattern {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiArrayRestPattern {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
 impl std::fmt::Display for TogiAssignmentStatement {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
@@ -16909,6 +17723,11 @@ impl std::fmt::Display for TogiCallExpression {
     std::fmt::Display::fmt(self.syntax(), f)
   }
 }
+impl std::fmt::Display for TogiCastExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
 impl std::fmt::Display for TogiClosureExpression {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
@@ -16920,6 +17739,11 @@ impl std::fmt::Display for TogiContinueStatement {
   }
 }
 impl std::fmt::Display for TogiContractClauses {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiDoExpression {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
   }
@@ -16945,11 +17769,6 @@ impl std::fmt::Display for TogiEffectDeclaration {
   }
 }
 impl std::fmt::Display for TogiEffectFnOperation {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    std::fmt::Display::fmt(self.syntax(), f)
-  }
-}
-impl std::fmt::Display for TogiEffectList {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
   }
@@ -17264,6 +18083,11 @@ impl std::fmt::Display for TogiOperationClause {
     std::fmt::Display::fmt(self.syntax(), f)
   }
 }
+impl std::fmt::Display for TogiOrPattern {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
 impl std::fmt::Display for TogiParameter {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
@@ -17310,6 +18134,11 @@ impl std::fmt::Display for TogiPropagateExpression {
   }
 }
 impl std::fmt::Display for TogiRangeExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiRangePattern {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
   }
@@ -17380,6 +18209,11 @@ impl std::fmt::Display for TogiSelf {
   }
 }
 impl std::fmt::Display for TogiShorthandRecordField {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiSpreadExpression {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
   }
@@ -18110,6 +18944,97 @@ impl IntoIterator for TogiArrayElementList {
 impl IntoIterator for &TogiArrayElementList {
   type IntoIter = AstSeparatedListNodesIterator<Language, AnyTogiExpression>;
   type Item = SyntaxResult<AnyTogiExpression>;
+
+  fn into_iter(self) -> Self::IntoIter {
+    self.iter()
+  }
+}
+#[derive(Clone, Eq, PartialEq, Hash)]
+pub struct TogiArrayPatternElementList {
+  syntax_list: SyntaxList,
+}
+impl TogiArrayPatternElementList {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self {
+      syntax_list: syntax.into_list(),
+    }
+  }
+}
+impl AstNode for TogiArrayPatternElementList {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_ARRAY_PATTERN_ELEMENT_LIST as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_ARRAY_PATTERN_ELEMENT_LIST
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<TogiArrayPatternElementList> {
+    if Self::can_cast(syntax.kind()) {
+      Some(TogiArrayPatternElementList {
+        syntax_list: syntax.into_list(),
+      })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    self.syntax_list.node()
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax_list.into_node()
+  }
+}
+impl Serialize for TogiArrayPatternElementList {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    let mut seq = serializer.serialize_seq(Some(self.len()))?;
+    for e in self.iter() {
+      seq.serialize_element(&e)?;
+    }
+    seq.end()
+  }
+}
+impl AstSeparatedList for TogiArrayPatternElementList {
+  type Language = Language;
+  type Node = AnyTogiArrayPatternElement;
+
+  fn syntax_list(&self) -> &SyntaxList {
+    &self.syntax_list
+  }
+
+  fn into_syntax_list(self) -> SyntaxList {
+    self.syntax_list
+  }
+}
+impl Debug for TogiArrayPatternElementList {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    f.write_str("TogiArrayPatternElementList ")?;
+    f.debug_list().entries(self.elements()).finish()
+  }
+}
+impl IntoIterator for TogiArrayPatternElementList {
+  type IntoIter = AstSeparatedListNodesIterator<Language, AnyTogiArrayPatternElement>;
+  type Item = SyntaxResult<AnyTogiArrayPatternElement>;
+
+  fn into_iter(self) -> Self::IntoIter {
+    self.iter()
+  }
+}
+impl IntoIterator for &TogiArrayPatternElementList {
+  type IntoIter = AstSeparatedListNodesIterator<Language, AnyTogiArrayPatternElement>;
+  type Item = SyntaxResult<AnyTogiArrayPatternElement>;
 
   fn into_iter(self) -> Self::IntoIter {
     self.iter()
@@ -19384,97 +20309,6 @@ impl IntoIterator for &TogiMatchArmList {
 impl IntoIterator for TogiMatchArmList {
   type IntoIter = AstNodeListIterator<Language, AnyTogiMatchArm>;
   type Item = AnyTogiMatchArm;
-
-  fn into_iter(self) -> Self::IntoIter {
-    self.iter()
-  }
-}
-#[derive(Clone, Eq, PartialEq, Hash)]
-pub struct TogiNamedEffectList {
-  syntax_list: SyntaxList,
-}
-impl TogiNamedEffectList {
-  /// Create an AstNode from a SyntaxNode without checking its kind
-  ///
-  /// # Safety
-  /// This function must be guarded with a call to [AstNode::can_cast]
-  /// or a match on [SyntaxNode::kind]
-  #[inline]
-  pub fn new_unchecked(syntax: SyntaxNode) -> Self {
-    Self {
-      syntax_list: syntax.into_list(),
-    }
-  }
-}
-impl AstNode for TogiNamedEffectList {
-  type Language = Language;
-
-  const KIND_SET: SyntaxKindSet<Language> =
-    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_NAMED_EFFECT_LIST as u16));
-
-  fn can_cast(kind: SyntaxKind) -> bool {
-    kind == TOGI_NAMED_EFFECT_LIST
-  }
-
-  fn cast(syntax: SyntaxNode) -> Option<TogiNamedEffectList> {
-    if Self::can_cast(syntax.kind()) {
-      Some(TogiNamedEffectList {
-        syntax_list: syntax.into_list(),
-      })
-    } else {
-      None
-    }
-  }
-
-  fn syntax(&self) -> &SyntaxNode {
-    self.syntax_list.node()
-  }
-
-  fn into_syntax(self) -> SyntaxNode {
-    self.syntax_list.into_node()
-  }
-}
-impl Serialize for TogiNamedEffectList {
-  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-  where
-    S: Serializer,
-  {
-    let mut seq = serializer.serialize_seq(Some(self.len()))?;
-    for e in self.iter() {
-      seq.serialize_element(&e)?;
-    }
-    seq.end()
-  }
-}
-impl AstSeparatedList for TogiNamedEffectList {
-  type Language = Language;
-  type Node = TogiEffect;
-
-  fn syntax_list(&self) -> &SyntaxList {
-    &self.syntax_list
-  }
-
-  fn into_syntax_list(self) -> SyntaxList {
-    self.syntax_list
-  }
-}
-impl Debug for TogiNamedEffectList {
-  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-    f.write_str("TogiNamedEffectList ")?;
-    f.debug_list().entries(self.elements()).finish()
-  }
-}
-impl IntoIterator for TogiNamedEffectList {
-  type IntoIter = AstSeparatedListNodesIterator<Language, TogiEffect>;
-  type Item = SyntaxResult<TogiEffect>;
-
-  fn into_iter(self) -> Self::IntoIter {
-    self.iter()
-  }
-}
-impl IntoIterator for &TogiNamedEffectList {
-  type IntoIter = AstSeparatedListNodesIterator<Language, TogiEffect>;
-  type Item = SyntaxResult<TogiEffect>;
 
   fn into_iter(self) -> Self::IntoIter {
     self.iter()

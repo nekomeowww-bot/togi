@@ -70,6 +70,7 @@ const PUNCT: &[(&str, &str, &str)] = &[
   ("->", "THIN_ARROW", "thin_arrow"),
   ("#", "HASH", "hash"),
   ("...", "DOT3", "dot3"),
+  ("..=", "DOT2EQ", "dot2eq"),
 ];
 
 /// Reserved words: the language's own, the verification keywords of ADR-0029,
@@ -82,7 +83,7 @@ const KEYWORDS: &[&str] = &[
   "effect", "ctl", "handle", "with", "import", "from", "export", "default", "new", "unsafe",
   "self", "true", "false", "await", "try",
   "where", "requires", "ensures",
-  "pub", "class", "impl", "as",
+  "pub", "class", "impl", "as", "do",
 ];
 
 const LITERALS: &[&str] = &[

@@ -78,23 +78,23 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_as_cast.tg
 
 habit_as_cast.tg:1:25 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × `as` casts are not togi syntax
+  × `as` casts are not togi syntax outside `unsafe`
   
   > 1 │ fn toInt(value) = value as Int
       │                         ^^
     2 │ fn label(value) = value as String
     3 │ 
   
-  i convert the value explicitly: write a conversion function (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that
+  i convert the value explicitly: write a conversion function (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that; `as` is only allowed inside `unsafe { … }` (ADR-0004)
   
 
 habit_as_cast.tg:2:25 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × `as` casts are not togi syntax
+  × `as` casts are not togi syntax outside `unsafe`
   
     1 │ fn toInt(value) = value as Int
   > 2 │ fn label(value) = value as String
       │                         ^^
     3 │ 
   
-  i convert the value explicitly: write a conversion function (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that
+  i convert the value explicitly: write a conversion function (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that; `as` is only allowed inside `unsafe { … }` (ADR-0004)

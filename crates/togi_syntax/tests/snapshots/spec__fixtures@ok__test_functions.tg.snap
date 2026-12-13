@@ -141,11 +141,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/test_functions.tg
       7: (empty)
       8: TOGI_EFFECT_ROW@152..160
         0: WITH_KW@152..157 "with" [] [Whitespace(" ")]
-        1: TOGI_EFFECT_LIST@157..160
-          0: TOGI_NAMED_EFFECT_LIST@157..160
-            0: TOGI_EFFECT@157..160
-              0: TOGI_NAME@157..160
-                0: IDENT@157..160 "Js" [] [Whitespace(" ")]
+        1: TOGI_EFFECT@157..160
+          0: TOGI_NAME@157..160
+            0: IDENT@157..160 "Js" [] [Whitespace(" ")]
       9: (empty)
       10: TOGI_BLOCK_EXPRESSION@160..186
         0: L_CURLY@160..161 "{" [] []

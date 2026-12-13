@@ -62,6 +62,7 @@ const ITEM_START: TokenSet<TogiSyntaxKind> = token_set![
   T![if],
   T![new],
   T![unsafe],
+  T![do],
   T![self],
   T![true],
   T![false],
@@ -614,11 +615,38 @@ fn parse_attribute(p: &mut TogiParser) {
 }
 
 fn parse_attribute_argument(p: &mut TogiParser) -> ParsedSyntax {
+  // Named attribute arguments use `:` like record fields (ADR-0009); Rust's
+  // `=` gets a diagnostic whose fix is `:`, remapped so the argument parses
+  // as a plain named argument either way.
+  if p.at(IDENT) && p.lookahead(1) == T![:] {
+    let m = p.start();
+    parse_name(p).ok();
+    p.bump(T![:]);
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    return Present(m.complete(p, TOGI_ATTRIBUTE_ASSIGNMENT));
+  }
   if p.at(IDENT) && p.lookahead(1) == T![=] {
     let m = p.start();
     parse_name(p).ok();
-    parse_expression_after_eq(p).ok();
-    return Present(m.complete(p, TOGI_ATTRIBUTE_ASSIGNMENT));
+    let range = p.cur_range();
+    p.bump_remap(T![:]);
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    let completed = m.complete(p, TOGI_ATTRIBUTE_ASSIGNMENT);
+    p.error(
+      p.err_builder(
+        "expected `:` for a named attribute argument, not `=`",
+        range,
+      )
+      .with_hint("named attribute arguments use `:` like record fields: `reason: '…'`"),
+    );
+    p.add_fix(range, Fix {
+      message: "replace `=` with `:`".to_owned(),
+      edits: vec![TextEdit {
+        range,
+        replacement: ":".to_owned(),
+      }],
+    });
+    return Present(completed);
   }
   parse_expression(p)
 }

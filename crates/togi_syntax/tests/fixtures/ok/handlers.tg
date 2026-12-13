@@ -1,6 +1,6 @@
 // The checkout example of ADR-0007, in multi-line form: clauses are separated
 // by line breaks, not by the `;` of the ADR's one-line spelling.
-fn checkout(items: Array<Item>) -> Order with Abort, Log {
+fn checkout(items: Array<Item>) -> Order with Abort + Log {
   if items.length == 0 {
     abort('empty cart')
   }

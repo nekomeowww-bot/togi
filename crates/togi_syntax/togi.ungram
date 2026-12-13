@@ -178,18 +178,13 @@ TogiReturnType =
   '->'
   ty: AnyTogiType
 
-// with Async, Js   (ADR-0007): rows are comma-separated only; `+` appears
-// only in effect aliases (TogiEffectSum below).
+// with Async + Js   (ADR-0007): rows join effects with `+`, as aliases do;
+// a comma gets a diagnostic whose fix is `+`.
 TogiEffectRow =
   'with'
-  effects: TogiEffectList
+  effects: AnyTogiEffectTerm
 
-// Async, Js
-TogiEffectList = items: TogiNamedEffectList
-
-TogiNamedEffectList = (TogiEffect (',' TogiEffect)* ','?)
-
-// Async + Js + Log (effect aliases only)
+// Async + Js + Log (rows and effect aliases)
 TogiEffectSum =
   left: AnyTogiEffectTerm
   '+'
@@ -273,10 +268,10 @@ AnyTogiAttributeArgument =
   TogiAttributeAssignment
   | AnyTogiExpression
 
-// reason = '...'
+// reason: '...'
 TogiAttributeAssignment =
   name: TogiName
-  '='
+  ':'
   value: AnyTogiExpression
 
 // ---------------------------------------------------------------------------
@@ -450,7 +445,39 @@ AnyTogiPattern =
   | TogiVariantPattern
   | TogiRecordPattern
   | TogiRestPattern
+  | TogiArrayPattern
+  | TogiOrPattern
+  | TogiRangePattern
   | TogiBogusPattern
+
+// [a, b], [first, ..rest]
+TogiArrayPattern =
+  '['
+  elements: TogiArrayPatternElementList
+  ']'
+
+TogiArrayPatternElementList = (AnyTogiArrayPatternElement (',' AnyTogiArrayPatternElement)* ','?)
+
+AnyTogiArrayPatternElement =
+  TogiArrayRestPattern
+  | AnyTogiPattern
+
+// ..rest  |  ..
+TogiArrayRestPattern =
+  '..'
+  pattern: AnyTogiPattern?
+
+// 1 | 2, Some(x) | Ok(x)
+TogiOrPattern =
+  left: AnyTogiPattern
+  '|'
+  right: AnyTogiPattern
+
+// 1..5, 1..=5 (literal endpoints)
+TogiRangePattern =
+  start: AnyTogiPattern
+  operator: ('..' | '..=')
+  end: AnyTogiPattern
 
 // The lexer emits `_` as an identifier; the parser checks the text.
 TogiWildcardPattern = value: 'ident'
@@ -560,6 +587,9 @@ AnyTogiExpression =
   | TogiPipeExpression
   | TogiIfExpression
   | TogiMatchExpression
+  | TogiDoExpression
+  | TogiSpreadExpression
+  | TogiCastExpression
   | TogiUnsafeExpression
   | TogiJsxElementExpression
   | TogiJsxFragmentExpression
@@ -635,6 +665,18 @@ TogiRecordMemberList = (AnyTogiRecordMember (',' AnyTogiRecordMember)* ','?)
 AnyTogiRecordMember =
   TogiRecordField
   | TogiShorthandRecordField
+  | TogiSpreadExpression
+
+// ...base (record, array and call spread; `..base` gets a habit diagnostic)
+TogiSpreadExpression =
+  '...'
+  argument: AnyTogiExpression
+
+// value as Type (only inside `unsafe { }`; ADR-0004)
+TogiCastExpression =
+  argument: AnyTogiExpression
+  'as'
+  ty: AnyTogiType
 
 TogiRecordField =
   key: AnyTogiRecordKey
@@ -737,11 +779,16 @@ TogiBinaryExpression =
   operator: ('*' | '/' | '%' | '+' | '-' | '<' | '>' | '<=' | '>=' | '==' | '!=' | '&&' | '||')
   right: AnyTogiExpression
 
-// a..b
+// a..b, a..=b
 TogiRangeExpression =
   start: AnyTogiExpression
-  '..'
+  operator: ('..' | '..=')
   end: AnyTogiExpression
+
+// do { ... }: a multi-statement block used as an expression (ADR-0008)
+TogiDoExpression =
+  'do'
+  body: TogiBlockExpression
 
 // value |> f(x)
 TogiPipeExpression =

@@ -16,7 +16,9 @@ const FIXABLE: &[&str] = &[
   "habit_import_type.tg",
   "habit_export_type_star.tg",
   "habit_semicolons.tg",
-  "effect_row_plus.tg",
+  "effect_row_comma.tg",
+  "habit_record_dotdot_spread.tg",
+  "habit_attribute_equals.tg",
 ];
 
 /// Fixtures diagnosed without a fix: the diagnostic says what to write

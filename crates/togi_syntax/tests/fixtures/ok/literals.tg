@@ -1,5 +1,5 @@
 fn numbers() = (0, 1_000, 3.25, 1e-9, 0xFF, 0o17, 0b1010, 10n)
-fn strings() = ('plain', 'it\'s', 'escaped \{brace}', '')
+fn strings() = ('plain', 'it\'s', 'escaped \{brace}', '', 'A is \u{41}')
 fn booleans() = [true, false]
 fn unit() = ()
 fn single() = (1,)

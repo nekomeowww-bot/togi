@@ -1,0 +1,173 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "// `with` rows join effects with `+` (ADR-0007); a comma gets a fix to `+`.\nfn named() with Async, Log = 1\nfn withClosure() {\n  let handler = fn() with Async, Js = 1\n  handler\n}\ntype Handler = fn() -> Int with Async, Js\n"
+input_file: crates/togi_syntax/tests/fixtures/err/effect_row_comma.tg
+---
+0: TOGI_MODULE@0..220
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..219
+    0: TOGI_FN_DECLARATION@0..106
+      0: (empty)
+      1: (empty)
+      2: FN_KW@0..79 "fn" [Comments("// `with` rows join e ..."), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@79..84
+        0: IDENT@79..84 "named" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@84..87
+        0: L_PAREN@84..85 "(" [] []
+        1: TOGI_PARAMETER_LIST@85..85
+        2: R_PAREN@85..87 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: TOGI_EFFECT_ROW@87..103
+        0: WITH_KW@87..92 "with" [] [Whitespace(" ")]
+        1: TOGI_EFFECT_SUM@92..103
+          0: TOGI_EFFECT@92..97
+            0: TOGI_NAME@92..97
+              0: IDENT@92..97 "Async" [] []
+          1: PLUS@97..99 "," [] [Whitespace(" ")]
+          2: TOGI_EFFECT@99..103
+            0: TOGI_NAME@99..103
+              0: IDENT@99..103 "Log" [] [Whitespace(" ")]
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@103..106
+        0: EQ@103..105 "=" [] [Whitespace(" ")]
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@105..106
+          0: TOGI_NUMBER_LITERAL@105..106 "1" [] []
+    1: TOGI_FN_DECLARATION@106..177
+      0: (empty)
+      1: (empty)
+      2: FN_KW@106..110 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@110..121
+        0: IDENT@110..121 "withClosure" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@121..124
+        0: L_PAREN@121..122 "(" [] []
+        1: TOGI_PARAMETER_LIST@122..122
+        2: R_PAREN@122..124 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_BLOCK_EXPRESSION@124..177
+        0: L_CURLY@124..125 "{" [] []
+        1: TOGI_STATEMENT_LIST@125..175
+          0: TOGI_LET_STATEMENT@125..165
+            0: LET_KW@125..132 "let" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+            1: TOGI_IDENTIFIER_PATTERN@132..140
+              0: (empty)
+              1: TOGI_NAME@132..140
+                0: IDENT@132..140 "handler" [] [Whitespace(" ")]
+            2: (empty)
+            3: EQ@140..142 "=" [] [Whitespace(" ")]
+            4: TOGI_CLOSURE_EXPRESSION@142..165
+              0: FN_KW@142..144 "fn" [] []
+              1: TOGI_PARAMETERS@144..147
+                0: L_PAREN@144..145 "(" [] []
+                1: TOGI_PARAMETER_LIST@145..145
+                2: R_PAREN@145..147 ")" [] [Whitespace(" ")]
+              2: (empty)
+              3: TOGI_EFFECT_ROW@147..162
+                0: WITH_KW@147..152 "with" [] [Whitespace(" ")]
+                1: TOGI_EFFECT_SUM@152..162
+                  0: TOGI_EFFECT@152..157
+                    0: TOGI_NAME@152..157
+                      0: IDENT@152..157 "Async" [] []
+                  1: PLUS@157..159 "," [] [Whitespace(" ")]
+                  2: TOGI_EFFECT@159..162
+                    0: TOGI_NAME@159..162
+                      0: IDENT@159..162 "Js" [] [Whitespace(" ")]
+              4: (empty)
+              5: TOGI_EXPRESSION_BODY@162..165
+                0: EQ@162..164 "=" [] [Whitespace(" ")]
+                1: TOGI_NUMBER_LITERAL_EXPRESSION@164..165
+                  0: TOGI_NUMBER_LITERAL@164..165 "1" [] []
+            5: (empty)
+          1: TOGI_EXPRESSION_STATEMENT@165..175
+            0: TOGI_PATH_EXPRESSION@165..175
+              0: TOGI_PATH_SEGMENT_LIST@165..175
+                0: TOGI_NAME@165..175
+                  0: IDENT@165..175 "handler" [Newline("\n"), Whitespace("  ")] []
+              1: (empty)
+        2: R_CURLY@175..177 "}" [Newline("\n")] []
+    2: TOGI_TYPE_ALIAS_DECLARATION@177..219
+      0: (empty)
+      1: (empty)
+      2: TYPE_KW@177..183 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@183..191
+        0: IDENT@183..191 "Handler" [] [Whitespace(" ")]
+      4: (empty)
+      5: EQ@191..193 "=" [] [Whitespace(" ")]
+      6: TOGI_FUNCTION_TYPE@193..219
+        0: FN_KW@193..195 "fn" [] []
+        1: TOGI_FUNCTION_TYPE_PARAMETERS@195..198
+          0: L_PAREN@195..196 "(" [] []
+          1: TOGI_FUNCTION_TYPE_PARAMETER_LIST@196..196
+          2: R_PAREN@196..198 ")" [] [Whitespace(" ")]
+        2: TOGI_RETURN_TYPE@198..205
+          0: THIN_ARROW@198..201 "->" [] [Whitespace(" ")]
+          1: TOGI_REFERENCE_TYPE@201..205
+            0: TOGI_TYPE_NAME_LIST@201..205
+              0: TOGI_NAME@201..205
+                0: IDENT@201..205 "Int" [] [Whitespace(" ")]
+            1: (empty)
+        3: TOGI_EFFECT_ROW@205..219
+          0: WITH_KW@205..210 "with" [] [Whitespace(" ")]
+          1: TOGI_EFFECT_SUM@210..219
+            0: TOGI_EFFECT@210..215
+              0: TOGI_NAME@210..215
+                0: IDENT@210..215 "Async" [] []
+            1: PLUS@215..217 "," [] [Whitespace(" ")]
+            2: TOGI_EFFECT@217..219
+              0: TOGI_NAME@217..219
+                0: IDENT@217..219 "Js" [] []
+  2: EOF@219..220 "" [Newline("\n")] []
+
+## Diagnostics
+
+effect_row_comma.tg:2:22 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × expected `+` between effects, not `,`
+  
+    1 │ // `with` rows join effects with `+` (ADR-0007); a comma gets a fix to `+`.
+  > 2 │ fn named() with Async, Log = 1
+      │                      ^
+    3 │ fn withClosure() {
+    4 │   let handler = fn() with Async, Js = 1
+  
+  i join effects with `+` (`with Async + Log`, `effect App = Async + Log`)
+  
+
+fix: replace `,` with `+`
+  97..98: "," -> "+"
+effect_row_comma.tg:4:32 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × expected `+` between effects, not `,`
+  
+    2 │ fn named() with Async, Log = 1
+    3 │ fn withClosure() {
+  > 4 │   let handler = fn() with Async, Js = 1
+      │                                ^
+    5 │   handler
+    6 │ }
+  
+  i join effects with `+` (`with Async + Log`, `effect App = Async + Log`)
+  
+
+fix: replace `,` with `+`
+  157..158: "," -> "+"
+effect_row_comma.tg:7:38 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × expected `+` between effects, not `,`
+  
+    5 │   handler
+    6 │ }
+  > 7 │ type Handler = fn() -> Int with Async, Js
+      │                                      ^
+    8 │ 
+  
+  i join effects with `+` (`with Async + Log`, `effect App = Async + Log`)
+  
+
+fix: replace `,` with `+`
+  215..216: "," -> "+"

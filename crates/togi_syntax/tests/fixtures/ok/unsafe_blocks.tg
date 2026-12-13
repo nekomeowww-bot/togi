@@ -8,6 +8,9 @@ fn cast(jsArray) {
   xs
 }
 
+// `as` is allowed inside `unsafe` (ADR-0004); it has no runtime form.
+fn widen(value) = unsafe { value as Int }
+
 fn touch(jsArray) {
   unsafe { Array::fromJsUnchecked(jsArray) }
   0

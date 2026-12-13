@@ -4,6 +4,7 @@
 use biome_rowan::{AstNodeList, AstSeparatedList};
 use togi_syntax::{
   AnyTogiContractClause,
+  AnyTogiEffectTerm,
   AnyTogiItem,
   AnyTogiType,
   FileKind,
@@ -44,6 +45,16 @@ fn only_import_specifier(declaration: &TogiImportDeclaration) -> TogiImportSpeci
   specifiers.into_iter().next().expect("the only specifier")
 }
 
+fn effect_row_names(term: &AnyTogiEffectTerm, names: &mut Vec<String>) {
+  match term {
+    AnyTogiEffectTerm::TogiEffect(effect) => names.push(effect_names(effect)),
+    AnyTogiEffectTerm::TogiEffectSum(sum) => {
+      effect_row_names(&sum.left().expect("the left effect"), names);
+      effect_row_names(&sum.right().expect("the right effect"), names);
+    },
+  }
+}
+
 fn effect_names(effect: &TogiEffect) -> String {
   effect
     .name()
@@ -58,7 +69,7 @@ fn effect_names(effect: &TogiEffect) -> String {
 fn doc_comments_attributes_and_signature_are_typed() {
   let source = "/** Adds. */\n\
                 #[derive(Eq)]\n\
-                export fn Shape::area<T, e>(self, x: Int) -> Int with Async, Js\n\
+                export fn Shape::area<T, e>(self, x: Int) -> Int with Async + Js\n\
                 requires 0 <= x\n\
                 ensures result >= x\n\
                 = x\n";
@@ -119,15 +130,15 @@ fn doc_comments_attributes_and_signature_are_typed() {
     .collect();
   assert_eq!(parameters, ["T", "e"]);
 
-  let names: Vec<String> = function
-    .effects()
-    .expect("effects")
-    .effects()
-    .expect("the effect list")
-    .items()
-    .iter()
-    .map(|effect| effect_names(&effect.expect("an effect")))
-    .collect();
+  let mut names = Vec::new();
+  effect_row_names(
+    &function
+      .effects()
+      .expect("effects")
+      .effects()
+      .expect("the effect row"),
+    &mut names,
+  );
   assert_eq!(names, ["Async", "Js"]);
 
   let clauses: Vec<_> = function
@@ -314,34 +325,42 @@ fn import_forms_expose_their_parts() {
 }
 
 #[test]
-fn effect_row_plus_is_a_diagnostic_with_a_comma_fix() {
-  let source = "fn withPlus() with Async + Js = 1\n";
-  let parse = parse(source, FileKind::Tg);
-  assert!(parse.has_errors(), "a `+` row must not parse cleanly");
-  let [diagnostic] = parse.diagnostics() else {
-    panic!("expected one diagnostic, got {:?}", parse.diagnostics());
+fn effect_row_comma_is_a_diagnostic_with_a_plus_fix() {
+  let source = "fn withComma() with Async, Js = 1\n";
+  let parsed = parse(source, FileKind::Tg);
+  assert!(parsed.has_errors(), "a comma row must not parse cleanly");
+  let [diagnostic] = parsed.diagnostics() else {
+    panic!("expected one diagnostic, got {:?}", parsed.diagnostics());
   };
   assert!(
     diagnostic
       .message()
-      .contains("expected `,` between effects"),
+      .contains("expected `+` between effects"),
     "unexpected message: {}",
     diagnostic.message()
   );
   let [fix] = diagnostic.fixes() else {
     panic!("expected one fix, got {:?}", diagnostic.fixes());
   };
-  assert_eq!(fix.message, "replace `+` with `,`");
+  assert_eq!(fix.message, "replace `,` with `+`");
   let [edit] = fix.edits.as_slice() else {
     panic!("expected one edit, got {:?}", fix.edits);
   };
-  let plus = source.find('+').expect("the `+` in the source");
+  let comma = source.find(',').expect("the comma in the source");
   assert_eq!(
     edit.range,
     TextRange::new(
-      TextSize::try_from(plus).expect("plus fits"),
-      TextSize::try_from(plus + 1).expect("plus fits")
+      TextSize::try_from(comma).expect("comma fits"),
+      TextSize::try_from(comma + 1).expect("comma fits")
     )
   );
-  assert_eq!(edit.replacement, ",");
+  assert_eq!(edit.replacement, "+");
+  // And the `+` spelling itself parses cleanly (ADR-0007).
+  let plus_source = "fn withPlus() with Async + Js = 1\n";
+  let plus_parse = parse(plus_source, FileKind::Tg);
+  assert!(
+    !plus_parse.has_errors(),
+    "a `+` row must parse cleanly: {:?}",
+    plus_parse.diagnostics()
+  );
 }

@@ -1,7 +1,0 @@
-// `with` rows are comma-separated only (ADR-0007); `+` is for effect aliases.
-fn named() with Async + Log = 1
-fn withClosure() {
-  let handler = fn() with Async + Js = 1
-  handler
-}
-type Handler = fn() -> Int with Async + Js

@@ -64,7 +64,7 @@ fn effect_declarations_and_aliases_are_typed() {
                 }\n\
                 export effect App = Async + Js + Log\n\
                 effect Only = Js\n\
-                fn f() with e, Async = 1\n";
+                fn f() with e + Async = 1\n";
   let parse = parse(source, FileKind::Tg);
   assert!(!parse.has_errors(), "{:?}", parse.diagnostics());
 
@@ -133,15 +133,15 @@ fn effect_declarations_and_aliases_are_typed() {
   sum_names(&only.effects().expect("the alias effects"), &mut names);
   assert_eq!(names, ["Js"]);
 
-  let row_names: Vec<String> = function
-    .effects()
-    .expect("effects")
-    .effects()
-    .expect("the effect list")
-    .items()
-    .iter()
-    .map(|effect| effect_name(&effect.expect("an effect")))
-    .collect();
+  let mut row_names = Vec::new();
+  sum_names(
+    &function
+      .effects()
+      .expect("effects")
+      .effects()
+      .expect("the effect row"),
+    &mut row_names,
+  );
   assert_eq!(
     row_names,
     ["e", "Async"],

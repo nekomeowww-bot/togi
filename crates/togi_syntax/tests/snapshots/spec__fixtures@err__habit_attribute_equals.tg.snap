@@ -1,0 +1,69 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "// Named attribute arguments use `:` (ADR-0009); Rust's `=` gets a fix.\n#[allow(unused, reason = 'demonstration')]\nfn documentedUnused() = 1\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_attribute_equals.tg
+---
+0: TOGI_MODULE@0..141
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..140
+    0: TOGI_FN_DECLARATION@0..140
+      0: TOGI_ATTRIBUTES@0..114
+        0: TOGI_ATTRIBUTE_LIST@0..114
+          0: TOGI_ATTRIBUTE@0..114
+            0: HASH@0..73 "#" [Comments("// Named attribute ar ..."), Newline("\n")] []
+            1: L_BRACK@73..74 "[" [] []
+            2: TOGI_NAME@74..79
+              0: IDENT@74..79 "allow" [] []
+            3: TOGI_ATTRIBUTE_ARGUMENTS@79..113
+              0: L_PAREN@79..80 "(" [] []
+              1: TOGI_ATTRIBUTE_ARGUMENT_LIST@80..112
+                0: TOGI_PATH_EXPRESSION@80..86
+                  0: TOGI_PATH_SEGMENT_LIST@80..86
+                    0: TOGI_NAME@80..86
+                      0: IDENT@80..86 "unused" [] []
+                  1: (empty)
+                1: COMMA@86..88 "," [] [Whitespace(" ")]
+                2: TOGI_ATTRIBUTE_ASSIGNMENT@88..112
+                  0: TOGI_NAME@88..95
+                    0: IDENT@88..95 "reason" [] [Whitespace(" ")]
+                  1: COLON@95..97 "=" [] [Whitespace(" ")]
+                  2: TOGI_STRING_LITERAL_EXPRESSION@97..112
+                    0: TOGI_STRING_LITERAL@97..112 "'demonstration'" [] []
+              2: R_PAREN@112..113 ")" [] []
+            4: R_BRACK@113..114 "]" [] []
+      1: (empty)
+      2: FN_KW@114..118 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@118..134
+        0: IDENT@118..134 "documentedUnused" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@134..137
+        0: L_PAREN@134..135 "(" [] []
+        1: TOGI_PARAMETER_LIST@135..135
+        2: R_PAREN@135..137 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@137..140
+        0: EQ@137..139 "=" [] [Whitespace(" ")]
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@139..140
+          0: TOGI_NUMBER_LITERAL@139..140 "1" [] []
+  2: EOF@140..141 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_attribute_equals.tg:2:24 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × expected `:` for a named attribute argument, not `=`
+  
+    1 │ // Named attribute arguments use `:` (ADR-0009); Rust's `=` gets a fix.
+  > 2 │ #[allow(unused, reason = 'demonstration')]
+      │                        ^
+    3 │ fn documentedUnused() = 1
+    4 │ 
+  
+  i named attribute arguments use `:` like record fields: `reason: '…'`
+  
+
+fix: replace `=` with `:`
+  95..96: "=" -> ":"

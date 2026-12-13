@@ -7,7 +7,7 @@ export enum Shape {
   Empty,
 }
 /** Loads a thing. */
-#[allow(unused, reason = 'demonstration')]
+#[allow(unused, reason: 'demonstration')]
 #[extern('loadThing')]
 export fn loadThing(id: Int) -> String = 'x'
 #[test]

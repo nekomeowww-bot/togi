@@ -66,6 +66,7 @@ const CONTINUATION: TokenSet<TogiSyntaxKind> = token_set![
   T![||],
   T![|>],
   T![..],
+  T![..=],
   T![.],
   T![?],
   T![::],
@@ -180,6 +181,8 @@ fn starts_operand(p: &mut TogiParser, lookahead: usize) -> bool {
     | T![!]
     | T![new]
     | T![unsafe]
+    | T![do]
+    | T![...]
     | T![handle] => true,
     T![fn] => p.lookahead(lookahead + 1) == T!['('],
     _ => false,
@@ -201,7 +204,7 @@ pub fn parse_expression(p: &mut TogiParser) -> ParsedSyntax {
 const fn infix(kind: TogiSyntaxKind) -> Option<(u8, TogiSyntaxKind)> {
   let found = match kind {
     T![|>] => (1, TOGI_PIPE_EXPRESSION),
-    T![..] => (2, TOGI_RANGE_EXPRESSION),
+    T![..] | T![..=] => (2, TOGI_RANGE_EXPRESSION),
     T![||] => (3, TOGI_BINARY_EXPRESSION),
     T![&&] => (4, TOGI_BINARY_EXPRESSION),
     T![==] | T![!=] => (5, TOGI_BINARY_EXPRESSION),
@@ -274,23 +277,31 @@ fn parse_postfix(p: &mut TogiParser, mut left: CompletedMarker) -> CompletedMark
         p.expect(T![']']);
         m.complete(p, TOGI_INDEX_EXPRESSION)
       },
-      // `value as Type` is a TypeScript/Rust cast habit (ADR-0008): there is
-      // no such conversion in togi, so the operand and the type are kept in a
-      // bogus expression and the hint says what to write instead. `as` in
-      // import/export specifier lists never reaches the expression grammar.
+      // `value as Type` is only allowed inside `unsafe { }` (ADR-0004): there
+      // it is a cast expression. Everywhere else it is a TypeScript/Rust cast
+      // habit (ADR-0008), kept in a bogus expression with a hint saying what
+      // to write instead. `as` in import/export specifier lists never reaches
+      // the expression grammar.
       T![as] => {
         let range = p.cur_range();
+        let in_unsafe = p.in_unsafe();
         let m = left.precede(p);
         p.bump(T![as]);
-        p.error(
-          p.err_builder("`as` casts are not togi syntax", range)
-            .with_hint(
-              "convert the value explicitly: write a conversion function \
-             (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that",
-            ),
-        );
-        parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
-        m.complete(p, TOGI_BOGUS_EXPRESSION)
+        if in_unsafe {
+          parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
+          m.complete(p, TOGI_CAST_EXPRESSION)
+        } else {
+          p.error(
+            p.err_builder("`as` casts are not togi syntax outside `unsafe`", range)
+              .with_hint(
+                "convert the value explicitly: write a conversion function \
+               (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that; \
+               `as` is only allowed inside `unsafe { … }` (ADR-0004)",
+              ),
+          );
+          parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
+          m.complete(p, TOGI_BOGUS_EXPRESSION)
+        }
       },
       _ => return left,
     };
@@ -385,6 +396,8 @@ fn parse_primary(p: &mut TogiParser) -> ParsedSyntax {
     T![|] | T![||] => parse_pipe_closure(p),
     T![class] | T![impl] => parse_foreign_expression(p),
     T![new] => parse_new(p),
+    T![do] => parse_do_expression(p),
+    T![...] => parse_spread_expression(p),
     T![unsafe] => parse_unsafe_expression(p),
     T![<] if is_jsx_start(p) => parse_jsx_tag(p, true),
     T![if] => parse_if_expression(p),
@@ -632,6 +645,31 @@ fn parse_record(p: &mut TogiParser) -> CompletedMarker {
 }
 
 fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
+  // Spread, as in JavaScript: `{ ...base, b: 3 }` (ADR-0008). Rust's
+  // `{ ..base }` gets a diagnostic whose fix is `...`; the token is remapped
+  // to `...` so the member parses as a plain spread either way.
+  if p.at(T![...]) {
+    return Present(parse_spread_expression(p));
+  }
+  if p.at(T![..]) {
+    let range = p.cur_range();
+    let m = p.start();
+    p.bump_remap(T![...]);
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    let completed = m.complete(p, TOGI_SPREAD_EXPRESSION);
+    p.error(
+      p.err_builder("`..` is not spread syntax in a record", range)
+        .with_hint("spread uses `...`, as in JavaScript: `{ ...base }`"),
+    );
+    p.add_fix(range, Fix {
+      message: "replace `..` with `...`".to_owned(),
+      edits: vec![TextEdit {
+        range,
+        replacement: "...".to_owned(),
+      }],
+    });
+    return Present(completed);
+  }
   let m = p.start();
   // A key may be any keyword (`{ type: 'chat' }` as a value, as patterns
   // already accepted); it is remapped to an identifier name, like member
@@ -807,11 +845,37 @@ fn parse_unsafe_expression(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(T![unsafe]);
   if p.at(T!['{']) {
-    parse_block(p);
+    p.with_unsafe(|p| {
+      parse_block(p);
+    });
   } else {
     p.error(p.err_builder("expected `{` after `unsafe`", p.cur_range()));
   }
   m.complete(p, TOGI_UNSAFE_EXPRESSION)
+}
+
+/// `do { … }`: a block used as an expression, its value is the block's last
+/// expression (ADR-0008). Postfix operators apply to the whole block, so
+/// `do { … }.try` works.
+fn parse_do_expression(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T![do]);
+  if p.at(T!['{']) {
+    parse_block(p);
+  } else {
+    p.error(p.err_builder("expected `{` after `do`", p.cur_range()));
+  }
+  m.complete(p, TOGI_DO_EXPRESSION)
+}
+
+/// `...base` in a record, array or call arguments, as in JavaScript
+/// (ADR-0008). The argument is a full expression, so it stops at the comma
+/// that separates list elements.
+pub(super) fn parse_spread_expression(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  p.bump(T![...]);
+  parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  m.complete(p, TOGI_SPREAD_EXPRESSION)
 }
 
 /// `if cond { ... }`, `if let pat = expr { ... }`, each with an optional

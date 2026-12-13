@@ -43,6 +43,7 @@ use oxc_allocator::{Allocator, ArenaVec, GetAllocator};
 use oxc_ast::{
   ast::{
     Argument,
+    ArrayExpressionElement,
     ArrowFunctionBody,
     AssignmentOperator,
     AssignmentTarget,
@@ -70,6 +71,7 @@ use oxc_ast::{
     ObjectPropertyKind,
     PropertyKey,
     SimpleAssignmentTarget,
+    SpreadElement,
     Statement,
     TemplateElement,
     TemplateElementValue,
@@ -84,6 +86,7 @@ use oxc_span::{SPAN, SourceType, Span};
 use togi_db::{Db, Package, SourceFile};
 use togi_hir::{
   self,
+  ArrayPatternElement,
   BinaryOp,
   Body,
   BodySourceMap,
@@ -102,6 +105,7 @@ use togi_hir::{
   Param,
   Pattern,
   PatternId,
+  RecordField,
   ResolvedExpr,
   ResolvedPattern,
   Statement as HirStatement,
@@ -486,6 +490,18 @@ fn pattern_binds(
       for element in elements.clone() {
         pattern_binds(body, element, classified, out, depth + 1);
       },
+    Some(Pattern::Array(elements)) =>
+      for element in elements.clone() {
+        match element {
+          ArrayPatternElement::Pattern(pattern) | ArrayPatternElement::Rest(Some(pattern)) =>
+            pattern_binds(body, pattern, classified, out, depth + 1),
+          ArrayPatternElement::Rest(None) => {},
+        }
+      },
+    Some(Pattern::Or(alternatives)) =>
+      if let Some(first) = alternatives.first().copied() {
+        pattern_binds(body, first, classified, out, depth + 1);
+      },
     Some(Pattern::Record { fields, .. }) =>
       for field in fields.clone() {
         pattern_binds(body, field.pattern, classified, out, depth + 1);
@@ -506,6 +522,17 @@ fn pattern_binds(
     },
     _ => {},
   }
+}
+
+/// The layout of an array pattern: how many elements precede its rest
+/// element, how many follow it, and where the rest element sits.
+fn array_layout(elements: &[ArrayPatternElement]) -> (usize, usize, Option<usize>) {
+  let rest_at = elements
+    .iter()
+    .position(|element| matches!(element, ArrayPatternElement::Rest(_)));
+  let pre = rest_at.unwrap_or(elements.len());
+  let post = elements.len() - pre - usize::from(rest_at.is_some());
+  (pre, post, rest_at)
 }
 
 fn assigns_in_expr(body: &Body, id: ExprId, name: &str, depth: usize) -> bool {
@@ -547,18 +574,21 @@ fn assigns_in_expr(body: &Body, id: ExprId, name: &str, depth: usize) -> bool {
     Expr::Binary { left, right, .. } | Expr::Pipe { left, right } =>
       assigns_in_expr(body, *left, name, depth + 1)
         || assigns_in_expr(body, *right, name, depth + 1),
-    Expr::Unary { arg, .. } | Expr::Try(arg) | Expr::Propagate(arg) | Expr::Await(arg) =>
-      assigns_in_expr(body, *arg, name, depth + 1),
+    Expr::Unary { arg, .. }
+    | Expr::Try(arg)
+    | Expr::Propagate(arg)
+    | Expr::Await(arg)
+    | Expr::Spread(arg) => assigns_in_expr(body, *arg, name, depth + 1),
     Expr::Array(elements) | Expr::Tuple(elements) => elements
       .iter()
       .any(|e| assigns_in_expr(body, *e, name, depth + 1)),
     Expr::Record { fields } => fields
       .iter()
-      .any(|f| assigns_in_expr(body, f.value, name, depth + 1)),
+      .any(|f| assigns_in_expr(body, f.value(), name, depth + 1)),
     Expr::Template { exprs, .. } => exprs
       .iter()
       .any(|e| assigns_in_expr(body, *e, name, depth + 1)),
-    Expr::Range { start, end } =>
+    Expr::Range { start, end, .. } =>
       assigns_in_expr(body, *start, name, depth + 1) || assigns_in_expr(body, *end, name, depth + 1),
     Expr::New { callee, args } =>
       assigns_in_expr(body, *callee, name, depth + 1)
@@ -568,7 +598,7 @@ fn assigns_in_expr(body: &Body, id: ExprId, name: &str, depth: usize) -> bool {
     Expr::Call { callee, args } =>
       assigns_in_expr(body, *callee, name, depth + 1)
         || args.iter().any(|arg| match arg {
-          CallArg::Positional(value) | CallArg::Named { value, .. } =>
+          CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
             assigns_in_expr(body, *value, name, depth + 1),
         }),
     Expr::Index { object, index } =>
@@ -610,7 +640,7 @@ fn assigns_in_stmt(body: &Body, stmt: &HirStatement, name: &str, depth: usize) -
     } => {
       let in_iterable = match iterable {
         ForIterable::Expr(iterable) => assigns_in_expr(body, *iterable, name, depth + 1),
-        ForIterable::Range { start, end } =>
+        ForIterable::Range { start, end, .. } =>
           assigns_in_expr(body, *start, name, depth + 1)
             || assigns_in_expr(body, *end, name, depth + 1),
       };
@@ -672,18 +702,18 @@ fn expr_contains_await(body: &Body, id: ExprId, depth: usize) -> bool {
     Expr::Unsafe(inner) => expr_contains_await(body, *inner, depth + 1),
     Expr::Binary { left, right, .. } | Expr::Pipe { left, right } =>
       expr_contains_await(body, *left, depth + 1) || expr_contains_await(body, *right, depth + 1),
-    Expr::Unary { arg, .. } | Expr::Try(arg) | Expr::Propagate(arg) =>
+    Expr::Unary { arg, .. } | Expr::Try(arg) | Expr::Propagate(arg) | Expr::Spread(arg) =>
       expr_contains_await(body, *arg, depth + 1),
     Expr::Array(elements) | Expr::Tuple(elements) => elements
       .iter()
       .any(|e| expr_contains_await(body, *e, depth + 1)),
     Expr::Record { fields } => fields
       .iter()
-      .any(|f| expr_contains_await(body, f.value, depth + 1)),
+      .any(|f| expr_contains_await(body, f.value(), depth + 1)),
     Expr::Template { exprs, .. } => exprs
       .iter()
       .any(|e| expr_contains_await(body, *e, depth + 1)),
-    Expr::Range { start, end } =>
+    Expr::Range { start, end, .. } =>
       expr_contains_await(body, *start, depth + 1) || expr_contains_await(body, *end, depth + 1),
     Expr::New { callee, args } =>
       expr_contains_await(body, *callee, depth + 1)
@@ -693,7 +723,7 @@ fn expr_contains_await(body: &Body, id: ExprId, depth: usize) -> bool {
     Expr::Call { callee, args } =>
       expr_contains_await(body, *callee, depth + 1)
         || args.iter().any(|arg| match arg {
-          CallArg::Positional(value) | CallArg::Named { value, .. } =>
+          CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
             expr_contains_await(body, *value, depth + 1),
         }),
     Expr::Index { object, index } =>
@@ -733,7 +763,7 @@ fn stmt_contains_await(body: &Body, stmt: &HirStatement, depth: usize) -> bool {
     } => {
       let in_iterable = match iterable {
         ForIterable::Expr(iterable) => expr_contains_await(body, *iterable, depth + 1),
-        ForIterable::Range { start, end } =>
+        ForIterable::Range { start, end, .. } =>
           expr_contains_await(body, *start, depth + 1) || expr_contains_await(body, *end, depth + 1),
       };
       in_iterable || expr_contains_await(body, *loop_body, depth + 1)
@@ -794,6 +824,16 @@ struct MatchCtx<'a> {
 enum PathSeg {
   Key(String),
   Index(usize),
+  /// An index counted back from the end of an array (`length - offset`).
+  IndexFromEnd(usize),
+  /// `subject.slice(start, -trailing)`: the middle of an array pattern's
+  /// rest element.
+  Slice {
+    /// The first included index.
+    start: usize,
+    /// How many trailing elements the slice excludes.
+    trailing: usize,
+  },
 }
 
 struct Emitter<'a> {
@@ -1846,7 +1886,11 @@ impl<'a> Emitter<'a> {
       ForIterable::Range { .. } => None,
     };
     let range_parts = match iterable {
-      ForIterable::Range { start, end } => {
+      ForIterable::Range {
+        start,
+        end,
+        inclusive,
+      } => {
         let start_expr = self.lower_expr(body, map, *start, sink);
         // The end bound is evaluated once, before the loop.
         let end_temp = self.fresh_temp();
@@ -1858,7 +1902,7 @@ impl<'a> Emitter<'a> {
           &end_temp,
           Some(end_expr),
         ));
-        Some((start_expr, end_temp))
+        Some((start_expr, end_temp, *inclusive))
       },
       ForIterable::Expr(_) => None,
     };
@@ -1888,40 +1932,56 @@ impl<'a> Emitter<'a> {
         ));
       },
       ForIterable::Range { .. } => {
-        let (start_expr, end_temp) = range_parts.expect("bounds lowered above");
-        let init = ForStatementInit::VariableDeclaration(self.variable_declaration_boxed(
-          pattern_span,
-          VariableDeclarationKind::Let,
-          &loop_var,
-          Some(start_expr),
-        ));
-        let test = Expression::new_binary_expression(
-          pattern_span,
-          self.ident_expr(pattern_span, &loop_var),
-          BinaryOperator::LessThan,
-          self.ident_expr(pattern_span, &end_temp),
-          &self.builder,
-        );
-        let update_target = SimpleAssignmentTarget::AssignmentTargetIdentifier(
-          IdentifierReference::boxed(pattern_span, self.ident(&loop_var), &self.builder),
-        );
-        let update = Expression::new_update_expression(
-          pattern_span,
-          UpdateOperator::Increment,
-          false,
-          update_target,
-          &self.builder,
-        );
-        sink.push(Statement::new_for_statement(
-          pattern_span,
-          Some(init),
-          Some(test),
-          Some(update),
-          js_body,
-          &self.builder,
-        ));
+        let parts = range_parts.expect("bounds lowered above");
+        self.lower_for_range(pattern_span, &loop_var, parts, js_body, sink);
       },
     }
+  }
+
+  fn lower_for_range(
+    &self,
+    span: Span,
+    loop_var: &str,
+    parts: (Expression<'a>, String, bool),
+    js_body: Statement<'a>,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let (start_expr, end_temp, inclusive) = parts;
+    let init = ForStatementInit::VariableDeclaration(self.variable_declaration_boxed(
+      span,
+      VariableDeclarationKind::Let,
+      loop_var,
+      Some(start_expr),
+    ));
+    let test = Expression::new_binary_expression(
+      span,
+      self.ident_expr(span, loop_var),
+      if inclusive {
+        BinaryOperator::LessEqualThan
+      } else {
+        BinaryOperator::LessThan
+      },
+      self.ident_expr(span, &end_temp),
+      &self.builder,
+    );
+    let update_target = SimpleAssignmentTarget::AssignmentTargetIdentifier(
+      IdentifierReference::boxed(span, self.ident(loop_var), &self.builder),
+    );
+    let update = Expression::new_update_expression(
+      span,
+      UpdateOperator::Increment,
+      false,
+      update_target,
+      &self.builder,
+    );
+    sink.push(Statement::new_for_statement(
+      span,
+      Some(init),
+      Some(test),
+      Some(update),
+      js_body,
+      &self.builder,
+    ));
   }
 
   fn variable_declaration_boxed(
@@ -2766,7 +2826,7 @@ impl<'a> Emitter<'a> {
       Some(Expr::Call { callee, args }) =>
         self.is_pure(body, *callee, depth + 1)
           && args.iter().all(|arg| match arg {
-            CallArg::Positional(value) | CallArg::Named { value, .. } =>
+            CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
               self.is_pure(body, *value, depth + 1),
           }),
       Some(Expr::New { callee, args }) =>
@@ -2786,12 +2846,13 @@ impl<'a> Emitter<'a> {
         }
         self.is_pure(body, *left, depth + 1) && self.is_pure(body, *right, depth + 1)
       },
-      Some(Expr::Unary { arg, .. } | Expr::Await(arg)) => self.is_pure(body, *arg, depth + 1),
+      Some(Expr::Unary { arg, .. } | Expr::Await(arg) | Expr::Spread(arg)) =>
+        self.is_pure(body, *arg, depth + 1),
       Some(Expr::Array(elements) | Expr::Tuple(elements)) =>
         elements.iter().all(|e| self.is_pure(body, *e, depth + 1)),
       Some(Expr::Record { fields }) => fields
         .iter()
-        .all(|f| self.is_pure(body, f.value, depth + 1)),
+        .all(|f| self.is_pure(body, f.value(), depth + 1)),
       Some(Expr::Template { exprs, .. }) => exprs.iter().all(|e| self.is_pure(body, *e, depth + 1)),
       Some(Expr::Pipe { left, right }) =>
         self.is_pure(body, *left, depth + 1) && self.is_pure(body, *right, depth + 1),
@@ -2903,6 +2964,168 @@ impl<'a> Emitter<'a> {
     }
   }
 
+  /// The leaf bindings of a pattern, each with the access path it extracts
+  /// from: used to merge an or-pattern's alternatives, whose bindings for
+  /// one name may come from different paths.
+  fn collect_leaf_binds(
+    &self,
+    body: &Body,
+    pattern: PatternId,
+    path: &mut Vec<PathSeg>,
+    out: &mut Vec<(String, bool, Vec<PathSeg>)>,
+    depth: usize,
+  ) {
+    if depth > 512 {
+      return;
+    }
+    match body.pattern(pattern).clone() {
+      Pattern::Bind { name, mutable } | Pattern::Identifier { name, mutable }
+        if name != "_" && !self.pattern_is_ctor(pattern) =>
+      {
+        out.push((name, mutable, path.clone()));
+      },
+      Pattern::Tuple(elements) =>
+        for (index, element) in elements.into_iter().enumerate() {
+          path.push(PathSeg::Index(index));
+          self.collect_leaf_binds(body, element, path, out, depth + 1);
+          path.pop();
+        },
+      Pattern::Array(elements) => {
+        let (pre, post, rest_at) = array_layout(&elements);
+        for (index, element) in elements.into_iter().enumerate() {
+          match element {
+            ArrayPatternElement::Pattern(sub) => {
+              if rest_at.is_some() && index > pre {
+                path.push(PathSeg::IndexFromEnd(post + pre + 1 - index));
+              } else {
+                path.push(PathSeg::Index(index));
+              }
+              self.collect_leaf_binds(body, sub, path, out, depth + 1);
+              path.pop();
+            },
+            ArrayPatternElement::Rest(Some(sub)) => {
+              path.push(PathSeg::Slice {
+                start: pre,
+                trailing: post,
+              });
+              self.collect_leaf_binds(body, sub, path, out, depth + 1);
+              path.pop();
+            },
+            ArrayPatternElement::Rest(None) => {},
+          }
+        }
+      },
+      Pattern::Or(alternatives) =>
+        if let Some(first) = alternatives.first().copied() {
+          self.collect_leaf_binds(body, first, path, out, depth + 1);
+        },
+      Pattern::Record { fields, .. } =>
+        for field in fields {
+          path.push(PathSeg::Key(field.key));
+          self.collect_leaf_binds(body, field.pattern, path, out, depth + 1);
+          path.pop();
+        },
+      Pattern::Identifier { .. } =>
+        if let Some(ResolvedPattern::Constructor(info)) = self.resolved_pattern(pattern).cloned() {
+          for field in info.fields {
+            if let Some(key) = &field.key {
+              path.push(PathSeg::Key(key.clone()));
+              self.collect_leaf_binds(body, field.pattern, path, out, depth + 1);
+              path.pop();
+            } else {
+              self.collect_leaf_binds(body, field.pattern, path, out, depth + 1);
+            }
+          }
+        },
+      Pattern::PathVariant { fields, .. } => match self.resolved_pattern(pattern).cloned() {
+        Some(ResolvedPattern::Constructor(info)) =>
+          for field in info.fields {
+            if let Some(key) = &field.key {
+              path.push(PathSeg::Key(key.clone()));
+              self.collect_leaf_binds(body, field.pattern, path, out, depth + 1);
+              path.pop();
+            } else {
+              self.collect_leaf_binds(body, field.pattern, path, out, depth + 1);
+            }
+          },
+        Some(ResolvedPattern::TypeTest) =>
+          if let Some(first) = fields.first() {
+            self.collect_leaf_binds(body, first.pattern, path, out, depth + 1);
+          },
+        _ => {},
+      },
+      Pattern::Bind { .. }
+      | Pattern::Wildcard
+      | Pattern::Rest
+      | Pattern::Literal(_)
+      | Pattern::Range { .. }
+      | Pattern::Unsupported { .. } => {},
+    }
+  }
+
+  /// Emits an or-pattern's bindings: every name is declared once, then
+  /// assigned from the alternative that matched (its test decides, in
+  /// order), so alternatives extracting one name from different paths
+  /// (`Ok(x) | Err(x)`) bind correctly.
+  fn emit_or_bindings(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    pattern: PatternId,
+    base_js: &str,
+    path: &mut Vec<PathSeg>,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let span = span_of(map.pattern_range(pattern));
+    let Pattern::Or(alternatives) = body.pattern(pattern).clone() else {
+      return;
+    };
+    if let [only] = alternatives.as_slice() {
+      self.emit_pattern_bindings(body, map, *only, base_js, path, sink);
+      return;
+    }
+    let mut per_alt: Vec<Vec<(String, bool, Vec<PathSeg>)>> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    for alternative in &alternatives {
+      let mut binds = Vec::new();
+      let mut alt_path = path.clone();
+      self.collect_leaf_binds(body, *alternative, &mut alt_path, &mut binds, 0);
+      for (name, _, _) in &binds {
+        if !names.contains(name) {
+          names.push(name.clone());
+        }
+      }
+      per_alt.push(binds);
+    }
+    for name in &names {
+      let js = self.bind_here(name);
+      sink.push(self.variable_statement(span, VariableDeclarationKind::Let, &js, None));
+      let mut assignments: Vec<(Option<Expression<'a>>, Vec<PathSeg>)> = Vec::new();
+      for (alternative, binds) in alternatives.iter().zip(&per_alt) {
+        if let Some((_, _, bind_path)) = binds.iter().find(|(bound, _, _)| bound == name) {
+          let test = self.pattern_test(body, map, *alternative, base_js, &mut path.clone(), 0);
+          assignments.push((test, bind_path.clone()));
+        }
+      }
+      let mut else_sink: Vec<Statement<'a>> = Vec::new();
+      for (test, bind_path) in assignments.into_iter().rev() {
+        let assign = self.assign_to(span, &js, self.path_expr(span, base_js, &bind_path));
+        else_sink = match test {
+          Some(test) => vec![Statement::new_if_statement(
+            span,
+            test,
+            self.block_statement(span, vec![assign]),
+            (!else_sink.is_empty()).then(|| self.else_statement(span, else_sink)),
+            &self.builder,
+          )],
+          // An always-matching alternative wins over the later ones.
+          None => vec![assign],
+        };
+      }
+      sink.extend(else_sink);
+    }
+  }
+
   /// Emits the bindings of `pattern` extracted from the subject at
   /// `base_js` (through `path`), in the current scope.
   fn emit_pattern_bindings(
@@ -2937,6 +3160,34 @@ impl<'a> Emitter<'a> {
           self.emit_pattern_bindings(body, map, element, base_js, path, sink);
           path.pop();
         },
+      Pattern::Array(elements) => {
+        let (pre, post, rest_at) = array_layout(&elements);
+        for (index, element) in elements.into_iter().enumerate() {
+          match element {
+            ArrayPatternElement::Pattern(sub) => {
+              if rest_at.is_some() && index > pre {
+                path.push(PathSeg::IndexFromEnd(post + pre + 1 - index));
+              } else {
+                path.push(PathSeg::Index(index));
+              }
+              self.emit_pattern_bindings(body, map, sub, base_js, path, sink);
+              path.pop();
+            },
+            ArrayPatternElement::Rest(Some(sub)) => {
+              path.push(PathSeg::Slice {
+                start: pre,
+                trailing: post,
+              });
+              self.emit_pattern_bindings(body, map, sub, base_js, path, sink);
+              path.pop();
+            },
+            ArrayPatternElement::Rest(None) => {},
+          }
+        }
+      },
+      Pattern::Or(_) => {
+        self.emit_or_bindings(body, map, pattern, base_js, path, sink);
+      },
       Pattern::Record { fields, .. } =>
         for field in fields {
           path.push(PathSeg::Key(field.key));
@@ -2981,13 +3232,14 @@ impl<'a> Emitter<'a> {
       | Pattern::Wildcard
       | Pattern::Rest
       | Pattern::Literal(_)
+      | Pattern::Range { .. }
       | Pattern::Unsupported { .. } => {},
     }
   }
 
   fn path_expr(&self, span: Span, base_js: &str, path: &[PathSeg]) -> Expression<'a> {
     let mut expr = self.ident_expr(span, base_js);
-    for seg in path {
+    for (position, seg) in path.iter().enumerate() {
       expr = match seg {
         PathSeg::Key(key) if is_valid_ident(key) => {
           let property = IdentifierName::new(span, self.ident(key), &self.builder);
@@ -3007,9 +3259,42 @@ impl<'a> Emitter<'a> {
           false,
           &self.builder,
         ),
+        PathSeg::IndexFromEnd(offset) => {
+          let prefix = self.path_expr(span, base_js, &path[.. position]);
+          let length = self.length_of(span, prefix);
+          let index = Expression::new_binary_expression(
+            span,
+            length,
+            BinaryOperator::Subtraction,
+            self.lower_number(span, &offset.to_string()),
+            &self.builder,
+          );
+          Expression::new_computed_member_expression(span, expr, index, false, &self.builder)
+        },
+        PathSeg::Slice { start, trailing } => {
+          let property = IdentifierName::new(span, self.ident("slice"), &self.builder);
+          let callee =
+            Expression::new_static_member_expression(span, expr, property, false, &self.builder);
+          let mut arguments = ArenaVec::new_in(&self.builder);
+          arguments.push(Argument::from(self.lower_number(span, &start.to_string())));
+          if *trailing > 0 {
+            arguments.push(Argument::from(Expression::new_unary_expression(
+              span,
+              UnaryOperator::UnaryNegation,
+              self.lower_number(span, &trailing.to_string()),
+              &self.builder,
+            )));
+          }
+          Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
+        },
       };
     }
     expr
+  }
+
+  fn length_of(&self, span: Span, expr: Expression<'a>) -> Expression<'a> {
+    let property = IdentifierName::new(span, self.ident("length"), &self.builder);
+    Expression::new_static_member_expression(span, expr, property, false, &self.builder)
   }
 
   fn variant_pattern_test(
@@ -3220,6 +3505,9 @@ impl<'a> Emitter<'a> {
         }
         Some(acc)
       },
+      Pattern::Array(_) => self.array_pattern_test(pattern, body, map, base_js, path, depth),
+      Pattern::Or(_) => self.or_pattern_test(pattern, body, map, base_js, path, depth),
+      Pattern::Range { .. } => self.range_pattern_test(pattern, body, map, base_js, path),
       Pattern::Record { fields, .. } => {
         let mut acc = self.not_null(span, self.path_expr(span, base_js, path));
         for field in fields {
@@ -3248,6 +3536,187 @@ impl<'a> Emitter<'a> {
         self.path_pattern_test(pattern, body, map, base_js, path, depth),
       Pattern::Bind { .. } | Pattern::Wildcard | Pattern::Rest | Pattern::Unsupported { .. } =>
         None,
+    }
+  }
+
+  /// The test for an array pattern: `Array.isArray`, a length check (`===`
+  /// the element count without a rest, `>=` the fixed count with one), then
+  /// each element's test at its index (from the end after a rest, or in the
+  /// rest's slice).
+  fn array_pattern_test(
+    &mut self,
+    pattern: PatternId,
+    body: &Body,
+    map: &BodySourceMap,
+    base_js: &str,
+    path: &mut Vec<PathSeg>,
+    depth: usize,
+  ) -> Option<Expression<'a>> {
+    let span = span_of(map.pattern_range(pattern));
+    let Pattern::Array(elements) = body.pattern(pattern).clone() else {
+      return None;
+    };
+    let path_ref: &[PathSeg] = path;
+    let mut acc = self.type_test_expr(span, || self.path_expr(span, base_js, path_ref), "Array");
+    let (pre, post, rest_at) = array_layout(&elements);
+    let length = self.length_of(span, self.path_expr(span, base_js, path));
+    let (operator, bound) = if rest_at.is_some() {
+      (BinaryOperator::GreaterEqualThan, pre + post)
+    } else {
+      (BinaryOperator::StrictEquality, elements.len())
+    };
+    acc = Expression::new_logical_expression(
+      span,
+      acc,
+      LogicalOperator::And,
+      Expression::new_binary_expression(
+        span,
+        length,
+        operator,
+        self.lower_number(span, &bound.to_string()),
+        &self.builder,
+      ),
+      &self.builder,
+    );
+    for (index, element) in elements.into_iter().enumerate() {
+      match element {
+        ArrayPatternElement::Pattern(sub) => {
+          if rest_at.is_some() && index > pre {
+            path.push(PathSeg::IndexFromEnd(post + pre + 1 - index));
+          } else {
+            path.push(PathSeg::Index(index));
+          }
+          if let Some(test) = self.pattern_test(body, map, sub, base_js, path, depth + 1) {
+            acc = Expression::new_logical_expression(
+              span,
+              acc,
+              LogicalOperator::And,
+              test,
+              &self.builder,
+            );
+          }
+          path.pop();
+        },
+        ArrayPatternElement::Rest(Some(sub)) => {
+          path.push(PathSeg::Slice {
+            start: pre,
+            trailing: post,
+          });
+          if let Some(test) = self.pattern_test(body, map, sub, base_js, path, depth + 1) {
+            acc = Expression::new_logical_expression(
+              span,
+              acc,
+              LogicalOperator::And,
+              test,
+              &self.builder,
+            );
+          }
+          path.pop();
+        },
+        ArrayPatternElement::Rest(None) => {},
+      }
+    }
+    Some(acc)
+  }
+
+  /// The test for an or-pattern: the alternatives' tests joined with `||`;
+  /// an always-matching alternative makes the whole pattern always match.
+  fn or_pattern_test(
+    &mut self,
+    pattern: PatternId,
+    body: &Body,
+    map: &BodySourceMap,
+    base_js: &str,
+    path: &[PathSeg],
+    depth: usize,
+  ) -> Option<Expression<'a>> {
+    let span = span_of(map.pattern_range(pattern));
+    let Pattern::Or(alternatives) = body.pattern(pattern).clone() else {
+      return None;
+    };
+    let mut acc: Option<Expression<'a>> = None;
+    for alternative in alternatives {
+      let test = self.pattern_test(
+        body,
+        map,
+        alternative,
+        base_js,
+        &mut path.to_vec(),
+        depth + 1,
+      )?;
+      acc = Some(match acc {
+        None => test,
+        Some(previous) => Expression::new_logical_expression(
+          span,
+          previous,
+          LogicalOperator::Or,
+          test,
+          &self.builder,
+        ),
+      });
+    }
+    acc
+  }
+
+  /// The test for a literal range pattern: `start <= subject` and
+  /// `subject < end` (or `<= end` for `..=`).
+  fn range_pattern_test(
+    &self,
+    pattern: PatternId,
+    body: &Body,
+    map: &BodySourceMap,
+    base_js: &str,
+    path: &[PathSeg],
+  ) -> Option<Expression<'a>> {
+    let span = span_of(map.pattern_range(pattern));
+    let Pattern::Range {
+      start,
+      end,
+      inclusive,
+    } = body.pattern(pattern).clone()
+    else {
+      return None;
+    };
+    let subject = || self.path_expr(span, base_js, path);
+    let mut tests: Vec<Expression<'a>> = Vec::new();
+    if let Some(from) = self.range_endpoint_expr(body, span, start) {
+      tests.push(Expression::new_binary_expression(
+        span,
+        subject(),
+        BinaryOperator::GreaterEqualThan,
+        from,
+        &self.builder,
+      ));
+    }
+    if let Some(to) = self.range_endpoint_expr(body, span, end) {
+      tests.push(Expression::new_binary_expression(
+        span,
+        subject(),
+        if inclusive {
+          BinaryOperator::LessEqualThan
+        } else {
+          BinaryOperator::LessThan
+        },
+        to,
+        &self.builder,
+      ));
+    }
+    tests.into_iter().reduce(|acc, test| {
+      Expression::new_logical_expression(span, acc, LogicalOperator::And, test, &self.builder)
+    })
+  }
+
+  /// A range pattern's endpoint as a comparison value: literal endpoints
+  /// (the parser requires them) become their literals.
+  fn range_endpoint_expr(
+    &self,
+    body: &Body,
+    span: Span,
+    pattern: PatternId,
+  ) -> Option<Expression<'a>> {
+    match body.pattern(pattern) {
+      Pattern::Literal(literal) => Some(self.literal_expr(span, literal)),
+      _ => None,
     }
   }
 
@@ -3441,11 +3910,20 @@ impl<'a> Emitter<'a> {
       arguments.push(Argument::from(first));
     }
     for arg in args {
-      let value_id = match arg {
-        CallArg::Positional(value) | CallArg::Named { value, .. } => *value,
-      };
-      let value = self.lower_expr(body, map, value_id, sink);
-      arguments.push(Argument::from(value));
+      match arg {
+        CallArg::Spread(value_id) => {
+          let arg_span = span_of(map.expr_range(*value_id));
+          let value = self.lower_expr(body, map, *value_id, sink);
+          arguments.push(Argument::new_spread_element(arg_span, value, &self.builder));
+        },
+        CallArg::Positional(value_id)
+        | CallArg::Named {
+          value: value_id, ..
+        } => {
+          let value = self.lower_expr(body, map, *value_id, sink);
+          arguments.push(Argument::from(value));
+        },
+      }
     }
     arguments
   }
@@ -3561,8 +4039,19 @@ impl<'a> Emitter<'a> {
     }
     let mut lowered = ArenaVec::new_in(&self.builder);
     for element in elements {
-      let value = self.lower_expr(body, map, *element, sink);
-      lowered.push(value.into());
+      let element_span = span_of(map.expr_range(*element));
+      if let Some(Expr::Spread(inner)) = body.exprs.get(element.index()) {
+        let inner = *inner;
+        let value = self.lower_expr(body, map, inner, sink);
+        lowered.push(ArrayExpressionElement::new_spread_element(
+          element_span,
+          value,
+          &self.builder,
+        ));
+      } else {
+        let value = self.lower_expr(body, map, *element, sink);
+        lowered.push(value.into());
+      }
     }
     Expression::new_array_expression(span, lowered, &self.builder)
   }
@@ -3577,18 +4066,30 @@ impl<'a> Emitter<'a> {
   ) -> Expression<'a> {
     let mut properties = ArenaVec::new_in(&self.builder);
     for field in fields {
-      let field_span = span_of(map.expr_range(field.value));
-      let value = self.lower_expr(body, map, field.value, sink);
-      let shorthand = matches!(body.exprs.get(field.value.index()), Some(Expr::Name(name)) if *name == field.key && self.lookup(name) == field.key && self.ctor_of_expr(field.value).is_none());
-      let key = if is_valid_ident(&field.key) {
-        PropertyKey::new_static_identifier(field_span, self.ident(&field.key), &self.builder)
-      } else {
-        PropertyKey::new_static_string_literal(
+      if let RecordField::Spread(value_id) = field {
+        let field_span = span_of(map.expr_range(*value_id));
+        let value = self.lower_expr(body, map, *value_id, sink);
+        properties.push(ObjectPropertyKind::SpreadProperty(SpreadElement::boxed(
           field_span,
-          self.alloc(&field.key),
-          None,
+          value,
           &self.builder,
-        )
+        )));
+        continue;
+      }
+      let RecordField::Field {
+        key,
+        value: value_id,
+      } = field
+      else {
+        continue;
+      };
+      let field_span = span_of(map.expr_range(*value_id));
+      let value = self.lower_expr(body, map, *value_id, sink);
+      let shorthand = matches!(body.exprs.get(value_id.index()), Some(Expr::Name(name)) if *name == *key && self.lookup(name) == *key && self.ctor_of_expr(*value_id).is_none());
+      let key = if is_valid_ident(key) {
+        PropertyKey::new_static_identifier(field_span, self.ident(key), &self.builder)
+      } else {
+        PropertyKey::new_static_string_literal(field_span, self.alloc(key), None, &self.builder)
       };
       let property =
         oxc_ast::ast::ObjectProperty::boxed(field_span, key, value, shorthand, &self.builder);
@@ -3827,7 +4328,9 @@ impl<'a> Emitter<'a> {
     let mut lowered = Vec::new();
     for arg in args {
       match arg {
-        CallArg::Positional(value) => {
+        CallArg::Positional(value) | CallArg::Spread(value) => {
+          // A spread into a constructor has no meaning; fall back to the
+          // value itself positionally.
           let value = self.lower_expr(body, map, *value, sink);
           lowered.push((None, value));
         },
@@ -3922,6 +4425,8 @@ impl<'a> Emitter<'a> {
         let arg = self.lower_expr(body, map, arg, sink);
         Expression::new_unary_expression(span, unary_operator(op), arg, &self.builder)
       },
+      // A spread outside an array/call/record member lowers to its argument.
+      Expr::Spread(argument) => self.lower_expr(body, map, argument, sink),
       Expr::Array(elements) => self.lower_array_like(&elements, false, span, body, map, sink),
       Expr::Tuple(elements) => self.lower_array_like(&elements, true, span, body, map, sink),
       Expr::Record { fields } => self.lower_record_expr(&fields, span, body, map, sink),

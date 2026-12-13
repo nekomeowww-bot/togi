@@ -1,11 +1,11 @@
 ---
 source: crates/togi_syntax/tests/spec.rs
-description: "fn fromJs(jsArray) = unsafe { Array::fromJsUnchecked(jsArray) }\n\nfn cast(jsArray) {\n  let xs = unsafe {\n    let copied = Array::fromJsUnchecked(jsArray)\n    copied\n  }\n  xs\n}\n\nfn touch(jsArray) {\n  unsafe { Array::fromJsUnchecked(jsArray) }\n  0\n}\n"
+description: "fn fromJs(jsArray) = unsafe { Array::fromJsUnchecked(jsArray) }\n\nfn cast(jsArray) {\n  let xs = unsafe {\n    let copied = Array::fromJsUnchecked(jsArray)\n    copied\n  }\n  xs\n}\n\n// `as` is allowed inside `unsafe` (ADR-0004); it has no runtime form.\nfn widen(value) = unsafe { value as Int }\n\nfn touch(jsArray) {\n  unsafe { Array::fromJsUnchecked(jsArray) }\n  0\n}\n"
 input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
 ---
-0: TOGI_MODULE@0..247
+0: TOGI_MODULE@0..361
   0: (empty)
-  1: TOGI_ITEM_LIST@0..246
+  1: TOGI_ITEM_LIST@0..360
     0: TOGI_FN_DECLARATION@0..63
       0: (empty)
       1: (empty)
@@ -129,56 +129,96 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
                   0: IDENT@167..172 "xs" [Newline("\n"), Whitespace("  ")] []
               1: (empty)
         2: R_CURLY@172..174 "}" [Newline("\n")] []
-    2: TOGI_FN_DECLARATION@174..246
+    2: TOGI_FN_DECLARATION@174..288
       0: (empty)
       1: (empty)
-      2: FN_KW@174..179 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      2: FN_KW@174..250 "fn" [Newline("\n"), Newline("\n"), Comments("// `as` is allowed in ..."), Newline("\n")] [Whitespace(" ")]
       3: (empty)
-      4: TOGI_NAME@179..184
-        0: IDENT@179..184 "touch" [] []
+      4: TOGI_NAME@250..255
+        0: IDENT@250..255 "widen" [] []
       5: (empty)
-      6: TOGI_PARAMETERS@184..194
-        0: L_PAREN@184..185 "(" [] []
-        1: TOGI_PARAMETER_LIST@185..192
-          0: TOGI_PARAMETER@185..192
-            0: TOGI_NAME@185..192
-              0: IDENT@185..192 "jsArray" [] []
+      6: TOGI_PARAMETERS@255..263
+        0: L_PAREN@255..256 "(" [] []
+        1: TOGI_PARAMETER_LIST@256..261
+          0: TOGI_PARAMETER@256..261
+            0: TOGI_NAME@256..261
+              0: IDENT@256..261 "value" [] []
             1: (empty)
-        2: R_PAREN@192..194 ")" [] [Whitespace(" ")]
+        2: R_PAREN@261..263 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
       9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@194..246
-        0: L_CURLY@194..195 "{" [] []
-        1: TOGI_STATEMENT_LIST@195..244
-          0: TOGI_EXPRESSION_STATEMENT@195..240
-            0: TOGI_UNSAFE_EXPRESSION@195..240
-              0: UNSAFE_KW@195..205 "unsafe" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
-              1: TOGI_BLOCK_EXPRESSION@205..240
-                0: L_CURLY@205..207 "{" [] [Whitespace(" ")]
-                1: TOGI_STATEMENT_LIST@207..239
-                  0: TOGI_EXPRESSION_STATEMENT@207..239
-                    0: TOGI_CALL_EXPRESSION@207..239
-                      0: TOGI_PATH_EXPRESSION@207..229
-                        0: TOGI_PATH_SEGMENT_LIST@207..229
-                          0: TOGI_NAME@207..212
-                            0: IDENT@207..212 "Array" [] []
-                          1: COLON2@212..214 "::" [] []
-                          2: TOGI_NAME@214..229
-                            0: IDENT@214..229 "fromJsUnchecked" [] []
+      10: TOGI_EXPRESSION_BODY@263..288
+        0: EQ@263..265 "=" [] [Whitespace(" ")]
+        1: TOGI_UNSAFE_EXPRESSION@265..288
+          0: UNSAFE_KW@265..272 "unsafe" [] [Whitespace(" ")]
+          1: TOGI_BLOCK_EXPRESSION@272..288
+            0: L_CURLY@272..274 "{" [] [Whitespace(" ")]
+            1: TOGI_STATEMENT_LIST@274..287
+              0: TOGI_EXPRESSION_STATEMENT@274..287
+                0: TOGI_CAST_EXPRESSION@274..287
+                  0: TOGI_PATH_EXPRESSION@274..280
+                    0: TOGI_PATH_SEGMENT_LIST@274..280
+                      0: TOGI_NAME@274..280
+                        0: IDENT@274..280 "value" [] [Whitespace(" ")]
+                    1: (empty)
+                  1: AS_KW@280..283 "as" [] [Whitespace(" ")]
+                  2: TOGI_REFERENCE_TYPE@283..287
+                    0: TOGI_TYPE_NAME_LIST@283..287
+                      0: TOGI_NAME@283..287
+                        0: IDENT@283..287 "Int" [] [Whitespace(" ")]
+                    1: (empty)
+            2: R_CURLY@287..288 "}" [] []
+    3: TOGI_FN_DECLARATION@288..360
+      0: (empty)
+      1: (empty)
+      2: FN_KW@288..293 "fn" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@293..298
+        0: IDENT@293..298 "touch" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@298..308
+        0: L_PAREN@298..299 "(" [] []
+        1: TOGI_PARAMETER_LIST@299..306
+          0: TOGI_PARAMETER@299..306
+            0: TOGI_NAME@299..306
+              0: IDENT@299..306 "jsArray" [] []
+            1: (empty)
+        2: R_PAREN@306..308 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_BLOCK_EXPRESSION@308..360
+        0: L_CURLY@308..309 "{" [] []
+        1: TOGI_STATEMENT_LIST@309..358
+          0: TOGI_EXPRESSION_STATEMENT@309..354
+            0: TOGI_UNSAFE_EXPRESSION@309..354
+              0: UNSAFE_KW@309..319 "unsafe" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+              1: TOGI_BLOCK_EXPRESSION@319..354
+                0: L_CURLY@319..321 "{" [] [Whitespace(" ")]
+                1: TOGI_STATEMENT_LIST@321..353
+                  0: TOGI_EXPRESSION_STATEMENT@321..353
+                    0: TOGI_CALL_EXPRESSION@321..353
+                      0: TOGI_PATH_EXPRESSION@321..343
+                        0: TOGI_PATH_SEGMENT_LIST@321..343
+                          0: TOGI_NAME@321..326
+                            0: IDENT@321..326 "Array" [] []
+                          1: COLON2@326..328 "::" [] []
+                          2: TOGI_NAME@328..343
+                            0: IDENT@328..343 "fromJsUnchecked" [] []
                         1: (empty)
-                      1: TOGI_CALL_ARGUMENTS@229..239
-                        0: L_PAREN@229..230 "(" [] []
-                        1: TOGI_ARGUMENT_LIST@230..237
-                          0: TOGI_PATH_EXPRESSION@230..237
-                            0: TOGI_PATH_SEGMENT_LIST@230..237
-                              0: TOGI_NAME@230..237
-                                0: IDENT@230..237 "jsArray" [] []
+                      1: TOGI_CALL_ARGUMENTS@343..353
+                        0: L_PAREN@343..344 "(" [] []
+                        1: TOGI_ARGUMENT_LIST@344..351
+                          0: TOGI_PATH_EXPRESSION@344..351
+                            0: TOGI_PATH_SEGMENT_LIST@344..351
+                              0: TOGI_NAME@344..351
+                                0: IDENT@344..351 "jsArray" [] []
                             1: (empty)
-                        2: R_PAREN@237..239 ")" [] [Whitespace(" ")]
-                2: R_CURLY@239..240 "}" [] []
-          1: TOGI_EXPRESSION_STATEMENT@240..244
-            0: TOGI_NUMBER_LITERAL_EXPRESSION@240..244
-              0: TOGI_NUMBER_LITERAL@240..244 "0" [Newline("\n"), Whitespace("  ")] []
-        2: R_CURLY@244..246 "}" [Newline("\n")] []
-  2: EOF@246..247 "" [Newline("\n")] []
+                        2: R_PAREN@351..353 ")" [] [Whitespace(" ")]
+                2: R_CURLY@353..354 "}" [] []
+          1: TOGI_EXPRESSION_STATEMENT@354..358
+            0: TOGI_NUMBER_LITERAL_EXPRESSION@354..358
+              0: TOGI_NUMBER_LITERAL@354..358 "0" [Newline("\n"), Whitespace("  ")] []
+        2: R_CURLY@358..360 "}" [Newline("\n")] []
+  2: EOF@360..361 "" [Newline("\n")] []

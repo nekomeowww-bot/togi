@@ -50,6 +50,9 @@ pub const IMPORT_CYCLE_CODE: &str = "togi/import-cycle";
 /// The code of a relative `.tg` specifier naming no file in the package.
 pub const UNRESOLVED_MODULE_CODE: &str = "togi/unresolved-module";
 
+/// The code of an or-pattern whose alternatives bind different names.
+pub const OR_PATTERN_CODE: &str = "togi/or-pattern";
+
 /// A second location a diagnostic points at, e.g. "first defined here" for a
 /// duplicate item. Rendered (by [`Diagnostic::render`]) as a log line plus a
 /// code frame under the main frame.

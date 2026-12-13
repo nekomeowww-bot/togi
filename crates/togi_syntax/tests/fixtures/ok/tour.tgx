@@ -130,8 +130,8 @@ effect Abort {
 // An effect alias names a whole row once, instead of repeating it (ADR-0007).
 export effect App = Async + Js + Log
 
-// Rows are comma-separated; `+` appears only in effect aliases (ADR-0007).
-export fn checkout(items: Array<Item>) -> Order with Abort, Log {
+// Rows join effects with `+`, as aliases do (ADR-0007).
+export fn checkout(items: Array<Item>) -> Order with Abort + Log {
   if items.length == 0 {
     abort('empty cart')
   }
@@ -189,7 +189,7 @@ export fn loadUser(id: Int) -> Result<User, LoadError> with Api {
 
 // Concurrency is an ordinary handled effect: `spawn`, `all` and `race` are
 // operations of `Task`, not of the native `Async` effect (ADR-0030).
-export fn loadAll(ids: Array<Int>) -> Array<Result<User, LoadError>> with Api, Task =
+export fn loadAll(ids: Array<Int>) -> Array<Result<User, LoadError>> with Api + Task =
   allMap(ids, loadUser)
 
 // ── React ────────────────────────────────────────────────────────────────────

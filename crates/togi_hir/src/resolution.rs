@@ -18,6 +18,7 @@ use togi_db::{
   EXPORT_STAR_CLASH_CODE,
   IMPORT_CYCLE_CODE,
   MISSING_EXPORT_CODE,
+  OR_PATTERN_CODE,
   Package,
   SourceFile,
   TAG_FIELD_CLASH_CODE,
@@ -28,6 +29,7 @@ use togi_db::{
 use togi_syntax::{Fix, TextEdit, TextRange, TextSize};
 
 use crate::{
+  ArrayPatternElement,
   Body,
   BodySourceMap,
   CallArg,
@@ -47,6 +49,7 @@ use crate::{
   PathVariantField,
   Pattern,
   PatternId,
+  RecordField,
   ResolvedBody,
   ResolvedExpr,
   ResolvedPattern,
@@ -1735,6 +1738,57 @@ impl Resolver<'_> {
         for element in elements {
           self.bind_pattern(element, test);
         },
+      Some(Pattern::Array(elements)) =>
+        for element in elements {
+          match element {
+            ArrayPatternElement::Pattern(pattern) | ArrayPatternElement::Rest(Some(pattern)) =>
+              self.bind_pattern(pattern, test),
+            ArrayPatternElement::Rest(None) => {},
+          }
+        },
+      Some(Pattern::Or(alternatives)) => {
+        let range = self.pattern_range(pattern);
+        let mut expected: Option<BTreeSet<String>> = None;
+        for alternative in &alternatives {
+          self.bind_pattern(*alternative, test);
+          let classified: BTreeMap<PatternId, ResolvedPattern> =
+            self.patterns.iter().cloned().collect();
+          let binds: BTreeSet<String> = pattern_binds(self.body, *alternative, &classified)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+          match &expected {
+            None => expected = Some(binds),
+            Some(first) if *first != binds => {
+              let list = |names: &BTreeSet<String>| {
+                if names.is_empty() {
+                  "nothing".to_owned()
+                } else {
+                  names
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+                }
+              };
+              self.diagnostics.push(Diagnostic::new(
+                OR_PATTERN_CODE,
+                format!(
+                  "or-pattern alternatives must bind the same names (the first binds {}; this one binds {})",
+                  list(first),
+                  list(&binds)
+                ),
+                range,
+              ));
+            },
+            Some(_) => {},
+          }
+        }
+      },
+      Some(Pattern::Range { start, end, .. }) => {
+        self.bind_pattern(start, test);
+        self.bind_pattern(end, test);
+      },
       Some(Pattern::Record { fields, .. }) =>
         for field in fields {
           self.bind_pattern(field.pattern, test);
@@ -1930,7 +1984,7 @@ impl Resolver<'_> {
             let iterable = *iterable;
             self.expr(iterable);
           },
-          ForIterable::Range { start, end } => {
+          ForIterable::Range { start, end, .. } => {
             let start = *start;
             let end = *end;
             self.expr(start);
@@ -2041,9 +2095,7 @@ impl Resolver<'_> {
         return_type,
         body,
       } => {
-        let params = params.clone();
-        let return_type = *return_type;
-        let body = *body;
+        let (params, return_type, body) = (params.clone(), *return_type, *body);
         self.closure_expr(&params, return_type, body);
       },
       Expr::Block { statements, tail } => {
@@ -2063,14 +2115,14 @@ impl Resolver<'_> {
         self.expr_each(&elements);
       },
       Expr::Record { fields } => {
-        let values: Vec<ExprId> = fields.iter().map(|field| field.value).collect();
+        let values: Vec<ExprId> = fields.iter().map(RecordField::value).collect();
         self.expr_each(&values);
       },
       Expr::Template { exprs, .. } => {
         let exprs = exprs.clone();
         self.expr_each(&exprs);
       },
-      Expr::Range { start, end } => {
+      Expr::Range { start, end, .. } => {
         self.pair_expr(*start, *end);
       },
       Expr::Index { object, index } => {
@@ -2080,13 +2132,15 @@ impl Resolver<'_> {
         let body = *body;
         self.expr(body);
       },
-      Expr::Try(argument) | Expr::Propagate(argument) | Expr::Await(argument) => {
+      Expr::Try(argument)
+      | Expr::Propagate(argument)
+      | Expr::Await(argument)
+      | Expr::Spread(argument) => {
         let argument = *argument;
         self.expr(argument);
       },
       Expr::Match { subject, arms } => {
-        let subject = *subject;
-        let arms = arms.clone();
+        let (subject, arms) = (*subject, arms.clone());
         self.match_expr(subject, &arms);
       },
       Expr::If {
@@ -2094,9 +2148,7 @@ impl Resolver<'_> {
         then_branch,
         else_branch,
       } => {
-        let condition = *condition;
-        let then_branch = *then_branch;
-        let else_branch = *else_branch;
+        let (condition, then_branch, else_branch) = (*condition, *then_branch, *else_branch);
         self.if_expr(condition, then_branch, else_branch);
       },
       Expr::BooleanLiteral(_)
@@ -2132,7 +2184,7 @@ impl Resolver<'_> {
     let is_ctor = self.ctor_exprs.contains(&callee);
     for arg in args {
       match arg {
-        CallArg::Positional(value) | CallArg::Named { value, .. } => {
+        CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } => {
           let value = *value;
           self.expr(value);
           if matches!(arg, CallArg::Named { .. }) && !is_ctor {
@@ -2288,6 +2340,27 @@ fn pattern_binds(
         for element in elements {
           go(body, element, classified, out, depth + 1);
         }
+      },
+      Some(Pattern::Array(elements)) => {
+        let elements = elements.clone();
+        for element in elements {
+          match element {
+            ArrayPatternElement::Pattern(pattern) | ArrayPatternElement::Rest(Some(pattern)) =>
+              go(body, pattern, classified, out, depth + 1),
+            ArrayPatternElement::Rest(None) => {},
+          }
+        }
+      },
+      // Every alternative binds the same names (checked in `bind_pattern`),
+      // so the first alternative's bindings are the pattern's bindings.
+      Some(Pattern::Or(alternatives)) =>
+        if let Some(first) = alternatives.first().copied() {
+          go(body, first, classified, out, depth + 1);
+        },
+      Some(Pattern::Range { start, end, .. }) => {
+        let (start, end) = (*start, *end);
+        go(body, start, classified, out, depth + 1);
+        go(body, end, classified, out, depth + 1);
       },
       Some(Pattern::Record { fields, .. }) => {
         let fields = fields.clone();

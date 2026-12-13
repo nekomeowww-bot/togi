@@ -106,6 +106,8 @@ enum RawToken {
   Dot2,
   #[token("...")]
   Dot3,
+  #[token("..=")]
+  Dot2Eq,
   #[token("=")]
   Eq,
   #[token("==")]
@@ -214,6 +216,7 @@ const fn kind_of(raw: RawToken) -> TogiSyntaxKind {
     RawToken::Dot => DOT,
     RawToken::Dot2 => DOT2,
     RawToken::Dot3 => DOT3,
+    RawToken::Dot2Eq => DOT2EQ,
     RawToken::Eq => EQ,
     RawToken::Eq2 => EQ2,
     RawToken::Neq => NEQ,
@@ -318,14 +321,33 @@ fn scan_double_quoted_chunk(source: &str, from: usize) -> (usize, ChunkEnd) {
 
 /// Scans string text from `from` (just after `'` or after the `}` closing an
 /// interpolation) and returns where the chunk ends, including its terminator.
-fn scan_string_chunk(source: &str, from: usize) -> (usize, ChunkEnd) {
-  let mut chars = source[from ..].char_indices();
+/// Escapes follow ADR-0008: `\u{…}` is a unicode escape (never an
+/// interpolation opener), an unknown alphanumeric escape is an error, and
+/// `\{` stays a literal brace.
+fn scan_string_chunk(
+  source: &str,
+  from: usize,
+  diagnostics: &mut Vec<ParseDiagnostic>,
+) -> (usize, ChunkEnd) {
+  let mut chars = source[from ..].char_indices().peekable();
   while let Some((index, character)) = chars.next() {
     match character {
       '\\' => match chars.next() {
         Some((_, '\r' | '\n' | '\u{2028}' | '\u{2029}')) | None =>
           return (from + index + 1, ChunkEnd::Unterminated),
-        Some(_) => {},
+        Some((escaped_at, escaped)) => {
+          if scan_escape(
+            source,
+            from,
+            index,
+            escaped_at,
+            escaped,
+            &mut chars,
+            diagnostics,
+          ) {
+            return (from + index + 1, ChunkEnd::Unterminated);
+          }
+        },
       },
       '\'' => return (from + index + 1, ChunkEnd::Quote),
       '{' => return (from + index + 1, ChunkEnd::Brace),
@@ -334,6 +356,113 @@ fn scan_string_chunk(source: &str, from: usize) -> (usize, ChunkEnd) {
     }
   }
   (source.len(), ChunkEnd::Unterminated)
+}
+
+/// Validates one escape in a single-quoted string chunk (the backslash at
+/// `index` and the escaped character at `escaped_at` are already consumed):
+/// `\u{…}` / `\uNNNN` and `\xNN` must be well-formed, an unknown
+/// alphanumeric escape is an error, and punctuation escapes (`\'`, `\\`,
+/// `\{`, …) pass through. Returns whether the chunk ended unterminated
+/// (a line break inside a `\u{…}` escape).
+fn scan_escape(
+  source: &str,
+  from: usize,
+  index: usize,
+  escaped_at: usize,
+  escaped: char,
+  chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+  diagnostics: &mut Vec<ParseDiagnostic>,
+) -> bool {
+  let invalid_unicode = |diagnostics: &mut Vec<ParseDiagnostic>, end: usize| {
+    diagnostics.push(
+      ParseDiagnostic::new(
+        "invalid unicode escape in a string",
+        text_range(from + index, end),
+      )
+      .with_hint("write `\\u{41}` with hexadecimal digits for a unicode code point"),
+    );
+  };
+  match escaped {
+    'u' if chars.peek().is_some_and(|(_, next)| *next == '{') => {
+      chars.next();
+      let mut hex = String::new();
+      let mut closed = false;
+      let mut end = from + escaped_at + 1;
+      for (at, digit) in chars.by_ref() {
+        end = from + at + digit.len_utf8();
+        if digit == '}' {
+          closed = true;
+          break;
+        }
+        if digit == '\r' || digit == '\n' || digit == '\u{2028}' || digit == '\u{2029}' {
+          return true;
+        }
+        hex.push(digit);
+      }
+      let valid = closed
+        && !hex.is_empty()
+        && u32::from_str_radix(&hex, 16).is_ok_and(|value| char::from_u32(value).is_some());
+      if !valid {
+        invalid_unicode(diagnostics, end);
+      }
+      false
+    },
+    'u' => {
+      let mut digits = 0_usize;
+      while digits < 4
+        && chars
+          .peek()
+          .is_some_and(|(_, next)| next.is_ascii_hexdigit())
+      {
+        chars.next();
+        digits += 1;
+      }
+      if digits != 4 {
+        let end = chars.peek().map_or(source.len(), |(at, _)| from + at);
+        invalid_unicode(diagnostics, end);
+      }
+      false
+    },
+    'x' => {
+      let mut digits = 0_usize;
+      while digits < 2
+        && chars
+          .peek()
+          .is_some_and(|(_, next)| next.is_ascii_hexdigit())
+      {
+        chars.next();
+        digits += 1;
+      }
+      if digits != 2 {
+        let end = chars.peek().map_or(source.len(), |(at, _)| from + at);
+        diagnostics.push(
+          ParseDiagnostic::new(
+            "invalid hex escape in a string",
+            text_range(from + index, end),
+          )
+          .with_hint("write `\\x41` with two hexadecimal digits"),
+        );
+      }
+      false
+    },
+    escaped
+      if escaped.is_ascii_alphanumeric()
+        && !matches!(escaped, 'n' | 'r' | 't' | '0' | 'b' | 'f' | 'v') =>
+    {
+      diagnostics.push(
+        ParseDiagnostic::new(
+          format!("unknown escape `\\{escaped}` in a string"),
+          text_range(from + index, from + escaped_at + escaped.len_utf8()),
+        )
+        .with_hint(
+          "write `\\\\` for a literal backslash, then the character; known escapes are \
+           `\\n`, `\\t`, `\\'`, `\\xNN`, `\\u{…}` and `\\{`",
+        ),
+      );
+      false
+    },
+    _ => false,
+  }
 }
 
 /// An interpolation that is open: the `{`s nested in it and where its string
@@ -377,7 +506,7 @@ impl Strings {
     after: usize,
     diagnostics: &mut Vec<ParseDiagnostic>,
   ) -> (TogiSyntaxKind, usize) {
-    let (end, how) = scan_string_chunk(source, after);
+    let (end, how) = scan_string_chunk(source, after, diagnostics);
     let kind = match how {
       ChunkEnd::Quote => TOGI_STRING_LITERAL,
       ChunkEnd::Brace => {
@@ -465,7 +594,7 @@ impl Strings {
     let (end, how) = if backtick {
       scan_backtick_chunk(source, after)
     } else {
-      scan_string_chunk(source, after)
+      scan_string_chunk(source, after, diagnostics)
     };
     if how == ChunkEnd::Brace {
       return (TOGI_STRING_MIDDLE, end);
@@ -803,6 +932,41 @@ mod tests {
       EOF
     ]);
     assert_eq!(kinds(r"'a \{b} c'"), [TOGI_STRING_LITERAL, EOF]);
+  }
+
+  #[test]
+  fn unicode_escapes_are_not_interpolations() {
+    // `\u{41}` is one string literal, never a `\u` plus an interpolation.
+    assert_eq!(kinds(r"'\u{41}'"), [TOGI_STRING_LITERAL, EOF]);
+    assert_eq!(kinds(r"'a\u{1F600}b{x}c'"), [
+      TOGI_STRING_HEAD,
+      IDENT,
+      TOGI_STRING_TAIL,
+      EOF
+    ]);
+  }
+
+  #[test]
+  fn unknown_escapes_are_errors() {
+    for source in [r"'\d'", r"'\q'", r"'a{x}\d'"] {
+      let (_, diagnostics) = tokenize(source);
+      assert_eq!(diagnostics.len(), 1, "{source}");
+      assert!(
+        format!("{:?}", diagnostics[0].message).contains("unknown escape"),
+        "{source}: {}",
+        diagnostics[0].message
+      );
+    }
+    for source in [r"'\n\t\'\\\{A'", r"'\x41'", r"'A'"] {
+      let (_, diagnostics) = tokenize(source);
+      assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+    }
+    let (_, diagnostics) = tokenize(r"'\u{110000}'");
+    assert_eq!(
+      diagnostics.len(),
+      1,
+      "an out-of-range code point is an error"
+    );
   }
 
   #[test]

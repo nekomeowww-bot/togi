@@ -102,6 +102,7 @@ impl TogiSyntaxKind {
         | Self::CLASS_KW
         | Self::IMPL_KW
         | Self::AS_KW
+        | Self::DO_KW
     )
   }
 }

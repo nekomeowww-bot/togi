@@ -22,6 +22,48 @@ pub fn togi_array_expression(
     ],
   ))
 }
+pub fn togi_array_pattern(
+  l_brack_token: SyntaxToken,
+  elements: TogiArrayPatternElementList,
+  r_brack_token: SyntaxToken,
+) -> TogiArrayPattern {
+  TogiArrayPattern::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_ARRAY_PATTERN,
+    [
+      Some(SyntaxElement::Token(l_brack_token)),
+      Some(SyntaxElement::Node(elements.into_syntax())),
+      Some(SyntaxElement::Token(r_brack_token)),
+    ],
+  ))
+}
+pub fn togi_array_rest_pattern(dot2_token: SyntaxToken) -> TogiArrayRestPatternBuilder {
+  TogiArrayRestPatternBuilder {
+    dot2_token,
+    pattern: None,
+  }
+}
+pub struct TogiArrayRestPatternBuilder {
+  dot2_token: SyntaxToken,
+  pattern: Option<AnyTogiPattern>,
+}
+impl TogiArrayRestPatternBuilder {
+  pub fn with_pattern(mut self, pattern: AnyTogiPattern) -> Self {
+    self.pattern = Some(pattern);
+    self
+  }
+
+  pub fn build(self) -> TogiArrayRestPattern {
+    TogiArrayRestPattern::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_ARRAY_REST_PATTERN,
+      [
+        Some(SyntaxElement::Token(self.dot2_token)),
+        self
+          .pattern
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+      ],
+    ))
+  }
+}
 pub fn togi_assignment_statement(
   target: AnyTogiExpression,
   operator_token: SyntaxToken,
@@ -91,14 +133,14 @@ pub fn togi_attribute_arguments(
 }
 pub fn togi_attribute_assignment(
   name: TogiName,
-  eq_token: SyntaxToken,
+  colon_token: SyntaxToken,
   value: AnyTogiExpression,
 ) -> TogiAttributeAssignment {
   TogiAttributeAssignment::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_ATTRIBUTE_ASSIGNMENT,
     [
       Some(SyntaxElement::Node(name.into_syntax())),
-      Some(SyntaxElement::Token(eq_token)),
+      Some(SyntaxElement::Token(colon_token)),
       Some(SyntaxElement::Node(value.into_syntax())),
     ],
   ))
@@ -188,6 +230,20 @@ pub fn togi_call_expression(
     ],
   ))
 }
+pub fn togi_cast_expression(
+  argument: AnyTogiExpression,
+  as_token: SyntaxToken,
+  ty: AnyTogiType,
+) -> TogiCastExpression {
+  TogiCastExpression::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_CAST_EXPRESSION,
+    [
+      Some(SyntaxElement::Node(argument.into_syntax())),
+      Some(SyntaxElement::Token(as_token)),
+      Some(SyntaxElement::Node(ty.into_syntax())),
+    ],
+  ))
+}
 pub fn togi_closure_expression(
   fn_token: SyntaxToken,
   parameters: TogiParameters,
@@ -256,6 +312,15 @@ pub fn togi_contract_clauses(items: TogiContractClauseList) -> TogiContractClaus
   TogiContractClauses::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_CONTRACT_CLAUSES,
     [Some(SyntaxElement::Node(items.into_syntax()))],
+  ))
+}
+pub fn togi_do_expression(do_token: SyntaxToken, body: TogiBlockExpression) -> TogiDoExpression {
+  TogiDoExpression::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_DO_EXPRESSION,
+    [
+      Some(SyntaxElement::Token(do_token)),
+      Some(SyntaxElement::Node(body.into_syntax())),
+    ],
   ))
 }
 pub fn togi_effect(name: TogiName) -> TogiEffect {
@@ -443,13 +508,7 @@ impl TogiEffectFnOperationBuilder {
     ))
   }
 }
-pub fn togi_effect_list(items: TogiNamedEffectList) -> TogiEffectList {
-  TogiEffectList::unwrap_cast(SyntaxNode::new_detached(
-    TogiSyntaxKind::TOGI_EFFECT_LIST,
-    [Some(SyntaxElement::Node(items.into_syntax()))],
-  ))
-}
-pub fn togi_effect_row(with_token: SyntaxToken, effects: TogiEffectList) -> TogiEffectRow {
+pub fn togi_effect_row(with_token: SyntaxToken, effects: AnyTogiEffectTerm) -> TogiEffectRow {
   TogiEffectRow::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_EFFECT_ROW, [
     Some(SyntaxElement::Token(with_token)),
     Some(SyntaxElement::Node(effects.into_syntax())),
@@ -1900,6 +1959,17 @@ impl TogiOperationClauseBuilder {
     ))
   }
 }
+pub fn togi_or_pattern(
+  left: AnyTogiPattern,
+  pipe_token: SyntaxToken,
+  right: AnyTogiPattern,
+) -> TogiOrPattern {
+  TogiOrPattern::unwrap_cast(SyntaxNode::new_detached(TogiSyntaxKind::TOGI_OR_PATTERN, [
+    Some(SyntaxElement::Node(left.into_syntax())),
+    Some(SyntaxElement::Token(pipe_token)),
+    Some(SyntaxElement::Node(right.into_syntax())),
+  ]))
+}
 pub fn togi_parameter(name: TogiName) -> TogiParameterBuilder {
   TogiParameterBuilder {
     name,
@@ -2072,14 +2142,28 @@ pub fn togi_propagate_expression(
 }
 pub fn togi_range_expression(
   start: AnyTogiExpression,
-  dot2_token: SyntaxToken,
+  operator_token: SyntaxToken,
   end: AnyTogiExpression,
 ) -> TogiRangeExpression {
   TogiRangeExpression::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_RANGE_EXPRESSION,
     [
       Some(SyntaxElement::Node(start.into_syntax())),
-      Some(SyntaxElement::Token(dot2_token)),
+      Some(SyntaxElement::Token(operator_token)),
+      Some(SyntaxElement::Node(end.into_syntax())),
+    ],
+  ))
+}
+pub fn togi_range_pattern(
+  start: AnyTogiPattern,
+  operator_token: SyntaxToken,
+  end: AnyTogiPattern,
+) -> TogiRangePattern {
+  TogiRangePattern::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_RANGE_PATTERN,
+    [
+      Some(SyntaxElement::Node(start.into_syntax())),
+      Some(SyntaxElement::Token(operator_token)),
       Some(SyntaxElement::Node(end.into_syntax())),
     ],
   ))
@@ -2300,6 +2384,18 @@ pub fn togi_shorthand_record_field(name: TogiName) -> TogiShorthandRecordField {
   TogiShorthandRecordField::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_SHORTHAND_RECORD_FIELD,
     [Some(SyntaxElement::Node(name.into_syntax()))],
+  ))
+}
+pub fn togi_spread_expression(
+  dot3_token: SyntaxToken,
+  argument: AnyTogiExpression,
+) -> TogiSpreadExpression {
+  TogiSpreadExpression::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_SPREAD_EXPRESSION,
+    [
+      Some(SyntaxElement::Token(dot3_token)),
+      Some(SyntaxElement::Node(argument.into_syntax())),
+    ],
   ))
 }
 pub fn togi_string_literal_expression(value_token: SyntaxToken) -> TogiStringLiteralExpression {
@@ -2725,6 +2821,27 @@ where
     }),
   ))
 }
+pub fn togi_array_pattern_element_list<I, S>(items: I, separators: S) -> TogiArrayPatternElementList
+where
+  I: IntoIterator<Item = AnyTogiArrayPatternElement>,
+  I::IntoIter: ExactSizeIterator,
+  S: IntoIterator<Item = TogiSyntaxToken>,
+  S::IntoIter: ExactSizeIterator,
+{
+  let mut items = items.into_iter();
+  let mut separators = separators.into_iter();
+  let length = items.len() + separators.len();
+  TogiArrayPatternElementList::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_ARRAY_PATTERN_ELEMENT_LIST,
+    (0 .. length).map(|index| {
+      if index % 2 == 0 {
+        Some(items.next()?.into_syntax().into())
+      } else {
+        Some(separators.next()?.into())
+      }
+    }),
+  ))
+}
 pub fn togi_attribute_argument_list<I, S>(items: I, separators: S) -> TogiAttributeArgumentList
 where
   I: IntoIterator<Item = AnyTogiAttributeArgument>,
@@ -2948,27 +3065,6 @@ where
     items
       .into_iter()
       .map(|item| Some(item.into_syntax().into())),
-  ))
-}
-pub fn togi_named_effect_list<I, S>(items: I, separators: S) -> TogiNamedEffectList
-where
-  I: IntoIterator<Item = TogiEffect>,
-  I::IntoIter: ExactSizeIterator,
-  S: IntoIterator<Item = TogiSyntaxToken>,
-  S::IntoIter: ExactSizeIterator,
-{
-  let mut items = items.into_iter();
-  let mut separators = separators.into_iter();
-  let length = items.len() + separators.len();
-  TogiNamedEffectList::unwrap_cast(SyntaxNode::new_detached(
-    TogiSyntaxKind::TOGI_NAMED_EFFECT_LIST,
-    (0 .. length).map(|index| {
-      if index % 2 == 0 {
-        Some(items.next()?.into_syntax().into())
-      } else {
-        Some(separators.next()?.into())
-      }
-    }),
   ))
 }
 pub fn togi_parameter_list<I, S>(items: I, separators: S) -> TogiParameterList

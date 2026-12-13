@@ -1,0 +1,2 @@
+// An unknown escape is an error (ADR-0008); write `\\d` for a regex digit.
+fn pattern() = '\d+'

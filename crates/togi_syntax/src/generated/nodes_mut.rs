@@ -28,6 +28,47 @@ impl TogiArrayExpression {
     )
   }
 }
+impl TogiArrayPattern {
+  pub fn with_l_brack_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_elements(self, element: TogiArrayPatternElementList) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_r_brack_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+    )
+  }
+}
+impl TogiArrayRestPattern {
+  pub fn with_dot2_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_pattern(self, element: Option<AnyTogiPattern>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      1usize ..= 1usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+}
 impl TogiAssignmentStatement {
   pub fn with_target(self, element: AnyTogiExpression) -> Self {
     Self::unwrap_cast(
@@ -127,7 +168,7 @@ impl TogiAttributeAssignment {
     )
   }
 
-  pub fn with_eq_token(self, element: SyntaxToken) -> Self {
+  pub fn with_colon_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
       self
         .syntax
@@ -287,6 +328,31 @@ impl TogiCallExpression {
     )
   }
 }
+impl TogiCastExpression {
+  pub fn with_argument(self, element: AnyTogiExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_as_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_ty(self, element: AnyTogiType) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
 impl TogiClosureExpression {
   pub fn with_fn_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
@@ -348,6 +414,23 @@ impl TogiContractClauses {
       self
         .syntax
         .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiDoExpression {
+  pub fn with_do_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_body(self, element: TogiBlockExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
     )
   }
 }
@@ -526,15 +609,6 @@ impl TogiEffectFnOperation {
     ))
   }
 }
-impl TogiEffectList {
-  pub fn with_items(self, element: TogiNamedEffectList) -> Self {
-    Self::unwrap_cast(
-      self
-        .syntax
-        .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
-    )
-  }
-}
 impl TogiEffectRow {
   pub fn with_with_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
@@ -544,7 +618,7 @@ impl TogiEffectRow {
     )
   }
 
-  pub fn with_effects(self, element: TogiEffectList) -> Self {
+  pub fn with_effects(self, element: AnyTogiEffectTerm) -> Self {
     Self::unwrap_cast(
       self
         .syntax
@@ -2134,6 +2208,31 @@ impl TogiOperationClause {
     ))
   }
 }
+impl TogiOrPattern {
+  pub fn with_left(self, element: AnyTogiPattern) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_pipe_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_right(self, element: AnyTogiPattern) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
 impl TogiParameter {
   pub fn with_name(self, element: TogiName) -> Self {
     Self::unwrap_cast(
@@ -2348,7 +2447,7 @@ impl TogiRangeExpression {
     )
   }
 
-  pub fn with_dot2_token(self, element: SyntaxToken) -> Self {
+  pub fn with_operator_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
       self
         .syntax
@@ -2357,6 +2456,31 @@ impl TogiRangeExpression {
   }
 
   pub fn with_end(self, element: AnyTogiExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiRangePattern {
+  pub fn with_start(self, element: AnyTogiPattern) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_operator_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_end(self, element: AnyTogiPattern) -> Self {
     Self::unwrap_cast(
       self
         .syntax
@@ -2644,6 +2768,23 @@ impl TogiShorthandRecordField {
       self
         .syntax
         .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiSpreadExpression {
+  pub fn with_dot3_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_argument(self, element: AnyTogiExpression) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
     )
   }
 }

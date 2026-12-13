@@ -734,12 +734,15 @@ pub enum Statement {
 pub enum ForIterable {
   /// An arbitrary iterable expression.
   Expr(ExprId),
-  /// `start..end`: a counting loop (ADR-0008); both bounds are expressions.
+  /// `start..end` / `start..=end`: a counting loop (ADR-0008); both bounds
+  /// are expressions.
   Range {
     /// The inclusive start bound.
     start: ExprId,
-    /// The exclusive end bound.
+    /// The end bound (exclusive for `..`, inclusive for `..=`).
     end: ExprId,
+    /// Whether the end bound is included (`..=`).
+    inclusive: bool,
   },
 }
 
@@ -792,6 +795,29 @@ pub enum Pattern {
     /// The sub-patterns, in order.
     Vec<PatternId>,
   ),
+  /// `[a, b]`, `[first, ..rest]`: elements destructure by index, a `..rest`
+  /// element takes the slice between the elements around it.
+  Array(
+    /// The elements, in order.
+    Vec<ArrayPatternElement>,
+  ),
+  /// `p | q`: matches when any alternative matches; every alternative must
+  /// bind the same names (checked by resolution).
+  Or(
+    /// The alternatives, in order.
+    Vec<PatternId>,
+  ),
+  /// `1..5` / `1..=5`: literal range endpoints (resolution/codegen treat
+  /// non-literal endpoints as always-matching bounds, a case the parser
+  /// already diagnoses).
+  Range {
+    /// The start endpoint pattern.
+    start: PatternId,
+    /// The end endpoint pattern.
+    end: PatternId,
+    /// Whether the end is included (`..=`).
+    inclusive: bool,
+  },
   /// `{ name, key: renamed, .. }`: fields destructure by key.
   Record {
     /// The field patterns, in order (`..` is not a field).
@@ -820,6 +846,22 @@ pub enum Pattern {
     /// What kind of pattern it is, e.g. `variant patterns`.
     message: String,
   },
+}
+
+/// One element of an array pattern.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ArrayPatternElement {
+  /// A plain element pattern.
+  Pattern(
+    /// The sub-pattern.
+    PatternId,
+  ),
+  /// A `..rest` element (the pattern is `None` for a bare `..`): takes the
+  /// slice between the elements before and after it.
+  Rest(
+    /// The rest target pattern, if one was written.
+    Option<PatternId>,
+  ),
 }
 
 /// One written field of a [`Pattern::PathVariant`], before resolution.
@@ -912,6 +954,8 @@ pub struct ConstructorTarget {
 pub enum CallArg {
   /// A positional argument.
   Positional(ExprId),
+  /// A spread argument (`f(...args)`).
+  Spread(ExprId),
   /// A named argument (`radius: 1`).
   Named {
     /// The field name.
@@ -984,14 +1028,33 @@ pub enum UnaryOp {
   Not,
 }
 
-/// One field of a record expression.
+/// One member of a record expression.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RecordField {
-  /// The field key (decoded, e.g. `Content-Type`).
-  pub key: String,
-  /// The field's value expression (a shorthand `{ name }` lowers to a
-  /// [`Expr::Name`] of the same name).
-  pub value: ExprId,
+pub enum RecordField {
+  /// A `key: value` or shorthand field.
+  Field {
+    /// The field key (decoded, e.g. `Content-Type`).
+    key: String,
+    /// The field's value expression (a shorthand `{ name }` lowers to a
+    /// [`Expr::Name`] of the same name).
+    value: ExprId,
+  },
+  /// A `...base` spread member; later members override its fields.
+  Spread(
+    /// The spread argument expression.
+    ExprId,
+  ),
+}
+
+impl RecordField {
+  /// The expression this member evaluates (its value, or its spread
+  /// argument).
+  #[must_use]
+  pub const fn value(&self) -> ExprId {
+    match self {
+      Self::Field { value, .. } | Self::Spread(value) => *value,
+    }
+  }
 }
 
 /// One arm of a [`Expr::Match`].
@@ -1083,14 +1146,23 @@ pub enum Expr {
     /// The receiving expression (usually a call).
     right: ExprId,
   },
-  /// `start..end`. Only `for` loops lower ranges (to a counting loop);
-  /// a range anywhere else is unsupported at lowering time.
+  /// `start..end` / `start..=end`. Only `for` loops lower ranges (to a
+  /// counting loop); a range anywhere else is unsupported at lowering time.
   Range {
     /// The inclusive start bound.
     start: ExprId,
-    /// The exclusive end bound.
+    /// The end bound (exclusive for `..`, inclusive for `..=`).
     end: ExprId,
+    /// Whether the end bound is included (`..=`).
+    inclusive: bool,
   },
+  /// `...base`: only meaningful as an array element, where it becomes a
+  /// JavaScript spread element; call and record spreads have their own
+  /// forms ([`CallArg::Spread`], [`RecordField::Spread`]).
+  Spread(
+    /// The spread argument expression.
+    ExprId,
+  ),
   /// `new callee(args…)`.
   New {
     /// The constructor expression.

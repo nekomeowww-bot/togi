@@ -1,0 +1,41 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "// An unknown escape is an error (ADR-0008); write `\\\\d` for a regex digit.\nfn pattern() = '\\d+'\n"
+input_file: crates/togi_syntax/tests/fixtures/err/unknown_string_escape.tg
+---
+0: TOGI_MODULE@0..97
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..96
+    0: TOGI_FN_DECLARATION@0..96
+      0: (empty)
+      1: (empty)
+      2: FN_KW@0..79 "fn" [Comments("// An unknown escape  ..."), Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@79..86
+        0: IDENT@79..86 "pattern" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@86..89
+        0: L_PAREN@86..87 "(" [] []
+        1: TOGI_PARAMETER_LIST@87..87
+        2: R_PAREN@87..89 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@89..96
+        0: EQ@89..91 "=" [] [Whitespace(" ")]
+        1: TOGI_STRING_LITERAL_EXPRESSION@91..96
+          0: TOGI_STRING_LITERAL@91..96 "'\\d+'" [] []
+  2: EOF@96..97 "" [Newline("\n")] []
+
+## Diagnostics
+
+unknown_string_escape.tg:2:17 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × unknown escape `\d` in a string
+  
+    1 │ // An unknown escape is an error (ADR-0008); write `\\d` for a regex digit.
+  > 2 │ fn pattern() = '\d+'
+      │                 ^^
+    3 │ 
+  
+  i write `\\` for a literal backslash, then the character; known escapes are `\n`, `\t`, `\'`, `\xNN`, `\u{…}` and `\{`
