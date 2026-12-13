@@ -1,0 +1,16 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "--- main.tg\nimport { Shape, area } from './shapes'\n\nlet shapes = [Circle(1), Rect(width: 2, height: 3)]\nconsole.log(shapes.map(area))\n\n--- shapes.tg\nexport enum Shape {\n  Circle(radius: Number),\n  Rect(width: Number, height: Number),\n}\n\nexport fn area(shape: Shape) -> Number = match shape {\n  Circle(radius) => Math.PI * radius * radius\n  Rect(width, height) => width * height\n}\n"
+---
+## main.tg
+
+main.tg:1:29 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/missing-extension: module `./shapes` needs an extension; write `./shapes.tg`
+  
+  > 1 │ import { Shape, area } from './shapes'
+      │                             ^^^^^^^^^^
+    2 │ 
+    3 │ let shapes = [Circle(1), Rect(width: 2, height: 3)]
+  
+  i fix: add the `.tg` extension

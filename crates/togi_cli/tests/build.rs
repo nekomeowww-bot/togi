@@ -214,6 +214,55 @@ fn build_err_package_snapshot() {
 }
 
 #[test]
+fn failed_single_file_build_removes_stale_output() {
+  let dir = root("stale-single");
+  write(&dir, "main.tg", "console.log('ok')\n");
+  let (status, _stdout, stderr) = run(&dir, "main.tg");
+  assert_eq!(status, 0, "first build must succeed: {stderr}");
+  assert!(dir.join("main.js").is_file() && dir.join("main.js.map").is_file());
+
+  write(&dir, "main.tg", "console.log(nope)\n");
+  let (status, _stdout, stderr) = run(&dir, "main.tg");
+  assert_eq!(status, 1, "broken build must exit 1, stderr: {stderr}");
+  assert!(
+    stderr.contains("togi/unresolved-name"),
+    "stderr must name the error, got:\n{stderr}"
+  );
+  assert!(
+    stderr.contains("removed stale output"),
+    "stderr must say the stale output was removed, got:\n{stderr}"
+  );
+  assert!(
+    !dir.join("main.js").exists() && !dir.join("main.js.map").exists(),
+    "stale .js/.js.map must be deleted by the failed build"
+  );
+}
+
+#[test]
+fn failed_package_build_removes_stale_output() {
+  let dir = root("stale-pkg");
+  write(&dir, "src/main.tg", MAIN);
+  write(&dir, "src/math.tg", MATH);
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "first build must succeed: {stderr}");
+  assert!(dir.join("dist/main.js").is_file() && dir.join("dist/math.js").is_file());
+
+  write(&dir, "src/math.tg", "export fn add(a, b) = a + nope\n");
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 1, "broken build must exit 1, stderr: {stderr}");
+  assert!(
+    stderr.contains("removed stale output"),
+    "stderr must say the stale output was removed, got:\n{stderr}"
+  );
+  for stale in ["main.js", "main.js.map", "math.js", "math.js.map"] {
+    assert!(
+      !dir.join("dist").join(stale).exists(),
+      "stale dist/{stale} must be deleted by the failed build"
+    );
+  }
+}
+
+#[test]
 fn build_single_file_resolves_imports() {
   let dir = root("single");
   write(&dir, "main.tg", MAIN);

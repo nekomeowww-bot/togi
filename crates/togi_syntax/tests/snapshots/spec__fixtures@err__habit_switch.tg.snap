@@ -1,0 +1,36 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "switch (x) { case 1: console.log(1) }\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_switch.tg
+---
+0: TOGI_BOGUS@0..38
+  0: TOGI_BOGUS@0..37
+    0: TOGI_BOGUS_STATEMENT@0..37
+      0: IDENT@0..7 "switch" [] [Whitespace(" ")]
+      1: L_PAREN@7..8 "(" [] []
+      2: IDENT@8..9 "x" [] []
+      3: R_PAREN@9..11 ")" [] [Whitespace(" ")]
+      4: L_CURLY@11..13 "{" [] [Whitespace(" ")]
+      5: IDENT@13..18 "case" [] [Whitespace(" ")]
+      6: TOGI_NUMBER_LITERAL@18..19 "1" [] []
+      7: COLON@19..21 ":" [] [Whitespace(" ")]
+      8: IDENT@21..28 "console" [] []
+      9: DOT@28..29 "." [] []
+      10: IDENT@29..32 "log" [] []
+      11: L_PAREN@32..33 "(" [] []
+      12: TOGI_NUMBER_LITERAL@33..34 "1" [] []
+      13: R_PAREN@34..36 ")" [] [Whitespace(" ")]
+      14: R_CURLY@36..37 "}" [] []
+  1: EOF@37..38 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_switch.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-switch: `switch` is not togi syntax
+  
+  > 1 │ switch (x) { case 1: console.log(1) }
+      │ ^^^^^^
+    2 │ 
+  
+  i use `match`: `match x { 1 => 'one', _ => 'other' }`

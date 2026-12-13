@@ -1,0 +1,53 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "let x = 1\nlet y = (x = 2)\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_assignment_expression.tg
+---
+0: TOGI_MODULE@0..26
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..25
+    0: TOGI_LET_STATEMENT@0..9
+      0: LET_KW@0..4 "let" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@4..6
+        0: (empty)
+        1: TOGI_NAME@4..6
+          0: IDENT@4..6 "x" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@6..8 "=" [] [Whitespace(" ")]
+      4: TOGI_NUMBER_LITERAL_EXPRESSION@8..9
+        0: TOGI_NUMBER_LITERAL@8..9 "1" [] []
+      5: (empty)
+    1: TOGI_LET_STATEMENT@9..25
+      0: LET_KW@9..14 "let" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@14..16
+        0: (empty)
+        1: TOGI_NAME@14..16
+          0: IDENT@14..16 "y" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@16..18 "=" [] [Whitespace(" ")]
+      4: TOGI_BOGUS_EXPRESSION@18..25
+        0: L_PAREN@18..19 "(" [] []
+        1: TOGI_PATH_EXPRESSION@19..21
+          0: TOGI_PATH_SEGMENT_LIST@19..21
+            0: TOGI_NAME@19..21
+              0: IDENT@19..21 "x" [] [Whitespace(" ")]
+          1: (empty)
+        2: EQ@21..23 "=" [] [Whitespace(" ")]
+        3: TOGI_NUMBER_LITERAL_EXPRESSION@23..24
+          0: TOGI_NUMBER_LITERAL@23..24 "2" [] []
+        4: R_PAREN@24..25 ")" [] []
+      5: (empty)
+  2: EOF@25..26 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_assignment_expression.tg:2:12 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-assignment-expression: assignment is a statement, not a value
+  
+    1 │ let x = 1
+  > 2 │ let y = (x = 2)
+      │            ^
+    3 │ 
+  
+  i write the assignment as its own statement: `x = …`

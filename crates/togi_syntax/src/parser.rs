@@ -162,6 +162,15 @@ impl<'source> TogiParser<'source> {
     self.source.re_lex_in_context(context)
   }
 
+  /// Re-lexes the current `/` token as one regular-expression token (the
+  /// operand-position habit in `grammar::expression`), returning its range.
+  /// `None` when no closing `/` ends the token on the same line.
+  pub fn re_lex_regex(&mut self) -> Option<TextRange> {
+    self.source.re_lex_regex()
+  }
+
+  // (Cascade suppression happens after the tree is built, in
+  // `crate::parse`.)
   pub fn finish(self) -> Finished {
     let (trivia, lexer_diagnostics) = self.source.finish();
     let (events, parse_diagnostics) = self.context.finish();

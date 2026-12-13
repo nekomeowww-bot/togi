@@ -21,7 +21,7 @@ use biome_rowan::{TextRange, TriviaPieceKind};
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
 )]
-use crate::TogiSyntaxKind::{self, EOF, IDENT, JSX_IDENT, NEWLINE};
+use crate::TogiSyntaxKind::{self, EOF, ERROR_TOKEN, IDENT, JSX_IDENT, NEWLINE};
 use crate::lexer::{LexContext, Lexer, LexerCheckpoint, Token, dashed_name_end};
 
 pub struct TogiTokenSource<'source> {
@@ -161,6 +161,59 @@ impl<'source> TogiTokenSource<'source> {
     };
     self.lexer.set_position(new_end);
     JSX_IDENT
+  }
+
+  /// Re-lexes the current `/` token as one regular-expression token: the
+  /// whole `/…/flags` run (honouring `\` escapes and `[…]` classes) becomes
+  /// a single `ERROR_TOKEN`, so no lexer diagnostic is produced for its
+  /// contents. Returns the token's range, or `None` when the current token
+  /// is not a `/` with a closing `/` on the same line. The parser reports
+  /// the habit diagnostic for the token (ADR-0008).
+  pub fn re_lex_regex(&mut self) -> Option<TextRange> {
+    if self.current.kind != crate::TogiSyntaxKind::SLASH {
+      return None;
+    }
+    let (start, _) = Self::usize_range(self.current.range);
+    let text = &self.source[start ..];
+    let mut escaped = false;
+    let mut in_class = false;
+    let mut closing = None;
+    for (index, character) in text.char_indices().skip(1) {
+      if escaped {
+        escaped = false;
+      } else if character == '\\' {
+        escaped = true;
+      } else if character == '[' {
+        in_class = true;
+      } else if character == ']' {
+        in_class = false;
+      } else if character == '/' && !in_class {
+        closing = Some(index);
+        break;
+      } else if character == '\n' {
+        break;
+      }
+    }
+    let closing = closing?;
+    let mut end = start + closing + 1;
+    for character in text[closing + 1 ..].chars() {
+      if character.is_ascii_alphabetic() {
+        end += character.len_utf8();
+      } else {
+        break;
+      }
+    }
+    self.lexer.rewind(self.current_checkpoint.clone());
+    self.lexer.set_position(end);
+    let range = TextRange::new(
+      biome_rowan::TextSize::try_from(start).expect("sources are smaller than 4 GiB"),
+      biome_rowan::TextSize::try_from(end).expect("sources are smaller than 4 GiB"),
+    );
+    self.current = Token {
+      kind: ERROR_TOKEN,
+      range,
+    };
+    Some(range)
   }
 
   /// Re-lexes the current token in a new lexing context (JSX child text over

@@ -5,25 +5,12 @@ input_file: crates/togi_codegen/tests/fixtures/err/positional_construction.tg
 ---
 positional_construction.tg:3:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi/unnamed-construction: `P` has more than one field, so every argument must be named; write `x: …`
+  × togi/unnamed-construction: `P` has more than one field, so every argument must be named; write `x: …`, `y: …`
   
     1 │ struct P(x: Int, y: Int)
     2 │ 
   > 3 │ console.log(P(1, 2).x)
-      │               ^
+      │               ^^^^
     4 │ 
   
-  i fix: name the argument: `x: …`
-  
-
-positional_construction.tg:3:18 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  × togi/unnamed-construction: `P` has more than one field, so every argument must be named; write `y: …`
-  
-    1 │ struct P(x: Int, y: Int)
-    2 │ 
-  > 3 │ console.log(P(1, 2).x)
-      │                  ^
-    4 │ 
-  
-  i fix: name the argument: `y: …`
+  i fix: name the arguments: `x: …`, `y: …`

@@ -22,7 +22,15 @@ use biome_rowan::TextRange;
 
 pub use self::expression::parse_expression;
 use self::{
-  expression::{literal, parse_if_condition, parse_member_name, parse_throw_habit, starts_operand},
+  expression::{
+    literal,
+    parse_if_condition,
+    parse_member_name,
+    parse_switch_habit,
+    parse_throw_habit,
+    starts_operand,
+    switch_ahead,
+  },
   list::Delimited,
   pattern::parse_pattern,
   types::{parse_field, parse_reference_type, parse_type, parse_type_parameters},
@@ -1138,8 +1146,51 @@ fn parse_parameter(p: &mut TogiParser) -> ParsedSyntax {
   } else {
     parse_name(p).ok();
   }
+  // `a?: Int` is the TypeScript optional-parameter habit (ADR-0008): the
+  // `?` is skipped as trivia and the annotation still parses.
+  if p.at(T![?]) {
+    let range = p.cur_range();
+    p.parse_as_skipped_trivia_tokens(|p| p.bump(T![?]));
+    p.error(
+      p.err_builder("togi has no optional parameters", range)
+        .with_hint(
+          "togi has no optional parameters; take an `Option`: `a: Option<Int>`, \
+         and pass `None` where the argument is absent",
+        ),
+    );
+  }
   if p.at(T![:]) {
     parse_type_annotation(p);
+  }
+  // `b = 2` is the JavaScript/TypeScript default-parameter habit
+  // (ADR-0008): diagnosed at the `=`, and the default value is skipped as
+  // trivia so the parameter list still parses.
+  if p.at(T![=]) {
+    let range = p.cur_range();
+    p.parse_as_skipped_trivia_tokens(|p| {
+      let mut depth = 0_i32;
+      loop {
+        if p.at(EOF) || (depth == 0 && (p.at(T![,]) || p.at(T![')']))) {
+          break;
+        }
+        if matches!(p.cur(), T!['('] | T!['['] | T!['{']) {
+          depth += 1;
+        } else if matches!(p.cur(), T![')'] | T![']'] | T!['}']) {
+          depth -= 1;
+          if depth < 0 {
+            break;
+          }
+        }
+        p.bump_any();
+      }
+    });
+    p.error(
+      p.err_builder("togi has no default parameters", range)
+        .with_hint(
+          "togi has no default parameters; take an `Option` and unwrap it in \
+         the body, or pass the value explicitly",
+        ),
+    );
   }
   Present(m.complete(p, TOGI_PARAMETER))
 }
@@ -1176,13 +1227,35 @@ fn parse_expression_after_eq(p: &mut TogiParser) -> ParsedSyntax {
   }
 }
 
-/// `= expr` or a block.
+/// `= expr` or a block. A block whose contents look like record fields
+/// (`fn f() { x: 1 }`) is the record-body habit (ADR-0008): the `{` starts
+/// a block, and a record body is written `= { x: 1 }`.
 fn parse_function_body(p: &mut TogiParser) {
   match p.cur() {
     T![=] => {
       let m = p.start();
       parse_expression_after_eq(p).ok();
       m.complete(p, TOGI_EXPRESSION_BODY);
+    },
+    T!['{'] if expression::at_record_start(p) => {
+      let open_range = p.cur_range();
+      let diagnostics_before = p.diagnostics_len();
+      let fixes_before = p.fixes_len();
+      parse_block(p);
+      // The block's own errors (the `:` after the field name) are the
+      // habit's cascade: one diagnostic at the `{` stands instead.
+      p.truncate_diagnostics(diagnostics_before, fixes_before);
+      p.error(
+        p.err_builder("this `{` is a block, not a record body", open_range)
+          .with_hint("a record body is `= { x: 1 }`: write the body after `=`"),
+      );
+      p.add_fix(open_range, Fix {
+        message: "make the body a record body: `= { … }`".to_owned(),
+        edits: vec![TextEdit {
+          range: TextRange::empty(open_range.start()),
+          replacement: "= ".to_owned(),
+        }],
+      });
     },
     T!['{'] => {
       parse_block(p);
@@ -1263,6 +1336,10 @@ fn parse_statement(p: &mut TogiParser) -> ParsedSyntax {
   // (ADR-0013); the habit diagnostic points to `panic(…)`.
   if p.at(IDENT) && p.cur_text() == "throw" {
     return Present(parse_throw_habit(p, TOGI_BOGUS_STATEMENT));
+  }
+  // `switch (x) { case … }` is the JavaScript habit for `match` (ADR-0008).
+  if p.at(IDENT) && p.cur_text() == "switch" && switch_ahead(p) {
+    return Present(parse_switch_habit(p, TOGI_BOGUS_STATEMENT));
   }
   match p.cur() {
     T![let] => Present(parse_let_statement(p)),

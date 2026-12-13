@@ -1,0 +1,41 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "let ok = typeof x == 'string'\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_typeof.tg
+---
+0: TOGI_MODULE@0..30
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..29
+    0: TOGI_LET_STATEMENT@0..29
+      0: LET_KW@0..4 "let" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@4..7
+        0: (empty)
+        1: TOGI_NAME@4..7
+          0: IDENT@4..7 "ok" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@7..9 "=" [] [Whitespace(" ")]
+      4: TOGI_BINARY_EXPRESSION@9..29
+        0: TOGI_BOGUS_EXPRESSION@9..18
+          0: IDENT@9..16 "typeof" [] [Whitespace(" ")]
+          1: TOGI_PATH_EXPRESSION@16..18
+            0: TOGI_PATH_SEGMENT_LIST@16..18
+              0: TOGI_NAME@16..18
+                0: IDENT@16..18 "x" [] [Whitespace(" ")]
+            1: (empty)
+        1: EQ2@18..21 "==" [] [Whitespace(" ")]
+        2: TOGI_STRING_LITERAL_EXPRESSION@21..29
+          0: TOGI_STRING_LITERAL@21..29 "'string'" [] []
+      5: (empty)
+  2: EOF@29..30 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_typeof.tg:1:10 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-typeof: `typeof` is not togi syntax
+  
+  > 1 │ let ok = typeof x == 'string'
+      │          ^^^^^^
+    2 │ 
+  
+  i test a value's type with a type-test pattern: `match x { String(s) => …, _ => … }`

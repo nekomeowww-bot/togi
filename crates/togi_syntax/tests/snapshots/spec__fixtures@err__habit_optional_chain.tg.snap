@@ -39,4 +39,4 @@ habit_optional_chain.tg:1:16 ━━━━━━━━━━━━━━━━━
       │                ^
     2 │ 
   
-  i written without a space, `?.` is `?` (return from the function) followed by a member access; for optional access write `.map(fn(a) = a.field)` or use `match`
+  i written without a space, `?.` is `?` (return from the function) followed by a member access; for optional access use `match` first: `match user { Some(u) => u.city, None => … }` (`Option`/`Result` methods such as `.map` are not supported yet)

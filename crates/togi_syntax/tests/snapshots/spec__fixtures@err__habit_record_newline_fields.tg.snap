@@ -1,0 +1,52 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "let r = { a: 1\n  b: 2 }\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_record_newline_fields.tg
+---
+0: TOGI_MODULE@0..24
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..23
+    0: TOGI_LET_STATEMENT@0..23
+      0: LET_KW@0..4 "let" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@4..6
+        0: (empty)
+        1: TOGI_NAME@4..6
+          0: IDENT@4..6 "r" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@6..8 "=" [] [Whitespace(" ")]
+      4: TOGI_RECORD_EXPRESSION@8..23
+        0: L_CURLY@8..10 "{" [] [Whitespace(" ")]
+        1: TOGI_RECORD_MEMBER_LIST@10..22
+          0: TOGI_RECORD_FIELD@10..14
+            0: TOGI_NAME@10..11
+              0: IDENT@10..11 "a" [] []
+            1: COLON@11..13 ":" [] [Whitespace(" ")]
+            2: TOGI_NUMBER_LITERAL_EXPRESSION@13..14
+              0: TOGI_NUMBER_LITERAL@13..14 "1" [] []
+          1: (empty)
+          2: TOGI_RECORD_FIELD@14..22
+            0: TOGI_NAME@14..18
+              0: IDENT@14..18 "b" [Newline("\n"), Whitespace("  ")] []
+            1: COLON@18..20 ":" [] [Whitespace(" ")]
+            2: TOGI_NUMBER_LITERAL_EXPRESSION@20..22
+              0: TOGI_NUMBER_LITERAL@20..22 "2" [] [Whitespace(" ")]
+        2: R_CURLY@22..23 "}" [] []
+      5: (empty)
+  2: EOF@23..24 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_record_newline_fields.tg:2:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-record-comma: expected `,` between record fields
+  
+    1 │ let r = { a: 1
+  > 2 │   b: 2 }
+      │   ^
+    3 │ 
+  
+  i add a `,` after each field: `{ a: 1, b: 2 }`
+  
+
+fix: add a `,` after the field
+  14..14: "" -> ","

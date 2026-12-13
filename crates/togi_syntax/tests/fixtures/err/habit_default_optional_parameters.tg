@@ -1,0 +1,2 @@
+fn f(a, b = 2) = b
+fn g(a?: Int) = 1

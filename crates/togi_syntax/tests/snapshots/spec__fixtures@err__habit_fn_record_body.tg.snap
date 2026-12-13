@@ -1,0 +1,53 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn f() { x: 1 }\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_fn_record_body.tg
+---
+0: TOGI_MODULE@0..16
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..15
+    0: TOGI_FN_DECLARATION@0..15
+      0: (empty)
+      1: (empty)
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..4
+        0: IDENT@3..4 "f" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@4..7
+        0: L_PAREN@4..5 "(" [] []
+        1: TOGI_PARAMETER_LIST@5..5
+        2: R_PAREN@5..7 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_BLOCK_EXPRESSION@7..15
+        0: L_CURLY@7..9 "{" [] [Whitespace(" ")]
+        1: TOGI_STATEMENT_LIST@9..14
+          0: TOGI_EXPRESSION_STATEMENT@9..10
+            0: TOGI_PATH_EXPRESSION@9..10
+              0: TOGI_PATH_SEGMENT_LIST@9..10
+                0: TOGI_NAME@9..10
+                  0: IDENT@9..10 "x" [] []
+              1: (empty)
+          1: TOGI_BOGUS_STATEMENT@10..14
+            0: COLON@10..12 ":" [] [Whitespace(" ")]
+            1: TOGI_NUMBER_LITERAL@12..14 "1" [] [Whitespace(" ")]
+        2: R_CURLY@14..15 "}" [] []
+  2: EOF@15..16 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_fn_record_body.tg:1:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-fn-record-body: this `{` is a block, not a record body
+  
+  > 1 │ fn f() { x: 1 }
+      │        ^
+    2 │ 
+  
+  i a record body is `= { x: 1 }`: write the body after `=`
+  
+
+fix: make the body a record body: `= { … }`
+  7..7: "" -> "= "

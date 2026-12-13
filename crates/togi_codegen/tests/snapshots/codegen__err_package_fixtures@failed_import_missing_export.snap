@@ -1,0 +1,14 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "--- main.tg\nimport { Shape } from './shapes.tg'\n\nlet shapes = [Circle(1), Rect(width: 2, height: 3)]\nconsole.log(shapes)\n\n--- shapes.tg\nenum Shape {\n  Circle(radius: Number),\n  Rect(width: Number, height: Number),\n}\n"
+---
+## main.tg
+
+main.tg:1:10 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/missing-export: module `./shapes.tg` does not export `Shape`
+  
+  > 1 │ import { Shape } from './shapes.tg'
+      │          ^^^^^
+    2 │ 
+    3 │ let shapes = [Circle(1), Rect(width: 2, height: 3)]

@@ -40,9 +40,4 @@ habit_nullish.tg:1:11 ━━━━━━━━━━━━━━━━━━━�
       │           ^^
     2 │ 
   
-  i fall back with `.unwrapOr(…)`: `value.unwrapOr(default)` (or `match` for an `Option`)
-  
-
-fix: rewrite `a ?? b` as `a.unwrapOr(b)`
-  10..12: "??" -> ".unwrapOr("
-  14..14: "" -> ")"
+  i use `match` first: `match value { Some(v) => v, None => default }` (`Option`/`Result` methods such as `.unwrapOr` are not supported yet)

@@ -179,7 +179,7 @@ fn code_for_message(message: &str) -> &'static str {
 }
 
 /// Habit message prefix → stable code.
-const HABIT_CODES: &[(&str, &str)] = &[
+pub const HABIT_CODES: &[(&str, &str)] = &[
   (
     "`|x|` closures are not togi syntax",
     "togi/habit-pipe-closure",
@@ -292,6 +292,38 @@ const HABIT_CODES: &[(&str, &str)] = &[
   (
     "an expression on the line after `return` is a new statement",
     "togi/habit-return-newline",
+  ),
+  ("`switch` is not togi syntax", "togi/habit-switch"),
+  ("`typeof` is not togi syntax", "togi/habit-typeof"),
+  ("`null` is not a togi value", "togi/habit-null-value"),
+  (
+    "togi has no default parameters",
+    "togi/habit-default-parameter",
+  ),
+  (
+    "togi has no optional parameters",
+    "togi/habit-optional-parameter",
+  ),
+  (
+    "this `{` is a block, not a record body",
+    "togi/habit-fn-record-body",
+  ),
+  (
+    "object method shorthand is not togi syntax",
+    "togi/habit-method-shorthand",
+  ),
+  (
+    "regular-expression literals are not togi syntax",
+    "togi/habit-regex-literal",
+  ),
+  ("expected `,` between type fields", "togi/habit-type-comma"),
+  (
+    "expected `,` between record fields",
+    "togi/habit-record-comma",
+  ),
+  (
+    "assignment is a statement, not a value",
+    "togi/habit-assignment-expression",
   ),
 ];
 

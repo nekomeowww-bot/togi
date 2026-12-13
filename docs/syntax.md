@@ -823,7 +823,9 @@ console.log('ok')
 
 `?.` is not optional chaining. Written without a space, `?.` is
 `?` followed by a member access, and the compiler rejects it with
-a diagnostic that points to `.map(fn(a) = a.field)` or `match`.
+a diagnostic that points to `match` first:
+`match user { Some(u) => u.city, None => … }`. (`Option`/`Result`
+methods such as `.map` are not supported yet.)
 `x?.try` and `x?.await` are legal chains: propagate first, then
 `.try` or `.await`.
 
@@ -1022,9 +1024,20 @@ Apply the fix and the code parses.
 | `pub fn f() ...` (Rust) | `export fn f() ...` |
 | `import type { Size } from ...` | `import { Size } from ...` (drop `type`) |
 | `export type { Size } from ...` | `export { Size } from ...` |
-| `a ?? b` | `a.unwrapOr(b)` for an `Option`, or `match` |
+| `a ?? b` | `match` first: `match value { Some(v) => v, None => default }` (`Option` methods such as `.unwrapOr` are not supported yet) |
 | `c ? x : y` | `if c { x } else { y }` |
-| `user?.city` | `user.map(fn(a) = a.city)` or `match` — `?.` is not optional chaining |
+| `user?.city` | `match` first: `match user { Some(u) => u.city, None => … }` — `?.` is not optional chaining, and `Option` methods are not supported yet |
+| `switch (x) { case 1: … }` | `match x { 1 => … }` |
+| `typeof x == 'string'` | a type-test pattern: `match x { String(s) => …, _ => … }` |
+| `x == null` | `x == None` for an absent `Option` value (`undefined` is accepted as a JS global; togi has no `null` value) |
+| `fn f(a, b = 2)`, `fn f(a?: Int)` | no default or optional parameters: take an `Option` (`b: Option<Int>`) and pass `None` for absent |
+| `fn f() { x: 1 }` | a record body is `= { x: 1 }` |
+| `{ greet() { … } }` | `greet: fn() { … }` (a field holding a closure) |
+| `Config { host, port }`, `State::Loading { url }` in a pattern | parentheses: `Config(host, port)`, `State::Loading(url)` |
+| `/\s+/` | no regex literals: `new RegExp(r'\s+')` |
+| `type T = { a: Int; b: String }` | fields are separated by `,`: `{ a: Int, b: String }` |
+| `{ a: 1` then `b: 2 }` on the next line | add a `,` after each field: `{ a: 1, b: 2 }` |
+| `let y = (x = 2)` | assignment is a statement, not a value: write `x = 2` on its own line |
 | `id<Int>(3)` | `id::<Int>(3)` (turbofish; parses, does not build yet) |
 | `for (let k = 0; k < 3; k++) { ... }` | `for k in 0..3 { ... }` |
 | `for x of xs { ... }` | `for x in xs { ... }` |
@@ -1056,6 +1069,7 @@ Apply the fix and the code parses.
 | `{ ..base, b: 3 }` | `{ ...base, b: 3 }` |
 | `#[allow(unused, reason = 'x')]` | `#[allow(unused, reason: 'x')]` |
 | `enum E { V { x: Int } }` | `enum E { V(x: Int) }` |
+| `E::V { x }` in a pattern, `Config { x }` in construction | parentheses: `E::V(x)`, `Config(x)` |
 | `loop { ... }` | `while true { ... }` |
 | `match x { ... }` with `->` arms | arms use `=>`; `->` is for return types |
 | `Option<T>`, `Result<T, E>`, `if let`, `let ... else`, `a..b`, `a..=b` | the same |
@@ -1084,6 +1098,7 @@ the form (usually with a diagnostic that shows the togi form).
 | `struct`, `enum`, `type` declarations; construction (named for multi-field, punning a bare field-named argument, positional for one field, a leading spread updating a multi-field struct, an unnamed single variant field stored under `value`, constructor as a value, qualified `Shape::Circle(...)`; a bare variant named like a JS global is the global in value position) | Compiles |
 | `panic(message)` / `unreachable()` (inline `throw new Error(…)`; `return`/`break`/`continue` as `Never` expressions in arm and `= expr` bodies) | Compiles |
 | `Option` / `Result` construction and matching (`Some`, `None`, `Ok`, `Err`) | Compiles |
+| `Option` / `Result` methods (`.unwrapOr`, `.unwrapOrElse`, `.unwrap`, `.expect`, `.mapErr`, `.andThen`, `.orElse`, `.isSome`, `.isNone`, `.isOk`, `.isErr`, `.ok`, `.err`, `.okOr`) | Not supported yet — building reports `not supported yet: Option/Result methods`; use `match` (`map`/`filter` stay JavaScript calls) |
 | Postfix `.try`, `.await`, and `?` inside a function; chains such as `fetch(...).await.try?` | Compiles |
 | Relative imports with `.tg` / `.tgx` / `.js` (in a package), package imports (`'react'`, `'node:fs/promises'`), namespace/default/side-effect imports, `export` declarations, `export default`, re-exports in a package | Compiles |
 | `#[tag('kind')]` on an enum; `unsafe { ... }` and `as` inside it; `//`, `/* ... */`, `/** ... */` comments | Compiles |

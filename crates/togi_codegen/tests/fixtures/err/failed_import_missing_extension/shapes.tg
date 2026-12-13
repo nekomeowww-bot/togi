@@ -1,0 +1,9 @@
+export enum Shape {
+  Circle(radius: Number),
+  Rect(width: Number, height: Number),
+}
+
+export fn area(shape: Shape) -> Number = match shape {
+  Circle(radius) => Math.PI * radius * radius
+  Rect(width, height) => width * height
+}

@@ -20,6 +20,7 @@ use biome_parser::{
   diagnostic::expected_node,
   parse_lists::ParseSeparatedList,
   parsed_syntax::ParsedSyntax::{self, Absent, Present},
+  token_source::TokenSource,
 };
 
 use super::{
@@ -28,6 +29,7 @@ use super::{
   list::Delimited,
   parse_name,
 };
+use crate::diagnostics::{Fix, TextEdit};
 #[allow(
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
@@ -89,6 +91,12 @@ fn parse_pattern_atom(p: &mut TogiParser) -> ParsedSyntax {
       m.complete(p, TOGI_WILDCARD_PATTERN)
     },
     IDENT if p.lookahead(1) == T!['('] || p.lookahead(1) == T![::] => parse_variant_pattern(p),
+    // `Loading { url }` is the brace-fields habit (ADR-0008), like the
+    // qualified `State::Loading { url }` in `parse_variant_pattern`.
+    IDENT
+      if p.lookahead(1) == T!['{']
+        && (p.lookahead(2) == IDENT || p.lookahead(2).is_keyword() || p.lookahead(2) == T![..]) =>
+      parse_variant_pattern(p),
     T![mut] | IDENT => parse_identifier_pattern(p),
     TOGI_NUMBER_LITERAL
     | TOGI_STRING_LITERAL
@@ -190,10 +198,59 @@ fn parse_rest_pattern(p: &mut TogiParser) -> CompletedMarker {
   m.complete(p, TOGI_REST_PATTERN)
 }
 
-/// `Some(x)`, `Shape::Circle(radius)`, `Shape::Empty`
+/// `Some(x)`, `Shape::Circle(radius)`, `Shape::Empty`. Brace fields
+/// (`State::Loading { url }`) are the Rust habit (ADR-0008): parsed as
+/// plain pattern fields under the habit diagnostic, with a fix that
+/// rewrites the braces to parentheses.
 fn parse_variant_pattern(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
+  let path_start = p.cur_range().start();
   parse_path_segment_list(p);
+  let path_end = p.cur_range().start();
+  if p.at(T!['{']) {
+    let open_range = p.cur_range();
+    let arguments = p.start();
+    p.bump(T!['{']);
+    p.with_newlines(false, |p| {
+      Delimited {
+        list_kind: TOGI_VARIANT_PATTERN_FIELD_LIST,
+        close: T!['}'],
+        element_name: "pattern",
+        bogus_kind: TOGI_BOGUS_PATTERN,
+        parse_element: parse_variant_pattern_field,
+      }
+      .parse_list(p);
+    });
+    let close_range = p.cur_range();
+    expect_closing_brace(p, open_range);
+    arguments.complete(p, TOGI_VARIANT_PATTERN_ARGUMENTS);
+    let completed = m.complete(p, TOGI_VARIANT_PATTERN);
+    let source = p.source().text();
+    let path = source
+      .get(usize::from(path_start) .. usize::from(path_end))
+      .unwrap_or_default()
+      .trim();
+    p.error(
+      p.err_builder("fields use `( … )`, not `{ … }`", open_range)
+        .with_hint(format!(
+          "write the pattern fields in parentheses: `{path}(…)`"
+        )),
+    );
+    p.add_fix(open_range, Fix {
+      message: "replace `{ … }` with `( … )`".to_owned(),
+      edits: vec![
+        TextEdit {
+          range: open_range,
+          replacement: "(".to_owned(),
+        },
+        TextEdit {
+          range: close_range,
+          replacement: ")".to_owned(),
+        },
+      ],
+    });
+    return completed;
+  }
   if p.at(T!['(']) {
     let arguments = p.start();
     p.bump(T!['(']);

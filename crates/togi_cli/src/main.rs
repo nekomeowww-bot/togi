@@ -27,8 +27,9 @@ enum Command {
   },
   /// Compile a `.tg` file (or a package directory: every `.tg` file under
   /// `src/`, mirrored into `dist/`) to JavaScript. Diagnostics go to
-  /// stderr; the exit code is 1 when there are any (and nothing is
-  /// written), 2 on usage or I/O errors.
+  /// stderr; the exit code is 1 when there are any (nothing is written,
+  /// and stale outputs from an earlier build are removed), 2 on usage or
+  /// I/O errors.
   Build {
     /// The `.tg` file, or the package directory, to build.
     path: PathBuf,
@@ -135,6 +136,20 @@ fn write_output(path: &Path, contents: &str) -> Result<(), std::io::Error> {
   fs::write(path, contents)
 }
 
+/// Deletes a stale output file a failed build would have written, so
+/// `togi build; node out/x.js` cannot silently run the previous build,
+/// and says so. A file that does not exist is not mentioned.
+fn remove_stale_output(path: &Path) -> Result<(), std::io::Error> {
+  match fs::remove_file(path) {
+    Ok(()) => {
+      eprintln!("removed stale output {}", path.display());
+      Ok(())
+    },
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    Err(error) => Err(error),
+  }
+}
+
 fn build_package_dir(dir: &Path, out_dir: Option<&Path>) -> ExitCode {
   let src = dir.join("src");
   if !src.is_dir() {
@@ -158,11 +173,27 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>) -> ExitCode {
     .map(|file| togi_db::SourceFile::new(&db, file.rel.clone(), file.text.clone(), file.kind))
     .collect();
   let package = togi_db::Package::new(&db, String::new(), file_ids.clone());
-  // Nothing is written while any diagnostic exists anywhere in the package.
+  let out_root = out_dir.map_or_else(|| dir.join("dist"), Path::to_path_buf);
+  // Nothing is written while any diagnostic exists anywhere in the
+  // package; the stale outputs of an earlier build are deleted instead.
   if report_diagnostics(&db, package, &files, &file_ids) {
+    for disk in &files {
+      let rel_path = Path::new(&disk.rel);
+      for stale in [
+        out_root.join(rel_path.with_extension("js")),
+        out_root.join(rel_path.with_extension("js.map")),
+      ] {
+        if let Err(error) = remove_stale_output(&stale) {
+          eprintln!(
+            "error: cannot remove stale output {}: {error}",
+            stale.display()
+          );
+          return ExitCode::from(2);
+        }
+      }
+    }
     return ExitCode::FAILURE;
   }
-  let out_root = out_dir.map_or_else(|| dir.join("dist"), Path::to_path_buf);
   for (disk, file) in files.iter().zip(&file_ids) {
     let emitted = togi_codegen::emit_js(&db, package, *file);
     let (Some(code), Some(source_map)) = (emitted.code, emitted.source_map) else {
@@ -351,14 +382,6 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
     .find(|id| id.path(&db) == entry_rel.as_str())
     .copied()
     .expect("the entry file is always in its own package");
-  if report_diagnostics(&db, package, &sorted_files, &sorted_ids) {
-    return ExitCode::FAILURE;
-  }
-  let emitted = togi_codegen::emit_js(&db, package, entry_id);
-  let Some(code) = emitted.code else {
-    eprintln!("error: internal error: emission produced no code for {entry_rel}");
-    return ExitCode::from(2);
-  };
   let out_dir = out_dir.map_or_else(
     || {
       file
@@ -372,16 +395,35 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
     .and_then(|name| name.to_str())
     .unwrap_or("main");
   let js_path = out_dir.join(format!("{stem}.js"));
+  let map_path = out_dir.join(format!("{stem}.js.map"));
+  // Nothing is written while any diagnostic exists; the stale outputs of
+  // an earlier build are deleted instead.
+  if report_diagnostics(&db, package, &sorted_files, &sorted_ids) {
+    for stale in [&js_path, &map_path] {
+      if let Err(error) = remove_stale_output(stale) {
+        eprintln!(
+          "error: cannot remove stale output {}: {error}",
+          stale.display()
+        );
+        return ExitCode::from(2);
+      }
+    }
+    return ExitCode::FAILURE;
+  }
+  let emitted = togi_codegen::emit_js(&db, package, entry_id);
+  let Some(code) = emitted.code else {
+    eprintln!("error: internal error: emission produced no code for {entry_rel}");
+    return ExitCode::from(2);
+  };
   if let Err(error) = write_output(&js_path, &code) {
     eprintln!("error: cannot write {}: {error}", js_path.display());
     return ExitCode::from(2);
   }
-  if let Some(source_map) = emitted.source_map {
-    let map_path = out_dir.join(format!("{stem}.js.map"));
-    if let Err(error) = write_output(&map_path, &source_map) {
-      eprintln!("error: cannot write {}: {error}", map_path.display());
-      return ExitCode::from(2);
-    }
+  if let Some(source_map) = emitted.source_map
+    && let Err(error) = write_output(&map_path, &source_map)
+  {
+    eprintln!("error: cannot write {}: {error}", map_path.display());
+    return ExitCode::from(2);
   }
   ExitCode::SUCCESS
 }

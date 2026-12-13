@@ -104,6 +104,7 @@ pub fn parse(source: &str, file_kind: FileKind) -> Parse {
   let mut sink = LosslessTreeSink::<TogiLanguage, TogiSyntaxFactory>::new(source, &trivia);
   process(&mut sink, events, diagnostics);
   let (root, diagnostics) = sink.finish();
+  let diagnostics = suppress_cascades(source, &root, diagnostics);
   let diagnostics = diagnostics
     .into_iter()
     .map(|diagnostic| {
@@ -118,6 +119,88 @@ pub fn parse(source: &str, file_kind: FileKind) -> Parse {
     })
     .collect();
   Parse { root, diagnostics }
+}
+
+/// Boundary node kinds for cascade suppression (ADR-0008, B8): a statement,
+/// item, arm or clause. A generic parse error after an earlier diagnostic
+/// in the same boundary on the same line is a cascade of recovery, not a
+/// second mistake, and is dropped; the same error on the next line (or in
+/// the next statement) is reported. Habit diagnostics always stand.
+const CASCADE_BOUNDARIES: &[TogiSyntaxKind] = &[
+  TogiSyntaxKind::TOGI_LET_STATEMENT,
+  TogiSyntaxKind::TOGI_RETURN_STATEMENT,
+  TogiSyntaxKind::TOGI_FOR_STATEMENT,
+  TogiSyntaxKind::TOGI_WHILE_STATEMENT,
+  TogiSyntaxKind::TOGI_ASSIGNMENT_STATEMENT,
+  TogiSyntaxKind::TOGI_EXPRESSION_STATEMENT,
+  TogiSyntaxKind::TOGI_BREAK_STATEMENT,
+  TogiSyntaxKind::TOGI_CONTINUE_STATEMENT,
+  TogiSyntaxKind::TOGI_BOGUS_STATEMENT,
+  TogiSyntaxKind::TOGI_FN_DECLARATION,
+  TogiSyntaxKind::TOGI_STRUCT_DECLARATION,
+  TogiSyntaxKind::TOGI_ENUM_DECLARATION,
+  TogiSyntaxKind::TOGI_TYPE_ALIAS_DECLARATION,
+  TogiSyntaxKind::TOGI_EFFECT_DECLARATION,
+  TogiSyntaxKind::TOGI_EFFECT_ALIAS_DECLARATION,
+  TogiSyntaxKind::TOGI_IMPORT_DECLARATION,
+  TogiSyntaxKind::TOGI_EXPORT_NAMED_DECLARATION,
+  TogiSyntaxKind::TOGI_EXPORT_ALL_DECLARATION,
+  TogiSyntaxKind::TOGI_EXPORT_DEFAULT_DECLARATION,
+  TogiSyntaxKind::TOGI_BOGUS_ITEM,
+  TogiSyntaxKind::TOGI_MATCH_ARM,
+  TogiSyntaxKind::TOGI_BOGUS_MATCH_ARM,
+  TogiSyntaxKind::TOGI_OPERATION_CLAUSE,
+  TogiSyntaxKind::TOGI_RETURN_CLAUSE,
+  TogiSyntaxKind::TOGI_ENUM_VARIANT,
+];
+
+/// Drops generic cascade diagnostics (see [`CASCADE_BOUNDARIES`]). Habit
+/// diagnostics (a message in `diagnostics::HABIT_CODES`) and the first
+/// diagnostic of each (boundary, line) pair stand.
+fn suppress_cascades(
+  source: &str,
+  root: &TogiSyntaxNode,
+  diagnostics: Vec<biome_parser::diagnostic::ParseDiagnostic>,
+) -> Vec<biome_parser::diagnostic::ParseDiagnostic> {
+  use std::collections::BTreeSet;
+
+  let boundaries: Vec<TextRange> = root
+    .descendants()
+    .filter(|node| CASCADE_BOUNDARIES.contains(&node.kind()))
+    .map(|node| node.text_range_with_trivia())
+    .collect();
+  let line_of = |offset: u32| -> u32 {
+    let end = (offset as usize).min(source.len());
+    u32::try_from(source[.. end].bytes().filter(|&byte| byte == b'\n').count()).unwrap_or(u32::MAX)
+  };
+  let mut seen: BTreeSet<(u32, u32, u32)> = BTreeSet::new();
+  let mut kept = Vec::new();
+  for diagnostic in diagnostics {
+    let Some(range) = diagnostic.span() else {
+      kept.push(diagnostic);
+      continue;
+    };
+    let message = diagnostic.message.to_string();
+    let is_habit = diagnostics::HABIT_CODES
+      .iter()
+      .any(|(prefix, _)| message.starts_with(prefix));
+    // The smallest boundary containing the diagnostic, if any.
+    let group = boundaries
+      .iter()
+      .filter(|boundary| range.start() >= boundary.start() && range.end() <= boundary.end())
+      .min_by_key(|boundary| u32::from(boundary.end()) - u32::from(boundary.start()))
+      .map_or((u32::MAX, 0), |boundary| {
+        (u32::from(boundary.start()), u32::from(boundary.end()))
+      });
+    let line = line_of(u32::from(range.start()));
+    let key = (group.0, group.1, line);
+    if !is_habit && seen.contains(&key) {
+      continue;
+    }
+    seen.insert(key);
+    kept.push(diagnostic);
+  }
+  kept
 }
 
 /// Crate name.

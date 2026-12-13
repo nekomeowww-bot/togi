@@ -9,13 +9,4 @@ fn_missing_parameters.tg:1:6 ━━━━━━━━━━━━━━━━━
   
   > 1 │ fn a b(c) = c
       │      ^
-    2 │ 
-  
-
-fn_missing_parameters.tg:1:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  × togi/syntax: expected a name, member or index to assign to
-  
-  > 1 │ fn a b(c) = c
-      │           ^
     2 │

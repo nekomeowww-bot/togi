@@ -201,6 +201,29 @@ fn is_js_global(name: &str) -> bool {
 /// must not overflow the stack on deeply nested broken input.
 const MAX_DEPTH: usize = 512;
 
+/// Method names that exist only on togi's `Option`/`Result` (the spec's
+/// list): calling one builds JavaScript that crashes or silently does
+/// something else (`Array.prototype.map`, a missing method), so the call
+/// is reported `togi/unsupported` until the methods exist. `map` and
+/// `filter` are deliberately absent: they cannot be told apart from
+/// JavaScript's without types, and stay JavaScript calls.
+pub const OPTION_RESULT_METHODS: &[&str] = &[
+  "unwrapOr",
+  "unwrapOrElse",
+  "unwrap",
+  "expect",
+  "mapErr",
+  "andThen",
+  "orElse",
+  "isSome",
+  "isNone",
+  "isOk",
+  "isErr",
+  "ok",
+  "err",
+  "okOr",
+];
+
 /// Resolves a whole module: duplicate items (per namespace), unresolved
 /// type names in signatures and type declarations, and the module links
 /// (missing exports, `export *` clashes, import cycles, ADR-0031/0018).
@@ -1367,6 +1390,12 @@ struct CtorEnv {
   /// Namespace imports (direct or through a re-exported namespace), by
   /// local name: the module whose exports they stand for.
   namespaces: BTreeMap<String, SourceFile>,
+  /// Locals of imports that failed to link (missing extension, unresolved
+  /// module, or missing export): they resolve as unknown values, so no
+  /// follow-on diagnostic is reported for them — nor, while any import
+  /// failed, for `PascalCase` names that may be variants of an imported
+  /// enum whose module never linked (ADR-0031 cascade suppression).
+  failed_import_locals: BTreeSet<String>,
 }
 
 impl CtorEnv {
@@ -1498,6 +1527,41 @@ fn field_runtime_key(
   }
 }
 
+/// What `module` declares as `imported` (a struct or enum declaration),
+/// whether or not it exports it: the lenient fallback for a failed import
+/// (a missing export names a declaration the target has but does not
+/// export), so its variants still resolve and only the link diagnostic
+/// stands.
+fn lenient_declared_decl(
+  db: &dyn Db,
+  module: SourceFile,
+  imported: &str,
+  local_name: &str,
+) -> Option<ExportedDecl> {
+  let tree = module_item_tree(db, module);
+  for item in &tree.items {
+    match item {
+      Item::Struct(item) if item.name == imported => {
+        return Some(ExportedDecl::Struct(struct_target(item)));
+      },
+      Item::Enum(item) if item.name == imported => {
+        let mut decl = EnumDecl::from_item(item, local_name);
+        decl.origin = (module.path(db).to_owned(), imported.to_owned());
+        return Some(ExportedDecl::Enum(decl));
+      },
+      _ => {},
+    }
+  }
+  None
+}
+
+/// Whether a relative specifier carries no file extension (ADR-0031
+/// requires one).
+fn missing_extension_specifier(source: &str) -> bool {
+  (source.starts_with("./") || source.starts_with("../"))
+    && std::path::Path::new(source).extension().is_none()
+}
+
 /// Builds the constructor environment of one module: its local
 /// declarations, plus what each import brings in (traced through
 /// re-exports to its origin declaration), and the binding kind each
@@ -1523,15 +1587,42 @@ fn ctor_env(
         env.local_enums.push(decl);
       },
       Item::Import(module_item) => {
-        let target_module = module_item
-          .source
-          .as_deref()
-          .and_then(|source| target_module(db, package, from_path, source));
+        // A failed link (missing extension, unresolved module, missing
+        // export) makes the import's locals resolve as unknown, so uses
+        // of them — and of the variants of an imported enum — produce no
+        // follow-on diagnostics (ADR-0031). Where the target file can
+        // still be found (an extensionless specifier naming an existing
+        // `.tg`/`.tgx` file, or a declaration the target does not
+        // export), its constructors are brought in leniently instead.
+        let source = module_item.source.as_deref();
+        let missing_extension = source.is_some_and(missing_extension_specifier);
+        let target = source.and_then(|source| {
+          target_module(db, package, from_path, source).or_else(|| {
+            if missing_extension {
+              ["tg", "tgx"]
+                .iter()
+                .find_map(|ext| target_module(db, package, from_path, &format!("{source}.{ext}")))
+            } else {
+              None
+            }
+          })
+        });
+        let togi_relative_unresolved = source.is_some_and(|source| {
+          crate::resolve_togi_specifier(from_path, source).is_some() && target.is_none()
+        });
         for binding in &module_item.bindings {
-          let decl = match (target_module, binding.kind) {
+          let exported = target.is_some_and(|module| {
+            binding.kind == ImportBindingKind::Namespace
+              || crate::lowering::module_exports(db, package, module).exports(&binding.imported)
+          });
+          if missing_extension || togi_relative_unresolved || (target.is_some() && !exported) {
+            env.failed_import_locals.insert(binding.local.clone());
+          }
+          let decl = match (target, binding.kind) {
             (Some(module), ImportBindingKind::Namespace) => Some(ExportedDecl::Namespace(module)),
             (Some(module), ImportBindingKind::Named) =>
-              exported_decl(db, package, module, &binding.imported, &binding.local),
+              exported_decl(db, package, module, &binding.imported, &binding.local)
+                .or_else(|| lenient_declared_decl(db, module, &binding.imported, &binding.local)),
             (Some(module), ImportBindingKind::Default) =>
               exported_decl(db, package, module, "default", &binding.local),
             _ => None,
@@ -1948,6 +2039,11 @@ impl Resolver<'_> {
   /// When a close variant or constant is in scope the diagnostic suggests
   /// it and the fix writes it in place.
   fn unknown_variant(&mut self, name: &str, range: TextRange) {
+    // A failed import's enum variants are unknowable here: the link
+    // diagnostic already stands (ADR-0031 cascade suppression).
+    if !self.env.failed_import_locals.is_empty() && is_pascal_case(name) {
+      return;
+    }
     let suggestion = did_you_mean(name, &self.env.variant_names());
     let mut diagnostic = Diagnostic::new(
       UNKNOWN_VARIANT_CODE,
@@ -2079,7 +2175,12 @@ impl Resolver<'_> {
     }
     if let Some(target) = self.path_ctor_target(segments) {
       self.record_expr(id, ResolvedExpr::Constructor(target));
-    } else {
+    } else if !segments
+      .first()
+      .is_some_and(|first| self.env.failed_import_locals.contains(first))
+    {
+      // A qualified variant of an enum whose import failed is the link
+      // diagnostic's cascade, not a second mistake.
       let range = self.expr_range(id);
       self.diagnostics.push(Diagnostic::unsupported(
         "not supported yet: paths with ::".to_owned(),
@@ -2285,10 +2386,17 @@ impl Resolver<'_> {
         self.bind_pattern(first.pattern, test);
       }
     } else {
-      self.diagnostics.push(Diagnostic::unsupported(
-        "not supported yet: variant patterns with ::".to_owned(),
-        range,
-      ));
+      // A qualified variant of an enum whose import failed is the link
+      // diagnostic's cascade, not a second mistake.
+      if !segments
+        .first()
+        .is_some_and(|first| self.env.failed_import_locals.contains(first))
+      {
+        self.diagnostics.push(Diagnostic::unsupported(
+          "not supported yet: variant patterns with ::".to_owned(),
+          range,
+        ));
+      }
       for field in fields {
         self.bind_pattern(field.pattern, test);
       }
@@ -2474,6 +2582,12 @@ impl Resolver<'_> {
     if name.is_empty() {
       return;
     }
+    // A `PascalCase` name with a failed import in the module may be a
+    // variant of the enum that import failed to bring in: the link
+    // diagnostic already stands (ADR-0031 cascade suppression).
+    if !self.env.failed_import_locals.is_empty() && is_pascal_case(name) {
+      return;
+    }
     let suggestion = did_you_mean(name, &self.value_candidates());
     self.diagnostics.push(Diagnostic::new(
       UNRESOLVED_NAME_CODE,
@@ -2586,16 +2700,33 @@ impl Resolver<'_> {
         match self.lookup(&name) {
           Some(binding) =>
             if !binding.mutable {
-              self.diagnostics.push(Diagnostic::new(
+              let diagnostic = Diagnostic::new(
                 ASSIGN_TO_IMMUTABLE_CODE,
                 format!("cannot assign to `{name}` because it is not declared `mut`"),
                 range,
-              ));
+              );
+              // The declared-here label and the fix (insert `mut` at the
+              // binding's name) need the binding's range; a module-level
+              // `fn` or import binding has none and keeps the bare
+              // diagnostic.
+              let diagnostic = match binding.range {
+                Some(declared) => diagnostic
+                  .with_related("binding declared here", declared)
+                  .with_fix(Fix {
+                    message: format!("declare `{name}` mutable"),
+                    edits: vec![TextEdit {
+                      range: TextRange::empty(declared.start()),
+                      replacement: "mut ".to_owned(),
+                    }],
+                  }),
+                None => diagnostic,
+              };
+              self.diagnostics.push(diagnostic);
             } else if binding.closure_depth < self.closure_depth {
               let diagnostic = Diagnostic::new(
                 MUTABLE_CAPTURE_CODE,
                 format!(
-                  "cannot assign to `{name}` inside a closure because it is a `let mut` binding declared outside the closure; return the new value, or keep the state outside the closure"
+                  "cannot assign to `{name}` inside a closure because it is a `let mut` binding declared outside the closure; return the new value, or keep the state outside the closure (for example, have the closure return the new value and assign it outside: `let inc = fn() = count + 1`)"
                 ),
                 range,
               );
@@ -2843,6 +2974,7 @@ impl Resolver<'_> {
   /// Reports a positional argument to a constructor that may not be
   /// positional there (ADR-0021): after a named argument, or at all on a
   /// multi-field constructor. A punned argument (`pun_field` set) is named.
+  #[allow(clippy::too_many_arguments)]
   fn check_positional_argument(
     &mut self,
     target: &ConstructorTarget,
@@ -2851,6 +2983,7 @@ impl Resolver<'_> {
     seen_named: bool,
     multi_named: bool,
     pun_field: Option<&String>,
+    unnamed: &mut Vec<(TextRange, Option<String>)>,
   ) {
     if pun_field.is_some() {
       return;
@@ -2882,16 +3015,73 @@ impl Resolver<'_> {
       };
       self.diagnostics.push(diagnostic);
     } else if multi_named {
-      let write = field_name.as_ref().map_or_else(String::new, |field_name| {
-        format!("; write `{field_name}: …`")
-      });
-      let diagnostic = Diagnostic::new(
-        UNNAMED_CONSTRUCTION_CODE,
-        format!("`{display}` has more than one field, so every argument must be named{write}"),
-        range,
-      );
-      self.diagnostics.push(named_fix(diagnostic, field_name));
+      // Collected, not reported here: one diagnostic per call (emitted by
+      // `call_expr` after the loop) names every unnamed argument and
+      // carries one fix naming them all (ADR-0021).
+      unnamed.push((range, field_name.cloned()));
     }
+  }
+
+  /// Whether a call's callee resolved to a value: a binding, a JS global,
+  /// or a constructor. An unresolved callee (an unknown name, a failed
+  /// import local, a path with `::` that is not a constructor) reports its
+  /// own diagnostic; a named-arguments follow-on would be a cascade.
+  fn callee_resolved(&self, callee: ExprId) -> bool {
+    match self.body.exprs.get(index_of_expr(callee)) {
+      Some(Expr::Name(name)) => {
+        if self.env.failed_import_locals.contains(name) {
+          return false;
+        }
+        if let Some(binding) = self.lookup(name) {
+          return binding.kind != BindingKind::ImportEnum;
+        }
+        self.env.local_structs.contains_key(name)
+          || self.env.imported_structs.contains_key(name)
+          || is_js_global(name)
+          || !self.env.variant_candidates(name).is_empty()
+      },
+      Some(Expr::Path(segments)) =>
+        !segments
+          .first()
+          .is_some_and(|first| self.env.failed_import_locals.contains(first))
+          && (self.path_ctor_target(segments).is_some()
+            || segments
+              .first()
+              .is_some_and(|first| self.namespace_target(first).is_some())),
+      // Any other callee shape is an expression that resolved as a value
+      // (a member access, a closure, a call result).
+      _ => true,
+    }
+  }
+
+  /// Reports a call to an `Option`/`Result`-only method name
+  /// (`.unwrapOr`, `.mapErr`, …; see [`OPTION_RESULT_METHODS`]) when the
+  /// callee is not a constructor: calling one compiles to JavaScript
+  /// that crashes or silently does something else, so it is reported
+  /// `togi/unsupported` instead, pointing at the method name.
+  fn check_option_result_method(&mut self, callee: ExprId, is_not_ctor: bool) {
+    if !is_not_ctor {
+      return;
+    }
+    let Some(Expr::Member { name, .. }) = self.body.exprs.get(index_of_expr(callee)) else {
+      return;
+    };
+    if !OPTION_RESULT_METHODS.contains(&name.as_str()) {
+      return;
+    }
+    let name = name.clone();
+    let callee_range = self.expr_range(callee);
+    let name_len = TextSize::from(u32::try_from(name.len()).unwrap_or(u32::MAX));
+    let start = TextSize::from(
+      u32::from(callee_range.end())
+        .saturating_sub(u32::from(name_len))
+        .max(u32::from(callee_range.start())),
+    );
+    let range = TextRange::new(start, callee_range.end());
+    self.diagnostics.push(Diagnostic::unsupported(
+      format!("not supported yet: Option/Result methods: `.{name}`; use `match` instead"),
+      range,
+    ));
   }
 
   fn call_expr(&mut self, callee: ExprId, args: &[CallArg]) {
@@ -2901,6 +3091,8 @@ impl Resolver<'_> {
     let is_ctor = self.ctor_exprs.contains(&callee);
     let target = self.ctor_target_of(callee);
     let never_kind = self.never_kind_of(callee);
+    let callee_resolved = self.callee_resolved(callee);
+    self.check_option_result_method(callee, target.is_none());
     if let Some(kind) = never_kind {
       self.check_never_call(callee, args, kind);
     }
@@ -2923,6 +3115,9 @@ impl Resolver<'_> {
       .count();
     let mut seen_named = false;
     let mut positional_index = 0_usize;
+    // Unnamed positional arguments of a multi-field constructor call,
+    // reported once after the loop (see `check_positional_argument`).
+    let mut unnamed_args: Vec<(TextRange, Option<String>)> = Vec::new();
     for (arg_index, arg) in args.iter().enumerate() {
       match arg {
         CallArg::Named { value, .. } => {
@@ -2930,7 +3125,7 @@ impl Resolver<'_> {
           self.expr(value);
           self.nested_none_value(target.as_ref(), value);
           seen_named = true;
-          if !is_ctor && never_kind.is_none() {
+          if !is_ctor && never_kind.is_none() && callee_resolved {
             let range = self.expr_range(value);
             self.diagnostics.push(Diagnostic::unsupported(
               "not supported yet: named arguments".to_owned(),
@@ -2990,12 +3185,65 @@ impl Resolver<'_> {
               seen_named,
               multi_named,
               pun_field.as_ref(),
+              &mut unnamed_args,
             );
           }
           positional_index += 1;
         },
       }
     }
+    self.report_unnamed_args(target.as_ref(), &unnamed_args);
+  }
+
+  /// Reports a call's unnamed positional arguments as one diagnostic
+  /// (`togi/unnamed-construction`) with one fix naming every argument
+  /// that has a determinable field.
+  fn report_unnamed_args(
+    &mut self,
+    target: Option<&ConstructorTarget>,
+    unnamed_args: &[(TextRange, Option<String>)],
+  ) {
+    let (Some(target), Some((first, _)), Some((last, _))) =
+      (target, unnamed_args.first(), unnamed_args.last())
+    else {
+      return;
+    };
+    let display = ctor_display(target);
+    let range = TextRange::new(first.start(), last.end());
+    let listing = unnamed_args
+      .iter()
+      .filter_map(|(_, field_name)| field_name.as_ref())
+      .map(|field_name| format!("`{field_name}: …`"))
+      .collect::<Vec<_>>()
+      .join(", ");
+    let write = if listing.is_empty() {
+      String::new()
+    } else {
+      format!("; write {listing}")
+    };
+    let diagnostic = Diagnostic::new(
+      UNNAMED_CONSTRUCTION_CODE,
+      format!("`{display}` has more than one field, so every argument must be named{write}"),
+      range,
+    );
+    let edits: Vec<TextEdit> = unnamed_args
+      .iter()
+      .filter_map(|(arg_range, field_name)| {
+        field_name.as_ref().map(|field_name| TextEdit {
+          range: TextRange::empty(arg_range.start()),
+          replacement: format!("{field_name}: "),
+        })
+      })
+      .collect();
+    let diagnostic = if edits.is_empty() {
+      diagnostic
+    } else {
+      diagnostic.with_fix(Fix {
+        message: format!("name the arguments: {listing}"),
+        edits,
+      })
+    };
+    self.diagnostics.push(diagnostic);
   }
 
   fn block_expr(&mut self, statements: &[Statement], tail: Option<ExprId>) {

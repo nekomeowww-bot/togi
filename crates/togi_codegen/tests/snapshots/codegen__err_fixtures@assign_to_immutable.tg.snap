@@ -13,6 +13,15 @@ assign_to_immutable.tg:2:3 ━━━━━━━━━━━━━━━━━�
     3 │ }
     4 │ 
   
+  i binding declared here
+  
+  > 1 │ fn setParam(count) {
+      │             ^^^^^
+    2 │   count = 2
+    3 │ }
+  
+  i fix: declare `count` mutable
+  
 
 assign_to_immutable.tg:6:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -21,4 +30,15 @@ assign_to_immutable.tg:6:1 ━━━━━━━━━━━━━━━━━�
     5 │ let total = 1
   > 6 │ total = 2
       │ ^^^^^
-    7 │
+    7 │ 
+  
+  i binding declared here
+  
+    3 │ }
+    4 │ 
+  > 5 │ let total = 1
+      │     ^^^^^
+    6 │ total = 2
+    7 │ 
+  
+  i fix: declare `total` mutable

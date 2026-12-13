@@ -21,6 +21,7 @@ use biome_parser::{
 use biome_rowan::{TextRange, TextSize};
 
 use super::{
+  ASSIGNMENT_OPERATORS,
   eat_semicolons,
   expect_closing_brace,
   expect_line_break,
@@ -394,8 +395,9 @@ fn parse_question_habit(p: &mut TogiParser, left: CompletedMarker) -> (Completed
       p.err_builder("`?.` is not optional chaining in togi", question_range)
         .with_hint(
           "written without a space, `?.` is `?` (return from the function) \
-             followed by a member access; for optional access write \
-             `.map(fn(a) = a.field)` or use `match`",
+             followed by a member access; for optional access use `match` first: \
+             `match user { Some(u) => u.city, None => … }` \
+             (`Option`/`Result` methods such as `.map` are not supported yet)",
         ),
     );
   } else if p.lookahead(1) == T![?] {
@@ -403,32 +405,21 @@ fn parse_question_habit(p: &mut TogiParser, left: CompletedMarker) -> (Completed
     p.bump(T![?]);
     let second_end = p.cur_range().end();
     p.bump(T![?]);
-    let operand_end = match parse_expression(p) {
-      Present(operand) => operand.range(p).end(),
+    match parse_expression(p) {
+      Present(_) => {},
       Absent => {
         p.error(expected_node("expression", p.cur_range(), p));
-        second_end
       },
-    };
+    }
     let completed = m.complete(p, TOGI_BOGUS_EXPRESSION);
     let range = TextRange::new(question_range.start(), second_end);
+    // No machine fix: the `match` rewrite depends on the scrutinee, and
+    // the old `.unwrapOr(…)` rewrite names a method that is not supported
+    // yet (it is reported as `togi/unsupported`).
     p.error(p.err_builder("`??` is not togi syntax", range).with_hint(
-      "fall back with `.unwrapOr(…)`: `value.unwrapOr(default)` \
-             (or `match` for an `Option`)",
+      "use `match` first: `match value { Some(v) => v, None => default }` \
+             (`Option`/`Result` methods such as `.unwrapOr` are not supported yet)",
     ));
-    p.add_fix(range, Fix {
-      message: "rewrite `a ?? b` as `a.unwrapOr(b)`".to_owned(),
-      edits: vec![
-        TextEdit {
-          range,
-          replacement: ".unwrapOr(".to_owned(),
-        },
-        TextEdit {
-          range: TextRange::empty(operand_end),
-          replacement: ")".to_owned(),
-        },
-      ],
-    });
     return (completed, true);
   } else if ternary_ahead(p) {
     let left_start = left.range(p).start();
@@ -483,6 +474,15 @@ fn parse_postfix(p: &mut TogiParser, mut left: CompletedMarker) -> CompletedMark
     let (new_left, consumed) = parse_question_habit(p, left);
     left = new_left;
     if consumed {
+      continue;
+    }
+    // `Config { host, port }` is the brace-fields construction habit
+    // (ADR-0008): construction takes parentheses, like declarations.
+    if p.at(T!['{'])
+      && left.kind(p) == TOGI_PATH_EXPRESSION
+      && at_brace_constructor(p, left.range(p))
+    {
+      left = parse_brace_constructor(p, left);
       continue;
     }
     left = match p.cur() {
@@ -619,6 +619,80 @@ fn parse_call_arguments(p: &mut TogiParser) {
   m.complete(p, TOGI_CALL_ARGUMENTS);
 }
 
+/// Whether the `{` at the cursor opens brace-field construction arguments
+/// rather than a block: the callee path starts uppercase (a constructor,
+/// not a condition variable) and the first thing inside is a named or
+/// shorthand field. A block after `if`/`while`/`match` fails one of the
+/// two halves.
+fn at_brace_constructor(p: &mut TogiParser, callee_range: TextRange) -> bool {
+  let source = p.source().text();
+  let callee = source
+    .get(usize::from(callee_range.start()) .. usize::from(callee_range.end()))
+    .unwrap_or_default();
+  if !callee
+    .trim_start()
+    .chars()
+    .next()
+    .is_some_and(char::is_uppercase)
+  {
+    return false;
+  }
+  let first = p.lookahead(1);
+  (first == IDENT || first.is_plain_string_literal() || first.is_keyword())
+    && matches!(p.lookahead(2), T![:] | T![,] | T!['}'])
+}
+
+/// `Config { host, port }`: brace-field construction (ADR-0008). The brace
+/// contents parse as ordinary call arguments under a call node, diagnosed
+/// at the `{` with a fix that rewrites the braces to parentheses (after
+/// which punning applies, as everywhere else).
+fn parse_brace_constructor(p: &mut TogiParser, left: CompletedMarker) -> CompletedMarker {
+  let open_range = p.cur_range();
+  let m = left.precede(p);
+  let arguments = p.start();
+  p.bump(T!['{']);
+  p.with_newlines(false, |p| {
+    Delimited {
+      list_kind: TOGI_ARGUMENT_LIST,
+      close: T!['}'],
+      element_name: "argument",
+      bogus_kind: TOGI_BOGUS_EXPRESSION,
+      parse_element: parse_argument,
+    }
+    .parse_list(p);
+  });
+  let close_range = p.cur_range();
+  p.expect(T!['}']);
+  arguments.complete(p, TOGI_CALL_ARGUMENTS);
+  let completed = m.complete(p, TOGI_CALL_EXPRESSION);
+  let callee_range = TextRange::new(completed.range(p).start(), open_range.start());
+  let source = p.source().text();
+  let callee = source
+    .get(usize::from(callee_range.start()) .. usize::from(callee_range.end()))
+    .unwrap_or_default()
+    .trim();
+  p.error(
+    p.err_builder("fields use `( … )`, not `{ … }`", open_range)
+      .with_hint(format!(
+        "construct the fields in parentheses: `{callee}(…)`"
+      )),
+  );
+  p.add_fix(open_range, Fix {
+    message: "replace `{ … }` with `( … )`".to_owned(),
+    edits: vec![
+      TextEdit {
+        range: open_range,
+        replacement: "(".to_owned(),
+      },
+      TextEdit {
+        range: close_range,
+        replacement: ")".to_owned(),
+      },
+    ],
+  });
+  completed
+}
+
 fn parse_argument(p: &mut TogiParser) -> ParsedSyntax {
   // A named argument's name may be any keyword, like a record key below
   // (`send(type: 'chat')`).
@@ -649,6 +723,11 @@ fn parse_primary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
     T![break] => literal(p, TOGI_BREAK_EXPRESSION),
     T![continue] => literal(p, TOGI_CONTINUE_EXPRESSION),
     IDENT if p.cur_text() == "throw" => parse_throw_habit(p, TOGI_BOGUS_EXPRESSION),
+    IDENT if p.cur_text() == "switch" && switch_ahead(p) =>
+      parse_switch_habit(p, TOGI_BOGUS_EXPRESSION),
+    IDENT if p.cur_text() == "typeof" => parse_typeof_habit(p),
+    IDENT if p.cur_text() == "null" => parse_null_habit(p),
+    T![/] => parse_regex_habit(p),
     IDENT if p.lookahead(1) == T![=>] => parse_arrow_closure_ident(p),
     IDENT | T![self] => parse_path(p),
     T!['('] => {
@@ -747,6 +826,168 @@ pub(super) fn parse_throw_habit(p: &mut TogiParser, kind: TogiSyntaxKind) -> Com
         replacement: ")".to_owned(),
       },
     ],
+  });
+  completed
+}
+
+/// Whether a `switch` head follows: a parenthesized or bare subject and a
+/// `{` at bracket depth zero within the next few tokens. A variable named
+/// `switch` with no block after it stays a path.
+pub(super) fn switch_ahead(p: &mut TogiParser) -> bool {
+  let mut depth = 0_i32;
+  for index in 1 .. 64 {
+    match p.lookahead(index) {
+      T!['('] | T!['['] => depth += 1,
+      T![')'] | T![']'] => depth -= 1,
+      T!['{'] if depth == 0 => return true,
+      EOF => return false,
+      _ => {},
+    }
+  }
+  false
+}
+
+/// `switch (x) { case 1: … }`: the JavaScript habit for `match` (ADR-0008).
+/// The whole form stays in one bogus node (statement or expression, by
+/// `kind`); there is no mechanical fix (`case` bodies and `break` do not
+/// map onto arms one-to-one).
+pub(super) fn parse_switch_habit(p: &mut TogiParser, kind: TogiSyntaxKind) -> CompletedMarker {
+  let m = p.start();
+  let range = p.cur_range();
+  p.bump(IDENT);
+  if p.at(T!['(']) {
+    let mut depth = 0_usize;
+    loop {
+      if p.at(EOF) {
+        break;
+      }
+      if p.at(T!['(']) {
+        depth += 1;
+      } else if p.at(T![')']) {
+        depth -= 1;
+      }
+      p.bump_any();
+      if depth == 0 {
+        break;
+      }
+    }
+  } else {
+    parse_expression(p).ok();
+  }
+  if p.at(T!['{']) {
+    let mut depth = 0_usize;
+    loop {
+      if p.at(EOF) {
+        break;
+      }
+      if p.at(T!['{']) {
+        depth += 1;
+      } else if p.at(T!['}']) {
+        depth -= 1;
+      }
+      p.bump_any();
+      if depth == 0 {
+        break;
+      }
+    }
+  }
+  let completed = m.complete(p, kind);
+  p.error(
+    p.err_builder("`switch` is not togi syntax", range)
+      .with_hint("use `match`: `match x { 1 => 'one', _ => 'other' }`"),
+  );
+  completed
+}
+
+/// `typeof x`: the JavaScript habit for a type test (ADR-0008). The operand
+/// parses normally inside a bogus expression, so `typeof x == 'string'`
+/// keeps its binary shape under the one habit diagnostic.
+fn parse_typeof_habit(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  let range = p.cur_range();
+  p.bump(IDENT);
+  match parse_unary(p, 0) {
+    Present(_) => {},
+    Absent => {
+      p.error(expected_node("expression", p.cur_range(), p));
+    },
+  }
+  let completed = m.complete(p, TOGI_BOGUS_EXPRESSION);
+  p.error(
+    p.err_builder("`typeof` is not togi syntax", range)
+      .with_hint(
+        "test a value's type with a type-test pattern: \
+       `match x { String(s) => …, _ => … }`",
+      ),
+  );
+  completed
+}
+
+/// `null` as a value: the JavaScript habit (ADR-0008). togi's absent
+/// `Option` value is `None`; `undefined` stays the JS global it is.
+fn parse_null_habit(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  let range = p.cur_range();
+  p.bump(IDENT);
+  let completed = m.complete(p, TOGI_BOGUS_EXPRESSION);
+  p.error(
+    p.err_builder("`null` is not a togi value", range)
+      .with_hint(
+        "write `None` for an absent `Option` value; `undefined` is accepted \
+       as a JS global, but togi has no `null`",
+      ),
+  );
+  p.add_fix(range, Fix {
+    message: "replace `null` with `None`".to_owned(),
+    edits: vec![TextEdit {
+      range,
+      replacement: "None".to_owned(),
+    }],
+  });
+  completed
+}
+
+/// `/…/flags` in operand position: the JavaScript regex-literal habit
+/// (ADR-0008). The token source re-lexes the whole run as one token, so
+/// its contents produce no lexer cascade; the fix rewrites it as
+/// `new RegExp(r'…')` (a plain string with escapes when the pattern
+/// contains a `'`, and the flags as the second argument).
+fn parse_regex_habit(p: &mut TogiParser) -> CompletedMarker {
+  let Some(range) = p.re_lex_regex() else {
+    // A lone `/` with no closing slash on the line: keep the generic
+    // missing-expression diagnostic the caller would have produced.
+    let m = p.start();
+    let slash = p.cur_range();
+    p.bump_any();
+    let completed = m.complete(p, TOGI_BOGUS_EXPRESSION);
+    p.error(expected_node("expression", slash, p));
+    return completed;
+  };
+  let m = p.start();
+  p.bump_any();
+  let completed = m.complete(p, TOGI_BOGUS_EXPRESSION);
+  let text = &p.source().text()[usize::from(range.start()) .. usize::from(range.end())];
+  let (content, flags) = text.rfind('/').map_or(("", ""), |closing| {
+    (&text[1 .. closing], &text[closing + 1 ..])
+  });
+  let pattern = if content.contains('\'') {
+    let escaped = content.replace('\\', "\\\\").replace('\'', "\\'");
+    format!("'{escaped}'")
+  } else {
+    format!("r'{content}'")
+  };
+  let replacement = if flags.is_empty() {
+    format!("new RegExp({pattern})")
+  } else {
+    format!("new RegExp({pattern}, '{flags}')")
+  };
+  p.error(
+    p.err_builder("regular-expression literals are not togi syntax", range)
+      .with_hint("build the pattern with `new RegExp(r'…')`: `new RegExp(r'\\s+')`"),
+  );
+  p.add_fix(range, Fix {
+    message: "rewrite the regex literal as `new RegExp(r'…')`".to_owned(),
+    edits: vec![TextEdit { range, replacement }],
   });
   completed
 }
@@ -1102,17 +1343,34 @@ fn parse_path_segment(p: &mut TogiParser) {
   }
 }
 
-/// `(expr)`, `()`, `(a,)` or `(a, b)`.
+/// `(expr)`, `()`, `(a,)` or `(a, b)`. An assignment inside the
+/// parentheses (`(x = 2)`) is the JavaScript habit: assignment is a
+/// statement, not a value (ADR-0008), so the whole form stays bogus under
+/// one diagnostic.
 fn parse_parenthesized_or_tuple(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(T!['(']);
+  // (left range, operator range) when the assignment habit fires.
+  let mut assignment: Option<(TextRange, TextRange)> = None;
   let is_tuple = p.with_newlines(false, |p| {
     let list = p.start();
     if p.at(T![')']) {
       list.complete(p, TOGI_TUPLE_ELEMENT_LIST);
       return true;
     }
-    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    let first = parse_expression(p);
+    let first_range = match &first {
+      Present(expression) => Some(expression.range(p)),
+      Absent => None,
+    };
+    first.or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    if p.at_ts(ASSIGNMENT_OPERATORS) {
+      assignment = Some((first_range.unwrap_or_else(|| p.cur_range()), p.cur_range()));
+      p.bump_any();
+      parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+      list.abandon(p);
+      return false;
+    }
     if !p.at(T![,]) {
       list.abandon(p);
       return false;
@@ -1124,6 +1382,21 @@ fn parse_parenthesized_or_tuple(p: &mut TogiParser) -> CompletedMarker {
     true
   });
   p.expect(T![')']);
+  if let Some((left_range, eq_range)) = assignment {
+    let completed = m.complete(p, TOGI_BOGUS_EXPRESSION);
+    let source = p.source().text();
+    let left = source
+      .get(usize::from(left_range.start()) .. usize::from(left_range.end()))
+      .unwrap_or_default()
+      .trim();
+    p.error(
+      p.err_builder("assignment is a statement, not a value", eq_range)
+        .with_hint(format!(
+          "write the assignment as its own statement: `{left} = …`"
+        )),
+    );
+    return completed;
+  }
   m.complete(
     p,
     if is_tuple {
@@ -1177,20 +1450,115 @@ fn parse_record(p: &mut TogiParser) -> CompletedMarker {
   let open_range = p.cur_range();
   p.bump(T!['{']);
   p.with_newlines(false, |p| {
-    Delimited {
-      list_kind: TOGI_RECORD_MEMBER_LIST,
-      close: T!['}'],
-      element_name: "record field",
-      bogus_kind: TOGI_BOGUS,
-      parse_element: parse_record_member,
+    // A hand-rolled member list: fields separated only by a line break get
+    // the add-a-comma habit (ADR-0008) instead of a generic `expected ','`.
+    let list = p.start();
+    loop {
+      if p.at(T!['}']) || p.at(EOF) {
+        break;
+      }
+      let member = parse_record_member(p);
+      let Present(member) = member else {
+        p.error(expected_node("record field", p.cur_range(), p));
+        while !p.at(T![,]) && !p.at(T!['}']) && !p.at(EOF) {
+          p.bump_any();
+        }
+        if !p.eat(T![,]) {
+          break;
+        }
+        continue;
+      };
+      let member_end = member.range(p).end();
+      if p.at(T!['}']) || p.at(EOF) {
+        break;
+      }
+      if p.eat(T![,]) {
+        continue;
+      }
+      if at_record_member_start(p) {
+        let field_range = p.cur_range();
+        p.error(
+          p.err_builder("expected `,` between record fields", field_range)
+            .with_hint("add a `,` after each field: `{ a: 1, b: 2 }`"),
+        );
+        p.add_fix(field_range, Fix {
+          message: "add a `,` after the field".to_owned(),
+          edits: vec![TextEdit {
+            range: TextRange::empty(member_end),
+            replacement: ",".to_owned(),
+          }],
+        });
+        continue;
+      }
+      p.error(expected_node("record field", p.cur_range(), p));
+      break;
     }
-    .parse_list(p);
+    list.complete(p, TOGI_RECORD_MEMBER_LIST);
   });
   expect_closing_brace(p, open_range);
   m.complete(p, TOGI_RECORD_EXPRESSION)
 }
 
+/// Whether the current token can start a record member: a shorthand or
+/// named field, or a spread.
+fn at_record_member_start(p: &mut TogiParser) -> bool {
+  p.at(T![...])
+    || ((p.at(IDENT) || at_keyword_name(p) || p.cur().is_plain_string_literal())
+      && matches!(p.lookahead(1), T![:] | T![,] | T!['}']))
+}
+
 fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
+  // `{ greet() { … } }` is the object method shorthand habit (ADR-0008):
+  // in togi a method is a field holding a closure, `greet: fn() { … }`.
+  // The name, parameter list and block stay flat in a bogus member; the
+  // fix inserts `: fn` between the name and the parameter list.
+  if (p.at(IDENT) || at_keyword_name(p)) && p.lookahead(1) == T!['('] {
+    let m = p.start();
+    let name_range = p.cur_range();
+    if p.at(IDENT) {
+      parse_name(p).ok();
+    } else {
+      parse_field_name(p);
+    }
+    let name_end = name_range.end();
+    let mut depth = 0_usize;
+    loop {
+      if p.at(EOF) {
+        break;
+      }
+      if p.at(T!['(']) {
+        depth += 1;
+      } else if p.at(T![')']) {
+        depth -= 1;
+      }
+      p.bump_any();
+      if depth == 0 {
+        break;
+      }
+    }
+    if p.at(T!['{']) {
+      parse_block(p);
+    }
+    let completed = m.complete(p, TOGI_BOGUS);
+    let range = completed.range(p);
+    let name = p.source().text()[usize::from(range.start()) .. usize::from(name_end)]
+      .trim()
+      .to_owned();
+    p.error(
+      p.err_builder("object method shorthand is not togi syntax", range)
+        .with_hint(format!(
+          "write the method as a field holding a closure: `{name}: fn() {{ … }}`"
+        )),
+    );
+    p.add_fix(range, Fix {
+      message: format!("rewrite the method as `{name}: fn() {{ … }}`"),
+      edits: vec![TextEdit {
+        range: TextRange::empty(name_end),
+        replacement: ": fn".to_owned(),
+      }],
+    });
+    return Present(completed);
+  }
   // Spread, as in JavaScript: `{ ...base, b: 3 }` (ADR-0008). Rust's
   // `{ ..base }` gets a diagnostic whose fix is `...`; the token is remapped
   // to `...` so the member parses as a plain spread either way.
@@ -1782,7 +2150,7 @@ fn next_line_starts_arm(p: &mut TogiParser) -> bool {
 /// Whether the `{` at the cursor opens record fields (`name: value`)
 /// rather than a block: an identifier, keyword or string key followed
 /// by `:`.
-fn at_record_start(p: &mut TogiParser) -> bool {
+pub(super) fn at_record_start(p: &mut TogiParser) -> bool {
   let first = p.lookahead(1);
   (first == IDENT || first.is_plain_string_literal() || first.is_keyword())
     && p.lookahead(2) == T![:]

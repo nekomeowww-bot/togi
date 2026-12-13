@@ -400,18 +400,20 @@ fn fix_edits(
       .fixes()
       .first()
       .unwrap_or_else(|| panic!("{file_name} must carry a fix for {}", diagnostic.code()));
-    assert_eq!(
-      fix.edits.len(),
-      1,
-      "{} fix must be one textual edit",
+    // One fix may carry several edits (one diagnostic per call naming
+    // every unnamed argument fixes them all at once).
+    assert!(
+      !fix.edits.is_empty(),
+      "{} fix must have at least one edit",
       diagnostic.code()
     );
-    let edit = &fix.edits[0];
-    edits.push((
-      u32::from(edit.range.start()) as usize,
-      u32::from(edit.range.end()) as usize,
-      edit.replacement.clone(),
-    ));
+    for edit in &fix.edits {
+      edits.push((
+        u32::from(edit.range.start()) as usize,
+        u32::from(edit.range.end()) as usize,
+        edit.replacement.clone(),
+      ));
+    }
   }
   assert!(
     !edits.is_empty(),

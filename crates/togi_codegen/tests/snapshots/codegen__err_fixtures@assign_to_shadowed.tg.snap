@@ -12,4 +12,14 @@ assign_to_shadowed.tg:5:3 ━━━━━━━━━━━━━━━━━━
   > 5 │   count = 3
       │   ^^^^^
     6 │ }
-    7 │
+    7 │ 
+  
+  i binding declared here
+  
+    3 │ fn f() {
+  > 4 │   let count = 2
+      │       ^^^^^
+    5 │   count = 3
+    6 │ }
+  
+  i fix: declare `count` mutable

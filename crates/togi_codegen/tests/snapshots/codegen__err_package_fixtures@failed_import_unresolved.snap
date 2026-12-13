@@ -1,0 +1,14 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "--- main.tg\nimport { Shape } from './nope.tg'\n\nlet shapes = [Circle(1), Rect(width: 2, height: 3), Shape::Circle(4)]\n\nfn f(s) = match s {\n  Shape::Circle(r) => r\n  _ => 0\n}\n"
+---
+## main.tg
+
+main.tg:1:23 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/unresolved-module: module `./nope.tg` was not found in this package
+  
+  > 1 │ import { Shape } from './nope.tg'
+      │                       ^^^^^^^^^^^
+    2 │ 
+    3 │ let shapes = [Circle(1), Rect(width: 2, height: 3), Shape::Circle(4)]
