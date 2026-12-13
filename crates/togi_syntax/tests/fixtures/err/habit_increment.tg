@@ -1,0 +1,7 @@
+fn bump() {
+  let mut i = 0
+  i++
+  i--
+  ++i
+  --i
+}

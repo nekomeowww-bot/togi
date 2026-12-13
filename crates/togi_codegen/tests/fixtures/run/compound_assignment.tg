@@ -1,0 +1,32 @@
+fn tally(xs) {
+  let mut total = 0
+  let mut label = 'n:'
+  for x in xs {
+    total += x
+    label += '{x},'
+  }
+  total -= 1
+  total *= 4
+  total /= 2
+  total %= 7
+  console.log(label)
+  total
+}
+
+console.log(tally([1, 2, 3]))
+
+fn offsets() {
+  let mut counts = [10, 20]
+  let mut i = 0
+  while i < counts.length {
+    counts[i] += i
+    i += 1
+  }
+  console.log(JSON.stringify(counts))
+}
+
+offsets()
+
+let mut point = { x: 1 }
+point.x *= 5
+console.log(point.x)

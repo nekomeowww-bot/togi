@@ -37,7 +37,7 @@ impl TogiAssignmentStatement {
     )
   }
 
-  pub fn with_eq_token(self, element: SyntaxToken) -> Self {
+  pub fn with_operator_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
       self
         .syntax

@@ -1,0 +1,136 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn bump() {\n  let mut i = 0\n  i++\n  i--\n  ++i\n  --i\n}\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_increment.tg
+---
+0: TOGI_MODULE@0..54
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..53
+    0: TOGI_FN_DECLARATION@0..53
+      0: (empty)
+      1: (empty)
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..7
+        0: IDENT@3..7 "bump" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@7..10
+        0: L_PAREN@7..8 "(" [] []
+        1: TOGI_PARAMETER_LIST@8..8
+        2: R_PAREN@8..10 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_BLOCK_EXPRESSION@10..53
+        0: L_CURLY@10..11 "{" [] []
+        1: TOGI_STATEMENT_LIST@11..51
+          0: TOGI_LET_STATEMENT@11..27
+            0: LET_KW@11..18 "let" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+            1: TOGI_IDENTIFIER_PATTERN@18..24
+              0: MUT_KW@18..22 "mut" [] [Whitespace(" ")]
+              1: TOGI_NAME@22..24
+                0: IDENT@22..24 "i" [] [Whitespace(" ")]
+            2: (empty)
+            3: EQ@24..26 "=" [] [Whitespace(" ")]
+            4: TOGI_NUMBER_LITERAL_EXPRESSION@26..27
+              0: TOGI_NUMBER_LITERAL@26..27 "0" [] []
+            5: (empty)
+          1: TOGI_BOGUS_STATEMENT@27..33
+            0: TOGI_PATH_EXPRESSION@27..31
+              0: TOGI_PATH_SEGMENT_LIST@27..31
+                0: TOGI_NAME@27..31
+                  0: IDENT@27..31 "i" [Newline("\n"), Whitespace("  ")] []
+              1: (empty)
+            1: PLUS2@31..33 "++" [] []
+          2: TOGI_BOGUS_STATEMENT@33..39
+            0: TOGI_PATH_EXPRESSION@33..37
+              0: TOGI_PATH_SEGMENT_LIST@33..37
+                0: TOGI_NAME@33..37
+                  0: IDENT@33..37 "i" [Newline("\n"), Whitespace("  ")] []
+              1: (empty)
+            1: MINUS2@37..39 "--" [] []
+          3: TOGI_BOGUS_STATEMENT@39..45
+            0: PLUS2@39..44 "++" [Newline("\n"), Whitespace("  ")] []
+            1: TOGI_PATH_EXPRESSION@44..45
+              0: TOGI_PATH_SEGMENT_LIST@44..45
+                0: TOGI_NAME@44..45
+                  0: IDENT@44..45 "i" [] []
+              1: (empty)
+          4: TOGI_BOGUS_STATEMENT@45..51
+            0: MINUS2@45..50 "--" [Newline("\n"), Whitespace("  ")] []
+            1: TOGI_PATH_EXPRESSION@50..51
+              0: TOGI_PATH_SEGMENT_LIST@50..51
+                0: TOGI_NAME@50..51
+                  0: IDENT@50..51 "i" [] []
+              1: (empty)
+        2: R_CURLY@51..53 "}" [Newline("\n")] []
+  2: EOF@53..54 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_increment.tg:3:4 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi has no `++`
+  
+    1 │ fn bump() {
+    2 │   let mut i = 0
+  > 3 │   i++
+      │    ^^
+    4 │   i--
+    5 │   ++i
+  
+  i write `+= 1`
+  
+
+fix: replace `++` with `+= 1`
+  31..33: "++" -> " += 1"
+habit_increment.tg:4:4 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi has no `--`
+  
+    2 │   let mut i = 0
+    3 │   i++
+  > 4 │   i--
+      │    ^^
+    5 │   ++i
+    6 │   --i
+  
+  i write `-= 1`
+  
+
+fix: replace `--` with `-= 1`
+  37..39: "--" -> " -= 1"
+habit_increment.tg:5:3 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi has no `++`
+  
+    3 │   i++
+    4 │   i--
+  > 5 │   ++i
+      │   ^^
+    6 │   --i
+    7 │ }
+  
+  i write `+= 1` after the target
+  
+
+fix: replace `++` with `+= 1`
+  42..44: "++" -> ""
+  45..45: "" -> " += 1"
+habit_increment.tg:6:3 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi has no `--`
+  
+    4 │   i--
+    5 │   ++i
+  > 6 │   --i
+      │   ^^
+    7 │ }
+    8 │ 
+  
+  i write `-= 1` after the target
+  
+
+fix: replace `--` with `-= 1`
+  48..50: "--" -> ""
+  51..51: "" -> " -= 1"

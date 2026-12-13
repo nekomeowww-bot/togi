@@ -417,7 +417,7 @@ fn assigns_in_stmt(body: &Body, stmt: &HirStatement, name: &str, depth: usize) -
     return false;
   }
   match stmt {
-    HirStatement::Assign { target, value } => {
+    HirStatement::Assign { target, value, .. } => {
       let is_name = matches!(
         body.exprs.get(target.index()),
         Some(Expr::Name(target_name)) if target_name == name
@@ -821,8 +821,12 @@ impl<'a> Emitter<'a> {
         let (pattern, init, else_block) = (*pattern, *init, *else_block);
         self.lower_let_into(pattern, init, else_block, body, map, sink);
       },
-      HirStatement::Assign { target, value } => {
-        let (target, value) = (*target, *value);
+      HirStatement::Assign {
+        target,
+        operator,
+        value,
+      } => {
+        let (target, operator, value) = (*target, *operator, *value);
         let span = span_of(map.expr_range(target));
         let lowered_target = self.lower_expr(body, map, target, sink);
         let target = self.assignment_target(span, lowered_target);
@@ -831,7 +835,7 @@ impl<'a> Emitter<'a> {
           span,
           Expression::new_assignment_expression(
             span,
-            AssignmentOperator::Assign,
+            assignment_operator(operator),
             target,
             value,
             &self.builder,
@@ -3088,6 +3092,19 @@ const fn binary_operator(op: BinaryOp) -> BinaryOperator {
     BinaryOp::Equal => BinaryOperator::StrictEquality,
     BinaryOp::NotEqual => BinaryOperator::StrictInequality,
     BinaryOp::Add | BinaryOp::And | BinaryOp::Or => BinaryOperator::Addition,
+  }
+}
+
+/// `=` or the compound form of an arithmetic operator (`+=`, …). JavaScript's
+/// compound assignment evaluates the target once, as togi's does.
+const fn assignment_operator(operator: Option<BinaryOp>) -> AssignmentOperator {
+  match operator {
+    Some(BinaryOp::Add) => AssignmentOperator::Addition,
+    Some(BinaryOp::Subtract) => AssignmentOperator::Subtraction,
+    Some(BinaryOp::Multiply) => AssignmentOperator::Multiplication,
+    Some(BinaryOp::Divide) => AssignmentOperator::Division,
+    Some(BinaryOp::Remainder) => AssignmentOperator::Remainder,
+    _ => AssignmentOperator::Assign,
   }
 }
 

@@ -24,14 +24,14 @@ pub fn togi_array_expression(
 }
 pub fn togi_assignment_statement(
   target: AnyTogiExpression,
-  eq_token: SyntaxToken,
+  operator_token: SyntaxToken,
   value: AnyTogiExpression,
 ) -> TogiAssignmentStatement {
   TogiAssignmentStatement::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_ASSIGNMENT_STATEMENT,
     [
       Some(SyntaxElement::Node(target.into_syntax())),
-      Some(SyntaxElement::Token(eq_token)),
+      Some(SyntaxElement::Token(operator_token)),
       Some(SyntaxElement::Node(value.into_syntax())),
     ],
   ))

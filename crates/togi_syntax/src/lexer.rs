@@ -130,6 +130,21 @@ enum RawToken {
   Slash,
   #[token("%")]
   Percent,
+  #[token("+=")]
+  PlusEq,
+  #[token("-=")]
+  MinusEq,
+  #[token("*=")]
+  StarEq,
+  #[token("/=")]
+  SlashEq,
+  #[token("%=")]
+  PercentEq,
+  // Lexed as JavaScript does, only so that `x++` gets a habit diagnostic.
+  #[token("++")]
+  Plus2,
+  #[token("--")]
+  Minus2,
   #[token("!")]
   Bang,
   #[token("&&")]
@@ -211,6 +226,13 @@ const fn kind_of(raw: RawToken) -> TogiSyntaxKind {
     RawToken::Star => STAR,
     RawToken::Slash => SLASH,
     RawToken::Percent => PERCENT,
+    RawToken::PlusEq => PLUS_EQ,
+    RawToken::MinusEq => MINUS_EQ,
+    RawToken::StarEq => STAR_EQ,
+    RawToken::SlashEq => SLASH_EQ,
+    RawToken::PercentEq => PERCENT_EQ,
+    RawToken::Plus2 => PLUS2,
+    RawToken::Minus2 => MINUS2,
     RawToken::Bang => BANG,
     RawToken::Amp2 => AMP2,
     RawToken::Pipe => PIPE,

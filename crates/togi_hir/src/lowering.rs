@@ -1153,11 +1153,19 @@ impl BodyBuilder {
       AnyTogiStatement::TogiAssignmentStatement(stmt) => {
         let target = stmt.target().ok();
         let value = stmt.value().ok();
+        let operator = stmt
+          .operator()
+          .ok()
+          .and_then(|token| token.text_trimmed().strip_suffix('=').and_then(binary_op));
         match (target, value) {
           (Some(target), Some(value)) => {
             let target = self.lower_expr(&target);
             let value = self.lower_expr(&value);
-            Statement::Assign { target, value }
+            Statement::Assign {
+              target,
+              operator,
+              value,
+            }
           },
           // The parser already reported the missing part.
           _ => Statement::Unsupported {

@@ -426,11 +426,12 @@ TogiBreakStatement = 'break'
 
 TogiContinueStatement = 'continue'
 
-// target = value; the target reuses the expression grammar and the parser
-// diagnoses targets that are not a path, member or index expression.
+// target = value, or a compound assignment (`+=` etc.); the target reuses
+// the expression grammar and the parser diagnoses targets that are not a
+// path, member or index expression.
 TogiAssignmentStatement =
   target: AnyTogiExpression
-  '='
+  operator: ('=' | '+=' | '-=' | '*=' | '/=' | '%=')
   value: AnyTogiExpression
 
 // ---------------------------------------------------------------------------

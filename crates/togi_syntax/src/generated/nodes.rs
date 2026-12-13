@@ -99,7 +99,7 @@ impl TogiAssignmentStatement {
   pub fn as_fields(&self) -> TogiAssignmentStatementFields {
     TogiAssignmentStatementFields {
       target: self.target(),
-      eq_token: self.eq_token(),
+      operator: self.operator(),
       value: self.value(),
     }
   }
@@ -108,7 +108,7 @@ impl TogiAssignmentStatement {
     support::required_node(&self.syntax, 0usize)
   }
 
-  pub fn eq_token(&self) -> SyntaxResult<SyntaxToken> {
+  pub fn operator(&self) -> SyntaxResult<SyntaxToken> {
     support::required_token(&self.syntax, 1usize)
   }
 
@@ -127,7 +127,7 @@ impl Serialize for TogiAssignmentStatement {
 #[derive(Serialize)]
 pub struct TogiAssignmentStatementFields {
   pub target: SyntaxResult<AnyTogiExpression>,
-  pub eq_token: SyntaxResult<SyntaxToken>,
+  pub operator: SyntaxResult<SyntaxToken>,
   pub value: SyntaxResult<AnyTogiExpression>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -7596,7 +7596,7 @@ impl std::fmt::Debug for TogiAssignmentStatement {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiAssignmentStatement")
       .field("target", &support::DebugSyntaxResult(self.target()))
-      .field("eq_token", &support::DebugSyntaxResult(self.eq_token()))
+      .field("operator", &support::DebugSyntaxResult(self.operator()))
       .field("value", &support::DebugSyntaxResult(self.value()))
       .finish()
   }

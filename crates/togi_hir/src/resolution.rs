@@ -794,7 +794,7 @@ impl Resolver<'_> {
           },
         }
       },
-      Statement::Assign { target, value } => {
+      Statement::Assign { target, value, .. } => {
         let target = *target;
         let value = *value;
         self.expr(value);

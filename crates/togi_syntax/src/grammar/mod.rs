@@ -943,13 +943,19 @@ fn parse_type_annotation(p: &mut TogiParser) {
 /// next line, which already starts something else.
 fn parse_expression_after_eq(p: &mut TogiParser) -> ParsedSyntax {
   let eq_range = p.cur_range();
-  p.bump(T![=]);
+  let operator = p.cur().to_string().unwrap_or("=");
+  p.bump_any();
   match parse_expression(p) {
     Present(expression) => Present(expression),
     Absent => {
       p.error(
-        p.err_builder("expected an expression after `=`", eq_range)
-          .with_hint("add the expression on the same line as the `=`"),
+        p.err_builder(
+          format!("expected an expression after `{operator}`"),
+          eq_range,
+        )
+        .with_hint(format!(
+          "add the expression on the same line as the `{operator}`"
+        )),
       );
       Absent
     },
@@ -1110,17 +1116,23 @@ fn parse_while_statement(p: &mut TogiParser) -> CompletedMarker {
   m.complete(p, TOGI_WHILE_STATEMENT)
 }
 
-/// An expression statement, or an assignment `target = value` when an `=`
-/// follows the expression. Only a path, member or index expression is an
+/// An expression statement, or an assignment `target = value` (or a compound
+/// `target += value`) when an assignment operator follows the expression. Only a path, member or index expression is an
 /// assignment target; anything else is diagnosed at the `=`.
 fn parse_expression_or_assignment_statement(p: &mut TogiParser) -> ParsedSyntax {
   let m = p.start();
+  if p.at_ts(INCREMENT) {
+    return parse_prefix_increment(p, m);
+  }
   let expression = parse_expression(p);
   if expression.is_absent() {
     m.abandon(p);
     return Absent;
   }
-  if p.at(T![=]) {
+  if p.at_ts(INCREMENT) && !p.has_preceding_line_break() {
+    return parse_postfix_increment(p, m, expression);
+  }
+  if p.at_ts(ASSIGNMENT_OPERATORS) {
     if !matches!(
       expression.kind(p),
       Some(TOGI_PATH_EXPRESSION | TOGI_MEMBER_EXPRESSION | TOGI_INDEX_EXPRESSION)
@@ -1134,4 +1146,75 @@ fn parse_expression_or_assignment_statement(p: &mut TogiParser) -> ParsedSyntax 
     return Present(m.complete(p, TOGI_ASSIGNMENT_STATEMENT));
   }
   Present(m.complete(p, TOGI_EXPRESSION_STATEMENT))
+}
+
+const ASSIGNMENT_OPERATORS: TokenSet<TogiSyntaxKind> =
+  token_set![T![=], T![+=], T![-=], T![*=], T![/=], T![%=]];
+
+const INCREMENT: TokenSet<TogiSyntaxKind> = token_set![T![++], T![--]];
+
+/// `x++` / `x--` (a JavaScript habit, ADR-0008): diagnosed with a fix to
+/// `x += 1` / `x -= 1`, kept in a bogus statement.
+fn parse_postfix_increment(
+  p: &mut TogiParser,
+  m: Marker,
+  expression: ParsedSyntax,
+) -> ParsedSyntax {
+  let range = p.cur_range();
+  let (operator, compound) = increment_spelling(p.cur());
+  let target_end = match expression {
+    Present(target) => target.range(p).end(),
+    Absent => range.start(),
+  };
+  p.error(
+    p.err_builder(format!("togi has no `{operator}`"), range)
+      .with_hint(format!("write `{compound} 1`")),
+  );
+  p.add_fix(range, Fix {
+    message: format!("replace `{operator}` with `{compound} 1`"),
+    edits: vec![TextEdit {
+      range: TextRange::new(target_end, range.end()),
+      replacement: format!(" {compound} 1"),
+    }],
+  });
+  p.bump_any();
+  Present(m.complete(p, TOGI_BOGUS_STATEMENT))
+}
+
+/// `++x` / `--x` at the start of a statement: like `x++`, with a fix that
+/// moves the operator after the target as `x += 1`.
+fn parse_prefix_increment(p: &mut TogiParser, m: Marker) -> ParsedSyntax {
+  let range = p.cur_range();
+  let (operator, compound) = increment_spelling(p.cur());
+  p.bump_any();
+  let expression = parse_expression(p);
+  p.error(
+    p.err_builder(format!("togi has no `{operator}`"), range)
+      .with_hint(format!("write `{compound} 1` after the target")),
+  );
+  if let Present(target) = expression {
+    let target = target.range(p);
+    p.add_fix(range, Fix {
+      message: format!("replace `{operator}` with `{compound} 1`"),
+      edits: vec![
+        TextEdit {
+          range: TextRange::new(range.start(), target.start()),
+          replacement: String::new(),
+        },
+        TextEdit {
+          range: TextRange::empty(target.end()),
+          replacement: format!(" {compound} 1"),
+        },
+      ],
+    });
+  }
+  Present(m.complete(p, TOGI_BOGUS_STATEMENT))
+}
+
+const fn increment_spelling(kind: TogiSyntaxKind) -> (&'static str, &'static str) {
+  if matches!(kind, T![--]) {
+    ("--", "-=")
+  } else {
+    ("++", "+=")
+  }
 }

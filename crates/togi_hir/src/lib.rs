@@ -596,11 +596,14 @@ pub enum Statement {
     /// scope does not include the pattern's bindings.
     else_block: Option<ExprId>,
   },
-  /// `target = value`. The target reuses the expression arena; resolution
-  /// decides whether it may be assigned to.
+  /// `target = value`, or a compound `target += value` (`-=`, `*=`, `/=`,
+  /// `%=`). The target reuses the expression arena; resolution decides
+  /// whether it may be assigned to.
   Assign {
     /// The target expression (a name, member or index expression).
     target: ExprId,
+    /// The arithmetic operator of a compound assignment; `None` for `=`.
+    operator: Option<BinaryOp>,
     /// The assigned value.
     value: ExprId,
   },
