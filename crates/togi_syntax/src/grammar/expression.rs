@@ -317,9 +317,7 @@ fn parse_question_habit(p: &mut TogiParser, left: CompletedMarker) -> (Completed
   let question_range = p.cur_range();
   // `?.await` / `?.try` chain postfix operators (ADR-0013) and have no
   // optional-chaining reading, so only `?.name` is the habit.
-  if adjacent_byte(p, question_range, b'.')
-    && !matches!(p.lookahead(2), T![await] | T![try])
-  {
+  if adjacent_byte(p, question_range, b'.') && !matches!(p.lookahead(2), T![await] | T![try]) {
     p.error(
       p.err_builder("`?.` is not optional chaining in togi", question_range)
         .with_hint(

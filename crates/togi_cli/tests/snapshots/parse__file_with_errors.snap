@@ -49,16 +49,9 @@ exit code: Some(1)
 
 
 --- stderr ---
-err/missing_name.tg:1:4 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+err/missing_name.tg:1:4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × Expected a function name but instead found '('.
-  
-  > 1 │ fn () = 1
-      │    ^
-    2 │ fn ok() = 2
-    3 │ 
-  
-  i Expected a function name here.
+  × togi/syntax: expected a function name but instead found `(`
   
   > 1 │ fn () = 1
       │    ^
