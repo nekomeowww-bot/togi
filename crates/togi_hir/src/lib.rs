@@ -21,8 +21,8 @@
 //! record/literal patterns, top-level `let`/assignment/expression
 //! statements, and the type level (`struct`/`enum`/alias declarations,
 //! imports) far enough to resolve names. Struct/enum construction and
-//! matching (including the built-in `Option`/`Result`), `match`, `?`
-//! and `.try` are lowered; `.await` remains unsupported (ticket 05).
+//! matching (including the built-in `Option`/`Result`), `match`, `?`,
+//! `.try` and `.await` are lowered.
 //! Everything else becomes a `togi/unsupported` diagnostic (in the relevant
 //! source map) and an `Unsupported` HIR node, never a panic.
 
@@ -1022,6 +1022,12 @@ pub enum Expr {
   /// `expr.try`: catches anything thrown evaluating the operand and
   /// produces a `Result` (ADR-0013).
   Try(
+    /// The operand expression.
+    ExprId,
+  ),
+  /// `expr.await`: awaits a `Promise` (ADR-0007). A function or closure
+  /// whose own body contains one is emitted `async` at codegen.
+  Await(
     /// The operand expression.
     ExprId,
   ),

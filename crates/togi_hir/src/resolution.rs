@@ -907,7 +907,7 @@ impl Resolver<'_> {
         let body = *body;
         self.expr(body);
       },
-      Expr::Try(argument) | Expr::Propagate(argument) => {
+      Expr::Try(argument) | Expr::Propagate(argument) | Expr::Await(argument) => {
         let argument = *argument;
         self.expr(argument);
       },

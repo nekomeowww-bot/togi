@@ -14,6 +14,7 @@ function bump(step) {
   return console.log(total);
 }
 bump(count);
+//# sourceMappingURL=assignment.js.map
 
 ## Node
 

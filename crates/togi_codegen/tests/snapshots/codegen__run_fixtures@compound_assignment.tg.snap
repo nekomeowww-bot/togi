@@ -37,6 +37,7 @@ offsets();
 let point = { x: 1 };
 point.x *= 5;
 console.log(point.x);
+//# sourceMappingURL=compound_assignment.js.map
 
 ## Node
 

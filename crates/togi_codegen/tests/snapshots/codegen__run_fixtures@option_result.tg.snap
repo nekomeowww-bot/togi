@@ -112,6 +112,7 @@ function minusOne(opt) {
 console.log(minusOne(-1));
 console.log(minusOne(1));
 console.log(minusOne(undefined));
+//# sourceMappingURL=option_result.js.map
 
 ## Node
 

@@ -30,6 +30,7 @@ const shout = (word) => {
   return loud;
 };
 console.log(shout('hi'));
+//# sourceMappingURL=closures_templates.js.map
 
 ## Node
 

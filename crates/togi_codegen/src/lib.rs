@@ -25,6 +25,11 @@
 //!   JavaScript printer prints the `f64`, not the source spelling
 //!   (`1_000` → `1e3`, `0xFF` → `255`). The value is the same; keeping the
 //!   spelling is not worth a non-literal AST node.
+//! * **Async.** `.await` lowers to an oxc `AwaitExpression` evaluated in
+//!   whatever statement sink is current, so an await inside `.try` stays
+//!   inside the `try` block and catches the rejection (ADR-0013). A
+//!   `fn` or closure whose own body (not nested closures) contains an
+//!   await is emitted `async`; top-level awaits stay top-level.
 
 use std::{
   collections::{BTreeMap, BTreeSet},
@@ -179,8 +184,23 @@ pub fn emit_js(db: &dyn Db, file: SourceFile) -> EmitOutput {
     ..CodegenOptions::default()
   };
   let output = Codegen::new().with_options(options).build(&program);
+  // The emitted pair is `<stem>.js` + `<stem>.js.map`; reference the map
+  // from the code so tools (Node's `--enable-source-maps`) find it next
+  // to the JavaScript, whatever directory the pair is written to.
+  let stem = PathBuf::from(file.path(db))
+    .file_stem()
+    .and_then(|stem| stem.to_str())
+    .unwrap_or("main")
+    .to_owned();
+  let mut code = output.code;
+  if !code.ends_with('\n') {
+    code.push('\n');
+  }
+  code.push_str("//# sourceMappingURL=");
+  code.push_str(&stem);
+  code.push_str(".js.map\n");
   EmitOutput {
-    code: Some(output.code),
+    code: Some(code),
     source_map: output.map.map(|map| map.to_json_string()),
   }
 }
@@ -377,7 +397,7 @@ fn assigns_in_expr(body: &Body, id: ExprId, name: &str, depth: usize) -> bool {
     Expr::Binary { left, right, .. } | Expr::Pipe { left, right } =>
       assigns_in_expr(body, *left, name, depth + 1)
         || assigns_in_expr(body, *right, name, depth + 1),
-    Expr::Unary { arg, .. } | Expr::Try(arg) | Expr::Propagate(arg) =>
+    Expr::Unary { arg, .. } | Expr::Try(arg) | Expr::Propagate(arg) | Expr::Await(arg) =>
       assigns_in_expr(body, *arg, name, depth + 1),
     Expr::Array(elements) | Expr::Tuple(elements) => elements
       .iter()
@@ -457,6 +477,138 @@ fn assigns_in_stmt(body: &Body, stmt: &HirStatement, name: &str, depth: usize) -
     },
     HirStatement::Break | HirStatement::Continue | HirStatement::Unsupported { .. } => false,
   }
+}
+
+/// Whether `id` contains an `.await` of its own — nested closures do
+/// not count, since an await inside a closure makes only that closure
+/// `async`. Decides the `async` marker on `fn`s and closures (ADR-0007:
+/// a function whose own body awaits is emitted `async`).
+fn expr_contains_await(body: &Body, id: ExprId, depth: usize) -> bool {
+  if depth > 512 {
+    return false;
+  }
+  let Some(expr) = body.exprs.get(id.index()) else {
+    return false;
+  };
+  match expr {
+    Expr::Await(_) => true,
+    Expr::Block { statements, tail } =>
+      statements
+        .iter()
+        .any(|stmt| stmt_contains_await(body, stmt, depth + 1))
+        || tail.is_some_and(|tail| expr_contains_await(body, tail, depth + 1)),
+    Expr::If {
+      condition,
+      then_branch,
+      else_branch,
+    } => {
+      let in_condition = match condition {
+        IfCondition::Expr(condition) => expr_contains_await(body, *condition, depth + 1),
+        IfCondition::Let { value, .. } => expr_contains_await(body, *value, depth + 1),
+      };
+      in_condition
+        || expr_contains_await(body, *then_branch, depth + 1)
+        || else_branch.is_some_and(|else_id| expr_contains_await(body, else_id, depth + 1))
+    },
+    Expr::Match { subject, arms } =>
+      expr_contains_await(body, *subject, depth + 1)
+        || arms.iter().any(|arm| {
+          arm
+            .guard
+            .is_some_and(|guard| expr_contains_await(body, guard, depth + 1))
+            || expr_contains_await(body, arm.body, depth + 1)
+        }),
+    Expr::Unsafe(inner) => expr_contains_await(body, *inner, depth + 1),
+    Expr::Binary { left, right, .. } | Expr::Pipe { left, right } =>
+      expr_contains_await(body, *left, depth + 1) || expr_contains_await(body, *right, depth + 1),
+    Expr::Unary { arg, .. } | Expr::Try(arg) | Expr::Propagate(arg) =>
+      expr_contains_await(body, *arg, depth + 1),
+    Expr::Array(elements) | Expr::Tuple(elements) => elements
+      .iter()
+      .any(|e| expr_contains_await(body, *e, depth + 1)),
+    Expr::Record { fields } => fields
+      .iter()
+      .any(|f| expr_contains_await(body, f.value, depth + 1)),
+    Expr::Template { exprs, .. } => exprs
+      .iter()
+      .any(|e| expr_contains_await(body, *e, depth + 1)),
+    Expr::Range { start, end } =>
+      expr_contains_await(body, *start, depth + 1) || expr_contains_await(body, *end, depth + 1),
+    Expr::New { callee, args } | Expr::Call { callee, args } =>
+      expr_contains_await(body, *callee, depth + 1)
+        || args
+          .iter()
+          .any(|a| expr_contains_await(body, *a, depth + 1)),
+    Expr::Index { object, index } =>
+      expr_contains_await(body, *object, depth + 1) || expr_contains_await(body, *index, depth + 1),
+    Expr::Member { object, .. } => expr_contains_await(body, *object, depth + 1),
+    Expr::Construct { args, .. } => args.iter().any(|arg| match arg {
+      ConstructorArg::Positional(value) | ConstructorArg::Named { value, .. } =>
+        expr_contains_await(body, *value, depth + 1),
+    }),
+    // A closure's own awaits do not count here: they make only the
+    // closure `async`, decided when the closure itself is lowered.
+    Expr::Closure { .. }
+    | Expr::Name(_)
+    | Expr::StringLiteral(_)
+    | Expr::NumberLiteral(_)
+    | Expr::BooleanLiteral(_)
+    | Expr::ConstructorValue(_)
+    | Expr::VariantValue(_)
+    | Expr::Unsupported { .. } => false,
+  }
+}
+
+fn stmt_contains_await(body: &Body, stmt: &HirStatement, depth: usize) -> bool {
+  if depth > 512 {
+    return false;
+  }
+  match stmt {
+    HirStatement::Let {
+      init, else_block, ..
+    } =>
+      expr_contains_await(body, *init, depth + 1)
+        || else_block.is_some_and(|else_id| expr_contains_await(body, else_id, depth + 1)),
+    HirStatement::Assign { target, value, .. } =>
+      expr_contains_await(body, *target, depth + 1) || expr_contains_await(body, *value, depth + 1),
+    HirStatement::Expr(expr) => expr_contains_await(body, *expr, depth + 1),
+    HirStatement::Return(value) =>
+      value.is_some_and(|value| expr_contains_await(body, value, depth + 1)),
+    HirStatement::For {
+      iterable,
+      body: loop_body,
+      ..
+    } => {
+      let in_iterable = match iterable {
+        ForIterable::Expr(iterable) => expr_contains_await(body, *iterable, depth + 1),
+        ForIterable::Range { start, end } =>
+          expr_contains_await(body, *start, depth + 1) || expr_contains_await(body, *end, depth + 1),
+      };
+      in_iterable || expr_contains_await(body, *loop_body, depth + 1)
+    },
+    HirStatement::While {
+      condition,
+      body: loop_body,
+    } => {
+      let in_condition = match condition {
+        IfCondition::Expr(condition) => expr_contains_await(body, *condition, depth + 1),
+        IfCondition::Let { value, .. } => expr_contains_await(body, *value, depth + 1),
+      };
+      in_condition || expr_contains_await(body, *loop_body, depth + 1)
+    },
+    HirStatement::Break | HirStatement::Continue | HirStatement::Unsupported { .. } => false,
+  }
+}
+
+/// Whether a `fn` body's own statements or tail contain an `.await`.
+fn body_contains_await(body: &Body) -> bool {
+  body
+    .statements
+    .iter()
+    .any(|stmt| stmt_contains_await(body, stmt, 0))
+    || body
+      .tail
+      .is_some_and(|tail| expr_contains_await(body, tail, 0))
 }
 
 /// The parts of an `if` expression, bundled for the lowering helpers.
@@ -669,7 +821,7 @@ impl<'a> Emitter<'a> {
       FunctionType::FunctionDeclaration,
       Some(id),
       false,
-      false,
+      body_contains_await(body),
       false,
       None,
       None,
@@ -1830,6 +1982,22 @@ impl<'a> Emitter<'a> {
     self.and_all(span, parts)
   }
 
+  /// `expr.await` (ADR-0007): an oxc `AwaitExpression` in the current
+  /// sink. Hoisted statements from the operand (flattened `if`/`match`
+  /// subjects) land in the same sink first, so `.await.try` keeps the
+  /// whole await inside the `try` block and catches the rejection.
+  fn lower_await(
+    &mut self,
+    argument: ExprId,
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let argument = self.lower_expr(body, map, argument, sink);
+    Expression::new_await_expression(span, argument, &self.builder)
+  }
+
   /// `expr.try` (ADR-0013): an inline `try`/`catch` producing a
   /// `Result`: `{ ok: true, value }` on success, `{ ok: false, error }`
   /// with whatever was thrown (Error or not) on failure.
@@ -1980,7 +2148,7 @@ impl<'a> Emitter<'a> {
         }
         self.is_pure(body, *left, depth + 1) && self.is_pure(body, *right, depth + 1)
       },
-      Some(Expr::Unary { arg, .. }) => self.is_pure(body, *arg, depth + 1),
+      Some(Expr::Unary { arg, .. } | Expr::Await(arg)) => self.is_pure(body, *arg, depth + 1),
       Some(Expr::Array(elements) | Expr::Tuple(elements)) =>
         elements.iter().all(|e| self.is_pure(body, *e, depth + 1)),
       Some(Expr::Record { fields }) => fields
@@ -2537,7 +2705,7 @@ impl<'a> Emitter<'a> {
     self.pop_scope();
     Expression::new_arrow_function_expression(
       span,
-      false,
+      expr_contains_await(body, closure_body, 0),
       None,
       formal,
       None,
@@ -2997,6 +3165,7 @@ impl<'a> Emitter<'a> {
       },
       Expr::Try(argument) => self.lower_try(argument, span, body, map, sink),
       Expr::Propagate(argument) => self.lower_propagate(argument, span, body, map, sink),
+      Expr::Await(argument) => self.lower_await(argument, span, body, map, sink),
       Expr::New { callee, args } => {
         let callee = self.lower_expr(body, map, callee, sink);
         let arguments = self.lower_args(body, map, &args, sink, None);

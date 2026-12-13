@@ -1,0 +1,181 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn delayed(value) = new Promise(fn(resolve) {\n  setTimeout(fn() = resolve(value), 1)\n})\n\nfn failingWith(message) = new Promise(fn(resolve, reject) {\n  setTimeout(fn() = reject(message), 1)\n})\n\nfn greet() {\n  let name = delayed('Ada').await\n  'hello {name}'\n}\n\nconsole.log(greet().await)\n\nlet plusOne = fn() = delayed(41).await + 1\n\nconsole.log(plusOne().await)\n\nlet showValue = fn() {\n  let value = delayed('from-closure').await\n  console.log(value)\n}\n\nshowValue().await\n\nlet makeFetcher = fn() = fn() = delayed(7).await\n\nconsole.log(makeFetcher()().await)\n\nfn makeDelayed() = fn() = delayed('sync-fn').await\n\nconsole.log(makeDelayed()().await)\n\nlet topValue = delayed('top-level').await\n\nconsole.log(topValue)\n\nlet settledOk = delayed('fine').await.try\n\nconsole.log(JSON.stringify(settledOk))\n\nlet settledErr = failingWith('boom').await.try\n\nconsole.log(JSON.stringify(settledErr))\n\nfn attempt(ok) {\n  let pending = if ok { delayed('yes') } else { failingWith('nope') }\n  let value = pending.await.try?\n  'got {value}'\n}\n\nconsole.log(attempt(true).await)\nconsole.log(JSON.stringify(attempt(false).await))\n\nlet wrapped = delayed('rev').try.await\n\nconsole.log(wrapped.ok)\nconsole.log(wrapped.value.await)\n\nfn pick(flag) {\n  let picked = if flag { delayed('then').await } else { delayed('else').await }\n  picked\n}\n\nconsole.log(pick(true).await)\nconsole.log(pick(false).await)\n\nfn unwrap(result) = match result {\n  Ok(value) => value.await\n  Err(error) => 'err {error}'\n}\n\nconsole.log(unwrap(Ok(delayed('matched'))).await)\nconsole.log(unwrap(Err('bad')).await)\n\nfn forward() {\n  console.log(delayed('in-arg').await)\n}\n\nforward().await\n"
+input_file: crates/togi_codegen/tests/fixtures/run/async.tg
+---
+## JavaScript
+
+function delayed(value) {
+  return new Promise((resolve) => {
+    return setTimeout(() => resolve(value), 1);
+  });
+}
+function failingWith(message) {
+  return new Promise((resolve, reject) => {
+    return setTimeout(() => reject(message), 1);
+  });
+}
+async function greet() {
+  const name = await delayed('Ada');
+  return `hello ${name}`;
+}
+console.log(await greet());
+const plusOne = async () => await delayed(41) + 1;
+console.log(await plusOne());
+const showValue = async () => {
+  const value = await delayed('from-closure');
+  return console.log(value);
+};
+await showValue();
+const makeFetcher = () => async () => await delayed(7);
+console.log(await makeFetcher()());
+function makeDelayed() {
+  return async () => await delayed('sync-fn');
+}
+console.log(await makeDelayed()());
+const topValue = await delayed('top-level');
+console.log(topValue);
+let _t0;
+let _t1;
+try {
+  _t1 = {
+    ok: true,
+    value: await delayed('fine')
+  };
+} catch (_t2) {
+  _t1 = {
+    ok: false,
+    error: _t2
+  };
+}
+_t0 = _t1;
+const settledOk = _t0;
+console.log(JSON.stringify(settledOk));
+let _t3;
+let _t4;
+try {
+  _t4 = {
+    ok: true,
+    value: await failingWith('boom')
+  };
+} catch (_t5) {
+  _t4 = {
+    ok: false,
+    error: _t5
+  };
+}
+_t3 = _t4;
+const settledErr = _t3;
+console.log(JSON.stringify(settledErr));
+async function attempt(ok) {
+  const pending = ok ? delayed('yes') : failingWith('nope');
+  let _t6;
+  let _t7;
+  let _t8;
+  try {
+    _t8 = {
+      ok: true,
+      value: await pending
+    };
+  } catch (_t9) {
+    _t8 = {
+      ok: false,
+      error: _t9
+    };
+  }
+  _t7 = _t8;
+  let _t10;
+  if (_t7 == null) {
+    return;
+  }
+  if (typeof _t7 === 'object' && _t7 != null && typeof _t7.ok === 'boolean' && _t7.ok === false) {
+    return _t7;
+  }
+  _t10 = typeof _t7 === 'object' && _t7 != null && typeof _t7.ok === 'boolean' ? _t7.value : _t7;
+  _t6 = _t10;
+  const value = _t6;
+  return `got ${value}`;
+}
+console.log(await attempt(true));
+console.log(JSON.stringify(await attempt(false)));
+let _t11;
+let _t12;
+try {
+  _t12 = {
+    ok: true,
+    value: delayed('rev')
+  };
+} catch (_t13) {
+  _t12 = {
+    ok: false,
+    error: _t13
+  };
+}
+_t11 = await _t12;
+const wrapped = _t11;
+console.log(wrapped.ok);
+console.log(await wrapped.value);
+async function pick(flag) {
+  const picked = flag ? await delayed('then') : await delayed('else');
+  return picked;
+}
+console.log(await pick(true));
+console.log(await pick(false));
+async function unwrap(result) {
+  let _t14;
+  const _t15 = result;
+  if (typeof _t15 === 'object' && _t15 != null && _t15.ok === true) {
+    const value = _t15.value;
+    _t14 = await value;
+  } else {
+    if (typeof _t15 === 'object' && _t15 != null && _t15.ok === false) {
+      const error = _t15.error;
+      _t14 = `err ${error}`;
+    } else {
+      throw new Error('non-exhaustive match');
+    }
+  }
+  return _t14;
+}
+console.log(await unwrap({
+  ok: true,
+  value: delayed('matched')
+}));
+console.log(await unwrap({
+  ok: false,
+  error: 'bad'
+}));
+async function forward() {
+  return console.log(await delayed('in-arg'));
+}
+await forward();
+//# sourceMappingURL=async.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+hello Ada
+42
+from-closure
+7
+sync-fn
+top-level
+{"ok":true,"value":"fine"}
+{"ok":false,"error":"boom"}
+got yes
+{"ok":false,"error":"nope"}
+true
+rev
+then
+else
+matched
+err bad
+in-arg
+```
+
+stderr:
+```
+```

@@ -30,6 +30,7 @@ let _t1;
 _t1 = side('right', 1);
 console.log(_t0 === _t1 || _t0 !== _t0 && _t1 !== _t1);
 console.log('a' + 'b');
+//# sourceMappingURL=operators.js.map
 
 ## Node
 

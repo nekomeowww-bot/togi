@@ -85,6 +85,7 @@ let _t4;
 const y = 3;
 _t4 = y * 2;
 console.log(_t4);
+//# sourceMappingURL=control_flow.js.map
 
 ## Node
 

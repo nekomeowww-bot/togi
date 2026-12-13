@@ -1,0 +1,5 @@
+fn boom() {
+  eval('throw new Error(12345)')
+}
+
+boom()

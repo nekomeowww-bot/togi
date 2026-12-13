@@ -51,6 +51,7 @@ console.log(zeroOr(9));
 console.log(heading({ name: 'Ada' }));
 console.log(heading(undefined));
 drainPairs([[1, 2], [3, 4]]);
+//# sourceMappingURL=conditional_patterns.js.map
 
 ## Node
 

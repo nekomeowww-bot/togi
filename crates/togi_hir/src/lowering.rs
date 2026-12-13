@@ -1958,11 +1958,10 @@ impl BodyBuilder {
         let argument = self.lower_required_expr(propagate.argument().ok(), range);
         self.push_expr(Expr::Propagate(argument), range)
       },
-      AnyTogiExpression::TogiAwaitExpression(_) => self.unsupported_expr(
-        "not supported yet: await expressions (.await)".to_owned(),
-        range,
-        false,
-      ),
+      AnyTogiExpression::TogiAwaitExpression(await_expr) => {
+        let argument = self.lower_required_expr(await_expr.argument().ok(), range);
+        self.push_expr(Expr::Await(argument), range)
+      },
       other => {
         let label = expr_label(other);
         let quiet = matches!(other, AnyTogiExpression::TogiBogusExpression(_));

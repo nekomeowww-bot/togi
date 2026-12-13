@@ -1,0 +1,9 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn boom() {\n  eval('throw new Error(12345)')\n}\n\nboom()\n"
+---
+exit code: 1
+
+frames:
+    at boom (<tmp>/stack_trace.tg:2:3)
+    at <anonymous> (<tmp>/stack_trace.tg:5:1)

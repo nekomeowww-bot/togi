@@ -62,6 +62,7 @@ console.log(p + q + r);
 const canvas = 'c1';
 const o2 = { canvas };
 console.log(o2.canvas);
+//# sourceMappingURL=data.js.map
 
 ## Node
 

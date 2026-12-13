@@ -30,6 +30,7 @@ console.log(label(false));
 const y = 1;
 const y$1 = y + 1;
 console.log(y$1);
+//# sourceMappingURL=shadowing_temps.js.map
 
 ## Node
 

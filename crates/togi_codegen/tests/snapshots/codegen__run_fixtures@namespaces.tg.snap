@@ -19,6 +19,7 @@ function describe(point) {
 }
 describe('a-point');
 showNumber(42);
+//# sourceMappingURL=namespaces.js.map
 
 ## Node
 

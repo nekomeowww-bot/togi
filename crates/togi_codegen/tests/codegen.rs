@@ -65,19 +65,44 @@ fn run_fixtures() {
     );
     let emitted = togi_codegen::emit_js(&db, file);
     let code = emitted.code.expect("a clean module emits code");
+    let source_map = emitted.source_map.expect("emission includes a source map");
+    // ADR-0033: the map names the package-relative `.tg` file (never an
+    // absolute host path) and embeds its contents; the code references
+    // the map file written beside it.
+    let stem = path.file_stem().unwrap().to_string_lossy();
     assert!(
-      emitted.source_map.is_some(),
-      "emission includes a source map"
+      source_map.contains(&format!("\"sources\":[\"{name}\"]")),
+      "{}: source map sources must be the relative .tg path, got {source_map}",
+      path.display()
+    );
+    assert!(
+      !source_map.contains("\"sources\":[\"/"),
+      "{}: source map must not contain absolute paths, got {source_map}",
+      path.display()
+    );
+    assert!(
+      source_map.contains("\"sourcesContent\":["),
+      "{}: source map must include sourcesContent, got {source_map}",
+      path.display()
+    );
+    assert!(
+      code
+        .trim_end()
+        .ends_with(&format!("//# sourceMappingURL={stem}.js.map")),
+      "{}: code must reference its source map, got:\n{code}",
+      path.display()
     );
 
-    let stem = path.file_stem().unwrap().to_string_lossy();
     let dir = env::temp_dir().join(format!(
       "togi-codegen-fixture-{}-{stem}",
       std::process::id()
     ));
     fs::create_dir_all(&dir).unwrap();
-    let js_path = dir.join("main.js");
+    // ESM, so top-level `.await` runs (and `export` would too).
+    fs::write(dir.join("package.json"), "{\"type\":\"module\"}\n").unwrap();
+    let js_path = dir.join(format!("{stem}.js"));
     fs::write(&js_path, &code).unwrap();
+    fs::write(dir.join(format!("{stem}.js.map")), &source_map).unwrap();
     let output = Command::new(&node).arg(&js_path).output().unwrap();
     // Keep snapshots machine-independent (ADR-0033): no temp paths.
     let dir_text = dir.display().to_string();
@@ -151,6 +176,69 @@ fn run_fixture_output_has_no_helper_functions() {
       }
     }
   }
+}
+
+/// A throw from a `.tg` line maps back through the source map: running
+/// Node with `--enable-source-maps` shows the `.tg` file and line in the
+/// stack trace. Only the mapped frames are snapshotted (with the temp
+/// directory replaced), so the snapshot is machine-independent.
+#[test]
+fn source_map_stack_trace_points_at_tg() {
+  let node = node_path();
+  let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stack_trace.tg");
+  let source = fs::read_to_string(&path).unwrap();
+  let (db, file) = source_file(&path, &source);
+  let name = path.file_name().unwrap().to_string_lossy();
+  let diagnostics = togi_hir::module_diagnostics(&db, file);
+  assert!(
+    diagnostics.is_empty(),
+    "{} must compile cleanly, got:\n{}",
+    path.display(),
+    rendered(&diagnostics, &name, &source)
+  );
+  let emitted = togi_codegen::emit_js(&db, file);
+  let code = emitted.code.expect("a clean module emits code");
+  let source_map = emitted.source_map.expect("emission includes a source map");
+  assert!(
+    source_map.contains(&format!("\"sources\":[\"{name}\"]")),
+    "source map sources must be the relative .tg path, got {source_map}"
+  );
+  assert!(
+    !source_map.contains("\"sources\":[\"/"),
+    "source map must not contain absolute paths, got {source_map}"
+  );
+
+  let dir = env::temp_dir().join(format!("togi-codegen-stack-{}", std::process::id()));
+  fs::create_dir_all(&dir).unwrap();
+  fs::write(dir.join("package.json"), "{\"type\":\"module\"}\n").unwrap();
+  let stem = path.file_stem().unwrap().to_string_lossy();
+  let js_path = dir.join(format!("{stem}.js"));
+  fs::write(&js_path, &code).unwrap();
+  fs::write(dir.join(format!("{stem}.js.map")), &source_map).unwrap();
+  let output = Command::new(&node)
+    .arg("--enable-source-maps")
+    .arg(&js_path)
+    .output()
+    .unwrap();
+  let status = output.status.code().unwrap_or(-1);
+  assert_ne!(status, 0, "the fixture must throw");
+  let dir_text = dir.display().to_string();
+  let stderr = String::from_utf8_lossy(&output.stderr).replace(&dir_text, "<tmp>");
+  let frames: Vec<&str> = stderr
+    .lines()
+    .filter(|line| line.contains("<tmp>") && line.contains(".tg:"))
+    .collect();
+  assert!(
+    frames.iter().any(|line| line.contains("stack_trace.tg:2:")),
+    "a frame must point at the throwing .tg line (line 2), got:\n{stderr}"
+  );
+  let mut snapshot = format!("exit code: {status}\n\nframes:\n");
+  for frame in &frames {
+    let _ = writeln!(snapshot, "{frame}");
+  }
+  insta::with_settings!({ description => source.as_str(), omit_expression => true }, {
+    insta::assert_snapshot!(snapshot);
+  });
 }
 
 /// The ambiguous-variant and tag-clash diagnostics carry

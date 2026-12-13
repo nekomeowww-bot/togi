@@ -1,0 +1,81 @@
+fn delayed(value) = new Promise(fn(resolve) {
+  setTimeout(fn() = resolve(value), 1)
+})
+
+fn failingWith(message) = new Promise(fn(resolve, reject) {
+  setTimeout(fn() = reject(message), 1)
+})
+
+fn greet() {
+  let name = delayed('Ada').await
+  'hello {name}'
+}
+
+console.log(greet().await)
+
+let plusOne = fn() = delayed(41).await + 1
+
+console.log(plusOne().await)
+
+let showValue = fn() {
+  let value = delayed('from-closure').await
+  console.log(value)
+}
+
+showValue().await
+
+let makeFetcher = fn() = fn() = delayed(7).await
+
+console.log(makeFetcher()().await)
+
+fn makeDelayed() = fn() = delayed('sync-fn').await
+
+console.log(makeDelayed()().await)
+
+let topValue = delayed('top-level').await
+
+console.log(topValue)
+
+let settledOk = delayed('fine').await.try
+
+console.log(JSON.stringify(settledOk))
+
+let settledErr = failingWith('boom').await.try
+
+console.log(JSON.stringify(settledErr))
+
+fn attempt(ok) {
+  let pending = if ok { delayed('yes') } else { failingWith('nope') }
+  let value = pending.await.try?
+  'got {value}'
+}
+
+console.log(attempt(true).await)
+console.log(JSON.stringify(attempt(false).await))
+
+let wrapped = delayed('rev').try.await
+
+console.log(wrapped.ok)
+console.log(wrapped.value.await)
+
+fn pick(flag) {
+  let picked = if flag { delayed('then').await } else { delayed('else').await }
+  picked
+}
+
+console.log(pick(true).await)
+console.log(pick(false).await)
+
+fn unwrap(result) = match result {
+  Ok(value) => value.await
+  Err(error) => 'err {error}'
+}
+
+console.log(unwrap(Ok(delayed('matched'))).await)
+console.log(unwrap(Err('bad')).await)
+
+fn forward() {
+  console.log(delayed('in-arg').await)
+}
+
+forward().await

@@ -9,6 +9,7 @@ function greet(name) {
   return console.log(name);
 }
 greet('hello from togi');
+//# sourceMappingURL=hello.js.map
 
 ## Node
 

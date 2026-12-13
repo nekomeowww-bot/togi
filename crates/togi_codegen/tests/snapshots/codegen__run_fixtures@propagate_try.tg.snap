@@ -184,6 +184,7 @@ function parseAge(text) {
   return parsed.age;
 }
 console.log(parseAge('{"age": 36}'));
+//# sourceMappingURL=propagate_try.js.map
 
 ## Node
 

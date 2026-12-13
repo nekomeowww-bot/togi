@@ -18,6 +18,7 @@ function shout(word) {
 }
 showParam(parse(message));
 console.log(shout('inner wins'));
+//# sourceMappingURL=shadowing.js.map
 
 ## Node
 
