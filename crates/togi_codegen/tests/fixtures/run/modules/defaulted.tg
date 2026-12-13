@@ -1,4 +1,4 @@
-let greeting = fn(name) = 'hello ' + name
+let greeting = name => 'hello ' + name
 
 export default greeting
 

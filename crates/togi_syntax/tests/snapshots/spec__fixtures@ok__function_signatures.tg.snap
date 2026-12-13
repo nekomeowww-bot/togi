@@ -1,11 +1,11 @@
 ---
 source: crates/togi_syntax/tests/spec.rs
-description: "fn double(x: Int) -> Int = x * 2\nfn maybe(x: Int) { x }\nfn retry<T, e>(times: Int, action: fn() -> Result<T, Unknown> with e) -> Result<T, Unknown> with e = action()\nexport fn load(id: Int) -> Result<String, String> with Async + Js = 'x'\nexport fn save(id: Int) -> Result<String, String> with Async + Js = 'x'\nfn Shape::area(self) -> Number = 0\nfn Map<K, V>::size(self) -> Int = 0\nfn clamp(x: Int) -> Int\nrequires 0 <= x\nensures 0 <= result && result <= 100\n= x\nfn positive(x: Int) -> Int requires x > 0 ensures result > 0 { x }\nfn makeAdder(f: Int) -> fn(Int) -> Int = fn(x) -> Int = x + f\n"
+description: "fn double(x: Int) -> Int = x * 2\nfn maybe(x: Int) { x }\nfn retry<T, e>(times: Int, action: fn() -> Result<T, Unknown> with e) -> Result<T, Unknown> with e = action()\nexport fn load(id: Int) -> Result<String, String> with Async + Js = 'x'\nexport fn save(id: Int) -> Result<String, String> with Async + Js = 'x'\nfn Shape::area(self) -> Number = 0\nfn Map<K, V>::size(self) -> Int = 0\nfn clamp(x: Int) -> Int\nrequires 0 <= x\nensures 0 <= result && result <= 100\n= x\nfn positive(x: Int) -> Int requires x > 0 ensures result > 0 { x }\nfn makeAdder(f: Int) -> fn(Int) -> Int = x => x + f\n"
 input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
 ---
-0: TOGI_MODULE@0..591
+0: TOGI_MODULE@0..581
   0: (empty)
-  1: TOGI_ITEM_LIST@0..590
+  1: TOGI_ITEM_LIST@0..580
     0: TOGI_FN_DECLARATION@0..32
       0: (empty)
       1: (empty)
@@ -528,7 +528,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
                   0: IDENT@525..527 "x" [] [Whitespace(" ")]
               1: (empty)
         2: R_CURLY@527..528 "}" [] []
-    9: TOGI_FN_DECLARATION@528..590
+    9: TOGI_FN_DECLARATION@528..580
       0: (empty)
       1: (empty)
       2: FN_KW@528..532 "fn" [Newline("\n")] [Whitespace(" ")]
@@ -573,39 +573,24 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
           3: (empty)
       8: (empty)
       9: (empty)
-      10: TOGI_EXPRESSION_BODY@568..590
+      10: TOGI_EXPRESSION_BODY@568..580
         0: EQ@568..570 "=" [] [Whitespace(" ")]
-        1: TOGI_CLOSURE_EXPRESSION@570..590
-          0: FN_KW@570..572 "fn" [] []
-          1: TOGI_PARAMETERS@572..576
-            0: L_PAREN@572..573 "(" [] []
-            1: TOGI_PARAMETER_LIST@573..574
-              0: TOGI_PARAMETER@573..574
-                0: TOGI_NAME@573..574
-                  0: IDENT@573..574 "x" [] []
-                1: (empty)
-            2: R_PAREN@574..576 ")" [] [Whitespace(" ")]
-          2: TOGI_RETURN_TYPE@576..583
-            0: THIN_ARROW@576..579 "->" [] [Whitespace(" ")]
-            1: TOGI_REFERENCE_TYPE@579..583
-              0: TOGI_TYPE_NAME_LIST@579..583
-                0: TOGI_NAME@579..583
-                  0: IDENT@579..583 "Int" [] [Whitespace(" ")]
+        1: TOGI_CLOSURE_EXPRESSION@570..580
+          0: TOGI_PARAMETER@570..572
+            0: TOGI_NAME@570..572
+              0: IDENT@570..572 "x" [] [Whitespace(" ")]
+            1: (empty)
+          1: FAT_ARROW@572..575 "=>" [] [Whitespace(" ")]
+          2: TOGI_BINARY_EXPRESSION@575..580
+            0: TOGI_PATH_EXPRESSION@575..577
+              0: TOGI_PATH_SEGMENT_LIST@575..577
+                0: TOGI_NAME@575..577
+                  0: IDENT@575..577 "x" [] [Whitespace(" ")]
               1: (empty)
-          3: (empty)
-          4: (empty)
-          5: TOGI_EXPRESSION_BODY@583..590
-            0: EQ@583..585 "=" [] [Whitespace(" ")]
-            1: TOGI_BINARY_EXPRESSION@585..590
-              0: TOGI_PATH_EXPRESSION@585..587
-                0: TOGI_PATH_SEGMENT_LIST@585..587
-                  0: TOGI_NAME@585..587
-                    0: IDENT@585..587 "x" [] [Whitespace(" ")]
-                1: (empty)
-              1: PLUS@587..589 "+" [] [Whitespace(" ")]
-              2: TOGI_PATH_EXPRESSION@589..590
-                0: TOGI_PATH_SEGMENT_LIST@589..590
-                  0: TOGI_NAME@589..590
-                    0: IDENT@589..590 "f" [] []
-                1: (empty)
-  2: EOF@590..591 "" [Newline("\n")] []
+            1: PLUS@577..579 "+" [] [Whitespace(" ")]
+            2: TOGI_PATH_EXPRESSION@579..580
+              0: TOGI_PATH_SEGMENT_LIST@579..580
+                0: TOGI_NAME@579..580
+                  0: IDENT@579..580 "f" [] []
+              1: (empty)
+  2: EOF@580..581 "" [Newline("\n")] []

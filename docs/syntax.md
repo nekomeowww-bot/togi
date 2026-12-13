@@ -68,7 +68,7 @@ let ys = xs
 xs.push(2)
 console.log(ys.length)
 let tally = { value: 0 }
-let bump = fn() {
+let bump = () => {
   tally.value += 1
 }
 bump()
@@ -87,7 +87,7 @@ new value from the closure, or keep the state outside the closure.
 
 ```togi error
 let mut count = 0
-let inc = fn() {
+let inc = () => {
   count = count + 1
 }
 ```
@@ -124,13 +124,18 @@ the type with one value, written `()`; a block whose last item
 is a statement returns JS `undefined` when called, which is the
 runtime form of `()`. Functions can call themselves (recursion).
 
-A closure is a function value written where a value is expected. It
-has the same shape as a named function, minus the name. The block
-form of a closure ends in `{ ... }`, like a function body.
+A closure is an arrow function value, written as in TypeScript:
+`x => body`, `(a, b) => body`, `(x: Int) => body`, or `() => body`.
+One plain parameter needs no parentheses. A `{` right after `=>`
+starts a block body, like a match arm, so a record body is written
+`x => ({ ... })`. The body extends as far as possible, pipes
+included, and a newline right after `=>` continues the line.
+Closures declare no return type, effect row, or contracts; their
+types are inferred from the body and from where they are used.
 
 ```togi build
-let inc = fn(x) = x + 1
-let greet = fn(name: String) {
+let inc = x => x + 1
+let greet = (name: String) => {
   'hi {name}'
 }
 console.log(inc(41))
@@ -170,7 +175,7 @@ fn check(result: Result<Int, String>) {
 console.log(check(Ok(41)))
 ```
 
-`fn(x) = return x` is pointless but legal, for the same reason. In
+`x => return x` is pointless but legal, for the same reason. In
 any other expression position a `Never` expression is flattened to
 the statement it stands for.
 
@@ -377,7 +382,7 @@ Braces mean different things in different positions:
 |---|---|
 | after `=` or in an expression, `{ ... }` | a record |
 | as a function body, loop body, or `if` body, `{ ... }` | a block |
-| right after `=>` in a `match` arm, `{ ... }` | a block |
+| right after `=>` (a `match` arm or an arrow closure body), `{ ... }` | a block |
 | after the keyword `do`, `do { ... }` | a block used as an expression |
 
 A record after `=>` must be wrapped in parentheses, as in JS arrow
@@ -641,8 +646,8 @@ arithmetic expression, end the line with the operator instead:
 let total = 1 +
   2 * 3
 let xs = [1, 2]
-  .map(fn(x) = x + 1)
-  |> fn(ys) = ys.length
+  .map(x => x + 1)
+  |> ys => ys.length
 console.log(total)
 console.log(xs)
 ```
@@ -690,19 +695,18 @@ be a function name, a call, or a closure.
 ```togi build
 fn sub(a: Int, b: Int) = a - b
 console.log(10 |> sub(3))
-console.log([1, 2] |> fn(xs) = xs.length)
+console.log([1, 2] |> xs => xs.length)
 ```
 
-An `= expr` closure body ends before `|>`:
-`1 |> fn(a) = a + 1 |> fn(b) = b * 2` is
-`(1 |> fn(a) = a + 1) |> fn(b) = b * 2`, so the second pipe applies
-to the first closure's result — even when the closure is not the
-last stage of the chain. To pipe inside the body, parenthesize it:
-`fn(a) = (a |> f)`. A named function's `= expr` body is not cut
-short this way: `fn g(x) = x |> f` pipes inside `g`.
+An arrow closure body extends as far as possible, pipes included:
+`1 |> a => a + 1 |> b => b * 2` reads as
+`1 |> (a => (a + 1) |> (b => b * 2))`, so the second pipe is inside
+the first closure's body and both closures apply in turn. A named
+function's `= expr` body likewise extends as far as possible:
+`fn g(x) = x |> f` pipes inside `g`.
 
 ```togi build
-console.log(1 |> fn(a) = a + 1 |> fn(b) = b * 2)
+console.log(1 |> a => a + 1 |> b => b * 2)
 ```
 
 ## Types: `struct`, `enum`, and `type`
@@ -950,7 +954,7 @@ compiler emits each call inline — no runtime helpers
 
 ```togi build
 fn firstOrZero(opt: Option<Int>) -> Int = opt.unwrapOr(0)
-fn doubled(opt: Option<Int>) -> Option<Int> = opt.map(fn(x) = x * 2)
+fn doubled(opt: Option<Int>) -> Option<Int> = opt.map(x => x * 2)
 console.log(firstOrZero(None))
 console.log(doubled(Some(21)).unwrapOr(0))
 ```
@@ -1071,7 +1075,7 @@ console.log('ok')
 `?.` is not optional chaining. Written without a space, `?.` is
 `?` followed by a member access, and the compiler rejects it with
 a diagnostic that points at the alternatives: a method such as
-`user.map(fn(u) = u.city)`, or `match` first:
+`user.map(u => u.city)`, or `match` first:
 `match user { Some(u) => u.city, None => … }`.
 `x?.try` and `x?.await` are legal chains: propagate first, then
 `.try` or `.await`.
@@ -1256,8 +1260,8 @@ Apply the fix and the code parses.
 | `let x = 1;` | `let x = 1` (a line break ends the statement) |
 | `"text"` or a backtick template | `'text'`; interpolation is `{expr}` with no `$` |
 | `'${x}'` | `'{x}'` (drop the `$`) |
-| `x => x * 2`, `(x) => x * 2` | `fn(x) = x * 2` |
-| `|x| x * 2` (Rust) | `fn(x) = x * 2` |
+| `fn(x) = x * 2` | `x => x * 2` (closures are arrows) |
+| `|x| x * 2` (Rust) | `x => x * 2` |
 | `x++`, `++x` | `x += 1` |
 | `a === b`, `a !== b` | `a == b`, `a != b` |
 | `throw e` | `panic(e)`, or return `Err(…)` where failure is expected |
@@ -1275,13 +1279,13 @@ Apply the fix and the code parses.
 | `export type { Size } from ...` | `export { Size } from ...` |
 | `a ?? b` | `value.unwrapOr(default)` for an `Option`, or `match` first: `match value { Some(v) => v, None => default }` |
 | `c ? x : y` | `if c { x } else { y }` |
-| `user?.city` | `user.map(fn(u) = u.city)` for an `Option`, or `match` first: `match user { Some(u) => u.city, None => … }` — `?.` is not optional chaining |
+| `user?.city` | `user.map(u => u.city)` for an `Option`, or `match` first: `match user { Some(u) => u.city, None => … }` — `?.` is not optional chaining |
 | `switch (x) { case 1: … }` | `match x { 1 => … }` |
 | `typeof x == 'string'` | a type-test pattern: `match x { String(s) => …, _ => … }` |
 | `x == null` | `x == None` for an absent `Option` value (`undefined` is accepted as a JS global; togi has no `null` value) |
 | `fn f(a, b = 2)`, `fn f(a?: Int)` | no default or optional parameters: take an `Option` (`b: Option<Int>`) and pass `None` for absent |
 | `fn f() { x: 1 }` | a record body is `= { x: 1 }` |
-| `{ greet() { … } }` | `greet: fn() { … }` (a field holding a closure) |
+| `{ greet() { … } }` | `greet: () => { … }` (a field holding a closure) |
 | `Config { host, port }`, `State::Loading { url }` in a pattern | parentheses: `Config(host, port)`, `State::Loading(url)` |
 | `/\s+/` | no regex literals: `new RegExp(r'\s+')` |
 | `type T = { a: Int; b: String }` | fields are separated by `,`: `{ a: Int, b: String }` |
@@ -1321,6 +1325,7 @@ Apply the fix and the code parses.
 | `E::V { x }` in a pattern, `Config { x }` in construction | parentheses: `E::V(x)`, `Config(x)` |
 | `loop { ... }` | `while true { ... }` |
 | `match x { ... }` with `->` arms | arms use `=>`; `->` is for return types |
+| `\|x\| x * 2` closures | `x => x * 2` (arrows) |
 | `Option<T>`, `Result<T, E>`, `if let`, `let ... else`, `a..b`, `a..=b` | the same |
 | `Vec<T>`, `HashMap<K, V>` | `Array<T>`, `Map<K, V>` (JS names; `Map::new()` parses but does not build yet) |
 | `String::from(...)`, `Int::parse(...)` | qualified constructor paths and associated functions on user types build (`Shape::Circle(...)`, `Point::origin()`); associated paths on built-in types such as `Map::new()` parse but do not build yet |
@@ -1339,11 +1344,11 @@ the form (usually with a diagnostic that shows the togi form).
 | Strings (plain, raw `r'…'`, multi-line `'''…'''`, raw multi-line), interpolation, escapes (`\n`, `\r`, `\t`, `\0`, `\b`, `\f`, `\v`, `\'`, `\"`, `\\`, `\xNN`, `\uNNNN`, `\u{...}`, `\{`, `\}`) | Compiles |
 | Numbers (`1_000`, hex/octal/binary, `3.25`, `1e-9`, `10n`), `NaN == NaN`, `**` (right-associative; a unary left operand is an error), `Number::NaN` / `Number::Infinity` in patterns and values | Compiles |
 | Records, arrays, tuples (tuples are arrays at runtime), spread (`...`) in records, arrays, calls, and struct construction (`Point(...p, x: 5)`), `do { ... }` blocks | Compiles |
-| Braces: record after `=`; block as a body or after `=>`; `({ ... })` for a record arm | Compiles |
+| Braces: record after `=`; block as a body or after `=>`; `({ ... })` for a record body | Compiles |
 | `if` expressions, `if let`, `let ... else`, `while let` | Compiles |
 | `match` arms on one line (commas) or many lines, a body starting on the line after `=>`, `return`/`break`/`continue` as arm bodies; patterns: literals, bindings, punning, `field: name`, single-field positional, `..` rest, record, tuple, array with `..rest`, or-patterns, ranges `a..b` / `a..=b`, guards, type tests (`String(s)`), `Number::NaN` | Compiles |
 | Loops: `for x in xs`, `for i in 0..n`, `for i in 1..=n`, `while`, `while let`, `break`, `continue` (also as arm bodies inside a loop) | Compiles |
-| Pipes (`x |> f(a)` is `f(x, a)`; an `= expr` closure body ends before the next pipe), member access, indexing, calls, `new` for extern classes (`new` on a togi constructor is an error) | Compiles |
+| Pipes (`x |> f(a)` is `f(x, a)`; an arrow closure body extends as far as possible, pipes included), member access, indexing, calls, `new` for extern classes (`new` on a togi constructor is an error) | Compiles |
 | `struct`, `enum`, `type` declarations; construction (named for multi-field, punning a bare field-named argument, positional for one field, a leading spread updating a multi-field struct, an unnamed single variant field stored under `value`, constructor as a value, qualified `Shape::Circle(...)`; a bare variant named like a JS global is the global in value position) | Compiles |
 | `panic(message)` / `unreachable()` (inline `throw new Error(…)`; `return`/`break`/`continue` as `Never` expressions in arm and `= expr` bodies) | Compiles |
 | `Option` / `Result` construction and matching (`Some`, `None`, `Ok`, `Err`) | Compiles |
@@ -1354,7 +1359,7 @@ the form (usually with a diagnostic that shows the togi form).
 | Relative imports with `.tg` / `.tgx` / `.js` (in a package), package imports (`'react'`, `'node:fs/promises'`), namespace/default/side-effect imports, `export` declarations, `export default`, re-exports in a package | Compiles |
 | `#[tag('kind')]` on an enum; `unsafe { ... }` and `as` inside it; `//`, `/* ... */`, `/** ... */` comments | Compiles |
 | Methods (`fn Type::name(self)`) and associated functions (`fn Type::new(…)`) on `struct`/`enum` types, dot calls, qualified calls and method values | Compiles — a method is emitted as a module-level `Type$name` function (the methods of an exported type are exported under that name); a method must be declared in the module that declares its type, and only on a `struct`/`enum` (see Methods) |
-| Effect declarations, effect aliases, effect rows (`with Async + Log`), effect rows in function types and closures, `handle` expressions | Parses only |
+| Effect declarations, effect aliases, effect rows (`with Async + Log`), effect rows in function types, `handle` expressions | Parses only |
 | JSX in `.tgx` files (in `.tg` files it does not parse) | Parses only |
 | Attributes other than `#[tag(...)]`: `#[derive(...)]`, `#[allow(...)]`, `#[extern(...)]`, `#[test]` | Parses only |
 | Refinement types (`Int where 0 <= self`), contracts (`requires` / `ensures`) | Parses only |

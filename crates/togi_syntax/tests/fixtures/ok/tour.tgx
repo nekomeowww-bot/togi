@@ -69,7 +69,7 @@ fn areaLabel(total: Number) -> String = 'total area: {total}'
 export fn totalArea(shapes: Array<Shape>) -> Number =
   shapes
     .map(Shape::area)
-    .reduce(fn(sum, area) = sum + area, 0)
+    .reduce((sum, area) => sum + area, 0)
 
 export fn totalAreaLabel(shapes: Array<Shape>) -> String =
   shapes
@@ -101,7 +101,7 @@ export fn histogram(words: Array<String>) -> Map<String, Int> {
 // Non-mutating collection methods are JavaScript's own, under their own
 // names; `toSorted` copies where `sort` would mutate (ADR-0024).
 export fn sortedNames(users: Array<User>) -> Array<String> =
-  users.map(fn(user) = user.name).toSorted()
+  users.map(user => user.name).toSorted()
 
 // ── Decoding Unknown ─────────────────────────────────────────────────────────
 
@@ -139,8 +139,8 @@ export fn checkout(items: Array<Item>) -> Order with Abort + Log {
   Order(
     items: items,
     total: items
-      .map(fn(item) = item.price)
-      .reduce(fn(sum, price) = sum + price, 0),
+      .map(item => item.price)
+      .reduce((sum, price) => sum + price, 0),
   )
 }
 
@@ -199,8 +199,8 @@ export fn loadAll(ids: Array<Int>) -> Array<Result<User, LoadError>> with Api + 
 // with `<` (ADR-0008), so it is never glued to the `useEffect` line above.
 export fn Counter(props: { initial: Int, label: String }) -> Jsx with Js {
   let (count, setCount) = useState(props.initial)
-  useEffect(fn() { document.title = '{props.label}: {count}' }, [count])
-  <button onClick={fn() = setCount(count + 1)}>
+  useEffect(() => { document.title = '{props.label}: {count}' }, [count])
+  <button onClick={() => setCount(count + 1)}>
     {props.label}: {count}
   </button>
 }
@@ -217,7 +217,7 @@ export fn startScene(canvas: HTMLCanvasElement) with Js {
   let mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshNormalMaterial())
   scene.add(mesh)
   camera.position.z = 3
-  renderer.setAnimationLoop(fn(time) {
+  renderer.setAnimationLoop(time => {
     mesh.rotation.y = time / 1000
     renderer.render(scene, camera)
   })
@@ -234,7 +234,7 @@ export fn snapshotChildren(children: JsArray<THREE.Object3D>) -> Array<THREE.Obj
 
 let app = new Hono()
 
-app.get('/users/:id', fn(c) {
+app.get('/users/:id', c => {
   let Some(id) = Int::parse(c.req.param('id')) else {
     return c.json({ error: 'bad id' }, 400)
   }

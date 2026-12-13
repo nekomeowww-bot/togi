@@ -142,7 +142,7 @@ console.log(match okNone.ok() {
   None => 'ok-err'
 })
 
-fn findLabel(xs: Array<Option<Int>>) -> String = match xs.find(fn(x) = true) {
+fn findLabel(xs: Array<Option<Int>>) -> String = match xs.find(x => true) {
   Some(None) => 'found-none'
   Some(Some(value)) => 'found {value}'
   None => 'not-found'

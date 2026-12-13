@@ -4,7 +4,7 @@ fn field(value, props) = <input type='text' placeholder='Hi {value}' disabled {.
 
 fn button(label) {
   <button
-    onClick={fn() { click() }}
+    onClick={() => { click() }}
     aria-label={label}
   >
     {label}

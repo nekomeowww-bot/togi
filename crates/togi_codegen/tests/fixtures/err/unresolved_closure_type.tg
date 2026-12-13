@@ -1,5 +1,5 @@
 fn f() {
-  let g = fn(x: Wudget) = x
+  let g = (x: Wudget) => x
   g(1)
 }
 

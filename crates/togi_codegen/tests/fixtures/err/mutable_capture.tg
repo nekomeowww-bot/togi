@@ -1,6 +1,6 @@
 fn counter() {
   let mut count = 0
-  let inc = fn() {
+  let inc = () => {
     count = count + 1
     count
   }
@@ -8,14 +8,14 @@ fn counter() {
 }
 
 let mut total = 0
-let bump = fn() {
+let bump = () => {
   total += 1
 }
 
 fn outer() {
   let mut value = 0
-  let inner = fn() {
-    let middle = fn() {
+  let inner = () => {
+    let middle = () => {
       value = 2
     }
     middle()

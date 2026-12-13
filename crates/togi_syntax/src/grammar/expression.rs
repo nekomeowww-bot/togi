@@ -29,7 +29,6 @@ use super::{
   list::Delimited,
   parse_block,
   parse_contract_clauses,
-  parse_function_body,
   parse_name,
   parse_parameters,
   parse_type_annotation,
@@ -396,7 +395,7 @@ fn parse_question_habit(p: &mut TogiParser, left: CompletedMarker) -> (Completed
         .with_hint(
           "written without a space, `?.` is `?` (return from the function) \
              followed by a member access; for optional access use a method \
-             such as `.map(fn(u) = u.city)`, or `match` first: \
+             such as `.map(u => u.city)`, or `match` first: \
              `match user { Some(u) => u.city, None => … }`",
         ),
     );
@@ -729,19 +728,13 @@ fn parse_primary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
     T![/] => parse_regex_habit(p),
     IDENT if p.lookahead(1) == T![=>] => parse_arrow_closure_ident(p),
     IDENT | T![self] => parse_path(p),
-    T!['('] => {
-      let parenthesized = parse_parenthesized_or_tuple(p);
-      if p.at(T![=>]) {
-        parse_arrow_closure_after(p, parenthesized)
-      } else {
-        parenthesized
-      }
-    },
+    T!['('] if arrow_parameters_ahead(p) => parse_arrow_closure_parameters(p),
+    T!['('] => parse_parenthesized_or_tuple(p),
     T![await] => parse_prefix_habit(p, "await", ".await"),
     T![try] => parse_prefix_habit(p, "try", ".try"),
     T!['['] => parse_array(p),
     T!['{'] => parse_record(p),
-    T![fn] if p.lookahead(1) == T!['('] => parse_closure(p),
+    T![fn] if p.lookahead(1) == T!['('] => parse_fn_closure(p),
     T![|] | T![||] => parse_pipe_closure(p),
     T![class] | T![impl] => parse_foreign_expression(p),
     T![new] => parse_new(p),
@@ -772,8 +765,7 @@ fn parse_primary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
 
 /// `return expr` as an expression (ADR-0008). The value must start on the
 /// same line, as for the statement form; it parses at the binding power the
-/// caller is already inside, so a `return` at the top of an `= expr` closure
-/// body ends before a following `|>` like the rest of that body.
+/// caller is already inside.
 fn parse_return_expression(p: &mut TogiParser, min_power: u8) -> CompletedMarker {
   let m = p.start();
   p.bump(T![return]);
@@ -1508,9 +1500,9 @@ fn at_record_member_start(p: &mut TogiParser) -> bool {
 
 fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
   // `{ greet() { … } }` is the object method shorthand habit (ADR-0008):
-  // in togi a method is a field holding a closure, `greet: fn() { … }`.
+  // in togi a method is a field holding a closure, `greet: () => { … }`.
   // The name, parameter list and block stay flat in a bogus member; the
-  // fix inserts `: fn` between the name and the parameter list.
+  // fix inserts `: ` before the parameter list and ` =>` after it.
   if (p.at(IDENT) || at_keyword_name(p)) && p.lookahead(1) == T!['('] {
     let m = p.start();
     let name_range = p.cur_range();
@@ -1521,6 +1513,7 @@ fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
     }
     let name_end = name_range.end();
     let mut depth = 0_usize;
+    let mut params_end = name_end;
     loop {
       if p.at(EOF) {
         break;
@@ -1529,6 +1522,7 @@ fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
         depth += 1;
       } else if p.at(T![')']) {
         depth -= 1;
+        params_end = p.cur_range().end();
       }
       p.bump_any();
       if depth == 0 {
@@ -1546,15 +1540,21 @@ fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
     p.error(
       p.err_builder("object method shorthand is not togi syntax", range)
         .with_hint(format!(
-          "write the method as a field holding a closure: `{name}: fn() {{ … }}`"
+          "write the method as a field holding a closure: `{name}: () => {{ … }}`"
         )),
     );
     p.add_fix(range, Fix {
-      message: format!("rewrite the method as `{name}: fn() {{ … }}`"),
-      edits: vec![TextEdit {
-        range: TextRange::empty(name_end),
-        replacement: ": fn".to_owned(),
-      }],
+      message: format!("rewrite the method as `{name}: () => {{ … }}`"),
+      edits: vec![
+        TextEdit {
+          range: TextRange::empty(name_end),
+          replacement: ": ".to_owned(),
+        },
+        TextEdit {
+          range: TextRange::empty(params_end),
+          replacement: " =>".to_owned(),
+        },
+      ],
     });
     return Present(completed);
   }
@@ -1610,33 +1610,148 @@ fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
   }
 }
 
-/// `fn(x) = x * 2` or `fn(x) { ... }`, with the same optional return type,
-/// effect row and contract clauses as a named function (ADR-0008).
-/// An `= expr` closure body ends before `|>`: `1 |> fn(a) = a + 1 |> f` is
-/// `(1 |> fn(a) = a + 1) |> f`, so the body parses at pipe-excluding binding
-/// power (power 2; a piped body is written with parentheses, `fn(a) = (a |> f)`).
-fn parse_closure(p: &mut TogiParser) -> CompletedMarker {
+/// `fn(x) = x * 2` or `fn(x) { ... }` in expression position: the removed
+/// closure form (ADR-0008 "Functional forms"). It stays parseable in its
+/// own node — with the same optional return type, effect row and contract
+/// clauses as a named function — only so the `togi/habit-fn-closure`
+/// diagnostic can rewrite it to an arrow: drop `fn`, `=` becomes `=>`, a
+/// block body gains `=>` before its `{`, and any return type, effect row
+/// or contracts (which arrows do not have) are dropped. A block that
+/// reads as record fields becomes a parenthesized record body instead,
+/// `x => ({ ... })`. The `= expr` body is a full expression: it extends
+/// as far as possible, pipes included, like an arrow body.
+fn parse_fn_closure(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
+  let fn_range = p.cur_range();
   p.bump(T![fn]);
+  let drop_ranges = parse_fn_closure_signature(p);
+  let body_fix = parse_fn_closure_body(p);
+  let completed = m.complete(p, TOGI_FN_CLOSURE_EXPRESSION);
+  let range = completed.range(p);
+  let mut edits = vec![TextEdit {
+    range: fn_range,
+    replacement: String::new(),
+  }];
+  edits.extend(drop_ranges.into_iter().map(|drop_range| TextEdit {
+    range: drop_range,
+    replacement: String::new(),
+  }));
+  fn_closure_body_edits(body_fix, &mut edits);
+  p.error(
+    p.err_builder("`fn` closures are not togi syntax", range)
+      .with_hint(
+        "write closures as arrows: `x => …`, `(x, y) => …` or `() => …` \
+         (a block body is `x => { … }`)",
+      ),
+  );
+  p.add_fix(range, Fix {
+    message: "rewrite the closure as an arrow closure".to_owned(),
+    edits,
+  });
+  completed
+}
+
+/// The signature parts after `fn`: the parameters, then the ranges of any
+/// return type, effect row and contract clauses, which arrows do not
+/// have and the fix therefore drops.
+fn parse_fn_closure_signature(p: &mut TogiParser) -> Vec<TextRange> {
   parse_parameters(p);
-  parse_return_type(p).ok();
-  parse_effect_row(p).ok();
-  parse_contract_clauses(p).ok();
+  let mut drop_ranges = Vec::new();
+  if let Present(return_type) = parse_return_type(p) {
+    drop_ranges.push(return_type.range(p));
+  }
+  if let Present(effects) = parse_effect_row(p) {
+    drop_ranges.push(effects.range(p));
+  }
+  if let Present(contracts) = parse_contract_clauses(p) {
+    drop_ranges.push(contracts.range(p));
+  }
+  drop_ranges
+}
+
+/// How a `fn` closure's body head is rewritten: `=` becomes `=>`, or an
+/// insertion at the block's `{` (with parentheses when the block reads
+/// as record fields).
+#[derive(Clone, Copy)]
+enum FnClosureBodyFix {
+  Equals(TextRange),
+  Block {
+    start: TextRange,
+    end: TextRange,
+    record: bool,
+  },
+  Missing,
+}
+
+fn parse_fn_closure_body(p: &mut TogiParser) -> FnClosureBodyFix {
   if p.at(T![=]) {
     let body = p.start();
     let eq_range = p.cur_range();
     p.bump(T![=]);
-    if parse_binary(p, 2).is_absent() {
+    if parse_expression(p).is_absent() {
       p.error(
         p.err_builder("expected an expression after `=`", eq_range)
           .with_hint("add the expression on the same line as the `=`"),
       );
     }
     body.complete(p, TOGI_EXPRESSION_BODY);
+    FnClosureBodyFix::Equals(eq_range)
+  } else if p.at(T!['{']) {
+    let record = at_record_start(p);
+    let diagnostics_before = p.diagnostics_len();
+    let fixes_before = p.fixes_len();
+    let block = parse_block(p);
+    let range = block.range(p);
+    if record {
+      // The block's own errors (the `:` after the field name) are the
+      // habit's cascade: the one diagnostic in `parse_fn_closure` stands instead.
+      p.truncate_diagnostics(diagnostics_before, fixes_before);
+    }
+    FnClosureBodyFix::Block {
+      start: TextRange::new(range.start(), range.start()),
+      end: range,
+      record,
+    }
   } else {
-    parse_function_body(p);
+    p.error(p.err_builder(
+      "expected `=` or `{` to start the function body",
+      p.cur_range(),
+    ));
+    FnClosureBodyFix::Missing
   }
-  m.complete(p, TOGI_CLOSURE_EXPRESSION)
+}
+
+/// The edits rewriting a `fn` closure's body head to an arrow's.
+fn fn_closure_body_edits(body_fix: FnClosureBodyFix, edits: &mut Vec<TextEdit>) {
+  match body_fix {
+    FnClosureBodyFix::Equals(eq_range) => edits.push(TextEdit {
+      range: eq_range,
+      replacement: "=>".to_owned(),
+    }),
+    FnClosureBodyFix::Block {
+      start,
+      record: false,
+      ..
+    } => edits.push(TextEdit {
+      range: start,
+      replacement: "=> ".to_owned(),
+    }),
+    FnClosureBodyFix::Block {
+      start,
+      end,
+      record: true,
+    } => {
+      edits.push(TextEdit {
+        range: start,
+        replacement: "=> (".to_owned(),
+      });
+      edits.push(TextEdit {
+        range: TextRange::empty(end.end()),
+        replacement: ")".to_owned(),
+      });
+    },
+    FnClosureBodyFix::Missing => {},
+  }
 }
 
 /// `await e` / `try e`: the TS prefix habit. The operand parses normally
@@ -1675,91 +1790,58 @@ fn parse_prefix_habit(p: &mut TogiParser, word: &str, suffix: &str) -> Completed
   completed
 }
 
-/// `x => e`: the TS arrow-closure habit. Kept in a bogus expression; the
-/// fix rewrites it to `fn(x) = e` (or `fn(x) { … }` for a block body).
-fn parse_arrow_closure_ident(p: &mut TogiParser) -> CompletedMarker {
-  let m = p.start();
-  let name_range = p.cur_range();
-  let name = p.cur_text().to_owned();
-  p.bump(IDENT);
-  let arrow_range = p.cur_range();
-  p.bump(T![=>]);
-  let block_body = p.at(T!['{']);
-  if block_body {
-    parse_block(p);
-  } else {
-    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+/// Whether the `(…)` at the cursor is an arrow closure's parameter list:
+/// the token after its matching `)` is `=>`. Otherwise the parentheses
+/// are a parenthesized expression or a tuple. Bracket kinds nest, so a
+/// typed parameter (`(x: (Int, Int)) => …`) still finds its match; a
+/// `((a)) => …` head matches here too and then fails as a parameter list.
+fn arrow_parameters_ahead(p: &mut TogiParser) -> bool {
+  let mut depth = 0_i32;
+  for index in 0 .. 512 {
+    match p.lookahead(index) {
+      T!['('] | T!['['] | T!['{'] => depth += 1,
+      T![')'] | T![']'] | T!['}'] => {
+        depth -= 1;
+        if depth == 0 {
+          return p.lookahead(index + 1) == T![=>];
+        }
+        if depth < 0 {
+          return false;
+        }
+      },
+      EOF => return false,
+      _ => {},
+    }
   }
-  let completed = m.complete(p, TOGI_BOGUS_EXPRESSION);
-  let range = completed.range(p);
-  p.error(
-    p.err_builder(
-      "`=>` closures are not togi syntax (`x => e` and `(x) => e`)",
-      range,
-    )
-    .with_hint("togi closures are written like functions: `fn(x) = e`"),
-  );
-  p.add_fix(range, Fix {
-    message: "rewrite the closure as `fn(x) = …`".to_owned(),
-    edits: vec![
-      TextEdit {
-        range: name_range,
-        replacement: format!("fn({name})"),
-      },
-      TextEdit {
-        range: arrow_range,
-        replacement: if block_body {
-          String::new()
-        } else {
-          "=".to_owned()
-        },
-      },
-    ],
-  });
-  completed
+  false
 }
 
-/// `(x) => e`: like [`parse_arrow_closure_ident`], but the parenthesized
-/// parameters are already parsed; the fix inserts `fn` before them and
-/// rewrites `=>` to `=` (or drops it before a block body).
-fn parse_arrow_closure_after(p: &mut TogiParser, parameters: CompletedMarker) -> CompletedMarker {
-  let parameters_range = parameters.range(p);
-  let m = parameters.precede(p);
+/// `x => e`: one bare-name parameter, no parentheses (ADR-0008). The
+/// caller has checked that `=>` follows the name; in a match arm the
+/// left of `=>` is a pattern instead, so arms never reach this rule.
+fn parse_arrow_closure_ident(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  let parameter = p.start();
+  parse_name(p).ok();
+  parameter.complete(p, TOGI_PARAMETER);
   let arrow_range = p.cur_range();
   p.bump(T![=>]);
-  let block_body = p.at(T!['{']);
-  if block_body {
-    parse_block(p);
-  } else {
-    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
-  }
-  let completed = m.complete(p, TOGI_BOGUS_EXPRESSION);
-  let range = completed.range(p);
-  p.error(
-    p.err_builder(
-      "`=>` closures are not togi syntax (`x => e` and `(x) => e`)",
-      range,
-    )
-    .with_hint("togi closures are written like functions: `fn(x) = e`"),
-  );
-  p.add_fix(range, Fix {
-    message: "rewrite the closure as `fn(x) = …`".to_owned(),
-    edits: vec![
-      TextEdit {
-        range: TextRange::empty(parameters_range.start()),
-        replacement: "fn".to_owned(),
-      },
-      TextEdit {
-        range: arrow_range,
-        replacement: if block_body {
-          String::new()
-        } else {
-          "=".to_owned()
-        },
-      },
-    ],
-  });
-  completed
+  parse_arm_body(p, arrow_range);
+  m.complete(p, TOGI_CLOSURE_EXPRESSION)
+}
+
+/// `(a, b) => e`, `(x: Int) => e` or `() => e`: a parenthesized parameter
+/// list. The caller has checked with [`arrow_parameters_ahead`] that the
+/// matching `)` is followed by `=>`.
+fn parse_arrow_closure_parameters(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  parse_parameters(p);
+  let arrow_range = p.cur_range();
+  // `expect`, not `bump`: a malformed parameter list (`((a)) => …`) may
+  // leave the cursor short of the `=>`, and that is a diagnostic, not a panic.
+  p.expect(T![=>]);
+  parse_arm_body(p, arrow_range);
+  m.complete(p, TOGI_CLOSURE_EXPRESSION)
 }
 
 /// A `class`/`impl` form in expression position, kept flat in a bogus
@@ -1770,14 +1852,19 @@ fn parse_foreign_expression(p: &mut TogiParser) -> CompletedMarker {
 }
 
 /// `|x| x * 2`, `|x: Int| { … }` or `|| 1`: the Rust closure habit (ADR-0008).
-/// The pipes become `fn(` and `)` (plus `=` for an expression body) under the
-/// fix, so the parameter text between them carries over unchanged. After
-/// `|…|` a `{` starts a block, as after `=>`.
+/// The fix rewrites the pipes to an arrow: one plain parameter loses both
+/// pipes (`x => …`), any other parameter list keeps parentheses
+/// (`(x, y) => …`, `(x: Int) => …`), and `||` becomes `() =>`. A `mut`
+/// parameter drops its `mut`, which arrows do not have. After `|…|` a
+/// `{` starts a block, as after `=>`.
 fn parse_pipe_closure(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   let mut edits: Vec<TextEdit> = Vec::new();
   let empty = p.at(T![||]);
   let mut closing: Option<TextRange> = None;
+  // Whether a single parameter is written bare in the fix (`x => …`):
+  // exactly one parameter with neither `mut` nor a type annotation.
+  let mut bare_single = false;
   if empty {
     closing = Some(p.cur_range());
     p.bump(T![||]);
@@ -1786,15 +1873,27 @@ fn parse_pipe_closure(p: &mut TogiParser) -> CompletedMarker {
   } else {
     let opening = p.cur_range();
     p.bump(T![|]);
-    edits.push(TextEdit {
-      range: opening,
-      replacement: "fn(".to_owned(),
-    });
     let list = p.start();
+    let mut mut_ranges = Vec::new();
+    let mut parameters = 0_usize;
+    let mut annotated = false;
     if !p.at(T![|]) && !p.at(EOF) {
-      parse_pipe_parameters(p);
+      (parameters, mut_ranges, annotated) = parse_pipe_parameters(p);
     }
     list.complete(p, TOGI_PIPE_PARAMETER_LIST);
+    bare_single = parameters == 1 && mut_ranges.is_empty() && !annotated;
+    edits.push(TextEdit {
+      range: opening,
+      replacement: if bare_single {
+        String::new()
+      } else {
+        "(".to_owned()
+      },
+    });
+    edits.extend(mut_ranges.into_iter().map(|range| TextEdit {
+      range,
+      replacement: String::new(),
+    }));
     if p.at(T![|]) {
       closing = Some(p.cur_range());
       p.bump(T![|]);
@@ -1805,19 +1904,18 @@ fn parse_pipe_closure(p: &mut TogiParser) -> CompletedMarker {
       ));
     }
   }
-  let block_body = p.at(T!['{']);
-  if block_body {
+  if p.at(T!['{']) {
     parse_block(p);
   } else {
     parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
   }
   if let Some(closing_range) = closing {
     let replacement = if empty {
-      if block_body { "fn()" } else { "fn() =" }
-    } else if block_body {
-      ")"
+      "() =>"
+    } else if bare_single {
+      " =>"
     } else {
-      ") ="
+      ") =>"
     };
     edits.push(TextEdit {
       range: closing_range,
@@ -1828,24 +1926,31 @@ fn parse_pipe_closure(p: &mut TogiParser) -> CompletedMarker {
   let range = completed.range(p);
   p.error(
     p.err_builder("`|x|` closures are not togi syntax", range)
-      .with_hint("togi closures are written like functions: `fn(x) = body` or `fn(x) { … }`"),
+      .with_hint("write closures as arrows: `x => …`, `(x, y) => …` or `() => …`"),
   );
   p.add_fix(range, Fix {
-    message: "rewrite the closure as `fn(x) = …`".to_owned(),
+    message: "rewrite the closure as an arrow closure".to_owned(),
     edits,
   });
   completed
 }
 
-/// The parameter names between the pipes of a pipe closure, comma-separated
-/// like a `fn` parameter list.
-fn parse_pipe_parameters(p: &mut TogiParser) {
+/// The parameters between the pipes of a pipe closure, comma-separated
+/// like a `fn` parameter list. Returns the parameter count, the ranges
+/// of any `mut` keywords, and whether any parameter carries a type
+/// annotation — everything the arrow fix needs to choose between the
+/// bare (`x => …`) and parenthesized (`(x) => …`) spellings.
+fn parse_pipe_parameters(p: &mut TogiParser) -> (usize, Vec<TextRange>, bool) {
+  let mut count = 0_usize;
+  let mut mut_ranges = Vec::new();
+  let mut annotated = false;
   loop {
     if p.at(EOF) || p.at(T![|]) {
       break;
     }
     let parameter = p.start();
     if p.at(T![mut]) {
+      mut_ranges.push(p.cur_range());
       p.bump(T![mut]);
     }
     if parse_name(p).is_absent() {
@@ -1853,7 +1958,9 @@ fn parse_pipe_parameters(p: &mut TogiParser) {
       parameter.abandon(p);
       break;
     }
+    count += 1;
     if p.at(T![:]) {
+      annotated = true;
       p.with_pipe_parameters(true, |p| {
         parse_type_annotation(p);
       });
@@ -1863,6 +1970,7 @@ fn parse_pipe_parameters(p: &mut TogiParser) {
       break;
     }
   }
+  (count, mut_ranges, annotated)
 }
 
 /// `new THREE.Mesh(a, b)`: the callee is a path with member accesses but no

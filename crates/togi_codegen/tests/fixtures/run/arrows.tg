@@ -1,0 +1,48 @@
+// Arrow closures (ADR-0008 "Functional forms"), in every parameter shape.
+let double = x => x * 2
+let add = (a, b) => a + b
+let inc = (x: Int) => x + 1
+let answer = () => 42
+let blocky = x => {
+  let y = x + 1
+  y * 2
+}
+let nested = x => y => x + y
+let record = x => ({ name: x, double: x * 2 })
+
+console.log(double(21))
+console.log(add(19, 23))
+console.log(inc(41))
+console.log(answer())
+console.log(blocky(20))
+console.log(nested(19)(23))
+console.log(JSON.stringify(record(3)))
+console.log([1, 2, 3].map(x => x * 2))
+
+// A tuple is not a parameter list: no `=>` follows its `)`.
+let (first, second) = (20, 22)
+console.log(first + second)
+
+// An arrow body extends as far as possible, pipes included, and a
+// newline right after `=>` continues the line.
+console.log(1 |> a => a + 1 |> b => b * 10)
+let multiline = x =>
+  x + 1
+console.log(multiline(41))
+
+// Arrows in match arms: the left of the arm's `=>` is the pattern.
+let choose = match Some(3) {
+  Some(n) => x => x + n
+  None => x => x
+}
+console.log(choose(39))
+
+fn apply(f: fn(Int) -> Int, value: Int) -> Int = f(value)
+console.log(apply(x => x + 1, 41))
+
+// An arrow whose body awaits is async, as any closure is.
+fn delayed(value: Unknown) = new Promise(resolve => {
+  setTimeout(() => resolve(value), 1)
+})
+let later = () => delayed(41).await + 1
+console.log(later().await)

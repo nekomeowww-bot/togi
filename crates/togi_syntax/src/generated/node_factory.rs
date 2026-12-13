@@ -251,62 +251,18 @@ pub fn togi_cast_expression(
   ))
 }
 pub fn togi_closure_expression(
-  fn_token: SyntaxToken,
-  parameters: TogiParameters,
-  body: AnyTogiFunctionBody,
-) -> TogiClosureExpressionBuilder {
-  TogiClosureExpressionBuilder {
-    fn_token,
-    parameters,
-    body,
-    return_type: None,
-    effects: None,
-    contracts: None,
-  }
-}
-pub struct TogiClosureExpressionBuilder {
-  fn_token: SyntaxToken,
-  parameters: TogiParameters,
-  body: AnyTogiFunctionBody,
-  return_type: Option<TogiReturnType>,
-  effects: Option<TogiEffectRow>,
-  contracts: Option<TogiContractClauses>,
-}
-impl TogiClosureExpressionBuilder {
-  pub fn with_return_type(mut self, return_type: TogiReturnType) -> Self {
-    self.return_type = Some(return_type);
-    self
-  }
-
-  pub fn with_effects(mut self, effects: TogiEffectRow) -> Self {
-    self.effects = Some(effects);
-    self
-  }
-
-  pub fn with_contracts(mut self, contracts: TogiContractClauses) -> Self {
-    self.contracts = Some(contracts);
-    self
-  }
-
-  pub fn build(self) -> TogiClosureExpression {
-    TogiClosureExpression::unwrap_cast(SyntaxNode::new_detached(
-      TogiSyntaxKind::TOGI_CLOSURE_EXPRESSION,
-      [
-        Some(SyntaxElement::Token(self.fn_token)),
-        Some(SyntaxElement::Node(self.parameters.into_syntax())),
-        self
-          .return_type
-          .map(|token| SyntaxElement::Node(token.into_syntax())),
-        self
-          .effects
-          .map(|token| SyntaxElement::Node(token.into_syntax())),
-        self
-          .contracts
-          .map(|token| SyntaxElement::Node(token.into_syntax())),
-        Some(SyntaxElement::Node(self.body.into_syntax())),
-      ],
-    ))
-  }
+  parameters: AnyTogiClosureParameters,
+  fat_arrow_token: SyntaxToken,
+  body: AnyTogiArmBody,
+) -> TogiClosureExpression {
+  TogiClosureExpression::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_CLOSURE_EXPRESSION,
+    [
+      Some(SyntaxElement::Node(parameters.into_syntax())),
+      Some(SyntaxElement::Token(fat_arrow_token)),
+      Some(SyntaxElement::Node(body.into_syntax())),
+    ],
+  ))
 }
 pub fn togi_continue_expression(continue_token: SyntaxToken) -> TogiContinueExpression {
   TogiContinueExpression::unwrap_cast(SyntaxNode::new_detached(
@@ -903,6 +859,64 @@ impl TogiFieldBuilder {
       self.colon_token.map(|token| SyntaxElement::Token(token)),
       Some(SyntaxElement::Node(self.ty.into_syntax())),
     ]))
+  }
+}
+pub fn togi_fn_closure_expression(
+  fn_token: SyntaxToken,
+  parameters: TogiParameters,
+  body: AnyTogiFunctionBody,
+) -> TogiFnClosureExpressionBuilder {
+  TogiFnClosureExpressionBuilder {
+    fn_token,
+    parameters,
+    body,
+    return_type: None,
+    effects: None,
+    contracts: None,
+  }
+}
+pub struct TogiFnClosureExpressionBuilder {
+  fn_token: SyntaxToken,
+  parameters: TogiParameters,
+  body: AnyTogiFunctionBody,
+  return_type: Option<TogiReturnType>,
+  effects: Option<TogiEffectRow>,
+  contracts: Option<TogiContractClauses>,
+}
+impl TogiFnClosureExpressionBuilder {
+  pub fn with_return_type(mut self, return_type: TogiReturnType) -> Self {
+    self.return_type = Some(return_type);
+    self
+  }
+
+  pub fn with_effects(mut self, effects: TogiEffectRow) -> Self {
+    self.effects = Some(effects);
+    self
+  }
+
+  pub fn with_contracts(mut self, contracts: TogiContractClauses) -> Self {
+    self.contracts = Some(contracts);
+    self
+  }
+
+  pub fn build(self) -> TogiFnClosureExpression {
+    TogiFnClosureExpression::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_FN_CLOSURE_EXPRESSION,
+      [
+        Some(SyntaxElement::Token(self.fn_token)),
+        Some(SyntaxElement::Node(self.parameters.into_syntax())),
+        self
+          .return_type
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        self
+          .effects
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        self
+          .contracts
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        Some(SyntaxElement::Node(self.body.into_syntax())),
+      ],
+    ))
   }
 }
 pub fn togi_fn_declaration(

@@ -1,14 +1,14 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn counter() {\n  let mut count = 0\n  let inc = fn() {\n    count = count + 1\n    count\n  }\n  inc()\n}\n\nlet mut total = 0\nlet bump = fn() {\n  total += 1\n}\n\nfn outer() {\n  let mut value = 0\n  let inner = fn() {\n    let middle = fn() {\n      value = 2\n    }\n    middle()\n  }\n  inner()\n}\n"
+description: "fn counter() {\n  let mut count = 0\n  let inc = () => {\n    count = count + 1\n    count\n  }\n  inc()\n}\n\nlet mut total = 0\nlet bump = () => {\n  total += 1\n}\n\nfn outer() {\n  let mut value = 0\n  let inner = () => {\n    let middle = () => {\n      value = 2\n    }\n    middle()\n  }\n  inner()\n}\n"
 input_file: crates/togi_codegen/tests/fixtures/err/mutable_capture.tg
 ---
 mutable_capture.tg:4:5 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi/mutable-capture: cannot assign to `count` inside a closure because it is a `let mut` binding declared outside the closure; return the new value, or keep the state outside the closure (for example, have the closure return the new value and assign it outside: `let inc = fn() = count + 1`)
+  × togi/mutable-capture: cannot assign to `count` inside a closure because it is a `let mut` binding declared outside the closure; return the new value, or keep the state outside the closure (for example, have the closure return the new value and assign it outside: `let inc = () => count + 1`)
   
     2 │   let mut count = 0
-    3 │   let inc = fn() {
+    3 │   let inc = () => {
   > 4 │     count = count + 1
       │     ^^^^^
     5 │     count
@@ -19,16 +19,16 @@ mutable_capture.tg:4:5 ━━━━━━━━━━━━━━━━━━━
     1 │ fn counter() {
   > 2 │   let mut count = 0
       │       ^^^^^^^^^
-    3 │   let inc = fn() {
+    3 │   let inc = () => {
     4 │     count = count + 1
   
 
 mutable_capture.tg:12:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi/mutable-capture: cannot assign to `total` inside a closure because it is a `let mut` binding declared outside the closure; return the new value, or keep the state outside the closure (for example, have the closure return the new value and assign it outside: `let inc = fn() = count + 1`)
+  × togi/mutable-capture: cannot assign to `total` inside a closure because it is a `let mut` binding declared outside the closure; return the new value, or keep the state outside the closure (for example, have the closure return the new value and assign it outside: `let inc = () => count + 1`)
   
     10 │ let mut total = 0
-    11 │ let bump = fn() {
+    11 │ let bump = () => {
   > 12 │   total += 1
        │   ^^^^^
     13 │ }
@@ -40,16 +40,16 @@ mutable_capture.tg:12:3 ━━━━━━━━━━━━━━━━━━�
      9 │ 
   > 10 │ let mut total = 0
        │     ^^^^^^^^^
-    11 │ let bump = fn() {
+    11 │ let bump = () => {
     12 │   total += 1
   
 
 mutable_capture.tg:19:7 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi/mutable-capture: cannot assign to `value` inside a closure because it is a `let mut` binding declared outside the closure; return the new value, or keep the state outside the closure (for example, have the closure return the new value and assign it outside: `let inc = fn() = count + 1`)
+  × togi/mutable-capture: cannot assign to `value` inside a closure because it is a `let mut` binding declared outside the closure; return the new value, or keep the state outside the closure (for example, have the closure return the new value and assign it outside: `let inc = () => count + 1`)
   
-    17 │   let inner = fn() {
-    18 │     let middle = fn() {
+    17 │   let inner = () => {
+    18 │     let middle = () => {
   > 19 │       value = 2
        │       ^^^^^
     20 │     }
@@ -60,5 +60,5 @@ mutable_capture.tg:19:7 ━━━━━━━━━━━━━━━━━━�
     15 │ fn outer() {
   > 16 │   let mut value = 0
        │       ^^^^^^^^^
-    17 │   let inner = fn() {
-    18 │     let middle = fn() {
+    17 │   let inner = () => {
+    18 │     let middle = () => {

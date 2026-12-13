@@ -20,4 +20,4 @@ fn forwarded(args) = target(...args)
 fn chained() = do {
   let xs = [1, 2]
   [...xs, 3]
-}.map(fn(x) = x + 1)
+}.map(x => x + 1)

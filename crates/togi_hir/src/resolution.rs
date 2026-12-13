@@ -2800,7 +2800,7 @@ impl Resolver<'_> {
               let diagnostic = Diagnostic::new(
                 MUTABLE_CAPTURE_CODE,
                 format!(
-                  "cannot assign to `{name}` inside a closure because it is a `let mut` binding declared outside the closure; return the new value, or keep the state outside the closure (for example, have the closure return the new value and assign it outside: `let inc = fn() = count + 1`)"
+                  "cannot assign to `{name}` inside a closure because it is a `let mut` binding declared outside the closure; return the new value, or keep the state outside the closure (for example, have the closure return the new value and assign it outside: `let inc = () => count + 1`)"
                 ),
                 range,
               );

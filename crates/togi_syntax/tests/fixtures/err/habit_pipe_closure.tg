@@ -2,3 +2,5 @@ fn doubler() = |x| x * 2
 fn typed() = |x: Int| x + 1
 fn blocky() = |y| { y + 1 }
 fn empty() = || 'none'
+fn both() = |x, y| x + y
+fn mutable() = |mut x| x + 1

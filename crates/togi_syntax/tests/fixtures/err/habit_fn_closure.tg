@@ -1,0 +1,5 @@
+fn doubler() = fn(x) = x * 2
+fn typed() = fn(x: Int) -> Int = x + 1
+fn blocky() = fn(y) { y + 1 }
+fn empty() = fn() = 0
+fn recordy() = fn(x) { name: x }

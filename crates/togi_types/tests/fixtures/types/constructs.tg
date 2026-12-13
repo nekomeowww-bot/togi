@@ -37,9 +37,9 @@ fn bigSum(a: BigInt, b: BigInt) -> BigInt = a + b
 
 fn greetAll(names: Array<String>) -> String = names.join(', ')
 
-fn shoutAll(names: Array<String>) -> Array<String> = names.map(fn(name) = name.toUpperCase())
+fn shoutAll(names: Array<String>) -> Array<String> = names.map(name => name.toUpperCase())
 
-fn firstOver(xs: Array<Int>) -> Option<Int> = xs.find(fn(x) = x > 10)
+fn firstOver(xs: Array<Int>) -> Option<Int> = xs.find(x => x > 10)
 
 fn lookup(m: Map<String, Int>, key: String) -> Option<Int> = m.get(key)
 
@@ -88,8 +88,8 @@ let replaced = 'aaa'.replace('a', 'b')
 let contains = [1, 2].includes(2)
 let position = [1, 2].indexOf(2)
 let sliced = [1, 2, 3].slice(1)
-let doubled = [1, 2].map(fn(x) = x * 2)
-let filtered = [1, 2, 3].filter(fn(x) = x > 1)
+let doubled = [1, 2].map(x => x * 2)
+let filtered = [1, 2, 3].filter(x => x > 1)
 let flagResult = flagged(true)
 let bigTotal = bigSum(1n, 2n)
 let sumOrZero = match firstOver([3]) {

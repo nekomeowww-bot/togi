@@ -1,11 +1,11 @@
 fn pipeline(shapes) =
   shapes
     |> map(Shape::area)
-    |> fold(0, fn(sum, area) = sum + area)
+    |> fold(0, (sum, area) => sum + area)
 
 fn chained(users) = users
-  .filter(fn(user) = user.active)
-  .map(fn(user) = user.name)
+  .filter(user => user.active)
+  .map(user => user.name)
 
 fn arguments(a, b) = f(
   a,

@@ -1,14 +1,14 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn f() {\n  let g = fn(x: Wudget) = x\n  g(1)\n}\n\nf()\n"
+description: "fn f() {\n  let g = (x: Wudget) => x\n  g(1)\n}\n\nf()\n"
 input_file: crates/togi_codegen/tests/fixtures/err/unresolved_closure_type.tg
 ---
-unresolved_closure_type.tg:2:17 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+unresolved_closure_type.tg:2:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × togi/unresolved-type: unknown type `Wudget`
   
     1 │ fn f() {
-  > 2 │   let g = fn(x: Wudget) = x
-      │                 ^^^^^^
+  > 2 │   let g = (x: Wudget) => x
+      │               ^^^^^^
     3 │   g(1)
     4 │ }

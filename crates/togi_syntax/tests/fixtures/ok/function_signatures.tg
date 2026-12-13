@@ -10,4 +10,4 @@ requires 0 <= x
 ensures 0 <= result && result <= 100
 = x
 fn positive(x: Int) -> Int requires x > 0 ensures result > 0 { x }
-fn makeAdder(f: Int) -> fn(Int) -> Int = fn(x) -> Int = x + f
+fn makeAdder(f: Int) -> fn(Int) -> Int = x => x + f

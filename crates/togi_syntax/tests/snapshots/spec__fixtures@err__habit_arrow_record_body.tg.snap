@@ -1,0 +1,54 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "let f = x => { name: x }\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_arrow_record_body.tg
+---
+0: TOGI_MODULE@0..25
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..24
+    0: TOGI_LET_STATEMENT@0..24
+      0: LET_KW@0..4 "let" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@4..6
+        0: (empty)
+        1: TOGI_NAME@4..6
+          0: IDENT@4..6 "f" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@6..8 "=" [] [Whitespace(" ")]
+      4: TOGI_CLOSURE_EXPRESSION@8..24
+        0: TOGI_PARAMETER@8..10
+          0: TOGI_NAME@8..10
+            0: IDENT@8..10 "x" [] [Whitespace(" ")]
+          1: (empty)
+        1: FAT_ARROW@10..13 "=>" [] [Whitespace(" ")]
+        2: TOGI_RECORD_EXPRESSION@13..24
+          0: L_CURLY@13..15 "{" [] [Whitespace(" ")]
+          1: TOGI_RECORD_MEMBER_LIST@15..23
+            0: TOGI_RECORD_FIELD@15..23
+              0: TOGI_NAME@15..19
+                0: IDENT@15..19 "name" [] []
+              1: COLON@19..21 ":" [] [Whitespace(" ")]
+              2: TOGI_PATH_EXPRESSION@21..23
+                0: TOGI_PATH_SEGMENT_LIST@21..23
+                  0: TOGI_NAME@21..23
+                    0: IDENT@21..23 "x" [] [Whitespace(" ")]
+                1: (empty)
+          2: R_CURLY@23..24 "}" [] []
+      5: (empty)
+  2: EOF@24..25 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_arrow_record_body.tg:1:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-arm-record: a `{` after `=>` starts a block, not a record
+  
+  > 1 │ let f = x => { name: x }
+      │              ^^^^^^^^^^^
+    2 │ 
+  
+  i wrap the record in parentheses: `({ value: v })`
+  
+
+fix: wrap the record in parentheses
+  13..13: "" -> "("
+  24..24: "" -> ")"

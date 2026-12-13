@@ -219,10 +219,7 @@ pub const HABIT_CODES: &[(&str, &str)] = &[
     "`as` casts are not togi syntax outside `unsafe`",
     "togi/habit-as-cast",
   ),
-  (
-    "`=>` closures are not togi syntax (`x => e` and `(x) => e`)",
-    "togi/habit-arrow-closure",
-  ),
+  ("`fn` closures are not togi syntax", "togi/habit-fn-closure"),
   ("`async` is not togi syntax", "togi/habit-async"),
   ("prefix `await` is not togi syntax", "togi/habit-await"),
   ("prefix `try` is not togi syntax", "togi/habit-try"),

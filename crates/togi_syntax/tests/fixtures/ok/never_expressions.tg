@@ -1,6 +1,6 @@
 // `return`, `break` and `continue` are `Never` expressions (ADR-0008):
 // they can be a match-arm body or an `= expr` body. A line ending in `=>`
-// continues on the next line, and an `= expr` closure body ends before `|>`.
+// continues on the next line.
 
 // A line may end with `=>` and continue on the next line, like `=`.
 fn classify(result) {
@@ -27,8 +27,8 @@ fn total(ns) {
   sum
 }
 
-// An `= expr` closure body ends before `|>`.
-let piped = 1 |> fn(a) = a + 1 |> fn(b) = b * 2
+// An arrow closure body extends as far as possible, pipes included.
+let piped = 1 |> a => a + 1 |> b => b * 2
 
 // `**` is right-associative and binds tighter than `*`.
 console.log(2 ** 3 ** 2)

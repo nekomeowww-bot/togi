@@ -834,37 +834,22 @@ impl TogiClosureExpression {
 
   pub fn as_fields(&self) -> TogiClosureExpressionFields {
     TogiClosureExpressionFields {
-      fn_token: self.fn_token(),
       parameters: self.parameters(),
-      return_type: self.return_type(),
-      effects: self.effects(),
-      contracts: self.contracts(),
+      fat_arrow_token: self.fat_arrow_token(),
       body: self.body(),
     }
   }
 
-  pub fn fn_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 0usize)
+  pub fn parameters(&self) -> SyntaxResult<AnyTogiClosureParameters> {
+    support::required_node(&self.syntax, 0usize)
   }
 
-  pub fn parameters(&self) -> SyntaxResult<TogiParameters> {
-    support::required_node(&self.syntax, 1usize)
+  pub fn fat_arrow_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 1usize)
   }
 
-  pub fn return_type(&self) -> Option<TogiReturnType> {
-    support::node(&self.syntax, 2usize)
-  }
-
-  pub fn effects(&self) -> Option<TogiEffectRow> {
-    support::node(&self.syntax, 3usize)
-  }
-
-  pub fn contracts(&self) -> Option<TogiContractClauses> {
-    support::node(&self.syntax, 4usize)
-  }
-
-  pub fn body(&self) -> SyntaxResult<AnyTogiFunctionBody> {
-    support::required_node(&self.syntax, 5usize)
+  pub fn body(&self) -> SyntaxResult<AnyTogiArmBody> {
+    support::required_node(&self.syntax, 2usize)
   }
 }
 impl Serialize for TogiClosureExpression {
@@ -877,12 +862,9 @@ impl Serialize for TogiClosureExpression {
 }
 #[derive(Serialize)]
 pub struct TogiClosureExpressionFields {
-  pub fn_token: SyntaxResult<SyntaxToken>,
-  pub parameters: SyntaxResult<TogiParameters>,
-  pub return_type: Option<TogiReturnType>,
-  pub effects: Option<TogiEffectRow>,
-  pub contracts: Option<TogiContractClauses>,
-  pub body: SyntaxResult<AnyTogiFunctionBody>,
+  pub parameters: SyntaxResult<AnyTogiClosureParameters>,
+  pub fat_arrow_token: SyntaxResult<SyntaxToken>,
+  pub body: SyntaxResult<AnyTogiArmBody>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiContinueExpression {
@@ -2032,6 +2014,73 @@ pub struct TogiFieldFields {
   pub name: Option<TogiName>,
   pub colon_token: Option<SyntaxToken>,
   pub ty: SyntaxResult<AnyTogiType>,
+}
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct TogiFnClosureExpression {
+  pub(crate) syntax: SyntaxNode,
+}
+impl TogiFnClosureExpression {
+  /// Create an AstNode from a SyntaxNode without checking its kind
+  ///
+  /// # Safety
+  /// This function must be guarded with a call to [AstNode::can_cast]
+  /// or a match on [SyntaxNode::kind]
+  #[inline]
+  pub const fn new_unchecked(syntax: SyntaxNode) -> Self {
+    Self { syntax }
+  }
+
+  pub fn as_fields(&self) -> TogiFnClosureExpressionFields {
+    TogiFnClosureExpressionFields {
+      fn_token: self.fn_token(),
+      parameters: self.parameters(),
+      return_type: self.return_type(),
+      effects: self.effects(),
+      contracts: self.contracts(),
+      body: self.body(),
+    }
+  }
+
+  pub fn fn_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 0usize)
+  }
+
+  pub fn parameters(&self) -> SyntaxResult<TogiParameters> {
+    support::required_node(&self.syntax, 1usize)
+  }
+
+  pub fn return_type(&self) -> Option<TogiReturnType> {
+    support::node(&self.syntax, 2usize)
+  }
+
+  pub fn effects(&self) -> Option<TogiEffectRow> {
+    support::node(&self.syntax, 3usize)
+  }
+
+  pub fn contracts(&self) -> Option<TogiContractClauses> {
+    support::node(&self.syntax, 4usize)
+  }
+
+  pub fn body(&self) -> SyntaxResult<AnyTogiFunctionBody> {
+    support::required_node(&self.syntax, 5usize)
+  }
+}
+impl Serialize for TogiFnClosureExpression {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    self.as_fields().serialize(serializer)
+  }
+}
+#[derive(Serialize)]
+pub struct TogiFnClosureExpressionFields {
+  pub fn_token: SyntaxResult<SyntaxToken>,
+  pub parameters: SyntaxResult<TogiParameters>,
+  pub return_type: Option<TogiReturnType>,
+  pub effects: Option<TogiEffectRow>,
+  pub contracts: Option<TogiContractClauses>,
+  pub body: SyntaxResult<AnyTogiFunctionBody>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TogiFnDeclaration {
@@ -6899,6 +6948,26 @@ impl AnyTogiAttributeArgument {
   }
 }
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
+pub enum AnyTogiClosureParameters {
+  TogiParameter(TogiParameter),
+  TogiParameters(TogiParameters),
+}
+impl AnyTogiClosureParameters {
+  pub fn as_togi_parameter(&self) -> Option<&TogiParameter> {
+    match &self {
+      AnyTogiClosureParameters::TogiParameter(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_parameters(&self) -> Option<&TogiParameters> {
+    match &self {
+      AnyTogiClosureParameters::TogiParameters(item) => Some(item),
+      _ => None,
+    }
+  }
+}
+#[derive(Clone, PartialEq, Eq, Hash, Serialize)]
 pub enum AnyTogiContractClause {
   TogiEnsuresClause(TogiEnsuresClause),
   TogiRequiresClause(TogiRequiresClause),
@@ -6991,6 +7060,7 @@ pub enum AnyTogiExpression {
   TogiClosureExpression(TogiClosureExpression),
   TogiContinueExpression(TogiContinueExpression),
   TogiDoExpression(TogiDoExpression),
+  TogiFnClosureExpression(TogiFnClosureExpression),
   TogiHandleExpression(TogiHandleExpression),
   TogiIfExpression(TogiIfExpression),
   TogiIndexExpression(TogiIndexExpression),
@@ -7091,6 +7161,13 @@ impl AnyTogiExpression {
   pub fn as_togi_do_expression(&self) -> Option<&TogiDoExpression> {
     match &self {
       AnyTogiExpression::TogiDoExpression(item) => Some(item),
+      _ => None,
+    }
+  }
+
+  pub fn as_togi_fn_closure_expression(&self) -> Option<&TogiFnClosureExpression> {
+    match &self {
+      AnyTogiExpression::TogiFnClosureExpression(item) => Some(item),
       _ => None,
     }
   }
@@ -8897,16 +8974,10 @@ impl AstNode for TogiClosureExpression {
 impl std::fmt::Debug for TogiClosureExpression {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiClosureExpression")
-      .field("fn_token", &support::DebugSyntaxResult(self.fn_token()))
       .field("parameters", &support::DebugSyntaxResult(self.parameters()))
       .field(
-        "return_type",
-        &support::DebugOptionalElement(self.return_type()),
-      )
-      .field("effects", &support::DebugOptionalElement(self.effects()))
-      .field(
-        "contracts",
-        &support::DebugOptionalElement(self.contracts()),
+        "fat_arrow_token",
+        &support::DebugSyntaxResult(self.fat_arrow_token()),
       )
       .field("body", &support::DebugSyntaxResult(self.body()))
       .finish()
@@ -10051,6 +10122,60 @@ impl From<TogiField> for SyntaxNode {
 }
 impl From<TogiField> for SyntaxElement {
   fn from(n: TogiField) -> SyntaxElement {
+    n.syntax.into()
+  }
+}
+impl AstNode for TogiFnClosureExpression {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> =
+    SyntaxKindSet::from_raw(RawSyntaxKind(TOGI_FN_CLOSURE_EXPRESSION as u16));
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    kind == TOGI_FN_CLOSURE_EXPRESSION
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    if Self::can_cast(syntax.kind()) {
+      Some(Self { syntax })
+    } else {
+      None
+    }
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    &self.syntax
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    self.syntax
+  }
+}
+impl std::fmt::Debug for TogiFnClosureExpression {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TogiFnClosureExpression")
+      .field("fn_token", &support::DebugSyntaxResult(self.fn_token()))
+      .field("parameters", &support::DebugSyntaxResult(self.parameters()))
+      .field(
+        "return_type",
+        &support::DebugOptionalElement(self.return_type()),
+      )
+      .field("effects", &support::DebugOptionalElement(self.effects()))
+      .field(
+        "contracts",
+        &support::DebugOptionalElement(self.contracts()),
+      )
+      .field("body", &support::DebugSyntaxResult(self.body()))
+      .finish()
+  }
+}
+impl From<TogiFnClosureExpression> for SyntaxNode {
+  fn from(n: TogiFnClosureExpression) -> SyntaxNode {
+    n.syntax
+  }
+}
+impl From<TogiFnClosureExpression> for SyntaxElement {
+  fn from(n: TogiFnClosureExpression) -> SyntaxElement {
     n.syntax.into()
   }
 }
@@ -15169,6 +15294,70 @@ impl From<AnyTogiAttributeArgument> for SyntaxElement {
     node.into()
   }
 }
+impl From<TogiParameter> for AnyTogiClosureParameters {
+  fn from(node: TogiParameter) -> AnyTogiClosureParameters {
+    AnyTogiClosureParameters::TogiParameter(node)
+  }
+}
+impl From<TogiParameters> for AnyTogiClosureParameters {
+  fn from(node: TogiParameters) -> AnyTogiClosureParameters {
+    AnyTogiClosureParameters::TogiParameters(node)
+  }
+}
+impl AstNode for AnyTogiClosureParameters {
+  type Language = Language;
+
+  const KIND_SET: SyntaxKindSet<Language> = TogiParameter::KIND_SET.union(TogiParameters::KIND_SET);
+
+  fn can_cast(kind: SyntaxKind) -> bool {
+    matches!(kind, TOGI_PARAMETER | TOGI_PARAMETERS)
+  }
+
+  fn cast(syntax: SyntaxNode) -> Option<Self> {
+    let res = match syntax.kind() {
+      TOGI_PARAMETER => AnyTogiClosureParameters::TogiParameter(TogiParameter { syntax }),
+      TOGI_PARAMETERS => AnyTogiClosureParameters::TogiParameters(TogiParameters { syntax }),
+      _ => return None,
+    };
+    Some(res)
+  }
+
+  fn syntax(&self) -> &SyntaxNode {
+    match self {
+      AnyTogiClosureParameters::TogiParameter(it) => &it.syntax,
+      AnyTogiClosureParameters::TogiParameters(it) => &it.syntax,
+    }
+  }
+
+  fn into_syntax(self) -> SyntaxNode {
+    match self {
+      AnyTogiClosureParameters::TogiParameter(it) => it.syntax,
+      AnyTogiClosureParameters::TogiParameters(it) => it.syntax,
+    }
+  }
+}
+impl std::fmt::Debug for AnyTogiClosureParameters {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      AnyTogiClosureParameters::TogiParameter(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiClosureParameters::TogiParameters(it) => std::fmt::Debug::fmt(it, f),
+    }
+  }
+}
+impl From<AnyTogiClosureParameters> for SyntaxNode {
+  fn from(n: AnyTogiClosureParameters) -> SyntaxNode {
+    match n {
+      AnyTogiClosureParameters::TogiParameter(it) => it.into(),
+      AnyTogiClosureParameters::TogiParameters(it) => it.into(),
+    }
+  }
+}
+impl From<AnyTogiClosureParameters> for SyntaxElement {
+  fn from(n: AnyTogiClosureParameters) -> SyntaxElement {
+    let node: SyntaxNode = n.into();
+    node.into()
+  }
+}
 impl From<TogiEnsuresClause> for AnyTogiContractClause {
   fn from(node: TogiEnsuresClause) -> AnyTogiContractClause {
     AnyTogiContractClause::TogiEnsuresClause(node)
@@ -15486,6 +15675,11 @@ impl From<TogiDoExpression> for AnyTogiExpression {
     AnyTogiExpression::TogiDoExpression(node)
   }
 }
+impl From<TogiFnClosureExpression> for AnyTogiExpression {
+  fn from(node: TogiFnClosureExpression) -> AnyTogiExpression {
+    AnyTogiExpression::TogiFnClosureExpression(node)
+  }
+}
 impl From<TogiHandleExpression> for AnyTogiExpression {
   fn from(node: TogiHandleExpression) -> AnyTogiExpression {
     AnyTogiExpression::TogiHandleExpression(node)
@@ -15625,6 +15819,7 @@ impl AstNode for AnyTogiExpression {
     .union(TogiClosureExpression::KIND_SET)
     .union(TogiContinueExpression::KIND_SET)
     .union(TogiDoExpression::KIND_SET)
+    .union(TogiFnClosureExpression::KIND_SET)
     .union(TogiHandleExpression::KIND_SET)
     .union(TogiIfExpression::KIND_SET)
     .union(TogiIndexExpression::KIND_SET)
@@ -15665,6 +15860,7 @@ impl AstNode for AnyTogiExpression {
         | TOGI_CLOSURE_EXPRESSION
         | TOGI_CONTINUE_EXPRESSION
         | TOGI_DO_EXPRESSION
+        | TOGI_FN_CLOSURE_EXPRESSION
         | TOGI_HANDLE_EXPRESSION
         | TOGI_IF_EXPRESSION
         | TOGI_INDEX_EXPRESSION
@@ -15714,6 +15910,8 @@ impl AstNode for AnyTogiExpression {
       TOGI_CONTINUE_EXPRESSION =>
         AnyTogiExpression::TogiContinueExpression(TogiContinueExpression { syntax }),
       TOGI_DO_EXPRESSION => AnyTogiExpression::TogiDoExpression(TogiDoExpression { syntax }),
+      TOGI_FN_CLOSURE_EXPRESSION =>
+        AnyTogiExpression::TogiFnClosureExpression(TogiFnClosureExpression { syntax }),
       TOGI_HANDLE_EXPRESSION =>
         AnyTogiExpression::TogiHandleExpression(TogiHandleExpression { syntax }),
       TOGI_IF_EXPRESSION => AnyTogiExpression::TogiIfExpression(TogiIfExpression { syntax }),
@@ -15779,6 +15977,7 @@ impl AstNode for AnyTogiExpression {
       AnyTogiExpression::TogiClosureExpression(it) => &it.syntax,
       AnyTogiExpression::TogiContinueExpression(it) => &it.syntax,
       AnyTogiExpression::TogiDoExpression(it) => &it.syntax,
+      AnyTogiExpression::TogiFnClosureExpression(it) => &it.syntax,
       AnyTogiExpression::TogiHandleExpression(it) => &it.syntax,
       AnyTogiExpression::TogiIfExpression(it) => &it.syntax,
       AnyTogiExpression::TogiIndexExpression(it) => &it.syntax,
@@ -15820,6 +16019,7 @@ impl AstNode for AnyTogiExpression {
       AnyTogiExpression::TogiClosureExpression(it) => it.syntax,
       AnyTogiExpression::TogiContinueExpression(it) => it.syntax,
       AnyTogiExpression::TogiDoExpression(it) => it.syntax,
+      AnyTogiExpression::TogiFnClosureExpression(it) => it.syntax,
       AnyTogiExpression::TogiHandleExpression(it) => it.syntax,
       AnyTogiExpression::TogiIfExpression(it) => it.syntax,
       AnyTogiExpression::TogiIndexExpression(it) => it.syntax,
@@ -15862,6 +16062,7 @@ impl std::fmt::Debug for AnyTogiExpression {
       AnyTogiExpression::TogiClosureExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiContinueExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiDoExpression(it) => std::fmt::Debug::fmt(it, f),
+      AnyTogiExpression::TogiFnClosureExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiHandleExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiIfExpression(it) => std::fmt::Debug::fmt(it, f),
       AnyTogiExpression::TogiIndexExpression(it) => std::fmt::Debug::fmt(it, f),
@@ -15904,6 +16105,7 @@ impl From<AnyTogiExpression> for SyntaxNode {
       AnyTogiExpression::TogiClosureExpression(it) => it.into(),
       AnyTogiExpression::TogiContinueExpression(it) => it.into(),
       AnyTogiExpression::TogiDoExpression(it) => it.into(),
+      AnyTogiExpression::TogiFnClosureExpression(it) => it.into(),
       AnyTogiExpression::TogiHandleExpression(it) => it.into(),
       AnyTogiExpression::TogiIfExpression(it) => it.into(),
       AnyTogiExpression::TogiIndexExpression(it) => it.into(),
@@ -17849,6 +18051,11 @@ impl std::fmt::Display for AnyTogiAttributeArgument {
     std::fmt::Display::fmt(self.syntax(), f)
   }
 }
+impl std::fmt::Display for AnyTogiClosureParameters {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
 impl std::fmt::Display for AnyTogiContractClause {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
@@ -18165,6 +18372,11 @@ impl std::fmt::Display for TogiExpressionStatement {
   }
 }
 impl std::fmt::Display for TogiField {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(self.syntax(), f)
+  }
+}
+impl std::fmt::Display for TogiFnClosureExpression {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     std::fmt::Display::fmt(self.syntax(), f)
   }

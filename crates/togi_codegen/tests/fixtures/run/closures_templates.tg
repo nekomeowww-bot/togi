@@ -2,8 +2,8 @@ fn double(x: Int) = x * 2
 
 fn add(a: Int, b: Int) = a + b
 
-let triple = fn(x) = x * 3
-let inc = fn(x) { x + 1 }
+let triple = x => x * 3
+let inc = x => { x + 1 }
 
 console.log(3 |> double)
 console.log(4 |> add(5))
@@ -16,7 +16,7 @@ console.log(greet('Ada', 2))
 console.log('sum: {1 + 2}')
 console.log('{[double(10), triple(10)]}')
 
-let shout = fn(word) {
+let shout = word => {
   let loud = word + '!'
   loud
 }

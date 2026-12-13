@@ -12,7 +12,7 @@ fn spawn<e>(task: fn() -> () with e) -> () with Task + e
 fn sleep(ms: Number) -> () with Task
 ```
 
-`allMap(ids, loadUser)` is the common concurrent map; `all([fn() = loadUser(1), fn() = loadPosts(1)])` runs unrelated work side by side. Together with `Clock` and `Net` being handled effects, a computation without `Js` has no source of nondeterminism the test does not control, which is what deterministic simulation testing (FoundationDB, Antithesis) needs.
+`allMap(ids, loadUser)` is the common concurrent map; `all([() => loadUser(1), () => loadPosts(1)])` runs unrelated work side by side. Together with `Clock` and `Net` being handled effects, a computation without `Js` has no source of nondeterminism the test does not control, which is what deterministic simulation testing (FoundationDB, Antithesis) needs.
 
 ## Considered Options
 

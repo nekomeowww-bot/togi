@@ -23,7 +23,7 @@ fn Point::sum(self) = self.x + self.y
 
 let pair = Pair(first: 1, second: 2)
 let swapped = pair.swap()
-let mapped = pair.mapFirst(fn(n) = n * 10)
+let mapped = pair.mapFirst(n => n * 10)
 let total = Point::origin().sum()
 let circle = Shape::Circle(radius: 3)
 let areas = [circle].map(Shape::area)

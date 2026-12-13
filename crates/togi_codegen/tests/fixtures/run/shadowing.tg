@@ -7,7 +7,7 @@ fn showParam(message: String) {
 }
 
 fn shout(word: String) {
-  let loud = fn(word) = word
+  let loud = word => word
   loud(word)
 }
 

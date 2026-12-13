@@ -13,8 +13,8 @@ export fn summarize(tasks: Array<Task>) -> Array<String> {
     }
     lines.push(describeTask(task))
   }
-  let next = firstMatching(tasks, fn(task) = !task.isDone())
-    .map(fn(task) = task.title)
+  let next = firstMatching(tasks, task => !task.isDone())
+    .map(task => task.title)
     .unwrapOr('nothing pending')
   lines.push('next: {next}')
   lines.push('done: {doneCount} of {tasks.length}')

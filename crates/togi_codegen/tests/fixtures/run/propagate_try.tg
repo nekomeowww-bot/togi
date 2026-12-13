@@ -14,7 +14,7 @@ fn greet(result: Result<String, String>) -> Result<String, String> {
 console.log(greet(Ok('yes')).unwrapOr('err'))
 console.log(JSON.stringify(greet(Err('bad'))))
 
-let addOne = fn(opt: Option<Int>) -> Option<Int> {
+let addOne = (opt: Option<Int>) => {
   let value = opt?
   Some(value + 1)
 }
@@ -32,7 +32,7 @@ console.log(bad.error.name)
 let thrown = eval('throw 42').try
 console.log(JSON.stringify(thrown))
 
-let boom = fn() = eval('throw \'kapow\'')
+let boom = () => eval('throw \'kapow\'')
 console.log(JSON.stringify(boom().try))
 
 fn load(text: String) {

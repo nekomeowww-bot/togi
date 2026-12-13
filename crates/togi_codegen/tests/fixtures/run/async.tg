@@ -1,9 +1,9 @@
-fn delayed(value: Unknown) = new Promise(fn(resolve) {
-  setTimeout(fn() = resolve(value), 1)
+fn delayed(value: Unknown) = new Promise(resolve => {
+  setTimeout(() => resolve(value), 1)
 })
 
-fn failingWith(message: String) = new Promise(fn(resolve, reject) {
-  setTimeout(fn() = reject(message), 1)
+fn failingWith(message: String) = new Promise((resolve, reject) => {
+  setTimeout(() => reject(message), 1)
 })
 
 fn greet() {
@@ -13,22 +13,22 @@ fn greet() {
 
 console.log(greet().await)
 
-let plusOne = fn() = delayed(41).await + 1
+let plusOne = () => delayed(41).await + 1
 
 console.log(plusOne().await)
 
-let showValue = fn() {
+let showValue = () => {
   let value = delayed('from-closure').await
   console.log(value)
 }
 
 showValue().await
 
-let makeFetcher = fn() = fn() = delayed(7).await
+let makeFetcher = () => () => delayed(7).await
 
 console.log(makeFetcher()().await)
 
-fn makeDelayed() = fn() = delayed('sync-fn').await
+fn makeDelayed() = () => delayed('sync-fn').await
 
 console.log(makeDelayed()().await)
 

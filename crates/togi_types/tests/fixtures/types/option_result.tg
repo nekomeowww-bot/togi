@@ -1,20 +1,20 @@
 fn incOrZero(opt: Option<Int>) -> Int = opt.unwrapOr(0)
 
-fn doubleOpt(opt: Option<Int>) -> Option<Int> = opt.map(fn(x) = x * 2)
+fn doubleOpt(opt: Option<Int>) -> Option<Int> = opt.map(x => x * 2)
 
-fn chainOpt(opt: Option<Int>) -> Option<Int> = opt.andThen(fn(x) = Some(x + 1))
+fn chainOpt(opt: Option<Int>) -> Option<Int> = opt.andThen(x => Some(x + 1))
 
-fn fallbackOpt(opt: Option<Int>) -> Option<Int> = opt.orElse(fn() = Some(9))
+fn fallbackOpt(opt: Option<Int>) -> Option<Int> = opt.orElse(() => Some(9))
 
-fn elseOpt(opt: Option<Int>) -> Int = opt.unwrapOrElse(fn() = 9)
+fn elseOpt(opt: Option<Int>) -> Int = opt.unwrapOrElse(() => 9)
 
-fn mappedRes(result: Result<Int, String>) -> Result<Int, String> = result.map(fn(x) = x + 1)
+fn mappedRes(result: Result<Int, String>) -> Result<Int, String> = result.map(x => x + 1)
 
-fn relabeledRes(result: Result<Int, String>) -> Result<Int, Int> = result.mapErr(fn(e) = e.length)
+fn relabeledRes(result: Result<Int, String>) -> Result<Int, Int> = result.mapErr(e => e.length)
 
-fn chainedRes(result: Result<Int, String>) -> Result<Int, String> = result.andThen(fn(x) = Ok(x + 1))
+fn chainedRes(result: Result<Int, String>) -> Result<Int, String> = result.andThen(x => Ok(x + 1))
 
-fn recoveredRes(result: Result<Int, String>) -> Result<Int, String> = result.orElse(fn(e) = Ok(e.length))
+fn recoveredRes(result: Result<Int, String>) -> Result<Int, String> = result.orElse(e => Ok(e.length))
 
 fn okOrErr(opt: Option<Int>) -> Result<Int, String> = opt.okOr('missing')
 
@@ -56,7 +56,7 @@ let errSlot = errVal.err()
 let isOkVal = okVal.isOk()
 let isErrVal = errVal.isErr()
 let resOr = errVal.unwrapOr(0)
-let resElsed = errVal.unwrapOrElse(fn(e) = e.length)
+let resElsed = errVal.unwrapOrElse(e => e.length)
 let resExpected = okVal.expect('an ok')
 let resPlain = okVal.unwrap()
 let converted = okOrErr(someVal)

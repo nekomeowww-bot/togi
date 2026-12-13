@@ -4660,7 +4660,7 @@ impl<'a> Emitter<'a> {
         self.function_body_boxed(span_of(map.expr_range(closure_body)), inner),
       )
     } else if self.is_never_statement_expr(body, closure_body) {
-      // `fn(x) = return x` / `fn() = panic(…)`: the body is a statement;
+      // `x => return x` / `() => panic(…)`: the body is a statement;
       // there is no returned value after it.
       self.lower_expr_statement_into(closure_body, body, map, &mut inner);
       ArrowFunctionBody::FunctionBody(

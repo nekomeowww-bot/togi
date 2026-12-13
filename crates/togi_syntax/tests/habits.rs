@@ -9,7 +9,9 @@ use togi_syntax::{AstNode, FileKind, TextRange, TogiSyntaxKind, parse};
 
 /// Fixtures whose diagnostics carry machine-applicable fixes.
 const FIXABLE: &[&str] = &[
+  "habit_fn_closure.tg",
   "habit_pipe_closure.tg",
+  "habit_arrow_record_body.tg",
   "habit_backtick_template.tg",
   "habit_double_quoted.tg",
   "habit_pub.tg",
@@ -19,7 +21,6 @@ const FIXABLE: &[&str] = &[
   "effect_row_comma.tg",
   "habit_record_dotdot_spread.tg",
   "habit_attribute_equals.tg",
-  "habit_arrow_closure.tg",
   "habit_async_fn.tg",
   "habit_await_prefix.tg",
   "habit_try_prefix.tg",

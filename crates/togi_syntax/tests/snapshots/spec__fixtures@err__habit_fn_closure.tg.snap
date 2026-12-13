@@ -1,0 +1,306 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn doubler() = fn(x) = x * 2\nfn typed() = fn(x: Int) -> Int = x + 1\nfn blocky() = fn(y) { y + 1 }\nfn empty() = fn() = 0\nfn recordy() = fn(x) { name: x }\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_fn_closure.tg
+---
+0: TOGI_MODULE@0..153
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..152
+    0: TOGI_FN_DECLARATION@0..28
+      0: (empty)
+      1: (empty)
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..10
+        0: IDENT@3..10 "doubler" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@10..13
+        0: L_PAREN@10..11 "(" [] []
+        1: TOGI_PARAMETER_LIST@11..11
+        2: R_PAREN@11..13 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@13..28
+        0: EQ@13..15 "=" [] [Whitespace(" ")]
+        1: TOGI_FN_CLOSURE_EXPRESSION@15..28
+          0: FN_KW@15..17 "fn" [] []
+          1: TOGI_PARAMETERS@17..21
+            0: L_PAREN@17..18 "(" [] []
+            1: TOGI_PARAMETER_LIST@18..19
+              0: TOGI_PARAMETER@18..19
+                0: TOGI_NAME@18..19
+                  0: IDENT@18..19 "x" [] []
+                1: (empty)
+            2: R_PAREN@19..21 ")" [] [Whitespace(" ")]
+          2: (empty)
+          3: (empty)
+          4: (empty)
+          5: TOGI_EXPRESSION_BODY@21..28
+            0: EQ@21..23 "=" [] [Whitespace(" ")]
+            1: TOGI_BINARY_EXPRESSION@23..28
+              0: TOGI_PATH_EXPRESSION@23..25
+                0: TOGI_PATH_SEGMENT_LIST@23..25
+                  0: TOGI_NAME@23..25
+                    0: IDENT@23..25 "x" [] [Whitespace(" ")]
+                1: (empty)
+              1: STAR@25..27 "*" [] [Whitespace(" ")]
+              2: TOGI_NUMBER_LITERAL_EXPRESSION@27..28
+                0: TOGI_NUMBER_LITERAL@27..28 "2" [] []
+    1: TOGI_FN_DECLARATION@28..67
+      0: (empty)
+      1: (empty)
+      2: FN_KW@28..32 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@32..37
+        0: IDENT@32..37 "typed" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@37..40
+        0: L_PAREN@37..38 "(" [] []
+        1: TOGI_PARAMETER_LIST@38..38
+        2: R_PAREN@38..40 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@40..67
+        0: EQ@40..42 "=" [] [Whitespace(" ")]
+        1: TOGI_FN_CLOSURE_EXPRESSION@42..67
+          0: FN_KW@42..44 "fn" [] []
+          1: TOGI_PARAMETERS@44..53
+            0: L_PAREN@44..45 "(" [] []
+            1: TOGI_PARAMETER_LIST@45..51
+              0: TOGI_PARAMETER@45..51
+                0: TOGI_NAME@45..46
+                  0: IDENT@45..46 "x" [] []
+                1: TOGI_TYPE_ANNOTATION@46..51
+                  0: COLON@46..48 ":" [] [Whitespace(" ")]
+                  1: TOGI_REFERENCE_TYPE@48..51
+                    0: TOGI_TYPE_NAME_LIST@48..51
+                      0: TOGI_NAME@48..51
+                        0: IDENT@48..51 "Int" [] []
+                    1: (empty)
+            2: R_PAREN@51..53 ")" [] [Whitespace(" ")]
+          2: TOGI_RETURN_TYPE@53..60
+            0: THIN_ARROW@53..56 "->" [] [Whitespace(" ")]
+            1: TOGI_REFERENCE_TYPE@56..60
+              0: TOGI_TYPE_NAME_LIST@56..60
+                0: TOGI_NAME@56..60
+                  0: IDENT@56..60 "Int" [] [Whitespace(" ")]
+              1: (empty)
+          3: (empty)
+          4: (empty)
+          5: TOGI_EXPRESSION_BODY@60..67
+            0: EQ@60..62 "=" [] [Whitespace(" ")]
+            1: TOGI_BINARY_EXPRESSION@62..67
+              0: TOGI_PATH_EXPRESSION@62..64
+                0: TOGI_PATH_SEGMENT_LIST@62..64
+                  0: TOGI_NAME@62..64
+                    0: IDENT@62..64 "x" [] [Whitespace(" ")]
+                1: (empty)
+              1: PLUS@64..66 "+" [] [Whitespace(" ")]
+              2: TOGI_NUMBER_LITERAL_EXPRESSION@66..67
+                0: TOGI_NUMBER_LITERAL@66..67 "1" [] []
+    2: TOGI_FN_DECLARATION@67..97
+      0: (empty)
+      1: (empty)
+      2: FN_KW@67..71 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@71..77
+        0: IDENT@71..77 "blocky" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@77..80
+        0: L_PAREN@77..78 "(" [] []
+        1: TOGI_PARAMETER_LIST@78..78
+        2: R_PAREN@78..80 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@80..97
+        0: EQ@80..82 "=" [] [Whitespace(" ")]
+        1: TOGI_FN_CLOSURE_EXPRESSION@82..97
+          0: FN_KW@82..84 "fn" [] []
+          1: TOGI_PARAMETERS@84..88
+            0: L_PAREN@84..85 "(" [] []
+            1: TOGI_PARAMETER_LIST@85..86
+              0: TOGI_PARAMETER@85..86
+                0: TOGI_NAME@85..86
+                  0: IDENT@85..86 "y" [] []
+                1: (empty)
+            2: R_PAREN@86..88 ")" [] [Whitespace(" ")]
+          2: (empty)
+          3: (empty)
+          4: (empty)
+          5: TOGI_BLOCK_EXPRESSION@88..97
+            0: L_CURLY@88..90 "{" [] [Whitespace(" ")]
+            1: TOGI_STATEMENT_LIST@90..96
+              0: TOGI_EXPRESSION_STATEMENT@90..96
+                0: TOGI_BINARY_EXPRESSION@90..96
+                  0: TOGI_PATH_EXPRESSION@90..92
+                    0: TOGI_PATH_SEGMENT_LIST@90..92
+                      0: TOGI_NAME@90..92
+                        0: IDENT@90..92 "y" [] [Whitespace(" ")]
+                    1: (empty)
+                  1: PLUS@92..94 "+" [] [Whitespace(" ")]
+                  2: TOGI_NUMBER_LITERAL_EXPRESSION@94..96
+                    0: TOGI_NUMBER_LITERAL@94..96 "1" [] [Whitespace(" ")]
+            2: R_CURLY@96..97 "}" [] []
+    3: TOGI_FN_DECLARATION@97..119
+      0: (empty)
+      1: (empty)
+      2: FN_KW@97..101 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@101..106
+        0: IDENT@101..106 "empty" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@106..109
+        0: L_PAREN@106..107 "(" [] []
+        1: TOGI_PARAMETER_LIST@107..107
+        2: R_PAREN@107..109 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@109..119
+        0: EQ@109..111 "=" [] [Whitespace(" ")]
+        1: TOGI_FN_CLOSURE_EXPRESSION@111..119
+          0: FN_KW@111..113 "fn" [] []
+          1: TOGI_PARAMETERS@113..116
+            0: L_PAREN@113..114 "(" [] []
+            1: TOGI_PARAMETER_LIST@114..114
+            2: R_PAREN@114..116 ")" [] [Whitespace(" ")]
+          2: (empty)
+          3: (empty)
+          4: (empty)
+          5: TOGI_EXPRESSION_BODY@116..119
+            0: EQ@116..118 "=" [] [Whitespace(" ")]
+            1: TOGI_NUMBER_LITERAL_EXPRESSION@118..119
+              0: TOGI_NUMBER_LITERAL@118..119 "0" [] []
+    4: TOGI_FN_DECLARATION@119..152
+      0: (empty)
+      1: (empty)
+      2: FN_KW@119..123 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@123..130
+        0: IDENT@123..130 "recordy" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@130..133
+        0: L_PAREN@130..131 "(" [] []
+        1: TOGI_PARAMETER_LIST@131..131
+        2: R_PAREN@131..133 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: (empty)
+      10: TOGI_EXPRESSION_BODY@133..152
+        0: EQ@133..135 "=" [] [Whitespace(" ")]
+        1: TOGI_FN_CLOSURE_EXPRESSION@135..152
+          0: FN_KW@135..137 "fn" [] []
+          1: TOGI_PARAMETERS@137..141
+            0: L_PAREN@137..138 "(" [] []
+            1: TOGI_PARAMETER_LIST@138..139
+              0: TOGI_PARAMETER@138..139
+                0: TOGI_NAME@138..139
+                  0: IDENT@138..139 "x" [] []
+                1: (empty)
+            2: R_PAREN@139..141 ")" [] [Whitespace(" ")]
+          2: (empty)
+          3: (empty)
+          4: (empty)
+          5: TOGI_BLOCK_EXPRESSION@141..152
+            0: L_CURLY@141..143 "{" [] [Whitespace(" ")]
+            1: TOGI_STATEMENT_LIST@143..151
+              0: TOGI_EXPRESSION_STATEMENT@143..147
+                0: TOGI_PATH_EXPRESSION@143..147
+                  0: TOGI_PATH_SEGMENT_LIST@143..147
+                    0: TOGI_NAME@143..147
+                      0: IDENT@143..147 "name" [] []
+                  1: (empty)
+              1: TOGI_BOGUS_STATEMENT@147..151
+                0: COLON@147..149 ":" [] [Whitespace(" ")]
+                1: IDENT@149..151 "x" [] [Whitespace(" ")]
+            2: R_CURLY@151..152 "}" [] []
+  2: EOF@152..153 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_fn_closure.tg:1:16 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-fn-closure: `fn` closures are not togi syntax
+  
+  > 1 │ fn doubler() = fn(x) = x * 2
+      │                ^^^^^^^^^^^^^
+    2 │ fn typed() = fn(x: Int) -> Int = x + 1
+    3 │ fn blocky() = fn(y) { y + 1 }
+  
+  i write closures as arrows: `x => …`, `(x, y) => …` or `() => …` (a block body is `x => { … }`)
+  
+
+fix: rewrite the closure as an arrow closure
+  15..17: "fn" -> ""
+  21..22: "=" -> "=>"
+habit_fn_closure.tg:2:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-fn-closure: `fn` closures are not togi syntax
+  
+    1 │ fn doubler() = fn(x) = x * 2
+  > 2 │ fn typed() = fn(x: Int) -> Int = x + 1
+      │              ^^^^^^^^^^^^^^^^^^^^^^^^^
+    3 │ fn blocky() = fn(y) { y + 1 }
+    4 │ fn empty() = fn() = 0
+  
+  i write closures as arrows: `x => …`, `(x, y) => …` or `() => …` (a block body is `x => { … }`)
+  
+
+fix: rewrite the closure as an arrow closure
+  42..44: "fn" -> ""
+  53..59: "-> Int" -> ""
+  60..61: "=" -> "=>"
+habit_fn_closure.tg:3:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-fn-closure: `fn` closures are not togi syntax
+  
+    1 │ fn doubler() = fn(x) = x * 2
+    2 │ fn typed() = fn(x: Int) -> Int = x + 1
+  > 3 │ fn blocky() = fn(y) { y + 1 }
+      │               ^^^^^^^^^^^^^^^
+    4 │ fn empty() = fn() = 0
+    5 │ fn recordy() = fn(x) { name: x }
+  
+  i write closures as arrows: `x => …`, `(x, y) => …` or `() => …` (a block body is `x => { … }`)
+  
+
+fix: rewrite the closure as an arrow closure
+  82..84: "fn" -> ""
+  88..88: "" -> "=> "
+habit_fn_closure.tg:4:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-fn-closure: `fn` closures are not togi syntax
+  
+    2 │ fn typed() = fn(x: Int) -> Int = x + 1
+    3 │ fn blocky() = fn(y) { y + 1 }
+  > 4 │ fn empty() = fn() = 0
+      │              ^^^^^^^^
+    5 │ fn recordy() = fn(x) { name: x }
+    6 │ 
+  
+  i write closures as arrows: `x => …`, `(x, y) => …` or `() => …` (a block body is `x => { … }`)
+  
+
+fix: rewrite the closure as an arrow closure
+  111..113: "fn" -> ""
+  116..117: "=" -> "=>"
+habit_fn_closure.tg:5:16 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-fn-closure: `fn` closures are not togi syntax
+  
+    3 │ fn blocky() = fn(y) { y + 1 }
+    4 │ fn empty() = fn() = 0
+  > 5 │ fn recordy() = fn(x) { name: x }
+      │                ^^^^^^^^^^^^^^^^^
+    6 │ 
+  
+  i write closures as arrows: `x => …`, `(x, y) => …` or `() => …` (a block body is `x => { … }`)
+  
+
+fix: rewrite the closure as an arrow closure
+  135..137: "fn" -> ""
+  141..141: "" -> "=> ("
+  152..152: "" -> ")"

@@ -573,6 +573,7 @@ AnyTogiExpression =
   | TogiArrayExpression
   | TogiRecordExpression
   | TogiClosureExpression
+  | TogiFnClosureExpression
   | TogiPipeClosureExpression
   | TogiNewExpression
   | TogiCallExpression
@@ -697,8 +698,24 @@ AnyTogiRecordKey =
 
 TogiShorthandRecordField = name: TogiName
 
-// fn(x) = x * 2  |  fn(x) -> Int { ... }  (the named-function shape minus the name)
+// x => x * 2  |  (a, b) => a + b  |  (x: Int) => { ... }  |  () => 1
+// (ADR-0008 "Functional forms"): a `{` right after `=>` is a block (the
+// body is an AnyTogiArmBody), so a record body is written `x => ({ ... })`.
+// Closures declare no return type, effect row or contracts.
 TogiClosureExpression =
+  parameters: AnyTogiClosureParameters
+  '=>'
+  body: AnyTogiArmBody
+
+// A parenthesized parameter list, or one bare name (`x => …`).
+AnyTogiClosureParameters =
+  TogiParameters
+  | TogiParameter
+
+// fn(x) = x * 2  |  fn(x) -> Int { ... }  (the named-function shape minus
+// the name): the removed closure form, parsed only so the
+// `togi/habit-fn-closure` diagnostic can rewrite it to an arrow.
+TogiFnClosureExpression =
   'fn'
   parameters: TogiParameters
   return_type: TogiReturnType?
@@ -708,7 +725,7 @@ TogiClosureExpression =
 
 // |x| x * 2  |  |x: Int| { ... }  |  || 1 -- the Rust closure habit (ADR-0008):
 // parsed into its own node so recovery stays local, and diagnosed with a fix
-// that rewrites the pipes to `fn(…)`; `||` is the empty-parameter spelling.
+// that rewrites the pipes to an arrow; `||` is the empty-parameter spelling.
 TogiPipeClosureExpression =
   l_pipe: '|'
   parameters: TogiPipeParameterList

@@ -1,0 +1,25 @@
+// Arrow closures (ADR-0008 "Functional forms"): `x => e`, `(a, b) => e`,
+// `(x: Int) => e`, `() => e`, and a block body after `=>`.
+let a = x => x * 2
+let b = (x, y) => x + y
+let c = (x: Int) => x + 1
+let d = () => 1
+let e = x => {
+  let y = x + 1
+  y
+}
+let nested = x => y => x + y
+let tup = (1, 'two')
+let pair = (x, y) => x
+let unit = ()
+let record = x => ({ name: x })
+let multiline = x =>
+  x + 1
+let mapped = [1, 2, 3].map(x => x * 2)
+let applies = (f: fn(Int) -> Int) => f(1)
+let called = (x => x)(1)
+fn unbox(opt: Option<fn(Int) -> Int>) -> fn(Int) -> Int =
+  match opt {
+    Some(f) => x => f(x)
+    None => x => 0
+  }

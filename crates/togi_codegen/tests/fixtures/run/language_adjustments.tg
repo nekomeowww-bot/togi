@@ -28,9 +28,10 @@ fn total(ns: Array<Int>) {
 }
 console.log(total([1, 0, 2, 99, 3]))
 
-// An `= expr` closure body ends before `|>`: the second pipe applies to
-// the first closure's result.
-console.log(1 |> fn(a) = a + 1 |> fn(b) = b * 10)
+// An arrow closure body extends as far as possible, pipes included: the
+// second pipe is inside the first closure's body, so both closures apply
+// in turn to the piped value.
+console.log(1 |> a => a + 1 |> b => b * 10)
 
 // `**` is right-associative, binds tighter than `*`, and takes a unary
 // right operand; a unary left operand needs parentheses.
@@ -103,7 +104,7 @@ console.log(safe.error.message)
 // Pointless but legal: `return` as an `= expr` body.
 fn pointless(x: Int) = return x
 console.log(pointless(7))
-let early = fn(x) = return x
+let early = x => return x
 console.log(early(8))
 
 // `panic` in a `let` initializer flattens to a throw statement.

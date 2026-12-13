@@ -363,48 +363,27 @@ impl TogiCastExpression {
   }
 }
 impl TogiClosureExpression {
-  pub fn with_fn_token(self, element: SyntaxToken) -> Self {
+  pub fn with_parameters(self, element: AnyTogiClosureParameters) -> Self {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+        .splice_slots(0usize ..= 0usize, once(Some(element.into_syntax().into()))),
     )
   }
 
-  pub fn with_parameters(self, element: TogiParameters) -> Self {
+  pub fn with_fat_arrow_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
     )
   }
 
-  pub fn with_return_type(self, element: Option<TogiReturnType>) -> Self {
-    Self::unwrap_cast(self.syntax.splice_slots(
-      2usize ..= 2usize,
-      once(element.map(|element| element.into_syntax().into())),
-    ))
-  }
-
-  pub fn with_effects(self, element: Option<TogiEffectRow>) -> Self {
-    Self::unwrap_cast(self.syntax.splice_slots(
-      3usize ..= 3usize,
-      once(element.map(|element| element.into_syntax().into())),
-    ))
-  }
-
-  pub fn with_contracts(self, element: Option<TogiContractClauses>) -> Self {
-    Self::unwrap_cast(self.syntax.splice_slots(
-      4usize ..= 4usize,
-      once(element.map(|element| element.into_syntax().into())),
-    ))
-  }
-
-  pub fn with_body(self, element: AnyTogiFunctionBody) -> Self {
+  pub fn with_body(self, element: AnyTogiArmBody) -> Self {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(5usize ..= 5usize, once(Some(element.into_syntax().into()))),
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
     )
   }
 }
@@ -990,6 +969,52 @@ impl TogiField {
       self
         .syntax
         .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+}
+impl TogiFnClosureExpression {
+  pub fn with_fn_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+    )
+  }
+
+  pub fn with_parameters(self, element: TogiParameters) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_return_type(self, element: Option<TogiReturnType>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      2usize ..= 2usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+
+  pub fn with_effects(self, element: Option<TogiEffectRow>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      3usize ..= 3usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+
+  pub fn with_contracts(self, element: Option<TogiContractClauses>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      4usize ..= 4usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+
+  pub fn with_body(self, element: AnyTogiFunctionBody) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(5usize ..= 5usize, once(Some(element.into_syntax().into()))),
     )
   }
 }

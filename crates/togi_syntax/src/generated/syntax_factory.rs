@@ -546,45 +546,24 @@ impl SyntaxFactory for TogiSyntaxFactory {
       },
       TOGI_CLOSURE_EXPRESSION => {
         let mut elements = (&children).into_iter();
-        let mut slots: RawNodeSlots<6usize> = RawNodeSlots::default();
+        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
         let mut current_element = elements.next();
         if let Some(element) = &current_element {
-          if element.kind() == T![fn] {
+          if AnyTogiClosureParameters::can_cast(element.kind()) {
             slots.mark_present();
             current_element = elements.next();
           }
         }
         slots.next_slot();
         if let Some(element) = &current_element {
-          if TogiParameters::can_cast(element.kind()) {
+          if element.kind() == T ! [=>] {
             slots.mark_present();
             current_element = elements.next();
           }
         }
         slots.next_slot();
         if let Some(element) = &current_element {
-          if TogiReturnType::can_cast(element.kind()) {
-            slots.mark_present();
-            current_element = elements.next();
-          }
-        }
-        slots.next_slot();
-        if let Some(element) = &current_element {
-          if TogiEffectRow::can_cast(element.kind()) {
-            slots.mark_present();
-            current_element = elements.next();
-          }
-        }
-        slots.next_slot();
-        if let Some(element) = &current_element {
-          if TogiContractClauses::can_cast(element.kind()) {
-            slots.mark_present();
-            current_element = elements.next();
-          }
-        }
-        slots.next_slot();
-        if let Some(element) = &current_element {
-          if AnyTogiFunctionBody::can_cast(element.kind()) {
+          if AnyTogiArmBody::can_cast(element.kind()) {
             slots.mark_present();
             current_element = elements.next();
           }
@@ -1366,6 +1345,60 @@ impl SyntaxFactory for TogiSyntaxFactory {
           return RawSyntaxNode::new(TOGI_FIELD.to_bogus(), children.into_iter().map(Some));
         }
         slots.into_node(TOGI_FIELD, children)
+      },
+      TOGI_FN_CLOSURE_EXPRESSION => {
+        let mut elements = (&children).into_iter();
+        let mut slots: RawNodeSlots<6usize> = RawNodeSlots::default();
+        let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T![fn] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiParameters::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiReturnType::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiEffectRow::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if TogiContractClauses::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if AnyTogiFunctionBody::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if current_element.is_some() {
+          return RawSyntaxNode::new(
+            TOGI_FN_CLOSURE_EXPRESSION.to_bogus(),
+            children.into_iter().map(Some),
+          );
+        }
+        slots.into_node(TOGI_FN_CLOSURE_EXPRESSION, children)
       },
       TOGI_FN_DECLARATION => {
         let mut elements = (&children).into_iter();

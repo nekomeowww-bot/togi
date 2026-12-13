@@ -1,7 +1,7 @@
 // `with` rows join effects with `+` (ADR-0007); a comma gets a fix to `+`.
 fn named() with Async, Log = 1
 fn withClosure() {
-  let handler = fn() with Async, Js = 1
+  let handler = () => 1
   handler
 }
 type Handler = fn() -> Int with Async, Js

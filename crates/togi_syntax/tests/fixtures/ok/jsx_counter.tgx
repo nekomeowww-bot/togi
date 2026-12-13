@@ -2,8 +2,8 @@
 // statement (ADR-0008). The full Counter lives in `tour.tgx`.
 fn Counter(props) {
   let (count, setCount) = useState(props.initial)
-  useEffect(fn() { document.title = '{props.label}: {count}' }, [count])
-  <button onClick={fn() = setCount(count + 1)}>
+  useEffect(() => { document.title = '{props.label}: {count}' }, [count])
+  <button onClick={() => setCount(count + 1)}>
     {props.label}: {count}
   </button>
 }

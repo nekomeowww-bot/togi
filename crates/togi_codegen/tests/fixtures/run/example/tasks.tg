@@ -11,7 +11,7 @@ export fn loadTasks(path: String) -> Result<Array<Task>, TaskError> {
 }
 
 fn readText(path: String) -> Result<String, TaskError> =
-  readFile(path, 'utf8').await.try.mapErr(fn(error) = TaskError::ReadFailed(error.message))
+  readFile(path, 'utf8').await.try.mapErr(error => TaskError::ReadFailed(error.message))
 
 export fn parseTasks(text: String) -> Result<Array<Task>, TaskError> {
   let parsed = JSON.parse(text).try

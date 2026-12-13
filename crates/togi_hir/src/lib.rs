@@ -1330,13 +1330,13 @@ pub enum Expr {
     /// them.
     type_args: Vec<TypeId>,
   },
-  /// `fn(params) -> Type = expr` / `fn(params) { … }`. The body is an
-  /// expression in the same arena: the tail expression for an `= expr`
-  /// closure, a [`Expr::Block`] for a block closure.
+  /// `x => expr` / `(params) => { … }` (an arrow closure). The body is an
+  /// expression in the same arena: the expression body directly, a
+  /// [`Expr::Block`] for a block closure.
   Closure {
     /// Parameters, in order. Their annotations index the body's type arena.
     params: Vec<Param>,
-    /// The `->` return type, if any.
+    /// The `->` return type, if any (arrows declare none; always `None`).
     return_type: Option<TypeId>,
     /// The closure body expression.
     body: ExprId,

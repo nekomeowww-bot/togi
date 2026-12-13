@@ -178,6 +178,10 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiField::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_FN_CLOSURE_EXPRESSION => {
+          let $pattern = $crate::TogiFnClosureExpression::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_FN_DECLARATION => {
           let $pattern = $crate::TogiFnDeclaration::new_unchecked(node);
           $body

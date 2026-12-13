@@ -28,6 +28,7 @@ use togi_syntax::{
   AnyTogiArmBody,
   AnyTogiArrayPatternElement,
   AnyTogiAttributeArgument,
+  AnyTogiClosureParameters,
   AnyTogiElseBody,
   AnyTogiExpression,
   AnyTogiFunctionBody,
@@ -54,6 +55,7 @@ use togi_syntax::{
   TogiLetStatement,
   TogiModule,
   TogiName,
+  TogiParameter,
   TogiParameters,
   TogiTypeParameters,
 };
@@ -1371,21 +1373,9 @@ fn lower_params(
   let mut ranges = Vec::new();
   for parameter in &list {
     if let Ok(parameter) = parameter {
-      let name = parameter.name().ok();
-      let ty = parameter
-        .type_annotation()
-        .and_then(|annotation| annotation.ty().ok())
-        .map(|ty| types.lower_type(&ty));
-      ranges.push(
-        name
-          .clone()
-          .map_or_else(|| parameter.range(), |name| name_range(&name)),
-      );
-      params.push(Param {
-        name: name.map_or_else(|| "_".to_owned(), |name| name_text(&name)),
-        mutable: false,
-        ty,
-      });
+      let (param, range) = lower_parameter(&parameter, types);
+      ranges.push(range);
+      params.push(param);
     } else {
       ranges.push(parameters.range());
       params.push(Param {
@@ -1396,6 +1386,27 @@ fn lower_params(
     }
   }
   (params, ranges)
+}
+
+/// One parameter: its name (or `_` for a bogus one), its range, and its
+/// lowered type annotation when it has one.
+fn lower_parameter(parameter: &TogiParameter, types: &mut TypeBuilder) -> (Param, TextRange) {
+  let name = parameter.name().ok();
+  let ty = parameter
+    .type_annotation()
+    .and_then(|annotation| annotation.ty().ok())
+    .map(|ty| types.lower_type(&ty));
+  let range = name
+    .clone()
+    .map_or_else(|| parameter.range(), |name| name_range(&name));
+  (
+    Param {
+      name: name.map_or_else(|| "_".to_owned(), |name| name_text(&name)),
+      mutable: false,
+      ty,
+    },
+    range,
+  )
 }
 
 fn lower_generic_params(
@@ -2859,39 +2870,23 @@ impl BodyBuilder {
   }
 
   fn lower_closure(&mut self, closure: &TogiClosureExpression, range: TextRange) -> ExprId {
-    if let Some(effects) = closure.effects() {
-      self.diagnostics.push(Diagnostic::unsupported(
-        "not supported yet: effect rows (with …)",
-        effects.range(),
-      ));
-    }
-    if let Some(contracts) = closure.contracts() {
-      self.diagnostics.push(Diagnostic::unsupported(
-        "not supported yet: contracts (requires/ensures)",
-        contracts.range(),
-      ));
-    }
+    // An arrow closure declares no return type, effect row or contracts
+    // (ADR-0008): its type is inferred, so `return_type` stays `None`.
     let (params, param_ranges) = match closure.parameters() {
-      Ok(parameters) => lower_params(&parameters, &mut self.types),
+      Ok(AnyTogiClosureParameters::TogiParameters(parameters)) =>
+        lower_params(&parameters, &mut self.types),
+      Ok(AnyTogiClosureParameters::TogiParameter(parameter)) => {
+        let (param, param_range) = lower_parameter(&parameter, &mut self.types);
+        (vec![param], vec![param_range])
+      },
       Err(_) => (Vec::new(), Vec::new()),
     };
-    let return_type = closure
-      .return_type()
-      .and_then(|ret| ret.ty().ok())
-      .map(|ty| self.types.lower_type(&ty));
     self.fn_depth += 1;
     let outer_loop_depth = self.loop_depth;
     self.loop_depth = 0;
     let body = match closure.body().ok() {
-      Some(AnyTogiFunctionBody::TogiExpressionBody(expr_body)) => match expr_body.expression() {
-        Ok(expr) => self.lower_expr(&expr),
-        Err(_) => self.unsupported_expr("bogus expressions".to_owned(), range, true),
-      },
-      Some(AnyTogiFunctionBody::TogiBlockExpression(block)) => {
-        let (statements, tail) = self.lower_block(&block);
-        let block_range = block.range();
-        self.push_expr(Expr::Block { statements, tail }, block_range)
-      },
+      Some(AnyTogiArmBody::TogiBlockExpression(block)) => self.lower_block_expr(&block),
+      Some(AnyTogiArmBody::AnyTogiExpression(expr)) => self.lower_expr(&expr),
       None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
     };
     self.loop_depth = outer_loop_depth;
@@ -2899,7 +2894,7 @@ impl BodyBuilder {
     let id = self.push_expr(
       Expr::Closure {
         params,
-        return_type,
+        return_type: None,
         body,
       },
       range,
@@ -3406,6 +3401,7 @@ const fn expr_label(expr: &AnyTogiExpression) -> &'static str {
     | AnyTogiExpression::TogiJsxFragmentExpression(_)
     | AnyTogiExpression::TogiJsxSelfClosingElementExpression(_) => "JSX expressions",
     AnyTogiExpression::TogiMatchExpression(_) => "match expressions",
+    AnyTogiExpression::TogiFnClosureExpression(_) => "fn closures",
     AnyTogiExpression::TogiPipeClosureExpression(_) => "pipe closures",
     AnyTogiExpression::TogiPropagateExpression(_) => "propagate expressions (?)",
     AnyTogiExpression::TogiTryExpression(_) => "try expressions (.try)",

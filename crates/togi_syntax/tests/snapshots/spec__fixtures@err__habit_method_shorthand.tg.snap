@@ -43,8 +43,9 @@ habit_method_shorthand.tg:1:11 ━━━━━━━━━━━━━━━━�
       │           ^^^^^^^^^^^^^
     2 │ 
   
-  i write the method as a field holding a closure: `greet: fn() { … }`
+  i write the method as a field holding a closure: `greet: () => { … }`
   
 
-fix: rewrite the method as `greet: fn() { … }`
-  15..15: "" -> ": fn"
+fix: rewrite the method as `greet: () => { … }`
+  15..15: "" -> ": "
+  17..17: "" -> " =>"
