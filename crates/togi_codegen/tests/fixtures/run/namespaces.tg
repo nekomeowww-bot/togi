@@ -1,0 +1,18 @@
+struct Point(x: Number)
+
+type Label = String
+
+fn showNumber(value: Number) {
+  console.log(value)
+  console.log(Number)
+}
+
+fn identity<T>(value: T) -> T = value
+
+let label: Label = 'point'
+console.log(identity(label))
+
+fn describe(point: Point) = console.log(point)
+
+describe('a-point')
+showNumber(42)

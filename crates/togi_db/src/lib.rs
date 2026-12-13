@@ -10,7 +10,15 @@ pub mod diagnostic;
 
 use togi_syntax::AstNode as _;
 
-pub use crate::diagnostic::{Diagnostic, UNSUPPORTED_CODE};
+pub use crate::diagnostic::{
+  ASSIGN_TO_IMMUTABLE_CODE,
+  DUPLICATE_ITEM_CODE,
+  Diagnostic,
+  RelatedLocation,
+  UNRESOLVED_NAME_CODE,
+  UNRESOLVED_TYPE_CODE,
+  UNSUPPORTED_CODE,
+};
 
 /// The salsa database trait every query takes. Stages add queries against
 /// `&dyn Db`; only [`Database`] (and future embedding types) implement it.
@@ -161,6 +169,31 @@ mod tests {
       "{rendered}"
     );
     assert!(rendered.contains("f.tg:1:"), "{rendered}");
+  }
+
+  #[test]
+  fn related_location_renders_a_second_frame() {
+    let source = "fn a() = 1\nfn a() = 2\n";
+    let second = togi_syntax::TextRange::new(
+      togi_syntax::TextSize::from(14),
+      togi_syntax::TextSize::from(15),
+    );
+    let first = togi_syntax::TextRange::new(
+      togi_syntax::TextSize::from(3),
+      togi_syntax::TextSize::from(4),
+    );
+    let diagnostic = Diagnostic::new("togi/duplicate-item", "duplicate item name `a`", second)
+      .with_related("first defined here", first);
+    let rendered = diagnostic.render("f.tg", source);
+    assert!(
+      rendered.contains("first defined here"),
+      "related label missing:\n{rendered}"
+    );
+    // Both the duplicate and the first definition are framed (each frame
+    // also shows the other line as context).
+    assert!(rendered.matches("fn a()").count() >= 2, "{rendered}");
+    assert_eq!(diagnostic.related().len(), 1);
+    assert_eq!(diagnostic.related()[0].range(), first);
   }
 
   #[test]

@@ -19,6 +19,50 @@ use togi_syntax::{Fix, SyntaxDiagnostic, TextRange};
 /// The code of every "not supported yet" diagnostic.
 pub const UNSUPPORTED_CODE: &str = "togi/unsupported";
 
+/// The code of a value name that resolves to no binding or JS global.
+pub const UNRESOLVED_NAME_CODE: &str = "togi/unresolved-name";
+
+/// The code of a type name that resolves to no declared or built-in type.
+pub const UNRESOLVED_TYPE_CODE: &str = "togi/unresolved-type";
+
+/// The code of an item name defined twice in one namespace of a module.
+pub const DUPLICATE_ITEM_CODE: &str = "togi/duplicate-item";
+
+/// The code of an assignment to a binding not declared `mut`.
+pub const ASSIGN_TO_IMMUTABLE_CODE: &str = "togi/assign-to-immutable";
+
+/// A second location a diagnostic points at, e.g. "first defined here" for a
+/// duplicate item. Rendered (by [`Diagnostic::render`]) as a log line plus a
+/// code frame under the main frame.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RelatedLocation {
+  message: String,
+  range: TextRange,
+}
+
+impl RelatedLocation {
+  /// A related location with a short label such as `first defined here`.
+  #[must_use]
+  pub fn new(message: impl Into<String>, range: TextRange) -> Self {
+    Self {
+      message: message.into(),
+      range,
+    }
+  }
+
+  /// The label shown above the related frame.
+  #[must_use]
+  pub fn message(&self) -> &str {
+    &self.message
+  }
+
+  /// Where the related location is.
+  #[must_use]
+  pub const fn range(&self) -> TextRange {
+    self.range
+  }
+}
+
 /// The code of a wrapped syntax diagnostic: the Biome `parse` category.
 const SYNTAX_CODE: &str = "parse";
 
@@ -40,6 +84,7 @@ pub struct Diagnostic {
   message: String,
   range: Option<TextRange>,
   fixes: Vec<Fix>,
+  related: Vec<RelatedLocation>,
   kind: Kind,
 }
 
@@ -52,6 +97,7 @@ impl Diagnostic {
       message: diagnostic.message(),
       range: diagnostic.range(),
       fixes: diagnostic.fixes().to_vec(),
+      related: Vec::new(),
       kind: Kind::Syntax(diagnostic.clone()),
     }
   }
@@ -64,8 +110,23 @@ impl Diagnostic {
       message: message.into(),
       range: Some(range),
       fixes: Vec::new(),
+      related: Vec::new(),
       kind: Kind::Semantic,
     }
+  }
+
+  /// Adds a related location (see [`RelatedLocation`]), e.g. the first
+  /// definition of a duplicated item.
+  #[must_use]
+  pub fn with_related(mut self, message: impl Into<String>, range: TextRange) -> Self {
+    self.related.push(RelatedLocation::new(message, range));
+    self
+  }
+
+  /// Related locations, in the order they were added.
+  #[must_use]
+  pub fn related(&self) -> &[RelatedLocation] {
+    &self.related
   }
 
   /// A `togi/unsupported` diagnostic: the construct at `range` is outside the
@@ -105,11 +166,22 @@ impl Diagnostic {
   pub fn render(&self, path: &str, source: &str) -> String {
     match &self.kind {
       Kind::Syntax(diagnostic) => diagnostic.render(path, source),
-      Kind::Semantic => {
+      Kind::Semantic if self.related.is_empty() => {
         let error = self
           .clone()
           .with_file_path(path)
           .with_file_source_code(source);
+        print_diagnostic_to_string(&error)
+      },
+      // The related-location frames need the path and source, which only
+      // `render` has; the wrapper below owns copies and emits full frames.
+      Kind::Semantic => {
+        let wrapped = RelatedDiagnostic {
+          inner: self.clone(),
+          path: path.to_owned(),
+          source: source.to_owned(),
+        };
+        let error = wrapped.with_file_path(path).with_file_source_code(source);
         print_diagnostic_to_string(&error)
       },
     }
@@ -122,6 +194,7 @@ impl PartialEq for Diagnostic {
       && self.message == other.message
       && self.range == other.range
       && self.fixes == other.fixes
+      && self.related == other.related
   }
 }
 
@@ -134,6 +207,7 @@ impl Hash for Diagnostic {
     self.code.hash(state);
     self.message.hash(state);
     self.range.hash(state);
+    self.related.hash(state);
   }
 }
 
@@ -179,7 +253,15 @@ impl biome_diagnostics::Diagnostic for Diagnostic {
     match &self.kind {
       Kind::Syntax(diagnostic) =>
         biome_diagnostics::Diagnostic::advices(diagnostic.inner(), visitor),
-      Kind::Semantic => Ok(()),
+      // Without a path/source (only `render` has them) a related location
+      // can only be a log line; `render` uses `RelatedDiagnostic` to add
+      // the code frame as well.
+      Kind::Semantic => {
+        for related in &self.related {
+          visitor.record_log(biome_diagnostics::LogCategory::Info, &related.message)?;
+        }
+        Ok(())
+      },
     }
   }
 
@@ -189,5 +271,54 @@ impl biome_diagnostics::Diagnostic for Diagnostic {
         biome_diagnostics::Diagnostic::verbose_advices(diagnostic.inner(), visitor),
       Kind::Semantic => Ok(()),
     }
+  }
+}
+
+/// `render`-only wrapper that owns the path and source so related locations
+/// render as a labelled code frame, exactly like a syntax diagnostic's hint
+/// frames. Owned strings keep it `'static`, which `DiagnosticExt` requires.
+#[derive(Debug)]
+struct RelatedDiagnostic {
+  inner: Diagnostic,
+  path: String,
+  source: String,
+}
+
+impl RelatedDiagnostic {
+  fn frame<'a>(&'a self, range: &'a TextRange) -> biome_diagnostics::Location<'a> {
+    biome_diagnostics::Location::builder()
+      .resource(&self.path)
+      .span(range)
+      .source_code(&self.source)
+      .build()
+  }
+}
+
+impl biome_diagnostics::Diagnostic for RelatedDiagnostic {
+  fn category(&self) -> Option<&'static biome_diagnostics::Category> {
+    biome_diagnostics::Diagnostic::category(&self.inner)
+  }
+
+  fn message(&self, fmt: &mut biome_diagnostics::console::fmt::Formatter<'_>) -> io::Result<()> {
+    biome_diagnostics::Diagnostic::message(&self.inner, fmt)
+  }
+
+  fn description(&self, fmt: &mut std::fmt::Formatter<'_>) -> fmt::Result {
+    biome_diagnostics::Diagnostic::description(&self.inner, fmt)
+  }
+
+  fn location(&self) -> biome_diagnostics::Location<'_> {
+    self.inner.range.as_ref().map_or_else(
+      || biome_diagnostics::Location::builder().build(),
+      |range| self.frame(range),
+    )
+  }
+
+  fn advices(&self, visitor: &mut dyn biome_diagnostics::Visit) -> io::Result<()> {
+    for related in &self.inner.related {
+      visitor.record_log(biome_diagnostics::LogCategory::Info, &related.message)?;
+      visitor.record_frame(self.frame(&related.range))?;
+    }
+    Ok(())
   }
 }

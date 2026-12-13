@@ -1,69 +1,112 @@
 //! CST → HIR lowering, as salsa queries.
 //!
-//! `module_item_tree` reads signatures only (no bodies), `function_body`
-//! lowers one item's body, and `module_diagnostics` concatenates the syntax,
-//! item-tree and body diagnostics in source order. Unsupported constructs do
-//! not stop lowering: they become `Unsupported` HIR nodes plus a
-//! `togi/unsupported` diagnostic, and emission refuses to run while any
-//! diagnostic exists.
+//! `module_item_tree_with_source_map` reads signatures only (no bodies),
+//! `function_body_with_source_map` lowers one item's body, the plain
+//! `module_item_tree` / `function_body` queries project the position-free
+//! halves (so a text-only edit backdates their consumers), and
+//! `module_diagnostics` concatenates syntax, lowering and resolution
+//! diagnostics in source order. Unsupported constructs do not stop
+//! lowering: they become `Unsupported` HIR nodes plus a `togi/unsupported`
+//! diagnostic in the relevant source map, and emission refuses to run while
+//! any diagnostic exists.
 
 use togi_db::{Db, Diagnostic, SourceFile};
 use togi_syntax::{
   AnyTogiArgument,
   AnyTogiExpression,
   AnyTogiFunctionBody,
+  AnyTogiImportSpecifiers,
   AnyTogiItem,
   AnyTogiPathSegment,
   AnyTogiPattern,
   AnyTogiStatement,
+  AnyTogiType,
   AstNode,
   FileKind,
   TextRange,
   TextSize,
   TogiBlockExpression,
+  TogiClosureExpression,
+  TogiFieldList,
   TogiLetStatement,
   TogiModule,
   TogiName,
+  TogiParameters,
+  TogiTypeParameters,
 };
 
 use crate::{
   Body,
+  BodySourceMap,
+  BodyWithSourceMap,
+  EnumItem,
+  EnumVariant,
   Expr,
   ExprId,
   FnItem,
+  ImportBinding,
+  ImportBindingKind,
+  ImportItem,
   Item,
   ItemId,
+  ItemSourceMap,
   ModuleExports,
   ModuleItemTree,
+  ModuleItemTreeSourceMap,
+  ModuleItemTreeWithSourceMap,
   Param,
   Pattern,
   PatternId,
   Statement,
+  StructItem,
   TopLevelItem,
+  Type,
+  TypeAliasItem,
+  TypeField,
+  TypeId,
   UnsupportedItem,
 };
 
-/// Lowers a module's item tree: names and kinds of items, imports and exports
-/// are recorded, bodies are not (see `function_body`).
+/// Lowers a module's item tree with its source map: names and kinds of
+/// items, imports and exports are recorded, bodies are not (see
+/// `function_body_with_source_map`).
 #[salsa::tracked(returns(clone))]
-pub fn module_item_tree(db: &dyn Db, file: SourceFile) -> ModuleItemTree {
+pub fn module_item_tree_with_source_map(
+  db: &dyn Db,
+  file: SourceFile,
+) -> ModuleItemTreeWithSourceMap {
   let parsed = togi_db::parse(db, file);
   let cst_items = parsed
     .module()
     .map_or_else(Vec::new, |module| collect_items(&module));
+  let mut types = TypeBuilder::default();
   let mut items = Vec::new();
   let mut diagnostics = Vec::new();
+  let mut item_maps = Vec::new();
   for (index, item) in cst_items.into_iter().enumerate() {
     let id = ItemId(u32::try_from(index).unwrap_or(u32::MAX));
     let range = item.range();
+    let mut map = ItemSourceMap {
+      range,
+      ..ItemSourceMap::default()
+    };
     let lowered = match &item {
-      AnyTogiItem::TogiFnDeclaration(decl) => lower_fn_header(decl, id, range, &mut diagnostics),
-      AnyTogiItem::TogiLetStatement(_) | AnyTogiItem::TogiExpressionStatement(_) =>
-        Item::TopLevel(TopLevelItem { id, range }),
+      AnyTogiItem::TogiFnDeclaration(decl) =>
+        lower_fn_header(decl, id, &mut types, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiStructDeclaration(decl) =>
+        lower_struct_header(decl, id, &mut types, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiEnumDeclaration(decl) =>
+        lower_enum_header(decl, id, &mut types, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiTypeAliasDeclaration(decl) =>
+        lower_alias_header(decl, id, &mut types, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiImportDeclaration(decl) =>
+        lower_import(decl, id, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiLetStatement(_)
+      | AnyTogiItem::TogiAssignmentStatement(_)
+      | AnyTogiItem::TogiExpressionStatement(_) => Item::TopLevel(TopLevelItem { id }),
       AnyTogiItem::TogiBogusItem(_) => Item::Unsupported(UnsupportedItem {
         id,
         kind: "bogus items".to_owned(),
-        range,
       }),
       other => {
         let kind = item_label(other);
@@ -74,13 +117,32 @@ pub fn module_item_tree(db: &dyn Db, file: SourceFile) -> ModuleItemTree {
         Item::Unsupported(UnsupportedItem {
           id,
           kind: kind.to_owned(),
-          range,
         })
       },
     };
     items.push(lowered);
+    item_maps.push(map);
   }
-  ModuleItemTree { items, diagnostics }
+  diagnostics.extend(types.diagnostics);
+  ModuleItemTreeWithSourceMap {
+    tree: ModuleItemTree {
+      items,
+      types: types.types,
+    },
+    source_map: ModuleItemTreeSourceMap {
+      diagnostics,
+      items: item_maps,
+      type_ranges: types.ranges,
+    },
+  }
+}
+
+/// The position-free projecton of [`module_item_tree_with_source_map`]:
+/// this query re-executes when the source map moves, but its result is
+/// unchanged by a text-only edit, so salsa backdates its consumers.
+#[salsa::tracked(returns(clone))]
+pub fn module_item_tree(db: &dyn Db, file: SourceFile) -> ModuleItemTree {
+  module_item_tree_with_source_map(db, file).tree
 }
 
 /// The names a module exports: `export fn` names, in declaration order.
@@ -98,43 +160,69 @@ pub fn module_exports(db: &dyn Db, file: SourceFile) -> ModuleExports {
   ModuleExports { names }
 }
 
-/// Lowers one item's body: a function body for `fn` items, a single statement
-/// for top-level items, and an empty body for unsupported items.
+/// Lowers one item's body with its source map: a function body for `fn`
+/// items, a single statement for top-level items, and an empty body for
+/// unsupported items.
 #[salsa::tracked(returns(clone))]
-pub fn function_body(db: &dyn Db, file: SourceFile, item: ItemId) -> Body {
+pub fn function_body_with_source_map(
+  db: &dyn Db,
+  file: SourceFile,
+  item: ItemId,
+) -> BodyWithSourceMap {
   let tree = module_item_tree(db, file);
   let Some(item) = item.get(&tree) else {
-    return Body::empty(Vec::new());
+    return BodyWithSourceMap {
+      body: Body::empty(Vec::new()),
+      source_map: BodySourceMap::default(),
+    };
   };
   let parsed = togi_db::parse(db, file);
   let cst_items = parsed
     .module()
     .map_or_else(Vec::new, |module| collect_items(&module));
   let Some(cst_item) = cst_items.get(item.id().index()) else {
-    return Body::empty(Vec::new());
+    return BodyWithSourceMap {
+      body: Body::empty(Vec::new()),
+      source_map: BodySourceMap::default(),
+    };
   };
   let mut builder = BodyBuilder::default();
   match (item, cst_item) {
-    (Item::Function(fn_item), AnyTogiItem::TogiFnDeclaration(decl)) => {
-      let params = fn_item.params.clone();
+    (Item::Function(_), AnyTogiItem::TogiFnDeclaration(decl)) => {
+      let signature = builder.lower_fn_signature(decl);
       let (statements, tail) = lower_fn_body(&mut builder, decl);
-      builder.finish(params, statements, tail)
+      builder.finish(signature, statements, tail)
     },
     (Item::TopLevel(_), AnyTogiItem::TogiLetStatement(stmt)) => {
       let statement = builder.lower_let(stmt);
-      builder.finish(Vec::new(), vec![statement], None)
+      builder.finish(Signature::default(), vec![statement], None)
+    },
+    (Item::TopLevel(_), AnyTogiItem::TogiAssignmentStatement(stmt)) => {
+      let statement =
+        builder.lower_statement(&AnyTogiStatement::TogiAssignmentStatement(stmt.clone()));
+      builder.finish(Signature::default(), vec![statement], None)
     },
     (Item::TopLevel(_), AnyTogiItem::TogiExpressionStatement(stmt)) => {
       let statement =
         builder.lower_statement(&AnyTogiStatement::TogiExpressionStatement(stmt.clone()));
-      builder.finish(Vec::new(), vec![statement], None)
+      builder.finish(Signature::default(), vec![statement], None)
     },
-    _ => Body::empty(Vec::new()),
+    _ => BodyWithSourceMap {
+      body: Body::empty(Vec::new()),
+      source_map: BodySourceMap::default(),
+    },
   }
 }
 
+/// The position-free projection of [`function_body_with_source_map`].
+#[salsa::tracked(returns(clone))]
+pub fn function_body(db: &dyn Db, file: SourceFile, item: ItemId) -> Body {
+  function_body_with_source_map(db, file, item).body
+}
+
 /// Every diagnostic for a file, from every stage, in source order: syntax
-/// errors first or interleaved by range, then unsupported constructs.
+/// errors, lowering, module-level resolution and per-body resolution. The
+/// sort is stable, so diagnostics at the same range keep stage order.
 #[salsa::tracked(returns(clone))]
 pub fn module_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
   let mut diagnostics = Vec::new();
@@ -146,10 +234,16 @@ pub fn module_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
   }
   let parsed = togi_db::parse(db, file);
   diagnostics.extend(parsed.diagnostics().iter().cloned());
-  let tree = module_item_tree(db, file);
-  diagnostics.extend(tree.diagnostics.iter().cloned());
-  for item in &tree.items {
-    diagnostics.extend(function_body(db, file, item.id()).diagnostics);
+  let tree_with = module_item_tree_with_source_map(db, file);
+  diagnostics.extend(tree_with.source_map.diagnostics.iter().cloned());
+  diagnostics.extend(crate::resolution::resolve_module(db, file).diagnostics);
+  for item in &tree_with.tree.items {
+    diagnostics.extend(
+      function_body_with_source_map(db, file, item.id())
+        .source_map
+        .diagnostics,
+    );
+    diagnostics.extend(crate::resolution::resolve_body(db, file, item.id()).diagnostics);
   }
   diagnostics.sort_by_key(|diagnostic| {
     diagnostic
@@ -168,12 +262,25 @@ fn collect_items(module: &TogiModule) -> Vec<AnyTogiItem> {
   items
 }
 
+/// A `fn` signature lowered into an arena: plain data plus the parallel
+/// name ranges for the source map.
+#[derive(Default)]
+struct Signature {
+  params: Vec<Param>,
+  param_ranges: Vec<TextRange>,
+  generic_params: Vec<String>,
+  generic_ranges: Vec<TextRange>,
+  return_type: Option<TypeId>,
+}
+
 fn lower_fn_header(
   decl: &togi_syntax::TogiFnDeclaration,
   id: ItemId,
-  range: TextRange,
+  types: &mut TypeBuilder,
   diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
 ) -> Item {
+  map.name = decl.name().ok().map(|name| name.range());
   if let Some(receiver) = decl.receiver() {
     diagnostics.push(Diagnostic::unsupported(
       "not supported yet: method declarations (fn Type::name)",
@@ -182,7 +289,6 @@ fn lower_fn_header(
     return Item::Unsupported(UnsupportedItem {
       id,
       kind: "method declarations".to_owned(),
-      range,
     });
   }
   if let Some(attributes) = decl.attributes() {
@@ -203,44 +309,327 @@ fn lower_fn_header(
       contracts.range(),
     ));
   }
-  // Type annotations and type parameters are erased: they do not affect the
-  // JavaScript this ticket emits, so they are accepted and ignored.
   let Some(name_node) = decl.name().ok() else {
     return Item::Unsupported(UnsupportedItem {
       id,
       kind: "bogus items".to_owned(),
-      range,
     });
   };
+  let signature = lower_signature_parts(
+    decl.parameters().ok(),
+    decl.return_type(),
+    decl.type_parameters(),
+    types,
+  );
+  map.params = signature.param_ranges;
+  map.generic_params = signature.generic_ranges;
   Item::Function(FnItem {
     id,
     name: name_text(&name_node),
-    name_range: name_node.range(),
-    params: params_of(decl),
+    params: signature.params,
     exported: decl.export_token().is_some(),
-    range,
+    return_type: signature.return_type,
+    generic_params: signature.generic_params,
   })
 }
 
-fn params_of(decl: &togi_syntax::TogiFnDeclaration) -> Vec<Param> {
-  let Some(parameters) = decl.parameters().ok() else {
-    return Vec::new();
+fn lower_struct_header(
+  decl: &togi_syntax::TogiStructDeclaration,
+  id: ItemId,
+  types: &mut TypeBuilder,
+  diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
+) -> Item {
+  map.name = decl.name().ok().map(|name| name.range());
+  if let Some(attributes) = decl.attributes() {
+    diagnostics.push(Diagnostic::unsupported(
+      "not supported yet: attributes",
+      attributes.range(),
+    ));
+  }
+  let Ok(name_node) = decl.name() else {
+    return Item::Unsupported(UnsupportedItem {
+      id,
+      kind: "bogus items".to_owned(),
+    });
   };
+  let (generic_params, generic_ranges) = lower_generic_params(decl.type_parameters());
+  map.generic_params = generic_ranges;
+  let fields = lower_opt_fields(decl.fields(), types);
+  Item::Struct(StructItem {
+    id,
+    name: name_text(&name_node),
+    exported: decl.export_token().is_some(),
+    generic_params,
+    fields,
+  })
+}
+
+fn lower_enum_header(
+  decl: &togi_syntax::TogiEnumDeclaration,
+  id: ItemId,
+  types: &mut TypeBuilder,
+  diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
+) -> Item {
+  map.name = decl.name().ok().map(|name| name.range());
+  if let Some(attributes) = decl.attributes() {
+    diagnostics.push(Diagnostic::unsupported(
+      "not supported yet: attributes",
+      attributes.range(),
+    ));
+  }
+  let Ok(name_node) = decl.name() else {
+    return Item::Unsupported(UnsupportedItem {
+      id,
+      kind: "bogus items".to_owned(),
+    });
+  };
+  let (generic_params, generic_ranges) = lower_generic_params(decl.type_parameters());
+  map.generic_params = generic_ranges;
+  let mut variants = Vec::new();
+  let list = decl.variants();
+  for variant in &list {
+    let Ok(variant) = variant else {
+      continue;
+    };
+    if let Some(attributes) = variant.attributes() {
+      diagnostics.push(Diagnostic::unsupported(
+        "not supported yet: attributes",
+        attributes.range(),
+      ));
+    }
+    let name = variant
+      .name()
+      .ok()
+      .map_or_else(String::new, |name| name_text(&name));
+    let fields = variant
+      .fields()
+      .map_or_else(Vec::new, |fields| lower_fields(&fields.fields(), types));
+    variants.push(EnumVariant { name, fields });
+  }
+  Item::Enum(EnumItem {
+    id,
+    name: name_text(&name_node),
+    exported: decl.export_token().is_some(),
+    generic_params,
+    variants,
+  })
+}
+
+fn lower_alias_header(
+  decl: &togi_syntax::TogiTypeAliasDeclaration,
+  id: ItemId,
+  types: &mut TypeBuilder,
+  diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
+) -> Item {
+  map.name = decl.name().ok().map(|name| name.range());
+  if let Some(attributes) = decl.attributes() {
+    diagnostics.push(Diagnostic::unsupported(
+      "not supported yet: attributes",
+      attributes.range(),
+    ));
+  }
+  let Ok(name_node) = decl.name() else {
+    return Item::Unsupported(UnsupportedItem {
+      id,
+      kind: "bogus items".to_owned(),
+    });
+  };
+  let Ok(ty_node) = decl.ty() else {
+    return Item::Unsupported(UnsupportedItem {
+      id,
+      kind: "bogus items".to_owned(),
+    });
+  };
+  let (generic_params, generic_ranges) = lower_generic_params(decl.type_parameters());
+  map.generic_params = generic_ranges;
+  let ty = types.lower_type(&ty_node);
+  Item::TypeAlias(TypeAliasItem {
+    id,
+    name: name_text(&name_node),
+    exported: decl.export_token().is_some(),
+    generic_params,
+    ty,
+  })
+}
+
+fn lower_import(
+  decl: &togi_syntax::TogiImportDeclaration,
+  id: ItemId,
+  diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
+) -> Item {
+  // Bindings are lowered now so resolution can use them; the diagnostic
+  // keeps emission off until module resolution implements imports.
+  diagnostics.push(Diagnostic::unsupported(
+    "not supported yet: import declarations",
+    decl.range(),
+  ));
+  let mut bindings = Vec::new();
+  let mut ranges = Vec::new();
+  if let Some(default) = decl.default_specifier()
+    && let Ok(name) = default.name()
+  {
+    ranges.push(name.range());
+    bindings.push(ImportBinding {
+      imported: "default".to_owned(),
+      local: name_text(&name),
+      kind: ImportBindingKind::Default,
+    });
+  }
+  match decl.specifiers() {
+    Some(AnyTogiImportSpecifiers::TogiNamespaceSpecifier(namespace)) => {
+      if let Ok(name) = namespace.name() {
+        ranges.push(name.range());
+        bindings.push(ImportBinding {
+          imported: "*".to_owned(),
+          local: name_text(&name),
+          kind: ImportBindingKind::Namespace,
+        });
+      }
+    },
+    Some(AnyTogiImportSpecifiers::TogiNamedImports(named)) => {
+      let list = named.specifiers();
+      for specifier in &list {
+        let Ok(specifier) = specifier else {
+          continue;
+        };
+        let Ok(imported) = specifier.name() else {
+          continue;
+        };
+        let local = specifier.alias().unwrap_or_else(|| imported.clone());
+        ranges.push(local.range());
+        bindings.push(ImportBinding {
+          imported: name_text(&imported),
+          local: name_text(&local),
+          kind: ImportBindingKind::Named,
+        });
+      }
+    },
+    None => {},
+  }
+  map.imports = ranges;
+  let source = decl
+    .source_clause()
+    .and_then(|clause| clause.source().ok())
+    .and_then(|literal| literal.value_token().ok())
+    .map(|token| decode_string_literal(token.text_trimmed()));
+  Item::Import(ImportItem {
+    id,
+    bindings,
+    source,
+  })
+}
+
+/// Lowers the parameter/return/generic parts of a signature into `types`.
+/// Shared by the item tree (which reports type diagnostics) and bodies
+/// (which re-lower quietly; see `BodyBuilder::lower_fn_signature`).
+fn lower_signature_parts(
+  parameters: Option<TogiParameters>,
+  return_type: Option<togi_syntax::TogiReturnType>,
+  type_parameters: Option<TogiTypeParameters>,
+  types: &mut TypeBuilder,
+) -> Signature {
+  let (params, param_ranges) = parameters.map_or_else(
+    || (Vec::new(), Vec::new()),
+    |parameters| lower_params(&parameters, types),
+  );
+  let return_type = return_type
+    .and_then(|ret| ret.ty().ok())
+    .map(|ty| types.lower_type(&ty));
+  let (generic_params, generic_ranges) = lower_generic_params(type_parameters);
+  Signature {
+    params,
+    param_ranges,
+    generic_params,
+    generic_ranges,
+    return_type,
+  }
+}
+
+fn lower_params(
+  parameters: &TogiParameters,
+  types: &mut TypeBuilder,
+) -> (Vec<Param>, Vec<TextRange>) {
   let list = parameters.items();
   let mut params = Vec::new();
+  let mut ranges = Vec::new();
   for parameter in &list {
-    match parameter.ok().and_then(|parameter| parameter.name().ok()) {
-      Some(name) => params.push(Param {
-        range: name.range(),
-        name: name_text(&name),
-      }),
-      None => params.push(Param {
-        range: decl.range(),
+    if let Ok(parameter) = parameter {
+      let name = parameter.name().ok();
+      let ty = parameter
+        .type_annotation()
+        .and_then(|annotation| annotation.ty().ok())
+        .map(|ty| types.lower_type(&ty));
+      ranges.push(
+        name
+          .clone()
+          .map_or_else(|| parameter.range(), |name| name.range()),
+      );
+      params.push(Param {
+        name: name.map_or_else(|| "_".to_owned(), |name| name_text(&name)),
+        mutable: false,
+        ty,
+      });
+    } else {
+      ranges.push(parameters.range());
+      params.push(Param {
         name: "_".to_owned(),
-      }),
+        mutable: false,
+        ty: None,
+      });
     }
   }
-  params
+  (params, ranges)
+}
+
+fn lower_generic_params(
+  type_parameters: Option<TogiTypeParameters>,
+) -> (Vec<String>, Vec<TextRange>) {
+  let Some(type_parameters) = type_parameters else {
+    return (Vec::new(), Vec::new());
+  };
+  let list = type_parameters.parameters();
+  let mut names = Vec::new();
+  let mut ranges = Vec::new();
+  for parameter in &list {
+    let Ok(parameter) = parameter else {
+      continue;
+    };
+    let Ok(name) = parameter.name() else {
+      continue;
+    };
+    ranges.push(name.range());
+    names.push(name_text(&name));
+  }
+  (names, ranges)
+}
+
+fn lower_opt_fields(
+  fields: Option<togi_syntax::TogiStructFields>,
+  types: &mut TypeBuilder,
+) -> Vec<TypeField> {
+  fields.map_or_else(Vec::new, |fields| lower_fields(&fields.fields(), types))
+}
+
+fn lower_fields(list: &TogiFieldList, types: &mut TypeBuilder) -> Vec<TypeField> {
+  let mut fields = Vec::new();
+  for field in list {
+    let Ok(field) = field else {
+      continue;
+    };
+    let ty = match field.ty() {
+      Ok(ty) => types.lower_type(&ty),
+      Err(_) => types.push_unsupported("bogus types".to_owned(), field.range()),
+    };
+    fields.push(TypeField {
+      name: field.name().map(|name| name_text(&name)),
+      ty,
+    });
+  }
+  fields
 }
 
 fn name_text(name: &TogiName) -> String {
@@ -248,6 +637,121 @@ fn name_text(name: &TogiName) -> String {
     .value_token()
     .ok()
     .map_or_else(String::new, |token| token.text_trimmed().to_owned())
+}
+
+/// Accumulates one type arena plus its parallel ranges and diagnostics.
+#[derive(Default)]
+struct TypeBuilder {
+  types: Vec<Type>,
+  ranges: Vec<TextRange>,
+  diagnostics: Vec<Diagnostic>,
+}
+
+impl TypeBuilder {
+  fn push(&mut self, ty: Type, range: TextRange) -> TypeId {
+    let id = TypeId(u32::try_from(self.types.len()).unwrap_or(u32::MAX));
+    self.types.push(ty);
+    self.ranges.push(range);
+    id
+  }
+
+  fn push_unsupported(&mut self, message: String, range: TextRange) -> TypeId {
+    self.push(Type::Unsupported { message }, range)
+  }
+
+  fn lower_type(&mut self, ty: &AnyTogiType) -> TypeId {
+    let range = ty.range();
+    match ty {
+      AnyTogiType::TogiReferenceType(reference) => {
+        let mut names = Vec::new();
+        let mut first_range = None;
+        let list = reference.names();
+        for segment in &list {
+          let Ok(name) = segment else {
+            continue;
+          };
+          if first_range.is_none() {
+            first_range = Some(name.range());
+          }
+          names.push(name_text(&name));
+        }
+        let mut args = Vec::new();
+        if let Some(arguments) = reference.type_arguments() {
+          let list = arguments.items();
+          for argument in (&list).into_iter().flatten() {
+            args.push(self.lower_type(&argument));
+          }
+        }
+        self.push(
+          Type::Reference { names, args },
+          first_range.unwrap_or(range),
+        )
+      },
+      AnyTogiType::TogiTupleType(tuple) => {
+        let mut elements = Vec::new();
+        let list = tuple.elements();
+        for element in (&list).into_iter().flatten() {
+          elements.push(self.lower_type(&element));
+        }
+        self.push(Type::Tuple(elements), range)
+      },
+      AnyTogiType::TogiRecordType(record) => {
+        let fields = lower_fields(&record.fields(), self);
+        self.push(Type::Record(fields), range)
+      },
+      AnyTogiType::TogiLiteralType(literal) => {
+        let text = literal
+          .value()
+          .ok()
+          .map_or_else(String::new, |token| token.text_trimmed().to_owned());
+        self.push(Type::Literal(text), range)
+      },
+      AnyTogiType::TogiParenthesizedType(parenthesized) => match parenthesized.ty() {
+        Ok(inner) => self.lower_type(&inner),
+        Err(_) => self.push_unsupported("bogus types".to_owned(), range),
+      },
+      AnyTogiType::TogiFunctionType(function) => {
+        if let Some(effects) = function.effects() {
+          self.diagnostics.push(Diagnostic::unsupported(
+            "not supported yet: effect rows in function types",
+            effects.range(),
+          ));
+        }
+        let mut params = Vec::new();
+        if let Ok(parameters) = function.parameters() {
+          let list = parameters.items();
+          for parameter in (&list).into_iter().flatten() {
+            params.push(self.lower_type(&parameter));
+          }
+        }
+        let ret = function
+          .return_type()
+          .and_then(|ret| ret.ty().ok())
+          .map(|ty| self.lower_type(&ty));
+        self.push(Type::Function { params, ret }, range)
+      },
+      AnyTogiType::TogiUnionType(union) => {
+        let mut types = Vec::new();
+        let list = union.types();
+        for element in (&list).into_iter().flatten() {
+          types.push(self.lower_type(&element));
+        }
+        self.push(Type::Union(types), range)
+      },
+      AnyTogiType::TogiRefinementType(refinement) => {
+        self.diagnostics.push(Diagnostic::unsupported(
+          "not supported yet: refinement types",
+          range,
+        ));
+        let inner = match refinement.ty() {
+          Ok(ty) => self.lower_type(&ty),
+          Err(_) => self.push_unsupported("bogus types".to_owned(), range),
+        };
+        self.push(Type::Refined(inner), range)
+      },
+      AnyTogiType::TogiBogusType(_) => self.push_unsupported("bogus types".to_owned(), range),
+    }
+  }
 }
 
 fn lower_fn_body(
@@ -273,29 +777,66 @@ fn lower_fn_body(
 struct BodyBuilder {
   exprs: Vec<Expr>,
   expr_ranges: Vec<TextRange>,
+  closure_param_ranges: Vec<Vec<TextRange>>,
   patterns: Vec<Pattern>,
   pattern_ranges: Vec<TextRange>,
+  types: TypeBuilder,
   diagnostics: Vec<Diagnostic>,
 }
 
 impl BodyBuilder {
-  fn finish(self, params: Vec<Param>, statements: Vec<Statement>, tail: Option<ExprId>) -> Body {
-    Body {
-      params,
-      statements,
-      tail,
-      exprs: self.exprs,
-      patterns: self.patterns,
-      diagnostics: self.diagnostics,
-      expr_ranges: self.expr_ranges,
-      pattern_ranges: self.pattern_ranges,
+  fn finish(
+    mut self,
+    signature: Signature,
+    statements: Vec<Statement>,
+    tail: Option<ExprId>,
+  ) -> BodyWithSourceMap {
+    let mut diagnostics = std::mem::take(&mut self.diagnostics);
+    diagnostics.extend(std::mem::take(&mut self.types.diagnostics));
+    BodyWithSourceMap {
+      body: Body {
+        params: signature.params,
+        generic_params: signature.generic_params,
+        return_type: signature.return_type,
+        statements,
+        tail,
+        exprs: self.exprs,
+        patterns: self.patterns,
+        types: self.types.types,
+      },
+      source_map: BodySourceMap {
+        diagnostics,
+        expr_ranges: self.expr_ranges,
+        pattern_ranges: self.pattern_ranges,
+        type_ranges: self.types.ranges,
+        param_ranges: signature.param_ranges,
+        generic_param_ranges: signature.generic_ranges,
+        closure_param_ranges: self.closure_param_ranges,
+      },
     }
+  }
+
+  /// Lowers a `fn` signature into this body's arena, quietly: the item
+  /// tree already reported any diagnostics for the same CST types, and
+  /// module resolution checks them there, so re-reporting here would
+  /// duplicate every diagnostic.
+  fn lower_fn_signature(&mut self, decl: &togi_syntax::TogiFnDeclaration) -> Signature {
+    let diagnostic_count = self.types.diagnostics.len();
+    let signature = lower_signature_parts(
+      decl.parameters().ok(),
+      decl.return_type(),
+      decl.type_parameters(),
+      &mut self.types,
+    );
+    self.types.diagnostics.truncate(diagnostic_count);
+    signature
   }
 
   fn push_expr(&mut self, expr: Expr, range: TextRange) -> ExprId {
     let id = ExprId(u32::try_from(self.exprs.len()).unwrap_or(u32::MAX));
     self.exprs.push(expr);
     self.expr_ranges.push(range);
+    self.closure_param_ranges.push(Vec::new());
     id
   }
 
@@ -344,6 +885,21 @@ impl BodyBuilder {
   fn lower_statement(&mut self, stmt: &AnyTogiStatement) -> Statement {
     match stmt {
       AnyTogiStatement::TogiLetStatement(stmt) => self.lower_let(stmt),
+      AnyTogiStatement::TogiAssignmentStatement(stmt) => {
+        let target = stmt.target().ok();
+        let value = stmt.value().ok();
+        match (target, value) {
+          (Some(target), Some(value)) => {
+            let target = self.lower_expr(&target);
+            let value = self.lower_expr(&value);
+            Statement::Assign { target, value }
+          },
+          // The parser already reported the missing part.
+          _ => Statement::Unsupported {
+            message: "bogus statements".to_owned(),
+          },
+        }
+      },
       AnyTogiStatement::TogiExpressionStatement(stmt) => stmt.expression().ok().map_or_else(
         // The parser already reported the missing expression.
         || Statement::Unsupported {
@@ -376,6 +932,10 @@ impl BodyBuilder {
         range,
       ),
     };
+    let ty = stmt
+      .type_annotation()
+      .and_then(|annotation| annotation.ty().ok())
+      .map(|ty| self.types.lower_type(&ty));
     let init = match stmt.initializer().ok() {
       Some(expr) => self.lower_expr(&expr),
       None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
@@ -387,7 +947,7 @@ impl BodyBuilder {
         .push(Diagnostic::unsupported(message.clone(), range));
       return Statement::Unsupported { message };
     }
-    Statement::Let { pattern, init }
+    Statement::Let { pattern, init, ty }
   }
 
   fn lower_pattern(&mut self, pattern: &AnyTogiPattern) -> PatternId {
@@ -440,6 +1000,7 @@ impl BodyBuilder {
         None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
       },
       AnyTogiExpression::TogiPathExpression(path) => self.lower_path(path, range),
+      AnyTogiExpression::TogiClosureExpression(closure) => self.lower_closure(closure, range),
       AnyTogiExpression::TogiMemberExpression(member) => {
         if member.type_arguments().is_some() {
           return self.unsupported_expr(
@@ -493,6 +1054,51 @@ impl BodyBuilder {
         self.unsupported_expr(format!("not supported yet: {label}"), range, quiet)
       },
     }
+  }
+
+  fn lower_closure(&mut self, closure: &TogiClosureExpression, range: TextRange) -> ExprId {
+    if let Some(effects) = closure.effects() {
+      self.diagnostics.push(Diagnostic::unsupported(
+        "not supported yet: effect rows (with …)",
+        effects.range(),
+      ));
+    }
+    if let Some(contracts) = closure.contracts() {
+      self.diagnostics.push(Diagnostic::unsupported(
+        "not supported yet: contracts (requires/ensures)",
+        contracts.range(),
+      ));
+    }
+    let (params, param_ranges) = match closure.parameters() {
+      Ok(parameters) => lower_params(&parameters, &mut self.types),
+      Err(_) => (Vec::new(), Vec::new()),
+    };
+    let return_type = closure
+      .return_type()
+      .and_then(|ret| ret.ty().ok())
+      .map(|ty| self.types.lower_type(&ty));
+    let body = match closure.body().ok() {
+      Some(AnyTogiFunctionBody::TogiExpressionBody(expr_body)) => match expr_body.expression() {
+        Ok(expr) => self.lower_expr(&expr),
+        Err(_) => self.unsupported_expr("bogus expressions".to_owned(), range, true),
+      },
+      Some(AnyTogiFunctionBody::TogiBlockExpression(block)) => {
+        let (statements, tail) = self.lower_block(&block);
+        let block_range = block.range();
+        self.push_expr(Expr::Block { statements, tail }, block_range)
+      },
+      None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
+    };
+    let id = self.push_expr(
+      Expr::Closure {
+        params,
+        return_type,
+        body,
+      },
+      range,
+    );
+    self.closure_param_ranges[id.index()] = param_ranges;
+    id
   }
 
   fn lower_path(&mut self, path: &togi_syntax::TogiPathExpression, range: TextRange) -> ExprId {
@@ -683,7 +1289,118 @@ const fn expr_label(expr: &AnyTogiExpression) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-  use super::decode_string_literal;
+  use std::sync::{Arc, Mutex};
+
+  use togi_db::SourceFile;
+  use togi_syntax::FileKind;
+
+  use super::{decode_string_literal, function_body, module_exports};
+  use crate::ItemId;
+
+  /// A database that records salsa events, for the backdating test.
+  #[salsa::db]
+  #[derive(Clone)]
+  struct EventDatabase {
+    storage: salsa::Storage<Self>,
+    log: Arc<Mutex<Vec<String>>>,
+  }
+
+  impl Default for EventDatabase {
+    fn default() -> Self {
+      let log = Arc::new(Mutex::new(Vec::new()));
+      Self {
+        storage: salsa::Storage::new(Some(Box::new({
+          let log = log.clone();
+          move |event| {
+            log
+              .lock()
+              .expect("log lock")
+              .push(format!("{:?}", event.kind));
+          }
+        }))),
+        log,
+      }
+    }
+  }
+
+  #[salsa::db]
+  impl togi_db::Db for EventDatabase {}
+
+  #[salsa::db]
+  impl salsa::Database for EventDatabase {}
+
+  impl EventDatabase {
+    fn clear_log(&self) {
+      self.log.lock().expect("log lock").clear();
+    }
+
+    fn will_execute(&self) -> Vec<String> {
+      self
+        .log
+        .lock()
+        .expect("log lock")
+        .iter()
+        .filter(|entry| entry.contains("WillExecute"))
+        .cloned()
+        .collect()
+    }
+  }
+
+  /// A consumer of the plain (position-free) `function_body` only: if the
+  /// plain body backdates, this never re-executes.
+  #[salsa::tracked(returns(clone))]
+  fn param_names(db: &dyn togi_db::Db, file: SourceFile, item: ItemId) -> Vec<String> {
+    function_body(db, file, item)
+      .params
+      .iter()
+      .map(|param| param.name.clone())
+      .collect()
+  }
+
+  #[test]
+  fn comment_only_edit_backdates_plain_queries() {
+    use salsa::Setter as _;
+
+    let mut db = EventDatabase::default();
+    let file = SourceFile::new(
+      &db,
+      "m.tg".to_owned(),
+      "export fn greet(name) = name\ngreet('x')\n".to_owned(),
+      FileKind::Tg,
+    );
+    let tree = crate::module_item_tree(&db, file);
+    let item = tree.items[0].id();
+    assert_eq!(param_names(&db, file, item), ["name"]);
+    assert_eq!(module_exports(&db, file).names, ["greet"]);
+
+    db.clear_log();
+    // A comment above the function shifts every CST range below it but
+    // changes no position-free HIR.
+    file
+      .set_text(&mut db)
+      .to("// just a comment\nexport fn greet(name) = name\ngreet('x')\n".to_owned());
+
+    assert_eq!(param_names(&db, file, item), ["name"]);
+    assert_eq!(module_exports(&db, file).names, ["greet"]);
+    let executed = db.will_execute();
+    assert!(
+      !executed.iter().any(|entry| entry.contains("param_names")),
+      "param_names re-executed past the backdated plain body: {executed:?}"
+    );
+    assert!(
+      !executed
+        .iter()
+        .any(|entry| entry.contains("module_exports")),
+      "module_exports re-executed past the backdated plain tree: {executed:?}"
+    );
+    assert!(
+      executed
+        .iter()
+        .any(|entry| entry.contains("module_item_tree_with_source_map")
+          || entry.contains("function_body_with_source_map")),
+      "the source-map queries should have re-checked after the edit: {executed:?}"
+    );
+  }
 
   #[test]
   fn decodes_plain_strings() {

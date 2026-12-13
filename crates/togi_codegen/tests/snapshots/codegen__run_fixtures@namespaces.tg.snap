@@ -1,0 +1,37 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "struct Point(x: Number)\n\ntype Label = String\n\nfn showNumber(value: Number) {\n  console.log(value)\n  console.log(Number)\n}\n\nfn identity<T>(value: T) -> T = value\n\nlet label: Label = 'point'\nconsole.log(identity(label))\n\nfn describe(point: Point) = console.log(point)\n\ndescribe('a-point')\nshowNumber(42)\n"
+input_file: crates/togi_codegen/tests/fixtures/run/namespaces.tg
+---
+## JavaScript
+
+function showNumber(value) {
+  console.log(value);
+  return console.log(Number);
+}
+function identity(value) {
+  return value;
+}
+const label = 'point';
+console.log(identity(label));
+function describe(point) {
+  return console.log(point);
+}
+describe('a-point');
+showNumber(42);
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+point
+a-point
+42
+[Function: Number]
+```
+
+stderr:
+```
+```

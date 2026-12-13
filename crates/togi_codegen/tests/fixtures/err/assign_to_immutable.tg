@@ -1,0 +1,6 @@
+fn setParam(count) {
+  count = 2
+}
+
+let total = 1
+total = 2

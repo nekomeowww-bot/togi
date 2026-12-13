@@ -1,0 +1,24 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn setParam(count) {\n  count = 2\n}\n\nlet total = 1\ntotal = 2\n"
+input_file: crates/togi_codegen/tests/fixtures/err/assign_to_immutable.tg
+---
+assign_to_immutable.tg:2:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/assign-to-immutable: cannot assign to `count` because it is not declared `mut`
+  
+    1 │ fn setParam(count) {
+  > 2 │   count = 2
+      │   ^^^^^
+    3 │ }
+    4 │ 
+  
+
+assign_to_immutable.tg:6:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/assign-to-immutable: cannot assign to `total` because it is not declared `mut`
+  
+    5 │ let total = 1
+  > 6 │ total = 2
+      │ ^^^^^
+    7 │

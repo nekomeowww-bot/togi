@@ -1,0 +1,8 @@
+let mut count = 1
+
+fn f() {
+  let count = 2
+  count = 3
+}
+
+f()

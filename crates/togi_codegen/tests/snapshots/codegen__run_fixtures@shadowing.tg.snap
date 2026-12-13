@@ -1,0 +1,34 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "fn parse(raw) = raw\n\nlet message = 'outer'\n\nfn showParam(message) {\n  console.log(message)\n}\n\nfn shout(word) {\n  let loud = fn(word) = word\n  loud(word)\n}\n\nshowParam(parse(message))\nconsole.log(shout('inner wins'))\n"
+input_file: crates/togi_codegen/tests/fixtures/run/shadowing.tg
+---
+## JavaScript
+
+function parse(raw) {
+  return raw;
+}
+const message = 'outer';
+function showParam(message) {
+  return console.log(message);
+}
+function shout(word) {
+  const loud = (word) => word;
+  return loud(word);
+}
+showParam(parse(message));
+console.log(shout('inner wins'));
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+outer
+inner wins
+```
+
+stderr:
+```
+```

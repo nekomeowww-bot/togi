@@ -1,0 +1,826 @@
+//! Name resolution (ADR-0023): lexical scopes per block, `let` shadowing,
+//! module items visible in any order, and separate value and type
+//! namespaces. Unresolved value names fall back to a fixed, sorted list of
+//! JavaScript globals ([`JS_GLOBALS`]); unresolved type names fall back to
+//! the built-in type names ([`BUILTIN_TYPES`]). Anything else is a
+//! diagnostic with a "did you mean" suggestion when a close name is in
+//! scope. Resolution operates on HIR plus its source maps and never panics
+//! on broken trees: every arena access is checked.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use togi_db::{
+  ASSIGN_TO_IMMUTABLE_CODE,
+  DUPLICATE_ITEM_CODE,
+  Db,
+  Diagnostic,
+  SourceFile,
+  UNRESOLVED_NAME_CODE,
+  UNRESOLVED_TYPE_CODE,
+};
+use togi_syntax::{TextRange, TextSize};
+
+use crate::{
+  Body,
+  BodySourceMap,
+  Expr,
+  ExprId,
+  Item,
+  ItemId,
+  ModuleItemTree,
+  ModuleResolution,
+  Pattern,
+  ResolvedBody,
+  Statement,
+  Type,
+  TypeId,
+  lowering::{function_body, function_body_with_source_map, module_item_tree_with_source_map},
+};
+
+/// The built-in type names (the spec's list), sorted. They live only in
+/// the type namespace: `Number` the type does not clash with the `Number`
+/// JavaScript global of the same name in the value namespace.
+pub const BUILTIN_TYPES: &[&str] = &[
+  "Array", "BigInt", "Bool", "Int", "JsArray", "JsMap", "Jsx", "Map", "Never", "Number", "Option",
+  "Promise", "Result", "Set", "String", "Unknown",
+];
+
+/// The JavaScript globals a bare value name may fall back to (ADR-0019):
+/// ECMAScript built-ins plus the common Web/Node globals, sorted (byte
+/// order). A fixed list, so resolution is deterministic and testable.
+pub const JS_GLOBALS: &[&str] = &[
+  "AbortController",
+  "AbortSignal",
+  "AggregateError",
+  "Array",
+  "ArrayBuffer",
+  "Atomics",
+  "BigInt",
+  "BigInt64Array",
+  "BigUint64Array",
+  "Blob",
+  "Boolean",
+  "Buffer",
+  "DataView",
+  "Date",
+  "Element",
+  "Error",
+  "EvalError",
+  "Event",
+  "EventTarget",
+  "File",
+  "Float32Array",
+  "Float64Array",
+  "FormData",
+  "HTMLElement",
+  "Headers",
+  "Infinity",
+  "Int16Array",
+  "Int32Array",
+  "Int8Array",
+  "IntersectionObserver",
+  "JSON",
+  "Map",
+  "Math",
+  "MutationObserver",
+  "NaN",
+  "Node",
+  "Number",
+  "Object",
+  "Promise",
+  "Proxy",
+  "RangeError",
+  "ReferenceError",
+  "Reflect",
+  "RegExp",
+  "Request",
+  "ResizeObserver",
+  "Response",
+  "Set",
+  "SharedArrayBuffer",
+  "String",
+  "Symbol",
+  "SyntaxError",
+  "TextDecoder",
+  "TextEncoder",
+  "TypeError",
+  "URIError",
+  "URL",
+  "URLSearchParams",
+  "WeakMap",
+  "WeakRef",
+  "WeakSet",
+  "XMLHttpRequest",
+  "__dirname",
+  "__filename",
+  "alert",
+  "atob",
+  "btoa",
+  "cancelAnimationFrame",
+  "clearInterval",
+  "clearTimeout",
+  "console",
+  "crypto",
+  "decodeURI",
+  "decodeURIComponent",
+  "document",
+  "encodeURI",
+  "encodeURIComponent",
+  "eval",
+  "exports",
+  "fetch",
+  "globalThis",
+  "isFinite",
+  "isNaN",
+  "localStorage",
+  "location",
+  "module",
+  "navigator",
+  "parseFloat",
+  "parseInt",
+  "performance",
+  "process",
+  "queueMicrotask",
+  "requestAnimationFrame",
+  "require",
+  "self",
+  "sessionStorage",
+  "setInterval",
+  "setTimeout",
+  "structuredClone",
+  "undefined",
+  "window",
+];
+
+fn is_js_global(name: &str) -> bool {
+  JS_GLOBALS.binary_search(&name).is_ok()
+}
+
+/// Depth guards: lowering is recursive over the CST too, but resolution
+/// must not overflow the stack on deeply nested broken input.
+const MAX_DEPTH: usize = 512;
+
+/// Resolves a whole module: duplicate items (per namespace) and
+/// unresolved type names in signatures and type declarations.
+#[salsa::tracked(returns(clone))]
+pub fn resolve_module(db: &dyn Db, file: SourceFile) -> ModuleResolution {
+  let with = module_item_tree_with_source_map(db, file);
+  let tree = &with.tree;
+  let map = &with.source_map;
+  let mut diagnostics = duplicate_diagnostics(tree, map);
+  let declared_types = declared_type_names(tree);
+  for item in &tree.items {
+    let mut scope = declared_types.clone();
+    scope.extend(BUILTIN_TYPES.iter().map(|name| (*name).to_owned()));
+    match item {
+      Item::Function(item) => {
+        scope.extend(item.generic_params.iter().cloned());
+        for param in &item.params {
+          if let Some(ty) = param.ty {
+            walk_type(
+              &tree.types,
+              &map.type_ranges,
+              ty,
+              &scope,
+              &mut diagnostics,
+              0,
+            );
+          }
+        }
+        if let Some(ty) = item.return_type {
+          walk_type(
+            &tree.types,
+            &map.type_ranges,
+            ty,
+            &scope,
+            &mut diagnostics,
+            0,
+          );
+        }
+      },
+      Item::Struct(item) => {
+        scope.extend(item.generic_params.iter().cloned());
+        for field in &item.fields {
+          walk_type(
+            &tree.types,
+            &map.type_ranges,
+            field.ty,
+            &scope,
+            &mut diagnostics,
+            0,
+          );
+        }
+      },
+      Item::Enum(item) => {
+        scope.extend(item.generic_params.iter().cloned());
+        for variant in &item.variants {
+          for field in &variant.fields {
+            walk_type(
+              &tree.types,
+              &map.type_ranges,
+              field.ty,
+              &scope,
+              &mut diagnostics,
+              0,
+            );
+          }
+        }
+      },
+      Item::TypeAlias(item) => {
+        scope.extend(item.generic_params.iter().cloned());
+        walk_type(
+          &tree.types,
+          &map.type_ranges,
+          item.ty,
+          &scope,
+          &mut diagnostics,
+          0,
+        );
+      },
+      Item::TopLevel(_) | Item::Import(_) | Item::Unsupported(_) => {},
+    }
+  }
+  ModuleResolution { diagnostics }
+}
+
+/// The type names a module declares itself: `struct`/`enum`/alias names
+/// and import locals (imports bind both namespaces, ADR-0023).
+fn declared_type_names(tree: &ModuleItemTree) -> BTreeSet<String> {
+  let mut names = BTreeSet::new();
+  for item in &tree.items {
+    match item {
+      Item::Struct(item) => {
+        names.insert(item.name.clone());
+      },
+      Item::Enum(item) => {
+        names.insert(item.name.clone());
+      },
+      Item::TypeAlias(item) => {
+        names.insert(item.name.clone());
+      },
+      Item::Import(item) =>
+        for binding in &item.bindings {
+          names.insert(binding.local.clone());
+        },
+      Item::Function(_) | Item::TopLevel(_) | Item::Unsupported(_) => {},
+    }
+  }
+  names
+}
+
+/// Duplicate item names within each namespace. A name defined once as a
+/// type and once as a value (`struct Number` next to a JS-global `Number`
+/// use, or a `fn` sharing a struct's name) is not a duplicate; an import
+/// binding duplicates in both namespaces but is reported only once.
+fn duplicate_diagnostics(
+  tree: &ModuleItemTree,
+  map: &crate::ModuleItemTreeSourceMap,
+) -> Vec<Diagnostic> {
+  let mut diagnostics = Vec::new();
+  let mut value_first: BTreeMap<String, TextRange> = BTreeMap::new();
+  let mut type_first: BTreeMap<String, TextRange> = BTreeMap::new();
+  let mut reported: BTreeSet<(String, u32)> = BTreeSet::new();
+  let mut check = |firsts: &mut BTreeMap<String, TextRange>,
+                   name: &str,
+                   range: TextRange,
+                   diagnostics: &mut Vec<Diagnostic>| {
+    if name.is_empty() {
+      return;
+    }
+    match firsts.get(name) {
+      Some(first) =>
+        if reported.insert((name.to_owned(), u32::from(range.start()))) {
+          diagnostics.push(
+            Diagnostic::new(
+              DUPLICATE_ITEM_CODE,
+              format!("duplicate item name `{name}`"),
+              range,
+            )
+            .with_related("first defined here", *first),
+          );
+        },
+      None => {
+        firsts.insert(name.to_owned(), range);
+      },
+    }
+  };
+  for item in &tree.items {
+    let item_map = map.item(item.id());
+    let fallback = item_map.range;
+    match item {
+      Item::Function(item) => {
+        check(
+          &mut value_first,
+          &item.name,
+          item_map.name.unwrap_or(fallback),
+          &mut diagnostics,
+        );
+      },
+      Item::Import(item) =>
+        for (binding, range) in item.bindings.iter().zip(&item_map.imports) {
+          check(&mut value_first, &binding.local, *range, &mut diagnostics);
+          check(&mut type_first, &binding.local, *range, &mut diagnostics);
+        },
+      Item::Struct(item) => {
+        check(
+          &mut type_first,
+          &item.name,
+          item_map.name.unwrap_or(fallback),
+          &mut diagnostics,
+        );
+      },
+      Item::Enum(item) => {
+        check(
+          &mut type_first,
+          &item.name,
+          item_map.name.unwrap_or(fallback),
+          &mut diagnostics,
+        );
+      },
+      Item::TypeAlias(item) => {
+        check(
+          &mut type_first,
+          &item.name,
+          item_map.name.unwrap_or(fallback),
+          &mut diagnostics,
+        );
+      },
+      Item::TopLevel(_) | Item::Unsupported(_) => {},
+    }
+  }
+  diagnostics
+}
+
+/// Checks every reference type reachable from `id` against `scope` (which
+/// must already contain the built-in types), reporting unresolved names.
+fn walk_type(
+  types: &[Type],
+  ranges: &[TextRange],
+  id: TypeId,
+  scope: &BTreeSet<String>,
+  diagnostics: &mut Vec<Diagnostic>,
+  depth: usize,
+) {
+  if depth > MAX_DEPTH {
+    return;
+  }
+  let index = usize::try_from(id.0).unwrap_or(usize::MAX);
+  let Some(ty) = types.get(index) else {
+    return;
+  };
+  let range = ranges
+    .get(index)
+    .copied()
+    .unwrap_or_else(|| TextRange::empty(TextSize::from(0)));
+  match ty {
+    Type::Reference { names, args } => {
+      if let Some(first) = names.first()
+        && !first.is_empty()
+      {
+        // A dotted reference (`THREE.Mesh`) resolves its first segment
+        // against the JS globals too: members of extern values are JS.
+        let known = scope.contains(first) || (names.len() > 1 && is_js_global(first));
+        if !known {
+          let mut candidates = scope.clone();
+          if names.len() > 1 {
+            candidates.extend(JS_GLOBALS.iter().map(|name| (*name).to_owned()));
+          }
+          diagnostics.push(Diagnostic::new(
+            UNRESOLVED_TYPE_CODE,
+            unknown_message("type", first, did_you_mean(first, &candidates)),
+            range,
+          ));
+        }
+      }
+      for arg in args {
+        walk_type(types, ranges, *arg, scope, diagnostics, depth + 1);
+      }
+    },
+    Type::Tuple(elements) | Type::Union(elements) =>
+      for element in elements {
+        walk_type(types, ranges, *element, scope, diagnostics, depth + 1);
+      },
+    Type::Record(fields) =>
+      for field in fields {
+        walk_type(types, ranges, field.ty, scope, diagnostics, depth + 1);
+      },
+    Type::Function { params, ret } => {
+      for param in params {
+        walk_type(types, ranges, *param, scope, diagnostics, depth + 1);
+      }
+      if let Some(ret) = ret {
+        walk_type(types, ranges, *ret, scope, diagnostics, depth + 1);
+      }
+    },
+    Type::Refined(inner) => {
+      walk_type(types, ranges, *inner, scope, diagnostics, depth + 1);
+    },
+    Type::Literal(_) | Type::Unsupported { .. } => {},
+  }
+}
+
+fn unknown_message(kind: &str, name: &str, suggestion: Option<String>) -> String {
+  suggestion.map_or_else(
+    || format!("unknown {kind} `{name}`"),
+    |suggestion| format!("unknown {kind} `{name}`; did you mean `{suggestion}`?"),
+  )
+}
+
+/// The closest candidate to `name` by edit distance, if close enough for a
+/// shorter typo to be plausible. Ties break towards the lexicographically
+/// smallest candidate, so suggestions are deterministic.
+fn did_you_mean(name: &str, candidates: &BTreeSet<String>) -> Option<String> {
+  if name.is_empty() {
+    return None;
+  }
+  let length = name.chars().count();
+  let threshold = if length < 3 { 1 } else { (length / 3).max(2) };
+  let mut best: Option<(usize, &str)> = None;
+  for candidate in candidates {
+    let distance = edit_distance(name, candidate);
+    if distance > threshold {
+      continue;
+    }
+    match best {
+      Some((best_distance, _)) if distance >= best_distance => {},
+      _ => best = Some((distance, candidate.as_str())),
+    }
+  }
+  best.map(|(_, candidate)| candidate.to_owned())
+}
+
+fn edit_distance(left: &str, right: &str) -> usize {
+  let left: Vec<char> = left.chars().collect();
+  let right: Vec<char> = right.chars().collect();
+  if left.is_empty() {
+    return right.len();
+  }
+  if right.is_empty() {
+    return left.len();
+  }
+  let mut previous: Vec<usize> = (0 ..= right.len()).collect();
+  let mut current: Vec<usize> = vec![0; right.len() + 1];
+  for (i, left_char) in left.iter().enumerate() {
+    current[0] = i + 1;
+    for (j, right_char) in right.iter().enumerate() {
+      let cost = usize::from(left_char != right_char);
+      current[j + 1] = (previous[j + 1] + 1)
+        .min(current[j] + 1)
+        .min(previous[j] + cost);
+    }
+    std::mem::swap(&mut previous, &mut current);
+  }
+  previous[right.len()]
+}
+
+/// One visible binding. Only mutability matters to resolution for now.
+#[derive(Debug, Clone, Copy)]
+struct Binding {
+  mutable: bool,
+}
+
+/// Resolves one body: its parameters, statements and tail expression.
+#[salsa::tracked(returns(clone))]
+pub fn resolve_body(db: &dyn Db, file: SourceFile, item: ItemId) -> ResolvedBody {
+  let with = function_body_with_source_map(db, file, item);
+  let body = &with.body;
+  let map = &with.source_map;
+  let tree_with = module_item_tree_with_source_map(db, file);
+  let tree = &tree_with.tree;
+
+  // Module-level value bindings are visible in every body regardless of
+  // order: `fn` names and import locals.
+  let mut module_scope: BTreeMap<String, Binding> = BTreeMap::new();
+  for module_item in &tree.items {
+    match module_item {
+      Item::Function(module_item) => {
+        module_scope.insert(module_item.name.clone(), Binding { mutable: false });
+      },
+      Item::Import(module_item) =>
+        for binding in &module_item.bindings {
+          module_scope.insert(binding.local.clone(), Binding { mutable: false });
+        },
+      Item::Struct(_)
+      | Item::Enum(_)
+      | Item::TypeAlias(_)
+      | Item::TopLevel(_)
+      | Item::Unsupported(_) => {},
+    }
+  }
+  // Top-level `let`s execute in order: a top-level statement body sees the
+  // ones before it; a `fn` body (called later, if at all) sees them all.
+  let visible_before = match item.get(tree) {
+    Some(Item::TopLevel(_)) => Some(item),
+    _ => None,
+  };
+  for (name, mutable) in top_level_lets(db, file, tree, visible_before) {
+    module_scope.insert(name, Binding { mutable });
+  }
+
+  let mut type_scope = declared_type_names(tree);
+  type_scope.extend(BUILTIN_TYPES.iter().map(|name| (*name).to_owned()));
+  type_scope.extend(body.generic_params.iter().cloned());
+
+  let mut resolver = Resolver {
+    body,
+    map,
+    scopes: vec![module_scope],
+    type_scope,
+    diagnostics: Vec::new(),
+    depth: 0,
+  };
+  resolver.push_scope();
+  for param in &body.params {
+    resolver.bind(&param.name, param.mutable);
+  }
+  for statement in &body.statements {
+    resolver.statement(statement);
+  }
+  if let Some(tail) = body.tail {
+    resolver.expr(tail);
+  }
+  ResolvedBody {
+    diagnostics: resolver.diagnostics,
+  }
+}
+
+/// The bindings top-level `let` statements introduce, in execution order
+/// (later bindings shadow earlier ones). With `before`, only items ahead
+/// of that top-level item count.
+fn top_level_lets(
+  db: &dyn Db,
+  file: SourceFile,
+  tree: &ModuleItemTree,
+  before: Option<ItemId>,
+) -> Vec<(String, bool)> {
+  let mut lets: Vec<(String, bool)> = Vec::new();
+  for item in &tree.items {
+    if let Some(before) = before
+      && item.id().index() >= before.index()
+    {
+      break;
+    }
+    if !matches!(item, Item::TopLevel(_)) {
+      continue;
+    }
+    let body = function_body(db, file, item.id());
+    for statement in &body.statements {
+      if let Statement::Let { pattern, .. } = statement
+        && let Some(Pattern::Bind { name, mutable }) = body.patterns.get(index_of_pattern(*pattern))
+        && name != "_"
+      {
+        lets.push((name.clone(), *mutable));
+      }
+    }
+  }
+  lets
+}
+
+struct Resolver<'a> {
+  body: &'a Body,
+  map: &'a BodySourceMap,
+  scopes: Vec<BTreeMap<String, Binding>>,
+  type_scope: BTreeSet<String>,
+  diagnostics: Vec<Diagnostic>,
+  depth: usize,
+}
+
+impl Resolver<'_> {
+  fn push_scope(&mut self) {
+    self.scopes.push(BTreeMap::new());
+  }
+
+  fn pop_scope(&mut self) {
+    self.scopes.pop();
+  }
+
+  fn bind(&mut self, name: &str, mutable: bool) {
+    if name.is_empty() || name == "_" {
+      return;
+    }
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.insert(name.to_owned(), Binding { mutable });
+    }
+  }
+
+  fn lookup(&self, name: &str) -> Option<Binding> {
+    self
+      .scopes
+      .iter()
+      .rev()
+      .find_map(|scope| scope.get(name).copied())
+  }
+
+  fn value_candidates(&self) -> BTreeSet<String> {
+    let mut candidates: BTreeSet<String> =
+      JS_GLOBALS.iter().map(|name| (*name).to_owned()).collect();
+    for scope in &self.scopes {
+      candidates.extend(scope.keys().cloned());
+    }
+    candidates
+  }
+
+  fn expr_range(&self, id: ExprId) -> TextRange {
+    let index = usize::try_from(id.0).unwrap_or(usize::MAX);
+    self
+      .map
+      .expr_ranges
+      .get(index)
+      .copied()
+      .unwrap_or_else(|| TextRange::empty(TextSize::from(0)))
+  }
+
+  fn unresolved_name(&mut self, name: &str, range: TextRange) {
+    if name.is_empty() {
+      return;
+    }
+    let suggestion = did_you_mean(name, &self.value_candidates());
+    self.diagnostics.push(Diagnostic::new(
+      UNRESOLVED_NAME_CODE,
+      unknown_message("name", name, suggestion),
+      range,
+    ));
+  }
+
+  fn resolve_type(&mut self, ty: TypeId) {
+    walk_type(
+      &self.body.types,
+      &self.map.type_ranges,
+      ty,
+      &self.type_scope,
+      &mut self.diagnostics,
+      0,
+    );
+  }
+
+  fn statement(&mut self, statement: &Statement) {
+    match statement {
+      Statement::Let { pattern, init, ty } => {
+        if let Some(ty) = ty {
+          self.resolve_type(*ty);
+        }
+        let init = *init;
+        self.expr(init);
+        // `let` binds only after its initializer: `let x = parse(x)`
+        // refers to an outer `x`.
+        if let Some(Pattern::Bind { name, mutable }) =
+          self.body.patterns.get(index_of_pattern(*pattern))
+        {
+          self.bind(name, *mutable);
+        }
+      },
+      Statement::Assign { target, value } => {
+        let target = *target;
+        let value = *value;
+        self.expr(value);
+        self.assign_target(target);
+      },
+      Statement::Expr(expr) => {
+        let expr = *expr;
+        self.expr(expr);
+      },
+      Statement::Unsupported { .. } => {},
+    }
+  }
+
+  fn assign_target(&mut self, target: ExprId) {
+    match self.body.exprs.get(index_of_expr(target)) {
+      Some(Expr::Name(name)) => {
+        let name = name.clone();
+        let range = self.expr_range(target);
+        match self.lookup(&name) {
+          Some(binding) =>
+            if !binding.mutable {
+              self.diagnostics.push(Diagnostic::new(
+                ASSIGN_TO_IMMUTABLE_CODE,
+                format!("cannot assign to `{name}` because it is not declared `mut`"),
+                range,
+              ));
+            },
+          None if is_js_global(&name) => {
+            self.diagnostics.push(Diagnostic::new(
+              ASSIGN_TO_IMMUTABLE_CODE,
+              format!("cannot assign to `{name}` because it is a JavaScript global"),
+              range,
+            ));
+          },
+          None => self.unresolved_name(&name, range),
+        }
+      },
+      // Member/index targets assign through a value, not a binding: only
+      // the sub-expressions resolve.
+      Some(_) => self.expr(target),
+      None => {},
+    }
+  }
+
+  fn expr(&mut self, id: ExprId) {
+    if self.depth > MAX_DEPTH {
+      return;
+    }
+    let Some(expr) = self.body.exprs.get(index_of_expr(id)) else {
+      return;
+    };
+    self.depth += 1;
+    match expr {
+      Expr::Name(name) => {
+        let name = name.clone();
+        if !name.is_empty() && self.lookup(&name).is_none() && !is_js_global(&name) {
+          let range = self.expr_range(id);
+          self.unresolved_name(&name, range);
+        }
+      },
+      Expr::Member { object, .. } => {
+        let object = *object;
+        self.expr(object);
+      },
+      Expr::Call { callee, args } => {
+        let callee = *callee;
+        let args = args.clone();
+        self.expr(callee);
+        for arg in &args {
+          self.expr(*arg);
+        }
+      },
+      Expr::Closure {
+        params,
+        return_type,
+        body,
+      } => {
+        let params = params.clone();
+        let return_type = *return_type;
+        let body = *body;
+        for param in &params {
+          if let Some(ty) = param.ty {
+            self.resolve_type(ty);
+          }
+        }
+        if let Some(ty) = return_type {
+          self.resolve_type(ty);
+        }
+        self.push_scope();
+        for param in &params {
+          self.bind(&param.name, param.mutable);
+        }
+        self.expr(body);
+        self.pop_scope();
+      },
+      Expr::Block { statements, tail } => {
+        let statements = statements.clone();
+        let tail = *tail;
+        self.push_scope();
+        for statement in &statements {
+          self.statement(statement);
+        }
+        if let Some(tail) = tail {
+          self.expr(tail);
+        }
+        self.pop_scope();
+      },
+      Expr::StringLiteral(_) | Expr::NumberLiteral(_) | Expr::Unsupported { .. } => {},
+    }
+    self.depth -= 1;
+  }
+}
+
+fn index_of_expr(id: ExprId) -> usize {
+  usize::try_from(id.0).unwrap_or(usize::MAX)
+}
+
+fn index_of_pattern(id: crate::PatternId) -> usize {
+  usize::try_from(id.0).unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+  use std::collections::BTreeSet;
+
+  use super::{BUILTIN_TYPES, JS_GLOBALS, did_you_mean, edit_distance};
+
+  #[test]
+  fn global_and_builtin_lists_are_sorted_without_duplicates() {
+    for list in [JS_GLOBALS, BUILTIN_TYPES] {
+      assert!(list.windows(2).all(|pair| pair[0] < pair[1]), "{list:?}");
+    }
+    assert!(JS_GLOBALS.contains(&"console"));
+    assert!(JS_GLOBALS.contains(&"Math"));
+    assert!(BUILTIN_TYPES.contains(&"Number"));
+    assert!(!JS_GLOBALS.contains(&"Int"));
+    assert!(!JS_GLOBALS.contains(&"Bool"));
+  }
+
+  #[test]
+  fn suggestions_find_close_names() {
+    let candidates: BTreeSet<String> = ["message", "count", "Number"]
+      .iter()
+      .map(|name| (*name).to_owned())
+      .collect();
+    assert_eq!(
+      did_you_mean("mesage", &candidates).as_deref(),
+      Some("message")
+    );
+    assert_eq!(did_you_mean("zzzzzz", &candidates), None);
+    assert_eq!(edit_distance("kitten", "sitting"), 3);
+    assert_eq!(edit_distance("", "abc"), 3);
+  }
+}

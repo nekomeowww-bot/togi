@@ -1,0 +1,11 @@
+let mut count = 1
+count = 2
+console.log(count)
+
+fn bump(step) {
+  let mut total = step
+  total = 3
+  console.log(total)
+}
+
+bump(count)

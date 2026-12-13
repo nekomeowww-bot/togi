@@ -1,0 +1,30 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "let mut count = 1\ncount = 2\nconsole.log(count)\n\nfn bump(step) {\n  let mut total = step\n  total = 3\n  console.log(total)\n}\n\nbump(count)\n"
+input_file: crates/togi_codegen/tests/fixtures/run/assignment.tg
+---
+## JavaScript
+
+let count = 1;
+count = 2;
+console.log(count);
+function bump(step) {
+  let total = step;
+  total = 3;
+  return console.log(total);
+}
+bump(count);
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+2
+3
+```
+
+stderr:
+```
+```

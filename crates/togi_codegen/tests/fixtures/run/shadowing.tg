@@ -1,0 +1,15 @@
+fn parse(raw) = raw
+
+let message = 'outer'
+
+fn showParam(message) {
+  console.log(message)
+}
+
+fn shout(word) {
+  let loud = fn(word) = word
+  loud(word)
+}
+
+showParam(parse(message))
+console.log(shout('inner wins'))

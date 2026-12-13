@@ -1,0 +1,6 @@
+fn f() {
+  let g = fn(x: Wudget) = x
+  g(1)
+}
+
+f()

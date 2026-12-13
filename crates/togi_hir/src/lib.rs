@@ -1,21 +1,43 @@
 //! HIR: the lowering of a module's CST into an item tree plus per-body
-//! expression/pattern arenas, with a side table from every arena ID back to
-//! its CST text range (ADR-0035: HIR stores ranges, never tree nodes, so it
-//! can be `Eq + Hash` and live in salsa memos).
+//! expression/pattern/type arenas (ADR-0035: HIR stores only position-free
+//! data, never tree nodes or text ranges, so it can be `Eq + Hash`, live in
+//! salsa memos, and be backdated when an edit only shifts text).
 //!
-//! This ticket lowers only the tracer subset: `fn` items (block or `= expr`
-//! bodies), top-level `let` and expression statements, identifier patterns,
-//! calls, member access, paths, plain string and number literals. Everything
-//! else becomes a `togi/unsupported` diagnostic and an `Unsupported` HIR node,
-//! never a panic. Later tickets widen the match arms in `lowering` without
-//! changing these shapes.
+//! Every CST position lives in a sibling source map:
+//! [`module_item_tree_with_source_map`] returns a [`ModuleItemTree`] plus a
+//! [`ModuleItemTreeSourceMap`], `function_body_with_source_map` returns a
+//! [`Body`] plus a [`BodySourceMap`], and the plain queries
+//! (`module_item_tree`, `function_body`) project the position-free half. An
+//! edit that only adds a comment above a function therefore leaves the plain
+//! results equal and salsa backdates everything downstream of them; only
+//! consumers of the source maps (diagnostics, codegen spans) re-run.
+//!
+//! The lowered subset is still growing by ticket: `fn` items (block or
+//! `= expr` bodies), parameters with type annotations, closures with both
+//! body forms, blocks as closure bodies, top-level `let`/assignment/
+//! expression statements, identifier patterns, calls, member access, paths,
+//! plain string and number literals, assignment statements, and the type
+//! level (`struct`/`enum`/alias declarations, imports) far enough to resolve
+//! names. Everything else becomes a `togi/unsupported` diagnostic (in the
+//! relevant source map) and an `Unsupported` HIR node, never a panic.
 
 mod lowering;
+mod resolution;
 
 use togi_db::Diagnostic;
 use togi_syntax::TextRange;
 
-pub use crate::lowering::{function_body, module_diagnostics, module_exports, module_item_tree};
+pub use crate::{
+  lowering::{
+    function_body,
+    function_body_with_source_map,
+    module_diagnostics,
+    module_exports,
+    module_item_tree,
+    module_item_tree_with_source_map,
+  },
+  resolution::{resolve_body, resolve_module},
+};
 
 /// Index of an item within its module's item tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,12 +67,43 @@ pub struct ExprId(
   pub u32,
 );
 
+impl ExprId {
+  /// The numeric index.
+  #[must_use]
+  pub fn index(self) -> usize {
+    usize::try_from(self.0).unwrap_or(usize::MAX)
+  }
+}
+
 /// Index of a pattern within a body's arena.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PatternId(
   /// The index.
   pub u32,
 );
+
+impl PatternId {
+  /// The numeric index.
+  #[must_use]
+  pub fn index(self) -> usize {
+    usize::try_from(self.0).unwrap_or(usize::MAX)
+  }
+}
+
+/// Index of a type within a type arena (the item tree's or a body's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypeId(
+  /// The index.
+  pub u32,
+);
+
+impl TypeId {
+  /// The numeric index.
+  #[must_use]
+  pub fn index(self) -> usize {
+    usize::try_from(self.0).unwrap_or(usize::MAX)
+  }
+}
 
 /// One item of a module, in source order. Bodies are not part of the item
 /// tree: `function_body` lowers them on demand, so editing a body does not
@@ -59,10 +112,22 @@ pub struct PatternId(
 pub enum Item {
   /// A top-level `fn` declaration.
   Function(FnItem),
-  /// A top-level statement (`let` or expression statement).
+  /// A top-level statement (`let`, assignment or expression statement).
   TopLevel(TopLevelItem),
-  /// Anything the tracer subset does not lower; the diagnostic lives in
-  /// [`ModuleItemTree::diagnostics`].
+  /// An `import` declaration. Its bindings are recorded for name resolution;
+  /// cross-module checking and JS emission arrive with module resolution
+  /// (the lowering diagnostic keeps emission off until then).
+  Import(ImportItem),
+  /// A `struct` declaration. Erased from JavaScript; construction is a later
+  /// ticket, so the name is a type-namespace binding only for now.
+  Struct(StructItem),
+  /// An `enum` declaration. Erased for now; variant resolution is a later
+  /// ticket, so variants are not value bindings yet.
+  Enum(EnumItem),
+  /// A `type` alias declaration.
+  TypeAlias(TypeAliasItem),
+  /// Anything not lowered yet; the diagnostic lives in
+  /// [`ModuleItemTreeSourceMap::diagnostics`].
   Unsupported(UnsupportedItem),
 }
 
@@ -73,6 +138,10 @@ impl Item {
     match self {
       Self::Function(item) => item.id,
       Self::TopLevel(item) => item.id,
+      Self::Import(item) => item.id,
+      Self::Struct(item) => item.id,
+      Self::Enum(item) => item.id,
+      Self::TypeAlias(item) => item.id,
       Self::Unsupported(item) => item.id,
     }
   }
@@ -85,14 +154,16 @@ pub struct FnItem {
   pub id: ItemId,
   /// The function name.
   pub name: String,
-  /// The name token's CST range, for source maps.
-  pub name_range: TextRange,
-  /// Parameters, in order.
+  /// Parameters, in order. Their type annotations index the item tree's
+  /// type arena.
   pub params: Vec<Param>,
   /// Whether declared `export`.
   pub exported: bool,
-  /// The declaration's CST range.
-  pub range: TextRange,
+  /// The `->` return type, if any.
+  pub return_type: Option<TypeId>,
+  /// Generic parameter names (`<T, E>`), which bind in the type namespace
+  /// for this item's signature and body.
+  pub generic_params: Vec<String>,
 }
 
 /// A top-level statement item.
@@ -100,8 +171,103 @@ pub struct FnItem {
 pub struct TopLevelItem {
   /// The item's ID.
   pub id: ItemId,
-  /// The statement's CST range.
-  pub range: TextRange,
+}
+
+/// One local binding an `import` introduces.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ImportBinding {
+  /// The exported name in the source module (`default` for a default
+  /// import, `*` for a namespace import).
+  pub imported: String,
+  /// The local name the binding is usable under (the alias if renamed).
+  pub local: String,
+  /// Which import form introduced it.
+  pub kind: ImportBindingKind,
+}
+
+/// Which `import` form introduced a binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImportBindingKind {
+  /// `import Name from '…'`.
+  Default,
+  /// `import { name } from '…'`.
+  Named,
+  /// `import * as Name from '…'`.
+  Namespace,
+}
+
+/// An `import` declaration. Imports bind in both namespaces (ADR-0023).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ImportItem {
+  /// The item's ID.
+  pub id: ItemId,
+  /// The local bindings, in source order (empty for a side-effect import).
+  pub bindings: Vec<ImportBinding>,
+  /// The module specifier text, decoded, e.g. `./a.tg`.
+  pub source: Option<String>,
+}
+
+/// A `struct` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StructItem {
+  /// The item's ID.
+  pub id: ItemId,
+  /// The struct name.
+  pub name: String,
+  /// Whether declared `export`.
+  pub exported: bool,
+  /// Generic parameter names.
+  pub generic_params: Vec<String>,
+  /// Fields, in declaration order; a bare field type (newtype) has no name.
+  pub fields: Vec<TypeField>,
+}
+
+/// An `enum` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EnumItem {
+  /// The item's ID.
+  pub id: ItemId,
+  /// The enum name.
+  pub name: String,
+  /// Whether declared `export`.
+  pub exported: bool,
+  /// Generic parameter names.
+  pub generic_params: Vec<String>,
+  /// Variants, in declaration order.
+  pub variants: Vec<EnumVariant>,
+}
+
+/// One enum variant.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EnumVariant {
+  /// The variant name.
+  pub name: String,
+  /// Fields, in declaration order; a bare field type has no name.
+  pub fields: Vec<TypeField>,
+}
+
+/// One named-or-bare field of a `struct` or enum variant.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TypeField {
+  /// The field name, if written (`x: Number`).
+  pub name: Option<String>,
+  /// The field's type, in the owning arena.
+  pub ty: TypeId,
+}
+
+/// A `type` alias declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TypeAliasItem {
+  /// The item's ID.
+  pub id: ItemId,
+  /// The alias name.
+  pub name: String,
+  /// Whether declared `export`.
+  pub exported: bool,
+  /// Generic parameter names.
+  pub generic_params: Vec<String>,
+  /// The aliased type, in the item tree's type arena.
+  pub ty: TypeId,
 }
 
 /// An item outside the lowered subset.
@@ -111,18 +277,88 @@ pub struct UnsupportedItem {
   pub id: ItemId,
   /// What kind of item it is, e.g. `struct declarations`.
   pub kind: String,
-  /// The item's CST range.
-  pub range: TextRange,
 }
 
-/// A module's items and names, without bodies.
+/// A module's items and names, without bodies and without any CST positions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ModuleItemTree {
   /// Every item in source order.
   pub items: Vec<Item>,
+  /// The module's type arena; item signatures reference it by [`TypeId`].
+  pub types: Vec<Type>,
+}
+
+impl ModuleItemTree {
+  /// The type with this ID.
+  ///
+  /// # Panics
+  ///
+  /// If `id` was not minted by this tree's lowering.
+  #[must_use]
+  pub fn ty(&self, id: TypeId) -> &Type {
+    &self.types[id_index(id.0)]
+  }
+}
+
+/// A module item tree plus its source map: the full result of lowering a
+/// module's items.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ModuleItemTreeWithSourceMap {
+  /// The position-free item tree.
+  pub tree: ModuleItemTree,
+  /// Every CST position the tree was lowered from.
+  pub source_map: ModuleItemTreeSourceMap,
+}
+
+/// All CST positions for a module's items, parallel to the item tree.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ModuleItemTreeSourceMap {
   /// `togi/unsupported` diagnostics for items (and `fn` headers) outside the
   /// subset, in source order.
   pub diagnostics: Vec<Diagnostic>,
+  /// Per-item positions, parallel to [`ModuleItemTree::items`].
+  pub items: Vec<ItemSourceMap>,
+  /// CST ranges of the item tree's type arena, parallel to
+  /// [`ModuleItemTree::types`]. A reference type's range is its first name
+  /// token, which is where unresolved-type diagnostics point.
+  pub type_ranges: Vec<TextRange>,
+}
+
+impl ModuleItemTreeSourceMap {
+  /// The positions of the item with this ID.
+  ///
+  /// # Panics
+  ///
+  /// If `id` was not minted by this tree's lowering.
+  #[must_use]
+  pub fn item(&self, id: ItemId) -> &ItemSourceMap {
+    &self.items[id.index()]
+  }
+
+  /// The CST range of the type with this ID.
+  ///
+  /// # Panics
+  ///
+  /// If `id` was not minted by this tree's lowering.
+  #[must_use]
+  pub fn type_range(&self, id: TypeId) -> TextRange {
+    self.type_ranges[id_index(id.0)]
+  }
+}
+
+/// The CST positions of one item.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct ItemSourceMap {
+  /// The whole declaration's range.
+  pub range: TextRange,
+  /// The declared name token's range (`fn`/`struct`/`enum`/`type` items).
+  pub name: Option<TextRange>,
+  /// Parameter name ranges, parallel to the item's parameters.
+  pub params: Vec<TextRange>,
+  /// Generic parameter name ranges, parallel to the item's generic params.
+  pub generic_params: Vec<TextRange>,
+  /// Imported local-name ranges, parallel to the item's import bindings.
+  pub imports: Vec<TextRange>,
 }
 
 /// A module's exported names. For this ticket: exported `fn` names only;
@@ -133,23 +369,72 @@ pub struct ModuleExports {
   pub names: Vec<String>,
 }
 
-/// One function parameter. (Types are lowered by later tickets; the tracer
-/// subset keeps only the name.)
+/// One function or closure parameter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Param {
   /// The parameter name.
   pub name: String,
-  /// The name token's CST range, for source maps.
-  pub range: TextRange,
+  /// Whether declared `mut` (parameters cannot be in `fn(…)` form; the
+  /// flag is kept so every binder looks the same to resolution).
+  pub mutable: bool,
+  /// The `: Type` annotation, if any, in the owning arena.
+  pub ty: Option<TypeId>,
 }
 
-/// A lowered function or top-level statement body: statements plus an
-/// optional tail expression (the block's last expression, or the `= expr`
-/// body), over shared expression and pattern arenas.
+/// A lowered type. Only lowered far enough to resolve names: composite
+/// forms keep their structure so every referenced name is checked, but
+/// nothing here is type-checked.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Type {
+  /// `Number`, `Array<String>`, `THREE.Mesh`: a dotted name path (first
+  /// segment is the name that resolution checks) with type arguments.
+  Reference {
+    /// Name path segments, e.g. `["THREE", "Mesh"]`.
+    names: Vec<String>,
+    /// Type arguments, in the owning arena.
+    args: Vec<TypeId>,
+  },
+  /// `(A, B)` (the unit type `()` is the empty tuple).
+  Tuple(Vec<TypeId>),
+  /// `{ name: String, … }`.
+  Record(Vec<TypeField>),
+  /// A literal type, exactly as written (`'left'`, `200`, `true`).
+  Literal(String),
+  /// `fn(A) -> B`.
+  Function {
+    /// Parameter types, in the owning arena.
+    params: Vec<TypeId>,
+    /// Return type, in the owning arena.
+    ret: Option<TypeId>,
+  },
+  /// `A | B`.
+  Union(Vec<TypeId>),
+  /// `T where predicate`: the inner type is kept (so its names resolve);
+  /// the predicate is not lowered and refinement types are out of scope.
+  Refined(TypeId),
+  /// A type outside the lowered subset; see the source map's diagnostics.
+  Unsupported {
+    /// What kind of type it is, e.g. `refinement types`.
+    message: String,
+  },
+}
+
+/// A lowered function or top-level statement body.
+///
+/// Statements plus an optional tail expression (the block's last
+/// expression, or the `= expr` body), over shared expression, pattern and
+/// type arenas. Position-free: every CST range for this body lives in
+/// [`BodySourceMap`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Body {
-  /// Parameters (empty for top-level statements).
+  /// Parameters (empty for top-level statements). Their annotations index
+  /// this body's type arena (re-lowered from the signature; see lowering).
   pub params: Vec<Param>,
+  /// Generic parameter names of the owning `fn`, which bind type names in
+  /// annotations inside the body.
+  pub generic_params: Vec<String>,
+  /// The `->` return type, if any, in this body's type arena.
+  pub return_type: Option<TypeId>,
   /// Statements before the tail, in order.
   pub statements: Vec<Statement>,
   /// The body's result expression, if any.
@@ -158,10 +443,8 @@ pub struct Body {
   pub exprs: Vec<Expr>,
   /// Pattern arena; [`PatternId`] indexes it.
   pub patterns: Vec<Pattern>,
-  /// `togi/unsupported` diagnostics found while lowering this body.
-  pub diagnostics: Vec<Diagnostic>,
-  expr_ranges: Vec<TextRange>,
-  pattern_ranges: Vec<TextRange>,
+  /// Type arena; [`TypeId`] indexes it.
+  pub types: Vec<Type>,
 }
 
 impl Body {
@@ -170,13 +453,13 @@ impl Body {
   pub const fn empty(params: Vec<Param>) -> Self {
     Self {
       params,
+      generic_params: Vec::new(),
+      return_type: None,
       statements: Vec::new(),
       tail: None,
       exprs: Vec::new(),
       patterns: Vec::new(),
-      diagnostics: Vec::new(),
-      expr_ranges: Vec::new(),
-      pattern_ranges: Vec::new(),
+      types: Vec::new(),
     }
   }
 
@@ -200,41 +483,113 @@ impl Body {
     &self.patterns[id_index(id.0)]
   }
 
-  /// The CST range of the expression with this ID (the side table).
+  /// The type with this ID.
   ///
   /// # Panics
   ///
-  /// If `id` was not minted by this body; IDs are only created by lowering.
+  /// If `id` was not minted by this body's lowering.
+  #[must_use]
+  pub fn ty(&self, id: TypeId) -> &Type {
+    &self.types[id_index(id.0)]
+  }
+}
+
+/// A body plus its source map: the full result of lowering one body.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BodyWithSourceMap {
+  /// The position-free body.
+  pub body: Body,
+  /// Every CST position the body was lowered from.
+  pub source_map: BodySourceMap,
+}
+
+/// All CST positions for one body, parallel to its arenas.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct BodySourceMap {
+  /// `togi/unsupported` diagnostics found while lowering this body.
+  pub diagnostics: Vec<Diagnostic>,
+  /// CST ranges of the expression arena, parallel to [`Body::exprs`].
+  pub expr_ranges: Vec<TextRange>,
+  /// CST ranges of the pattern arena, parallel to [`Body::patterns`].
+  pub pattern_ranges: Vec<TextRange>,
+  /// CST ranges of the type arena, parallel to [`Body::types`]. A reference
+  /// type's range is its first name token.
+  pub type_ranges: Vec<TextRange>,
+  /// Parameter name ranges, parallel to [`Body::params`].
+  pub param_ranges: Vec<TextRange>,
+  /// Generic parameter name ranges, parallel to [`Body::generic_params`].
+  pub generic_param_ranges: Vec<TextRange>,
+  /// Closure parameter name ranges, parallel to [`Body::exprs`] (empty for
+  /// every non-closure expression, parallel to that closure's parameters).
+  pub closure_param_ranges: Vec<Vec<TextRange>>,
+}
+
+impl BodySourceMap {
+  /// The CST range of the expression with this ID.
+  ///
+  /// # Panics
+  ///
+  /// If `id` was not minted by this body's lowering.
   #[must_use]
   pub fn expr_range(&self, id: ExprId) -> TextRange {
     self.expr_ranges[id_index(id.0)]
   }
 
-  /// The CST range of the pattern with this ID (the side table).
+  /// The CST range of the pattern with this ID.
   ///
   /// # Panics
   ///
-  /// If `id` was not minted by this body; IDs are only created by lowering.
+  /// If `id` was not minted by this body's lowering.
   #[must_use]
   pub fn pattern_range(&self, id: PatternId) -> TextRange {
     self.pattern_ranges[id_index(id.0)]
   }
+
+  /// The CST range of the type with this ID.
+  ///
+  /// # Panics
+  ///
+  /// If `id` was not minted by this body's lowering.
+  #[must_use]
+  pub fn type_range(&self, id: TypeId) -> TextRange {
+    self.type_ranges[id_index(id.0)]
+  }
+
+  /// The CST range of the `index`-th parameter of the body.
+  ///
+  /// # Panics
+  ///
+  /// If `index` is out of range for this body's parameters.
+  #[must_use]
+  pub fn param_range(&self, index: usize) -> TextRange {
+    self.param_ranges[index]
+  }
 }
 
-/// A statement inside a body.
+/// A statement inside a body (or a block).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Statement {
-  /// `let pattern = init`.
+  /// `let pattern: Type = init`.
   Let {
     /// The bound pattern.
     pattern: PatternId,
     /// The initializer expression.
     init: ExprId,
+    /// The `: Type` annotation, if any, in the body's type arena.
+    ty: Option<TypeId>,
+  },
+  /// `target = value`. The target reuses the expression arena; resolution
+  /// decides whether it may be assigned to.
+  Assign {
+    /// The target expression (a name, member or index expression).
+    target: ExprId,
+    /// The assigned value.
+    value: ExprId,
   },
   /// An expression evaluated for its side effects.
   Expr(ExprId),
   /// A statement outside the lowered subset; the diagnostic is in
-  /// [`Body::diagnostics`].
+  /// [`BodySourceMap::diagnostics`].
   Unsupported {
     /// What kind of statement it is, e.g. `for statements`.
     message: String,
@@ -254,7 +609,7 @@ pub enum Pattern {
   /// `_`.
   Wildcard,
   /// A pattern outside the lowered subset; the diagnostic is in
-  /// [`Body::diagnostics`].
+  /// [`BodySourceMap::diagnostics`].
   Unsupported {
     /// What kind of pattern it is, e.g. `tuple patterns`.
     message: String,
@@ -285,13 +640,48 @@ pub enum Expr {
     /// The argument expressions, in order.
     args: Vec<ExprId>,
   },
+  /// `fn(params) -> Type = expr` / `fn(params) { … }`. The body is an
+  /// expression in the same arena: the tail expression for an `= expr`
+  /// closure, a [`Expr::Block`] for a block closure.
+  Closure {
+    /// Parameters, in order. Their annotations index the body's type arena.
+    params: Vec<Param>,
+    /// The `->` return type, if any.
+    return_type: Option<TypeId>,
+    /// The closure body expression.
+    body: ExprId,
+  },
+  /// `{ statements; tail }` as an expression (a closure's block body for
+  /// now; bare blocks are not yet expressions in the grammar subset
+  /// lowered here).
+  Block {
+    /// Statements before the tail, in order.
+    statements: Vec<Statement>,
+    /// The block's result expression, if any.
+    tail: Option<ExprId>,
+  },
   /// An expression outside the lowered subset; the diagnostic is in
-  /// [`Body::diagnostics`]. Emission is blocked while one exists anywhere in
-  /// the module, so this node never reaches JavaScript output.
+  /// [`BodySourceMap::diagnostics`]. Emission is blocked while one exists
+  /// anywhere in the module, so this node never reaches JavaScript output.
   Unsupported {
     /// What kind of expression it is, e.g. `if expressions`.
     message: String,
   },
+}
+
+/// The diagnostics of resolving one module: duplicate items and unresolved
+/// type names in signatures and type declarations.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ModuleResolution {
+  /// Resolution diagnostics, in source order.
+  pub diagnostics: Vec<Diagnostic>,
+}
+
+/// The diagnostics of resolving one body.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ResolvedBody {
+  /// Resolution diagnostics, in source order.
+  pub diagnostics: Vec<Diagnostic>,
 }
 
 fn id_index(id: u32) -> usize {

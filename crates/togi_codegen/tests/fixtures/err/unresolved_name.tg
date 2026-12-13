@@ -1,0 +1,5 @@
+fn greet(message) {
+  console.log(mesage)
+}
+
+greet('hi')

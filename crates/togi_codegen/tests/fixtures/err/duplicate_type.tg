@@ -1,0 +1,3 @@
+struct Point(x: Number)
+
+struct Point(y: Number)
