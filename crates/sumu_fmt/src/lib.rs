@@ -169,6 +169,8 @@ struct Tok {
   in_jsx_attr_init: bool,
   in_jsx_namespace: bool,
   in_template: bool,
+  in_template_element: bool,
+  in_single_line_template: bool,
   in_pipe_closure: bool,
   enclosing_pair: Option<usize>,
 }
@@ -285,6 +287,38 @@ fn bracket_depths(raw: &[TogiSyntaxToken]) -> Vec<usize> {
   depths
 }
 
+/// Template membership of a token, per enclosing template (nearest
+/// first): a token is inside a template *element* when a
+/// `TogiTemplateElement` ancestor is consumed by the
+/// `TogiTemplateExpression` above it. The head token itself belongs to
+/// no element. The second result records whether any such enclosing
+/// template is single-line (its head is a `TOGI_STRING_HEAD`, backtick
+/// heads included): a line break anywhere inside its elements — between
+/// the head's `{` and the tail's `}` — terminates the string, so no
+/// break may ever be generated there.
+fn template_membership(token: &TogiSyntaxToken) -> (bool, bool) {
+  let mut in_element = false;
+  let mut in_single = false;
+  let mut seen_element = false;
+  for node in token.ancestors() {
+    match node.kind() {
+      TogiSyntaxKind::TOGI_TEMPLATE_ELEMENT => seen_element = true,
+      TogiSyntaxKind::TOGI_TEMPLATE_EXPRESSION if seen_element => {
+        in_element = true;
+        seen_element = false;
+        if node
+          .first_token()
+          .is_some_and(|first| first.kind() == TogiSyntaxKind::TOGI_STRING_HEAD)
+        {
+          in_single = true;
+        }
+      },
+      _ => {},
+    }
+  }
+  (in_element, in_single)
+}
+
 fn collect_tokens(root: &TogiSyntaxNode) -> (Vec<Tok>, Vec<Comment>, HashMap<usize, usize>) {
   let mut raw: Vec<TogiSyntaxToken> = Vec::new();
   collect_raw_tokens(root, &mut raw);
@@ -318,6 +352,7 @@ fn collect_tokens(root: &TogiSyntaxNode) -> (Vec<Tok>, Vec<Comment>, HashMap<usi
     let parent_node = token.parent();
     let parent = parent_node.as_ref().map(TogiSyntaxNode::kind);
     let ancestors: Vec<TogiSyntaxKind> = token.ancestors().map(|node| node.kind()).collect();
+    let (in_template_element, in_single_line_template) = template_membership(token);
     let (leading_comments, leading_newlines, leading_tail_newlines) =
       extract_comments!(token.leading_trivia().pieces());
     let (trailing_comments, _, _) = extract_comments!(token.trailing_trivia().pieces());
@@ -377,6 +412,8 @@ fn collect_tokens(root: &TogiSyntaxNode) -> (Vec<Tok>, Vec<Comment>, HashMap<usi
       in_jsx_attr_init: contains(&[TogiSyntaxKind::TOGI_JSX_ATTRIBUTE_INITIALIZER_CLAUSE]),
       in_jsx_namespace: contains(&[TogiSyntaxKind::TOGI_JSX_NAMESPACE_NAME]),
       in_template: contains(&[TogiSyntaxKind::TOGI_TEMPLATE_EXPRESSION]),
+      in_template_element,
+      in_single_line_template,
       in_pipe_closure: contains(&[TogiSyntaxKind::TOGI_PIPE_CLOSURE_EXPRESSION]),
       enclosing_pair: None,
     });
@@ -1014,6 +1051,20 @@ fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &HashMap<usize, 
         has_line_comment || (!empty && (orig_multi || has_multi_token || child_multi || too_long)),
       PairCategory::Single => !empty && single_force,
     };
+    // Pairs inside a template interpolation never break by width or by a
+    // child's breaks: their width measurement starts at the enclosing
+    // statement boundary and so counts preceding string text, and a break
+    // inside a single-line interpolation would terminate the string (and
+    // not round-trip). Inside a multi-line template only the original
+    // layout (an original line break, or a line comment) may keep a pair
+    // multiline. Commas inside interpolations are preserved as written.
+    let multiline = if toks[open].in_single_line_template {
+      false
+    } else if toks[open].in_template_element {
+      !empty && (orig_multi || has_line_comment)
+    } else {
+      multiline
+    };
     pairs[pair_index].multiline = multiline;
     // Comma handling.
     let top_commas = pairs[pair_index].top_commas.clone();
@@ -1039,6 +1090,10 @@ fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &HashMap<usize, 
         let last = *top_commas.last().expect("non-empty checked");
         pairs[pair_index].drop_commas.push(last);
       }
+    }
+    if toks[open].in_template_element {
+      pairs[pair_index].drop_commas.clear();
+      pairs[pair_index].insert_trailing_comma = false;
     }
   }
 }
@@ -1206,6 +1261,42 @@ impl<'a> Formatter<'a> {
     flat_len(&self.toks, from, end)
   }
 
+  /// Break decision inside template interpolations. A chunk token
+  /// (`}…` middle/tail) must hug the expression before it, and no break
+  /// may be generated inside a single-line interpolation at all — a
+  /// newline there terminates the string and the output would not
+  /// re-parse. Inside a multi-line template's interpolation only breaks
+  /// present in the source (and breaks forced by a line comment) are
+  /// preserved; width-driven and pair-driven breaks are suppressed
+  /// because their column/width accounting counts string text as code.
+  const fn template_break(&self, tok: &Tok) -> Option<Break> {
+    let is_template_chunk = matches!(
+      tok.kind,
+      TogiSyntaxKind::TOGI_STRING_MIDDLE
+        | TogiSyntaxKind::TOGI_STRING_TAIL
+        | TogiSyntaxKind::TOGI_MULTILINE_STRING_MIDDLE
+        | TogiSyntaxKind::TOGI_MULTILINE_STRING_TAIL
+    );
+    if tok.in_single_line_template {
+      return Some(Break::Inline);
+    }
+    if is_template_chunk {
+      return Some(if self.force_break {
+        Break::Continuation(self.continuation_level())
+      } else {
+        Break::Inline
+      });
+    }
+    if tok.in_template_element {
+      return Some(if self.force_break || tok.leading_newlines > 0 {
+        Break::Continuation(self.continuation_level())
+      } else {
+        Break::Inline
+      });
+    }
+    None
+  }
+
   fn decide_break(&self, index: usize) -> Break {
     if index == 0 {
       return Break::Inline;
@@ -1214,6 +1305,9 @@ impl<'a> Formatter<'a> {
     let prev = &self.toks[index - 1];
     if tok.kind == TogiSyntaxKind::ELSE_KW {
       return Break::Inline;
+    }
+    if let Some(brk) = self.template_break(tok) {
+      return brk;
     }
     // Closing bracket of a multiline pair goes on its own line.
     if let Some(&pair_index) = self.close_to_pair.get(&index) {
@@ -1309,7 +1403,12 @@ impl<'a> Formatter<'a> {
     ) && !tok.in_type
       && !matches!(
         tok.parent,
-        Some(TogiSyntaxKind::TOGI_AWAIT_EXPRESSION | TogiSyntaxKind::TOGI_TRY_EXPRESSION)
+        Some(
+          TogiSyntaxKind::TOGI_AWAIT_EXPRESSION
+            | TogiSyntaxKind::TOGI_TRY_EXPRESSION
+            // A JSX tag name (`THREE.Mesh`) is one name, not a chain.
+            | TogiSyntaxKind::TOGI_JSX_MEMBER_NAME
+        )
       );
     let is_binary_only = tok.is_binary_op
       && matches!(
