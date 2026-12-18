@@ -462,6 +462,7 @@ fn build_emits_strict_clean_dts() {
   );
   let output = Command::new(&tsc)
     .args([
+      "--ignoreConfig",
       "--noEmit",
       "--strict",
       "--target",
@@ -476,7 +477,8 @@ fn build_emits_strict_clean_dts() {
     .unwrap();
   assert!(
     output.status.success(),
-    "tsc must accept the emitted declarations:\n{}",
+    "tsc must accept the emitted declarations:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&output.stdout),
     String::from_utf8_lossy(&output.stderr)
   );
 }
