@@ -459,6 +459,19 @@ impl Type {
     Self::nominal(DeclKey::core("Result"), vec![ok, err])
   }
 
+  /// `Jsx`: a JSX element or fragment (ADR-0018), the element type of
+  /// the configured JSX runtime.
+  #[must_use]
+  pub fn jsx() -> Self {
+    Self::nominal(DeclKey::core("Jsx"), Vec::new())
+  }
+
+  /// Whether this is the built-in `Jsx` type.
+  #[must_use]
+  pub fn is_jsx(&self) -> bool {
+    matches!(self.data(), TypeData::Nominal { decl, .. } if decl.module == "core" && decl.name == "Jsx")
+  }
+
   /// A generic parameter application.
   #[must_use]
   pub fn param(owner: impl Into<String>, index: u32, name: impl Into<String>) -> Self {

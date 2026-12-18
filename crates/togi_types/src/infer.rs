@@ -977,6 +977,21 @@ fn walk_expr(
           },
         }
       },
+    Expr::Jsx {
+      tag,
+      attributes,
+      children,
+    } => {
+      if let togi_hir::JsxTag::Component(tag_expr) = tag {
+        walk_expr(body, *tag_expr, bound, targets, edges, depth + 1);
+      }
+      for attribute in attributes {
+        walk_expr(body, attribute.value(), bound, targets, edges, depth + 1);
+      }
+      for child in children {
+        walk_expr(body, *child, bound, targets, edges, depth + 1);
+      }
+    },
     Expr::Array(elems) | Expr::Tuple(elems) =>
       for elem in elems {
         walk_expr(body, *elem, bound, targets, edges, depth + 1);
@@ -4450,6 +4465,25 @@ impl<'a> Checker<'a> {
           expected,
         );
         (ty, true)
+      },
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        // A JSX element/fragment is a `Jsx` (ADR-0018); its tag,
+        // attribute and child expressions are checked normally so their
+        // effects (e.g. `Js`/`Log`) propagate.
+        if let togi_hir::JsxTag::Component(tag_expr) = tag {
+          self.infer(*tag_expr, None);
+        }
+        for attribute in attributes {
+          self.infer(attribute.value(), None);
+        }
+        for child in children {
+          self.infer(*child, None);
+        }
+        (Type::jsx(), false)
       },
       Expr::Block { statements, tail } => self.infer_block(statements, *tail, expected),
       // The simple shapes above are handled by `infer_simple`;

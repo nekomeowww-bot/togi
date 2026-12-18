@@ -302,6 +302,88 @@ fn build_single_file_resolves_imports() {
   );
 }
 
+#[test]
+fn build_tgx_single_file_and_package() {
+  let view = "\
+export struct Props { title: String, count: Int }
+
+export fn Badge({ title, count }: Props) -> Jsx {
+  <div className=\"badge\">
+    <h1>{title}</h1>
+    <span>{count}</span>
+  </div>
+}
+";
+  // Single file: `<stem>.js`, `<stem>.js.map` and `<stem>.d.ts` beside it.
+  let dir = root("tgx-single");
+  write(&dir, "view.tgx", view);
+  let (status, _stdout, stderr) = run(&dir, "view.tgx");
+  assert_eq!(status, 0, "single .tgx build failed: {stderr}");
+  let js = fs::read_to_string(dir.join("view.js")).unwrap();
+  assert!(
+    js.contains("import { jsx as _jsx, jsxs as _jsxs } from 'react/jsx-runtime';"),
+    "the emitted module imports the automatic runtime:\n{js}"
+  );
+  assert!(
+    dir.join("view.js.map").is_file(),
+    "the source map is written"
+  );
+  let dts = fs::read_to_string(dir.join("view.d.ts")).unwrap();
+  assert!(
+    dts.contains("export function Badge(arg0: Props): unknown;"),
+    "the declaration renders Jsx self-contained:\n{dts}"
+  );
+  if let Some(tsc) = find_tsc() {
+    write(
+      &dir,
+      "consumer.ts",
+      "import { Badge } from './view.js'\n\
+       import type { Props } from './view.js'\n\
+       const props: Props = { title: 'Hi', count: 3 }\n\
+       const element = Badge(props)\n\
+       void element\n",
+    );
+    let output = Command::new(&tsc)
+      .args(["--ignoreConfig", "--noEmit", "--strict"])
+      .arg(dir.join("consumer.ts"))
+      .output()
+      .unwrap();
+    assert!(
+      output.status.success(),
+      "tsc must accept the .tgx declarations with no React types:\n{}",
+      String::from_utf8_lossy(&output.stderr)
+    );
+  }
+
+  // Package: `src/*.tgx` builds into `dist/` the same way.
+  let dir = root("tgx-pkg");
+  write(&dir, "src/view.tgx", view);
+  write(
+    &dir,
+    "src/main.tg",
+    "import { Badge, Props } from './view.tgx'\n\nconsole.log(Badge(Props { title: 'Hi', count: 3 }))\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "package build failed: {stderr}");
+  for stale in [
+    "view.js",
+    "view.js.map",
+    "view.d.ts",
+    "main.js",
+    "main.d.ts",
+  ] {
+    assert!(
+      dir.join("dist").join(stale).is_file(),
+      "dist/{stale} written"
+    );
+  }
+  let main_js = fs::read_to_string(dir.join("dist/main.js")).unwrap();
+  assert!(
+    main_js.contains("from './view.js'"),
+    "the .tgx specifier is rewritten to .js:\n{main_js}"
+  );
+}
+
 /// Locates a TypeScript compiler: `$TOGI_TEST_TSC`, `tsc` on `PATH`, or
 /// the workspace's installed `node_modules/.bin/tsc`. `None` skips the
 /// strict-check test below (the toolchain is not installed here).

@@ -1291,6 +1291,47 @@ pub enum HandlerClause {
   },
 }
 
+/// The tag of a JSX element: an HTML/intrinsic name kept as a string, a
+/// component reference (a `PascalCase` name or a member chain such as
+/// `UI.Card`) lowered as an ordinary value expression, or a fragment.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum JsxTag {
+  /// `<div>`, `<my-element>`, `<svg:path>`: the tag name as written.
+  Intrinsic(String),
+  /// `<Badge>`, `<UI.Card>`: the tag expression (a name or member chain).
+  Component(ExprId),
+  /// `<>…</>`.
+  Fragment,
+}
+
+/// One attribute of a JSX element.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum JsxAttribute {
+  /// `name=value` (a shorthand boolean lowers to `true`).
+  Field {
+    /// The attribute name as written (decoded).
+    key: String,
+    /// The attribute value expression.
+    value: ExprId,
+  },
+  /// `{...expr}`.
+  Spread(
+    /// The spread argument expression.
+    ExprId,
+  ),
+}
+
+impl JsxAttribute {
+  /// The expression this attribute evaluates (its value, or its spread
+  /// argument).
+  #[must_use]
+  pub const fn value(&self) -> ExprId {
+    match self {
+      Self::Field { value, .. } | Self::Spread(value) => *value,
+    }
+  }
+}
+
 /// An expression in a body arena.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Expr {
@@ -1489,6 +1530,19 @@ pub enum Expr {
     expr: ExprId,
     /// The handler clauses, in order.
     clauses: Vec<HandlerClause>,
+  },
+  /// A JSX element or fragment (`.tgx` files only, ADR-0018): the tag,
+  /// the attributes in writing order, and the children (JSX text already
+  /// trimmed/collapsed per the standard JSX whitespace rules, `{expr}`
+  /// children and nested elements). Emission lowers it to a call of the
+  /// configured JSX runtime (`react/jsx-runtime` by default).
+  Jsx {
+    /// The element tag.
+    tag: JsxTag,
+    /// The attributes, in writing order.
+    attributes: Vec<JsxAttribute>,
+    /// The children, in writing order.
+    children: Vec<ExprId>,
   },
   /// `{ statements; tail }` as an expression: a closure/`fn` body, an
   /// `if`/`else` branch, a loop body, or an `unsafe` body.

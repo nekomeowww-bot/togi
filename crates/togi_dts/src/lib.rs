@@ -879,6 +879,15 @@ impl Ctx<'_> {
   /// A nominal application: `Option`/`Result` get their ADR-0015
   /// shapes, everything else is its (possibly imported) name.
   fn nominal(&self, decl: &DeclKey, args: &[Type]) -> String {
+    if decl.module == "core" && decl.name == "Jsx" {
+      // `Jsx` is the configured JSX runtime's element type (ADR-0018).
+      // Rendering it self-contained as `unknown` keeps the declaration
+      // file valid under `tsc --strict` with no React types installed
+      // (never `any`, like `Extern`), instead of naming a
+      // `JSX.Element` type that only exists when the consumer has the
+      // JSX runtime's own types.
+      return "unknown".to_owned();
+    }
     if decl.module == "core" && decl.name == "Option" {
       let inner = args.first().cloned().unwrap_or_else(Type::unknown);
       let mut parts = self.option_parts(&inner);
@@ -1182,6 +1191,21 @@ mod tests {
     assert!(dts.contains("j: [number, string]"), "{dts}");
     assert!(dts.contains("k: Array<Map<string, Set<number>>>"), "{dts}");
     assert!(!dts.contains("any"), "{dts}");
+  }
+
+  #[test]
+  fn emits_jsx_as_unknown() {
+    // `Jsx` (ADR-0018) renders self-contained: `unknown`, never `any`
+    // and never a `JSX.Element` name that needs React's types.
+    let dts = emit("export fn passthrough(element: Jsx) -> Jsx = element\n", &[
+    ])
+    .unwrap();
+    assert!(
+      dts.contains("export function passthrough(element: unknown): unknown;"),
+      "{dts}"
+    );
+    assert!(!dts.contains("any"), "{dts}");
+    assert!(!dts.contains("JSX"), "{dts}");
   }
 
   #[test]

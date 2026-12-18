@@ -123,6 +123,8 @@ use togi_hir::{
   ForIterable,
   IfCondition,
   Item,
+  JsxAttribute,
+  JsxTag,
   LiteralPattern,
   MatchArm,
   ModuleItemTreeSourceMap,
@@ -218,6 +220,9 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
     builder,
     temp_counter: 0,
     scopes: vec![seed_module_scope(&tree.tree, &all_user_names)],
+    jsx_helper: jsx_helper_name("_jsx", &all_user_names),
+    jsxs_helper: jsx_helper_name("_jsxs", &all_user_names),
+    fragment_helper: jsx_helper_name("_Fragment", &all_user_names),
     all_user_names,
     final_module_scope,
     package,
@@ -242,6 +247,9 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
     callee: None,
     handle_effects: BTreeMap::new(),
     operation_arities: BTreeMap::new(),
+    jsx_used: false,
+    jsxs_used: false,
+    fragment_used: false,
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
@@ -309,9 +317,13 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
     }
   }
 
-  // Cross-module method references become imports of the declaring
-  // module, placed ahead of the module's own statements.
+  // The JSX runtime import (only the helpers actually used) and
+  // cross-module method references become imports ahead of the
+  // module's own statements.
   let mut imports: Vec<Statement<'_>> = Vec::new();
+  if let Some(statement) = emitter.jsx_import_statement() {
+    imports.push(statement);
+  }
   for (module, names) in &emitter.method_imports {
     imports.push(emitter.method_import_statement(module, names));
   }
@@ -348,6 +360,23 @@ fn relative_method_specifier(from_path: &str, module: &str) -> String {
     spec
   } else {
     format!("./{spec}")
+  }
+}
+
+/// The local name for a JSX runtime helper: the conventional `_jsx` /
+/// `_jsxs` / `_Fragment` spelling, suffixed (`_jsx$1`, …) when a user
+/// name in this module already claims it.
+fn jsx_helper_name(preferred: &str, all_user_names: &BTreeSet<String>) -> String {
+  if !all_user_names.contains(preferred) {
+    return preferred.to_owned();
+  }
+  let mut suffix = 1_u32;
+  loop {
+    let candidate = format!("{preferred}${suffix}");
+    if !all_user_names.contains(&candidate) {
+      return candidate;
+    }
+    suffix += 1;
   }
 }
 
@@ -735,6 +764,18 @@ fn assigns_in_expr(body: &Body, id: ExprId, name: &str, depth: usize) -> bool {
     Expr::Record { fields } => fields
       .iter()
       .any(|f| assigns_in_expr(body, f.value(), name, depth + 1)),
+    Expr::Jsx {
+      tag,
+      attributes,
+      children,
+    } =>
+      matches!(tag, JsxTag::Component(component) if assigns_in_expr(body, *component, name, depth + 1))
+        || attributes
+          .iter()
+          .any(|a| assigns_in_expr(body, a.value(), name, depth + 1))
+        || children
+          .iter()
+          .any(|e| assigns_in_expr(body, *e, name, depth + 1)),
     Expr::Template { exprs, .. } => exprs
       .iter()
       .any(|e| assigns_in_expr(body, *e, name, depth + 1)),
@@ -875,6 +916,18 @@ fn expr_contains_await(body: &Body, id: ExprId, depth: usize) -> bool {
     Expr::Record { fields } => fields
       .iter()
       .any(|f| expr_contains_await(body, f.value(), depth + 1)),
+    Expr::Jsx {
+      tag,
+      attributes,
+      children,
+    } =>
+      matches!(tag, JsxTag::Component(component) if expr_contains_await(body, *component, depth + 1))
+        || attributes
+          .iter()
+          .any(|a| expr_contains_await(body, a.value(), depth + 1))
+        || children
+          .iter()
+          .any(|e| expr_contains_await(body, *e, depth + 1)),
     Expr::Template { exprs, .. } => exprs
       .iter()
       .any(|e| expr_contains_await(body, *e, depth + 1)),
@@ -981,6 +1034,10 @@ fn params_captured(
     || tail.is_some_and(|tail| expr_captures_param(body, tail, names, false, 0))
 }
 
+#[allow(
+  clippy::too_many_lines,
+  reason = "one arm per expression kind, each recursing into sub-expressions"
+)]
 fn expr_captures_param(
   body: &Body,
   id: ExprId,
@@ -1055,6 +1112,18 @@ fn expr_captures_param(
     Expr::Record { fields } => fields
       .iter()
       .any(|f| expr_captures_param(body, f.value(), names, in_closure, depth + 1)),
+    Expr::Jsx {
+      tag,
+      attributes,
+      children,
+    } =>
+      matches!(tag, JsxTag::Component(component) if expr_captures_param(body, *component, names, in_closure, depth + 1))
+        || attributes
+          .iter()
+          .any(|a| expr_captures_param(body, a.value(), names, in_closure, depth + 1))
+        || children
+          .iter()
+          .any(|e| expr_captures_param(body, *e, names, in_closure, depth + 1)),
     Expr::Template { exprs, .. } => exprs
       .iter()
       .any(|e| expr_captures_param(body, *e, names, in_closure, depth + 1)),
@@ -1203,6 +1272,18 @@ fn expr_escapes_enclosing_fn(body: &Body, id: ExprId, loop_depth: usize, depth: 
     Expr::Record { fields } => fields
       .iter()
       .any(|field| expr_escapes_enclosing_fn(body, field.value(), loop_depth, depth + 1)),
+    Expr::Jsx {
+      tag,
+      attributes,
+      children,
+    } =>
+      matches!(tag, JsxTag::Component(component) if expr_escapes_enclosing_fn(body, *component, loop_depth, depth + 1))
+        || attributes
+          .iter()
+          .any(|a| expr_escapes_enclosing_fn(body, a.value(), loop_depth, depth + 1))
+        || children
+          .iter()
+          .any(|e| expr_escapes_enclosing_fn(body, *e, loop_depth, depth + 1)),
     Expr::Template { exprs, .. } => exprs
       .iter()
       .any(|expr| expr_escapes_enclosing_fn(body, *expr, loop_depth, depth + 1)),
@@ -1515,6 +1596,17 @@ struct Emitter<'a> {
   /// value with no evidence in scope becomes a forwarding arrow
   /// over exactly these parameters plus `$h`.
   operation_arities: BTreeMap<u32, usize>,
+  /// Local names for the automatic JSX runtime helpers (`_jsx`,
+  /// `_jsxs`, `_Fragment` from `react/jsx-runtime`, ADR-0018), picked
+  /// to avoid every user-written name; the used flags record which
+  /// helpers this module actually emitted so the import names only
+  /// those.
+  jsx_helper: String,
+  jsxs_helper: String,
+  fragment_helper: String,
+  jsx_used: bool,
+  jsxs_used: bool,
+  fragment_used: bool,
   /// The self-tail-call plan of the function currently being lowered
   /// (see the module docs), if it qualifies for the `_tco` loop:
   /// tail-position self-calls then assign arguments to these
@@ -2738,6 +2830,43 @@ impl<'a> Emitter<'a> {
     )
   }
 
+  /// `import { jsx as _jsx, … } from 'react/jsx-runtime'`: the
+  /// automatic JSX runtime import (ADR-0018), naming only the helpers
+  /// this module's JSX actually used, or `None` when it used none.
+  fn jsx_import_statement(&self) -> Option<Statement<'a>> {
+    if !self.jsx_used && !self.jsxs_used && !self.fragment_used {
+      return None;
+    }
+    let span = Span::new(0, 0);
+    let mut specifiers = ArenaVec::new_in(&self.builder);
+    for (exported, local, used) in [
+      ("jsx", &self.jsx_helper, self.jsx_used),
+      ("jsxs", &self.jsxs_helper, self.jsxs_used),
+      ("Fragment", &self.fragment_helper, self.fragment_used),
+    ] {
+      if !used {
+        continue;
+      }
+      specifiers.push(ImportDeclarationSpecifier::new_import_specifier(
+        span,
+        self.module_export_name(span, exported),
+        self.binding_identifier(span, local),
+        ImportOrExportKind::Value,
+        &self.builder,
+      ));
+    }
+    let declaration = ModuleDeclaration::new_import_declaration(
+      span,
+      Some(specifiers),
+      self.source_literal(span, "react/jsx-runtime"),
+      None,
+      None,
+      ImportOrExportKind::Value,
+      &self.builder,
+    );
+    Some(Statement::from(declaration))
+  }
+
   /// `import { Type$name, … } from '<declaring module>'` for the
   /// cross-module methods this module references.
   fn method_import_statement(&self, module: &str, names: &BTreeSet<String>) -> Statement<'a> {
@@ -3155,6 +3284,10 @@ impl<'a> Emitter<'a> {
   /// value tail wherever it stands. `blocked` (inside a `handle`
   /// expression or a `.try`) and nested closures end the search —
   /// a call there is never the function's own tail.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per expression kind, each recursing into sub-expressions"
+  )]
   fn expr_contains_tco_call(
     &self,
     body: &Body,
@@ -3236,6 +3369,18 @@ impl<'a> Emitter<'a> {
       Expr::Record { fields } => fields
         .iter()
         .any(|f| self.expr_contains_tco_call(body, f.value(), ctx, false, blocked, depth + 1)),
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } =>
+        matches!(tag, JsxTag::Component(component) if self.expr_contains_tco_call(body, *component, ctx, false, blocked, depth + 1))
+          || attributes
+            .iter()
+            .any(|a| self.expr_contains_tco_call(body, a.value(), ctx, false, blocked, depth + 1))
+          || children
+            .iter()
+            .any(|e| self.expr_contains_tco_call(body, *e, ctx, false, blocked, depth + 1)),
       Expr::Template { exprs, .. } => exprs
         .iter()
         .any(|e| self.expr_contains_tco_call(body, *e, ctx, false, blocked, depth + 1)),
@@ -4001,6 +4146,18 @@ impl<'a> Emitter<'a> {
       Some(Expr::Record { fields }) => fields
         .iter()
         .any(|f| self.expr_binds_name(body, f.value(), name, depth + 1)),
+      Some(Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      }) =>
+        matches!(tag, JsxTag::Component(component) if self.expr_binds_name(body, *component, name, depth + 1))
+          || attributes
+            .iter()
+            .any(|a| self.expr_binds_name(body, a.value(), name, depth + 1))
+          || children
+            .iter()
+            .any(|e| self.expr_binds_name(body, *e, name, depth + 1)),
       Some(Expr::Template { exprs, .. }) => exprs
         .iter()
         .any(|e| self.expr_binds_name(body, *e, name, depth + 1)),
@@ -5039,6 +5196,10 @@ impl<'a> Emitter<'a> {
 
   /// Whether `id` contains an `==`/`!=` on an operand mentioning one
   /// of `names` (see `guard_bind_paths`).
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per expression kind, each recursing into sub-expressions"
+  )]
   fn guard_equality_on(body: &Body, id: ExprId, names: &[String], depth: usize) -> bool {
     if depth > 512 {
       return false;
@@ -5106,6 +5267,19 @@ impl<'a> Emitter<'a> {
       Expr::Record { fields } => fields
         .iter()
         .any(|f| Self::guard_equality_on(body, f.value(), names, depth + 1)),
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        matches!(tag, JsxTag::Component(component) if Self::guard_equality_on(body, component, names, depth + 1))
+          || attributes
+            .iter()
+            .any(|a| Self::guard_equality_on(body, a.value(), names, depth + 1))
+          || children
+            .iter()
+            .any(|e| Self::guard_equality_on(body, *e, names, depth + 1))
+      },
       Expr::Template { exprs, .. } => exprs
         .iter()
         .any(|e| Self::guard_equality_on(body, *e, names, depth + 1)),
@@ -5141,6 +5315,10 @@ impl<'a> Emitter<'a> {
   }
 
   /// Whether `id` mentions any of `names` as a bare name.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per expression kind, each recursing into sub-expressions"
+  )]
   fn expr_mentions(body: &Body, id: ExprId, names: &[String], depth: usize) -> bool {
     if depth > 512 {
       return false;
@@ -5203,6 +5381,19 @@ impl<'a> Emitter<'a> {
       Expr::Record { fields } => fields
         .iter()
         .any(|f| Self::expr_mentions(body, f.value(), names, depth + 1)),
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        matches!(tag, JsxTag::Component(component) if Self::expr_mentions(body, *component, names, depth + 1))
+          || attributes
+            .iter()
+            .any(|a| Self::expr_mentions(body, a.value(), names, depth + 1))
+          || children
+            .iter()
+            .any(|e| Self::expr_mentions(body, *e, names, depth + 1))
+      },
       Expr::Template { exprs, .. } => exprs
         .iter()
         .any(|e| Self::expr_mentions(body, *e, names, depth + 1)),
@@ -6077,6 +6268,16 @@ impl<'a> Emitter<'a> {
       Some(Expr::Record { fields }) => fields
         .iter()
         .all(|f| self.is_pure(body, f.value(), depth + 1)),
+      Some(Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      }) =>
+        matches!(tag, JsxTag::Component(component) if self.is_pure(body, *component, depth + 1))
+          && attributes
+            .iter()
+            .all(|a| self.is_pure(body, a.value(), depth + 1))
+          && children.iter().all(|e| self.is_pure(body, *e, depth + 1)),
       Some(Expr::Template { exprs, .. }) => exprs.iter().all(|e| self.is_pure(body, *e, depth + 1)),
       Some(Expr::Pipe { left, right }) =>
         self.is_pure(body, *left, depth + 1) && self.is_pure(body, *right, depth + 1),
@@ -7878,6 +8079,131 @@ impl<'a> Emitter<'a> {
       properties.push(ObjectPropertyKind::ObjectProperty(property));
     }
     Expression::new_object_expression(span, properties, &self.builder)
+  }
+
+  /// A JSX element/fragment as a call of the standard automatic JSX
+  /// runtime (ADR-0018): `_jsx(tag, props)` / `_jsxs(tag, props)` with
+  /// `key` as the third argument, `children` inside props (a single
+  /// child directly, two or more as an array — which selects `jsxs`).
+  /// No custom helper is invented: the runtime is `react/jsx-runtime`.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one function builds the tag, props (incl. key/children) and the runtime call"
+  )]
+  fn lower_jsx_expr(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    id: ExprId,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let span = span_of(map.expr_range(id));
+    let Expr::Jsx {
+      tag,
+      attributes,
+      children,
+    } = body.expr(id).clone()
+    else {
+      return Expression::new_null_literal(span, &self.builder);
+    };
+    let tag_expr = match &tag {
+      JsxTag::Intrinsic(name) =>
+        Expression::new_string_literal(span, self.alloc(name), None, &self.builder),
+      JsxTag::Component(component) => self.lower_expr(body, map, *component, sink),
+      JsxTag::Fragment => {
+        self.fragment_used = true;
+        self.ident_expr(span, &self.fragment_helper.clone())
+      },
+    };
+    let mut properties = ArenaVec::new_in(&self.builder);
+    let mut key_expr: Option<Expression<'a>> = None;
+    for attribute in &attributes {
+      match attribute {
+        JsxAttribute::Spread(value_id) => {
+          let attr_span = span_of(map.expr_range(*value_id));
+          let value = self.lower_expr(body, map, *value_id, sink);
+          properties.push(ObjectPropertyKind::SpreadProperty(SpreadElement::boxed(
+            attr_span,
+            value,
+            &self.builder,
+          )));
+        },
+        JsxAttribute::Field {
+          key,
+          value: value_id,
+        } => {
+          let attr_span = span_of(map.expr_range(*value_id));
+          let value = self.lower_expr(body, map, *value_id, sink);
+          if key == "key" {
+            // The automatic runtime convention: `key` is the third
+            // argument, never a prop. A later `key` wins, as in props.
+            key_expr = Some(value);
+            continue;
+          }
+          let property_key = if is_valid_ident(key) {
+            PropertyKey::new_static_identifier(attr_span, self.ident(key), &self.builder)
+          } else {
+            PropertyKey::new_static_string_literal(attr_span, self.alloc(key), None, &self.builder)
+          };
+          properties.push(ObjectPropertyKind::ObjectProperty(
+            oxc_ast::ast::ObjectProperty::boxed(
+              attr_span,
+              property_key,
+              value,
+              false,
+              &self.builder,
+            ),
+          ));
+        },
+      }
+    }
+    if children.len() == 1 {
+      let child = children[0];
+      let child_span = span_of(map.expr_range(child));
+      let value = self.lower_expr(body, map, child, sink);
+      properties.push(ObjectPropertyKind::ObjectProperty(
+        oxc_ast::ast::ObjectProperty::boxed(
+          child_span,
+          PropertyKey::new_static_identifier(child_span, self.ident("children"), &self.builder),
+          value,
+          false,
+          &self.builder,
+        ),
+      ));
+    } else if children.len() > 1 {
+      let mut elements = ArenaVec::new_in(&self.builder);
+      let mut first_span = span;
+      for (index, child) in children.iter().enumerate() {
+        let child_span = span_of(map.expr_range(*child));
+        if index == 0 {
+          first_span = child_span;
+        }
+        let value = self.lower_expr(body, map, *child, sink);
+        elements.push(ArrayExpressionElement::from(value));
+      }
+      let array = Expression::new_array_expression(first_span, elements, &self.builder);
+      properties.push(ObjectPropertyKind::ObjectProperty(
+        oxc_ast::ast::ObjectProperty::boxed(
+          first_span,
+          PropertyKey::new_static_identifier(first_span, self.ident("children"), &self.builder),
+          array,
+          false,
+          &self.builder,
+        ),
+      ));
+    }
+    let props = Expression::new_object_expression(span, properties, &self.builder);
+    let (helper, used) = if children.len() > 1 {
+      (self.jsxs_helper.clone(), &mut self.jsxs_used)
+    } else {
+      (self.jsx_helper.clone(), &mut self.jsx_used)
+    };
+    *used = true;
+    let mut args = vec![tag_expr, props];
+    if let Some(key_expr) = key_expr {
+      args.push(key_expr);
+    }
+    self.call_expr(span, self.ident_expr(span, &helper), args)
   }
 
   /// An object literal from key/value pairs (variant tags, struct
@@ -10223,6 +10549,7 @@ impl<'a> Emitter<'a> {
       Expr::Array(elements) => self.lower_array_like(&elements, false, span, body, map, sink),
       Expr::Tuple(elements) => self.lower_array_like(&elements, true, span, body, map, sink),
       Expr::Record { fields } => self.lower_record_expr(&fields, span, body, map, sink),
+      Expr::Jsx { .. } => self.lower_jsx_expr(body, map, id, sink),
       Expr::Template { quasis, exprs } =>
         self.lower_template_expr(&quasis, &exprs, span, body, map, sink),
       Expr::Closure {

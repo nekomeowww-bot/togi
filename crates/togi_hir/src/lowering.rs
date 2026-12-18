@@ -39,6 +39,10 @@ use togi_syntax::{
   AnyTogiIfCondition,
   AnyTogiImportSpecifiers,
   AnyTogiItem,
+  AnyTogiJsxAttribute,
+  AnyTogiJsxAttributeValue,
+  AnyTogiJsxChild,
+  AnyTogiJsxTagName,
   AnyTogiPathSegment,
   AnyTogiPattern,
   AnyTogiRecordKey,
@@ -48,7 +52,6 @@ use togi_syntax::{
   AnyTogiType,
   AnyTogiVariantPatternField,
   AstNode,
-  FileKind,
   TextRange,
   TextSize,
   TogiAttributes,
@@ -94,6 +97,8 @@ use crate::{
   Item,
   ItemId,
   ItemSourceMap,
+  JsxAttribute,
+  JsxTag,
   LiteralPattern,
   MatchArm,
   MethodReceiver,
@@ -794,12 +799,6 @@ fn suppressed_ranges(parsed: &togi_db::ParsedFile) -> Vec<TextRange> {
 #[salsa::tracked(returns(clone))]
 pub fn module_diagnostics(db: &dyn Db, package: Package, file: SourceFile) -> Vec<Diagnostic> {
   let mut diagnostics = Vec::new();
-  if file.kind(db) == FileKind::Tgx {
-    diagnostics.push(Diagnostic::unsupported(
-      "not supported yet: .tgx (JSX) files",
-      TextRange::empty(TextSize::from(0)),
-    ));
-  }
   let parsed = togi_db::parse(db, file);
   diagnostics.extend(parsed.diagnostics().iter().cloned());
   // Cascade reduction (ADR-0008): a semantic diagnostic inside an item
@@ -1749,6 +1748,147 @@ fn name_text(name: &TogiName) -> String {
     .value_token()
     .ok()
     .map_or_else(String::new, |token| token.text_trimmed().to_owned())
+}
+
+fn jsx_name_text(name: &togi_syntax::TogiJsxName) -> String {
+  name
+    .value_token()
+    .ok()
+    .map_or_else(String::new, |token| token.text_trimmed().to_owned())
+}
+
+/// A JSX tag or attribute name flattened to text (`UI.Card`, `svg:path`,
+/// `data-id`).
+fn jsx_tag_name_text(name: &AnyTogiJsxTagName) -> String {
+  match name {
+    AnyTogiJsxTagName::TogiJsxName(jsx_name) => jsx_name_text(jsx_name),
+    AnyTogiJsxTagName::TogiJsxMemberName(member) => {
+      let object = member
+        .object()
+        .ok()
+        .map_or_else(String::new, |object| jsx_tag_name_text(&object));
+      let member_name = member
+        .member()
+        .ok()
+        .map_or_else(String::new, |member| jsx_name_text(&member));
+      format!("{object}.{member_name}")
+    },
+    AnyTogiJsxTagName::TogiJsxNamespaceName(namespace) => {
+      let ns = namespace
+        .namespace()
+        .ok()
+        .map_or_else(String::new, |ns| jsx_name_text(&ns));
+      let local = namespace
+        .name()
+        .ok()
+        .map_or_else(String::new, |local| jsx_name_text(&local));
+      format!("{ns}:{local}")
+    },
+  }
+}
+
+/// A JSX attribute string literal (`"…"`, may span lines): the quotes come
+/// off, HTML entities decode, and backslashes stay literal (JSX habit).
+fn decode_jsx_string(raw: &str) -> String {
+  let inner = raw
+    .strip_prefix(['"', '\''])
+    .and_then(|text| text.strip_suffix(['"', '\'']))
+    .unwrap_or(raw);
+  decode_jsx_entities(inner)
+}
+
+/// JSX text whitespace (the standard React/Babel rule): split into lines,
+/// trim the leading whitespace of every line but the first and the
+/// trailing whitespace of every line but the last (tabs count as spaces),
+/// drop empty lines, and join the survivors with a single space.
+fn clean_jsx_text(raw: &str) -> String {
+  // Fold `\r\n` / `\r` into `\n` so lines split plainly.
+  let mut normalized = String::with_capacity(raw.len());
+  let mut chars = raw.chars().peekable();
+  while let Some(ch) = chars.next() {
+    if ch == '\r' {
+      if chars.peek() == Some(&'\n') {
+        chars.next();
+      }
+      normalized.push('\n');
+    } else {
+      normalized.push(ch);
+    }
+  }
+  let lines: Vec<&str> = normalized.split('\n').collect();
+  let mut result = String::new();
+  let mut survivors: Vec<String> = Vec::new();
+  for (index, line) in lines.iter().enumerate() {
+    let replaced = line.replace('\t', " ");
+    let mut text: &str = &replaced;
+    if index > 0 {
+      text = text.trim_start();
+    }
+    if index + 1 < lines.len() {
+      text = text.trim_end();
+    }
+    if !text.is_empty() {
+      survivors.push(text.to_owned());
+    }
+  }
+  for (index, survivor) in survivors.iter().enumerate() {
+    if index > 0 {
+      result.push(' ');
+    }
+    result.push_str(survivor);
+  }
+  result
+}
+
+/// HTML entities in JSX text and attribute strings (`&amp;`, `&lt;`,
+/// `&#65;`, `&#x41;`); unknown or malformed entities stay literal.
+fn decode_jsx_entities(raw: &str) -> String {
+  if !raw.contains('&') {
+    return raw.to_owned();
+  }
+  let mut out = String::with_capacity(raw.len());
+  let mut rest = raw;
+  while let Some(at) = rest.find('&') {
+    out.push_str(&rest[.. at]);
+    let after = &rest[at ..];
+    let decoded = decode_jsx_entity(after);
+    if let Some((text, consumed)) = decoded {
+      out.push_str(&text);
+      rest = &after[consumed ..];
+    } else {
+      out.push('&');
+      rest = &after[1 ..];
+    }
+  }
+  out.push_str(rest);
+  out
+}
+
+fn decode_jsx_entity(text: &str) -> Option<(String, usize)> {
+  let semi = text.find(';')?;
+  if semi == 0 || semi > 10 {
+    return None;
+  }
+  let body = &text[1 .. semi];
+  let named = match body {
+    "amp" => Some('&'),
+    "lt" => Some('<'),
+    "gt" => Some('>'),
+    "quot" => Some('"'),
+    "apos" => Some('\''),
+    _ => None,
+  };
+  if let Some(ch) = named {
+    return Some((ch.to_string(), semi + 1));
+  }
+  let code = if let Some(hex) = body.strip_prefix("#x").or_else(|| body.strip_prefix("#X")) {
+    u32::from_str_radix(hex, 16).ok()?
+  } else {
+    let dec = body.strip_prefix('#')?;
+    dec.parse::<u32>().ok()?
+  };
+  let ch = char::from_u32(code)?;
+  Some((ch.to_string(), semi + 1))
 }
 
 /// Extracts a `#[tag('…')]` attribute (ADR-0020) from an enum's
@@ -3010,6 +3150,198 @@ impl BodyBuilder {
     self.push_expr(Expr::Template { quasis, exprs }, range)
   }
 
+  /// Lowers a JSX element (or, with `name`/`attributes` absent, keeps it
+  /// quietly unsupported for a bogus opening tag).
+  fn lower_jsx_element(
+    &mut self,
+    opening: Option<togi_syntax::TogiJsxOpeningElement>,
+    children: &togi_syntax::TogiJsxChildList,
+    range: TextRange,
+  ) -> ExprId {
+    self.with_capture_boundary(|this| {
+      let Some(opening) = opening else {
+        return this.unsupported_expr("bogus expressions".to_owned(), range, true);
+      };
+      let tag = opening.name().ok().map_or_else(
+        || JsxTag::Intrinsic(String::new()),
+        |name| this.lower_jsx_tag(&name),
+      );
+      let attributes = this.lower_jsx_attributes(&opening.attributes(), range);
+      let children = this.lower_jsx_children(children);
+      this.push_expr(
+        Expr::Jsx {
+          tag,
+          attributes,
+          children,
+        },
+        range,
+      )
+    })
+  }
+
+  fn lower_jsx_self_closing(
+    &mut self,
+    element: &togi_syntax::TogiJsxSelfClosingElementExpression,
+    range: TextRange,
+  ) -> ExprId {
+    self.with_capture_boundary(|this| {
+      let tag = element.name().ok().map_or_else(
+        || JsxTag::Intrinsic(String::new()),
+        |name| this.lower_jsx_tag(&name),
+      );
+      let attributes = this.lower_jsx_attributes(&element.attributes(), range);
+      // The attribute list slot can be missing on a bogus node; the
+      // generated accessor already tolerates that.
+      this.push_expr(
+        Expr::Jsx {
+          tag,
+          attributes,
+          children: Vec::new(),
+        },
+        range,
+      )
+    })
+  }
+
+  /// A JSX tag: a member chain or a `PascalCase` name is a component
+  /// (a value reference); anything else is an intrinsic string tag.
+  fn lower_jsx_tag(&mut self, name: &AnyTogiJsxTagName) -> JsxTag {
+    match name {
+      AnyTogiJsxTagName::TogiJsxMemberName(_) => self.lower_jsx_tag_expr(name).map_or_else(
+        || JsxTag::Intrinsic(jsx_tag_name_text(name)),
+        JsxTag::Component,
+      ),
+      AnyTogiJsxTagName::TogiJsxNamespaceName(_) => JsxTag::Intrinsic(jsx_tag_name_text(name)),
+      AnyTogiJsxTagName::TogiJsxName(jsx_name) => {
+        let text = jsx_name
+          .value_token()
+          .map_or_else(|_| String::new(), |token| token.text_trimmed().to_owned());
+        if text.chars().next().is_some_and(char::is_uppercase) {
+          let range = jsx_name.range();
+          JsxTag::Component(self.push_expr(Expr::Name(text), range))
+        } else {
+          JsxTag::Intrinsic(text)
+        }
+      },
+    }
+  }
+
+  /// The value expression of a component tag (`UI.Card` →
+  /// `Member { Name("UI"), "Card" }`); `None` when a namespace name
+  /// appears inside the chain (an intrinsic tag instead).
+  fn lower_jsx_tag_expr(&mut self, name: &AnyTogiJsxTagName) -> Option<ExprId> {
+    match name {
+      AnyTogiJsxTagName::TogiJsxName(jsx_name) => {
+        let text = jsx_name.value_token().ok()?.text_trimmed().to_owned();
+        Some(self.push_expr(Expr::Name(text), jsx_name.range()))
+      },
+      AnyTogiJsxTagName::TogiJsxMemberName(member) => {
+        let object = self.lower_jsx_tag_expr(&member.object().ok()?)?;
+        let member_name = jsx_name_text(&member.member().ok()?);
+        let range = member.range();
+        Some(self.push_expr(
+          Expr::Member {
+            object,
+            name: member_name,
+          },
+          range,
+        ))
+      },
+      AnyTogiJsxTagName::TogiJsxNamespaceName(_) => None,
+    }
+  }
+
+  fn lower_jsx_attributes(
+    &mut self,
+    list: &togi_syntax::TogiJsxAttributeList,
+    range: TextRange,
+  ) -> Vec<JsxAttribute> {
+    let mut attributes = Vec::new();
+    for attribute in list {
+      match attribute {
+        AnyTogiJsxAttribute::TogiJsxSpreadAttribute(spread) => {
+          let value = self.lower_required_expr(spread.argument(), range);
+          attributes.push(JsxAttribute::Spread(value));
+        },
+        AnyTogiJsxAttribute::TogiJsxAttribute(attribute) => {
+          let key = attribute
+            .name()
+            .ok()
+            .map_or_else(String::new, |name| jsx_tag_name_text(&name));
+          let attr_range = attribute.range();
+          let value = match attribute.initializer() {
+            // A shorthand boolean attribute (`<input disabled />`).
+            None => self.push_expr(Expr::BooleanLiteral(true), attr_range),
+            Some(initializer) => match initializer.value() {
+              Ok(AnyTogiJsxAttributeValue::TogiJsxString(string)) => {
+                let text = string.value_token().map_or_else(
+                  |_| String::new(),
+                  |token| decode_jsx_string(token.text_trimmed()),
+                );
+                self.push_expr(Expr::StringLiteral(text), string.range())
+              },
+              Ok(AnyTogiJsxAttributeValue::TogiJsxExpressionAttributeValue(value)) =>
+                self.lower_required_expr(value.expression().ok(), attr_range),
+              Ok(AnyTogiJsxAttributeValue::TogiStringLiteralExpression(literal)) =>
+                self.lower_expr(&AnyTogiExpression::TogiStringLiteralExpression(literal)),
+              Ok(AnyTogiJsxAttributeValue::TogiTemplateExpression(template)) =>
+                self.lower_expr(&AnyTogiExpression::TogiTemplateExpression(template)),
+              Ok(AnyTogiJsxAttributeValue::TogiJsxElementExpression(element)) =>
+                self.lower_expr(&AnyTogiExpression::TogiJsxElementExpression(element)),
+              Ok(AnyTogiJsxAttributeValue::TogiJsxFragmentExpression(fragment)) =>
+                self.lower_expr(&AnyTogiExpression::TogiJsxFragmentExpression(fragment)),
+              Ok(AnyTogiJsxAttributeValue::TogiJsxSelfClosingElementExpression(element)) => self
+                .lower_expr(&AnyTogiExpression::TogiJsxSelfClosingElementExpression(
+                  element,
+                )),
+              Err(_) => self.unsupported_expr("bogus expressions".to_owned(), attr_range, true),
+            },
+          };
+          attributes.push(JsxAttribute::Field { key, value });
+        },
+      }
+    }
+    attributes
+  }
+
+  fn lower_jsx_children(&mut self, list: &togi_syntax::TogiJsxChildList) -> Vec<ExprId> {
+    let mut children = Vec::new();
+    for child in list {
+      match child {
+        AnyTogiJsxChild::TogiJsxText(text) => {
+          let raw = text
+            .value_token()
+            .map_or_else(|_| String::new(), |token| token.text_trimmed().to_owned());
+          let cleaned = decode_jsx_entities(&clean_jsx_text(&raw));
+          if !cleaned.is_empty() {
+            let text_range = text.range();
+            children.push(self.push_expr(Expr::StringLiteral(cleaned), text_range));
+          }
+        },
+        AnyTogiJsxChild::TogiJsxExpressionChild(expression_child) => {
+          // An empty container (`{}` / a comment container) adds no child.
+          if let Some(expression) = expression_child.expression() {
+            children.push(self.lower_expr(&expression));
+          }
+        },
+        AnyTogiJsxChild::TogiJsxElementExpression(element) => {
+          children.push(self.lower_expr(&AnyTogiExpression::TogiJsxElementExpression(element)));
+        },
+        AnyTogiJsxChild::TogiJsxFragmentExpression(fragment) => {
+          children.push(self.lower_expr(&AnyTogiExpression::TogiJsxFragmentExpression(fragment)));
+        },
+        AnyTogiJsxChild::TogiJsxSelfClosingElementExpression(element) => {
+          children.push(
+            self.lower_expr(&AnyTogiExpression::TogiJsxSelfClosingElementExpression(
+              element,
+            )),
+          );
+        },
+      }
+    }
+    children
+  }
+
   fn lower_match(
     &mut self,
     match_expr: &togi_syntax::TogiMatchExpression,
@@ -3229,6 +3561,22 @@ impl BodyBuilder {
         },
         None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
       },
+      AnyTogiExpression::TogiJsxElementExpression(element) =>
+        self.lower_jsx_element(element.opening_tag().ok(), &element.children(), range),
+      AnyTogiExpression::TogiJsxFragmentExpression(fragment) =>
+        self.with_capture_boundary(|this| {
+          let children = this.lower_jsx_children(&fragment.children());
+          this.push_expr(
+            Expr::Jsx {
+              tag: JsxTag::Fragment,
+              attributes: Vec::new(),
+              children,
+            },
+            range,
+          )
+        }),
+      AnyTogiExpression::TogiJsxSelfClosingElementExpression(element) =>
+        self.lower_jsx_self_closing(element, range),
       AnyTogiExpression::TogiCallExpression(call) => self.lower_call(call, range, None),
       AnyTogiExpression::TogiHandleExpression(handle) => self.lower_handle(handle, range),
       AnyTogiExpression::TogiMatchExpression(match_expr) => self.lower_match(match_expr, range),

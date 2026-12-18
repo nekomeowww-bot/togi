@@ -3403,6 +3403,25 @@ impl Resolver<'_> {
         let values: Vec<ExprId> = fields.iter().map(RecordField::value).collect();
         self.expr_each(&values);
       },
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        let tag_expr = match tag {
+          crate::JsxTag::Component(expr) => Some(*expr),
+          crate::JsxTag::Intrinsic(_) | crate::JsxTag::Fragment => None,
+        };
+        let attributes = attributes.clone();
+        let children = children.clone();
+        if let Some(tag_expr) = tag_expr {
+          self.expr(tag_expr);
+        }
+        for attribute in &attributes {
+          self.expr(attribute.value());
+        }
+        self.expr_each(&children);
+      },
       Expr::Template { exprs, .. } => {
         let exprs = exprs.clone();
         self.expr_each(&exprs);

@@ -26,39 +26,39 @@ enum Command {
     /// The file to parse.
     file: PathBuf,
   },
-  /// Compile a `.tg` file (or a package directory: every `.tg` file under
+  /// Compile a `.tg`/`.tgx` file (or a package directory: every `.tg`/`.tgx` file under
   /// `src/`, mirrored into `dist/`) to JavaScript and TypeScript
   /// declarations (`.d.ts`, written alongside each `.js`). Diagnostics go
   /// to stderr; the exit code is 1 when there are any (nothing is written,
   /// and stale outputs from an earlier build are removed), 2 on usage or
   /// I/O errors.
   Build {
-    /// The `.tg` file, or the package directory, to build.
+    /// The `.tg`/`.tgx` file, or the package directory, to build.
     path: PathBuf,
     /// Write output here instead of next to the source file (single-file
     /// builds) or `dist/` (directory builds).
     #[arg(long)]
     out_dir: Option<PathBuf>,
   },
-  /// Type-check a `.tg` file (or a package directory: every `.tg` file
+  /// Type-check a `.tg`/`.tgx` file (or a package directory: every `.tg`/`.tgx` file
   /// under `src/`) through the whole compiler without emitting anything.
   /// Diagnostics go to stderr; the exit code is 1 when there are any, 2
   /// on usage or I/O errors.
   Check {
-    /// The `.tg` file, or the package directory, to check.
+    /// The `.tg`/`.tgx` file, or the package directory, to check.
     path: PathBuf,
     /// Also dump the inferred/declared type of every signature and
     /// `let` binding to stdout.
     #[arg(long)]
     types: bool,
   },
-  /// Compile a `.tg` file (and the relative `.tg` modules it imports)
+  /// Compile a `.tg`/`.tgx` file (and the relative `.tg`/`.tgx` modules it imports)
   /// into a temporary directory and execute the entry point with
   /// `node`, inheriting stdout/stderr and the current working
   /// directory. Compilation diagnostics go to stderr and exit 1
   /// without invoking `node`; otherwise the exit code is `node`'s.
   Run {
-    /// The `.tg` file to run.
+    /// The `.tg`/`.tgx` file to run.
     file: PathBuf,
     /// Arguments passed through to the program (`process.argv`).
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -119,7 +119,7 @@ fn check_package_dir(dir: &Path, types: bool) -> ExitCode {
     },
   };
   if files.is_empty() {
-    eprintln!("error: no .tg files under {}", src.display());
+    eprintln!("error: no .tg/.tgx files under {}", src.display());
     return ExitCode::from(2);
   }
   let db = togi_db::Database::default();
@@ -326,7 +326,7 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>) -> ExitCode {
     },
   };
   if files.is_empty() {
-    eprintln!("error: no .tg files under {}", src.display());
+    eprintln!("error: no .tg/.tgx files under {}", src.display());
     return ExitCode::from(2);
   }
   let db = togi_db::Database::default();

@@ -1311,7 +1311,8 @@ impl<'a> LowerCtx<'a> {
       "Promise" => Type::promise(arg(0)),
       "Option" => Type::option(arg(0)),
       "Result" => Type::result(arg(0), arg(1)),
-      // `Jsx` and any other built-in name without a togi meaning yet.
+      "Jsx" => Type::jsx(),
+      // Any other built-in name without a togi meaning yet.
       _ => Type::extern_(),
     }
   }

@@ -1633,8 +1633,8 @@ Apply the fix and the code parses.
 | `match x { ... }` with `->` arms | arms use `=>`; `->` is for return types |
 | `\|x\| x * 2` closures | `x => x * 2` (arrows) |
 | `Option<T>`, `Result<T, E>`, `if let`, `let ... else`, `a..b`, `a..=b` | the same |
-| `Vec<T>`, `HashMap<K, V>` | `Array<T>`, `Map<K, V>` (JS names; `Map::new()` parses but does not build yet) |
-| `String::from(...)`, `Int::parse(...)` | qualified constructor paths and associated functions on user types build (`Shape::Circle { ... }`, `Point::origin()`); associated paths on built-in types such as `Map::new()` parse but do not build yet |
+| `Vec<T>`, `HashMap<K, V>` | `Array<T>`, `Map<K, V>` (JS names; `Map::new()` / `Set::new()` construct them) |
+| `String::from(...)`, `Int::parse(...)` | qualified constructor paths and associated functions on user types build (`Shape::Circle { ... }`, `Point::origin()`); the built-in associated paths `Map::new()` / `Set::new()` build too |
 
 ## What the compiler supports today
 
@@ -1669,12 +1669,13 @@ the form (usually with a diagnostic that shows the togi form).
 | `#[tag('kind')]` on an enum; `unsafe { ... }` and `as` inside it; `//`, `/* ... */`, `/** ... */` comments | Compiles |
 | Methods (`fn Type::name(self)`) and associated functions (`fn Type::new(…)`) on `struct`/`enum` types, dot calls, qualified calls and method values | Compiles — a method is emitted as a module-level `Type$name` function (the methods of an exported type are exported under that name); a method must be declared in the module that declares its type, and only on a `struct`/`enum` (see Methods) |
 | Effect declarations, effect aliases, effect rows (`with Async + Log`), effect rows in function types, inference (private functions; exported functions must declare), native `Async`/`Js`, the `.await` rules, `handle` | Compiles — `fn` operations and `handle` emit by evidence passing (a trailing `$h` handlers object keyed by effect name; a closure handed to JavaScript keeps the handlers in scope where it was created); `ctl` operations report `togi/unsupported` when performed or handled |
-| JSX in `.tgx` files (in `.tg` files it does not parse) | Parses only |
+| JSX in `.tgx` files (in `.tg` files it does not parse): elements, self-closing elements, fragments (`<>…</>`), attributes (string, `{expr}`, shorthand boolean, `{...spread}`), `{expr}` and text children (standard JSX whitespace collapsing), intrinsic tags (`div`) and component tags (`Badge`, `UI.Card`); `key` is passed as the third argument; components return the built-in `Jsx` type | Compiles — each element emits a standard automatic-runtime call (`_jsx` / `_jsxs` / `_Fragment` imported from `'react/jsx-runtime'`, only the helpers used; no custom runtime), and `.d.ts` renders `Jsx` as `unknown` so declarations stay valid without React types |
 | Attributes other than `#[tag(...)]`: `#[derive(...)]`, `#[allow(...)]`, `#[extern(...)]`, `#[test]` | Parses only |
 | Refinement types (`Int where 0 <= self`), contracts as attributes (`#[requires(...)]`, `#[ensures(...)]`, `#[total]`) | Parses only |
 | Turbofish type arguments (`id::<Int>(3)`) on functions and on methods of user types | Compiles |
-| Named arguments for ordinary functions, associated paths on built-in types (`Map::new()`, `Int::from(...)`) | Parses only |
-| Ranges as values (`let r = 1..3`) | Parses only (`self` paths compile inside methods) |
+| Named arguments for ordinary functions | Parses only |
+| Associated paths on built-in types (`Map::new()`, `Set::new()` — turbofish included) | Compiles |
+| Ranges as values (`let r = 1..3` is an `Array<Int>`; `1..=3` includes the end; in a `for` they stay counting loops) | Compiles |
 | Nested `None` (`Some(None)`, matching `Some(None)`, `Map<K, Option<V>>` lookups, a generic `wrap<T>(x: T) -> Option<T>`) | Compiles — a nested absence is stored as `Symbol.for('togi.none:n')` and wrapped/unwrapped inline (ADR-0015, see the `Option` section) |
 | Type checking of togi's own types: parameter annotations required, exported return types required (private returns inferred), mismatches (`togi/type-mismatch`, naming the parameter at a call), record excess/missing fields and unknown field access (`togi/excess-field`, `togi/no-field`), nominal `struct`/`enum` construction and patterns, generics and turbofish, `Int` rules, `==` same-type rule, compile-time `match` exhaustiveness, method resolution, `?` against the return type | Compiles — a violation is a compile error (see Type checking) |
 | Values from JavaScript: JS globals, npm and `node:` imports, and members, calls, indexes, and `new` on such values; `Array`/`String`/`Map`/`Set` members outside the built-in table; `undefined` | Not checked yet — typed `Extern`, the interim hole that ADR-0019's shadow-TypeScript checking closes; `Unknown` is checked strictly (only patterns and type tests narrow it) |
