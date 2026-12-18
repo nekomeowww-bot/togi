@@ -11,12 +11,14 @@
   "scripts": {
     "build": "turbo build",
     "lint": "moeru-lint .",
+    "prepare": "skills sync -y",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc -b tsconfig.lib.json tsconfig.node.json"
   },
   "devDependencies": {
     "@antfu/eslint-config": "catalog:",
+    "@kwaa/skills": "catalog:",
     "@moeru/eslint-config": "catalog:",
     "@moeru/tsconfig": "catalog:",
     "@types/node": "catalog:",
@@ -26,6 +28,7 @@
     "jiti": "catalog:",
     "oxlint": "catalog:",
     "pkgroll": "catalog:",
+    "skills": "catalog:",
     "turbo": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

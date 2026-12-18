@@ -1,4 +1,0 @@
-interface:
-  display_name: "kwaa TypeScript Infra"
-  short_description: "Configure TypeScript workspaces and packages"
-  default_prompt: "Use $kwaa-typescript-infra to set up or review this TypeScript project infrastructure."

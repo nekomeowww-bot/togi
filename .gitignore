@@ -41,3 +41,20 @@ coverage/
 # private issue tracker docs
 .scratch
 docs/research
+
+# skills:start
+/.agents/skills/agent-browser
+/.agents/skills/design
+/.agents/skills/formal
+/.agents/skills/frontend-design
+/.agents/skills/kwaa-create-pr
+/.agents/skills/kwaa-orchestrate
+/.agents/skills/kwaa-outcome-loop
+/.agents/skills/kwaa-rust
+/.agents/skills/kwaa-tickets
+/.agents/skills/kwaa-typescript
+/.agents/skills/kwaa-verify
+/.agents/skills/research
+/.agents/skills/testing
+/.agents/skills/writing
+# skills:end
