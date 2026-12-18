@@ -4,7 +4,8 @@ use std::{
   collections::BTreeSet,
   fs,
   path::{Component, Path, PathBuf},
-  process::ExitCode,
+  process::{Command as ProcessCommand, ExitCode},
+  time::{SystemTime, UNIX_EPOCH},
 };
 
 use clap::{Parser, Subcommand};
@@ -51,6 +52,18 @@ enum Command {
     #[arg(long)]
     types: bool,
   },
+  /// Compile a `.tg` file (and the relative `.tg` modules it imports)
+  /// into a temporary directory and execute the entry point with
+  /// `node`, inheriting stdout/stderr and the current working
+  /// directory. Compilation diagnostics go to stderr and exit 1
+  /// without invoking `node`; otherwise the exit code is `node`'s.
+  Run {
+    /// The `.tg` file to run.
+    file: PathBuf,
+    /// Arguments passed through to the program (`process.argv`).
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<String>,
+  },
 }
 
 fn main() -> ExitCode {
@@ -58,6 +71,7 @@ fn main() -> ExitCode {
     Command::Parse { file } => parse_file(&file),
     Command::Build { path, out_dir } => build(&path, out_dir.as_deref()),
     Command::Check { path, types } => check(&path, types),
+    Command::Run { file, args } => run_file(&file, &args),
   }
 }
 
@@ -600,6 +614,187 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
     return ExitCode::from(2);
   }
   ExitCode::SUCCESS
+}
+
+/// A temporary directory removed on drop.
+struct TempDir {
+  path: PathBuf,
+}
+
+impl TempDir {
+  fn new() -> Result<Self, std::io::Error> {
+    let nanos = SystemTime::now()
+      .duration_since(UNIX_EPOCH)
+      .map_or(0, |duration| duration.as_nanos());
+    let pid = std::process::id();
+    for attempt in 0_u32 .. 100 {
+      let path = std::env::temp_dir().join(format!("togi-run-{pid}-{nanos}-{attempt}"));
+      match fs::create_dir(&path) {
+        Ok(()) => return Ok(Self { path }),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
+        Err(error) => return Err(error),
+      }
+    }
+    Err(std::io::Error::new(
+      std::io::ErrorKind::AlreadyExists,
+      "cannot create a unique temporary directory",
+    ))
+  }
+
+  fn path(&self) -> &Path {
+    &self.path
+  }
+}
+
+impl Drop for TempDir {
+  fn drop(&mut self) {
+    let _ = fs::remove_dir_all(&self.path);
+  }
+}
+
+fn run_file(file: &Path, args: &[String]) -> ExitCode {
+  let Some(file_kind) = file
+    .extension()
+    .and_then(|it| it.to_str())
+    .and_then(FileKind::from_extension)
+  else {
+    eprintln!("error: {} is not a .tg or .tgx file", file.display());
+    return ExitCode::from(2);
+  };
+  let source = match fs::read_to_string(file) {
+    Ok(source) => source,
+    Err(error) => {
+      eprintln!("error: cannot read {}: {error}", file.display());
+      return ExitCode::from(2);
+    },
+  };
+  let entry_abs = absolute_normalized(file);
+  let entry_dir = entry_abs
+    .parent()
+    .map_or_else(|| PathBuf::from("/"), Path::to_path_buf);
+  let entry_rel = file
+    .file_name()
+    .and_then(|name| name.to_str())
+    .unwrap_or("main.tg")
+    .to_owned();
+  let db = togi_db::Database::default();
+  let (disk_files, file_ids) =
+    match discover_single_package(&db, &entry_rel, &entry_abs, &entry_dir, source, file_kind) {
+      Ok(found) => found,
+      Err(code) => return code,
+    };
+  let mut order: Vec<usize> = (0 .. disk_files.len()).collect();
+  order.sort_by(|a, b| disk_files[*a].rel.cmp(&disk_files[*b].rel).then(a.cmp(b)));
+  let sorted_files: Vec<DiskFile> = order
+    .iter()
+    .map(|i| DiskFile {
+      rel: disk_files[*i].rel.clone(),
+      text: disk_files[*i].text.clone(),
+      kind: disk_files[*i].kind,
+    })
+    .collect();
+  let sorted_ids: Vec<togi_db::SourceFile> = order.iter().map(|i| file_ids[*i]).collect();
+  let package = togi_db::Package::new(&db, String::new(), sorted_ids.clone());
+  // Nothing is executed while any diagnostic exists.
+  if report_diagnostics(&db, package, &sorted_files, &sorted_ids)
+    || report_effect_diagnostics(&db, package, &sorted_files, &sorted_ids)
+  {
+    return ExitCode::FAILURE;
+  }
+  let temp = match TempDir::new() {
+    Ok(temp) => temp,
+    Err(error) => {
+      eprintln!("error: cannot create temporary directory: {error}");
+      return ExitCode::from(2);
+    },
+  };
+  // Node must execute the built `.js` as ESM regardless of any
+  // `package.json` around the caller's working directory.
+  let package_json = temp.path().join("package.json");
+  if let Err(error) = write_output(&package_json, "{ \"type\": \"module\" }\n") {
+    eprintln!("error: cannot write {}: {error}", package_json.display());
+    return ExitCode::from(2);
+  }
+  let entry_js = match emit_package_to_temp(
+    &db,
+    package,
+    &sorted_files,
+    &sorted_ids,
+    &entry_rel,
+    temp.path(),
+  ) {
+    Ok(entry_js) => entry_js,
+    Err(code) => return code,
+  };
+  // Inherit stdout/stderr (and stdin) and keep the caller's working
+  // directory, so relative paths in the program mean what the caller
+  // wrote. The temp directory is removed when `temp` drops.
+  match ProcessCommand::new("node")
+    .arg(&entry_js)
+    .args(args)
+    .status()
+  {
+    Ok(status) => match status.code() {
+      Some(code) if (0 ..= 255).contains(&code) =>
+        ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)),
+      Some(code) => {
+        eprintln!("error: node exited with code {code}");
+        ExitCode::FAILURE
+      },
+      None => {
+        eprintln!("error: node was terminated by a signal");
+        ExitCode::FAILURE
+      },
+    },
+    Err(error) => {
+      eprintln!("error: cannot run node: {error}");
+      ExitCode::from(2)
+    },
+  }
+}
+
+/// Emits every file of the package into `temp`, mirroring the
+/// package-relative paths so rewritten `.js` specifiers resolve, and
+/// returns the entry's `.js` path.
+fn emit_package_to_temp(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+  entry_rel: &str,
+  temp: &Path,
+) -> Result<PathBuf, ExitCode> {
+  let mut entry_js = temp.join(Path::new(entry_rel).with_extension("js"));
+  for (disk, file_id) in files.iter().zip(file_ids) {
+    let rel_path = Path::new(&disk.rel);
+    if rel_path
+      .components()
+      .any(|component| matches!(component, Component::ParentDir))
+    {
+      eprintln!(
+        "error: module path escapes the entry directory: {}",
+        disk.rel
+      );
+      return Err(ExitCode::from(2));
+    }
+    let emitted = togi_codegen::emit_js(db, package, *file_id);
+    let Some(code) = emitted.code else {
+      eprintln!(
+        "error: internal error: emission produced no code for {}",
+        disk.rel
+      );
+      return Err(ExitCode::from(2));
+    };
+    let js_path = temp.join(rel_path.with_extension("js"));
+    if let Err(error) = write_output(&js_path, &code) {
+      eprintln!("error: cannot write {}: {error}", js_path.display());
+      return Err(ExitCode::from(2));
+    }
+    if disk.rel == entry_rel {
+      entry_js = js_path;
+    }
+  }
+  Ok(entry_js)
 }
 
 fn parse_file(file: &PathBuf) -> ExitCode {
