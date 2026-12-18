@@ -281,6 +281,46 @@ fn full_lsp_session_over_in_memory_streams() {
 }
 
 #[test]
+fn extern_type_errors_publish_as_diagnostics() {
+  // ADR-0019 slice B: a clean core check still surfaces shadow
+  // TypeScript errors on JS built-ins, at the togi argument range
+  // (`'bad'` starts at column 31 of line 0).
+  let source = "fn best() -> Number = Math.max('bad')\n";
+  let text_document = format!("{{\"uri\":\"{URI}\"}}");
+  let mut input = String::new();
+  input.push_str(&request(1, "initialize", "{}"));
+  input.push_str(&notification(
+    "textDocument/didOpen",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{URI}\",\"languageId\":\"togi\",\"version\":1,\"text\":\"{}\"}}}}",
+      json_escape(source)
+    ),
+  ));
+  input.push_str(&request(2, "shutdown", "null"));
+  input.push_str(&notification("exit", "null"));
+  let _ = text_document;
+
+  let mut output: Vec<u8> = Vec::new();
+  let code =
+    sumu_lsp::serve(Cursor::new(input.into_bytes()), &mut output).expect("serve extern session");
+  assert_eq!(code, 0);
+  let messages = frames(&output);
+  let published = messages
+    .iter()
+    .find(|body| body.contains("textDocument/publishDiagnostics"))
+    .expect("didOpen must publish diagnostics");
+  assert!(
+    published.contains("\"code\":\"togi/extern-type-error\""),
+    "{published}"
+  );
+  assert!(published.contains("TS2345"), "{published}");
+  assert!(
+    published.contains("\"start\":{\"line\":0,\"character\":31}"),
+    "'bad' range: {published}"
+  );
+}
+
+#[test]
 fn exit_without_shutdown_exits_one_and_eof_is_clean() {
   let mut input = String::new();
   input.push_str(&request(1, "initialize", "{}"));

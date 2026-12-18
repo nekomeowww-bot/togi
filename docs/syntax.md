@@ -1205,18 +1205,31 @@ fn load(opt: Option<Int>) -> Result<Int, String> {
 console.log(JSON.stringify(load(None)))
 ```
 
-What is not checked: values that come from JavaScript. JS
-globals, npm and `node:` imports, and every member, call, index,
-and `new` on such a value have the interim type `Extern`
-(ADR-0019): `Extern` flows anywhere without a diagnostic, so
-`JSON.parse` and its friends are unchecked today. `undefined`
-is `Extern` too. A member of an `Array`, `String`, `Map`, or
-`Set` outside the built-in table (the common JS members are
-typed, including `length`, `size`, `map`, `find`, `get`, `has`)
-is likewise `Extern`. `Unknown` — a value whose type is not
-known, such as a caught error from `.try` — stays strict: only
-patterns and type tests narrow it. The table at the end repeats
-this split.
+Values that come from JavaScript are checked by TypeScript
+itself (ADR-0019): togi values stay `Extern` inside togi, but
+every member, call, index, and `new` on an `Extern` value —
+JS globals such as `Math`, `JSON`, `URL`, `Headers`, `fetch`,
+`RegExp`, `Promise`, and `console`, plus npm and `node:`
+imports — is re-checked as shadow TypeScript against the
+bundled standard libraries and the installed `node_modules`
+(including `@types/*`). A mismatch is reported back at the
+togi expression as `togi/extern-type-error` with the TypeScript
+code and message (for example `Math.max('bad')`, or
+`readFile(123, true)` against an installed `readFile` whose
+overloads take strings). Togi types passed to JavaScript keep
+their exact shapes in the shadow file (records, discriminated
+unions, `T | undefined`, literals), so overload selection sees
+what the JavaScript would. Packages that are not installed are
+not checked: an import of an absent package (`zod` with no
+`node_modules`) compiles without a "cannot find module" error
+until the package is installed. `undefined` is `Extern` too.
+A member of an `Array`, `String`, `Map`, or `Set` outside the
+built-in table (the common JS members are typed, including
+`length`, `size`, `map`, `find`, `get`, `has`) is likewise
+`Extern` at the togi level and shadow-checked when used.
+`Unknown` — a value whose type is not known, such as a caught
+error from `.try` — stays strict: only patterns and type tests
+narrow it. The table at the end repeats this split.
 
 ## Postfix `?`, `.try`, and `.await`
 
@@ -1684,18 +1697,20 @@ the form (usually with a diagnostic that shows the togi form).
 | Ranges as values (`let r = 1..3` is an `Array<Int>`; `1..=3` includes the end; in a `for` they stay counting loops) | Compiles |
 | Nested `None` (`Some(None)`, matching `Some(None)`, `Map<K, Option<V>>` lookups, a generic `wrap<T>(x: T) -> Option<T>`) | Compiles — a nested absence is stored as `Symbol.for('togi.none:n')` and wrapped/unwrapped inline (ADR-0015, see the `Option` section) |
 | Type checking of togi's own types: parameter annotations required, exported return types required (private returns inferred), mismatches (`togi/type-mismatch`, naming the parameter at a call), record excess/missing fields and unknown field access (`togi/excess-field`, `togi/no-field`), nominal `struct`/`enum` construction and patterns, generics and turbofish, `Int` rules, `==` same-type rule, compile-time `match` exhaustiveness, method resolution, `?` against the return type | Compiles — a violation is a compile error (see Type checking) |
-| Values from JavaScript: JS globals, npm and `node:` imports, and members, calls, indexes, and `new` on such values; `Array`/`String`/`Map`/`Set` members outside the built-in table; `undefined` | Not checked yet — typed `Extern`, the interim hole that ADR-0019's shadow-TypeScript checking closes; `Unknown` is checked strictly (only patterns and type tests narrow it) |
+| Values from JavaScript: JS globals, npm and `node:` imports, and members, calls, indexes, and `new` on such values; `Array`/`String`/`Map`/`Set` members outside the built-in table; `undefined` | Compiles — typed `Extern` inside togi, but every such interaction is shadow-checked by TypeScript (ADR-0019, `togi/extern-type-error`) against the bundled libraries and installed `node_modules`/`@types/*`; a package that is not installed is skipped until it is; `Unknown` is checked strictly (only patterns and type tests narrow it) |
 | Optional or default parameters | Not syntax |
 | Irrefutable patterns as function parameters (`fn f((a, b): (Int, Int))`); a refutable one is `togi/refutable-parameter` | Compiles |
 | Local `fn` declarations inside a block (hoisted; `export` there is an error) | Compiles |
 | Regular-expression literals, `null` as a value, `throw` statements, `try`/`catch` blocks, `switch`, `typeof`, `===`/`!==`, a unary left operand of `**`, `class`, `impl`, `interface`, macros | Not syntax |
 
 Three limits are worth knowing. First, type checking covers
-togi's own types (see Type checking), but values that come from
-JavaScript (globals, package imports, and members of such
-values) are typed `Extern` and are not checked at all yet. That
-is the deliberate interim hole ADR-0019 closes: until then,
-`JSON.parse` and friends can flow anywhere unchecked. Second,
+togi's own types (see Type checking), and values that come
+from JavaScript (globals, package imports, and members of such
+values) are typed `Extern` inside togi but shadow-checked by
+TypeScript (ADR-0019): interactions with JS built-ins and with
+packages installed in `node_modules` are checked against their
+TypeScript declarations, while a package that is not installed
+is skipped until it is installed. Second,
 `match` exhaustiveness is checked at compile time over
 togi's own types (see `match` and patterns); a `match` over an
 `Extern` or `Unknown` subject still needs a catch-all `_` arm and

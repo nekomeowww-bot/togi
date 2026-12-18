@@ -269,15 +269,19 @@ impl Server {
     )
   }
 
-  /// Compiler diagnostics (the whole-compiler gate of `togi_types`)
-  /// plus `sumu_lint` findings, in source order, as LSP diagnostics.
+  /// Compiler diagnostics (the whole-compiler gate of `togi_types`),
+  /// shadow-TypeScript extern diagnostics when the core gate is
+  /// clean (ADR-0019 slice B), plus `sumu_lint` findings, in source
+  /// order, as LSP diagnostics.
   fn diagnostics(&self, doc: &Document) -> Vec<Json> {
     // (start, end, severity, code, message) so sorting/dedup is by value.
     let mut found: Vec<(u32, u32, i64, String, String)> = Vec::new();
+    let mut core_has_error = false;
     for diagnostic in togi_types::module_diagnostics(&self.db, self.package, doc.file) {
       let (start, end) = diagnostic.range().map_or((0, 0), |range| {
         (u32::from(range.start()), u32::from(range.end()))
       });
+      core_has_error |= !diagnostic.is_warning();
       let severity = if diagnostic.is_warning() { 2 } else { 1 };
       found.push((
         start,
@@ -286,6 +290,21 @@ impl Server {
         diagnostic.code().to_owned(),
         diagnostic.message().to_owned(),
       ));
+    }
+    if !core_has_error {
+      let root = uri_parent_path(&doc.uri, &doc.path);
+      for diagnostic in togi_dts::check_module_externs(&self.db, self.package, doc.file, &root) {
+        let (start, end) = diagnostic.range().map_or((0, 0), |range| {
+          (u32::from(range.start()), u32::from(range.end()))
+        });
+        found.push((
+          start,
+          end,
+          1,
+          diagnostic.code().to_owned(),
+          diagnostic.message().to_owned(),
+        ));
+      }
     }
     for diagnostic in sumu_lint::lint_file(
       &self.db,
@@ -839,6 +858,21 @@ fn full_range(text: &str) -> TextRange {
   TextRange::new(
     TextSize::from(0),
     TextSize::from(u32::try_from(text.len()).unwrap_or(u32::MAX)),
+  )
+}
+
+/// The on-disk directory containing a document (the extern
+/// check's project root): from the URI when it is a `file://` URI,
+/// else the package-relative path's parent.
+fn uri_parent_path(uri: &str, path: &str) -> std::path::PathBuf {
+  let candidate = if uri.starts_with("file://") {
+    percent_decode(uri.strip_prefix("file://").unwrap_or(uri))
+  } else {
+    path.to_owned()
+  };
+  std::path::Path::new(&candidate).parent().map_or_else(
+    || std::path::PathBuf::from("."),
+    std::path::Path::to_path_buf,
   )
 }
 

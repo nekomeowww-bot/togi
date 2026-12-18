@@ -74,6 +74,123 @@ fn check_reports_type_mismatch() {
 }
 
 #[test]
+fn check_math_max_ok_and_bad_argument() {
+  let dir = root("ext-math");
+  write(
+    &dir,
+    "main.tg",
+    "fn best() -> Number = Math.max(1, 2)\n\nconsole.log(best())\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["main.tg"]);
+  assert_eq!(
+    status, 0,
+    "Math.max(1, 2) must pass shadow checking: {stderr}"
+  );
+
+  write(&dir, "bad.tg", "fn best() -> Number = Math.max('bad')\n");
+  let (status, _stdout, stderr) = run(&dir, &["bad.tg"]);
+  assert_eq!(
+    status, 1,
+    "Math.max('bad') must fail shadow checking: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/extern-type-error"),
+    "stderr must name the extern error: {stderr}"
+  );
+  assert!(
+    stderr.contains("Math.max('bad')"),
+    "the diagnostic frame must show the offending call: {stderr}"
+  );
+}
+
+#[test]
+fn check_new_url_ok_and_bad_argument() {
+  let dir = root("ext-url");
+  write(
+    &dir,
+    "main.tg",
+    "let home = new URL('https://example.com')\nconsole.log(home)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["main.tg"]);
+  assert_eq!(
+    status, 0,
+    "new URL(string) must pass shadow checking: {stderr}"
+  );
+
+  write(&dir, "bad.tg", "let home = new URL(123)\n");
+  let (status, _stdout, stderr) = run(&dir, &["bad.tg"]);
+  assert_eq!(
+    status, 1,
+    "new URL(123) must fail shadow checking: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/extern-type-error"),
+    "stderr must name the extern error: {stderr}"
+  );
+  assert!(
+    stderr.contains("new URL(123)"),
+    "the diagnostic frame must show the offending call: {stderr}"
+  );
+}
+
+#[test]
+fn check_installed_fake_fs_overload_ok_and_bad() {
+  let dir = root("ext-fakefs");
+  write(
+    &dir,
+    "node_modules/fake-fs/index.d.ts",
+    "export declare function readFile(path: string, encoding: 'utf8'): Promise<string>;\n\
+     export declare function readFile(path: string, options: { encoding: 'utf8' }): Promise<string>;\n\
+     export declare function readFile(path: string): Promise<Uint8Array>;\n",
+  );
+  write(
+    &dir,
+    "main.tg",
+    "import { readFile } from 'fake-fs'\n\nfn load() = readFile('a.txt', 'utf8').await\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["main.tg"]);
+  assert_eq!(
+    status, 0,
+    "readFile('a.txt', 'utf8') must pass shadow checking: {stderr}"
+  );
+
+  write(
+    &dir,
+    "bad.tg",
+    "import { readFile } from 'fake-fs'\n\nfn load() = readFile(123, true).await\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["bad.tg"]);
+  assert_eq!(
+    status, 1,
+    "readFile(123, true) must fail shadow checking: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/extern-type-error"),
+    "stderr must name the extern error: {stderr}"
+  );
+  assert!(
+    stderr.contains("readFile(123, true)"),
+    "the diagnostic frame must show the offending call: {stderr}"
+  );
+}
+
+#[test]
+fn check_uninstalled_package_is_not_an_error() {
+  let dir = root("ext-uninstalled");
+  write(
+    &dir,
+    "main.tg",
+    "import { z } from 'zod'\n\nlet schema = z.string()\nconsole.log(schema)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["main.tg"]);
+  assert_eq!(
+    status, 0,
+    "an uninstalled package must not produce TS2307 noise: {stderr}"
+  );
+  assert!(!stderr.contains("TS2307"), "no TS2307 expected: {stderr}");
+}
+
+#[test]
 fn check_reports_missing_annotation() {
   let dir = root("missing");
   write(

@@ -139,7 +139,10 @@ fn check_package_dir(dir: &Path, types: bool) -> ExitCode {
     .map(|file| togi_db::SourceFile::new(&db, file.rel.clone(), file.text.clone(), file.kind))
     .collect();
   let package = togi_db::Package::new(&db, String::new(), file_ids.clone());
-  let any = report_diagnostics(&db, package, &files, &file_ids);
+  let mut any = report_diagnostics(&db, package, &files, &file_ids);
+  if !any {
+    any = report_extern_diagnostics(&db, package, &files, &file_ids, dir);
+  }
   if types {
     print_types(&db, package, &files, &file_ids);
   }
@@ -193,7 +196,10 @@ fn check_single_file(file: &Path, types: bool) -> ExitCode {
     .collect();
   let sorted_ids: Vec<togi_db::SourceFile> = order.iter().map(|i| file_ids[*i]).collect();
   let package = togi_db::Package::new(&db, String::new(), sorted_ids.clone());
-  let any = report_diagnostics(&db, package, &sorted_files, &sorted_ids);
+  let mut any = report_diagnostics(&db, package, &sorted_files, &sorted_ids);
+  if !any {
+    any = report_extern_diagnostics(&db, package, &sorted_files, &sorted_ids, &entry_dir);
+  }
   if types {
     print_types(&db, package, &sorted_files, &sorted_ids);
   }
@@ -302,6 +308,28 @@ fn report_effect_diagnostics(
   any
 }
 
+/// Prints the shadow-TypeScript extern diagnostics of every file
+/// (in path order) and reports whether any exist (ADR-0019 slice
+/// B). Callers run this only when the core diagnostics are clean,
+/// so syntax/HIR/type errors are never drowned in shadow noise.
+fn report_extern_diagnostics(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+  project_root: &Path,
+) -> bool {
+  let mut any = false;
+  for (disk, file) in files.iter().zip(file_ids) {
+    let diagnostics = togi_dts::check_module_externs(db, package, *file, project_root);
+    any |= !diagnostics.is_empty();
+    for diagnostic in &diagnostics {
+      eprint!("{}", diagnostic.render(&disk.rel, &disk.text));
+    }
+  }
+  any
+}
+
 fn write_output(path: &Path, contents: &str) -> Result<(), std::io::Error> {
   if let Some(parent) = path.parent() {
     fs::create_dir_all(parent)?;
@@ -351,6 +379,7 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>) -> ExitCode {
   // package; the stale outputs of an earlier build are deleted instead.
   if report_diagnostics(&db, package, &files, &file_ids)
     || report_effect_diagnostics(&db, package, &files, &file_ids)
+    || report_extern_diagnostics(&db, package, &files, &file_ids, dir)
   {
     for disk in &files {
       let rel_path = Path::new(&disk.rel);
@@ -593,6 +622,7 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
   // an earlier build are deleted instead.
   if report_diagnostics(&db, package, &sorted_files, &sorted_ids)
     || report_effect_diagnostics(&db, package, &sorted_files, &sorted_ids)
+    || report_extern_diagnostics(&db, package, &sorted_files, &sorted_ids, &entry_dir)
   {
     for (js_path, map_path, dts_path) in &outputs {
       for stale in [js_path, map_path, dts_path] {
@@ -781,6 +811,7 @@ fn run_file(file: &Path, args: &[String]) -> ExitCode {
   // Nothing is executed while any diagnostic exists.
   if report_diagnostics(&db, package, &sorted_files, &sorted_ids)
     || report_effect_diagnostics(&db, package, &sorted_files, &sorted_ids)
+    || report_extern_diagnostics(&db, package, &sorted_files, &sorted_ids, &entry_dir)
   {
     return ExitCode::FAILURE;
   }
@@ -1017,6 +1048,7 @@ fn run_tests(
   let package = togi_db::Package::new(db, String::new(), file_ids.to_vec());
   if report_diagnostics(db, package, files, file_ids)
     || report_effect_diagnostics(db, package, files, file_ids)
+    || report_extern_diagnostics(db, package, files, file_ids, origin_dir)
     || report_unhandled_test_effects(db, package, files, file_ids)
   {
     return ExitCode::FAILURE;

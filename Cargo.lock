@@ -1740,6 +1740,7 @@ dependencies = [
  "sumu_fmt",
  "sumu_lint",
  "togi_db",
+ "togi_dts",
  "togi_hir",
  "togi_syntax",
  "togi_types",

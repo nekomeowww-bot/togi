@@ -1,0 +1,2002 @@
+//! Wiring shadow TypeScript into the compiler (ADR-0019, slice B).
+//!
+//! `check_module_externs` runs tsrs over a generated shadow `.ts`
+//! file per module and maps semantic diagnostics back to togi
+//! source ranges as `togi/extern-type-error` diagnostics.
+//!
+//! Only expressions that touch an `Extern`-typed value (a JS
+//! global, a value from a JavaScript module import, or anything
+//! derived from one) are emitted into the shadow file, as scoped
+//! blocks with typed declarations for the togi bindings they
+//! reference and literal arguments preserved verbatim (so
+//! TypeScript overload selection works). Complex togi
+//! sub-expressions become casts through their known togi type.
+//! Packages with no installed types are declared `any` instead of
+//! imported, so an uninstalled `zod` never produces `TS2307`.
+
+use std::{
+  collections::{BTreeSet, HashMap, HashSet},
+  fmt::Write as _,
+  path::{Component, Path, PathBuf},
+};
+
+use togi_db::{Database, Diagnostic, Package, SourceFile};
+use togi_hir::{
+  Body,
+  BodySourceMap,
+  CallArg,
+  ConstructorKind,
+  Expr,
+  ExprId,
+  ImportBindingKind,
+  Item,
+  ItemId,
+  JsxTag,
+  ModuleItemTree,
+  RecordField,
+  ResolvedExpr,
+  Statement,
+};
+use togi_syntax::TextRange;
+use togi_types::{BodyTypes, DeclKey, Type, TypeData};
+
+use crate::shadow::{ShadowCheckRequest, check_shadow_ts};
+
+/// The shadow diagnostic code every extern type error carries.
+pub const EXTERN_TYPE_ERROR_CODE: &str = "togi/extern-type-error";
+
+/// Type-checks one module's extern interactions with shadow TypeScript.
+///
+/// Returns diagnostics mapped back to togi source ranges (ADR-0019
+/// slice B). Returns an empty vector without
+/// invoking tsrs when the module has no extern interaction (no
+/// non-`.tg`/`.tgx` imports in use and no `Extern`-typed
+/// expressions reaching a call, `new`, member or index).
+#[must_use]
+pub fn check_module_externs(
+  db: &Database,
+  package: Package,
+  file: SourceFile,
+  project_root: &Path,
+) -> Vec<Diagnostic> {
+  let mut checker = ModuleChecker::new(db, package, file, project_root);
+  checker.run()
+}
+
+/// One lowered body plus its inference and resolution side tables.
+struct BodyCtx {
+  body: Body,
+  source_map: BodySourceMap,
+  types: BodyTypes,
+  resolved: HashMap<ExprId, ResolvedExpr>,
+  declared_names: HashSet<String>,
+}
+
+impl BodyCtx {
+  fn expr_type(&self, id: ExprId) -> Option<Type> {
+    self.types.expr_type(id).cloned()
+  }
+
+  fn range(&self, id: ExprId) -> TextRange {
+    self.source_map.expr_range(id)
+  }
+}
+
+/// Which shadow interaction shape an emitted block came from.
+enum InteractionKind {
+  Expr(ExprId),
+  Assign { target: ExprId, value: ExprId },
+}
+
+struct Interaction {
+  ctx: usize,
+  kind: InteractionKind,
+}
+
+struct ModuleChecker<'a> {
+  db: &'a dyn togi_db::Db,
+  package: Package,
+  file: SourceFile,
+  file_path: String,
+  tree: ModuleItemTree,
+  project_root: PathBuf,
+  effective_root: PathBuf,
+  imported_locals: HashSet<String>,
+  module_value_names: HashSet<String>,
+  /// Local `struct`/`enum`/`type` name -> shadow TypeScript name.
+  local_type_names: HashMap<String, String>,
+  /// Foreign declaration -> shadow import alias.
+  foreign_type_names: HashMap<DeclKey, String>,
+  import_lines: Vec<String>,
+  any_locals: Vec<String>,
+  siblings: Vec<(String, String)>,
+  contexts: Vec<BodyCtx>,
+  interactions: Vec<Interaction>,
+}
+
+impl<'a> ModuleChecker<'a> {
+  fn new(db: &'a Database, package: Package, file: SourceFile, project_root: &Path) -> Self {
+    let tree = togi_hir::module_item_tree(db, file);
+    let file_path = file.path(db).to_owned();
+    let mut imported_locals: HashSet<String> = HashSet::new();
+    for item in &tree.items {
+      if let Item::Import(item) = item
+        && let Some(source) = &item.source
+        && !togi_hir::is_togi_specifier(source)
+      {
+        for binding in &item.bindings {
+          imported_locals.insert(binding.local.clone());
+        }
+      }
+    }
+    let absolute = absolutize(project_root);
+    let effective_root = nearest_node_modules_root(&absolute);
+    Self {
+      db,
+      package,
+      file,
+      file_path,
+      tree,
+      project_root: absolute,
+      effective_root,
+      imported_locals,
+      module_value_names: HashSet::new(),
+      local_type_names: HashMap::new(),
+      foreign_type_names: HashMap::new(),
+      import_lines: Vec::new(),
+      any_locals: Vec::new(),
+      siblings: Vec::new(),
+      contexts: Vec::new(),
+      interactions: Vec::new(),
+    }
+  }
+
+  #[allow(
+    clippy::too_many_lines,
+    reason = "phases of one check: fast-path scan, shadow synthesis, tsrs, mapping"
+  )]
+  fn run(&mut self) -> Vec<Diagnostic> {
+    self.build_contexts();
+    self.collect_interactions();
+    // Fast path: no extern interaction anywhere in the module, so
+    // tsrs is never invoked (an unused import cannot hurt either).
+    if self.interactions.is_empty() {
+      return Vec::new();
+    }
+    self.process_imports();
+    self.process_foreign_siblings();
+    self.assign_local_type_names();
+    let local_decls = self.local_type_declarations();
+
+    let mut shadow = String::new();
+    for line in &self.import_lines {
+      shadow.push_str(line);
+      shadow.push('\n');
+    }
+    for name in &self.any_locals {
+      let _ = writeln!(shadow, "declare const {name}: any;");
+    }
+    for line in &local_decls {
+      shadow.push_str(line);
+      shadow.push('\n');
+    }
+    let mut spans: Vec<(usize, usize, TextRange)> = Vec::new();
+    for interaction in &self.interactions {
+      let (block, block_spans) = self.emit_interaction(interaction);
+      let offset = shadow.len() + block_offset(&block);
+      for (start, end, range) in block_spans {
+        spans.push((offset + start, offset + end, range));
+      }
+      shadow.push_str(&block);
+    }
+    shadow.push_str("export {};\n");
+
+    let sibling_refs: Vec<(&str, &str)> = self
+      .siblings
+      .iter()
+      .map(|(name, text)| (name.as_str(), text.as_str()))
+      .collect();
+    let result = check_shadow_ts(&ShadowCheckRequest {
+      project_root: &self.effective_root,
+      virtual_file_name: "__togi_shadow__.ts",
+      source: &shadow,
+      probes: &[],
+      sibling_files: &sibling_refs,
+    });
+    map_diagnostics(&result.diagnostics, &spans)
+  }
+
+  /// Lowers and infers every body item of the module, once.
+  fn build_contexts(&mut self) {
+    let items: Vec<ItemId> = self
+      .tree
+      .items
+      .iter()
+      .filter_map(|item| match item {
+        Item::Function(_) | Item::TopLevel(_) | Item::ExportDefault(_) => Some(item.id()),
+        _ => None,
+      })
+      .collect();
+    for item in &self.tree.items {
+      if let Item::Function(fn_item) = item {
+        self.module_value_names.insert(fn_item.name.clone());
+        self.module_value_names.insert(fn_item.js_name());
+      }
+    }
+    for item_id in items {
+      let with = togi_hir::function_body_with_source_map(self.db, self.file, item_id);
+      let types = togi_types::infer_body(self.db, self.package, self.file, item_id);
+      let resolved = togi_hir::resolve_body(self.db, self.package, self.file, item_id);
+      let mut declared_names: HashSet<String> = with
+        .body
+        .params
+        .iter()
+        .map(|param| param.name.clone())
+        .collect();
+      for binding in &types.bindings {
+        declared_names.insert(binding.name.clone());
+      }
+      if matches!(
+        self.tree.items.get(item_id.index()),
+        Some(Item::TopLevel(_))
+      ) {
+        for binding in &types.bindings {
+          self.module_value_names.insert(binding.name.clone());
+        }
+      }
+      self.contexts.push(BodyCtx {
+        body: with.body,
+        source_map: with.source_map,
+        types,
+        resolved: resolved.exprs.into_iter().collect(),
+        declared_names,
+      });
+    }
+  }
+
+  fn collect_interactions(&mut self) {
+    let mut found: Vec<Interaction> = Vec::new();
+    for index in 0 .. self.contexts.len() {
+      self.collect_in_context(index, &mut found);
+    }
+    self.interactions = found;
+  }
+
+  #[allow(clippy::too_many_lines, reason = "one arm per statement kind")]
+  fn collect_in_context(&mut self, index: usize, found: &mut Vec<Interaction>) {
+    let statements: Vec<Statement> = self.contexts[index].body.statements.clone();
+    let tail = self.contexts[index].body.tail;
+    for statement in &statements {
+      match statement {
+        Statement::Let {
+          init, else_block, ..
+        } => {
+          self.walk_expr(index, *init, false, found, 0);
+          if let Some(else_block) = else_block {
+            self.walk_expr(index, *else_block, false, found, 0);
+          }
+        },
+        Statement::Assign { target, value, .. } => {
+          if self.is_extern_member_or_index(index, *target) {
+            found.push(Interaction {
+              ctx: index,
+              kind: InteractionKind::Assign {
+                target: *target,
+                value: *value,
+              },
+            });
+            self.walk_expr(index, *target, true, found, 0);
+          } else {
+            self.walk_expr(index, *target, false, found, 0);
+          }
+          self.walk_expr(index, *value, false, found, 0);
+        },
+        Statement::Expr(expr) | Statement::Return(Some(expr)) => {
+          self.walk_expr(index, *expr, false, found, 0);
+        },
+        Statement::Return(None)
+        | Statement::Break
+        | Statement::Continue
+        | Statement::Unsupported { .. } => {},
+        Statement::LocalFn { definition, .. } => {
+          self.walk_expr(index, *definition, false, found, 0);
+        },
+        Statement::For { iterable, body, .. } => {
+          match iterable {
+            togi_hir::ForIterable::Expr(expr) => self.walk_expr(index, *expr, false, found, 0),
+            togi_hir::ForIterable::Range { start, end, .. } => {
+              self.walk_expr(index, *start, false, found, 0);
+              self.walk_expr(index, *end, false, found, 0);
+            },
+          }
+          self.walk_expr(index, *body, false, found, 0);
+        },
+        Statement::While { condition, body } => {
+          self.walk_condition(index, *condition, found);
+          self.walk_expr(index, *body, false, found, 0);
+        },
+      }
+    }
+    if let Some(tail) = tail {
+      self.walk_expr(index, tail, false, found, 0);
+    }
+  }
+
+  fn walk_condition(
+    &mut self,
+    index: usize,
+    condition: togi_hir::IfCondition,
+    found: &mut Vec<Interaction>,
+  ) {
+    match condition {
+      togi_hir::IfCondition::Expr(expr) => self.walk_expr(index, expr, false, found, 0),
+      togi_hir::IfCondition::Let { value, .. } => self.walk_expr(index, value, false, found, 0),
+    }
+  }
+
+  /// Whether expr `id` is a member/index rooted at an `Extern` value.
+  fn is_extern_member_or_index(&self, index: usize, id: ExprId) -> bool {
+    let ctx = &self.contexts[index];
+    match ctx.body.exprs.get(id.index()) {
+      Some(Expr::Member { object, .. } | Expr::Index { object, .. }) =>
+        ctx.expr_type(*object).is_some_and(|ty| ty.is_extern()),
+      _ => false,
+    }
+  }
+
+  /// Whether `id` is an extern interaction root: a call/`new` on an
+  /// `Extern` callee, or a member/index on an `Extern` object (the
+  /// outermost such expression; pipes into an extern call count).
+  fn is_interaction_root(&self, index: usize, id: ExprId) -> bool {
+    let ctx = &self.contexts[index];
+    if ctx.resolved.contains_key(&id)
+      || ctx.types.method_calls.iter().any(|(call, _)| *call == id)
+      || ctx
+        .types
+        .intrinsic_calls
+        .iter()
+        .any(|(call, _)| *call == id)
+    {
+      return false;
+    }
+    let Some(expr) = ctx.body.exprs.get(id.index()) else {
+      return false;
+    };
+    match expr {
+      Expr::Call { callee, .. } | Expr::New { callee, .. } =>
+        ctx.expr_type(*callee).is_some_and(|ty| ty.is_extern()),
+      Expr::Member { object, .. } | Expr::Index { object, .. } =>
+        ctx.expr_type(*object).is_some_and(|ty| ty.is_extern()),
+      Expr::Pipe { right, .. } => match ctx.body.exprs.get(right.index()) {
+        Some(Expr::Call { callee, .. }) => ctx.expr_type(*callee).is_some_and(|ty| ty.is_extern()),
+        _ => false,
+      },
+      _ => false,
+    }
+  }
+
+  #[allow(clippy::too_many_lines, reason = "one arm per expression kind")]
+  fn walk_expr(
+    &mut self,
+    index: usize,
+    id: ExprId,
+    covered: bool,
+    found: &mut Vec<Interaction>,
+    depth: usize,
+  ) {
+    if depth > 256 {
+      return;
+    }
+    let root = !covered && self.is_interaction_root(index, id);
+    if root {
+      found.push(Interaction {
+        ctx: index,
+        kind: InteractionKind::Expr(id),
+      });
+    }
+    let spine_covered = covered || root;
+    let Some(expr) = self.contexts[index].body.exprs.get(id.index()).cloned() else {
+      return;
+    };
+    match expr {
+      Expr::Call { callee, args, .. } => {
+        self.walk_expr(index, callee, spine_covered, found, depth + 1);
+        for arg in &args {
+          self.walk_expr(index, call_arg_value(arg), false, found, depth + 1);
+        }
+      },
+      Expr::New { callee, args } => {
+        self.walk_expr(index, callee, spine_covered, found, depth + 1);
+        for arg in &args {
+          self.walk_expr(index, *arg, false, found, depth + 1);
+        }
+      },
+      Expr::Member { object, .. } => self.walk_expr(index, object, spine_covered, found, depth + 1),
+      Expr::Index { object, index: at } => {
+        self.walk_expr(index, object, spine_covered, found, depth + 1);
+        self.walk_expr(index, at, false, found, depth + 1);
+      },
+      Expr::Await(inner)
+      | Expr::Try(inner)
+      | Expr::Propagate(inner)
+      | Expr::Spread(inner)
+      | Expr::Unsafe(inner) => self.walk_expr(index, inner, covered, found, depth + 1),
+      Expr::Binary { left, right, .. } => {
+        self.walk_expr(index, left, false, found, depth + 1);
+        self.walk_expr(index, right, false, found, depth + 1);
+      },
+      Expr::Unary { arg, .. } => self.walk_expr(index, arg, false, found, depth + 1),
+      Expr::Array(elems) | Expr::Tuple(elems) =>
+        for elem in &elems {
+          self.walk_expr(index, *elem, false, found, depth + 1);
+        },
+      Expr::Record { fields } =>
+        for field in &fields {
+          self.walk_expr(index, field.value(), false, found, depth + 1);
+        },
+      Expr::Template { exprs, .. } =>
+        for expr in &exprs {
+          self.walk_expr(index, *expr, false, found, depth + 1);
+        },
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => {
+        self.walk_condition(index, condition, found);
+        self.walk_expr(index, then_branch, false, found, depth + 1);
+        if let Some(else_branch) = else_branch {
+          self.walk_expr(index, else_branch, false, found, depth + 1);
+        }
+      },
+      Expr::Pipe { left, right } => {
+        self.walk_expr(index, left, false, found, depth + 1);
+        self.walk_expr(index, right, spine_covered, found, depth + 1);
+      },
+      Expr::Range { start, end, .. } => {
+        self.walk_expr(index, start, false, found, depth + 1);
+        self.walk_expr(index, end, false, found, depth + 1);
+      },
+      Expr::Match { subject, arms } => {
+        self.walk_expr(index, subject, false, found, depth + 1);
+        for arm in &arms {
+          if let Some(guard) = arm.guard {
+            self.walk_expr(index, guard, false, found, depth + 1);
+          }
+          self.walk_expr(index, arm.body, false, found, depth + 1);
+        }
+      },
+      Expr::Closure { body, .. } => self.walk_expr(index, body, false, found, depth + 1),
+      Expr::Handle { expr, clauses } => {
+        self.walk_expr(index, expr, false, found, depth + 1);
+        for clause in &clauses {
+          match clause {
+            togi_hir::HandlerClause::Operation { body, .. }
+            | togi_hir::HandlerClause::Return { body, .. } => {
+              self.walk_expr(index, *body, false, found, depth + 1);
+            },
+          }
+        }
+      },
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        if let JsxTag::Component(tag_expr) = tag {
+          self.walk_expr(index, tag_expr, false, found, depth + 1);
+        }
+        for attribute in &attributes {
+          self.walk_expr(index, attribute.value(), false, found, depth + 1);
+        }
+        for child in &children {
+          self.walk_expr(index, *child, false, found, depth + 1);
+        }
+      },
+      Expr::Block { statements, tail } => {
+        self.walk_block(index, &statements, tail, found, depth + 1);
+      },
+      Expr::Return(Some(inner)) => self.walk_expr(index, inner, false, found, depth + 1),
+      Expr::Name(_)
+      | Expr::Path(_)
+      | Expr::StringLiteral(_)
+      | Expr::NumberLiteral(_)
+      | Expr::BooleanLiteral(_)
+      | Expr::Return(None)
+      | Expr::Break
+      | Expr::Continue
+      | Expr::Unsupported { .. } => {},
+    }
+  }
+
+  #[allow(clippy::too_many_lines, reason = "one arm per statement kind")]
+  fn walk_block(
+    &mut self,
+    index: usize,
+    statements: &[Statement],
+    tail: Option<ExprId>,
+    found: &mut Vec<Interaction>,
+    depth: usize,
+  ) {
+    for statement in statements {
+      match statement {
+        Statement::Let {
+          init, else_block, ..
+        } => {
+          self.walk_expr(index, *init, false, found, depth);
+          if let Some(else_block) = else_block {
+            self.walk_expr(index, *else_block, false, found, depth);
+          }
+        },
+        Statement::Assign { target, value, .. } => {
+          if self.is_extern_member_or_index(index, *target) {
+            found.push(Interaction {
+              ctx: index,
+              kind: InteractionKind::Assign {
+                target: *target,
+                value: *value,
+              },
+            });
+            self.walk_expr(index, *target, true, found, depth);
+          } else {
+            self.walk_expr(index, *target, false, found, depth);
+          }
+          self.walk_expr(index, *value, false, found, depth);
+        },
+        Statement::Expr(expr) | Statement::Return(Some(expr)) => {
+          self.walk_expr(index, *expr, false, found, depth);
+        },
+        Statement::Return(None)
+        | Statement::Break
+        | Statement::Continue
+        | Statement::Unsupported { .. } => {},
+        Statement::LocalFn { definition, .. } => {
+          self.walk_expr(index, *definition, false, found, depth);
+        },
+        Statement::For { iterable, body, .. } => {
+          match iterable {
+            togi_hir::ForIterable::Expr(expr) => self.walk_expr(index, *expr, false, found, depth),
+            togi_hir::ForIterable::Range { start, end, .. } => {
+              self.walk_expr(index, *start, false, found, depth);
+              self.walk_expr(index, *end, false, found, depth);
+            },
+          }
+          self.walk_expr(index, *body, false, found, depth);
+        },
+        Statement::While { condition, body } => {
+          self.walk_condition(index, *condition, found);
+          self.walk_expr(index, *body, false, found, depth);
+        },
+      }
+    }
+    if let Some(tail) = tail {
+      self.walk_expr(index, tail, false, found, depth);
+    }
+  }
+
+  /// Emits import lines (and relative-`.d.ts` siblings) for every
+  /// non-togi import, declaring `any` for packages with no
+  /// installed types.
+  fn process_imports(&mut self) {
+    let items = self.tree.items.clone();
+    for item in &items {
+      match item {
+        Item::Import(item) => {
+          let Some(spec) = &item.source else { continue };
+          if togi_hir::is_togi_specifier(spec) {
+            continue;
+          }
+          self.emit_import(item.bindings.as_slice(), spec);
+        },
+        Item::ExportNamed(item) => {
+          let Some(spec) = &item.source else { continue };
+          if togi_hir::is_togi_specifier(spec) {
+            continue;
+          }
+          if let Some(shadow_spec) = self.installed_specifier(spec) {
+            let parts: Vec<String> = item
+              .specifiers
+              .iter()
+              .map(|s| {
+                s.alias
+                  .as_ref()
+                  .map_or_else(|| s.name.clone(), |alias| format!("{} as {alias}", s.name))
+              })
+              .collect();
+            self.import_lines.push(format!(
+              "export {{ {} }} from {};",
+              parts.join(", "),
+              quote_string(&shadow_spec)
+            ));
+          }
+        },
+        Item::ExportAll(item) => {
+          let Some(spec) = &item.source else { continue };
+          if togi_hir::is_togi_specifier(spec) {
+            continue;
+          }
+          if let Some(shadow_spec) = self.installed_specifier(spec) {
+            let line = item.name.as_ref().map_or_else(
+              || format!("export * from {};", quote_string(&shadow_spec)),
+              |name| format!("export * as {name} from {};", quote_string(&shadow_spec)),
+            );
+            self.import_lines.push(line);
+          }
+        },
+        _ => {},
+      }
+    }
+  }
+
+  /// The specifier to import in the shadow file when the package
+  /// has installed types (rewritten for relative `.d.ts` files),
+  /// or `None` when it does not.
+  fn installed_specifier(&mut self, spec: &str) -> Option<String> {
+    if spec.starts_with("./") || spec.starts_with("../") {
+      let dts = self.find_relative_dts(spec)?;
+      let text = std::fs::read_to_string(&dts).ok()?;
+      let index = self.siblings.len();
+      self
+        .siblings
+        .push((format!("__togi_sib_{index}.d.ts"), text));
+      Some(format!("./__togi_sib_{index}"))
+    } else if package_has_types(&self.effective_root, spec) {
+      Some(spec.to_owned())
+    } else {
+      None
+    }
+  }
+
+  fn emit_import(&mut self, bindings: &[togi_hir::ImportBinding], spec: &str) {
+    let Some(shadow_spec) = self.installed_specifier(spec) else {
+      for binding in bindings {
+        if is_ident(&binding.local) && !self.any_locals.contains(&binding.local) {
+          self.any_locals.push(binding.local.clone());
+        }
+      }
+      return;
+    };
+    if bindings.is_empty() {
+      self
+        .import_lines
+        .push(format!("import {};", quote_string(&shadow_spec)));
+      return;
+    }
+    let mut default_name: Option<String> = None;
+    let mut namespace_name: Option<String> = None;
+    let mut named: Vec<String> = Vec::new();
+    for binding in bindings {
+      match binding.kind {
+        ImportBindingKind::Default => default_name = Some(binding.local.clone()),
+        ImportBindingKind::Namespace => namespace_name = Some(binding.local.clone()),
+        ImportBindingKind::Named => {
+          named.push(if binding.imported == binding.local {
+            binding.imported.clone()
+          } else {
+            format!("{} as {}", binding.imported, binding.local)
+          });
+        },
+      }
+    }
+    if let Some(ns) = namespace_name {
+      self.import_lines.push(format!(
+        "import * as {ns} from {};",
+        quote_string(&shadow_spec)
+      ));
+      return;
+    }
+    let mut head = String::from("import ");
+    if let Some(default) = default_name {
+      head.push_str(&default);
+      if !named.is_empty() {
+        head.push_str(", ");
+      }
+    }
+    if !named.is_empty() {
+      let _ = write!(head, "{{ {} }}", named.join(", "));
+    }
+    let _ = write!(head, " from {};", quote_string(&shadow_spec));
+    self.import_lines.push(head);
+  }
+
+  /// Finds a sibling `.d.ts` for a relative non-togi specifier,
+  /// trying the plausible on-disk bases (the project root, its
+  /// `src/`, and the source file's directory under either).
+  fn find_relative_dts(&self, spec: &str) -> Option<PathBuf> {
+    let parent = self.file_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let mut bases: Vec<PathBuf> = Vec::new();
+    for root in [&self.effective_root, &self.project_root] {
+      for suffix in ["", "src"] {
+        let base = if suffix.is_empty() {
+          root.clone()
+        } else {
+          root.join(suffix)
+        };
+        bases.push(base.join(parent));
+        bases.push(base);
+      }
+    }
+    bases.sort();
+    bases.dedup();
+    for base in bases {
+      let target = normalize_path(&base.join(spec));
+      let mut candidates: Vec<PathBuf> = Vec::new();
+      if let Some(stem) = target.to_string_lossy().strip_suffix(".js") {
+        candidates.push(PathBuf::from(format!("{stem}.d.ts")));
+      } else if let Some(stem) = target.to_string_lossy().strip_suffix(".mjs") {
+        candidates.push(PathBuf::from(format!("{stem}.d.mts")));
+      } else if let Some(stem) = target.to_string_lossy().strip_suffix(".cjs") {
+        candidates.push(PathBuf::from(format!("{stem}.d.cts")));
+      }
+      let mut with_ext = target.clone();
+      with_ext.set_extension("d.ts");
+      candidates.push(with_ext);
+      candidates.push(PathBuf::from(format!("{}.d.ts", target.to_string_lossy())));
+      candidates.push(target.join("index.d.ts"));
+      for candidate in candidates {
+        if candidate.is_file() {
+          return Some(candidate);
+        }
+      }
+    }
+    None
+  }
+
+  /// Serves every other package module as a virtual sibling `.d.ts`
+  /// (from [`crate::emit_dts`]) and registers import aliases for
+  /// its exported type names.
+  fn process_foreign_siblings(&mut self) {
+    let files = self.package.files(self.db);
+    let mut per_module: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for other in files {
+      if *other == self.file {
+        continue;
+      }
+      let Some(dts_text) = crate::emit_dts(self.db, self.package, *other) else {
+        continue;
+      };
+      let rel = other.path(self.db).to_owned();
+      let sibling_name = Path::new(&rel)
+        .with_extension("d.ts")
+        .to_string_lossy()
+        .replace('\\', "/");
+      let stem: String = Path::new(&rel)
+        .with_extension("")
+        .to_string_lossy()
+        .chars()
+        .map(|c| match c {
+          '/' | '\\' | '-' | '.' => '_',
+          c => c,
+        })
+        .collect();
+      let mut imports: Vec<(String, String)> = Vec::new();
+      for name in exported_type_names(&dts_text) {
+        let alias = format!("__togi_{stem}_{name}");
+        self
+          .foreign_type_names
+          .insert(DeclKey::new(rel.clone(), name.clone()), alias.clone());
+        imports.push((name, alias));
+      }
+      self.siblings.push((sibling_name, dts_text));
+      if !imports.is_empty() {
+        per_module.push((rel, imports));
+      }
+    }
+    for (rel, imports) in per_module {
+      let spec = format!("./{}", Path::new(&rel).with_extension("").to_string_lossy());
+      let parts: Vec<String> = imports
+        .iter()
+        .map(|(name, alias)| format!("{name} as {alias}"))
+        .collect();
+      self.import_lines.push(format!(
+        "import type {{ {} }} from {};",
+        parts.join(", "),
+        quote_string(&spec)
+      ));
+    }
+  }
+
+  /// Shadow names for this module's local type declarations,
+  /// suffixed on collision with an import or foreign alias.
+  fn assign_local_type_names(&mut self) {
+    let mut taken: HashSet<String> = self.imported_locals.clone();
+    taken.extend(self.foreign_type_names.values().cloned());
+    for item in &self.tree.items {
+      let name = match item {
+        Item::Struct(item) => Some(&item.name),
+        Item::Enum(item) => Some(&item.name),
+        Item::TypeAlias(item) => Some(&item.name),
+        _ => None,
+      };
+      let Some(name) = name else { continue };
+      let mut candidate = name.clone();
+      let mut suffix = 2_u32;
+      while taken.contains(&candidate) {
+        candidate = format!("{name}$shadow{suffix}");
+        suffix += 1;
+      }
+      taken.insert(candidate.clone());
+      self.local_type_names.insert(name.clone(), candidate);
+    }
+  }
+
+  fn shadow_type_name(&self, name: &str) -> String {
+    self
+      .local_type_names
+      .get(name)
+      .cloned()
+      .unwrap_or_else(|| name.to_owned())
+  }
+
+  /// The shadow TypeScript declarations of this module's local
+  /// `struct`/`enum`/`type` items (runtime shapes: a one-field
+  /// struct is its field type, an enum a discriminated union).
+  fn local_type_declarations(&self) -> Vec<String> {
+    let mut lines = Vec::new();
+    for item in &self.tree.items {
+      match item {
+        Item::Struct(item) => {
+          let fields = togi_types::struct_fields(self.db, self.package, self.file, item.id);
+          let generics = generics_decl(&item.generic_params);
+          let shadow = self.shadow_type_name(&item.name);
+          if fields.fields.len() == 1 && fields.fields[0].name.is_none() {
+            let inner = self.ts_type(&fields.fields[0].ty, &item.generic_params, false);
+            lines.push(format!("type {shadow}{generics} = {inner};"));
+          } else if fields.fields.is_empty() {
+            lines.push(format!("type {shadow}{generics} = {{}};"));
+          } else {
+            let members: Vec<String> = fields
+              .fields
+              .iter()
+              .enumerate()
+              .map(|(index, field)| {
+                let name = field
+                  .name
+                  .clone()
+                  .unwrap_or_else(|| format!("field{index}"));
+                format!(
+                  "{}: {}",
+                  key_text(&name),
+                  self.ts_type(&field.ty, &item.generic_params, false)
+                )
+              })
+              .collect();
+            lines.push(format!(
+              "type {shadow}{generics} = {{ {} }};",
+              members.join("; ")
+            ));
+          }
+        },
+        Item::Enum(item) => {
+          let variants = togi_types::enum_variants(self.db, self.package, self.file, item.id);
+          let generics = generics_decl(&item.generic_params);
+          let shadow = self.shadow_type_name(&item.name);
+          let mut members: Vec<String> = Vec::new();
+          for variant in &variants.variants {
+            if variant.fields.is_empty() {
+              members.push(quote_string(&variant.name));
+            } else {
+              let mut parts = vec![format!(
+                "{}: {}",
+                key_text(&variants.tag),
+                quote_string(&variant.name)
+              )];
+              for field in &variant.fields {
+                let name = field.name.clone().unwrap_or_else(|| "value".to_owned());
+                parts.push(format!(
+                  "{}: {}",
+                  key_text(&name),
+                  self.ts_type(&field.ty, &item.generic_params, false)
+                ));
+              }
+              members.push(format!("{{ {} }}", parts.join("; ")));
+            }
+          }
+          let body = if members.is_empty() {
+            "never".to_owned()
+          } else {
+            members.join(" | ")
+          };
+          lines.push(format!("type {shadow}{generics} = {body};"));
+        },
+        Item::TypeAlias(item) => {
+          let target = togi_types::type_alias_target(self.db, self.package, self.file, item.id);
+          let ty = target.ty.unwrap_or_else(Type::unknown);
+          let generics = generics_decl(&item.generic_params);
+          let shadow = self.shadow_type_name(&item.name);
+          lines.push(format!(
+            "type {shadow}{generics} = {};",
+            self.ts_type(&ty, &item.generic_params, false)
+          ));
+        },
+        _ => {},
+      }
+    }
+    lines
+  }
+
+  /// Renders a lowered togi type as shadow TypeScript. `generics`
+  /// are the type parameter names in scope (empty outside a type
+  /// declaration, where parameters become `unknown`).
+  fn ts_type(&self, ty: &Type, generics: &[String], nested: bool) -> String {
+    self.ts_type_depth(ty, generics, nested, 0)
+  }
+
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per type shape, mirroring the .d.ts emitter"
+  )]
+  fn ts_type_depth(&self, ty: &Type, generics: &[String], nested: bool, depth: usize) -> String {
+    if depth > 64 {
+      return "unknown".to_owned();
+    }
+    let inner = |this: &Self, t: &Type| this.ts_type_depth(t, generics, true, depth + 1);
+    match ty.data() {
+      TypeData::Never => "never".to_owned(),
+      TypeData::Unknown | TypeData::Extern | TypeData::Var(_) => "unknown".to_owned(),
+      TypeData::Unit => "void".to_owned(),
+      TypeData::Bool => "boolean".to_owned(),
+      TypeData::Number | TypeData::Int => "number".to_owned(),
+      TypeData::BigInt => "bigint".to_owned(),
+      TypeData::Str => "string".to_owned(),
+      TypeData::Array(elem) => format!("Array<{}>", inner(self, elem)),
+      TypeData::Map(key, value) => {
+        format!("Map<{}, {}>", inner(self, key), inner(self, value))
+      },
+      TypeData::Set(elem) => format!("Set<{}>", inner(self, elem)),
+      TypeData::Promise(elem) => format!("Promise<{}>", inner(self, elem)),
+      TypeData::Tuple(elems) => {
+        let elems: Vec<String> = elems.iter().map(|e| inner(self, e)).collect();
+        format!("[{}]", elems.join(", "))
+      },
+      TypeData::Function {
+        params,
+        ret,
+        effects,
+      } => {
+        let texts: Vec<String> = params
+          .iter()
+          .enumerate()
+          .map(|(i, p)| format!("arg{i}: {}", inner(self, p)))
+          .collect();
+        let ret_text = self.ts_type_depth(ret, generics, true, depth + 1);
+        let is_async = effects
+          .effects
+          .iter()
+          .any(|app| app.decl.module == "core" && app.decl.name == "Async");
+        let ret_text = if is_async && !matches!(ret.data(), TypeData::Promise(_)) {
+          format!("Promise<{ret_text}>")
+        } else {
+          ret_text
+        };
+        let rendered = format!("({}) => {}", texts.join(", "), ret_text);
+        if nested {
+          format!("({rendered})")
+        } else {
+          rendered
+        }
+      },
+      TypeData::Record { fields, .. } =>
+        if fields.is_empty() {
+          "{}".to_owned()
+        } else {
+          let members: Vec<String> = fields
+            .iter()
+            .map(|(name, field_ty)| {
+              format!(
+                "{}: {}",
+                key_text(name),
+                self.ts_type_depth(field_ty, generics, false, depth + 1)
+              )
+            })
+            .collect();
+          format!("{{ {} }}", members.join("; "))
+        },
+      TypeData::Nominal { decl, args, .. } => {
+        if decl.module == "core" && decl.name == "Jsx" {
+          return "unknown".to_owned();
+        }
+        if decl.module == "core" && decl.name == "Option" {
+          let inner_ty = args.first().cloned().unwrap_or_else(Type::unknown);
+          let mut parts = self.option_parts(&inner_ty, generics, depth + 1);
+          if !parts.iter().any(|p| p == "undefined") {
+            parts.push("undefined".to_owned());
+          }
+          let joined = parts.join(" | ");
+          return if nested && parts.len() > 1 {
+            format!("({joined})")
+          } else {
+            joined
+          };
+        }
+        if decl.module == "core" && decl.name == "Result" {
+          let ok = args.first().cloned().unwrap_or_else(Type::unknown);
+          let err = args.get(1).cloned().unwrap_or_else(Type::unknown);
+          return format!(
+            "{{ readonly ok: true; readonly value: {} }} | {{ readonly ok: false; readonly error: {} }}",
+            inner(self, &ok),
+            inner(self, &err)
+          );
+        }
+        let name = if decl.module == self.file_path {
+          // An effect declaration also lands here when named in a
+          // type; only struct/enum/alias names were registered.
+          self.shadow_type_name(&decl.name)
+        } else if let Some(alias) = self.foreign_type_names.get(decl) {
+          alias.clone()
+        } else {
+          return "unknown".to_owned();
+        };
+        // A known local/foreign name may still be an effect (not a
+        // type we emitted); the shadow type declarations and
+        // sibling `.d.ts` files cover the rest.
+        if args.is_empty() {
+          name
+        } else {
+          let args: Vec<String> = args.iter().map(|a| inner(self, a)).collect();
+          format!("{name}<{}>", args.join(", "))
+        }
+      },
+      TypeData::Param { name, .. } =>
+        if generics.iter().any(|g| g == name) {
+          name.clone()
+        } else {
+          "unknown".to_owned()
+        },
+      TypeData::Literal(text) => text.trim().to_owned(),
+      TypeData::Union(members) => {
+        let mut parts: Vec<String> = Vec::new();
+        for member in members {
+          let part = self.ts_type_depth(member, generics, true, depth + 1);
+          if !parts.contains(&part) {
+            parts.push(part);
+          }
+        }
+        let joined = parts.join(" | ");
+        if nested && parts.len() > 1 {
+          format!("({joined})")
+        } else {
+          joined
+        }
+      },
+    }
+  }
+
+  fn option_parts(&self, ty: &Type, generics: &[String], depth: usize) -> Vec<String> {
+    if let TypeData::Nominal { decl, args, .. } = ty.data()
+      && decl.module == "core"
+      && decl.name == "Option"
+    {
+      let inner = args.first().cloned().unwrap_or_else(Type::unknown);
+      return self.option_parts(&inner, generics, depth + 1);
+    }
+    vec![self.ts_type_depth(ty, generics, true, depth)]
+  }
+
+  /// Emits one interaction as an async immediately-invoked block
+  /// (async so `.await` translates), returning the block text and
+  /// spans relative to the expression inside it.
+  fn emit_interaction(
+    &self,
+    interaction: &Interaction,
+  ) -> (String, Vec<(usize, usize, TextRange)>) {
+    let ctx = &self.contexts[interaction.ctx];
+    let mut builder = Builder {
+      checker: self,
+      ctx,
+      text: String::new(),
+      spans: Vec::new(),
+      decls: Vec::new(),
+      decl_names: HashSet::new(),
+      depth: 0,
+    };
+    let ok = match &interaction.kind {
+      InteractionKind::Expr(id) => builder.emit_expr(*id),
+      InteractionKind::Assign { target, value } => {
+        let target_ok = builder.emit_expr(*target);
+        if target_ok {
+          builder.text.push_str(" = ");
+          builder.emit_arg(*value);
+        }
+        target_ok
+      },
+    };
+    if !ok {
+      return (String::new(), Vec::new());
+    }
+    let mut block = String::from("(async () => {\n");
+    for (name, ty) in &builder.decls {
+      let _ = writeln!(block, "const {name}: {ty} = undefined as any;");
+    }
+    block.push_str(&builder.text);
+    block.push_str(";\n})();\n");
+    (block, builder.spans)
+  }
+}
+
+/// Byte offset of the emitted expression within an interaction
+/// block: after the `(async () => {\n` opener and any `const`
+/// declaration lines. Recomputed by scanning for the first line
+/// that is not a declaration.
+fn block_offset(block: &str) -> usize {
+  let opener_len = "(async () => {\n".len();
+  if block.len() < opener_len {
+    return 0;
+  }
+  let mut offset = opener_len;
+  for line in block[opener_len ..].split_inclusive('\n') {
+    if line.starts_with("const ") {
+      offset += line.len();
+    } else {
+      break;
+    }
+  }
+  offset
+}
+
+/// Per-interaction shadow text builder: appends TypeScript for one
+/// togi expression, recording `(start, end, togi_range)` spans and
+/// the local declarations the expression needs.
+struct Builder<'m> {
+  checker: &'m ModuleChecker<'m>,
+  ctx: &'m BodyCtx,
+  text: String,
+  spans: Vec<(usize, usize, TextRange)>,
+  decls: Vec<(String, String)>,
+  decl_names: HashSet<String>,
+  depth: usize,
+}
+
+type Checkpoint = (usize, usize, usize);
+
+impl Builder<'_> {
+  const fn checkpoint(&self) -> Checkpoint {
+    (self.text.len(), self.spans.len(), self.decls.len())
+  }
+
+  fn rollback(&mut self, cp: Checkpoint) {
+    self.text.truncate(cp.0);
+    self.spans.truncate(cp.1);
+    for (name, _) in self.decls.drain(cp.2 ..) {
+      self.decl_names.remove(&name);
+    }
+  }
+
+  fn record(&mut self, start: usize, range: TextRange) {
+    let end = self.text.len();
+    self.spans.push((start, end, range));
+  }
+
+  fn declare(&mut self, name: &str, ty: &Type) {
+    if self.decl_names.contains(name) || !is_ident(name) {
+      return;
+    }
+    let ty_text = if is_concrete(ty) {
+      self.checker.ts_type(ty, &[], false)
+    } else {
+      "any".to_owned()
+    };
+    self.decl_names.insert(name.to_owned());
+    self.decls.push((name.to_owned(), ty_text));
+  }
+
+  /// Appends an argument: its translation when possible, else a
+  /// typed placeholder cast (or `any` for opaque types/closures).
+  fn emit_arg(&mut self, id: ExprId) {
+    let cp = self.checkpoint();
+    if !self.emit_expr(id) {
+      self.rollback(cp);
+      self.placeholder(id);
+    }
+  }
+
+  fn placeholder(&mut self, id: ExprId) {
+    let start = self.text.len();
+    let is_closure = matches!(
+      self.ctx.body.exprs.get(id.index()),
+      Some(Expr::Closure { .. })
+    );
+    let text = match self.ctx.expr_type(id) {
+      Some(ty) if !is_closure && is_concrete(&ty) => {
+        format!(
+          "(undefined as unknown as {})",
+          self.checker.ts_type(&ty, &[], false)
+        )
+      },
+      _ => "(undefined as any)".to_owned(),
+    };
+    self.text.push_str(&text);
+    self.record(start, self.ctx.range(id));
+  }
+
+  #[allow(clippy::too_many_lines, reason = "one arm per expression kind")]
+  fn emit_expr(&mut self, id: ExprId) -> bool {
+    if self.depth > 256 {
+      return false;
+    }
+    self.depth += 1;
+    let result = self.emit_expr_inner(id);
+    self.depth -= 1;
+    result
+  }
+
+  #[allow(clippy::too_many_lines, reason = "one arm per expression kind")]
+  fn emit_expr_inner(&mut self, id: ExprId) -> bool {
+    let start = self.text.len();
+    let Some(expr) = self.ctx.body.exprs.get(id.index()).cloned() else {
+      return false;
+    };
+    let ok = match &expr {
+      Expr::StringLiteral(text) => {
+        self.text.push_str(&quote_string(text));
+        true
+      },
+      Expr::NumberLiteral(text) => {
+        self.text.push_str(text);
+        true
+      },
+      Expr::BooleanLiteral(value) => {
+        self.text.push_str(if *value { "true" } else { "false" });
+        true
+      },
+      Expr::Name(name) => self.emit_name(id, name),
+      Expr::Path(segments) => self.emit_path(id, segments),
+      Expr::Member { object, name } => {
+        if !self.emit_expr(*object) {
+          return false;
+        }
+        if is_ident(name) {
+          self.text.push('.');
+          self.text.push_str(name);
+        } else {
+          self.text.push('[');
+          self.text.push_str(&quote_string(name));
+          self.text.push(']');
+        }
+        true
+      },
+      Expr::Index { object, index } => {
+        if !self.emit_expr(*object) {
+          return false;
+        }
+        self.text.push('[');
+        self.emit_arg(*index);
+        self.text.push(']');
+        true
+      },
+      Expr::Call { callee, args, .. } => self.emit_call(id, *callee, args),
+      Expr::New { callee, args } => {
+        let cp = self.checkpoint();
+        if !self.emit_expr(*callee) {
+          self.rollback(cp);
+          return false;
+        }
+        let callee_text = self.text[cp.0 ..].to_owned();
+        let callee_spans: Vec<(usize, usize, TextRange)> = self.spans[cp.1 ..]
+          .iter()
+          .map(|(s, e, r)| (*s + 4, *e + 4, *r))
+          .collect();
+        self.rollback(cp);
+        self.text.push_str("new ");
+        self.text.push_str(&callee_text);
+        self.spans.extend(callee_spans);
+        self.text.push('(');
+        for (i, arg) in args.iter().enumerate() {
+          if i > 0 {
+            self.text.push_str(", ");
+          }
+          self.emit_arg(*arg);
+        }
+        self.text.push(')');
+        true
+      },
+      Expr::Array(elems) | Expr::Tuple(elems) => {
+        self.text.push('[');
+        for (i, elem) in elems.iter().enumerate() {
+          if i > 0 {
+            self.text.push_str(", ");
+          }
+          self.emit_arg(*elem);
+        }
+        self.text.push(']');
+        true
+      },
+      Expr::Record { fields } => {
+        self.text.push_str("{ ");
+        let mut first = true;
+        for field in fields {
+          if !first {
+            self.text.push_str(", ");
+          }
+          first = false;
+          match field {
+            RecordField::Field { key, value } => {
+              self.text.push_str(&key_text(key));
+              self.text.push_str(": ");
+              self.emit_arg(*value);
+            },
+            RecordField::Spread(base) => {
+              self.text.push_str("...");
+              self.emit_arg(*base);
+            },
+          }
+        }
+        self.text.push_str(" }");
+        true
+      },
+      Expr::Template { quasis, exprs } => {
+        self.text.push('`');
+        for (i, quasi) in quasis.iter().enumerate() {
+          self.text.push_str(&escape_template(quasi));
+          if let Some(expr) = exprs.get(i) {
+            self.text.push_str("${");
+            self.emit_arg(*expr);
+            self.text.push('}');
+          }
+        }
+        self.text.push('`');
+        true
+      },
+      Expr::Await(inner) => {
+        self.text.push_str("(await ");
+        if !self.emit_expr(*inner) {
+          return false;
+        }
+        self.text.push(')');
+        true
+      },
+      Expr::Try(inner) | Expr::Propagate(inner) | Expr::Unsafe(inner) => self.emit_expr(*inner),
+      Expr::Spread(inner) => {
+        self.text.push_str("...");
+        self.emit_expr(*inner)
+      },
+      Expr::Pipe { left, right } => self.emit_pipe(*left, *right),
+      _ => false,
+    };
+    if ok {
+      self.record(start, self.ctx.range(id));
+    }
+    ok
+  }
+
+  fn emit_name(&mut self, id: ExprId, name: &str) -> bool {
+    if let Some(ResolvedExpr::Constructor(target)) = self.ctx.resolved.get(&id).cloned() {
+      return self.emit_bare_constructor(&target);
+    }
+    if self.ctx.resolved.contains_key(&id) {
+      return false;
+    }
+    if !is_ident(name) {
+      return false;
+    }
+    if self.checker.imported_locals.contains(name) {
+      self.text.push_str(name);
+      return true;
+    }
+    let shadowed_global = togi_hir::JS_GLOBALS.contains(&name)
+      && !self.ctx.declared_names.contains(name)
+      && !self.checker.module_value_names.contains(name);
+    if !shadowed_global {
+      let ty = self.ctx.expr_type(id).unwrap_or_else(Type::unknown);
+      self.declare(name, &ty);
+    }
+    self.text.push_str(name);
+    true
+  }
+
+  fn emit_path(&mut self, id: ExprId, segments: &[String]) -> bool {
+    match self.ctx.resolved.get(&id).cloned() {
+      Some(ResolvedExpr::Number(name)) => {
+        self.text.push_str(&name);
+        true
+      },
+      Some(ResolvedExpr::Constructor(target)) => self.emit_bare_constructor(&target),
+      _ => segments.len() == 1 && self.emit_name(id, &segments[0]),
+    }
+  }
+
+  fn emit_bare_constructor(&mut self, target: &togi_hir::ConstructorTarget) -> bool {
+    match target.kind {
+      ConstructorKind::Variant if target.fields.is_empty() => {
+        self.text.push_str(&quote_string(&target.name));
+        true
+      },
+      ConstructorKind::None => {
+        self.text.push_str("undefined");
+        true
+      },
+      _ => false,
+    }
+  }
+
+  #[allow(
+    clippy::too_many_lines,
+    reason = "constructor shapes plus the ordinary call form"
+  )]
+  fn emit_call(&mut self, id: ExprId, callee: ExprId, args: &[CallArg]) -> bool {
+    if let Some(ResolvedExpr::Constructor(target)) = self.ctx.resolved.get(&id) {
+      let target = target.clone();
+      return self.emit_constructor_call(&target, args);
+    }
+    if self
+      .ctx
+      .types
+      .intrinsic_calls
+      .iter()
+      .any(|(call, _)| *call == id)
+      || self
+        .ctx
+        .types
+        .method_calls
+        .iter()
+        .any(|(call, _)| *call == id)
+    {
+      return false;
+    }
+    if let Some(ResolvedExpr::BuiltinNew(name)) = self.ctx.resolved.get(&callee).cloned() {
+      self.text.push_str("new ");
+      self.text.push_str(&name);
+      self.text.push('(');
+      self.emit_positional_args(args);
+      self.text.push(')');
+      return true;
+    }
+    if self.ctx.resolved.contains_key(&callee) {
+      return false;
+    }
+    let cp = self.checkpoint();
+    if !self.emit_expr(callee) {
+      self.rollback(cp);
+      return false;
+    }
+    self.text.push('(');
+    self.emit_positional_args(args);
+    self.text.push(')');
+    true
+  }
+
+  fn emit_positional_args(&mut self, args: &[CallArg]) {
+    let mut first = true;
+    for arg in args {
+      match arg {
+        CallArg::Positional(expr) | CallArg::Spread(expr) => {
+          if !first {
+            self.text.push_str(", ");
+          }
+          first = false;
+          if matches!(arg, CallArg::Spread(_)) {
+            self.text.push_str("...");
+          }
+          self.emit_arg(*expr);
+        },
+        CallArg::Named { value, .. } => {
+          // Named arguments only occur on constructors (handled
+          // separately); keep the value so arity stays honest.
+          if !first {
+            self.text.push_str(", ");
+          }
+          first = false;
+          self.emit_arg(*value);
+        },
+      }
+    }
+  }
+
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per constructor kind, each spelling its runtime shape"
+  )]
+  #[allow(
+    clippy::branches_sharing_code,
+    reason = "every constructor shape succeeds with the same tail value"
+  )]
+  fn emit_constructor_call(
+    &mut self,
+    target: &togi_hir::ConstructorTarget,
+    args: &[CallArg],
+  ) -> bool {
+    match target.kind {
+      ConstructorKind::Struct => {
+        if target.fields.len() == 1 && target.fields[0].is_none() && args.len() == 1 {
+          self.emit_arg(call_arg_value(&args[0]));
+          return true;
+        }
+        self.text.push_str("{ ");
+        let mut first = true;
+        for (i, arg) in args.iter().enumerate() {
+          if !first {
+            self.text.push_str(", ");
+          }
+          first = false;
+          match arg {
+            CallArg::Spread(base) => {
+              self.text.push_str("...");
+              self.emit_arg(*base);
+            },
+            CallArg::Named { key, value } => {
+              self.text.push_str(&key_text(key));
+              self.text.push_str(": ");
+              self.emit_arg(*value);
+            },
+            CallArg::Positional(value) => {
+              let key = target
+                .fields
+                .get(i)
+                .and_then(|f| f.as_deref())
+                .unwrap_or("value");
+              self.text.push_str(&key_text(key));
+              self.text.push_str(": ");
+              self.emit_arg(*value);
+            },
+          }
+        }
+        self.text.push_str(" }");
+        true
+      },
+      ConstructorKind::Variant => {
+        if target.fields.is_empty() {
+          self.text.push_str(&quote_string(&target.name));
+          return true;
+        }
+        self.text.push_str("{ ");
+        let tag = if target.tag.is_empty() {
+          "type"
+        } else {
+          &target.tag
+        };
+        self.text.push_str(&key_text(tag));
+        self.text.push_str(": ");
+        self.text.push_str(&quote_string(&target.name));
+        for (i, arg) in args.iter().enumerate() {
+          self.text.push_str(", ");
+          match arg {
+            CallArg::Named { key, value } => {
+              self.text.push_str(&key_text(key));
+              self.text.push_str(": ");
+              self.emit_arg(*value);
+            },
+            CallArg::Positional(value) => {
+              let key = target
+                .fields
+                .get(i)
+                .and_then(|f| f.as_deref())
+                .unwrap_or("value");
+              self.text.push_str(&key_text(key));
+              self.text.push_str(": ");
+              self.emit_arg(*value);
+            },
+            CallArg::Spread(base) => {
+              self.text.push_str("...");
+              self.emit_arg(*base);
+            },
+          }
+        }
+        self.text.push_str(" }");
+        true
+      },
+      ConstructorKind::Some => {
+        if let Some(arg) = args.first() {
+          self.emit_arg(call_arg_value(arg));
+        } else {
+          self.text.push_str("undefined");
+        }
+        true
+      },
+      ConstructorKind::None => {
+        self.text.push_str("undefined");
+        true
+      },
+      ConstructorKind::Ok => {
+        self.text.push_str("{ ok: true, value: ");
+        if let Some(arg) = args.first() {
+          self.emit_arg(call_arg_value(arg));
+        }
+        self.text.push_str(" }");
+        true
+      },
+      ConstructorKind::Err => {
+        self.text.push_str("{ ok: false, error: ");
+        if let Some(arg) = args.first() {
+          self.emit_arg(call_arg_value(arg));
+        }
+        self.text.push_str(" }");
+        true
+      },
+    }
+  }
+
+  fn emit_pipe(&mut self, left: ExprId, right: ExprId) -> bool {
+    let cp = self.checkpoint();
+    self.text.push('(');
+    let right_expr = self.ctx.body.exprs.get(right.index()).cloned();
+    let ok = match right_expr {
+      Some(Expr::Call { callee, args, .. }) =>
+        if self.emit_expr(callee) {
+          self.text.push('(');
+          self.emit_arg(left);
+          for arg in &args {
+            self.text.push_str(", ");
+            self.emit_arg(call_arg_value(arg));
+          }
+          self.text.push(')');
+          true
+        } else {
+          false
+        },
+      _ =>
+        if self.emit_expr(right) {
+          self.text.push('(');
+          self.emit_arg(left);
+          self.text.push(')');
+          true
+        } else {
+          false
+        },
+    };
+    if ok {
+      self.text.push(')');
+    } else {
+      self.rollback(cp);
+    }
+    ok
+  }
+}
+
+const fn call_arg_value(arg: &CallArg) -> ExprId {
+  match arg {
+    CallArg::Positional(expr) | CallArg::Spread(expr) => *expr,
+    CallArg::Named { value, .. } => *value,
+  }
+}
+
+/// Whether `ty` has no opaque hole (no `Extern`/`Unknown`/free
+/// variable/parameter anywhere), so a cast through it is exact.
+fn is_concrete(ty: &Type) -> bool {
+  is_concrete_depth(ty, 0)
+}
+
+fn is_concrete_depth(ty: &Type, depth: usize) -> bool {
+  if depth > 64 {
+    return false;
+  }
+  match ty.data() {
+    TypeData::Unknown | TypeData::Extern | TypeData::Var(_) | TypeData::Param { .. } => false,
+    TypeData::Nominal { decl, args, .. } =>
+      !(decl.module == "core" && decl.name == "Jsx")
+        && args.iter().all(|a| is_concrete_depth(a, depth + 1)),
+    TypeData::Array(elem) | TypeData::Set(elem) | TypeData::Promise(elem) =>
+      is_concrete_depth(elem, depth + 1),
+    TypeData::Map(key, value) =>
+      is_concrete_depth(key, depth + 1) && is_concrete_depth(value, depth + 1),
+    TypeData::Tuple(elems) | TypeData::Union(elems) =>
+      elems.iter().all(|e| is_concrete_depth(e, depth + 1)),
+    TypeData::Function { params, ret, .. } =>
+      params.iter().all(|p| is_concrete_depth(p, depth + 1)) && is_concrete_depth(ret, depth + 1),
+    TypeData::Record { fields, .. } => fields.iter().all(|(_, f)| is_concrete_depth(f, depth + 1)),
+    _ => true,
+  }
+}
+
+/// Exports of a `.d.ts` text that are type declarations
+/// (`export interface X`, `export type X`).
+fn exported_type_names(dts: &str) -> Vec<String> {
+  let mut names = Vec::new();
+  for line in dts.lines() {
+    let trimmed = line.trim();
+    for prefix in ["export interface ", "export type "] {
+      if let Some(rest) = trimmed.strip_prefix(prefix) {
+        let name: String = rest
+          .chars()
+          .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+          .collect();
+        if !name.is_empty() && !names.contains(&name) {
+          names.push(name);
+        }
+      }
+    }
+  }
+  names
+}
+
+/// Whether package `spec` (bare or `node:`) has installed types
+/// under the `node_modules` of `effective_root` (the nearest
+/// ancestor directory containing one).
+fn package_has_types(effective_root: &Path, spec: &str) -> bool {
+  let Some(rest) = spec.strip_prefix("node:") else {
+    return bare_package_has_types(effective_root, spec);
+  };
+  let _ = rest;
+  has_types_node(effective_root)
+}
+
+fn has_types_node(effective_root: &Path) -> bool {
+  let mut current: Option<&Path> = Some(effective_root);
+  while let Some(dir) = current {
+    if dir.join("node_modules/@types/node").is_dir() {
+      return true;
+    }
+    current = dir.parent();
+  }
+  false
+}
+
+fn bare_package_has_types(effective_root: &Path, spec: &str) -> bool {
+  let (package, types_name) = if let Some(stripped) = spec.strip_prefix('@') {
+    let mut parts = stripped.splitn(2, '/');
+    let scope = parts.next().unwrap_or("");
+    let name = parts.next().unwrap_or("");
+    if name.is_empty() {
+      return false;
+    }
+    (format!("@{scope}/{name}"), format!("{scope}__{name}"))
+  } else {
+    let head = spec.split('/').next().unwrap_or(spec);
+    (head.to_owned(), head.to_owned())
+  };
+  let nm = effective_root.join("node_modules");
+  if nm.join("@types").join(&types_name).is_dir() {
+    return true;
+  }
+  // A bare Node built-in name (`fs`, `path`, …) is typed by
+  // `@types/node` when present.
+  if !spec.contains('/') && is_node_builtin(spec) && has_types_node(effective_root) {
+    return true;
+  }
+  let pkg_dir = nm.join(&package);
+  if !pkg_dir.is_dir() {
+    return false;
+  }
+  if dir_has_dts(&pkg_dir) {
+    return true;
+  }
+  let manifest = pkg_dir.join("package.json");
+  if let Ok(text) = std::fs::read_to_string(&manifest)
+    && text.contains(".d.ts")
+  {
+    return true;
+  }
+  // One level down (`dist/index.d.ts` style entries).
+  if let Ok(entries) = std::fs::read_dir(&pkg_dir) {
+    for entry in entries.flatten() {
+      if entry.path().is_dir() && dir_has_dts(&entry.path()) {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+fn dir_has_dts(dir: &Path) -> bool {
+  let Ok(entries) = std::fs::read_dir(dir) else {
+    return false;
+  };
+  entries.flatten().any(|entry| {
+    entry.path().extension().is_some_and(|ext| ext == "ts")
+      && entry.path().to_string_lossy().ends_with(".d.ts")
+  })
+}
+
+fn is_node_builtin(name: &str) -> bool {
+  matches!(
+    name,
+    "assert"
+      | "buffer"
+      | "child_process"
+      | "cluster"
+      | "console"
+      | "constants"
+      | "crypto"
+      | "dgram"
+      | "dns"
+      | "domain"
+      | "events"
+      | "fs"
+      | "http"
+      | "http2"
+      | "https"
+      | "inspector"
+      | "module"
+      | "net"
+      | "os"
+      | "path"
+      | "perf_hooks"
+      | "process"
+      | "punycode"
+      | "querystring"
+      | "readline"
+      | "repl"
+      | "stream"
+      | "string_decoder"
+      | "sys"
+      | "timers"
+      | "tls"
+      | "trace_events"
+      | "tty"
+      | "url"
+      | "util"
+      | "v8"
+      | "vm"
+      | "wasi"
+      | "worker_threads"
+      | "zlib"
+  )
+}
+
+/// The nearest ancestor of `start` (inclusive) containing a
+/// `node_modules` directory, or `start` itself.
+fn nearest_node_modules_root(start: &Path) -> PathBuf {
+  let mut current: Option<&Path> = Some(start);
+  while let Some(dir) = current {
+    if dir.join("node_modules").is_dir() {
+      return dir.to_path_buf();
+    }
+    current = dir.parent();
+  }
+  start.to_path_buf()
+}
+
+fn absolutize(path: &Path) -> PathBuf {
+  if path.is_absolute() {
+    normalize_path(path)
+  } else {
+    normalize_path(
+      &std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(path),
+    )
+  }
+}
+
+/// Folds `.`/`..` components lexically (no filesystem access).
+fn normalize_path(path: &Path) -> PathBuf {
+  let mut absolute = false;
+  let mut parts: Vec<std::ffi::OsString> = Vec::new();
+  for component in path.components() {
+    match component {
+      Component::RootDir | Component::Prefix(_) => {
+        absolute = true;
+      },
+      Component::ParentDir =>
+        if matches!(parts.last(), Some(last) if last != "..") {
+          parts.pop();
+        } else if !absolute {
+          parts.push(std::ffi::OsString::from(".."));
+        },
+      Component::CurDir => {},
+      Component::Normal(part) => parts.push(part.to_owned()),
+    }
+  }
+  let mut out = if absolute {
+    PathBuf::from("/")
+  } else {
+    PathBuf::new()
+  };
+  out.extend(parts);
+  if out.as_os_str().is_empty() {
+    out.push(".");
+  }
+  out
+}
+
+fn is_ident(name: &str) -> bool {
+  let mut chars = name.chars();
+  chars.next().is_some_and(|first| {
+    (first.is_alphabetic() || first == '_' || first == '$')
+      && chars.all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+  })
+}
+
+fn key_text(name: &str) -> String {
+  if is_ident(name) {
+    name.to_owned()
+  } else {
+    quote_string(name)
+  }
+}
+
+/// A double-quoted, escaped string literal.
+fn quote_string(text: &str) -> String {
+  let mut out = String::from("\"");
+  for ch in text.chars() {
+    match ch {
+      '"' => out.push_str("\\\""),
+      '\\' => out.push_str("\\\\"),
+      '\n' => out.push_str("\\n"),
+      '\r' => out.push_str("\\r"),
+      '\t' => out.push_str("\\t"),
+      ch if ch.is_control() => {
+        use std::fmt::Write as _;
+        let _ = write!(out, "\\u{:04x}", u32::from(ch));
+      },
+      ch => out.push(ch),
+    }
+  }
+  out.push('"');
+  out
+}
+
+fn escape_template(text: &str) -> String {
+  let mut out = String::new();
+  let mut chars = text.chars().peekable();
+  while let Some(ch) = chars.next() {
+    match ch {
+      '\\' => out.push_str("\\\\"),
+      '`' => out.push_str("\\`"),
+      '$' if chars.peek() == Some(&'{') => out.push_str("\\$"),
+      ch => out.push(ch),
+    }
+  }
+  out
+}
+
+fn generics_decl(names: &[String]) -> String {
+  if names.is_empty() {
+    String::new()
+  } else {
+    format!("<{}>", names.join(", "))
+  }
+}
+
+/// The quoted name in a `Cannot find name 'x'` style message.
+fn quoted_name(message: &str) -> Option<&str> {
+  let start = message.find('\'')? + 1;
+  let rest = &message[start ..];
+  let end = rest.find('\'')?;
+  Some(&rest[.. end])
+}
+
+/// Maps shadow diagnostics to togi diagnostics, dropping
+/// uninstalled-package noise (`TS2307`), JS-only packages
+/// (`TS7016`), unknown JS globals the bundled libs do not declare
+/// (`process` without `@types/node`, `TS2304`/`TS2580`), and any
+/// diagnostic not overlapping a recorded interaction span.
+fn map_diagnostics(
+  diagnostics: &[crate::shadow::ShadowDiagnostic],
+  spans: &[(usize, usize, TextRange)],
+) -> Vec<Diagnostic> {
+  let mut seen: BTreeSet<(u32, String, u32, u32)> = BTreeSet::new();
+  let mut out: Vec<Diagnostic> = Vec::new();
+  for diagnostic in diagnostics {
+    if matches!(diagnostic.code, 2307 | 7016) {
+      continue;
+    }
+    if matches!(diagnostic.code, 2304 | 2580 | 2591)
+      && quoted_name(&diagnostic.message).is_some_and(|name| togi_hir::JS_GLOBALS.contains(&name))
+    {
+      continue;
+    }
+    let Some(range) = mapped_range(diagnostic.start, diagnostic.end, spans) else {
+      continue;
+    };
+    let start = u32::from(range.start());
+    let end = u32::from(range.end());
+    if !seen.insert((diagnostic.code, diagnostic.message.clone(), start, end)) {
+      continue;
+    }
+    // De-duplicate identical findings at the same range that only
+    // differ by the code a nested/outer emission produced twice.
+    out.push(Diagnostic::new(
+      EXTERN_TYPE_ERROR_CODE,
+      format!("TS{}: {}", diagnostic.code, diagnostic.message),
+      range,
+    ));
+  }
+  out
+}
+
+fn mapped_range(
+  start: usize,
+  end: usize,
+  spans: &[(usize, usize, TextRange)],
+) -> Option<TextRange> {
+  let mut best: Option<&(usize, usize, TextRange)> = None;
+  for span in spans {
+    let contains = start >= span.0 && start < span.1.max(span.0 + 1);
+    let overlaps = start < span.1 && end > span.0;
+    if (contains || overlaps) && best.is_none_or(|current| span.1 - span.0 < current.1 - current.0)
+    {
+      best = Some(span);
+    }
+  }
+  best.map(|span| span.2)
+}

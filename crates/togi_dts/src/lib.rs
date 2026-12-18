@@ -16,6 +16,7 @@
 //! `TSDoc` comments pass through unchanged (ADR-0010). No module with
 //! diagnostics emits anything.
 
+pub mod extern_check;
 pub mod shadow;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +25,8 @@ use togi_db::{Db, Package, SourceFile};
 use togi_hir::{Item, ItemId, ModuleItemTree};
 use togi_syntax::AstNode;
 use togi_types::{BodyTypes, DeclKey, EffectApp, EffectRow, Type, TypeData};
+
+pub use crate::extern_check::check_module_externs;
 
 /// Crate name.
 pub const NAME: &str = "togi_dts";
