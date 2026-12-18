@@ -1,4 +1,14 @@
-//! Language server for `.tg` / `.tgx` sources (sumu).
+//! Language server for `.tg` / `.tgx` sources (sumu): a stdio LSP
+//! server over the shared salsa database ([`togi_db`]), publishing
+//! compiler (`togi_types`) and lint (`sumu_lint`) diagnostics and
+//! serving formatting (`sumu_fmt`), hover, definition and document
+//! symbols (ADR-0002, ADR-0035).
+
+mod json;
+mod position;
+mod server;
+
+pub use crate::server::{serve, serve_stdio};
 
 /// Crate name.
 pub const NAME: &str = "sumu_lsp";
@@ -23,10 +33,13 @@ pub const fn togi_db_name() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-  use super::name;
+  use super::{NAME, name, togi_db_name, togi_syntax_name};
 
   #[test]
   fn name_is_stable() {
     assert_eq!(name(), "sumu_lsp");
+    assert_eq!(NAME, "sumu_lsp");
+    assert_eq!(togi_syntax_name(), "togi_syntax");
+    assert_eq!(togi_db_name(), "togi_db");
   }
 }

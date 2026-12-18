@@ -1,0 +1,342 @@
+//! End-to-end LSP protocol tests: the server is driven over
+//! in-memory framed streams through
+//! `initialize -> didOpen -> publishDiagnostics (type error + lint
+//! warning) -> didChange -> formatting -> hover -> definition ->
+//! documentSymbol -> didClose -> shutdown -> exit`.
+
+use std::io::Cursor;
+
+const URI: &str = "file:///tmp/sumu-lsp-test/main.tg";
+
+const BROKEN: &str = "struct Point { x: Int, y: Int }\n\
+enum Shape { Circle(Int), Empty }\n\
+type User = { name: String }\n\
+effect Logger { fn log(message: String) }\n\
+fn bad_name(x: Int) -> String = x\n\
+fn   doubleValue( x:Int )->Int=x*2\n\
+fn useIt() {\n  let total = doubleValue(2)\n  total\n}\n";
+
+const FIXED: &str = "struct Point { x: Int, y: Int }\n\
+enum Shape { Circle(Int), Empty }\n\
+type User = { name: String }\n\
+effect Logger { fn log(message: String) }\n\
+fn badName(x: Int) -> Int = x\n\
+fn   doubleValue( x:Int )->Int=x*2\n\
+fn useIt() {\n  let total = doubleValue(2)\n  total\n}\n";
+
+fn json_escape(text: &str) -> String {
+  let mut out = String::with_capacity(text.len());
+  for ch in text.chars() {
+    match ch {
+      '"' => out.push_str("\\\""),
+      '\\' => out.push_str("\\\\"),
+      '\n' => out.push_str("\\n"),
+      '\r' => out.push_str("\\r"),
+      '\t' => out.push_str("\\t"),
+      ch => out.push(ch),
+    }
+  }
+  out
+}
+
+fn frame(body: &str) -> String {
+  format!("Content-Length: {}\r\n\r\n{body}", body.len())
+}
+
+fn request(id: u32, method: &str, params: &str) -> String {
+  frame(&format!(
+    "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"{method}\",\"params\":{params}}}"
+  ))
+}
+
+fn notification(method: &str, params: &str) -> String {
+  frame(&format!(
+    "{{\"jsonrpc\":\"2.0\",\"method\":\"{method}\",\"params\":{params}}}"
+  ))
+}
+
+/// Splits framed server output into message bodies.
+fn frames(output: &[u8]) -> Vec<String> {
+  let text = String::from_utf8_lossy(output).into_owned();
+  let mut bodies = Vec::new();
+  let mut rest = text.as_str();
+  while let Some(header_end) = rest.find("\r\n\r\n") {
+    let header = &rest[.. header_end];
+    let length: usize = header
+      .lines()
+      .find_map(|line| {
+        line
+          .strip_prefix("Content-Length:")
+          .and_then(|value| value.trim().parse().ok())
+      })
+      .expect("every frame carries Content-Length");
+    let body = &rest[header_end + 4 ..];
+    assert!(body.len() >= length, "truncated frame body");
+    bodies.push(body[.. length].to_owned());
+    rest = &body[length ..];
+  }
+  bodies
+}
+
+fn by_id(messages: &[String], id: u32) -> &str {
+  let needle = format!("\"id\":{id}");
+  messages
+    .iter()
+    .find(|body| body.contains(&needle))
+    .map_or_else(
+      || panic!("no response with {needle} in {messages:?}"),
+      String::as_str,
+    )
+}
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one scripted session, asserted step by step"
+)]
+fn full_lsp_session_over_in_memory_streams() {
+  let text_document = format!("{{\"uri\":\"{URI}\"}}");
+  let mut input = String::new();
+  input.push_str(&request(1, "initialize", "{}"));
+  input.push_str(&notification("initialized", "{}"));
+  input.push_str(&notification(
+    "textDocument/didOpen",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{URI}\",\"languageId\":\"togi\",\"version\":1,\"text\":\"{}\"}}}}",
+      json_escape(BROKEN)
+    ),
+  ));
+  input.push_str(&notification(
+    "textDocument/didChange",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{URI}\",\"version\":2}},\"contentChanges\":[{{\"text\":\"{}\"}}]}}",
+      json_escape(FIXED)
+    ),
+  ));
+  input.push_str(&request(
+    2,
+    "textDocument/formatting",
+    &format!("{{\"textDocument\":{text_document},\"options\":{{}}}}"),
+  ));
+  // Hover on the `total` use (line 8, inside the word).
+  input.push_str(&request(
+    3,
+    "textDocument/hover",
+    &format!("{{\"textDocument\":{text_document},\"position\":{{\"line\":8,\"character\":3}}}}"),
+  ));
+  // Hover on the `doubleValue` call (line 7).
+  input.push_str(&request(
+    4,
+    "textDocument/hover",
+    &format!("{{\"textDocument\":{text_document},\"position\":{{\"line\":7,\"character\":16}}}}"),
+  ));
+  // Definition on the `total` use (line 8).
+  input.push_str(&request(
+    5,
+    "textDocument/definition",
+    &format!("{{\"textDocument\":{text_document},\"position\":{{\"line\":8,\"character\":3}}}}"),
+  ));
+  // Definition on the `doubleValue` call (line 7).
+  input.push_str(&request(
+    6,
+    "textDocument/definition",
+    &format!("{{\"textDocument\":{text_document},\"position\":{{\"line\":7,\"character\":16}}}}"),
+  ));
+  input.push_str(&request(
+    7,
+    "textDocument/documentSymbol",
+    &format!("{{\"textDocument\":{text_document}}}"),
+  ));
+  input.push_str(&notification(
+    "textDocument/didClose",
+    &format!("{{\"textDocument\":{text_document}}}"),
+  ));
+  input.push_str(&request(8, "shutdown", "null"));
+  input.push_str(&notification("exit", "null"));
+
+  let mut output: Vec<u8> = Vec::new();
+  let exit_code = sumu_lsp::serve(Cursor::new(input.into_bytes()), &mut output)
+    .expect("serve the scripted session");
+  assert_eq!(exit_code, 0, "shutdown then exit must exit 0");
+
+  let messages = frames(&output);
+
+  // initialize: the v1 capabilities.
+  let initialize = by_id(&messages, 1);
+  assert!(
+    initialize.contains("\"textDocumentSync\":1"),
+    "{initialize}"
+  );
+  assert!(
+    initialize.contains("\"documentFormattingProvider\":true"),
+    "{initialize}"
+  );
+  assert!(
+    initialize.contains("\"hoverProvider\":true"),
+    "{initialize}"
+  );
+  assert!(
+    initialize.contains("\"definitionProvider\":true"),
+    "{initialize}"
+  );
+  assert!(
+    initialize.contains("\"documentSymbolProvider\":true"),
+    "{initialize}"
+  );
+
+  // didOpen diagnostics: the type error and the lint warning, both
+  // with precise ranges (badName is on line 4 starting at column 3).
+  let publishes: Vec<&String> = messages
+    .iter()
+    .filter(|body| body.contains("textDocument/publishDiagnostics"))
+    .collect();
+  assert!(
+    publishes.len() >= 3,
+    "open, change and close publishes: {publishes:?}"
+  );
+  let opened = publishes[0].as_str();
+  assert!(
+    opened.contains("\"code\":\"togi/type-mismatch\""),
+    "{opened}"
+  );
+  assert!(opened.contains("\"code\":\"sumu/naming\""), "{opened}");
+  assert!(opened.contains("\"severity\":1"), "{opened}");
+  assert!(opened.contains("\"severity\":2"), "{opened}");
+  assert!(
+    opened.contains("\"start\":{\"line\":4,\"character\":3}"),
+    "{opened}"
+  );
+  // didChange fixed both problems: the next publish is clean.
+  let changed = publishes[1].as_str();
+  assert!(!changed.contains("togi/type-mismatch"), "{changed}");
+  assert!(!changed.contains("sumu/naming"), "{changed}");
+  // didClose clears the diagnostics.
+  let closed = publishes[2].as_str();
+  assert!(closed.contains("\"diagnostics\":[]"), "{closed}");
+
+  // formatting: one full-document edit with the canonical line.
+  let formatting = by_id(&messages, 2);
+  assert!(
+    formatting.contains("\"start\":{\"line\":0,\"character\":0}"),
+    "{formatting}"
+  );
+  assert!(
+    formatting.contains("fn doubleValue(x: Int) -> Int = x * 2"),
+    "{formatting}"
+  );
+
+  // hover: the binding type, then the function signature, both as
+  // togi markdown code blocks.
+  let hover_local = by_id(&messages, 3);
+  assert!(
+    hover_local.contains("```togi\\nlet total: Int\\n```"),
+    "{hover_local}"
+  );
+  let hover_fn = by_id(&messages, 4);
+  assert!(
+    hover_fn.contains("fn doubleValue(x: Int) -> Int"),
+    "{hover_fn}"
+  );
+
+  // definition: locals point at the `let` name token (line 7,
+  // columns 6..11); functions point at their declaration on line 5.
+  let definition_local = by_id(&messages, 5);
+  assert!(
+    definition_local
+      .contains("\"start\":{\"line\":7,\"character\":6},\"end\":{\"line\":7,\"character\":11}"),
+    "{definition_local}"
+  );
+  assert!(
+    definition_local.contains(&format!("\"uri\":\"{URI}\"")),
+    "{definition_local}"
+  );
+  let definition_fn = by_id(&messages, 6);
+  assert!(definition_fn.contains("\"line\":5"), "{definition_fn}");
+
+  // documentSymbol: every top-level kind, with ranges.
+  let symbols = by_id(&messages, 7);
+  for (name, kind) in [
+    ("Point", 23),
+    ("Shape", 10),
+    ("User", 11),
+    ("Logger", 5),
+    ("badName", 12),
+    ("doubleValue", 12),
+    ("useIt", 12),
+  ] {
+    assert!(
+      symbols.contains(&format!("\"name\":\"{name}\",\"kind\":{kind}")),
+      "{symbols}"
+    );
+  }
+  assert!(
+    symbols.contains("\"start\":{\"line\":0,\"character\":0}"),
+    "{symbols}"
+  );
+
+  // shutdown answered with null; exit then ends the loop (the
+  // serve() return value asserted above).
+  let shutdown = by_id(&messages, 8);
+  assert!(shutdown.contains("\"result\":null"), "{shutdown}");
+}
+
+#[test]
+fn exit_without_shutdown_exits_one_and_eof_is_clean() {
+  let mut input = String::new();
+  input.push_str(&request(1, "initialize", "{}"));
+  input.push_str(&notification("exit", "null"));
+  let mut output: Vec<u8> = Vec::new();
+  let code =
+    sumu_lsp::serve(Cursor::new(input.into_bytes()), &mut output).expect("serve until exit");
+  assert_eq!(code, 1);
+  assert_eq!(frames(&output).len(), 1);
+
+  // EOF without exit also terminates, with the shutdown-based code.
+  let mut output: Vec<u8> = Vec::new();
+  let code = sumu_lsp::serve(Cursor::new(Vec::new()), &mut output).expect("serve empty");
+  assert_eq!(code, 1);
+  assert_eq!(output.len(), 0);
+}
+
+#[test]
+fn hover_and_definition_on_parameters_resolve_to_the_parameter() {
+  // `x` is used in the body on line 0 at column 24; its definition is
+  // the parameter name at column 6 (`fn id(x: Int)...`).
+  let source = "fn id(x: Int) -> Int = x\n";
+  let text_document = format!("{{\"uri\":\"{URI}\"}}");
+  let mut input = String::new();
+  input.push_str(&request(1, "initialize", "{}"));
+  input.push_str(&notification(
+    "textDocument/didOpen",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{URI}\",\"text\":\"{}\"}}}}",
+      json_escape(source)
+    ),
+  ));
+  input.push_str(&request(
+    2,
+    "textDocument/hover",
+    &format!("{{\"textDocument\":{text_document},\"position\":{{\"line\":0,\"character\":24}}}}"),
+  ));
+  input.push_str(&request(
+    3,
+    "textDocument/definition",
+    &format!("{{\"textDocument\":{text_document},\"position\":{{\"line\":0,\"character\":24}}}}"),
+  ));
+  input.push_str(&request(4, "shutdown", "null"));
+  input.push_str(&notification("exit", "null"));
+
+  let mut output: Vec<u8> = Vec::new();
+  let code =
+    sumu_lsp::serve(Cursor::new(input.into_bytes()), &mut output).expect("serve parameter session");
+  assert_eq!(code, 0);
+  let messages = frames(&output);
+  let hover = by_id(&messages, 2);
+  assert!(hover.contains("x: Int"), "{hover}");
+  let definition = by_id(&messages, 3);
+  assert!(
+    definition
+      .contains("\"start\":{\"line\":0,\"character\":6},\"end\":{\"line\":0,\"character\":7}"),
+    "{definition}"
+  );
+}

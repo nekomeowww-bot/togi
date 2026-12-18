@@ -13,6 +13,9 @@
 //!   a JSON array for CI/agents. Exit 1 when any error is reported, or
 //!   (with `--deny-warnings`) when any warning is; usage and I/O errors
 //!   exit 2.
+//! - `sumu lsp` runs the stdio language server (`sumu_lsp`) until an
+//!   LSP `exit` notification or EOF: exit 0 after a `shutdown`
+//!   request, 1 without one, 2 on I/O errors.
 
 use std::{
   collections::BTreeSet,
@@ -21,7 +24,7 @@ use std::{
   process::ExitCode,
 };
 
-const USAGE: &str = "usage: sumu <command> [args]\n\ncommands:\n  fmt [--check] <file-or-dir>...   format .tg/.tgx sources\n  lint [--json] [--deny-warnings] <file-or-dir>...   lint .tg/.tgx sources\n  help                             show this help";
+const USAGE: &str = "usage: sumu <command> [args]\n\ncommands:\n  fmt [--check] <file-or-dir>...   format .tg/.tgx sources\n  lint [--json] [--deny-warnings] <file-or-dir>...   lint .tg/.tgx sources\n  lsp                              run the stdio language server\n  help                             show this help";
 
 fn main() -> ExitCode {
   let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,10 +35,11 @@ fn run(args: &[String]) -> ExitCode {
   match args.first().map(String::as_str) {
     None => {
       println!(
-        "sumu {} (fmt: {}, lint: {}, db: {})",
+        "sumu {} (fmt: {}, lint: {}, lsp: {}, db: {})",
         env!("CARGO_PKG_VERSION"),
         sumu_fmt::name(),
         sumu_lint::name(),
+        sumu_lsp::name(),
         togi_db::name()
       );
       ExitCode::SUCCESS
@@ -46,8 +50,32 @@ fn run(args: &[String]) -> ExitCode {
     },
     Some("fmt") => fmt(&args[1 ..]),
     Some("lint") => lint(&args[1 ..]),
+    Some("lsp") => lsp(&args[1 ..]),
     Some(other) => {
       eprintln!("error: unknown command '{other}'\n{USAGE}");
+      ExitCode::from(2)
+    },
+  }
+}
+
+/// `sumu lsp`: runs the stdio LSP server until `exit` or EOF.
+fn lsp(args: &[String]) -> ExitCode {
+  match args.first().map(String::as_str) {
+    None => {},
+    Some("-h" | "--help") => {
+      println!("usage: sumu lsp");
+      return ExitCode::SUCCESS;
+    },
+    Some(other) => {
+      eprintln!("error: unexpected argument '{other}'\nusage: sumu lsp");
+      return ExitCode::from(2);
+    },
+  }
+  match sumu_lsp::serve_stdio() {
+    Ok(0) => ExitCode::SUCCESS,
+    Ok(_) => ExitCode::FAILURE,
+    Err(error) => {
+      eprintln!("error: sumu lsp: {error}");
       ExitCode::from(2)
     },
   }
@@ -479,7 +507,7 @@ fn collect_dir(root: &Path) -> Result<Vec<PathBuf>, std::io::Error> {
 mod tests {
   use std::{fs, path::PathBuf};
 
-  use super::{ExitCode, fmt, lint, run};
+  use super::{ExitCode, fmt, lint, lsp, run};
 
   fn arg_strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
@@ -502,6 +530,13 @@ mod tests {
     assert_eq!(run(&arg_strings(&["frobnicate"])), ExitCode::from(2));
     assert_eq!(fmt(&arg_strings(&["--nope", "x.tg"])), ExitCode::from(2));
     assert_eq!(fmt(&[]), ExitCode::from(2));
+  }
+
+  #[test]
+  fn lsp_rejects_arguments_and_shows_help_without_serving() {
+    assert_eq!(lsp(&arg_strings(&["--help"])), ExitCode::SUCCESS);
+    assert_eq!(lsp(&arg_strings(&["--nope"])), ExitCode::from(2));
+    assert_eq!(lsp(&arg_strings(&["extra"])), ExitCode::from(2));
   }
 
   #[test]
