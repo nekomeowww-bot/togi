@@ -7,6 +7,12 @@
 //!   is written and the exit code is 1 when any file differs from its
 //!   formatted form. Parse errors are reported and exit 1; usage and I/O
 //!   errors exit 2.
+//! - `sumu lint [--json] [--deny-warnings] <file-or-dir>...` lints
+//!   `.tg`/`.tgx` sources (walking directories recursively) with
+//!   `sumu_lint`, printing human-readable diagnostics or, with `--json`,
+//!   a JSON array for CI/agents. Exit 1 when any error is reported, or
+//!   (with `--deny-warnings`) when any warning is; usage and I/O errors
+//!   exit 2.
 
 use std::{
   collections::BTreeSet,
@@ -15,7 +21,7 @@ use std::{
   process::ExitCode,
 };
 
-const USAGE: &str = "usage: sumu <command> [args]\n\ncommands:\n  fmt [--check] <file-or-dir>...   format .tg/.tgx sources\n  help                             show this help";
+const USAGE: &str = "usage: sumu <command> [args]\n\ncommands:\n  fmt [--check] <file-or-dir>...   format .tg/.tgx sources\n  lint [--json] [--deny-warnings] <file-or-dir>...   lint .tg/.tgx sources\n  help                             show this help";
 
 fn main() -> ExitCode {
   let args: Vec<String> = std::env::args().skip(1).collect();
@@ -39,6 +45,7 @@ fn run(args: &[String]) -> ExitCode {
       ExitCode::SUCCESS
     },
     Some("fmt") => fmt(&args[1 ..]),
+    Some("lint") => lint(&args[1 ..]),
     Some(other) => {
       eprintln!("error: unknown command '{other}'\n{USAGE}");
       ExitCode::from(2)
@@ -151,6 +158,284 @@ fn fmt(args: &[String]) -> ExitCode {
   }
 }
 
+struct LintFinding {
+  file: String,
+  code: String,
+  severity: sumu_lint::Severity,
+  message: String,
+  start: u32,
+  end: u32,
+  hint: Option<String>,
+}
+
+#[allow(clippy::too_many_lines, reason = "one pass: flags, walk, lint, render")]
+fn lint(args: &[String]) -> ExitCode {
+  let mut json = false;
+  let mut deny_warnings = false;
+  let mut paths: Vec<PathBuf> = Vec::new();
+  for arg in args {
+    match arg.as_str() {
+      "--json" => json = true,
+      "--deny-warnings" => deny_warnings = true,
+      "-h" | "--help" => {
+        println!("usage: sumu lint [--json] [--deny-warnings] <file-or-dir>...");
+        return ExitCode::SUCCESS;
+      },
+      other if other.starts_with('-') => {
+        eprintln!(
+          "error: unknown flag '{other}'\nusage: sumu lint [--json] [--deny-warnings] <file-or-dir>..."
+        );
+        return ExitCode::from(2);
+      },
+      other => paths.push(PathBuf::from(other)),
+    }
+  }
+  if paths.is_empty() {
+    eprintln!(
+      "error: no files given\nusage: sumu lint [--json] [--deny-warnings] <file-or-dir>..."
+    );
+    return ExitCode::from(2);
+  }
+
+  let mut files: Vec<PathBuf> = Vec::new();
+  let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+  let mut io_error = false;
+  for path in &paths {
+    if path.is_dir() {
+      match collect_dir(path) {
+        Ok(found) =>
+          for file in found {
+            if seen.insert(dedupe_key(&file)) {
+              files.push(file);
+            }
+          },
+        Err(error) => {
+          eprintln!("error: cannot read {}: {error}", path.display());
+          io_error = true;
+        },
+      }
+    } else if path.is_file() {
+      if file_kind_for(path).is_none() {
+        eprintln!("error: {} is not a .tg or .tgx file", path.display());
+        return ExitCode::from(2);
+      }
+      if seen.insert(dedupe_key(path)) {
+        files.push(path.clone());
+      }
+    } else {
+      eprintln!("error: {} does not exist", path.display());
+      io_error = true;
+    }
+  }
+  if files.is_empty() {
+    eprintln!("error: no .tg or .tgx files found");
+    return ExitCode::from(2);
+  }
+
+  let mut findings: Vec<LintFinding> = Vec::new();
+  let mut sources: Vec<String> = Vec::new();
+  let db = togi_db::Database::default();
+  let common = package_root_for(&common_parent(&files));
+  let mut file_ids: Vec<togi_db::SourceFile> = Vec::new();
+  let mut read_ok: Vec<bool> = Vec::new();
+  for file in &files {
+    let (source, ok) = match fs::read_to_string(file) {
+      Ok(source) => (source, true),
+      Err(error) => {
+        eprintln!("error: cannot read {}: {error}", file.display());
+        (String::new(), false)
+      },
+    };
+    read_ok.push(ok);
+    sources.push(source.clone());
+    let rel = relative_path(&common, file);
+    let kind = file_kind_for(file).unwrap_or(sumu_fmt::FileKind::Tg);
+    file_ids.push(togi_db::SourceFile::new(&db, rel, source, kind));
+  }
+  if read_ok.contains(&false) {
+    io_error = true;
+  }
+  let package = togi_db::Package::new(&db, common.to_string_lossy().into_owned(), file_ids.clone());
+  for (index, file) in files.iter().enumerate() {
+    if !read_ok[index] {
+      continue;
+    }
+    let file_id = file_ids[index];
+    let display = file.display().to_string();
+    for diagnostic in togi_db::parse(&db, file_id).diagnostics() {
+      findings.push(LintFinding {
+        file: display.clone(),
+        code: diagnostic.code().to_owned(),
+        severity: sumu_lint::Severity::Error,
+        message: diagnostic.message().to_owned(),
+        start: diagnostic
+          .range()
+          .map_or(0, |range| u32::from(range.start())),
+        end: diagnostic.range().map_or(0, |range| u32::from(range.end())),
+        hint: None,
+      });
+    }
+    let config = sumu_lint::LintConfig {
+      architecture_rules: sumu_lint::architecture_rules_for_path(file),
+    };
+    for diagnostic in sumu_lint::lint_file(&db, package, file_id, &config) {
+      findings.push(LintFinding {
+        file: display.clone(),
+        code: diagnostic.code().to_owned(),
+        severity: diagnostic.severity,
+        message: diagnostic.message.clone(),
+        start: u32::from(diagnostic.range.start()),
+        end: u32::from(diagnostic.range.end()),
+        hint: diagnostic.hint.clone(),
+      });
+    }
+  }
+
+  if json {
+    println!("{}", render_json(&findings, &files, &sources));
+  } else {
+    for finding in &findings {
+      let source = sources
+        .iter()
+        .zip(&files)
+        .find(|(_, path)| path.display().to_string() == finding.file)
+        .map_or("", |(text, _)| text.as_str());
+      let (line, column) = line_column(source, finding.start);
+      println!(
+        "{}:{line}:{column}: {} {}: {}",
+        finding.file, finding.severity, finding.code, finding.message
+      );
+      if let Some(hint) = &finding.hint {
+        println!("  hint: {hint}");
+      }
+    }
+  }
+
+  let has_error = findings
+    .iter()
+    .any(|finding| finding.severity == sumu_lint::Severity::Error);
+  let has_warning = findings
+    .iter()
+    .any(|finding| finding.severity == sumu_lint::Severity::Warning);
+  if io_error {
+    ExitCode::from(2)
+  } else if has_error || (deny_warnings && has_warning) {
+    ExitCode::FAILURE
+  } else {
+    ExitCode::SUCCESS
+  }
+}
+
+fn common_parent(files: &[PathBuf]) -> PathBuf {
+  let mut common: Vec<std::path::Component<'_>> = files
+    .first()
+    .and_then(|file| file.parent())
+    .map_or_else(Vec::new, |parent| parent.components().collect());
+  for file in &files[1 ..] {
+    let parent: Vec<std::path::Component<'_>> = file
+      .parent()
+      .map_or_else(Vec::new, |parent| parent.components().collect());
+    let keep = common
+      .iter()
+      .zip(&parent)
+      .take_while(|(a, b)| a == b)
+      .count();
+    common.truncate(keep);
+  }
+  common.iter().collect()
+}
+
+/// The nearest ancestor containing a `package.json`, so package-relative
+/// paths (`src/domain/main.tg`) keep the shape architecture globs expect;
+/// falls back to the files' common parent.
+fn package_root_for(common: &Path) -> PathBuf {
+  let start = if common.as_os_str().is_empty() {
+    Path::new(".")
+  } else {
+    common
+  };
+  for dir in start.ancestors() {
+    if dir.join("package.json").is_file() {
+      return dir.to_path_buf();
+    }
+  }
+  common.to_path_buf()
+}
+
+fn relative_path(common: &Path, file: &Path) -> String {
+  let relative = file.strip_prefix(common).unwrap_or(file);
+  relative
+    .components()
+    .filter_map(|component| match component {
+      std::path::Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+      _ => None,
+    })
+    .collect::<Vec<_>>()
+    .join("/")
+}
+
+fn line_column(source: &str, offset: u32) -> (usize, usize) {
+  let end = (offset as usize).min(source.len());
+  let prefix = &source[.. end];
+  let line = prefix.matches('\n').count() + 1;
+  let column = prefix
+    .rsplit('\n')
+    .next()
+    .map_or(1, |last| last.chars().count() + 1);
+  (line, column)
+}
+
+fn json_escape(text: &str) -> String {
+  let mut out = String::with_capacity(text.len());
+  for ch in text.chars() {
+    match ch {
+      '"' => out.push_str("\\\""),
+      '\\' => out.push_str("\\\\"),
+      '\n' => out.push_str("\\n"),
+      '\r' => out.push_str("\\r"),
+      '\t' => out.push_str("\\t"),
+      ch if (ch as u32) < 0x20 => {
+        use std::fmt::Write as _;
+        let _ = write!(out, "\\u{:04x}", ch as u32);
+      },
+      ch => out.push(ch),
+    }
+  }
+  out
+}
+
+fn render_json(findings: &[LintFinding], files: &[PathBuf], sources: &[String]) -> String {
+  use std::fmt::Write as _;
+  let mut out = String::from("[");
+  for (index, finding) in findings.iter().enumerate() {
+    if index > 0 {
+      out.push(',');
+    }
+    let source = files
+      .iter()
+      .zip(sources)
+      .find(|(path, _)| path.display().to_string() == finding.file)
+      .map_or("", |(_, text)| text.as_str());
+    let (line, column) = line_column(source, finding.start);
+    let hint = finding.hint.as_ref().map_or_else(
+      || "null".to_owned(),
+      |hint| format!("\"{}\"", json_escape(hint)),
+    );
+    let _ = write!(
+      out,
+      "{{\"file\":\"{}\",\"code\":\"{}\",\"severity\":\"{}\",\"message\":\"{}\",\"line\":{line},\"column\":{column},\"range\":{{\"start\":{},\"end\":{}}},\"hint\":{hint}}}",
+      json_escape(&finding.file),
+      json_escape(&finding.code),
+      finding.severity.as_str(),
+      json_escape(&finding.message),
+      finding.start,
+      finding.end,
+    );
+  }
+  out.push(']');
+  out
+}
+
 fn file_kind_for(path: &Path) -> Option<sumu_fmt::FileKind> {
   path
     .extension()
@@ -194,7 +479,7 @@ fn collect_dir(root: &Path) -> Result<Vec<PathBuf>, std::io::Error> {
 mod tests {
   use std::{fs, path::PathBuf};
 
-  use super::{ExitCode, fmt, run};
+  use super::{ExitCode, fmt, lint, run};
 
   fn arg_strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
@@ -248,6 +533,59 @@ mod tests {
       fmt(&arg_strings(&["--check", &file_arg])),
       ExitCode::SUCCESS
     );
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn lint_exit_codes_follow_severity_and_deny_warnings() {
+    let dir = temp_dir("lint");
+    let clean = dir.join("clean.tg");
+    let warning = dir.join("warning.tg");
+    fs::write(&clean, "fn goodName() = 1\n").expect("write clean");
+    fs::write(&warning, "fn bad_name() = 1\n").expect("write warning");
+    let clean_arg = clean.to_string_lossy().into_owned();
+    let warning_arg = warning.to_string_lossy().into_owned();
+
+    assert_eq!(lint(&arg_strings(&[&clean_arg])), ExitCode::SUCCESS);
+    // Warnings alone pass without --deny-warnings...
+    assert_eq!(lint(&arg_strings(&[&warning_arg])), ExitCode::SUCCESS);
+    // ...and fail with it.
+    assert_eq!(
+      lint(&arg_strings(&["--deny-warnings", &warning_arg])),
+      ExitCode::FAILURE
+    );
+    assert_eq!(
+      lint(&arg_strings(&["--json", &warning_arg])),
+      ExitCode::SUCCESS
+    );
+    assert_eq!(
+      lint(&arg_strings(&["--nope", &warning_arg])),
+      ExitCode::from(2)
+    );
+    assert_eq!(lint(&[]), ExitCode::from(2));
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn lint_reports_architecture_errors_from_package_json() {
+    let dir = temp_dir("lint-arch");
+    let domain = dir.join("src/domain");
+    fs::create_dir_all(&domain).expect("create domain");
+    fs::write(
+      dir.join("package.json"),
+      r#"{"togi":{"rules":[{"files":"src/domain/**","denyImports":["react"],"denyEffects":["Js"]}]}}"#,
+    )
+    .expect("write package.json");
+    let file = domain.join("main.tg");
+    fs::write(
+      &file,
+      "import React from 'react'\nfn fetchIt() -> String with Js = React\n",
+    )
+    .expect("write fixture");
+    let file_arg = file.to_string_lossy().into_owned();
+    // Architecture violations are errors: they fail even without
+    // --deny-warnings.
+    assert_eq!(lint(&arg_strings(&[&file_arg])), ExitCode::FAILURE);
     let _ = fs::remove_dir_all(&dir);
   }
 
