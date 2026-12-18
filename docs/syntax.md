@@ -214,6 +214,32 @@ console.log([1, 2].map(inc >> double))
 console.log(10 |> inc >> double)
 ```
 
+Because a capture lifts only the innermost argument, a `_` inside
+an inner call does not capture the outer call's parameter:
+`items.map(addTax(0.2, _.price))` lifts `_.price` at `addTax`, so
+`addTax` receives the closure `x => x.price` where it expects a
+`Number`. The compiler reports that mismatch at the capture and
+names this boundary. To feed a field of the outer callback's
+parameter into an inner call, compose the capture with the call's
+hole — `items.map(_.price >> addTax(0.2, _))` — or write the arrow
+out: `items.map(item => addTax(0.2, item.price))`. Both forms
+below mean the same thing.
+
+```togi build
+struct Item { name: String, price: Number }
+fn addTax(rate: Number, price: Number) -> Number = price + price * rate
+let items = [Item { name: 'pen', price: 10 }]
+console.log(items.map(_.price >> addTax(0.2, _)))
+console.log(items.map(item => addTax(0.2, item.price)))
+```
+
+```togi error
+struct Item { name: String, price: Number }
+fn addTax(rate: Number, price: Number) -> Number = price + price * rate
+let items = [Item { name: 'pen', price: 10 }]
+console.log(items.map(addTax(0.2, _.price)))
+```
+
 Generic parameters use `<T>`: the letter `T` stands for a type that
 the caller chooses.
 
@@ -803,7 +829,21 @@ console.log(10 |> sub(_, 3))
 
 A pipe segment may also be a `_` placeholder expression: `xs |>
 _.length` applies `x => x.length`, and the placeholder lifts only
-that segment (see Functions and closures).
+that segment (see Functions and closures). A closure or lifted
+segment applied to the piped value takes the piped value's type as
+its parameter type, so both `|> _.map(…)` and `|> xs => xs.map(…)`
+resolve their methods on the type of the value on the left.
+
+```togi build
+enum ContentPart { Text(String), Summary { text: String, kind: String } }
+fn texts(parts: Array<ContentPart>) -> Array<String> {
+  parts
+    .filter(part => match part { Summary { text, kind } => true, Text(_) => false })
+    |> _.map(part => match part { Summary { text, kind } => text, Text(_) => '' })
+}
+console.log(texts([Summary { text: 'hi', kind: 'summary' }]))
+console.log([1, 2] |> xs => xs.map(n => n + 1))
+```
 
 A pipe can feed a `match` directly: `expr |> match { ... }` passes
 the left value as the match subject, with no subject written. The

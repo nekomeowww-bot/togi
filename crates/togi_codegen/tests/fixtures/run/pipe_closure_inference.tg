@@ -1,0 +1,31 @@
+// A pipe segment that is a closure (or a lifted `_` placeholder)
+// applied to the piped value: the closure's parameter takes the
+// piped value's type, so `.map` resolves on the array, not on
+// `Option`.
+enum ContentPart { Text(String), Summary { text: String, kind: String } }
+fn summaries(parts: Array<ContentPart>) -> Array<String> {
+  parts
+    .filter(part => match part { Summary { text, kind } => true, Text(_) => false })
+    |> _.map(part => match part { Summary { text, kind } => text, Text(_) => '' })
+}
+fn summed(parts: Array<ContentPart>) -> Array<String> {
+  parts
+    |> x => x.map(part => match part { Summary { text, kind } => text, Text(_) => '' })
+}
+let parts = [
+  Summary { text: 'hi', kind: 'summary' },
+  Text('other'),
+  Summary { text: 'bye', kind: 'summary' },
+]
+console.log(JSON.stringify(summaries(parts)))
+console.log(JSON.stringify(summed(parts)))
+console.log(JSON.stringify((xs => xs.map(n => n + 1))([1, 2])))
+
+// A `_` lifts only the innermost call argument: to feed a field of
+// the outer callback's parameter into an inner call, compose the
+// capture with the call hole, or write the arrow out.
+struct Item { name: String, price: Number }
+fn addTax(rate: Number, price: Number) -> Number = price + price * rate
+let items = [Item { name: 'pen', price: 10 }, Item { name: 'book', price: 20 }]
+console.log(JSON.stringify(items.map(_.price >> addTax(0.2, _))))
+console.log(JSON.stringify(items.map(item => addTax(0.2, item.price))))

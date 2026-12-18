@@ -1,0 +1,27 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "// A `_` lifts only the innermost call argument, so `_.price`\n// becomes `x => x.price` passed to `addTax`'s `price: Number`\n// parameter. The diagnostic names the trap and the spellings that\n// mean what the writer most likely meant: an explicit arrow\n// `item => addTax(0.2, item.price)`, or composition\n// `_.price >> addTax(0.2, _)`.\nstruct Item { name: String, price: Number }\nfn addTax(rate: Number, price: Number) -> Number = price + price * rate\nlet items = [Item { name: 'pen', price: 10 }]\nlet taxes = items.map(addTax(0.2, _.price))\nconsole.log(taxes)\n"
+input_file: crates/togi_codegen/tests/fixtures/err/capture_inner_call.tg
+---
+capture_inner_call.tg:10:23 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/type-mismatch: expected fn(Item, Int, Array<Item>) -> Unknown, found Number
+  
+     8 │ fn addTax(rate: Number, price: Number) -> Number = price + price * rate
+     9 │ let items = [Item { name: 'pen', price: 10 }]
+  > 10 │ let taxes = items.map(addTax(0.2, _.price))
+       │                       ^^^^^^^^^^^^^^^^^^^^
+    11 │ console.log(taxes)
+    12 │ 
+  
+
+capture_inner_call.tg:10:35 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/type-mismatch: expected Number, found fn(Unknown) -> Unknown from a `_` capture; a `_` lifts only the innermost call argument, so this capture is the argument to the inner call, not the outer one — write an explicit arrow `x => f(..., x.field)` or compose it with the outer call as `_.field >> f(..., _)` (parameter `price` of `addTax`)
+  
+     8 │ fn addTax(rate: Number, price: Number) -> Number = price + price * rate
+     9 │ let items = [Item { name: 'pen', price: 10 }]
+  > 10 │ let taxes = items.map(addTax(0.2, _.price))
+       │                                   ^^^^^^^
+    11 │ console.log(taxes)
+    12 │

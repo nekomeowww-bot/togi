@@ -5700,6 +5700,12 @@ impl<'a> Checker<'a> {
       self.expr_types.insert(callee, member_ty.clone());
       return self.apply_function(call_id, callee, &member_ty, arg_refs, None);
     }
+    // A directly applied closure: see `apply_direct_closure`.
+    if type_args.is_empty()
+      && let Some(result) = self.apply_direct_closure(call_id, callee, arg_refs, expected)
+    {
+      return result;
+    }
     // A pipe reuses this with the left value already inferred; a plain
     // call infers the callee here.
     let segments = self.path_segments(callee);
@@ -5708,6 +5714,78 @@ impl<'a> Checker<'a> {
       .map(|(sig, _)| ArgContext::from_signature(&sig, sig.name.clone()));
     let callee_ty = self.infer(callee, None);
     self.apply_function(call_id, callee, &callee_ty, arg_refs, context.as_ref())
+  }
+
+  /// Applies a directly applied closure (`(x => …)(lhs)`, which is
+  /// also how a pipe segment `lhs |> x => …` and a lifted segment
+  /// `lhs |> _.method(…)` lower), when every parameter is
+  /// unannotated and every argument is positional: infer the
+  /// arguments first and hand their types to the closure as its
+  /// expected parameter types, so the body is checked against known
+  /// types. Inferring the closure first would leave an unannotated
+  /// parameter unconstrained while its body is checked —
+  /// `x.map(…)` on a fresh variable then defaults to `Option::map`.
+  /// `None` (the caller falls back to the ordinary path) for any
+  /// other callee or argument shape.
+  fn apply_direct_closure(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    arg_refs: &[ArgRef],
+    expected: Option<&Type>,
+  ) -> Option<Type> {
+    if !arg_refs
+      .iter()
+      .all(|arg| arg.named.is_none() && !arg.spread)
+    {
+      return None;
+    }
+    let Expr::Closure {
+      params,
+      return_type,
+      effects,
+      body,
+    } = self.body.exprs.get(callee.index()).cloned()?
+    else {
+      return None;
+    };
+    if !params.iter().all(|param| param.ty.is_none()) {
+      return None;
+    }
+    let arg_tys: Vec<Type> = arg_refs
+      .iter()
+      .map(|arg| self.infer(arg.expr, None))
+      .collect();
+    if params.len() != arg_tys.len() {
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!(
+          "expected {} arguments, found {}",
+          params.len(),
+          arg_tys.len()
+        ),
+        IssueAt::Expr(call_id),
+      ));
+    }
+    let ret_ty = expected.cloned().unwrap_or_else(|| self.fresh());
+    let expected_fn = Type::function_with_effects(arg_tys, ret_ty, self.fresh_callback_row());
+    let callee_ty = self.infer_closure(
+      callee,
+      &params,
+      return_type,
+      effects.as_deref(),
+      body,
+      Some(&expected_fn),
+    );
+    self.expr_types.insert(callee, callee_ty.clone());
+    if let Some(row) = callee_ty.effect_row() {
+      self.call_rows.insert(call_id, row.clone());
+      self.add_row(&row, call_id);
+    }
+    Some(match callee_ty.data() {
+      TypeData::Function { ret, .. } => (**ret).clone(),
+      _ => Type::extern_(),
+    })
   }
 
   /// Instantiates an effect operation's function type: the effect's
@@ -6772,7 +6850,8 @@ impl<'a> Checker<'a> {
           } else if let Some(expected) = params.get(index) {
             let expected = expected.clone();
             let before = self.issues.len();
-            self.infer(arg.expr, Some(&expected));
+            let found = self.infer(arg.expr, Some(&expected));
+            self.capture_argument_mismatch(arg.expr, &expected, &found);
             // Label a mismatch at this argument with the parameter
             // it was checked against, when the callee's signature
             // names it: "expected String, found Int (parameter
@@ -6835,6 +6914,44 @@ impl<'a> Checker<'a> {
         ));
         Type::extern_()
       },
+    }
+  }
+
+  /// Reports a synthetic `_` capture (`$capture => …`) passed where a
+  /// non-function is expected: the capture lifted the innermost call
+  /// argument, so it can never satisfy this parameter — and a
+  /// closure's expected-type check is otherwise skipped, leaving
+  /// only a confusing downstream mismatch. Names the trap and the
+  /// two spellings that mean what the writer most likely meant.
+  fn capture_argument_mismatch(&mut self, arg: ExprId, expected: &Type, found: &Type) {
+    let is_capture = matches!(
+      self.body.exprs.get(arg.index()),
+      Some(Expr::Closure { params, .. })
+        if params.len() == 1 && params[0].name == "$capture" && params[0].ty.is_none()
+    );
+    if !is_capture {
+      return;
+    }
+    let expected_pruned = self.resolve(expected);
+    let found_pruned = self.resolve(found);
+    let expected_is_function = matches!(
+      expected_pruned.data(),
+      TypeData::Function { .. } | TypeData::Var(_) | TypeData::Extern | TypeData::Unknown
+    );
+    if !expected_is_function && matches!(found_pruned.data(), TypeData::Function { .. }) {
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!(
+          "expected {}, found {} from a `_` capture; a `_` lifts \
+           only the innermost call argument, so this capture is \
+           the argument to the inner call, not the outer one — \
+           write an explicit arrow `x => f(..., x.field)` or \
+           compose it with the outer call as `_.field >> f(..., _)`",
+          expected_pruned.print_abbreviated(),
+          found_pruned.print_abbreviated(),
+        ),
+        IssueAt::Expr(arg),
+      ));
     }
   }
 
@@ -9700,6 +9817,76 @@ mod tests {
       diagnostics[0].contains("togi/type-mismatch"),
       "{diagnostics:?}"
     );
+  }
+
+  #[test]
+  fn pipe_placeholder_segment_infers_the_left_type() {
+    // `parts.filter(…) |> _.map(…)`: the lifted segment's parameter
+    // must be the filtered array's type before its body is checked,
+    // or `.map` on the unconstrained parameter defaults to
+    // `Option::map`.
+    let diagnostics = check(
+      "enum ContentPart { Text(String), Summary { text: String, kind: String } }\n\
+       fn extractSummary(parts: Array<ContentPart>) -> Array<String> {\n\
+         parts\n\
+           .filter(part => match part { Summary { text, kind } => true, Text(_) => false })\n\
+           |> _.map(part => match part { Summary { text, kind } => text, Text(_) => '' })\n\
+       }\n",
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  }
+
+  #[test]
+  fn pipe_arrow_segment_infers_the_left_type() {
+    let diagnostics = check(
+      "enum ContentPart { Text(String), Summary { text: String, kind: String } }\n\
+       fn extractSummary(parts: Array<ContentPart>) -> Array<String> {\n\
+         parts\n\
+           |> x => x.map(part => match part { Summary { text, kind } => text, Text(_) => '' })\n\
+       }\n",
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  }
+
+  #[test]
+  fn directly_called_closure_infers_its_argument_type() {
+    let diagnostics = check("let ys: Array<Int> = (xs => xs.map(n => n + 1))([1, 2])\n");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    // The inference must not merely silence mismatches.
+    let diagnostics = check("let ys: Array<String> = (xs => xs.map(n => n + 1))([1, 2])\n");
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+      "{diagnostics:?}"
+    );
+  }
+
+  #[test]
+  fn nested_capture_in_an_inner_call_names_the_trap_and_the_fix() {
+    // `_.price` lifts at `addTax`, not at the outer `map`: the error
+    // must say so and point at the arrow/composition spellings.
+    let diagnostics = check(
+      "struct Item { name: String, price: Number }\n\
+       fn addTax(rate: Number, price: Number) -> Number = price + price * rate\n\
+       let items = [Item { name: 'pen', price: 10 }]\n\
+       let taxes = items.map(addTax(0.2, _.price))\n",
+    );
+    assert!(
+      diagnostics.iter().any(|d| d.contains(
+        "lifts only the \
+           innermost call argument"
+      ) && d.contains("x => f(..., x.field)")
+        && d.contains("_.field >> f(..., _)")),
+      "{diagnostics:?}"
+    );
+    // Both spellings the hint names do type-check.
+    let diagnostics = check(
+      "struct Item { name: String, price: Number }\n\
+       fn addTax(rate: Number, price: Number) -> Number = price + price * rate\n\
+       let items = [Item { name: 'pen', price: 10 }]\n\
+       let a = items.map(_.price >> addTax(0.2, _))\n\
+       let b = items.map(item => addTax(0.2, item.price))\n",
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
   }
 
   /// Applies a diagnostic's (first) fix to `source`, returning the
