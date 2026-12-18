@@ -1,6 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn firstPlusOne(opt: Option<Int>) -> Option<Int> {\n  let value = opt?\n  Some(value + 1)\n}\n\nconsole.log(firstPlusOne(Some(41)))\nconsole.log(firstPlusOne(None))\n\nfn greet(result: Result<String, String>) -> Result<String, String> {\n  let name = result?\n  Ok('got {name}')\n}\n\nconsole.log(greet(Ok('yes')).unwrapOr('err'))\nconsole.log(JSON.stringify(greet(Err('bad'))))\n\nlet addOne = fn(opt: Option<Int>) -> Option<Int> {\n  let value = opt?\n  Some(value + 1)\n}\n\nconsole.log(addOne(Some(1)))\nconsole.log(addOne(None))\n\nlet good = JSON.parse('\\{\"a\": 1}').try\nconsole.log(JSON.stringify(good))\n\nlet bad = JSON.parse('nope').try\nconsole.log(bad.ok)\nconsole.log(bad.error.name)\n\nlet thrown = eval('throw 42').try\nconsole.log(JSON.stringify(thrown))\n\nlet boom = fn() = eval('throw \\'kapow\\'')\nconsole.log(JSON.stringify(boom().try))\n\nfn load(text: String) {\n  let data = JSON.parse(text).try?\n  data.name\n}\n\nconsole.log(load('\\{\"name\": \"Ada\"}'))\nconsole.log(load('nope').ok)\n\nfn parseAge(text: String) {\n  let parsed = JSON.parse(text).try?\n  parsed.age\n}\n\nconsole.log(parseAge('\\{\"age\": 36}'))\n"
+description: "fn firstPlusOne(opt: Option<Int>) -> Option<Int> {\n  let value = opt?\n  Some(value + 1)\n}\n\nconsole.log(firstPlusOne(Some(41)))\nconsole.log(firstPlusOne(None))\n\nfn greet(result: Result<String, String>) -> Result<String, String> {\n  let name = result?\n  Ok('got {name}')\n}\n\nconsole.log(greet(Ok('yes')).unwrapOr('err'))\nconsole.log(JSON.stringify(greet(Err('bad'))))\n\nlet addOne = (opt: Option<Int>) => {\n  let value = opt?\n  Some(value + 1)\n}\n\nconsole.log(addOne(Some(1)))\nconsole.log(addOne(None))\n\nlet good = JSON.parse('\\{\"a\": 1}').try\nconsole.log(JSON.stringify(good))\n\nlet bad = JSON.parse('nope').try\nconsole.log(bad.ok)\nconsole.log(bad.error.name)\n\nlet thrown = eval('throw 42').try\nconsole.log(JSON.stringify(thrown))\n\nlet boom = () => eval('throw \\'kapow\\'')\nconsole.log(JSON.stringify(boom().try))\n\nfn load(text: String) {\n  let data = JSON.parse(text).try?\n  data.name\n}\n\nconsole.log(load('\\{\"name\": \"Ada\"}'))\nconsole.log(load('nope').ok)\n\nfn parseAge(text: String) {\n  let parsed = JSON.parse(text).try?\n  parsed.age\n}\n\nconsole.log(parseAge('\\{\"age\": 36}'))\n"
 input_file: crates/togi_codegen/tests/fixtures/run/propagate_try.tg
 ---
 ## JavaScript
@@ -33,123 +33,122 @@ const _t3 = greet({
   ok: true,
   value: 'yes'
 });
-const _t4 = 'err';
-_t2 = _t3.ok === true ? _t3.value : _t4;
+_t2 = _t3.ok === true ? _t3.value : 'err';
 console.log(_t2);
 console.log(JSON.stringify(greet({
   ok: false,
   error: 'bad'
 })));
 const addOne = (opt) => {
-  let _t5;
+  let _t4;
   if (opt == null) {
     return;
   }
-  _t5 = opt;
-  const value = _t5;
+  _t4 = opt;
+  const value = _t4;
   return value + 1;
 };
 console.log(addOne(1));
 console.log(addOne(undefined));
-let _t6;
+let _t5;
 try {
-  _t6 = {
+  _t5 = {
     ok: true,
     value: JSON.parse('{"a": 1}')
   };
-} catch (_t7) {
-  _t6 = {
+} catch (_t6) {
+  _t5 = {
     ok: false,
-    error: _t7
+    error: _t6
   };
 }
-const good = _t6;
+const good = _t5;
 console.log(JSON.stringify(good));
-let _t8;
+let _t7;
 try {
-  _t8 = {
+  _t7 = {
     ok: true,
     value: JSON.parse('nope')
   };
-} catch (_t9) {
-  _t8 = {
+} catch (_t8) {
+  _t7 = {
     ok: false,
-    error: _t9
+    error: _t8
   };
 }
-const bad = _t8;
+const bad = _t7;
 console.log(bad.ok);
 console.log(bad.error.name);
-let _t10;
+let _t9;
 try {
-  _t10 = {
+  _t9 = {
     ok: true,
     value: eval('throw 42')
   };
-} catch (_t11) {
-  _t10 = {
+} catch (_t10) {
+  _t9 = {
     ok: false,
-    error: _t11
+    error: _t10
   };
 }
-const thrown = _t10;
+const thrown = _t9;
 console.log(JSON.stringify(thrown));
 const boom = () => eval('throw \'kapow\'');
-let _t12;
+let _t11;
 try {
-  _t12 = {
+  _t11 = {
     ok: true,
     value: boom()
   };
-} catch (_t13) {
-  _t12 = {
+} catch (_t12) {
+  _t11 = {
     ok: false,
-    error: _t13
+    error: _t12
   };
 }
-console.log(JSON.stringify(_t12));
+console.log(JSON.stringify(_t11));
 function load(text) {
+  let _t13;
   let _t14;
-  let _t15;
   try {
-    _t15 = {
+    _t14 = {
       ok: true,
       value: JSON.parse(text)
     };
-  } catch (_t16) {
-    _t15 = {
+  } catch (_t15) {
+    _t14 = {
       ok: false,
-      error: _t16
+      error: _t15
     };
   }
-  if (_t15.ok === false) {
-    return _t15;
+  if (_t14.ok === false) {
+    return _t14;
   }
-  _t14 = _t15.value;
-  const data = _t14;
+  _t13 = _t14.value;
+  const data = _t13;
   return data.name;
 }
 console.log(load('{"name": "Ada"}'));
 console.log(load('nope').ok);
 function parseAge(text) {
+  let _t16;
   let _t17;
-  let _t18;
   try {
-    _t18 = {
+    _t17 = {
       ok: true,
       value: JSON.parse(text)
     };
-  } catch (_t19) {
-    _t18 = {
+  } catch (_t18) {
+    _t17 = {
       ok: false,
-      error: _t19
+      error: _t18
     };
   }
-  if (_t18.ok === false) {
-    return _t18;
+  if (_t17.ok === false) {
+    return _t17;
   }
-  _t17 = _t18.value;
-  const parsed = _t17;
+  _t16 = _t17.value;
+  const parsed = _t16;
   return parsed.age;
 }
 console.log(parseAge('{"age": 36}'));

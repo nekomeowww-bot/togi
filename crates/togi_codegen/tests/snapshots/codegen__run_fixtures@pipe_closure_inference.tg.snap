@@ -6,15 +6,7 @@ input_file: crates/togi_codegen/tests/fixtures/run/pipe_closure_inference.tg
 ## JavaScript
 
 function summaries(parts) {
-  return (($capture) => $capture.map((part) => {
-    if (part.type === 'Summary') {
-      const text = part.text;
-      const kind = part.kind;
-      return text;
-    } else {
-      return '';
-    }
-  }))(parts.filter((part) => {
+  const _t0 = parts.filter((part) => {
     if (part.type === 'Summary') {
       const text = part.text;
       const kind = part.kind;
@@ -22,7 +14,16 @@ function summaries(parts) {
     } else {
       return false;
     }
-  }));
+  });
+  return _t0.map((part) => {
+    if (part.type === 'Summary') {
+      const text = part.text;
+      const kind = part.kind;
+      return text;
+    } else {
+      return '';
+    }
+  });
 }
 function summed(parts) {
   return ((x) => x.map((part) => {
@@ -64,7 +65,10 @@ const items = [{
   name: 'book',
   price: 20
 }];
-console.log(JSON.stringify(items.map(($capture) => (($capture) => addTax(.2, $capture))((($capture) => $capture.price)($capture)))));
+console.log(JSON.stringify(items.map(($capture) => {
+  const _t1 = $capture.price;
+  return addTax(.2, _t1);
+})));
 console.log(JSON.stringify(items.map((item) => addTax(.2, item.price))));
 //# sourceMappingURL=pipe_closure_inference.js.map
 

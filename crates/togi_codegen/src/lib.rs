@@ -952,6 +952,149 @@ fn body_contains_await(body: &Body) -> bool {
       .is_some_and(|tail| expr_contains_await(body, tail, 0))
 }
 
+/// Whether `id` contains a construct tied to the enclosing function
+/// or loop it was written in — `return`, `?` propagation, `.await`,
+/// or a `break`/`continue` outside a loop in `id` itself. Nested
+/// closures and handler clauses are their own boundary and are not
+/// descended into: a closure body free of these can be emitted
+/// inline where a call to the closure would have stood.
+fn expr_escapes_enclosing_fn(body: &Body, id: ExprId, loop_depth: usize, depth: usize) -> bool {
+  if depth > 512 {
+    return false;
+  }
+  let Some(expr) = body.exprs.get(id.index()) else {
+    return false;
+  };
+  match expr {
+    Expr::Return(_) | Expr::Propagate(_) | Expr::Await(_) => true,
+    Expr::Break | Expr::Continue => loop_depth == 0,
+    Expr::Block { statements, tail } =>
+      statements
+        .iter()
+        .any(|stmt| stmt_escapes_enclosing_fn(body, stmt, loop_depth, depth + 1))
+        || tail.is_some_and(|tail| expr_escapes_enclosing_fn(body, tail, loop_depth, depth + 1)),
+    Expr::If {
+      condition,
+      then_branch,
+      else_branch,
+    } => {
+      let in_condition = match condition {
+        IfCondition::Expr(condition) =>
+          expr_escapes_enclosing_fn(body, *condition, loop_depth, depth + 1),
+        IfCondition::Let { value, .. } =>
+          expr_escapes_enclosing_fn(body, *value, loop_depth, depth + 1),
+      };
+      in_condition
+        || expr_escapes_enclosing_fn(body, *then_branch, loop_depth, depth + 1)
+        || else_branch
+          .is_some_and(|branch| expr_escapes_enclosing_fn(body, branch, loop_depth, depth + 1))
+    },
+    Expr::Match { subject, arms } =>
+      expr_escapes_enclosing_fn(body, *subject, loop_depth, depth + 1)
+        || arms.iter().any(|arm| {
+          arm
+            .guard
+            .is_some_and(|guard| expr_escapes_enclosing_fn(body, guard, loop_depth, depth + 1))
+            || expr_escapes_enclosing_fn(body, arm.body, loop_depth, depth + 1)
+        }),
+    Expr::Unsafe(inner) => expr_escapes_enclosing_fn(body, *inner, loop_depth, depth + 1),
+    // Handler clauses run as their own arrows: only the handled
+    // expression shares the enclosing function.
+    Expr::Handle { expr, .. } => expr_escapes_enclosing_fn(body, *expr, loop_depth, depth + 1),
+    Expr::Binary { left, right, .. } | Expr::Pipe { left, right } =>
+      expr_escapes_enclosing_fn(body, *left, loop_depth, depth + 1)
+        || expr_escapes_enclosing_fn(body, *right, loop_depth, depth + 1),
+    Expr::Unary { arg, .. } | Expr::Try(arg) | Expr::Spread(arg) =>
+      expr_escapes_enclosing_fn(body, *arg, loop_depth, depth + 1),
+    Expr::Array(elements) | Expr::Tuple(elements) => elements
+      .iter()
+      .any(|element| expr_escapes_enclosing_fn(body, *element, loop_depth, depth + 1)),
+    Expr::Record { fields } => fields
+      .iter()
+      .any(|field| expr_escapes_enclosing_fn(body, field.value(), loop_depth, depth + 1)),
+    Expr::Template { exprs, .. } => exprs
+      .iter()
+      .any(|expr| expr_escapes_enclosing_fn(body, *expr, loop_depth, depth + 1)),
+    Expr::Range { start, end, .. } =>
+      expr_escapes_enclosing_fn(body, *start, loop_depth, depth + 1)
+        || expr_escapes_enclosing_fn(body, *end, loop_depth, depth + 1),
+    Expr::New { callee, args } =>
+      expr_escapes_enclosing_fn(body, *callee, loop_depth, depth + 1)
+        || args
+          .iter()
+          .any(|arg| expr_escapes_enclosing_fn(body, *arg, loop_depth, depth + 1)),
+    Expr::Call { callee, args, .. } =>
+      expr_escapes_enclosing_fn(body, *callee, loop_depth, depth + 1)
+        || args.iter().any(|arg| match arg {
+          CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
+            expr_escapes_enclosing_fn(body, *value, loop_depth, depth + 1),
+        }),
+    Expr::Index { object, index } =>
+      expr_escapes_enclosing_fn(body, *object, loop_depth, depth + 1)
+        || expr_escapes_enclosing_fn(body, *index, loop_depth, depth + 1),
+    Expr::Member { object, .. } => expr_escapes_enclosing_fn(body, *object, loop_depth, depth + 1),
+    Expr::Closure { .. }
+    | Expr::Name(_)
+    | Expr::Path(_)
+    | Expr::StringLiteral(_)
+    | Expr::NumberLiteral(_)
+    | Expr::BooleanLiteral(_)
+    | Expr::Unsupported { .. } => false,
+  }
+}
+
+fn stmt_escapes_enclosing_fn(
+  body: &Body,
+  stmt: &HirStatement,
+  loop_depth: usize,
+  depth: usize,
+) -> bool {
+  if depth > 512 {
+    return false;
+  }
+  match stmt {
+    HirStatement::Return(_) => true,
+    HirStatement::Break | HirStatement::Continue => loop_depth == 0,
+    HirStatement::Let {
+      init, else_block, ..
+    } =>
+      expr_escapes_enclosing_fn(body, *init, loop_depth, depth + 1)
+        || else_block
+          .is_some_and(|block| expr_escapes_enclosing_fn(body, block, loop_depth, depth + 1)),
+    HirStatement::Assign { target, value, .. } =>
+      expr_escapes_enclosing_fn(body, *target, loop_depth, depth + 1)
+        || expr_escapes_enclosing_fn(body, *value, loop_depth, depth + 1),
+    HirStatement::Expr(expr) => expr_escapes_enclosing_fn(body, *expr, loop_depth, depth + 1),
+    HirStatement::For {
+      iterable,
+      body: loop_body,
+      ..
+    } => {
+      let in_iterable = match iterable {
+        ForIterable::Expr(iterable) =>
+          expr_escapes_enclosing_fn(body, *iterable, loop_depth, depth + 1),
+        ForIterable::Range { start, end, .. } =>
+          expr_escapes_enclosing_fn(body, *start, loop_depth, depth + 1)
+            || expr_escapes_enclosing_fn(body, *end, loop_depth, depth + 1),
+      };
+      in_iterable || expr_escapes_enclosing_fn(body, *loop_body, loop_depth + 1, depth + 1)
+    },
+    HirStatement::While {
+      condition,
+      body: loop_body,
+    } => {
+      let in_condition = match condition {
+        IfCondition::Expr(condition) =>
+          expr_escapes_enclosing_fn(body, *condition, loop_depth, depth + 1),
+        IfCondition::Let { value, .. } =>
+          expr_escapes_enclosing_fn(body, *value, loop_depth, depth + 1),
+      };
+      in_condition || expr_escapes_enclosing_fn(body, *loop_body, loop_depth + 1, depth + 1)
+    },
+    HirStatement::LocalFn { .. } | HirStatement::Unsupported { .. } => false,
+  }
+}
+
 /// The parts of an `if` expression, bundled for the lowering helpers.
 #[derive(Clone, Copy)]
 struct IfParts {
@@ -6972,6 +7115,16 @@ impl<'a> Emitter<'a> {
       let mut arguments = self.lower_call_args(body, map, &args, sink, Some(first));
       self.append_evidence_argument(span, &mut arguments, self.callee_needs_evidence(callee));
       Expression::new_call_expression(span, lowered_callee, None, arguments, false, &self.builder)
+    } else if let Some((param, inner)) = self.synthetic_capture_body(body, right) {
+      // `x |> _.field` / `x |> f >> g`: the synthetic capture
+      // closure inlines around the piped value, as in
+      // `try_inline_synthetic_call`.
+      let first = self.lower_expr(body, map, left, sink);
+      self.push_scope();
+      self.bind_param_value(&param, first, span, sink);
+      let value = self.lower_expr(body, map, inner, sink);
+      self.pop_scope();
+      value
     } else {
       let saved_callee = self.callee.replace(right);
       let lowered_callee = self.lower_expr(body, map, right, sink);
@@ -7810,6 +7963,141 @@ impl<'a> Emitter<'a> {
     temp
   }
 
+  /// The `index`-th call argument's expression, positional or named.
+  fn call_arg_expr(args: &[CallArg], index: usize) -> Option<ExprId> {
+    match args.get(index) {
+      Some(CallArg::Positional(id) | CallArg::Named { value: id, .. }) => Some(*id),
+      _ => None,
+    }
+  }
+
+  /// Binds `param` in the innermost scope (pushed by the caller) to
+  /// the already-evaluated `value`: directly when it is a plain
+  /// identifier and the parameter is immutable (reads stay reads),
+  /// otherwise through a fresh temporary declared in `sink` first
+  /// (evaluated exactly once, and mutable parameters keep a binding
+  /// of their own to assign).
+  fn bind_param_value(
+    &mut self,
+    param: &Param,
+    value: Expression<'a>,
+    span: Span,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let js = match &value {
+      Expression::Identifier(reference) if !param.mutable => reference.name.as_str().to_owned(),
+      _ => {
+        let temp = self.fresh_temp();
+        let kind = if param.mutable {
+          VariableDeclarationKind::Let
+        } else {
+          VariableDeclarationKind::Const
+        };
+        sink.push(self.variable_statement(span, kind, &temp, Some(value)));
+        temp
+      },
+    };
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.js_names.insert(js.clone());
+      scope.map.insert(param.name.clone(), js);
+    }
+  }
+
+  /// The literal closure passed as argument 0 of an intrinsic
+  /// combinator, when its body can be emitted inline in the branch
+  /// that would have called it: simple identifier parameters only
+  /// (no destructuring patterns), no construct tied to the closure
+  /// as a function (`return`, `?`, `.await`, a loop-escaping
+  /// `break`/`continue`), and evidence either unused or already in
+  /// scope under the same variable the arrow would capture.
+  fn combinator_closure(
+    &self,
+    args: &[CallArg],
+    expected_params: usize,
+    body: &Body,
+  ) -> Option<(Vec<Param>, ExprId)> {
+    let id = Self::call_arg_expr(args, 0)?;
+    let Expr::Closure {
+      params,
+      body: inner,
+      ..
+    } = body.exprs.get(id.index())?
+    else {
+      return None;
+    };
+    if params.len() != expected_params || params.iter().any(|param| param.pattern.is_some()) {
+      return None;
+    }
+    if (self.expr_needs_evidence(id) && self.evidence.is_none())
+      || expr_escapes_enclosing_fn(body, *inner, 0, 0)
+    {
+      return None;
+    }
+    Some((params.clone(), *inner))
+  }
+
+  /// The body of `id` when it is a synthetic `$capture` closure (the
+  /// `_` placeholder lift and `>>` compositions, ADR-0008) a call to
+  /// it can inline: one immutable `$capture` parameter, and the same
+  /// escaping-construct and evidence conditions as
+  /// [`Self::combinator_closure`].
+  fn synthetic_capture_body(&self, body: &Body, id: ExprId) -> Option<(Param, ExprId)> {
+    let Expr::Closure {
+      params,
+      body: inner,
+      ..
+    } = body.exprs.get(id.index())?
+    else {
+      return None;
+    };
+    let [param] = params.as_slice() else {
+      return None;
+    };
+    if param.name != "$capture" || param.pattern.is_some() || param.mutable {
+      return None;
+    }
+    if (self.expr_needs_evidence(id) && self.evidence.is_none())
+      || expr_escapes_enclosing_fn(body, *inner, 0, 0)
+    {
+      return None;
+    }
+    Some((param.clone(), *inner))
+  }
+
+  /// The default-value argument of `unwrapOr`. A literal (or a plain
+  /// name, whose read is side-effect free) is lowered straight into
+  /// the conditional that consumes it — no temporary for `0`; any
+  /// other argument keeps the eager temporary of [`Self::arg_temp`],
+  /// evaluated once before the branch.
+  fn unwrap_default_expr(
+    &mut self,
+    args: &[CallArg],
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let Some(id) = Self::call_arg_expr(args, 0) else {
+      return self.undefined_expr(span);
+    };
+    let expr = body.exprs.get(id.index());
+    let negated_number = matches!(expr, Some(Expr::Unary { op: UnaryOp::Negate, arg })
+      if matches!(body.exprs.get(arg.index()), Some(Expr::NumberLiteral(_))));
+    let direct = negated_number
+      || matches!(
+        expr,
+        Some(
+          Expr::StringLiteral(_) | Expr::NumberLiteral(_) | Expr::BooleanLiteral(_) | Expr::Name(_)
+        )
+      );
+    if direct {
+      self.lower_expr(body, map, id, sink)
+    } else {
+      let temp = self.arg_temp(args, 0, span, body, map, sink);
+      self.ident_expr(span, &temp)
+    }
+  }
+
   /// `recv.ok === want` for a `Result` receiver temporary.
   fn result_ok_test(&self, span: Span, recv: &str, want: bool) -> Expression<'a> {
     Expression::new_binary_expression(
@@ -7966,75 +8254,166 @@ impl<'a> Emitter<'a> {
       )),
       "isNone" => sink.push(assign(self, is_none(self))),
       "unwrapOr" => {
-        let default = self.arg_temp(args, 0, span, body, map, sink);
+        let default = self.unwrap_default_expr(args, span, body, map, sink);
         sink.push(assign(
           self,
-          self.conditional_expr(
-            span,
-            is_none(self),
-            self.ident_expr(span, &default),
-            decode(self),
-          ),
+          self.conditional_expr(span, is_none(self), default, decode(self)),
         ));
       },
-      "unwrapOrElse" => {
-        let func = self.arg_temp(args, 0, span, body, map, sink);
-        self.push_if_else(
-          span,
-          is_none(self),
-          vec![assign(
-            self,
-            self.call_expr(span, self.ident_expr(span, &func), Vec::new()),
-          )],
-          vec![assign(self, decode(self))],
-          sink,
-        );
-      },
+      "unwrapOrElse" =>
+        if let Some((_, inner)) = self.combinator_closure(args, 0, body) {
+          let mut then_sink = Vec::new();
+          self.emit_value_to(
+            inner,
+            ValueTarget::assign(target),
+            body,
+            map,
+            &mut then_sink,
+          );
+          self.push_if_else(
+            span,
+            is_none(self),
+            then_sink,
+            vec![assign(self, decode(self))],
+            sink,
+          );
+        } else {
+          let func = self.arg_temp(args, 0, span, body, map, sink);
+          self.push_if_else(
+            span,
+            is_none(self),
+            vec![assign(
+              self,
+              self.call_expr(span, self.ident_expr(span, &func), Vec::new()),
+            )],
+            vec![assign(self, decode(self))],
+            sink,
+          );
+        },
       "map" => {
-        let func = self.arg_temp(args, 0, span, body, map, sink);
         let out_ty = self
           .expr_types
           .get(&id.0)
           .and_then(togi_types::Type::option_inner)
           .unwrap_or_else(togi_types::Type::unknown);
-        let call = self.call_expr(span, self.ident_expr(span, &func), vec![decode(self)]);
-        let mut else_sink = Vec::new();
-        let value = self.encode_some_value(span, &out_ty, call, &mut else_sink);
-        else_sink.push(assign(self, value));
-        self.push_if_else(
-          span,
-          is_none(self),
-          vec![assign(self, self.undefined_expr(span))],
-          else_sink,
-          sink,
-        );
+        if let Some((params, inner)) = self.combinator_closure(args, 1, body) {
+          self.push_scope();
+          let mut else_sink = Vec::new();
+          self.bind_param_value(&params[0], decode(self), span, &mut else_sink);
+          if out_ty.may_be_empty() {
+            // The `Some` encoding may need the value more than
+            // once, so it lands in a temporary first.
+            let value_temp = self.fresh_temp();
+            else_sink.push(self.declare_temp(span, &value_temp));
+            self.emit_value_to(
+              inner,
+              ValueTarget::assign(&value_temp),
+              body,
+              map,
+              &mut else_sink,
+            );
+            let value = self.encode_some_value(
+              span,
+              &out_ty,
+              self.ident_expr(span, &value_temp),
+              &mut else_sink,
+            );
+            else_sink.push(assign(self, value));
+          } else {
+            self.emit_value_to(
+              inner,
+              ValueTarget::assign(target),
+              body,
+              map,
+              &mut else_sink,
+            );
+          }
+          self.pop_scope();
+          self.push_if_else(
+            span,
+            is_none(self),
+            vec![assign(self, self.undefined_expr(span))],
+            else_sink,
+            sink,
+          );
+        } else {
+          let func = self.arg_temp(args, 0, span, body, map, sink);
+          let call = self.call_expr(span, self.ident_expr(span, &func), vec![decode(self)]);
+          let mut else_sink = Vec::new();
+          let value = self.encode_some_value(span, &out_ty, call, &mut else_sink);
+          else_sink.push(assign(self, value));
+          self.push_if_else(
+            span,
+            is_none(self),
+            vec![assign(self, self.undefined_expr(span))],
+            else_sink,
+            sink,
+          );
+        }
       },
-      "andThen" => {
-        let func = self.arg_temp(args, 0, span, body, map, sink);
-        self.push_if_else(
-          span,
-          is_none(self),
-          vec![assign(self, self.undefined_expr(span))],
-          vec![assign(
-            self,
-            self.call_expr(span, self.ident_expr(span, &func), vec![decode(self)]),
-          )],
-          sink,
-        );
-      },
-      "orElse" => {
-        let func = self.arg_temp(args, 0, span, body, map, sink);
-        self.push_if_else(
-          span,
-          is_none(self),
-          vec![assign(
-            self,
-            self.call_expr(span, self.ident_expr(span, &func), Vec::new()),
-          )],
-          vec![assign(self, self.ident_expr(span, recv))],
-          sink,
-        );
-      },
+      "andThen" =>
+        if let Some((params, inner)) = self.combinator_closure(args, 1, body) {
+          self.push_scope();
+          let mut else_sink = Vec::new();
+          self.bind_param_value(&params[0], decode(self), span, &mut else_sink);
+          self.emit_value_to(
+            inner,
+            ValueTarget::assign(target),
+            body,
+            map,
+            &mut else_sink,
+          );
+          self.pop_scope();
+          self.push_if_else(
+            span,
+            is_none(self),
+            vec![assign(self, self.undefined_expr(span))],
+            else_sink,
+            sink,
+          );
+        } else {
+          let func = self.arg_temp(args, 0, span, body, map, sink);
+          self.push_if_else(
+            span,
+            is_none(self),
+            vec![assign(self, self.undefined_expr(span))],
+            vec![assign(
+              self,
+              self.call_expr(span, self.ident_expr(span, &func), vec![decode(self)]),
+            )],
+            sink,
+          );
+        },
+      "orElse" =>
+        if let Some((_, inner)) = self.combinator_closure(args, 0, body) {
+          let mut then_sink = Vec::new();
+          self.emit_value_to(
+            inner,
+            ValueTarget::assign(target),
+            body,
+            map,
+            &mut then_sink,
+          );
+          self.push_if_else(
+            span,
+            is_none(self),
+            then_sink,
+            vec![assign(self, self.ident_expr(span, recv))],
+            sink,
+          );
+        } else {
+          let func = self.arg_temp(args, 0, span, body, map, sink);
+          self.push_if_else(
+            span,
+            is_none(self),
+            vec![assign(
+              self,
+              self.call_expr(span, self.ident_expr(span, &func), Vec::new()),
+            )],
+            vec![assign(self, self.ident_expr(span, recv))],
+            sink,
+          );
+        },
       "expect" => {
         let message = self.arg_temp(args, 0, span, body, map, sink);
         self.push_if_else(
@@ -8137,98 +8516,235 @@ impl<'a> Emitter<'a> {
       "isOk" => sink.push(assign(self, self.result_ok_test(span, recv, true))),
       "isErr" => sink.push(assign(self, self.result_ok_test(span, recv, false))),
       "unwrapOr" => {
-        let default = self.arg_temp(args, 0, span, body, map, sink);
+        let default = self.unwrap_default_expr(args, span, body, map, sink);
         sink.push(assign(
           self,
           self.conditional_expr(
             span,
             self.result_ok_test(span, recv, true),
             self.result_field(span, recv, "value"),
-            self.ident_expr(span, &default),
+            default,
           ),
         ));
       },
-      "unwrapOrElse" => {
-        let func = self.arg_temp(args, 0, span, body, map, sink);
-        self.push_if_else(
-          span,
-          self.result_ok_test(span, recv, true),
-          vec![assign(self, self.result_field(span, recv, "value"))],
-          vec![assign(
-            self,
-            self.call_expr(span, self.ident_expr(span, &func), vec![
-              self.result_field(span, recv, "error"),
-            ]),
-          )],
-          sink,
-        );
-      },
-      "map" => {
-        let func = self.arg_temp(args, 0, span, body, map, sink);
-        self.push_if_else(
-          span,
-          self.result_ok_test(span, recv, true),
-          vec![assign(
-            self,
-            ok_object(
-              self,
-              self.call_expr(span, self.ident_expr(span, &func), vec![
-                self.result_field(span, recv, "value"),
-              ]),
-            ),
-          )],
-          vec![assign(self, self.ident_expr(span, recv))],
-          sink,
-        );
-      },
-      "mapErr" => {
-        let func = self.arg_temp(args, 0, span, body, map, sink);
-        self.push_if_else(
-          span,
-          self.result_ok_test(span, recv, true),
-          vec![assign(self, self.ident_expr(span, recv))],
-          vec![assign(
-            self,
-            err_object(
+      "unwrapOrElse" =>
+        if let Some((params, inner)) = self.combinator_closure(args, 1, body) {
+          self.push_scope();
+          let mut else_sink = Vec::new();
+          self.bind_param_value(
+            &params[0],
+            self.result_field(span, recv, "error"),
+            span,
+            &mut else_sink,
+          );
+          self.emit_value_to(
+            inner,
+            ValueTarget::assign(target),
+            body,
+            map,
+            &mut else_sink,
+          );
+          self.pop_scope();
+          self.push_if_else(
+            span,
+            self.result_ok_test(span, recv, true),
+            vec![assign(self, self.result_field(span, recv, "value"))],
+            else_sink,
+            sink,
+          );
+        } else {
+          let func = self.arg_temp(args, 0, span, body, map, sink);
+          self.push_if_else(
+            span,
+            self.result_ok_test(span, recv, true),
+            vec![assign(self, self.result_field(span, recv, "value"))],
+            vec![assign(
               self,
               self.call_expr(span, self.ident_expr(span, &func), vec![
                 self.result_field(span, recv, "error"),
               ]),
-            ),
-          )],
-          sink,
-        );
-      },
-      "andThen" => {
-        let func = self.arg_temp(args, 0, span, body, map, sink);
-        self.push_if_else(
-          span,
-          self.result_ok_test(span, recv, true),
-          vec![assign(
+            )],
+            sink,
+          );
+        },
+      "map" =>
+        if let Some((params, inner)) = self.combinator_closure(args, 1, body) {
+          self.push_scope();
+          let mut then_sink = Vec::new();
+          self.bind_param_value(
+            &params[0],
+            self.result_field(span, recv, "value"),
+            span,
+            &mut then_sink,
+          );
+          let value_temp = self.fresh_temp();
+          then_sink.push(self.declare_temp(span, &value_temp));
+          self.emit_value_to(
+            inner,
+            ValueTarget::assign(&value_temp),
+            body,
+            map,
+            &mut then_sink,
+          );
+          then_sink.push(assign(
             self,
-            self.call_expr(span, self.ident_expr(span, &func), vec![
-              self.result_field(span, recv, "value"),
-            ]),
-          )],
-          vec![assign(self, self.ident_expr(span, recv))],
-          sink,
-        );
-      },
-      "orElse" => {
-        let func = self.arg_temp(args, 0, span, body, map, sink);
-        self.push_if_else(
-          span,
-          self.result_ok_test(span, recv, true),
-          vec![assign(self, self.ident_expr(span, recv))],
-          vec![assign(
+            ok_object(self, self.ident_expr(span, &value_temp)),
+          ));
+          self.pop_scope();
+          self.push_if_else(
+            span,
+            self.result_ok_test(span, recv, true),
+            then_sink,
+            vec![assign(self, self.ident_expr(span, recv))],
+            sink,
+          );
+        } else {
+          let func = self.arg_temp(args, 0, span, body, map, sink);
+          self.push_if_else(
+            span,
+            self.result_ok_test(span, recv, true),
+            vec![assign(
+              self,
+              ok_object(
+                self,
+                self.call_expr(span, self.ident_expr(span, &func), vec![
+                  self.result_field(span, recv, "value"),
+                ]),
+              ),
+            )],
+            vec![assign(self, self.ident_expr(span, recv))],
+            sink,
+          );
+        },
+      "mapErr" =>
+        if let Some((params, inner)) = self.combinator_closure(args, 1, body) {
+          self.push_scope();
+          let mut else_sink = Vec::new();
+          self.bind_param_value(
+            &params[0],
+            self.result_field(span, recv, "error"),
+            span,
+            &mut else_sink,
+          );
+          let value_temp = self.fresh_temp();
+          else_sink.push(self.declare_temp(span, &value_temp));
+          self.emit_value_to(
+            inner,
+            ValueTarget::assign(&value_temp),
+            body,
+            map,
+            &mut else_sink,
+          );
+          else_sink.push(assign(
             self,
-            self.call_expr(span, self.ident_expr(span, &func), vec![
-              self.result_field(span, recv, "error"),
-            ]),
-          )],
-          sink,
-        );
-      },
+            err_object(self, self.ident_expr(span, &value_temp)),
+          ));
+          self.pop_scope();
+          self.push_if_else(
+            span,
+            self.result_ok_test(span, recv, true),
+            vec![assign(self, self.ident_expr(span, recv))],
+            else_sink,
+            sink,
+          );
+        } else {
+          let func = self.arg_temp(args, 0, span, body, map, sink);
+          self.push_if_else(
+            span,
+            self.result_ok_test(span, recv, true),
+            vec![assign(self, self.ident_expr(span, recv))],
+            vec![assign(
+              self,
+              err_object(
+                self,
+                self.call_expr(span, self.ident_expr(span, &func), vec![
+                  self.result_field(span, recv, "error"),
+                ]),
+              ),
+            )],
+            sink,
+          );
+        },
+      "andThen" =>
+        if let Some((params, inner)) = self.combinator_closure(args, 1, body) {
+          self.push_scope();
+          let mut then_sink = Vec::new();
+          self.bind_param_value(
+            &params[0],
+            self.result_field(span, recv, "value"),
+            span,
+            &mut then_sink,
+          );
+          self.emit_value_to(
+            inner,
+            ValueTarget::assign(target),
+            body,
+            map,
+            &mut then_sink,
+          );
+          self.pop_scope();
+          self.push_if_else(
+            span,
+            self.result_ok_test(span, recv, true),
+            then_sink,
+            vec![assign(self, self.ident_expr(span, recv))],
+            sink,
+          );
+        } else {
+          let func = self.arg_temp(args, 0, span, body, map, sink);
+          self.push_if_else(
+            span,
+            self.result_ok_test(span, recv, true),
+            vec![assign(
+              self,
+              self.call_expr(span, self.ident_expr(span, &func), vec![
+                self.result_field(span, recv, "value"),
+              ]),
+            )],
+            vec![assign(self, self.ident_expr(span, recv))],
+            sink,
+          );
+        },
+      "orElse" =>
+        if let Some((params, inner)) = self.combinator_closure(args, 1, body) {
+          self.push_scope();
+          let mut else_sink = Vec::new();
+          self.bind_param_value(
+            &params[0],
+            self.result_field(span, recv, "error"),
+            span,
+            &mut else_sink,
+          );
+          self.emit_value_to(
+            inner,
+            ValueTarget::assign(target),
+            body,
+            map,
+            &mut else_sink,
+          );
+          self.pop_scope();
+          self.push_if_else(
+            span,
+            self.result_ok_test(span, recv, true),
+            vec![assign(self, self.ident_expr(span, recv))],
+            else_sink,
+            sink,
+          );
+        } else {
+          let func = self.arg_temp(args, 0, span, body, map, sink);
+          self.push_if_else(
+            span,
+            self.result_ok_test(span, recv, true),
+            vec![assign(self, self.ident_expr(span, recv))],
+            vec![assign(
+              self,
+              self.call_expr(span, self.ident_expr(span, &func), vec![
+                self.result_field(span, recv, "error"),
+              ]),
+            )],
+            sink,
+          );
+        },
       "expect" => {
         let message = self.arg_temp(args, 0, span, body, map, sink);
         self.push_if_else(
@@ -8617,6 +9133,33 @@ impl<'a> Emitter<'a> {
 
   /// A call whose callee resolution classified as a constructor is a
   /// construction; anything else is a plain JavaScript call.
+  /// Inlines an immediate call of a synthetic `$capture` closure
+  /// (see [`Self::synthetic_capture_body`]) with one positional
+  /// argument: the argument is evaluated once (into `sink`, or
+  /// bound directly when it lowers to a plain identifier), then
+  /// the closure body is lowered in its place. `None` — the
+  /// ordinary call — for every other callee shape.
+  fn try_inline_synthetic_call(
+    &mut self,
+    callee: ExprId,
+    args: &[CallArg],
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    let (param, inner) = self.synthetic_capture_body(body, callee)?;
+    let [CallArg::Positional(arg)] = args else {
+      return None;
+    };
+    let arg_span = span_of(map.expr_range(*arg));
+    let value = self.lower_expr(body, map, *arg, sink);
+    self.push_scope();
+    self.bind_param_value(&param, value, arg_span, sink);
+    let lowered = self.lower_expr(body, map, inner, sink);
+    self.pop_scope();
+    Some(lowered)
+  }
+
   fn lower_call_or_construct(
     &mut self,
     id: ExprId,
@@ -8627,6 +9170,16 @@ impl<'a> Emitter<'a> {
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
     let span = span_of(map.expr_range(id));
+    // An immediate call of a synthetic `$capture` closure — the
+    // `_.field` lift and every `>>` composition layer — inlines its
+    // body with `$capture` bound to the (once-evaluated) argument,
+    // so a chain like `_.score >> inc >> dbl` emits one flat
+    // `dbl(inc($capture.score))` instead of nested immediately-
+    // invoked closures. Non-synthetic callees (paths, identifiers,
+    // user closures) keep the ordinary call.
+    if let Some(value) = self.try_inline_synthetic_call(callee, args, body, map, sink) {
+      return value;
+    }
     // `panic(…)`/`unreachable(…)`: a throw statement into the sink, with
     // a placeholder value that statement contexts discard (the throw
     // never returns to it).

@@ -40,11 +40,14 @@ console.log([
   3
 ].map(($capture) => 10 - $capture));
 console.log([[1, 2], [3, 4]].map(($capture) => $capture[0]));
-console.log(['  Ada  ', ' Bo '].map(($capture) => lower((($capture) => $capture.trim())($capture))));
-console.log((($capture) => $capture.trim())(' x '));
+console.log(['  Ada  ', ' Bo '].map(($capture) => lower($capture.trim())));
+const _t0 = ' x ';
+console.log(_t0.trim());
 console.log([1, 2].map(($capture) => double(inc($capture))));
-console.log((($capture) => double(inc($capture)))(10));
-console.log((($capture) => double(inc($capture)))(10));
+const _t1 = 10;
+console.log(double(inc(_t1)));
+const _t2 = 10;
+console.log(double(inc(_t2)));
 const shoutLower = ($capture) => lower(shout($capture));
 console.log(shoutLower('AB'));
 console.log(inc(41));
@@ -55,29 +58,29 @@ console.log(add(1, 5));
 const plusOne = ($capture) => add(1, $capture);
 console.log(plusOne(41));
 let label;
-const _t0 = 3;
-if (_t0 === 1) {
+const _t3 = 3;
+if (_t3 === 1) {
   label = 'one';
-} else if (_t0 === 3) {
+} else if (_t3 === 3) {
   label = 'three';
 } else {
   label = 'other';
 }
 console.log(label);
-let _t1;
-const _t2 = 21;
-if (_t2 === 21) {
-  _t1 = 'exact';
-} else {
-  _t1 = 'no';
-}
-console.log(_t1);
-let _t3;
-_t3 = 3 == null ? Symbol.for('togi.none:1') : 3;
-const nested = _t3;
 let _t4;
-_t4 = 3 == null ? Symbol.for('togi.none:1') : 3;
-console.log(nested === _t4 || nested !== nested && _t4 !== _t4);
+const _t5 = 21;
+if (_t5 === 21) {
+  _t4 = 'exact';
+} else {
+  _t4 = 'no';
+}
+console.log(_t4);
+let _t6;
+_t6 = 3 == null ? Symbol.for('togi.none:1') : 3;
+const nested = _t6;
+let _t7;
+_t7 = 3 == null ? Symbol.for('togi.none:1') : 3;
+console.log(nested === _t7 || nested !== nested && _t7 !== _t7);
 const deep = [{
   ok: true,
   value: 1
@@ -99,7 +102,8 @@ console.log([{
   type: 'Circle',
   radius: 2
 }, 'Empty'].map(($capture) => widen(Shape$area($capture))));
-console.log((($capture) => inc((($capture) => double(inc($capture)))($capture)))(10));
+const _t8 = 10;
+console.log(inc(double(inc(_t8))));
 function announce(text, $h) {
   $h.Log.log(text);
   return text;
@@ -107,14 +111,15 @@ function announce(text, $h) {
 function quoted(text) {
   return '[' + text + ']';
 }
-let _t5;
+let _t9;
 {
   const $h = { Log: { log: (message) => {
     return console.log(`LOG ${message}`);
   } } };
-  _t5 = (($capture) => quoted(announce($capture, $h)))('hi', $h);
+  const _t10 = 'hi';
+  _t9 = quoted(announce(_t10, $h));
 }
-console.log(_t5);
+console.log(_t9);
 //# sourceMappingURL=functional_forms.js.map
 
 ## Node
