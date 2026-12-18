@@ -16,6 +16,8 @@
 //! `TSDoc` comments pass through unchanged (ADR-0010). No module with
 //! diagnostics emits anything.
 
+pub mod shadow;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use togi_db::{Db, Package, SourceFile};

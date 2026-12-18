@@ -1713,6 +1713,7 @@ version = "0.1.0"
 dependencies = [
  "sumu_fmt",
  "sumu_lint",
+ "sumu_lsp",
  "togi_db",
 ]
 
@@ -1736,8 +1737,12 @@ dependencies = [
 name = "sumu_lsp"
 version = "0.1.0"
 dependencies = [
+ "sumu_fmt",
+ "sumu_lint",
  "togi_db",
+ "togi_hir",
  "togi_syntax",
+ "togi_types",
 ]
 
 [[package]]
@@ -1855,6 +1860,7 @@ dependencies = [
  "insta",
  "togi_codegen",
  "togi_db",
+ "togi_dts",
  "togi_hir",
  "togi_syntax",
  "togi_types",
@@ -1892,6 +1898,9 @@ dependencies = [
 name = "togi_dts"
 version = "0.1.0"
 dependencies = [
+ "togi_db",
+ "togi_hir",
+ "togi_syntax",
  "togi_types",
  "tsrs_ast",
  "tsrs_checker",

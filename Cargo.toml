@@ -64,6 +64,15 @@ logos = "0.16.1"
 proptest = "1.12.0"
 serde = "1.0.229"
 
+# tsrs (ADR-0019): TypeScript 7 in-process checker, pinned exactly; bump together.
+tsrs_ast = "=7.1.0-rc.3"
+tsrs_checker = "=7.1.0-rc.3"
+tsrs_compiler = "=7.1.0-rc.3"
+tsrs_core = "=7.1.0-rc.3"
+tsrs_scanner = "=7.1.0-rc.3"
+tsrs_tsoptions = "=7.1.0-rc.3"
+tsrs_vfs = "=7.1.0-rc.3"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
