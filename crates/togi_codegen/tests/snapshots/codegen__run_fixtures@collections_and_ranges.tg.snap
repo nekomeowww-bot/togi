@@ -1,6 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "// Native JS collections (`Array`/`String`/`Map`/`Set`) typed without\n// `Extern` leaks, `Map::new()`/`Set::new()`, and ranges as values.\n\nconsole.log([1, 2, 3].map(x => x * 2))\nconsole.log([[1, 2], [3]].flat())\nconsole.log([3, 1, 2].flatMap(x => [x, x]))\nconsole.log([30, 1, 4, 12].findIndex(x => x > 10))\nconsole.log([30, 1, 4, 12].findLast(x => x > 10).unwrapOr(0))\nconsole.log([30, 1, 4, 12].reduce((sum, x) => sum + x, 0))\nconsole.log([30, 1, 4, 12].reduceRight((sum, x) => sum + x, 0))\nconsole.log([30, 1, 4, 12].slice(1, 3).join(','))\nconsole.log([30, 1, 4, 12].slice().sort((a, b) => a - b))\nconsole.log([30, 1, 4, 12].toSorted((a, b) => b - a))\nconsole.log([1, 2].concat([3]).reverse())\nconsole.log('  banana  '.trim().replaceAll('a', 'A').repeat(2).length)\nconsole.log('banana'.substring(0, 3))\nconsole.log('banana'.charAt(1))\nconsole.log('banana'.charCodeAt(1))\nconsole.log('a,b,c'.split(',').length)\nconsole.log('banana'.padStart(8, '.'))\nconsole.log('banana'.padEnd(8, '.'))\n\nlet counts: Map<String, Int> = Map::new()\ncounts.set('a', 1)\nconsole.log(counts.get('a').unwrapOr(0))\nconsole.log(counts.size)\nconsole.log(counts.has('a'))\nconsole.log(counts.delete('a'))\ncounts.clear()\nconsole.log(counts.size)\n\nlet seen: Set<String> = Set::new()\nseen.add('x')\nconsole.log(seen.has('x'))\nconsole.log(seen.size)\nconsole.log(seen.delete('x'))\nseen.clear()\nconsole.log(seen.size)\n\nlet turbo: Map<String, Int> = Map::new::<String, Int>()\nturbo.set('x', 2)\nconsole.log(turbo.get('x').unwrapOr(0))\nlet turboSet: Set<Int> = Set::new::<Int>()\nturboSet.add(3)\nconsole.log(turboSet.has(3))\n\nlet fresh: Map<Int, String> = new Map()\nfresh.set(1, 'one')\nconsole.log(fresh.get(1).unwrapOr('?'))\n\nconsole.log((0..5).map(_ * 2))\nconsole.log((1..=4).filter(_ % 2 == 0))\nconsole.log((0..5).reduce((sum, x) => sum + x, 0))\nlet fromVar = 2..5\nconsole.log(fromVar)\nconsole.log((5..2).length)\nconsole.log(0..3 |> xs => xs.map(x => x + 1))\n\nlet mut total = 0\nfor i in 0..4 {\n  total = total + i\n}\nconsole.log(total)\n"
+description: "// Native JS collections (`Array`/`String`/`Map`/`Set`) typed without\n// `Extern` leaks, `Map::new()`/`Set::new()`, and ranges as values.\n\nconsole.log([1, 2, 3].map(x => x * 2))\nconsole.log([[1, 2], [3]].flat())\nconsole.log([3, 1, 2].flatMap(x => [x, x]))\nconsole.log([30, 1, 4, 12].findIndex(x => x > 10))\nconsole.log([30, 1, 4, 12].findLast(x => x > 10).unwrapOr(0))\nconsole.log([30, 1, 4, 12].reduce((sum, x) => sum + x, 0))\nconsole.log([30, 1, 4, 12].reduceRight((sum, x) => sum + x, 0))\nconsole.log([30, 1, 4, 12].slice(1, 3).join(','))\nconsole.log([30, 1, 4, 12].slice().sort((a, b) => a - b))\nconsole.log([30, 1, 4, 12].toSorted((a, b) => b - a))\nconsole.log([1, 2].concat([3]).reverse())\nconsole.log('  banana  '.trim().replaceAll('a', 'A').repeat(2).length)\nconsole.log('banana'.substring(0, 3))\nconsole.log('banana'.charAt(1))\nconsole.log('banana'.charCodeAt(1))\nconsole.log('a,b,c'.split(',').length)\nconsole.log('banana'.padStart(8, '.'))\nconsole.log('banana'.padEnd(8, '.'))\n\nlet counts: Map<String, Int> = Map::new()\ncounts.set('a', 1)\nconsole.log(counts.get('a').unwrapOr(0))\nconsole.log(counts.size)\nconsole.log(counts.has('a'))\nconsole.log(counts.delete('a'))\ncounts.clear()\nconsole.log(counts.size)\n\nlet seen: Set<String> = Set::new()\nseen.add('x')\nconsole.log(seen.has('x'))\nconsole.log(seen.size)\nconsole.log(seen.delete('x'))\nseen.clear()\nconsole.log(seen.size)\n\nlet turbo: Map<String, Int> = Map::new::<String, Int>()\nturbo.set('x', 2)\nconsole.log(turbo.get('x').unwrapOr(0))\nlet turboSet: Set<Int> = Set::new::<Int>()\nturboSet.add(3)\nconsole.log(turboSet.has(3))\n\nlet fresh: Map<Int, String> = new Map()\nfresh.set(1, 'one')\nconsole.log(fresh.get(1).unwrapOr('?'))\n\nconsole.log((0..5).map(_ * 2))\nconsole.log((1..=4).filter(_ % 2 == 0))\nconsole.log((0..5).reduce((sum, x) => sum + x, 0))\nlet fromVar = 2..5\nconsole.log(fromVar)\nconsole.log((5..2).length)\nconsole.log(0..3 |> xs => xs.map(x => x + 1))\n\nlet mut total = 0\nfor i in 0..4 {\n  total = total + i\n}\nconsole.log(total)\n\n// `keys`/`values`/`entries` return JavaScript iterators, not\n// arrays: they are consumed through the iterator protocol.\nlet keysIt = [10, 20].keys()\nconsole.log(keysIt.next().value)\nconsole.log(keysIt.next().value)\nlet valuesIt = [10, 20].values()\nconsole.log(valuesIt.next().value)\nlet entriesIt = [10, 20].entries()\nconsole.log(entriesIt.next().value)\n\nlet setIt: Set<Int> = Set::new()\nsetIt.add(7)\nconsole.log(setIt.keys().next().value)\nconsole.log(setIt.values().next().value)\nconsole.log(setIt.entries().next().value)\n\n// `find`/`findLast`/`at` over a possibly-empty element type keep a\n// found `None` distinct from no match (`Some(None)`, not `None`).\nlet opts: Array<Option<Int>> = [Some(1), None]\nconsole.log(opts.find(_.isNone()).isSome())\nconsole.log(opts.findLast(_.isNone()).unwrapOr(Some(0)).isNone())\nconsole.log(opts.findLast(_.isSome()).unwrapOr(None).unwrapOr(0))\nconsole.log(opts.at(1).isSome())\n"
 input_file: crates/togi_codegen/tests/fixtures/run/collections_and_ranges.tg
 ---
 ## JavaScript
@@ -118,6 +118,96 @@ for (let _t21 = 0; _t21 < _t22; _t21++) {
   total = total + i;
 }
 console.log(total);
+const keysIt = [10, 20].keys();
+console.log(keysIt.next().value);
+console.log(keysIt.next().value);
+const valuesIt = [10, 20].values();
+console.log(valuesIt.next().value);
+const entriesIt = [10, 20].entries();
+console.log(entriesIt.next().value);
+const setIt = new Set();
+setIt.add(7);
+console.log(setIt.keys().next().value);
+console.log(setIt.values().next().value);
+console.log(setIt.entries().next().value);
+const opts = [1, undefined];
+let _t23;
+const _t25 = opts;
+let _t26;
+const _t27 = ($capture) => {
+  let _t28;
+  const _t29 = $capture;
+  _t28 = _t29 == null;
+  return _t28;
+};
+for (let _t30 = 0; _t30 < _t25.length; _t30++) {
+  const _t31 = _t25[_t30];
+  if (_t27(_t31, _t30, _t25)) {
+    _t26 = _t31 == null ? Symbol.for('togi.none:1') : _t31;
+    break;
+  }
+}
+const _t24 = _t26;
+_t23 = _t24 != null;
+console.log(_t23);
+let _t32;
+let _t34;
+const _t36 = opts;
+let _t37;
+const _t38 = ($capture) => {
+  let _t39;
+  const _t40 = $capture;
+  _t39 = _t40 == null;
+  return _t39;
+};
+for (let _t41 = _t36.length - 1; _t41 >= 0; _t41--) {
+  const _t42 = _t36[_t41];
+  if (_t38(_t42, _t41, _t36)) {
+    _t37 = _t42 == null ? Symbol.for('togi.none:1') : _t42;
+    break;
+  }
+}
+const _t35 = _t37;
+const _t43 = 0;
+_t34 = _t35 == null ? _t43 : _t35 === Symbol.for('togi.none:1') ? undefined : _t35;
+const _t33 = _t34;
+_t32 = _t33 == null;
+console.log(_t32);
+let _t44;
+let _t46;
+const _t48 = opts;
+let _t49;
+const _t50 = ($capture) => {
+  let _t51;
+  const _t52 = $capture;
+  _t51 = _t52 != null;
+  return _t51;
+};
+for (let _t53 = _t48.length - 1; _t53 >= 0; _t53--) {
+  const _t54 = _t48[_t53];
+  if (_t50(_t54, _t53, _t48)) {
+    _t49 = _t54 == null ? Symbol.for('togi.none:1') : _t54;
+    break;
+  }
+}
+const _t47 = _t49;
+_t46 = _t47 == null ? undefined : _t47 === Symbol.for('togi.none:1') ? undefined : _t47;
+const _t45 = _t46;
+_t44 = _t45 == null ? 0 : _t45;
+console.log(_t44);
+let _t55;
+const _t57 = opts;
+let _t58;
+const _t59 = 1;
+const _t60 = _t59 < 0 ? _t57.length + _t59 : _t59;
+if (_t60 >= 0 && _t60 < _t57.length) {
+  _t58 = _t57[_t60] == null ? Symbol.for('togi.none:1') : _t57[_t60];
+} else {
+  _t58 = undefined;
+}
+const _t56 = _t58;
+_t55 = _t56 != null;
+console.log(_t55);
 //# sourceMappingURL=collections_and_ranges.js.map
 
 ## Node
@@ -163,6 +253,17 @@ one
 0
 [ 1, 2, 3 ]
 6
+0
+1
+10
+[ 0, 10 ]
+7
+7
+[ 7, 7 ]
+true
+true
+1
+true
 ```
 
 stderr:

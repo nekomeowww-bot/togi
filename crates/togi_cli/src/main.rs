@@ -959,6 +959,49 @@ fn test_command(path: &Path) -> ExitCode {
   }
 }
 
+/// Reports `#[test]` functions whose effect row carries a custom
+/// (non-native) effect: the runner supplies no handlers, so such a
+/// test would crash on the missing `$h` evidence at runtime
+/// (`Cannot read properties of undefined`). Returns true when any
+/// test is affected.
+fn report_unhandled_test_effects(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+) -> bool {
+  let mut reported = false;
+  for (disk, file_id) in files.iter().zip(file_ids) {
+    let tree = togi_hir::module_item_tree(db, *file_id);
+    for item in &tree.items {
+      let togi_hir::Item::Function(item) = item else {
+        continue;
+      };
+      if !item.is_test {
+        continue;
+      }
+      let row = togi_types::fn_effect_row(db, package, *file_id, item.id);
+      let custom: Vec<String> = row
+        .sorted_effects()
+        .iter()
+        .filter(|app| !app.is_native())
+        .map(togi_types::EffectApp::display)
+        .collect();
+      if !custom.is_empty() {
+        eprintln!(
+          "error: {}: test `{}` performs unhandled effect(s) {} \
+           ('togi test' supplies no handlers; handle the effect inside the test)",
+          disk.rel,
+          item.name,
+          custom.join(", ")
+        );
+        reported = true;
+      }
+    }
+  }
+  reported
+}
+
 /// Compiles `files` in test mode into a temp directory and runs every
 /// exported `$test_<name>` with `node` (ADR-0032): prints
 /// `ok <name>` / `FAIL <name>: <error>` per test and a final
@@ -974,6 +1017,7 @@ fn run_tests(
   let package = togi_db::Package::new(db, String::new(), file_ids.to_vec());
   if report_diagnostics(db, package, files, file_ids)
     || report_effect_diagnostics(db, package, files, file_ids)
+    || report_unhandled_test_effects(db, package, files, file_ids)
   {
     return ExitCode::FAILURE;
   }

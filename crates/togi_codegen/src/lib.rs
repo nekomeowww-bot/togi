@@ -3995,13 +3995,15 @@ impl<'a> Emitter<'a> {
         Item::Struct(item) if item.name == name => return false,
         Item::Enum(item) if item.name == name => return false,
         Item::TypeAlias(item) if item.name == name => return false,
-        // An operation name carries no JavaScript value either (see
+        // An effect's own name is a type (its interface in `.d.ts`);
+        // an operation name carries no JavaScript value either (see
         // `export_is_operation`).
         Item::Effect(item)
-          if item
-            .operations
-            .iter()
-            .any(|operation| operation.name == name) =>
+          if item.name == name
+            || item
+              .operations
+              .iter()
+              .any(|operation| operation.name == name) =>
         {
           return false;
         },
@@ -4203,7 +4205,10 @@ impl<'a> Emitter<'a> {
     let found = statements
       .iter()
       .any(|stmt| self.stmt_contains_tco_call(body, stmt, ctx, 0))
-      || tail.is_some_and(|tail| self.expr_contains_tco_call(body, tail, ctx, true, false, 0));
+      || tail.is_some_and(|tail| self.expr_contains_tco_call(body, tail, ctx, true, false, 0))
+      || (tail.is_none()
+        && matches!(statements.last(), Some(HirStatement::Expr(last))
+          if self.expr_contains_tco_call(body, *last, ctx, true, false, 0)));
     found.then(|| ctx.clone())
   }
 
@@ -4525,6 +4530,17 @@ impl<'a> Emitter<'a> {
       // JavaScript destructuring parameter (see
       // `bind_and_formal_params`) has nothing left to do.
       if skip_statements.contains(&index) {
+        continue;
+      }
+      // With no tail expression, a self-call as the very last
+      // statement is in tail position (nothing runs after it): it
+      // may restart the loop. Any earlier statement — and any
+      // statement inside a loop — is not a tail call.
+      if tail.is_none()
+        && index + 1 == statements.len()
+        && let HirStatement::Expr(expr) = stmt
+        && self.emit_tail_self_call(*expr, body, map, sink)
+      {
         continue;
       }
       self.lower_statement_into(body, map, stmt, sink);
@@ -4904,9 +4920,11 @@ impl<'a> Emitter<'a> {
     if self.emit_throw_for_never(body, map, id, sink) {
       return;
     }
-    if self.emit_tail_self_call(id, body, map, sink) {
-      return;
-    }
+    // A discarded expression statement is never a tail call: code
+    // after it (or the enclosing loop) must still run. Tail self-calls
+    // are rewritten only from return position (`ValueTarget::Return`)
+    // and from a function body's final statement (see
+    // `emit_body_contents`).
     if self.is_never_statement_expr(body, id) {
       // `lower_expr` emits the `return`/`break`/`continue` statement (and
       // returns a placeholder value that must not become a statement).
@@ -11110,9 +11128,9 @@ impl<'a> Emitter<'a> {
 
   /// The payload type for which a built-in member call must wrap
   /// its payload in `Some` encoding (ADR-0015): `Map.get` with a
-  /// possibly-empty value type, `Array.at`/`pop` with a
-  /// possibly-empty element type. `None` (an ordinary JavaScript
-  /// call suffices) otherwise.
+  /// possibly-empty value type, `Array.at`/`pop`/`find`/`findLast`
+  /// with a possibly-empty element type. `None` (an ordinary
+  /// JavaScript call suffices) otherwise.
   fn special_member_payload(&self, body: &Body, callee: ExprId) -> Option<togi_types::Type> {
     let Some(Expr::Member { object, name }) = body.exprs.get(callee.index()) else {
       return None;
@@ -11120,7 +11138,7 @@ impl<'a> Emitter<'a> {
     let receiver_ty = self.expr_types.get(&object.0)?;
     let (payload, special) = match (name.as_str(), receiver_ty.data()) {
       ("get", togi_types::TypeData::Map(_, value)) => ((**value).clone(), value.may_be_empty()),
-      ("at" | "pop" | "find", togi_types::TypeData::Array(elem)) =>
+      ("at" | "pop" | "find" | "findLast", togi_types::TypeData::Array(elem)) =>
         ((**elem).clone(), elem.may_be_empty()),
       _ => return None,
     };
@@ -11153,7 +11171,7 @@ impl<'a> Emitter<'a> {
     let receiver_ty = self.expr_types.get(&object.0)?.clone();
     let payload_ty = match (name, receiver_ty.data()) {
       ("get", togi_types::TypeData::Map(_, value)) => (**value).clone(),
-      ("at" | "pop" | "find", togi_types::TypeData::Array(elem)) => (**elem).clone(),
+      ("at" | "pop" | "find" | "findLast", togi_types::TypeData::Array(elem)) => (**elem).clone(),
       _ => return None,
     };
     let recv = self.fresh_temp();
@@ -11276,32 +11294,59 @@ impl<'a> Emitter<'a> {
           sink,
         );
       },
-      "find" => {
+      "find" | "findLast" => {
         // A found empty element (`undefined`) must stay distinct
         // from no match, and re-checking with `findIndex` would
         // call the predicate twice: walk the array inline instead.
+        // `findLast` walks the same loop backwards from the end.
+        let from_end = name == "findLast";
         let func = self.arg_temp(args, 0, span, body, map, sink);
         let index = self.fresh_temp();
         let elem = self.fresh_temp();
+        let start = if from_end {
+          Expression::new_binary_expression(
+            span,
+            self.length_of(span, self.ident_expr(span, &recv)),
+            BinaryOperator::Subtraction,
+            self.lower_number(span, "1"),
+            &self.builder,
+          )
+        } else {
+          self.lower_number(span, "0")
+        };
         let init = ForStatementInit::VariableDeclaration(self.variable_declaration_boxed(
           span,
           VariableDeclarationKind::Let,
           &index,
-          Some(self.lower_number(span, "0")),
+          Some(start),
         ));
-        let test = Expression::new_binary_expression(
-          span,
-          self.ident_expr(span, &index),
-          BinaryOperator::LessThan,
-          self.length_of(span, self.ident_expr(span, &recv)),
-          &self.builder,
-        );
+        let test = if from_end {
+          Expression::new_binary_expression(
+            span,
+            self.ident_expr(span, &index),
+            BinaryOperator::GreaterEqualThan,
+            self.lower_number(span, "0"),
+            &self.builder,
+          )
+        } else {
+          Expression::new_binary_expression(
+            span,
+            self.ident_expr(span, &index),
+            BinaryOperator::LessThan,
+            self.length_of(span, self.ident_expr(span, &recv)),
+            &self.builder,
+          )
+        };
         let update_target = SimpleAssignmentTarget::AssignmentTargetIdentifier(
           IdentifierReference::boxed(span, self.ident(&index), &self.builder),
         );
         let update = Expression::new_update_expression(
           span,
-          UpdateOperator::Increment,
+          if from_end {
+            UpdateOperator::Decrement
+          } else {
+            UpdateOperator::Increment
+          },
           false,
           update_target,
           &self.builder,

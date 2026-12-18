@@ -4872,11 +4872,9 @@ impl<'a> Checker<'a> {
           "add" => function(vec![elem.clone()], Type::set(elem)),
           "clear" => function(Vec::new(), Type::unit()),
           "has" | "delete" => function(vec![elem], Type::bool_()),
-          "keys" | "values" => function(Vec::new(), Type::array(elem)),
-          "entries" => function(
-            Vec::new(),
-            Type::array(Type::tuple(vec![elem.clone(), elem])),
-          ),
+          // JavaScript iterators have no togi type: honestly `Extern`
+          // (as for `Map` above).
+          "keys" | "values" | "entries" => function(Vec::new(), Type::extern_()),
           _ => None,
         }
       },
@@ -4974,12 +4972,10 @@ impl<'a> Checker<'a> {
         )
       },
       "sort" | "toSorted" => function(vec![cmp], array_ty),
-      "entries" => function(
-        Vec::new(),
-        Type::array(Type::tuple(vec![Type::int(), elem])),
-      ),
-      "keys" => function(Vec::new(), Type::array(Type::int())),
-      "values" | "toReversed" | "reverse" => function(Vec::new(), array_ty),
+      // JavaScript iterators have no togi type: honestly `Extern`
+      // (as for `Map`/`Set`).
+      "entries" | "keys" | "values" => function(Vec::new(), Type::extern_()),
+      "toReversed" | "reverse" => function(Vec::new(), array_ty),
       _ => None,
     }
   }
@@ -10660,6 +10656,36 @@ mod tests {
     let dump = dump_types(&db, package, file);
     assert!(dump.contains("fn double(x: Int) -> Int"), "{dump}");
     assert!(dump.contains("let y: Int"), "{dump}");
+  }
+
+  #[test]
+  fn iterator_members_return_extern_not_array() {
+    // `Array`/`Set` `keys`/`values`/`entries` return JavaScript
+    // iterators at runtime, so they must not be typed `Array<…>`
+    // (the `Map` precedent): honestly `Extern`.
+    let source = "\
+let xs = [1, 2]\n\
+let ks = xs.keys()\n\
+let vs = xs.values()\n\
+let es = xs.entries()\n\
+let seen: Set<Int> = Set::new()\n\
+let sk = seen.keys()\n\
+let sv = seen.values()\n\
+let se = seen.entries()\n";
+    let db = Database::default();
+    let file = SourceFile::new(&db, "m.tg".to_owned(), source.to_owned(), FileKind::Tg);
+    let package = Package::new(&db, String::new(), vec![file]);
+    let dump = dump_types(&db, package, file);
+    for name in ["ks", "vs", "es", "sk", "sv", "se"] {
+      assert!(
+        dump.contains(&format!("let {name}: Extern")),
+        "{name} must be Extern (a JS iterator), got:\n{dump}"
+      );
+      assert!(
+        !dump.contains(&format!("let {name}: Array")),
+        "{name} must not be typed Array, got:\n{dump}"
+      );
+    }
   }
 
   #[test]

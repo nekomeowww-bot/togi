@@ -348,6 +348,62 @@ fn countdown(n: Int) -> Unknown {
     !code.contains("_tco") && code.contains("async function countdown"),
     "an async body must keep the ordinary recursive call:\n{code}"
   );
+
+  // A discarded self-call statement is never rewritten to
+  // `continue _tco`, even when a true tail call elsewhere in the
+  // same function enables the loop: statements after it must run.
+  let code = emit(
+    "non_tail_stmt.tg",
+    "\
+let mut log = ''\n\
+fn mixed(n: Int) -> Int {\n\
+  if n > 100 { return mixed(n - 1) }\n\
+  if n == 1 {\n\
+    mixed(2)\n\
+    log = log + 'after '\n\
+    return 10\n\
+  }\n\
+  5\n\
+}\n",
+  );
+  assert!(
+    code.contains("mixed(2);") && code.matches("continue _tco").count() == 1,
+    "a non-tail expression-statement self-call must stay an ordinary call:\n{code}"
+  );
+
+  // A self-call inside a loop is not a tail call either.
+  let code = emit(
+    "loop_stmt.tg",
+    "\
+fn looped(n: Int) -> Int {\n\
+  if n == 0 { return 0 }\n\
+  for i in 0..3 {\n\
+    if i == 0 {\n\
+      looped(n - 1)\n\
+    }\n\
+  }\n\
+  return looped(n - 1)\n\
+}\n",
+  );
+  assert!(
+    code.contains("looped(n - 1);") && code.matches("continue _tco").count() == 1,
+    "a self-call inside a loop must stay an ordinary call:\n{code}"
+  );
+
+  // A self-call as the very last statement of a `()` body is in
+  // tail position and still loops.
+  let code = emit(
+    "stmt_tail.tg",
+    "\
+fn stmtDown(n: Int) -> () {\n\
+  if n == 0 { return }\n\
+  stmtDown(n - 1)\n\
+}\n",
+  );
+  assert!(
+    code.contains("_tco: while (true)") && code.contains("continue _tco;"),
+    "a final-statement self-call of a () body must loop:\n{code}"
+  );
 }
 
 /// A guard folds into its arm condition exactly once: a

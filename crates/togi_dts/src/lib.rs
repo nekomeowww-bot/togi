@@ -449,7 +449,7 @@ impl Ctx<'_> {
         if item.source.is_none() {
           self.export_named_local(item)
         } else {
-          Self::export_named_from(item)
+          self.export_named_from(item)
         },
       Item::ExportAll(item) => Self::export_all_block(item).into_iter().collect(),
       Item::ExportDefault(item) => {
@@ -746,6 +746,21 @@ impl Ctx<'_> {
     blocks
   }
 
+  /// Whether `name` exported by the togi module `source` names is
+  /// type-only there (a `struct`/`enum`/`type`/`effect` with no
+  /// JavaScript runtime export), so a re-export of it must use
+  /// `export type`.
+  fn target_is_type_only(&self, source: &str, name: &str) -> bool {
+    let Some(target_path) = togi_hir::resolve_togi_specifier(&self.module, source) else {
+      return false;
+    };
+    let Some(target) = togi_db::package_file(self.db, self.package, target_path) else {
+      return false;
+    };
+    let exports = togi_hir::module_exports(self.db, self.package, target);
+    exports.type_names.iter().any(|ty| ty == name) && !exports.exports_value(name)
+  }
+
   /// Renders a local `export { … }` list: a `const` for each exported
   /// top-level `let` (inferred type), a re-export for each exported
   /// import; declarations are already covered by their items.
@@ -758,13 +773,19 @@ impl Ctx<'_> {
       }
       if let Some((source, imported, kind)) = self.import_binding(&specifier.name) {
         let rewritten = togi_hir::rewrite_specifier(&source);
+        let type_only = kind != togi_hir::ImportBindingKind::Namespace
+          && self.target_is_type_only(&source, &imported);
+        let type_keyword = if type_only { "type " } else { "" };
         let block = if kind == togi_hir::ImportBindingKind::Namespace {
           format!("export * as {exported} from {};", json_quote(&rewritten))
         } else if imported == exported {
-          format!("export {{ {imported} }} from {};", json_quote(&rewritten))
+          format!(
+            "export {type_keyword}{{ {imported} }} from {};",
+            json_quote(&rewritten)
+          )
         } else {
           format!(
-            "export {{ {imported} as {exported} }} from {};",
+            "export {type_keyword}{{ {imported} as {exported} }} from {};",
             json_quote(&rewritten)
           )
         };
@@ -781,25 +802,46 @@ impl Ctx<'_> {
   }
 
   /// Renders `export { … } from '…'`, rewriting `.tg` to `.js`.
-  fn export_named_from(item: &togi_hir::ExportNamedItem) -> Vec<String> {
+  /// Specifiers that are type-only in the target module (a
+  /// `struct`/`enum`/`type`/`effect` with no JavaScript runtime
+  /// export) go in an `export type { … }` statement; the rest keep
+  /// the value form.
+  fn export_named_from(&self, item: &togi_hir::ExportNamedItem) -> Vec<String> {
     let Some(source) = &item.source else {
       return Vec::new();
     };
-    let specifiers: Vec<String> = item
-      .specifiers
-      .iter()
-      .map(|specifier| {
-        specifier.alias.as_ref().map_or_else(
-          || specifier.name.clone(),
-          |alias| format!("{} as {alias}", specifier.name),
-        )
-      })
-      .collect();
-    vec![format!(
-      "export {{ {} }} from {};",
-      specifiers.join(", "),
-      json_quote(&togi_hir::rewrite_specifier(source))
-    )]
+    let render = |specifiers: &[String]| {
+      format!(
+        "export {{ {} }} from {};",
+        specifiers.join(", "),
+        json_quote(&togi_hir::rewrite_specifier(source))
+      )
+    };
+    let mut values: Vec<String> = Vec::new();
+    let mut types: Vec<String> = Vec::new();
+    for specifier in &item.specifiers {
+      let text = specifier.alias.as_ref().map_or_else(
+        || specifier.name.clone(),
+        |alias| format!("{} as {alias}", specifier.name),
+      );
+      if self.target_is_type_only(source, &specifier.name) {
+        types.push(text);
+      } else {
+        values.push(text);
+      }
+    }
+    let mut blocks = Vec::new();
+    if !values.is_empty() {
+      blocks.push(render(&values));
+    }
+    if !types.is_empty() {
+      blocks.push(format!(
+        "export type {{ {} }} from {};",
+        types.join(", "),
+        json_quote(&togi_hir::rewrite_specifier(source))
+      ));
+    }
+    blocks
   }
 
   /// Renders `export * … from '…'`, rewriting `.tg` to `.js`.
@@ -1515,8 +1557,10 @@ mod tests {
       main.contains("export function origin(): Point<number>;"),
       "{main}"
     );
+    // `Size` is a type-only declaration in `shapes.tg` (no runtime
+    // export), so the re-export must be `export type`.
     assert!(
-      main.contains("export { Size } from \"./shapes.js\";"),
+      main.contains("export type { Size } from \"./shapes.js\";"),
       "{main}"
     );
     assert!(main.contains("export * from \"./shapes.js\";"), "{main}");
@@ -1524,6 +1568,49 @@ mod tests {
       main.contains("export * as shapes from \"./shapes.js\";"),
       "{main}"
     );
+  }
+
+  #[test]
+  fn emits_type_only_export_lists() {
+    // A local `export { … }` naming type-only declarations: each
+    // declaration is emitted as an exported type (never a bare
+    // value `export { Foo };`, which would name a runtime export
+    // that does not exist).
+    let dts = emit(
+      "struct Foo { x: Int }\n\
+       enum Bar { A, B }\n\
+       type Baz = String\n\
+       effect Log { fn log(message: String) -> () }\n\
+       export { Foo }\n\
+       export { Bar }\n\
+       export { Baz }\n\
+       export { Log }\n",
+      &[],
+    )
+    .unwrap();
+    assert!(dts.contains("export interface Foo"), "{dts}");
+    assert!(dts.contains("export type Bar"), "{dts}");
+    assert!(dts.contains("export type Baz = string;"), "{dts}");
+    assert!(dts.contains("export interface Log"), "{dts}");
+    assert!(!dts.contains("export { Foo };"), "{dts}");
+    assert!(!dts.contains("export { Bar };"), "{dts}");
+    assert!(!dts.contains("export { Baz };"), "{dts}");
+    assert!(!dts.contains("export { Log };"), "{dts}");
+
+    // Importing a type-only name and re-exporting it locally is an
+    // `export type … from …`, matching the target's erased runtime.
+    let main = emit(
+      "import { Size } from './shapes.tg'\n\
+       export { Size }\n\
+       export fn area(s: Size) -> Int = s.w\n",
+      &[("shapes.tg", "export struct Size { w: Int }\n")],
+    )
+    .unwrap();
+    assert!(
+      main.contains("export type { Size } from \"./shapes.js\";"),
+      "{main}"
+    );
+    assert!(!main.contains("export { Size } from"), "{main}");
   }
 
   #[test]

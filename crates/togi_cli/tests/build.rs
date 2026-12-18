@@ -517,6 +517,17 @@ fn build_emits_strict_clean_dts() {
   let dts = fs::read_to_string(dir.join("dist/shapes.d.ts")).unwrap();
   assert!(!dts.contains("any"), "no `any` may appear:\n{dts}");
   assert!(!dts.contains(".tg"), "no .tg specifier may remain:\n{dts}");
+  // `Point` is type-only in `shapes.tg` (no runtime export), so the
+  // re-export in `main.d.ts` must be `export type`.
+  let main_dts = fs::read_to_string(dir.join("dist/main.d.ts")).unwrap();
+  assert!(
+    main_dts.contains("export type { Point } from \"./shapes.js\";"),
+    "type-only re-export must use `export type`:\n{main_dts}"
+  );
+  assert!(
+    !main_dts.contains("export { Point } from"),
+    "no value re-export of a type-only name:\n{main_dts}"
+  );
 
   let Some(tsc) = find_tsc() else {
     eprintln!("skipping strict tsc check: no TypeScript compiler found");
@@ -527,6 +538,9 @@ fn build_emits_strict_clean_dts() {
     "consumer.ts",
     "import { area, greet, opt } from './dist/shapes.js'\n\
      import type { Point, Shape, UserId } from './dist/shapes.js'\n\
+     import type { Point as MainPoint } from './dist/main.js'\n\
+     const mp: MainPoint<number> = { x: 3, y: 4 }\n\
+     void mp\n\
      const p: Point<number> = { x: 1, y: 2 }\n\
      const shape: Shape = { type: 'Circle', value: 3 }\n\
      const id = 'u-1' as UserId\n\

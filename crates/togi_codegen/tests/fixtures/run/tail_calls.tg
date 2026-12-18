@@ -85,3 +85,69 @@ fn captured(n: Int, acc: Int) -> Int {
 
 console.log(captured(5, 0))
 console.log(stash())
+
+// A self-call that is not in tail position stays an ordinary call:
+// the statements after it still run (a miscompiled `continue _tco`
+// would skip the `push` on every recursion).
+let out: Array<Int> = []
+
+fn countdown(n: Int) -> () {
+  if n > 0 {
+    countdown(n - 1)
+    out.push(n)
+    ()
+  }
+}
+
+countdown(3)
+console.log(out)
+
+// Same, in a function that also has a true tail call (which enables
+// the `_tco` loop): the discarded call, the assignment after it, and
+// the `return 10` must all still happen.
+let mut mixedLog = ''
+
+fn mixed(n: Int) -> Int {
+  if n > 100 { return mixed(n - 1) }
+  if n == 1 {
+    mixed(2)
+    mixedLog = mixedLog + 'after '
+    return 10
+  }
+  5
+}
+
+console.log(mixed(1))
+console.log('log=' + mixedLog)
+
+// A self-call inside a loop is not a tail call either: it runs once
+// per iteration instead of restarting the function.
+let mut hits = 0
+
+fn looped(n: Int) -> Int {
+  if n == 0 { return 0 }
+  for i in 0..3 {
+    hits = hits + 1
+    if i == 0 {
+      looped(n - 1)
+    }
+  }
+  return looped(n - 1)
+}
+
+console.log(looped(2))
+console.log(hits)
+
+// A self-call as the very last statement of a `()` body is in tail
+// position (nothing runs after it), so it still loops in constant
+// stack.
+let mut stmtSteps = 0
+
+fn stmtDown(n: Int) -> () {
+  if n == 0 { return }
+  stmtSteps = stmtSteps + 1
+  stmtDown(n - 1)
+}
+
+stmtDown(100_000)
+console.log(stmtSteps)

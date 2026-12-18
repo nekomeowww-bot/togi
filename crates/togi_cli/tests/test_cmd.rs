@@ -122,6 +122,73 @@ fn test_failing_inspect_exits_1() {
 }
 
 #[test]
+fn test_async_tests_are_awaited() {
+  if !has_node() {
+    eprintln!("skipping async test-runner test: no node on PATH");
+    return;
+  }
+  let dir = root("async");
+  write(
+    &dir,
+    "main.tg",
+    "fn delayed(value: String) = new Promise(resolve => {\n\
+       setTimeout(() => resolve(value), 1)\n\
+     })\n\n\
+     #[test]\n\
+     fn asyncPasses() with Async + Js {\n\
+       let v = delayed('x').await\n\
+       inspect(v, 'x')\n\
+     }\n\n\
+     #[test]\n\
+     fn asyncFails() with Async + Js {\n\
+       let v = delayed('x').await\n\
+       inspect(v, 'y')\n\
+     }\n",
+  );
+
+  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 1,
+    "a failing async test must exit 1, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok asyncPasses"), "{stdout}");
+  assert!(
+    stdout.contains("FAIL asyncFails:"),
+    "the failure after the await must be reported, not lost:\n{stdout}"
+  );
+  assert!(stdout.contains("1 passed, 1 failed"), "{stdout}");
+}
+
+#[test]
+fn test_with_unhandled_custom_effect_is_a_diagnostic() {
+  let dir = root("effect");
+  write(
+    &dir,
+    "main.tg",
+    "effect Log { fn log(message: String) -> () }\n\n\
+     #[test]\n\
+     fn logs() with Log {\n\
+       log('x')\n\
+       inspect('1', '1')\n\
+     }\n",
+  );
+
+  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 1,
+    "an unhandled-effect test must exit 1, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stderr.contains("unhandled") && stderr.contains("Log") && stderr.contains("logs"),
+    "stderr must name the test and the effect, got:\n{stderr}"
+  );
+  assert!(
+    !stdout.contains("Cannot read properties") && !stdout.contains("passed"),
+    "node must not run (and crash) for an unhandled-effect test, got:\n{stdout}"
+  );
+}
+
+#[test]
 fn test_exits_1_on_compile_error_without_running_node() {
   let dir = root("err");
   write(
