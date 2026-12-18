@@ -1007,13 +1007,66 @@ impl Ctx<'_> {
   }
 
   /// One effect application as a type (`Log`, `State<string>`).
+  /// A local effect that is not exported has no name a consumer can
+  /// refer to, so its handler object shape is inlined instead
+  /// (`handlers: { Log: { log(message: string): void } }`).
   fn effect_app_type(&self, app: &EffectApp) -> String {
+    if let Some(shape) = self.inline_effect_shape(app) {
+      return shape;
+    }
     let name = self.ts_name(&app.decl);
     if app.args.is_empty() {
       name
     } else {
       let args: Vec<String> = app.args.iter().map(|arg| self.ty(arg, true)).collect();
       format!("{name}<{}>", args.join(", "))
+    }
+  }
+
+  /// The inlined handler shape of a local, unexported effect
+  /// application, or `None` when the effect's interface name is
+  /// usable (exported here, or imported from another module).
+  fn inline_effect_shape(&self, app: &EffectApp) -> Option<String> {
+    if app.decl.module != self.module {
+      return None;
+    }
+    let item = self.tree.items.iter().find_map(|item| {
+      if let Item::Effect(item) = item
+        && item.name == app.decl.name
+      {
+        Some(item)
+      } else {
+        None
+      }
+    })?;
+    if self.type_exported(item.exported, &item.name) {
+      return None;
+    }
+    let decl = togi_types::effect_decl(self.db, self.package, self.file, item.id);
+    let mut members: Vec<String> = Vec::new();
+    for (op_index, operation) in decl.operations.iter().enumerate() {
+      let hir_op = item.operations.get(op_index);
+      let mut params: Vec<String> = Vec::new();
+      for (index, ty) in operation.params.iter().enumerate() {
+        let name = hir_op.and_then(|op| op.params.get(index)).map_or_else(
+          || format!("arg{index}"),
+          |param| param_name(&param.name, index),
+        );
+        let substituted = substitute_effect_args(ty, &item.generic_params, &app.args, 0);
+        params.push(format!("{name}: {}", self.ty(&substituted, false)));
+      }
+      let ret = substitute_effect_args(&operation.ret, &item.generic_params, &app.args, 0);
+      members.push(format!(
+        "{}({}): {};",
+        operation.name,
+        params.join(", "),
+        self.ty(&ret, false)
+      ));
+    }
+    if members.is_empty() {
+      Some("{}".to_owned())
+    } else {
+      Some(format!("{{ {} }}", members.join(" ")))
     }
   }
 
@@ -1029,6 +1082,111 @@ impl Ctx<'_> {
     } else {
       self.ty(ret, false)
     }
+  }
+}
+
+/// Replaces an effect declaration's generic parameters with one
+/// application's arguments, for inlining its handler shape.
+fn substitute_effect_args(
+  ty: &Type,
+  generic_params: &[String],
+  args: &[Type],
+  depth: usize,
+) -> Type {
+  if depth > 64 {
+    return ty.clone();
+  }
+  match ty.data() {
+    TypeData::Param { name, .. } => generic_params
+      .iter()
+      .position(|param| param == name)
+      .and_then(|index| args.get(index))
+      .cloned()
+      .unwrap_or_else(|| ty.clone()),
+    TypeData::Array(elem) => Type::array(substitute_effect_args(
+      elem,
+      generic_params,
+      args,
+      depth + 1,
+    )),
+    TypeData::Set(elem) => Type::set(substitute_effect_args(
+      elem,
+      generic_params,
+      args,
+      depth + 1,
+    )),
+    TypeData::Promise(elem) => Type::promise(substitute_effect_args(
+      elem,
+      generic_params,
+      args,
+      depth + 1,
+    )),
+    TypeData::Map(key, value) => Type::map(
+      substitute_effect_args(key, generic_params, args, depth + 1),
+      substitute_effect_args(value, generic_params, args, depth + 1),
+    ),
+    TypeData::Tuple(elems) => Type::tuple(
+      elems
+        .iter()
+        .map(|elem| substitute_effect_args(elem, generic_params, args, depth + 1))
+        .collect(),
+    ),
+    TypeData::Nominal {
+      decl,
+      args: ty_args,
+      ..
+    } => Type::nominal(
+      decl.clone(),
+      ty_args
+        .iter()
+        .map(|arg| substitute_effect_args(arg, generic_params, args, depth + 1))
+        .collect(),
+    ),
+    TypeData::Record { fields, .. } => Type::record(
+      fields
+        .iter()
+        .map(|(name, field_ty)| {
+          (
+            name.clone(),
+            substitute_effect_args(field_ty, generic_params, args, depth + 1),
+          )
+        })
+        .collect(),
+    ),
+    TypeData::Function {
+      params,
+      ret,
+      effects,
+    } => Type::function_with_effects(
+      params
+        .iter()
+        .map(|param| substitute_effect_args(param, generic_params, args, depth + 1))
+        .collect(),
+      substitute_effect_args(ret, generic_params, args, depth + 1),
+      EffectRow {
+        effects: effects
+          .effects
+          .iter()
+          .map(|app| EffectApp {
+            decl: app.decl.clone(),
+            name: app.name.clone(),
+            args: app
+              .args
+              .iter()
+              .map(|arg| substitute_effect_args(arg, generic_params, args, depth + 1))
+              .collect(),
+          })
+          .collect(),
+        vars: effects.vars.clone(),
+      },
+    ),
+    TypeData::Union(members) => Type::new(TypeData::Union(
+      members
+        .iter()
+        .map(|member| substitute_effect_args(member, generic_params, args, depth + 1))
+        .collect(),
+    )),
+    _ => ty.clone(),
   }
 }
 
@@ -1289,6 +1447,26 @@ mod tests {
       "{dts}"
     );
     assert!(dts.contains("f: (arg0: number) => string"), "{dts}");
+  }
+
+  #[test]
+  fn inlines_unexported_effect_in_exported_signature() {
+    // An exported function using a non-exported effect must not
+    // reference the unexported interface name in its signature.
+    let dts = emit(
+      "effect PrivateLog { fn log(message: String) -> () }\n\
+       export fn greet(name: String) -> String with PrivateLog {\n\
+         log('hi {name}')\n\
+         'hi {name}'\n\
+       }\n",
+      &[],
+    )
+    .unwrap();
+    assert!(
+      dts.contains("handlers: { PrivateLog: { log(message: string): void; } }"),
+      "{dts}"
+    );
+    assert!(!dts.contains("PrivateLog: PrivateLog"), "{dts}");
   }
 
   #[test]

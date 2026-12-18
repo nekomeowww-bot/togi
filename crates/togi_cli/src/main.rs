@@ -544,8 +544,8 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
     .unwrap_or("main.tg")
     .to_owned();
 
-  // Only the entry is emitted (next to its source); the rest of the
-  // package exists so its imports resolve and check.
+  // The entry and every relative module it (transitively) imports
+  // are emitted (see the output loop below).
   let db = togi_db::Database::default();
   let (disk_files, file_ids) =
     match discover_single_package(&db, &entry_rel, &entry_abs, &entry_dir, source, file_kind) {
@@ -565,11 +565,6 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
     .collect();
   let sorted_ids: Vec<togi_db::SourceFile> = order.iter().map(|i| file_ids[*i]).collect();
   let package = togi_db::Package::new(&db, String::new(), sorted_ids.clone());
-  let entry_id = sorted_ids
-    .iter()
-    .find(|id| id.path(&db) == entry_rel.as_str())
-    .copied()
-    .expect("the entry file is always in its own package");
   let out_dir = out_dir.map_or_else(
     || {
       file
@@ -578,53 +573,130 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
     },
     Path::to_path_buf,
   );
-  let stem = file
-    .file_stem()
-    .and_then(|name| name.to_str())
-    .unwrap_or("main");
-  let js_path = out_dir.join(format!("{stem}.js"));
-  let map_path = out_dir.join(format!("{stem}.js.map"));
-  let dts_path = out_dir.join(format!("{stem}.d.ts"));
+  // Every discovered module is emitted, mirroring its
+  // package-relative path under the output directory, so the
+  // rewritten `./dep.js` specifiers resolve and `node <built.js>`
+  // works immediately. Without `--out-dir` that is beside the
+  // sources, including `..` relatives.
+  let outputs: Vec<(PathBuf, PathBuf, PathBuf)> = sorted_files
+    .iter()
+    .map(|disk| {
+      let rel_path = Path::new(&disk.rel);
+      (
+        out_dir.join(rel_path.with_extension("js")),
+        out_dir.join(rel_path.with_extension("js.map")),
+        out_dir.join(rel_path.with_extension("d.ts")),
+      )
+    })
+    .collect();
   // Nothing is written while any diagnostic exists; the stale outputs of
   // an earlier build are deleted instead.
   if report_diagnostics(&db, package, &sorted_files, &sorted_ids)
     || report_effect_diagnostics(&db, package, &sorted_files, &sorted_ids)
   {
-    for stale in [&js_path, &map_path, &dts_path] {
-      if let Err(error) = remove_stale_output(stale) {
-        eprintln!(
-          "error: cannot remove stale output {}: {error}",
-          stale.display()
-        );
-        return ExitCode::from(2);
+    for (js_path, map_path, dts_path) in &outputs {
+      for stale in [js_path, map_path, dts_path] {
+        if let Err(error) = remove_stale_output(stale) {
+          eprintln!(
+            "error: cannot remove stale output {}: {error}",
+            stale.display()
+          );
+          return ExitCode::from(2);
+        }
       }
     }
     return ExitCode::FAILURE;
   }
-  let emitted = togi_codegen::emit_js(&db, package, entry_id);
-  let Some(code) = emitted.code else {
-    eprintln!("error: internal error: emission produced no code for {entry_rel}");
-    return ExitCode::from(2);
-  };
-  if let Err(error) = write_output(&js_path, &code) {
-    eprintln!("error: cannot write {}: {error}", js_path.display());
-    return ExitCode::from(2);
-  }
-  if let Some(source_map) = emitted.source_map
-    && let Err(error) = write_output(&map_path, &source_map)
+  for ((disk, file_id), (js_path, map_path, dts_path)) in
+    sorted_files.iter().zip(&sorted_ids).zip(&outputs)
   {
-    eprintln!("error: cannot write {}: {error}", map_path.display());
-    return ExitCode::from(2);
-  }
-  let Some(declarations) = togi_dts::emit_dts(&db, package, entry_id) else {
-    eprintln!("error: internal error: declaration emission produced nothing for {entry_rel}");
-    return ExitCode::from(2);
-  };
-  if let Err(error) = write_output(&dts_path, &declarations) {
-    eprintln!("error: cannot write {}: {error}", dts_path.display());
-    return ExitCode::from(2);
+    if let Err(code) = write_emitted_file(
+      &db, package, *file_id, &disk.rel, js_path, map_path, dts_path,
+    ) {
+      return code;
+    }
   }
   ExitCode::SUCCESS
+}
+
+/// Emits one module's `.js` + `.js.map` + `.d.ts` to its output paths.
+fn write_emitted_file(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  file_id: togi_db::SourceFile,
+  rel: &str,
+  js_path: &Path,
+  map_path: &Path,
+  dts_path: &Path,
+) -> Result<(), ExitCode> {
+  let emitted = togi_codegen::emit_js(db, package, file_id);
+  let Some(code) = emitted.code else {
+    eprintln!("error: internal error: emission produced no code for {rel}");
+    return Err(ExitCode::from(2));
+  };
+  if let Err(error) = write_output(js_path, &code) {
+    eprintln!("error: cannot write {}: {error}", js_path.display());
+    return Err(ExitCode::from(2));
+  }
+  if let Some(source_map) = emitted.source_map
+    && let Err(error) = write_output(map_path, &source_map)
+  {
+    eprintln!("error: cannot write {}: {error}", map_path.display());
+    return Err(ExitCode::from(2));
+  }
+  let Some(declarations) = togi_dts::emit_dts(db, package, file_id) else {
+    eprintln!("error: internal error: declaration emission produced nothing for {rel}");
+    return Err(ExitCode::from(2));
+  };
+  if let Err(error) = write_output(dts_path, &declarations) {
+    eprintln!("error: cannot write {}: {error}", dts_path.display());
+    return Err(ExitCode::from(2));
+  }
+  Ok(())
+}
+
+/// The nearest `node_modules` directory at or above `start`, if any.
+fn find_node_modules(start: &Path) -> Option<PathBuf> {
+  let mut current = Some(start);
+  while let Some(dir) = current {
+    let candidate = dir.join("node_modules");
+    if candidate.is_dir() {
+      return Some(candidate);
+    }
+    current = dir.parent();
+  }
+  None
+}
+
+/// Links the project's nearest `node_modules` into the temp run
+/// directory, so Node ESM resolves bare npm imports from the
+/// emitted files there (which otherwise walk up from `/tmp/` and
+/// find nothing).
+fn link_node_modules(temp: &Path, start: &Path) -> Result<(), ExitCode> {
+  let Some(source) = find_node_modules(start) else {
+    return Ok(());
+  };
+  let link = temp.join("node_modules");
+  if fs::symlink_metadata(&link).is_ok() {
+    return Ok(());
+  }
+  #[cfg(unix)]
+  match std::os::unix::fs::symlink(&source, &link) {
+    Ok(()) => Ok(()),
+    Err(error) => {
+      eprintln!(
+        "error: cannot link {} into {}: {error}",
+        source.display(),
+        link.display()
+      );
+      Err(ExitCode::from(2))
+    },
+  }
+  #[cfg(not(unix))]
+  {
+    let _ = source;
+    Ok(())
+  }
 }
 
 /// A temporary directory removed on drop.
@@ -725,6 +797,9 @@ fn run_file(file: &Path, args: &[String]) -> ExitCode {
   if let Err(error) = write_output(&package_json, "{ \"type\": \"module\" }\n") {
     eprintln!("error: cannot write {}: {error}", package_json.display());
     return ExitCode::from(2);
+  }
+  if let Err(code) = link_node_modules(temp.path(), &entry_dir) {
+    return code;
   }
   let entry_js = match emit_package_to_temp(
     &db,
@@ -837,7 +912,7 @@ fn test_command(path: &Path) -> ExitCode {
       .iter()
       .map(|file| togi_db::SourceFile::new(&db, file.rel.clone(), file.text.clone(), file.kind))
       .collect();
-    run_tests(&db, &files, &file_ids)
+    run_tests(&db, &files, &file_ids, &absolute_normalized(&src))
   } else {
     let Some(file_kind) = path
       .extension()
@@ -880,7 +955,7 @@ fn test_command(path: &Path) -> ExitCode {
       })
       .collect();
     let sorted_ids: Vec<togi_db::SourceFile> = order.iter().map(|i| file_ids[*i]).collect();
-    run_tests(&db, &sorted_files, &sorted_ids)
+    run_tests(&db, &sorted_files, &sorted_ids, &entry_dir)
   }
 }
 
@@ -894,6 +969,7 @@ fn run_tests(
   db: &togi_db::Database,
   files: &[DiskFile],
   file_ids: &[togi_db::SourceFile],
+  origin_dir: &Path,
 ) -> ExitCode {
   let package = togi_db::Package::new(db, String::new(), file_ids.to_vec());
   if report_diagnostics(db, package, files, file_ids)
@@ -912,6 +988,9 @@ fn run_tests(
   if let Err(error) = write_output(&package_json, "{ \"type\": \"module\" }\n") {
     eprintln!("error: cannot write {}: {error}", package_json.display());
     return ExitCode::from(2);
+  }
+  if let Err(code) = link_node_modules(temp.path(), origin_dir) {
+    return code;
   }
   // The entry argument is unused for the runner; every emitted module
   // is imported by it.

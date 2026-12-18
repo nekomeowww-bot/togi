@@ -303,6 +303,82 @@ fn build_single_file_resolves_imports() {
 }
 
 #[test]
+fn build_single_file_emits_relative_dependencies() {
+  let dir = root("single-deps");
+  write(
+    &dir,
+    "main.tg",
+    "import { add } from './math.tg'\nimport { deep } from './sub/deep.tg'\n\nconsole.log(add(20, 22))\nconsole.log(deep())\n",
+  );
+  write(&dir, "math.tg", MATH);
+  write(
+    &dir,
+    "sub/deep.tg",
+    "import { add } from '../math.tg'\n\nexport fn deep() -> Int = add(1, 2)\n",
+  );
+
+  let (status, _stdout, stderr) = run(&dir, "main.tg");
+  assert_eq!(status, 0, "single-file build failed: {stderr}");
+  for emitted in [
+    "main.js",
+    "math.js",
+    "sub/deep.js",
+    "math.d.ts",
+    "sub/deep.d.ts",
+  ] {
+    assert!(
+      dir.join(emitted).is_file(),
+      "dependency output {emitted} must be written beside the sources"
+    );
+  }
+  let output = Command::new("node")
+    .arg(dir.join("main.js"))
+    .output()
+    .unwrap();
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+  assert!(
+    output.status.success(),
+    "node must run the single-file build immediately: {stdout}\n{stderr}"
+  );
+  assert_eq!(stdout, "42\n3\n");
+
+  // With `--out-dir`, dependencies mirror their relative paths there.
+  let out_dir = dir.join("out");
+  let output = Command::new(bin())
+    .arg("build")
+    .arg(dir.join("main.tg"))
+    .arg("--out-dir")
+    .arg(&out_dir)
+    .output()
+    .unwrap();
+  assert!(
+    output.status.success(),
+    "--out-dir build failed: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  for emitted in ["main.js", "math.js", "sub/deep.js"] {
+    assert!(
+      out_dir.join(emitted).is_file(),
+      "--out-dir output {emitted} must mirror relative paths"
+    );
+  }
+  let output = Command::new("node")
+    .arg(out_dir.join("main.js"))
+    .output()
+    .unwrap();
+  assert!(
+    output.status.success(),
+    "node must run the --out-dir build: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8_lossy(&output.stdout).into_owned(),
+    "42\n3\n"
+  );
+}
+
+#[test]
 fn build_tgx_single_file_and_package() {
   let view = "\
 export struct Props { title: String, count: Int }
@@ -478,6 +554,64 @@ fn build_emits_strict_clean_dts() {
   assert!(
     output.status.success(),
     "tsc must accept the emitted declarations:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+}
+
+#[test]
+fn build_inlines_unexported_effect_in_strict_dts() {
+  let dir = root("dts-private-effect");
+  write(
+    &dir,
+    "src/shapes.tg",
+    "effect PrivateLog { fn log(message: String) -> () }\n\
+     export fn greet(name: String) -> String with PrivateLog {\n\
+       log('hi {name}')\n\
+       'hi {name}'\n\
+     }\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "build failed: {stderr}");
+  let dts = fs::read_to_string(dir.join("dist/shapes.d.ts")).unwrap();
+  assert!(
+    dts.contains("handlers: { PrivateLog: { log(message: string): void; } }"),
+    "the unexported effect's shape must be inlined:\n{dts}"
+  );
+  assert!(
+    !dts.contains("PrivateLog: PrivateLog"),
+    "the signature must not reference the unexported interface:\n{dts}"
+  );
+
+  let Some(tsc) = find_tsc() else {
+    eprintln!("skipping strict tsc check: no TypeScript compiler found");
+    return;
+  };
+  write(
+    &dir,
+    "consumer.ts",
+    "import { greet } from './dist/shapes.js'\n\
+     const s: string = greet('Ada', { PrivateLog: { log(message: string) { void message } } })\n\
+     void s\n",
+  );
+  let output = Command::new(&tsc)
+    .args([
+      "--ignoreConfig",
+      "--noEmit",
+      "--strict",
+      "--target",
+      "ES2022",
+      "--module",
+      "NodeNext",
+      "--moduleResolution",
+      "NodeNext",
+    ])
+    .arg(dir.join("consumer.ts"))
+    .output()
+    .unwrap();
+  assert!(
+    output.status.success(),
+    "tsc --strict must accept the inlined handler shape:\nstdout:\n{}\nstderr:\n{}",
     String::from_utf8_lossy(&output.stdout),
     String::from_utf8_lossy(&output.stderr)
   );

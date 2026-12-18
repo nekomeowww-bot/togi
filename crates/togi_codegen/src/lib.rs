@@ -1027,11 +1027,17 @@ fn derived_functions(
       out.push_str(&format!("{prefix}function {name}$decode(raw) {{\n"));
       if is_struct {
         let fields = fields_of(0);
-        out.push_str(&format!(
-          "  if (typeof raw !== 'object' || raw === null) {{\n    return {{ ok: false, error: {} }};\n  }}\n",
-          js_sq(&format!("expected {name}"))
-        ));
-        if fields.len() == 1 && fields[0].name.is_none() {
+        // A single-field newtype is the raw inner value at runtime,
+        // not an object, so the object check applies only to the
+        // fielded/empty shapes below.
+        let is_newtype = fields.len() == 1 && fields[0].name.is_none();
+        if !is_newtype {
+          out.push_str(&format!(
+            "  if (typeof raw !== 'object' || raw === null) {{\n    return {{ ok: false, error: {} }};\n  }}\n",
+            js_sq(&format!("expected {name}"))
+          ));
+        }
+        if is_newtype {
           let code = decode_expr(
             db,
             package,
@@ -7300,6 +7306,21 @@ impl<'a> Emitter<'a> {
       .cloned()
   }
 
+  /// Whether `ty` compares structurally under `==`: a core
+  /// composite (`Option`/`Result`/`Array`/tuple/record) or a
+  /// nominal deriving `Eq`. Everything else keeps `SameValueZero`.
+  fn needs_structural_eq(&self, ty: &togi_types::Type) -> bool {
+    use togi_types::TypeData;
+    match ty.data() {
+      TypeData::Array(_) | TypeData::Tuple(_) | TypeData::Record { .. } => true,
+      TypeData::Nominal { decl, .. } if decl.module == "core" => {
+        matches!(decl.name.as_str(), "Option" | "Result")
+      },
+      TypeData::Nominal { .. } => self.eq_shape_for(ty).is_some(),
+      _ => false,
+    }
+  }
+
   /// Rebuilds an [`EqOperand`] path as a fresh JS expression.
   fn eq_operand_expr(&self, span: Span, operand: &EqOperand) -> Expression<'a> {
     match operand {
@@ -7418,12 +7439,39 @@ impl<'a> Emitter<'a> {
             &self.builder,
           ),
         ]);
+        // The payload comparison must only run when both sides are
+        // `Some`: a composite payload comparison dereferences its
+        // operands (`length`, fields, indexes), which throws on the
+        // `undefined` of a `None` opposite a `Some([1])`.
+        let both_some = self.and_all(span, vec![
+          Expression::new_binary_expression(
+            span,
+            self.eq_operand_expr(span, l),
+            BinaryOperator::StrictInequality,
+            self.undefined_expr(span),
+            &self.builder,
+          ),
+          Expression::new_binary_expression(
+            span,
+            self.eq_operand_expr(span, r),
+            BinaryOperator::StrictInequality,
+            self.undefined_expr(span),
+            &self.builder,
+          ),
+        ]);
         let inner_eq = self.eq_expr(span, &inner, l, r, depth + 1);
+        let both_some_eq = Expression::new_logical_expression(
+          span,
+          both_some,
+          LogicalOperator::And,
+          inner_eq,
+          &self.builder,
+        );
         Expression::new_logical_expression(
           span,
           both_none,
           LogicalOperator::Or,
-          inner_eq,
+          both_some_eq,
           &self.builder,
         )
       },
@@ -7647,11 +7695,18 @@ impl<'a> Emitter<'a> {
     };
     let l = prepare(self, left);
     let r = prepare(self, right);
-    // `#[derive(Eq)]` structural equality (ADR-0009): discriminant
-    // and fields compared recursively, numbers SameValueZero.
-    if let Some(ty) = self.expr_types.get(&left.0).cloned()
-      && self.eq_shape_for(&ty).is_some()
-    {
+    // Structural equality (ADR-0009): `#[derive(Eq)]` nominals,
+    // and the core composite shapes (`Option`, `Result`, `Array`,
+    // tuple, record) always — never bare `===` on heap values.
+    // Numbers inside compare SameValueZero via `eq_expr`.
+    let structural_ty = [
+      self.expr_types.get(&left.0).cloned(),
+      self.expr_types.get(&right.0).cloned(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|ty| self.needs_structural_eq(ty));
+    if let Some(ty) = structural_ty {
       let equality = self.eq_expr(span, &ty, &EqOperand::Name(l), &EqOperand::Name(r), 0);
       return if negated {
         Expression::new_unary_expression(span, UnaryOperator::LogicalNot, equality, &self.builder)
@@ -11418,6 +11473,122 @@ impl<'a> Emitter<'a> {
     Some(lowered)
   }
 
+  /// The `inspect` built-in used as a value (`let f = inspect`):
+  /// a real callable arrow with the same formatting/throw as a
+  /// direct `inspect(value, expected)` call, never `undefined`.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "formatting plus the conditional throw, in one place"
+  )]
+  fn inspect_value_expr(&self, span: Span) -> Expression<'a> {
+    let formal = self.formal_params(&["value".to_owned(), "expected".to_owned()], &[], span);
+    let is_object = Expression::new_binary_expression(
+      span,
+      Expression::new_unary_expression(
+        span,
+        UnaryOperator::Typeof,
+        self.ident_expr(span, "value"),
+        &self.builder,
+      ),
+      BinaryOperator::StrictEquality,
+      Expression::new_string_literal(span, self.alloc("object"), None, &self.builder),
+      &self.builder,
+    );
+    let not_null = Expression::new_binary_expression(
+      span,
+      self.ident_expr(span, "value"),
+      BinaryOperator::StrictInequality,
+      Expression::new_null_literal(span, &self.builder),
+      &self.builder,
+    );
+    let formatted = self.conditional_expr(
+      span,
+      Expression::new_logical_expression(
+        span,
+        is_object,
+        LogicalOperator::And,
+        not_null,
+        &self.builder,
+      ),
+      self.call_expr(
+        span,
+        self.member_expr(span, self.ident_expr(span, "JSON"), "stringify"),
+        vec![self.ident_expr(span, "value")],
+      ),
+      self.call_expr(span, self.ident_expr(span, "String"), vec![
+        self.ident_expr(span, "value"),
+      ]),
+    );
+    let differs = Expression::new_binary_expression(
+      span,
+      self.ident_expr(span, "_actual"),
+      BinaryOperator::StrictInequality,
+      self.ident_expr(span, "expected"),
+      &self.builder,
+    );
+    let message = Expression::new_binary_expression(
+      span,
+      Expression::new_binary_expression(
+        span,
+        Expression::new_string_literal(
+          span,
+          self.alloc("inspect failed: expected "),
+          None,
+          &self.builder,
+        ),
+        BinaryOperator::Addition,
+        self.ident_expr(span, "expected"),
+        &self.builder,
+      ),
+      BinaryOperator::Addition,
+      Expression::new_binary_expression(
+        span,
+        Expression::new_string_literal(span, self.alloc(", got "), None, &self.builder),
+        BinaryOperator::Addition,
+        self.ident_expr(span, "_actual"),
+        &self.builder,
+      ),
+      &self.builder,
+    );
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    arguments.push(Argument::from(message));
+    let error = Expression::new_new_expression(
+      span,
+      self.ident_expr(span, "Error"),
+      None,
+      arguments,
+      &self.builder,
+    );
+    let body = self.function_body_boxed(span, vec![
+      self.variable_statement(
+        span,
+        VariableDeclarationKind::Const,
+        "_actual",
+        Some(formatted),
+      ),
+      Statement::new_if_statement(
+        span,
+        differs,
+        self.block_statement(span, vec![Statement::new_throw_statement(
+          span,
+          error,
+          &self.builder,
+        )]),
+        None,
+        &self.builder,
+      ),
+    ]);
+    Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      formal,
+      None,
+      ArrowFunctionBody::FunctionBody(body),
+      &self.builder,
+    )
+  }
+
   /// Emits an `inspect(value, expected)` call (ADR-0032) into
   /// `sink` as a conditional throw; returns whether `callee` was
   /// the built-in.
@@ -11716,7 +11887,7 @@ impl<'a> Emitter<'a> {
       self.expr_resolved.get(&id.0),
       Some(ResolvedExpr::InspectBuiltin)
     ) {
-      return self.undefined_expr(span);
+      return self.inspect_value_expr(span);
     }
     if self.ctor_of_expr(id).is_none()
       && let Some(path_expr) = self.guard_path_expr(span, name)
@@ -11910,9 +12081,9 @@ impl<'a> Emitter<'a> {
         // synthesized `Type$encode` function (ADR-0009).
         Some(ResolvedExpr::Derived(target)) =>
           self.method_fn_expr(span, &target.js_name(), &target.module),
-        // The `inspect` built-in as a value: no callable form is
-        // emitted (it is a statement-like assertion, ADR-0032).
-        Some(ResolvedExpr::InspectBuiltin) => self.undefined_expr(span),
+        // The `inspect` built-in as a value: a real callable arrow
+        // (ADR-0032) — `let f = inspect` must never be `undefined`.
+        Some(ResolvedExpr::InspectBuiltin) => self.inspect_value_expr(span),
         // `Map::new` / `Set::new` as a value: `() => new Map()`.
         Some(ResolvedExpr::BuiltinNew(name)) => {
           let new_expr = Expression::new_new_expression(

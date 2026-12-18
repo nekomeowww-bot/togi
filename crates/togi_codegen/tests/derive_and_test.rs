@@ -119,6 +119,119 @@ fn has_node() -> bool {
     .is_ok_and(|output| output.status.success())
 }
 
+const NEWTYPE_SOURCE: &str = "\
+#[derive(Eq, Inspect, Decode, Encode)]
+export struct UserId(String)
+
+export fn sameId(first: UserId, second: UserId) -> Bool = first == second
+";
+
+#[test]
+fn newtype_decode_validates_inner_value() {
+  if !has_node() {
+    eprintln!("skipping node newtype test: no node on PATH");
+    return;
+  }
+  let code = emit(NEWTYPE_SOURCE, false);
+  // A newtype is the raw inner value: decode must not demand an object.
+  assert!(
+    !code.contains("typeof raw !== 'object'"),
+    "newtype decode must not object-check the raw value:\n{code}"
+  );
+  let dir = env::temp_dir().join(format!("togi-derive-newtype-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).unwrap();
+  fs::write(dir.join("package.json"), "{ \"type\": \"module\" }\n").unwrap();
+  fs::write(dir.join("m.js"), &code).unwrap();
+  fs::write(
+    dir.join("run.mjs"),
+    "import * as m from './m.js';\n\
+     console.log(JSON.stringify(m.UserId$decode('u-1')));\n\
+     console.log(JSON.stringify(m.UserId$decode(42)));\n\
+     console.log(JSON.stringify(m.UserId$encode('u-1')));\n\
+     console.log(m.UserId$inspect('u-1'));\n\
+     console.log(m.sameId('a', 'a'));\n\
+     console.log(m.sameId('a', 'b'));\n",
+  )
+  .unwrap();
+  let output = Command::new("node")
+    .arg(dir.join("run.mjs"))
+    .output()
+    .unwrap();
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+  assert!(
+    output.status.success(),
+    "node newtype test failed: {stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("{\"ok\":true,\"value\":\"u-1\"}"),
+    "decode('u-1') must succeed with the raw string:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("\"ok\":false"),
+    "decode(42) must fail the inner String check:\n{stdout}"
+  );
+  assert!(stdout.contains("\"u-1\""), "encode is identity:\n{stdout}");
+  assert!(stdout.contains("true"), "sameId equal:\n{stdout}");
+  assert!(stdout.contains("false"), "sameId differs:\n{stdout}");
+}
+
+#[test]
+fn inspect_as_value_emits_callable_arrow() {
+  if !has_node() {
+    eprintln!("skipping node inspect-value test: no node on PATH");
+    return;
+  }
+  let source = "\
+export fn check() -> Bool {\n\
+  let f = inspect\n\
+  f(41, '41')\n\
+  true\n\
+}\n\
+export fn checkBad() -> Bool {\n\
+  let f = inspect\n\
+  f(41, '42')\n\
+  true\n\
+}\n";
+  let code = emit(source, false);
+  assert!(
+    !code.contains("const f = undefined") && !code.contains("f = void 0"),
+    "inspect as a value must never be undefined:\n{code}"
+  );
+  assert!(
+    code.contains("(value, expected) =>"),
+    "inspect as a value must be an inline arrow:\n{code}"
+  );
+  let dir = env::temp_dir().join(format!("togi-inspect-value-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).unwrap();
+  fs::write(dir.join("package.json"), "{ \"type\": \"module\" }\n").unwrap();
+  fs::write(dir.join("m.js"), &code).unwrap();
+  fs::write(
+    dir.join("run.mjs"),
+    "import * as m from './m.js';\n\
+     console.log(m.check());\n\
+     try { m.checkBad(); console.log('no-throw'); } catch (e) { console.log(e.message); }\n",
+  )
+  .unwrap();
+  let output = Command::new("node")
+    .arg(dir.join("run.mjs"))
+    .output()
+    .unwrap();
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+  assert!(
+    output.status.success(),
+    "node inspect-value test failed: {stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("true"), "check() passes:\n{stdout}");
+  assert!(
+    stdout.contains("inspect failed: expected 42, got 41"),
+    "checkBad() throws the inspect error:\n{stdout}"
+  );
+}
+
 #[test]
 fn derived_round_trip_runs_on_node() {
   if !has_node() {

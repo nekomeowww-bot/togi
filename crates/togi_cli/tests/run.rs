@@ -142,6 +142,39 @@ fn run_exits_1_on_compile_error_without_running_node() {
   );
 }
 
+#[test]
+fn run_resolves_bare_imports_from_project_node_modules() {
+  if !has_node() {
+    eprintln!("skipping run node_modules test: no node on PATH");
+    return;
+  }
+  let dir = root("node_modules");
+  // The source sits below the project root; the nearest ancestor
+  // `node_modules` (at the root) must be linked into the temp dir.
+  write(
+    &dir,
+    "app/main.tg",
+    "import { greet } from 'fake-pkg'\n\nconsole.log(greet('Ada'))\n",
+  );
+  write(
+    &dir,
+    "node_modules/fake-pkg/package.json",
+    "{ \"name\": \"fake-pkg\", \"version\": \"1.0.0\", \"type\": \"module\", \"main\": \"index.js\" }\n",
+  );
+  write(
+    &dir,
+    "node_modules/fake-pkg/index.js",
+    "export function greet(name) { return 'hi ' + name }\n",
+  );
+
+  let (status, stdout, stderr) = run_togi(&dir, &dir.join("app/main.tg"), &[]);
+  assert_eq!(
+    status, 0,
+    "run must resolve bare imports: {stdout}\n{stderr}"
+  );
+  assert_eq!(stdout.trim(), "hi Ada", "stdout must be the program output");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead of
 /// failing on a checkout without it).

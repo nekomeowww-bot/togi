@@ -170,6 +170,39 @@ fn build_omits_tests_and_declares_derived_functions() {
   );
 }
 
+#[test]
+fn test_resolves_bare_imports_from_project_node_modules() {
+  if !has_node() {
+    eprintln!("skipping test node_modules test: no node on PATH");
+    return;
+  }
+  let dir = root("node_modules");
+  write(
+    &dir,
+    "main.tg",
+    "import { greet } from 'fake-pkg'\n\n\
+     #[test]\nfn greetWorks() {\n  inspect(greet('Ada'), 'hi Ada')\n}\n",
+  );
+  write(
+    &dir,
+    "node_modules/fake-pkg/package.json",
+    "{ \"name\": \"fake-pkg\", \"version\": \"1.0.0\", \"type\": \"module\", \"main\": \"index.js\" }\n",
+  );
+  write(
+    &dir,
+    "node_modules/fake-pkg/index.js",
+    "export function greet(name) { return 'hi ' + name }\n",
+  );
+
+  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "togi test must resolve bare imports, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok greetWorks"), "{stdout}");
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead
 /// of failing on a checkout without it).

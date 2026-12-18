@@ -7950,12 +7950,18 @@ impl<'a> Checker<'a> {
     if numeric(&left_pruned) && numeric(&right_pruned) {
       return;
     }
-    if left_pruned == right_pruned {
+    if left_pruned == right_pruned || Self::equality_compatible(&left_pruned, &right_pruned, 0) {
       // A user nominal type compares structurally only with
       // `#[derive(Eq)]` (ADR-0009); without it `==` would be
       // reference equality, which togi does not offer. Core
-      // `Option`/`Result` keep their existing `==`.
-      if let TypeData::Nominal { decl, name, .. } = left_pruned.data()
+      // `Option`/`Result`/`Array`/`Tuple`/record values compare
+      // structurally by construction in codegen.
+      let nominal = match (left_pruned.data(), right_pruned.data()) {
+        (TypeData::Nominal { decl, name, .. }, _) | (_, TypeData::Nominal { decl, name, .. }) =>
+          Some((decl, name)),
+        _ => None,
+      };
+      if let Some((decl, name)) = nominal
         && decl.module != "core"
         && !self.nominal_derives_eq(decl)
       {
@@ -7964,6 +7970,14 @@ impl<'a> Checker<'a> {
           format!("`==` on `{name}` requires `#[derive(Eq)]` on its declaration"),
           IssueAt::Expr(right_id),
         ));
+      }
+      if left_pruned != right_pruned {
+        // Bind inference variables nested inside composite types
+        // (e.g. `Option<x>` against `Option<Int>`) where they line up.
+        let (left, right) = (left_pruned.clone(), right_pruned.clone());
+        if !self.assignable_snapshot(&left, &right) {
+          let _ = self.assignable_snapshot(&right, &left);
+        }
       }
       return;
     }
@@ -7995,6 +8009,88 @@ impl<'a> Checker<'a> {
       }
     }
     self.mismatch(IssueAt::Expr(right_id), &left_pruned, &right_pruned);
+  }
+
+  /// Whether two (already resolved) types can be the same type for
+  /// `==`, treating a nested `Unknown`/inference variable/`Extern`/
+  /// `Never` as compatible with anything. This lets `Some(None) ==
+  /// Some(None)` (both `Option<Option<Unknown>>`) and
+  /// `Some(Some(3)) == Some(None)` type-check: the bare `None`
+  /// payload's type is `Unknown`, nested inside an otherwise equal
+  /// shape. Structural shapes must line up component-wise.
+  fn equality_compatible(left: &Type, right: &Type, depth: usize) -> bool {
+    if depth > 64 {
+      return left == right;
+    }
+    if left == right {
+      return true;
+    }
+    let wildcard = |ty: &Type| {
+      ty.is_extern() || ty.is_never() || ty.is_unknown() || matches!(ty.data(), TypeData::Var(_))
+    };
+    if wildcard(left) || wildcard(right) {
+      return true;
+    }
+    match (left.data(), right.data()) {
+      (TypeData::Int | TypeData::Number, TypeData::Int | TypeData::Number) => true,
+      (TypeData::Array(e), TypeData::Array(f))
+      | (TypeData::Set(e), TypeData::Set(f))
+      | (TypeData::Promise(e), TypeData::Promise(f)) => Self::equality_compatible(e, f, depth + 1),
+      (TypeData::Map(ek, ev), TypeData::Map(fk, fv)) =>
+        Self::equality_compatible(ek, fk, depth + 1) && Self::equality_compatible(ev, fv, depth + 1),
+      (TypeData::Tuple(es), TypeData::Tuple(fs)) =>
+        es.len() == fs.len()
+          && es
+            .iter()
+            .zip(fs.iter())
+            .all(|(e, f)| Self::equality_compatible(e, f, depth + 1)),
+      (TypeData::Record { fields: ef, .. }, TypeData::Record { fields: ff, .. }) =>
+        ef.len() == ff.len()
+          && ef.iter().all(|(name, field_ty)| {
+            ff.iter()
+              .find(|(other_name, _)| other_name == name)
+              .is_some_and(|(_, other_ty)| Self::equality_compatible(field_ty, other_ty, depth + 1))
+          }),
+      (
+        TypeData::Nominal {
+          decl: ed, args: ea, ..
+        },
+        TypeData::Nominal {
+          decl: fd, args: fa, ..
+        },
+      ) =>
+        ed == fd
+          && ea.len() == fa.len()
+          && ea
+            .iter()
+            .zip(fa.iter())
+            .all(|(e, f)| Self::equality_compatible(e, f, depth + 1)),
+      (
+        TypeData::Function {
+          params: ep,
+          ret: er,
+          ..
+        },
+        TypeData::Function {
+          params: fp,
+          ret: fr,
+          ..
+        },
+      ) =>
+        ep.len() == fp.len()
+          && ep
+            .iter()
+            .zip(fp.iter())
+            .all(|(e, f)| Self::equality_compatible(e, f, depth + 1))
+          && Self::equality_compatible(er, fr, depth + 1),
+      (TypeData::Union(es), TypeData::Union(fs)) =>
+        es.len() == fs.len()
+          && es.iter().all(|e| {
+            fs.iter()
+              .any(|f| Self::equality_compatible(e, f, depth + 1))
+          }),
+      _ => false,
+    }
   }
 
   /// The base kind of a literal type text (`'x'` → `String`, `1` →
@@ -10144,6 +10240,29 @@ mod tests {
       diagnostics
         .iter()
         .any(|d| d.contains("requires `#[derive(Eq)]`")),
+      "{diagnostics:?}"
+    );
+  }
+
+  #[test]
+  fn nested_unknown_equality() {
+    // Bare `None` has type `Unknown`; nested inside `Option`/`Result`
+    // it must still compare against a concrete payload type.
+    for text in [
+      "fn f() -> Bool = Some(None) == Some(None)\n",
+      "fn f() -> Bool = Ok(None) == Ok(None)\n",
+      "fn f() -> Bool = Some(Some(3)) == Some(None)\n",
+      "fn f() -> Bool = [None, Some(1)] == [None, Some(1)]\n",
+      "fn f() -> Bool = Some([1]) == Some([1])\n",
+      "fn f() -> Bool = (1, 'a') == (1, 'a')\n",
+    ] {
+      let diagnostics = check(text);
+      assert!(diagnostics.is_empty(), "{text}: {diagnostics:?}");
+    }
+    // Genuinely different shapes still mismatch.
+    let diagnostics = check("fn f() -> Bool = Some(1) == Some('a')\n");
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
       "{diagnostics:?}"
     );
   }

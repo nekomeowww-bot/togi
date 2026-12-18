@@ -1,0 +1,30 @@
+console.log([1, 2] == [1, 2])
+console.log([1, 2] == [1, 3])
+console.log([1, 2] != [1, 3])
+console.log([[1], [2]] == [[1], [2]])
+console.log(Ok(1) == Ok(1))
+console.log(Ok(1) != Err('x'))
+
+let c: Result<Option<Int>, String> = Ok(None)
+let e: Result<Option<Int>, String> = Ok(None)
+console.log(c == e)
+console.log(c != e)
+
+console.log(Some([1]) == Some([1]))
+console.log(Some([1]) != Some([2]))
+console.log(Some(None) == Some(None))
+console.log(Some(None) != Some(Some(1)))
+console.log(None == Some([1]))
+console.log(Some([1]) == None)
+
+let optArr: Option<Array<Int>> = None
+console.log(optArr == Some([1]))
+console.log(Some([1]) == optArr)
+console.log(optArr == None)
+
+let rec = { a: 1, b: 'x' }
+console.log(rec == { a: 1, b: 'x' })
+console.log(rec != { a: 2, b: 'x' })
+console.log((1, 'a') == (1, 'a'))
+console.log((1, 'a') != (1, 'b'))
+console.log([None, Some(1)] == [None, Some(1)])

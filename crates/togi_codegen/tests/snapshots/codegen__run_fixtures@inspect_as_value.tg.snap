@@ -1,0 +1,29 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "let f = inspect\nf(41, '41')\nconsole.log('ok')\n"
+input_file: crates/togi_codegen/tests/fixtures/run/inspect_as_value.tg
+---
+## JavaScript
+
+const f = (value, expected) => {
+  const _actual = typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
+  if (_actual !== expected) {
+    throw new Error('inspect failed: expected ' + expected + (', got ' + _actual));
+  }
+};
+f(41, '41');
+console.log('ok');
+//# sourceMappingURL=inspect_as_value.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+ok
+```
+
+stderr:
+```
+```
