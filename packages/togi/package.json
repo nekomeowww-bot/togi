@@ -3,7 +3,7 @@
   "type": "module",
   "version": "0.1.0",
   "private": true,
-  "description": "togi compiler CLI (npm entry placeholder).",
+  "description": "Vite / Rolldown / Rollup / esbuild plugin and programmatic compiler API for togi.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
