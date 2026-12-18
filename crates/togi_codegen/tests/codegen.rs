@@ -207,6 +207,149 @@ fn run_fixtures() {
   });
 }
 
+/// Self-tail-calls emit as a labelled `_tco: while (true)` loop:
+/// arguments evaluate into temporaries, parameters are assigned from
+/// them, and `continue _tco` restarts the body. An `async` body, a
+/// pattern parameter, or a parameter captured by a closure keeps the
+/// ordinary recursive call.
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one emission case per eligibility rule, kept together"
+)]
+fn tail_call_optimization() {
+  let emit = |name: &str, source: &str| -> String {
+    let (db, package, file) = source_file(Path::new(name), source);
+    let diagnostics = togi_types::module_diagnostics(&db, package, file);
+    assert!(
+      diagnostics.is_empty(),
+      "{name} must compile cleanly, got:\n{}",
+      rendered(&diagnostics, name, source)
+    );
+    togi_codegen::emit_js(&db, package, file)
+      .code
+      .unwrap_or_else(|| panic!("{name} must emit code"))
+  };
+
+  let code = emit(
+    "sum_fib.tg",
+    "\
+fn sum(n: Int, acc: Int) -> Int =
+  if n == 0 { acc } else { sum(n - 1, acc + n) }
+
+fn fib(n: Int, a: Int, b: Int) -> Int =
+  if n == 0 { a } else { fib(n - 1, b, a + b) }
+
+console.log(sum(3, 0) + fib(4, 0, 1))
+",
+  );
+  assert!(
+    code.contains("_tco: while (true)") && code.contains("continue _tco;"),
+    "tail self-calls must loop:\n{code}"
+  );
+  assert!(
+    !code.contains("return sum(") && !code.contains("return fib("),
+    "tail self-calls must not emit a recursive return:\n{code}"
+  );
+  // Simultaneous evaluation: every parameter assignment reads a
+  // temporary declared from the old parameters, never a parameter
+  // an earlier assignment in the same step already overwrote.
+  for (function, params) in [("sum", &["n", "acc"][..]), ("fib", &["n", "a", "b"][..])] {
+    let start = code
+      .find(&format!("function {function}("))
+      .unwrap_or_else(|| panic!("{function} must be emitted:\n{code}"));
+    let body = &code[start ..];
+    let body = &body[.. body.find("\n}\n").expect("function body ends")];
+    for param in params {
+      assert!(
+        body.lines().any(|line| {
+          let line = line.trim();
+          line.starts_with(&format!("{param} = _t"))
+        }),
+        "{function} must assign `{param}` from a temporary:\n{body}"
+      );
+    }
+  }
+
+  // An effectful tail-recursive function keeps its `$h` evidence
+  // unchanged across iterations.
+  let code = emit(
+    "effectful.tg",
+    "\
+effect Log {
+  fn log(message: String) -> ()
+}
+
+fn repeat(message: String, n: Int) -> String with Log {
+  if n == 0 {
+    'done'
+  } else {
+    log(message)
+    repeat(message, n - 1)
+  }
+}
+",
+  );
+  assert!(
+    code.contains("function repeat(message, n, $h)")
+      && code.contains("$h.Log.log(message)")
+      && code.contains("continue _tco;")
+      && !code.contains("return repeat("),
+    "an effectful tail self-call must loop with `$h` untouched:\n{code}"
+  );
+  // A parameter captured by a closure disables the loop.
+  let code = emit(
+    "captured.tg",
+    "\
+let mut stash = () => 0
+
+fn captured(n: Int, acc: Int) -> Int {
+  let read = () => acc
+  if n == 5 {
+    stash = read
+  }
+  if n == 0 { acc } else { captured(n - 1, acc + 1) }
+}
+",
+  );
+  assert!(
+    !code.contains("_tco") && code.contains("captured(n - 1, acc + 1)"),
+    "a captured parameter must keep the ordinary recursive call:\n{code}"
+  );
+
+  // A pattern parameter disables the loop.
+  let code = emit(
+    "pattern_param.tg",
+    "\
+fn sumPair((x, y): (Int, Int), acc: Int) -> Int =
+  if x == 0 { acc } else { sumPair((x - 1, y), acc + y) }
+",
+  );
+  assert!(
+    !code.contains("_tco"),
+    "a pattern parameter must keep the ordinary recursive call:\n{code}"
+  );
+
+  // An `async` body disables the loop.
+  let code = emit(
+    "async_tail.tg",
+    "\
+fn delayed(value: Int) = new Promise(resolve => {
+  setTimeout(() => resolve(value), 1)
+})
+
+fn countdown(n: Int) -> Unknown {
+  let tick = delayed(n).await
+  if tick == 0 { 0 } else { countdown(tick - 1) }
+}
+",
+  );
+  assert!(
+    !code.contains("_tco") && code.contains("async function countdown"),
+    "an async body must keep the ordinary recursive call:\n{code}"
+  );
+}
+
 /// A guard folds into its arm condition exactly once: a
 /// side-effecting guard call appears once per arm in the emitted
 /// JavaScript (plus its definition), never re-emitted for the body.

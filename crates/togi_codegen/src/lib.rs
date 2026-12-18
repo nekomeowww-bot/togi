@@ -33,6 +33,15 @@
 //!   inside the `try` block and catches the rejection (ADR-0013). A
 //!   `fn` or closure whose own body (not nested closures) contains an
 //!   await is emitted `async`; top-level awaits stay top-level.
+//! * **Self-tail-calls.** A non-`async` top-level or local `fn` (methods
+//!   included) with a tail-position self-call, simple identifier
+//!   parameters the body never captures in a closure, and no `handle`
+//!   or `.try` around the call is emitted as a `_tco: while (true)`
+//!   loop: each tail self-call evaluates its arguments into
+//!   temporaries, assigns them to the parameters, and `continue`s the
+//!   labelled loop (user `break`/`continue` still target their own
+//!   loops), so deep tail recursion cannot overflow the stack. Any
+//!   other function emits exactly as before.
 //! * **Effects.** `fn` operations emit by evidence passing (ADR-0007):
 //!   a function whose row contains a handled (non-native) effect or an
 //!   effect variable takes a trailing `$h` handlers parameter — an
@@ -79,6 +88,7 @@ use oxc_ast::{
     IdentifierReference,
     ImportDeclarationSpecifier,
     ImportOrExportKind,
+    LabelIdentifier,
     LogicalOperator,
     MemberExpression,
     ModuleDeclaration,
@@ -228,6 +238,7 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
     guard_paths: BTreeMap::new(),
     guard_depth: 0,
     evidence: None,
+    tco: None,
     callee: None,
     handle_effects: BTreeMap::new(),
     operation_arities: BTreeMap::new(),
@@ -952,6 +963,186 @@ fn body_contains_await(body: &Body) -> bool {
       .is_some_and(|tail| expr_contains_await(body, tail, 0))
 }
 
+/// Whether any of `names` is referenced inside a nested closure,
+/// local `fn` or handler clause of `statements`/`tail` — capturing
+/// such a name would observe the loop-carried parameter of a later
+/// `_tco` iteration instead of the call's own binding, so a function
+/// that captures a parameter never qualifies for tail-call emission.
+/// Conservative: a nested binding shadowing the name still counts.
+fn params_captured(
+  body: &Body,
+  statements: &[HirStatement],
+  tail: Option<ExprId>,
+  names: &BTreeSet<String>,
+) -> bool {
+  statements
+    .iter()
+    .any(|stmt| stmt_captures_param(body, stmt, names, false, 0))
+    || tail.is_some_and(|tail| expr_captures_param(body, tail, names, false, 0))
+}
+
+fn expr_captures_param(
+  body: &Body,
+  id: ExprId,
+  names: &BTreeSet<String>,
+  in_closure: bool,
+  depth: usize,
+) -> bool {
+  if depth > 512 {
+    return false;
+  }
+  let Some(expr) = body.exprs.get(id.index()) else {
+    return false;
+  };
+  match expr {
+    Expr::Name(name) => in_closure && names.contains(name),
+    Expr::Block { statements, tail } =>
+      statements
+        .iter()
+        .any(|stmt| stmt_captures_param(body, stmt, names, in_closure, depth + 1))
+        || tail.is_some_and(|tail| expr_captures_param(body, tail, names, in_closure, depth + 1)),
+    Expr::If {
+      condition,
+      then_branch,
+      else_branch,
+    } => {
+      let in_condition = match condition {
+        IfCondition::Expr(condition) =>
+          expr_captures_param(body, *condition, names, in_closure, depth + 1),
+        IfCondition::Let { value, .. } =>
+          expr_captures_param(body, *value, names, in_closure, depth + 1),
+      };
+      in_condition
+        || expr_captures_param(body, *then_branch, names, in_closure, depth + 1)
+        || else_branch
+          .is_some_and(|else_id| expr_captures_param(body, else_id, names, in_closure, depth + 1))
+    },
+    Expr::Match { subject, arms } =>
+      expr_captures_param(body, *subject, names, in_closure, depth + 1)
+        || arms.iter().any(|arm| {
+          arm
+            .guard
+            .is_some_and(|guard| expr_captures_param(body, guard, names, in_closure, depth + 1))
+            || expr_captures_param(body, arm.body, names, in_closure, depth + 1)
+        }),
+    // A closure body captures everything it references; handler
+    // clauses are arrows too, while the handled expression runs in
+    // the enclosing scope.
+    Expr::Closure { body: inner, .. } => expr_captures_param(body, *inner, names, true, depth + 1),
+    Expr::Unsafe(inner) => expr_captures_param(body, *inner, names, in_closure, depth + 1),
+    Expr::Handle { expr, clauses } =>
+      expr_captures_param(body, *expr, names, in_closure, depth + 1)
+        || clauses.iter().any(|clause| {
+          let clause_body = match clause {
+            togi_hir::HandlerClause::Operation { body, .. }
+            | togi_hir::HandlerClause::Return { body, .. } => *body,
+          };
+          expr_captures_param(body, clause_body, names, true, depth + 1)
+        }),
+    Expr::Binary { left, right, .. } | Expr::Pipe { left, right } =>
+      expr_captures_param(body, *left, names, in_closure, depth + 1)
+        || expr_captures_param(body, *right, names, in_closure, depth + 1),
+    Expr::Unary { arg, .. }
+    | Expr::Try(arg)
+    | Expr::Propagate(arg)
+    | Expr::Await(arg)
+    | Expr::Spread(arg) => expr_captures_param(body, *arg, names, in_closure, depth + 1),
+    Expr::Return(value) =>
+      value.is_some_and(|value| expr_captures_param(body, value, names, in_closure, depth + 1)),
+    Expr::Array(elements) | Expr::Tuple(elements) => elements
+      .iter()
+      .any(|e| expr_captures_param(body, *e, names, in_closure, depth + 1)),
+    Expr::Record { fields } => fields
+      .iter()
+      .any(|f| expr_captures_param(body, f.value(), names, in_closure, depth + 1)),
+    Expr::Template { exprs, .. } => exprs
+      .iter()
+      .any(|e| expr_captures_param(body, *e, names, in_closure, depth + 1)),
+    Expr::Range { start, end, .. } =>
+      expr_captures_param(body, *start, names, in_closure, depth + 1)
+        || expr_captures_param(body, *end, names, in_closure, depth + 1),
+    Expr::New { callee, args } =>
+      expr_captures_param(body, *callee, names, in_closure, depth + 1)
+        || args
+          .iter()
+          .any(|a| expr_captures_param(body, *a, names, in_closure, depth + 1)),
+    Expr::Call { callee, args, .. } =>
+      expr_captures_param(body, *callee, names, in_closure, depth + 1)
+        || args.iter().any(|arg| match arg {
+          CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
+            expr_captures_param(body, *value, names, in_closure, depth + 1),
+        }),
+    Expr::Index { object, index } =>
+      expr_captures_param(body, *object, names, in_closure, depth + 1)
+        || expr_captures_param(body, *index, names, in_closure, depth + 1),
+    Expr::Member { object, .. } => expr_captures_param(body, *object, names, in_closure, depth + 1),
+    Expr::Path(_)
+    | Expr::StringLiteral(_)
+    | Expr::NumberLiteral(_)
+    | Expr::BooleanLiteral(_)
+    | Expr::Break
+    | Expr::Continue
+    | Expr::Unsupported { .. } => false,
+  }
+}
+
+fn stmt_captures_param(
+  body: &Body,
+  stmt: &HirStatement,
+  names: &BTreeSet<String>,
+  in_closure: bool,
+  depth: usize,
+) -> bool {
+  if depth > 512 {
+    return false;
+  }
+  match stmt {
+    HirStatement::Let {
+      init, else_block, ..
+    } =>
+      expr_captures_param(body, *init, names, in_closure, depth + 1)
+        || else_block
+          .is_some_and(|else_id| expr_captures_param(body, else_id, names, in_closure, depth + 1)),
+    HirStatement::Assign { target, value, .. } =>
+      expr_captures_param(body, *target, names, in_closure, depth + 1)
+        || expr_captures_param(body, *value, names, in_closure, depth + 1),
+    HirStatement::Expr(expr) => expr_captures_param(body, *expr, names, in_closure, depth + 1),
+    HirStatement::Return(value) =>
+      value.is_some_and(|value| expr_captures_param(body, value, names, in_closure, depth + 1)),
+    HirStatement::For {
+      iterable,
+      body: loop_body,
+      ..
+    } => {
+      let in_iterable = match iterable {
+        ForIterable::Expr(iterable) =>
+          expr_captures_param(body, *iterable, names, in_closure, depth + 1),
+        ForIterable::Range { start, end, .. } =>
+          expr_captures_param(body, *start, names, in_closure, depth + 1)
+            || expr_captures_param(body, *end, names, in_closure, depth + 1),
+      };
+      in_iterable || expr_captures_param(body, *loop_body, names, in_closure, depth + 1)
+    },
+    HirStatement::While {
+      condition,
+      body: loop_body,
+    } => {
+      let in_condition = match condition {
+        IfCondition::Expr(condition) =>
+          expr_captures_param(body, *condition, names, in_closure, depth + 1),
+        IfCondition::Let { value, .. } =>
+          expr_captures_param(body, *value, names, in_closure, depth + 1),
+      };
+      in_condition || expr_captures_param(body, *loop_body, names, in_closure, depth + 1)
+    },
+    // A local `fn` definition is a closure expression: its body
+    // captures what it references.
+    HirStatement::LocalFn { definition, .. } =>
+      expr_captures_param(body, *definition, names, in_closure, depth + 1),
+    HirStatement::Break | HirStatement::Continue | HirStatement::Unsupported { .. } => false,
+  }
+}
+
 /// Whether `id` contains a construct tied to the enclosing function
 /// or loop it was written in — `return`, `?` propagation, `.await`,
 /// or a `break`/`continue` outside a loop in `id` itself. Nested
@@ -1324,6 +1515,29 @@ struct Emitter<'a> {
   /// value with no evidence in scope becomes a forwarding arrow
   /// over exactly these parameters plus `$h`.
   operation_arities: BTreeMap<u32, usize>,
+  /// The self-tail-call plan of the function currently being lowered
+  /// (see the module docs), if it qualifies for the `_tco` loop:
+  /// tail-position self-calls then assign arguments to these
+  /// parameters and `continue` instead of returning a fresh call.
+  /// Cleared across every nested closure, local `fn` and `handle`
+  /// boundary.
+  tco: Option<TcoCtx>,
+}
+
+/// A self-tail-call plan: how to recognize a call of the enclosing
+/// function and where its arguments land on the next loop iteration.
+#[derive(Debug, Clone)]
+struct TcoCtx {
+  /// The function's source name for a plain or local `fn` (its calls
+  /// are bare names); `None` for a method, whose calls are recognized
+  /// through the resolved method-call table instead.
+  source_name: Option<String>,
+  /// The function's JavaScript name.
+  js_name: String,
+  /// The parameters' JavaScript names, in order: the assignment
+  /// targets of a tail self-call (captured before lowering, so a
+  /// shadowing `let` at the call site cannot redirect them).
+  param_js: Vec<String>,
 }
 
 impl<'a> Emitter<'a> {
@@ -2431,6 +2645,23 @@ impl<'a> Emitter<'a> {
     );
     let saved_evidence = self.evidence.clone();
     self.evidence = evidence_param;
+    let tco_ctx = if body_contains_await(body) {
+      None
+    } else {
+      let param_js: Vec<String> = body
+        .params
+        .iter()
+        .map(|param| self.lookup(&param.name))
+        .collect();
+      let candidate = TcoCtx {
+        source_name: (!item.is_method()).then(|| item.name.clone()),
+        js_name: item.js_name(),
+        param_js,
+      };
+      self.plan_tail_call(&candidate, body, &body.params, &body.statements, body.tail)
+    };
+    let saved_tco = self.tco.clone();
+    self.tco.clone_from(&tco_ctx);
     let mut statements = Vec::new();
     self.emit_body_contents(
       body,
@@ -2441,7 +2672,13 @@ impl<'a> Emitter<'a> {
       &mut statements,
     );
     self.evidence = saved_evidence;
+    self.tco = saved_tco;
     self.pop_scope();
+    let statements = if tco_ctx.is_some() {
+      vec![self.wrap_tco_loop(span, statements)]
+    } else {
+      statements
+    };
     let function_body = self.function_body_boxed(span, statements);
     let id = oxc_ast::ast::BindingIdentifier::new(
       item_map.name.map_or(span, span_of),
@@ -2819,6 +3056,339 @@ impl<'a> Emitter<'a> {
     sink
   }
 
+  /// Plans the `_tco` loop for one function (see the module docs):
+  /// every parameter must be a plain identifier or wildcard, no
+  /// parameter may be captured by a nested closure, the function's
+  /// own name must not be rebound in the body, and at least one
+  /// tail-position self-call with exactly matching positional arity
+  /// must exist. The current scope must already own the parameters'
+  /// bindings (for the call-site name checks).
+  fn plan_tail_call(
+    &self,
+    ctx: &TcoCtx,
+    body: &Body,
+    params: &[Param],
+    statements: &[HirStatement],
+    tail: Option<ExprId>,
+  ) -> Option<TcoCtx> {
+    let simple_params = params.iter().all(|param| {
+      param
+        .pattern
+        .is_none_or(|pattern| match body.pattern(pattern) {
+          Pattern::Wildcard => true,
+          Pattern::Bind { name, .. } | Pattern::Identifier { name, .. } => name == &param.name,
+          _ => false,
+        })
+    });
+    if !simple_params {
+      return None;
+    }
+    let param_names: BTreeSet<String> = params.iter().map(|param| param.name.clone()).collect();
+    if params_captured(body, statements, tail, &param_names) {
+      return None;
+    }
+    if let Some(source) = &ctx.source_name {
+      let shadowed = param_names.contains(source)
+        || statements
+          .iter()
+          .any(|stmt| self.stmt_binds_name(body, stmt, source, 0))
+        || tail.is_some_and(|tail| self.expr_binds_name(body, tail, source, 0));
+      if shadowed {
+        return None;
+      }
+    }
+    let found = statements
+      .iter()
+      .any(|stmt| self.stmt_contains_tco_call(body, stmt, ctx, 0))
+      || tail.is_some_and(|tail| self.expr_contains_tco_call(body, tail, ctx, true, false, 0));
+    found.then(|| ctx.clone())
+  }
+
+  /// The argument values (in parameter order) of `id` when it is a
+  /// self-call of the planned function with exactly matching,
+  /// purely positional arity: a bare-name call for a plain/local
+  /// `fn` (resolving to the function's own binding at this site),
+  /// or a resolved method call to the same `Type$name` function for
+  /// a method (the receiver, when written as a dot call, first).
+  fn tco_call_values(&self, body: &Body, id: ExprId, ctx: &TcoCtx) -> Option<Vec<ExprId>> {
+    let (callee, args) = match body.exprs.get(id.index()) {
+      Some(Expr::Call { callee, args, .. }) => (*callee, args.clone()),
+      _ => return None,
+    };
+    let mut written = Vec::with_capacity(args.len());
+    for arg in &args {
+      match arg {
+        CallArg::Positional(value) => written.push(*value),
+        CallArg::Spread(_) | CallArg::Named { .. } => return None,
+      }
+    }
+    if self.intrinsic_calls.contains_key(&id.0) {
+      return None;
+    }
+    if let Some(call) = self.method_calls.get(&id.0) {
+      if call.js_name != ctx.js_name {
+        return None;
+      }
+      if call.module != self.from_path {
+        return None;
+      }
+      let mut values: Vec<ExprId> = call.receiver.into_iter().collect();
+      values.extend(written);
+      return (values.len() == ctx.param_js.len()).then_some(values);
+    }
+    let source = ctx.source_name.as_ref()?;
+    let Some(Expr::Name(name)) = body.exprs.get(callee.index()) else {
+      return None;
+    };
+    if name != source
+      || self.lookup(name) != ctx.js_name
+      || self.never_kind_of(callee).is_some()
+      || self.ctor_of_expr(callee).is_some()
+    {
+      return None;
+    }
+    (written.len() == ctx.param_js.len()).then_some(written)
+  }
+
+  /// Whether `id` contains an eligible tail self-call: in tail
+  /// position (`tail`) it is the call itself; a `return` makes its
+  /// value tail wherever it stands. `blocked` (inside a `handle`
+  /// expression or a `.try`) and nested closures end the search —
+  /// a call there is never the function's own tail.
+  fn expr_contains_tco_call(
+    &self,
+    body: &Body,
+    id: ExprId,
+    ctx: &TcoCtx,
+    tail: bool,
+    blocked: bool,
+    depth: usize,
+  ) -> bool {
+    if depth > 512 {
+      return false;
+    }
+    let Some(expr) = body.exprs.get(id.index()) else {
+      return false;
+    };
+    match expr {
+      Expr::Call { callee, args, .. } => {
+        let (callee, args) = (*callee, args.clone());
+        (tail && !blocked && self.tco_call_values(body, id, ctx).is_some())
+          || self.expr_contains_tco_call(body, callee, ctx, false, blocked, depth + 1)
+          || args.iter().any(|arg| match arg {
+            CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
+              self.expr_contains_tco_call(body, *value, ctx, false, blocked, depth + 1),
+          })
+      },
+      Expr::Return(value) => match value {
+        Some(value) if !blocked =>
+          self.expr_contains_tco_call(body, *value, ctx, true, false, depth + 1),
+        Some(value) => self.expr_contains_tco_call(body, *value, ctx, false, true, depth + 1),
+        None => false,
+      },
+      Expr::Block {
+        statements,
+        tail: block_tail,
+      } =>
+        statements
+          .iter()
+          .any(|stmt| self.stmt_contains_tco_call(body, stmt, ctx, depth + 1))
+          || block_tail.is_some_and(|block_tail| {
+            self.expr_contains_tco_call(body, block_tail, ctx, tail, blocked, depth + 1)
+          }),
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => {
+        let in_condition = match condition {
+          IfCondition::Expr(condition) =>
+            self.expr_contains_tco_call(body, *condition, ctx, false, blocked, depth + 1),
+          IfCondition::Let { value, .. } =>
+            self.expr_contains_tco_call(body, *value, ctx, false, blocked, depth + 1),
+        };
+        in_condition
+          || self.expr_contains_tco_call(body, *then_branch, ctx, tail, blocked, depth + 1)
+          || else_branch.is_some_and(|else_id| {
+            self.expr_contains_tco_call(body, else_id, ctx, tail, blocked, depth + 1)
+          })
+      },
+      Expr::Match { subject, arms } =>
+        self.expr_contains_tco_call(body, *subject, ctx, false, blocked, depth + 1)
+          || arms.iter().any(|arm| {
+            arm.guard.is_some_and(|guard| {
+              self.expr_contains_tco_call(body, guard, ctx, false, blocked, depth + 1)
+            }) || self.expr_contains_tco_call(body, arm.body, ctx, tail, blocked, depth + 1)
+          }),
+      Expr::Unsafe(inner) =>
+        self.expr_contains_tco_call(body, *inner, ctx, tail, blocked, depth + 1),
+      Expr::Handle { expr, .. } =>
+        self.expr_contains_tco_call(body, *expr, ctx, false, true, depth + 1),
+      Expr::Try(arg) => self.expr_contains_tco_call(body, *arg, ctx, false, true, depth + 1),
+      Expr::Binary { left, right, .. } | Expr::Pipe { left, right } =>
+        self.expr_contains_tco_call(body, *left, ctx, false, blocked, depth + 1)
+          || self.expr_contains_tco_call(body, *right, ctx, false, blocked, depth + 1),
+      Expr::Unary { arg, .. } | Expr::Propagate(arg) | Expr::Await(arg) | Expr::Spread(arg) =>
+        self.expr_contains_tco_call(body, *arg, ctx, false, blocked, depth + 1),
+      Expr::Array(elements) | Expr::Tuple(elements) => elements
+        .iter()
+        .any(|e| self.expr_contains_tco_call(body, *e, ctx, false, blocked, depth + 1)),
+      Expr::Record { fields } => fields
+        .iter()
+        .any(|f| self.expr_contains_tco_call(body, f.value(), ctx, false, blocked, depth + 1)),
+      Expr::Template { exprs, .. } => exprs
+        .iter()
+        .any(|e| self.expr_contains_tco_call(body, *e, ctx, false, blocked, depth + 1)),
+      Expr::Range { start, end, .. } =>
+        self.expr_contains_tco_call(body, *start, ctx, false, blocked, depth + 1)
+          || self.expr_contains_tco_call(body, *end, ctx, false, blocked, depth + 1),
+      Expr::New { callee, args } =>
+        self.expr_contains_tco_call(body, *callee, ctx, false, blocked, depth + 1)
+          || args
+            .iter()
+            .any(|a| self.expr_contains_tco_call(body, *a, ctx, false, blocked, depth + 1)),
+      Expr::Index { object, index } =>
+        self.expr_contains_tco_call(body, *object, ctx, false, blocked, depth + 1)
+          || self.expr_contains_tco_call(body, *index, ctx, false, blocked, depth + 1),
+      Expr::Member { object, .. } =>
+        self.expr_contains_tco_call(body, *object, ctx, false, blocked, depth + 1),
+      Expr::Closure { .. }
+      | Expr::Name(_)
+      | Expr::Path(_)
+      | Expr::StringLiteral(_)
+      | Expr::NumberLiteral(_)
+      | Expr::BooleanLiteral(_)
+      | Expr::Break
+      | Expr::Continue
+      | Expr::Unsupported { .. } => false,
+    }
+  }
+
+  fn stmt_contains_tco_call(
+    &self,
+    body: &Body,
+    stmt: &HirStatement,
+    ctx: &TcoCtx,
+    depth: usize,
+  ) -> bool {
+    if depth > 512 {
+      return false;
+    }
+    match stmt {
+      HirStatement::Return(value) => value
+        .is_some_and(|value| self.expr_contains_tco_call(body, value, ctx, true, false, depth + 1)),
+      HirStatement::Let {
+        init, else_block, ..
+      } =>
+        self.expr_contains_tco_call(body, *init, ctx, false, false, depth + 1)
+          || else_block.is_some_and(|else_id| {
+            self.expr_contains_tco_call(body, else_id, ctx, false, false, depth + 1)
+          }),
+      HirStatement::Assign { target, value, .. } =>
+        self.expr_contains_tco_call(body, *target, ctx, false, false, depth + 1)
+          || self.expr_contains_tco_call(body, *value, ctx, false, false, depth + 1),
+      HirStatement::Expr(expr) =>
+        self.expr_contains_tco_call(body, *expr, ctx, false, false, depth + 1),
+      HirStatement::For {
+        iterable,
+        body: loop_body,
+        ..
+      } => {
+        let in_iterable = match iterable {
+          ForIterable::Expr(iterable) =>
+            self.expr_contains_tco_call(body, *iterable, ctx, false, false, depth + 1),
+          ForIterable::Range { start, end, .. } =>
+            self.expr_contains_tco_call(body, *start, ctx, false, false, depth + 1)
+              || self.expr_contains_tco_call(body, *end, ctx, false, false, depth + 1),
+        };
+        in_iterable || self.expr_contains_tco_call(body, *loop_body, ctx, false, false, depth + 1)
+      },
+      HirStatement::While {
+        condition,
+        body: loop_body,
+      } => {
+        let in_condition = match condition {
+          IfCondition::Expr(condition) =>
+            self.expr_contains_tco_call(body, *condition, ctx, false, false, depth + 1),
+          IfCondition::Let { value, .. } =>
+            self.expr_contains_tco_call(body, *value, ctx, false, false, depth + 1),
+        };
+        in_condition || self.expr_contains_tco_call(body, *loop_body, ctx, false, false, depth + 1)
+      },
+      HirStatement::LocalFn { .. }
+      | HirStatement::Break
+      | HirStatement::Continue
+      | HirStatement::Unsupported { .. } => false,
+    }
+  }
+
+  /// Emits a tail self-call (`id`, or the value of a `return id`) as
+  /// simultaneous parameter assignment plus `continue _tco`: every
+  /// argument is evaluated into a fresh temporary first, so a swap
+  /// like `f(b, a + b)` reads the old parameters throughout. Returns
+  /// whether `id` was such a call under an active plan.
+  fn emit_tail_self_call(
+    &mut self,
+    id: ExprId,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> bool {
+    let Some(ctx) = self.tco.clone() else {
+      return false;
+    };
+    let call_id = match body.exprs.get(id.index()) {
+      Some(Expr::Return(Some(inner))) => *inner,
+      _ => id,
+    };
+    let Some(values) = self.tco_call_values(body, call_id, &ctx) else {
+      return false;
+    };
+    let span = span_of(map.expr_range(call_id));
+    let mut temps = Vec::with_capacity(values.len());
+    for value in values {
+      let temp = self.fresh_temp();
+      sink.push(self.declare_temp(span, &temp));
+      self.assign_expr_to(value, &temp, body, map, sink);
+      temps.push(temp);
+    }
+    for (param, temp) in ctx.param_js.iter().zip(&temps) {
+      sink.push(self.assign_to(span, param, self.ident_expr(span, temp)));
+    }
+    sink.push(Statement::new_continue_statement(
+      span,
+      Some(LabelIdentifier::new(
+        span,
+        self.ident("_tco"),
+        &self.builder,
+      )),
+      &self.builder,
+    ));
+    true
+  }
+
+  /// Wraps a planned function's statements in its `_tco: while
+  /// (true)` loop. The trailing bare `return` is the implicit
+  /// fallthrough (a body that can reach its end without returning)
+  /// and is unreachable on every path that returns or tail-calls.
+  /// The label keeps user `break`/`continue` aimed at their own
+  /// inner loops.
+  fn wrap_tco_loop(&self, span: Span, mut statements: Vec<Statement<'a>>) -> Statement<'a> {
+    statements.push(Statement::new_return_statement(span, None, &self.builder));
+    let loop_stmt = Statement::new_while_statement(
+      span,
+      Expression::new_boolean_literal(span, true, &self.builder),
+      self.block_statement(span, statements),
+      &self.builder,
+    );
+    Statement::new_labeled_statement(
+      span,
+      LabelIdentifier::new(span, self.ident("_tco"), &self.builder),
+      loop_stmt,
+      &self.builder,
+    )
+  }
+
   /// Function-body contents: statements, then the tail as `return`.
   /// The current scope must already own the parameters' bindings.
   fn emit_body_contents(
@@ -2892,6 +3462,9 @@ impl<'a> Emitter<'a> {
       ValueTarget::Assign(target) => self.assign_expr_to(id, &target, body, map, sink),
       ValueTarget::Discard => self.lower_expr_statement_into(id, body, map, sink),
       ValueTarget::Return => {
+        if self.emit_tail_self_call(id, body, map, sink) {
+          return;
+        }
         if self.is_never_statement_expr(body, id) {
           self.lower_expr_statement_into(id, body, map, sink);
           return;
@@ -2912,7 +3485,10 @@ impl<'a> Emitter<'a> {
               sink,
             );
           },
-          Expr::If { .. } if self.ternary_parts(body, id).is_none() => {
+          // Under a tail-call plan a tail `if` always flattens, so a
+          // branch self-call can become `continue _tco` instead of a
+          // nested call inside a conditional expression.
+          Expr::If { .. } if self.ternary_parts(body, id).is_none() || self.tco.is_some() => {
             let Expr::If {
               condition,
               then_branch,
@@ -3145,12 +3721,30 @@ impl<'a> Emitter<'a> {
         self.lower_expr_statement_into(expr, body, map, sink);
       },
       HirStatement::Return(value) => {
-        let argument = value.map(|value| self.lower_expr(body, map, value, sink));
-        sink.push(Statement::new_return_statement(
-          SPAN,
-          argument,
-          &self.builder,
-        ));
+        // Under a tail-call plan a returned flattening expression
+        // goes through return position like a tail expression, so a
+        // returned self-call becomes `continue _tco`.
+        if self.tco.is_some()
+          && let Some(value) = value
+          && matches!(
+            body.expr(*value),
+            Expr::Call { .. }
+              | Expr::Return(_)
+              | Expr::If { .. }
+              | Expr::Match { .. }
+              | Expr::Block { .. }
+              | Expr::Unsafe(_)
+          )
+        {
+          self.emit_value_to(*value, ValueTarget::Return, body, map, sink);
+        } else {
+          let argument = value.map(|value| self.lower_expr(body, map, value, sink));
+          sink.push(Statement::new_return_statement(
+            SPAN,
+            argument,
+            &self.builder,
+          ));
+        }
       },
       HirStatement::Break => {
         sink.push(Statement::new_break_statement(SPAN, None, &self.builder));
@@ -3189,6 +3783,9 @@ impl<'a> Emitter<'a> {
     sink: &mut Vec<Statement<'a>>,
   ) {
     if self.emit_throw_for_never(body, map, id, sink) {
+      return;
+    }
+    if self.emit_tail_self_call(id, body, map, sink) {
       return;
     }
     if self.is_never_statement_expr(body, id) {
@@ -6675,6 +7272,27 @@ impl<'a> Emitter<'a> {
     if let Some(evidence) = &evidence_param {
       self.evidence = Some(evidence.clone());
     }
+    let tco_ctx = if expr_contains_await(body, closure_body, 0) {
+      None
+    } else {
+      let param_js: Vec<String> = params
+        .iter()
+        .map(|param| self.lookup(&param.name))
+        .collect();
+      let candidate = TcoCtx {
+        source_name: Some(name.to_owned()),
+        js_name: js_name.clone(),
+        param_js,
+      };
+      let (plan_statements, plan_tail): (&[HirStatement], Option<ExprId>) =
+        match body.expr(closure_body) {
+          Expr::Block { statements, tail } => (statements, *tail),
+          _ => (&[], Some(closure_body)),
+        };
+      self.plan_tail_call(&candidate, body, &params, plan_statements, plan_tail)
+    };
+    let saved_tco = self.tco.clone();
+    self.tco.clone_from(&tco_ctx);
     let mut inner = Vec::new();
     if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
@@ -6686,7 +7304,13 @@ impl<'a> Emitter<'a> {
       self.emit_value_to(closure_body, ValueTarget::Return, body, map, &mut inner);
     }
     self.evidence = saved_evidence;
+    self.tco = saved_tco;
     self.pop_scope();
+    let inner = if tco_ctx.is_some() {
+      vec![self.wrap_tco_loop(span, inner)]
+    } else {
+      inner
+    };
     let function_body = self.function_body_boxed(span, inner);
     let binding = oxc_ast::ast::BindingIdentifier::new(span, self.ident(&js_name), &self.builder);
     let declaration = Declaration::new_function_declaration(
@@ -6736,6 +7360,9 @@ impl<'a> Emitter<'a> {
     if let Some(evidence) = evidence_param {
       self.evidence = Some(evidence.to_owned());
     }
+    // A closure is its own function: an enclosing tail-call plan
+    // never applies inside it (its parameters are its own).
+    let saved_tco = self.tco.take();
     let mut inner = Vec::new();
     let arrow_body = if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
@@ -6775,6 +7402,7 @@ impl<'a> Emitter<'a> {
       }
     };
     self.evidence = saved_evidence;
+    self.tco = saved_tco;
     self.pop_scope();
     Expression::new_arrow_function_expression(
       span,
@@ -6914,6 +7542,11 @@ impl<'a> Emitter<'a> {
       target,
     } = parts;
     let span = span_of(map.expr_range(id));
+    // A tail self-call inside the handled expression runs with the
+    // handlers installed here, not the function's own evidence, so
+    // it is never loop-carried: clear the plan for the whole
+    // `handle` (clause arrows clear it again themselves).
+    let saved_tco = self.tco.take();
     let outer_evidence = self.evidence.clone();
     let clause_effects = self.handle_effects.get(&id.0).cloned().unwrap_or_default();
     let return_clause = clauses.iter().find_map(|clause| match clause {
@@ -6984,6 +7617,7 @@ impl<'a> Emitter<'a> {
         },
       }
     }
+    self.tco = saved_tco;
   }
 
   fn lower_args(

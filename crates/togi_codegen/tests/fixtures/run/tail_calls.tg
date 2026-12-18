@@ -1,0 +1,87 @@
+// Self-tail-call optimization: a tail-position self-call becomes a
+// `continue` of a synthetic `_tco: while (true)` loop, so deep tail
+// recursion runs in constant stack (200_000 iterations would overflow
+// V8 as ordinary calls).
+
+fn sum(n: Int, acc: Int) -> Int =
+  if n == 0 { acc } else { sum(n - 1, acc + n) }
+
+console.log(sum(200_000, 0))
+
+// Arguments evaluate simultaneously into temporaries first:
+// `fib(n - 1, b, a + b)` must read the old `a` for `a + b`.
+fn fib(n: Int, a: Int, b: Int) -> Int =
+  if n == 0 { a } else { fib(n - 1, b, a + b) }
+
+console.log(fib(20, 0, 1))
+
+fn gcd(a: Int, b: Int) -> Int =
+  if b == 0 { a } else { gcd(b, a % b) }
+
+console.log(gcd(1071, 462))
+
+fn matchCountdown(n: Int, acc: Int) -> Int = match n {
+  0 => acc
+  _ => matchCountdown(n - 1, acc + 1)
+}
+
+console.log(matchCountdown(200_000, 0))
+
+fn earlyReturn(n: Int, acc: Int) -> Int {
+  if n == 0 {
+    return acc
+  }
+  return earlyReturn(n - 1, acc + n)
+}
+
+console.log(earlyReturn(100_000, 0))
+
+struct Counter { value: Int }
+
+fn Counter::countDown(self, n: Int) -> Int =
+  if n == 0 { self.value } else { self.countDown(n - 1) }
+
+let counter = Counter { value: 7 }
+console.log(counter.countDown(200_000))
+
+// User `break`/`continue` still target the inner loop, never `_tco`.
+fn withInnerLoop(n: Int) -> Int {
+  let mut total = 0
+  for i in 0..3 {
+    if i == 1 {
+      continue
+    }
+    if i == 2 {
+      break
+    }
+    total = total + 1
+  }
+  if n == 0 { total } else { withInnerLoop(n - 1) }
+}
+
+console.log(withInnerLoop(100_000))
+
+// A local `fn` tail-calls itself the same way.
+fn outer() -> Int {
+  fn down(n: Int, acc: Int) -> Int =
+    if n == 0 { acc } else { down(n - 1, acc + 1) }
+  down(200_000, 0)
+}
+
+console.log(outer())
+
+// A parameter captured by a closure disables the optimization: the
+// stashed closure must keep reading the first call's `acc` (0), not
+// the value a loop-carried parameter would have reached (5).
+let mut stash = () => 0
+
+fn captured(n: Int, acc: Int) -> Int {
+  let read = () => acc
+  if n == 5 {
+    stash = read
+  }
+  if n == 0 { acc } else { captured(n - 1, acc + 1) }
+}
+
+console.log(captured(5, 0))
+console.log(stash())
