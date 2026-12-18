@@ -140,6 +140,14 @@ pub fn check_shadow_ts(req: &ShadowCheckRequest<'_>) -> ShadowCheckResult {
     None,
   );
 
+  // When `@types/node` is installed, include it explicitly: with
+  // `types: ["node"]` the ambient `node:*` module declarations and
+  // globals (`process`, `Buffer`, …) resolve from the real package
+  // instead of failing as uninstalled. `typeRoots` points at the
+  // `@types` directory that holds it.
+  let (types, type_roots) = node_types_root(Path::new(&root)).map_or((None, None), |types_dir| {
+    (Some(vec!["node".to_owned()]), Some(vec![types_dir]))
+  });
   let options = CompilerOptions {
     strict: Tristate::True,
     strict_null_checks: Tristate::True,
@@ -152,6 +160,8 @@ pub fn check_shadow_ts(req: &ShadowCheckRequest<'_>) -> ShadowCheckResult {
     module: ModuleKind::ES_NEXT,
     module_resolution: ModuleResolutionKind::BUNDLER,
     lib: Some(vec!["es2022".to_owned(), "dom".to_owned()]),
+    types,
+    type_roots,
     ..CompilerOptions::default()
   };
   let parsed = new_parsed_command_line(
@@ -219,6 +229,20 @@ fn failed(message: &str) -> ShadowCheckResult {
     }],
     probe_types: Vec::new(),
   }
+}
+
+/// The `@types` directory holding an installed `@types/node` at or
+/// above `root` (forward slashes), if any.
+fn node_types_root(root: &Path) -> Option<String> {
+  let mut current: Option<&Path> = Some(root);
+  while let Some(dir) = current {
+    let types_dir = dir.join("node_modules").join("@types");
+    if types_dir.join("node").is_dir() {
+      return Some(types_dir.to_string_lossy().replace('\\', "/"));
+    }
+    current = dir.parent();
+  }
+  None
 }
 
 /// `project_root` as a forward-slash path string, canonicalized when

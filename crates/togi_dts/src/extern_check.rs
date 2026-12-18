@@ -63,6 +63,58 @@ pub fn check_module_externs(
   checker.run()
 }
 
+/// Parameter types of every togi function callable by bare name from
+/// this module: its own `fn` items and `fn`s imported from `.tg`
+/// modules. Used for call-argument boundary checks.
+fn togi_fn_params(
+  db: &Database,
+  package: Package,
+  file: SourceFile,
+  tree: &ModuleItemTree,
+  file_path: &str,
+) -> HashMap<String, Vec<Option<Type>>> {
+  let mut out: HashMap<String, Vec<Option<Type>>> = HashMap::new();
+  let params_of = |file: SourceFile, item: ItemId| -> Vec<Option<Type>> {
+    togi_types::item_signature(db, package, file, item)
+      .params
+      .iter()
+      .map(|param| param.ty.clone())
+      .collect()
+  };
+  for item in &tree.items {
+    if let Item::Function(fn_item) = item {
+      let params = params_of(file, fn_item.id);
+      out.insert(fn_item.name.clone(), params.clone());
+      out.insert(fn_item.js_name(), params);
+    }
+  }
+  let parent = file_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+  for item in &tree.items {
+    let Item::Import(import) = item else { continue };
+    let Some(spec) = &import.source else { continue };
+    if !togi_hir::is_togi_specifier(spec) {
+      continue;
+    }
+    let module_path = normalize_path(&Path::new(parent).join(spec))
+      .to_string_lossy()
+      .replace('\\', "/");
+    let Some(foreign) = togi_db::package_file(db, package, module_path) else {
+      continue;
+    };
+    let foreign_tree = togi_hir::module_item_tree(db, foreign);
+    for binding in &import.bindings {
+      for item in &foreign_tree.items {
+        if let Item::Function(fn_item) = item
+          && fn_item.name == binding.imported
+        {
+          out.insert(binding.local.clone(), params_of(foreign, fn_item.id));
+        }
+      }
+    }
+  }
+  out
+}
+
 /// One lowered body plus its inference and resolution side tables.
 struct BodyCtx {
   body: Body,
@@ -70,6 +122,9 @@ struct BodyCtx {
   types: BodyTypes,
   resolved: HashMap<ExprId, ResolvedExpr>,
   declared_names: HashSet<String>,
+  /// Whether this context is a top-level statement item: its `let`
+  /// bindings are module values visible to later contexts.
+  top_level: bool,
 }
 
 impl BodyCtx {
@@ -85,7 +140,18 @@ impl BodyCtx {
 /// Which shadow interaction shape an emitted block came from.
 enum InteractionKind {
   Expr(ExprId),
-  Assign { target: ExprId, value: ExprId },
+  Assign {
+    target: ExprId,
+    value: ExprId,
+  },
+  /// An extern value crossing a typed togi boundary (an annotated
+  /// `let`, a declared return type, or a togi function parameter):
+  /// emitted as `const __togi_bound_N: <T> = <value>;` so a mismatch
+  /// between the real TypeScript type and `T` is a TS2322.
+  Boundary {
+    value: ExprId,
+    ty: Type,
+  },
 }
 
 struct Interaction {
@@ -112,6 +178,14 @@ struct ModuleChecker<'a> {
   siblings: Vec<(String, String)>,
   contexts: Vec<BodyCtx>,
   interactions: Vec<Interaction>,
+  /// Togi function name (local or imported from a `.tg` module) ->
+  /// parameter types in order (`None` for unannotated): the boundary
+  /// types for call arguments (ADR-0019 slice C).
+  fn_params: HashMap<String, Vec<Option<Type>>>,
+  /// Closure nesting depth during interaction collection: a
+  /// `return` inside a closure is checked against the closure's
+  /// own return type, never the enclosing function's.
+  closure_depth: usize,
 }
 
 impl<'a> ModuleChecker<'a> {
@@ -131,6 +205,7 @@ impl<'a> ModuleChecker<'a> {
     }
     let absolute = absolutize(project_root);
     let effective_root = nearest_node_modules_root(&absolute);
+    let fn_params = togi_fn_params(db, package, file, &tree, &file_path);
     Self {
       db,
       package,
@@ -148,6 +223,8 @@ impl<'a> ModuleChecker<'a> {
       siblings: Vec::new(),
       contexts: Vec::new(),
       interactions: Vec::new(),
+      fn_params,
+      closure_depth: 0,
     }
   }
 
@@ -181,9 +258,9 @@ impl<'a> ModuleChecker<'a> {
       shadow.push('\n');
     }
     let mut spans: Vec<(usize, usize, TextRange)> = Vec::new();
-    for interaction in &self.interactions {
-      let (block, block_spans) = self.emit_interaction(interaction);
-      let offset = shadow.len() + block_offset(&block);
+    for (index, interaction) in self.interactions.iter().enumerate() {
+      let (block, block_spans) = self.emit_interaction(interaction, index);
+      let offset = shadow.len();
       for (start, end, range) in block_spans {
         spans.push((offset + start, offset + end, range));
       }
@@ -250,6 +327,10 @@ impl<'a> ModuleChecker<'a> {
         types,
         resolved: resolved.exprs.into_iter().collect(),
         declared_names,
+        top_level: matches!(
+          self.tree.items.get(item_id.index()),
+          Some(Item::TopLevel(_))
+        ),
       });
     }
   }
@@ -269,8 +350,12 @@ impl<'a> ModuleChecker<'a> {
     for statement in &statements {
       match statement {
         Statement::Let {
-          init, else_block, ..
+          pattern,
+          init,
+          else_block,
+          ..
         } => {
+          self.let_boundary(index, *pattern, *init, found);
           self.walk_expr(index, *init, false, found, 0);
           if let Some(else_block) = else_block {
             self.walk_expr(index, *else_block, false, found, 0);
@@ -291,7 +376,11 @@ impl<'a> ModuleChecker<'a> {
           }
           self.walk_expr(index, *value, false, found, 0);
         },
-        Statement::Expr(expr) | Statement::Return(Some(expr)) => {
+        Statement::Expr(expr) => {
+          self.walk_expr(index, *expr, false, found, 0);
+        },
+        Statement::Return(Some(expr)) => {
+          self.return_boundary(index, *expr, found);
           self.walk_expr(index, *expr, false, found, 0);
         },
         Statement::Return(None)
@@ -318,6 +407,7 @@ impl<'a> ModuleChecker<'a> {
       }
     }
     if let Some(tail) = tail {
+      self.return_boundary(index, tail, found);
       self.walk_expr(index, tail, false, found, 0);
     }
   }
@@ -331,6 +421,127 @@ impl<'a> ModuleChecker<'a> {
     match condition {
       togi_hir::IfCondition::Expr(expr) => self.walk_expr(index, expr, false, found, 0),
       togi_hir::IfCondition::Let { value, .. } => self.walk_expr(index, value, false, found, 0),
+    }
+  }
+
+  /// The `let` initializer binding `name` visible from context
+  /// `ctx_index` at `use_id`: same-context first, then top-level
+  /// contexts (module-level `let`s are separate body items whose
+  /// bindings later contexts use as module values).
+  fn find_init(&self, ctx_index: usize, name: &str, use_id: ExprId) -> Option<(usize, ExprId)> {
+    if let Some(init) = extern_init_for(&self.contexts[ctx_index], name, use_id) {
+      return Some((ctx_index, init));
+    }
+    let mut found: Option<(usize, ExprId)> = None;
+    for (index, ctx) in self.contexts.iter().enumerate() {
+      if index == ctx_index || !ctx.top_level {
+        continue;
+      }
+      if let Some(init) = extern_init_for(ctx, name, use_id) {
+        let prefer = index <= ctx_index;
+        if found.is_none() || prefer {
+          found = Some((index, init));
+        }
+      }
+    }
+    found
+  }
+
+  /// Whether `id`'s togi type is `Extern` (possibly under one
+  /// `.await`): the values a boundary probe can say something about.
+  fn externish(&self, index: usize, id: ExprId) -> bool {
+    let ctx = &self.contexts[index];
+    if ctx.expr_type(id).is_some_and(|ty| ty.is_extern()) {
+      return true;
+    }
+    match ctx.body.exprs.get(id.index()) {
+      Some(Expr::Await(inner)) => ctx.expr_type(*inner).is_some_and(|ty| {
+        ty.is_extern() || matches!(ty.data(), TypeData::Promise(inner) if inner.is_extern())
+      }),
+      _ => false,
+    }
+  }
+
+  /// Records a boundary interaction when `value` is extern-typed
+  /// and `ty` is a concrete togi type (never for `Unknown`/`Extern`
+  /// targets, which accept anything).
+  fn maybe_boundary(&self, index: usize, value: ExprId, ty: Type, found: &mut Vec<Interaction>) {
+    if is_concrete(&ty) && self.externish(index, value) {
+      found.push(Interaction {
+        ctx: index,
+        kind: InteractionKind::Boundary { value, ty },
+      });
+    }
+  }
+
+  /// The boundary check for a `let pattern: T = init` (or the
+  /// binding's inferred type when unannotated, which is concrete
+  /// only when inference actually determined one).
+  fn let_boundary(
+    &self,
+    index: usize,
+    pattern: togi_hir::PatternId,
+    init: ExprId,
+    found: &mut Vec<Interaction>,
+  ) {
+    let ctx = &self.contexts[index];
+    // Only a simple `let name[: T] = …` binding: for a destructuring
+    // pattern the binding type is a field type, not the subject's.
+    match ctx.body.patterns.get(pattern.index()) {
+      Some(togi_hir::Pattern::Bind { .. } | togi_hir::Pattern::Identifier { .. }) => {},
+      _ => return,
+    }
+    if let Some(binding) = ctx
+      .types
+      .bindings
+      .iter()
+      .find(|binding| binding.pattern == pattern)
+    {
+      let ty = binding.ty.clone();
+      self.maybe_boundary(index, init, ty, found);
+    }
+  }
+
+  /// The boundary check for a function `return`/tail expression
+  /// against the body's declared return type.
+  fn return_boundary(&self, index: usize, expr: ExprId, found: &mut Vec<Interaction>) {
+    if let Some(ret) = self.contexts[index].types.return_type.clone() {
+      self.maybe_boundary(index, expr, ret, found);
+    }
+  }
+
+  /// Boundary checks for positional arguments of a call to a togi
+  /// function (same-module or `.tg`-imported) whose parameter has a
+  /// concrete annotated type.
+  fn param_boundaries(
+    &self,
+    index: usize,
+    callee: ExprId,
+    args: &[CallArg],
+    found: &mut Vec<Interaction>,
+  ) {
+    let ctx = &self.contexts[index];
+    if ctx.resolved.contains_key(&callee) {
+      return;
+    }
+    let name = match ctx.body.exprs.get(callee.index()) {
+      Some(Expr::Name(name)) => name.as_str(),
+      Some(Expr::Path(segments)) if segments.len() == 1 => segments[0].as_str(),
+      _ => return,
+    };
+    if ctx.declared_names.contains(name) || self.imported_locals.contains(name) {
+      return;
+    }
+    let Some(params) = self.fn_params.get(name) else {
+      return;
+    };
+    for (position, arg) in args.iter().enumerate() {
+      let CallArg::Positional(value) = arg else {
+        continue;
+      };
+      if let Some(Some(ty)) = params.get(position) {
+        self.maybe_boundary(index, *value, ty.clone(), found);
+      }
     }
   }
 
@@ -364,9 +575,11 @@ impl<'a> ModuleChecker<'a> {
     };
     match expr {
       Expr::Call { callee, .. } | Expr::New { callee, .. } =>
-        ctx.expr_type(*callee).is_some_and(|ty| ty.is_extern()),
+        ctx.expr_type(*callee).is_some_and(|ty| ty.is_extern())
+          || name_extern_init(self, index, *callee, id),
       Expr::Member { object, .. } | Expr::Index { object, .. } =>
-        ctx.expr_type(*object).is_some_and(|ty| ty.is_extern()),
+        ctx.expr_type(*object).is_some_and(|ty| ty.is_extern())
+          || name_extern_init(self, index, *object, id),
       Expr::Pipe { right, .. } => match ctx.body.exprs.get(right.index()) {
         Some(Expr::Call { callee, .. }) => ctx.expr_type(*callee).is_some_and(|ty| ty.is_extern()),
         _ => false,
@@ -400,6 +613,7 @@ impl<'a> ModuleChecker<'a> {
     };
     match expr {
       Expr::Call { callee, args, .. } => {
+        self.param_boundaries(index, callee, &args, found);
         self.walk_expr(index, callee, spine_covered, found, depth + 1);
         for arg in &args {
           self.walk_expr(index, call_arg_value(arg), false, found, depth + 1);
@@ -466,7 +680,11 @@ impl<'a> ModuleChecker<'a> {
           self.walk_expr(index, arm.body, false, found, depth + 1);
         }
       },
-      Expr::Closure { body, .. } => self.walk_expr(index, body, false, found, depth + 1),
+      Expr::Closure { body, .. } => {
+        self.closure_depth += 1;
+        self.walk_expr(index, body, false, found, depth + 1);
+        self.closure_depth -= 1;
+      },
       Expr::Handle { expr, clauses } => {
         self.walk_expr(index, expr, false, found, depth + 1);
         for clause in &clauses {
@@ -496,7 +714,12 @@ impl<'a> ModuleChecker<'a> {
       Expr::Block { statements, tail } => {
         self.walk_block(index, &statements, tail, found, depth + 1);
       },
-      Expr::Return(Some(inner)) => self.walk_expr(index, inner, false, found, depth + 1),
+      Expr::Return(Some(inner)) => {
+        if self.closure_depth == 0 {
+          self.return_boundary(index, inner, found);
+        }
+        self.walk_expr(index, inner, false, found, depth + 1);
+      },
       Expr::Name(_)
       | Expr::Path(_)
       | Expr::StringLiteral(_)
@@ -521,8 +744,12 @@ impl<'a> ModuleChecker<'a> {
     for statement in statements {
       match statement {
         Statement::Let {
-          init, else_block, ..
+          pattern,
+          init,
+          else_block,
+          ..
         } => {
+          self.let_boundary(index, *pattern, *init, found);
           self.walk_expr(index, *init, false, found, depth);
           if let Some(else_block) = else_block {
             self.walk_expr(index, *else_block, false, found, depth);
@@ -543,7 +770,13 @@ impl<'a> ModuleChecker<'a> {
           }
           self.walk_expr(index, *value, false, found, depth);
         },
-        Statement::Expr(expr) | Statement::Return(Some(expr)) => {
+        Statement::Expr(expr) => {
+          self.walk_expr(index, *expr, false, found, depth);
+        },
+        Statement::Return(Some(expr)) => {
+          if self.closure_depth == 0 {
+            self.return_boundary(index, *expr, found);
+          }
           self.walk_expr(index, *expr, false, found, depth);
         },
         Statement::Return(None)
@@ -1079,11 +1312,13 @@ impl<'a> ModuleChecker<'a> {
   fn emit_interaction(
     &self,
     interaction: &Interaction,
+    index: usize,
   ) -> (String, Vec<(usize, usize, TextRange)>) {
     let ctx = &self.contexts[interaction.ctx];
     let mut builder = Builder {
       checker: self,
       ctx,
+      ctx_index: interaction.ctx,
       text: String::new(),
       spans: Vec::new(),
       decls: Vec::new(),
@@ -1100,38 +1335,43 @@ impl<'a> ModuleChecker<'a> {
         }
         target_ok
       },
+      InteractionKind::Boundary { value, ty } => {
+        builder.emit_boundary(*value, ty, index);
+        true
+      },
     };
     if !ok {
       return (String::new(), Vec::new());
     }
     let mut block = String::from("(async () => {\n");
-    for (name, ty) in &builder.decls {
-      let _ = writeln!(block, "const {name}: {ty} = undefined as any;");
+    let mut spans: Vec<(usize, usize, TextRange)> = Vec::new();
+    for decl in &builder.decls {
+      let line_start = block.len();
+      for &(start, end, range) in &decl.spans {
+        spans.push((line_start + start, line_start + end, range));
+      }
+      block.push_str(&decl.line);
+      block.push('\n');
     }
+    let body_offset = block.len();
     block.push_str(&builder.text);
     block.push_str(";\n})();\n");
-    (block, builder.spans)
+    for (start, end, range) in builder.spans {
+      spans.push((body_offset + start, body_offset + end, range));
+    }
+    (block, spans)
   }
 }
 
-/// Byte offset of the emitted expression within an interaction
-/// block: after the `(async () => {\n` opener and any `const`
-/// declaration lines. Recomputed by scanning for the first line
-/// that is not a declaration.
-fn block_offset(block: &str) -> usize {
-  let opener_len = "(async () => {\n".len();
-  if block.len() < opener_len {
-    return 0;
-  }
-  let mut offset = opener_len;
-  for line in block[opener_len ..].split_inclusive('\n') {
-    if line.starts_with("const ") {
-      offset += line.len();
-    } else {
-      break;
-    }
-  }
-  offset
+/// One `const` declaration line hoisted above an interaction block:
+/// the full line text (without its newline) plus the togi spans of
+/// any expression inside it, relative to the line start. Extern
+/// locals initialized from their defining expression keep their
+/// real TypeScript type this way (ADR-0019 slice C).
+struct Decl {
+  name: String,
+  line: String,
+  spans: Vec<(usize, usize, TextRange)>,
 }
 
 /// Per-interaction shadow text builder: appends TypeScript for one
@@ -1140,9 +1380,10 @@ fn block_offset(block: &str) -> usize {
 struct Builder<'m> {
   checker: &'m ModuleChecker<'m>,
   ctx: &'m BodyCtx,
+  ctx_index: usize,
   text: String,
   spans: Vec<(usize, usize, TextRange)>,
-  decls: Vec<(String, String)>,
+  decls: Vec<Decl>,
   decl_names: HashSet<String>,
   depth: usize,
 }
@@ -1157,8 +1398,8 @@ impl Builder<'_> {
   fn rollback(&mut self, cp: Checkpoint) {
     self.text.truncate(cp.0);
     self.spans.truncate(cp.1);
-    for (name, _) in self.decls.drain(cp.2 ..) {
-      self.decl_names.remove(&name);
+    for decl in self.decls.drain(cp.2 ..) {
+      self.decl_names.remove(&decl.name);
     }
   }
 
@@ -1167,17 +1408,123 @@ impl Builder<'_> {
     self.spans.push((start, end, range));
   }
 
-  fn declare(&mut self, name: &str, ty: &Type) {
+  fn declare(&mut self, name: &str, ty: &Type, use_id: ExprId) {
     if self.decl_names.contains(name) || !is_ident(name) {
       return;
+    }
+    self.decl_names.insert(name.to_owned());
+    // Variable-mediated extern flows (ADR-0019 slice C): a local
+    // bound to an `Extern` initializer (`let m = Math.max`,
+    // `let s = z.string()`, `let u = new URL(…)`) is declared from
+    // its defining shadow expression, so it keeps the real
+    // TypeScript type instead of degrading to `any`.
+    if !is_concrete(ty)
+      && let Some((init_ctx, init)) = self.checker.find_init(self.ctx_index, name, use_id)
+      && self.checker.contexts[init_ctx]
+        .expr_type(init)
+        .is_some_and(|init_ty| init_ty.is_extern())
+    {
+      if init_ctx == self.ctx_index {
+        let cp = self.checkpoint();
+        if self.emit_expr(init) {
+          let prefix_len = format!("const {name} = ").len();
+          let init_text = self.text[cp.0 ..].to_owned();
+          let init_spans: Vec<(usize, usize, TextRange)> = self.spans[cp.1 ..]
+            .iter()
+            .map(|&(start, end, range)| (start - cp.0 + prefix_len, end - cp.0 + prefix_len, range))
+            .collect();
+          let dep_decls: Vec<Decl> = self.decls.drain(cp.2 ..).collect();
+          self.text.truncate(cp.0);
+          self.spans.truncate(cp.1);
+          self.decls.extend(dep_decls);
+          self.decls.push(Decl {
+            name: name.to_owned(),
+            line: format!("const {name} = {init_text};"),
+            spans: init_spans,
+          });
+          return;
+        }
+        self.rollback(cp);
+        // `rollback` dropped the dependency names; this name stays
+        // inserted as the cycle guard for the fallback below.
+      } else if self.declare_from_other_ctx(name, init_ctx, init) {
+        return;
+      }
     }
     let ty_text = if is_concrete(ty) {
       self.checker.ts_type(ty, &[], false)
     } else {
       "any".to_owned()
     };
-    self.decl_names.insert(name.to_owned());
-    self.decls.push((name.to_owned(), ty_text));
+    self.decls.push(Decl {
+      name: name.to_owned(),
+      line: format!("const {name}: {ty_text} = undefined as any;"),
+      spans: Vec::new(),
+    });
+  }
+
+  /// Declares `name` from an initializer living in another body
+  /// context (a top-level `let` used inside a later item), emitting
+  /// the initializer with a sub-builder over that context and
+  /// merging any hoisted dependency declarations.
+  fn declare_from_other_ctx(&mut self, name: &str, init_ctx: usize, init: ExprId) -> bool {
+    let mut sub = Builder {
+      checker: self.checker,
+      ctx: &self.checker.contexts[init_ctx],
+      ctx_index: init_ctx,
+      text: String::new(),
+      spans: Vec::new(),
+      decls: Vec::new(),
+      decl_names: self.decl_names.clone(),
+      depth: self.depth,
+    };
+    if !sub.emit_expr(init) {
+      return false;
+    }
+    let prefix_len = format!("const {name} = ").len();
+    let init_spans: Vec<(usize, usize, TextRange)> = sub
+      .spans
+      .iter()
+      .map(|&(start, end, range)| (start + prefix_len, end + prefix_len, range))
+      .collect();
+    for decl in sub.decls {
+      if !self.decl_names.contains(&decl.name) {
+        self.decl_names.insert(decl.name.clone());
+        self.decls.push(decl);
+      }
+    }
+    self.decls.push(Decl {
+      name: name.to_owned(),
+      line: format!("const {name} = {};", sub.text),
+      spans: init_spans,
+    });
+    true
+  }
+
+  /// Emits `const __togi_bound_N: <T> = <value>;` for a boundary
+  /// interaction (ADR-0019 slice C). An `.await`ed value is emitted
+  /// without the `await`, against the unwrapped target type.
+  fn emit_boundary(&mut self, value: ExprId, ty: &Type, index: usize) {
+    let (emit_id, target_ty) = match self.ctx.body.exprs.get(value.index()) {
+      Some(Expr::Await(inner)) => {
+        let inner = *inner;
+        let unwrapped = match ty.data() {
+          TypeData::Promise(promise_ty) => (**promise_ty).clone(),
+          _ => ty.clone(),
+        };
+        (inner, unwrapped)
+      },
+      _ => (value, ty.clone()),
+    };
+    let target_text = self.checker.ts_type(&target_ty, &[], false);
+    let start = self.text.len();
+    let _ = write!(self.text, "const __togi_bound_{index}: {target_text} = ");
+    let cp = self.checkpoint();
+    if !self.emit_expr(emit_id) {
+      self.rollback(cp);
+      self.emit_arg(emit_id);
+    }
+    self.record(start, self.ctx.range(value));
   }
 
   /// Appends an argument: its translation when possible, else a
@@ -1378,7 +1725,7 @@ impl Builder<'_> {
       && !self.checker.module_value_names.contains(name);
     if !shadowed_global {
       let ty = self.ctx.expr_type(id).unwrap_or_else(Type::unknown);
-      self.declare(name, &ty);
+      self.declare(name, &ty, id);
     }
     self.text.push_str(name);
     true
@@ -1647,6 +1994,66 @@ const fn call_arg_value(arg: &CallArg) -> ExprId {
     CallArg::Positional(expr) | CallArg::Spread(expr) => *expr,
     CallArg::Named { value, .. } => *value,
   }
+}
+
+/// Whether `id` (in context `ctx_index`) is a plain name whose
+/// `let` initializer is `Extern`-typed. Needed because inference
+/// stamps a use of an extern-bound variable in callee position
+/// with a synthetic function type, hiding the binding's `Extern`
+/// type from `expr_type` (ADR-0019 slice C).
+fn name_extern_init(
+  checker: &ModuleChecker<'_>,
+  ctx_index: usize,
+  id: ExprId,
+  use_id: ExprId,
+) -> bool {
+  let ctx = &checker.contexts[ctx_index];
+  let name = match ctx.body.exprs.get(id.index()) {
+    Some(Expr::Name(name)) => name.as_str(),
+    Some(Expr::Path(segments)) if segments.len() == 1 => segments[0].as_str(),
+    _ => return false,
+  };
+  checker
+    .find_init(ctx_index, name, use_id)
+    .and_then(|(init_ctx, init)| checker.contexts[init_ctx].expr_type(init))
+    .is_some_and(|ty| ty.is_extern())
+}
+
+/// The initializer expression of the `let` binding `name` visible
+/// at `use_id` in `ctx` (the nearest preceding binding in arena
+/// order, else the earliest), if `name` is bound by a simple
+/// `let` pattern anywhere in the body.
+fn extern_init_for(ctx: &BodyCtx, name: &str, use_id: ExprId) -> Option<ExprId> {
+  let mut candidates: Vec<ExprId> = Vec::new();
+  let mut scan = |statements: &[Statement]| {
+    for statement in statements {
+      let Statement::Let { pattern, init, .. } = statement else {
+        continue;
+      };
+      let pattern_name = match ctx.body.patterns.get(pattern.index()) {
+        Some(togi_hir::Pattern::Bind { name, .. } | togi_hir::Pattern::Identifier { name, .. }) =>
+          name.as_str(),
+        _ => continue,
+      };
+      if pattern_name == name {
+        candidates.push(*init);
+      }
+    }
+  };
+  scan(&ctx.body.statements);
+  for expr in &ctx.body.exprs {
+    if let Expr::Block { statements, .. } = expr {
+      scan(statements);
+    }
+  }
+  candidates.sort_by_key(|init| init.index());
+  let use_index = use_id.index();
+  candidates
+    .iter()
+    .rev()
+    .find(|init| init.index() < use_index)
+    .copied()
+    .or_else(|| candidates.first().copied())
 }
 
 /// Whether `ty` has no opaque hole (no `Extern`/`Unknown`/free

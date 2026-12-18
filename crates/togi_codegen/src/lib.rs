@@ -449,6 +449,63 @@ fn decl_derives(
   })
 }
 
+/// `ty` with each generic parameter of a declaration replaced by the
+/// corresponding type argument (matched by parameter name, falling
+/// back to position), recursively. Used to instantiate
+/// `#[derive(Eq)]` field types at a use site.
+fn substitute_type_params(
+  ty: &togi_types::Type,
+  params: &[String],
+  args: &[togi_types::Type],
+  depth: usize,
+) -> togi_types::Type {
+  use togi_types::TypeData;
+  if depth > 64 {
+    return ty.clone();
+  }
+  let inner = |t: &togi_types::Type| substitute_type_params(t, params, args, depth + 1);
+  match ty.data() {
+    TypeData::Param { index, name, .. } => {
+      let by_name = params.iter().position(|param| param == name);
+      let by_index = usize::try_from(*index).ok().filter(|i| *i < params.len());
+      by_name
+        .or(by_index)
+        .and_then(|position| args.get(position))
+        .cloned()
+        .unwrap_or_else(|| ty.clone())
+    },
+    TypeData::Array(elem) => togi_types::Type::array(inner(elem)),
+    TypeData::Set(elem) => togi_types::Type::set(inner(elem)),
+    TypeData::Promise(elem) => togi_types::Type::promise(inner(elem)),
+    TypeData::Map(key, value) => togi_types::Type::map(inner(key), inner(value)),
+    TypeData::Tuple(elems) => togi_types::Type::tuple(elems.iter().map(inner).collect()),
+    TypeData::Nominal {
+      decl,
+      args: nominal_args,
+      ..
+    } => togi_types::Type::nominal(decl.clone(), nominal_args.iter().map(inner).collect()),
+    TypeData::Record { fields, tail } => togi_types::Type::new(TypeData::Record {
+      fields: fields
+        .iter()
+        .map(|(name, field_ty)| (name.clone(), inner(field_ty)))
+        .collect(),
+      tail: *tail,
+    }),
+    TypeData::Union(members) =>
+      togi_types::Type::new(TypeData::Union(members.iter().map(inner).collect())),
+    TypeData::Function {
+      params: fn_params,
+      ret,
+      effects,
+    } => togi_types::Type::new(TypeData::Function {
+      params: fn_params.iter().map(inner).collect(),
+      ret: Box::new(inner(ret)),
+      effects: effects.clone(),
+    }),
+    _ => ty.clone(),
+  }
+}
+
 /// The [`EqShape`] of `decl` when it derives `Eq` (ADR-0009).
 fn eq_shape_of(db: &dyn Db, package: Package, decl: &togi_types::DeclKey) -> Option<EqShape> {
   let file = togi_db::package_file(db, package, decl.module.clone())?;
@@ -462,7 +519,10 @@ fn eq_shape_of(db: &dyn Db, package: Package, decl: &togi_types::DeclKey) -> Opt
           .iter()
           .map(|field| (field.name.clone().unwrap_or_default(), field.ty.clone()))
           .collect();
-        return Some(EqShape::Struct(shape_fields));
+        return Some(EqShape::Struct {
+          generic_params: item.generic_params.clone(),
+          fields: shape_fields,
+        });
       },
       Item::Enum(item) if item.name == decl.name && item.derives.eq => {
         let variants = togi_types::enum_variants(db, package, file, item.id);
@@ -486,6 +546,7 @@ fn eq_shape_of(db: &dyn Db, package: Package, decl: &togi_types::DeclKey) -> Opt
           })
           .collect();
         return Some(EqShape::Enum {
+          generic_params: item.generic_params.clone(),
           tag: variants.tag,
           variants: shape_variants,
         });
@@ -2537,9 +2598,15 @@ enum EqOperand {
 enum EqShape {
   /// A struct: fields as `(runtime key, type)`; an empty key is a
   /// one-field newtype whose value is the operand itself.
-  Struct(Vec<(String, togi_types::Type)>),
+  /// `generic_params` are the declaration's type parameter names, in
+  /// order, for substituting a use's type arguments into the fields.
+  Struct {
+    generic_params: Vec<String>,
+    fields: Vec<(String, togi_types::Type)>,
+  },
   /// An enum: the tag key plus variants as `(name, fields)`.
   Enum {
+    generic_params: Vec<String>,
     tag: String,
     variants: Vec<(String, Vec<(String, togi_types::Type)>)>,
   },
@@ -2678,7 +2745,7 @@ impl<'a> Emitter<'a> {
       if let Some(shape) = eq_shape_of(db, self.package, &decl) {
         let mut nested: Vec<togi_types::DeclKey> = Vec::new();
         match &shape {
-          EqShape::Struct(fields) =>
+          EqShape::Struct { fields, .. } =>
             for (_, ty) in fields {
               collect_nominals(ty, &mut nested, 0);
             },
@@ -7313,15 +7380,53 @@ impl<'a> Emitter<'a> {
     }
   }
 
-  /// The `#[derive(Eq)]` shape of `ty`'s nominal declaration, if any.
+  /// The `#[derive(Eq)]` shape of `ty`'s nominal declaration, if any,
+  /// with the use's type arguments substituted for the declaration's
+  /// generic parameters (so `Box<Array<Int>>` compares its field
+  /// structurally, not by reference).
   fn eq_shape_for(&self, ty: &togi_types::Type) -> Option<EqShape> {
-    let togi_types::TypeData::Nominal { decl, .. } = ty.data() else {
+    let togi_types::TypeData::Nominal { decl, args, .. } = ty.data() else {
       return None;
     };
-    self
+    let shape = self
       .eq_shapes
-      .get(&(decl.module.clone(), decl.name.clone()))
-      .cloned()
+      .get(&(decl.module.clone(), decl.name.clone()))?
+      .clone();
+    let generic_params = match &shape {
+      EqShape::Struct { generic_params, .. } | EqShape::Enum { generic_params, .. } =>
+        generic_params.clone(),
+    };
+    if generic_params.is_empty() || args.is_empty() {
+      return Some(shape);
+    }
+    let subst_params = generic_params.clone();
+    let substitute =
+      |field_ty: &togi_types::Type| substitute_type_params(field_ty, &subst_params, args, 0);
+    Some(match shape {
+      EqShape::Struct { fields, .. } => EqShape::Struct {
+        generic_params,
+        fields: fields
+          .iter()
+          .map(|(key, field_ty)| (key.clone(), substitute(field_ty)))
+          .collect(),
+      },
+      EqShape::Enum { tag, variants, .. } => EqShape::Enum {
+        generic_params,
+        tag,
+        variants: variants
+          .iter()
+          .map(|(variant, fields)| {
+            (
+              variant.clone(),
+              fields
+                .iter()
+                .map(|(key, field_ty)| (key.clone(), substitute(field_ty)))
+                .collect(),
+            )
+          })
+          .collect(),
+      },
+    })
   }
 
   /// Whether `ty` compares structurally under `==`: a core
@@ -7536,7 +7641,7 @@ impl<'a> Emitter<'a> {
           return self.strict_eq_expr(span, l, r);
         };
         match shape {
-          EqShape::Struct(fields) => {
+          EqShape::Struct { fields, .. } => {
             if fields.is_empty() {
               return Expression::new_boolean_literal(span, true, &self.builder);
             }
@@ -7556,7 +7661,7 @@ impl<'a> Emitter<'a> {
             }
             self.and_all(span, parts)
           },
-          EqShape::Enum { tag, variants } => {
+          EqShape::Enum { tag, variants, .. } => {
             if variants.iter().all(|(_, fields)| fields.is_empty()) {
               return self.strict_eq_expr(span, l, r);
             }

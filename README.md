@@ -1,6 +1,6 @@
 # togi
 
-togi (研ぎ) is a programming language that compiles to `.js`, interoperating with JavaScript. TypeScript declaration (`.d.ts`) output is planned (ADR-0001) but is not emitted yet. Source files use the `.tg` and `.tgx` extensions. The compiler is implemented in Rust; the JavaScript standard library lives in [`packages/std`](./packages/std).
+togi (研ぎ) is a programming language that compiles to `.js`, interoperating with JavaScript. TypeScript declaration (`.d.ts`) output is emitted alongside the `.js` (ADR-0001), and extern (JavaScript) interactions are additionally checked against shadow TypeScript in-process (ADR-0019). Source files use the `.tg` and `.tgx` extensions. The compiler is implemented in Rust; the JavaScript standard library lives in [`packages/std`](./packages/std).
 
 ## togi vs sumu
 
@@ -21,8 +21,8 @@ just fmt          # cargo fmt + eslint --fix
 just lint         # cargo clippy -D warnings + pnpm lint
 just test         # cargo test --workspace + pnpm test
 just typecheck    # pnpm typecheck
-just togi --help  # run the togi CLI stub
-just sumu --help  # run the sumu CLI stub
+just togi --help  # run the togi CLI
+just sumu --help  # run the sumu CLI
 ```
 
 Equivalent plain commands: `cargo build --workspace`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm install`, `pnpm lint`, `pnpm typecheck`, `pnpm test`.

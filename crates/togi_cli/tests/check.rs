@@ -278,3 +278,250 @@ fn check_single_file_sees_imported_modules() {
     "stderr must name the mismatch through the import: {stderr}"
   );
 }
+
+/// Installs `@types/node` under `dir/node_modules`: the workspace's
+/// real package when one is installed (found by walking up from
+/// this crate), otherwise a minimal fixture declaring the same
+/// `node:fs/promises` and `process` shapes.
+fn install_types_node(dir: &Path) {
+  let mut current: Option<&Path> = Some(Path::new(env!("CARGO_MANIFEST_DIR")));
+  while let Some(ancestor) = current {
+    let real = ancestor.join("node_modules/@types/node");
+    if real.join("index.d.ts").is_file() {
+      #[cfg(unix)]
+      {
+        let link = dir.join("node_modules/@types/node");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        return;
+      }
+      #[cfg(not(unix))]
+      break;
+    }
+    current = ancestor.parent();
+  }
+  write(
+    dir,
+    "node_modules/@types/node/package.json",
+    "{\"name\":\"@types/node\",\"types\":\"index.d.ts\"}\n",
+  );
+  write(
+    dir,
+    "node_modules/@types/node/index.d.ts",
+    "declare module \"node:fs/promises\" {\n\
+     \x20 export function readFile(path: string, encoding: string): Promise<string>;\n\
+     \x20 export function readFile(path: string): Promise<Uint8Array>;\n\
+     }\n\
+     declare const process: { exit(code?: number): never };\n",
+  );
+}
+
+#[test]
+fn check_types_node_readfile_and_process() {
+  let dir = root("ext-typesnode");
+  install_types_node(&dir);
+
+  write(
+    &dir,
+    "main.tg",
+    "import { readFile } from 'node:fs/promises'\n\nfn load() = readFile('a.txt', 'utf8').await\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["main.tg"]);
+  assert_eq!(
+    status, 0,
+    "readFile('a.txt', 'utf8') must pass against @types/node: {stderr}"
+  );
+
+  write(
+    &dir,
+    "bad.tg",
+    "import { readFile } from 'node:fs/promises'\n\nfn load() = readFile(123, true).await\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["bad.tg"]);
+  assert_eq!(
+    status, 1,
+    "readFile(123, true) must fail against @types/node: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/extern-type-error"),
+    "stderr must name the extern error: {stderr}"
+  );
+  assert!(
+    stderr.contains("readFile(123, true)"),
+    "the diagnostic frame must show the offending call: {stderr}"
+  );
+
+  // `process` comes from the same `@types/node` inclusion. Note
+  // `exit('bad')` is *valid* there (`code?: number | string | null`
+  // in current @types/node), so the bad case passes a boolean.
+  write(&dir, "proc.tg", "fn stop() = process.exit(0)\n");
+  let (status, _stdout, stderr) = run(&dir, &["proc.tg"]);
+  assert_eq!(status, 0, "process.exit(0) must pass: {stderr}");
+
+  write(&dir, "procbad.tg", "fn stop() = process.exit(true)\n");
+  let (status, _stdout, stderr) = run(&dir, &["procbad.tg"]);
+  assert_eq!(
+    status, 1,
+    "process.exit(true) must fail against @types/node: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/extern-type-error"),
+    "stderr must name the extern error: {stderr}"
+  );
+}
+
+#[test]
+fn check_variable_mediated_extern_flows() {
+  let dir = root("ext-varmediated");
+  write(
+    &dir,
+    "node_modules/fakez/index.d.ts",
+    "export interface Z { string(): { parse(input: string): string } }\n\
+     export declare const z: Z;\n",
+  );
+
+  // `let m = Math.max; m('bad')`: the local keeps Math.max's real
+  // TypeScript type in the shadow file, not `any`.
+  write(&dir, "bad.tg", "let m = Math.max\nlet x = m('bad')\n");
+  let (status, _stdout, stderr) = run(&dir, &["bad.tg"]);
+  assert_eq!(
+    status, 1,
+    "m('bad') through a variable must fail shadow checking: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/extern-type-error"),
+    "stderr must name the extern error: {stderr}"
+  );
+  assert!(
+    stderr.contains("m('bad')"),
+    "the diagnostic frame must show the offending call: {stderr}"
+  );
+
+  write(
+    &dir,
+    "ok.tg",
+    "let m = Math.max\nlet x = m(1, 2)\nconsole.log(x)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["ok.tg"]);
+  assert_eq!(status, 0, "m(1, 2) through a variable must pass: {stderr}");
+
+  // `let s = z.string(); s.parse(123)` against an installed package.
+  write(
+    &dir,
+    "zbad.tg",
+    "import { z } from 'fakez'\n\nlet s = z.string()\nlet x = s.parse(123)\nconsole.log(x)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["zbad.tg"]);
+  assert_eq!(
+    status, 1,
+    "s.parse(123) through a variable must fail shadow checking: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/extern-type-error"),
+    "stderr must name the extern error: {stderr}"
+  );
+
+  write(
+    &dir,
+    "zok.tg",
+    "import { z } from 'fakez'\n\nlet s = z.string()\nlet x = s.parse('ok')\nconsole.log(x)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["zok.tg"]);
+  assert_eq!(
+    status, 0,
+    "s.parse('ok') through a variable must pass: {stderr}"
+  );
+
+  // `let u = new URL(…); u.nope` — member access through a variable.
+  write(
+    &dir,
+    "ubad.tg",
+    "let u = new URL('https://example.com')\nconsole.log(u.nope)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["ubad.tg"]);
+  assert_eq!(
+    status, 1,
+    "u.nope through a variable must fail shadow checking: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/extern-type-error"),
+    "stderr must name the extern error: {stderr}"
+  );
+}
+
+#[test]
+fn check_extern_return_and_assignment_boundaries() {
+  let dir = root("ext-boundary");
+
+  // Annotated let: Math.max returns number, not string.
+  write(
+    &dir,
+    "letbad.tg",
+    "let s: String = Math.max(1, 2)\nconsole.log(s)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["letbad.tg"]);
+  assert_eq!(
+    status, 1,
+    "let s: String = Math.max(1, 2) must fail the boundary check: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/extern-type-error"),
+    "stderr must name the extern error: {stderr}"
+  );
+  assert!(
+    stderr.contains("TS2322"),
+    "stderr must show the TS2322 assignment error: {stderr}"
+  );
+
+  write(
+    &dir,
+    "letok.tg",
+    "let n: Number = Math.max(1, 2)\nconsole.log(n)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["letok.tg"]);
+  assert_eq!(
+    status, 0,
+    "let n: Number = Math.max(1, 2) must pass: {stderr}"
+  );
+
+  // Declared return type.
+  write(&dir, "retbad.tg", "fn f() -> String = Math.max(1, 2)\n");
+  let (status, _stdout, stderr) = run(&dir, &["retbad.tg"]);
+  assert_eq!(
+    status, 1,
+    "-> String returning Math.max must fail the boundary check: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/extern-type-error"),
+    "stderr must name the extern error: {stderr}"
+  );
+
+  // Togi function parameter.
+  write(
+    &dir,
+    "parambad.tg",
+    "fn take(s: String) -> String = s\n\nfn g() -> String = take(Math.max(1, 2))\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["parambad.tg"]);
+  assert_eq!(
+    status, 1,
+    "passing Math.max to a String parameter must fail: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/extern-type-error"),
+    "stderr must name the extern error: {stderr}"
+  );
+
+  // `Unknown` accepts anything (and `JSON.parse` is `any` in TS):
+  // neither may produce a boundary false positive.
+  write(
+    &dir,
+    "guard.tg",
+    "fn f() -> Unknown = JSON.parse('\"hi\"')\n\nlet u: Unknown = Math.max(1, 2)\n\nconsole.log(f())\nconsole.log(u)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["guard.tg"]);
+  assert_eq!(
+    status, 0,
+    "Unknown boundaries and JSON.parse must not false-positive: {stderr}"
+  );
+}

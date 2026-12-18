@@ -630,3 +630,33 @@ fn build_inlines_unexported_effect_in_strict_dts() {
     String::from_utf8_lossy(&output.stderr)
   );
 }
+
+#[test]
+fn build_generic_derive_eq_structural_equality() {
+  // `#[derive(Eq)] struct Box<T>`: comparing `Box<Array<Int>>` must
+  // substitute the concrete type argument into the field type, so
+  // the array field compares structurally instead of by reference.
+  let dir = root("generic-eq");
+  write(
+    &dir,
+    "main.tg",
+    "#[derive(Eq)]\nstruct Box<T> { value: T }\n\n\
+     let b: Box<Array<Int>> = Box{value: [1, 2]}\n\
+     console.log(b == Box{value: [1, 2]})\n\
+     console.log(b == Box{value: [1, 3]})\n\
+     console.log(b != Box{value: [1, 2]})\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, "main.tg");
+  assert_eq!(status, 0, "build failed: {stderr}");
+  let output = Command::new("node")
+    .arg(dir.join("main.js"))
+    .output()
+    .unwrap();
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+  assert!(
+    output.status.success(),
+    "node must run the build immediately: {stdout}\n{stderr}"
+  );
+  assert_eq!(stdout, "true\nfalse\nfalse\n");
+}
