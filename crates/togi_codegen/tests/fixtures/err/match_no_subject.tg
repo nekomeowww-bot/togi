@@ -1,0 +1,5 @@
+// A subjectless `match` outside a pipe is a parse error.
+let x = match {
+  _ => 1
+}
+console.log(x)

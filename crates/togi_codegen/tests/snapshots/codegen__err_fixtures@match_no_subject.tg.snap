@@ -1,0 +1,16 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "// A subjectless `match` outside a pipe is a parse error.\nlet x = match {\n  _ => 1\n}\nconsole.log(x)\n"
+input_file: crates/togi_codegen/tests/fixtures/err/match_no_subject.tg
+---
+match_no_subject.tg:2:9 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/syntax: a `match` needs a subject
+  
+    1 │ // A subjectless `match` outside a pipe is a parse error.
+  > 2 │ let x = match {
+      │         ^^^^^
+    3 │   _ => 1
+    4 │ }
+  
+  i write the subject first: `match value { … }`, or pipe into the match: `value |> match { … }`

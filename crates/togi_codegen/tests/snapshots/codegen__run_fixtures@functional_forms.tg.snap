@@ -1,0 +1,154 @@
+---
+source: crates/togi_codegen/tests/codegen.rs
+description: "// Composition `>>`, pipe-into-`match` and `_` placeholder expressions\n// (ADR-0008), alongside the older whole-argument capture.\neffect Log {\n  fn log(message: String) -> ()\n}\n\nfn inc(n: Int) -> Int = n + 1\n\nfn double(n: Int) -> Int = n * 2\n\nfn lower(text: String) -> String = text.toLowerCase()\n\nfn shout(text: String) -> String = text + '!'\n\nstruct Item { name: String, kind: String, price: Int }\n\nlet items = [\n  Item { name: 'pen', kind: 'summary', price: 3 },\n  Item { name: 'book', kind: 'other', price: 7 },\n]\n\nconsole.log(items.map(_.name))\nconsole.log(items.filter(_.kind == 'summary').map(_.name))\nconsole.log(items.map(_.price * 2))\nconsole.log([1, 2, 3].map(_ * 2))\nconsole.log([1, 2, 3].map(10 - _))\nconsole.log([[1, 2], [3, 4]].map(_[0]))\nconsole.log(['  Ada  ', ' Bo '].map(_.trim() >> lower))\nconsole.log(' x ' |> _.trim())\nconsole.log([1, 2].map(inc >> double))\nconsole.log((inc >> double)(10))\nconsole.log(10 |> inc >> double)\nlet shoutLower = shout\n  >> lower\nconsole.log(shoutLower('AB'))\nconsole.log(41 |> inc)\nfn add(a: Int, b: Int) -> Int = a + b\nconsole.log(5 |> add(1, _))\nlet plusOne = add(1, _)\nconsole.log(plusOne(41))\nlet label = 3\n  |> match {\n    1 => 'one'\n    3 => 'three'\n    _ => 'other'\n  }\nconsole.log(label)\nconsole.log(21 |> match { 21 => 'exact', _ => 'no' })\nlet nested: Option<Option<Int>> = Some(Some(3))\nconsole.log(nested == Some(Some(3)))\nlet deep: Array<Result<Int, String>> = [Ok(1)]\nconsole.log(deep.length)\n\nstruct Box(Int)\n\nconsole.log([1, 2].map(double >> Box))\n\nenum Shape {\n  Circle { radius: Number },\n  Empty,\n}\n\nfn Shape::area(self) -> Number = match self {\n  Circle { radius } => radius * radius\n  Empty => 0\n}\n\nfn widen(n: Number) -> Number = n + 1\n\nconsole.log([Circle { radius: 2 }, Empty].map(Shape::area >> widen))\nconsole.log((inc >> double >> inc)(10))\n\nfn announce(text: String) -> String with Log {\n  log(text)\n  text\n}\n\nfn quoted(text: String) -> String = '[' + text + ']'\n\nconsole.log(handle (announce >> quoted)('hi') {\n  log(message) => {\n    console.log('LOG {message}')\n  }\n})\n"
+input_file: crates/togi_codegen/tests/fixtures/run/functional_forms.tg
+---
+## JavaScript
+
+function inc(n) {
+  return n + 1;
+}
+function double(n) {
+  return n * 2;
+}
+function lower(text) {
+  return text.toLowerCase();
+}
+function shout(text) {
+  return text + '!';
+}
+const items = [{
+  name: 'pen',
+  kind: 'summary',
+  price: 3
+}, {
+  name: 'book',
+  kind: 'other',
+  price: 7
+}];
+console.log(items.map(($capture) => $capture.name));
+console.log(items.filter(($capture) => $capture.kind === 'summary').map(($capture) => $capture.name));
+console.log(items.map(($capture) => $capture.price * 2));
+console.log([
+  1,
+  2,
+  3
+].map(($capture) => $capture * 2));
+console.log([
+  1,
+  2,
+  3
+].map(($capture) => 10 - $capture));
+console.log([[1, 2], [3, 4]].map(($capture) => $capture[0]));
+console.log(['  Ada  ', ' Bo '].map(($capture) => lower((($capture) => $capture.trim())($capture))));
+console.log((($capture) => $capture.trim())(' x '));
+console.log([1, 2].map(($capture) => double(inc($capture))));
+console.log((($capture) => double(inc($capture)))(10));
+console.log((($capture) => double(inc($capture)))(10));
+const shoutLower = ($capture) => lower(shout($capture));
+console.log(shoutLower('AB'));
+console.log(inc(41));
+function add(a, b) {
+  return a + b;
+}
+console.log(add(1, 5));
+const plusOne = ($capture) => add(1, $capture);
+console.log(plusOne(41));
+let label;
+const _t0 = 3;
+if (_t0 === 1) {
+  label = 'one';
+} else if (_t0 === 3) {
+  label = 'three';
+} else {
+  label = 'other';
+}
+console.log(label);
+let _t1;
+const _t2 = 21;
+if (_t2 === 21) {
+  _t1 = 'exact';
+} else {
+  _t1 = 'no';
+}
+console.log(_t1);
+let _t3;
+_t3 = 3 == null ? Symbol.for('togi.none:1') : 3;
+const nested = _t3;
+let _t4;
+_t4 = 3 == null ? Symbol.for('togi.none:1') : 3;
+console.log(nested === _t4 || nested !== nested && _t4 !== _t4);
+const deep = [{
+  ok: true,
+  value: 1
+}];
+console.log(deep.length);
+console.log([1, 2].map(($capture) => double($capture)));
+function Shape$area(self) {
+  if (self.type === 'Circle') {
+    const radius = self.radius;
+    return radius * radius;
+  } else {
+    return 0;
+  }
+}
+function widen(n) {
+  return n + 1;
+}
+console.log([{
+  type: 'Circle',
+  radius: 2
+}, 'Empty'].map(($capture) => widen(Shape$area($capture))));
+console.log((($capture) => inc((($capture) => double(inc($capture)))($capture)))(10));
+function announce(text, $h) {
+  $h.Log.log(text);
+  return text;
+}
+function quoted(text) {
+  return '[' + text + ']';
+}
+let _t5;
+{
+  const $h = { Log: { log: (message) => {
+    return console.log(`LOG ${message}`);
+  } } };
+  _t5 = (($capture) => quoted(announce($capture, $h)))('hi', $h);
+}
+console.log(_t5);
+//# sourceMappingURL=functional_forms.js.map
+
+## Node
+
+exit code: 0
+
+stdout:
+```
+[ 'pen', 'book' ]
+[ 'pen' ]
+[ 6, 14 ]
+[ 2, 4, 6 ]
+[ 9, 8, 7 ]
+[ 1, 3 ]
+[ 'ada', 'bo' ]
+x
+[ 4, 6 ]
+22
+22
+ab!
+42
+6
+42
+three
+exact
+true
+1
+[ 2, 4 ]
+[ 5, 1 ]
+23
+LOG hi
+[hi]
+```
+
+stderr:
+```
+```

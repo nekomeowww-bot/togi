@@ -8,30 +8,30 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_export_type_star.tg
   1: TOGI_ITEM_LIST@0..71
     0: TOGI_EXPORT_ALL_DECLARATION@0..32
       0: (empty)
-      1: EXPORT_KW@0..7 "export" [] [Whitespace(" ")]
-      2: STAR@7..13 " *" [Skipped("type")] []
+      1: EXPORT_KW@0..12 "export" [] [Whitespace(" "), Skipped("type"), Whitespace(" ")]
+      2: STAR@12..14 "*" [] [Whitespace(" ")]
       3: (empty)
       4: (empty)
-      5: TOGI_MODULE_SOURCE_CLAUSE@13..32
-        0: FROM_KW@13..18 " from" [] []
-        1: TOGI_STRING_LITERAL_EXPRESSION@18..32
-          0: TOGI_STRING_LITERAL@18..32 " './shapes.tg'" [] []
+      5: TOGI_MODULE_SOURCE_CLAUSE@14..32
+        0: FROM_KW@14..19 "from" [] [Whitespace(" ")]
+        1: TOGI_STRING_LITERAL_EXPRESSION@19..32
+          0: TOGI_STRING_LITERAL@19..32 "'./shapes.tg'" [] []
     1: TOGI_EXPORT_NAMED_DECLARATION@32..71
       0: (empty)
-      1: EXPORT_KW@32..39 "\nexport" [] []
-      2: L_CURLY@39..46 " type {" [] []
-      3: TOGI_EXPORT_SPECIFIER_LIST@46..51
-        0: TOGI_EXPORT_SPECIFIER@46..51
-          0: TOGI_NAME@46..51
-            0: IDENT@46..51 " Size" [] []
+      1: EXPORT_KW@32..45 "export" [Newline("\n")] [Whitespace(" "), Skipped("type"), Whitespace(" ")]
+      2: L_CURLY@45..47 "{" [] [Whitespace(" ")]
+      3: TOGI_EXPORT_SPECIFIER_LIST@47..52
+        0: TOGI_EXPORT_SPECIFIER@47..52
+          0: TOGI_NAME@47..52
+            0: IDENT@47..52 "Size" [] [Whitespace(" ")]
           1: (empty)
           2: (empty)
-      4: R_CURLY@51..53 " }" [] []
-      5: TOGI_MODULE_SOURCE_CLAUSE@53..71
-        0: FROM_KW@53..58 " from" [] []
-        1: TOGI_STRING_LITERAL_EXPRESSION@58..71
-          0: TOGI_STRING_LITERAL@58..71 " './shape.tg'" [] []
-  2: EOF@71..72 "\n" [] []
+      4: R_CURLY@52..54 "}" [] [Whitespace(" ")]
+      5: TOGI_MODULE_SOURCE_CLAUSE@54..71
+        0: FROM_KW@54..59 "from" [] [Whitespace(" ")]
+        1: TOGI_STRING_LITERAL_EXPRESSION@59..71
+          0: TOGI_STRING_LITERAL@59..71 "'./shape.tg'" [] []
+  2: EOF@71..72 "" [Newline("\n")] []
 
 ## Diagnostics
 

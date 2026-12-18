@@ -1,0 +1,46 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "// A subjectless `match` is only legal on the right of `|>`.\nlet x = match {\n  _ => 1\n}\n"
+input_file: crates/togi_syntax/tests/fixtures/err/match_no_subject.tg
+---
+0: TOGI_MODULE@0..88
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..87
+    0: TOGI_LET_STATEMENT@0..87
+      0: LET_KW@0..65 "let" [Comments("// A subjectless `mat ..."), Newline("\n")] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@65..67
+        0: (empty)
+        1: TOGI_NAME@65..67
+          0: IDENT@65..67 "x" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@67..69 "=" [] [Whitespace(" ")]
+      4: TOGI_MATCH_EXPRESSION@69..87
+        0: MATCH_KW@69..75 "match" [] [Whitespace(" ")]
+        1: (empty)
+        2: L_CURLY@75..76 "{" [] []
+        3: TOGI_MATCH_ARM_LIST@76..85
+          0: TOGI_MATCH_ARM@76..85
+            0: TOGI_WILDCARD_PATTERN@76..81
+              0: IDENT@76..81 "_" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+            1: (empty)
+            2: FAT_ARROW@81..84 "=>" [] [Whitespace(" ")]
+            3: TOGI_NUMBER_LITERAL_EXPRESSION@84..85
+              0: TOGI_NUMBER_LITERAL@84..85 "1" [] []
+            4: (empty)
+        4: R_CURLY@85..87 "}" [Newline("\n")] []
+      5: (empty)
+  2: EOF@87..88 "" [Newline("\n")] []
+
+## Diagnostics
+
+match_no_subject.tg:2:9 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/syntax: a `match` needs a subject
+  
+    1 │ // A subjectless `match` is only legal on the right of `|>`.
+  > 2 │ let x = match {
+      │         ^^^^^
+    3 │   _ => 1
+    4 │ }
+  
+  i write the subject first: `match value { … }`, or pipe into the match: `value |> match { … }`

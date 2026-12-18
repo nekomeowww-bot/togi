@@ -268,6 +268,20 @@ pub fn togi_closure_expression(
     ],
   ))
 }
+pub fn togi_compose_expression(
+  left: AnyTogiExpression,
+  rangle2_token: SyntaxToken,
+  right: AnyTogiExpression,
+) -> TogiComposeExpression {
+  TogiComposeExpression::unwrap_cast(SyntaxNode::new_detached(
+    TogiSyntaxKind::TOGI_COMPOSE_EXPRESSION,
+    [
+      Some(SyntaxElement::Node(left.into_syntax())),
+      Some(SyntaxElement::Token(rangle2_token)),
+      Some(SyntaxElement::Node(right.into_syntax())),
+    ],
+  ))
+}
 pub fn togi_continue_expression(continue_token: SyntaxToken) -> TogiContinueExpression {
   TogiContinueExpression::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_CONTINUE_EXPRESSION,
@@ -1746,21 +1760,45 @@ impl TogiMatchArmBuilder {
 }
 pub fn togi_match_expression(
   match_token: SyntaxToken,
-  subject: AnyTogiExpression,
   l_curly_token: SyntaxToken,
   arms: TogiMatchArmList,
   r_curly_token: SyntaxToken,
-) -> TogiMatchExpression {
-  TogiMatchExpression::unwrap_cast(SyntaxNode::new_detached(
-    TogiSyntaxKind::TOGI_MATCH_EXPRESSION,
-    [
-      Some(SyntaxElement::Token(match_token)),
-      Some(SyntaxElement::Node(subject.into_syntax())),
-      Some(SyntaxElement::Token(l_curly_token)),
-      Some(SyntaxElement::Node(arms.into_syntax())),
-      Some(SyntaxElement::Token(r_curly_token)),
-    ],
-  ))
+) -> TogiMatchExpressionBuilder {
+  TogiMatchExpressionBuilder {
+    match_token,
+    l_curly_token,
+    arms,
+    r_curly_token,
+    subject: None,
+  }
+}
+pub struct TogiMatchExpressionBuilder {
+  match_token: SyntaxToken,
+  l_curly_token: SyntaxToken,
+  arms: TogiMatchArmList,
+  r_curly_token: SyntaxToken,
+  subject: Option<AnyTogiExpression>,
+}
+impl TogiMatchExpressionBuilder {
+  pub fn with_subject(mut self, subject: AnyTogiExpression) -> Self {
+    self.subject = Some(subject);
+    self
+  }
+
+  pub fn build(self) -> TogiMatchExpression {
+    TogiMatchExpression::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_MATCH_EXPRESSION,
+      [
+        Some(SyntaxElement::Token(self.match_token)),
+        self
+          .subject
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        Some(SyntaxElement::Token(self.l_curly_token)),
+        Some(SyntaxElement::Node(self.arms.into_syntax())),
+        Some(SyntaxElement::Token(self.r_curly_token)),
+      ],
+    ))
+  }
 }
 pub fn togi_match_guard(if_token: SyntaxToken, condition: AnyTogiExpression) -> TogiMatchGuard {
   TogiMatchGuard::unwrap_cast(SyntaxNode::new_detached(

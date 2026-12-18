@@ -33,6 +33,10 @@ pub struct TogiTokenSource<'source> {
   current_checkpoint: LexerCheckpoint,
   trivia: Vec<Trivia>,
   preceding_line_break: bool,
+  /// End offset of the last token the parser bumped normally, if any:
+  /// a token skipped as trivia on the same line right after it becomes
+  /// its trailing trivia (see `skip_as_trivia_with_context`).
+  last_bumped_end: Option<usize>,
 }
 
 impl<'source> TogiTokenSource<'source> {
@@ -49,6 +53,7 @@ impl<'source> TogiTokenSource<'source> {
       current_checkpoint,
       trivia: Vec::new(),
       preceding_line_break: false,
+      last_bumped_end: None,
     };
     token_source.next_non_trivia(LexContext::Regular, true);
     token_source
@@ -269,17 +274,25 @@ impl BumpWithContext for TogiTokenSource<'_> {
 
   fn bump_with_context(&mut self, context: Self::Context) {
     if self.current() != EOF {
+      self.last_bumped_end = Some(usize::from(self.current_range().end()));
       self.next_non_trivia(context, false);
     }
   }
 
   fn skip_as_trivia_with_context(&mut self, context: Self::Context) {
     if self.current() != EOF {
+      // A skipped token right after a bumped token on the same line is
+      // that token's trailing trivia; anywhere else (the start of the
+      // file, after a line break) it leads the next token. The wrong
+      // choice stalls the tree sink's trivia cursor on the whitespace
+      // after the skipped token, shifting every later token's text.
+      let trailing = self.last_bumped_end.is_some() && !self.preceding_line_break;
       self.trivia.push(Trivia::new(
         TriviaPieceKind::Skipped,
         self.current_range(),
-        false,
+        trailing,
       ));
+      self.last_bumped_end = Some(usize::from(self.current_range().end()));
       self.next_non_trivia(context, false);
     }
   }

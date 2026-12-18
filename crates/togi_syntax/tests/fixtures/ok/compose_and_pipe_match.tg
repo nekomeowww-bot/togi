@@ -1,0 +1,13 @@
+// Composition `>>` and piping into `match` (ADR-0008).
+let f = trim >> lower
+let g = trim
+  >> lower
+let h = x |> trim >> lower
+let label = part
+  |> match {
+    'a' => 'apple'
+    _ => 'other'
+  }
+let also = x |> match { 1 => 'one', _ => 'many' }
+let deep: Option<Option<Int>> = Some(Some(1))
+let wide: Array<Result<Int, String>> = [Ok(1)]

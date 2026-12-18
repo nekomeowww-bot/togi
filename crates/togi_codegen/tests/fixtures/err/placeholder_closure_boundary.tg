@@ -1,0 +1,3 @@
+// Capture does not cross a closure boundary: the `_` inside the arrow
+// keeps its ordinary unresolved-name error.
+console.log([1, 2].map(x => _ + x))

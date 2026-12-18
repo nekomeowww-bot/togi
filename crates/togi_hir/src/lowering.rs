@@ -55,6 +55,7 @@ use togi_syntax::{
   TogiBlockExpression,
   TogiCallArguments,
   TogiClosureExpression,
+  TogiComposeExpression,
   TogiFieldList,
   TogiLetStatement,
   TogiModule,
@@ -1941,6 +1942,14 @@ struct BodyBuilder {
   pattern_ranges: Vec<TextRange>,
   types: TypeBuilder,
   diagnostics: Vec<Diagnostic>,
+  /// Stack of in-progress `_` placeholder captures (ADR-0008): one frame
+  /// per lift site (a call argument, a pipe segment, a composition),
+  /// innermost last. Lowering a `_` path while a frame is open substitutes
+  /// `$capture` and records the hole in the innermost frame; the lift
+  /// site then wraps the result in a one-parameter closure. Boundaries
+  /// (blocks, closures, `match`, containers) clear the stack so a
+  /// placeholder never binds across them.
+  capture_frames: Vec<Vec<TextRange>>,
 }
 
 impl BodyBuilder {
@@ -2008,6 +2017,74 @@ impl BodyBuilder {
     id
   }
 
+  /// Runs `parse` with a fresh `_` placeholder frame (see
+  /// `capture_frames`), returning its result and the holes recorded at
+  /// this level (holes an inner lift site consumed are not recorded).
+  fn with_capture_frame<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> (T, Vec<TextRange>) {
+    self.capture_frames.push(Vec::new());
+    let result = parse(self);
+    let holes = self.capture_frames.pop().unwrap_or_default();
+    (result, holes)
+  }
+
+  /// Runs `parse` with no capture frame open: a `_` inside becomes an
+  /// ordinary (unresolved) name unless an inner lift site captures it.
+  fn with_capture_boundary<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> T {
+    let saved = std::mem::take(&mut self.capture_frames);
+    let result = parse(self);
+    self.capture_frames = saved;
+    result
+  }
+
+  /// Reports `togi/multiple-captures` when a lifted expression recorded
+  /// more than one `_` (ADR-0008: at most one per lifted closure).
+  fn check_capture_holes(&mut self, holes: &[TextRange]) {
+    if holes.len() > 1 {
+      self.diagnostics.push(Diagnostic::new(
+        MULTIPLE_CAPTURES_CODE,
+        "multiple `_` placeholders in one capture: at most one `_` is \
+         allowed per lifted closure",
+        holes[1],
+      ));
+    }
+  }
+
+  /// Wraps `body` in the synthetic one-parameter `$capture` closure every
+  /// placeholder lift produces, its parameter pointing at the hole.
+  fn wrap_capture(&mut self, body: ExprId, range: TextRange, hole_range: TextRange) -> ExprId {
+    let id = self.push_expr(
+      Expr::Closure {
+        params: vec![Param {
+          name: "$capture".to_owned(),
+          mutable: false,
+          ty: None,
+          pattern: None,
+          pattern_text: None,
+        }],
+        return_type: None,
+        effects: None,
+        body,
+      },
+      range,
+    );
+    self.closure_param_ranges[id.index()] = vec![hole_range];
+    id
+  }
+
+  /// Lowers an expression at a lift site (a call argument): when it
+  /// recorded exactly one `_` placeholder, the result becomes
+  /// `$capture => <expr>` (ADR-0008's restricted Scala-style capture);
+  /// with none it is the expression itself.
+  fn lower_captured(&mut self, expr: &AnyTogiExpression) -> ExprId {
+    let (value, holes) = self.with_capture_frame(|this| this.lower_expr(expr));
+    if holes.is_empty() {
+      return value;
+    }
+    let hole_range = holes[0];
+    self.check_capture_holes(&holes);
+    self.wrap_capture(value, expr.range(), hole_range)
+  }
+
   /// An unsupported expression, with a diagnostic unless `quiet` (the syntax
   /// error for this node was already reported by the parser).
   fn unsupported_expr(&mut self, message: String, range: TextRange, quiet: bool) -> ExprId {
@@ -2029,6 +2106,12 @@ impl BodyBuilder {
   }
 
   fn lower_block(&mut self, block: &TogiBlockExpression) -> (Vec<Statement>, Option<ExprId>) {
+    // A block is a capture boundary (ADR-0008): a `_` inside one never
+    // lifts an expression outside it.
+    self.with_capture_boundary(|this| this.lower_block_inner(block))
+  }
+
+  fn lower_block_inner(&mut self, block: &TogiBlockExpression) -> (Vec<Statement>, Option<ExprId>) {
     let list = block.statements();
     let mut statements: Vec<AnyTogiStatement> = Vec::new();
     for statement in &list {
@@ -2241,7 +2324,7 @@ impl BodyBuilder {
     self.fn_depth += 1;
     let outer_loop_depth = self.loop_depth;
     self.loop_depth = 0;
-    let (mut statements, tail) = lower_fn_body(self, decl);
+    let (mut statements, tail) = self.with_capture_boundary(|this| lower_fn_body(this, decl));
     self.loop_depth = outer_loop_depth;
     self.fn_depth -= 1;
     statements.splice(0 .. 0, param_lets);
@@ -2705,6 +2788,16 @@ impl BodyBuilder {
   }
 
   fn lower_arguments(&mut self, arguments: &TogiCallArguments, range: TextRange) -> Vec<ExprId> {
+    // Only `new` uses these plain arguments: capture never applies
+    // there, not even from an enclosing lift site.
+    self.with_capture_boundary(|this| this.lower_arguments_inner(arguments, range))
+  }
+
+  fn lower_arguments_inner(
+    &mut self,
+    arguments: &TogiCallArguments,
+    range: TextRange,
+  ) -> Vec<ExprId> {
     let mut args = Vec::new();
     let list = arguments.items();
     for argument in &list {
@@ -2744,7 +2837,10 @@ impl BodyBuilder {
     for argument in &list {
       match argument {
         Ok(AnyTogiArgument::AnyTogiExpression(AnyTogiExpression::TogiSpreadExpression(spread))) => {
-          let value = self.lower_required_expr(spread.argument().ok(), range);
+          // A spread is no lift site (ADR-0008): a `_` under it keeps its
+          // ordinary unresolved-name error.
+          let value = self
+            .with_capture_boundary(|this| this.lower_required_expr(spread.argument().ok(), range));
           args.push(CallArg::Spread(value));
         },
         Ok(AnyTogiArgument::AnyTogiExpression(arg)) => {
@@ -2753,7 +2849,10 @@ impl BodyBuilder {
             let value = self.push_expr(Expr::Name("$capture".to_owned()), hole_range);
             args.push(CallArg::Positional(value));
           } else {
-            args.push(CallArg::Positional(self.lower_expr(&arg)));
+            // Restricted Scala-style capture (ADR-0008): a `_` inside the
+            // argument lifts the argument, never this call; the
+            // whole-argument hole above is the one that lifts the call.
+            args.push(CallArg::Positional(self.lower_captured(&arg)));
           }
         },
         Ok(AnyTogiArgument::TogiNamedArgument(named)) => {
@@ -2762,12 +2861,18 @@ impl BodyBuilder {
             .ok()
             .map_or_else(String::new, |name| name_text(&name));
           let value_node = named.value().ok();
-          let value = match value_node.as_ref().and_then(capture_hole_range) {
+          let value = match value_node
+            .clone()
+            .and_then(|node| capture_hole_range(&node))
+          {
             Some(hole_range) => {
               holes.push((args.len(), hole_range));
               self.push_expr(Expr::Name("$capture".to_owned()), hole_range)
             },
-            None => self.lower_required_expr(value_node, range),
+            None => match value_node {
+              Some(node) => self.lower_captured(&node),
+              None => self.lower_required_expr(None, range),
+            },
           };
           args.push(CallArg::Named { key, value });
         },
@@ -2782,6 +2887,16 @@ impl BodyBuilder {
   }
 
   fn lower_record(
+    &mut self,
+    record: &togi_syntax::TogiRecordExpression,
+    range: TextRange,
+  ) -> ExprId {
+    // A `_` nested in a record field is not captured by an outer lift
+    // site (ADR-0008); it keeps its ordinary unresolved-name error.
+    self.with_capture_boundary(|this| this.lower_record_inner(record, range))
+  }
+
+  fn lower_record_inner(
     &mut self,
     record: &togi_syntax::TogiRecordExpression,
     range: TextRange,
@@ -2820,6 +2935,14 @@ impl BodyBuilder {
   }
 
   fn lower_template(
+    &mut self,
+    template: &togi_syntax::TogiTemplateExpression,
+    range: TextRange,
+  ) -> ExprId {
+    self.with_capture_boundary(|this| this.lower_template_inner(template, range))
+  }
+
+  fn lower_template_inner(
     &mut self,
     template: &togi_syntax::TogiTemplateExpression,
     range: TextRange,
@@ -2892,7 +3015,27 @@ impl BodyBuilder {
     match_expr: &togi_syntax::TogiMatchExpression,
     range: TextRange,
   ) -> ExprId {
-    let subject = self.lower_required_expr(match_expr.subject().ok(), range);
+    // A `match` is a capture boundary (ADR-0008): a `_` in its subject,
+    // guards or arms never lifts an expression outside it. A subjectless
+    // match reaches here only outside a pipe (the parser already
+    // diagnosed it), so its subject stays quietly unsupported.
+    self.with_capture_boundary(|this| {
+      let subject = match match_expr.subject() {
+        Some(subject) => this.lower_expr(&subject),
+        None => this.unsupported_expr("bogus expressions".to_owned(), range, true),
+      };
+      this.lower_match_arms(match_expr, subject, range)
+    })
+  }
+
+  /// Lowers a `match` whose subject is already lowered (its own, or the
+  /// left side of `expr |> match { … }`).
+  fn lower_match_arms(
+    &mut self,
+    match_expr: &togi_syntax::TogiMatchExpression,
+    subject: ExprId,
+    range: TextRange,
+  ) -> ExprId {
     let mut arms = Vec::new();
     let list = match_expr.arms();
     for arm in &list {
@@ -2928,6 +3071,14 @@ impl BodyBuilder {
   }
 
   fn lower_handle(
+    &mut self,
+    handle: &togi_syntax::TogiHandleExpression,
+    range: TextRange,
+  ) -> ExprId {
+    self.with_capture_boundary(|this| this.lower_handle_inner(handle, range))
+  }
+
+  fn lower_handle_inner(
     &mut self,
     handle: &togi_syntax::TogiHandleExpression,
     range: TextRange,
@@ -3052,19 +3203,20 @@ impl BodyBuilder {
       AnyTogiExpression::TogiTemplateExpression(template) => self.lower_template(template, range),
       AnyTogiExpression::TogiIfExpression(if_expr) => self.lower_if(if_expr, range),
       AnyTogiExpression::TogiPipeExpression(pipe) => self.lower_pipe(pipe, range),
+      AnyTogiExpression::TogiComposeExpression(compose) => self.lower_compose(compose, range),
       AnyTogiExpression::TogiRangeExpression(_)
       | AnyTogiExpression::TogiSpreadExpression(_)
       | AnyTogiExpression::TogiCastExpression(_) => self.lower_special_expr(expr, range),
-      AnyTogiExpression::TogiNewExpression(new_expr) => {
-        let callee = self.lower_required_expr(new_expr.callee().ok(), range);
+      AnyTogiExpression::TogiNewExpression(new_expr) => self.with_capture_boundary(|this| {
+        let callee = this.lower_required_expr(new_expr.callee().ok(), range);
         let args = new_expr
           .arguments()
           .ok()
           .map_or_else(Vec::new, |arguments| {
-            self.lower_arguments(&arguments, range)
+            this.lower_arguments(&arguments, range)
           });
-        self.push_expr(Expr::New { callee, args }, range)
-      },
+        this.push_expr(Expr::New { callee, args }, range)
+      }),
       AnyTogiExpression::TogiIndexExpression(index) => {
         let object = self.lower_required_expr(index.object().ok(), range);
         let idx = self.lower_required_expr(index.index().ok(), range);
@@ -3132,7 +3284,8 @@ impl BodyBuilder {
         )
       },
       AnyTogiExpression::TogiSpreadExpression(spread) => {
-        let argument = self.lower_required_expr(spread.argument().ok(), range);
+        let argument = self
+          .with_capture_boundary(|this| this.lower_required_expr(spread.argument().ok(), range));
         self.push_expr(Expr::Spread(argument), range)
       },
       AnyTogiExpression::TogiCastExpression(cast) => match cast.argument().ok() {
@@ -3166,16 +3319,114 @@ impl BodyBuilder {
 
   /// Lowers a pipe. `x |> f(a, _)`: the piped value takes the hole
   /// (ticket 03), emitted as the plain call `f(a, x)` with no closure.
+  /// `x |> match { … }`: the left side becomes the match subject
+  /// (ADR-0008). `x |> _.field`: a `_` in the right side lifts that pipe
+  /// segment to `$capture => …`, applied to the left side as any pipe.
   fn lower_pipe(&mut self, pipe: &togi_syntax::TogiPipeExpression, range: TextRange) -> ExprId {
     let left = self.lower_required_expr(pipe.left().ok(), range);
-    if let Ok(AnyTogiExpression::TogiCallExpression(call)) = pipe.right()
-      && call_hole_count(&call) > 0
-    {
-      self.lower_call(&call, range, Some(left))
-    } else {
-      let right = self.lower_required_expr(pipe.right().ok(), range);
-      self.push_expr(Expr::Pipe { left, right }, range)
+    match pipe.right().ok() {
+      Some(AnyTogiExpression::TogiMatchExpression(match_expr))
+        if match_expr.subject().is_none() =>
+        self.lower_match_arms(&match_expr, left, range),
+      Some(AnyTogiExpression::TogiCallExpression(call)) if call_hole_count(&call) > 0 =>
+        self.lower_call(&call, range, Some(left)),
+      Some(right) => {
+        let (value, holes) = self.with_capture_frame(|this| this.lower_expr(&right));
+        let right_id = if holes.is_empty() {
+          value
+        } else {
+          let hole_range = holes[0];
+          self.check_capture_holes(&holes);
+          self.wrap_capture(value, right.range(), hole_range)
+        };
+        self.push_expr(
+          Expr::Pipe {
+            left,
+            right: right_id,
+          },
+          range,
+        )
+      },
+      None => {
+        let right = self.unsupported_expr("bogus expressions".to_owned(), range, true);
+        self.push_expr(Expr::Pipe { left, right }, range)
+      },
     }
+  }
+
+  /// Lowers `f >> g` (ADR-0008) to the closure `$x => g(f($x))`: two
+  /// ordinary calls inside a synthetic closure, so type inference,
+  /// effect evidence, constructor/method values and codegen all see the
+  /// calls they already understand. A `_` in an operand lifts that
+  /// operand to its own `$capture` closure first (never an outer lift
+  /// site's frame), so `_.text >> trim` as a call argument composes the
+  /// lifted operand with no second wrapping around the composition.
+  fn lower_compose(&mut self, compose: &TogiComposeExpression, range: TextRange) -> ExprId {
+    let left_node = compose.left().ok();
+    let right_node = compose.right().ok();
+    // Each operand is its own lift site: a `_` in an operand makes that
+    // operand the closure `$capture => <operand>` first, and only then
+    // is it composed — `_.trim() >> lower` is `(x => x.trim()) >> lower`,
+    // not a call of the string the operand produces.
+    self.capture_frames.push(Vec::new());
+    let left = self.lower_required_expr(left_node.clone(), range);
+    let left_holes = self.capture_frames.pop().unwrap_or_default();
+    let left = if left_holes.is_empty() {
+      left
+    } else {
+      let hole_range = left_holes[0];
+      self.check_capture_holes(&left_holes);
+      let operand_range = left_node.as_ref().map_or(range, AstNode::range);
+      self.wrap_capture(left, operand_range, hole_range)
+    };
+    self.capture_frames.push(Vec::new());
+    let right = self.lower_required_expr(right_node.clone(), range);
+    let right_holes = self.capture_frames.pop().unwrap_or_default();
+    let right = if right_holes.is_empty() {
+      right
+    } else {
+      let hole_range = right_holes[0];
+      self.check_capture_holes(&right_holes);
+      let operand_range = right_node.as_ref().map_or(range, AstNode::range);
+      self.wrap_capture(right, operand_range, hole_range)
+    };
+    let param_range = left_node.as_ref().map_or(range, AstNode::range);
+    let capture = self.push_expr(Expr::Name("$capture".to_owned()), param_range);
+    let inner = self.push_expr(
+      Expr::Call {
+        callee: left,
+        args: vec![CallArg::Positional(capture)],
+        type_args: Vec::new(),
+        brace_fields: false,
+      },
+      range,
+    );
+    let outer = self.push_expr(
+      Expr::Call {
+        callee: right,
+        args: vec![CallArg::Positional(inner)],
+        type_args: Vec::new(),
+        brace_fields: false,
+      },
+      range,
+    );
+    let id = self.push_expr(
+      Expr::Closure {
+        params: vec![Param {
+          name: "$capture".to_owned(),
+          mutable: false,
+          ty: None,
+          pattern: None,
+          pattern_text: None,
+        }],
+        return_type: None,
+        effects: None,
+        body: outer,
+      },
+      range,
+    );
+    self.closure_param_ranges[id.index()] = vec![param_range];
+    id
   }
 
   /// Lowers a call, applying capture (ticket 03): with a `_` hole and
@@ -3345,6 +3596,14 @@ impl BodyBuilder {
   }
 
   fn lower_array(&mut self, array: &togi_syntax::TogiArrayExpression, range: TextRange) -> ExprId {
+    self.with_capture_boundary(|this| this.lower_array_inner(array, range))
+  }
+
+  fn lower_array_inner(
+    &mut self,
+    array: &togi_syntax::TogiArrayExpression,
+    range: TextRange,
+  ) -> ExprId {
     let list = array.elements();
     let mut elements = Vec::new();
     for element in &list {
@@ -3357,6 +3616,14 @@ impl BodyBuilder {
   }
 
   fn lower_tuple(&mut self, tuple: &togi_syntax::TogiTupleExpression, range: TextRange) -> ExprId {
+    self.with_capture_boundary(|this| this.lower_tuple_inner(tuple, range))
+  }
+
+  fn lower_tuple_inner(
+    &mut self,
+    tuple: &togi_syntax::TogiTupleExpression,
+    range: TextRange,
+  ) -> ExprId {
     let list = tuple.elements();
     let mut elements = Vec::new();
     for element in &list {
@@ -3390,11 +3657,12 @@ impl BodyBuilder {
     self.fn_depth += 1;
     let outer_loop_depth = self.loop_depth;
     self.loop_depth = 0;
-    let body = match closure.body().ok() {
-      Some(AnyTogiArmBody::TogiBlockExpression(block)) => self.lower_block_expr(&block),
-      Some(AnyTogiArmBody::AnyTogiExpression(expr)) => self.lower_expr(&expr),
-      None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
-    };
+    // A closure body is a capture boundary (ADR-0008).
+    let body = self.with_capture_boundary(|this| match closure.body().ok() {
+      Some(AnyTogiArmBody::TogiBlockExpression(block)) => this.lower_block_expr(&block),
+      Some(AnyTogiArmBody::AnyTogiExpression(expr)) => this.lower_expr(&expr),
+      None => this.unsupported_expr("bogus expressions".to_owned(), range, true),
+    });
     // Destructure pattern parameters at the top of the body: prepend to
     // a block body, or wrap an expression body in a one-statement block.
     let body = if param_lets.is_empty() {
@@ -3450,6 +3718,19 @@ impl BodyBuilder {
     let Some(segments) = path_segment_names(&path.segments()) else {
       return self.unsupported_expr("bogus expressions".to_owned(), range, true);
     };
+    // A lone `_` with a capture frame open (a call argument, a pipe
+    // segment, a composition operand) is the placeholder: it becomes
+    // `$capture` and the innermost lift site wraps it in a closure.
+    // With no frame open it stays the ordinary name `_`, unresolved as
+    // before. A whole-argument `_` never reaches here (the call lowering
+    // intercepts it), and a turbofished `_` is no placeholder.
+    if segments.as_slice() == ["_"]
+      && path.type_arguments().is_none()
+      && let Some(frame) = self.capture_frames.last_mut()
+    {
+      frame.push(range);
+      return self.push_expr(Expr::Name("$capture".to_owned()), range);
+    }
     // Neutral: a single name stays a name and a `::` path stays a path;
     // resolution classifies constructors and numeric constants.
     match segments.as_slice() {
@@ -3988,6 +4269,7 @@ const fn expr_label(expr: &AnyTogiExpression) -> &'static str {
     | AnyTogiExpression::TogiTemplateExpression(_)
     | AnyTogiExpression::TogiTupleExpression(_)
     | AnyTogiExpression::TogiCastExpression(_)
+    | AnyTogiExpression::TogiComposeExpression(_)
     | AnyTogiExpression::TogiSpreadExpression(_)
     | AnyTogiExpression::TogiUnaryExpression(_)
     | AnyTogiExpression::TogiBreakExpression(_)

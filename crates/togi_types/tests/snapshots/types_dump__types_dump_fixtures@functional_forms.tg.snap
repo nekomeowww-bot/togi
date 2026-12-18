@@ -1,0 +1,18 @@
+---
+source: crates/togi_types/tests/types_dump.rs
+description: "// Composition, pipe-into-match and `_` placeholder expressions\n// (ADR-0008): types flow through the desugared closures.\nfn inc(n: Int) -> Int = n + 1\n\nfn double(n: Int) -> Int = n * 2\n\nfn lower(text: String) -> String = text.toLowerCase()\n\nstruct Item { name: String, kind: String, price: Int }\n\nlet items = [\n  Item { name: 'pen', kind: 'summary', price: 3 },\n  Item { name: 'book', kind: 'other', price: 7 },\n]\n\nlet composed = inc >> double\n\nlet pipedCompose = 10 |> inc >> double\n\nlet names = items.map(_.name)\n\nlet summaries = items.filter(_.kind == 'summary')\n\nlet priced = items.map(_.price * 2)\n\nlet nested: Option<Option<Int>> = Some(Some(3))\n\nlet deep: Array<Result<Int, String>> = [Ok(1)]\n\nexport fn demo() -> Int = composed(10) + pipedCompose + names.length + summaries.length + priced[0] + nested.map(x => x.map(y => y).unwrapOr(0)).unwrapOr(0) + deep.length\n"
+input_file: crates/togi_types/tests/fixtures/types/functional_forms.tg
+---
+fn inc(n: Int) -> Int
+fn double(n: Int) -> Int
+fn lower(text: String) -> String
+struct Item(name: String, kind: String, price: Int)
+let items: Array<Item>
+let composed: fn(Int) -> Int
+let pipedCompose: Int
+let names: Array<String>
+let summaries: Array<Item>
+let priced: Array<Int>
+let nested: Option<Option<Int>>
+let deep: Array<Result<Int, String>>
+fn demo() -> Int

@@ -86,6 +86,10 @@ macro_rules! map_syntax_node {
           let $pattern = $crate::TogiClosureExpression::new_unchecked(node);
           $body
         },
+        $crate::TogiSyntaxKind::TOGI_COMPOSE_EXPRESSION => {
+          let $pattern = $crate::TogiComposeExpression::new_unchecked(node);
+          $body
+        },
         $crate::TogiSyntaxKind::TOGI_CONTINUE_EXPRESSION => {
           let $pattern = $crate::TogiContinueExpression::new_unchecked(node);
           $body

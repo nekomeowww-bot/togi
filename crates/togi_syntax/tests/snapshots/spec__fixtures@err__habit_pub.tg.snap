@@ -58,23 +58,23 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_pub.tg
         4: (empty)
     2: TOGI_FN_DECLARATION@54..81
       0: (empty)
-      1: EXPORT_KW@54..58 "pub" [Newline("\n")] []
-      2: FN_KW@58..68 " fn" [Skipped("("), Skipped("crate"), Skipped(")")] []
+      1: EXPORT_KW@54..66 "pub" [Newline("\n")] [Skipped("("), Skipped("crate"), Skipped(")"), Whitespace(" ")]
+      2: FN_KW@66..69 "fn" [] [Whitespace(" ")]
       3: (empty)
-      4: TOGI_NAME@68..75
-        0: IDENT@68..75 " hidden" [] []
+      4: TOGI_NAME@69..75
+        0: IDENT@69..75 "hidden" [] []
       5: (empty)
-      6: TOGI_PARAMETERS@75..77
+      6: TOGI_PARAMETERS@75..78
         0: L_PAREN@75..76 "(" [] []
         1: TOGI_PARAMETER_LIST@76..76
-        2: R_PAREN@76..77 ")" [] []
+        2: R_PAREN@76..78 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: TOGI_EXPRESSION_BODY@77..81
-        0: EQ@77..79 " =" [] []
-        1: TOGI_NUMBER_LITERAL_EXPRESSION@79..81
-          0: TOGI_NUMBER_LITERAL@79..81 " 2" [] []
-  2: EOF@81..82 "\n" [] []
+      9: TOGI_EXPRESSION_BODY@78..81
+        0: EQ@78..80 "=" [] [Whitespace(" ")]
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@80..81
+          0: TOGI_NUMBER_LITERAL@80..81 "2" [] []
+  2: EOF@81..82 "" [Newline("\n")] []
 
 ## Diagnostics
 

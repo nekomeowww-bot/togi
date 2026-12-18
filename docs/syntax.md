@@ -161,9 +161,9 @@ console.log(nameOf({ name: 'Ada' }))
 
 A call with `_` as a whole argument captures it: `f(a, _)` is a
 one-parameter closure `x => f(a, x)`, as in Gleam. At most one `_`
-per call (`togi/multiple-captures`); it is not nested inside another
-argument, not under a spread, and not in `new`. It works for plain,
-method, qualified and constructor calls, named hole included
+per call (`togi/multiple-captures`); a whole-argument hole is not
+under a spread and not in `new`. It works for plain, method,
+qualified and constructor calls, named hole included
 (`Point { x: _, y: 0 }`). The closure's parameter type is the hole's
 parameter type. The other arguments are evaluated on each call of
 the closure, not once when it is created: `add(f(), _)` calls `f`
@@ -173,6 +173,45 @@ every time the closure runs.
 fn add(a: Int, b: Int) -> Int = a + b
 let inc = add(1, _)
 console.log(inc(41))
+```
+
+A `_` inside an argument expression captures that argument instead,
+as in Scala: `users.map(_.name)` is `users.map(x => x.name)`, and
+`items.filter(_.kind == 'summary')` filters with
+`x => x.kind == 'summary'`. The `_` may be the root of a member,
+method call, index, binary or composition expression (`_.trim()`,
+`_[0]`, `_ * 2`, `10 - _`, `_.text >> trim`); it lifts the innermost
+argument (or pipe segment, below), never the outer call — contrast
+`add(1, _)`, where the whole argument lifts the call itself. At most
+one `_` per lifted closure (`_ + _` is `togi/multiple-captures`),
+and capture does not cross a block, closure or `match` boundary, nor
+nest inside a record, array or template, where `_` stays an ordinary
+unresolved name.
+
+```togi build
+let items = [
+  { name: 'pen', kind: 'summary' },
+  { name: 'book', kind: 'other' },
+]
+console.log(items.map(_.name))
+console.log(items.filter(_.kind == 'summary').map(_.name))
+console.log([1, 2, 3].map(_ * 2))
+```
+
+Two one-argument functions compose left to right with `>>`:
+`trim >> toLowerCase` is `x => toLowerCase(trim(x))`. `>>` binds
+tighter than `|>` and looser than calls and the binary operators, so
+`lines.map(trim >> toLowerCase)` and `x |> f >> g` need no
+parentheses, and a line may start with `>>` to continue a composition
+(see Newlines). A composition is an ordinary closure value: it
+carries the operands' effects and evidence, and its operands may be
+constructors and method values as well as plain functions.
+
+```togi build
+fn inc(n: Int) -> Int = n + 1
+fn double(n: Int) -> Int = n * 2
+console.log([1, 2].map(inc >> double))
+console.log(10 |> inc >> double)
 ```
 
 Generic parameters use `<T>`: the letter `T` stands for a type that
@@ -690,7 +729,7 @@ There are no semicolons. A line break ends a statement, unless:
 
 - the break is inside brackets (`( )`, `[ ]`, or `{ }`), or
 - the next line starts with a binary-only operator: `*`, `/`, `%`,
-  `==`, `!=`, `&&`, `||`, `>`, `>=`, `|>`, `.`, or `?`.
+  `==`, `!=`, `&&`, `||`, `>`, `>=`, `|>`, `>>`, `.`, or `?`.
 
 A line that starts with `<`, `+`, `-`, or `!` always starts a new
 statement. That keeps a negative literal pattern (`-1 =>`) and a
@@ -760,6 +799,25 @@ call `f(a, x)` — no closure is created.
 ```togi build
 fn sub(a: Int, b: Int) = a - b
 console.log(10 |> sub(_, 3))
+```
+
+A pipe segment may also be a `_` placeholder expression: `xs |>
+_.length` applies `x => x.length`, and the placeholder lifts only
+that segment (see Functions and closures).
+
+A pipe can feed a `match` directly: `expr |> match { ... }` passes
+the left value as the match subject, with no subject written. The
+form works across lines, like any pipe. A `match` with no subject
+anywhere else is an error.
+
+```togi build
+let label = 3
+  |> match {
+    1 => 'one'
+    _ => 'other'
+  }
+console.log(label)
+console.log(' summary ' |> _.trim())
 ```
 
 An arrow closure body extends as far as possible, pipes included:
@@ -1558,6 +1616,9 @@ the form (usually with a diagnostic that shows the togi form).
 | `match` arms on one line (commas) or many lines, a body starting on the line after `=>`, `return`/`break`/`continue` as arm bodies; patterns: literals, bindings, punning, `field: name`, single-field positional, `..` rest, record, tuple, array with `..rest`, or-patterns, ranges `a..b` / `a..=b`, guards, type tests (`String(s)`), `Number::NaN` | Compiles |
 | Loops: `for x in xs`, `for i in 0..n`, `for i in 1..=n`, `while`, `while let`, `break`, `continue` (also as arm bodies inside a loop) | Compiles |
 | Pipes (`x |> f(a)` is `f(x, a)`; an arrow closure body extends as far as possible, pipes included), member access, indexing, calls, `new` for extern classes (`new` on a togi constructor is an error) | Compiles |
+| Pipe into `match` (`expr \|> match { ... }` passes the left value as the subject); a subjectless `match` anywhere else is an error | Compiles |
+| Composition (`f >> g` is `x => g(f(x))`, binding tighter than `\|>`; a line may start with `>>`) | Compiles |
+| `_` capture: a whole-argument hole lifts the call (`add(1, _)`; a pipe fills it directly, `x \|> add(1, _)`), and a `_` inside an argument or pipe segment lifts that segment (`_.name`, `_.trim()`, `_ * 2`, `_.text >> trim`); at most one per lifted closure (`togi/multiple-captures`); no capture across a block, closure or `match` boundary, under a spread, or in `new` | Compiles |
 | `struct`, `enum`, `type` declarations; construction (braces for named fields (multi-field and single named), punning a bare field-named argument, parentheses positional for a single unnamed field, a leading spread updating a multi-field struct, an unnamed single variant field stored under `value`, constructor as a value, qualified `Shape::Circle { ... }`; a bare variant named like a JS global is the global in value position) | Compiles |
 | `panic(message)` / `unreachable()` (inline `throw new Error(…)`; `return`/`break`/`continue` as `Never` expressions in arm and `= expr` bodies) | Compiles |
 | `Option` / `Result` construction and matching (`Some`, `None`, `Ok`, `Err`) | Compiles |

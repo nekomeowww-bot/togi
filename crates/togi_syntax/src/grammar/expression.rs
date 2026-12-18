@@ -56,7 +56,8 @@ use crate::{
 
 /// Tokens that continue the expression on the previous line (ADR-0008). `<`,
 /// `-`, `+` and `!` are left out on purpose: a line starting with them always
-/// starts a new statement.
+/// starts a new statement. `>>` composition needs no entry of its own: a line
+/// starting with `>>` starts with `>`, which is already here.
 const CONTINUATION: TokenSet<TogiSyntaxKind> = token_set![
   T![*],
   T![**],
@@ -211,20 +212,37 @@ pub fn parse_expression(p: &mut TogiParser) -> ParsedSyntax {
 }
 
 /// Binding power and node kind of an infix operator, lowest first.
+/// Composition `>>` (power 2) binds tighter than the pipe (1) and looser
+/// than every binary operator, so `x |> f >> g` and `f >> g |> h` need no
+/// parentheses (ADR-0008). It is not in this table: its token is two
+/// adjacent `>`s (see [`at_compose`]), never one `>>` token from the lexer.
 const fn infix(kind: TogiSyntaxKind) -> Option<(u8, TogiSyntaxKind)> {
   let found = match kind {
     T![|>] => (1, TOGI_PIPE_EXPRESSION),
-    T![..] | T![..=] => (2, TOGI_RANGE_EXPRESSION),
-    T![||] => (3, TOGI_BINARY_EXPRESSION),
-    T![&&] => (4, TOGI_BINARY_EXPRESSION),
-    T![==] | T![!=] => (5, TOGI_BINARY_EXPRESSION),
-    T![<] | T![>] | T![<=] | T![>=] => (6, TOGI_BINARY_EXPRESSION),
-    T![+] | T![-] => (7, TOGI_BINARY_EXPRESSION),
-    T![*] | T![/] | T![%] => (8, TOGI_BINARY_EXPRESSION),
-    T![**] => (9, TOGI_BINARY_EXPRESSION),
+    T![..] | T![..=] => (3, TOGI_RANGE_EXPRESSION),
+    T![||] => (4, TOGI_BINARY_EXPRESSION),
+    T![&&] => (5, TOGI_BINARY_EXPRESSION),
+    T![==] | T![!=] => (6, TOGI_BINARY_EXPRESSION),
+    T![<] | T![>] | T![<=] | T![>=] => (7, TOGI_BINARY_EXPRESSION),
+    T![+] | T![-] => (8, TOGI_BINARY_EXPRESSION),
+    T![*] | T![/] | T![%] => (9, TOGI_BINARY_EXPRESSION),
+    T![**] => (10, TOGI_BINARY_EXPRESSION),
     _ => return None,
   };
   Some(found)
+}
+
+/// Binding power of `>>` composition (see [`infix`]).
+const COMPOSE_POWER: u8 = 2;
+
+/// Whether the cursor is the `>>` composition operator (ADR-0008): two
+/// `>` tokens with nothing between them. The lexer deliberately never
+/// emits `>>` as one token, so the closing angles of
+/// `Option<Option<Int>>` in type position stay two `>`s; only here, in
+/// expression position, do adjacent `>` `>` combine. A spaced `> >` is
+/// two comparisons (and then a missing operand), as written.
+fn at_compose(p: &mut TogiParser) -> bool {
+  p.at(T![>]) && p.lookahead(1) == T![>] && adjacent_byte(p, p.cur_range(), b'>')
 }
 
 /// Parses operands joined by operators that bind at least as tightly as
@@ -238,7 +256,7 @@ fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
   };
   while !at_expression_end(p) && !at_type_argument_close(p) {
     if matches!(p.cur(), T![===] | T![!==]) {
-      if min_power > 5 {
+      if min_power > 6 {
         break;
       }
       let strict_range = p.cur_range();
@@ -249,7 +267,7 @@ fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
       };
       let m = left.precede(p);
       p.bump_remap(remap);
-      parse_binary(p, 6).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+      parse_binary(p, 7).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
       left = m.complete(p, TOGI_BINARY_EXPRESSION);
       p.error(
         p.err_builder(format!("`{spelling}` is not togi syntax"), strict_range)
@@ -264,6 +282,35 @@ fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
           replacement: replacement.to_owned(),
         }],
       });
+      continue;
+    }
+    // `f >> g`: two adjacent `>`s (see `at_compose`). The first `>` becomes
+    // the node's single `>>` token; the second rides along as skipped
+    // trivia on the right operand's first token, exactly as a `;` does,
+    // so the composed node keeps its three slots.
+    if at_compose(p) {
+      if COMPOSE_POWER < min_power {
+        break;
+      }
+      let m = left.precede(p);
+      p.bump_remap(T![>>]);
+      p.parse_as_skipped_trivia_tokens(|p| p.bump(T![>]));
+      parse_binary(p, COMPOSE_POWER + 1)
+        .or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+      left = m.complete(p, TOGI_COMPOSE_EXPRESSION);
+      continue;
+    }
+    // `expr |> match { … }` (ADR-0008): the subjectless match parses only
+    // here, on the right of a pipe (a newline before `|>` or between
+    // `|>` and `match` is already past: continuation put us here).
+    if p.at(T![|>]) && p.lookahead(1) == T![match] && p.lookahead(2) == T!['{'] {
+      if 1 < min_power {
+        break;
+      }
+      let m = left.precede(p);
+      p.bump(T![|>]);
+      parse_match_expression(p, true);
+      left = m.complete(p, TOGI_PIPE_EXPRESSION);
       continue;
     }
     let Some((power, node)) = infix(p.cur()) else {
@@ -842,7 +889,7 @@ fn parse_primary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
     T![unsafe] => parse_unsafe_expression(p),
     T![<] if is_jsx_start(p) => parse_jsx_tag(p, true),
     T![if] => parse_if_expression(p),
-    T![match] => parse_match_expression(p),
+    T![match] => parse_match_expression(p, false),
     T![handle] => parse_handle_expression(p),
     ERROR_TOKEN => {
       // `@` is silent in the lexer so the attribute habit is the only
@@ -2199,13 +2246,29 @@ fn parse_if_condition_inner(p: &mut TogiParser) {
 /// braces line breaks are significant again, whatever the context outside
 /// is, so that arms stay separated by newlines (and a `-1` arm is not glued
 /// to the body before it).
-fn parse_match_expression(p: &mut TogiParser) -> CompletedMarker {
+fn parse_match_expression(p: &mut TogiParser, subjectless_ok: bool) -> CompletedMarker {
   let m = p.start();
+  let match_range = p.cur_range();
   p.bump(T![match]);
-  // A bare struct literal subject would clash with the arms block.
-  p.with_struct_literals_banned(true, |p| {
-    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
-  });
+  if p.at(T!['{']) {
+    // No subject: only the `expr |> match { … }` form (ADR-0008) allows
+    // it, and the caller (`parse_binary`, at a `|>`) is the only place
+    // that passes `subjectless_ok`. The arms still parse either way.
+    if !subjectless_ok {
+      p.error(
+        p.err_builder("a `match` needs a subject", match_range)
+          .with_hint(
+            "write the subject first: `match value { … }`, or pipe into \
+             the match: `value |> match { … }`",
+          ),
+      );
+    }
+  } else {
+    // A bare struct literal subject would clash with the arms block.
+    p.with_struct_literals_banned(true, |p| {
+      parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    });
+  }
   let mut open_range = None;
   if p.at(T!['{']) {
     open_range = Some(p.cur_range());

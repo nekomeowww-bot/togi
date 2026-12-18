@@ -1,0 +1,4 @@
+// A subjectless `match` is only legal on the right of `|>`.
+let x = match {
+  _ => 1
+}
