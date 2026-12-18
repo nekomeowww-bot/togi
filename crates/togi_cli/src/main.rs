@@ -26,8 +26,9 @@ enum Command {
     file: PathBuf,
   },
   /// Compile a `.tg` file (or a package directory: every `.tg` file under
-  /// `src/`, mirrored into `dist/`) to JavaScript. Diagnostics go to
-  /// stderr; the exit code is 1 when there are any (nothing is written,
+  /// `src/`, mirrored into `dist/`) to JavaScript and TypeScript
+  /// declarations (`.d.ts`, written alongside each `.js`). Diagnostics go
+  /// to stderr; the exit code is 1 when there are any (nothing is written,
   /// and stale outputs from an earlier build are removed), 2 on usage or
   /// I/O errors.
   Build {
@@ -331,6 +332,7 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>) -> ExitCode {
       for stale in [
         out_root.join(rel_path.with_extension("js")),
         out_root.join(rel_path.with_extension("js.map")),
+        out_root.join(rel_path.with_extension("d.ts")),
       ] {
         if let Err(error) = remove_stale_output(&stale) {
           eprintln!(
@@ -361,6 +363,18 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>) -> ExitCode {
     let map_path = out_root.join(rel_path.with_extension("js.map"));
     if let Err(error) = write_output(&map_path, &source_map) {
       eprintln!("error: cannot write {}: {error}", map_path.display());
+      return ExitCode::from(2);
+    }
+    let Some(declarations) = togi_dts::emit_dts(&db, package, *file) else {
+      eprintln!(
+        "error: internal error: declaration emission produced nothing for {}",
+        disk.rel
+      );
+      return ExitCode::from(2);
+    };
+    let dts_path = out_root.join(rel_path.with_extension("d.ts"));
+    if let Err(error) = write_output(&dts_path, &declarations) {
+      eprintln!("error: cannot write {}: {error}", dts_path.display());
       return ExitCode::from(2);
     }
   }
@@ -545,12 +559,13 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
     .unwrap_or("main");
   let js_path = out_dir.join(format!("{stem}.js"));
   let map_path = out_dir.join(format!("{stem}.js.map"));
+  let dts_path = out_dir.join(format!("{stem}.d.ts"));
   // Nothing is written while any diagnostic exists; the stale outputs of
   // an earlier build are deleted instead.
   if report_diagnostics(&db, package, &sorted_files, &sorted_ids)
     || report_effect_diagnostics(&db, package, &sorted_files, &sorted_ids)
   {
-    for stale in [&js_path, &map_path] {
+    for stale in [&js_path, &map_path, &dts_path] {
       if let Err(error) = remove_stale_output(stale) {
         eprintln!(
           "error: cannot remove stale output {}: {error}",
@@ -574,6 +589,14 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
     && let Err(error) = write_output(&map_path, &source_map)
   {
     eprintln!("error: cannot write {}: {error}", map_path.display());
+    return ExitCode::from(2);
+  }
+  let Some(declarations) = togi_dts::emit_dts(&db, package, entry_id) else {
+    eprintln!("error: internal error: declaration emission produced nothing for {entry_rel}");
+    return ExitCode::from(2);
+  };
+  if let Err(error) = write_output(&dts_path, &declarations) {
+    eprintln!("error: cannot write {}: {error}", dts_path.display());
     return ExitCode::from(2);
   }
   ExitCode::SUCCESS

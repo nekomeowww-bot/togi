@@ -2,9 +2,10 @@
 
 togi compiles `.tg` and `.tgx` files to JavaScript (JS). A TypeScript
 declaration file (`.d.ts`) is a file that gives TypeScript the types of
-a JS file; `.d.ts` output is planned (ADR-0001) but is not emitted yet,
-so a build today writes only `.js` and `.js.map` files. A `.tg` file is
-a module: one file, one unit of code that other files can import from.
+a JS file; `togi build` writes one alongside each `.js` file (as
+`<stem>.d.ts`), so TypeScript users consume the result without knowing
+togi exists (ADR-0001). A `.tg` file is a module: one file, one unit of
+code that other files can import from.
 
 This page is for a TypeScript or Rust programmer who meets togi for the
 first time. Each code block shows one form.
@@ -787,10 +788,8 @@ console.log(total)
 
 Comments: `//` to the end of the line, and `/* ... */` for a block.
 A documentation comment is `/** ... */` (TSDoc). Documentation
-comments will pass through into the emitted `.d.ts` declaration
-file once `.d.ts` output exists (ADR-0010, ADR-0001). Today a build
-emits only `.js` and `.js.map`, with no `.d.ts` file, so they do
-not appear in the output yet.
+comments pass through unchanged into the emitted `.d.ts` declaration
+file (ADR-0010, ADR-0001), so TypeScript users see them on hover.
 
 ```togi build
 // A greeting.
@@ -880,8 +879,8 @@ return value. Types and values are separate namespaces.
 its own. It compiles to a plain JS object with no tag. A one-field
 struct is a newtype: the value itself at runtime. A branded type
 keeps that value distinct, in types only, from the plain underlying
-type; ADR-0021 plans a branded type in the `.d.ts` file, but
-`.d.ts` output is not emitted yet (see the table at the end).
+type: `struct UserId(String)` is `string & { readonly __togi_brand:
+'UserId' }` in the emitted `.d.ts` (ADR-0021).
 
 `enum` declares a nominal algebraic data type: a type with named
 variants. A variant without data is its name as a string at
@@ -1512,9 +1511,9 @@ handlers object in scope, and `handle` builds the object —
 extending the one in scope — and runs its expression with it.
 Two different effects with the same name in one row are
 `togi/effect-name-clash`, because the object is keyed by name.
-Methods and local `fn`s follow the same rule. No `.d.ts` file
-is emitted yet; when one is, this parameter will be declared as
-`handlers: { Log: { log(message: string): void } }`.
+Methods and local `fn`s follow the same rule. The emitted `.d.ts`
+declares this parameter as `handlers: { Log: Log }`, where the
+effect itself is declared as an interface (`interface Log { log(message: string): void }`).
 
 A closure captures the handlers in scope where it is created,
 so a closure handed to JavaScript keeps them when JavaScript
@@ -1664,7 +1663,7 @@ the form (usually with a diagnostic that shows the togi form).
 | `Option` / `Result` construction and matching (`Some`, `None`, `Ok`, `Err`) | Compiles |
 | `Option` / `Result` methods (`.unwrapOr`, `.unwrapOrElse`, `.unwrap`, `.expect`, `.map`, `.mapErr`, `.andThen`, `.orElse`, `.isSome`, `.isNone`, `.isOk`, `.isErr`, `.ok`, `.err`, `.okOr`) | Compiles — each call is emitted inline (temporaries and conditionals, no helpers, ADR-0014); `expect`/`unwrap` panic with `throw new Error(...)` |
 | Value semantics / copying (ADR-0006: mutating `a` after `let b = a` never changes `b`) | Not implemented yet — records and arrays alias (two names, one JS object); `mut` controls rebinding only (see Bindings) |
-| `.d.ts` output (TypeScript declaration files, ADR-0001) | Not implemented yet — `togi build` writes `.js` and `.js.map` only, for a single file and for a package |
+| `.d.ts` output (TypeScript declaration files, ADR-0001) | Compiles — `togi build` writes `<stem>.d.ts` alongside each `.js` (and `.js.map`), for a single file and for a package; a failed build removes the stale `.d.ts` too. Types map as `Number`/`Int` → `number`, `Option<T>` → `T \| undefined`, `Result<T, E>` → `{ readonly ok: true; readonly value: T } \| { readonly ok: false; readonly error: E }`, a one-field `struct` → a branded type, an `enum` → a discriminated union, `Async` → `Promise<…>`, handled effects → a trailing `handlers` parameter; `Extern` becomes `unknown` (never `any`) |
 | Postfix `.try`, `.await`, and `?` inside a function; chains such as `fetch(...).await.try?` | Compiles |
 | Relative imports with `.tg` / `.tgx` / `.js` (in a package), package imports (`'react'`, `'node:fs/promises'`), namespace/default/side-effect imports, `export` declarations, `export default`, re-exports in a package | Compiles |
 | `#[tag('kind')]` on an enum; `unsafe { ... }` and `as` inside it; `//`, `/* ... */`, `/** ... */` comments | Compiles |
@@ -1694,8 +1693,7 @@ is the deliberate interim hole ADR-0019 closes: until then,
 togi's own types (see `match` and patterns); a `match` over an
 `Extern` or `Unknown` subject still needs a catch-all `_` arm and
 keeps a runtime throw behind it. Third,
-records and arrays alias instead of copying, and no `.d.ts` file
-is emitted yet (see the two rows above).
+records and arrays alias instead of copying (see the rows above).
 
 ## Naming
 

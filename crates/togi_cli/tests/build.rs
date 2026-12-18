@@ -153,7 +153,7 @@ fn build_directory_output_is_deterministic() {
     outputs[0], outputs[1],
     "output bytes must not depend on the directory"
   );
-  assert_eq!(outputs[0].len(), 6, "three modules, js + map each");
+  assert_eq!(outputs[0].len(), 9, "three modules, js + map + d.ts each");
 }
 
 /// One `togi build` run as a snapshot: exit code, stdout, stderr and
@@ -219,7 +219,11 @@ fn failed_single_file_build_removes_stale_output() {
   write(&dir, "main.tg", "console.log('ok')\n");
   let (status, _stdout, stderr) = run(&dir, "main.tg");
   assert_eq!(status, 0, "first build must succeed: {stderr}");
-  assert!(dir.join("main.js").is_file() && dir.join("main.js.map").is_file());
+  assert!(
+    dir.join("main.js").is_file()
+      && dir.join("main.js.map").is_file()
+      && dir.join("main.d.ts").is_file()
+  );
 
   write(&dir, "main.tg", "console.log(nope)\n");
   let (status, _stdout, stderr) = run(&dir, "main.tg");
@@ -233,8 +237,10 @@ fn failed_single_file_build_removes_stale_output() {
     "stderr must say the stale output was removed, got:\n{stderr}"
   );
   assert!(
-    !dir.join("main.js").exists() && !dir.join("main.js.map").exists(),
-    "stale .js/.js.map must be deleted by the failed build"
+    !dir.join("main.js").exists()
+      && !dir.join("main.js.map").exists()
+      && !dir.join("main.d.ts").exists(),
+    "stale .js/.js.map/.d.ts must be deleted by the failed build"
   );
 }
 
@@ -258,7 +264,14 @@ fn failed_package_build_removes_stale_output() {
     stderr.contains("removed stale output"),
     "stderr must say the stale output was removed, got:\n{stderr}"
   );
-  for stale in ["main.js", "main.js.map", "math.js", "math.js.map"] {
+  for stale in [
+    "main.js",
+    "main.js.map",
+    "main.d.ts",
+    "math.js",
+    "math.js.map",
+    "math.d.ts",
+  ] {
     assert!(
       !dir.join("dist").join(stale).exists(),
       "stale dist/{stale} must be deleted by the failed build"
@@ -282,5 +295,106 @@ fn build_single_file_resolves_imports() {
   assert!(
     dir.join("main.js.map").is_file(),
     "the source map is written too"
+  );
+  assert!(
+    dir.join("main.d.ts").is_file(),
+    "the declarations are written too"
+  );
+}
+
+/// Locates a TypeScript compiler: `$TOGI_TEST_TSC`, `tsc` on `PATH`, or
+/// the workspace's installed `node_modules/.bin/tsc`. `None` skips the
+/// strict-check test below (the toolchain is not installed here).
+fn find_tsc() -> Option<PathBuf> {
+  if let Ok(tsc) = env::var("TOGI_TEST_TSC")
+    && !tsc.is_empty()
+  {
+    return Some(PathBuf::from(tsc));
+  }
+  let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+  for candidate in [
+    workspace.join("node_modules/.bin/tsc"),
+    workspace.join("node_modules/typescript/bin/tsc"),
+  ] {
+    if candidate.is_file() {
+      return Some(candidate);
+    }
+  }
+  // `tsc` on PATH: probe through the shell's command lookup portably
+  // enough for a test (a missing compiler just skips).
+  let probe = Command::new("tsc").arg("--version").output();
+  match probe {
+    Ok(output) if output.status.success() => Some(PathBuf::from("tsc")),
+    _ => None,
+  }
+}
+
+#[test]
+fn build_emits_strict_clean_dts() {
+  let dir = root("dts-tsc");
+  write(
+    &dir,
+    "src/shapes.tg",
+    "export struct Point<T> { x: T, y: T }\n\
+     export struct UserId(String)\n\
+     export enum Shape { Circle(Number), Empty }\n\
+     export effect Log { fn log(message: String) -> () }\n\
+     export fn area(shape: Shape) -> Number = match shape { Circle(r) => r, Empty => 0 }\n\
+     export fn greet(name: String) -> String with Log {\n\
+       log('hi {name}')\n\
+       'hi {name}'\n\
+     }\n\
+     export fn opt(x: Option<Int>) -> Result<Int, String> = match x { Some(v) => Ok(v), None => Err('none') }\n",
+  );
+  write(
+    &dir,
+    "src/main.tg",
+    "import { opt } from './shapes.tg'\n\
+     export { Point } from './shapes.tg'\n\
+     console.log(opt(Some(1)))\n",
+  );
+
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "build failed: {stderr}");
+  let dts = fs::read_to_string(dir.join("dist/shapes.d.ts")).unwrap();
+  assert!(!dts.contains("any"), "no `any` may appear:\n{dts}");
+  assert!(!dts.contains(".tg"), "no .tg specifier may remain:\n{dts}");
+
+  let Some(tsc) = find_tsc() else {
+    eprintln!("skipping strict tsc check: no TypeScript compiler found");
+    return;
+  };
+  write(
+    &dir,
+    "consumer.ts",
+    "import { area, greet, opt } from './dist/shapes.js'\n\
+     import type { Point, Shape, UserId } from './dist/shapes.js'\n\
+     const p: Point<number> = { x: 1, y: 2 }\n\
+     const shape: Shape = { type: 'Circle', value: 3 }\n\
+     const id = 'u-1' as UserId\n\
+     const n: number = area(shape)\n\
+     const s: string = greet('Ada', { Log: { log(message: string) { void message } } })\n\
+     const r = opt(1)\n\
+     if (r.ok) { const v: number = r.value; void v }\n\
+     void p; void id; void n; void s\n",
+  );
+  let output = Command::new(&tsc)
+    .args([
+      "--noEmit",
+      "--strict",
+      "--target",
+      "ES2022",
+      "--module",
+      "NodeNext",
+      "--moduleResolution",
+      "NodeNext",
+    ])
+    .arg(dir.join("consumer.ts"))
+    .output()
+    .unwrap();
+  assert!(
+    output.status.success(),
+    "tsc must accept the emitted declarations:\n{}",
+    String::from_utf8_lossy(&output.stderr)
   );
 }

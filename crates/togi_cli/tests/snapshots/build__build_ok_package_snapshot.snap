@@ -9,6 +9,9 @@ exit code: 0
 --- stderr ---
 
 --- files written ---
+## main.d.ts
+export {};
+
 ## main.js
 import { add } from './math.js';
 console.log(add(20, 22));
@@ -16,6 +19,9 @@ console.log(add(20, 22));
 
 ## main.js.map
 <source map>
+
+## math.d.ts
+export function add(a: number, b: number): number;
 
 ## math.js
 export function add(a, b) {
