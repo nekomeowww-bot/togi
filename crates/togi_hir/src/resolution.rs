@@ -2679,6 +2679,14 @@ impl Resolver<'_> {
       self.record_expr(id, ResolvedExpr::Operation(target));
     } else if let Some(target) = self.method_target(segments) {
       self.record_expr(id, ResolvedExpr::Method(target));
+    } else if segments.len() == 2
+      && segments[1] == "new"
+      && (segments[0] == "Map" || segments[0] == "Set")
+    {
+      // The built-in associated constructors `Map::new()` /
+      // `Set::new()` (a user-defined `Map::new` method, found above,
+      // still wins).
+      self.record_expr(id, ResolvedExpr::BuiltinNew(segments[0].clone()));
     } else if !segments
       .first()
       .is_some_and(|first| self.env.failed_import_locals.contains(first))
@@ -3837,6 +3845,10 @@ impl Resolver<'_> {
           .is_some_and(|first| self.env.failed_import_locals.contains(first))
           && (self.path_ctor_target(segments).is_some()
             || self.operation_target(segments).is_some()
+            || matches!(
+              segments.as_slice(),
+              [first, second] if second == "new" && (first == "Map" || first == "Set")
+            )
             || segments
               .first()
               .is_some_and(|first| self.namespace_target(first).is_some())),

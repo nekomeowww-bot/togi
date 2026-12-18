@@ -1367,8 +1367,9 @@ pub enum Expr {
     /// The receiving expression (usually a call).
     right: ExprId,
   },
-  /// `start..end` / `start..=end`. Only `for` loops lower ranges (to a
-  /// counting loop); a range anywhere else is unsupported at lowering time.
+  /// `start..end` / `start..=end`. In a `for` iterable a range lowers
+  /// to [`ForIterable::Range`] (a counting loop); anywhere else it is
+  /// a value of type `Array<Int>`.
   Range {
     /// The inclusive start bound.
     start: ExprId,
@@ -1563,6 +1564,13 @@ pub enum ResolvedExpr {
   Never(
     /// Which built-in.
     NeverKind,
+  ),
+  /// `Map::new()` / `Set::new()`: the built-in associated constructor
+  /// of a native JavaScript collection (emits `new Map()` /
+  /// `new Set()`). The payload is the JavaScript global's name.
+  BuiltinNew(
+    /// `Map` or `Set`.
+    String,
   ),
   /// The expression names this effect operation (bare `log(…)` or
   /// qualified `Log::log(…)`).

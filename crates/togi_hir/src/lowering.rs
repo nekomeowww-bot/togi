@@ -3259,16 +3259,12 @@ impl BodyBuilder {
     }
   }
 
-  /// Ranges (unsupported as values, lowered for `for` iterables elsewhere),
-  /// spreads and `as` casts in `unsafe` (the value
+  /// Ranges as values (`(0..5).map(…)`; `for` iterables lower ranges
+  /// elsewhere), spreads and `as` casts in `unsafe` (the value
   /// itself, ADR-0004/0008).
   fn lower_special_expr(&mut self, expr: &AnyTogiExpression, range: TextRange) -> ExprId {
     match expr {
       AnyTogiExpression::TogiRangeExpression(range_expr) => {
-        self.diagnostics.push(Diagnostic::unsupported(
-          "not supported yet: range expressions outside for loops",
-          range,
-        ));
         let start = self.lower_required_expr(range_expr.start().ok(), range);
         let end = self.lower_required_expr(range_expr.end().ok(), range);
         let inclusive = range_expr

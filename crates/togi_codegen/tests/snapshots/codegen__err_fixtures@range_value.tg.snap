@@ -1,13 +1,13 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "let r = 0..3\nconsole.log(r)\n"
+description: "let r = 'a'..3\nconsole.log(r)\n"
 input_file: crates/togi_codegen/tests/fixtures/err/range_value.tg
 ---
 range_value.tg:1:9 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi/unsupported: not supported yet: range expressions outside for loops
+  × togi/int-expected: expected Int, found String
   
-  > 1 │ let r = 0..3
-      │         ^^^^
+  > 1 │ let r = 'a'..3
+      │         ^^^
     2 │ console.log(r)
     3 │

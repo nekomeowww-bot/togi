@@ -9826,6 +9826,19 @@ impl<'a> Emitter<'a> {
       sink.push(self.throw_statement(span, kind, argument));
       return self.undefined_expr(span);
     }
+    // `Map::new(…)` / `Set::new(…)`: construct the native collection
+    // directly (when a user-defined `Map::new` exists, resolution
+    // classified it as a method instead and it never reaches here).
+    if let Some(ResolvedExpr::BuiltinNew(name)) = self.expr_resolved.get(&callee.0).cloned() {
+      let arguments = self.lower_call_args(body, map, args, sink, None);
+      return Expression::new_new_expression(
+        span,
+        self.ident_expr(span, &name),
+        None,
+        arguments,
+        &self.builder,
+      );
+    }
     if let Some(target) = self.ctor_of_expr(callee).cloned() {
       self.lower_construct(
         ConstructParts {
@@ -10014,6 +10027,74 @@ impl<'a> Emitter<'a> {
     }
   }
 
+  /// A range as a value (`0..5`, `1..=4`): the inline array-building
+  /// expression `Array.from({ length: Math.max(0, end - start) },
+  /// (_, i) => start + i)` (with `+ 1` in the length when inclusive)
+  /// — pure JavaScript, no runtime helper, so `.map`/`.filter`/`|>`
+  /// chain straight off it. The arrow's parameters are fresh
+  /// temporaries so a user binding named `i` in `start` is never
+  /// shadowed by them.
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "span plus bounds and the lowering context, like the other lower_* helpers"
+  )]
+  fn lower_range_value(
+    &mut self,
+    span: Span,
+    start: ExprId,
+    end: ExprId,
+    inclusive: bool,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let start_expr = self.lower_expr(body, map, start, sink);
+    let end_expr = self.lower_expr(body, map, end, sink);
+    let mut length = Expression::new_binary_expression(
+      span,
+      end_expr,
+      BinaryOperator::Subtraction,
+      start_expr,
+      &self.builder,
+    );
+    if inclusive {
+      length = Expression::new_binary_expression(
+        span,
+        length,
+        BinaryOperator::Addition,
+        self.lower_number(span, "1"),
+        &self.builder,
+      );
+    }
+    let max_callee = self.member_expr(span, self.ident_expr(span, "Math"), "max");
+    let max_call = self.call_expr(span, max_callee, vec![self.lower_number(span, "0"), length]);
+    let mut properties = ArenaVec::new_in(&self.builder);
+    properties.push(self.field_property(span, "length", max_call));
+    let length_object = Expression::new_object_expression(span, properties, &self.builder);
+    let element_start = self.lower_expr(body, map, start, sink);
+    let unused = self.fresh_temp();
+    let index = self.fresh_temp();
+    let formal = self.formal_params(&[unused, index.clone()], &[], span);
+    let element = Expression::new_binary_expression(
+      span,
+      element_start,
+      BinaryOperator::Addition,
+      self.ident_expr(span, &index),
+      &self.builder,
+    );
+    let arrow = Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      formal,
+      None,
+      ArrowFunctionBody::from(element),
+      &self.builder,
+    );
+    let from_callee = self.member_expr(span, self.ident_expr(span, "Array"), "from");
+    self.call_expr(span, from_callee, vec![length_object, arrow])
+  }
+
   #[allow(
     clippy::too_many_lines,
     reason = "one arm per expression kind lowering into the sink"
@@ -10046,6 +10127,26 @@ impl<'a> Emitter<'a> {
         // A qualified operation (`Log::log`): the handler function
         // in the evidence object.
         Some(ResolvedExpr::Operation(target)) => self.operation_expr(span, id, &target),
+        // `Map::new` / `Set::new` as a value: `() => new Map()`.
+        Some(ResolvedExpr::BuiltinNew(name)) => {
+          let new_expr = Expression::new_new_expression(
+            span,
+            self.ident_expr(span, &name),
+            None,
+            ArenaVec::new_in(&self.builder),
+            &self.builder,
+          );
+          let formal = self.formal_params(&[], &[], span);
+          Expression::new_arrow_function_expression(
+            span,
+            false,
+            None,
+            formal,
+            None,
+            ArrowFunctionBody::from(new_expr),
+            &self.builder,
+          )
+        },
         // Unclassified paths (and `Never`, which never applies to a `::`
         // path) carry a diagnostic; emission never runs.
         Some(ResolvedExpr::Never(_)) | None => Expression::new_null_literal(span, &self.builder),
@@ -10161,10 +10262,15 @@ impl<'a> Emitter<'a> {
         self.pop_scope();
         self.ident_expr(span, &temp)
       },
-      // Ranges outside `for` carry a lowering diagnostic, so emission
-      // never reaches them; keep totality with `null` either way.
-      Expr::Range { .. } | Expr::Unsupported { .. } =>
-        Expression::new_null_literal(span, &self.builder),
+      // A range as a value builds its array inline (see
+      // `lower_range_value`); `for` ranges lower to counting loops
+      // elsewhere and never reach expression emission.
+      Expr::Range {
+        start,
+        end,
+        inclusive,
+      } => self.lower_range_value(span, start, end, inclusive, body, map, sink),
+      Expr::Unsupported { .. } => Expression::new_null_literal(span, &self.builder),
     }
   }
 

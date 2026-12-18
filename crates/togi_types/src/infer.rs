@@ -4381,6 +4381,20 @@ impl<'a> Checker<'a> {
     if let Some(ResolvedExpr::Number(_)) = self.resolved_exprs.get(&id) {
       return (Type::number(), false);
     }
+    // `Map::new` / `Set::new` as a value: a nullary constructor of
+    // the native collection, its type arguments still to be pinned.
+    if let Some(ResolvedExpr::BuiltinNew(name)) = self.resolved_exprs.get(&id).cloned()
+      && !matches!(expr, Expr::Call { .. })
+    {
+      let result = if name == "Map" {
+        let key = self.fresh();
+        let value = self.fresh();
+        Type::map(key, value)
+      } else {
+        Type::set(self.fresh())
+      };
+      return (Type::function(Vec::new(), result), false);
+    }
     if let Some(result) = self.infer_simple(expr, expected) {
       return result;
     }
@@ -4406,7 +4420,7 @@ impl<'a> Checker<'a> {
         let result = self.infer_pipe(id, *left, *right, expected);
         (result, false)
       },
-      Expr::New { callee, args } => (self.infer_new(id, *callee, args), true),
+      Expr::New { callee, args } => (self.infer_new(id, *callee, args, expected), true),
       Expr::Match { subject, arms } => self.infer_match(id, *subject, arms, expected),
       Expr::Handle { expr, clauses } => self.infer_handle(id, *expr, clauses, expected),
       Expr::Call {
@@ -4556,9 +4570,13 @@ impl<'a> Checker<'a> {
         (result, false)
       },
       Expr::Range { start, end, .. } => {
-        let _ = self.infer(*start, None);
-        let _ = self.infer(*end, None);
-        (Type::extern_(), true)
+        // A range as a value is an `Array<Int>` needing `Int` bounds
+        // (the `for` form lowers elsewhere and never reaches here).
+        let start_ty = self.infer(*start, None);
+        let end_ty = self.infer(*end, None);
+        self.check_int(*start, &start_ty);
+        self.check_int(*end, &end_ty);
+        (Type::array(Type::int()), false)
       },
       Expr::Spread(inner) => {
         let ty = self.infer(*inner, None);
@@ -4772,12 +4790,15 @@ impl<'a> Checker<'a> {
       TypeData::Array(elem) => self.array_member_type((*elem).clone(), name),
       TypeData::Str => match name {
         "split" => function(vec![Type::string()], Type::array(Type::string())),
-        "trim" | "toUpperCase" | "toLowerCase" => function(Vec::new(), Type::string()),
+        "trim" | "trimStart" | "trimEnd" | "toUpperCase" | "toLowerCase" =>
+          function(Vec::new(), Type::string()),
         "startsWith" | "endsWith" | "includes" => function(vec![Type::string()], Type::bool_()),
         "indexOf" => function(vec![Type::string()], Type::int()),
-        "replace" => function(vec![Type::string(), Type::string()], Type::string()),
-        "padStart" => function(vec![Type::int(), Type::string()], Type::string()),
-        "slice" => function(vec![Type::int(), Type::int()], Type::string()),
+        "replace" | "replaceAll" => function(vec![Type::string(), Type::string()], Type::string()),
+        "padStart" | "padEnd" => function(vec![Type::int(), Type::string()], Type::string()),
+        "repeat" | "charAt" => function(vec![Type::int()], Type::string()),
+        "substring" | "slice" => function(vec![Type::int(), Type::int()], Type::string()),
+        "charCodeAt" => function(vec![Type::int()], Type::int()),
         "at" => function(vec![Type::int()], Type::option(Type::string())),
         "concat" => function(vec![Type::string()], Type::string()),
         _ => None,
@@ -4788,15 +4809,17 @@ impl<'a> Checker<'a> {
           "get" => function(vec![key], Type::option(value)),
           "set" => function(vec![key.clone(), value.clone()], Type::map(key, value)),
           "has" | "delete" => function(vec![key], Type::bool_()),
-          "keys" => function(Vec::new(), Type::array(key)),
-          "values" => function(Vec::new(), Type::array(value)),
-          "entries" => function(Vec::new(), Type::array(Type::tuple(vec![key, value]))),
+          "clear" => function(Vec::new(), Type::unit()),
+          // JavaScript iterators have no togi type: honestly `Extern`.
+          "keys" | "values" | "entries" => function(Vec::new(), Type::extern_()),
           _ => None,
         }
       },
       TypeData::Set(elem) => {
         let elem = (*elem).clone();
         match name {
+          "add" => function(vec![elem.clone()], Type::set(elem)),
+          "clear" => function(Vec::new(), Type::unit()),
           "has" | "delete" => function(vec![elem], Type::bool_()),
           "keys" | "values" => function(Vec::new(), Type::array(elem)),
           "entries" => function(
@@ -4822,6 +4845,11 @@ impl<'a> Checker<'a> {
       Type::bool_(),
       self.fresh_callback_row(),
     );
+    let cmp = Type::function_with_effects(
+      vec![elem.clone(), elem.clone()],
+      Type::number(),
+      self.fresh_callback_row(),
+    );
     match name {
       "map" => {
         let out = self.fresh();
@@ -4835,8 +4863,33 @@ impl<'a> Checker<'a> {
         )
       },
       "filter" => function(vec![pred], array_ty),
-      "find" => function(vec![pred], Type::option(elem)),
+      "find" | "findLast" => function(vec![pred], Type::option(elem)),
+      "findIndex" | "findLastIndex" => function(vec![pred], Type::int()),
       "some" | "every" => function(vec![pred], Type::bool_()),
+      "flatMap" => {
+        let out = self.fresh();
+        function(
+          vec![Type::function_with_effects(
+            vec![elem, Type::int(), array_ty],
+            Type::array(out.clone()),
+            self.fresh_callback_row(),
+          )],
+          Type::array(out),
+        )
+      },
+      "flat" => {
+        let inner = match self.resolve(&elem).data().clone() {
+          TypeData::Array(inner_ty) => *inner_ty,
+          TypeData::Var(id) => {
+            let out = self.fresh();
+            let elem_array = Type::array(out.clone());
+            let _ = self.bind_var(id, &elem_array);
+            out
+          },
+          _ => Type::unknown(),
+        };
+        function(Vec::new(), Type::array(inner))
+      },
       "forEach" => {
         let out = self.fresh();
         function(
@@ -4855,7 +4908,7 @@ impl<'a> Checker<'a> {
       "concat" => function(vec![array_ty.clone()], array_ty),
       "pop" => function(Vec::new(), Type::option(elem)),
       "at" => function(vec![Type::int()], Type::option(elem)),
-      "reduce" => {
+      "reduce" | "reduceRight" => {
         let acc = self.fresh();
         function(
           vec![
@@ -4869,12 +4922,13 @@ impl<'a> Checker<'a> {
           acc,
         )
       },
+      "sort" | "toSorted" => function(vec![cmp], array_ty),
       "entries" => function(
         Vec::new(),
         Type::array(Type::tuple(vec![Type::int(), elem])),
       ),
       "keys" => function(Vec::new(), Type::array(Type::int())),
-      "values" | "toSorted" | "toReversed" => function(Vec::new(), array_ty),
+      "values" | "toReversed" | "reverse" => function(Vec::new(), array_ty),
       _ => None,
     }
   }
@@ -5666,6 +5720,11 @@ impl<'a> Checker<'a> {
     // A qualified method path (`Shape::area(…)`).
     if let Some(ResolvedExpr::Method(target)) = self.resolved_exprs.get(&callee).cloned() {
       return self.apply_method_path(call_id, callee, &target, arg_refs, type_args);
+    }
+    // The built-in associated constructors (`Map::new()` /
+    // `Set::new()`, ADR-0024's native collections).
+    if let Some(ResolvedExpr::BuiltinNew(name)) = self.resolved_exprs.get(&callee).cloned() {
+      return self.apply_builtin_new(call_id, callee, &name, arg_refs, type_args);
     }
     // A turbofish pins a generic function's type arguments instead of
     // inferring them from the arguments.
@@ -7363,16 +7422,108 @@ impl<'a> Checker<'a> {
     Type::string()
   }
 
-  fn infer_new(&mut self, id: ExprId, callee: ExprId, args: &[ExprId]) -> Type {
+  fn infer_new(
+    &mut self,
+    id: ExprId,
+    callee: ExprId,
+    args: &[ExprId],
+    expected: Option<&Type>,
+  ) -> Type {
     let callee_ty = self.infer(callee, None);
     for arg in args {
       let _ = self.infer(*arg, None);
+    }
+    // `new Map()` / `new Set()` with no arguments are the native
+    // collections, typed from the expected type where one pins the
+    // type arguments (and fresh elsewhere, pinned by later uses).
+    if args.is_empty()
+      && let Some(Expr::Name(name)) = self.body.exprs.get(callee.index()).cloned()
+      && (name == "Map" || name == "Set")
+      // A togi binding called `Map`/`Set` shadows the global (its
+      // inferred type is then not the JS-global `Extern` hole).
+      && self.resolve(&callee_ty).is_extern()
+      && !matches!(
+        self.resolved_exprs.get(&callee),
+        Some(ResolvedExpr::Constructor(_) | ResolvedExpr::Method(_))
+      )
+    {
+      let expected_args = expected.and_then(|ty| match self.resolve(ty).data().clone() {
+        TypeData::Map(key, value) if name == "Map" => Some(vec![(*key).clone(), (*value).clone()]),
+        TypeData::Set(elem) if name == "Set" => Some(vec![(*elem).clone()]),
+        _ => None,
+      });
+      let mut type_args = expected_args.unwrap_or_default();
+      while type_args.len() < usize::from(name == "Map") + 1 {
+        type_args.push(self.fresh());
+      }
+      return if name == "Map" {
+        Type::map(
+          type_args.first().cloned().unwrap_or_else(Type::unknown),
+          type_args.get(1).cloned().unwrap_or_else(Type::unknown),
+        )
+      } else {
+        Type::set(type_args.first().cloned().unwrap_or_else(Type::unknown))
+      };
     }
     // `new` on an `Extern` value performs `Js`.
     if self.resolve(&callee_ty).is_extern() {
       self.add_effect(native_js_app(), id);
     }
     Type::extern_()
+  }
+
+  /// Applies a built-in associated constructor (`Map::new()` /
+  /// `Set::new()`): the result is the native collection, its type
+  /// arguments fresh variables unless a turbofish pinned them; the
+  /// constructor itself is pure. Arguments (JavaScript accepts an
+  /// iterable) are inferred unchecked.
+  fn apply_builtin_new(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    name: &str,
+    arg_refs: &[ArgRef],
+    type_args: &[HirTypeId],
+  ) -> Type {
+    let arity = if name == "Map" { 2 } else { 1 };
+    let mut given: Vec<Type> = Vec::new();
+    if !type_args.is_empty() {
+      if type_args.len() == arity {
+        given = type_args
+          .iter()
+          .map(|id| self.body_type(*id, false, IssueAt::Expr(call_id)))
+          .collect();
+      } else {
+        self.issues.push(TypeIssue::new(
+          TYPE_MISMATCH_CODE,
+          format!(
+            "expected {arity} type argument{}, found {}",
+            if arity == 1 { "" } else { "s" },
+            type_args.len()
+          ),
+          IssueAt::Expr(call_id),
+        ));
+      }
+    }
+    for arg in arg_refs {
+      let _ = self.infer(arg.expr, None);
+    }
+    while given.len() < arity {
+      given.push(self.fresh());
+    }
+    let result = if name == "Map" {
+      let mut given = given.into_iter();
+      let key = given.next().unwrap_or_else(Type::unknown);
+      let value = given.next().unwrap_or_else(Type::unknown);
+      Type::map(key, value)
+    } else {
+      Type::set(given.into_iter().next().unwrap_or_else(Type::unknown))
+    };
+    self
+      .expr_types
+      .insert(callee, Type::function(Vec::new(), result.clone()));
+    self.call_rows.insert(call_id, EffectRow::empty());
+    result
   }
 
   fn await_result(&mut self, operand: &Type) -> Type {
@@ -10157,6 +10308,120 @@ mod tests {
     let dump = dump_types(&db, package, file);
     assert!(dump.contains("fn double(x: Int) -> Int"), "{dump}");
     assert!(dump.contains("let y: Int"), "{dump}");
+  }
+
+  #[test]
+  fn native_collection_members_type_without_extern() {
+    // The expanded `Array`/`String`/`Map`/`Set` member table, the
+    // `Map::new()`/`Set::new()` constructors (turbofish included),
+    // `new Map()`/`new Set()`, and ranges as values: none of these
+    // may leak `Extern` (which would also perform a spurious `Js`).
+    let source = r"
+fn collections(xs: Array<Int>, words: Array<Array<Int>>, text: String) -> String {
+  let a = xs.flatMap(x => [x, x])
+  let b = words.flat()
+  let c = xs.findIndex(x => x > 2)
+  let d = xs.findLast(x => x > 2)
+  let e = xs.reduce((acc, x) => acc + x, 0)
+  let f = xs.reduceRight((acc, x) => acc + x, 0)
+  let g = xs.slice(1)
+  let h = xs.slice()
+  let i = xs.join()
+  let j = xs.some(x => x > 0)
+  let k = xs.every(x => x > 0)
+  let l = xs.sort((p, q) => p - q)
+  let m = xs.sort()
+  let n = xs.toSorted((p, q) => p - q)
+  let o = xs.concat([9])
+  let p = xs.includes(2)
+  let q = xs.indexOf(2)
+  let r = xs.reverse()
+  let s = xs.toReversed()
+  let t = xs.at(0)
+  let u = text.replaceAll('a', 'A')
+  let v = text.replace('a', 'A')
+  let w = text.trimStart()
+  let x1 = text.trimEnd()
+  let x2 = text.repeat(2)
+  let x3 = text.substring(0, 2)
+  let x4 = text.slice(1)
+  let x5 = text.charAt(0)
+  let x6 = text.charCodeAt(0)
+  let x7 = text.split(',')
+  let x8 = text.startsWith('a')
+  let x9 = text.endsWith('a')
+  let x10 = text.includes('a')
+  let x11 = text.indexOf('a')
+  let x12 = text.toLowerCase()
+  let x13 = text.toUpperCase()
+  let x14 = text.padStart(5, '0')
+  let x15 = text.padEnd(5, '0')
+  '{a.length} {b.length} {c} {d.unwrapOr(0)} {e} {f} {g.length} {h.length} {i} {j} {k} {l.length} {m.length} {n.length} {o.length} {p} {q} {r.length} {s.length} {t.unwrapOr(0)} {u} {v} {w} {x1} {x2} {x3} {x4} {x5} {x6} {x7.length} {x8} {x9} {x10} {x11} {x12} {x13} {x14} {x15}'
+}
+
+fn maps() -> String {
+  let counts: Map<String, Int> = Map::new()
+  counts.set('a', 1)
+  let hasA = counts.has('a')
+  let size1 = counts.size
+  let gone = counts.delete('a')
+  counts.clear()
+  let seen: Set<String> = Set::new()
+  seen.add('x')
+  let hasX = seen.has('x')
+  let size2 = seen.size
+  let gone2 = seen.delete('x')
+  seen.clear()
+  let turbo: Map<String, Int> = Map::new::<String, Int>()
+  turbo.set('x', 2)
+  let turboSet: Set<Int> = Set::new::<Int>()
+  turboSet.add(3)
+  let freshMap = new Map()
+  freshMap.set(1, 'one')
+  let freshSet = new Set()
+  freshSet.add('y')
+  '{hasA} {size1} {gone} {counts.size} {hasX} {size2} {gone2} {seen.size} {turbo.get('x').unwrapOr(0)} {turboSet.has(3)} {freshMap.get(1).unwrapOr('?')} {freshSet.has('y')}'
+}
+
+fn ranges(n: Int) -> Array<Int> {
+  let asc = 0..n
+  let inc = (1..=n).filter(x => x % 2 == 0)
+  let total = asc.reduce((acc, x) => acc + x, 0)
+  let piped = (0..3) |> xs => xs.map(x => x + total)
+  if (5..2).length == 0 { piped } else { inc }
+}
+";
+    let diagnostics = check(source);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let db = Database::default();
+    let file = SourceFile::new(&db, "m.tg".to_owned(), source.to_owned(), FileKind::Tg);
+    let package = Package::new(&db, String::new(), vec![file]);
+    let dump = dump_types(&db, package, file);
+    assert!(!dump.contains("Extern"), "{dump}");
+    assert!(dump.contains("let freshMap: Map<Int, String>"), "{dump}");
+    assert!(dump.contains("let asc: Array<Int>"), "{dump}");
+    assert!(dump.contains("let l: Array<Int>"), "{dump}");
+    assert!(dump.contains("let b: Array<Int>"), "{dump}");
+  }
+
+  #[test]
+  fn range_value_needs_int_bounds() {
+    let diagnostics = check("let r = 'a'..3\n");
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/int-expected")),
+      "{diagnostics:?}"
+    );
+  }
+
+  #[test]
+  fn builtin_new_turbofish_arity_is_checked() {
+    let diagnostics = check("let m: Map<String, Int> = Map::new::<String>()\n");
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/type-mismatch") && d.contains("expected 2 type arguments")),
+      "{diagnostics:?}"
+    );
   }
 
   /// A database that records salsa events, for the incrementality test.

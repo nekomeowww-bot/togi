@@ -1,0 +1,63 @@
+// Native JS collections (`Array`/`String`/`Map`/`Set`) typed without
+// `Extern` leaks, `Map::new()`/`Set::new()`, and ranges as values.
+
+console.log([1, 2, 3].map(x => x * 2))
+console.log([[1, 2], [3]].flat())
+console.log([3, 1, 2].flatMap(x => [x, x]))
+console.log([30, 1, 4, 12].findIndex(x => x > 10))
+console.log([30, 1, 4, 12].findLast(x => x > 10).unwrapOr(0))
+console.log([30, 1, 4, 12].reduce((sum, x) => sum + x, 0))
+console.log([30, 1, 4, 12].reduceRight((sum, x) => sum + x, 0))
+console.log([30, 1, 4, 12].slice(1, 3).join(','))
+console.log([30, 1, 4, 12].slice().sort((a, b) => a - b))
+console.log([30, 1, 4, 12].toSorted((a, b) => b - a))
+console.log([1, 2].concat([3]).reverse())
+console.log('  banana  '.trim().replaceAll('a', 'A').repeat(2).length)
+console.log('banana'.substring(0, 3))
+console.log('banana'.charAt(1))
+console.log('banana'.charCodeAt(1))
+console.log('a,b,c'.split(',').length)
+console.log('banana'.padStart(8, '.'))
+console.log('banana'.padEnd(8, '.'))
+
+let counts: Map<String, Int> = Map::new()
+counts.set('a', 1)
+console.log(counts.get('a').unwrapOr(0))
+console.log(counts.size)
+console.log(counts.has('a'))
+console.log(counts.delete('a'))
+counts.clear()
+console.log(counts.size)
+
+let seen: Set<String> = Set::new()
+seen.add('x')
+console.log(seen.has('x'))
+console.log(seen.size)
+console.log(seen.delete('x'))
+seen.clear()
+console.log(seen.size)
+
+let turbo: Map<String, Int> = Map::new::<String, Int>()
+turbo.set('x', 2)
+console.log(turbo.get('x').unwrapOr(0))
+let turboSet: Set<Int> = Set::new::<Int>()
+turboSet.add(3)
+console.log(turboSet.has(3))
+
+let fresh: Map<Int, String> = new Map()
+fresh.set(1, 'one')
+console.log(fresh.get(1).unwrapOr('?'))
+
+console.log((0..5).map(_ * 2))
+console.log((1..=4).filter(_ % 2 == 0))
+console.log((0..5).reduce((sum, x) => sum + x, 0))
+let fromVar = 2..5
+console.log(fromVar)
+console.log((5..2).length)
+console.log(0..3 |> xs => xs.map(x => x + 1))
+
+let mut total = 0
+for i in 0..4 {
+  total = total + i
+}
+console.log(total)
