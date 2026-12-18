@@ -270,6 +270,30 @@ fn test_resolves_bare_imports_from_project_node_modules() {
   assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
 }
 
+#[test]
+fn test_resolves_relative_js_ffi_imports() {
+  if !has_node() {
+    eprintln!("skipping test relative-ffi test: no node on PATH");
+    return;
+  }
+  let dir = root("ffi");
+  write(
+    &dir,
+    "main.tg",
+    "import { answer } from './ffi.js'\n\n\
+     #[test]\nfn ffiWorks() {\n  inspect(answer(), '42')\n}\n",
+  );
+  write(&dir, "ffi.js", "export function answer() { return 42 }\n");
+
+  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "togi test must resolve relative JS FFI imports, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok ffiWorks"), "{stdout}");
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead
 /// of failing on a checkout without it).

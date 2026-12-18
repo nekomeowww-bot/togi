@@ -9585,7 +9585,23 @@ impl<'a> Emitter<'a> {
     let tag_expr = match &tag {
       JsxTag::Intrinsic(name) =>
         Expression::new_string_literal(span, self.alloc(name), None, &self.builder),
-      JsxTag::Component(component) => self.lower_expr(body, map, *component, sink),
+      JsxTag::Component(component) => {
+        // The JSX runtime calls the tag with the props alone, so a
+        // component whose row needs evidence must be wrapped to
+        // capture the evidence in scope here: `($props) =>
+        // Badge($props, $h)`. The callee marker suppresses the plain
+        // name lowering's own wrap so the tag is wrapped exactly once,
+        // for every tag shape (name, member, path, …).
+        let needs_evidence = self.expr_needs_evidence(*component);
+        let saved_callee = self.callee.replace(*component);
+        let value = self.lower_expr(body, map, *component, sink);
+        self.callee = saved_callee;
+        if needs_evidence {
+          self.evidence_forwarding_arrow(span, *component, value)
+        } else {
+          value
+        }
+      },
       JsxTag::Fragment => {
         self.fragment_used = true;
         self.ident_expr(span, &self.fragment_helper.clone())
@@ -12067,6 +12083,20 @@ impl<'a> Emitter<'a> {
     if self.callee == Some(id) || self.evidence.is_none() || !self.expr_needs_evidence(id) {
       return value;
     }
+    self.evidence_forwarding_arrow(span, id, value)
+  }
+
+  /// `(a, …) => value(a, …, $evidence)` for the function type of
+  /// `id`: the forwarding arrow [`Self::evidence_bound_value`]
+  /// builds, shared with JSX component tags (whose runtime caller
+  /// supplies no evidence of its own). The value unchanged when
+  /// `id`'s type names no parameter count.
+  fn evidence_forwarding_arrow(
+    &mut self,
+    span: Span,
+    id: ExprId,
+    value: Expression<'a>,
+  ) -> Expression<'a> {
     let Some(param_count) = self.expr_types.get(&id.0).and_then(|ty| match ty.data() {
       togi_types::TypeData::Function { params, .. } => Some(params.len()),
       _ => None,

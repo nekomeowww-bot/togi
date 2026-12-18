@@ -175,6 +175,36 @@ fn run_resolves_bare_imports_from_project_node_modules() {
   assert_eq!(stdout.trim(), "hi Ada", "stdout must be the program output");
 }
 
+#[test]
+fn run_resolves_relative_js_ffi_imports() {
+  if !has_node() {
+    eprintln!("skipping run relative-ffi test: no node on PATH");
+    return;
+  }
+  let dir = root("ffi");
+  write(
+    &dir,
+    "main.tg",
+    "import { answer } from './ffi.js'\n\
+     import { label } from './sub/bar.mjs'\n\n\
+     console.log(answer())\n\
+     console.log(label())\n",
+  );
+  write(&dir, "ffi.js", "export function answer() { return 42 }\n");
+  write(
+    &dir,
+    "sub/bar.mjs",
+    "export function label() { return 'sub' }\n",
+  );
+
+  let (status, stdout, stderr) = run_togi(&dir, &dir.join("main.tg"), &[]);
+  assert_eq!(
+    status, 0,
+    "run must resolve relative JS FFI imports: {stdout}\n{stderr}"
+  );
+  assert_eq!(stdout, "42\nsub\n", "stdout must be the program output");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead of
 /// failing on a checkout without it).

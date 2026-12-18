@@ -179,6 +179,146 @@ export fn Badge(title: String) -> Jsx with Log {
   );
 }
 
+const EFFECTFUL_COMPONENT: &str = "\
+export effect Log { fn log(message: String) -> () }\n\
+export struct Props { title: String }\n\
+export fn LoggerBadge({ title }: Props) -> Jsx with Log {\n\
+  log(title)\n\
+  <span>{title}</span>\n\
+}\n\
+";
+
+#[test]
+fn jsx_component_effects_propagate() {
+  // Rendering an effectful component is an implicit call: without the
+  // declared row on the enclosing function it is a compile error,
+  // exactly like calling the component directly.
+  let source =
+    format!("{EFFECTFUL_COMPONENT}export fn App() -> Jsx {{\n  <LoggerBadge title='hi' />\n}}\n");
+  let (db, package, file) = module("effectful.tgx", &source);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
+  let rendered: String = diagnostics
+    .iter()
+    .map(|d| d.render("effectful.tgx", &source))
+    .collect();
+  assert!(
+    rendered.contains("missing-effects") && rendered.contains("performs effects Log"),
+    "a JSX component's Log row must propagate to App:\n{rendered}"
+  );
+  // Declaring the row makes the same body compile.
+  let declared = source.replace(") -> Jsx {", ") -> Jsx with Log {");
+  emit("effectful.tgx", &declared);
+  // A native row (`Js`) propagates the same way.
+  let js_source = "\
+export struct Props { title: String }\n\
+export fn JsBadge({ title }: Props) -> Jsx with Js {\n\
+  console.log(title)\n\
+  <span>{title}</span>\n\
+}\n\
+export fn App() -> Jsx {\n\
+  <JsBadge title='hi' />\n\
+}\n\
+";
+  let (db, package, file) = module("js-badge.tgx", js_source);
+  let rendered: String = togi_types::module_diagnostics(&db, package, file)
+    .iter()
+    .map(|d| d.render("js-badge.tgx", js_source))
+    .collect();
+  assert!(
+    rendered.contains("missing-effects") && rendered.contains("performs effects Js"),
+    "a JSX component's Js row must propagate to App:\n{rendered}"
+  );
+}
+
+#[test]
+fn jsx_handled_component_effect_runs_on_node() {
+  if env::var_os("PATH").is_none() {
+    eprintln!("skipping jsx handled-component node test: no PATH");
+    return;
+  }
+  let node = env::var_os("PATH")
+    .and_then(|paths| {
+      env::split_paths(&paths)
+        .map(|dir| dir.join("node"))
+        .find(|candidate| candidate.is_file())
+    })
+    .expect("node must be on PATH (the codegen fixture harness needs it too)");
+  let source = format!(
+    "{EFFECTFUL_COMPONENT}let UI = {{ Card: LoggerBadge }}\n\
+     export fn App() -> Jsx with Js {{\n\
+       handle <>\n\
+         <LoggerBadge title='hi' />\n\
+         <UI.Card title='hi' />\n\
+       </> {{\n\
+         log(message) => console.log(message)\n\
+       }}\n\
+     }}\n"
+  );
+  let code = emit("handled.tgx", &source);
+  // Both tag shapes are wrapped to capture the handle's evidence;
+  // the runtime calls the tag with the props alone.
+  assert!(
+    code.contains("=> LoggerBadge(") && code.contains("=> UI.Card("),
+    "effectful JSX tags must be wrapped with the evidence:\n{code}"
+  );
+  let dir = env::temp_dir().join(format!("togi-jsx-handled-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  let react = dir.join("node_modules/react");
+  fs::create_dir_all(&react).unwrap();
+  fs::write(
+    react.join("package.json"),
+    "{\"name\":\"react\",\"version\":\"0.0.0\",\"private\":true,\"type\":\"module\",\
+     \"exports\":{\".\":\"./index.js\",\"./jsx-runtime\":\"./jsx-runtime.js\"}}\n",
+  )
+  .unwrap();
+  fs::write(
+    react.join("index.js"),
+    "export const Fragment = 'fragment'\n",
+  )
+  .unwrap();
+  fs::write(
+    react.join("jsx-runtime.js"),
+    "\
+export function jsx(type, props, key) {\n\
+  return { type, props: props ?? {}, key: key ?? null }\n\
+}\n\
+export function jsxs(type, props, key) {\n\
+  return jsx(type, props, key)\n\
+}\n\
+export const Fragment = 'fragment'\n",
+  )
+  .unwrap();
+  fs::write(dir.join("package.json"), "{\"type\":\"module\"}\n").unwrap();
+  fs::write(dir.join("main.js"), &code).unwrap();
+  fs::write(
+    dir.join("driver.mjs"),
+    "\
+import { App } from './main.js'\n\
+const el = App()\n\
+for (const child of el.props.children) {\n\
+  const inner = child.type(child.props)\n\
+  console.log(inner.type, inner.props.children)\n\
+}\n",
+  )
+  .unwrap();
+  let output = Command::new(node)
+    .arg("driver.mjs")
+    .current_dir(&dir)
+    .output()
+    .unwrap();
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  assert_eq!(
+    output.status.code(),
+    Some(0),
+    "the handled component must run cleanly on node:\n{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    stdout, "hi\nspan hi\nhi\nspan hi\n",
+    "both components must perform Log through the handler"
+  );
+}
+
 #[test]
 fn jsx_emitted_js_renders_with_node() {
   let node = env::var_os("PATH")

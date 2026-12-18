@@ -729,6 +729,92 @@ fn link_node_modules(temp: &Path, start: &Path) -> Result<(), ExitCode> {
   }
 }
 
+/// Links (or, off unix, copies) every relative non-togi import target
+/// of the emitted modules (`./ffi.js`, `./sub/bar.mjs`, …) from the
+/// source tree into the matching relative path inside the temp run
+/// directory, so Node resolves the emitted files' relative JS FFI
+/// imports there. `base_dir` is the directory the modules'
+/// package-relative paths are rooted at (the entry file's directory
+/// for a single-file package, `src/` for a package directory).
+/// Relative togi imports are skipped (they are emitted); a target
+/// that escapes the temp directory is an error (exit 2), like a togi
+/// module escaping the entry directory; a missing target is left
+/// alone (module resolution reports it).
+fn link_relative_imports(
+  db: &togi_db::Database,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+  base_dir: &Path,
+  temp: &Path,
+) -> Result<(), ExitCode> {
+  for (disk, file_id) in files.iter().zip(file_ids) {
+    let tree = togi_hir::module_item_tree(db, *file_id);
+    let importer_dir = Path::new(&disk.rel)
+      .parent()
+      .map_or_else(PathBuf::new, Path::to_path_buf);
+    for item in &tree.items {
+      let specifier = match item {
+        togi_hir::Item::Import(item) => item.source.as_deref(),
+        togi_hir::Item::ExportNamed(item) => item.source.as_deref(),
+        togi_hir::Item::ExportAll(item) => item.source.as_deref(),
+        _ => None,
+      };
+      let Some(specifier) = specifier else {
+        continue;
+      };
+      if !(specifier.starts_with("./") || specifier.starts_with("../"))
+        || togi_hir::is_togi_specifier(specifier)
+      {
+        continue;
+      }
+      let source = normalize_path(&base_dir.join(&importer_dir).join(specifier));
+      if !source.is_file() {
+        continue;
+      }
+      let dest_rel = normalize_path(&importer_dir.join(specifier));
+      if dest_rel
+        .components()
+        .any(|component| matches!(component, Component::ParentDir | Component::RootDir))
+      {
+        eprintln!(
+          "error: import path escapes the entry directory: {specifier} (in {})",
+          disk.rel
+        );
+        return Err(ExitCode::from(2));
+      }
+      let dest = temp.join(&dest_rel);
+      if fs::symlink_metadata(&dest).is_ok() {
+        continue;
+      }
+      if let Some(parent) = dest.parent()
+        && let Err(error) = fs::create_dir_all(parent)
+      {
+        eprintln!("error: cannot create {}: {error}", parent.display());
+        return Err(ExitCode::from(2));
+      }
+      let linked = {
+        #[cfg(unix)]
+        {
+          std::os::unix::fs::symlink(&source, &dest).is_ok()
+        }
+        #[cfg(not(unix))]
+        {
+          false
+        }
+      };
+      if !linked && let Err(error) = fs::copy(&source, &dest) {
+        eprintln!(
+          "error: cannot link {} into {}: {error}",
+          source.display(),
+          dest.display()
+        );
+        return Err(ExitCode::from(2));
+      }
+    }
+  }
+  Ok(())
+}
+
 /// A temporary directory removed on drop.
 struct TempDir {
   path: PathBuf,
@@ -832,7 +918,7 @@ fn run_file(file: &Path, args: &[String]) -> ExitCode {
   if let Err(code) = link_node_modules(temp.path(), &entry_dir) {
     return code;
   }
-  let entry_js = match emit_package_to_temp(
+  let entry_js = match emit_package_and_link(
     &db,
     package,
     &sorted_files,
@@ -840,6 +926,7 @@ fn run_file(file: &Path, args: &[String]) -> ExitCode {
     &entry_rel,
     temp.path(),
     false,
+    &entry_dir,
   ) {
     Ok(entry_js) => entry_js,
     Err(code) => return code,
@@ -869,6 +956,28 @@ fn run_file(file: &Path, args: &[String]) -> ExitCode {
       ExitCode::from(2)
     },
   }
+}
+
+/// [`emit_package_to_temp`], then links the relative JS FFI targets
+/// into the temp tree (after emission, never through a symlink into
+/// the sources) beside the emitted modules that import them.
+#[allow(
+  clippy::too_many_arguments,
+  reason = "the emit inputs plus test mode and the source root, like emit_package_to_temp's"
+)]
+fn emit_package_and_link(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+  entry_rel: &str,
+  temp: &Path,
+  test_mode: bool,
+  base_dir: &Path,
+) -> Result<PathBuf, ExitCode> {
+  let entry_js = emit_package_to_temp(db, package, files, file_ids, entry_rel, temp, test_mode)?;
+  link_relative_imports(db, files, file_ids, base_dir, temp)?;
+  Ok(entry_js)
 }
 
 /// Emits every file of the package into `temp`, mirroring the
@@ -1071,9 +1180,16 @@ fn run_tests(
   // The entry argument is unused for the runner; every emitted module
   // is imported by it.
   let entry_rel = files.first().map_or("main.tg", |file| file.rel.as_str());
-  if let Err(code) =
-    emit_package_to_temp(db, package, files, file_ids, entry_rel, temp.path(), true)
-  {
+  if let Err(code) = emit_package_and_link(
+    db,
+    package,
+    files,
+    file_ids,
+    entry_rel,
+    temp.path(),
+    true,
+    origin_dir,
+  ) {
     return code;
   }
   let mut imports = String::new();

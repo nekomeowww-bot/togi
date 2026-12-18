@@ -178,6 +178,67 @@ fn newtype_decode_validates_inner_value() {
 }
 
 #[test]
+fn generic_derive_codec_runs_on_node() {
+  if !has_node() {
+    eprintln!("skipping node generic-derive test: no node on PATH");
+    return;
+  }
+  // `Box<T>` derives every codec: instantiation at `Box<Int>` must
+  // typecheck (`emit` asserts a clean compile) and run.
+  let source = "\
+#[derive(Eq, Inspect, Decode, Encode)]\n\
+export struct Box<T> { value: T }\n\
+\n\
+export fn sameBox(first: Box<Int>, second: Box<Int>) -> Bool = first == second\n\
+\n\
+export fn check() -> String {\n\
+  let b = Box { value: 42 }\n\
+  let decoded = Box::decode(Box::encode(b))\n\
+  inspect(decoded.map(box => Box::inspect(box)).unwrapOr('bad'), r'Box {value: 42 }')\n\
+  Box::inspect(b)\n\
+}\n";
+  let code = emit(source, false);
+  let dir = env::temp_dir().join(format!("togi-derive-generic-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).unwrap();
+  fs::write(dir.join("package.json"), "{ \"type\": \"module\" }\n").unwrap();
+  fs::write(dir.join("m.js"), &code).unwrap();
+  fs::write(
+    dir.join("run.mjs"),
+    "import * as m from './m.js';\n\
+     console.log(JSON.stringify(m.Box$encode({ value: 42 })));\n\
+     console.log(JSON.stringify(m.Box$decode(m.Box$encode({ value: 42 }))));\n\
+     console.log(m.Box$inspect({ value: 42 }));\n\
+     console.log(m.check());\n\
+     console.log(m.sameBox({ value: 42 }, { value: 42 }));\n\
+     console.log(m.sameBox({ value: 42 }, { value: 7 }));\n",
+  )
+  .unwrap();
+  let output = Command::new("node")
+    .arg(dir.join("run.mjs"))
+    .output()
+    .unwrap();
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+  assert!(
+    output.status.success(),
+    "node generic-derive test failed: {stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("{\"value\":42}"), "encode:\n{stdout}");
+  assert!(
+    stdout.contains("{\"ok\":true,\"value\":{\"value\":42}}"),
+    "decode round-trips:\n{stdout}"
+  );
+  assert_eq!(
+    stdout.matches("Box {value: 42 }").count(),
+    2,
+    "inspect (direct and via check):\n{stdout}"
+  );
+  assert!(stdout.contains("true"), "sameBox equal:\n{stdout}");
+  assert!(stdout.contains("false"), "sameBox differs:\n{stdout}");
+}
+
+#[test]
 fn inspect_as_value_emits_callable_arrow() {
   if !has_node() {
     eprintln!("skipping node inspect-value test: no node on PATH");

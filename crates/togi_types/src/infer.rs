@@ -4490,15 +4490,26 @@ impl<'a> Checker<'a> {
       } => {
         // A JSX element/fragment is a `Jsx` (ADR-0018); its tag,
         // attribute and child expressions are checked normally so their
-        // effects (e.g. `Js`/`Log`) propagate.
-        if let togi_hir::JsxTag::Component(tag_expr) = tag {
-          self.infer(*tag_expr, None);
-        }
+        // effects (e.g. `Js`/`Log`) propagate. A component tag is an
+        // implicit call of the component function with the props, so
+        // its effect row is performed here exactly as a direct call's
+        // would be (unless an enclosing `handle` handles it).
+        let component_row = if let togi_hir::JsxTag::Component(tag_expr) = tag {
+          let tag_ty = self.infer(*tag_expr, None);
+          let resolved = self.resolve(&tag_ty);
+          resolved.effect_row()
+        } else {
+          None
+        };
         for attribute in attributes {
           self.infer(attribute.value(), None);
         }
         for child in children {
           self.infer(*child, None);
+        }
+        if let Some(row) = component_row {
+          self.call_rows.insert(id, row.clone());
+          self.add_row(&row, id);
         }
         (Type::jsx(), false)
       },
@@ -6403,13 +6414,15 @@ impl<'a> Checker<'a> {
 
   /// Applies a qualified call (`Type::name(…)`) to the method
   /// resolution classified the callee path as.
-  /// The nominal type of the declaration `module`/`name`, with its
-  /// generic parameters as rigid params (for derived signatures).
-  fn nominal_of_decl(&self, module: &str, name: &str) -> Type {
+  /// The nominal type of the declaration `module`/`name`, with one
+  /// fresh inference variable per generic parameter (for derived
+  /// signatures): a use like `Box::encode(b)` with `b: Box<Int>`
+  /// instantiates the derived function's `T` from its argument
+  /// instead of demanding the rigid parameter `Box<T>`.
+  fn nominal_of_decl(&mut self, module: &str, name: &str) -> Type {
     let mut args = Vec::new();
     if let Some(file) = togi_db::package_file(self.db, self.package, module.to_owned()) {
       let tree = togi_hir::module_item_tree(self.db, file);
-      let owner = format!("{module}#{name}");
       for item in &tree.items {
         let generics = match item {
           togi_hir::Item::Struct(item) if item.name == name => Some(&item.generic_params),
@@ -6417,13 +6430,7 @@ impl<'a> Checker<'a> {
           _ => None,
         };
         if let Some(generics) = generics {
-          for (index, generic) in generics.iter().enumerate() {
-            args.push(Type::param(
-              owner.clone(),
-              u32::try_from(index).unwrap_or(u32::MAX),
-              generic.clone(),
-            ));
-          }
+          args = generics.iter().map(|_| self.fresh()).collect();
           break;
         }
       }
