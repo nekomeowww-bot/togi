@@ -211,15 +211,19 @@ pub fn togi_break_statement(break_token: SyntaxToken) -> TogiBreakStatement {
   ))
 }
 pub fn togi_call_arguments(
+  l_curly_token: SyntaxToken,
   l_paren_token: SyntaxToken,
   items: TogiArgumentList,
+  r_curly_token: SyntaxToken,
   r_paren_token: SyntaxToken,
 ) -> TogiCallArguments {
   TogiCallArguments::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_CALL_ARGUMENTS,
     [
+      Some(SyntaxElement::Token(l_curly_token)),
       Some(SyntaxElement::Token(l_paren_token)),
       Some(SyntaxElement::Node(items.into_syntax())),
+      Some(SyntaxElement::Token(r_curly_token)),
       Some(SyntaxElement::Token(r_paren_token)),
     ],
   ))
@@ -2502,15 +2506,19 @@ impl TogiStructDeclarationBuilder {
   }
 }
 pub fn togi_struct_fields(
+  l_curly_token: SyntaxToken,
   l_paren_token: SyntaxToken,
   fields: TogiFieldList,
+  r_curly_token: SyntaxToken,
   r_paren_token: SyntaxToken,
 ) -> TogiStructFields {
   TogiStructFields::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_STRUCT_FIELDS,
     [
+      Some(SyntaxElement::Token(l_curly_token)),
       Some(SyntaxElement::Token(l_paren_token)),
       Some(SyntaxElement::Node(fields.into_syntax())),
+      Some(SyntaxElement::Token(r_curly_token)),
       Some(SyntaxElement::Token(r_paren_token)),
     ],
   ))
@@ -2725,15 +2733,19 @@ pub fn togi_unsafe_expression(
   ))
 }
 pub fn togi_variant_fields(
+  l_curly_token: SyntaxToken,
   l_paren_token: SyntaxToken,
   fields: TogiFieldList,
+  r_curly_token: SyntaxToken,
   r_paren_token: SyntaxToken,
 ) -> TogiVariantFields {
   TogiVariantFields::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_VARIANT_FIELDS,
     [
+      Some(SyntaxElement::Token(l_curly_token)),
       Some(SyntaxElement::Token(l_paren_token)),
       Some(SyntaxElement::Node(fields.into_syntax())),
+      Some(SyntaxElement::Token(r_curly_token)),
       Some(SyntaxElement::Token(r_paren_token)),
     ],
   ))
@@ -2767,15 +2779,19 @@ impl TogiVariantPatternBuilder {
   }
 }
 pub fn togi_variant_pattern_arguments(
+  l_curly_token: SyntaxToken,
   l_paren_token: SyntaxToken,
   fields: TogiVariantPatternFieldList,
+  r_curly_token: SyntaxToken,
   r_paren_token: SyntaxToken,
 ) -> TogiVariantPatternArguments {
   TogiVariantPatternArguments::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_VARIANT_PATTERN_ARGUMENTS,
     [
+      Some(SyntaxElement::Token(l_curly_token)),
       Some(SyntaxElement::Token(l_paren_token)),
       Some(SyntaxElement::Node(fields.into_syntax())),
+      Some(SyntaxElement::Token(r_curly_token)),
       Some(SyntaxElement::Token(r_paren_token)),
     ],
   ))

@@ -1,7 +1,0 @@
-struct Point {
-  x: Number,
-  y: Number
-}
-enum Shape {
-  Circle { radius: Number }
-}

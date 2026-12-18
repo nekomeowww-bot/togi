@@ -1,13 +1,13 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "struct Point(x: Number, y: Number)\n\nfn Point::moveBy(self, dx: Number) -> Point = Point(x: self.x + dx, y: self.y)\n\nlet p = Point(x: 1, y: 2)\nconsole.log(JSON.stringify(p.moveBy('far')))\n"
+description: "struct Point { x: Number, y: Number }\n\nfn Point::moveBy(self, dx: Number) -> Point = Point { x: self.x + dx, y: self.y }\n\nlet p = Point { x: 1, y: 2 }\nconsole.log(JSON.stringify(p.moveBy('far')))\n"
 input_file: crates/togi_codegen/tests/fixtures/err/method_arg_mismatch.tg
 ---
 method_arg_mismatch.tg:6:37 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × togi/type-mismatch: expected Number, found String (parameter `dx` of `Point::moveBy`)
   
-    5 │ let p = Point(x: 1, y: 2)
+    5 │ let p = Point { x: 1, y: 2 }
   > 6 │ console.log(JSON.stringify(p.moveBy('far')))
       │                                     ^^^^^
     7 │

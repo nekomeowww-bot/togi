@@ -128,7 +128,7 @@ fn check_non_exhaustive_match_fails() {
   write(
     &dir,
     "main.tg",
-    "enum Shape {\n  Circle(radius: Number),\n  Empty,\n}\n\nfn area(shape: Shape) -> Number = match shape {\n  Circle(radius) => radius\n}\n",
+    "enum Shape {\n  Circle { radius: Number },\n  Empty,\n}\n\nfn area(shape: Shape) -> Number = match shape {\n  Circle { radius } => radius\n}\n",
   );
   let (status, _stdout, stderr) = run(&dir, &["main.tg"]);
   assert_eq!(status, 1, "a non-exhaustive match must exit 1: {stderr}");

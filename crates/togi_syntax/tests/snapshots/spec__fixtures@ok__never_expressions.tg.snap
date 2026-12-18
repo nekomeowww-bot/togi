@@ -45,13 +45,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
                       0: TOGI_NAME@286..293
                         0: IDENT@286..293 "Ok" [Newline("\n"), Whitespace("    ")] []
                     1: TOGI_VARIANT_PATTERN_ARGUMENTS@293..301
-                      0: L_PAREN@293..294 "(" [] []
-                      1: TOGI_VARIANT_PATTERN_FIELD_LIST@294..299
+                      0: (empty)
+                      1: L_PAREN@293..294 "(" [] []
+                      2: TOGI_VARIANT_PATTERN_FIELD_LIST@294..299
                         0: TOGI_IDENTIFIER_PATTERN@294..299
                           0: (empty)
                           1: TOGI_NAME@294..299
                             0: IDENT@294..299 "value" [] []
-                      2: R_PAREN@299..301 ")" [] [Whitespace(" ")]
+                      3: (empty)
+                      4: R_PAREN@299..301 ")" [] [Whitespace(" ")]
                   1: (empty)
                   2: FAT_ARROW@301..303 "=>" [] []
                   3: TOGI_BINARY_EXPRESSION@303..319
@@ -70,13 +72,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
                       0: TOGI_NAME@319..327
                         0: IDENT@319..327 "Err" [Newline("\n"), Whitespace("    ")] []
                     1: TOGI_VARIANT_PATTERN_ARGUMENTS@327..335
-                      0: L_PAREN@327..328 "(" [] []
-                      1: TOGI_VARIANT_PATTERN_FIELD_LIST@328..333
+                      0: (empty)
+                      1: L_PAREN@327..328 "(" [] []
+                      2: TOGI_VARIANT_PATTERN_FIELD_LIST@328..333
                         0: TOGI_IDENTIFIER_PATTERN@328..333
                           0: (empty)
                           1: TOGI_NAME@328..333
                             0: IDENT@328..333 "error" [] []
-                      2: R_PAREN@333..335 ")" [] [Whitespace(" ")]
+                      3: (empty)
+                      4: R_PAREN@333..335 ")" [] [Whitespace(" ")]
                   1: (empty)
                   2: FAT_ARROW@335..338 "=>" [] [Whitespace(" ")]
                   3: TOGI_RETURN_EXPRESSION@338..355
@@ -88,14 +92,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
                             0: IDENT@345..348 "Err" [] []
                         1: (empty)
                       1: TOGI_CALL_ARGUMENTS@348..355
-                        0: L_PAREN@348..349 "(" [] []
-                        1: TOGI_ARGUMENT_LIST@349..354
+                        0: (empty)
+                        1: L_PAREN@348..349 "(" [] []
+                        2: TOGI_ARGUMENT_LIST@349..354
                           0: TOGI_PATH_EXPRESSION@349..354
                             0: TOGI_PATH_SEGMENT_LIST@349..354
                               0: TOGI_NAME@349..354
                                 0: IDENT@349..354 "error" [] []
                             1: (empty)
-                        2: R_PAREN@354..355 ")" [] []
+                        3: (empty)
+                        4: R_PAREN@354..355 ")" [] []
                   4: (empty)
               4: R_CURLY@355..359 "}" [Newline("\n"), Whitespace("  ")] []
         2: R_CURLY@359..361 "}" [Newline("\n")] []
@@ -305,8 +311,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
             0: IDENT@816..819 "log" [] []
           3: (empty)
         1: TOGI_CALL_ARGUMENTS@819..832
-          0: L_PAREN@819..820 "(" [] []
-          1: TOGI_ARGUMENT_LIST@820..831
+          0: (empty)
+          1: L_PAREN@819..820 "(" [] []
+          2: TOGI_ARGUMENT_LIST@820..831
             0: TOGI_BINARY_EXPRESSION@820..831
               0: TOGI_NUMBER_LITERAL_EXPRESSION@820..822
                 0: TOGI_NUMBER_LITERAL@820..822 "2" [] [Whitespace(" ")]
@@ -317,7 +324,8 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
                 1: STAR2@827..830 "**" [] [Whitespace(" ")]
                 2: TOGI_NUMBER_LITERAL_EXPRESSION@830..831
                   0: TOGI_NUMBER_LITERAL@830..831 "2" [] []
-          2: R_PAREN@831..832 ")" [] []
+          3: (empty)
+          4: R_PAREN@831..832 ")" [] []
     5: TOGI_FN_DECLARATION@832..964
       0: (empty)
       1: (empty)
@@ -370,14 +378,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
                       0: IDENT@946..954 "Err" [Newline("\n"), Whitespace("    ")] []
                   1: (empty)
                 1: TOGI_CALL_ARGUMENTS@954..962
-                  0: L_PAREN@954..955 "(" [] []
-                  1: TOGI_ARGUMENT_LIST@955..961
+                  0: (empty)
+                  1: L_PAREN@954..955 "(" [] []
+                  2: TOGI_ARGUMENT_LIST@955..961
                     0: TOGI_PATH_EXPRESSION@955..961
                       0: TOGI_PATH_SEGMENT_LIST@955..961
                         0: TOGI_NAME@955..961
                           0: IDENT@955..961 "reason" [] []
                       1: (empty)
-                  2: R_PAREN@961..962 ")" [] []
+                  3: (empty)
+                  4: R_PAREN@961..962 ")" [] []
               4: (empty)
           4: R_CURLY@962..964 "}" [Newline("\n")] []
     6: TOGI_EXPRESSION_STATEMENT@964..1018
@@ -393,8 +403,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
             0: IDENT@1003..1006 "log" [] []
           3: (empty)
         1: TOGI_CALL_ARGUMENTS@1006..1018
-          0: L_PAREN@1006..1007 "(" [] []
-          1: TOGI_ARGUMENT_LIST@1007..1017
+          0: (empty)
+          1: L_PAREN@1006..1007 "(" [] []
+          2: TOGI_ARGUMENT_LIST@1007..1017
             0: TOGI_CALL_EXPRESSION@1007..1017
               0: TOGI_PATH_EXPRESSION@1007..1012
                 0: TOGI_PATH_SEGMENT_LIST@1007..1012
@@ -402,12 +413,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
                     0: IDENT@1007..1012 "panic" [] []
                 1: (empty)
               1: TOGI_CALL_ARGUMENTS@1012..1017
-                0: L_PAREN@1012..1013 "(" [] []
-                1: TOGI_ARGUMENT_LIST@1013..1016
+                0: (empty)
+                1: L_PAREN@1012..1013 "(" [] []
+                2: TOGI_ARGUMENT_LIST@1013..1016
                   0: TOGI_STRING_LITERAL_EXPRESSION@1013..1016
                     0: TOGI_STRING_LITERAL@1013..1016 "'x'" [] []
-                2: R_PAREN@1016..1017 ")" [] []
-          2: R_PAREN@1017..1018 ")" [] []
+                3: (empty)
+                4: R_PAREN@1016..1017 ")" [] []
+          3: (empty)
+          4: R_PAREN@1017..1018 ")" [] []
     7: TOGI_EXPRESSION_STATEMENT@1018..1045
       0: TOGI_CALL_EXPRESSION@1018..1045
         0: TOGI_MEMBER_EXPRESSION@1018..1030
@@ -421,8 +435,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
             0: IDENT@1027..1030 "log" [] []
           3: (empty)
         1: TOGI_CALL_ARGUMENTS@1030..1045
-          0: L_PAREN@1030..1031 "(" [] []
-          1: TOGI_ARGUMENT_LIST@1031..1044
+          0: (empty)
+          1: L_PAREN@1030..1031 "(" [] []
+          2: TOGI_ARGUMENT_LIST@1031..1044
             0: TOGI_CALL_EXPRESSION@1031..1044
               0: TOGI_PATH_EXPRESSION@1031..1042
                 0: TOGI_PATH_SEGMENT_LIST@1031..1042
@@ -430,8 +445,11 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
                     0: IDENT@1031..1042 "unreachable" [] []
                 1: (empty)
               1: TOGI_CALL_ARGUMENTS@1042..1044
-                0: L_PAREN@1042..1043 "(" [] []
-                1: TOGI_ARGUMENT_LIST@1043..1043
-                2: R_PAREN@1043..1044 ")" [] []
-          2: R_PAREN@1044..1045 ")" [] []
+                0: (empty)
+                1: L_PAREN@1042..1043 "(" [] []
+                2: TOGI_ARGUMENT_LIST@1043..1043
+                3: (empty)
+                4: R_PAREN@1043..1044 ")" [] []
+          3: (empty)
+          4: R_PAREN@1044..1045 ")" [] []
   2: EOF@1045..1046 "" [Newline("\n")] []

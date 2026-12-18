@@ -139,13 +139,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/bindings.tg
                 0: TOGI_NAME@225..229
                   0: IDENT@225..229 "Some" [] []
               1: TOGI_VARIANT_PATTERN_ARGUMENTS@229..237
-                0: L_PAREN@229..230 "(" [] []
-                1: TOGI_VARIANT_PATTERN_FIELD_LIST@230..235
+                0: (empty)
+                1: L_PAREN@229..230 "(" [] []
+                2: TOGI_VARIANT_PATTERN_FIELD_LIST@230..235
                   0: TOGI_IDENTIFIER_PATTERN@230..235
                     0: (empty)
                     1: TOGI_NAME@230..235
                       0: IDENT@230..235 "value" [] []
-                2: R_PAREN@235..237 ")" [] [Whitespace(" ")]
+                3: (empty)
+                4: R_PAREN@235..237 ")" [] [Whitespace(" ")]
             2: (empty)
             3: EQ@237..239 "=" [] [Whitespace(" ")]
             4: TOGI_PATH_EXPRESSION@239..242

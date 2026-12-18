@@ -1,6 +1,6 @@
 export enum Extra {
   Dot,
-  Ring(radius: Number),
+  Ring { radius: Number },
 }
 
-export struct Tag(label: String)
+export struct Tag { label: String }

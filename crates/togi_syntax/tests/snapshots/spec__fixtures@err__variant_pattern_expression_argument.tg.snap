@@ -43,8 +43,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/variant_pattern_expression_arg
                   0: TOGI_NAME@30..37
                     0: IDENT@30..37 "Rect" [Newline("\n"), Whitespace("  ")] []
                 1: TOGI_VARIANT_PATTERN_ARGUMENTS@37..45
-                  0: L_PAREN@37..38 "(" [] []
-                  1: TOGI_VARIANT_PATTERN_FIELD_LIST@38..43
+                  0: (empty)
+                  1: L_PAREN@37..38 "(" [] []
+                  2: TOGI_VARIANT_PATTERN_FIELD_LIST@38..43
                     0: TOGI_LITERAL_PATTERN@38..40
                       0: (empty)
                       1: TOGI_NUMBER_LITERAL@38..40 "1" [] [Whitespace(" ")]
@@ -52,7 +53,8 @@ input_file: crates/togi_syntax/tests/fixtures/err/variant_pattern_expression_arg
                     2: TOGI_BOGUS_PATTERN@40..43
                       0: PLUS@40..42 "+" [] [Whitespace(" ")]
                       1: TOGI_NUMBER_LITERAL@42..43 "2" [] []
-                  2: R_PAREN@43..45 ")" [] [Whitespace(" ")]
+                  3: (empty)
+                  4: R_PAREN@43..45 ")" [] [Whitespace(" ")]
               1: (empty)
               2: FAT_ARROW@45..48 "=>" [] [Whitespace(" ")]
               3: TOGI_NUMBER_LITERAL_EXPRESSION@48..49

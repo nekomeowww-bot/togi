@@ -1,4 +1,4 @@
-struct User(name: String, age: Int)
+struct User { name: String, age: Int }
 
 fn greet(u: User) -> String = u.name
 

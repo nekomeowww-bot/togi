@@ -118,8 +118,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/record_keyword_keys.tg
                 0: IDENT@139..150 "sendMessage" [] []
             1: (empty)
           1: TOGI_CALL_ARGUMENTS@150..171
-            0: L_PAREN@150..151 "(" [] []
-            1: TOGI_ARGUMENT_LIST@151..170
+            0: (empty)
+            1: L_PAREN@150..151 "(" [] []
+            2: TOGI_ARGUMENT_LIST@151..170
               0: TOGI_NAMED_ARGUMENT@151..161
                 0: TOGI_NAME@151..155
                   0: IDENT@151..155 "type" [] []
@@ -136,7 +137,8 @@ input_file: crates/togi_syntax/tests/fixtures/ok/record_keyword_keys.tg
                 1: COLON@165..167 ":" [] [Whitespace(" ")]
                 2: TOGI_STRING_LITERAL_EXPRESSION@167..170
                   0: TOGI_STRING_LITERAL@167..170 "'x'" [] []
-            2: R_PAREN@170..171 ")" [] []
+            3: (empty)
+            4: R_PAREN@170..171 ")" [] []
     3: TOGI_FN_DECLARATION@171..212
       0: (empty)
       1: (empty)

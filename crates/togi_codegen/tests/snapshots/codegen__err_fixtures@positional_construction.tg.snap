@@ -1,16 +1,16 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "struct P(x: Int, y: Int)\n\nconsole.log(P(1, 2).x)\n"
+description: "struct P { x: Int, y: Int }\n\nconsole.log(P { 1, 2 }.x)\n"
 input_file: crates/togi_codegen/tests/fixtures/err/positional_construction.tg
 ---
-positional_construction.tg:3:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+positional_construction.tg:3:17 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × togi/unnamed-construction: `P` has more than one field, so every argument must be named; write `x: …`, `y: …`
   
-    1 │ struct P(x: Int, y: Int)
+    1 │ struct P { x: Int, y: Int }
     2 │ 
-  > 3 │ console.log(P(1, 2).x)
-      │               ^^^^
+  > 3 │ console.log(P { 1, 2 }.x)
+      │                 ^^^^
     4 │ 
   
   i fix: name the arguments: `x: …`, `y: …`

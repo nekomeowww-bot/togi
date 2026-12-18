@@ -1,15 +1,15 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "enum Asset {\n  Image(type: String, src: String),\n}\n\nconsole.log(JSON.stringify(Asset::Image(type: 'image/png', src: 'a.png')))\n"
+description: "enum Asset {\n  Image { type: String, src: String },\n}\n\nconsole.log(JSON.stringify(Asset::Image { type: 'image/png', src: 'a.png' }))\n"
 input_file: crates/togi_codegen/tests/fixtures/err/tag_field_clash.tg
 ---
-tag_field_clash.tg:2:9 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+tag_field_clash.tg:2:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × togi/tag-field-clash: variant field `type` clashes with the discriminant tag `type`
   
     1 │ enum Asset {
-  > 2 │   Image(type: String, src: String),
-      │         ^^^^
+  > 2 │   Image { type: String, src: String },
+      │           ^^^^
     3 │ }
     4 │ 
   

@@ -4413,6 +4413,7 @@ impl<'a> Checker<'a> {
         callee,
         args,
         type_args,
+        ..
       } => {
         let result = self.infer_call(id, *callee, args, type_args, expected);
         if self.call_definitely_async(id) {
@@ -5022,7 +5023,8 @@ impl<'a> Checker<'a> {
   }
 
   /// For a nominal struct type: its name and the constructor-call
-  /// spelling (`User(name: …, age: …)`) used in diagnostics. `None`
+  /// spelling (`User { name: …, age: … }`, or `UserId(…)` for a
+  /// single unnamed field) used in diagnostics. `None`
   /// for enums, core types and non-nominals.
   fn nominal_struct_constructor(&self, ty: &Type) -> Option<(String, String)> {
     let (decl, name) = match ty.data() {
@@ -5049,7 +5051,13 @@ impl<'a> Checker<'a> {
           .map_or_else(|| "…".to_owned(), |field_name| format!("{field_name}: …"))
       })
       .collect();
-    Some((name.clone(), format!("{name}({})", parts.join(", "))))
+    let all_named =
+      !fields.fields.is_empty() && fields.fields.iter().all(|field| field.name.is_some());
+    if all_named {
+      Some((name.clone(), format!("{name} {{ {} }}", parts.join(", "))))
+    } else {
+      Some((name.clone(), format!("{name}({})", parts.join(", "))))
+    }
   }
 
   fn infer_record(
@@ -5536,6 +5544,7 @@ impl<'a> Checker<'a> {
       callee,
       args,
       type_args,
+      ..
     }) = right_expr
     {
       let mut arg_refs = vec![ArgRef {
@@ -6950,6 +6959,19 @@ impl<'a> Checker<'a> {
           let _ = self.infer(arg.expr, None);
           continue;
         }
+        if !all_named && fields.len() == 1 && !field_names.contains(key) {
+          // A single unnamed field has no name to give an argument
+          // (`Parse(error: …)`): it takes one positional argument.
+          self.issues.push(TypeIssue::new(
+            NO_FIELD_CODE,
+            format!(
+              "`{display}` has no named field `{key}`; its single field is unnamed and takes a positional argument: `{display}(…)`"
+            ),
+            IssueAt::Expr(arg.expr),
+          ));
+          let _ = self.infer(arg.expr, None);
+          continue;
+        }
         if field_names.contains(key) {
           provided.insert(key.clone());
         }
@@ -7046,7 +7068,7 @@ impl<'a> Checker<'a> {
     self.issues.push(TypeIssue::new(
       NO_FIELD_CODE,
       format!(
-        "`{display}` is missing {plural} {listing}; construct it with `{display}({spelling})`"
+        "`{display}` is missing {plural} {listing}; construct it with `{display} {{ {spelling} }}`"
       ),
       IssueAt::Expr(call_id),
     ));
@@ -9489,7 +9511,7 @@ fn pat_contains_opaque(pat: &Pat) -> bool {
 }
 
 /// Renders a pattern (a witness) in togi syntax for diagnostics:
-/// `_`, literals, `Rect(..)`, `Some(_)`, `[_, ..]`, …
+/// `_`, literals, `Rect { .. }`, `Some(_)`, `[_, ..]`, …
 fn print_pat(pat: &Pat) -> String {
   match pat {
     Pat::Wildcard | Pat::Opaque | Pat::Never => "_".to_owned(),
@@ -9597,15 +9619,20 @@ fn print_ctor(ctor: &CtorPat) -> String {
   }
 }
 
-/// Prints a variant/struct witness: `Name`, `Name(..)`, or named
-/// fields with a trailing `..` (multi-field constructors name
-/// their fields, ADR-0021).
+/// Prints a variant/struct witness: `Name`, `Name(..)` for a single
+/// unnamed field, or `Name { … }` with named fields (and a trailing
+/// `..` for multi-field constructors, ADR-0021).
 fn print_named_ctor(name: &str, ctor: &CtorPat) -> String {
   if ctor.args.is_empty() {
     return name.to_owned();
   }
+  let named = ctor.arg_names.iter().any(Option::is_some);
   if ctor.args.iter().all(|arg| matches!(arg, Pat::Wildcard)) {
-    return format!("{name}(..)");
+    return if named {
+      format!("{name} {{ .. }}")
+    } else {
+      format!("{name}(..)")
+    };
   }
   let multi = ctor.args.len() > 1;
   let mut parts: Vec<String> = Vec::new();
@@ -9615,7 +9642,7 @@ fn print_named_ctor(name: &str, ctor: &CtorPat) -> String {
       continue;
     }
     parts.push(match field_name {
-      Some(field) if multi => format!("{field}: {}", print_pat(arg)),
+      Some(field) if named => format!("{field}: {}", print_pat(arg)),
       _ => print_pat(arg),
     });
   }
@@ -9627,7 +9654,11 @@ fn print_named_ctor(name: &str, ctor: &CtorPat) -> String {
   {
     parts.push("..".to_owned());
   }
-  format!("{name}({})", parts.join(", "))
+  if named {
+    format!("{name} {{ {} }}", parts.join(", "))
+  } else {
+    format!("{name}({})", parts.join(", "))
+  }
 }
 
 #[cfg(test)]
@@ -9778,13 +9809,13 @@ mod tests {
   #[test]
   fn non_exhaustive_match_lists_missing_variants() {
     let diagnostics = check(
-      "enum Shape {\n  Circle(radius: Number),\n  Rect(width: Number, height: Number),\n  Empty,\n}\n\nfn area(shape: Shape) -> Number = match shape {\n  Circle(radius) => radius\n}\n",
+      "enum Shape {\n  Circle { radius: Number },\n  Rect { width: Number, height: Number },\n  Empty,\n}\n\nfn area(shape: Shape) -> Number = match shape {\n  Circle { radius } => radius\n}\n",
     );
     assert!(
       diagnostics
         .iter()
         .any(|d| d.contains("togi/non-exhaustive-match")
-          && d.contains("`Rect(..)`")
+          && d.contains("`Rect { .. }`")
           && d.contains("`Empty`")),
       "{diagnostics:?}"
     );
@@ -9807,11 +9838,11 @@ mod tests {
     // A constructor call omitting a required field: the error
     // names the field and shows the full construction.
     let diagnostics =
-      check("struct User(name: String, age: Int)\n\nlet user = User(name: 'Ada')\n");
+      check("struct User { name: String, age: Int }\n\nlet user = User { name: 'Ada' }\n");
     assert!(
       diagnostics.iter().any(|d| d.contains("togi/no-field")
         && d.contains("missing field `age`")
-        && d.contains("User(name: …, age: …)")),
+        && d.contains("User { name: …, age: … }")),
       "{diagnostics:?}"
     );
     // A record literal missing a declared field.
@@ -9827,7 +9858,7 @@ mod tests {
     // A misspelled field access names the fields that exist
     // (and suggests the intended one when it is close).
     let diagnostics = check(
-      "struct User(name: String, age: Int)\n\nlet user = User(name: 'Ada', age: 36)\nconsole.log(user.naem)\n",
+      "struct User { name: String, age: Int }\n\nlet user = User { name: 'Ada', age: 36 }\nconsole.log(user.naem)\n",
     );
     assert!(
       diagnostics.iter().any(|d| d.contains("togi/no-field")
@@ -9836,7 +9867,7 @@ mod tests {
       "{diagnostics:?}"
     );
     let diagnostics = check(
-      "struct User(name: String, age: Int)\n\nlet user = User(name: 'Ada', age: 36)\nconsole.log(user.nam)\n",
+      "struct User { name: String, age: Int }\n\nlet user = User { name: 'Ada', age: 36 }\nconsole.log(user.nam)\n",
     );
     assert!(
       diagnostics.iter().any(|d| d.contains("togi/no-field")
@@ -9905,12 +9936,12 @@ mod tests {
 
   #[test]
   fn shared_variant_names_resolve_by_expected_type() {
-    let source = "enum Shape {\n  Circle(radius: Number),\n}\n\nenum Coin {\n  Circle(label: String),\n}\n\nfn takeShape(shape: Shape) -> Shape = shape\n\nfn takeCoin(coin: Coin) -> Coin = coin\n\nlet a = takeShape(Circle(1))\n\nlet b = takeCoin(Circle('x'))\n";
+    let source = "enum Shape {\n  Circle { radius: Number },\n}\n\nenum Coin {\n  Circle { label: String },\n}\n\nfn takeShape(shape: Shape) -> Shape = shape\n\nfn takeCoin(coin: Coin) -> Coin = coin\n\nlet a = takeShape(Circle { radius: 1 })\n\nlet b = takeCoin(Circle { label: 'x' })\n";
     let diagnostics = check(source);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     // Without an expected type the same name is ambiguous.
     let diagnostics = check(
-      "enum Shape {\n  Circle(radius: Number),\n}\n\nenum Coin {\n  Circle(label: String),\n}\n\nconsole.log(Circle(1))\n",
+      "enum Shape {\n  Circle { radius: Number },\n}\n\nenum Coin {\n  Circle { label: String },\n}\n\nconsole.log(Circle { radius: 1 })\n",
     );
     assert!(
       diagnostics

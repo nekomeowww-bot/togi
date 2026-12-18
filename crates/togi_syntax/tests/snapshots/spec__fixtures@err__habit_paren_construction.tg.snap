@@ -1,0 +1,60 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "let c = Config(host: 'a', port: 2)\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_paren_construction.tg
+---
+0: TOGI_MODULE@0..35
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..34
+    0: TOGI_LET_STATEMENT@0..34
+      0: LET_KW@0..4 "let" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@4..6
+        0: (empty)
+        1: TOGI_NAME@4..6
+          0: IDENT@4..6 "c" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@6..8 "=" [] [Whitespace(" ")]
+      4: TOGI_CALL_EXPRESSION@8..34
+        0: TOGI_PATH_EXPRESSION@8..14
+          0: TOGI_PATH_SEGMENT_LIST@8..14
+            0: TOGI_NAME@8..14
+              0: IDENT@8..14 "Config" [] []
+          1: (empty)
+        1: TOGI_CALL_ARGUMENTS@14..34
+          0: (empty)
+          1: L_PAREN@14..15 "(" [] []
+          2: TOGI_ARGUMENT_LIST@15..33
+            0: TOGI_NAMED_ARGUMENT@15..24
+              0: TOGI_NAME@15..19
+                0: IDENT@15..19 "host" [] []
+              1: COLON@19..21 ":" [] [Whitespace(" ")]
+              2: TOGI_STRING_LITERAL_EXPRESSION@21..24
+                0: TOGI_STRING_LITERAL@21..24 "'a'" [] []
+            1: COMMA@24..26 "," [] [Whitespace(" ")]
+            2: TOGI_NAMED_ARGUMENT@26..33
+              0: TOGI_NAME@26..30
+                0: IDENT@26..30 "port" [] []
+              1: COLON@30..32 ":" [] [Whitespace(" ")]
+              2: TOGI_NUMBER_LITERAL_EXPRESSION@32..33
+                0: TOGI_NUMBER_LITERAL@32..33 "2" [] []
+          3: (empty)
+          4: R_PAREN@33..34 ")" [] []
+      5: (empty)
+  2: EOF@34..35 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_paren_construction.tg:1:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-brace-fields: fields use `{ … }`, not `( … )`
+  
+  > 1 │ let c = Config(host: 'a', port: 2)
+      │               ^
+    2 │ 
+  
+  i construct the fields in braces: `Config { … }`
+  
+
+fix: replace `( … )` with `{ … }`
+  14..15: "(" -> "{"
+  33..34: ")" -> "}"

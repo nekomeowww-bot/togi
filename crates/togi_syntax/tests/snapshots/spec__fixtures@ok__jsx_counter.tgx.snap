@@ -53,8 +53,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_counter.tgx
                     0: IDENT@178..186 "useState" [] []
                 1: (empty)
               1: TOGI_CALL_ARGUMENTS@186..201
-                0: L_PAREN@186..187 "(" [] []
-                1: TOGI_ARGUMENT_LIST@187..200
+                0: (empty)
+                1: L_PAREN@186..187 "(" [] []
+                2: TOGI_ARGUMENT_LIST@187..200
                   0: TOGI_MEMBER_EXPRESSION@187..200
                     0: TOGI_PATH_EXPRESSION@187..192
                       0: TOGI_PATH_SEGMENT_LIST@187..192
@@ -65,7 +66,8 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_counter.tgx
                     2: TOGI_NAME@193..200
                       0: IDENT@193..200 "initial" [] []
                     3: (empty)
-                2: R_PAREN@200..201 ")" [] []
+                3: (empty)
+                4: R_PAREN@200..201 ")" [] []
             5: (empty)
           1: TOGI_EXPRESSION_STATEMENT@201..275
             0: TOGI_CALL_EXPRESSION@201..275
@@ -75,8 +77,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_counter.tgx
                     0: IDENT@201..213 "useEffect" [Newline("\n"), Whitespace("  ")] []
                 1: (empty)
               1: TOGI_CALL_ARGUMENTS@213..275
-                0: L_PAREN@213..214 "(" [] []
-                1: TOGI_ARGUMENT_LIST@214..274
+                0: (empty)
+                1: L_PAREN@213..214 "(" [] []
+                2: TOGI_ARGUMENT_LIST@214..274
                   0: TOGI_CLOSURE_EXPRESSION@214..265
                     0: TOGI_PARAMETERS@214..217
                       0: L_PAREN@214..215 "(" [] []
@@ -131,7 +134,8 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_counter.tgx
                             0: IDENT@268..273 "count" [] []
                         1: (empty)
                     2: R_BRACK@273..274 "]" [] []
-                2: R_PAREN@274..275 ")" [] []
+                3: (empty)
+                4: R_PAREN@274..275 ")" [] []
           2: TOGI_EXPRESSION_STATEMENT@275..361
             0: TOGI_JSX_ELEMENT_EXPRESSION@275..361
               0: TOGI_JSX_OPENING_ELEMENT@275..322
@@ -159,8 +163,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_counter.tgx
                                   0: IDENT@301..309 "setCount" [] []
                               1: (empty)
                             1: TOGI_CALL_ARGUMENTS@309..320
-                              0: L_PAREN@309..310 "(" [] []
-                              1: TOGI_ARGUMENT_LIST@310..319
+                              0: (empty)
+                              1: L_PAREN@309..310 "(" [] []
+                              2: TOGI_ARGUMENT_LIST@310..319
                                 0: TOGI_BINARY_EXPRESSION@310..319
                                   0: TOGI_PATH_EXPRESSION@310..316
                                     0: TOGI_PATH_SEGMENT_LIST@310..316
@@ -170,7 +175,8 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_counter.tgx
                                   1: PLUS@316..318 "+" [] [Whitespace(" ")]
                                   2: TOGI_NUMBER_LITERAL_EXPRESSION@318..319
                                     0: TOGI_NUMBER_LITERAL@318..319 "1" [] []
-                              2: R_PAREN@319..320 ")" [] []
+                              3: (empty)
+                              4: R_PAREN@319..320 ")" [] []
                         2: R_CURLY@320..321 "}" [] []
                 3: R_ANGLE@321..322 ">" [] []
               1: TOGI_JSX_CHILD_LIST@322..352

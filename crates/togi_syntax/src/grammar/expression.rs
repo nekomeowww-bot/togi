@@ -33,6 +33,7 @@ use super::{
   parse_parameters,
   parse_type_annotation,
   pattern::parse_pattern,
+  scan_delimited,
 };
 #[allow(
   clippy::enum_glob_use,
@@ -473,10 +474,10 @@ fn parse_postfix(p: &mut TogiParser, mut left: CompletedMarker) -> CompletedMark
     if consumed {
       continue;
     }
-    // `Config { host, port }` is the brace-fields construction habit
-    // (ADR-0008): construction takes parentheses, like declarations.
+    // `Config { host, port }` is named-field construction (ADR-0008):
+    // a path callee followed by a brace run of named/shorthand fields.
     if p.at(T!['{'])
-      && left.kind(p) == TOGI_PATH_EXPRESSION
+      && matches!(left.kind(p), TOGI_PATH_EXPRESSION | TOGI_MEMBER_EXPRESSION)
       && at_brace_constructor(p, left.range(p))
     {
       left = parse_brace_constructor(p, left);
@@ -490,16 +491,55 @@ fn parse_postfix(p: &mut TogiParser, mut left: CompletedMarker) -> CompletedMark
         m.complete(p, TOGI_PROPAGATE_EXPRESSION)
       },
       T!['('] => {
+        // `Point(x: 1, y: 2)`: a named argument on a constructor-shaped
+        // callee (a path whose last segment is PascalCase) can only be
+        // named-field construction, which uses braces (ADR-0008).
+        let open_range = p.cur_range();
+        let paren_named = matches!(left.kind(p), TOGI_PATH_EXPRESSION | TOGI_MEMBER_EXPRESSION)
+          && path_last_segment_uppercase(p, left.range(p))
+          && scan_delimited(p).has_named;
         let m = left.precede(p);
         parse_call_arguments(p);
-        m.complete(p, TOGI_CALL_EXPRESSION)
+        let completed = m.complete(p, TOGI_CALL_EXPRESSION);
+        if paren_named {
+          let range = completed.range(p);
+          let close_range = TextRange::new(range.end() - TextSize::from(1_u32), range.end());
+          let source = p.source().text();
+          let callee = source
+            .get(usize::from(range.start()) .. usize::from(open_range.start()))
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+          p.error(
+            p.err_builder("fields use `{ … }`, not `( … )`", open_range)
+              .with_hint(format!(
+                "construct the fields in braces: `{callee} {{ … }}`"
+              )),
+          );
+          p.add_fix(open_range, Fix {
+            message: "replace `( … )` with `{ … }`".to_owned(),
+            edits: vec![
+              TextEdit {
+                range: open_range,
+                replacement: "{".to_owned(),
+              },
+              TextEdit {
+                range: close_range,
+                replacement: "}".to_owned(),
+              },
+            ],
+          });
+        }
+        completed
       },
       T!['['] => {
         let m = left.precede(p);
         p.bump(T!['[']);
         p.with_newlines(false, |p| {
-          parse_expression(p)
-            .or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+          p.with_struct_literals_banned(false, |p| {
+            parse_expression(p)
+              .or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+          });
         });
         p.expect(T![']']);
         m.complete(p, TOGI_INDEX_EXPRESSION)
@@ -603,48 +643,76 @@ fn parse_call_arguments(p: &mut TogiParser) {
   let m = p.start();
   p.bump(T!['(']);
   p.with_newlines(false, |p| {
-    Delimited {
-      list_kind: TOGI_ARGUMENT_LIST,
-      close: T![')'],
-      element_name: "argument",
-      bogus_kind: TOGI_BOGUS_EXPRESSION,
-      parse_element: parse_argument,
-    }
-    .parse_list(p);
+    // Inside `(…)` a struct literal's `{` cannot clash with a body block.
+    p.with_struct_literals_banned(false, |p| {
+      Delimited {
+        list_kind: TOGI_ARGUMENT_LIST,
+        close: T![')'],
+        element_name: "argument",
+        bogus_kind: TOGI_BOGUS_EXPRESSION,
+        parse_element: parse_argument,
+      }
+      .parse_list(p);
+    });
   });
   p.expect(T![')']);
   m.complete(p, TOGI_CALL_ARGUMENTS);
 }
 
-/// Whether the `{` at the cursor opens brace-field construction arguments
-/// rather than a block: the callee path starts uppercase (a constructor,
-/// not a condition variable) and the first thing inside is a named or
-/// shorthand field. A block after `if`/`while`/`match` fails one of the
-/// two halves.
-fn at_brace_constructor(p: &mut TogiParser, callee_range: TextRange) -> bool {
+/// Whether the path in `range` ends in a `PascalCase` segment (a
+/// constructor name, qualified or not), ignoring any turbofish.
+fn path_last_segment_uppercase(p: &TogiParser, range: TextRange) -> bool {
   let source = p.source().text();
   let callee = source
-    .get(usize::from(callee_range.start()) .. usize::from(callee_range.end()))
-    .unwrap_or_default();
-  if !callee
-    .trim_start()
+    .get(usize::from(range.start()) .. usize::from(range.end()))
+    .unwrap_or_default()
+    .trim();
+  let callee = callee.split("::<").next().unwrap_or(callee);
+  callee
+    .rsplit("::")
+    .next()
+    .unwrap_or(callee)
+    .rsplit('.')
+    .next()
+    .unwrap_or(callee)
+    .trim()
     .chars()
     .next()
     .is_some_and(char::is_uppercase)
-  {
-    return false;
-  }
-  let first = p.lookahead(1);
-  (first == IDENT || first.is_plain_string_literal() || first.is_keyword())
-    && matches!(p.lookahead(2), T![:] | T![,] | T!['}'])
 }
 
-/// `Config { host, port }`: brace-field construction (ADR-0008). The brace
-/// contents parse as ordinary call arguments under a call node, diagnosed
-/// at the `{` with a fix that rewrites the braces to parentheses (after
-/// which punning applies, as everywhere else).
+/// Whether the `{` at the cursor opens brace-field construction arguments
+/// rather than a block: the callee path ends in a `PascalCase` segment (a
+/// constructor, not a condition variable) and the first thing inside is
+/// a named or shorthand field, a spread, or nothing. A block after
+/// `if`/`while`/`match` fails one of the two halves.
+fn at_brace_constructor(p: &mut TogiParser, callee_range: TextRange) -> bool {
+  if !path_last_segment_uppercase(p, callee_range) {
+    return false;
+  }
+  match p.lookahead(1) {
+    T!['}'] | T![...] | T![..] => true,
+    first if first == IDENT || first.is_plain_string_literal() || first.is_keyword() => {
+      matches!(p.lookahead(2), T![:] | T![,] | T!['}'])
+    },
+    // A positional literal (`P { 1, 2 }`) is construction too, so the
+    // unnamed-construction diagnostic can name its fields.
+    TOGI_NUMBER_LITERAL | T![true] | T![false] => {
+      matches!(p.lookahead(2), T![,] | T!['}'])
+    },
+    _ => false,
+  }
+}
+
+/// `Config { host, port }`: named-field construction (ADR-0008). The
+/// brace contents parse as ordinary call arguments under a call node;
+/// resolution checks the callee really is a named-field constructor.
+/// In a header expression (`if`/`while`/`for`/`match`/`handle`) a bare
+/// struct literal would clash with the body block's `{`, so it is
+/// diagnosed there with a fix that parenthesizes the whole literal.
 fn parse_brace_constructor(p: &mut TogiParser, left: CompletedMarker) -> CompletedMarker {
   let open_range = p.cur_range();
+  let banned = p.struct_literal_banned();
   let m = left.precede(p);
   let arguments = p.start();
   p.bump(T!['{']);
@@ -654,40 +722,72 @@ fn parse_brace_constructor(p: &mut TogiParser, left: CompletedMarker) -> Complet
       close: T!['}'],
       element_name: "argument",
       bogus_kind: TOGI_BOGUS_EXPRESSION,
-      parse_element: parse_argument,
+      parse_element: parse_brace_argument,
     }
     .parse_list(p);
   });
-  let close_range = p.cur_range();
   p.expect(T!['}']);
   arguments.complete(p, TOGI_CALL_ARGUMENTS);
   let completed = m.complete(p, TOGI_CALL_EXPRESSION);
-  let callee_range = TextRange::new(completed.range(p).start(), open_range.start());
-  let source = p.source().text();
-  let callee = source
-    .get(usize::from(callee_range.start()) .. usize::from(callee_range.end()))
-    .unwrap_or_default()
-    .trim();
-  p.error(
-    p.err_builder("fields use `( … )`, not `{ … }`", open_range)
+  if banned {
+    let range = completed.range(p);
+    let callee_range = TextRange::new(range.start(), open_range.start());
+    let source = p.source().text();
+    let callee = source
+      .get(usize::from(callee_range.start()) .. usize::from(callee_range.end()))
+      .unwrap_or_default()
+      .trim()
+      .to_owned();
+    p.error(
+      p.err_builder(
+        "a struct literal here would clash with the body block",
+        open_range,
+      )
       .with_hint(format!(
-        "construct the fields in parentheses: `{callee}(…)`"
+        "parenthesize the struct literal: `({callee} {{ … }})`"
       )),
-  );
-  p.add_fix(open_range, Fix {
-    message: "replace `{ … }` with `( … )`".to_owned(),
-    edits: vec![
-      TextEdit {
-        range: open_range,
-        replacement: "(".to_owned(),
-      },
-      TextEdit {
-        range: close_range,
-        replacement: ")".to_owned(),
-      },
-    ],
-  });
+    );
+    p.add_fix(open_range, Fix {
+      message: "parenthesize the struct literal".to_owned(),
+      edits: vec![
+        TextEdit {
+          range: TextRange::empty(range.start()),
+          replacement: "(".to_owned(),
+        },
+        TextEdit {
+          range: TextRange::empty(range.end()),
+          replacement: ")".to_owned(),
+        },
+      ],
+    });
+  }
   completed
+}
+
+/// One brace-construction argument: an ordinary argument, except that
+/// Rust's `..base` spread gets the habit diagnostic whose fix is `...`
+/// (the token is remapped so the argument parses as a plain spread).
+fn parse_brace_argument(p: &mut TogiParser) -> ParsedSyntax {
+  if p.at(T![..]) {
+    let range = p.cur_range();
+    let m = p.start();
+    p.bump_remap(T![...]);
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    let completed = m.complete(p, TOGI_SPREAD_EXPRESSION);
+    p.error(
+      p.err_builder("`..` is not spread syntax", range)
+        .with_hint("spread uses `...`, as in JavaScript: `Point { ...p, x: 5 }`"),
+    );
+    p.add_fix(range, Fix {
+      message: "replace `..` with `...`".to_owned(),
+      edits: vec![TextEdit {
+        range,
+        replacement: "...".to_owned(),
+      }],
+    });
+    return Present(completed);
+  }
+  parse_argument(p)
 }
 
 fn parse_argument(p: &mut TogiParser) -> ParsedSyntax {
@@ -1186,7 +1286,9 @@ pub(super) fn parse_template(p: &mut TogiParser) -> CompletedMarker {
     let double_brace = p.at(T!['{']) && p.cur_range().start() == prev_chunk_end;
     let diagnostics_before = p.diagnostics_len();
     let fixes_before = p.fixes_len();
-    let parsed = p.with_newlines(false, |p| parse_expression(p));
+    let parsed = p.with_newlines(false, |p| {
+      p.with_struct_literals_banned(false, |p| parse_expression(p))
+    });
     let inner_failed = parsed.is_absent() || p.diagnostics_len() > diagnostics_before;
     // A string the lexer already gave up on (its line ended, or the file
     // did) keeps the lexer's diagnostic; there is no interpolation left to
@@ -1343,33 +1445,8 @@ fn parse_parenthesized_or_tuple(p: &mut TogiParser) -> CompletedMarker {
   // (left range, operator range) when the assignment habit fires.
   let mut assignment: Option<(TextRange, TextRange)> = None;
   let is_tuple = p.with_newlines(false, |p| {
-    let list = p.start();
-    if p.at(T![')']) {
-      list.complete(p, TOGI_TUPLE_ELEMENT_LIST);
-      return true;
-    }
-    let first = parse_expression(p);
-    let first_range = match &first {
-      Present(expression) => Some(expression.range(p)),
-      Absent => None,
-    };
-    first.or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
-    if p.at_ts(ASSIGNMENT_OPERATORS) {
-      assignment = Some((first_range.unwrap_or_else(|| p.cur_range()), p.cur_range()));
-      p.bump_any();
-      parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
-      list.abandon(p);
-      return false;
-    }
-    if !p.at(T![,]) {
-      list.abandon(p);
-      return false;
-    }
-    while p.eat(T![,]) && !p.at(T![')']) {
-      parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
-    }
-    list.complete(p, TOGI_TUPLE_ELEMENT_LIST);
-    true
+    // Parenthesized, a struct literal is safe in a header (ADR-0008).
+    p.with_struct_literals_banned(false, |p| parse_parenthesized_contents(p, &mut assignment))
   });
   p.expect(T![')']);
   if let Some((left_range, eq_range)) = assignment {
@@ -1397,18 +1474,56 @@ fn parse_parenthesized_or_tuple(p: &mut TogiParser) -> CompletedMarker {
   )
 }
 
+/// The contents of `( … )` after the opening paren: `()` / `(a,)` /
+/// `(a, b)` tuples, one parenthesized expression, or the assignment
+/// habit (recorded in `assignment`).
+fn parse_parenthesized_contents(
+  p: &mut TogiParser,
+  assignment: &mut Option<(TextRange, TextRange)>,
+) -> bool {
+  let list = p.start();
+  if p.at(T![')']) {
+    list.complete(p, TOGI_TUPLE_ELEMENT_LIST);
+    return true;
+  }
+  let first = parse_expression(p);
+  let first_range = match &first {
+    Present(expression) => Some(expression.range(p)),
+    Absent => None,
+  };
+  first.or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  if p.at_ts(ASSIGNMENT_OPERATORS) {
+    *assignment = Some((first_range.unwrap_or_else(|| p.cur_range()), p.cur_range()));
+    p.bump_any();
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    list.abandon(p);
+    return false;
+  }
+  if !p.at(T![,]) {
+    list.abandon(p);
+    return false;
+  }
+  while p.eat(T![,]) && !p.at(T![')']) {
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  }
+  list.complete(p, TOGI_TUPLE_ELEMENT_LIST);
+  true
+}
+
 fn parse_array(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(T!['[']);
   p.with_newlines(false, |p| {
-    Delimited {
-      list_kind: TOGI_ARRAY_ELEMENT_LIST,
-      close: T![']'],
-      element_name: "expression",
-      bogus_kind: TOGI_BOGUS_EXPRESSION,
-      parse_element: parse_expression,
-    }
-    .parse_list(p);
+    p.with_struct_literals_banned(false, |p| {
+      Delimited {
+        list_kind: TOGI_ARRAY_ELEMENT_LIST,
+        close: T![']'],
+        element_name: "expression",
+        bogus_kind: TOGI_BOGUS_EXPRESSION,
+        parse_element: parse_expression,
+      }
+      .parse_list(p);
+    });
   });
   p.expect(T![']']);
   m.complete(p, TOGI_ARRAY_EXPRESSION)
@@ -1494,6 +1609,10 @@ fn at_record_member_start(p: &mut TogiParser) -> bool {
       && matches!(p.lookahead(1), T![:] | T![,] | T!['}']))
 }
 
+#[allow(
+  clippy::too_many_lines,
+  reason = "one rule per record-member habit (method shorthand, spreads, fields)"
+)]
 fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
   // `{ greet() { … } }` is the object method shorthand habit (ADR-0008):
   // in togi a method is a field holding a closure, `greet: () => { … }`.
@@ -1596,7 +1715,10 @@ fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
         parse_field_name(p);
       }
       p.expect(T![:]);
-      parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+      // Inside `{…}` a struct literal is safe in a header (ADR-0008).
+      p.with_struct_literals_banned(false, |p| {
+        parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+      });
       Present(m.complete(p, TOGI_RECORD_FIELD))
     },
     _ => {
@@ -2049,6 +2171,11 @@ fn parse_if_expression(p: &mut TogiParser) -> CompletedMarker {
 /// expression stops before the `{` that opens the body, because a block is
 /// not an infix or postfix continuation.
 pub(super) fn parse_if_condition(p: &mut TogiParser) {
+  // A bare struct literal here would clash with the body block (ADR-0008).
+  p.with_struct_literals_banned(true, |p| parse_if_condition_inner(p));
+}
+
+fn parse_if_condition_inner(p: &mut TogiParser) {
   let m = p.start();
   if p.at(T![let]) {
     p.bump(T![let]);
@@ -2075,7 +2202,10 @@ pub(super) fn parse_if_condition(p: &mut TogiParser) {
 fn parse_match_expression(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(T![match]);
-  parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  // A bare struct literal subject would clash with the arms block.
+  p.with_struct_literals_banned(true, |p| {
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  });
   let mut open_range = None;
   if p.at(T!['{']) {
     open_range = Some(p.cur_range());
@@ -2249,7 +2379,10 @@ pub(super) fn at_record_start(p: &mut TogiParser) -> bool {
 fn parse_handle_expression(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(T![handle]);
-  parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  // A bare struct literal here would clash with the clauses block.
+  p.with_struct_literals_banned(true, |p| {
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  });
   if p.at(T!['{']) {
     let open_range = p.cur_range();
     p.bump(T!['{']);

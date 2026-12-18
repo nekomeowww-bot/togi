@@ -26,9 +26,9 @@ fn firstMatching<T>(items: Array<T>, keep: fn(T) -> Bool) -> Option<T> =
 
 export fn describeError(error: TaskError) -> String =
   match error {
-    TaskError::ReadFailed(cause) => 'could not read the task file ({cause})'
-    TaskError::ParseFailed(cause) => 'could not parse the task file ({cause})'
-    TaskError::InvalidTask(index, reason) => 'invalid task at {index}: {reason}'
+    TaskError::ReadFailed { cause } => 'could not read the task file ({cause})'
+    TaskError::ParseFailed { cause } => 'could not parse the task file ({cause})'
+    TaskError::InvalidTask { index, reason } => 'invalid task at {index}: {reason}'
   }
 
 fn describeTask(task: Task) -> String {
@@ -39,7 +39,7 @@ fn describeTask(task: Task) -> String {
 
 fn statusLabel(status: Status) =
   match status {
-    Completed(_) => 'done'
-    Pending(_) => 'pending'
-    Failed(_) => 'failed'
+    Completed { .. } => 'done'
+    Pending { .. } => 'pending'
+    Failed { .. } => 'failed'
   }

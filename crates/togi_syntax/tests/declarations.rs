@@ -193,7 +193,7 @@ fn doc_comments_attributes_and_signature_are_typed() {
 fn declarations_expose_their_parts() {
   let source = "struct UserId(String)\n\
                 enum Shape {\n\
-                  Circle(radius: Number),\n\
+                  Circle { radius: Number },\n\
                 }\n\
                 type Align = 'left' | 'center'\n";
   let parse = parse(source, FileKind::Tg);

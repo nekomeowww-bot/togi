@@ -4,22 +4,22 @@
 // only the fallback when no expected type exists.
 
 enum Shape {
-  Circle(radius: Number),
+  Circle { radius: Number },
   Still,
 }
 
 enum Coin {
-  Circle(diameter: Number),
+  Circle { diameter: Number },
   Still,
 }
 
 fn shapeLabel(shape: Shape) -> String = match shape {
-  Circle(radius) => 'shape circle {radius}'
+  Circle { radius } => 'shape circle {radius}'
   Still => 'shape still'
 }
 
 fn coinLabel(coin: Coin) -> String = match coin {
-  Circle(diameter) => 'coin circle {diameter}'
+  Circle { diameter } => 'coin circle {diameter}'
   Still => 'coin still'
 }
 
@@ -27,15 +27,15 @@ fn takeShape(shape: Shape) -> Shape = shape
 
 fn takeCoin(coin: Coin) -> Coin = coin
 
-console.log(shapeLabel(Circle(radius: 3)))
-console.log(coinLabel(Circle(diameter: 4)))
-console.log(JSON.stringify(takeShape(Circle(5))))
-console.log(JSON.stringify(takeCoin(Circle(6))))
+console.log(shapeLabel(Circle { radius: 3 }))
+console.log(coinLabel(Circle { diameter: 4 }))
+console.log(JSON.stringify(takeShape(Circle { radius: 5 })))
+console.log(JSON.stringify(takeCoin(Circle { diameter: 6 })))
 
-let coin: Coin = Circle(diameter: 7)
+let coin: Coin = Circle { diameter: 7 }
 console.log(coinLabel(coin))
 
-let shape: Shape = Circle(radius: 8)
+let shape: Shape = Circle { radius: 8 }
 console.log(shapeLabel(shape))
 console.log(shapeLabel(Still))
 console.log(coinLabel(Still))

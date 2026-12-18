@@ -1,18 +1,18 @@
 export enum Shape {
-  Circle(radius: Number),
-  Rect(width: Number, height: Number),
+  Circle { radius: Number },
+  Rect { width: Number, height: Number },
   Empty,
 }
 
-export struct Item(name: String, price: Number)
+export struct Item { name: String, price: Number }
 
 export struct UserId(String)
 
 export struct Label(String)
 
 export enum LoadError {
-  Network(cause: Unknown),
-  Other(cause: String),
+  Network { cause: Unknown },
+  Other { cause: String },
 }
 
-export fn originItem() -> Item = Item(name: 'origin', price: 0)
+export fn originItem() -> Item = Item { name: 'origin', price: 0 }

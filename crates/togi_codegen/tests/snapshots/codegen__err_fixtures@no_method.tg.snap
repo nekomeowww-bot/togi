@@ -1,13 +1,13 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "struct Point(x: Number, y: Number)\n\nfn Point::length(self) -> Number = self.x\n\nlet p = Point(x: 1, y: 2)\nconsole.log(p.lenght())\n"
+description: "struct Point { x: Number, y: Number }\n\nfn Point::length(self) -> Number = self.x\n\nlet p = Point { x: 1, y: 2 }\nconsole.log(p.lenght())\n"
 input_file: crates/togi_codegen/tests/fixtures/err/no_method.tg
 ---
 no_method.tg:6:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   × togi/no-method: `Point` has no method `lenght`; did you mean `length`?
   
-    5 │ let p = Point(x: 1, y: 2)
+    5 │ let p = Point { x: 1, y: 2 }
   > 6 │ console.log(p.lenght())
       │             ^^^^^^^^
     7 │

@@ -36,13 +36,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/let_else_without_block.tg
                 0: TOGI_NAME@18..22
                   0: IDENT@18..22 "Some" [] []
               1: TOGI_VARIANT_PATTERN_ARGUMENTS@22..27
-                0: L_PAREN@22..23 "(" [] []
-                1: TOGI_VARIANT_PATTERN_FIELD_LIST@23..25
+                0: (empty)
+                1: L_PAREN@22..23 "(" [] []
+                2: TOGI_VARIANT_PATTERN_FIELD_LIST@23..25
                   0: TOGI_IDENTIFIER_PATTERN@23..25
                     0: (empty)
                     1: TOGI_NAME@23..25
                       0: IDENT@23..25 "id" [] []
-                2: R_PAREN@25..27 ")" [] [Whitespace(" ")]
+                3: (empty)
+                4: R_PAREN@25..27 ")" [] [Whitespace(" ")]
             2: (empty)
             3: EQ@27..29 "=" [] [Whitespace(" ")]
             4: TOGI_PATH_EXPRESSION@29..33

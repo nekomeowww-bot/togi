@@ -196,9 +196,11 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
                 0: IDENT@157..163 "action" [] []
             1: (empty)
           1: TOGI_CALL_ARGUMENTS@163..165
-            0: L_PAREN@163..164 "(" [] []
-            1: TOGI_ARGUMENT_LIST@164..164
-            2: R_PAREN@164..165 ")" [] []
+            0: (empty)
+            1: L_PAREN@163..164 "(" [] []
+            2: TOGI_ARGUMENT_LIST@164..164
+            3: (empty)
+            4: R_PAREN@164..165 ")" [] []
     3: TOGI_FN_DECLARATION@165..237
       0: (empty)
       1: EXPORT_KW@165..173 "export" [Newline("\n")] [Whitespace(" ")]
@@ -706,8 +708,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
             0: IDENT@670..673 "log" [] []
           3: (empty)
         1: TOGI_CALL_ARGUMENTS@673..698
-          0: L_PAREN@673..674 "(" [] []
-          1: TOGI_ARGUMENT_LIST@674..697
+          0: (empty)
+          1: L_PAREN@673..674 "(" [] []
+          2: TOGI_ARGUMENT_LIST@674..697
             0: TOGI_BINARY_EXPRESSION@674..697
               0: TOGI_BINARY_EXPRESSION@674..688
                 0: TOGI_PATH_EXPRESSION@674..677
@@ -727,5 +730,6 @@ input_file: crates/togi_syntax/tests/fixtures/ok/function_signatures.tg
                   0: TOGI_NAME@690..697
                     0: IDENT@690..697 "ensures" [] []
                 1: (empty)
-          2: R_PAREN@697..698 ")" [] []
+          3: (empty)
+          4: R_PAREN@697..698 ")" [] []
   2: EOF@698..699 "" [Newline("\n")] []

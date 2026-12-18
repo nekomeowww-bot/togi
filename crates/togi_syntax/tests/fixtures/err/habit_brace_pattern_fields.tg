@@ -1,1 +1,0 @@
-fn f(s) = match s { State::Loading { url } => url, _ => 'x' }

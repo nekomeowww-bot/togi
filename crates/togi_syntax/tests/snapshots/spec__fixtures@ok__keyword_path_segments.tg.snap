@@ -36,9 +36,11 @@ input_file: crates/togi_syntax/tests/fixtures/ok/keyword_path_segments.tg
                 0: IDENT@106..109 "Map" [] []
             1: (empty)
           2: TOGI_CALL_ARGUMENTS@109..111
-            0: L_PAREN@109..110 "(" [] []
-            1: TOGI_ARGUMENT_LIST@110..110
-            2: R_PAREN@110..111 ")" [] []
+            0: (empty)
+            1: L_PAREN@109..110 "(" [] []
+            2: TOGI_ARGUMENT_LIST@110..110
+            3: (empty)
+            4: R_PAREN@110..111 ")" [] []
     1: TOGI_FN_DECLARATION@111..158
       0: (empty)
       1: (empty)
@@ -83,14 +85,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/keyword_path_segments.tg
                 0: IDENT@147..152 "parse" [] []
             1: (empty)
           1: TOGI_CALL_ARGUMENTS@152..158
-            0: L_PAREN@152..153 "(" [] []
-            1: TOGI_ARGUMENT_LIST@153..157
+            0: (empty)
+            1: L_PAREN@152..153 "(" [] []
+            2: TOGI_ARGUMENT_LIST@153..157
               0: TOGI_PATH_EXPRESSION@153..157
                 0: TOGI_PATH_SEGMENT_LIST@153..157
                   0: TOGI_NAME@153..157
                     0: IDENT@153..157 "text" [] []
                 1: (empty)
-            2: R_PAREN@157..158 ")" [] []
+            3: (empty)
+            4: R_PAREN@157..158 ")" [] []
     2: TOGI_FN_DECLARATION@158..290
       0: (empty)
       1: (empty)
@@ -132,9 +136,11 @@ input_file: crates/togi_syntax/tests/fixtures/ok/keyword_path_segments.tg
                     0: IDENT@201..204 "new" [] []
                 1: (empty)
               1: TOGI_CALL_ARGUMENTS@204..206
-                0: L_PAREN@204..205 "(" [] []
-                1: TOGI_ARGUMENT_LIST@205..205
-                2: R_PAREN@205..206 ")" [] []
+                0: (empty)
+                1: L_PAREN@204..205 "(" [] []
+                2: TOGI_ARGUMENT_LIST@205..205
+                3: (empty)
+                4: R_PAREN@205..206 ")" [] []
             5: (empty)
           1: TOGI_LET_STATEMENT@206..231
             0: LET_KW@206..213 "let" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
@@ -154,11 +160,13 @@ input_file: crates/togi_syntax/tests/fixtures/ok/keyword_path_segments.tg
                     0: IDENT@222..226 "from" [] []
                 1: (empty)
               1: TOGI_CALL_ARGUMENTS@226..231
-                0: L_PAREN@226..227 "(" [] []
-                1: TOGI_ARGUMENT_LIST@227..230
+                0: (empty)
+                1: L_PAREN@226..227 "(" [] []
+                2: TOGI_ARGUMENT_LIST@227..230
                   0: TOGI_STRING_LITERAL_EXPRESSION@227..230
                     0: TOGI_STRING_LITERAL@227..230 "'3'" [] []
-                2: R_PAREN@230..231 ")" [] []
+                3: (empty)
+                4: R_PAREN@230..231 ")" [] []
             5: (empty)
           2: TOGI_LET_STATEMENT@231..267
             0: LET_KW@231..238 "let" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
@@ -178,14 +186,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/keyword_path_segments.tg
                     0: IDENT@253..257 "from" [] []
                 1: (empty)
               1: TOGI_CALL_ARGUMENTS@257..267
-                0: L_PAREN@257..258 "(" [] []
-                1: TOGI_ARGUMENT_LIST@258..266
+                0: (empty)
+                1: L_PAREN@257..258 "(" [] []
+                2: TOGI_ARGUMENT_LIST@258..266
                   0: TOGI_PATH_EXPRESSION@258..266
                     0: TOGI_PATH_SEGMENT_LIST@258..266
                       0: TOGI_NAME@258..266
                         0: IDENT@258..266 "children" [] []
                     1: (empty)
-                2: R_PAREN@266..267 ")" [] []
+                3: (empty)
+                4: R_PAREN@266..267 ")" [] []
             5: (empty)
           3: TOGI_EXPRESSION_STATEMENT@267..288
             0: TOGI_TUPLE_EXPRESSION@267..288

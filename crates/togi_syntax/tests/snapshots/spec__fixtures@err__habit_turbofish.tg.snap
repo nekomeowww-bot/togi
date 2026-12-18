@@ -29,11 +29,13 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_turbofish.tg
                 1: (empty)
             2: R_ANGLE@14..15 ">" [] []
         1: TOGI_CALL_ARGUMENTS@15..18
-          0: L_PAREN@15..16 "(" [] []
-          1: TOGI_ARGUMENT_LIST@16..17
+          0: (empty)
+          1: L_PAREN@15..16 "(" [] []
+          2: TOGI_ARGUMENT_LIST@16..17
             0: TOGI_NUMBER_LITERAL_EXPRESSION@16..17
               0: TOGI_NUMBER_LITERAL@16..17 "3" [] []
-          2: R_PAREN@17..18 ")" [] []
+          3: (empty)
+          4: R_PAREN@17..18 ")" [] []
       5: (empty)
   2: EOF@18..19 "" [Newline("\n")] []
 

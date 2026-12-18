@@ -1,29 +1,29 @@
-struct Item(name: String, price: Number)
-struct Order(items: Array<Item>, total: Number)
+struct Item { name: String, price: Number }
+struct Order { items: Array<Item>, total: Number }
 struct UserId(String)
 struct Marker()
 
 enum Shape {
-  Circle(radius: Number),
-  Rect(width: Number, height: Number),
+  Circle { radius: Number },
+  Rect { width: Number, height: Number },
   Empty,
 }
 
 #[tag('kind')]
 enum Asset {
-  Image(type: String, src: String),
-  Font(family: String),
+  Image { type: String, src: String },
+  Font { family: String },
 }
 
 enum LoadError {
-  Network(cause: Unknown),
-  Shape(cause: String),
+  Network { cause: Unknown },
+  Shape { cause: String },
 }
 
-let order = Order(items: [Item(name: 'pen', price: 2), Item(name: 'book', price: 5)], total: 7)
+let order = Order { items: [Item { name: 'pen', price: 2 }, Item { name: 'book', price: 5 }], total: 7 }
 console.log(JSON.stringify(order))
 
-let Order(items, total) = order
+let Order { items, total } = order
 console.log(items.length)
 console.log(total)
 
@@ -35,13 +35,13 @@ let UserId(raw) = uid
 console.log(raw)
 
 console.log(JSON.stringify(Marker()))
-console.log(JSON.stringify(Shape::Circle(radius: 3)))
-console.log(JSON.stringify(Circle(4)))
+console.log(JSON.stringify(Shape::Circle { radius: 3 }))
+console.log(JSON.stringify(Circle { radius: 4 }))
 console.log(JSON.stringify(Shape::Empty))
-console.log(JSON.stringify(Rect(width: 2, height: 3)))
-console.log(JSON.stringify(Asset::Image(type: 'image/png', src: 'a.png')))
+console.log(JSON.stringify(Rect { width: 2, height: 3 }))
+console.log(JSON.stringify(Asset::Image { type: 'image/png', src: 'a.png' }))
 
-let circle = Shape::Circle(radius: 9)
+let circle = Shape::Circle { radius: 9 }
 console.log(circle.radius)
 console.log(circle.type)
 

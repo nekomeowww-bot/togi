@@ -187,13 +187,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/if_expressions.tg
                     0: TOGI_NAME@284..288
                       0: IDENT@284..288 "Some" [] []
                   1: TOGI_VARIANT_PATTERN_ARGUMENTS@288..296
-                    0: L_PAREN@288..289 "(" [] []
-                    1: TOGI_VARIANT_PATTERN_FIELD_LIST@289..294
+                    0: (empty)
+                    1: L_PAREN@288..289 "(" [] []
+                    2: TOGI_VARIANT_PATTERN_FIELD_LIST@289..294
                       0: TOGI_IDENTIFIER_PATTERN@289..294
                         0: (empty)
                         1: TOGI_NAME@289..294
                           0: IDENT@289..294 "value" [] []
-                    2: R_PAREN@294..296 ")" [] [Whitespace(" ")]
+                    3: (empty)
+                    4: R_PAREN@294..296 ")" [] [Whitespace(" ")]
                 2: EQ@296..298 "=" [] [Whitespace(" ")]
                 3: TOGI_PATH_EXPRESSION@298..302
                   0: TOGI_PATH_SEGMENT_LIST@298..302

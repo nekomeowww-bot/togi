@@ -1,4 +1,4 @@
 enum Shape {
-  Circle(radius: Number),
-  Rect(width: Number, height: Number),
+  Circle { radius: Number },
+  Rect { width: Number, height: Number },
 }

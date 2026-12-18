@@ -6,12 +6,12 @@ let inc = add(1, _)
 
 let plusOne = 41 |> add(1, _)
 
-struct Point(x: Int, y: Int)
+struct Point { x: Int, y: Int }
 
-fn Point::addX(self, dx: Int) -> Point = Point(x: self.x + dx, y: self.y)
+fn Point::addX(self, dx: Int) -> Point = Point { x: self.x + dx, y: self.y }
 
-let moved = Point(x: 1, y: 2).addX(_)
+let moved = Point { x: 1, y: 2 }.addX(_)
 
-let make = Point(x: _, y: 0)
+let make = Point { x: _, y: 0 }
 
 export fn demo() -> Int = inc(plusOne) + moved(1).x + make(2).y

@@ -506,7 +506,7 @@ fn meaning_fix_diagnostics_carry_machine_applicable_fixes() {
   check(
     "pattern_field.tg",
     &["togi/pattern-field"],
-    "Rect(height: h, width: w)",
+    "Rect { height: h, width: w }",
   );
   check(
     "unknown_variant.tg",
@@ -516,12 +516,12 @@ fn meaning_fix_diagnostics_carry_machine_applicable_fixes() {
   check(
     "positional_construction.tg",
     &["togi/unnamed-construction"],
-    "P(x: 1, y: 2)",
+    "P { x: 1, y: 2 }",
   );
   check(
     "positional_after_named.tg",
     &["togi/positional-after-named"],
-    "P(y: 1, x: 2)",
+    "P { y: 1, x: 2 }",
   );
   check(
     "new_constructor.tg",

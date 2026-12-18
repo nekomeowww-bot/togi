@@ -8,7 +8,7 @@ fn sign(x) = match x {
 
 fn area(shape) = match shape {
   Circle(radius) => Math.PI * radius * radius
-  Rect(width, height) => width * height
+  Rect { width, height } => width * height
   Shape::Empty => 0
 }
 
@@ -28,7 +28,7 @@ fn describe(element) = match element {
 // A trailing comma is accepted, and a match can be the value of a `let`.
 fn sizes(shape) {
   let area = match shape {
-    Rect(width, height) => width * height,
+    Rect { width, height } => width * height,
     _ => 0,
   }
   area

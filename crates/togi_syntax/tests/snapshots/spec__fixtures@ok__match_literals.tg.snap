@@ -219,12 +219,14 @@ input_file: crates/togi_syntax/tests/fixtures/ok/match_literals.tg
                   0: TOGI_NAME@443..450
                     0: IDENT@443..450 "Some" [Newline("\n"), Whitespace("  ")] []
                 1: TOGI_VARIANT_PATTERN_ARGUMENTS@450..455
-                  0: L_PAREN@450..451 "(" [] []
-                  1: TOGI_VARIANT_PATTERN_FIELD_LIST@451..453
+                  0: (empty)
+                  1: L_PAREN@450..451 "(" [] []
+                  2: TOGI_VARIANT_PATTERN_FIELD_LIST@451..453
                     0: TOGI_LITERAL_PATTERN@451..453
                       0: MINUS@451..452 "-" [] []
                       1: TOGI_NUMBER_LITERAL@452..453 "1" [] []
-                  2: R_PAREN@453..455 ")" [] [Whitespace(" ")]
+                  3: (empty)
+                  4: R_PAREN@453..455 ")" [] [Whitespace(" ")]
               1: (empty)
               2: FAT_ARROW@455..458 "=>" [] [Whitespace(" ")]
               3: TOGI_STRING_LITERAL_EXPRESSION@458..465
@@ -236,12 +238,14 @@ input_file: crates/togi_syntax/tests/fixtures/ok/match_literals.tg
                   0: TOGI_NAME@465..472
                     0: IDENT@465..472 "Some" [Newline("\n"), Whitespace("  ")] []
                 1: TOGI_VARIANT_PATTERN_ARGUMENTS@472..480
-                  0: L_PAREN@472..473 "(" [] []
-                  1: TOGI_VARIANT_PATTERN_FIELD_LIST@473..478
+                  0: (empty)
+                  1: L_PAREN@472..473 "(" [] []
+                  2: TOGI_VARIANT_PATTERN_FIELD_LIST@473..478
                     0: TOGI_LITERAL_PATTERN@473..478
                       0: (empty)
                       1: TOGI_STRING_LITERAL@473..478 "'mid'" [] []
-                  2: R_PAREN@478..480 ")" [] [Whitespace(" ")]
+                  3: (empty)
+                  4: R_PAREN@478..480 ")" [] [Whitespace(" ")]
               1: (empty)
               2: FAT_ARROW@480..483 "=>" [] [Whitespace(" ")]
               3: TOGI_STRING_LITERAL_EXPRESSION@483..491

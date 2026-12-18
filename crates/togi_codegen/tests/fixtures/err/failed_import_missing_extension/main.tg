@@ -1,4 +1,4 @@
 import { Shape, area } from './shapes'
 
-let shapes = [Circle(1), Rect(width: 2, height: 3)]
+let shapes = [Circle { radius: 1 }, Rect { width: 2, height: 3 }]
 console.log(shapes.map(area))

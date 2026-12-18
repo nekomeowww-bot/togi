@@ -41,9 +41,11 @@ input_file: crates/togi_syntax/tests/fixtures/ok/top_level_statements.tg
               0: IDENT@44..51 "address" [] []
           1: (empty)
         1: TOGI_CALL_ARGUMENTS@51..53
-          0: L_PAREN@51..52 "(" [] []
-          1: TOGI_ARGUMENT_LIST@52..52
-          2: R_PAREN@52..53 ")" [] []
+          0: (empty)
+          1: L_PAREN@51..52 "(" [] []
+          2: TOGI_ARGUMENT_LIST@52..52
+          3: (empty)
+          4: R_PAREN@52..53 ")" [] []
       5: (empty)
     2: TOGI_ASSIGNMENT_STATEMENT@53..85
       0: TOGI_PATH_EXPRESSION@53..67
@@ -74,8 +76,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/top_level_statements.tg
             0: IDENT@90..93 "get" [] []
           3: (empty)
         1: TOGI_CALL_ARGUMENTS@93..116
-          0: L_PAREN@93..94 "(" [] []
-          1: TOGI_ARGUMENT_LIST@94..115
+          0: (empty)
+          1: L_PAREN@93..94 "(" [] []
+          2: TOGI_ARGUMENT_LIST@94..115
             0: TOGI_STRING_LITERAL_EXPRESSION@94..103
               0: TOGI_STRING_LITERAL@94..103 "'/health'" [] []
             1: COMMA@103..105 "," [] [Whitespace(" ")]
@@ -92,7 +95,8 @@ input_file: crates/togi_syntax/tests/fixtures/ok/top_level_statements.tg
                   0: TOGI_NAME@112..115
                     0: IDENT@112..115 "req" [] []
                 1: (empty)
-          2: R_PAREN@115..116 ")" [] []
+          3: (empty)
+          4: R_PAREN@115..116 ")" [] []
     4: TOGI_EXPRESSION_STATEMENT@116..156
       0: TOGI_CALL_EXPRESSION@116..156
         0: TOGI_MEMBER_EXPRESSION@116..150
@@ -108,8 +112,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/top_level_statements.tg
                 0: IDENT@124..127 "use" [] []
               3: (empty)
             1: TOGI_CALL_ARGUMENTS@127..140
-              0: L_PAREN@127..128 "(" [] []
-              1: TOGI_ARGUMENT_LIST@128..139
+              0: (empty)
+              1: L_PAREN@127..128 "(" [] []
+              2: TOGI_ARGUMENT_LIST@128..139
                 0: TOGI_STRING_LITERAL_EXPRESSION@128..131
                   0: TOGI_STRING_LITERAL@128..131 "'*'" [] []
                 1: COMMA@131..133 "," [] [Whitespace(" ")]
@@ -118,15 +123,18 @@ input_file: crates/togi_syntax/tests/fixtures/ok/top_level_statements.tg
                     0: TOGI_NAME@133..139
                       0: IDENT@133..139 "logger" [] []
                   1: (empty)
-              2: R_PAREN@139..140 ")" [] []
+              3: (empty)
+              4: R_PAREN@139..140 ")" [] []
           1: DOT@140..144 "." [Newline("\n"), Whitespace("  ")] []
           2: TOGI_NAME@144..150
             0: IDENT@144..150 "listen" [] []
           3: (empty)
         1: TOGI_CALL_ARGUMENTS@150..156
-          0: L_PAREN@150..151 "(" [] []
-          1: TOGI_ARGUMENT_LIST@151..155
+          0: (empty)
+          1: L_PAREN@150..151 "(" [] []
+          2: TOGI_ARGUMENT_LIST@151..155
             0: TOGI_NUMBER_LITERAL_EXPRESSION@151..155
               0: TOGI_NUMBER_LITERAL@151..155 "3000" [] []
-          2: R_PAREN@155..156 ")" [] []
+          3: (empty)
+          4: R_PAREN@155..156 ")" [] []
   2: EOF@156..157 "" [Newline("\n")] []

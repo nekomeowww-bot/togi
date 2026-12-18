@@ -1,12 +1,12 @@
 ---
 source: crates/togi_syntax/tests/spec.rs
-description: "enum Shape {\n  Circle(radius: Number)\n  Empty,\n}\nfn ok() = 1\n"
+description: "enum Shape {\n  Circle { radius: Number }\n  Empty,\n}\nfn ok() = 1\n"
 input_file: crates/togi_syntax/tests/fixtures/err/missing_variant_comma.tg
 ---
-0: TOGI_MODULE@0..61
+0: TOGI_MODULE@0..64
   0: (empty)
-  1: TOGI_ITEM_LIST@0..60
-    0: TOGI_ENUM_DECLARATION@0..48
+  1: TOGI_ITEM_LIST@0..63
+    0: TOGI_ENUM_DECLARATION@0..51
       0: (empty)
       1: (empty)
       2: ENUM_KW@0..5 "enum" [] [Whitespace(" ")]
@@ -14,51 +14,53 @@ input_file: crates/togi_syntax/tests/fixtures/err/missing_variant_comma.tg
         0: IDENT@5..11 "Shape" [] [Whitespace(" ")]
       4: (empty)
       5: L_CURLY@11..12 "{" [] []
-      6: TOGI_VARIANT_LIST@12..46
-        0: TOGI_ENUM_VARIANT@12..37
+      6: TOGI_VARIANT_LIST@12..49
+        0: TOGI_ENUM_VARIANT@12..40
           0: (empty)
-          1: TOGI_NAME@12..21
-            0: IDENT@12..21 "Circle" [Newline("\n"), Whitespace("  ")] []
-          2: TOGI_VARIANT_FIELDS@21..37
-            0: L_PAREN@21..22 "(" [] []
-            1: TOGI_FIELD_LIST@22..36
-              0: TOGI_FIELD@22..36
-                0: TOGI_NAME@22..28
-                  0: IDENT@22..28 "radius" [] []
-                1: COLON@28..30 ":" [] [Whitespace(" ")]
-                2: TOGI_REFERENCE_TYPE@30..36
-                  0: TOGI_TYPE_NAME_LIST@30..36
-                    0: TOGI_NAME@30..36
-                      0: IDENT@30..36 "Number" [] []
+          1: TOGI_NAME@12..22
+            0: IDENT@12..22 "Circle" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+          2: TOGI_VARIANT_FIELDS@22..40
+            0: L_CURLY@22..24 "{" [] [Whitespace(" ")]
+            1: (empty)
+            2: TOGI_FIELD_LIST@24..39
+              0: TOGI_FIELD@24..39
+                0: TOGI_NAME@24..30
+                  0: IDENT@24..30 "radius" [] []
+                1: COLON@30..32 ":" [] [Whitespace(" ")]
+                2: TOGI_REFERENCE_TYPE@32..39
+                  0: TOGI_TYPE_NAME_LIST@32..39
+                    0: TOGI_NAME@32..39
+                      0: IDENT@32..39 "Number" [] [Whitespace(" ")]
                   1: (empty)
-            2: R_PAREN@36..37 ")" [] []
+            3: R_CURLY@39..40 "}" [] []
+            4: (empty)
         1: (empty)
-        2: TOGI_ENUM_VARIANT@37..45
+        2: TOGI_ENUM_VARIANT@40..48
           0: (empty)
-          1: TOGI_NAME@37..45
-            0: IDENT@37..45 "Empty" [Newline("\n"), Whitespace("  ")] []
+          1: TOGI_NAME@40..48
+            0: IDENT@40..48 "Empty" [Newline("\n"), Whitespace("  ")] []
           2: (empty)
-        3: COMMA@45..46 "," [] []
-      7: R_CURLY@46..48 "}" [Newline("\n")] []
-    1: TOGI_FN_DECLARATION@48..60
+        3: COMMA@48..49 "," [] []
+      7: R_CURLY@49..51 "}" [Newline("\n")] []
+    1: TOGI_FN_DECLARATION@51..63
       0: (empty)
       1: (empty)
-      2: FN_KW@48..52 "fn" [Newline("\n")] [Whitespace(" ")]
+      2: FN_KW@51..55 "fn" [Newline("\n")] [Whitespace(" ")]
       3: (empty)
-      4: TOGI_NAME@52..54
-        0: IDENT@52..54 "ok" [] []
+      4: TOGI_NAME@55..57
+        0: IDENT@55..57 "ok" [] []
       5: (empty)
-      6: TOGI_PARAMETERS@54..57
-        0: L_PAREN@54..55 "(" [] []
-        1: TOGI_PARAMETER_LIST@55..55
-        2: R_PAREN@55..57 ")" [] [Whitespace(" ")]
+      6: TOGI_PARAMETERS@57..60
+        0: L_PAREN@57..58 "(" [] []
+        1: TOGI_PARAMETER_LIST@58..58
+        2: R_PAREN@58..60 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: TOGI_EXPRESSION_BODY@57..60
-        0: EQ@57..59 "=" [] [Whitespace(" ")]
-        1: TOGI_NUMBER_LITERAL_EXPRESSION@59..60
-          0: TOGI_NUMBER_LITERAL@59..60 "1" [] []
-  2: EOF@60..61 "" [Newline("\n")] []
+      9: TOGI_EXPRESSION_BODY@60..63
+        0: EQ@60..62 "=" [] [Whitespace(" ")]
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@62..63
+          0: TOGI_NUMBER_LITERAL@62..63 "1" [] []
+  2: EOF@63..64 "" [Newline("\n")] []
 
 ## Diagnostics
 
@@ -67,7 +69,7 @@ missing_variant_comma.tg:3:3 ━━━━━━━━━━━━━━━━━
   × togi/syntax: expected `,` but instead found `Empty`
   
     1 │ enum Shape {
-    2 │   Circle(radius: Number)
+    2 │   Circle { radius: Number }
   > 3 │   Empty,
       │   ^^^^^
     4 │ }

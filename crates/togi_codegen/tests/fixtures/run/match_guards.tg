@@ -3,22 +3,22 @@
 // pattern matched.
 
 enum Shape {
-  Rect(width: Number, height: Number),
-  Square(size: Number),
+  Rect { width: Number, height: Number },
+  Square { size: Number },
   Empty,
 }
 
 fn describe(shape: Shape) -> String = match shape {
-  Rect(width, height) if width > 10 && height > 2 => 'big rect {width}x{height}'
-  Rect(width, height) => 'rect {width}x{height}'
-  Square(size) if size > 3 => 'big square {size}'
+  Rect { width, height } if width > 10 && height > 2 => 'big rect {width}x{height}'
+  Rect { width, height } => 'rect {width}x{height}'
+  Square { size } if size > 3 => 'big square {size}'
   _ => 'other'
 }
 
-console.log(describe(Rect(width: 20, height: 5)))
-console.log(describe(Rect(width: 4, height: 5)))
-console.log(describe(Square(size: 9)))
-console.log(describe(Square(size: 2)))
+console.log(describe(Rect { width: 20, height: 5 }))
+console.log(describe(Rect { width: 4, height: 5 }))
+console.log(describe(Square { size: 9 }))
+console.log(describe(Square { size: 2 }))
 console.log(describe(Empty))
 
 let mut calls = 0

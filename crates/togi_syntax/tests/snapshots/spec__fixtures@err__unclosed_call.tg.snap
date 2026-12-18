@@ -35,15 +35,17 @@ input_file: crates/togi_syntax/tests/fixtures/err/unclosed_call.tg
                 0: IDENT@10..11 "f" [] []
             1: (empty)
           1: TOGI_CALL_ARGUMENTS@11..14
-            0: L_PAREN@11..12 "(" [] []
-            1: TOGI_ARGUMENT_LIST@12..14
+            0: (empty)
+            1: L_PAREN@11..12 "(" [] []
+            2: TOGI_ARGUMENT_LIST@12..14
               0: TOGI_PATH_EXPRESSION@12..13
                 0: TOGI_PATH_SEGMENT_LIST@12..13
                   0: TOGI_NAME@12..13
                     0: IDENT@12..13 "x" [] []
                 1: (empty)
               1: COMMA@13..14 "," [] []
-            2: (empty)
+            3: (empty)
+            4: (empty)
     1: TOGI_FN_DECLARATION@14..25
       0: (empty)
       1: (empty)

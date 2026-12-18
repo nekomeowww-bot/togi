@@ -1,23 +1,23 @@
 enum Shape {
-  Circle(radius: Number),
+  Circle { radius: Number },
   Empty,
 }
 
 enum Coin {
-  Circle(label: String),
+  Circle { label: String },
   Flat,
 }
 
-let shape: Shape = Circle(radius: 1)
-let coin: Coin = Circle(label: 'heads')
+let shape: Shape = Circle { radius: 1 }
+let coin: Coin = Circle { label: 'heads' }
 
 fn size(shape: Shape) -> Number = match shape {
-  Circle(radius) => radius
+  Circle { radius } => radius
   Empty => 0
 }
 
 fn coinLabel(coin: Coin) -> String = match coin {
-  Circle(label) => label
+  Circle { label } => label
   Flat => 'flat'
 }
 

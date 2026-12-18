@@ -42,17 +42,17 @@ respond(Ok('yes'))
 respond(Err('no'))
 respond(Err('badness'))
 
-struct Point(x: Int, y: Int)
+struct Point { x: Int, y: Int }
 
 fn quadrant(p: Point) -> String = match p {
-  Point(x, y) if x >= 0 && y >= 0 => 'first'
-  Point(x, y) if x < 0 => 'left'
+  Point { x, y } if x >= 0 && y >= 0 => 'first'
+  Point { x, y } if x < 0 => 'left'
   _ => 'other'
 }
 
-console.log(quadrant(Point(x: 1, y: 2)))
-console.log(quadrant(Point(x: -1, y: 2)))
-console.log(quadrant(Point(x: 1, y: -2)))
+console.log(quadrant(Point { x: 1, y: 2 }))
+console.log(quadrant(Point { x: -1, y: 2 }))
+console.log(quadrant(Point { x: 1, y: -2 }))
 
 fn describeUnknown(value: Unknown) -> String = match value {
   Some(text) => 'some {text}'

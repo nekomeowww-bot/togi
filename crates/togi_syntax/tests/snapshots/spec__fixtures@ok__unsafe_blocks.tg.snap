@@ -44,14 +44,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
                         0: IDENT@37..52 "fromJsUnchecked" [] []
                     1: (empty)
                   1: TOGI_CALL_ARGUMENTS@52..62
-                    0: L_PAREN@52..53 "(" [] []
-                    1: TOGI_ARGUMENT_LIST@53..60
+                    0: (empty)
+                    1: L_PAREN@52..53 "(" [] []
+                    2: TOGI_ARGUMENT_LIST@53..60
                       0: TOGI_PATH_EXPRESSION@53..60
                         0: TOGI_PATH_SEGMENT_LIST@53..60
                           0: TOGI_NAME@53..60
                             0: IDENT@53..60 "jsArray" [] []
                         1: (empty)
-                    2: R_PAREN@60..62 ")" [] [Whitespace(" ")]
+                    3: (empty)
+                    4: R_PAREN@60..62 ")" [] [Whitespace(" ")]
             2: R_CURLY@62..63 "}" [] []
     1: TOGI_FN_DECLARATION@63..174
       0: (empty)
@@ -107,14 +109,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
                             0: IDENT@128..143 "fromJsUnchecked" [] []
                         1: (empty)
                       1: TOGI_CALL_ARGUMENTS@143..152
-                        0: L_PAREN@143..144 "(" [] []
-                        1: TOGI_ARGUMENT_LIST@144..151
+                        0: (empty)
+                        1: L_PAREN@143..144 "(" [] []
+                        2: TOGI_ARGUMENT_LIST@144..151
                           0: TOGI_PATH_EXPRESSION@144..151
                             0: TOGI_PATH_SEGMENT_LIST@144..151
                               0: TOGI_NAME@144..151
                                 0: IDENT@144..151 "jsArray" [] []
                             1: (empty)
-                        2: R_PAREN@151..152 ")" [] []
+                        3: (empty)
+                        4: R_PAREN@151..152 ")" [] []
                     5: (empty)
                   1: TOGI_EXPRESSION_STATEMENT@152..163
                     0: TOGI_PATH_EXPRESSION@152..163
@@ -212,14 +216,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
                             0: IDENT@328..343 "fromJsUnchecked" [] []
                         1: (empty)
                       1: TOGI_CALL_ARGUMENTS@343..353
-                        0: L_PAREN@343..344 "(" [] []
-                        1: TOGI_ARGUMENT_LIST@344..351
+                        0: (empty)
+                        1: L_PAREN@343..344 "(" [] []
+                        2: TOGI_ARGUMENT_LIST@344..351
                           0: TOGI_PATH_EXPRESSION@344..351
                             0: TOGI_PATH_SEGMENT_LIST@344..351
                               0: TOGI_NAME@344..351
                                 0: IDENT@344..351 "jsArray" [] []
                             1: (empty)
-                        2: R_PAREN@351..353 ")" [] [Whitespace(" ")]
+                        3: (empty)
+                        4: R_PAREN@351..353 ")" [] [Whitespace(" ")]
                 2: R_CURLY@353..354 "}" [] []
           1: TOGI_EXPRESSION_STATEMENT@354..358
             0: TOGI_NUMBER_LITERAL_EXPRESSION@354..358

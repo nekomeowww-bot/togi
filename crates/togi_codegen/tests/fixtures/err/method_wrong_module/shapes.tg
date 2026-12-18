@@ -1,1 +1,1 @@
-export struct Point(x: Number, y: Number)
+export struct Point { x: Number, y: Number }

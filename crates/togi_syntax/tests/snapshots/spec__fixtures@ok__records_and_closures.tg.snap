@@ -164,8 +164,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/records_and_closures.tg
               0: IDENT@172..176 "Mesh" [] []
             3: (empty)
           2: TOGI_CALL_ARGUMENTS@176..218
-            0: L_PAREN@176..177 "(" [] []
-            1: TOGI_ARGUMENT_LIST@177..217
+            0: (empty)
+            1: L_PAREN@176..177 "(" [] []
+            2: TOGI_ARGUMENT_LIST@177..217
               0: TOGI_PATH_EXPRESSION@177..185
                 0: TOGI_PATH_SEGMENT_LIST@177..185
                   0: TOGI_NAME@177..185
@@ -185,10 +186,13 @@ input_file: crates/togi_syntax/tests/fixtures/ok/records_and_closures.tg
                     0: IDENT@197..215 "MeshNormalMaterial" [] []
                   3: (empty)
                 2: TOGI_CALL_ARGUMENTS@215..217
-                  0: L_PAREN@215..216 "(" [] []
-                  1: TOGI_ARGUMENT_LIST@216..216
-                  2: R_PAREN@216..217 ")" [] []
-            2: R_PAREN@217..218 ")" [] []
+                  0: (empty)
+                  1: L_PAREN@215..216 "(" [] []
+                  2: TOGI_ARGUMENT_LIST@216..216
+                  3: (empty)
+                  4: R_PAREN@216..217 ")" [] []
+            3: (empty)
+            4: R_PAREN@217..218 ")" [] []
     3: TOGI_FN_DECLARATION@218..243
       0: (empty)
       1: (empty)

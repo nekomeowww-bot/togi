@@ -1015,8 +1015,8 @@ pub enum Pattern {
   },
   /// A literal pattern (`1`, `-1`, `'a'`, `true`); matches by equality.
   Literal(LiteralPattern),
-  /// A path pattern (`Circle(radius)`, `Shape::Empty`, `Some(x)`,
-  /// `Order(items, …)`, `String(s)`, `Number::NaN`): resolution
+  /// A path pattern (`Circle(r)`, `Rect { width, height }`,
+  /// `Shape::Empty`, `Some(x)`, `String(s)`, `Number::NaN`): resolution
   /// classifies it as a constructor pattern, a type-test pattern
   /// (ADR-0019) or a numeric constant (ADR-0025).
   PathVariant {
@@ -1024,9 +1024,15 @@ pub enum Pattern {
     segments: Vec<String>,
     /// The written fields, in order (`..` is not a field).
     fields: Vec<PathVariantField>,
-    /// Whether a `(…)` argument list was written (distinguishes
-    /// `Number::NaN` from `Number::NaN()`).
+    /// Whether a `(…)` or `{ … }` argument list was written
+    /// (distinguishes `Number::NaN` from `Number::NaN()`).
     has_arguments: bool,
+    /// Whether the fields were written in braces (`Rect { width }`)
+    /// rather than parentheses (`Circle(r)`): named-field patterns use
+    /// braces, a single unnamed field parentheses (ADR-0021).
+    brace_fields: bool,
+    /// Whether a `..` rest element was written (`Rect { width, .. }`).
+    has_rest: bool,
   },
   /// A pattern outside the lowered subset; the diagnostic is in
   /// [`BodySourceMap::diagnostics`].
@@ -1456,6 +1462,11 @@ pub enum Expr {
     /// none were written. Type-checking consumes them; emission erases
     /// them.
     type_args: Vec<TypeId>,
+    /// Whether the fields were written in braces (`Point { x: 1 }`)
+    /// rather than parentheses (`UserId('a')`): named-field
+    /// construction uses braces, a single unnamed field parentheses
+    /// (ADR-0021).
+    brace_fields: bool,
   },
   /// `x => expr` / `(params) => { … }` (an arrow closure). The body is an
   /// expression in the same arena: the expression body directly, a

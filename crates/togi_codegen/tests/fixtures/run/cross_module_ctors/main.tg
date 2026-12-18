@@ -4,24 +4,24 @@ import { Extra, Tag } from './barrel.tg'
 import { shapes } from './barrel.tg'
 import * as direct from './shape.tg'
 
-let s = Shape::Circle(radius: 2)
-let named = Item(name: 'pen', price: 3)
-let positional = Item(name: 'book', price: 5)
+let s = Shape::Circle { radius: 2 }
+let named = Item { name: 'pen', price: 3 }
+let positional = Item { name: 'book', price: 5 }
 console.log(JSON.stringify([s, named, positional]))
 console.log(JSON.stringify(Shape::Empty))
 console.log(JSON.stringify(Empty))
-console.log(JSON.stringify(Circle(3)))
-console.log(JSON.stringify(Rect(width: 2, height: 4)))
-console.log(JSON.stringify(BarrelShape::Circle(radius: 7)))
-console.log(JSON.stringify(BarrelItem(name: 'via-barrel', price: 9)))
-console.log(JSON.stringify(shapes::Shape::Circle(radius: 11)))
-console.log(JSON.stringify(shapes::Item(name: 'ns-item', price: 12)))
-console.log(JSON.stringify(direct.Item(name: 'member-item', price: 13)))
+console.log(JSON.stringify(Circle { radius: 3 }))
+console.log(JSON.stringify(Rect { width: 2, height: 4 }))
+console.log(JSON.stringify(BarrelShape::Circle { radius: 7 }))
+console.log(JSON.stringify(BarrelItem { name: 'via-barrel', price: 9 }))
+console.log(JSON.stringify(shapes::Shape::Circle { radius: 11 }))
+console.log(JSON.stringify(shapes::Item { name: 'ns-item', price: 12 }))
+console.log(JSON.stringify(direct.Item { name: 'member-item', price: 13 }))
 console.log(JSON.stringify(direct::Shape::Empty))
 console.log(JSON.stringify(Extra::Dot))
 console.log(JSON.stringify(Dot))
-console.log(JSON.stringify(Ring(6)))
-console.log(JSON.stringify(Tag('t1')))
+console.log(JSON.stringify(Ring { radius: 6 }))
+console.log(JSON.stringify(Tag { label: 't1' }))
 console.log(UserId('u-1'))
 console.log(JSON.stringify(['a', 'b'].map(UserId)))
 console.log(JSON.stringify(['x'].map(Label)))
@@ -31,38 +31,38 @@ console.log(JSON.stringify([2].map(direct::Shape::Circle)))
 console.log(JSON.stringify(5 |> Shape::Circle))
 
 fn area(shape: Shape) = match shape {
-  Shape::Circle(radius) => radius * radius
-  Rect(width, height) => width * height
+  Shape::Circle { radius } => radius * radius
+  Rect { width, height } => width * height
   Empty => 0
 }
 
-console.log(area(Shape::Circle(radius: 3)))
-console.log(area(Rect(width: 2, height: 4)))
+console.log(area(Shape::Circle { radius: 3 }))
+console.log(area(Rect { width: 2, height: 4 }))
 console.log(area(Shape::Empty))
 
-let barrelItem = BarrelItem(name: 'barrel-pen', price: 8)
+let barrelItem = BarrelItem { name: 'barrel-pen', price: 8 }
 
 let viaBarrel = match barrelItem {
-  BarrelItem(name, price) => name
+  BarrelItem { name, price } => name
 }
 
 console.log(viaBarrel)
 
-let viaNs = match shapes::Shape::Circle(radius: 4) {
-  shapes::Shape::Circle(radius) => radius
+let viaNs = match (shapes::Shape::Circle { radius: 4 }) {
+  shapes::Shape::Circle { radius } => radius
   _ => 0
 }
 
 console.log(viaNs)
 
 let itemPat = match named {
-  Item(name, price) => name
+  Item { name, price } => name
 }
 
 console.log(itemPat)
 
-let tagged = Tag(label: 'hello')
+let tagged = Tag { label: 'hello' }
 
-let Tag(label) = tagged
+let Tag { label } = tagged
 
 console.log(label)

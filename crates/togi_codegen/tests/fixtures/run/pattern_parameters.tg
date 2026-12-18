@@ -27,13 +27,13 @@ console.log(JSON.stringify(swap((1, 2))))
 fn whole([..all]: Array<Int>) -> Array<Int> = all
 console.log(JSON.stringify(whole([1, 2, 3])))
 
-struct Point(x: Int, y: Int)
+struct Point { x: Int, y: Int }
 
 fn Point::shift(self, (dx, dy): (Int, Int)) -> Point =
-  Point(x: self.x + dx, y: self.y + dy)
+  Point { x: self.x + dx, y: self.y + dy }
 
-fn xOf(Point(x, y): Point) -> Int = x + y
-console.log(xOf(Point(x: 19, y: 23).shift((1, 1))))
+fn xOf(Point { x, y }: Point) -> Int = x + y
+console.log(xOf(Point { x: 19, y: 23 }.shift((1, 1))))
 
 let sumPair = ((a, b)) => a + b
 console.log(sumPair((20, 22)))

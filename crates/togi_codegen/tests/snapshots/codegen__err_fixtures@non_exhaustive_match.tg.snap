@@ -1,17 +1,17 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "enum Shape {\n  Circle(radius: Number),\n  Rect(width: Number, height: Number),\n  Empty,\n}\n\nfn area(shape: Shape) -> Number = match shape {\n  Circle(radius) => radius * radius\n}\n\nfn sign(x: Int) -> String = match x {\n  0 => 'zero'\n}\n"
+description: "enum Shape {\n  Circle { radius: Number },\n  Rect { width: Number, height: Number },\n  Empty,\n}\n\nfn area(shape: Shape) -> Number = match shape {\n  Circle { radius } => radius * radius\n}\n\nfn sign(x: Int) -> String = match x {\n  0 => 'zero'\n}\n"
 input_file: crates/togi_codegen/tests/fixtures/err/non_exhaustive_match.tg
 ---
 non_exhaustive_match.tg:7:35 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi/non-exhaustive-match: non-exhaustive match: missing `Rect(..)`, `Empty`; add an arm for each missing pattern, or a `_` catch-all arm
+  × togi/non-exhaustive-match: non-exhaustive match: missing `Rect { .. }`, `Empty`; add an arm for each missing pattern, or a `_` catch-all arm
   
      5 │ }
      6 │ 
    > 7 │ fn area(shape: Shape) -> Number = match shape {
        │                                   ^^^^^^^^^^^^^
-   > 8 │   Circle(radius) => radius * radius
+   > 8 │   Circle { radius } => radius * radius
    > 9 │ }
        │ ^
     10 │ 

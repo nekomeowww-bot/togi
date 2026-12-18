@@ -4,15 +4,17 @@
 //! A bare name with no arguments is an identifier pattern, also for a
 //! nullary variant such as `None` or `Empty`: the parser cannot resolve
 //! names, so name resolution later decides whether it binds or refers to a
-//! variant. A name followed by `(` or `::` is a variant pattern.
+//! variant. A name followed by `(` or `{` or `::` is a variant pattern.
 //!
-//! Variant and record fields bind by name (ADR-0008): `Rect(width, height)`
-//! puns, `Rect(width: w)` renames and `Rect(width, ..)` ignores the rest.
-//! A variant argument that is not a named field is a plain pattern — a
-//! nested pattern, or the payload of a newtype or type test such as
-//! `String(text)`. Whether a plain identifier punns or binds positionally
-//! depends on the variant's declared fields, which only resolution knows,
-//! so the parser keeps it as a plain pattern.
+//! Named-field variant and record fields bind by name in braces
+//! (ADR-0008): `Rect { width, height }` puns, `Rect { width: w }` renames
+//! and `Rect { width, .. }` ignores the rest. A single unnamed field
+//! binds positionally in parentheses (`Some(x)`, `Circle(r)`), as does a
+//! type test (`String(text)`). Whether a plain identifier in parentheses
+//! punns or binds positionally depends on the variant's declared fields,
+//! which only resolution knows, so the parser keeps it as a plain pattern
+//! (a parenthesized pattern with a named field, a rest, or more than one
+//! element can only be a named-field pattern and gets the habit fix).
 
 use biome_parser::{
   CompletedMarker,
@@ -28,6 +30,7 @@ use super::{
   expression::{diagnose_foreign_string_literal, parse_path_segment_list},
   list::Delimited,
   parse_name,
+  scan_delimited,
 };
 use crate::diagnostics::{Fix, TextEdit};
 #[allow(
@@ -91,11 +94,14 @@ fn parse_pattern_atom(p: &mut TogiParser) -> ParsedSyntax {
       m.complete(p, TOGI_WILDCARD_PATTERN)
     },
     IDENT if p.lookahead(1) == T!['('] || p.lookahead(1) == T![::] => parse_variant_pattern(p),
-    // `Loading { url }` is the brace-fields habit (ADR-0008), like the
-    // qualified `State::Loading { url }` in `parse_variant_pattern`.
+    // `Loading { url }` is a named-field variant pattern (ADR-0008), like
+    // the qualified `State::Loading { url }` in `parse_variant_pattern`.
     IDENT
       if p.lookahead(1) == T!['{']
-        && (p.lookahead(2) == IDENT || p.lookahead(2).is_keyword() || p.lookahead(2) == T![..]) =>
+        && (p.lookahead(2) == IDENT
+          || p.lookahead(2).is_keyword()
+          || p.lookahead(2) == T![..]
+          || p.lookahead(2) == T!['}']) =>
       parse_variant_pattern(p),
     T![mut] | IDENT => parse_identifier_pattern(p),
     TOGI_NUMBER_LITERAL
@@ -198,23 +204,28 @@ fn parse_rest_pattern(p: &mut TogiParser) -> CompletedMarker {
   m.complete(p, TOGI_REST_PATTERN)
 }
 
-/// `Some(x)`, `Shape::Circle(radius)`, `Shape::Empty`. Brace fields
-/// (`State::Loading { url }`) are the Rust habit (ADR-0008): parsed as
-/// plain pattern fields under the habit diagnostic, with a fix that
-/// rewrites the braces to parentheses.
+/// `Some(x)`, `Rect { width, height }`, `Shape::Rect { width, height }`,
+/// `Shape::Empty`. Named fields use braces (ADR-0008); a parenthesized
+/// pattern with a named field, a `..` rest, or more than one element can
+/// only be a named-field pattern, so it gets the habit diagnostic whose
+/// fix swaps the parentheses for braces. A single parenthesized element
+/// stays ambiguous until resolution knows the variant's fields.
 fn parse_variant_pattern(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   let path_start = p.cur_range().start();
   parse_path_segment_list(p);
   let path_end = p.cur_range().start();
-  if p.at(T!['{']) {
+  if p.at(T!['{']) || p.at(T!['(']) {
+    let brace = p.at(T!['{']);
     let open_range = p.cur_range();
+    let scan = if brace { None } else { Some(scan_delimited(p)) };
+    let close = if brace { T!['}'] } else { T![')'] };
     let arguments = p.start();
-    p.bump(T!['{']);
+    p.bump_any();
     p.with_newlines(false, |p| {
       Delimited {
         list_kind: TOGI_VARIANT_PATTERN_FIELD_LIST,
-        close: T!['}'],
+        close,
         element_name: "pattern",
         bogus_kind: TOGI_BOGUS_PATTERN,
         parse_element: parse_variant_pattern_field,
@@ -222,50 +233,42 @@ fn parse_variant_pattern(p: &mut TogiParser) -> CompletedMarker {
       .parse_list(p);
     });
     let close_range = p.cur_range();
-    expect_closing_brace(p, open_range);
+    if brace {
+      expect_closing_brace(p, open_range);
+    } else {
+      p.expect(T![')']);
+    }
     arguments.complete(p, TOGI_VARIANT_PATTERN_ARGUMENTS);
     let completed = m.complete(p, TOGI_VARIANT_PATTERN);
-    let source = p.source().text();
-    let path = source
-      .get(usize::from(path_start) .. usize::from(path_end))
-      .unwrap_or_default()
-      .trim();
-    p.error(
-      p.err_builder("fields use `( … )`, not `{ … }`", open_range)
-        .with_hint(format!(
-          "write the pattern fields in parentheses: `{path}(…)`"
-        )),
-    );
-    p.add_fix(open_range, Fix {
-      message: "replace `{ … }` with `( … )`".to_owned(),
-      edits: vec![
-        TextEdit {
-          range: open_range,
-          replacement: "(".to_owned(),
-        },
-        TextEdit {
-          range: close_range,
-          replacement: ")".to_owned(),
-        },
-      ],
-    });
+    if let Some(scan) = scan
+      && (scan.has_named || scan.has_rest || scan.elements > 1)
+    {
+      let source = p.source().text();
+      let path = source
+        .get(usize::from(path_start) .. usize::from(path_end))
+        .unwrap_or_default()
+        .trim();
+      p.error(
+        p.err_builder("fields use `{ … }`, not `( … )`", open_range)
+          .with_hint(format!(
+            "write the pattern fields in braces: `{path} {{ … }}`"
+          )),
+      );
+      p.add_fix(open_range, Fix {
+        message: "replace `( … )` with `{ … }`".to_owned(),
+        edits: vec![
+          TextEdit {
+            range: open_range,
+            replacement: "{".to_owned(),
+          },
+          TextEdit {
+            range: close_range,
+            replacement: "}".to_owned(),
+          },
+        ],
+      });
+    }
     return completed;
-  }
-  if p.at(T!['(']) {
-    let arguments = p.start();
-    p.bump(T!['(']);
-    p.with_newlines(false, |p| {
-      Delimited {
-        list_kind: TOGI_VARIANT_PATTERN_FIELD_LIST,
-        close: T![')'],
-        element_name: "pattern",
-        bogus_kind: TOGI_BOGUS_PATTERN,
-        parse_element: parse_variant_pattern_field,
-      }
-      .parse_list(p);
-    });
-    p.expect(T![')']);
-    arguments.complete(p, TOGI_VARIANT_PATTERN_ARGUMENTS);
   }
   m.complete(p, TOGI_VARIANT_PATTERN)
 }

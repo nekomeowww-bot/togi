@@ -1,4 +1,4 @@
 class Animal {
   speak() { return 'woof'; }
 }
-struct Cat(name: String)
+struct Cat { name: String }

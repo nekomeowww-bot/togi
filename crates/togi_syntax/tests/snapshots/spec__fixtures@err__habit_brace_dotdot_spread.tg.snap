@@ -1,0 +1,60 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "let q = Point { ..p, x: 5 }\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_brace_dotdot_spread.tg
+---
+0: TOGI_MODULE@0..28
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..27
+    0: TOGI_LET_STATEMENT@0..27
+      0: LET_KW@0..4 "let" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@4..6
+        0: (empty)
+        1: TOGI_NAME@4..6
+          0: IDENT@4..6 "q" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@6..8 "=" [] [Whitespace(" ")]
+      4: TOGI_CALL_EXPRESSION@8..27
+        0: TOGI_PATH_EXPRESSION@8..14
+          0: TOGI_PATH_SEGMENT_LIST@8..14
+            0: TOGI_NAME@8..14
+              0: IDENT@8..14 "Point" [] [Whitespace(" ")]
+          1: (empty)
+        1: TOGI_CALL_ARGUMENTS@14..27
+          0: L_CURLY@14..16 "{" [] [Whitespace(" ")]
+          1: (empty)
+          2: TOGI_ARGUMENT_LIST@16..26
+            0: TOGI_SPREAD_EXPRESSION@16..19
+              0: DOT3@16..18 ".." [] []
+              1: TOGI_PATH_EXPRESSION@18..19
+                0: TOGI_PATH_SEGMENT_LIST@18..19
+                  0: TOGI_NAME@18..19
+                    0: IDENT@18..19 "p" [] []
+                1: (empty)
+            1: COMMA@19..21 "," [] [Whitespace(" ")]
+            2: TOGI_NAMED_ARGUMENT@21..26
+              0: TOGI_NAME@21..22
+                0: IDENT@21..22 "x" [] []
+              1: COLON@22..24 ":" [] [Whitespace(" ")]
+              2: TOGI_NUMBER_LITERAL_EXPRESSION@24..26
+                0: TOGI_NUMBER_LITERAL@24..26 "5" [] [Whitespace(" ")]
+          3: R_CURLY@26..27 "}" [] []
+          4: (empty)
+      5: (empty)
+  2: EOF@27..28 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_brace_dotdot_spread.tg:1:17 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-record-spread: `..` is not spread syntax
+  
+  > 1 │ let q = Point { ..p, x: 5 }
+      │                 ^^
+    2 │ 
+  
+  i spread uses `...`, as in JavaScript: `Point { ...p, x: 5 }`
+  
+
+fix: replace `..` with `...`
+  16..18: ".." -> "..."

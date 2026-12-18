@@ -41,17 +41,17 @@ console.log((-2) ** 2)
 console.log(2 ** -1)
 
 // Constructor punning: a bare name matching a field is that field.
-struct Config(host: String, port: Number, debug: Bool)
+struct Config { host: String, port: Number, debug: Bool }
 let host = 'localhost'
 let port = 8080
 let debug = true
-let cfg = Config(debug, host, port)
+let cfg = Config { debug, host, port }
 console.log(JSON.stringify(cfg))
 
 // Struct update: spread a struct value and override fields.
-struct Point(x: Number, y: Number)
-let p = Point(x: 1, y: 2)
-let moved = Point(...p, x: 5)
+struct Point { x: Number, y: Number }
+let p = Point { x: 1, y: 2 }
+let moved = Point { ...p, x: 5 }
 console.log(JSON.stringify(moved))
 console.log(JSON.stringify(p))
 
@@ -123,5 +123,5 @@ console.log(caughtNowhere.ok)
 console.log(caughtNowhere.error.message)
 
 // A spread base need not be provably the same struct: it still spreads.
-let fromRecord = Point(...{ x: 1, y: 2 }, x: 9)
+let fromRecord = Point { ...{ x: 1, y: 2 }, x: 9 }
 console.log(JSON.stringify(fromRecord))

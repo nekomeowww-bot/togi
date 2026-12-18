@@ -693,22 +693,32 @@ impl TogiCallArguments {
 
   pub fn as_fields(&self) -> TogiCallArgumentsFields {
     TogiCallArgumentsFields {
+      l_curly_token: self.l_curly_token(),
       l_paren_token: self.l_paren_token(),
       items: self.items(),
+      r_curly_token: self.r_curly_token(),
       r_paren_token: self.r_paren_token(),
     }
   }
 
-  pub fn l_paren_token(&self) -> SyntaxResult<SyntaxToken> {
+  pub fn l_curly_token(&self) -> SyntaxResult<SyntaxToken> {
     support::required_token(&self.syntax, 0usize)
   }
 
+  pub fn l_paren_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 1usize)
+  }
+
   pub fn items(&self) -> TogiArgumentList {
-    support::list(&self.syntax, 1usize)
+    support::list(&self.syntax, 2usize)
+  }
+
+  pub fn r_curly_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 3usize)
   }
 
   pub fn r_paren_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 2usize)
+    support::required_token(&self.syntax, 4usize)
   }
 }
 impl Serialize for TogiCallArguments {
@@ -721,8 +731,10 @@ impl Serialize for TogiCallArguments {
 }
 #[derive(Serialize)]
 pub struct TogiCallArgumentsFields {
+  pub l_curly_token: SyntaxResult<SyntaxToken>,
   pub l_paren_token: SyntaxResult<SyntaxToken>,
   pub items: TogiArgumentList,
+  pub r_curly_token: SyntaxResult<SyntaxToken>,
   pub r_paren_token: SyntaxResult<SyntaxToken>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -5739,22 +5751,32 @@ impl TogiStructFields {
 
   pub fn as_fields(&self) -> TogiStructFieldsFields {
     TogiStructFieldsFields {
+      l_curly_token: self.l_curly_token(),
       l_paren_token: self.l_paren_token(),
       fields: self.fields(),
+      r_curly_token: self.r_curly_token(),
       r_paren_token: self.r_paren_token(),
     }
   }
 
-  pub fn l_paren_token(&self) -> SyntaxResult<SyntaxToken> {
+  pub fn l_curly_token(&self) -> SyntaxResult<SyntaxToken> {
     support::required_token(&self.syntax, 0usize)
   }
 
+  pub fn l_paren_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 1usize)
+  }
+
   pub fn fields(&self) -> TogiFieldList {
-    support::list(&self.syntax, 1usize)
+    support::list(&self.syntax, 2usize)
+  }
+
+  pub fn r_curly_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 3usize)
   }
 
   pub fn r_paren_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 2usize)
+    support::required_token(&self.syntax, 4usize)
   }
 }
 impl Serialize for TogiStructFields {
@@ -5767,8 +5789,10 @@ impl Serialize for TogiStructFields {
 }
 #[derive(Serialize)]
 pub struct TogiStructFieldsFields {
+  pub l_curly_token: SyntaxResult<SyntaxToken>,
   pub l_paren_token: SyntaxResult<SyntaxToken>,
   pub fields: TogiFieldList,
+  pub r_curly_token: SyntaxResult<SyntaxToken>,
   pub r_paren_token: SyntaxResult<SyntaxToken>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -6450,22 +6474,32 @@ impl TogiVariantFields {
 
   pub fn as_fields(&self) -> TogiVariantFieldsFields {
     TogiVariantFieldsFields {
+      l_curly_token: self.l_curly_token(),
       l_paren_token: self.l_paren_token(),
       fields: self.fields(),
+      r_curly_token: self.r_curly_token(),
       r_paren_token: self.r_paren_token(),
     }
   }
 
-  pub fn l_paren_token(&self) -> SyntaxResult<SyntaxToken> {
+  pub fn l_curly_token(&self) -> SyntaxResult<SyntaxToken> {
     support::required_token(&self.syntax, 0usize)
   }
 
+  pub fn l_paren_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 1usize)
+  }
+
   pub fn fields(&self) -> TogiFieldList {
-    support::list(&self.syntax, 1usize)
+    support::list(&self.syntax, 2usize)
+  }
+
+  pub fn r_curly_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 3usize)
   }
 
   pub fn r_paren_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 2usize)
+    support::required_token(&self.syntax, 4usize)
   }
 }
 impl Serialize for TogiVariantFields {
@@ -6478,8 +6512,10 @@ impl Serialize for TogiVariantFields {
 }
 #[derive(Serialize)]
 pub struct TogiVariantFieldsFields {
+  pub l_curly_token: SyntaxResult<SyntaxToken>,
   pub l_paren_token: SyntaxResult<SyntaxToken>,
   pub fields: TogiFieldList,
+  pub r_curly_token: SyntaxResult<SyntaxToken>,
   pub r_paren_token: SyntaxResult<SyntaxToken>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -6542,22 +6578,32 @@ impl TogiVariantPatternArguments {
 
   pub fn as_fields(&self) -> TogiVariantPatternArgumentsFields {
     TogiVariantPatternArgumentsFields {
+      l_curly_token: self.l_curly_token(),
       l_paren_token: self.l_paren_token(),
       fields: self.fields(),
+      r_curly_token: self.r_curly_token(),
       r_paren_token: self.r_paren_token(),
     }
   }
 
-  pub fn l_paren_token(&self) -> SyntaxResult<SyntaxToken> {
+  pub fn l_curly_token(&self) -> SyntaxResult<SyntaxToken> {
     support::required_token(&self.syntax, 0usize)
   }
 
+  pub fn l_paren_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 1usize)
+  }
+
   pub fn fields(&self) -> TogiVariantPatternFieldList {
-    support::list(&self.syntax, 1usize)
+    support::list(&self.syntax, 2usize)
+  }
+
+  pub fn r_curly_token(&self) -> SyntaxResult<SyntaxToken> {
+    support::required_token(&self.syntax, 3usize)
   }
 
   pub fn r_paren_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 2usize)
+    support::required_token(&self.syntax, 4usize)
   }
 }
 impl Serialize for TogiVariantPatternArguments {
@@ -6570,8 +6616,10 @@ impl Serialize for TogiVariantPatternArguments {
 }
 #[derive(Serialize)]
 pub struct TogiVariantPatternArgumentsFields {
+  pub l_curly_token: SyntaxResult<SyntaxToken>,
   pub l_paren_token: SyntaxResult<SyntaxToken>,
   pub fields: TogiVariantPatternFieldList,
+  pub r_curly_token: SyntaxResult<SyntaxToken>,
   pub r_paren_token: SyntaxResult<SyntaxToken>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -8657,10 +8705,18 @@ impl std::fmt::Debug for TogiCallArguments {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiCallArguments")
       .field(
+        "l_curly_token",
+        &support::DebugSyntaxResult(self.l_curly_token()),
+      )
+      .field(
         "l_paren_token",
         &support::DebugSyntaxResult(self.l_paren_token()),
       )
       .field("items", &self.items())
+      .field(
+        "r_curly_token",
+        &support::DebugSyntaxResult(self.r_curly_token()),
+      )
       .field(
         "r_paren_token",
         &support::DebugSyntaxResult(self.r_paren_token()),
@@ -13677,10 +13733,18 @@ impl std::fmt::Debug for TogiStructFields {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiStructFields")
       .field(
+        "l_curly_token",
+        &support::DebugSyntaxResult(self.l_curly_token()),
+      )
+      .field(
         "l_paren_token",
         &support::DebugSyntaxResult(self.l_paren_token()),
       )
       .field("fields", &self.fields())
+      .field(
+        "r_curly_token",
+        &support::DebugSyntaxResult(self.r_curly_token()),
+      )
       .field(
         "r_paren_token",
         &support::DebugSyntaxResult(self.r_paren_token()),
@@ -14402,10 +14466,18 @@ impl std::fmt::Debug for TogiVariantFields {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiVariantFields")
       .field(
+        "l_curly_token",
+        &support::DebugSyntaxResult(self.l_curly_token()),
+      )
+      .field(
         "l_paren_token",
         &support::DebugSyntaxResult(self.l_paren_token()),
       )
       .field("fields", &self.fields())
+      .field(
+        "r_curly_token",
+        &support::DebugSyntaxResult(self.r_curly_token()),
+      )
       .field(
         "r_paren_token",
         &support::DebugSyntaxResult(self.r_paren_token()),
@@ -14500,10 +14572,18 @@ impl std::fmt::Debug for TogiVariantPatternArguments {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiVariantPatternArguments")
       .field(
+        "l_curly_token",
+        &support::DebugSyntaxResult(self.l_curly_token()),
+      )
+      .field(
         "l_paren_token",
         &support::DebugSyntaxResult(self.l_paren_token()),
       )
       .field("fields", &self.fields())
+      .field(
+        "r_curly_token",
+        &support::DebugSyntaxResult(self.r_curly_token()),
+      )
       .field(
         "r_paren_token",
         &support::DebugSyntaxResult(self.r_paren_token()),

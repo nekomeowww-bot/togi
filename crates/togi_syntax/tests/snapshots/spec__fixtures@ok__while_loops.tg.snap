@@ -122,13 +122,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/while_loops.tg
                   0: TOGI_NAME@207..211
                     0: IDENT@207..211 "Some" [] []
                 1: TOGI_VARIANT_PATTERN_ARGUMENTS@211..217
-                  0: L_PAREN@211..212 "(" [] []
-                  1: TOGI_VARIANT_PATTERN_FIELD_LIST@212..215
+                  0: (empty)
+                  1: L_PAREN@211..212 "(" [] []
+                  2: TOGI_VARIANT_PATTERN_FIELD_LIST@212..215
                     0: TOGI_IDENTIFIER_PATTERN@212..215
                       0: (empty)
                       1: TOGI_NAME@212..215
                         0: IDENT@212..215 "top" [] []
-                  2: R_PAREN@215..217 ")" [] [Whitespace(" ")]
+                  3: (empty)
+                  4: R_PAREN@215..217 ")" [] [Whitespace(" ")]
               2: EQ@217..219 "=" [] [Whitespace(" ")]
               3: TOGI_CALL_EXPRESSION@219..231
                 0: TOGI_MEMBER_EXPRESSION@219..228
@@ -142,9 +144,11 @@ input_file: crates/togi_syntax/tests/fixtures/ok/while_loops.tg
                     0: IDENT@225..228 "pop" [] []
                   3: (empty)
                 1: TOGI_CALL_ARGUMENTS@228..231
-                  0: L_PAREN@228..229 "(" [] []
-                  1: TOGI_ARGUMENT_LIST@229..229
-                  2: R_PAREN@229..231 ")" [] [Whitespace(" ")]
+                  0: (empty)
+                  1: L_PAREN@228..229 "(" [] []
+                  2: TOGI_ARGUMENT_LIST@229..229
+                  3: (empty)
+                  4: R_PAREN@229..231 ")" [] [Whitespace(" ")]
             2: TOGI_BLOCK_EXPRESSION@231..323
               0: L_CURLY@231..232 "{" [] []
               1: TOGI_STATEMENT_LIST@232..319
@@ -196,14 +200,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/while_loops.tg
                           0: IDENT@306..314 "log" [Newline("\n"), Whitespace("    ")] []
                       1: (empty)
                     1: TOGI_CALL_ARGUMENTS@314..319
-                      0: L_PAREN@314..315 "(" [] []
-                      1: TOGI_ARGUMENT_LIST@315..318
+                      0: (empty)
+                      1: L_PAREN@314..315 "(" [] []
+                      2: TOGI_ARGUMENT_LIST@315..318
                         0: TOGI_PATH_EXPRESSION@315..318
                           0: TOGI_PATH_SEGMENT_LIST@315..318
                             0: TOGI_NAME@315..318
                               0: IDENT@315..318 "top" [] []
                           1: (empty)
-                      2: R_PAREN@318..319 ")" [] []
+                      3: (empty)
+                      4: R_PAREN@318..319 ")" [] []
               2: R_CURLY@319..323 "}" [Newline("\n"), Whitespace("  ")] []
         2: R_CURLY@323..325 "}" [Newline("\n")] []
     2: TOGI_FN_DECLARATION@325..411

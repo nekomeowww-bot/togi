@@ -1,415 +1,433 @@
 ---
 source: crates/togi_syntax/tests/spec.rs
-description: "export struct Order(items: Array<Item>, total: Number)\nstruct UserId(String)\nstruct Marker()\nstruct Wrapper<T>(value: T)\nexport enum Shape {\n  Circle(radius: Number),\n  Rect(width: Number, height: Number),\n  Empty,\n}\n#[tag('kind')]\nexport enum Asset {\n  Image(type: String, src: String),\n  Font(family: String),\n}\nenum Maybe<T> {\n  Some(value: T),\n  None,\n}\nexport type UserIdText = String\ntype Pair<T> = { first: T, second: T }\n\nexport fn Shape::area(self) -> Number = 0\nfn Pair<T>::swap(self) -> Pair<T> = self\n"
+description: "export struct Order { items: Array<Item>, total: Number }\nstruct UserId(String)\nstruct Marker()\nstruct Wrapper<T> { value: T }\nexport enum Shape {\n  Circle { radius: Number },\n  Rect { width: Number, height: Number },\n  Empty,\n}\n#[tag('kind')]\nexport enum Asset {\n  Image { type: String, src: String },\n  Font { family: String },\n}\nenum Maybe<T> {\n  Some { value: T },\n  None,\n}\nexport type UserIdText = String\ntype Pair<T> = { first: T, second: T }\n\nexport fn Shape::area(self) -> Number = 0\nfn Pair<T>::swap(self) -> Pair<T> = self\n"
 input_file: crates/togi_syntax/tests/fixtures/ok/declarations.tg
 ---
-0: TOGI_MODULE@0..513
+0: TOGI_MODULE@0..534
   0: (empty)
-  1: TOGI_ITEM_LIST@0..512
-    0: TOGI_STRUCT_DECLARATION@0..54
+  1: TOGI_ITEM_LIST@0..533
+    0: TOGI_STRUCT_DECLARATION@0..57
       0: (empty)
       1: EXPORT_KW@0..7 "export" [] [Whitespace(" ")]
       2: STRUCT_KW@7..14 "struct" [] [Whitespace(" ")]
-      3: TOGI_NAME@14..19
-        0: IDENT@14..19 "Order" [] []
+      3: TOGI_NAME@14..20
+        0: IDENT@14..20 "Order" [] [Whitespace(" ")]
       4: (empty)
-      5: TOGI_STRUCT_FIELDS@19..54
-        0: L_PAREN@19..20 "(" [] []
-        1: TOGI_FIELD_LIST@20..53
-          0: TOGI_FIELD@20..38
-            0: TOGI_NAME@20..25
-              0: IDENT@20..25 "items" [] []
-            1: COLON@25..27 ":" [] [Whitespace(" ")]
-            2: TOGI_REFERENCE_TYPE@27..38
-              0: TOGI_TYPE_NAME_LIST@27..32
-                0: TOGI_NAME@27..32
-                  0: IDENT@27..32 "Array" [] []
-              1: TOGI_TYPE_ARGUMENTS@32..38
-                0: L_ANGLE@32..33 "<" [] []
-                1: TOGI_TYPE_ARGUMENT_LIST@33..37
-                  0: TOGI_REFERENCE_TYPE@33..37
-                    0: TOGI_TYPE_NAME_LIST@33..37
-                      0: TOGI_NAME@33..37
-                        0: IDENT@33..37 "Item" [] []
+      5: TOGI_STRUCT_FIELDS@20..57
+        0: L_CURLY@20..22 "{" [] [Whitespace(" ")]
+        1: (empty)
+        2: TOGI_FIELD_LIST@22..56
+          0: TOGI_FIELD@22..40
+            0: TOGI_NAME@22..27
+              0: IDENT@22..27 "items" [] []
+            1: COLON@27..29 ":" [] [Whitespace(" ")]
+            2: TOGI_REFERENCE_TYPE@29..40
+              0: TOGI_TYPE_NAME_LIST@29..34
+                0: TOGI_NAME@29..34
+                  0: IDENT@29..34 "Array" [] []
+              1: TOGI_TYPE_ARGUMENTS@34..40
+                0: L_ANGLE@34..35 "<" [] []
+                1: TOGI_TYPE_ARGUMENT_LIST@35..39
+                  0: TOGI_REFERENCE_TYPE@35..39
+                    0: TOGI_TYPE_NAME_LIST@35..39
+                      0: TOGI_NAME@35..39
+                        0: IDENT@35..39 "Item" [] []
                     1: (empty)
-                2: R_ANGLE@37..38 ">" [] []
-          1: COMMA@38..40 "," [] [Whitespace(" ")]
-          2: TOGI_FIELD@40..53
-            0: TOGI_NAME@40..45
-              0: IDENT@40..45 "total" [] []
-            1: COLON@45..47 ":" [] [Whitespace(" ")]
-            2: TOGI_REFERENCE_TYPE@47..53
-              0: TOGI_TYPE_NAME_LIST@47..53
-                0: TOGI_NAME@47..53
-                  0: IDENT@47..53 "Number" [] []
+                2: R_ANGLE@39..40 ">" [] []
+          1: COMMA@40..42 "," [] [Whitespace(" ")]
+          2: TOGI_FIELD@42..56
+            0: TOGI_NAME@42..47
+              0: IDENT@42..47 "total" [] []
+            1: COLON@47..49 ":" [] [Whitespace(" ")]
+            2: TOGI_REFERENCE_TYPE@49..56
+              0: TOGI_TYPE_NAME_LIST@49..56
+                0: TOGI_NAME@49..56
+                  0: IDENT@49..56 "Number" [] [Whitespace(" ")]
               1: (empty)
-        2: R_PAREN@53..54 ")" [] []
-    1: TOGI_STRUCT_DECLARATION@54..76
+        3: R_CURLY@56..57 "}" [] []
+        4: (empty)
+    1: TOGI_STRUCT_DECLARATION@57..79
       0: (empty)
       1: (empty)
-      2: STRUCT_KW@54..62 "struct" [Newline("\n")] [Whitespace(" ")]
-      3: TOGI_NAME@62..68
-        0: IDENT@62..68 "UserId" [] []
+      2: STRUCT_KW@57..65 "struct" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@65..71
+        0: IDENT@65..71 "UserId" [] []
       4: (empty)
-      5: TOGI_STRUCT_FIELDS@68..76
-        0: L_PAREN@68..69 "(" [] []
-        1: TOGI_FIELD_LIST@69..75
-          0: TOGI_FIELD@69..75
+      5: TOGI_STRUCT_FIELDS@71..79
+        0: (empty)
+        1: L_PAREN@71..72 "(" [] []
+        2: TOGI_FIELD_LIST@72..78
+          0: TOGI_FIELD@72..78
             0: (empty)
             1: (empty)
-            2: TOGI_REFERENCE_TYPE@69..75
-              0: TOGI_TYPE_NAME_LIST@69..75
-                0: TOGI_NAME@69..75
-                  0: IDENT@69..75 "String" [] []
+            2: TOGI_REFERENCE_TYPE@72..78
+              0: TOGI_TYPE_NAME_LIST@72..78
+                0: TOGI_NAME@72..78
+                  0: IDENT@72..78 "String" [] []
               1: (empty)
-        2: R_PAREN@75..76 ")" [] []
-    2: TOGI_STRUCT_DECLARATION@76..92
+        3: (empty)
+        4: R_PAREN@78..79 ")" [] []
+    2: TOGI_STRUCT_DECLARATION@79..95
       0: (empty)
       1: (empty)
-      2: STRUCT_KW@76..84 "struct" [Newline("\n")] [Whitespace(" ")]
-      3: TOGI_NAME@84..90
-        0: IDENT@84..90 "Marker" [] []
+      2: STRUCT_KW@79..87 "struct" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@87..93
+        0: IDENT@87..93 "Marker" [] []
       4: (empty)
-      5: TOGI_STRUCT_FIELDS@90..92
-        0: L_PAREN@90..91 "(" [] []
-        1: TOGI_FIELD_LIST@91..91
-        2: R_PAREN@91..92 ")" [] []
-    3: TOGI_STRUCT_DECLARATION@92..120
+      5: TOGI_STRUCT_FIELDS@93..95
+        0: (empty)
+        1: L_PAREN@93..94 "(" [] []
+        2: TOGI_FIELD_LIST@94..94
+        3: (empty)
+        4: R_PAREN@94..95 ")" [] []
+    3: TOGI_STRUCT_DECLARATION@95..126
       0: (empty)
       1: (empty)
-      2: STRUCT_KW@92..100 "struct" [Newline("\n")] [Whitespace(" ")]
-      3: TOGI_NAME@100..107
-        0: IDENT@100..107 "Wrapper" [] []
-      4: TOGI_TYPE_PARAMETERS@107..110
-        0: L_ANGLE@107..108 "<" [] []
-        1: TOGI_GENERIC_PARAMETER_LIST@108..109
-          0: TOGI_GENERIC_PARAMETER@108..109
-            0: TOGI_NAME@108..109
-              0: IDENT@108..109 "T" [] []
-        2: R_ANGLE@109..110 ">" [] []
-      5: TOGI_STRUCT_FIELDS@110..120
-        0: L_PAREN@110..111 "(" [] []
-        1: TOGI_FIELD_LIST@111..119
-          0: TOGI_FIELD@111..119
-            0: TOGI_NAME@111..116
-              0: IDENT@111..116 "value" [] []
-            1: COLON@116..118 ":" [] [Whitespace(" ")]
-            2: TOGI_REFERENCE_TYPE@118..119
-              0: TOGI_TYPE_NAME_LIST@118..119
-                0: TOGI_NAME@118..119
-                  0: IDENT@118..119 "T" [] []
-              1: (empty)
-        2: R_PAREN@119..120 ")" [] []
-    4: TOGI_ENUM_DECLARATION@120..216
-      0: (empty)
-      1: EXPORT_KW@120..128 "export" [Newline("\n")] [Whitespace(" ")]
-      2: ENUM_KW@128..133 "enum" [] [Whitespace(" ")]
-      3: TOGI_NAME@133..139
-        0: IDENT@133..139 "Shape" [] [Whitespace(" ")]
-      4: (empty)
-      5: L_CURLY@139..140 "{" [] []
-      6: TOGI_VARIANT_LIST@140..214
-        0: TOGI_ENUM_VARIANT@140..165
-          0: (empty)
-          1: TOGI_NAME@140..149
-            0: IDENT@140..149 "Circle" [Newline("\n"), Whitespace("  ")] []
-          2: TOGI_VARIANT_FIELDS@149..165
-            0: L_PAREN@149..150 "(" [] []
-            1: TOGI_FIELD_LIST@150..164
-              0: TOGI_FIELD@150..164
-                0: TOGI_NAME@150..156
-                  0: IDENT@150..156 "radius" [] []
-                1: COLON@156..158 ":" [] [Whitespace(" ")]
-                2: TOGI_REFERENCE_TYPE@158..164
-                  0: TOGI_TYPE_NAME_LIST@158..164
-                    0: TOGI_NAME@158..164
-                      0: IDENT@158..164 "Number" [] []
-                  1: (empty)
-            2: R_PAREN@164..165 ")" [] []
-        1: COMMA@165..166 "," [] []
-        2: TOGI_ENUM_VARIANT@166..204
-          0: (empty)
-          1: TOGI_NAME@166..173
-            0: IDENT@166..173 "Rect" [Newline("\n"), Whitespace("  ")] []
-          2: TOGI_VARIANT_FIELDS@173..204
-            0: L_PAREN@173..174 "(" [] []
-            1: TOGI_FIELD_LIST@174..203
-              0: TOGI_FIELD@174..187
-                0: TOGI_NAME@174..179
-                  0: IDENT@174..179 "width" [] []
-                1: COLON@179..181 ":" [] [Whitespace(" ")]
-                2: TOGI_REFERENCE_TYPE@181..187
-                  0: TOGI_TYPE_NAME_LIST@181..187
-                    0: TOGI_NAME@181..187
-                      0: IDENT@181..187 "Number" [] []
-                  1: (empty)
-              1: COMMA@187..189 "," [] [Whitespace(" ")]
-              2: TOGI_FIELD@189..203
-                0: TOGI_NAME@189..195
-                  0: IDENT@189..195 "height" [] []
-                1: COLON@195..197 ":" [] [Whitespace(" ")]
-                2: TOGI_REFERENCE_TYPE@197..203
-                  0: TOGI_TYPE_NAME_LIST@197..203
-                    0: TOGI_NAME@197..203
-                      0: IDENT@197..203 "Number" [] []
-                  1: (empty)
-            2: R_PAREN@203..204 ")" [] []
-        3: COMMA@204..205 "," [] []
-        4: TOGI_ENUM_VARIANT@205..213
-          0: (empty)
-          1: TOGI_NAME@205..213
-            0: IDENT@205..213 "Empty" [Newline("\n"), Whitespace("  ")] []
-          2: (empty)
-        5: COMMA@213..214 "," [] []
-      7: R_CURLY@214..216 "}" [Newline("\n")] []
-    5: TOGI_ENUM_DECLARATION@216..313
-      0: TOGI_ATTRIBUTES@216..231
-        0: TOGI_ATTRIBUTE_LIST@216..231
-          0: TOGI_ATTRIBUTE@216..231
-            0: HASH@216..218 "#" [Newline("\n")] []
-            1: L_BRACK@218..219 "[" [] []
-            2: TOGI_NAME@219..222
-              0: IDENT@219..222 "tag" [] []
-            3: TOGI_ATTRIBUTE_ARGUMENTS@222..230
-              0: L_PAREN@222..223 "(" [] []
-              1: TOGI_ATTRIBUTE_ARGUMENT_LIST@223..229
-                0: TOGI_STRING_LITERAL_EXPRESSION@223..229
-                  0: TOGI_STRING_LITERAL@223..229 "'kind'" [] []
-              2: R_PAREN@229..230 ")" [] []
-            4: R_BRACK@230..231 "]" [] []
-      1: EXPORT_KW@231..239 "export" [Newline("\n")] [Whitespace(" ")]
-      2: ENUM_KW@239..244 "enum" [] [Whitespace(" ")]
-      3: TOGI_NAME@244..250
-        0: IDENT@244..250 "Asset" [] [Whitespace(" ")]
-      4: (empty)
-      5: L_CURLY@250..251 "{" [] []
-      6: TOGI_VARIANT_LIST@251..311
-        0: TOGI_ENUM_VARIANT@251..286
-          0: (empty)
-          1: TOGI_NAME@251..259
-            0: IDENT@251..259 "Image" [Newline("\n"), Whitespace("  ")] []
-          2: TOGI_VARIANT_FIELDS@259..286
-            0: L_PAREN@259..260 "(" [] []
-            1: TOGI_FIELD_LIST@260..285
-              0: TOGI_FIELD@260..272
-                0: TOGI_NAME@260..264
-                  0: IDENT@260..264 "type" [] []
-                1: COLON@264..266 ":" [] [Whitespace(" ")]
-                2: TOGI_REFERENCE_TYPE@266..272
-                  0: TOGI_TYPE_NAME_LIST@266..272
-                    0: TOGI_NAME@266..272
-                      0: IDENT@266..272 "String" [] []
-                  1: (empty)
-              1: COMMA@272..274 "," [] [Whitespace(" ")]
-              2: TOGI_FIELD@274..285
-                0: TOGI_NAME@274..277
-                  0: IDENT@274..277 "src" [] []
-                1: COLON@277..279 ":" [] [Whitespace(" ")]
-                2: TOGI_REFERENCE_TYPE@279..285
-                  0: TOGI_TYPE_NAME_LIST@279..285
-                    0: TOGI_NAME@279..285
-                      0: IDENT@279..285 "String" [] []
-                  1: (empty)
-            2: R_PAREN@285..286 ")" [] []
-        1: COMMA@286..287 "," [] []
-        2: TOGI_ENUM_VARIANT@287..310
-          0: (empty)
-          1: TOGI_NAME@287..294
-            0: IDENT@287..294 "Font" [Newline("\n"), Whitespace("  ")] []
-          2: TOGI_VARIANT_FIELDS@294..310
-            0: L_PAREN@294..295 "(" [] []
-            1: TOGI_FIELD_LIST@295..309
-              0: TOGI_FIELD@295..309
-                0: TOGI_NAME@295..301
-                  0: IDENT@295..301 "family" [] []
-                1: COLON@301..303 ":" [] [Whitespace(" ")]
-                2: TOGI_REFERENCE_TYPE@303..309
-                  0: TOGI_TYPE_NAME_LIST@303..309
-                    0: TOGI_NAME@303..309
-                      0: IDENT@303..309 "String" [] []
-                  1: (empty)
-            2: R_PAREN@309..310 ")" [] []
-        3: COMMA@310..311 "," [] []
-      7: R_CURLY@311..313 "}" [Newline("\n")] []
-    6: TOGI_ENUM_DECLARATION@313..357
-      0: (empty)
-      1: (empty)
-      2: ENUM_KW@313..319 "enum" [Newline("\n")] [Whitespace(" ")]
-      3: TOGI_NAME@319..324
-        0: IDENT@319..324 "Maybe" [] []
-      4: TOGI_TYPE_PARAMETERS@324..328
-        0: L_ANGLE@324..325 "<" [] []
-        1: TOGI_GENERIC_PARAMETER_LIST@325..326
-          0: TOGI_GENERIC_PARAMETER@325..326
-            0: TOGI_NAME@325..326
-              0: IDENT@325..326 "T" [] []
-        2: R_ANGLE@326..328 ">" [] [Whitespace(" ")]
-      5: L_CURLY@328..329 "{" [] []
-      6: TOGI_VARIANT_LIST@329..355
-        0: TOGI_ENUM_VARIANT@329..346
-          0: (empty)
-          1: TOGI_NAME@329..336
-            0: IDENT@329..336 "Some" [Newline("\n"), Whitespace("  ")] []
-          2: TOGI_VARIANT_FIELDS@336..346
-            0: L_PAREN@336..337 "(" [] []
-            1: TOGI_FIELD_LIST@337..345
-              0: TOGI_FIELD@337..345
-                0: TOGI_NAME@337..342
-                  0: IDENT@337..342 "value" [] []
-                1: COLON@342..344 ":" [] [Whitespace(" ")]
-                2: TOGI_REFERENCE_TYPE@344..345
-                  0: TOGI_TYPE_NAME_LIST@344..345
-                    0: TOGI_NAME@344..345
-                      0: IDENT@344..345 "T" [] []
-                  1: (empty)
-            2: R_PAREN@345..346 ")" [] []
-        1: COMMA@346..347 "," [] []
-        2: TOGI_ENUM_VARIANT@347..354
-          0: (empty)
-          1: TOGI_NAME@347..354
-            0: IDENT@347..354 "None" [Newline("\n"), Whitespace("  ")] []
-          2: (empty)
-        3: COMMA@354..355 "," [] []
-      7: R_CURLY@355..357 "}" [Newline("\n")] []
-    7: TOGI_TYPE_ALIAS_DECLARATION@357..389
-      0: (empty)
-      1: EXPORT_KW@357..365 "export" [Newline("\n")] [Whitespace(" ")]
-      2: TYPE_KW@365..370 "type" [] [Whitespace(" ")]
-      3: TOGI_NAME@370..381
-        0: IDENT@370..381 "UserIdText" [] [Whitespace(" ")]
-      4: (empty)
-      5: EQ@381..383 "=" [] [Whitespace(" ")]
-      6: TOGI_REFERENCE_TYPE@383..389
-        0: TOGI_TYPE_NAME_LIST@383..389
-          0: TOGI_NAME@383..389
-            0: IDENT@383..389 "String" [] []
+      2: STRUCT_KW@95..103 "struct" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@103..110
+        0: IDENT@103..110 "Wrapper" [] []
+      4: TOGI_TYPE_PARAMETERS@110..114
+        0: L_ANGLE@110..111 "<" [] []
+        1: TOGI_GENERIC_PARAMETER_LIST@111..112
+          0: TOGI_GENERIC_PARAMETER@111..112
+            0: TOGI_NAME@111..112
+              0: IDENT@111..112 "T" [] []
+        2: R_ANGLE@112..114 ">" [] [Whitespace(" ")]
+      5: TOGI_STRUCT_FIELDS@114..126
+        0: L_CURLY@114..116 "{" [] [Whitespace(" ")]
         1: (empty)
-    8: TOGI_TYPE_ALIAS_DECLARATION@389..428
+        2: TOGI_FIELD_LIST@116..125
+          0: TOGI_FIELD@116..125
+            0: TOGI_NAME@116..121
+              0: IDENT@116..121 "value" [] []
+            1: COLON@121..123 ":" [] [Whitespace(" ")]
+            2: TOGI_REFERENCE_TYPE@123..125
+              0: TOGI_TYPE_NAME_LIST@123..125
+                0: TOGI_NAME@123..125
+                  0: IDENT@123..125 "T" [] [Whitespace(" ")]
+              1: (empty)
+        3: R_CURLY@125..126 "}" [] []
+        4: (empty)
+    4: TOGI_ENUM_DECLARATION@126..228
+      0: (empty)
+      1: EXPORT_KW@126..134 "export" [Newline("\n")] [Whitespace(" ")]
+      2: ENUM_KW@134..139 "enum" [] [Whitespace(" ")]
+      3: TOGI_NAME@139..145
+        0: IDENT@139..145 "Shape" [] [Whitespace(" ")]
+      4: (empty)
+      5: L_CURLY@145..146 "{" [] []
+      6: TOGI_VARIANT_LIST@146..226
+        0: TOGI_ENUM_VARIANT@146..174
+          0: (empty)
+          1: TOGI_NAME@146..156
+            0: IDENT@146..156 "Circle" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+          2: TOGI_VARIANT_FIELDS@156..174
+            0: L_CURLY@156..158 "{" [] [Whitespace(" ")]
+            1: (empty)
+            2: TOGI_FIELD_LIST@158..173
+              0: TOGI_FIELD@158..173
+                0: TOGI_NAME@158..164
+                  0: IDENT@158..164 "radius" [] []
+                1: COLON@164..166 ":" [] [Whitespace(" ")]
+                2: TOGI_REFERENCE_TYPE@166..173
+                  0: TOGI_TYPE_NAME_LIST@166..173
+                    0: TOGI_NAME@166..173
+                      0: IDENT@166..173 "Number" [] [Whitespace(" ")]
+                  1: (empty)
+            3: R_CURLY@173..174 "}" [] []
+            4: (empty)
+        1: COMMA@174..175 "," [] []
+        2: TOGI_ENUM_VARIANT@175..216
+          0: (empty)
+          1: TOGI_NAME@175..183
+            0: IDENT@175..183 "Rect" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+          2: TOGI_VARIANT_FIELDS@183..216
+            0: L_CURLY@183..185 "{" [] [Whitespace(" ")]
+            1: (empty)
+            2: TOGI_FIELD_LIST@185..215
+              0: TOGI_FIELD@185..198
+                0: TOGI_NAME@185..190
+                  0: IDENT@185..190 "width" [] []
+                1: COLON@190..192 ":" [] [Whitespace(" ")]
+                2: TOGI_REFERENCE_TYPE@192..198
+                  0: TOGI_TYPE_NAME_LIST@192..198
+                    0: TOGI_NAME@192..198
+                      0: IDENT@192..198 "Number" [] []
+                  1: (empty)
+              1: COMMA@198..200 "," [] [Whitespace(" ")]
+              2: TOGI_FIELD@200..215
+                0: TOGI_NAME@200..206
+                  0: IDENT@200..206 "height" [] []
+                1: COLON@206..208 ":" [] [Whitespace(" ")]
+                2: TOGI_REFERENCE_TYPE@208..215
+                  0: TOGI_TYPE_NAME_LIST@208..215
+                    0: TOGI_NAME@208..215
+                      0: IDENT@208..215 "Number" [] [Whitespace(" ")]
+                  1: (empty)
+            3: R_CURLY@215..216 "}" [] []
+            4: (empty)
+        3: COMMA@216..217 "," [] []
+        4: TOGI_ENUM_VARIANT@217..225
+          0: (empty)
+          1: TOGI_NAME@217..225
+            0: IDENT@217..225 "Empty" [Newline("\n"), Whitespace("  ")] []
+          2: (empty)
+        5: COMMA@225..226 "," [] []
+      7: R_CURLY@226..228 "}" [Newline("\n")] []
+    5: TOGI_ENUM_DECLARATION@228..331
+      0: TOGI_ATTRIBUTES@228..243
+        0: TOGI_ATTRIBUTE_LIST@228..243
+          0: TOGI_ATTRIBUTE@228..243
+            0: HASH@228..230 "#" [Newline("\n")] []
+            1: L_BRACK@230..231 "[" [] []
+            2: TOGI_NAME@231..234
+              0: IDENT@231..234 "tag" [] []
+            3: TOGI_ATTRIBUTE_ARGUMENTS@234..242
+              0: L_PAREN@234..235 "(" [] []
+              1: TOGI_ATTRIBUTE_ARGUMENT_LIST@235..241
+                0: TOGI_STRING_LITERAL_EXPRESSION@235..241
+                  0: TOGI_STRING_LITERAL@235..241 "'kind'" [] []
+              2: R_PAREN@241..242 ")" [] []
+            4: R_BRACK@242..243 "]" [] []
+      1: EXPORT_KW@243..251 "export" [Newline("\n")] [Whitespace(" ")]
+      2: ENUM_KW@251..256 "enum" [] [Whitespace(" ")]
+      3: TOGI_NAME@256..262
+        0: IDENT@256..262 "Asset" [] [Whitespace(" ")]
+      4: (empty)
+      5: L_CURLY@262..263 "{" [] []
+      6: TOGI_VARIANT_LIST@263..329
+        0: TOGI_ENUM_VARIANT@263..301
+          0: (empty)
+          1: TOGI_NAME@263..272
+            0: IDENT@263..272 "Image" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+          2: TOGI_VARIANT_FIELDS@272..301
+            0: L_CURLY@272..274 "{" [] [Whitespace(" ")]
+            1: (empty)
+            2: TOGI_FIELD_LIST@274..300
+              0: TOGI_FIELD@274..286
+                0: TOGI_NAME@274..278
+                  0: IDENT@274..278 "type" [] []
+                1: COLON@278..280 ":" [] [Whitespace(" ")]
+                2: TOGI_REFERENCE_TYPE@280..286
+                  0: TOGI_TYPE_NAME_LIST@280..286
+                    0: TOGI_NAME@280..286
+                      0: IDENT@280..286 "String" [] []
+                  1: (empty)
+              1: COMMA@286..288 "," [] [Whitespace(" ")]
+              2: TOGI_FIELD@288..300
+                0: TOGI_NAME@288..291
+                  0: IDENT@288..291 "src" [] []
+                1: COLON@291..293 ":" [] [Whitespace(" ")]
+                2: TOGI_REFERENCE_TYPE@293..300
+                  0: TOGI_TYPE_NAME_LIST@293..300
+                    0: TOGI_NAME@293..300
+                      0: IDENT@293..300 "String" [] [Whitespace(" ")]
+                  1: (empty)
+            3: R_CURLY@300..301 "}" [] []
+            4: (empty)
+        1: COMMA@301..302 "," [] []
+        2: TOGI_ENUM_VARIANT@302..328
+          0: (empty)
+          1: TOGI_NAME@302..310
+            0: IDENT@302..310 "Font" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+          2: TOGI_VARIANT_FIELDS@310..328
+            0: L_CURLY@310..312 "{" [] [Whitespace(" ")]
+            1: (empty)
+            2: TOGI_FIELD_LIST@312..327
+              0: TOGI_FIELD@312..327
+                0: TOGI_NAME@312..318
+                  0: IDENT@312..318 "family" [] []
+                1: COLON@318..320 ":" [] [Whitespace(" ")]
+                2: TOGI_REFERENCE_TYPE@320..327
+                  0: TOGI_TYPE_NAME_LIST@320..327
+                    0: TOGI_NAME@320..327
+                      0: IDENT@320..327 "String" [] [Whitespace(" ")]
+                  1: (empty)
+            3: R_CURLY@327..328 "}" [] []
+            4: (empty)
+        3: COMMA@328..329 "," [] []
+      7: R_CURLY@329..331 "}" [Newline("\n")] []
+    6: TOGI_ENUM_DECLARATION@331..378
       0: (empty)
       1: (empty)
-      2: TYPE_KW@389..395 "type" [Newline("\n")] [Whitespace(" ")]
-      3: TOGI_NAME@395..399
-        0: IDENT@395..399 "Pair" [] []
-      4: TOGI_TYPE_PARAMETERS@399..403
-        0: L_ANGLE@399..400 "<" [] []
-        1: TOGI_GENERIC_PARAMETER_LIST@400..401
-          0: TOGI_GENERIC_PARAMETER@400..401
-            0: TOGI_NAME@400..401
-              0: IDENT@400..401 "T" [] []
-        2: R_ANGLE@401..403 ">" [] [Whitespace(" ")]
-      5: EQ@403..405 "=" [] [Whitespace(" ")]
-      6: TOGI_RECORD_TYPE@405..428
-        0: L_CURLY@405..407 "{" [] [Whitespace(" ")]
-        1: TOGI_FIELD_LIST@407..427
-          0: TOGI_FIELD@407..415
-            0: TOGI_NAME@407..412
-              0: IDENT@407..412 "first" [] []
-            1: COLON@412..414 ":" [] [Whitespace(" ")]
-            2: TOGI_REFERENCE_TYPE@414..415
-              0: TOGI_TYPE_NAME_LIST@414..415
-                0: TOGI_NAME@414..415
-                  0: IDENT@414..415 "T" [] []
-              1: (empty)
-          1: COMMA@415..417 "," [] [Whitespace(" ")]
-          2: TOGI_FIELD@417..427
-            0: TOGI_NAME@417..423
-              0: IDENT@417..423 "second" [] []
-            1: COLON@423..425 ":" [] [Whitespace(" ")]
-            2: TOGI_REFERENCE_TYPE@425..427
-              0: TOGI_TYPE_NAME_LIST@425..427
-                0: TOGI_NAME@425..427
-                  0: IDENT@425..427 "T" [] [Whitespace(" ")]
-              1: (empty)
-        2: R_CURLY@427..428 "}" [] []
-    9: TOGI_FN_DECLARATION@428..471
-      0: (empty)
-      1: EXPORT_KW@428..437 "export" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
-      2: FN_KW@437..440 "fn" [] [Whitespace(" ")]
-      3: TOGI_METHOD_RECEIVER@440..447
-        0: TOGI_REFERENCE_TYPE@440..445
-          0: TOGI_TYPE_NAME_LIST@440..445
-            0: TOGI_NAME@440..445
-              0: IDENT@440..445 "Shape" [] []
-          1: (empty)
-        1: COLON2@445..447 "::" [] []
-      4: TOGI_NAME@447..451
-        0: IDENT@447..451 "area" [] []
-      5: (empty)
-      6: TOGI_PARAMETERS@451..458
-        0: L_PAREN@451..452 "(" [] []
-        1: TOGI_PARAMETER_LIST@452..456
-          0: TOGI_PARAMETER@452..456
-            0: TOGI_IDENTIFIER_PATTERN@452..456
-              0: (empty)
-              1: TOGI_NAME@452..456
-                0: IDENT@452..456 "self" [] []
+      2: ENUM_KW@331..337 "enum" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@337..342
+        0: IDENT@337..342 "Maybe" [] []
+      4: TOGI_TYPE_PARAMETERS@342..346
+        0: L_ANGLE@342..343 "<" [] []
+        1: TOGI_GENERIC_PARAMETER_LIST@343..344
+          0: TOGI_GENERIC_PARAMETER@343..344
+            0: TOGI_NAME@343..344
+              0: IDENT@343..344 "T" [] []
+        2: R_ANGLE@344..346 ">" [] [Whitespace(" ")]
+      5: L_CURLY@346..347 "{" [] []
+      6: TOGI_VARIANT_LIST@347..376
+        0: TOGI_ENUM_VARIANT@347..367
+          0: (empty)
+          1: TOGI_NAME@347..355
+            0: IDENT@347..355 "Some" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+          2: TOGI_VARIANT_FIELDS@355..367
+            0: L_CURLY@355..357 "{" [] [Whitespace(" ")]
             1: (empty)
-        2: R_PAREN@456..458 ")" [] [Whitespace(" ")]
-      7: TOGI_RETURN_TYPE@458..468
-        0: THIN_ARROW@458..461 "->" [] [Whitespace(" ")]
-        1: TOGI_REFERENCE_TYPE@461..468
-          0: TOGI_TYPE_NAME_LIST@461..468
-            0: TOGI_NAME@461..468
-              0: IDENT@461..468 "Number" [] [Whitespace(" ")]
-          1: (empty)
-      8: (empty)
-      9: TOGI_EXPRESSION_BODY@468..471
-        0: EQ@468..470 "=" [] [Whitespace(" ")]
-        1: TOGI_NUMBER_LITERAL_EXPRESSION@470..471
-          0: TOGI_NUMBER_LITERAL@470..471 "0" [] []
-    10: TOGI_FN_DECLARATION@471..512
+            2: TOGI_FIELD_LIST@357..366
+              0: TOGI_FIELD@357..366
+                0: TOGI_NAME@357..362
+                  0: IDENT@357..362 "value" [] []
+                1: COLON@362..364 ":" [] [Whitespace(" ")]
+                2: TOGI_REFERENCE_TYPE@364..366
+                  0: TOGI_TYPE_NAME_LIST@364..366
+                    0: TOGI_NAME@364..366
+                      0: IDENT@364..366 "T" [] [Whitespace(" ")]
+                  1: (empty)
+            3: R_CURLY@366..367 "}" [] []
+            4: (empty)
+        1: COMMA@367..368 "," [] []
+        2: TOGI_ENUM_VARIANT@368..375
+          0: (empty)
+          1: TOGI_NAME@368..375
+            0: IDENT@368..375 "None" [Newline("\n"), Whitespace("  ")] []
+          2: (empty)
+        3: COMMA@375..376 "," [] []
+      7: R_CURLY@376..378 "}" [Newline("\n")] []
+    7: TOGI_TYPE_ALIAS_DECLARATION@378..410
+      0: (empty)
+      1: EXPORT_KW@378..386 "export" [Newline("\n")] [Whitespace(" ")]
+      2: TYPE_KW@386..391 "type" [] [Whitespace(" ")]
+      3: TOGI_NAME@391..402
+        0: IDENT@391..402 "UserIdText" [] [Whitespace(" ")]
+      4: (empty)
+      5: EQ@402..404 "=" [] [Whitespace(" ")]
+      6: TOGI_REFERENCE_TYPE@404..410
+        0: TOGI_TYPE_NAME_LIST@404..410
+          0: TOGI_NAME@404..410
+            0: IDENT@404..410 "String" [] []
+        1: (empty)
+    8: TOGI_TYPE_ALIAS_DECLARATION@410..449
       0: (empty)
       1: (empty)
-      2: FN_KW@471..475 "fn" [Newline("\n")] [Whitespace(" ")]
-      3: TOGI_METHOD_RECEIVER@475..484
-        0: TOGI_REFERENCE_TYPE@475..482
-          0: TOGI_TYPE_NAME_LIST@475..479
-            0: TOGI_NAME@475..479
-              0: IDENT@475..479 "Pair" [] []
-          1: TOGI_TYPE_ARGUMENTS@479..482
-            0: L_ANGLE@479..480 "<" [] []
-            1: TOGI_TYPE_ARGUMENT_LIST@480..481
-              0: TOGI_REFERENCE_TYPE@480..481
-                0: TOGI_TYPE_NAME_LIST@480..481
-                  0: TOGI_NAME@480..481
-                    0: IDENT@480..481 "T" [] []
-                1: (empty)
-            2: R_ANGLE@481..482 ">" [] []
-        1: COLON2@482..484 "::" [] []
-      4: TOGI_NAME@484..488
-        0: IDENT@484..488 "swap" [] []
-      5: (empty)
-      6: TOGI_PARAMETERS@488..495
-        0: L_PAREN@488..489 "(" [] []
-        1: TOGI_PARAMETER_LIST@489..493
-          0: TOGI_PARAMETER@489..493
-            0: TOGI_IDENTIFIER_PATTERN@489..493
-              0: (empty)
-              1: TOGI_NAME@489..493
-                0: IDENT@489..493 "self" [] []
-            1: (empty)
-        2: R_PAREN@493..495 ")" [] [Whitespace(" ")]
-      7: TOGI_RETURN_TYPE@495..506
-        0: THIN_ARROW@495..498 "->" [] [Whitespace(" ")]
-        1: TOGI_REFERENCE_TYPE@498..506
-          0: TOGI_TYPE_NAME_LIST@498..502
-            0: TOGI_NAME@498..502
-              0: IDENT@498..502 "Pair" [] []
-          1: TOGI_TYPE_ARGUMENTS@502..506
-            0: L_ANGLE@502..503 "<" [] []
-            1: TOGI_TYPE_ARGUMENT_LIST@503..504
-              0: TOGI_REFERENCE_TYPE@503..504
-                0: TOGI_TYPE_NAME_LIST@503..504
-                  0: TOGI_NAME@503..504
-                    0: IDENT@503..504 "T" [] []
-                1: (empty)
-            2: R_ANGLE@504..506 ">" [] [Whitespace(" ")]
-      8: (empty)
-      9: TOGI_EXPRESSION_BODY@506..512
-        0: EQ@506..508 "=" [] [Whitespace(" ")]
-        1: TOGI_PATH_EXPRESSION@508..512
-          0: TOGI_PATH_SEGMENT_LIST@508..512
-            0: TOGI_SELF@508..512
-              0: SELF_KW@508..512 "self" [] []
+      2: TYPE_KW@410..416 "type" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_NAME@416..420
+        0: IDENT@416..420 "Pair" [] []
+      4: TOGI_TYPE_PARAMETERS@420..424
+        0: L_ANGLE@420..421 "<" [] []
+        1: TOGI_GENERIC_PARAMETER_LIST@421..422
+          0: TOGI_GENERIC_PARAMETER@421..422
+            0: TOGI_NAME@421..422
+              0: IDENT@421..422 "T" [] []
+        2: R_ANGLE@422..424 ">" [] [Whitespace(" ")]
+      5: EQ@424..426 "=" [] [Whitespace(" ")]
+      6: TOGI_RECORD_TYPE@426..449
+        0: L_CURLY@426..428 "{" [] [Whitespace(" ")]
+        1: TOGI_FIELD_LIST@428..448
+          0: TOGI_FIELD@428..436
+            0: TOGI_NAME@428..433
+              0: IDENT@428..433 "first" [] []
+            1: COLON@433..435 ":" [] [Whitespace(" ")]
+            2: TOGI_REFERENCE_TYPE@435..436
+              0: TOGI_TYPE_NAME_LIST@435..436
+                0: TOGI_NAME@435..436
+                  0: IDENT@435..436 "T" [] []
+              1: (empty)
+          1: COMMA@436..438 "," [] [Whitespace(" ")]
+          2: TOGI_FIELD@438..448
+            0: TOGI_NAME@438..444
+              0: IDENT@438..444 "second" [] []
+            1: COLON@444..446 ":" [] [Whitespace(" ")]
+            2: TOGI_REFERENCE_TYPE@446..448
+              0: TOGI_TYPE_NAME_LIST@446..448
+                0: TOGI_NAME@446..448
+                  0: IDENT@446..448 "T" [] [Whitespace(" ")]
+              1: (empty)
+        2: R_CURLY@448..449 "}" [] []
+    9: TOGI_FN_DECLARATION@449..492
+      0: (empty)
+      1: EXPORT_KW@449..458 "export" [Newline("\n"), Newline("\n")] [Whitespace(" ")]
+      2: FN_KW@458..461 "fn" [] [Whitespace(" ")]
+      3: TOGI_METHOD_RECEIVER@461..468
+        0: TOGI_REFERENCE_TYPE@461..466
+          0: TOGI_TYPE_NAME_LIST@461..466
+            0: TOGI_NAME@461..466
+              0: IDENT@461..466 "Shape" [] []
           1: (empty)
-  2: EOF@512..513 "" [Newline("\n")] []
+        1: COLON2@466..468 "::" [] []
+      4: TOGI_NAME@468..472
+        0: IDENT@468..472 "area" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@472..479
+        0: L_PAREN@472..473 "(" [] []
+        1: TOGI_PARAMETER_LIST@473..477
+          0: TOGI_PARAMETER@473..477
+            0: TOGI_IDENTIFIER_PATTERN@473..477
+              0: (empty)
+              1: TOGI_NAME@473..477
+                0: IDENT@473..477 "self" [] []
+            1: (empty)
+        2: R_PAREN@477..479 ")" [] [Whitespace(" ")]
+      7: TOGI_RETURN_TYPE@479..489
+        0: THIN_ARROW@479..482 "->" [] [Whitespace(" ")]
+        1: TOGI_REFERENCE_TYPE@482..489
+          0: TOGI_TYPE_NAME_LIST@482..489
+            0: TOGI_NAME@482..489
+              0: IDENT@482..489 "Number" [] [Whitespace(" ")]
+          1: (empty)
+      8: (empty)
+      9: TOGI_EXPRESSION_BODY@489..492
+        0: EQ@489..491 "=" [] [Whitespace(" ")]
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@491..492
+          0: TOGI_NUMBER_LITERAL@491..492 "0" [] []
+    10: TOGI_FN_DECLARATION@492..533
+      0: (empty)
+      1: (empty)
+      2: FN_KW@492..496 "fn" [Newline("\n")] [Whitespace(" ")]
+      3: TOGI_METHOD_RECEIVER@496..505
+        0: TOGI_REFERENCE_TYPE@496..503
+          0: TOGI_TYPE_NAME_LIST@496..500
+            0: TOGI_NAME@496..500
+              0: IDENT@496..500 "Pair" [] []
+          1: TOGI_TYPE_ARGUMENTS@500..503
+            0: L_ANGLE@500..501 "<" [] []
+            1: TOGI_TYPE_ARGUMENT_LIST@501..502
+              0: TOGI_REFERENCE_TYPE@501..502
+                0: TOGI_TYPE_NAME_LIST@501..502
+                  0: TOGI_NAME@501..502
+                    0: IDENT@501..502 "T" [] []
+                1: (empty)
+            2: R_ANGLE@502..503 ">" [] []
+        1: COLON2@503..505 "::" [] []
+      4: TOGI_NAME@505..509
+        0: IDENT@505..509 "swap" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@509..516
+        0: L_PAREN@509..510 "(" [] []
+        1: TOGI_PARAMETER_LIST@510..514
+          0: TOGI_PARAMETER@510..514
+            0: TOGI_IDENTIFIER_PATTERN@510..514
+              0: (empty)
+              1: TOGI_NAME@510..514
+                0: IDENT@510..514 "self" [] []
+            1: (empty)
+        2: R_PAREN@514..516 ")" [] [Whitespace(" ")]
+      7: TOGI_RETURN_TYPE@516..527
+        0: THIN_ARROW@516..519 "->" [] [Whitespace(" ")]
+        1: TOGI_REFERENCE_TYPE@519..527
+          0: TOGI_TYPE_NAME_LIST@519..523
+            0: TOGI_NAME@519..523
+              0: IDENT@519..523 "Pair" [] []
+          1: TOGI_TYPE_ARGUMENTS@523..527
+            0: L_ANGLE@523..524 "<" [] []
+            1: TOGI_TYPE_ARGUMENT_LIST@524..525
+              0: TOGI_REFERENCE_TYPE@524..525
+                0: TOGI_TYPE_NAME_LIST@524..525
+                  0: TOGI_NAME@524..525
+                    0: IDENT@524..525 "T" [] []
+                1: (empty)
+            2: R_ANGLE@525..527 ">" [] [Whitespace(" ")]
+      8: (empty)
+      9: TOGI_EXPRESSION_BODY@527..533
+        0: EQ@527..529 "=" [] [Whitespace(" ")]
+        1: TOGI_PATH_EXPRESSION@529..533
+          0: TOGI_PATH_SEGMENT_LIST@529..533
+            0: TOGI_SELF@529..533
+              0: SELF_KW@529..533 "self" [] []
+          1: (empty)
+  2: EOF@533..534 "" [Newline("\n")] []

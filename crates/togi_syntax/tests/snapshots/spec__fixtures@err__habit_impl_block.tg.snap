@@ -1,74 +1,76 @@
 ---
 source: crates/togi_syntax/tests/spec.rs
-description: "struct Point(x: Int, y: Int)\nimpl Point {\n  fn length(self) = self.x\n}\nfn main() = 1\n"
+description: "struct Point { x: Int, y: Int }\nimpl Point {\n  fn length(self) = self.x\n}\nfn main() = 1\n"
 input_file: crates/togi_syntax/tests/fixtures/err/habit_impl_block.tg
 ---
-0: TOGI_MODULE@0..85
+0: TOGI_MODULE@0..88
   0: (empty)
-  1: TOGI_ITEM_LIST@0..84
-    0: TOGI_STRUCT_DECLARATION@0..28
+  1: TOGI_ITEM_LIST@0..87
+    0: TOGI_STRUCT_DECLARATION@0..31
       0: (empty)
       1: (empty)
       2: STRUCT_KW@0..7 "struct" [] [Whitespace(" ")]
-      3: TOGI_NAME@7..12
-        0: IDENT@7..12 "Point" [] []
+      3: TOGI_NAME@7..13
+        0: IDENT@7..13 "Point" [] [Whitespace(" ")]
       4: (empty)
-      5: TOGI_STRUCT_FIELDS@12..28
-        0: L_PAREN@12..13 "(" [] []
-        1: TOGI_FIELD_LIST@13..27
-          0: TOGI_FIELD@13..19
-            0: TOGI_NAME@13..14
-              0: IDENT@13..14 "x" [] []
-            1: COLON@14..16 ":" [] [Whitespace(" ")]
-            2: TOGI_REFERENCE_TYPE@16..19
-              0: TOGI_TYPE_NAME_LIST@16..19
-                0: TOGI_NAME@16..19
-                  0: IDENT@16..19 "Int" [] []
+      5: TOGI_STRUCT_FIELDS@13..31
+        0: L_CURLY@13..15 "{" [] [Whitespace(" ")]
+        1: (empty)
+        2: TOGI_FIELD_LIST@15..30
+          0: TOGI_FIELD@15..21
+            0: TOGI_NAME@15..16
+              0: IDENT@15..16 "x" [] []
+            1: COLON@16..18 ":" [] [Whitespace(" ")]
+            2: TOGI_REFERENCE_TYPE@18..21
+              0: TOGI_TYPE_NAME_LIST@18..21
+                0: TOGI_NAME@18..21
+                  0: IDENT@18..21 "Int" [] []
               1: (empty)
-          1: COMMA@19..21 "," [] [Whitespace(" ")]
-          2: TOGI_FIELD@21..27
-            0: TOGI_NAME@21..22
-              0: IDENT@21..22 "y" [] []
-            1: COLON@22..24 ":" [] [Whitespace(" ")]
-            2: TOGI_REFERENCE_TYPE@24..27
-              0: TOGI_TYPE_NAME_LIST@24..27
-                0: TOGI_NAME@24..27
-                  0: IDENT@24..27 "Int" [] []
+          1: COMMA@21..23 "," [] [Whitespace(" ")]
+          2: TOGI_FIELD@23..30
+            0: TOGI_NAME@23..24
+              0: IDENT@23..24 "y" [] []
+            1: COLON@24..26 ":" [] [Whitespace(" ")]
+            2: TOGI_REFERENCE_TYPE@26..30
+              0: TOGI_TYPE_NAME_LIST@26..30
+                0: TOGI_NAME@26..30
+                  0: IDENT@26..30 "Int" [] [Whitespace(" ")]
               1: (empty)
-        2: R_PAREN@27..28 ")" [] []
-    1: TOGI_BOGUS_ITEM@28..70
-      0: IMPL_KW@28..34 "impl" [Newline("\n")] [Whitespace(" ")]
-      1: IDENT@34..40 "Point" [] [Whitespace(" ")]
-      2: L_CURLY@40..41 "{" [] []
-      3: FN_KW@41..47 "fn" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
-      4: IDENT@47..53 "length" [] []
-      5: L_PAREN@53..54 "(" [] []
-      6: SELF_KW@54..58 "self" [] []
-      7: R_PAREN@58..60 ")" [] [Whitespace(" ")]
-      8: EQ@60..62 "=" [] [Whitespace(" ")]
-      9: SELF_KW@62..66 "self" [] []
-      10: DOT@66..67 "." [] []
-      11: IDENT@67..68 "x" [] []
-      12: R_CURLY@68..70 "}" [Newline("\n")] []
-    2: TOGI_FN_DECLARATION@70..84
+        3: R_CURLY@30..31 "}" [] []
+        4: (empty)
+    1: TOGI_BOGUS_ITEM@31..73
+      0: IMPL_KW@31..37 "impl" [Newline("\n")] [Whitespace(" ")]
+      1: IDENT@37..43 "Point" [] [Whitespace(" ")]
+      2: L_CURLY@43..44 "{" [] []
+      3: FN_KW@44..50 "fn" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+      4: IDENT@50..56 "length" [] []
+      5: L_PAREN@56..57 "(" [] []
+      6: SELF_KW@57..61 "self" [] []
+      7: R_PAREN@61..63 ")" [] [Whitespace(" ")]
+      8: EQ@63..65 "=" [] [Whitespace(" ")]
+      9: SELF_KW@65..69 "self" [] []
+      10: DOT@69..70 "." [] []
+      11: IDENT@70..71 "x" [] []
+      12: R_CURLY@71..73 "}" [Newline("\n")] []
+    2: TOGI_FN_DECLARATION@73..87
       0: (empty)
       1: (empty)
-      2: FN_KW@70..74 "fn" [Newline("\n")] [Whitespace(" ")]
+      2: FN_KW@73..77 "fn" [Newline("\n")] [Whitespace(" ")]
       3: (empty)
-      4: TOGI_NAME@74..78
-        0: IDENT@74..78 "main" [] []
+      4: TOGI_NAME@77..81
+        0: IDENT@77..81 "main" [] []
       5: (empty)
-      6: TOGI_PARAMETERS@78..81
-        0: L_PAREN@78..79 "(" [] []
-        1: TOGI_PARAMETER_LIST@79..79
-        2: R_PAREN@79..81 ")" [] [Whitespace(" ")]
+      6: TOGI_PARAMETERS@81..84
+        0: L_PAREN@81..82 "(" [] []
+        1: TOGI_PARAMETER_LIST@82..82
+        2: R_PAREN@82..84 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: TOGI_EXPRESSION_BODY@81..84
-        0: EQ@81..83 "=" [] [Whitespace(" ")]
-        1: TOGI_NUMBER_LITERAL_EXPRESSION@83..84
-          0: TOGI_NUMBER_LITERAL@83..84 "1" [] []
-  2: EOF@84..85 "" [Newline("\n")] []
+      9: TOGI_EXPRESSION_BODY@84..87
+        0: EQ@84..86 "=" [] [Whitespace(" ")]
+        1: TOGI_NUMBER_LITERAL_EXPRESSION@86..87
+          0: TOGI_NUMBER_LITERAL@86..87 "1" [] []
+  2: EOF@87..88 "" [Newline("\n")] []
 
 ## Diagnostics
 
@@ -76,7 +78,7 @@ habit_impl_block.tg:2:1 ━━━━━━━━━━━━━━━━━━�
 
   × togi/habit-impl: togi has no `impl` blocks
   
-    1 │ struct Point(x: Int, y: Int)
+    1 │ struct Point { x: Int, y: Int }
   > 2 │ impl Point {
       │ ^^^^^^^^^^^^
   > 3 │   fn length(self) = self.x

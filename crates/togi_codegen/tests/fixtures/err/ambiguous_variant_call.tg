@@ -1,9 +1,9 @@
 enum First {
-  Circle(radius: Number),
+  Circle { radius: Number },
 }
 
 enum Second {
-  Circle(diameter: Number),
+  Circle { diameter: Number },
 }
 
-console.log(Circle(1))
+console.log(Circle { 1 })

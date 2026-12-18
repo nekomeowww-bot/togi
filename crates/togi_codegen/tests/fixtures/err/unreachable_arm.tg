@@ -1,10 +1,10 @@
 enum Shape {
-  Circle(radius: Number),
+  Circle { radius: Number },
   Empty,
 }
 
 fn label(shape: Shape) -> String = match shape {
-  Circle(_) => 'circle'
+  Circle { radius: _ } => 'circle'
   _ => 'other'
   Empty => 'empty'
 }

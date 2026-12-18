@@ -207,6 +207,7 @@ pub const HABIT_CODES: &[(&str, &str)] = &[
     "`..` is not spread syntax in a record",
     "togi/habit-record-spread",
   ),
+  ("`..` is not spread syntax", "togi/habit-record-spread"),
   (
     "expected `:` for a named attribute argument, not `=`",
     "togi/habit-attribute-equals",
@@ -250,6 +251,11 @@ pub const HABIT_CODES: &[(&str, &str)] = &[
     "togi/habit-turbofish",
   ),
   ("fields use `( … )`, not `{ … }`", "togi/habit-brace-fields"),
+  ("fields use `{ … }`, not `( … )`", "togi/habit-brace-fields"),
+  (
+    "a struct literal here would clash with the body block",
+    "togi/habit-struct-literal-header",
+  ),
   (
     "a `{` after `=>` starts a block, not a record",
     "togi/habit-arm-record",

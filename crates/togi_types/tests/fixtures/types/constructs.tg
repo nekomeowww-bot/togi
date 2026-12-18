@@ -1,4 +1,4 @@
-struct Rect(width: Number, height: Number)
+struct Rect { width: Number, height: Number }
 
 enum Direction {
   North,
@@ -53,9 +53,9 @@ fn identify<T>(value: T) -> T = value
 
 fn boxed<T>(value: T) -> Array<T> = [value]
 
-let rect = Rect(width: 2, height: 3)
+let rect = Rect { width: 2, height: 3 }
 let rectArea = area(rect)
-let moved = Rect(...rect, width: 5)
+let moved = Rect { ...rect, width: 5 }
 let widened: Number = rect.width
 let narrowed = 1 == 2
 let sameString = 'a' == 'b'

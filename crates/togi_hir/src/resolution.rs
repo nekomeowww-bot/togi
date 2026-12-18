@@ -78,6 +78,11 @@ use crate::{
   },
 };
 
+/// The brace/parenthesis habit code, shared with the parser's
+/// declaration diagnostics (`togi_syntax::diagnostics`): named fields
+/// use `{ … }`, a single unnamed field `( … )` (ADR-0021).
+const BRACE_FIELDS_CODE: &str = "togi/habit-brace-fields";
+
 /// The built-in type names (the spec's list), sorted. They live only in
 /// the type namespace: `Number` the type does not clash with the `Number`
 /// JavaScript global of the same name in the value namespace.
@@ -1264,6 +1269,18 @@ fn edit_distance(left: &str, right: &str) -> usize {
 /// in a pattern such a name always denotes a variant or constant.
 fn is_pascal_case(name: &str) -> bool {
   name.chars().next().is_some_and(char::is_uppercase)
+}
+
+/// Whether a constructor's declared fields all have names (the
+/// brace-delimited form, ADR-0021). The built-in `Some`/`Ok`/`Err`
+/// targets carry their runtime key (`value`/`error`) as a field name
+/// but are single unnamed fields, written with parentheses.
+fn target_is_named(target: &ConstructorTarget) -> bool {
+  matches!(
+    target.kind,
+    ConstructorKind::Struct | ConstructorKind::Variant
+  ) && !target.fields.is_empty()
+    && target.fields.iter().all(Option::is_some)
 }
 
 /// How a constructor is named in diagnostics (`Shape::Rect`, `Item`).
@@ -2694,6 +2711,10 @@ impl Resolver<'_> {
   /// variant is that variant (binding nothing); in a plain binding
   /// context (`let Circle = 1`, a `for` variable) every identifier
   /// binds — a local binding shadows a constructor of the same name.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per pattern form, mirroring the HIR pattern enum"
+  )]
   fn bind_pattern(&mut self, pattern: PatternId, test: bool) {
     match self.body.patterns.get(index_of_pattern(pattern)).cloned() {
       Some(Pattern::Bind { name, mutable }) => self.bind_leaf(pattern, &name, mutable),
@@ -2791,7 +2812,17 @@ impl Resolver<'_> {
         segments,
         fields,
         has_arguments,
-      }) => self.path_pattern(pattern, &segments, &fields, has_arguments, test),
+        brace_fields,
+        has_rest,
+      }) => self.path_pattern(
+        pattern,
+        &segments,
+        &fields,
+        has_arguments,
+        brace_fields,
+        has_rest,
+        test,
+      ),
       _ => {},
     }
   }
@@ -2799,12 +2830,19 @@ impl Resolver<'_> {
   /// Classifies a path pattern: a constructor pattern (fields bound
   /// through their assignments), a numeric constant, a type test
   /// (single-segment unknown), or unsupported (qualified unknown).
+  #[allow(
+    clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
+    reason = "the written form of one path pattern (arguments, braces, rest) plus its test mode"
+  )]
   fn path_pattern(
     &mut self,
     pattern: PatternId,
     segments: &[String],
     fields: &[PathVariantField],
     has_arguments: bool,
+    brace_fields: bool,
+    has_rest: bool,
     test: bool,
   ) {
     let range = self.pattern_range(pattern);
@@ -2826,7 +2864,8 @@ impl Resolver<'_> {
       _ => None,
     });
     if let Some(target) = target {
-      let resolved_fields = self.assigned_fields(&target, fields, true);
+      self.check_pattern_braces(&target, brace_fields, has_rest, fields, range);
+      let resolved_fields = self.assigned_fields(&target, fields, true, brace_fields);
       self.record_pattern(
         pattern,
         ResolvedPattern::Constructor(VariantPatternInfo {
@@ -2851,8 +2890,11 @@ impl Resolver<'_> {
         // that may belong to another candidate.
         let diagnose = candidates.len() == 1;
         let target = candidates.into_iter().next().expect("candidates exist");
+        if diagnose {
+          self.check_pattern_braces(&target, brace_fields, has_rest, fields, range);
+        }
 
-        let resolved_fields = self.assigned_fields(&target, fields, diagnose);
+        let resolved_fields = self.assigned_fields(&target, fields, diagnose, brace_fields);
         self.record_pattern(
           pattern,
           ResolvedPattern::Constructor(VariantPatternInfo {
@@ -2868,6 +2910,18 @@ impl Resolver<'_> {
       }
       // A single-segment name that is no struct/variant is a
       // type-test pattern (`String(s)`, ADR-0019).
+      if brace_fields && has_arguments {
+        let name = segments.first().cloned().unwrap_or_default();
+        let mut diagnostic = Diagnostic::new(
+          BRACE_FIELDS_CODE,
+          format!("`{name}` is a type test, so match it with parentheses: `{name}(…)`"),
+          range,
+        );
+        if let Some(fix) = self.delimiter_fix(range, usize::from(range.start()), true, false) {
+          diagnostic = diagnostic.with_fix(fix);
+        }
+        self.diagnostics.push(diagnostic);
+      }
       self.record_pattern(pattern, ResolvedPattern::TypeTest);
       if let Some(first) = fields.first() {
         self.bind_pattern(first.pattern, test);
@@ -2934,10 +2988,14 @@ impl Resolver<'_> {
       || {
         Diagnostic::new(
           PATTERN_FIELD_CODE,
-          format!(
-            "patterns for `{display}` must name the field when it has more \
-             than one field; fields are {fields}"
-          ),
+          if declared.len() == 1 {
+            format!("patterns for `{display}` must name its field; fields are {fields}")
+          } else {
+            format!(
+              "patterns for `{display}` must name the field when it has more \
+               than one field; fields are {fields}"
+            )
+          },
           range,
         )
       },
@@ -2978,11 +3036,21 @@ impl Resolver<'_> {
     target: &ConstructorTarget,
     written: &[PathVariantField],
     diagnose: bool,
+    brace_fields: bool,
   ) -> Vec<VariantPatternField> {
     let body = self.body;
     let display = ctor_display(target);
     let all_named = !target.fields.is_empty() && target.fields.iter().all(Option::is_some);
-    let picky = all_named && target.fields.len() > 1;
+    // Several fields always bind by name; in braces a single named
+    // field does too (`Circle { r }` names no field), while in
+    // parentheses it still binds positionally under the delimiter
+    // habit diagnostic.
+    let picky = all_named
+      && matches!(
+        target.kind,
+        ConstructorKind::Struct | ConstructorKind::Variant
+      )
+      && (target.fields.len() > 1 || brace_fields);
     let mut assigned = vec![false; target.fields.len()];
     let mut fields = Vec::new();
     for field in written {
@@ -3283,9 +3351,15 @@ impl Resolver<'_> {
         self.classify_member(id, object, &name);
         self.expr(object);
       },
-      Expr::Call { callee, args, .. } => {
+      Expr::Call {
+        callee,
+        args,
+        brace_fields,
+        ..
+      } => {
         let args = args.clone();
-        self.call_expr(*callee, &args);
+        let brace_fields = *brace_fields;
+        self.call_expr(id, *callee, &args, brace_fields);
       },
       Expr::New { callee, args } => {
         let args = args.clone();
@@ -3444,20 +3518,223 @@ impl Resolver<'_> {
     }
   }
 
+  /// A fix swapping the delimiters of the construct at `range`: the
+  /// opening delimiter is the first `(` or `{` at or after
+  /// `search_from`, the closing one the last byte of the range.
+  /// `to_braces` picks the replacement pair.
+  fn delimiter_fix(
+    &self,
+    range: TextRange,
+    search_from: usize,
+    brace_fields: bool,
+    to_braces: bool,
+  ) -> Option<Fix> {
+    let source = self.file.text(self.db);
+    let open_byte = if brace_fields { b'{' } else { b'(' };
+    let open_at = source.as_bytes()[search_from ..]
+      .iter()
+      .position(|byte| *byte == open_byte)
+      .map(|offset| search_from + offset)?;
+    let (open_replacement, close_replacement) = if to_braces { ("{", "}") } else { ("(", ")") };
+    let close_at = usize::from(range.end()).checked_sub(1)?;
+    let expected_close = if brace_fields { b'}' } else { b')' };
+    if source.as_bytes().get(close_at) != Some(&expected_close) {
+      return None;
+    }
+    let edit = |at: usize, replacement: &str| -> Option<TextEdit> {
+      Some(TextEdit {
+        range: TextRange::new(
+          TextSize::try_from(at).ok()?,
+          TextSize::try_from(at + 1).ok()?,
+        ),
+        replacement: replacement.to_owned(),
+      })
+    };
+    Some(Fix {
+      message: if to_braces {
+        "replace `( … )` with `{ … }`".to_owned()
+      } else {
+        "replace `{ … }` with `( … )`".to_owned()
+      },
+      edits: vec![
+        edit(open_at, open_replacement)?,
+        edit(close_at, close_replacement)?,
+      ],
+    })
+  }
+
+  /// A fix deleting a unit constructor's empty `{}`/`()` at `range`.
+  fn empty_delimiters_fix(&self, range: TextRange, search_from: usize) -> Option<Fix> {
+    let source = self.file.text(self.db);
+    let bytes = source.as_bytes();
+    let open_at = (search_from .. bytes.len()).find(|at| matches!(bytes[*at], b'{' | b'('))?;
+    let close_at = usize::from(range.end()).checked_sub(1)?;
+    if !matches!(bytes.get(close_at), Some(b'}' | b')')) {
+      return None;
+    }
+    Some(Fix {
+      message: "drop the empty delimiters".to_owned(),
+      edits: vec![TextEdit {
+        range: TextRange::new(
+          TextSize::try_from(open_at).ok()?,
+          TextSize::try_from(close_at + 1).ok()?,
+        ),
+        replacement: String::new(),
+      }],
+    })
+  }
+
+  /// Reports a constructor call written with the wrong delimiters for
+  /// its fields (`togi/habit-brace-fields`, ADR-0021): a named-field
+  /// constructor in parentheses, or a single unnamed field / unit
+  /// variant in braces. A parenthesized call with a named argument was
+  /// already diagnosed by the parser, so it is not reported again.
+  fn check_call_braces(
+    &mut self,
+    id: ExprId,
+    callee: ExprId,
+    target: Option<&ConstructorTarget>,
+    args: &[CallArg],
+    brace_fields: bool,
+  ) {
+    if self.expr_is_ambiguous(callee) {
+      return;
+    }
+    let range = self.expr_range(id);
+    let search_from = usize::from(self.expr_range(callee).end());
+    let Some(target) = target else {
+      if brace_fields && self.callee_resolved(callee) {
+        let callee_range = self.expr_range(callee);
+        let source = self.file.text(self.db);
+        let name = source
+          .get(usize::from(callee_range.start()) .. usize::from(callee_range.end()))
+          .unwrap_or_default()
+          .trim()
+          .to_owned();
+        let mut diagnostic = Diagnostic::new(
+          BRACE_FIELDS_CODE,
+          format!(
+            "`{name}` is not a constructor with named fields; call it with parentheses: `{name}(…)`"
+          ),
+          range,
+        );
+        if let Some(fix) = self.delimiter_fix(range, search_from, true, false) {
+          diagnostic = diagnostic.with_fix(fix);
+        }
+        self.diagnostics.push(diagnostic);
+      }
+      return;
+    };
+    let display = ctor_display(target);
+    let named = target_is_named(target);
+    if named && !brace_fields {
+      if args.iter().all(|arg| !matches!(arg, CallArg::Named { .. })) {
+        let mut diagnostic = Diagnostic::new(
+          BRACE_FIELDS_CODE,
+          format!("`{display}` has named fields, so construct it with braces: `{display} {{ … }}`"),
+          range,
+        );
+        if let Some(fix) = self.delimiter_fix(range, search_from, false, true) {
+          diagnostic = diagnostic.with_fix(fix);
+        }
+        self.diagnostics.push(diagnostic);
+      }
+    } else if !named && brace_fields {
+      let mut diagnostic = if target.fields.is_empty() {
+        Diagnostic::new(
+          BRACE_FIELDS_CODE,
+          format!("`{display}` has no fields, so write it without arguments: `{display}`"),
+          range,
+        )
+      } else {
+        Diagnostic::new(
+          BRACE_FIELDS_CODE,
+          format!("`{display}` takes its single field with parentheses: `{display}(…)`"),
+          range,
+        )
+      };
+      let fix = if target.fields.is_empty() {
+        self.empty_delimiters_fix(range, search_from)
+      } else {
+        self.delimiter_fix(range, search_from, true, false)
+      };
+      if let Some(fix) = fix {
+        diagnostic = diagnostic.with_fix(fix);
+      }
+      self.diagnostics.push(diagnostic);
+    }
+  }
+
+  /// Reports a constructor pattern written with the wrong delimiters
+  /// for its fields (see [`Self::check_call_braces`]). A parenthesized
+  /// pattern with a named field, a rest, or several fields was already
+  /// diagnosed by the parser.
+  #[allow(clippy::too_many_arguments)]
+  fn check_pattern_braces(
+    &mut self,
+    target: &ConstructorTarget,
+    brace_fields: bool,
+    has_rest: bool,
+    fields: &[PathVariantField],
+    range: TextRange,
+  ) {
+    let display = ctor_display(target);
+    let named = target_is_named(target);
+    let search_from = usize::from(range.start());
+    if named && !brace_fields {
+      let parser_named =
+        has_rest || fields.len() > 1 || fields.iter().any(|field| field.name.is_some());
+      if !parser_named {
+        let mut diagnostic = Diagnostic::new(
+          BRACE_FIELDS_CODE,
+          format!("`{display}` has named fields, so match it with braces: `{display} {{ … }}`"),
+          range,
+        );
+        if let Some(fix) = self.delimiter_fix(range, search_from, false, true) {
+          diagnostic = diagnostic.with_fix(fix);
+        }
+        self.diagnostics.push(diagnostic);
+      }
+    } else if !named && brace_fields {
+      let mut diagnostic = if target.fields.is_empty() {
+        Diagnostic::new(
+          BRACE_FIELDS_CODE,
+          format!("`{display}` has no fields, so write it without arguments: `{display}`"),
+          range,
+        )
+      } else {
+        Diagnostic::new(
+          BRACE_FIELDS_CODE,
+          format!("`{display}` takes its single field with parentheses: `{display}(…)`"),
+          range,
+        )
+      };
+      let fix = if target.fields.is_empty() {
+        self.empty_delimiters_fix(range, search_from)
+      } else {
+        self.delimiter_fix(range, search_from, true, false)
+      };
+      if let Some(fix) = fix {
+        diagnostic = diagnostic.with_fix(fix);
+      }
+      self.diagnostics.push(diagnostic);
+    }
+  }
+
   /// Reports a spread in a constructor call that is not a struct update
   /// (`togi/constructor-spread`, ADR-0021).
   fn check_constructor_spread(&mut self, target: &ConstructorTarget, value: ExprId) {
     let display = ctor_display(target);
     let message = if target.kind != ConstructorKind::Struct {
       format!(
-        "`{display}` is an enum variant, so a spread cannot update it; spread updates a struct only: `Point(...p, x: 5)`"
+        "`{display}` is an enum variant, so a spread cannot update it; spread updates a struct only: `Point {{ ...p, x: 5 }}`"
       )
     } else if target.fields.len() <= 1 {
       format!(
-        "`{display}` has at most one field, so a spread cannot update it; spread updates a multi-field struct only: `Point(...p, x: 5)`"
+        "`{display}` has at most one field, so a spread cannot update it; spread updates a multi-field struct only: `Point {{ ...p, x: 5 }}`"
       )
     } else {
-      "a struct-update spread must be the first argument and appear at most once: `Point(...p, x: 5)`"
+      "a struct-update spread must be the first argument and appear at most once: `Point { ...p, x: 5 }`"
         .to_owned()
     };
     self.diagnostics.push(Diagnostic::new(
@@ -3468,9 +3745,9 @@ impl Resolver<'_> {
   }
 
   /// Constructor punning (ADR-0021): the field a bare name argument puns,
-  /// when it names one of `target`'s fields on a multi-field constructor.
+  /// when it names one of `target`'s fields on a named-field constructor.
   fn punned_field_name(&self, target: &ConstructorTarget, value: ExprId) -> Option<String> {
-    if !(target.fields.len() > 1 && target.fields.iter().all(Option::is_some)) {
+    if target.fields.is_empty() || !target.fields.iter().all(Option::is_some) {
       return None;
     }
     match self.body.exprs.get(index_of_expr(value)) {
@@ -3569,12 +3846,17 @@ impl Resolver<'_> {
     }
   }
 
-  fn call_expr(&mut self, callee: ExprId, args: &[CallArg]) {
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one pass over a call's arguments: named, spread, positional and capture checks"
+  )]
+  fn call_expr(&mut self, id: ExprId, callee: ExprId, args: &[CallArg], brace_fields: bool) {
     self.expr(callee);
     // Named arguments belong to constructor calls (ADR-0021); anywhere
     // else they stay `togi/unsupported`, as lowering reported before.
     let is_ctor = self.ctor_exprs.contains(&callee);
     let target = self.ctor_target_of(callee);
+    self.check_call_braces(id, callee, target.as_ref(), args, brace_fields);
     let never_kind = self.never_kind_of(callee);
     let callee_resolved = self.callee_resolved(callee);
     if let Some(kind) = never_kind {
@@ -3667,6 +3949,26 @@ impl Resolver<'_> {
             // positional-argument diagnostics against the first
             // candidate may belong to another.
             if self.expr_is_ambiguous(callee) {
+              positional_index += 1;
+              continue;
+            }
+            // In braces a single named field is never filled by
+            // position (ADR-0008): `Wrap { x }` puns only when `x` is
+            // the field's name (above); anything else names no field.
+            if brace_fields
+              && pun_field.is_none()
+              && target_is_named(target)
+              && target.fields.len() == 1
+              && let Some(field_name) = target.fields.first().cloned().flatten()
+            {
+              let display = ctor_display(target);
+              self.diagnostics.push(Diagnostic::new(
+                UNNAMED_CONSTRUCTION_CODE,
+                format!(
+                  "`{display}` has one named field `{field_name}`, so write it by name: `{display} {{ {field_name}: … }}`"
+                ),
+                self.expr_range(value),
+              ));
               positional_index += 1;
               continue;
             }

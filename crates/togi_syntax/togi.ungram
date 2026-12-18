@@ -263,7 +263,7 @@ TogiAttributeAssignment =
 // ---------------------------------------------------------------------------
 // Structs, enums and type aliases (ADR-0021, ADR-0020)
 
-// struct Order(items: Array<Item>, total: Number)  |  struct UserId(String)
+// struct Order { items: Array<Item>, total: Number }  |  struct UserId(String)
 TogiStructDeclaration =
   attributes: TogiAttributes?
   'export'?
@@ -273,11 +273,11 @@ TogiStructDeclaration =
   fields: TogiStructFields?
 
 TogiStructFields =
-  '('
+  ('{' | '(')
   fields: TogiFieldList
-  ')'
+  ('}' | ')')
 
-// enum Shape { Circle(radius: Number), Empty }
+// enum Shape { Circle(Number), Rect { width: Number, height: Number }, Empty }
 TogiEnumDeclaration =
   attributes: TogiAttributes?
   'export'?
@@ -296,9 +296,9 @@ TogiEnumVariant =
   fields: TogiVariantFields?
 
 TogiVariantFields =
-  '('
+  ('{' | '(')
   fields: TogiFieldList
-  ')'
+  ('}' | ')')
 
 // type User = { name: String }
 TogiTypeAliasDeclaration =
@@ -494,16 +494,16 @@ TogiTuplePattern =
 
 TogiPatternList = (AnyTogiPattern (',' AnyTogiPattern)* ','?)
 
-// Some(x), Shape::Circle(radius), Shape::Empty (qualified, no arguments),
-// String(text) (a type-test pattern)
+// Some(x), Rect { width, height }, Shape::Rect { width, height },
+// Shape::Empty (qualified, no arguments), String(text) (a type-test pattern)
 TogiVariantPattern =
   segments: TogiPathSegmentList
   arguments: TogiVariantPatternArguments?
 
 TogiVariantPatternArguments =
-  '('
+  ('{' | '(')
   fields: TogiVariantPatternFieldList
-  ')'
+  ('}' | ')')
 
 TogiVariantPatternFieldList =
   (AnyTogiVariantPatternField (',' AnyTogiVariantPatternField)* ','?)
@@ -738,9 +738,9 @@ TogiCallExpression =
   arguments: TogiCallArguments
 
 TogiCallArguments =
-  '('
+  ('{' | '(')
   items: TogiArgumentList
-  ')'
+  ('}' | ')')
 
 TogiArgumentList = (AnyTogiArgument (',' AnyTogiArgument)* ','?)
 

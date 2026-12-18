@@ -1,19 +1,19 @@
-export struct Order(items: Array<Item>, total: Number)
+export struct Order { items: Array<Item>, total: Number }
 struct UserId(String)
 struct Marker()
-struct Wrapper<T>(value: T)
+struct Wrapper<T> { value: T }
 export enum Shape {
-  Circle(radius: Number),
-  Rect(width: Number, height: Number),
+  Circle { radius: Number },
+  Rect { width: Number, height: Number },
   Empty,
 }
 #[tag('kind')]
 export enum Asset {
-  Image(type: String, src: String),
-  Font(family: String),
+  Image { type: String, src: String },
+  Font { family: String },
 }
 enum Maybe<T> {
-  Some(value: T),
+  Some { value: T },
   None,
 }
 export type UserIdText = String

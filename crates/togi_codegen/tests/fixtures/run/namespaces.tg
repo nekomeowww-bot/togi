@@ -1,4 +1,4 @@
-struct Point(x: Number)
+struct Point { x: Number }
 
 type Label = String
 

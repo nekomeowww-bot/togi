@@ -36,14 +36,16 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_for_c_style.tg
                   0: IDENT@40..43 "log" [] []
                 3: (empty)
               1: TOGI_CALL_ARGUMENTS@43..46
-                0: L_PAREN@43..44 "(" [] []
-                1: TOGI_ARGUMENT_LIST@44..45
+                0: (empty)
+                1: L_PAREN@43..44 "(" [] []
+                2: TOGI_ARGUMENT_LIST@44..45
                   0: TOGI_PATH_EXPRESSION@44..45
                     0: TOGI_PATH_SEGMENT_LIST@44..45
                       0: TOGI_NAME@44..45
                         0: IDENT@44..45 "k" [] []
                     1: (empty)
-                2: R_PAREN@45..46 ")" [] []
+                3: (empty)
+                4: R_PAREN@45..46 ")" [] []
         2: R_CURLY@46..48 "}" [Newline("\n")] []
   1: EOF@48..49 "" [Newline("\n")] []
 

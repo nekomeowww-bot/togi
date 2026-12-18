@@ -36,6 +36,11 @@ pub struct TogiParser<'source> {
   /// `as` cast there parses instead of getting the habit diagnostic
   /// (ADR-0004).
   unsafe_depth: usize,
+  /// Stack of whether a bare struct literal is banned at the current
+  /// position: header expressions of `if`/`while`/`for`/`match`/`handle`
+  /// (ADR-0008), reset inside brackets where the `{` cannot clash with
+  /// the body block that follows.
+  struct_literals_banned: Vec<bool>,
   /// How many delimited-list elements enclose the current position, so
   /// an effect row there (`fn(T) -> U with e, value: T`) treats a
   /// following comma as the list separator, not the effect-comma
@@ -56,6 +61,7 @@ impl<'source> TogiParser<'source> {
       newlines_significant: vec![true],
       type_argument_depth: 0,
       pipe_parameters: vec![false],
+      struct_literals_banned: vec![false],
       unsafe_depth: 0,
       delimited_depth: 0,
       fixes: Vec::new(),
@@ -113,6 +119,25 @@ impl<'source> TogiParser<'source> {
     self.unsafe_depth += 1;
     let result = parse(self);
     self.unsafe_depth -= 1;
+    result
+  }
+
+  /// Whether a bare struct literal is banned at the current position
+  /// (an `if`/`while`/`for`/`match`/`handle` header expression).
+  pub fn struct_literal_banned(&self) -> bool {
+    self.struct_literals_banned.last().copied().unwrap_or(false)
+  }
+
+  /// Runs `parse` with bare struct literals banned or allowed,
+  /// restoring the previous setting afterwards.
+  pub fn with_struct_literals_banned<T>(
+    &mut self,
+    banned: bool,
+    parse: impl FnOnce(&mut Self) -> T,
+  ) -> T {
+    self.struct_literals_banned.push(banned);
+    let result = parse(self);
+    self.struct_literals_banned.pop();
     result
   }
 

@@ -296,7 +296,7 @@ impl TogiBreakStatement {
   }
 }
 impl TogiCallArguments {
-  pub fn with_l_paren_token(self, element: SyntaxToken) -> Self {
+  pub fn with_l_curly_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
       self
         .syntax
@@ -304,11 +304,27 @@ impl TogiCallArguments {
     )
   }
 
+  pub fn with_l_paren_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
+    )
+  }
+
   pub fn with_items(self, element: TogiArgumentList) -> Self {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_r_curly_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into()))),
     )
   }
 
@@ -316,7 +332,7 @@ impl TogiCallArguments {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+        .splice_slots(4usize ..= 4usize, once(Some(element.into()))),
     )
   }
 }
@@ -2850,7 +2866,7 @@ impl TogiStructDeclaration {
   }
 }
 impl TogiStructFields {
-  pub fn with_l_paren_token(self, element: SyntaxToken) -> Self {
+  pub fn with_l_curly_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
       self
         .syntax
@@ -2858,11 +2874,27 @@ impl TogiStructFields {
     )
   }
 
+  pub fn with_l_paren_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
+    )
+  }
+
   pub fn with_fields(self, element: TogiFieldList) -> Self {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_r_curly_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into()))),
     )
   }
 
@@ -2870,7 +2902,7 @@ impl TogiStructFields {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+        .splice_slots(4usize ..= 4usize, once(Some(element.into()))),
     )
   }
 }
@@ -3190,7 +3222,7 @@ impl TogiUnsafeExpression {
   }
 }
 impl TogiVariantFields {
-  pub fn with_l_paren_token(self, element: SyntaxToken) -> Self {
+  pub fn with_l_curly_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
       self
         .syntax
@@ -3198,11 +3230,27 @@ impl TogiVariantFields {
     )
   }
 
+  pub fn with_l_paren_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
+    )
+  }
+
   pub fn with_fields(self, element: TogiFieldList) -> Self {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_r_curly_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into()))),
     )
   }
 
@@ -3210,7 +3258,7 @@ impl TogiVariantFields {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+        .splice_slots(4usize ..= 4usize, once(Some(element.into()))),
     )
   }
 }
@@ -3231,7 +3279,7 @@ impl TogiVariantPattern {
   }
 }
 impl TogiVariantPatternArguments {
-  pub fn with_l_paren_token(self, element: SyntaxToken) -> Self {
+  pub fn with_l_curly_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
       self
         .syntax
@@ -3239,11 +3287,27 @@ impl TogiVariantPatternArguments {
     )
   }
 
+  pub fn with_l_paren_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
+    )
+  }
+
   pub fn with_fields(self, element: TogiVariantPatternFieldList) -> Self {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+    )
+  }
+
+  pub fn with_r_curly_token(self, element: SyntaxToken) -> Self {
+    Self::unwrap_cast(
+      self
+        .syntax
+        .splice_slots(3usize ..= 3usize, once(Some(element.into()))),
     )
   }
 
@@ -3251,7 +3315,7 @@ impl TogiVariantPatternArguments {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(2usize ..= 2usize, once(Some(element.into()))),
+        .splice_slots(4usize ..= 4usize, once(Some(element.into()))),
     )
   }
 }

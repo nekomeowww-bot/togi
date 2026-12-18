@@ -1,4 +1,4 @@
-struct Point(x: Int, y: Int)
+struct Point { x: Int, y: Int }
 impl Point {
   fn length(self) = self.x
 }

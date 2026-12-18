@@ -52,7 +52,7 @@ fn withLocal() -> String with Log {
   'local done'
 }
 
-struct Counter(start: Int)
+struct Counter { start: Int }
 
 fn Counter::announce(self) -> Int with Log {
   log('count {self.start}')
@@ -123,7 +123,7 @@ console.log(handle withLocal() {
   }
 })
 
-let counter = Counter(start: 7)
+let counter = Counter { start: 7 }
 console.log(handle counter.announce() {
   log(message) => {
     console.log('method: {message}')

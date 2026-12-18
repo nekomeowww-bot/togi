@@ -1,1 +1,0 @@
-let c = Config { host: 'a', port: 2 }

@@ -30,9 +30,11 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_record_statements.tg
                     0: IDENT@18..19 "f" [] []
                 1: (empty)
               1: TOGI_CALL_ARGUMENTS@19..21
-                0: L_PAREN@19..20 "(" [] []
-                1: TOGI_ARGUMENT_LIST@20..20
-                2: R_PAREN@20..21 ")" [] []
+                0: (empty)
+                1: L_PAREN@19..20 "(" [] []
+                2: TOGI_ARGUMENT_LIST@20..20
+                3: (empty)
+                4: R_PAREN@20..21 ")" [] []
             5: (empty)
           1: TOGI_EXPRESSION_STATEMENT@21..30
             0: TOGI_BINARY_EXPRESSION@21..30

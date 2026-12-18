@@ -45,8 +45,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/statement_continuation.tg
                         0: IDENT@182..185 "map" [] []
                     1: (empty)
                   1: TOGI_CALL_ARGUMENTS@185..198
-                    0: L_PAREN@185..186 "(" [] []
-                    1: TOGI_ARGUMENT_LIST@186..197
+                    0: (empty)
+                    1: L_PAREN@185..186 "(" [] []
+                    2: TOGI_ARGUMENT_LIST@186..197
                       0: TOGI_PATH_EXPRESSION@186..197
                         0: TOGI_PATH_SEGMENT_LIST@186..197
                           0: TOGI_NAME@186..191
@@ -55,7 +56,8 @@ input_file: crates/togi_syntax/tests/fixtures/ok/statement_continuation.tg
                           2: TOGI_NAME@193..197
                             0: IDENT@193..197 "area" [] []
                         1: (empty)
-                    2: R_PAREN@197..198 ")" [] []
+                    3: (empty)
+                    4: R_PAREN@197..198 ")" [] []
               1: PIPE_GT@198..206 "|>" [Newline("\n"), Whitespace("    ")] [Whitespace(" ")]
               2: TOGI_CALL_EXPRESSION@206..240
                 0: TOGI_PATH_EXPRESSION@206..210
@@ -64,8 +66,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/statement_continuation.tg
                       0: IDENT@206..210 "fold" [] []
                   1: (empty)
                 1: TOGI_CALL_ARGUMENTS@210..240
-                  0: L_PAREN@210..211 "(" [] []
-                  1: TOGI_ARGUMENT_LIST@211..239
+                  0: (empty)
+                  1: L_PAREN@210..211 "(" [] []
+                  2: TOGI_ARGUMENT_LIST@211..239
                     0: TOGI_NUMBER_LITERAL_EXPRESSION@211..212
                       0: TOGI_NUMBER_LITERAL@211..212 "0" [] []
                     1: COMMA@212..214 "," [] [Whitespace(" ")]
@@ -100,7 +103,8 @@ input_file: crates/togi_syntax/tests/fixtures/ok/statement_continuation.tg
                             0: TOGI_NAME@235..239
                               0: IDENT@235..239 "area" [] []
                           1: (empty)
-                  2: R_PAREN@239..240 ")" [] []
+                  3: (empty)
+                  4: R_PAREN@239..240 ")" [] []
         2: R_CURLY@240..242 "}" [Newline("\n")] []
     1: TOGI_FN_DECLARATION@242..334
       0: (empty)
@@ -140,8 +144,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/statement_continuation.tg
                       0: IDENT@277..283 "filter" [] []
                     3: (empty)
                   1: TOGI_CALL_ARGUMENTS@283..304
-                    0: L_PAREN@283..284 "(" [] []
-                    1: TOGI_ARGUMENT_LIST@284..303
+                    0: (empty)
+                    1: L_PAREN@283..284 "(" [] []
+                    2: TOGI_ARGUMENT_LIST@284..303
                       0: TOGI_CLOSURE_EXPRESSION@284..303
                         0: TOGI_PARAMETER@284..289
                           0: TOGI_IDENTIFIER_PATTERN@284..289
@@ -160,14 +165,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/statement_continuation.tg
                           2: TOGI_NAME@297..303
                             0: IDENT@297..303 "active" [] []
                           3: (empty)
-                    2: R_PAREN@303..304 ")" [] []
+                    3: (empty)
+                    4: R_PAREN@303..304 ")" [] []
                 1: DOT@304..310 "." [Newline("\n"), Whitespace("    ")] []
                 2: TOGI_NAME@310..313
                   0: IDENT@310..313 "map" [] []
                 3: (empty)
               1: TOGI_CALL_ARGUMENTS@313..332
-                0: L_PAREN@313..314 "(" [] []
-                1: TOGI_ARGUMENT_LIST@314..331
+                0: (empty)
+                1: L_PAREN@313..314 "(" [] []
+                2: TOGI_ARGUMENT_LIST@314..331
                   0: TOGI_CLOSURE_EXPRESSION@314..331
                     0: TOGI_PARAMETER@314..319
                       0: TOGI_IDENTIFIER_PATTERN@314..319
@@ -186,7 +193,8 @@ input_file: crates/togi_syntax/tests/fixtures/ok/statement_continuation.tg
                       2: TOGI_NAME@327..331
                         0: IDENT@327..331 "name" [] []
                       3: (empty)
-                2: R_PAREN@331..332 ")" [] []
+                3: (empty)
+                4: R_PAREN@331..332 ")" [] []
         2: R_CURLY@332..334 "}" [Newline("\n")] []
     2: TOGI_FN_DECLARATION@334..399
       0: (empty)

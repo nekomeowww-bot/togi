@@ -1,5 +1,5 @@
 enum Shape {
-  Circle(radius: Number)
+  Circle { radius: Number }
   Empty,
 }
 fn ok() = 1

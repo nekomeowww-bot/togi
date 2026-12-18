@@ -11,20 +11,20 @@ import * as THREE from 'three'
  *
  * @example
  * ```togi
- * inspect(Shape::Circle(radius: 1).area(), '3.141592653589793')
+ * inspect(Shape::Circle { radius: 1 }.area(), '3.141592653589793')
  * ```
  */
 #[derive(Eq, Inspect, Decode)]
 export enum Shape {
-  Circle(radius: Number),
-  Rect(width: Number, height: Number),
+  Circle { radius: Number },
+  Rect { width: Number, height: Number },
   Empty,
 }
 
 #[tag('kind')]
 export enum Asset {
-  Image(type: String, src: String),
-  Font(family: String),
+  Image { type: String, src: String },
+  Font { family: String },
 }
 
 export type Align = 'left' | 'center' | 'right'
@@ -34,21 +34,21 @@ export type Count = Int where 0 <= self
 
 // Nominal records are `struct`s: no discriminant at runtime, and `derive`
 // and methods may attach to them (ADR-0021).
-export struct Item(name: String, price: Number)
+export struct Item { name: String, price: Number }
 
 #[derive(Decode, Encode)]
-export struct User(id: Int, name: String, email: Option<String>)
+export struct User { id: Int, name: String, email: Option<String> }
 
 // A one-field `struct` is a zero-cost newtype (ADR-0021).
 export struct UserId(String)
 
-export struct Order(items: Array<Item>, total: Number)
+export struct Order { items: Array<Item>, total: Number }
 
-export struct DecodeError(message: String)
+export struct DecodeError { message: String }
 
 export enum LoadError {
-  Network(cause: Unknown),
-  Shape(cause: DecodeError),
+  Network { cause: Unknown },
+  Shape { cause: DecodeError },
 }
 
 // ── Methods, patterns, pipes ─────────────────────────────────────────────────
@@ -57,8 +57,8 @@ export enum LoadError {
 // patterns resolve against the type of `self` (ADR-0023); a field name in a
 // pattern binds the field of that name (ADR-0008).
 export fn Shape::area(self) -> Number = match self {
-  Circle(radius) => Math.PI * radius * radius
-  Rect(width, height) => width * height
+  Circle { radius } => Math.PI * radius * radius
+  Rect { width, height } => width * height
   Empty => 0
 }
 
@@ -106,13 +106,13 @@ export fn sortedNames(users: Array<User>) -> Array<String> =
 // ── Decoding Unknown ─────────────────────────────────────────────────────────
 
 export enum Message {
-  Chat(text: String),
+  Chat { text: String },
   Ping,
 }
 
 // Structural matching on `Unknown` generates the runtime checks (ADR-0004).
 export fn parseMessage(data: Unknown) -> Option<Message> = match data {
-  { type: 'chat', text: String(text) } => Some(Chat(text))
+  { type: 'chat', text: String(text) } => Some(Chat { text })
   { type: 'ping' } => Some(Ping)
   _ => None
 }
@@ -136,12 +136,12 @@ export fn checkout(items: Array<Item>) -> Order with Abort + Log {
     abort('empty cart')
   }
   log('checking out {items.length} items')
-  Order(
+  Order {
     items: items,
     total: items
       .map(item => item.price)
       .reduce((sum, price) => sum + price, 0),
-  )
+  }
 }
 
 // The `return` clause turns the handled `Order` into a `Result` (ADR-0007).
@@ -267,7 +267,7 @@ export fn clamp(value: Int, min: Int, max: Int) -> Int = if value < min {
 
 #[test]
 fn areaOfUnitCircle() {
-  inspect(Shape::Circle(radius: 1).area(), '3.141592653589793')
+  inspect(Shape::Circle { radius: 1 }.area(), '3.141592653589793')
 }
 
 // A `#[test]` function with a parameter is a property test (ADR-0032).

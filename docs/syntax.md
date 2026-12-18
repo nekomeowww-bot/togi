@@ -164,7 +164,7 @@ one-parameter closure `x => f(a, x)`, as in Gleam. At most one `_`
 per call (`togi/multiple-captures`); it is not nested inside another
 argument, not under a spread, and not in `new`. It works for plain,
 method, qualified and constructor calls, named hole included
-(`Point(x: _, y: 0)`). The closure's parameter type is the hole's
+(`Point { x: _, y: 0 }`). The closure's parameter type is the hole's
 parameter type. The other arguments are evaluated on each call of
 the closure, not once when it is created: `add(f(), _)` calls `f`
 every time the closure runs.
@@ -403,7 +403,7 @@ Rust writes `{ ..base }` here. togi rejects it and suggests `...`.
 
 Spread also updates a struct value in its construction: one leading
 spread copies the other fields, and later named fields replace them.
-`Point(...p, x: 5)` emits `{ ...p, x: 5 }`, and `p` is unchanged.
+`Point { ...p, x: 5 }` emits `{ ...p, x: 5 }`, and `p` is unchanged.
 There is at most one spread, and it must be first. The spread
 base is not checked against the struct yet: a spread of any
 record still emits the same update. A
@@ -411,9 +411,9 @@ spread in an enum-variant or single-field constructor is an error,
 because a variant update would copy its tag.
 
 ```togi build
-struct Point(x: Number, y: Number)
-let p = Point(x: 1, y: 2)
-let moved = Point(...p, x: 5)
+struct Point { x: Number, y: Number }
+let p = Point { x: 1, y: 2 }
+let moved = Point { ...p, x: 5 }
 console.log(JSON.stringify(moved))
 console.log(JSON.stringify(p))
 ```
@@ -425,11 +425,15 @@ Braces mean different things in different positions:
 | Position | Meaning |
 |---|---|
 | after `=` or in an expression, `{ ... }` | a record |
+| after a constructor name, `Point { ... }` | named-field construction |
 | as a function body, loop body, or `if` body, `{ ... }` | a block |
 | right after `=>` (a `match` arm or an arrow closure body), `{ ... }` | a block |
 
 In expression position `{ ... }` always starts a record; there is
-no bare block expression and no `do { ... }` keyword. A record
+no bare block expression and no `do { ... }` keyword. A bare struct
+literal is not allowed directly in an `if`, `while`, `for`, `match`,
+or `handle` header expression, where its `{` would clash with the
+body block: parenthesize it, as in `(Point { x: 1, y: 2 })`. A record
 after `=>` must be wrapped in parentheses, as in JS arrow
 functions that return an object. When a multi-statement
 computation needs its own scope or a postfix operator such as
@@ -546,14 +550,14 @@ Pattern forms:
   the arm matches only when the guard expression is true. A guard
   can be any expression, including a type-predicate call (a
   function that tests a value and returns `true` or `false`).
-- A variant or struct pattern: `Rect(width, height)` binds the
+- A variant or struct pattern: `Rect { width, height }` binds the
   fields named `width` and `height` (punning: the field name is
-  used as the binding name). `Rect(width: w, height: h)` binds
-  fields to other names. In a multi-field pattern a bare name must
-  be a field name; any other binding is written `field: name`.
-  `Rect(width, ..)` ignores the rest of the fields. A single-field
-  variant binds positionally: `Some(x)`, `Circle(r)`, `UserId(raw)`
-  bind the one field whatever the name is.
+  used as the binding name). `Rect { width: w, height: h }` binds
+  fields to other names. A bare name must be a field name; any
+  other binding is written `field: name`. `Rect { width, .. }`
+  ignores the rest of the fields. A single-field unnamed variant
+  binds positionally in parentheses: `Some(x)`, `Circle(r)`,
+  `UserId(raw)` bind the one field whatever the name is.
 - A record pattern: `{ name, age: years, .. }`.
 - A tuple pattern: `(a, b)`. A tuple is an array at runtime, so
   tuple patterns destructure arrays.
@@ -574,23 +578,23 @@ Pattern forms:
 
 ```togi build
 enum Shape {
-  Circle(radius: Number),
-  Rect(width: Number, height: Number),
+  Circle { radius: Number },
+  Rect { width: Number, height: Number },
   Empty,
 }
 fn describe(shape: Shape) = match shape {
-  Circle(radius) => 'circle {radius}'
-  Rect(width, height) => 'rect {width} by {height}'
+  Circle { radius } => 'circle {radius}'
+  Rect { width, height } => 'rect {width} by {height}'
   Shape::Empty => 'empty'
 }
 fn widthOf(shape: Shape) = match shape {
-  Rect(width: w, ..) => w
-  Circle(radius) => radius
+  Rect { width: w, .. } => w
+  Circle { radius } => radius
   _ => 0
 }
-console.log(describe(Circle(1)))
-console.log(describe(Rect(width: 2, height: 3)))
-console.log(widthOf(Rect(width: 2, height: 3)))
+console.log(describe(Circle { radius: 1 }))
+console.log(describe(Rect { width: 2, height: 3 }))
+console.log(widthOf(Rect { width: 2, height: 3 }))
 ```
 
 ```togi build
@@ -800,7 +804,7 @@ unions of named types in togi's own types.
 Generic type parameters use `<T>`, as on functions.
 
 ```togi build
-struct Point(x: Number, y: Number)
+struct Point { x: Number, y: Number }
 struct UserId(String)
 enum Color {
   Red,
@@ -808,7 +812,7 @@ enum Color {
 }
 type Align = 'left' | 'center'
 type Pair<T> = { first: T, second: T }
-let point = Point(x: 1, y: 2)
+let point = Point { x: 1, y: 2 }
 let id = UserId('u-1')
 let align: Align = 'left'
 console.log(point.x)
@@ -820,27 +824,39 @@ console.log(Red)
 A field named like the tag is an error in a default-tagged enum;
 `#[tag('kind')]` picks another tag field (see attributes below).
 Every field of a multi-field struct, variant, or record type must
-have a name. Fields use parentheses, not braces:
-`struct Point(x: Number, y: Number)`.
+have a name. Named fields use braces, as in
+`struct Point { x: Number, y: Number }`; a single unnamed field
+uses parentheses, as in `struct UserId(String)`.
 
 ## Construction
 
 Construction means making a value of a `struct` or `enum` type by
 calling its name. The rules:
 
-- More than one field: every argument is named, in any order.
-  `Point(y: 2, x: 1)` is legal. A bare identifier argument whose
-  name equals a field name is that field (punning, as in patterns
-  and records), in any order: with locals `host`, `port`, and
-  `debug` in scope, `Config(host, port, debug)` is
-  `Config(host: host, port: port, debug: debug)`. Any other
-  positional argument to a multi-field constructor is an error.
-- One field: the argument may be positional or named, as in
-  `UserId('a')`, `Circle(4)`, `Circle(radius: 4)`, and `Some(x)`.
+- More than one field: construction uses braces, and every field
+  is named, in any order. `Point { y: 2, x: 1 }` is legal. A bare
+  identifier argument whose name equals a field name is that field
+  (punning, as in patterns and records), in any order: with locals
+  `host`, `port`, and `debug` in scope, `Config { host, port,
+  debug }` is `Config { host: host, port: port, debug: debug }`.
+  Any other positional argument to a multi-field constructor is an
+  error. Writing a named-field constructor with parentheses, as
+  in `Point(x: 1, y: 2)`, is an error whose fix rewrites them to
+  braces.
+- One field: an unnamed field takes its argument positionally in
+  parentheses, as in `UserId('a')` and `Some(x)`. A named field
+  uses braces, as in `Circle { radius: 4 }` for a `Circle { radius:
+  Number }` variant, with punning (`Circle { radius }`) or an
+  explicit name (`Circle { radius: r }` in a pattern).
 - A multi-field struct can be updated with one leading spread:
-  `Point(...p, x: 5)` is `{ ...p, x: 5 }` (see Spread above). A
+  `Point { ...p, x: 5 }` is `{ ...p, x: 5 }` (see Spread above). A
   spread in an enum-variant or single-field constructor is an
-  error.
+  error. Rust's `{ ..p }` spread spelling is an error whose fix is
+  `...p`.
+- A bare struct literal is not allowed directly in an `if`,
+  `while`, `for`, `match`, or `handle` header expression, where
+  its `{` would clash with the body block: parenthesize it, as in
+  `(Point { x: 1, y: 2 })`.
 - A bare variant whose name is a JavaScript global — `Error`,
   `Event`, `Map`, `Response`, and the rest — is the global in
   value position, so `Error('x')` and `new Error('x')` mean the
@@ -851,12 +867,12 @@ calling its name. The rules:
   a togi struct or variant constructor is an error: call it
   without `new`.
 - A positional argument after a named one is an error.
-- A variant can be written qualified (`Shape::Circle(radius: 1)`)
-  or bare (`Circle(radius: 1)`), when the name is not a JavaScript
+- A variant can be written qualified (`Shape::Circle { radius: 1 }`)
+  or bare (`Circle { radius: 1 }`), when the name is not a JavaScript
   global (above). Wherever bidirectional checking knows an expected
   type — a pattern against its subject, an argument, a return
   value, an annotated `let` — the bare name resolves against it
-  (ADR-0023), so two enums may share a variant name: `Circle(1)`
+  (ADR-0023), so two enums may share a variant name: `Circle { radius: 1 }`
   means `Shape::Circle` where a `Shape` is expected and
   `Coin::Circle` where a `Coin` is. Where no expected type exists,
   a bare variant resolves only when exactly one enum in scope has
@@ -869,25 +885,25 @@ calling its name. The rules:
   function: write `Red`, not `Red()`.
 
 ```togi build
-struct Item(name: String, price: Number)
+struct Item { name: String, price: Number }
 struct UserId(String)
-let pen = Item(price: 2, name: 'pen')
+let pen = Item { price: 2, name: 'pen' }
 console.log(pen.name)
 console.log(UserId('u-1'))
 console.log(['a', 'b'].map(UserId))
 ```
 
 ```togi error
-struct P(x: Int, y: Int)
-console.log(P(1, 2))
+struct P { x: Int, y: Int }
+console.log(P { 1, 2 })
 ```
 
 ```togi build
-struct Config(host: String, port: Number, debug: Bool)
+struct Config { host: String, port: Number, debug: Bool }
 let host = 'localhost'
 let port = 8080
 let debug = true
-console.log(JSON.stringify(Config(debug, host, port)))
+console.log(JSON.stringify(Config { debug, host, port }))
 ```
 
 ```togi error
@@ -924,7 +940,7 @@ There is no `impl` block and no `class`. The rules:
   `togi/no-method`, with a did-you-mean suggestion over the type's
   methods when one is close.
 - Generic types carry their parameters into their methods: with
-  `struct Pair<T>(first: T, second: T)`, the declaration
+  `struct Pair<T> { first: T, second: T }`, the declaration
   `fn Pair::swap(self) -> Pair<T>` sees `T` in scope; the receiver
   may also be written `fn Pair<T>::swap(self)`. A method adds its
   own parameters after the name, as in
@@ -937,19 +953,19 @@ There is no `impl` block and no `class`. The rules:
 
 ```togi build
 enum Shape {
-  Circle(radius: Number),
-  Rect(width: Number, height: Number),
+  Circle { radius: Number },
+  Rect { width: Number, height: Number },
   Empty,
 }
 fn Shape::area(self) -> Number = match self {
-  Circle(radius) => radius * radius
-  Rect(width, height) => width * height
+  Circle { radius } => radius * radius
+  Rect { width, height } => width * height
   Empty => 0
 }
-struct Point(x: Number, y: Number)
-fn Point::origin() -> Point = Point(x: 0, y: 0)
+struct Point { x: Number, y: Number }
+fn Point::origin() -> Point = Point { x: 0, y: 0 }
 fn Point::lengthSq(self) -> Number = self.x * self.x + self.y * self.y
-let circle = Shape::Circle(radius: 2)
+let circle = Shape::Circle { radius: 2 }
 console.log(circle.area())
 console.log(Shape::area(circle))
 console.log([circle, Shape::Empty].map(Shape::area))
@@ -957,9 +973,9 @@ console.log(Point::origin().lengthSq())
 ```
 
 ```togi error
-struct Point(x: Number, y: Number)
+struct Point { x: Number, y: Number }
 fn Point::length(self) -> Number = self.x
-let p = Point(x: 1, y: 2)
+let p = Point { x: 1, y: 2 }
 console.log(p.lenght())
 ```
 
@@ -1062,19 +1078,19 @@ console.log(greet(42))
 ```
 
 ```togi error
-struct User(name: String, age: Int)
-let user = User(name: 'Ada')
+struct User { name: String, age: Int }
+let user = User { name: 'Ada' }
 console.log(user.name)
 ```
 
 ```togi error
 enum Shape {
-  Circle(radius: Number),
-  Rect(width: Number, height: Number),
+  Circle { radius: Number },
+  Rect { width: Number, height: Number },
   Empty,
 }
 fn area(shape: Shape) -> Number = match shape {
-  Circle(radius) => radius * radius
+  Circle { radius } => radius * radius
 }
 console.log(area(Shape::Empty))
 ```
@@ -1213,7 +1229,7 @@ import './styles.css'
 
 ```togi
 export fn helper(x) = x + 1
-export struct Point(x: Number, y: Number)
+export struct Point { x: Number, y: Number }
 export { localThing }
 export { Size } from './shape.tg'
 export * from './shapes.tg'
@@ -1247,9 +1263,9 @@ loops, and `#[total]` for termination guarantees (ADR-0029).
 ```togi build
 #[tag('kind')]
 enum Asset {
-  Image(type: String, src: String),
+  Image { type: String, src: String },
 }
-console.log(JSON.stringify(Asset::Image(type: 'image/png', src: 'a.png')))
+console.log(JSON.stringify(Asset::Image { type: 'image/png', src: 'a.png' }))
 ```
 
 ```togi
@@ -1479,7 +1495,7 @@ Apply the fix and the code parses.
 | `fn f(a, b = 2)`, `fn f(a?: Int)` | no default or optional parameters: take an `Option` (`b: Option<Int>`) and pass `None` for absent |
 | `fn f() { x: 1 }` | a record body is `= { x: 1 }` |
 | `{ greet() { … } }` | `greet: () => { … }` (a field holding a closure) |
-| `Config { host, port }`, `State::Loading { url }` in a pattern | parentheses: `Config(host, port)`, `State::Loading(url)` |
+| `struct P(x: Number, y: Number)`, `Point(x: 1, y: 2)`, `Rect(width, height)` in a pattern | braces for named fields: `struct P { x: Number, y: Number }`, `Point { x: 1, y: 2 }`, `Rect { width, height }` |
 | `/\s+/` | no regex literals: `new RegExp(r'\s+')` |
 | `type T = { a: Int; b: String }` | fields are separated by `,`: `{ a: Int, b: String }` |
 | `{ a: 1` then `b: 2 }` on the next line | add a `,` after each field: `{ a: 1, b: 2 }` |
@@ -1495,7 +1511,7 @@ Apply the fix and the code parses.
 | `{ ...base, b: 3 }` written in Rust as `{ ..base }` | `{ ...base, b: 3 }` |
 | `Ok(v) => { value: v }` | `Ok(v) => ({ value: v })` |
 | a record that holds statements | extract a local `fn`, or use a block body / closure: `(() => { ... })()` |
-| `struct P { x: Number }` | `struct P(x: Number)` |
+| `struct P(x: Number)` | `struct P { x: Number }` (named fields use braces; a single unnamed field keeps parentheses: `struct UserId(String)`) |
 | `effect App = Async, Log` | `effect App = Async + Log` |
 | `#[allow(unused, reason = 'x')]` | `#[allow(unused, reason: 'x')]` (parses only today) |
 
@@ -1503,7 +1519,7 @@ Apply the fix and the code parses.
 
 | You wrote (Rust) | Write (togi) |
 |---|---|
-| `pub fn f()`, `pub struct P(...)` | `export fn f()`, `export struct P(...)` |
+| `pub fn f()`, `pub struct P { ... }` | `export fn f()`, `export struct P { ... }` |
 | `pub(crate) fn f()` | private (no `export`) or `export` — there is no crate visibility |
 | `impl Point { fn length(self) { ... } }` | `fn Point::length(self) { ... }` |
 | `class`/`this` | no classes and no `this`; a `struct`, methods as functions, `self` in a method |
@@ -1514,14 +1530,14 @@ Apply the fix and the code parses.
 | `x as Int` | a conversion function, or `unsafe { x as Int }` |
 | `{ ..base, b: 3 }` | `{ ...base, b: 3 }` |
 | `#[allow(unused, reason = 'x')]` | `#[allow(unused, reason: 'x')]` |
-| `enum E { V { x: Int } }` | `enum E { V(x: Int) }` |
-| `E::V { x }` in a pattern, `Config { x }` in construction | parentheses: `E::V(x)`, `Config(x)` |
+| `enum E { V(x: Int) }` | `enum E { V { x: Int } }` |
+| `E::V { x }` in a pattern, `Config { x }` in construction | the same (named fields use braces) |
 | `loop { ... }` | `while true { ... }` |
 | `match x { ... }` with `->` arms | arms use `=>`; `->` is for return types |
 | `\|x\| x * 2` closures | `x => x * 2` (arrows) |
 | `Option<T>`, `Result<T, E>`, `if let`, `let ... else`, `a..b`, `a..=b` | the same |
 | `Vec<T>`, `HashMap<K, V>` | `Array<T>`, `Map<K, V>` (JS names; `Map::new()` parses but does not build yet) |
-| `String::from(...)`, `Int::parse(...)` | qualified constructor paths and associated functions on user types build (`Shape::Circle(...)`, `Point::origin()`); associated paths on built-in types such as `Map::new()` parse but do not build yet |
+| `String::from(...)`, `Int::parse(...)` | qualified constructor paths and associated functions on user types build (`Shape::Circle { ... }`, `Point::origin()`); associated paths on built-in types such as `Map::new()` parse but do not build yet |
 
 ## What the compiler supports today
 
@@ -1536,13 +1552,13 @@ the form (usually with a diagnostic that shows the togi form).
 | Functions (`fn name = expr`, block bodies), closures, recursion, generic `<T>` parameters on functions, structs, enums, and type aliases | Compiles |
 | Strings (plain, raw `r'…'`, multi-line `'''…'''`, raw multi-line), interpolation, escapes (`\n`, `\r`, `\t`, `\0`, `\b`, `\f`, `\v`, `\'`, `\"`, `\\`, `\xNN`, `\uNNNN`, `\u{...}`, `\{`, `\}`) | Compiles |
 | Numbers (`1_000`, hex/octal/binary, `3.25`, `1e-9`, `10n`), `NaN == NaN`, `**` (right-associative; a unary left operand is an error), `Number::NaN` / `Number::Infinity` in patterns and values | Compiles |
-| Records, arrays, tuples (tuples are arrays at runtime), spread (`...`) in records, arrays, calls, and struct construction (`Point(...p, x: 5)`) | Compiles |
+| Records, arrays, tuples (tuples are arrays at runtime), spread (`...`) in records, arrays, calls, and struct construction (`Point { ...p, x: 5 }`) | Compiles |
 | Braces: record after `=`; block as a body or after `=>`; `({ ... })` for a record body | Compiles |
 | `if` expressions, `if let`, `let ... else`, `while let` | Compiles |
 | `match` arms on one line (commas) or many lines, a body starting on the line after `=>`, `return`/`break`/`continue` as arm bodies; patterns: literals, bindings, punning, `field: name`, single-field positional, `..` rest, record, tuple, array with `..rest`, or-patterns, ranges `a..b` / `a..=b`, guards, type tests (`String(s)`), `Number::NaN` | Compiles |
 | Loops: `for x in xs`, `for i in 0..n`, `for i in 1..=n`, `while`, `while let`, `break`, `continue` (also as arm bodies inside a loop) | Compiles |
 | Pipes (`x |> f(a)` is `f(x, a)`; an arrow closure body extends as far as possible, pipes included), member access, indexing, calls, `new` for extern classes (`new` on a togi constructor is an error) | Compiles |
-| `struct`, `enum`, `type` declarations; construction (named for multi-field, punning a bare field-named argument, positional for one field, a leading spread updating a multi-field struct, an unnamed single variant field stored under `value`, constructor as a value, qualified `Shape::Circle(...)`; a bare variant named like a JS global is the global in value position) | Compiles |
+| `struct`, `enum`, `type` declarations; construction (braces for named fields (multi-field and single named), punning a bare field-named argument, parentheses positional for a single unnamed field, a leading spread updating a multi-field struct, an unnamed single variant field stored under `value`, constructor as a value, qualified `Shape::Circle { ... }`; a bare variant named like a JS global is the global in value position) | Compiles |
 | `panic(message)` / `unreachable()` (inline `throw new Error(…)`; `return`/`break`/`continue` as `Never` expressions in arm and `= expr` bodies) | Compiles |
 | `Option` / `Result` construction and matching (`Some`, `None`, `Ok`, `Err`) | Compiles |
 | `Option` / `Result` methods (`.unwrapOr`, `.unwrapOrElse`, `.unwrap`, `.expect`, `.map`, `.mapErr`, `.andThen`, `.orElse`, `.isSome`, `.isNone`, `.isOk`, `.isErr`, `.ok`, `.err`, `.okOr`) | Compiles — each call is emitted inline (temporaries and conditionals, no helpers, ADR-0014); `expect`/`unwrap` panic with `throw new Error(...)` |

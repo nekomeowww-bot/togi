@@ -1,6 +1,6 @@
 enum Shape {
-  Circle(radius: Number),
-  Rect(width: Number, height: Number),
+  Circle { radius: Number },
+  Rect { width: Number, height: Number },
   Empty,
 }
 
@@ -50,23 +50,23 @@ console.log(second((true, 9)))
 console.log(second((0, 'x')))
 
 fn area(shape: Shape) = match shape {
-  Circle(radius) => radius * radius
-  Rect(width, height) => width * height
+  Circle { radius } => radius * radius
+  Rect { width, height } => width * height
   Shape::Empty => 0
 }
 
-console.log(area(Circle(radius: 3)))
-console.log(area(Rect(width: 2, height: 4)))
+console.log(area(Circle { radius: 3 }))
+console.log(area(Rect { width: 2, height: 4 }))
 console.log(area(Shape::Empty))
 
 fn widthOf(shape: Shape) = match shape {
-  Rect(width: w, ..) => w
-  Circle(radius) => radius
+  Rect { width: w, .. } => w
+  Circle { radius } => radius
   Empty => 0
 }
 
-console.log(widthOf(Rect(height: 5, width: 6)))
-console.log(widthOf(Circle(7)))
+console.log(widthOf(Rect { height: 5, width: 6 }))
+console.log(widthOf(Circle { radius: 7 }))
 console.log(widthOf(Empty))
 
 fn describeValue(value: Unknown) = match value {

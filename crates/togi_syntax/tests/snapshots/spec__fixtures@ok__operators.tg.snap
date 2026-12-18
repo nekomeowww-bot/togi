@@ -288,14 +288,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
                     0: IDENT@182..185 "map" [] []
                 1: (empty)
               1: TOGI_CALL_ARGUMENTS@185..194
-                0: L_PAREN@185..186 "(" [] []
-                1: TOGI_ARGUMENT_LIST@186..192
+                0: (empty)
+                1: L_PAREN@185..186 "(" [] []
+                2: TOGI_ARGUMENT_LIST@186..192
                   0: TOGI_PATH_EXPRESSION@186..192
                     0: TOGI_PATH_SEGMENT_LIST@186..192
                       0: TOGI_NAME@186..192
                         0: IDENT@186..192 "double" [] []
                     1: (empty)
-                2: R_PAREN@192..194 ")" [] [Whitespace(" ")]
+                3: (empty)
+                4: R_PAREN@192..194 ")" [] [Whitespace(" ")]
           1: PIPE_GT@194..197 "|>" [] [Whitespace(" ")]
           2: TOGI_CALL_EXPRESSION@197..209
             0: TOGI_PATH_EXPRESSION@197..201
@@ -304,8 +306,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
                   0: IDENT@197..201 "fold" [] []
               1: (empty)
             1: TOGI_CALL_ARGUMENTS@201..209
-              0: L_PAREN@201..202 "(" [] []
-              1: TOGI_ARGUMENT_LIST@202..208
+              0: (empty)
+              1: L_PAREN@201..202 "(" [] []
+              2: TOGI_ARGUMENT_LIST@202..208
                 0: TOGI_NUMBER_LITERAL_EXPRESSION@202..203
                   0: TOGI_NUMBER_LITERAL@202..203 "0" [] []
                 1: COMMA@203..205 "," [] [Whitespace(" ")]
@@ -314,7 +317,8 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
                     0: TOGI_NAME@205..208
                       0: IDENT@205..208 "add" [] []
                   1: (empty)
-              2: R_PAREN@208..209 ")" [] []
+              3: (empty)
+              4: R_PAREN@208..209 ")" [] []
     5: TOGI_FN_DECLARATION@209..244
       0: (empty)
       1: (empty)

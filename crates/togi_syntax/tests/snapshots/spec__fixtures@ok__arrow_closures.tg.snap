@@ -357,8 +357,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
             0: IDENT@427..430 "map" [] []
           3: (empty)
         1: TOGI_CALL_ARGUMENTS@430..442
-          0: L_PAREN@430..431 "(" [] []
-          1: TOGI_ARGUMENT_LIST@431..441
+          0: (empty)
+          1: L_PAREN@430..431 "(" [] []
+          2: TOGI_ARGUMENT_LIST@431..441
             0: TOGI_CLOSURE_EXPRESSION@431..441
               0: TOGI_PARAMETER@431..433
                 0: TOGI_IDENTIFIER_PATTERN@431..433
@@ -376,7 +377,8 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
                 1: STAR@438..440 "*" [] [Whitespace(" ")]
                 2: TOGI_NUMBER_LITERAL_EXPRESSION@440..441
                   0: TOGI_NUMBER_LITERAL@440..441 "2" [] []
-          2: R_PAREN@441..442 ")" [] []
+          3: (empty)
+          4: R_PAREN@441..442 ")" [] []
       5: (empty)
     12: TOGI_LET_STATEMENT@442..484
       0: LET_KW@442..447 "let" [Newline("\n")] [Whitespace(" ")]
@@ -425,11 +427,13 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
                 0: IDENT@480..481 "f" [] []
             1: (empty)
           1: TOGI_CALL_ARGUMENTS@481..484
-            0: L_PAREN@481..482 "(" [] []
-            1: TOGI_ARGUMENT_LIST@482..483
+            0: (empty)
+            1: L_PAREN@481..482 "(" [] []
+            2: TOGI_ARGUMENT_LIST@482..483
               0: TOGI_NUMBER_LITERAL_EXPRESSION@482..483
                 0: TOGI_NUMBER_LITERAL@482..483 "1" [] []
-            2: R_PAREN@483..484 ")" [] []
+            3: (empty)
+            4: R_PAREN@483..484 ")" [] []
       5: (empty)
     13: TOGI_LET_STATEMENT@484..509
       0: LET_KW@484..489 "let" [Newline("\n")] [Whitespace(" ")]
@@ -457,11 +461,13 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
               1: (empty)
           2: R_PAREN@505..506 ")" [] []
         1: TOGI_CALL_ARGUMENTS@506..509
-          0: L_PAREN@506..507 "(" [] []
-          1: TOGI_ARGUMENT_LIST@507..508
+          0: (empty)
+          1: L_PAREN@506..507 "(" [] []
+          2: TOGI_ARGUMENT_LIST@507..508
             0: TOGI_NUMBER_LITERAL_EXPRESSION@507..508
               0: TOGI_NUMBER_LITERAL@507..508 "1" [] []
-          2: R_PAREN@508..509 ")" [] []
+          3: (empty)
+          4: R_PAREN@508..509 ")" [] []
       5: (empty)
     14: TOGI_FN_DECLARATION@509..629
       0: (empty)
@@ -548,13 +554,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
                   0: TOGI_NAME@581..590
                     0: IDENT@581..590 "Some" [Newline("\n"), Whitespace("    ")] []
                 1: TOGI_VARIANT_PATTERN_ARGUMENTS@590..594
-                  0: L_PAREN@590..591 "(" [] []
-                  1: TOGI_VARIANT_PATTERN_FIELD_LIST@591..592
+                  0: (empty)
+                  1: L_PAREN@590..591 "(" [] []
+                  2: TOGI_VARIANT_PATTERN_FIELD_LIST@591..592
                     0: TOGI_IDENTIFIER_PATTERN@591..592
                       0: (empty)
                       1: TOGI_NAME@591..592
                         0: IDENT@591..592 "f" [] []
-                  2: R_PAREN@592..594 ")" [] [Whitespace(" ")]
+                  3: (empty)
+                  4: R_PAREN@592..594 ")" [] [Whitespace(" ")]
               1: (empty)
               2: FAT_ARROW@594..597 "=>" [] [Whitespace(" ")]
               3: TOGI_CLOSURE_EXPRESSION@597..606
@@ -572,14 +580,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
                         0: IDENT@602..603 "f" [] []
                     1: (empty)
                   1: TOGI_CALL_ARGUMENTS@603..606
-                    0: L_PAREN@603..604 "(" [] []
-                    1: TOGI_ARGUMENT_LIST@604..605
+                    0: (empty)
+                    1: L_PAREN@603..604 "(" [] []
+                    2: TOGI_ARGUMENT_LIST@604..605
                       0: TOGI_PATH_EXPRESSION@604..605
                         0: TOGI_PATH_SEGMENT_LIST@604..605
                           0: TOGI_NAME@604..605
                             0: IDENT@604..605 "x" [] []
                         1: (empty)
-                    2: R_PAREN@605..606 ")" [] []
+                    3: (empty)
+                    4: R_PAREN@605..606 ")" [] []
               4: (empty)
             1: TOGI_MATCH_ARM@606..625
               0: TOGI_IDENTIFIER_PATTERN@606..616

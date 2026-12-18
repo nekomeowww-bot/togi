@@ -1,0 +1,96 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn f(s) = match s { State::Loading(url: u) => u, _ => 'x' }\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_paren_pattern_fields.tg
+---
+0: TOGI_MODULE@0..60
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..59
+    0: TOGI_FN_DECLARATION@0..59
+      0: (empty)
+      1: (empty)
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..4
+        0: IDENT@3..4 "f" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@4..8
+        0: L_PAREN@4..5 "(" [] []
+        1: TOGI_PARAMETER_LIST@5..6
+          0: TOGI_PARAMETER@5..6
+            0: TOGI_IDENTIFIER_PATTERN@5..6
+              0: (empty)
+              1: TOGI_NAME@5..6
+                0: IDENT@5..6 "s" [] []
+            1: (empty)
+        2: R_PAREN@6..8 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: TOGI_EXPRESSION_BODY@8..59
+        0: EQ@8..10 "=" [] [Whitespace(" ")]
+        1: TOGI_MATCH_EXPRESSION@10..59
+          0: MATCH_KW@10..16 "match" [] [Whitespace(" ")]
+          1: TOGI_PATH_EXPRESSION@16..18
+            0: TOGI_PATH_SEGMENT_LIST@16..18
+              0: TOGI_NAME@16..18
+                0: IDENT@16..18 "s" [] [Whitespace(" ")]
+            1: (empty)
+          2: L_CURLY@18..20 "{" [] [Whitespace(" ")]
+          3: TOGI_MATCH_ARM_LIST@20..58
+            0: TOGI_MATCH_ARM@20..49
+              0: TOGI_VARIANT_PATTERN@20..43
+                0: TOGI_PATH_SEGMENT_LIST@20..34
+                  0: TOGI_NAME@20..25
+                    0: IDENT@20..25 "State" [] []
+                  1: COLON2@25..27 "::" [] []
+                  2: TOGI_NAME@27..34
+                    0: IDENT@27..34 "Loading" [] []
+                1: TOGI_VARIANT_PATTERN_ARGUMENTS@34..43
+                  0: (empty)
+                  1: L_PAREN@34..35 "(" [] []
+                  2: TOGI_VARIANT_PATTERN_FIELD_LIST@35..41
+                    0: TOGI_VARIANT_PATTERN_FIELD@35..41
+                      0: TOGI_NAME@35..38
+                        0: IDENT@35..38 "url" [] []
+                      1: COLON@38..40 ":" [] [Whitespace(" ")]
+                      2: TOGI_IDENTIFIER_PATTERN@40..41
+                        0: (empty)
+                        1: TOGI_NAME@40..41
+                          0: IDENT@40..41 "u" [] []
+                  3: (empty)
+                  4: R_PAREN@41..43 ")" [] [Whitespace(" ")]
+              1: (empty)
+              2: FAT_ARROW@43..46 "=>" [] [Whitespace(" ")]
+              3: TOGI_PATH_EXPRESSION@46..47
+                0: TOGI_PATH_SEGMENT_LIST@46..47
+                  0: TOGI_NAME@46..47
+                    0: IDENT@46..47 "u" [] []
+                1: (empty)
+              4: COMMA@47..49 "," [] [Whitespace(" ")]
+            1: TOGI_MATCH_ARM@49..58
+              0: TOGI_WILDCARD_PATTERN@49..51
+                0: IDENT@49..51 "_" [] [Whitespace(" ")]
+              1: (empty)
+              2: FAT_ARROW@51..54 "=>" [] [Whitespace(" ")]
+              3: TOGI_STRING_LITERAL_EXPRESSION@54..58
+                0: TOGI_STRING_LITERAL@54..58 "'x'" [] [Whitespace(" ")]
+              4: (empty)
+          4: R_CURLY@58..59 "}" [] []
+  2: EOF@59..60 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_paren_pattern_fields.tg:1:35 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-brace-fields: fields use `{ … }`, not `( … )`
+  
+  > 1 │ fn f(s) = match s { State::Loading(url: u) => u, _ => 'x' }
+      │                                   ^
+    2 │ 
+  
+  i write the pattern fields in braces: `State::Loading { … }`
+  
+
+fix: replace `( … )` with `{ … }`
+  34..35: "(" -> "{"
+  41..42: ")" -> "}"

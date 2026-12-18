@@ -1691,6 +1691,13 @@ fn lower_generic_params(
   (names, ranges)
 }
 
+/// Whether a `( … )` / `{ … }` run opens with a brace: named-field
+/// construction and patterns use braces, a single unnamed field
+/// parentheses (ADR-0021).
+fn brace_delimited(first_token_kind: Option<togi_syntax::TogiSyntaxKind>) -> bool {
+  first_token_kind == Some(togi_syntax::TogiSyntaxKind::L_CURLY)
+}
+
 fn lower_opt_fields(
   fields: Option<togi_syntax::TogiStructFields>,
   types: &mut TypeBuilder,
@@ -2445,13 +2452,14 @@ impl BodyBuilder {
   /// The written fields of a path pattern, neutrally: an explicit
   /// `name: pattern` keeps its name; anything else is positional/punned
   /// until resolution assigns it to a declared field. A `..` rest is
-  /// dropped (unwritten fields simply do not appear).
+  /// reported separately (unwritten fields simply do not appear).
   fn lower_variant_fields(
     &mut self,
     variant: &togi_syntax::TogiVariantPattern,
     range: TextRange,
-  ) -> Vec<PathVariantField> {
+  ) -> (Vec<PathVariantField>, bool) {
     let mut fields = Vec::new();
+    let mut has_rest = false;
     if let Some(arguments) = variant.arguments() {
       let list = arguments.fields();
       for field in &list {
@@ -2477,6 +2485,7 @@ impl BodyBuilder {
           },
           Ok(AnyTogiVariantPatternField::AnyTogiPattern(pattern)) => {
             if matches!(pattern, AnyTogiPattern::TogiRestPattern(_)) {
+              has_rest = true;
               continue;
             }
             let sub = self.lower_pattern(&pattern);
@@ -2500,7 +2509,7 @@ impl BodyBuilder {
         }
       }
     }
-    fields
+    (fields, has_rest)
   }
 
   fn lower_variant_pattern(
@@ -2521,12 +2530,17 @@ impl BodyBuilder {
       );
     };
     let has_arguments = variant.arguments().is_some();
-    let fields = self.lower_variant_fields(variant, range);
+    let brace_fields = variant
+      .arguments()
+      .is_some_and(|arguments| brace_delimited(arguments.syntax().first_token().map(|t| t.kind())));
+    let (fields, has_rest) = self.lower_variant_fields(variant, range);
     self.push_pattern(
       Pattern::PathVariant {
         segments,
         fields,
         has_arguments,
+        brace_fields,
+        has_rest,
       },
       range,
     )
@@ -3216,11 +3230,15 @@ impl BodyBuilder {
         }
       }
     }
+    let brace_fields = call
+      .arguments()
+      .is_ok_and(|arguments| brace_delimited(arguments.syntax().first_token().map(|t| t.kind())));
     let call_id = self.push_expr(
       Expr::Call {
         callee,
         args,
         type_args,
+        brace_fields,
       },
       range,
     );

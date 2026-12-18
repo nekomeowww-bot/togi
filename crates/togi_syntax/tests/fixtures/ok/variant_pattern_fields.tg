@@ -1,32 +1,32 @@
 // Variant fields bind by name (ADR-0008): punning, renaming, `..` rest.
 fn area(shape) = match shape {
   Circle(radius) => radius
-  Rect(width, height) => width * height
-  Rect(width: w, height: h) => w * h
-  Rect(width, ..) => width
-  Rect(..) => 0
+  Rect { width, height } => width * height
+  Rect { width: w, height: h } => w * h
+  Rect { width, .. } => width
+  Rect { .. } => 0
   _ => 0
 }
 
 // Renaming a binder in a multi-field pattern names its field: a bare
 // name there must be a field name (punning), never a positional binder.
 fn areaAny(shape) = match shape {
-  Rect(width: w, height: h) => w * h
+  Rect { width: w, height: h } => w * h
   _ => 0
 }
 
 fn widthOf(shape) {
-  let Rect(width, ..) = shape
+  let Rect { width, .. } = shape
   width
 }
 
 // Nested named fields, a newtype payload and type-test patterns.
 fn describe(value) = match value {
-  Some(Rect(width: w, ..)) => w
-  Outer(inner: Rect(width: w, height)) => w + height
+  Some(Rect { width: w, .. }) => w
+  Outer { inner: Rect { width: w, height } } => w + height
   UserId(42) => 'answer'
   String(text) => text
   Buffer(bytes) => bytes.length
-  Image(type: mime, src) => src
+  Image { type: mime, src } => src
   _ => 'other'
 }

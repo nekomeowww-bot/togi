@@ -3,7 +3,7 @@
 export enum Shape {
   /** The circle variant. */
   #[allow(dead_code)]
-  Circle(radius: Number),
+  Circle { radius: Number },
   Empty,
 }
 /** Loads a thing. */

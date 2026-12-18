@@ -5,7 +5,7 @@ input_file: crates/togi_codegen/tests/fixtures/err/constructor_spread_variant.tg
 ---
 constructor_spread_variant.tg:5:25 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  × togi/constructor-spread: `Event::Error` is an enum variant, so a spread cannot update it; spread updates a struct only: `Point(...p, x: 5)`
+  × togi/constructor-spread: `Event::Error` is an enum variant, so a spread cannot update it; spread updates a struct only: `Point { ...p, x: 5 }`
   
     3 │ }
     4 │ 

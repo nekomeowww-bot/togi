@@ -19,8 +19,9 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_unary_power.tg
             0: IDENT@8..11 "log" [] []
           3: (empty)
         1: TOGI_CALL_ARGUMENTS@11..20
-          0: L_PAREN@11..12 "(" [] []
-          1: TOGI_ARGUMENT_LIST@12..19
+          0: (empty)
+          1: L_PAREN@11..12 "(" [] []
+          2: TOGI_ARGUMENT_LIST@12..19
             0: TOGI_BINARY_EXPRESSION@12..19
               0: TOGI_UNARY_EXPRESSION@12..15
                 0: MINUS@12..13 "-" [] []
@@ -29,7 +30,8 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_unary_power.tg
               1: STAR2@15..18 "**" [] [Whitespace(" ")]
               2: TOGI_NUMBER_LITERAL_EXPRESSION@18..19
                 0: TOGI_NUMBER_LITERAL@18..19 "2" [] []
-          2: R_PAREN@19..20 ")" [] []
+          3: (empty)
+          4: R_PAREN@19..20 ")" [] []
   2: EOF@20..21 "" [Newline("\n")] []
 
 ## Diagnostics

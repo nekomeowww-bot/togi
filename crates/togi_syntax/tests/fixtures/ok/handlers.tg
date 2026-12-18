@@ -5,7 +5,7 @@ fn checkout(items: Array<Item>) -> Order with Abort + Log {
     abort('empty cart')
   }
   log('checking out')
-  Order(items: items, total: 0)
+  Order { items: items, total: 0 }
 }
 
 fn runCheckout(items: Array<Item>) -> Result<Order, String> =

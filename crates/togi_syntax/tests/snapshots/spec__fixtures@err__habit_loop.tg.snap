@@ -18,9 +18,11 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_loop.tg
                     0: IDENT@6..13 "tick" [Newline("\n"), Whitespace("  ")] []
                 1: (empty)
               1: TOGI_CALL_ARGUMENTS@13..15
-                0: L_PAREN@13..14 "(" [] []
-                1: TOGI_ARGUMENT_LIST@14..14
-                2: R_PAREN@14..15 ")" [] []
+                0: (empty)
+                1: L_PAREN@13..14 "(" [] []
+                2: TOGI_ARGUMENT_LIST@14..14
+                3: (empty)
+                4: R_PAREN@14..15 ")" [] []
         2: R_CURLY@15..17 "}" [Newline("\n")] []
   1: EOF@17..18 "" [Newline("\n")] []
 

@@ -19,15 +19,17 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_strict_equality.tg
             0: IDENT@8..11 "log" [] []
           3: (empty)
         1: TOGI_CALL_ARGUMENTS@11..20
-          0: L_PAREN@11..12 "(" [] []
-          1: TOGI_ARGUMENT_LIST@12..19
+          0: (empty)
+          1: L_PAREN@11..12 "(" [] []
+          2: TOGI_ARGUMENT_LIST@12..19
             0: TOGI_BINARY_EXPRESSION@12..19
               0: TOGI_NUMBER_LITERAL_EXPRESSION@12..14
                 0: TOGI_NUMBER_LITERAL@12..14 "1" [] [Whitespace(" ")]
               1: EQ2@14..18 "===" [] [Whitespace(" ")]
               2: TOGI_NUMBER_LITERAL_EXPRESSION@18..19
                 0: TOGI_NUMBER_LITERAL@18..19 "1" [] []
-          2: R_PAREN@19..20 ")" [] []
+          3: (empty)
+          4: R_PAREN@19..20 ")" [] []
     1: TOGI_EXPRESSION_STATEMENT@20..41
       0: TOGI_CALL_EXPRESSION@20..41
         0: TOGI_MEMBER_EXPRESSION@20..32
@@ -41,15 +43,17 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_strict_equality.tg
             0: IDENT@29..32 "log" [] []
           3: (empty)
         1: TOGI_CALL_ARGUMENTS@32..41
-          0: L_PAREN@32..33 "(" [] []
-          1: TOGI_ARGUMENT_LIST@33..40
+          0: (empty)
+          1: L_PAREN@32..33 "(" [] []
+          2: TOGI_ARGUMENT_LIST@33..40
             0: TOGI_BINARY_EXPRESSION@33..40
               0: TOGI_NUMBER_LITERAL_EXPRESSION@33..35
                 0: TOGI_NUMBER_LITERAL@33..35 "2" [] [Whitespace(" ")]
               1: NEQ@35..39 "!==" [] [Whitespace(" ")]
               2: TOGI_NUMBER_LITERAL_EXPRESSION@39..40
                 0: TOGI_NUMBER_LITERAL@39..40 "3" [] []
-          2: R_PAREN@40..41 ")" [] []
+          3: (empty)
+          4: R_PAREN@40..41 ")" [] []
   2: EOF@41..42 "" [Newline("\n")] []
 
 ## Diagnostics

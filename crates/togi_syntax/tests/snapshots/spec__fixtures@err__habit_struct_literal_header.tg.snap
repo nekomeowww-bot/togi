@@ -1,0 +1,99 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "fn f(p) = if Point { x: 1, y: 2 } == p { 1 } else { 0 }\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_struct_literal_header.tg
+---
+0: TOGI_MODULE@0..56
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..55
+    0: TOGI_FN_DECLARATION@0..55
+      0: (empty)
+      1: (empty)
+      2: FN_KW@0..3 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@3..4
+        0: IDENT@3..4 "f" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@4..8
+        0: L_PAREN@4..5 "(" [] []
+        1: TOGI_PARAMETER_LIST@5..6
+          0: TOGI_PARAMETER@5..6
+            0: TOGI_IDENTIFIER_PATTERN@5..6
+              0: (empty)
+              1: TOGI_NAME@5..6
+                0: IDENT@5..6 "p" [] []
+            1: (empty)
+        2: R_PAREN@6..8 ")" [] [Whitespace(" ")]
+      7: (empty)
+      8: (empty)
+      9: TOGI_EXPRESSION_BODY@8..55
+        0: EQ@8..10 "=" [] [Whitespace(" ")]
+        1: TOGI_IF_EXPRESSION@10..55
+          0: IF_KW@10..13 "if" [] [Whitespace(" ")]
+          1: TOGI_EXPRESSION_CONDITION@13..39
+            0: TOGI_BINARY_EXPRESSION@13..39
+              0: TOGI_CALL_EXPRESSION@13..34
+                0: TOGI_PATH_EXPRESSION@13..19
+                  0: TOGI_PATH_SEGMENT_LIST@13..19
+                    0: TOGI_NAME@13..19
+                      0: IDENT@13..19 "Point" [] [Whitespace(" ")]
+                  1: (empty)
+                1: TOGI_CALL_ARGUMENTS@19..34
+                  0: L_CURLY@19..21 "{" [] [Whitespace(" ")]
+                  1: (empty)
+                  2: TOGI_ARGUMENT_LIST@21..32
+                    0: TOGI_NAMED_ARGUMENT@21..25
+                      0: TOGI_NAME@21..22
+                        0: IDENT@21..22 "x" [] []
+                      1: COLON@22..24 ":" [] [Whitespace(" ")]
+                      2: TOGI_NUMBER_LITERAL_EXPRESSION@24..25
+                        0: TOGI_NUMBER_LITERAL@24..25 "1" [] []
+                    1: COMMA@25..27 "," [] [Whitespace(" ")]
+                    2: TOGI_NAMED_ARGUMENT@27..32
+                      0: TOGI_NAME@27..28
+                        0: IDENT@27..28 "y" [] []
+                      1: COLON@28..30 ":" [] [Whitespace(" ")]
+                      2: TOGI_NUMBER_LITERAL_EXPRESSION@30..32
+                        0: TOGI_NUMBER_LITERAL@30..32 "2" [] [Whitespace(" ")]
+                  3: R_CURLY@32..34 "}" [] [Whitespace(" ")]
+                  4: (empty)
+              1: EQ2@34..37 "==" [] [Whitespace(" ")]
+              2: TOGI_PATH_EXPRESSION@37..39
+                0: TOGI_PATH_SEGMENT_LIST@37..39
+                  0: TOGI_NAME@37..39
+                    0: IDENT@37..39 "p" [] [Whitespace(" ")]
+                1: (empty)
+          2: TOGI_BLOCK_EXPRESSION@39..45
+            0: L_CURLY@39..41 "{" [] [Whitespace(" ")]
+            1: TOGI_STATEMENT_LIST@41..43
+              0: TOGI_EXPRESSION_STATEMENT@41..43
+                0: TOGI_NUMBER_LITERAL_EXPRESSION@41..43
+                  0: TOGI_NUMBER_LITERAL@41..43 "1" [] [Whitespace(" ")]
+            2: R_CURLY@43..45 "}" [] [Whitespace(" ")]
+          3: TOGI_ELSE_CLAUSE@45..55
+            0: ELSE_KW@45..50 "else" [] [Whitespace(" ")]
+            1: TOGI_BLOCK_EXPRESSION@50..55
+              0: L_CURLY@50..52 "{" [] [Whitespace(" ")]
+              1: TOGI_STATEMENT_LIST@52..54
+                0: TOGI_EXPRESSION_STATEMENT@52..54
+                  0: TOGI_NUMBER_LITERAL_EXPRESSION@52..54
+                    0: TOGI_NUMBER_LITERAL@52..54 "0" [] [Whitespace(" ")]
+              2: R_CURLY@54..55 "}" [] []
+  2: EOF@55..56 "" [Newline("\n")] []
+
+## Diagnostics
+
+habit_struct_literal_header.tg:1:20 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × togi/habit-struct-literal-header: a struct literal here would clash with the body block
+  
+  > 1 │ fn f(p) = if Point { x: 1, y: 2 } == p { 1 } else { 0 }
+      │                    ^
+    2 │ 
+  
+  i parenthesize the struct literal: `(Point { … })`
+  
+
+fix: parenthesize the struct literal
+  13..13: "" -> "("
+  33..33: "" -> ")"

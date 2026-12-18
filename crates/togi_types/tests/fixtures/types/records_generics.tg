@@ -1,7 +1,7 @@
-struct Point(x: Number, y: Number)
+struct Point { x: Number, y: Number }
 
 enum Shape {
-  Circle(radius: Number),
+  Circle { radius: Number },
   Empty,
 }
 
@@ -9,12 +9,12 @@ type Pair<T> = { first: T, second: T }
 
 fn first<T>(pair: Pair<T>) -> T = pair.first
 
-fn makePoint(x: Int, y: Int) -> Point = Point(x: x, y: y)
+fn makePoint(x: Int, y: Int) -> Point = Point { x: x, y: y }
 
 let origin = makePoint(0, 0)
 let pair: Pair<String> = { first: 'a', second: 'b' }
 let picked = first(pair)
-let shape: Shape = Circle(radius: 2)
+let shape: Shape = Circle { radius: 2 }
 
 console.log(picked)
 console.log(origin.x)

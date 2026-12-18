@@ -848,17 +848,88 @@ fn parse_method_receiver(p: &mut TogiParser) -> ParsedSyntax {
   Present(m.complete(p, TOGI_METHOD_RECEIVER))
 }
 
-/// `{ … }` fields of a struct or variant (a Rust/TS habit): parsed as a
-/// plain field list, diagnosed at the opening brace, with a fix that
-/// rewrites the braces to parentheses.
-fn parse_brace_fields(p: &mut TogiParser, fields_kind: TogiSyntaxKind, example: &str) {
+/// What a lookahead scan of one delimited run (`( … )` or `{ … }`) found
+/// at its own depth: a named first element (`name: …`), how many elements
+/// it holds, and whether an element is a bare `..` rest.
+pub struct DelimitedScan {
+  pub(super) has_named: bool,
+  pub(super) elements: usize,
+  pub(super) has_rest: bool,
+}
+
+/// Scans the delimited run at the cursor without consuming it, at the
+/// run's own depth only (nested brackets and `<…>` hide their contents).
+/// The parser uses this to tell named-field braces from a single unnamed
+/// field before the fields themselves are parsed.
+pub fn scan_delimited(p: &mut TogiParser) -> DelimitedScan {
+  let mut scan = DelimitedScan {
+    has_named: false,
+    elements: 0,
+    has_rest: false,
+  };
+  let mut depth: i32 = 0;
+  let mut at_element_start = false;
+  for index in 0 .. 512usize {
+    let kind = p.lookahead(index);
+    match kind {
+      EOF => break,
+      T!['('] | T!['['] | T!['{'] | T![<] => {
+        if depth == 1 && at_element_start {
+          scan.elements += 1;
+          at_element_start = false;
+        }
+        depth += 1;
+        if index == 0 {
+          at_element_start = true;
+        }
+      },
+      T![')'] | T![']'] | T!['}'] | T![>] => {
+        depth -= 1;
+        if depth <= 0 {
+          break;
+        }
+      },
+      T![,] if depth == 1 => {
+        at_element_start = true;
+      },
+      T![..] if depth == 1 && at_element_start => {
+        scan.has_rest = true;
+        scan.elements += 1;
+        at_element_start = false;
+      },
+      _ if depth == 1 && at_element_start => {
+        scan.elements += 1;
+        if (kind == IDENT || kind.is_keyword()) && p.lookahead(index + 1) == T![:] {
+          scan.has_named = true;
+        }
+        at_element_start = false;
+      },
+      _ => {},
+    }
+  }
+  scan
+}
+
+/// The `{ … }` or `( … )` fields of a struct or variant declaration
+/// (ADR-0021): named fields use braces, a single unnamed field uses
+/// parentheses. The wrong delimiter for the field shape is a habit
+/// diagnostic whose fix swaps the delimiters.
+fn parse_declaration_fields(
+  p: &mut TogiParser,
+  fields_kind: TogiSyntaxKind,
+  brace_example: &str,
+  paren_example: &str,
+) {
+  let brace = p.at(T!['{']);
   let open_range = p.cur_range();
+  let scan = scan_delimited(p);
+  let close = if brace { T!['}'] } else { T![')'] };
   let fields = p.start();
-  p.bump(T!['{']);
+  p.bump_any();
   p.with_newlines(false, |p| {
     Delimited {
       list_kind: TOGI_FIELD_LIST,
-      close: T!['}'],
+      close,
       element_name: "field",
       bogus_kind: TOGI_BOGUS,
       parse_element: parse_field,
@@ -866,55 +937,70 @@ fn parse_brace_fields(p: &mut TogiParser, fields_kind: TogiSyntaxKind, example: 
     .parse_list(p);
   });
   let close_range = p.cur_range();
-  expect_closing_brace(p, open_range);
+  if brace {
+    expect_closing_brace(p, open_range);
+  } else {
+    p.expect(T![')']);
+  }
   fields.complete(p, fields_kind);
-  p.error(
-    p.err_builder("fields use `( … )`, not `{ … }`", open_range)
-      .with_hint(format!("declare the fields in parentheses: `{example}`")),
-  );
-  p.add_fix(open_range, Fix {
-    message: "replace `{ … }` with `( … )`".to_owned(),
-    edits: vec![
-      TextEdit {
-        range: open_range,
-        replacement: "(".to_owned(),
-      },
-      TextEdit {
-        range: close_range,
-        replacement: ")".to_owned(),
-      },
-    ],
-  });
+  if !brace && scan.has_named {
+    p.error(
+      p.err_builder("fields use `{ … }`, not `( … )`", open_range)
+        .with_hint(format!("declare the fields in braces: `{brace_example}`")),
+    );
+    p.add_fix(open_range, Fix {
+      message: "replace `( … )` with `{ … }`".to_owned(),
+      edits: vec![
+        TextEdit {
+          range: open_range,
+          replacement: "{".to_owned(),
+        },
+        TextEdit {
+          range: close_range,
+          replacement: "}".to_owned(),
+        },
+      ],
+    });
+  } else if brace && !scan.has_named && scan.elements == 1 {
+    p.error(
+      p.err_builder("fields use `( … )`, not `{ … }`", open_range)
+        .with_hint(format!(
+          "a single unnamed field uses parentheses: `{paren_example}`"
+        )),
+    );
+    p.add_fix(open_range, Fix {
+      message: "replace `{ … }` with `( … )`".to_owned(),
+      edits: vec![
+        TextEdit {
+          range: open_range,
+          replacement: "(".to_owned(),
+        },
+        TextEdit {
+          range: close_range,
+          replacement: ")".to_owned(),
+        },
+      ],
+    });
+  }
 }
 
-/// `struct Order(items: Array<Item>)` or the newtype `struct UserId(String)`.
+/// `struct Order { items: Array<Item> }` or the newtype `struct UserId(String)`.
 fn parse_struct_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
   p.bump(T![struct]);
   parse_name(p).or_add_diagnostic(p, |p, range| expected_node("struct name", range, p));
   parse_type_parameters(p).ok();
-  // `struct P { x: Number }` is the Rust/TS habit: fields use `( … )`.
-  if p.at(T!['{']) {
-    parse_brace_fields(p, TOGI_STRUCT_FIELDS, "struct Point(x: Number, y: Number)");
-  } else if p.at(T!['(']) {
-    let fields = p.start();
-    p.bump(T!['(']);
-    p.with_newlines(false, |p| {
-      Delimited {
-        list_kind: TOGI_FIELD_LIST,
-        close: T![')'],
-        element_name: "field",
-        bogus_kind: TOGI_BOGUS,
-        parse_element: parse_field,
-      }
-      .parse_list(p);
-    });
-    p.expect(T![')']);
-    fields.complete(p, TOGI_STRUCT_FIELDS);
+  if p.at(T!['{']) || p.at(T!['(']) {
+    parse_declaration_fields(
+      p,
+      TOGI_STRUCT_FIELDS,
+      "struct Point { x: Number, y: Number }",
+      "struct UserId(String)",
+    );
   }
   m.complete(p, TOGI_STRUCT_DECLARATION)
 }
 
-/// `enum Shape { Circle(radius: Number), Empty }` (ADR-0020).
+/// `enum Shape { Circle(Number), Rect { width: Number }, Empty }` (ADR-0020).
 fn parse_enum_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
   p.bump(T![enum]);
   parse_name(p).or_add_diagnostic(p, |p, range| expected_node("enum name", range, p));
@@ -942,24 +1028,13 @@ fn parse_enum_variant(p: &mut TogiParser) -> ParsedSyntax {
   let m = p.start();
   parse_attributes(p).ok();
   parse_name(p).or_add_diagnostic(p, |p, range| expected_node("variant name", range, p));
-  // `Circle { radius: Number }` is the Rust habit: fields use `( … )`.
-  if p.at(T!['{']) {
-    parse_brace_fields(p, TOGI_VARIANT_FIELDS, "Circle(radius: Number)");
-  } else if p.at(T!['(']) {
-    let fields = p.start();
-    p.bump(T!['(']);
-    p.with_newlines(false, |p| {
-      Delimited {
-        list_kind: TOGI_FIELD_LIST,
-        close: T![')'],
-        element_name: "field",
-        bogus_kind: TOGI_BOGUS,
-        parse_element: parse_field,
-      }
-      .parse_list(p);
-    });
-    p.expect(T![')']);
-    fields.complete(p, TOGI_VARIANT_FIELDS);
+  if p.at(T!['{']) || p.at(T!['(']) {
+    parse_declaration_fields(
+      p,
+      TOGI_VARIANT_FIELDS,
+      "Rect { width: Number, height: Number }",
+      "Circle(Number)",
+    );
   }
   Present(m.complete(p, TOGI_ENUM_VARIANT))
 }
@@ -1530,7 +1605,11 @@ fn parse_for_statement(p: &mut TogiParser) -> CompletedMarker {
   } else {
     p.expect(T![in]);
   }
-  parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  // A bare struct literal in the iterable would clash with the body
+  // block's `{` (ADR-0008): banned until parenthesized.
+  p.with_struct_literals_banned(true, |p| {
+    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  });
   if p.at(T!['{']) {
     parse_block(p);
   } else {

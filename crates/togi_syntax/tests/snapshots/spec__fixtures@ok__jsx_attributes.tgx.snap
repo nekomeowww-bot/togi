@@ -209,9 +209,11 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_attributes.tgx
                                         0: IDENT@227..232 "click" [] []
                                     1: (empty)
                                   1: TOGI_CALL_ARGUMENTS@232..235
-                                    0: L_PAREN@232..233 "(" [] []
-                                    1: TOGI_ARGUMENT_LIST@233..233
-                                    2: R_PAREN@233..235 ")" [] [Whitespace(" ")]
+                                    0: (empty)
+                                    1: L_PAREN@232..233 "(" [] []
+                                    2: TOGI_ARGUMENT_LIST@233..233
+                                    3: (empty)
+                                    4: R_PAREN@233..235 ")" [] [Whitespace(" ")]
                             2: R_CURLY@235..236 "}" [] []
                         2: R_CURLY@236..237 "}" [] []
                   1: TOGI_JSX_ATTRIBUTE@237..260

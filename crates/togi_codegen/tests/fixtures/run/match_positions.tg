@@ -2,19 +2,19 @@
 // plain statements, and `let x = match` assigns `x` directly.
 
 enum Shape {
-  Circle(radius: Number),
-  Rect(width: Number, height: Number),
+  Circle { radius: Number },
+  Rect { width: Number, height: Number },
   Empty,
 }
 
 fn describe(shape: Shape) = match shape {
-  Circle(radius) => 'circle {radius}'
-  Rect(width, height) => 'rect {width}x{height}'
+  Circle { radius } => 'circle {radius}'
+  Rect { width, height } => 'rect {width}x{height}'
   Shape::Empty => 'empty'
 }
 
-console.log(describe(Circle(radius: 2)))
-console.log(describe(Rect(width: 3, height: 4)))
+console.log(describe(Circle { radius: 2 }))
+console.log(describe(Rect { width: 3, height: 4 }))
 console.log(describe(Shape::Empty))
 
 fn report(n: Int) {

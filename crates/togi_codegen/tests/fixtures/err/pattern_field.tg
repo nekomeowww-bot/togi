@@ -1,11 +1,11 @@
 enum Shape {
-  Rect(width: Number, height: Number),
+  Rect { width: Number, height: Number },
   Empty,
 }
 
 fn heightOf(s: Shape) = match s {
-  Rect(h, w) => h
+  Rect { h, w } => h
   _ => 0
 }
 
-console.log(heightOf(Rect(width: 2, height: 3)))
+console.log(heightOf(Rect { width: 2, height: 3 }))

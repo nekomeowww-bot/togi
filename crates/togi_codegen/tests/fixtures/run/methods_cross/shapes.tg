@@ -1,14 +1,14 @@
 export enum Shape {
-  Circle(radius: Number),
+  Circle { radius: Number },
   Empty,
 }
 
 export fn Shape::area(self) -> Number = match self {
-  Circle(radius) => radius * radius
+  Circle { radius } => radius * radius
   Empty => 0
 }
 
-export struct Point(x: Number, y: Number)
+export struct Point { x: Number, y: Number }
 
 fn Point::lengthSq(self) -> Number = self.x * self.x + self.y * self.y
 

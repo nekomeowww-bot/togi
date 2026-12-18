@@ -77,8 +77,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/templates.tg
                       0: IDENT@63..64 "f" [] []
                   1: (empty)
                 1: TOGI_CALL_ARGUMENTS@64..89
-                  0: L_PAREN@64..65 "(" [] []
-                  1: TOGI_ARGUMENT_LIST@65..87
+                  0: (empty)
+                  1: L_PAREN@64..65 "(" [] []
+                  2: TOGI_ARGUMENT_LIST@65..87
                     0: TOGI_RECORD_EXPRESSION@65..87
                       0: L_CURLY@65..67 "{" [] [Whitespace(" ")]
                       1: TOGI_RECORD_MEMBER_LIST@67..86
@@ -102,7 +103,8 @@ input_file: crates/togi_syntax/tests/fixtures/ok/templates.tg
                                   3: (empty)
                                 1: TOGI_STRING_TAIL@82..86 "}c'" [] [Whitespace(" ")]
                       2: R_CURLY@86..87 "}" [] []
-                  2: R_PAREN@87..89 ")" [] [Whitespace(" ")]
+                  3: (empty)
+                  4: R_PAREN@87..89 ")" [] [Whitespace(" ")]
               1: TOGI_STRING_TAIL@89..92 "}d'" [] []
     2: TOGI_FN_DECLARATION@92..125
       0: (empty)

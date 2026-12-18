@@ -37,14 +37,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/returns.tg
                     0: IDENT@77..87 "println" [Newline("\n"), Whitespace("  ")] []
                 1: (empty)
               1: TOGI_CALL_ARGUMENTS@87..96
-                0: L_PAREN@87..88 "(" [] []
-                1: TOGI_ARGUMENT_LIST@88..95
+                0: (empty)
+                1: L_PAREN@87..88 "(" [] []
+                2: TOGI_ARGUMENT_LIST@88..95
                   0: TOGI_PATH_EXPRESSION@88..95
                     0: TOGI_PATH_SEGMENT_LIST@88..95
                       0: TOGI_NAME@88..95
                         0: IDENT@88..95 "message" [] []
                     1: (empty)
-                2: R_PAREN@95..96 ")" [] []
+                3: (empty)
+                4: R_PAREN@95..96 ")" [] []
         2: R_CURLY@96..98 "}" [Newline("\n")] []
     1: TOGI_FN_DECLARATION@98..152
       0: (empty)
@@ -140,10 +142,12 @@ input_file: crates/togi_syntax/tests/fixtures/ok/returns.tg
                     0: IDENT@190..200 "println" [Newline("\n"), Whitespace("  ")] []
                 1: (empty)
               1: TOGI_CALL_ARGUMENTS@200..208
-                0: L_PAREN@200..201 "(" [] []
-                1: TOGI_ARGUMENT_LIST@201..207
+                0: (empty)
+                1: L_PAREN@200..201 "(" [] []
+                2: TOGI_ARGUMENT_LIST@201..207
                   0: TOGI_STRING_LITERAL_EXPRESSION@201..207
                     0: TOGI_STRING_LITERAL@201..207 "'done'" [] []
-                2: R_PAREN@207..208 ")" [] []
+                3: (empty)
+                4: R_PAREN@207..208 ")" [] []
         2: R_CURLY@208..210 "}" [Newline("\n")] []
   2: EOF@210..211 "" [Newline("\n")] []

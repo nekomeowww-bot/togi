@@ -1,0 +1,1 @@
+let q = Point { ..p, x: 5 }

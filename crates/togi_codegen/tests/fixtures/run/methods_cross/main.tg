@@ -1,13 +1,13 @@
 import { Shape, Point } from './shapes.tg'
 import * as shapes from './shapes.tg'
 
-let circle = Shape::Circle(radius: 3)
+let circle = Shape::Circle { radius: 3 }
 console.log(circle.area())
 console.log(Shape::area(circle))
 console.log([circle, Shape::Empty].map(Shape::area))
 console.log(shapes::Shape::area(circle))
 console.log(shapes::Shape::Empty.area())
 
-let p = Point(x: 3, y: 4)
+let p = Point { x: 3, y: 4 }
 console.log(p.lengthSq())
 console.log(p.sum())

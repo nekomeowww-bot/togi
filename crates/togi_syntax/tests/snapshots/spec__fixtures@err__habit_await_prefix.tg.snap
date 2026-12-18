@@ -23,11 +23,13 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_await_prefix.tg
                 0: IDENT@14..19 "fetch" [] []
             1: (empty)
           1: TOGI_CALL_ARGUMENTS@19..29
-            0: L_PAREN@19..20 "(" [] []
-            1: TOGI_ARGUMENT_LIST@20..28
+            0: (empty)
+            1: L_PAREN@19..20 "(" [] []
+            2: TOGI_ARGUMENT_LIST@20..28
               0: TOGI_STRING_LITERAL_EXPRESSION@20..28
                 0: TOGI_STRING_LITERAL@20..28 "'/users'" [] []
-            2: R_PAREN@28..29 ")" [] []
+            3: (empty)
+            4: R_PAREN@28..29 ")" [] []
       5: (empty)
   2: EOF@29..30 "" [Newline("\n")] []
 

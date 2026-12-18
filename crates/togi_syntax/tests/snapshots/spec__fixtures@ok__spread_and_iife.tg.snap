@@ -79,9 +79,11 @@ input_file: crates/togi_syntax/tests/fixtures/ok/spread_and_iife.tg
                     0: IDENT@238..244 "tax" [Newline("\n"), Whitespace("  ")] []
                 1: (empty)
               1: TOGI_CALL_ARGUMENTS@244..246
-                0: L_PAREN@244..245 "(" [] []
-                1: TOGI_ARGUMENT_LIST@245..245
-                2: R_PAREN@245..246 ")" [] []
+                0: (empty)
+                1: L_PAREN@244..245 "(" [] []
+                2: TOGI_ARGUMENT_LIST@245..245
+                3: (empty)
+                4: R_PAREN@245..246 ")" [] []
         2: R_CURLY@246..248 "}" [Newline("\n")] []
     1: TOGI_FN_DECLARATION@248..320
       0: (empty)
@@ -132,11 +134,13 @@ input_file: crates/togi_syntax/tests/fixtures/ok/spread_and_iife.tg
                             0: IDENT@293..298 "parse" [] []
                           3: (empty)
                         1: TOGI_CALL_ARGUMENTS@298..303
-                          0: L_PAREN@298..299 "(" [] []
-                          1: TOGI_ARGUMENT_LIST@299..302
+                          0: (empty)
+                          1: L_PAREN@298..299 "(" [] []
+                          2: TOGI_ARGUMENT_LIST@299..302
                             0: TOGI_STRING_LITERAL_EXPRESSION@299..302
                               0: TOGI_STRING_LITERAL@299..302 "'1'" [] []
-                          2: R_PAREN@302..303 ")" [] []
+                          3: (empty)
+                          4: R_PAREN@302..303 ")" [] []
                       5: (empty)
                     1: TOGI_EXPRESSION_STATEMENT@303..311
                       0: TOGI_PATH_EXPRESSION@303..311
@@ -147,9 +151,11 @@ input_file: crates/togi_syntax/tests/fixtures/ok/spread_and_iife.tg
                   2: R_CURLY@311..313 "}" [Newline("\n")] []
               2: R_PAREN@313..314 ")" [] []
             1: TOGI_CALL_ARGUMENTS@314..316
-              0: L_PAREN@314..315 "(" [] []
-              1: TOGI_ARGUMENT_LIST@315..315
-              2: R_PAREN@315..316 ")" [] []
+              0: (empty)
+              1: L_PAREN@314..315 "(" [] []
+              2: TOGI_ARGUMENT_LIST@315..315
+              3: (empty)
+              4: R_PAREN@315..316 ")" [] []
           1: DOT@316..317 "." [] []
           2: TRY_KW@317..320 "try" [] []
     2: TOGI_FN_DECLARATION@320..431
@@ -257,8 +263,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/spread_and_iife.tg
                 0: IDENT@480..486 "target" [] []
             1: (empty)
           1: TOGI_CALL_ARGUMENTS@486..495
-            0: L_PAREN@486..487 "(" [] []
-            1: TOGI_ARGUMENT_LIST@487..494
+            0: (empty)
+            1: L_PAREN@486..487 "(" [] []
+            2: TOGI_ARGUMENT_LIST@487..494
               0: TOGI_SPREAD_EXPRESSION@487..494
                 0: DOT3@487..490 "..." [] []
                 1: TOGI_PATH_EXPRESSION@490..494
@@ -266,7 +273,8 @@ input_file: crates/togi_syntax/tests/fixtures/ok/spread_and_iife.tg
                     0: TOGI_NAME@490..494
                       0: IDENT@490..494 "args" [] []
                   1: (empty)
-            2: R_PAREN@494..495 ")" [] []
+            3: (empty)
+            4: R_PAREN@494..495 ")" [] []
     5: TOGI_FN_DECLARATION@495..571
       0: (empty)
       1: (empty)
@@ -333,16 +341,19 @@ input_file: crates/togi_syntax/tests/fixtures/ok/spread_and_iife.tg
                     2: R_CURLY@550..552 "}" [Newline("\n")] []
                 2: R_PAREN@552..553 ")" [] []
               1: TOGI_CALL_ARGUMENTS@553..555
-                0: L_PAREN@553..554 "(" [] []
-                1: TOGI_ARGUMENT_LIST@554..554
-                2: R_PAREN@554..555 ")" [] []
+                0: (empty)
+                1: L_PAREN@553..554 "(" [] []
+                2: TOGI_ARGUMENT_LIST@554..554
+                3: (empty)
+                4: R_PAREN@554..555 ")" [] []
             1: DOT@555..556 "." [] []
             2: TOGI_NAME@556..559
               0: IDENT@556..559 "map" [] []
             3: (empty)
           1: TOGI_CALL_ARGUMENTS@559..571
-            0: L_PAREN@559..560 "(" [] []
-            1: TOGI_ARGUMENT_LIST@560..570
+            0: (empty)
+            1: L_PAREN@559..560 "(" [] []
+            2: TOGI_ARGUMENT_LIST@560..570
               0: TOGI_CLOSURE_EXPRESSION@560..570
                 0: TOGI_PARAMETER@560..562
                   0: TOGI_IDENTIFIER_PATTERN@560..562
@@ -360,7 +371,8 @@ input_file: crates/togi_syntax/tests/fixtures/ok/spread_and_iife.tg
                   1: PLUS@567..569 "+" [] [Whitespace(" ")]
                   2: TOGI_NUMBER_LITERAL_EXPRESSION@569..570
                     0: TOGI_NUMBER_LITERAL@569..570 "1" [] []
-            2: R_PAREN@570..571 ")" [] []
+            3: (empty)
+            4: R_PAREN@570..571 ")" [] []
     6: TOGI_FN_DECLARATION@571..637
       0: (empty)
       1: (empty)

@@ -63,14 +63,16 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_leading_operator.tg
             0: IDENT@48..51 "log" [] []
           3: (empty)
         1: TOGI_CALL_ARGUMENTS@51..58
-          0: L_PAREN@51..52 "(" [] []
-          1: TOGI_ARGUMENT_LIST@52..57
+          0: (empty)
+          1: L_PAREN@51..52 "(" [] []
+          2: TOGI_ARGUMENT_LIST@52..57
             0: TOGI_PATH_EXPRESSION@52..57
               0: TOGI_PATH_SEGMENT_LIST@52..57
                 0: TOGI_NAME@52..57
                   0: IDENT@52..57 "total" [] []
               1: (empty)
-          2: R_PAREN@57..58 ")" [] []
+          3: (empty)
+          4: R_PAREN@57..58 ")" [] []
   2: EOF@58..59 "" [Newline("\n")] []
 
 ## Diagnostics

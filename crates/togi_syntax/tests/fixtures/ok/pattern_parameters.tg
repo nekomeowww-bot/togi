@@ -18,10 +18,10 @@ fn first([head, ..rest]: Array<Int>) -> Int = head
 fn nested(((a, b), { name }): ((Int, Int), { name: String })) -> String = name
 fn unannotated((a, b)) = a
 
-struct Point(x: Int, y: Int)
+struct Point { x: Int, y: Int }
 
 fn Point::shift(self, (dx, dy): (Int, Int)) -> Point =
-  Point(x: self.x + dx, y: self.y + dy)
+  Point { x: self.x + dx, y: self.y + dy }
 
 let fromTuple = ((a, b)) => a + b
 let fromRecord = ({ name }) => name

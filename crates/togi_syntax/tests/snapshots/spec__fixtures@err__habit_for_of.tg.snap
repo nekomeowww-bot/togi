@@ -34,14 +34,16 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_for_of.tg
                   0: IDENT@24..27 "log" [] []
                 3: (empty)
               1: TOGI_CALL_ARGUMENTS@27..30
-                0: L_PAREN@27..28 "(" [] []
-                1: TOGI_ARGUMENT_LIST@28..29
+                0: (empty)
+                1: L_PAREN@27..28 "(" [] []
+                2: TOGI_ARGUMENT_LIST@28..29
                   0: TOGI_PATH_EXPRESSION@28..29
                     0: TOGI_PATH_SEGMENT_LIST@28..29
                       0: TOGI_NAME@28..29
                         0: IDENT@28..29 "x" [] []
                     1: (empty)
-                2: R_PAREN@29..30 ")" [] []
+                3: (empty)
+                4: R_PAREN@29..30 ")" [] []
         2: R_CURLY@30..32 "}" [Newline("\n")] []
   2: EOF@32..33 "" [Newline("\n")] []
 

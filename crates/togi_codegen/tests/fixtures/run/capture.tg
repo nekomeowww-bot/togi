@@ -25,13 +25,13 @@ console.log('x' |> join2('pre-', _))
 console.log(41 |> add(1, _))
 console.log(21 |> add(_, 21))
 
-struct Point(x: Int, y: Int)
+struct Point { x: Int, y: Int }
 
-fn Point::addX(self, dx: Int) -> Point = Point(x: self.x + dx, y: self.y)
+fn Point::addX(self, dx: Int) -> Point = Point { x: self.x + dx, y: self.y }
 
-let moved = Point(x: 1, y: 2).addX(_)
+let moved = Point { x: 1, y: 2 }.addX(_)
 console.log(JSON.stringify(moved(10)))
 
 // A named-argument hole captures a constructor's field.
-let make = Point(x: _, y: 0)
+let make = Point { x: _, y: 0 }
 console.log(JSON.stringify(make(5)))

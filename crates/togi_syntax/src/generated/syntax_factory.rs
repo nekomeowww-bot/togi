@@ -454,8 +454,15 @@ impl SyntaxFactory for TogiSyntaxFactory {
       },
       TOGI_CALL_ARGUMENTS => {
         let mut elements = (&children).into_iter();
-        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
+        let mut slots: RawNodeSlots<5usize> = RawNodeSlots::default();
         let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['{'] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
         if let Some(element) = &current_element {
           if element.kind() == T!['('] {
             slots.mark_present();
@@ -465,6 +472,13 @@ impl SyntaxFactory for TogiSyntaxFactory {
         slots.next_slot();
         if let Some(element) = &current_element {
           if TogiArgumentList::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['}'] {
             slots.mark_present();
             current_element = elements.next();
           }
@@ -3841,8 +3855,15 @@ impl SyntaxFactory for TogiSyntaxFactory {
       },
       TOGI_STRUCT_FIELDS => {
         let mut elements = (&children).into_iter();
-        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
+        let mut slots: RawNodeSlots<5usize> = RawNodeSlots::default();
         let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['{'] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
         if let Some(element) = &current_element {
           if element.kind() == T!['('] {
             slots.mark_present();
@@ -3852,6 +3873,13 @@ impl SyntaxFactory for TogiSyntaxFactory {
         slots.next_slot();
         if let Some(element) = &current_element {
           if TogiFieldList::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['}'] {
             slots.mark_present();
             current_element = elements.next();
           }
@@ -4308,8 +4336,15 @@ impl SyntaxFactory for TogiSyntaxFactory {
       },
       TOGI_VARIANT_FIELDS => {
         let mut elements = (&children).into_iter();
-        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
+        let mut slots: RawNodeSlots<5usize> = RawNodeSlots::default();
         let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['{'] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
         if let Some(element) = &current_element {
           if element.kind() == T!['('] {
             slots.mark_present();
@@ -4319,6 +4354,13 @@ impl SyntaxFactory for TogiSyntaxFactory {
         slots.next_slot();
         if let Some(element) = &current_element {
           if TogiFieldList::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['}'] {
             slots.mark_present();
             current_element = elements.next();
           }
@@ -4367,8 +4409,15 @@ impl SyntaxFactory for TogiSyntaxFactory {
       },
       TOGI_VARIANT_PATTERN_ARGUMENTS => {
         let mut elements = (&children).into_iter();
-        let mut slots: RawNodeSlots<3usize> = RawNodeSlots::default();
+        let mut slots: RawNodeSlots<5usize> = RawNodeSlots::default();
         let mut current_element = elements.next();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['{'] {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
         if let Some(element) = &current_element {
           if element.kind() == T!['('] {
             slots.mark_present();
@@ -4378,6 +4427,13 @@ impl SyntaxFactory for TogiSyntaxFactory {
         slots.next_slot();
         if let Some(element) = &current_element {
           if TogiVariantPatternFieldList::can_cast(element.kind()) {
+            slots.mark_present();
+            current_element = elements.next();
+          }
+        }
+        slots.next_slot();
+        if let Some(element) = &current_element {
+          if element.kind() == T!['}'] {
             slots.mark_present();
             current_element = elements.next();
           }

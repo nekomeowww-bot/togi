@@ -36,13 +36,15 @@ input_file: crates/togi_syntax/tests/fixtures/ok/let_else.tg
                 0: TOGI_NAME@24..28
                   0: IDENT@24..28 "Some" [] []
               1: TOGI_VARIANT_PATTERN_ARGUMENTS@28..33
-                0: L_PAREN@28..29 "(" [] []
-                1: TOGI_VARIANT_PATTERN_FIELD_LIST@29..31
+                0: (empty)
+                1: L_PAREN@28..29 "(" [] []
+                2: TOGI_VARIANT_PATTERN_FIELD_LIST@29..31
                   0: TOGI_IDENTIFIER_PATTERN@29..31
                     0: (empty)
                     1: TOGI_NAME@29..31
                       0: IDENT@29..31 "id" [] []
-                2: R_PAREN@31..33 ")" [] [Whitespace(" ")]
+                3: (empty)
+                4: R_PAREN@31..33 ")" [] [Whitespace(" ")]
             2: (empty)
             3: EQ@33..35 "=" [] [Whitespace(" ")]
             4: TOGI_PATH_EXPRESSION@35..39
@@ -105,14 +107,16 @@ input_file: crates/togi_syntax/tests/fixtures/ok/let_else.tg
                     0: IDENT@174..182 "unwrapOr" [] []
                 1: (empty)
               1: TOGI_CALL_ARGUMENTS@182..187
-                0: L_PAREN@182..183 "(" [] []
-                1: TOGI_ARGUMENT_LIST@183..186
+                0: (empty)
+                1: L_PAREN@182..183 "(" [] []
+                2: TOGI_ARGUMENT_LIST@183..186
                   0: TOGI_PATH_EXPRESSION@183..186
                     0: TOGI_PATH_SEGMENT_LIST@183..186
                       0: TOGI_NAME@183..186
                         0: IDENT@183..186 "opt" [] []
                     1: (empty)
-                2: R_PAREN@186..187 ")" [] []
+                3: (empty)
+                4: R_PAREN@186..187 ")" [] []
             5: TOGI_LET_ELSE_CLAUSE@187..206
               0: ELSE_KW@187..195 "else" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
               1: TOGI_BLOCK_EXPRESSION@195..206
