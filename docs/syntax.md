@@ -1573,7 +1573,7 @@ Apply the fix and the code parses.
 | `"text"` or a backtick template | `'text'`; interpolation is `{expr}` with no `$` |
 | `'${x}'` | `'{x}'` (drop the `$`) |
 | `fn(x) = x * 2` | `x => x * 2` (closures are arrows) |
-| `|x| x * 2` (Rust) | `x => x * 2` |
+| `\|x\| x * 2` (Rust) | `x => x * 2` |
 | `x++`, `++x` | `x += 1` |
 | `a === b`, `a !== b` | `a == b`, `a != b` |
 | `throw e` | `panic(e)`, or return `Err(…)` where failure is expected |
@@ -1660,7 +1660,7 @@ the form (usually with a diagnostic that shows the togi form).
 | `if` expressions, `if let`, `let ... else`, `while let` | Compiles |
 | `match` arms on one line (commas) or many lines, a body starting on the line after `=>`, `return`/`break`/`continue` as arm bodies; patterns: literals, bindings, punning, `field: name`, single-field positional, `..` rest, record, tuple, array with `..rest`, or-patterns, ranges `a..b` / `a..=b`, guards, type tests (`String(s)`), `Number::NaN` | Compiles |
 | Loops: `for x in xs`, `for i in 0..n`, `for i in 1..=n`, `while`, `while let`, `break`, `continue` (also as arm bodies inside a loop) | Compiles |
-| Pipes (`x |> f(a)` is `f(x, a)`; an arrow closure body extends as far as possible, pipes included), member access, indexing, calls, `new` for extern classes (`new` on a togi constructor is an error) | Compiles |
+| Pipes (`x \|> f(a)` is `f(x, a)`; an arrow closure body extends as far as possible, pipes included), member access, indexing, calls, `new` for extern classes (`new` on a togi constructor is an error) | Compiles |
 | Pipe into `match` (`expr \|> match { ... }` passes the left value as the subject); a subjectless `match` anywhere else is an error | Compiles |
 | Composition (`f >> g` is `x => g(f(x))`, binding tighter than `\|>`; a line may start with `>>`) | Compiles |
 | `_` capture: a whole-argument hole lifts the call (`add(1, _)`; a pipe fills it directly, `x \|> add(1, _)`), and a `_` inside an argument or pipe segment lifts that segment (`_.name`, `_.trim()`, `_ * 2`, `_.text >> trim`); at most one per lifted closure (`togi/multiple-captures`); no capture across a block, closure or `match` boundary, under a spread, or in `new` | Compiles |
