@@ -199,6 +199,26 @@ pub fn effect_codegen_diagnostics(
 )]
 #[salsa::tracked(returns(clone))]
 pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
+  emit_js_inner(db, package, file, false)
+}
+
+/// Emits a module's JavaScript in test mode (ADR-0032): `#[test]`
+/// functions are emitted as exported `$test_<name>` functions instead
+/// of being omitted, so `togi test` can run them.
+#[salsa::tracked(returns(clone))]
+pub fn emit_js_test(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
+  emit_js_inner(db, package, file, true)
+}
+
+#[allow(
+  clippy::too_many_lines,
+  reason = "the gate checks plus the per-item emission dispatch in one query"
+)]
+#[allow(
+  clippy::format_push_string,
+  reason = "assembling derived-function import lines"
+)]
+fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: bool) -> EmitOutput {
   if togi_types::module_diagnostics(db, package, file)
     .iter()
     .any(|diagnostic| !diagnostic.is_warning())
@@ -250,12 +270,19 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
     jsx_used: false,
     jsxs_used: false,
     fragment_used: false,
+    test_mode,
+    eq_shapes: BTreeMap::new(),
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
   for item in &tree.tree.items {
     match item {
       Item::Function(fn_item) => {
+        // `#[test]` functions are omitted from normal emission
+        // (ADR-0032) and emitted as `$test_<name>` in test mode.
+        if fn_item.is_test && !test_mode {
+          continue;
+        }
         // A `fn` body resolves against the final module scope (it sees
         // every top-level `let`, per resolution), not the sequential one.
         let saved = std::mem::replace(&mut emitter.scopes[0], emitter.final_module_scope.clone());
@@ -328,13 +355,875 @@ pub fn emit_js(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutput {
     imports.push(emitter.method_import_statement(module, names));
   }
   imports.extend(statements);
-  print_program(
+  let mut output = print_program(
     &emitter.builder,
     imports,
     source_text,
     source_owned.len(),
     file.path(db),
-  )
+  );
+  // Derived `#[derive(...)]` functions (ADR-0009) are synthesized
+  // per declared type as `Type$encode` / `Type$decode` /
+  // `Type$inspect` and appended to the module (cross-module
+  // references become imports at the top).
+  if let Some(code) = output.code.as_mut() {
+    let (derived, derived_imports) = derived_functions(db, package, file, &tree.tree);
+    if !derived.is_empty() {
+      let mut prefix = String::new();
+      for (module, names) in &derived_imports {
+        let specifier =
+          togi_hir::rewrite_specifier(&relative_method_specifier(file.path(db), module));
+        let members: Vec<String> = names.iter().cloned().collect();
+        prefix.push_str(&format!(
+          "import {{ {} }} from '{}';\n",
+          members.join(", "),
+          specifier.replace('\\', "\\\\").replace('\'', "\\'")
+        ));
+      }
+      let marker = "//# sourceMappingURL=";
+      let body = code.rfind(marker).map_or_else(
+        || format!("{code}{derived}"),
+        |at| format!("{}{}{}", &code[.. at], derived, &code[at ..]),
+      );
+      *code = format!("{prefix}{body}");
+    }
+  }
+  output
+}
+
+/// Every nominal declaration `ty` mentions, transitively (depth-capped
+/// against cyclic shapes).
+fn collect_nominals(ty: &togi_types::Type, out: &mut Vec<togi_types::DeclKey>, depth: usize) {
+  if depth > 64 {
+    return;
+  }
+  match ty.data() {
+    togi_types::TypeData::Nominal { decl, args, .. } => {
+      out.push(decl.clone());
+      for arg in args {
+        collect_nominals(arg, out, depth + 1);
+      }
+    },
+    togi_types::TypeData::Array(elem)
+    | togi_types::TypeData::Set(elem)
+    | togi_types::TypeData::Promise(elem) => collect_nominals(elem, out, depth + 1),
+    togi_types::TypeData::Map(key, value) => {
+      collect_nominals(key, out, depth + 1);
+      collect_nominals(value, out, depth + 1);
+    },
+    togi_types::TypeData::Tuple(elems) =>
+      for elem in elems {
+        collect_nominals(elem, out, depth + 1);
+      },
+    togi_types::TypeData::Function { params, ret, .. } => {
+      for param in params {
+        collect_nominals(param, out, depth + 1);
+      }
+      collect_nominals(ret, out, depth + 1);
+    },
+    togi_types::TypeData::Record { fields, .. } =>
+      for (_, field_ty) in fields {
+        collect_nominals(field_ty, out, depth + 1);
+      },
+    togi_types::TypeData::Union(members) =>
+      for member in members {
+        collect_nominals(member, out, depth + 1);
+      },
+    _ => {},
+  }
+}
+
+/// The `#[derive(...)]` flags of the declaration `decl`, if it is a
+/// `struct`/`enum` in the package.
+fn decl_derives(
+  db: &dyn Db,
+  package: Package,
+  decl: &togi_types::DeclKey,
+) -> Option<togi_hir::DeriveFlags> {
+  let file = togi_db::package_file(db, package, decl.module.clone())?;
+  let tree = togi_hir::module_item_tree(db, file);
+  tree.items.iter().find_map(|item| match item {
+    Item::Struct(item) if item.name == decl.name => Some(item.derives),
+    Item::Enum(item) if item.name == decl.name => Some(item.derives),
+    _ => None,
+  })
+}
+
+/// The [`EqShape`] of `decl` when it derives `Eq` (ADR-0009).
+fn eq_shape_of(db: &dyn Db, package: Package, decl: &togi_types::DeclKey) -> Option<EqShape> {
+  let file = togi_db::package_file(db, package, decl.module.clone())?;
+  let tree = togi_hir::module_item_tree(db, file);
+  for item in &tree.items {
+    match item {
+      Item::Struct(item) if item.name == decl.name && item.derives.eq => {
+        let fields = togi_types::struct_fields(db, package, file, item.id);
+        let shape_fields = fields
+          .fields
+          .iter()
+          .map(|field| (field.name.clone().unwrap_or_default(), field.ty.clone()))
+          .collect();
+        return Some(EqShape::Struct(shape_fields));
+      },
+      Item::Enum(item) if item.name == decl.name && item.derives.eq => {
+        let variants = togi_types::enum_variants(db, package, file, item.id);
+        let shape_variants = variants
+          .variants
+          .iter()
+          .map(|variant| {
+            (
+              variant.name.clone(),
+              variant
+                .fields
+                .iter()
+                .map(|field| {
+                  (
+                    field.name.clone().unwrap_or_else(|| "value".to_owned()),
+                    field.ty.clone(),
+                  )
+                })
+                .collect(),
+            )
+          })
+          .collect();
+        return Some(EqShape::Enum {
+          tag: variants.tag,
+          variants: shape_variants,
+        });
+      },
+      _ => {},
+    }
+  }
+  None
+}
+
+/// A single-quoted JavaScript string literal for `text`.
+fn js_sq(text: &str) -> String {
+  let mut out = String::from("'");
+  for ch in text.chars() {
+    match ch {
+      '\\' => out.push_str("\\\\"),
+      '\'' => out.push_str("\\'"),
+      '\n' => out.push_str("\\n"),
+      '\r' => out.push_str("\\r"),
+      '\t' => out.push_str("\\t"),
+      other => out.push(other),
+    }
+  }
+  out.push('\'');
+  out
+}
+
+/// The object-literal key spelling for `name`: bare when it is a valid
+/// identifier, a string literal otherwise.
+fn js_key(name: &str) -> String {
+  if is_valid_ident(name) {
+    name.to_owned()
+  } else {
+    js_sq(name)
+  }
+}
+
+/// Registers (when cross-module) and returns the JavaScript name of a
+/// derived function `kind` on `decl` (`Type$encode`, …).
+fn derived_js_name(
+  decl: &togi_types::DeclKey,
+  kind: &str,
+  current: &str,
+  imports: &mut BTreeMap<String, BTreeSet<String>>,
+) -> String {
+  let js_name = format!("{}${kind}", decl.name);
+  if decl.module != current {
+    imports
+      .entry(decl.module.clone())
+      .or_default()
+      .insert(js_name.clone());
+  }
+  js_name
+}
+
+/// Whether `decl` derives the trait `kind` (`encode`/`decode`/`inspect`).
+fn decl_derives_kind(
+  db: &dyn Db,
+  package: Package,
+  decl: &togi_types::DeclKey,
+  kind: &str,
+) -> bool {
+  decl_derives(db, package, decl).is_some_and(|flags| match kind {
+    "encode" => flags.encode,
+    "decode" => flags.decode,
+    "inspect" => flags.inspect,
+    _ => false,
+  })
+}
+
+/// The JS expression encoding a value of type `ty` held in `expr`
+/// (ADR-0009): the identity for primitives and non-derived types,
+/// `Type$encode(...)` for derived nominals, mapped elements for
+/// arrays/tuples/options/results/records.
+fn encode_expr(
+  db: &dyn Db,
+  package: Package,
+  ty: &togi_types::Type,
+  expr: &str,
+  current: &str,
+  imports: &mut BTreeMap<String, BTreeSet<String>>,
+) -> String {
+  match ty.data() {
+    togi_types::TypeData::Array(elem) => {
+      let inner = encode_expr(db, package, elem, "_v", current, imports);
+      if inner == "_v" {
+        expr.to_owned()
+      } else {
+        format!("{expr}.map((_v) => {inner})")
+      }
+    },
+    togi_types::TypeData::Tuple(elems) => {
+      let entries: Vec<String> = elems
+        .iter()
+        .enumerate()
+        .map(|(index, elem)| {
+          encode_expr(
+            db,
+            package,
+            elem,
+            &format!("{expr}[{index}]"),
+            current,
+            imports,
+          )
+        })
+        .collect();
+      format!("[{}]", entries.join(", "))
+    },
+    togi_types::TypeData::Record { fields, .. } => {
+      let mut entries = Vec::new();
+      let mut identity = true;
+      for (name, field_ty) in fields {
+        let access = format!("{expr}.{name}");
+        let encoded = encode_expr(db, package, field_ty, &access, current, imports);
+        identity &= encoded == access;
+        entries.push(format!("{}: {encoded}", js_key(name)));
+      }
+      if identity {
+        expr.to_owned()
+      } else {
+        format!("{{ {} }}", entries.join(", "))
+      }
+    },
+    togi_types::TypeData::Nominal { decl, args, .. }
+      if decl.module == "core" && decl.name == "Option" =>
+    {
+      let inner_ty = args
+        .first()
+        .cloned()
+        .unwrap_or_else(togi_types::Type::unknown);
+      let inner = encode_expr(db, package, &inner_ty, expr, current, imports);
+      if inner == expr {
+        expr.to_owned()
+      } else {
+        format!("({expr} === undefined ? undefined : {inner})")
+      }
+    },
+    togi_types::TypeData::Nominal { decl, args, .. }
+      if decl.module == "core" && decl.name == "Result" =>
+    {
+      let ok_ty = args
+        .first()
+        .cloned()
+        .unwrap_or_else(togi_types::Type::unknown);
+      let err_ty = args
+        .get(1)
+        .cloned()
+        .unwrap_or_else(togi_types::Type::unknown);
+      let ok_code = encode_expr(
+        db,
+        package,
+        &ok_ty,
+        &format!("{expr}.value"),
+        current,
+        imports,
+      );
+      let err_code = encode_expr(
+        db,
+        package,
+        &err_ty,
+        &format!("{expr}.error"),
+        current,
+        imports,
+      );
+      if ok_code == format!("{expr}.value") && err_code == format!("{expr}.error") {
+        expr.to_owned()
+      } else {
+        format!(
+          "({expr}.ok ? {{ ok: true, value: {ok_code} }} : {{ ok: false, error: {err_code} }})"
+        )
+      }
+    },
+    togi_types::TypeData::Nominal { decl, .. } if decl.module != "core" => {
+      if decl_derives_kind(db, package, decl, "encode") {
+        let js_name = derived_js_name(decl, "encode", current, imports);
+        format!("{js_name}({expr})")
+      } else {
+        expr.to_owned()
+      }
+    },
+    _ => expr.to_owned(),
+  }
+}
+
+/// The JS expression decoding `expr` to `ty` as a `Result` object
+/// (`{ ok: true, value }` / `{ ok: false, error }`, ADR-0009):
+/// runtime type/tag/field checks for primitives, `Option`, arrays,
+/// tuples, records and results inline; `Type$decode(...)` calls for
+/// derived nominals; pass-through for everything else.
+#[allow(clippy::too_many_lines, reason = "one arm per decoded type shape")]
+fn decode_expr(
+  db: &dyn Db,
+  package: Package,
+  ty: &togi_types::Type,
+  expr: &str,
+  label: &str,
+  current: &str,
+  imports: &mut BTreeMap<String, BTreeSet<String>>,
+) -> String {
+  let err = |what: &str| {
+    format!(
+      "{{ ok: false, error: {} }}",
+      js_sq(&format!("expected {label} to be {what}"))
+    )
+  };
+  let check =
+    |cond: String, what: &str| format!("({cond} ? {{ ok: true, value: {expr} }} : {})", err(what));
+  match ty.data() {
+    togi_types::TypeData::Int => check(
+      format!("typeof {expr} === 'number' && Number.isInteger({expr})"),
+      "Int",
+    ),
+    togi_types::TypeData::Number => check(format!("typeof {expr} === 'number'"), "Number"),
+    togi_types::TypeData::Str => check(format!("typeof {expr} === 'string'"), "String"),
+    togi_types::TypeData::Bool => check(format!("typeof {expr} === 'boolean'"), "Bool"),
+    togi_types::TypeData::BigInt => check(format!("typeof {expr} === 'bigint'"), "BigInt"),
+    togi_types::TypeData::Unit => check(format!("{expr} === undefined"), "()"),
+    togi_types::TypeData::Array(elem) => {
+      let inner = decode_expr(db, package, elem, "_v", label, current, imports);
+      format!(
+        "(!Array.isArray({expr}) ? {} : ((_ds) => _ds.every((_d) => _d.ok) ? {{ ok: true, value: _ds.map((_d) => _d.value) }} : _ds.find((_d) => !_d.ok))({expr}.map((_v) => {inner})))",
+        err("Array")
+      )
+    },
+    togi_types::TypeData::Tuple(elems) => {
+      let parts: Vec<String> = elems
+        .iter()
+        .enumerate()
+        .map(|(index, elem)| {
+          decode_expr(
+            db,
+            package,
+            elem,
+            &format!("{expr}[{index}]"),
+            label,
+            current,
+            imports,
+          )
+        })
+        .collect();
+      format!(
+        "(!Array.isArray({expr}) || {expr}.length !== {} ? {} : ((_ds) => _ds.every((_d) => _d.ok) ? {{ ok: true, value: _ds.map((_d) => _d.value) }} : _ds.find((_d) => !_d.ok))([{}]))",
+        elems.len(),
+        err("tuple"),
+        parts.join(", ")
+      )
+    },
+    togi_types::TypeData::Record { fields, .. } => {
+      if fields.is_empty() {
+        return check(
+          format!("typeof {expr} === 'object' && {expr} !== null"),
+          "object",
+        );
+      }
+      let parts: Vec<String> = fields
+        .iter()
+        .map(|(name, field_ty)| {
+          decode_expr(
+            db,
+            package,
+            field_ty,
+            &format!("{expr}.{name}"),
+            &format!("{label}.{name}"),
+            current,
+            imports,
+          )
+        })
+        .collect();
+      let values: Vec<String> = fields
+        .iter()
+        .enumerate()
+        .map(|(index, (name, _))| format!("{}: _ds[{index}].value", js_key(name)))
+        .collect();
+      format!(
+        "(typeof {expr} !== 'object' || {expr} === null ? {} : ((_ds) => _ds.every((_d) => _d.ok) ? {{ ok: true, value: {{ {} }} }} : _ds.find((_d) => !_d.ok))([{}]))",
+        err("object"),
+        values.join(", "),
+        parts.join(", ")
+      )
+    },
+    togi_types::TypeData::Nominal { decl, args, .. }
+      if decl.module == "core" && decl.name == "Option" =>
+    {
+      let inner_ty = args
+        .first()
+        .cloned()
+        .unwrap_or_else(togi_types::Type::unknown);
+      let inner = decode_expr(db, package, &inner_ty, expr, label, current, imports);
+      format!("({expr} === undefined ? {{ ok: true, value: undefined }} : {inner})")
+    },
+    togi_types::TypeData::Nominal { decl, args, .. }
+      if decl.module == "core" && decl.name == "Result" =>
+    {
+      let ok_ty = args
+        .first()
+        .cloned()
+        .unwrap_or_else(togi_types::Type::unknown);
+      let err_ty = args
+        .get(1)
+        .cloned()
+        .unwrap_or_else(togi_types::Type::unknown);
+      let ok_code = decode_expr(
+        db,
+        package,
+        &ok_ty,
+        &format!("{expr}.value"),
+        label,
+        current,
+        imports,
+      );
+      let err_code = decode_expr(
+        db,
+        package,
+        &err_ty,
+        &format!("{expr}.error"),
+        label,
+        current,
+        imports,
+      );
+      format!(
+        "(typeof {expr} !== 'object' || {expr} === null || typeof {expr}.ok !== 'boolean' ? {} : {expr}.ok ? ((_d) => _d.ok ? {{ ok: true, value: _d.value }} : _d)({ok_code}) : ((_d) => _d.ok ? {{ ok: false, error: _d.value }} : _d)({err_code}))",
+        err("Result")
+      )
+    },
+    togi_types::TypeData::Nominal { decl, .. } if decl.module != "core" => {
+      if decl_derives_kind(db, package, decl, "decode") {
+        let js_name = derived_js_name(decl, "decode", current, imports);
+        format!("{js_name}({expr})")
+      } else {
+        format!("{{ ok: true, value: {expr} }}")
+      }
+    },
+    _ => format!("{{ ok: true, value: {expr} }}"),
+  }
+}
+
+/// The JS expression rendering a value of type `ty` held in `expr`
+/// for `Type$inspect` (ADR-0009).
+#[allow(
+  clippy::format_push_string,
+  reason = "assembling one generated inspect expression"
+)]
+fn inspect_expr(
+  db: &dyn Db,
+  package: Package,
+  ty: &togi_types::Type,
+  expr: &str,
+  current: &str,
+  imports: &mut BTreeMap<String, BTreeSet<String>>,
+) -> String {
+  let fallback = format!(
+    "(typeof {expr} === 'object' && {expr} !== null ? JSON.stringify({expr}) : String({expr}))"
+  );
+  match ty.data() {
+    togi_types::TypeData::Str => expr.to_owned(),
+    togi_types::TypeData::Int
+    | togi_types::TypeData::Number
+    | togi_types::TypeData::Bool
+    | togi_types::TypeData::BigInt => format!("String({expr})"),
+    togi_types::TypeData::Unit => "'()'".to_owned(),
+    togi_types::TypeData::Array(elem) => {
+      let inner = inspect_expr(db, package, elem, "_v", current, imports);
+      format!("('[' + {expr}.map((_v) => {inner}).join(', ') + ']')")
+    },
+    togi_types::TypeData::Tuple(elems) => {
+      let mut out = "('['".to_owned();
+      for (index, elem) in elems.iter().enumerate() {
+        if index > 0 {
+          out.push_str(" + ', '");
+        }
+        out.push_str(&format!(
+          " + {}",
+          inspect_expr(
+            db,
+            package,
+            elem,
+            &format!("{expr}[{index}]"),
+            current,
+            imports
+          )
+        ));
+      }
+      out.push_str(" + ']')");
+      out
+    },
+    togi_types::TypeData::Record { fields, .. } => {
+      if fields.is_empty() {
+        return fallback;
+      }
+      let mut out = "('{ '".to_owned();
+      for (index, (name, field_ty)) in fields.iter().enumerate() {
+        if index > 0 {
+          out.push_str(" + ', '");
+        }
+        out.push_str(&format!(
+          " + {} + ': ' + {}",
+          js_sq(name),
+          inspect_expr(
+            db,
+            package,
+            field_ty,
+            &format!("{expr}.{name}"),
+            current,
+            imports
+          )
+        ));
+      }
+      out.push_str(" + ' }')");
+      out
+    },
+    togi_types::TypeData::Nominal { decl, args, .. }
+      if decl.module == "core" && decl.name == "Option" =>
+    {
+      let inner_ty = args
+        .first()
+        .cloned()
+        .unwrap_or_else(togi_types::Type::unknown);
+      format!(
+        "({expr} === undefined ? 'None' : {})",
+        inspect_expr(db, package, &inner_ty, expr, current, imports)
+      )
+    },
+    togi_types::TypeData::Nominal { decl, .. } if decl.module != "core" => {
+      if decl_derives_kind(db, package, decl, "inspect") {
+        let js_name = derived_js_name(decl, "inspect", current, imports);
+        format!("{js_name}({expr})")
+      } else {
+        fallback
+      }
+    },
+    _ => fallback,
+  }
+}
+
+/// The synthesized `Type$encode` / `Type$decode` / `Type$inspect`
+/// functions for every type this module declares with those derives
+/// (ADR-0009), plus the cross-module imports they need.
+#[allow(
+  clippy::too_many_lines,
+  reason = "one generator per derive kind, struct and enum"
+)]
+#[allow(
+  clippy::format_push_string,
+  reason = "assembling generated JavaScript function text"
+)]
+fn derived_functions(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+  tree: &togi_hir::ModuleItemTree,
+) -> (String, BTreeMap<String, BTreeSet<String>>) {
+  let current = file.path(db).to_owned();
+  let mut imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+  let mut out = String::new();
+  for item in &tree.items {
+    let (name, exported, derives) = match item {
+      Item::Struct(item) => (&item.name, item.exported, item.derives),
+      Item::Enum(item) => (&item.name, item.exported, item.derives),
+      _ => continue,
+    };
+    if !(derives.encode || derives.decode || derives.inspect) {
+      continue;
+    }
+    let prefix = if exported { "export " } else { "" };
+    let is_struct = matches!(item, Item::Struct(_));
+    let fields_of = |index: usize| -> Vec<togi_types::FieldSig> {
+      match item {
+        Item::Struct(struct_item) => {
+          let fields = togi_types::struct_fields(db, package, file, struct_item.id);
+          fields.fields
+        },
+        Item::Enum(enum_item) => {
+          let variants = togi_types::enum_variants(db, package, file, enum_item.id);
+          variants
+            .variants
+            .get(index)
+            .map_or_else(Vec::new, |variant| variant.fields.clone())
+        },
+        _ => Vec::new(),
+      }
+    };
+    if derives.encode {
+      out.push_str(&format!("{prefix}function {name}$encode(value) {{\n"));
+      if is_struct {
+        let fields = fields_of(0);
+        if fields.len() == 1 && fields[0].name.is_none() {
+          let code = encode_expr(db, package, &fields[0].ty, "value", &current, &mut imports);
+          out.push_str(&format!("  return {code};\n"));
+        } else {
+          let entries: Vec<String> = fields
+            .iter()
+            .map(|field| {
+              let key = field.name.clone().unwrap_or_default();
+              let access = format!("value.{key}");
+              let code = encode_expr(db, package, &field.ty, &access, &current, &mut imports);
+              format!("{}: {code}", js_key(&key))
+            })
+            .collect();
+          out.push_str(&format!("  return {{ {} }};\n", entries.join(", ")));
+        }
+      } else if let Item::Enum(enum_item) = item {
+        let variants = togi_types::enum_variants(db, package, file, enum_item.id);
+        let tag = &enum_item.tag;
+        let with_fields = variants.variants.iter().any(|v| !v.fields.is_empty());
+        if with_fields {
+          out.push_str("  if (typeof value === 'string') {\n    return value;\n  }\n");
+          out.push_str(&format!("  switch (value.{tag}) {{\n"));
+          for (index, variant) in variants.variants.iter().enumerate() {
+            if variant.fields.is_empty() {
+              continue;
+            }
+            out.push_str(&format!("    case {}:\n", js_sq(&variant.name)));
+            let entries: Vec<String> = variant
+              .fields
+              .iter()
+              .map(|field| {
+                let key = field.name.clone().unwrap_or_else(|| "value".to_owned());
+                let access = format!("value.{key}");
+                let code = encode_expr(db, package, &field.ty, &access, &current, &mut imports);
+                format!("{}: {code}", js_key(&key))
+              })
+              .collect();
+            let _ = index;
+            out.push_str(&format!(
+              "      return {{ {}: {}, {} }};\n",
+              js_key(tag),
+              js_sq(&variant.name),
+              entries.join(", ")
+            ));
+          }
+          out.push_str("    default:\n      return value;\n  }\n");
+        } else {
+          out.push_str("  return value;\n");
+        }
+      }
+      out.push_str("}\n");
+    }
+    if derives.decode {
+      out.push_str(&format!("{prefix}function {name}$decode(raw) {{\n"));
+      if is_struct {
+        let fields = fields_of(0);
+        out.push_str(&format!(
+          "  if (typeof raw !== 'object' || raw === null) {{\n    return {{ ok: false, error: {} }};\n  }}\n",
+          js_sq(&format!("expected {name}"))
+        ));
+        if fields.len() == 1 && fields[0].name.is_none() {
+          let code = decode_expr(
+            db,
+            package,
+            &fields[0].ty,
+            "raw",
+            name,
+            &current,
+            &mut imports,
+          );
+          out.push_str(&format!("  const _d0 = {code};\n"));
+          out.push_str("  if (!_d0.ok) {\n    return _d0;\n  }\n");
+          out.push_str("  return { ok: true, value: _d0.value };\n");
+        } else if fields.is_empty() {
+          out.push_str("  return { ok: true, value: raw };\n");
+        } else {
+          let mut values = Vec::new();
+          for (index, field) in fields.iter().enumerate() {
+            let key = field.name.clone().unwrap_or_default();
+            let code = decode_expr(
+              db,
+              package,
+              &field.ty,
+              &format!("raw.{key}"),
+              &format!("{name}.{key}"),
+              &current,
+              &mut imports,
+            );
+            out.push_str(&format!("  const _d{index} = {code};\n"));
+            out.push_str(&format!(
+              "  if (!_d{index}.ok) {{\n    return _d{index};\n  }}\n"
+            ));
+            values.push(format!("{}: _d{index}.value", js_key(&key)));
+          }
+          out.push_str(&format!(
+            "  return {{ ok: true, value: {{ {} }} }};\n",
+            values.join(", ")
+          ));
+        }
+      } else if let Item::Enum(enum_item) = item {
+        let variants = togi_types::enum_variants(db, package, file, enum_item.id);
+        let tag = &enum_item.tag;
+        let fieldless: Vec<&togi_types::VariantSig> = variants
+          .variants
+          .iter()
+          .filter(|v| v.fields.is_empty())
+          .collect();
+        if !fieldless.is_empty() {
+          out.push_str("  if (typeof raw === 'string') {\n");
+          for variant in &fieldless {
+            out.push_str(&format!(
+              "    if (raw === {}) {{\n      return {{ ok: true, value: raw }};\n    }}\n",
+              js_sq(&variant.name)
+            ));
+          }
+          out.push_str(&format!(
+            "    return {{ ok: false, error: {} }};\n  }}\n",
+            js_sq(&format!("expected {name}"))
+          ));
+        }
+        out.push_str(&format!(
+          "  if (typeof raw !== 'object' || raw === null) {{\n    return {{ ok: false, error: {} }};\n  }}\n",
+          js_sq(&format!("expected {name}"))
+        ));
+        for variant in &variants.variants {
+          if variant.fields.is_empty() {
+            continue;
+          }
+          out.push_str(&format!(
+            "  if (raw.{tag} === {}) {{\n",
+            js_sq(&variant.name)
+          ));
+          let mut values = vec![format!("{}: {}", js_key(tag), js_sq(&variant.name))];
+          for (index, field) in variant.fields.iter().enumerate() {
+            let key = field.name.clone().unwrap_or_else(|| "value".to_owned());
+            let code = decode_expr(
+              db,
+              package,
+              &field.ty,
+              &format!("raw.{key}"),
+              &format!("{name}.{}", variant.name),
+              &current,
+              &mut imports,
+            );
+            out.push_str(&format!("    const _d{index} = {code};\n"));
+            out.push_str(&format!(
+              "    if (!_d{index}.ok) {{\n      return _d{index};\n    }}\n"
+            ));
+            values.push(format!("{}: _d{index}.value", js_key(&key)));
+          }
+          out.push_str(&format!(
+            "    return {{ ok: true, value: {{ {} }} }};\n",
+            values.join(", ")
+          ));
+          out.push_str("  }\n");
+        }
+        out.push_str(&format!(
+          "  return {{ ok: false, error: {} }};\n",
+          js_sq(&format!("expected {name}"))
+        ));
+      }
+      out.push_str("}\n");
+    }
+    if derives.inspect {
+      out.push_str(&format!("{prefix}function {name}$inspect(value) {{\n"));
+      if is_struct {
+        let fields = fields_of(0);
+        if fields.len() == 1 && fields[0].name.is_none() {
+          let code = inspect_expr(db, package, &fields[0].ty, "value", &current, &mut imports);
+          out.push_str(&format!("  return {code};\n"));
+        } else if fields.is_empty() {
+          out.push_str(&format!("  return {};\n", js_sq(&format!("{name} {{}}"))));
+        } else {
+          let mut out_expr = format!("{} + ' {{'", js_sq(name));
+          for (index, field) in fields.iter().enumerate() {
+            let key = field.name.clone().unwrap_or_default();
+            if index > 0 {
+              out_expr.push_str(" + ', '");
+            }
+            out_expr.push_str(&format!(
+              " + {} + ': ' + {}",
+              js_sq(&key),
+              inspect_expr(
+                db,
+                package,
+                &field.ty,
+                &format!("value.{key}"),
+                &current,
+                &mut imports
+              )
+            ));
+          }
+          out_expr.push_str(" + ' }'");
+          out.push_str(&format!("  return {out_expr};\n"));
+        }
+      } else if let Item::Enum(enum_item) = item {
+        let variants = togi_types::enum_variants(db, package, file, enum_item.id);
+        let tag = &enum_item.tag;
+        let with_fields = variants.variants.iter().any(|v| !v.fields.is_empty());
+        if with_fields {
+          out.push_str("  if (typeof value === 'string') {\n    return value;\n  }\n");
+          out.push_str(&format!("  switch (value.{tag}) {{\n"));
+          for variant in &variants.variants {
+            if variant.fields.is_empty() {
+              continue;
+            }
+            out.push_str(&format!("    case {}:\n", js_sq(&variant.name)));
+            if variant.fields.len() == 1 && variant.fields[0].name.is_none() {
+              out.push_str(&format!(
+                "      return {} + '(' + {} + ')';\n",
+                js_sq(&variant.name),
+                inspect_expr(
+                  db,
+                  package,
+                  &variant.fields[0].ty,
+                  "value.value",
+                  &current,
+                  &mut imports
+                )
+              ));
+            } else {
+              let mut expr = format!("{} + ' {{'", js_sq(&variant.name));
+              for (index, field) in variant.fields.iter().enumerate() {
+                let key = field.name.clone().unwrap_or_else(|| "value".to_owned());
+                if index > 0 {
+                  expr.push_str(" + ', '");
+                }
+                expr.push_str(&format!(
+                  " + {} + ': ' + {}",
+                  js_sq(&key),
+                  inspect_expr(
+                    db,
+                    package,
+                    &field.ty,
+                    &format!("value.{key}"),
+                    &current,
+                    &mut imports
+                  )
+                ));
+              }
+              expr.push_str(" + ' }'");
+              out.push_str(&format!("      return {expr};\n"));
+            }
+          }
+          out.push_str("    default:\n      return String(value);\n  }\n");
+        } else {
+          out.push_str("  return String(value);\n");
+        }
+      }
+      out.push_str("}\n");
+    }
+  }
+  (out, imports)
 }
 
 /// The relative `.tg` specifier naming `module` from a module at
@@ -1512,6 +2401,10 @@ fn row_needs_evidence(row: &togi_types::EffectRow) -> bool {
   row.effects.iter().any(|app| !app.is_native()) || !row.vars.is_empty()
 }
 
+#[allow(
+  clippy::struct_excessive_bools,
+  reason = "independent emission-mode flags (JSX helpers, test mode)"
+)]
 struct Emitter<'a> {
   builder: AstBuilder<'a>,
   temp_counter: usize,
@@ -1614,6 +2507,36 @@ struct Emitter<'a> {
   /// Cleared across every nested closure, local `fn` and `handle`
   /// boundary.
   tco: Option<TcoCtx>,
+  /// Test-mode emission (`togi test`, ADR-0032): `#[test]` functions
+  /// emit as exported `$test_<name>`.
+  test_mode: bool,
+  /// `#[derive(Eq)]` shapes of the nominal types appearing in the
+  /// current body (ADR-0009), keyed by `(module, name)`: structural
+  /// equality reads its fields from here.
+  eq_shapes: BTreeMap<(String, String), EqShape>,
+}
+
+/// A rebuildable operand path for structural equality: a temporary
+/// name with field/index steps applied (each use rebuilds fresh AST).
+#[derive(Clone)]
+enum EqOperand {
+  Name(String),
+  Field(Box<Self>, String),
+  Index(Box<Self>, usize),
+  IndexName(Box<Self>, String),
+}
+
+/// One `#[derive(Eq)]` type's runtime shape for structural equality.
+#[derive(Clone)]
+enum EqShape {
+  /// A struct: fields as `(runtime key, type)`; an empty key is a
+  /// one-field newtype whose value is the operand itself.
+  Struct(Vec<(String, togi_types::Type)>),
+  /// An enum: the tag key plus variants as `(name, fields)`.
+  Enum {
+    tag: String,
+    variants: Vec<(String, Vec<(String, togi_types::Type)>)>,
+  },
 }
 
 /// A self-tail-call plan: how to recognize a call of the enclosing
@@ -1707,6 +2630,7 @@ impl<'a> Emitter<'a> {
       .iter()
       .map(|(id, effects)| (id.0, effects.clone()))
       .collect();
+    self.load_eq_shapes(db);
     // Declared arities of the operations this body names, for
     // operation values lowered with no evidence in scope.
     self.operation_arities = BTreeMap::new();
@@ -1727,6 +2651,42 @@ impl<'a> Emitter<'a> {
       });
       if let Some(arity) = arity {
         self.operation_arities.insert(*index, *arity);
+      }
+    }
+  }
+
+  /// Loads the `#[derive(Eq)]` shapes for the nominal types in the
+  /// current body, transitively through their field types
+  /// (ADR-0009).
+  fn load_eq_shapes(&mut self, db: &dyn Db) {
+    self.eq_shapes = BTreeMap::new();
+    let mut queue: Vec<togi_types::DeclKey> = Vec::new();
+    for ty in self.expr_types.values() {
+      collect_nominals(ty, &mut queue, 0);
+    }
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    while let Some(decl) = queue.pop() {
+      if decl.module == "core" || !seen.insert((decl.module.clone(), decl.name.clone())) {
+        continue;
+      }
+      if let Some(shape) = eq_shape_of(db, self.package, &decl) {
+        let mut nested: Vec<togi_types::DeclKey> = Vec::new();
+        match &shape {
+          EqShape::Struct(fields) =>
+            for (_, ty) in fields {
+              collect_nominals(ty, &mut nested, 0);
+            },
+          EqShape::Enum { variants, .. } =>
+            for (_, fields) in variants {
+              for (_, ty) in fields {
+                collect_nominals(ty, &mut nested, 0);
+              }
+            },
+        }
+        queue.extend(nested);
+        self
+          .eq_shapes
+          .insert((decl.module.clone(), decl.name.clone()), shape);
       }
     }
   }
@@ -2737,6 +3697,14 @@ impl<'a> Emitter<'a> {
     );
     let saved_evidence = self.evidence.clone();
     self.evidence = evidence_param;
+    // In test mode a `#[test]` function emits as `$test_<name>`
+    // (ADR-0032); everywhere else it keeps its ordinary name.
+    let is_test_fn = self.test_mode && item.is_test;
+    let fn_js_name = if is_test_fn {
+      format!("$test_{}", item.name)
+    } else {
+      item.js_name()
+    };
     let tco_ctx = if body_contains_await(body) {
       None
     } else {
@@ -2747,7 +3715,7 @@ impl<'a> Emitter<'a> {
         .collect();
       let candidate = TcoCtx {
         source_name: (!item.is_method()).then(|| item.name.clone()),
-        js_name: item.js_name(),
+        js_name: fn_js_name.clone(),
         param_js,
       };
       self.plan_tail_call(&candidate, body, &body.params, &body.statements, body.tail)
@@ -2774,7 +3742,7 @@ impl<'a> Emitter<'a> {
     let function_body = self.function_body_boxed(span, statements);
     let id = oxc_ast::ast::BindingIdentifier::new(
       item_map.name.map_or(span, span_of),
-      self.ident(&item.js_name()),
+      self.ident(&fn_js_name),
       &self.builder,
     );
     let declaration = Declaration::new_function_declaration(
@@ -2791,7 +3759,7 @@ impl<'a> Emitter<'a> {
       Some(function_body),
       &self.builder,
     );
-    if item.is_exported_value(tree) {
+    if item.is_exported_value(tree) || is_test_fn {
       let export = ModuleDeclaration::new_export_declaration(span, declaration, &self.builder);
       Statement::from(export)
     } else {
@@ -6238,6 +7206,10 @@ impl<'a> Emitter<'a> {
           return false;
         }
         self.never_kind_of(*callee).is_none()
+          && !matches!(
+            self.expr_resolved.get(&callee.0),
+            Some(ResolvedExpr::InspectBuiltin)
+          )
           && self.is_pure(body, *callee, depth + 1)
           && args.iter().all(|arg| match arg {
             CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
@@ -6317,6 +7289,320 @@ impl<'a> Emitter<'a> {
     }
   }
 
+  /// The `#[derive(Eq)]` shape of `ty`'s nominal declaration, if any.
+  fn eq_shape_for(&self, ty: &togi_types::Type) -> Option<EqShape> {
+    let togi_types::TypeData::Nominal { decl, .. } = ty.data() else {
+      return None;
+    };
+    self
+      .eq_shapes
+      .get(&(decl.module.clone(), decl.name.clone()))
+      .cloned()
+  }
+
+  /// Rebuilds an [`EqOperand`] path as a fresh JS expression.
+  fn eq_operand_expr(&self, span: Span, operand: &EqOperand) -> Expression<'a> {
+    match operand {
+      EqOperand::Name(name) => self.ident_expr(span, name),
+      EqOperand::Field(base, key) => self.member_expr(span, self.eq_operand_expr(span, base), key),
+      EqOperand::Index(base, index) => Expression::new_computed_member_expression(
+        span,
+        self.eq_operand_expr(span, base),
+        self.lower_number(span, &index.to_string()),
+        false,
+        &self.builder,
+      ),
+      EqOperand::IndexName(base, index) => Expression::new_computed_member_expression(
+        span,
+        self.eq_operand_expr(span, base),
+        self.ident_expr(span, index),
+        false,
+        &self.builder,
+      ),
+    }
+  }
+
+  /// `a === b` for rebuilt operands.
+  fn strict_eq_expr(&self, span: Span, l: &EqOperand, r: &EqOperand) -> Expression<'a> {
+    Expression::new_binary_expression(
+      span,
+      self.eq_operand_expr(span, l),
+      BinaryOperator::StrictEquality,
+      self.eq_operand_expr(span, r),
+      &self.builder,
+    )
+  }
+
+  /// `SameValueZero` equality (`a === b || (a !== a && b !== b)`),
+  /// inline (ADR-0025).
+  fn same_value_zero_expr(&self, span: Span, l: &EqOperand, r: &EqOperand) -> Expression<'a> {
+    let eq = self.strict_eq_expr(span, l, r);
+    let l_nan = Expression::new_binary_expression(
+      span,
+      self.eq_operand_expr(span, l),
+      BinaryOperator::StrictInequality,
+      self.eq_operand_expr(span, l),
+      &self.builder,
+    );
+    let r_nan = Expression::new_binary_expression(
+      span,
+      self.eq_operand_expr(span, r),
+      BinaryOperator::StrictInequality,
+      self.eq_operand_expr(span, r),
+      &self.builder,
+    );
+    let both_nan =
+      Expression::new_logical_expression(span, l_nan, LogicalOperator::And, r_nan, &self.builder);
+    Expression::new_logical_expression(span, eq, LogicalOperator::Or, both_nan, &self.builder)
+  }
+
+  /// The discriminant of an enum operand: the bare string for a
+  /// fieldless variant, `value[tag]` for a variant with data.
+  fn eq_disc_expr(&self, span: Span, operand: &EqOperand, tag: &str) -> Expression<'a> {
+    let is_string = Expression::new_binary_expression(
+      span,
+      Expression::new_unary_expression(
+        span,
+        UnaryOperator::Typeof,
+        self.eq_operand_expr(span, operand),
+        &self.builder,
+      ),
+      BinaryOperator::StrictEquality,
+      Expression::new_string_literal(span, self.alloc("string"), None, &self.builder),
+      &self.builder,
+    );
+    self.conditional_expr(
+      span,
+      is_string,
+      self.eq_operand_expr(span, operand),
+      self.member_expr(span, self.eq_operand_expr(span, operand), tag),
+    )
+  }
+
+  /// Structural equality for `#[derive(Eq)]` values (ADR-0009):
+  /// discriminant tag plus each field recursively, `SameValueZero` on
+  /// numbers. Types without a derived shape fall back to `===`.
+  #[allow(clippy::too_many_lines, reason = "one arm per compared type shape")]
+  fn eq_expr(
+    &mut self,
+    span: Span,
+    ty: &togi_types::Type,
+    l: &EqOperand,
+    r: &EqOperand,
+    depth: usize,
+  ) -> Expression<'a> {
+    use togi_types::TypeData;
+    if depth > 64 {
+      return self.strict_eq_expr(span, l, r);
+    }
+    match ty.data() {
+      TypeData::Int | TypeData::Number => self.same_value_zero_expr(span, l, r),
+      TypeData::Nominal { decl, args, .. } if decl.module == "core" && decl.name == "Option" => {
+        let inner = args
+          .first()
+          .cloned()
+          .unwrap_or_else(togi_types::Type::unknown);
+        let both_none = self.and_all(span, vec![
+          Expression::new_binary_expression(
+            span,
+            self.eq_operand_expr(span, l),
+            BinaryOperator::StrictEquality,
+            self.undefined_expr(span),
+            &self.builder,
+          ),
+          Expression::new_binary_expression(
+            span,
+            self.eq_operand_expr(span, r),
+            BinaryOperator::StrictEquality,
+            self.undefined_expr(span),
+            &self.builder,
+          ),
+        ]);
+        let inner_eq = self.eq_expr(span, &inner, l, r, depth + 1);
+        Expression::new_logical_expression(
+          span,
+          both_none,
+          LogicalOperator::Or,
+          inner_eq,
+          &self.builder,
+        )
+      },
+      TypeData::Nominal { decl, args, .. } if decl.module == "core" && decl.name == "Result" => {
+        let ok_ty = args
+          .first()
+          .cloned()
+          .unwrap_or_else(togi_types::Type::unknown);
+        let err_ty = args
+          .get(1)
+          .cloned()
+          .unwrap_or_else(togi_types::Type::unknown);
+        let ok_eq = Expression::new_binary_expression(
+          span,
+          self.member_expr(span, self.eq_operand_expr(span, l), "ok"),
+          BinaryOperator::StrictEquality,
+          self.member_expr(span, self.eq_operand_expr(span, r), "ok"),
+          &self.builder,
+        );
+        let value_eq = self.eq_expr(
+          span,
+          &ok_ty,
+          &EqOperand::Field(Box::new(l.clone()), "value".to_owned()),
+          &EqOperand::Field(Box::new(r.clone()), "value".to_owned()),
+          depth + 1,
+        );
+        let error_eq = self.eq_expr(
+          span,
+          &err_ty,
+          &EqOperand::Field(Box::new(l.clone()), "error".to_owned()),
+          &EqOperand::Field(Box::new(r.clone()), "error".to_owned()),
+          depth + 1,
+        );
+        let branch = self.conditional_expr(
+          span,
+          self.member_expr(span, self.eq_operand_expr(span, l), "ok"),
+          value_eq,
+          error_eq,
+        );
+        self.and_all(span, vec![ok_eq, branch])
+      },
+      TypeData::Nominal { .. } => {
+        let Some(shape) = self.eq_shape_for(ty) else {
+          return self.strict_eq_expr(span, l, r);
+        };
+        match shape {
+          EqShape::Struct(fields) => {
+            if fields.is_empty() {
+              return Expression::new_boolean_literal(span, true, &self.builder);
+            }
+            let mut parts = Vec::new();
+            for (key, field_ty) in &fields {
+              if key.is_empty() {
+                parts.push(self.eq_expr(span, field_ty, l, r, depth + 1));
+              } else {
+                parts.push(self.eq_expr(
+                  span,
+                  field_ty,
+                  &EqOperand::Field(Box::new(l.clone()), key.clone()),
+                  &EqOperand::Field(Box::new(r.clone()), key.clone()),
+                  depth + 1,
+                ));
+              }
+            }
+            self.and_all(span, parts)
+          },
+          EqShape::Enum { tag, variants } => {
+            if variants.iter().all(|(_, fields)| fields.is_empty()) {
+              return self.strict_eq_expr(span, l, r);
+            }
+            let mut alternate = Expression::new_boolean_literal(span, false, &self.builder);
+            for (variant_name, fields) in variants.iter().rev() {
+              let disc_eq = |emitter: &Self, operand: &EqOperand| {
+                Expression::new_binary_expression(
+                  span,
+                  emitter.eq_disc_expr(span, operand, &tag),
+                  BinaryOperator::StrictEquality,
+                  Expression::new_string_literal(
+                    span,
+                    emitter.alloc(variant_name),
+                    None,
+                    &emitter.builder,
+                  ),
+                  &emitter.builder,
+                )
+              };
+              let condition = self.and_all(span, vec![disc_eq(self, l), disc_eq(self, r)]);
+              let consequent = if fields.is_empty() {
+                Expression::new_boolean_literal(span, true, &self.builder)
+              } else {
+                let mut parts = Vec::new();
+                for (key, field_ty) in fields {
+                  parts.push(self.eq_expr(
+                    span,
+                    field_ty,
+                    &EqOperand::Field(Box::new(l.clone()), key.clone()),
+                    &EqOperand::Field(Box::new(r.clone()), key.clone()),
+                    depth + 1,
+                  ));
+                }
+                self.and_all(span, parts)
+              };
+              alternate = self.conditional_expr(span, condition, consequent, alternate);
+            }
+            alternate
+          },
+        }
+      },
+      TypeData::Array(elem) => {
+        let elem = (**elem).clone();
+        let length_eq = Expression::new_binary_expression(
+          span,
+          self.member_expr(span, self.eq_operand_expr(span, l), "length"),
+          BinaryOperator::StrictEquality,
+          self.member_expr(span, self.eq_operand_expr(span, r), "length"),
+          &self.builder,
+        );
+        let elem_name = self.fresh_temp();
+        let index_name = self.fresh_temp();
+        let body = self.eq_expr(
+          span,
+          &elem,
+          &EqOperand::Name(elem_name.clone()),
+          &EqOperand::IndexName(Box::new(r.clone()), index_name.clone()),
+          depth + 1,
+        );
+        let formal = self.formal_params(&[elem_name, index_name], &[], span);
+        let arrow = Expression::new_arrow_function_expression(
+          span,
+          false,
+          None,
+          formal,
+          None,
+          ArrowFunctionBody::from(body),
+          &self.builder,
+        );
+        let every = self.call_expr(
+          span,
+          self.member_expr(span, self.eq_operand_expr(span, l), "every"),
+          vec![arrow],
+        );
+        self.and_all(span, vec![length_eq, every])
+      },
+      TypeData::Tuple(elems) => {
+        if elems.is_empty() {
+          return Expression::new_boolean_literal(span, true, &self.builder);
+        }
+        let mut parts = Vec::new();
+        for (index, elem_ty) in elems.iter().enumerate() {
+          parts.push(self.eq_expr(
+            span,
+            elem_ty,
+            &EqOperand::Index(Box::new(l.clone()), index),
+            &EqOperand::Index(Box::new(r.clone()), index),
+            depth + 1,
+          ));
+        }
+        self.and_all(span, parts)
+      },
+      TypeData::Record { fields, .. } => {
+        if fields.is_empty() {
+          return Expression::new_boolean_literal(span, true, &self.builder);
+        }
+        let mut parts = Vec::new();
+        for (name, field_ty) in fields {
+          parts.push(self.eq_expr(
+            span,
+            field_ty,
+            &EqOperand::Field(Box::new(l.clone()), name.clone()),
+            &EqOperand::Field(Box::new(r.clone()), name.clone()),
+            depth + 1,
+          ));
+        }
+        self.and_all(span, parts)
+      },
+      _ => self.strict_eq_expr(span, l, r),
+    }
+  }
+
   fn lower_equality(
     &mut self,
     id: ExprId,
@@ -6361,6 +7647,18 @@ impl<'a> Emitter<'a> {
     };
     let l = prepare(self, left);
     let r = prepare(self, right);
+    // `#[derive(Eq)]` structural equality (ADR-0009): discriminant
+    // and fields compared recursively, numbers SameValueZero.
+    if let Some(ty) = self.expr_types.get(&left.0).cloned()
+      && self.eq_shape_for(&ty).is_some()
+    {
+      let equality = self.eq_expr(span, &ty, &EqOperand::Name(l), &EqOperand::Name(r), 0);
+      return if negated {
+        Expression::new_unary_expression(span, UnaryOperator::LogicalNot, equality, &self.builder)
+      } else {
+        equality
+      };
+    }
     let eq = Expression::new_binary_expression(
       span,
       self.ident_expr(span, &l),
@@ -10120,6 +11418,151 @@ impl<'a> Emitter<'a> {
     Some(lowered)
   }
 
+  /// Emits an `inspect(value, expected)` call (ADR-0032) into
+  /// `sink` as a conditional throw; returns whether `callee` was
+  /// the built-in.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "formatting plus the conditional throw, in one place"
+  )]
+  fn emit_inspect_call(
+    &mut self,
+    span: Span,
+    callee: ExprId,
+    args: &[CallArg],
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> bool {
+    if !matches!(
+      self.expr_resolved.get(&callee.0),
+      Some(ResolvedExpr::InspectBuiltin)
+    ) {
+      return false;
+    }
+    let mut positional = args.iter().filter_map(|arg| match arg {
+      CallArg::Positional(value) => Some(*value),
+      _ => None,
+    });
+    let value_id = positional.next();
+    let expected_id = positional.next();
+    if let (Some(value_id), Some(expected_id)) = (value_id, expected_id) {
+      let value_temp = self.fresh_temp();
+      let value_expr = self.lower_expr(body, map, value_id, sink);
+      sink.push(self.variable_statement(
+        span,
+        VariableDeclarationKind::Const,
+        &value_temp,
+        Some(value_expr),
+      ));
+      let expected_temp = self.fresh_temp();
+      let expected_expr = self.lower_expr(body, map, expected_id, sink);
+      sink.push(self.variable_statement(
+        span,
+        VariableDeclarationKind::Const,
+        &expected_temp,
+        Some(expected_expr),
+      ));
+      let typeof_value = Expression::new_unary_expression(
+        span,
+        UnaryOperator::Typeof,
+        self.ident_expr(span, &value_temp),
+        &self.builder,
+      );
+      let is_object = Expression::new_binary_expression(
+        span,
+        typeof_value,
+        BinaryOperator::StrictEquality,
+        Expression::new_string_literal(span, self.alloc("object"), None, &self.builder),
+        &self.builder,
+      );
+      let not_null = Expression::new_binary_expression(
+        span,
+        self.ident_expr(span, &value_temp),
+        BinaryOperator::StrictInequality,
+        Expression::new_null_literal(span, &self.builder),
+        &self.builder,
+      );
+      let formatted = self.conditional_expr(
+        span,
+        Expression::new_logical_expression(
+          span,
+          is_object,
+          LogicalOperator::And,
+          not_null,
+          &self.builder,
+        ),
+        self.call_expr(
+          span,
+          self.member_expr(span, self.ident_expr(span, "JSON"), "stringify"),
+          vec![self.ident_expr(span, &value_temp)],
+        ),
+        self.call_expr(span, self.ident_expr(span, "String"), vec![
+          self.ident_expr(span, &value_temp),
+        ]),
+      );
+      let actual_temp = self.fresh_temp();
+      sink.push(self.variable_statement(
+        span,
+        VariableDeclarationKind::Const,
+        &actual_temp,
+        Some(formatted),
+      ));
+      let differs = Expression::new_binary_expression(
+        span,
+        self.ident_expr(span, &actual_temp),
+        BinaryOperator::StrictInequality,
+        self.ident_expr(span, &expected_temp),
+        &self.builder,
+      );
+      let message = Expression::new_binary_expression(
+        span,
+        Expression::new_binary_expression(
+          span,
+          Expression::new_string_literal(
+            span,
+            self.alloc("inspect failed: expected "),
+            None,
+            &self.builder,
+          ),
+          BinaryOperator::Addition,
+          self.ident_expr(span, &expected_temp),
+          &self.builder,
+        ),
+        BinaryOperator::Addition,
+        Expression::new_binary_expression(
+          span,
+          Expression::new_string_literal(span, self.alloc(", got "), None, &self.builder),
+          BinaryOperator::Addition,
+          self.ident_expr(span, &actual_temp),
+          &self.builder,
+        ),
+        &self.builder,
+      );
+      let mut arguments = ArenaVec::new_in(&self.builder);
+      arguments.push(Argument::from(message));
+      let error = Expression::new_new_expression(
+        span,
+        self.ident_expr(span, "Error"),
+        None,
+        arguments,
+        &self.builder,
+      );
+      sink.push(Statement::new_if_statement(
+        span,
+        differs,
+        self.block_statement(span, vec![Statement::new_throw_statement(
+          span,
+          error,
+          &self.builder,
+        )]),
+        None,
+        &self.builder,
+      ));
+    }
+    true
+  }
+
   fn lower_call_or_construct(
     &mut self,
     id: ExprId,
@@ -10152,7 +11595,11 @@ impl<'a> Emitter<'a> {
       sink.push(self.throw_statement(span, kind, argument));
       return self.undefined_expr(span);
     }
-    // `Map::new(…)` / `Set::new(…)`: construct the native collection
+    // `inspect(value, expected)` (ADR-0032).
+    if self.emit_inspect_call(span, callee, args, body, map, sink) {
+      return self.undefined_expr(span);
+    }
+    // `Map::new(…)` / `Set::new(…)` construct the native collection
     // directly (when a user-defined `Map::new` exists, resolution
     // classified it as a method instead and it never reaches here).
     if let Some(ResolvedExpr::BuiltinNew(name)) = self.expr_resolved.get(&callee.0).cloned() {
@@ -10263,6 +11710,12 @@ impl<'a> Emitter<'a> {
     }
     if let Some(kind) = self.never_kind_of(id) {
       sink.push(self.throw_statement(span, kind, None));
+      return self.undefined_expr(span);
+    }
+    if matches!(
+      self.expr_resolved.get(&id.0),
+      Some(ResolvedExpr::InspectBuiltin)
+    ) {
       return self.undefined_expr(span);
     }
     if self.ctor_of_expr(id).is_none()
@@ -10453,6 +11906,13 @@ impl<'a> Emitter<'a> {
         // A qualified operation (`Log::log`): the handler function
         // in the evidence object.
         Some(ResolvedExpr::Operation(target)) => self.operation_expr(span, id, &target),
+        // A derived associated function (`User::encode`): the
+        // synthesized `Type$encode` function (ADR-0009).
+        Some(ResolvedExpr::Derived(target)) =>
+          self.method_fn_expr(span, &target.js_name(), &target.module),
+        // The `inspect` built-in as a value: no callable form is
+        // emitted (it is a statement-like assertion, ADR-0032).
+        Some(ResolvedExpr::InspectBuiltin) => self.undefined_expr(span),
         // `Map::new` / `Set::new` as a value: `() => new Map()`.
         Some(ResolvedExpr::BuiltinNew(name)) => {
           let new_expr = Expression::new_new_expression(

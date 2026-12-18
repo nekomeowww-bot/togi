@@ -194,6 +194,27 @@ pub struct FnItem {
   /// Generic parameter names (`<T, E>`), which bind in the type namespace
   /// for this item's signature and body.
   pub generic_params: Vec<String>,
+  /// Whether declared `#[test]` (ADR-0032): a test function, omitted
+  /// from normal emission and emitted by `togi test`.
+  pub is_test: bool,
+}
+
+/// The built-in derives a `#[derive(...)]` attribute requested
+/// (ADR-0009): a fixed set, no user-defined derives.
+#[allow(
+  clippy::struct_excessive_bools,
+  reason = "four independent derive traits, one flag each"
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct DeriveFlags {
+  /// `Eq`: structural `==`/`!=`.
+  pub eq: bool,
+  /// `Inspect`: `Type::inspect(value) -> String`.
+  pub inspect: bool,
+  /// `Decode`: `Type::decode(raw) -> Result<Type, String>`.
+  pub decode: bool,
+  /// `Encode`: `Type::encode(value) -> Unknown`.
+  pub encode: bool,
 }
 
 impl FnItem {
@@ -376,6 +397,8 @@ pub struct StructItem {
   pub generic_params: Vec<String>,
   /// Fields, in declaration order; a bare field type (newtype) has no name.
   pub fields: Vec<TypeField>,
+  /// The `#[derive(...)]` traits requested on this struct.
+  pub derives: DeriveFlags,
 }
 
 /// An `enum` declaration.
@@ -394,6 +417,8 @@ pub struct EnumItem {
   pub tag: String,
   /// Variants, in declaration order.
   pub variants: Vec<EnumVariant>,
+  /// The `#[derive(...)]` traits requested on this enum.
+  pub derives: DeriveFlags,
 }
 
 /// One enum variant.
@@ -1632,6 +1657,66 @@ pub enum ResolvedExpr {
     /// The resolved operation.
     OperationTarget,
   ),
+  /// The expression names a derived associated function
+  /// (`Type::encode(…)`, `Type::decode(…)`, `Type::inspect(…)`):
+  /// synthesized by the compiler from the type's `#[derive(...)]`
+  /// (ADR-0009), emitted as `Type$encode` etc.
+  Derived(
+    /// The resolved derived function.
+    DerivedTarget,
+  ),
+  /// The built-in `inspect(value, expected)` test assertion
+  /// (ADR-0032): `inspect<T>(value: T, expected: String) -> ()`.
+  InspectBuiltin,
+}
+
+/// Which derived associated function a [`DerivedTarget`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DerivedKind {
+  /// `Type::encode(value: Type) -> Unknown`.
+  Encode,
+  /// `Type::decode(raw: Unknown) -> Result<Type, String>`.
+  Decode,
+  /// `Type::inspect(value: Type) -> String`.
+  Inspect,
+}
+
+impl DerivedKind {
+  /// The associated function name as written (`encode`, …).
+  #[must_use]
+  pub const fn name(self) -> &'static str {
+    match self {
+      Self::Encode => "encode",
+      Self::Decode => "decode",
+      Self::Inspect => "inspect",
+    }
+  }
+}
+
+/// A derived associated function resolved on a declared type
+/// (ADR-0009): no `fn` item declares it; codegen and `.d.ts` emission
+/// synthesize `Type$name` from the type declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DerivedTarget {
+  /// The declaring type's declared name.
+  pub type_name: String,
+  /// Which derived function this is.
+  pub kind: DerivedKind,
+  /// The declaring module's package-relative path.
+  pub module: String,
+  /// The type item's index in its declaring module.
+  pub item: u32,
+  /// Whether a caller in another module may use it (its type is
+  /// exported).
+  pub exported: bool,
+}
+
+impl DerivedTarget {
+  /// The JavaScript name (`Type$encode`).
+  #[must_use]
+  pub fn js_name(&self) -> String {
+    format!("{}${}", self.type_name, self.kind.name())
+  }
 }
 
 /// An effect operation an expression resolves to (ADR-0016),

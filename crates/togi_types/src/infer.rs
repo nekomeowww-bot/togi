@@ -4396,6 +4396,23 @@ impl<'a> Checker<'a> {
     if let Some(ResolvedExpr::Number(_)) = self.resolved_exprs.get(&id) {
       return (Type::number(), false);
     }
+    // A derived associated function used as a value
+    // (`User::encode` handed to a higher-order function).
+    if let Some(ResolvedExpr::Derived(target)) = self.resolved_exprs.get(&id).cloned()
+      && !matches!(expr, Expr::Call { .. })
+    {
+      let ty = self.derived_fn_type(&target, id);
+      return (ty, false);
+    }
+    // The `inspect` built-in used as a value.
+    if matches!(
+      self.resolved_exprs.get(&id),
+      Some(ResolvedExpr::InspectBuiltin)
+    ) && !matches!(expr, Expr::Call { .. })
+    {
+      let ty = Type::function(vec![self.fresh(), Type::string()], Type::unit());
+      return (ty, false);
+    }
     // `Map::new` / `Set::new` as a value: a nullary constructor of
     // the native collection, its type arguments still to be pinned.
     if let Some(ResolvedExpr::BuiltinNew(name)) = self.resolved_exprs.get(&id).cloned()
@@ -5755,6 +5772,17 @@ impl<'a> Checker<'a> {
     if let Some(ResolvedExpr::Method(target)) = self.resolved_exprs.get(&callee).cloned() {
       return self.apply_method_path(call_id, callee, &target, arg_refs, type_args);
     }
+    // A derived associated function (`User::encode(…)`, ADR-0009).
+    if let Some(ResolvedExpr::Derived(target)) = self.resolved_exprs.get(&callee).cloned() {
+      return self.apply_derived(call_id, callee, &target, arg_refs);
+    }
+    // The `inspect(value, expected)` built-in (ADR-0032).
+    if matches!(
+      self.resolved_exprs.get(&callee),
+      Some(ResolvedExpr::InspectBuiltin)
+    ) {
+      return self.apply_inspect(call_id, callee, arg_refs);
+    }
     // The built-in associated constructors (`Map::new()` /
     // `Set::new()`, ADR-0024's native collections).
     if let Some(ResolvedExpr::BuiltinNew(name)) = self.resolved_exprs.get(&callee).cloned() {
@@ -6379,6 +6407,97 @@ impl<'a> Checker<'a> {
 
   /// Applies a qualified call (`Type::name(…)`) to the method
   /// resolution classified the callee path as.
+  /// The nominal type of the declaration `module`/`name`, with its
+  /// generic parameters as rigid params (for derived signatures).
+  fn nominal_of_decl(&self, module: &str, name: &str) -> Type {
+    let mut args = Vec::new();
+    if let Some(file) = togi_db::package_file(self.db, self.package, module.to_owned()) {
+      let tree = togi_hir::module_item_tree(self.db, file);
+      let owner = format!("{module}#{name}");
+      for item in &tree.items {
+        let generics = match item {
+          togi_hir::Item::Struct(item) if item.name == name => Some(&item.generic_params),
+          togi_hir::Item::Enum(item) if item.name == name => Some(&item.generic_params),
+          _ => None,
+        };
+        if let Some(generics) = generics {
+          for (index, generic) in generics.iter().enumerate() {
+            args.push(Type::param(
+              owner.clone(),
+              u32::try_from(index).unwrap_or(u32::MAX),
+              generic.clone(),
+            ));
+          }
+          break;
+        }
+      }
+    }
+    Type::nominal(DeclKey::new(module.to_owned(), name.to_owned()), args)
+  }
+
+  /// Whether the declaration `decl` derives `Eq` (ADR-0009).
+  fn nominal_derives_eq(&self, decl: &DeclKey) -> bool {
+    let Some(file) = togi_db::package_file(self.db, self.package, decl.module.clone()) else {
+      return false;
+    };
+    let tree = togi_hir::module_item_tree(self.db, file);
+    tree.items.iter().any(|item| match item {
+      togi_hir::Item::Struct(item) => item.name == decl.name && item.derives.eq,
+      togi_hir::Item::Enum(item) => item.name == decl.name && item.derives.eq,
+      _ => false,
+    })
+  }
+
+  /// The function type of a derived associated function (ADR-0009):
+  /// `encode: fn(Type) -> Unknown`, `decode: fn(Unknown) ->
+  /// Result<Type, String>`, `inspect: fn(Type) -> String`, all pure.
+  /// A cross-module use of an unexported type's derived function is
+  /// `togi/no-method`, like an unexported method.
+  fn derived_fn_type(&mut self, target: &togi_hir::DerivedTarget, at: ExprId) -> Type {
+    let origin = togi_db::package_file(self.db, self.package, target.module.clone());
+    if origin.is_some_and(|file| file != self.file) && !target.exported {
+      self.issues.push(TypeIssue::new(
+        NO_METHOD_CODE,
+        format!(
+          "`{}` has no derived `{}`",
+          target.type_name,
+          target.kind.name()
+        ),
+        IssueAt::Expr(at),
+      ));
+      return Type::function(vec![Type::unknown()], Type::extern_());
+    }
+    let nominal = self.nominal_of_decl(&target.module, &target.type_name);
+    match target.kind {
+      togi_hir::DerivedKind::Encode => Type::function(vec![nominal], Type::unknown()),
+      togi_hir::DerivedKind::Decode =>
+        Type::function(vec![Type::unknown()], Type::result(nominal, Type::string())),
+      togi_hir::DerivedKind::Inspect => Type::function(vec![nominal], Type::string()),
+    }
+  }
+
+  /// Applies a derived associated-function call (`Type::encode(…)`).
+  fn apply_derived(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    target: &togi_hir::DerivedTarget,
+    arg_refs: &[ArgRef],
+  ) -> Type {
+    let target = target.clone();
+    let fn_ty = self.derived_fn_type(&target, callee);
+    self.expr_types.insert(callee, fn_ty.clone());
+    self.apply_function(call_id, callee, &fn_ty, arg_refs, None)
+  }
+
+  /// Applies an `inspect(value, expected)` call (ADR-0032):
+  /// `inspect<T>(value: T, expected: String) -> ()`, pure.
+  fn apply_inspect(&mut self, call_id: ExprId, callee: ExprId, arg_refs: &[ArgRef]) -> Type {
+    let fn_ty = Type::function(vec![self.fresh(), Type::string()], Type::unit());
+    self.expr_types.insert(callee, fn_ty.clone());
+    self.apply_function(call_id, callee, &fn_ty, arg_refs, None)
+  }
+
   fn apply_method_path(
     &mut self,
     call_id: ExprId,
@@ -7832,6 +7951,20 @@ impl<'a> Checker<'a> {
       return;
     }
     if left_pruned == right_pruned {
+      // A user nominal type compares structurally only with
+      // `#[derive(Eq)]` (ADR-0009); without it `==` would be
+      // reference equality, which togi does not offer. Core
+      // `Option`/`Result` keep their existing `==`.
+      if let TypeData::Nominal { decl, name, .. } = left_pruned.data()
+        && decl.module != "core"
+        && !self.nominal_derives_eq(decl)
+      {
+        self.issues.push(TypeIssue::new(
+          TYPE_MISMATCH_CODE,
+          format!("`==` on `{name}` requires `#[derive(Eq)]` on its declaration"),
+          IssueAt::Expr(right_id),
+        ));
+      }
       return;
     }
     if Self::literal_kind(&left_pruned).is_some() || Self::literal_kind(&right_pruned).is_some() {
@@ -9992,6 +10125,72 @@ mod tests {
     );
     assert!(diagnostics[0].contains("String"), "{diagnostics:?}");
     assert!(diagnostics[0].contains("Int"), "{diagnostics:?}");
+  }
+
+  #[test]
+  fn derive_eq_allows_equality_and_structural_compare() {
+    // `#[derive(Eq)]` admits `==` on the type (ADR-0009).
+    let diagnostics = check(
+      "#[derive(Eq)]\nstruct User { id: Int, name: String }\n\
+       fn same(a: User, b: User) -> Bool = a == b\n",
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    // Without the derive, `==` on a nominal type is an error.
+    let diagnostics = check(
+      "struct User { id: Int, name: String }\n\
+       fn same(a: User, b: User) -> Bool = a == b\n",
+    );
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("requires `#[derive(Eq)]`")),
+      "{diagnostics:?}"
+    );
+  }
+
+  #[test]
+  fn derive_encode_decode_inspect_signatures() {
+    // `encode: fn(Type) -> Unknown`, `decode: fn(Unknown) ->
+    // Result<Type, String>`, `inspect: fn(Type) -> String` (pure).
+    let diagnostics = check(
+      "#[derive(Eq, Inspect, Decode, Encode)]\nstruct User { id: Int, name: String }\n\
+       fn roundTrip(u: User) -> String with Js {\n\
+         let raw: Unknown = User::encode(u)\n\
+         let text: String = User::inspect(u)\n\
+         match User::decode(raw) {\n\
+           Ok(decoded) => text\n\
+           Err(error) => error\n\
+         }\n\
+       }\n",
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    // A derived function its type does not derive is no method.
+    let diagnostics =
+      check("struct User { id: Int }\nfn f(u: User) -> Unknown = User::encode(u)\n");
+    assert!(
+      diagnostics.iter().any(|d| d.contains("paths with ::")),
+      "{diagnostics:?}"
+    );
+    // An unknown derive name is a diagnostic of its own.
+    let diagnostics = check("#[derive(Frobnicate)]\nstruct User { id: Int }\n");
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/unknown-derive")),
+      "{diagnostics:?}"
+    );
+  }
+
+  #[test]
+  fn inspect_builtin_takes_any_value_and_a_string() {
+    let diagnostics = check("#[test]\nfn t() {\n  inspect(42, '42')\n  inspect('x', 'x')\n}\n");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    // The expected string must be a String.
+    let diagnostics = check("#[test]\nfn t() {\n  inspect(42, 42)\n}\n");
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+      "{diagnostics:?}"
+    );
   }
 
   #[test]

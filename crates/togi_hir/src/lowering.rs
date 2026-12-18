@@ -1064,11 +1064,16 @@ fn lower_fn_header(
       _ => None,
     }
   });
+  let mut is_test = false;
   if let Some(attributes) = decl.attributes() {
-    diagnostics.push(Diagnostic::unsupported(
-      "not supported yet: attributes",
-      attributes.range(),
-    ));
+    let parsed = parse_attributes(&attributes, false, false, true, diagnostics);
+    is_test = parsed.is_test;
+    if parsed.others {
+      diagnostics.push(Diagnostic::unsupported(
+        "not supported yet: attributes",
+        attributes.range(),
+      ));
+    }
   }
   if let Some(effects) = decl.effects() {
     map.effects = Some(effects.range());
@@ -1108,6 +1113,7 @@ fn lower_fn_header(
     return_type: signature.return_type,
     effects: signature.effects,
     generic_params: signature.generic_params,
+    is_test,
   })
 }
 
@@ -1119,11 +1125,16 @@ fn lower_struct_header(
   map: &mut ItemSourceMap,
 ) -> Item {
   map.name = decl.name().ok().map(|name| name_range(&name));
+  let mut derives = crate::DeriveFlags::default();
   if let Some(attributes) = decl.attributes() {
-    diagnostics.push(Diagnostic::unsupported(
-      "not supported yet: attributes",
-      attributes.range(),
-    ));
+    let parsed = parse_attributes(&attributes, false, true, false, diagnostics);
+    derives = parsed.derives;
+    if parsed.others {
+      diagnostics.push(Diagnostic::unsupported(
+        "not supported yet: attributes",
+        attributes.range(),
+      ));
+    }
   }
   let Ok(name_node) = decl.name() else {
     return Item::Unsupported(UnsupportedItem {
@@ -1141,6 +1152,7 @@ fn lower_struct_header(
     exported: decl.export_token().is_some(),
     generic_params,
     fields,
+    derives,
   })
 }
 
@@ -1152,18 +1164,21 @@ fn lower_enum_header(
   map: &mut ItemSourceMap,
 ) -> Item {
   map.name = decl.name().ok().map(|name| name_range(&name));
-  // `#[tag('kind')]` (ADR-0020) is supported on enums; every other
-  // attribute keeps the unsupported diagnostic.
+  // `#[tag('kind')]` (ADR-0020) and `#[derive(...)]` (ADR-0009) are
+  // supported on enums; every other attribute keeps the unsupported
+  // diagnostic.
   let mut tag = "type".to_owned();
+  let mut derives = crate::DeriveFlags::default();
   if let Some(attributes) = decl.attributes() {
-    let (found, others) = extract_tag(&attributes);
-    if others {
+    let parsed = parse_attributes(&attributes, true, true, false, diagnostics);
+    derives = parsed.derives;
+    if parsed.others {
       diagnostics.push(Diagnostic::unsupported(
         "not supported yet: attributes",
         attributes.range(),
       ));
     }
-    if let Some((value, range)) = found {
+    if let Some((value, range)) = parsed.tag {
       tag = value;
       map.tag = Some(range);
     }
@@ -1208,6 +1223,7 @@ fn lower_enum_header(
     generic_params,
     tag,
     variants,
+    derives,
   })
 }
 
@@ -1891,41 +1907,96 @@ fn decode_jsx_entity(text: &str) -> Option<(String, usize)> {
   Some((ch.to_string(), semi + 1))
 }
 
-/// Extracts a `#[tag('…')]` attribute (ADR-0020) from an enum's
-/// attributes: the tag value with its string token's range, and whether
-/// any other attribute was present (those stay unsupported).
-fn extract_tag(attributes: &TogiAttributes) -> (Option<(String, TextRange)>, bool) {
-  let mut found = None;
-  let mut others = false;
+/// What attribute lowering recognized on one item.
+struct ParsedAttributes {
+  derives: crate::DeriveFlags,
+  is_test: bool,
+  tag: Option<(String, TextRange)>,
+  /// Whether any attribute was present that this position does not
+  /// recognize (those keep the `not supported yet: attributes`
+  /// diagnostic).
+  others: bool,
+}
+
+/// Parses an item's attributes (ADR-0009, ADR-0020, ADR-0032),
+/// recognizing only what the flags allow: `#[derive(Eq, Inspect,
+/// Decode, Encode)]` on `struct`/`enum`, `#[tag('…')]` on `enum`, and
+/// `#[test]` on `fn`. An unknown derive name is its own diagnostic;
+/// every other unrecognized attribute reports through `others`.
+fn parse_attributes(
+  attributes: &TogiAttributes,
+  allow_tag: bool,
+  allow_derive: bool,
+  allow_test: bool,
+  diagnostics: &mut Vec<Diagnostic>,
+) -> ParsedAttributes {
+  let mut parsed = ParsedAttributes {
+    derives: crate::DeriveFlags::default(),
+    is_test: false,
+    tag: None,
+    others: false,
+  };
   let list = attributes.items();
   for attribute in &list {
-    let attribute = attribute;
     let name = attribute
       .name()
       .ok()
       .map_or_else(String::new, |name| name_text(&name));
-    if name != "tag" {
-      others = true;
-      continue;
-    }
-    if let Some(arguments) = attribute.arguments() {
-      let items = arguments.items();
-      for argument in &items {
-        if let Ok(AnyTogiAttributeArgument::AnyTogiExpression(
-          AnyTogiExpression::TogiStringLiteralExpression(literal),
-        )) = argument
-          && let Ok(token) = literal.value()
-        {
-          found = Some((decode_string_literal(token.text_trimmed()), literal.range()));
-          break;
+    match name.as_str() {
+      "derive" if allow_derive =>
+        if let Some(arguments) = attribute.arguments() {
+          let items = arguments.items();
+          for argument in (&items).into_iter().flatten() {
+            let text = argument
+              .syntax()
+              .text_trimmed()
+              .to_string()
+              .trim()
+              .to_owned();
+            match text.as_str() {
+              "Eq" => parsed.derives.eq = true,
+              "Inspect" => parsed.derives.inspect = true,
+              "Decode" => parsed.derives.decode = true,
+              "Encode" => parsed.derives.encode = true,
+              _ => diagnostics.push(Diagnostic::new(
+                "togi/unknown-derive",
+                format!("unknown derive `{text}`: expected Eq, Inspect, Decode or Encode"),
+                argument.syntax().text_trimmed_range(),
+              )),
+            }
+          }
+        } else {
+          parsed.others = true;
+        },
+      "test" if allow_test && attribute.arguments().is_none() => {
+        parsed.is_test = true;
+      },
+      "tag" if allow_tag => {
+        let mut found = false;
+        if let Some(arguments) = attribute.arguments() {
+          let items = arguments.items();
+          for argument in &items {
+            if let Ok(AnyTogiAttributeArgument::AnyTogiExpression(
+              AnyTogiExpression::TogiStringLiteralExpression(literal),
+            )) = argument
+              && let Ok(token) = literal.value()
+            {
+              parsed.tag = Some((decode_string_literal(token.text_trimmed()), literal.range()));
+              found = true;
+              break;
+            }
+          }
         }
-      }
-    }
-    if found.is_none() {
-      others = true;
+        if !found {
+          parsed.others = true;
+        }
+      },
+      _ => {
+        parsed.others = true;
+      },
     }
   }
-  (found, others)
+  parsed
 }
 
 /// Accumulates one type arena plus its parallel ranges and diagnostics.

@@ -469,8 +469,56 @@ impl Ctx<'_> {
     blocks
   }
 
+  /// Declarations for a type's derived functions (ADR-0009):
+  /// `Type$encode` / `Type$decode` / `Type$inspect` for each trait
+  /// the type derives.
+  fn derived_blocks(
+    &self,
+    name: &str,
+    generic_params: &[String],
+    derives: togi_hir::DeriveFlags,
+  ) -> Vec<String> {
+    let owner = format!("{}#{name}", self.module);
+    let args: Vec<Type> = generic_params
+      .iter()
+      .enumerate()
+      .map(|(index, generic)| {
+        Type::param(
+          owner.clone(),
+          u32::try_from(index).unwrap_or(u32::MAX),
+          generic.clone(),
+        )
+      })
+      .collect();
+    let nominal = Type::nominal(DeclKey::new(self.module.clone(), name.to_owned()), args);
+    let generics = generics_str(generic_params);
+    let nominal_text = self.ty(&nominal, false);
+    let mut blocks = Vec::new();
+    if derives.encode {
+      blocks.push(format!(
+        "export function {name}$encode{generics}(value: {nominal_text}): unknown;"
+      ));
+    }
+    if derives.decode {
+      let result = self.ty(&Type::result(nominal, Type::string()), false);
+      blocks.push(format!(
+        "export function {name}$decode{generics}(raw: unknown): {result};"
+      ));
+    }
+    if derives.inspect {
+      blocks.push(format!(
+        "export function {name}$inspect{generics}(value: {nominal_text}): string;"
+      ));
+    }
+    blocks
+  }
+
   /// Renders an exported `fn` (plain name, or `Type$name` for a method).
   fn fn_blocks(&self, item: &togi_hir::FnItem) -> Vec<String> {
+    // `#[test]` functions are omitted from declarations (ADR-0032).
+    if item.is_test {
+      return Vec::new();
+    }
     let exported = item.is_exported_value(self.tree)
       || self.is_listed(&item.js_name())
       || self.is_listed(&item.name);
@@ -569,6 +617,7 @@ impl Ctx<'_> {
       }
     };
     let mut blocks = vec![decl];
+    blocks.extend(self.derived_blocks(&item.name, &item.generic_params, item.derives));
     if let Some(alias) = self.listed_alias(&item.name)
       && alias != item.name
     {
@@ -609,6 +658,7 @@ impl Ctx<'_> {
       members.join(" | ")
     };
     let mut blocks = vec![format!("export type {}{generics} = {body};", item.name)];
+    blocks.extend(self.derived_blocks(&item.name, &item.generic_params, item.derives));
     if let Some(alias) = self.listed_alias(&item.name)
       && alias != item.name
     {

@@ -1559,6 +1559,50 @@ fn find_method_target(
   None
 }
 
+/// The derived associated function `method` on the type `declared` in
+/// `origin_file`, if the type's `#[derive(...)]` requests it
+/// (ADR-0009): no `fn` item declares it.
+fn find_derived_target(
+  db: &dyn Db,
+  origin_file: SourceFile,
+  declared: &str,
+  method: &str,
+) -> Option<crate::DerivedTarget> {
+  let kind = match method {
+    "encode" => crate::DerivedKind::Encode,
+    "decode" => crate::DerivedKind::Decode,
+    "inspect" => crate::DerivedKind::Inspect,
+    _ => return None,
+  };
+  let tree = module_item_tree(db, origin_file);
+  for item in &tree.items {
+    let (name, exported, derives) = match item {
+      Item::Struct(item) => (&item.name, item.exported, item.derives),
+      Item::Enum(item) => (&item.name, item.exported, item.derives),
+      _ => continue,
+    };
+    if name != declared {
+      continue;
+    }
+    let requested = match kind {
+      crate::DerivedKind::Encode => derives.encode,
+      crate::DerivedKind::Decode => derives.decode,
+      crate::DerivedKind::Inspect => derives.inspect,
+    };
+    if !requested {
+      return None;
+    }
+    return Some(crate::DerivedTarget {
+      type_name: declared.to_owned(),
+      kind,
+      module: origin_file.path(db).to_owned(),
+      item: u32::try_from(item.id().index()).unwrap_or(u32::MAX),
+      exported,
+    });
+  }
+  None
+}
+
 /// An enum declaration's constructor data, independent of the owning
 /// tree's type arena (field types never matter to resolution).
 #[derive(Debug, Clone)]
@@ -2553,6 +2597,12 @@ impl Resolver<'_> {
       self.record_expr(id, ResolvedExpr::Never(kind));
       return;
     }
+    // The built-in `inspect(value, expected)` assertion (ADR-0032),
+    // resolved like `panic` unless a binding above shadowed it.
+    if name == "inspect" {
+      self.record_expr(id, ResolvedExpr::InspectBuiltin);
+      return;
+    }
     // An effect operation (ADR-0016): a bare name provided by effects
     // in scope. Two effects providing it make the bare call ambiguous
     // (qualify it as `Effect::op`); the first candidate is recorded
@@ -2605,11 +2655,28 @@ impl Resolver<'_> {
   /// declares `Type` (ADR-0005): resolution classifies the path
   /// here; visibility and typing are the type checker's.
   fn method_target(&self, segments: &[String]) -> Option<crate::MethodTarget> {
+    let (origin_file, declared) = self.path_type_origin(segments)?;
+    let method = segments.last()?;
+    find_method_target(self.db, origin_file, &declared, method)
+  }
+
+  /// The derived associated function a `Type::name` path denotes, when
+  /// the type derives that function (ADR-0009).
+  fn derived_target(&self, segments: &[String]) -> Option<crate::DerivedTarget> {
+    let (origin_file, declared) = self.path_type_origin(segments)?;
+    let method = segments.last()?;
+    find_derived_target(self.db, origin_file, &declared, method)
+  }
+
+  /// The `(declaring module, declared name)` a two- or three-segment
+  /// qualified path's type part denotes, for method and derived
+  /// classification.
+  fn path_type_origin(&self, segments: &[String]) -> Option<(SourceFile, String)> {
     let first = segments.first()?;
     if self.lookup_lexical(first).is_some() {
       return None;
     }
-    let (origin_file, declared) = match segments {
+    Some(match segments {
       [ty, _method] => {
         if self.value_shadowed(ty) {
           return None;
@@ -2636,9 +2703,7 @@ impl Resolver<'_> {
         export_origin(self.db, self.package, module, ty, &mut BTreeSet::new())?
       },
       _ => return None,
-    };
-    let method = segments.last()?;
-    find_method_target(self.db, origin_file, &declared, method)
+    })
   }
 
   /// The effect operation a qualified path denotes (`Log::log`, or
@@ -2679,6 +2744,8 @@ impl Resolver<'_> {
       self.record_expr(id, ResolvedExpr::Operation(target));
     } else if let Some(target) = self.method_target(segments) {
       self.record_expr(id, ResolvedExpr::Method(target));
+    } else if let Some(target) = self.derived_target(segments) {
+      self.record_expr(id, ResolvedExpr::Derived(target));
     } else if segments.len() == 2
       && segments[1] == "new"
       && (segments[0] == "Map" || segments[0] == "Set")

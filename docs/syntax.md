@@ -1346,9 +1346,15 @@ An attribute is `#[...]` before an item. A named attribute
 argument uses `:`, like a record field: `reason: 'demo'`. Rust
 writes `=`; togi rejects it and suggests `:`.
 
-Only one attribute builds today: `#[tag('kind')]` on an enum,
-which picks the tag field name. Every other attribute parses but
-does not build yet. Verification contracts are attributes too,
+Three attributes build today: `#[tag('kind')]` on an enum, which
+picks the tag field name; `#[derive(Eq, Inspect, Decode, Encode)]`
+on a `struct` or `enum`, which synthesizes `Type::encode`,
+`Type::decode` and `Type::inspect` (`Type$encode` and friends in
+JavaScript, declared in the `.d.ts` for an exported type) and
+structural `==`/`!=` for `Eq`; and `#[test]` on a function, which
+marks a test: `togi build` omits it, and `togi test <path>` runs it
+(with the built-in `inspect(value, 'expected')` assertion). Every
+other attribute parses but does not build yet. Verification contracts are attributes too,
 not keywords: `#[requires(...)]` and `#[ensures(...)]` on
 functions (with optional clause names, as in
 `#[requires(valid: index < xs.length)]` and
@@ -1604,7 +1610,7 @@ Apply the fix and the code parses.
 | `number`, `string` (types) | `Number`, `String` |
 | `Int[]` | `Array<Int>` |
 | `String?` | `Option<String>` |
-| `@test` | `#[test]` (parses, does not build yet) |
+| `@test` | `#[test]` (run it with `togi test <path>`) |
 | `{ ...base, b: 3 }` written in Rust as `{ ..base }` | `{ ...base, b: 3 }` |
 | `Ok(v) => { value: v }` | `Ok(v) => ({ value: v })` |
 | a record that holds statements | extract a local `fn`, or use a block body / closure: `(() => { ... })()` |
@@ -1666,11 +1672,11 @@ the form (usually with a diagnostic that shows the togi form).
 | `.d.ts` output (TypeScript declaration files, ADR-0001) | Compiles — `togi build` writes `<stem>.d.ts` alongside each `.js` (and `.js.map`), for a single file and for a package; a failed build removes the stale `.d.ts` too. Types map as `Number`/`Int` → `number`, `Option<T>` → `T \| undefined`, `Result<T, E>` → `{ readonly ok: true; readonly value: T } \| { readonly ok: false; readonly error: E }`, a one-field `struct` → a branded type, an `enum` → a discriminated union, `Async` → `Promise<…>`, handled effects → a trailing `handlers` parameter; `Extern` becomes `unknown` (never `any`) |
 | Postfix `.try`, `.await`, and `?` inside a function; chains such as `fetch(...).await.try?` | Compiles |
 | Relative imports with `.tg` / `.tgx` / `.js` (in a package), package imports (`'react'`, `'node:fs/promises'`), namespace/default/side-effect imports, `export` declarations, `export default`, re-exports in a package | Compiles |
-| `#[tag('kind')]` on an enum; `unsafe { ... }` and `as` inside it; `//`, `/* ... */`, `/** ... */` comments | Compiles |
+| `#[tag('kind')]` on an enum; `#[derive(Eq, Inspect, Decode, Encode)]` on a `struct`/`enum` (derived `Type::encode`/`Type::decode`/`Type::inspect` emitted as `Type$encode` etc. and declared in the `.d.ts` for an exported type; `Eq` gives structural `==`/`!=`); `#[test]` on a `fn` plus the `inspect(value, expected)` built-in and the `togi test <path>` runner (prints `ok <name>` / `FAIL <name>: <error>` and `<passed> passed, <failed> failed`, exits 1 on any failure; `togi build` omits test functions); `unsafe { ... }` and `as` inside it; `//`, `/* ... */`, `/** ... */` comments | Compiles |
 | Methods (`fn Type::name(self)`) and associated functions (`fn Type::new(…)`) on `struct`/`enum` types, dot calls, qualified calls and method values | Compiles — a method is emitted as a module-level `Type$name` function (the methods of an exported type are exported under that name); a method must be declared in the module that declares its type, and only on a `struct`/`enum` (see Methods) |
 | Effect declarations, effect aliases, effect rows (`with Async + Log`), effect rows in function types, inference (private functions; exported functions must declare), native `Async`/`Js`, the `.await` rules, `handle` | Compiles — `fn` operations and `handle` emit by evidence passing (a trailing `$h` handlers object keyed by effect name; a closure handed to JavaScript keeps the handlers in scope where it was created); `ctl` operations report `togi/unsupported` when performed or handled |
 | JSX in `.tgx` files (in `.tg` files it does not parse): elements, self-closing elements, fragments (`<>…</>`), attributes (string, `{expr}`, shorthand boolean, `{...spread}`), `{expr}` and text children (standard JSX whitespace collapsing), intrinsic tags (`div`) and component tags (`Badge`, `UI.Card`); `key` is passed as the third argument; components return the built-in `Jsx` type | Compiles — each element emits a standard automatic-runtime call (`_jsx` / `_jsxs` / `_Fragment` imported from `'react/jsx-runtime'`, only the helpers used; no custom runtime), and `.d.ts` renders `Jsx` as `unknown` so declarations stay valid without React types |
-| Attributes other than `#[tag(...)]`: `#[derive(...)]`, `#[allow(...)]`, `#[extern(...)]`, `#[test]` | Parses only |
+| Attributes other than `#[tag(...)]`, `#[derive(...)]` and `#[test]`: `#[allow(...)]`, `#[extern(...)]` | Parses only |
 | Refinement types (`Int where 0 <= self`), contracts as attributes (`#[requires(...)]`, `#[ensures(...)]`, `#[total]`) | Parses only |
 | Turbofish type arguments (`id::<Int>(3)`) on functions and on methods of user types | Compiles |
 | Named arguments for ordinary functions | Parses only |

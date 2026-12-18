@@ -1,0 +1,197 @@
+//! `togi test <path>` (ADR-0032): compiles `#[test]` functions in
+//! test mode, runs them on node, prints `ok`/`FAIL` per test plus a
+//! summary, and exits 1 when any test fails or compilation fails.
+
+use std::{
+  env,
+  fs,
+  path::{Path, PathBuf},
+  process::Command,
+};
+
+fn bin() -> PathBuf {
+  PathBuf::from(env!("CARGO_BIN_EXE_togi"))
+}
+
+fn root(name: &str) -> PathBuf {
+  let dir = env::temp_dir().join(format!("togi-cli-test-{name}-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).unwrap();
+  dir
+}
+
+fn write(root: &Path, rel: &str, text: &str) {
+  let path = root.join(rel);
+  fs::create_dir_all(path.parent().unwrap()).unwrap();
+  fs::write(path, text).unwrap();
+}
+
+fn has_node() -> bool {
+  Command::new("node")
+    .arg("--version")
+    .output()
+    .is_ok_and(|output| output.status.success())
+}
+
+fn run_togi_test(dir: &Path, target: &Path) -> (i32, String, String) {
+  let output = Command::new(bin())
+    .current_dir(dir)
+    .arg("test")
+    .arg(target)
+    .output()
+    .unwrap();
+  (
+    output.status.code().unwrap_or(-1),
+    String::from_utf8_lossy(&output.stdout).into_owned(),
+    String::from_utf8_lossy(&output.stderr).into_owned(),
+  )
+}
+
+fn run_togi(dir: &Path, args: &[&str]) -> (i32, String, String) {
+  let output = Command::new(bin())
+    .current_dir(dir)
+    .args(args)
+    .output()
+    .unwrap();
+  (
+    output.status.code().unwrap_or(-1),
+    String::from_utf8_lossy(&output.stdout).into_owned(),
+    String::from_utf8_lossy(&output.stderr).into_owned(),
+  )
+}
+
+const PASSING: &str = "\
+#[derive(Eq, Inspect, Decode, Encode)]
+export struct User { id: Int, name: String }
+
+#[test]
+fn userIdRoundTrips() {
+  let user = User { id: 7, name: 'Ada' }
+  inspect(user.id, '7')
+}
+
+#[test]
+fn userEncodeDecodeRoundTrips() {
+  let user = User { id: 7, name: 'Ada' }
+  let decoded = User::decode(User::encode(user))
+  inspect(decoded.map(_.name.length).unwrapOr(0), '3')
+}
+";
+
+#[test]
+fn test_runs_passing_tests_and_exits_0() {
+  if !has_node() {
+    eprintln!("skipping togi test execution test: no node on PATH");
+    return;
+  }
+  let dir = root("pass");
+  write(&dir, "main.tg", PASSING);
+
+  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "passing tests must exit 0, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok userIdRoundTrips"), "{stdout}");
+  assert!(stdout.contains("ok userEncodeDecodeRoundTrips"), "{stdout}");
+  assert!(stdout.contains("2 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_failing_inspect_exits_1() {
+  if !has_node() {
+    eprintln!("skipping togi test execution test: no node on PATH");
+    return;
+  }
+  let dir = root("fail");
+  write(
+    &dir,
+    "main.tg",
+    "#[test]\nfn wrongExpectation() {\n  inspect(42, '43')\n}\n\n\
+     #[test]\nfn stillRuns() {\n  inspect('a', 'a')\n}\n",
+  );
+
+  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 1,
+    "a failing test must exit 1, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("FAIL wrongExpectation:"), "{stdout}");
+  assert!(stdout.contains("ok stillRuns"), "{stdout}");
+  assert!(stdout.contains("1 passed, 1 failed"), "{stdout}");
+}
+
+#[test]
+fn test_exits_1_on_compile_error_without_running_node() {
+  let dir = root("err");
+  write(
+    &dir,
+    "main.tg",
+    "#[test]\nfn broken() {\n  inspect(nope, 'x')\n}\n",
+  );
+
+  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  assert_eq!(status, 1, "a compile error must exit 1, stderr: {stderr}");
+  assert!(
+    stderr.contains("togi/unresolved-name"),
+    "stderr must name the error, got:\n{stderr}"
+  );
+  assert!(
+    !stdout.contains("passed"),
+    "node must not run on a compile error, got stdout:\n{stdout}"
+  );
+}
+
+#[test]
+fn build_omits_tests_and_declares_derived_functions() {
+  let dir = root("build");
+  write(&dir, "main.tg", PASSING);
+
+  let (status, _stdout, stderr) = run_togi(&dir, &["build", dir.join("main.tg").to_str().unwrap()]);
+  assert_eq!(status, 0, "build must succeed, stderr: {stderr}");
+  let js = fs::read_to_string(dir.join("main.js")).unwrap();
+  assert!(
+    js.contains("function User$encode(value)")
+      && js.contains("function User$decode(raw)")
+      && js.contains("function User$inspect(value)"),
+    "derived functions missing from build:\n{js}"
+  );
+  assert!(
+    !js.contains("$test_") && !js.contains("userIdRoundTrips"),
+    "test functions must be omitted from build:\n{js}"
+  );
+  let dts = fs::read_to_string(dir.join("main.d.ts")).unwrap();
+  for needle in ["User$encode", "User$decode", "User$inspect"] {
+    assert!(dts.contains(needle), "missing {needle} in .d.ts:\n{dts}");
+  }
+  assert!(
+    !dts.contains("userIdRoundTrips"),
+    "test functions must be omitted from .d.ts:\n{dts}"
+  );
+}
+
+/// Smoke check against the usability-loop fixture, when present
+/// (`.scratch/` is local-only and gitignored, so this skips instead
+/// of failing on a checkout without it).
+#[test]
+fn test_fixture_if_present() {
+  if !has_node() {
+    eprintln!("skipping togi test fixture test: no node on PATH");
+    return;
+  }
+  let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+  let candidates = [
+    env::var_os("TOGI_TEST_FIXTURE").map(PathBuf::from),
+    Some(
+      manifest_dir.join("../../.scratch/loops/usability-gaps/fixtures/10_derive_and_test/main.tg"),
+    ),
+  ];
+  let Some(fixture) = candidates.into_iter().flatten().find(|path| path.is_file()) else {
+    eprintln!("skipping togi test fixture test: fixture not present");
+    return;
+  };
+  let parent = fixture.parent().unwrap_or(&fixture).to_path_buf();
+  let (status, stdout, stderr) = run_togi_test(&parent, &fixture);
+  assert_eq!(status, 0, "fixture tests failed: {stdout}\n{stderr}");
+  assert!(stdout.contains("3 passed, 0 failed"), "{stdout}");
+}

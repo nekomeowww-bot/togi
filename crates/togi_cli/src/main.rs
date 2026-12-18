@@ -2,6 +2,7 @@
 
 use std::{
   collections::BTreeSet,
+  fmt::Write as _,
   fs,
   path::{Component, Path, PathBuf},
   process::{Command as ProcessCommand, ExitCode},
@@ -64,6 +65,15 @@ enum Command {
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     args: Vec<String>,
   },
+  /// Run the `#[test]` functions of a `.tg`/`.tgx` file (or a package
+  /// directory: every file under `src/`) compiled in test mode with
+  /// `node`. Prints `ok <name>` / `FAIL <name>: <error>` per test and
+  /// a `<passed> passed, <failed> failed` summary; exits 1 when any
+  /// test fails or any compile diagnostic exists.
+  Test {
+    /// The `.tg`/`.tgx` file, or the package directory, to test.
+    path: PathBuf,
+  },
 }
 
 fn main() -> ExitCode {
@@ -72,6 +82,7 @@ fn main() -> ExitCode {
     Command::Build { path, out_dir } => build(&path, out_dir.as_deref()),
     Command::Check { path, types } => check(&path, types),
     Command::Run { file, args } => run_file(&file, &args),
+    Command::Test { path } => test_command(&path),
   }
 }
 
@@ -722,6 +733,7 @@ fn run_file(file: &Path, args: &[String]) -> ExitCode {
     &sorted_ids,
     &entry_rel,
     temp.path(),
+    false,
   ) {
     Ok(entry_js) => entry_js,
     Err(code) => return code,
@@ -763,6 +775,7 @@ fn emit_package_to_temp(
   file_ids: &[togi_db::SourceFile],
   entry_rel: &str,
   temp: &Path,
+  test_mode: bool,
 ) -> Result<PathBuf, ExitCode> {
   let mut entry_js = temp.join(Path::new(entry_rel).with_extension("js"));
   for (disk, file_id) in files.iter().zip(file_ids) {
@@ -777,7 +790,11 @@ fn emit_package_to_temp(
       );
       return Err(ExitCode::from(2));
     }
-    let emitted = togi_codegen::emit_js(db, package, *file_id);
+    let emitted = if test_mode {
+      togi_codegen::emit_js_test(db, package, *file_id)
+    } else {
+      togi_codegen::emit_js(db, package, *file_id)
+    };
     let Some(code) = emitted.code else {
       eprintln!(
         "error: internal error: emission produced no code for {}",
@@ -795,6 +812,171 @@ fn emit_package_to_temp(
     }
   }
   Ok(entry_js)
+}
+
+fn test_command(path: &Path) -> ExitCode {
+  if path.is_dir() {
+    let src = path.join("src");
+    if !src.is_dir() {
+      eprintln!("error: {} has no src/ directory to test", path.display());
+      return ExitCode::from(2);
+    }
+    let files = match collect_disk_files(&src) {
+      Ok(files) => files,
+      Err((path, error)) => {
+        eprintln!("error: cannot read {}: {error}", path.display());
+        return ExitCode::from(2);
+      },
+    };
+    if files.is_empty() {
+      eprintln!("error: no .tg/.tgx files under {}", src.display());
+      return ExitCode::from(2);
+    }
+    let db = togi_db::Database::default();
+    let file_ids: Vec<togi_db::SourceFile> = files
+      .iter()
+      .map(|file| togi_db::SourceFile::new(&db, file.rel.clone(), file.text.clone(), file.kind))
+      .collect();
+    run_tests(&db, &files, &file_ids)
+  } else {
+    let Some(file_kind) = path
+      .extension()
+      .and_then(|it| it.to_str())
+      .and_then(FileKind::from_extension)
+    else {
+      eprintln!("error: {} is not a .tg or .tgx file", path.display());
+      return ExitCode::from(2);
+    };
+    let source = match fs::read_to_string(path) {
+      Ok(source) => source,
+      Err(error) => {
+        eprintln!("error: cannot read {}: {error}", path.display());
+        return ExitCode::from(2);
+      },
+    };
+    let entry_abs = absolute_normalized(path);
+    let entry_dir = entry_abs
+      .parent()
+      .map_or_else(|| PathBuf::from("/"), Path::to_path_buf);
+    let entry_rel = path
+      .file_name()
+      .and_then(|name| name.to_str())
+      .unwrap_or("main.tg")
+      .to_owned();
+    let db = togi_db::Database::default();
+    let (disk_files, file_ids) =
+      match discover_single_package(&db, &entry_rel, &entry_abs, &entry_dir, source, file_kind) {
+        Ok(found) => found,
+        Err(code) => return code,
+      };
+    let mut order: Vec<usize> = (0 .. disk_files.len()).collect();
+    order.sort_by(|a, b| disk_files[*a].rel.cmp(&disk_files[*b].rel).then(a.cmp(b)));
+    let sorted_files: Vec<DiskFile> = order
+      .iter()
+      .map(|i| DiskFile {
+        rel: disk_files[*i].rel.clone(),
+        text: disk_files[*i].text.clone(),
+        kind: disk_files[*i].kind,
+      })
+      .collect();
+    let sorted_ids: Vec<togi_db::SourceFile> = order.iter().map(|i| file_ids[*i]).collect();
+    run_tests(&db, &sorted_files, &sorted_ids)
+  }
+}
+
+/// Compiles `files` in test mode into a temp directory and runs every
+/// exported `$test_<name>` with `node` (ADR-0032): prints
+/// `ok <name>` / `FAIL <name>: <error>` per test and a final
+/// `<passed> passed, <failed> failed` summary. Diagnostics exit 1
+/// without invoking `node`; the exit code is the runner's (0 when all
+/// pass, 1 when any fail).
+fn run_tests(
+  db: &togi_db::Database,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+) -> ExitCode {
+  let package = togi_db::Package::new(db, String::new(), file_ids.to_vec());
+  if report_diagnostics(db, package, files, file_ids)
+    || report_effect_diagnostics(db, package, files, file_ids)
+  {
+    return ExitCode::FAILURE;
+  }
+  let temp = match TempDir::new() {
+    Ok(temp) => temp,
+    Err(error) => {
+      eprintln!("error: cannot create temporary directory: {error}");
+      return ExitCode::from(2);
+    },
+  };
+  let package_json = temp.path().join("package.json");
+  if let Err(error) = write_output(&package_json, "{ \"type\": \"module\" }\n") {
+    eprintln!("error: cannot write {}: {error}", package_json.display());
+    return ExitCode::from(2);
+  }
+  // The entry argument is unused for the runner; every emitted module
+  // is imported by it.
+  let entry_rel = files.first().map_or("main.tg", |file| file.rel.as_str());
+  if let Err(code) =
+    emit_package_to_temp(db, package, files, file_ids, entry_rel, temp.path(), true)
+  {
+    return code;
+  }
+  let mut imports = String::new();
+  for disk in files {
+    let js_rel = Path::new(&disk.rel).with_extension("js");
+    let _ = writeln!(
+      imports,
+      "  await import('./{}'),",
+      js_rel.to_string_lossy().replace('\\', "/")
+    );
+  }
+  let runner = format!(
+    "const modules = [\n{imports}];\n\
+     let passed = 0;\n\
+     let failed = 0;\n\
+     for (const mod of modules) {{\n\
+       for (const [name, fn] of Object.entries(mod)) {{\n\
+         if (!name.startsWith('$test_') || typeof fn !== 'function') {{\n\
+           continue;\n\
+         }}\n\
+         const testName = name.slice('$test_'.length);\n\
+         try {{\n\
+           await fn();\n\
+           console.log(`ok ${{testName}}`);\n\
+           passed += 1;\n\
+         }} catch (error) {{\n\
+           failed += 1;\n\
+           const message = error && error.message ? error.message : String(error);\n\
+           console.log(`FAIL ${{testName}}: ${{message}}`);\n\
+         }}\n\
+       }}\n\
+     }}\n\
+     console.log(`${{passed}} passed, ${{failed}} failed`);\n\
+     process.exit(failed === 0 ? 0 : 1);\n"
+  );
+  let runner_path = temp.path().join("run-tests.mjs");
+  if let Err(error) = write_output(&runner_path, &runner) {
+    eprintln!("error: cannot write {}: {error}", runner_path.display());
+    return ExitCode::from(2);
+  }
+  match ProcessCommand::new("node").arg(&runner_path).status() {
+    Ok(status) => match status.code() {
+      Some(code) if (0 ..= 255).contains(&code) =>
+        ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)),
+      Some(code) => {
+        eprintln!("error: node exited with code {code}");
+        ExitCode::FAILURE
+      },
+      None => {
+        eprintln!("error: node was terminated by a signal");
+        ExitCode::FAILURE
+      },
+    },
+    Err(error) => {
+      eprintln!("error: cannot run node: {error}");
+      ExitCode::from(2)
+    },
+  }
 }
 
 fn parse_file(file: &PathBuf) -> ExitCode {
