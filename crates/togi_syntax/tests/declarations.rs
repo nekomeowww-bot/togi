@@ -3,13 +3,14 @@
 
 use biome_rowan::{AstNodeList, AstSeparatedList};
 use togi_syntax::{
-  AnyTogiContractClause,
+  AnyTogiAttributeArgument,
   AnyTogiEffectTerm,
   AnyTogiItem,
   AnyTogiType,
   FileKind,
   TextRange,
   TextSize,
+  TogiAttribute,
   TogiEffect,
   TogiImportDeclaration,
   TogiImportSpecifier,
@@ -19,6 +20,35 @@ use togi_syntax::{
 
 fn name_text(name: &TogiName) -> String {
   name.to_string().trim().to_owned()
+}
+
+/// The sole named (`name: value`) argument of an attribute, as texts.
+fn named_argument(attribute: &TogiAttribute) -> (String, String) {
+  let arguments: Vec<_> = attribute
+    .arguments()
+    .expect("attribute arguments")
+    .items()
+    .iter()
+    .collect();
+  assert_eq!(arguments.len(), 1);
+  let Ok(AnyTogiAttributeArgument::TogiAttributeAssignment(assignment)) = &arguments[0] else {
+    panic!("expected a named argument, got {:?}", arguments[0]);
+  };
+  (
+    assignment
+      .name()
+      .expect("the argument name")
+      .value_token()
+      .expect("the name token")
+      .text_trimmed()
+      .to_owned(),
+    assignment
+      .value()
+      .expect("the argument value")
+      .to_string()
+      .trim()
+      .to_owned(),
+  )
 }
 
 fn default_name(declaration: &TogiImportDeclaration) -> String {
@@ -69,9 +99,10 @@ fn effect_names(effect: &TogiEffect) -> String {
 fn doc_comments_attributes_and_signature_are_typed() {
   let source = "/** Adds. */\n\
                 #[derive(Eq)]\n\
+                #[requires(valid: 0 <= x)]\n\
+                #[ensures(hit: result >= x)]\n\
+                #[total]\n\
                 export fn Shape::area<T, e>(self, x: Int) -> Int with Async + Js\n\
-                requires 0 <= x\n\
-                ensures result >= x\n\
                 = x\n";
   let parse = parse(source, FileKind::Tg);
   assert!(!parse.has_errors(), "{:?}", parse.diagnostics());
@@ -91,15 +122,31 @@ fn doc_comments_attributes_and_signature_are_typed() {
     .items()
     .iter()
     .collect();
-  assert_eq!(attributes.len(), 1);
-  assert_eq!(
-    attributes[0]
-      .name()
-      .expect("the attribute name")
-      .value_token()
-      .expect("the name token")
-      .text_trimmed(),
-    "derive"
+  assert_eq!(attributes.len(), 4);
+  let attribute_names: Vec<_> = attributes
+    .iter()
+    .map(|attribute| {
+      attribute
+        .name()
+        .expect("the attribute name")
+        .value_token()
+        .expect("the name token")
+        .text_trimmed()
+        .to_owned()
+    })
+    .collect();
+  assert_eq!(attribute_names, ["derive", "requires", "ensures", "total"]);
+  // `#[requires(valid: …)]` / `#[ensures(hit: …)]` carry named arguments,
+  // and the ensures value mentions `result` (ADR-0009, ADR-0029).
+  assert_eq!(named_argument(&attributes[1]).0, "valid");
+  assert_eq!(named_argument(&attributes[2]).0, "hit");
+  assert!(
+    named_argument(&attributes[2]).1.contains("result"),
+    "ensures mentions `result`"
+  );
+  assert!(
+    attributes[3].arguments().is_none(),
+    "`#[total]` takes no arguments"
   );
 
   assert!(function.export_token().is_some(), "export is present");
@@ -140,27 +187,6 @@ fn doc_comments_attributes_and_signature_are_typed() {
     &mut names,
   );
   assert_eq!(names, ["Async", "Js"]);
-
-  let clauses: Vec<_> = function
-    .contracts()
-    .expect("contracts")
-    .items()
-    .iter()
-    .collect();
-  assert!(matches!(clauses.as_slice(), [
-    AnyTogiContractClause::TogiRequiresClause(_),
-    AnyTogiContractClause::TogiEnsuresClause(_),
-  ]));
-  let ensures = clauses[1].as_togi_ensures_clause().expect("ensures");
-  assert!(
-    ensures
-      .expression()
-      .expect("the ensures expression")
-      .to_string()
-      .contains("result"),
-    "ensures mentions `result`: {}",
-    ensures.expression().expect("the ensures expression")
-  );
 }
 
 #[test]
@@ -362,5 +388,30 @@ fn effect_row_comma_is_a_diagnostic_with_a_plus_fix() {
     !plus_parse.has_errors(),
     "a `+` row must parse cleanly: {:?}",
     plus_parse.diagnostics()
+  );
+}
+
+#[test]
+fn removed_keywords_are_ordinary_identifiers_and_contracts_are_attributes() {
+  // `do`, `requires` and `ensures` are no longer keywords (ADR-0008,
+  // ADR-0029): they bind and read as ordinary names.
+  let source = "let do = 1\nlet requires = 2\nlet ensures = 3\n\
+                fn f(do, requires, ensures) = do + requires + ensures\n";
+  let parsed = parse(source, FileKind::Tg);
+  assert!(
+    !parsed.has_errors(),
+    "`do`/`requires`/`ensures` as identifiers must parse cleanly: {:?}",
+    parsed.diagnostics()
+  );
+  // Contracts use `#[...]` attributes under the existing syntax.
+  let source = "#[requires(valid: index < xs.length)]\n\
+                #[ensures(hit: result == Some(index))]\n\
+                #[total]\n\
+                fn find(xs: Array<Int>, index: Int) = index\n";
+  let parsed = parse(source, FileKind::Tg);
+  assert!(
+    !parsed.has_errors(),
+    "contract attributes must parse cleanly: {:?}",
+    parsed.diagnostics()
   );
 }

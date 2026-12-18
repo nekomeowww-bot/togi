@@ -51,8 +51,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_return_type_colon.tg
               0: IDENT@24..28 "Int" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@28..35
+      9: TOGI_EXPRESSION_BODY@28..35
         0: EQ@28..30 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@30..35
           0: TOGI_PATH_EXPRESSION@30..32

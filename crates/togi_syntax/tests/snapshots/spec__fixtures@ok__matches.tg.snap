@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/matches.tg
         2: R_PAREN@148..150 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@150..248
+      9: TOGI_EXPRESSION_BODY@150..248
         0: EQ@150..152 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@152..248
           0: MATCH_KW@152..158 "match" [] [Whitespace(" ")]
@@ -111,8 +110,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/matches.tg
         2: R_PAREN@263..265 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@265..388
+      9: TOGI_EXPRESSION_BODY@265..388
         0: EQ@265..267 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@267..388
           0: MATCH_KW@267..273 "match" [] [Whitespace(" ")]
@@ -231,8 +229,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/matches.tg
         2: R_PAREN@468..470 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@470..554
+      9: TOGI_EXPRESSION_BODY@470..554
         0: EQ@470..472 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@472..554
           0: MATCH_KW@472..478 "match" [] [Whitespace(" ")]
@@ -313,8 +310,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/matches.tg
         2: R_PAREN@627..629 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@629..709
+      9: TOGI_EXPRESSION_BODY@629..709
         0: EQ@629..631 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@631..709
           0: MATCH_KW@631..637 "match" [] [Whitespace(" ")]
@@ -380,8 +376,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/matches.tg
         2: R_PAREN@799..801 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@801..897
+      9: TOGI_BLOCK_EXPRESSION@801..897
         0: L_CURLY@801..802 "{" [] []
         1: TOGI_STATEMENT_LIST@802..895
           0: TOGI_LET_STATEMENT@802..888
@@ -471,8 +466,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/matches.tg
         2: R_PAREN@1057..1059 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@1059..1189
+      9: TOGI_BLOCK_EXPRESSION@1059..1189
         0: L_CURLY@1059..1060 "{" [] []
         1: TOGI_STATEMENT_LIST@1060..1187
           0: TOGI_EXPRESSION_STATEMENT@1060..1187
@@ -594,8 +588,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/matches.tg
         2: R_PAREN@1273..1275 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@1275..1345
+      9: TOGI_EXPRESSION_BODY@1275..1345
         0: EQ@1275..1277 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@1277..1345
           0: MATCH_KW@1277..1283 "match" [] [Whitespace(" ")]
@@ -687,8 +680,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/matches.tg
         2: R_PAREN@1361..1363 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@1363..1447
+      9: TOGI_EXPRESSION_BODY@1363..1447
         0: EQ@1363..1365 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@1365..1447
           0: MATCH_KW@1365..1371 "match" [] [Whitespace(" ")]
@@ -762,8 +754,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/matches.tg
         2: R_PAREN@1545..1547 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@1547..1667
+      9: TOGI_EXPRESSION_BODY@1547..1667
         0: EQ@1547..1549 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@1549..1667
           0: MATCH_KW@1549..1555 "match" [] [Whitespace(" ")]

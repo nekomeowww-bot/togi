@@ -1084,12 +1084,6 @@ fn lower_fn_header(
     },
     |ret| ret.range(),
   ));
-  if let Some(contracts) = decl.contracts() {
-    diagnostics.push(Diagnostic::unsupported(
-      "not supported yet: contracts (requires/ensures)",
-      contracts.range(),
-    ));
-  }
   let Some(name_node) = decl.name().ok() else {
     return Item::Unsupported(UnsupportedItem {
       id,
@@ -3045,7 +3039,6 @@ impl BodyBuilder {
       AnyTogiExpression::TogiIfExpression(if_expr) => self.lower_if(if_expr, range),
       AnyTogiExpression::TogiPipeExpression(pipe) => self.lower_pipe(pipe, range),
       AnyTogiExpression::TogiRangeExpression(_)
-      | AnyTogiExpression::TogiDoExpression(_)
       | AnyTogiExpression::TogiSpreadExpression(_)
       | AnyTogiExpression::TogiCastExpression(_) => self.lower_special_expr(expr, range),
       AnyTogiExpression::TogiNewExpression(new_expr) => {
@@ -3101,7 +3094,7 @@ impl BodyBuilder {
   }
 
   /// Ranges (unsupported as values, lowered for `for` iterables elsewhere),
-  /// `do` blocks (their block), spreads and `as` casts in `unsafe` (the value
+  /// spreads and `as` casts in `unsafe` (the value
   /// itself, ADR-0004/0008).
   fn lower_special_expr(&mut self, expr: &AnyTogiExpression, range: TextRange) -> ExprId {
     match expr {
@@ -3123,10 +3116,6 @@ impl BodyBuilder {
           },
           range,
         )
-      },
-      AnyTogiExpression::TogiDoExpression(do_expr) => match do_expr.body().ok() {
-        Some(block) => self.lower_block_expr(&block),
-        None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
       },
       AnyTogiExpression::TogiSpreadExpression(spread) => {
         let argument = self.lower_required_expr(spread.argument().ok(), range);
@@ -3362,7 +3351,7 @@ impl BodyBuilder {
   }
 
   fn lower_closure(&mut self, closure: &TogiClosureExpression, range: TextRange) -> ExprId {
-    // An arrow closure declares no return type, effect row or contracts
+    // An arrow closure declares no return type or effect row
     // (ADR-0008): its type is inferred, so `return_type` stays `None`.
     let (mut params, param_ranges) = match closure.parameters() {
       Ok(AnyTogiClosureParameters::TogiParameters(parameters)) =>
@@ -3981,7 +3970,6 @@ const fn expr_label(expr: &AnyTogiExpression) -> &'static str {
     | AnyTogiExpression::TogiTemplateExpression(_)
     | AnyTogiExpression::TogiTupleExpression(_)
     | AnyTogiExpression::TogiCastExpression(_)
-    | AnyTogiExpression::TogiDoExpression(_)
     | AnyTogiExpression::TogiSpreadExpression(_)
     | AnyTogiExpression::TogiUnaryExpression(_)
     | AnyTogiExpression::TogiBreakExpression(_)

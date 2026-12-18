@@ -33,8 +33,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_default_optional_paramet
         2: R_PAREN@10..14 " 2)" [Skipped("=")] []
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@14..18
+      9: TOGI_EXPRESSION_BODY@14..18
         0: EQ@14..16 " =" [] []
         1: TOGI_PATH_EXPRESSION@16..18
           0: TOGI_PATH_SEGMENT_LIST@16..18
@@ -67,8 +66,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_default_optional_paramet
         2: R_PAREN@31..32 ")" [] []
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@32..36
+      9: TOGI_EXPRESSION_BODY@32..36
         0: EQ@32..34 " =" [] []
         1: TOGI_NUMBER_LITERAL_EXPRESSION@34..36
           0: TOGI_NUMBER_LITERAL@34..36 " 1" [] []

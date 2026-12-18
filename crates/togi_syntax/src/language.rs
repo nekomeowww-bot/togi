@@ -109,13 +109,10 @@ impl TogiSyntaxKind {
         | Self::AWAIT_KW
         | Self::TRY_KW
         | Self::WHERE_KW
-        | Self::REQUIRES_KW
-        | Self::ENSURES_KW
         | Self::PUB_KW
         | Self::CLASS_KW
         | Self::IMPL_KW
         | Self::AS_KW
-        | Self::DO_KW
     )
   }
 }

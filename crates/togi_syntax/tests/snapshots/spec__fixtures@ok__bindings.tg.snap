@@ -33,8 +33,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/bindings.tg
         2: R_PAREN@93..95 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@95..268
+      9: TOGI_BLOCK_EXPRESSION@95..268
         0: L_CURLY@95..96 "{" [] []
         1: TOGI_STATEMENT_LIST@96..266
           0: TOGI_LET_STATEMENT@96..112
@@ -203,8 +202,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/bindings.tg
         2: R_PAREN@344..346 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@346..439
+      9: TOGI_BLOCK_EXPRESSION@346..439
         0: L_CURLY@346..347 "{" [] []
         1: TOGI_STATEMENT_LIST@347..437
           0: TOGI_LET_STATEMENT@347..399

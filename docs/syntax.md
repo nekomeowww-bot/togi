@@ -130,7 +130,7 @@ One plain parameter needs no parentheses. A `{` right after `=>`
 starts a block body, like a match arm, so a record body is written
 `x => ({ ... })`. The body extends as far as possible, pipes
 included, and a newline right after `=>` continues the line.
-Closures declare no return type, effect row, or contracts; their
+Closures declare no return type or effect row; their
 types are inferred from the body and from where they are used.
 
 ```togi build
@@ -418,7 +418,7 @@ console.log(JSON.stringify(moved))
 console.log(JSON.stringify(p))
 ```
 
-## Braces and `do`
+## Braces
 
 Braces mean different things in different positions:
 
@@ -427,24 +427,31 @@ Braces mean different things in different positions:
 | after `=` or in an expression, `{ ... }` | a record |
 | as a function body, loop body, or `if` body, `{ ... }` | a block |
 | right after `=>` (a `match` arm or an arrow closure body), `{ ... }` | a block |
-| after the keyword `do`, `do { ... }` | a block used as an expression |
 
-A record after `=>` must be wrapped in parentheses, as in JS arrow
-functions that return an object. A block used as a value in any
-other expression position is written with `do`. The value of a
-`do` block, like any block, is its last expression. Postfix
-operators (see below) can apply to a whole `do` block.
+In expression position `{ ... }` always starts a record; there is
+no bare block expression and no `do { ... }` keyword. A record
+after `=>` must be wrapped in parentheses, as in JS arrow
+functions that return an object. When a multi-statement
+computation needs its own scope or a postfix operator such as
+`.try`, extract a local `fn` or use `(() => { ... })()`; a record
+that holds statements is an error. `do`, `requires`, and
+`ensures` are ordinary identifiers, not keywords.
 
 ```togi build
 fn box() = { x: 1 }
 fn three() { 42 }
-let total = do {
+fn total() {
   let price = 10
   price + 2
 }
+let wrapped = (() => {
+  let price = 10
+  price + 2
+})().try
 console.log(JSON.stringify(box()))
 console.log(three())
-console.log(total)
+console.log(total())
+console.log(JSON.stringify(wrapped))
 ```
 
 ```togi build
@@ -1228,7 +1235,14 @@ writes `=`; togi rejects it and suggests `:`.
 
 Only one attribute builds today: `#[tag('kind')]` on an enum,
 which picks the tag field name. Every other attribute parses but
-does not build yet.
+does not build yet. Verification contracts are attributes too,
+not keywords: `#[requires(...)]` and `#[ensures(...)]` on
+functions (with optional clause names, as in
+`#[requires(valid: index < xs.length)]` and
+`#[ensures(hit: result == Some(index))]`, where `result` is the
+return value), `#[invariant(...)]` and `#[decreases(...)]` on
+loops, and `#[total]` for termination guarantees (ADR-0029).
+`requires`, `ensures`, and `total` stay ordinary names.
 
 ```togi build
 #[tag('kind')]
@@ -1244,6 +1258,13 @@ console.log(JSON.stringify(Asset::Image(type: 'image/png', src: 'a.png')))
 #[extern('loadThing')]
 #[test]
 fn demo() = 1
+```
+
+```togi
+#[requires(valid: index < xs.length)]
+#[ensures(hit: result == Some(index))]
+#[total]
+fn find(xs: Array<Int>, index: Int) = index
 ```
 
 ## Effects
@@ -1473,7 +1494,7 @@ Apply the fix and the code parses.
 | `@test` | `#[test]` (parses, does not build yet) |
 | `{ ...base, b: 3 }` written in Rust as `{ ..base }` | `{ ...base, b: 3 }` |
 | `Ok(v) => { value: v }` | `Ok(v) => ({ value: v })` |
-| a record that holds statements | `do { ... }` |
+| a record that holds statements | extract a local `fn`, or use a block body / closure: `(() => { ... })()` |
 | `struct P { x: Number }` | `struct P(x: Number)` |
 | `effect App = Async, Log` | `effect App = Async + Log` |
 | `#[allow(unused, reason = 'x')]` | `#[allow(unused, reason: 'x')]` (parses only today) |
@@ -1515,7 +1536,7 @@ the form (usually with a diagnostic that shows the togi form).
 | Functions (`fn name = expr`, block bodies), closures, recursion, generic `<T>` parameters on functions, structs, enums, and type aliases | Compiles |
 | Strings (plain, raw `r'…'`, multi-line `'''…'''`, raw multi-line), interpolation, escapes (`\n`, `\r`, `\t`, `\0`, `\b`, `\f`, `\v`, `\'`, `\"`, `\\`, `\xNN`, `\uNNNN`, `\u{...}`, `\{`, `\}`) | Compiles |
 | Numbers (`1_000`, hex/octal/binary, `3.25`, `1e-9`, `10n`), `NaN == NaN`, `**` (right-associative; a unary left operand is an error), `Number::NaN` / `Number::Infinity` in patterns and values | Compiles |
-| Records, arrays, tuples (tuples are arrays at runtime), spread (`...`) in records, arrays, calls, and struct construction (`Point(...p, x: 5)`), `do { ... }` blocks | Compiles |
+| Records, arrays, tuples (tuples are arrays at runtime), spread (`...`) in records, arrays, calls, and struct construction (`Point(...p, x: 5)`) | Compiles |
 | Braces: record after `=`; block as a body or after `=>`; `({ ... })` for a record body | Compiles |
 | `if` expressions, `if let`, `let ... else`, `while let` | Compiles |
 | `match` arms on one line (commas) or many lines, a body starting on the line after `=>`, `return`/`break`/`continue` as arm bodies; patterns: literals, bindings, punning, `field: name`, single-field positional, `..` rest, record, tuple, array with `..rest`, or-patterns, ranges `a..b` / `a..=b`, guards, type tests (`String(s)`), `Number::NaN` | Compiles |
@@ -1534,7 +1555,7 @@ the form (usually with a diagnostic that shows the togi form).
 | Effect declarations, effect aliases, effect rows (`with Async + Log`), effect rows in function types, inference (private functions; exported functions must declare), native `Async`/`Js`, the `.await` rules, `handle` | Compiles — `fn` operations and `handle` emit by evidence passing (a trailing `$h` handlers object keyed by effect name; a closure handed to JavaScript keeps the handlers in scope where it was created); `ctl` operations report `togi/unsupported` when performed or handled |
 | JSX in `.tgx` files (in `.tg` files it does not parse) | Parses only |
 | Attributes other than `#[tag(...)]`: `#[derive(...)]`, `#[allow(...)]`, `#[extern(...)]`, `#[test]` | Parses only |
-| Refinement types (`Int where 0 <= self`), contracts (`requires` / `ensures`) | Parses only |
+| Refinement types (`Int where 0 <= self`), contracts as attributes (`#[requires(...)]`, `#[ensures(...)]`, `#[total]`) | Parses only |
 | Turbofish type arguments (`id::<Int>(3)`) on functions and on methods of user types | Compiles |
 | Named arguments for ordinary functions, associated paths on built-in types (`Map::new()`, `Int::from(...)`) | Parses only |
 | Ranges as values (`let r = 1..3`) | Parses only (`self` paths compile inside methods) |

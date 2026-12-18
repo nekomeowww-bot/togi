@@ -33,8 +33,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_fragments.tgx
         2: R_PAREN@12..14 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@14..32
+      9: TOGI_EXPRESSION_BODY@14..32
         0: EQ@14..16 "=" [] [Whitespace(" ")]
         1: TOGI_JSX_FRAGMENT_EXPRESSION@16..32
           0: TOGI_JSX_OPENING_FRAGMENT@16..18
@@ -77,8 +76,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_fragments.tgx
         2: R_PAREN@45..47 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@47..93
+      9: TOGI_EXPRESSION_BODY@47..93
         0: EQ@47..49 "=" [] [Whitespace(" ")]
         1: TOGI_JSX_ELEMENT_EXPRESSION@49..93
           0: TOGI_JSX_OPENING_ELEMENT@49..54

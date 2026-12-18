@@ -22,8 +22,7 @@ exit code: Some(0)
         2: R_PAREN@49..51 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@51..55
+      9: TOGI_EXPRESSION_BODY@51..55
         0: EQ@51..53 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@53..55
           0: TOGI_NUMBER_LITERAL@53..55 "42" [] []
@@ -41,8 +40,7 @@ exit code: Some(0)
         2: R_PAREN@95..97 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@97..106
+      9: TOGI_EXPRESSION_BODY@97..106
         0: EQ@97..99 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@99..106
           0: TOGI_NUMBER_LITERAL@99..106 "0xFF_FF" [] []
@@ -60,8 +58,7 @@ exit code: Some(0)
         2: R_PAREN@115..117 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@117..145
+      9: TOGI_EXPRESSION_BODY@117..145
         0: EQ@117..119 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@119..145
           0: TOGI_NUMBER_LITERAL@119..145 "10n" [] [Whitespace(" "), Comments("/* trailing comment */")]

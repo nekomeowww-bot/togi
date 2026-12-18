@@ -20,8 +20,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/string_forms.tg
         2: R_PAREN@85..87 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@87..104
+      9: TOGI_EXPRESSION_BODY@87..104
         0: EQ@87..89 "=" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@89..104
           0: TOGI_STRING_LITERAL@89..104 "'it\\'s \\{fine}'" [] []
@@ -39,8 +38,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/string_forms.tg
         2: R_PAREN@113..115 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@115..128
+      9: TOGI_EXPRESSION_BODY@115..128
         0: EQ@115..117 "=" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@117..128
           0: TOGI_RAW_STRING_LITERAL@117..128 "r'{\"a\": 1}'" [] []
@@ -58,8 +56,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/string_forms.tg
         2: R_PAREN@139..141 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@141..162
+      9: TOGI_EXPRESSION_BODY@141..162
         0: EQ@141..143 "=" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@143..162
           0: TOGI_RAW_STRING_LITERAL@143..162 "r#'it's {fine} \\n'#" [] []
@@ -77,8 +74,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/string_forms.tg
         2: R_PAREN@177..179 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@179..194
+      9: TOGI_EXPRESSION_BODY@179..194
         0: EQ@179..181 "=" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@181..194
           0: TOGI_RAW_STRING_LITERAL@181..194 "r##'a '# b'##" [] []
@@ -96,8 +92,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/string_forms.tg
         2: R_PAREN@204..206 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@206..218
+      9: TOGI_EXPRESSION_BODY@206..218
         0: EQ@206..208 "=" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@208..218
           0: TOGI_RAW_STRING_LITERAL@208..218 "r'\\d{2,3}'" [] []
@@ -115,8 +110,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/string_forms.tg
         2: R_PAREN@228..230 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@230..258
+      9: TOGI_EXPRESSION_BODY@230..258
         0: EQ@230..232 "=" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@232..258
           0: TOGI_MULTILINE_STRING_LITERAL@232..258 "'''\n  first\n  second\n  '''" [] []
@@ -140,8 +134,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/string_forms.tg
         2: R_PAREN@278..280 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@280..326
+      9: TOGI_EXPRESSION_BODY@280..326
         0: EQ@280..282 "=" [] [Whitespace(" ")]
         1: TOGI_TEMPLATE_EXPRESSION@282..326
           0: TOGI_MULTILINE_STRING_HEAD@282..295 "'''\n  hello {" [] []
@@ -179,8 +172,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/string_forms.tg
         2: R_PAREN@339..341 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@341..379
+      9: TOGI_EXPRESSION_BODY@341..379
         0: EQ@341..343 "=" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@343..379
           0: TOGI_RAW_MULTILINE_STRING_LITERAL@343..379 "r'''\n  {\"a\": 1}\n  \\n stays raw\n  '''" [] []
@@ -198,8 +190,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/string_forms.tg
         2: R_PAREN@391..393 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@393..411
+      9: TOGI_EXPRESSION_BODY@393..411
         0: EQ@393..395 "=" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@395..411
           0: TOGI_STRING_LITERAL@395..411 "'\\r\\0\\\"\\}\\b\\f\\v'" [] []
@@ -223,8 +214,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/string_forms.tg
         2: R_PAREN@430..432 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@432..515
+      9: TOGI_EXPRESSION_BODY@432..515
         0: EQ@432..434 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@434..515
           0: MATCH_KW@434..440 "match" [] [Whitespace(" ")]

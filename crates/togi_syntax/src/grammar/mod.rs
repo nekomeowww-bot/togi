@@ -71,7 +71,6 @@ const ITEM_START: TokenSet<TogiSyntaxKind> = token_set![
   T![if],
   T![new],
   T![unsafe],
-  T![do],
   T![self],
   T![true],
   T![false],
@@ -788,7 +787,7 @@ fn parse_attribute_argument(p: &mut TogiParser) -> ParsedSyntax {
   parse_expression(p)
 }
 
-/// `fn name(params) -> Type with e requires ... ensures ... = expr`, or a
+/// `fn name(params) -> Type with e = expr`, or a
 /// method `fn Type::name(self, ...)`.
 fn parse_fn_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
   p.bump(T![fn]);
@@ -804,7 +803,6 @@ fn parse_fn_declaration(p: &mut TogiParser, m: Marker) -> CompletedMarker {
   parse_parameters(p);
   parse_return_type(p).ok();
   parse_effect_row(p).ok();
-  parse_contract_clauses(p).ok();
   parse_function_body(p);
   m.complete(p, TOGI_FN_DECLARATION)
 }
@@ -848,31 +846,6 @@ fn parse_method_receiver(p: &mut TogiParser) -> ParsedSyntax {
   parse_reference_type(p);
   p.bump(T![::]);
   Present(m.complete(p, TOGI_METHOD_RECEIVER))
-}
-
-/// `requires expr` and `ensures expr` clauses, in any order, between a
-/// function's signature and its body (ADR-0029). `result` in an `ensures`
-/// clause is an ordinary name.
-pub fn parse_contract_clauses(p: &mut TogiParser) -> ParsedSyntax {
-  if !p.at(T![requires]) && !p.at(T![ensures]) {
-    return Absent;
-  }
-  let m = p.start();
-  let list = p.start();
-  while p.at(T![requires]) || p.at(T![ensures]) {
-    let clause = p.start();
-    let kind = if p.at(T![requires]) {
-      p.bump(T![requires]);
-      TOGI_REQUIRES_CLAUSE
-    } else {
-      p.bump(T![ensures]);
-      TOGI_ENSURES_CLAUSE
-    };
-    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
-    clause.complete(p, kind);
-  }
-  list.complete(p, TOGI_CONTRACT_CLAUSE_LIST);
-  Present(m.complete(p, TOGI_CONTRACT_CLAUSES))
 }
 
 /// `{ … }` fields of a struct or variant (a Rust/TS habit): parsed as a

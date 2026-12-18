@@ -57,8 +57,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/pattern_parameters.tg
               0: IDENT@228..232 "Int" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@232..239
+      9: TOGI_EXPRESSION_BODY@232..239
         0: EQ@232..234 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@234..239
           0: TOGI_PATH_EXPRESSION@234..236
@@ -131,8 +130,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/pattern_parameters.tg
               0: IDENT@295..302 "String" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@302..321
+      9: TOGI_EXPRESSION_BODY@302..321
         0: EQ@302..304 "=" [] [Whitespace(" ")]
         1: TOGI_TEMPLATE_EXPRESSION@304..321
           0: TOGI_STRING_HEAD@304..306 "'{" [] []
@@ -199,8 +197,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/pattern_parameters.tg
               0: IDENT@372..379 "String" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@379..385
+      9: TOGI_EXPRESSION_BODY@379..385
         0: EQ@379..381 "=" [] [Whitespace(" ")]
         1: TOGI_PATH_EXPRESSION@381..385
           0: TOGI_PATH_SEGMENT_LIST@381..385
@@ -239,8 +236,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/pattern_parameters.tg
               0: IDENT@409..413 "Int" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@413..432
+      9: TOGI_BLOCK_EXPRESSION@413..432
         0: L_CURLY@413..414 "{" [] []
         1: TOGI_STATEMENT_LIST@414..430
           0: TOGI_ASSIGNMENT_STATEMENT@414..426
@@ -317,8 +313,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/pattern_parameters.tg
               0: IDENT@472..476 "Int" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@476..515
+      9: TOGI_BLOCK_EXPRESSION@476..515
         0: L_CURLY@476..477 "{" [] []
         1: TOGI_STATEMENT_LIST@477..513
           0: TOGI_LET_STATEMENT@477..489
@@ -424,8 +419,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/pattern_parameters.tg
               0: IDENT@556..560 "Int" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@560..566
+      9: TOGI_EXPRESSION_BODY@560..566
         0: EQ@560..562 "=" [] [Whitespace(" ")]
         1: TOGI_PATH_EXPRESSION@562..566
           0: TOGI_PATH_SEGMENT_LIST@562..566
@@ -514,8 +508,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/pattern_parameters.tg
               0: IDENT@632..639 "String" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@639..645
+      9: TOGI_EXPRESSION_BODY@639..645
         0: EQ@639..641 "=" [] [Whitespace(" ")]
         1: TOGI_PATH_EXPRESSION@641..645
           0: TOGI_PATH_SEGMENT_LIST@641..645
@@ -551,8 +544,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/pattern_parameters.tg
         2: R_PAREN@667..669 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@669..672
+      9: TOGI_EXPRESSION_BODY@669..672
         0: EQ@669..671 "=" [] [Whitespace(" ")]
         1: TOGI_PATH_EXPRESSION@671..672
           0: TOGI_PATH_SEGMENT_LIST@671..672
@@ -653,8 +645,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/pattern_parameters.tg
               0: IDENT@751..757 "Point" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@757..798
+      9: TOGI_EXPRESSION_BODY@757..798
         0: EQ@757..758 "=" [] []
         1: TOGI_CALL_EXPRESSION@758..798
           0: TOGI_PATH_EXPRESSION@758..766

@@ -251,12 +251,11 @@ export default app
 
 // ── Contracts and refinements ────────────────────────────────────────────────
 
-// Contracts sit between the signature and the body, and `ensures` refers to
+// Contracts are attributes, and `#[ensures(...)]` refers to
 // the return value as `result` (ADR-0029).
-export fn clamp(value: Int, min: Int, max: Int) -> Int
-  requires min <= max
-  ensures min <= result && result <= max
-= if value < min {
+#[requires(min <= max)]
+#[ensures(min <= result && result <= max)]
+export fn clamp(value: Int, min: Int, max: Int) -> Int = if value < min {
   min
 } else if value > max {
   max

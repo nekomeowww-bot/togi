@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_brace_pattern_fields.tg
         2: R_PAREN@6..8 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@8..61
+      9: TOGI_EXPRESSION_BODY@8..61
         0: EQ@8..10 "=" [] [Whitespace(" ")]
         1: TOGI_BOGUS_EXPRESSION@10..61
           0: MATCH_KW@10..16 "match" [] [Whitespace(" ")]

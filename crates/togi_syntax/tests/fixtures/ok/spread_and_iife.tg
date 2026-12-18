@@ -1,0 +1,25 @@
+// A multi-statement computation in expression position extracts a local
+// `fn` or uses `(() => { ... })()` (ADR-0008); postfix operators apply to
+// the call.
+fn totalWithTax(price) {
+  fn tax() {
+    let rate = 0.2
+    price * rate
+  }
+  tax()
+}
+
+fn checked() = (() => {
+  let value = JSON.parse('1')
+  value
+})().try
+
+// Spread is JavaScript's `...` in records, arrays and calls (ADR-0008).
+fn updated(base) = { ...base, b: 3 }
+fn joined(xs) = [...xs, 3]
+fn forwarded(args) = target(...args)
+fn chained() = (() => {
+  let xs = [1, 2]
+  [...xs, 3]
+})().map(x => x + 1)
+fn doAndRequires(do, requires, ensures) = do + requires + ensures

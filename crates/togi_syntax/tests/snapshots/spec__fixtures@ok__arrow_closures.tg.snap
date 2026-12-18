@@ -531,8 +531,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/arrow_closures.tg
               1: (empty)
           3: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@566..629
+      9: TOGI_EXPRESSION_BODY@566..629
         0: EQ@566..567 "=" [] []
         1: TOGI_MATCH_EXPRESSION@567..629
           0: MATCH_KW@567..576 "match" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]

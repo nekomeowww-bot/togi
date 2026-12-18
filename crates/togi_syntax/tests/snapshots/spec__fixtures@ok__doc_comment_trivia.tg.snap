@@ -20,8 +20,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/doc_comment_trivia.tg
         2: R_PAREN@80..82 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@82..168
+      9: TOGI_BLOCK_EXPRESSION@82..168
         0: L_CURLY@82..83 "{" [] []
         1: TOGI_STATEMENT_LIST@83..166
           0: TOGI_LET_STATEMENT@83..133

@@ -32,8 +32,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/templates.tg
         2: R_PAREN@21..23 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@23..40
+      9: TOGI_EXPRESSION_BODY@23..40
         0: EQ@23..25 "=" [] [Whitespace(" ")]
         1: TOGI_TEMPLATE_EXPRESSION@25..40
           0: TOGI_STRING_HEAD@25..33 "'hello {" [] []
@@ -65,8 +64,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/templates.tg
         2: R_PAREN@55..57 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@57..92
+      9: TOGI_EXPRESSION_BODY@57..92
         0: EQ@57..59 "=" [] [Whitespace(" ")]
         1: TOGI_TEMPLATE_EXPRESSION@59..92
           0: TOGI_STRING_HEAD@59..63 "'a{" [] [Whitespace(" ")]
@@ -133,8 +131,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/templates.tg
         2: R_PAREN@108..110 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@110..125
+      9: TOGI_EXPRESSION_BODY@110..125
         0: EQ@110..112 "=" [] [Whitespace(" ")]
         1: TOGI_TEMPLATE_EXPRESSION@112..125
           0: TOGI_STRING_HEAD@112..114 "'{" [] []

@@ -57,8 +57,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/handlers.tg
             0: TOGI_NAME@199..203
               0: IDENT@199..203 "Log" [] [Whitespace(" ")]
             1: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@203..313
+      9: TOGI_BLOCK_EXPRESSION@203..313
         0: L_CURLY@203..204 "{" [] []
         1: TOGI_STATEMENT_LIST@204..311
           0: TOGI_EXPRESSION_STATEMENT@204..257
@@ -192,8 +191,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/handlers.tg
                 1: (empty)
             2: R_ANGLE@373..375 ">" [] [Whitespace(" ")]
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@375..512
+      9: TOGI_EXPRESSION_BODY@375..512
         0: EQ@375..376 "=" [] []
         1: TOGI_HANDLE_EXPRESSION@376..512
           0: HANDLE_KW@376..386 "handle" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
@@ -323,8 +321,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/handlers.tg
         2: R_PAREN@530..532 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@532..664
+      9: TOGI_EXPRESSION_BODY@532..664
         0: EQ@532..533 "=" [] []
         1: TOGI_HANDLE_EXPRESSION@533..664
           0: HANDLE_KW@533..543 "handle" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
@@ -453,8 +450,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/handlers.tg
         2: R_PAREN@697..699 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@699..786
+      9: TOGI_BLOCK_EXPRESSION@699..786
         0: L_CURLY@699..700 "{" [] []
         1: TOGI_STATEMENT_LIST@700..784
           0: TOGI_LET_STATEMENT@700..775
@@ -542,8 +538,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/handlers.tg
         2: R_PAREN@868..870 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@870..955
+      9: TOGI_EXPRESSION_BODY@870..955
         0: EQ@870..872 "=" [] [Whitespace(" ")]
         1: TOGI_HANDLE_EXPRESSION@872..955
           0: HANDLE_KW@872..879 "handle" [] [Whitespace(" ")]

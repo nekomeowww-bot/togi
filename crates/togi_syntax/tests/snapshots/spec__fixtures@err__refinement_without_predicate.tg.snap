@@ -36,8 +36,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/refinement_without_predicate.t
         2: R_PAREN@32..34 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@34..37
+      9: TOGI_EXPRESSION_BODY@34..37
         0: EQ@34..36 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@36..37
           0: TOGI_NUMBER_LITERAL@36..37 "1" [] []

@@ -32,8 +32,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_async_fn.tg
         2: R_PAREN@21..22 ")" [] []
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@22..46
+      9: TOGI_BLOCK_EXPRESSION@22..46
         0: L_CURLY@22..24 " {" [] []
         1: TOGI_STATEMENT_LIST@24..44
           0: TOGI_EXPRESSION_STATEMENT@24..44

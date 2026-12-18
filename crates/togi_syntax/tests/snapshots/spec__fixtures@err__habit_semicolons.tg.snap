@@ -20,8 +20,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_semicolons.tg
         2: R_PAREN@5..7 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@7..42
+      9: TOGI_BLOCK_EXPRESSION@7..42
         0: L_CURLY@7..8 "{" [] []
         1: TOGI_STATEMENT_LIST@8..40
           0: TOGI_LET_STATEMENT@8..20
@@ -74,8 +73,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_semicolons.tg
         2: R_PAREN@48..49 ")" [] []
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@49..53
+      9: TOGI_EXPRESSION_BODY@49..53
         0: EQ@49..51 " =" [] []
         1: TOGI_NUMBER_LITERAL_EXPRESSION@51..53
           0: TOGI_NUMBER_LITERAL@51..53 " 3" [] []

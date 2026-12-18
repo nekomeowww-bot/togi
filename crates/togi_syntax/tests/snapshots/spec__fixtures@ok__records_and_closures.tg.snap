@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/records_and_closures.tg
         2: R_PAREN@17..19 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@19..73
+      9: TOGI_EXPRESSION_BODY@19..73
         0: EQ@19..21 "=" [] [Whitespace(" ")]
         1: TOGI_RECORD_EXPRESSION@21..73
           0: L_CURLY@21..23 "{" [] [Whitespace(" ")]
@@ -65,8 +64,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/records_and_closures.tg
         2: R_PAREN@86..88 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@88..134
+      9: TOGI_EXPRESSION_BODY@88..134
         0: EQ@88..90 "=" [] [Whitespace(" ")]
         1: TOGI_ARRAY_EXPRESSION@90..134
           0: L_BRACK@90..91 "[" [] []
@@ -151,8 +149,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/records_and_closures.tg
         2: R_PAREN@158..160 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@160..218
+      9: TOGI_EXPRESSION_BODY@160..218
         0: EQ@160..162 "=" [] [Whitespace(" ")]
         1: TOGI_NEW_EXPRESSION@162..218
           0: NEW_KW@162..166 "new" [] [Whitespace(" ")]
@@ -206,8 +203,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/records_and_closures.tg
         2: R_PAREN@229..231 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@231..243
+      9: TOGI_EXPRESSION_BODY@231..243
         0: EQ@231..233 "=" [] [Whitespace(" ")]
         1: TOGI_ARRAY_EXPRESSION@233..243
           0: L_BRACK@233..234 "[" [] []

@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
         2: R_PAREN@266..268 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@268..361
+      9: TOGI_BLOCK_EXPRESSION@268..361
         0: L_CURLY@268..269 "{" [] []
         1: TOGI_STATEMENT_LIST@269..359
           0: TOGI_EXPRESSION_STATEMENT@269..359
@@ -120,8 +119,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
         2: R_PAREN@439..441 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@441..451
+      9: TOGI_EXPRESSION_BODY@441..451
         0: EQ@441..443 "=" [] [Whitespace(" ")]
         1: TOGI_RETURN_EXPRESSION@443..451
           0: RETURN_KW@443..450 "return" [] [Whitespace(" ")]
@@ -150,8 +148,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
         2: R_PAREN@501..503 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@503..637
+      9: TOGI_BLOCK_EXPRESSION@503..637
         0: L_CURLY@503..504 "{" [] []
         1: TOGI_STATEMENT_LIST@504..635
           0: TOGI_LET_STATEMENT@504..522
@@ -341,8 +338,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/never_expressions.tg
         2: R_PAREN@908..910 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@910..964
+      9: TOGI_EXPRESSION_BODY@910..964
         0: EQ@910..912 "=" [] [Whitespace(" ")]
         1: TOGI_HANDLE_EXPRESSION@912..964
           0: HANDLE_KW@912..919 "handle" [] [Whitespace(" ")]

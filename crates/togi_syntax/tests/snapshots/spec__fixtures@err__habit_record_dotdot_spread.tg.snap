@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_record_dotdot_spread.tg
         2: R_PAREN@87..89 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@89..107
+      9: TOGI_EXPRESSION_BODY@89..107
         0: EQ@89..91 "=" [] [Whitespace(" ")]
         1: TOGI_RECORD_EXPRESSION@91..107
           0: L_CURLY@91..93 "{" [] [Whitespace(" ")]

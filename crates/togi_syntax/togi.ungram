@@ -143,7 +143,7 @@ TogiExportDefaultDeclaration =
 // ---------------------------------------------------------------------------
 // Functions
 
-// fn name(params) -> Type with e requires ... ensures ... = expr
+// fn name(params) -> Type with e = expr
 // fn Type::name(self, ...) { ... }  (ADR-0005)
 TogiFnDeclaration =
   attributes: TogiAttributes?
@@ -155,7 +155,6 @@ TogiFnDeclaration =
   parameters: TogiParameters
   return_type: TogiReturnType?
   effects: TogiEffectRow?
-  contracts: TogiContractClauses?
   body: AnyTogiFunctionBody
 
 // Type::  -- the receiver of a method declaration
@@ -197,23 +196,6 @@ AnyTogiEffectTerm =
 TogiEffect =
   name: TogiName
   type_arguments: TogiTypeArguments?
-
-// requires expr / ensures expr clauses between signature and body (ADR-0029)
-TogiContractClauses = items: TogiContractClauseList
-
-TogiContractClauseList = AnyTogiContractClause*
-
-AnyTogiContractClause =
-  TogiRequiresClause
-  | TogiEnsuresClause
-
-TogiRequiresClause =
-  'requires'
-  expression: AnyTogiExpression
-
-TogiEnsuresClause =
-  'ensures'
-  expression: AnyTogiExpression
 
 AnyTogiFunctionBody =
   TogiExpressionBody
@@ -596,7 +578,6 @@ AnyTogiExpression =
   | TogiPipeExpression
   | TogiIfExpression
   | TogiMatchExpression
-  | TogiDoExpression
   | TogiSpreadExpression
   | TogiCastExpression
   | TogiReturnExpression
@@ -709,7 +690,7 @@ TogiShorthandRecordField = name: TogiName
 // x => x * 2  |  (a, b) => a + b  |  (x: Int) => { ... }  |  () => 1
 // (ADR-0008 "Functional forms"): a `{` right after `=>` is a block (the
 // body is an AnyTogiArmBody), so a record body is written `x => ({ ... })`.
-// Closures declare no return type, effect row or contracts.
+// Closures declare no return type or effect row.
 TogiClosureExpression =
   parameters: AnyTogiClosureParameters
   '=>'
@@ -728,7 +709,6 @@ TogiFnClosureExpression =
   parameters: TogiParameters
   return_type: TogiReturnType?
   effects: TogiEffectRow?
-  contracts: TogiContractClauses?
   body: AnyTogiFunctionBody
 
 // |x| x * 2  |  |x: Int| { ... }  |  || 1 -- the Rust closure habit (ADR-0008):
@@ -828,11 +808,6 @@ TogiRangeExpression =
   start: AnyTogiExpression
   operator: ('..' | '..=')
   end: AnyTogiExpression
-
-// do { ... }: a multi-statement block used as an expression (ADR-0008)
-TogiDoExpression =
-  'do'
-  body: TogiBlockExpression
 
 // value |> f(x)
 TogiPipeExpression =

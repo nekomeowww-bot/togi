@@ -1,7 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-assertion_line: 205
-description: "// `do` blocks, spread, array/or/range patterns, inclusive ranges, string\n// escapes and `as` in `unsafe` (ADR-0008, ADR-0004).\n\n// Spread in records: `{ ...base, b: 3 }` copies, the base is unchanged.\nlet base = { a: 1, b: 2 }\nlet updated = { ...base, b: 3 }\nconsole.log(JSON.stringify(updated))\nconsole.log(JSON.stringify(base))\n\n// Spread in arrays and calls.\nlet xs = [1, 2]\nlet ys = [...xs, 3]\nconsole.log(JSON.stringify(ys))\nconsole.log(JSON.stringify(xs))\n\nfn join3(a: Int, b: Int, c: Int) = 'joined {a}-{b}-{c}'\nconsole.log(join3(...ys))\n\n// A `do` block is a multi-statement expression with the block's tail value.\nlet r = do {\n  let a = 5\n  a + 1\n}\nconsole.log(r)\n\nfn doubled() = do {\n  let a = 21\n  a * 2\n}\nconsole.log(doubled())\n\n// Postfix `.try` applies to a whole `do` block.\nlet good = do {\n  let a = 2\n  a * 3\n}.try\nconsole.log(JSON.stringify(good))\n\nlet bad = do {\n  JSON.parse('nope')\n  1\n}.try\nconsole.log(JSON.stringify(bad))\n\n// Array patterns: fixed elements, a `..rest` tail, and `for` destructuring.\nlet [first, ..rest] = [1, 2, 3]\nconsole.log(first)\nconsole.log(JSON.stringify(rest))\n\nlet [x, y] = [10, 20]\nconsole.log('{x} {y}')\n\nfor [key, value] in [['a', 1], ['b', 2]] {\n  console.log('{key}={value}')\n}\n\n// Refutable array patterns in `match`.\nfn describe(values: Unknown) = match values {\n  [] => 'empty'\n  [only] => 'one {only}'\n  [head, ..tail] => 'head {head} tail {tail.length}'\n  _ => 'other'\n}\nconsole.log(describe([]))\nconsole.log(describe([7]))\nconsole.log(describe([8, 9, 10]))\nconsole.log(describe('nope'))\n\n// Or-patterns over literals, with bindings, and range patterns.\nfn size(n: Int) = match n {\n  1 | 2 => 'small'\n  3..=5 => 'mid'\n  6..10 => 'big'\n  _ => 'other'\n}\nconsole.log(size(1))\nconsole.log(size(4))\nconsole.log(size(5))\nconsole.log(size(9))\nconsole.log(size(42))\n\nfn unwrapEither(result: Unknown) = match result {\n  Ok(value) | Err(value) => value\n  _ => 'none'\n}\nconsole.log(unwrapEither(Ok(3)))\nconsole.log(unwrapEither(Err('bad')))\n\n// Inclusive and exclusive range loops.\nlet mut total = 0\nfor i in 1..=3 {\n  total = total + i\n}\nconsole.log(total)\n\nlet mut subtotal = 0\nfor i in 0..3 {\n  subtotal = subtotal + i\n}\nconsole.log(subtotal)\n\n// String escapes: `\\u{…}` is a unicode escape, `\\{` a literal brace.\nconsole.log('\\u{41}')\nconsole.log('escaped \\{brace}')\n\n// `as` inside `unsafe` compiles away to the value.\nfn widen(value: Int) = unsafe { value as Int }\nconsole.log(widen(5))\nlet u = unsafe { 6 as Int }\nconsole.log(u)\n"
+description: "// Spread, array/or/range patterns, inclusive ranges, string\n// escapes and `as` in `unsafe` (ADR-0008, ADR-0004).\n\n// Spread in records: `{ ...base, b: 3 }` copies, the base is unchanged.\nlet base = { a: 1, b: 2 }\nlet updated = { ...base, b: 3 }\nconsole.log(JSON.stringify(updated))\nconsole.log(JSON.stringify(base))\n\n// Spread in arrays and calls.\nlet xs = [1, 2]\nlet ys = [...xs, 3]\nconsole.log(JSON.stringify(ys))\nconsole.log(JSON.stringify(xs))\n\nfn join3(a: Int, b: Int, c: Int) = 'joined {a}-{b}-{c}'\nconsole.log(join3(...ys))\n\n// A multi-statement computation extracts a local `fn` or uses `(() => { ... })()`.\nlet r = (() => {\n  let a = 5\n  a + 1\n})()\nconsole.log(r)\n\nfn doubled() = (() => {\n  let a = 21\n  a * 2\n})()\nconsole.log(doubled())\n\n// Postfix `.try` applies to the whole computation.\nlet good = (() => {\n  let a = 2\n  a * 3\n})().try\nconsole.log(JSON.stringify(good))\n\nlet bad = (() => {\n  JSON.parse('nope')\n  1\n})().try\nconsole.log(JSON.stringify(bad))\n\n// Array patterns: fixed elements, a `..rest` tail, and `for` destructuring.\nlet [first, ..rest] = [1, 2, 3]\nconsole.log(first)\nconsole.log(JSON.stringify(rest))\n\nlet [x, y] = [10, 20]\nconsole.log('{x} {y}')\n\nfor [key, value] in [['a', 1], ['b', 2]] {\n  console.log('{key}={value}')\n}\n\n// Refutable array patterns in `match`.\nfn describe(values: Unknown) = match values {\n  [] => 'empty'\n  [only] => 'one {only}'\n  [head, ..tail] => 'head {head} tail {tail.length}'\n  _ => 'other'\n}\nconsole.log(describe([]))\nconsole.log(describe([7]))\nconsole.log(describe([8, 9, 10]))\nconsole.log(describe('nope'))\n\n// Or-patterns over literals, with bindings, and range patterns.\nfn size(n: Int) = match n {\n  1 | 2 => 'small'\n  3..=5 => 'mid'\n  6..10 => 'big'\n  _ => 'other'\n}\nconsole.log(size(1))\nconsole.log(size(4))\nconsole.log(size(5))\nconsole.log(size(9))\nconsole.log(size(42))\n\nfn unwrapEither(result: Unknown) = match result {\n  Ok(value) | Err(value) => value\n  _ => 'none'\n}\nconsole.log(unwrapEither(Ok(3)))\nconsole.log(unwrapEither(Err('bad')))\n\n// Inclusive and exclusive range loops.\nlet mut total = 0\nfor i in 1..=3 {\n  total = total + i\n}\nconsole.log(total)\n\nlet mut subtotal = 0\nfor i in 0..3 {\n  subtotal = subtotal + i\n}\nconsole.log(subtotal)\n\n// String escapes: `\\u{…}` is a unicode escape, `\\{` a literal brace.\nconsole.log('\\u{41}')\nconsole.log('escaped \\{brace}')\n\n// `as` inside `unsafe` compiles away to the value.\nfn widen(value: Int) = unsafe { value as Int }\nconsole.log(widen(5))\nlet u = unsafe { 6 as Int }\nconsole.log(u)\n"
 input_file: crates/togi_codegen/tests/fixtures/run/new_syntax.tg
 ---
 ## JavaScript
@@ -24,66 +23,68 @@ function join3(a, b, c) {
   return `joined ${a}-${b}-${c}`;
 }
 console.log(join3(...ys));
-let _t0;
-const a = 5;
-_t0 = a + 1;
-const r = _t0;
+const r = (() => {
+  const a = 5;
+  return a + 1;
+})();
 console.log(r);
 function doubled() {
-  const a = 21;
-  return a * 2;
+  return (() => {
+    const a = 21;
+    return a * 2;
+  })();
 }
 console.log(doubled());
-let _t1;
+let _t0;
 try {
-  let _t2;
-  const a$1 = 2;
-  _t2 = a$1 * 3;
-  _t1 = {
+  _t0 = {
     ok: true,
-    value: _t2
+    value: (() => {
+      const a = 2;
+      return a * 3;
+    })()
+  };
+} catch (_t1) {
+  _t0 = {
+    ok: false,
+    error: _t1
+  };
+}
+const good = _t0;
+console.log(JSON.stringify(good));
+let _t2;
+try {
+  _t2 = {
+    ok: true,
+    value: (() => {
+      JSON.parse('nope');
+      return 1;
+    })()
   };
 } catch (_t3) {
-  _t1 = {
+  _t2 = {
     ok: false,
     error: _t3
   };
 }
-const good = _t1;
-console.log(JSON.stringify(good));
-let _t4;
-try {
-  let _t5;
-  JSON.parse('nope');
-  _t5 = 1;
-  _t4 = {
-    ok: true,
-    value: _t5
-  };
-} catch (_t6) {
-  _t4 = {
-    ok: false,
-    error: _t6
-  };
-}
-const bad = _t4;
+const bad = _t2;
 console.log(JSON.stringify(bad));
-const _t7 = [
+const _t4 = [
   1,
   2,
   3
 ];
-const first = _t7[0];
-const rest = _t7.slice(1);
+const first = _t4[0];
+const rest = _t4.slice(1);
 console.log(first);
 console.log(JSON.stringify(rest));
-const _t8 = [10, 20];
-const x = _t8[0];
-const y = _t8[1];
+const _t5 = [10, 20];
+const x = _t5[0];
+const y = _t5[1];
 console.log(`${x} ${y}`);
-for (const _t9 of [['a', 1], ['b', 2]]) {
-  const key = _t9[0];
-  const value = _t9[1];
+for (const _t6 of [['a', 1], ['b', 2]]) {
+  const key = _t6[0];
+  const value = _t6[1];
   console.log(`${key}=${value}`);
 }
 function describe(values) {
@@ -146,16 +147,16 @@ console.log(unwrapEither({
   error: 'bad'
 }));
 let total = 0;
-const _t11 = 3;
-for (let _t10 = 1; _t10 <= _t11; _t10++) {
-  const i = _t10;
+const _t8 = 3;
+for (let _t7 = 1; _t7 <= _t8; _t7++) {
+  const i = _t7;
   total = total + i;
 }
 console.log(total);
 let subtotal = 0;
-const _t13 = 3;
-for (let _t12 = 0; _t12 < _t13; _t12++) {
-  const i = _t12;
+const _t10 = 3;
+for (let _t9 = 0; _t9 < _t10; _t9++) {
+  const i = _t9;
   subtotal = subtotal + i;
 }
 console.log(subtotal);
@@ -165,9 +166,9 @@ function widen(value) {
   return value;
 }
 console.log(widen(5));
-let _t14;
-_t14 = 6;
-const u = _t14;
+let _t11;
+_t11 = 6;
+const u = _t11;
 console.log(u);
 //# sourceMappingURL=new_syntax.js.map
 

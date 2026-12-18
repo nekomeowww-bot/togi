@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
         2: R_PAREN@17..19 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@19..63
+      9: TOGI_EXPRESSION_BODY@19..63
         0: EQ@19..21 "=" [] [Whitespace(" ")]
         1: TOGI_UNSAFE_EXPRESSION@21..63
           0: UNSAFE_KW@21..28 "unsafe" [] [Whitespace(" ")]
@@ -74,8 +73,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
         2: R_PAREN@80..82 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@82..174
+      9: TOGI_BLOCK_EXPRESSION@82..174
         0: L_CURLY@82..83 "{" [] []
         1: TOGI_STATEMENT_LIST@83..172
           0: TOGI_LET_STATEMENT@83..167
@@ -153,8 +151,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
         2: R_PAREN@261..263 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@263..288
+      9: TOGI_EXPRESSION_BODY@263..288
         0: EQ@263..265 "=" [] [Whitespace(" ")]
         1: TOGI_UNSAFE_EXPRESSION@265..288
           0: UNSAFE_KW@265..272 "unsafe" [] [Whitespace(" ")]
@@ -195,8 +192,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/unsafe_blocks.tg
         2: R_PAREN@306..308 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@308..360
+      9: TOGI_BLOCK_EXPRESSION@308..360
         0: L_CURLY@308..309 "{" [] []
         1: TOGI_STATEMENT_LIST@309..358
           0: TOGI_EXPRESSION_STATEMENT@309..354

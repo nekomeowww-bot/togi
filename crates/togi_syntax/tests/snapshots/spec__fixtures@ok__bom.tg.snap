@@ -20,8 +20,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/bom.tg
         2: R_PAREN@10..12 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@12..15
+      9: TOGI_EXPRESSION_BODY@12..15
         0: EQ@12..14 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@14..15
           0: TOGI_NUMBER_LITERAL@14..15 "1" [] []

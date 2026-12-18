@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/compound_assignment.tg
         2: R_PAREN@11..13 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@13..219
+      9: TOGI_BLOCK_EXPRESSION@13..219
         0: L_CURLY@13..14 "{" [] []
         1: TOGI_STATEMENT_LIST@14..217
           0: TOGI_LET_STATEMENT@14..34

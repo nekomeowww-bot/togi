@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
         2: R_PAREN@12..14 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@14..40
+      9: TOGI_EXPRESSION_BODY@14..40
         0: EQ@14..16 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@16..40
           0: TOGI_PATH_EXPRESSION@16..21
@@ -66,8 +65,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
         2: R_PAREN@50..52 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@52..82
+      9: TOGI_BLOCK_EXPRESSION@52..82
         0: L_CURLY@52..53 "{" [] []
         1: TOGI_STATEMENT_LIST@53..80
           0: TOGI_RETURN_STATEMENT@53..80
@@ -103,8 +101,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
         2: R_PAREN@93..95 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@95..131
+      9: TOGI_BLOCK_EXPRESSION@95..131
         0: L_CURLY@95..96 "{" [] []
         1: TOGI_STATEMENT_LIST@96..129
           0: TOGI_LET_STATEMENT@96..122
@@ -159,8 +156,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
         2: R_PAREN@146..148 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@148..174
+      9: TOGI_EXPRESSION_BODY@148..174
         0: EQ@148..150 "=" [] [Whitespace(" ")]
         1: TOGI_CALL_EXPRESSION@150..174
           0: TOGI_PATH_EXPRESSION@150..156
@@ -221,8 +217,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
         2: R_PAREN@191..193 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@193..200
+      9: TOGI_EXPRESSION_BODY@193..200
         0: EQ@193..195 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@195..200
           0: TOGI_PATH_EXPRESSION@195..197
@@ -256,8 +251,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
         2: R_PAREN@223..225 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@225..258
+      9: TOGI_EXPRESSION_BODY@225..258
         0: EQ@225..227 "=" [] [Whitespace(" ")]
         1: TOGI_JSX_ELEMENT_EXPRESSION@227..258
           0: TOGI_JSX_OPENING_ELEMENT@227..232
@@ -313,8 +307,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_expressions.tgx
         2: R_PAREN@280..282 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@282..309
+      9: TOGI_EXPRESSION_BODY@282..309
         0: EQ@282..284 "=" [] [Whitespace(" ")]
         1: TOGI_JSX_SELF_CLOSING_ELEMENT_EXPRESSION@284..309
           0: L_ANGLE@284..285 "<" [] []

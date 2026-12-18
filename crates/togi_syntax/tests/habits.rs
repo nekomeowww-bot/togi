@@ -33,7 +33,6 @@ const FIXABLE: &[&str] = &[
   "habit_turbofish.tg",
   "habit_brace_fields.tg",
   "habit_arm_record.tg",
-  "habit_record_statements.tg",
   "habit_types.tg",
   "habit_at_test.tg",
   "habit_effect_comma_alias.tg",
@@ -73,6 +72,7 @@ const UNFIXABLE: &[&str] = &[
   "habit_typeof.tg",
   "habit_default_optional_parameters.tg",
   "habit_assignment_expression.tg",
+  "habit_record_statements.tg",
 ];
 
 fn fixture(name: &str) -> (PathBuf, String, FileKind) {

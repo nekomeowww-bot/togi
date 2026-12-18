@@ -31,8 +31,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/effect_row_comma.tg
             0: TOGI_NAME@99..103
               0: IDENT@99..103 "Log" [] [Whitespace(" ")]
             1: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@103..106
+      9: TOGI_EXPRESSION_BODY@103..106
         0: EQ@103..105 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@105..106
           0: TOGI_NUMBER_LITERAL@105..106 "1" [] []
@@ -50,8 +49,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/effect_row_comma.tg
         2: R_PAREN@122..124 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@124..161
+      9: TOGI_BLOCK_EXPRESSION@124..161
         0: L_CURLY@124..125 "{" [] []
         1: TOGI_STATEMENT_LIST@125..159
           0: TOGI_LET_STATEMENT@125..149

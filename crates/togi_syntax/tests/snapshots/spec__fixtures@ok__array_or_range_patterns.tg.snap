@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/array_or_range_patterns.tg
         2: R_PAREN@92..94 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@94..134
+      9: TOGI_BLOCK_EXPRESSION@94..134
         0: L_CURLY@94..95 "{" [] []
         1: TOGI_STATEMENT_LIST@95..132
           0: TOGI_LET_STATEMENT@95..124
@@ -82,8 +81,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/array_or_range_patterns.tg
         2: R_PAREN@150..152 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@152..261
+      9: TOGI_EXPRESSION_BODY@152..261
         0: EQ@152..154 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@154..261
           0: MATCH_KW@154..160 "match" [] [Whitespace(" ")]
@@ -184,8 +182,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/array_or_range_patterns.tg
         2: R_PAREN@336..338 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@338..419
+      9: TOGI_EXPRESSION_BODY@338..419
         0: EQ@338..340 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@340..419
           0: MATCH_KW@340..346 "match" [] [Whitespace(" ")]
@@ -267,8 +264,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/array_or_range_patterns.tg
         2: R_PAREN@437..439 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@439..505
+      9: TOGI_EXPRESSION_BODY@439..505
         0: EQ@439..441 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@441..505
           0: MATCH_KW@441..447 "match" [] [Whitespace(" ")]
@@ -343,8 +339,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/array_or_range_patterns.tg
         2: R_PAREN@578..580 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@580..704
+      9: TOGI_BLOCK_EXPRESSION@580..704
         0: L_CURLY@580..581 "{" [] []
         1: TOGI_STATEMENT_LIST@581..702
           0: TOGI_LET_STATEMENT@581..599
@@ -465,8 +460,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/array_or_range_patterns.tg
         2: R_PAREN@762..764 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@764..817
+      9: TOGI_EXPRESSION_BODY@764..817
         0: EQ@764..766 "=" [] [Whitespace(" ")]
         1: TOGI_IF_EXPRESSION@766..817
           0: IF_KW@766..769 "if" [] [Whitespace(" ")]

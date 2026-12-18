@@ -1,4 +1,4 @@
-// `do` blocks, spread, array/or/range patterns, inclusive ranges, string
+// Spread, array/or/range patterns, inclusive ranges, string
 // escapes and `as` in `unsafe` (ADR-0008, ADR-0004).
 
 // Spread in records: `{ ...base, b: 3 }` copies, the base is unchanged.
@@ -16,30 +16,30 @@ console.log(JSON.stringify(xs))
 fn join3(a: Int, b: Int, c: Int) = 'joined {a}-{b}-{c}'
 console.log(join3(...ys))
 
-// A `do` block is a multi-statement expression with the block's tail value.
-let r = do {
+// A multi-statement computation extracts a local `fn` or uses `(() => { ... })()`.
+let r = (() => {
   let a = 5
   a + 1
-}
+})()
 console.log(r)
 
-fn doubled() = do {
+fn doubled() = (() => {
   let a = 21
   a * 2
-}
+})()
 console.log(doubled())
 
-// Postfix `.try` applies to a whole `do` block.
-let good = do {
+// Postfix `.try` applies to the whole computation.
+let good = (() => {
   let a = 2
   a * 3
-}.try
+})().try
 console.log(JSON.stringify(good))
 
-let bad = do {
+let bad = (() => {
   JSON.parse('nope')
   1
-}.try
+})().try
 console.log(JSON.stringify(bad))
 
 // Array patterns: fixed elements, a `..rest` tail, and `for` destructuring.

@@ -20,8 +20,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/record_keyword_keys.tg
         2: R_PAREN@8..10 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@10..54
+      9: TOGI_EXPRESSION_BODY@10..54
         0: EQ@10..12 "=" [] [Whitespace(" ")]
         1: TOGI_RECORD_EXPRESSION@12..54
           0: L_CURLY@12..14 "{" [] [Whitespace(" ")]
@@ -67,8 +66,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/record_keyword_keys.tg
         2: R_PAREN@70..72 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@72..122
+      9: TOGI_EXPRESSION_BODY@72..122
         0: EQ@72..74 "=" [] [Whitespace(" ")]
         1: TOGI_RECORD_EXPRESSION@74..122
           0: L_CURLY@74..76 "{" [] [Whitespace(" ")]
@@ -111,8 +109,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/record_keyword_keys.tg
         2: R_PAREN@135..137 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@137..171
+      9: TOGI_EXPRESSION_BODY@137..171
         0: EQ@137..139 "=" [] [Whitespace(" ")]
         1: TOGI_CALL_EXPRESSION@139..171
           0: TOGI_PATH_EXPRESSION@139..150
@@ -154,8 +151,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/record_keyword_keys.tg
         2: R_PAREN@182..184 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@184..212
+      9: TOGI_EXPRESSION_BODY@184..212
         0: EQ@184..186 "=" [] [Whitespace(" ")]
         1: TOGI_RECORD_EXPRESSION@186..212
           0: L_CURLY@186..188 "{" [] [Whitespace(" ")]

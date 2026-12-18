@@ -40,8 +40,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/assignments.tg
         2: R_PAREN@29..31 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@31..142
+      9: TOGI_BLOCK_EXPRESSION@31..142
         0: L_CURLY@31..32 "{" [] []
         1: TOGI_STATEMENT_LIST@32..140
           0: TOGI_ASSIGNMENT_STATEMENT@32..64

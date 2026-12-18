@@ -54,8 +54,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/missing_variant_comma.tg
         2: R_PAREN@55..57 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@57..60
+      9: TOGI_EXPRESSION_BODY@57..60
         0: EQ@57..59 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@59..60
           0: TOGI_NUMBER_LITERAL@59..60 "1" [] []

@@ -276,21 +276,6 @@ pub fn togi_continue_statement(continue_token: SyntaxToken) -> TogiContinueState
     [Some(SyntaxElement::Token(continue_token))],
   ))
 }
-pub fn togi_contract_clauses(items: TogiContractClauseList) -> TogiContractClauses {
-  TogiContractClauses::unwrap_cast(SyntaxNode::new_detached(
-    TogiSyntaxKind::TOGI_CONTRACT_CLAUSES,
-    [Some(SyntaxElement::Node(items.into_syntax()))],
-  ))
-}
-pub fn togi_do_expression(do_token: SyntaxToken, body: TogiBlockExpression) -> TogiDoExpression {
-  TogiDoExpression::unwrap_cast(SyntaxNode::new_detached(
-    TogiSyntaxKind::TOGI_DO_EXPRESSION,
-    [
-      Some(SyntaxElement::Token(do_token)),
-      Some(SyntaxElement::Node(body.into_syntax())),
-    ],
-  ))
-}
 pub fn togi_effect(name: TogiName) -> TogiEffectBuilder {
   TogiEffectBuilder {
     name,
@@ -539,18 +524,6 @@ pub fn togi_else_clause(else_token: SyntaxToken, body: AnyTogiElseBody) -> TogiE
     [
       Some(SyntaxElement::Token(else_token)),
       Some(SyntaxElement::Node(body.into_syntax())),
-    ],
-  ))
-}
-pub fn togi_ensures_clause(
-  ensures_token: SyntaxToken,
-  expression: AnyTogiExpression,
-) -> TogiEnsuresClause {
-  TogiEnsuresClause::unwrap_cast(SyntaxNode::new_detached(
-    TogiSyntaxKind::TOGI_ENSURES_CLAUSE,
-    [
-      Some(SyntaxElement::Token(ensures_token)),
-      Some(SyntaxElement::Node(expression.into_syntax())),
     ],
   ))
 }
@@ -912,7 +885,6 @@ pub fn togi_fn_closure_expression(
     body,
     return_type: None,
     effects: None,
-    contracts: None,
   }
 }
 pub struct TogiFnClosureExpressionBuilder {
@@ -921,7 +893,6 @@ pub struct TogiFnClosureExpressionBuilder {
   body: AnyTogiFunctionBody,
   return_type: Option<TogiReturnType>,
   effects: Option<TogiEffectRow>,
-  contracts: Option<TogiContractClauses>,
 }
 impl TogiFnClosureExpressionBuilder {
   pub fn with_return_type(mut self, return_type: TogiReturnType) -> Self {
@@ -931,11 +902,6 @@ impl TogiFnClosureExpressionBuilder {
 
   pub fn with_effects(mut self, effects: TogiEffectRow) -> Self {
     self.effects = Some(effects);
-    self
-  }
-
-  pub fn with_contracts(mut self, contracts: TogiContractClauses) -> Self {
-    self.contracts = Some(contracts);
     self
   }
 
@@ -950,9 +916,6 @@ impl TogiFnClosureExpressionBuilder {
           .map(|token| SyntaxElement::Node(token.into_syntax())),
         self
           .effects
-          .map(|token| SyntaxElement::Node(token.into_syntax())),
-        self
-          .contracts
           .map(|token| SyntaxElement::Node(token.into_syntax())),
         Some(SyntaxElement::Node(self.body.into_syntax())),
       ],
@@ -976,7 +939,6 @@ pub fn togi_fn_declaration(
     type_parameters: None,
     return_type: None,
     effects: None,
-    contracts: None,
   }
 }
 pub struct TogiFnDeclarationBuilder {
@@ -990,7 +952,6 @@ pub struct TogiFnDeclarationBuilder {
   type_parameters: Option<TogiTypeParameters>,
   return_type: Option<TogiReturnType>,
   effects: Option<TogiEffectRow>,
-  contracts: Option<TogiContractClauses>,
 }
 impl TogiFnDeclarationBuilder {
   pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
@@ -1023,11 +984,6 @@ impl TogiFnDeclarationBuilder {
     self
   }
 
-  pub fn with_contracts(mut self, contracts: TogiContractClauses) -> Self {
-    self.contracts = Some(contracts);
-    self
-  }
-
   pub fn build(self) -> TogiFnDeclaration {
     TogiFnDeclaration::unwrap_cast(SyntaxNode::new_detached(
       TogiSyntaxKind::TOGI_FN_DECLARATION,
@@ -1050,9 +1006,6 @@ impl TogiFnDeclarationBuilder {
           .map(|token| SyntaxElement::Node(token.into_syntax())),
         self
           .effects
-          .map(|token| SyntaxElement::Node(token.into_syntax())),
-        self
-          .contracts
           .map(|token| SyntaxElement::Node(token.into_syntax())),
         Some(SyntaxElement::Node(self.body.into_syntax())),
       ],
@@ -2346,18 +2299,6 @@ pub fn togi_refinement_type(
     ],
   ))
 }
-pub fn togi_requires_clause(
-  requires_token: SyntaxToken,
-  expression: AnyTogiExpression,
-) -> TogiRequiresClause {
-  TogiRequiresClause::unwrap_cast(SyntaxNode::new_detached(
-    TogiSyntaxKind::TOGI_REQUIRES_CLAUSE,
-    [
-      Some(SyntaxElement::Token(requires_token)),
-      Some(SyntaxElement::Node(expression.into_syntax())),
-    ],
-  ))
-}
 pub fn togi_rest_pattern(dot2_token: SyntaxToken) -> TogiRestPattern {
   TogiRestPattern::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_REST_PATTERN,
@@ -2964,18 +2905,6 @@ where
 {
   TogiAttributeList::unwrap_cast(SyntaxNode::new_detached(
     TogiSyntaxKind::TOGI_ATTRIBUTE_LIST,
-    items
-      .into_iter()
-      .map(|item| Some(item.into_syntax().into())),
-  ))
-}
-pub fn togi_contract_clause_list<I>(items: I) -> TogiContractClauseList
-where
-  I: IntoIterator<Item = AnyTogiContractClause>,
-  I::IntoIter: ExactSizeIterator,
-{
-  TogiContractClauseList::unwrap_cast(SyntaxNode::new_detached(
-    TogiSyntaxKind::TOGI_CONTRACT_CLAUSE_LIST,
     items
       .into_iter()
       .map(|item| Some(item.into_syntax().into())),

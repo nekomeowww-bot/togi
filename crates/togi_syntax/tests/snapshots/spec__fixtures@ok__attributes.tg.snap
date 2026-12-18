@@ -151,8 +151,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/attributes.tg
               0: IDENT@292..299 "String" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@299..304
+      9: TOGI_EXPRESSION_BODY@299..304
         0: EQ@299..301 "=" [] [Whitespace(" ")]
         1: TOGI_STRING_LITERAL_EXPRESSION@301..304
           0: TOGI_STRING_LITERAL@301..304 "'x'" [] []
@@ -178,8 +177,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/attributes.tg
         2: R_PAREN@324..326 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@326..329
+      9: TOGI_EXPRESSION_BODY@326..329
         0: EQ@326..328 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@328..329
           0: TOGI_NUMBER_LITERAL@328..329 "1" [] []

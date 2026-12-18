@@ -19,8 +19,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/missing_name.tg
         2: R_PAREN@4..6 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@6..9
+      9: TOGI_EXPRESSION_BODY@6..9
         0: EQ@6..8 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@8..9
           0: TOGI_NUMBER_LITERAL@8..9 "1" [] []
@@ -38,8 +37,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/missing_name.tg
         2: R_PAREN@16..18 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@18..21
+      9: TOGI_EXPRESSION_BODY@18..21
         0: EQ@18..20 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@20..21
           0: TOGI_NUMBER_LITERAL@20..21 "2" [] []

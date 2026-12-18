@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/local_fn.tg
               0: IDENT@187..191 "Int" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@191..511
+      9: TOGI_BLOCK_EXPRESSION@191..511
         0: L_CURLY@191..192 "{" [] []
         1: TOGI_STATEMENT_LIST@192..509
           0: TOGI_LET_STATEMENT@192..210
@@ -83,8 +82,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/local_fn.tg
                     0: IDENT@232..236 "Int" [] [Whitespace(" ")]
                 1: (empty)
             8: (empty)
-            9: (empty)
-            10: TOGI_EXPRESSION_BODY@236..278
+            9: TOGI_EXPRESSION_BODY@236..278
               0: EQ@236..238 "=" [] [Whitespace(" ")]
               1: TOGI_IF_EXPRESSION@238..278
                 0: IF_KW@238..241 "if" [] [Whitespace(" ")]
@@ -170,8 +168,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/local_fn.tg
                     0: IDENT@302..307 "Bool" [] [Whitespace(" ")]
                 1: (empty)
             8: (empty)
-            9: (empty)
-            10: TOGI_EXPRESSION_BODY@307..349
+            9: TOGI_EXPRESSION_BODY@307..349
               0: EQ@307..309 "=" [] [Whitespace(" ")]
               1: TOGI_IF_EXPRESSION@309..349
                 0: IF_KW@309..312 "if" [] [Whitespace(" ")]
@@ -250,8 +247,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/local_fn.tg
                     0: IDENT@372..377 "Bool" [] [Whitespace(" ")]
                 1: (empty)
             8: (empty)
-            9: (empty)
-            10: TOGI_EXPRESSION_BODY@377..421
+            9: TOGI_EXPRESSION_BODY@377..421
               0: EQ@377..379 "=" [] [Whitespace(" ")]
               1: TOGI_IF_EXPRESSION@379..421
                 0: IF_KW@379..382 "if" [] [Whitespace(" ")]
@@ -349,8 +345,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/local_fn.tg
                     0: IDENT@456..460 "Int" [] [Whitespace(" ")]
                 1: (empty)
             8: (empty)
-            9: (empty)
-            10: TOGI_BLOCK_EXPRESSION@460..489
+            9: TOGI_BLOCK_EXPRESSION@460..489
               0: L_CURLY@460..461 "{" [] []
               1: TOGI_STATEMENT_LIST@461..485
                 0: TOGI_LET_STATEMENT@461..479
@@ -429,8 +424,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/local_fn.tg
               0: IDENT@527..531 "Int" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@531..610
+      9: TOGI_BLOCK_EXPRESSION@531..610
         0: L_CURLY@531..532 "{" [] []
         1: TOGI_STATEMENT_LIST@532..608
           0: TOGI_EXPRESSION_STATEMENT@532..608
@@ -462,8 +456,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/local_fn.tg
                             0: IDENT@563..567 "Int" [] [Whitespace(" ")]
                         1: (empty)
                     8: (empty)
-                    9: (empty)
-                    10: TOGI_EXPRESSION_BODY@567..571
+                    9: TOGI_EXPRESSION_BODY@567..571
                       0: EQ@567..569 "=" [] [Whitespace(" ")]
                       1: TOGI_NUMBER_LITERAL_EXPRESSION@569..571
                         0: TOGI_NUMBER_LITERAL@569..571 "41" [] []
@@ -525,8 +518,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/local_fn.tg
               0: IDENT@634..638 "Int" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@638..675
+      9: TOGI_BLOCK_EXPRESSION@638..675
         0: L_CURLY@638..639 "{" [] []
         1: TOGI_STATEMENT_LIST@639..673
           0: TOGI_FN_DECLARATION@639..665
@@ -567,8 +559,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/local_fn.tg
                     0: IDENT@660..662 "T" [] [Whitespace(" ")]
                 1: (empty)
             8: (empty)
-            9: (empty)
-            10: TOGI_EXPRESSION_BODY@662..665
+            9: TOGI_EXPRESSION_BODY@662..665
               0: EQ@662..664 "=" [] [Whitespace(" ")]
               1: TOGI_PATH_EXPRESSION@664..665
                 0: TOGI_PATH_SEGMENT_LIST@664..665

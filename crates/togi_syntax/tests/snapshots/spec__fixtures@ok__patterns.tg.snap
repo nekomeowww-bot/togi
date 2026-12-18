@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         2: R_PAREN@149..151 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@151..218
+      9: TOGI_BLOCK_EXPRESSION@151..218
         0: L_CURLY@151..152 "{" [] []
         1: TOGI_STATEMENT_LIST@152..216
           0: TOGI_LET_STATEMENT@152..190
@@ -99,8 +98,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         2: R_PAREN@283..285 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@285..333
+      9: TOGI_BLOCK_EXPRESSION@285..333
         0: L_CURLY@285..286 "{" [] []
         1: TOGI_STATEMENT_LIST@286..331
           0: TOGI_LET_STATEMENT@286..315
@@ -179,8 +177,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         2: R_PAREN@389..391 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@391..452
+      9: TOGI_BLOCK_EXPRESSION@391..452
         0: L_CURLY@391..392 "{" [] []
         1: TOGI_STATEMENT_LIST@392..450
           0: TOGI_LET_STATEMENT@392..443
@@ -237,8 +234,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         2: R_PAREN@526..528 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@528..602
+      9: TOGI_BLOCK_EXPRESSION@528..602
         0: L_CURLY@528..529 "{" [] []
         1: TOGI_STATEMENT_LIST@529..600
           0: TOGI_EXPRESSION_STATEMENT@529..600
@@ -311,8 +307,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         2: R_PAREN@649..651 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@651..736
+      9: TOGI_BLOCK_EXPRESSION@651..736
         0: L_CURLY@651..652 "{" [] []
         1: TOGI_STATEMENT_LIST@652..734
           0: TOGI_LET_STATEMENT@652..670
@@ -397,8 +392,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         2: R_PAREN@825..827 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@827..923
+      9: TOGI_BLOCK_EXPRESSION@827..923
         0: L_CURLY@827..828 "{" [] []
         1: TOGI_STATEMENT_LIST@828..921
           0: TOGI_LET_STATEMENT@828..891
@@ -470,8 +464,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         2: R_PAREN@979..981 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@981..1036
+      9: TOGI_EXPRESSION_BODY@981..1036
         0: EQ@981..983 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@983..1036
           0: MATCH_KW@983..989 "match" [] [Whitespace(" ")]
@@ -527,8 +520,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/patterns.tg
         2: R_PAREN@1189..1191 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@1191..1276
+      9: TOGI_EXPRESSION_BODY@1191..1276
         0: EQ@1191..1193 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@1193..1276
           0: MATCH_KW@1193..1199 "match" [] [Whitespace(" ")]

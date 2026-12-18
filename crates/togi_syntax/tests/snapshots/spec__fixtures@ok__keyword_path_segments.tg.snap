@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/keyword_path_segments.tg
         2: R_PAREN@98..100 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@100..111
+      9: TOGI_EXPRESSION_BODY@100..111
         0: EQ@100..102 "=" [] [Whitespace(" ")]
         1: TOGI_NEW_EXPRESSION@102..111
           0: NEW_KW@102..106 "new" [] [Whitespace(" ")]
@@ -72,8 +71,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/keyword_path_segments.tg
         2: R_PAREN@138..140 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@140..158
+      9: TOGI_EXPRESSION_BODY@140..158
         0: EQ@140..142 "=" [] [Whitespace(" ")]
         1: TOGI_CALL_EXPRESSION@142..158
           0: TOGI_PATH_EXPRESSION@142..152
@@ -113,8 +111,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/keyword_path_segments.tg
         2: R_PAREN@177..179 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@179..290
+      9: TOGI_BLOCK_EXPRESSION@179..290
         0: L_CURLY@179..180 "{" [] []
         1: TOGI_STATEMENT_LIST@180..288
           0: TOGI_LET_STATEMENT@180..206

@@ -59,8 +59,4 @@ habit_record_statements.tg:1:9 ━━━━━━━━━━━━━━━━�
       │   ^^^^^^^
     3 │ 
   
-  i a multi-statement expression is a `do` block: `do { … }`
-  
-
-fix: rewrite the block as `do { … }`
-  8..8: "" -> "do "
+  i extract a local `fn` or use a block body / closure for a multi-statement computation: `(() => { … })()`

@@ -20,8 +20,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_fn_record_body.tg
         2: R_PAREN@5..7 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@7..15
+      9: TOGI_BLOCK_EXPRESSION@7..15
         0: L_CURLY@7..9 "{" [] [Whitespace(" ")]
         1: TOGI_STATEMENT_LIST@9..14
           0: TOGI_EXPRESSION_STATEMENT@9..10

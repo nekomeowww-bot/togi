@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/jsx_counter.tgx
         2: R_PAREN@148..150 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@150..363
+      9: TOGI_BLOCK_EXPRESSION@150..363
         0: L_CURLY@150..151 "{" [] []
         1: TOGI_STATEMENT_LIST@151..361
           0: TOGI_LET_STATEMENT@151..201

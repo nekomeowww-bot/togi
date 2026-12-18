@@ -28,8 +28,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/test_functions.tg
         2: R_PAREN@28..30 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@30..61
+      9: TOGI_BLOCK_EXPRESSION@30..61
         0: L_CURLY@30..31 "{" [] []
         1: TOGI_STATEMENT_LIST@31..59
           0: TOGI_LET_STATEMENT@31..52
@@ -98,8 +97,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/test_functions.tg
               0: IDENT@108..113 "Bool" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@113..127
+      9: TOGI_EXPRESSION_BODY@113..127
         0: EQ@113..115 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@115..127
           0: TOGI_CALL_EXPRESSION@115..123
@@ -147,8 +145,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/test_functions.tg
           0: TOGI_NAME@157..160
             0: IDENT@157..160 "Js" [] [Whitespace(" ")]
           1: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@160..186
+      9: TOGI_BLOCK_EXPRESSION@160..186
         0: L_CURLY@160..161 "{" [] []
         1: TOGI_STATEMENT_LIST@161..184
           0: TOGI_EXPRESSION_STATEMENT@161..184

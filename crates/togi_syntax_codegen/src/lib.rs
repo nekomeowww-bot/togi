@@ -76,7 +76,7 @@ const PUNCT: &[(&str, &str, &str)] = &[
   ("..=", "DOT2EQ", "dot2eq"),
 ];
 
-/// Reserved words: the language's own, the verification keywords of ADR-0029,
+/// Reserved words: the language's own (`where` for refinements, ADR-0029),
 /// and words reserved only so that habits from other languages get a dedicated
 /// diagnostic (ADR-0008, ADR-0018).
 #[rustfmt::skip]
@@ -85,8 +85,8 @@ const KEYWORDS: &[&str] = &[
   "struct", "enum", "type",
   "effect", "ctl", "handle", "with", "import", "from", "export", "default", "new", "unsafe",
   "self", "true", "false", "await", "try",
-  "where", "requires", "ensures",
-  "pub", "class", "impl", "as", "do",
+  "where",
+  "pub", "class", "impl", "as",
 ];
 
 const LITERALS: &[&str] = &[

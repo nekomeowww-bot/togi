@@ -40,8 +40,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
         2: R_PAREN@21..23 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@23..46
+      9: TOGI_EXPRESSION_BODY@23..46
         0: EQ@23..25 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@25..46
           0: TOGI_BINARY_EXPRESSION@25..35
@@ -110,8 +109,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
         2: R_PAREN@65..67 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@67..103
+      9: TOGI_EXPRESSION_BODY@67..103
         0: EQ@67..69 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@69..103
           0: TOGI_BINARY_EXPRESSION@69..85
@@ -191,8 +189,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
         2: R_PAREN@120..122 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@122..136
+      9: TOGI_EXPRESSION_BODY@122..136
         0: EQ@122..124 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@124..136
           0: TOGI_UNARY_EXPRESSION@124..127
@@ -239,8 +236,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
         2: R_PAREN@148..150 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@150..160
+      9: TOGI_EXPRESSION_BODY@150..160
         0: EQ@150..152 "=" [] [Whitespace(" ")]
         1: TOGI_RANGE_EXPRESSION@152..160
           0: TOGI_NUMBER_LITERAL_EXPRESSION@152..153
@@ -275,8 +271,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
         2: R_PAREN@172..174 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@174..209
+      9: TOGI_EXPRESSION_BODY@174..209
         0: EQ@174..176 "=" [] [Whitespace(" ")]
         1: TOGI_PIPE_EXPRESSION@176..209
           0: TOGI_PIPE_EXPRESSION@176..194
@@ -354,8 +349,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/operators.tg
         2: R_PAREN@229..231 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@231..244
+      9: TOGI_EXPRESSION_BODY@231..244
         0: EQ@231..233 "=" [] [Whitespace(" ")]
         1: TOGI_BINARY_EXPRESSION@233..244
           0: TOGI_PARENTHESIZED_EXPRESSION@233..241

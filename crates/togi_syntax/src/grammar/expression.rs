@@ -28,7 +28,6 @@ use super::{
   jsx::{is_jsx_start, parse_jsx_tag},
   list::Delimited,
   parse_block,
-  parse_contract_clauses,
   parse_name,
   parse_parameter,
   parse_parameters,
@@ -192,7 +191,6 @@ pub(super) fn starts_operand(p: &mut TogiParser, lookahead: usize) -> bool {
     | T![!]
     | T![new]
     | T![unsafe]
-    | T![do]
     | T![...]
     | T![handle] => true,
     T![fn] => p.lookahead(lookahead + 1) == T!['('],
@@ -740,7 +738,6 @@ fn parse_primary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
     T![|] | T![||] => parse_pipe_closure(p),
     T![class] | T![impl] => parse_foreign_expression(p),
     T![new] => parse_new(p),
-    T![do] => parse_do_expression(p),
     T![...] => parse_spread_expression(p),
     T![unsafe] => parse_unsafe_expression(p),
     T![<] if is_jsx_start(p) => parse_jsx_tag(p, true),
@@ -1421,22 +1418,19 @@ fn parse_array(p: &mut TogiParser) -> CompletedMarker {
 /// always starts a record; blocks only appear as bodies.
 fn parse_record(p: &mut TogiParser) -> CompletedMarker {
   // `{ let a = …; … }` in expression position is a multi-statement block
-  // (the Rust habit): parse it as a block under a diagnostic whose fix
-  // makes it a `do` block.
+  // (the Rust habit): parse it as a block under a diagnostic. There is no
+  // `do { … }` form (ADR-0008): a multi-statement computation extracts a
+  // local `fn` or uses a block body / closure instead.
   if p.lookahead(1) == T![let] {
     let block = parse_block(p);
     let range = block.range(p);
     p.error(
       p.err_builder("records cannot contain statements", range)
-        .with_hint("a multi-statement expression is a `do` block: `do { … }`"),
+        .with_hint(
+          "extract a local `fn` or use a block body / closure for a \
+         multi-statement computation: `(() => { … })()`",
+        ),
     );
-    p.add_fix(range, Fix {
-      message: "rewrite the block as `do { … }`".to_owned(),
-      edits: vec![TextEdit {
-        range: TextRange::empty(range.start()),
-        replacement: "do ".to_owned(),
-      }],
-    });
     return block;
   }
   let m = p.start();
@@ -1614,11 +1608,11 @@ fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
 
 /// `fn(x) = x * 2` or `fn(x) { ... }` in expression position: the removed
 /// closure form (ADR-0008 "Functional forms"). It stays parseable in its
-/// own node — with the same optional return type, effect row and contract
-/// clauses as a named function — only so the `togi/habit-fn-closure`
+/// own node — with the same optional return type and effect row
+/// as a named function — only so the `togi/habit-fn-closure`
 /// diagnostic can rewrite it to an arrow: drop `fn`, `=` becomes `=>`, a
-/// block body gains `=>` before its `{`, and any return type, effect row
-/// or contracts (which arrows do not have) are dropped. A block that
+/// block body gains `=>` before its `{`, and any return type or effect row
+/// (which arrows do not have) are dropped. A block that
 /// reads as record fields becomes a parenthesized record body instead,
 /// `x => ({ ... })`. The `= expr` body is a full expression: it extends
 /// as far as possible, pipes included, like an arrow body.
@@ -1654,7 +1648,7 @@ fn parse_fn_closure(p: &mut TogiParser) -> CompletedMarker {
 }
 
 /// The signature parts after `fn`: the parameters, then the ranges of any
-/// return type, effect row and contract clauses, which arrows do not
+/// return type and effect row, which arrows do not
 /// have and the fix therefore drops.
 fn parse_fn_closure_signature(p: &mut TogiParser) -> Vec<TextRange> {
   parse_parameters(p);
@@ -1664,9 +1658,6 @@ fn parse_fn_closure_signature(p: &mut TogiParser) -> Vec<TextRange> {
   }
   if let Present(effects) = parse_effect_row(p) {
     drop_ranges.push(effects.range(p));
-  }
-  if let Present(contracts) = parse_contract_clauses(p) {
-    drop_ranges.push(contracts.range(p));
   }
   drop_ranges
 }
@@ -2014,20 +2005,6 @@ fn parse_unsafe_expression(p: &mut TogiParser) -> CompletedMarker {
     p.error(p.err_builder("expected `{` after `unsafe`", p.cur_range()));
   }
   m.complete(p, TOGI_UNSAFE_EXPRESSION)
-}
-
-/// `do { … }`: a block used as an expression, its value is the block's last
-/// expression (ADR-0008). Postfix operators apply to the whole block, so
-/// `do { … }.try` works.
-fn parse_do_expression(p: &mut TogiParser) -> CompletedMarker {
-  let m = p.start();
-  p.bump(T![do]);
-  if p.at(T!['{']) {
-    parse_block(p);
-  } else {
-    p.error(p.err_builder("expected `{` after `do`", p.cur_range()));
-  }
-  m.complete(p, TOGI_DO_EXPRESSION)
 }
 
 /// `...base` in a record, array or call arguments, as in JavaScript

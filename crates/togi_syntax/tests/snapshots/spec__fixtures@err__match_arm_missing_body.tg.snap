@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/match_arm_missing_body.tg
         2: R_PAREN@9..11 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@11..46
+      9: TOGI_EXPRESSION_BODY@11..46
         0: EQ@11..13 "=" [] [Whitespace(" ")]
         1: TOGI_MATCH_EXPRESSION@13..46
           0: MATCH_KW@13..19 "match" [] [Whitespace(" ")]

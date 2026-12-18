@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_export_local_fn.tg
               0: IDENT@13..17 "Int" [] [Whitespace(" ")]
           1: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_BLOCK_EXPRESSION@17..59
+      9: TOGI_BLOCK_EXPRESSION@17..59
         0: L_CURLY@17..18 "{" [] []
         1: TOGI_STATEMENT_LIST@18..57
           0: TOGI_FN_DECLARATION@18..48
@@ -50,8 +49,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_export_local_fn.tg
                     0: IDENT@41..45 "Int" [] [Whitespace(" ")]
                 1: (empty)
             8: (empty)
-            9: (empty)
-            10: TOGI_EXPRESSION_BODY@45..48
+            9: TOGI_EXPRESSION_BODY@45..48
               0: EQ@45..47 "=" [] [Whitespace(" ")]
               1: TOGI_NUMBER_LITERAL_EXPRESSION@47..48
                 0: TOGI_NUMBER_LITERAL@47..48 "5" [] []

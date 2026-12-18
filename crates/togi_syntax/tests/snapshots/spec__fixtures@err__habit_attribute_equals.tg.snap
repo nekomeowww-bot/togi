@@ -43,8 +43,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_attribute_equals.tg
         2: R_PAREN@135..137 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@137..140
+      9: TOGI_EXPRESSION_BODY@137..140
         0: EQ@137..139 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@139..140
           0: TOGI_NUMBER_LITERAL@139..140 "1" [] []

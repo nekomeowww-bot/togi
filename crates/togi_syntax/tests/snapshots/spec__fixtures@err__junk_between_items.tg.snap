@@ -20,8 +20,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/junk_between_items.tg
         2: R_PAREN@5..7 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@7..10
+      9: TOGI_EXPRESSION_BODY@7..10
         0: EQ@7..9 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@9..10
           0: TOGI_NUMBER_LITERAL@9..10 "1" [] []
@@ -42,8 +41,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/junk_between_items.tg
         2: R_PAREN@20..22 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@22..25
+      9: TOGI_EXPRESSION_BODY@22..25
         0: EQ@22..24 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@24..25
           0: TOGI_NUMBER_LITERAL@24..25 "3" [] []

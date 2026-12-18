@@ -26,8 +26,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/unclosed_call.tg
         2: R_PAREN@6..8 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@8..14
+      9: TOGI_EXPRESSION_BODY@8..14
         0: EQ@8..10 "=" [] [Whitespace(" ")]
         1: TOGI_CALL_EXPRESSION@10..14
           0: TOGI_PATH_EXPRESSION@10..11
@@ -59,8 +58,7 @@ input_file: crates/togi_syntax/tests/fixtures/err/unclosed_call.tg
         2: R_PAREN@20..22 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@22..25
+      9: TOGI_EXPRESSION_BODY@22..25
         0: EQ@22..24 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@24..25
           0: TOGI_NUMBER_LITERAL@24..25 "1" [] []

@@ -20,8 +20,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/doc_comments.tg
         2: R_PAREN@38..40 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@40..43
+      9: TOGI_EXPRESSION_BODY@40..43
         0: EQ@40..42 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@42..43
           0: TOGI_NUMBER_LITERAL@42..43 "1" [] []
@@ -39,8 +38,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/doc_comments.tg
         2: R_PAREN@115..117 ")" [] [Whitespace(" ")]
       7: (empty)
       8: (empty)
-      9: (empty)
-      10: TOGI_EXPRESSION_BODY@117..120
+      9: TOGI_EXPRESSION_BODY@117..120
         0: EQ@117..119 "=" [] [Whitespace(" ")]
         1: TOGI_NUMBER_LITERAL_EXPRESSION@119..120
           0: TOGI_NUMBER_LITERAL@119..120 "2" [] []

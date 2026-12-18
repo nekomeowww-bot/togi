@@ -5,9 +5,16 @@ export fn load(id: Int) -> Result<String, String> with Async + Js = 'x'
 export fn save(id: Int) -> Result<String, String> with Async + Js = 'x'
 fn Shape::area(self) -> Number = 0
 fn Map<K, V>::size(self) -> Int = 0
+#[requires(0 <= x)]
+#[ensures(0 <= result && result <= 100)]
 fn clamp(x: Int) -> Int
-requires 0 <= x
-ensures 0 <= result && result <= 100
 = x
-fn positive(x: Int) -> Int requires x > 0 ensures result > 0 { x }
+#[requires(valid: x > 0)]
+#[ensures(hit: result > 0)]
+#[total]
+fn positive(x: Int) -> Int { x }
 fn makeAdder(f: Int) -> fn(Int) -> Int = x => x + f
+let do = 1
+let requires = 2
+let ensures = 3
+console.log(do + requires + ensures)
