@@ -192,6 +192,28 @@ fn lint_reports_anti_slop_rules_and_honors_allow_with_reason() {
       "sumu/redundant-closure",
       false,
     ),
+    (
+      "fn f() {\n  loadValue().try\n  1\n}\n",
+      "sumu/unused-must-use",
+      true,
+    ),
+    ("fn f() {\n  Ok(1)\n  1\n}\n", "sumu/unused-must-use", true),
+    ("fn f() = loadValue().try\n", "sumu/unused-must-use", false),
+    (
+      "#[allow(sumu/unused-must-use, reason: 'side effect only')]\nfn f() {\n  loadValue().try\n  1\n}\n",
+      "sumu/unused-must-use",
+      false,
+    ),
+    (
+      "#[allow(sumu/naming, reason: 'TODO')]\nfn bad_name() = 1\n",
+      "sumu/placeholder-reason",
+      true,
+    ),
+    (
+      "#[allow(sumu/naming, reason: 'legacy JS API')]\nfn bad_name() = 1\n",
+      "sumu/placeholder-reason",
+      false,
+    ),
   ];
   let dir = temp_dir("anti-slop");
   for (index, (source, code, expected_present)) in cases.iter().enumerate() {

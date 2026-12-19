@@ -505,3 +505,109 @@ fn hover_and_definition_on_parameters_resolve_to_the_parameter() {
     "{definition}"
   );
 }
+
+#[test]
+fn references_and_rename_skip_comments_and_strings() {
+  // `total` appears in a comment (line 0) and a string (line 3) as
+  // well as three real identifier tokens (lines 2 and 4).
+  let source = "// total in a comment\n\
+                fn useIt() {\n  \
+                  let total = 1\n  \
+                  let label = 'total in a string'\n  \
+                  total + total\n\
+                }\n";
+  let text_document = format!("{{\"uri\":\"{URI}\"}}");
+  let position = "{\"line\":4,\"character\":3}";
+  let mut input = String::new();
+  input.push_str(&request(1, "initialize", "{}"));
+  input.push_str(&notification(
+    "textDocument/didOpen",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{URI}\",\"text\":\"{}\"}}}}",
+      json_escape(source)
+    ),
+  ));
+  input.push_str(&request(
+    2,
+    "textDocument/references",
+    &format!(
+      "{{\"textDocument\":{text_document},\"position\":{position},\"context\":{{\"includeDeclaration\":true}}}}"
+    ),
+  ));
+  input.push_str(&request(
+    3,
+    "textDocument/rename",
+    &format!("{{\"textDocument\":{text_document},\"position\":{position},\"newName\":\"sum\"}}"),
+  ));
+  // Invalid new names: a keyword, then not an identifier at all.
+  input.push_str(&request(
+    4,
+    "textDocument/rename",
+    &format!("{{\"textDocument\":{text_document},\"position\":{position},\"newName\":\"fn\"}}"),
+  ));
+  input.push_str(&request(
+    5,
+    "textDocument/rename",
+    &format!(
+      "{{\"textDocument\":{text_document},\"position\":{position},\"newName\":\"bad-name\"}}"
+    ),
+  ));
+  input.push_str(&request(6, "shutdown", "null"));
+  input.push_str(&notification("exit", "null"));
+
+  let mut output: Vec<u8> = Vec::new();
+  let code = sumu_lsp::serve(Cursor::new(input.into_bytes()), &mut output)
+    .expect("serve references/rename session");
+  assert_eq!(code, 0);
+  let messages = frames(&output);
+
+  let initialize = by_id(&messages, 1);
+  assert!(
+    initialize.contains("\"referencesProvider\":true"),
+    "{initialize}"
+  );
+  assert!(
+    initialize.contains("\"renameProvider\":true"),
+    "{initialize}"
+  );
+
+  // References: exactly the three identifier tokens, never the
+  // comment on line 0 or the string on line 3.
+  let references = by_id(&messages, 2);
+  assert!(
+    references.contains("\"start\":{\"line\":2,\"character\":6}"),
+    "{references}"
+  );
+  assert!(
+    references.contains("\"start\":{\"line\":4,\"character\":2}"),
+    "{references}"
+  );
+  assert!(
+    references.contains("\"start\":{\"line\":4,\"character\":10}"),
+    "{references}"
+  );
+  assert!(!references.contains("\"line\":0"), "{references}");
+  assert!(!references.contains("\"line\":3"), "{references}");
+  assert_eq!(
+    references.matches(&format!("\"uri\":\"{URI}\"")).count(),
+    3,
+    "{references}"
+  );
+
+  // Rename: a WorkspaceEdit over the same three tokens only.
+  let rename = by_id(&messages, 3);
+  assert!(
+    rename.contains(&format!("\"changes\":{{\"{URI}\":[")),
+    "{rename}"
+  );
+  assert_eq!(rename.matches("\"newText\":\"sum\"").count(), 3, "{rename}");
+  assert!(!rename.contains("\"line\":0"), "{rename}");
+  assert!(!rename.contains("\"line\":3"), "{rename}");
+
+  // Invalid names are LSP errors, not edits.
+  for id in [4, 5] {
+    let invalid = by_id(&messages, id);
+    assert!(invalid.contains("\"error\""), "{invalid}");
+    assert!(invalid.contains("invalid new name"), "{invalid}");
+  }
+}

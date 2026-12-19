@@ -23,6 +23,10 @@
 //!   same identifier/member/index expression (`a.x == a.x`).
 //! - `sumu/redundant-closure`: a single-parameter closure `x => f(x)` that
 //!   only forwards its parameter to `f`.
+//! - `sumu/unused-must-use`: a discarded `.try` / `Ok(...)` / `Err(...)` /
+//!   `Some(...)` expression statement (not a block's tail expression).
+//! - `sumu/placeholder-reason`: an `#[allow(...)]` whose `reason:` is a
+//!   placeholder (`TODO`, `FIXME`, `...`, ...) instead of a concrete reason.
 //!
 //! A diagnostic can be suppressed with
 //! `#[allow(<rule>, reason: '...')]` on the enclosing item; a non-empty
@@ -75,6 +79,10 @@ pub const EMPTY_TEST_CODE: &str = "sumu/empty-test";
 pub const SUSPICIOUS_OP_CODE: &str = "sumu/suspicious-op";
 /// The `sumu/redundant-closure` rule code.
 pub const REDUNDANT_CLOSURE_CODE: &str = "sumu/redundant-closure";
+/// The `sumu/unused-must-use` rule code.
+pub const UNUSED_MUST_USE_CODE: &str = "sumu/unused-must-use";
+/// The `sumu/placeholder-reason` rule code (ADR-0002 reason hygiene).
+pub const PLACEHOLDER_REASON_CODE: &str = "sumu/placeholder-reason";
 
 /// Returns the crate name.
 #[must_use]
@@ -261,6 +269,8 @@ pub fn lint_file(
     diagnostics: Vec::new(),
   };
   collect_usages(&root, &mut state);
+  check_placeholder_reasons(&mut state);
+  check_unused_must_use(&root, &mut state);
   check_naming(&root, &mut state);
   check_unused_bindings(&root, &mut state);
   check_unused_imports(&mut state);
@@ -594,6 +604,10 @@ struct AllowDirective {
   /// prefix and with `-` separators.
   code: String,
   has_reason: bool,
+  /// The decoded `reason:` text, when the attribute carries one.
+  reason_text: Option<String>,
+  /// Range of the `reason:` value (or of the attribute when absent).
+  reason_range: TextRange,
   range: TextRange,
 }
 
@@ -682,6 +696,8 @@ fn collect_allows(root: &TogiSyntaxNode) -> Vec<AllowDirective> {
     };
     let mut codes: Vec<String> = Vec::new();
     let mut has_reason = false;
+    let mut reason_text: Option<String> = None;
+    let mut reason_range = node.text_trimmed_range();
     if let Some(args) = attribute.arguments()
       && let Some(items) = Some(args.items())
     {
@@ -695,12 +711,11 @@ fn collect_allows(root: &TogiSyntaxNode) -> Vec<AllowDirective> {
               && let Ok(value) = assignment.value()
             {
               let (key_text, _) = name_info(&key);
-              if key_text == "reason"
-                && !decode_string_token(&value.syntax().to_string())
-                  .trim()
-                  .is_empty()
-              {
-                has_reason = true;
+              if key_text == "reason" {
+                let decoded = decode_string_token(&value.syntax().to_string());
+                reason_range = value.syntax().text_trimmed_range();
+                has_reason = !decoded.trim().is_empty() && !is_placeholder_reason(&decoded);
+                reason_text = Some(decoded);
               }
             }
           },
@@ -727,11 +742,137 @@ fn collect_allows(root: &TogiSyntaxNode) -> Vec<AllowDirective> {
       allows.push(AllowDirective {
         code,
         has_reason,
+        reason_text: reason_text.clone(),
+        reason_range,
         range,
       });
     }
   }
   allows
+}
+
+/// Whether a decoded `reason:` text is a placeholder rather than a
+/// concrete explanation (case-insensitive, trimmed).
+fn is_placeholder_reason(text: &str) -> bool {
+  matches!(
+    text.trim().to_ascii_lowercase().as_str(),
+    "todo" | "fixme" | "..." | "none" | "n/a"
+  )
+}
+
+/// `sumu/placeholder-reason`: one diagnostic per placeholder `reason:`.
+/// Pushed directly (not through `State::push`) so the placeholder
+/// suppression itself can never silence it; `has_reason` is already
+/// false for placeholders, so the suppressed rule still fires too.
+fn check_placeholder_reasons(state: &mut State) {
+  let placeholders: Vec<(String, TextRange)> = state
+    .allows
+    .iter()
+    .filter_map(|allow| {
+      allow
+        .reason_text
+        .as_ref()
+        .filter(|text| is_placeholder_reason(text))
+        .map(|text| (text.clone(), allow.reason_range))
+    })
+    .collect();
+  for (reason, range) in placeholders {
+    state.diagnostics.push(
+      LintDiagnostic::new(
+        PLACEHOLDER_REASON_CODE,
+        Severity::Warning,
+        format!(
+          "placeholder `reason: '{reason}'` in `#[allow(...)]` does not explain this suppression"
+        ),
+        range,
+      )
+      .with_hint("replace the placeholder reason with a concrete explanation"),
+    );
+  }
+}
+
+/// `sumu/unused-must-use`: expression statements that discard a
+/// `.try` result or a bare `Ok(...)`/`Err(...)`/`Some(...)` value.
+/// The tail expression of a block is its value, so it is not flagged.
+fn check_unused_must_use(root: &TogiSyntaxNode, state: &mut State) {
+  for node in root.descendants() {
+    if node.kind() != TogiSyntaxKind::TOGI_EXPRESSION_STATEMENT {
+      continue;
+    }
+    if is_tail_block_statement(&node) {
+      continue;
+    }
+    let Some(stmt) = togi_syntax::TogiExpressionStatement::cast(node.clone()) else {
+      continue;
+    };
+    let Ok(expression) = stmt.expression() else {
+      continue;
+    };
+    let expr_node = unwrap_parenthesized(expression.syntax());
+    let what: Option<String> = if spine_contains_try(&expr_node)
+      && matches!(
+        peeled_postfix_kind(&expr_node),
+        Some(TogiSyntaxKind::TOGI_TRY_EXPRESSION)
+      ) {
+      Some("`.try` result".to_owned())
+    } else if let Some(call) = togi_syntax::TogiCallExpression::cast(expr_node)
+      && let Ok(callee) = call.callee()
+      && ["Ok", "Err", "Some"].contains(&callee_path_name(&callee).as_str())
+    {
+      Some(format!("`{}()` value", callee_path_name(&callee)))
+    } else {
+      None
+    };
+    let Some(what) = what else {
+      continue;
+    };
+    state.push(
+      LintDiagnostic::new(
+        UNUSED_MUST_USE_CODE,
+        Severity::Warning,
+        format!("discarded {what} must be used"),
+        node.text_trimmed_range(),
+      )
+      .with_hint("assign, return, or match on the result instead of discarding it"),
+    );
+  }
+}
+
+/// Whether `node` is the last statement of its block (the block's
+/// tail/value), as opposed to a statement in a module or mid-block.
+fn is_tail_block_statement(node: &TogiSyntaxNode) -> bool {
+  let Some(list) = node.parent() else {
+    return false;
+  };
+  if list.kind() != TogiSyntaxKind::TOGI_STATEMENT_LIST {
+    return false;
+  }
+  let Some(block) = list.parent() else {
+    return false;
+  };
+  if block.kind() != TogiSyntaxKind::TOGI_BLOCK_EXPRESSION {
+    return false;
+  }
+  list.children().last().is_some_and(|last| {
+    last.kind() == node.kind()
+      && last.text_trimmed_range().start() == node.text_trimmed_range().start()
+      && last.text_trimmed_range().end() == node.text_trimmed_range().end()
+  })
+}
+
+/// The kind reached by peeling `.await` / `?` postfix layers (and
+/// parentheses) off `node`.
+fn peeled_postfix_kind(node: &TogiSyntaxNode) -> Option<TogiSyntaxKind> {
+  let mut current = unwrap_parenthesized(node);
+  loop {
+    match current.kind() {
+      TogiSyntaxKind::TOGI_AWAIT_EXPRESSION | TogiSyntaxKind::TOGI_PROPAGATE_EXPRESSION => {
+        let inner = current.children().next()?;
+        current = unwrap_parenthesized(&inner);
+      },
+      kind => return Some(kind),
+    }
+  }
 }
 
 fn normalize_allow_code(text: &str) -> String {
@@ -2027,6 +2168,7 @@ mod tests {
     LintConfig,
     NAMING_CODE,
     NO_UNWRAP_CODE,
+    PLACEHOLDER_REASON_CODE,
     REDUNDANT_CLOSURE_CODE,
     SUSPICIOUS_OP_CODE,
     SWALLOWED_ERROR_CODE,
@@ -2034,6 +2176,7 @@ mod tests {
     UNNECESSARY_MUT_CODE,
     UNUSED_BINDING_CODE,
     UNUSED_IMPORT_CODE,
+    UNUSED_MUST_USE_CODE,
     WILDCARD_MATCH_CODE,
     architecture_rules_from_package_json,
     lint_file,
@@ -2500,6 +2643,96 @@ mod tests {
       count_code(&lint(self_using, "main.tg"), REDUNDANT_CLOSURE_CODE),
       0
     );
+  }
+
+  #[test]
+  fn unused_must_use_flags_discarded_try_and_constructors() {
+    let try_source = "fn f() {\n  loadValue().try\n  1\n}\n";
+    assert_eq!(
+      count_code(&lint(try_source, "main.tg"), UNUSED_MUST_USE_CODE),
+      1,
+      "{:?}",
+      lint(try_source, "main.tg")
+    );
+    let ok_source = "fn f() {\n  Ok(1)\n  1\n}\n";
+    assert_eq!(
+      count_code(&lint(ok_source, "main.tg"), UNUSED_MUST_USE_CODE),
+      1
+    );
+    let err_source = "fn f() {\n  Err('bad')\n  1\n}\n";
+    assert_eq!(
+      count_code(&lint(err_source, "main.tg"), UNUSED_MUST_USE_CODE),
+      1
+    );
+    let some_source = "fn f() {\n  Some(1)\n  1\n}\n";
+    assert_eq!(
+      count_code(&lint(some_source, "main.tg"), UNUSED_MUST_USE_CODE),
+      1
+    );
+  }
+
+  #[test]
+  fn unused_must_use_allows_used_and_tail_results() {
+    let assigned = "fn f() {\n  let result = loadValue().try\n  result\n}\n";
+    assert_eq!(
+      count_code(&lint(assigned, "main.tg"), UNUSED_MUST_USE_CODE),
+      0
+    );
+    let tail_try = "fn f() = loadValue().try\n";
+    assert_eq!(
+      count_code(&lint(tail_try, "main.tg"), UNUSED_MUST_USE_CODE),
+      0
+    );
+    let tail_block = "fn f() {\n  loadValue().try\n}\n";
+    assert_eq!(
+      count_code(&lint(tail_block, "main.tg"), UNUSED_MUST_USE_CODE),
+      0
+    );
+    let returned = "fn f() {\n  return Ok(1)\n}\n";
+    assert_eq!(
+      count_code(&lint(returned, "main.tg"), UNUSED_MUST_USE_CODE),
+      0
+    );
+    let matched = "fn f() {\n  match loadValue().try {\n    Ok(v) => v\n    Err(_) => 0\n  }\n}\n";
+    assert_eq!(
+      count_code(&lint(matched, "main.tg"), UNUSED_MUST_USE_CODE),
+      0
+    );
+  }
+
+  #[test]
+  fn unused_must_use_allow_with_reason_suppresses() {
+    let source = "#[allow(sumu/unused-must-use, reason: 'side effect only')]\n\
+                  fn f() {\n  loadValue().try\n  1\n}\n";
+    assert_eq!(
+      count_code(&lint(source, "main.tg"), UNUSED_MUST_USE_CODE),
+      0
+    );
+  }
+
+  #[test]
+  fn placeholder_reason_is_reported_and_does_not_suppress() {
+    for reason in ["TODO", "todo", "fixme", "...", "none", "n/a", " N/A "] {
+      let source = format!("#[allow(sumu/naming, reason: '{reason}')]\nfn bad_name() = 1\n");
+      let diags = lint(&source, "main.tg");
+      assert_eq!(
+        count_code(&diags, PLACEHOLDER_REASON_CODE),
+        1,
+        "reason {reason:?}: {diags:?}"
+      );
+      assert_eq!(
+        count_code(&diags, NAMING_CODE),
+        1,
+        "reason {reason:?} must not suppress: {diags:?}"
+      );
+      assert_eq!(diags.len(), 2, "reason {reason:?}: {diags:?}");
+    }
+    let concrete = "#[allow(sumu/naming, reason: 'legacy JS API')]\nfn bad_name() = 1\n";
+    assert_eq!(
+      count_code(&lint(concrete, "main.tg"), PLACEHOLDER_REASON_CODE),
+      0
+    );
+    assert_eq!(lint(concrete, "main.tg"), Vec::new());
   }
 
   #[test]

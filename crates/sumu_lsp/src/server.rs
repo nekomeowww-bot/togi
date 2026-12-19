@@ -1,6 +1,7 @@
 //! The stdio LSP server: JSON-RPC framing over `Content-Length`
 //! headers, the document lifecycle, and the v1 features (diagnostics,
-//! formatting, hover, definition, document symbols) over the shared
+//! formatting, hover, definition, references, rename, document symbols)
+//! over the shared
 //! salsa database (ADR-0002, ADR-0035).
 
 use std::{
@@ -11,7 +12,14 @@ use std::{
 
 use togi_db::{Database, Package, SourceFile};
 use togi_hir::{Expr, Item};
-use togi_syntax::{FileKind, TextRange, TextSize};
+use togi_syntax::{
+  FileKind,
+  TextRange,
+  TextSize,
+  TogiSyntaxElement,
+  TogiSyntaxKind,
+  TogiSyntaxNode,
+};
 
 use crate::{
   json::{Json, object},
@@ -172,6 +180,22 @@ impl Server {
         if let Some(id) = id {
           let result = params.map_or(Json::Null, |params| self.definition(params));
           write_message(writer, &response(id, result))?;
+        },
+      "textDocument/references" =>
+        if let Some(id) = id {
+          let result = params.map_or(Json::Null, |params| self.references(params));
+          write_message(writer, &response(id, result))?;
+        },
+      "textDocument/rename" =>
+        if let Some(id) = id {
+          let response_json = match params.map_or_else(
+            || Err("missing rename params".to_owned()),
+            |params| self.rename(params),
+          ) {
+            Ok(result) => response(id, result),
+            Err(message) => error_response(id, -32602, message),
+          };
+          write_message(writer, &response_json)?;
         },
       "textDocument/documentSymbol" =>
         if let Some(id) = id {
@@ -393,6 +417,81 @@ impl Server {
       ("uri", Json::Str(doc.uri.clone())),
       ("range", lsp_range(&doc.text, range)),
     ])
+  }
+
+  /// `textDocument/references`: every `IDENT` token in the document
+  /// with the same text as the identifier under the cursor. Comments
+  /// and string literals are trivia/plain-string tokens in the CST,
+  /// never `IDENT`, so they are skipped automatically.
+  fn references(&self, params: &Json) -> Json {
+    let Some((doc, offset)) = self.cursor_doc(params) else {
+      return Json::Null;
+    };
+    let tokens = self.identifier_tokens(doc);
+    let Some(word) = word_at_offset(&tokens, offset) else {
+      return Json::Null;
+    };
+    Json::Array(
+      tokens
+        .iter()
+        .filter(|(text, _)| text == word)
+        .map(|(_, range)| {
+          object(vec![
+            ("uri", Json::Str(doc.uri.clone())),
+            ("range", lsp_range(&doc.text, *range)),
+          ])
+        })
+        .collect(),
+    )
+  }
+
+  /// `textDocument/rename`: a `WorkspaceEdit` replacing every
+  /// matching identifier token (comments and strings untouched).
+  ///
+  /// # Errors
+  ///
+  /// Returns an error message when `newName` is missing or is not a
+  /// valid non-keyword togi identifier.
+  fn rename(&self, params: &Json) -> Result<Json, String> {
+    let new_name = params
+      .get("newName")
+      .and_then(Json::as_str)
+      .ok_or_else(|| "missing `newName`".to_owned())?;
+    if !is_valid_new_name(new_name) {
+      return Err(format!(
+        "invalid new name `{new_name}`: not a valid non-keyword identifier"
+      ));
+    }
+    let Some((doc, offset)) = self.cursor_doc(params) else {
+      return Ok(Json::Null);
+    };
+    let tokens = self.identifier_tokens(doc);
+    let Some(word) = word_at_offset(&tokens, offset) else {
+      return Ok(Json::Null);
+    };
+    let edits: Vec<Json> = tokens
+      .iter()
+      .filter(|(text, _)| text == word)
+      .map(|(_, range)| {
+        object(vec![
+          ("range", lsp_range(&doc.text, *range)),
+          ("newText", Json::Str(new_name.to_owned())),
+        ])
+      })
+      .collect();
+    Ok(object(vec![(
+      "changes",
+      object(vec![(&doc.uri, Json::Array(edits))]),
+    )]))
+  }
+
+  /// All `IDENT`/`JSX_IDENT` tokens of the document's CST, in source
+  /// order, with their trimmed text and range.
+  fn identifier_tokens(&self, doc: &Document) -> Vec<(String, TextRange)> {
+    let parsed = togi_db::parse(&self.db, doc.file);
+    let mut tokens = Vec::new();
+    collect_identifier_tokens(&parsed.syntax(), &mut tokens);
+    tokens
   }
 
   fn document_symbols(&self, params: &Json) -> Json {
@@ -1018,6 +1117,67 @@ fn symbol_name_kind(item: &Item) -> Option<(String, i64)> {
   }
 }
 
+/// Collects `IDENT` (and JSX) tokens under `node` recursively.
+fn collect_identifier_tokens(node: &TogiSyntaxNode, out: &mut Vec<(String, TextRange)>) {
+  for element in node.children_with_tokens() {
+    match element {
+      TogiSyntaxElement::Token(token)
+        if matches!(
+          token.kind(),
+          TogiSyntaxKind::IDENT | TogiSyntaxKind::JSX_IDENT
+        ) =>
+      {
+        out.push((token.text_trimmed().to_owned(), token.text_trimmed_range()));
+      },
+      TogiSyntaxElement::Node(child) => collect_identifier_tokens(&child, out),
+      TogiSyntaxElement::Token(_) => {},
+    }
+  }
+}
+
+/// The identifier text whose token range contains `offset` (the end
+/// boundary also counts, for a cursor just past the last character).
+fn word_at_offset(tokens: &[(String, TextRange)], offset: usize) -> Option<&str> {
+  tokens.iter().find_map(|(text, range)| {
+    let start = u32::from(range.start()) as usize;
+    let end = u32::from(range.end()) as usize;
+    (start <= offset && offset <= end).then_some(text.as_str())
+  })
+}
+
+/// Whether `name` can be written where an identifier is expected: a
+/// valid identifier shape and not a reserved word.
+fn is_valid_new_name(name: &str) -> bool {
+  let mut chars = name.chars();
+  let Some(first) = chars.next() else {
+    return false;
+  };
+  if !(first.is_alphabetic() || first == '_') {
+    return false;
+  }
+  if name == "_" {
+    return false;
+  }
+  if !chars.all(|ch| ch.is_alphanumeric() || ch == '_') {
+    return false;
+  }
+  !TogiSyntaxKind::from_keyword(name).is_some_and(TogiSyntaxKind::is_keyword)
+}
+
+fn error_response(id: Json, code: i64, message: String) -> Json {
+  Json::Object(vec![
+    ("jsonrpc".to_owned(), Json::Str("2.0".to_owned())),
+    ("id".to_owned(), id),
+    (
+      "error".to_owned(),
+      object(vec![
+        ("code", Json::Int(code)),
+        ("message", Json::Str(message)),
+      ]),
+    ),
+  ])
+}
+
 fn initialize_result() -> Json {
   object(vec![
     (
@@ -1027,6 +1187,8 @@ fn initialize_result() -> Json {
         ("documentFormattingProvider", Json::Bool(true)),
         ("hoverProvider", Json::Bool(true)),
         ("definitionProvider", Json::Bool(true)),
+        ("referencesProvider", Json::Bool(true)),
+        ("renameProvider", Json::Bool(true)),
         ("documentSymbolProvider", Json::Bool(true)),
         (
           "completionProvider",
