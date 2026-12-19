@@ -85,7 +85,10 @@ impl<'a> Emitter<'a> {
   }
 
   /// The handled expression as a generator function value: its body
-  /// runs with `evidence` in scope and yields `ctl` requests.
+  /// runs with `evidence` in scope and yields `ctl` requests. An
+  /// async trampoline's wrapper is an `async function*`, so a direct
+  /// `.await` (or a `yield*` into an async generator) inside the
+  /// handled expression is legal.
   pub fn ctl_wrapper_function(
     &mut self,
     span: Span,
@@ -93,6 +96,7 @@ impl<'a> Emitter<'a> {
     body: &Body,
     map: &BodySourceMap,
     evidence: &str,
+    is_async: bool,
   ) -> Expression<'a> {
     let wrapper_temp = self.fresh_temp();
     let mut wrapper_body: Vec<Statement<'a>> = Vec::new();
@@ -119,7 +123,7 @@ impl<'a> Emitter<'a> {
       oxc_ast::ast::FunctionType::FunctionExpression,
       None,
       true,
-      false,
+      is_async,
       false,
       None,
       None,
@@ -151,6 +155,7 @@ impl<'a> Emitter<'a> {
     drive_resume: &str,
     drive_resume_param: &str,
     drive_out: &str,
+    is_async: bool,
   ) -> Vec<Statement<'a>> {
     let mut drive_loop: Vec<Statement<'a>> = Vec::new();
     drive_loop.push(self.variable_statement(
@@ -196,13 +201,24 @@ impl<'a> Emitter<'a> {
       span,
       VariableDeclarationKind::Const,
       drive_resume,
-      Some(self.ctl_resume_arrow(span, drive_var, drive_used, drive_live, drive_resume_param)),
+      Some(self.ctl_resume_arrow(
+        span,
+        drive_var,
+        drive_used,
+        drive_live,
+        drive_resume_param,
+        is_async,
+      )),
     ));
     drive_loop.push(self.variable_statement(
       span,
       VariableDeclarationKind::Const,
       drive_out,
-      Some(self.ctl_handler_call(span, drive_handler, drive_req, drive_resume)),
+      Some(self.ctl_maybe_await(
+        span,
+        self.ctl_handler_call(span, drive_handler, drive_req, drive_resume),
+        is_async,
+      )),
     ));
     drive_loop.push(self.assign_to(span, drive_live, self.ctl_bool(span, false)));
     drive_loop.push(Statement::new_return_statement(
@@ -229,6 +245,7 @@ impl<'a> Emitter<'a> {
     ret_var: Option<&str>,
     evidence: &str,
     handled_names: &[String],
+    is_async: bool,
   ) -> Expression<'a> {
     let drive_step = self.fresh_temp();
     let drive_req = self.fresh_temp();
@@ -252,10 +269,15 @@ impl<'a> Emitter<'a> {
       &drive_resume,
       &drive_resume_param,
       &drive_out,
+      is_async,
     );
     let applied = |emitter: &Self, value: Expression<'a>| -> Expression<'a> {
       match ret_var {
-        Some(ret_var) => emitter.call_expr(span, emitter.ident_expr(span, ret_var), vec![value]),
+        Some(ret_var) => emitter.ctl_maybe_await(
+          span,
+          emitter.call_expr(span, emitter.ident_expr(span, ret_var), vec![value]),
+          is_async,
+        ),
         None => value,
       }
     };
@@ -264,7 +286,12 @@ impl<'a> Emitter<'a> {
         span,
         VariableDeclarationKind::Let,
         &drive_step,
-        Some(self.ctl_next_call(span, gen_var, Some(self.ident_expr(span, &drive_param)))),
+        Some(self.ctl_next_call(
+          span,
+          gen_var,
+          Some(self.ident_expr(span, &drive_param)),
+          is_async,
+        )),
       ),
       Statement::new_while_statement(
         span,
@@ -286,7 +313,7 @@ impl<'a> Emitter<'a> {
     ];
     Expression::new_arrow_function_expression(
       span,
-      false,
+      is_async,
       None,
       self.formal_params(std::slice::from_ref(&drive_param), &[], span),
       None,
@@ -388,14 +415,23 @@ impl<'a> Emitter<'a> {
     feed_var: &str,
     has_feed_var: &str,
     catch_clause: oxc_allocator::ArenaBox<'a, oxc_ast::ast::CatchClause<'a>>,
+    is_async: bool,
   ) -> Vec<Statement<'a>> {
     let invoke = Expression::new_conditional_expression(
       span,
       self.ident_expr(span, has_feed_var),
-      self.call_expr(span, self.ident_expr(span, drive_var), vec![
-        self.ident_expr(span, feed_var),
-      ]),
-      self.ctl_handler_call(span, handler_var, step_req, resume_var),
+      self.ctl_maybe_await(
+        span,
+        self.call_expr(span, self.ident_expr(span, drive_var), vec![
+          self.ident_expr(span, feed_var),
+        ]),
+        is_async,
+      ),
+      self.ctl_maybe_await(
+        span,
+        self.ctl_handler_call(span, handler_var, step_req, resume_var),
+        is_async,
+      ),
       &self.builder,
     );
     let try_block: Vec<Statement<'a>> = vec![
@@ -452,7 +488,7 @@ impl<'a> Emitter<'a> {
         span,
         VariableDeclarationKind::Const,
         resume_var,
-        Some(self.ctl_resume_arrow(span, drive_var, used_var, live_var, resume_param)),
+        Some(self.ctl_resume_arrow(span, drive_var, used_var, live_var, resume_param, is_async)),
       ),
     ]
     .into_iter()
@@ -485,6 +521,7 @@ impl<'a> Emitter<'a> {
     handled_names: &[String],
     ret_var: Option<&str>,
     outer_gen: bool,
+    is_async: bool,
   ) -> Statement<'a> {
     let step_req = self.fresh_temp();
     let handler_var = self.fresh_temp();
@@ -507,7 +544,12 @@ impl<'a> Emitter<'a> {
         self.assign_to(
           span,
           step_var,
-          self.ctl_next_call(span, gen_var, Some(self.ident_expr(span, &fwd_var))),
+          self.ctl_next_call(
+            span,
+            gen_var,
+            Some(self.ident_expr(span, &fwd_var)),
+            is_async,
+          ),
         ),
       ]
     } else {
@@ -529,6 +571,7 @@ impl<'a> Emitter<'a> {
       &feed_var,
       &has_feed_var,
       catch_clause,
+      is_async,
     );
     let inline_loop: Vec<Statement<'a>> = vec![
       Statement::new_if_statement(
@@ -538,7 +581,11 @@ impl<'a> Emitter<'a> {
           {
             let mut value = self.member_expr(span, self.ident_expr(span, step_var), "value");
             if let Some(ret_var) = ret_var {
-              value = self.call_expr(span, self.ident_expr(span, ret_var), vec![value]);
+              value = self.ctl_maybe_await(
+                span,
+                self.call_expr(span, self.ident_expr(span, ret_var), vec![value]),
+                is_async,
+              );
             }
             self.assign_to(span, result_var, value)
           },

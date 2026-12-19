@@ -1,0 +1,407 @@
+//! Mixing `Async` with `ctl` effects inside a `handle`: the handled
+//! expression awaits (directly, through an `async function*` helper,
+//! or through async handler clauses), so the trampoline must emit an
+//! `async function*` wrapper, `await $gen.next(…)` steps and an
+//! `async` `$drive`/`resume` — a synchronous wrapper around an
+//! `await` is a `SyntaxError: Unexpected reserved word`. Pure-sync
+//! `ctl` handles must stay completely synchronous. Every case
+//! compiles, emits, and runs under node.
+
+use std::{env, fs, path::PathBuf, process::Command};
+
+use togi_db::{Database, Package, SourceFile};
+use togi_syntax::FileKind;
+
+fn node_path() -> PathBuf {
+  if let Some(paths) = env::var_os("PATH") {
+    for dir in env::split_paths(&paths) {
+      let candidate = dir.join("node");
+      if candidate.is_file() {
+        return candidate;
+      }
+    }
+  }
+  panic!(
+    "node is not on PATH: this harness runs emitted JavaScript with node; \
+     install Node.js or run the tests through the nix dev shell (`nix develop`)"
+  );
+}
+
+fn rendered(diagnostics: &[togi_db::Diagnostic], name: &str, source: &str) -> String {
+  diagnostics
+    .iter()
+    .map(|diagnostic| diagnostic.render(name, source))
+    .collect()
+}
+
+/// Compiles `source` (as `main.tg`), asserts a clean compile, runs the
+/// emitted JavaScript under node as an ES module, and returns
+/// `(emitted code, stdout)`.
+fn compile_and_run(case: &str, source: &str) -> (String, String) {
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tg".to_owned(), source.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, String::new(), vec![file]);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
+  assert!(
+    diagnostics.is_empty(),
+    "{case} must compile cleanly, got:\n{}",
+    rendered(&diagnostics, "main.tg", source)
+  );
+  let emitted = togi_codegen::emit_js(&db, package, file);
+  let code = emitted
+    .code
+    .unwrap_or_else(|| panic!("{case} must emit code"));
+  let source_map = emitted.source_map.expect("emission includes a source map");
+
+  let dir = env::temp_dir().join(format!("togi-async-ctl-{}-{case}", std::process::id()));
+  fs::create_dir_all(&dir).unwrap();
+  // ESM, so top-level `.await` runs (and `export` would too).
+  fs::write(dir.join("package.json"), "{\"type\":\"module\"}\n").unwrap();
+  let js_path = dir.join("main.js");
+  fs::write(&js_path, &code).unwrap();
+  fs::write(dir.join("main.js.map"), &source_map).unwrap();
+  let output = Command::new(node_path()).arg(&js_path).output().unwrap();
+  assert!(
+    output.status.success(),
+    "{case}: node must run the emitted JavaScript, stderr:\n{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  (
+    code,
+    String::from_utf8(output.stdout).expect("node stdout is UTF-8"),
+  )
+}
+
+const DELAYED: &str = "\
+fn delayed(value: Int) = new Promise(resolve => {
+  setTimeout(() => resolve(value), 1)
+})
+";
+
+/// The exact repro: a helper declared `with Async + Clock + Gate`
+/// (a native `Async` effect, a `fn` effect, and a `ctl` effect)
+/// handled by an outer `handle` that resumes `ask` in one run and
+/// aborts through `abort` in another.
+#[test]
+fn async_helper_resumed_and_aborted() {
+  let source = format!(
+    "\
+effect Clock {{
+  fn now() -> Int
+}}
+
+effect Gate {{
+  ctl ask() -> Int
+  ctl abort(reason: String) -> Never
+}}
+
+{DELAYED}
+fn work(bad: Bool) -> Int with Async + Clock + Gate + Js {{
+  let t = now()
+  let v = delayed(t).await
+  if bad {{
+    Gate::abort('nope {{v}}')
+  }} else {{
+    ask() + v
+  }}
+}}
+
+fn main() -> Int with Async + Js {{
+  let ok = handle work(false).await {{
+    now() => 10
+    ask() => resume(21)
+    abort(reason) => -1
+  }}
+  let bad = handle work(true).await {{
+    now() => 10
+    ask() => resume(21)
+    abort(reason) => {{
+      console.log(reason)
+      -1
+    }}
+  }}
+  console.log(ok)
+  console.log(bad)
+  ok + bad
+}}
+
+console.log(main().await)
+"
+  );
+  let (code, stdout) = compile_and_run("helper", &source);
+  assert_eq!(stdout, "nope 10\n31\n-1\n30\n", "resumed and aborted runs");
+  assert!(
+    code.contains("async function* ()"),
+    "the wrapper generator must be async, got:\n{code}"
+  );
+  assert!(
+    code.contains("await _t") || code.contains(".next("),
+    "the trampoline must drive the async generator, got:\n{code}"
+  );
+}
+
+/// A top-level `handle` whose handled expression awaits: the inline
+/// trampoline loop awaits at module top level (ESM).
+#[test]
+fn async_top_level_handle() {
+  let source = format!(
+    "\
+effect Ask {{
+  ctl ask() -> Int
+}}
+
+{DELAYED}
+fn work() -> Int with Async + Ask + Js {{
+  let v = delayed(10).await
+  ask() + v
+}}
+
+console.log(handle work().await {{
+  ask() => resume(21)
+}})
+
+console.log(handle work().await {{
+  ask() => 99
+}})
+"
+  );
+  let (code, stdout) = compile_and_run("top-level", &source);
+  assert_eq!(stdout, "31\n99\n", "resume and abort at top level");
+  assert!(
+    code.contains("async function* ()"),
+    "the wrapper generator must be async, got:\n{code}"
+  );
+}
+
+/// The handled expression is a call to a closure performing `ctl`
+/// and awaiting internally (an `async function*` closure value).
+#[test]
+fn async_closure_handled() {
+  let source = format!(
+    "\
+effect Ask {{
+  ctl ask() -> Int
+}}
+
+{DELAYED}
+fn main() -> Int with Async + Js {{
+  let job = () => {{
+    let v = delayed(10).await
+    ask() + v
+  }}
+  let r = handle job().await {{
+    ask() => resume(21)
+  }}
+  console.log(r)
+  r
+}}
+
+console.log(main().await)
+"
+  );
+  let (_code, stdout) = compile_and_run("closure", &source);
+  assert_eq!(stdout, "31\n31\n");
+}
+
+/// An async operation clause (it awaits, then resumes) and an async
+/// `return` clause, over an async handled expression.
+#[test]
+fn async_clauses_and_return_clause() {
+  let source = format!(
+    "\
+effect Ask {{
+  ctl ask() -> Int
+}}
+
+{DELAYED}
+fn work() -> Int with Async + Ask + Js {{
+  let v = delayed(10).await
+  ask() + v
+}}
+
+fn main() -> Int with Async + Js {{
+  let r = handle work().await {{
+    ask() => {{
+      let extra = delayed(5).await
+      resume(21 + extra)
+    }}
+    return(x) => {{
+      let bonus = delayed(1).await
+      x + bonus
+    }}
+  }}
+  console.log(r)
+  r
+}}
+
+console.log(main().await)
+"
+  );
+  let (code, stdout) = compile_and_run("async-clauses", &source);
+  assert_eq!(stdout, "37\n37\n", "36 from the clause, +1 from return");
+  assert!(
+    code.contains("async function* ()"),
+    "the wrapper generator must be async, got:\n{code}"
+  );
+}
+
+/// Forwarding: an inner async handle that does not handle `Other`
+/// re-yields the request to the outer async handle (through the
+/// `async function*` layer), and a pure-sync `ctl` handle inside the
+/// same async function stays synchronous.
+#[test]
+fn async_forwarding_and_sync_handle_inside_async_fn() {
+  let source = format!(
+    "\
+effect Ask {{
+  ctl ask() -> Int
+}}
+
+effect Other {{
+  ctl other() -> Int
+}}
+
+{DELAYED}
+fn work() -> Int with Async + Ask + Other + Js {{
+  let v = delayed(10).await
+  ask() + v + other()
+}}
+
+fn layer() -> Int with Async + Other + Js {{
+  let r = handle work().await {{
+    ask() => resume(1)
+  }}
+  r
+}}
+
+fn get() -> Int with Ask {{
+  ask() + 1
+}}
+
+fn main() -> Int with Async + Js {{
+  let throughLayer = handle layer().await {{
+    other() => resume(100)
+  }}
+  let syncPart = handle get() {{
+    ask() => resume(2)
+  }}
+  console.log(throughLayer)
+  console.log(syncPart)
+  throughLayer + syncPart
+}}
+
+console.log(main().await)
+"
+  );
+  let (code, stdout) = compile_and_run("forwarding", &source);
+  assert_eq!(stdout, "111\n3\n114\n", "forwarded other() plus sync part");
+  assert!(
+    code.contains("async function* ()"),
+    "async wrappers must be emitted, got:\n{code}"
+  );
+  assert!(
+    code.contains("= function* ()"),
+    "the sync handle inside the async fn must keep a sync wrapper, got:\n{code}"
+  );
+}
+
+/// An async handle nested inside an async operation clause of an
+/// outer async handle.
+#[test]
+fn nested_async_handle_in_clause() {
+  let source = format!(
+    "\
+effect Ask {{
+  ctl ask() -> Int
+}}
+
+{DELAYED}
+fn work() -> Int with Async + Ask + Js {{
+  let v = delayed(10).await
+  ask() + v
+}}
+
+fn main() -> Int with Async + Js {{
+  let r = handle work().await {{
+    ask() => {{
+      let inner = handle work().await {{
+        ask() => resume(1)
+      }}
+      resume(inner + 100)
+    }}
+  }}
+  console.log(r)
+  r
+}}
+
+console.log(main().await)
+"
+  );
+  let (_code, stdout) = compile_and_run("nested-in-clause", &source);
+  assert_eq!(stdout, "121\n121\n");
+}
+
+/// A rejection from an awaited handled expression propagates out of
+/// the async trampoline (here into `.try`).
+#[test]
+fn async_rejection_propagates() {
+  let source = "\
+effect Ask {
+  ctl ask() -> Int
+}
+
+fn failing() = new Promise((resolve, reject) => {
+  setTimeout(() => reject('boom'), 1)
+})
+
+fn work() -> Int with Async + Ask + Js {
+  failing().await
+  ask()
+}
+
+fn main() -> Int with Async + Js {
+  let settled = handle work().await {
+    ask() => resume(1)
+  }.try
+  console.log(JSON.stringify(settled))
+  0
+}
+
+console.log(main().await)
+";
+  let (_code, stdout) = compile_and_run("rejection", source);
+  assert_eq!(stdout, "{\"ok\":false,\"error\":\"boom\"}\n0\n");
+}
+
+/// Zero regression: a pure-sync `ctl` handle emits no async wrapper
+/// and no `await` in its trampoline.
+#[test]
+fn sync_ctl_stays_sync() {
+  let source = "\
+effect Ask {
+  ctl ask() -> Int
+}
+
+fn get() -> Int with Ask {
+  ask() + 1
+}
+
+console.log(handle get() {
+  ask() => resume(21) * 2
+})
+
+console.log(handle get() {
+  ask() => 99
+})
+";
+  let (code, stdout) = compile_and_run("sync", source);
+  assert_eq!(stdout, "44\n99\n");
+  assert!(
+    !code.contains("async"),
+    "a pure-sync ctl handle must not emit async code, got:\n{code}"
+  );
+  assert!(
+    code.contains("function* ()"),
+    "sync wrapper expected, got:\n{code}"
+  );
+}
