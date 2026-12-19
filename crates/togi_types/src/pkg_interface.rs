@@ -280,7 +280,9 @@ fn add_candidate(cands: &mut Vec<PathBuf>, pkg_dir: &Path, rel: &str) {
 
 /// Resolves the `.d.ts` for `sub` under `pkg_dir` per `package.json`
 /// `exports` (`.`/`./sub`, string or condition object, `*` patterns),
-/// falling back to `types`/`typings`. First existing file wins.
+/// falling back to `types`/`typings`. First existing file wins. When
+/// `exports` is present and does not match `sub`, there is no fallback
+/// to direct-path / `index.d.ts` resolution (the exports boundary).
 fn resolve_dts(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Option<PathBuf> {
   let mut cands: Vec<PathBuf> = Vec::new();
   let key = if sub.is_empty() {
@@ -289,51 +291,85 @@ fn resolve_dts(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Option<Pat
     format!("./{sub}")
   };
   if let Some(json) = pkg_json {
+    let mut has_exports = false;
+    let mut exports_matched = false;
     match json.get("exports") {
-      Some(Json::Str(s)) =>
+      Some(Json::Str(s)) => {
+        has_exports = true;
         if sub.is_empty() {
+          exports_matched = true;
           add_candidate(&mut cands, pkg_dir, s);
-        },
-      Some(Json::Obj(entries)) => {
-        // Exact key first, then patterns in written order
-        // (longest prefix wins, as in Node).
-        let mut scored: Vec<(usize, &String, &Json, ExportMatch)> = Vec::new();
-        for (k, v) in entries {
-          if let Some(cap) = match_export_key(k, &key) {
-            let score = k.find('*').unwrap_or(k.len());
-            scored.push((score, k, v, cap));
-          }
         }
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.len().cmp(&a.1.len())));
-        for (_, _, v, cap) in scored {
-          let mut strings = Vec::new();
-          cond_strings(v, &mut strings);
-          for s in strings {
-            let s = match &cap {
-              ExportMatch::Star(c) if s.contains('*') => s.replace('*', c),
-              _ => s,
-            };
-            add_candidate(&mut cands, pkg_dir, &s);
+      },
+      Some(Json::Obj(entries)) => {
+        has_exports = true;
+        // Conditional-exports shorthand (Node): keys not starting with
+        // `.` are conditions for the package root `"."` only.
+        if !entries.is_empty() && entries.iter().all(|(k, _)| !k.starts_with('.')) {
+          if sub.is_empty() {
+            exports_matched = true;
+            let whole = Json::Obj(entries.clone());
+            let mut strings = Vec::new();
+            cond_strings(&whole, &mut strings);
+            for s in strings {
+              add_candidate(&mut cands, pkg_dir, &s);
+            }
+          }
+        } else {
+          // Exact key first, then patterns in written order
+          // (longest prefix wins, as in Node).
+          let mut scored: Vec<(usize, &String, &Json, ExportMatch)> = Vec::new();
+          for (k, v) in entries {
+            if let Some(cap) = match_export_key(k, &key) {
+              let score = k.find('*').unwrap_or(k.len());
+              scored.push((score, k, v, cap));
+            }
+          }
+          exports_matched = !scored.is_empty();
+          scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.len().cmp(&a.1.len())));
+          for (_, _, v, cap) in scored {
+            let mut strings = Vec::new();
+            cond_strings(v, &mut strings);
+            for s in strings {
+              let s = match &cap {
+                ExportMatch::Star(c) if s.contains('*') => s.replace('*', c),
+                _ => s,
+              };
+              add_candidate(&mut cands, pkg_dir, &s);
+            }
           }
         }
       },
-      Some(Json::Arr(items)) if sub.is_empty() =>
-        for item in items {
-          let mut strings = Vec::new();
-          cond_strings(item, &mut strings);
-          for s in strings {
-            add_candidate(&mut cands, pkg_dir, &s);
+      Some(Json::Arr(items)) => {
+        has_exports = true;
+        if sub.is_empty() {
+          exports_matched = true;
+          for item in items {
+            let mut strings = Vec::new();
+            cond_strings(item, &mut strings);
+            for s in strings {
+              add_candidate(&mut cands, pkg_dir, &s);
+            }
           }
-        },
-      _ => {},
+        }
+      },
+      Some(_) => {
+        has_exports = true;
+      },
+      None => {},
     }
-    if sub.is_empty() && (cands.is_empty() || pkg_json.is_some_and(|j| j.get("exports").is_none()))
-    {
+    if has_exports && !exports_matched {
+      return None;
+    }
+    if sub.is_empty() && (cands.is_empty() || !has_exports) {
       for field in ["types", "typings"] {
         if let Some(s) = json.get(field).and_then(Json::as_str) {
           add_candidate(&mut cands, pkg_dir, s);
         }
       }
+    }
+    if has_exports {
+      return cands.into_iter().find(|p| p.is_file());
     }
   }
   if sub.is_empty() {
@@ -387,16 +423,17 @@ fn fs_read_json(path: &Path) -> Option<Json> {
 
 fn interface_version(dts: &str) -> Option<u32> {
   let after = dts.split("@togi-interface").nth(1)?;
-  let digits: String = after
-    .trim_start()
-    .chars()
-    .take_while(char::is_ascii_digit)
-    .collect();
-  if digits.is_empty() {
-    None
-  } else {
-    digits.parse().ok()
+  let rest = after.trim_start();
+  let digits_len = rest.chars().take_while(char::is_ascii_digit).count();
+  if digits_len == 0 {
+    return None;
   }
+  // Strict: the integer must be the whole token (`1.5` / `1x` are not `1`).
+  let next = rest.chars().nth(digits_len);
+  if next.is_some_and(|c| !(c.is_whitespace() || c == '*')) {
+    return None;
+  }
+  rest[.. digits_len].parse().ok()
 }
 
 /// Every `@togi fn …` tag body, in source order.
@@ -460,12 +497,14 @@ fn split_top_level(text: &str, sep: char) -> Vec<String> {
   let mut parts = Vec::new();
   let mut depth: i32 = 0;
   let mut cur = String::new();
+  let mut prev: Option<char> = None;
   for ch in text.chars() {
     match ch {
       '<' | '(' | '{' | '[' => {
         depth += 1;
         cur.push(ch);
       },
+      '>' if prev == Some('-') => cur.push(ch),
       '>' | ')' | '}' | ']' => {
         depth -= 1;
         cur.push(ch);
@@ -476,6 +515,7 @@ fn split_top_level(text: &str, sep: char) -> Vec<String> {
       },
       _ => cur.push(ch),
     }
+    prev = Some(ch);
   }
   if !cur.trim().is_empty() || parts.is_empty() {
     parts.push(cur.trim().to_owned());
@@ -491,6 +531,7 @@ fn split_with(text: &str) -> (&str, Option<&str>) {
   while i < text.len() {
     match bytes[i] {
       b'<' | b'(' | b'{' | b'[' => depth += 1,
+      b'>' if i > 0 && bytes[i - 1] == b'-' => {},
       b'>' | b')' | b'}' | b']' => depth -= 1,
       _ if depth <= 0 && text[i ..].starts_with(" with ") => {
         return (&text[.. i], Some(text[i + 6 ..].trim()));
@@ -647,28 +688,35 @@ fn parse_type(text: &str, ctx: &TypeCtx) -> Type {
 
 fn matching(text: &str, open: usize, open_ch: char, close_ch: char) -> Option<usize> {
   let mut depth: i32 = 0;
+  let mut prev: Option<char> = None;
   for (i, ch) in text.char_indices().skip_while(|(i, _)| *i < open) {
+    // The `>` of `->` (e.g. inside `Array<fn() -> Int>`) does not close `<…>`.
+    let is_arrow_gt = close_ch == '>' && ch == '>' && prev == Some('-');
     if ch == open_ch {
       depth += 1;
-    } else if ch == close_ch {
+    } else if ch == close_ch && !is_arrow_gt {
       depth -= 1;
       if depth == 0 {
         return Some(i);
       }
     }
+    prev = Some(ch);
   }
   None
 }
 
 fn top_level_colon(text: &str) -> Option<usize> {
   let mut depth: i32 = 0;
+  let mut prev: Option<char> = None;
   for (i, ch) in text.char_indices() {
     match ch {
       '<' | '(' | '{' | '[' => depth += 1,
+      '>' if prev == Some('-') => {},
       '>' | ')' | '}' | ']' => depth -= 1,
       ':' if depth <= 0 => return Some(i),
       _ => {},
     }
+    prev = Some(ch);
   }
   None
 }

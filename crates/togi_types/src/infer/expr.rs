@@ -1,4 +1,5 @@
 use super::{
+  BTreeMap,
   BTreeSet,
   CallArg,
   Checker,
@@ -293,6 +294,23 @@ impl Checker<'_> {
             crate::pkg_interface::bare_pkg_fn_type(self.db, self.package, source, &binding.imported)
           })
         };
+        // Instantiate a generic `@togi` package function's parameters
+        // (`fn id<T>(x: T) -> T`) with fresh inference variables, so
+        // `id(21)` infers `T = Int` instead of mismatching the rigid `T`.
+        let pkg_ty = pkg_ty.map(|ty| {
+          let mut owners = BTreeSet::new();
+          collect_param_owners(&ty, &mut owners);
+          if owners.is_empty() {
+            ty
+          } else {
+            let mut map: BTreeMap<(String, u32), Type> = BTreeMap::new();
+            let mut out = ty.clone();
+            for owner in &owners {
+              out = self.instantiate_with(&mut map, owner, &out);
+            }
+            out
+          }
+        });
         let ty = pkg_ty
           .or_else(|| self.lookup(name))
           .unwrap_or_else(|| self.fresh());
@@ -467,6 +485,50 @@ impl Checker<'_> {
       // this arm keeps the match exhaustive (and covers Unsupported).
       _ => (Type::extern_(), true),
     }
+  }
+}
+
+/// Collects the owners of every `TypeData::Param` occurring in `ty`
+/// (including nested function types and effect-row arguments).
+fn collect_param_owners(ty: &Type, owners: &mut BTreeSet<String>) {
+  match ty.data() {
+    TypeData::Param { owner, .. } => {
+      owners.insert(owner.clone());
+    },
+    TypeData::Array(elem) | TypeData::Set(elem) | TypeData::Promise(elem) =>
+      collect_param_owners(elem, owners),
+    TypeData::Map(key, value) => {
+      collect_param_owners(key, owners);
+      collect_param_owners(value, owners);
+    },
+    TypeData::Tuple(elems) =>
+      for elem in elems {
+        collect_param_owners(elem, owners);
+      },
+    TypeData::Function {
+      params,
+      ret,
+      effects,
+    } => {
+      for param in params {
+        collect_param_owners(param, owners);
+      }
+      collect_param_owners(ret, owners);
+      for app in &effects.effects {
+        for arg in &app.args {
+          collect_param_owners(arg, owners);
+        }
+      }
+    },
+    TypeData::Record { fields, .. } =>
+      for (_, field_ty) in fields {
+        collect_param_owners(field_ty, owners);
+      },
+    TypeData::Nominal { args, .. } | TypeData::Union(args) =>
+      for arg in args {
+        collect_param_owners(arg, owners);
+      },
+    _ => {},
   }
 }
 

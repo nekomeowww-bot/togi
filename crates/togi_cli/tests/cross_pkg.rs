@@ -21,6 +21,10 @@ fn root(name: &str) -> PathBuf {
   dir
 }
 
+fn cleanup(dir: &Path) {
+  let _ = fs::remove_dir_all(dir);
+}
+
 fn write(root: &Path, rel: &str, text: &str) {
   let path = root.join(rel);
   fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -100,6 +104,8 @@ fn cross_pkg_togi_interface_types_and_pure_row() {
     stderr.contains("togi/type-mismatch"),
     "stderr must name the type mismatch: {stderr}"
   );
+  cleanup(&app);
+  cleanup(&app.parent().unwrap().join("cross-pkg-dep-src"));
 }
 
 #[test]
@@ -134,4 +140,141 @@ fn cross_pkg_exports_boundary_blocks_unexported_subpath() {
     stderr.contains("./dist/secret.js") && stderr.contains("encap"),
     "stderr must name the blocked subpath and package: {stderr}"
   );
+  cleanup(&dir);
+}
+
+/// Builds a tiny generic togi dep (`id<T>`) and installs it as
+/// `node_modules/dep-generic` in `app`.
+fn install_generic_dep(app: &Path) {
+  let dep = app.parent().unwrap().join("cross-pkg-dep-generic-src");
+  let _ = fs::remove_dir_all(&dep);
+  fs::create_dir_all(dep.join("src")).unwrap();
+  write(&dep, "src/lib.tg", "export fn id<T>(x: T) -> T = x\n");
+  let (status, stdout, stderr) = run_togi(&dep, "build", ".");
+  assert_eq!(status, 0, "generic dep build must pass: {stdout}\n{stderr}");
+  let dts = fs::read_to_string(dep.join("dist/lib.d.ts"))
+    .unwrap_or_else(|_| panic!("dep .d.ts missing: {}", dep.join("dist/lib.d.ts").display()));
+  assert!(
+    dts.contains("@togi-interface") && dts.contains("@togi fn id"),
+    "generic dep .d.ts must carry the @togi interface:\n{dts}"
+  );
+  write(
+    app,
+    "node_modules/dep-generic/package.json",
+    "{\n  \"name\": \"dep-generic\",\n  \"exports\": {\n    \".\": {\n      \"types\": \"./dist/index.d.ts\",\n      \"import\": \"./dist/index.js\"\n    }\n  }\n}\n",
+  );
+  write(app, "node_modules/dep-generic/dist/index.d.ts", &dts);
+  write(
+    app,
+    "node_modules/dep-generic/dist/index.js",
+    "export function id(x) { return x; }\n",
+  );
+}
+
+#[test]
+fn cross_pkg_conditional_root_exports() {
+  let dir = root("cond-root");
+  write(
+    &dir,
+    "node_modules/acme/package.json",
+    "{\n  \"name\": \"acme\",\n  \"exports\": { \"types\": \"./index.d.ts\", \"import\": \"./index.js\" }\n}\n",
+  );
+  write(
+    &dir,
+    "node_modules/acme/index.d.ts",
+    "/** @togi-interface 1 */\n\n/** @togi fn ok(x: Int) -> Int */\nexport function ok(x: number): number;\n",
+  );
+  write(
+    &dir,
+    "node_modules/acme/index.js",
+    "export function ok(x) { return x; }\n",
+  );
+  write(
+    &dir,
+    "node_modules/acme/secret.js",
+    "export function secret(x) { return x; }\n",
+  );
+  write(
+    &dir,
+    "node_modules/acme/secret.d.ts",
+    "/** @togi-interface 1 */\n\n/** @togi fn secret(x: Int) -> Int */\nexport function secret(x: number): number;\n",
+  );
+
+  // Conditional-root shorthand exports `"."` only: the root import
+  // resolves its `types` condition and `ok(21)` is an `Int`.
+  write(
+    &dir,
+    "main.tg",
+    "import { ok } from 'acme'\n\nexport fn main() -> Int = ok(21)\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", "main.tg");
+  assert_eq!(
+    status, 0,
+    "conditional-root exports must allow the root import: {stderr}"
+  );
+
+  write(
+    &dir,
+    "bad.tg",
+    "import { ok } from 'acme'\n\nexport fn bad() -> Int = ok('oops')\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", "bad.tg");
+  assert_eq!(
+    status, 1,
+    "root types must be checked (ok('oops') rejected): {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/type-mismatch"),
+    "stderr must name the type mismatch: {stderr}"
+  );
+
+  write(
+    &dir,
+    "secret.tg",
+    "import { secret } from 'acme/secret.js'\n\nexport fn main() -> Int = secret(21)\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", "secret.tg");
+  assert_eq!(
+    status, 1,
+    "conditional-root exports must block subpaths: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/unresolved-module") && stderr.contains("./secret.js"),
+    "stderr must name the exports boundary: {stderr}"
+  );
+  cleanup(&dir);
+}
+
+#[test]
+fn cross_pkg_generic_fn_instantiates() {
+  let app = root("generic");
+  install_generic_dep(&app);
+
+  write(
+    &app,
+    "main.tg",
+    "import { id } from 'dep-generic'\n\nexport fn main() -> Int = id(21)\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&app, "check", "main.tg");
+  assert_eq!(
+    status, 0,
+    "id(21) must instantiate T = Int and return Int: {stderr}"
+  );
+
+  write(
+    &app,
+    "bad.tg",
+    "import { id } from 'dep-generic'\n\nexport fn bad() -> String = id(21)\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&app, "check", "bad.tg");
+  assert_eq!(
+    status, 1,
+    "id(21) as String must be rejected (return is Int): {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/type-mismatch"),
+    "stderr must name the type mismatch: {stderr}"
+  );
+  cleanup(&app);
+  cleanup(&app.parent().unwrap().join("cross-pkg-dep-generic-src"));
 }

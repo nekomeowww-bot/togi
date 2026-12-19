@@ -283,7 +283,14 @@ fn exports_keys(text: &str) -> Option<Vec<String>> {
               break;
             }
           }
-          Some(keys)
+          // Conditional-exports shorthand (Node): an `exports` object
+          // whose keys do not start with `.` (e.g. `{"types": …, "import": …}`)
+          // exports only the package root `"."`.
+          if !keys.is_empty() && keys.iter().all(|key| !key.starts_with('.')) {
+            Some(vec![".".to_owned()])
+          } else {
+            Some(keys)
+          }
         },
         Some('"') => {
           p.string()?;
