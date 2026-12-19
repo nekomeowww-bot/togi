@@ -5,8 +5,10 @@ input_file: crates/togi_codegen/tests/fixtures/run/nested_none.tg
 ---
 ## JavaScript
 
+const _togi_none_1 = Symbol.for('togi.none:1');
+const _togi_none_2 = Symbol.for('togi.none:2');
 function describe2(opt) {
-  const _t0 = opt === Symbol.for('togi.none:1') ? undefined : opt;
+  const _t0 = opt === _togi_none_1 ? undefined : opt;
   if (opt !== undefined && _t0 === undefined) {
     return 'some-none';
   } else if (opt !== undefined && _t0 !== undefined) {
@@ -17,8 +19,8 @@ function describe2(opt) {
   }
 }
 function describe3(opt) {
-  const _t1 = opt === Symbol.for('togi.none:1') ? undefined : opt === Symbol.for('togi.none:2') ? Symbol.for('togi.none:1') : opt;
-  const _t2 = _t1 === Symbol.for('togi.none:1') ? undefined : _t1;
+  const _t1 = opt === _togi_none_1 ? undefined : opt === _togi_none_2 ? _togi_none_1 : opt;
+  const _t2 = _t1 === _togi_none_1 ? undefined : _t1;
   if (opt !== undefined && _t1 !== undefined && _t2 === undefined) {
     return 'some-some-none';
   } else if (opt !== undefined && _t1 !== undefined && _t2 !== undefined) {
@@ -31,22 +33,22 @@ function describe3(opt) {
   }
 }
 let _t3;
-_t3 = undefined == null ? Symbol.for('togi.none:1') : undefined;
+_t3 = undefined == null ? _togi_none_1 : undefined;
 const nested = _t3;
 console.log(describe2(nested));
 console.log(describe2(undefined));
-console.log(describe2(7 == null ? Symbol.for('togi.none:1') : 7));
+console.log(describe2(7 == null ? _togi_none_1 : 7));
 let _t4;
-const _t5 = undefined == null ? Symbol.for('togi.none:1') : undefined;
-_t4 = _t5 == null ? Symbol.for('togi.none:1') : _t5 === Symbol.for('togi.none:1') ? Symbol.for('togi.none:2') : _t5;
+const _t5 = undefined == null ? _togi_none_1 : undefined;
+_t4 = _t5 == null ? _togi_none_1 : _t5 === _togi_none_1 ? _togi_none_2 : _t5;
 const deep = _t4;
 console.log(describe3(deep));
-const _t6 = 9 == null ? Symbol.for('togi.none:1') : 9;
-console.log(describe3(_t6 == null ? Symbol.for('togi.none:1') : _t6 === Symbol.for('togi.none:1') ? Symbol.for('togi.none:2') : _t6));
-console.log(describe3(undefined == null ? Symbol.for('togi.none:1') : undefined === Symbol.for('togi.none:1') ? Symbol.for('togi.none:2') : undefined));
+const _t6 = 9 == null ? _togi_none_1 : 9;
+console.log(describe3(_t6 == null ? _togi_none_1 : _t6 === _togi_none_1 ? _togi_none_2 : _t6));
+console.log(describe3(undefined == null ? _togi_none_1 : undefined === _togi_none_1 ? _togi_none_2 : undefined));
 console.log(describe3(undefined));
 function innerValue(opt) {
-  const _t7 = opt === Symbol.for('togi.none:1') ? undefined : opt;
+  const _t7 = opt === _togi_none_1 ? undefined : opt;
   if (opt !== undefined && _t7 !== undefined) {
     const value = _t7;
     return value;
@@ -56,12 +58,12 @@ function innerValue(opt) {
     return -2;
   }
 }
-console.log(innerValue(undefined == null ? Symbol.for('togi.none:1') : undefined));
+console.log(innerValue(undefined == null ? _togi_none_1 : undefined));
 console.log(innerValue(undefined));
-console.log(innerValue(4 == null ? Symbol.for('togi.none:1') : 4));
+console.log(innerValue(4 == null ? _togi_none_1 : 4));
 function viaIfLet(opt) {
   const _t8 = opt;
-  const _t9 = _t8 === Symbol.for('togi.none:1') ? undefined : _t8;
+  const _t9 = _t8 === _togi_none_1 ? undefined : _t8;
   if (_t8 !== undefined) {
     const inner = _t9;
     if (inner !== undefined) {
@@ -74,11 +76,11 @@ function viaIfLet(opt) {
     return 'outer none';
   }
 }
-console.log(viaIfLet(undefined == null ? Symbol.for('togi.none:1') : undefined));
+console.log(viaIfLet(undefined == null ? _togi_none_1 : undefined));
 console.log(viaIfLet(undefined));
-console.log(viaIfLet(3 == null ? Symbol.for('togi.none:1') : 3));
+console.log(viaIfLet(3 == null ? _togi_none_1 : 3));
 function viaLetElse(opt) {
-  const _t10 = opt === Symbol.for('togi.none:1') ? undefined : opt;
+  const _t10 = opt === _togi_none_1 ? undefined : opt;
   if (!(opt !== undefined)) {
     return 'outer none';
   }
@@ -90,18 +92,18 @@ function viaLetElse(opt) {
     return 'inner none';
   }
 }
-console.log(viaLetElse(undefined == null ? Symbol.for('togi.none:1') : undefined));
+console.log(viaLetElse(undefined == null ? _togi_none_1 : undefined));
 console.log(viaLetElse(undefined));
 function unwrapOuter(opt) {
   let _t11;
   if (opt == null) {
     return;
   }
-  _t11 = opt === Symbol.for('togi.none:1') ? undefined : opt;
+  _t11 = opt === _togi_none_1 ? undefined : opt;
   return _t11;
 }
 let _t12;
-const _t13 = unwrapOuter(undefined == null ? Symbol.for('togi.none:1') : undefined);
+const _t13 = unwrapOuter(undefined == null ? _togi_none_1 : undefined);
 _t12 = _t13 == null;
 console.log(_t12);
 let _t14;
@@ -109,11 +111,11 @@ const _t15 = unwrapOuter(undefined);
 _t14 = _t15 == null;
 console.log(_t14);
 let _t16;
-const _t17 = unwrapOuter(5 == null ? Symbol.for('togi.none:1') : 5);
+const _t17 = unwrapOuter(5 == null ? _togi_none_1 : 5);
 _t16 = _t17 == null ? 0 : _t17;
 console.log(_t16);
 let _t18;
-_t18 = undefined == null ? Symbol.for('togi.none:1') : undefined;
+_t18 = undefined == null ? _togi_none_1 : undefined;
 const unitOpt = _t18;
 const noUnit = undefined;
 let _t19;
@@ -124,7 +126,7 @@ const _t22 = noUnit;
 _t21 = _t22 != null;
 console.log(_t19, _t21);
 let _t23;
-const _t24 = unitOpt === Symbol.for('togi.none:1') ? undefined : unitOpt;
+const _t24 = unitOpt === _togi_none_1 ? undefined : unitOpt;
 if (unitOpt !== undefined) {
   _t23 = 'unit present';
 } else {
@@ -132,11 +134,11 @@ if (unitOpt !== undefined) {
 }
 console.log(_t23);
 function wrap(x) {
-  return x == null ? Symbol.for('togi.none:1') : typeof x === 'symbol' && Symbol.keyFor(x) !== undefined && Symbol.keyFor(x).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(x).slice(10), 10) + 1)) : x;
+  return x == null ? _togi_none_1 : typeof x === 'symbol' && Symbol.keyFor(x) !== undefined && Symbol.keyFor(x).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(x).slice(10), 10) + 1)) : x;
 }
 const wrappedNone = wrap(undefined);
 let wrappedLabel;
-const _t25 = wrappedNone === Symbol.for('togi.none:1') ? undefined : wrappedNone;
+const _t25 = wrappedNone === _togi_none_1 ? undefined : wrappedNone;
 if (wrappedNone !== undefined && _t25 === undefined) {
   wrappedLabel = 'wrapped-none';
 } else if (wrappedNone !== undefined && _t25 !== undefined) {
@@ -162,12 +164,12 @@ function lookupLabel(map, key) {
   const _t33 = key;
   if (_t31.has(_t33)) {
     const _t34 = _t31.get(_t33);
-    _t32 = _t34 == null ? Symbol.for('togi.none:1') : _t34;
+    _t32 = _t34 == null ? _togi_none_1 : _t34;
   } else {
     _t32 = undefined;
   }
   const _t30 = _t32;
-  const _t35 = _t30 === Symbol.for('togi.none:1') ? undefined : _t30;
+  const _t35 = _t30 === _togi_none_1 ? undefined : _t30;
   if (_t30 !== undefined && _t35 === undefined) {
     return 'present-none';
   } else if (_t30 !== undefined && _t35 !== undefined) {
@@ -186,7 +188,7 @@ let _t39;
 const _t40 = 'present';
 if (_t38.has(_t40)) {
   const _t41 = _t38.get(_t40);
-  _t39 = _t41 == null ? Symbol.for('togi.none:1') : _t41;
+  _t39 = _t41 == null ? _togi_none_1 : _t41;
 } else {
   _t39 = undefined;
 }
@@ -199,7 +201,7 @@ let _t45;
 const _t46 = 'absent';
 if (_t44.has(_t46)) {
   const _t47 = _t44.get(_t46);
-  _t45 = _t47 == null ? Symbol.for('togi.none:1') : _t47;
+  _t45 = _t47 == null ? _togi_none_1 : _t47;
 } else {
   _t45 = undefined;
 }
@@ -211,12 +213,12 @@ function popLabel(xs) {
   let _t50;
   if (_t49.length > 0) {
     const _t51 = _t49.pop();
-    _t50 = _t51 == null ? Symbol.for('togi.none:1') : _t51;
+    _t50 = _t51 == null ? _togi_none_1 : _t51;
   } else {
     _t50 = undefined;
   }
   const _t48 = _t50;
-  const _t52 = _t48 === Symbol.for('togi.none:1') ? undefined : _t48;
+  const _t52 = _t48 === _togi_none_1 ? undefined : _t48;
   if (_t48 !== undefined && _t52 === undefined) {
     return 'popped-none';
   } else if (_t48 !== undefined && _t52 !== undefined) {
@@ -235,12 +237,12 @@ function atLabel(xs, index) {
   const _t56 = index;
   const _t57 = _t56 < 0 ? _t54.length + _t56 : _t56;
   if (_t57 >= 0 && _t57 < _t54.length) {
-    _t55 = _t54[_t57] == null ? Symbol.for('togi.none:1') : _t54[_t57];
+    _t55 = _t54[_t57] == null ? _togi_none_1 : _t54[_t57];
   } else {
     _t55 = undefined;
   }
   const _t53 = _t55;
-  const _t58 = _t53 === Symbol.for('togi.none:1') ? undefined : _t53;
+  const _t58 = _t53 === _togi_none_1 ? undefined : _t53;
   if (_t53 !== undefined && _t58 === undefined) {
     return 'at-none';
   } else if (_t53 !== undefined && _t58 !== undefined) {
@@ -253,10 +255,10 @@ function atLabel(xs, index) {
 console.log(atLabel([undefined], 0));
 console.log(atLabel([4], 0));
 console.log(atLabel([], 3));
-const boxed = [undefined, 2].map((value) => value == null ? Symbol.for('togi.none:1') : value);
+const boxed = [undefined, 2].map((value) => value == null ? _togi_none_1 : value);
 let _t59;
 const _t60 = boxed[0];
-const _t61 = _t60 === Symbol.for('togi.none:1') ? undefined : _t60;
+const _t61 = _t60 === _togi_none_1 ? undefined : _t60;
 if (_t60 !== undefined && _t61 === undefined) {
   _t59 = 'boxed-none';
 } else if (_t60 !== undefined && _t61 !== undefined) {
@@ -268,7 +270,7 @@ if (_t60 !== undefined && _t61 === undefined) {
 console.log(_t59);
 let _t62;
 const _t63 = boxed[1];
-const _t64 = _t63 === Symbol.for('togi.none:1') ? undefined : _t63;
+const _t64 = _t63 === _togi_none_1 ? undefined : _t63;
 if (_t63 !== undefined && _t64 === undefined) {
   _t62 = 'inner-none';
 } else if (_t63 !== undefined && _t64 !== undefined) {
@@ -286,7 +288,7 @@ let _t65;
 let _t67;
 const _t68 = okNone;
 if (_t68.ok === true) {
-  _t67 = _t68.value == null ? Symbol.for('togi.none:1') : _t68.value;
+  _t67 = _t68.value == null ? _togi_none_1 : _t68.value;
 } else {
   _t67 = undefined;
 }
@@ -297,12 +299,12 @@ let _t69;
 let _t71;
 const _t72 = okNone;
 if (_t72.ok === true) {
-  _t71 = _t72.value == null ? Symbol.for('togi.none:1') : _t72.value;
+  _t71 = _t72.value == null ? _togi_none_1 : _t72.value;
 } else {
   _t71 = undefined;
 }
 const _t70 = _t71;
-const _t73 = _t70 === Symbol.for('togi.none:1') ? undefined : _t70;
+const _t73 = _t70 === _togi_none_1 ? undefined : _t70;
 if (_t70 !== undefined && _t73 === undefined) {
   _t69 = 'ok-none';
 } else if (_t70 !== undefined && _t73 !== undefined) {
@@ -318,12 +320,12 @@ function findLabel(xs) {
   for (let _t78 = 0; _t78 < _t75.length; _t78++) {
     const _t79 = _t75[_t78];
     if (_t77(_t79, _t78, _t75)) {
-      _t76 = _t79 == null ? Symbol.for('togi.none:1') : _t79;
+      _t76 = _t79 == null ? _togi_none_1 : _t79;
       break;
     }
   }
   const _t74 = _t76;
-  const _t80 = _t74 === Symbol.for('togi.none:1') ? undefined : _t74;
+  const _t80 = _t74 === _togi_none_1 ? undefined : _t74;
   if (_t74 !== undefined && _t80 === undefined) {
     return 'found-none';
   } else if (_t74 !== undefined && _t80 !== undefined) {

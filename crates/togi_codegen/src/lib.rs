@@ -60,6 +60,7 @@
 
 use std::{
   collections::{BTreeMap, BTreeSet},
+  fmt::Write as _,
   path::PathBuf,
 };
 
@@ -254,6 +255,8 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     propagates: BTreeMap::new(),
     intrinsic_calls: BTreeMap::new(),
     some_payloads: BTreeMap::new(),
+    decode_calls: BTreeMap::new(),
+    decode_helpers: Vec::new(),
     expr_types: BTreeMap::new(),
     pattern_types: BTreeMap::new(),
     method_calls: BTreeMap::new(),
@@ -404,8 +407,134 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
       );
       *code = format!("{prefix}{body}");
     }
+    // Synthetic `decode::<T>(…)` helpers (ADR-0009): one function per
+    // distinct pinned type, its body the codec generator's output,
+    // appended like the derived functions; cross-module derived
+    // decoders they call become imports at the top.
+    if !emitter.decode_helpers.is_empty() {
+      let current = file.path(db).to_owned();
+      let mut helper_imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+      let mut helpers = String::new();
+      for (name, ty) in &emitter.decode_helpers {
+        let label = ty.to_string();
+        let code_expr = decode_expr(
+          db,
+          package,
+          ty,
+          "raw",
+          &label,
+          &current,
+          &mut helper_imports,
+        );
+        helpers.push_str(&format!(
+          "function {name}(raw) {{\n  return {code_expr};\n}}\n"
+        ));
+      }
+      let mut prefix = String::new();
+      for (module, names) in &helper_imports {
+        let specifier =
+          togi_hir::rewrite_specifier(&relative_method_specifier(file.path(db), module));
+        let members: Vec<String> = names.iter().cloned().collect();
+        prefix.push_str(&format!(
+          "import {{ {} }} from '{}';\n",
+          members.join(", "),
+          specifier.replace('\\', "\\\\").replace('\'', "\\'")
+        ));
+      }
+      let marker = "//# sourceMappingURL=";
+      let body = code.rfind(marker).map_or_else(
+        || format!("{code}{helpers}"),
+        |at| format!("{}{}{}", &code[.. at], helpers, &code[at ..]),
+      );
+      *code = format!("{prefix}{body}");
+    }
+    // Hoist every static `Symbol.for('togi.none:N')` marker into one
+    // cached `const` per depth at the top of the module (ADR-0015).
+    *code = cache_none_symbols(code, &emitter.all_user_names);
   }
   output
+}
+
+/// Replaces every static `Symbol.for('togi.none:<n>')` in `code` with
+/// a module-level `const _togi_none_<n>` declared once after the
+/// import block (depths ascending), so a marker is interned once per
+/// module instead of at every construction, match and equality site
+/// (ADR-0015). The dynamic `Symbol.for('togi.none:' + …)` form (an
+/// unbounded depth) is left inline. No-op when no static marker
+/// appears.
+fn cache_none_symbols(code: &str, all_user_names: &BTreeSet<String>) -> String {
+  const NEEDLE: &str = "Symbol.for('togi.none:";
+  let mut levels: BTreeSet<usize> = BTreeSet::new();
+  let mut rest = code;
+  while let Some(at) = rest.find(NEEDLE) {
+    let digits = &rest[at + NEEDLE.len() ..];
+    let end = digits.find('\'').unwrap_or(digits.len());
+    if let Ok(level) = digits[.. end].parse::<usize>() {
+      levels.insert(level);
+    }
+    rest = &rest[at + NEEDLE.len() ..];
+  }
+  if levels.is_empty() {
+    return code.to_owned();
+  }
+  // The first prefix (in a deterministic `$`-suffix ladder) whose
+  // constants collide with no user-written name.
+  let mut attempt = 0_u32;
+  let prefix = loop {
+    let candidate = format!(
+      "_togi_none{}_",
+      "$".repeat(usize::try_from(attempt).unwrap_or(0))
+    );
+    if levels
+      .iter()
+      .all(|level| !all_user_names.contains(&format!("{candidate}{level}")))
+    {
+      break candidate;
+    }
+    attempt += 1;
+  };
+  let mut replaced = String::with_capacity(code.len());
+  let mut rest = code;
+  while let Some(at) = rest.find(NEEDLE) {
+    replaced.push_str(&rest[.. at]);
+    let after = &rest[at + NEEDLE.len() ..];
+    let end = after.find('\'').unwrap_or(after.len());
+    match after[.. end].parse::<usize>() {
+      // `end` is the closing quote; the needle's site ends at `')`.
+      Ok(level) if after[end ..].starts_with("')") => {
+        let _ = write!(replaced, "{prefix}{level}");
+        rest = &after[end + 2 ..];
+      },
+      _ => {
+        replaced.push_str(NEEDLE);
+        rest = after;
+      },
+    }
+  }
+  replaced.push_str(rest);
+  let mut decls = String::new();
+  for level in &levels {
+    let _ = writeln!(
+      decls,
+      "const {prefix}{level} = Symbol.for('togi.none:{level}');"
+    );
+  }
+  // Insert after the leading import block (the module's own imports
+  // plus any prefixed method/derived/helper imports).
+  let mut insert_at = 0_usize;
+  for line in replaced.split_inclusive('\n') {
+    if line.starts_with("import ") {
+      insert_at += line.len();
+    } else {
+      break;
+    }
+  }
+  format!(
+    "{}{}{}",
+    &replaced[.. insert_at],
+    decls,
+    &replaced[insert_at ..]
+  )
 }
 
 /// Every nominal declaration `ty` mentions, transitively (depth-capped
@@ -2628,6 +2757,14 @@ struct Emitter<'a> {
   intrinsic_calls: BTreeMap<u32, togi_types::IntrinsicCall>,
   /// Payload types of `Some(…)` constructions of the current body.
   some_payloads: BTreeMap<u32, togi_types::Type>,
+  /// Concrete types pinned by built-in `decode::<T>(…)` calls of the
+  /// current body, by call-expression arena index.
+  decode_calls: BTreeMap<u32, togi_types::Type>,
+  /// Synthetic `decode` helper functions this module needs, in
+  /// first-use order: `(js name, pinned type)`. Each helper's body is
+  /// the codec generator's output for its type, appended like the
+  /// derived functions (ADR-0009).
+  decode_helpers: Vec<(String, togi_types::Type)>,
   /// Pruned expression types of the current body (the receiver
   /// types intrinsic and built-in member calls dispatch on).
   expr_types: BTreeMap<u32, togi_types::Type>,
@@ -2729,6 +2866,8 @@ enum EqOperand {
   Field(Box<Self>, String),
   Index(Box<Self>, usize),
   IndexName(Box<Self>, String),
+  /// `<base>.<method>(<arg>)` (a `Map.get(key)` lookup).
+  Call(Box<Self>, String, Box<Self>),
 }
 
 /// One `#[derive(Eq)]` type's runtime shape for structural equality.
@@ -2813,6 +2952,11 @@ impl<'a> Emitter<'a> {
       .collect();
     self.some_payloads = types
       .some_payloads
+      .iter()
+      .map(|(id, ty)| (id.0, ty.clone()))
+      .collect();
+    self.decode_calls = types
+      .decode_calls
       .iter()
       .map(|(id, ty)| (id.0, ty.clone()))
       .collect();
@@ -7587,7 +7731,11 @@ impl<'a> Emitter<'a> {
   fn needs_structural_eq(&self, ty: &togi_types::Type) -> bool {
     use togi_types::TypeData;
     match ty.data() {
-      TypeData::Array(_) | TypeData::Tuple(_) | TypeData::Record { .. } => true,
+      TypeData::Array(_)
+      | TypeData::Tuple(_)
+      | TypeData::Record { .. }
+      | TypeData::Set(_)
+      | TypeData::Map(..) => true,
       TypeData::Nominal { decl, .. } if decl.module == "core" => {
         matches!(decl.name.as_str(), "Option" | "Result")
       },
@@ -7614,6 +7762,11 @@ impl<'a> Emitter<'a> {
         self.ident_expr(span, index),
         false,
         &self.builder,
+      ),
+      EqOperand::Call(base, method, arg) => self.call_expr(
+        span,
+        self.member_expr(span, self.eq_operand_expr(span, base), method),
+        vec![self.eq_operand_expr(span, arg)],
       ),
     }
   }
@@ -7672,6 +7825,49 @@ impl<'a> Emitter<'a> {
       is_string,
       self.eq_operand_expr(span, operand),
       self.member_expr(span, self.eq_operand_expr(span, operand), tag),
+    )
+  }
+
+  /// Whether values of `ty` compare soundly with `===`/`Set.has`
+  /// (SameValueZero): the scalar shapes. Anything heap-shaped (and
+  /// anything opaque) takes the element-wise structural search.
+  fn eq_primitive_ty(ty: &togi_types::Type) -> bool {
+    use togi_types::TypeData;
+    matches!(
+      ty.data(),
+      TypeData::Int
+        | TypeData::Number
+        | TypeData::Str
+        | TypeData::Bool
+        | TypeData::BigInt
+        | TypeData::Unit
+        | TypeData::Literal(_)
+    )
+  }
+
+  /// `[...<operand>]`: the iterable operand (a `Set`/`Map`) as an
+  /// array, for `every`/`some` searches.
+  fn spread_operand_expr(&self, span: Span, operand: &EqOperand) -> Expression<'a> {
+    let mut elements = ArenaVec::new_in(&self.builder);
+    elements.push(ArrayExpressionElement::new_spread_element(
+      span,
+      self.eq_operand_expr(span, operand),
+      &self.builder,
+    ));
+    Expression::new_array_expression(span, elements, &self.builder)
+  }
+
+  /// `(param) => body`: a one-parameter arrow for an equality search.
+  fn one_param_arrow(&self, span: Span, param: &str, body: Expression<'a>) -> Expression<'a> {
+    let formal = self.formal_params(&[param.to_owned()], &[], span);
+    Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      formal,
+      None,
+      ArrowFunctionBody::from(body),
+      &self.builder,
     )
   }
 
@@ -7921,6 +8117,109 @@ impl<'a> Emitter<'a> {
           ));
         }
         self.and_all(span, parts)
+      },
+      TypeData::Set(elem) => {
+        let elem = (**elem).clone();
+        let size_eq = Expression::new_binary_expression(
+          span,
+          self.member_expr(span, self.eq_operand_expr(span, l), "size"),
+          BinaryOperator::StrictEquality,
+          self.member_expr(span, self.eq_operand_expr(span, r), "size"),
+          &self.builder,
+        );
+        let elem_name = self.fresh_temp();
+        // Primitive elements match by identity (`Set.has`, which is
+        // SameValueZero, so `NaN` matches); composites match any
+        // structurally equal element of the other set.
+        let body = if Self::eq_primitive_ty(&elem) {
+          self.call_expr(
+            span,
+            self.member_expr(span, self.eq_operand_expr(span, r), "has"),
+            vec![self.ident_expr(span, &elem_name)],
+          )
+        } else {
+          let other_name = self.fresh_temp();
+          let inner = self.eq_expr(
+            span,
+            &elem,
+            &EqOperand::Name(elem_name.clone()),
+            &EqOperand::Name(other_name.clone()),
+            depth + 1,
+          );
+          let some_arrow = self.one_param_arrow(span, &other_name, inner);
+          self.call_expr(
+            span,
+            self.member_expr(span, self.spread_operand_expr(span, r), "some"),
+            vec![some_arrow],
+          )
+        };
+        let every_arrow = self.one_param_arrow(span, &elem_name, body);
+        let every = self.call_expr(
+          span,
+          self.member_expr(span, self.spread_operand_expr(span, l), "every"),
+          vec![every_arrow],
+        );
+        self.and_all(span, vec![size_eq, every])
+      },
+      TypeData::Map(key_ty, value_ty) => {
+        let key_ty = (**key_ty).clone();
+        let value_ty = (**value_ty).clone();
+        let size_eq = Expression::new_binary_expression(
+          span,
+          self.member_expr(span, self.eq_operand_expr(span, l), "size"),
+          BinaryOperator::StrictEquality,
+          self.member_expr(span, self.eq_operand_expr(span, r), "size"),
+          &self.builder,
+        );
+        let entry_name = self.fresh_temp();
+        let key_op = EqOperand::Index(Box::new(EqOperand::Name(entry_name.clone())), 0);
+        let value_op = EqOperand::Index(Box::new(EqOperand::Name(entry_name.clone())), 1);
+        // Primitive keys look the entry up directly (`has` first, so
+        // the `get` comparison only runs on a hit); composite keys
+        // match any entry whose key and value are both structurally
+        // equal.
+        let body = if Self::eq_primitive_ty(&key_ty) {
+          let has = self.call_expr(
+            span,
+            self.member_expr(span, self.eq_operand_expr(span, r), "has"),
+            vec![self.eq_operand_expr(span, &key_op)],
+          );
+          let value_eq = self.eq_expr(
+            span,
+            &value_ty,
+            &value_op,
+            &EqOperand::Call(
+              Box::new(r.clone()),
+              "get".to_owned(),
+              Box::new(key_op.clone()),
+            ),
+            depth + 1,
+          );
+          self.and_all(span, vec![has, value_eq])
+        } else {
+          let other_name = self.fresh_temp();
+          let other_key = EqOperand::Index(Box::new(EqOperand::Name(other_name.clone())), 0);
+          let other_value = EqOperand::Index(Box::new(EqOperand::Name(other_name.clone())), 1);
+          let key_eq = self.eq_expr(span, &key_ty, &key_op, &other_key, depth + 1);
+          let value_eq = self.eq_expr(span, &value_ty, &value_op, &other_value, depth + 1);
+          let some_arrow = self.one_param_arrow(
+            span,
+            &other_name,
+            self.and_all(span, vec![key_eq, value_eq]),
+          );
+          self.call_expr(
+            span,
+            self.member_expr(span, self.spread_operand_expr(span, r), "some"),
+            vec![some_arrow],
+          )
+        };
+        let every_arrow = self.one_param_arrow(span, &entry_name, body);
+        let every = self.call_expr(
+          span,
+          self.member_expr(span, self.spread_operand_expr(span, l), "every"),
+          vec![every_arrow],
+        );
+        self.and_all(span, vec![size_eq, every])
       },
       _ => self.strict_eq_expr(span, l, r),
     }
@@ -12178,6 +12477,58 @@ impl<'a> Emitter<'a> {
     true
   }
 
+  /// The synthetic helper name for decoding `ty` inline (the
+  /// built-in `decode::<T>(…)`), allocating the next free
+  /// `_togi_decode` name on first use: one helper per distinct `T`.
+  fn decode_helper_name(&mut self, ty: &togi_types::Type) -> String {
+    if let Some((name, _)) = self.decode_helpers.iter().find(|(_, seen)| seen == ty) {
+      return name.clone();
+    }
+    let mut suffix = 0_u32;
+    let name = loop {
+      let candidate = if suffix == 0 {
+        "_togi_decode".to_owned()
+      } else {
+        format!("_togi_decode${suffix}")
+      };
+      if !self.all_user_names.contains(&candidate)
+        && !self
+          .decode_helpers
+          .iter()
+          .any(|(seen, _)| seen == &candidate)
+      {
+        break candidate;
+      }
+      suffix += 1;
+    };
+    self.decode_helpers.push((name.clone(), ty.clone()));
+    name
+  }
+
+  /// Lowers a built-in `decode::<T>(raw)` call (ADR-0009) to a call
+  /// of the synthetic helper for `T`; `None` for any other call.
+  fn try_lower_decode_call(
+    &mut self,
+    id: ExprId,
+    span: Span,
+    args: &[CallArg],
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    let ty = self.decode_calls.get(&id.0).cloned()?;
+    let helper = self.decode_helper_name(&ty);
+    let arguments = self.lower_call_args(body, map, args, sink, None);
+    Some(Expression::new_call_expression(
+      span,
+      self.ident_expr(span, &helper),
+      None,
+      arguments,
+      false,
+      &self.builder,
+    ))
+  }
+
   fn lower_call_or_construct(
     &mut self,
     id: ExprId,
@@ -12226,6 +12577,11 @@ impl<'a> Emitter<'a> {
         arguments,
         &self.builder,
       );
+    }
+    // The built-in `decode::<T>(raw)` (ADR-0009): a call to the
+    // synthetic helper carrying `decode_expr`'s output for `T`.
+    if let Some(expr) = self.try_lower_decode_call(id, span, args, body, map, sink) {
+      return expr;
     }
     if let Some(target) = self.ctor_of_expr(callee).cloned() {
       self.lower_construct(

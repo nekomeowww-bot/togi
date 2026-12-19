@@ -1,10 +1,11 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "console.log([1, 2] == [1, 2])\nconsole.log([1, 2] == [1, 3])\nconsole.log([1, 2] != [1, 3])\nconsole.log([[1], [2]] == [[1], [2]])\nconsole.log(Ok(1) == Ok(1))\nconsole.log(Ok(1) != Err('x'))\n\nlet c: Result<Option<Int>, String> = Ok(None)\nlet e: Result<Option<Int>, String> = Ok(None)\nconsole.log(c == e)\nconsole.log(c != e)\n\nconsole.log(Some([1]) == Some([1]))\nconsole.log(Some([1]) != Some([2]))\nconsole.log(Some(None) == Some(None))\nconsole.log(Some(None) != Some(Some(1)))\nconsole.log(None == Some([1]))\nconsole.log(Some([1]) == None)\n\nlet optArr: Option<Array<Int>> = None\nconsole.log(optArr == Some([1]))\nconsole.log(Some([1]) == optArr)\nconsole.log(optArr == None)\n\nlet rec = { a: 1, b: 'x' }\nconsole.log(rec == { a: 1, b: 'x' })\nconsole.log(rec != { a: 2, b: 'x' })\nconsole.log((1, 'a') == (1, 'a'))\nconsole.log((1, 'a') != (1, 'b'))\nconsole.log([None, Some(1)] == [None, Some(1)])\n"
+description: "console.log([1, 2] == [1, 2])\nconsole.log([1, 2] == [1, 3])\nconsole.log([1, 2] != [1, 3])\nconsole.log([[1], [2]] == [[1], [2]])\nconsole.log(Ok(1) == Ok(1))\nconsole.log(Ok(1) != Err('x'))\n\nlet c: Result<Option<Int>, String> = Ok(None)\nlet e: Result<Option<Int>, String> = Ok(None)\nconsole.log(c == e)\nconsole.log(c != e)\n\nconsole.log(Some([1]) == Some([1]))\nconsole.log(Some([1]) != Some([2]))\nconsole.log(Some(None) == Some(None))\nconsole.log(Some(None) != Some(Some(1)))\nconsole.log(None == Some([1]))\nconsole.log(Some([1]) == None)\n\nlet optArr: Option<Array<Int>> = None\nconsole.log(optArr == Some([1]))\nconsole.log(Some([1]) == optArr)\nconsole.log(optArr == None)\n\nlet rec = { a: 1, b: 'x' }\nconsole.log(rec == { a: 1, b: 'x' })\nconsole.log(rec != { a: 2, b: 'x' })\nconsole.log((1, 'a') == (1, 'a'))\nconsole.log((1, 'a') != (1, 'b'))\nconsole.log([None, Some(1)] == [None, Some(1)])\n\nlet setA: Set<Int> = Set::new()\nsetA.add(1)\nsetA.add(2)\nlet setB: Set<Int> = Set::new()\nsetB.add(2)\nsetB.add(1)\nlet setC: Set<Int> = Set::new()\nsetC.add(1)\nsetC.add(3)\nconsole.log(setA == setB)\nconsole.log(setA == setC)\nconsole.log(setA != setC)\n\nlet rowsA: Set<Array<Int>> = Set::new()\nrowsA.add([1, 2])\nlet rowsB: Set<Array<Int>> = Set::new()\nrowsB.add([1, 2])\nlet rowsC: Set<Array<Int>> = Set::new()\nrowsC.add([1, 3])\nconsole.log(rowsA == rowsB)\nconsole.log(rowsA != rowsC)\n\nlet mapA: Map<String, Int> = Map::new()\nmapA.set('x', 1)\nmapA.set('y', 2)\nlet mapB: Map<String, Int> = Map::new()\nmapB.set('y', 2)\nmapB.set('x', 1)\nlet mapC: Map<String, Int> = Map::new()\nmapC.set('x', 1)\nmapC.set('y', 9)\nconsole.log(mapA == mapB)\nconsole.log(mapA == mapC)\nconsole.log(mapA != mapC)\n"
 input_file: crates/togi_codegen/tests/fixtures/run/structural_equality.tg
 ---
 ## JavaScript
 
+const _togi_none_1 = Symbol.for('togi.none:1');
 let _t0;
 _t0 = [1, 2];
 let _t1;
@@ -68,14 +69,14 @@ let _t27;
 _t27 = [2];
 console.log(!(_t26 === undefined && _t27 === undefined || _t26 !== undefined && _t27 !== undefined && _t26.length === _t27.length && _t26.every((_t28, _t29) => _t28 === _t27[_t29] || _t28 !== _t28 && _t27[_t29] !== _t27[_t29])));
 let _t30;
-_t30 = undefined == null ? Symbol.for('togi.none:1') : typeof undefined === 'symbol' && Symbol.keyFor(undefined) !== undefined && Symbol.keyFor(undefined).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(undefined).slice(10), 10) + 1)) : undefined;
+_t30 = undefined == null ? _togi_none_1 : typeof undefined === 'symbol' && Symbol.keyFor(undefined) !== undefined && Symbol.keyFor(undefined).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(undefined).slice(10), 10) + 1)) : undefined;
 let _t31;
-_t31 = undefined == null ? Symbol.for('togi.none:1') : typeof undefined === 'symbol' && Symbol.keyFor(undefined) !== undefined && Symbol.keyFor(undefined).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(undefined).slice(10), 10) + 1)) : undefined;
+_t31 = undefined == null ? _togi_none_1 : typeof undefined === 'symbol' && Symbol.keyFor(undefined) !== undefined && Symbol.keyFor(undefined).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(undefined).slice(10), 10) + 1)) : undefined;
 console.log(_t30 === undefined && _t31 === undefined || _t30 !== undefined && _t31 !== undefined && (_t30 === undefined && _t31 === undefined || _t30 !== undefined && _t31 !== undefined && _t30 === _t31));
 let _t32;
-_t32 = undefined == null ? Symbol.for('togi.none:1') : undefined;
+_t32 = undefined == null ? _togi_none_1 : undefined;
 let _t33;
-_t33 = 1 == null ? Symbol.for('togi.none:1') : 1;
+_t33 = 1 == null ? _togi_none_1 : 1;
 console.log(!(_t32 === undefined && _t33 === undefined || _t32 !== undefined && _t33 !== undefined && (_t32 === undefined && _t33 === undefined || _t32 !== undefined && _t33 !== undefined && (_t32 === _t33 || _t32 !== _t32 && _t33 !== _t33))));
 let _t34;
 _t34 = undefined;
@@ -128,6 +129,38 @@ _t57 = [undefined, 1];
 let _t58;
 _t58 = [undefined, 1];
 console.log(_t57.length === _t58.length && _t57.every((_t59, _t60) => _t59 === undefined && _t58[_t60] === undefined || _t59 !== undefined && _t58[_t60] !== undefined && (_t59 === _t58[_t60] || _t59 !== _t59 && _t58[_t60] !== _t58[_t60])));
+const setA = new Set();
+setA.add(1);
+setA.add(2);
+const setB = new Set();
+setB.add(2);
+setB.add(1);
+const setC = new Set();
+setC.add(1);
+setC.add(3);
+console.log(setA.size === setB.size && [...setA].every((_t61) => setB.has(_t61)));
+console.log(setA.size === setC.size && [...setA].every((_t62) => setC.has(_t62)));
+console.log(!(setA.size === setC.size && [...setA].every((_t63) => setC.has(_t63))));
+const rowsA = new Set();
+rowsA.add([1, 2]);
+const rowsB = new Set();
+rowsB.add([1, 2]);
+const rowsC = new Set();
+rowsC.add([1, 3]);
+console.log(rowsA.size === rowsB.size && [...rowsA].every((_t64) => [...rowsB].some((_t65) => _t64.length === _t65.length && _t64.every((_t66, _t67) => _t66 === _t65[_t67] || _t66 !== _t66 && _t65[_t67] !== _t65[_t67]))));
+console.log(!(rowsA.size === rowsC.size && [...rowsA].every((_t68) => [...rowsC].some((_t69) => _t68.length === _t69.length && _t68.every((_t70, _t71) => _t70 === _t69[_t71] || _t70 !== _t70 && _t69[_t71] !== _t69[_t71])))));
+const mapA = new Map();
+mapA.set('x', 1);
+mapA.set('y', 2);
+const mapB = new Map();
+mapB.set('y', 2);
+mapB.set('x', 1);
+const mapC = new Map();
+mapC.set('x', 1);
+mapC.set('y', 9);
+console.log(mapA.size === mapB.size && [...mapA].every((_t72) => mapB.has(_t72[0]) && (_t72[1] === mapB.get(_t72[0]) || _t72[1] !== _t72[1] && mapB.get(_t72[0]) !== mapB.get(_t72[0]))));
+console.log(mapA.size === mapC.size && [...mapA].every((_t73) => mapC.has(_t73[0]) && (_t73[1] === mapC.get(_t73[0]) || _t73[1] !== _t73[1] && mapC.get(_t73[0]) !== mapC.get(_t73[0]))));
+console.log(!(mapA.size === mapC.size && [...mapA].every((_t74) => mapC.has(_t74[0]) && (_t74[1] === mapC.get(_t74[0]) || _t74[1] !== _t74[1] && mapC.get(_t74[0]) !== mapC.get(_t74[0])))));
 //# sourceMappingURL=structural_equality.js.map
 
 ## Node
@@ -157,6 +190,14 @@ true
 true
 true
 true
+true
+true
+false
+true
+true
+true
+true
+false
 true
 ```
 

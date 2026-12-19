@@ -5,6 +5,7 @@ input_file: crates/togi_codegen/tests/fixtures/run/collections_and_ranges.tg
 ---
 ## JavaScript
 
+const _togi_none_1 = Symbol.for('togi.none:1');
 console.log([
   1,
   2,
@@ -155,7 +156,7 @@ const _t39 = ($capture) => {
 for (let _t42 = 0; _t42 < _t37.length; _t42++) {
   const _t43 = _t37[_t42];
   if (_t39(_t43, _t42, _t37)) {
-    _t38 = _t43 == null ? Symbol.for('togi.none:1') : _t43;
+    _t38 = _t43 == null ? _togi_none_1 : _t43;
     break;
   }
 }
@@ -175,13 +176,13 @@ const _t50 = ($capture) => {
 for (let _t53 = _t48.length - 1; _t53 >= 0; _t53--) {
   const _t54 = _t48[_t53];
   if (_t50(_t54, _t53, _t48)) {
-    _t49 = _t54 == null ? Symbol.for('togi.none:1') : _t54;
+    _t49 = _t54 == null ? _togi_none_1 : _t54;
     break;
   }
 }
 const _t47 = _t49;
 const _t55 = 0;
-_t46 = _t47 == null ? _t55 : _t47 === Symbol.for('togi.none:1') ? undefined : _t47;
+_t46 = _t47 == null ? _t55 : _t47 === _togi_none_1 ? undefined : _t47;
 const _t45 = _t46;
 _t44 = _t45 == null;
 console.log(_t44);
@@ -198,12 +199,12 @@ const _t62 = ($capture) => {
 for (let _t65 = _t60.length - 1; _t65 >= 0; _t65--) {
   const _t66 = _t60[_t65];
   if (_t62(_t66, _t65, _t60)) {
-    _t61 = _t66 == null ? Symbol.for('togi.none:1') : _t66;
+    _t61 = _t66 == null ? _togi_none_1 : _t66;
     break;
   }
 }
 const _t59 = _t61;
-_t58 = _t59 == null ? undefined : _t59 === Symbol.for('togi.none:1') ? undefined : _t59;
+_t58 = _t59 == null ? undefined : _t59 === _togi_none_1 ? undefined : _t59;
 const _t57 = _t58;
 _t56 = _t57 == null ? 0 : _t57;
 console.log(_t56);
@@ -213,7 +214,7 @@ let _t70;
 const _t71 = 1;
 const _t72 = _t71 < 0 ? _t69.length + _t71 : _t71;
 if (_t72 >= 0 && _t72 < _t69.length) {
-  _t70 = _t69[_t72] == null ? Symbol.for('togi.none:1') : _t69[_t72];
+  _t70 = _t69[_t72] == null ? _togi_none_1 : _t69[_t72];
 } else {
   _t70 = undefined;
 }

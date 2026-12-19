@@ -178,6 +178,90 @@ fn newtype_decode_validates_inner_value() {
 }
 
 #[test]
+fn none_markers_are_cached_once_per_module() {
+  // Three `Some(None)` literals intern `togi.none:1` once: the const
+  // declaration is the only `Symbol.for('togi.none:1')` in the module.
+  let code = emit(
+    "\
+export fn f() -> Option<Option<Int>> = Some(None)\n\
+export fn g() -> Option<Option<Int>> = Some(None)\n\
+export fn h() -> Option<Option<Int>> = Some(None)\n",
+    false,
+  );
+  let calls = code.matches("Symbol.for('togi.none:1')").count();
+  assert_eq!(calls, 1, "one cached declaration:\n{code}");
+  assert!(
+    code.contains("const _togi_none_1 = Symbol.for('togi.none:1');"),
+    "the cached const is declared:\n{code}"
+  );
+  assert!(
+    code.matches("_togi_none_1").count() >= 4,
+    "the declaration and every site reference the const:\n{code}"
+  );
+}
+
+#[test]
+fn inline_decode_builtin_runs_on_node() {
+  if !has_node() {
+    eprintln!("skipping inline-decode node test: no node on PATH");
+    return;
+  }
+  // `decode::<T>(raw)` reuses the derived codec generator for the
+  // pinned `T`: Ok and Err both surface, for records and `Option`s.
+  let source = "\
+export fn parse(raw: String) -> Result<{ id: Int, name: String }, String> {\n\
+  decode::<{ id: Int, name: String }>(JSON.parse(raw))\n\
+}\n\
+export fn parseBoxed(raw: String) -> Result<{ v: Option<Int> }, String> {\n\
+  decode::<{ v: Option<Int> }>(JSON.parse(raw))\n\
+}\n";
+  let code = emit(source, false);
+  assert!(
+    code.contains("function _togi_decode(raw)") && code.contains("_togi_decode("),
+    "the inline decode helper is emitted:\n{code}"
+  );
+  let dir = env::temp_dir().join(format!("togi-inline-decode-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).unwrap();
+  fs::write(dir.join("package.json"), "{ \"type\": \"module\" }\n").unwrap();
+  fs::write(dir.join("m.js"), &code).unwrap();
+  fs::write(
+    dir.join("run.mjs"),
+    "import * as m from './m.js';\n\
+     console.log(JSON.stringify(m.parse('{\"id\": 7, \"name\": \"Ada\"}')));\n\
+     console.log(JSON.stringify(m.parse('{\"id\": \"x\", \"name\": \"Ada\"}')));\n\
+     console.log(JSON.stringify(m.parse('{\"id\": 7}')));\n\
+     console.log(JSON.stringify(m.parseBoxed('{\"v\": null}')));\n\
+     console.log(JSON.stringify(m.parseBoxed('{\"v\": 3}')));\n\
+     console.log(JSON.stringify(m.parseBoxed('{\"v\": \"x\"}')));\n",
+  )
+  .unwrap();
+  let output = Command::new("node")
+    .arg(dir.join("run.mjs"))
+    .output()
+    .unwrap();
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+  assert!(
+    output.status.success(),
+    "node inline-decode test failed: {stdout}\n{stderr}"
+  );
+  let lines: Vec<&str> = stdout.lines().collect();
+  assert_eq!(
+    lines,
+    [
+      "{\"ok\":true,\"value\":{\"id\":7,\"name\":\"Ada\"}}",
+      "{\"ok\":false,\"error\":\"expected { id: Int, name: String }.id to be Int\"}",
+      "{\"ok\":false,\"error\":\"expected { id: Int, name: String }.name to be String\"}",
+      "{\"ok\":true,\"value\":{}}",
+      "{\"ok\":true,\"value\":{\"v\":3}}",
+      "{\"ok\":false,\"error\":\"expected { v: Option<Int> }.v to be Int\"}",
+    ],
+    "decode results:\n{stdout}"
+  );
+}
+
+#[test]
 fn generic_derive_codec_runs_on_node() {
   if !has_node() {
     eprintln!("skipping node generic-derive test: no node on PATH");

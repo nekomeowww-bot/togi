@@ -55,6 +55,7 @@ export function statusOf(task) {
 
 import { Priority$label, Task$isDone } from './models.js';
 import { statusOf } from './models.js';
+const _togi_none_1 = Symbol.for('togi.none:1');
 export function summarize(tasks) {
   let lines = [`tasks: ${tasks.length}`];
   let doneCount = 0;
@@ -89,7 +90,7 @@ function firstMatching(items, keep) {
   for (let _t9 = 0; _t9 < _t6.length; _t9++) {
     const _t10 = _t6[_t9];
     if (_t8(_t10, _t9, _t6)) {
-      _t7 = _t10 == null ? Symbol.for('togi.none:1') : typeof _t10 === 'symbol' && Symbol.keyFor(_t10) !== undefined && Symbol.keyFor(_t10).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t10).slice(10), 10) + 1)) : _t10;
+      _t7 = _t10 == null ? _togi_none_1 : typeof _t10 === 'symbol' && Symbol.keyFor(_t10) !== undefined && Symbol.keyFor(_t10).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t10).slice(10), 10) + 1)) : _t10;
       break;
     }
   }

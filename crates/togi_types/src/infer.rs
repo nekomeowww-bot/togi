@@ -61,6 +61,7 @@ use togi_db::{
   TYPE_MISMATCH_CODE,
   UNHANDLED_EFFECT_CODE,
   UNREACHABLE_ARM_CODE,
+  UNRESOLVED_NAME_CODE,
   UNSUPPORTED_CODE,
 };
 use togi_hir::{
@@ -174,6 +175,10 @@ pub struct BodyTypes {
   /// empty, codegen wraps an empty payload in the next
   /// `togi.none:n` marker (ADR-0015).
   pub some_payloads: Vec<(ExprId, Type)>,
+  /// Calls to the built-in `decode::<T>(raw)` (ADR-0009's inline form),
+  /// by expression, with the concrete `T` pinned by the turbofish:
+  /// codegen lowers each through its codec generator for `T`.
+  pub decode_calls: Vec<(ExprId, Type)>,
   /// Calls inference resolved to a method or associated function on
   /// a nominal type, by call expression: codegen emits
   /// `Type$name(receiver, …)` (ADR-0005).
@@ -1786,6 +1791,44 @@ pub fn module_type_diagnostics(db: &dyn Db, package: Package, file: SourceFile) 
 pub fn module_diagnostics(db: &dyn Db, package: Package, file: SourceFile) -> Vec<Diagnostic> {
   let mut diagnostics = togi_hir::module_diagnostics(db, package, file);
   diagnostics.extend(module_type_diagnostics(db, package, file));
+  // The built-in `decode::<T>(…)` is bound by inference, not by name
+  // resolution, so resolution's `unknown name decode` stands next to
+  // the (valid) call: drop that one diagnostic where a recorded
+  // decode call's callee range covers it.
+  let mut decode_ranges: Vec<TextRange> = Vec::new();
+  let tree = togi_hir::module_item_tree(db, file);
+  for item in &tree.items {
+    let item_id = match item {
+      Item::Function(item) => item.id,
+      Item::TopLevel(item) => item.id,
+      Item::ExportDefault(item) => item.id,
+      _ => continue,
+    };
+    let types = infer_body(db, package, file, item_id);
+    if types.decode_calls.is_empty() {
+      continue;
+    }
+    let with = togi_hir::function_body_with_source_map(db, file, item_id);
+    for (call_id, _) in &types.decode_calls {
+      let Some(Expr::Call { callee, .. }) = with.body.exprs.get(call_id.index()) else {
+        continue;
+      };
+      if let Some(range) = with.source_map.expr_ranges.get(callee.index()) {
+        decode_ranges.push(*range);
+      }
+    }
+  }
+  if !decode_ranges.is_empty() {
+    diagnostics.retain(|diagnostic| {
+      !(diagnostic.code() == UNRESOLVED_NAME_CODE
+        && diagnostic.message().contains("`decode`")
+        && diagnostic.range().is_some_and(|range| {
+          decode_ranges
+            .iter()
+            .any(|decode| (decode.start() .. decode.end()).contains(&range.start()))
+        }))
+    });
+  }
   diagnostics.sort_by_key(|diagnostic| {
     diagnostic
       .range()
@@ -2298,6 +2341,8 @@ struct Checker<'a> {
   intrinsic_calls: BTreeMap<ExprId, IntrinsicCall>,
   /// Payload types of `Some(…)` constructions, by expression.
   some_payloads: BTreeMap<ExprId, Type>,
+  /// Concrete types pinned by `decode::<T>(…)` calls, by expression.
+  decode_calls: BTreeMap<ExprId, Type>,
   /// Method calls settled by inference, by call expression.
   method_calls: BTreeMap<ExprId, MethodCall>,
   /// Method values settled by inference, by expression.
@@ -2379,6 +2424,7 @@ impl<'a> Checker<'a> {
       propagate_checks: Vec::new(),
       intrinsic_calls: BTreeMap::new(),
       some_payloads: BTreeMap::new(),
+      decode_calls: BTreeMap::new(),
       method_calls: BTreeMap::new(),
       method_values: BTreeMap::new(),
       useful_active: std::collections::HashSet::new(),
@@ -2672,6 +2718,11 @@ impl<'a> Checker<'a> {
         .collect(),
       some_payloads: self
         .some_payloads
+        .iter()
+        .map(|(id, ty)| (*id, self.prune(ty)))
+        .collect(),
+      decode_calls: self
+        .decode_calls
         .iter()
         .map(|(id, ty)| (*id, self.prune(ty)))
         .collect(),
@@ -3549,6 +3600,69 @@ impl<'a> Checker<'a> {
       })
       .collect();
     Some(Type::record(lowered))
+  }
+
+  /// The props a JSX component tag is checked against: its fields and
+  /// whether further props are allowed (an open record parameter).
+  /// A single record/struct parameter (`fn Badge(props: Props)` or
+  /// `fn Badge(props: { title: String })`) gives the fields directly;
+  /// any other parameter list gives one field per named parameter
+  /// (`fn Badge(title: String, count: Int)`). `None` when the tag's
+  /// type is not a known function (an `Extern`/variable component
+  /// stays unchecked, as before).
+  fn jsx_props_fields(
+    &mut self,
+    tag_expr: ExprId,
+    resolved: &Type,
+  ) -> Option<(Vec<(String, Type)>, bool)> {
+    let TypeData::Function { params, .. } = resolved.data() else {
+      return None;
+    };
+    if params.is_empty() {
+      return Some((Vec::new(), false));
+    }
+    if params.len() == 1 {
+      let param = self.resolve(&params[0]);
+      match param.data() {
+        TypeData::Record { fields, tail } => {
+          return Some((fields.clone(), *tail != RowTail::Closed));
+        },
+        TypeData::Nominal { .. } => {
+          if let Some(record) = self.nominal_as_record(&param)
+            && let TypeData::Record { fields, .. } = record.data()
+          {
+            return Some((fields.clone(), false));
+          }
+        },
+        _ => {},
+      }
+    }
+    let segments = self.path_segments(tag_expr);
+    let (sig, _) = self.resolve_callee_signature(&segments)?;
+    // An unannotated parameter has no props type to check against
+    // (its missing-annotation diagnostic already stands).
+    if sig.params.iter().any(|param| param.ty.is_none()) {
+      return None;
+    }
+    let fn_ty = self.instantiate_signature(&sig, None, None, None);
+    let sig_params = match fn_ty.data() {
+      TypeData::Function { params, .. } => params.clone(),
+      _ => Vec::new(),
+    };
+    let fields = sig
+      .params
+      .iter()
+      .enumerate()
+      .map(|(index, param)| {
+        let ty = sig_params
+          .get(index)
+          .cloned()
+          .or_else(|| param.ty.clone())
+          .unwrap_or_else(|| self.fresh());
+        (param.name.clone(), ty)
+      })
+      .collect();
+    Some((fields, false))
   }
 
   /// Maps a declaration's generic parameters to fresh variables (or to
@@ -4902,19 +5016,108 @@ impl<'a> Checker<'a> {
         // effects (e.g. `Js`/`Log`) propagate. A component tag is an
         // implicit call of the component function with the props, so
         // its effect row is performed here exactly as a direct call's
-        // would be (unless an enclosing `handle` handles it).
-        let component_row = if let togi_hir::JsxTag::Component(tag_expr) = tag {
-          let tag_ty = self.infer(*tag_expr, None);
-          let resolved = self.resolve(&tag_ty);
-          resolved.effect_row()
-        } else {
-          None
-        };
+        // would be (unless an enclosing `handle` handles it), and its
+        // attributes are checked against the component's props type
+        // (see `jsx_props_fields`) when that type is known.
+        let (component_row, props, component_display) =
+          if let togi_hir::JsxTag::Component(tag_expr) = tag {
+            let tag_ty = self.infer(*tag_expr, None);
+            let resolved = self.resolve(&tag_ty);
+            let row = resolved.effect_row();
+            let props = self.jsx_props_fields(*tag_expr, &resolved);
+            let display = self
+              .path_segments(*tag_expr)
+              .last()
+              .cloned()
+              .unwrap_or_else(|| "component".to_owned());
+            (row, props, display)
+          } else {
+            (None, None, String::new())
+          };
+        let mut provided: BTreeSet<String> = BTreeSet::new();
+        let mut has_spread = false;
         for attribute in attributes {
-          self.infer(attribute.value(), None);
+          match attribute {
+            JsxAttribute::Spread(value) => {
+              has_spread = true;
+              provided.clear();
+              let _ = self.infer(*value, None);
+            },
+            JsxAttribute::Field { key, value } => {
+              // `key` is the runtime's third argument, never a prop.
+              if key == "key" {
+                let _ = self.infer(*value, None);
+                continue;
+              }
+              provided.insert(key.clone());
+              let field_ty = props.as_ref().and_then(|(fields, _)| {
+                fields
+                  .iter()
+                  .find(|(name, _)| name == key)
+                  .map(|(_, ty)| ty.clone())
+              });
+              match (props.as_ref(), field_ty) {
+                (_, Some(field_ty)) => {
+                  let _ = self.infer(*value, Some(&field_ty));
+                },
+                (Some((fields, open)), None) if key == "children" => {
+                  let _ = (fields, open);
+                  let _ = self.infer(*value, None);
+                },
+                (Some((fields, false)), None) => {
+                  let field_names: Vec<String> =
+                    fields.iter().map(|(name, _)| name.clone()).collect();
+                  let suggestion = method_suggestion(key, &field_names);
+                  let suffix =
+                    suggestion.map_or_else(String::new, |s| format!("; did you mean `{s}`?"));
+                  let listing = field_names
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                  self.issues.push(TypeIssue::new(
+                    NO_FIELD_CODE,
+                    format!(
+                      "`{component_display}` has no prop `{key}`{suffix}; its props are {listing}"
+                    ),
+                    IssueAt::Expr(*value),
+                  ));
+                  let _ = self.infer(*value, None);
+                },
+                _ => {
+                  let _ = self.infer(*value, None);
+                },
+              }
+            },
+          }
+        }
+        if !children.is_empty() {
+          provided.insert("children".to_owned());
         }
         for child in children {
           self.infer(*child, None);
+        }
+        if let Some((fields, _)) = &props
+          && !has_spread
+        {
+          let missing: Vec<String> = fields
+            .iter()
+            .filter(|(name, ty)| !provided.contains(name) && !self.resolve(ty).may_be_empty())
+            .map(|(name, _)| name.clone())
+            .collect();
+          if !missing.is_empty() {
+            let listing = missing
+              .iter()
+              .map(|name| format!("`{name}`"))
+              .collect::<Vec<_>>()
+              .join(", ");
+            let plural = if missing.len() == 1 { "prop" } else { "props" };
+            self.issues.push(TypeIssue::new(
+              NO_FIELD_CODE,
+              format!("`{component_display}` is missing required {plural} {listing}"),
+              IssueAt::Expr(id),
+            ));
+          }
         }
         if let Some(row) = component_row {
           self.call_rows.insert(id, row.clone());
@@ -6206,6 +6409,12 @@ impl<'a> Checker<'a> {
     if let Some(ResolvedExpr::BuiltinNew(name)) = self.resolved_exprs.get(&callee).cloned() {
       return self.apply_builtin_new(call_id, callee, &name, arg_refs, type_args);
     }
+    // The built-in `decode::<T>(raw)` (ADR-0009's inline form): a bare
+    // `decode` name resolution did not bind (a local or module-level
+    // `decode` shadows it and takes the ordinary paths below).
+    if let Some(result) = self.apply_decode_builtin(call_id, callee, arg_refs, type_args) {
+      return result;
+    }
     // A turbofish pins a generic function's type arguments instead of
     // inferring them from the arguments.
     if !type_args.is_empty()
@@ -6910,6 +7119,73 @@ impl<'a> Checker<'a> {
     let fn_ty = Type::function(vec![self.fresh(), Type::string()], Type::unit());
     self.expr_types.insert(callee, fn_ty.clone());
     self.apply_function(call_id, callee, &fn_ty, arg_refs, None)
+  }
+
+  /// Applies the built-in `decode::<T>(raw) -> Result<T, String>`
+  /// (ADR-0009): `T` is pinned by the single turbofish type argument
+  /// and validated with the derived codecs' shape rules, so an inline
+  /// decode of an `Extern`/function/`Map<Int, _>` shape is diagnosed
+  /// exactly like a derived field of that shape would be. The raw
+  /// argument is checked against `Unknown` (an `Extern` from
+  /// `JSON.parse(…)` passes the boundary hole). The pinned `T` is
+  /// recorded for codegen, which reuses its codec generator. `None`
+  /// (the ordinary call paths apply) when there is no turbofish, the
+  /// callee is not the bare name `decode`, or a local, module-level or
+  /// imported `decode` shadows the built-in.
+  fn apply_decode_builtin(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    arg_refs: &[ArgRef],
+    type_args: &[HirTypeId],
+  ) -> Option<Type> {
+    if type_args.is_empty() || self.path_segments(callee).as_slice() != ["decode"] {
+      return None;
+    }
+    if self.scopes.iter().any(|scope| scope.contains_key("decode"))
+      || self.tree.items.iter().any(
+        |item| matches!(item, Item::Function(item) if item.name == "decode" && !item.is_method()),
+      )
+      || self.imported_signature("decode").is_some()
+    {
+      return None;
+    }
+    if type_args.len() != 1 {
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!("expected 1 type argument, found {}", type_args.len()),
+        IssueAt::Expr(call_id),
+      ));
+      self.decode_calls.insert(call_id, Type::unknown());
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      return Some(Type::result(Type::unknown(), Type::string()));
+    }
+    let ty = self.body_type(type_args[0], false, IssueAt::Expr(call_id));
+    let mut messages = Vec::new();
+    validate_codec_ty(
+      self.db,
+      self.package,
+      &ty,
+      "Decode",
+      &format!("decode::<{ty}>"),
+      0,
+      &mut messages,
+    );
+    messages.sort();
+    messages.dedup();
+    for message in messages {
+      self.issues.push(TypeIssue::new(
+        UNSUPPORTED_DERIVE_CODE,
+        message,
+        IssueAt::Expr(call_id),
+      ));
+    }
+    self.decode_calls.insert(call_id, ty.clone());
+    let fn_ty = Type::function(vec![Type::unknown()], Type::result(ty, Type::string()));
+    self.expr_types.insert(callee, fn_ty.clone());
+    Some(self.apply_function(call_id, callee, &fn_ty, arg_refs, None))
   }
 
   fn apply_method_path(
@@ -10710,6 +10986,128 @@ mod tests {
       diagnostics
         .iter()
         .any(|d| d.contains("togi/unknown-derive")),
+      "{diagnostics:?}"
+    );
+  }
+
+  #[test]
+  fn decode_builtin_decodes_inline_types() {
+    // A record type decodes inline from an `Extern` boundary value.
+    let diagnostics = check(
+      "fn parse(raw: String) -> Result<{ id: Int, name: String }, String> =\n\
+         decode::<{ id: Int, name: String }>(JSON.parse(raw))\n",
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    // Exactly one raw argument: `Unknown` itself accepts any value.
+    let diagnostics =
+      check("fn parse(raw: Unknown) -> Result<Int, String> = decode::<Int>(raw, raw)\n");
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/type-mismatch") && d.contains("expected 1 arguments")),
+      "{diagnostics:?}"
+    );
+    // Unsupported shapes are rejected like a derived codec's fields.
+    for text in [
+      "fn parse(raw: Unknown) -> Result<Extern, String> = decode::<Extern>(raw)\n",
+      "fn parse(raw: Unknown) -> Result<Map<Int, String>, String> =\n\
+         decode::<Map<Int, String>>(raw)\n",
+      "fn parse(raw: Unknown) -> Result<fn(Int) -> Int, String> =\n\
+         decode::<fn(Int) -> Int>(raw)\n",
+    ] {
+      let diagnostics = check(text);
+      assert!(
+        diagnostics
+          .iter()
+          .any(|d| d.contains("togi/unsupported-derive")),
+        "{text}: {diagnostics:?}"
+      );
+    }
+    // A user-defined `decode` shadows the built-in: the turbofish is
+    // the user's generic parameter, so `Extern` is not rejected.
+    let diagnostics = check(
+      "fn decode<T>(value: Unknown) -> Result<T, String> = Err('no')\n\
+       fn parse(raw: Unknown) -> Result<Unknown, String> = decode::<Extern>(raw)\n",
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  }
+
+  #[test]
+  fn jsx_component_props_are_type_checked() {
+    fn check_tgx(source: &str) -> Vec<String> {
+      let db = Database::default();
+      let file = SourceFile::new(&db, "m.tgx".to_owned(), source.to_owned(), FileKind::Tgx);
+      let package = Package::new(&db, String::new(), vec![file]);
+      module_diagnostics(&db, package, file)
+        .iter()
+        .map(|diagnostic| format!("{}: {}", diagnostic.code(), diagnostic.message()))
+        .collect()
+    }
+    let badge = "\
+export struct Props { title: String, count: Int }\n\
+export fn Badge({ title, count }: Props) -> Jsx = <span>{title}</span>\n";
+    // Correct props (struct parameter) pass.
+    let diagnostics = check_tgx(&format!(
+      "{badge}export fn App() -> Jsx = <Badge title=\"hi\" count={{1}} />\n"
+    ));
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    // A wrong-typed prop is a type mismatch.
+    let diagnostics = check_tgx(&format!(
+      "{badge}export fn App() -> Jsx = <Badge title={{123}} count={{1}} />\n"
+    ));
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/type-mismatch") && d.contains("String") && d.contains("Int")),
+      "{diagnostics:?}"
+    );
+    // A missing required prop is diagnosed.
+    let diagnostics = check_tgx(&format!(
+      "{badge}export fn App() -> Jsx = <Badge title=\"hi\" />\n"
+    ));
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/no-field") && d.contains("missing required prop `count`")),
+      "{diagnostics:?}"
+    );
+    // An unknown prop is diagnosed.
+    let diagnostics = check_tgx(&format!(
+      "{badge}export fn App() -> Jsx = <Badge title=\"hi\" count={{1}} extra={{2}} />\n"
+    ));
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/no-field") && d.contains("has no prop `extra`")),
+      "{diagnostics:?}"
+    );
+    // `key` is not a prop and never diagnosed.
+    let diagnostics = check_tgx(&format!(
+      "{badge}export fn App() -> Jsx = <Badge title=\"hi\" count={{1}} key=\"b\" />\n"
+    ));
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    // Individual parameters are props by name.
+    let chip = "export fn Chip(title: String) -> Jsx = <span>{title}</span>\n";
+    let diagnostics = check_tgx(&format!(
+      "{chip}export fn App() -> Jsx = <Chip title=\"hi\" />\n"
+    ));
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let diagnostics = check_tgx(&format!(
+      "{chip}export fn App() -> Jsx = <Chip title={{1}} />\n"
+    ));
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+      "{diagnostics:?}"
+    );
+    // A record parameter's fields are the props.
+    let tag = "export fn Tag(props: { label: String }) -> Jsx = <span>{props.label}</span>\n";
+    let diagnostics = check_tgx(&format!(
+      "{tag}export fn App() -> Jsx = <Tag label={{2}} />\n"
+    ));
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/type-mismatch") && d.contains("String") && d.contains("Int")),
       "{diagnostics:?}"
     );
   }
