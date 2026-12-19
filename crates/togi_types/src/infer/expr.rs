@@ -272,7 +272,30 @@ impl Checker<'_> {
     }
     match expr {
       Expr::Name(name) => {
-        let ty = self.lookup(name).unwrap_or_else(|| self.fresh());
+        // A bare-package `@togi` interface import (ADR-0028) carries
+        // its real function type (params/return/effect row); a local
+        // or same-module binding of the same name still wins.
+        let pkg_ty = if self.scopes.iter().any(|scope| scope.contains_key(name))
+          || self.tree.items.iter().any(
+            |item| matches!(item, togi_hir::Item::Function(f) if f.name == *name && !f.is_method()),
+          ) {
+          None
+        } else {
+          self.tree.items.iter().find_map(|item| {
+            let togi_hir::Item::Import(import) = item else {
+              return None;
+            };
+            let binding = import.bindings.iter().find(|b| b.local == *name)?;
+            if binding.kind != togi_hir::ImportBindingKind::Named {
+              return None;
+            }
+            let source = import.source.as_deref()?;
+            crate::pkg_interface::bare_pkg_fn_type(self.db, self.package, source, &binding.imported)
+          })
+        };
+        let ty = pkg_ty
+          .or_else(|| self.lookup(name))
+          .unwrap_or_else(|| self.fresh());
         (ty, false)
       },
       Expr::Path(_) => (Type::extern_(), false),

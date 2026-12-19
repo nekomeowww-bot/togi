@@ -123,7 +123,10 @@ pub(super) fn missing_extension_diagnostic(
   range: TextRange,
 ) -> Option<Diagnostic> {
   if !(source.starts_with("./") || source.starts_with("../")) {
-    return None;
+    // ADR-0031: a bare subpath blocked by the installed package's
+    // `package.json` `exports` boundary is an unresolved module.
+    // Uninstalled packages (no `package.json`) stay lenient.
+    return exports_boundary_diagnostic(db, package, source, range);
   }
   if std::path::Path::new(source).extension().is_some() {
     return None;
@@ -150,6 +153,230 @@ pub(super) fn missing_extension_diagnostic(
     });
   }
   Some(diagnostic)
+}
+
+/// ADR-0031 `exports` boundary: when `source` is a bare subpath import
+/// of an installed package whose `package.json` defines `exports`, and
+/// `./<subpath>` matches no `exports` key (exact or `*` pattern), the
+/// import is blocked. No installed `package.json` → `None` (lenient).
+fn exports_boundary_diagnostic(
+  db: &dyn Db,
+  package: Package,
+  source: &str,
+  range: TextRange,
+) -> Option<Diagnostic> {
+  let (pkg, sub) = split_bare_specifier(source)?;
+  let root = package.root(db);
+  if root.is_empty() {
+    return None;
+  }
+  let base = std::path::Path::new(root);
+  let mut found = None;
+  for anc in base.ancestors() {
+    let cand = anc.join("node_modules").join(&pkg).join("package.json");
+    if cand.is_file() {
+      found = Some(cand);
+      break;
+    }
+  }
+  let text = std::fs::read_to_string(found?).ok()?;
+  let keys = exports_keys(&text)?;
+  let wanted = if sub.is_empty() {
+    ".".to_owned()
+  } else {
+    format!("./{sub}")
+  };
+  let exported = keys.iter().any(|key| match_export_key(key, &wanted));
+  if exported {
+    None
+  } else {
+    Some(Diagnostic::new(
+      UNRESOLVED_MODULE_CODE,
+      format!(
+        "subpath '{wanted}' is not exported by package '{pkg}' (blocked by package.json exports)"
+      ),
+      range,
+    ))
+  }
+}
+
+/// `(package, subpath)` of a bare specifier (`pkg/a/b`, `@s/pkg/x`);
+/// `None` for relative/absolute specifiers.
+fn split_bare_specifier(specifier: &str) -> Option<(String, String)> {
+  if specifier.is_empty()
+    || specifier.starts_with("./")
+    || specifier.starts_with("../")
+    || specifier.starts_with('/')
+    || specifier == "."
+    || specifier == ".."
+  {
+    return None;
+  }
+  let segs: Vec<&str> = specifier.split('/').collect();
+  if segs.first().is_some_and(|f| f.starts_with('@')) {
+    if segs.len() < 2 || segs[1].is_empty() {
+      return None;
+    }
+    Some((format!("{}/{}", segs[0], segs[1]), segs[2 ..].join("/")))
+  } else {
+    if segs.first().is_none_or(|f| f.is_empty()) {
+      return None;
+    }
+    Some((segs[0].to_owned(), segs[1 ..].join("/")))
+  }
+}
+
+fn match_export_key(key: &str, wanted: &str) -> bool {
+  key.find('*').map_or_else(
+    || key == wanted,
+    |star| {
+      let (pre, suf) = (&key[.. star], &key[star + 1 ..]);
+      wanted.len() >= pre.len() + suf.len() && wanted.starts_with(pre) && wanted.ends_with(suf)
+    },
+  )
+}
+
+/// The top-level keys of the `exports` object in `package.json` text
+/// (a string `exports` counts as just `"."`); `None` when absent or
+/// unparseable. A tiny scanner — no JSON dependency in this crate.
+fn exports_keys(text: &str) -> Option<Vec<String>> {
+  let mut p = JsonScan {
+    chars: text.chars().collect(),
+    pos: 0,
+  };
+  p.ws();
+  if p.peek() != Some('{') {
+    return None;
+  }
+  p.bump();
+  loop {
+    p.ws();
+    if p.peek() == Some('}') {
+      return None;
+    }
+    let key = p.string()?;
+    p.ws();
+    if p.peek() == Some(':') {
+      p.bump();
+    }
+    if key == "exports" {
+      p.ws();
+      return match p.peek() {
+        Some('{') => {
+          p.bump();
+          let mut keys = Vec::new();
+          loop {
+            p.ws();
+            if p.peek() == Some('}') {
+              break;
+            }
+            keys.push(p.string()?);
+            p.ws();
+            if p.peek() == Some(':') {
+              p.bump();
+            }
+            p.skip_value();
+            p.ws();
+            if p.peek() == Some(',') {
+              p.bump();
+            } else {
+              break;
+            }
+          }
+          Some(keys)
+        },
+        Some('"') => {
+          p.string()?;
+          Some(vec![".".to_owned()])
+        },
+        _ => None,
+      };
+    }
+    p.skip_value();
+    p.ws();
+    if p.peek() == Some(',') {
+      p.bump();
+    } else {
+      return None;
+    }
+  }
+}
+
+struct JsonScan {
+  chars: Vec<char>,
+  pos: usize,
+}
+
+impl JsonScan {
+  fn peek(&self) -> Option<char> {
+    self.chars.get(self.pos).copied()
+  }
+
+  fn bump(&mut self) -> Option<char> {
+    let c = self.peek()?;
+    self.pos += 1;
+    Some(c)
+  }
+
+  fn ws(&mut self) {
+    while matches!(self.peek(), Some(c) if c.is_whitespace()) {
+      self.pos += 1;
+    }
+  }
+
+  fn string(&mut self) -> Option<String> {
+    self.ws();
+    if self.peek() != Some('"') {
+      return None;
+    }
+    self.bump();
+    let mut out = String::new();
+    while let Some(c) = self.bump() {
+      match c {
+        '"' => return Some(out),
+        '\\' => out.push(self.bump()?),
+        other => out.push(other),
+      }
+    }
+    None
+  }
+
+  fn skip_value(&mut self) {
+    self.ws();
+    match self.peek() {
+      Some('{' | '[') => {
+        let open = self.bump().unwrap_or('{');
+        let close = if open == '{' { '}' } else { ']' };
+        let mut depth = 1;
+        while let Some(c) = self.bump() {
+          if c == '"' {
+            // Skip a string body (with escapes).
+            while let Some(s) = self.bump() {
+              if s == '\\' {
+                let _ = self.bump();
+              } else if s == '"' {
+                break;
+              }
+            }
+          } else if c == open {
+            depth += 1;
+          } else if c == close {
+            depth -= 1;
+            if depth == 0 {
+              break;
+            }
+          }
+        }
+      },
+      Some('"') => {
+        let _ = self.string();
+      },
+      _ =>
+        while matches!(self.peek(), Some(c) if !matches!(c, ','|'}'|']') && !c.is_whitespace()) {
+          self.pos += 1;
+        },
+    }
+  }
 }
 
 pub(super) fn missing_export(

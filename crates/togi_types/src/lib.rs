@@ -18,8 +18,11 @@
 //!   dependency runs the other way — so composition lives here.)
 
 pub mod infer;
+pub mod pkg_interface;
 pub mod signatures;
 pub mod ty;
+
+pub use pkg_interface::{SUPPORTED_INTERFACE_VERSION, bare_pkg_fn_type, split_bare};
 
 pub use crate::{
   infer::{
