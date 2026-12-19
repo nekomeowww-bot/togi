@@ -37,6 +37,7 @@
               nodejs
               pnpm
               just
+              z3
             ];
           };
         }
