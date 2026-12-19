@@ -74,6 +74,12 @@ impl<'a> Emitter<'a> {
     if let Some(expr) = self.try_lower_decode_call(id, span, args, body, map, sink) {
       return expr;
     }
+    if let Some(expr) = self.try_lower_int_from(callee, args, span, body, map, sink) {
+      return expr;
+    }
+    if let Some(expr) = self.try_lower_number_rounding(id, callee, args, span, body, map, sink) {
+      return expr;
+    }
     if let Some(target) = self.ctor_of_expr(callee).cloned() {
       self.lower_construct(
         ConstructParts {

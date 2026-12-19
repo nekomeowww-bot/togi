@@ -87,7 +87,7 @@ fn derive_emits_functions_and_structural_equality() {
   );
   // Decode rejects a wrong-typed field at runtime.
   assert!(
-    code.contains("Number.isInteger(raw.id)") && code.contains("expected User.id to be Int"),
+    code.contains("Number.isSafeInteger(raw.id)") && code.contains("expected User.id to be Int"),
     "decode checks missing:\n{code}"
   );
   // `inspect` lowers inline to a conditional throw.

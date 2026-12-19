@@ -354,6 +354,11 @@ impl Resolver<'_> {
       // `Set::new()` (a user-defined `Map::new` method, found above,
       // still wins).
       self.record_expr(id, ResolvedExpr::BuiltinNew(segments[0].clone()));
+    } else if segments.len() == 2 && segments[0] == "Int" && segments[1] == "from" {
+      // The built-in `Int::from(n: Number) -> Option<Int>` (ADR-0017):
+      // type inference and codegen recognise the path directly, so
+      // it records no classification (a user-defined `Int::from`
+      // method, found above, still wins).
     } else if !segments
       .first()
       .is_some_and(|first| self.env.failed_import_locals.contains(first))

@@ -22,6 +22,13 @@ impl Checker<'_> {
     let function = |params: Vec<Type>, ret: Type| Some(Type::function(params, ret));
     match pruned.data().clone() {
       TypeData::Array(elem) => self.array_member_type((*elem).clone(), name),
+      // ADR-0017's rounding methods: pure, and the result is an `Int`
+      // whenever the rounded value is a safe integer in practice —
+      // codegen lowers them to `Math.floor`/`trunc`/`round`/`ceil`.
+      TypeData::Number | TypeData::Int => match name {
+        "floor" | "trunc" | "round" | "ceil" => function(Vec::new(), Type::int()),
+        _ => None,
+      },
       TypeData::Str => match name {
         "split" => function(vec![Type::string()], Type::array(Type::string())),
         "trim" | "trimStart" | "trimEnd" | "toUpperCase" | "toLowerCase" =>

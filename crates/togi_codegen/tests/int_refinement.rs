@@ -1,0 +1,174 @@
+//! ADR-0017 `Int` refinement: `Int::from`, the `Number` rounding
+//! methods, precision-losing `Int` literals, and `Decode`'s
+//! safe-integer check.
+
+use std::{env, fs, process::Command};
+
+use togi_db::{Database, Package, SourceFile};
+use togi_syntax::FileKind;
+
+fn module(source: &str) -> (Database, Package, SourceFile) {
+  let db = Database::default();
+  let file = SourceFile::new(&db, "m.tg".to_owned(), source.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, String::new(), vec![file]);
+  (db, package, file)
+}
+
+fn emit(source: &str) -> String {
+  let (db, package, file) = module(source);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
+  assert!(
+    diagnostics.is_empty(),
+    "source must compile cleanly, got:\n{}",
+    diagnostics
+      .iter()
+      .map(|d| d.render("m.tg", source))
+      .collect::<String>()
+  );
+  togi_codegen::emit_js(&db, package, file)
+    .code
+    .expect("emission must produce code")
+}
+
+fn has_node() -> bool {
+  Command::new("node")
+    .arg("--version")
+    .output()
+    .is_ok_and(|output| output.status.success())
+}
+
+fn run_node(name: &str, code: &str, script: &str) -> String {
+  let dir = env::temp_dir().join(format!("togi-{name}-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).unwrap();
+  fs::write(dir.join("package.json"), "{ \"type\": \"module\" }\n").unwrap();
+  fs::write(dir.join("m.js"), code).unwrap();
+  fs::write(dir.join("run.mjs"), script).unwrap();
+  let output = Command::new("node")
+    .arg(dir.join("run.mjs"))
+    .output()
+    .unwrap();
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+  assert!(
+    output.status.success(),
+    "node {name} test failed: {stdout}\n{stderr}"
+  );
+  stdout
+}
+
+const SOURCE: &str = "\
+export fn fromThree() -> Option<Int> = Int::from(3.0)\n\
+export fn fromFraction() -> Option<Int> = Int::from(3.5)\n\
+export fn fromBig() -> Option<Int> = Int::from(9007199254740992.0)\n\
+export fn fromValue(n: Number) -> Option<Int> = Int::from(n)\n\
+export fn fromInt(n: Int) -> Option<Int> = Int::from(n)\n\
+export fn floored() -> Int = (3.7).floor()\n\
+export fn truncated() -> Int = (3.7).trunc()\n\
+export fn rounded() -> Int = (3.7).round()\n\
+export fn ceiled(n: Number) -> Int = n.ceil()\n\
+export fn flooredInt(n: Int) -> Int = n.floor()\n\
+";
+
+#[test]
+fn int_from_and_rounding_lower_and_run() {
+  let code = emit(SOURCE);
+  assert!(
+    code.contains("Number.isSafeInteger"),
+    "Int::from must lower to a safe-integer check:\n{code}"
+  );
+  for needle in ["Math.floor", "Math.trunc", "Math.round", "Math.ceil"] {
+    assert!(code.contains(needle), "missing {needle}:\n{code}");
+  }
+  if !has_node() {
+    eprintln!("skipping node int-refinement test: no node on PATH");
+    return;
+  }
+  let stdout = run_node(
+    "int-refinement",
+    &code,
+    "import * as m from './m.js';\n\
+     console.log(m.fromThree(), m.fromFraction(), m.fromBig());\n\
+     let calls = 0;\n\
+     const next = () => { calls += 1; return 4.5; };\n\
+     console.log(m.fromValue(next()), calls);\n\
+     console.log(m.fromInt(7));\n\
+     console.log(m.floored(), m.truncated(), m.rounded(), m.ceiled(3.2), m.flooredInt(9));\n",
+  );
+  assert_eq!(
+    stdout, "3 undefined undefined\nundefined 1\n7\n3 3 4 4 9\n",
+    "int refinement results:\n{stdout}\n{code}"
+  );
+}
+
+#[test]
+fn decode_rejects_unsafe_integer() {
+  let source = "\
+#[derive(Decode)]\nexport struct User { id: Int, name: String }\n";
+  let code = emit(source);
+  assert!(
+    code.contains("Number.isSafeInteger(raw.id)"),
+    "decode must use isSafeInteger:\n{code}"
+  );
+  assert!(
+    !code.contains("Number.isInteger(raw.id)"),
+    "decode must not use isInteger:\n{code}"
+  );
+  if !has_node() {
+    eprintln!("skipping node decode test: no node on PATH");
+    return;
+  }
+  let stdout = run_node(
+    "int-decode",
+    &code,
+    "import * as m from './m.js';\n\
+     console.log(JSON.stringify(m.User$decode({ id: 9007199254740992, name: 'Ada' })));\n\
+     console.log(JSON.stringify(m.User$decode({ id: 7, name: 'Ada' })));\n",
+  );
+  let lines: Vec<&str> = stdout.lines().collect();
+  assert_eq!(lines.len(), 2, "decode results:\n{stdout}");
+  assert!(
+    lines[0].contains("\"ok\":false"),
+    "unsafe integer must be rejected:\n{stdout}"
+  );
+  assert!(
+    lines[1].contains("\"ok\":true"),
+    "safe integer must decode:\n{stdout}"
+  );
+}
+
+#[test]
+fn unsafe_int_literal_fails_typecheck() {
+  let source = "\
+export fn big() -> Int {\n\
+  let value: Int = 9007199254740993\n\
+  value\n\
+}\n";
+  let (db, package, file) = module(source);
+  let rendered: String = togi_types::module_diagnostics(&db, package, file)
+    .iter()
+    .map(|d| d.render("m.tg", source))
+    .collect();
+  assert!(
+    rendered.contains("togi/int-expected")
+      && rendered.contains("9007199254740993")
+      && rendered.contains("safe integer"),
+    "expected an int-expected safe-range diagnostic, got:\n{rendered}"
+  );
+  // The boundary itself is fine.
+  let ok_source = "\
+export fn big() -> Int {\n\
+  let value: Int = 9007199254740991\n\
+  value\n\
+}\n";
+  let (db, package, file) = module(ok_source);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
+  assert!(
+    diagnostics.is_empty(),
+    "MAX_SAFE_INTEGER must be accepted, got:\n{}",
+    diagnostics
+      .iter()
+      .map(|d| d.render("m.tg", ok_source))
+      .collect::<String>()
+  );
+}

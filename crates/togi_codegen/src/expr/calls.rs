@@ -380,6 +380,115 @@ impl<'a> Emitter<'a> {
     }
   }
 
+  /// Lowers the built-in `Int::from(x)` (ADR-0017) to
+  /// `Number.isSafeInteger(x) ? x : undefined`. A plain name or
+  /// literal is lowered twice (it is pure to read); anything else
+  /// goes through a temporary declared in `sink`, so `x` is
+  /// evaluated exactly once. `None` for any other callee (a
+  /// user-defined `Int::from` method records a classification).
+  pub fn try_lower_int_from(
+    &mut self,
+    callee: ExprId,
+    args: &[CallArg],
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    if self.expr_resolved.contains_key(&callee.0) {
+      return None;
+    }
+    let Expr::Path(segments) = body.exprs.get(callee.index())? else {
+      return None;
+    };
+    if !(segments.len() == 2 && segments[0] == "Int" && segments[1] == "from") {
+      return None;
+    }
+    let arg_id = Self::call_arg_expr(args, 0)?;
+    let direct = matches!(
+      body.exprs.get(arg_id.index()),
+      Some(
+        Expr::Name(_) | Expr::StringLiteral(_) | Expr::NumberLiteral(_) | Expr::BooleanLiteral(_)
+      )
+    ) || matches!(body.exprs.get(arg_id.index()), Some(Expr::Unary { op: UnaryOp::Negate, arg })
+        if matches!(body.exprs.get(arg.index()), Some(Expr::NumberLiteral(_))));
+    let (first, second) = if direct {
+      (
+        self.lower_expr(body, map, arg_id, sink),
+        self.lower_expr(body, map, arg_id, sink),
+      )
+    } else {
+      let temp = self.arg_temp(args, 0, span, body, map, sink);
+      (self.ident_expr(span, &temp), self.ident_expr(span, &temp))
+    };
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    arguments.push(Argument::from(first));
+    let test = Expression::new_call_expression(
+      span,
+      self.member_expr(span, self.ident_expr(span, "Number"), "isSafeInteger"),
+      None,
+      arguments,
+      false,
+      &self.builder,
+    );
+    Some(Expression::new_conditional_expression(
+      span,
+      test,
+      second,
+      self.undefined_expr(span),
+      &self.builder,
+    ))
+  }
+
+  /// Lowers a `Number`/`Int` rounding method call (ADR-0017) to its
+  /// `Math.*` form; `None` for any other call (a user method of the
+  /// same name records a method call and wins).
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the call context bundled like the other call lowerings"
+  )]
+  pub fn try_lower_number_rounding(
+    &mut self,
+    id: ExprId,
+    callee: ExprId,
+    args: &[CallArg],
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    if !args.is_empty() || self.method_calls.contains_key(&id.0) {
+      return None;
+    }
+    let Expr::Member { object, name } = body.exprs.get(callee.index())?.clone() else {
+      return None;
+    };
+    if !matches!(name.as_str(), "floor" | "trunc" | "round" | "ceil") {
+      return None;
+    }
+    let numeric = matches!(body.exprs.get(object.index()), Some(Expr::NumberLiteral(_)))
+      || self.expr_types.get(&object.0).is_some_and(|ty| {
+        matches!(
+          ty.data(),
+          togi_types::TypeData::Number | togi_types::TypeData::Int
+        )
+      });
+    if !numeric {
+      return None;
+    }
+    let receiver = self.lower_expr(body, map, object, sink);
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    arguments.push(Argument::from(receiver));
+    Some(Expression::new_call_expression(
+      span,
+      self.member_expr(span, self.ident_expr(span, "Math"), &name),
+      None,
+      arguments,
+      false,
+      &self.builder,
+    ))
+  }
+
   /// The access-path expression for `name` while a guard folds into
   /// its arm condition (see `guard_paths`), unless a binding pushed
   /// since the guard started shadows the name.

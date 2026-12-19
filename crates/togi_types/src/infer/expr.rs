@@ -1,18 +1,22 @@
 use super::{
   BTreeSet,
+  CallArg,
   Checker,
   ConstructorKind,
   Expr,
   ExprId,
+  INT_EXPECTED_CODE,
   IssueAt,
   JsxAttribute,
   MAX_DEPTH,
   NO_FIELD_CODE,
   NO_METHOD_CODE,
   ResolvedExpr,
+  TYPE_MISMATCH_CODE,
   Type,
   TypeData,
   TypeIssue,
+  UnaryOp,
   method_suggestion,
 };
 
@@ -27,6 +31,7 @@ impl Checker<'_> {
     self.depth += 1;
     let (result, handled) = self.infer_inner(id, &expr, expected);
     self.depth -= 1;
+    self.check_safe_int_literal(id, &expr, expected);
     self.expr_types.insert(id, result.clone());
     if !handled
       && let Some(expected_ty) = expected
@@ -35,6 +40,64 @@ impl Checker<'_> {
       self.mismatch(IssueAt::Expr(id), expected_ty, &result);
     }
     result
+  }
+
+  /// ADR-0017: an integer literal outside the safe range
+  /// (`-(2^53 - 1)..=2^53 - 1`) in an `Int` position is a compile
+  /// error — JavaScript would silently round it. Checked here, on
+  /// the whole (possibly negated) literal, against the expected type.
+  pub(super) fn check_safe_int_literal(
+    &mut self,
+    id: ExprId,
+    expr: &Expr,
+    expected: Option<&Type>,
+  ) {
+    let Some(expected_ty) = expected else {
+      return;
+    };
+    if !matches!(self.resolve(expected_ty).data(), TypeData::Int) {
+      return;
+    }
+    let text = match expr {
+      Expr::NumberLiteral(text) => Some(text.as_str()),
+      Expr::Unary {
+        op: UnaryOp::Negate,
+        arg,
+      } => match self.body.exprs.get(arg.index()) {
+        Some(Expr::NumberLiteral(text)) => Some(text.as_str()),
+        _ => None,
+      },
+      _ => None,
+    };
+    let Some(text) = text else {
+      return;
+    };
+    if !exceeds_safe_integer(text) {
+      return;
+    }
+    let already = self.issues.iter().any(|issue| {
+      issue.code == INT_EXPECTED_CODE && matches!(issue.at, IssueAt::Expr(at) if at == id)
+    });
+    if !already {
+      self.issues.push(TypeIssue::new(
+        INT_EXPECTED_CODE,
+        format!(
+          "integer literal `{text}` exceeds the safe integer range (Number.MAX_SAFE_INTEGER = 9007199254740991)"
+        ),
+        IssueAt::Expr(id),
+      ));
+    }
+  }
+
+  /// Whether the callee at `callee` is the path `Int::from` with no
+  /// resolution classification of its own (a user-defined
+  /// `Int::from` method records one and wins).
+  pub(super) fn is_int_from_path(&mut self, callee: ExprId) -> bool {
+    if self.resolved_exprs.contains_key(&callee) {
+      return false;
+    }
+    let segments = self.path_segments(callee);
+    segments.len() == 2 && segments[0] == "Int" && segments[1] == "from"
   }
 
   #[allow(
@@ -157,6 +220,49 @@ impl Checker<'_> {
         Type::set(self.fresh())
       };
       return (Type::function(Vec::new(), result), false);
+    }
+    // The built-in `Int::from(n: Number) -> Option<Int>` (ADR-0017):
+    // pure (no `Js` effect), accepting `Number` or `Int` (an `Int`
+    // fits a `Number` parameter).
+    if let Expr::Call { callee, args, .. } = expr
+      && self.is_int_from_path(*callee)
+    {
+      if args.len() == 1 {
+        match &args[0] {
+          CallArg::Positional(arg_id) => {
+            let _ = self.infer(*arg_id, Some(&Type::number()));
+          },
+          CallArg::Named { value, .. } => {
+            let _ = self.infer(*value, Some(&Type::number()));
+          },
+          CallArg::Spread(arg_id) => {
+            let _ = self.infer(*arg_id, None);
+          },
+        }
+      } else {
+        self.issues.push(TypeIssue::new(
+          TYPE_MISMATCH_CODE,
+          format!("expected 1 argument, found {}", args.len()),
+          IssueAt::Expr(id),
+        ));
+        for arg in args {
+          match arg {
+            CallArg::Positional(arg_id)
+            | CallArg::Named { value: arg_id, .. }
+            | CallArg::Spread(arg_id) => {
+              let _ = self.infer(*arg_id, None);
+            },
+          }
+        }
+      }
+      return (Type::option(Type::int()), false);
+    }
+    // `Int::from` used as a value: its (pure) function type.
+    if matches!(expr, Expr::Path(_)) && self.is_int_from_path(id) {
+      return (
+        Type::function(vec![Type::number()], Type::option(Type::int())),
+        false,
+      );
     }
     if let Some(result) = self.infer_simple(expr, expected) {
       return result;
@@ -339,4 +445,28 @@ impl Checker<'_> {
       _ => (Type::extern_(), true),
     }
   }
+}
+
+/// Whether an integer literal spelling denotes a magnitude beyond
+/// `Number.MAX_SAFE_INTEGER` (9007199254740991). Fraction/exponent
+/// spellings and `…n` (`BigInt`) literals are not integer literals.
+fn exceeds_safe_integer(text: &str) -> bool {
+  const MAX_SAFE: u128 = 9_007_199_254_740_991;
+  let clean: String = text.chars().filter(|ch| *ch != '_').collect();
+  if clean.ends_with('n') {
+    return false;
+  }
+  let lower = clean.to_ascii_lowercase();
+  let parsed = if let Some(hex) = lower.strip_prefix("0x") {
+    u128::from_str_radix(hex, 16).ok()
+  } else if let Some(bin) = lower.strip_prefix("0b") {
+    u128::from_str_radix(bin, 2).ok()
+  } else if let Some(oct) = lower.strip_prefix("0o") {
+    u128::from_str_radix(oct, 8).ok()
+  } else if clean.chars().all(|ch| ch.is_ascii_digit()) && !clean.is_empty() {
+    clean.parse::<u128>().ok()
+  } else {
+    return false;
+  };
+  parsed.is_none_or(|value| value > MAX_SAFE)
 }
