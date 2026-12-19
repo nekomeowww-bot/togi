@@ -8,9 +8,10 @@
 //! - `sumu/unused-binding`: an unused local `let` binding not prefixed
 //!   with `_`.
 //! - `sumu/unused-import`: an imported name never referenced in the module.
-//! - `sumu/unnecessary-mut`: a `let mut` binding that is never reassigned
-//!   (`mut` currently only permits rebinding, not in-place method mutation
-//!   on JS objects/arrays such as `arr.push(...)`).
+//! - `sumu/unnecessary-mut`: a `let mut` binding that is neither
+//!   reassigned nor mutated in place via a mutating collection method
+//!   (`push`, `pop`, `sort`, `set`, ... — ADR-0006/0024 requires `mut` for
+//!   those, e.g. `let mut arr = []; arr.push(1)` is legitimate).
 //! - `sumu/architecture`: violations of `togi.rules` from the nearest
 //!   `package.json` (`denyImports` / `denyEffects`), reported as errors.
 //! - `sumu/no-unwrap`: `.unwrap()`, `.expect(...)` or `panic(...)` outside
@@ -251,6 +252,7 @@ pub fn lint_file(
     allows: collect_allows(&root),
     references: Vec::new(),
     assignments: Vec::new(),
+    mutating_calls: Vec::new(),
     effects: Vec::new(),
     imports: Vec::new(),
     diagnostics: Vec::new(),

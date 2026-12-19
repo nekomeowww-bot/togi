@@ -271,3 +271,42 @@ fn migrate_grit_reorder_and_variadic() {
   );
   let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn migrate_grit_nested_call_arguments_keep_paren_balance() {
+  let dir = temp_dir("grit-nested");
+  let rule_file = dir.join("swap.grit");
+  write(
+    &rule_file,
+    "`fetchData($url, $opts)` => `request($opts, $url)`\n",
+  );
+  let cases = [
+    (
+      "fn f() = fetchData(buildUrl(1, 2), makeOpts('a', 'b'))\n",
+      "fn f() = request(makeOpts('a', 'b'), buildUrl(1, 2))\n",
+    ),
+    (
+      "fn f() = fetchData(arr[f(1, 2)], { a: 1, b: 2 })\n",
+      "fn f() = request({ a: 1, b: 2 }, arr[f(1, 2)])\n",
+    ),
+  ];
+  for (index, (source, expected)) in cases.iter().enumerate() {
+    let file = dir.join(format!("main{index}.tg"));
+    write(&file, source);
+    let applied = sumu()
+      .args([
+        "migrate",
+        &rule_file.to_string_lossy(),
+        &file.to_string_lossy(),
+      ])
+      .output()
+      .expect("run sumu migrate");
+    assert_eq!(applied.status.code(), Some(0), "{applied:?}");
+    assert_eq!(
+      fs::read_to_string(&file).expect("read back"),
+      *expected,
+      "case {index}"
+    );
+  }
+  let _ = fs::remove_dir_all(&dir);
+}

@@ -267,3 +267,39 @@ fn lint_walks_directories_and_usage_errors_exit_2() {
   assert_eq!(no_files.status.code(), Some(2));
   let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn lint_unnecessary_mut_allows_mutating_method_calls() {
+  let dir = temp_dir("unnecessary-mut");
+  let mutated = dir.join("mutated.tg");
+  write(
+    &mutated,
+    "fn f() -> Int {\n  let mut arr = []\n  arr.push(1)\n  arr.length\n}\n",
+  );
+  let output = sumu()
+    .args(["lint", "--json"])
+    .arg(&mutated)
+    .output()
+    .expect("run sumu lint");
+  assert!(output.status.success(), "{output:?}");
+  assert!(
+    !String::from_utf8_lossy(&output.stdout).contains("sumu/unnecessary-mut"),
+    "{}",
+    String::from_utf8_lossy(&output.stdout)
+  );
+
+  let plain = dir.join("plain.tg");
+  write(&plain, "fn f() -> Int {\n  let mut x = 1\n  x + 2\n}\n");
+  let output = sumu()
+    .args(["lint", "--json"])
+    .arg(&plain)
+    .output()
+    .expect("run sumu lint");
+  assert!(output.status.success(), "{output:?}");
+  assert!(
+    String::from_utf8_lossy(&output.stdout).contains("sumu/unnecessary-mut"),
+    "{}",
+    String::from_utf8_lossy(&output.stdout)
+  );
+  let _ = fs::remove_dir_all(&dir);
+}

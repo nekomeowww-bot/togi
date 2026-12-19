@@ -356,7 +356,11 @@ const fn is_top_stop(kind: TogiSyntaxKind) -> bool {
 
 /// End positions (exclusive token indices) a single metavariable starting
 /// at `start` may capture: it grows token by token but never crosses a
-/// top-level comma, semicolon, or unmatched closer.
+/// top-level comma, semicolon, or unmatched closer. An end is only a
+/// candidate once bracket depth is back to 0, so a comma (or any other
+/// literal) inside a nested `(...)`/`[...]`/`{...}` can never terminate
+/// the capture — e.g. `$url` in `` `fetchData($url, $opts)` `` must span
+/// all of `buildUrl(1, 2)`, not stop at its inner comma.
 fn meta_ends(tokens: &[SigTok], start: usize) -> Vec<usize> {
   let mut ends = Vec::new();
   let mut depth = 0i32;
@@ -372,7 +376,9 @@ fn meta_ends(tokens: &[SigTok], start: usize) -> Vec<usize> {
       depth -= 1;
     }
     j += 1;
-    ends.push(j);
+    if depth == 0 {
+      ends.push(j);
+    }
   }
   ends
 }
@@ -404,7 +410,7 @@ fn spread_item_ends(tokens: &[SigTok], start: usize) -> Vec<usize> {
     }
     j += 1;
   }
-  if j > item_start {
+  if j > item_start && depth == 0 {
     ends.push(j);
   }
   ends
@@ -1034,6 +1040,32 @@ mod tests {
   fn single_metavariable_never_crosses_top_level_comma() {
     let result = apply("`f($x)` => `g($x)`", "fn f() = f(a, b)\nfn h() = f(a)\n");
     assert_eq!(result.output, "fn f() = f(a, b)\nfn h() = g(a)\n");
+    assert_eq!(result.edits, 1);
+  }
+
+  #[test]
+  fn metavariable_spans_nested_calls_without_splitting_on_inner_commas() {
+    let result = apply(
+      "`fetchData($url, $opts)` => `request($opts, $url)`",
+      "fn f() = fetchData(buildUrl(1, 2), makeOpts('a', 'b'))\n",
+    );
+    assert_eq!(
+      result.output,
+      "fn f() = request(makeOpts('a', 'b'), buildUrl(1, 2))\n"
+    );
+    assert_eq!(result.edits, 1);
+  }
+
+  #[test]
+  fn metavariable_spans_nested_brackets_and_braces() {
+    let result = apply(
+      "`fetchData($url, $opts)` => `request($opts, $url)`",
+      "fn f() = fetchData(arr[f(1, 2)], { a: 1, b: 2 })\n",
+    );
+    assert_eq!(
+      result.output,
+      "fn f() = request({ a: 1, b: 2 }, arr[f(1, 2)])\n"
+    );
     assert_eq!(result.edits, 1);
   }
 

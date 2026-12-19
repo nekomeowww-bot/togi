@@ -15,6 +15,26 @@ use togi_syntax::{
 };
 
 use super::{helpers::name_info, naming::ignored_name};
+
+/// Collection methods that mutate their receiver in place. ADR-0006/0024
+/// requires `let mut` for these (`togi/assign-to-immutable`), so a call
+/// `binding.<method>(...)` is a legitimate use of `mut` and must suppress
+/// `sumu/unnecessary-mut`.
+const MUTATING_METHODS: &[&str] = &[
+  "push",
+  "pop",
+  "shift",
+  "unshift",
+  "splice",
+  "sort",
+  "reverse",
+  "fill",
+  "copyWithin",
+  "set",
+  "delete",
+  "clear",
+  "add",
+];
 use crate::{
   LintDiagnostic,
   Severity,
@@ -71,6 +91,19 @@ pub fn collect_usages(root: &TogiSyntaxNode, state: &mut State) {
           && let Some(root_name) = assignment_root_name(&target.syntax().clone())
         {
           state.assignments.push(root_name);
+        }
+      },
+      TogiSyntaxKind::TOGI_CALL_EXPRESSION => {
+        if let Some(call) = togi_syntax::TogiCallExpression::cast(node.clone())
+          && let Ok(callee) = call.callee()
+          && callee.syntax().kind() == TogiSyntaxKind::TOGI_MEMBER_EXPRESSION
+          && let Some(member) = togi_syntax::TogiMemberExpression::cast(callee.syntax().clone())
+          && let Ok(member_name) = member.member()
+          && MUTATING_METHODS.contains(&name_info(&member_name).0.as_str())
+          && let Ok(object) = member.object()
+          && let Some(root_name) = assignment_root_name(&object.syntax().clone())
+        {
+          state.mutating_calls.push(root_name);
         }
       },
       TogiSyntaxKind::TOGI_IMPORT_DECLARATION => {
@@ -288,26 +321,31 @@ pub fn check_unused_bindings(root: &TogiSyntaxNode, state: &mut State) {
         );
       }
       if binding.is_mut {
-        let reassigned = state.assignments.iter().any(|(name, range)| {
-          *name == binding.name
-            && range.start() >= after_let
-            && range.start() >= scope_start
-            && range.end() <= scope_end
-        });
-        if !reassigned {
+        // `mut` is required both for rebinding and for in-place mutation
+        // via a mutating collection method (ADR-0006/0024), so either use
+        // makes the binding genuinely mutable.
+        let in_scope = |range: &TextRange| {
+          range.start() >= after_let && range.start() >= scope_start && range.end() <= scope_end
+        };
+        let mutated = state
+          .assignments
+          .iter()
+          .chain(state.mutating_calls.iter())
+          .any(|(name, range)| *name == binding.name && in_scope(range));
+        if !mutated {
           state.push(
             LintDiagnostic::new(
               UNNECESSARY_MUT_CODE,
               Severity::Warning,
               format!(
-                "binding `{}` is declared `mut` but never reassigned",
+                "binding `{}` is declared `mut` but never reassigned or mutated",
                 binding.name
               ),
               binding.range,
             )
             .with_hint(
-              "remove `mut`: `mut` currently only permits rebinding the variable, not \
-               in-place mutation via method calls on JS objects/arrays (e.g. `arr.push(...)`)",
+              "remove `mut`: it is only needed when the binding is reassigned or \
+               mutated in place (e.g. `arr.push(...)`)",
             ),
           );
         }

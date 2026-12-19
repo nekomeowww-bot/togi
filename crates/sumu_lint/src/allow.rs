@@ -39,6 +39,7 @@ pub struct State {
   pub allows: Vec<AllowDirective>,
   pub references: Vec<(String, TextRange)>,
   pub assignments: Vec<(String, TextRange)>,
+  pub mutating_calls: Vec<(String, TextRange)>,
   pub effects: Vec<(String, TextRange)>,
   pub imports: Vec<ImportBinding>,
   pub diagnostics: Vec<LintDiagnostic>,
