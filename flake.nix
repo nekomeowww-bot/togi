@@ -38,6 +38,7 @@
               pnpm
               just
               z3
+              lean4
             ];
           };
         }
