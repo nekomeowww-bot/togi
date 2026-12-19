@@ -11,6 +11,18 @@
 //! - `sumu/unnecessary-mut`: a `let mut` binding that is never reassigned.
 //! - `sumu/architecture`: violations of `togi.rules` from the nearest
 //!   `package.json` (`denyImports` / `denyEffects`), reported as errors.
+//! - `sumu/no-unwrap`: `.unwrap()`, `.expect(...)` or `panic(...)` outside
+//!   `#[test]` functions.
+//! - `sumu/swallowed-error`: `<expr>.try.unwrapOr(...)`, or an `Err(_)`
+//!   arm (or an `Err(name)` arm that never uses `name`).
+//! - `sumu/wildcard-match`: a bare `_` arm in a match whose sibling arms
+//!   are variant patterns (literal/range matches are skipped).
+//! - `sumu/empty-test`: a `#[test]` function with no `inspect`, `assert`,
+//!   `assertEq` or `panic` call (parameterized property tests are exempt).
+//! - `sumu/suspicious-op`: a binary operator whose two operands are the
+//!   same identifier/member/index expression (`a.x == a.x`).
+//! - `sumu/redundant-closure`: a single-parameter closure `x => f(x)` that
+//!   only forwards its parameter to `f`.
 //!
 //! A diagnostic can be suppressed with
 //! `#[allow(<rule>, reason: '...')]` on the enclosing item; a non-empty
@@ -51,6 +63,18 @@ pub const UNUSED_IMPORT_CODE: &str = "sumu/unused-import";
 pub const UNNECESSARY_MUT_CODE: &str = "sumu/unnecessary-mut";
 /// The `sumu/architecture` rule code (ADR-0031).
 pub const ARCHITECTURE_CODE: &str = "sumu/architecture";
+/// The `sumu/no-unwrap` rule code.
+pub const NO_UNWRAP_CODE: &str = "sumu/no-unwrap";
+/// The `sumu/swallowed-error` rule code.
+pub const SWALLOWED_ERROR_CODE: &str = "sumu/swallowed-error";
+/// The `sumu/wildcard-match` rule code.
+pub const WILDCARD_MATCH_CODE: &str = "sumu/wildcard-match";
+/// The `sumu/empty-test` rule code.
+pub const EMPTY_TEST_CODE: &str = "sumu/empty-test";
+/// The `sumu/suspicious-op` rule code.
+pub const SUSPICIOUS_OP_CODE: &str = "sumu/suspicious-op";
+/// The `sumu/redundant-closure` rule code.
+pub const REDUNDANT_CLOSURE_CODE: &str = "sumu/redundant-closure";
 
 /// Returns the crate name.
 #[must_use]
@@ -241,6 +265,7 @@ pub fn lint_file(
   check_unused_bindings(&root, &mut state);
   check_unused_imports(&mut state);
   check_architecture(&root, &file_path, &rules, &mut state);
+  check_anti_slop(&root, &mut state);
   state.diagnostics.sort_by(|a, b| {
     (u32::from(a.range.start()), a.code, &a.message).cmp(&(
       u32::from(b.range.start()),
@@ -1481,6 +1506,478 @@ fn wildcard_inner(pattern: &[char], text: &[char]) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// Anti-slop rules: no-unwrap, swallowed-error, wildcard-match, empty-test,
+// suspicious-op, redundant-closure (all warnings).
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_lines, reason = "one match arm per rule")]
+fn check_anti_slop(root: &TogiSyntaxNode, state: &mut State) {
+  for node in root.descendants() {
+    match node.kind() {
+      TogiSyntaxKind::TOGI_CALL_EXPRESSION => check_call_anti_slop(&node, state),
+      TogiSyntaxKind::TOGI_FN_DECLARATION => check_empty_test(&node, state),
+      TogiSyntaxKind::TOGI_MATCH_EXPRESSION => check_match_anti_slop(&node, state),
+      TogiSyntaxKind::TOGI_BINARY_EXPRESSION => check_suspicious_op(&node, state),
+      TogiSyntaxKind::TOGI_CLOSURE_EXPRESSION => check_redundant_closure(&node, state),
+      _ => {},
+    }
+  }
+}
+
+fn compact_text(node: &TogiSyntaxNode) -> String {
+  node
+    .to_string()
+    .chars()
+    .filter(|c| !c.is_whitespace())
+    .collect()
+}
+
+fn trimmed_text(node: &TogiSyntaxNode) -> String {
+  node.to_string().trim().to_owned()
+}
+
+/// Follows `( ... )` layers to the wrapped expression node.
+fn unwrap_parenthesized(node: &TogiSyntaxNode) -> TogiSyntaxNode {
+  let mut current = node.clone();
+  while current.kind() == TogiSyntaxKind::TOGI_PARENTHESIZED_EXPRESSION {
+    let Some(inner) = current.children().next() else {
+      break;
+    };
+    current = inner;
+  }
+  current
+}
+
+fn is_test_fn(decl: &togi_syntax::TogiFnDeclaration) -> bool {
+  decl.attributes().is_some_and(|attributes| {
+    (&attributes.items()).into_iter().any(|attribute| {
+      attribute
+        .name()
+        .is_ok_and(|name| name_info(&name).0 == "test")
+    })
+  })
+}
+
+fn enclosing_fn_is_test(node: &TogiSyntaxNode) -> bool {
+  for ancestor in node.ancestors() {
+    if ancestor.kind() == TogiSyntaxKind::TOGI_FN_DECLARATION {
+      return togi_syntax::TogiFnDeclaration::cast(ancestor).is_some_and(|decl| is_test_fn(&decl));
+    }
+  }
+  false
+}
+
+/// The last `::`-separated segment of a callee path (`a::panic` -> `panic`).
+fn callee_path_name(callee: &togi_syntax::AnyTogiExpression) -> String {
+  let syntax = callee.syntax();
+  compact_text(syntax)
+    .rsplit("::")
+    .next()
+    .map_or_else(String::new, ToOwned::to_owned)
+}
+
+/// Whether the receiver spine of a member call goes through a `.try`
+/// (`<expr>.try`, `<expr>.await.try`, `(<expr>.try)`, ...).
+fn spine_contains_try(node: &TogiSyntaxNode) -> bool {
+  match node.kind() {
+    TogiSyntaxKind::TOGI_TRY_EXPRESSION => true,
+    TogiSyntaxKind::TOGI_MEMBER_EXPRESSION
+    | TogiSyntaxKind::TOGI_CALL_EXPRESSION
+    | TogiSyntaxKind::TOGI_PARENTHESIZED_EXPRESSION
+    | TogiSyntaxKind::TOGI_PROPAGATE_EXPRESSION
+    | TogiSyntaxKind::TOGI_AWAIT_EXPRESSION => node
+      .children()
+      .next()
+      .is_some_and(|child| spine_contains_try(&child)),
+    _ => false,
+  }
+}
+
+fn check_call_anti_slop(node: &TogiSyntaxNode, state: &mut State) {
+  let Some(call) = togi_syntax::TogiCallExpression::cast(node.clone()) else {
+    return;
+  };
+  let Ok(callee) = call.callee() else {
+    return;
+  };
+  let callee_syntax = callee.syntax().clone();
+  let in_test = enclosing_fn_is_test(node);
+  match callee_syntax.kind() {
+    TogiSyntaxKind::TOGI_MEMBER_EXPRESSION => {
+      let Some(member) = togi_syntax::TogiMemberExpression::cast(callee_syntax) else {
+        return;
+      };
+      let Ok(member_name) = member.member() else {
+        return;
+      };
+      let (name, name_range) = name_info(&member_name);
+      if !in_test && (name == "unwrap" || name == "expect") {
+        let (message, hint) = if name == "unwrap" {
+          (
+            "avoid `.unwrap()` outside `#[test]` functions".to_owned(),
+            "handle the absent case with `match` or `.unwrapOr(...)`".to_owned(),
+          )
+        } else {
+          (
+            "avoid `.expect(...)` outside `#[test]` functions".to_owned(),
+            "handle the absent case explicitly instead of panicking".to_owned(),
+          )
+        };
+        state.push(
+          LintDiagnostic::new(NO_UNWRAP_CODE, Severity::Warning, message, name_range)
+            .with_hint(hint),
+        );
+      }
+      if name == "unwrapOr"
+        && let Ok(object) = member.object()
+        && spine_contains_try(object.syntax())
+      {
+        state.push(
+          LintDiagnostic::new(
+            SWALLOWED_ERROR_CODE,
+            Severity::Warning,
+            "`.try.unwrapOr(...)` swallows the error and substitutes a fallback",
+            node.text_trimmed_range(),
+          )
+          .with_hint("match on the `Result` or propagate the error instead"),
+        );
+      }
+    },
+    TogiSyntaxKind::TOGI_PATH_EXPRESSION if !in_test && callee_path_name(&callee) == "panic" => {
+      state.push(
+        LintDiagnostic::new(
+          NO_UNWRAP_CODE,
+          Severity::Warning,
+          "avoid `panic(...)` outside `#[test]` functions",
+          node.text_trimmed_range(),
+        )
+        .with_hint("return an error or handle the failure explicitly instead"),
+      );
+    },
+    _ => {},
+  }
+}
+
+fn check_empty_test(node: &TogiSyntaxNode, state: &mut State) {
+  let Some(decl) = togi_syntax::TogiFnDeclaration::cast(node.clone()) else {
+    return;
+  };
+  if !is_test_fn(&decl) {
+    return;
+  }
+  // A `#[test]` function with parameters is a property test (ADR-0032):
+  // the harness checks its `Bool` result, so it needs no assertion call.
+  let has_parameters = decl
+    .parameters()
+    .is_ok_and(|parameters| (&parameters.items()).into_iter().count() > 0);
+  if has_parameters {
+    return;
+  }
+  let has_assertion = node.descendants().any(|descendant| {
+    descendant.kind() == TogiSyntaxKind::TOGI_CALL_EXPRESSION
+      && togi_syntax::TogiCallExpression::cast(descendant).is_some_and(|call| {
+        call.callee().is_ok_and(|callee| {
+          matches!(callee.syntax().kind(), TogiSyntaxKind::TOGI_PATH_EXPRESSION)
+            && ["inspect", "assert", "assertEq", "panic"]
+              .contains(&callee_path_name(&callee).as_str())
+        })
+      })
+  });
+  if has_assertion {
+    return;
+  }
+  let (name, range) = decl.name().map_or_else(
+    |_| (String::new(), node.text_trimmed_range()),
+    |n| name_info(&n),
+  );
+  state.push(
+    LintDiagnostic::new(
+      EMPTY_TEST_CODE,
+      Severity::Warning,
+      format!("test `{name}` has no `inspect`, `assert`, `assertEq`, or `panic` call"),
+      range,
+    )
+    .with_hint("add an assertion to the test body"),
+  );
+}
+
+/// What an `Err(...)` pattern binds: nothing (`Err(_)`), or a name.
+enum ErrPayload {
+  Discarded,
+  Named(String),
+}
+
+/// `Err(_)` -> `Some(Discarded)`, `Err(name)` -> `Some(Named(name))`.
+fn err_payload(pattern_text: &str) -> Option<ErrPayload> {
+  let compact: String = pattern_text
+    .chars()
+    .filter(|c| !c.is_whitespace())
+    .collect();
+  let inner = compact
+    .strip_prefix("Err(")
+    .and_then(|rest| rest.strip_suffix(')'))
+    .or_else(|| {
+      compact
+        .rsplit_once("::Err(")
+        .and_then(|(_, rest)| rest.strip_suffix(')'))
+    })?;
+  if inner == "_" {
+    Some(ErrPayload::Discarded)
+  } else if !inner.is_empty()
+    && inner.chars().all(|c| c.is_alphanumeric() || c == '_')
+    && inner
+      .chars()
+      .next()
+      .is_some_and(|c| c.is_alphabetic() || c == '_')
+  {
+    Some(ErrPayload::Named(inner.to_owned()))
+  } else {
+    None
+  }
+}
+
+fn body_references_name(body: &TogiSyntaxNode, name: &str) -> bool {
+  body
+    .descendants()
+    .any(|descendant| match descendant.kind() {
+      TogiSyntaxKind::TOGI_PATH_EXPRESSION => togi_syntax::TogiPathExpression::cast(descendant)
+        .is_some_and(|path| {
+          first_path_segment(&path)
+            .and_then(|segment| segment.as_togi_name().cloned())
+            .is_some_and(|name_node| name_info(&name_node).0 == name)
+        }),
+      TogiSyntaxKind::TOGI_SHORTHAND_RECORD_FIELD =>
+        togi_syntax::TogiShorthandRecordField::cast(descendant).is_some_and(|field| {
+          field
+            .name()
+            .is_ok_and(|name_node| name_info(&name_node).0 == name)
+        }),
+      _ => false,
+    })
+}
+
+fn check_match_anti_slop(node: &TogiSyntaxNode, state: &mut State) {
+  let Some(match_expr) = togi_syntax::TogiMatchExpression::cast(node.clone()) else {
+    return;
+  };
+  let arms = match_expr.arms();
+  let mut patterns: Vec<togi_syntax::AnyTogiPattern> = Vec::new();
+  let mut arm_bodies: Vec<(togi_syntax::AnyTogiPattern, TogiSyntaxNode)> = Vec::new();
+  for arm_any in &arms {
+    let Some(arm) = arm_any.as_togi_match_arm() else {
+      continue;
+    };
+    let Ok(pattern) = arm.pattern() else {
+      continue;
+    };
+    if let Ok(body) = arm.body() {
+      arm_bodies.push((pattern.clone(), body.syntax().clone()));
+    }
+    patterns.push(pattern);
+  }
+
+  // sumu/swallowed-error: Err(_) arms, and Err(name) arms that ignore name.
+  for (pattern, body) in &arm_bodies {
+    let Some(payload) = err_payload(&trimmed_text(pattern.syntax())) else {
+      continue;
+    };
+    let body_text = compact_text(body);
+    if body_text.contains("panic(") {
+      continue;
+    }
+    match &payload {
+      ErrPayload::Discarded => {
+        state.push(
+          LintDiagnostic::new(
+            SWALLOWED_ERROR_CODE,
+            Severity::Warning,
+            "error arm `Err(_)` discards the error",
+            pattern.syntax().text_trimmed_range(),
+          )
+          .with_hint("log, return, or otherwise handle the error"),
+        );
+      },
+      ErrPayload::Named(binding) if !body_references_name(body, binding) => {
+        state.push(
+          LintDiagnostic::new(
+            SWALLOWED_ERROR_CODE,
+            Severity::Warning,
+            format!("error binding `{binding}` is never used in this arm"),
+            pattern.syntax().text_trimmed_range(),
+          )
+          .with_hint("log, return, or otherwise handle the error"),
+        );
+      },
+      ErrPayload::Named(_) => {},
+    }
+  }
+
+  // sumu/wildcard-match: fire only when sibling arms are variant patterns
+  // and no sibling pattern (even nested) is a literal/range pattern, where
+  // the wildcard is required for exhaustiveness.
+  let wildcard_arms: Vec<&togi_syntax::AnyTogiPattern> = patterns
+    .iter()
+    .filter(|pattern| pattern.syntax().kind() == TogiSyntaxKind::TOGI_WILDCARD_PATTERN)
+    .collect();
+  if wildcard_arms.is_empty() {
+    return;
+  }
+  let mut has_literal = false;
+  let mut has_variant = false;
+  for pattern in &patterns {
+    if pattern.syntax().kind() == TogiSyntaxKind::TOGI_WILDCARD_PATTERN {
+      continue;
+    }
+    for descendant in pattern.syntax().descendants() {
+      match descendant.kind() {
+        TogiSyntaxKind::TOGI_LITERAL_PATTERN | TogiSyntaxKind::TOGI_RANGE_PATTERN => {
+          has_literal = true;
+        },
+        TogiSyntaxKind::TOGI_VARIANT_PATTERN => {
+          has_variant = true;
+        },
+        TogiSyntaxKind::TOGI_IDENTIFIER_PATTERN => {
+          if let Some(id) = TogiIdentifierPattern::cast(descendant)
+            && let Ok(name_node) = id.name()
+          {
+            let (text, _) = name_info(&name_node);
+            if text.chars().next().is_some_and(char::is_uppercase) {
+              has_variant = true;
+            }
+          }
+        },
+        _ => {},
+      }
+    }
+  }
+  if has_variant && !has_literal {
+    for pattern in wildcard_arms {
+      state.push(
+        LintDiagnostic::new(
+          WILDCARD_MATCH_CODE,
+          Severity::Warning,
+          "wildcard arm `_` may silently absorb new variants",
+          pattern.syntax().text_trimmed_range(),
+        )
+        .with_hint("add explicit arms for each variant so new variants are caught"),
+      );
+    }
+  }
+}
+
+fn check_suspicious_op(node: &TogiSyntaxNode, state: &mut State) {
+  let Some(binary) = togi_syntax::TogiBinaryExpression::cast(node.clone()) else {
+    return;
+  };
+  let Ok(operator) = binary.operator() else {
+    return;
+  };
+  let operator = operator.text_trimmed();
+  if !["==", "!=", "<", "<=", ">", ">=", "&&", "||", "-", "/"].contains(&operator) {
+    return;
+  }
+  let (Ok(left), Ok(right)) = (binary.left(), binary.right()) else {
+    return;
+  };
+  let left_node = unwrap_parenthesized(left.syntax());
+  let right_node = unwrap_parenthesized(right.syntax());
+  let operand_kinds = [
+    TogiSyntaxKind::TOGI_PATH_EXPRESSION,
+    TogiSyntaxKind::TOGI_MEMBER_EXPRESSION,
+    TogiSyntaxKind::TOGI_INDEX_EXPRESSION,
+  ];
+  if !operand_kinds.contains(&left_node.kind()) || !operand_kinds.contains(&right_node.kind()) {
+    return;
+  }
+  if compact_text(&left_node) != compact_text(&right_node) {
+    return;
+  }
+  state.push(
+    LintDiagnostic::new(
+      SUSPICIOUS_OP_CODE,
+      Severity::Warning,
+      format!(
+        "identical operands `{}` on both sides of `{operator}`",
+        trimmed_text(&left_node)
+      ),
+      node.text_trimmed_range(),
+    )
+    .with_hint("this looks like a copy-paste mistake; check the intended operand"),
+  );
+}
+
+fn check_redundant_closure(node: &TogiSyntaxNode, state: &mut State) {
+  let Some(closure) = togi_syntax::TogiClosureExpression::cast(node.clone()) else {
+    return;
+  };
+  let Ok(parameters) = closure.parameters() else {
+    return;
+  };
+  let parameter_pattern = match &parameters {
+    togi_syntax::AnyTogiClosureParameters::TogiParameter(param) => param.pattern().ok(),
+    togi_syntax::AnyTogiClosureParameters::TogiParameters(params) => {
+      let mut items = (&params.items()).into_iter().filter_map(Result::ok);
+      let (first, second) = (items.next(), items.next());
+      match (first, second) {
+        (Some(param), None) => param.pattern().ok(),
+        _ => None,
+      }
+    },
+  };
+  let Some(togi_syntax::AnyTogiPattern::TogiIdentifierPattern(identifier)) = parameter_pattern
+  else {
+    return;
+  };
+  let Ok(name_node) = identifier.name() else {
+    return;
+  };
+  let (parameter, _) = name_info(&name_node);
+  if parameter == "_" {
+    return;
+  }
+  let Ok(togi_syntax::AnyTogiArmBody::AnyTogiExpression(body)) = closure.body() else {
+    return;
+  };
+  let body_node = unwrap_parenthesized(body.syntax());
+  let Some(call) = togi_syntax::TogiCallExpression::cast(body_node) else {
+    return;
+  };
+  let Ok(callee) = call.callee() else {
+    return;
+  };
+  if body_references_name(callee.syntax(), &parameter) {
+    return;
+  }
+  let Ok(arguments) = call.arguments() else {
+    return;
+  };
+  let mut items = (&arguments.items()).into_iter().filter_map(Result::ok);
+  let (first, second) = (items.next(), items.next());
+  let (Some(first), None) = (first, second) else {
+    return;
+  };
+  let Some(argument) = first.as_any_togi_expression() else {
+    return;
+  };
+  let argument_node = unwrap_parenthesized(argument.syntax());
+  if argument_node.kind() != TogiSyntaxKind::TOGI_PATH_EXPRESSION
+    || compact_text(&argument_node) != parameter
+  {
+    return;
+  }
+  let callee_text = trimmed_text(callee.syntax());
+  state.push(
+    LintDiagnostic::new(
+      REDUNDANT_CLOSURE_CODE,
+      Severity::Warning,
+      format!("redundant closure forwarding `{parameter}` to `{callee_text}`"),
+      node.text_trimmed_range(),
+    )
+    .with_hint(format!("use `{callee_text}` directly")),
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Small syntax helpers
 // ---------------------------------------------------------------------------
 
@@ -1526,12 +2023,18 @@ mod tests {
   use super::{
     ARCHITECTURE_CODE,
     ArchitectureRule,
+    EMPTY_TEST_CODE,
     LintConfig,
     NAMING_CODE,
+    NO_UNWRAP_CODE,
+    REDUNDANT_CLOSURE_CODE,
+    SUSPICIOUS_OP_CODE,
+    SWALLOWED_ERROR_CODE,
     Severity,
     UNNECESSARY_MUT_CODE,
     UNUSED_BINDING_CODE,
     UNUSED_IMPORT_CODE,
+    WILDCARD_MATCH_CODE,
     architecture_rules_from_package_json,
     lint_file,
     name,
@@ -1822,5 +2325,190 @@ mod tests {
     let diags = lint_file(&db, package, file, &LintConfig::default());
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(codes(&diags), vec![ARCHITECTURE_CODE], "{diags:?}");
+  }
+
+  fn count_code(diagnostics: &[super::LintDiagnostic], code: &str) -> usize {
+    diagnostics.iter().filter(|d| d.code == code).count()
+  }
+
+  #[test]
+  fn no_unwrap_flags_unwrap_expect_and_panic_outside_tests() {
+    let source = "fn a(opt: Option<Int>) -> Int = opt.unwrap()\n\
+                  fn b(opt: Option<Int>) -> Int = opt.expect('need a value')\n\
+                  fn c() = panic('boom')\n";
+    let diags = lint(source, "main.tg");
+    assert_eq!(count_code(&diags, NO_UNWRAP_CODE), 3, "{diags:?}");
+  }
+
+  #[test]
+  fn no_unwrap_allows_test_fns_and_unwrap_or() {
+    let in_test = "#[test]\nfn t(opt: Option<Int>) {\n  inspect(opt.unwrap(), '1')\n}\n";
+    assert_eq!(count_code(&lint(in_test, "main.tg"), NO_UNWRAP_CODE), 0);
+    let fallback = "fn f(opt: Option<Int>) -> Int = opt.unwrapOr(0)\n";
+    assert_eq!(count_code(&lint(fallback, "main.tg"), NO_UNWRAP_CODE), 0);
+  }
+
+  #[test]
+  fn no_unwrap_allow_with_reason_suppresses() {
+    let source = "#[allow(sumu/no-unwrap, reason: 'fixture')]\n\
+                  fn f(opt: Option<Int>) -> Int = opt.unwrap()\n";
+    assert!(
+      lint(source, "main.tg").is_empty(),
+      "{:?}",
+      lint(source, "main.tg")
+    );
+  }
+
+  #[test]
+  fn swallowed_error_flags_try_unwrap_or_and_discarded_err() {
+    let try_source = "fn f() = JSON.parse('{}').try.unwrapOr(0)\n";
+    assert_eq!(
+      count_code(&lint(try_source, "main.tg"), SWALLOWED_ERROR_CODE),
+      1
+    );
+    let err_source = "fn f(result: Result<Int, String>) -> Int = match result {\n\
+                      Ok(value) => value\n  Err(_) => 0\n}\n";
+    assert_eq!(
+      count_code(&lint(err_source, "main.tg"), SWALLOWED_ERROR_CODE),
+      1
+    );
+    let unused_binding = "fn f(result: Result<Int, String>) -> Int = match result {\n\
+                          Ok(value) => value\n  Err(error) => 0\n}\n";
+    assert_eq!(
+      count_code(&lint(unused_binding, "main.tg"), SWALLOWED_ERROR_CODE),
+      1
+    );
+  }
+
+  #[test]
+  fn swallowed_error_allows_handled_try_and_used_err_binding() {
+    let try_source = "fn f() = JSON.parse('{}').try\n";
+    assert_eq!(
+      count_code(&lint(try_source, "main.tg"), SWALLOWED_ERROR_CODE),
+      0
+    );
+    let err_source = "fn f(result: Result<Int, String>) -> Int = match result {\n\
+                      Ok(value) => value\n  Err(error) => error.length\n}\n";
+    assert_eq!(
+      count_code(&lint(err_source, "main.tg"), SWALLOWED_ERROR_CODE),
+      0
+    );
+    let no_try = "fn f(opt: Option<Int>) -> Int = opt.unwrapOr(0)\n";
+    assert_eq!(
+      count_code(&lint(no_try, "main.tg"), SWALLOWED_ERROR_CODE),
+      0
+    );
+  }
+
+  #[test]
+  fn swallowed_error_allow_with_reason_suppresses() {
+    let source = "#[allow(sumu/swallowed-error, reason: 'fixture')]\n\
+                  fn f() = JSON.parse('{}').try.unwrapOr(0)\n";
+    assert!(
+      lint(source, "main.tg").is_empty(),
+      "{:?}",
+      lint(source, "main.tg")
+    );
+  }
+
+  #[test]
+  fn wildcard_match_flags_wildcard_over_variant_arms() {
+    let source = "fn f(shape) = match shape {\n\
+                  Circle(radius) => radius\n  Rect { width, height } => width\n  _ => 0\n}\n";
+    assert_eq!(count_code(&lint(source, "main.tg"), WILDCARD_MATCH_CODE), 1);
+  }
+
+  #[test]
+  fn wildcard_match_skips_literal_and_range_matches() {
+    let source = "fn f(x) = match x {\n  0 => 'zero'\n  1..3 => 'small'\n  _ => 'other'\n}\n";
+    assert_eq!(count_code(&lint(source, "main.tg"), WILDCARD_MATCH_CODE), 0);
+    let wrapped = "fn f(opt) = match opt {\n  Some(1) => 1\n  _ => 0\n}\n";
+    assert_eq!(
+      count_code(&lint(wrapped, "main.tg"), WILDCARD_MATCH_CODE),
+      0
+    );
+  }
+
+  #[test]
+  fn wildcard_match_allow_with_reason_suppresses() {
+    let source = "#[allow('sumu/wildcard-match', reason: 'fixture')]\n\
+                  fn f(shape) = match shape {\n  Circle(radius) => radius\n  _ => 0\n}\n";
+    assert_eq!(count_code(&lint(source, "main.tg"), WILDCARD_MATCH_CODE), 0);
+  }
+
+  #[test]
+  fn empty_test_flags_tests_without_an_assertion_call() {
+    let source = "#[test]\nfn nothingChecked() {\n}\n";
+    assert_eq!(count_code(&lint(source, "main.tg"), EMPTY_TEST_CODE), 1);
+  }
+
+  #[test]
+  fn empty_test_allows_assertions_and_property_tests() {
+    let asserted = "#[test]\nfn checked() {\n  inspect(1, '1')\n}\n";
+    assert_eq!(count_code(&lint(asserted, "main.tg"), EMPTY_TEST_CODE), 0);
+    let panicking = "#[test]\nfn loud() {\n  panic('nope')\n}\n";
+    assert_eq!(count_code(&lint(panicking, "main.tg"), EMPTY_TEST_CODE), 0);
+    let property = "#[test]\nfn positive(x: Int) -> Bool = x > 0\n";
+    assert_eq!(count_code(&lint(property, "main.tg"), EMPTY_TEST_CODE), 0);
+  }
+
+  #[test]
+  fn empty_test_allow_with_reason_suppresses() {
+    let source = "#[allow(sumu/empty-test, reason: 'fixture')]\n\
+                  #[test]\nfn nothingChecked() {\n}\n";
+    assert_eq!(count_code(&lint(source, "main.tg"), EMPTY_TEST_CODE), 0);
+  }
+
+  #[test]
+  fn suspicious_op_flags_identical_operands() {
+    let source = "fn f(a) = a.x == a.x\nfn g(flag: Bool) = flag && flag\nfn h(x: Int) = x - x\n";
+    assert_eq!(count_code(&lint(source, "main.tg"), SUSPICIOUS_OP_CODE), 3);
+  }
+
+  #[test]
+  fn suspicious_op_allows_different_operands_and_literals() {
+    let source = "fn f(a) = a.x == a.y\nfn g() = 1 - 1\nfn h(x: Int) = x - 1\n";
+    assert_eq!(count_code(&lint(source, "main.tg"), SUSPICIOUS_OP_CODE), 0);
+  }
+
+  #[test]
+  fn suspicious_op_allow_with_reason_suppresses() {
+    let source = "#[allow(sumu/suspicious-op, reason: 'fixture')]\n\
+                  fn f(a) = a.x == a.x\n";
+    assert_eq!(count_code(&lint(source, "main.tg"), SUSPICIOUS_OP_CODE), 0);
+  }
+
+  #[test]
+  fn redundant_closure_flags_forwarding_closures() {
+    let source = "fn f() {\n  let mapped = items.map(item => formatValue(item))\n  mapped\n}\n";
+    assert_eq!(
+      count_code(&lint(source, "main.tg"), REDUNDANT_CLOSURE_CODE),
+      1
+    );
+  }
+
+  #[test]
+  fn redundant_closure_allows_transforming_or_self_using_closures() {
+    let transformed =
+      "fn f() {\n  let mapped = items.map(item => formatValue(item.length))\n  mapped\n}\n";
+    assert_eq!(
+      count_code(&lint(transformed, "main.tg"), REDUNDANT_CLOSURE_CODE),
+      0
+    );
+    let self_using = "fn f() = items.map(item => item.format())\n";
+    assert_eq!(
+      count_code(&lint(self_using, "main.tg"), REDUNDANT_CLOSURE_CODE),
+      0
+    );
+  }
+
+  #[test]
+  fn redundant_closure_allow_with_reason_suppresses() {
+    let source = "#[allow(sumu/redundant-closure, reason: 'fixture')]\n\
+                  fn f() = items.map(item => formatValue(item))\n";
+    assert_eq!(
+      count_code(&lint(source, "main.tg"), REDUNDANT_CLOSURE_CODE),
+      0
+    );
   }
 }

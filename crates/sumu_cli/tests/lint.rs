@@ -102,6 +102,123 @@ fn lint_denies_warnings_and_reports_architecture_errors() {
 }
 
 #[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one table row per rule case keeps the cases readable"
+)]
+fn lint_reports_anti_slop_rules_and_honors_allow_with_reason() {
+  // (source, rule code, expected present?) per anti-slop rule: a positive
+  // trigger, a negative non-trigger, and an `#[allow(...)]` suppression.
+  let cases: &[(&str, &str, bool)] = &[
+    (
+      "fn f(opt: Option<Int>) -> Int = opt.unwrap()\n",
+      "sumu/no-unwrap",
+      true,
+    ),
+    (
+      "#[test]\nfn t(opt: Option<Int>) {\n  inspect(opt.unwrap(), '1')\n}\n",
+      "sumu/no-unwrap",
+      false,
+    ),
+    (
+      "#[allow(sumu/no-unwrap, reason: 'fixture')]\nfn f(opt: Option<Int>) -> Int = opt.unwrap()\n",
+      "sumu/no-unwrap",
+      false,
+    ),
+    (
+      "fn f() = JSON.parse('[]').try.unwrapOr(0)\n",
+      "sumu/swallowed-error",
+      true,
+    ),
+    (
+      "fn f() = JSON.parse('[]').try\n",
+      "sumu/swallowed-error",
+      false,
+    ),
+    (
+      "#[allow(sumu/swallowed-error, reason: 'fixture')]\nfn f() = JSON.parse('[]').try.unwrapOr(0)\n",
+      "sumu/swallowed-error",
+      false,
+    ),
+    (
+      "fn f(shape) = match shape {\n  Circle(radius) => radius\n  _ => 0\n}\n",
+      "sumu/wildcard-match",
+      true,
+    ),
+    (
+      "fn f(x) = match x {\n  0 => 'zero'\n  _ => 'other'\n}\n",
+      "sumu/wildcard-match",
+      false,
+    ),
+    (
+      "#[allow('sumu/wildcard-match', reason: 'fixture')]\nfn f(shape) = match shape {\n  Circle(radius) => radius\n  _ => 0\n}\n",
+      "sumu/wildcard-match",
+      false,
+    ),
+    (
+      "#[test]\nfn nothingChecked() {\n}\n",
+      "sumu/empty-test",
+      true,
+    ),
+    (
+      "#[test]\nfn checked() {\n  inspect(1, '1')\n}\n",
+      "sumu/empty-test",
+      false,
+    ),
+    (
+      "#[allow(sumu/empty-test, reason: 'fixture')]\n#[test]\nfn nothingChecked() {\n}\n",
+      "sumu/empty-test",
+      false,
+    ),
+    ("fn f(a) = a.x == a.x\n", "sumu/suspicious-op", true),
+    ("fn f(a) = a.x == a.y\n", "sumu/suspicious-op", false),
+    (
+      "#[allow(sumu/suspicious-op, reason: 'fixture')]\nfn f(a) = a.x == a.x\n",
+      "sumu/suspicious-op",
+      false,
+    ),
+    (
+      "fn f() = items.map(item => formatValue(item))\n",
+      "sumu/redundant-closure",
+      true,
+    ),
+    (
+      "fn f() = items.map(item => formatValue(item.length))\n",
+      "sumu/redundant-closure",
+      false,
+    ),
+    (
+      "#[allow(sumu/redundant-closure, reason: 'fixture')]\nfn f() = items.map(item => formatValue(item))\n",
+      "sumu/redundant-closure",
+      false,
+    ),
+  ];
+  let dir = temp_dir("anti-slop");
+  for (index, (source, code, expected_present)) in cases.iter().enumerate() {
+    let file = dir.join(format!("case{index}.tg"));
+    write(&file, source);
+    let output = sumu()
+      .args(["lint", "--json"])
+      .arg(&file)
+      .output()
+      .expect("run sumu lint");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+      output.status.success(),
+      "case {index} ({code}): status {:?} stderr {} stdout {stdout}",
+      output.status,
+      String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+      stdout.contains(code),
+      *expected_present,
+      "case {index} source {source:?} stdout {stdout}"
+    );
+  }
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn lint_walks_directories_and_usage_errors_exit_2() {
   let dir = temp_dir("walk");
   write(&dir.join("sub/good.tg"), "fn goodName() = 1\n");
