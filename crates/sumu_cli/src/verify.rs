@@ -1,7 +1,7 @@
-use std::{fs, path::Path, process::ExitCode};
+use std::{fmt::Write as _, fs, path::Path, process::ExitCode};
 
-use crate::{
-  json::render_receipt_json,
+use togi_cli::{
+  json::json_string,
   workspace::{LoadedPackage, load_package_dir, single_package, write_output},
 };
 
@@ -175,4 +175,111 @@ fn print_receipt(receipt: &togi_verify::VerificationReceipt) {
       diagnostic.severity, diagnostic.file, diagnostic.message, diagnostic.code,
     );
   }
+}
+
+fn render_diagnostics_json_items(diagnostics: &[togi_verify::VerificationDiagnostic]) -> String {
+  let mut out = String::from("[");
+  for (index, diagnostic) in diagnostics.iter().enumerate() {
+    if index > 0 {
+      out.push(',');
+    }
+    let _ = write!(
+      out,
+      "{{\"file\":{},\"code\":{},\"severity\":{},\"message\":{},\"range\":{{\"start\":{},\"end\":{}}}}}",
+      json_string(&diagnostic.file),
+      json_string(&diagnostic.code),
+      json_string(&diagnostic.severity),
+      json_string(&diagnostic.message),
+      diagnostic.start,
+      diagnostic.end,
+    );
+  }
+  out.push(']');
+  out
+}
+
+pub fn render_receipt_json(receipt: &togi_verify::VerificationReceipt) -> String {
+  let mut obligations = String::from("[");
+  for (index, obligation) in receipt.obligations.iter().enumerate() {
+    if index > 0 {
+      obligations.push(',');
+    }
+    let name = obligation
+      .name
+      .as_ref()
+      .map_or_else(|| "null".to_owned(), |name| json_string(name));
+    let counterexample = obligation
+      .counterexample
+      .as_ref()
+      .map_or_else(|| "null".to_owned(), |model| json_string(model));
+    let solver_status = obligation
+      .solver_status
+      .as_ref()
+      .map_or_else(|| "null".to_owned(), |status| json_string(status));
+    let unsupported = obligation
+      .unsupported_reason
+      .as_ref()
+      .map_or_else(|| "null".to_owned(), |reason| json_string(reason));
+    let _ = write!(
+      obligations,
+      "{{\"file\":{},\"function\":{},\"kind\":{},\"name\":{name},\"status\":{},\"counterexample\":{counterexample},\"solver_status\":{solver_status},\"unsupported_reason\":{unsupported}}}",
+      json_string(&obligation.file),
+      json_string(&obligation.function),
+      json_string(&obligation.kind),
+      json_string(&obligation.status),
+    );
+  }
+  obligations.push(']');
+  let mut axioms = String::from("[");
+  for (index, axiom) in receipt.axioms.iter().enumerate() {
+    if index > 0 {
+      axioms.push(',');
+    }
+    let _ = write!(
+      axioms,
+      "{{\"file\":{},\"function\":{},\"callee\":{},\"reason\":{}}}",
+      json_string(&axiom.file),
+      json_string(&axiom.function),
+      json_string(&axiom.callee),
+      json_string(&axiom.reason),
+    );
+  }
+  axioms.push(']');
+  let mut open_goals = String::from("[");
+  for (index, goal) in receipt.open_goals.iter().enumerate() {
+    if index > 0 {
+      open_goals.push(',');
+    }
+    let hypotheses: Vec<String> = goal
+      .hypotheses
+      .iter()
+      .map(|hypothesis| json_string(hypothesis))
+      .collect();
+    let _ = write!(
+      open_goals,
+      "{{\"file\":{},\"function\":{},\"goal_name\":{},\"hypotheses\":[{}],\"target\":{},\"lean_skeleton\":{}}}",
+      json_string(&goal.file),
+      json_string(&goal.function),
+      json_string(&goal.goal_name),
+      hypotheses.join(","),
+      json_string(&goal.target),
+      json_string(&goal.lean_skeleton),
+    );
+  }
+  open_goals.push(']');
+  let diagnostics = render_diagnostics_json_items(&receipt.diagnostics);
+  let spec_slop = render_diagnostics_json_items(&receipt.spec_slop);
+  format!(
+    "{{\"obligations\":{obligations},\"proven\":{},\"counterexamples\":{},\"runtime_guarded\":{},\"errors\":{},\"summary\":{{\"obligations\":{},\"proven\":{},\"counterexamples\":{},\"runtime_guarded\":{},\"errors\":{},\"diagnostics\":{}}},\"diagnostics\":{diagnostics},\"axioms\":{axioms},\"open_goals\":{open_goals},\"spec_slop\":{spec_slop}}}",
+    receipt.proven,
+    receipt.counterexamples,
+    receipt.runtime_guarded,
+    receipt.errors,
+    receipt.obligation_count(),
+    receipt.proven,
+    receipt.counterexamples,
+    receipt.runtime_guarded,
+    receipt.errors,
+    receipt.diagnostic_count(),
+  )
 }

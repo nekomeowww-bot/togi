@@ -1,4 +1,4 @@
-//! `togi test <path>` (ADR-0032): compiles `#[test]` functions in
+//! `sumu test <path>` (ADR-0032): compiles `#[test]` functions in
 //! test mode, runs them on node, prints `ok`/`FAIL` per test plus a
 //! summary, and exits 1 when any test fails or compilation fails.
 
@@ -10,7 +10,7 @@ use std::{
 };
 
 fn bin() -> PathBuf {
-  PathBuf::from(env!("CARGO_BIN_EXE_togi"))
+  PathBuf::from(env!("CARGO_BIN_EXE_sumu"))
 }
 
 fn root(name: &str) -> PathBuf {
@@ -33,7 +33,7 @@ fn has_node() -> bool {
     .is_ok_and(|output| output.status.success())
 }
 
-fn run_togi_test(dir: &Path, target: &Path) -> (i32, String, String) {
+fn run_sumu_test(dir: &Path, target: &Path) -> (i32, String, String) {
   let output = Command::new(bin())
     .current_dir(dir)
     .arg("test")
@@ -47,7 +47,7 @@ fn run_togi_test(dir: &Path, target: &Path) -> (i32, String, String) {
   )
 }
 
-fn run_togi(dir: &Path, args: &[&str]) -> (i32, String, String) {
+fn run_sumu(dir: &Path, args: &[&str]) -> (i32, String, String) {
   let output = Command::new(bin())
     .current_dir(dir)
     .args(args)
@@ -81,13 +81,13 @@ fn userEncodeDecodeRoundTrips() {
 #[test]
 fn test_runs_passing_tests_and_exits_0() {
   if !has_node() {
-    eprintln!("skipping togi test execution test: no node on PATH");
+    eprintln!("skipping sumu test execution test: no node on PATH");
     return;
   }
   let dir = root("pass");
   write(&dir, "main.tg", PASSING);
 
-  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
   assert_eq!(
     status, 0,
     "passing tests must exit 0, got:\n{stdout}\n{stderr}"
@@ -100,7 +100,7 @@ fn test_runs_passing_tests_and_exits_0() {
 #[test]
 fn test_failing_inspect_exits_1() {
   if !has_node() {
-    eprintln!("skipping togi test execution test: no node on PATH");
+    eprintln!("skipping sumu test execution test: no node on PATH");
     return;
   }
   let dir = root("fail");
@@ -111,7 +111,7 @@ fn test_failing_inspect_exits_1() {
      #[test]\nfn stillRuns() {\n  inspect('a', 'a')\n}\n",
   );
 
-  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
   assert_eq!(
     status, 1,
     "a failing test must exit 1, got:\n{stdout}\n{stderr}"
@@ -146,7 +146,7 @@ fn test_async_tests_are_awaited() {
      }\n",
   );
 
-  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
   assert_eq!(
     status, 1,
     "a failing async test must exit 1, got:\n{stdout}\n{stderr}"
@@ -173,7 +173,7 @@ fn test_with_unhandled_custom_effect_is_a_diagnostic() {
      }\n",
   );
 
-  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
   assert_eq!(
     status, 1,
     "an unhandled-effect test must exit 1, got:\n{stdout}\n{stderr}"
@@ -197,7 +197,7 @@ fn test_exits_1_on_compile_error_without_running_node() {
     "#[test]\nfn broken() {\n  inspect(nope, 'x')\n}\n",
   );
 
-  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
   assert_eq!(status, 1, "a compile error must exit 1, stderr: {stderr}");
   assert!(
     stderr.contains("togi/unresolved-name"),
@@ -214,7 +214,7 @@ fn build_omits_tests_and_declares_derived_functions() {
   let dir = root("build");
   write(&dir, "main.tg", PASSING);
 
-  let (status, _stdout, stderr) = run_togi(&dir, &["build", dir.join("main.tg").to_str().unwrap()]);
+  let (status, _stdout, stderr) = run_sumu(&dir, &["build", dir.join("main.tg").to_str().unwrap()]);
   assert_eq!(status, 0, "build must succeed, stderr: {stderr}");
   let js = fs::read_to_string(dir.join("main.js")).unwrap();
   assert!(
@@ -261,10 +261,10 @@ fn test_resolves_bare_imports_from_project_node_modules() {
     "export function greet(name) { return 'hi ' + name }\n",
   );
 
-  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
   assert_eq!(
     status, 0,
-    "togi test must resolve bare imports, got:\n{stdout}\n{stderr}"
+    "sumu test must resolve bare imports, got:\n{stdout}\n{stderr}"
   );
   assert!(stdout.contains("ok greetWorks"), "{stdout}");
   assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
@@ -285,10 +285,10 @@ fn test_resolves_relative_js_ffi_imports() {
   );
   write(&dir, "ffi.js", "export function answer() { return 42 }\n");
 
-  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
   assert_eq!(
     status, 0,
-    "togi test must resolve relative JS FFI imports, got:\n{stdout}\n{stderr}"
+    "sumu test must resolve relative JS FFI imports, got:\n{stdout}\n{stderr}"
   );
   assert!(stdout.contains("ok ffiWorks"), "{stdout}");
   assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
@@ -297,13 +297,13 @@ fn test_resolves_relative_js_ffi_imports() {
 #[test]
 fn test_filter_runs_only_matching_tests() {
   if !has_node() {
-    eprintln!("skipping togi test --filter execution test: no node on PATH");
+    eprintln!("skipping sumu test --filter execution test: no node on PATH");
     return;
   }
   let dir = root("filter");
   write(&dir, "main.tg", PASSING);
 
-  let (status, stdout, stderr) = run_togi(&dir, &[
+  let (status, stdout, stderr) = run_sumu(&dir, &[
     "test",
     dir.join("main.tg").to_str().unwrap(),
     "--filter",
@@ -320,7 +320,7 @@ fn test_filter_runs_only_matching_tests() {
   );
   assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
 
-  let (status, stdout, stderr) = run_togi(&dir, &[
+  let (status, stdout, stderr) = run_sumu(&dir, &[
     "test",
     dir.join("main.tg").to_str().unwrap(),
     "--filter",
@@ -345,10 +345,10 @@ fn test_resolves_parent_directory_imports() {
   );
   write(&dir, "lib.tg", "export fn value() -> Int = 42\n");
 
-  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("sub/main.tg"));
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("sub/main.tg"));
   assert_eq!(
     status, 0,
-    "togi test must resolve parent-directory imports, got:\n{stdout}\n{stderr}"
+    "sumu test must resolve parent-directory imports, got:\n{stdout}\n{stderr}"
   );
   assert!(stdout.contains("ok parentWorks"), "{stdout}");
   assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
@@ -367,7 +367,7 @@ fn test_property_passing_add_comm() {
     "#[test]\nfn addComm(a: Int, b: Int) -> Bool = a + b == b + a\n",
   );
 
-  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
   assert_eq!(
     status, 0,
     "a passing property test must exit 0, got:\n{stdout}\n{stderr}"
@@ -390,7 +390,7 @@ fn test_property_passing_string_and_bool() {
      #[test]\nfn optionProp(x: Option<Int>) -> Bool = match x { Some(v) => v == v, None => true }\n",
   );
 
-  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
   assert_eq!(
     status, 0,
     "passing property tests must exit 0, got:\n{stdout}\n{stderr}"
@@ -413,7 +413,7 @@ fn test_property_failing_reports_counterexample() {
     "#[test]\nfn alwaysGreater(a: Int, b: Int) -> Bool = a > b\n",
   );
 
-  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
   assert_eq!(
     status, 1,
     "a failing property test must exit 1, got:\n{stdout}\n{stderr}"
@@ -438,7 +438,7 @@ fn test_property_throwing_reports_counterexample() {
     "#[test]\nfn onlyZero(x: Int) {\n  inspect(x, '0')\n}\n",
   );
 
-  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
   assert_eq!(
     status, 1,
     "a throwing property test must exit 1, got:\n{stdout}\n{stderr}"
@@ -456,7 +456,7 @@ fn test_property_throwing_reports_counterexample() {
 #[test]
 fn test_fixture_if_present() {
   if !has_node() {
-    eprintln!("skipping togi test fixture test: no node on PATH");
+    eprintln!("skipping sumu test fixture test: no node on PATH");
     return;
   }
   let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -467,11 +467,11 @@ fn test_fixture_if_present() {
     ),
   ];
   let Some(fixture) = candidates.into_iter().flatten().find(|path| path.is_file()) else {
-    eprintln!("skipping togi test fixture test: fixture not present");
+    eprintln!("skipping sumu test fixture test: fixture not present");
     return;
   };
   let parent = fixture.parent().unwrap_or(&fixture).to_path_buf();
-  let (status, stdout, stderr) = run_togi_test(&parent, &fixture);
+  let (status, stdout, stderr) = run_sumu_test(&parent, &fixture);
   assert_eq!(status, 0, "fixture tests failed: {stdout}\n{stderr}");
   assert!(stdout.contains("3 passed, 0 failed"), "{stdout}");
 }

@@ -4,8 +4,8 @@
 
 togi (研ぎ) compiles `.tg` / `.tgx` sources to `.js` + `.d.ts` and interoperates with JS/TS. sumu (澄む) is the tooling brand (formatter, linter, LSP, codemods), versioned in lockstep with togi.
 
-- togi = what is a legal program: compiler core in `crates/togi_{syntax,hir,types,dts,codegen,verify,db,cli}`.
-- sumu = developer tooling in `crates/sumu_{fmt,lint,lsp,migrate,cli}`.
+- togi = what is a legal program and the lean `rustc`-style compiler CLI (`togi parse`/`check`/`build`): compiler core in `crates/togi_{syntax,hir,types,dts,codegen,verify,db,cli}`. `crates/togi_cli/src/lib.rs` exposes the shared driver modules (`build`, `check`, `json`, `paths`, `workspace`).
+- sumu = developer tooling and the everyday `cargo`-style CLI (`sumu build [--watch]`/`check`/`run`/`test`/`verify`/`fmt`/`lint`/`lsp`/`migrate`, no package management or bundling) in `crates/sumu_{fmt,lint,lsp,migrate,cli}`; it reuses `togi_cli`'s driver modules, never duplicating or subprocess-spawning them, and can never relax togi compiler errors.
 - JS side: `packages/{togi,sumu,std}` (`@togi-lang/togi` CLI/bundler plugin, `@togi-lang/sumu` CLI shim, `@togi-lang/std` effect handlers & model checker).
 
 ## Commands
@@ -29,7 +29,7 @@ just codegen       # regenerate togi_syntax from crates/togi_syntax/togi.ungram
 
 - Rust toolchain: pinned monthly nightly in `rust-toolchain.toml` (read by rustup, CI and the nix dev shell via fenix). Bump it to the first nightly of the month; it must stay at or above the Rust version tsrs requires.
 - Rust: edition 2024, workspace-inherited fields (`version.workspace = true`, etc.) and `[lints] workspace = true` in every crate. Clippy pedantic + nursery are `warn` workspace-wide and must pass with `-D warnings`; `unsafe_code` is forbidden. Wire inter-crate dependencies through `[workspace.dependencies]` (`<prefix>_<name>.path = "./crates/<prefix>_<name>"`).
-- Crate directories match their package names, brand prefix included: `crates/togi_syntax` -> `togi_syntax`. The two CLIs are `crates/togi_cli` (binary `togi`) and `crates/sumu_cli` (binary `sumu`).
+- Crate directories match their package names, brand prefix included: `crates/togi_syntax` -> `togi_syntax`. The two CLIs are `crates/togi_cli` (binary `togi`, the `rustc`) and `crates/sumu_cli` (binary `sumu`, the `cargo`).
 - TypeScript: ESM only, strict, shared `@moeru/tsconfig`, ESLint via `@moeru/eslint-config` (`moeru-lint`), Vitest with shared root config, tests in `test/`. Follow the installed `kwaa-typescript` skill under `.agents/skills/`.
 - pnpm: pinned via root `packageManager` (`pnpm@12.3.4`), dependencies from the root catalog in `pnpm-workspace.yaml`, `workspace:` for internal deps, Turborepo only orchestrates package `build` scripts.
 - Packages export source (`./src/index.ts`) in the workspace and built files (`dist/`) via `publishConfig`.

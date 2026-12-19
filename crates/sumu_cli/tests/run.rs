@@ -1,4 +1,4 @@
-//! `togi run` end-to-end: compile a `.tg` script (plus its relative
+//! `sumu run` end-to-end: compile a `.tg` script (plus its relative
 //! `.tg` imports) into a temp directory and execute it with `node`.
 
 use std::{
@@ -9,11 +9,11 @@ use std::{
 };
 
 fn bin() -> PathBuf {
-  PathBuf::from(env!("CARGO_BIN_EXE_togi"))
+  PathBuf::from(env!("CARGO_BIN_EXE_sumu"))
 }
 
 fn root(name: &str) -> PathBuf {
-  let dir = env::temp_dir().join(format!("togi-cli-run-{name}-{}", std::process::id()));
+  let dir = env::temp_dir().join(format!("sumu-cli-run-{name}-{}", std::process::id()));
   let _ = fs::remove_dir_all(&dir);
   fs::create_dir_all(&dir).unwrap();
   dir
@@ -34,7 +34,7 @@ fn has_node() -> bool {
     .is_ok_and(|output| output.status.success())
 }
 
-fn run_togi(dir: &Path, file: &Path, args: &[&str]) -> (i32, String, String) {
+fn run_sumu(dir: &Path, file: &Path, args: &[&str]) -> (i32, String, String) {
   let output = Command::new(bin())
     .current_dir(dir)
     .arg("run")
@@ -62,7 +62,7 @@ fn run_executes_script_and_prints_stdout() {
   write(&dir, "main.tg", MAIN);
   write(&dir, "math.tg", MATH);
 
-  let (status, stdout, stderr) = run_togi(&dir, &dir.join("main.tg"), &[]);
+  let (status, stdout, stderr) = run_sumu(&dir, &dir.join("main.tg"), &[]);
   assert_eq!(status, 0, "run failed: {stdout}\n{stderr}");
   assert_eq!(stdout.trim(), "42", "stdout must be the program output");
 }
@@ -83,12 +83,12 @@ fn run_passes_trailing_arguments_to_process_argv() {
      console.log(second)\n",
   );
 
-  let (status, stdout, stderr) = run_togi(&dir, &dir.join("main.tg"), &["hello", "--flag"]);
+  let (status, stdout, stderr) = run_sumu(&dir, &dir.join("main.tg"), &["hello", "--flag"]);
   assert_eq!(status, 0, "run failed: {stdout}\n{stderr}");
   assert_eq!(stdout, "hello\n--flag\n", "args must reach process.argv");
 
   let (status, stdout, stderr) =
-    run_togi(&dir, &dir.join("main.tg"), &["--", "after-separator", "-x"]);
+    run_sumu(&dir, &dir.join("main.tg"), &["--", "after-separator", "-x"]);
   assert_eq!(status, 0, "run with `--` failed: {stdout}\n{stderr}");
   assert_eq!(
     stdout, "after-separator\n-x\n",
@@ -104,14 +104,14 @@ fn run_returns_node_exit_code_and_preserves_cwd() {
   }
   let dir = root("exit-cwd");
   write(&dir, "exit.tg", "process.exit(3)\n");
-  let (status, _stdout, stderr) = run_togi(&dir, &dir.join("exit.tg"), &[]);
+  let (status, _stdout, stderr) = run_sumu(&dir, &dir.join("exit.tg"), &[]);
   assert_eq!(
     status, 3,
     "node's exit code must propagate, stderr: {stderr}"
   );
 
   write(&dir, "cwd.tg", "console.log(process.cwd())\n");
-  let (status, stdout, stderr) = run_togi(&dir, &dir.join("cwd.tg"), &[]);
+  let (status, stdout, stderr) = run_sumu(&dir, &dir.join("cwd.tg"), &[]);
   assert_eq!(status, 0, "run failed: {stdout}\n{stderr}");
   let expected = dir.canonicalize().unwrap();
   assert_eq!(
@@ -130,7 +130,7 @@ fn run_exits_1_on_compile_error_without_running_node() {
     "console.log('SHOULD_NOT_PRINT')\nconsole.log(nope)\n",
   );
 
-  let (status, stdout, stderr) = run_togi(&dir, &dir.join("main.tg"), &[]);
+  let (status, stdout, stderr) = run_sumu(&dir, &dir.join("main.tg"), &[]);
   assert_eq!(status, 1, "a compile error must exit 1, stderr: {stderr}");
   assert!(
     stderr.contains("togi/unresolved-name"),
@@ -167,7 +167,7 @@ fn run_resolves_bare_imports_from_project_node_modules() {
     "export function greet(name) { return 'hi ' + name }\n",
   );
 
-  let (status, stdout, stderr) = run_togi(&dir, &dir.join("app/main.tg"), &[]);
+  let (status, stdout, stderr) = run_sumu(&dir, &dir.join("app/main.tg"), &[]);
   assert_eq!(
     status, 0,
     "run must resolve bare imports: {stdout}\n{stderr}"
@@ -197,7 +197,7 @@ fn run_resolves_relative_js_ffi_imports() {
     "export function label() { return 'sub' }\n",
   );
 
-  let (status, stdout, stderr) = run_togi(&dir, &dir.join("main.tg"), &[]);
+  let (status, stdout, stderr) = run_sumu(&dir, &dir.join("main.tg"), &[]);
   assert_eq!(
     status, 0,
     "run must resolve relative JS FFI imports: {stdout}\n{stderr}"
@@ -219,7 +219,7 @@ fn run_resolves_parent_directory_imports() {
   );
   write(&dir, "lib.tg", "export fn value() -> Int = 42\n");
 
-  let (status, stdout, stderr) = run_togi(&dir, &dir.join("sub/main.tg"), &[]);
+  let (status, stdout, stderr) = run_sumu(&dir, &dir.join("sub/main.tg"), &[]);
   assert_eq!(
     status, 0,
     "run must resolve parent-directory imports: {stdout}\n{stderr}"
@@ -241,7 +241,7 @@ fn run_resolves_parent_directory_js_ffi_imports() {
   );
   write(&dir, "ffi.js", "export function answer() { return 42 }\n");
 
-  let (status, stdout, stderr) = run_togi(&dir, &dir.join("sub/main.tg"), &[]);
+  let (status, stdout, stderr) = run_sumu(&dir, &dir.join("sub/main.tg"), &[]);
   assert_eq!(
     status, 0,
     "run must resolve parent-directory JS imports: {stdout}\n{stderr}"
@@ -270,7 +270,7 @@ fn run_fixture_script_if_present() {
     return;
   };
   let parent = fixture.parent().unwrap_or(&fixture).to_path_buf();
-  let (status, stdout, stderr) = run_togi(&parent, &fixture, &[]);
+  let (status, stdout, stderr) = run_sumu(&parent, &fixture, &[]);
   assert_eq!(status, 0, "fixture run failed: {stdout}\n{stderr}");
   assert!(
     stdout.contains("hello togi"),

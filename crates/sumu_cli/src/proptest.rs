@@ -1,10 +1,10 @@
 use std::fmt::Write as _;
 
-use crate::json::json_string;
+use togi_cli::json::json_string;
 
 pub const PROPERTY_CASES: usize = 20;
 
-/// The property-test argument shapes `togi test` generates values for.
+/// The property-test argument shapes `sumu test` generates values for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PropArgType {
   Int,

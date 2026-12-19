@@ -1,4 +1,4 @@
-//! `togi verify <path> [--only <prefix>] [--json]` (ADR-0029):
+//! `sumu verify <path> [--only <prefix>] [--json]` (ADR-0029):
 //! prints a verification receipt for `#[requires]`/`#[ensures]`
 //! contracts, exits 0 when clean, 1 on diagnostics, 2 on usage/IO
 //! errors.
@@ -11,11 +11,11 @@ use std::{
 };
 
 fn bin() -> PathBuf {
-  PathBuf::from(env!("CARGO_BIN_EXE_togi"))
+  PathBuf::from(env!("CARGO_BIN_EXE_sumu"))
 }
 
 fn root(name: &str) -> PathBuf {
-  let dir = env::temp_dir().join(format!("togi-cli-verify-{name}-{}", std::process::id()));
+  let dir = env::temp_dir().join(format!("sumu-cli-verify-{name}-{}", std::process::id()));
   let _ = fs::remove_dir_all(&dir);
   fs::create_dir_all(&dir).unwrap();
   dir

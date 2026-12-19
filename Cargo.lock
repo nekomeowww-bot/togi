@@ -1725,7 +1725,14 @@ dependencies = [
  "sumu_lint",
  "sumu_lsp",
  "sumu_migrate",
+ "togi_cli",
+ "togi_codegen",
  "togi_db",
+ "togi_dts",
+ "togi_hir",
+ "togi_syntax",
+ "togi_types",
+ "togi_verify",
 ]
 
 [[package]]
@@ -1876,7 +1883,6 @@ dependencies = [
  "togi_hir",
  "togi_syntax",
  "togi_types",
- "togi_verify",
 ]
 
 [[package]]

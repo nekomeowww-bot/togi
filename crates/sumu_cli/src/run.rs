@@ -5,7 +5,7 @@ use std::{
   time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::{
+use togi_cli::{
   json::{DiagSink, report_build_gate},
   workspace::{
     DiskFile,
@@ -280,7 +280,7 @@ pub fn run_file(file: &Path, args: &[String]) -> ExitCode {
     .iter()
     .map(|f| normalize_path(&entry.dir.join(&f.rel)))
     .collect();
-  let (disk_files, file_ids, common_root) = crate::workspace::rebase_to_common_ancestor(
+  let (disk_files, file_ids, common_root) = togi_cli::workspace::rebase_to_common_ancestor(
     &db_owned,
     &loaded.files,
     &loaded.file_ids,

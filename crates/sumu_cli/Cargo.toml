@@ -22,4 +22,11 @@ sumu_fmt.workspace = true
 sumu_lint.workspace = true
 sumu_lsp = { path = "../sumu_lsp" }
 sumu_migrate = { path = "../sumu_migrate" }
+togi_cli.workspace = true
+togi_codegen.workspace = true
 togi_db.workspace = true
+togi_dts.workspace = true
+togi_hir.workspace = true
+togi_syntax.workspace = true
+togi_types.workspace = true
+togi_verify.workspace = true

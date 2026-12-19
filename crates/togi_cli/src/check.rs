@@ -5,6 +5,7 @@ use crate::{
   workspace::{DiskFile, load_package_dir, single_package},
 };
 
+/// Type-check the file or package at `path` without emitting output.
 pub fn check(path: &Path, types: bool, json: bool) -> ExitCode {
   if path.is_dir() {
     check_package_dir(path, types, json)

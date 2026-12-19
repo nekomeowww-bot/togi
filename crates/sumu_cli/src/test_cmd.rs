@@ -4,10 +4,8 @@ use std::{
   process::ExitCode,
 };
 
-use crate::{
+use togi_cli::{
   json::{DiagSink, json_string, report_build_gate},
-  proptest::{collect_property_tests, render_prop_tests},
-  run::{EmitRequest, emit_package_and_link, prepare_temp, run_node},
   workspace::{
     DiskFile,
     absolute_normalized,
@@ -18,6 +16,11 @@ use crate::{
     sorted_package,
     write_output,
   },
+};
+
+use crate::{
+  proptest::{collect_property_tests, render_prop_tests},
+  run::{EmitRequest, emit_package_and_link, prepare_temp, run_node},
 };
 
 pub fn test_command(path: &Path, filter: Option<&str>) -> ExitCode {
@@ -82,7 +85,7 @@ fn report_unhandled_test_effects(
       if !custom.is_empty() {
         eprintln!(
           "error: {}: test `{}` performs unhandled effect(s) {} \
-           ('togi test' supplies no handlers; handle the effect inside the test)",
+           ('sumu test' supplies no handlers; handle the effect inside the test)",
           disk.rel,
           item.name,
           custom.join(", ")

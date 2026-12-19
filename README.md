@@ -2,8 +2,8 @@
 
 togi (研ぎ) compiles `.tg` / `.tgx` to `.js` + `.d.ts` (ADR-0001); extern (JavaScript) interactions are additionally checked against shadow TypeScript in-process (ADR-0019). Compiler: Rust. Standard library: [`packages/std`](./packages/std).
 
-- **togi** — compiler core: syntax, HIR, types, `.d.ts`/JS codegen, verification, `togi` CLI.
-- **sumu** (澄む) — tooling brand, versioned in lockstep: formatter, linter, LSP, codemods/migrations, `sumu` CLI.
+- **togi** — compiler core and the lean `rustc`-style CLI (`togi parse`/`check`/`build`): syntax, HIR, types, `.d.ts`/JS codegen.
+- **sumu** (澄む) — tooling brand, versioned in lockstep, and the everyday `cargo`-style CLI (`sumu build [--watch]`/`check`/`run`/`test`/`verify`/`fmt`/`lint`/`lsp`/`migrate`): formatter, linter, LSP, codemods/migrations. It reuses `togi_cli`'s shared driver modules directly.
 
 Both share the incremental database in `crates/togi_db`.
 

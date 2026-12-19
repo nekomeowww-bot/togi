@@ -19,10 +19,13 @@
 //! - `sumu migrate [--list] <name> [--check] [--from <old> --to <new>] \
 //!   <file-or-dir>...` applies a `sumu_migrate` codemod in place (or,
 //!   with `--check`, only reports drift with exit 1).
+//! - `sumu build|check|run|test|verify ...` are the everyday compiler
+//!   workflow (the `cargo` to `togi`'s `rustc`): they reuse the shared
+//!   driver modules in `togi_cli` directly.
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: sumu <command> [args]\n\ncommands:\n  fmt [--check] [--stdin [--ext tg|tgx]] <file-or-dir>...   format .tg/.tgx sources\n  lint [--json] [--deny-warnings] <file-or-dir>...   lint .tg/.tgx sources\n  migrate [--list] [--check] [--from <old> --to <new>] <name> <file-or-dir>...   run a codemod migration\n  lsp                              run the stdio language server\n  help                             show this help";
+const USAGE: &str = "usage: sumu <command> [args]\n\ncommands:\n  build <path> [--out-dir <dir>] [--json] [--watch]   compile to .js + .d.ts\n  check <path> [--types] [--json]   type-check without emitting\n  run <file> [args...]              compile and run with node\n  test <path> [--filter <pattern>]  run #[test] functions with node\n  verify <path> [--only <prefix>] [--json] [--strict] [--emit-smt <dir>] [--emit-lean <dir>]   verify contracts\n  fmt [--check] [--stdin [--ext tg|tgx]] <file-or-dir>...   format .tg/.tgx sources\n  lint [--json] [--deny-warnings] <file-or-dir>...   lint .tg/.tgx sources\n  migrate [--list] [--check] [--from <old> --to <new>] <name> <file-or-dir>...   run a codemod migration\n  lsp                              run the stdio language server\n  help                             show this help";
 
 fn main() -> ExitCode {
   let args: Vec<String> = std::env::args().skip(1).collect();
@@ -47,6 +50,11 @@ fn run(args: &[String]) -> ExitCode {
       println!("{USAGE}");
       ExitCode::SUCCESS
     },
+    Some("build") => compiler::build_command(&args[1 ..]),
+    Some("check") => compiler::check_command(&args[1 ..]),
+    Some("run") => compiler::run_command(&args[1 ..]),
+    Some("test") => compiler::test_command_entry(&args[1 ..]),
+    Some("verify") => compiler::verify_command_entry(&args[1 ..]),
     Some("fmt") => fmt::fmt(&args[1 ..]),
     Some("lint") => lint::lint(&args[1 ..]),
     Some("migrate") => migrate::migrate(&args[1 ..]),
@@ -81,9 +89,15 @@ fn lsp(args: &[String]) -> ExitCode {
   }
 }
 
+mod compiler;
 mod fmt;
 mod lint;
 mod migrate;
+mod proptest;
+mod run;
+mod test_cmd;
+mod verify;
+mod watch;
 
 #[cfg(test)]
 mod tests;

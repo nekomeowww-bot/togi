@@ -5,9 +5,8 @@ use std::{
   time::SystemTime,
 };
 
+use togi_cli::build::build;
 use togi_syntax::FileKind;
-
-use crate::build::build;
 
 fn watch_root(path: &Path) -> PathBuf {
   if path.is_dir() {

@@ -8,6 +8,7 @@ use crate::{
   workspace::{load_package_dir, remove_stale_output, single_package, write_output},
 };
 
+/// Compile the file or package at `path`; see `togi build --help`.
 pub fn build(path: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode {
   if path.is_dir() {
     build_package_dir(path, out_dir, json)

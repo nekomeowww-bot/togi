@@ -274,7 +274,7 @@ let value = handle check(false) {
 
 ## 10. Contracts, Refinements & Verification (ADR-0029)
 
-Specifications are pure togi `Bool` expressions — checked by Z3 SMT (`togi verify`) with automatic runtime assertion fallback when unproven.
+Specifications are pure togi `Bool` expressions — checked by Z3 SMT (`sumu verify`) with automatic runtime assertion fallback when unproven.
 
 ```togi
 export type NonNeg = Int where 0 <= self
@@ -286,9 +286,9 @@ export fn clamp(value: Int, min: Int, max: Int) -> Int =
 ```
 
 ```bash
-togi verify src/math.tg --strict              # prove with Z3 or fail on unproven/counterexample
-togi verify src/math.tg --emit-smt out/smt    # dump .smt2 obligations
-togi verify src/math.tg --emit-lean out/lean  # dump Lean 4 theorems + axioms.json
+sumu verify src/math.tg --strict              # prove with Z3 or fail on unproven/counterexample
+sumu verify src/math.tg --emit-smt out/smt    # dump .smt2 obligations
+sumu verify src/math.tg --emit-lean out/lean  # dump Lean 4 theorems + axioms.json
 ```
 
 For concurrent state machines, `@togi-lang/std` provides `exploreModel` and `exploreInterleavings` (deterministic BFS invariant checking with minimal counterexample traces).
@@ -314,11 +314,11 @@ export fn App() -> Jsx = <Badge title="togi" />
 | Task | TypeScript / Node ecosystem | togi / sumu |
 | --- | --- | --- |
 | Import / export | `import { a } from './m.js'` / `import type { T }` | `import { a, T } from './m.tg'` (no `import type`) |
-| Build `.js` + `.d.ts` | `tsc` | `togi build <path> [--out-dir dir] [--watch]` |
-| Type-check | `tsc --noEmit` | `togi check <path> [--types] [--json]` |
-| Run directly | `tsx file.ts` | `togi run <file.tg> [args...]` |
-| Unit & property tests | `vitest` + `fast-check` | `#[test] fn name() { inspect(got, 'expected') }` / `#[test] fn prop(x: Int) -> Bool = ...` → `togi test <path> [--filter pat]` |
-| Formal verification | external SMT / TLA+ | `togi verify <path> [--strict] [--only prefix] [--emit-smt dir] [--emit-lean dir]` |
+| Build `.js` + `.d.ts` | `tsc` | `sumu build <path> [--out-dir dir] [--watch]` (compiler-only: `togi build <path> [--out-dir dir]`) |
+| Type-check | `tsc --noEmit` | `sumu check <path> [--types] [--json]` (compiler-only: `togi check <path> [--types] [--json]`) |
+| Run directly | `tsx file.ts` | `sumu run <file.tg> [args...]` |
+| Unit & property tests | `vitest` + `fast-check` | `#[test] fn name() { inspect(got, 'expected') }` / `#[test] fn prop(x: Int) -> Bool = ...` → `sumu test <path> [--filter pat]` |
+| Formal verification | external SMT / TLA+ | `sumu verify <path> [--strict] [--only prefix] [--emit-smt dir] [--emit-lean dir]` |
 | Format | `prettier` / `dprint` | `sumu fmt [--check] [--stdin] <path>...` |
 | Lint (incl. anti-slop) | `eslint` / `oxlint` | `sumu lint [--json] [--deny-warnings] <path>...` (suppress with `#[allow('rule', reason: '...')]`) |
 | Language server | `tsserver` | `sumu lsp` |
