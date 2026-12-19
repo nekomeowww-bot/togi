@@ -1,6 +1,43 @@
-use crate::ir::{VBinaryOp, VExpr, VFunction, VUnaryOp};
+use std::collections::BTreeMap;
+
+use crate::ir::{VBinaryOp, VExpr, VFunction, VType, VUnaryOp};
+
+/// Whether `expr` contains `/` or `%`.
+///
+/// Codegen lowers both to the JavaScript operators (`crates/togi_codegen`
+/// `binary_operator`): `/` is floating-point division and `%` truncates
+/// toward zero, whereas SMT-LIB `div`/`mod` are Euclidean. Neither can be
+/// modelled soundly for every operand (float division can be fractional,
+/// division by zero is `Infinity`/`NaN` at runtime), so proof obligations
+/// and `requires` checks containing either operator are not emitted and
+/// stay runtime-guarded.
+#[must_use]
+pub fn contains_div_or_mod(expr: &VExpr) -> bool {
+  match expr {
+    VExpr::Binary(VBinaryOp::Div | VBinaryOp::Mod, _, _) => true,
+    VExpr::Var(_) | VExpr::IntLit(_) | VExpr::BoolLit(_) => false,
+    VExpr::Unary(_, operand) => contains_div_or_mod(operand),
+    VExpr::Binary(_, left, right) => contains_div_or_mod(left) || contains_div_or_mod(right),
+    VExpr::If {
+      cond,
+      then_branch,
+      else_branch,
+    } =>
+      contains_div_or_mod(cond)
+        || contains_div_or_mod(then_branch)
+        || contains_div_or_mod(else_branch),
+    VExpr::Let { value, body, .. } => contains_div_or_mod(value) || contains_div_or_mod(body),
+    VExpr::Call { args, .. } => args.iter().any(contains_div_or_mod),
+  }
+}
 
 /// Renders an IR expression as SMT-LIB 2.
+///
+/// `/` and `%` are rendered with truncating (toward-zero) integer
+/// semantics built from Euclidean `div`/`mod` over `|b|`, matching the
+/// JavaScript `%` for nonzero divisors; proof-obligation emission
+/// refuses scripts containing them (see [`contains_div_or_mod`]), so
+/// this rendering is never relied on for a verdict.
 #[must_use]
 pub fn emit_smt_expr(expr: &VExpr) -> String {
   match expr {
@@ -15,26 +52,44 @@ pub fn emit_smt_expr(expr: &VExpr) -> String {
     VExpr::Unary(VUnaryOp::Neg, operand) => format!("(- {})", emit_smt_expr(operand)),
     VExpr::Unary(VUnaryOp::Not, operand) => format!("(not {})", emit_smt_expr(operand)),
     VExpr::Binary(op, left, right) => {
-      let symbol = match op {
-        VBinaryOp::Add => "+",
-        VBinaryOp::Sub => "-",
-        VBinaryOp::Mul => "*",
-        VBinaryOp::Div => "div",
-        VBinaryOp::Mod => "mod",
-        VBinaryOp::Eq => "=",
-        VBinaryOp::Ne => "distinct",
-        VBinaryOp::Lt => "<",
-        VBinaryOp::Le => "<=",
-        VBinaryOp::Gt => ">",
-        VBinaryOp::Ge => ">=",
-        VBinaryOp::And => "and",
-        VBinaryOp::Or => "or",
-      };
-      format!(
-        "({symbol} {} {})",
-        emit_smt_expr(left),
-        emit_smt_expr(right)
-      )
+      let left_smt = emit_smt_expr(left);
+      let right_smt = emit_smt_expr(right);
+      match op {
+        VBinaryOp::Div => {
+          // Truncating division from Euclidean div over |b|: the
+          // Euclidean quotient is one too low for negative dividends
+          // with a nonzero remainder.
+          format!(
+            "(ite (or (not (< {left_smt} 0)) (= (mod {left_smt} (abs {right_smt})) 0)) \
+             (div {left_smt} (abs {right_smt})) (+ (div {left_smt} (abs {right_smt})) 1))"
+          )
+        },
+        VBinaryOp::Mod => {
+          // Truncating remainder (sign of the dividend) from the
+          // Euclidean remainder over |b|.
+          format!(
+            "(ite (or (= (mod {left_smt} (abs {right_smt})) 0) (not (< {left_smt} 0))) \
+             (mod {left_smt} (abs {right_smt})) (- (mod {left_smt} (abs {right_smt})) (abs {right_smt})))"
+          )
+        },
+        _ => {
+          let symbol = match op {
+            VBinaryOp::Add => "+",
+            VBinaryOp::Sub => "-",
+            VBinaryOp::Mul => "*",
+            VBinaryOp::Eq => "=",
+            VBinaryOp::Ne => "distinct",
+            VBinaryOp::Lt => "<",
+            VBinaryOp::Le => "<=",
+            VBinaryOp::Gt => ">",
+            VBinaryOp::Ge => ">=",
+            VBinaryOp::And => "and",
+            VBinaryOp::Or => "or",
+            VBinaryOp::Div | VBinaryOp::Mod => unreachable!("handled above"),
+          };
+          format!("({symbol} {left_smt} {right_smt})")
+        },
+      }
     },
     VExpr::If {
       cond,
@@ -107,54 +162,205 @@ fn header(function: &VFunction, out: &mut String) {
   }
 }
 
-#[allow(
-  clippy::format_push_string,
-  reason = "one formatted append per line reads clearer"
-)]
-fn declare_calls(function: &VFunction, clause: &VExpr, out: &mut String) {
-  let mut calls = std::collections::BTreeSet::new();
-  if let Some(body) = &function.body {
-    calls.extend(body.calls());
-  }
-  calls.extend(clause.calls());
-  for clause in &function.requires {
-    if let Some(expr) = &clause.expr {
-      calls.extend(expr.calls());
-    }
-  }
-  for name in calls {
-    let arity = function
-      .body
-      .as_ref()
-      .and_then(|body| find_call_arity(body, &name))
-      .or_else(|| find_call_arity(clause, &name))
-      .unwrap_or(0);
-    let params = vec!["Int"; arity].join(" ");
-    out.push_str(&format!(
-      "(declare-fun {} ({}) Int)\n",
-      sanitize_smt_name(&name),
-      params
-    ));
+fn infer_smt_type(expr: &VExpr, env: &[(String, VType)]) -> Option<VType> {
+  match expr {
+    VExpr::Var(name) => env
+      .iter()
+      .find(|(entry, _)| entry == name)
+      .map(|(_, ty)| ty.clone()),
+    VExpr::IntLit(_) => Some(VType::Int),
+    VExpr::BoolLit(_) | VExpr::Unary(VUnaryOp::Not, _) => Some(VType::Bool),
+    VExpr::Unary(VUnaryOp::Neg, operand) =>
+      Some(infer_smt_type(operand, env).unwrap_or(VType::Int)),
+    VExpr::Binary(op, left, right) => match op {
+      VBinaryOp::Add | VBinaryOp::Sub | VBinaryOp::Mul | VBinaryOp::Div | VBinaryOp::Mod => Some(
+        infer_smt_type(left, env)
+          .or_else(|| infer_smt_type(right, env))
+          .unwrap_or(VType::Int),
+      ),
+      _ => Some(VType::Bool),
+    },
+    VExpr::If {
+      then_branch,
+      else_branch,
+      ..
+    } => infer_smt_type(then_branch, env).or_else(|| infer_smt_type(else_branch, env)),
+    VExpr::Let { name, value, body } => {
+      let value_ty = infer_smt_type(value, env).unwrap_or(VType::Int);
+      let mut inner: Vec<(String, VType)> = env.to_vec();
+      inner.push((name.clone(), value_ty));
+      infer_smt_type(body, &inner)
+    },
+    VExpr::Call { .. } => None,
   }
 }
 
-fn find_call_arity(expr: &VExpr, target: &str) -> Option<usize> {
+type CallSignature = (Vec<&'static str>, &'static str);
+
+fn record_call(
+  signatures: &mut BTreeMap<String, CallSignature>,
+  name: &str,
+  args: &[VType],
+  ret: &VType,
+) {
+  let args: Vec<&'static str> = args.iter().map(VType::smt_name).collect();
+  let ret_name = ret.smt_name();
+  match signatures.get_mut(name) {
+    None => {
+      signatures.insert(name.to_owned(), (args, ret_name));
+    },
+    Some((existing_args, existing_ret)) => {
+      if existing_args.len() == args.len() {
+        for (existing, new) in existing_args.iter_mut().zip(&args) {
+          if *existing == "Int" && *new != "Int" {
+            *existing = new;
+          }
+        }
+      }
+      if *existing_ret == "Int" && ret_name != "Int" {
+        *existing_ret = ret_name;
+      }
+    },
+  }
+}
+
+fn sort_to_type(sort: &str) -> VType {
+  match sort {
+    "Bool" => VType::Bool,
+    "Real" => VType::Real,
+    _ => VType::Int,
+  }
+}
+
+fn collect_call(
+  name: &str,
+  args: &[VExpr],
+  expected: Option<VType>,
+  env: &[(String, VType)],
+  signatures: &mut BTreeMap<String, CallSignature>,
+) {
+  let existing = signatures.get(name).cloned();
+  let arg_types: Vec<VType> = args
+    .iter()
+    .enumerate()
+    .map(|(index, arg)| {
+      infer_smt_type(arg, env)
+        .or_else(|| {
+          existing
+            .as_ref()
+            .and_then(|(known, _)| known.get(index).map(|sort| sort_to_type(sort)))
+        })
+        .unwrap_or(VType::Int)
+    })
+    .collect();
+  let ret = expected
+    .or_else(|| existing.as_ref().map(|(_, ret)| sort_to_type(ret)))
+    .unwrap_or(VType::Int);
+  record_call(signatures, name, &arg_types, &ret);
+  let recorded = signatures.get(name).cloned();
+  for (index, arg) in args.iter().enumerate() {
+    let arg_expected = recorded
+      .as_ref()
+      .and_then(|(known, _)| known.get(index).map(|sort| sort_to_type(sort)));
+    collect_calls(arg, arg_expected, env, signatures);
+  }
+}
+
+fn collect_calls(
+  expr: &VExpr,
+  expected: Option<VType>,
+  env: &[(String, VType)],
+  signatures: &mut BTreeMap<String, CallSignature>,
+) {
   match expr {
-    VExpr::Call { name, args } if name == target => Some(args.len()),
-    VExpr::Call { args, .. } => args.iter().find_map(|arg| find_call_arity(arg, target)),
-    VExpr::Unary(_, operand) => find_call_arity(operand, target),
-    VExpr::Binary(_, left, right) =>
-      find_call_arity(left, target).or_else(|| find_call_arity(right, target)),
+    VExpr::Var(_) | VExpr::IntLit(_) | VExpr::BoolLit(_) => {},
+    VExpr::Unary(VUnaryOp::Neg, operand) => {
+      let operand_expected = infer_smt_type(operand, env)
+        .or(expected)
+        .or(Some(VType::Int));
+      collect_calls(operand, operand_expected, env, signatures);
+    },
+    VExpr::Unary(VUnaryOp::Not, operand) =>
+      collect_calls(operand, Some(VType::Bool), env, signatures),
+    VExpr::Binary(op, left, right) => match op {
+      VBinaryOp::And | VBinaryOp::Or => {
+        collect_calls(left, Some(VType::Bool), env, signatures);
+        collect_calls(right, Some(VType::Bool), env, signatures);
+      },
+      VBinaryOp::Eq | VBinaryOp::Ne => {
+        collect_calls(
+          left,
+          infer_smt_type(right, env).or(Some(VType::Int)),
+          env,
+          signatures,
+        );
+        collect_calls(
+          right,
+          infer_smt_type(left, env).or(Some(VType::Int)),
+          env,
+          signatures,
+        );
+      },
+      VBinaryOp::Lt
+      | VBinaryOp::Le
+      | VBinaryOp::Gt
+      | VBinaryOp::Ge
+      | VBinaryOp::Add
+      | VBinaryOp::Sub
+      | VBinaryOp::Mul
+      | VBinaryOp::Div
+      | VBinaryOp::Mod => {
+        let left_expected = infer_smt_type(right, env)
+          .or_else(|| expected.clone())
+          .or(Some(VType::Int));
+        let right_expected = infer_smt_type(left, env)
+          .or_else(|| expected.clone())
+          .or(Some(VType::Int));
+        collect_calls(left, left_expected, env, signatures);
+        collect_calls(right, right_expected, env, signatures);
+      },
+    },
     VExpr::If {
       cond,
       then_branch,
       else_branch,
-    } => find_call_arity(cond, target)
-      .or_else(|| find_call_arity(then_branch, target))
-      .or_else(|| find_call_arity(else_branch, target)),
-    VExpr::Let { value, body, .. } =>
-      find_call_arity(value, target).or_else(|| find_call_arity(body, target)),
-    VExpr::Var(_) | VExpr::IntLit(_) | VExpr::BoolLit(_) => None,
+    } => {
+      collect_calls(cond, Some(VType::Bool), env, signatures);
+      collect_calls(then_branch, expected.clone(), env, signatures);
+      collect_calls(else_branch, expected, env, signatures);
+    },
+    VExpr::Let { name, value, body } => {
+      collect_calls(value, infer_smt_type(value, env), env, signatures);
+      let value_ty = infer_smt_type(value, env).unwrap_or(VType::Int);
+      let mut inner: Vec<(String, VType)> = env.to_vec();
+      inner.push((name.clone(), value_ty));
+      collect_calls(body, expected, &inner, signatures);
+    },
+    VExpr::Call { name, args } => collect_call(name, args, expected, env, signatures),
+  }
+}
+
+/// Declares every function called by `roots`, with argument and return
+/// sorts inferred from the call sites (the expected type of each root
+/// is the sort a call at its head must produce).
+#[allow(
+  clippy::format_push_string,
+  reason = "one formatted append per line reads clearer"
+)]
+fn declare_calls(function: &VFunction, roots: &[(&VExpr, Option<VType>)], out: &mut String) {
+  let mut env = function.params.clone();
+  env.push(("result".to_owned(), function.return_type.clone()));
+  let mut signatures: BTreeMap<String, CallSignature> = BTreeMap::new();
+  for (expr, expected) in roots {
+    collect_calls(expr, (*expected).clone(), &env, &mut signatures);
+  }
+  for (name, (args, ret)) in signatures {
+    out.push_str(&format!(
+      "(declare-fun {} ({}) {})\n",
+      sanitize_smt_name(&name),
+      args.join(" "),
+      ret
+    ));
   }
 }
 
@@ -191,9 +397,41 @@ fn assert_hypotheses(function: &VFunction, out: &mut String) {
 )]
 pub fn emit_proof_obligation(function: &VFunction, clause_expr: &VExpr) -> Option<String> {
   let body = function.body.as_ref()?;
+  // `/` and `%` have no sound SMT-LIB rendering (see
+  // `contains_div_or_mod`); any script mentioning them stays
+  // runtime-guarded instead of risking an unsound verdict.
+  if contains_div_or_mod(body) || contains_div_or_mod(clause_expr) {
+    return None;
+  }
+  for clause in &function.requires {
+    if clause.expr.as_ref().is_some_and(contains_div_or_mod) {
+      return None;
+    }
+  }
+  for guard in &function.refinements {
+    if !guard.is_return && guard.expr.as_ref().is_some_and(contains_div_or_mod) {
+      return None;
+    }
+  }
+  let mut roots: Vec<(&VExpr, Option<VType>)> = vec![
+    (body, Some(function.return_type.clone())),
+    (clause_expr, Some(VType::Bool)),
+  ];
+  for clause in &function.requires {
+    if let Some(expr) = &clause.expr {
+      roots.push((expr, Some(VType::Bool)));
+    }
+  }
+  for guard in &function.refinements {
+    if !guard.is_return
+      && let Some(expr) = &guard.expr
+    {
+      roots.push((expr, Some(VType::Bool)));
+    }
+  }
   let mut out = String::new();
   header(function, &mut out);
-  declare_calls(function, clause_expr, &mut out);
+  declare_calls(function, &roots, &mut out);
   out.push_str(&format!(
     "(declare-const result {})\n",
     function.return_type.smt_name()
@@ -229,8 +467,16 @@ pub fn emit_requires_satisfiability(function: &VFunction) -> Option<String> {
   if hypotheses.is_empty() {
     return None;
   }
+  if hypotheses.iter().any(|expr| contains_div_or_mod(expr)) {
+    return None;
+  }
+  let roots: Vec<(&VExpr, Option<VType>)> = hypotheses
+    .iter()
+    .map(|expr| (*expr, Some(VType::Bool)))
+    .collect();
   let mut out = String::new();
   header(function, &mut out);
+  declare_calls(function, &roots, &mut out);
   if hypotheses.len() == 1 {
     out.push_str(&format!("(assert {})\n", emit_smt_expr(hypotheses[0])));
   } else {

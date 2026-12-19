@@ -15,6 +15,7 @@ mod solver;
 mod tests;
 
 pub use emit::{
+  contains_div_or_mod,
   emit_proof_obligation,
   emit_requires_satisfiability,
   emit_smt_expr,
@@ -28,4 +29,12 @@ pub use obligation::{
   obligation_filename,
   sanitize_file_component,
 };
-pub use solver::{FixedSolver, FnSolver, Solver, SolverResult, Z3Solver, parse_solver_output};
+pub use solver::{
+  FixedSolver,
+  FnSolver,
+  Solver,
+  SolverResult,
+  Z3Solver,
+  parse_solver_output,
+  z3_timeout_arg,
+};

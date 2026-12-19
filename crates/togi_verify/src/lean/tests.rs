@@ -3,8 +3,11 @@ use std::collections::BTreeSet;
 use togi_db::{Database, Package, SourceFile};
 use togi_syntax::FileKind;
 
-use super::{emit_lean_module, open_goal_for};
-use crate::{VerificationReceipt, ir::lower_function};
+use super::{emit_lean_module, emit_lean_prop, emit_lean_term, open_goal_for};
+use crate::{
+  VerificationReceipt,
+  ir::{VBinaryOp, VExpr, lower_function},
+};
 
 fn lower(source: &str, function: &str) -> (crate::ir::VFunction, Vec<crate::ir::AxiomEntry>) {
   let db = Database::default();
@@ -61,6 +64,61 @@ fn lean_export_def_theorem_and_open_goal() {
     goal.lean_skeleton.contains("theorem inc_hit"),
     "{}",
     goal.lean_skeleton
+  );
+}
+
+fn bin(op: VBinaryOp, left: VExpr, right: VExpr) -> VExpr {
+  VExpr::Binary(op, Box::new(left), Box::new(right))
+}
+
+#[test]
+fn lean_prop_vs_term_operators() {
+  let expr = bin(
+    VBinaryOp::And,
+    bin(VBinaryOp::Ge, VExpr::Var("x".to_owned()), VExpr::IntLit(0)),
+    bin(VBinaryOp::Le, VExpr::Var("x".to_owned()), VExpr::IntLit(10)),
+  );
+  let prop = emit_lean_prop(&expr);
+  assert_eq!(prop, "((x ≥ 0) ∧ (x ≤ 10))", "{prop}");
+  assert!(!prop.contains("&&"), "{prop}");
+  let term = emit_lean_term(&expr);
+  assert_eq!(term, "((decide (x ≥ 0)) && (decide (x ≤ 10)))", "{term}");
+  assert!(!term.contains('∧'), "{term}");
+
+  let eq = bin(VBinaryOp::Eq, VExpr::Var("x".to_owned()), VExpr::IntLit(1));
+  assert_eq!(emit_lean_prop(&eq), "(x = 1)");
+  assert_eq!(emit_lean_term(&eq), "(decide (x = 1))");
+  let ne = bin(VBinaryOp::Ne, VExpr::Var("x".to_owned()), VExpr::IntLit(1));
+  assert_eq!(emit_lean_prop(&ne), "(x ≠ 1)");
+  assert_eq!(emit_lean_term(&ne), "(decide (x ≠ 1))");
+
+  let not = VExpr::Unary(crate::ir::VUnaryOp::Not, Box::new(eq));
+  assert_eq!(emit_lean_prop(&not), "(¬ (x = 1))");
+  assert_eq!(emit_lean_term(&not), "(!(decide (x = 1)))");
+}
+
+#[test]
+fn lean_bool_returning_def_and_prop_theorem() {
+  let source = "#[requires(lo <= x && x <= hi)]\n\
+                #[ensures(hit: result)]\n\
+                fn in_range(x: Int, lo: Int, hi: Int) -> Bool = x >= lo && x <= hi\n";
+  let (function, _axioms) = lower(source, "in_range");
+  let receipt = VerificationReceipt::default();
+  let lean = emit_lean_module(&receipt, std::slice::from_ref(&function));
+  assert!(
+    lean.contains(
+      "def in_range (x : Int) (lo : Int) (hi : Int) : Bool := \
+       ((decide (x ≥ lo)) && (decide (x ≤ hi)))"
+    ),
+    "{lean}"
+  );
+  assert!(lean.contains("(h_req_0 : ((lo ≤ x) ∧ (x ≤ hi)))"), "{lean}");
+  assert!(lean.contains("theorem in_range_hit"), "{lean}");
+  // `result` is substituted by the body, which in Prop context is
+  // the conjunction of its comparisons.
+  assert!(
+    lean.contains(": ((x ≥ lo) ∧ (x ≤ hi)) := by sorry"),
+    "{lean}"
   );
 }
 

@@ -88,14 +88,37 @@ impl Z3Solver {
   }
 }
 
+/// The `-T:<secs>` argument for `timeout`: ceiling seconds, at least 1.
+#[must_use]
+pub fn z3_timeout_arg(timeout: Duration) -> String {
+  let secs = timeout.as_secs() + u64::from(timeout.subsec_nanos() > 0);
+  format!("-T:{}", secs.max(1))
+}
+
+fn trimmed(bytes: &[u8]) -> String {
+  String::from_utf8_lossy(bytes).trim().to_owned()
+}
+
+fn unknown_with_stderr(message: &str, stderr: &str) -> SolverResult {
+  let stderr = stderr.trim();
+  if stderr.is_empty() {
+    SolverResult::Unknown(message.to_owned())
+  } else if message.is_empty() {
+    SolverResult::Unknown(stderr.to_owned())
+  } else {
+    SolverResult::Unknown(format!("{message}: {stderr}"))
+  }
+}
+
 impl Solver for Z3Solver {
   fn check(&self, smt: &str) -> SolverResult {
     let bin = self.binary();
+    let timeout_arg = z3_timeout_arg(self.timeout);
     let mut child = match Command::new(&bin)
-      .args(["-in", "-smt2"])
+      .args(["-in", "-smt2", &timeout_arg])
       .stdin(Stdio::piped())
       .stdout(Stdio::piped())
-      .stderr(Stdio::null())
+      .stderr(Stdio::piped())
       .spawn()
     {
       Ok(child) => child,
@@ -119,8 +142,10 @@ impl Solver for Z3Solver {
         Ok(None) => {
           if Instant::now() >= deadline {
             let _ = child.kill();
-            let _ = child.wait();
-            return SolverResult::Unknown("solver timed out".to_owned());
+            let stderr = child
+              .wait_with_output()
+              .map_or_else(|_| String::new(), |output| trimmed(&output.stderr));
+            return unknown_with_stderr("solver timed out", &stderr);
           }
           std::thread::sleep(Duration::from_millis(10));
         },
@@ -130,7 +155,17 @@ impl Solver for Z3Solver {
       }
     };
     match output {
-      Ok(output) => parse_solver_output(&String::from_utf8_lossy(&output.stdout)),
+      Ok(output) => {
+        let stderr = trimmed(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        // A nonzero exit with a parseable verdict on stdout (e.g.
+        // `unsat` followed by `(get-model)` reporting no model) keeps
+        // the verdict; anything else is `Unknown` carrying stderr.
+        match parse_solver_output(&stdout) {
+          SolverResult::Unknown(message) => unknown_with_stderr(&message, &stderr),
+          result => result,
+        }
+      },
       Err(error) => SolverResult::Unavailable(format!("cannot read {}: {error}", bin.display())),
     }
   }
