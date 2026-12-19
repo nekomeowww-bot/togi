@@ -40,6 +40,11 @@ enum Command {
     /// builds) or `dist/` (directory builds).
     #[arg(long)]
     out_dir: Option<PathBuf>,
+    /// Print diagnostics as a JSON array on stdout (the same shape as
+    /// `sumu lint --json`) instead of human-readable frames on stderr.
+    /// Exit codes are unchanged.
+    #[arg(long)]
+    json: bool,
   },
   /// Type-check a `.tg`/`.tgx` file (or a package directory: every `.tg`/`.tgx` file
   /// under `src/`) through the whole compiler without emitting anything.
@@ -52,6 +57,12 @@ enum Command {
     /// `let` binding to stdout.
     #[arg(long)]
     types: bool,
+    /// Print diagnostics as a JSON array on stdout (the same shape as
+    /// `sumu lint --json`) instead of human-readable frames on stderr.
+    /// Exit codes are unchanged; `--json` takes stdout, so `--types`
+    /// is not dumped alongside it.
+    #[arg(long)]
+    json: bool,
   },
   /// Compile a `.tg`/`.tgx` file (and the relative `.tg`/`.tgx` modules it imports)
   /// into a temporary directory and execute the entry point with
@@ -73,33 +84,189 @@ enum Command {
   Test {
     /// The `.tg`/`.tgx` file, or the package directory, to test.
     path: PathBuf,
+    /// Run only `#[test]` functions whose name contains this pattern
+    /// (case-sensitive substring, ADR-0032).
+    #[arg(long)]
+    filter: Option<String>,
+  },
+  /// Verify a `.tg`/`.tgx` file (or a package directory: every
+  /// `.tg`/`.tgx` file under `src/`) and print a verification receipt
+  /// for its `#[requires]` / `#[ensures]` contracts (ADR-0029). Exits
+  /// 0 when there are no diagnostics, 1 when there are any, 2 on usage
+  /// or I/O errors.
+  Verify {
+    /// The `.tg`/`.tgx` file, or the package directory, to verify.
+    path: PathBuf,
+    /// Only list contract obligations whose file path or function name
+    /// starts with this prefix.
+    #[arg(long)]
+    only: Option<String>,
+    /// Print the receipt as JSON on stdout.
+    #[arg(long)]
+    json: bool,
   },
 }
 
 fn main() -> ExitCode {
   match Cli::parse().command {
     Command::Parse { file } => parse_file(&file),
-    Command::Build { path, out_dir } => build(&path, out_dir.as_deref()),
-    Command::Check { path, types } => check(&path, types),
+    Command::Build {
+      path,
+      out_dir,
+      json,
+    } => build(&path, out_dir.as_deref(), json),
+    Command::Check { path, types, json } => check(&path, types, json),
     Command::Run { file, args } => run_file(&file, &args),
-    Command::Test { path } => test_command(&path),
+    Command::Test { path, filter } => test_command(&path, filter.as_deref()),
+    Command::Verify { path, only, json } => verify_command(&path, only.as_deref(), json),
   }
 }
 
-fn build(path: &Path, out_dir: Option<&Path>) -> ExitCode {
+fn build(path: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode {
   if path.is_dir() {
-    build_package_dir(path, out_dir)
+    build_package_dir(path, out_dir, json)
   } else {
-    build_single_file(path, out_dir)
+    build_single_file(path, out_dir, json)
   }
 }
 
-fn check(path: &Path, types: bool) -> ExitCode {
+fn check(path: &Path, types: bool, json: bool) -> ExitCode {
   if path.is_dir() {
-    check_package_dir(path, types)
+    check_package_dir(path, types, json)
   } else {
-    check_single_file(path, types)
+    check_single_file(path, types, json)
   }
+}
+
+/// One diagnostic collected for `--json` output.
+struct CollectedDiagnostic {
+  file: String,
+  code: String,
+  severity: &'static str,
+  message: String,
+  line: usize,
+  column: usize,
+  start: u32,
+  end: u32,
+  hint: Option<String>,
+}
+
+/// Where diagnostics go: human-readable frames on stderr (the default),
+/// or collected for a `--json` array on stdout (`sumu lint --json`
+/// shape). Exit-code logic in the `report_*` functions is unchanged.
+enum DiagSink {
+  Stderr,
+  Json(Vec<CollectedDiagnostic>),
+}
+
+impl DiagSink {
+  const fn new(json: bool) -> Self {
+    if json {
+      Self::Json(Vec::new())
+    } else {
+      Self::Stderr
+    }
+  }
+
+  fn emit(&mut self, file: &str, source: &str, diagnostic: &togi_db::Diagnostic) {
+    match self {
+      Self::Stderr => eprint!("{}", diagnostic.render(file, source)),
+      Self::Json(collected) => {
+        let (start, end) = diagnostic.range().map_or((0, 0), |range| {
+          (u32::from(range.start()), u32::from(range.end()))
+        });
+        let (line, column) = line_column(source, start);
+        collected.push(CollectedDiagnostic {
+          file: file.to_owned(),
+          code: diagnostic.code().to_owned(),
+          severity: if diagnostic.is_warning() {
+            "warning"
+          } else {
+            "error"
+          },
+          message: diagnostic.message().to_owned(),
+          line,
+          column,
+          start,
+          end,
+          hint: diagnostic.fixes().first().map(|fix| fix.message.clone()),
+        });
+      },
+    }
+  }
+
+  /// Prints the collected JSON array when this sink is a JSON sink.
+  fn finish(self) {
+    if let Self::Json(collected) = self {
+      println!("{}", render_diagnostics_json(&collected));
+    }
+  }
+}
+
+/// 1-based line/column of byte offset `start` in `source`.
+fn line_column(source: &str, start: u32) -> (usize, usize) {
+  let upto = usize::try_from(start)
+    .unwrap_or(usize::MAX)
+    .min(source.len());
+  let prefix = &source[.. upto];
+  let line = prefix.matches('\n').count() + 1;
+  let column = prefix
+    .rsplit('\n')
+    .next()
+    .map_or(1, |last| last.chars().count() + 1);
+  (line, column)
+}
+
+fn json_escape(text: &str) -> String {
+  let mut out = String::with_capacity(text.len());
+  for ch in text.chars() {
+    match ch {
+      '"' => out.push_str("\\\""),
+      '\\' => out.push_str("\\\\"),
+      '\n' => out.push_str("\\n"),
+      '\r' => out.push_str("\\r"),
+      '\t' => out.push_str("\\t"),
+      ch if (ch as u32) < 0x20 => {
+        let _ = write!(out, "\\u{:04x}", ch as u32);
+      },
+      ch => out.push(ch),
+    }
+  }
+  out
+}
+
+fn json_string(text: &str) -> String {
+  format!("\"{}\"", json_escape(text))
+}
+
+/// The `--json` shape shared with `sumu lint --json`: an array of
+/// `{file, code, severity, message, line, column, range:{start,end},
+/// hint}` objects.
+fn render_diagnostics_json(diagnostics: &[CollectedDiagnostic]) -> String {
+  let mut out = String::from("[");
+  for (index, diagnostic) in diagnostics.iter().enumerate() {
+    if index > 0 {
+      out.push(',');
+    }
+    let hint = diagnostic
+      .hint
+      .as_ref()
+      .map_or_else(|| "null".to_owned(), |hint| json_string(hint));
+    let _ = write!(
+      out,
+      "{{\"file\":{},\"code\":{},\"severity\":{},\"message\":{},\"line\":{},\"column\":{},\"range\":{{\"start\":{},\"end\":{}}},\"hint\":{hint}}}",
+      json_string(&diagnostic.file),
+      json_string(&diagnostic.code),
+      json_string(diagnostic.severity),
+      json_string(&diagnostic.message),
+      diagnostic.line,
+      diagnostic.column,
+      diagnostic.start,
+      diagnostic.end,
+    );
+  }
+  out.push(']');
+  out
 }
 
 /// Prints the `--types` dump of every file: a `--- <path>` header, then
@@ -116,7 +283,7 @@ fn print_types(
   }
 }
 
-fn check_package_dir(dir: &Path, types: bool) -> ExitCode {
+fn check_package_dir(dir: &Path, types: bool, json: bool) -> ExitCode {
   let src = dir.join("src");
   if !src.is_dir() {
     eprintln!("error: {} has no src/ directory to check", dir.display());
@@ -139,13 +306,15 @@ fn check_package_dir(dir: &Path, types: bool) -> ExitCode {
     .map(|file| togi_db::SourceFile::new(&db, file.rel.clone(), file.text.clone(), file.kind))
     .collect();
   let package = togi_db::Package::new(&db, String::new(), file_ids.clone());
-  let mut any = report_diagnostics(&db, package, &files, &file_ids);
+  let mut sink = DiagSink::new(json);
+  let mut any = report_diagnostics(&db, package, &files, &file_ids, &mut sink);
   if !any {
-    any = report_extern_diagnostics(&db, package, &files, &file_ids, dir);
+    any = report_extern_diagnostics(&db, package, &files, &file_ids, dir, &mut sink);
   }
-  if types {
+  if types && !json {
     print_types(&db, package, &files, &file_ids);
   }
+  sink.finish();
   if any {
     ExitCode::FAILURE
   } else {
@@ -153,7 +322,7 @@ fn check_package_dir(dir: &Path, types: bool) -> ExitCode {
   }
 }
 
-fn check_single_file(file: &Path, types: bool) -> ExitCode {
+fn check_single_file(file: &Path, types: bool, json: bool) -> ExitCode {
   let Some(file_kind) = file
     .extension()
     .and_then(|it| it.to_str())
@@ -196,13 +365,22 @@ fn check_single_file(file: &Path, types: bool) -> ExitCode {
     .collect();
   let sorted_ids: Vec<togi_db::SourceFile> = order.iter().map(|i| file_ids[*i]).collect();
   let package = togi_db::Package::new(&db, String::new(), sorted_ids.clone());
-  let mut any = report_diagnostics(&db, package, &sorted_files, &sorted_ids);
+  let mut sink = DiagSink::new(json);
+  let mut any = report_diagnostics(&db, package, &sorted_files, &sorted_ids, &mut sink);
   if !any {
-    any = report_extern_diagnostics(&db, package, &sorted_files, &sorted_ids, &entry_dir);
+    any = report_extern_diagnostics(
+      &db,
+      package,
+      &sorted_files,
+      &sorted_ids,
+      &entry_dir,
+      &mut sink,
+    );
   }
-  if types {
+  if types && !json {
     print_types(&db, package, &sorted_files, &sorted_ids);
   }
+  sink.finish();
   if any {
     ExitCode::FAILURE
   } else {
@@ -263,13 +441,15 @@ fn collect_disk_files(root: &Path) -> Result<Vec<DiskFile>, (PathBuf, std::io::E
   Ok(files)
 }
 
-/// Prints every diagnostic of every file (in path order) to stderr and
-/// reports whether any error existed (warnings print but do not fail).
+/// Prints every diagnostic of every file (in path order) to `sink`
+/// (stderr frames, or collected for `--json`) and reports whether any
+/// error existed (warnings print but do not fail).
 fn report_diagnostics(
   db: &togi_db::Database,
   package: togi_db::Package,
   files: &[DiskFile],
   file_ids: &[togi_db::SourceFile],
+  sink: &mut DiagSink,
 ) -> bool {
   let mut any = false;
   for (disk, file) in files.iter().zip(file_ids) {
@@ -281,7 +461,7 @@ fn report_diagnostics(
       any = true;
     }
     for diagnostic in &diagnostics {
-      eprint!("{}", diagnostic.render(&disk.rel, &disk.text));
+      sink.emit(&disk.rel, &disk.text, diagnostic);
     }
   }
   any
@@ -296,13 +476,14 @@ fn report_effect_diagnostics(
   package: togi_db::Package,
   files: &[DiskFile],
   file_ids: &[togi_db::SourceFile],
+  sink: &mut DiagSink,
 ) -> bool {
   let mut any = false;
   for (disk, file) in files.iter().zip(file_ids) {
     let diagnostics = togi_codegen::effect_codegen_diagnostics(db, package, *file);
     any |= !diagnostics.is_empty();
     for diagnostic in &diagnostics {
-      eprint!("{}", diagnostic.render(&disk.rel, &disk.text));
+      sink.emit(&disk.rel, &disk.text, diagnostic);
     }
   }
   any
@@ -318,13 +499,14 @@ fn report_extern_diagnostics(
   files: &[DiskFile],
   file_ids: &[togi_db::SourceFile],
   project_root: &Path,
+  sink: &mut DiagSink,
 ) -> bool {
   let mut any = false;
   for (disk, file) in files.iter().zip(file_ids) {
     let diagnostics = togi_dts::check_module_externs(db, package, *file, project_root);
     any |= !diagnostics.is_empty();
     for diagnostic in &diagnostics {
-      eprint!("{}", diagnostic.render(&disk.rel, &disk.text));
+      sink.emit(&disk.rel, &disk.text, diagnostic);
     }
   }
   any
@@ -351,7 +533,7 @@ fn remove_stale_output(path: &Path) -> Result<(), std::io::Error> {
   }
 }
 
-fn build_package_dir(dir: &Path, out_dir: Option<&Path>) -> ExitCode {
+fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode {
   let src = dir.join("src");
   if !src.is_dir() {
     eprintln!("error: {} has no src/ directory to build", dir.display());
@@ -377,9 +559,10 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>) -> ExitCode {
   let out_root = out_dir.map_or_else(|| dir.join("dist"), Path::to_path_buf);
   // Nothing is written while any diagnostic exists anywhere in the
   // package; the stale outputs of an earlier build are deleted instead.
-  if report_diagnostics(&db, package, &files, &file_ids)
-    || report_effect_diagnostics(&db, package, &files, &file_ids)
-    || report_extern_diagnostics(&db, package, &files, &file_ids, dir)
+  let mut sink = DiagSink::new(json);
+  if report_diagnostics(&db, package, &files, &file_ids, &mut sink)
+    || report_effect_diagnostics(&db, package, &files, &file_ids, &mut sink)
+    || report_extern_diagnostics(&db, package, &files, &file_ids, dir, &mut sink)
   {
     for disk in &files {
       let rel_path = Path::new(&disk.rel);
@@ -397,6 +580,7 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>) -> ExitCode {
         }
       }
     }
+    sink.finish();
     return ExitCode::FAILURE;
   }
   for (disk, file) in files.iter().zip(&file_ids) {
@@ -432,6 +616,7 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>) -> ExitCode {
       return ExitCode::from(2);
     }
   }
+  sink.finish();
   ExitCode::SUCCESS
 }
 
@@ -472,6 +657,151 @@ fn absolute_normalized(path: &Path) -> PathBuf {
   } else {
     normalize_path(&std::env::current_dir().unwrap_or_default().join(path))
   }
+}
+
+/// The lowest common ancestor directory of `paths` (their parent
+/// directories' common prefix; `/` when there is nothing to share).
+fn common_ancestor(paths: &[PathBuf]) -> PathBuf {
+  let dirs: Vec<PathBuf> = paths
+    .iter()
+    .filter_map(|path| path.parent().map(Path::to_path_buf))
+    .collect();
+  let Some(first) = dirs.first() else {
+    return PathBuf::from("/");
+  };
+  let mut absolute = first.is_absolute();
+  let mut prefix: Vec<std::ffi::OsString> = Vec::new();
+  for component in first.components() {
+    match component {
+      Component::Normal(part) => prefix.push(part.to_owned()),
+      Component::RootDir | Component::Prefix(_) => absolute = true,
+      Component::CurDir | Component::ParentDir => {},
+    }
+  }
+  for dir in &dirs[1 ..] {
+    let mut common: Vec<std::ffi::OsString> = Vec::new();
+    let mut components = dir.components().filter_map(|component| match component {
+      Component::Normal(part) => Some(part.to_owned()),
+      _ => None,
+    });
+    for part in &prefix {
+      match components.next() {
+        Some(next) if &next == part => common.push(part.clone()),
+        _ => break,
+      }
+    }
+    prefix = common;
+  }
+  let mut out = if absolute {
+    PathBuf::from("/")
+  } else {
+    PathBuf::new()
+  };
+  out.extend(prefix);
+  if out.as_os_str().is_empty() {
+    return PathBuf::from("/");
+  }
+  out
+}
+
+/// `path` relative to `root` as a `/`-separated string (the mirrored
+/// package-relative form); `path` itself when it is not under `root`.
+fn mirror_rel(path: &Path, root: &Path) -> String {
+  path.strip_prefix(root).map_or_else(
+    |_| path.to_string_lossy().into_owned(),
+    |rel| rel.to_string_lossy().replace('\\', "/"),
+  )
+}
+
+/// Existing relative non-togi import targets (`.js`/`.mjs`/`.cjs`/`.json`
+/// FFI modules) of `files`, resolved against each importer's absolute
+/// path. They take part in the common-ancestor computation for
+/// `togi run`/`togi test` so a `../ffi.js` import mirrors inside the
+/// temp directory like a `../lib.tg` one.
+fn local_dependency_sources(
+  db: &togi_db::Database,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+  abs_paths: &[PathBuf],
+) -> Vec<PathBuf> {
+  let mut out = Vec::new();
+  for ((_, file_id), abs) in files.iter().zip(file_ids).zip(abs_paths) {
+    let Some(importer_dir) = abs.parent() else {
+      continue;
+    };
+    let tree = togi_hir::module_item_tree(db, *file_id);
+    for item in &tree.items {
+      let specifier = match item {
+        togi_hir::Item::Import(item) => item.source.as_deref(),
+        togi_hir::Item::ExportNamed(item) => item.source.as_deref(),
+        togi_hir::Item::ExportAll(item) => item.source.as_deref(),
+        _ => None,
+      };
+      let Some(specifier) = specifier else {
+        continue;
+      };
+      if !(specifier.starts_with("./") || specifier.starts_with("../"))
+        || togi_hir::is_togi_specifier(specifier)
+      {
+        continue;
+      }
+      let is_dependency = Path::new(specifier)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+          ["js", "mjs", "cjs", "json"]
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+        });
+      if !is_dependency {
+        continue;
+      }
+      let source = normalize_path(&importer_dir.join(specifier));
+      if source.is_file() {
+        out.push(source);
+      }
+    }
+  }
+  out
+}
+
+/// Rebases a package onto its common ancestor: the lowest common
+/// ancestor directory of every file (and every existing relative JS/JSON
+/// dependency it names) becomes the new package root, so a file that
+/// imports `../lib.tg` is mirrored at e.g. `sub/main.tg` beside
+/// `lib.tg` instead of escaping the entry directory. Returns the
+/// rebased files (same order), their fresh source ids, and the common
+/// ancestor. Module resolution is unaffected: `../lib.tg` from
+/// `sub/main.tg` resolves to `lib.tg`, exactly as before rebasing.
+fn rebase_to_common_ancestor(
+  db: &togi_db::Database,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+  abs_paths: &[PathBuf],
+) -> (Vec<DiskFile>, Vec<togi_db::SourceFile>, PathBuf) {
+  let mut all: Vec<PathBuf> = abs_paths.to_vec();
+  all.extend(local_dependency_sources(db, files, file_ids, abs_paths));
+  let root = common_ancestor(&all);
+  let mut rebased_files = Vec::with_capacity(files.len());
+  let mut rebased_ids = Vec::with_capacity(files.len());
+  for (disk, abs) in files.iter().zip(abs_paths) {
+    let rel = abs.strip_prefix(&root).map_or_else(
+      |_| disk.rel.clone(),
+      |rel| rel.to_string_lossy().replace('\\', "/"),
+    );
+    rebased_ids.push(togi_db::SourceFile::new(
+      db,
+      rel.clone(),
+      disk.text.clone(),
+      disk.kind,
+    ));
+    rebased_files.push(DiskFile {
+      rel,
+      text: disk.text.clone(),
+      kind: disk.kind,
+    });
+  }
+  (rebased_files, rebased_ids, root)
 }
 
 /// The files of a single-file build's package: the entry plus every
@@ -547,7 +877,7 @@ fn discover_single_package(
   Ok((disk_files, file_ids))
 }
 
-fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
+fn build_single_file(file: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode {
   let Some(file_kind) = file
     .extension()
     .and_then(|it| it.to_str())
@@ -620,9 +950,17 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
     .collect();
   // Nothing is written while any diagnostic exists; the stale outputs of
   // an earlier build are deleted instead.
-  if report_diagnostics(&db, package, &sorted_files, &sorted_ids)
-    || report_effect_diagnostics(&db, package, &sorted_files, &sorted_ids)
-    || report_extern_diagnostics(&db, package, &sorted_files, &sorted_ids, &entry_dir)
+  let mut sink = DiagSink::new(json);
+  if report_diagnostics(&db, package, &sorted_files, &sorted_ids, &mut sink)
+    || report_effect_diagnostics(&db, package, &sorted_files, &sorted_ids, &mut sink)
+    || report_extern_diagnostics(
+      &db,
+      package,
+      &sorted_files,
+      &sorted_ids,
+      &entry_dir,
+      &mut sink,
+    )
   {
     for (js_path, map_path, dts_path) in &outputs {
       for stale in [js_path, map_path, dts_path] {
@@ -635,6 +973,7 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
         }
       }
     }
+    sink.finish();
     return ExitCode::FAILURE;
   }
   for ((disk, file_id), (js_path, map_path, dts_path)) in
@@ -646,6 +985,7 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>) -> ExitCode {
       return code;
     }
   }
+  sink.finish();
   ExitCode::SUCCESS
 }
 
@@ -734,12 +1074,13 @@ fn link_node_modules(temp: &Path, start: &Path) -> Result<(), ExitCode> {
 /// source tree into the matching relative path inside the temp run
 /// directory, so Node resolves the emitted files' relative JS FFI
 /// imports there. `base_dir` is the directory the modules'
-/// package-relative paths are rooted at (the entry file's directory
-/// for a single-file package, `src/` for a package directory).
+/// package-relative paths are rooted at: the common ancestor of the
+/// entry and every discovered local dependency (see
+/// [`rebase_to_common_ancestor`]).
 /// Relative togi imports are skipped (they are emitted); a target
-/// that escapes the temp directory is an error (exit 2), like a togi
-/// module escaping the entry directory; a missing target is left
-/// alone (module resolution reports it).
+/// that escapes the temp directory even after the common-ancestor
+/// rebase is an error (exit 2); a missing target is left alone
+/// (module resolution reports it).
 fn link_relative_imports(
   db: &togi_db::Database,
   files: &[DiskFile],
@@ -777,7 +1118,7 @@ fn link_relative_imports(
         .any(|component| matches!(component, Component::ParentDir | Component::RootDir))
       {
         eprintln!(
-          "error: import path escapes the entry directory: {specifier} (in {})",
+          "error: import path escapes the common root: {specifier} (in {})",
           disk.rel
         );
         return Err(ExitCode::from(2));
@@ -851,6 +1192,10 @@ impl Drop for TempDir {
   }
 }
 
+#[allow(
+  clippy::too_many_lines,
+  reason = "one linear pipeline: discover, rebase, check, emit, execute"
+)]
 fn run_file(file: &Path, args: &[String]) -> ExitCode {
   let Some(file_kind) = file
     .extension()
@@ -882,6 +1227,17 @@ fn run_file(file: &Path, args: &[String]) -> ExitCode {
       Ok(found) => found,
       Err(code) => return code,
     };
+  // Parent-directory imports (`../lib.tg`): rebase the package onto
+  // the common ancestor of the entry and everything it transitively
+  // imports, so the temp layout below mirrors `sub/main.js` beside
+  // `lib.js` and the rewritten `../lib.js` specifier resolves there.
+  let abs_paths: Vec<PathBuf> = disk_files
+    .iter()
+    .map(|file| normalize_path(&entry_dir.join(&file.rel)))
+    .collect();
+  let (disk_files, file_ids, common_root) =
+    rebase_to_common_ancestor(&db, &disk_files, &file_ids, &abs_paths);
+  let entry_rel = mirror_rel(&entry_abs, &common_root);
   let mut order: Vec<usize> = (0 .. disk_files.len()).collect();
   order.sort_by(|a, b| disk_files[*a].rel.cmp(&disk_files[*b].rel).then(a.cmp(b)));
   let sorted_files: Vec<DiskFile> = order
@@ -895,9 +1251,17 @@ fn run_file(file: &Path, args: &[String]) -> ExitCode {
   let sorted_ids: Vec<togi_db::SourceFile> = order.iter().map(|i| file_ids[*i]).collect();
   let package = togi_db::Package::new(&db, String::new(), sorted_ids.clone());
   // Nothing is executed while any diagnostic exists.
-  if report_diagnostics(&db, package, &sorted_files, &sorted_ids)
-    || report_effect_diagnostics(&db, package, &sorted_files, &sorted_ids)
-    || report_extern_diagnostics(&db, package, &sorted_files, &sorted_ids, &entry_dir)
+  let mut sink = DiagSink::Stderr;
+  if report_diagnostics(&db, package, &sorted_files, &sorted_ids, &mut sink)
+    || report_effect_diagnostics(&db, package, &sorted_files, &sorted_ids, &mut sink)
+    || report_extern_diagnostics(
+      &db,
+      package,
+      &sorted_files,
+      &sorted_ids,
+      &common_root,
+      &mut sink,
+    )
   {
     return ExitCode::FAILURE;
   }
@@ -915,7 +1279,7 @@ fn run_file(file: &Path, args: &[String]) -> ExitCode {
     eprintln!("error: cannot write {}: {error}", package_json.display());
     return ExitCode::from(2);
   }
-  if let Err(code) = link_node_modules(temp.path(), &entry_dir) {
+  if let Err(code) = link_node_modules(temp.path(), &common_root) {
     return code;
   }
   let entry_js = match emit_package_and_link(
@@ -926,7 +1290,7 @@ fn run_file(file: &Path, args: &[String]) -> ExitCode {
     &entry_rel,
     temp.path(),
     false,
-    &entry_dir,
+    &common_root,
   ) {
     Ok(entry_js) => entry_js,
     Err(code) => return code,
@@ -999,10 +1363,7 @@ fn emit_package_to_temp(
       .components()
       .any(|component| matches!(component, Component::ParentDir))
     {
-      eprintln!(
-        "error: module path escapes the entry directory: {}",
-        disk.rel
-      );
+      eprintln!("error: module path escapes the common root: {}", disk.rel);
       return Err(ExitCode::from(2));
     }
     let emitted = if test_mode {
@@ -1029,7 +1390,7 @@ fn emit_package_to_temp(
   Ok(entry_js)
 }
 
-fn test_command(path: &Path) -> ExitCode {
+fn test_command(path: &Path, filter: Option<&str>) -> ExitCode {
   if path.is_dir() {
     let src = path.join("src");
     if !src.is_dir() {
@@ -1052,7 +1413,14 @@ fn test_command(path: &Path) -> ExitCode {
       .iter()
       .map(|file| togi_db::SourceFile::new(&db, file.rel.clone(), file.text.clone(), file.kind))
       .collect();
-    run_tests(&db, &files, &file_ids, &absolute_normalized(&src))
+    let src_abs = absolute_normalized(&src);
+    let abs_paths: Vec<PathBuf> = files
+      .iter()
+      .map(|file| normalize_path(&src_abs.join(&file.rel)))
+      .collect();
+    let (files, file_ids, common_root) =
+      rebase_to_common_ancestor(&db, &files, &file_ids, &abs_paths);
+    run_tests(&db, &files, &file_ids, &common_root, filter)
   } else {
     let Some(file_kind) = path
       .extension()
@@ -1084,6 +1452,14 @@ fn test_command(path: &Path) -> ExitCode {
         Ok(found) => found,
         Err(code) => return code,
       };
+    // Parent-directory imports: rebase onto the common ancestor (see
+    // `run_file`) so the temp layout mirrors every module inside it.
+    let abs_paths: Vec<PathBuf> = disk_files
+      .iter()
+      .map(|file| normalize_path(&entry_dir.join(&file.rel)))
+      .collect();
+    let (disk_files, file_ids, common_root) =
+      rebase_to_common_ancestor(&db, &disk_files, &file_ids, &abs_paths);
     let mut order: Vec<usize> = (0 .. disk_files.len()).collect();
     order.sort_by(|a, b| disk_files[*a].rel.cmp(&disk_files[*b].rel).then(a.cmp(b)));
     let sorted_files: Vec<DiskFile> = order
@@ -1095,7 +1471,7 @@ fn test_command(path: &Path) -> ExitCode {
       })
       .collect();
     let sorted_ids: Vec<togi_db::SourceFile> = order.iter().map(|i| file_ids[*i]).collect();
-    run_tests(&db, &sorted_files, &sorted_ids, &entry_dir)
+    run_tests(&db, &sorted_files, &sorted_ids, &common_root, filter)
   }
 }
 
@@ -1109,6 +1485,7 @@ fn report_unhandled_test_effects(
   package: togi_db::Package,
   files: &[DiskFile],
   file_ids: &[togi_db::SourceFile],
+  filter: Option<&str>,
 ) -> bool {
   let mut reported = false;
   for (disk, file_id) in files.iter().zip(file_ids) {
@@ -1118,6 +1495,9 @@ fn report_unhandled_test_effects(
         continue;
       };
       if !item.is_test {
+        continue;
+      }
+      if filter.is_some_and(|pattern| !item.name.contains(pattern)) {
         continue;
       }
       let row = togi_types::fn_effect_row(db, package, *file_id, item.id);
@@ -1145,20 +1525,23 @@ fn report_unhandled_test_effects(
 /// Compiles `files` in test mode into a temp directory and runs every
 /// exported `$test_<name>` with `node` (ADR-0032): prints
 /// `ok <name>` / `FAIL <name>: <error>` per test and a final
-/// `<passed> passed, <failed> failed` summary. Diagnostics exit 1
-/// without invoking `node`; the exit code is the runner's (0 when all
-/// pass, 1 when any fail).
+/// `<passed> passed, <failed> failed` summary. With `--filter`, only
+/// tests whose name contains the pattern run (and count). Diagnostics
+/// exit 1 without invoking `node`; the exit code is the runner's (0
+/// when all pass, 1 when any fail).
 fn run_tests(
   db: &togi_db::Database,
   files: &[DiskFile],
   file_ids: &[togi_db::SourceFile],
   origin_dir: &Path,
+  filter: Option<&str>,
 ) -> ExitCode {
   let package = togi_db::Package::new(db, String::new(), file_ids.to_vec());
-  if report_diagnostics(db, package, files, file_ids)
-    || report_effect_diagnostics(db, package, files, file_ids)
-    || report_extern_diagnostics(db, package, files, file_ids, origin_dir)
-    || report_unhandled_test_effects(db, package, files, file_ids)
+  let mut sink = DiagSink::Stderr;
+  if report_diagnostics(db, package, files, file_ids, &mut sink)
+    || report_effect_diagnostics(db, package, files, file_ids, &mut sink)
+    || report_extern_diagnostics(db, package, files, file_ids, origin_dir, &mut sink)
+    || report_unhandled_test_effects(db, package, files, file_ids, filter)
   {
     return ExitCode::FAILURE;
   }
@@ -1201,8 +1584,10 @@ fn run_tests(
       js_rel.to_string_lossy().replace('\\', "/")
     );
   }
+  let filter_js = filter.map_or_else(|| "null".to_owned(), json_string);
   let runner = format!(
-    "const modules = [\n{imports}];\n\
+    "const filter = {filter_js};\n\
+     const modules = [\n{imports}];\n\
      let passed = 0;\n\
      let failed = 0;\n\
      for (const mod of modules) {{\n\
@@ -1211,6 +1596,9 @@ fn run_tests(
            continue;\n\
          }}\n\
          const testName = name.slice('$test_'.length);\n\
+         if (filter !== null && !testName.includes(filter)) {{\n\
+           continue;\n\
+         }}\n\
          try {{\n\
            await fn();\n\
            console.log(`ok ${{testName}}`);\n\
@@ -1247,6 +1635,185 @@ fn run_tests(
       eprintln!("error: cannot run node: {error}");
       ExitCode::from(2)
     },
+  }
+}
+
+/// Assembles the package `verify` checks: `src/` of a directory, or a
+/// single file plus the relative modules it imports. `None` (after an
+/// `error:` line on stderr) is exit 2 at the caller.
+#[allow(
+  clippy::type_complexity,
+  reason = "the assembled package: db handle, package, disk files and their ids"
+)]
+fn verify_package_inputs(
+  path: &Path,
+) -> Option<(
+  togi_db::Database,
+  togi_db::Package,
+  Vec<DiskFile>,
+  Vec<togi_db::SourceFile>,
+)> {
+  if path.is_dir() {
+    let src = path.join("src");
+    if !src.is_dir() {
+      eprintln!("error: {} has no src/ directory to verify", path.display());
+      return None;
+    }
+    let files = match collect_disk_files(&src) {
+      Ok(files) => files,
+      Err((path, error)) => {
+        eprintln!("error: cannot read {}: {error}", path.display());
+        return None;
+      },
+    };
+    if files.is_empty() {
+      eprintln!("error: no .tg/.tgx files under {}", src.display());
+      return None;
+    }
+    let db = togi_db::Database::default();
+    let file_ids: Vec<togi_db::SourceFile> = files
+      .iter()
+      .map(|file| togi_db::SourceFile::new(&db, file.rel.clone(), file.text.clone(), file.kind))
+      .collect();
+    let package = togi_db::Package::new(&db, String::new(), file_ids.clone());
+    Some((db, package, files, file_ids))
+  } else {
+    let Some(file_kind) = path
+      .extension()
+      .and_then(|ext| ext.to_str())
+      .and_then(FileKind::from_extension)
+    else {
+      eprintln!("error: {} is not a .tg or .tgx file", path.display());
+      return None;
+    };
+    let source = match fs::read_to_string(path) {
+      Ok(source) => source,
+      Err(error) => {
+        eprintln!("error: cannot read {}: {error}", path.display());
+        return None;
+      },
+    };
+    let entry_abs = absolute_normalized(path);
+    let entry_dir = entry_abs
+      .parent()
+      .map_or_else(|| PathBuf::from("/"), Path::to_path_buf);
+    let entry_rel = path
+      .file_name()
+      .and_then(|name| name.to_str())
+      .unwrap_or("main.tg")
+      .to_owned();
+    let db = togi_db::Database::default();
+    let (disk_files, file_ids) =
+      match discover_single_package(&db, &entry_rel, &entry_abs, &entry_dir, source, file_kind) {
+        Ok(found) => found,
+        Err(code) => {
+          let _ = code;
+          return None;
+        },
+      };
+    let mut order: Vec<usize> = (0 .. disk_files.len()).collect();
+    order.sort_by(|a, b| disk_files[*a].rel.cmp(&disk_files[*b].rel).then(a.cmp(b)));
+    let sorted_files: Vec<DiskFile> = order
+      .iter()
+      .map(|i| DiskFile {
+        rel: disk_files[*i].rel.clone(),
+        text: disk_files[*i].text.clone(),
+        kind: disk_files[*i].kind,
+      })
+      .collect();
+    let sorted_ids: Vec<togi_db::SourceFile> = order.iter().map(|i| file_ids[*i]).collect();
+    let package = togi_db::Package::new(&db, String::new(), sorted_ids.clone());
+    Some((db, package, sorted_files, sorted_ids))
+  }
+}
+
+fn render_receipt_json(receipt: &togi_verify::VerificationReceipt) -> String {
+  let mut obligations = String::from("[");
+  for (index, obligation) in receipt.obligations.iter().enumerate() {
+    if index > 0 {
+      obligations.push(',');
+    }
+    let name = obligation
+      .name
+      .as_ref()
+      .map_or_else(|| "null".to_owned(), |name| json_string(name));
+    let _ = write!(
+      obligations,
+      "{{\"file\":{},\"function\":{},\"kind\":{},\"name\":{name},\"status\":{}}}",
+      json_string(&obligation.file),
+      json_string(&obligation.function),
+      json_string(&obligation.kind),
+      json_string(&obligation.status),
+    );
+  }
+  obligations.push(']');
+  let mut diagnostics = String::from("[");
+  for (index, diagnostic) in receipt.diagnostics.iter().enumerate() {
+    if index > 0 {
+      diagnostics.push(',');
+    }
+    let _ = write!(
+      diagnostics,
+      "{{\"file\":{},\"code\":{},\"severity\":{},\"message\":{},\"range\":{{\"start\":{},\"end\":{}}}}}",
+      json_string(&diagnostic.file),
+      json_string(&diagnostic.code),
+      json_string(&diagnostic.severity),
+      json_string(&diagnostic.message),
+      diagnostic.start,
+      diagnostic.end,
+    );
+  }
+  diagnostics.push(']');
+  format!(
+    "{{\"obligations\":{obligations},\"summary\":{{\"obligations\":{},\"runtime_guarded\":{},\"errors\":{},\"diagnostics\":{}}},\"diagnostics\":{diagnostics}}}",
+    receipt.obligation_count(),
+    receipt.runtime_guarded,
+    receipt.errors,
+    receipt.diagnostic_count(),
+  )
+}
+
+fn verify_command(path: &Path, only: Option<&str>, json: bool) -> ExitCode {
+  let Some((db, package, _files, _file_ids)) = verify_package_inputs(path) else {
+    return ExitCode::from(2);
+  };
+  let receipt = togi_verify::verify_package(&db, package, only);
+  if json {
+    println!("{}", render_receipt_json(&receipt));
+  } else {
+    println!("verification receipt");
+    println!(
+      "  contract obligations: {} ({} runtime-guarded, {} errors)",
+      receipt.obligation_count(),
+      receipt.runtime_guarded,
+      receipt.errors,
+    );
+    println!(
+      "  verified: {} runtime-guarded contract(s)",
+      receipt.runtime_guarded
+    );
+    println!("  diagnostics: {}", receipt.diagnostic_count());
+    for obligation in &receipt.obligations {
+      let name = obligation
+        .name
+        .as_ref()
+        .map_or_else(String::new, |name| format!(" ({name})"));
+      println!(
+        "  {}: {} {}{} [{}]",
+        obligation.file, obligation.function, obligation.kind, name, obligation.status,
+      );
+    }
+    for diagnostic in &receipt.diagnostics {
+      println!(
+        "  {} {}: {} ({})",
+        diagnostic.severity, diagnostic.file, diagnostic.message, diagnostic.code,
+      );
+    }
+  }
+  if receipt.diagnostics.is_empty() && receipt.errors == 0 {
+    ExitCode::SUCCESS
+  } else {
+    ExitCode::FAILURE
   }
 }
 

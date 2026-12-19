@@ -1866,6 +1866,7 @@ dependencies = [
  "togi_hir",
  "togi_syntax",
  "togi_types",
+ "togi_verify",
 ]
 
 [[package]]
@@ -1960,7 +1961,9 @@ dependencies = [
 name = "togi_verify"
 version = "0.1.0"
 dependencies = [
+ "togi_db",
  "togi_hir",
+ "togi_syntax",
  "togi_types",
 ]
 

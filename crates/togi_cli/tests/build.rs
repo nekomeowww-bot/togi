@@ -784,3 +784,47 @@ fn build_boundary_soundness_dts_and_runtime() {
     String::from_utf8_lossy(&output.stderr)
   );
 }
+
+#[test]
+fn build_json_reports_diagnostics_and_clean_builds() {
+  let dir = root("json");
+  write(&dir, "main.tg", "console.log(nope)\n");
+
+  let output = Command::new(bin())
+    .arg("build")
+    .arg(dir.join("main.tg"))
+    .arg("--json")
+    .output()
+    .unwrap();
+  let status = output.status.code().unwrap_or(-1);
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+  assert_eq!(status, 1, "failing --json build must exit 1: {stderr}");
+  assert!(
+    stdout.contains("\"code\":\"togi/unresolved-name\""),
+    "--json build must print the diagnostic on stdout: {stdout}"
+  );
+  assert!(
+    !dir.join("main.js").exists(),
+    "a failing build must write nothing"
+  );
+
+  write(&dir, "main.tg", "console.log(42)\n");
+  let output = Command::new(bin())
+    .arg("build")
+    .arg(dir.join("main.tg"))
+    .arg("--json")
+    .output()
+    .unwrap();
+  assert_eq!(
+    output.status.code(),
+    Some(0),
+    "clean --json build must pass"
+  );
+  assert_eq!(
+    String::from_utf8_lossy(&output.stdout).trim(),
+    "[]",
+    "clean --json build prints an empty array"
+  );
+  assert!(dir.join("main.js").exists(), "clean build still emits");
+}

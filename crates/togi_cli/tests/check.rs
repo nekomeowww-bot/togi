@@ -29,7 +29,7 @@ fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
   let mut command = Command::new(bin());
   command.arg("check");
   for arg in args {
-    if *arg == "--types" {
+    if *arg == "--types" || *arg == "--json" {
       command.arg(arg);
     } else {
       command.arg(dir.join(arg));
@@ -523,5 +523,47 @@ fn check_extern_return_and_assignment_boundaries() {
   assert_eq!(
     status, 0,
     "Unknown boundaries and JSON.parse must not false-positive: {stderr}"
+  );
+}
+
+#[test]
+fn check_json_clean_file_prints_empty_array() {
+  let dir = root("json-clean");
+  write(
+    &dir,
+    "main.tg",
+    "fn add(a: Int, b: Int) -> Int = a + b\n\nconsole.log(add(20, 22))\n",
+  );
+  let (status, stdout, stderr) = run(&dir, &["main.tg", "--json"]);
+  assert_eq!(status, 0, "clean --json check must pass: {stderr}");
+  assert_eq!(stdout.trim(), "[]", "--json stdout must be an empty array");
+  assert!(stderr.is_empty(), "no diagnostics on stderr: {stderr}");
+}
+
+#[test]
+fn check_json_error_file_prints_diagnostic_objects() {
+  let dir = root("json-err");
+  write(&dir, "main.tg", "console.log(nope)\n");
+  let (status, stdout, stderr) = run(&dir, &["main.tg", "--json"]);
+  assert_eq!(status, 1, "--json check with an error must exit 1");
+  assert!(
+    stdout.contains("\"code\":\"togi/unresolved-name\""),
+    "stdout must carry the diagnostic code: {stdout}"
+  );
+  assert!(
+    stdout.contains("\"severity\":\"error\""),
+    "stdout must carry the severity: {stdout}"
+  );
+  assert!(
+    stdout.contains("\"file\":\"main.tg\"")
+      && stdout.contains("\"line\":1")
+      && stdout.contains("\"column\":")
+      && stdout.contains("\"range\":{\"start\":")
+      && stdout.contains("\"message\":\""),
+    "stdout must carry the sumu lint --json shape: {stdout}"
+  );
+  assert!(
+    !stderr.contains("nope"),
+    "diagnostics must not also print to stderr: {stderr}"
   );
 }

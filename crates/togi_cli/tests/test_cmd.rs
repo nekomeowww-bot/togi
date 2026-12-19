@@ -294,6 +294,66 @@ fn test_resolves_relative_js_ffi_imports() {
   assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
 }
 
+#[test]
+fn test_filter_runs_only_matching_tests() {
+  if !has_node() {
+    eprintln!("skipping togi test --filter execution test: no node on PATH");
+    return;
+  }
+  let dir = root("filter");
+  write(&dir, "main.tg", PASSING);
+
+  let (status, stdout, stderr) = run_togi(&dir, &[
+    "test",
+    dir.join("main.tg").to_str().unwrap(),
+    "--filter",
+    "EncodeDecode",
+  ]);
+  assert_eq!(
+    status, 0,
+    "filtered passing test must exit 0, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok userEncodeDecodeRoundTrips"), "{stdout}");
+  assert!(
+    !stdout.contains("userIdRoundTrips"),
+    "non-matching test must not run:\n{stdout}"
+  );
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+
+  let (status, stdout, stderr) = run_togi(&dir, &[
+    "test",
+    dir.join("main.tg").to_str().unwrap(),
+    "--filter",
+    "nomatch",
+  ]);
+  assert_eq!(status, 0, "no-match filter must exit 0: {stdout}\n{stderr}");
+  assert!(stdout.contains("0 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_resolves_parent_directory_imports() {
+  if !has_node() {
+    eprintln!("skipping test parent-import test: no node on PATH");
+    return;
+  }
+  let dir = root("parent");
+  write(
+    &dir,
+    "sub/main.tg",
+    "import { value } from '../lib.tg'\n\n\
+     #[test]\nfn parentWorks() {\n  inspect(value(), '42')\n}\n",
+  );
+  write(&dir, "lib.tg", "export fn value() -> Int = 42\n");
+
+  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("sub/main.tg"));
+  assert_eq!(
+    status, 0,
+    "togi test must resolve parent-directory imports, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok parentWorks"), "{stdout}");
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead
 /// of failing on a checkout without it).

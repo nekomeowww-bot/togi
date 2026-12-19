@@ -14,5 +14,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+togi_db.workspace = true
 togi_hir.workspace = true
+togi_syntax.workspace = true
 togi_types.workspace = true

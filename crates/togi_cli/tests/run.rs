@@ -205,6 +205,50 @@ fn run_resolves_relative_js_ffi_imports() {
   assert_eq!(stdout, "42\nsub\n", "stdout must be the program output");
 }
 
+#[test]
+fn run_resolves_parent_directory_imports() {
+  if !has_node() {
+    eprintln!("skipping run parent-import test: no node on PATH");
+    return;
+  }
+  let dir = root("parent");
+  write(
+    &dir,
+    "sub/main.tg",
+    "import { value } from '../lib.tg'\n\nconsole.log(value())\n",
+  );
+  write(&dir, "lib.tg", "export fn value() -> Int = 42\n");
+
+  let (status, stdout, stderr) = run_togi(&dir, &dir.join("sub/main.tg"), &[]);
+  assert_eq!(
+    status, 0,
+    "run must resolve parent-directory imports: {stdout}\n{stderr}"
+  );
+  assert_eq!(stdout.trim(), "42", "stdout must be the program output");
+}
+
+#[test]
+fn run_resolves_parent_directory_js_ffi_imports() {
+  if !has_node() {
+    eprintln!("skipping run parent-ffi test: no node on PATH");
+    return;
+  }
+  let dir = root("parent-ffi");
+  write(
+    &dir,
+    "sub/main.tg",
+    "import { answer } from '../ffi.js'\n\nconsole.log(answer())\n",
+  );
+  write(&dir, "ffi.js", "export function answer() { return 42 }\n");
+
+  let (status, stdout, stderr) = run_togi(&dir, &dir.join("sub/main.tg"), &[]);
+  assert_eq!(
+    status, 0,
+    "run must resolve parent-directory JS imports: {stdout}\n{stderr}"
+  );
+  assert_eq!(stdout.trim(), "42", "stdout must be the program output");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead of
 /// failing on a checkout without it).

@@ -25,6 +25,7 @@ togi_dts = { path = "../togi_dts" }
 togi_hir.workspace = true
 togi_syntax.workspace = true
 togi_types.workspace = true
+togi_verify = { path = "../togi_verify" }
 
 [dev-dependencies]
 insta.workspace = true
