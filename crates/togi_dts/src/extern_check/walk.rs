@@ -85,11 +85,7 @@ impl ModuleChecker<'_> {
         self.closure_depth -= 1;
       },
       Expr::Handle { expr, clauses } => self.walk_handle(index, expr, &clauses, found, depth),
-      Expr::Jsx {
-        tag,
-        attributes,
-        children,
-      } => self.walk_jsx(index, &tag, &attributes, &children, found, depth),
+      Expr::Jsx { .. } => self.walk_jsx(index, id, spine_covered, found, depth),
       Expr::Block { statements, tail } => {
         self.walk_block(index, &statements, tail, found, depth + 1);
       },
@@ -224,19 +220,32 @@ impl ModuleChecker<'_> {
   fn walk_jsx(
     &mut self,
     index: usize,
-    tag: &JsxTag,
-    attributes: &[togi_hir::JsxAttribute],
-    children: &[ExprId],
+    id: ExprId,
+    covered: bool,
     found: &mut Vec<Interaction>,
     depth: usize,
   ) {
-    if let JsxTag::Component(tag_expr) = tag {
-      self.walk_expr(index, *tag_expr, false, found, depth + 1);
+    let Some(Expr::Jsx {
+      tag,
+      attributes,
+      children,
+    }) = self.contexts[index].body.exprs.get(id.index()).cloned()
+    else {
+      return;
+    };
+    if !covered && self.is_shadow_jsx(index, id, &tag) {
+      found.push(Interaction {
+        ctx: index,
+        kind: InteractionKind::Jsx(id),
+      });
     }
-    for attribute in attributes {
+    if let JsxTag::Component(tag_expr) = tag {
+      self.walk_expr(index, tag_expr, false, found, depth + 1);
+    }
+    for attribute in &attributes {
       self.walk_expr(index, attribute.value(), false, found, depth + 1);
     }
-    for child in children {
+    for child in &children {
       self.walk_expr(index, *child, false, found, depth + 1);
     }
   }

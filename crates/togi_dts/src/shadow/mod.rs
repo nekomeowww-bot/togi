@@ -16,6 +16,7 @@ use tsrs_ast::Node;
 use tsrs_compiler::{Context, ProgramOptions, new_compiler_host, new_program};
 use tsrs_core::{
   CompilerOptions,
+  JsxEmit,
   ModuleKind,
   ModuleResolutionKind,
   P,
@@ -158,39 +159,7 @@ pub fn check_shadow_ts(req: &ShadowCheckRequest<'_>) -> ShadowCheckResult {
     .as_ref()
     .and_then(|config| config.lib.clone())
     .unwrap_or_else(|| vec!["es2022".to_owned(), "dom".to_owned()]);
-  let paths = tsconfig.as_ref().and_then(|config| {
-    config.paths.as_ref().map(|entries| {
-      let mut map: OrderedMap<String, Option<Vec<String>>> = OrderedMap::default();
-      for (pattern, substitutions) in entries {
-        map.insert(pattern.clone(), Some(substitutions.clone()));
-      }
-      Arc::new(map)
-    })
-  });
-  let options = CompilerOptions {
-    strict: Tristate::True,
-    strict_null_checks: Tristate::True,
-    no_implicit_any: Tristate::True,
-    strict_function_types: Tristate::True,
-    no_implicit_this: Tristate::True,
-    no_emit: Tristate::True,
-    skip_lib_check: Tristate::True,
-    target: ScriptTarget::ES2022,
-    module: ModuleKind::ES_NEXT,
-    module_resolution: ModuleResolutionKind::BUNDLER,
-    lib: Some(lib),
-    types,
-    type_roots,
-    base_url: tsconfig
-      .as_ref()
-      .and_then(|config| config.base_url.clone())
-      .unwrap_or_default(),
-    paths,
-    paths_base_path: tsconfig
-      .as_ref()
-      .map_or_else(String::new, |config| config.paths_base_path.clone()),
-    ..CompilerOptions::default()
-  };
+  let options = shadow_options(tsconfig.as_ref(), lib, types, type_roots);
   let parsed = new_parsed_command_line(
     P::new(options),
     vec![shadow_path.clone()],
@@ -255,6 +224,71 @@ fn failed(message: &str) -> ShadowCheckResult {
       column: 1,
     }],
     probe_types: Vec::new(),
+  }
+}
+
+/// The shadow program's compiler options: strict, bundler
+/// resolution against the real project, honoring the tsconfig
+/// `lib`/`types`/`paths`/`jsx` subset.
+fn shadow_options(
+  tsconfig: Option<&TsconfigOptions>,
+  lib: Vec<String>,
+  types: Option<Vec<String>>,
+  type_roots: Option<Vec<String>>,
+) -> CompilerOptions {
+  let paths = tsconfig.and_then(|config| {
+    config.paths.as_ref().map(|entries| {
+      let mut map: OrderedMap<String, Option<Vec<String>>> = OrderedMap::default();
+      for (pattern, substitutions) in entries {
+        map.insert(pattern.clone(), Some(substitutions.clone()));
+      }
+      Arc::new(map)
+    })
+  });
+  let (jsx, jsx_import_source) = shadow_jsx(tsconfig);
+  CompilerOptions {
+    strict: Tristate::True,
+    strict_null_checks: Tristate::True,
+    no_implicit_any: Tristate::True,
+    strict_function_types: Tristate::True,
+    no_implicit_this: Tristate::True,
+    no_emit: Tristate::True,
+    skip_lib_check: Tristate::True,
+    target: ScriptTarget::ES2022,
+    module: ModuleKind::ES_NEXT,
+    module_resolution: ModuleResolutionKind::BUNDLER,
+    lib: Some(lib),
+    types,
+    type_roots,
+    base_url: tsconfig
+      .and_then(|config| config.base_url.clone())
+      .unwrap_or_default(),
+    paths,
+    paths_base_path: tsconfig.map_or_else(String::new, |config| config.paths_base_path.clone()),
+    jsx,
+    jsx_import_source,
+    ..CompilerOptions::default()
+  }
+}
+
+/// The `jsx`/`jsxImportSource` pair for the shadow program: the
+/// project's tsconfig wins (`preserve`/`react-native` kept as-is;
+/// classic `react` is checked as `react-jsx` because the shadow file
+/// has no in-scope `React` factory, while prop checking is the
+/// same); with no setting, automatic runtime from `react`.
+fn shadow_jsx(config: Option<&TsconfigOptions>) -> (JsxEmit, String) {
+  let Some(config) = config else {
+    return (JsxEmit::REACT_JSX, "react".to_owned());
+  };
+  let source = config
+    .jsx_import_source
+    .clone()
+    .unwrap_or_else(|| "react".to_owned());
+  match config.jsx.as_deref() {
+    Some("preserve") => (JsxEmit::PRESERVE, String::new()),
+    Some("react-native") => (JsxEmit::REACT_NATIVE, String::new()),
+    Some("react-jsxdev") => (JsxEmit::REACT_JSX_DEV, source),
+    _ => (JsxEmit::REACT_JSX, source),
   }
 }
 

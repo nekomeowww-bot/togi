@@ -37,6 +37,9 @@ mod siblings;
 mod ts_type;
 mod walk;
 
+#[cfg(test)]
+mod tests;
+
 /// The shadow diagnostic code every extern type error carries.
 pub const EXTERN_TYPE_ERROR_CODE: &str = "togi/extern-type-error";
 
@@ -95,6 +98,12 @@ enum InteractionKind {
     value: ExprId,
     ty: Type,
   },
+  /// A JSX element whose tag needs shadow checking: an intrinsic
+  /// element (checked against `JSX.IntrinsicElements`) or a
+  /// component with an extern/imported type (checked against its
+  /// props type). Local togi components are already checked by
+  /// `togi_types` and never become interactions on their own.
+  Jsx(ExprId),
 }
 
 struct Interaction {

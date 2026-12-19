@@ -14,6 +14,8 @@ pub(super) struct TsconfigOptions {
   pub(super) base_url: Option<String>,
   pub(super) paths: Option<Vec<(String, Vec<String>)>>,
   pub(super) paths_base_path: String,
+  pub(super) jsx: Option<String>,
+  pub(super) jsx_import_source: Option<String>,
 }
 
 /// Finds the nearest `tsconfig.json` at or above `start` (a
@@ -86,6 +88,12 @@ pub(super) fn parse_tsconfig_text(text: &str, config_dir: &Path) -> Option<Tscon
     base_url,
     paths,
     paths_base_path,
+    jsx: object_get(options, "jsx")
+      .and_then(JsonValue::as_str)
+      .map(ToOwned::to_owned),
+    jsx_import_source: object_get(options, "jsxImportSource")
+      .and_then(JsonValue::as_str)
+      .map(ToOwned::to_owned),
   })
 }
 

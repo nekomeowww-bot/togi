@@ -78,8 +78,18 @@ pub(super) fn map_diagnostics(
     if matches!(diagnostic.code, 2307 | 7016) {
       continue;
     }
+    // No JSX type definitions installed at all: tsrs cannot check
+    // JSX props, and every JSX diagnostic is about the missing
+    // namespace/runtime rather than the element itself.
+    if matches!(diagnostic.code, 7026)
+      || (diagnostic.code == 2503 && diagnostic.message.contains("JSX"))
+      || (diagnostic.code == 2875 && diagnostic.message.contains("jsx-runtime"))
+    {
+      continue;
+    }
     if matches!(diagnostic.code, 2304 | 2580 | 2591)
-      && quoted_name(&diagnostic.message).is_some_and(|name| togi_hir::JS_GLOBALS.contains(&name))
+      && quoted_name(&diagnostic.message)
+        .is_some_and(|name| togi_hir::JS_GLOBALS.contains(&name) || matches!(name, "JSX" | "React"))
     {
       continue;
     }

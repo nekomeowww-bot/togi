@@ -51,6 +51,13 @@ impl ModuleChecker<'_> {
         builder.emit_boundary(*value, ty, index);
         true
       },
+      InteractionKind::Jsx(id) => {
+        let ok = builder.emit_expr(*id);
+        if ok {
+          builder.emit_jsx_attr_probes(*id);
+        }
+        ok
+      },
     };
     if !ok {
       return (String::new(), Vec::new());

@@ -1,9 +1,21 @@
-use togi_hir::{CallArg, ConstructorKind, Expr, ExprId, RecordField, ResolvedExpr};
+use std::fmt::Write as _;
+
+use togi_hir::{
+  CallArg,
+  ConstructorKind,
+  Expr,
+  ExprId,
+  JsxAttribute,
+  JsxTag,
+  RecordField,
+  ResolvedExpr,
+};
 use togi_syntax::TextRange;
 use togi_types::Type;
 
 use super::{
   Builder,
+  packages::is_concrete,
   paths::{escape_template, is_ident, key_text, quote_string},
 };
 
@@ -81,6 +93,14 @@ impl Builder<'_> {
       },
       Expr::Pipe { left, right } => self.emit_pipe(*left, *right),
       Expr::Closure { params, body, .. } => self.emit_closure(params, *body),
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        let shadow = self.checker.is_shadow_jsx(self.ctx_index, id, tag);
+        shadow && self.emit_jsx(id, tag, attributes, children)
+      },
       _ => false,
     };
     if ok {
@@ -272,4 +292,213 @@ impl Builder<'_> {
     self.text.push('`');
     true
   }
+
+  /// Emits a real JSX element so tsrs checks intrinsic props
+  /// (`JSX.IntrinsicElements`) and extern component props. Attribute
+  /// spans map the whole `key={value}` segment to the value's togi
+  /// range (the HIR keeps no separate key range), which is the
+  /// smallest recorded span overlapping either a wrong-value or an
+  /// unknown-attribute diagnostic.
+  fn emit_jsx(
+    &mut self,
+    id: ExprId,
+    tag: &JsxTag,
+    attributes: &[JsxAttribute],
+    children: &[ExprId],
+  ) -> bool {
+    let tag_start = self.text.len();
+    let closing = match tag {
+      JsxTag::Intrinsic(name) => {
+        if !valid_jsx_tag(name) {
+          return false;
+        }
+        self.text.push('<');
+        self.text.push_str(name);
+        name.clone()
+      },
+      JsxTag::Component(tag_expr) => {
+        self.text.push('<');
+        let cp = self.checkpoint();
+        if !self.emit_expr(*tag_expr) {
+          self.rollback(cp);
+          return false;
+        }
+        self.record(tag_start, self.ctx.range(*tag_expr));
+        self.text[cp.0 ..].to_owned()
+      },
+      JsxTag::Fragment => return false,
+    };
+    if matches!(tag, JsxTag::Intrinsic(_)) {
+      // No separate tag range exists for intrinsics; the whole
+      // element range (recorded by `emit_expr_inner`) covers it.
+      self.record(tag_start, self.ctx.range(id));
+    }
+    for attribute in attributes {
+      match attribute {
+        JsxAttribute::Field { key, value } => {
+          if !valid_jsx_attr(key) {
+            return false;
+          }
+          let attr_start = self.text.len();
+          self.text.push(' ');
+          self.text.push_str(key);
+          self.text.push_str("={");
+          self.emit_jsx_attr_value(*value);
+          self.text.push('}');
+          self.record(attr_start, self.ctx.range(*value));
+        },
+        JsxAttribute::Spread(value) => {
+          self.text.push_str(" {...");
+          self.emit_arg(*value);
+          self.text.push('}');
+        },
+      }
+    }
+    if children.is_empty() {
+      self.text.push_str(" />");
+      return true;
+    }
+    self.text.push('>');
+    for child in children {
+      if !self.emit_jsx_child(*child) {
+        return false;
+      }
+    }
+    self.text.push_str("</");
+    self.text.push_str(&closing);
+    self.text.push('>');
+    true
+  }
+
+  fn emit_jsx_child(&mut self, id: ExprId) -> bool {
+    let Some(expr) = self.ctx.body.exprs.get(id.index()).cloned() else {
+      return false;
+    };
+    match &expr {
+      Expr::Jsx {
+        tag: JsxTag::Fragment,
+        children,
+        ..
+      } => {
+        for child in children {
+          if !self.emit_jsx_child(*child) {
+            return false;
+          }
+        }
+        true
+      },
+      Expr::Jsx { tag, .. } if self.checker.is_shadow_jsx(self.ctx_index, id, tag) =>
+        self.emit_expr(id),
+      // A local togi component (or any non-shadow JSX) as a child:
+      // emit a permissive placeholder so tsrs never has to resolve a
+      // togi-only component type; props are checked by `togi_types`.
+      Expr::Jsx { .. } => {
+        let start = self.text.len();
+        self.text.push_str("{(undefined as any)}");
+        self.record(start, self.ctx.range(id));
+        true
+      },
+      _ => {
+        self.text.push('{');
+        self.emit_arg(id);
+        self.text.push('}');
+        true
+      },
+    }
+  }
+
+  /// Emits one attribute value. Array/tuple literals whose element
+  /// types are all concrete get an explicit tuple assertion: tsrs
+  /// does not contextually type JSX attribute array literals as
+  /// tuples (`[1, 2, 3]` against `[number, number, number]` fails),
+  /// while the assertion keeps wrong-type and wrong-arity checks.
+  fn emit_jsx_attr_value(&mut self, id: ExprId) {
+    let elems =
+      if let Some(Expr::Array(elems) | Expr::Tuple(elems)) = self.ctx.body.exprs.get(id.index()) {
+        elems.clone()
+      } else {
+        self.emit_arg(id);
+        return;
+      };
+    let elem_types: Option<Vec<String>> = (!elems.is_empty()
+      && elems
+        .iter()
+        .all(|elem| self.ctx.expr_type(*elem).is_some_and(|ty| is_concrete(&ty))))
+    .then(|| {
+      elems
+        .iter()
+        .map(|elem| {
+          self.checker.ts_type(
+            &self.ctx.expr_type(*elem).expect("checked above"),
+            &[],
+            false,
+          )
+        })
+        .collect()
+    });
+    let Some(elem_types) = elem_types else {
+      self.emit_arg(id);
+      return;
+    };
+    let start = self.text.len();
+    self.text.push('[');
+    for (index, elem) in elems.iter().enumerate() {
+      if index > 0 {
+        self.text.push_str(", ");
+      }
+      self.emit_arg(*elem);
+    }
+    let _ = write!(self.text, "] as [{}]", elem_types.join(", "));
+    self.record(start, self.ctx.range(id));
+  }
+
+  /// Emits a single-attribute copy of an intrinsic element per
+  /// field attribute, after the full element: tsrs reports only
+  /// the first faulty attribute of an element, so a wrong-typed
+  /// attribute would hide an unknown one (and vice versa).
+  /// Duplicate findings are de-duplicated during diagnostic
+  /// mapping. Intrinsic-only: a component probe missing a required
+  /// prop would be a spurious error.
+  pub(super) fn emit_jsx_attr_probes(&mut self, id: ExprId) {
+    let Some(Expr::Jsx {
+      tag: tag @ JsxTag::Intrinsic(_),
+      attributes,
+      ..
+    }) = self.ctx.body.exprs.get(id.index()).cloned()
+    else {
+      return;
+    };
+    let fields: Vec<JsxAttribute> = attributes
+      .iter()
+      .filter(|attr| matches!(attr, JsxAttribute::Field { .. }))
+      .cloned()
+      .collect();
+    if fields.len() < 2 {
+      return;
+    }
+    for field in &fields {
+      self.text.push_str(";\n");
+      let _ = self.emit_jsx(id, &tag, std::slice::from_ref(field), &[]);
+    }
+  }
+}
+
+fn valid_jsx_tag(name: &str) -> bool {
+  let mut chars = name.chars();
+  chars
+    .next()
+    .is_some_and(|first| first.is_ascii_alphabetic())
+    && name
+      .chars()
+      .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':'))
+}
+
+fn valid_jsx_attr(name: &str) -> bool {
+  let mut chars = name.chars();
+  chars
+    .next()
+    .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+    && name
+      .chars()
+      .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
 }

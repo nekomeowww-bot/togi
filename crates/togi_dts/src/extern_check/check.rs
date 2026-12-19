@@ -7,6 +7,7 @@ use togi_syntax::TextRange;
 
 use super::{
   BodyCtx,
+  InteractionKind,
   ModuleChecker,
   map::{map_diagnostics, togi_fn_params},
   paths::{absolutize, nearest_node_modules_root},
@@ -99,9 +100,22 @@ impl<'a> ModuleChecker<'a> {
       .iter()
       .map(|(name, text)| (name.as_str(), text.as_str()))
       .collect();
+    let has_jsx = self
+      .interactions
+      .iter()
+      .any(|interaction| matches!(interaction.kind, InteractionKind::Jsx(_)));
+    let virtual_file_name = if has_jsx
+      || Path::new(&self.file_path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tgx"))
+    {
+      "__togi_shadow__.tsx"
+    } else {
+      "__togi_shadow__.ts"
+    };
     let result = check_shadow_ts(&ShadowCheckRequest {
       project_root: &self.effective_root,
-      virtual_file_name: "__togi_shadow__.ts",
+      virtual_file_name,
       source: &shadow,
       probes: &[],
       sibling_files: &sibling_refs,

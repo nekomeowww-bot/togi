@@ -1,4 +1,4 @@
-use togi_hir::{CallArg, Expr, ExprId};
+use togi_hir::{CallArg, Expr, ExprId, JsxTag};
 use togi_types::Type;
 
 use super::{
@@ -127,6 +127,45 @@ impl ModuleChecker<'_> {
       }
     }
     false
+  }
+
+  /// Whether the JSX element `id` must be shadow-checked: every
+  /// intrinsic element, and a component whose tag expression has an
+  /// extern type (or is rooted at an imported/extern-bound name).
+  /// Local togi components return `false` (props already checked).
+  pub(super) fn is_shadow_jsx(&self, index: usize, id: ExprId, tag: &JsxTag) -> bool {
+    match tag {
+      JsxTag::Intrinsic(name) => !name.is_empty(),
+      JsxTag::Component(tag_expr) => self.is_extern_tag(index, *tag_expr, id),
+      JsxTag::Fragment => false,
+    }
+  }
+
+  fn is_extern_tag(&self, index: usize, tag_expr: ExprId, use_id: ExprId) -> bool {
+    let ctx = &self.contexts[index];
+    if ctx.resolved.contains_key(&tag_expr) {
+      return false;
+    }
+    if ctx.expr_type(tag_expr).is_some_and(|ty| ty.is_extern()) {
+      return true;
+    }
+    let mut root = tag_expr;
+    while let Some(Expr::Member { object, .. } | Expr::Index { object, .. }) =
+      ctx.body.exprs.get(root.index())
+    {
+      root = *object;
+    }
+    if ctx.expr_type(root).is_some_and(|ty| ty.is_extern()) {
+      return true;
+    }
+    let name = match ctx.body.exprs.get(root.index()) {
+      Some(Expr::Name(name)) => Some(name.as_str()),
+      Some(Expr::Path(segments)) if segments.len() == 1 => Some(segments[0].as_str()),
+      _ => None,
+    };
+    name.is_some_and(|name| {
+      self.imported_locals.contains(name) || name_extern_init(self, index, root, use_id)
+    })
   }
 
   /// Whether `id` is an extern interaction root: a call/`new` on an

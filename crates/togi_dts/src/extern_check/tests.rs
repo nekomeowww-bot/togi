@@ -51,6 +51,169 @@ fn promise_then_callback_param_is_contextually_typed() {
   );
 }
 
+/// Runs the shadow check over a `.tgx` file in a temp project root
+/// carrying a minimal mocked JSX type environment: a `@types/react`
+/// with a global `JSX.IntrinsicElements` (`mesh`/`meshStandardMaterial`
+/// a la R3F), `jsx: "preserve"` in tsconfig, and a sibling
+/// `external.d.ts` exporting `ExternalButton`.
+fn check_tgx(source: &str) -> Vec<togi_db::Diagnostic> {
+  check_tgx_in(source, true)
+}
+
+fn check_tgx_plain(source: &str) -> Vec<togi_db::Diagnostic> {
+  check_tgx_in(source, false)
+}
+
+fn check_tgx_in(source: &str, mock_jsx: bool) -> Vec<togi_db::Diagnostic> {
+  static COUNTER: AtomicU32 = AtomicU32::new(0);
+  let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+  let root = std::env::temp_dir().join(format!(
+    "togi-dts-extern-jsx-test-{}-{unique}",
+    std::process::id()
+  ));
+  let _ = std::fs::remove_dir_all(&root);
+  std::fs::create_dir_all(&root).expect("create temp project root");
+  if mock_jsx {
+    let types_dir = root.join("node_modules/@types/react");
+    std::fs::create_dir_all(&types_dir).expect("create @types/react");
+    std::fs::write(
+      types_dir.join("index.d.ts"),
+      "declare global {\n\
+         namespace JSX {\n\
+           interface Element {}\n\
+           interface ElementClass {}\n\
+           type ElementType = string | ((props: any) => Element);\n\
+           interface IntrinsicElements {\n\
+             mesh: { position?: [number, number, number]; children?: any };\n\
+             meshStandardMaterial: { color?: string; children?: any };\n\
+             div: { className?: string; children?: any };\n\
+           }\n\
+           type LibraryManagedAttributes<C, P> = P;\n\
+         }\n\
+       }\n\
+       export {};\n",
+    )
+    .expect("write jsx types");
+    std::fs::write(
+      root.join("tsconfig.json"),
+      "{\"compilerOptions\":{\"jsx\":\"preserve\",\"types\":[\"react\"]}}\n",
+    )
+    .expect("write tsconfig");
+    std::fs::write(
+      root.join("external.d.ts"),
+      "export declare function ExternalButton(props: { label: string }): JSX.Element;\n",
+    )
+    .expect("write external.d.ts");
+  }
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tgx".to_owned(), source.to_owned(), FileKind::Tgx);
+  let package = Package::new(&db, String::new(), vec![file]);
+  let diagnostics = check_module_externs(&db, package, file, &root);
+  let _ = std::fs::remove_dir_all(&root);
+  diagnostics
+}
+
+fn offset_of(source: &str, needle: &str) -> u32 {
+  u32::try_from(source.find(needle).expect("needle in source")).expect("offset fits")
+}
+
+#[test]
+fn jsx_valid_intrinsic_and_extern_component_pass() {
+  let diagnostics = check_tgx("export fn View() -> Jsx = <mesh position={[1, 2, 3]} />\n");
+  assert!(
+    diagnostics.is_empty(),
+    "valid mesh must pass, got {diagnostics:?}"
+  );
+  let diagnostics = check_tgx(
+    "import { ExternalButton } from './external.js'\n\
+     export fn View() -> Jsx = <ExternalButton label=\"ok\" />\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "valid ExternalButton must pass, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn jsx_intrinsic_wrong_prop_type_maps_to_value() {
+  let source = "export fn View() -> Jsx = <mesh position=\"wrong-type\" />\n";
+  let diagnostics = check_tgx(source);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  let diagnostic = &diagnostics[0];
+  assert_eq!(diagnostic.code(), EXTERN_TYPE_ERROR_CODE);
+  assert!(
+    diagnostic.message().contains("TS2322"),
+    "expected TS2322, got {}",
+    diagnostic.message()
+  );
+  assert_eq!(
+    u32::from(diagnostic.range().expect("range").start()),
+    offset_of(source, "\"wrong-type\""),
+    "diagnostic must point at the attribute value: {diagnostic:?}"
+  );
+}
+
+#[test]
+fn jsx_intrinsic_wrong_type_and_unknown_prop_both_report() {
+  let source =
+    "export fn View() -> Jsx = <meshStandardMaterial color={123456} nonExistentProp=\"oops\" />\n";
+  let diagnostics = check_tgx(source);
+  assert!(
+    diagnostics.len() >= 2,
+    "expected diagnostics for both color type and unknown prop, got {diagnostics:?}"
+  );
+  let color = diagnostics
+    .iter()
+    .find(|diagnostic| {
+      u32::from(diagnostic.range().expect("range").start()) == offset_of(source, "123456")
+    })
+    .unwrap_or_else(|| panic!("color diagnostic must map to 123456: {diagnostics:?}"));
+  assert!(
+    color.message().contains("TS2322"),
+    "expected TS2322 for color, got {}",
+    color.message()
+  );
+  let unknown = diagnostics
+    .iter()
+    .find(|diagnostic| diagnostic.message().contains("nonExistentProp"))
+    .unwrap_or_else(|| panic!("unknown-prop diagnostic missing: {diagnostics:?}"));
+  assert_eq!(
+    u32::from(unknown.range().expect("range").start()),
+    offset_of(source, "\"oops\""),
+    "unknown-prop diagnostic must map to the attribute value: {unknown:?}"
+  );
+}
+
+#[test]
+fn jsx_extern_component_wrong_prop_type_maps_to_value() {
+  let source = "import { ExternalButton } from './external.js'\n\
+                export fn View() -> Jsx = <ExternalButton label={42} />\n";
+  let diagnostics = check_tgx(source);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  let diagnostic = &diagnostics[0];
+  assert!(
+    diagnostic.message().contains("TS2322"),
+    "expected TS2322, got {}",
+    diagnostic.message()
+  );
+  assert_eq!(
+    u32::from(diagnostic.range().expect("range").start()),
+    offset_of(source, "42"),
+    "diagnostic must point at the attribute value: {diagnostic:?}"
+  );
+}
+
+#[test]
+fn jsx_without_jsx_types_installed_is_silent() {
+  // No tsconfig, no node_modules: plain tests must not gain spurious
+  // errors from a missing JSX namespace/runtime.
+  let diagnostics = check_tgx_plain("export fn View() -> Jsx = <mesh position=\"wrong-type\" />\n");
+  assert!(
+    diagnostics.is_empty(),
+    "no JSX types installed must stay silent, got {diagnostics:?}"
+  );
+}
+
 #[test]
 fn set_timeout_callback_body_is_checked() {
   let diagnostics = check("setTimeout(() => console.log(1), 100)\n");
