@@ -270,6 +270,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     jsx_used: false,
     jsxs_used: false,
     fragment_used: false,
+    normalize_option_return: false,
     test_mode,
     eq_shapes: BTreeMap::new(),
   };
@@ -290,6 +291,19 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
         let with = togi_hir::function_body_with_source_map(db, file, fn_item.id);
         let needs_evidence =
           row_needs_evidence(&togi_types::fn_effect_row(db, package, file, fn_item.id));
+        // ADR-0015: an exported function returning a top-level
+        // `Option<T>` normalises `null` to `undefined` on return.
+        let saved_normalize = emitter.normalize_option_return;
+        let listed = tree.tree.items.iter().any(|item| {
+          matches!(item, Item::ExportNamed(named)
+          if named.source.is_none()
+            && named.specifiers.iter().any(|s| {
+              s.name == fn_item.name || s.name == fn_item.js_name()
+            }))
+        });
+        emitter.normalize_option_return = (fn_item.is_exported_value(&tree.tree) || listed)
+          && togi_types::fn_return_type(db, package, file, fn_item.id)
+            .is_some_and(|ty| ty.option_inner().is_some());
         let statement = emitter.lower_function(
           fn_item,
           &tree.tree,
@@ -298,6 +312,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
           &tree.source_map,
           needs_evidence,
         );
+        emitter.normalize_option_return = saved_normalize;
         emitter.scopes[0] = saved;
         statements.push(statement);
       },
@@ -617,10 +632,31 @@ fn decl_derives_kind(
   })
 }
 
+/// The JSON-safe encoding of an `Option<T>` payload inside a tagged
+/// `{ some: … }` wrapper (ADR-0015): `()` becomes `null` (its runtime
+/// `undefined` would vanish from JSON), everything else defers to
+/// [`encode_expr`] (which maps a nested `None` to `null` and recurses
+/// for deeper nesting).
+fn encode_tagged_inner(
+  db: &dyn Db,
+  package: Package,
+  ty: &togi_types::Type,
+  expr: &str,
+  current: &str,
+  imports: &mut BTreeMap<String, BTreeSet<String>>,
+) -> String {
+  if matches!(ty.data(), togi_types::TypeData::Unit) {
+    "null".to_owned()
+  } else {
+    encode_expr(db, package, ty, expr, current, imports)
+  }
+}
+
 /// The JS expression encoding a value of type `ty` held in `expr`
 /// (ADR-0009): the identity for primitives and non-derived types,
 /// `Type$encode(...)` for derived nominals, mapped elements for
 /// arrays/tuples/options/results/records.
+#[allow(clippy::too_many_lines, reason = "one arm per encoded type shape")]
 fn encode_expr(
   db: &dyn Db,
   package: Package,
@@ -636,6 +672,22 @@ fn encode_expr(
         expr.to_owned()
       } else {
         format!("{expr}.map((_v) => {inner})")
+      }
+    },
+    togi_types::TypeData::Map(_key, value) => {
+      let inner = encode_expr(db, package, value, "_mv", current, imports);
+      if inner == "_mv" {
+        format!("Object.fromEntries({expr})")
+      } else {
+        format!("Object.fromEntries(Array.from({expr}, ([_mk, _mv]) => [_mk, {inner}]))")
+      }
+    },
+    togi_types::TypeData::Set(elem) => {
+      let inner = encode_expr(db, package, elem, "_v", current, imports);
+      if inner == "_v" {
+        format!("Array.from({expr})")
+      } else {
+        format!("Array.from({expr}, (_v) => {inner})")
       }
     },
     togi_types::TypeData::Tuple(elems) => {
@@ -677,11 +729,26 @@ fn encode_expr(
         .first()
         .cloned()
         .unwrap_or_else(togi_types::Type::unknown);
-      let inner = encode_expr(db, package, &inner_ty, expr, current, imports);
-      if inner == expr {
-        expr.to_owned()
+      if inner_ty.may_be_empty() {
+        // `JSON.stringify` drops the `togi.none:n` marker (ADR-0015),
+        // so a possibly-empty payload uses an explicit tagged shape:
+        // `None -> null`, `Some(v) -> { some: <encoded v> }`. A marker
+        // `n >= 1` shifts down one level to the inner `Option` value.
+        let depth = format!("parseInt(Symbol.keyFor({expr}).slice(10), 10)");
+        let shifted =
+          format!("({depth} === 1 ? undefined : Symbol.for('togi.none:' + ({depth} - 1)))");
+        let some_symbol = encode_tagged_inner(db, package, &inner_ty, &shifted, current, imports);
+        let some_direct = encode_tagged_inner(db, package, &inner_ty, expr, current, imports);
+        format!(
+          "({expr} === undefined ? null : (typeof {expr} === 'symbol' && Symbol.keyFor({expr}) !== undefined && Symbol.keyFor({expr}).startsWith('togi.none:') ? {{ some: {some_symbol} }} : {{ some: {some_direct} }}))"
+        )
       } else {
-        format!("({expr} === undefined ? undefined : {inner})")
+        let inner = encode_expr(db, package, &inner_ty, expr, current, imports);
+        if inner == expr {
+          format!("({expr} === undefined ? null : {expr})")
+        } else {
+          format!("({expr} === undefined ? null : {inner})")
+        }
       }
     },
     togi_types::TypeData::Nominal { decl, args, .. }
@@ -763,7 +830,21 @@ fn decode_expr(
     togi_types::TypeData::Str => check(format!("typeof {expr} === 'string'"), "String"),
     togi_types::TypeData::Bool => check(format!("typeof {expr} === 'boolean'"), "Bool"),
     togi_types::TypeData::BigInt => check(format!("typeof {expr} === 'bigint'"), "BigInt"),
-    togi_types::TypeData::Unit => check(format!("{expr} === undefined"), "()"),
+    togi_types::TypeData::Unit => check(format!("{expr} === undefined || {expr} === null"), "()"),
+    togi_types::TypeData::Map(_key, value) => {
+      let inner = decode_expr(db, package, value, "_v", label, current, imports);
+      format!(
+        "(typeof {expr} !== 'object' || {expr} === null || Array.isArray({expr}) ? {} : ((_ds) => _ds.every((_d) => _d.ok) ? {{ ok: true, value: new Map(Object.entries({expr}).map(([_k, _v], _i) => [_k, _ds[_i].value])) }} : _ds.find((_d) => !_d.ok))(Object.entries({expr}).map(([_k, _v]) => {inner})))",
+        err("Map")
+      )
+    },
+    togi_types::TypeData::Set(elem) => {
+      let inner = decode_expr(db, package, elem, "_v", label, current, imports);
+      format!(
+        "(!Array.isArray({expr}) ? {} : ((_ds) => _ds.every((_d) => _d.ok) ? {{ ok: true, value: new Set(_ds.map((_d) => _d.value)) }} : _ds.find((_d) => !_d.ok))({expr}.map((_v) => {inner})))",
+        err("Set")
+      )
+    },
     togi_types::TypeData::Array(elem) => {
       let inner = decode_expr(db, package, elem, "_v", label, current, imports);
       format!(
@@ -834,8 +915,31 @@ fn decode_expr(
         .first()
         .cloned()
         .unwrap_or_else(togi_types::Type::unknown);
-      let inner = decode_expr(db, package, &inner_ty, expr, label, current, imports);
-      format!("({expr} === undefined ? {{ ok: true, value: undefined }} : {inner})")
+      if inner_ty.may_be_empty() {
+        // The tagged JSON shape `Encode` emits (ADR-0015): `null` is
+        // `None`; `{ some: v }` is `Some` of the decoded payload,
+        // re-encoded into the runtime marker representation
+        // (`undefined` payload -> `Symbol.for('togi.none:1')`, a
+        // marker `n` -> `n + 1`).
+        let inner = decode_expr(
+          db,
+          package,
+          &inner_ty,
+          &format!("{expr}.some"),
+          label,
+          current,
+          imports,
+        );
+        format!(
+          "({expr} === undefined || {expr} === null ? {{ ok: true, value: undefined }} : (typeof {expr} !== 'object' || {expr} === null || !('some' in {expr}) ? {} : ((_d) => _d.ok ? {{ ok: true, value: (_d.value === undefined ? Symbol.for('togi.none:1') : (typeof _d.value === 'symbol' && Symbol.keyFor(_d.value) !== undefined && Symbol.keyFor(_d.value).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_d.value).slice(10), 10) + 1)) : _d.value)) }} : _d)({inner})))",
+          err("Option")
+        )
+      } else {
+        let inner = decode_expr(db, package, &inner_ty, expr, label, current, imports);
+        format!(
+          "({expr} === undefined || {expr} === null ? {{ ok: true, value: undefined }} : {inner})"
+        )
+      }
     },
     togi_types::TypeData::Nominal { decl, args, .. }
       if decl.module == "core" && decl.name == "Result" =>
@@ -1001,6 +1105,24 @@ fn derived_functions(
   let current = file.path(db).to_owned();
   let mut imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
   let mut out = String::new();
+  // Types exported through a local `export { User }` list (rather
+  // than `export struct User`) export their derived functions too,
+  // matching the `.d.ts` declarations.
+  let listed: BTreeSet<&str> = tree
+    .items
+    .iter()
+    .filter_map(|item| match item {
+      Item::ExportNamed(item) if item.source.is_none() => Some(
+        item
+          .specifiers
+          .iter()
+          .map(|s| s.name.as_str())
+          .collect::<Vec<_>>(),
+      ),
+      _ => None,
+    })
+    .flatten()
+    .collect();
   for item in &tree.items {
     let (name, exported, derives) = match item {
       Item::Struct(item) => (&item.name, item.exported, item.derives),
@@ -1010,6 +1132,7 @@ fn derived_functions(
     if !(derives.encode || derives.decode || derives.inspect) {
       continue;
     }
+    let exported = exported || listed.contains(name.as_str());
     let prefix = if exported { "export " } else { "" };
     let is_struct = matches!(item, Item::Struct(_));
     let fields_of = |index: usize| -> Vec<togi_types::FieldSig> {
@@ -2567,6 +2690,12 @@ struct Emitter<'a> {
   jsx_used: bool,
   jsxs_used: bool,
   fragment_used: bool,
+  /// Whether returns of the function currently being lowered are
+  /// normalised with `?? undefined` (ADR-0015): an exported
+  /// function whose return type is a top-level `Option<T>`, so a
+  /// `null` arriving from JavaScript never escapes past the
+  /// `.d.ts`'s `T | undefined` promise. Cleared inside closures.
+  normalize_option_return: bool,
   /// The self-tail-call plan of the function currently being lowered
   /// (see the module docs), if it qualifies for the `_tco` loop:
   /// tail-position self-calls then assign arguments to these
@@ -4737,11 +4866,7 @@ impl<'a> Emitter<'a> {
           },
           _ => {
             let value = self.lower_expr(body, map, id, sink);
-            sink.push(Statement::new_return_statement(
-              span,
-              Some(value),
-              &self.builder,
-            ));
+            sink.push(self.make_return_statement(span, Some(value)));
           },
         }
       },
@@ -4941,11 +5066,7 @@ impl<'a> Emitter<'a> {
           self.emit_value_to(*value, ValueTarget::Return, body, map, sink);
         } else {
           let argument = value.map(|value| self.lower_expr(body, map, value, sink));
-          sink.push(Statement::new_return_statement(
-            SPAN,
-            argument,
-            &self.builder,
-          ));
+          sink.push(self.make_return_statement(SPAN, argument));
         }
       },
       HirStatement::Break => {
@@ -9040,6 +9161,9 @@ impl<'a> Emitter<'a> {
     // A closure is its own function: an enclosing tail-call plan
     // never applies inside it (its parameters are its own).
     let saved_tco = self.tco.take();
+    // The enclosing function's `?? undefined` return normalisation
+    // (ADR-0015) never applies to a closure's own returns.
+    let saved_normalize = std::mem::replace(&mut self.normalize_option_return, false);
     let mut inner = Vec::new();
     let arrow_body = if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
@@ -9080,6 +9204,7 @@ impl<'a> Emitter<'a> {
     };
     self.evidence = saved_evidence;
     self.tco = saved_tco;
+    self.normalize_option_return = saved_normalize;
     self.pop_scope();
     Expression::new_arrow_function_expression(
       span,
@@ -9283,11 +9408,7 @@ impl<'a> Emitter<'a> {
           sink.push(self.assign_to(span, &name, applied));
         },
         ValueTarget::Return => {
-          sink.push(Statement::new_return_statement(
-            span,
-            Some(applied),
-            &self.builder,
-          ));
+          sink.push(self.make_return_statement(span, Some(applied)));
         },
         ValueTarget::Discard => {
           sink.push(self.expr_statement(span, applied));
@@ -9718,6 +9839,26 @@ impl<'a> Emitter<'a> {
 
   fn undefined_expr(&self, span: Span) -> Expression<'a> {
     self.ident_expr(span, "undefined")
+  }
+
+  /// A `return` statement for the function currently being lowered,
+  /// applying the ADR-0015 `?? undefined` normalisation when that
+  /// function is exported and returns a top-level `Option<T>`.
+  fn make_return_statement(&self, span: Span, argument: Option<Expression<'a>>) -> Statement<'a> {
+    let argument = argument.map(|value| {
+      if self.normalize_option_return {
+        Expression::new_logical_expression(
+          span,
+          value,
+          LogicalOperator::Coalesce,
+          self.undefined_expr(span),
+          &self.builder,
+        )
+      } else {
+        value
+      }
+    });
+    Statement::new_return_statement(span, argument, &self.builder)
   }
 
   /// `base.name` as a static member expression.
@@ -12138,11 +12279,7 @@ impl<'a> Emitter<'a> {
     match body.expr(id).clone() {
       Expr::Return(value) => {
         let argument = value.map(|value| self.lower_expr(body, map, value, sink));
-        sink.push(Statement::new_return_statement(
-          span,
-          argument,
-          &self.builder,
-        ));
+        sink.push(self.make_return_statement(span, argument));
         self.undefined_expr(span)
       },
       Expr::Break => {
@@ -12178,8 +12315,27 @@ impl<'a> Emitter<'a> {
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
-    let start_expr = self.lower_expr(body, map, start, sink);
-    let end_expr = self.lower_expr(body, map, end, sink);
+    // Bind both bounds to fresh temporaries first, so a
+    // side-effecting bound (`next()..5`) is evaluated exactly once,
+    // in source order, instead of once per produced element.
+    let start_temp = self.fresh_temp();
+    let start_value = self.lower_expr(body, map, start, sink);
+    sink.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &start_temp,
+      Some(start_value),
+    ));
+    let end_temp = self.fresh_temp();
+    let end_value = self.lower_expr(body, map, end, sink);
+    sink.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &end_temp,
+      Some(end_value),
+    ));
+    let start_expr = self.ident_expr(span, &start_temp);
+    let end_expr = self.ident_expr(span, &end_temp);
     let mut length = Expression::new_binary_expression(
       span,
       end_expr,
@@ -12201,7 +12357,7 @@ impl<'a> Emitter<'a> {
     let mut properties = ArenaVec::new_in(&self.builder);
     properties.push(self.field_property(span, "length", max_call));
     let length_object = Expression::new_object_expression(span, properties, &self.builder);
-    let element_start = self.lower_expr(body, map, start, sink);
+    let element_start = self.ident_expr(span, &start_temp);
     let unused = self.fresh_temp();
     let index = self.fresh_temp();
     let formal = self.formal_params(&[unused, index.clone()], &[], span);

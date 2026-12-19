@@ -183,18 +183,19 @@ fn generic_derive_codec_runs_on_node() {
     eprintln!("skipping node generic-derive test: no node on PATH");
     return;
   }
-  // `Box<T>` derives every codec: instantiation at `Box<Int>` must
-  // typecheck (`emit` asserts a clean compile) and run.
+  // `Box<T>` derives `Eq`/`Inspect`: instantiation at `Box<Int>`
+  // must typecheck (`emit` asserts a clean compile) and run.
+  // (`Encode`/`Decode` on a generic parameter is diagnosed
+  // instead; see `derive_codec_diagnoses_unsupported_field_shapes`.)
   let source = "\
-#[derive(Eq, Inspect, Decode, Encode)]\n\
+#[derive(Eq, Inspect)]\n\
 export struct Box<T> { value: T }\n\
 \n\
 export fn sameBox(first: Box<Int>, second: Box<Int>) -> Bool = first == second\n\
 \n\
 export fn check() -> String {\n\
   let b = Box { value: 42 }\n\
-  let decoded = Box::decode(Box::encode(b))\n\
-  inspect(decoded.map(box => Box::inspect(box)).unwrapOr('bad'), r'Box {value: 42 }')\n\
+  inspect(Box::inspect(b), r'Box {value: 42 }')\n\
   Box::inspect(b)\n\
 }\n";
   let code = emit(source, false);
@@ -206,8 +207,6 @@ export fn check() -> String {\n\
   fs::write(
     dir.join("run.mjs"),
     "import * as m from './m.js';\n\
-     console.log(JSON.stringify(m.Box$encode({ value: 42 })));\n\
-     console.log(JSON.stringify(m.Box$decode(m.Box$encode({ value: 42 }))));\n\
      console.log(m.Box$inspect({ value: 42 }));\n\
      console.log(m.check());\n\
      console.log(m.sameBox({ value: 42 }, { value: 42 }));\n\
@@ -223,11 +222,6 @@ export fn check() -> String {\n\
   assert!(
     output.status.success(),
     "node generic-derive test failed: {stdout}\n{stderr}"
-  );
-  assert!(stdout.contains("{\"value\":42}"), "encode:\n{stdout}");
-  assert!(
-    stdout.contains("{\"ok\":true,\"value\":{\"value\":42}}"),
-    "decode round-trips:\n{stdout}"
   );
   assert_eq!(
     stdout.matches("Box {value: 42 }").count(),
@@ -342,4 +336,185 @@ fn derived_round_trip_runs_on_node() {
     "bad decode must error, got:\n{stdout}"
   );
   let _ = PathBuf::from(&dir);
+}
+
+/// Runs `script` against the emitted module `code` under Node and
+/// returns its stdout, asserting the run succeeded.
+fn run_node(name: &str, code: &str, script: &str) -> String {
+  let dir = env::temp_dir().join(format!("togi-{name}-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).unwrap();
+  fs::write(dir.join("package.json"), "{ \"type\": \"module\" }\n").unwrap();
+  fs::write(dir.join("m.js"), code).unwrap();
+  fs::write(dir.join("run.mjs"), script).unwrap();
+  let output = Command::new("node")
+    .arg(dir.join("run.mjs"))
+    .output()
+    .unwrap();
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+  assert!(
+    output.status.success(),
+    "node {name} test failed: {stdout}\n{stderr}"
+  );
+  stdout
+}
+
+#[test]
+fn nested_option_map_set_json_round_trip_runs_on_node() {
+  if !has_node() {
+    eprintln!("skipping node nested-option/map/set test: no node on PATH");
+    return;
+  }
+  let source = "\
+#[derive(Decode, Encode)]\n\
+export struct Nested { v: Option<Option<Int>> }\n\
+\n\
+#[derive(Decode, Encode)]\n\
+export struct Bag { counts: Map<String, Int>, tags: Set<String> }\n";
+  let code = emit(source, false);
+  let stdout = run_node(
+    "derive-nested",
+    &code,
+    "import * as m from './m.js';\n\
+     const fails = [];\n\
+     const check = (name, cond) => { if (!cond) fails.push(name); };\n\
+     const rtNested = (x) => m.Nested$decode(JSON.parse(JSON.stringify(m.Nested$encode(x))));\n\
+     const none = rtNested({ v: undefined });\n\
+     check('none-encodes-null', JSON.stringify(m.Nested$encode({ v: undefined })) === '{\"v\":null}');\n\
+     check('none-round-trips', none.ok && none.value.v === undefined);\n\
+     const someNoneRt = rtNested({ v: Symbol.for('togi.none:1') });\n\
+     check('some-none-encodes-tagged', JSON.stringify(m.Nested$encode({ v: Symbol.for('togi.none:1') })) === '{\"v\":{\"some\":null}}');\n\
+     check('some-none-round-trips', someNoneRt.ok && someNoneRt.value.v === Symbol.for('togi.none:1'));\n\
+     const someSome = rtNested({ v: 5 });\n\
+     check('some-some-encodes-tagged', JSON.stringify(m.Nested$encode({ v: 5 })) === '{\"v\":{\"some\":5}}');\n\
+     check('some-some-round-trips', someSome.ok && someSome.value.v === 5);\n\
+     check('json-null-is-none', m.Nested$decode({ v: null }).value.v === undefined);\n\
+     check('missing-is-none', m.Nested$decode({}).value.v === undefined);\n\
+     const bag = { counts: new Map([['a', 1], ['b', 2]]), tags: new Set(['x', 'y']) };\n\
+     check('bag-encodes-json', JSON.stringify(m.Bag$encode(bag)) === '{\"counts\":{\"a\":1,\"b\":2},\"tags\":[\"x\",\"y\"]}');\n\
+     const bagRt = m.Bag$decode(JSON.parse(JSON.stringify(m.Bag$encode(bag))));\n\
+     check('bag-round-trips', bagRt.ok && bagRt.value.counts instanceof Map && bagRt.value.counts.get('b') === 2 && bagRt.value.tags instanceof Set && bagRt.value.tags.has('x'));\n\
+     check('bag-rejects-array-map', m.Bag$decode({ counts: [], tags: [] }).ok === false);\n\
+     check('bag-rejects-object-set', m.Bag$decode({ counts: {}, tags: {} }).ok === false);\n\
+     check('bag-rejects-bad-value', m.Bag$decode({ counts: { a: 'no' }, tags: [] }).ok === false);\n\
+     console.log(fails.length === 0 ? 'ALL_OK' : 'FAIL ' + fails.join(','));\n",
+  );
+  assert!(
+    stdout.contains("ALL_OK"),
+    "round-trip checks failed:\n{stdout}"
+  );
+}
+
+#[test]
+fn export_list_exports_derived_functions() {
+  let source = "\
+#[derive(Encode, Decode, Inspect)]\n\
+struct User { id: Int, name: String }\n\
+\n\
+export { User }\n";
+  let code = emit(source, false);
+  for needle in [
+    "export function User$encode(value)",
+    "export function User$decode(raw)",
+    "export function User$inspect(value)",
+  ] {
+    assert!(code.contains(needle), "missing {needle}:\n{code}");
+  }
+}
+
+#[test]
+fn range_bounds_evaluate_once_runs_on_node() {
+  if !has_node() {
+    eprintln!("skipping node range test: no node on PATH");
+    return;
+  }
+  let source = "\
+export fn build(next: fn() -> Int) -> Array<Int> = next()..5\n\
+\n\
+export fn buildEnd(next: fn() -> Int) -> Array<Int> = 0..next()\n";
+  let code = emit(source, false);
+  let stdout = run_node(
+    "range-once",
+    &code,
+    "import * as m from './m.js';\n\
+     let startCalls = 0;\n\
+     const range = m.build(() => { startCalls += 1; return 2; });\n\
+     console.log(JSON.stringify(range), startCalls);\n\
+     let endCalls = 0;\n\
+     const rangeEnd = m.buildEnd(() => { endCalls += 1; return 3; });\n\
+     console.log(JSON.stringify(rangeEnd), endCalls);\n",
+  );
+  assert!(stdout.contains("[2,3,4] 1"), "start once:\n{stdout}");
+  assert!(stdout.contains("[0,1,2] 1"), "end once:\n{stdout}");
+}
+
+#[test]
+fn exported_option_return_normalizes_null_runs_on_node() {
+  if !has_node() {
+    eprintln!("skipping node option-return test: no node on PATH");
+    return;
+  }
+  let source = "\
+export fn ident(v: Option<Int>) -> Option<Int> = v\n\
+\n\
+export fn fromFlag(flag: Bool) -> Option<Int> = match flag { true => Some(1), false => None }\n";
+  let code = emit(source, false);
+  assert!(
+    code.contains("?? undefined"),
+    "exported Option return must normalise null:\n{code}"
+  );
+  let stdout = run_node(
+    "option-return",
+    &code,
+    "import * as m from './m.js';\n\
+     console.log(m.ident(null) === undefined, m.ident(3) === 3, m.ident(undefined) === undefined);\n\
+     console.log(m.fromFlag(false) === undefined, m.fromFlag(true) === 1);\n",
+  );
+  assert_eq!(
+    stdout.matches("true").count(),
+    5,
+    "null must become undefined at the boundary:\n{stdout}"
+  );
+}
+
+#[test]
+fn derive_codec_diagnoses_unsupported_field_shapes() {
+  let cases: &[(&str, &str)] = &[
+    (
+      "#[derive(Encode, Decode)]\nstruct Bad { m: Map<Int, String> }\n",
+      "Map",
+    ),
+    (
+      "#[derive(Encode, Decode)]\nstruct Bad { x: Extern }\n",
+      "Extern",
+    ),
+    (
+      "#[derive(Encode, Decode)]\nstruct Bad { x: Unknown }\n",
+      "Unknown",
+    ),
+    (
+      "#[derive(Encode, Decode)]\nstruct Bad { f: fn(Int) -> Int }\n",
+      "function",
+    ),
+    (
+      "#[derive(Encode)]\nstruct Box<T> { value: T }\n",
+      "generic parameter `T`",
+    ),
+    (
+      "struct Inner { a: Int }\n#[derive(Encode, Decode)]\nstruct Bad { inner: Inner }\n",
+      "does not derive",
+    ),
+  ];
+  for (source, needle) in cases {
+    let (db, package, file) = module(source);
+    let rendered: String = togi_types::module_diagnostics(&db, package, file)
+      .iter()
+      .map(|d| d.render("m.tg", source))
+      .collect();
+    assert!(
+      rendered.contains("togi/unsupported-derive") && rendered.contains(needle),
+      "expected unsupported-derive diagnostic mentioning {needle:?} for:\n{source}\ngot:\n{rendered}"
+    );
+  }
 }

@@ -660,3 +660,127 @@ fn build_generic_derive_eq_structural_equality() {
   );
   assert_eq!(stdout, "true\nfalse\nfalse\n");
 }
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one end-to-end boundary scenario: build, JS, Node and tsc checks"
+)]
+fn build_boundary_soundness_dts_and_runtime() {
+  // Boundary soundness: `export { User }` parity for derived
+  // functions, truthful nested-`Option` declarations, an exported
+  // `Option` returning `undefined` (not `null`), and a branded
+  // newtype codec — verified from strict TypeScript and Node.
+  let dir = root("boundary");
+  write(
+    &dir,
+    "src/main.tg",
+    "#[derive(Encode, Decode, Inspect)]\n\
+     struct User { id: Int, name: String, scores: Map<String, Int>, nick: Option<Option<String>> }\n\
+     \n\
+     export { User }\n\
+     \n\
+     #[derive(Encode, Decode)]\n\
+     export struct UserId(String)\n\
+     \n\
+     export fn ident(v: Option<Int>) -> Option<Int> = v\n\
+     \n\
+     export fn jsonNull() -> Option<Int> with Js = JSON.parse('null')\n\
+     \n\
+     export fn nested() -> Option<Option<Int>> = Some(None)\n",
+  );
+  write(
+    &dir,
+    "src/entry.tg",
+    "import { ident, jsonNull } from './main.tg'\n\
+     console.log(ident(undefined))\n\
+     console.log(jsonNull())\n",
+  );
+
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "build failed: {stderr}");
+  let js = fs::read_to_string(dir.join("dist/main.js")).unwrap();
+  for needle in [
+    "export function User$encode",
+    "export function User$decode",
+    "export function User$inspect",
+    "export function UserId$encode",
+    "export function UserId$decode",
+  ] {
+    assert!(js.contains(needle), "JS missing {needle}:\n{js}");
+  }
+  let dts = fs::read_to_string(dir.join("dist/main.d.ts")).unwrap();
+  for needle in [
+    "export function User$encode",
+    "export function User$decode",
+    "export function User$inspect",
+    "export function UserId$decode",
+    "export function nested(): number | symbol | undefined;",
+    "nick: string | symbol | undefined;",
+    "__togi_brand: \"UserId\"",
+  ] {
+    assert!(dts.contains(needle), ".d.ts missing {needle}:\n{dts}");
+  }
+  assert!(!dts.contains("any"), "no `any` may appear:\n{dts}");
+
+  // Node: the exported `Option` return is `undefined`, never `null`.
+  assert!(js.contains("?? undefined"), "normalisation missing:\n{js}");
+  let output = Command::new("node")
+    .arg(dir.join("dist/entry.js"))
+    .output()
+    .unwrap();
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+  assert!(
+    output.status.success() && stdout == "undefined\nundefined\n",
+    "exported Option must return undefined:\n{stdout}\n{stderr}"
+  );
+
+  let Some(tsc) = find_tsc() else {
+    eprintln!("skipping strict tsc check: no TypeScript compiler found");
+    return;
+  };
+  write(
+    &dir,
+    "consumer.ts",
+    "import { User$encode, User$decode, User$inspect, UserId$encode, UserId$decode, ident, nested } from './dist/main.js'\n\
+     import type { User, UserId } from './dist/main.js'\n\
+     const user: User = { id: 1, name: 'Ada', scores: new Map<string, number>(), nick: undefined }\n\
+     const encoded: unknown = User$encode(user)\n\
+     const decoded = User$decode(encoded)\n\
+     if (decoded.ok) { const roundTripped: User = decoded.value; void roundTripped }\n\
+     const text: string = User$inspect(user)\n\
+     const id = 'u-1' as UserId\n\
+     const back = UserId$decode(UserId$encode(id))\n\
+     if (back.ok) { const restored: UserId = back.value; void restored }\n\
+     const maybeNumber: number | undefined = ident(1)\n\
+     const nestedValue = nested()\n\
+     // @ts-expect-error the nested-None marker symbol is not a number\n\
+     const wronglyNarrowed: number = nestedValue\n\
+     // @ts-expect-error a plain string is not the branded UserId without a cast\n\
+     const unbranded: UserId = 'u-1'\n\
+     void text; void maybeNumber; void wronglyNarrowed; void unbranded\n",
+  );
+  let output = Command::new(&tsc)
+    .args([
+      "--ignoreConfig",
+      "--noEmit",
+      "--strict",
+      "--target",
+      "ES2022",
+      "--module",
+      "NodeNext",
+      "--moduleResolution",
+      "NodeNext",
+    ])
+    .arg(dir.join("consumer.ts"))
+    .output()
+    .unwrap();
+  assert!(
+    output.status.success(),
+    "tsc must accept the boundary-sound declarations (and reject the\n\
+     @ts-expect-error lines):\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+}

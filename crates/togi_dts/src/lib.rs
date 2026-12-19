@@ -1011,8 +1011,11 @@ impl Ctx<'_> {
     }
   }
 
-  /// The union parts of an `Option<T>` payload, flattened so nested
-  /// options read `T | undefined`, never `T | undefined | undefined`.
+  /// The union parts of an `Option<T>` payload. When `T` may itself
+  /// be empty (a nested `Option` or `()`), `Some(None)` is the
+  /// `Symbol.for('togi.none:1')` marker at runtime (ADR-0015), so
+  /// the union must include `symbol` — flattening to `T | undefined`
+  /// would let a strict consumer narrow that symbol to `T`.
   fn option_parts(&self, ty: &Type) -> Vec<String> {
     if let TypeData::Nominal { decl, args, .. } = ty.data()
       && decl.module == "core"
@@ -1020,8 +1023,21 @@ impl Ctx<'_> {
     {
       let inner = args.first().cloned().unwrap_or_else(Type::unknown);
       let mut parts = self.option_parts(&inner);
+      if !parts.iter().any(|part| part == "symbol") {
+        parts.push("symbol".to_owned());
+      }
       if !parts.iter().any(|part| part == "undefined") {
         parts.push("undefined".to_owned());
+      }
+      return parts;
+    }
+    if matches!(ty.data(), TypeData::Unit) {
+      // `Option<()>` (and any other empty-carrying payload): `()` is
+      // `void` here, but `Some(())` is the marker symbol, not
+      // `undefined`, so include `symbol` alongside.
+      let mut parts = vec![self.ty(ty, true)];
+      if !parts.iter().any(|part| part == "symbol") {
+        parts.push("symbol".to_owned());
       }
       return parts;
     }
@@ -1438,7 +1454,9 @@ mod tests {
     assert!(dts.contains("d: void"), "{dts}");
     assert!(dts.contains("e: never"), "{dts}");
     assert!(dts.contains("g: unknown"), "{dts}");
-    assert!(dts.contains("h: number | undefined"), "{dts}");
+    // Nested `Option<Option<Int>>`: `Some(None)` is the marker
+    // symbol at runtime (ADR-0015), so the union names `symbol`.
+    assert!(dts.contains("h: number | symbol | undefined"), "{dts}");
     assert!(
       dts.contains("i: { readonly ok: true; readonly value: number } | { readonly ok: false; readonly error: string }"),
       "{dts}"

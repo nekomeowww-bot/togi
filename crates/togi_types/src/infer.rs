@@ -1389,6 +1389,193 @@ fn return_type_insert_position(text: &str, item_map: &togi_hir::ItemSourceMap) -
   u32::try_from(at + 1).ok().map(TextSize::from)
 }
 
+/// The diagnostic code for an unsupported `#[derive(Encode)]` /
+/// `#[derive(Decode)]` field shape (ADR-0009): the derived codec
+/// would otherwise silently pass the value through unchecked.
+pub const UNSUPPORTED_DERIVE_CODE: &str = "togi/unsupported-derive";
+
+/// The `#[derive(...)]` flags of the declaration `decl`, if it is a
+/// `struct`/`enum` in the package.
+fn decl_derive_flags(
+  db: &dyn Db,
+  package: Package,
+  decl: &DeclKey,
+) -> Option<togi_hir::DeriveFlags> {
+  let file = togi_db::package_file(db, package, decl.module.clone())?;
+  let tree = togi_hir::module_item_tree(db, file);
+  tree.items.iter().find_map(|item| match item {
+    togi_hir::Item::Struct(item) if item.name == decl.name => Some(item.derives),
+    togi_hir::Item::Enum(item) if item.name == decl.name => Some(item.derives),
+    _ => None,
+  })
+}
+
+/// Validates one field type for a derived `Encode`/`Decode` codec
+/// (ADR-0009), appending a message per unsupported shape. `kind` is
+/// `Encode` or `Decode`.
+#[allow(
+  clippy::too_many_arguments,
+  reason = "the validation context threaded through the recursion"
+)]
+fn validate_codec_ty(
+  db: &dyn Db,
+  package: Package,
+  ty: &Type,
+  kind: &str,
+  owner: &str,
+  depth: usize,
+  out: &mut Vec<String>,
+) {
+  if depth > 64 {
+    return;
+  }
+  let unsupported = |what: &str, out: &mut Vec<String>| {
+    out.push(format!(
+      "`{owner}` derives `{kind}` but its field type includes {what}, which cannot be encoded/decoded soundly"
+    ));
+  };
+  match ty.data() {
+    TypeData::Never
+    | TypeData::Unit
+    | TypeData::Bool
+    | TypeData::Number
+    | TypeData::Int
+    | TypeData::BigInt
+    | TypeData::Str
+    | TypeData::Literal(_) => {},
+    TypeData::Extern => unsupported("`Extern`", out),
+    TypeData::Unknown => unsupported("`Unknown`", out),
+    TypeData::Var(_) | TypeData::Promise(_) => unsupported(&format!("`{ty}`"), out),
+    TypeData::Param { name, .. } => {
+      out.push(format!(
+        "`{owner}` derives `{kind}` but its field type includes the uninstantiated generic parameter `{name}`, which cannot be encoded/decoded soundly"
+      ));
+    },
+    TypeData::Function { .. } => unsupported("a function type", out),
+    TypeData::Array(elem) | TypeData::Set(elem) => {
+      validate_codec_ty(db, package, elem, kind, owner, depth + 1, out);
+    },
+    TypeData::Map(key, value) => {
+      if !matches!(key.data(), TypeData::Str) {
+        out.push(format!(
+          "`{owner}` derives `{kind}` but its `Map` key type `{key}` is not `String`, so the map cannot be encoded/decoded as a JSON object"
+        ));
+      }
+      validate_codec_ty(db, package, value, kind, owner, depth + 1, out);
+    },
+    TypeData::Tuple(elems) =>
+      for elem in elems {
+        validate_codec_ty(db, package, elem, kind, owner, depth + 1, out);
+      },
+    TypeData::Record { fields, .. } =>
+      for (_, field_ty) in fields {
+        validate_codec_ty(db, package, field_ty, kind, owner, depth + 1, out);
+      },
+    TypeData::Union(members) =>
+      for member in members {
+        validate_codec_ty(db, package, member, kind, owner, depth + 1, out);
+      },
+    TypeData::Nominal { decl, args, .. } => {
+      if decl.module == "core" && (decl.name == "Option" || decl.name == "Result") {
+        for arg in args {
+          validate_codec_ty(db, package, arg, kind, owner, depth + 1, out);
+        }
+      } else if decl.module == "core" {
+        unsupported(&format!("`{ty}`"), out);
+      } else {
+        let derives = decl_derive_flags(db, package, decl).unwrap_or_default();
+        let ok = if kind == "Encode" {
+          derives.encode
+        } else {
+          derives.decode
+        };
+        if !ok {
+          out.push(format!(
+            "`{owner}` derives `{kind}` but its field type `{ty}` does not derive `{kind}`"
+          ));
+        }
+        for arg in args {
+          validate_codec_ty(db, package, arg, kind, owner, depth + 1, out);
+        }
+      }
+    },
+  }
+}
+
+/// Diagnostics for `#[derive(Encode)]` / `#[derive(Decode)]`
+/// declarations whose field shapes the derived codec cannot encode
+/// or decode soundly (ADR-0009), instead of silently passing values
+/// through unchecked.
+fn derive_codec_diagnostics(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+  tree: &togi_hir::ModuleItemTree,
+) -> Vec<Diagnostic> {
+  let with = togi_hir::module_item_tree_with_source_map(db, file);
+  let mut diagnostics = Vec::new();
+  for item in &tree.items {
+    let (name, derives, field_tys): (String, togi_hir::DeriveFlags, Vec<Type>) = match item {
+      togi_hir::Item::Struct(item) => {
+        let fields = struct_fields(db, package, file, item.id);
+        (
+          item.name.clone(),
+          item.derives,
+          fields.fields.iter().map(|field| field.ty.clone()).collect(),
+        )
+      },
+      togi_hir::Item::Enum(item) => {
+        let variants = enum_variants(db, package, file, item.id);
+        (
+          item.name.clone(),
+          item.derives,
+          variants
+            .variants
+            .iter()
+            .flat_map(|variant| {
+              variant
+                .fields
+                .iter()
+                .map(|field| field.ty.clone())
+                .collect::<Vec<_>>()
+            })
+            .collect(),
+        )
+      },
+      _ => continue,
+    };
+    if !derives.encode && !derives.decode {
+      continue;
+    }
+    let range = with
+      .source_map
+      .items
+      .get(item.id().index())
+      .and_then(|item_map| item_map.name)
+      .unwrap_or_else(|| TextRange::empty(TextSize::from(0)));
+    for kind in ["Encode", "Decode"] {
+      let active = if kind == "Encode" {
+        derives.encode
+      } else {
+        derives.decode
+      };
+      if !active {
+        continue;
+      }
+      let mut messages = Vec::new();
+      for ty in &field_tys {
+        validate_codec_ty(db, package, ty, kind, &name, 0, &mut messages);
+      }
+      messages.sort();
+      messages.dedup();
+      for message in messages {
+        diagnostics.push(Diagnostic::new(UNSUPPORTED_DERIVE_CODE, message, range));
+      }
+    }
+  }
+  diagnostics
+}
+
 /// Every type diagnostic of a module (signatures and bodies), in source
 /// order.
 #[salsa::tracked(returns(clone), no_eq)]
@@ -1399,6 +1586,7 @@ pub fn module_type_diagnostics(db: &dyn Db, package: Package, file: SourceFile) 
     diagnostics.extend(signature_diagnostics(db, package, file, item.id()));
     diagnostics.extend(infer_body_diagnostics(db, package, file, item.id()));
   }
+  diagnostics.extend(derive_codec_diagnostics(db, package, file, &tree));
   // Cascade reduction, as in `togi_hir::module_diagnostics`: a type
   // diagnostic inside an item whose parse failed repeats the syntax
   // error in other words — suppress it (the syntax diagnostic stands).
@@ -4860,7 +5048,9 @@ impl<'a> Checker<'a> {
         "padStart" | "padEnd" => function(vec![Type::int(), Type::string()], Type::string()),
         "repeat" | "charAt" => function(vec![Type::int()], Type::string()),
         "substring" | "slice" => function(vec![Type::int(), Type::int()], Type::string()),
-        "charCodeAt" => function(vec![Type::int()], Type::int()),
+        // JavaScript returns `NaN` out of range, and `NaN` is a
+        // `Number`, not an `Int` (ADR-0017).
+        "charCodeAt" => function(vec![Type::int()], Type::number()),
         "at" => function(vec![Type::int()], Type::option(Type::string())),
         "concat" => function(vec![Type::string()], Type::string()),
         _ => None,

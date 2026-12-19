@@ -102,19 +102,31 @@ let _t6;
 const _t7 = fresh.get(1);
 _t6 = _t7 == null ? '?' : _t7;
 console.log(_t6);
-console.log(Array.from({ length: Math.max(0, 5 - 0) }, (_t8, _t9) => 0 + _t9).map(($capture) => $capture * 2));
-console.log(Array.from({ length: Math.max(0, 4 - 1 + 1) }, (_t10, _t11) => 1 + _t11).filter(($capture) => $capture % 2 === 0));
-console.log(Array.from({ length: Math.max(0, 5 - 0) }, (_t12, _t13) => 0 + _t13).reduce((sum, x) => sum + x, 0));
-let _t14;
-_t14 = Array.from({ length: Math.max(0, 5 - 2) }, (_t15, _t16) => 2 + _t16);
-const fromVar = _t14;
+const _t8 = 0;
+const _t9 = 5;
+console.log(Array.from({ length: Math.max(0, _t9 - _t8) }, (_t10, _t11) => _t8 + _t11).map(($capture) => $capture * 2));
+const _t12 = 1;
+const _t13 = 4;
+console.log(Array.from({ length: Math.max(0, _t13 - _t12 + 1) }, (_t14, _t15) => _t12 + _t15).filter(($capture) => $capture % 2 === 0));
+const _t16 = 0;
+const _t17 = 5;
+console.log(Array.from({ length: Math.max(0, _t17 - _t16) }, (_t18, _t19) => _t16 + _t19).reduce((sum, x) => sum + x, 0));
+let _t20;
+const _t21 = 2;
+const _t22 = 5;
+_t20 = Array.from({ length: Math.max(0, _t22 - _t21) }, (_t23, _t24) => _t21 + _t24);
+const fromVar = _t20;
 console.log(fromVar);
-console.log(Array.from({ length: Math.max(0, 2 - 5) }, (_t17, _t18) => 5 + _t18).length);
-console.log(((xs) => xs.map((x) => x + 1))(Array.from({ length: Math.max(0, 3 - 0) }, (_t19, _t20) => 0 + _t20)));
+const _t25 = 5;
+const _t26 = 2;
+console.log(Array.from({ length: Math.max(0, _t26 - _t25) }, (_t27, _t28) => _t25 + _t28).length);
+const _t29 = 0;
+const _t30 = 3;
+console.log(((xs) => xs.map((x) => x + 1))(Array.from({ length: Math.max(0, _t30 - _t29) }, (_t31, _t32) => _t29 + _t32)));
 let total = 0;
-const _t22 = 4;
-for (let _t21 = 0; _t21 < _t22; _t21++) {
-  const i = _t21;
+const _t34 = 4;
+for (let _t33 = 0; _t33 < _t34; _t33++) {
+  const i = _t33;
   total = total + i;
 }
 console.log(total);
@@ -131,48 +143,25 @@ console.log(setIt.keys().next().value);
 console.log(setIt.values().next().value);
 console.log(setIt.entries().next().value);
 const opts = [1, undefined];
-let _t23;
-const _t25 = opts;
-let _t26;
-const _t27 = ($capture) => {
-  let _t28;
-  const _t29 = $capture;
-  _t28 = _t29 == null;
-  return _t28;
+let _t35;
+const _t37 = opts;
+let _t38;
+const _t39 = ($capture) => {
+  let _t40;
+  const _t41 = $capture;
+  _t40 = _t41 == null;
+  return _t40;
 };
-for (let _t30 = 0; _t30 < _t25.length; _t30++) {
-  const _t31 = _t25[_t30];
-  if (_t27(_t31, _t30, _t25)) {
-    _t26 = _t31 == null ? Symbol.for('togi.none:1') : _t31;
+for (let _t42 = 0; _t42 < _t37.length; _t42++) {
+  const _t43 = _t37[_t42];
+  if (_t39(_t43, _t42, _t37)) {
+    _t38 = _t43 == null ? Symbol.for('togi.none:1') : _t43;
     break;
   }
 }
-const _t24 = _t26;
-_t23 = _t24 != null;
-console.log(_t23);
-let _t32;
-let _t34;
-const _t36 = opts;
-let _t37;
-const _t38 = ($capture) => {
-  let _t39;
-  const _t40 = $capture;
-  _t39 = _t40 == null;
-  return _t39;
-};
-for (let _t41 = _t36.length - 1; _t41 >= 0; _t41--) {
-  const _t42 = _t36[_t41];
-  if (_t38(_t42, _t41, _t36)) {
-    _t37 = _t42 == null ? Symbol.for('togi.none:1') : _t42;
-    break;
-  }
-}
-const _t35 = _t37;
-const _t43 = 0;
-_t34 = _t35 == null ? _t43 : _t35 === Symbol.for('togi.none:1') ? undefined : _t35;
-const _t33 = _t34;
-_t32 = _t33 == null;
-console.log(_t32);
+const _t36 = _t38;
+_t35 = _t36 != null;
+console.log(_t35);
 let _t44;
 let _t46;
 const _t48 = opts;
@@ -180,7 +169,7 @@ let _t49;
 const _t50 = ($capture) => {
   let _t51;
   const _t52 = $capture;
-  _t51 = _t52 != null;
+  _t51 = _t52 == null;
   return _t51;
 };
 for (let _t53 = _t48.length - 1; _t53 >= 0; _t53--) {
@@ -191,23 +180,46 @@ for (let _t53 = _t48.length - 1; _t53 >= 0; _t53--) {
   }
 }
 const _t47 = _t49;
-_t46 = _t47 == null ? undefined : _t47 === Symbol.for('togi.none:1') ? undefined : _t47;
+const _t55 = 0;
+_t46 = _t47 == null ? _t55 : _t47 === Symbol.for('togi.none:1') ? undefined : _t47;
 const _t45 = _t46;
-_t44 = _t45 == null ? 0 : _t45;
+_t44 = _t45 == null;
 console.log(_t44);
-let _t55;
-const _t57 = opts;
+let _t56;
 let _t58;
-const _t59 = 1;
-const _t60 = _t59 < 0 ? _t57.length + _t59 : _t59;
-if (_t60 >= 0 && _t60 < _t57.length) {
-  _t58 = _t57[_t60] == null ? Symbol.for('togi.none:1') : _t57[_t60];
-} else {
-  _t58 = undefined;
+const _t60 = opts;
+let _t61;
+const _t62 = ($capture) => {
+  let _t63;
+  const _t64 = $capture;
+  _t63 = _t64 != null;
+  return _t63;
+};
+for (let _t65 = _t60.length - 1; _t65 >= 0; _t65--) {
+  const _t66 = _t60[_t65];
+  if (_t62(_t66, _t65, _t60)) {
+    _t61 = _t66 == null ? Symbol.for('togi.none:1') : _t66;
+    break;
+  }
 }
-const _t56 = _t58;
-_t55 = _t56 != null;
-console.log(_t55);
+const _t59 = _t61;
+_t58 = _t59 == null ? undefined : _t59 === Symbol.for('togi.none:1') ? undefined : _t59;
+const _t57 = _t58;
+_t56 = _t57 == null ? 0 : _t57;
+console.log(_t56);
+let _t67;
+const _t69 = opts;
+let _t70;
+const _t71 = 1;
+const _t72 = _t71 < 0 ? _t69.length + _t71 : _t71;
+if (_t72 >= 0 && _t72 < _t69.length) {
+  _t70 = _t69[_t72] == null ? Symbol.for('togi.none:1') : _t69[_t72];
+} else {
+  _t70 = undefined;
+}
+const _t68 = _t70;
+_t67 = _t68 != null;
+console.log(_t67);
 //# sourceMappingURL=collections_and_ranges.js.map
 
 ## Node
