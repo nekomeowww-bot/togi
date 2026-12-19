@@ -35,7 +35,6 @@ just codegen       # regenerate togi_syntax from crates/togi_syntax/togi.ungram
 - Packages export source (`./src/index.ts`) in the workspace and built files (`dist/`) via `publishConfig`.
 - Codegen uses oxc (ADR-0026's JS side): `oxc_ast`, `oxc_allocator`, `oxc_codegen` and `oxc_span`, pinned exactly to one version in `[workspace.dependencies]`, as are salsa (ADR-0035) and the Biome crates; version bumps are deliberate.
 - Syntax kinds, typed AST nodes and node factories in `crates/togi_syntax/src/generated/` are generated from `crates/togi_syntax/togi.ungram`; edit the grammar and run `just codegen`, never the generated files. A test fails when they are stale.
-- `vendor/` holds unmodified copies of unpublished Biome crates (see `vendor/README.md`); do not edit them, re-copy from upstream instead.
 
 ## Agent skills
 

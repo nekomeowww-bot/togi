@@ -1,6 +1,6 @@
 //! Generates `togi_syntax`'s syntax kinds, typed AST nodes and node factories from
-//! `crates/togi_syntax/togi.ungram`, using Biome's vendored `biome_syntax_codegen`
-//! (ADR-0026).
+//! `crates/togi_syntax/togi.ungram`, using Biome's `biome_syntax_codegen`
+//! (pinned by commit in the workspace `Cargo.toml`, ADR-0026).
 //!
 //! Biome's generator emits a few `unsafe` constructors; the workspace forbids
 //! `unsafe`, so they are rewritten into safe functions here (the code they wrap

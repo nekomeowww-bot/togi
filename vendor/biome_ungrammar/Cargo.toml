@@ -1,9 +1,0 @@
-# Vendored from https://github.com/biomejs/biome (crates/biome_ungrammar); see vendor/README.md.
-[package]
-name = "biome_ungrammar"
-version = "0.3.1"
-authors = ["Biome Developers and Contributors"]
-edition = "2024"
-description = "A DSL for describing concrete syntax trees"
-license = "MIT OR Apache-2.0"
-publish = false

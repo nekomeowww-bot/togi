@@ -16,7 +16,6 @@ members = [
   "./crates/sumu_cli",
 ]
 resolver = "2"
-exclude = ["./vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -43,9 +42,9 @@ biome_parser = "=0.7.3"
 biome_rowan = "=0.7.3"
 biome_string_case = "=0.7.3"
 
-# Vendored, unpublished Biome crates used only by togi_syntax_codegen (see vendor/README.md).
-biome_syntax_codegen.path = "./vendor/biome_syntax_codegen"
-biome_ungrammar.path = "./vendor/biome_ungrammar"
+# Unpublished Biome crates used only by togi_syntax_codegen (ADR-0026), pinned to the 0.7.3 commit.
+biome_syntax_codegen = { git = "https://github.com/biomejs/biome", rev = "522d2c6b2754ca231033724e250a231de2c1bd87" }
+biome_ungrammar = { git = "https://github.com/biomejs/biome", rev = "522d2c6b2754ca231033724e250a231de2c1bd87" }
 
 # salsa (ADR-0035): pre-1.0, pinned exactly.
 salsa = "=0.28.7"
