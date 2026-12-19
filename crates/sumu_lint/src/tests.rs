@@ -1,0 +1,307 @@
+use std::path::PathBuf;
+
+use togi_syntax::FileKind;
+
+use super::{
+  ARCHITECTURE_CODE,
+  ArchitectureRule,
+  LintConfig,
+  NAMING_CODE,
+  Severity,
+  UNNECESSARY_MUT_CODE,
+  UNUSED_BINDING_CODE,
+  UNUSED_IMPORT_CODE,
+  architecture_rules_from_package_json,
+  lint_file,
+  name,
+};
+
+pub fn lint(source: &str, path: &str) -> Vec<super::LintDiagnostic> {
+  lint_with(source, path, LintConfig::default())
+}
+
+#[allow(
+  clippy::needless_pass_by_value,
+  reason = "test helper; call sites pass owned configs"
+)]
+pub fn lint_with(source: &str, path: &str, config: LintConfig) -> Vec<super::LintDiagnostic> {
+  let db = togi_db::Database::default();
+  let is_tgx = std::path::Path::new(path)
+    .extension()
+    .is_some_and(|ext| ext.eq_ignore_ascii_case("tgx"));
+  let kind = if is_tgx { FileKind::Tgx } else { FileKind::Tg };
+  let file = togi_db::SourceFile::new(&db, path.to_owned(), source.to_owned(), kind);
+  let package = togi_db::Package::new(&db, String::new(), vec![file]);
+  lint_file(&db, package, file, &config)
+}
+
+pub fn codes(diagnostics: &[super::LintDiagnostic]) -> Vec<&'static str> {
+  diagnostics.iter().map(|d| d.code).collect()
+}
+
+fn domain_rule() -> ArchitectureRule {
+  ArchitectureRule::new(
+    "src/domain/**",
+    vec!["react".to_owned(), "src/ui/**".to_owned()],
+    vec!["Js".to_owned(), "Async".to_owned()],
+  )
+}
+
+#[test]
+fn name_is_stable() {
+  assert_eq!(name(), "sumu_lint");
+}
+
+#[test]
+fn clean_code_has_no_diagnostics() {
+  let source = "fn doubleValue(x: Int) -> Int = x * 2\n\
+                fn useIt() {\n  let total = doubleValue(2)\n  total\n}\n";
+  assert!(
+    lint(source, "main.tg").is_empty(),
+    "{:?}",
+    lint(source, "main.tg")
+  );
+}
+
+#[test]
+fn naming_flags_snake_case_function_and_pascal_local() {
+  let source = "fn bad_name(Bad_Param, okParam) {\n  let MyValue = okParam\n  MyValue\n}\n";
+  let diags = lint(source, "main.tg");
+  assert!(
+    codes(&diags).iter().all(|code| *code == NAMING_CODE),
+    "{diags:?}"
+  );
+  assert_eq!(diags.len(), 3, "{diags:?}");
+  assert!(diags[0].message.contains("`bad_name`"), "{diags:?}");
+  assert!(
+    diags[0]
+      .hint
+      .as_deref()
+      .is_some_and(|h| h.contains("badName")),
+    "{diags:?}"
+  );
+}
+
+#[test]
+fn naming_flags_camel_types_and_variants() {
+  let source = "struct user_profile { name: String }\n\
+                enum shape { circle, Empty }\n\
+                type user_id = Int\n\
+                effect logger { fn log(message: String) }\n";
+  let diags = lint(source, "main.tg");
+  assert_eq!(diags.len(), 5, "{diags:?}");
+  assert!(diags.iter().all(|d| d.code == NAMING_CODE), "{diags:?}");
+}
+
+#[test]
+fn naming_ignores_underscore_prefixed_and_self() {
+  let source =
+    "fn _helper(_unused_param) {\n  let _discarded = 1\n  let _ = 2\n  _unused_param\n}\n";
+  let diags = lint(source, "main.tg");
+  assert!(diags.iter().all(|d| d.code != NAMING_CODE), "{diags:?}");
+}
+
+#[test]
+fn naming_accepts_pascal_component_and_rejects_snake_tag() {
+  let good = "fn Card() = <div />\nfn page() = <Card />\n";
+  assert!(
+    lint(good, "page.tgx").is_empty(),
+    "{:?}",
+    lint(good, "page.tgx")
+  );
+  let bad = "fn page() = <my_card />\nfn other() = <My_card />\n";
+  let diags = lint(bad, "page.tgx");
+  assert_eq!(
+    diags
+      .iter()
+      .filter(|d| d.message.contains("My_card"))
+      .count(),
+    1,
+    "{diags:?}"
+  );
+}
+
+#[test]
+fn unused_binding_warns_and_underscore_is_silent() {
+  let source =
+    "fn f() {\n  let unusedValue = 1\n  let _alsoUnused = 2\n  let usedValue = 3\n  usedValue\n}\n";
+  let diags = lint(source, "main.tg");
+  assert_eq!(codes(&diags), vec![UNUSED_BINDING_CODE], "{diags:?}");
+  assert!(diags[0].message.contains("unusedValue"), "{diags:?}");
+  assert_eq!(diags[0].severity, Severity::Warning);
+}
+
+#[test]
+fn unused_import_warns_for_value_type_and_namespace() {
+  let source = "import { clamp, usedHelper } from './math.tg'\n\
+                import DefaultThing from './thing.tg'\n\
+                import * as NS from './ns.tg'\n\
+                import { MyType } from './types.tg'\n\
+                fn f(x: MyType) = usedHelper(x)\n";
+  let diags = lint(source, "main.tg");
+  let names: Vec<String> = diags
+    .iter()
+    .filter(|d| d.code == UNUSED_IMPORT_CODE)
+    .map(|d| d.message.clone())
+    .collect();
+  assert_eq!(names.len(), 3, "{diags:?}");
+  assert!(names.iter().any(|m| m.contains("clamp")), "{names:?}");
+  assert!(
+    names.iter().any(|m| m.contains("DefaultThing")),
+    "{names:?}"
+  );
+  assert!(names.iter().any(|m| m.contains("NS")), "{names:?}");
+  assert!(!names.iter().any(|m| m.contains("MyType")), "{names:?}");
+  assert!(!names.iter().any(|m| m.contains("usedHelper")), "{names:?}");
+}
+
+#[test]
+fn used_import_via_jsx_component_is_not_flagged() {
+  let source = "import { Card } from './card.tgx'\nfn page() = <Card />\n";
+  assert!(
+    lint(source, "page.tgx").is_empty(),
+    "{:?}",
+    lint(source, "page.tgx")
+  );
+}
+
+#[test]
+fn unnecessary_mut_warns_only_when_never_reassigned() {
+  let source =
+    "fn f() {\n  let mut total = 0\n  let mut count = 1\n  count = count + total\n  count\n}\n";
+  let diags = lint(source, "main.tg");
+  assert_eq!(codes(&diags), vec![UNNECESSARY_MUT_CODE], "{diags:?}");
+  assert!(diags[0].message.contains("`total`"), "{diags:?}");
+}
+
+#[test]
+fn allow_with_reason_suppresses_warning_rule() {
+  let source = "#[allow(sumu/naming, reason: 'legacy JS API')]\n\
+                fn bad_name() = 1\n";
+  assert!(
+    lint(source, "main.tg").is_empty(),
+    "{:?}",
+    lint(source, "main.tg")
+  );
+}
+
+#[test]
+fn allow_without_reason_does_not_suppress_and_says_so() {
+  let source = "#[allow(sumu/naming)]\nfn bad_name() = 1\n";
+  let diags = lint(source, "main.tg");
+  assert_eq!(codes(&diags), vec![NAMING_CODE], "{diags:?}");
+  assert!(
+    diags[0]
+      .hint
+      .as_deref()
+      .is_some_and(|h| h.contains("reason:")),
+    "{diags:?}"
+  );
+}
+
+#[test]
+fn allow_with_empty_reason_does_not_suppress() {
+  let source = "#[allow(naming, reason: '')]\nfn bad_name() = 1\n";
+  assert_eq!(codes(&lint(source, "main.tg")), vec![NAMING_CODE]);
+}
+
+#[test]
+fn architecture_denies_imports_and_effects_as_errors() {
+  let source = "import React from 'react'\n\
+                import { Panel } from '../ui/panel.tg'\n\
+                fn fetchData() -> String with Async + Js = [React, Panel]\n";
+  let config = LintConfig {
+    architecture_rules: vec![domain_rule()],
+  };
+  let diags = lint_with(source, "src/domain/main.tg", config);
+  assert_eq!(diags.len(), 4, "{diags:?}");
+  assert!(
+    diags.iter().all(|d| d.code == ARCHITECTURE_CODE),
+    "{diags:?}"
+  );
+  assert!(
+    diags.iter().all(|d| d.severity == Severity::Error),
+    "{diags:?}"
+  );
+}
+
+#[test]
+fn architecture_ignores_files_outside_the_glob() {
+  let source = "import React from 'react'\nfn fetchData() = React\n";
+  let config = LintConfig {
+    architecture_rules: vec![domain_rule()],
+  };
+  assert_eq!(lint_with(source, "src/ui/main.tg", config), Vec::new());
+}
+
+#[test]
+fn architecture_suppression_needs_a_reason() {
+  let with_reason = "#[allow(sumu/architecture, reason: 'brief exception')]\n\
+                     fn fetchData() -> String with Js = 'x'\n";
+  let config = LintConfig {
+    architecture_rules: vec![domain_rule()],
+  };
+  assert!(
+    lint_with(with_reason, "src/domain/main.tg", config).is_empty(),
+    "{:?}",
+    lint_with(with_reason, "src/domain/main.tg", LintConfig {
+      architecture_rules: vec![domain_rule()]
+    })
+  );
+
+  let without = "#[allow(sumu/architecture)]\nfn fetchData() -> String with Js = 'x'\n";
+  let config = LintConfig {
+    architecture_rules: vec![domain_rule()],
+  };
+  let diags = lint_with(without, "src/domain/main.tg", config);
+  assert_eq!(codes(&diags), vec![ARCHITECTURE_CODE], "{diags:?}");
+}
+
+#[test]
+fn package_json_rules_parse_list_and_object_forms() {
+  let list = r#"{"name":"x","togi":{"rules":[{"files":"src/domain/**","denyImports":["react","src/ui/**"],"denyEffects":["Js","Async"]}]}}"#;
+  let rules = architecture_rules_from_package_json(list);
+  assert_eq!(rules, vec![domain_rule()]);
+
+  let object =
+    r#"{"togi":{"rules":{"files":"src/domain/**","denyImports":["react"],"denyEffects":["Js"]}}}"#;
+  let rules = architecture_rules_from_package_json(object);
+  assert_eq!(rules.len(), 1, "{rules:?}");
+  assert_eq!(rules[0].files, "src/domain/**");
+  assert_eq!(rules[0].deny_imports, vec!["react".to_owned()]);
+
+  assert_eq!(
+    architecture_rules_from_package_json(r#"{"name":"x"}"#),
+    Vec::new()
+  );
+  assert_eq!(architecture_rules_from_package_json("not json"), Vec::new());
+}
+
+#[test]
+fn architecture_rules_are_found_from_nearest_package_json_on_disk() {
+  let dir: PathBuf = std::env::temp_dir().join(format!("sumu-lint-pkgjson-{}", std::process::id()));
+  let domain = dir.join("src/domain");
+  std::fs::create_dir_all(&domain).expect("create domain dir");
+  std::fs::write(
+    dir.join("package.json"),
+    r#"{"togi":{"rules":[{"files":"src/domain/**","denyImports":["react"],"denyEffects":[]}]}}"#,
+  )
+  .expect("write package.json");
+  let root_arg = dir.to_string_lossy().into_owned();
+  let db = togi_db::Database::default();
+  let source = "import React from 'react'\nfn f() = React\n";
+  let file = togi_db::SourceFile::new(
+    &db,
+    "src/domain/main.tg".to_owned(),
+    source.to_owned(),
+    FileKind::Tg,
+  );
+  let package = togi_db::Package::new(&db, root_arg, vec![file]);
+  let diags = lint_file(&db, package, file, &LintConfig::default());
+  let _ = std::fs::remove_dir_all(&dir);
+  assert_eq!(codes(&diags), vec![ARCHITECTURE_CODE], "{diags:?}");
+}
+
+pub fn count_code(diagnostics: &[super::LintDiagnostic], code: &str) -> usize {
+  diagnostics.iter().filter(|d| d.code == code).count()
+}

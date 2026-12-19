@@ -4,9 +4,15 @@
 //! serving formatting (`sumu_fmt`), hover, definition and document
 //! symbols (ADR-0002, ADR-0035).
 
+mod completion;
+mod diagnostics;
+mod framing;
+mod hover;
 mod json;
 mod position;
+mod rename;
 mod server;
+mod util;
 
 pub use crate::server::{serve, serve_stdio};
 

@@ -1,0 +1,165 @@
+//! Multiline-break decisions for the formatter.
+
+use togi_syntax::TogiSyntaxKind;
+
+use super::{MAX_WIDTH, formatter::Formatter, pairs::Break, tokens::Tok};
+
+impl Formatter<'_> {
+  /// Break decision inside template interpolations. A chunk token
+  /// (`}…` middle/tail) must hug the expression before it, and no break
+  /// may be generated inside a single-line interpolation at all — a
+  /// newline there terminates the string and the output would not
+  /// re-parse. Inside a multi-line template's interpolation only breaks
+  /// present in the source (and breaks forced by a line comment) are
+  /// preserved; width-driven and pair-driven breaks are suppressed
+  /// because their column/width accounting counts string text as code.
+  pub const fn template_break(&self, tok: &Tok) -> Option<Break> {
+    let is_template_chunk = matches!(
+      tok.kind,
+      TogiSyntaxKind::TOGI_STRING_MIDDLE
+        | TogiSyntaxKind::TOGI_STRING_TAIL
+        | TogiSyntaxKind::TOGI_MULTILINE_STRING_MIDDLE
+        | TogiSyntaxKind::TOGI_MULTILINE_STRING_TAIL
+    );
+    if tok.in_single_line_template {
+      return Some(Break::Inline);
+    }
+    if is_template_chunk {
+      return Some(if self.force_break {
+        Break::Continuation(self.continuation_level())
+      } else {
+        Break::Inline
+      });
+    }
+    if tok.in_template_element {
+      return Some(if self.force_break || tok.leading_newlines > 0 {
+        Break::Continuation(self.continuation_level())
+      } else {
+        Break::Inline
+      });
+    }
+    None
+  }
+
+  pub fn decide_break(&self, index: usize) -> Break {
+    if index == 0 {
+      return Break::Inline;
+    }
+    let tok = &self.toks[index];
+    let prev = &self.toks[index - 1];
+    if tok.kind == TogiSyntaxKind::ELSE_KW {
+      return Break::Inline;
+    }
+    if let Some(brk) = self.template_break(tok) {
+      return brk;
+    }
+    if let Some(&pair_index) = self.close_to_pair.get(&index) {
+      let pair = &self.pairs[pair_index];
+      if pair.multiline && !pair.empty {
+        let level = self
+          .stack
+          .iter()
+          .find(|&&(stack_pair, _)| stack_pair == pair_index)
+          .map_or(0, |&(_, level)| level);
+        return Break::Structural(level);
+      }
+      return Break::Inline;
+    }
+    if let Some(&pair_index) = self.open_to_pair.get(&(index - 1)) {
+      let pair = &self.pairs[pair_index];
+      if pair.multiline && !pair.empty {
+        return Break::Structural(self.cur_line_level + 1);
+      }
+      return Break::Inline;
+    }
+    if prev.kind == TogiSyntaxKind::COMMA
+      && self
+        .stack
+        .last()
+        .is_some_and(|&(pair_index, _)| self.pairs[pair_index].multiline)
+      && tok.element_list.is_some()
+    {
+      let level = self.stack.last().map_or(0, |&(_, level)| level + 1);
+      return Break::Structural(level);
+    }
+    if tok.element_list.is_some() || tok.structural {
+      if let Some(&(pair_index, level)) = self.stack.last() {
+        let pair = &self.pairs[pair_index];
+        if pair.multiline {
+          return Break::Structural(level + 1);
+        }
+        // for a block-relative statement; blocks are multiline when they
+        if tok.element_list.is_some() {
+          return Break::Inline;
+        }
+      } else {
+        return Break::Structural(0);
+      }
+    }
+    if self.force_break {
+      return Break::Continuation(self.continuation_level());
+    }
+    if let Some(&(pair_index, _)) = self.stack.last()
+      && !self.pairs[pair_index].multiline
+    {
+      return Break::Inline;
+    }
+    if tok.leading_newlines > 0
+      && prev.kind == TogiSyntaxKind::R_BRACK
+      && prev.parent == Some(TogiSyntaxKind::TOGI_ATTRIBUTE)
+    {
+      return Break::Structural(self.stmt_level);
+    }
+    let orig_newline = tok.leading_newlines > 0;
+    if orig_newline {
+      if tok.in_template {
+        let inner_pair_in_template = tok.enclosing_pair.is_some_and(|pair_index| {
+          let opener = self.pairs[pair_index].open;
+          self.toks[opener].in_template
+        });
+        if !inner_pair_in_template {
+          return Break::Inline;
+        }
+      }
+      return Break::Continuation(self.continuation_level());
+    }
+    if let Some(brk) = self.width_break(index, tok) {
+      return brk;
+    }
+    Break::Inline
+  }
+
+  pub fn width_break(&self, index: usize, tok: &Tok) -> Option<Break> {
+    let is_chain_op = matches!(
+      tok.kind,
+      TogiSyntaxKind::DOT | TogiSyntaxKind::PIPE_GT | TogiSyntaxKind::RANGLE2
+    ) && !tok.in_type
+      && !matches!(
+        tok.parent,
+        Some(
+          TogiSyntaxKind::TOGI_AWAIT_EXPRESSION
+            | TogiSyntaxKind::TOGI_TRY_EXPRESSION
+            | TogiSyntaxKind::TOGI_JSX_MEMBER_NAME
+        )
+      );
+    let is_binary_only = tok.is_binary_op
+      && matches!(
+        tok.kind,
+        TogiSyntaxKind::STAR
+          | TogiSyntaxKind::STAR2
+          | TogiSyntaxKind::SLASH
+          | TogiSyntaxKind::PERCENT
+          | TogiSyntaxKind::EQ2
+          | TogiSyntaxKind::NEQ
+          | TogiSyntaxKind::AMP2
+          | TogiSyntaxKind::PIPE2
+          | TogiSyntaxKind::LTEQ
+          | TogiSyntaxKind::GTEQ
+          | TogiSyntaxKind::R_ANGLE
+      );
+    if (is_chain_op || is_binary_only) && self.col + self.segment_len(index) > MAX_WIDTH {
+      return Some(Break::Continuation(self.continuation_level()));
+    }
+    None
+  }
+}

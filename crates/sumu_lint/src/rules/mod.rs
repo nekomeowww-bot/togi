@@ -1,0 +1,8 @@
+//! Lint rules.
+
+pub mod anti_slop;
+pub mod anti_slop_match;
+pub mod architecture;
+pub mod helpers;
+pub mod naming;
+pub mod unused;
