@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "./crates/togi_kernel",
   "./crates/togi_syntax",
   "./crates/togi_syntax_codegen",
   "./crates/togi_hir",
@@ -29,6 +30,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+togi_kernel.path = "./crates/togi_kernel"
 togi_syntax.path = "./crates/togi_syntax"
 togi_hir.path = "./crates/togi_hir"
 togi_types.path = "./crates/togi_types"

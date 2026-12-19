@@ -18,6 +18,7 @@ rustc-hash.workspace = true
 salsa.workspace = true
 togi_db.workspace = true
 togi_hir.workspace = true
+togi_kernel.workspace = true
 togi_syntax.workspace = true
 
 [dev-dependencies]

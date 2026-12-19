@@ -33,3 +33,7 @@ test:
 # typecheck JS/TS packages
 typecheck:
   pnpm typecheck
+
+# formally verify togi_kernel with Anneal + Lean 4
+verify-anneal:
+  cargo anneal verify --request crates/togi_kernel/proof/request.json

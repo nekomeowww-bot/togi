@@ -2142,6 +2142,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "togi_kernel"
+version = "0.1.0"
+
+[[package]]
 name = "togi_napi"
 version = "0.1.0"
 dependencies = [
@@ -2192,6 +2196,7 @@ dependencies = [
  "salsa",
  "togi_db",
  "togi_hir",
+ "togi_kernel",
  "togi_syntax",
 ]
 
@@ -2201,6 +2206,7 @@ version = "0.1.0"
 dependencies = [
  "togi_db",
  "togi_hir",
+ "togi_kernel",
  "togi_syntax",
  "togi_types",
 ]

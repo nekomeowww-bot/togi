@@ -1,13 +1,11 @@
+use togi_kernel::ranges_overlap;
+
 use crate::{
   ir::{VExpr, VFunction},
   lean::{self, OpenGoal},
   receipt::{ContractObligation, VerificationReceipt},
   smt::{self, Solver, SolverResult},
 };
-
-const fn overlaps(start: u32, end: u32, other_start: u32, other_end: u32) -> bool {
-  start < other_end && other_start < end
-}
 
 pub struct Discharge<'a> {
   pub file: &'a str,
@@ -32,7 +30,7 @@ impl Discharge<'_> {
       self
         .error_ranges
         .iter()
-        .any(|&(other_start, other_end)| overlaps(start, end, other_start, other_end))
+        .any(|&(other_start, other_end)| ranges_overlap(start, end, other_start, other_end))
     });
     let mut obligation = ContractObligation {
       file: self.file.to_owned(),

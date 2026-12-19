@@ -601,27 +601,5 @@ fn collect_param_owners(ty: &Type, owners: &mut BTreeSet<String>) {
 /// `Number.MAX_SAFE_INTEGER` (9007199254740991). Fraction/exponent
 /// spellings and `…n` (`BigInt`) literals are not integer literals.
 fn exceeds_safe_integer(text: &str) -> bool {
-  const MAX_SAFE: u128 = 9_007_199_254_740_991;
-  let clean_full: String = text.chars().filter(|ch| *ch != '_').collect();
-  let clean: String = clean_full
-    .strip_prefix('-')
-    .or_else(|| clean_full.strip_prefix('+'))
-    .unwrap_or(&clean_full)
-    .to_owned();
-  if clean.ends_with('n') {
-    return false;
-  }
-  let lower = clean.to_ascii_lowercase();
-  let parsed = if let Some(hex) = lower.strip_prefix("0x") {
-    u128::from_str_radix(hex, 16).ok()
-  } else if let Some(bin) = lower.strip_prefix("0b") {
-    u128::from_str_radix(bin, 2).ok()
-  } else if let Some(oct) = lower.strip_prefix("0o") {
-    u128::from_str_radix(oct, 8).ok()
-  } else if clean.chars().all(|ch| ch.is_ascii_digit()) && !clean.is_empty() {
-    clean.parse::<u128>().ok()
-  } else {
-    return false;
-  };
-  parsed.is_none_or(|value| value > MAX_SAFE)
+  super::postfix::exceeds_safe_integer_literal(text)
 }

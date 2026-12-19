@@ -17,10 +17,8 @@ use super::{
 };
 
 /// Whether an integer literal spelling exceeds
-/// `Number.MAX_SAFE_INTEGER` (9007199254740991). Mirrors the check in
-/// `expr.rs` (not reachable from here).
+/// `Number.MAX_SAFE_INTEGER` (9007199254740991).
 pub(super) fn exceeds_safe_integer_literal(text: &str) -> bool {
-  const MAX_SAFE: u128 = 9_007_199_254_740_991;
   let clean_full: String = text.chars().filter(|ch| *ch != '_').collect();
   // A leading `-`/`+` (a negated literal pattern or expression) does
   // not change the magnitude being checked.
@@ -34,17 +32,17 @@ pub(super) fn exceeds_safe_integer_literal(text: &str) -> bool {
   }
   let lower = clean.to_ascii_lowercase();
   let parsed = if let Some(hex) = lower.strip_prefix("0x") {
-    u128::from_str_radix(hex, 16).ok()
+    u64::from_str_radix(hex, 16).ok()
   } else if let Some(bin) = lower.strip_prefix("0b") {
-    u128::from_str_radix(bin, 2).ok()
+    u64::from_str_radix(bin, 2).ok()
   } else if let Some(oct) = lower.strip_prefix("0o") {
-    u128::from_str_radix(oct, 8).ok()
+    u64::from_str_radix(oct, 8).ok()
   } else if clean.chars().all(|ch| ch.is_ascii_digit()) && !clean.is_empty() {
-    clean.parse::<u128>().ok()
+    clean.parse::<u64>().ok()
   } else {
     return false;
   };
-  parsed.is_none_or(|value| value > MAX_SAFE)
+  parsed.is_none_or(|value| !togi_kernel::is_safe_magnitude(value))
 }
 
 impl Checker<'_> {
