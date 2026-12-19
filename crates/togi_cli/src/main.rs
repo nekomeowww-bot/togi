@@ -101,9 +101,12 @@ enum Command {
   },
   /// Verify a `.tg`/`.tgx` file (or a package directory: every
   /// `.tg`/`.tgx` file under `src/`) and print a verification receipt
-  /// for its `#[requires]` / `#[ensures]` contracts (ADR-0029). Exits
-  /// 0 when there are no diagnostics, 1 when there are any, 2 on usage
-  /// or I/O errors.
+  /// for its `#[requires]` / `#[ensures]` contracts (ADR-0029).
+  /// Obligations are discharged with SMT-LIB 2 via `z3`
+  /// (`TOGI_Z3_BIN` overrides the binary); without a solver they stay
+  /// `runtime-guarded`. Exits 0 when there are no diagnostics, 1 when
+  /// there are any (or, with `--strict`, when any obligation is not
+  /// proven), 2 on usage or I/O errors.
   Verify {
     /// The `.tg`/`.tgx` file, or the package directory, to verify.
     path: PathBuf,
@@ -114,6 +117,17 @@ enum Command {
     /// Print the receipt as JSON on stdout.
     #[arg(long)]
     json: bool,
+    /// Exit 1 unless every obligation is proven by the solver.
+    #[arg(long)]
+    strict: bool,
+    /// Write one `<file>.<fn>.<clause>.smt2` proof obligation per
+    /// ensures clause into this directory.
+    #[arg(long = "emit-smt")]
+    emit_smt: Option<PathBuf>,
+    /// Write one `<file>.lean` per source file plus `axioms.json`
+    /// into this directory.
+    #[arg(long = "emit-lean")]
+    emit_lean: Option<PathBuf>,
   },
 }
 
@@ -135,7 +149,21 @@ fn main() -> ExitCode {
     Command::Check { path, types, json } => check(&path, types, json),
     Command::Run { file, args } => run_file(&file, &args),
     Command::Test { path, filter } => test_command(&path, filter.as_deref()),
-    Command::Verify { path, only, json } => verify_command(&path, only.as_deref(), json),
+    Command::Verify {
+      path,
+      only,
+      json,
+      strict,
+      emit_smt,
+      emit_lean,
+    } => verify_command(
+      &path,
+      only.as_deref(),
+      json,
+      strict,
+      emit_smt.as_deref(),
+      emit_lean.as_deref(),
+    ),
   }
 }
 
@@ -2128,6 +2156,27 @@ fn verify_package_inputs(
   }
 }
 
+fn render_diagnostics_json_items(diagnostics: &[togi_verify::VerificationDiagnostic]) -> String {
+  let mut out = String::from("[");
+  for (index, diagnostic) in diagnostics.iter().enumerate() {
+    if index > 0 {
+      out.push(',');
+    }
+    let _ = write!(
+      out,
+      "{{\"file\":{},\"code\":{},\"severity\":{},\"message\":{},\"range\":{{\"start\":{},\"end\":{}}}}}",
+      json_string(&diagnostic.file),
+      json_string(&diagnostic.code),
+      json_string(&diagnostic.severity),
+      json_string(&diagnostic.message),
+      diagnostic.start,
+      diagnostic.end,
+    );
+  }
+  out.push(']');
+  out
+}
+
 fn render_receipt_json(receipt: &togi_verify::VerificationReceipt) -> String {
   let mut obligations = String::from("[");
   for (index, obligation) in receipt.obligations.iter().enumerate() {
@@ -2138,9 +2187,21 @@ fn render_receipt_json(receipt: &togi_verify::VerificationReceipt) -> String {
       .name
       .as_ref()
       .map_or_else(|| "null".to_owned(), |name| json_string(name));
+    let counterexample = obligation
+      .counterexample
+      .as_ref()
+      .map_or_else(|| "null".to_owned(), |model| json_string(model));
+    let solver_status = obligation
+      .solver_status
+      .as_ref()
+      .map_or_else(|| "null".to_owned(), |status| json_string(status));
+    let unsupported = obligation
+      .unsupported_reason
+      .as_ref()
+      .map_or_else(|| "null".to_owned(), |reason| json_string(reason));
     let _ = write!(
       obligations,
-      "{{\"file\":{},\"function\":{},\"kind\":{},\"name\":{name},\"status\":{}}}",
+      "{{\"file\":{},\"function\":{},\"kind\":{},\"name\":{name},\"status\":{},\"counterexample\":{counterexample},\"solver_status\":{solver_status},\"unsupported_reason\":{unsupported}}}",
       json_string(&obligation.file),
       json_string(&obligation.function),
       json_string(&obligation.kind),
@@ -2148,52 +2209,169 @@ fn render_receipt_json(receipt: &togi_verify::VerificationReceipt) -> String {
     );
   }
   obligations.push(']');
-  let mut diagnostics = String::from("[");
-  for (index, diagnostic) in receipt.diagnostics.iter().enumerate() {
+  let mut axioms = String::from("[");
+  for (index, axiom) in receipt.axioms.iter().enumerate() {
     if index > 0 {
-      diagnostics.push(',');
+      axioms.push(',');
     }
     let _ = write!(
-      diagnostics,
-      "{{\"file\":{},\"code\":{},\"severity\":{},\"message\":{},\"range\":{{\"start\":{},\"end\":{}}}}}",
-      json_string(&diagnostic.file),
-      json_string(&diagnostic.code),
-      json_string(&diagnostic.severity),
-      json_string(&diagnostic.message),
-      diagnostic.start,
-      diagnostic.end,
+      axioms,
+      "{{\"file\":{},\"function\":{},\"callee\":{},\"reason\":{}}}",
+      json_string(&axiom.file),
+      json_string(&axiom.function),
+      json_string(&axiom.callee),
+      json_string(&axiom.reason),
     );
   }
-  diagnostics.push(']');
+  axioms.push(']');
+  let mut open_goals = String::from("[");
+  for (index, goal) in receipt.open_goals.iter().enumerate() {
+    if index > 0 {
+      open_goals.push(',');
+    }
+    let hypotheses: Vec<String> = goal
+      .hypotheses
+      .iter()
+      .map(|hypothesis| json_string(hypothesis))
+      .collect();
+    let _ = write!(
+      open_goals,
+      "{{\"file\":{},\"function\":{},\"goal_name\":{},\"hypotheses\":[{}],\"target\":{},\"lean_skeleton\":{}}}",
+      json_string(&goal.file),
+      json_string(&goal.function),
+      json_string(&goal.goal_name),
+      hypotheses.join(","),
+      json_string(&goal.target),
+      json_string(&goal.lean_skeleton),
+    );
+  }
+  open_goals.push(']');
+  let diagnostics = render_diagnostics_json_items(&receipt.diagnostics);
+  let spec_slop = render_diagnostics_json_items(&receipt.spec_slop);
   format!(
-    "{{\"obligations\":{obligations},\"summary\":{{\"obligations\":{},\"runtime_guarded\":{},\"errors\":{},\"diagnostics\":{}}},\"diagnostics\":{diagnostics}}}",
+    "{{\"obligations\":{obligations},\"proven\":{},\"counterexamples\":{},\"runtime_guarded\":{},\"errors\":{},\"summary\":{{\"obligations\":{},\"proven\":{},\"counterexamples\":{},\"runtime_guarded\":{},\"errors\":{},\"diagnostics\":{}}},\"diagnostics\":{diagnostics},\"axioms\":{axioms},\"open_goals\":{open_goals},\"spec_slop\":{spec_slop}}}",
+    receipt.proven,
+    receipt.counterexamples,
+    receipt.runtime_guarded,
+    receipt.errors,
     receipt.obligation_count(),
+    receipt.proven,
+    receipt.counterexamples,
     receipt.runtime_guarded,
     receipt.errors,
     receipt.diagnostic_count(),
   )
 }
 
-fn verify_command(path: &Path, only: Option<&str>, json: bool) -> ExitCode {
+/// Writes the `--emit-smt` files for `receipt` into `dir`.
+fn emit_smt_files(receipt: &togi_verify::VerificationReceipt, dir: &Path) -> Result<(), ExitCode> {
+  if let Err(error) = fs::create_dir_all(dir) {
+    eprintln!("error: cannot create {}: {error}", dir.display());
+    return Err(ExitCode::from(2));
+  }
+  for function in &receipt.functions {
+    for obligation in togi_verify::smt::emit_obligations(function) {
+      let filename = togi_verify::smt::obligation_filename(
+        &function.file,
+        &function.function,
+        &obligation.kind,
+        obligation.name.as_deref(),
+        obligation.index,
+      );
+      let path = dir.join(filename);
+      if let Err(error) = write_output(&path, &obligation.content) {
+        eprintln!("error: cannot write {}: {error}", path.display());
+        return Err(ExitCode::from(2));
+      }
+    }
+  }
+  Ok(())
+}
+
+/// Writes the `--emit-lean` files (`<file>.lean` plus `axioms.json`)
+/// for `receipt` into `dir`.
+fn emit_lean_files(receipt: &togi_verify::VerificationReceipt, dir: &Path) -> Result<(), ExitCode> {
+  if let Err(error) = fs::create_dir_all(dir) {
+    eprintln!("error: cannot create {}: {error}", dir.display());
+    return Err(ExitCode::from(2));
+  }
+  let mut files: Vec<String> = Vec::new();
+  for function in &receipt.functions {
+    if !files.contains(&function.file) {
+      files.push(function.file.clone());
+    }
+  }
+  for file in &files {
+    let lean_path = {
+      let rel = Path::new(file);
+      let stem = rel.with_extension("lean");
+      dir.join(stem)
+    };
+    let content = togi_verify::lean::emit_lean_for_file(receipt, &receipt.functions, file);
+    if let Err(error) = write_output(&lean_path, &content) {
+      eprintln!("error: cannot write {}: {error}", lean_path.display());
+      return Err(ExitCode::from(2));
+    }
+  }
+  let axioms_path = dir.join("axioms.json");
+  if let Err(error) = write_output(
+    &axioms_path,
+    &togi_verify::lean::axioms_json(&receipt.axioms),
+  ) {
+    eprintln!("error: cannot write {}: {error}", axioms_path.display());
+    return Err(ExitCode::from(2));
+  }
+  Ok(())
+}
+
+fn verify_command(
+  path: &Path,
+  only: Option<&str>,
+  json: bool,
+  strict: bool,
+  emit_smt: Option<&Path>,
+  emit_lean: Option<&Path>,
+) -> ExitCode {
   let Some((db, package, _files, _file_ids)) = verify_package_inputs(path) else {
     return ExitCode::from(2);
   };
   let receipt = togi_verify::verify_package(&db, package, only);
+  if let Some(dir) = emit_smt
+    && let Err(code) = emit_smt_files(&receipt, dir)
+  {
+    return code;
+  }
+  if let Some(dir) = emit_lean
+    && let Err(code) = emit_lean_files(&receipt, dir)
+  {
+    return code;
+  }
   if json {
     println!("{}", render_receipt_json(&receipt));
   } else {
     println!("verification receipt");
     println!(
-      "  contract obligations: {} ({} runtime-guarded, {} errors)",
+      "  contract obligations: {} ({} runtime-guarded, {} proven, {} counterexample, {} errors)",
       receipt.obligation_count(),
       receipt.runtime_guarded,
+      receipt.proven,
+      receipt.counterexamples,
       receipt.errors,
     );
     println!(
-      "  verified: {} runtime-guarded contract(s)",
-      receipt.runtime_guarded
+      "  verified: {} proven, {} runtime-guarded contract(s)",
+      receipt.proven, receipt.runtime_guarded
     );
     println!("  diagnostics: {}", receipt.diagnostic_count());
+    if !receipt.axioms.is_empty() {
+      println!("  axioms: {}", receipt.axioms.len());
+      for axiom in &receipt.axioms {
+        println!(
+          "  axiom {}: {} ({})",
+          axiom.function, axiom.callee, axiom.reason
+        );
+      }
+    }
     for obligation in &receipt.obligations {
       let name = obligation
         .name
@@ -2203,6 +2381,25 @@ fn verify_command(path: &Path, only: Option<&str>, json: bool) -> ExitCode {
         "  {}: {} {}{} [{}]",
         obligation.file, obligation.function, obligation.kind, name, obligation.status,
       );
+      if let Some(model) = &obligation.counterexample {
+        println!(
+          "  counterexample for {} {}{}: {}",
+          obligation.function, obligation.kind, name, model
+        );
+      }
+    }
+    for diagnostic in &receipt.spec_slop {
+      println!(
+        "  spec-slop {}: {} ({})",
+        diagnostic.file, diagnostic.message, diagnostic.code
+      );
+    }
+    if !receipt.open_goals.is_empty() {
+      println!("  open goals:");
+      for goal in &receipt.open_goals {
+        println!("  open goal {}:", goal.goal_name);
+        println!("{}", goal.lean_skeleton);
+      }
     }
     for diagnostic in &receipt.diagnostics {
       println!(
@@ -2211,7 +2408,17 @@ fn verify_command(path: &Path, only: Option<&str>, json: bool) -> ExitCode {
       );
     }
   }
-  if receipt.diagnostics.is_empty() && receipt.errors == 0 {
+  let has_error_diagnostic = receipt
+    .diagnostics
+    .iter()
+    .any(|diagnostic| diagnostic.severity == "error");
+  if strict {
+    if receipt.is_strictly_proven() && !has_error_diagnostic {
+      ExitCode::SUCCESS
+    } else {
+      ExitCode::FAILURE
+    }
+  } else if receipt.diagnostics.is_empty() && receipt.errors == 0 {
     ExitCode::SUCCESS
   } else {
     ExitCode::FAILURE

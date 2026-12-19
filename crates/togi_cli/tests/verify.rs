@@ -28,17 +28,44 @@ fn write(root: &Path, rel: &str, text: &str) {
 }
 
 fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
-  let output = Command::new(bin())
-    .current_dir(dir)
-    .arg("verify")
-    .args(args)
-    .output()
-    .unwrap();
+  run_with_env(dir, args, &[(
+    "TOGI_Z3_BIN",
+    "/nonexistent-togi-z3-for-tests",
+  )])
+}
+
+fn run_with_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> (i32, String, String) {
+  let mut command = Command::new(bin());
+  command.current_dir(dir).arg("verify").args(args);
+  for (key, value) in envs {
+    command.env(key, value);
+  }
+  let output = command.output().unwrap();
   (
     output.status.code().unwrap_or(-1),
     String::from_utf8_lossy(&output.stdout).into_owned(),
     String::from_utf8_lossy(&output.stderr).into_owned(),
   )
+}
+
+/// A mock `z3`: `sat` for the requires-satisfiability check, `unsat`
+/// for the negated-ensures proof obligation (smart) — or `unsat` for
+/// everything when `mode` is `"unsat"`, `sat` + model when `"sat"`.
+#[cfg(unix)]
+fn mock_z3(dir: &Path, mode: &str) -> PathBuf {
+  use std::os::unix::fs::PermissionsExt;
+
+  let path = dir.join(format!("mock-z3-{mode}.sh"));
+  let verdict = match mode {
+    "sat" => "echo sat; echo '(model (define-fun x () Int 0))'",
+    "unsat" => "echo unsat",
+    _ =>
+      "input=$(cat); case \"$input\" in *\"(not \"*) echo unsat;; *) echo sat; echo '(model)';; esac",
+  };
+  let script = format!("#!/bin/sh\n{verdict}\n");
+  fs::write(&path, script).unwrap();
+  fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+  path
 }
 
 const CONTRACTED: &str = "#[requires(valid: x > 0)]\n\
@@ -132,6 +159,130 @@ fn verify_missing_file_exits_2() {
   let dir = root("missing");
   let (status, _stdout, stderr) = run(&dir, &[dir.join("nope.tg").to_str().unwrap()]);
   assert_eq!(status, 2, "a missing file is a usage/IO error: {stderr}");
+}
+
+#[test]
+fn verify_json_includes_proven_axioms_open_goals_and_spec_slop() {
+  let dir = root("json2");
+  write(&dir, "main.tg", CONTRACTED);
+
+  let (status, stdout, stderr) = run(&dir, &[dir.join("main.tg").to_str().unwrap(), "--json"]);
+  assert_eq!(status, 0, "clean contracts must verify: {stdout}\n{stderr}");
+  for needle in [
+    "\"proven\":0",
+    "\"counterexamples\":0",
+    "\"runtime_guarded\":3",
+    "\"errors\":0",
+    "\"axioms\":[",
+    "\"open_goals\":[",
+    "\"spec_slop\":[",
+    "\"goal_name\":\"bump_hit\"",
+    "\"solver_status\":\"unavailable\"",
+  ] {
+    assert!(stdout.contains(needle), "missing {needle} in: {stdout}");
+  }
+}
+
+#[test]
+fn verify_emit_smt_and_lean_writes_files() {
+  let dir = root("emit");
+  write(&dir, "main.tg", CONTRACTED);
+  let smt_dir = dir.join("smt");
+  let lean_dir = dir.join("lean");
+
+  let (status, stdout, stderr) = run(&dir, &[
+    dir.join("main.tg").to_str().unwrap(),
+    "--emit-smt",
+    smt_dir.to_str().unwrap(),
+    "--emit-lean",
+    lean_dir.to_str().unwrap(),
+    "--json",
+  ]);
+  assert_eq!(status, 0, "emit verify must pass: {stdout}\n{stderr}");
+
+  let mut smt_names: Vec<String> = fs::read_dir(&smt_dir)
+    .unwrap()
+    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+    .collect();
+  smt_names.sort();
+  assert!(
+    smt_names.iter().any(|name| {
+      name.contains("bump")
+        && Path::new(name)
+          .extension()
+          .is_some_and(|ext| ext.eq_ignore_ascii_case("smt2"))
+    }),
+    "smt files: {smt_names:?}"
+  );
+  let smt_content =
+    fs::read_to_string(smt_dir.join(smt_names.iter().find(|n| n.contains("bump")).unwrap()))
+      .unwrap();
+  assert!(smt_content.contains("(set-logic ALL)"), "{smt_content}");
+  assert!(smt_content.contains("(check-sat)"), "{smt_content}");
+
+  let lean = fs::read_to_string(lean_dir.join("main.lean")).unwrap();
+  assert!(lean.contains("def bump"), "{lean}");
+  assert!(lean.contains("theorem bump_hit"), "{lean}");
+  assert!(lean.contains("by sorry"), "{lean}");
+  let axioms = fs::read_to_string(lean_dir.join("axioms.json")).unwrap();
+  assert!(axioms.starts_with('['), "{axioms}");
+}
+
+#[test]
+fn verify_strict_fails_on_runtime_guarded() {
+  let dir = root("strict-fail");
+  write(&dir, "main.tg", CONTRACTED);
+
+  let (status, stdout, stderr) = run(&dir, &[dir.join("main.tg").to_str().unwrap(), "--strict"]);
+  assert_eq!(status, 1, "--strict must fail unproven: {stdout}\n{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_strict_passes_when_solver_proves() {
+  let dir = root("strict-pass");
+  write(
+    &dir,
+    "main.tg",
+    "#[requires(x > 0)]\n#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n",
+  );
+  let z3 = mock_z3(&dir, "smart");
+
+  let (status, stdout, stderr) = run_with_env(
+    &dir,
+    &[dir.join("main.tg").to_str().unwrap(), "--strict", "--json"],
+    &[("TOGI_Z3_BIN", z3.to_str().unwrap())],
+  );
+  assert_eq!(
+    status, 0,
+    "--strict must pass when proven: {stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("\"proven\":2"), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_counterexample_fails_strict() {
+  let dir = root("strict-sat");
+  write(
+    &dir,
+    "main.tg",
+    "#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n",
+  );
+  let z3 = mock_z3(&dir, "sat");
+
+  let (status, stdout, stderr) = run_with_env(
+    &dir,
+    &[dir.join("main.tg").to_str().unwrap(), "--strict", "--json"],
+    &[("TOGI_Z3_BIN", z3.to_str().unwrap())],
+  );
+  assert_eq!(
+    status, 1,
+    "counterexample must fail --strict: {stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("\"counterexamples\":1"), "{stdout}");
+  assert!(stdout.contains("\"status\":\"counterexample\""), "{stdout}");
+  assert!(stdout.contains("define-fun x"), "{stdout}");
 }
 
 #[test]
