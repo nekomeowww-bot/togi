@@ -21,4 +21,5 @@ workspace = true
 sumu_fmt.workspace = true
 sumu_lint.workspace = true
 sumu_lsp = { path = "../sumu_lsp" }
+sumu_migrate = { path = "../sumu_migrate" }
 togi_db.workspace = true

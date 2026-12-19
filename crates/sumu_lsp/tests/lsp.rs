@@ -281,6 +281,131 @@ fn full_lsp_session_over_in_memory_streams() {
 }
 
 #[test]
+fn completion_advertised_and_returns_real_items() {
+  // Line 5 is after `point.` (struct fields + common methods), line 6
+  // after `Shape::` (enum variants + associated helpers), line 7 at
+  // the end of `total` (prefix-filtered locals/top-level items).
+  let source = "struct Point { x: Int, y: Int }\n\
+                enum Shape { Circle(Int), Empty }\n\
+                fn doubleValue(x: Int) -> Int = x * 2\n\
+                fn useIt(point: Point) {\n  \
+                  let total = doubleValue(2)\n  \
+                  point.\n  \
+                  Shape::\n  \
+                  total\n\
+                }\n";
+  let text_document = format!("{{\"uri\":\"{URI}\"}}");
+  let mut input = String::new();
+  input.push_str(&request(1, "initialize", "{}"));
+  input.push_str(&notification(
+    "textDocument/didOpen",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{URI}\",\"languageId\":\"togi\",\"version\":1,\"text\":\"{}\"}}}}",
+      json_escape(source)
+    ),
+  ));
+  for (id, line, character) in [(2_u32, 5_u32, 8_u32), (3, 6, 9), (4, 7, 7)] {
+    input.push_str(&request(
+      id,
+      "textDocument/completion",
+      &format!(
+        "{{\"textDocument\":{text_document},\"position\":{{\"line\":{line},\"character\":{character}}}}}"
+      ),
+    ));
+  }
+  input.push_str(&request(5, "shutdown", "null"));
+  input.push_str(&notification("exit", "null"));
+
+  let mut output: Vec<u8> = Vec::new();
+  let code = sumu_lsp::serve(Cursor::new(input.into_bytes()), &mut output)
+    .expect("serve completion session");
+  assert_eq!(code, 0);
+  let messages = frames(&output);
+
+  let initialize = by_id(&messages, 1);
+  assert!(
+    initialize.contains("\"completionProvider\""),
+    "{initialize}"
+  );
+  assert!(initialize.contains("\"triggerCharacters\""), "{initialize}");
+  assert!(initialize.contains("\".\""), "{initialize}");
+  assert!(initialize.contains("\":\""), "{initialize}");
+
+  // After `point.`: Point fields and common methods.
+  let member = by_id(&messages, 2);
+  assert!(member.contains("\"label\":\"x\""), "{member}");
+  assert!(member.contains("\"label\":\"y\""), "{member}");
+  assert!(member.contains("\"label\":\"map\""), "{member}");
+  assert!(member.contains("\"label\":\"isSome\""), "{member}");
+  assert!(member.contains("\"label\":\"unwrapOr\""), "{member}");
+
+  // After `Shape::`: enum variants and associated helpers.
+  let associated = by_id(&messages, 3);
+  assert!(associated.contains("\"label\":\"Circle\""), "{associated}");
+  assert!(associated.contains("\"label\":\"Empty\""), "{associated}");
+  assert!(associated.contains("\"label\":\"decode\""), "{associated}");
+  assert!(associated.contains("\"label\":\"inspect\""), "{associated}");
+
+  // At `total`: the filtered result keeps the local (and drops the
+  // unrelated top-level items and keywords).
+  let general = by_id(&messages, 4);
+  assert!(general.contains("\"label\":\"total\""), "{general}");
+  assert!(!general.contains("\"label\":\"doubleValue\""), "{general}");
+  assert!(!general.contains("\"label\":\"fn\""), "{general}");
+}
+
+#[test]
+fn completion_at_empty_prefix_includes_locals_keywords_and_items() {
+  // Cursor at the end of an empty line inside `useIt` (line 5):
+  // locals (`total`, `point`), top-level items and keywords appear.
+  let source = "struct Point { x: Int, y: Int }\n\
+                fn doubleValue(x: Int) -> Int = x * 2\n\
+                fn useIt(point: Point) {\n  \
+                  let total = doubleValue(2)\n  \
+                  \n\
+                  total\n\
+                }\n";
+  let text_document = format!("{{\"uri\":\"{URI}\"}}");
+  let mut input = String::new();
+  input.push_str(&request(1, "initialize", "{}"));
+  input.push_str(&notification(
+    "textDocument/didOpen",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{URI}\",\"text\":\"{}\"}}}}",
+      json_escape(source)
+    ),
+  ));
+  input.push_str(&request(
+    2,
+    "textDocument/completion",
+    &format!("{{\"textDocument\":{text_document},\"position\":{{\"line\":4,\"character\":2}}}}"),
+  ));
+  input.push_str(&request(3, "shutdown", "null"));
+  input.push_str(&notification("exit", "null"));
+
+  let mut output: Vec<u8> = Vec::new();
+  let code =
+    sumu_lsp::serve(Cursor::new(input.into_bytes()), &mut output).expect("serve completion");
+  assert_eq!(code, 0);
+  let messages = frames(&output);
+  let general = by_id(&messages, 2);
+  for label in [
+    "total",
+    "point",
+    "doubleValue",
+    "Point",
+    "fn",
+    "let",
+    "match",
+  ] {
+    assert!(
+      general.contains(&format!("\"label\":\"{label}\"")),
+      "missing {label}: {general}"
+    );
+  }
+}
+
+#[test]
 fn extern_type_errors_publish_as_diagnostics() {
   // ADR-0019 slice B: a clean core check still surfaces shadow
   // TypeScript errors on JS built-ins, at the togi argument range

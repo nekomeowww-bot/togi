@@ -1714,6 +1714,7 @@ dependencies = [
  "sumu_fmt",
  "sumu_lint",
  "sumu_lsp",
+ "sumu_migrate",
  "togi_db",
 ]
 

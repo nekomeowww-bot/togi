@@ -1,0 +1,189 @@
+//! Integration tests for `sumu fmt --stdin` and `sumu migrate`
+//! against the built binary.
+
+use std::{
+  fs,
+  io::Write as _,
+  path::{Path, PathBuf},
+  process::{Command, Stdio},
+};
+
+fn sumu() -> Command {
+  Command::new(env!("CARGO_BIN_EXE_sumu"))
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+  let dir = std::env::temp_dir().join(format!(
+    "sumu-fmt-migrate-cli-test-{tag}-{}",
+    std::process::id()
+  ));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
+}
+
+fn write(path: &Path, text: &str) {
+  if let Some(parent) = path.parent() {
+    fs::create_dir_all(parent).expect("create parent");
+  }
+  fs::write(path, text).expect("write fixture");
+}
+
+fn run_with_stdin(args: &[&str], stdin: &str) -> std::process::Output {
+  let mut child = sumu()
+    .args(args)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn sumu");
+  child
+    .stdin
+    .as_mut()
+    .expect("stdin pipe")
+    .write_all(stdin.as_bytes())
+    .expect("write stdin");
+  child.wait_with_output().expect("run sumu")
+}
+
+#[test]
+fn fmt_stdin_formats_to_stdout() {
+  let output = run_with_stdin(&["fmt", "--stdin"], "fn   double( x:Int )->Int=x*2\n");
+  assert_eq!(output.status.code(), Some(0), "{output:?}");
+  assert_eq!(
+    String::from_utf8_lossy(&output.stdout),
+    "fn double(x: Int) -> Int = x * 2\n"
+  );
+
+  // --ext tgx is accepted.
+  let output = run_with_stdin(&["fmt", "--stdin", "--ext", "tgx"], "let   xs=[1,2]\n");
+  assert_eq!(output.status.code(), Some(0), "{output:?}");
+  assert_eq!(String::from_utf8_lossy(&output.stdout), "let xs = [1, 2]\n");
+
+  // Unknown extension is a usage error.
+  let output = run_with_stdin(&["fmt", "--stdin", "--ext", "txt"], "let xs = [1]\n");
+  assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn fmt_stdin_check_and_parse_errors() {
+  let unformatted = run_with_stdin(&["fmt", "--stdin", "--check"], "let   xs=[1,2]\n");
+  assert_eq!(unformatted.status.code(), Some(1));
+  assert_eq!(unformatted.stdout.len(), 0);
+
+  let formatted = run_with_stdin(&["fmt", "--stdin", "--check"], "let xs = [1, 2]\n");
+  assert_eq!(formatted.status.code(), Some(0), "{formatted:?}");
+
+  let broken = run_with_stdin(&["fmt", "--stdin"], "fn broken( {\n");
+  assert_eq!(broken.status.code(), Some(1));
+  assert!(!String::from_utf8_lossy(&broken.stderr).is_empty());
+  assert_eq!(broken.stdout.len(), 0);
+}
+
+#[test]
+fn migrate_list_and_help() {
+  let listed = sumu()
+    .args(["migrate", "--list"])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+  let stdout = String::from_utf8_lossy(&listed.stdout).into_owned();
+  assert!(stdout.contains("double-quotes-to-single"), "{stdout}");
+  assert!(stdout.contains("rename-ident"), "{stdout}");
+  assert!(stdout.contains("remove-redundant-closure"), "{stdout}");
+
+  let help = sumu()
+    .args(["migrate", "--help"])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(help.status.code(), Some(0), "{help:?}");
+  let stdout = String::from_utf8_lossy(&help.stdout).into_owned();
+  assert!(stdout.contains("usage: sumu migrate"), "{stdout}");
+  assert!(stdout.contains("double-quotes-to-single"), "{stdout}");
+
+  let unknown = sumu()
+    .args(["migrate", "nope", "x.tg"])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(unknown.status.code(), Some(2));
+}
+
+#[test]
+fn migrate_double_quotes_check_then_apply() {
+  let dir = temp_dir("quotes");
+  let file = dir.join("main.tg");
+  write(&file, "fn f() -> String = \"hi\"\n");
+  let file_arg = file.to_string_lossy().into_owned();
+
+  let checked = sumu()
+    .args(["migrate", "double-quotes-to-single", "--check", &file_arg])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+  assert_eq!(
+    fs::read_to_string(&file).expect("read back"),
+    "fn f() -> String = \"hi\"\n"
+  );
+
+  let applied = sumu()
+    .args(["migrate", "double-quotes-to-single", &file_arg])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(applied.status.code(), Some(0), "{applied:?}");
+  assert_eq!(
+    fs::read_to_string(&file).expect("read back"),
+    "fn f() -> String = 'hi'\n"
+  );
+
+  // Now --check passes.
+  let clean = sumu()
+    .args(["migrate", "double-quotes-to-single", "--check", &file_arg])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(clean.status.code(), Some(0), "{clean:?}");
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrate_rename_and_redundant_closure() {
+  let dir = temp_dir("rename");
+  let file = dir.join("main.tg");
+  write(&file, "fn oldName() = 1\nfn useIt() = oldName()\n");
+  let file_arg = file.to_string_lossy().into_owned();
+
+  // rename without --from/--to is a usage error.
+  let missing = sumu()
+    .args(["migrate", "rename", &file_arg])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(missing.status.code(), Some(2));
+
+  let renamed = sumu()
+    .args([
+      "migrate", "rename", "--from", "oldName", "--to", "newName", &file_arg,
+    ])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(renamed.status.code(), Some(0), "{renamed:?}");
+  assert_eq!(
+    fs::read_to_string(&file).expect("read back"),
+    "fn newName() = 1\nfn useIt() = newName()\n"
+  );
+
+  let closure_file = dir.join("closure.tg");
+  write(
+    &closure_file,
+    "fn f() = items.map(item => formatValue(item))\n",
+  );
+  let closure_arg = closure_file.to_string_lossy().into_owned();
+  let applied = sumu()
+    .args(["migrate", "remove-redundant-closure", &closure_arg])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(applied.status.code(), Some(0), "{applied:?}");
+  assert_eq!(
+    fs::read_to_string(&closure_file).expect("read back"),
+    "fn f() = items.map(formatValue)\n"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}

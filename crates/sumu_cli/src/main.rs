@@ -16,15 +16,19 @@
 //! - `sumu lsp` runs the stdio language server (`sumu_lsp`) until an
 //!   LSP `exit` notification or EOF: exit 0 after a `shutdown`
 //!   request, 1 without one, 2 on I/O errors.
+//! - `sumu migrate [--list] <name> [--check] [--from <old> --to <new>] \
+//!   <file-or-dir>...` applies a `sumu_migrate` codemod in place (or,
+//!   with `--check`, only reports drift with exit 1).
 
 use std::{
   collections::BTreeSet,
   fs,
+  io::{Read as _, Write as _},
   path::{Path, PathBuf},
   process::ExitCode,
 };
 
-const USAGE: &str = "usage: sumu <command> [args]\n\ncommands:\n  fmt [--check] <file-or-dir>...   format .tg/.tgx sources\n  lint [--json] [--deny-warnings] <file-or-dir>...   lint .tg/.tgx sources\n  lsp                              run the stdio language server\n  help                             show this help";
+const USAGE: &str = "usage: sumu <command> [args]\n\ncommands:\n  fmt [--check] [--stdin [--ext tg|tgx]] <file-or-dir>...   format .tg/.tgx sources\n  lint [--json] [--deny-warnings] <file-or-dir>...   lint .tg/.tgx sources\n  migrate [--list] [--check] [--from <old> --to <new>] <name> <file-or-dir>...   run a codemod migration\n  lsp                              run the stdio language server\n  help                             show this help";
 
 fn main() -> ExitCode {
   let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,10 +39,11 @@ fn run(args: &[String]) -> ExitCode {
   match args.first().map(String::as_str) {
     None => {
       println!(
-        "sumu {} (fmt: {}, lint: {}, lsp: {}, db: {})",
+        "sumu {} (fmt: {}, lint: {}, migrate: {}, lsp: {}, db: {})",
         env!("CARGO_PKG_VERSION"),
         sumu_fmt::name(),
         sumu_lint::name(),
+        sumu_migrate::name(),
         sumu_lsp::name(),
         togi_db::name()
       );
@@ -50,6 +55,7 @@ fn run(args: &[String]) -> ExitCode {
     },
     Some("fmt") => fmt(&args[1 ..]),
     Some("lint") => lint(&args[1 ..]),
+    Some("migrate") => migrate(&args[1 ..]),
     Some("lsp") => lsp(&args[1 ..]),
     Some(other) => {
       eprintln!("error: unknown command '{other}'\n{USAGE}");
@@ -81,25 +87,77 @@ fn lsp(args: &[String]) -> ExitCode {
   }
 }
 
+#[allow(
+  clippy::too_many_lines,
+  reason = "one pass: flags, stdin, walk, format"
+)]
 fn fmt(args: &[String]) -> ExitCode {
   let mut check = false;
+  let mut stdin = false;
+  let mut ext: Option<String> = None;
   let mut paths: Vec<PathBuf> = Vec::new();
-  for arg in args {
+  let mut iter = args.iter();
+  while let Some(arg) = iter.next() {
     match arg.as_str() {
       "--check" => check = true,
+      "--stdin" => stdin = true,
+      "--ext" => {
+        let Some(value) = iter.next() else {
+          eprintln!("error: --ext needs a value (tg or tgx)");
+          return ExitCode::from(2);
+        };
+        ext = Some(value.clone());
+      },
       "-h" | "--help" => {
-        println!("usage: sumu fmt [--check] <file-or-dir>...");
+        println!("usage: sumu fmt [--check] [--stdin [--ext tg|tgx]] <file-or-dir>...");
         return ExitCode::SUCCESS;
       },
+      other if other.starts_with("--ext=") => {
+        ext = Some(other["--ext=".len() ..].to_owned());
+      },
       other if other.starts_with('-') => {
-        eprintln!("error: unknown flag '{other}'\nusage: sumu fmt [--check] <file-or-dir>...");
+        eprintln!(
+          "error: unknown flag '{other}'\nusage: sumu fmt [--check] [--stdin [--ext tg|tgx]] \
+           <file-or-dir>..."
+        );
         return ExitCode::from(2);
       },
       other => paths.push(PathBuf::from(other)),
     }
   }
+  let kind = match ext.as_deref() {
+    None | Some("tg") => sumu_fmt::FileKind::Tg,
+    Some("tgx") => sumu_fmt::FileKind::Tgx,
+    Some(other) => {
+      eprintln!("error: unknown extension '{other}' (expected tg or tgx)");
+      return ExitCode::from(2);
+    },
+  };
+  if stdin {
+    if !paths.is_empty() {
+      eprintln!("error: --stdin cannot be combined with file arguments");
+      return ExitCode::from(2);
+    }
+    let mut source = String::new();
+    if let Err(error) = std::io::stdin().read_to_string(&mut source) {
+      eprintln!("error: cannot read stdin: {error}");
+      return ExitCode::from(2);
+    }
+    let (code, output) = fmt_stdin_source(&source, kind, check);
+    if let Some(output) = output {
+      print!("{output}");
+      let _ = std::io::stdout().flush();
+    }
+    return code;
+  }
+  if ext.is_some() {
+    eprintln!("error: --ext is only valid with --stdin");
+    return ExitCode::from(2);
+  }
   if paths.is_empty() {
-    eprintln!("error: no files given\nusage: sumu fmt [--check] <file-or-dir>...");
+    eprintln!(
+      "error: no files given\nusage: sumu fmt [--check] [--stdin [--ext tg|tgx]] <file-or-dir>..."
+    );
     return ExitCode::from(2);
   }
 
@@ -180,6 +238,220 @@ fn fmt(args: &[String]) -> ExitCode {
   if io_error {
     ExitCode::from(2)
   } else if failed || differs {
+    ExitCode::FAILURE
+  } else {
+    ExitCode::SUCCESS
+  }
+}
+
+/// Pure core of `sumu fmt --stdin`: formats `source`, returning the
+/// exit code and, outside `--check`, the formatted output to print.
+fn fmt_stdin_source(
+  source: &str,
+  kind: sumu_fmt::FileKind,
+  check: bool,
+) -> (ExitCode, Option<String>) {
+  match sumu_fmt::format_source(source, kind) {
+    Ok(formatted) =>
+      if check {
+        (
+          if formatted == source {
+            ExitCode::SUCCESS
+          } else {
+            ExitCode::FAILURE
+          },
+          None,
+        )
+      } else {
+        (ExitCode::SUCCESS, Some(formatted))
+      },
+    Err(error) => {
+      for message in &error.messages {
+        eprintln!("{message}");
+      }
+      (ExitCode::FAILURE, None)
+    },
+  }
+}
+
+/// Collects `.tg`/`.tgx` files from file/dir arguments (deduplicated,
+/// in argument order), reporting problems on stderr. `Err(())` means
+/// an I/O error was already reported (exit 2).
+fn collect_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, ()> {
+  let mut files: Vec<PathBuf> = Vec::new();
+  let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+  let mut io_error = false;
+  for path in paths {
+    if path.is_dir() {
+      match collect_dir(path) {
+        Ok(found) =>
+          for file in found {
+            if seen.insert(dedupe_key(&file)) {
+              files.push(file);
+            }
+          },
+        Err(error) => {
+          eprintln!("error: cannot read {}: {error}", path.display());
+          io_error = true;
+        },
+      }
+    } else if path.is_file() {
+      if file_kind_for(path).is_none() {
+        eprintln!("error: {} is not a .tg or .tgx file", path.display());
+        return Err(());
+      }
+      if seen.insert(dedupe_key(path)) {
+        files.push(path.clone());
+      }
+    } else {
+      eprintln!("error: {} does not exist", path.display());
+      io_error = true;
+    }
+  }
+  if io_error { Err(()) } else { Ok(files) }
+}
+
+fn print_migrate_help() {
+  println!(
+    "usage: sumu migrate [--list] [--check] [--from <old> --to <new>] <name> <file-or-dir>..."
+  );
+  println!("\nbuilt-in migrations:");
+  for migration in sumu_migrate::available_migrations() {
+    println!("  {}  {}", migration.name, migration.description);
+  }
+  println!("  rename  alias for rename-ident");
+}
+
+#[allow(
+  clippy::too_many_lines,
+  reason = "one pass: flags, walk, migrate, report"
+)]
+fn migrate(args: &[String]) -> ExitCode {
+  let mut check = false;
+  let mut list = false;
+  let mut from: Option<String> = None;
+  let mut to: Option<String> = None;
+  let mut positional: Vec<String> = Vec::new();
+  let mut iter = args.iter();
+  while let Some(arg) = iter.next() {
+    match arg.as_str() {
+      "--check" => check = true,
+      "--list" => list = true,
+      "-h" | "--help" => {
+        print_migrate_help();
+        return ExitCode::SUCCESS;
+      },
+      "--from" => {
+        let Some(value) = iter.next() else {
+          eprintln!("error: --from needs a value");
+          return ExitCode::from(2);
+        };
+        from = Some(value.clone());
+      },
+      "--to" => {
+        let Some(value) = iter.next() else {
+          eprintln!("error: --to needs a value");
+          return ExitCode::from(2);
+        };
+        to = Some(value.clone());
+      },
+      other if other.starts_with("--from=") => {
+        from = Some(other["--from=".len() ..].to_owned());
+      },
+      other if other.starts_with("--to=") => {
+        to = Some(other["--to=".len() ..].to_owned());
+      },
+      other if other.starts_with('-') => {
+        eprintln!("error: unknown flag '{other}'\nusage: sumu migrate <name> <file-or-dir>...");
+        return ExitCode::from(2);
+      },
+      other => positional.push(other.to_owned()),
+    }
+  }
+  if list {
+    for migration in sumu_migrate::available_migrations() {
+      println!("{}  {}", migration.name, migration.description);
+    }
+    println!("rename  alias for rename-ident");
+    return ExitCode::SUCCESS;
+  }
+  let Some(name) = positional.first() else {
+    eprintln!("error: no migration given\nusage: sumu migrate <name> <file-or-dir>...");
+    return ExitCode::from(2);
+  };
+  let canonical = if name == "rename" {
+    "rename-ident"
+  } else {
+    name.as_str()
+  };
+  if sumu_migrate::migration_by_name(canonical).is_none() {
+    eprintln!("error: unknown migration '{name}' (run `sumu migrate --list`)");
+    return ExitCode::from(2);
+  }
+  if canonical == "rename-ident" && (from.is_none() || to.is_none()) {
+    eprintln!("error: rename-ident needs --from <old> --to <new>");
+    return ExitCode::from(2);
+  }
+  let paths: Vec<PathBuf> = positional[1 ..].iter().map(PathBuf::from).collect();
+  if paths.is_empty() {
+    eprintln!("error: no files given\nusage: sumu migrate <name> <file-or-dir>...");
+    return ExitCode::from(2);
+  }
+  let Ok(files) = collect_files(&paths) else {
+    return ExitCode::from(2);
+  };
+  if files.is_empty() {
+    eprintln!("error: no .tg or .tgx files found");
+    return ExitCode::from(2);
+  }
+  let options = sumu_migrate::MigrationOptions { from, to };
+  let mut io_error = false;
+  let mut differs = false;
+  for file in &files {
+    let source = match fs::read_to_string(file) {
+      Ok(source) => source,
+      Err(error) => {
+        eprintln!("error: cannot read {}: {error}", file.display());
+        io_error = true;
+        continue;
+      },
+    };
+    let Some(kind) = file_kind_for(file) else {
+      eprintln!("error: {} is not a .tg or .tgx file", file.display());
+      io_error = true;
+      continue;
+    };
+    let Some(result) =
+      sumu_migrate::apply_migration_with_options(canonical, &source, kind, &options)
+    else {
+      eprintln!("error: unknown migration '{name}'");
+      return ExitCode::from(2);
+    };
+    if !result.changed {
+      continue;
+    }
+    if check {
+      eprintln!(
+        "error: {} needs migration '{}' ({} edit(s))",
+        file.display(),
+        canonical,
+        result.edits
+      );
+      differs = true;
+    } else if let Err(error) = fs::write(file, &result.output) {
+      eprintln!("error: cannot write {}: {error}", file.display());
+      io_error = true;
+    } else {
+      println!(
+        "{}: migrated ({canonical}, {} edit(s))",
+        file.display(),
+        result.edits
+      );
+    }
+  }
+  if io_error {
+    ExitCode::from(2)
+  } else if differs {
     ExitCode::FAILURE
   } else {
     ExitCode::SUCCESS
