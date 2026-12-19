@@ -700,6 +700,92 @@ fn ref_wrong_type_inside_extern_callback_reports() {
 }
 
 #[test]
+fn ref_new_shadow_value_and_argument_forms_pass() {
+  // The non-`await` cases run inside a Hono-like extern callback
+  // (via `check_ref_extern`) so the shadow check actually emits
+  // them; a bare top-level `Ref` expression touches no extern and
+  // would pass vacuously.
+  //
+  // #5: the shadow `Ref<T>` type carries the public `value` field.
+  let diagnostics = check_ref_extern(
+    "import { app } from './external.js'\n\
+     export fn routes() {\n\
+     \x20 app.get('/value', (c) => {\n\
+     \x20\x20 let r = Ref::new(3)\n\
+     \x20\x20 c.json({ v: r.value })\n\
+     \x20 })\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "`r.value` on a shadow Ref must pass, got {diagnostics:?}"
+  );
+
+  // #6: an object-literal argument is in expression position (not
+  // the body block of a bare `get` arrow).
+  let diagnostics = check_ref_extern(
+    "import { app } from './external.js'\n\
+     export fn routes() {\n\
+     \x20 app.get('/obj', (c) => { c.json({ v: Ref::new({ n: 1 }).get().n }) })\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "object-literal Ref argument must pass, got {diagnostics:?}"
+  );
+
+  // #6: an `await` argument is evaluated in the enclosing async
+  // scope, not inside a nested non-async arrow (no TS1308).
+  let diagnostics = check(
+    "export fn get() {\n\
+     \x20 Ref::new(Promise.resolve(5).await).get()\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "awaited Ref argument must pass, got {diagnostics:?}"
+  );
+
+  // #6: an empty-array argument does not infer `never[]` (`push`
+  // would fail with TS2345).
+  let diagnostics = check_ref_extern(
+    "import { app } from './external.js'\n\
+     export fn routes() {\n\
+     \x20 app.get('/empty', (c) => { c.json({ v: Ref::new([]).get().push(1) }) })\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "empty-array Ref argument must pass, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn ref_new_chained_wrong_set_reports() {
+  // The typed helper keeps the concrete `Ref<Int>` check: a chained
+  // `set('wrong')` inside an extern callback still reports TS2345
+  // once (mirrors `ref_wrong_type_inside_extern_callback_reports`).
+  let source = "import { app } from './external.js'\n\
+                export fn routes() {\n\
+                \x20 app.post('/tasks', (c) => { Ref::new(0).set('wrong') })\n\
+                }\n";
+  let diagnostics = check_ref_extern(source);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  let diagnostic = &diagnostics[0];
+  assert_eq!(diagnostic.code(), EXTERN_TYPE_ERROR_CODE);
+  assert!(
+    diagnostic.message().contains("TS2345"),
+    "expected TS2345, got {}",
+    diagnostic.message()
+  );
+  assert_eq!(
+    u32::from(diagnostic.range().expect("range").start()),
+    offset_of(source, "'wrong'"),
+    "diagnostic must point at the wrong-typed argument: {diagnostic:?}"
+  );
+}
+
+#[test]
 fn set_timeout_callback_body_is_checked() {
   let diagnostics = check("setTimeout(() => console.log(1), 100)\n");
   assert!(

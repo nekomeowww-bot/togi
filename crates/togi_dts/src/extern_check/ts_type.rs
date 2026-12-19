@@ -132,13 +132,14 @@ impl ModuleChecker<'_> {
       return "unknown".to_owned();
     }
     if decl.module == "core" && decl.name == "Ref" {
-      // Shadow users call `r.get()`/`r.set(v)`/`r.update(f)` in togi
-      // source, so the shadow type must declare exactly those
-      // methods (not the runtime cell shape).
+      // Shadow users read `r.value` and call `r.get()`/`r.set(v)`/
+      // `r.update(f)` in togi source, so the shadow type must declare
+      // the public `value` field alongside exactly those methods
+      // (not the runtime cell shape).
       let inner = args.first().cloned().unwrap_or_else(Type::unknown);
       let inner_text = self.ts_type_depth(&inner, generics, true, depth + 1);
       return format!(
-        "{{ get(): {inner_text}; set(value: {inner_text}): void; update(f: (value: {inner_text}) => {inner_text}): void }}"
+        "{{ value: {inner_text}; get(): {inner_text}; set(value: {inner_text}): void; update(f: (value: {inner_text}) => {inner_text}): void }}"
       );
     }
     if decl.module == "core" && decl.name == "Option" {

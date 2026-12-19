@@ -233,11 +233,18 @@ impl Builder<'_> {
       return self.emit_constructor_call(&target, args);
     }
     // The built-in `Ref::new(v)` path records no resolution (a
-    // user-defined `Ref::new` method does): emit an object literal
-    // implementing the shadow `Ref<T>` methods around the emitted
+    // user-defined `Ref::new` method does): emit an inline helper
+    // call implementing the shadow `Ref<T>` shape around the emitted
     // argument, so chained uses like `Ref::new(0).set(1)` emit
     // strictly (and wrong-typed `set` arguments report) instead of
     // failing the enclosing expression.
+    //
+    // The argument must be passed as the helper's call argument —
+    // evaluated eagerly in the enclosing (possibly async) scope —
+    // rather than inlined under the bare `get` arrow: an object
+    // literal would parse as a block (`() => { n: 1 }` is `void`),
+    // an `await` would fail outside an async arrow, and an empty
+    // array would infer `never[]` for `get`.
     let is_builtin_ref_new = matches!(
       self.ctx.body.exprs.get(callee.index()),
       Some(Expr::Path(segments)) if segments.len() == 2 && segments[0] == "Ref" && segments[1] == "new"
@@ -252,15 +259,26 @@ impl Builder<'_> {
           || "any".to_owned(),
           |inner| self.checker.ts_type(&inner, &[], true),
         );
-      self.text.push_str("({ get: () => ");
+      // A `Ref<Array<never>>` (e.g. from `Ref::new([])`) would make
+      // `.get().push(1)` fail against `never`; widen the unconstrained
+      // element to `any` so the cell stays permissive.
+      let inner_text = if matches!(
+        inner_text.as_str(),
+        "Array<never>" | "Array<unknown>" | "Array<any>"
+      ) {
+        "any".to_owned()
+      } else {
+        inner_text
+      };
+      let _ = write!(
+        self.text,
+        "((__v: {inner_text}) => ({{ value: __v, get: () => __v, set: (_v: {inner_text}) => undefined, update: (_f: (v: {inner_text}) => {inner_text}) => undefined }}))("
+      );
       match args.first() {
         Some(arg) => self.emit_arg(call_arg_value(arg)),
         None => self.text.push_str("(undefined as any)"),
       }
-      let _ = write!(
-        self.text,
-        ", set: (value: {inner_text}) => undefined, update: (f: (value: {inner_text}) => {inner_text}) => undefined }})"
-      );
+      self.text.push(')');
       return true;
     }
     if self
