@@ -1,5 +1,7 @@
 use oxc_allocator::ArenaVec;
 use oxc_ast::ast::{
+  Argument,
+  ArrayExpressionElement,
   AssignmentOperator,
   AssignmentTarget,
   BindingPattern,
@@ -32,6 +34,15 @@ use crate::{
     value::{IfParts, ValueTarget},
   },
 };
+
+/// The shallow-copy shape emitted when a collection value is bound
+/// or plain-assigned from an existing binding/member (ADR-0006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectionClone {
+  Array,
+  Map,
+  Set,
+}
 
 impl<'a> Emitter<'a> {
   pub fn variable_statement(
@@ -157,7 +168,15 @@ impl<'a> Emitter<'a> {
         let span = span_of(map.expr_range(target));
         let lowered_target = self.lower_expr(body, map, target, sink);
         let target = self.assignment_target(span, lowered_target);
+        // Value semantics (ADR-0006): a plain `b = a` of a
+        // collection read from an existing binding/member copies.
+        let value_id = value;
         let value = self.lower_expr(body, map, value, sink);
+        let value = if operator.is_none() {
+          self.maybe_clone_collection(body, span, value_id, value)
+        } else {
+          value
+        };
         sink.push(self.expr_statement(
           span,
           Expression::new_assignment_expression(
@@ -318,6 +337,80 @@ impl<'a> Emitter<'a> {
     }
   }
 
+  /// The shallow-copy shape a collection value read at `id` needs
+  /// on binding or plain assignment (value semantics, ADR-0006):
+  /// only a name/member/index read (an existing value another
+  /// binding may alias), never a fresh literal, `new`, or call —
+  /// those are already unaliased. `None` for primitives and every
+  /// other shape, keeping those paths zero-overhead.
+  pub fn collection_clone_kind(&self, body: &Body, id: ExprId) -> Option<CollectionClone> {
+    if !matches!(
+      body.expr(id),
+      Expr::Name(_) | Expr::Member { .. } | Expr::Index { .. }
+    ) {
+      return None;
+    }
+    match self.expr_types.get(&id.0)?.data() {
+      togi_types::TypeData::Array(_) => Some(CollectionClone::Array),
+      togi_types::TypeData::Map(..) => Some(CollectionClone::Map),
+      togi_types::TypeData::Set(_) => Some(CollectionClone::Set),
+      _ => None,
+    }
+  }
+
+  /// Emits the shallow copy for [`CollectionClone`]: `[...xs]` for
+  /// an `Array`, `new Map(xs)` / `new Set(xs)` otherwise.
+  pub fn clone_collection(
+    &self,
+    span: Span,
+    kind: CollectionClone,
+    value: Expression<'a>,
+  ) -> Expression<'a> {
+    match kind {
+      CollectionClone::Array => {
+        let mut elements = ArenaVec::new_in(&self.builder);
+        elements.push(ArrayExpressionElement::new_spread_element(
+          span,
+          value,
+          &self.builder,
+        ));
+        Expression::new_array_expression(span, elements, &self.builder)
+      },
+      CollectionClone::Map | CollectionClone::Set => {
+        let ctor = match kind {
+          CollectionClone::Map => "Map",
+          CollectionClone::Set => "Set",
+          CollectionClone::Array => unreachable!("array handled above"),
+        };
+        let mut arguments = ArenaVec::new_in(&self.builder);
+        arguments.push(Argument::from(value));
+        Expression::new_new_expression(
+          span,
+          self.ident_expr(span, ctor),
+          None,
+          arguments,
+          &self.builder,
+        )
+      },
+    }
+  }
+
+  /// Applies [`Self::collection_clone_kind`] to an already-lowered
+  /// value: clones when `id` reads an existing collection value,
+  /// passes through otherwise.
+  pub fn maybe_clone_collection(
+    &self,
+    body: &Body,
+    span: Span,
+    id: ExprId,
+    value: Expression<'a>,
+  ) -> Expression<'a> {
+    match self.collection_clone_kind(body, id) {
+      Some(kind) => self.clone_collection(span, kind, value),
+      None => value,
+    }
+  }
+
   pub fn lower_let_into(
     &mut self,
     pattern: PatternId,
@@ -339,7 +432,12 @@ impl<'a> Emitter<'a> {
           VariableDeclarationKind::Const
         };
         if self.is_pure(body, init, 0) {
+          // Value semantics (ADR-0006): `let b = a` of a collection
+          // read from an existing binding/member copies, so later
+          // mutation of `a` cannot leak into `b`. Fresh literals
+          // and primitives pass through untouched.
           let value = self.lower_expr(body, map, init, sink);
+          let value = self.maybe_clone_collection(body, init_span, init, value);
           let js = self.bind_let_here(&name);
           sink.push(self.variable_statement(pattern_span, kind, &js, Some(value)));
         } else if self.direct_match_let_target(body, init, &name) {

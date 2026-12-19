@@ -13,11 +13,50 @@ use super::{
 };
 
 impl Checker<'_> {
+  /// Whether `name` mutates a receiver of this type (ADR-0024):
+  /// `Array`'s `push`/`pop`/`shift`/`unshift`/`splice`/`sort`/
+  /// `reverse`/`fill`/`copyWithin`, `Map`'s `set`/`delete`/`clear`,
+  /// `Set`'s `add`/`delete`/`clear`. Such calls need a `let mut`
+  /// receiver binding; the gate lives in `apply_function`, which
+  /// routes them around the lenient built-in path below.
+  pub(super) fn mutating_collection_method(&self, receiver: &Type, name: &str) -> bool {
+    let pruned = self.resolve(receiver);
+    match pruned.data() {
+      TypeData::Array(_) => matches!(
+        name,
+        "push"
+          | "pop"
+          | "shift"
+          | "unshift"
+          | "splice"
+          | "sort"
+          | "reverse"
+          | "fill"
+          | "copyWithin"
+      ),
+      TypeData::Map(..) => matches!(name, "set" | "delete" | "clear"),
+      TypeData::Set(_) => matches!(name, "add" | "delete" | "clear"),
+      _ => false,
+    }
+  }
+
   /// The function type of a built-in collection member from the spec
   /// table (`Array`/`String`/`Map`/`Set` members with JavaScript's own
   /// names and shapes, ADR-0024), or `None` outside the table — those
-  /// members stay `Extern` (unchecked) this round.
+  /// members stay `Extern` (unchecked) this round. Mutating
+  /// collection methods return `None` here so a call falls through
+  /// to `apply_function`, which gates them on receiver mutability.
   pub(super) fn member_function_type(&mut self, receiver: &Type, name: &str) -> Option<Type> {
+    if self.mutating_collection_method(receiver, name) {
+      return None;
+    }
+    self.builtin_member_function_type(receiver, name)
+  }
+
+  /// The full spec-table function type, mutating rows included:
+  /// `member_result` reads it so a mutating call still types its
+  /// arguments and result after the gate in `apply_function`.
+  fn builtin_member_function_type(&mut self, receiver: &Type, name: &str) -> Option<Type> {
     let pruned = self.resolve(receiver);
     let function = |params: Vec<Type>, ret: Type| Some(Type::function(params, ret));
     match pruned.data().clone() {
@@ -252,7 +291,7 @@ impl Checker<'_> {
           Type::int()
         } else {
           self
-            .member_function_type(&pruned, name)
+            .builtin_member_function_type(&pruned, name)
             .unwrap_or_else(Type::extern_)
         }
       },

@@ -1,7 +1,10 @@
+use togi_db::ASSIGN_TO_IMMUTABLE_CODE;
+
 use super::{
   ArgContext,
   ArgRef,
   BTreeSet,
+  Body,
   Checker,
   EffectRow,
   Expr,
@@ -10,7 +13,10 @@ use super::{
   IssueAt,
   Item,
   ItemId,
+  Pattern,
+  PatternId,
   SourceFile,
+  Statement,
   TYPE_MISMATCH_CODE,
   Type,
   TypeData,
@@ -131,6 +137,146 @@ impl Checker<'_> {
     }
   }
 
+  /// Gates a mutating collection call (`xs.push(…)`, `m.set(…)`,
+  /// `s.add(…)`, ADR-0024) on its receiver binding: a plain name
+  /// bound without `let mut` (an immutable `let`, a parameter, …)
+  /// is `togi/assign-to-immutable`. A tabled member's function type
+  /// is then applied leniently, exactly as the built-in path did;
+  /// untabled mutating names keep the ordinary `apply_function`
+  /// handling (`None` here). Non-name receivers and receivers whose
+  /// mutability this checker cannot see (module bindings, imports)
+  /// are not gated.
+  pub(super) fn apply_mutating_collection_call(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    callee_ty: &Type,
+    arg_refs: &[ArgRef],
+  ) -> Option<Type> {
+    let Expr::Member { object, name } = self.body.exprs.get(callee.index())?.clone() else {
+      return None;
+    };
+    let Expr::Name(receiver) = self.body.exprs.get(object.index())?.clone() else {
+      return None;
+    };
+    let receiver_ty = self.expr_types.get(&object)?.clone();
+    if !self.mutating_collection_method(&receiver_ty, &name) {
+      return None;
+    }
+    if self.binding_mutable(&receiver) == Some(false) {
+      self.issues.push(TypeIssue::new(
+        ASSIGN_TO_IMMUTABLE_CODE,
+        format!(
+          "cannot call mutating method `{name}` on immutable binding `{receiver}`; \
+           declare it with `let mut`"
+        ),
+        IssueAt::Expr(object),
+      ));
+    }
+    match self.resolve(callee_ty).data().clone() {
+      TypeData::Function { .. } => Some(self.apply_builtin_member(call_id, callee_ty, arg_refs)),
+      _ => None,
+    }
+  }
+
+  /// Whether the binding `name` currently refers to was declared
+  /// `mut`: the latest recorded pattern binding, else a function or
+  /// closure parameter of that name. `None` when this checker has
+  /// no such binding (a module-level binding, an import, a global).
+  pub(super) fn binding_mutable(&self, name: &str) -> Option<bool> {
+    if let Some((_, _, pattern)) = self.bindings.iter().rev().find(|(n, _, _)| n == name)
+      && let Some(Pattern::Bind { mutable, .. } | Pattern::Identifier { mutable, .. }) =
+        self.body.patterns.get(pattern.index())
+    {
+      return Some(*mutable);
+    }
+    if let Some(param) = self.body.params.iter().find(|param| param.name == name) {
+      return Some(param.mutable);
+    }
+    if let Some(param) = self
+      .signature
+      .params
+      .iter()
+      .find(|param| param.name == name)
+    {
+      return Some(param.mutable);
+    }
+    for expr in &self.body.exprs {
+      if let Expr::Closure { params, .. } = expr
+        && let Some(param) = params.iter().find(|param| param.name == name)
+      {
+        return Some(param.mutable);
+      }
+    }
+    // Fallback for bindings `bind_pattern` reached through a
+    // resolved pattern (which records no plain binding): the last
+    // binding pattern of this name in lowering order.
+    for pattern in self.body.patterns.iter().rev() {
+      match pattern {
+        Pattern::Bind { name: n, mutable } | Pattern::Identifier { name: n, mutable }
+          if n == name =>
+        {
+          return Some(*mutable);
+        },
+        _ => {},
+      }
+    }
+    // Top-level `let`s are their own items/bodies, so a later item
+    // (this body) never saw the binding pattern: recover the
+    // declaration from the item tree, last binding wins.
+    for item in self.tree.items.iter().rev() {
+      let Item::TopLevel(top) = item else {
+        continue;
+      };
+      let top_body = togi_hir::function_body(self.db, self.file, top.id);
+      for statement in top_body.statements.iter().rev() {
+        if let Statement::Let { pattern, .. } = statement
+          && let Some(mutable) = Self::pattern_binding_mutable(&top_body, *pattern, name, 0)
+        {
+          return Some(mutable);
+        }
+      }
+    }
+    None
+  }
+
+  /// Whether `pattern` binds `name` without `mut`, searching nested
+  /// patterns (depth-guarded against broken trees).
+  fn pattern_binding_mutable(
+    body: &Body,
+    pattern: PatternId,
+    name: &str,
+    depth: u32,
+  ) -> Option<bool> {
+    if depth > 64 {
+      return None;
+    }
+    match body.patterns.get(pattern.index())? {
+      Pattern::Bind { name: n, mutable } | Pattern::Identifier { name: n, mutable }
+        if n == name =>
+        Some(*mutable),
+      Pattern::Tuple(subs) | Pattern::Or(subs) => subs
+        .iter()
+        .find_map(|sub| Self::pattern_binding_mutable(body, *sub, name, depth + 1)),
+      Pattern::Array(elems) => elems.iter().find_map(|elem| match elem {
+        togi_hir::ArrayPatternElement::Pattern(sub)
+        | togi_hir::ArrayPatternElement::Rest(Some(sub)) =>
+          Self::pattern_binding_mutable(body, *sub, name, depth + 1),
+        togi_hir::ArrayPatternElement::Rest(None) => None,
+      }),
+      Pattern::Record { fields, .. } => fields
+        .iter()
+        .find_map(|field| Self::pattern_binding_mutable(body, field.pattern, name, depth + 1)),
+      Pattern::PathVariant { fields, .. } => fields
+        .iter()
+        .find_map(|field| Self::pattern_binding_mutable(body, field.pattern, name, depth + 1)),
+      Pattern::Range { start, end, .. } =>
+        Self::pattern_binding_mutable(body, *start, name, depth + 1)
+          .or_else(|| Self::pattern_binding_mutable(body, *end, name, depth + 1)),
+      _ => None,
+    }
+  }
+
   pub(super) fn apply_function(
     &mut self,
     call_id: ExprId,
@@ -139,6 +285,9 @@ impl Checker<'_> {
     arg_refs: &[ArgRef],
     context: Option<&ArgContext>,
   ) -> Type {
+    if let Some(ty) = self.apply_mutating_collection_call(call_id, callee, callee_ty, arg_refs) {
+      return ty;
+    }
     let pruned = self.resolve(callee_ty);
     match pruned.data().clone() {
       TypeData::Function {
