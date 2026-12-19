@@ -233,12 +233,14 @@ impl ModuleChecker<'_> {
     else {
       return;
     };
-    if !covered && self.is_shadow_jsx(index, id, &tag) {
+    let is_shadow = !covered && self.is_shadow_jsx(index, id, &tag);
+    if is_shadow {
       found.push(Interaction {
         ctx: index,
         kind: InteractionKind::Jsx(id),
       });
     }
+    let child_covered = covered || is_shadow;
     if let JsxTag::Component(tag_expr) = tag {
       self.walk_expr(index, tag_expr, false, found, depth + 1);
     }
@@ -246,7 +248,7 @@ impl ModuleChecker<'_> {
       self.walk_expr(index, attribute.value(), false, found, depth + 1);
     }
     for child in &children {
-      self.walk_expr(index, *child, false, found, depth + 1);
+      self.walk_expr(index, *child, child_covered, found, depth + 1);
     }
   }
 

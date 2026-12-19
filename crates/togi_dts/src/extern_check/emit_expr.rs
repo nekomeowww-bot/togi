@@ -354,7 +354,40 @@ impl Builder<'_> {
         },
       }
     }
+    let has_children_attr = attributes
+      .iter()
+      .any(|attr| matches!(attr, JsxAttribute::Field { key, .. } if key == "children"));
     if children.is_empty() {
+      self.text.push_str(" />");
+      return true;
+    }
+    // For extern/component tags, pass JSX children via the `children`
+    // prop attribute so tsrs both satisfies required `children` props
+    // (Solid `<For>`/`<Show>`, React render-props) and contextually
+    // types render-prop callbacks (`item => <span>{item}</span>`).
+    if matches!(tag, JsxTag::Component(_)) && !has_children_attr {
+      let attr_start = self.text.len();
+      self.text.push_str(" children={");
+      if children.len() == 1 {
+        if !self.emit_jsx_child_expr(children[0]) {
+          return false;
+        }
+      } else {
+        self.text.push('[');
+        for (index, child) in children.iter().enumerate() {
+          if index > 0 {
+            self.text.push_str(", ");
+          }
+          if !self.emit_jsx_child_expr(*child) {
+            return false;
+          }
+        }
+        self.text.push(']');
+      }
+      self.text.push('}');
+      if let Some(&first) = children.first() {
+        self.record(attr_start, self.ctx.range(first));
+      }
       self.text.push_str(" />");
       return true;
     }
@@ -368,6 +401,43 @@ impl Builder<'_> {
     self.text.push_str(&closing);
     self.text.push('>');
     true
+  }
+
+  fn emit_jsx_child_expr(&mut self, id: ExprId) -> bool {
+    let Some(expr) = self.ctx.body.exprs.get(id.index()).cloned() else {
+      return false;
+    };
+    match &expr {
+      Expr::Jsx {
+        tag: JsxTag::Fragment,
+        children,
+        ..
+      } => {
+        self.text.push('[');
+        for (index, child) in children.iter().enumerate() {
+          if index > 0 {
+            self.text.push_str(", ");
+          }
+          if !self.emit_jsx_child_expr(*child) {
+            return false;
+          }
+        }
+        self.text.push(']');
+        true
+      },
+      Expr::Jsx { tag, .. } if self.checker.is_shadow_jsx(self.ctx_index, id, tag) =>
+        self.emit_expr(id),
+      Expr::Jsx { .. } => {
+        let start = self.text.len();
+        self.text.push_str("(undefined as any)");
+        self.record(start, self.ctx.range(id));
+        true
+      },
+      _ => {
+        self.emit_arg(id);
+        true
+      },
+    }
   }
 
   fn emit_jsx_child(&mut self, id: ExprId) -> bool {

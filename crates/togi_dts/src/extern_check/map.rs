@@ -72,7 +72,7 @@ pub(super) fn map_diagnostics(
   diagnostics: &[crate::shadow::ShadowDiagnostic],
   spans: &[(usize, usize, TextRange)],
 ) -> Vec<Diagnostic> {
-  let mut seen: BTreeSet<(u32, String, u32, u32)> = BTreeSet::new();
+  let mut seen: BTreeSet<(u32, u32, u32)> = BTreeSet::new();
   let mut out: Vec<Diagnostic> = Vec::new();
   for diagnostic in diagnostics {
     if matches!(diagnostic.code, 2307 | 7016) {
@@ -98,7 +98,7 @@ pub(super) fn map_diagnostics(
     };
     let start = u32::from(range.start());
     let end = u32::from(range.end());
-    if !seen.insert((diagnostic.code, diagnostic.message.clone(), start, end)) {
+    if !seen.insert((diagnostic.code, start, end)) {
       continue;
     }
     // De-duplicate identical findings at the same range that only

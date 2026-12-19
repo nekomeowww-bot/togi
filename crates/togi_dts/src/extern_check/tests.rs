@@ -95,6 +95,7 @@ fn check_tgx_mode(source: &str, mock_jsx: bool, via_extends: bool) -> Vec<togi_d
              mesh: { position?: [number, number, number]; children?: any };\n\
              meshStandardMaterial: { color?: string; children?: any };\n\
              div: { className?: string; children?: any };\n\
+             span: { children?: any };\n\
            }\n\
            type LibraryManagedAttributes<C, P> = P;\n\
          }\n\
@@ -123,7 +124,8 @@ fn check_tgx_mode(source: &str, mock_jsx: bool, via_extends: bool) -> Vec<togi_d
     }
     std::fs::write(
       root.join("external.d.ts"),
-      "export declare function ExternalButton(props: { label: string }): JSX.Element;\n",
+      "export declare function ExternalButton(props: { label: string }): JSX.Element;\n\
+       export declare function For<T>(props: { each: T[]; children: (item: T) => JSX.Element }): JSX.Element;\n",
     )
     .expect("write external.d.ts");
   }
@@ -180,9 +182,10 @@ fn jsx_intrinsic_wrong_type_and_unknown_prop_both_report() {
   let source =
     "export fn View() -> Jsx = <meshStandardMaterial color={123456} nonExistentProp=\"oops\" />\n";
   let diagnostics = check_tgx(source);
-  assert!(
-    diagnostics.len() >= 2,
-    "expected diagnostics for both color type and unknown prop, got {diagnostics:?}"
+  assert_eq!(
+    diagnostics.len(),
+    2,
+    "expected exactly 1 diagnostic for color and 1 for unknown prop (deduped by span+code), got {diagnostics:?}"
   );
   let color = diagnostics
     .iter()
@@ -254,6 +257,19 @@ fn jsx_without_jsx_types_installed_is_silent() {
   assert!(
     diagnostics.is_empty(),
     "no JSX types installed must stay silent, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn jsx_render_prop_children_contextually_typed() {
+  // Solid `<For>` / React render-props: children must satisfy the
+  // required `children` prop and contextually type callback params.
+  let source = "import { For } from './external.js'\n\
+                export fn List(items: String[]) -> Jsx = <For each={items}>{item => <span>{item}</span>}</For>\n";
+  let diagnostics = check_tgx(source);
+  assert!(
+    diagnostics.is_empty(),
+    "render-prop <For> with contextual param must pass cleanly, got {diagnostics:?}"
   );
 }
 
