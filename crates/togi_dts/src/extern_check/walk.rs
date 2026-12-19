@@ -1,6 +1,13 @@
-use togi_hir::{Expr, ExprId, JsxTag, Statement};
+use rustc_hash::FxHashSet;
+use togi_hir::{Expr, ExprId, IfCondition, JsxTag, RecordField, Statement};
 
-use super::{Interaction, InteractionKind, ModuleChecker, await_::call_arg_value};
+use super::{
+  Builder,
+  Interaction,
+  InteractionKind,
+  ModuleChecker,
+  await_::{call_arg_value, name_extern_init},
+};
 
 impl ModuleChecker<'_> {
   pub(super) fn walk_expr(
@@ -62,10 +69,21 @@ impl ModuleChecker<'_> {
         then_branch,
         else_branch,
       } => {
-        self.walk_condition(index, condition, found);
-        self.walk_expr(index, then_branch, false, found, depth + 1);
-        if let Some(else_branch) = else_branch {
-          self.walk_expr(index, else_branch, false, found, depth + 1);
+        // Guard-shaped `if`: one compound interaction keeps the
+        // real control flow so shadow tsrs narrows inside the
+        // branches (and sub-interactions are not re-emitted
+        // detached, which would lose the narrowing).
+        if !covered && self.should_compound_if(index, condition, then_branch, else_branch) {
+          found.push(Interaction {
+            ctx: index,
+            kind: InteractionKind::If(id),
+          });
+        } else {
+          self.walk_condition(index, condition, found);
+          self.walk_expr(index, then_branch, false, found, depth + 1);
+          if let Some(else_branch) = else_branch {
+            self.walk_expr(index, else_branch, false, found, depth + 1);
+          }
         }
       },
       Expr::Pipe { left, right } => {
@@ -115,7 +133,16 @@ impl ModuleChecker<'_> {
     found: &mut Vec<Interaction>,
     depth: usize,
   ) {
-    for statement in statements {
+    for (position, statement) in statements.iter().enumerate() {
+      // Early-exit guard `if (cond) { return … }` followed by uses
+      // of the narrowed value: emit the rest of this block as one
+      // sequence so tsrs narrows after the guard.
+      if let Some(interaction) =
+        self.guard_sequence(index, statement, &statements[position ..], tail, depth)
+      {
+        found.push(interaction);
+        return;
+      }
       match statement {
         Statement::Let {
           pattern,
@@ -288,4 +315,190 @@ impl ModuleChecker<'_> {
       self.walk_expr(index, *arg, arg_covered, found, depth + 1);
     }
   }
+
+  /// Whether an `if` should become one compound shadow statement:
+  /// an emittable condition touching an extern value, with at
+  /// least one interaction in the condition or branches.
+  fn should_compound_if(
+    &mut self,
+    index: usize,
+    condition: IfCondition,
+    then_branch: ExprId,
+    else_branch: Option<ExprId>,
+  ) -> bool {
+    let IfCondition::Expr(condition_expr) = condition else {
+      return false;
+    };
+    if !self.condition_touches_extern(index, condition_expr)
+      || !self.condition_emittable(index, condition_expr)
+    {
+      return false;
+    }
+    let mut probe: Vec<Interaction> = Vec::new();
+    self.walk_expr(index, condition_expr, false, &mut probe, 0);
+    self.walk_expr(index, then_branch, false, &mut probe, 0);
+    if let Some(else_branch) = else_branch {
+      self.walk_expr(index, else_branch, false, &mut probe, 0);
+    }
+    !probe.is_empty()
+  }
+
+  /// The compound interaction for an early-exit guard statement
+  /// (`if (cond) { return … }` with no `else`) followed by extern
+  /// interactions in the rest of its block, if `statement` is one.
+  pub(super) fn guard_sequence(
+    &mut self,
+    index: usize,
+    statement: &Statement,
+    rest: &[Statement],
+    tail: Option<ExprId>,
+    depth: usize,
+  ) -> Option<Interaction> {
+    let Statement::Expr(if_id) = statement else {
+      return None;
+    };
+    let Some(Expr::If {
+      condition: IfCondition::Expr(condition_expr),
+      then_branch,
+      else_branch: None,
+    }) = self.contexts[index].body.exprs.get(if_id.index()).cloned()
+    else {
+      return None;
+    };
+    if !self.branch_diverges(index, then_branch)
+      || !self.condition_touches_extern(index, condition_expr)
+      || !self.condition_emittable(index, condition_expr)
+    {
+      return None;
+    }
+    let mut probe: Vec<Interaction> = Vec::new();
+    self.walk_block(index, &rest[1 ..], tail, &mut probe, depth);
+    if probe.is_empty() {
+      return None;
+    }
+    Some(Interaction {
+      ctx: index,
+      kind: InteractionKind::Seq {
+        statements: rest.to_vec(),
+        tail,
+      },
+    })
+  }
+
+  /// Whether a branch always leaves the enclosing function/loop:
+  /// a bare `return`/`break`/`continue`, or a block whose tail or
+  /// a top-level statement is one.
+  fn branch_diverges(&self, index: usize, id: ExprId) -> bool {
+    let ctx = &self.contexts[index];
+    match ctx.body.exprs.get(id.index()) {
+      Some(Expr::Return(_) | Expr::Break | Expr::Continue) => true,
+      Some(Expr::Block { statements, tail }) => {
+        let tail_diverges = tail.is_some_and(|tail| {
+          matches!(
+            ctx.body.exprs.get(tail.index()),
+            Some(Expr::Return(_) | Expr::Break | Expr::Continue)
+          )
+        });
+        tail_diverges
+          || statements.iter().any(|statement| {
+            matches!(
+              statement,
+              Statement::Return(_) | Statement::Break | Statement::Continue
+            ) || matches!(statement, Statement::Expr(expr)
+              if matches!(ctx.body.exprs.get(expr.index()),
+                Some(Expr::Return(_) | Expr::Break | Expr::Continue)))
+          })
+      },
+      _ => false,
+    }
+  }
+
+  /// Whether `id` can be spelled in shadow TS (dry-run emission
+  /// into a throwaway builder; declarations are discarded).
+  fn condition_emittable(&self, index: usize, id: ExprId) -> bool {
+    let mut builder = Builder {
+      checker: self,
+      ctx: &self.contexts[index],
+      ctx_index: index,
+      text: String::new(),
+      spans: Vec::new(),
+      decls: Vec::new(),
+      decl_names: FxHashSet::default(),
+      depth: 0,
+      scopes: Vec::new(),
+    };
+    builder.emit_expr(id)
+  }
+
+  /// Whether any sub-expression of a condition is rooted at an
+  /// extern value (an interaction root, or a name bound to an
+  /// extern initializer): only those guards can narrow extern
+  /// values in shadow TS.
+  fn condition_touches_extern(&self, index: usize, id: ExprId) -> bool {
+    let ctx = &self.contexts[index];
+    let mut stack: Vec<(ExprId, usize)> = vec![(id, 0)];
+    while let Some((current, depth)) = stack.pop() {
+      if depth > 256 {
+        continue;
+      }
+      if self.is_interaction_root(index, current) || name_extern_init(self, index, current, current)
+      {
+        return true;
+      }
+      for child in expr_children(ctx, current) {
+        stack.push((child, depth + 1));
+      }
+    }
+    false
+  }
+}
+
+/// Direct sub-expressions of `id` (best-effort, for guard scans).
+fn expr_children(ctx: &super::BodyCtx, id: ExprId) -> Vec<ExprId> {
+  let mut children: Vec<ExprId> = Vec::new();
+  match ctx.body.exprs.get(id.index()) {
+    Some(Expr::Binary { left, right, .. } | Expr::Pipe { left, right }) => {
+      children.push(*left);
+      children.push(*right);
+    },
+    Some(
+      Expr::Unary { arg, .. }
+      | Expr::Await(arg)
+      | Expr::Try(arg)
+      | Expr::Propagate(arg)
+      | Expr::Spread(arg)
+      | Expr::Unsafe(arg),
+    ) => children.push(*arg),
+    Some(Expr::Member { object, .. }) => children.push(*object),
+    Some(Expr::Index { object, index }) => {
+      children.push(*object);
+      children.push(*index);
+    },
+    Some(Expr::Call { callee, args, .. }) => {
+      children.push(*callee);
+      children.extend(args.iter().map(call_arg_value));
+    },
+    Some(Expr::New { callee, args }) => {
+      children.push(*callee);
+      children.extend(args.iter().copied());
+    },
+    Some(Expr::Array(elems) | Expr::Tuple(elems)) => children.extend(elems.iter().copied()),
+    Some(Expr::Record { fields }) => children.extend(fields.iter().map(RecordField::value)),
+    Some(Expr::Template { exprs, .. }) => children.extend(exprs.iter().copied()),
+    Some(Expr::If {
+      condition,
+      then_branch,
+      else_branch,
+    }) => {
+      match condition {
+        IfCondition::Expr(expr) => children.push(*expr),
+        IfCondition::Let { value, .. } => children.push(*value),
+      }
+      children.push(*then_branch);
+      children.extend(*else_branch);
+    },
+    Some(Expr::Block { tail, .. }) => children.extend(*tail),
+    _ => {},
+  }
+  children
 }

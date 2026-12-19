@@ -15,7 +15,17 @@ impl ModuleChecker<'_> {
   pub(super) fn collect_in_context(&mut self, index: usize, found: &mut Vec<Interaction>) {
     let statements: Vec<Statement> = self.contexts[index].body.statements.clone();
     let tail = self.contexts[index].body.tail;
-    for statement in &statements {
+    let mut seq_emitted = false;
+    for (position, statement) in statements.iter().enumerate() {
+      // Early-exit guard at body level: emit the rest of the body
+      // as one sequence so shadow tsrs narrows after the guard.
+      if let Some(interaction) =
+        self.guard_sequence(index, statement, &statements[position ..], tail, 0)
+      {
+        found.push(interaction);
+        seq_emitted = true;
+        break;
+      }
       match statement {
         Statement::Let {
           pattern,
@@ -74,7 +84,7 @@ impl ModuleChecker<'_> {
         },
       }
     }
-    if let Some(tail) = tail {
+    if !seq_emitted && let Some(tail) = tail {
       self.return_boundary(index, tail, found);
       self.walk_expr(index, tail, false, found, 0);
     }

@@ -273,6 +273,136 @@ fn jsx_render_prop_children_contextually_typed() {
   );
 }
 
+/// Runs the shadow check with a sibling `external.d.ts` declaring a
+/// Zod-`safeParse`-style discriminated union and a nullable ref
+/// cell, so guard narrowing (`if !parsed.success`, `if cur`) is
+/// exercised end to end.
+fn check_external(source: &str) -> Vec<togi_db::Diagnostic> {
+  static COUNTER: AtomicU32 = AtomicU32::new(0);
+  let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+  let root = std::env::temp_dir().join(format!(
+    "togi-dts-extern-guard-test-{}-{unique}",
+    std::process::id()
+  ));
+  let _ = std::fs::remove_dir_all(&root);
+  std::fs::create_dir_all(&root).expect("create temp project root");
+  std::fs::write(
+    root.join("external.d.ts"),
+    "export declare const schema: { safeParse(raw: unknown): { success: true; data: { title: string } } | { success: false; error: string } };\n\
+     export declare const ref: { current: { rotation: { y: number } } | null };\n",
+  )
+  .expect("write external types");
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tg".to_owned(), source.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, String::new(), vec![file]);
+  let diagnostics = check_module_externs(&db, package, file, &root);
+  let _ = std::fs::remove_dir_all(&root);
+  diagnostics
+}
+
+#[test]
+fn discriminated_union_else_branch_is_narrowed() {
+  // `parsed.data` exists only on the `success: true` arm: the else
+  // branch of `if !parsed.success` must narrow (no TS18048).
+  let diagnostics = check_external(
+    "import { schema } from './external.js'\n\
+     export fn title() -> String {\n\
+     \x20 let parsed = schema.safeParse('raw')\n\
+     \x20 if !parsed.success { 'err' } else { parsed.data.title }\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "narrowed discriminated union must pass, got {diagnostics:?}"
+  );
+
+  // A missing property on the narrowed data still reports TS2339,
+  // mapped to the whole member access.
+  let source = "import { schema } from './external.js'\n\
+                export fn title() -> String {\n\
+                \x20 let parsed = schema.safeParse('raw')\n\
+                \x20 if !parsed.success { 'err' } else { parsed.data.missingProp }\n\
+                }\n";
+  let diagnostics = check_external(source);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  let diagnostic = &diagnostics[0];
+  assert_eq!(diagnostic.code(), EXTERN_TYPE_ERROR_CODE);
+  assert!(
+    diagnostic.message().contains("TS2339"),
+    "expected TS2339, got {}",
+    diagnostic.message()
+  );
+  assert!(
+    diagnostic.message().contains("missingProp"),
+    "expected the member name in the message, got {}",
+    diagnostic.message()
+  );
+  assert_eq!(
+    u32::from(diagnostic.range().expect("range").start()),
+    offset_of(source, "parsed.data.missingProp"),
+    "diagnostic must point at the member access: {diagnostic:?}"
+  );
+}
+
+#[test]
+fn discriminated_union_early_return_guard_narrows() {
+  // `if !parsed.success { return … }` followed by a use of
+  // `parsed.data` in the same block must narrow after the guard.
+  let diagnostics = check_external(
+    "import { schema } from './external.js'\n\
+     export fn title() -> String {\n\
+     \x20 let parsed = schema.safeParse('raw')\n\
+     \x20 if !parsed.success { return 'err' }\n\
+     \x20 parsed.data.title\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "early-return guard must narrow, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn nullable_value_inside_if_is_narrowed() {
+  // `cur` is `… | null`: inside `if cur { … }` the rotation write
+  // must not report TS18048.
+  let diagnostics = check_external(
+    "import { ref } from './external.js'\n\
+     export fn tick() -> Int {\n\
+     \x20 let cur = ref.current\n\
+     \x20 if cur { cur.rotation.y = cur.rotation.y + 1 }\n\
+     \x20 0\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "narrowed nullable must pass, got {diagnostics:?}"
+  );
+
+  // A wrong-typed write inside the guard still reports TS2322,
+  // mapped to the assigned value.
+  let source = "import { ref } from './external.js'\n\
+                export fn tick() -> Int {\n\
+                \x20 let cur = ref.current\n\
+                \x20 if cur { cur.rotation.y = \"bad\" }\n\
+                \x20 0\n\
+                }\n";
+  let diagnostics = check_external(source);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  let diagnostic = &diagnostics[0];
+  assert_eq!(diagnostic.code(), EXTERN_TYPE_ERROR_CODE);
+  assert!(
+    diagnostic.message().contains("TS2322"),
+    "expected TS2322, got {}",
+    diagnostic.message()
+  );
+  assert_eq!(
+    u32::from(diagnostic.range().expect("range").start()),
+    offset_of(source, "\"bad\""),
+    "diagnostic must point at the assigned value: {diagnostic:?}"
+  );
+}
+
 #[test]
 fn set_timeout_callback_body_is_checked() {
   let diagnostics = check("setTimeout(() => console.log(1), 100)\n");

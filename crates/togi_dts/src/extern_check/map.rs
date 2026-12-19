@@ -117,14 +117,33 @@ pub(super) fn mapped_range(
   end: usize,
   spans: &[(usize, usize, TextRange)],
 ) -> Option<TextRange> {
-  let mut best: Option<&(usize, usize, TextRange)> = None;
-  for span in spans {
+  // An exact shadow-range match wins (assignment spans record the
+  // target's shadow range against the value's togi range, since
+  // tsrs points TS2322 at the target); among exact matches the
+  // last recorded span is the most specific emission. Otherwise
+  // the smallest containing/overlapping span wins, as before.
+  let mut best: Option<(bool, usize, &(usize, usize, TextRange))> = None;
+  for (index, span) in spans.iter().enumerate() {
     let contains = start >= span.0 && start < span.1.max(span.0 + 1);
     let overlaps = start < span.1 && end > span.0;
-    if (contains || overlaps) && best.is_none_or(|current| span.1 - span.0 < current.1 - current.0)
-    {
-      best = Some(span);
+    if !(contains || overlaps) {
+      continue;
+    }
+    let exact = span.0 == start && span.1 == end;
+    let replace = match best {
+      None => true,
+      Some((best_exact, best_index, best_span)) =>
+        if exact != best_exact {
+          exact
+        } else if exact {
+          index > best_index
+        } else {
+          span.1 - span.0 < best_span.1 - best_span.0
+        },
+    };
+    if replace {
+      best = Some((exact, index, span));
     }
   }
-  best.map(|span| span.2)
+  best.map(|(_, _, span)| span.2)
 }

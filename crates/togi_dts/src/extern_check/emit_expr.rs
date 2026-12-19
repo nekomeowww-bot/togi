@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
 use togi_hir::{
+  BinaryOp,
   CallArg,
   ConstructorKind,
   Expr,
@@ -9,6 +10,7 @@ use togi_hir::{
   JsxTag,
   RecordField,
   ResolvedExpr,
+  UnaryOp,
 };
 use togi_syntax::TextRange;
 use togi_types::Type;
@@ -91,6 +93,8 @@ impl Builder<'_> {
         self.text.push_str("...");
         self.emit_expr(*inner)
       },
+      Expr::Binary { op, left, right } => self.emit_binary(*op, *left, *right),
+      Expr::Unary { op, arg } => self.emit_unary(*op, *arg),
       Expr::Pipe { left, right } => self.emit_pipe(*left, *right),
       Expr::Closure { params, body, .. } => self.emit_closure(params, *body),
       Expr::Jsx {
@@ -109,7 +113,69 @@ impl Builder<'_> {
     ok
   }
 
+  /// Binary operators translate faithfully (`==`/`!=` are strict in
+  /// togi codegen too, ADR-0025), parenthesized so guard conditions
+  /// like `!parsed.success` or `cur != null` narrow in shadow TS.
+  /// Operands emit strictly: a failed operand fails the expression
+  /// (callers fall back to a typed placeholder).
+  pub(super) fn emit_binary(&mut self, op: BinaryOp, left: ExprId, right: ExprId) -> bool {
+    let text = match op {
+      BinaryOp::Add => "+",
+      BinaryOp::Subtract => "-",
+      BinaryOp::Multiply => "*",
+      BinaryOp::Power => "**",
+      BinaryOp::Divide => "/",
+      BinaryOp::Remainder => "%",
+      BinaryOp::LessThan => "<",
+      BinaryOp::GreaterThan => ">",
+      BinaryOp::LessOrEqual => "<=",
+      BinaryOp::GreaterOrEqual => ">=",
+      BinaryOp::Equal => "===",
+      BinaryOp::NotEqual => "!==",
+      BinaryOp::And => "&&",
+      BinaryOp::Or => "||",
+    };
+    let cp = self.checkpoint();
+    self.text.push('(');
+    if !self.emit_expr(left) {
+      self.rollback(cp);
+      return false;
+    }
+    self.text.push(' ');
+    self.text.push_str(text);
+    self.text.push(' ');
+    if !self.emit_expr(right) {
+      self.rollback(cp);
+      return false;
+    }
+    self.text.push(')');
+    true
+  }
+
+  pub(super) fn emit_unary(&mut self, op: UnaryOp, arg: ExprId) -> bool {
+    let text = match op {
+      UnaryOp::Negate => "-",
+      UnaryOp::Plus => "+",
+      UnaryOp::Not => "!",
+    };
+    let cp = self.checkpoint();
+    self.text.push('(');
+    self.text.push_str(text);
+    if !self.emit_expr(arg) {
+      self.rollback(cp);
+      return false;
+    }
+    self.text.push(')');
+    true
+  }
+
   pub(super) fn emit_name(&mut self, id: ExprId, name: &str) -> bool {
+    // Guard spellings (`cur != null`) stay literals: they cannot be
+    // declared, and the literal is what narrows in shadow TS.
+    if matches!(name, "null" | "undefined") && !self.ctx.declared_names.contains(name) {
+      self.text.push_str(name);
+      return true;
+    }
     if let Some(ResolvedExpr::Constructor(target)) = self.ctx.resolved.get(&id).cloned() {
       return self.emit_bare_constructor(&target);
     }

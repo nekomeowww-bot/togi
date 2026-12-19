@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 
 use rustc_hash::FxHashSet;
-use togi_hir::{Expr, ExprId};
+use togi_hir::{BinaryOp, Expr, ExprId, ForIterable, IfCondition, PatternId, Statement};
 use togi_syntax::TextRange;
 use togi_types::{Type, TypeData};
 
@@ -40,10 +40,16 @@ impl ModuleChecker<'_> {
     let ok = match &interaction.kind {
       InteractionKind::Expr(id) => builder.emit_expr(*id),
       InteractionKind::Assign { target, value } => {
+        let target_start = builder.text.len();
         let target_ok = builder.emit_expr(*target);
         if target_ok {
+          let target_end = builder.text.len();
           builder.text.push_str(" = ");
           builder.emit_arg(*value);
+          // tsrs points TS2322 at the target; record that shadow
+          // range against the value so it maps to the value span.
+          let range = builder.ctx.range(*value);
+          builder.spans.push((target_start, target_end, range));
         }
         target_ok
       },
@@ -57,6 +63,30 @@ impl ModuleChecker<'_> {
           builder.emit_jsx_attr_probes(*id);
         }
         ok
+      },
+      InteractionKind::If(id) => {
+        let cp = builder.checkpoint();
+        if builder.emit_if_statement(*id) {
+          true
+        } else {
+          // The condition could not be spelled after all: fall back
+          // to the old detached branch emission inside this block.
+          builder.rollback(cp);
+          builder.emit_if_branches_detached(*id)
+        }
+      },
+      InteractionKind::Seq { statements, tail } => {
+        let cp = builder.checkpoint();
+        if !builder.emit_statements(statements, *tail) {
+          builder.rollback(cp);
+          for statement in statements {
+            builder.emit_statement_fallback(statement);
+          }
+          if let Some(tail) = tail {
+            builder.emit_arg(*tail);
+          }
+        }
+        true
       },
     };
     if !ok {
@@ -267,5 +297,339 @@ impl Builder<'_> {
     let result = self.emit_expr_inner(id);
     self.depth -= 1;
     result
+  }
+
+  /// Emits `if (<cond>) { … } else { … }` as one statement so tsrs
+  /// narrows discriminated unions / nullable values inside the
+  /// branches exactly as in the source. The condition must emit
+  /// strictly; branch contents fall back per-statement via
+  /// [`Self::emit_arg`] where possible.
+  pub(super) fn emit_if_statement(&mut self, id: ExprId) -> bool {
+    let Some(Expr::If {
+      condition,
+      then_branch,
+      else_branch,
+    }) = self.ctx.body.exprs.get(id.index()).cloned()
+    else {
+      return false;
+    };
+    let condition_expr = match condition {
+      IfCondition::Expr(expr) => expr,
+      IfCondition::Let { .. } => return false,
+    };
+    let cp = self.checkpoint();
+    self.text.push_str("if (");
+    if !self.emit_expr(condition_expr) {
+      self.rollback(cp);
+      return false;
+    }
+    self.text.push_str(") ");
+    if !self.emit_branch(then_branch) {
+      self.rollback(cp);
+      return false;
+    }
+    if let Some(else_branch) = else_branch {
+      self.text.push_str(" else ");
+      if !self.emit_branch(else_branch) {
+        self.rollback(cp);
+        return false;
+      }
+    }
+    true
+  }
+
+  /// Detached fallback for an `if` whose condition cannot be
+  /// spelled: emits both branches' contents without the guard.
+  pub(super) fn emit_if_branches_detached(&mut self, id: ExprId) -> bool {
+    let Some(Expr::If {
+      then_branch,
+      else_branch,
+      ..
+    }) = self.ctx.body.exprs.get(id.index()).cloned()
+    else {
+      return false;
+    };
+    let then_ok = self.emit_branch(then_branch);
+    let else_ok = else_branch.is_none_or(|branch| self.emit_branch(branch));
+    then_ok && else_ok
+  }
+
+  /// Emits one branch body: a block becomes `{ statements }`, a
+  /// nested `if` stays bare, anything else becomes a one-statement
+  /// block (its tail value discarded, as shadow bodies are).
+  pub(super) fn emit_branch(&mut self, id: ExprId) -> bool {
+    match self.ctx.body.exprs.get(id.index()).cloned() {
+      Some(Expr::Block { statements, tail }) => {
+        self.text.push_str("{ ");
+        let ok = self.emit_statements(&statements, tail);
+        self.text.push_str(" }");
+        ok
+      },
+      Some(Expr::If { .. }) => self.emit_if_statement(id),
+      Some(_) => {
+        self.text.push_str("{ ");
+        let ok = self.emit_expr_statement(id);
+        self.text.push_str(" }");
+        ok
+      },
+      None => false,
+    }
+  }
+
+  /// Emits a statement sequence (plus the block tail as a final
+  /// expression statement) inside a fresh scope for `let`s.
+  pub(super) fn emit_statements(&mut self, statements: &[Statement], tail: Option<ExprId>) -> bool {
+    self.scopes.push(FxHashSet::default());
+    let mut ok = true;
+    for statement in statements {
+      if !self.emit_statement(statement) {
+        ok = false;
+        break;
+      }
+    }
+    if ok && let Some(tail) = tail {
+      ok = self.emit_expr_statement(tail);
+    }
+    self.scopes.pop();
+    ok
+  }
+
+  pub(super) fn emit_statement(&mut self, statement: &Statement) -> bool {
+    match statement {
+      Statement::Let {
+        pattern,
+        init,
+        else_block,
+        ..
+      } => self.emit_let_statement(*pattern, *init, else_block.is_some()),
+      Statement::Assign {
+        target,
+        operator,
+        value,
+      } => {
+        let cp = self.checkpoint();
+        let target_start = self.text.len();
+        if !self.emit_expr(*target) {
+          self.rollback(cp);
+          return false;
+        }
+        let target_end = self.text.len();
+        let op = match operator {
+          None
+          | Some(
+            BinaryOp::LessThan
+            | BinaryOp::GreaterThan
+            | BinaryOp::LessOrEqual
+            | BinaryOp::GreaterOrEqual
+            | BinaryOp::Equal
+            | BinaryOp::NotEqual
+            | BinaryOp::And
+            | BinaryOp::Or,
+          ) => "=",
+          Some(BinaryOp::Add) => "+=",
+          Some(BinaryOp::Subtract) => "-=",
+          Some(BinaryOp::Multiply) => "*=",
+          Some(BinaryOp::Divide) => "/=",
+          Some(BinaryOp::Remainder) => "%=",
+          Some(BinaryOp::Power) => "**=",
+        };
+        self.text.push(' ');
+        self.text.push_str(op);
+        self.text.push(' ');
+        self.emit_arg(*value);
+        // As in the detached assign interaction: map the target's
+        // shadow range (where tsrs points TS2322) to the value.
+        let range = self.ctx.range(*value);
+        self.spans.push((target_start, target_end, range));
+        self.text.push_str(";\n");
+        true
+      },
+      Statement::Expr(expr) => self.emit_expr_statement(*expr),
+      Statement::Return(Some(expr)) => {
+        self.text.push_str("return ");
+        self.emit_arg(*expr);
+        self.text.push_str(";\n");
+        true
+      },
+      Statement::Return(None) => {
+        self.text.push_str("return;\n");
+        true
+      },
+      Statement::Break => {
+        self.text.push_str("break;\n");
+        true
+      },
+      Statement::Continue => {
+        self.text.push_str("continue;\n");
+        true
+      },
+      Statement::LocalFn { name, definition } if is_ident(name) => {
+        if let Some(scope) = self.scopes.last_mut() {
+          scope.insert(name.clone());
+        }
+        self.text.push_str("const ");
+        self.text.push_str(name);
+        self.text.push_str(" = ");
+        self.emit_arg(*definition);
+        self.text.push_str(";\n");
+        true
+      },
+      Statement::For {
+        pattern,
+        iterable,
+        body,
+      } => self.emit_for_statement(*pattern, iterable, *body),
+      Statement::While { condition, body } => {
+        self.text.push_str("while (");
+        match condition {
+          IfCondition::Expr(expr) =>
+            if !self.emit_expr(*expr) {
+              return false;
+            },
+          IfCondition::Let { .. } => self.text.push_str("true"),
+        }
+        self.text.push_str(") ");
+        self.emit_branch(*body)
+      },
+      Statement::LocalFn { .. } | Statement::Unsupported { .. } => {
+        self.text.push_str(";\n");
+        true
+      },
+    }
+  }
+
+  fn emit_let_statement(&mut self, pattern: PatternId, init: ExprId, has_else: bool) -> bool {
+    if has_else {
+      return false;
+    }
+    let name = match self.ctx.body.patterns.get(pattern.index()) {
+      Some(togi_hir::Pattern::Bind { name, .. } | togi_hir::Pattern::Identifier { name, .. })
+        if is_ident(name) && !name.starts_with('$') =>
+        name.clone(),
+      _ => {
+        // Destructuring: check the initializer only; field uses
+        // declare themselves from their binding types.
+        self.emit_arg(init);
+        self.text.push_str(";\n");
+        return true;
+      },
+    };
+    if self.decl_names.contains(&name) {
+      self.emit_arg(init);
+      self.text.push_str(";\n");
+      return true;
+    }
+    self.decl_names.insert(name.clone());
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.insert(name.clone());
+    }
+    self.text.push_str("const ");
+    self.text.push_str(&name);
+    self.text.push_str(" = ");
+    self.emit_arg(init);
+    self.text.push_str(";\n");
+    true
+  }
+
+  fn emit_for_statement(
+    &mut self,
+    pattern: PatternId,
+    iterable: &ForIterable,
+    body: ExprId,
+  ) -> bool {
+    let name = match self.ctx.body.patterns.get(pattern.index()) {
+      Some(togi_hir::Pattern::Bind { name, .. } | togi_hir::Pattern::Identifier { name, .. })
+        if is_ident(name) =>
+        name.clone(),
+      _ => return self.emit_branch(body),
+    };
+    self.text.push_str("for (const ");
+    self.text.push_str(&name);
+    self.text.push_str(" of ");
+    match iterable {
+      ForIterable::Expr(expr) => self.emit_arg(*expr),
+      ForIterable::Range { .. } => self.text.push_str("(undefined as any)"),
+    }
+    self.text.push_str(") ");
+    let mut scope = FxHashSet::default();
+    scope.insert(name);
+    self.scopes.push(scope);
+    let ok = self.emit_branch(body);
+    self.scopes.pop();
+    ok
+  }
+
+  /// One expression as a statement: control-flow expressions keep
+  /// their shape, everything else is an argument-style emission
+  /// (typed placeholder on failure) discarded with `;`.
+  pub(super) fn emit_expr_statement(&mut self, id: ExprId) -> bool {
+    match self.ctx.body.exprs.get(id.index()).cloned() {
+      Some(Expr::If { .. }) => self.emit_if_statement(id),
+      Some(Expr::Block { statements, tail }) => {
+        self.text.push_str("{ ");
+        let ok = self.emit_statements(&statements, tail);
+        self.text.push_str(" }\n");
+        ok
+      },
+      Some(Expr::Return(Some(inner))) => {
+        self.text.push_str("return ");
+        self.emit_arg(inner);
+        self.text.push_str(";\n");
+        true
+      },
+      Some(Expr::Return(None)) => {
+        self.text.push_str("return;\n");
+        true
+      },
+      Some(Expr::Break) => {
+        self.text.push_str("break;\n");
+        true
+      },
+      Some(Expr::Continue) => {
+        self.text.push_str("continue;\n");
+        true
+      },
+      _ => {
+        self.emit_arg(id);
+        self.text.push_str(";\n");
+        true
+      },
+    }
+  }
+
+  /// Best-effort detached emission used when a sequence cannot be
+  /// spelled as a whole: each statement's main expressions are
+  /// still type-checked, just without enclosing control flow.
+  pub(super) fn emit_statement_fallback(&mut self, statement: &Statement) {
+    match statement {
+      Statement::Let { init, .. } | Statement::Expr(init) => self.emit_arg(*init),
+      Statement::Assign { target, value, .. } => {
+        self.emit_arg(*target);
+        self.text.push_str(" = ");
+        self.emit_arg(*value);
+      },
+      Statement::Return(Some(expr)) => {
+        self.text.push_str("return ");
+        self.emit_arg(*expr);
+      },
+      Statement::Return(None) | Statement::Break | Statement::Continue => {
+        self.text.push_str("return");
+      },
+      Statement::LocalFn { definition, .. } => self.emit_arg(*definition),
+      Statement::For { iterable, body, .. } => {
+        if let togi_hir::ForIterable::Expr(expr) = iterable {
+          self.emit_arg(*expr);
+        }
+        self.emit_arg(*body);
+      },
+      Statement::While { condition, body } => {
+        if let IfCondition::Expr(expr) = condition {
+          self.emit_arg(*expr);
+        }
+        self.emit_arg(*body);
+      },
+      Statement::Unsupported { .. } => {},
+    }
+    self.text.push_str(";\n");
   }
 }

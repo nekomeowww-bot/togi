@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use togi_db::{Database, Diagnostic, Package, SourceFile};
-use togi_hir::{Body, BodySourceMap, ExprId, ModuleItemTree, ResolvedExpr};
+use togi_hir::{Body, BodySourceMap, ExprId, ModuleItemTree, ResolvedExpr, Statement};
 use togi_syntax::TextRange;
 use togi_types::{BodyTypes, DeclKey, Type};
 
@@ -104,6 +104,20 @@ enum InteractionKind {
   /// props type). Local togi components are already checked by
   /// `togi_types` and never become interactions on their own.
   Jsx(ExprId),
+  /// An `if`/`else` whose condition touches an extern value and
+  /// whose branches contain extern interactions: emitted as one
+  /// real `if (cond) { … } else { … }` statement so shadow tsrs
+  /// applies the same control-flow narrowing as the source
+  /// (discriminated-union guards, nullable checks) instead of
+  /// checking each branch expression detached (`TS18048`).
+  If(ExprId),
+  /// A statement sequence starting at an early-exit guard
+  /// `if (cond) { return … }` followed by the rest of the block:
+  /// emitted verbatim so tsrs narrows after the guard.
+  Seq {
+    statements: Vec<Statement>,
+    tail: Option<ExprId>,
+  },
 }
 
 struct Interaction {
