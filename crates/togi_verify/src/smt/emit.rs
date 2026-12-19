@@ -232,6 +232,131 @@ fn sort_to_type(sort: &str) -> VType {
   }
 }
 
+/// The type `name` must have at its uses in `expr`, given the type
+/// `expr` itself is expected to have. Looking through the use sites
+/// lets a `let y = f(flag); y` (where `y` is used where a `Bool` is
+/// expected) type the call `f(flag)` as returning `Bool` instead of
+/// defaulting to `Int`.
+fn infer_usage_type(
+  name: &str,
+  expr: &VExpr,
+  expected: Option<VType>,
+  env: &[(String, VType)],
+  signatures: &BTreeMap<String, CallSignature>,
+) -> Option<VType> {
+  match expr {
+    VExpr::Var(used) => (used == name).then_some(expected).flatten(),
+    VExpr::IntLit(_) | VExpr::BoolLit(_) => None,
+    VExpr::Unary(VUnaryOp::Neg, operand) => infer_usage_type(
+      name,
+      operand,
+      expected.or(Some(VType::Int)),
+      env,
+      signatures,
+    ),
+    VExpr::Unary(VUnaryOp::Not, operand) =>
+      infer_usage_type(name, operand, Some(VType::Bool), env, signatures),
+    VExpr::Binary(op, left, right) => match op {
+      VBinaryOp::And | VBinaryOp::Or =>
+        infer_usage_type(name, left, Some(VType::Bool), env, signatures)
+          .or_else(|| infer_usage_type(name, right, Some(VType::Bool), env, signatures)),
+      VBinaryOp::Eq | VBinaryOp::Ne => infer_usage_type(
+        name,
+        left,
+        infer_smt_type_with_signatures(right, env, signatures),
+        env,
+        signatures,
+      )
+      .or_else(|| {
+        infer_usage_type(
+          name,
+          right,
+          infer_smt_type_with_signatures(left, env, signatures),
+          env,
+          signatures,
+        )
+      }),
+      VBinaryOp::Lt
+      | VBinaryOp::Le
+      | VBinaryOp::Gt
+      | VBinaryOp::Ge
+      | VBinaryOp::Add
+      | VBinaryOp::Sub
+      | VBinaryOp::Mul
+      | VBinaryOp::Div
+      | VBinaryOp::Mod => {
+        let left_expected =
+          infer_smt_type_with_signatures(right, env, signatures).or_else(|| expected.clone());
+        let right_expected =
+          infer_smt_type_with_signatures(left, env, signatures).or_else(|| expected.clone());
+        infer_usage_type(name, left, left_expected, env, signatures)
+          .or_else(|| infer_usage_type(name, right, right_expected, env, signatures))
+      },
+    },
+    VExpr::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => infer_usage_type(name, cond, Some(VType::Bool), env, signatures)
+      .or_else(|| infer_usage_type(name, then_branch, expected.clone(), env, signatures))
+      .or_else(|| infer_usage_type(name, else_branch, expected, env, signatures)),
+    VExpr::Let {
+      name: inner_name,
+      value,
+      body,
+    } => {
+      let value_ty = infer_usage_type(inner_name, body, expected.clone(), env, signatures)
+        .or_else(|| infer_smt_type(value, env));
+      if inner_name == name {
+        // `body` uses the inner binding; only `value` sees `name`.
+        infer_usage_type(name, value, value_ty, env, signatures)
+      } else {
+        infer_usage_type(name, value, value_ty.clone(), env, signatures).or_else(|| {
+          let mut inner: Vec<(String, VType)> = env.to_vec();
+          inner.push((inner_name.clone(), value_ty.unwrap_or(VType::Int)));
+          infer_usage_type(name, body, expected, &inner, signatures)
+        })
+      }
+    },
+    VExpr::Call { name: callee, args } => {
+      let known = signatures.get(callee);
+      args.iter().enumerate().find_map(|(index, arg)| {
+        let arg_expected = known
+          .and_then(|(arg_sorts, _)| arg_sorts.get(index))
+          .map(|sort| sort_to_type(sort));
+        infer_usage_type(name, arg, arg_expected, env, signatures)
+      })
+    },
+  }
+}
+
+/// `infer_smt_type` extended with already-recorded call signatures,
+/// so a call whose return sort is known types its result.
+fn infer_smt_type_with_signatures(
+  expr: &VExpr,
+  env: &[(String, VType)],
+  signatures: &BTreeMap<String, CallSignature>,
+) -> Option<VType> {
+  match expr {
+    VExpr::Call { name, .. } => signatures.get(name).map(|(_, ret)| sort_to_type(ret)),
+    VExpr::If {
+      then_branch,
+      else_branch,
+      ..
+    } => infer_smt_type_with_signatures(then_branch, env, signatures)
+      .or_else(|| infer_smt_type_with_signatures(else_branch, env, signatures)),
+    VExpr::Let { name, value, body } => {
+      let value_ty = infer_smt_type_with_signatures(value, env, signatures)
+        .or_else(|| infer_usage_type(name, body, None, env, signatures))
+        .unwrap_or(VType::Int);
+      let mut inner: Vec<(String, VType)> = env.to_vec();
+      inner.push((name.clone(), value_ty));
+      infer_smt_type_with_signatures(body, &inner, signatures)
+    },
+    _ => infer_smt_type(expr, env),
+  }
+}
+
 fn collect_call(
   name: &str,
   args: &[VExpr],
@@ -330,11 +455,25 @@ fn collect_calls(
       collect_calls(else_branch, expected, env, signatures);
     },
     VExpr::Let { name, value, body } => {
-      collect_calls(value, infer_smt_type(value, env), env, signatures);
-      let value_ty = infer_smt_type(value, env).unwrap_or(VType::Int);
+      // A call in `value` whose sort is not yet known (e.g.
+      // `let y = f(flag); y`) takes its expected type from the uses
+      // of `name` in `body`, so `f` is declared `(Bool) -> Bool`.
+      let usage_ty = infer_usage_type(name, body, expected.clone(), env, signatures);
+      let value_expected = infer_smt_type(value, env).or(usage_ty);
+      collect_calls(value, value_expected.clone(), env, signatures);
+      let value_ty = infer_smt_type_with_signatures(value, env, signatures)
+        .or(value_expected)
+        .unwrap_or(VType::Int);
       let mut inner: Vec<(String, VType)> = env.to_vec();
       inner.push((name.clone(), value_ty));
-      collect_calls(body, expected, &inner, signatures);
+      collect_calls(body, expected.clone(), &inner, signatures);
+      // Collecting the body may have refined a known signature for
+      // `value`; re-collect it once so the refinement sticks.
+      if let Some(refined) = infer_usage_type(name, body, expected, env, signatures)
+        && infer_smt_type(value, env).is_none()
+      {
+        collect_calls(value, Some(refined), env, signatures);
+      }
     },
     VExpr::Call { name, args } => collect_call(name, args, expected, env, signatures),
   }

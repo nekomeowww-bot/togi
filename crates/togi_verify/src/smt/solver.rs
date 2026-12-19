@@ -99,6 +99,24 @@ fn trimmed(bytes: &[u8]) -> String {
   String::from_utf8_lossy(bytes).trim().to_owned()
 }
 
+/// Drains one pipe on a background thread so a large solver
+/// stdout/stderr can never fill the pipe buffer (and deadlock the
+/// child) while the main thread polls for exit.
+fn spawn_reader<R>(mut pipe: R) -> std::thread::JoinHandle<Vec<u8>>
+where
+  R: std::io::Read + Send + 'static,
+{
+  std::thread::spawn(move || {
+    let mut buf = Vec::new();
+    let _ = pipe.read_to_end(&mut buf);
+    buf
+  })
+}
+
+fn join_reader(handle: Option<std::thread::JoinHandle<Vec<u8>>>) -> Vec<u8> {
+  handle.map_or_else(Vec::new, |handle| handle.join().unwrap_or_default())
+}
+
 fn unknown_with_stderr(message: &str, stderr: &str) -> SolverResult {
   let stderr = stderr.trim();
   if stderr.is_empty() {
@@ -125,48 +143,53 @@ impl Solver for Z3Solver {
       Err(error) =>
         return SolverResult::Unavailable(format!("cannot run {}: {error}", bin.display())),
     };
+    // Drain stdout/stderr concurrently from the start: polling
+    // `try_wait` while a large output filled the pipe buffer would
+    // deadlock the child (it blocks writing, never exits).
+    let stdout_reader = child.stdout.take().map(spawn_reader);
+    let stderr_reader = child.stderr.take().map(spawn_reader);
     if let Some(stdin) = child.stdin.as_mut()
       && let Err(error) = stdin.write_all(smt.as_bytes())
     {
       let _ = child.kill();
       let _ = child.wait();
+      drop(join_reader(stdout_reader));
+      drop(join_reader(stderr_reader));
       return SolverResult::Unavailable(format!("cannot write to {}: {error}", bin.display()));
     }
     drop(child.stdin.take());
     let deadline = Instant::now() + self.timeout;
-    let output = loop {
+    loop {
       match child.try_wait() {
-        Ok(Some(_)) => {
-          break child.wait_with_output();
-        },
+        Ok(Some(_)) => break,
         Ok(None) => {
           if Instant::now() >= deadline {
             let _ = child.kill();
-            let stderr = child
-              .wait_with_output()
-              .map_or_else(|_| String::new(), |output| trimmed(&output.stderr));
+            let _ = child.wait();
+            let stderr = trimmed(&join_reader(stderr_reader));
+            drop(join_reader(stdout_reader));
             return unknown_with_stderr("solver timed out", &stderr);
           }
           std::thread::sleep(Duration::from_millis(10));
         },
         Err(error) => {
+          let _ = child.kill();
+          let _ = child.wait();
+          drop(join_reader(stdout_reader));
+          drop(join_reader(stderr_reader));
           return SolverResult::Unavailable(format!("cannot wait on {}: {error}", bin.display()));
         },
       }
-    };
-    match output {
-      Ok(output) => {
-        let stderr = trimmed(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        // A nonzero exit with a parseable verdict on stdout (e.g.
-        // `unsat` followed by `(get-model)` reporting no model) keeps
-        // the verdict; anything else is `Unknown` carrying stderr.
-        match parse_solver_output(&stdout) {
-          SolverResult::Unknown(message) => unknown_with_stderr(&message, &stderr),
-          result => result,
-        }
-      },
-      Err(error) => SolverResult::Unavailable(format!("cannot read {}: {error}", bin.display())),
+    }
+    let _ = child.wait();
+    let stderr = trimmed(&join_reader(stderr_reader));
+    let stdout = String::from_utf8_lossy(&join_reader(stdout_reader)).into_owned();
+    // A nonzero exit with a parseable verdict on stdout (e.g.
+    // `unsat` followed by `(get-model)` reporting no model) keeps
+    // the verdict; anything else is `Unknown` carrying stderr.
+    match parse_solver_output(&stdout) {
+      SolverResult::Unknown(message) => unknown_with_stderr(&message, &stderr),
+      result => result,
     }
   }
 }

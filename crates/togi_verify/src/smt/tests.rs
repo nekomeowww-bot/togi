@@ -158,6 +158,43 @@ fn bool_helper_call_declares_real_signature() {
 }
 
 #[test]
+fn let_bound_call_infers_return_sort_from_uses() {
+  // `let y = f(flag); y` with a `Bool` return: `f` must be declared
+  // `(Bool) -> Bool`, not defaulted to `Int`.
+  let function = manual_function(
+    vec![("flag".to_owned(), VType::Bool)],
+    VType::Bool,
+    VExpr::Let {
+      name: "y".to_owned(),
+      value: Box::new(call("f", vec![var("flag")])),
+      body: Box::new(var("y")),
+    },
+    Vec::new(),
+    vec![clause("ensures", var("result"))],
+  );
+  let ensures = function.ensures[0].expr.clone().unwrap();
+  let script = emit_proof_obligation(&function, &ensures).unwrap();
+  assert!(script.contains("(declare-fun f (Bool) Bool)"), "{script}");
+  assert!(!script.contains("(declare-fun f (Bool) Int)"), "{script}");
+
+  // The bound name used under `&&` (not at the head) also types it.
+  let function = manual_function(
+    vec![("flag".to_owned(), VType::Bool)],
+    VType::Bool,
+    VExpr::Let {
+      name: "y".to_owned(),
+      value: Box::new(call("f", vec![var("flag")])),
+      body: Box::new(bin(VBinaryOp::And, var("y"), VExpr::BoolLit(true))),
+    },
+    Vec::new(),
+    vec![clause("ensures", var("result"))],
+  );
+  let ensures = function.ensures[0].expr.clone().unwrap();
+  let script = emit_proof_obligation(&function, &ensures).unwrap();
+  assert!(script.contains("(declare-fun f (Bool) Bool)"), "{script}");
+}
+
+#[test]
 fn helper_call_in_requires_is_declared() {
   let function = manual_function(
     vec![("flag".to_owned(), VType::Bool)],

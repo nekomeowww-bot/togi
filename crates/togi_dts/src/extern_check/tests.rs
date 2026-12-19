@@ -64,7 +64,15 @@ fn check_tgx_plain(source: &str) -> Vec<togi_db::Diagnostic> {
   check_tgx_in(source, false)
 }
 
+fn check_tgx_extends(source: &str) -> Vec<togi_db::Diagnostic> {
+  check_tgx_mode(source, true, true)
+}
+
 fn check_tgx_in(source: &str, mock_jsx: bool) -> Vec<togi_db::Diagnostic> {
+  check_tgx_mode(source, mock_jsx, false)
+}
+
+fn check_tgx_mode(source: &str, mock_jsx: bool, via_extends: bool) -> Vec<togi_db::Diagnostic> {
   static COUNTER: AtomicU32 = AtomicU32::new(0);
   let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
   let root = std::env::temp_dir().join(format!(
@@ -94,11 +102,25 @@ fn check_tgx_in(source: &str, mock_jsx: bool) -> Vec<togi_db::Diagnostic> {
        export {};\n",
     )
     .expect("write jsx types");
-    std::fs::write(
-      root.join("tsconfig.json"),
-      "{\"compilerOptions\":{\"jsx\":\"preserve\",\"types\":[\"react\"]}}\n",
-    )
-    .expect("write tsconfig");
+    if via_extends {
+      std::fs::write(
+        root.join("tsconfig.base.json"),
+        "{\"compilerOptions\":{\"jsx\":\"preserve\",\"jsxImportSource\":\"react\",\
+         \"types\":[\"react\"]}}\n",
+      )
+      .expect("write tsconfig.base.json");
+      std::fs::write(
+        root.join("tsconfig.json"),
+        "{\"extends\":\"./tsconfig.base.json\"}\n",
+      )
+      .expect("write tsconfig.json");
+    } else {
+      std::fs::write(
+        root.join("tsconfig.json"),
+        "{\"compilerOptions\":{\"jsx\":\"preserve\",\"types\":[\"react\"]}}\n",
+      )
+      .expect("write tsconfig");
+    }
     std::fs::write(
       root.join("external.d.ts"),
       "export declare function ExternalButton(props: { label: string }): JSX.Element;\n",
@@ -199,6 +221,27 @@ fn jsx_extern_component_wrong_prop_type_maps_to_value() {
   assert_eq!(
     u32::from(diagnostic.range().expect("range").start()),
     offset_of(source, "42"),
+    "diagnostic must point at the attribute value: {diagnostic:?}"
+  );
+}
+
+#[test]
+fn jsx_via_tsconfig_extends_wrong_prop_type_reports() {
+  // Finding #4: a child tsconfig that only extends a base carrying
+  // `jsx`/`types` must still enable JSX prop checking.
+  let source = "export fn View() -> Jsx = <mesh position=\"wrong-type\" />\n";
+  let diagnostics = check_tgx_extends(source);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  let diagnostic = &diagnostics[0];
+  assert_eq!(diagnostic.code(), EXTERN_TYPE_ERROR_CODE);
+  assert!(
+    diagnostic.message().contains("TS2322"),
+    "expected TS2322, got {}",
+    diagnostic.message()
+  );
+  assert_eq!(
+    u32::from(diagnostic.range().expect("range").start()),
+    offset_of(source, "\"wrong-type\""),
     "diagnostic must point at the attribute value: {diagnostic:?}"
   );
 }
