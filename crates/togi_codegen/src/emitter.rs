@@ -263,6 +263,11 @@ pub struct Emitter<'a> {
   /// drive it even though the instantiated call-site type no longer
   /// shows the variable.
   pub poly_callee_exprs: BTreeSet<u32>,
+  /// Initializer expressions (current body) of unannotated `let`
+  /// bindings aliasing a polymorphic function (`let myMap =
+  /// mapEff`): the value stays a generator there, never a
+  /// drive-wrapped plain function (see `evidence_bound_value`).
+  pub poly_alias_init_exprs: BTreeSet<u32>,
   /// Module-level temporary for polymorphic-call runtime checks.
   pub poly_temp: String,
   pub poly_temp_used: bool,

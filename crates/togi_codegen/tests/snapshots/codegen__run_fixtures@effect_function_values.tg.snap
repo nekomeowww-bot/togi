@@ -38,7 +38,7 @@ function run4() {
   }
 }
 function* apply(f, x, $h) {
-  return _togi_poly = f(x, $h), _togi_poly != null && typeof _togi_poly.next === 'function' ? yield* _togi_poly : _togi_poly;
+  return _togi_poly = f(x, $h), _togi_poly != null && typeof _togi_poly[Symbol.asyncIterator] === 'function' ? yield { __togi_async_gen: _togi_poly } : _togi_poly != null && typeof _togi_poly.next === 'function' ? yield* _togi_poly : _togi_poly;
 }
 function run5() {
   {

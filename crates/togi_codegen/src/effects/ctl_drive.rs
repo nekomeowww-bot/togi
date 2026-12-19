@@ -98,6 +98,140 @@ impl<'a> Emitter<'a> {
     Expression::new_boolean_literal(span, value, &self.builder)
   }
 
+  /// `$step.value && $step.value.__togi_async_gen`: a sync
+  /// generator delegated an `AsyncGenerator` result (a polymorphic
+  /// callback instantiated with `Async + ctl`) yields this marker
+  /// instead of `yield*`-ing it, for the async trampoline to
+  /// drive on its behalf.
+  fn ctl_async_gen_check(&self, span: Span, step_var: &str) -> Expression<'a> {
+    let value = || self.member_expr(span, self.ident_expr(span, step_var), "value");
+    Expression::new_logical_expression(
+      span,
+      value(),
+      LogicalOperator::And,
+      self.member_expr(span, value(), "__togi_async_gen"),
+      &self.builder,
+    )
+  }
+
+  /// `$step.value.__togi_async_gen`: the inner async generator a
+  /// marker step carries.
+  fn ctl_async_gen_value(&self, span: Span, step_var: &str) -> Expression<'a> {
+    let value = self.member_expr(span, self.ident_expr(span, step_var), "value");
+    self.member_expr(span, value, "__togi_async_gen")
+  }
+
+  /// `(x) => x`: the identity `onReturn` for driving an inner
+  /// async generator — the outer handle's `return` clause applies
+  /// only to the outer generator's own result.
+  fn ctl_identity_arrow(&mut self, span: Span) -> Expression<'a> {
+    let param = self.fresh_temp();
+    Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      self.formal_params(std::slice::from_ref(&param), &[], span),
+      None,
+      ArrowFunctionBody::from(self.ident_expr(span, &param)),
+      &self.builder,
+    )
+  }
+
+  /// Drives the inner async generator `inner` with the enclosing
+  /// helper's `$handlers`/`$handled` (identity `onReturn`): the
+  /// recursive helper call, `await`ed by the plain async helper
+  /// and `yield*`-delegated by the generator helper, yielding the
+  /// inner generator's final return value.
+  fn ctl_drive_inner_async_gen(
+    &mut self,
+    span: Span,
+    inner: Expression<'a>,
+    evidence: &str,
+    handled_var: &str,
+    is_async: bool,
+    outer_gen: bool,
+  ) -> Expression<'a> {
+    let helper = self.ctl_helper_name(is_async, outer_gen);
+    let identity = self.ctl_identity_arrow(span);
+    let call = self.call_expr(span, self.ident_expr(span, &helper), vec![
+      inner,
+      self.ident_expr(span, evidence),
+      self.ident_expr(span, handled_var),
+      identity,
+    ]);
+    if outer_gen {
+      self.yield_expr(span, true, call)
+    } else {
+      self.ctl_maybe_await(span, call, is_async)
+    }
+  }
+
+  /// The `if ($step.value.__togi_async_gen) { … }` branch body for
+  /// a marker step: drive the inner async generator with the same
+  /// handlers and resume `$gen` (`gen_var`) with its result
+  /// (`forward_on_marker`, for `$drive` in the generator helper:
+  /// throw the marker as a forward for the enclosing handle's
+  /// inline loop to drive instead).
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the trampoline variables bundled like the other lowering helpers"
+  )]
+  fn ctl_marker_branch(
+    &mut self,
+    span: Span,
+    gen_var: &str,
+    step_var: &str,
+    evidence: &str,
+    handled_var: &str,
+    is_async: bool,
+    outer_gen: bool,
+    forward_on_marker: bool,
+  ) -> Vec<Statement<'a>> {
+    if outer_gen && forward_on_marker {
+      return vec![Statement::new_throw_statement(
+        span,
+        {
+          let mut properties = ArenaVec::new_in(&self.builder);
+          properties.push(self.field_property(
+            span,
+            "forward",
+            self.member_expr(span, self.ident_expr(span, step_var), "value"),
+          ));
+          Expression::new_object_expression(span, properties, &self.builder)
+        },
+        &self.builder,
+      )];
+    }
+    let inner_var = self.fresh_temp();
+    let inner = self.ctl_drive_inner_async_gen(
+      span,
+      self.ctl_async_gen_value(span, step_var),
+      evidence,
+      handled_var,
+      is_async,
+      outer_gen,
+    );
+    vec![
+      self.variable_statement(
+        span,
+        VariableDeclarationKind::Const,
+        &inner_var,
+        Some(inner),
+      ),
+      self.assign_to(
+        span,
+        step_var,
+        self.ctl_next_call(
+          span,
+          gen_var,
+          Some(self.ident_expr(span, &inner_var)),
+          is_async,
+        ),
+      ),
+      Statement::new_continue_statement(SPAN, None, &self.builder),
+    ]
+  }
+
   fn ctl_not(&self, span: Span, value: Expression<'a>) -> Expression<'a> {
     Expression::new_unary_expression(span, UnaryOperator::LogicalNot, value, &self.builder)
   }
@@ -162,8 +296,9 @@ impl<'a> Emitter<'a> {
     reason = "the trampoline temporaries bundled like the other lowering helpers"
   )]
   fn ctl_drive_loop(
-    &self,
+    &mut self,
     span: Span,
+    gen_var: &str,
     drive_var: &str,
     evidence: &str,
     handled_var: &str,
@@ -176,8 +311,34 @@ impl<'a> Emitter<'a> {
     drive_resume_param: &str,
     drive_out: &str,
     is_async: bool,
+    outer_gen: bool,
   ) -> Vec<Statement<'a>> {
     let mut drive_loop: Vec<Statement<'a>> = Vec::new();
+    if is_async {
+      // A marker step (an async generator handed up by a sync
+      // generator this drive resumed): the plain async helper
+      // drives it recursively with the same handlers and feeds
+      // its result back into the driven generator; the generator
+      // helper forwards the marker to the enclosing handle,
+      // whose inline loop does the same on its behalf.
+      let marker_branch = self.ctl_marker_branch(
+        span,
+        gen_var,
+        drive_step,
+        evidence,
+        handled_var,
+        is_async,
+        outer_gen,
+        true,
+      );
+      drive_loop.push(Statement::new_if_statement(
+        span,
+        self.ctl_async_gen_check(span, drive_step),
+        self.block_statement(span, marker_branch),
+        None,
+        &self.builder,
+      ));
+    }
     drive_loop.push(self.variable_statement(
       span,
       VariableDeclarationKind::Const,
@@ -266,6 +427,7 @@ impl<'a> Emitter<'a> {
     evidence: &str,
     handled_var: &str,
     is_async: bool,
+    outer_gen: bool,
   ) -> Expression<'a> {
     let drive_step = self.fresh_temp();
     let drive_req = self.fresh_temp();
@@ -278,6 +440,7 @@ impl<'a> Emitter<'a> {
     let drive_out = self.fresh_temp();
     let drive_loop = self.ctl_drive_loop(
       span,
+      gen_var,
       drive_var,
       evidence,
       handled_var,
@@ -290,6 +453,7 @@ impl<'a> Emitter<'a> {
       &drive_resume_param,
       &drive_out,
       is_async,
+      outer_gen,
     );
     let step_name = drive_step.clone();
     let drive_body: Vec<Statement<'a>> = vec![
@@ -523,6 +687,10 @@ impl<'a> Emitter<'a> {
     clippy::too_many_arguments,
     reason = "the trampoline variables bundled like the other lowering helpers"
   )]
+  #[allow(
+    clippy::too_many_lines,
+    reason = "the inline trampoline loop: done/marker/forward/handled branches in one pass"
+  )]
   pub fn ctl_inline_loop(
     &mut self,
     span: Span,
@@ -586,7 +754,25 @@ impl<'a> Emitter<'a> {
       catch_clause,
       is_async,
     );
-    let inline_loop: Vec<Statement<'a>> = vec![
+    // A marker step (an async generator handed up by the sync
+    // generator being driven): drive it with the same
+    // handlers/`$handled` (identity `onReturn`) and resume the
+    // driven generator with its final return value.
+    let marker_branch: Vec<Statement<'a>> = if is_async {
+      self.ctl_marker_branch(
+        span,
+        gen_var,
+        step_var,
+        evidence,
+        handled_var,
+        is_async,
+        outer_gen,
+        false,
+      )
+    } else {
+      Vec::new()
+    };
+    let mut inline_loop: Vec<Statement<'a>> = vec![
       Statement::new_if_statement(
         span,
         self.member_expr(span, self.ident_expr(span, step_var), "done"),
@@ -623,6 +809,18 @@ impl<'a> Emitter<'a> {
         &self.builder,
       ),
     ];
+    if is_async {
+      inline_loop.insert(
+        1,
+        Statement::new_if_statement(
+          span,
+          self.ctl_async_gen_check(span, step_var),
+          self.block_statement(span, marker_branch),
+          None,
+          &self.builder,
+        ),
+      );
+    }
     Statement::new_while_statement(
       span,
       Expression::new_boolean_literal(span, true, &self.builder),
@@ -652,7 +850,7 @@ impl<'a> Emitter<'a> {
     let result_var = self.fresh_temp();
     let step_var = self.fresh_temp();
     let drive_arrow = self.ctl_drive_arrow(
-      span, GEN, &drive_var, ON_RETURN, HANDLERS, HANDLED, is_async,
+      span, GEN, &drive_var, ON_RETURN, HANDLERS, HANDLED, is_async, outer_gen,
     );
     let body: Vec<Statement<'a>> = vec![
       self.variable_statement(

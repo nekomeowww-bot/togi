@@ -402,6 +402,7 @@ pub fn lower_invariant_test(inv_text: &str, temp: &str, ctx: &InvariantCtx) -> O
     ctl_handle_effects: BTreeMap::new(),
     operation_arities: BTreeMap::new(),
     poly_callee_exprs: BTreeSet::new(),
+    poly_alias_init_exprs: BTreeSet::new(),
     jsx_used: false,
     jsxs_used: false,
     fragment_used: false,

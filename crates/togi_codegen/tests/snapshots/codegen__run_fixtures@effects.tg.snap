@@ -43,7 +43,7 @@ function runTransformed() {
   }))(_t0);
 }
 function* apply(action, value, $h) {
-  return _togi_poly = action(value, $h), _togi_poly != null && typeof _togi_poly.next === 'function' ? yield* _togi_poly : _togi_poly;
+  return _togi_poly = action(value, $h), _togi_poly != null && typeof _togi_poly[Symbol.asyncIterator] === 'function' ? yield { __togi_async_gen: _togi_poly } : _togi_poly != null && typeof _togi_poly.next === 'function' ? yield* _togi_poly : _togi_poly;
 }
 function shoutAll(names, $h) {
   return names.map((name) => {

@@ -175,8 +175,11 @@ impl<'a> Emitter<'a> {
       .is_some_and(|row| crate::emitter::row_has_var(&row))
   }
 
-  /// Whether `id` names an effect-polymorphic top-level function
-  /// (see `Emitter::poly_callee_exprs`): always a generator function.
+  /// Whether `id` denotes an effect-polymorphic function value
+  /// (see `Emitter::poly_callee_exprs`): a top-level/imported
+  /// function or method declared `with e`, or a local alias of one.
+  /// Such a value is always a generator function (or a forwarding
+  /// arrow returning one), never a plain function.
   pub fn callee_is_poly_named(&self, id: ExprId) -> bool {
     self.poly_callee_exprs.contains(&id.0)
   }
@@ -217,7 +220,14 @@ impl<'a> Emitter<'a> {
   /// `(_t = call, check ? yield* _t : _t)` in generator context, or
   /// `(_t = call, check ? _t.next().value : _t)` (awaited when
   /// async) outside it: a polymorphic callee returns either a plain
-  /// value or a generator, decided at runtime.
+  /// value or a generator, decided at runtime. Inside a generator
+  /// the check is three-way: an `AsyncGenerator` result (the row
+  /// instantiated with `Async + ctl` by a callback the caller
+  /// cannot see) cannot be `yield*`-delegated from a sync generator
+  /// (`TypeError: yield* … is not iterable`), so it is handed to
+  /// the enclosing async `ctl` trampoline as
+  /// `yield { __togi_async_gen: _t }` for it to drive with the same
+  /// handlers; a sync generator delegates with `yield*`.
   fn poly_call_expr(&mut self, span: Span, call: Expression<'a>, is_async: bool) -> Expression<'a> {
     self.poly_temp_used = true;
     let assign = Expression::new_assignment_expression(
@@ -228,7 +238,27 @@ impl<'a> Emitter<'a> {
       &self.builder,
     );
     let value = if self.in_gen {
-      self.yield_expr(span, true, self.ident_expr(span, &self.poly_temp.clone()))
+      let inner = Expression::new_conditional_expression(
+        span,
+        self.poly_result_check(span, false),
+        self.yield_expr(span, true, self.ident_expr(span, &self.poly_temp.clone())),
+        self.ident_expr(span, &self.poly_temp.clone()),
+        &self.builder,
+      );
+      Expression::new_conditional_expression(
+        span,
+        self.poly_result_check(span, true),
+        self.yield_expr(
+          span,
+          false,
+          self.make_object(span, vec![(
+            "__togi_async_gen".to_owned(),
+            self.ident_expr(span, &self.poly_temp.clone()),
+          )]),
+        ),
+        inner,
+        &self.builder,
+      )
     } else {
       let next_call = self.call_expr(
         span,
@@ -245,13 +275,17 @@ impl<'a> Emitter<'a> {
         self.member_expr(span, next_call, "value")
       }
     };
-    let conditional = Expression::new_conditional_expression(
-      span,
-      self.poly_result_check(span, is_async),
-      value,
-      self.ident_expr(span, &self.poly_temp.clone()),
-      &self.builder,
-    );
+    let conditional = if self.in_gen {
+      value
+    } else {
+      Expression::new_conditional_expression(
+        span,
+        self.poly_result_check(span, is_async),
+        value,
+        self.ident_expr(span, &self.poly_temp.clone()),
+        &self.builder,
+      )
+    };
     let mut expressions = ArenaVec::new_in(&self.builder);
     expressions.push(assign);
     expressions.push(conditional);
@@ -288,8 +322,17 @@ impl<'a> Emitter<'a> {
   ) -> Expression<'a> {
     if self.is_async_resume_call(&call) {
       Expression::new_await_expression(span, call, &self.builder)
-    } else if self.in_gen && (self.callee_is_gen(callee) || self.callee_is_poly_named(callee)) {
+    } else if self.in_gen && self.callee_is_gen(callee) {
       self.yield_expr(span, true, call)
+    } else if self.in_gen && self.callee_is_poly_named(callee) {
+      // A polymorphic named callee is always a generator, but a
+      // sync caller cannot `yield*` an async one: route through
+      // the runtime-checked delegation (marker yield for an
+      // `AsyncGenerator`, `yield*` for a sync generator).
+      let is_async = self
+        .callee_row(callee)
+        .is_some_and(|row| Self::row_is_async(&row));
+      self.poly_call_expr(span, call, is_async)
     } else if self.callee_is_poly(callee) {
       let is_async = self
         .callee_row(callee)
@@ -427,10 +470,84 @@ impl<'a> Emitter<'a> {
     id: ExprId,
     value: Expression<'a>,
   ) -> Expression<'a> {
-    if self.callee == Some(id) || self.evidence.is_none() || !self.expr_needs_evidence(id) {
+    if self.callee == Some(id) {
+      return value;
+    }
+    // A polymorphic function coerced to a concrete non-`ctl` type
+    // (an annotated binding, a JavaScript-facing slot) whose row
+    // shows neither `ctl` nor an open variable at this occurrence:
+    // the value must behave as the plain function its type says,
+    // so wrap it in a driver arrow that runs the generator to its
+    // return instead of leaking the `Generator` object. An
+    // unannotated alias initializer is excluded — its pruned row
+    // can look concrete while later uses instantiate it with
+    // `ctl`, where the alias must stay a generator.
+    if self.callee_is_poly_named(id)
+      && !self.poly_alias_init_exprs.contains(&id.0)
+      && let Some(row) = self.callee_row(id)
+      && !crate::emitter::row_has_var(&row)
+      && !self.row_has_ctl(&row)
+    {
+      return self.poly_drive_value_arrow(span, id, value, &row);
+    }
+    if self.evidence.is_none() || !self.expr_needs_evidence(id) {
       return value;
     }
     self.evidence_forwarding_arrow(span, id, value)
+  }
+
+  /// `(a, …) => value(a, …, $evidence).next().value` for a
+  /// polymorphic generator function used at a concrete
+  /// non-`ctl` type (see [`Self::evidence_bound_value`]): the
+  /// evidence is captured where one is in scope, or taken as a
+  /// trailing parameter where the row needs one and none is in
+  /// scope (a later effectful call supplies it), mirroring
+  /// evidence-bound closures. An `Async` row awaits the first
+  /// step and the arrow is `async`, like the call-site drive.
+  fn poly_drive_value_arrow(
+    &mut self,
+    span: Span,
+    id: ExprId,
+    value: Expression<'a>,
+    row: &togi_types::EffectRow,
+  ) -> Expression<'a> {
+    let Some(param_count) = self.expr_types.get(&id.0).and_then(|ty| match ty.data() {
+      togi_types::TypeData::Function { params, .. } => Some(params.len()),
+      _ => None,
+    }) else {
+      return value;
+    };
+    let needs_evidence = row_needs_evidence(row);
+    let captured = self.evidence.clone();
+    let trailing = (needs_evidence && captured.is_none()).then(|| self.evidence_name_after(None));
+    let mut names: Vec<String> = (0 .. param_count).map(|_| self.fresh_temp()).collect();
+    if let Some(evidence) = &trailing {
+      names.push(evidence.clone());
+    }
+    let formal = self.formal_params(&names, &[], span);
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    for name in &names[.. param_count] {
+      arguments.push(Argument::from(self.ident_expr(span, name)));
+    }
+    if needs_evidence {
+      let evidence = match (&captured, &trailing) {
+        (Some(evidence), _) | (None, Some(evidence)) => self.ident_expr(span, evidence),
+        (None, None) => self.undefined_expr(span),
+      };
+      arguments.push(Argument::from(evidence));
+    }
+    let call = Expression::new_call_expression(span, value, None, arguments, false, &self.builder);
+    let is_async = Self::row_is_async(row);
+    let driven = self.drive_gen_call(span, call, is_async);
+    Expression::new_arrow_function_expression(
+      span,
+      is_async,
+      None,
+      formal,
+      None,
+      ArrowFunctionBody::from(driven),
+      &self.builder,
+    )
   }
 
   /// `(a, …) => value(a, …, $evidence)` for the function type of

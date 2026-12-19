@@ -261,6 +261,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     ctl_used_gen: false,
     ctl_used_async_gen: false,
     poly_callee_exprs: BTreeSet::new(),
+    poly_alias_init_exprs: BTreeSet::new(),
     poly_temp,
     poly_temp_used: false,
   };
@@ -268,39 +269,111 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
   // Effect-polymorphic top-level functions (`with e`): emitted as
   // generators, so references to them in any body are marked as
   // polymorphic callees (their instantiated call-site types hide
-  // the variable).
+  // the variable). Plain names carry no `ResolvedExpr`, so the mark
+  // is a scope-aware walk of the body ([`mark_poly_exprs`]): a name
+  // counts only when it is not bound by any enclosing local scope
+  // (parameter, `let`, pattern, local `fn`, closure) and it names a
+  // polymorphic declaration of this module or of the module an
+  // import traces to. A local binding initialized from a
+  // polymorphic reference (an alias, `let myMap = mapEff`) is marked
+  // polymorphic in turn; a binding with a concrete annotation
+  // (which coerces the value at its definition) is not.
   let mut poly_names: BTreeSet<String> = BTreeSet::new();
-  let mut poly_js_names: BTreeSet<String> = BTreeSet::new();
   for item in &tree.tree.items {
-    if let Item::Function(fn_item) = item {
+    if let Item::Function(fn_item) = item
+      && !fn_item.is_method()
+    {
       let row = togi_types::fn_effect_row(db, package, file, fn_item.id);
       if row_has_var(&row) {
         poly_names.insert(fn_item.name.clone());
-        poly_js_names.insert(fn_item.js_name());
+      }
+    }
+  }
+  let mut namespace_modules: BTreeMap<String, SourceFile> = BTreeMap::new();
+  for item in &tree.tree.items {
+    let Item::Import(import_item) = item else {
+      continue;
+    };
+    let Some(source) = import_item.source.as_deref() else {
+      continue;
+    };
+    let Some(target) = togi_types::signatures::target_module(db, package, file.path(db), source)
+    else {
+      continue;
+    };
+    for binding in &import_item.bindings {
+      if binding.kind == togi_hir::ImportBindingKind::Namespace {
+        namespace_modules.insert(binding.local.clone(), target);
+        continue;
+      }
+      let mut visited = BTreeSet::new();
+      let Some((origin_file, origin_name)) =
+        togi_types::signatures::export_origin(db, package, target, &binding.imported, &mut visited)
+      else {
+        continue;
+      };
+      let origin_tree = togi_hir::module_item_tree(db, origin_file);
+      for origin_item in &origin_tree.items {
+        if let Item::Function(origin_fn) = origin_item
+          && !origin_fn.is_method()
+          && origin_fn.name == origin_name
+          && row_has_var(&togi_types::fn_effect_row(
+            db,
+            package,
+            origin_file,
+            origin_fn.id,
+          ))
+        {
+          poly_names.insert(binding.local.clone());
+        }
+      }
+    }
+  }
+  // Top-level unannotated aliases (`let myMap = mapEff` as a
+  // top-level statement) live in their own bodies, invisible to
+  // the per-body walk below: fold them into the module-level set
+  // (in source order, so chains resolve and a later non-polymorphic
+  // rebinding wins, mirroring the final module scope).
+  for item in &tree.tree.items {
+    let Item::TopLevel(top_level) = item else {
+      continue;
+    };
+    let top_body = togi_hir::function_body(db, file, top_level.id);
+    for statement in &top_body.statements {
+      let togi_hir::Statement::Let {
+        pattern,
+        init,
+        ty: None,
+        ..
+      } = statement
+      else {
+        continue;
+      };
+      let Some(name) = (match top_body.patterns.get(pattern.index()) {
+        Some(togi_hir::Pattern::Bind { name, .. } | togi_hir::Pattern::Identifier { name, .. }) =>
+          Some(name.clone()),
+        _ => None,
+      }) else {
+        continue;
+      };
+      let denotes_poly = match top_body.exprs.get(init.index()) {
+        Some(togi_hir::Expr::Name(value)) => poly_names.contains(value),
+        Some(togi_hir::Expr::Path(segments)) =>
+          segments.len() == 1 && poly_names.contains(&segments[0]),
+        _ => false,
+      };
+      if denotes_poly {
+        poly_names.insert(name);
+      } else {
+        poly_names.remove(&name);
       }
     }
   }
   let mark_poly_callees = |emitter: &mut Emitter<'_>, body: &togi_hir::Body| {
-    emitter.poly_callee_exprs = BTreeSet::new();
-    for (index, expr) in body.exprs.iter().enumerate() {
-      let named = match expr {
-        togi_hir::Expr::Name(name) => poly_names.contains(name),
-        togi_hir::Expr::Path(segments) => segments.len() == 1 && poly_names.contains(&segments[0]),
-        _ => false,
-      };
-      if named {
-        emitter
-          .poly_callee_exprs
-          .insert(u32::try_from(index).unwrap_or(u32::MAX));
-      }
-    }
-    for (index, resolved) in &emitter.expr_resolved {
-      if let togi_hir::ResolvedExpr::Method(target) = resolved
-        && poly_js_names.contains(&target.js_name)
-      {
-        emitter.poly_callee_exprs.insert(*index);
-      }
-    }
+    let (callees, alias_inits) =
+      mark_poly_exprs(db, package, emitter, body, &poly_names, &namespace_modules);
+    emitter.poly_callee_exprs = callees;
+    emitter.poly_alias_init_exprs = alias_inits;
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
@@ -474,6 +547,496 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     }
   }
   output
+}
+
+/// Whether the method `target` resolves to declares an open effect
+/// row (`with e`) in its origin module: such a method always emits
+/// as a generator, whatever the call-site instantiation.
+fn method_is_poly(db: &dyn Db, package: Package, target: &togi_hir::MethodTarget) -> bool {
+  let Some(origin) = togi_db::package_file(db, package, target.module.clone()) else {
+    return false;
+  };
+  row_has_var(&togi_types::fn_effect_row(
+    db,
+    package,
+    origin,
+    togi_hir::ItemId(target.item),
+  ))
+}
+
+/// The scope-aware walk marking effect-polymorphic references in one
+/// body: unshadowed names of polymorphic top-level/imported
+/// functions, namespace members (`ns.mapEff(…)`) of polymorphic
+/// exports, polymorphic methods (via their `ResolvedExpr::Method`
+/// classification and origin row), and local aliases of any of
+/// those. A name bound in any enclosing local scope (parameter,
+/// `let`, pattern binding, closure parameter, local `fn`) never
+/// counts as the top-level function it spells.
+#[allow(
+  clippy::too_many_lines,
+  reason = "one walk arm per expression/statement form, like the other analysis walks"
+)]
+fn mark_poly_exprs(
+  db: &dyn Db,
+  package: Package,
+  emitter: &Emitter<'_>,
+  body: &togi_hir::Body,
+  module_poly: &BTreeSet<String>,
+  namespaces: &BTreeMap<String, SourceFile>,
+) -> (BTreeSet<u32>, BTreeSet<u32>) {
+  struct Walk<'b> {
+    db: &'b dyn Db,
+    package: Package,
+    emitter: &'b Emitter<'b>,
+    body: &'b togi_hir::Body,
+    module_poly: &'b BTreeSet<String>,
+    namespaces: &'b BTreeMap<String, SourceFile>,
+    classified: BTreeMap<togi_hir::PatternId, togi_hir::ResolvedPattern>,
+    marked: BTreeSet<u32>,
+    alias_inits: BTreeSet<u32>,
+    scopes: Vec<BTreeMap<String, bool>>,
+  }
+
+  impl Walk<'_> {
+    fn lookup(&self, name: &str) -> bool {
+      self
+        .scopes
+        .iter()
+        .rev()
+        .find_map(|scope| scope.get(name).copied())
+        .unwrap_or_else(|| self.module_poly.contains(name))
+    }
+
+    fn locally_bound(&self, name: &str) -> bool {
+      self
+        .scopes
+        .iter()
+        .rev()
+        .any(|scope| scope.contains_key(name))
+    }
+
+    fn bind(&mut self, name: &str, poly: bool) {
+      if let Some(scope) = self.scopes.last_mut() {
+        scope.insert(name.to_owned(), poly);
+      }
+    }
+
+    fn pattern_names(&self, pattern: togi_hir::PatternId) -> Vec<String> {
+      let mut binds = Vec::new();
+      crate::patterns::pattern_binds(self.body, pattern, &self.classified, &mut binds, 0);
+      binds.into_iter().map(|(name, _)| name).collect()
+    }
+
+    fn bind_pattern(&mut self, pattern: togi_hir::PatternId, poly: bool) {
+      for name in self.pattern_names(pattern) {
+        self.bind(&name, poly);
+      }
+    }
+
+    fn bind_params(&mut self, params: &[togi_hir::Param]) {
+      for param in params {
+        self.bind(&param.name, false);
+        if let Some(pattern) = param.pattern {
+          self.bind_pattern(pattern, false);
+        }
+      }
+    }
+
+    /// Whether the closure with ID `id` declares an open row (a
+    /// local `fn … with e`).
+    fn closure_is_poly(&self, id: togi_hir::ExprId) -> bool {
+      self
+        .emitter
+        .expr_types
+        .get(&id.0)
+        .and_then(togi_types::Type::effect_row)
+        .is_some_and(|row| row_has_var(&row))
+    }
+
+    /// Whether `object.name` names a polymorphic export of the
+    /// namespace module `object`'s name imports.
+    fn namespace_member_is_poly(&self, object: togi_hir::ExprId, name: &str) -> bool {
+      let Some(togi_hir::Expr::Name(ns)) = self.body.exprs.get(object.index()) else {
+        return false;
+      };
+      if self.locally_bound(ns) {
+        return false;
+      }
+      let Some(module) = self.namespaces.get(ns) else {
+        return false;
+      };
+      let mut visited = BTreeSet::new();
+      let Some((origin_file, origin_name)) =
+        togi_types::signatures::export_origin(self.db, self.package, *module, name, &mut visited)
+      else {
+        return false;
+      };
+      let origin_tree = togi_hir::module_item_tree(self.db, origin_file);
+      origin_tree.items.iter().any(|item| {
+        matches!(item, Item::Function(origin_fn)
+        if !origin_fn.is_method()
+          && origin_fn.name == origin_name
+          && row_has_var(&togi_types::fn_effect_row(
+            self.db,
+            self.package,
+            origin_file,
+            origin_fn.id,
+          )))
+      })
+    }
+
+    /// Whether the expression `id` denotes an always-generator
+    /// polymorphic function value (a named/imported function, a
+    /// namespace member, a polymorphic method, or an alias of one):
+    /// the initializer shape that makes `let alias = …` polymorphic.
+    fn denotes_poly(&self, id: togi_hir::ExprId) -> bool {
+      match self.body.exprs.get(id.index()) {
+        Some(togi_hir::Expr::Name(name)) => self.lookup(name),
+        Some(togi_hir::Expr::Path(segments)) => segments.len() == 1 && self.lookup(&segments[0]),
+        Some(togi_hir::Expr::Member { object, name }) =>
+          self.namespace_member_is_poly(*object, name),
+        _ => matches!(
+          self.emitter.expr_resolved.get(&id.0),
+          Some(togi_hir::ResolvedExpr::Method(target)) if method_is_poly(self.db, self.package, target)
+        ),
+      }
+    }
+
+    fn mark(&mut self, id: togi_hir::ExprId) {
+      self
+        .marked
+        .insert(u32::try_from(id.index()).unwrap_or(u32::MAX));
+    }
+
+    fn prebind_local_fns(&mut self, statements: &[togi_hir::Statement]) {
+      for statement in statements {
+        if let togi_hir::Statement::LocalFn { name, definition } = statement {
+          let poly = self.closure_is_poly(*definition);
+          self.bind(name, poly);
+        }
+      }
+    }
+
+    fn walk_block(
+      &mut self,
+      statements: &[togi_hir::Statement],
+      tail: Option<togi_hir::ExprId>,
+      depth: usize,
+    ) {
+      self.scopes.push(BTreeMap::new());
+      self.prebind_local_fns(statements);
+      for statement in statements {
+        self.walk_statement(statement, depth);
+      }
+      if let Some(tail) = tail {
+        self.walk_expr(tail, depth);
+      }
+      self.scopes.pop();
+    }
+
+    fn walk_statement(&mut self, statement: &togi_hir::Statement, depth: usize) {
+      if depth > 512 {
+        return;
+      }
+      match statement.clone() {
+        togi_hir::Statement::Let {
+          pattern,
+          init,
+          ty,
+          else_block,
+        } => {
+          self.walk_expr(init, depth + 1);
+          if let Some(else_block) = else_block {
+            self.walk_expr(else_block, depth + 1);
+          }
+          // An unannotated initializer that denotes a polymorphic
+          // function makes its single bound name a polymorphic
+          // alias; an annotated binding coerces the value to the
+          // written (concrete) type instead.
+          let poly = ty.is_none() && self.denotes_poly(init);
+          if poly {
+            self
+              .alias_inits
+              .insert(u32::try_from(init.index()).unwrap_or(u32::MAX));
+          }
+          let names = self.pattern_names(pattern);
+          let single = names.len() == 1;
+          for name in names {
+            self.bind(&name, poly && single);
+          }
+        },
+        togi_hir::Statement::Assign { target, value, .. } => {
+          self.walk_expr(target, depth + 1);
+          self.walk_expr(value, depth + 1);
+          if let Some(togi_hir::Expr::Name(name)) = self.body.exprs.get(target.index()).cloned() {
+            let poly = self.denotes_poly(value);
+            if let Some(scope) = self
+              .scopes
+              .iter_mut()
+              .rev()
+              .find(|scope| scope.contains_key(&name))
+              && let Some(slot) = scope.get_mut(&name)
+            {
+              *slot = poly;
+            }
+          }
+        },
+        togi_hir::Statement::Expr(id) | togi_hir::Statement::Return(Some(id)) => {
+          self.walk_expr(id, depth + 1);
+        },
+        togi_hir::Statement::Return(None)
+        | togi_hir::Statement::Break
+        | togi_hir::Statement::Continue
+        | togi_hir::Statement::Unsupported { .. } => {},
+        togi_hir::Statement::LocalFn { definition, .. } => {
+          self.walk_expr(definition, depth + 1);
+        },
+        togi_hir::Statement::For {
+          pattern,
+          iterable,
+          body: loop_body,
+        } => {
+          match iterable {
+            togi_hir::ForIterable::Expr(id) => self.walk_expr(id, depth + 1),
+            togi_hir::ForIterable::Range { start, end, .. } => {
+              self.walk_expr(start, depth + 1);
+              self.walk_expr(end, depth + 1);
+            },
+          }
+          self.scopes.push(BTreeMap::new());
+          self.bind_pattern(pattern, false);
+          self.walk_expr(loop_body, depth + 1);
+          self.scopes.pop();
+        },
+        togi_hir::Statement::While {
+          condition,
+          body: loop_body,
+        } => match condition {
+          togi_hir::IfCondition::Expr(id) => {
+            self.walk_expr(id, depth + 1);
+            self.walk_expr(loop_body, depth + 1);
+          },
+          togi_hir::IfCondition::Let { pattern, value } => {
+            self.walk_expr(value, depth + 1);
+            self.scopes.push(BTreeMap::new());
+            self.bind_pattern(pattern, false);
+            self.walk_expr(loop_body, depth + 1);
+            self.scopes.pop();
+          },
+        },
+      }
+    }
+
+    fn walk_expr(&mut self, id: togi_hir::ExprId, depth: usize) {
+      if depth > 512 {
+        return;
+      }
+      let Some(expr) = self.body.exprs.get(id.index()).cloned() else {
+        return;
+      };
+      match expr {
+        togi_hir::Expr::Name(name) =>
+          if self.lookup(&name) {
+            self.mark(id);
+          },
+        togi_hir::Expr::Path(segments) =>
+          if segments.len() == 1 && self.lookup(&segments[0]) {
+            self.mark(id);
+          },
+        togi_hir::Expr::Member { object, name } => {
+          if self.namespace_member_is_poly(object, &name) {
+            self.mark(id);
+          }
+          self.walk_expr(object, depth + 1);
+        },
+        togi_hir::Expr::Binary { left, right, .. } | togi_hir::Expr::Pipe { left, right } => {
+          self.walk_expr(left, depth + 1);
+          self.walk_expr(right, depth + 1);
+        },
+        togi_hir::Expr::Unary { arg, .. }
+        | togi_hir::Expr::Try(arg)
+        | togi_hir::Expr::Propagate(arg)
+        | togi_hir::Expr::Await(arg)
+        | togi_hir::Expr::Spread(arg)
+        | togi_hir::Expr::Unsafe(arg) => self.walk_expr(arg, depth + 1),
+        togi_hir::Expr::Return(value) =>
+          if let Some(value) = value {
+            self.walk_expr(value, depth + 1);
+          },
+        togi_hir::Expr::Array(elements) | togi_hir::Expr::Tuple(elements) => {
+          for element in elements {
+            self.walk_expr(element, depth + 1);
+          }
+        },
+        togi_hir::Expr::Record { fields } =>
+          for field in fields {
+            self.walk_expr(field.value(), depth + 1);
+          },
+        togi_hir::Expr::Template { exprs, .. } =>
+          for expr in exprs {
+            self.walk_expr(expr, depth + 1);
+          },
+        togi_hir::Expr::If {
+          condition,
+          then_branch,
+          else_branch,
+        } => {
+          let extra = match condition {
+            togi_hir::IfCondition::Expr(condition) => {
+              self.walk_expr(condition, depth + 1);
+              None
+            },
+            togi_hir::IfCondition::Let { pattern, value } => {
+              self.walk_expr(value, depth + 1);
+              Some(pattern)
+            },
+          };
+          let pushed = extra.is_some();
+          if pushed {
+            self.scopes.push(BTreeMap::new());
+          }
+          if let Some(pattern) = extra {
+            self.bind_pattern(pattern, false);
+          }
+          self.walk_expr(then_branch, depth + 1);
+          if let Some(else_branch) = else_branch {
+            self.walk_expr(else_branch, depth + 1);
+          }
+          if pushed {
+            self.scopes.pop();
+          }
+        },
+        togi_hir::Expr::Range { start, end, .. } => {
+          self.walk_expr(start, depth + 1);
+          self.walk_expr(end, depth + 1);
+        },
+        togi_hir::Expr::New { callee, args } => {
+          self.walk_expr(callee, depth + 1);
+          for arg in args {
+            self.walk_expr(arg, depth + 1);
+          }
+        },
+        togi_hir::Expr::Index { object, index } => {
+          self.walk_expr(object, depth + 1);
+          self.walk_expr(index, depth + 1);
+        },
+        togi_hir::Expr::Match { subject, arms } => {
+          self.walk_expr(subject, depth + 1);
+          for arm in arms {
+            self.scopes.push(BTreeMap::new());
+            self.bind_pattern(arm.pattern, false);
+            if let Some(guard) = arm.guard {
+              self.walk_expr(guard, depth + 1);
+            }
+            self.walk_expr(arm.body, depth + 1);
+            self.scopes.pop();
+          }
+        },
+        togi_hir::Expr::Call { callee, args, .. } => {
+          self.walk_expr(callee, depth + 1);
+          for arg in args {
+            let value = match arg {
+              togi_hir::CallArg::Positional(value)
+              | togi_hir::CallArg::Spread(value)
+              | togi_hir::CallArg::Named { value, .. } => value,
+            };
+            self.walk_expr(value, depth + 1);
+          }
+        },
+        togi_hir::Expr::Closure { params, body, .. } => {
+          self.scopes.push(BTreeMap::new());
+          self.bind_params(&params);
+          self.walk_expr(body, depth + 1);
+          self.scopes.pop();
+        },
+        togi_hir::Expr::Handle { expr, clauses } => {
+          self.walk_expr(expr, depth + 1);
+          for clause in clauses {
+            let (params, clause_body) = match clause {
+              togi_hir::HandlerClause::Operation { params, body, .. }
+              | togi_hir::HandlerClause::Return { params, body } => (params, body),
+            };
+            self.scopes.push(BTreeMap::new());
+            self.bind_params(&params);
+            self.walk_expr(clause_body, depth + 1);
+            self.scopes.pop();
+          }
+        },
+        togi_hir::Expr::Jsx {
+          tag,
+          attributes,
+          children,
+        } => {
+          if let togi_hir::JsxTag::Component(component) = tag {
+            self.walk_expr(component, depth + 1);
+          }
+          for attribute in attributes {
+            self.walk_expr(attribute.value(), depth + 1);
+          }
+          for child in children {
+            self.walk_expr(child, depth + 1);
+          }
+        },
+        togi_hir::Expr::Block { statements, tail } => {
+          self.walk_block(&statements, tail, depth + 1);
+        },
+        togi_hir::Expr::StringLiteral(_)
+        | togi_hir::Expr::NumberLiteral(_)
+        | togi_hir::Expr::BooleanLiteral(_)
+        | togi_hir::Expr::Break
+        | togi_hir::Expr::Continue
+        | togi_hir::Expr::Unsupported { .. } => {},
+      }
+    }
+  }
+
+  let mut walk = Walk {
+    db,
+    package,
+    emitter,
+    body,
+    module_poly,
+    namespaces,
+    classified: emitter
+      .pattern_resolved
+      .iter()
+      .map(|(index, resolved)| (togi_hir::PatternId(*index), resolved.clone()))
+      .collect(),
+    marked: BTreeSet::new(),
+    alias_inits: BTreeSet::new(),
+    scopes: vec![BTreeMap::new()],
+  };
+  walk.bind_params(&body.params.clone());
+  walk.prebind_local_fns(&body.statements.clone());
+  for statement in body.statements.clone() {
+    walk.walk_statement(&statement, 0);
+  }
+  if let Some(tail) = body.tail {
+    walk.walk_expr(tail, 0);
+  }
+  for clause in &body.requires {
+    walk.walk_expr(clause.expr, 0);
+  }
+  walk.scopes.push(BTreeMap::new());
+  walk.bind("result", false);
+  for clause in &body.ensures {
+    walk.walk_expr(clause.expr, 0);
+  }
+  walk.scopes.pop();
+  walk.scopes.push(BTreeMap::new());
+  walk.bind("self", false);
+  for refinement in &body.refinements {
+    walk.walk_expr(refinement.expr, 0);
+  }
+  walk.scopes.pop();
+  for (index, resolved) in &emitter.expr_resolved {
+    if let togi_hir::ResolvedExpr::Method(target) = resolved
+      && method_is_poly(db, package, target)
+    {
+      walk.marked.insert(*index);
+    }
+  }
+  (walk.marked, walk.alias_inits)
 }
 
 /// Crate name.
