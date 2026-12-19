@@ -17,6 +17,7 @@ use togi_types::Type;
 
 use super::{
   Builder,
+  await_::call_arg_value,
   packages::is_concrete,
   paths::{escape_template, is_ident, key_text, quote_string},
 };
@@ -230,6 +231,37 @@ impl Builder<'_> {
     if let Some(ResolvedExpr::Constructor(target)) = self.ctx.resolved.get(&id) {
       let target = target.clone();
       return self.emit_constructor_call(&target, args);
+    }
+    // The built-in `Ref::new(v)` path records no resolution (a
+    // user-defined `Ref::new` method does): emit an object literal
+    // implementing the shadow `Ref<T>` methods around the emitted
+    // argument, so chained uses like `Ref::new(0).set(1)` emit
+    // strictly (and wrong-typed `set` arguments report) instead of
+    // failing the enclosing expression.
+    let is_builtin_ref_new = matches!(
+      self.ctx.body.exprs.get(callee.index()),
+      Some(Expr::Path(segments)) if segments.len() == 2 && segments[0] == "Ref" && segments[1] == "new"
+    ) && !self.ctx.resolved.contains_key(&callee);
+    if is_builtin_ref_new {
+      let inner_text = self
+        .ctx
+        .expr_type(id)
+        .and_then(|ty| ty.ref_inner())
+        .filter(is_concrete)
+        .map_or_else(
+          || "any".to_owned(),
+          |inner| self.checker.ts_type(&inner, &[], true),
+        );
+      self.text.push_str("({ get: () => ");
+      match args.first() {
+        Some(arg) => self.emit_arg(call_arg_value(arg)),
+        None => self.text.push_str("(undefined as any)"),
+      }
+      let _ = write!(
+        self.text,
+        ", set: (value: {inner_text}) => undefined, update: (f: (value: {inner_text}) => {inner_text}) => undefined }})"
+      );
+      return true;
     }
     if self
       .ctx

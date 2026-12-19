@@ -14,6 +14,9 @@ pub(super) fn is_concrete_depth(ty: &Type, depth: usize) -> bool {
   }
   match ty.data() {
     TypeData::Unknown | TypeData::Extern | TypeData::Var(_) | TypeData::Param { .. } => false,
+    TypeData::Nominal { decl, args, .. } if decl.module == "core" && decl.name == "Ref" => args
+      .first()
+      .is_some_and(|a| is_concrete_depth(a, depth + 1)),
     TypeData::Nominal { decl, args, .. } =>
       !(decl.module == "core" && decl.name == "Jsx")
         && args.iter().all(|a| is_concrete_depth(a, depth + 1)),

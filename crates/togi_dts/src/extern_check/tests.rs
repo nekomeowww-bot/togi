@@ -547,6 +547,158 @@ fn nullable_value_inside_if_is_narrowed() {
   );
 }
 
+/// Runs the shadow check with a sibling `external.d.ts` declaring
+/// Hono-like route registration and a Node `EventEmitter`-like
+/// `on`, so `core::Ref<T>` uses inside those callbacks are checked
+/// against the real extern signatures.
+fn check_ref_extern(source: &str) -> Vec<togi_db::Diagnostic> {
+  static COUNTER: AtomicU32 = AtomicU32::new(0);
+  let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+  let root = std::env::temp_dir().join(format!(
+    "togi-dts-extern-ref-test-{}-{unique}",
+    std::process::id()
+  ));
+  let _ = std::fs::remove_dir_all(&root);
+  std::fs::create_dir_all(&root).expect("create temp project root");
+  std::fs::write(
+    root.join("external.d.ts"),
+    "export declare const app: {\n\
+       get(path: string, handler: (c: { json(value: unknown): void }) => void): void;\n\
+       post(path: string, handler: (c: { json(value: unknown): void }) => void): void;\n\
+     };\n\
+     export declare const ee: {\n\
+       on(event: string, handler: (s: string) => void): void;\n\
+     };\n",
+  )
+  .expect("write external types");
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tg".to_owned(), source.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, String::new(), vec![file]);
+  let diagnostics = check_module_externs(&db, package, file, &root);
+  let _ = std::fs::remove_dir_all(&root);
+  diagnostics
+}
+
+#[test]
+fn ref_inside_hono_route_callback_passes() {
+  // Module-level cells used inside Hono-like route callbacks:
+  // `tasks.get()` must not be TS18046 (`unknown`) and
+  // `set`/`update` must type-check (P0-2).
+  let diagnostics = check_ref_extern(
+    "import { app } from './external.js'\n\
+     let tasks = Ref::new(['a'])\n\
+     let nextId = Ref::new(0)\n\
+     export fn routes() {\n\
+     \x20 app.get('/tasks', (c) => { c.json({ items: tasks.get() }) })\n\
+     \x20 app.post('/tasks', (c) => {\n\
+     \x20\x20 nextId.set(nextId.get() + 1)\n\
+     \x20\x20 tasks.update(xs => xs)\n\
+     \x20 })\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "Ref<T> in Hono-like callbacks must pass, got {diagnostics:?}"
+  );
+
+  // The same cells declared locally in the enclosing function.
+  let diagnostics = check_ref_extern(
+    "import { app } from './external.js'\n\
+     export fn routes() {\n\
+     \x20 let tasks = Ref::new(['a'])\n\
+     \x20 let nextId = Ref::new(0)\n\
+     \x20 app.get('/tasks', (c) => { c.json({ items: tasks.get() }) })\n\
+     \x20 app.post('/tasks', (c) => {\n\
+     \x20\x20 nextId.set(nextId.get() + 1)\n\
+     \x20\x20 tasks.update(xs => xs)\n\
+     \x20 })\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "local Ref<T> in Hono-like callbacks must pass, got {diagnostics:?}"
+  );
+
+  // A cell declared inside the callback's own shadow block, and a
+  // chained `Ref::new(...).get()`, also type cleanly.
+  let diagnostics = check_ref_extern(
+    "import { app } from './external.js'\n\
+     export fn routes() {\n\
+     \x20 app.get('/tasks', (c) => {\n\
+     \x20\x20 let tasks = Ref::new(['a'])\n\
+     \x20\x20 c.json({ items: tasks.get() })\n\
+     \x20 })\n\
+     \x20 app.get('/chained', (c) => { c.json({ items: Ref::new(['a']).get() }) })\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "Ref<T> declared in the callback must pass, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn ref_inside_event_emitter_callback_passes() {
+  // `seen.update(...)` inside an EventEmitter-like `on` callback
+  // must not degrade `seen` to `unknown` (P0-2).
+  let diagnostics = check_ref_extern(
+    "import { ee } from './external.js'\n\
+     let seen = Ref::new(['x'])\n\
+     export fn listen() {\n\
+     \x20 ee.on('msg', (s) => { seen.update(xs => xs) })\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "Ref<T> in EventEmitter-like callback must pass, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn ref_wrong_type_inside_extern_callback_reports() {
+  // `nextId` is a `Ref<Int>`: setting a string inside the callback
+  // must report TS2345/TS2322 against the shadow `set(value: number)`.
+  let source = "import { app } from './external.js'\n\
+                let nextId = Ref::new(0)\n\
+                export fn routes() {\n\
+                \x20 app.post('/tasks', (c) => { nextId.set('wrong') })\n\
+                }\n";
+  let diagnostics = check_ref_extern(source);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  let diagnostic = &diagnostics[0];
+  assert_eq!(diagnostic.code(), EXTERN_TYPE_ERROR_CODE);
+  assert!(
+    diagnostic.message().contains("TS2345") || diagnostic.message().contains("TS2322"),
+    "expected TS2345/TS2322, got {}",
+    diagnostic.message()
+  );
+  assert_eq!(
+    u32::from(diagnostic.range().expect("range").start()),
+    offset_of(source, "'wrong'"),
+    "diagnostic must point at the wrong-typed argument: {diagnostic:?}"
+  );
+
+  // The chained form `Ref::new(0).set('wrong')` reports the same.
+  let source = "import { ee } from './external.js'\n\
+                export fn listen() {\n\
+                \x20 ee.on('msg', (s) => { Ref::new(0).set('wrong') })\n\
+                }\n";
+  let diagnostics = check_ref_extern(source);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  let diagnostic = &diagnostics[0];
+  assert_eq!(diagnostic.code(), EXTERN_TYPE_ERROR_CODE);
+  assert!(
+    diagnostic.message().contains("TS2345") || diagnostic.message().contains("TS2322"),
+    "expected TS2345/TS2322, got {}",
+    diagnostic.message()
+  );
+  assert_eq!(
+    u32::from(diagnostic.range().expect("range").start()),
+    offset_of(source, "'wrong'"),
+    "diagnostic must point at the wrong-typed argument: {diagnostic:?}"
+  );
+}
+
 #[test]
 fn set_timeout_callback_body_is_checked() {
   let diagnostics = check("setTimeout(() => console.log(1), 100)\n");
