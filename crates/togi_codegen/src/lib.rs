@@ -4,7 +4,8 @@
 //! the module has any diagnostic (syntax errors included), so an
 //! `Unsupported` HIR node can never reach output: unsupported constructs are
 //! errors, not wrong code. Output contains no helper functions (ADR-0014)
-//! and no host paths (ADR-0033): the source map names the package-relative
+//! except the shared `ctl` trampoline helper(s), emitted once per module
+//! that uses `ctl` handles, and no host paths (ADR-0033): the source map names the package-relative
 //! `.tg` path from the `SourceFile` input. All CST spans come from the HIR
 //! source maps, never from the position-free HIR itself.
 //!
@@ -88,7 +89,7 @@ mod tco;
 mod tsconfig;
 
 use derive::{decode::decode_expr, derived::derived_functions};
-use emitter::{Emitter, none_name_prefix, row_has_ctl_effect, row_needs_evidence};
+use emitter::{Emitter, ctl_name_prefix, none_name_prefix, row_has_ctl_effect, row_needs_evidence};
 use expr::jsx::jsx_helper_name;
 use items::print_program;
 use scope::{collect_used_names, collect_user_names, final_module_scope, seed_module_scope};
@@ -193,6 +194,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
   let all_user_names = collect_user_names(db, file, &tree.tree);
   let final_module_scope = final_module_scope(db, package, file, &tree.tree, &all_user_names);
   let none_prefix = none_name_prefix(&all_user_names);
+  let ctl_prefix = ctl_name_prefix(&all_user_names);
   let mut emitter = Emitter {
     builder,
     temp_counter: 0,
@@ -243,6 +245,11 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     eq_shapes: BTreeMap::new(),
     none_prefix,
     none_levels: RefCell::new(BTreeSet::new()),
+    ctl_prefix,
+    ctl_used_sync: false,
+    ctl_used_async: false,
+    ctl_used_gen: false,
+    ctl_used_async_gen: false,
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
@@ -387,6 +394,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
   for level in &none_levels {
     program.push(emitter.none_const_statement(top_span, *level));
   }
+  program.extend(emitter.ctl_helper_statements(top_span));
   program.extend(statements);
   let mut output = print_program(
     &emitter.builder,

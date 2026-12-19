@@ -213,6 +213,15 @@ pub struct Emitter<'a> {
   /// `const` per level after the imports. Interior mutability
   /// because the `&self` expression helpers register levels.
   pub none_levels: RefCell<BTreeSet<usize>>,
+  /// Prefix for the module-level `ctl` trampoline helpers
+  /// (`_togi_ctl_handle`, …), chosen to avoid every user-written name.
+  pub ctl_prefix: String,
+  /// Which `ctl` trampoline helpers this module actually used, so
+  /// only those are emitted (zero overhead without `ctl` handles).
+  pub ctl_used_sync: bool,
+  pub ctl_used_async: bool,
+  pub ctl_used_gen: bool,
+  pub ctl_used_async_gen: bool,
 }
 
 pub const fn binary_operator(op: BinaryOp) -> BinaryOperator {
@@ -497,6 +506,18 @@ impl<'a> Emitter<'a> {
     self.none_levels.borrow().clone()
   }
 
+  /// The module-level `ctl` trampoline helper name for this
+  /// (async × generator) flavour.
+  pub fn ctl_helper_name(&self, is_async: bool, outer_gen: bool) -> String {
+    let suffix = match (is_async, outer_gen) {
+      (false, false) => "handle",
+      (true, false) => "handle_async",
+      (false, true) => "handle_gen",
+      (true, true) => "handle_async_gen",
+    };
+    format!("{}{suffix}", self.ctl_prefix)
+  }
+
   /// `const _togi_none_<level> = Symbol.for('togi.none:<level>');`
   /// as a real statement, emitted after the imports.
   pub fn none_const_statement(&self, span: Span, level: usize) -> Statement<'a> {
@@ -531,6 +552,23 @@ impl<'a> Emitter<'a> {
         &self.builder,
       )
     }
+  }
+}
+
+/// The `ctl` helper prefix (`_togi_ctl_`, or with `$`s inserted
+/// when the user wrote a colliding name), avoiding every name the
+/// user wrote in the module.
+pub fn ctl_name_prefix(all_user_names: &BTreeSet<String>) -> String {
+  let mut attempt = 0_u32;
+  loop {
+    let candidate = format!("_togi_ctl{}_", "$".repeat(attempt as usize));
+    if !all_user_names
+      .iter()
+      .any(|name| name.starts_with(&candidate))
+    {
+      return candidate;
+    }
+    attempt += 1;
   }
 }
 

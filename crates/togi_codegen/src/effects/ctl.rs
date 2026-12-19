@@ -368,13 +368,13 @@ impl<'a> Emitter<'a> {
 
   /// A `handle` with `ctl` clauses lowered for `target` (ADR-0016):
   /// the handled expression runs inside a local generator function,
-  /// and a local trampoline in the enclosing block drives it.
-  /// `resume(val)` re-enters the trampoline (the `$drive` arrow) and
-  /// returns the final result; a clause that returns without calling
-  /// it aborts the `handle` with its own value. A request for an
-  /// effect this handle does not handle is re-yielded to the
-  /// enclosing generator when there is one, and throws otherwise.
-  /// The drive arrow and inline loop live in `ctl_drive`.
+  /// and the module-level trampoline helper (see `ctl_drive`) drives
+  /// it. `resume(val)` re-enters the trampoline and returns the
+  /// final result; a clause that returns without calling it aborts
+  /// the `handle` with its own value. A request for an effect this
+  /// handle does not handle is re-yielded to the enclosing generator
+  /// when there is one (via the generator helper, `yield*`), and
+  /// throws otherwise.
   #[allow(
     clippy::too_many_arguments,
     reason = "the handle parts bundled like the other lowering helpers"
@@ -415,20 +415,25 @@ impl<'a> Emitter<'a> {
     });
     let new_evidence = self.evidence_name_after(outer_evidence.as_deref());
     let wrapper_fn = self.ctl_wrapper_function(span, expr, body, map, &new_evidence, is_async);
-    let gen_var = self.fresh_temp();
+    match (is_async, outer_gen) {
+      (false, false) => self.ctl_used_sync = true,
+      (true, false) => self.ctl_used_async = true,
+      (false, true) => self.ctl_used_gen = true,
+      (true, true) => self.ctl_used_async_gen = true,
+    }
+    let helper_name = self.ctl_helper_name(is_async, outer_gen);
     let result_var = self.fresh_temp();
-    let drive_var = self.fresh_temp();
-    let ret_var = self.fresh_temp();
-    let ret_name = return_arrow.is_some().then_some(ret_var.as_str());
-    let drive_arrow = self.ctl_drive_arrow(
-      span,
-      &gen_var,
-      &drive_var,
-      ret_name,
-      &new_evidence,
-      &handled_names,
-      is_async,
-    );
+    let call = self.call_expr(span, self.ident_expr(span, &helper_name), vec![
+      self.call_expr(span, wrapper_fn, Vec::new()),
+      self.ident_expr(span, &new_evidence),
+      self.ctl_handled_array(span, &handled_names),
+      return_arrow.unwrap_or_else(|| Expression::new_null_literal(span, &self.builder)),
+    ]);
+    let driven = if outer_gen {
+      self.yield_expr(span, true, call)
+    } else {
+      self.ctl_maybe_await(span, call, is_async)
+    };
     let mut block: Vec<Statement<'a>> = Vec::new();
     block.push(self.variable_statement(
       span,
@@ -436,46 +441,8 @@ impl<'a> Emitter<'a> {
       &new_evidence,
       Some(object),
     ));
-    block.push(self.variable_statement(
-      span,
-      VariableDeclarationKind::Const,
-      &gen_var,
-      Some(self.call_expr(span, wrapper_fn, Vec::new())),
-    ));
-    if let Some(return_arrow) = return_arrow {
-      block.push(self.variable_statement(
-        span,
-        VariableDeclarationKind::Const,
-        &ret_var,
-        Some(return_arrow),
-      ));
-    }
-    block.push(self.variable_statement(
-      span,
-      VariableDeclarationKind::Const,
-      &drive_var,
-      Some(drive_arrow),
-    ));
     block.push(self.declare_temp(span, &result_var));
-    let step_var = self.fresh_temp();
-    block.push(self.variable_statement(
-      span,
-      VariableDeclarationKind::Let,
-      &step_var,
-      Some(self.ctl_next_call(span, &gen_var, None, is_async)),
-    ));
-    block.push(self.ctl_inline_loop(
-      span,
-      &gen_var,
-      &result_var,
-      &drive_var,
-      &step_var,
-      &new_evidence,
-      &handled_names,
-      ret_name,
-      outer_gen,
-      is_async,
-    ));
+    block.push(self.assign_to(span, &result_var, driven));
     match target {
       ValueTarget::Assign(name) => {
         let name = name.clone();

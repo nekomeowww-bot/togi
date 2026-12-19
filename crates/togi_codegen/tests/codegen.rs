@@ -453,6 +453,8 @@ fn run_fixture_output_has_no_helper_functions() {
   // ADR-0014: emitted JavaScript may only declare the functions the
   // source declared (at the top level); everything the compiler needs is
   // inline statements. Closures emit as arrows and do not count here.
+  // The one exception is the shared `ctl` trampoline helper
+  // (`_togi_ctl_handle*`), emitted once per module that uses `ctl`.
   let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run");
   let mut entries: Vec<PathBuf> = fs::read_dir(&dir)
     .unwrap()
@@ -498,6 +500,9 @@ fn run_fixture_output_has_no_helper_functions() {
       // both spellings.
       let rest = line
         .strip_prefix("function ")
+        .or_else(|| line.strip_prefix("function* "))
+        .or_else(|| line.strip_prefix("async function "))
+        .or_else(|| line.strip_prefix("async function* "))
         .or_else(|| line.strip_prefix("export function "));
       if let Some(rest) = rest {
         let name = rest
@@ -505,7 +510,7 @@ fn run_fixture_output_has_no_helper_functions() {
           .next()
           .unwrap_or("");
         assert!(
-          declared.contains(name),
+          declared.contains(name) || name.starts_with("_togi_ctl"),
           "{}: helper function `{name}` in output, but the source declares only {declared:?}\n{code}",
           path.display()
         );

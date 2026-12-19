@@ -300,7 +300,7 @@ console.log(main().await)
     "async wrappers must be emitted, got:\n{code}"
   );
   assert!(
-    code.contains("= function* ()"),
+    code.contains("(function* ()") && code.contains("_togi_ctl_handle(function*"),
     "the sync handle inside the async fn must keep a sync wrapper, got:\n{code}"
   );
 }
@@ -403,5 +403,91 @@ console.log(handle get() {
   assert!(
     code.contains("function* ()"),
     "sync wrapper expected, got:\n{code}"
+  );
+}
+
+/// P2 code size: the trampoline lives in one module-level helper per
+/// flavour (sync/async × plain/generator), emitted once however many
+/// `ctl` handles the module has — and not at all without one.
+#[test]
+fn ctl_helper_emitted_once_for_multiple_handles() {
+  let source = "\
+effect Ask {
+  ctl ask() -> Int
+}
+
+fn get() -> Int with Ask {
+  ask() + 1
+}
+
+console.log(handle get() {
+  ask() => resume(21) * 2
+})
+
+console.log(handle get() {
+  ask() => resume(10) + 1
+})
+
+console.log(handle get() {
+  ask() => 99
+})
+";
+  let (code, stdout) = compile_and_run("helper-once", source);
+  assert_eq!(stdout, "44\n12\n99\n");
+  assert_eq!(
+    code.matches("function _togi_ctl_handle(").count(),
+    1,
+    "the sync helper must be defined exactly once, got:\n{code}"
+  );
+  // Drive arrow + inline loop inside the one helper: 2, not 2 per handle.
+  assert_eq!(
+    code.matches("togi: resume called more than once").count(),
+    2,
+    "the trampoline must not be duplicated per handle, got:\n{code}"
+  );
+  assert_eq!(
+    code.matches("_togi_ctl_handle(").count(),
+    4,
+    "one definition plus three call sites, got:\n{code}"
+  );
+
+  // Sync forwarding through a nested handle uses the generator helper.
+  let forwarding = "\
+effect Ask {
+  ctl ask() -> Int
+}
+
+effect Other {
+  ctl other() -> Int
+}
+
+fn get() -> Int with Ask + Other {
+  ask() + other()
+}
+
+fn layer() -> Int with Other {
+  handle get() {
+    ask() => resume(1)
+  }
+}
+
+console.log(handle layer() {
+  other() => resume(100)
+})
+";
+  let (code, stdout) = compile_and_run("helper-gen", forwarding);
+  assert_eq!(stdout, "101\n", "forwarded other() through the gen helper");
+  assert_eq!(
+    code.matches("function* _togi_ctl_handle_gen(").count(),
+    1,
+    "the generator helper must be defined exactly once, got:\n{code}"
+  );
+
+  // No `ctl` handle: no helper at all (zero overhead).
+  let (code, stdout) = compile_and_run("helper-none", "console.log(1)\n");
+  assert_eq!(stdout, "1\n");
+  assert!(
+    !code.contains("_togi_ctl_handle"),
+    "a module without ctl handles must emit no helper, got:\n{code}"
   );
 }

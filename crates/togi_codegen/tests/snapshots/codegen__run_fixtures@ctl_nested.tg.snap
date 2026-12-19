@@ -5,6 +5,73 @@ input_file: crates/togi_codegen/tests/fixtures/run/ctl_nested.tg
 ---
 ## JavaScript
 
+function _togi_ctl_handle($gen, $handlers, $handled, $onReturn) {
+  const _t3 = (_t11) => {
+    let _t6 = $gen.next(_t11);
+    while (!_t6.done) {
+      const _t7 = _t6.value;
+      if (!$handled.includes(_t7.effect)) {
+        throw { forward: _t7 };
+      }
+      const _t8 = $handlers[_t7.effect][_t7.op];
+      let _t9 = false;
+      let _t10 = true;
+      const _t12 = (_t13) => {
+        if (_t9 || !_t10) {
+          throw new Error('togi: resume called more than once');
+        }
+        _t9 = true;
+        return _t3(_t13);
+      };
+      const _t14 = _t8(..._t7.args, _t12);
+      _t10 = false;
+      return _t14;
+    }
+    return $onReturn ? $onReturn(_t6.value) : _t6.value;
+  };
+  let _t4;
+  let _t5 = $gen.next();
+  while (true) {
+    if (_t5.done) {
+      _t4 = $onReturn ? $onReturn(_t5.value) : _t5.value;
+      break;
+    }
+    const _t15 = _t5.value;
+    if (!$handled.includes(_t15.effect)) {
+      throw new Error('unhandled effect ' + _t15.effect + ('::' + _t15.op));
+    } else {
+      const _t16 = $handlers[_t15.effect][_t15.op];
+      let _t17 = false;
+      let _t18 = true;
+      const _t19 = (_t20) => {
+        if (_t17 || !_t18) {
+          throw new Error('togi: resume called more than once');
+        }
+        _t17 = true;
+        return _t3(_t20);
+      };
+      let _t22 = false;
+      let _t23;
+      let _t24 = false;
+      while (!_t22) {
+        try {
+          _t4 = _t24 ? _t3(_t23) : _t16(..._t15.args, _t19);
+          _t22 = true;
+        } catch (_t25) {
+          if (_t25 && _t25.forward) {
+            const _t26 = _t25.forward;
+            throw new Error('unhandled effect ' + _t26.effect + ('::' + _t26.op));
+          } else {
+            throw _t25;
+          }
+        }
+      }
+      _t18 = false;
+      break;
+    }
+  }
+  return _t4;
+}
 function* both($h) {
   const a = yield {
     effect: 'Inner',
@@ -24,76 +91,13 @@ let _t0;
     Outer: { outer: (resume) => resume(100) },
     Inner: { inner: (resume) => resume(1) }
   };
-  const _t2 = function* () {
+  let _t2;
+  _t2 = _togi_ctl_handle(function* () {
     let _t1;
     _t1 = yield* both($h);
     return _t1;
-  }();
-  const _t4 = (_t11) => {
-    let _t6 = _t2.next(_t11);
-    while (!_t6.done) {
-      const _t7 = _t6.value;
-      if (!['Outer', 'Inner'].includes(_t7.effect)) {
-        throw { forward: _t7 };
-      }
-      const _t8 = $h[_t7.effect][_t7.op];
-      let _t9 = false;
-      let _t10 = true;
-      const _t12 = (_t13) => {
-        if (_t9 || !_t10) {
-          throw new Error('togi: resume called more than once');
-        }
-        _t9 = true;
-        return _t4(_t13);
-      };
-      const _t14 = _t8(..._t7.args, _t12);
-      _t10 = false;
-      return _t14;
-    }
-    return _t6.value;
-  };
-  let _t3;
-  let _t15 = _t2.next();
-  while (true) {
-    if (_t15.done) {
-      _t3 = _t15.value;
-      break;
-    }
-    const _t16 = _t15.value;
-    if (!['Outer', 'Inner'].includes(_t16.effect)) {
-      throw new Error('unhandled effect ' + _t16.effect + ('::' + _t16.op));
-    } else {
-      const _t17 = $h[_t16.effect][_t16.op];
-      let _t18 = false;
-      let _t19 = true;
-      const _t20 = (_t21) => {
-        if (_t18 || !_t19) {
-          throw new Error('togi: resume called more than once');
-        }
-        _t18 = true;
-        return _t4(_t21);
-      };
-      let _t23 = false;
-      let _t24;
-      let _t25 = false;
-      while (!_t23) {
-        try {
-          _t3 = _t25 ? _t4(_t24) : _t17(..._t16.args, _t20);
-          _t23 = true;
-        } catch (_t26) {
-          if (_t26 && _t26.forward) {
-            const _t27 = _t26.forward;
-            throw new Error('unhandled effect ' + _t27.effect + ('::' + _t27.op));
-          } else {
-            throw _t26;
-          }
-        }
-      }
-      _t19 = false;
-      break;
-    }
-  }
-  _t0 = _t3;
+  }(), $h, ['Outer', 'Inner'], null);
+  _t0 = _t2;
 }
 console.log(_t0);
 //# sourceMappingURL=ctl_nested.js.map

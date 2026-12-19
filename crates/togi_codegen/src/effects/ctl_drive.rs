@@ -3,7 +3,9 @@ use oxc_ast::ast::{
   Argument,
   ArrowFunctionBody,
   BindingPattern,
+  Declaration,
   Expression,
+  FunctionType,
   LogicalOperator,
   Statement,
   UnaryOperator,
@@ -58,21 +60,37 @@ impl<'a> Emitter<'a> {
     )
   }
 
-  /// `['Ask', …].includes(req.effect)`.
-  pub fn ctl_handled_check(
-    &self,
-    span: Span,
-    handled_names: &[String],
-    req: &str,
-  ) -> Expression<'a> {
+  /// `$handled.includes(req.effect)`: `$handled` is the helper's
+  /// array parameter of handled effect names.
+  pub fn ctl_handled_check(&self, span: Span, handled_var: &str, req: &str) -> Expression<'a> {
     self.call_expr(
       span,
-      self.member_expr(
-        span,
-        self.ctl_handled_array(span, handled_names),
-        "includes",
-      ),
+      self.member_expr(span, self.ident_expr(span, handled_var), "includes"),
       vec![self.member_expr(span, self.ident_expr(span, req), "effect")],
+    )
+  }
+
+  /// `$onReturn ? $onReturn(value) : value` (awaited when async):
+  /// applies the optional `return` clause (the helper's `$onReturn`
+  /// parameter, `null` when the handle has no `return` clause).
+  pub fn ctl_apply_return(
+    &self,
+    span: Span,
+    ret_var: &str,
+    value: impl Fn() -> Expression<'a>,
+    is_async: bool,
+  ) -> Expression<'a> {
+    let applied = self.ctl_maybe_await(
+      span,
+      self.call_expr(span, self.ident_expr(span, ret_var), vec![value()]),
+      is_async,
+    );
+    Expression::new_conditional_expression(
+      span,
+      self.ident_expr(span, ret_var),
+      applied,
+      value(),
+      &self.builder,
     )
   }
 
@@ -146,7 +164,7 @@ impl<'a> Emitter<'a> {
     span: Span,
     drive_var: &str,
     evidence: &str,
-    handled_names: &[String],
+    handled_var: &str,
     drive_step: &str,
     drive_req: &str,
     drive_handler: &str,
@@ -166,7 +184,7 @@ impl<'a> Emitter<'a> {
     ));
     drive_loop.push(Statement::new_if_statement(
       span,
-      self.ctl_not(span, self.ctl_handled_check(span, handled_names, drive_req)),
+      self.ctl_not(span, self.ctl_handled_check(span, handled_var, drive_req)),
       self.block_statement(span, vec![Statement::new_throw_statement(
         span,
         {
@@ -242,9 +260,9 @@ impl<'a> Emitter<'a> {
     span: Span,
     gen_var: &str,
     drive_var: &str,
-    ret_var: Option<&str>,
+    ret_var: &str,
     evidence: &str,
-    handled_names: &[String],
+    handled_var: &str,
     is_async: bool,
   ) -> Expression<'a> {
     let drive_step = self.fresh_temp();
@@ -260,7 +278,7 @@ impl<'a> Emitter<'a> {
       span,
       drive_var,
       evidence,
-      handled_names,
+      handled_var,
       &drive_step,
       &drive_req,
       &drive_handler,
@@ -271,16 +289,7 @@ impl<'a> Emitter<'a> {
       &drive_out,
       is_async,
     );
-    let applied = |emitter: &Self, value: Expression<'a>| -> Expression<'a> {
-      match ret_var {
-        Some(ret_var) => emitter.ctl_maybe_await(
-          span,
-          emitter.call_expr(span, emitter.ident_expr(span, ret_var), vec![value]),
-          is_async,
-        ),
-        None => value,
-      }
-    };
+    let step_name = drive_step.clone();
     let drive_body: Vec<Statement<'a>> = vec![
       self.variable_statement(
         span,
@@ -304,9 +313,11 @@ impl<'a> Emitter<'a> {
       ),
       Statement::new_return_statement(
         span,
-        Some(applied(
-          self,
-          self.member_expr(span, self.ident_expr(span, &drive_step), "value"),
+        Some(self.ctl_apply_return(
+          span,
+          ret_var,
+          || self.member_expr(span, self.ident_expr(span, &step_name), "value"),
+          is_async,
         )),
         &self.builder,
       ),
@@ -518,13 +529,13 @@ impl<'a> Emitter<'a> {
     drive_var: &str,
     step_var: &str,
     evidence: &str,
-    handled_names: &[String],
-    ret_var: Option<&str>,
+    handled_var: &str,
+    ret_var: &str,
     outer_gen: bool,
     is_async: bool,
   ) -> Statement<'a> {
     let step_req = self.fresh_temp();
-    let handler_var = self.fresh_temp();
+    let op_var = self.fresh_temp();
     let used_var = self.fresh_temp();
     let live_var = self.fresh_temp();
     let resume_var = self.fresh_temp();
@@ -562,7 +573,7 @@ impl<'a> Emitter<'a> {
       drive_var,
       evidence,
       &step_req,
-      &handler_var,
+      &op_var,
       &used_var,
       &live_var,
       &resume_var,
@@ -579,15 +590,17 @@ impl<'a> Emitter<'a> {
         self.member_expr(span, self.ident_expr(span, step_var), "done"),
         self.block_statement(span, vec![
           {
-            let mut value = self.member_expr(span, self.ident_expr(span, step_var), "value");
-            if let Some(ret_var) = ret_var {
-              value = self.ctl_maybe_await(
+            let step_name = step_var.to_owned();
+            self.assign_to(
+              span,
+              result_var,
+              self.ctl_apply_return(
                 span,
-                self.call_expr(span, self.ident_expr(span, ret_var), vec![value]),
+                ret_var,
+                || self.member_expr(span, self.ident_expr(span, &step_name), "value"),
                 is_async,
-              );
-            }
-            self.assign_to(span, result_var, value)
+              ),
+            )
           },
           Statement::new_break_statement(SPAN, None, &self.builder),
         ]),
@@ -602,7 +615,7 @@ impl<'a> Emitter<'a> {
       ),
       Statement::new_if_statement(
         span,
-        self.ctl_not(span, self.ctl_handled_check(span, handled_names, &step_req)),
+        self.ctl_not(span, self.ctl_handled_check(span, handled_var, &step_req)),
         self.block_statement(span, forward),
         Some(self.else_statement(span, handled_branch)),
         &self.builder,
@@ -614,5 +627,107 @@ impl<'a> Emitter<'a> {
       self.block_statement(span, inline_loop),
       &self.builder,
     )
+  }
+
+  /// One module-level `ctl` trampoline helper for this
+  /// (async × generator) flavour: drives `$gen` with `$handlers`,
+  /// dispatching only `$handled` effects and applying `$onReturn`
+  /// (`null` for no `return` clause) to the result. The generator
+  /// flavours `yield` unhandled requests to the enclosing generator
+  /// (which delegates with `yield*`); the plain flavours throw.
+  /// Emitted once per module, after the imports, only when used.
+  pub fn ctl_helper_statement(
+    &mut self,
+    span: Span,
+    is_async: bool,
+    outer_gen: bool,
+  ) -> Statement<'a> {
+    const GEN: &str = "$gen";
+    const HANDLERS: &str = "$handlers";
+    const HANDLED: &str = "$handled";
+    const ON_RETURN: &str = "$onReturn";
+    let drive_var = self.fresh_temp();
+    let result_var = self.fresh_temp();
+    let step_var = self.fresh_temp();
+    let drive_arrow = self.ctl_drive_arrow(
+      span, GEN, &drive_var, ON_RETURN, HANDLERS, HANDLED, is_async,
+    );
+    let body: Vec<Statement<'a>> = vec![
+      self.variable_statement(
+        span,
+        VariableDeclarationKind::Const,
+        &drive_var,
+        Some(drive_arrow),
+      ),
+      self.declare_temp(span, &result_var),
+      self.variable_statement(
+        span,
+        VariableDeclarationKind::Let,
+        &step_var,
+        Some(self.ctl_next_call(span, GEN, None, is_async)),
+      ),
+      self.ctl_inline_loop(
+        span,
+        GEN,
+        &result_var,
+        &drive_var,
+        &step_var,
+        HANDLERS,
+        HANDLED,
+        ON_RETURN,
+        outer_gen,
+        is_async,
+      ),
+      Statement::new_return_statement(
+        span,
+        Some(self.ident_expr(span, &result_var)),
+        &self.builder,
+      ),
+    ];
+    let name = self.ctl_helper_name(is_async, outer_gen);
+    let id = oxc_ast::ast::BindingIdentifier::new(span, self.ident(&name), &self.builder);
+    let params = self.formal_params(
+      &[
+        GEN.to_owned(),
+        HANDLERS.to_owned(),
+        HANDLED.to_owned(),
+        ON_RETURN.to_owned(),
+      ],
+      &[],
+      span,
+    );
+    Statement::from(Declaration::new_function_declaration(
+      span,
+      FunctionType::FunctionDeclaration,
+      Some(id),
+      outer_gen,
+      is_async,
+      false,
+      None,
+      None,
+      params,
+      None,
+      Some(self.function_body_boxed(span, body)),
+      &self.builder,
+    ))
+  }
+
+  /// The module-level `ctl` trampoline helpers this module used,
+  /// emitted after the imports like the cached-`None` consts.
+  pub fn ctl_helper_statements(&mut self, span: Span) -> Vec<Statement<'a>> {
+    let mut helpers = Vec::new();
+    if self.ctl_used_sync {
+      helpers.push(self.ctl_helper_statement(span, false, false));
+    }
+    if self.ctl_used_async {
+      helpers.push(self.ctl_helper_statement(span, true, false));
+    }
+    if self.ctl_used_gen {
+      helpers.push(self.ctl_helper_statement(span, false, true));
+    }
+    if self.ctl_used_async_gen {
+      helpers.push(self.ctl_helper_statement(span, true, true));
+    }
+    helpers
   }
 }
