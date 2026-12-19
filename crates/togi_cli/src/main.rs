@@ -45,6 +45,13 @@ enum Command {
     /// Exit codes are unchanged.
     #[arg(long)]
     json: bool,
+    /// Rebuild whenever a `.tg`/`.tgx` source under the target changes
+    /// (polled every 200ms). Runs until interrupted (Ctrl-C).
+    #[arg(long)]
+    watch: bool,
+    /// Stop watching after this many poll cycles (hidden; for tests).
+    #[arg(long, hide = true)]
+    max_cycles: Option<usize>,
   },
   /// Type-check a `.tg`/`.tgx` file (or a package directory: every `.tg`/`.tgx` file
   /// under `src/`) through the whole compiler without emitting anything.
@@ -80,7 +87,10 @@ enum Command {
   /// directory: every file under `src/`) compiled in test mode with
   /// `node`. Prints `ok <name>` / `FAIL <name>: <error>` per test and
   /// a `<passed> passed, <failed> failed` summary; exits 1 when any
-  /// test fails or any compile diagnostic exists.
+  /// test fails or any compile diagnostic exists. A `#[test]` function
+  /// with parameters is a property test (ADR-0032): it runs 20
+  /// deterministic edge/seeded cases, printing `ok <name> (20 cases)`
+  /// or `FAIL <name> (counterexample: <args>)`.
   Test {
     /// The `.tg`/`.tgx` file, or the package directory, to test.
     path: PathBuf,
@@ -114,7 +124,14 @@ fn main() -> ExitCode {
       path,
       out_dir,
       json,
-    } => build(&path, out_dir.as_deref(), json),
+      watch,
+      max_cycles,
+    } =>
+      if watch {
+        build_watch(&path, out_dir.as_deref(), json, max_cycles)
+      } else {
+        build(&path, out_dir.as_deref(), json)
+      },
     Command::Check { path, types, json } => check(&path, types, json),
     Command::Run { file, args } => run_file(&file, &args),
     Command::Test { path, filter } => test_command(&path, filter.as_deref()),
@@ -128,6 +145,101 @@ fn build(path: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode {
   } else {
     build_single_file(path, out_dir, json)
   }
+}
+
+/// The directory whose `.tg`/`.tgx` files a watch watches: a package's
+/// `src/`, a directory itself, or a single file's parent directory.
+fn watch_root(path: &Path) -> PathBuf {
+  if path.is_dir() {
+    let src = path.join("src");
+    if src.is_dir() {
+      src
+    } else {
+      path.to_path_buf()
+    }
+  } else {
+    path
+      .parent()
+      .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+  }
+}
+
+/// A snapshot of every `.tg`/`.tgx` file under `root`: absolute path to
+/// `(len, mtime)`. Unreadable entries are skipped, so a file vanishing
+/// mid-scan reads as a change on the next poll rather than an error.
+fn watch_snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, (u64, Option<SystemTime>)> {
+  fn walk(
+    current: &Path,
+    out: &mut std::collections::BTreeMap<PathBuf, (u64, Option<SystemTime>)>,
+  ) {
+    let Ok(entries) = fs::read_dir(current) else {
+      return;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+      if path.is_dir() {
+        walk(&path, out);
+      } else if path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| FileKind::from_extension(ext).is_some())
+        && let Ok(metadata) = fs::metadata(&path)
+      {
+        let modified = metadata.modified().ok();
+        out.insert(path, (metadata.len(), modified));
+      }
+    }
+  }
+  let mut snapshot = std::collections::BTreeMap::new();
+  walk(root, &mut snapshot);
+  snapshot
+}
+
+/// `togi build --watch`: build once, print `watching <path>...`, then
+/// poll the discovered `.tg`/`.tgx` files every 200ms and rebuild on
+/// any mtime/size change or newly added file. With `--max-cycles n`
+/// the loop stops after `n` polls and exits with the last build's
+/// exit code (0 polls: exit right after the initial build).
+fn build_watch(
+  path: &Path,
+  out_dir: Option<&Path>,
+  json: bool,
+  max_cycles: Option<usize>,
+) -> ExitCode {
+  use std::io::Write as _;
+
+  // Snapshot before the first build, so a change landing during it is
+  // still picked up by the first poll instead of being baked in.
+  let root = watch_root(path);
+  let mut snapshot = watch_snapshot(&root);
+  let mut last = build(path, out_dir, json);
+  let label = if path.is_dir() {
+    root.clone()
+  } else {
+    path.to_path_buf()
+  };
+  println!("watching {}...", label.display());
+  let _ = std::io::stdout().flush();
+  if max_cycles == Some(0) {
+    return last;
+  }
+  let mut cycles = 0_usize;
+  loop {
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cycles += 1;
+    let current = watch_snapshot(&root);
+    if current != snapshot {
+      snapshot = current;
+      last = build(path, out_dir, json);
+      println!("rebuilt {}...", label.display());
+      let _ = std::io::stdout().flush();
+    }
+    if max_cycles.is_some_and(|max| cycles >= max) {
+      break;
+    }
+  }
+  last
 }
 
 fn check(path: &Path, types: bool, json: bool) -> ExitCode {
@@ -1522,6 +1634,264 @@ fn report_unhandled_test_effects(
   reported
 }
 
+/// How many deterministic cases a property test runs (ADR-0032).
+const PROPERTY_CASES: usize = 20;
+
+/// The property-test argument shapes `togi test` generates values for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PropArgType {
+  Int,
+  Number,
+  Bool,
+  String,
+  Option(Box<Self>),
+  Array(Box<Self>),
+  /// Anything else (custom types, `Unknown`, …): a single `undefined`
+  /// argument, which fails inside the test rather than silently passing.
+  Unsupported,
+}
+
+/// One generated argument value: its JavaScript expression and how it
+/// reads in a counterexample report.
+struct PropValue {
+  js: String,
+  display: String,
+}
+
+fn prop_arg_type(tree: &togi_hir::ModuleItemTree, ty: &togi_hir::Type) -> PropArgType {
+  let togi_hir::Type::Reference { names, args } = ty else {
+    return PropArgType::Unsupported;
+  };
+  if names.len() != 1 {
+    return PropArgType::Unsupported;
+  }
+  match names[0].as_str() {
+    "Int" => PropArgType::Int,
+    "Number" => PropArgType::Number,
+    "Bool" => PropArgType::Bool,
+    "String" => PropArgType::String,
+    "Option" if args.len() == 1 =>
+      PropArgType::Option(Box::new(prop_arg_type(tree, tree.ty(args[0])))),
+    "Array" if args.len() == 1 =>
+      PropArgType::Array(Box::new(prop_arg_type(tree, tree.ty(args[0])))),
+    _ => PropArgType::Unsupported,
+  }
+}
+
+fn prop_value(js: impl Into<String>, display: impl Into<String>) -> PropValue {
+  PropValue {
+    js: js.into(),
+    display: display.into(),
+  }
+}
+
+/// Deterministic candidate values for one argument type: canonical
+/// edge cases first, then a spread of ordinary values. `Some(v)` is
+/// the JavaScript value `v` and `None` is `undefined` (the exported
+/// `Option` boundary representation), so `Option<T>` candidates are
+/// those of `T` plus `undefined`.
+fn prop_candidates(ty: &PropArgType) -> Vec<PropValue> {
+  match ty {
+    PropArgType::Int => [
+      "0", "1", "-1", "42", "-100", "2", "-2", "100", "-1000", "7", "-7", "123456", "-999", "3",
+      "-3", "10", "-10", "999999", "5", "-5",
+    ]
+    .iter()
+    .map(|value| prop_value(*value, *value))
+    .collect(),
+    PropArgType::Number => [
+      "0", "1", "-1", "42", "-100", "0.5", "-0.5", "3.14", "1e10", "-1e10", "2.5", "-2.5", "100",
+      "-100", "0.1", "123.456", "-999.9", "7.25", "1e-10", "999999",
+    ]
+    .iter()
+    .map(|value| prop_value(*value, *value))
+    .collect(),
+    PropArgType::Bool => ["true", "false"]
+      .iter()
+      .map(|value| prop_value(*value, *value))
+      .collect(),
+    PropArgType::String => [
+      "",
+      "a",
+      "hello",
+      "Ada",
+      "x",
+      "hello world",
+      "0",
+      "true",
+      "\n",
+      "a b c",
+      "zzzz",
+      "long string for property tests",
+      "A",
+      "aa",
+      "é",
+      "  spaces  ",
+      "42",
+      "-1",
+      "\t",
+      "property",
+    ]
+    .iter()
+    .map(|value| prop_value(json_string(value), json_string(value)))
+    .collect(),
+    PropArgType::Option(inner) => {
+      let mut out = vec![prop_value("undefined", "None")];
+      out.extend(
+        prop_candidates(inner)
+          .into_iter()
+          .take(9)
+          .map(|value| prop_value(value.js, format!("Some({})", value.display))),
+      );
+      out
+    },
+    PropArgType::Array(inner) => {
+      let candidates = prop_candidates(inner);
+      let at = |index: usize| {
+        candidates.get(index).map_or_else(
+          || prop_value("undefined", "undefined"),
+          |value| prop_value(value.js.clone(), value.display.clone()),
+        )
+      };
+      let build = |values: &[PropValue]| {
+        let js = values
+          .iter()
+          .map(|value| value.js.as_str())
+          .collect::<Vec<_>>()
+          .join(", ");
+        let display = values
+          .iter()
+          .map(|value| value.display.as_str())
+          .collect::<Vec<_>>()
+          .join(", ");
+        prop_value(format!("[{js}]"), format!("[{display}]"))
+      };
+      vec![
+        build(&[]),
+        build(&[at(0)]),
+        build(&[at(0), at(2)]),
+        build(&[at(1), at(2), at(3)]),
+        build(&[at(4)]),
+      ]
+    },
+    PropArgType::Unsupported => vec![prop_value("undefined", "undefined")],
+  }
+}
+
+/// One property-test case: JavaScript argument expressions plus the
+/// counterexample display of the whole argument tuple.
+struct PropTestCase {
+  args: Vec<String>,
+  display: String,
+}
+
+/// `PROPERTY_CASES` deterministic cases: case `i` takes candidate
+/// `(i + 7 * param_index) mod len` of each parameter, so the edge
+/// candidates lead for the first parameter and every parameter still
+/// cycles through many distinct pairings.
+fn prop_cases(param_types: &[PropArgType]) -> Vec<PropTestCase> {
+  let candidates: Vec<Vec<PropValue>> = param_types.iter().map(prop_candidates).collect();
+  (0 .. PROPERTY_CASES)
+    .map(|case| {
+      let mut args = Vec::with_capacity(candidates.len());
+      let mut displays = Vec::with_capacity(candidates.len());
+      for (index, list) in candidates.iter().enumerate() {
+        let value = &list[(case + index * 7) % list.len()];
+        args.push(value.js.clone());
+        displays.push(value.display.clone());
+      }
+      PropTestCase {
+        args,
+        display: displays.join(", "),
+      }
+    })
+    .collect()
+}
+
+/// A parameterized `#[test]` function (ADR-0032): its generated cases
+/// and whether a `false` return is a failure.
+struct PropTestMeta {
+  name: String,
+  returns_bool: bool,
+  cases: Vec<PropTestCase>,
+}
+
+fn collect_property_tests(
+  db: &togi_db::Database,
+  file_ids: &[togi_db::SourceFile],
+  filter: Option<&str>,
+) -> Vec<PropTestMeta> {
+  let mut metas = Vec::new();
+  for file_id in file_ids {
+    let tree = togi_hir::module_item_tree(db, *file_id);
+    for item in &tree.items {
+      let togi_hir::Item::Function(item) = item else {
+        continue;
+      };
+      if !item.is_test || item.params.is_empty() {
+        continue;
+      }
+      if filter.is_some_and(|pattern| !item.name.contains(pattern)) {
+        continue;
+      }
+      let param_types: Vec<PropArgType> = item
+        .params
+        .iter()
+        .map(|param| {
+          param.ty.map_or(PropArgType::Unsupported, |id| {
+            prop_arg_type(&tree, tree.ty(id))
+          })
+        })
+        .collect();
+      let returns_bool = item.return_type.is_some_and(|id| {
+        matches!(
+          tree.ty(id),
+          togi_hir::Type::Reference { names, .. } if names.len() == 1 && names[0] == "Bool"
+        )
+      });
+      metas.push(PropTestMeta {
+        name: item.name.clone(),
+        returns_bool,
+        cases: prop_cases(&param_types),
+      });
+    }
+  }
+  metas
+}
+
+/// Renders the property-test metadata as the runner's `propTests`
+/// JavaScript object: name -> `{bool, cases, displays}`.
+fn render_prop_tests(metas: &[PropTestMeta]) -> String {
+  let mut out = String::from("const propTests = {");
+  for (index, meta) in metas.iter().enumerate() {
+    if index > 0 {
+      out.push(',');
+    }
+    let mut cases = String::from("[");
+    for (case_index, case) in meta.cases.iter().enumerate() {
+      if case_index > 0 {
+        cases.push(',');
+      }
+      let _ = write!(cases, "[{}]", case.args.join(", "));
+    }
+    cases.push(']');
+    let displays = meta
+      .cases
+      .iter()
+      .map(|case| json_string(&case.display))
+      .collect::<Vec<_>>()
+      .join(",");
+    let _ = write!(
+      out,
+      "{}:{{\"bool\":{},\"cases\":{cases},\"displays\":[{displays}]}}",
+      json_string(&meta.name),
+      meta.returns_bool,
+    );
+  }
+  out.push_str("};\n");
+  out
+}
+
 /// Compiles `files` in test mode into a temp directory and runs every
 /// exported `$test_<name>` with `node` (ADR-0032): prints
 /// `ok <name>` / `FAIL <name>: <error>` per test and a final
@@ -1529,6 +1899,10 @@ fn report_unhandled_test_effects(
 /// tests whose name contains the pattern run (and count). Diagnostics
 /// exit 1 without invoking `node`; the exit code is the runner's (0
 /// when all pass, 1 when any fail).
+#[allow(
+  clippy::too_many_lines,
+  reason = "one linear pipeline: check, emit, build the JS runner (incl. property cases), execute"
+)]
 fn run_tests(
   db: &togi_db::Database,
   files: &[DiskFile],
@@ -1585,8 +1959,9 @@ fn run_tests(
     );
   }
   let filter_js = filter.map_or_else(|| "null".to_owned(), json_string);
+  let prop_js = render_prop_tests(&collect_property_tests(db, file_ids, filter));
   let runner = format!(
-    "const filter = {filter_js};\n\
+    "{prop_js}const filter = {filter_js};\n\
      const modules = [\n{imports}];\n\
      let passed = 0;\n\
      let failed = 0;\n\
@@ -1597,6 +1972,32 @@ fn run_tests(
          }}\n\
          const testName = name.slice('$test_'.length);\n\
          if (filter !== null && !testName.includes(filter)) {{\n\
+           continue;\n\
+         }}\n\
+         const meta = Object.prototype.hasOwnProperty.call(propTests, testName) ? propTests[testName] : null;\n\
+         if (meta !== null) {{\n\
+           let caseFailed = false;\n\
+           for (let i = 0; i < meta.cases.length; i += 1) {{\n\
+             try {{\n\
+               const result = await fn(...meta.cases[i]);\n\
+               if (meta.bool && result === false) {{\n\
+                 failed += 1;\n\
+                 caseFailed = true;\n\
+                 console.log(`FAIL ${{testName}} (counterexample: ${{meta.displays[i]}})`);\n\
+                 break;\n\
+               }}\n\
+             }} catch (error) {{\n\
+               failed += 1;\n\
+               caseFailed = true;\n\
+               const message = error && error.message ? error.message : String(error);\n\
+               console.log(`FAIL ${{testName}} (counterexample: ${{meta.displays[i]}}): ${{message}}`);\n\
+               break;\n\
+             }}\n\
+           }}\n\
+           if (!caseFailed) {{\n\
+             console.log(`ok ${{testName}} (${{meta.cases.length}} cases)`);\n\
+             passed += 1;\n\
+           }}\n\
            continue;\n\
          }}\n\
          try {{\n\

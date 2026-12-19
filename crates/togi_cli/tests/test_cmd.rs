@@ -354,6 +354,102 @@ fn test_resolves_parent_directory_imports() {
   assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
 }
 
+#[test]
+fn test_property_passing_add_comm() {
+  if !has_node() {
+    eprintln!("skipping property-test execution test: no node on PATH");
+    return;
+  }
+  let dir = root("prop-pass");
+  write(
+    &dir,
+    "main.tg",
+    "#[test]\nfn addComm(a: Int, b: Int) -> Bool = a + b == b + a\n",
+  );
+
+  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "a passing property test must exit 0, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok addComm (20 cases)"), "{stdout}");
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_property_passing_string_and_bool() {
+  if !has_node() {
+    eprintln!("skipping property-test execution test: no node on PATH");
+    return;
+  }
+  let dir = root("prop-pass-string");
+  write(
+    &dir,
+    "main.tg",
+    "#[test]\nfn boolStringProp(b: Bool, s: String) -> Bool = b || s.length >= 0\n\n\
+     #[test]\nfn optionProp(x: Option<Int>) -> Bool = match x { Some(v) => v == v, None => true }\n",
+  );
+
+  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "passing property tests must exit 0, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok boolStringProp (20 cases)"), "{stdout}");
+  assert!(stdout.contains("ok optionProp (20 cases)"), "{stdout}");
+  assert!(stdout.contains("2 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_property_failing_reports_counterexample() {
+  if !has_node() {
+    eprintln!("skipping property-test execution test: no node on PATH");
+    return;
+  }
+  let dir = root("prop-fail");
+  write(
+    &dir,
+    "main.tg",
+    "#[test]\nfn alwaysGreater(a: Int, b: Int) -> Bool = a > b\n",
+  );
+
+  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 1,
+    "a failing property test must exit 1, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("FAIL alwaysGreater (counterexample: 0, 100)"),
+    "the first counterexample (a=0, b=100) must be reported:\n{stdout}"
+  );
+  assert!(stdout.contains("0 passed, 1 failed"), "{stdout}");
+}
+
+#[test]
+fn test_property_throwing_reports_counterexample() {
+  if !has_node() {
+    eprintln!("skipping property-test execution test: no node on PATH");
+    return;
+  }
+  let dir = root("prop-throw");
+  write(
+    &dir,
+    "main.tg",
+    "#[test]\nfn onlyZero(x: Int) {\n  inspect(x, '0')\n}\n",
+  );
+
+  let (status, stdout, stderr) = run_togi_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 1,
+    "a throwing property test must exit 1, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("FAIL onlyZero (counterexample: 1)"),
+    "the throwing case (x=1) must be reported:\n{stdout}"
+  );
+  assert!(stdout.contains("0 passed, 1 failed"), "{stdout}");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead
 /// of failing on a checkout without it).
