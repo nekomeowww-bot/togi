@@ -92,7 +92,7 @@ use emitter::{Emitter, none_name_prefix, row_has_ctl_effect, row_needs_evidence}
 use expr::jsx::jsx_helper_name;
 use items::print_program;
 use scope::{collect_used_names, collect_user_names, final_module_scope, seed_module_scope};
-use tsconfig::jsx_import_source_for_file;
+use tsconfig::jsx_config_for_file;
 
 /// The result of emitting one module.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -101,6 +101,17 @@ pub struct EmitOutput {
   pub code: Option<String>,
   /// The source map JSON, present exactly when `code` is.
   pub source_map: Option<String>,
+  /// Whether the code preserves native JSX (`"jsx": "preserve"` and
+  /// the module contains JSX), so outputs are written as `.jsx`.
+  pub jsx_preserved: bool,
+}
+
+impl EmitOutput {
+  /// The output file extension: `jsx` for preserved JSX, else `js`.
+  #[must_use]
+  pub const fn extension(&self) -> &'static str {
+    if self.jsx_preserved { "jsx" } else { "js" }
+  }
 }
 
 /// The `togi/unsupported` diagnostics for effect code codegen still
@@ -224,7 +235,9 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     normalize_option_return: false,
     ensures: Vec::new(),
     refinement_returns: Vec::new(),
-    jsx_import_source: jsx_import_source_for_file(package.root(db), file.path(db)),
+    jsx_import_source: jsx_config_for_file(package.root(db), file.path(db)).import_source,
+    jsx_preserve: jsx_config_for_file(package.root(db), file.path(db)).preserve,
+    jsx_preserved_used: false,
     contract_fn_name: String::new(),
     test_mode,
     eq_shapes: BTreeMap::new(),
@@ -381,6 +394,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     source_text,
     source_owned.len(),
     file.path(db),
+    emitter.jsx_preserve && emitter.jsx_preserved_used,
   );
   if let Some(code) = output.code.as_mut() {
     let appended = format!("{derived}{helpers}");

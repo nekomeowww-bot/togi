@@ -1,27 +1,43 @@
 use std::path::{Path, PathBuf};
 
-/// The JSX runtime import source for a source file (ADR-0018):
-/// `compilerOptions.jsxImportSource` of the nearest `tsconfig.json`
-/// walking up from the file's directory, stopping at a
-/// `node_modules` boundary, defaulting to `react`.
-pub fn jsx_import_source_for(from_path: &str) -> String {
-  jsx_import_source_for_path(Path::new(from_path))
+/// JSX configuration from the nearest `tsconfig.json` (ADR-0018):
+/// the runtime import source, and whether `"jsx": "preserve"` asks
+/// for native JSX in the output (SolidJS-style downstream compile).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct JsxConfig {
+  /// `compilerOptions.jsxImportSource`, defaulting to `react`.
+  pub import_source: String,
+  /// Whether `compilerOptions.jsx` is `"preserve"`.
+  pub preserve: bool,
 }
 
-/// Like [`jsx_import_source_for`], but `file_path` may be
-/// package-relative (ADR-0033): when it is relative and
-/// `package_root` is non-empty, it is resolved under `package_root`
-/// before walking up. Absolute file paths and an empty root keep
-/// the plain behavior.
-pub fn jsx_import_source_for_file(package_root: &str, file_path: &str) -> String {
+impl Default for JsxConfig {
+  fn default() -> Self {
+    Self {
+      import_source: "react".to_owned(),
+      preserve: false,
+    }
+  }
+}
+
+/// The JSX configuration for a source file: the nearest
+/// `tsconfig.json` walking up from the file's directory, stopping at
+/// a `node_modules` boundary.
+pub fn jsx_config_for(from_path: &str) -> JsxConfig {
+  jsx_config_for_path(Path::new(from_path))
+}
+
+/// Like [`jsx_config_for`], but `file_path` may be package-relative
+/// (ADR-0033): see [`jsx_import_source_for_file`].
+pub fn jsx_config_for_file(package_root: &str, file_path: &str) -> JsxConfig {
   let path = Path::new(file_path);
   if path.is_absolute() || package_root.is_empty() {
-    return jsx_import_source_for(file_path);
+    return jsx_config_for(file_path);
   }
-  jsx_import_source_for_path(&Path::new(package_root).join(path))
+  jsx_config_for_path(&Path::new(package_root).join(path))
 }
 
-fn jsx_import_source_for_path(path: &Path) -> String {
+fn jsx_config_for_path(path: &Path) -> JsxConfig {
   let start_dir = path
     .parent()
     .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
@@ -31,18 +47,66 @@ fn jsx_import_source_for_path(path: &Path) -> String {
     }
     let candidate = dir.join("tsconfig.json");
     if candidate.is_file() {
-      if let Ok(text) = std::fs::read_to_string(&candidate)
-        && let Some(source) = extract_jsx_import_source(&text)
-      {
-        let source = source.trim_end_matches('/');
-        if !source.is_empty() {
-          return source.to_owned();
+      let mut config = JsxConfig::default();
+      if let Ok(text) = std::fs::read_to_string(&candidate) {
+        config = extract_jsx_config(&text);
+        let source = config.import_source.trim_end_matches('/').to_owned();
+        if source.is_empty() {
+          "react".clone_into(&mut config.import_source);
+        } else {
+          source.clone_into(&mut config.import_source);
         }
       }
-      break;
+      return config;
     }
   }
-  "react".to_owned()
+  JsxConfig::default()
+}
+
+/// Extracts `compilerOptions.jsxImportSource` and `"jsx": "preserve"`
+/// from `tsconfig.json` text (JSONC tolerated). Defaults apply when
+/// the keys are absent or malformed.
+pub fn extract_jsx_config(text: &str) -> JsxConfig {
+  let mut config = JsxConfig::default();
+  let cleaned = strip_json_comments(text);
+  let Some(root) = JsonParser::new(&cleaned).parse_value() else {
+    return config;
+  };
+  let Some(options) = object_get(&root, "compilerOptions") else {
+    return config;
+  };
+  if let Some(JsonValue::Text(value)) = object_get(options, "jsxImportSource")
+    && !value.trim().is_empty()
+  {
+    config.import_source.clone_from(value);
+  }
+  if let Some(JsonValue::Text(value)) = object_get(options, "jsx") {
+    config.preserve = value == "preserve";
+  }
+  config
+}
+
+/// The JSX runtime import source for a source file (ADR-0018):
+/// `compilerOptions.jsxImportSource` of the nearest `tsconfig.json`
+/// walking up from the file's directory, stopping at a
+/// `node_modules` boundary, defaulting to `react`.
+#[allow(dead_code)]
+pub fn jsx_import_source_for(from_path: &str) -> String {
+  jsx_config_for_path(Path::new(from_path)).import_source
+}
+
+/// Like [`jsx_import_source_for`], but `file_path` may be
+/// package-relative (ADR-0033): when it is relative and
+/// `package_root` is non-empty, it is resolved under `package_root`
+/// before walking up. Absolute file paths and an empty root keep
+/// the plain behavior.
+#[allow(dead_code)]
+pub fn jsx_import_source_for_file(package_root: &str, file_path: &str) -> String {
+  let path = Path::new(file_path);
+  if path.is_absolute() || package_root.is_empty() {
+    return jsx_import_source_for(file_path);
+  }
+  jsx_config_for_path(&Path::new(package_root).join(path)).import_source
 }
 
 /// Extracts `compilerOptions.jsxImportSource` from `tsconfig.json`
@@ -50,6 +114,7 @@ fn jsx_import_source_for_path(path: &Path) -> String {
 /// commas tolerated), so a `"jsxImportSource"` occurring inside a
 /// string value elsewhere is never mistaken for the key. Returns
 /// `None` when the key is absent or malformed.
+#[allow(dead_code)]
 pub fn extract_jsx_import_source(text: &str) -> Option<String> {
   let cleaned = strip_json_comments(text);
   let root = JsonParser::new(&cleaned).parse_value()?;

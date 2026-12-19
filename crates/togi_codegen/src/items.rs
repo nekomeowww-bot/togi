@@ -3,6 +3,14 @@ use std::{collections::BTreeSet, path::PathBuf};
 use oxc_allocator::ArenaVec;
 use oxc_ast::{
   ast::{
+    AssignmentOperator,
+    AssignmentTarget,
+    AssignmentTargetMaybeDefault,
+    AssignmentTargetProperty,
+    AssignmentTargetPropertyIdentifier,
+    AssignmentTargetPropertyProperty,
+    AssignmentTargetRest,
+    BinaryOperator,
     BindingPattern,
     Declaration,
     Expression,
@@ -12,8 +20,11 @@ use oxc_ast::{
     FunctionType,
     ImportDeclarationSpecifier,
     ImportOrExportKind,
+    LogicalOperator,
     ModuleDeclaration,
     ModuleExportName,
+    ObjectAssignmentTarget,
+    PropertyKey,
     Statement,
   },
   builder::AstBuilder,
@@ -50,6 +61,7 @@ pub fn print_program<'a>(
   source_text: &'a str,
   source_len: usize,
   source_path: &str,
+  jsx_preserved: bool,
 ) -> EmitOutput {
   let mut body = ArenaVec::new_in(builder);
   for statement in statements {
@@ -84,10 +96,15 @@ pub fn print_program<'a>(
   }
   code.push_str("//# sourceMappingURL=");
   code.push_str(&stem);
-  code.push_str(".js.map\n");
+  code.push_str(if jsx_preserved {
+    ".jsx.map\n"
+  } else {
+    ".js.map\n"
+  });
   EmitOutput {
     code: Some(code),
     source_map: output.map.map(|map| map.to_json_string()),
+    jsx_preserved,
   }
 }
 
@@ -114,6 +131,190 @@ impl<'a> Emitter<'a> {
     )
   }
 
+  /// Whether `param` is props-shaped: a record destructuring pattern,
+  /// an inline record annotation, or a nominal (struct) annotation.
+  pub fn param_is_props_shaped(body: &Body, param: &togi_hir::Param) -> bool {
+    if let Some(pattern) = param.pattern {
+      return matches!(body.pattern(pattern), togi_hir::Pattern::Record { .. });
+    }
+    let Some(ty) = param.ty else { return false };
+    match body.ty(ty) {
+      togi_hir::Type::Record(_) => true,
+      togi_hir::Type::Refined(inner) => match body.ty(*inner) {
+        togi_hir::Type::Record(_) => true,
+        togi_hir::Type::Reference { names, .. } => !matches!(
+          names.last().map(String::as_str),
+          Some(
+            "String"
+              | "Int"
+              | "Bool"
+              | "Boolean"
+              | "Number"
+              | "Float"
+              | "BigInt"
+              | "Char"
+              | "Array"
+              | "Map"
+              | "Set"
+              | "Promise"
+              | "Option"
+              | "Result"
+              | "Jsx"
+          )
+        ),
+        _ => false,
+      },
+      togi_hir::Type::Reference { names, .. } => !matches!(
+        names.last().map(String::as_str),
+        Some(
+          "String"
+            | "Int"
+            | "Bool"
+            | "Boolean"
+            | "Number"
+            | "Float"
+            | "BigInt"
+            | "Char"
+            | "Array"
+            | "Map"
+            | "Set"
+            | "Promise"
+            | "Option"
+            | "Result"
+            | "Jsx"
+        )
+      ),
+      _ => false,
+    }
+  }
+
+  /// Whether the function defined by `params` returning `ret` needs
+  /// the JSX evidence unpack: one props parameter, a `Jsx` return,
+  /// and a trailing evidence parameter of its own.
+  pub fn jsx_component_eligible(
+    &self,
+    body: &Body,
+    params: &[togi_hir::Param],
+    ret: Option<togi_hir::ExprId>,
+    has_evidence_param: bool,
+  ) -> bool {
+    has_evidence_param
+      && params.len() == 1
+      && ret.is_some_and(|id| {
+        self
+          .expr_types
+          .get(&id.0)
+          .is_some_and(togi_types::Type::is_jsx)
+      })
+      && Self::param_is_props_shaped(body, &params[0])
+  }
+
+  /// `if ($h === undefined && props != null && "$h" in props) {
+  ///   ({ $h, ...props } = props);
+  /// }` — recovers evidence passed through a JSX runtime props
+  /// object (stable component reference, no wrapper arrow), and
+  /// strips `$h` so spreads never leak it onto DOM elements. A
+  /// direct call `Tag(props, $h)` takes the fast path unchanged.
+  pub fn jsx_evidence_unpack_statement(
+    &self,
+    span: Span,
+    evidence: &str,
+    props_js: &str,
+  ) -> Statement<'a> {
+    let is_undefined = Expression::new_binary_expression(
+      span,
+      self.ident_expr(span, evidence),
+      BinaryOperator::StrictEquality,
+      self.undefined_expr(span),
+      &self.builder,
+    );
+    let not_null = Expression::new_binary_expression(
+      span,
+      self.ident_expr(span, props_js),
+      BinaryOperator::Inequality,
+      Expression::new_null_literal(span, &self.builder),
+      &self.builder,
+    );
+    let in_props = Expression::new_binary_expression(
+      span,
+      Expression::new_string_literal(span, self.alloc("$h"), None, &self.builder),
+      BinaryOperator::In,
+      self.ident_expr(span, props_js),
+      &self.builder,
+    );
+    let test = Expression::new_logical_expression(
+      span,
+      Expression::new_logical_expression(
+        span,
+        is_undefined,
+        LogicalOperator::And,
+        not_null,
+        &self.builder,
+      ),
+      LogicalOperator::And,
+      in_props,
+      &self.builder,
+    );
+    let mut properties = ArenaVec::new_in(&self.builder);
+    if evidence == "$h" {
+      properties.push(
+        AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(
+          AssignmentTargetPropertyIdentifier::boxed(
+            span,
+            oxc_ast::ast::IdentifierReference::new(span, self.ident("$h"), &self.builder),
+            None,
+            &self.builder,
+          ),
+        ),
+      );
+    } else {
+      let binding = AssignmentTargetMaybeDefault::from(AssignmentTarget::from(
+        oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(
+          oxc_ast::ast::IdentifierReference::boxed(span, self.ident(evidence), &self.builder),
+        ),
+      ));
+      properties.push(AssignmentTargetProperty::AssignmentTargetPropertyProperty(
+        AssignmentTargetPropertyProperty::boxed(
+          span,
+          PropertyKey::new_static_identifier(span, self.ident("$h"), &self.builder),
+          binding,
+          &self.builder,
+        ),
+      ));
+    }
+    let rest_target = AssignmentTarget::from(
+      oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(
+        oxc_ast::ast::IdentifierReference::boxed(span, self.ident(props_js), &self.builder),
+      ),
+    );
+    let target_pattern = ObjectAssignmentTarget::boxed(
+      span,
+      properties,
+      Some(AssignmentTargetRest::boxed(
+        span,
+        rest_target,
+        &self.builder,
+      )),
+      &self.builder,
+    );
+    let target = AssignmentTarget::ObjectAssignmentTarget(target_pattern);
+    let assign = Expression::new_assignment_expression(
+      span,
+      AssignmentOperator::Assign,
+      target,
+      self.ident_expr(span, props_js),
+      &self.builder,
+    );
+    let statement = Statement::new_expression_statement(span, assign, &self.builder);
+    Statement::new_if_statement(
+      span,
+      test,
+      self.block_statement(span, vec![statement]),
+      None,
+      &self.builder,
+    )
+  }
+
   /// Pre-binds a statement list's local `fn` names in the innermost
   /// scope (ticket 04 hoisting): references before the declaration
   /// line — and recursive or sibling references inside the bodies —
@@ -130,6 +331,10 @@ impl<'a> Emitter<'a> {
     clippy::too_many_arguments,
     reason = "the function parts bundled like the other lowering helpers"
   )]
+  #[allow(
+    clippy::too_many_lines,
+    reason = "the function parts bundled like the other lowering helpers"
+  )]
   pub fn lower_function(
     &mut self,
     item: &togi_hir::FnItem,
@@ -143,6 +348,8 @@ impl<'a> Emitter<'a> {
     let item_map = tree_map.item(item.id);
     let span = span_of(item_map.range);
     let evidence_param = needs_evidence.then(|| self.evidence_name_after(None));
+    let jsx_eligible =
+      self.jsx_component_eligible(body, &body.params, body.tail, evidence_param.is_some());
     self.push_scope();
     let (params, skip) = self.bind_and_formal_params(
       &body.params,
@@ -151,7 +358,14 @@ impl<'a> Emitter<'a> {
       body,
       &body.statements,
       evidence_param.as_deref(),
+      jsx_eligible,
     );
+    let jsx_props_js = if jsx_eligible {
+      self.lookup(&body.params[0].name)
+    } else {
+      String::new()
+    };
+    let jsx_evidence = evidence_param.clone().unwrap_or_default();
     let saved_evidence = self.evidence.clone();
     self.evidence = evidence_param;
     let is_test_fn = self.test_mode && item.is_test;
@@ -186,6 +400,9 @@ impl<'a> Emitter<'a> {
     let saved_gen = self.in_gen;
     self.in_gen = is_gen;
     let mut statements = Vec::new();
+    if jsx_eligible {
+      statements.push(self.jsx_evidence_unpack_statement(span, &jsx_evidence, &jsx_props_js));
+    }
     self.emit_requires(body, map, &mut statements);
     self.emit_refinement_params(body, map, &mut statements);
     self.emit_body_contents(
@@ -271,6 +488,9 @@ impl<'a> Emitter<'a> {
   /// automatic JSX runtime import (ADR-0018), naming only the helpers
   /// this module's JSX actually used, or `None` when it used none.
   pub fn jsx_import_statement(&self) -> Option<Statement<'a>> {
+    if self.jsx_preserve {
+      return None;
+    }
     if !self.jsx_used && !self.jsxs_used && !self.fragment_used {
       return None;
     }

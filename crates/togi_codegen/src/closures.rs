@@ -15,6 +15,10 @@ impl<'a> Emitter<'a> {
   /// declaration — hoisting comes from JavaScript. The name was
   /// pre-bound by `pre_bind_local_fns`, so recursive and sibling
   /// references inside the body resolve through the outer scope.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "the local function parts bundled like the other lowering helpers"
+  )]
   pub fn emit_local_fn(
     &mut self,
     name: &str,
@@ -40,6 +44,11 @@ impl<'a> Emitter<'a> {
     let needs_evidence = self.expr_needs_evidence(id);
     let evidence_param =
       (needs_evidence && self.evidence.is_none()).then(|| self.evidence_name_after(None));
+    let ret_id = match body.expr(closure_body) {
+      Expr::Block { tail, .. } => *tail,
+      _ => Some(closure_body),
+    };
+    let jsx_eligible = self.jsx_component_eligible(body, &params, ret_id, evidence_param.is_some());
     self.push_scope();
     let block_statements: &[HirStatement] = match body.expr(closure_body) {
       Expr::Block { statements, .. } => statements,
@@ -52,7 +61,14 @@ impl<'a> Emitter<'a> {
       body,
       block_statements,
       evidence_param.as_deref(),
+      jsx_eligible,
     );
+    let jsx_props_js = if jsx_eligible {
+      self.lookup(&params[0].name)
+    } else {
+      String::new()
+    };
+    let jsx_evidence = evidence_param.clone().unwrap_or_default();
     let saved_evidence = self.evidence.clone();
     if let Some(evidence) = &evidence_param {
       self.evidence = Some(evidence.clone());
@@ -83,6 +99,9 @@ impl<'a> Emitter<'a> {
     let saved_gen = self.in_gen;
     self.in_gen = is_gen;
     let mut inner = Vec::new();
+    if jsx_eligible {
+      inner.push(self.jsx_evidence_unpack_statement(span, &jsx_evidence, &jsx_props_js));
+    }
     if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
     } else if self.is_never_statement_expr(body, closure_body) {
@@ -128,6 +147,10 @@ impl<'a> Emitter<'a> {
     clippy::too_many_arguments,
     reason = "the arrow parts bundled like the other lowering helpers"
   )]
+  #[allow(
+    clippy::too_many_lines,
+    reason = "the arrow parts bundled like the other lowering helpers"
+  )]
   pub fn lower_arrow(
     &mut self,
     body: &Body,
@@ -139,13 +162,31 @@ impl<'a> Emitter<'a> {
     evidence_param: Option<&str>,
     is_gen: bool,
   ) -> Expression<'a> {
+    let ret_id = match body.expr(closure_body) {
+      Expr::Block { tail, .. } => *tail,
+      _ => Some(closure_body),
+    };
+    let jsx_eligible = self.jsx_component_eligible(body, params, ret_id, evidence_param.is_some());
     self.push_scope();
     let block_statements: &[HirStatement] = match body.expr(closure_body) {
       Expr::Block { statements, .. } => statements,
       _ => &[],
     };
-    let (formal, skip) =
-      self.bind_and_formal_params(params, ranges, span, body, block_statements, evidence_param);
+    let (formal, skip) = self.bind_and_formal_params(
+      params,
+      ranges,
+      span,
+      body,
+      block_statements,
+      evidence_param,
+      jsx_eligible,
+    );
+    let jsx_props_js = if jsx_eligible {
+      self.lookup(&params[0].name)
+    } else {
+      String::new()
+    };
+    let jsx_evidence = evidence_param.unwrap_or_default().to_owned();
     let saved_evidence = self.evidence.clone();
     if let Some(evidence) = evidence_param {
       self.evidence = Some(evidence.to_owned());
@@ -156,6 +197,9 @@ impl<'a> Emitter<'a> {
     let saved_gen = self.in_gen;
     self.in_gen = is_gen;
     let mut inner = Vec::new();
+    if jsx_eligible {
+      inner.push(self.jsx_evidence_unpack_statement(span, &jsx_evidence, &jsx_props_js));
+    }
     let arrow_body = if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
       ArrowFunctionBody::FunctionBody(

@@ -355,6 +355,10 @@ impl<'a> Emitter<'a> {
   /// `evidence_param` is given, it is appended as a trailing plain
   /// parameter and reserved in the current scope (evidence passing,
   /// ADR-0007).
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the parameter parts bundled like the other lowering helpers"
+  )]
   pub fn bind_and_formal_params(
     &mut self,
     params: &[Param],
@@ -363,6 +367,7 @@ impl<'a> Emitter<'a> {
     body: &Body,
     statements: &[HirStatement],
     evidence_param: Option<&str>,
+    plain_params: bool,
   ) -> (
     oxc_allocator::ArenaBox<'a, FormalParameters<'a>>,
     BTreeSet<usize>,
@@ -372,7 +377,8 @@ impl<'a> Emitter<'a> {
     for (index, param) in params.iter().enumerate() {
       let param_span = ranges.get(index).copied().map_or(fallback, span_of);
       let mut destructured = None;
-      if let Some(pattern) = param.pattern
+      if !plain_params
+        && let Some(pattern) = param.pattern
         && self.pattern_destructurable(body, pattern, 0)
       {
         destructured = self.destructure_pattern(body, pattern, param_span, 0);

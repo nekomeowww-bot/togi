@@ -290,11 +290,19 @@ fn jsx_handled_component_effect_runs_on_node() {
      }}\n"
   );
   let code = emit("handled.tgx", &source);
-  // Both tag shapes are wrapped to capture the handle's evidence;
-  // the runtime calls the tag with the props alone.
+  // Both tag shapes keep a stable component reference and carry the
+  // handle's evidence as a `$h` prop (no wrapper arrow).
   assert!(
-    code.contains("=> LoggerBadge(") && code.contains("=> UI.Card("),
-    "effectful JSX tags must be wrapped with the evidence:\n{code}"
+    code.contains("_jsx(LoggerBadge,") && code.contains("_jsx(UI.Card,"),
+    "effectful JSX tags must be bare component references:\n{code}"
+  );
+  assert!(
+    code.contains("$h") && !code.contains("=> LoggerBadge(") && !code.contains("=> UI.Card("),
+    "evidence must travel in props, not a wrapper arrow:\n{code}"
+  );
+  assert!(
+    code.contains("'$h' in $param0") || code.contains("\"$h\" in"),
+    "the callee must unpack $h from props when called by a runtime:\n{code}"
   );
   let dir = env::temp_dir().join(format!("togi-jsx-handled-{}", std::process::id()));
   let _ = fs::remove_dir_all(&dir);
@@ -438,5 +446,153 @@ console.log(render(Badge({ title: 'Hi', count: 3 })))
     String::from_utf8_lossy(&output.stdout).trim(),
     "<div class=\"badge\"><h1>Hi</h1><span>3</span></div>",
     "the fixture tree renders its golden markup"
+  );
+}
+
+#[test]
+fn jsx_effectful_component_uses_stable_reference_with_h_prop() {
+  let source = format!(
+    "{EFFECTFUL_COMPONENT}export fn App() -> Jsx with Log {{\n  <LoggerBadge title='hi' />\n}}\n"
+  );
+  let code = emit("stable.tgx", &source);
+  assert!(
+    code.contains("_jsx(LoggerBadge,") && code.contains("$h"),
+    "effectful tag must be a bare reference carrying $h in props:\n{code}"
+  );
+  assert!(
+    !code.contains("=> LoggerBadge("),
+    "no inline wrapper arrow may break reconciliation:\n{code}"
+  );
+  assert!(
+    code.contains("'$h' in $param0") && code.contains("...$param0"),
+    "callee must unpack and strip $h from props:\n{code}"
+  );
+}
+
+#[test]
+fn jsx_preserve_emits_native_jsx_without_runtime() {
+  let dir = env::temp_dir().join(format!("togi-jsx-preserve-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).unwrap();
+  fs::write(
+    dir.join("tsconfig.json"),
+    "{ \"compilerOptions\": { \"jsx\": \"preserve\", \"jsxImportSource\": \"solid-js\" } }\n",
+  )
+  .unwrap();
+  let name = dir.join("main.tgx").to_string_lossy().into_owned();
+  let source = format!(
+    "{EFFECTFUL_COMPONENT}export fn App() -> Jsx with Log {{\n  <LoggerBadge title='hi' />\n}}\n"
+  );
+  let db = Database::default();
+  let file = SourceFile::new(&db, name, source, FileKind::Tgx);
+  let package = Package::new(&db, String::new(), vec![file]);
+  let out = togi_codegen::emit_js(&db, package, file);
+  assert!(out.jsx_preserved, "preserve output must flag jsx_preserved");
+  assert_eq!(out.extension(), "jsx");
+  let code = out.code.unwrap_or_else(|| panic!("must emit code"));
+  assert!(
+    code.contains("<LoggerBadge") && code.contains("$h={$h}"),
+    "preserve must emit native JSX with $h attribute:\n{code}"
+  );
+  assert!(
+    !code.contains("jsx-runtime") && !code.contains("_jsx("),
+    "preserve must not use the automatic runtime:\n{code}"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn jsx_stable_evidence_runs_and_strips_on_node() {
+  if env::var_os("PATH").is_none() {
+    eprintln!("skipping jsx stable-evidence node test: no PATH");
+    return;
+  }
+  let node = env::var_os("PATH")
+    .and_then(|paths| {
+      env::split_paths(&paths)
+        .map(|dir| dir.join("node"))
+        .find(|candidate| candidate.is_file())
+    })
+    .expect("node must be on PATH (the codegen fixture harness needs it too)");
+  let source = "\
+export effect Log { fn log(message: String) -> () }\n\
+export struct Props { title: String }\n\
+export fn LoggerBadge({ title }: Props) -> Jsx with Log {\n\
+  log(title)\n\
+  <span>{title}</span>\n\
+}\n\
+export fn Wrapper(props: Props) -> Jsx with Log {\n\
+  log(props.title)\n\
+  <div {...props} />\n\
+}\n\
+export fn App() -> Jsx with Js {\n\
+  handle <>\n\
+    <LoggerBadge title='hi' />\n\
+    <Wrapper title='yo' />\n\
+  </> {\n\
+    log(message) => console.log(message)\n\
+  }\n\
+}\n";
+  let code = emit("stable-node.tgx", source);
+  let dir = env::temp_dir().join(format!("togi-jsx-stable-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  let react = dir.join("node_modules/react");
+  fs::create_dir_all(&react).unwrap();
+  fs::write(
+    react.join("package.json"),
+    "{\"name\":\"react\",\"version\":\"0.0.0\",\"private\":true,\"type\":\"module\",\
+     \"exports\":{\".\":\"./index.js\",\"./jsx-runtime\":\"./jsx-runtime.js\"}}\n",
+  )
+  .unwrap();
+  fs::write(
+    react.join("index.js"),
+    "export const Fragment = 'fragment'\n",
+  )
+  .unwrap();
+  fs::write(
+    react.join("jsx-runtime.js"),
+    "export function jsx(type, props, key) { return { type, props: props ?? {}, key: key ?? null } }\n\
+     export function jsxs(type, props, key) { return jsx(type, props, key) }\n\
+     export const Fragment = 'fragment'\n",
+  )
+  .unwrap();
+  fs::write(dir.join("package.json"), "{\"type\":\"module\"}\n").unwrap();
+  fs::write(dir.join("main.js"), &code).unwrap();
+  fs::write(
+    dir.join("driver.mjs"),
+    "\
+import { App, LoggerBadge } from './main.js'\n\
+const el = App()\n\
+for (const child of el.props.children) {\n\
+  const inner = child.type(child.props)\n\
+  console.log(inner.type, JSON.stringify(inner.props))\n\
+}\n\
+const direct = LoggerBadge({ title: 'direct' }, { Log: { log: (m) => console.log('handled:' + m) } })\n\
+console.log(direct.type, direct.props.children)\n",
+  )
+  .unwrap();
+  let output = Command::new(node)
+    .arg("driver.mjs")
+    .current_dir(&dir)
+    .output()
+    .unwrap();
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  assert_eq!(
+    output.status.code(),
+    Some(0),
+    "stable-evidence module must run cleanly on node:\n{}\n{code}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert!(
+    stdout.contains("span {\"children\":\"hi\"}"),
+    "runtime ($h-in-props) call must work:\n{stdout}\n{code}"
+  );
+  assert!(
+    stdout.contains("handled:direct") && stdout.contains("span direct"),
+    "direct Tag(props, $h) call must keep working:\n{stdout}\n{code}"
+  );
+  assert!(
+    stdout.contains("div {\"title\":\"yo\"}"),
+    "{{...props}} must not leak $h onto the DOM element:\n{stdout}\n{code}"
   );
 }

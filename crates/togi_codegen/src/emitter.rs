@@ -182,6 +182,11 @@ pub struct Emitter<'a> {
   /// The JSX runtime import source (`compilerOptions.jsxImportSource`
   /// of the nearest `tsconfig.json`, ADR-0018), e.g. `preact`.
   pub jsx_import_source: String,
+  /// Whether `"jsx": "preserve"` emits native JSX instead of
+  /// automatic-runtime calls.
+  pub jsx_preserve: bool,
+  /// Whether preserved JSX was actually emitted in this module.
+  pub jsx_preserved_used: bool,
   /// The name used in contract-violation messages for the function
   /// currently being lowered (ADR-0029).
   pub contract_fn_name: String,

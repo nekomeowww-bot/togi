@@ -877,3 +877,42 @@ fn build_json_reports_diagnostics_and_clean_builds() {
   );
   assert!(dir.join("main.js").exists(), "clean build still emits");
 }
+
+#[test]
+fn build_preserve_writes_jsx_output() {
+  let dir = root("preserve-jsx");
+  write(
+    &dir,
+    "tsconfig.json",
+    "{ \"compilerOptions\": { \"jsx\": \"preserve\", \"jsxImportSource\": \"solid-js\" } }\n",
+  );
+  write(
+    &dir,
+    "src/main.tgx",
+    "export struct Props { title: String }\n\
+     export fn Badge({ title }: Props) -> Jsx = <span>{title}</span>\n\
+     export fn App() -> Jsx = <Badge title=\"hi\" />\n",
+  );
+  let (status, stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "preserve build failed: {stdout}\n{stderr}");
+  let files = dist_files(&dir);
+  assert!(
+    files.contains_key("main.jsx") && files.contains_key("main.jsx.map"),
+    "preserve build must write .jsx output, got {:?}",
+    files.keys().collect::<Vec<_>>()
+  );
+  assert!(
+    !files.contains_key("main.js"),
+    "preserve build must not write .js, got {:?}",
+    files.keys().collect::<Vec<_>>()
+  );
+  let code = String::from_utf8_lossy(&files["main.jsx"]).into_owned();
+  assert!(
+    code.contains("<Badge") && code.contains("<span>"),
+    "preserved output must contain native JSX, got:\n{code}"
+  );
+  assert!(
+    !code.contains("jsx-runtime"),
+    "preserved output must not import a JSX runtime, got:\n{code}"
+  );
+}

@@ -36,6 +36,8 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode
       for stale in [
         out_root.join(rel_path.with_extension("js")),
         out_root.join(rel_path.with_extension("js.map")),
+        out_root.join(rel_path.with_extension("jsx")),
+        out_root.join(rel_path.with_extension("jsx.map")),
         out_root.join(rel_path.with_extension("d.ts")),
       ] {
         if let Err(error) = remove_stale_output(&stale) {
@@ -52,6 +54,7 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode
   }
   for (disk, file) in files.iter().zip(file_ids.iter()) {
     let emitted = togi_codegen::emit_js(db, *package, *file);
+    let ext = emitted.extension();
     let (Some(code), Some(source_map)) = (emitted.code, emitted.source_map) else {
       eprintln!(
         "error: internal error: emission produced no code for {}",
@@ -60,12 +63,12 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode
       return ExitCode::from(2);
     };
     let rel_path = Path::new(&disk.rel);
-    let js_path = out_root.join(rel_path.with_extension("js"));
+    let js_path = out_root.join(rel_path.with_extension(ext));
     if let Err(error) = write_output(&js_path, &code) {
       eprintln!("error: cannot write {}: {error}", js_path.display());
       return ExitCode::from(2);
     }
-    let map_path = out_root.join(rel_path.with_extension("js.map"));
+    let map_path = out_root.join(rel_path.with_extension(format!("{ext}.map")));
     if let Err(error) = write_output(&map_path, &source_map) {
       eprintln!("error: cannot write {}: {error}", map_path.display());
       return ExitCode::from(2);
@@ -118,7 +121,9 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>, json: bool) -> ExitCod
   let mut sink = DiagSink::new(json);
   if report_build_gate(db, package, sorted_files, sorted_ids, &entry.dir, &mut sink) {
     for (js_path, map_path, dts_path) in &outputs {
-      for stale in [js_path, map_path, dts_path] {
+      let jsx_path = js_path.with_extension("jsx");
+      let jsx_map_path = js_path.with_extension("jsx.map");
+      for stale in [js_path, map_path, &jsx_path, &jsx_map_path, dts_path] {
         if let Err(error) = remove_stale_output(stale) {
           eprintln!(
             "error: cannot remove stale output {}: {error}",
@@ -150,10 +155,15 @@ fn write_emitted_file(
   file_id: togi_db::SourceFile,
   rel: &str,
   js_path: &Path,
-  map_path: &Path,
+  _map_path: &Path,
   dts_path: &Path,
 ) -> Result<(), ExitCode> {
   let emitted = togi_codegen::emit_js(db, package, file_id);
+  let ext = emitted.extension();
+  let js_path_owned = js_path.with_extension(ext);
+  let js_path = &js_path_owned;
+  let map_path_owned = js_path.with_extension(format!("{ext}.map"));
+  let map_path = &map_path_owned;
   let Some(code) = emitted.code else {
     eprintln!("error: internal error: emission produced no code for {rel}");
     return Err(ExitCode::from(2));
