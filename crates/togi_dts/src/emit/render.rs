@@ -1,0 +1,193 @@
+use togi_hir::Item;
+use togi_types::{DeclKey, Type};
+
+use super::{
+  Ctx,
+  util::{doc_comments, generics_str, param_name, togi_doc_block},
+};
+
+impl Ctx<'_> {
+  /// Renders the whole module: type imports first, then one block per
+  /// exported declaration in source order.
+  pub(super) fn render(&mut self) -> String {
+    let docs = doc_comments(self.db, self.file);
+    // ADR-0028: the interface-format version header comes first.
+    let mut blocks: Vec<String> = vec!["/** @togi-interface 1 */".to_owned()];
+    let imports = self.import_lines();
+    if !imports.is_empty() {
+      blocks.push(imports.join("\n"));
+    }
+    let items: Vec<Item> = self.tree.items.clone();
+    for (index, item) in items.iter().enumerate() {
+      let doc = docs.get(index).cloned().unwrap_or_default();
+      blocks.extend(self.render_item(item, &doc));
+    }
+    if blocks.len() == 1 {
+      // No exported declarations: still a module, not a global script.
+      format!("{}\nexport {{}};\n", blocks[0])
+    } else {
+      format!("{}\n", blocks.join("\n\n"))
+    }
+  }
+
+  /// Renders one item, prefixing its doc comments to the first block.
+  pub(super) fn render_item(&mut self, item: &Item, doc: &str) -> Vec<String> {
+    let mut blocks = match item {
+      Item::Function(item) => self.fn_blocks(item),
+      Item::Struct(item) =>
+        if self.type_exported(item.exported, &item.name) {
+          self.struct_blocks(item)
+        } else {
+          Vec::new()
+        },
+      Item::Enum(item) =>
+        if self.type_exported(item.exported, &item.name) {
+          self.enum_blocks(item)
+        } else {
+          Vec::new()
+        },
+      Item::TypeAlias(item) =>
+        if self.type_exported(item.exported, &item.name) {
+          self.alias_blocks(item)
+        } else {
+          Vec::new()
+        },
+      Item::Effect(item) => self.effect_blocks(item),
+      Item::ExportNamed(item) =>
+        if item.source.is_none() {
+          self.export_named_local(item)
+        } else {
+          self.export_named_from(item)
+        },
+      Item::ExportAll(item) => Self::export_all_block(item).into_iter().collect(),
+      Item::ExportDefault(item) => {
+        let ty = self.default_type(item.id);
+        vec![format!(
+          "declare const _default: {};\nexport default _default;",
+          self.ty(&ty, false)
+        )]
+      },
+      _ => Vec::new(),
+    };
+    // ADR-0028: end the first block's TSDoc with its `@togi` tag.
+    let doc = match self.togi_tag(item) {
+      Some(tag) if !blocks.is_empty() => togi_doc_block(doc, &tag),
+      _ => doc.to_owned(),
+    };
+    if !doc.is_empty()
+      && let Some(first) = blocks.first_mut()
+    {
+      *first = format!("{doc}\n{first}");
+    }
+    blocks
+  }
+
+  /// Declarations for a type's derived functions (ADR-0009):
+  /// `Type$encode` / `Type$decode` / `Type$inspect` for each trait
+  /// the type derives.
+  pub(super) fn derived_blocks(
+    &self,
+    name: &str,
+    generic_params: &[String],
+    derives: togi_hir::DeriveFlags,
+  ) -> Vec<String> {
+    let owner = format!("{}#{name}", self.module);
+    let args: Vec<Type> = generic_params
+      .iter()
+      .enumerate()
+      .map(|(index, generic)| {
+        Type::param(
+          owner.clone(),
+          u32::try_from(index).unwrap_or(u32::MAX),
+          generic.clone(),
+        )
+      })
+      .collect();
+    let nominal = Type::nominal(DeclKey::new(self.module.clone(), name.to_owned()), args);
+    let generics = generics_str(generic_params);
+    let nominal_text = self.ty(&nominal, false);
+    let mut blocks = Vec::new();
+    if derives.encode {
+      blocks.push(format!(
+        "export function {name}$encode{generics}(value: {nominal_text}): unknown;"
+      ));
+    }
+    if derives.decode {
+      let result = self.ty(&Type::result(nominal, Type::string()), false);
+      blocks.push(format!(
+        "export function {name}$decode{generics}(raw: unknown): {result};"
+      ));
+    }
+    if derives.inspect {
+      blocks.push(format!(
+        "export function {name}$inspect{generics}(value: {nominal_text}): string;"
+      ));
+    }
+    blocks
+  }
+
+  /// Renders an exported `fn` (plain name, or `Type$name` for a method).
+  pub(super) fn fn_blocks(&self, item: &togi_hir::FnItem) -> Vec<String> {
+    // `#[test]` functions are omitted from declarations (ADR-0032).
+    if item.is_test {
+      return Vec::new();
+    }
+    let exported = item.is_exported_value(self.tree)
+      || self.is_listed(&item.js_name())
+      || self.is_listed(&item.name);
+    if !exported {
+      return Vec::new();
+    }
+    let exported_name = self
+      .listed_alias(&item.js_name())
+      .or_else(|| self.listed_alias(&item.name))
+      .map_or_else(|| item.js_name(), str::to_owned);
+    vec![self.fn_decl(item, &exported_name)]
+  }
+
+  /// One exported function/method declaration.
+  pub(super) fn fn_decl(&self, item: &togi_hir::FnItem, exported_name: &str) -> String {
+    let signature = togi_types::item_signature(self.db, self.package, self.file, item.id);
+    let inferred = togi_types::infer_body(self.db, self.package, self.file, item.id);
+    let mut generics: Vec<String> = Vec::new();
+    for name in signature
+      .type_generic_params
+      .iter()
+      .chain(&signature.generic_params)
+    {
+      if !generics.contains(name) {
+        generics.push(name.clone());
+      }
+    }
+    let mut param_text: Vec<String> = Vec::new();
+    for (index, param) in signature.params.iter().enumerate() {
+      let ty = param
+        .ty
+        .clone()
+        .or_else(|| inferred.param_types.get(index).cloned())
+        .unwrap_or_else(Type::unknown);
+      let name = param_name(&param.name, index);
+      param_text.push(format!("{}: {}", name, self.ty(&ty, false)));
+    }
+    let row = togi_types::fn_effect_row(self.db, self.package, self.file, item.id);
+    if let Some(handlers) = self.handlers_type(&row) {
+      let handlers_name = if param_text.iter().any(|text| text.starts_with("handlers:")) {
+        "$handlers"
+      } else {
+        "handlers"
+      };
+      param_text.push(format!("{handlers_name}: {handlers}"));
+    }
+    let ret = signature
+      .return_type
+      .or_else(|| togi_types::fn_return_type(self.db, self.package, self.file, item.id))
+      .or_else(|| inferred.return_type.clone())
+      .unwrap_or_else(Type::unknown);
+    let ret = self.promise_ret(&ret, &row);
+    format!(
+      "export function {exported_name}{}({}): {ret};",
+      generics_str(&generics),
+      param_text.join(", ")
+    )
+  }
+}

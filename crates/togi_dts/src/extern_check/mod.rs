@@ -1,0 +1,165 @@
+//! Wiring shadow TypeScript into the compiler (ADR-0019, slice B).
+//!
+//! `check_module_externs` runs tsrs over a generated shadow `.ts`
+//! file per module and maps semantic diagnostics back to togi
+//! source ranges as `togi/extern-type-error` diagnostics.
+//!
+//! Only expressions that touch an `Extern`-typed value (a JS
+//! global, a value from a JavaScript module import, or anything
+//! derived from one) are emitted into the shadow file, as scoped
+//! blocks with typed declarations for the togi bindings they
+//! reference and literal arguments preserved verbatim (so
+//! TypeScript overload selection works). Complex togi
+//! sub-expressions become casts through their known togi type.
+//! Packages with no installed types are declared `any` instead of
+//! imported, so an uninstalled `zod` never produces `TS2307`.
+
+use std::{
+  collections::{HashMap, HashSet},
+  path::{Path, PathBuf},
+};
+
+use togi_db::{Database, Diagnostic, Package, SourceFile};
+use togi_hir::{Body, BodySourceMap, ExprId, ModuleItemTree, ResolvedExpr};
+use togi_syntax::TextRange;
+use togi_types::{BodyTypes, DeclKey, Type};
+
+mod await_;
+mod boundaries;
+mod check;
+mod collect;
+mod emit;
+mod emit_ctor;
+mod emit_expr;
+mod imports;
+mod map;
+mod packages;
+mod paths;
+mod siblings;
+mod ts_type;
+mod walk;
+
+/// The shadow diagnostic code every extern type error carries.
+pub const EXTERN_TYPE_ERROR_CODE: &str = "togi/extern-type-error";
+
+/// Type-checks one module's extern interactions with shadow TypeScript.
+///
+/// Returns diagnostics mapped back to togi source ranges (ADR-0019
+/// slice B). Returns an empty vector without
+/// invoking tsrs when the module has no extern interaction (no
+/// non-`.tg`/`.tgx` imports in use and no `Extern`-typed
+/// expressions reaching a call, `new`, member or index).
+#[must_use]
+pub fn check_module_externs(
+  db: &Database,
+  package: Package,
+  file: SourceFile,
+  project_root: &Path,
+) -> Vec<Diagnostic> {
+  let mut checker = ModuleChecker::new(db, package, file, project_root);
+  checker.run()
+}
+
+/// One lowered body plus its inference and resolution side tables.
+struct BodyCtx {
+  body: Body,
+  source_map: BodySourceMap,
+  types: BodyTypes,
+  resolved: HashMap<ExprId, ResolvedExpr>,
+  declared_names: HashSet<String>,
+  /// Whether this context is a top-level statement item: its `let`
+  /// bindings are module values visible to later contexts.
+  top_level: bool,
+}
+
+impl BodyCtx {
+  fn expr_type(&self, id: ExprId) -> Option<Type> {
+    self.types.expr_type(id).cloned()
+  }
+
+  fn range(&self, id: ExprId) -> TextRange {
+    self.source_map.expr_range(id)
+  }
+}
+
+/// Which shadow interaction shape an emitted block came from.
+enum InteractionKind {
+  Expr(ExprId),
+  Assign {
+    target: ExprId,
+    value: ExprId,
+  },
+  /// An extern value crossing a typed togi boundary (an annotated
+  /// `let`, a declared return type, or a togi function parameter):
+  /// emitted as `const __togi_bound_N: <T> = <value>;` so a mismatch
+  /// between the real TypeScript type and `T` is a TS2322.
+  Boundary {
+    value: ExprId,
+    ty: Type,
+  },
+}
+
+struct Interaction {
+  ctx: usize,
+  kind: InteractionKind,
+}
+
+struct ModuleChecker<'a> {
+  db: &'a dyn togi_db::Db,
+  package: Package,
+  file: SourceFile,
+  file_path: String,
+  tree: ModuleItemTree,
+  project_root: PathBuf,
+  effective_root: PathBuf,
+  imported_locals: HashSet<String>,
+  module_value_names: HashSet<String>,
+  /// Local `struct`/`enum`/`type` name -> shadow TypeScript name.
+  local_type_names: HashMap<String, String>,
+  /// Foreign declaration -> shadow import alias.
+  foreign_type_names: HashMap<DeclKey, String>,
+  import_lines: Vec<String>,
+  any_locals: Vec<String>,
+  siblings: Vec<(String, String)>,
+  contexts: Vec<BodyCtx>,
+  interactions: Vec<Interaction>,
+  /// Togi function name (local or imported from a `.tg` module) ->
+  /// parameter types in order (`None` for unannotated): the boundary
+  /// types for call arguments (ADR-0019 slice C).
+  fn_params: HashMap<String, Vec<Option<Type>>>,
+  /// Closure nesting depth during interaction collection: a
+  /// `return` inside a closure is checked against the closure's
+  /// own return type, never the enclosing function's.
+  closure_depth: usize,
+}
+
+/// One `const` declaration line hoisted above an interaction block:
+/// the full line text (without its newline) plus the togi spans of
+/// any expression inside it, relative to the line start. Extern
+/// locals initialized from their defining expression keep their
+/// real TypeScript type this way (ADR-0019 slice C).
+struct Decl {
+  name: String,
+  line: String,
+  spans: Vec<(usize, usize, TextRange)>,
+}
+
+/// Per-interaction shadow text builder: appends TypeScript for one
+/// togi expression, recording `(start, end, togi_range)` spans and
+/// the local declarations the expression needs.
+struct Builder<'m> {
+  checker: &'m ModuleChecker<'m>,
+  ctx: &'m BodyCtx,
+  ctx_index: usize,
+  text: String,
+  spans: Vec<(usize, usize, TextRange)>,
+  decls: Vec<Decl>,
+  decl_names: HashSet<String>,
+  depth: usize,
+  /// Names bound by enclosing shadow arrow parameters / block
+  /// locals: uses refer to those bindings, never to a hoisted
+  /// `const … = undefined as any` declaration.
+  scopes: Vec<HashSet<String>>,
+}
+
+type Checkpoint = (usize, usize, usize);

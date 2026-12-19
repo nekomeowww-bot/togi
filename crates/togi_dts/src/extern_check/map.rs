@@ -1,0 +1,122 @@
+use std::{
+  collections::{BTreeSet, HashMap},
+  path::Path,
+};
+
+use togi_db::{Database, Diagnostic, Package, SourceFile};
+use togi_hir::{Item, ItemId, ModuleItemTree};
+use togi_syntax::TextRange;
+use togi_types::Type;
+
+use super::{
+  EXTERN_TYPE_ERROR_CODE,
+  paths::{normalize_path, quoted_name},
+};
+
+/// Parameter types of every togi function callable by bare name from
+/// this module: its own `fn` items and `fn`s imported from `.tg`
+/// modules. Used for call-argument boundary checks.
+pub(super) fn togi_fn_params(
+  db: &Database,
+  package: Package,
+  file: SourceFile,
+  tree: &ModuleItemTree,
+  file_path: &str,
+) -> HashMap<String, Vec<Option<Type>>> {
+  let mut out: HashMap<String, Vec<Option<Type>>> = HashMap::new();
+  let params_of = |file: SourceFile, item: ItemId| -> Vec<Option<Type>> {
+    togi_types::item_signature(db, package, file, item)
+      .params
+      .iter()
+      .map(|param| param.ty.clone())
+      .collect()
+  };
+  for item in &tree.items {
+    if let Item::Function(fn_item) = item {
+      let params = params_of(file, fn_item.id);
+      out.insert(fn_item.name.clone(), params.clone());
+      out.insert(fn_item.js_name(), params);
+    }
+  }
+  let parent = file_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+  for item in &tree.items {
+    let Item::Import(import) = item else { continue };
+    let Some(spec) = &import.source else { continue };
+    if !togi_hir::is_togi_specifier(spec) {
+      continue;
+    }
+    let module_path = normalize_path(&Path::new(parent).join(spec))
+      .to_string_lossy()
+      .replace('\\', "/");
+    let Some(foreign) = togi_db::package_file(db, package, module_path) else {
+      continue;
+    };
+    let foreign_tree = togi_hir::module_item_tree(db, foreign);
+    for binding in &import.bindings {
+      for item in &foreign_tree.items {
+        if let Item::Function(fn_item) = item
+          && fn_item.name == binding.imported
+        {
+          out.insert(binding.local.clone(), params_of(foreign, fn_item.id));
+        }
+      }
+    }
+  }
+  out
+}
+
+/// Maps shadow diagnostics to togi diagnostics, dropping
+/// uninstalled-package noise (`TS2307`), JS-only packages
+/// (`TS7016`), unknown JS globals the bundled libs do not declare
+/// (`process` without `@types/node`, `TS2304`/`TS2580`), and any
+/// diagnostic not overlapping a recorded interaction span.
+pub(super) fn map_diagnostics(
+  diagnostics: &[crate::shadow::ShadowDiagnostic],
+  spans: &[(usize, usize, TextRange)],
+) -> Vec<Diagnostic> {
+  let mut seen: BTreeSet<(u32, String, u32, u32)> = BTreeSet::new();
+  let mut out: Vec<Diagnostic> = Vec::new();
+  for diagnostic in diagnostics {
+    if matches!(diagnostic.code, 2307 | 7016) {
+      continue;
+    }
+    if matches!(diagnostic.code, 2304 | 2580 | 2591)
+      && quoted_name(&diagnostic.message).is_some_and(|name| togi_hir::JS_GLOBALS.contains(&name))
+    {
+      continue;
+    }
+    let Some(range) = mapped_range(diagnostic.start, diagnostic.end, spans) else {
+      continue;
+    };
+    let start = u32::from(range.start());
+    let end = u32::from(range.end());
+    if !seen.insert((diagnostic.code, diagnostic.message.clone(), start, end)) {
+      continue;
+    }
+    // De-duplicate identical findings at the same range that only
+    // differ by the code a nested/outer emission produced twice.
+    out.push(Diagnostic::new(
+      EXTERN_TYPE_ERROR_CODE,
+      format!("TS{}: {}", diagnostic.code, diagnostic.message),
+      range,
+    ));
+  }
+  out
+}
+
+pub(super) fn mapped_range(
+  start: usize,
+  end: usize,
+  spans: &[(usize, usize, TextRange)],
+) -> Option<TextRange> {
+  let mut best: Option<&(usize, usize, TextRange)> = None;
+  for span in spans {
+    let contains = start >= span.0 && start < span.1.max(span.0 + 1);
+    let overlaps = start < span.1 && end > span.0;
+    if (contains || overlaps) && best.is_none_or(|current| span.1 - span.0 < current.1 - current.0)
+    {
+      best = Some(span);
+    }
+  }
+  best.map(|span| span.2)
+}

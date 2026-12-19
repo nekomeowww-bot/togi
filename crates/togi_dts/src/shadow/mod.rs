@@ -1,0 +1,303 @@
+//! Shadow TypeScript checking (ADR-0019, slice A): run tsrs in-process
+//! over a generated shadow `.ts` file and read the results back.
+//!
+//! The shadow file lives only in an overlay file system: tsrs's bundled
+//! TypeScript libraries (`lib.es*.d.ts`, `lib.dom.d.ts`) and the real
+//! files under `project_root` (`node_modules`, `@types/*`) come from
+//! disk, while the shadow source (and any virtual sibling `.d.ts`
+//! files for local togi modules) are served from memory. Semantic
+//! diagnostics are collected for the shadow file only, and each named
+//! probe binding's type is projected to [`ProjectedType`].
+
+use std::{collections::HashMap, path::Path, sync::Arc};
+
+use tsrs_ast::Node;
+use tsrs_compiler::{Context, ProgramOptions, new_compiler_host, new_program};
+use tsrs_core::{
+  CompilerOptions,
+  ModuleKind,
+  ModuleResolutionKind,
+  P,
+  ScriptTarget,
+  Tristate,
+  collections::OrderedMap,
+  tspath::ComparePathsOptions,
+};
+use tsrs_tsoptions::new_parsed_command_line;
+use tsrs_vfs::{FS, bundled};
+
+mod host;
+mod json;
+mod project;
+mod tsconfig;
+
+use host::OverlayFs;
+use project::{collect_probes, join_virtual, normalized_root, project_type, shadow_diagnostic};
+use tsconfig::{TsconfigOptions, load_tsconfig};
+
+/// One request to check a generated shadow TypeScript file against the
+/// project rooted at `project_root`.
+pub struct ShadowCheckRequest<'a> {
+  /// Directory holding `node_modules` and any real sibling files.
+  pub project_root: &'a Path,
+  /// Name of the virtual shadow file, relative to `project_root`
+  /// (for example `__togi_shadow__.ts`).
+  pub virtual_file_name: &'a str,
+  /// The shadow file's TypeScript source.
+  pub source: &'a str,
+  /// Binding names declared in `source` (for example
+  /// `const __togi_probe_0 = ...`) whose types should be projected.
+  pub probes: &'a [String],
+  /// Extra virtual files served alongside the shadow file, as
+  /// `(name relative to project_root, source)` pairs, for example
+  /// `("./local.d.ts", "...")` for a local togi module.
+  pub sibling_files: &'a [(&'a str, &'a str)],
+}
+
+/// A semantic diagnostic from the shadow file, with a byte range and
+/// 1-based line/column into [`ShadowCheckRequest::source`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShadowDiagnostic {
+  /// TypeScript error code (for example `2345` for TS2345).
+  pub code: u32,
+  /// The localized diagnostic message.
+  pub message: String,
+  /// Byte offset of the start of the span in the shadow source.
+  pub start: usize,
+  /// Byte offset of the end of the span in the shadow source.
+  pub end: usize,
+  /// 1-based line of `start`.
+  pub line: u32,
+  /// 1-based column (in bytes from the line start) of `start`.
+  pub column: u32,
+}
+
+/// A TypeScript type projected into the subset togi can represent.
+///
+/// Anything outside the subset (records, functions, classes, untagged
+/// unions, conditional/mapped types, ...) is [`ProjectedType::Extern`];
+/// `any` and `unknown` are [`ProjectedType::Unknown`] (ADR-0004).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProjectedType {
+  /// `string` (including string literals).
+  String,
+  /// `number` (including number literals).
+  Number,
+  /// `bigint`.
+  BigInt,
+  /// `boolean`.
+  Bool,
+  /// `void` (and a bare `undefined`).
+  Void,
+  /// `never`.
+  Never,
+  /// `any` or `unknown` (ADR-0004), or a probe that was not found.
+  Unknown,
+  /// `Array<T>` / `readonly T[]` / `T[]`.
+  Array(Box<Self>),
+  /// `T | undefined` / `T | null`.
+  Option(Box<Self>),
+  /// `Promise<T>` (and `PromiseLike<T>`).
+  Promise(Box<Self>),
+  /// `Map<K, V>`.
+  Map(Box<Self>, Box<Self>),
+  /// `Set<T>`.
+  Set(Box<Self>),
+  /// A tuple type `[A, B, ...]`.
+  Tuple(Vec<Self>),
+  /// Any other (extern) type.
+  Extern,
+}
+
+/// The outcome of [`check_shadow_ts`].
+pub struct ShadowCheckResult {
+  /// Semantic diagnostics for the shadow file only, in source order.
+  pub diagnostics: Vec<ShadowDiagnostic>,
+  /// `(probe name, projected type)` in the order probes were requested.
+  /// A probe with no matching binding projects to `Unknown`.
+  pub probe_types: Vec<(String, ProjectedType)>,
+}
+
+/// Checks `req.source` as shadow TypeScript against the real project
+/// at `project_root`, using tsrs in-process.
+///
+/// Each call builds a fresh TypeScript program over the bundled
+/// libraries plus `project_root/node_modules`; there is no caching
+/// between calls in this slice.
+#[must_use]
+pub fn check_shadow_ts(req: &ShadowCheckRequest<'_>) -> ShadowCheckResult {
+  let root = normalized_root(req.project_root);
+  let shadow_path = join_virtual(&root, req.virtual_file_name);
+
+  let mut files: HashMap<String, String> = HashMap::new();
+  files.insert(shadow_path.clone(), req.source.to_owned());
+  for (name, text) in req.sibling_files {
+    files.insert(join_virtual(&root, name), (*text).to_owned());
+  }
+  let fs: Arc<dyn FS> = Arc::new(OverlayFs::new(files));
+  let host = new_compiler_host(
+    &root,
+    Arc::clone(&fs),
+    &bundled::lib_path(),
+    None,
+    None,
+    None,
+  );
+
+  // The project's nearest `tsconfig.json` (walking up from
+  // `project_root`, stopping at the filesystem root or a
+  // `node_modules` boundary) overrides the hardcoded defaults for
+  // `lib`, `types`, `typeRoots`, `baseUrl`, and `paths`; anything it
+  // does not set keeps the bundled `es2022`/`dom` libraries and the
+  // `@types/node` auto-discovery below.
+  let tsconfig = load_tsconfig(Path::new(&root));
+  let node_root = node_types_root(Path::new(&root));
+  let (types, type_roots) = shadow_types(tsconfig.as_ref(), node_root.as_deref());
+  let lib = tsconfig
+    .as_ref()
+    .and_then(|config| config.lib.clone())
+    .unwrap_or_else(|| vec!["es2022".to_owned(), "dom".to_owned()]);
+  let paths = tsconfig.as_ref().and_then(|config| {
+    config.paths.as_ref().map(|entries| {
+      let mut map: OrderedMap<String, Option<Vec<String>>> = OrderedMap::default();
+      for (pattern, substitutions) in entries {
+        map.insert(pattern.clone(), Some(substitutions.clone()));
+      }
+      Arc::new(map)
+    })
+  });
+  let options = CompilerOptions {
+    strict: Tristate::True,
+    strict_null_checks: Tristate::True,
+    no_implicit_any: Tristate::True,
+    strict_function_types: Tristate::True,
+    no_implicit_this: Tristate::True,
+    no_emit: Tristate::True,
+    skip_lib_check: Tristate::True,
+    target: ScriptTarget::ES2022,
+    module: ModuleKind::ES_NEXT,
+    module_resolution: ModuleResolutionKind::BUNDLER,
+    lib: Some(lib),
+    types,
+    type_roots,
+    base_url: tsconfig
+      .as_ref()
+      .and_then(|config| config.base_url.clone())
+      .unwrap_or_default(),
+    paths,
+    paths_base_path: tsconfig
+      .as_ref()
+      .map_or_else(String::new, |config| config.paths_base_path.clone()),
+    ..CompilerOptions::default()
+  };
+  let parsed = new_parsed_command_line(
+    P::new(options),
+    vec![shadow_path.clone()],
+    Vec::new(),
+    ComparePathsOptions {
+      use_case_sensitive_file_names: true,
+      current_directory: root.clone(),
+    },
+  );
+
+  let ctx = Context::default();
+  let program = match new_program(&ctx, ProgramOptions::new(P::new(parsed), host)) {
+    Ok(program) => program,
+    Err(error) => return failed(&format!("failed to create TypeScript program: {error:?}")),
+  };
+  program.bind_source_files();
+  let Some(file) = program.get_source_file(&shadow_path) else {
+    return failed("shadow file is not in the TypeScript program");
+  };
+
+  let diagnostics = program
+    .get_semantic_diagnostics(&ctx, Some(file))
+    .iter()
+    .filter(|diagnostic| diagnostic.file() == Some(file))
+    .map(|diagnostic| shadow_diagnostic(diagnostic, req.source))
+    .collect();
+
+  let mut probe_nodes: HashMap<String, P<Node>> = HashMap::new();
+  for &statement in file.statements().nodes() {
+    collect_probes(statement, req.probes, &mut probe_nodes);
+  }
+
+  let mut checker = program.get_type_checker(&ctx);
+  let mut probe_types = Vec::with_capacity(req.probes.len());
+  for probe in req.probes {
+    let projected = probe_nodes
+      .get(probe.as_str())
+      .map_or(ProjectedType::Unknown, |&node| {
+        let ty = checker.get_type_at_location(node);
+        project_type(&mut checker, ty, 0)
+      });
+    probe_types.push((probe.clone(), projected));
+  }
+  drop(checker);
+
+  ShadowCheckResult {
+    diagnostics,
+    probe_types,
+  }
+}
+
+/// The result for a request that could not build a program at all: no
+/// probes resolved, one synthetic diagnostic at the shadow start.
+fn failed(message: &str) -> ShadowCheckResult {
+  ShadowCheckResult {
+    diagnostics: vec![ShadowDiagnostic {
+      code: 0,
+      message: message.to_owned(),
+      start: 0,
+      end: 0,
+      line: 1,
+      column: 1,
+    }],
+    probe_types: Vec::new(),
+  }
+}
+
+/// The `@types` directory holding an installed `@types/node` at or
+/// above `root` (forward slashes), if any.
+fn node_types_root(root: &Path) -> Option<String> {
+  let mut current: Option<&Path> = Some(root);
+  while let Some(dir) = current {
+    let types_dir = dir.join("node_modules").join("@types");
+    if types_dir.join("node").is_dir() {
+      return Some(types_dir.to_string_lossy().replace('\\', "/"));
+    }
+    current = dir.parent();
+  }
+  None
+}
+
+/// The `types`/`typeRoots` pair for the shadow program: explicit
+/// tsconfig values win; otherwise, when `@types/node` is installed
+/// (and reachable from any explicit `typeRoots`), include it
+/// explicitly so the ambient `node:*` declarations and globals
+/// (`process`, `Buffer`, …) resolve from the real package instead of
+/// failing as uninstalled. `typeRoots` points at the `@types`
+/// directory that holds it.
+fn shadow_types(
+  tsconfig: Option<&TsconfigOptions>,
+  node_root: Option<&str>,
+) -> (Option<Vec<String>>, Option<Vec<String>>) {
+  let explicit_roots = tsconfig.and_then(|config| config.type_roots.clone());
+  let type_roots = explicit_roots
+    .clone()
+    .or_else(|| node_root.map(|dir| vec![dir.to_owned()]));
+  let explicit_types = tsconfig.and_then(|config| config.types.clone());
+  let types = explicit_types.or_else(|| {
+    let node_reachable = node_root.is_some()
+      && explicit_roots.as_ref().is_none_or(|roots| {
+        roots
+          .iter()
+          .any(|root| Path::new(root).join("node").is_dir())
+      });
+    node_reachable.then(|| vec!["node".to_owned()])
+  });
+  (types, type_roots)
+}
+
+#[cfg(test)]
+mod tests;

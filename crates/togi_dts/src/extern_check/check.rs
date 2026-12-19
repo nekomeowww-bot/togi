@@ -1,0 +1,166 @@
+use std::{
+  collections::{HashMap, HashSet},
+  fmt::Write as _,
+  path::Path,
+};
+
+use togi_db::{Database, Diagnostic, Package, SourceFile};
+use togi_hir::{Item, ItemId};
+use togi_syntax::TextRange;
+
+use super::{
+  BodyCtx,
+  ModuleChecker,
+  map::{map_diagnostics, togi_fn_params},
+  paths::{absolutize, nearest_node_modules_root},
+};
+use crate::shadow::{ShadowCheckRequest, check_shadow_ts};
+
+impl<'a> ModuleChecker<'a> {
+  pub(super) fn new(
+    db: &'a Database,
+    package: Package,
+    file: SourceFile,
+    project_root: &Path,
+  ) -> Self {
+    let tree = togi_hir::module_item_tree(db, file);
+    let file_path = file.path(db).to_owned();
+    let mut imported_locals: HashSet<String> = HashSet::new();
+    for item in &tree.items {
+      if let Item::Import(item) = item
+        && let Some(source) = &item.source
+        && !togi_hir::is_togi_specifier(source)
+      {
+        for binding in &item.bindings {
+          imported_locals.insert(binding.local.clone());
+        }
+      }
+    }
+    let absolute = absolutize(project_root);
+    let effective_root = nearest_node_modules_root(&absolute);
+    let fn_params = togi_fn_params(db, package, file, &tree, &file_path);
+    Self {
+      db,
+      package,
+      file,
+      file_path,
+      tree,
+      project_root: absolute,
+      effective_root,
+      imported_locals,
+      module_value_names: HashSet::new(),
+      local_type_names: HashMap::new(),
+      foreign_type_names: HashMap::new(),
+      import_lines: Vec::new(),
+      any_locals: Vec::new(),
+      siblings: Vec::new(),
+      contexts: Vec::new(),
+      interactions: Vec::new(),
+      fn_params,
+      closure_depth: 0,
+    }
+  }
+
+  pub(super) fn run(&mut self) -> Vec<Diagnostic> {
+    self.build_contexts();
+    self.collect_interactions();
+    // Fast path: no extern interaction anywhere in the module, so
+    // tsrs is never invoked (an unused import cannot hurt either).
+    if self.interactions.is_empty() {
+      return Vec::new();
+    }
+    self.process_imports();
+    self.process_foreign_siblings();
+    self.assign_local_type_names();
+    let local_decls = self.local_type_declarations();
+
+    let mut shadow = String::new();
+    for line in &self.import_lines {
+      shadow.push_str(line);
+      shadow.push('\n');
+    }
+    for name in &self.any_locals {
+      let _ = writeln!(shadow, "declare const {name}: any;");
+    }
+    for line in &local_decls {
+      shadow.push_str(line);
+      shadow.push('\n');
+    }
+    let mut spans: Vec<(usize, usize, TextRange)> = Vec::new();
+    for (index, interaction) in self.interactions.iter().enumerate() {
+      let (block, block_spans) = self.emit_interaction(interaction, index);
+      let offset = shadow.len();
+      for (start, end, range) in block_spans {
+        spans.push((offset + start, offset + end, range));
+      }
+      shadow.push_str(&block);
+    }
+    shadow.push_str("export {};\n");
+
+    let sibling_refs: Vec<(&str, &str)> = self
+      .siblings
+      .iter()
+      .map(|(name, text)| (name.as_str(), text.as_str()))
+      .collect();
+    let result = check_shadow_ts(&ShadowCheckRequest {
+      project_root: &self.effective_root,
+      virtual_file_name: "__togi_shadow__.ts",
+      source: &shadow,
+      probes: &[],
+      sibling_files: &sibling_refs,
+    });
+    map_diagnostics(&result.diagnostics, &spans)
+  }
+
+  /// Lowers and infers every body item of the module, once.
+  pub(super) fn build_contexts(&mut self) {
+    let items: Vec<ItemId> = self
+      .tree
+      .items
+      .iter()
+      .filter_map(|item| match item {
+        Item::Function(_) | Item::TopLevel(_) | Item::ExportDefault(_) => Some(item.id()),
+        _ => None,
+      })
+      .collect();
+    for item in &self.tree.items {
+      if let Item::Function(fn_item) = item {
+        self.module_value_names.insert(fn_item.name.clone());
+        self.module_value_names.insert(fn_item.js_name());
+      }
+    }
+    for item_id in items {
+      let with = togi_hir::function_body_with_source_map(self.db, self.file, item_id);
+      let types = togi_types::infer_body(self.db, self.package, self.file, item_id);
+      let resolved = togi_hir::resolve_body(self.db, self.package, self.file, item_id);
+      let mut declared_names: HashSet<String> = with
+        .body
+        .params
+        .iter()
+        .map(|param| param.name.clone())
+        .collect();
+      for binding in &types.bindings {
+        declared_names.insert(binding.name.clone());
+      }
+      if matches!(
+        self.tree.items.get(item_id.index()),
+        Some(Item::TopLevel(_))
+      ) {
+        for binding in &types.bindings {
+          self.module_value_names.insert(binding.name.clone());
+        }
+      }
+      self.contexts.push(BodyCtx {
+        body: with.body,
+        source_map: with.source_map,
+        types,
+        resolved: resolved.exprs.into_iter().collect(),
+        declared_names,
+        top_level: matches!(
+          self.tree.items.get(item_id.index()),
+          Some(Item::TopLevel(_))
+        ),
+      });
+    }
+  }
+}

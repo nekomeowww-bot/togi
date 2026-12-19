@@ -1,0 +1,280 @@
+use togi_db::{Database, Package, SourceFile};
+use togi_syntax::FileKind;
+
+use super::{emit_dts, name};
+
+#[test]
+fn name_is_stable() {
+  assert_eq!(name(), "togi_dts");
+}
+
+/// Emits the `.d.ts` of a one-file package whose module is `main.tg`
+/// (plus any extra `path -> source` modules).
+fn emit(source: &str, extra: &[(&str, &str)]) -> Option<String> {
+  let db = Database::default();
+  let mut files = vec![SourceFile::new(
+    &db,
+    "main.tg".to_owned(),
+    source.to_owned(),
+    FileKind::Tg,
+  )];
+  for (path, text) in extra {
+    files.push(SourceFile::new(
+      &db,
+      (*path).to_owned(),
+      (*text).to_owned(),
+      FileKind::Tg,
+    ));
+  }
+  let package = Package::new(&db, String::new(), files.clone());
+  emit_dts(&db, package, files[0])
+}
+
+#[test]
+fn emits_structs_newtypes_and_enums() {
+  let dts = emit(
+    "export struct Point<T> { x: T, y: T }\n\
+     export struct UserId(String)\n\
+     export enum Shape { Circle(Number), Rect { width: Number, height: Number }, Empty }\n\
+     #[tag('kind')]\n\
+     export enum Asset { Image { type: String, src: String } }\n",
+    &[],
+  )
+  .unwrap();
+  assert!(
+    dts.contains("export interface Point<T> {\n  x: T;\n  y: T;\n}"),
+    "{dts}"
+  );
+  assert!(
+    dts.contains("export type UserId = string & { readonly __togi_brand: \"UserId\" };"),
+    "{dts}"
+  );
+  assert!(
+    dts.contains(
+      "export type Shape = { type: \"Circle\"; value: number } | { type: \"Rect\"; width: number; height: number } | \"Empty\";"
+    ),
+    "{dts}"
+  );
+  assert!(
+    dts.contains("export type Asset = { kind: \"Image\"; type: string; src: string };"),
+    "{dts}"
+  );
+}
+
+#[test]
+fn emits_aliases_option_result_and_primitives() {
+  let dts = emit(
+    "export type Align = 'left' | 'center'\n\
+     export fn f(a: Int, b: BigInt, c: Bool, d: (), e: Never, g: Unknown, h: Option<Option<Int>>, i: Result<Int, String>, j: (Int, String), k: Array<Map<String, Set<Int>>>) -> Option<Int> = None\n",
+    &[],
+  )
+  .unwrap();
+  assert!(
+    dts.contains("export type Align = 'left' | 'center';"),
+    "{dts}"
+  );
+  assert!(dts.contains("a: number"), "{dts}");
+  assert!(dts.contains("b: bigint"), "{dts}");
+  assert!(dts.contains("c: boolean"), "{dts}");
+  assert!(dts.contains("d: void"), "{dts}");
+  assert!(dts.contains("e: never"), "{dts}");
+  assert!(dts.contains("g: unknown"), "{dts}");
+  // Nested `Option<Option<Int>>`: `Some(None)` is the marker
+  // symbol at runtime (ADR-0015), so the union names `symbol`.
+  assert!(dts.contains("h: number | symbol | undefined"), "{dts}");
+  assert!(
+    dts.contains("i: { readonly ok: true; readonly value: number } | { readonly ok: false; readonly error: string }"),
+    "{dts}"
+  );
+  assert!(dts.contains("j: [number, string]"), "{dts}");
+  assert!(dts.contains("k: Array<Map<string, Set<number>>>"), "{dts}");
+  assert!(!dts.contains("any"), "{dts}");
+}
+
+#[test]
+fn emits_jsx_as_unknown() {
+  // `Jsx` (ADR-0018) renders self-contained: `unknown`, never `any`
+  // and never a `JSX.Element` name that needs React's types.
+  let dts = emit("export fn passthrough(element: Jsx) -> Jsx = element\n", &[
+  ])
+  .unwrap();
+  assert!(
+    dts.contains("export function passthrough(element: unknown): unknown;"),
+    "{dts}"
+  );
+  assert!(!dts.contains("any"), "{dts}");
+  assert!(!dts.contains("JSX"), "{dts}");
+}
+
+#[test]
+fn emits_async_effects_and_function_types() {
+  let dts = emit(
+    "export effect Log { fn log(message: String) -> () }\n\
+     export fn greet(name: String) -> String with Log {\n\
+       log('hi {name}')\n\
+       'hi {name}'\n\
+     }\n\
+     export fn fetchIt(url: String) -> String with Async + Js = fetch(url).await\n\
+     export fn call(f: fn(Int) -> String with Log) -> String with Log = f(1)\n\
+     export fn plain(f: fn(Int) -> String) -> fn(Int) -> String = f\n",
+    &[],
+  )
+  .unwrap();
+  assert!(
+    dts.contains("export interface Log {\n  log(message: string): void;\n}"),
+    "{dts}"
+  );
+  assert!(
+    dts.contains("export function greet(name: string, handlers: { Log: Log }): string;"),
+    "{dts}"
+  );
+  assert!(
+    dts.contains("export function fetchIt(url: string): Promise<string>;"),
+    "{dts}"
+  );
+  assert!(
+    dts.contains("f: (arg0: number, handlers: { Log: Log }) => string"),
+    "{dts}"
+  );
+  assert!(dts.contains("f: (arg0: number) => string"), "{dts}");
+}
+
+#[test]
+fn inlines_unexported_effect_in_exported_signature() {
+  // An exported function using a non-exported effect must not
+  // reference the unexported interface name in its signature.
+  let dts = emit(
+    "effect PrivateLog { fn log(message: String) -> () }\n\
+     export fn greet(name: String) -> String with PrivateLog {\n\
+       log('hi {name}')\n\
+       'hi {name}'\n\
+     }\n",
+    &[],
+  )
+  .unwrap();
+  assert!(
+    dts.contains("handlers: { PrivateLog: { log(message: string): void; } }"),
+    "{dts}"
+  );
+  assert!(!dts.contains("PrivateLog: PrivateLog"), "{dts}");
+}
+
+#[test]
+fn emits_methods_generics_and_tsdoc() {
+  let dts = emit(
+    "/** A point. */\n\
+     export struct Point<T> { x: T, y: T }\n\
+     fn Point::swap(self) -> Point<T> = Point { x: self.y, y: self.x }\n\
+     export fn identity<T>(value: T) -> T = value\n",
+    &[],
+  )
+  .unwrap();
+  assert!(
+    dts.contains(
+      "/**\n * A point.\n * @togi struct Point<T> { x: T, y: T }\n */\nexport interface Point<T>"
+    ),
+    "{dts}"
+  );
+  assert!(dts.contains("@togi fn swap"), "{dts}");
+  assert!(
+    dts.contains("export function Point$swap<T>(self: Point<T>): Point<T>;"),
+    "{dts}"
+  );
+  assert!(
+    dts.contains("export function identity<T>(value: T): T;"),
+    "{dts}"
+  );
+}
+
+#[test]
+fn emits_reexports_and_imports() {
+  let main = emit(
+    "import { Point } from './shapes.tg'\n\
+     export fn origin() -> Point<Number> = Point { x: 0, y: 0 }\n\
+     export { Size } from './shapes.tg'\n\
+     export * from './shapes.tg'\n\
+     export * as shapes from './shapes.tg'\n",
+    &[(
+      "shapes.tg",
+      "export struct Point<T> { x: T, y: T }\nexport struct Size { width: Number }\n",
+    )],
+  )
+  .unwrap();
+  assert!(
+    main.contains("import type { Point } from \"./shapes.js\";"),
+    "{main}"
+  );
+  assert!(
+    main.contains("export function origin(): Point<number>;"),
+    "{main}"
+  );
+  // `Size` is a type-only declaration in `shapes.tg` (no runtime
+  // export), so the re-export must be `export type`.
+  assert!(
+    main.contains("export type { Size } from \"./shapes.js\";"),
+    "{main}"
+  );
+  assert!(main.contains("export * from \"./shapes.js\";"), "{main}");
+  assert!(
+    main.contains("export * as shapes from \"./shapes.js\";"),
+    "{main}"
+  );
+}
+
+#[test]
+fn emits_type_only_export_lists() {
+  // A local `export { … }` naming type-only declarations: each
+  // declaration is emitted as an exported type (never a bare
+  // value `export { Foo };`, which would name a runtime export
+  // that does not exist).
+  let dts = emit(
+    "struct Foo { x: Int }\n\
+     enum Bar { A, B }\n\
+     type Baz = String\n\
+     effect Log { fn log(message: String) -> () }\n\
+     export { Foo }\n\
+     export { Bar }\n\
+     export { Baz }\n\
+     export { Log }\n",
+    &[],
+  )
+  .unwrap();
+  assert!(dts.contains("export interface Foo"), "{dts}");
+  assert!(dts.contains("export type Bar"), "{dts}");
+  assert!(dts.contains("export type Baz = string;"), "{dts}");
+  assert!(dts.contains("export interface Log"), "{dts}");
+  assert!(!dts.contains("export { Foo };"), "{dts}");
+  assert!(!dts.contains("export { Bar };"), "{dts}");
+  assert!(!dts.contains("export { Baz };"), "{dts}");
+  assert!(!dts.contains("export { Log };"), "{dts}");
+
+  // Importing a type-only name and re-exporting it locally is an
+  // `export type … from …`, matching the target's erased runtime.
+  let main = emit(
+    "import { Size } from './shapes.tg'\n\
+     export { Size }\n\
+     export fn area(s: Size) -> Int = s.w\n",
+    &[("shapes.tg", "export struct Size { w: Int }\n")],
+  )
+  .unwrap();
+  assert!(
+    main.contains("export type { Size } from \"./shapes.js\";"),
+    "{main}"
+  );
+  assert!(!main.contains("export { Size } from"), "{main}");
+}
+
+#[test]
+fn emits_exported_lets_and_default() {
+  let dts = emit(
+    "let version = '1'\nexport { version }\nexport default 42\n",
+    &[],
+  )
+  .unwrap();
+  assert!(dts.contains("export const version: string;"), "{dts}");
+  assert!(dts.contains("declare const _default: number;"), "{dts}");
+  assert!(dts.contains("export default _default;"), "{dts}");
+}
+
+#[cfg(test)]
+mod tags;

@@ -1,0 +1,138 @@
+use super::emit;
+use crate::{TogiDtsItem, parse_togi_dts_interface};
+
+#[test]
+fn emits_togi_interface_tags() {
+  let dts = emit(
+    "export struct Point<T> { x: T, y: T }\n\
+     export struct UserId(String)\n\
+     export enum Shape { Circle(Number), Rect { width: Number }, Empty }\n\
+     export effect Log { fn log(message: String) -> () }\n\
+     export type Align = 'left' | 'center'\n\
+     export fn greet(name: String) -> String with Log {\n\
+       log('hi {name}')\n\
+       'hi {name}'\n\
+     }\n",
+    &[],
+  )
+  .unwrap();
+  assert!(
+    dts.starts_with("/** @togi-interface 1 */\n"),
+    "interface header must come first: {dts}"
+  );
+  assert!(
+    dts.contains("/** @togi struct Point<T> { x: T, y: T } */"),
+    "{dts}"
+  );
+  assert!(dts.contains("/** @togi struct UserId(String) */"), "{dts}");
+  assert!(
+    dts.contains("/** @togi enum Shape { Circle(Number), Rect { width: Number }, Empty } */"),
+    "{dts}"
+  );
+  assert!(
+    dts.contains("/** @togi effect Log { fn log(message: String) -> () } */"),
+    "{dts}"
+  );
+  assert!(
+    dts.contains("/** @togi type Align = 'left' | 'center' */"),
+    "{dts}"
+  );
+  assert!(
+    dts.contains("/** @togi fn greet(name: String) -> String with Log */\nexport function greet"),
+    "{dts}"
+  );
+}
+
+#[test]
+fn togi_tags_keep_dts_valid_typescript() {
+  // The tagged `.d.ts` must still check cleanly as strict TS.
+  let dts = emit(
+    "/** A point. */\n\
+     export struct Point<T> { x: T, y: T }\n\
+     export fn origin() -> Point<Number> = Point { x: 0, y: 0 }\n",
+    &[],
+  )
+  .unwrap();
+  let result = crate::shadow::check_shadow_ts(&crate::shadow::ShadowCheckRequest {
+    project_root: &std::env::temp_dir(),
+    virtual_file_name: "__togi_shadow__.d.ts",
+    source: &dts,
+    probes: &[],
+    sibling_files: &[],
+  });
+  assert!(
+    result.diagnostics.is_empty(),
+    "tagged .d.ts must be valid TypeScript: {:?}\n{dts}",
+    result.diagnostics
+  );
+}
+
+#[test]
+fn togi_interface_round_trips_every_exported_item() {
+  let dts = emit(
+    "/** A point. */\n\
+     export struct Point<T> { x: T, y: T }\n\
+     export enum Shape { Circle(Number), Empty }\n\
+     export effect Log { fn log(message: String) -> () }\n\
+     export type Align = 'left' | 'center'\n\
+     export fn greet(name: String) -> String with Log {\n\
+       log('hi {name}')\n\
+       'hi {name}'\n\
+     }\n",
+    &[],
+  )
+  .unwrap();
+  let interface = parse_togi_dts_interface(&dts).expect("emitted .d.ts carries the header");
+  assert_eq!(interface.version, 1);
+  assert_eq!(
+    interface.items,
+    vec![
+      TogiDtsItem::Struct {
+        signature: "struct Point<T> { x: T, y: T }".to_owned(),
+      },
+      TogiDtsItem::Enum {
+        signature: "enum Shape { Circle(Number), Empty }".to_owned(),
+      },
+      TogiDtsItem::Effect {
+        signature: "effect Log { fn log(message: String) -> () }".to_owned(),
+      },
+      TogiDtsItem::TypeAlias {
+        signature: "type Align = 'left' | 'center'".to_owned(),
+      },
+      TogiDtsItem::Fn {
+        signature: "fn greet(name: String) -> String with Log".to_owned(),
+      },
+    ],
+    "{dts}"
+  );
+  let names: Vec<Option<&str>> = interface.items.iter().map(TogiDtsItem::name).collect();
+  assert_eq!(names, vec![
+    Some("Point"),
+    Some("Shape"),
+    Some("Log"),
+    Some("Align"),
+    Some("greet")
+  ]);
+  assert_eq!(interface.items[4].effects(), vec!["Log".to_owned()]);
+  assert!(
+    interface.items[.. 4]
+      .iter()
+      .all(|item| item.effects().is_empty())
+  );
+}
+
+#[test]
+fn togi_interface_is_none_without_header() {
+  assert!(parse_togi_dts_interface("export declare function f(): void;\n").is_none());
+  // Tags alone do not make an interface: the header is required.
+  assert!(parse_togi_dts_interface("/** @togi fn f() -> Int */\n").is_none());
+  assert!(parse_togi_dts_interface("").is_none());
+}
+
+#[test]
+fn emits_nothing_on_errors() {
+  assert!(
+    emit("export fn bad(x: Nope) -> Int = 1\n", &[]).is_none(),
+    "a broken module emits no declarations"
+  );
+}
