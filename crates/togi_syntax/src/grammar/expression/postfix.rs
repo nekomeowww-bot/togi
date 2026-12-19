@@ -1,0 +1,199 @@
+use biome_parser::{CompletedMarker, Parser, diagnostic::expected_node, token_source::TokenSource};
+use biome_rowan::{TextRange, TextSize};
+
+/// `.member`, `.await`, `.try`, `?`, calls and indexing, in any order.
+use super::parse_expression;
+use super::{
+  super::scan_delimited,
+  at_expression_end,
+  call::{
+    at_brace_constructor,
+    parse_brace_constructor,
+    parse_call_arguments,
+    path_last_segment_uppercase,
+  },
+  operators::{parse_question_habit, turbofish_ahead},
+};
+#[allow(
+  clippy::enum_glob_use,
+  reason = "syntax kinds read like grammar terminals"
+)]
+use crate::{
+  TogiSyntaxKind::{self, *},
+  diagnostics::{Fix, TextEdit},
+  grammar::types::{parse_type, parse_type_arguments},
+  parser::TogiParser,
+};
+pub(super) fn parse_postfix(p: &mut TogiParser, mut left: CompletedMarker) -> CompletedMarker {
+  loop {
+    if at_expression_end(p) {
+      return left;
+    }
+    let (new_left, consumed) = parse_question_habit(p, left);
+    left = new_left;
+    if consumed {
+      continue;
+    }
+    // `Config { host, port }` is named-field construction (ADR-0008):
+    // a path callee followed by a brace run of named/shorthand fields.
+    if p.at(T!['{'])
+      && matches!(left.kind(p), TOGI_PATH_EXPRESSION | TOGI_MEMBER_EXPRESSION)
+      && at_brace_constructor(p, left.range(p))
+    {
+      left = parse_brace_constructor(p, left);
+      continue;
+    }
+    left = match p.cur() {
+      T![.] => parse_dot(p, left),
+      T![?] => {
+        let m = left.precede(p);
+        p.bump(T![?]);
+        m.complete(p, TOGI_PROPAGATE_EXPRESSION)
+      },
+      T!['('] => {
+        // `Point(x: 1, y: 2)`: a named argument on a constructor-shaped
+        // callee (a path whose last segment is PascalCase) can only be
+        // named-field construction, which uses braces (ADR-0008).
+        let open_range = p.cur_range();
+        let paren_named = matches!(left.kind(p), TOGI_PATH_EXPRESSION | TOGI_MEMBER_EXPRESSION)
+          && path_last_segment_uppercase(p, left.range(p))
+          && scan_delimited(p).has_named;
+        let m = left.precede(p);
+        parse_call_arguments(p);
+        let completed = m.complete(p, TOGI_CALL_EXPRESSION);
+        if paren_named {
+          let range = completed.range(p);
+          let close_range = TextRange::new(range.end() - TextSize::from(1_u32), range.end());
+          let source = p.source().text();
+          let callee = source
+            .get(usize::from(range.start()) .. usize::from(open_range.start()))
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+          p.error(
+            p.err_builder("fields use `{ … }`, not `( … )`", open_range)
+              .with_hint(format!(
+                "construct the fields in braces: `{callee} {{ … }}`"
+              )),
+          );
+          p.add_fix(open_range, Fix {
+            message: "replace `( … )` with `{ … }`".to_owned(),
+            edits: vec![
+              TextEdit {
+                range: open_range,
+                replacement: "{".to_owned(),
+              },
+              TextEdit {
+                range: close_range,
+                replacement: "}".to_owned(),
+              },
+            ],
+          });
+        }
+        completed
+      },
+      T!['['] => {
+        let m = left.precede(p);
+        p.bump(T!['[']);
+        p.with_newlines(false, |p| {
+          p.with_struct_literals_banned(false, |p| {
+            parse_expression(p)
+              .or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+          });
+        });
+        p.expect(T![']']);
+        m.complete(p, TOGI_INDEX_EXPRESSION)
+      },
+      // `value as Type` is only allowed inside `unsafe { }` (ADR-0004): there
+      // it is a cast expression. Everywhere else it is a TypeScript/Rust cast
+      // habit (ADR-0008), kept in a bogus expression with a hint saying what
+      // to write instead. `as` in import/export specifier lists never reaches
+      // the expression grammar.
+      T![as] => {
+        let range = p.cur_range();
+        let in_unsafe = p.in_unsafe();
+        let m = left.precede(p);
+        p.bump(T![as]);
+        if in_unsafe {
+          parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
+          m.complete(p, TOGI_CAST_EXPRESSION)
+        } else {
+          p.error(
+            p.err_builder("`as` casts are not togi syntax outside `unsafe`", range)
+              .with_hint(
+                "convert the value explicitly: write a conversion function \
+               (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that; \
+               `as` is only allowed inside `unsafe { … }` (ADR-0004)",
+              ),
+          );
+          parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
+          m.complete(p, TOGI_BOGUS_EXPRESSION)
+        }
+      },
+      _ => return left,
+    };
+  }
+}
+
+/// `.await`, `.try` or `.member`. `.try(` is a member call (`Promise.try(fn)`),
+/// since calling a `Result` would be meaningless.
+pub(super) fn parse_dot(p: &mut TogiParser, left: CompletedMarker) -> CompletedMarker {
+  let m = left.precede(p);
+  p.bump(T![.]);
+  match p.cur() {
+    T![await] => {
+      p.bump(T![await]);
+      m.complete(p, TOGI_AWAIT_EXPRESSION)
+    },
+    T![try] if p.lookahead(1) != T!['('] => {
+      p.bump(T![try]);
+      m.complete(p, TOGI_TRY_EXPRESSION)
+    },
+    _ => {
+      parse_member_name(p);
+      if p.at(T![::]) && p.lookahead(1) == T![<] {
+        parse_turbofish(p);
+      } else if p.at(T![<]) && turbofish_ahead(p) {
+        diagnose_missing_turbofish(p);
+      }
+      m.complete(p, TOGI_MEMBER_EXPRESSION)
+    },
+  }
+}
+
+/// A member name after `.`: any identifier or keyword, as in JavaScript.
+pub(in crate::grammar) fn parse_member_name(p: &mut TogiParser) {
+  if p.at(IDENT) || TogiSyntaxKind::from_keyword(p.cur_text()).is_some() {
+    let m = p.start();
+    p.bump_remap(IDENT);
+    m.complete(p, TOGI_NAME);
+  } else {
+    p.error(expected_node("member name", p.cur_range(), p));
+  }
+}
+
+/// `id<Int>(3)`: the type arguments without the turbofish `::`. Parsed as
+/// plain type arguments under a diagnostic whose fix inserts the `::`.
+pub(super) fn diagnose_missing_turbofish(p: &mut TogiParser) {
+  let lt_range = p.cur_range();
+  parse_type_arguments(p);
+  p.error(
+    p.err_builder("expected `::` before the type arguments", lt_range)
+      .with_hint("explicit type arguments use turbofish syntax: `id::<Int>(3)`"),
+  );
+  p.add_fix(lt_range, Fix {
+    message: "insert `::` for turbofish syntax".to_owned(),
+    edits: vec![TextEdit {
+      range: TextRange::empty(lt_range.start()),
+      replacement: "::".to_owned(),
+    }],
+  });
+}
+
+/// `::<T>`
+pub(super) fn parse_turbofish(p: &mut TogiParser) {
+  let m = p.start();
+  p.bump(T![::]);
+  parse_type_arguments(p);
+  m.complete(p, TOGI_TURBOFISH);
+}
