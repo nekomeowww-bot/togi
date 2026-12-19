@@ -1,0 +1,319 @@
+# TypeScript → togi Cheatsheet
+
+A side-by-side reference for TypeScript developers picking up **togi** (`.tg` / `.tgx`). For full grammar and compiler rules, see [docs/syntax.md](./syntax.md).
+
+---
+
+## 1. Bindings & Equality
+
+| Concept | TypeScript | togi |
+| --- | --- | --- |
+| Immutable binding | `const x = 1;` | `let x = 1` |
+| Mutable binding | `let n = 0; n++;` | `let mut n = 0` then `n += 1` |
+| Equality | `a === b` (reference for objects/arrays) | `a == b` (SameValueZero for `Number`; structural for `Array`, `Tuple`, `Record`, `Set`, `Map`, `Option`, `Result`, `#[derive(Eq)]`) |
+| Inequality | `a !== b` | `a != b` |
+| Primitives | `number`, `string`, `boolean`, `bigint`, `void`, `never` | `Number`, `Int`, `String`, `Bool`, `BigInt`, `()`, `Never` |
+| Untrusted value | `unknown` (or unsafe `any`) | `Unknown` (no `any`, no `as` cast outside `unsafe`) |
+
+---
+
+## 2. Strings
+
+| Concept | TypeScript | togi |
+| --- | --- | --- |
+| String literal | `"hello"` or `'hello'` | `'hello'` (single quotes only) |
+| Interpolation | `` `hi ${name}, ${1 + 1}` `` | `'hi {name}, {1 + 1}'` (no `$`) |
+| Raw string | `` String.raw`\d+\s+` `` | `r'\d+\s+'` (no escapes or `{}` interpolation) |
+| Regex | `/\s+/` | `new RegExp(r'\s+')` |
+
+---
+
+## 3. Functions, Closures & Pipes
+
+```ts
+// TypeScript
+export function add(a: number, b: number): number {
+  return a + b
+}
+const double = (x: number) => x * 2
+const first = id<number>(3)
+const out = items.filter(x => x > 0).map(x => add(1, x))
+```
+
+```togi
+// togi
+export fn add(a: Int, b: Int) -> Int = a + b
+
+let double = x => x * 2
+let first = id::<Int>(3)                  // turbofish for explicit type args
+let out = items
+  |> _.filter(> 0)                        // operator section / `_` capture
+  |> _.map(add(1, _))                     // partial application with `_`
+```
+
+| Concept | TypeScript | togi |
+| --- | --- | --- |
+| Expression body | `const f = (x: number) => x + 1` | `fn f(x: Int) -> Int = x + 1` |
+| Block body | `function f(x: number) { ... }` | `fn f(x: Int) -> Int { ... }` |
+| Unit return | `function log(s: string): void { ... }` | `fn log(s: String) { ... }` |
+| Pipe into match | `switch (compute(x)) { ... }` | `compute(x) \|> match { ... }` |
+| Optional / default param | `fn(a: number, b = 2)` | `fn f(a: Int, b: Option<Int>)` (pass `None`) |
+
+---
+
+## 4. Data Types: `struct`, `enum`, `type` & Methods
+
+No `class`, no `this`, no inheritance. Use `struct` for nominal data, `enum` for tagged unions, and `fn Type::method(self)` for methods.
+
+```ts
+// TypeScript
+export interface Point { x: number; y: number }
+export type UserId = string & { readonly __brand: 'UserId' }
+export type Shape =
+  | { type: 'Circle'; radius: number }
+  | { type: 'Rect'; width: number; height: number }
+  | { type: 'Empty' }
+
+const p: Point = { x: 1, y: 2 }
+const p2: Point = { ...p, x: 5 }
+```
+
+```togi
+// togi
+export struct Point { x: Number, y: Number }
+export struct UserId(String)               // zero-cost newtype (branded in .d.ts)
+
+#[derive(Eq, Inspect, Decode, Encode)]
+export enum Shape {
+  Circle { radius: Number },
+  Rect { width: Number, height: Number },
+  Empty,
+}
+
+fn Point::lengthSq(self) -> Number = self.x * self.x + self.y * self.y
+
+let p = Point { x: 1, y: 2 }
+let p2 = Point { ...p, x: 5 }
+let id = UserId('u_1')                     // single-field newtype uses ()
+```
+
+| Concept | TypeScript | togi |
+| --- | --- | --- |
+| Structural type alias | `type Pair = { a: number; b: string }` | `type Pair = { a: Int, b: String }` (commas) |
+| Custom enum tag key | `{ kind: 'Image', ... }` | `#[tag('kind')] enum Asset { ... }` |
+| Class instantiation (JS FFI) | `new URL('https://example.com')` | `new URL('https://example.com')` (`new` is extern-only) |
+
+---
+
+## 5. Control Flow, Patterns & Loops
+
+`if` and `match` are expressions; `match` is exhaustively checked.
+
+```ts
+// TypeScript
+const label = n > 0 ? 'pos' : 'non-pos'
+
+let area: number
+switch (shape.type) {
+  case 'Circle': area = Math.PI * shape.radius ** 2; break
+  case 'Rect': area = shape.width * shape.height; break
+  case 'Empty': area = 0; break
+}
+
+for (let i = 0; i < 5; i++) { ... }
+for (const x of xs) { ... }
+```
+
+```togi
+// togi
+let label = if n > 0 { 'pos' } else { 'non-pos' }
+
+let area = match shape {
+  Circle { radius } => Math.PI * radius ** 2,
+  Rect { width, height } => width * height,
+  Empty => 0,
+}
+
+let Some(user) = findUser(id) else { return None }   // refutable let-else
+
+for i in 0..5 { ... }                                // exclusive; 0..=5 is inclusive
+for x in xs { ... }
+let squares = (1..=4).map(n => n * n)                // ranges are values
+```
+
+---
+
+## 6. Collections
+
+Native JavaScript `Array`, `Map`, `Set` — zero wrapper runtime, with structural `==`.
+
+| Concept | TypeScript | togi |
+| --- | --- | --- |
+| Array type | `number[]` / `Array<number>` | `Array<Int>` |
+| Tuple | `[number, string]` | `(Int, String)` |
+| Map | `new Map<string, number>([['a', 1]])` | `Map::new()` or `new Map([['a', 1]])` |
+| Set | `new Set<number>([1, 2])` | `Set::new()` or `new Set([1, 2])` |
+| Structural equality | manual deep-equal helper | `[1, 2] == [1, 2]`, `new Set([1, 2]) == new Set([1, 2])` |
+
+---
+
+## 7. Nullability & Errors (`Option`, `Result`, `?`, `.try`)
+
+No `null`, no `?.`, no `??`, no `try { ... } catch`.
+
+```ts
+// TypeScript
+async function loadName(url: string): Promise<string | undefined> {
+  try {
+    const res = await fetch(url)
+    const data = await res.json()
+    return typeof data?.name === 'string' ? data.name : undefined
+  } catch {
+    return undefined
+  }
+}
+```
+
+```togi
+// togi
+export fn loadName(url: String) -> Result<String, String> with Async + Js {
+  let res = fetch(url).await.try.mapErr(_ => 'fetch failed')?
+  let raw = res.json().await.try.mapErr(_ => 'invalid json')?
+  let parsed = decode::<{ name: String }>(raw)?
+  Ok(parsed.name)
+}
+```
+
+| Concept | TypeScript | togi |
+| --- | --- | --- |
+| Optional value | `T \| undefined` | `Option<T>` (`Some(v)` / `None`; flat `v` / `undefined` at runtime) |
+| Fallback value | `opt ?? fallback` | `opt.unwrapOr(fallback)` or `match opt { Some(v) => v, None => fallback }` |
+| Map optional | `user?.city` | `user.map(u => u.city)` |
+| Catch JS throw | `try { JSON.parse(s) } catch (e) { ... }` | `JSON.parse(s).try` → `Result<Unknown, Unknown>` |
+| Early error return | `if (!r.ok) return r` | `r?` (works on both `Option` and `Result`) |
+| Unrecoverable bug | `throw new Error('bug')` | `panic('bug')` / `unreachable()` |
+
+---
+
+## 8. Decoding Untrusted Data (No `isRecord` Slop)
+
+Instead of `as unknown as User` or hand-written `isRecord` type guards:
+
+```ts
+// TypeScript (manual or Zod)
+const raw: unknown = JSON.parse(text)
+const user = UserSchema.parse(raw)
+```
+
+```togi
+// togi — derived nominal codec
+#[derive(Decode, Encode, Eq, Inspect)]
+export struct User { id: Int, name: String, email: Option<String> }
+
+let user: Result<User, String> = User::decode(JSON.parse(text))
+
+// togi — inline structural decode (no throwaway struct needed)
+let payload = decode::<{ id: Int, name: String }>(JSON.parse(text))
+```
+
+---
+
+## 9. Async & Algebraic Effects
+
+No `async` keyword — using `.await` adds `Async` to the function's effect row automatically. Exported functions declare their effects with `with ...`.
+
+```ts
+// TypeScript
+export async function fetchUser(id: number): Promise<Response> {
+  return await fetch(`/users/${id}`)
+}
+```
+
+```togi
+// togi — native effects (`Async`, `Js`)
+export fn fetchUser(id: Int) -> Response with Async + Js =
+  fetch('/users/{id}').await
+```
+
+```togi
+// togi — user-defined `fn` effect (compiles to evidence passing, no runtime)
+effect Log {
+  fn log(message: String) -> ()
+}
+
+export fn greet(name: String) -> String with Log {
+  Log::log('hello {name}')
+  'hi {name}'
+}
+
+let out = handle greet('togi') {
+  log(msg) => { /* capture or ignore in tests */ },
+}
+```
+
+```togi
+// togi — `ctl` effect with abort or one-shot `resume`
+effect Raise {
+  ctl raise(msg: String) -> Never
+}
+
+fn check(ok: Bool) -> Int with Raise = if ok { 42 } else { Raise::raise('boom') }
+
+let value = handle check(false) {
+  raise(_) => -1,
+}
+```
+
+---
+
+## 10. Contracts, Refinements & Verification (ADR-0029)
+
+Specifications are pure togi `Bool` expressions — checked by Z3 SMT (`togi verify`) with automatic runtime assertion fallback when unproven.
+
+```togi
+export type NonNeg = Int where 0 <= self
+
+#[requires(valid: min <= max)]
+#[ensures(bounded: min <= result && result <= max)]
+export fn clamp(value: Int, min: Int, max: Int) -> Int =
+  if value < min { min } else if value > max { max } else { value }
+```
+
+```bash
+togi verify src/math.tg --strict              # prove with Z3 or fail on unproven/counterexample
+togi verify src/math.tg --emit-smt out/smt    # dump .smt2 obligations
+togi verify src/math.tg --emit-lean out/lean  # dump Lean 4 theorems + axioms.json
+```
+
+For concurrent state machines, `@togi-lang/std` provides `exploreModel` and `exploreInterleavings` (deterministic BFS invariant checking with minimal counterexample traces).
+
+---
+
+## 11. JSX (`.tgx`)
+
+Component props and effect rows are type-checked; `jsxImportSource` is read from the nearest `tsconfig.json` (default `react`).
+
+```togi
+struct Props { title: String }
+
+export fn Badge(props: Props) -> Jsx = <span>{props.title}</span>
+
+export fn App() -> Jsx = <Badge title="togi" />
+```
+
+---
+
+## 12. Modules, Testing & CLI
+
+| Task | TypeScript / Node ecosystem | togi / sumu |
+| --- | --- | --- |
+| Import / export | `import { a } from './m.js'` / `import type { T }` | `import { a, T } from './m.tg'` (no `import type`) |
+| Build `.js` + `.d.ts` | `tsc` | `togi build <path> [--out-dir dir] [--watch]` |
+| Type-check | `tsc --noEmit` | `togi check <path> [--types] [--json]` |
+| Run directly | `tsx file.ts` | `togi run <file.tg> [args...]` |
+| Unit & property tests | `vitest` + `fast-check` | `#[test] fn name() { inspect(got, 'expected') }` / `#[test] fn prop(x: Int) -> Bool = ...` → `togi test <path> [--filter pat]` |
+| Formal verification | external SMT / TLA+ | `togi verify <path> [--strict] [--only prefix] [--emit-smt dir] [--emit-lean dir]` |
+| Format | `prettier` / `dprint` | `sumu fmt [--check] [--stdin] <path>...` |
+| Lint (incl. anti-slop) | `eslint` / `oxlint` | `sumu lint [--json] [--deny-warnings] <path>...` (suppress with `#[allow('rule', reason: '...')]`) |
+| Language server | `tsserver` | `sumu lsp` |
+| Codemods | `jscodeshift` | `sumu migrate <name> [--check] <path>...` |

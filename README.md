@@ -9,6 +9,7 @@ Both share the incremental database in `crates/togi_db`.
 
 ## Documentation
 
+- [TypeScript → togi cheatsheet](./docs/cheatsheet.md)
 - [Syntax reference](./docs/syntax.md)
 
 ## Development
