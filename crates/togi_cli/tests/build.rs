@@ -916,3 +916,75 @@ fn build_preserve_writes_jsx_output() {
     "preserved output must not import a JSX runtime, got:\n{code}"
   );
 }
+
+#[test]
+fn build_preserve_multi_module_imports_jsx_and_mode_switch_cleans_stale() {
+  let dir = root("preserve-multi");
+  write(
+    &dir,
+    "tsconfig.json",
+    "{ \"compilerOptions\": { \"jsx\": \"preserve\", \"jsxImportSource\": \"solid-js\" } }\n",
+  );
+  write(
+    &dir,
+    "src/view.tgx",
+    "export struct Props { title: String }\n\
+     export fn Badge({ title }: Props) -> Jsx = <span>{title}</span>\n",
+  );
+  write(
+    &dir,
+    "src/main.tg",
+    "import { Badge, Props } from './view.tgx'\n\nconsole.log(Badge(Props { title: 'Hi' }))\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "preserve multi-module build failed: {stderr}");
+  assert!(
+    dir.join("dist/view.jsx").is_file(),
+    "preserve build must write dist/view.jsx"
+  );
+  assert!(
+    !dir.join("dist/view.js").exists(),
+    "preserve build must not write dist/view.js"
+  );
+  let main_js = fs::read_to_string(dir.join("dist/main.js")).unwrap();
+  assert!(
+    main_js.contains("from './view.jsx'"),
+    "preserve import specifier must rewrite .tgx to .jsx, got:\n{main_js}"
+  );
+  assert!(
+    !main_js.contains("from './view.js'"),
+    "preserve specifier must not point at .js, got:\n{main_js}"
+  );
+
+  // Switching out of preserve mode cleans up the stale .jsx output
+  // (package-directory builds, not just single-file builds).
+  write(&dir, "tsconfig.json", "{ \"compilerOptions\": {} }\n");
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "runtime-mode rebuild failed: {stderr}");
+  assert!(
+    dir.join("dist/view.js").is_file(),
+    "runtime-mode build must write dist/view.js"
+  );
+  assert!(
+    !dir.join("dist/view.jsx").exists() && !dir.join("dist/view.jsx.map").exists(),
+    "stale .jsx/.jsx.map must be removed when switching modes"
+  );
+  let main_js = fs::read_to_string(dir.join("dist/main.js")).unwrap();
+  assert!(
+    main_js.contains("from './view.js'"),
+    "runtime-mode specifier must rewrite .tgx to .js, got:\n{main_js}"
+  );
+
+  // Switching back to preserve cleans the stale .js output.
+  write(
+    &dir,
+    "tsconfig.json",
+    "{ \"compilerOptions\": { \"jsx\": \"preserve\", \"jsxImportSource\": \"solid-js\" } }\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "preserve rebuild failed: {stderr}");
+  assert!(
+    dir.join("dist/view.jsx").is_file() && !dir.join("dist/view.js").exists(),
+    "stale .js must be removed when switching back to preserve"
+  );
+}

@@ -175,7 +175,10 @@ pub fn load_package_dir(dir: &Path, verb: &str) -> Result<LoadedPackage, ExitCod
     let guidance = "pass a package root directory containing src/, or a single .tg/.tgx file";
     let is_src_named = dir.file_name().is_some_and(|name| name == "src");
     if is_src_named && contains_togi_file(dir) {
-      let parent = dir.parent().map_or_else(|| Path::new("."), Path::new);
+      let parent = dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
       eprintln!(
         "error: {} has no src/ directory to {verb}: {guidance}. \
          {} itself looks like a src/ directory (it contains .tg/.tgx files); \

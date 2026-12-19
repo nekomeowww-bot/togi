@@ -73,6 +73,12 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode
       eprintln!("error: cannot write {}: {error}", map_path.display());
       return ExitCode::from(2);
     }
+    // Remove stale opposite-extension outputs when switching between
+    // `"jsx": "preserve"` (`.jsx`) and runtime lowering (`.js`).
+    let other_ext = if ext == "jsx" { "js" } else { "jsx" };
+    let _ = std::fs::remove_file(out_root.join(rel_path.with_extension(other_ext)));
+    let _ =
+      std::fs::remove_file(out_root.join(rel_path.with_extension(format!("{other_ext}.map"))));
     let Some(declarations) = togi_dts::emit_dts(db, *package, *file) else {
       eprintln!(
         "error: internal error: declaration emission produced nothing for {}",

@@ -179,7 +179,25 @@ impl<'a> Emitter<'a> {
         } => {
           let attr_span = span_of(map.expr_range(*value_id));
           let value = if let Expr::StringLiteral(text) = body.expr(*value_id) {
-            JSXAttributeValue::new_string_literal(attr_span, self.alloc(text), None, &self.builder)
+            if text.contains(['"', '\'', '\n', '\r', '&']) {
+              JSXAttributeValue::new_expression_container(
+                attr_span,
+                JSXExpression::from(Expression::new_string_literal(
+                  attr_span,
+                  self.alloc(text),
+                  None,
+                  &self.builder,
+                )),
+                &self.builder,
+              )
+            } else {
+              JSXAttributeValue::new_string_literal(
+                attr_span,
+                self.alloc(text),
+                None,
+                &self.builder,
+              )
+            }
           } else {
             JSXAttributeValue::new_expression_container(
               attr_span,
@@ -213,12 +231,27 @@ impl<'a> Emitter<'a> {
     for child in children {
       let child_span = span_of(map.expr_range(*child));
       if let Expr::StringLiteral(text) = body.expr(*child) {
-        child_nodes.push(JSXChild::Text(JSXText::boxed(
-          child_span,
-          self.alloc(text),
-          None,
-          &self.builder,
-        )));
+        if text.contains(['<', '>', '{', '}', '&', '\n', '\r']) {
+          child_nodes.push(JSXChild::ExpressionContainer(
+            JSXExpressionContainer::boxed(
+              child_span,
+              JSXExpression::from(Expression::new_string_literal(
+                child_span,
+                self.alloc(text),
+                None,
+                &self.builder,
+              )),
+              &self.builder,
+            ),
+          ));
+        } else {
+          child_nodes.push(JSXChild::Text(JSXText::boxed(
+            child_span,
+            self.alloc(text),
+            None,
+            &self.builder,
+          )));
+        }
         continue;
       }
       let value = self.lower_expr(body, map, *child, sink);

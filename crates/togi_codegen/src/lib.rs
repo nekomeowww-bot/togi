@@ -396,13 +396,14 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
   }
   program.extend(emitter.ctl_helper_statements(top_span));
   program.extend(statements);
+  let jsx_preserved = emitter.jsx_preserve && file.kind(db) == togi_syntax::FileKind::Tgx;
   let mut output = print_program(
     &emitter.builder,
     program,
     source_text,
     source_owned.len(),
     file.path(db),
-    emitter.jsx_preserve && emitter.jsx_preserved_used,
+    jsx_preserved,
   );
   if let Some(code) = output.code.as_mut() {
     let appended = format!("{derived}{helpers}");

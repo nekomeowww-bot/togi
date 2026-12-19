@@ -502,6 +502,56 @@ fn jsx_preserve_emits_native_jsx_without_runtime() {
 }
 
 #[test]
+fn jsx_preserve_escapes_text_and_string_attributes_losslessly() {
+  let dir = env::temp_dir().join(format!("togi-jsx-preserve-escape-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).unwrap();
+  fs::write(
+    dir.join("tsconfig.json"),
+    "{ \"compilerOptions\": { \"jsx\": \"preserve\" } }\n",
+  )
+  .unwrap();
+  let name = dir.join("main.tgx").to_string_lossy().into_owned();
+  let source =
+    "export fn App() -> Jsx = <div title=\"say &quot;hi&quot;\">&lt;x&gt; &#123;y&#125;</div>\n";
+  let db = Database::default();
+  let file = SourceFile::new(&db, name.clone(), source.to_owned(), FileKind::Tgx);
+  let package = Package::new(&db, String::new(), vec![file]);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
+  assert!(
+    diagnostics.is_empty(),
+    "must compile cleanly, got:\n{}",
+    diagnostics
+      .iter()
+      .map(|d| d.render(&name, source))
+      .collect::<String>()
+  );
+  let code = togi_codegen::emit_js(&db, package, file)
+    .code
+    .unwrap_or_else(|| panic!("must emit code"));
+  // Decoded characters must travel as JS string literals in expression
+  // containers, never as raw JSX text/attribute content that a
+  // downstream parser would reinterpret (`<x>` element, `{y}` container).
+  assert!(
+    code.contains("title={'say \"hi\"'}") || code.contains("title={\"say \\\"hi\\\"\"}"),
+    "attribute with quotes must use an expression container:\n{code}"
+  );
+  assert!(
+    code.contains("{'<x> {y}'}") || code.contains("{\"<x> {y}\"}"),
+    "text with angle/brace chars must use an expression container:\n{code}"
+  );
+  assert!(
+    !code.contains("title='say \"hi\"'") && !code.contains("title=\"say \"hi\"\""),
+    "attribute must not be emitted as a raw string literal:\n{code}"
+  );
+  assert!(
+    !code.contains("><x>") && !code.contains(">{y}<"),
+    "text must not appear as raw JSX markup:\n{code}"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn jsx_stable_evidence_runs_and_strips_on_node() {
   if env::var_os("PATH").is_none() {
     eprintln!("skipping jsx stable-evidence node test: no PATH");

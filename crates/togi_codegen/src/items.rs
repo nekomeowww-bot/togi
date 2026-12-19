@@ -476,12 +476,15 @@ impl<'a> Emitter<'a> {
   }
 
   pub fn source_literal(&self, span: Span, source: &str) -> oxc_ast::ast::StringLiteral<'a> {
-    oxc_ast::ast::StringLiteral::new(
-      span,
-      self.alloc(&togi_hir::rewrite_specifier(source)),
-      None,
-      &self.builder,
-    )
+    let rewritten = if self.jsx_preserve {
+      source.strip_suffix(".tgx").map_or_else(
+        || togi_hir::rewrite_specifier(source),
+        |stem| format!("{stem}.jsx"),
+      )
+    } else {
+      togi_hir::rewrite_specifier(source)
+    };
+    oxc_ast::ast::StringLiteral::new(span, self.alloc(&rewritten), None, &self.builder)
   }
 
   /// `import { jsx as _jsx, … } from 'react/jsx-runtime'`: the
