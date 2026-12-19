@@ -84,6 +84,8 @@ impl Checker<'_> {
       togi_hir::DerivedKind::Decode =>
         Type::function(vec![Type::unknown()], Type::result(nominal, Type::string())),
       togi_hir::DerivedKind::Inspect => Type::function(vec![nominal], Type::string()),
+      togi_hir::DerivedKind::Default => crate::signatures::derived_default_type(nominal),
+      togi_hir::DerivedKind::Hash => crate::signatures::derived_hash_type(nominal),
     }
   }
 

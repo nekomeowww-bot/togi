@@ -93,15 +93,10 @@ pub fn hash_stmts(
   };
   match ty.data() {
     togi_types::TypeData::Bool => line(out, format!("mix({expr} ? 1 : 0);")),
-    togi_types::TypeData::Array(elem) | togi_types::TypeData::Set(elem) => {
+    togi_types::TypeData::Array(elem) => {
       *counter += 1;
       let var = format!("_v{}", *counter);
-      let len = if matches!(ty.data(), togi_types::TypeData::Array(_)) {
-        format!("{expr}.length")
-      } else {
-        format!("{expr}.size")
-      };
-      line(out, format!("mix({len});"));
+      line(out, format!("mix({expr}.length);"));
       let _ = writeln!(out, "{indent}for (const {var} of {expr}) {{");
       hash_stmts(
         db,
@@ -115,6 +110,38 @@ pub fn hash_stmts(
         counter,
       );
       let _ = writeln!(out, "{indent}}}");
+    },
+    togi_types::TypeData::Set(elem) => {
+      // Order-independent: `#[derive(Eq)]` compares sets ignoring
+      // insertion order, so equal sets must hash equally. Each
+      // element gets a fresh per-item hash; the commutative sum/xor
+      // accumulator makes the result insertion-order independent.
+      *counter += 1;
+      let n = *counter;
+      let var = format!("_v{n}");
+      let (sum, xor, saved, item_h) = (
+        format!("_sum{n}"),
+        format!("_xor{n}"),
+        format!("_saved{n}"),
+        format!("_item{n}"),
+      );
+      line(out, format!("let {sum} = 0;"));
+      line(out, format!("let {xor} = 0;"));
+      let _ = writeln!(out, "{indent}for (const {var} of {expr}) {{");
+      let inner = format!("{indent}  ");
+      let _ = writeln!(out, "{inner}const {saved} = h;");
+      let _ = writeln!(out, "{inner}h = 2166136261;");
+      hash_stmts(
+        db, package, elem, &var, current, imports, out, &inner, counter,
+      );
+      let _ = writeln!(out, "{inner}const {item_h} = h | 0;");
+      let _ = writeln!(out, "{inner}h = {saved};");
+      let _ = writeln!(out, "{inner}{sum} = ({sum} + {item_h}) | 0;");
+      let _ = writeln!(out, "{inner}{xor} = ({xor} ^ {item_h}) | 0;");
+      let _ = writeln!(out, "{indent}}}");
+      line(out, format!("mix({expr}.size);"));
+      line(out, format!("mix({sum});"));
+      line(out, format!("mix({xor});"));
     },
     togi_types::TypeData::Tuple(elems) =>
       for (index, elem) in elems.iter().enumerate() {
@@ -145,37 +172,41 @@ pub fn hash_stmts(
         );
       },
     togi_types::TypeData::Map(key_ty, value_ty) => {
+      // Order-independent, like `Set` above: each `(key, value)`
+      // pair gets a fresh per-item hash combined commutatively.
       *counter += 1;
-      let key_var = format!("_k{}", *counter);
-      let val_var = format!("_mv{}", *counter);
-      line(out, format!("mix({expr}.size);"));
+      let n = *counter;
+      let key_var = format!("_k{n}");
+      let val_var = format!("_mv{n}");
+      let (sum, xor, saved, item_h) = (
+        format!("_sum{n}"),
+        format!("_xor{n}"),
+        format!("_saved{n}"),
+        format!("_item{n}"),
+      );
+      line(out, format!("let {sum} = 0;"));
+      line(out, format!("let {xor} = 0;"));
       let _ = writeln!(
         out,
         "{indent}for (const [{key_var}, {val_var}] of {expr}) {{"
       );
+      let inner = format!("{indent}  ");
+      let _ = writeln!(out, "{inner}const {saved} = h;");
+      let _ = writeln!(out, "{inner}h = 2166136261;");
       hash_stmts(
-        db,
-        package,
-        key_ty,
-        &key_var,
-        current,
-        imports,
-        out,
-        &format!("{indent}  "),
-        counter,
+        db, package, key_ty, &key_var, current, imports, out, &inner, counter,
       );
       hash_stmts(
-        db,
-        package,
-        value_ty,
-        &val_var,
-        current,
-        imports,
-        out,
-        &format!("{indent}  "),
-        counter,
+        db, package, value_ty, &val_var, current, imports, out, &inner, counter,
       );
+      let _ = writeln!(out, "{inner}const {item_h} = h | 0;");
+      let _ = writeln!(out, "{inner}h = {saved};");
+      let _ = writeln!(out, "{inner}{sum} = ({sum} + {item_h}) | 0;");
+      let _ = writeln!(out, "{inner}{xor} = ({xor} ^ {item_h}) | 0;");
       let _ = writeln!(out, "{indent}}}");
+      line(out, format!("mix({expr}.size);"));
+      line(out, format!("mix({sum});"));
+      line(out, format!("mix({xor});"));
     },
     togi_types::TypeData::Nominal { decl, args, .. }
       if decl.module == "core" && decl.name == "Option" =>

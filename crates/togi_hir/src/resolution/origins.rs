@@ -319,6 +319,8 @@ pub(super) fn find_derived_target(
     "encode" => crate::DerivedKind::Encode,
     "decode" => crate::DerivedKind::Decode,
     "inspect" => crate::DerivedKind::Inspect,
+    "default" => crate::DerivedKind::Default,
+    "hash" => crate::DerivedKind::Hash,
     _ => return None,
   };
   let tree = module_item_tree(db, origin_file);
@@ -335,6 +337,8 @@ pub(super) fn find_derived_target(
       crate::DerivedKind::Encode => derives.encode,
       crate::DerivedKind::Decode => derives.decode,
       crate::DerivedKind::Inspect => derives.inspect,
+      crate::DerivedKind::Default => derives.default,
+      crate::DerivedKind::Hash => derives.hash,
     };
     if !requested {
       return None;

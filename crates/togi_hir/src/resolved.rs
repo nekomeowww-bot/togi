@@ -74,7 +74,8 @@ pub enum ResolvedExpr {
     OperationTarget,
   ),
   /// The expression names a derived associated function
-  /// (`Type::encode(…)`, `Type::decode(…)`, `Type::inspect(…)`):
+  /// (`Type::encode(…)`, `Type::decode(…)`, `Type::inspect(…)`,
+  /// `Type::default(…)`, `Type::hash(…)`):
   /// synthesized by the compiler from the type's `#[derive(...)]`
   /// (ADR-0009), emitted as `Type$encode` etc.
   Derived(
@@ -95,6 +96,10 @@ pub enum DerivedKind {
   Decode,
   /// `Type::inspect(value: Type) -> String`.
   Inspect,
+  /// `Type::default() -> Type`.
+  Default,
+  /// `Type::hash(value: Type) -> Int`.
+  Hash,
 }
 
 impl DerivedKind {
@@ -105,6 +110,8 @@ impl DerivedKind {
       Self::Encode => "encode",
       Self::Decode => "decode",
       Self::Inspect => "inspect",
+      Self::Default => "default",
+      Self::Hash => "hash",
     }
   }
 }

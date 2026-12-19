@@ -145,6 +145,76 @@ export fn sumTo(n: Int) -> Int {\n\
 }
 
 #[test]
+fn point_default_and_hash_from_togi_source() {
+  let source = "\
+#[derive(Default, Hash)]\nexport struct Point { x: Int, y: Int }\n\
+export fn origin() -> Point = Point::default()\n\
+export fn pointHash(p: Point) -> Int = Point::hash(p)\n";
+  let code = emit(source);
+  let stdout = run_node(
+    "derive-point-from-togi",
+    &code,
+    "import * as m from './m.js';\n\
+     console.log(JSON.stringify(m.origin()));\n\
+     console.log(m.pointHash({ x: 1, y: 2 }) === m.pointHash({ x: 1, y: 2 }));\n",
+  );
+  assert_eq!(
+    stdout.lines().collect::<Vec<_>>(),
+    ["{\"x\":0,\"y\":0}", "true"],
+    "{stdout}\n{code}"
+  );
+}
+
+#[test]
+fn derive_default_rejects_result_field() {
+  let source = "#[derive(Default)]\nexport struct Res { r: Result<Int, String> }\n";
+  let (db, package, file) = module(source);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.message().contains("`Default`") && d.message().contains("Result")),
+    "expected a compile diagnostic for the Result field, got:\n{}",
+    diagnostics
+      .iter()
+      .map(|d| d.render("m.tg", source))
+      .collect::<String>()
+  );
+}
+
+#[test]
+fn derive_default_rejects_recursive_struct() {
+  let source = "#[derive(Default)]\nexport struct Node { next: Node }\n";
+  let (db, package, file) = module(source);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.message().contains("recursive")),
+    "expected a compile diagnostic for the recursive Default, got:\n{}",
+    diagnostics
+      .iter()
+      .map(|d| d.render("m.tg", source))
+      .collect::<String>()
+  );
+}
+
+#[test]
+fn bag_hash_is_insertion_order_independent() {
+  let source = "#[derive(Eq, Hash)]\nexport struct Bag { s: Set<Int>, m: Map<String, Int> }\n";
+  let code = emit(source);
+  let stdout = run_node(
+    "derive-bag-hash-order",
+    &code,
+    "import * as m from './m.js';\n\
+     const a = { s: new Set([1, 2, 3]), m: new Map([['a', 1], ['b', 2]]) };\n\
+     const b = { s: new Set([3, 2, 1]), m: new Map([['b', 2], ['a', 1]]) };\n\
+     console.log(m.Bag$hash(a) === m.Bag$hash(b));\n",
+  );
+  assert_eq!(stdout.trim(), "true", "{stdout}\n{code}");
+}
+
+#[test]
 fn invariant_on_struct_compiles() {
   let source = "\
 #[invariant(self.x >= 0)]\n\
