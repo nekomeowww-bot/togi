@@ -28,10 +28,17 @@ fn write(root: &Path, rel: &str, text: &str) {
 }
 
 fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
-  run_with_env(dir, args, &[(
-    "TOGI_Z3_BIN",
-    "/nonexistent-togi-z3-for-tests",
-  )])
+  run_with_env(dir, args, &[
+    ("TOGI_Z3_BIN", "/nonexistent-togi-z3-for-tests"),
+    ("TOGI_LEAN_BIN", "/nonexistent-togi-lean-for-tests"),
+  ])
+}
+
+fn lean_available() -> bool {
+  Command::new("lean")
+    .arg("--version")
+    .output()
+    .is_ok_and(|output| output.status.success())
 }
 
 fn run_with_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> (i32, String, String) {
@@ -283,6 +290,81 @@ fn verify_counterexample_fails_strict() {
   assert!(stdout.contains("\"counterexamples\":1"), "{stdout}");
   assert!(stdout.contains("\"status\":\"counterexample\""), "{stdout}");
   assert!(stdout.contains("define-fun x"), "{stdout}");
+}
+
+#[test]
+fn verify_check_lean_emitted_dir_exit_codes() {
+  if !lean_available() {
+    return;
+  }
+  let dir = root("check-lean");
+  write(
+    &dir,
+    "main.tg",
+    "#[requires(x >= 0)]\n#[ensures(result >= x)]\nfn bump(x: Int) -> Int = x + 1\n",
+  );
+  let lean_dir = dir.join("lean");
+  let envs: &[(&str, &str)] = &[
+    ("TOGI_Z3_BIN", "/nonexistent-togi-z3-for-tests"),
+    ("TOGI_LEAN_BIN", "lean"),
+  ];
+
+  // Non-strict `--check-lean` over the emitted dir: the emitted
+  // theorem still carries `by sorry`, which is valid Lean, so the
+  // run succeeds and reports the sorry-bearing file.
+  let (status, stdout, stderr) = run_with_env(
+    &dir,
+    &[
+      dir.join("main.tg").to_str().unwrap(),
+      "--emit-lean",
+      lean_dir.to_str().unwrap(),
+      "--check-lean",
+    ],
+    envs,
+  );
+  assert_eq!(
+    status, 0,
+    "--check-lean must pass non-strict: {stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("lean: 1 file(s) checked") && stdout.contains("with sorry"),
+    "lean summary line: {stdout}"
+  );
+  assert!(
+    lean_dir.join("main.lean").exists(),
+    "emitted lean file kept"
+  );
+
+  // `--strict` turns a remaining `sorry` into a failure.
+  let (status, stdout, stderr) = run_with_env(
+    &dir,
+    &[
+      dir.join("main.tg").to_str().unwrap(),
+      "--emit-lean",
+      lean_dir.to_str().unwrap(),
+      "--check-lean",
+      "--strict",
+    ],
+    envs,
+  );
+  assert_eq!(
+    status, 1,
+    "--strict --check-lean must fail while sorry remains: {stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("lean:"), "lean summary line: {stdout}");
+
+  // Without `--emit-lean`, `--check-lean` emits into (and cleans
+  // up) a temporary directory and still reports the summary.
+  let (status, stdout, stderr) = run_with_env(
+    &dir,
+    &[dir.join("main.tg").to_str().unwrap(), "--check-lean"],
+    envs,
+  );
+  assert_eq!(
+    status, 0,
+    "temp-dir --check-lean must pass: {stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("lean: 1 file(s) checked"), "{stdout}");
 }
 
 #[test]

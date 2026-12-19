@@ -3,7 +3,14 @@ use std::collections::BTreeSet;
 use togi_db::{Database, Package, SourceFile};
 use togi_syntax::FileKind;
 
-use super::{emit_lean_module, emit_lean_prop, emit_lean_term, open_goal_for};
+use super::{
+  checker::{LeanCheckResult, LeanChecker, LocalLeanChecker, try_prove_obligation},
+  emit_lean_module,
+  emit_lean_prop,
+  emit_lean_term,
+  goal_name,
+  open_goal_for,
+};
 use crate::{
   VerificationReceipt,
   ir::{VBinaryOp, VExpr, lower_function},
@@ -120,6 +127,120 @@ fn lean_bool_returning_def_and_prop_theorem() {
     lean.contains(": ((x ≥ lo) ∧ (x ≤ hi)) := by sorry"),
     "{lean}"
   );
+}
+
+/// Runs a real-`lean` assertion, skipping gracefully when no
+/// `lean` binary is on `PATH` (the `Unavailable` arm mirrors the
+/// real-Z3 test in `smt::tests`); inside `nix develop` Lean 4.35.0
+/// is present and every assertion below actually runs.
+fn assert_real_lean<F>(check: F)
+where
+  F: FnOnce(&dyn LeanChecker),
+{
+  let checker = LocalLeanChecker::default();
+  match checker.check_source("theorem probe_ok_true : True := by trivial\n") {
+    LeanCheckResult::Unavailable(_) => {},
+    _ => check(&checker),
+  }
+}
+
+#[test]
+fn missing_lean_binary_is_unavailable() {
+  let checker = LocalLeanChecker {
+    binary: std::path::PathBuf::from("/nonexistent-togi-lean-for-tests"),
+    timeout: std::time::Duration::from_secs(30),
+  };
+  let result = checker.check_source("theorem probe_no_source : True := by trivial\n");
+  assert!(
+    matches!(result, LeanCheckResult::Unavailable(_)),
+    "{result:?}"
+  );
+}
+
+#[test]
+fn real_lean_accepts_emitted_modules_with_sorry() {
+  assert_real_lean(|checker| {
+    let bump_source = "#[requires(x >= 0)]\n\
+                       #[ensures(result >= x)]\n\
+                       fn bump(x: Int) -> Int = x + 1\n";
+    let (bump, _axioms) = lower(bump_source, "bump");
+    let receipt = VerificationReceipt::default();
+    let lean = emit_lean_module(&receipt, std::slice::from_ref(&bump));
+    match checker.check_source(&lean) {
+      LeanCheckResult::HasSorry(message) => {
+        assert!(message.contains("sorry"), "{message}");
+      },
+      other => panic!("expected HasSorry for emitted bump module, got {other:?}:\n{lean}"),
+    }
+
+    let ispos_source = "#[requires(n > 0)]\n\
+                        #[ensures(result == true || result == false)]\n\
+                        fn isPos(n: Int) -> Bool = n > 0\n";
+    let (is_pos, _axioms) = lower(ispos_source, "isPos");
+    let lean = emit_lean_module(&receipt, std::slice::from_ref(&is_pos));
+    match checker.check_source(&lean) {
+      LeanCheckResult::HasSorry(message) => {
+        assert!(message.contains("sorry"), "{message}");
+      },
+      other => panic!("expected HasSorry for emitted isPos module, got {other:?}:\n{lean}"),
+    }
+  });
+}
+
+#[test]
+fn real_lean_try_prove_obligation_proves_bump_and_ispos() {
+  assert_real_lean(|checker| {
+    let bump_source = "#[requires(x >= 0)]\n\
+                       #[ensures(result >= x)]\n\
+                       fn bump(x: Int) -> Int = x + 1\n";
+    let (bump, _axioms) = lower(bump_source, "bump");
+    let goal = goal_name("bump", "ensures", None, 0);
+    let result = try_prove_obligation(
+      checker,
+      std::slice::from_ref(&bump),
+      &bump,
+      &goal,
+      bump.ensures[0].expr.as_ref().unwrap(),
+    );
+    assert_eq!(result, LeanCheckResult::Proven, "bump must prove cleanly");
+
+    let ispos_source = "#[requires(n > 0)]\n\
+                        #[ensures(result == true || result == false)]\n\
+                        fn isPos(n: Int) -> Bool = n > 0\n";
+    let (is_pos, _axioms) = lower(ispos_source, "isPos");
+    let goal = goal_name("isPos", "ensures", None, 0);
+    let result = try_prove_obligation(
+      checker,
+      std::slice::from_ref(&is_pos),
+      &is_pos,
+      &goal,
+      is_pos.ensures[0].expr.as_ref().unwrap(),
+    );
+    assert_eq!(result, LeanCheckResult::Proven, "isPos must prove cleanly");
+  });
+}
+
+#[test]
+fn real_lean_rejects_broken_theorem() {
+  assert_real_lean(|checker| {
+    let bump_source = "#[requires(x >= 0)]\n\
+                       #[ensures(result >= x)]\n\
+                       fn bump(x: Int) -> Int = x + 1\n";
+    let (bump, _axioms) = lower(bump_source, "bump");
+    // Deliberately false: `x >= 0` does not prove `x < 0`.
+    let broken = bin(VBinaryOp::Lt, VExpr::Var("x".to_owned()), VExpr::IntLit(0));
+    let result = try_prove_obligation(
+      checker,
+      std::slice::from_ref(&bump),
+      &bump,
+      "bump_broken",
+      &broken,
+    );
+    assert!(
+      matches!(result, LeanCheckResult::Failed(_)),
+      "broken theorem must be rejected, got {result:?}"
+    );
+  });
 }
 
 #[test]

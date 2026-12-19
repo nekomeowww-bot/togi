@@ -12,6 +12,7 @@ pub fn verify_command(
   strict: bool,
   emit_smt: Option<&Path>,
   emit_lean: Option<&Path>,
+  check_lean: bool,
 ) -> ExitCode {
   let Some(loaded) = verify_package_inputs(path) else {
     return ExitCode::from(2);
@@ -28,15 +29,38 @@ pub fn verify_command(
   {
     return code;
   }
+  let lean_summary = if check_lean {
+    match check_lean_files(&receipt, emit_lean) {
+      Ok(summary) => Some(summary),
+      Err(code) => return code,
+    }
+  } else {
+    None
+  };
   if json {
     println!("{}", render_receipt_json(&receipt));
   } else {
     print_receipt(&receipt);
+    if let Some(summary) = &lean_summary {
+      println!(
+        "  lean: {} file(s) checked ({} proven, {} with sorry, {} failed)",
+        summary.files,
+        summary.proven,
+        summary.sorry,
+        summary.failed + summary.unavailable,
+      );
+    }
   }
   let has_error_diagnostic = receipt
     .diagnostics
     .iter()
     .any(|diagnostic| diagnostic.severity == "error");
+  let lean_bad = lean_summary.as_ref().is_some_and(|summary| {
+    summary.failed > 0 || summary.unavailable > 0 || (strict && summary.sorry > 0)
+  });
+  if lean_bad {
+    return ExitCode::FAILURE;
+  }
   if strict {
     if receipt.is_strictly_proven() && !has_error_diagnostic {
       ExitCode::SUCCESS
@@ -47,6 +71,83 @@ pub fn verify_command(
     ExitCode::SUCCESS
   } else {
     ExitCode::FAILURE
+  }
+}
+
+struct LeanSummary {
+  files: usize,
+  proven: usize,
+  sorry: usize,
+  failed: usize,
+  unavailable: usize,
+}
+
+/// Runs the local Lean checker over every emitted `.lean` file:
+/// under `emit_lean` when given, else in a freshly created
+/// temporary directory that is cleaned up afterwards.
+fn check_lean_files(
+  receipt: &togi_verify::VerificationReceipt,
+  emit_lean: Option<&Path>,
+) -> Result<LeanSummary, ExitCode> {
+  use togi_verify::lean::{LeanCheckResult, LeanChecker, LocalLeanChecker};
+
+  let temp_dir = if emit_lean.is_none() {
+    let dir = std::env::temp_dir().join(format!("sumu-verify-lean-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    emit_lean_files(receipt, &dir)?;
+    Some(dir)
+  } else {
+    None
+  };
+  let dir: &Path = emit_lean
+    .or(temp_dir.as_deref())
+    .unwrap_or_else(|| Path::new("."));
+  let checker = LocalLeanChecker::default();
+  let mut summary = LeanSummary {
+    files: 0,
+    proven: 0,
+    sorry: 0,
+    failed: 0,
+    unavailable: 0,
+  };
+  let mut lean_files = Vec::new();
+  collect_lean_files(dir, &mut lean_files);
+  lean_files.sort();
+  for file in &lean_files {
+    summary.files += 1;
+    match checker.check_file(file) {
+      LeanCheckResult::Proven => summary.proven += 1,
+      LeanCheckResult::HasSorry(message) => {
+        summary.sorry += 1;
+        eprintln!("  lean {}: with sorry: {message}", file.display());
+      },
+      LeanCheckResult::Failed(message) => {
+        summary.failed += 1;
+        eprintln!("  lean {}: failed: {message}", file.display());
+      },
+      LeanCheckResult::Unavailable(message) => {
+        summary.unavailable += 1;
+        eprintln!("  lean {}: unavailable: {message}", file.display());
+      },
+    }
+  }
+  if let Some(dir) = &temp_dir {
+    let _ = fs::remove_dir_all(dir);
+  }
+  Ok(summary)
+}
+
+fn collect_lean_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+  let Ok(entries) = fs::read_dir(dir) else {
+    return;
+  };
+  for entry in entries.flatten() {
+    let path = entry.path();
+    if path.is_dir() {
+      collect_lean_files(&path, out);
+    } else if path.extension().is_some_and(|ext| ext == "lean") {
+      out.push(path);
+    }
   }
 }
 

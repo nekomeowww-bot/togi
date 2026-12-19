@@ -9,7 +9,7 @@ const CHECK_USAGE: &str = "usage: sumu check <path> [--types] [--json]";
 const RUN_USAGE: &str = "usage: sumu run <file> [args...]";
 const TEST_USAGE: &str = "usage: sumu test <path> [--filter <pattern>]";
 const VERIFY_USAGE: &str = "usage: sumu verify <path> [--only <prefix>] [--json] [--strict] \
-  [--emit-smt <dir>] [--emit-lean <dir>]";
+  [--emit-smt <dir>] [--emit-lean <dir>] [--check-lean]";
 
 fn usage_error(message: &str, usage: &str) -> ExitCode {
   eprintln!("error: {message}\n{usage}");
@@ -191,6 +191,7 @@ pub fn verify_command_entry(args: &[String]) -> ExitCode {
   let mut only: Option<String> = None;
   let mut json = false;
   let mut strict = false;
+  let mut check_lean = false;
   let mut emit_smt: Option<PathBuf> = None;
   let mut emit_lean: Option<PathBuf> = None;
   let mut index = 0;
@@ -203,6 +204,7 @@ pub fn verify_command_entry(args: &[String]) -> ExitCode {
       },
       "--json" => json = true,
       "--strict" => strict = true,
+      "--check-lean" => check_lean = true,
       "--only" | "--emit-smt" | "--emit-lean" => {
         let flag = arg.clone();
         match flag_value(args, &mut index, arg, &flag) {
@@ -251,5 +253,6 @@ pub fn verify_command_entry(args: &[String]) -> ExitCode {
     strict,
     emit_smt.as_deref(),
     emit_lean.as_deref(),
+    check_lean,
   )
 }

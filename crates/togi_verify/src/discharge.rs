@@ -71,9 +71,11 @@ impl Discharge<'_> {
         },
         SolverResult::Unknown(_) => {
           obligation.solver_status = Some("unknown".to_owned());
+          lean_fallback(&mut obligation, self.function, expr);
         },
         SolverResult::Unavailable(_) => {
           obligation.solver_status = Some("unavailable".to_owned());
+          lean_fallback(&mut obligation, self.function, expr);
         },
       }
     }
@@ -123,6 +125,39 @@ impl Discharge<'_> {
         );
       }
     }
+  }
+}
+
+/// Lean fallback for an `ensures` obligation Z3 could not decide
+/// (`Unknown`/`Unavailable` — never attempted after a `Sat`
+/// counterexample, which is a real refutation). Only a `Proven`
+/// Lean verdict changes the obligation; `HasSorry`, `Failed`, and
+/// `Unavailable` keep the status/solver status Z3 produced.
+///
+/// The ambient fallback is opt-in via a non-empty `TOGI_LEAN_BIN`:
+/// `verify_package_with_solver` also drives fake/unavailable test
+/// solvers whose asserted `runtime-guarded` outcomes must stay
+/// deterministic regardless of a `lean` binary on `PATH`. The
+/// explicit `sumu verify --check-lean` path is itself the opt-in
+/// and always uses PATH discovery. (`Discharge` sees only its own
+/// function, so the script carries that function's `def` plus the
+/// theorem; cross-function helpers are not in scope here.)
+fn lean_fallback(obligation: &mut ContractObligation, function: &VFunction, expr: &VExpr) {
+  if std::env::var_os("TOGI_LEAN_BIN").is_none_or(|value| value.is_empty()) {
+    return;
+  }
+  let goal = lean::goal_name(&function.function, "ensures", obligation.name.as_deref(), 0);
+  let checker = lean::LocalLeanChecker::default();
+  if lean::try_prove_obligation(
+    &checker,
+    std::slice::from_ref(function),
+    function,
+    &goal,
+    expr,
+  ) == lean::LeanCheckResult::Proven
+  {
+    "proven".clone_into(&mut obligation.status);
+    obligation.solver_status = Some("lean-proven".to_owned());
   }
 }
 
