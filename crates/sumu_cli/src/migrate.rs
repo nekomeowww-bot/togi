@@ -10,13 +10,15 @@ use crate::fmt::{collect_files, file_kind_for};
 
 fn print_migrate_help() {
   println!(
-    "usage: sumu migrate [--list] [--check] [--from <old> --to <new>] <name> <file-or-dir>..."
+    "usage: sumu migrate [--list] [--check] [--from <old> --to <new>] (<name> | <rule.grit>) <file-or-dir>..."
   );
   println!("\nbuilt-in migrations:");
   for migration in sumu_migrate::available_migrations() {
     println!("  {}  {}", migration.name, migration.description);
   }
   println!("  rename  alias for rename-ident");
+  println!("\nor give a .grit file to apply a GritQL rewrite rule, e.g.:");
+  println!("  sumu migrate rename_old.grit src/");
 }
 
 struct MigrateArgs {
@@ -105,7 +107,30 @@ pub fn migrate(args: &[String]) -> ExitCode {
   } else {
     name.as_str()
   };
-  if sumu_migrate::migration_by_name(canonical).is_none() {
+  let grit_rule = if sumu_migrate::migration_by_name(canonical).is_none()
+    && (Path::new(name.as_str())
+      .extension()
+      .is_some_and(|ext| ext.eq_ignore_ascii_case("grit"))
+      || Path::new(name.as_str()).is_file())
+  {
+    let rule_text = match fs::read_to_string(name.as_str()) {
+      Ok(text) => text,
+      Err(error) => {
+        eprintln!("error: cannot read grit rule {name}: {error}");
+        return ExitCode::from(2);
+      },
+    };
+    match sumu_migrate::parse_grit_rule(&rule_text) {
+      Ok(rule) => Some(rule),
+      Err(error) => {
+        eprintln!("error: cannot parse grit rule {name}: {error}");
+        return ExitCode::from(2);
+      },
+    }
+  } else {
+    None
+  };
+  if grit_rule.is_none() && sumu_migrate::migration_by_name(canonical).is_none() {
     eprintln!("error: unknown migration '{name}' (run `sumu migrate --list`)");
     return ExitCode::from(2);
   }
@@ -129,7 +154,7 @@ pub fn migrate(args: &[String]) -> ExitCode {
   let mut io_error = false;
   let mut differs = false;
   for file in &files {
-    match migrate_file(file, canonical, name, &options, check) {
+    match migrate_file(file, canonical, name, &options, grit_rule.as_ref(), check) {
       Ok(MigrateOutcome::Clean) => {},
       Ok(MigrateOutcome::Differs) => differs = true,
       Ok(MigrateOutcome::IoError) => io_error = true,
@@ -156,6 +181,7 @@ fn migrate_file(
   canonical: &str,
   name: &str,
   options: &sumu_migrate::MigrationOptions,
+  grit_rule: Option<&sumu_migrate::GritRule>,
   check: bool,
 ) -> Result<MigrateOutcome, ExitCode> {
   let source = match fs::read_to_string(file) {
@@ -169,8 +195,13 @@ fn migrate_file(
     eprintln!("error: {} is not a .tg or .tgx file", file.display());
     return Ok(MigrateOutcome::IoError);
   };
-  let Some(result) = sumu_migrate::apply_migration_with_options(canonical, &source, kind, options)
-  else {
+  let result = if let Some(rule) = grit_rule {
+    sumu_migrate::apply_grit_rule(rule, &source, kind)
+  } else if let Some(result) =
+    sumu_migrate::apply_migration_with_options(canonical, &source, kind, options)
+  {
+    result
+  } else {
     eprintln!("error: unknown migration '{name}'");
     return Err(ExitCode::from(2));
   };

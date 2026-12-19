@@ -187,3 +187,87 @@ fn migrate_rename_and_redundant_closure() {
   );
   let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn migrate_grit_rule_check_then_apply() {
+  let dir = temp_dir("grit");
+  let rule_file = dir.join("rename_old.grit");
+  write(&rule_file, "`oldFn($arg)` => `newFn($arg)`\n");
+  let rule_arg = rule_file.to_string_lossy().into_owned();
+  let file = dir.join("main.tg");
+  write(
+    &file,
+    "fn f() = oldFn(a + b)\nlet s = 'oldFn(x)'\nfn g() = oldFn(1)\n",
+  );
+  let file_arg = file.to_string_lossy().into_owned();
+
+  // --check reports drift without modifying the file.
+  let checked = sumu()
+    .args(["migrate", &rule_arg, "--check", &file_arg])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+  assert_eq!(
+    fs::read_to_string(&file).expect("read back"),
+    "fn f() = oldFn(a + b)\nlet s = 'oldFn(x)'\nfn g() = oldFn(1)\n"
+  );
+
+  let applied = sumu()
+    .args(["migrate", &rule_arg, &file_arg])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(applied.status.code(), Some(0), "{applied:?}");
+  assert_eq!(
+    fs::read_to_string(&file).expect("read back"),
+    "fn f() = newFn(a + b)\nlet s = 'oldFn(x)'\nfn g() = newFn(1)\n"
+  );
+
+  let clean = sumu()
+    .args(["migrate", &rule_arg, "--check", &file_arg])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(clean.status.code(), Some(0), "{clean:?}");
+
+  // A malformed or missing .grit rule is a usage error.
+  let missing = sumu()
+    .args(["migrate", "nope.grit", &file_arg])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(missing.status.code(), Some(2));
+  let bad_rule = dir.join("bad.grit");
+  write(&bad_rule, "`oldFn($a)` oops\n");
+  let bad = sumu()
+    .args(["migrate", &bad_rule.to_string_lossy(), &file_arg])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(bad.status.code(), Some(2), "{bad:?}");
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrate_grit_reorder_and_variadic() {
+  let dir = temp_dir("grit-variadic");
+  let rule_file = dir.join("rules.grit");
+  write(
+    &rule_file,
+    "// swap arguments, forward the rest\n\
+     `swap($a, $b)` => `swap($b, $a)`\n\
+     `foo($...args)` => `bar($...args)`\n",
+  );
+  let file = dir.join("main.tg");
+  write(&file, "fn f() = swap(one, two) + foo(1, x + 2)\n");
+  let applied = sumu()
+    .args([
+      "migrate",
+      &rule_file.to_string_lossy(),
+      &file.to_string_lossy(),
+    ])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(applied.status.code(), Some(0), "{applied:?}");
+  assert_eq!(
+    fs::read_to_string(&file).expect("read back"),
+    "fn f() = swap(two, one) + bar(1, x + 2)\n"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}

@@ -7,9 +7,20 @@
 //! splices the edits back into the original source. Text outside an
 //! edit range is preserved byte for byte.
 
+pub use grit::{
+  GritClause,
+  GritConstraint,
+  GritConstraintOp,
+  GritRule,
+  apply_grit_rule,
+  parse_grit_rule,
+};
 /// Re-exported for migration callers.
 pub use togi_syntax::FileKind as MigrationFileKind;
 use togi_syntax::FileKind;
+
+/// GritQL rewrite rules (`sumu migrate <file>.grit`, ADR-0034).
+pub mod grit;
 
 /// Crate name.
 pub const NAME: &str = "sumu_migrate";
