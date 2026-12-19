@@ -183,7 +183,7 @@ use self::{
 pub use self::{
   diagnostics::module_diagnostics,
   exports::module_exports,
-  exprs::{function_body, function_body_with_source_map},
+  exprs::{function_body, function_body_with_source_map, lower_expr_snippet},
   items::{module_item_tree, module_item_tree_with_source_map},
   reexports::module_links,
 };

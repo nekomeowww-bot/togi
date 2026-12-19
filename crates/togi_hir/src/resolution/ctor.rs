@@ -68,6 +68,7 @@ impl EnumDecl {
         name: name.clone(),
         tag: self.tag.clone(),
         fields: fields.clone(),
+        invariants: Vec::new(),
       })
   }
 }
@@ -80,6 +81,7 @@ pub(super) fn struct_target(item: &StructItem) -> ConstructorTarget {
     name: item.name.clone(),
     tag: String::new(),
     fields: item.fields.iter().map(|field| field.name.clone()).collect(),
+    invariants: item.invariants.clone(),
   }
 }
 
@@ -98,6 +100,7 @@ pub(super) fn builtin_variant(name: &str) -> Option<ConstructorTarget> {
     name: name.to_owned(),
     tag: String::new(),
     fields,
+    invariants: Vec::new(),
   })
 }
 

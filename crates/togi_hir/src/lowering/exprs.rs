@@ -34,6 +34,30 @@ use super::{
   syntax_parameters,
 };
 
+/// Lowers a standalone expression snippet without touching salsa
+/// (used for `#[invariant(...)]` predicate codegen inside tracked
+/// queries).
+#[must_use]
+pub fn lower_expr_snippet(expr_text: &str) -> Option<BodyWithSourceMap> {
+  let snippet = format!("fn __inv(self: Unknown) -> Bool = {expr_text}\n");
+  let parsed = togi_syntax::parse(&snippet, togi_syntax::FileKind::Tg);
+  if parsed.has_errors() {
+    return None;
+  }
+  let module = togi_syntax::TogiModule::cast(parsed.syntax())?;
+  let cst_items = collect_items(&module);
+  let AnyTogiItem::TogiFnDeclaration(decl) = cst_items.first()? else {
+    return None;
+  };
+  let mut builder = BodyBuilder {
+    fn_depth: 1,
+    ..BodyBuilder::default()
+  };
+  let signature = builder.lower_fn_signature(decl);
+  let (statements, tail) = lower_fn_body(&mut builder, decl);
+  Some(builder.finish(signature, statements, tail))
+}
+
 /// Lowers one item's body with its source map: a function body for `fn`
 /// items, a single statement for top-level items, and an empty body for
 /// unsupported items.

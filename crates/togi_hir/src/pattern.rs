@@ -189,6 +189,9 @@ pub struct ConstructorTarget {
   pub tag: String,
   /// Declared fields, in order; `None` for a bare field type.
   pub fields: Vec<Option<String>>,
+  /// Struct-level `#[invariant(...)]` predicate texts (ADR-0029),
+  /// empty for enums and built-ins.
+  pub invariants: Vec<String>,
 }
 
 /// One argument of a call, positional or named (`radius: 1`). Named

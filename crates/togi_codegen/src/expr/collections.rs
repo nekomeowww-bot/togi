@@ -403,7 +403,8 @@ impl<'a> Emitter<'a> {
           },
         }
       }
-      return Expression::new_object_expression(span, properties, &self.builder);
+      let built = Expression::new_object_expression(span, properties, &self.builder);
+      return self.guard_struct_invariants(span, target, built, sink);
     }
     let mut lowered = Vec::new();
     for arg in args {
@@ -435,6 +436,52 @@ impl<'a> Emitter<'a> {
       let value = slot.take().expect("checked above");
       *slot = Some(self.encode_some_value(span, &payload_ty, value, sink));
     }
-    self.build_construct(span, target, slots, extras)
+    let built = self.build_construct(span, target, slots, extras);
+    self.guard_struct_invariants(span, target, built, sink)
+  }
+
+  /// Emits runtime `#[invariant(...)]` checks on struct construction
+  /// (ADR-0029), binding `self` to a fresh temporary holding the
+  /// constructed struct.
+  fn guard_struct_invariants(
+    &mut self,
+    span: Span,
+    target: &ConstructorTarget,
+    built: Expression<'a>,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    if target.invariants.is_empty() {
+      return built;
+    }
+    let temp = self.fresh_temp();
+    sink.push(self.variable_statement(
+      span,
+      oxc_ast::ast::VariableDeclarationKind::Const,
+      &temp,
+      Some(built),
+    ));
+    let saved_fn_name = std::mem::replace(&mut self.contract_fn_name, target.name.clone());
+    self.push_inline_scope();
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.map.insert("self".to_owned(), temp.clone());
+      scope.js_names.insert(temp.clone());
+    }
+    let saved_resolved = std::mem::take(&mut self.expr_resolved);
+    let saved_method_calls = std::mem::take(&mut self.method_calls);
+    let saved_expr_types = std::mem::take(&mut self.expr_types);
+    for inv_text in &target.invariants {
+      if let Some(with) = togi_hir::lower_expr_snippet(inv_text)
+        && let Some(tail) = with.body.tail
+      {
+        let test = self.lower_expr(&with.body, &with.source_map, tail, sink);
+        sink.push(self.contract_check(span, test, "invariant", Some(inv_text)));
+      }
+    }
+    self.expr_resolved = saved_resolved;
+    self.method_calls = saved_method_calls;
+    self.expr_types = saved_expr_types;
+    self.pop_scope();
+    self.contract_fn_name = saved_fn_name;
+    self.ident_expr(span, &temp)
   }
 }

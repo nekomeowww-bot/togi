@@ -223,3 +223,26 @@ export struct Counter { x: Int }\n\
   let code = emit(source);
   assert!(code.contains("function get"), "emission missing:\n{code}");
 }
+
+#[test]
+fn invariant_on_struct_guards_at_runtime() {
+  let source = "\
+#[invariant(self.count >= 0)]\n\
+export struct Positive { count: Int }\n\
+\nexport fn make(n: Int) -> Positive = Positive { count: n }\n";
+  let code = emit(source);
+  assert!(
+    code.contains("invariant"),
+    "expected invariant check in:\n{code}"
+  );
+  let out = run_node(
+    "invariant_guard",
+    &code,
+    "import * as m from './m.js';\n\
+     const ok = m.make(5);\n\
+     let threw = false;\n\
+     try { m.make(-5); } catch (e) { threw = String(e.message).includes('invariant'); }\n\
+     console.log(JSON.stringify({ count: ok.count, threw }));\n",
+  );
+  assert_eq!(out.trim(), r#"{"count":5,"threw":true}"#);
+}

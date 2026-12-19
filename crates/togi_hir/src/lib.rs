@@ -81,6 +81,7 @@ pub use crate::{
   lowering::{
     function_body,
     function_body_with_source_map,
+    lower_expr_snippet,
     module_diagnostics,
     module_exports,
     module_item_tree,
