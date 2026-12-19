@@ -1,10 +1,16 @@
 use std::{
+  cell::RefCell,
   collections::{BTreeMap, BTreeSet},
   fmt::Write as _,
 };
 
-use oxc_ast::ast::{Expression, Statement, VariableDeclarationKind};
-use oxc_span::Span;
+use oxc_allocator::{Allocator, ArenaVec, GetAllocator as _};
+use oxc_ast::{
+  ast::{ArrowFunctionBody, Expression, Statement, VariableDeclarationKind},
+  builder::AstBuilder,
+};
+use oxc_codegen::{Codegen, CodegenOptions, IndentChar};
+use oxc_span::{SourceType, Span};
 use togi_db::{Db, Package};
 use togi_hir::{
   self,
@@ -22,8 +28,10 @@ use togi_hir::{
 
 use crate::{
   derive::{decl_derives_kind, derived_js_name, js_key, js_prop, js_sq},
-  emitter::{Emitter, span_of},
+  emitter::{Emitter, ctl_name_prefix, none_name_prefix, poly_temp_name, span_of},
+  expr::jsx::jsx_helper_name,
   patterns::{PathSeg, array_layout},
+  scope::Scope,
 };
 
 /// The JS expression decoding `expr` to `ty` as a `Result` object
@@ -267,64 +275,238 @@ pub fn decode_expr(
   }
 }
 
-/// Rewrites the `self` binding in an invariant expression (`#[invariant(...)]`,
-/// ADR-0029) to `target`, leaving string literals untouched. The derived
-/// functions are emitted as strings after the main program is printed
-/// (no `Emitter` is in scope there), so this is a lexical rewrite of
-/// the (JS-shaped) invariant source rather than a re-lowering.
-pub fn translate_invariant(inv_text: &str, target: &str) -> String {
-  let chars: Vec<char> = inv_text.chars().collect();
-  let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-  let mut out = String::new();
-  let mut i = 0_usize;
-  let mut quote: Option<char> = None;
-  while i < chars.len() {
-    let c = chars[i];
-    if let Some(q) = quote {
-      out.push(c);
-      if c == '\\' && i + 1 < chars.len() {
-        out.push(chars[i + 1]);
-        i += 2;
-        continue;
-      }
-      if c == q {
-        quote = None;
-      }
-      i += 1;
-      continue;
+/// Context for lowering `#[invariant(...)]` clauses (ADR-0029) in the
+/// string-emitted derived functions: the module scope and user names
+/// the main emitter would resolve names against, so a lightweight
+/// [`Emitter`] resolves the clause exactly as a construction site
+/// would.
+#[derive(Clone)]
+pub struct InvariantCtx {
+  package: Package,
+  from_path: String,
+  all_user_names: BTreeSet<String>,
+  module_scope: Scope,
+}
+
+impl InvariantCtx {
+  pub const fn new(
+    package: Package,
+    from_path: String,
+    all_user_names: BTreeSet<String>,
+    module_scope: Scope,
+  ) -> Self {
+    Self {
+      package,
+      from_path,
+      all_user_names,
+      module_scope,
     }
-    if c == '\'' || c == '"' || c == '`' {
-      quote = Some(c);
-      out.push(c);
-      i += 1;
-      continue;
-    }
-    if chars[i ..].starts_with(&['s', 'e', 'l', 'f'])
-      && (i == 0 || !is_ident(chars[i - 1]))
-      && chars.get(i + 4).is_none_or(|next| !is_ident(*next))
-    {
-      out.push_str(target);
-      i += 4;
-      continue;
-    }
-    out.push(c);
-    i += 1;
   }
-  out
+}
+
+/// A collision-free temporary name for the value an invariant clause
+/// binds `self` to: `_togi_inv`, or `_togi_inv_0`, `_togi_inv_1`, …
+/// when any clause text mentions the candidate. A fixed `_t` would
+/// shadow a user's own `_t` binding inside the derived function.
+#[must_use]
+pub fn invariant_temp_name(invariants: &[String]) -> String {
+  let mut attempt = 0_usize;
+  loop {
+    let candidate = if attempt == 0 {
+      "_togi_inv".to_owned()
+    } else {
+      format!("_togi_inv_{}", attempt - 1)
+    };
+    if !invariants
+      .iter()
+      .any(|inv_text| inv_text.contains(&candidate))
+    {
+      return candidate;
+    }
+    attempt += 1;
+  }
+}
+
+/// Lowers one `#[invariant(...)]` clause (ADR-0029) to a JavaScript
+/// test string with `self` bound to `temp`, through the real
+/// `togi_hir` + `togi_codegen` pipeline (mirroring
+/// `guard_struct_invariants`): `==`/`!=` become strict `===`/`!==`,
+/// string interpolation becomes a template literal, only
+/// `Expr::Name("self")` is rebound (never a `.self` member property),
+/// and comments are parsed by `togi_syntax` rather than desyncing
+/// quotes. Statements the lowering cannot express inline are wrapped
+/// in an IIFE. `None` when the clause does not lower.
+#[allow(
+  clippy::too_many_lines,
+  reason = "the lightweight emitter construction plus lowering and printing in one place"
+)]
+pub fn lower_invariant_test(inv_text: &str, temp: &str, ctx: &InvariantCtx) -> Option<String> {
+  let with = togi_hir::lower_expr_snippet(inv_text)?;
+  let tail = with.body.tail?;
+  let allocator = Allocator::default();
+  let builder = AstBuilder::new(&allocator);
+  // The exact snippet `lower_expr_snippet` built, so the lowered
+  // spans stay within the printed program's source text.
+  let snippet = format!("fn __inv(self: Unknown) -> Bool = {inv_text}\n");
+  let source_text: &str = builder.allocator().alloc_str(&snippet);
+  // Identifiers the clause mentions must not be reused as lowering
+  // temporaries, even when they never reach `all_user_names`.
+  let mut all_user_names = ctx.all_user_names.clone();
+  let mut token = String::new();
+  for c in inv_text.chars() {
+    if c.is_alphanumeric() || c == '_' || c == '$' {
+      token.push(c);
+    } else if !token.is_empty() {
+      all_user_names.insert(std::mem::take(&mut token));
+    }
+  }
+  if !token.is_empty() {
+    all_user_names.insert(token);
+  }
+  all_user_names.insert(temp.to_owned());
+  let mut emitter = Emitter {
+    builder,
+    temp_counter: 0,
+    scopes: vec![ctx.module_scope.clone()],
+    jsx_helper: jsx_helper_name("_jsx", &all_user_names),
+    jsxs_helper: jsx_helper_name("_jsxs", &all_user_names),
+    fragment_helper: jsx_helper_name("_Fragment", &all_user_names),
+    all_user_names,
+    final_module_scope: ctx.module_scope.clone(),
+    package: ctx.package,
+    from_path: ctx.from_path.clone(),
+    used_names: BTreeSet::new(),
+    expr_resolved: BTreeMap::new(),
+    pattern_resolved: BTreeMap::new(),
+    exhaustive_matches: BTreeSet::new(),
+    propagates: BTreeMap::new(),
+    intrinsic_calls: BTreeMap::new(),
+    some_payloads: BTreeMap::new(),
+    decode_calls: BTreeMap::new(),
+    decode_helpers: Vec::new(),
+    expr_types: BTreeMap::new(),
+    pattern_types: BTreeMap::new(),
+    method_calls: BTreeMap::new(),
+    method_values: BTreeMap::new(),
+    method_imports: BTreeMap::new(),
+    decode_temps: BTreeMap::new(),
+    guard_paths: BTreeMap::new(),
+    guard_depth: 0,
+    evidence: None,
+    async_resume: None,
+    in_gen: false,
+    ctl_effect_decls: BTreeSet::new(),
+    tco: None,
+    callee: None,
+    handle_effects: BTreeMap::new(),
+    ctl_handle_effects: BTreeMap::new(),
+    operation_arities: BTreeMap::new(),
+    poly_callee_exprs: BTreeSet::new(),
+    jsx_used: false,
+    jsxs_used: false,
+    fragment_used: false,
+    normalize_option_return: false,
+    ensures: Vec::new(),
+    refinement_returns: Vec::new(),
+    jsx_import_source: String::new(),
+    jsx_preserve: false,
+    jsx_preserved_used: false,
+    contract_fn_name: String::new(),
+    test_mode: false,
+    eq_shapes: BTreeMap::new(),
+    none_prefix: none_name_prefix(&ctx.all_user_names),
+    none_levels: RefCell::new(BTreeSet::new()),
+    ctl_prefix: ctl_name_prefix(&ctx.all_user_names),
+    ctl_used_sync: false,
+    ctl_used_async: false,
+    ctl_used_gen: false,
+    ctl_used_async_gen: false,
+    poly_temp: poly_temp_name(&ctx.all_user_names),
+    poly_temp_used: false,
+  };
+  let span = Span::new(0, 0);
+  emitter.push_inline_scope();
+  if let Some(scope) = emitter.scopes.last_mut() {
+    scope.map.insert("self".to_owned(), temp.to_owned());
+    scope.js_names.insert(temp.to_owned());
+  }
+  let mut sink: Vec<Statement<'_>> = Vec::new();
+  let expr = emitter.lower_expr(&with.body, &with.source_map, tail, &mut sink);
+  let expr = if sink.is_empty() {
+    expr
+  } else {
+    sink.push(Statement::new_return_statement(
+      span,
+      Some(expr),
+      &emitter.builder,
+    ));
+    let arrow = Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      emitter.formal_params(&[], &[], span),
+      None,
+      ArrowFunctionBody::FunctionBody(emitter.function_body_boxed(span, sink)),
+      &emitter.builder,
+    );
+    Expression::new_call_expression(
+      span,
+      arrow,
+      None,
+      ArenaVec::new_in(&emitter.builder),
+      false,
+      &emitter.builder,
+    )
+  };
+  let statement = Statement::new_expression_statement(span, expr, &emitter.builder);
+  let mut body = ArenaVec::new_in(&emitter.builder);
+  body.push(statement);
+  let program = oxc_ast::ast::Program::new(
+    Span::new(0, u32::try_from(snippet.len()).unwrap_or(u32::MAX)),
+    SourceType::mjs(),
+    source_text,
+    ArenaVec::new_in(&emitter.builder),
+    None,
+    ArenaVec::new_in(&emitter.builder),
+    body,
+    &emitter.builder,
+  );
+  let options = CodegenOptions {
+    single_quote: true,
+    indent_char: IndentChar::Space,
+    indent_width: 2,
+    ..CodegenOptions::default()
+  };
+  let printed = Codegen::new().with_options(options).build(&program).code;
+  let printed = printed.trim();
+  Some(
+    printed
+      .strip_suffix(';')
+      .unwrap_or(printed)
+      .trim()
+      .to_owned(),
+  )
 }
 
 /// The `#[invariant(...)]` guard lines for a derived `Type$decode`
 /// (ADR-0029): each clause failing yields `{ ok: false, error }`
 /// naming the violated invariant, with `self` bound to `target`.
+#[allow(
+  clippy::too_many_arguments,
+  reason = "the lowering context (package, scope) bundled like the other generators"
+)]
 pub fn decode_invariant_guards(
   name: &str,
   invariants: &[String],
   target: &str,
+  ctx: &InvariantCtx,
   indent: &str,
 ) -> String {
   let mut out = String::new();
   for inv_text in invariants {
-    let test = translate_invariant(inv_text, target);
+    let Some(test) = lower_invariant_test(inv_text, target, ctx) else {
+      continue;
+    };
     let error = js_sq(&format!("invariant violated on {name}: {inv_text}"));
     let _ = writeln!(
       out,

@@ -7,7 +7,7 @@ use togi_db::{Db, Package};
 
 use crate::derive::{
   decl_derives_kind,
-  decode::translate_invariant,
+  decode::{InvariantCtx, invariant_temp_name, lower_invariant_test},
   derived_js_name,
   js_key,
   js_prop,
@@ -322,6 +322,7 @@ pub fn emit_struct_default(
   imports: &mut BTreeMap<String, BTreeSet<String>>,
   out: &mut String,
   invariants: &[String],
+  inv_ctx: &InvariantCtx,
 ) {
   let _ = writeln!(out, "{prefix}function {name}$default() {{");
   let built = if fields.len() == 1 && fields[0].name.is_none() {
@@ -345,9 +346,12 @@ pub fn emit_struct_default(
   if invariants.is_empty() {
     let _ = writeln!(out, "  return {built};");
   } else {
-    let _ = writeln!(out, "  const _t = {built};");
+    let temp = invariant_temp_name(invariants);
+    let _ = writeln!(out, "  const {temp} = {built};");
     for inv_text in invariants {
-      let test = translate_invariant(inv_text, "_t");
+      let Some(test) = lower_invariant_test(inv_text, &temp, inv_ctx) else {
+        continue;
+      };
       let message = js_sq(&format!(
         "contract violation: invariant in {name} ({inv_text})"
       ));
@@ -355,7 +359,7 @@ pub fn emit_struct_default(
       let _ = writeln!(out, "    throw new Error({message});");
       out.push_str("  }\n");
     }
-    out.push_str("  return _t;\n");
+    let _ = writeln!(out, "  return {temp};");
   }
   out.push_str("}\n");
 }

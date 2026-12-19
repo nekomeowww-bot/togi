@@ -322,3 +322,121 @@ export struct Counter { x: Int }\n";
     "{out}\n{code}"
   );
 }
+
+#[test]
+fn derive_invariant_uses_strict_equality() {
+  // Finding #7: `!=` in togi source must lower to strict `!==`, so
+  // `'' !== 0` and `'0' !== 0` both hold.
+  let source = "\
+#[derive(Default, Decode)]\n\
+#[invariant(self.name != 0)]\n\
+export struct S { name: String }\n";
+  let code = emit(source);
+  assert!(
+    code.contains("_togi_inv.name !== 0"),
+    "invariant must lower to strict inequality:\n{code}"
+  );
+  let out = run_node(
+    "derive-invariant-strict-eq",
+    &code,
+    "import * as m from './m.js';\n\
+     console.log(JSON.stringify(m.S$default()));\n\
+     const decoded = m.S$decode(JSON.parse('{\"name\":\"0\"}'));\n\
+     console.log(decoded.ok, JSON.stringify(decoded.value));\n",
+  );
+  assert_eq!(
+    out.lines().collect::<Vec<_>>(),
+    ["{\"name\":\"\"}", "true {\"name\":\"0\"}"],
+    "{out}\n{code}"
+  );
+}
+
+#[test]
+fn derive_invariant_lowers_string_interpolation() {
+  // Finding #7: `'x {self.x}'` must lower to a template literal, so
+  // the default (name `''`, x `0`) violates `'' === 'x 0'` while a
+  // decoded `name: 'x 0'` satisfies it.
+  let source = "\
+#[derive(Default, Decode)]\n\
+#[invariant(self.name == 'x {self.x}')]\n\
+export struct S2 { name: String, x: Int }\n";
+  let code = emit(source);
+  assert!(
+    code.contains("_togi_inv.name") && code.contains("`x ${_togi_inv.x}`") && code.contains("==="),
+    "invariant must lower to a strict template-literal equality:\n{code}"
+  );
+  let out = run_node(
+    "derive-invariant-interpolation",
+    &code,
+    "import * as m from './m.js';\n\
+     let threw = false;\n\
+     try { m.S2$default(); } catch (e) { threw = String(e.message).includes('invariant'); }\n\
+     const decoded = m.S2$decode({ name: 'x 0', x: 0 });\n\
+     console.log(threw, decoded.ok, JSON.stringify(decoded.value));\n",
+  );
+  assert_eq!(
+    out.trim(),
+    "true true {\"name\":\"x 0\",\"x\":0}",
+    "{out}\n{code}"
+  );
+}
+
+#[test]
+fn derive_invariant_preserves_self_member_property() {
+  // Finding #8: only the `Expr::Name("self")` head is rebound, never
+  // the `.self` member property.
+  let source = "\
+#[derive(Decode)]\n\
+export struct Inner { self: Int }\n\
+\n\
+#[derive(Decode)]\n\
+#[invariant(self.inner.self == 1)]\n\
+export struct Outer { inner: Inner }\n";
+  let code = emit(source);
+  assert!(
+    code.contains("_togi_inv.inner.self === 1"),
+    "invariant must keep the `.self` property:\n{code}"
+  );
+  let out = run_node(
+    "derive-invariant-self-member",
+    &code,
+    "import * as m from './m.js';\n\
+     const ok = m.Outer$decode({ inner: { self: 1 } });\n\
+     const bad = m.Outer$decode({ inner: { self: 2 } });\n\
+     console.log(ok.ok, JSON.stringify(ok.value));\n\
+     console.log(bad.ok);\n",
+  );
+  assert_eq!(
+    out.lines().collect::<Vec<_>>(),
+    ["true {\"inner\":{\"self\":1}}", "false"],
+    "{out}\n{code}"
+  );
+}
+
+#[test]
+fn derive_invariant_temp_does_not_shadow_user_t() {
+  // Finding #9: the invariant temp must not be the fixed `_t`, which
+  // would shadow the user's module-level `_t` (and read `_t.n == _t`).
+  let source = "\
+let _t = 0\n\
+\n\
+#[derive(Default)]\n\
+#[invariant(self.n == _t)]\n\
+export struct S3 { n: Int }\n";
+  let code = emit(source);
+  assert!(
+    !code.contains("const _t = {"),
+    "invariant temp must not shadow user `_t`:\n{code}"
+  );
+  assert!(
+    code.contains("const _togi_inv =") && code.contains("_togi_inv.n") && code.contains("=== _t"),
+    "invariant must bind self to the collision-free temp:\n{code}"
+  );
+  let out = run_node(
+    "derive-invariant-no-shadow-t",
+    &code,
+    "import * as m from './m.js';\n\
+     console.log(JSON.stringify(m.S3$default()));\n",
+  );
+  assert_eq!(out.trim(), "{\"n\":0}", "{out}\n{code}");
+}

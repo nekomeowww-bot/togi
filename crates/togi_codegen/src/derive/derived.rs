@@ -6,14 +6,17 @@ use std::{
 use togi_db::{Db, Package, SourceFile};
 use togi_hir::{self, Item};
 
-use crate::derive::{
-  decode::{decode_expr, decode_invariant_guards},
-  default_hash::{emit_enum_default, emit_enum_hash, emit_struct_default, emit_struct_hash},
-  encode::encode_expr,
-  inspect::inspect_expr,
-  js_key,
-  js_prop,
-  js_sq,
+use crate::{
+  derive::{
+    decode::{InvariantCtx, decode_expr, decode_invariant_guards, invariant_temp_name},
+    default_hash::{emit_enum_default, emit_enum_hash, emit_struct_default, emit_struct_hash},
+    encode::encode_expr,
+    inspect::inspect_expr,
+    js_key,
+    js_prop,
+    js_sq,
+  },
+  scope::{collect_user_names, final_module_scope},
 };
 
 /// The synthesized `Type$encode` / `Type$decode` / `Type$inspect` /
@@ -44,6 +47,13 @@ pub fn derived_functions(
     none_levels,
   };
   let listed = listed_exports(tree);
+  let all_user_names = collect_user_names(db, file, tree);
+  let inv_ctx = InvariantCtx::new(
+    package,
+    file.path(db).to_owned(),
+    all_user_names.clone(),
+    final_module_scope(db, package, file, tree, &all_user_names),
+  );
   let mut out = String::new();
   for item in &tree.items {
     let (name, exported, derives) = match item {
@@ -63,7 +73,14 @@ pub fn derived_functions(
           ctx.struct_encode(&mut out, name, prefix, &fields);
         }
         if derives.decode {
-          ctx.struct_decode(&mut out, name, prefix, &fields, &struct_item.invariants);
+          ctx.struct_decode(
+            &mut out,
+            name,
+            prefix,
+            &fields,
+            &struct_item.invariants,
+            &inv_ctx,
+          );
         }
         if derives.inspect {
           ctx.struct_inspect(&mut out, name, prefix, &fields);
@@ -79,6 +96,7 @@ pub fn derived_functions(
             &mut ctx.imports,
             &mut out,
             &struct_item.invariants,
+            &inv_ctx,
           );
         }
         if derives.hash {
@@ -263,6 +281,7 @@ impl Derived<'_> {
     prefix: &str,
     fields: &[togi_types::FieldSig],
     invariants: &[String],
+    inv_ctx: &InvariantCtx,
   ) {
     let _ = writeln!(out, "{prefix}function {name}$decode(raw) {{");
     let is_newtype = fields.len() == 1 && fields[0].name.is_none();
@@ -290,17 +309,23 @@ impl Derived<'_> {
       if invariants.is_empty() {
         out.push_str("  return { ok: true, value: _d0.value };\n");
       } else {
-        out.push_str("  const _t = _d0.value;\n");
-        out.push_str(&decode_invariant_guards(name, invariants, "_t", "  "));
-        out.push_str("  return { ok: true, value: _t };\n");
+        let temp = invariant_temp_name(invariants);
+        let _ = writeln!(out, "  const {temp} = _d0.value;");
+        out.push_str(&decode_invariant_guards(
+          name, invariants, &temp, inv_ctx, "  ",
+        ));
+        let _ = writeln!(out, "  return {{ ok: true, value: {temp} }};");
       }
     } else if fields.is_empty() {
       if invariants.is_empty() {
         out.push_str("  return { ok: true, value: raw };\n");
       } else {
-        out.push_str("  const _t = raw;\n");
-        out.push_str(&decode_invariant_guards(name, invariants, "_t", "  "));
-        out.push_str("  return { ok: true, value: _t };\n");
+        let temp = invariant_temp_name(invariants);
+        let _ = writeln!(out, "  const {temp} = raw;");
+        out.push_str(&decode_invariant_guards(
+          name, invariants, &temp, inv_ctx, "  ",
+        ));
+        let _ = writeln!(out, "  return {{ ok: true, value: {temp} }};");
       }
     } else {
       let mut values = Vec::new();
@@ -328,9 +353,12 @@ impl Derived<'_> {
           values.join(", ")
         );
       } else {
-        let _ = writeln!(out, "  const _t = {{ {} }};", values.join(", "));
-        out.push_str(&decode_invariant_guards(name, invariants, "_t", "  "));
-        out.push_str("  return { ok: true, value: _t };\n");
+        let temp = invariant_temp_name(invariants);
+        let _ = writeln!(out, "  const {temp} = {{ {} }};", values.join(", "));
+        out.push_str(&decode_invariant_guards(
+          name, invariants, &temp, inv_ctx, "  ",
+        ));
+        let _ = writeln!(out, "  return {{ ok: true, value: {temp} }};");
       }
     }
     out.push_str("}\n");
