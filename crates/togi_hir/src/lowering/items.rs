@@ -1,0 +1,451 @@
+use super::{
+  AnyTogiEffectOperation,
+  AnyTogiItem,
+  AstNode,
+  AttributePosition,
+  Db,
+  Diagnostic,
+  EffectAliasItem,
+  EffectItem,
+  EffectOperation,
+  EnumItem,
+  EnumVariant,
+  FnItem,
+  Item,
+  ItemId,
+  ItemSourceMap,
+  MethodReceiver,
+  ModuleItemTree,
+  ModuleItemTreeSourceMap,
+  ModuleItemTreeWithSourceMap,
+  SourceFile,
+  StructItem,
+  TogiModule,
+  TopLevelItem,
+  Type,
+  TypeAliasItem,
+  TypeBuilder,
+  UnsupportedItem,
+  lower_effect_terms,
+  lower_export_all,
+  lower_export_default,
+  lower_export_named,
+  lower_fields,
+  lower_generic_params,
+  lower_import,
+  lower_opt_fields,
+  lower_params,
+  lower_signature_parts,
+  name_range,
+  name_text,
+  parse_attributes,
+  report_unsupported_attributes,
+};
+
+/// Lowers a module's item tree with its source map: names and kinds of
+/// items, imports and exports are recorded, bodies are not (see
+/// `function_body_with_source_map`).
+#[salsa::tracked(returns(clone))]
+pub fn module_item_tree_with_source_map(
+  db: &dyn Db,
+  file: SourceFile,
+) -> ModuleItemTreeWithSourceMap {
+  let parsed = togi_db::parse(db, file);
+  let cst_items = parsed
+    .module()
+    .map_or_else(Vec::new, |module| collect_items(&module));
+  let mut types = TypeBuilder::default();
+  let mut items = Vec::new();
+  let mut diagnostics = Vec::new();
+  let mut item_maps = Vec::new();
+  for (index, item) in cst_items.into_iter().enumerate() {
+    let id = ItemId(u32::try_from(index).unwrap_or(u32::MAX));
+    let range = item.range();
+    let mut map = ItemSourceMap {
+      range,
+      ..ItemSourceMap::default()
+    };
+    let lowered = match &item {
+      AnyTogiItem::TogiFnDeclaration(decl) =>
+        lower_fn_header(decl, id, &mut types, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiStructDeclaration(decl) =>
+        lower_struct_header(decl, id, &mut types, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiEnumDeclaration(decl) =>
+        lower_enum_header(decl, id, &mut types, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiTypeAliasDeclaration(decl) =>
+        lower_alias_header(decl, id, &mut types, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiEffectDeclaration(decl) =>
+        lower_effect_header(decl, id, &mut types, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiEffectAliasDeclaration(decl) =>
+        lower_effect_alias_header(decl, id, &mut types, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiImportDeclaration(decl) =>
+        lower_import(decl, id, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiExportNamedDeclaration(decl) =>
+        lower_export_named(decl, id, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiExportAllDeclaration(decl) =>
+        lower_export_all(decl, id, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiExportDefaultDeclaration(decl) =>
+        lower_export_default(decl, id, &mut diagnostics, &mut map),
+      AnyTogiItem::TogiLetStatement(_)
+      | AnyTogiItem::TogiForStatement(_)
+      | AnyTogiItem::TogiWhileStatement(_)
+      | AnyTogiItem::TogiReturnStatement(_)
+      | AnyTogiItem::TogiBreakStatement(_)
+      | AnyTogiItem::TogiContinueStatement(_)
+      | AnyTogiItem::TogiAssignmentStatement(_)
+      | AnyTogiItem::TogiExpressionStatement(_) => Item::TopLevel(TopLevelItem { id }),
+      AnyTogiItem::TogiBogusItem(_) => Item::Unsupported(UnsupportedItem {
+        id,
+        kind: "bogus items".to_owned(),
+      }),
+    };
+    items.push(lowered);
+    item_maps.push(map);
+  }
+  diagnostics.extend(types.diagnostics);
+  ModuleItemTreeWithSourceMap {
+    tree: ModuleItemTree {
+      items,
+      types: types.types,
+    },
+    source_map: ModuleItemTreeSourceMap {
+      diagnostics,
+      items: item_maps,
+      type_ranges: types.ranges,
+    },
+  }
+}
+
+/// The position-free projecton of [`module_item_tree_with_source_map`]:
+/// this query re-executes when the source map moves, but its result is
+/// unchanged by a text-only edit, so salsa backdates its consumers.
+#[salsa::tracked(returns(clone))]
+pub fn module_item_tree(db: &dyn Db, file: SourceFile) -> ModuleItemTree {
+  module_item_tree_with_source_map(db, file).tree
+}
+
+pub(super) fn collect_items(module: &TogiModule) -> Vec<AnyTogiItem> {
+  let list = module.items();
+  let mut items = Vec::new();
+  for item in &list {
+    items.push(item);
+  }
+  items
+}
+
+pub(super) fn lower_fn_header(
+  decl: &togi_syntax::TogiFnDeclaration,
+  id: ItemId,
+  types: &mut TypeBuilder,
+  diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
+) -> Item {
+  map.name = decl.name().ok().map(|name| name_range(&name));
+  // A method declaration (`fn Type::name(…)`): the receiver type is
+  // lowered into the item tree's arena like any signature type.
+  // Whether it names a `struct`/`enum` of this module is a type-level
+  // question `togi_types` answers; lowering stays neutral.
+  let receiver = decl.receiver().and_then(|receiver| {
+    let ty_node = receiver.ty().ok()?;
+    let ty = types.lower_type(&togi_syntax::AnyTogiType::TogiReferenceType(ty_node));
+    map.receiver = types.ranges.get(ty.index()).copied();
+    match types.types.get(ty.index()) {
+      Some(Type::Reference { names, args }) => Some(MethodReceiver {
+        ty,
+        names: names.clone(),
+        args: args.clone(),
+      }),
+      _ => None,
+    }
+  });
+  let mut is_test = false;
+  if let Some(attributes) = decl.attributes() {
+    let parsed = parse_attributes(&attributes, AttributePosition::Function, diagnostics);
+    is_test = parsed.is_test;
+    if parsed.others {
+      diagnostics.push(Diagnostic::unsupported(
+        "not supported yet: attributes",
+        attributes.range(),
+      ));
+    }
+  }
+  if let Some(effects) = decl.effects() {
+    map.effects = Some(effects.range());
+  }
+  // The missing-effects fix inserts after the return type when one is
+  // written, else after the parameter list.
+  map.signature_tail = Some(decl.return_type().map_or_else(
+    || {
+      decl
+        .parameters()
+        .ok()
+        .map_or(map.range, |params| params.range())
+    },
+    |ret| ret.range(),
+  ));
+  let Some(name_node) = decl.name().ok() else {
+    return Item::Unsupported(UnsupportedItem {
+      id,
+      kind: "bogus items".to_owned(),
+    });
+  };
+  let signature = lower_signature_parts(
+    decl.parameters().ok(),
+    decl.return_type(),
+    decl.effects(),
+    decl.type_parameters(),
+    types,
+  );
+  map.params = signature.param_ranges;
+  map.generic_params = signature.generic_ranges;
+  Item::Function(FnItem {
+    id,
+    name: name_text(&name_node),
+    receiver,
+    params: signature.params,
+    exported: decl.export_token().is_some(),
+    return_type: signature.return_type,
+    effects: signature.effects,
+    generic_params: signature.generic_params,
+    is_test,
+  })
+}
+
+pub(super) fn lower_struct_header(
+  decl: &togi_syntax::TogiStructDeclaration,
+  id: ItemId,
+  types: &mut TypeBuilder,
+  diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
+) -> Item {
+  map.name = decl.name().ok().map(|name| name_range(&name));
+  let mut derives = crate::DeriveFlags::default();
+  if let Some(attributes) = decl.attributes() {
+    let parsed = parse_attributes(&attributes, AttributePosition::Struct, diagnostics);
+    derives = parsed.derives;
+    if parsed.others {
+      diagnostics.push(Diagnostic::unsupported(
+        "not supported yet: attributes",
+        attributes.range(),
+      ));
+    }
+  }
+  let Ok(name_node) = decl.name() else {
+    return Item::Unsupported(UnsupportedItem {
+      id,
+      kind: "bogus items".to_owned(),
+    });
+  };
+  let (generic_params, generic_ranges) = lower_generic_params(decl.type_parameters());
+  map.generic_params = generic_ranges;
+  let (fields, field_ranges) = lower_opt_fields(decl.fields(), types);
+  map.field_ranges = vec![field_ranges];
+  Item::Struct(StructItem {
+    id,
+    name: name_text(&name_node),
+    exported: decl.export_token().is_some(),
+    generic_params,
+    fields,
+    derives,
+  })
+}
+
+pub(super) fn lower_enum_header(
+  decl: &togi_syntax::TogiEnumDeclaration,
+  id: ItemId,
+  types: &mut TypeBuilder,
+  diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
+) -> Item {
+  map.name = decl.name().ok().map(|name| name_range(&name));
+  // `#[tag('kind')]` (ADR-0020) and `#[derive(...)]` (ADR-0009) are
+  // supported on enums; every other attribute keeps the unsupported
+  // diagnostic.
+  let mut tag = "type".to_owned();
+  let mut derives = crate::DeriveFlags::default();
+  if let Some(attributes) = decl.attributes() {
+    let parsed = parse_attributes(&attributes, AttributePosition::Enum, diagnostics);
+    derives = parsed.derives;
+    if parsed.others {
+      diagnostics.push(Diagnostic::unsupported(
+        "not supported yet: attributes",
+        attributes.range(),
+      ));
+    }
+    if let Some((value, range)) = parsed.tag {
+      tag = value;
+      map.tag = Some(range);
+    }
+  }
+  let Ok(name_node) = decl.name() else {
+    return Item::Unsupported(UnsupportedItem {
+      id,
+      kind: "bogus items".to_owned(),
+    });
+  };
+  let (generic_params, generic_ranges) = lower_generic_params(decl.type_parameters());
+  map.generic_params = generic_ranges;
+  let mut variants = Vec::new();
+  let mut field_ranges = Vec::new();
+  let list = decl.variants();
+  for variant in &list {
+    let Ok(variant) = variant else {
+      continue;
+    };
+    if let Some(attributes) = variant.attributes() {
+      report_unsupported_attributes(&attributes, diagnostics);
+    }
+    let name = variant
+      .name()
+      .ok()
+      .map_or_else(String::new, |name| name_text(&name));
+    let (fields, ranges) = variant.fields().map_or_else(
+      || (Vec::new(), Vec::new()),
+      |fields| lower_fields(&fields.fields(), types),
+    );
+    field_ranges.push(ranges);
+    variants.push(EnumVariant { name, fields });
+  }
+  map.field_ranges = field_ranges;
+  Item::Enum(EnumItem {
+    id,
+    name: name_text(&name_node),
+    exported: decl.export_token().is_some(),
+    generic_params,
+    tag,
+    variants,
+    derives,
+  })
+}
+
+pub(super) fn lower_alias_header(
+  decl: &togi_syntax::TogiTypeAliasDeclaration,
+  id: ItemId,
+  types: &mut TypeBuilder,
+  diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
+) -> Item {
+  map.name = decl.name().ok().map(|name| name_range(&name));
+  if let Some(attributes) = decl.attributes() {
+    report_unsupported_attributes(&attributes, diagnostics);
+  }
+  let Ok(name_node) = decl.name() else {
+    return Item::Unsupported(UnsupportedItem {
+      id,
+      kind: "bogus items".to_owned(),
+    });
+  };
+  let Ok(ty_node) = decl.ty() else {
+    return Item::Unsupported(UnsupportedItem {
+      id,
+      kind: "bogus items".to_owned(),
+    });
+  };
+  let (generic_params, generic_ranges) = lower_generic_params(decl.type_parameters());
+  map.generic_params = generic_ranges;
+  let ty = types.lower_type(&ty_node);
+  Item::TypeAlias(TypeAliasItem {
+    id,
+    name: name_text(&name_node),
+    exported: decl.export_token().is_some(),
+    generic_params,
+    ty,
+  })
+}
+
+pub(super) fn lower_effect_header(
+  decl: &togi_syntax::TogiEffectDeclaration,
+  id: ItemId,
+  types: &mut TypeBuilder,
+  diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
+) -> Item {
+  map.name = decl.name().ok().map(|name| name_range(&name));
+  if let Some(attributes) = decl.attributes() {
+    report_unsupported_attributes(&attributes, diagnostics);
+  }
+  let Ok(name_node) = decl.name() else {
+    return Item::Unsupported(UnsupportedItem {
+      id,
+      kind: "bogus items".to_owned(),
+    });
+  };
+  let (generic_params, generic_ranges) = lower_generic_params(decl.type_parameters());
+  map.generic_params = generic_ranges;
+  let mut operations = Vec::new();
+  // Manual child scan, not the generated list accessor: mutated CST
+  // can leave the list slot holding a non-list node, and accessors
+  // panic there (the robustness property forbids panics).
+  let operation_nodes: Vec<_> = decl
+    .syntax()
+    .children()
+    .find(|child| child.kind() == togi_syntax::TogiSyntaxKind::TOGI_EFFECT_OPERATION_LIST)
+    .map_or_else(Vec::new, |list| list.children().collect());
+  for operation_node in &operation_nodes {
+    let Some(operation) = AnyTogiEffectOperation::cast(operation_node.clone()) else {
+      continue;
+    };
+    let (ctl, name, parameters, return_type) = match &operation {
+      AnyTogiEffectOperation::TogiEffectFnOperation(op) => (
+        false,
+        op.name().ok(),
+        op.parameters().ok(),
+        op.return_type(),
+      ),
+      AnyTogiEffectOperation::TogiEffectCtlOperation(op) =>
+        (true, op.name().ok(), op.parameters().ok(), op.return_type()),
+    };
+    let (params, _) = parameters.map_or_else(
+      || (Vec::new(), Vec::new()),
+      |parameters| lower_params(&parameters, types),
+    );
+    let return_type = return_type
+      .and_then(|ret| ret.ty().ok())
+      .map(|ty| types.lower_type(&ty));
+    operations.push(EffectOperation {
+      name: name.map_or_else(String::new, |name| name_text(&name)),
+      ctl,
+      params,
+      return_type,
+    });
+  }
+  Item::Effect(EffectItem {
+    id,
+    name: name_text(&name_node),
+    exported: decl.export_token().is_some(),
+    generic_params,
+    operations,
+  })
+}
+
+pub(super) fn lower_effect_alias_header(
+  decl: &togi_syntax::TogiEffectAliasDeclaration,
+  id: ItemId,
+  types: &mut TypeBuilder,
+  diagnostics: &mut Vec<Diagnostic>,
+  map: &mut ItemSourceMap,
+) -> Item {
+  map.name = decl.name().ok().map(|name| name_range(&name));
+  if let Some(attributes) = decl.attributes() {
+    report_unsupported_attributes(&attributes, diagnostics);
+  }
+  let Ok(name_node) = decl.name() else {
+    return Item::Unsupported(UnsupportedItem {
+      id,
+      kind: "bogus items".to_owned(),
+    });
+  };
+  let (generic_params, generic_ranges) = lower_generic_params(decl.type_parameters());
+  map.generic_params = generic_ranges;
+  let effects = decl
+    .effects()
+    .ok()
+    .map_or_else(Vec::new, |term| lower_effect_terms(&term, types));
+  Item::EffectAlias(EffectAliasItem {
+    id,
+    name: name_text(&name_node),
+    exported: decl.export_token().is_some(),
+    generic_params,
+    effects,
+  })
+}
