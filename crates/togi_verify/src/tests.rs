@@ -70,6 +70,33 @@ fn only_prefix_filters_obligations_by_function_name() {
 }
 
 #[test]
+fn struct_invariant_is_a_runtime_guarded_obligation() {
+  let source = "#[invariant(self.count >= 0)]\n\
+                #[invariant(self.count <= 100)]\n\
+                export struct Positive { count: Int }\n";
+  let receipt = run_receipt(source, None, &unavailable());
+  assert_eq!(receipt.obligation_count(), 2, "{receipt:?}");
+  assert_eq!(receipt.runtime_guarded, 2, "{receipt:?}");
+  assert!(!receipt.is_strictly_proven(), "{receipt:?}");
+  assert_eq!(receipt.obligations[0].kind, "invariant");
+  assert_eq!(receipt.obligations[0].function, "Positive::invariant_0");
+  assert_eq!(receipt.obligations[0].status, "runtime-guarded");
+  assert_eq!(
+    receipt.obligations[0].name.as_deref(),
+    Some("self.count >= 0")
+  );
+  assert_eq!(receipt.obligations[1].function, "Positive::invariant_1");
+  assert_eq!(
+    receipt.obligations[1].name.as_deref(),
+    Some("self.count <= 100")
+  );
+  let filtered = run_receipt(source, Some("Positive"), &unavailable());
+  assert_eq!(filtered.obligation_count(), 2, "{filtered:?}");
+  let none = run_receipt(source, Some("nomatch"), &unavailable());
+  assert_eq!(none.obligation_count(), 0, "{none:?}");
+}
+
+#[test]
 fn unsat_solver_proves_ensures() {
   let source = "#[requires(x > 0)]\n#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n";
   let solver = super::FnSolver {

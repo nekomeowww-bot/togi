@@ -205,6 +205,35 @@ fn some_payload_alias_does_not_leak_through_unwrap_or() {
 }
 
 #[test]
+fn struct_field_collection_copies_on_construction() {
+  // P0: `Holder { xs: s_arr }` must not alias `s_arr`.
+  let stdout = compile_and_run(
+    "struct-field-alias",
+    "struct Holder { xs: Array<Int> }\nlet mut s_arr = [1, 2]\nlet h = Holder { xs: s_arr }\nlet _ = s_arr.push(3)\nconsole.log(h.xs.length)\nconsole.log(s_arr.length)\n",
+  );
+  assert_eq!(stdout, "2\n3\n");
+}
+
+#[test]
+fn tuple_and_array_elements_copy_on_construction() {
+  // P0: `let t = (a, a)` copies both slots; `[a]` does too.
+  let stdout = compile_and_run(
+    "tuple-element-alias",
+    "let mut a = [1, 2]\nlet t = (a, a)\nlet arr = [a]\nlet _ = a.push(3)\nconsole.log(t[0].length)\nconsole.log(t[1].length)\nconsole.log(arr[0].length)\n",
+  );
+  assert_eq!(stdout, "2\n2\n2\n");
+}
+
+#[test]
+fn map_and_set_struct_fields_copy_on_construction() {
+  let stdout = compile_and_run(
+    "struct-map-set-alias",
+    "struct Bag { m: Map<String, Int>, s: Set<Int> }\nlet mut m: Map<String, Int> = Map::new()\nlet mut s: Set<Int> = Set::new()\nlet bag = Bag { m: m, s: s }\nlet _ = m.set('a', 1)\nlet _ = s.add(1)\nconsole.log(bag.m.size)\nconsole.log(bag.s.size)\nconsole.log(m.size)\nconsole.log(s.size)\n",
+  );
+  assert_eq!(stdout, "0\n0\n1\n1\n");
+}
+
+#[test]
 fn mutating_method_on_non_name_receiver_is_rejected() {
   // R2-4: `a[0].push(2)` mutates through a computed receiver, not
   // a `let mut` binding.

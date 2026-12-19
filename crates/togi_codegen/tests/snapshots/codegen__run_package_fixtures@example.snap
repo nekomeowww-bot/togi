@@ -233,7 +233,7 @@ function collectTasks(rawTasks) {
     }
     return {
       ok: true,
-      value: tasks
+      value: [...tasks]
     };
   } else {
     return {

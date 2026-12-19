@@ -42,6 +42,7 @@ struct Collected {
 fn collect(
   db: &dyn togi_db::Db,
   package: togi_db::Package,
+  only_prefix: Option<&str>,
   receipt: &mut VerificationReceipt,
 ) -> Collected {
   let mut pending: Vec<PendingFunction> = Vec::new();
@@ -72,6 +73,30 @@ fn collect(
     error_ranges_by_file.push(error_ranges);
     let tree = togi_hir::module_item_tree(db, file);
     for item in &tree.items {
+      // Struct invariants (ADR-0029) are runtime-guarded at
+      // construction; list each one explicitly so `sumu verify`
+      // never silently omits it.
+      if let togi_hir::Item::Struct(item) = item {
+        for (index, text) in item.invariants.iter().enumerate() {
+          let function = format!("{}::invariant_{index}", item.name);
+          if !matches_only(only_prefix, &file_path, &function) {
+            continue;
+          }
+          receipt
+            .obligations
+            .push(crate::receipt::ContractObligation {
+              file: file_path.clone(),
+              function,
+              kind: "invariant".to_owned(),
+              name: Some(text.clone()),
+              status: "runtime-guarded".to_owned(),
+              counterexample: None,
+              solver_status: None,
+              unsupported_reason: None,
+            });
+        }
+        continue;
+      }
       let togi_hir::Item::Function(item) = item else {
         continue;
       };
@@ -206,7 +231,7 @@ pub fn verify_package_with_solver(
   solver: &dyn Solver,
 ) -> VerificationReceipt {
   let mut receipt = VerificationReceipt::default();
-  let collected = collect(db, package, &mut receipt);
+  let collected = collect(db, package, only_prefix, &mut receipt);
   let pure = pure_callees(&collected.pending, &collected.bodies);
   let functions = lower_all(&collected.pending, &collected.bodies, &pure, &mut receipt);
 

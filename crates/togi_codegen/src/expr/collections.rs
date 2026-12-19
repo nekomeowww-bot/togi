@@ -63,6 +63,10 @@ impl<'a> Emitter<'a> {
         ));
       } else {
         let value = self.lower_expr(body, map, *element, sink);
+        // Value semantics (ADR-0006): a collection read from an
+        // existing binding/member/index is copied into the tuple or
+        // array, so `let t = (a, a)` never aliases `a` twice.
+        let value = self.maybe_clone_collection(body, element_span, *element, value);
         lowered.push(value.into());
       }
     }
@@ -97,8 +101,17 @@ impl<'a> Emitter<'a> {
         continue;
       };
       let field_span = span_of(map.expr_range(*value_id));
-      let value = self.lower_expr(body, map, *value_id, sink);
-      let shorthand = matches!(body.exprs.get(value_id.index()), Some(Expr::Name(name)) if *name == *key && self.lookup(name) == *key && self.ctor_of_expr(*value_id).is_none() && self.guard_path_expr(field_span, name).is_none());
+      let lowered = self.lower_expr(body, map, *value_id, sink);
+      // Value semantics (ADR-0006): a collection field read from an
+      // existing binding is copied into the record/struct, so
+      // `Holder { xs: s_arr }` never aliases `s_arr`.
+      let clone_kind = self.collection_clone_kind(body, *value_id);
+      let value = match clone_kind {
+        Some(kind) => self.clone_collection(field_span, kind, lowered),
+        None => lowered,
+      };
+      let shorthand = clone_kind.is_none()
+        && matches!(body.exprs.get(value_id.index()), Some(Expr::Name(name)) if *name == *key && self.lookup(name) == *key && self.ctor_of_expr(*value_id).is_none() && self.guard_path_expr(field_span, name).is_none());
       let key = if is_valid_ident(key) {
         PropertyKey::new_static_identifier(field_span, self.ident(key), &self.builder)
       } else {
@@ -375,11 +388,15 @@ impl<'a> Emitter<'a> {
           CallArg::Named { key, value } => {
             let value_span = span_of(map.expr_range(*value));
             let lowered_value = self.lower_expr(body, map, *value, sink);
+            let lowered_value =
+              self.maybe_clone_collection(body, value_span, *value, lowered_value);
             properties.push(self.field_property(value_span, key, lowered_value));
           },
           CallArg::Positional(value) => {
             let value_span = span_of(map.expr_range(*value));
             let lowered_value = self.lower_expr(body, map, *value, sink);
+            let lowered_value =
+              self.maybe_clone_collection(body, value_span, *value, lowered_value);
             if let Some(field) = pun_field(*value) {
               properties.push(self.field_property(value_span, &field, lowered_value));
             }
@@ -393,11 +410,18 @@ impl<'a> Emitter<'a> {
       match arg {
         CallArg::Positional(value) | CallArg::Spread(value) => {
           let field = pun_field(*value);
-          let value = self.lower_expr(body, map, *value, sink);
+          let arg_span = span_of(map.expr_range(*value));
+          let lowered_value = self.lower_expr(body, map, *value, sink);
+          // Value semantics (ADR-0006): constructor fields copy
+          // collections read from existing bindings (see
+          // `lower_record_expr`).
+          let value = self.maybe_clone_collection(body, arg_span, *value, lowered_value);
           lowered.push((field, value));
         },
         CallArg::Named { key, value } => {
-          let value = self.lower_expr(body, map, *value, sink);
+          let arg_span = span_of(map.expr_range(*value));
+          let lowered_value = self.lower_expr(body, map, *value, sink);
+          let value = self.maybe_clone_collection(body, arg_span, *value, lowered_value);
           lowered.push((Some(key.clone()), value));
         },
       }
