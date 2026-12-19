@@ -12,7 +12,11 @@
   },
   "sideEffects": false,
   "exports": "./src/index.ts",
+  "bin": {
+    "sumu": "./bin/sumu.mjs"
+  },
   "files": [
+    "bin",
     "dist"
   ],
   "engines": {

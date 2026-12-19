@@ -12,7 +12,11 @@
   },
   "sideEffects": false,
   "exports": "./src/index.ts",
+  "bin": {
+    "togi": "./bin/togi.mjs"
+  },
   "files": [
+    "bin",
     "dist"
   ],
   "engines": {
