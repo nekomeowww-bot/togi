@@ -5,7 +5,23 @@ use std::path::{Path, PathBuf};
 /// walking up from the file's directory, stopping at a
 /// `node_modules` boundary, defaulting to `react`.
 pub fn jsx_import_source_for(from_path: &str) -> String {
-  let path = PathBuf::from(from_path);
+  jsx_import_source_for_path(Path::new(from_path))
+}
+
+/// Like [`jsx_import_source_for`], but `file_path` may be
+/// package-relative (ADR-0033): when it is relative and
+/// `package_root` is non-empty, it is resolved under `package_root`
+/// before walking up. Absolute file paths and an empty root keep
+/// the plain behavior.
+pub fn jsx_import_source_for_file(package_root: &str, file_path: &str) -> String {
+  let path = Path::new(file_path);
+  if path.is_absolute() || package_root.is_empty() {
+    return jsx_import_source_for(file_path);
+  }
+  jsx_import_source_for_path(&Path::new(package_root).join(path))
+}
+
+fn jsx_import_source_for_path(path: &Path) -> String {
   let start_dir = path
     .parent()
     .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
@@ -218,7 +234,7 @@ impl<'a> JsonParser<'a> {
 
 #[cfg(test)]
 mod tests {
-  use super::extract_jsx_import_source;
+  use super::{extract_jsx_import_source, jsx_import_source_for_file};
 
   #[test]
   fn jsx_import_source_is_structural() {
@@ -235,5 +251,35 @@ mod tests {
     // JSONC comments and trailing commas still parse.
     let text = "{\n // c\n \"compilerOptions\": { \"jsxImportSource\": \"solid-js\", }\n}";
     assert_eq!(extract_jsx_import_source(text).as_deref(), Some("solid-js"));
+  }
+
+  #[test]
+  fn jsx_import_source_for_file_resolves_package_relative_paths() {
+    let dir = std::env::temp_dir().join(format!("togi-tsconfig-file-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+      dir.join("tsconfig.json"),
+      "{ \"compilerOptions\": { \"jsxImportSource\": \"hono/jsx\" } }\n",
+    )
+    .unwrap();
+    let root = dir.to_string_lossy().into_owned();
+    // Package-relative file paths resolve under the package root, so
+    // the project tsconfig above `src/` is found.
+    assert_eq!(jsx_import_source_for_file(&root, "main.tgx"), "hono/jsx");
+    assert_eq!(
+      jsx_import_source_for_file(&root, "src/view.tgx"),
+      "hono/jsx"
+    );
+    // An already-absolute file path keeps the plain behavior.
+    let abs = dir.join("src/view.tgx");
+    assert_eq!(
+      jsx_import_source_for_file(&root, &abs.to_string_lossy()),
+      "hono/jsx"
+    );
+    // An empty root keeps the plain (relative) behavior: no tsconfig
+    // is found walking up from a bare relative path.
+    assert_eq!(jsx_import_source_for_file("", "nope/view.tgx"), "react");
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

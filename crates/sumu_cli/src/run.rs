@@ -288,7 +288,11 @@ pub fn run_file(file: &Path, args: &[String]) -> ExitCode {
   );
   let entry_rel = mirror_rel(&entry.abs, &common_root);
   let (sorted_files, sorted_ids) = sorted_package(&disk_files, &file_ids);
-  let package = togi_db::Package::new(&db_owned, String::new(), sorted_ids.clone());
+  let package = togi_db::Package::new(
+    &db_owned,
+    common_root.to_string_lossy().into_owned(),
+    sorted_ids.clone(),
+  );
   let mut sink = DiagSink::Stderr;
   if report_build_gate(
     &db_owned,

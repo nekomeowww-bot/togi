@@ -169,7 +169,11 @@ pub fn load_package_dir(dir: &Path, verb: &str) -> Result<LoadedPackage, ExitCod
     .iter()
     .map(|file| togi_db::SourceFile::new(&db, file.rel.clone(), file.text.clone(), file.kind))
     .collect();
-  let package = togi_db::Package::new(&db, String::new(), file_ids.clone());
+  // File paths are relative to `src/`; the resolved root lets codegen
+  // find the project `tsconfig.json` above it (ADR-0033 still keeps
+  // `SourceFile.path` itself package-relative).
+  let root = absolute_normalized(&src).to_string_lossy().into_owned();
+  let package = togi_db::Package::new(&db, root, file_ids.clone());
   Ok(LoadedPackage {
     db,
     package,
@@ -248,7 +252,11 @@ pub fn single_package(path: &Path) -> Result<(LoadedPackage, EntryFile), ExitCod
     entry.kind,
   )?;
   let (files, file_ids) = sorted_package(&files, &file_ids);
-  let package = togi_db::Package::new(&db, String::new(), file_ids.clone());
+  let package = togi_db::Package::new(
+    &db,
+    entry.dir.to_string_lossy().into_owned(),
+    file_ids.clone(),
+  );
   Ok((
     LoadedPackage {
       db,

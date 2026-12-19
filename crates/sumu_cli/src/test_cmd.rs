@@ -178,7 +178,11 @@ fn run_tests(
   origin_dir: &Path,
   filter: Option<&str>,
 ) -> ExitCode {
-  let package = togi_db::Package::new(db, String::new(), file_ids.to_vec());
+  let package = togi_db::Package::new(
+    db,
+    origin_dir.to_string_lossy().into_owned(),
+    file_ids.to_vec(),
+  );
   let mut sink = DiagSink::Stderr;
   if report_build_gate(db, package, files, file_ids, origin_dir, &mut sink)
     || report_unhandled_test_effects(db, package, files, file_ids, filter)

@@ -786,6 +786,55 @@ fn build_boundary_soundness_dts_and_runtime() {
 }
 
 #[test]
+fn build_tgx_uses_jsx_import_source_from_project_tsconfig() {
+  // Package-relative `SourceFile.path` values must still resolve the
+  // project tsconfig via `Package.root`, not fall back to `react`.
+  let view = "export fn Badge() -> Jsx = <span>hi</span>\n";
+  let tsconfig = "{ \"compilerOptions\": { \"jsxImportSource\": \"hono/jsx\" } }\n";
+
+  let dir = root("jsx-import-source-pkg");
+  write(&dir, "tsconfig.json", tsconfig);
+  write(&dir, "src/view.tgx", view);
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "package build failed: {stderr}");
+  let js = fs::read_to_string(dir.join("dist/view.js")).unwrap();
+  assert!(
+    js.contains("from 'hono/jsx/jsx-runtime';"),
+    "jsxImportSource must drive the runtime import:\n{js}"
+  );
+  assert!(
+    !js.contains("react/jsx-runtime"),
+    "must not fall back to react:\n{js}"
+  );
+  // ADR-0033: the absolute root must not leak into output or the map.
+  assert!(
+    !js.contains(&dir.to_string_lossy().into_owned()),
+    "emitted JS must not contain the project path:\n{js}"
+  );
+  let map = fs::read_to_string(dir.join("dist/view.js.map")).unwrap();
+  assert!(
+    map.contains("\"sources\":[\"view.tgx\"]"),
+    "the map must name the package-relative source, got {map}"
+  );
+
+  // Single-file builds resolve the same way.
+  let dir = root("jsx-import-source-single");
+  write(&dir, "tsconfig.json", tsconfig);
+  write(&dir, "view.tgx", view);
+  let (status, _stdout, stderr) = run(&dir, "view.tgx");
+  assert_eq!(status, 0, "single-file build failed: {stderr}");
+  let js = fs::read_to_string(dir.join("view.js")).unwrap();
+  assert!(
+    js.contains("from 'hono/jsx/jsx-runtime';"),
+    "jsxImportSource must drive the runtime import:\n{js}"
+  );
+  assert!(
+    !js.contains("react/jsx-runtime"),
+    "must not fall back to react:\n{js}"
+  );
+}
+
+#[test]
 fn build_json_reports_diagnostics_and_clean_builds() {
   let dir = root("json");
   write(&dir, "main.tg", "console.log(nope)\n");

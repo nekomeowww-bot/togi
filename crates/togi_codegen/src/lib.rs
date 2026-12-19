@@ -92,7 +92,7 @@ use emitter::{Emitter, none_name_prefix, row_has_ctl_effect, row_needs_evidence}
 use expr::jsx::jsx_helper_name;
 use items::print_program;
 use scope::{collect_used_names, collect_user_names, final_module_scope, seed_module_scope};
-use tsconfig::jsx_import_source_for;
+use tsconfig::jsx_import_source_for_file;
 
 /// The result of emitting one module.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -224,7 +224,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     normalize_option_return: false,
     ensures: Vec::new(),
     refinement_returns: Vec::new(),
-    jsx_import_source: jsx_import_source_for(file.path(db)),
+    jsx_import_source: jsx_import_source_for_file(package.root(db), file.path(db)),
     contract_fn_name: String::new(),
     test_mode,
     eq_shapes: BTreeMap::new(),
