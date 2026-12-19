@@ -205,6 +205,14 @@ impl Checker<'_> {
   /// receiver whose fields are known — the misspelling a newcomer
   /// meets as a silent `undefined` at runtime today.
   pub(super) fn check_no_field(&mut self, id: ExprId, object_ty: &Type, name: &str) {
+    if matches!(self.resolve(object_ty).data(), TypeData::Unknown) {
+      self.issues.push(TypeIssue::new(
+        togi_db::TYPE_MISMATCH_CODE,
+        format!("cannot access field `{name}` on `Unknown`; decode it first"),
+        IssueAt::Expr(id),
+      ));
+      return;
+    }
     let Some((display, fields)) = self.known_field_names(object_ty) else {
       return;
     };

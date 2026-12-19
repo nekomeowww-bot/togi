@@ -9,7 +9,7 @@ fn probe(Circle: String) = Circle
 
 console.log(probe('param-circle'))
 
-fn apply(Item: Unknown) = Item('x')
+fn apply(Item: fn(String) -> String) = Item('x')
 
 console.log(apply(name => 'applied {name}'))
 

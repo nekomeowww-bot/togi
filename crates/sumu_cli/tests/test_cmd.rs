@@ -248,7 +248,7 @@ fn test_resolves_bare_imports_from_project_node_modules() {
     &dir,
     "main.tg",
     "import { greet } from 'fake-pkg'\n\n\
-     #[test]\nfn greetWorks() {\n  inspect(greet('Ada'), 'hi Ada')\n}\n",
+     #[test]\nfn greetWorks() with Js {\n  inspect(greet('Ada'), 'hi Ada')\n}\n",
   );
   write(
     &dir,
@@ -281,7 +281,7 @@ fn test_resolves_relative_js_ffi_imports() {
     &dir,
     "main.tg",
     "import { answer } from './ffi.js'\n\n\
-     #[test]\nfn ffiWorks() {\n  inspect(answer(), '42')\n}\n",
+     #[test]\nfn ffiWorks() with Js {\n  inspect(answer(), '42')\n}\n",
   );
   write(&dir, "ffi.js", "export function answer() { return 42 }\n");
 

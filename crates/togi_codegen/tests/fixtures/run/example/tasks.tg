@@ -10,24 +10,37 @@ export fn loadTasks(path: String) -> Result<Array<Task>, TaskError> with Async +
   parseTasks(text)
 }
 
+fn errorMessage(error: Unknown) -> String =
+  match error {
+    { message: String(cause) } => cause
+    _ => 'unknown error'
+  }
+
 fn readText(path: String) -> Result<String, TaskError> =
-  readFile(path, 'utf8').await.try.mapErr(error => TaskError::ReadFailed { cause: error.message })
+  readFile(path, 'utf8').await.try.mapErr(error => TaskError::ReadFailed { cause: errorMessage(error) })
 
 export fn parseTasks(text: String) -> Result<Array<Task>, TaskError> {
   let parsed = JSON.parse(text).try
   match parsed {
     Ok(rawTasks) => collectTasks(rawTasks)
-    Err(error) => Err(TaskError::ParseFailed { cause: error.message })
+    Err(error) => Err(TaskError::ParseFailed { cause: errorMessage(error) })
   }
 }
 
 fn collectTasks(rawTasks: Unknown) {
-  let mut tasks = []
-  for index in 0..rawTasks.length {
-    let task = decodeTask(rawTasks[index], index)?
-    tasks.push(task)
+  match rawTasks {
+    Array(items) => {
+      let mut tasks = []
+      let mut index = 0
+      for raw in items {
+        let task = decodeTask(raw, index)?
+        tasks.push(task)
+        index = index + 1
+      }
+      Ok(tasks)
+    }
+    _ => Ok([])
   }
-  Ok(tasks)
 }
 
 fn decodeTask(raw: Unknown, index: Number) {
