@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use togi_syntax::{FileKind, TogiSyntaxKind};
+use togi_syntax::{FileKind, TogiSyntaxElement, TogiSyntaxKind, TogiSyntaxNode};
 
 use super::{MigrationResult, edit::finish};
 
@@ -402,12 +402,29 @@ fn tokenize_code(text: &str) -> Vec<CodeTok> {
 
 // Target token stream
 
+/// A token's role in a JSX tag, derived from its parent syntax node:
+/// `Open` marks the first token of a `TOGI_JSX_OPENING_ELEMENT` (or opening
+/// fragment), `CloseStart` the first token of a `TOGI_JSX_CLOSING_ELEMENT`
+/// (or closing fragment), and `CloseEnd` its last token. Self-closing
+/// elements are balanced within themselves and carry no role. Because the
+/// role comes from the syntax tree rather than token text, an ordinary
+/// `<`/`>` comparison or generic angle bracket can never be mistaken for
+/// a JSX tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsxRole {
+  None,
+  Open,
+  CloseStart,
+  CloseEnd,
+}
+
 #[derive(Debug, Clone)]
 struct SigTok {
   kind: TogiSyntaxKind,
   text: String,
   start: usize,
   end: usize,
+  jsx_role: JsxRole,
 }
 
 fn significant_tokens(source: &str, kind: FileKind) -> Option<Vec<SigTok>> {
@@ -416,27 +433,71 @@ fn significant_tokens(source: &str, kind: FileKind) -> Option<Vec<SigTok>> {
     return None;
   }
   let mut tokens = Vec::new();
-  for token in super::edit::all_tokens(&parsed.syntax()) {
-    if matches!(
-      token.kind(),
-      TogiSyntaxKind::WHITESPACE
-        | TogiSyntaxKind::NEWLINE
-        | TogiSyntaxKind::COMMENT
-        | TogiSyntaxKind::MULTILINE_COMMENT
-        | TogiSyntaxKind::DOC_COMMENT
-        | TogiSyntaxKind::EOF
-    ) {
-      continue;
-    }
-    let range = token.text_trimmed_range();
-    tokens.push(SigTok {
-      kind: token.kind(),
-      text: token.text_trimmed().to_owned(),
-      start: u32::from(range.start()) as usize,
-      end: u32::from(range.end()) as usize,
-    });
-  }
+  let mut pending: Option<JsxRole> = None;
+  collect_significant_tokens(&parsed.syntax(), &mut tokens, &mut pending);
   Some(tokens)
+}
+
+/// Depth-first walk collecting significant tokens in source order, marking
+/// each token's [`JsxRole`] from the JSX syntax node it belongs to (the
+/// flat token list alone cannot distinguish `<Tag>` from a `<` comparison).
+/// `pending` is the role the next significant token should carry (set on
+/// entering a JSX opening/closing node, whose first token is its `<`).
+fn collect_significant_tokens(
+  node: &TogiSyntaxNode,
+  tokens: &mut Vec<SigTok>,
+  pending: &mut Option<JsxRole>,
+) {
+  let kind = node.kind();
+  let is_jsx_open = matches!(
+    kind,
+    TogiSyntaxKind::TOGI_JSX_OPENING_ELEMENT | TogiSyntaxKind::TOGI_JSX_OPENING_FRAGMENT
+  );
+  let is_jsx_close = matches!(
+    kind,
+    TogiSyntaxKind::TOGI_JSX_CLOSING_ELEMENT | TogiSyntaxKind::TOGI_JSX_CLOSING_FRAGMENT
+  );
+  let saved_pending = *pending;
+  if is_jsx_open {
+    *pending = Some(JsxRole::Open);
+  } else if is_jsx_close {
+    *pending = Some(JsxRole::CloseStart);
+  }
+  let close_start = tokens.len();
+  for element in node.children_with_tokens() {
+    match element {
+      TogiSyntaxElement::Token(token) => {
+        if matches!(
+          token.kind(),
+          TogiSyntaxKind::WHITESPACE
+            | TogiSyntaxKind::NEWLINE
+            | TogiSyntaxKind::COMMENT
+            | TogiSyntaxKind::MULTILINE_COMMENT
+            | TogiSyntaxKind::DOC_COMMENT
+            | TogiSyntaxKind::EOF
+        ) {
+          continue;
+        }
+        let jsx_role = pending.take().unwrap_or(JsxRole::None);
+        let range = token.text_trimmed_range();
+        tokens.push(SigTok {
+          kind: token.kind(),
+          text: token.text_trimmed().to_owned(),
+          start: u32::from(range.start()) as usize,
+          end: u32::from(range.end()) as usize,
+          jsx_role,
+        });
+      },
+      TogiSyntaxElement::Node(child) => {
+        collect_significant_tokens(&child, tokens, pending);
+      },
+    }
+  }
+  if is_jsx_close && tokens.len() > close_start {
+    let last = tokens.len() - 1;
+    tokens[last].jsx_role = JsxRole::CloseEnd;
+  }
+  *pending = saved_pending;
 }
 
 const fn is_open(kind: TogiSyntaxKind) -> bool {
@@ -463,14 +524,23 @@ const fn is_top_stop(kind: TogiSyntaxKind) -> bool {
 /// candidate once bracket depth is back to 0, so a comma (or any other
 /// literal) inside a nested `(...)`/`[...]`/`{...}` can never terminate
 /// the capture — e.g. `$url` in `` `fetchData($url, $opts)` `` must span
-/// all of `buildUrl(1, 2)`, not stop at its inner comma.
+/// all of `buildUrl(1, 2)`, not stop at its inner comma. JSX tag depth
+/// (from each token's [`JsxRole`]) gates candidates the same way, so
+/// `$x` in `` `<OldBox>$x</OldBox>` `` spans a nested
+/// `<OldBox>hi</OldBox>` wholly instead of stopping at its inner
+/// `</OldBox>`.
 fn meta_ends(tokens: &[SigTok], start: usize) -> Vec<usize> {
   let mut ends = Vec::new();
   let mut depth = 0i32;
+  let mut jsx_depth = 0i32;
   let mut j = start;
   while j < tokens.len() {
-    let kind = tokens[j].kind;
-    if depth == 0 && (is_close(kind) || is_top_stop(kind)) {
+    let tok = &tokens[j];
+    let kind = tok.kind;
+    if depth == 0 && jsx_depth == 0 && (is_close(kind) || is_top_stop(kind)) {
+      break;
+    }
+    if tok.jsx_role == JsxRole::CloseStart && jsx_depth == 0 {
       break;
     }
     if is_open(kind) {
@@ -478,8 +548,13 @@ fn meta_ends(tokens: &[SigTok], start: usize) -> Vec<usize> {
     } else if is_close(kind) {
       depth -= 1;
     }
+    match tok.jsx_role {
+      JsxRole::Open => jsx_depth += 1,
+      JsxRole::CloseEnd => jsx_depth -= 1,
+      JsxRole::CloseStart | JsxRole::None => {},
+    }
     j += 1;
-    if depth == 0 {
+    if depth == 0 && jsx_depth == 0 {
       ends.push(j);
     }
   }
@@ -491,17 +566,22 @@ fn meta_ends(tokens: &[SigTok], start: usize) -> Vec<usize> {
 fn spread_item_ends(tokens: &[SigTok], start: usize) -> Vec<usize> {
   let mut ends = Vec::new();
   let mut depth = 0i32;
+  let mut jsx_depth = 0i32;
   let mut item_start = start;
   let mut j = start;
   while j < tokens.len() {
-    let kind = tokens[j].kind;
-    if depth == 0 && is_close(kind) {
+    let tok = &tokens[j];
+    let kind = tok.kind;
+    if depth == 0 && jsx_depth == 0 && is_close(kind) {
       break;
     }
-    if depth == 0 && kind == TogiSyntaxKind::SEMICOLON {
+    if depth == 0 && jsx_depth == 0 && kind == TogiSyntaxKind::SEMICOLON {
       break;
     }
-    if depth == 0 && kind == TogiSyntaxKind::COMMA {
+    if tok.jsx_role == JsxRole::CloseStart && jsx_depth == 0 {
+      break;
+    }
+    if depth == 0 && jsx_depth == 0 && kind == TogiSyntaxKind::COMMA {
       if j > item_start {
         ends.push(j);
       }
@@ -511,9 +591,14 @@ fn spread_item_ends(tokens: &[SigTok], start: usize) -> Vec<usize> {
     } else if is_close(kind) {
       depth -= 1;
     }
+    match tok.jsx_role {
+      JsxRole::Open => jsx_depth += 1,
+      JsxRole::CloseEnd => jsx_depth -= 1,
+      JsxRole::CloseStart | JsxRole::None => {},
+    }
     j += 1;
   }
-  if j > item_start && depth == 0 {
+  if j > item_start && depth == 0 && jsx_depth == 0 {
     ends.push(j);
   }
   ends
@@ -1110,6 +1195,11 @@ mod tests {
     apply_grit_rule(&parsed, source, togi_syntax::FileKind::Tg)
   }
 
+  fn apply_tgx(rule: &str, source: &str) -> crate::MigrationResult {
+    let parsed = parse_grit_rule(rule).expect("rule parses");
+    apply_grit_rule(&parsed, source, togi_syntax::FileKind::Tgx)
+  }
+
   #[test]
   fn renames_call_and_leaves_strings_and_comments_alone() {
     let result = apply(
@@ -1302,6 +1392,38 @@ or { `legacy($x)` => `modern($x)` }\n";
       togi_syntax::FileKind::Tgx,
     );
     assert_eq!(result.output, "let el = <NewBox><NewBox /></NewBox>\n");
+  }
+
+  #[test]
+  fn nested_paired_jsx_same_name_matches_balanced_tags() {
+    let rule = "`<OldBox>$x</OldBox>` => `<NewBox>$x</NewBox>`";
+    let two_deep = apply_tgx(rule, "let a = <OldBox><OldBox>hi</OldBox></OldBox>\n");
+    assert_eq!(
+      two_deep.output,
+      "let a = <NewBox><NewBox>hi</NewBox></NewBox>\n"
+    );
+    assert_eq!(two_deep.edits, 1);
+
+    let three_deep = apply_tgx(
+      rule,
+      "let a = <OldBox><OldBox><OldBox>hi</OldBox></OldBox></OldBox>\n",
+    );
+    assert_eq!(
+      three_deep.output,
+      "let a = <NewBox><NewBox><NewBox>hi</NewBox></NewBox></NewBox>\n"
+    );
+    assert_eq!(three_deep.edits, 1);
+  }
+
+  #[test]
+  fn comparison_operators_inside_capture_are_not_jsx_openings() {
+    let rule = "`wrap($x)` => `box($x)`";
+    let result = apply(rule, "fn f() = wrap(a < b && c > d)\n");
+    assert_eq!(result.output, "fn f() = box(a < b && c > d)\n");
+    assert_eq!(result.edits, 1);
+
+    let generic = apply(rule, "fn f() = wrap(make::<Array<Int>>())\n");
+    assert_eq!(generic.output, "fn f() = box(make::<Array<Int>>())\n");
   }
 
   #[test]

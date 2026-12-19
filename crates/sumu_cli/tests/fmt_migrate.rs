@@ -298,6 +298,13 @@ fn migrate_grit_nested_same_name_matches_rewrite_bottom_up() {
       "let el = <OldBox><OldBox /></OldBox>\n",
       "let el = <NewBox><NewBox /></NewBox>\n",
     ),
+    (
+      "jsx-paired",
+      "`<OldBox>$x</OldBox>` => `<NewBox>$x</NewBox>`\n",
+      "main.tgx",
+      "let a = <OldBox><OldBox>hi</OldBox></OldBox>\n",
+      "let a = <NewBox><NewBox>hi</NewBox></NewBox>\n",
+    ),
   ];
   for (index, (tag, rule, file_name, source, expected)) in cases.iter().enumerate() {
     let case_dir = dir.join(tag);
