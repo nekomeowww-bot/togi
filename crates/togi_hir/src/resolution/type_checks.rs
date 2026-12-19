@@ -231,7 +231,17 @@ pub(super) fn walk_type(
       if let Some(ret) = ret {
         walk_type(types, ranges, *ret, scope, diagnostics, depth + 1);
       }
-      walk_effect_terms(types, ranges, effects, scope, diagnostics, depth + 1, range);
+      walk_effect_terms(
+        TypeWalk {
+          types,
+          ranges,
+          scope,
+          diagnostics,
+          depth: depth + 1,
+        },
+        effects,
+        range,
+      );
     },
     Type::Refined(inner) => {
       walk_type(types, ranges, *inner, scope, diagnostics, depth + 1);
@@ -247,19 +257,26 @@ pub(super) fn walk_type(
 /// scope. The term's type arguments are walked like any nested type.
 /// Diagnostics point at the type's range (the function type, row or
 /// item being walked carries no per-term range in HIR).
-#[allow(
-  clippy::too_many_arguments,
-  reason = "mirrors walk_type's diagnostic sink"
-)]
+pub(super) struct TypeWalk<'a> {
+  pub(super) types: &'a [Type],
+  pub(super) ranges: &'a [TextRange],
+  pub(super) scope: &'a BTreeSet<String>,
+  pub(super) diagnostics: &'a mut Vec<Diagnostic>,
+  pub(super) depth: usize,
+}
+
 pub(super) fn walk_effect_terms(
-  types: &[Type],
-  ranges: &[TextRange],
+  walk: TypeWalk<'_>,
   terms: &[crate::EffectTermHir],
-  scope: &BTreeSet<String>,
-  diagnostics: &mut Vec<Diagnostic>,
-  depth: usize,
   range: TextRange,
 ) {
+  let TypeWalk {
+    types,
+    ranges,
+    scope,
+    diagnostics,
+    depth,
+  } = walk;
   if depth > MAX_DEPTH {
     return;
   }

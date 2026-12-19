@@ -133,6 +133,7 @@ use self::{
     pattern_binds,
   },
   type_checks::{
+    TypeWalk,
     did_you_mean,
     duplicate_diagnostics,
     is_pascal_case,

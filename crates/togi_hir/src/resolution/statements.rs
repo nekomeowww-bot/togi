@@ -12,6 +12,7 @@ use super::{
   TextEdit,
   TextRange,
   TypeId,
+  TypeWalk,
   index_of_expr,
   is_js_global,
   walk_effect_terms,
@@ -253,12 +254,14 @@ impl Resolver<'_> {
     if let Some(effects) = effects {
       let range = self.expr_range(id);
       walk_effect_terms(
-        &self.body.types,
-        &self.map.type_ranges,
+        TypeWalk {
+          types: &self.body.types,
+          ranges: &self.map.type_ranges,
+          scope: &self.type_scope,
+          diagnostics: &mut self.diagnostics,
+          depth: 0,
+        },
         effects,
-        &self.type_scope,
-        &mut self.diagnostics,
-        0,
         range,
       );
     }

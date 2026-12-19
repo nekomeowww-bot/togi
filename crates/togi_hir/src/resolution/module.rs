@@ -1,5 +1,6 @@
 use super::{
   BTreeMap,
+  BTreeSet,
   BUILTIN_TYPES,
   Db,
   Diagnostic,
@@ -10,6 +11,7 @@ use super::{
   ModuleResolution,
   Package,
   SourceFile,
+  TypeWalk,
   cycle_diagnostic,
   declared_type_names,
   duplicate_diagnostics,
@@ -27,13 +29,173 @@ use super::{
   walk_type,
 };
 
+fn check_fn_item(
+  item: &crate::FnItem,
+  tree: &ModuleItemTree,
+  map: &crate::ModuleItemTreeSourceMap,
+  scope: &mut BTreeSet<String>,
+  diagnostics: &mut Vec<Diagnostic>,
+) {
+  scope.extend(item.generic_params.iter().cloned());
+  if let Some(receiver) = &item.receiver {
+    // A method's receiver type is checked like any signature
+    // type, and the receiver type's own generic parameters are
+    // in scope for the whole declaration (ADR-0021).
+    scope.extend(local_type_generic_params(tree, receiver.base_name()));
+    walk_type(
+      &tree.types,
+      &map.type_ranges,
+      receiver.ty,
+      scope,
+      diagnostics,
+      0,
+    );
+  }
+  for param in &item.params {
+    if let Some(ty) = param.ty {
+      walk_type(&tree.types, &map.type_ranges, ty, scope, diagnostics, 0);
+    }
+  }
+  if let Some(ty) = item.return_type {
+    walk_type(&tree.types, &map.type_ranges, ty, scope, diagnostics, 0);
+  }
+  if let Some(effects) = &item.effects {
+    let item_map = map.item(item.id);
+    let row_range = item_map.effects.or(item_map.name).unwrap_or(item_map.range);
+    walk_effect_terms(
+      TypeWalk {
+        types: &tree.types,
+        ranges: &map.type_ranges,
+        scope,
+        diagnostics,
+        depth: 0,
+      },
+      effects,
+      row_range,
+    );
+  }
+}
+
+fn check_effect_item(
+  item: &crate::EffectItem,
+  tree: &ModuleItemTree,
+  map: &crate::ModuleItemTreeSourceMap,
+  scope: &mut BTreeSet<String>,
+  diagnostics: &mut Vec<Diagnostic>,
+) {
+  scope.extend(item.generic_params.iter().cloned());
+  for operation in &item.operations {
+    for param in &operation.params {
+      if let Some(ty) = param.ty {
+        walk_type(&tree.types, &map.type_ranges, ty, scope, diagnostics, 0);
+      }
+    }
+    if let Some(ty) = operation.return_type {
+      walk_type(&tree.types, &map.type_ranges, ty, scope, diagnostics, 0);
+    }
+  }
+}
+
+fn check_effect_alias_item(
+  item: &crate::EffectAliasItem,
+  tree: &ModuleItemTree,
+  map: &crate::ModuleItemTreeSourceMap,
+  scope: &mut BTreeSet<String>,
+  diagnostics: &mut Vec<Diagnostic>,
+) {
+  scope.extend(item.generic_params.iter().cloned());
+  let item_map = map.item(item.id);
+  let row_range = item_map.name.unwrap_or(item_map.range);
+  walk_effect_terms(
+    TypeWalk {
+      types: &tree.types,
+      ranges: &map.type_ranges,
+      scope,
+      diagnostics,
+      depth: 0,
+    },
+    &item.effects,
+    row_range,
+  );
+}
+
+fn check_struct_item(
+  item: &crate::StructItem,
+  tree: &ModuleItemTree,
+  map: &crate::ModuleItemTreeSourceMap,
+  scope: &mut BTreeSet<String>,
+  diagnostics: &mut Vec<Diagnostic>,
+) {
+  scope.extend(item.generic_params.iter().cloned());
+  for field in &item.fields {
+    walk_type(
+      &tree.types,
+      &map.type_ranges,
+      field.ty,
+      scope,
+      diagnostics,
+      0,
+    );
+  }
+  diagnostics.extend(unnamed_field_diagnostics(
+    &item.name,
+    &item.fields,
+    map.item(item.id).field_ranges.first(),
+  ));
+}
+
+fn check_enum_item(
+  item: &crate::EnumItem,
+  tree: &ModuleItemTree,
+  map: &crate::ModuleItemTreeSourceMap,
+  scope: &mut BTreeSet<String>,
+  diagnostics: &mut Vec<Diagnostic>,
+) {
+  scope.extend(item.generic_params.iter().cloned());
+  for variant in &item.variants {
+    for field in &variant.fields {
+      walk_type(
+        &tree.types,
+        &map.type_ranges,
+        field.ty,
+        scope,
+        diagnostics,
+        0,
+      );
+    }
+  }
+  diagnostics.extend(tag_clash_diagnostics(item, map.item(item.id)));
+  for (index, variant) in item.variants.iter().enumerate() {
+    let display = format!("{}::{}", item.name, variant.name);
+    diagnostics.extend(unnamed_field_diagnostics(
+      &display,
+      &variant.fields,
+      map.item(item.id).field_ranges.get(index),
+    ));
+  }
+}
+
+fn check_type_alias_item(
+  item: &crate::TypeAliasItem,
+  tree: &ModuleItemTree,
+  map: &crate::ModuleItemTreeSourceMap,
+  scope: &mut BTreeSet<String>,
+  diagnostics: &mut Vec<Diagnostic>,
+) {
+  scope.extend(item.generic_params.iter().cloned());
+  walk_type(
+    &tree.types,
+    &map.type_ranges,
+    item.ty,
+    scope,
+    diagnostics,
+    0,
+  );
+}
+
 /// Resolves a whole module: duplicate items (per namespace), unresolved
 /// type names in signatures and type declarations, and the module links
 /// (missing exports, `export *` clashes, import cycles, ADR-0031/0018).
-#[allow(
-  clippy::too_many_lines,
-  reason = "one arm per item kind, each checking its signature types against the module scope"
-)]
 #[salsa::tracked(returns(clone))]
 pub fn resolve_module(db: &dyn Db, package: Package, file: SourceFile) -> ModuleResolution {
   let with = module_item_tree_with_source_map(db, file);
@@ -47,152 +209,13 @@ pub fn resolve_module(db: &dyn Db, package: Package, file: SourceFile) -> Module
     scope.insert("Async".to_owned());
     scope.insert("Js".to_owned());
     match item {
-      Item::Function(item) => {
-        scope.extend(item.generic_params.iter().cloned());
-        if let Some(receiver) = &item.receiver {
-          // A method's receiver type is checked like any signature
-          // type, and the receiver type's own generic parameters are
-          // in scope for the whole declaration (ADR-0021).
-          scope.extend(local_type_generic_params(tree, receiver.base_name()));
-          walk_type(
-            &tree.types,
-            &map.type_ranges,
-            receiver.ty,
-            &scope,
-            &mut diagnostics,
-            0,
-          );
-        }
-        for param in &item.params {
-          if let Some(ty) = param.ty {
-            walk_type(
-              &tree.types,
-              &map.type_ranges,
-              ty,
-              &scope,
-              &mut diagnostics,
-              0,
-            );
-          }
-        }
-        if let Some(ty) = item.return_type {
-          walk_type(
-            &tree.types,
-            &map.type_ranges,
-            ty,
-            &scope,
-            &mut diagnostics,
-            0,
-          );
-        }
-        if let Some(effects) = &item.effects {
-          let item_map = map.item(item.id);
-          let row_range = item_map.effects.or(item_map.name).unwrap_or(item_map.range);
-          walk_effect_terms(
-            &tree.types,
-            &map.type_ranges,
-            effects,
-            &scope,
-            &mut diagnostics,
-            0,
-            row_range,
-          );
-        }
-      },
-      Item::Effect(item) => {
-        scope.extend(item.generic_params.iter().cloned());
-        for operation in &item.operations {
-          for param in &operation.params {
-            if let Some(ty) = param.ty {
-              walk_type(
-                &tree.types,
-                &map.type_ranges,
-                ty,
-                &scope,
-                &mut diagnostics,
-                0,
-              );
-            }
-          }
-          if let Some(ty) = operation.return_type {
-            walk_type(
-              &tree.types,
-              &map.type_ranges,
-              ty,
-              &scope,
-              &mut diagnostics,
-              0,
-            );
-          }
-        }
-      },
-      Item::EffectAlias(item) => {
-        scope.extend(item.generic_params.iter().cloned());
-        let item_map = map.item(item.id);
-        let row_range = item_map.name.unwrap_or(item_map.range);
-        walk_effect_terms(
-          &tree.types,
-          &map.type_ranges,
-          &item.effects,
-          &scope,
-          &mut diagnostics,
-          0,
-          row_range,
-        );
-      },
-      Item::Struct(item) => {
-        scope.extend(item.generic_params.iter().cloned());
-        for field in &item.fields {
-          walk_type(
-            &tree.types,
-            &map.type_ranges,
-            field.ty,
-            &scope,
-            &mut diagnostics,
-            0,
-          );
-        }
-        diagnostics.extend(unnamed_field_diagnostics(
-          &item.name,
-          &item.fields,
-          map.item(item.id).field_ranges.first(),
-        ));
-      },
-      Item::Enum(item) => {
-        scope.extend(item.generic_params.iter().cloned());
-        for variant in &item.variants {
-          for field in &variant.fields {
-            walk_type(
-              &tree.types,
-              &map.type_ranges,
-              field.ty,
-              &scope,
-              &mut diagnostics,
-              0,
-            );
-          }
-        }
-        diagnostics.extend(tag_clash_diagnostics(item, map.item(item.id)));
-        for (index, variant) in item.variants.iter().enumerate() {
-          let display = format!("{}::{}", item.name, variant.name);
-          diagnostics.extend(unnamed_field_diagnostics(
-            &display,
-            &variant.fields,
-            map.item(item.id).field_ranges.get(index),
-          ));
-        }
-      },
-      Item::TypeAlias(item) => {
-        scope.extend(item.generic_params.iter().cloned());
-        walk_type(
-          &tree.types,
-          &map.type_ranges,
-          item.ty,
-          &scope,
-          &mut diagnostics,
-          0,
-        );
-      },
+      Item::Function(item) => check_fn_item(item, tree, map, &mut scope, &mut diagnostics),
+      Item::Effect(item) => check_effect_item(item, tree, map, &mut scope, &mut diagnostics),
+      Item::EffectAlias(item) =>
+        check_effect_alias_item(item, tree, map, &mut scope, &mut diagnostics),
+      Item::Struct(item) => check_struct_item(item, tree, map, &mut scope, &mut diagnostics),
+      Item::Enum(item) => check_enum_item(item, tree, map, &mut scope, &mut diagnostics),
+      Item::TypeAlias(item) => check_type_alias_item(item, tree, map, &mut scope, &mut diagnostics),
       Item::TopLevel(_)
       | Item::Import(_)
       | Item::ExportNamed(_)
