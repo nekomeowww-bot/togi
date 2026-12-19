@@ -730,6 +730,23 @@ pub fn effect_decl(db: &dyn Db, package: Package, file: SourceFile, item: ItemId
   }
 }
 
+/// Whether the effect declaration `decl` declares at least one `ctl`
+/// operation (ADR-0016): codegen emits functions whose row contains
+/// such an effect as generators.
+#[must_use]
+pub fn effect_has_ctl(db: &dyn Db, package: Package, decl: &DeclKey) -> bool {
+  let Some(file) = togi_db::package_file(db, package, decl.module.clone()) else {
+    return false;
+  };
+  let tree = togi_hir::module_item_tree(db, file);
+  tree.items.iter().any(|item| {
+    matches!(item, Item::Effect(effect) if effect.name == decl.name) && {
+      let decl = effect_decl(db, package, file, item.id());
+      decl.operations.iter().any(|operation| operation.ctl)
+    }
+  })
+}
+
 /// Resolves the effect declaration `name` used in `file` (a local or
 /// imported effect) to its origin, if it is one.
 #[must_use]

@@ -1,0 +1,19 @@
+effect Raise {
+  ctl raise(msg: String) -> Never
+}
+
+fn check(n: Int) -> Int with Raise {
+  if n < 0 {
+    Raise::raise('negative {n}')
+  } else {
+    n * 10
+  }
+}
+
+console.log(handle check(3) {
+  raise(_) => -1
+})
+
+console.log(handle check(-2) {
+  raise(_) => -1
+})

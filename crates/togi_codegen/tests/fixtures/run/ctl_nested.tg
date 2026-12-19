@@ -1,0 +1,18 @@
+effect Inner {
+  ctl inner() -> Int
+}
+
+effect Outer {
+  ctl outer() -> Int
+}
+
+fn both() -> Int with Inner + Outer {
+  let a = inner()
+  let b = outer()
+  a + b
+}
+
+console.log(handle both() {
+  outer() => resume(100)
+  inner() => resume(1)
+})

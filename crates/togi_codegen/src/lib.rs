@@ -266,9 +266,12 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     guard_paths: BTreeMap::new(),
     guard_depth: 0,
     evidence: None,
+    in_gen: false,
+    ctl_effect_decls: BTreeSet::new(),
     tco: None,
     callee: None,
     handle_effects: BTreeMap::new(),
+    ctl_handle_effects: BTreeMap::new(),
     operation_arities: BTreeMap::new(),
     jsx_used: false,
     jsxs_used: false,
@@ -294,8 +297,12 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
         let saved = std::mem::replace(&mut emitter.scopes[0], emitter.final_module_scope.clone());
         emitter.set_resolved(db, file, fn_item.id);
         let with = togi_hir::function_body_with_source_map(db, file, fn_item.id);
-        let needs_evidence =
-          row_needs_evidence(&togi_types::fn_effect_row(db, package, file, fn_item.id));
+        let fn_row = togi_types::fn_effect_row(db, package, file, fn_item.id);
+        let needs_evidence = row_needs_evidence(&fn_row);
+        // A function whose residual row contains a `ctl` effect emits
+        // as a generator (ADR-0016); one that merely handles `ctl`
+        // internally has no such effect left and stays plain.
+        let is_gen = row_has_ctl_effect(db, package, &fn_row);
         // ADR-0015: an exported function returning a top-level
         // `Option<T>` normalises `null` to `undefined` on return.
         let saved_normalize = emitter.normalize_option_return;
@@ -316,6 +323,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
           &with.source_map,
           &tree.source_map,
           needs_evidence,
+          is_gen,
         );
         emitter.normalize_option_return = saved_normalize;
         emitter.scopes[0] = saved;
@@ -2722,6 +2730,15 @@ fn row_needs_evidence(row: &togi_types::EffectRow) -> bool {
   row.effects.iter().any(|app| !app.is_native()) || !row.vars.is_empty()
 }
 
+/// Whether any effect in `row` declares a `ctl` operation (ADR-0016):
+/// a function with such a residual row emits as a generator.
+fn row_has_ctl_effect(db: &dyn Db, package: Package, row: &togi_types::EffectRow) -> bool {
+  row
+    .effects
+    .iter()
+    .any(|app| togi_types::effect_has_ctl(db, package, &app.decl))
+}
+
 #[allow(
   clippy::struct_excessive_bools,
   reason = "independent emission-mode flags (JSX helpers, test mode)"
@@ -2806,6 +2823,18 @@ struct Emitter<'a> {
   /// row needs no evidence. Saved and restored around every function
   /// boundary and `handle` (clause bodies keep the outer evidence).
   evidence: Option<String>,
+  /// Whether the code being lowered runs inside a generator function
+  /// (`function*`): a function whose residual row contains a `ctl`
+  /// effect, the handled expression of a `ctl` `handle`, or a closure
+  /// performing `ctl`. Only then may lowering emit `yield` /
+  /// `yield*`. Saved and restored around every function boundary and
+  /// plain arrow (ADR-0016).
+  in_gen: bool,
+  /// Effect declarations (by key) that declare a `ctl` operation and
+  /// appear in the current body's types: a call whose callee row
+  /// contains one is a `yield*` in generator context, and a function
+  /// whose row contains one emits as a generator (ADR-0016).
+  ctl_effect_decls: BTreeSet<togi_types::DeclKey>,
   /// The callee being lowered at a call site: a function name there
   /// receives the evidence as a trailing argument, so it is not
   /// wrapped like a function value (see `evidence_bound_value`).
@@ -2813,6 +2842,10 @@ struct Emitter<'a> {
   /// Resolved operation-clause effects per `handle` of the current
   /// body (see `BodyTypes::handle_effects`), by arena index.
   handle_effects: BTreeMap<u32, Vec<(String, String)>>,
+  /// The `ctl` operation clauses per `handle` of the current body
+  /// (see `BodyTypes::ctl_handle_effects`), by arena index: a handle
+  /// listed here lowers with a generator trampoline (ADR-0016).
+  ctl_handle_effects: BTreeMap<u32, Vec<(String, String)>>,
   /// Declared parameter counts of the effect operations the current
   /// body names, by expression arena index: an operation used as a
   /// value with no evidence in scope becomes a forwarding arrow
@@ -2908,6 +2941,10 @@ struct TcoCtx {
 impl<'a> Emitter<'a> {
   /// Loads the resolution side tables for one body item (closures in
   /// the same body share them).
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one load per inference side table, in one pass"
+  )]
   fn set_resolved(&mut self, db: &dyn Db, file: SourceFile, item: togi_hir::ItemId) {
     let resolved = togi_hir::resolve_body(db, self.package, file, item);
     self.expr_resolved = resolved
@@ -2985,6 +3022,34 @@ impl<'a> Emitter<'a> {
       .iter()
       .map(|(id, effects)| (id.0, effects.clone()))
       .collect();
+    self.ctl_handle_effects = types
+      .ctl_handle_effects
+      .iter()
+      .map(|(id, effects)| (id.0, effects.clone()))
+      .collect();
+    // The `ctl` effect declarations this body's types mention (and
+    // the `ctl` operations it names): a callee whose row contains one
+    // is a generator callee.
+    self.ctl_effect_decls = BTreeSet::new();
+    for ty in self.expr_types.values() {
+      if let Some(row) = ty.effect_row() {
+        for app in &row.effects {
+          if togi_types::effect_has_ctl(db, self.package, &app.decl) {
+            self.ctl_effect_decls.insert(app.decl.clone());
+          }
+        }
+      }
+    }
+    for resolved in self.expr_resolved.values() {
+      if let ResolvedExpr::Operation(target) = resolved
+        && target.ctl
+      {
+        self.ctl_effect_decls.insert(togi_types::DeclKey::new(
+          target.module.clone(),
+          target.effect.clone(),
+        ));
+      }
+    }
     self.load_eq_shapes(db);
     // Declared arities of the operations this body names, for
     // operation values lowered with no evidence in scope.
@@ -3438,6 +3503,41 @@ impl<'a> Emitter<'a> {
     ) && self.expr_needs_evidence(id)
   }
 
+  /// Whether `row` contains an effect this body knows declares a
+  /// `ctl` operation (ADR-0016).
+  fn row_has_ctl(&self, row: &togi_types::EffectRow) -> bool {
+    row
+      .effects
+      .iter()
+      .any(|app| self.ctl_effect_decls.contains(&app.decl))
+  }
+
+  /// Whether the function `id` names is a generator function: its
+  /// type's row contains a `ctl` effect, so calling it in generator
+  /// context is a `yield*` delegation (ADR-0016). Operation callees
+  /// are excluded — performing one yields a tagged request directly.
+  fn callee_is_gen(&self, id: ExprId) -> bool {
+    !matches!(
+      self.expr_resolved.get(&id.0),
+      Some(ResolvedExpr::Operation(_))
+    ) && self
+      .expr_types
+      .get(&id.0)
+      .and_then(togi_types::Type::effect_row)
+      .is_some_and(|row| self.row_has_ctl(&row))
+  }
+
+  /// Whether `id`'s type is a function whose row contains a `ctl`
+  /// effect (a closure performing `ctl` emits as a generator function
+  /// expression, ADR-0016).
+  fn expr_performs_ctl(&self, id: ExprId) -> bool {
+    self
+      .expr_types
+      .get(&id.0)
+      .and_then(togi_types::Type::effect_row)
+      .is_some_and(|row| self.row_has_ctl(&row))
+  }
+
   /// The current evidence variable as an expression, or `undefined`
   /// where none is in scope (a checked program performs no effect
   /// there, so a callee that ignores the argument stays correct).
@@ -3471,6 +3571,70 @@ impl<'a> Emitter<'a> {
   ) -> Expression<'a> {
     let effect = self.member_expr(span, self.ident_expr(span, evidence), &target.effect);
     self.member_expr(span, effect, &target.operation)
+  }
+
+  /// `yield <argument>` (or `yield*` when `delegate`): a generator
+  /// suspension (ADR-0016).
+  fn yield_expr(&self, span: Span, delegate: bool, argument: Expression<'a>) -> Expression<'a> {
+    Expression::new_yield_expression(span, delegate, Some(argument), &self.builder)
+  }
+
+  /// A call to a generator callee in generator context delegates to
+  /// it (`yield* callee(…)`, ADR-0016); anywhere else the plain call
+  /// stands.
+  fn delegate_if_gen(&self, span: Span, callee: ExprId, call: Expression<'a>) -> Expression<'a> {
+    if self.in_gen && self.callee_is_gen(callee) {
+      self.yield_expr(span, true, call)
+    } else {
+      call
+    }
+  }
+
+  /// A `ctl` operation call in generator context: `yield { effect:
+  /// 'Ask', op: 'ask', args: […] }`, the tagged request the enclosing
+  /// `handle` trampoline drives (ADR-0016). Arguments lower exactly
+  /// as a call's, into the request array.
+  fn ctl_request_expr(
+    &mut self,
+    span: Span,
+    target: &togi_hir::OperationTarget,
+    args: &[CallArg],
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let mut elements = ArenaVec::new_in(&self.builder);
+    for arg in args {
+      match arg {
+        CallArg::Positional(value) | CallArg::Named { value, .. } => {
+          let lowered = self.lower_expr(body, map, *value, sink);
+          elements.push(ArrayExpressionElement::from(lowered));
+        },
+        CallArg::Spread(value) => {
+          let lowered = self.lower_expr(body, map, *value, sink);
+          elements.push(ArrayExpressionElement::new_spread_element(
+            span,
+            lowered,
+            &self.builder,
+          ));
+        },
+      }
+    }
+    let request_args = Expression::new_array_expression(span, elements, &self.builder);
+    let mut properties = ArenaVec::new_in(&self.builder);
+    properties.push(self.field_property(
+      span,
+      "effect",
+      Expression::new_string_literal(span, self.alloc(&target.effect), None, &self.builder),
+    ));
+    properties.push(self.field_property(
+      span,
+      "op",
+      Expression::new_string_literal(span, self.alloc(&target.operation), None, &self.builder),
+    ));
+    properties.push(self.field_property(span, "args", request_args));
+    let request = Expression::new_object_expression(span, properties, &self.builder);
+    self.yield_expr(span, false, request)
   }
 
   /// An effect operation as a value: the handler function itself
@@ -3652,6 +3816,20 @@ impl<'a> Emitter<'a> {
         &self.builder,
       ),
     )
+  }
+
+  /// A boxed block statement body (a `try` block or `catch` clause
+  /// body, which take the block directly rather than as a statement).
+  fn block_boxed(
+    &self,
+    span: Span,
+    statements: Vec<Statement<'a>>,
+  ) -> oxc_allocator::ArenaBox<'a, oxc_ast::ast::BlockStatement<'a>> {
+    let mut body = ArenaVec::new_in(&self.builder);
+    for statement in statements {
+      body.push(statement);
+    }
+    oxc_ast::ast::BlockStatement::boxed(span, body, &self.builder)
   }
 
   fn block_statement(&self, span: Span, statements: Vec<Statement<'a>>) -> Statement<'a> {
@@ -4026,6 +4204,10 @@ impl<'a> Emitter<'a> {
     )
   }
 
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the function parts bundled like the other lowering helpers"
+  )]
   fn lower_function(
     &mut self,
     item: &togi_hir::FnItem,
@@ -4034,6 +4216,7 @@ impl<'a> Emitter<'a> {
     map: &BodySourceMap,
     tree_map: &ModuleItemTreeSourceMap,
     needs_evidence: bool,
+    is_gen: bool,
   ) -> Statement<'a> {
     let item_map = tree_map.item(item.id);
     let span = span_of(item_map.range);
@@ -4064,7 +4247,7 @@ impl<'a> Emitter<'a> {
     // requires must run once at entry and its ensures at every real
     // return, neither of which the loop preserves (ADR-0029).
     let has_contracts = !body.requires.is_empty() || !body.ensures.is_empty();
-    let tco_ctx = if body_contains_await(body) || has_contracts {
+    let tco_ctx = if body_contains_await(body) || has_contracts || is_gen {
       None
     } else {
       let param_js: Vec<String> = body
@@ -4083,6 +4266,8 @@ impl<'a> Emitter<'a> {
     self.tco.clone_from(&tco_ctx);
     let saved_ensures = std::mem::replace(&mut self.ensures, body.ensures.clone());
     let saved_fn_name = std::mem::replace(&mut self.contract_fn_name, item.name.clone());
+    let saved_gen = self.in_gen;
+    self.in_gen = is_gen;
     let mut statements = Vec::new();
     self.emit_requires(body, map, &mut statements);
     self.emit_body_contents(
@@ -4093,6 +4278,7 @@ impl<'a> Emitter<'a> {
       &skip,
       &mut statements,
     );
+    self.in_gen = saved_gen;
     self.evidence = saved_evidence;
     self.tco = saved_tco;
     self.ensures = saved_ensures;
@@ -4113,7 +4299,7 @@ impl<'a> Emitter<'a> {
       span,
       FunctionType::FunctionDeclaration,
       Some(id),
-      false,
+      is_gen,
       body_contains_await(body),
       false,
       None,
@@ -9400,7 +9586,9 @@ impl<'a> Emitter<'a> {
     if let Some(evidence) = &evidence_param {
       self.evidence = Some(evidence.clone());
     }
-    let tco_ctx = if expr_contains_await(body, closure_body, 0) {
+    // A local `fn` performing `ctl` emits as a generator (ADR-0016).
+    let is_gen = self.expr_performs_ctl(id);
+    let tco_ctx = if expr_contains_await(body, closure_body, 0) || is_gen {
       None
     } else {
       let param_js: Vec<String> = params
@@ -9422,6 +9610,8 @@ impl<'a> Emitter<'a> {
     let saved_tco = self.tco.clone();
     self.tco.clone_from(&tco_ctx);
     let saved_ensures = std::mem::take(&mut self.ensures);
+    let saved_gen = self.in_gen;
+    self.in_gen = is_gen;
     let mut inner = Vec::new();
     if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
@@ -9432,6 +9622,7 @@ impl<'a> Emitter<'a> {
       // from each branch instead of assigning a temporary first.
       self.emit_value_to(closure_body, ValueTarget::Return, body, map, &mut inner);
     }
+    self.in_gen = saved_gen;
     self.evidence = saved_evidence;
     self.tco = saved_tco;
     self.ensures = saved_ensures;
@@ -9447,7 +9638,7 @@ impl<'a> Emitter<'a> {
       span,
       FunctionType::FunctionDeclaration,
       Some(binding),
-      false,
+      is_gen,
       expr_contains_await(body, closure_body, 0),
       false,
       None,
@@ -9478,6 +9669,7 @@ impl<'a> Emitter<'a> {
     closure_body: ExprId,
     ranges: &[TextRange],
     evidence_param: Option<&str>,
+    is_gen: bool,
   ) -> Expression<'a> {
     self.push_scope();
     let block_statements: &[HirStatement] = match body.expr(closure_body) {
@@ -9499,6 +9691,10 @@ impl<'a> Emitter<'a> {
     // A closure's own returns are not the enclosing function's
     // returns, so its `#[ensures(...)]` checks do not apply inside.
     let saved_ensures = std::mem::take(&mut self.ensures);
+    // A closure performing `ctl` is a generator function (ADR-0016);
+    // a plain arrow (handler clauses included) is not.
+    let saved_gen = self.in_gen;
+    self.in_gen = is_gen;
     let mut inner = Vec::new();
     let arrow_body = if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
@@ -9525,7 +9721,7 @@ impl<'a> Emitter<'a> {
       )
     } else {
       let value = self.lower_expr(body, map, closure_body, &mut inner);
-      if inner.is_empty() {
+      if inner.is_empty() && !is_gen {
         ArrowFunctionBody::from(value)
       } else {
         let return_span = span_of(map.expr_range(closure_body));
@@ -9538,19 +9734,46 @@ impl<'a> Emitter<'a> {
       }
     };
     self.evidence = saved_evidence;
+    self.in_gen = saved_gen;
     self.tco = saved_tco;
     self.normalize_option_return = saved_normalize;
     self.ensures = saved_ensures;
     self.pop_scope();
-    Expression::new_arrow_function_expression(
-      span,
-      expr_contains_await(body, closure_body, 0),
-      None,
-      formal,
-      None,
-      arrow_body,
-      &self.builder,
-    )
+    if is_gen {
+      // A generator closure: `function* (…) { … }` (an arrow cannot
+      // yield, ADR-0016).
+      // A generator body never stays an expression body above (the
+      // empty-`inner` case returns explicitly), so only the function
+      // body arm occurs.
+      let function_body = match arrow_body {
+        ArrowFunctionBody::FunctionBody(function_body) => function_body,
+        _ => self.function_body_boxed(span, Vec::new()),
+      };
+      Expression::new_function_expression(
+        span,
+        FunctionType::FunctionExpression,
+        None,
+        true,
+        expr_contains_await(body, closure_body, 0),
+        false,
+        None,
+        None,
+        formal,
+        None,
+        Some(function_body),
+        &self.builder,
+      )
+    } else {
+      Expression::new_arrow_function_expression(
+        span,
+        expr_contains_await(body, closure_body, 0),
+        None,
+        formal,
+        None,
+        arrow_body,
+        &self.builder,
+      )
+    }
   }
 
   /// An arrow closure (ADR-0008): where its row needs evidence and
@@ -9575,6 +9798,7 @@ impl<'a> Emitter<'a> {
       .map_or(&[][..], Vec::as_slice);
     let evidence_param = (self.expr_needs_evidence(id) && self.evidence.is_none())
       .then(|| self.evidence_name_after(None));
+    let is_gen = self.expr_performs_ctl(id);
     self.lower_arrow(
       body,
       map,
@@ -9583,6 +9807,7 @@ impl<'a> Emitter<'a> {
       closure_body,
       ranges,
       evidence_param.as_deref(),
+      is_gen,
     )
   }
 
@@ -9596,8 +9821,29 @@ impl<'a> Emitter<'a> {
     span: Span,
     params: &[Param],
     clause_body: ExprId,
+    with_resume: bool,
   ) -> Expression<'a> {
-    self.lower_arrow(body, map, span, params, clause_body, &[], None)
+    // A `ctl` clause takes the one-shot `resume` as an extra trailing
+    // parameter (ADR-0016), bound like a written parameter so the
+    // clause body resolves `resume` to it.
+    let owned_params;
+    let params = if with_resume && !params.iter().any(|param| param.name == "resume") {
+      owned_params = {
+        let mut owned = params.to_vec();
+        owned.push(Param {
+          name: "resume".to_owned(),
+          mutable: false,
+          ty: None,
+          pattern: None,
+          pattern_text: None,
+        });
+        owned
+      };
+      &owned_params
+    } else {
+      params
+    };
+    self.lower_arrow(body, map, span, params, clause_body, &[], None, false)
   }
 
   /// The handlers object a `handle` builds: the outer evidence
@@ -9611,6 +9857,7 @@ impl<'a> Emitter<'a> {
     span: Span,
     clauses: &[togi_hir::HandlerClause],
     clause_effects: &[(String, String)],
+    ctl_effects: &[(String, String)],
     body: &Body,
     map: &BodySourceMap,
   ) -> Expression<'a> {
@@ -9637,7 +9884,10 @@ impl<'a> Emitter<'a> {
       let Some((effect, _)) = effects.next() else {
         continue;
       };
-      let arrow = self.lower_clause_arrow(body, map, span, params, *clause_body);
+      let with_resume = ctl_effects
+        .iter()
+        .any(|(ctl_effect, ctl_op)| ctl_effect == effect && ctl_op == name);
+      let arrow = self.lower_clause_arrow(body, map, span, params, *clause_body, with_resume);
       let group_index = groups
         .iter()
         .position(|(seen, _)| seen == effect)
@@ -9691,9 +9941,32 @@ impl<'a> Emitter<'a> {
       togi_hir::HandlerClause::Return { params, body } => Some((params.clone(), *body)),
       togi_hir::HandlerClause::Operation { .. } => None,
     });
+    let ctl_effects = self
+      .ctl_handle_effects
+      .get(&id.0)
+      .cloned()
+      .unwrap_or_default();
+    if !ctl_effects.is_empty() {
+      self.lower_handle_ctl_to(
+        HandleParts {
+          id,
+          expr,
+          clauses,
+          target,
+        },
+        body,
+        map,
+        sink,
+        &clause_effects,
+        &ctl_effects,
+        return_clause.as_ref(),
+      );
+      self.tco = saved_tco;
+      return;
+    }
     // Built first, with the outer evidence in scope: the clause
     // arrows capture it lexically from the enclosing scope.
-    let object = self.handlers_object(span, clauses, &clause_effects, body, map);
+    let object = self.handlers_object(span, clauses, &clause_effects, &ctl_effects, body, map);
     let new_evidence = self.evidence_name_after(outer_evidence.as_deref());
     let mut block: Vec<Statement<'a>> = vec![self.variable_statement(
       span,
@@ -9733,7 +10006,7 @@ impl<'a> Emitter<'a> {
     }
     sink.push(self.block_statement(span, block));
     if let (Some((params, clause_body)), Some(temp)) = (return_clause, temp) {
-      let arrow = self.lower_clause_arrow(body, map, span, &params, clause_body);
+      let arrow = self.lower_clause_arrow(body, map, span, &params, clause_body, false);
       let mut arguments = ArenaVec::new_in(&self.builder);
       arguments.push(Argument::from(self.ident_expr(span, &temp)));
       let applied =
@@ -9752,6 +10025,650 @@ impl<'a> Emitter<'a> {
       }
     }
     self.tco = saved_tco;
+  }
+
+  /// `['Ask', 'Raise']`: the effect names a `ctl` trampoline handles
+  /// (built fresh per loop, ADR-0016).
+  fn ctl_handled_array(&self, span: Span, names: &[String]) -> Expression<'a> {
+    let mut elements = ArenaVec::new_in(&self.builder);
+    for name in names {
+      elements.push(ArrayExpressionElement::from(
+        Expression::new_string_literal(span, self.alloc(name), None, &self.builder),
+      ));
+    }
+    Expression::new_array_expression(span, elements, &self.builder)
+  }
+
+  /// `throw new Error('unhandled effect ' + req.effect + '::' + req.op)`.
+  fn ctl_unhandled_throw(&self, span: Span, req: &str) -> Statement<'a> {
+    let effect = self.member_expr(span, self.ident_expr(span, req), "effect");
+    let message = Expression::new_binary_expression(
+      span,
+      Expression::new_binary_expression(
+        span,
+        Expression::new_string_literal(span, self.alloc("unhandled effect "), None, &self.builder),
+        BinaryOperator::Addition,
+        effect,
+        &self.builder,
+      ),
+      BinaryOperator::Addition,
+      Expression::new_binary_expression(
+        span,
+        Expression::new_string_literal(span, self.alloc("::"), None, &self.builder),
+        BinaryOperator::Addition,
+        self.member_expr(span, self.ident_expr(span, req), "op"),
+        &self.builder,
+      ),
+      &self.builder,
+    );
+    self.throw_statement(span, NeverKind::Panic, Some(message))
+  }
+
+  /// The one-shot `resume` arrow a trampoline clause call receives:
+  /// `(val) => { if (used || !live) throw new Error('togi: resume
+  /// called more than once'); used = true; return $drive(val); }`.
+  fn ctl_resume_arrow(
+    &self,
+    span: Span,
+    drive: &str,
+    used: &str,
+    live: &str,
+    val: &str,
+  ) -> Expression<'a> {
+    let condition = Expression::new_logical_expression(
+      span,
+      self.ident_expr(span, used),
+      LogicalOperator::Or,
+      Expression::new_unary_expression(
+        span,
+        UnaryOperator::LogicalNot,
+        self.ident_expr(span, live),
+        &self.builder,
+      ),
+      &self.builder,
+    );
+    let body = vec![
+      Statement::new_if_statement(
+        span,
+        condition,
+        self.block_statement(span, vec![self.throw_statement(
+          span,
+          NeverKind::Panic,
+          Some(Expression::new_string_literal(
+            span,
+            self.alloc("togi: resume called more than once"),
+            None,
+            &self.builder,
+          )),
+        )]),
+        None,
+        &self.builder,
+      ),
+      self.assign_to(
+        span,
+        used,
+        Expression::new_boolean_literal(span, true, &self.builder),
+      ),
+      Statement::new_return_statement(
+        span,
+        Some(self.call_expr(span, self.ident_expr(span, drive), vec![
+          self.ident_expr(span, val),
+        ])),
+        &self.builder,
+      ),
+    ];
+    Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      self.formal_params(&[val.to_owned()], &[], span),
+      None,
+      ArrowFunctionBody::FunctionBody(self.function_body_boxed(span, body)),
+      &self.builder,
+    )
+  }
+
+  /// `$gen.next(arg?)` for a trampoline generator variable.
+  fn ctl_next_call(
+    &self,
+    span: Span,
+    gen_var: &str,
+    arg: Option<Expression<'a>>,
+  ) -> Expression<'a> {
+    let next = self.member_expr(span, self.ident_expr(span, gen_var), "next");
+    self.call_expr(span, next, arg.into_iter().collect())
+  }
+
+  /// A `handle` with `ctl` clauses lowered for `target` (ADR-0016):
+  /// the handled expression runs inside a local generator function,
+  /// and a local trampoline in the enclosing block drives it.
+  /// `resume(val)` re-enters the trampoline (the `$drive` arrow) and
+  /// returns the final result; a clause that returns without calling
+  /// it aborts the `handle` with its own value. A request for an
+  /// effect this handle does not handle is re-yielded to the
+  /// enclosing generator when there is one, and throws otherwise.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "the trampoline block is built in one pass like lower_handle_to"
+  )]
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the handle parts bundled like the other lowering helpers"
+  )]
+  fn lower_handle_ctl_to(
+    &mut self,
+    parts: HandleParts<'_>,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+    clause_effects: &[(String, String)],
+    ctl_effects: &[(String, String)],
+    return_clause: Option<&(Vec<Param>, ExprId)>,
+  ) {
+    let HandleParts {
+      id,
+      expr,
+      clauses,
+      target,
+    } = parts;
+    let span = span_of(map.expr_range(id));
+    let outer_evidence = self.evidence.clone();
+    let outer_gen = self.in_gen;
+    let mut handled_names: Vec<String> = Vec::new();
+    for (effect, _) in ctl_effects {
+      if !handled_names.contains(effect) {
+        handled_names.push(effect.clone());
+      }
+    }
+    // Built first, with the outer evidence in scope: the clause
+    // arrows (with `resume` on the `ctl` ones) and the `return`
+    // clause arrow capture it lexically.
+    let object = self.handlers_object(span, clauses, clause_effects, ctl_effects, body, map);
+    let return_arrow = return_clause.map(|(params, clause_body)| {
+      self.lower_clause_arrow(body, map, span, params, *clause_body, false)
+    });
+    let new_evidence = self.evidence_name_after(outer_evidence.as_deref());
+    // The handled expression as a generator function: `ctl`
+    // operations yield their requests and calls to `ctl`-performing
+    // functions delegate, while its `fn` operations use the new
+    // evidence captured lexically from the trampoline block.
+    let wrapper_temp = self.fresh_temp();
+    let mut wrapper_body: Vec<Statement<'a>> = Vec::new();
+    wrapper_body.push(self.declare_temp(span, &wrapper_temp));
+    let saved_evidence = self.evidence.clone();
+    self.evidence = Some(new_evidence.clone());
+    self.in_gen = true;
+    self.push_scope();
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.js_names.insert(new_evidence.clone());
+    }
+    self.assign_expr_to(expr, &wrapper_temp, body, map, &mut wrapper_body);
+    self.pop_scope();
+    self.in_gen = outer_gen;
+    self.evidence = saved_evidence;
+    wrapper_body.push(Statement::new_return_statement(
+      span,
+      Some(self.ident_expr(span, &wrapper_temp)),
+      &self.builder,
+    ));
+    let wrapper_fn = Expression::new_function_expression(
+      span,
+      FunctionType::FunctionExpression,
+      None,
+      true,
+      false,
+      false,
+      None,
+      None,
+      self.formal_params(&[], &[], span),
+      None,
+      Some(self.function_body_boxed(span, wrapper_body)),
+      &self.builder,
+    );
+    // Trampoline locals (fresh per handle, so nested handles and the
+    // two driving loops never share a binding).
+    let gen_var = self.fresh_temp();
+    let result_var = self.fresh_temp();
+    let drive_var = self.fresh_temp();
+    let ret_var = self.fresh_temp();
+    let has_return = return_arrow.is_some();
+    // `$hN[req.effect][req.op]` for a request variable.
+    let handler_lookup = |emitter: &Self, req: &str| -> Expression<'a> {
+      let by_effect = Expression::new_computed_member_expression(
+        span,
+        emitter.ident_expr(span, &new_evidence),
+        emitter.member_expr(span, emitter.ident_expr(span, req), "effect"),
+        false,
+        &emitter.builder,
+      );
+      Expression::new_computed_member_expression(
+        span,
+        by_effect,
+        emitter.member_expr(span, emitter.ident_expr(span, req), "op"),
+        false,
+        &emitter.builder,
+      )
+    };
+    // `handler(...req.args, resume)` for a request variable.
+    let handler_call = |emitter: &Self, handler: &str, req: &str, resume: &str| -> Expression<'a> {
+      let mut arguments = ArenaVec::new_in(&emitter.builder);
+      arguments.push(Argument::new_spread_element(
+        span,
+        emitter.member_expr(span, emitter.ident_expr(span, req), "args"),
+        &emitter.builder,
+      ));
+      arguments.push(Argument::from(emitter.ident_expr(span, resume)));
+      Expression::new_call_expression(
+        span,
+        emitter.ident_expr(span, handler),
+        None,
+        arguments,
+        false,
+        &emitter.builder,
+      )
+    };
+    // `<return clause arrow>(value)`, or the value itself.
+    let applied = |emitter: &Self, value: Expression<'a>| -> Expression<'a> {
+      if has_return {
+        emitter.call_expr(span, emitter.ident_expr(span, &ret_var), vec![value])
+      } else {
+        value
+      }
+    };
+    // `['Ask', …].includes(req.effect)` for a request variable.
+    let handled_check = |emitter: &Self, req: &str| -> Expression<'a> {
+      emitter.call_expr(
+        span,
+        emitter.member_expr(
+          span,
+          emitter.ctl_handled_array(span, &handled_names),
+          "includes",
+        ),
+        vec![emitter.member_expr(span, emitter.ident_expr(span, req), "effect")],
+      )
+    };
+    let bool_literal =
+      |emitter: &Self, value: bool| Expression::new_boolean_literal(span, value, &emitter.builder);
+    let negated = |emitter: &Self, value: Expression<'a>| {
+      Expression::new_unary_expression(span, UnaryOperator::LogicalNot, value, &emitter.builder)
+    };
+    // The `$drive` arrow: `resume` re-enters here. It drives the
+    // generator until it completes (applying any `return` clause) or
+    // a handled clause returns the final result (resuming through a
+    // nested `$drive`, or aborting without resuming).
+    let drive_step = self.fresh_temp();
+    let drive_req = self.fresh_temp();
+    let drive_handler = self.fresh_temp();
+    let drive_used = self.fresh_temp();
+    let drive_live = self.fresh_temp();
+    let drive_param = self.fresh_temp();
+    let drive_resume = self.fresh_temp();
+    let drive_resume_param = self.fresh_temp();
+    let drive_out = self.fresh_temp();
+    let mut drive_loop: Vec<Statement<'a>> = Vec::new();
+    drive_loop.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &drive_req,
+      Some(self.member_expr(span, self.ident_expr(span, &drive_step), "value")),
+    ));
+    drive_loop.push(Statement::new_if_statement(
+      span,
+      negated(self, handled_check(self, &drive_req)),
+      // Throw a `{ forward: req }` sentinel: the inline drive in the
+      // enclosing block catches it, re-yields the request when an
+      // enclosing generator is in scope, and re-drives with the reply.
+      self.block_statement(span, vec![Statement::new_throw_statement(
+        span,
+        {
+          let mut properties = ArenaVec::new_in(&self.builder);
+          properties.push(self.field_property(span, "forward", self.ident_expr(span, &drive_req)));
+          Expression::new_object_expression(span, properties, &self.builder)
+        },
+        &self.builder,
+      )]),
+      None,
+      &self.builder,
+    ));
+    drive_loop.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &drive_handler,
+      Some(handler_lookup(self, &drive_req)),
+    ));
+    drive_loop.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Let,
+      &drive_used,
+      Some(bool_literal(self, false)),
+    ));
+    drive_loop.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Let,
+      &drive_live,
+      Some(bool_literal(self, true)),
+    ));
+    drive_loop.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &drive_resume,
+      Some(self.ctl_resume_arrow(
+        span,
+        &drive_var,
+        &drive_used,
+        &drive_live,
+        &drive_resume_param,
+      )),
+    ));
+    drive_loop.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &drive_out,
+      Some(handler_call(
+        self,
+        &drive_handler,
+        &drive_req,
+        &drive_resume,
+      )),
+    ));
+    drive_loop.push(self.assign_to(span, &drive_live, bool_literal(self, false)));
+    drive_loop.push(Statement::new_return_statement(
+      span,
+      Some(self.ident_expr(span, &drive_out)),
+      &self.builder,
+    ));
+    let drive_body: Vec<Statement<'a>> = vec![
+      self.variable_statement(
+        span,
+        VariableDeclarationKind::Let,
+        &drive_step,
+        Some(self.ctl_next_call(span, &gen_var, Some(self.ident_expr(span, &drive_param)))),
+      ),
+      Statement::new_while_statement(
+        span,
+        negated(
+          self,
+          self.member_expr(span, self.ident_expr(span, &drive_step), "done"),
+        ),
+        self.block_statement(span, drive_loop),
+        &self.builder,
+      ),
+      Statement::new_return_statement(
+        span,
+        Some(applied(
+          self,
+          self.member_expr(span, self.ident_expr(span, &drive_step), "value"),
+        )),
+        &self.builder,
+      ),
+    ];
+    let drive_arrow = Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      self.formal_params(std::slice::from_ref(&drive_param), &[], span),
+      None,
+      ArrowFunctionBody::FunctionBody(self.function_body_boxed(span, drive_body)),
+      &self.builder,
+    );
+    // The trampoline block: the handlers object, the generator, the
+    // `$drive` arrow, then the initial drive inlined in the enclosing
+    // flow so a request this handle does not handle can be re-yielded
+    // to an enclosing generator.
+    let mut block: Vec<Statement<'a>> = Vec::new();
+    block.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &new_evidence,
+      Some(object),
+    ));
+    block.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &gen_var,
+      Some(self.call_expr(span, wrapper_fn, Vec::new())),
+    ));
+    if let Some(return_arrow) = return_arrow {
+      block.push(self.variable_statement(
+        span,
+        VariableDeclarationKind::Const,
+        &ret_var,
+        Some(return_arrow),
+      ));
+    }
+    block.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &drive_var,
+      Some(drive_arrow),
+    ));
+    block.push(self.declare_temp(span, &result_var));
+    let step_var = self.fresh_temp();
+    let step_req = self.fresh_temp();
+    let handler_var = self.fresh_temp();
+    let used_var = self.fresh_temp();
+    let live_var = self.fresh_temp();
+    let resume_var = self.fresh_temp();
+    let resume_param = self.fresh_temp();
+    let fwd_var = self.fresh_temp();
+    let settled_var = self.fresh_temp();
+    let feed_var = self.fresh_temp();
+    let has_feed_var = self.fresh_temp();
+    let error_var = self.fresh_temp();
+    let bad_var = self.fresh_temp();
+    block.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Let,
+      &step_var,
+      Some(self.ctl_next_call(span, &gen_var, None)),
+    ));
+    let forward: Vec<Statement<'a>> = if outer_gen {
+      vec![
+        self.variable_statement(
+          span,
+          VariableDeclarationKind::Const,
+          &fwd_var,
+          Some(self.yield_expr(span, false, self.ident_expr(span, &step_req))),
+        ),
+        self.assign_to(
+          span,
+          &step_var,
+          self.ctl_next_call(span, &gen_var, Some(self.ident_expr(span, &fwd_var))),
+        ),
+      ]
+    } else {
+      vec![self.ctl_unhandled_throw(span, &step_req)]
+    };
+    // The clause call, retried after each forwarded request: a
+    // `resume` re-entering `$drive` that meets an effect this handle
+    // does not handle throws a `{ forward: req }` sentinel out of
+    // `$drive`; the catch re-yields it to the enclosing generator
+    // (when there is one) and re-drives the generator with the reply.
+    let catch_forward: Vec<Statement<'a>> = if outer_gen {
+      vec![
+        self.assign_to(
+          span,
+          &feed_var,
+          self.yield_expr(
+            span,
+            false,
+            self.member_expr(span, self.ident_expr(span, &error_var), "forward"),
+          ),
+        ),
+        self.assign_to(span, &has_feed_var, bool_literal(self, true)),
+      ]
+    } else {
+      vec![
+        self.variable_statement(
+          span,
+          VariableDeclarationKind::Const,
+          &bad_var,
+          Some(self.member_expr(span, self.ident_expr(span, &error_var), "forward")),
+        ),
+        self.ctl_unhandled_throw(span, &bad_var),
+      ]
+    };
+    let catch_body: Vec<Statement<'a>> = vec![Statement::new_if_statement(
+      span,
+      Expression::new_logical_expression(
+        span,
+        self.ident_expr(span, &error_var),
+        LogicalOperator::And,
+        self.member_expr(span, self.ident_expr(span, &error_var), "forward"),
+        &self.builder,
+      ),
+      self.block_statement(span, catch_forward),
+      Some(
+        self.else_statement(span, vec![Statement::new_throw_statement(
+          span,
+          self.ident_expr(span, &error_var),
+          &self.builder,
+        )]),
+      ),
+      &self.builder,
+    )];
+    let catch_param = oxc_ast::ast::CatchParameter::new(
+      span,
+      BindingPattern::new_binding_identifier(span, self.ident(&error_var), &self.builder),
+      None,
+      &self.builder,
+    );
+    let catch_clause = oxc_ast::ast::CatchClause::boxed(
+      span,
+      Some(catch_param),
+      self.block_boxed(span, catch_body),
+      &self.builder,
+    );
+    let invoke = Expression::new_conditional_expression(
+      span,
+      self.ident_expr(span, &has_feed_var),
+      self.call_expr(span, self.ident_expr(span, &drive_var), vec![
+        self.ident_expr(span, &feed_var),
+      ]),
+      handler_call(self, &handler_var, &step_req, &resume_var),
+      &self.builder,
+    );
+    let try_block: Vec<Statement<'a>> = vec![
+      self.assign_to(span, &result_var, invoke),
+      self.assign_to(span, &settled_var, bool_literal(self, true)),
+    ];
+    let retry_loop: Vec<Statement<'a>> = vec![
+      self.variable_statement(
+        span,
+        VariableDeclarationKind::Let,
+        &settled_var,
+        Some(bool_literal(self, false)),
+      ),
+      self.declare_temp(span, &feed_var),
+      self.variable_statement(
+        span,
+        VariableDeclarationKind::Let,
+        &has_feed_var,
+        Some(bool_literal(self, false)),
+      ),
+      Statement::new_while_statement(
+        span,
+        negated(self, self.ident_expr(span, &settled_var)),
+        self.block_statement(span, vec![Statement::new_try_statement(
+          span,
+          self.block_boxed(span, try_block),
+          Some(catch_clause),
+          None,
+          &self.builder,
+        )]),
+        &self.builder,
+      ),
+    ];
+    let handled_branch: Vec<Statement<'a>> = vec![
+      self.variable_statement(
+        span,
+        VariableDeclarationKind::Const,
+        &handler_var,
+        Some(handler_lookup(self, &step_req)),
+      ),
+      self.variable_statement(
+        span,
+        VariableDeclarationKind::Let,
+        &used_var,
+        Some(bool_literal(self, false)),
+      ),
+      self.variable_statement(
+        span,
+        VariableDeclarationKind::Let,
+        &live_var,
+        Some(bool_literal(self, true)),
+      ),
+      self.variable_statement(
+        span,
+        VariableDeclarationKind::Const,
+        &resume_var,
+        Some(self.ctl_resume_arrow(span, &drive_var, &used_var, &live_var, &resume_param)),
+      ),
+    ]
+    .into_iter()
+    .chain(retry_loop)
+    .chain([
+      self.assign_to(span, &live_var, bool_literal(self, false)),
+      Statement::new_break_statement(SPAN, None, &self.builder),
+    ])
+    .collect();
+    let inline_loop: Vec<Statement<'a>> = vec![
+      Statement::new_if_statement(
+        span,
+        self.member_expr(span, self.ident_expr(span, &step_var), "done"),
+        self.block_statement(span, vec![
+          self.assign_to(
+            span,
+            &result_var,
+            applied(
+              self,
+              self.member_expr(span, self.ident_expr(span, &step_var), "value"),
+            ),
+          ),
+          Statement::new_break_statement(SPAN, None, &self.builder),
+        ]),
+        None,
+        &self.builder,
+      ),
+      self.variable_statement(
+        span,
+        VariableDeclarationKind::Const,
+        &step_req,
+        Some(self.member_expr(span, self.ident_expr(span, &step_var), "value")),
+      ),
+      Statement::new_if_statement(
+        span,
+        negated(self, handled_check(self, &step_req)),
+        self.block_statement(span, forward),
+        Some(self.else_statement(span, handled_branch)),
+        &self.builder,
+      ),
+    ];
+    block.push(Statement::new_while_statement(
+      span,
+      Expression::new_boolean_literal(span, true, &self.builder),
+      self.block_statement(span, inline_loop),
+      &self.builder,
+    ));
+    match target {
+      ValueTarget::Assign(name) => {
+        let name = name.clone();
+        block.push(self.assign_to(span, &name, self.ident_expr(span, &result_var)));
+      },
+      ValueTarget::Return => {
+        self.emit_return_into(
+          span,
+          Some(self.ident_expr(span, &result_var)),
+          body,
+          map,
+          &mut block,
+        );
+      },
+      ValueTarget::Discard => {
+        block.push(self.expr_statement(span, self.ident_expr(span, &result_var)));
+      },
+    }
+    sink.push(self.block_statement(span, block));
   }
 
   fn lower_args(
@@ -9882,7 +10799,15 @@ impl<'a> Emitter<'a> {
       let first = self.lower_expr(body, map, left, sink);
       let mut arguments = self.lower_call_args(body, map, &args, sink, Some(first));
       self.append_evidence_argument(span, &mut arguments, self.callee_needs_evidence(callee));
-      Expression::new_call_expression(span, lowered_callee, None, arguments, false, &self.builder)
+      let call = Expression::new_call_expression(
+        span,
+        lowered_callee,
+        None,
+        arguments,
+        false,
+        &self.builder,
+      );
+      self.delegate_if_gen(span, callee, call)
     } else if let Some((param, inner)) = self.synthetic_capture_body(body, right) {
       // `x |> _.field` / `x |> f >> g`: the synthetic capture
       // closure inlines around the piped value, as in
@@ -9900,7 +10825,15 @@ impl<'a> Emitter<'a> {
       let first = self.lower_expr(body, map, left, sink);
       let mut arguments = self.lower_args(body, map, &[], sink, Some(first));
       self.append_evidence_argument(span, &mut arguments, self.callee_needs_evidence(right));
-      Expression::new_call_expression(span, lowered_callee, None, arguments, false, &self.builder)
+      let call = Expression::new_call_expression(
+        span,
+        lowered_callee,
+        None,
+        arguments,
+        false,
+        &self.builder,
+      );
+      self.delegate_if_gen(span, right, call)
     }
   }
 
@@ -12114,7 +13047,8 @@ impl<'a> Emitter<'a> {
       .map(|object| self.lower_expr(body, map, object, sink));
     let mut arguments = self.lower_call_args(body, map, args, sink, receiver);
     self.append_evidence_argument(span, &mut arguments, self.callee_needs_evidence(callee_id));
-    Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
+    let call = Expression::new_call_expression(span, callee, None, arguments, false, &self.builder);
+    self.delegate_if_gen(span, callee_id, call)
   }
 
   /// A method used as a value: a bound member (`shape.area`) is an
@@ -12529,6 +13463,10 @@ impl<'a> Emitter<'a> {
     ))
   }
 
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per call shape, mirroring the dispatch it feeds"
+  )]
   fn lower_call_or_construct(
     &mut self,
     id: ExprId,
@@ -12639,12 +13577,29 @@ impl<'a> Emitter<'a> {
         )
         .expect("special member checked above")
     } else {
+      // A `ctl` operation performed in generator context yields its
+      // tagged request instead of calling through the evidence
+      // object (ADR-0016).
+      if self.in_gen
+        && let Some(ResolvedExpr::Operation(target)) = self.expr_resolved.get(&callee.0).cloned()
+        && target.ctl
+      {
+        return self.ctl_request_expr(span, &target, args, body, map, sink);
+      }
       let saved_callee = self.callee.replace(callee);
       let lowered_callee = self.lower_expr(body, map, callee, sink);
       self.callee = saved_callee;
       let mut arguments = self.lower_call_args(body, map, args, sink, None);
       self.append_evidence_argument(span, &mut arguments, self.callee_needs_evidence(callee));
-      Expression::new_call_expression(span, lowered_callee, None, arguments, false, &self.builder)
+      let call = Expression::new_call_expression(
+        span,
+        lowered_callee,
+        None,
+        arguments,
+        false,
+        &self.builder,
+      );
+      self.delegate_if_gen(span, callee, call)
     }
   }
 

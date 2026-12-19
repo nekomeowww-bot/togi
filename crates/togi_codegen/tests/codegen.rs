@@ -819,8 +819,8 @@ fn brace_in_string_fix_compiles() {
 
 /// `fn` operations and `handle` emit by evidence passing (`$h`
 /// trailing parameter, `$h.Log.log(…)` performs, `handle` blocks
-/// building the handlers object), while `ctl` operations stay
-/// `togi/unsupported` at codegen and code whose only effects are
+/// building the handlers object), while `ctl` operations emit as
+/// generators (ADR-0016) and code whose only effects are
 /// `Js`/`Async` emits exactly as before.
 #[test]
 fn effect_codegen_evidence() {
@@ -865,8 +865,8 @@ handle greet() {
     "handle must build the handlers object and pass it, got:\n{code}"
   );
 
-  // A `ctl` operation is still unsupported: performing one is a
-  // type-stage `togi/unsupported` and a codegen-stage one alike.
+  // A `ctl` operation emits as a generator (ADR-0016): performing
+  // one is neither a type-stage nor a codegen-stage diagnostic.
   let ctl = "\
 effect Abort {
   ctl abort(reason: String) -> Never
@@ -877,16 +877,20 @@ fn fail() -> Never with Abort = abort('empty cart')
   let (db, package, file) = source_file(path, ctl);
   let diagnostics = togi_types::module_diagnostics(&db, package, file);
   assert!(
-    diagnostics
-      .iter()
-      .any(|diagnostic| diagnostic.code() == "togi/unsupported"
-        && diagnostic.message().contains("ctl operations")),
-    "performing a ctl operation must be unsupported, got:\n{}",
+    diagnostics.is_empty(),
+    "performing a ctl operation must type-check cleanly, got:\n{}",
     rendered(&diagnostics, "effects.tg", ctl)
   );
   assert!(
-    togi_codegen::emit_js(&db, package, file).code.is_none(),
-    "ctl code must not emit code"
+    togi_codegen::effect_codegen_diagnostics(&db, package, file).is_empty(),
+    "performed ctl operations have no codegen effect diagnostics"
+  );
+  let code = togi_codegen::emit_js(&db, package, file)
+    .code
+    .expect("ctl code must emit as a generator");
+  assert!(
+    code.contains("function* fail($h)") && code.contains("effect: 'Abort'"),
+    "fail must be a generator yielding its request, got:\n{code}"
   );
 
   let plain = "\

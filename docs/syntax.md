@@ -1404,9 +1404,9 @@ fn find(xs: Array<Int>, index: Int) = index
 An effect is a capability a function needs from its caller, such
 as logging or waiting. A handler is code that supplies that
 capability. Effects are checked and emitted today: `fn`
-operations and `handle` compile by evidence passing (see below);
-only `ctl` operations are still reported as `not supported yet`
-when performed or handled.
+operations and `handle` compile by evidence passing (see below),
+and `ctl` operations compile to generators driven by the
+`handle` (see below).
 
 An effect declaration lists operations, in the type namespace.
 `fn` operations are plain functions in the handler; `ctl`
@@ -1497,9 +1497,14 @@ handled effects, plus the clause bodies' rows: a handler clause
 that calls `console.log` performs `Js` in the enclosing
 function. Clause bodies run with the handlers that were in scope
 at the `handle`, not the new ones, and a nested `handle` shadows
-the outer one for the effects it handles. `ctl` operations are
-declared and checked, but performing or handling one reports
-`not supported yet`.
+the outer one for the effects it handles. A `ctl` operation's clause instead
+receives a one-shot `resume`: calling `resume(value)` continues
+the handled computation with `value` as the operation's result
+and yields the `handle`'s final result, while returning without
+calling it aborts the `handle` with the clause's value. Such
+functions emit as JavaScript generators (`function*`), driven
+step by step by a local trampoline inside the `handle`; a
+function that only handles `ctl` internally stays plain.
 
 ```togi build
 effect Log {
@@ -1687,7 +1692,7 @@ the form (usually with a diagnostic that shows the togi form).
 | Relative imports with `.tg` / `.tgx` / `.js` (in a package), package imports (`'react'`, `'node:fs/promises'`), namespace/default/side-effect imports, `export` declarations, `export default`, re-exports in a package | Compiles |
 | `#[tag('kind')]` on an enum; `#[derive(Eq, Inspect, Decode, Encode)]` on a `struct`/`enum` (derived `Type::encode`/`Type::decode`/`Type::inspect` emitted as `Type$encode` etc. and declared in the `.d.ts` for an exported type; `Eq` gives structural `==`/`!=`); `#[test]` on a `fn` plus the `inspect(value, expected)` built-in and the `togi test <path>` runner (prints `ok <name>` / `FAIL <name>: <error>` and `<passed> passed, <failed> failed`, exits 1 on any failure; `togi build` omits test functions); `unsafe { ... }` and `as` inside it; `//`, `/* ... */`, `/** ... */` comments | Compiles |
 | Methods (`fn Type::name(self)`) and associated functions (`fn Type::new(…)`) on `struct`/`enum` types, dot calls, qualified calls and method values | Compiles — a method is emitted as a module-level `Type$name` function (the methods of an exported type are exported under that name); a method must be declared in the module that declares its type, and only on a `struct`/`enum` (see Methods) |
-| Effect declarations, effect aliases, effect rows (`with Async + Log`), effect rows in function types, inference (private functions; exported functions must declare), native `Async`/`Js`, the `.await` rules, `handle` | Compiles — `fn` operations and `handle` emit by evidence passing (a trailing `$h` handlers object keyed by effect name; a closure handed to JavaScript keeps the handlers in scope where it was created); `ctl` operations report `togi/unsupported` when performed or handled |
+| Effect declarations, effect aliases, effect rows (`with Async + Log`), effect rows in function types, inference (private functions; exported functions must declare), native `Async`/`Js`, the `.await` rules, `handle` | Compiles — `fn` operations and `handle` emit by evidence passing (a trailing `$h` handlers object keyed by effect name; a closure handed to JavaScript keeps the handlers in scope where it was created); `ctl` operations compile to generators with a one-shot `resume` (a `ctl` operation used as a value still reports `togi/unsupported`) |
 | JSX in `.tgx` files (in `.tg` files it does not parse): elements, self-closing elements, fragments (`<>…</>`), attributes (string, `{expr}`, shorthand boolean, `{...spread}`), `{expr}` and text children (standard JSX whitespace collapsing), intrinsic tags (`div`) and component tags (`Badge`, `UI.Card`); `key` is passed as the third argument; components return the built-in `Jsx` type | Compiles — each element emits a standard automatic-runtime call (`_jsx` / `_jsxs` / `_Fragment` imported from `'react/jsx-runtime'`, only the helpers used; no custom runtime), and `.d.ts` renders `Jsx` as `unknown` so declarations stay valid without React types |
 | Attributes other than `#[tag(...)]`, `#[derive(...)]` and `#[test]`: `#[allow(...)]`, `#[extern(...)]` | Parses only |
 | Refinement types (`Int where 0 <= self`), `#[total]` | Parses only |

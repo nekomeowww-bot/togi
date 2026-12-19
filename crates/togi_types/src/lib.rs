@@ -54,6 +54,7 @@ pub use crate::{
     TypeIssue,
     VariantSig,
     effect_decl,
+    effect_has_ctl,
     enum_variants,
     item_signature,
     methods_of_decl,

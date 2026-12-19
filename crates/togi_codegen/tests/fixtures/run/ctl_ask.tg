@@ -1,0 +1,21 @@
+effect Ask {
+  ctl ask() -> Int
+}
+
+fn get() -> Int with Ask {
+  ask() + 1
+}
+
+console.log(handle get() {
+  ask() => resume(21) * 2
+})
+
+fn queried() -> Int with Ask = ask() * 2
+
+console.log(handle queried() {
+  ask() => resume(10) + 1
+})
+
+console.log(handle queried() {
+  ask() => 99
+})

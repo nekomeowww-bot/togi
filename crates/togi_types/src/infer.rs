@@ -62,7 +62,6 @@ use togi_db::{
   UNHANDLED_EFFECT_CODE,
   UNREACHABLE_ARM_CODE,
   UNRESOLVED_NAME_CODE,
-  UNSUPPORTED_CODE,
 };
 use togi_hir::{
   BinaryOp,
@@ -192,10 +191,11 @@ pub struct BodyTypes {
   /// declaration rule and [`fn_effect_row`].
   pub effect_row: Option<EffectRow>,
   /// Expressions codegen still cannot emit: `(expression, unsupported
-  /// message)` for each performed, valued or handled `ctl` operation
-  /// (ADR-0016). `fn` operations and `handle` emit by evidence passing
-  /// (ADR-0007), so they are not listed. `togi_codegen` turns these
-  /// into `togi/unsupported` diagnostics.
+  /// message)` for each `ctl` operation used as a value (ADR-0016).
+  /// Performed or handled `ctl` operations emit as generators
+  /// (ADR-0007/0016) and `fn` operations by evidence passing, so they
+  /// are not listed. `togi_codegen` turns these into
+  /// `togi/unsupported` diagnostics.
   pub effect_uses: Vec<(ExprId, String)>,
   /// For each `handle` expression, its operation clauses' resolved
   /// `(effect name, operation name)` pairs in written order (`return`
@@ -203,6 +203,11 @@ pub struct BodyTypes {
   /// the handlers object, and the HIR clause alone does not name its
   /// effect. Only clean, fully resolved handles are recorded.
   pub handle_effects: Vec<(ExprId, Vec<(String, String)>)>,
+  /// For each `handle` expression handling at least one `ctl`
+  /// operation, its `ctl` clauses' `(effect name, operation name)`
+  /// pairs in written order: codegen drives such handles with a
+  /// generator trampoline instead of evidence passing (ADR-0016).
+  pub ctl_handle_effects: Vec<(ExprId, Vec<(String, String)>)>,
 }
 
 /// A call resolved to a user method (ADR-0005), for codegen.
@@ -1796,6 +1801,11 @@ pub fn module_diagnostics(db: &dyn Db, package: Package, file: SourceFile) -> Ve
   // the (valid) call: drop that one diagnostic where a recorded
   // decode call's callee range covers it.
   let mut decode_ranges: Vec<TextRange> = Vec::new();
+  // Likewise `resume` in a `ctl` clause body (ADR-0016): bound by
+  // inference, not by name resolution, so resolution's `unknown name
+  // resume` stands next to the valid call; drop it where a recorded
+  // `ctl` clause body's range covers it.
+  let mut resume_ranges: Vec<TextRange> = Vec::new();
   let tree = togi_hir::module_item_tree(db, file);
   for item in &tree.items {
     let item_id = match item {
@@ -1805,7 +1815,7 @@ pub fn module_diagnostics(db: &dyn Db, package: Package, file: SourceFile) -> Ve
       _ => continue,
     };
     let types = infer_body(db, package, file, item_id);
-    if types.decode_calls.is_empty() {
+    if types.decode_calls.is_empty() && types.ctl_handle_effects.is_empty() {
       continue;
     }
     let with = togi_hir::function_body_with_source_map(db, file, item_id);
@@ -1817,6 +1827,26 @@ pub fn module_diagnostics(db: &dyn Db, package: Package, file: SourceFile) -> Ve
         decode_ranges.push(*range);
       }
     }
+    for (handle_id, ctl_pairs) in &types.ctl_handle_effects {
+      let Some(Expr::Handle { clauses, .. }) = with.body.exprs.get(handle_id.index()) else {
+        continue;
+      };
+      for clause in clauses {
+        let HandlerClause::Operation {
+          name,
+          body: clause_body,
+          ..
+        } = clause
+        else {
+          continue;
+        };
+        if ctl_pairs.iter().any(|(_, op)| op == name)
+          && let Some(range) = with.source_map.expr_ranges.get(clause_body.index())
+        {
+          resume_ranges.push(*range);
+        }
+      }
+    }
   }
   if !decode_ranges.is_empty() {
     diagnostics.retain(|diagnostic| {
@@ -1826,6 +1856,17 @@ pub fn module_diagnostics(db: &dyn Db, package: Package, file: SourceFile) -> Ve
           decode_ranges
             .iter()
             .any(|decode| (decode.start() .. decode.end()).contains(&range.start()))
+        }))
+    });
+  }
+  if !resume_ranges.is_empty() {
+    diagnostics.retain(|diagnostic| {
+      !(diagnostic.code() == UNRESOLVED_NAME_CODE
+        && diagnostic.message().contains("`resume`")
+        && diagnostic.range().is_some_and(|range| {
+          resume_ranges
+            .iter()
+            .any(|clause| (clause.start() .. clause.end()).contains(&range.start()))
         }))
     });
   }
@@ -2373,6 +2414,9 @@ struct Checker<'a> {
   /// Resolved operation-clause effects per `handle` (see
   /// [`BodyTypes::handle_effects`]).
   handle_effects: BTreeMap<ExprId, Vec<(String, String)>>,
+  /// Resolved `ctl` operation clauses per `handle` (see
+  /// [`BodyTypes::ctl_handle_effects`]).
+  ctl_handle_effects: BTreeMap<ExprId, Vec<(String, String)>>,
   /// Extra effects from the last failed function-row assignability,
   /// consumed by [`Checker::mismatch`] to name `togi/effect-mismatch`.
   effect_mismatch_extra: Option<Vec<String>>,
@@ -2438,6 +2482,7 @@ impl<'a> Checker<'a> {
       call_rows: BTreeMap::new(),
       effect_uses: Vec::new(),
       handle_effects: BTreeMap::new(),
+      ctl_handle_effects: BTreeMap::new(),
       effect_mismatch_extra: None,
       scc_overrides: None,
       scopes: vec![BTreeMap::new()],
@@ -2739,6 +2784,9 @@ impl<'a> Checker<'a> {
       effect_row: Some(performed),
       effect_uses: std::mem::take(&mut self.effect_uses),
       handle_effects: std::mem::take(&mut self.handle_effects)
+        .into_iter()
+        .collect(),
+      ctl_handle_effects: std::mem::take(&mut self.ctl_handle_effects)
         .into_iter()
         .collect(),
     }
@@ -4907,9 +4955,10 @@ impl<'a> Checker<'a> {
         return (Type::extern_(), true);
       }
       if target.ctl {
-        self
-          .effect_uses
-          .push((id, "not supported yet: ctl operations".to_owned()));
+        self.effect_uses.push((
+          id,
+          "not supported yet: using a ctl operation as a value".to_owned(),
+        ));
       }
       return (
         self.operation_type(&target).unwrap_or_else(Type::extern_),
@@ -6078,6 +6127,7 @@ impl<'a> Checker<'a> {
   ) -> (Type, bool) {
     let mut resolved: Vec<ResolvedClause> = Vec::new();
     let mut clause_effects: Vec<(String, String)> = Vec::new();
+    let mut ctl_clause_effects: Vec<(String, String)> = Vec::new();
     let mut handled: Vec<DeclKey> = Vec::new();
     let mut return_clause: Option<&HandlerClause> = None;
     for clause in clauses {
@@ -6125,11 +6175,7 @@ impl<'a> Checker<'a> {
             continue;
           };
           if operation.ctl {
-            self.issues.push(TypeIssue::new(
-              UNSUPPORTED_CODE,
-              "not supported yet: ctl operations".to_owned(),
-              IssueAt::Expr(id),
-            ));
+            ctl_clause_effects.push((decl.name.clone(), name.clone()));
           }
           if !handled.contains(&decl.decl) {
             handled.push(decl.decl.clone());
@@ -6150,6 +6196,9 @@ impl<'a> Checker<'a> {
     if !clause_effects.is_empty() {
       self.handle_effects.insert(id, clause_effects);
     }
+    if !ctl_clause_effects.is_empty() {
+      self.ctl_handle_effects.insert(id, ctl_clause_effects);
+    }
     // Two different effects sharing one name cannot both be handled
     // here: the handlers object is keyed by effect name (ADR-0007).
     for (index, first) in handled.iter().enumerate() {
@@ -6167,15 +6216,6 @@ impl<'a> Checker<'a> {
         ));
         break;
       }
-    }
-    if let Some(clause) = resolved.iter().find(|clause| clause.operation.ctl) {
-      self.effect_uses.push((
-        id,
-        format!(
-          "not supported yet: handling ctl operation `{}::{}`",
-          clause.decl.name, clause.operation.name
-        ),
-      ));
     }
     // Every operation of each handled effect must be covered.
     let mut seen_effects: Vec<DeclKey> = Vec::new();
@@ -6207,6 +6247,17 @@ impl<'a> Checker<'a> {
     if let Some(frame) = self.effect_frames.last_mut() {
       frame.handled.pop();
     }
+    // The result type `R` of the whole `handle`: the `return` clause's
+    // result type when one is present (the expected type, else fresh),
+    // else the expected type, else the handled expression's type. A
+    // `ctl` clause body has type `R` (ADR-0016): `resume` — bound in
+    // its scope as `fn(OpRet) -> R` — continues the computation and
+    // yields the final `R`, while returning without calling it aborts
+    // the `handle` with the clause's value.
+    let return_ret_ty = return_clause.map(|_| expected.cloned().unwrap_or_else(|| self.fresh()));
+    let handle_result_ty = return_ret_ty
+      .clone()
+      .unwrap_or_else(|| expected.cloned().unwrap_or_else(|| expr_ty.clone()));
     // Clause bodies: ordinary code of the enclosing function.
     for clause in &resolved {
       self.instantiate_row_vars.clear();
@@ -6226,15 +6277,32 @@ impl<'a> Checker<'a> {
           scope.insert(param.name.clone(), ty);
         }
       }
+      if clause.operation.ctl
+        && !clause.params.iter().any(|param| param.name == "resume")
+        && let Some(scope) = self.scopes.last_mut()
+      {
+        scope.insert(
+          "resume".to_owned(),
+          Type::function(vec![ret_ty.clone()], handle_result_ty.clone()),
+        );
+      }
       // A clause written for fewer parameters than the operation has
       // still binds the rest (by position in the signature there are
-      // none to name); extra written parameters are fresh above.
-      let _ = self.infer(clause.body, Some(&ret_ty));
+      // none to name); extra written parameters are fresh above. An
+      // `fn` clause body's type is the operation's return type; a
+      // `ctl` clause body's type is the `handle` result `R`.
+      let body_expected = if clause.operation.ctl {
+        handle_result_ty.clone()
+      } else {
+        ret_ty
+      };
+      let _ = self.infer(clause.body, Some(&body_expected));
       self.scopes.pop();
     }
     let result = match return_clause {
       Some(HandlerClause::Return { params, body }) => {
-        let ret_ty = expected.cloned().unwrap_or_else(|| self.fresh());
+        let ret_ty =
+          return_ret_ty.unwrap_or_else(|| expected.cloned().unwrap_or_else(|| self.fresh()));
         self.scopes.push(BTreeMap::new());
         for (index, param) in params.iter().enumerate() {
           let ty = if let Some(ty_id) = param.ty {
@@ -6580,8 +6648,8 @@ impl<'a> Checker<'a> {
   /// Applies a call performing an effect operation: arguments are
   /// checked against the operation signature and the operation's
   /// effect joins the performed row (unless handled); codegen emits
-  /// it by evidence passing (ADR-0007). Performing a `ctl` operation
-  /// is `togi/unsupported` here (ADR-0016).
+  /// `fn` operations by evidence passing and `ctl` operations as
+  /// generator yields (ADR-0007/0016).
   fn apply_operation(
     &mut self,
     call_id: ExprId,
@@ -6604,16 +6672,6 @@ impl<'a> Checker<'a> {
         let _ = self.infer(arg.expr, None);
       }
       return Type::extern_();
-    }
-    if target.ctl {
-      self.issues.push(TypeIssue::new(
-        UNSUPPORTED_CODE,
-        "not supported yet: ctl operations".to_owned(),
-        IssueAt::Expr(call_id),
-      ));
-      self
-        .effect_uses
-        .push((call_id, "not supported yet: ctl operations".to_owned()));
     }
     let Some(fn_ty) = self.operation_type(&target) else {
       for arg in arg_refs {
@@ -8273,22 +8331,63 @@ impl<'a> Checker<'a> {
     expected: Option<&Type>,
   ) -> Type {
     let callee_ty = self.infer(callee, None);
+    let mut arg_tys = Vec::new();
     for arg in args {
-      let _ = self.infer(*arg, None);
+      arg_tys.push(self.infer(*arg, None));
     }
     // `new Map()` / `new Set()` with no arguments are the native
     // collections, typed from the expected type where one pins the
     // type arguments (and fresh elsewhere, pinned by later uses).
+    // With one argument they are typed from it (ADR-0024): `new
+    // Set(arr)` for `arr: Array<T>` is `Set<T>`, `new Map(entries)`
+    // for `entries: Array<(K, V)>` is `Map<K, V>` (a `Set`/`Map`
+    // argument already has the collection type).
+    let global_collection = match self.body.exprs.get(callee.index()).cloned() {
+      Some(Expr::Name(name)) if name == "Map" || name == "Set" => Some(name),
+      _ => None,
+    }
+    // A togi binding called `Map`/`Set` shadows the global (its
+    // inferred type is then not the JS-global `Extern` hole).
+    .filter(|_| {
+      self.resolve(&callee_ty).is_extern()
+        && !matches!(
+          self.resolved_exprs.get(&callee),
+          Some(ResolvedExpr::Constructor(_) | ResolvedExpr::Method(_))
+        )
+    });
+    if let Some(name) = &global_collection
+      && args.len() == 1
+      && let Some(arg_ty) = arg_tys.first()
+    {
+      let resolved = self.resolve(arg_ty);
+      let candidate = match (name.as_str(), resolved.data().clone()) {
+        ("Set", TypeData::Array(elem)) => Some(Type::set((*elem).clone())),
+        ("Set", TypeData::Set(_)) | ("Map", TypeData::Map(_, _)) => Some(resolved.clone()),
+        ("Map", TypeData::Array(elem)) => match (*elem).data().clone() {
+          TypeData::Tuple(mut elems) if elems.len() == 2 => {
+            let value = elems.pop().unwrap_or_else(Type::unknown);
+            let key = elems.pop().unwrap_or_else(Type::unknown);
+            Some(Type::map(key, value))
+          },
+          // JavaScript entries are two-element arrays (`[['a', 1]]`):
+          // the element type is an array, not a tuple, so the key and
+          // value types stay fresh for later uses to pin.
+          TypeData::Array(_) => Some(Type::map(self.fresh(), self.fresh())),
+          _ => None,
+        },
+        _ => None,
+      };
+      if let Some(candidate) = candidate {
+        if let Some(expected_ty) = expected
+          && !self.assignable(expected_ty, &candidate)
+        {
+          self.mismatch(IssueAt::Expr(id), expected_ty, &candidate);
+        }
+        return candidate;
+      }
+    }
     if args.is_empty()
-      && let Some(Expr::Name(name)) = self.body.exprs.get(callee.index()).cloned()
-      && (name == "Map" || name == "Set")
-      // A togi binding called `Map`/`Set` shadows the global (its
-      // inferred type is then not the JS-global `Extern` hole).
-      && self.resolve(&callee_ty).is_extern()
-      && !matches!(
-        self.resolved_exprs.get(&callee),
-        Some(ResolvedExpr::Constructor(_) | ResolvedExpr::Method(_))
-      )
+      && let Some(name) = &global_collection
     {
       let expected_args = expected.and_then(|ty| match self.resolve(ty).data().clone() {
         TypeData::Map(key, value) if name == "Map" => Some(vec![(*key).clone(), (*value).clone()]),
