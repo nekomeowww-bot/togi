@@ -110,13 +110,23 @@ enum InteractionKind {
   /// applies the same control-flow narrowing as the source
   /// (discriminated-union guards, nullable checks) instead of
   /// checking each branch expression detached (`TS18048`).
-  If(ExprId),
+  /// `return_ty` is the enclosing function's declared return type
+  /// when this `if` sits in return position: branch tails are then
+  /// emitted through a typed `const __togi_ret_N: <T> = …` boundary
+  /// so a wrong-typed narrowed branch still reports `TS2322`.
+  If {
+    id: ExprId,
+    return_ty: Option<Type>,
+  },
   /// A statement sequence starting at an early-exit guard
   /// `if (cond) { return … }` followed by the rest of the block:
   /// emitted verbatim so tsrs narrows after the guard.
+  /// `return_ty` is the block tail's declared return type when the
+  /// block sits in return position (see [`InteractionKind::If`]).
   Seq {
     statements: Vec<Statement>,
     tail: Option<ExprId>,
+    return_ty: Option<Type>,
   },
 }
 
@@ -181,6 +191,15 @@ struct Builder<'m> {
   /// locals: uses refer to those bindings, never to a hoisted
   /// `const … = undefined as any` declaration.
   scopes: Vec<FxHashSet<String>>,
+  /// Declared return type of the enclosing togi function for the
+  /// interaction being emitted, when it is a compound `Seq`/`If`:
+  /// explicit `return <extern>` statements inside it are emitted
+  /// through a typed boundary so they are checked against it
+  /// (cleared while emitting a nested closure body).
+  return_ty: Option<Type>,
+  /// Counter for unique `__togi_ret_N` boundary names within one
+  /// shadow block.
+  bound_counter: usize,
 }
 
 type Checkpoint = (usize, usize, usize);

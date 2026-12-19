@@ -36,6 +36,11 @@ impl ModuleChecker<'_> {
       decl_names: FxHashSet::default(),
       depth: 0,
       scopes: Vec::new(),
+      // Explicit `return`s in a compound Seq/If check against the
+      // enclosing function's declared return type (only reachable
+      // through statement emission; closures clear it).
+      return_ty: ctx.types.return_type.clone().filter(is_concrete),
+      bound_counter: 0,
     };
     let ok = match &interaction.kind {
       InteractionKind::Expr(id) => builder.emit_expr(*id),
@@ -64,9 +69,9 @@ impl ModuleChecker<'_> {
         }
         ok
       },
-      InteractionKind::If(id) => {
+      InteractionKind::If { id, return_ty } => {
         let cp = builder.checkpoint();
-        if builder.emit_if_statement(*id) {
+        if builder.emit_if_statement_ret(*id, return_ty.clone().filter(is_concrete)) {
           true
         } else {
           // The condition could not be spelled after all: fall back
@@ -75,9 +80,13 @@ impl ModuleChecker<'_> {
           builder.emit_if_branches_detached(*id)
         }
       },
-      InteractionKind::Seq { statements, tail } => {
+      InteractionKind::Seq {
+        statements,
+        tail,
+        return_ty,
+      } => {
         let cp = builder.checkpoint();
-        if !builder.emit_statements(statements, *tail) {
+        if !builder.emit_statements_ret(statements, *tail, return_ty.clone().filter(is_concrete)) {
           builder.rollback(cp);
           for statement in statements {
             builder.emit_statement_fallback(statement);
@@ -154,7 +163,7 @@ impl Builder<'_> {
       if init_ctx == self.ctx_index {
         let cp = self.checkpoint();
         if self.emit_expr(init) {
-          let prefix_len = format!("const {name} = ").len();
+          let prefix_len = format!("let {name} = ").len();
           let init_text = self.text[cp.0 ..].to_owned();
           let init_spans: Vec<(usize, usize, TextRange)> = self.spans[cp.1 ..]
             .iter()
@@ -166,7 +175,7 @@ impl Builder<'_> {
           self.decls.extend(dep_decls);
           self.decls.push(Decl {
             name: name.to_owned(),
-            line: format!("const {name} = {init_text};"),
+            line: format!("let {name} = {init_text};"),
             spans: init_spans,
           });
           return;
@@ -185,7 +194,7 @@ impl Builder<'_> {
     };
     self.decls.push(Decl {
       name: name.to_owned(),
-      line: format!("const {name}: {ty_text} = undefined as any;"),
+      line: format!("let {name}: {ty_text} = undefined as any;"),
       spans: Vec::new(),
     });
   }
@@ -210,11 +219,13 @@ impl Builder<'_> {
       decl_names: self.decl_names.clone(),
       depth: self.depth,
       scopes: self.scopes.clone(),
+      return_ty: None,
+      bound_counter: self.bound_counter,
     };
     if !sub.emit_expr(init) {
       return false;
     }
-    let prefix_len = format!("const {name} = ").len();
+    let prefix_len = format!("let {name} = ").len();
     let init_spans: Vec<(usize, usize, TextRange)> = sub
       .spans
       .iter()
@@ -228,7 +239,7 @@ impl Builder<'_> {
     }
     self.decls.push(Decl {
       name: name.to_owned(),
-      line: format!("const {name} = {};", sub.text),
+      line: format!("let {name} = {};", sub.text),
       spans: init_spans,
     });
     true
@@ -258,6 +269,46 @@ impl Builder<'_> {
       self.emit_arg(emit_id);
     }
     self.record(start, self.ctx.range(value));
+  }
+
+  /// The concrete enclosing-function return type `value` must be
+  /// boundary-checked against, when `value` is extern-typed (the
+  /// same gate as detached boundary interactions).
+  fn boundary_return_ty(&self, value: ExprId) -> Option<Type> {
+    let ty = self.return_ty.clone()?;
+    if is_concrete(&ty) && self.checker.externish(self.ctx_index, value) {
+      Some(ty)
+    } else {
+      None
+    }
+  }
+
+  /// Emits `const __togi_ret_N: <T> = <value>;\n`, covering the
+  /// declaration with a span mapped to `value` so tsrs's `TS2322`
+  /// (pointed at the declaration name) lands on the value.
+  fn emit_typed_const(&mut self, value: ExprId, ty: &Type) {
+    let index = self.bound_counter;
+    self.bound_counter += 1;
+    let ty_text = self.checker.ts_type(ty, &[], false);
+    let start = self.text.len();
+    let _ = write!(self.text, "const __togi_ret_{index}: {ty_text} = ");
+    self.emit_arg(value);
+    self.record(start, self.ctx.range(value));
+    self.text.push_str(";\n");
+  }
+
+  /// Emits a `return` statement, through a typed boundary const
+  /// when the enclosing function's declared return type applies.
+  fn emit_return_statement(&mut self, value: ExprId) {
+    if let Some(ty) = self.boundary_return_ty(value) {
+      self.emit_typed_const(value, &ty);
+      let index = self.bound_counter - 1;
+      let _ = writeln!(self.text, "return __togi_ret_{index};");
+    } else {
+      self.text.push_str("return ");
+      self.emit_arg(value);
+      self.text.push_str(";\n");
+    }
   }
 
   /// Appends an argument: its translation when possible, else a
@@ -304,7 +355,9 @@ impl Builder<'_> {
   /// branches exactly as in the source. The condition must emit
   /// strictly; branch contents fall back per-statement via
   /// [`Self::emit_arg`] where possible.
-  pub(super) fn emit_if_statement(&mut self, id: ExprId) -> bool {
+  /// With the return-position type applied to branch tails (see
+  /// [`InteractionKind::If`](super::InteractionKind)).
+  pub(super) fn emit_if_statement_ret(&mut self, id: ExprId, ret: Option<Type>) -> bool {
     let Some(Expr::If {
       condition,
       then_branch,
@@ -324,13 +377,13 @@ impl Builder<'_> {
       return false;
     }
     self.text.push_str(") ");
-    if !self.emit_branch(then_branch) {
+    if !self.emit_branch_ret(then_branch, ret.clone()) {
       self.rollback(cp);
       return false;
     }
     if let Some(else_branch) = else_branch {
       self.text.push_str(" else ");
-      if !self.emit_branch(else_branch) {
+      if !self.emit_branch_ret(else_branch, ret) {
         self.rollback(cp);
         return false;
       }
@@ -358,17 +411,32 @@ impl Builder<'_> {
   /// nested `if` stays bare, anything else becomes a one-statement
   /// block (its tail value discarded, as shadow bodies are).
   pub(super) fn emit_branch(&mut self, id: ExprId) -> bool {
+    self.emit_branch_ret(id, None)
+  }
+
+  /// `emit_branch` with the return-position type applied to the
+  /// branch tail.
+  pub(super) fn emit_branch_ret(&mut self, id: ExprId, ret: Option<Type>) -> bool {
     match self.ctx.body.exprs.get(id.index()).cloned() {
       Some(Expr::Block { statements, tail }) => {
         self.text.push_str("{ ");
-        let ok = self.emit_statements(&statements, tail);
+        let ok = self.emit_statements_ret(&statements, tail, ret);
         self.text.push_str(" }");
         ok
       },
-      Some(Expr::If { .. }) => self.emit_if_statement(id),
+      Some(Expr::If { .. }) => self.emit_if_statement_ret(id, ret),
       Some(_) => {
         self.text.push_str("{ ");
-        let ok = self.emit_expr_statement(id);
+        let ok = match ret.filter(is_concrete) {
+          Some(ty)
+            if self.checker.externish(self.ctx_index, id)
+              && !matches!(self.ctx.body.exprs.get(id.index()), Some(Expr::Return(_))) =>
+          {
+            self.emit_typed_const(id, &ty);
+            true
+          },
+          _ => self.emit_expr_statement(id),
+        };
         self.text.push_str(" }");
         ok
       },
@@ -378,7 +446,17 @@ impl Builder<'_> {
 
   /// Emits a statement sequence (plus the block tail as a final
   /// expression statement) inside a fresh scope for `let`s.
-  pub(super) fn emit_statements(&mut self, statements: &[Statement], tail: Option<ExprId>) -> bool {
+  /// `emit_statements` with a return-position tail: the tail is
+  /// emitted through a typed boundary const when it is extern-typed
+  /// and `ret` is concrete (control-flow tails keep their shape and
+  /// inherit `ret` instead). Block-local names leave `decl_names`
+  /// on exit, so sibling branches may redeclare the same `let`.
+  pub(super) fn emit_statements_ret(
+    &mut self,
+    statements: &[Statement],
+    tail: Option<ExprId>,
+    ret: Option<Type>,
+  ) -> bool {
     self.scopes.push(FxHashSet::default());
     let mut ok = true;
     for statement in statements {
@@ -388,9 +466,21 @@ impl Builder<'_> {
       }
     }
     if ok && let Some(tail) = tail {
-      ok = self.emit_expr_statement(tail);
+      let control_flow = matches!(
+        self.ctx.body.exprs.get(tail.index()),
+        Some(Expr::If { .. } | Expr::Block { .. } | Expr::Return(_))
+      );
+      match ret.clone().filter(is_concrete) {
+        Some(ty) if !control_flow && self.checker.externish(self.ctx_index, tail) => {
+          self.emit_typed_const(tail, &ty);
+        },
+        _ => ok = self.emit_expr_statement_ret(tail, ret),
+      }
     }
-    self.scopes.pop();
+    let scope = self.scopes.pop().unwrap_or_default();
+    for name in &scope {
+      self.decl_names.remove(name);
+    }
     ok
   }
 
@@ -446,9 +536,7 @@ impl Builder<'_> {
       },
       Statement::Expr(expr) => self.emit_expr_statement(*expr),
       Statement::Return(Some(expr)) => {
-        self.text.push_str("return ");
-        self.emit_arg(*expr);
-        self.text.push_str(";\n");
+        self.emit_return_statement(*expr);
         true
       },
       Statement::Return(None) => {
@@ -523,10 +611,29 @@ impl Builder<'_> {
     if let Some(scope) = self.scopes.last_mut() {
       scope.insert(name.clone());
     }
-    self.text.push_str("const ");
+    // Typed boundary for `let name: T = <extern init>`: annotate
+    // with the binding's concrete type so tsrs checks the binding
+    // (`let`, not `const`, so `let mut` assignments stay legal).
+    let annotation = self
+      .ctx
+      .types
+      .bindings
+      .iter()
+      .find(|binding| binding.pattern == pattern)
+      .filter(|binding| is_concrete(&binding.ty) && self.checker.externish(self.ctx_index, init))
+      .map(|binding| self.checker.ts_type(&binding.ty.clone(), &[], false));
+    let start = self.text.len();
+    self.text.push_str("let ");
     self.text.push_str(&name);
+    if let Some(annotation) = &annotation {
+      self.text.push_str(": ");
+      self.text.push_str(annotation);
+    }
     self.text.push_str(" = ");
     self.emit_arg(init);
+    if annotation.is_some() {
+      self.record(start, self.ctx.range(init));
+    }
     self.text.push_str(";\n");
     true
   }
@@ -563,18 +670,22 @@ impl Builder<'_> {
   /// their shape, everything else is an argument-style emission
   /// (typed placeholder on failure) discarded with `;`.
   pub(super) fn emit_expr_statement(&mut self, id: ExprId) -> bool {
+    self.emit_expr_statement_ret(id, None)
+  }
+
+  /// `emit_expr_statement` with a return-position type inherited
+  /// by nested `if`/block tails.
+  pub(super) fn emit_expr_statement_ret(&mut self, id: ExprId, ret: Option<Type>) -> bool {
     match self.ctx.body.exprs.get(id.index()).cloned() {
-      Some(Expr::If { .. }) => self.emit_if_statement(id),
+      Some(Expr::If { .. }) => self.emit_if_statement_ret(id, ret),
       Some(Expr::Block { statements, tail }) => {
         self.text.push_str("{ ");
-        let ok = self.emit_statements(&statements, tail);
+        let ok = self.emit_statements_ret(&statements, tail, ret);
         self.text.push_str(" }\n");
         ok
       },
       Some(Expr::Return(Some(inner))) => {
-        self.text.push_str("return ");
-        self.emit_arg(inner);
-        self.text.push_str(";\n");
+        self.emit_return_statement(inner);
         true
       },
       Some(Expr::Return(None)) => {

@@ -278,6 +278,16 @@ fn jsx_render_prop_children_contextually_typed() {
 /// cell, so guard narrowing (`if !parsed.success`, `if cur`) is
 /// exercised end to end.
 fn check_external(source: &str) -> Vec<togi_db::Diagnostic> {
+  check_external_titled(source, "string")
+}
+
+/// Like [`check_external`], but `data.title` is a `number`, so a
+/// `String`-typed return/binding over it mismatches.
+fn check_external_numeric_title(source: &str) -> Vec<togi_db::Diagnostic> {
+  check_external_titled(source, "number")
+}
+
+fn check_external_titled(source: &str, title_ty: &str) -> Vec<togi_db::Diagnostic> {
   static COUNTER: AtomicU32 = AtomicU32::new(0);
   let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
   let root = std::env::temp_dir().join(format!(
@@ -288,8 +298,10 @@ fn check_external(source: &str) -> Vec<togi_db::Diagnostic> {
   std::fs::create_dir_all(&root).expect("create temp project root");
   std::fs::write(
     root.join("external.d.ts"),
-    "export declare const schema: { safeParse(raw: unknown): { success: true; data: { title: string } } | { success: false; error: string } };\n\
-     export declare const ref: { current: { rotation: { y: number } } | null };\n",
+    format!(
+      "export declare const schema: {{ safeParse(raw: unknown): {{ success: true; data: {{ title: {title_ty} }} }} | {{ success: false; error: string }} }};\n\
+       export declare const ref: {{ current: {{ rotation: {{ y: number }} }} | null }};\n"
+    ),
   )
   .expect("write external types");
   let db = Database::default();
@@ -359,6 +371,138 @@ fn discriminated_union_early_return_guard_narrows() {
   assert!(
     diagnostics.is_empty(),
     "early-return guard must narrow, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn guarded_sequence_wrong_typed_tail_reports_ts2322() {
+  // Finding #7: `data.title` is a `number` here, so the narrowed
+  // tail of a `String` function must be boundary-checked inside
+  // the guard sequence instead of silently passing.
+  let source = "import { schema } from './external.js'\n\
+                export fn title() -> String {\n\
+                \x20 let parsed = schema.safeParse('raw')\n\
+                \x20 if !parsed.success { return 'err' }\n\
+                \x20 parsed.data.title\n\
+                }\n";
+  let diagnostics = check_external_numeric_title(source);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  let diagnostic = &diagnostics[0];
+  assert_eq!(diagnostic.code(), EXTERN_TYPE_ERROR_CODE);
+  assert!(
+    diagnostic.message().contains("TS2322"),
+    "expected TS2322, got {}",
+    diagnostic.message()
+  );
+  assert_eq!(
+    u32::from(diagnostic.range().expect("range").start()),
+    offset_of(source, "parsed.data.title"),
+    "diagnostic must point at the tail: {diagnostic:?}"
+  );
+
+  // The same mismatch as an `if`/`else` tail reports once.
+  let source = "import { schema } from './external.js'\n\
+                export fn title() -> String {\n\
+                \x20 let parsed = schema.safeParse('raw')\n\
+                \x20 if !parsed.success { 'err' } else { parsed.data.title }\n\
+                }\n";
+  let diagnostics = check_external_numeric_title(source);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert!(
+    diagnostics[0].message().contains("TS2322"),
+    "expected TS2322, got {}",
+    diagnostics[0].message()
+  );
+  assert_eq!(
+    u32::from(diagnostics[0].range().expect("range").start()),
+    offset_of(source, "parsed.data.title"),
+    "diagnostic must point at the branch tail: {diagnostics:?}"
+  );
+
+  // An explicit `return` of the wrong-typed value inside the
+  // compound `if` is boundary-checked too.
+  let source = "import { schema } from './external.js'\n\
+                export fn title() -> String {\n\
+                \x20 let parsed = schema.safeParse('raw')\n\
+                \x20 if parsed.success { return parsed.data.title }\n\
+                \x20 'err'\n\
+                }\n";
+  let diagnostics = check_external_numeric_title(source);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert!(
+    diagnostics[0].message().contains("TS2322"),
+    "expected TS2322, got {}",
+    diagnostics[0].message()
+  );
+  assert_eq!(
+    u32::from(diagnostics[0].range().expect("range").start()),
+    offset_of(source, "parsed.data.title"),
+    "diagnostic must point at the returned value: {diagnostics:?}"
+  );
+
+  // A `let label: String = …` binding inside the guarded sequence
+  // is boundary-checked against its annotation.
+  let source = "import { schema } from './external.js'\n\
+                export fn title() -> String {\n\
+                \x20 let parsed = schema.safeParse('raw')\n\
+                \x20 if !parsed.success { return 'err' }\n\
+                \x20 let label: String = parsed.data.title\n\
+                \x20 label\n\
+                }\n";
+  let diagnostics = check_external_numeric_title(source);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert!(
+    diagnostics[0].message().contains("TS2322"),
+    "expected TS2322, got {}",
+    diagnostics[0].message()
+  );
+  assert_eq!(
+    u32::from(diagnostics[0].range().expect("range").start()),
+    offset_of(source, "parsed.data.title"),
+    "diagnostic must point at the initializer: {diagnostics:?}"
+  );
+}
+
+#[test]
+fn sibling_branches_same_let_name_pass() {
+  // Finding #8: both branches declare `x`; each block scope must
+  // emit its own `let x` (no dropped declaration / TS2304).
+  let diagnostics = check_external(
+    "import { schema } from './external.js'\n\
+     fn pick() {\n\
+     \x20 let parsed = schema.safeParse('raw')\n\
+     \x20 if parsed.success {\n\
+     \x20\x20 let x = parsed.data.title\n\
+     \x20\x20 x\n\
+     \x20 } else {\n\
+     \x20\x20 let x = parsed.error.length\n\
+     \x20\x20 x\n\
+     \x20 }\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "sibling `let x` branches must pass, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn guarded_sequence_mut_assignment_passes() {
+  // Finding #8: a `let mut` assigned after the guard is emitted
+  // with `let`, not `const` (no false TS2588).
+  let diagnostics = check_external(
+    "import { schema } from './external.js'\n\
+     export fn total() -> Int {\n\
+     \x20 let parsed = schema.safeParse('raw')\n\
+     \x20 if !parsed.success { return 0 }\n\
+     \x20 let mut total = 0\n\
+     \x20 total = parsed.data.title.length\n\
+     \x20 total\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "guarded `let mut` assignment must pass, got {diagnostics:?}"
   );
 }
 

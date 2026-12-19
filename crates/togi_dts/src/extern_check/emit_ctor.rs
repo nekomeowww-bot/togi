@@ -140,6 +140,10 @@ impl Builder<'_> {
     }
     let is_async = expr_contains_await(self.ctx, body, 0);
     let scope: FxHashSet<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    // A closure body returns from the closure, not the enclosing
+    // function: its `return`s must not be checked against the
+    // outer declared return type.
+    let outer_return_ty = self.return_ty.take();
     self.scopes.push(scope);
     if is_async {
       self.text.push_str("async ");
@@ -158,6 +162,7 @@ impl Builder<'_> {
       None => false,
     };
     self.scopes.pop();
+    self.return_ty = outer_return_ty;
     if !ok {
       self.rollback(cp);
     }
@@ -189,7 +194,7 @@ impl Builder<'_> {
               break;
             },
           };
-          self.text.push_str("const ");
+          self.text.push_str("let ");
           self.text.push_str(&name);
           self.text.push_str(" = ");
           self.emit_arg(*init);

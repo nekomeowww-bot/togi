@@ -18,6 +18,23 @@ impl ModuleChecker<'_> {
     found: &mut Vec<Interaction>,
     depth: usize,
   ) {
+    self.walk_expr_ret(index, id, covered, found, depth, None);
+  }
+
+  /// Like [`Self::walk_expr`], carrying the declared return type of
+  /// the enclosing function when `id` sits in return position (the
+  /// body tail, an explicit `return` value, or a branch/block tail
+  /// inheriting one): a compound `Seq`/`If` built here stores it so
+  /// emission can boundary-check its tail against it.
+  pub(super) fn walk_expr_ret(
+    &mut self,
+    index: usize,
+    id: ExprId,
+    covered: bool,
+    found: &mut Vec<Interaction>,
+    depth: usize,
+    ret: Option<togi_types::Type>,
+  ) {
     if depth > 256 {
       return;
     }
@@ -42,11 +59,9 @@ impl ModuleChecker<'_> {
         self.walk_expr(index, object, spine_covered, found, depth + 1);
         self.walk_expr(index, at, false, found, depth + 1);
       },
-      Expr::Await(inner)
-      | Expr::Try(inner)
-      | Expr::Propagate(inner)
-      | Expr::Spread(inner)
-      | Expr::Unsafe(inner) => self.walk_expr(index, inner, covered, found, depth + 1),
+      Expr::Await(inner) | Expr::Try(inner) | Expr::Propagate(inner) | Expr::Unsafe(inner) =>
+        self.walk_expr_ret(index, inner, covered, found, depth + 1, ret),
+      Expr::Spread(inner) => self.walk_expr(index, inner, covered, found, depth + 1),
       Expr::Binary { left, right, .. } => {
         self.walk_expr(index, left, false, found, depth + 1);
         self.walk_expr(index, right, false, found, depth + 1);
@@ -76,13 +91,13 @@ impl ModuleChecker<'_> {
         if !covered && self.should_compound_if(index, condition, then_branch, else_branch) {
           found.push(Interaction {
             ctx: index,
-            kind: InteractionKind::If(id),
+            kind: InteractionKind::If { id, return_ty: ret },
           });
         } else {
           self.walk_condition(index, condition, found);
-          self.walk_expr(index, then_branch, false, found, depth + 1);
+          self.walk_expr_ret(index, then_branch, false, found, depth + 1, ret.clone());
           if let Some(else_branch) = else_branch {
-            self.walk_expr(index, else_branch, false, found, depth + 1);
+            self.walk_expr_ret(index, else_branch, false, found, depth + 1, ret);
           }
         }
       },
@@ -94,7 +109,8 @@ impl ModuleChecker<'_> {
         self.walk_expr(index, start, false, found, depth + 1);
         self.walk_expr(index, end, false, found, depth + 1);
       },
-      Expr::Match { subject, arms } => self.walk_match_arm(index, subject, &arms, found, depth),
+      Expr::Match { subject, arms } =>
+        self.walk_match_arm(index, subject, &arms, found, depth, ret.as_ref()),
       Expr::Closure { body, .. } => {
         self.closure_depth += 1;
         // Propagate `covered`: a closure already emitted inside an
@@ -105,13 +121,11 @@ impl ModuleChecker<'_> {
       Expr::Handle { expr, clauses } => self.walk_handle(index, expr, &clauses, found, depth),
       Expr::Jsx { .. } => self.walk_jsx(index, id, spine_covered, found, depth),
       Expr::Block { statements, tail } => {
-        self.walk_block(index, &statements, tail, found, depth + 1);
+        self.walk_block(index, &statements, tail, found, depth + 1, ret);
       },
       Expr::Return(Some(inner)) => {
-        if self.closure_depth == 0 {
-          self.return_boundary(index, inner, found);
-        }
-        self.walk_expr(index, inner, false, found, depth + 1);
+        let inner_ret = self.return_position_ty(index, inner, found);
+        self.walk_expr_ret(index, inner, false, found, depth + 1, inner_ret);
       },
       Expr::Name(_)
       | Expr::Path(_)
@@ -125,6 +139,23 @@ impl ModuleChecker<'_> {
     }
   }
 
+  /// The return-position type for an explicit `return` value at
+  /// closure depth zero (recording its detached boundary), else
+  /// `None` inside closures.
+  fn return_position_ty(
+    &self,
+    index: usize,
+    expr: ExprId,
+    found: &mut Vec<Interaction>,
+  ) -> Option<togi_types::Type> {
+    (self.closure_depth == 0)
+      .then(|| {
+        self.return_boundary(index, expr, found);
+        self.contexts[index].types.return_type.clone()
+      })
+      .flatten()
+  }
+
   pub(super) fn walk_block(
     &mut self,
     index: usize,
@@ -132,14 +163,20 @@ impl ModuleChecker<'_> {
     tail: Option<ExprId>,
     found: &mut Vec<Interaction>,
     depth: usize,
+    ret: Option<togi_types::Type>,
   ) {
     for (position, statement) in statements.iter().enumerate() {
       // Early-exit guard `if (cond) { return … }` followed by uses
       // of the narrowed value: emit the rest of this block as one
       // sequence so tsrs narrows after the guard.
-      if let Some(interaction) =
-        self.guard_sequence(index, statement, &statements[position ..], tail, depth)
-      {
+      if let Some(interaction) = self.guard_sequence(
+        index,
+        statement,
+        &statements[position ..],
+        tail,
+        depth,
+        ret.clone(),
+      ) {
         found.push(interaction);
         return;
       }
@@ -175,10 +212,8 @@ impl ModuleChecker<'_> {
           self.walk_expr(index, *expr, false, found, depth);
         },
         Statement::Return(Some(expr)) => {
-          if self.closure_depth == 0 {
-            self.return_boundary(index, *expr, found);
-          }
-          self.walk_expr(index, *expr, false, found, depth);
+          let inner_ret = self.return_position_ty(index, *expr, found);
+          self.walk_expr_ret(index, *expr, false, found, depth, inner_ret);
         },
         Statement::Return(None)
         | Statement::Break
@@ -204,7 +239,7 @@ impl ModuleChecker<'_> {
       }
     }
     if let Some(tail) = tail {
-      self.walk_expr(index, tail, false, found, depth);
+      self.walk_expr_ret(index, tail, false, found, depth, ret);
     }
   }
 
@@ -215,13 +250,14 @@ impl ModuleChecker<'_> {
     arms: &[togi_hir::MatchArm],
     found: &mut Vec<Interaction>,
     depth: usize,
+    ret: Option<&togi_types::Type>,
   ) {
     self.walk_expr(index, subject, false, found, depth + 1);
     for arm in arms {
       if let Some(guard) = arm.guard {
         self.walk_expr(index, guard, false, found, depth + 1);
       }
-      self.walk_expr(index, arm.body, false, found, depth + 1);
+      self.walk_expr_ret(index, arm.body, false, found, depth + 1, ret.cloned());
     }
   }
 
@@ -353,6 +389,7 @@ impl ModuleChecker<'_> {
     rest: &[Statement],
     tail: Option<ExprId>,
     depth: usize,
+    tail_ret: Option<togi_types::Type>,
   ) -> Option<Interaction> {
     let Statement::Expr(if_id) = statement else {
       return None;
@@ -372,7 +409,14 @@ impl ModuleChecker<'_> {
       return None;
     }
     let mut probe: Vec<Interaction> = Vec::new();
-    self.walk_block(index, &rest[1 ..], tail, &mut probe, depth);
+    self.walk_block(
+      index,
+      &rest[1 ..],
+      tail,
+      &mut probe,
+      depth,
+      tail_ret.clone(),
+    );
     if probe.is_empty() {
       return None;
     }
@@ -381,6 +425,7 @@ impl ModuleChecker<'_> {
       kind: InteractionKind::Seq {
         statements: rest.to_vec(),
         tail,
+        return_ty: tail_ret,
       },
     })
   }
@@ -426,6 +471,8 @@ impl ModuleChecker<'_> {
       decl_names: FxHashSet::default(),
       depth: 0,
       scopes: Vec::new(),
+      return_ty: None,
+      bound_counter: 0,
     };
     builder.emit_expr(id)
   }

@@ -15,13 +15,19 @@ impl ModuleChecker<'_> {
   pub(super) fn collect_in_context(&mut self, index: usize, found: &mut Vec<Interaction>) {
     let statements: Vec<Statement> = self.contexts[index].body.statements.clone();
     let tail = self.contexts[index].body.tail;
+    let body_ret = self.contexts[index].types.return_type.clone();
     let mut seq_emitted = false;
     for (position, statement) in statements.iter().enumerate() {
       // Early-exit guard at body level: emit the rest of the body
       // as one sequence so shadow tsrs narrows after the guard.
-      if let Some(interaction) =
-        self.guard_sequence(index, statement, &statements[position ..], tail, 0)
-      {
+      if let Some(interaction) = self.guard_sequence(
+        index,
+        statement,
+        &statements[position ..],
+        tail,
+        0,
+        body_ret.clone(),
+      ) {
         found.push(interaction);
         seq_emitted = true;
         break;
@@ -59,7 +65,7 @@ impl ModuleChecker<'_> {
         },
         Statement::Return(Some(expr)) => {
           self.return_boundary(index, *expr, found);
-          self.walk_expr(index, *expr, false, found, 0);
+          self.walk_expr_ret(index, *expr, false, found, 0, body_ret.clone());
         },
         Statement::Return(None)
         | Statement::Break
@@ -86,7 +92,7 @@ impl ModuleChecker<'_> {
     }
     if !seq_emitted && let Some(tail) = tail {
       self.return_boundary(index, tail, found);
-      self.walk_expr(index, tail, false, found, 0);
+      self.walk_expr_ret(index, tail, false, found, 0, body_ret);
     }
   }
 
