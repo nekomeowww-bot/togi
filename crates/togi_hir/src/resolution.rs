@@ -2254,6 +2254,20 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
     let range = map.param_ranges.get(index).copied();
     resolver.bind_with_range(&param.name, param.mutable, range);
   }
+  // Contracts (ADR-0029) resolve in the parameter scope; `ensures`
+  // clauses additionally see `result` (the return value), which
+  // shadows a parameter of the same name in that scope only.
+  for clause in &body.requires {
+    resolver.expr(clause.expr);
+  }
+  if !body.ensures.is_empty() {
+    resolver.push_scope();
+    resolver.bind_with_range("result", false, None);
+    for clause in &body.ensures {
+      resolver.expr(clause.expr);
+    }
+    resolver.pop_scope();
+  }
   resolver.hoist_local_fns(&body.statements);
   for statement in &body.statements {
     resolver.statement(statement);

@@ -741,6 +741,14 @@ pub struct Body {
   /// The owning `fn`'s declared effect row (`with …`), if written; its
   /// type arguments index this body's type arena.
   pub effects: Option<Vec<EffectTermHir>>,
+  /// `#[requires(...)]` clauses, in source order (ADR-0029). Their
+  /// expressions live in this body's arena and resolve in the parameter
+  /// scope.
+  pub requires: Vec<ContractClause>,
+  /// `#[ensures(...)]` clauses, in source order (ADR-0029). Their
+  /// expressions live in this body's arena and resolve in the parameter
+  /// scope plus a `result` binding for the return value.
+  pub ensures: Vec<ContractClause>,
   /// Statements before the tail, in order.
   pub statements: Vec<Statement>,
   /// The body's result expression, if any.
@@ -762,6 +770,8 @@ impl Body {
       generic_params: Vec::new(),
       return_type: None,
       effects: None,
+      requires: Vec::new(),
+      ensures: Vec::new(),
       statements: Vec::new(),
       tail: None,
       exprs: Vec::new(),
@@ -829,6 +839,25 @@ pub struct BodySourceMap {
   /// Closure parameter name ranges, parallel to [`Body::exprs`] (empty for
   /// every non-closure expression, parallel to that closure's parameters).
   pub closure_param_ranges: Vec<Vec<TextRange>>,
+  /// `#[requires(...)]` clause ranges, parallel to [`Body::requires`].
+  pub requires_ranges: Vec<TextRange>,
+  /// `#[ensures(...)]` clause ranges, parallel to [`Body::ensures`].
+  pub ensures_ranges: Vec<TextRange>,
+}
+
+/// One `#[requires(...)]` / `#[ensures(...)]` clause (ADR-0029).
+///
+/// An optional `name:` label and the clause expression, lowered into
+/// the owning function's [`Body`] arena so it participates in name
+/// resolution and source mapping like any other expression. The clause
+/// range lives in [`BodySourceMap`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ContractClause {
+  /// The clause label (`#[requires(valid: …)]` -> `Some("valid")`);
+  /// `None` for an unnamed clause.
+  pub name: Option<String>,
+  /// The clause expression.
+  pub expr: ExprId,
 }
 
 impl BodySourceMap {

@@ -271,6 +271,8 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     jsxs_used: false,
     fragment_used: false,
     normalize_option_return: false,
+    ensures: Vec::new(),
+    contract_fn_name: String::new(),
     test_mode,
     eq_shapes: BTreeMap::new(),
   };
@@ -2696,6 +2698,13 @@ struct Emitter<'a> {
   /// `null` arriving from JavaScript never escapes past the
   /// `.d.ts`'s `T | undefined` promise. Cleared inside closures.
   normalize_option_return: bool,
+  /// The `#[ensures(...)]` clauses of the function currently being
+  /// lowered (ADR-0029), checked at every return; empty outside a
+  /// contracted function and inside nested closures/local `fn`s.
+  ensures: Vec<togi_hir::ContractClause>,
+  /// The name used in contract-violation messages for the function
+  /// currently being lowered (ADR-0029).
+  contract_fn_name: String,
   /// The self-tail-call plan of the function currently being lowered
   /// (see the module docs), if it qualifies for the `_tco` loop:
   /// tail-position self-calls then assign arguments to these
@@ -3907,7 +3916,11 @@ impl<'a> Emitter<'a> {
     } else {
       item.js_name()
     };
-    let tco_ctx = if body_contains_await(body) {
+    // A contracted function never takes the tail-call loop: its
+    // requires must run once at entry and its ensures at every real
+    // return, neither of which the loop preserves (ADR-0029).
+    let has_contracts = !body.requires.is_empty() || !body.ensures.is_empty();
+    let tco_ctx = if body_contains_await(body) || has_contracts {
       None
     } else {
       let param_js: Vec<String> = body
@@ -3924,7 +3937,10 @@ impl<'a> Emitter<'a> {
     };
     let saved_tco = self.tco.clone();
     self.tco.clone_from(&tco_ctx);
+    let saved_ensures = std::mem::replace(&mut self.ensures, body.ensures.clone());
+    let saved_fn_name = std::mem::replace(&mut self.contract_fn_name, item.name.clone());
     let mut statements = Vec::new();
+    self.emit_requires(body, map, &mut statements);
     self.emit_body_contents(
       body,
       map,
@@ -3935,6 +3951,8 @@ impl<'a> Emitter<'a> {
     );
     self.evidence = saved_evidence;
     self.tco = saved_tco;
+    self.ensures = saved_ensures;
+    self.contract_fn_name = saved_fn_name;
     self.pop_scope();
     let statements = if tco_ctx.is_some() {
       vec![self.wrap_tco_loop(span, statements)]
@@ -4866,7 +4884,7 @@ impl<'a> Emitter<'a> {
           },
           _ => {
             let value = self.lower_expr(body, map, id, sink);
-            sink.push(self.make_return_statement(span, Some(value)));
+            self.emit_return_into(span, Some(value), body, map, sink);
           },
         }
       },
@@ -5066,7 +5084,7 @@ impl<'a> Emitter<'a> {
           self.emit_value_to(*value, ValueTarget::Return, body, map, sink);
         } else {
           let argument = value.map(|value| self.lower_expr(body, map, value, sink));
-          sink.push(self.make_return_statement(SPAN, argument));
+          self.emit_return_into(SPAN, argument, body, map, sink);
         }
       },
       HirStatement::Break => {
@@ -7113,9 +7131,11 @@ impl<'a> Emitter<'a> {
       .get(&id.0)
       .copied()
       .unwrap_or(togi_types::PropagateKind::Dynamic);
-    let return_none = Statement::new_return_statement(span, None, &self.builder);
     match kind {
       togi_types::PropagateKind::Option => {
+        let mut block = Vec::new();
+        self.emit_return_into(span, None, body, map, &mut block);
+        let return_none_block = self.block_statement(span, block);
         let is_null = Expression::new_binary_expression(
           span,
           self.ident_expr(span, &temp),
@@ -7126,7 +7146,7 @@ impl<'a> Emitter<'a> {
         sink.push(Statement::new_if_statement(
           span,
           is_null,
-          self.block_statement(span, vec![return_none]),
+          return_none_block,
           None,
           &self.builder,
         ));
@@ -7146,14 +7166,18 @@ impl<'a> Emitter<'a> {
           Expression::new_boolean_literal(span, false, &self.builder),
           &self.builder,
         );
+        let mut block = Vec::new();
+        self.emit_return_into(
+          span,
+          Some(self.ident_expr(span, &temp)),
+          body,
+          map,
+          &mut block,
+        );
         sink.push(Statement::new_if_statement(
           span,
           is_err,
-          self.block_statement(span, vec![Statement::new_return_statement(
-            span,
-            Some(self.ident_expr(span, &temp)),
-            &self.builder,
-          )]),
+          self.block_statement(span, block),
           None,
           &self.builder,
         ));
@@ -7161,7 +7185,7 @@ impl<'a> Emitter<'a> {
         sink.push(self.assign_to(span, target, value));
       },
       togi_types::PropagateKind::Dynamic => {
-        self.lower_propagate_dynamic(span, &temp, target, sink);
+        self.lower_propagate_dynamic(span, &temp, target, body, map, sink);
       },
     }
   }
@@ -7171,13 +7195,16 @@ impl<'a> Emitter<'a> {
   /// boolean `ok` unwraps as a `Result`, returning the `Err`
   /// object itself on failure; anything else passes through.
   fn lower_propagate_dynamic(
-    &self,
+    &mut self,
     span: Span,
     temp: &str,
     target: &str,
+    body: &Body,
+    map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) {
-    let return_none = Statement::new_return_statement(span, None, &self.builder);
+    let mut none_block = Vec::new();
+    self.emit_return_into(span, None, body, map, &mut none_block);
     let is_null = Expression::new_binary_expression(
       span,
       self.ident_expr(span, temp),
@@ -7188,19 +7215,23 @@ impl<'a> Emitter<'a> {
     sink.push(Statement::new_if_statement(
       span,
       is_null,
-      self.block_statement(span, vec![return_none]),
+      self.block_statement(span, none_block),
       None,
       &self.builder,
     ));
     let is_err = self.result_test(span, temp, Some(false));
+    let mut err_block = Vec::new();
+    self.emit_return_into(
+      span,
+      Some(self.ident_expr(span, temp)),
+      body,
+      map,
+      &mut err_block,
+    );
     sink.push(Statement::new_if_statement(
       span,
       is_err,
-      self.block_statement(span, vec![Statement::new_return_statement(
-        span,
-        Some(self.ident_expr(span, temp)),
-        &self.builder,
-      )]),
+      self.block_statement(span, err_block),
       None,
       &self.builder,
     ));
@@ -9091,6 +9122,7 @@ impl<'a> Emitter<'a> {
     };
     let saved_tco = self.tco.clone();
     self.tco.clone_from(&tco_ctx);
+    let saved_ensures = std::mem::take(&mut self.ensures);
     let mut inner = Vec::new();
     if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
@@ -9103,6 +9135,7 @@ impl<'a> Emitter<'a> {
     }
     self.evidence = saved_evidence;
     self.tco = saved_tco;
+    self.ensures = saved_ensures;
     self.pop_scope();
     let inner = if tco_ctx.is_some() {
       vec![self.wrap_tco_loop(span, inner)]
@@ -9164,6 +9197,9 @@ impl<'a> Emitter<'a> {
     // The enclosing function's `?? undefined` return normalisation
     // (ADR-0015) never applies to a closure's own returns.
     let saved_normalize = std::mem::replace(&mut self.normalize_option_return, false);
+    // A closure's own returns are not the enclosing function's
+    // returns, so its `#[ensures(...)]` checks do not apply inside.
+    let saved_ensures = std::mem::take(&mut self.ensures);
     let mut inner = Vec::new();
     let arrow_body = if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
@@ -9205,6 +9241,7 @@ impl<'a> Emitter<'a> {
     self.evidence = saved_evidence;
     self.tco = saved_tco;
     self.normalize_option_return = saved_normalize;
+    self.ensures = saved_ensures;
     self.pop_scope();
     Expression::new_arrow_function_expression(
       span,
@@ -9408,7 +9445,7 @@ impl<'a> Emitter<'a> {
           sink.push(self.assign_to(span, &name, applied));
         },
         ValueTarget::Return => {
-          sink.push(self.make_return_statement(span, Some(applied)));
+          self.emit_return_into(span, Some(applied), body, map, sink);
         },
         ValueTarget::Discard => {
           sink.push(self.expr_statement(span, applied));
@@ -9845,20 +9882,120 @@ impl<'a> Emitter<'a> {
   /// applying the ADR-0015 `?? undefined` normalisation when that
   /// function is exported and returns a top-level `Option<T>`.
   fn make_return_statement(&self, span: Span, argument: Option<Expression<'a>>) -> Statement<'a> {
-    let argument = argument.map(|value| {
-      if self.normalize_option_return {
-        Expression::new_logical_expression(
-          span,
-          value,
-          LogicalOperator::Coalesce,
-          self.undefined_expr(span),
-          &self.builder,
-        )
-      } else {
-        value
-      }
-    });
+    let argument = argument.map(|value| self.normalized_return_expr(span, value));
     Statement::new_return_statement(span, argument, &self.builder)
+  }
+
+  /// `value ?? undefined` when the ADR-0015 normalisation applies to
+  /// the function currently being lowered, else `value` unchanged.
+  fn normalized_return_expr(&self, span: Span, value: Expression<'a>) -> Expression<'a> {
+    if self.normalize_option_return {
+      Expression::new_logical_expression(
+        span,
+        value,
+        LogicalOperator::Coalesce,
+        self.undefined_expr(span),
+        &self.builder,
+      )
+    } else {
+      value
+    }
+  }
+
+  /// `if (!(test)) { throw new Error("contract violation: …"); }`
+  /// for one contract clause (ADR-0029).
+  #[allow(
+    clippy::format_push_string,
+    reason = "assembling one contract-violation message"
+  )]
+  fn contract_check(
+    &self,
+    span: Span,
+    test: Expression<'a>,
+    kind: &str,
+    clause_name: Option<&str>,
+  ) -> Statement<'a> {
+    let mut message = format!("contract violation: {kind} in {}", self.contract_fn_name);
+    if let Some(name) = clause_name {
+      message.push_str(&format!(" ({name})"));
+    }
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    arguments.push(Argument::from(Expression::new_string_literal(
+      span,
+      self.alloc(&message),
+      None,
+      &self.builder,
+    )));
+    let error = Expression::new_new_expression(
+      span,
+      self.ident_expr(span, "Error"),
+      None,
+      arguments,
+      &self.builder,
+    );
+    let throw = Statement::new_throw_statement(span, error, &self.builder);
+    let negated =
+      Expression::new_unary_expression(span, UnaryOperator::LogicalNot, test, &self.builder);
+    Statement::new_if_statement(
+      span,
+      negated,
+      self.block_statement(span, vec![throw]),
+      None,
+      &self.builder,
+    )
+  }
+
+  /// Emits a return of `argument` into `sink` (ADR-0029): with no
+  /// `#[ensures(...)]` clauses this is exactly
+  /// [`Self::make_return_statement`]; otherwise the (ADR-0015
+  /// normalised) value is bound to a fresh temporary, each ensures
+  /// clause is checked in source order with `result` bound to that
+  /// temporary, and the temporary is returned.
+  fn emit_return_into(
+    &mut self,
+    span: Span,
+    argument: Option<Expression<'a>>,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    if self.ensures.is_empty() {
+      sink.push(self.make_return_statement(span, argument));
+      return;
+    }
+    let value = argument.map_or_else(
+      || self.undefined_expr(span),
+      |value| self.normalized_return_expr(span, value),
+    );
+    let temp = self.fresh_temp();
+    sink.push(self.variable_statement(span, VariableDeclarationKind::Const, &temp, Some(value)));
+    let ensures = self.ensures.clone();
+    self.push_inline_scope();
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.map.insert("result".to_owned(), temp.clone());
+      scope.js_names.insert(temp.clone());
+    }
+    for clause in &ensures {
+      let clause_span = span_of(map.expr_range(clause.expr));
+      let test = self.lower_expr(body, map, clause.expr, sink);
+      sink.push(self.contract_check(clause_span, test, "ensures", clause.name.as_deref()));
+    }
+    self.pop_scope();
+    sink.push(Statement::new_return_statement(
+      span,
+      Some(self.ident_expr(span, &temp)),
+      &self.builder,
+    ));
+  }
+
+  /// Emits the `#[requires(...)]` checks (ADR-0029) at a function's
+  /// entry, in source order, into `sink`.
+  fn emit_requires(&mut self, body: &Body, map: &BodySourceMap, sink: &mut Vec<Statement<'a>>) {
+    for clause in body.requires.clone() {
+      let span = span_of(map.expr_range(clause.expr));
+      let test = self.lower_expr(body, map, clause.expr, sink);
+      sink.push(self.contract_check(span, test, "requires", clause.name.as_deref()));
+    }
   }
 
   /// `base.name` as a static member expression.
@@ -12279,7 +12416,7 @@ impl<'a> Emitter<'a> {
     match body.expr(id).clone() {
       Expr::Return(value) => {
         let argument = value.map(|value| self.lower_expr(body, map, value, sink));
-        sink.push(self.make_return_statement(span, argument));
+        self.emit_return_into(span, argument, body, map, sink);
         self.undefined_expr(span)
       },
       Expr::Break => {

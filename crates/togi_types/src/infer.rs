@@ -76,6 +76,7 @@ use togi_hir::{
   IfCondition,
   Item,
   ItemId,
+  JsxAttribute,
   MethodTarget,
   ModuleItemTree,
   OperationTarget,
@@ -906,6 +907,159 @@ fn walk_statements(
       Statement::Break | Statement::Continue | Statement::Unsupported { .. } => {},
     }
   }
+}
+
+/// Whether a contract expression uses a form that is never pure
+/// (ADR-0029): `.await`, `?`, `.try`, `handle`, or a function/loop
+/// exit. Closure bodies are not descended into (creating a closure
+/// performs nothing); effects a clause actually performs are caught
+/// separately by the checker's effect-frame delta.
+#[allow(
+  clippy::too_many_lines,
+  reason = "one arm per expression kind in the purity walk"
+)]
+fn contract_impure_form(body: &Body, root: ExprId) -> bool {
+  let mut stack = vec![root];
+  let mut steps = 0_usize;
+  while let Some(id) = stack.pop() {
+    steps += 1;
+    if steps > 10_000 {
+      return true;
+    }
+    let Some(expr) = body.exprs.get(id.index()) else {
+      continue;
+    };
+    match expr {
+      Expr::Await(_)
+      | Expr::Propagate(_)
+      | Expr::Try(_)
+      | Expr::Handle { .. }
+      | Expr::Return(_)
+      | Expr::Break
+      | Expr::Continue => return true,
+      Expr::Binary { left, right, .. }
+      | Expr::Range {
+        start: left,
+        end: right,
+        ..
+      }
+      | Expr::Index {
+        object: left,
+        index: right,
+        ..
+      }
+      | Expr::Pipe { left, right } => {
+        stack.push(*left);
+        stack.push(*right);
+      },
+      Expr::Unary { arg, .. }
+      | Expr::Spread(arg)
+      | Expr::Unsafe(arg)
+      | Expr::Member { object: arg, .. } => stack.push(*arg),
+      Expr::Array(elems) | Expr::Tuple(elems) => stack.extend(elems.iter().copied()),
+      Expr::Record { fields } => stack.extend(fields.iter().map(RecordField::value)),
+      Expr::Template { exprs, .. } => stack.extend(exprs.iter().copied()),
+      Expr::Call { callee, args, .. } => {
+        stack.push(*callee);
+        for arg in args {
+          match arg {
+            CallArg::Positional(arg) | CallArg::Spread(arg) | CallArg::Named { value: arg, .. } => {
+              stack.push(*arg);
+            },
+          }
+        }
+      },
+      Expr::New { callee, args } => {
+        stack.push(*callee);
+        stack.extend(args.iter().copied());
+      },
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => {
+        match condition {
+          IfCondition::Expr(cond) => stack.push(*cond),
+          IfCondition::Let { value, .. } => stack.push(*value),
+        }
+        stack.push(*then_branch);
+        if let Some(else_branch) = else_branch {
+          stack.push(*else_branch);
+        }
+      },
+      Expr::Match { subject, arms } => {
+        stack.push(*subject);
+        for arm in arms {
+          if let Some(guard) = arm.guard {
+            stack.push(guard);
+          }
+          stack.push(arm.body);
+        }
+      },
+      Expr::Block { statements, tail } => {
+        for statement in statements {
+          match statement {
+            Statement::Let {
+              init, else_block, ..
+            } => {
+              stack.push(*init);
+              if let Some(else_block) = else_block {
+                stack.push(*else_block);
+              }
+            },
+            Statement::Expr(e) => stack.push(*e),
+            Statement::Assign { target, value, .. } => {
+              stack.push(*target);
+              stack.push(*value);
+              return true;
+            },
+            Statement::Return(_) => return true,
+            Statement::LocalFn { definition, .. } => stack.push(*definition),
+            Statement::For { iterable, body, .. } => {
+              match iterable {
+                ForIterable::Expr(e) => stack.push(*e),
+                ForIterable::Range { start, end, .. } => {
+                  stack.push(*start);
+                  stack.push(*end);
+                },
+              }
+              stack.push(*body);
+            },
+            Statement::While { condition, body } => {
+              match condition {
+                IfCondition::Expr(cond) => stack.push(*cond),
+                IfCondition::Let { value, .. } => stack.push(*value),
+              }
+              stack.push(*body);
+            },
+            Statement::Break | Statement::Continue | Statement::Unsupported { .. } => {},
+          }
+        }
+        if let Some(tail) = tail {
+          stack.push(*tail);
+        }
+      },
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        if let togi_hir::JsxTag::Component(tag) = tag {
+          stack.push(*tag);
+        }
+        stack.extend(attributes.iter().map(JsxAttribute::value));
+        stack.extend(children.iter().copied());
+      },
+      Expr::Closure { .. }
+      | Expr::Name(_)
+      | Expr::Path(_)
+      | Expr::StringLiteral(_)
+      | Expr::NumberLiteral(_)
+      | Expr::BooleanLiteral(_)
+      | Expr::Unsupported { .. } => {},
+    }
+  }
+  false
 }
 
 #[allow(
@@ -2317,6 +2471,9 @@ impl<'a> Checker<'a> {
     } else {
       Vec::new()
     };
+    if is_function {
+      self.check_contracts();
+    }
     self.hoist_local_fns(&self.body.statements.clone());
     for statement in self.body.statements.clone() {
       self.process_statement(&statement);
@@ -2533,6 +2690,70 @@ impl<'a> Checker<'a> {
       handle_effects: std::mem::take(&mut self.handle_effects)
         .into_iter()
         .collect(),
+    }
+  }
+
+  /// Checks `#[requires(...)]` / `#[ensures(...)]` clauses (ADR-0029):
+  /// each must be a pure `Bool` expression in the parameter scope, with
+  /// `result` (the return type) additionally bound for `ensures`. The
+  /// effect frame, pending-async set and deferred `?` checks are
+  /// snapshotted and restored around each clause, so a contract's
+  /// effects (reported as `togi/contract-effect`) never join the
+  /// function's own row; type mismatches inside the clause still
+  /// surface as ordinary issues at their expressions.
+  fn check_contracts(&mut self) {
+    if self.body.requires.is_empty() && self.body.ensures.is_empty() {
+      return;
+    }
+    let bool_ty = Type::bool_();
+    let clauses: Vec<(&str, Vec<togi_hir::ContractClause>)> = vec![
+      ("requires", self.body.requires.clone()),
+      ("ensures", self.body.ensures.clone()),
+    ];
+    for (kind, clauses) in clauses {
+      for clause in clauses {
+        let frame_before = self.effect_frames.clone();
+        let pending_before = self.pending_async.clone();
+        let propagates_before = self.propagate_checks.len();
+        let effect_uses_before = self.effect_uses.len();
+        let impure_form = contract_impure_form(&self.body, clause.expr);
+        if kind == "ensures" {
+          let result_ty = self
+            .return_stack
+            .last()
+            .cloned()
+            .unwrap_or_else(Type::unknown);
+          self
+            .scopes
+            .push(BTreeMap::from([("result".to_owned(), result_ty)]));
+          let _ = self.infer(clause.expr, Some(&bool_ty));
+          self.scopes.pop();
+        } else {
+          let _ = self.infer(clause.expr, Some(&bool_ty));
+        }
+        let frame_after = self.effect_frames.first().cloned().unwrap_or_default();
+        let frame_before_head = frame_before.first().cloned().unwrap_or_default();
+        let performed_effects = frame_after.effects.len() > frame_before_head.effects.len()
+          || frame_after.vars.len() > frame_before_head.vars.len();
+        let impure = impure_form
+          || performed_effects
+          || self.propagate_checks.len() > propagates_before
+          || self.effect_uses.len() > effect_uses_before;
+        self.effect_frames = frame_before;
+        self.pending_async = pending_before;
+        self.propagate_checks.truncate(propagates_before);
+        if impure {
+          let label = clause.name.as_ref().map_or_else(
+            || format!("`#[{kind}]` contract"),
+            |name| format!("`#[{kind}({name}: …)]` contract"),
+          );
+          self.issues.push(TypeIssue::new(
+            "togi/contract-effect",
+            format!("{label} must be pure: specifications may not perform effects"),
+            IssueAt::Expr(clause.expr),
+          ));
+        }
+      }
     }
   }
 

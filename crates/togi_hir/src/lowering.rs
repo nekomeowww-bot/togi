@@ -686,6 +686,7 @@ pub fn function_body_with_source_map(
   match (item, cst_item) {
     (Item::Function(_), AnyTogiItem::TogiFnDeclaration(decl)) => {
       builder.fn_depth = 1;
+      builder.lower_contracts(decl);
       let mut signature = builder.lower_fn_signature(decl);
       let parameters = syntax_parameters(decl.parameters().ok());
       let param_lets = builder.param_pattern_lets(&parameters, &mut signature.params);
@@ -1066,7 +1067,7 @@ fn lower_fn_header(
   });
   let mut is_test = false;
   if let Some(attributes) = decl.attributes() {
-    let parsed = parse_attributes(&attributes, false, false, true, diagnostics);
+    let parsed = parse_attributes(&attributes, false, false, true, true, diagnostics);
     is_test = parsed.is_test;
     if parsed.others {
       diagnostics.push(Diagnostic::unsupported(
@@ -1127,7 +1128,7 @@ fn lower_struct_header(
   map.name = decl.name().ok().map(|name| name_range(&name));
   let mut derives = crate::DeriveFlags::default();
   if let Some(attributes) = decl.attributes() {
-    let parsed = parse_attributes(&attributes, false, true, false, diagnostics);
+    let parsed = parse_attributes(&attributes, false, true, false, false, diagnostics);
     derives = parsed.derives;
     if parsed.others {
       diagnostics.push(Diagnostic::unsupported(
@@ -1170,7 +1171,7 @@ fn lower_enum_header(
   let mut tag = "type".to_owned();
   let mut derives = crate::DeriveFlags::default();
   if let Some(attributes) = decl.attributes() {
-    let parsed = parse_attributes(&attributes, true, true, false, diagnostics);
+    let parsed = parse_attributes(&attributes, true, true, false, false, diagnostics);
     derives = parsed.derives;
     if parsed.others {
       diagnostics.push(Diagnostic::unsupported(
@@ -1923,11 +1924,16 @@ struct ParsedAttributes {
 /// Decode, Encode)]` on `struct`/`enum`, `#[tag('…')]` on `enum`, and
 /// `#[test]` on `fn`. An unknown derive name is its own diagnostic;
 /// every other unrecognized attribute reports through `others`.
+#[allow(
+  clippy::fn_params_excessive_bools,
+  reason = "one flag per attribute kind this position recognizes"
+)]
 fn parse_attributes(
   attributes: &TogiAttributes,
   allow_tag: bool,
   allow_derive: bool,
   allow_test: bool,
+  allow_contracts: bool,
   diagnostics: &mut Vec<Diagnostic>,
 ) -> ParsedAttributes {
   let mut parsed = ParsedAttributes {
@@ -1971,6 +1977,10 @@ fn parse_attributes(
       "test" if allow_test && attribute.arguments().is_none() => {
         parsed.is_test = true;
       },
+      // `#[requires(...)]` / `#[ensures(...)]` (ADR-0029) are
+      // recognized on `fn` here so they do not report as unsupported;
+      // their clauses are lowered (and validated) with the body.
+      "requires" | "ensures" if allow_contracts => {},
       "tag" if allow_tag => {
         let mut found = false;
         if let Some(arguments) = attribute.arguments() {
@@ -2161,6 +2171,10 @@ struct BodyBuilder {
   /// (blocks, closures, `match`, containers) clear the stack so a
   /// placeholder never binds across them.
   capture_frames: Vec<Vec<TextRange>>,
+  requires: Vec<crate::ContractClause>,
+  requires_ranges: Vec<TextRange>,
+  ensures: Vec<crate::ContractClause>,
+  ensures_ranges: Vec<TextRange>,
 }
 
 impl BodyBuilder {
@@ -2178,6 +2192,8 @@ impl BodyBuilder {
         generic_params: signature.generic_params,
         return_type: signature.return_type,
         effects: signature.effects,
+        requires: self.requires,
+        ensures: self.ensures,
         statements,
         tail,
         exprs: self.exprs,
@@ -2192,6 +2208,8 @@ impl BodyBuilder {
         param_ranges: signature.param_ranges,
         generic_param_ranges: signature.generic_ranges,
         closure_param_ranges: self.closure_param_ranges,
+        requires_ranges: self.requires_ranges,
+        ensures_ranges: self.ensures_ranges,
       },
     }
   }
@@ -2211,6 +2229,69 @@ impl BodyBuilder {
     );
     self.types.diagnostics.truncate(diagnostic_count);
     signature
+  }
+
+  /// Lowers a `fn`'s `#[requires(...)]` / `#[ensures(...)]` clauses
+  /// (ADR-0029) into this body's arena, in source order. An attribute
+  /// with no arguments or more than one is a `togi/invalid-contract`
+  /// diagnostic, never a panic; the clause is then dropped.
+  fn lower_contracts(&mut self, decl: &togi_syntax::TogiFnDeclaration) {
+    let Some(attributes) = decl.attributes() else {
+      return;
+    };
+    let list = attributes.items();
+    for attribute in &list {
+      let name = attribute
+        .name()
+        .map_or_else(|_| String::new(), |name| name_text(&name));
+      if name != "requires" && name != "ensures" {
+        continue;
+      }
+      let invalid = |diagnostics: &mut Vec<Diagnostic>, message: String, range: TextRange| {
+        diagnostics.push(Diagnostic::new("togi/invalid-contract", message, range));
+      };
+      let Some(arguments) = attribute.arguments() else {
+        invalid(
+          &mut self.diagnostics,
+          format!("`#[{name}]` needs exactly one contract argument"),
+          attribute.range(),
+        );
+        continue;
+      };
+      let items_list = arguments.items();
+      let items: Vec<_> = (&items_list).into_iter().flatten().collect();
+      if items.len() != 1 {
+        invalid(
+          &mut self.diagnostics,
+          format!("`#[{name}(...)]` takes exactly one contract argument"),
+          arguments.range(),
+        );
+        continue;
+      }
+      let (clause_name, expr_node) = match &items[0] {
+        AnyTogiAttributeArgument::TogiAttributeAssignment(assignment) => (
+          assignment.name().ok().map(|n| name_text(&n)),
+          assignment.value().ok(),
+        ),
+        AnyTogiAttributeArgument::AnyTogiExpression(expr) => (None, Some(expr.clone())),
+      };
+      let Some(expr_node) = expr_node else {
+        continue;
+      };
+      let range = expr_node.range();
+      let expr = self.lower_expr(&expr_node);
+      let clause = crate::ContractClause {
+        name: clause_name,
+        expr,
+      };
+      if name == "requires" {
+        self.requires.push(clause);
+        self.requires_ranges.push(range);
+      } else {
+        self.ensures.push(clause);
+        self.ensures_ranges.push(range);
+      }
+    }
   }
 
   fn push_expr(&mut self, expr: Expr, range: TextRange) -> ExprId {
