@@ -1,12 +1,12 @@
-import type { TogiEsbuildBuild } from '../src'
+import type { TogiEsbuildBuild } from '@togi-lang/unplugin'
 
 import path from 'node:path'
 
 import { Buffer } from 'node:buffer'
 
+import { createTogiEsbuildPlugin, togiEsbuildPlugin } from '@togi-lang/unplugin'
 import { describe, expect, it } from 'vitest'
 
-import { createTogiEsbuildPlugin, togiEsbuildPlugin } from '../src'
 import { writeFakeTogi, writeTempProject } from './fake-togi'
 
 const project = writeTempProject({

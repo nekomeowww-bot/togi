@@ -27,4 +27,4 @@ just sumu --help  # run the sumu CLI
 ## Layout
 
 - `crates/` — Rust workspace; each directory is named after its package (e.g. `crates/togi_syntax`, `crates/sumu_cli`).
-- `packages/` — pnpm workspace: `togi`, `sumu`, `@togi-lang/std`.
+- `packages/` — pnpm workspace: `@togi-lang/{togi,sumu,unplugin,std}` (`togi` CLI wrapper & `compileFile` API, `sumu` CLI shim, `unplugin` bundler plugins, `std` effect handlers & model checker).

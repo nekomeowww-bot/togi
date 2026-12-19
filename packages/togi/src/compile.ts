@@ -39,7 +39,7 @@ export const isTogiPath = (id: string): boolean => togiExtension.test(stripQuery
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-const parseSourceMap = (
+export const parseSourceMap = (
   text: string,
   sourcePath: string,
   sourceText: string | undefined,
@@ -94,17 +94,17 @@ const parseSourceMap = (
   }
 }
 
-const stripSourceMappingUrl = (code: string): string =>
+export const stripSourceMappingUrl = (code: string): string =>
   code.replace(/\n\/\/[#@] sourceMappingURL=[^\n]*\n?$/, '\n')
 
-/**
- * Compiles one `.tg` / `.tgx` file by invoking `togi build` into a
- * temporary directory (removed before returning) and reading back the
- * emitted JavaScript, source map, and declarations.
- *
- * @throws {TogiCompileError} with compiler diagnostics on failure.
- */
-export const compileFile = (filePath: string, options: CompileOptions = {}): CompileResult => {
+/** A `.tg` / `.tgx` source resolved for compilation. */
+export interface PreparedSource {
+  sourcePath: string
+  sourceText: string | undefined
+}
+
+/** Resolves `filePath` and reads its text, shared by the binary and native paths. */
+export const prepareSource = (filePath: string): PreparedSource => {
   const cleanPath = stripQuery(filePath)
   if (!isTogiPath(cleanPath)) {
     throw new TogiCompileError(`${cleanPath} is not a .tg or .tgx file`, {
@@ -124,6 +124,21 @@ export const compileFile = (filePath: string, options: CompileOptions = {}): Com
   catch {
     sourceText = undefined
   }
+  return { sourcePath, sourceText }
+}
+
+/**
+ * Compiles one `.tg` / `.tgx` file by invoking `togi build` into a
+ * temporary directory (removed before returning) and reading back the
+ * emitted JavaScript, source map, and declarations.
+ *
+ * @throws {TogiCompileError} with compiler diagnostics on failure.
+ */
+export const compileFileViaBinary = (
+  filePath: string,
+  options: CompileOptions = {},
+): CompileResult => {
+  const { sourcePath, sourceText } = prepareSource(filePath)
   const bin = resolveTogiBinary({ ...options, fromDir: path.dirname(sourcePath) })
   const outDir = mkdtempSync(path.join(tmpdir(), 'togi-compile-'))
   try {

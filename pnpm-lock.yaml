@@ -209,6 +209,12 @@ importers:
 
   packages/togi: {}
 
+  packages/unplugin:
+    dependencies:
+      '@togi-lang/togi':
+        specifier: workspace:*
+        version: link:../togi
+
 packages:
 
   '@antfu/eslint-config@9.5.1':

@@ -2,9 +2,10 @@ import path from 'node:path'
 
 import { writeFileSync } from 'node:fs'
 
+import { TogiCompileError } from '@togi-lang/togi'
+import { createTogiPlugin, togiPlugin } from '@togi-lang/unplugin'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { createTogiPlugin, TogiCompileError, togiPlugin } from '../src'
 import { writeFakeTogi, writeTempProject } from './fake-togi'
 
 const fakeBin = writeFakeTogi()

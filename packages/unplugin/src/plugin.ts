@@ -1,12 +1,11 @@
-import type { CompileOptions } from './binary'
-import type { TogiSourceMap } from './compile'
+import type { CompileOptions, TogiSourceMap } from '@togi-lang/togi'
 
 import path from 'node:path'
 
 import { Buffer } from 'node:buffer'
 import { existsSync } from 'node:fs'
 
-import { compileFile, isTogiPath, stripQuery } from './compile'
+import { compileFile, isTogiPath, stripQuery } from '@togi-lang/togi'
 
 /** The parts of Vite's hot-update context the plugin uses. */
 export interface TogiHotUpdateContext {

@@ -6,7 +6,7 @@ togi (研ぎ) compiles `.tg` / `.tgx` sources to `.js` + `.d.ts` and interoperat
 
 - togi = what is a legal program and the lean `rustc`-style compiler CLI (`togi parse`/`check`/`build`): compiler core in `crates/togi_{syntax,hir,types,dts,codegen,verify,db,cli}`. `crates/togi_cli/src/lib.rs` exposes the shared driver modules (`build`, `check`, `json`, `paths`, `workspace`).
 - sumu = developer tooling and the everyday `cargo`-style CLI (`sumu build [--watch]`/`check`/`run`/`test`/`verify`/`fmt`/`lint`/`lsp`/`migrate`, no package management or bundling) in `crates/sumu_{fmt,lint,lsp,migrate,cli}`; it reuses `togi_cli`'s driver modules, never duplicating or subprocess-spawning them, and can never relax togi compiler errors.
-- JS side: `packages/{togi,sumu,std}` (`@togi-lang/togi` CLI/bundler plugin, `@togi-lang/sumu` CLI shim, `@togi-lang/std` effect handlers & model checker).
+- JS side: `packages/{togi,sumu,unplugin,std}` (`@togi-lang/togi` CLI wrapper & programmatic `compileFile` API with an optional `togi_napi` native addon hook falling back to the binary, `@togi-lang/sumu` CLI shim, `@togi-lang/unplugin` bundler plugins, `@togi-lang/std` effect handlers & model checker).
 
 ## Commands
 

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
-import { compileFile, resolveTogiBinary, TogiCompileError, togiPlugin } from '../src'
+import { compileFile, resolveTogiBinary, TogiCompileError } from '../src'
 import { writeTempProject } from './fake-togi'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -68,15 +68,5 @@ describe.skipIf(!hasRealBin)('real togi binary', () => {
     expect(error.code).toBe('COMPILE_FAILED')
     expect(error.exitCode).toBe(1)
     expect(error.diagnostics).toContain('togi/unresolved-name')
-  })
-
-  it('loads through the bundler plugin', () => {
-    const plugin = togiPlugin({ togiBin: bin })
-    const loaded = plugin.load(path.join(project, 'main.tg'))
-    expect(loaded?.code).toContain('from \'./math.js\'')
-    expect(loaded?.map.sources).toEqual([path.join(project, 'main.tg')])
-    expect(plugin.resolveId('./math.js', path.join(project, 'main.tg'))).toBe(
-      path.join(project, 'math.tg'),
-    )
   })
 })
