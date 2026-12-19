@@ -36,5 +36,5 @@ Translating a library's `.d.ts` types into togi types, producing full, partial o
 
 ## Conventions
 
-- JS-side packages live in `packages/{togi,sumu,std}`; `@togi-lang/std` is the standard library placeholder.
+- JS-side packages live in `packages/{togi,sumu,std}` (`@togi-lang/std` holds effect handlers and the state-machine model checker).
 - Architecture decision records live in `docs/adr/`; see `docs/agents/domain.md` for how to consume them.

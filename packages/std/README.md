@@ -1,3 +1,3 @@
 # @togi-lang/std
 
-Standard library for togi programs (placeholder).
+Effect handlers (`Console`, `Clock`, `Task`) and deterministic state-machine model checker for togi programs.

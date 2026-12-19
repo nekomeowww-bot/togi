@@ -6,7 +6,7 @@ togi (研ぎ) compiles `.tg` / `.tgx` sources to `.js` + `.d.ts` and interoperat
 
 - togi = what is a legal program: compiler core in `crates/togi_{syntax,hir,types,dts,codegen,verify,db,cli}`.
 - sumu = developer tooling in `crates/sumu_{fmt,lint,lsp,migrate,cli}`.
-- JS side: `packages/{togi,sumu,std}` (`@togi-lang/std` is the standard library placeholder).
+- JS side: `packages/{togi,sumu,std}` (`@togi-lang/togi` CLI/bundler plugin, `@togi-lang/sumu` CLI shim, `@togi-lang/std` effect handlers & model checker).
 
 ## Commands
 
@@ -19,7 +19,9 @@ pnpm install
 pnpm lint          # moeru-lint . (supports --fix)
 pnpm typecheck     # tsc -b tsconfig.lib.json tsconfig.node.json
 pnpm test          # vitest run
-just build         # all of the above, Rust + JS
+just build         # cargo build --workspace && pnpm build
+just test          # cargo test --workspace + pnpm test
+just lint          # cargo clippy -D warnings + pnpm lint
 just codegen       # regenerate togi_syntax from crates/togi_syntax/togi.ungram
 ```
 

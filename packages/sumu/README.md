@@ -1,3 +1,3 @@
 # @togi-lang/sumu
 
-sumu tooling CLI (npm entry placeholder).
+sumu tooling CLI wrapper (formatter, linter, LSP, migrations) for togi.

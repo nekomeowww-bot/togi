@@ -32,23 +32,20 @@ A side-by-side reference for TypeScript developers picking up **togi** (`.tg` / 
 
 ```ts
 // TypeScript
-export function add(a: number, b: number): number {
-  return a + b
-}
-const double = (x: number) => x * 2
-const first = id<number>(3)
+export const add = (a: number, b: number): number => a + b
 const out = items.filter(x => x > 0).map(x => add(1, x))
+
+// Nested calls read inside-out in TS:
+const score = format(clamp(parse(raw), 0, 100))
 ```
 
 ```togi
 // togi
 export fn add(a: Int, b: Int) -> Int = a + b
+let out = items.filter(> 0).map(add(1, _))      // operator section & `_` capture
 
-let double = x => x * 2
-let first = id::<Int>(3)                  // turbofish for explicit type args
-let out = items
-  |> _.filter(> 0)                        // operator section / `_` capture
-  |> _.map(add(1, _))                     // partial application with `_`
+// Free functions read left-to-right with `|>`:
+let score = raw |> parse |> clamp(_, 0, 100) |> format
 ```
 
 | Concept | TypeScript | togi |

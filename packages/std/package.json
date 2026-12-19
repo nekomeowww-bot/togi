@@ -3,7 +3,7 @@
   "type": "module",
   "version": "0.1.0",
   "private": true,
-  "description": "Standard library for togi programs (placeholder).",
+  "description": "Effect handlers and state-machine model checker for togi programs.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
