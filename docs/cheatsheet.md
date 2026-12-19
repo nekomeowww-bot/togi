@@ -64,12 +64,12 @@ No `class`, no `this`, no inheritance. Use `struct` for nominal data, `enum` for
 
 ```ts
 // TypeScript
-export interface Point { x: number; y: number }
+export interface Point { x: number, y: number }
+export type Shape
+  = | { height: number, type: 'Rect', width: number }
+    | { radius: number, type: 'Circle' }
+    | { type: 'Empty' }
 export type UserId = string & { readonly __brand: 'UserId' }
-export type Shape =
-  | { type: 'Circle'; radius: number }
-  | { type: 'Rect'; width: number; height: number }
-  | { type: 'Empty' }
 
 const p: Point = { x: 1, y: 2 }
 const p2: Point = { ...p, x: 5 }
@@ -112,13 +112,21 @@ const label = n > 0 ? 'pos' : 'non-pos'
 
 let area: number
 switch (shape.type) {
-  case 'Circle': area = Math.PI * shape.radius ** 2; break
-  case 'Rect': area = shape.width * shape.height; break
-  case 'Empty': area = 0; break
+  case 'Circle':
+    area = Math.PI * shape.radius ** 2
+    break
+  case 'Empty':
+    area = 0
+    break
+  case 'Rect':
+    area = shape.width * shape.height
+    break
 }
 
-for (let i = 0; i < 5; i++) { ... }
-for (const x of xs) { ... }
+for (let i = 0; i < 5; i++)
+  process(i)
+for (const x of xs)
+  process(x)
 ```
 
 ```togi
@@ -160,12 +168,13 @@ No `null`, no `?.`, no `??`, no `try { ... } catch`.
 
 ```ts
 // TypeScript
-async function loadName(url: string): Promise<string | undefined> {
+const loadName = async (url: string): Promise<string | undefined> => {
   try {
     const res = await fetch(url)
     const data = await res.json()
     return typeof data?.name === 'string' ? data.name : undefined
-  } catch {
+  }
+  catch {
     return undefined
   }
 }
@@ -221,7 +230,7 @@ No `async` keyword — using `.await` adds `Async` to the function's effect row 
 
 ```ts
 // TypeScript
-export async function fetchUser(id: number): Promise<Response> {
+export const fetchUser = async (id: number): Promise<Response> => {
   return await fetch(`/users/${id}`)
 }
 ```
