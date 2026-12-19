@@ -5,7 +5,14 @@ use std::{
 
 use togi_db::{Db, Package};
 
-use crate::derive::{decl_derives_kind, derived_js_name, js_key, js_prop, js_sq};
+use crate::derive::{
+  decl_derives_kind,
+  decode::translate_invariant,
+  derived_js_name,
+  js_key,
+  js_prop,
+  js_sq,
+};
 
 /// The JS expression for the default value of type `ty` (ADR-0009).
 pub fn default_expr(
@@ -299,7 +306,11 @@ fn hash_prologue(out: &mut String, name: &str, prefix: &str) {
   let _ = writeln!(out, "  mixStr({});", js_sq(name));
 }
 
-/// Emits `Type$default` for a struct (ADR-0009).
+/// Emits `Type$default` for a struct (ADR-0009). A struct with
+/// `#[invariant(...)]` clauses (ADR-0029) binds the built default
+/// to a temporary and runs each clause (throwing a contract
+/// violation on failure) before returning it, so a default that
+/// breaks its own invariant is never handed out.
 #[allow(clippy::too_many_arguments, reason = "one shared generation context")]
 pub fn emit_struct_default(
   db: &dyn Db,
@@ -310,13 +321,13 @@ pub fn emit_struct_default(
   current: &str,
   imports: &mut BTreeMap<String, BTreeSet<String>>,
   out: &mut String,
+  invariants: &[String],
 ) {
   let _ = writeln!(out, "{prefix}function {name}$default() {{");
-  if fields.len() == 1 && fields[0].name.is_none() {
-    let code = default_expr(db, package, &fields[0].ty, current, imports);
-    let _ = writeln!(out, "  return {code};");
+  let built = if fields.len() == 1 && fields[0].name.is_none() {
+    default_expr(db, package, &fields[0].ty, current, imports)
   } else if fields.is_empty() {
-    out.push_str("  return {};\n");
+    "{}".to_owned()
   } else {
     let entries: Vec<String> = fields
       .iter()
@@ -329,7 +340,22 @@ pub fn emit_struct_default(
         )
       })
       .collect();
-    let _ = writeln!(out, "  return {{ {} }};", entries.join(", "));
+    format!("{{ {} }}", entries.join(", "))
+  };
+  if invariants.is_empty() {
+    let _ = writeln!(out, "  return {built};");
+  } else {
+    let _ = writeln!(out, "  const _t = {built};");
+    for inv_text in invariants {
+      let test = translate_invariant(inv_text, "_t");
+      let message = js_sq(&format!(
+        "contract violation: invariant in {name} ({inv_text})"
+      ));
+      let _ = writeln!(out, "  if (!({test})) {{");
+      let _ = writeln!(out, "    throw new Error({message});");
+      out.push_str("  }\n");
+    }
+    out.push_str("  return _t;\n");
   }
   out.push_str("}\n");
 }

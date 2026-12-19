@@ -7,7 +7,7 @@ use togi_db::{Db, Package, SourceFile};
 use togi_hir::{self, Item};
 
 use crate::derive::{
-  decode::decode_expr,
+  decode::{decode_expr, decode_invariant_guards},
   default_hash::{emit_enum_default, emit_enum_hash, emit_struct_default, emit_struct_hash},
   encode::encode_expr,
   inspect::inspect_expr,
@@ -23,6 +23,10 @@ use crate::derive::{
 /// nested-`None` depths the generated decode code references are
 /// recorded in `none_levels` (the caller emits their cached
 /// constants, see `Emitter::none_symbol_expr`).
+#[allow(
+  clippy::too_many_lines,
+  reason = "one dispatch arm per derived kind over struct/enum items"
+)]
 pub fn derived_functions(
   db: &dyn Db,
   package: Package,
@@ -59,7 +63,7 @@ pub fn derived_functions(
           ctx.struct_encode(&mut out, name, prefix, &fields);
         }
         if derives.decode {
-          ctx.struct_decode(&mut out, name, prefix, &fields);
+          ctx.struct_decode(&mut out, name, prefix, &fields, &struct_item.invariants);
         }
         if derives.inspect {
           ctx.struct_inspect(&mut out, name, prefix, &fields);
@@ -74,6 +78,7 @@ pub fn derived_functions(
             &ctx.current.clone(),
             &mut ctx.imports,
             &mut out,
+            &struct_item.invariants,
           );
         }
         if derives.hash {
@@ -257,6 +262,7 @@ impl Derived<'_> {
     name: &str,
     prefix: &str,
     fields: &[togi_types::FieldSig],
+    invariants: &[String],
   ) {
     let _ = writeln!(out, "{prefix}function {name}$decode(raw) {{");
     let is_newtype = fields.len() == 1 && fields[0].name.is_none();
@@ -281,9 +287,21 @@ impl Derived<'_> {
       );
       let _ = writeln!(out, "  const _d0 = {code};");
       out.push_str("  if (!_d0.ok) {\n    return _d0;\n  }\n");
-      out.push_str("  return { ok: true, value: _d0.value };\n");
+      if invariants.is_empty() {
+        out.push_str("  return { ok: true, value: _d0.value };\n");
+      } else {
+        out.push_str("  const _t = _d0.value;\n");
+        out.push_str(&decode_invariant_guards(name, invariants, "_t", "  "));
+        out.push_str("  return { ok: true, value: _t };\n");
+      }
     } else if fields.is_empty() {
-      out.push_str("  return { ok: true, value: raw };\n");
+      if invariants.is_empty() {
+        out.push_str("  return { ok: true, value: raw };\n");
+      } else {
+        out.push_str("  const _t = raw;\n");
+        out.push_str(&decode_invariant_guards(name, invariants, "_t", "  "));
+        out.push_str("  return { ok: true, value: _t };\n");
+      }
     } else {
       let mut values = Vec::new();
       for (index, field) in fields.iter().enumerate() {
@@ -303,11 +321,17 @@ impl Derived<'_> {
         let _ = writeln!(out, "  if (!_d{index}.ok) {{\n    return _d{index};\n  }}");
         values.push(format!("{}: _d{index}.value", js_key(&key)));
       }
-      let _ = writeln!(
-        out,
-        "  return {{ ok: true, value: {{ {} }} }};",
-        values.join(", ")
-      );
+      if invariants.is_empty() {
+        let _ = writeln!(
+          out,
+          "  return {{ ok: true, value: {{ {} }} }};",
+          values.join(", ")
+        );
+      } else {
+        let _ = writeln!(out, "  const _t = {{ {} }};", values.join(", "));
+        out.push_str(&decode_invariant_guards(name, invariants, "_t", "  "));
+        out.push_str("  return { ok: true, value: _t };\n");
+      }
     }
     out.push_str("}\n");
   }

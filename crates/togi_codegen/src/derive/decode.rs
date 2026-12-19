@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  fmt::Write as _,
+};
 
 use oxc_ast::ast::{Expression, Statement, VariableDeclarationKind};
 use oxc_span::Span;
@@ -262,6 +265,73 @@ pub fn decode_expr(
     },
     _ => format!("{{ ok: true, value: {expr} }}"),
   }
+}
+
+/// Rewrites the `self` binding in an invariant expression (`#[invariant(...)]`,
+/// ADR-0029) to `target`, leaving string literals untouched. The derived
+/// functions are emitted as strings after the main program is printed
+/// (no `Emitter` is in scope there), so this is a lexical rewrite of
+/// the (JS-shaped) invariant source rather than a re-lowering.
+pub fn translate_invariant(inv_text: &str, target: &str) -> String {
+  let chars: Vec<char> = inv_text.chars().collect();
+  let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+  let mut out = String::new();
+  let mut i = 0_usize;
+  let mut quote: Option<char> = None;
+  while i < chars.len() {
+    let c = chars[i];
+    if let Some(q) = quote {
+      out.push(c);
+      if c == '\\' && i + 1 < chars.len() {
+        out.push(chars[i + 1]);
+        i += 2;
+        continue;
+      }
+      if c == q {
+        quote = None;
+      }
+      i += 1;
+      continue;
+    }
+    if c == '\'' || c == '"' || c == '`' {
+      quote = Some(c);
+      out.push(c);
+      i += 1;
+      continue;
+    }
+    if chars[i ..].starts_with(&['s', 'e', 'l', 'f'])
+      && (i == 0 || !is_ident(chars[i - 1]))
+      && chars.get(i + 4).is_none_or(|next| !is_ident(*next))
+    {
+      out.push_str(target);
+      i += 4;
+      continue;
+    }
+    out.push(c);
+    i += 1;
+  }
+  out
+}
+
+/// The `#[invariant(...)]` guard lines for a derived `Type$decode`
+/// (ADR-0029): each clause failing yields `{ ok: false, error }`
+/// naming the violated invariant, with `self` bound to `target`.
+pub fn decode_invariant_guards(
+  name: &str,
+  invariants: &[String],
+  target: &str,
+  indent: &str,
+) -> String {
+  let mut out = String::new();
+  for inv_text in invariants {
+    let test = translate_invariant(inv_text, target);
+    let error = js_sq(&format!("invariant violated on {name}: {inv_text}"));
+    let _ = writeln!(
+      out,
+      "{indent}if (!({test})) {{\n{indent}  return {{ ok: false, error: {error} }};\n{indent}}}"
+    );
+  }
+  out
 }
 
 impl<'a> Emitter<'a> {

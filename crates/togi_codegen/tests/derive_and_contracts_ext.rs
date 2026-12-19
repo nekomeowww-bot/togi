@@ -272,3 +272,53 @@ export struct Positive { count: Int }\n\
   );
   assert_eq!(out.trim(), r#"{"count":5,"threw":true}"#, "{code}");
 }
+
+#[test]
+fn derive_decode_enforces_invariants() {
+  let source = "\
+#[derive(Decode)]\n\
+#[invariant(self.age >= 0)]\n\
+export struct Person { name: String, age: Int }\n";
+  let code = emit(source);
+  let out = run_node(
+    "derive-decode-invariant",
+    &code,
+    "import * as m from './m.js';\n\
+     const ok = m.Person$decode(JSON.parse('{\"name\":\"Alice\",\"age\":30}'));\n\
+     const bad = m.Person$decode(JSON.parse('{\"name\":\"Alice\",\"age\":-42}'));\n\
+     console.log(ok.ok, JSON.stringify(ok.value));\n\
+     console.log(bad.ok, String(bad.error).includes('invariant'));\n",
+  );
+  assert_eq!(
+    out.lines().collect::<Vec<_>>(),
+    ["true {\"name\":\"Alice\",\"age\":30}", "false true"],
+    "{out}\n{code}"
+  );
+}
+
+#[test]
+fn derive_default_enforces_invariants() {
+  let source = "\
+#[derive(Default)]\n\
+#[invariant(self.n > 0)]\n\
+export struct PositiveDefault { n: Int }\n\
+\n\
+#[derive(Default)]\n\
+#[invariant(self.x >= 0)]\n\
+export struct Counter { x: Int }\n";
+  let code = emit(source);
+  let out = run_node(
+    "derive-default-invariant",
+    &code,
+    "import * as m from './m.js';\n\
+     let threw = false;\n\
+     try { m.PositiveDefault$default(); } catch (e) { threw = String(e.message).includes('invariant'); }\n\
+     console.log(threw);\n\
+     console.log(JSON.stringify(m.Counter$default()));\n",
+  );
+  assert_eq!(
+    out.lines().collect::<Vec<_>>(),
+    ["true", "{\"x\":0}"],
+    "{out}\n{code}"
+  );
+}
