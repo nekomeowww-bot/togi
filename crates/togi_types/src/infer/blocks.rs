@@ -1,0 +1,335 @@
+use super::{
+  ArgRef,
+  BTreeMap,
+  Checker,
+  EffectRow,
+  Expr,
+  ExprId,
+  HirTypeId,
+  IssueAt,
+  PropagateCheck,
+  PropagateKind,
+  ResolvedExpr,
+  Statement,
+  TYPE_MISMATCH_CODE,
+  Type,
+  TypeData,
+  TypeIssue,
+  native_js_app,
+};
+
+impl Checker<'_> {
+  pub(super) fn infer_template(&mut self, exprs: &[ExprId]) -> Type {
+    for expr_id in exprs {
+      let _ = self.infer(*expr_id, None);
+    }
+    Type::string()
+  }
+
+  pub(super) fn infer_new(
+    &mut self,
+    id: ExprId,
+    callee: ExprId,
+    args: &[ExprId],
+    expected: Option<&Type>,
+  ) -> Type {
+    let callee_ty = self.infer(callee, None);
+    let mut arg_tys = Vec::new();
+    for arg in args {
+      arg_tys.push(self.infer(*arg, None));
+    }
+    // `new Map()` / `new Set()` with no arguments are the native
+    // collections, typed from the expected type where one pins the
+    // type arguments (and fresh elsewhere, pinned by later uses).
+    // With one argument they are typed from it (ADR-0024): `new
+    // Set(arr)` for `arr: Array<T>` is `Set<T>`, `new Map(entries)`
+    // for `entries: Array<(K, V)>` is `Map<K, V>` (a `Set`/`Map`
+    // argument already has the collection type).
+    let global_collection = match self.body.exprs.get(callee.index()).cloned() {
+      Some(Expr::Name(name)) if name == "Map" || name == "Set" => Some(name),
+      _ => None,
+    }
+    // A togi binding called `Map`/`Set` shadows the global (its
+    // inferred type is then not the JS-global `Extern` hole).
+    .filter(|_| {
+      self.resolve(&callee_ty).is_extern()
+        && !matches!(
+          self.resolved_exprs.get(&callee),
+          Some(ResolvedExpr::Constructor(_) | ResolvedExpr::Method(_))
+        )
+    });
+    if let Some(name) = &global_collection
+      && args.len() == 1
+      && let Some(arg_ty) = arg_tys.first()
+    {
+      let resolved = self.resolve(arg_ty);
+      let candidate = match (name.as_str(), resolved.data().clone()) {
+        ("Set", TypeData::Array(elem)) => Some(Type::set((*elem).clone())),
+        ("Set", TypeData::Set(_)) | ("Map", TypeData::Map(_, _)) => Some(resolved.clone()),
+        ("Map", TypeData::Array(elem)) => match (*elem).data().clone() {
+          TypeData::Tuple(mut elems) if elems.len() == 2 => {
+            let value = elems.pop().unwrap_or_else(Type::unknown);
+            let key = elems.pop().unwrap_or_else(Type::unknown);
+            Some(Type::map(key, value))
+          },
+          // JavaScript entries are two-element arrays (`[['a', 1]]`):
+          // the element type is an array, not a tuple, so the key and
+          // value types stay fresh for later uses to pin.
+          TypeData::Array(_) => Some(Type::map(self.fresh(), self.fresh())),
+          _ => None,
+        },
+        _ => None,
+      };
+      if let Some(candidate) = candidate {
+        if let Some(expected_ty) = expected
+          && !self.assignable(expected_ty, &candidate)
+        {
+          self.mismatch(IssueAt::Expr(id), expected_ty, &candidate);
+        }
+        return candidate;
+      }
+    }
+    if args.is_empty()
+      && let Some(name) = &global_collection
+    {
+      let expected_args = expected.and_then(|ty| match self.resolve(ty).data().clone() {
+        TypeData::Map(key, value) if name == "Map" => Some(vec![(*key).clone(), (*value).clone()]),
+        TypeData::Set(elem) if name == "Set" => Some(vec![(*elem).clone()]),
+        _ => None,
+      });
+      let mut type_args = expected_args.unwrap_or_default();
+      while type_args.len() < usize::from(name == "Map") + 1 {
+        type_args.push(self.fresh());
+      }
+      return if name == "Map" {
+        Type::map(
+          type_args.first().cloned().unwrap_or_else(Type::unknown),
+          type_args.get(1).cloned().unwrap_or_else(Type::unknown),
+        )
+      } else {
+        Type::set(type_args.first().cloned().unwrap_or_else(Type::unknown))
+      };
+    }
+    // `new` on an `Extern` value performs `Js`.
+    if self.resolve(&callee_ty).is_extern() {
+      self.add_effect(native_js_app(), id);
+    }
+    Type::extern_()
+  }
+
+  /// Applies a built-in associated constructor (`Map::new()` /
+  /// `Set::new()`): the result is the native collection, its type
+  /// arguments fresh variables unless a turbofish pinned them; the
+  /// constructor itself is pure. Arguments (JavaScript accepts an
+  /// iterable) are inferred unchecked.
+  pub(super) fn apply_builtin_new(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    name: &str,
+    arg_refs: &[ArgRef],
+    type_args: &[HirTypeId],
+  ) -> Type {
+    let arity = if name == "Map" { 2 } else { 1 };
+    let mut given: Vec<Type> = Vec::new();
+    if !type_args.is_empty() {
+      if type_args.len() == arity {
+        given = type_args
+          .iter()
+          .map(|id| self.body_type(*id, false, IssueAt::Expr(call_id)))
+          .collect();
+      } else {
+        self.issues.push(TypeIssue::new(
+          TYPE_MISMATCH_CODE,
+          format!(
+            "expected {arity} type argument{}, found {}",
+            if arity == 1 { "" } else { "s" },
+            type_args.len()
+          ),
+          IssueAt::Expr(call_id),
+        ));
+      }
+    }
+    for arg in arg_refs {
+      let _ = self.infer(arg.expr, None);
+    }
+    while given.len() < arity {
+      given.push(self.fresh());
+    }
+    let result = if name == "Map" {
+      let mut given = given.into_iter();
+      let key = given.next().unwrap_or_else(Type::unknown);
+      let value = given.next().unwrap_or_else(Type::unknown);
+      Type::map(key, value)
+    } else {
+      Type::set(given.into_iter().next().unwrap_or_else(Type::unknown))
+    };
+    self
+      .expr_types
+      .insert(callee, Type::function(Vec::new(), result.clone()));
+    self.call_rows.insert(call_id, EffectRow::empty());
+    result
+  }
+
+  pub(super) fn await_result(&mut self, operand: &Type) -> Type {
+    match self.resolve(operand).data().clone() {
+      TypeData::Promise(inner_ty) => (*inner_ty).clone(),
+      TypeData::Extern => Type::extern_(),
+      TypeData::Var(id) => {
+        let inner = self.fresh();
+        let promise_ty = Type::promise(inner.clone());
+        let _ = self.bind_var(id, &promise_ty);
+        inner
+      },
+      _ => operand.clone(),
+    }
+  }
+
+  pub(super) fn infer_block(
+    &mut self,
+    statements: &[Statement],
+    tail: Option<ExprId>,
+    expected: Option<&Type>,
+  ) -> (Type, bool) {
+    self.scopes.push(BTreeMap::new());
+    self.hoist_local_fns(statements);
+    for statement in statements {
+      self.process_statement(statement);
+    }
+    let result = tail.map_or_else(Type::unit, |tail_id| self.infer(tail_id, expected));
+    self.scopes.pop();
+    (result, expected.is_some())
+  }
+
+  /// Types one `?` (propagate) operand and records how codegen
+  /// must emit it: the operand's type decides `Option` vs `Result`
+  /// (an `Extern`/`Unknown` operand stays `Dynamic`), and the
+  /// early return is checked against the enclosing function's
+  /// return type once that settles (see [`Self::check_propagates`]).
+  pub(super) fn propagate_result(&mut self, at: ExprId, inner: ExprId, operand: &Type) -> Type {
+    let pruned = self.resolve(operand);
+    let (result, kind, err) = if let Some(inner) = pruned.option_inner() {
+      (inner, PropagateKind::Option, None)
+    } else if let Some((ok, err)) = pruned.result_args() {
+      (ok, PropagateKind::Result, Some(err))
+    } else if let TypeData::Var(id) = pruned.data() {
+      // An unconstrained operand is read as an `Option` of a fresh
+      // inner type (the common case); the inner variable is
+      // distinct from the operand variable so using the unwrapped
+      // value does not rebind the operand itself.
+      let id = *id;
+      let inner = self.fresh();
+      let option_ty = Type::option(inner.clone());
+      let _ = self.bind_var(id, &option_ty);
+      (inner, PropagateKind::Option, None)
+    } else if matches!(pruned.data(), TypeData::Extern | TypeData::Unknown) {
+      (pruned, PropagateKind::Dynamic, None)
+    } else {
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!(
+          "expected Option or Result, found {}",
+          pruned.print_abbreviated()
+        ),
+        IssueAt::Expr(inner),
+      ));
+      (Type::extern_(), PropagateKind::Dynamic, None)
+    };
+    self.propagates.insert(at, kind);
+    if kind != PropagateKind::Dynamic
+      && let Some(ret) = self.return_stack.last().cloned()
+    {
+      self.propagate_checks.push(PropagateCheck {
+        expr: at,
+        kind,
+        err,
+        ret,
+      });
+    }
+    result
+  }
+
+  /// Checks every deferred `?` against the return type its
+  /// enclosing function settled on: an `Option` may only propagate
+  /// out of an `Option`-returning function (an early `return` with
+  /// no value is its `None`), a `Result<T, E>` only out of a
+  /// `Result<_, E>` with the same error type, with a conversion
+  /// hint for the mismatches a one-method fix repairs. An unsettled
+  /// (still a variable), `Extern` or `Unknown` return is the
+  /// interim hole and is not reported.
+  pub(super) fn check_propagates(&mut self) {
+    for check in std::mem::take(&mut self.propagate_checks) {
+      let ret = self.resolve(&check.ret);
+      self.check_propagate_one(&check, &ret);
+    }
+  }
+
+  pub(super) fn check_propagate_one(&mut self, check: &PropagateCheck, ret: &Type) {
+    let ret_pruned = self.prune(ret);
+    let shown = ret_pruned.print_abbreviated();
+    let hint = |message: String, issues: &mut Vec<TypeIssue>| {
+      issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        message,
+        IssueAt::Expr(check.expr),
+      ));
+    };
+    match check.kind {
+      PropagateKind::Option => {
+        if ret.option_inner().is_some()
+          || matches!(
+            ret.data(),
+            TypeData::Var(_) | TypeData::Extern | TypeData::Unknown | TypeData::Never
+          )
+        {
+          return;
+        }
+        let convert = if ret.result_args().is_some() {
+          "; convert it first with `.okOr(...)`"
+        } else {
+          "; change the function to return an Option, or handle the absent case here with `match` or `.unwrapOr(...)`"
+        };
+        hint(
+          format!(
+            "`?` on an Option returns `None` early, so the function must return an Option, found {shown}{convert}"
+          ),
+          &mut self.issues,
+        );
+      },
+      PropagateKind::Result => {
+        if let Some((_, ret_err)) = ret.result_args() {
+          let err = check.err.clone().unwrap_or_else(Type::unknown);
+          if self.assignable_snapshot(&ret_err, &err) {
+            return;
+          }
+          let err_shown = self.prune(&err).print_abbreviated();
+          hint(
+            format!(
+              "`?` on a Result with error type {err_shown} returns its `Err` early, but the function returns {shown}; convert the error with `.mapErr(...)`"
+            ),
+            &mut self.issues,
+          );
+          return;
+        }
+        if matches!(
+          ret.data(),
+          TypeData::Var(_) | TypeData::Extern | TypeData::Unknown | TypeData::Never
+        ) {
+          return;
+        }
+        let convert = if ret.option_inner().is_some() {
+          "; convert it first with `.ok()`"
+        } else {
+          "; change the function to return a Result, or handle the error here with `match` or `.unwrapOrElse(...)`"
+        };
+        hint(
+          format!(
+            "`?` on a Result returns its `Err` early, so the function must return a Result, found {shown}{convert}"
+          ),
+          &mut self.issues,
+        );
+      },
+      PropagateKind::Dynamic => {},
+    }
+  }
+}

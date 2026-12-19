@@ -1,0 +1,311 @@
+use super::{
+  ArgContext,
+  ArgRef,
+  Checker,
+  DeclKey,
+  EffectRow,
+  ExprId,
+  HirTypeId,
+  IssueAt,
+  Item,
+  MethodTarget,
+  NO_METHOD_CODE,
+  TYPE_MISMATCH_CODE,
+  Type,
+  TypeData,
+  TypeIssue,
+  UNSUPPORTED_DERIVE_CODE,
+  validate_codec_ty,
+  visible_methods_of_decl,
+};
+
+impl Checker<'_> {
+  /// Applies a qualified call (`Type::name(…)`) to the method
+  /// resolution classified the callee path as.
+  /// The nominal type of the declaration `module`/`name`, with one
+  /// fresh inference variable per generic parameter (for derived
+  /// signatures): a use like `Box::encode(b)` with `b: Box<Int>`
+  /// instantiates the derived function's `T` from its argument
+  /// instead of demanding the rigid parameter `Box<T>`.
+  pub(super) fn nominal_of_decl(&mut self, module: &str, name: &str) -> Type {
+    let mut args = Vec::new();
+    if let Some(file) = togi_db::package_file(self.db, self.package, module.to_owned()) {
+      let tree = togi_hir::module_item_tree(self.db, file);
+      for item in &tree.items {
+        let generics = match item {
+          togi_hir::Item::Struct(item) if item.name == name => Some(&item.generic_params),
+          togi_hir::Item::Enum(item) if item.name == name => Some(&item.generic_params),
+          _ => None,
+        };
+        if let Some(generics) = generics {
+          args = generics.iter().map(|_| self.fresh()).collect();
+          break;
+        }
+      }
+    }
+    Type::nominal(DeclKey::new(module.to_owned(), name.to_owned()), args)
+  }
+
+  /// Whether the declaration `decl` derives `Eq` (ADR-0009).
+  pub(super) fn nominal_derives_eq(&self, decl: &DeclKey) -> bool {
+    let Some(file) = togi_db::package_file(self.db, self.package, decl.module.clone()) else {
+      return false;
+    };
+    let tree = togi_hir::module_item_tree(self.db, file);
+    tree.items.iter().any(|item| match item {
+      togi_hir::Item::Struct(item) => item.name == decl.name && item.derives.eq,
+      togi_hir::Item::Enum(item) => item.name == decl.name && item.derives.eq,
+      _ => false,
+    })
+  }
+
+  /// The function type of a derived associated function (ADR-0009):
+  /// `encode: fn(Type) -> Unknown`, `decode: fn(Unknown) ->
+  /// Result<Type, String>`, `inspect: fn(Type) -> String`, all pure.
+  /// A cross-module use of an unexported type's derived function is
+  /// `togi/no-method`, like an unexported method.
+  pub(super) fn derived_fn_type(&mut self, target: &togi_hir::DerivedTarget, at: ExprId) -> Type {
+    let origin = togi_db::package_file(self.db, self.package, target.module.clone());
+    if origin.is_some_and(|file| file != self.file) && !target.exported {
+      self.issues.push(TypeIssue::new(
+        NO_METHOD_CODE,
+        format!(
+          "`{}` has no derived `{}`",
+          target.type_name,
+          target.kind.name()
+        ),
+        IssueAt::Expr(at),
+      ));
+      return Type::function(vec![Type::unknown()], Type::extern_());
+    }
+    let nominal = self.nominal_of_decl(&target.module, &target.type_name);
+    match target.kind {
+      togi_hir::DerivedKind::Encode => Type::function(vec![nominal], Type::unknown()),
+      togi_hir::DerivedKind::Decode =>
+        Type::function(vec![Type::unknown()], Type::result(nominal, Type::string())),
+      togi_hir::DerivedKind::Inspect => Type::function(vec![nominal], Type::string()),
+    }
+  }
+
+  /// Applies a derived associated-function call (`Type::encode(…)`).
+  pub(super) fn apply_derived(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    target: &togi_hir::DerivedTarget,
+    arg_refs: &[ArgRef],
+  ) -> Type {
+    let target = target.clone();
+    let fn_ty = self.derived_fn_type(&target, callee);
+    self.expr_types.insert(callee, fn_ty.clone());
+    self.apply_function(call_id, callee, &fn_ty, arg_refs, None)
+  }
+
+  /// Applies an `inspect(value, expected)` call (ADR-0032):
+  /// `inspect<T>(value: T, expected: String) -> ()`, pure.
+  pub(super) fn apply_inspect(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    arg_refs: &[ArgRef],
+  ) -> Type {
+    let fn_ty = Type::function(vec![self.fresh(), Type::string()], Type::unit());
+    self.expr_types.insert(callee, fn_ty.clone());
+    self.apply_function(call_id, callee, &fn_ty, arg_refs, None)
+  }
+
+  /// Applies the built-in `decode::<T>(raw) -> Result<T, String>`
+  /// (ADR-0009): `T` is pinned by the single turbofish type argument
+  /// and validated with the derived codecs' shape rules, so an inline
+  /// decode of an `Extern`/function/`Map<Int, _>` shape is diagnosed
+  /// exactly like a derived field of that shape would be. The raw
+  /// argument is checked against `Unknown` (an `Extern` from
+  /// `JSON.parse(…)` passes the boundary hole). The pinned `T` is
+  /// recorded for codegen, which reuses its codec generator. `None`
+  /// (the ordinary call paths apply) when there is no turbofish, the
+  /// callee is not the bare name `decode`, or a local, module-level or
+  /// imported `decode` shadows the built-in.
+  pub(super) fn apply_decode_builtin(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    arg_refs: &[ArgRef],
+    type_args: &[HirTypeId],
+  ) -> Option<Type> {
+    if type_args.is_empty() || self.path_segments(callee).as_slice() != ["decode"] {
+      return None;
+    }
+    if self.scopes.iter().any(|scope| scope.contains_key("decode"))
+      || self.tree.items.iter().any(
+        |item| matches!(item, Item::Function(item) if item.name == "decode" && !item.is_method()),
+      )
+      || self.imported_signature("decode").is_some()
+    {
+      return None;
+    }
+    if type_args.len() != 1 {
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!("expected 1 type argument, found {}", type_args.len()),
+        IssueAt::Expr(call_id),
+      ));
+      self.decode_calls.insert(call_id, Type::unknown());
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      return Some(Type::result(Type::unknown(), Type::string()));
+    }
+    let ty = self.body_type(type_args[0], false, IssueAt::Expr(call_id));
+    let mut messages = Vec::new();
+    validate_codec_ty(
+      self.db,
+      self.package,
+      &ty,
+      "Decode",
+      &format!("decode::<{ty}>"),
+      0,
+      &mut messages,
+    );
+    messages.sort();
+    messages.dedup();
+    for message in messages {
+      self.issues.push(TypeIssue::new(
+        UNSUPPORTED_DERIVE_CODE,
+        message,
+        IssueAt::Expr(call_id),
+      ));
+    }
+    self.decode_calls.insert(call_id, ty.clone());
+    let fn_ty = Type::function(vec![Type::unknown()], Type::result(ty, Type::string()));
+    self.expr_types.insert(callee, fn_ty.clone());
+    Some(self.apply_function(call_id, callee, &fn_ty, arg_refs, None))
+  }
+
+  pub(super) fn apply_method_path(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    target: &MethodTarget,
+    arg_refs: &[ArgRef],
+    type_args: &[HirTypeId],
+  ) -> Type {
+    let Some(method) = self.method_decl_of(target) else {
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      return Type::extern_();
+    };
+    if method.file != self.file && !target.exported {
+      self.issues.push(TypeIssue::new(
+        NO_METHOD_CODE,
+        format!("`{}` has no method `{}`", target.type_name, target.method),
+        IssueAt::Expr(callee),
+      ));
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      return Type::extern_();
+    }
+    let Some(given) = self.method_given(call_id, &method.signature, type_args) else {
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      return Type::extern_();
+    };
+    let fn_ty = self.instantiate_method(&method, None, Some(&given));
+    let arity = match fn_ty.data() {
+      TypeData::Function { params, .. } => params
+        .len()
+        .saturating_sub(usize::from(method.signature.has_self)),
+      _ => 0,
+    };
+    self.record_method(call_id, callee, &method, None, arity);
+    self.expr_types.insert(callee, fn_ty.clone());
+    let context = ArgContext::from_signature(
+      &method.signature,
+      format!("{}::{}", target.type_name, target.method),
+    );
+    self.apply_function(call_id, callee, &fn_ty, arg_refs, Some(&context))
+  }
+
+  /// The type of a member used as a value naming a method (no field
+  /// of that name — fields win for access): the method's function
+  /// type without `self`.
+  pub(super) fn member_method_value(
+    &mut self,
+    id: ExprId,
+    object: ExprId,
+    object_ty: &Type,
+    name: &str,
+  ) -> Option<Type> {
+    let pruned = self.resolve(object_ty);
+    let origin = self.nominal_origin(&pruned)?;
+    if self.has_nominal_field(&pruned, name) {
+      return None;
+    }
+    let methods = visible_methods_of_decl(self.db, self.package, origin, self.file);
+    let method = methods.iter().find(|m| m.signature.name == name)?.clone();
+    let fn_ty = self.instantiate_method(&method, Some(object_ty), None);
+    let TypeData::Function {
+      params,
+      ret,
+      effects: row,
+    } = fn_ty.data().clone()
+    else {
+      return Some(Type::extern_());
+    };
+    let explicit: Vec<Type> = if method.signature.has_self && !params.is_empty() {
+      params[1 ..].to_vec()
+    } else {
+      params
+    };
+    let arity = explicit.len();
+    self.record_method_value(id, &method, Some(object), arity);
+    Some(Type::function_with_effects(explicit, (*ret).clone(), row))
+  }
+
+  /// Applies a built-in collection member's function type: arguments
+  /// are checked positionally when a parameter type is known, extra
+  /// arguments are inferred unchecked, and missing trailing
+  /// (optional in JavaScript) arguments are not an error.
+  pub(super) fn apply_builtin_member(
+    &mut self,
+    call_id: ExprId,
+    fn_ty: &Type,
+    arg_refs: &[ArgRef],
+  ) -> Type {
+    let TypeData::Function { params, ret, .. } = self.resolve(fn_ty).data().clone() else {
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      return Type::extern_();
+    };
+    for (index, arg) in arg_refs.iter().enumerate() {
+      if arg.spread {
+        let _ = self.infer(arg.expr, None);
+      } else if let Some(expected) = params.get(index) {
+        let expected = expected.clone();
+        self.infer(arg.expr, Some(&expected));
+      } else {
+        let _ = self.infer(arg.expr, None);
+      }
+    }
+    // A callback handed to a built-in is invoked by it, so the
+    // callback's own row is performed here (effect-polymorphic
+    // `map`/`filter`/…, ADR-0007). The built-in itself is pure.
+    for (index, arg) in arg_refs.iter().enumerate() {
+      if arg.spread {
+        continue;
+      }
+      if let Some(param) = params.get(index) {
+        let param = self.resolve(param);
+        if let TypeData::Function { effects, .. } = param.data() {
+          let row = effects.clone();
+          self.add_row(&row, call_id);
+        }
+      }
+    }
+    self.call_rows.insert(call_id, EffectRow::empty());
+    (*ret).clone()
+  }
+}

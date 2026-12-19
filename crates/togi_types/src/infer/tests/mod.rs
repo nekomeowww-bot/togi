@@ -1,0 +1,422 @@
+use togi_db::{Database, Package, SourceFile};
+use togi_syntax::FileKind;
+
+use super::module_diagnostics;
+
+pub(super) fn check(source: &str) -> Vec<String> {
+  let db = Database::default();
+  let file = SourceFile::new(&db, "m.tg".to_owned(), source.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, String::new(), vec![file]);
+  module_diagnostics(&db, package, file)
+    .iter()
+    .map(|diagnostic| format!("{}: {}", diagnostic.code(), diagnostic.message()))
+    .collect()
+}
+
+#[test]
+fn return_mismatch_is_a_type_error() {
+  let diagnostics = check("fn add(a: Int, b: Int) -> String = a + b\n");
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert!(
+    diagnostics[0].contains("togi/type-mismatch"),
+    "{diagnostics:?}"
+  );
+  assert!(diagnostics[0].contains("String"), "{diagnostics:?}");
+  assert!(diagnostics[0].contains("Int"), "{diagnostics:?}");
+}
+
+#[test]
+fn derive_eq_allows_equality_and_structural_compare() {
+  // `#[derive(Eq)]` admits `==` on the type (ADR-0009).
+  let diagnostics = check(
+    "#[derive(Eq)]\nstruct User { id: Int, name: String }\n\
+     fn same(a: User, b: User) -> Bool = a == b\n",
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  // Without the derive, `==` on a nominal type is an error.
+  let diagnostics = check(
+    "struct User { id: Int, name: String }\n\
+     fn same(a: User, b: User) -> Bool = a == b\n",
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("requires `#[derive(Eq)]`")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn nested_unknown_equality() {
+  // Bare `None` has type `Unknown`; nested inside `Option`/`Result`
+  // it must still compare against a concrete payload type.
+  for text in [
+    "fn f() -> Bool = Some(None) == Some(None)\n",
+    "fn f() -> Bool = Ok(None) == Ok(None)\n",
+    "fn f() -> Bool = Some(Some(3)) == Some(None)\n",
+    "fn f() -> Bool = [None, Some(1)] == [None, Some(1)]\n",
+    "fn f() -> Bool = Some([1]) == Some([1])\n",
+    "fn f() -> Bool = (1, 'a') == (1, 'a')\n",
+  ] {
+    let diagnostics = check(text);
+    assert!(diagnostics.is_empty(), "{text}: {diagnostics:?}");
+  }
+  // Genuinely different shapes still mismatch.
+  let diagnostics = check("fn f() -> Bool = Some(1) == Some('a')\n");
+  assert!(
+    diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn derive_encode_decode_inspect_signatures() {
+  // `encode: fn(Type) -> Unknown`, `decode: fn(Unknown) ->
+  // Result<Type, String>`, `inspect: fn(Type) -> String` (pure).
+  let diagnostics = check(
+    "#[derive(Eq, Inspect, Decode, Encode)]\nstruct User { id: Int, name: String }\n\
+     fn roundTrip(u: User) -> String with Js {\n\
+       let raw: Unknown = User::encode(u)\n\
+       let text: String = User::inspect(u)\n\
+       match User::decode(raw) {\n\
+         Ok(decoded) => text\n\
+         Err(error) => error\n\
+       }\n\
+     }\n",
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  // A derived function its type does not derive is no method.
+  let diagnostics = check("struct User { id: Int }\nfn f(u: User) -> Unknown = User::encode(u)\n");
+  assert!(
+    diagnostics.iter().any(|d| d.contains("paths with ::")),
+    "{diagnostics:?}"
+  );
+  // An unknown derive name is a diagnostic of its own.
+  let diagnostics = check("#[derive(Frobnicate)]\nstruct User { id: Int }\n");
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/unknown-derive")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn decode_builtin_decodes_inline_types() {
+  // A record type decodes inline from an `Extern` boundary value.
+  let diagnostics = check(
+    "fn parse(raw: String) -> Result<{ id: Int, name: String }, String> =\n\
+       decode::<{ id: Int, name: String }>(JSON.parse(raw))\n",
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  // Exactly one raw argument: `Unknown` itself accepts any value.
+  let diagnostics =
+    check("fn parse(raw: Unknown) -> Result<Int, String> = decode::<Int>(raw, raw)\n");
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/type-mismatch") && d.contains("expected 1 arguments")),
+    "{diagnostics:?}"
+  );
+  // Unsupported shapes are rejected like a derived codec's fields.
+  for text in [
+    "fn parse(raw: Unknown) -> Result<Extern, String> = decode::<Extern>(raw)\n",
+    "fn parse(raw: Unknown) -> Result<Map<Int, String>, String> =\n\
+       decode::<Map<Int, String>>(raw)\n",
+    "fn parse(raw: Unknown) -> Result<fn(Int) -> Int, String> =\n\
+       decode::<fn(Int) -> Int>(raw)\n",
+  ] {
+    let diagnostics = check(text);
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/unsupported-derive")),
+      "{text}: {diagnostics:?}"
+    );
+  }
+  // A user-defined `decode` shadows the built-in: the turbofish is
+  // the user's generic parameter, so `Extern` is not rejected.
+  let diagnostics = check(
+    "fn decode<T>(value: Unknown) -> Result<T, String> = Err('no')\n\
+     fn parse(raw: Unknown) -> Result<Unknown, String> = decode::<Extern>(raw)\n",
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn jsx_component_props_are_type_checked() {
+  fn check_tgx(source: &str) -> Vec<String> {
+    let db = Database::default();
+    let file = SourceFile::new(&db, "m.tgx".to_owned(), source.to_owned(), FileKind::Tgx);
+    let package = Package::new(&db, String::new(), vec![file]);
+    module_diagnostics(&db, package, file)
+      .iter()
+      .map(|diagnostic| format!("{}: {}", diagnostic.code(), diagnostic.message()))
+      .collect()
+  }
+  let badge = "\
+export struct Props { title: String, count: Int }\n\
+export fn Badge({ title, count }: Props) -> Jsx = <span>{title}</span>\n";
+  // Correct props (struct parameter) pass.
+  let diagnostics = check_tgx(&format!(
+    "{badge}export fn App() -> Jsx = <Badge title=\"hi\" count={{1}} />\n"
+  ));
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  // A wrong-typed prop is a type mismatch.
+  let diagnostics = check_tgx(&format!(
+    "{badge}export fn App() -> Jsx = <Badge title={{123}} count={{1}} />\n"
+  ));
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/type-mismatch") && d.contains("String") && d.contains("Int")),
+    "{diagnostics:?}"
+  );
+  // A missing required prop is diagnosed.
+  let diagnostics = check_tgx(&format!(
+    "{badge}export fn App() -> Jsx = <Badge title=\"hi\" />\n"
+  ));
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/no-field") && d.contains("missing required prop `count`")),
+    "{diagnostics:?}"
+  );
+  // An unknown prop is diagnosed.
+  let diagnostics = check_tgx(&format!(
+    "{badge}export fn App() -> Jsx = <Badge title=\"hi\" count={{1}} extra={{2}} />\n"
+  ));
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/no-field") && d.contains("has no prop `extra`")),
+    "{diagnostics:?}"
+  );
+  // `key` is not a prop and never diagnosed.
+  let diagnostics = check_tgx(&format!(
+    "{badge}export fn App() -> Jsx = <Badge title=\"hi\" count={{1}} key=\"b\" />\n"
+  ));
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  // Individual parameters are props by name.
+  let chip = "export fn Chip(title: String) -> Jsx = <span>{title}</span>\n";
+  let diagnostics = check_tgx(&format!(
+    "{chip}export fn App() -> Jsx = <Chip title=\"hi\" />\n"
+  ));
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  let diagnostics = check_tgx(&format!(
+    "{chip}export fn App() -> Jsx = <Chip title={{1}} />\n"
+  ));
+  assert!(
+    diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+    "{diagnostics:?}"
+  );
+  // A record parameter's fields are the props.
+  let tag = "export fn Tag(props: { label: String }) -> Jsx = <span>{props.label}</span>\n";
+  let diagnostics = check_tgx(&format!(
+    "{tag}export fn App() -> Jsx = <Tag label={{2}} />\n"
+  ));
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/type-mismatch") && d.contains("String") && d.contains("Int")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn inspect_builtin_takes_any_value_and_a_string() {
+  let diagnostics = check("#[test]\nfn t() {\n  inspect(42, '42')\n  inspect('x', 'x')\n}\n");
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  // The expected string must be a String.
+  let diagnostics = check("#[test]\nfn t() {\n  inspect(42, 42)\n}\n");
+  assert!(
+    diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn annotated_let_mismatch_is_a_type_error() {
+  let diagnostics = check("let x: Int = 'a'\n");
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert!(
+    diagnostics[0].contains("togi/type-mismatch"),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn pipe_placeholder_segment_infers_the_left_type() {
+  // `parts.filter(…) |> _.map(…)`: the lifted segment's parameter
+  // must be the filtered array's type before its body is checked,
+  // or `.map` on the unconstrained parameter defaults to
+  // `Option::map`.
+  let diagnostics = check(
+    "enum ContentPart { Text(String), Summary { text: String, kind: String } }\n\
+     fn extractSummary(parts: Array<ContentPart>) -> Array<String> {\n\
+       parts\n\
+         .filter(part => match part { Summary { text, kind } => true, Text(_) => false })\n\
+         |> _.map(part => match part { Summary { text, kind } => text, Text(_) => '' })\n\
+     }\n",
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn pipe_arrow_segment_infers_the_left_type() {
+  let diagnostics = check(
+    "enum ContentPart { Text(String), Summary { text: String, kind: String } }\n\
+     fn extractSummary(parts: Array<ContentPart>) -> Array<String> {\n\
+       parts\n\
+         |> x => x.map(part => match part { Summary { text, kind } => text, Text(_) => '' })\n\
+     }\n",
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn directly_called_closure_infers_its_argument_type() {
+  let diagnostics = check("let ys: Array<Int> = (xs => xs.map(n => n + 1))([1, 2])\n");
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  // The inference must not merely silence mismatches.
+  let diagnostics = check("let ys: Array<String> = (xs => xs.map(n => n + 1))([1, 2])\n");
+  assert!(
+    diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn nested_capture_in_an_inner_call_names_the_trap_and_the_fix() {
+  // `_.price` lifts at `addTax`, not at the outer `map`: the error
+  // must say so and point at the arrow/composition spellings.
+  let diagnostics = check(
+    "struct Item { name: String, price: Number }\n\
+     fn addTax(rate: Number, price: Number) -> Number = price + price * rate\n\
+     let items = [Item { name: 'pen', price: 10 }]\n\
+     let taxes = items.map(addTax(0.2, _.price))\n",
+  );
+  assert!(
+    diagnostics.iter().any(|d| d.contains(
+      "lifts only the \
+         innermost call argument"
+    ) && d.contains("x => f(..., x.field)")
+      && d.contains("_.field >> f(..., _)")),
+    "{diagnostics:?}"
+  );
+  // Both spellings the hint names do type-check.
+  let diagnostics = check(
+    "struct Item { name: String, price: Number }\n\
+     fn addTax(rate: Number, price: Number) -> Number = price + price * rate\n\
+     let items = [Item { name: 'pen', price: 10 }]\n\
+     let a = items.map(_.price >> addTax(0.2, _))\n\
+     let b = items.map(item => addTax(0.2, item.price))\n",
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+/// Applies a diagnostic's (first) fix to `source`, returning the
+/// edited text.
+pub(super) fn apply_fix(source: &str, diagnostics: &[togi_db::Diagnostic], code: &str) -> String {
+  let diagnostic = diagnostics
+    .iter()
+    .find(|diagnostic| diagnostic.code() == code)
+    .unwrap_or_else(|| panic!("no {code} diagnostic in {diagnostics:?}"));
+  let fix = diagnostic
+    .fixes()
+    .first()
+    .unwrap_or_else(|| panic!("{code} diagnostic carries no fix: {diagnostic:?}"));
+  let mut edited = source.to_owned();
+  for edit in fix.edits.iter().rev() {
+    let start = u32::from(edit.range.start()) as usize;
+    let end = u32::from(edit.range.end()) as usize;
+    edited.replace_range(start .. end, &edit.replacement);
+  }
+  edited
+}
+
+pub(super) fn diagnostics_of(source: &str) -> Vec<togi_db::Diagnostic> {
+  let db = Database::default();
+  let file = SourceFile::new(&db, "m.tg".to_owned(), source.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, String::new(), vec![file]);
+  module_diagnostics(&db, package, file)
+}
+
+#[test]
+fn missing_annotation_fix_inserts_the_inferred_parameter_type() {
+  let source = "fn add(a: Int, b) -> Int = a + b\n";
+  let diagnostics = diagnostics_of(source);
+  let edited = apply_fix(source, &diagnostics, "togi/missing-annotation");
+  assert_eq!(edited, "fn add(a: Int, b: Int) -> Int = a + b\n");
+  let after = diagnostics_of(&edited);
+  assert!(
+    after.is_empty(),
+    "after the fix the program must type-check: {after:?}"
+  );
+}
+
+#[test]
+fn missing_return_type_fix_inserts_the_inferred_return_type() {
+  let source = "export fn greet(name: String) = 'hi {name}'\n";
+  let diagnostics = diagnostics_of(source);
+  let edited = apply_fix(source, &diagnostics, "togi/missing-return-type");
+  assert_eq!(
+    edited,
+    "export fn greet(name: String) -> String = 'hi {name}'\n"
+  );
+  let after = diagnostics_of(&edited);
+  assert!(
+    after.is_empty(),
+    "after the fix the program must type-check: {after:?}"
+  );
+}
+
+#[test]
+fn inferred_return_type_propagates_through_private_calls() {
+  // `inner`/`outer` have no return annotations: the mismatch at the
+  // top-level `let` is only visible if `outer`'s inferred return
+  // type reaches the caller (ticket 02's SCC propagation).
+  let diagnostics = check(
+    "fn inner(x: Int) = x + 1\n\nfn outer(y: Int) = inner(y) * 2\n\nlet z: String = outer(1)\n",
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/type-mismatch") && d.contains("String") && d.contains("Int")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn recursive_private_function_without_return_type_is_an_error() {
+  let diagnostics = check("fn f(n: Int) = if n <= 0 { 0 } else { f(n - 1) }\n");
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/recursive-inference")),
+    "{diagnostics:?}"
+  );
+  // With an annotation the same recursion is fine.
+  let diagnostics = check("fn f(n: Int) -> Int = if n <= 0 { 0 } else { f(n - 1) }\n");
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn missing_annotations_are_errors() {
+  let diagnostics = check("fn add(a: Int, b) -> Int = a\n");
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/missing-annotation")),
+    "{diagnostics:?}"
+  );
+  let diagnostics = check("export fn greet(name: String) = 'hi {name}'\n");
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/missing-return-type")),
+    "{diagnostics:?}"
+  );
+}
+
+mod more;

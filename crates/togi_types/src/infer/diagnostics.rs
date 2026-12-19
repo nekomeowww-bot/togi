@@ -1,0 +1,162 @@
+use super::{
+  AMBIGUOUS_VARIANT_CODE,
+  Checker,
+  ConstructorKind,
+  ConstructorTarget,
+  EFFECT_MISMATCH_CODE,
+  IssueAt,
+  TYPE_MISMATCH_CODE,
+  Type,
+  TypeData,
+  TypeIssue,
+  decl_key_of,
+  qualified_variant_name,
+  resolve_decl_for_path,
+};
+
+impl Checker<'_> {
+  pub(super) fn mismatch(&mut self, at: IssueAt, expected: &Type, found: &Type) {
+    let expected = self.prune(expected);
+    let found = self.prune(found);
+    // A shape-matching function mismatch is about effects alone:
+    // name the extra effects under `togi/effect-mismatch`.
+    if let Some(extra) = self.effect_mismatch_extra.take()
+      && !extra.is_empty()
+      && matches!(expected.data(), TypeData::Function { .. })
+      && matches!(found.data(), TypeData::Function { .. })
+    {
+      self.issues.push(TypeIssue::new(
+        EFFECT_MISMATCH_CODE,
+        format!(
+          "expected {}, found {}; the found function performs {} which the expected type does not allow",
+          expected.print_abbreviated(),
+          found.print_abbreviated(),
+          extra.join(" + ")
+        ),
+        at,
+      ));
+      return;
+    }
+    self.issues.push(TypeIssue::new(
+      TYPE_MISMATCH_CODE,
+      format!(
+        "expected {}, found {}",
+        expected.print_abbreviated(),
+        found.print_abbreviated()
+      ),
+      at,
+    ));
+  }
+
+  /// The declaration a constructor candidate belongs to: the core
+  /// `Option`/`Result` for the built-ins, else the enum (or struct)
+  /// its local name resolves to in this module.
+  pub(super) fn candidate_decl(&self, target: &ConstructorTarget) -> Option<crate::ty::DeclKey> {
+    match target.kind {
+      ConstructorKind::Some | ConstructorKind::None => Some(crate::ty::DeclKey::core("Option")),
+      ConstructorKind::Ok | ConstructorKind::Err => Some(crate::ty::DeclKey::core("Result")),
+      ConstructorKind::Variant => {
+        if target.enum_name.is_empty() {
+          return None;
+        }
+        resolve_decl_for_path(
+          self.db,
+          self.package,
+          self.file,
+          std::slice::from_ref(&target.enum_name),
+        )
+        .map(|origin| decl_key_of(self.db, origin))
+      },
+      ConstructorKind::Struct => resolve_decl_for_path(
+        self.db,
+        self.package,
+        self.file,
+        std::slice::from_ref(&target.name),
+      )
+      .map(|origin| decl_key_of(self.db, origin)),
+    }
+  }
+
+  /// The nominal declaration an expected type names: the type itself,
+  /// or — for a constructor used as a function value — its return
+  /// type (`xs.map(Circle)` expects `fn(Number) -> Shape`).
+  pub(super) fn expected_nominal_decl(&self, expected: &Type) -> Option<crate::ty::DeclKey> {
+    let resolved = self.resolve(expected);
+    match resolved.data() {
+      TypeData::Nominal { decl, .. } => Some(decl.clone()),
+      TypeData::Function { ret, .. } => match self.resolve(ret).data() {
+        TypeData::Nominal { decl, .. } => Some(decl.clone()),
+        _ => None,
+      },
+      _ => None,
+    }
+  }
+
+  /// Chooses the candidate `candidates` an expected type denotes
+  /// (ADR-0023): the one whose declaration the expected type names.
+  /// With no expected type that disambiguates (none written, or an
+  /// unbound variable / `Unknown` / `Extern` hole), the name is
+  /// `togi/ambiguous-variant` and the first candidate is the fallback
+  /// the choice records (emission is blocked by the diagnostic). A
+  /// concrete expected type no candidate matches falls back to the
+  /// first candidate too, leaving the ordinary type-mismatch
+  /// diagnostic to name the expected and found types.
+  pub(super) fn choose_variant(
+    &mut self,
+    candidates: &[ConstructorTarget],
+    expected: Option<&Type>,
+    at: IssueAt,
+    name: &str,
+  ) -> ConstructorTarget {
+    let first = candidates
+      .first()
+      .expect("a candidate set is never empty")
+      .clone();
+    if candidates.len() == 1 {
+      return first;
+    }
+    if let Some(expected_ty) = expected {
+      if let Some(decl) = self.expected_nominal_decl(expected_ty) {
+        if let Some(found) = candidates
+          .iter()
+          .find(|candidate| self.candidate_decl(candidate).as_ref() == Some(&decl))
+        {
+          return found.clone();
+        }
+        return first;
+      }
+      let resolved = self.resolve(expected_ty);
+      // A function expected type disambiguates only through a
+      // concrete nominal return (`xs.map(Circle)` with the element
+      // function still a fresh variable does not).
+      let ret_is_open = match resolved.data() {
+        TypeData::Function { ret, .. } => matches!(
+          self.resolve(ret).data(),
+          TypeData::Var(_) | TypeData::Extern | TypeData::Unknown | TypeData::Never
+        ),
+        _ => false,
+      };
+      let concretely_wrong = !ret_is_open
+        && !matches!(
+          resolved.data(),
+          TypeData::Var(_) | TypeData::Extern | TypeData::Unknown | TypeData::Never
+        );
+      if concretely_wrong {
+        return first;
+      }
+    }
+    let listing = candidates
+      .iter()
+      .map(qualified_variant_name)
+      .collect::<Vec<_>>()
+      .join(", ");
+    self.issues.push(TypeIssue::new(
+      AMBIGUOUS_VARIANT_CODE,
+      format!(
+        "ambiguous variant `{name}`: it belongs to several enums in scope ({listing}); qualify it"
+      ),
+      at,
+    ));
+    first
+  }
+}

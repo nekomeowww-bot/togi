@@ -1,0 +1,186 @@
+use super::{
+  Checker,
+  ConstructorKind,
+  ConstructorTarget,
+  ExprId,
+  FieldSig,
+  IssueAt,
+  NON_EXHAUSTIVE_MATCH_CODE,
+  Pat,
+  PatternId,
+  REFUTABLE_PARAMETER_CODE,
+  Type,
+  TypeData,
+  TypeIssue,
+  UNREACHABLE_ARM_CODE,
+  pat_contains_opaque,
+  print_pat,
+};
+
+impl Checker<'_> {
+  /// A parameter pattern must match every value of the parameter
+  /// type (`togi/refutable-parameter`): normalized with the match
+  /// exhaustiveness machinery, the pattern is refutable when `_` is
+  /// still useful against it. Subjects the analysis cannot read
+  /// (still a variable after binding, `Unknown`/`Extern`, or a
+  /// normalized pattern containing an opaque test) are not reported.
+  pub(super) fn check_refutable_parameter(&mut self, pattern: PatternId, subject: &Type) {
+    let subject = self.resolve(subject);
+    if matches!(
+      subject.data(),
+      TypeData::Var(_) | TypeData::Unknown | TypeData::Extern | TypeData::Never
+    ) {
+      return;
+    }
+    let normalized = self.normalize_pattern(pattern, &subject, 0);
+    if pat_contains_opaque(&normalized) {
+      return;
+    }
+    let useful = self.useful(
+      &[vec![normalized]],
+      &[Pat::Wildcard],
+      std::slice::from_ref(&subject),
+      &[0],
+      0,
+    );
+    if useful.is_some() {
+      self.issues.push(TypeIssue::new(
+        REFUTABLE_PARAMETER_CODE,
+        "refutable parameter pattern: a parameter pattern must match every value of its type",
+        IssueAt::Pattern(pattern),
+      ));
+    }
+  }
+
+  /// Exhaustiveness and unreachable-arm analysis for one `match`
+  /// (ticket 03), over the patterns normalized against the subject
+  /// type. The analysis is Maranget's usefulness algorithm (as in
+  /// rustc's `pattern_analysis`): a pattern vector `q` is *useful*
+  /// against a matrix of earlier rows when some value matches `q`
+  /// but no row. The match is exhaustive when `_` is not useful
+  /// against the unguarded arms; an arm is unreachable when its
+  /// pattern is not useful against the earlier unguarded arms (a
+  /// guarded arm's pattern counts for reachability, never coverage).
+  /// Subjects with no enumerable constructors (`Unknown`, `Extern`,
+  /// `String`, `Number`, …) are exhaustive only through a catch-all
+  /// arm: the witness `_` is then the missing pattern. `Extern` and
+  /// `Unknown` subjects additionally never record the match as
+  /// proven exhaustive, so codegen keeps their runtime throw.
+  pub(super) fn analyze_match(
+    &mut self,
+    match_id: ExprId,
+    subject_ty: &Type,
+    arms: &[togi_hir::MatchArm],
+  ) {
+    let subject = self.resolve(subject_ty);
+    if matches!(subject.data(), TypeData::Never) {
+      self.exhaustive_matches.insert(match_id);
+      return;
+    }
+    if arms.is_empty() {
+      // A match with no arms is a syntax/lowering error already
+      // (for example `let x = match y`); analyzing it would only
+      // cascade a second diagnostic onto the broken construct.
+      return;
+    }
+    let pats: Vec<Pat> = arms
+      .iter()
+      .map(|arm| self.normalize_pattern(arm.pattern, &subject, 0))
+      .collect();
+    // Unreachable arms (a warning; emission continues).
+    let mut prior: Vec<Vec<Pat>> = Vec::new();
+    for (arm, pat) in arms.iter().zip(&pats) {
+      if self
+        .useful(
+          &prior,
+          std::slice::from_ref(pat),
+          std::slice::from_ref(&subject),
+          std::slice::from_ref(&0),
+          0,
+        )
+        .is_none()
+      {
+        self.issues.push(TypeIssue::warning(
+          UNREACHABLE_ARM_CODE,
+          "unreachable match arm: earlier arms already match this pattern",
+          IssueAt::Pattern(arm.pattern),
+        ));
+      }
+      if arm.guard.is_none() {
+        prior.push(vec![pat.clone()]);
+      }
+    }
+    // Coverage by the unguarded arms, collecting up to three missing
+    // witnesses for the diagnostic.
+    let mut rows: Vec<Vec<Pat>> = arms
+      .iter()
+      .zip(&pats)
+      .filter(|(arm, _)| arm.guard.is_none())
+      .map(|(_, pat)| vec![pat.clone()])
+      .collect();
+    let mut witnesses: Vec<String> = Vec::new();
+    for _ in 0 .. 3 {
+      match self.useful(
+        &rows,
+        &[Pat::Wildcard],
+        std::slice::from_ref(&subject),
+        std::slice::from_ref(&0),
+        0,
+      ) {
+        Some(witness) => {
+          witnesses.push(print_pat(&witness[0]));
+          rows.push(witness);
+        },
+        None => break,
+      }
+    }
+    if witnesses.is_empty() {
+      let open_subject = matches!(subject.data(), TypeData::Extern | TypeData::Unknown);
+      if !open_subject {
+        self.exhaustive_matches.insert(match_id);
+      }
+    } else {
+      let listing = witnesses
+        .iter()
+        .map(|witness| format!("`{witness}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+      self.issues.push(TypeIssue::new(
+        NON_EXHAUSTIVE_MATCH_CODE,
+        format!(
+          "non-exhaustive match: missing {listing}; add an arm for each missing pattern, or a `_` catch-all arm"
+        ),
+        IssueAt::Expr(match_id),
+      ));
+    }
+  }
+
+  /// The constructor information `target`'s fields carry in this
+  /// pattern's context: declared fields with types instantiated by
+  /// the subject's nominal arguments (or `Extern` when the subject
+  /// names no such declaration).
+  pub(super) fn target_field_sigs(
+    &mut self,
+    target: &ConstructorTarget,
+    subject: &Type,
+  ) -> Vec<FieldSig> {
+    let expected_args: Vec<Type> = match self.resolve(subject).data() {
+      TypeData::Nominal { args, .. } => args.clone(),
+      _ => Vec::new(),
+    };
+    let variant = (target.kind == ConstructorKind::Variant).then_some(target.name.as_str());
+    self.constructor_origin(target, &[]).map_or_else(
+      || {
+        target
+          .fields
+          .iter()
+          .map(|name| FieldSig {
+            name: name.clone(),
+            ty: Type::extern_(),
+          })
+          .collect::<Vec<_>>()
+      },
+      |origin| self.constructor_fields(origin, variant, &expected_args).0,
+    )
+  }
+}

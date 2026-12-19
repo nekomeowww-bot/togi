@@ -1,0 +1,147 @@
+use super::{
+  BTreeMap,
+  Checker,
+  EFFECT_MISMATCH_CODE,
+  EffectFrame,
+  EffectRow,
+  ExprId,
+  HirTypeId,
+  IssueAt,
+  LowerCtx,
+  ModuleItemTree,
+  Type,
+  TypeData,
+  TypeIssue,
+  body_generics,
+  row_subset_decl,
+};
+
+impl Checker<'_> {
+  #[allow(
+    clippy::too_many_lines,
+    reason = "closure typing: parameters, body frame, declared/expected rows"
+  )]
+  pub(super) fn infer_closure(
+    &mut self,
+    id: ExprId,
+    params: &[togi_hir::Param],
+    return_type: Option<HirTypeId>,
+    effects: Option<&[togi_hir::EffectTermHir]>,
+    body_id: ExprId,
+    expected: Option<&Type>,
+  ) -> Type {
+    let expected_fn = expected.and_then(|ty| {
+      let pruned = self.resolve(ty);
+      match pruned.data().clone() {
+        TypeData::Function {
+          params,
+          ret,
+          effects,
+        } => Some((params, (*ret).clone(), effects)),
+        _ => None,
+      }
+    });
+    let declared_row = effects.map(|terms| {
+      let shim = ModuleItemTree {
+        items: self.tree.items.clone(),
+        types: self.body.types.clone(),
+      };
+      let generics = body_generics(&self.signature);
+      let mut ctx = LowerCtx::for_body(
+        self.db,
+        self.package,
+        self.file,
+        generics,
+        IssueAt::Expr(id),
+      );
+      let row = ctx.lower_effect_row(&shim, self.file, terms);
+      ctx.issues.iter().for_each(|issue| {
+        if !self.issues.contains(issue) {
+          self.issues.push(issue.clone());
+        }
+      });
+      row
+    });
+    let mut scope: BTreeMap<String, Type> = BTreeMap::new();
+    let mut param_tys: Vec<Type> = Vec::new();
+    for (index, param) in params.iter().enumerate() {
+      let ty = if let Some(ty_id) = param.ty {
+        self.body_type(ty_id, true, IssueAt::ClosureParam {
+          expr: id,
+          index: u16::try_from(index).unwrap_or(u16::MAX),
+        })
+      } else if let Some((expected_params, _, _)) = &expected_fn
+        && let Some(ty) = expected_params.get(index)
+      {
+        ty.clone()
+      } else {
+        self.fresh()
+      };
+      scope.insert(param.name.clone(), ty.clone());
+      param_tys.push(ty);
+      if let Some(pattern) = param.pattern {
+        self.param_patterns.insert(pattern);
+      }
+    }
+    let annotated_ret = return_type
+      .map(|ty_id| self.body_type(ty_id, false, IssueAt::ClosureParam { expr: id, index: 0 }));
+    let ret_ty = annotated_ret
+      .clone()
+      .or_else(|| expected_fn.as_ref().map(|(_, ret, _)| ret.clone()))
+      .unwrap_or_else(|| self.fresh());
+    self.scopes.push(scope);
+    self.return_stack.push(ret_ty.clone());
+    // A closure gets a fresh row variable's worth of frame: what its
+    // body performs is the closure's own row (generalised for named
+    // functions only, ADR-0007).
+    self.effect_frames.push(EffectFrame::default());
+    if annotated_ret.is_some() || expected_fn.is_some() {
+      let _ = self.infer(body_id, Some(&ret_ty));
+    } else {
+      let body_ty = self.infer(body_id, None);
+      let _ = self.assignable(&ret_ty, &body_ty);
+    }
+    let performed = self.effect_frames.pop().unwrap_or_default();
+    self.return_stack.pop();
+    self.scopes.pop();
+    let performed_row = EffectRow {
+      effects: performed.effects,
+      vars: performed.vars,
+    };
+    let closure_row = match &declared_row {
+      Some(declared) => {
+        if !row_subset_decl(&self.prune_row(&performed_row), declared) {
+          let extra = self.extra_effect_names(declared, &performed_row);
+          self.issues.push(TypeIssue::new(
+            EFFECT_MISMATCH_CODE,
+            format!(
+              "this closure performs {} which its declared row `with {}` does not allow",
+              extra.join(" + "),
+              declared.display()
+            ),
+            IssueAt::Expr(id),
+          ));
+        }
+        declared.clone()
+      },
+      None => performed_row,
+    };
+    if let Some((_, _, expected_row)) = &expected_fn
+      && !self.row_assignable(expected_row, &closure_row)
+    {
+      let extra = self.extra_effect_names(expected_row, &closure_row);
+      let expected_text =
+        expected.map_or_else(String::new, |ty| self.prune(ty).print_abbreviated());
+      self.issues.push(TypeIssue::new(
+        EFFECT_MISMATCH_CODE,
+        format!(
+          "expected {expected_text}, found a function performing {}; the expected type does not allow {}",
+          closure_row.display(),
+          extra.join(" + ")
+        ),
+        IssueAt::Expr(id),
+      ));
+    }
+    Type::function_with_effects(param_tys, ret_ty, closure_row)
+  }
+}

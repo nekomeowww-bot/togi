@@ -1,0 +1,247 @@
+//! Bidirectional body inference over HIR.
+//!
+//! `infer_body` is position-free: it returns pruned types plus [`TypeIssue`]s
+//! keyed by arena IDs. The rangeful queries map issues onto CST ranges.
+//! A body's inference reuses a callee's inferred return type through the
+//! [`fn_return_type`] query, so editing a private body whose inferred return
+//! type does not change re-runs no other body's inference.
+
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  fmt::Write as _,
+};
+
+use togi_db::{
+  AMBIGUOUS_OPERATION_CODE,
+  AMBIGUOUS_VARIANT_CODE,
+  Db,
+  Diagnostic,
+  EFFECT_MISMATCH_CODE,
+  EFFECT_NAME_CLASH_CODE,
+  EXCESS_FIELD_CODE,
+  INT_EXPECTED_CODE,
+  MISSING_ANNOTATION_CODE,
+  MISSING_AWAIT_CODE,
+  MISSING_EFFECTS_CODE,
+  MISSING_HANDLER_CLAUSE_CODE,
+  MISSING_RETURN_TYPE_CODE,
+  NEEDLESS_AWAIT_CODE,
+  NO_FIELD_CODE,
+  NO_METHOD_CODE,
+  NON_EXHAUSTIVE_MATCH_CODE,
+  Package,
+  RECURSIVE_INFERENCE_CODE,
+  REFUTABLE_PARAMETER_CODE,
+  SourceFile,
+  TYPE_MISMATCH_CODE,
+  UNHANDLED_EFFECT_CODE,
+  UNREACHABLE_ARM_CODE,
+  UNRESOLVED_NAME_CODE,
+};
+use togi_hir::{
+  BinaryOp,
+  Body,
+  CallArg,
+  ConstructorKind,
+  ConstructorTarget,
+  Expr,
+  ExprId,
+  ForIterable,
+  HandlerClause,
+  IfCondition,
+  Item,
+  ItemId,
+  JsxAttribute,
+  MethodTarget,
+  ModuleItemTree,
+  OperationTarget,
+  Pattern,
+  PatternId,
+  RecordField,
+  ResolvedExpr,
+  ResolvedPattern,
+  Statement,
+  TypeId as HirTypeId,
+  UnaryOp,
+  VariantPatternField,
+  VariantPatternInfo,
+};
+use togi_syntax::{Fix, TextEdit, TextRange, TextSize};
+
+use crate::{
+  signatures::{
+    DeclOrigin,
+    FieldSig,
+    IssueAt,
+    LowerCtx,
+    MethodDecl,
+    TypeIssue,
+    body_generics,
+    decl_key_of,
+    effect_decl,
+    enum_variants,
+    item_signature,
+    local_decl,
+    resolve_decl_for_path,
+    struct_fields,
+    visible_methods_of_decl,
+  },
+  ty::{DeclKey, EffectApp, EffectRow, EffectVar, RowTail, Type, TypeData},
+};
+
+const MAX_DEPTH: usize = 256;
+
+mod analyze;
+mod apply;
+mod arith;
+mod assign;
+mod bind;
+mod blocks;
+mod builtins;
+mod callgraph;
+mod calls;
+mod closures;
+mod contracts;
+mod ctor;
+mod derived;
+mod diag;
+mod diagnostics;
+mod domain;
+mod dump;
+mod exhaust;
+mod expr;
+mod handle;
+mod helpers;
+mod instantiate;
+mod intrinsics;
+mod lets;
+mod literal_patterns;
+mod lookup;
+mod loops;
+mod methods;
+mod module_diag;
+mod operations;
+mod ops;
+mod pat;
+mod patterns;
+mod postfix;
+mod queries;
+mod record;
+mod rows;
+mod runner;
+mod stmts;
+mod types;
+mod unify;
+mod useful;
+mod walk;
+mod walk_expr;
+
+pub use callgraph::call_graph_sccs;
+pub use contracts::UNSUPPORTED_DERIVE_CODE;
+pub use diag::{infer_body_diagnostics, signature_diagnostics};
+pub use dump::dump_types;
+use helpers::{EffectFrame, PropagateCheck};
+pub use module_diag::{module_diagnostics, module_type_diagnostics};
+use pat::UsefulState;
+pub use queries::{fn_effect_row, fn_return_type, infer_body};
+pub use types::{BindingType, BodyTypes, IntrinsicCall, MethodCall, MethodValue, PropagateKind};
+
+#[allow(
+  clippy::wildcard_imports,
+  reason = "shared checker helpers are defined in submodules and used across them via super::*"
+)]
+use self::{callgraph::*, contracts::*, exhaust::*, helpers::*, pat::*, walk::*, walk_expr::*};
+
+#[cfg(test)]
+mod tests;
+
+struct Checker<'a> {
+  db: &'a dyn Db,
+  package: Package,
+  file: SourceFile,
+  item_id: ItemId,
+  body: Body,
+  tree: ModuleItemTree,
+  signature: crate::signatures::FnSignature,
+  resolved_exprs: BTreeMap<ExprId, ResolvedExpr>,
+  resolved_patterns: BTreeMap<PatternId, ResolvedPattern>,
+  /// Bare-variant candidate sets from resolution (ADR-0023), for the
+  /// names several enums in scope provide.
+  expr_candidates: BTreeMap<ExprId, Vec<ConstructorTarget>>,
+  pattern_candidates: BTreeMap<PatternId, Vec<ConstructorTarget>>,
+  /// The candidate inference chose, per expression/pattern.
+  expr_choices: BTreeMap<ExprId, ConstructorTarget>,
+  pattern_choices: BTreeMap<PatternId, VariantPatternInfo>,
+  /// Matches proven exhaustive over a concrete type.
+  exhaustive_matches: BTreeSet<ExprId>,
+  /// How each `?` was typed (see [`BodyTypes::propagates`]).
+  propagates: BTreeMap<ExprId, PropagateKind>,
+  /// `?` checks deferred until the enclosing function's return
+  /// type is known (an inferred return is a variable while the
+  /// body is checked, and only later settles to `Option`/`Result`).
+  propagate_checks: Vec<PropagateCheck>,
+  /// Intrinsic method calls settled by inference.
+  intrinsic_calls: BTreeMap<ExprId, IntrinsicCall>,
+  /// Payload types of `Some(…)` constructions, by expression.
+  some_payloads: BTreeMap<ExprId, Type>,
+  /// Concrete types pinned by `decode::<T>(…)` calls, by expression.
+  decode_calls: BTreeMap<ExprId, Type>,
+  /// Method calls settled by inference, by call expression.
+  method_calls: BTreeMap<ExprId, MethodCall>,
+  /// Method values settled by inference, by expression.
+  method_values: BTreeMap<ExprId, MethodValue>,
+  /// Usefulness states on the current recursion path (see
+  /// [`Checker::useful`]).
+  useful_active: std::collections::HashSet<UsefulState>,
+  subs: BTreeMap<u32, Type>,
+  next_var: u32,
+  /// Row-variable substitutions (effect rows bound to row variables).
+  row_subs: BTreeMap<u32, EffectRow>,
+  next_row_var: u32,
+  /// Effect-parameter → fresh row variable cache for the
+  /// instantiation in progress (cleared at each entry point so one
+  /// parameter maps to one variable within an instantiation).
+  instantiate_row_vars: BTreeMap<(String, u32), u32>,
+  /// Per-function performed-effect frames (item body, then closures).
+  effect_frames: Vec<EffectFrame>,
+  /// Calls whose row definitely includes `Async` and were not yet
+  /// `.await`ed (drained as missing-await issues at the body end).
+  pending_async: BTreeSet<ExprId>,
+  /// The (instantiated) row of each call expression, for the
+  /// `.await` rule.
+  call_rows: BTreeMap<ExprId, EffectRow>,
+  /// Expressions codegen cannot emit yet (see
+  /// [`BodyTypes::effect_uses`]).
+  effect_uses: Vec<(ExprId, String)>,
+  /// Resolved operation-clause effects per `handle` (see
+  /// [`BodyTypes::handle_effects`]).
+  handle_effects: BTreeMap<ExprId, Vec<(String, String)>>,
+  /// Resolved `ctl` operation clauses per `handle` (see
+  /// [`BodyTypes::ctl_handle_effects`]).
+  ctl_handle_effects: BTreeMap<ExprId, Vec<(String, String)>>,
+  /// Extra effects from the last failed function-row assignability,
+  /// consumed by [`Checker::mismatch`] to name `togi/effect-mismatch`.
+  effect_mismatch_extra: Option<Vec<String>>,
+  /// While computing a recursive SCC's shared rows directly, the
+  /// current per-item rows intra-group calls are checked against.
+  scc_overrides: Option<BTreeMap<ItemId, EffectRow>>,
+  scopes: Vec<BTreeMap<String, Type>>,
+  issues: Vec<TypeIssue>,
+  expr_types: BTreeMap<ExprId, Type>,
+  pattern_types: BTreeMap<PatternId, Type>,
+  /// Patterns written as parameters (destructured by a synthetic
+  /// `let` at the top of the body): exhaustiveness-checked for
+  /// refutability (`togi/refutable-parameter`).
+  param_patterns: BTreeSet<PatternId>,
+  bindings: Vec<(String, Type, PatternId)>,
+  /// Stack of enclosing-function return expectations (annotations or a
+  /// fresh variable for an inferred return).
+  return_stack: Vec<Type>,
+  depth: usize,
+  /// Types for top-level `let`s referenced from this body (annotation
+  /// when written, else one cached variable per name).
+  module_lets: BTreeMap<String, Type>,
+  /// Lazily fetched call-graph components of this module, keyed by item
+  /// index: `(component id, cyclic)`.
+  sccs: Option<BTreeMap<u32, (u32, bool)>>,
+}

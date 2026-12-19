@@ -1,0 +1,290 @@
+use super::{
+  AMBIGUOUS_VARIANT_CODE,
+  BTreeMap,
+  ConstructorTarget,
+  Db,
+  Diagnostic,
+  ExprId,
+  Fix,
+  IssueAt,
+  Item,
+  ItemId,
+  MISSING_ANNOTATION_CODE,
+  MISSING_AWAIT_CODE,
+  MISSING_EFFECTS_CODE,
+  MISSING_RETURN_TYPE_CODE,
+  NEEDLESS_AWAIT_CODE,
+  Package,
+  PatternId,
+  SourceFile,
+  TextEdit,
+  TextRange,
+  TextSize,
+  contains_unknown,
+  effect_decl,
+  enum_variants,
+  infer_body,
+  item_signature,
+  qualified_variant_name,
+  struct_fields,
+  union_rows,
+};
+
+/// The signature diagnostics of one item (missing annotations, cyclic
+/// aliases), with CST ranges.
+#[salsa::tracked(returns(clone), no_eq)]
+pub fn signature_diagnostics(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+  item: ItemId,
+) -> Vec<Diagnostic> {
+  let with = togi_hir::module_item_tree_with_source_map(db, file);
+  let Some(item_map) = with.source_map.items.get(item.index()) else {
+    return Vec::new();
+  };
+  let issues = match with.tree.items.get(item.index()) {
+    Some(Item::Function(_)) => item_signature(db, package, file, item).issues,
+    Some(Item::Struct(_)) => struct_fields(db, package, file, item).issues,
+    Some(Item::Enum(_)) => enum_variants(db, package, file, item).issues,
+    Some(Item::TypeAlias(_)) =>
+      crate::signatures::type_alias_target(db, package, file, item).issues,
+    Some(Item::Effect(_)) => effect_decl(db, package, file, item).issues,
+    _ => Vec::new(),
+  };
+  let text = file.text(db).to_owned();
+  let mut diagnostics: Vec<Diagnostic> = issues
+    .iter()
+    .map(|issue| {
+      let range = match issue.at {
+        IssueAt::Param(index) => item_map
+          .params
+          .get(index as usize)
+          .copied()
+          .unwrap_or(item_map.range),
+        IssueAt::Receiver => item_map
+          .receiver
+          .unwrap_or_else(|| item_map.name.unwrap_or(item_map.range)),
+        _ => item_map.name.unwrap_or(item_map.range),
+      };
+      let mut diagnostic = Diagnostic::new(issue.code.clone(), issue.message.clone(), range);
+      // Fixes (ticket 02): when the body determines the missing type
+      // uniquely, offer to insert it. The inferred types come from
+      // the body's own inference, so applying the fix always
+      // type-checks against the body that produced it.
+      if issue.code == MISSING_ANNOTATION_CODE
+        && let IssueAt::Param(index) = issue.at
+        && let Some(param_range) = item_map.params.get(index as usize).copied()
+        && let Some(param_ty) = infer_body(db, package, file, item)
+          .param_types
+          .get(index as usize)
+          .filter(|ty| !contains_unknown(ty))
+      {
+        diagnostic = diagnostic.with_fix(Fix {
+          message: format!("add type annotation `: {param_ty}`"),
+          edits: vec![TextEdit {
+            range: TextRange::empty(param_range.end()),
+            replacement: format!(": {param_ty}"),
+          }],
+        });
+      }
+      if issue.code == MISSING_RETURN_TYPE_CODE
+        && let Some(return_ty) = infer_body(db, package, file, item)
+          .return_type
+          .filter(|ty| !contains_unknown(ty))
+        && let Some(at) = return_type_insert_position(&text, item_map)
+      {
+        diagnostic = diagnostic.with_fix(Fix {
+          message: format!("add return type `-> {return_ty}`"),
+          edits: vec![TextEdit {
+            range: TextRange::empty(at),
+            replacement: format!(" -> {return_ty}"),
+          }],
+        });
+      }
+      diagnostic
+    })
+    .collect();
+  diagnostics.sort_by_key(|diagnostic| {
+    diagnostic
+      .range()
+      .map_or(0, |range| u32::from(range.start()))
+  });
+  diagnostics
+}
+
+/// The body-inference diagnostics of one item, with CST ranges.
+#[salsa::tracked(returns(clone), no_eq)]
+#[allow(
+  clippy::too_many_lines,
+  reason = "the fix construction per diagnostic code"
+)]
+pub fn infer_body_diagnostics(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+  item: ItemId,
+) -> Vec<Diagnostic> {
+  let types = infer_body(db, package, file, item);
+  if types.issues.is_empty() {
+    return Vec::new();
+  }
+  let with = togi_hir::function_body_with_source_map(db, file, item);
+  let map = &with.source_map;
+  // The fix for an ambiguous bare variant (ADR-0023) qualifies it as
+  // the first candidate; the candidate sets live in resolution.
+  let resolved = togi_hir::resolve_body(db, package, file, item);
+  let expr_candidates: BTreeMap<ExprId, Vec<ConstructorTarget>> =
+    resolved.expr_candidates.iter().cloned().collect();
+  let pattern_candidates: BTreeMap<PatternId, Vec<ConstructorTarget>> =
+    resolved.pattern_candidates.iter().cloned().collect();
+  // The missing-effects fix needs the item's signature ranges (its
+  // declared row, or where a row would be inserted).
+  let tree_with = togi_hir::module_item_tree_with_source_map(db, file);
+  let item_map = tree_with.source_map.items.get(item.index());
+  let empty = TextRange::empty(TextSize::from(0));
+  let mut diagnostics: Vec<Diagnostic> = types
+    .issues
+    .iter()
+    .map(|issue| {
+      let range = match issue.at {
+        IssueAt::Expr(id) => map.expr_ranges.get(id.index()).copied().unwrap_or(empty),
+        IssueAt::Pattern(id) => map.pattern_ranges.get(id.index()).copied().unwrap_or(empty),
+        IssueAt::BodyType(id) => map.type_ranges.get(id.index()).copied().unwrap_or(empty),
+        IssueAt::Param(index) => map
+          .param_ranges
+          .get(index as usize)
+          .copied()
+          .unwrap_or(empty),
+        IssueAt::ClosureParam { expr, index } if issue.code == MISSING_ANNOTATION_CODE => map
+          .closure_param_ranges
+          .get(expr.index())
+          .and_then(|ranges| ranges.get(index as usize).copied())
+          .unwrap_or_else(|| map.expr_ranges.get(expr.index()).copied().unwrap_or(empty)),
+        IssueAt::ClosureParam { expr, .. } =>
+          map.expr_ranges.get(expr.index()).copied().unwrap_or(empty),
+        IssueAt::Item if issue.code == MISSING_EFFECTS_CODE => item_map
+          .and_then(|item_map| item_map.name)
+          .or_else(|| map.expr_ranges.first().copied())
+          .unwrap_or(empty),
+        IssueAt::Receiver | IssueAt::Item => map.expr_ranges.first().copied().unwrap_or(empty),
+      };
+      let mut diagnostic = if issue.warning {
+        Diagnostic::warning(issue.code.clone(), issue.message.clone(), range)
+      } else {
+        Diagnostic::new(issue.code.clone(), issue.message.clone(), range)
+      };
+      if issue.code == MISSING_EFFECTS_CODE
+        && let Some(item_map) = item_map
+        && let Some(performed) = &types.effect_row
+      {
+        // The fix writes the full inferred row (union with any
+        // declared row), sorted with the natives last.
+        let declared = item_signature(db, package, file, item).effects;
+        let merged = declared.as_ref().map_or_else(
+          || performed.clone(),
+          |declared| union_rows(declared, performed),
+        );
+        let row_text = merged.display();
+        if !row_text.is_empty() {
+          let fix = item_map.effects.map_or_else(
+            || {
+              item_map.signature_tail.map(|tail| Fix {
+                message: format!("declare the row `with {row_text}`"),
+                edits: vec![TextEdit {
+                  range: TextRange::empty(tail.end()),
+                  replacement: format!(" with {row_text}"),
+                }],
+              })
+            },
+            |row_range| {
+              Some(Fix {
+                message: format!("declare the row `with {row_text}`"),
+                edits: vec![TextEdit {
+                  range: row_range,
+                  replacement: format!("with {row_text}"),
+                }],
+              })
+            },
+          );
+          if let Some(fix) = fix {
+            diagnostic = diagnostic.with_fix(fix);
+          }
+        }
+      }
+      if issue.code == MISSING_AWAIT_CODE {
+        diagnostic = diagnostic.with_fix(Fix {
+          message: "add `.await`".to_owned(),
+          edits: vec![TextEdit {
+            range: TextRange::empty(range.end()),
+            replacement: ".await".to_owned(),
+          }],
+        });
+      }
+      if issue.code == NEEDLESS_AWAIT_CODE && u32::from(range.end()) >= 6 {
+        diagnostic = diagnostic.with_fix(Fix {
+          message: "remove the needless `.await`".to_owned(),
+          edits: vec![TextEdit {
+            range: TextRange::new(TextSize::from(u32::from(range.end()) - 6), range.end()),
+            replacement: String::new(),
+          }],
+        });
+      }
+      if issue.code == AMBIGUOUS_VARIANT_CODE {
+        let candidates = match issue.at {
+          IssueAt::Expr(id) => expr_candidates.get(&id),
+          IssueAt::Pattern(id) => pattern_candidates.get(&id),
+          _ => None,
+        };
+        if let Some(first) = candidates.and_then(|candidates| candidates.first()) {
+          let qualified = qualified_variant_name(first);
+          diagnostic = diagnostic.with_fix(Fix {
+            message: format!("qualify the variant as `{qualified}`"),
+            edits: vec![TextEdit {
+              range,
+              replacement: qualified,
+            }],
+          });
+        }
+      }
+      diagnostic
+    })
+    .collect();
+  diagnostics.sort_by_key(|diagnostic| {
+    diagnostic
+      .range()
+      .map_or(0, |range| u32::from(range.start()))
+  });
+  diagnostics
+}
+
+/// The byte position just after a function's parameter list — where a
+/// `-> Type` fix inserts. With parameters, that is the `)` following
+/// the last one; without, the `)` after the opening `(`.
+pub(super) fn return_type_insert_position(
+  text: &str,
+  item_map: &togi_hir::ItemSourceMap,
+) -> Option<TextSize> {
+  let bytes = text.as_bytes();
+  let from = if let Some(last) = item_map.params.last() {
+    u32::from(last.end()) as usize
+  } else {
+    let name_end = u32::from(item_map.name?.end()) as usize;
+    let mut open = name_end;
+    while open < bytes.len() && bytes[open] != b'(' {
+      open += 1;
+    }
+    if open >= bytes.len() {
+      return None;
+    }
+    open
+  };
+  let mut at = from;
+  while at < bytes.len() && bytes[at] != b')' {
+    at += 1;
+  }
+  if at >= bytes.len() {
+    return None;
+  }
+  u32::try_from(at + 1).ok().map(TextSize::from)
+}

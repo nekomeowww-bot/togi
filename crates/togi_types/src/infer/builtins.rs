@@ -1,0 +1,348 @@
+use super::{
+  Checker,
+  ExprId,
+  IssueAt,
+  NO_FIELD_CODE,
+  Type,
+  TypeData,
+  TypeIssue,
+  enum_variants,
+  local_decl,
+  method_suggestion,
+  struct_fields,
+};
+
+impl Checker<'_> {
+  /// The function type of a built-in collection member from the spec
+  /// table (`Array`/`String`/`Map`/`Set` members with JavaScript's own
+  /// names and shapes, ADR-0024), or `None` outside the table — those
+  /// members stay `Extern` (unchecked) this round.
+  pub(super) fn member_function_type(&mut self, receiver: &Type, name: &str) -> Option<Type> {
+    let pruned = self.resolve(receiver);
+    let function = |params: Vec<Type>, ret: Type| Some(Type::function(params, ret));
+    match pruned.data().clone() {
+      TypeData::Array(elem) => self.array_member_type((*elem).clone(), name),
+      TypeData::Str => match name {
+        "split" => function(vec![Type::string()], Type::array(Type::string())),
+        "trim" | "trimStart" | "trimEnd" | "toUpperCase" | "toLowerCase" =>
+          function(Vec::new(), Type::string()),
+        "startsWith" | "endsWith" | "includes" => function(vec![Type::string()], Type::bool_()),
+        "indexOf" => function(vec![Type::string()], Type::int()),
+        "replace" | "replaceAll" => function(vec![Type::string(), Type::string()], Type::string()),
+        "padStart" | "padEnd" => function(vec![Type::int(), Type::string()], Type::string()),
+        "repeat" | "charAt" => function(vec![Type::int()], Type::string()),
+        "substring" | "slice" => function(vec![Type::int(), Type::int()], Type::string()),
+        // JavaScript returns `NaN` out of range, and `NaN` is a
+        // `Number`, not an `Int` (ADR-0017).
+        "charCodeAt" => function(vec![Type::int()], Type::number()),
+        "at" => function(vec![Type::int()], Type::option(Type::string())),
+        "concat" => function(vec![Type::string()], Type::string()),
+        _ => None,
+      },
+      TypeData::Map(key, value) => {
+        let (key, value) = ((*key).clone(), (*value).clone());
+        match name {
+          "get" => function(vec![key], Type::option(value)),
+          "set" => function(vec![key.clone(), value.clone()], Type::map(key, value)),
+          "has" | "delete" => function(vec![key], Type::bool_()),
+          "clear" => function(Vec::new(), Type::unit()),
+          // JavaScript iterators have no togi type: honestly `Extern`.
+          "keys" | "values" | "entries" => function(Vec::new(), Type::extern_()),
+          _ => None,
+        }
+      },
+      TypeData::Set(elem) => {
+        let elem = (*elem).clone();
+        match name {
+          "add" => function(vec![elem.clone()], Type::set(elem)),
+          "clear" => function(Vec::new(), Type::unit()),
+          "has" | "delete" => function(vec![elem], Type::bool_()),
+          // JavaScript iterators have no togi type: honestly `Extern`
+          // (as for `Map` above).
+          "keys" | "values" | "entries" => function(Vec::new(), Type::extern_()),
+          _ => None,
+        }
+      },
+      _ => None,
+    }
+  }
+
+  /// The `Array<T>` rows of the built-in member table.
+  pub(super) fn array_member_type(&mut self, elem: Type, name: &str) -> Option<Type> {
+    let function = |params: Vec<Type>, ret: Type| Some(Type::function(params, ret));
+    let array_ty = Type::array(elem.clone());
+    // Callbacks are effect-polymorphic: their row is a fresh row
+    // variable the performed-effects accumulator reads back after
+    // the argument is checked (ADR-0007).
+    let pred = Type::function_with_effects(
+      vec![elem.clone(), Type::int(), array_ty.clone()],
+      Type::bool_(),
+      self.fresh_callback_row(),
+    );
+    let cmp = Type::function_with_effects(
+      vec![elem.clone(), elem.clone()],
+      Type::number(),
+      self.fresh_callback_row(),
+    );
+    match name {
+      "map" => {
+        let out = self.fresh();
+        function(
+          vec![Type::function_with_effects(
+            vec![elem, Type::int(), array_ty],
+            out.clone(),
+            self.fresh_callback_row(),
+          )],
+          Type::array(out),
+        )
+      },
+      "filter" => function(vec![pred], array_ty),
+      "find" | "findLast" => function(vec![pred], Type::option(elem)),
+      "findIndex" | "findLastIndex" => function(vec![pred], Type::int()),
+      "some" | "every" => function(vec![pred], Type::bool_()),
+      "flatMap" => {
+        let out = self.fresh();
+        function(
+          vec![Type::function_with_effects(
+            vec![elem, Type::int(), array_ty],
+            Type::array(out.clone()),
+            self.fresh_callback_row(),
+          )],
+          Type::array(out),
+        )
+      },
+      "flat" => {
+        let inner = match self.resolve(&elem).data().clone() {
+          TypeData::Array(inner_ty) => *inner_ty,
+          TypeData::Var(id) => {
+            let out = self.fresh();
+            let elem_array = Type::array(out.clone());
+            let _ = self.bind_var(id, &elem_array);
+            out
+          },
+          _ => Type::unknown(),
+        };
+        function(Vec::new(), Type::array(inner))
+      },
+      "forEach" => {
+        let out = self.fresh();
+        function(
+          vec![Type::function_with_effects(
+            vec![elem, Type::int(), array_ty],
+            out,
+            self.fresh_callback_row(),
+          )],
+          Type::unit(),
+        )
+      },
+      "includes" => function(vec![elem], Type::bool_()),
+      "indexOf" | "push" => function(vec![elem], Type::int()),
+      "join" => function(vec![Type::string()], Type::string()),
+      "slice" => function(vec![Type::int(), Type::int()], array_ty),
+      "concat" => function(vec![array_ty.clone()], array_ty),
+      "pop" => function(Vec::new(), Type::option(elem)),
+      "at" => function(vec![Type::int()], Type::option(elem)),
+      "reduce" | "reduceRight" => {
+        let acc = self.fresh();
+        function(
+          vec![
+            Type::function_with_effects(
+              vec![acc.clone(), elem, Type::int(), array_ty],
+              acc.clone(),
+              self.fresh_callback_row(),
+            ),
+            acc.clone(),
+          ],
+          acc,
+        )
+      },
+      "sort" | "toSorted" => function(vec![cmp], array_ty),
+      // JavaScript iterators have no togi type: honestly `Extern`
+      // (as for `Map`/`Set`).
+      "entries" | "keys" | "values" => function(Vec::new(), Type::extern_()),
+      "toReversed" | "reverse" => function(Vec::new(), array_ty),
+      _ => None,
+    }
+  }
+
+  /// The field names a receiver type is known to have, with the
+  /// spelling a `togi/no-field` message uses for it: a record type's
+  /// declared fields, or a nominal struct's. `None` for every other
+  /// receiver (enums search their variants leniently, `Extern` /
+  /// `Unknown` / variables are the interim hole, collections and the
+  /// core types have their own member tables).
+  pub(super) fn known_field_names(&mut self, object_ty: &Type) -> Option<(String, Vec<String>)> {
+    let pruned = self.resolve(object_ty);
+    match pruned.data().clone() {
+      TypeData::Record { fields, .. } => Some((
+        "record".to_owned(),
+        fields.into_iter().map(|(name, _)| name).collect(),
+      )),
+      TypeData::Nominal { name, .. } => {
+        let record = self.nominal_as_record(&pruned)?;
+        let fields = match record.data() {
+          TypeData::Record { fields, .. } => fields
+            .iter()
+            .map(|(field_name, _)| field_name.clone())
+            .collect(),
+          _ => Vec::new(),
+        };
+        Some((format!("`{name}`"), fields))
+      },
+      _ => None,
+    }
+  }
+
+  /// Reports `togi/no-field` (with a did-you-mean over the known
+  /// fields) when a member access or call names no field of a
+  /// receiver whose fields are known — the misspelling a newcomer
+  /// meets as a silent `undefined` at runtime today.
+  pub(super) fn check_no_field(&mut self, id: ExprId, object_ty: &Type, name: &str) {
+    let Some((display, fields)) = self.known_field_names(object_ty) else {
+      return;
+    };
+    if fields.iter().any(|field| field == name) {
+      return;
+    }
+    let suggestion = method_suggestion(name, &fields);
+    let suffix = match suggestion {
+      Some(suggestion) => format!("; did you mean `{suggestion}`?"),
+      // No close field: name the fields that do exist, when the
+      // list is short enough to read at a glance.
+      None if fields.len() <= 8 => format!(
+        "; its fields are {}",
+        fields
+          .iter()
+          .map(|field| format!("`{field}`"))
+          .collect::<Vec<_>>()
+          .join(", ")
+      ),
+      None => String::new(),
+    };
+    self.issues.push(TypeIssue::new(
+      NO_FIELD_CODE,
+      format!("{display} has no field `{name}`{suffix}"),
+      IssueAt::Expr(id),
+    ));
+  }
+
+  pub(super) fn member_result(&mut self, object_ty: &Type, name: &str) -> Type {
+    let pruned = self.resolve(object_ty);
+    match pruned.data() {
+      TypeData::Array(_) | TypeData::Str | TypeData::Map(..) | TypeData::Set(_) => {
+        let sized = (name == "length"
+          && matches!(pruned.data(), TypeData::Array(_) | TypeData::Str))
+          || (name == "size" && matches!(pruned.data(), TypeData::Map(..) | TypeData::Set(_)));
+        if sized {
+          Type::int()
+        } else {
+          self
+            .member_function_type(&pruned, name)
+            .unwrap_or_else(Type::extern_)
+        }
+      },
+      TypeData::Record { fields, .. } => fields
+        .iter()
+        .find(|(field_name, _)| field_name == name)
+        .map_or_else(Type::extern_, |(_, ty)| ty.clone()),
+      TypeData::Nominal { decl, args, .. } => {
+        let (decl, args) = (decl.clone(), args.clone());
+        if decl.module == "core" && decl.name == "Result" {
+          return match name {
+            "isOk" | "isErr" => Type::bool_(),
+            "ok" => Type::option(args.first().cloned().unwrap_or_else(Type::unknown)),
+            "err" => Type::option(args.get(1).cloned().unwrap_or_else(Type::unknown)),
+            "value" => args.first().cloned().unwrap_or_else(Type::unknown),
+            "error" => args.get(1).cloned().unwrap_or_else(Type::unknown),
+            _ => Type::extern_(),
+          };
+        }
+        if decl.module == "core" && decl.name == "Option" {
+          return match name {
+            "isSome" | "isNone" => Type::bool_(),
+            _ => Type::extern_(),
+          };
+        }
+        // A struct field, an enum variant field, or the tag: search the
+        // declaration (later tickets strip this to the matched variant).
+        if let Some(record) = self.nominal_as_record(&pruned)
+          && let TypeData::Record { fields, .. } = record.data()
+          && let Some((_, ty)) = fields.iter().find(|(field_name, _)| field_name == name)
+        {
+          return ty.clone();
+        }
+        self
+          .nominal_field(&pruned, name)
+          .unwrap_or_else(Type::extern_)
+      },
+      _ => Type::extern_(),
+    }
+  }
+
+  pub(super) fn nominal_field(&mut self, ty: &Type, name: &str) -> Option<Type> {
+    let (decl, args) = match ty.data() {
+      TypeData::Nominal { decl, args, .. } => (decl.clone(), args.clone()),
+      _ => return None,
+    };
+    let file = togi_db::package_file(self.db, self.package, decl.module.clone())?;
+    let tree = togi_hir::module_item_tree(self.db, file);
+    let origin = local_decl(&tree, file, &decl.name)?;
+    if origin.kind != crate::signatures::DeclKind::Enum {
+      return None;
+    }
+    let enums = enum_variants(self.db, self.package, file, origin.item);
+    if enums.tag == name {
+      return Some(Type::string());
+    }
+    let map = self.instantiate_fields(&enums.owner, &enums.generic_params, &args);
+    for variant in &enums.variants {
+      for field in &variant.fields {
+        if field.name.as_deref() == Some(name) {
+          return Some(Self::subst_params(&map, &field.ty));
+        }
+      }
+      if variant.fields.len() == 1 && variant.fields[0].name.is_none() && name == "value" {
+        return Some(Self::subst_params(&map, &variant.fields[0].ty));
+      }
+    }
+    None
+  }
+
+  /// For a nominal struct type: its name and the constructor-call
+  /// spelling (`User { name: …, age: … }`, or `UserId(…)` for a
+  /// single unnamed field) used in diagnostics. `None`
+  /// for enums, core types and non-nominals.
+  pub(super) fn nominal_struct_constructor(&self, ty: &Type) -> Option<(String, String)> {
+    let (decl, name) = match ty.data() {
+      TypeData::Nominal { decl, name, .. } => (decl.clone(), name.clone()),
+      _ => return None,
+    };
+    if decl.module == "core" {
+      return None;
+    }
+    let file = togi_db::package_file(self.db, self.package, decl.module.clone())?;
+    let tree = togi_hir::module_item_tree(self.db, file);
+    let origin = local_decl(&tree, file, &decl.name)?;
+    if origin.kind != crate::signatures::DeclKind::Struct {
+      return None;
+    }
+    let fields = struct_fields(self.db, self.package, file, origin.item);
+    let parts: Vec<String> = fields
+      .fields
+      .iter()
+      .map(|field| {
+        field
+          .name
+          .as_ref()
+          .map_or_else(|| "…".to_owned(), |field_name| format!("{field_name}: …"))
+      })
+      .collect();
+    let all_named =
+      !fields.fields.is_empty() && fields.fields.iter().all(|field| field.name.is_some());
+    if all_named {
+      Some((name.clone(), format!("{name} {{ {} }}", parts.join(", "))))
+    } else {
+      Some((name.clone(), format!("{name}({})", parts.join(", "))))
+    }
+  }
+}

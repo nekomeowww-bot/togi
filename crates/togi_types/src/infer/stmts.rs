@@ -1,0 +1,428 @@
+use super::{
+  BTreeMap,
+  BTreeSet,
+  BinaryOp,
+  Checker,
+  ConstructorKind,
+  ConstructorTarget,
+  DeclOrigin,
+  Expr,
+  ExprId,
+  FieldSig,
+  INT_EXPECTED_CODE,
+  IfCondition,
+  IssueAt,
+  MISSING_ANNOTATION_CODE,
+  RECURSIVE_INFERENCE_CODE,
+  Statement,
+  TYPE_MISMATCH_CODE,
+  Type,
+  TypeData,
+  TypeIssue,
+  enum_variants,
+  native_js_app,
+  resolve_decl_for_path,
+  struct_fields,
+  walk_expr,
+};
+
+impl Checker<'_> {
+  /// Resolves a constructor target to its declaration origin, using the
+  /// written path when the callee/pattern carries one.
+  pub(super) fn constructor_origin(
+    &self,
+    target: &ConstructorTarget,
+    written: &[String],
+  ) -> Option<DeclOrigin> {
+    let type_segments: &[String] = if target.kind == ConstructorKind::Variant && written.len() > 1 {
+      &written[.. written.len() - 1]
+    } else {
+      written
+    };
+    if !type_segments.is_empty()
+      && let Some(origin) = resolve_decl_for_path(self.db, self.package, self.file, type_segments)
+    {
+      return Some(origin);
+    }
+    let fallback: Vec<String> = if target.kind == ConstructorKind::Struct {
+      vec![target.name.clone()]
+    } else {
+      vec![target.enum_name.clone()]
+    };
+    if fallback[0].is_empty() {
+      return None;
+    }
+    resolve_decl_for_path(self.db, self.package, self.file, &fallback)
+  }
+
+  /// Field types of a constructor (instantiated), plus its nominal type
+  /// factory: `(fields, decl key)`.
+  pub(super) fn constructor_fields(
+    &mut self,
+    origin: DeclOrigin,
+    variant: Option<&str>,
+    given_args: &[Type],
+  ) -> (Vec<FieldSig>, BTreeMap<(String, u32), Type>) {
+    let (owner, generic_names, variant_fields) = match origin.kind {
+      crate::signatures::DeclKind::Struct => {
+        let fields = struct_fields(self.db, self.package, origin.file, origin.item);
+        (
+          fields.owner.clone(),
+          fields.generic_params.clone(),
+          fields.fields,
+        )
+      },
+      crate::signatures::DeclKind::Enum => {
+        let enums = enum_variants(self.db, self.package, origin.file, origin.item);
+        let found = variant
+          .and_then(|name| {
+            enums
+              .variants
+              .iter()
+              .find(|candidate| candidate.name == name)
+          })
+          .map_or_else(Vec::new, |found| found.fields.clone());
+        (enums.owner.clone(), enums.generic_params, found)
+      },
+      crate::signatures::DeclKind::Alias
+      | crate::signatures::DeclKind::Effect
+      | crate::signatures::DeclKind::EffectAlias => (String::new(), Vec::new(), Vec::new()),
+    };
+    let map = self.instantiate_fields(&owner, &generic_names, given_args);
+    let instantiated = variant_fields
+      .iter()
+      .map(|field| FieldSig {
+        name: field.name.clone(),
+        ty: Self::subst_params(&map, &field.ty),
+      })
+      .collect();
+    (instantiated, map)
+  }
+
+  /// Pre-binds a block's local `fn` names to fresh variables
+  /// (ticket 04 hoisting): calls before the declaration line and
+  /// sibling recursion resolve against them, and each definition
+  /// unifies its variable with the closure type when processed.
+  pub(super) fn hoist_local_fns(&mut self, statements: &[Statement]) {
+    for statement in statements {
+      if let Statement::LocalFn { name, .. } = statement {
+        let ty = self.fresh();
+        if let Some(scope) = self.scopes.last_mut()
+          && !scope.contains_key(name)
+        {
+          scope.insert(name.clone(), ty);
+        }
+      }
+    }
+  }
+
+  /// Types one local `fn` definition (ticket 04): parameter types are
+  /// required, as for private functions; a (self-)recursive one needs
+  /// a return type; the inferred closure type unifies with the
+  /// hoisted variable for its name.
+  pub(super) fn process_local_fn(&mut self, name: &str, definition: ExprId) {
+    let Some(Expr::Closure {
+      params,
+      return_type,
+      ..
+    }) = self.body.exprs.get(definition.index()).cloned()
+    else {
+      return;
+    };
+    for (index, param) in params.iter().enumerate() {
+      if param.ty.is_none() {
+        let message = param.pattern_text.as_ref().map_or_else(
+          || {
+            format!(
+              "parameter `{}` needs a type annotation (write `{}: <type>`)",
+              param.name, param.name
+            )
+          },
+          |pattern| {
+            format!(
+              "parameter pattern `{pattern}` needs a type annotation (write `{pattern}: <type>`)"
+            )
+          },
+        );
+        self.issues.push(TypeIssue::new(
+          MISSING_ANNOTATION_CODE,
+          message,
+          IssueAt::ClosureParam {
+            expr: definition,
+            index: u16::try_from(index).unwrap_or(u16::MAX),
+          },
+        ));
+      }
+    }
+    if return_type.is_none() && self.local_fn_is_recursive(definition, name) {
+      self.issues.push(TypeIssue::new(
+        RECURSIVE_INFERENCE_CODE,
+        format!("function `{name}` is recursive and needs a return type"),
+        IssueAt::Expr(definition),
+      ));
+    }
+    let ty = self.infer(definition, None);
+    let variable = self
+      .scopes
+      .last()
+      .and_then(|scope| scope.get(name).cloned());
+    if let Some(variable) = &variable {
+      let _ = self.assignable(variable, &ty);
+    }
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.insert(name.to_owned(), ty);
+    }
+  }
+
+  /// Whether a local `fn` body references its own name (through the
+  /// call-graph reference walk, with its parameters bound).
+  pub(super) fn local_fn_is_recursive(&self, definition: ExprId, name: &str) -> bool {
+    let mut targets = BTreeMap::new();
+    targets.insert(name.to_owned(), 0_usize);
+    let mut edges = BTreeSet::new();
+    walk_expr(
+      &self.body,
+      definition,
+      &BTreeSet::new(),
+      &targets,
+      &mut edges,
+      0,
+    );
+    edges.contains(&0)
+  }
+
+  pub(super) fn process_statement(&mut self, statement: &Statement) {
+    match statement {
+      Statement::LocalFn { name, definition } => {
+        self.process_local_fn(name, *definition);
+      },
+      Statement::Let {
+        pattern,
+        init,
+        ty,
+        else_block,
+      } => {
+        self.process_let_stmt(*pattern, *init, *ty, *else_block);
+      },
+      Statement::Assign {
+        target,
+        operator,
+        value,
+      } => {
+        self.process_assign(*target, *operator, *value);
+      },
+      Statement::Expr(id) => {
+        let _ = self.infer(*id, None);
+      },
+      Statement::Return(value) => {
+        self.infer_return(*value);
+      },
+      Statement::Break | Statement::Continue | Statement::Unsupported { .. } => {},
+      Statement::For {
+        pattern,
+        iterable,
+        body,
+      } => {
+        self.process_for(*pattern, iterable, *body);
+      },
+      Statement::While { condition, body } => {
+        self.scopes.push(BTreeMap::new());
+        match condition {
+          IfCondition::Expr(id) => {
+            let _ = self.infer(*id, None);
+          },
+          IfCondition::Let { pattern, value } => {
+            let subject = self.infer(*value, None);
+            self.bind_pattern(*pattern, subject);
+          },
+        }
+        let _ = self.infer(*body, None);
+        self.scopes.pop();
+      },
+    }
+  }
+
+  pub(super) fn process_assign(
+    &mut self,
+    target: ExprId,
+    operator: Option<BinaryOp>,
+    value: ExprId,
+  ) {
+    let target_ty = self.infer(target, None);
+    // A member/index write on an `Extern` value performs `Js`
+    // (reading a member does not).
+    let object_id = match self.body.exprs.get(target.index()) {
+      Some(Expr::Member { object, .. } | Expr::Index { object, .. }) => Some(*object),
+      _ => None,
+    };
+    if let Some(object) = object_id
+      && let Some(object_ty) = self.expr_types.get(&object).cloned()
+      && self.resolve(&object_ty).is_extern()
+    {
+      self.add_effect(native_js_app(), target);
+    }
+    match operator {
+      Some(op) => {
+        let value_ty = self.infer(value, None);
+        let _ = self.binary_result(op, &target_ty, &value_ty, value, target, false);
+      },
+      None => {
+        if !self.resolve(&target_ty).is_extern()
+          && !matches!(self.resolve(&target_ty).data(), TypeData::Var(_))
+        {
+          let expected = target_ty.clone();
+          let found = self.infer(value, None);
+          if !self.assignable_snapshot(&expected, &found) {
+            // Re-run for real to bind/record precisely once.
+            self.mismatch(IssueAt::Expr(value), &expected, &found);
+          }
+        } else {
+          let _ = self.infer(value, None);
+        }
+      },
+    }
+  }
+
+  pub(super) fn check_int(&mut self, at_id: ExprId, ty: &Type) {
+    let pruned = self.resolve(ty);
+    if pruned.is_int() || pruned.is_extern() {
+      return;
+    }
+    if matches!(pruned.data(), TypeData::Var(_)) {
+      // Prune turns free vars into Unknown; a still-variable type is an
+      // unbound inference variable, which an Int fits.
+      return;
+    }
+    if pruned.is_unknown() {
+      return;
+    }
+    self.issues.push(TypeIssue::new(
+      INT_EXPECTED_CODE,
+      format!("expected Int, found {pruned}"),
+      IssueAt::Expr(at_id),
+    ));
+  }
+
+  pub(super) fn iter_elem_type(&mut self, iterated: &Type) -> Type {
+    let pruned = self.resolve(iterated);
+    match pruned.data() {
+      TypeData::Array(elem) | TypeData::Set(elem) => (**elem).clone(),
+      TypeData::Map(key, value) => Type::tuple(vec![(**key).clone(), (**value).clone()]),
+      TypeData::Str => Type::string(),
+      TypeData::Tuple(elems) => {
+        let mut joined: Option<Type> = None;
+        for elem in elems {
+          joined =
+            Some(joined.map_or_else(|| elem.clone(), |current| self.join_types(&current, elem)));
+        }
+        joined.unwrap_or_else(Type::unknown)
+      },
+      TypeData::Nominal { .. } =>
+        if let Some((ok, _)) = pruned.result_args() {
+          ok
+        } else {
+          Type::extern_()
+        },
+      _ => Type::extern_(),
+    }
+  }
+
+  pub(super) fn join_types(&mut self, a: &Type, b: &Type) -> Type {
+    let a_pruned = self.resolve(a);
+    let b_pruned = self.resolve(b);
+    if a_pruned == b_pruned {
+      return a_pruned;
+    }
+    if a_pruned.is_never() {
+      return b_pruned;
+    }
+    if b_pruned.is_never() {
+      return a_pruned;
+    }
+    if a_pruned.is_extern() {
+      return b_pruned;
+    }
+    if b_pruned.is_extern() {
+      return a_pruned;
+    }
+    match (a_pruned.data(), b_pruned.data()) {
+      (TypeData::Int, TypeData::Number) | (TypeData::Number, TypeData::Int) => Type::number(),
+      _ =>
+        if self.assignable_snapshot(&a_pruned, &b_pruned) {
+          a_pruned
+        } else if self.assignable_snapshot(&b_pruned, &a_pruned) {
+          b_pruned
+        } else {
+          Type::unknown()
+        },
+    }
+  }
+
+  pub(super) fn infer_return(&mut self, value: Option<ExprId>) {
+    let expected = self.return_stack.last().cloned();
+    match value {
+      Some(id) => match &expected {
+        Some(expected) => {
+          self.infer(id, Some(expected));
+        },
+        None => {
+          let _ = self.infer(id, None);
+        },
+      },
+      None => {
+        if let Some(expected) = &expected
+          && !self.assignable_snapshot(expected, &Type::unit())
+        {
+          let unit = Type::unit();
+          self.mismatch(IssueAt::Item, expected, &unit);
+        }
+      },
+    }
+  }
+
+  pub(super) fn literal_check(
+    &mut self,
+    id: ExprId,
+    candidate: &str,
+    base: &Type,
+    expected: &Type,
+  ) {
+    let expected_pruned = self.resolve(expected);
+    match expected_pruned.data() {
+      TypeData::Union(members) => {
+        let members = members.clone();
+        let ok = members.iter().any(|member| {
+          matches!(member.data(), TypeData::Literal(text) if text.as_str() == candidate)
+            || self.assignable_snapshot(member, base)
+        });
+        if !ok {
+          self.issues.push(TypeIssue::new(
+            TYPE_MISMATCH_CODE,
+            format!(
+              "expected {}, found {}",
+              expected_pruned.print_abbreviated(),
+              candidate
+            ),
+            IssueAt::Expr(id),
+          ));
+        }
+      },
+      TypeData::Literal(text) =>
+        if text.as_str() != candidate {
+          self.issues.push(TypeIssue::new(
+            TYPE_MISMATCH_CODE,
+            format!(
+              "expected {}, found {}",
+              expected_pruned.print_abbreviated(),
+              candidate
+            ),
+            IssueAt::Expr(id),
+          ));
+        },
+      _ =>
+        if !self.assignable(expected, base) {
+          self.mismatch(IssueAt::Expr(id), expected, base);
+        },
+    }
+  }
+}

@@ -1,0 +1,305 @@
+use super::{
+  Checker,
+  ConstructorKind,
+  ConstructorTarget,
+  IssueAt,
+  MAX_DEPTH,
+  Pattern,
+  PatternId,
+  ResolvedPattern,
+  RowTail,
+  Type,
+  TypeData,
+  VariantPatternField,
+  VariantPatternInfo,
+  pattern_field_runtime_key,
+};
+
+impl Checker<'_> {
+  pub(super) fn record_binding(&mut self, name: &str, ty: Type, at: PatternId) {
+    self.bindings.push((name.to_owned(), ty.clone(), at));
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.insert(name.to_owned(), ty);
+    }
+  }
+
+  pub(super) fn bind_pattern(&mut self, id: PatternId, subject: Type) {
+    if self.depth > MAX_DEPTH {
+      return;
+    }
+    self.depth += 1;
+    self.pattern_types.insert(id, subject.clone());
+    let Some(pattern) = self.body.patterns.get(id.index()).cloned() else {
+      self.depth -= 1;
+      return;
+    };
+    if let Some(resolved) = self.resolved_patterns.get(&id).cloned() {
+      self.bind_resolved_pattern(id, &pattern, &resolved, &subject);
+      self.depth -= 1;
+      return;
+    }
+    match &pattern {
+      Pattern::Bind { name, .. } | Pattern::Identifier { name, .. } => {
+        self.record_binding(name, subject, id);
+      },
+      Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. } => {},
+      Pattern::Tuple(subs) => {
+        let elems = self.tuple_elem_types(&subject, subs.len());
+        for (sub, elem_ty) in subs.iter().zip(elems) {
+          self.bind_pattern(*sub, elem_ty);
+        }
+      },
+      Pattern::Array(elems) => {
+        let elem_ty = self.iter_elem_type(&subject);
+        for elem in elems {
+          match elem {
+            togi_hir::ArrayPatternElement::Pattern(sub) => {
+              self.bind_pattern(*sub, elem_ty.clone());
+            },
+            togi_hir::ArrayPatternElement::Rest(Some(sub)) => {
+              let array_ty = Type::array(elem_ty.clone());
+              self.bind_pattern(*sub, array_ty);
+            },
+            togi_hir::ArrayPatternElement::Rest(None) => {},
+          }
+        }
+      },
+      Pattern::Or(alts) =>
+        for alt in alts {
+          self.bind_pattern(*alt, subject.clone());
+        },
+      Pattern::Range { start, end, .. } => {
+        self.bind_pattern(*start, subject.clone());
+        self.bind_pattern(*end, subject);
+      },
+      Pattern::Record { fields, .. } =>
+        for field in fields {
+          let field_ty = self.record_field_type(&subject, &field.key);
+          self.bind_pattern(field.pattern, field_ty);
+        },
+      Pattern::PathVariant { fields, .. } =>
+        for field in fields {
+          self.bind_pattern(field.pattern, Type::extern_());
+        },
+    }
+    self.depth -= 1;
+  }
+
+  /// The runtime field keys of a constructor pattern's written fields
+  /// against `target`, mirroring resolution's assignment (explicit
+  /// name, punning, then declaration order) without diagnostics: for
+  /// a bare variant inference chose among several candidates, the
+  /// keys resolution assigned belong to its first candidate.
+  pub(super) fn recompute_pattern_fields(
+    &self,
+    target: &ConstructorTarget,
+    pattern: &Pattern,
+  ) -> Vec<VariantPatternField> {
+    let written = match pattern {
+      Pattern::PathVariant { fields, .. } => fields.clone(),
+      _ => Vec::new(),
+    };
+    let mut assigned = vec![false; target.fields.len()];
+    let mut fields = Vec::new();
+    for field in &written {
+      let bind_name = match self.body.patterns.get(field.pattern.index()) {
+        Some(Pattern::Bind { name, .. } | Pattern::Identifier { name, .. }) => Some(name.clone()),
+        _ => None,
+      };
+      let (index, fallback): (Option<usize>, String) = field.name.as_ref().map_or_else(
+        || {
+          let named_index = bind_name.as_deref().and_then(|name| {
+            target
+              .fields
+              .iter()
+              .position(|field_name| field_name.as_deref() == Some(name))
+          });
+          let index = named_index
+            .filter(|index| !assigned[*index])
+            .or_else(|| assigned.iter().position(|done| !*done));
+          (index, bind_name.unwrap_or_default())
+        },
+        |key_name| {
+          let index = target
+            .fields
+            .iter()
+            .position(|field_name| field_name.as_deref() == Some(key_name.as_str()));
+          (index, key_name.clone())
+        },
+      );
+      if let Some(index) = index {
+        assigned[index] = true;
+      }
+      fields.push(VariantPatternField {
+        key: pattern_field_runtime_key(target, index, &fallback),
+        pattern: field.pattern,
+      });
+    }
+    fields
+  }
+
+  pub(super) fn bind_resolved_pattern(
+    &mut self,
+    id: PatternId,
+    pattern: &Pattern,
+    resolved: &ResolvedPattern,
+    subject: &Type,
+  ) {
+    match resolved {
+      ResolvedPattern::Constructor(info) => {
+        // A bare variant several enums provide: the subject type
+        // chooses (ADR-0023), and the field keys are recomputed
+        // against the chosen target.
+        let effective: VariantPatternInfo = if let Some(candidates) =
+          self.pattern_candidates.get(&id).cloned()
+        {
+          let name = candidates.first().expect("candidates exist").name.clone();
+          let chosen = self.choose_variant(&candidates, Some(subject), IssueAt::Pattern(id), &name);
+          let recomputed = VariantPatternInfo {
+            fields: self.recompute_pattern_fields(&chosen, pattern),
+            target: chosen,
+          };
+          self.pattern_choices.insert(id, recomputed.clone());
+          recomputed
+        } else {
+          info.clone()
+        };
+        let info = &effective;
+        let target = &info.target;
+        // Core `Option`/`Result` patterns bind the payload type
+        // directly (there is no declaration to look fields up in).
+        let resolved_subject = self.resolve(subject);
+        let core_payload = match target.kind {
+          ConstructorKind::Some => resolved_subject.option_inner(),
+          ConstructorKind::Ok => resolved_subject.result_args().map(|(ok, _)| ok),
+          ConstructorKind::Err => resolved_subject.result_args().map(|(_, err)| err),
+          ConstructorKind::None | ConstructorKind::Struct | ConstructorKind::Variant => None,
+        };
+        if let Some(payload) = core_payload {
+          for field in &info.fields {
+            self.bind_pattern(field.pattern, payload.clone());
+          }
+          return;
+        }
+        let segments = match pattern {
+          Pattern::PathVariant { segments, .. } => segments.clone(),
+          Pattern::Identifier { name, .. } => vec![name.clone()],
+          _ => Vec::new(),
+        };
+        let expected_args: Vec<Type> = match self.resolve(subject).data() {
+          TypeData::Nominal { args, .. } => args.clone(),
+          _ => Vec::new(),
+        };
+        let fields = self
+          .constructor_origin(target, &segments)
+          .map_or_default(|origin| {
+            let variant = (target.kind == ConstructorKind::Variant).then_some(target.name.as_str());
+            self.constructor_fields(origin, variant, &expected_args).0
+          });
+        for field in &info.fields {
+          let field_ty = field.key.as_ref().map_or_else(
+            || {
+              fields
+                .first()
+                .map_or_else(|| (*subject).clone(), |first| first.ty.clone())
+            },
+            |key| {
+              fields
+                .iter()
+                .find(|candidate| candidate.name.as_deref() == Some(key.as_str()))
+                .map_or_else(
+                  || {
+                    if fields.len() == 1 && fields[0].name.is_none() {
+                      fields[0].ty.clone()
+                    } else {
+                      Type::extern_()
+                    }
+                  },
+                  |found| found.ty.clone(),
+                )
+            },
+          );
+          self.bind_pattern(field.pattern, field_ty);
+        }
+      },
+      ResolvedPattern::TypeTest => {
+        if let Pattern::PathVariant {
+          segments, fields, ..
+        } = pattern
+          && let Some(first) = fields.first()
+        {
+          let bound = match segments.first().map(String::as_str) {
+            Some("String") => Type::string(),
+            Some("Number") => Type::number(),
+            Some("Int") => Type::int(),
+            Some("BigInt") => Type::big_int(),
+            Some("Bool") => Type::bool_(),
+            Some("Array") => Type::array(self.fresh()),
+            Some("Map") => Type::map(self.fresh(), self.fresh()),
+            Some("Set") => Type::set(self.fresh()),
+            _ => Type::extern_(),
+          };
+          self.bind_pattern(first.pattern, bound);
+        }
+      },
+      ResolvedPattern::NumberConstant(_) => {},
+    }
+  }
+
+  pub(super) fn tuple_elem_types(&mut self, subject: &Type, count: usize) -> Vec<Type> {
+    let pruned = self.resolve(subject);
+    match pruned.data() {
+      TypeData::Tuple(elems) => (0 .. count)
+        .map(|index| elems.get(index).cloned().unwrap_or_else(Type::extern_))
+        .collect(),
+      TypeData::Array(elem) => vec![(**elem).clone(); count],
+      TypeData::Var(id) => {
+        let id = *id;
+        let elems: Vec<Type> = (0 .. count).map(|_| self.fresh()).collect();
+        let tuple_ty = Type::tuple(elems.clone());
+        let _ = self.bind_var(id, &tuple_ty);
+        elems
+      },
+      _ => vec![Type::extern_(); count],
+    }
+  }
+
+  pub(super) fn record_field_type(&mut self, subject: &Type, key: &str) -> Type {
+    let pruned = self.resolve(subject);
+    match pruned.data() {
+      TypeData::Record { fields, .. } => fields
+        .iter()
+        .find(|(name, _)| name == key)
+        .map_or_else(Type::extern_, |(_, ty)| ty.clone()),
+      TypeData::Nominal { .. } => self
+        .nominal_field(&pruned, key)
+        .or_else(|| {
+          self
+            .nominal_as_record(&pruned)
+            .and_then(|record| match record.data() {
+              TypeData::Record { fields, .. } => fields
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, ty)| ty.clone()),
+              _ => None,
+            })
+        })
+        .unwrap_or_else(Type::extern_),
+      TypeData::Var(id) => {
+        let id = *id;
+        let field_ty = self.fresh();
+        let row = self.fresh();
+        let record_ty = Type::new(TypeData::Record {
+          fields: vec![(key.to_owned(), field_ty.clone())],
+          tail: match row.data() {
+            TypeData::Var(row_id) => RowTail::Var(*row_id),
+            _ => RowTail::Open,
+          },
+        });
+        let _ = self.bind_var(id, &record_ty);
+        field_ty
+      },
+      _ => Type::extern_(),
+    }
+  }
+}
