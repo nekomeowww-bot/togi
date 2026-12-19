@@ -48,6 +48,35 @@ impl Checker<'_> {
     ));
   }
 
+  /// Appends the discard hint to a `-> ()` block-tail mismatch issued
+  /// since `since` at `tail`: togi has no statement-terminating `;`
+  /// (it is a `togi/habit-semicolon` error), so `let _ = ...` is how
+  /// a value is explicitly dropped instead of becoming the tail.
+  pub(super) fn annotate_unit_tail_hint(
+    &mut self,
+    since: usize,
+    tail: super::ExprId,
+    expected: &Type,
+    result: &Type,
+  ) {
+    if !matches!(self.resolve(expected).data(), TypeData::Unit)
+      || matches!(self.resolve(result).data(), TypeData::Unit)
+    {
+      return;
+    }
+    for issue in &mut self.issues[since ..] {
+      if issue.code == TYPE_MISMATCH_CODE
+        && issue.at == IssueAt::Expr(tail)
+        && !issue.message.contains("let _ =")
+      {
+        issue.message.push_str(
+          "; if this value is meant to be discarded, write `let _ = ...` instead of \
+           leaving it as the block's tail expression (togi has no statement-terminating `;`)",
+        );
+      }
+    }
+  }
+
   /// The declaration a constructor candidate belongs to: the core
   /// `Option`/`Result` for the built-ins, else the enum (or struct)
   /// its local name resolves to in this module.

@@ -163,7 +163,11 @@ impl<'a> Checker<'a> {
     let mut return_type = expected_ret.clone();
     if let Some(tail) = self.body.tail {
       if is_function && self.signature.return_type.is_some() {
-        self.infer(tail, expected_ret.as_ref());
+        let issue_count_before_tail = self.issues.len();
+        let tail_ty = self.infer(tail, expected_ret.as_ref());
+        if let Some(expected_ty) = &expected_ret {
+          self.annotate_unit_tail_hint(issue_count_before_tail, tail, expected_ty, &tail_ty);
+        }
       } else {
         let tail_ty = self.infer(tail, None);
         if is_function {

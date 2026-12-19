@@ -305,7 +305,10 @@ pub fn check_unused_bindings(root: &TogiSyntaxNode, state: &mut State) {
               ),
               binding.range,
             )
-            .with_hint("remove `mut`"),
+            .with_hint(
+              "remove `mut`: `mut` currently only permits rebinding the variable, not \
+               in-place mutation via method calls on JS objects/arrays (e.g. `arr.push(...)`)",
+            ),
           );
         }
       }

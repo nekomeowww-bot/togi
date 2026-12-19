@@ -196,7 +196,11 @@ impl Checker<'_> {
     for statement in statements {
       self.process_statement(statement);
     }
+    let issue_count_before_tail = self.issues.len();
     let result = tail.map_or_else(Type::unit, |tail_id| self.infer(tail_id, expected));
+    if let (Some(tail_id), Some(expected_ty)) = (tail, expected) {
+      self.annotate_unit_tail_hint(issue_count_before_tail, tail_id, expected_ty, &result);
+    }
     self.scopes.pop();
     (result, expected.is_some())
   }

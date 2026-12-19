@@ -8,7 +8,9 @@
 //! - `sumu/unused-binding`: an unused local `let` binding not prefixed
 //!   with `_`.
 //! - `sumu/unused-import`: an imported name never referenced in the module.
-//! - `sumu/unnecessary-mut`: a `let mut` binding that is never reassigned.
+//! - `sumu/unnecessary-mut`: a `let mut` binding that is never reassigned
+//!   (`mut` currently only permits rebinding, not in-place method mutation
+//!   on JS objects/arrays such as `arr.push(...)`).
 //! - `sumu/architecture`: violations of `togi.rules` from the nearest
 //!   `package.json` (`denyImports` / `denyEffects`), reported as errors.
 //! - `sumu/no-unwrap`: `.unwrap()`, `.expect(...)` or `panic(...)` outside

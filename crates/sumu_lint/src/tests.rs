@@ -173,6 +173,31 @@ fn unnecessary_mut_warns_only_when_never_reassigned() {
   let diags = lint(source, "main.tg");
   assert_eq!(codes(&diags), vec![UNNECESSARY_MUT_CODE], "{diags:?}");
   assert!(diags[0].message.contains("`total`"), "{diags:?}");
+  assert!(
+    diags[0]
+      .hint
+      .as_deref()
+      .is_some_and(|h| h.contains("only permits rebinding")),
+    "{diags:?}"
+  );
+}
+
+#[test]
+fn unnecessary_mut_hint_names_rebinding_only() {
+  // `arr.push(...)` mutates in place but never rebinds `arr`, so the
+  // rule still fires; the hint must say `mut` is rebinding-only.
+  let source = "fn f() -> Int {\n  let mut arr = []\n  arr.push(1)\n  arr.length\n}\n";
+  let diags = lint(source, "main.tg");
+  assert!(
+    diags.iter().any(|d| {
+      d.code == UNNECESSARY_MUT_CODE
+        && d
+          .hint
+          .as_deref()
+          .is_some_and(|h| h.contains("only permits rebinding") && h.contains("arr.push"))
+    }),
+    "{diags:?}"
+  );
 }
 
 #[test]

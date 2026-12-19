@@ -142,6 +142,28 @@ pub struct LoadedPackage {
   pub file_ids: Vec<togi_db::SourceFile>,
 }
 
+/// Whether `dir` contains any `.tg`/`.tgx` file (recursively, best-effort).
+fn contains_togi_file(dir: &Path) -> bool {
+  let Ok(entries) = fs::read_dir(dir) else {
+    return false;
+  };
+  for entry in entries.flatten() {
+    let path = entry.path();
+    if path.is_dir() {
+      if contains_togi_file(&path) {
+        return true;
+      }
+    } else if path
+      .extension()
+      .and_then(|ext| ext.to_str())
+      .is_some_and(|ext| FileKind::from_extension(ext).is_some())
+    {
+      return true;
+    }
+  }
+  false
+}
+
 /// Load a package directory (every `.tg`/`.tgx` file under `src/`).
 ///
 /// # Errors
@@ -150,7 +172,24 @@ pub struct LoadedPackage {
 pub fn load_package_dir(dir: &Path, verb: &str) -> Result<LoadedPackage, ExitCode> {
   let src = dir.join("src");
   if !src.is_dir() {
-    eprintln!("error: {} has no src/ directory to {verb}", dir.display());
+    let guidance = "pass a package root directory containing src/, or a single .tg/.tgx file";
+    let is_src_named = dir.file_name().is_some_and(|name| name == "src");
+    if is_src_named && contains_togi_file(dir) {
+      let parent = dir.parent().map_or_else(|| Path::new("."), Path::new);
+      eprintln!(
+        "error: {} has no src/ directory to {verb}: {guidance}. \
+         {} itself looks like a src/ directory (it contains .tg/.tgx files); \
+         pass its parent directory {} instead",
+        dir.display(),
+        dir.display(),
+        parent.display()
+      );
+    } else {
+      eprintln!(
+        "error: {} has no src/ directory to {verb}: {guidance}",
+        dir.display()
+      );
+    }
     return Err(ExitCode::from(2));
   }
   let files = match collect_disk_files(&src) {

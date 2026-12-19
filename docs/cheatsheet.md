@@ -52,7 +52,9 @@ let score = raw |> parse |> clamp(_, 0, 100) |> format
 | --- | --- | --- |
 | Expression body | `const f = (x: number) => x + 1` | `fn f(x: Int) -> Int = x + 1` |
 | Block body | `function f(x: number) { ... }` | `fn f(x: Int) -> Int { ... }` |
-| Unit return | `function log(s: string): void { ... }` | `fn log(s: String) { ... }` |
+| Unit return | `function log(s: string): void { ... }` | `export fn log(s: String) -> () { ... }` |
+
+> Note: exported functions returning `()` still require an explicit `-> ()` return type annotation (`togi/missing-return-type` otherwise); only private functions may omit it and have `()` inferred.
 | Pipe into match | `switch (compute(x)) { ... }` | `compute(x) \|> match { ... }` |
 | Optional / default param | `fn(a: number, b = 2)` | `fn f(a: Int, b: Option<Int>)` (pass `None`) |
 

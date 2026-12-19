@@ -26,6 +26,22 @@ fn return_mismatch_is_a_type_error() {
 }
 
 #[test]
+fn unit_block_tail_mismatch_suggests_let_underscore_discard() {
+  // A `-> ()` block whose tail expression is a non-Unit value: the
+  // diagnostic must suggest `let _ = ...` (togi has no `;` terminator).
+  let diagnostics = check("fn f() -> () {\n  1\n}\n");
+  assert!(
+    diagnostics.iter().any(|d| d.contains("togi/type-mismatch")
+      && d.contains("expected (), found Int")
+      && d.contains("let _ = ...")),
+    "{diagnostics:?}"
+  );
+  // The suggested idiom itself checks cleanly.
+  let diagnostics = check("fn f() -> () {\n  let _ = 1\n}\n");
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
 fn derive_eq_allows_equality_and_structural_compare() {
   // `#[derive(Eq)]` admits `==` on the type (ADR-0009).
   let diagnostics = check(
