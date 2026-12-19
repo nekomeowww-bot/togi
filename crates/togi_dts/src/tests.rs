@@ -1,3 +1,4 @@
+use salsa::Setter as _;
 use togi_db::{Database, Package, SourceFile};
 use togi_syntax::FileKind;
 
@@ -6,6 +7,39 @@ use super::{emit_dts, name};
 #[test]
 fn name_is_stable() {
   assert_eq!(name(), "togi_dts");
+}
+
+#[test]
+fn emit_dts_is_memoized_and_updates_after_edit() {
+  let mut db = Database::default();
+  let file = SourceFile::new(
+    &db,
+    "main.tg".to_owned(),
+    "export fn answer() -> Int = 42\n".to_owned(),
+    FileKind::Tg,
+  );
+  let package = Package::new(&db, String::new(), vec![file]);
+
+  let first = emit_dts(&db, package, file).unwrap();
+  assert!(
+    first.contains("export function answer(): number;"),
+    "{first}"
+  );
+  let repeated = emit_dts(&db, package, file).unwrap();
+  assert_eq!(first, repeated);
+
+  file
+    .set_text(&mut db)
+    .to("export fn answer() -> String = 'x'\n".to_owned());
+  let updated = emit_dts(&db, package, file).unwrap();
+  assert!(
+    updated.contains("export function answer(): string;"),
+    "{updated}"
+  );
+  assert!(
+    !updated.contains("export function answer(): number;"),
+    "{updated}"
+  );
 }
 
 /// Emits the `.d.ts` of a one-file package whose module is `main.tg`

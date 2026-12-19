@@ -2117,6 +2117,7 @@ name = "togi_dts"
 version = "0.1.0"
 dependencies = [
  "rustc-hash",
+ "salsa",
  "togi_db",
  "togi_hir",
  "togi_syntax",

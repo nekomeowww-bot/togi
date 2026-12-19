@@ -18,7 +18,7 @@ mod util;
 
 /// Emits one module's `.d.ts` text, or `None` while the module has any
 /// error diagnostic (the same gate as JavaScript emission).
-#[must_use]
+#[salsa::tracked(returns(clone))]
 pub fn emit_dts(db: &dyn Db, package: Package, file: SourceFile) -> Option<String> {
   if togi_types::module_diagnostics(db, package, file)
     .iter()
