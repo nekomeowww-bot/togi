@@ -1,30 +1,90 @@
 # togi
 
-togi (研ぎ) compiles `.tg` / `.tgx` to `.js` + `.d.ts` (ADR-0001); extern (JavaScript) interactions are additionally checked against shadow TypeScript in-process (ADR-0019). Compiler: Rust. Standard library: [`packages/std`](./packages/std).
+togi (研ぎ) is a statically typed language that compiles `.tg` and `.tgx` files to JavaScript (`.js` / `.jsx`) and TypeScript declarations (`.d.ts`). It runs on Node, Deno, Bun, and browsers, and calls existing JavaScript and TypeScript packages directly.
 
-- **togi** — compiler core and the lean `rustc`-style CLI (`togi parse`/`check`/`build`): syntax, HIR, types, `.d.ts`/JS codegen.
-- **sumu** (澄む) — tooling brand, versioned in lockstep, and the everyday `cargo`-style CLI (`sumu build [--watch]`/`check`/`run`/`test`/`verify`/`fmt`/`lint`/`lsp`/`migrate`): formatter, linter, LSP, codemods/migrations. It reuses `togi_cli`'s shared driver modules directly.
+```togi
+#[derive(Eq, Decode, Inspect)]
+enum Status {
+  Open,
+  Done,
+}
 
-Both share the incremental database in `crates/togi_db`.
+#[derive(Eq, Decode)]
+#[invariant(self.title.length > 0)]
+struct Task {
+  title: String,
+  status: Status,
+}
+
+effect Log {
+  fn write(msg: String) -> ()
+}
+
+fn summarize(tasks: Array<Task>) -> Int with Log {
+  let open = tasks.filter(t => t.status == Status::Open)
+  write('{open.length} open of {tasks.length}')
+  open.length
+}
+
+let tasks = [
+  Task { title: 'Write docs', status: Status::Done },
+  Task { title: 'Ship release', status: Status::Open },
+]
+
+handle summarize(tasks) {
+  write(msg) => console.log(msg)
+}
+```
+
+## Language highlights
+
+- Static types without `any` or `null`. `Unknown` values must be decoded before use, and `Int` is checked against the safe integer range.
+- Structural equality (`==`) and value semantics for `Array`, `Map`, and `Set`. In-place collection mutation requires `let mut`, and shared mutable cells use `Ref<T>`.
+- Algebraic effects (`effect`, `with`, `handle`, `ctl`) for testable I/O, state, and async control flow.
+- Nominal `struct` and `enum` types, exhaustive `match`, pipes (`|>`), and built-in derives (`Eq`, `Hash`, `Default`, `Decode`, `Encode`, `Inspect`).
+- Contracts (`#[requires]`, `#[ensures]`, `#[invariant]`) discharged statically by Z3 or checked at runtime.
+- JavaScript and TypeScript interop, including JSX (`.tgx`) and in-process `.d.ts` type checking for external libraries.
+
+## CLI tools
+
+togi ships two binaries, versioned together:
+
+- `togi` is the compiler (`togi check`, `togi build`, `togi parse`).
+- `sumu` (澄む) is the project CLI (`sumu run`, `sumu test`, `sumu build --watch`, `sumu check`, `sumu verify`, `sumu fmt`, `sumu lint`, `sumu lsp`, `sumu migrate`).
+
+```bash
+sumu check src/main.tg     # type-check a file or package
+sumu run src/main.tg       # compile and run with Node
+sumu test                  # run #[test] and property tests
+sumu build --watch         # emit .js and .d.ts on change
+sumu fmt && sumu lint      # format and lint sources
+```
 
 ## Documentation
 
-- [TypeScript → togi cheatsheet](./docs/cheatsheet.md)
+- [TypeScript to togi cheatsheet](./docs/cheatsheet.md)
 - [Syntax reference](./docs/syntax.md)
 
-## Development
+## JavaScript packages
+
+- [`@togi-lang/togi`](./packages/togi) provides the `togi` CLI wrapper and programmatic `compileFile` API.
+- [`@togi-lang/sumu`](./packages/sumu) provides the `sumu` CLI wrapper.
+- [`@togi-lang/unplugin`](./packages/unplugin) integrates `.tg` and `.tgx` compilation with Vite, Rollup, Webpack, and esbuild.
+- [`@togi-lang/std`](./packages/std) provides standard effect handlers (`Console`, `Clock`, `Task`) and a state-machine model checker.
+
+## Building from source
+
+The compiler is written in Rust. Run `just` tasks from the repository root:
 
 ```bash
 just build        # cargo build --workspace && pnpm build
-just fmt          # cargo fmt + eslint --fix
-just lint         # cargo clippy -D warnings + pnpm lint
 just test         # cargo test --workspace + pnpm test
+just lint         # cargo clippy -D warnings + pnpm lint
+just fmt          # cargo fmt + eslint --fix
 just typecheck    # pnpm typecheck
-just togi --help  # run the togi CLI
-just sumu --help  # run the sumu CLI
 ```
 
-## Layout
+### Repository layout
 
-- `crates/` — Rust workspace; each directory is named after its package (e.g. `crates/togi_syntax`, `crates/sumu_cli`).
-- `packages/` — pnpm workspace: `@togi-lang/{togi,sumu,unplugin,std}` (`togi` CLI wrapper & `compileFile` API, `sumu` CLI shim, `unplugin` bundler plugins, `std` effect handlers & model checker).
+- `crates/` holds the Rust compiler and tooling crates (`togi_syntax`, `togi_hir`, `togi_types`, `togi_dts`, `togi_codegen`, `togi_verify`, `togi_db`, `togi_cli`, `sumu_*`).
+- `packages/` holds the TypeScript workspace packages (`@togi-lang/{togi,sumu,unplugin,std}`).

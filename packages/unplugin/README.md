@@ -1,6 +1,6 @@
 # @togi-lang/unplugin
 
-Bundler plugins for togi `.tg` / `.tgx` modules (ADR-0036), built on
+Bundler plugins for togi `.tg` / `.tgx` modules, built on
 `compileFile` from [`@togi-lang/togi`](../togi). This package adds no
 bundler of its own; applications bundle with whatever bundler they
 already use.

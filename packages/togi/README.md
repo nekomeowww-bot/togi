@@ -1,7 +1,7 @@
 # @togi-lang/togi
 
 Programmatic compiler API and CLI wrapper for togi `.tg` / `.tgx`
-modules (ADR-0036). Bundler plugins live in
+modules. Bundler plugins live in
 [`@togi-lang/unplugin`](../unplugin); this package adds no bundler of
 its own and has no runtime dependencies.
 
