@@ -1,4 +1,18 @@
-use super::*;
+use std::fmt::Write as _;
+
+use super::{
+  BindingType,
+  Db,
+  Item,
+  Package,
+  SourceFile,
+  Type,
+  effect_decl,
+  enum_variants,
+  infer_body,
+  item_signature,
+  struct_fields,
+};
 
 /// A deterministic `--types` dump of a module: every function signature
 /// (with inferred returns for private functions), every `let` binding

@@ -6,10 +6,7 @@
 //! [`fn_return_type`] query, so editing a private body whose inferred return
 //! type does not change re-runs no other body's inference.
 
-use std::{
-  collections::{BTreeMap, BTreeSet},
-  fmt::Write as _,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use togi_db::{
   AMBIGUOUS_OPERATION_CODE,
@@ -117,7 +114,6 @@ mod intrinsics;
 mod lets;
 mod literal_patterns;
 mod lookup;
-mod loops;
 mod methods;
 mod module_diag;
 mod operations;
@@ -146,11 +142,58 @@ use pat::UsefulState;
 pub use queries::{fn_effect_row, fn_return_type, infer_body};
 pub use types::{BindingType, BodyTypes, IntrinsicCall, MethodCall, MethodValue, PropagateKind};
 
-#[allow(
-  clippy::wildcard_imports,
-  reason = "shared checker helpers are defined in submodules and used across them via super::*"
-)]
-use self::{callgraph::*, contracts::*, exhaust::*, helpers::*, pat::*, walk::*, walk_expr::*};
+use self::{
+  callgraph::{
+    collect_function_rows,
+    compute_scc_rows,
+    effect_name_clash,
+    note_reference,
+    note_reference_found,
+    pattern_names,
+    union_rows,
+  },
+  contracts::{derive_codec_diagnostics, validate_codec_ty},
+  exhaust::{
+    ctor_arg_mins,
+    field_index_for_key,
+    lit_key_from_type_text,
+    lit_key_number,
+    parse_int_literal,
+    pat_contains_opaque,
+    print_pat,
+    specialize_array_pat,
+  },
+  helpers::{
+    ArgContext,
+    ArgRef,
+    ResolvedClause,
+    contains_unknown,
+    is_pure_extern_callee,
+    method_suggestion,
+    native_async_app,
+    native_js_app,
+    number_literal_type,
+    pattern_field_runtime_key,
+    qualified_variant_name,
+    row_subset_decl,
+    type_mentions_extern,
+  },
+  pat::{
+    ArrayData,
+    CtorId,
+    CtorInfo,
+    CtorPat,
+    DomainInfo,
+    LitKey,
+    Pat,
+    default_matrix,
+    is_wildcard_pat,
+    signature_covers,
+    specialize_matrix,
+  },
+  walk::{contract_impure_form, walk_statements},
+  walk_expr::walk_expr,
+};
 
 #[cfg(test)]
 mod tests;

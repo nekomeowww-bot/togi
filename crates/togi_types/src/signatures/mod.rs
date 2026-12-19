@@ -86,8 +86,7 @@ pub use types::{
   VariantSig,
 };
 
-#[allow(
-  clippy::wildcard_imports,
-  reason = "shared lowering helpers are defined in submodules and used across them via super::*"
-)]
-use self::{effects::*, types::*};
+use self::{
+  effects::{dedup_issues, lower_decl_fields},
+  types::{generic_map, owner_key},
+};

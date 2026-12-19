@@ -419,4 +419,9 @@ fn missing_annotations_are_errors() {
   );
 }
 
-mod more;
+mod calls;
+mod collections;
+mod effects;
+mod incrementality;
+mod inference;
+mod patterns;

@@ -9,10 +9,12 @@ use super::{
   Expr,
   ExprId,
   FieldSig,
+  ForIterable,
   INT_EXPECTED_CODE,
   IfCondition,
   IssueAt,
   MISSING_ANNOTATION_CODE,
+  PatternId,
   RECURSIVE_INFERENCE_CODE,
   Statement,
   TYPE_MISMATCH_CODE,
@@ -240,6 +242,26 @@ impl Checker<'_> {
         self.scopes.pop();
       },
     }
+  }
+
+  pub(super) fn process_for(&mut self, pattern: PatternId, iterable: &ForIterable, body: ExprId) {
+    let elem = match iterable {
+      ForIterable::Range { start, end, .. } => {
+        let start_ty = self.infer(*start, None);
+        let end_ty = self.infer(*end, None);
+        self.check_int(*start, &start_ty);
+        self.check_int(*end, &end_ty);
+        Type::int()
+      },
+      ForIterable::Expr(id) => {
+        let iterated = self.infer(*id, None);
+        self.iter_elem_type(&iterated)
+      },
+    };
+    self.scopes.push(BTreeMap::new());
+    self.bind_pattern(pattern, elem);
+    let _ = self.infer(body, None);
+    self.scopes.pop();
   }
 
   pub(super) fn process_assign(

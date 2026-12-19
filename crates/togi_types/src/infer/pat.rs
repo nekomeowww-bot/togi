@@ -1,11 +1,11 @@
-use super::*;
+use super::{Type, specialize_array_pat};
 
 /// One usefulness state: (matrix, query, column types, column
-/// minimum lengths), the recursion key of [`Checker::useful`].
+/// minimum lengths), the recursion key of [`super::Checker::useful`].
 pub(super) type UsefulState = (Vec<Vec<Pat>>, Vec<Pat>, Vec<Type>, Vec<usize>);
 
 /// A pattern normalized for exhaustiveness analysis (see
-/// [`Checker::analyze_match`]). Bindings and `_` are wildcards;
+/// [`super::Checker::analyze_match`]). Bindings and `_` are wildcards;
 /// a constructor pattern carries its argument types (for the
 /// nested columns) and field names (for witness printing).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

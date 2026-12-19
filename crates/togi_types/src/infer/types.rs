@@ -1,4 +1,4 @@
-use super::*;
+use super::{ConstructorTarget, EffectRow, ExprId, PatternId, Type, TypeIssue, VariantPatternInfo};
 
 /// The pruned type of one binding (a `let`/pattern/parameter name).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

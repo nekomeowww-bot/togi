@@ -83,19 +83,15 @@ impl Checker<'_> {
       }
       return Type::never();
     }
-    // An effect operation call (`log(…)` performs `Log.log`).
     if let Some(ResolvedExpr::Operation(target)) = self.resolved_exprs.get(&callee).cloned() {
       return self.apply_operation(call_id, callee, &target, arg_refs);
     }
-    // A qualified method path (`Shape::area(…)`).
     if let Some(ResolvedExpr::Method(target)) = self.resolved_exprs.get(&callee).cloned() {
       return self.apply_method_path(call_id, callee, &target, arg_refs, type_args);
     }
-    // A derived associated function (`User::encode(…)`, ADR-0009).
     if let Some(ResolvedExpr::Derived(target)) = self.resolved_exprs.get(&callee).cloned() {
       return self.apply_derived(call_id, callee, &target, arg_refs);
     }
-    // The `inspect(value, expected)` built-in (ADR-0032).
     if matches!(
       self.resolved_exprs.get(&callee),
       Some(ResolvedExpr::InspectBuiltin)

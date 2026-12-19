@@ -179,7 +179,7 @@ pub(super) fn lit_key_from_type_text(text: &str) -> LitKey {
 /// common JavaScript escapes; an unknown escape keeps its char).
 pub(super) fn unescape_string_literal(inner: &str) -> String {
   let mut out = String::new();
-  let mut chars = inner.chars();
+  let mut chars = inner.chars().peekable();
   while let Some(ch) = chars.next() {
     if ch != '\\' {
       out.push(ch);
@@ -190,32 +190,51 @@ pub(super) fn unescape_string_literal(inner: &str) -> String {
       Some('r') => out.push('\r'),
       Some('t') => out.push('\t'),
       Some('0') => out.push('\0'),
-      Some('u') => {
-        // `\u{…}` (and a `\uXXXX` fallback keeps the `u`).
-        let mut hex = String::new();
-        let mut braced = false;
-        let mut peekable = chars.clone();
-        if peekable.next() == Some('{') {
-          braced = true;
-          chars.next();
-          for escaped in chars.by_ref() {
-            if escaped == '}' {
-              break;
-            }
-            hex.push(escaped);
-          }
-        }
-        let _ = braced;
-        match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-          Some(decoded) => out.push(decoded),
-          None => out.push('u'),
-        }
-      },
+      Some('b') => out.push('\u{8}'),
+      Some('f') => out.push('\u{c}'),
+      Some('v') => out.push('\u{b}'),
+      Some('x') => out.push(decode_hex_escape(&mut chars, 2)),
+      Some('u') => out.push(decode_unicode_escape(&mut chars)),
       Some(other) => out.push(other),
       None => out.push('\\'),
     }
   }
   out
+}
+
+fn decode_unicode_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> char {
+  if chars.peek() == Some(&'{') {
+    chars.next();
+    let mut hex = String::new();
+    for ch in chars.by_ref() {
+      if ch == '}' {
+        break;
+      }
+      hex.push(ch);
+    }
+    u32::from_str_radix(&hex, 16)
+      .ok()
+      .and_then(char::from_u32)
+      .unwrap_or('\u{fffd}')
+  } else {
+    decode_hex_escape(chars, 4)
+  }
+}
+
+fn decode_hex_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, digits: usize) -> char {
+  let mut hex = String::new();
+  while hex.len() < digits {
+    match chars.peek() {
+      Some(ch) if ch.is_ascii_hexdigit() => {
+        hex.push(chars.next().expect("peeked a character"));
+      },
+      _ => break,
+    }
+  }
+  u32::from_str_radix(&hex, 16)
+    .ok()
+    .and_then(char::from_u32)
+    .unwrap_or('\u{fffd}')
 }
 
 /// Whether a normalized pattern contains a test the exhaustiveness
@@ -269,6 +288,9 @@ pub(super) fn print_lit_key(key: &LitKey) -> String {
         .replace('\r', "\\r")
         .replace('\t', "\\t")
         .replace('\0', "\\0")
+        .replace('\u{8}', "\\b")
+        .replace('\u{c}', "\\f")
+        .replace('\u{b}', "\\v")
     ),
     LitKey::Bool(value) => value.to_string(),
     LitKey::Int(value) => value.to_string(),

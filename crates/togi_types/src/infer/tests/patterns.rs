@@ -1,0 +1,101 @@
+use super::{check, diagnostics_of};
+
+#[test]
+fn non_exhaustive_match_lists_missing_variants() {
+  let diagnostics = check(
+    "enum Shape {\n  Circle { radius: Number },\n  Rect { width: Number, height: Number },\n  Empty,\n}\n\nfn area(shape: Shape) -> Number = match shape {\n  Circle { radius } => radius\n}\n",
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/non-exhaustive-match")
+        && d.contains("`Rect { .. }`")
+        && d.contains("`Empty`")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn guarded_arm_does_not_cover_and_unknown_needs_a_catch_all() {
+  // A guarded arm never counts towards coverage: `true` is still
+  // missing here.
+  let diagnostics = check(
+    "fn f(flag: Bool) -> String = match flag {\n  v if v == true => 'on'\n  false => 'off'\n}\n",
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/non-exhaustive-match") && d.contains("`true`")),
+    "{diagnostics:?}"
+  );
+  // An `Unknown` subject needs a catch-all arm (`_`).
+  let diagnostics = check(
+    "fn f(value: Unknown) -> String = match value {\n  Ok(v) => 'ok'\n  Err(e) => 'err'\n}\n",
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/non-exhaustive-match") && d.contains("`_`")),
+    "{diagnostics:?}"
+  );
+  let diagnostics =
+    check("fn f(value: Unknown) -> String = match value {\n  Ok(v) => 'ok'\n  _ => 'other'\n}\n");
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn unreachable_arm_is_a_warning() {
+  let diagnostics = diagnostics_of(
+    "fn f(flag: Bool) -> String = match flag {\n  true => 'on'\n  false => 'off'\n  _ => 'other'\n}\n",
+  );
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert_eq!(diagnostics[0].code(), "togi/unreachable-arm");
+  assert!(diagnostics[0].is_warning(), "{diagnostics:?}");
+}
+
+#[test]
+fn shared_variant_names_resolve_by_expected_type() {
+  let source = "enum Shape {\n  Circle { radius: Number },\n}\n\nenum Coin {\n  Circle { label: String },\n}\n\nfn takeShape(shape: Shape) -> Shape = shape\n\nfn takeCoin(coin: Coin) -> Coin = coin\n\nlet a = takeShape(Circle { radius: 1 })\n\nlet b = takeCoin(Circle { label: 'x' })\n";
+  let diagnostics = check(source);
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  // Without an expected type the same name is ambiguous.
+  let diagnostics = check(
+    "enum Shape {\n  Circle { radius: Number },\n}\n\nenum Coin {\n  Circle { label: String },\n}\n\nconsole.log(Circle { radius: 1 })\n",
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/ambiguous-variant")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn string_literal_escapes_match_literal_types() {
+  // A pattern written with an escape (`'\x41'`, `'\u0041'`, `'\n'`,
+  // `'\u{41}'`, `'\b'`) must cover a literal type written with the
+  // plain character (and vice versa): the HIR decodes pattern
+  // literals, and the literal-type text goes through
+  // `unescape_string_literal`, so both must agree on every escape.
+  for source in [
+    "fn f(c: 'A') -> Int = match c { '\\x41' => 1 }\n",
+    "fn f(c: '\\x41') -> Int = match c { 'A' => 1 }\n",
+    "fn f(c: 'A') -> Int = match c { '\\u0041' => 1 }\n",
+    "fn f(c: 'A') -> Int = match c { '\\u{41}' => 1 }\n",
+    "fn f(c: '\\n') -> Int = match c { '\\n' => 1 }\n",
+    "fn f(c: '\\b') -> Int = match c { '\\b' => 1 }\n",
+    "fn f(c: '\\f') -> Int = match c { '\\f' => 1 }\n",
+    "fn f(c: '\\v') -> Int = match c { '\\v' => 1 }\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+  }
+  // A different escaped character does not cover the literal type.
+  let diagnostics = check("fn f(c: 'A') -> Int = match c { '\\x42' => 1 }\n");
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/non-exhaustive-match")),
+    "{diagnostics:?}"
+  );
+}
