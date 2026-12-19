@@ -712,8 +712,10 @@ pub enum Type {
   },
   /// `A | B`.
   Union(Vec<TypeId>),
-  /// `T where predicate`: the inner type is kept (so its names resolve);
-  /// the predicate is not lowered and refinement types are out of scope.
+  /// `T where predicate` (ADR-0029): the inner type is kept (so its
+  /// names resolve). The predicate expression itself lives in a function
+  /// body's [`Body::refinements`] guards, lowered where an expression
+  /// arena exists; the item tree records only the base type.
   Refined(TypeId),
   /// A type outside the lowered subset; see the source map's diagnostics.
   Unsupported {
@@ -749,6 +751,12 @@ pub struct Body {
   /// expressions live in this body's arena and resolve in the parameter
   /// scope plus a `result` binding for the return value.
   pub ensures: Vec<ContractClause>,
+  /// Refinement guards (ADR-0029) from the signature's parameter and
+  /// return annotations (`Int where 0 <= self`, directly or through a
+  /// `type` alias of this module), in source order. Their expressions
+  /// live in this body's arena and resolve with `self` bound to the
+  /// guarded value.
+  pub refinements: Vec<RefinementGuard>,
   /// Statements before the tail, in order.
   pub statements: Vec<Statement>,
   /// The body's result expression, if any.
@@ -772,6 +780,7 @@ impl Body {
       effects: None,
       requires: Vec::new(),
       ensures: Vec::new(),
+      refinements: Vec::new(),
       statements: Vec::new(),
       tail: None,
       exprs: Vec::new(),
@@ -843,6 +852,31 @@ pub struct BodySourceMap {
   pub requires_ranges: Vec<TextRange>,
   /// `#[ensures(...)]` clause ranges, parallel to [`Body::ensures`].
   pub ensures_ranges: Vec<TextRange>,
+  /// Refinement predicate ranges, parallel to [`Body::refinements`].
+  pub refinement_ranges: Vec<TextRange>,
+}
+
+/// What a refinement guard checks (ADR-0029).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RefinementTarget {
+  /// The parameter at this index in [`Body::params`].
+  Param(usize),
+  /// The function's return value.
+  Return,
+}
+
+/// One refinement predicate (`T where expr`, ADR-0029) guarding a
+/// parameter or the return type of the owning function.
+///
+/// The predicate expression lives in the owning [`Body`]'s arena; it
+/// resolves and checks with `self` bound to the guarded value (the
+/// parameter's base type, resp. the return type).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RefinementGuard {
+  /// The guarded parameter or return value.
+  pub target: RefinementTarget,
+  /// The predicate expression, pure and `Bool`-typed.
+  pub expr: ExprId,
 }
 
 /// One `#[requires(...)]` / `#[ensures(...)]` clause (ADR-0029).

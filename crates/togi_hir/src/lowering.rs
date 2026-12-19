@@ -112,6 +112,8 @@ use crate::{
   PatternId,
   RecordField,
   RecordPatternField,
+  RefinementGuard,
+  RefinementTarget,
   Statement,
   StructItem,
   TopLevelItem,
@@ -687,6 +689,7 @@ pub fn function_body_with_source_map(
     (Item::Function(_), AnyTogiItem::TogiFnDeclaration(decl)) => {
       builder.fn_depth = 1;
       builder.lower_contracts(decl);
+      builder.lower_refinements(decl, &cst_items);
       let mut signature = builder.lower_fn_signature(decl);
       let parameters = syntax_parameters(decl.parameters().ok());
       let param_lets = builder.param_pattern_lets(&parameters, &mut signature.params);
@@ -1200,10 +1203,7 @@ fn lower_enum_header(
       continue;
     };
     if let Some(attributes) = variant.attributes() {
-      diagnostics.push(Diagnostic::unsupported(
-        "not supported yet: attributes",
-        attributes.range(),
-      ));
+      report_unsupported_attributes(&attributes, diagnostics);
     }
     let name = variant
       .name()
@@ -1237,10 +1237,7 @@ fn lower_alias_header(
 ) -> Item {
   map.name = decl.name().ok().map(|name| name_range(&name));
   if let Some(attributes) = decl.attributes() {
-    diagnostics.push(Diagnostic::unsupported(
-      "not supported yet: attributes",
-      attributes.range(),
-    ));
+    report_unsupported_attributes(&attributes, diagnostics);
   }
   let Ok(name_node) = decl.name() else {
     return Item::Unsupported(UnsupportedItem {
@@ -1275,10 +1272,7 @@ fn lower_effect_header(
 ) -> Item {
   map.name = decl.name().ok().map(|name| name_range(&name));
   if let Some(attributes) = decl.attributes() {
-    diagnostics.push(Diagnostic::unsupported(
-      "not supported yet: attributes",
-      attributes.range(),
-    ));
+    report_unsupported_attributes(&attributes, diagnostics);
   }
   let Ok(name_node) = decl.name() else {
     return Item::Unsupported(UnsupportedItem {
@@ -1343,10 +1337,7 @@ fn lower_effect_alias_header(
 ) -> Item {
   map.name = decl.name().ok().map(|name| name_range(&name));
   if let Some(attributes) = decl.attributes() {
-    diagnostics.push(Diagnostic::unsupported(
-      "not supported yet: attributes",
-      attributes.range(),
-    ));
+    report_unsupported_attributes(&attributes, diagnostics);
   }
   let Ok(name_node) = decl.name() else {
     return Item::Unsupported(UnsupportedItem {
@@ -1446,10 +1437,7 @@ fn lower_export_named(
   map: &mut ItemSourceMap,
 ) -> Item {
   if let Some(attributes) = decl.attributes() {
-    diagnostics.push(Diagnostic::unsupported(
-      "not supported yet: attributes",
-      attributes.range(),
-    ));
+    report_unsupported_attributes(&attributes, diagnostics);
   }
   let mut specifiers = Vec::new();
   let mut ranges = Vec::new();
@@ -1483,10 +1471,7 @@ fn lower_export_all(
   map: &mut ItemSourceMap,
 ) -> Item {
   if let Some(attributes) = decl.attributes() {
-    diagnostics.push(Diagnostic::unsupported(
-      "not supported yet: attributes",
-      attributes.range(),
-    ));
+    report_unsupported_attributes(&attributes, diagnostics);
   }
   let name = decl.name().map(|name| name_text(&name));
   let source = module_source(decl.source_clause(), map);
@@ -1500,10 +1485,7 @@ fn lower_export_default(
   _map: &mut ItemSourceMap,
 ) -> Item {
   if let Some(attributes) = decl.attributes() {
-    diagnostics.push(Diagnostic::unsupported(
-      "not supported yet: attributes",
-      attributes.range(),
-    ));
+    report_unsupported_attributes(&attributes, diagnostics);
   }
   Item::ExportDefault(ExportDefaultItem { id })
 }
@@ -1908,6 +1890,26 @@ fn decode_jsx_entity(text: &str) -> Option<(String, usize)> {
   Some((ch.to_string(), semi + 1))
 }
 
+/// Reports `not supported yet: attributes` unless every attribute is
+/// a `#[allow(...)]` suppression (ADR-0002): suppressions are for the
+/// linter (`sumu_lint`) to consume, and must not stop compilation.
+fn report_unsupported_attributes(attributes: &TogiAttributes, diagnostics: &mut Vec<Diagnostic>) {
+  let list = attributes.items();
+  let has_other = (&list).into_iter().any(|attribute| {
+    attribute
+      .name()
+      .ok()
+      .map_or_else(String::new, |name| name_text(&name))
+      != "allow"
+  });
+  if has_other {
+    diagnostics.push(Diagnostic::unsupported(
+      "not supported yet: attributes",
+      attributes.range(),
+    ));
+  }
+}
+
 /// What attribute lowering recognized on one item.
 struct ParsedAttributes {
   derives: crate::DeriveFlags,
@@ -1949,6 +1951,9 @@ fn parse_attributes(
       .ok()
       .map_or_else(String::new, |name| name_text(&name));
     match name.as_str() {
+      // `#[allow(...)]` suppressions (ADR-0002) are recognized on every
+      // item `parse_attributes` runs on; they carry no HIR meaning.
+      "allow" => {},
       "derive" if allow_derive =>
         if let Some(arguments) = attribute.arguments() {
           let items = arguments.items();
@@ -2114,10 +2119,9 @@ impl TypeBuilder {
         self.push(Type::Union(types), range)
       },
       AnyTogiType::TogiRefinementType(refinement) => {
-        self.diagnostics.push(Diagnostic::unsupported(
-          "not supported yet: refinement types",
-          range,
-        ));
+        // The predicate is lowered into the owning body's refinements
+        // where a body exists (see `BodyBuilder::lower_refinements`);
+        // the type arena keeps the base type.
         let inner = match refinement.ty() {
           Ok(ty) => self.lower_type(&ty),
           Err(_) => self.push_unsupported("bogus types".to_owned(), range),
@@ -2175,6 +2179,8 @@ struct BodyBuilder {
   requires_ranges: Vec<TextRange>,
   ensures: Vec<crate::ContractClause>,
   ensures_ranges: Vec<TextRange>,
+  refinements: Vec<RefinementGuard>,
+  refinement_ranges: Vec<TextRange>,
 }
 
 impl BodyBuilder {
@@ -2194,6 +2200,7 @@ impl BodyBuilder {
         effects: signature.effects,
         requires: self.requires,
         ensures: self.ensures,
+        refinements: self.refinements,
         statements,
         tail,
         exprs: self.exprs,
@@ -2210,6 +2217,7 @@ impl BodyBuilder {
         closure_param_ranges: self.closure_param_ranges,
         requires_ranges: self.requires_ranges,
         ensures_ranges: self.ensures_ranges,
+        refinement_ranges: self.refinement_ranges,
       },
     }
   }
@@ -2291,6 +2299,76 @@ impl BodyBuilder {
         self.ensures.push(clause);
         self.ensures_ranges.push(range);
       }
+    }
+  }
+
+  /// Lowers the refinement predicates (ADR-0029) of a `fn`'s parameter
+  /// and return annotations into this body's arena, in source order:
+  /// `Int where 0 <= self` written directly, nested/chained, or through
+  /// a `type` alias declared in this module (`type Count = Int where
+  /// 0 <= self`). The predicate keeps its `self` references; resolution
+  /// binds `self` to the guarded value.
+  fn lower_refinements(&mut self, decl: &togi_syntax::TogiFnDeclaration, items: &[AnyTogiItem]) {
+    let parameters = syntax_parameters(decl.parameters().ok());
+    for (index, parameter) in parameters.iter().enumerate() {
+      if let Some(annotation) = parameter.type_annotation()
+        && let Ok(ty) = annotation.ty()
+      {
+        self.collect_refinements(&ty, RefinementTarget::Param(index), items, 0);
+      }
+    }
+    if let Some(return_type) = decl.return_type()
+      && let Ok(ty) = return_type.ty()
+    {
+      self.collect_refinements(&ty, RefinementTarget::Return, items, 0);
+    }
+  }
+
+  fn collect_refinements(
+    &mut self,
+    ty: &AnyTogiType,
+    target: RefinementTarget,
+    items: &[AnyTogiItem],
+    depth: usize,
+  ) {
+    if depth > 16 {
+      return;
+    }
+    match ty {
+      AnyTogiType::TogiRefinementType(refinement) => {
+        if let Ok(predicate) = refinement.predicate() {
+          let range = predicate.range();
+          let expr = self.lower_expr(&predicate);
+          self.refinements.push(RefinementGuard { target, expr });
+          self.refinement_ranges.push(range);
+        }
+        if let Ok(inner) = refinement.ty() {
+          self.collect_refinements(&inner, target, items, depth + 1);
+        }
+      },
+      AnyTogiType::TogiParenthesizedType(parenthesized) =>
+        if let Ok(inner) = parenthesized.ty() {
+          self.collect_refinements(&inner, target, items, depth + 1);
+        },
+      AnyTogiType::TogiReferenceType(reference) => {
+        let list = reference.names();
+        let segments: Vec<_> = (&list).into_iter().flatten().collect();
+        if segments.len() == 1 {
+          let alias_name = name_text(&segments[0]);
+          for item in items {
+            if let AnyTogiItem::TogiTypeAliasDeclaration(alias) = item
+              && alias
+                .name()
+                .is_ok_and(|name| name_text(&name) == alias_name)
+              && let Ok(alias_ty) = alias.ty()
+            {
+              self.collect_refinements(&alias_ty, target, items, depth + 1);
+              break;
+            }
+          }
+        }
+      },
+      _ => {},
     }
   }
 

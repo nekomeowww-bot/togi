@@ -31,6 +31,41 @@ fn emit(name: &str, source: &str) -> String {
 }
 
 #[test]
+fn jsx_import_source_comes_from_the_nearest_tsconfig() {
+  let dir = env::temp_dir().join(format!("togi-jsx-import-source-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).unwrap();
+  // JSONC: comments and a trailing comma are tolerated.
+  fs::write(
+    dir.join("tsconfig.json"),
+    "{\n  // project config\n  \"compilerOptions\": {\n    \"jsxImportSource\": \"preact\",\n  },\n}\n",
+  )
+  .unwrap();
+  let name = dir.join("main.tgx").to_string_lossy().into_owned();
+  let source = "export fn Badge() -> Jsx = <span>hi</span>\n";
+  let db = togi_db::Database::default();
+  let file = togi_db::SourceFile::new(&db, name.clone(), source.to_owned(), FileKind::Tgx);
+  let package = togi_db::Package::new(&db, String::new(), vec![file]);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
+  assert!(
+    diagnostics.is_empty(),
+    "must compile cleanly, got:\n{}",
+    diagnostics
+      .iter()
+      .map(|d| d.render(&name, source))
+      .collect::<String>()
+  );
+  let code = togi_codegen::emit_js(&db, package, file)
+    .code
+    .unwrap_or_else(|| panic!("must emit code"));
+  assert!(
+    code.contains("from 'preact/jsx-runtime';"),
+    "jsxImportSource must drive the runtime import:\n{code}"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn jsx_elements_use_the_automatic_runtime() {
   let code = emit(
     "badge.tgx",

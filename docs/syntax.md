@@ -728,8 +728,8 @@ console.log(total)
 ```
 
 A range is `a..b` (the end is excluded) or `a..=b` (the end is
-included). A range is legal only in a `for` loop and in a pattern;
-a range used as a value is not supported yet.
+included). A range is legal in a `for` loop, in a pattern, and as a
+value: `let r = 1..3` is an `Array<Int>` (see the support table).
 
 ```togi build
 let mut total = 0
@@ -1634,7 +1634,7 @@ Apply the fix and the code parses.
 | a record that holds statements | extract a local `fn`, or use a block body / closure: `(() => { ... })()` |
 | `struct P(x: Number)` | `struct P { x: Number }` (named fields use braces; a single unnamed field keeps parentheses: `struct UserId(String)`) |
 | `effect App = Async, Log` | `effect App = Async + Log` |
-| `#[allow(unused, reason = 'x')]` | `#[allow(unused, reason: 'x')]` (parses only today) |
+| `#[allow(unused, reason = 'x')]` | `#[allow(unused, reason: 'x')]` |
 
 ## Rust habit → togi
 
@@ -1693,9 +1693,10 @@ the form (usually with a diagnostic that shows the togi form).
 | `#[tag('kind')]` on an enum; `#[derive(Eq, Inspect, Decode, Encode)]` on a `struct`/`enum` (derived `Type::encode`/`Type::decode`/`Type::inspect` emitted as `Type$encode` etc. and declared in the `.d.ts` for an exported type; `Eq` gives structural `==`/`!=`); `#[test]` on a `fn` plus the `inspect(value, expected)` built-in and the `togi test <path>` runner (prints `ok <name>` / `FAIL <name>: <error>` and `<passed> passed, <failed> failed`, exits 1 on any failure; `togi build` omits test functions); `unsafe { ... }` and `as` inside it; `//`, `/* ... */`, `/** ... */` comments | Compiles |
 | Methods (`fn Type::name(self)`) and associated functions (`fn Type::new(…)`) on `struct`/`enum` types, dot calls, qualified calls and method values | Compiles — a method is emitted as a module-level `Type$name` function (the methods of an exported type are exported under that name); a method must be declared in the module that declares its type, and only on a `struct`/`enum` (see Methods) |
 | Effect declarations, effect aliases, effect rows (`with Async + Log`), effect rows in function types, inference (private functions; exported functions must declare), native `Async`/`Js`, the `.await` rules, `handle` | Compiles — `fn` operations and `handle` emit by evidence passing (a trailing `$h` handlers object keyed by effect name; a closure handed to JavaScript keeps the handlers in scope where it was created); `ctl` operations compile to generators with a one-shot `resume` (a `ctl` operation used as a value still reports `togi/unsupported`) |
-| JSX in `.tgx` files (in `.tg` files it does not parse): elements, self-closing elements, fragments (`<>…</>`), attributes (string, `{expr}`, shorthand boolean, `{...spread}`), `{expr}` and text children (standard JSX whitespace collapsing), intrinsic tags (`div`) and component tags (`Badge`, `UI.Card`); `key` is passed as the third argument; components return the built-in `Jsx` type | Compiles — each element emits a standard automatic-runtime call (`_jsx` / `_jsxs` / `_Fragment` imported from `'react/jsx-runtime'`, only the helpers used; no custom runtime), and `.d.ts` renders `Jsx` as `unknown` so declarations stay valid without React types |
-| Attributes other than `#[tag(...)]`, `#[derive(...)]` and `#[test]`: `#[allow(...)]`, `#[extern(...)]` | Parses only |
-| Refinement types (`Int where 0 <= self`), `#[total]` | Parses only |
+| JSX in `.tgx` files (in `.tg` files it does not parse): elements, self-closing elements, fragments (`<>…</>`), attributes (string, `{expr}`, shorthand boolean, `{...spread}`), `{expr}` and text children (standard JSX whitespace collapsing), intrinsic tags (`div`) and component tags (`Badge`, `UI.Card`); `key` is passed as the third argument; components return the built-in `Jsx` type | Compiles — each element emits a standard automatic-runtime call (`_jsx` / `_jsxs` / `_Fragment` imported from `'<jsxImportSource>/jsx-runtime'` — the `compilerOptions.jsxImportSource` of the nearest `tsconfig.json`, defaulting to `react` — only the helpers used; no custom runtime), and `.d.ts` renders `Jsx` as `unknown` so declarations stay valid without React types |
+| `#[allow(rule, reason: '…')]` suppressions on any item (consumed by `sumu lint`; compilation ignores them) | Compiles — a suppression never stops a build |
+| Other attributes (`#[extern(...)]`, `#[total]`) | Parses only |
+| Refinement types (`Int where 0 <= self`, on parameters, return types, and through `export type Count = Int where 0 <= self` aliases) | Compiles — the predicate must be a pure `Bool` with `self` at the base type; a refined type behaves as its base type elsewhere, and a violated predicate throws `Error("refinement violation: …")` at runtime (at entry, resp. on return) |
 | Function contracts as attributes (`#[requires(...)]`, `#[ensures(...)]`, with optional `name:` clause labels; `result` in `ensures` is the return value) | Compiles — each clause must be a pure `Bool` expression in the function's parameter scope (`result` additionally bound in `ensures`); a violated clause throws `Error("contract violation: requires/ensures …")` at runtime (at entry, resp. every return) |
 | Turbofish type arguments (`id::<Int>(3)`) on functions and on methods of user types | Compiles |
 | Named arguments for ordinary functions | Parses only |

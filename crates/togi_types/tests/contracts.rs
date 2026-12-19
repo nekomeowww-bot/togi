@@ -79,6 +79,46 @@ fn result_shadows_a_parameter_named_result_in_ensures() {
 }
 
 #[test]
+fn refinement_predicates_type_check_with_self_bound_to_the_base_type() {
+  let direct = "fn f(x: Int where 0 <= self) -> Int where 0 <= self = x\n";
+  assert!(diagnostics(direct).is_empty(), "{}", rendered(direct));
+
+  let alias = "type Count = Int where 0 <= self\nfn f(c: Count) -> Count = c\n";
+  assert!(diagnostics(alias).is_empty(), "{}", rendered(alias));
+}
+
+#[test]
+fn non_bool_refinement_predicate_is_rejected() {
+  let direct = "fn f(x: Int where self) -> Int = x\n";
+  assert!(
+    diagnostics(direct)
+      .iter()
+      .any(|d| d.code() == "togi/invalid-refinement"),
+    "expected an invalid-refinement diagnostic, got:\n{}",
+    rendered(direct)
+  );
+
+  let alias = "type Bad = Int where self\nfn f(x: Bad) -> Int = x\n";
+  assert!(
+    diagnostics(alias)
+      .iter()
+      .any(|d| d.code() == "togi/invalid-refinement"),
+    "expected an invalid-refinement diagnostic, got:\n{}",
+    rendered(alias)
+  );
+
+  let impure = "fn g(x: Int) -> Bool with Async = true\n\
+                fn f(x: Int where g(self)) -> Int = x\n";
+  assert!(
+    diagnostics(impure)
+      .iter()
+      .any(|d| d.code() == "togi/invalid-refinement"),
+    "expected an invalid-refinement diagnostic, got:\n{}",
+    rendered(impure)
+  );
+}
+
+#[test]
 fn empty_and_multi_argument_contracts_are_diagnosed_not_panicked() {
   let empty = "#[requires()]\nfn f(x: Int) -> Int = x\n";
   assert!(

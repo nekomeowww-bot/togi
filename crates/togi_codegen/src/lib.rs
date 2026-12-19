@@ -61,7 +61,7 @@
 use std::{
   collections::{BTreeMap, BTreeSet},
   fmt::Write as _,
-  path::PathBuf,
+  path::{Path, PathBuf},
 };
 
 use oxc_allocator::{Allocator, ArenaVec, GetAllocator};
@@ -189,6 +189,146 @@ pub fn effect_codegen_diagnostics(
   diagnostics
 }
 
+/// The return-value refinement guards of `body` (ADR-0029).
+fn return_refinements(body: &Body) -> Vec<togi_hir::RefinementGuard> {
+  body
+    .refinements
+    .iter()
+    .filter(|guard| guard.target == togi_hir::RefinementTarget::Return)
+    .cloned()
+    .collect()
+}
+
+/// The JSX runtime import source for a source file (ADR-0018):
+/// `compilerOptions.jsxImportSource` of the nearest `tsconfig.json`
+/// walking up from the file's directory, defaulting to `react`.
+fn jsx_import_source_for(from_path: &str) -> String {
+  let path = PathBuf::from(from_path);
+  let mut dir = path
+    .parent()
+    .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+  loop {
+    let candidate = dir.join("tsconfig.json");
+    if candidate.is_file() {
+      if let Ok(text) = std::fs::read_to_string(&candidate)
+        && let Some(source) = extract_jsx_import_source(&text)
+      {
+        let source = source.trim_end_matches('/');
+        if !source.is_empty() {
+          return source.to_owned();
+        }
+      }
+      // The nearest `tsconfig.json` is authoritative, even when it
+      // sets no `jsxImportSource`.
+      break;
+    }
+    match dir.parent() {
+      Some(parent) if parent != dir => {
+        dir = parent.to_path_buf();
+      },
+      _ => break,
+    }
+    if dir.as_os_str().is_empty() {
+      dir = PathBuf::from(".");
+    }
+    // A relative walk ends at the current directory.
+    if dir == Path::new(".") {
+      let candidate = dir.join("tsconfig.json");
+      if candidate.is_file()
+        && let Ok(text) = std::fs::read_to_string(&candidate)
+        && let Some(source) = extract_jsx_import_source(&text)
+        && !source.trim_end_matches('/').is_empty()
+      {
+        return source.trim_end_matches('/').to_owned();
+      }
+      break;
+    }
+  }
+  "react".to_owned()
+}
+
+/// Extracts `compilerOptions.jsxImportSource` from `tsconfig.json`
+/// text, tolerating `//` and `/* … */` comments and trailing commas
+/// (JSONC). Returns `None` when the key is absent or malformed.
+fn extract_jsx_import_source(text: &str) -> Option<String> {
+  let cleaned = strip_json_comments(text);
+  let key_at = cleaned.find("\"jsxImportSource\"")?;
+  let rest = &cleaned[key_at + "\"jsxImportSource\"".len() ..];
+  let colon = rest.find(':')?;
+  let mut chars = rest[colon + 1 ..].chars();
+  // Skip whitespace to the opening quote of the value.
+  let mut quote = chars.next()?;
+  while quote.is_whitespace() {
+    quote = chars.next()?;
+  }
+  if quote != '"' {
+    return None;
+  }
+  let mut value = String::new();
+  while let Some(ch) = chars.next() {
+    match ch {
+      '"' => return Some(value),
+      '\\' => match chars.next()? {
+        'n' => value.push('\n'),
+        't' => value.push('\t'),
+        'r' => value.push('\r'),
+        'u' => {
+          let hex: String = chars.by_ref().take(4).collect();
+          value.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+        },
+        other => value.push(other),
+      },
+      _ => value.push(ch),
+    }
+  }
+  None
+}
+
+/// Removes `//` and `/* … */` comments outside string literals.
+fn strip_json_comments(text: &str) -> String {
+  let mut out = String::with_capacity(text.len());
+  let mut chars = text.chars().peekable();
+  let mut in_string = false;
+  while let Some(ch) = chars.next() {
+    if in_string {
+      out.push(ch);
+      if ch == '\\' {
+        if let Some(escaped) = chars.next() {
+          out.push(escaped);
+        }
+      } else if ch == '"' {
+        in_string = false;
+      }
+      continue;
+    }
+    match ch {
+      '"' => {
+        in_string = true;
+        out.push(ch);
+      },
+      '/' if chars.peek() == Some(&'/') => {
+        for skipped in chars.by_ref().take_while(|c| *c != '\n') {
+          let _ = skipped;
+        }
+        out.push('\n');
+      },
+      '/' if chars.peek() == Some(&'*') => {
+        chars.next();
+        let mut previous = '\0';
+        for skipped in chars.by_ref() {
+          if previous == '*' && skipped == '/' {
+            break;
+          }
+          previous = skipped;
+        }
+        out.push(' ');
+      },
+      _ => out.push(ch),
+    }
+  }
+  out
+}
+
 /// Emits a module's JavaScript (and source map) from its HIR.
 ///
 /// Returns no code while `togi_types::module_diagnostics` contains an
@@ -278,6 +418,8 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     fragment_used: false,
     normalize_option_return: false,
     ensures: Vec::new(),
+    refinement_returns: Vec::new(),
+    jsx_import_source: jsx_import_source_for(file.path(db)),
     contract_fn_name: String::new(),
     test_mode,
     eq_shapes: BTreeMap::new(),
@@ -2872,6 +3014,13 @@ struct Emitter<'a> {
   /// lowered (ADR-0029), checked at every return; empty outside a
   /// contracted function and inside nested closures/local `fn`s.
   ensures: Vec<togi_hir::ContractClause>,
+  /// The return-refinement guards (ADR-0029) of the function currently
+  /// being lowered, checked at every return like `ensures`; empty
+  /// outside a function with a refined return type.
+  refinement_returns: Vec<togi_hir::RefinementGuard>,
+  /// The JSX runtime import source (`compilerOptions.jsxImportSource`
+  /// of the nearest `tsconfig.json`, ADR-0018), e.g. `preact`.
+  jsx_import_source: String,
   /// The name used in contract-violation messages for the function
   /// currently being lowered (ADR-0029).
   contract_fn_name: String,
@@ -4246,7 +4395,8 @@ impl<'a> Emitter<'a> {
     // A contracted function never takes the tail-call loop: its
     // requires must run once at entry and its ensures at every real
     // return, neither of which the loop preserves (ADR-0029).
-    let has_contracts = !body.requires.is_empty() || !body.ensures.is_empty();
+    let has_contracts =
+      !body.requires.is_empty() || !body.ensures.is_empty() || !body.refinements.is_empty();
     let tco_ctx = if body_contains_await(body) || has_contracts || is_gen {
       None
     } else {
@@ -4265,11 +4415,14 @@ impl<'a> Emitter<'a> {
     let saved_tco = self.tco.clone();
     self.tco.clone_from(&tco_ctx);
     let saved_ensures = std::mem::replace(&mut self.ensures, body.ensures.clone());
+    let returns = return_refinements(body);
+    let saved_refinements = std::mem::replace(&mut self.refinement_returns, returns);
     let saved_fn_name = std::mem::replace(&mut self.contract_fn_name, item.name.clone());
     let saved_gen = self.in_gen;
     self.in_gen = is_gen;
     let mut statements = Vec::new();
     self.emit_requires(body, map, &mut statements);
+    self.emit_refinement_params(body, map, &mut statements);
     self.emit_body_contents(
       body,
       map,
@@ -4282,6 +4435,7 @@ impl<'a> Emitter<'a> {
     self.evidence = saved_evidence;
     self.tco = saved_tco;
     self.ensures = saved_ensures;
+    self.refinement_returns = saved_refinements;
     self.contract_fn_name = saved_fn_name;
     self.pop_scope();
     let statements = if tco_ctx.is_some() {
@@ -4373,10 +4527,11 @@ impl<'a> Emitter<'a> {
         &self.builder,
       ));
     }
+    let runtime = format!("{}/jsx-runtime", self.jsx_import_source);
     let declaration = ModuleDeclaration::new_import_declaration(
       span,
       Some(specifiers),
-      self.source_literal(span, "react/jsx-runtime"),
+      self.source_literal(span, &runtime),
       None,
       None,
       ImportOrExportKind::Value,
@@ -11191,7 +11346,7 @@ impl<'a> Emitter<'a> {
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) {
-    if self.ensures.is_empty() {
+    if self.ensures.is_empty() && self.refinement_returns.is_empty() {
       sink.push(self.make_return_statement(span, argument));
       return;
     }
@@ -11202,15 +11357,26 @@ impl<'a> Emitter<'a> {
     let temp = self.fresh_temp();
     sink.push(self.variable_statement(span, VariableDeclarationKind::Const, &temp, Some(value)));
     let ensures = self.ensures.clone();
+    let refinement_returns = self.refinement_returns.clone();
     self.push_inline_scope();
     if let Some(scope) = self.scopes.last_mut() {
       scope.map.insert("result".to_owned(), temp.clone());
+      scope.map.insert("self".to_owned(), temp.clone());
       scope.js_names.insert(temp.clone());
     }
     for clause in &ensures {
       let clause_span = span_of(map.expr_range(clause.expr));
       let test = self.lower_expr(body, map, clause.expr, sink);
       sink.push(self.contract_check(clause_span, test, "ensures", clause.name.as_deref()));
+    }
+    for guard in &refinement_returns {
+      let guard_span = span_of(map.expr_range(guard.expr));
+      let test = self.lower_expr(body, map, guard.expr, sink);
+      sink.push(self.refinement_check(
+        guard_span,
+        test,
+        &format!("return value in {}", self.contract_fn_name),
+      ));
     }
     self.pop_scope();
     sink.push(Statement::new_return_statement(
@@ -11228,6 +11394,69 @@ impl<'a> Emitter<'a> {
       let test = self.lower_expr(body, map, clause.expr, sink);
       sink.push(self.contract_check(span, test, "requires", clause.name.as_deref()));
     }
+  }
+
+  /// Emits the parameter refinement checks (ADR-0029) at a function's
+  /// entry, in source order, into `sink`: `self` is bound to the
+  /// guarded parameter's JavaScript name.
+  fn emit_refinement_params(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    for guard in body.refinements.clone() {
+      let togi_hir::RefinementTarget::Param(index) = guard.target else {
+        continue;
+      };
+      let Some(param) = body.params.get(index) else {
+        continue;
+      };
+      let span = span_of(map.expr_range(guard.expr));
+      let js_name = self.lookup(&param.name);
+      self.push_inline_scope();
+      if let Some(scope) = self.scopes.last_mut() {
+        scope.map.insert("self".to_owned(), js_name.clone());
+        scope.js_names.insert(js_name);
+      }
+      let test = self.lower_expr(body, map, guard.expr, sink);
+      self.pop_scope();
+      sink.push(self.refinement_check(
+        span,
+        test,
+        &format!("parameter `{}` in {}", param.name, self.contract_fn_name),
+      ));
+    }
+  }
+
+  /// `if (!(test)) { throw new Error("refinement violation: …"); }`
+  /// for one refinement predicate (ADR-0029).
+  fn refinement_check(&self, span: Span, test: Expression<'a>, what: &str) -> Statement<'a> {
+    let message = format!("refinement violation: {what}");
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    arguments.push(Argument::from(Expression::new_string_literal(
+      span,
+      self.alloc(&message),
+      None,
+      &self.builder,
+    )));
+    let error = Expression::new_new_expression(
+      span,
+      self.ident_expr(span, "Error"),
+      None,
+      arguments,
+      &self.builder,
+    );
+    let throw = Statement::new_throw_statement(span, error, &self.builder);
+    let negated =
+      Expression::new_unary_expression(span, UnaryOperator::LogicalNot, test, &self.builder);
+    Statement::new_if_statement(
+      span,
+      negated,
+      self.block_statement(span, vec![throw]),
+      None,
+      &self.builder,
+    )
   }
 
   /// `base.name` as a static member expression.

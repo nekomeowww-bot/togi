@@ -2564,6 +2564,7 @@ impl<'a> Checker<'a> {
     };
     if is_function {
       self.check_contracts();
+      self.check_refinements();
     }
     self.hoist_local_fns(&self.body.statements.clone());
     for statement in self.body.statements.clone() {
@@ -2852,6 +2853,71 @@ impl<'a> Checker<'a> {
             IssueAt::Expr(clause.expr),
           ));
         }
+      }
+    }
+  }
+
+  /// Checks refinement predicates (ADR-0029): each `T where expr` on a
+  /// parameter or the return type must be a pure `Bool` expression with
+  /// `self` bound to the base type `T` (the signature type, which a
+  /// refined annotation lowers to). Effects are snapshotted and
+  /// restored around each predicate, exactly as for contracts.
+  fn check_refinements(&mut self) {
+    if self.body.refinements.is_empty() {
+      return;
+    }
+    let bool_ty = Type::bool_();
+    for guard in self.body.refinements.clone() {
+      let frame_before = self.effect_frames.clone();
+      let pending_before = self.pending_async.clone();
+      let propagates_before = self.propagate_checks.len();
+      let effect_uses_before = self.effect_uses.len();
+      let impure_form = contract_impure_form(&self.body, guard.expr);
+      let self_ty = match guard.target {
+        togi_hir::RefinementTarget::Param(index) => self
+          .signature
+          .params
+          .get(index)
+          .and_then(|param| param.ty.clone())
+          .unwrap_or_else(Type::unknown),
+        togi_hir::RefinementTarget::Return => self
+          .return_stack
+          .last()
+          .cloned()
+          .or_else(|| self.signature.return_type.clone())
+          .unwrap_or_else(Type::unknown),
+      };
+      self
+        .scopes
+        .push(BTreeMap::from([("self".to_owned(), self_ty)]));
+      let ty = self.infer(guard.expr, Some(&bool_ty));
+      self.scopes.pop();
+      let frame_after = self.effect_frames.first().cloned().unwrap_or_default();
+      let frame_before_head = frame_before.first().cloned().unwrap_or_default();
+      let performed_effects = frame_after.effects.len() > frame_before_head.effects.len()
+        || frame_after.vars.len() > frame_before_head.vars.len();
+      let impure = impure_form
+        || performed_effects
+        || self.propagate_checks.len() > propagates_before
+        || self.effect_uses.len() > effect_uses_before;
+      self.effect_frames = frame_before;
+      self.pending_async = pending_before;
+      self.propagate_checks.truncate(propagates_before);
+      if impure {
+        self.issues.push(TypeIssue::new(
+          "togi/invalid-refinement",
+          "refinement predicate must be pure: specifications may not perform effects",
+          IssueAt::Expr(guard.expr),
+        ));
+      } else if !matches!(
+        ty.data(),
+        TypeData::Bool | TypeData::Unknown | TypeData::Extern | TypeData::Never | TypeData::Var(_)
+      ) {
+        self.issues.push(TypeIssue::new(
+          "togi/invalid-refinement",
+          format!("refinement predicate must be Bool, found {ty}"),
+          IssueAt::Expr(guard.expr),
+        ));
       }
     }
   }

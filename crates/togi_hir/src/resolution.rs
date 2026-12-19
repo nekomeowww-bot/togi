@@ -2268,6 +2268,15 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
     }
     resolver.pop_scope();
   }
+  // Refinement predicates (ADR-0029) resolve in the parameter scope
+  // with `self` bound to the guarded value: the parameter itself, or
+  // the return value (`result`) for a return refinement.
+  for guard in &body.refinements {
+    resolver.push_scope();
+    resolver.bind_with_range("self", false, None);
+    resolver.expr(guard.expr);
+    resolver.pop_scope();
+  }
   resolver.hoist_local_fns(&body.statements);
   for statement in &body.statements {
     resolver.statement(statement);
