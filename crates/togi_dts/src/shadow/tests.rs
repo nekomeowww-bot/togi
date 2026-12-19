@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::tsconfig::parse_tsconfig_text;
+use super::{project::line_column, tsconfig::parse_tsconfig_text};
 
 #[test]
 fn tsconfig_jsonc_fields_resolve_against_config_dir() {
@@ -38,6 +38,17 @@ fn tsconfig_without_base_url_bases_paths_on_config_dir() {
   assert_eq!(options.base_url, None);
   assert_eq!(options.paths_base_path, "/proj");
   assert_eq!(options.lib, None);
+}
+
+#[test]
+fn line_column_counts_characters_not_bytes() {
+  // Each `é` is two UTF-8 bytes; byte offsets 4 and 8 are `x` and `y`.
+  let source = "ééx\néy";
+  assert_eq!(line_column(source, 4), (1, 3));
+  assert_eq!(line_column(source, 8), (2, 2));
+  // An offset inside a multi-byte character floors to its boundary.
+  assert_eq!(line_column(source, 3), (1, 2));
+  assert_eq!(line_column(source, 7), (2, 1));
 }
 
 #[test]

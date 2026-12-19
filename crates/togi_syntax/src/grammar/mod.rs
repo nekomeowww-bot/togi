@@ -23,8 +23,6 @@ use biome_parser::{
 use biome_rowan::TextRange;
 
 pub use self::expression::parse_expression;
-#[allow(unused_imports)]
-use self::{attributes::parse_attributes, imports::parse_import_declaration};
 use self::{
   declarations::scan_delimited,
   items::parse_item,

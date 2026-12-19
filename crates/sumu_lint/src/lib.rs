@@ -290,25 +290,105 @@ use rules::{
 #[must_use]
 pub fn decode_string_token(token: &str) -> String {
   let token = token.trim();
-  let token = token.strip_prefix('r').unwrap_or(token);
-  let hashes = token.bytes().take_while(|b| *b == b'#').count();
-  let token = &token[hashes ..];
-  let inner = token
-    .strip_prefix('\'')
-    .and_then(|rest| rest.strip_suffix('\''))
-    .or_else(|| {
-      token
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-    })
-    .unwrap_or(token);
-  inner
-    .replace("\\'", "'")
-    .replace("\\\"", "\"")
-    .replace("\\n", "\n")
-    .replace("\\t", "\t")
-    .replace("\\r", "\r")
-    .replace("\\\\", "\\")
+  if let Some(inner) = token.strip_prefix("r'''") {
+    return inner.strip_suffix("'''").unwrap_or(inner).to_owned();
+  }
+  if let Some(rest) = token.strip_prefix('r') {
+    let hashes = rest.bytes().take_while(|byte| *byte == b'#').count();
+    let after_hashes = &rest[hashes ..];
+    if after_hashes.starts_with('\'') && !after_hashes.starts_with("'''") {
+      let prefix_len = 1 + hashes + 1;
+      let suffix = format!("'{}", "#".repeat(hashes));
+      let body = if token.len() >= prefix_len + suffix.len() && token.ends_with(&suffix) {
+        &token[prefix_len .. token.len() - suffix.len()]
+      } else if token.len() >= prefix_len {
+        &token[prefix_len ..]
+      } else {
+        token
+      };
+      return body.to_owned();
+    }
+  }
+  let (prefix, suffix) = if token.starts_with("'''") {
+    ("'''", "'''")
+  } else if token.starts_with('\'') {
+    ("'", "'")
+  } else if token.starts_with('"') {
+    ("\"", "\"")
+  } else {
+    ("", "")
+  };
+  let inner = token.strip_prefix(prefix).unwrap_or(token);
+  let inner = inner.strip_suffix(suffix).unwrap_or(inner);
+  decode_escapes(inner)
+}
+
+/// Decodes escapes in a single left-to-right pass, so `\\n` is a backslash
+/// followed by `n`, never a newline. An unknown escape keeps its character.
+fn decode_escapes(inner: &str) -> String {
+  let mut decoded = String::with_capacity(inner.len());
+  let mut chars = inner.chars().peekable();
+  while let Some(character) = chars.next() {
+    if character != '\\' {
+      decoded.push(character);
+      continue;
+    }
+    match chars.next() {
+      None => decoded.push('\\'),
+      Some(escaped) => decoded.push(decode_escape(escaped, &mut chars)),
+    }
+  }
+  decoded
+}
+
+fn decode_escape(escaped: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> char {
+  match escaped {
+    'n' => '\n',
+    'r' => '\r',
+    't' => '\t',
+    '0' => '\0',
+    'b' => '\u{8}',
+    'f' => '\u{c}',
+    'v' => '\u{b}',
+    'u' => decode_unicode_escape(chars),
+    'x' => decode_hex_escape(chars, 2),
+    other => other,
+  }
+}
+
+fn decode_unicode_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> char {
+  if chars.peek() == Some(&'{') {
+    chars.next();
+    let mut hex = String::new();
+    for character in chars.by_ref() {
+      if character == '}' {
+        break;
+      }
+      hex.push(character);
+    }
+    u32::from_str_radix(&hex, 16)
+      .ok()
+      .and_then(char::from_u32)
+      .unwrap_or('\u{fffd}')
+  } else {
+    decode_hex_escape(chars, 4)
+  }
+}
+
+fn decode_hex_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, digits: usize) -> char {
+  let mut hex = String::new();
+  while hex.len() < digits {
+    match chars.peek() {
+      Some(character) if character.is_ascii_hexdigit() => {
+        hex.push(chars.next().expect("peeked a character"));
+      },
+      _ => break,
+    }
+  }
+  u32::from_str_radix(&hex, 16)
+    .ok()
+    .and_then(char::from_u32)
+    .unwrap_or('\u{fffd}')
 }
 
 #[cfg(test)]

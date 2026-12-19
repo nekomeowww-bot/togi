@@ -23,12 +23,16 @@ pub(super) fn join_virtual(root: &str, name: &str) -> String {
   format!("{root}/{name}")
 }
 
-/// Line/column (1-based) of byte `start` in `source`.
+/// Line/column (1-based, in characters) of byte `start` in `source`.
 pub(super) fn line_column(source: &str, start: usize) -> (u32, u32) {
-  let upto = &source.as_bytes()[.. start.min(source.len())];
+  let mut start = start.min(source.len());
+  while start > 0 && !source.is_char_boundary(start) {
+    start -= 1;
+  }
+  let upto = &source[.. start];
   let (mut line, mut column) = (1_u32, 1_u32);
-  for &byte in upto {
-    if byte == b'\n' {
+  for character in upto.chars() {
+    if character == '\n' {
       line += 1;
       column = 1;
     } else {

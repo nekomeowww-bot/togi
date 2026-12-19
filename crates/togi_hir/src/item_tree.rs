@@ -318,8 +318,10 @@ pub struct ItemSourceMap {
 }
 
 /// A module's exported names, fully expanded through re-exports
-/// (`module_exports` below). Position-free like the rest of HIR, so an
-/// edit to a body leaves it equal and salsa backdates its importers.
+/// (`lowering::exports::module_exports`).
+///
+/// Position-free like the rest of HIR, so an edit to a body leaves it
+/// equal and salsa backdates its importers.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct ModuleExports {
   /// Every exported name (value and type, `default` included), in the

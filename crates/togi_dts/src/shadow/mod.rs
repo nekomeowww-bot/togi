@@ -68,7 +68,7 @@ pub struct ShadowDiagnostic {
   pub end: usize,
   /// 1-based line of `start`.
   pub line: u32,
-  /// 1-based column (in bytes from the line start) of `start`.
+  /// 1-based column (in characters from the line start) of `start`.
   pub column: u32,
 }
 
