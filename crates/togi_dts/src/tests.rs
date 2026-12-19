@@ -30,6 +30,29 @@ fn emit(source: &str, extra: &[(&str, &str)]) -> Option<String> {
   emit_dts(&db, package, files[0])
 }
 
+/// Emits `main.tgx` in a temp package root, with an optional
+/// `tsconfig.json` at that root.
+fn emit_with_tsconfig(source: &str, tsconfig: Option<&str>, tag: &str) -> String {
+  let dir = std::env::temp_dir().join(format!("togi-dts-jsx-{tag}-{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(&dir).unwrap();
+  if let Some(tsconfig) = tsconfig {
+    std::fs::write(dir.join("tsconfig.json"), tsconfig).unwrap();
+  }
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tgx".to_owned(), source.to_owned(), FileKind::Tgx);
+  let package = Package::new(&db, dir.to_string_lossy().into_owned(), vec![file]);
+  let dts = emit_dts(&db, package, file).unwrap();
+  let _ = std::fs::remove_dir_all(&dir);
+  dts
+}
+
+fn tsconfig_with_jsx_source(source: &str) -> String {
+  format!(
+    "{{ \"compilerOptions\": {{ \"jsx\": \"react-jsx\", \"jsxImportSource\": \"{source}\" }} }}\n"
+  )
+}
+
 #[test]
 fn emits_structs_newtypes_and_enums() {
   let dts = emit(
@@ -104,6 +127,80 @@ fn emits_jsx_as_unknown() {
   );
   assert!(!dts.contains("any"), "{dts}");
   assert!(!dts.contains("JSX"), "{dts}");
+}
+
+#[test]
+fn emits_jsx_element_with_react_jsx_import_source() {
+  let tsconfig = tsconfig_with_jsx_source("react");
+  let dts = emit_with_tsconfig(
+    "export struct BadgeProps { label: String }\n\
+     export fn Badge(props: BadgeProps, element: Jsx) -> Jsx = element\n",
+    Some(&tsconfig),
+    "react",
+  );
+  assert!(
+    dts.contains("import type { JSX as _TogiJsx } from 'react/jsx-runtime';"),
+    "{dts}"
+  );
+  assert!(
+    dts.contains(
+      "export function Badge(props: BadgeProps, element: _TogiJsx.Element): _TogiJsx.Element;"
+    ),
+    "{dts}"
+  );
+}
+
+#[test]
+fn emits_jsx_element_with_hono_jsx_import_source() {
+  let tsconfig = tsconfig_with_jsx_source("hono/jsx");
+  let dts = emit_with_tsconfig(
+    "export fn Badge(element: Jsx) -> Jsx = element\n",
+    Some(&tsconfig),
+    "hono",
+  );
+  assert!(
+    dts.contains("import type { JSX as _TogiJsx } from 'hono/jsx/jsx-runtime';"),
+    "{dts}"
+  );
+  assert!(dts.contains(": _TogiJsx.Element;"), "{dts}");
+}
+
+#[test]
+fn emits_jsx_element_with_solid_js_import_source() {
+  let tsconfig = tsconfig_with_jsx_source("solid-js");
+  let dts = emit_with_tsconfig(
+    "export fn Badge(element: Jsx) -> Jsx = element\n",
+    Some(&tsconfig),
+    "solid",
+  );
+  assert!(
+    dts.contains("import type { JSX as _TogiJsx } from 'solid-js';"),
+    "{dts}"
+  );
+  assert!(dts.contains(": _TogiJsx.Element;"), "{dts}");
+}
+
+#[test]
+fn no_jsx_import_without_jsx_usage_or_tsconfig() {
+  // A configured project whose module never mentions `Jsx` gets no
+  // JSX import.
+  let tsconfig = tsconfig_with_jsx_source("react");
+  let dts = emit_with_tsconfig(
+    "export fn answer() -> Int = 42\n",
+    Some(&tsconfig),
+    "unused",
+  );
+  assert!(!dts.contains("_TogiJsx"), "{dts}");
+  assert!(!dts.contains("JSX"), "{dts}");
+
+  // No tsconfig at all: `Jsx` stays self-contained `unknown`.
+  let dts = emit_with_tsconfig(
+    "export fn Badge(element: Jsx) -> Jsx = element\n",
+    None,
+    "notconfig",
+  );
+  assert!(dts.contains(": unknown;"), "{dts}");
+  assert!(!dts.contains("_TogiJsx"), "{dts}");
 }
 
 #[test]

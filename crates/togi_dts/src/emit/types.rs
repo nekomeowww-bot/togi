@@ -84,11 +84,16 @@ impl Ctx<'_> {
   pub(super) fn nominal(&self, decl: &DeclKey, args: &[Type]) -> String {
     if decl.module == "core" && decl.name == "Jsx" {
       // `Jsx` is the configured JSX runtime's element type (ADR-0018).
-      // Rendering it self-contained as `unknown` keeps the declaration
-      // file valid under `tsc --strict` with no React types installed
-      // (never `any`, like `Extern`), instead of naming a
-      // `JSX.Element` type that only exists when the consumer has the
-      // JSX runtime's own types.
+      // With a `jsxImportSource` configured, name that runtime's
+      // `JSX.Element` (imported in `import_lines`) so `.tsx`
+      // consumers can use the component as JSX. Without one, render
+      // self-contained `unknown` (never `any`, like `Extern`) so the
+      // declaration file stays valid under `tsc --strict` with no
+      // JSX runtime types installed.
+      if self.jsx_import_source.is_some() {
+        self.jsx_used.set(true);
+        return format!("{}.Element", self.jsx_alias);
+      }
       return "unknown".to_owned();
     }
     if decl.module == "core" && decl.name == "Option" {

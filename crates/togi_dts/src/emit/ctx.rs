@@ -6,6 +6,7 @@ use togi_types::{BodyTypes, DeclKey, EffectApp, EffectRow, Type, TypeData};
 
 use super::{
   Ctx,
+  jsx_source::{jsx_module_specifier, resolve_jsx_import_source},
   util::{json_quote, relative_js_specifier},
 };
 
@@ -27,6 +28,7 @@ impl<'a> Ctx<'a> {
         }
       }
     }
+    let jsx_import_source = resolve_jsx_import_source(package.root(db), file.path(db));
     let mut ctx = Self {
       db,
       package,
@@ -37,8 +39,12 @@ impl<'a> Ctx<'a> {
       listed,
       emitted: BTreeSet::new(),
       bodies: BTreeMap::new(),
+      jsx_import_source,
+      jsx_alias: "_TogiJsx".to_owned(),
+      jsx_used: std::cell::Cell::new(false),
     };
     ctx.collect_imports();
+    ctx.jsx_alias = ctx.fresh_jsx_alias();
     ctx.compute_emitted();
     ctx
   }
@@ -221,7 +227,7 @@ impl<'a> Ctx<'a> {
         .or_default()
         .push((ts_name.clone(), member));
     }
-    by_specifier
+    let mut lines: Vec<String> = by_specifier
       .into_iter()
       .map(|(specifier, mut members)| {
         members.sort();
@@ -232,7 +238,46 @@ impl<'a> Ctx<'a> {
           json_quote(&specifier)
         )
       })
-      .collect()
+      .collect();
+    if self.jsx_used.get()
+      && let Some(source) = &self.jsx_import_source
+    {
+      let specifier = jsx_module_specifier(source)
+        .replace('\\', "\\\\")
+        .replace('\'', "\\'");
+      lines.push(format!(
+        "import type {{ JSX as {} }} from '{specifier}';",
+        self.jsx_alias
+      ));
+    }
+    lines
+  }
+
+  /// `_TogiJsx`, suffixed on collision with a local declaration
+  /// name or an imported name, for the JSX namespace import.
+  fn fresh_jsx_alias(&self) -> String {
+    let mut taken: BTreeSet<String> = self.imports.values().cloned().collect();
+    for item in &self.tree.items {
+      let name = match item {
+        Item::Struct(item) => Some(item.name.clone()),
+        Item::Enum(item) => Some(item.name.clone()),
+        Item::TypeAlias(item) => Some(item.name.clone()),
+        Item::Effect(item) => Some(item.name.clone()),
+        Item::EffectAlias(item) => Some(item.name.clone()),
+        Item::Function(item) => Some(item.js_name()),
+        _ => None,
+      };
+      if let Some(name) = name {
+        taken.insert(name);
+      }
+    }
+    let mut candidate = "_TogiJsx".to_owned();
+    let mut suffix = 2_u32;
+    while taken.contains(&candidate) {
+      candidate = format!("_TogiJsx${suffix}");
+      suffix += 1;
+    }
+    candidate
   }
 
   /// The TypeScript name of a declaration used in this module.

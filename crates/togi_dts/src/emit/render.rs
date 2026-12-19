@@ -13,14 +13,16 @@ impl Ctx<'_> {
     let docs = doc_comments(self.db, self.file);
     // ADR-0028: the interface-format version header comes first.
     let mut blocks: Vec<String> = vec!["/** @togi-interface 1 */".to_owned()];
-    let imports = self.import_lines();
-    if !imports.is_empty() {
-      blocks.push(imports.join("\n"));
-    }
+    // Render items first: type rendering records whether `Jsx` was
+    // used, which decides the JSX runtime import line below.
     let items: Vec<Item> = self.tree.items.clone();
     for (index, item) in items.iter().enumerate() {
       let doc = docs.get(index).cloned().unwrap_or_default();
       blocks.extend(self.render_item(item, &doc));
+    }
+    let imports = self.import_lines();
+    if !imports.is_empty() {
+      blocks.insert(1, imports.join("\n"));
     }
     if blocks.len() == 1 {
       // No exported declarations: still a module, not a global script.

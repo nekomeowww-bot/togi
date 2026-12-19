@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+  cell::Cell,
+  collections::{BTreeMap, BTreeSet},
+};
 
 use togi_db::{Db, Package, SourceFile};
 use togi_hir::{ItemId, ModuleItemTree};
@@ -7,6 +10,7 @@ use togi_types::{BodyTypes, DeclKey};
 mod ctx;
 mod decls;
 mod effects;
+mod jsx_source;
 mod render;
 mod tags;
 mod types;
@@ -43,4 +47,12 @@ struct Ctx<'a> {
   emitted: BTreeSet<String>,
   /// Inferred bodies, computed on demand.
   bodies: BTreeMap<ItemId, BodyTypes>,
+  /// `jsxImportSource` from the nearest `tsconfig.json`, when the
+  /// project configures one (ADR-0018); `None` renders `Jsx` as
+  /// self-contained `unknown`.
+  jsx_import_source: Option<String>,
+  /// Local name the JSX runtime's `JSX` namespace is imported under.
+  jsx_alias: String,
+  /// Whether a rendered signature actually referenced `Jsx`.
+  jsx_used: Cell<bool>,
 }
