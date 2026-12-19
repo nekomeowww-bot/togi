@@ -1,0 +1,183 @@
+use std::{
+  io::Write as _,
+  path::PathBuf,
+  process::{Command, Stdio},
+  time::{Duration, Instant},
+};
+
+/// The outcome of one solver invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SolverResult {
+  /// The solver said `unsat` (the obligation is proven).
+  Unsat,
+  /// The solver said `sat`; the payload is the model text.
+  Sat(String),
+  /// The solver said `unknown` (or produced unparseable output).
+  Unknown(String),
+  /// The solver binary could not be started.
+  Unavailable(String),
+}
+
+impl SolverResult {
+  /// The stable status word recorded on the receipt (`unsat`, `sat`,
+  /// `unknown`, `unavailable`).
+  #[must_use]
+  pub const fn status_word(&self) -> &'static str {
+    match self {
+      Self::Unsat => "unsat",
+      Self::Sat(_) => "sat",
+      Self::Unknown(_) => "unknown",
+      Self::Unavailable(_) => "unavailable",
+    }
+  }
+}
+
+/// A solver backend: anything that can check one SMT-LIB 2 script.
+pub trait Solver {
+  /// Checks `smt` and returns the solver's verdict.
+  fn check(&self, smt: &str) -> SolverResult;
+}
+
+/// The `z3` process driver: resolves the binary from `TOGI_Z3_BIN` or
+/// `z3` on `PATH`, feeds the script on stdin (`z3 -in -smt2`), and
+/// kills the process after a timeout.
+#[derive(Debug, Clone)]
+pub struct Z3Solver {
+  /// The solver binary (overrides `TOGI_Z3_BIN` / `PATH` lookup).
+  pub bin: Option<PathBuf>,
+  /// How long one invocation may run before it is killed.
+  pub timeout: Duration,
+}
+
+impl Default for Z3Solver {
+  fn default() -> Self {
+    Self {
+      bin: None,
+      timeout: Duration::from_secs(5),
+    }
+  }
+}
+
+impl Z3Solver {
+  /// A solver with the default 5s timeout.
+  #[must_use]
+  pub const fn new() -> Self {
+    Self {
+      bin: None,
+      timeout: Duration::from_secs(5),
+    }
+  }
+
+  /// A solver allowing `timeout` per invocation.
+  #[must_use]
+  pub const fn with_timeout(timeout: Duration) -> Self {
+    Self { bin: None, timeout }
+  }
+
+  /// The binary this solver will run: the explicit override, else
+  /// `TOGI_Z3_BIN`, else `z3`.
+  #[must_use]
+  pub fn binary(&self) -> PathBuf {
+    if let Some(bin) = &self.bin {
+      return bin.clone();
+    }
+    match std::env::var_os("TOGI_Z3_BIN") {
+      Some(value) if !value.is_empty() => PathBuf::from(value),
+      _ => PathBuf::from("z3"),
+    }
+  }
+}
+
+impl Solver for Z3Solver {
+  fn check(&self, smt: &str) -> SolverResult {
+    let bin = self.binary();
+    let mut child = match Command::new(&bin)
+      .args(["-in", "-smt2"])
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::null())
+      .spawn()
+    {
+      Ok(child) => child,
+      Err(error) =>
+        return SolverResult::Unavailable(format!("cannot run {}: {error}", bin.display())),
+    };
+    if let Some(stdin) = child.stdin.as_mut()
+      && let Err(error) = stdin.write_all(smt.as_bytes())
+    {
+      let _ = child.kill();
+      let _ = child.wait();
+      return SolverResult::Unavailable(format!("cannot write to {}: {error}", bin.display()));
+    }
+    drop(child.stdin.take());
+    let deadline = Instant::now() + self.timeout;
+    let output = loop {
+      match child.try_wait() {
+        Ok(Some(_)) => {
+          break child.wait_with_output();
+        },
+        Ok(None) => {
+          if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return SolverResult::Unknown("solver timed out".to_owned());
+          }
+          std::thread::sleep(Duration::from_millis(10));
+        },
+        Err(error) => {
+          return SolverResult::Unavailable(format!("cannot wait on {}: {error}", bin.display()));
+        },
+      }
+    };
+    match output {
+      Ok(output) => parse_solver_output(&String::from_utf8_lossy(&output.stdout)),
+      Err(error) => SolverResult::Unavailable(format!("cannot read {}: {error}", bin.display())),
+    }
+  }
+}
+
+/// Parses `z3` stdout (`unsat` / `sat` + model / `unknown`).
+#[must_use]
+pub fn parse_solver_output(text: &str) -> SolverResult {
+  let trimmed = text.trim();
+  if trimmed == "unsat" || trimmed.starts_with("unsat\n") || trimmed.starts_with("unsat\r") {
+    SolverResult::Unsat
+  } else if trimmed == "sat" || trimmed.starts_with("sat\n") || trimmed.starts_with("sat\r") {
+    let model = trimmed
+      .strip_prefix("sat")
+      .unwrap_or(trimmed)
+      .trim()
+      .to_owned();
+    SolverResult::Sat(model)
+  } else {
+    SolverResult::Unknown(trimmed.to_owned())
+  }
+}
+
+/// A test/mock solver wrapping a closure over the SMT script.
+pub struct FnSolver<F>
+where
+  F: Fn(&str) -> SolverResult,
+{
+  /// The closure to run for each script.
+  pub check_fn: F,
+}
+
+impl<F> Solver for FnSolver<F>
+where
+  F: Fn(&str) -> SolverResult,
+{
+  fn check(&self, smt: &str) -> SolverResult {
+    (self.check_fn)(smt)
+  }
+}
+
+/// A mock solver that always returns the same verdict.
+#[derive(Debug, Clone)]
+pub struct FixedSolver(pub SolverResult);
+
+impl Solver for FixedSolver {
+  fn check(&self, _smt: &str) -> SolverResult {
+    self.0.clone()
+  }
+}

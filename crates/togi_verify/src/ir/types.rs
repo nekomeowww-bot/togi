@@ -1,0 +1,299 @@
+use std::collections::BTreeSet;
+
+/// A type in the Core Verification IR.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum VType {
+  /// Integers (`Int`).
+  Int,
+  /// Booleans (`Bool`).
+  Bool,
+  /// Real numbers (`Number` / `Float` / `Real`).
+  Real,
+  /// Any other type, kept by name (`String`, a record, …).
+  Opaque(String),
+}
+
+impl VType {
+  /// The SMT-LIB 2 sort for this type. Opaque types fall back to `Int`
+  /// (the best available approximation in the pure fragment).
+  #[must_use]
+  pub const fn smt_name(&self) -> &'static str {
+    match self {
+      Self::Int | Self::Opaque(_) => "Int",
+      Self::Bool => "Bool",
+      Self::Real => "Real",
+    }
+  }
+
+  /// The Lean 4 type for this type.
+  #[must_use]
+  pub fn lean_name(&self) -> String {
+    match self {
+      Self::Int => "Int".to_owned(),
+      Self::Bool => "Bool".to_owned(),
+      Self::Real => "Float".to_owned(),
+      Self::Opaque(name) => {
+        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+          "Int".to_owned()
+        } else {
+          name.clone()
+        }
+      },
+    }
+  }
+}
+
+/// A unary operator in the Core Verification IR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VUnaryOp {
+  /// `-x`
+  Neg,
+  /// `!x`
+  Not,
+}
+
+/// A binary operator in the Core Verification IR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VBinaryOp {
+  /// `a + b`
+  Add,
+  /// `a - b`
+  Sub,
+  /// `a * b`
+  Mul,
+  /// `a / b`
+  Div,
+  /// `a % b`
+  Mod,
+  /// `a == b`
+  Eq,
+  /// `a != b`
+  Ne,
+  /// `a < b`
+  Lt,
+  /// `a <= b`
+  Le,
+  /// `a > b`
+  Gt,
+  /// `a >= b`
+  Ge,
+  /// `a && b`
+  And,
+  /// `a || b`
+  Or,
+}
+
+/// An expression in the Core Verification IR.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum VExpr {
+  /// A variable (`x`, `result`, …).
+  Var(String),
+  /// An integer literal.
+  IntLit(i64),
+  /// A boolean literal.
+  BoolLit(bool),
+  /// `op operand`
+  Unary(VUnaryOp, Box<Self>),
+  /// `left op right`
+  Binary(VBinaryOp, Box<Self>, Box<Self>),
+  /// `if cond { then } else { else }`
+  If {
+    /// The condition.
+    cond: Box<Self>,
+    /// The then branch.
+    then_branch: Box<Self>,
+    /// The else branch.
+    else_branch: Box<Self>,
+  },
+  /// `let name = value; body`
+  Let {
+    /// The bound name.
+    name: String,
+    /// The bound value.
+    value: Box<Self>,
+    /// The body, evaluated with `name` bound.
+    body: Box<Self>,
+  },
+  /// A call to another pure function by name.
+  Call {
+    /// The callee name.
+    name: String,
+    /// The arguments, in order.
+    args: Vec<Self>,
+  },
+}
+
+impl VExpr {
+  /// Whether `target` occurs as a variable anywhere in this expression.
+  #[must_use]
+  pub fn references(&self, target: &str) -> bool {
+    match self {
+      Self::Var(name) => name == target,
+      Self::IntLit(_) | Self::BoolLit(_) => false,
+      Self::Unary(_, operand) => operand.references(target),
+      Self::Binary(_, left, right) => left.references(target) || right.references(target),
+      Self::If {
+        cond,
+        then_branch,
+        else_branch,
+      } =>
+        cond.references(target) || then_branch.references(target) || else_branch.references(target),
+      Self::Let { value, body, .. } => value.references(target) || body.references(target),
+      Self::Call { args, .. } => args.iter().any(|arg| arg.references(target)),
+    }
+  }
+
+  /// The names of every function called anywhere in this expression.
+  #[must_use]
+  pub fn calls(&self) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    self.collect_calls(&mut out);
+    out
+  }
+
+  fn collect_calls(&self, out: &mut BTreeSet<String>) {
+    match self {
+      Self::Var(_) | Self::IntLit(_) | Self::BoolLit(_) => {},
+      Self::Unary(_, operand) => operand.collect_calls(out),
+      Self::Binary(_, left, right) => {
+        left.collect_calls(out);
+        right.collect_calls(out);
+      },
+      Self::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        cond.collect_calls(out);
+        then_branch.collect_calls(out);
+        else_branch.collect_calls(out);
+      },
+      Self::Let { value, body, .. } => {
+        value.collect_calls(out);
+        body.collect_calls(out);
+      },
+      Self::Call { name, args } => {
+        out.insert(name.clone());
+        for arg in args {
+          arg.collect_calls(out);
+        }
+      },
+    }
+  }
+
+  /// A copy of this expression with every variable named `from`
+  /// replaced by `to` (used to inline `result` / `self` bindings).
+  #[must_use]
+  pub fn substitute(&self, from: &str, to: &Self) -> Self {
+    match self {
+      Self::Var(name) if name == from => to.clone(),
+      Self::Var(_) | Self::IntLit(_) | Self::BoolLit(_) => self.clone(),
+      Self::Unary(op, operand) => Self::Unary(*op, Box::new(operand.substitute(from, to))),
+      Self::Binary(op, left, right) => Self::Binary(
+        *op,
+        Box::new(left.substitute(from, to)),
+        Box::new(right.substitute(from, to)),
+      ),
+      Self::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => Self::If {
+        cond: Box::new(cond.substitute(from, to)),
+        then_branch: Box::new(then_branch.substitute(from, to)),
+        else_branch: Box::new(else_branch.substitute(from, to)),
+      },
+      Self::Let { name, value, body } => Self::Let {
+        name: name.clone(),
+        value: Box::new(value.substitute(from, to)),
+        body: if name == from {
+          Box::new(body.as_ref().clone())
+        } else {
+          Box::new(body.substitute(from, to))
+        },
+      },
+      Self::Call { name, args } => Self::Call {
+        name: name.clone(),
+        args: args.iter().map(|arg| arg.substitute(from, to)).collect(),
+      },
+    }
+  }
+}
+
+/// One extern / effectful / otherwise unverified dependency a lowered
+/// function relies on. Every such call is an axiom in the Lean export
+/// (ADR-0029) and is listed in the axioms manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AxiomEntry {
+  /// Package-relative path of the file declaring the function.
+  pub file: String,
+  /// The owning function's name.
+  pub function: String,
+  /// The callee that is assumed rather than verified.
+  pub callee: String,
+  /// Why the callee is an axiom (extern, effectful, unknown, …).
+  pub reason: String,
+}
+
+/// One contract clause lowered into the IR.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VClause {
+  /// `"requires"` or `"ensures"`.
+  pub kind: String,
+  /// The clause label, when written (`#[requires(valid: …)]`).
+  pub name: Option<String>,
+  /// The lowered clause expression, or `None` when unsupported.
+  pub expr: Option<VExpr>,
+  /// Why the clause could not be lowered, when `expr` is `None`.
+  pub unsupported_reason: Option<String>,
+}
+
+/// One refinement guard (`T where predicate`, ADR-0029) lowered into
+/// the IR, with `self` already bound to the guarded value's name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VRefinement {
+  /// The guarded parameter's name, or `"result"` for the return type.
+  pub target: String,
+  /// Whether this guards the return value (vs. a parameter).
+  pub is_return: bool,
+  /// The lowered predicate, or `None` when unsupported.
+  pub expr: Option<VExpr>,
+  /// Why the predicate could not be lowered, when `expr` is `None`.
+  pub unsupported_reason: Option<String>,
+}
+
+/// A pure function lowered into the Core Verification IR.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VFunction {
+  /// Package-relative path of the file declaring the function.
+  pub file: String,
+  /// The function's name (`Type::name` for a method).
+  pub function: String,
+  /// Parameters, in order: name and IR type.
+  pub params: Vec<(String, VType)>,
+  /// The return type.
+  pub return_type: VType,
+  /// The lowered body expression, or `None` when the body is outside
+  /// the pure fragment (see `unsupported_reason`).
+  pub body: Option<VExpr>,
+  /// Why the body could not be lowered.
+  pub unsupported_reason: Option<String>,
+  /// `#[requires(...)]` clauses, in source order.
+  pub requires: Vec<VClause>,
+  /// `#[ensures(...)]` clauses, in source order.
+  pub ensures: Vec<VClause>,
+  /// Refinement guards from the signature, in source order.
+  pub refinements: Vec<VRefinement>,
+}
+
+impl VFunction {
+  /// Whether the function is effect-free and fully lowered (body and
+  /// every clause), so it can be exported to Lean / SMT.
+  #[must_use]
+  pub fn is_pure(&self) -> bool {
+    self.body.is_some()
+      && self.requires.iter().all(|clause| clause.expr.is_some())
+      && self.ensures.iter().all(|clause| clause.expr.is_some())
+      && self.refinements.iter().all(|guard| guard.expr.is_some())
+  }
+}
