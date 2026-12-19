@@ -1,6 +1,7 @@
 use oxc_allocator::ArenaVec;
 use oxc_ast::ast::{
   Argument,
+  AssignmentOperator,
   BinaryOperator,
   Expression,
   LogicalOperator,
@@ -495,6 +496,121 @@ impl<'a> Emitter<'a> {
       self.undefined_expr(span),
       &self.builder,
     )
+  }
+
+  /// Whether expression `id` is the built-in `Ref::new` path with
+  /// no resolution classification of its own.
+  pub fn is_ref_new_path_expr(&self, id: ExprId, body: &Body) -> bool {
+    if self.expr_resolved.contains_key(&id.0) {
+      return false;
+    }
+    matches!(
+      body.exprs.get(id.index()),
+      Some(Expr::Path(segments)) if segments.len() == 2 && segments[0] == "Ref" && segments[1] == "new"
+    )
+  }
+
+  /// Lowers the built-in `Ref::new(v)` to `{ value: v }`. `None`
+  /// for any other callee (a user-defined `Ref::new` method records
+  /// a classification and wins).
+  pub fn try_lower_ref_new(
+    &mut self,
+    callee: ExprId,
+    args: &[CallArg],
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    if !self.is_ref_new_path_expr(callee, body) {
+      return None;
+    }
+    let arg_id = Self::call_arg_expr(args, 0)?;
+    let value = self.lower_expr(body, map, arg_id, sink);
+    Some(self.make_object(span, vec![("value".to_owned(), value)]))
+  }
+
+  /// Lowers the built-in `Ref<T>` methods: `r.get()` to `r.value`,
+  /// `r.set(v)` to a `r.value = v` statement, and `r.update(f)` to
+  /// `r.value = f(r.value)`; `set`/`update` yield `undefined`.
+  /// `None` for any other call (a user method of the same name on
+  /// another receiver records a method call and wins, and the
+  /// receiver's inferred type must be the core `Ref`).
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the call context bundled like the other call lowerings"
+  )]
+  pub fn try_lower_ref_method(
+    &mut self,
+    id: ExprId,
+    callee: ExprId,
+    args: &[CallArg],
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    if self.method_calls.contains_key(&id.0) {
+      return None;
+    }
+    let Expr::Member { object, name } = body.exprs.get(callee.index())?.clone() else {
+      return None;
+    };
+    if !matches!(name.as_str(), "get" | "set" | "update") {
+      return None;
+    }
+    let is_ref = self
+      .expr_types
+      .get(&object.0)
+      .is_some_and(togi_types::Type::is_ref);
+    if !is_ref {
+      return None;
+    }
+    match name.as_str() {
+      "get" => {
+        let receiver = self.lower_expr(body, map, object, sink);
+        Some(self.member_expr(span, receiver, "value"))
+      },
+      "set" => {
+        let arg_id = Self::call_arg_expr(args, 0)?;
+        let receiver = self.lower_expr(body, map, object, sink);
+        let value = self.lower_expr(body, map, arg_id, sink);
+        let assign = Expression::new_assignment_expression(
+          span,
+          AssignmentOperator::Assign,
+          self.assignment_target(span, self.member_expr(span, receiver, "value")),
+          value,
+          &self.builder,
+        );
+        sink.push(Statement::new_expression_statement(
+          span,
+          assign,
+          &self.builder,
+        ));
+        Some(self.undefined_expr(span))
+      },
+      _ => {
+        let arg_id = Self::call_arg_expr(args, 0)?;
+        let receiver = self.lower_expr(body, map, object, sink);
+        let receiver_read = self.lower_expr(body, map, object, sink);
+        let read_back = self.member_expr(span, receiver_read, "value");
+        let func = self.lower_expr(body, map, arg_id, sink);
+        let new_value = self.call_expr(span, func, vec![read_back]);
+        let assign = Expression::new_assignment_expression(
+          span,
+          AssignmentOperator::Assign,
+          self.assignment_target(span, self.member_expr(span, receiver, "value")),
+          new_value,
+          &self.builder,
+        );
+        sink.push(Statement::new_expression_statement(
+          span,
+          assign,
+          &self.builder,
+        ));
+        Some(self.undefined_expr(span))
+      },
+    }
   }
 
   /// Whether expression `id` is the built-in `Int::from` path with

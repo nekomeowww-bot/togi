@@ -212,6 +212,18 @@ impl<'a> LowerCtx<'a> {
       // JavaScript-side type: `Extern` for now.
       return Type::extern_();
     }
+    // An imported non-togi (JS/npm) binding used as a type
+    // (`import { Hono } from 'hono'`, then `-> Hono`): the extern
+    // class is a JavaScript-side type, `Extern` for now — never an
+    // unresolved-type error. (Dotted names already returned above;
+    // this covers the single-segment case explicitly.)
+    if names.len() == 1
+      && tree.items.iter().any(|item| {
+        matches!(item, Item::Import(import) if import.bindings.iter().any(|b| b.local == names[0]))
+      })
+    {
+      return Type::extern_();
+    }
     let arg = |index: usize| {
       lowered_args
         .get(index)
@@ -230,6 +242,7 @@ impl<'a> LowerCtx<'a> {
       "Map" | "JsMap" => Type::map(arg(0), arg(1)),
       "Set" => Type::set(arg(0)),
       "Promise" => Type::promise(arg(0)),
+      "Ref" => Type::ref_(arg(0)),
       "Option" => Type::option(arg(0)),
       "Result" => Type::result(arg(0), arg(1)),
       "Jsx" => Type::jsx(),

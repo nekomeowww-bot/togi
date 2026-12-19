@@ -4,6 +4,7 @@ use super::{
   CallArg,
   Checker,
   ConstructorKind,
+  EffectRow,
   Expr,
   ExprId,
   HirTypeId,
@@ -109,6 +110,13 @@ impl Checker<'_> {
     if let Some(result) = self.apply_decode_builtin(call_id, callee, arg_refs, type_args) {
       return result;
     }
+    // The pure JavaScript numeric coercions (`Number(x)`,
+    // `parseInt(s, radix?)`, `parseFloat(s)`): no `Js` effect,
+    // result `Number`. A local, module-level or imported binding of
+    // the same name shadows the global and takes the ordinary paths.
+    if let Some(result) = self.apply_pure_number_global(call_id, callee, arg_refs) {
+      return result;
+    }
     // A turbofish pins a generic function's type arguments instead of
     // inferring them from the arguments.
     if !type_args.is_empty()
@@ -123,6 +131,14 @@ impl Checker<'_> {
     // — JavaScript's optional trailing arguments may simply be absent.
     if let Some(Expr::Member { object, name }) = self.body.exprs.get(callee.index()).cloned() {
       let object_ty = self.infer(object, None);
+      // The built-in `Ref<T>` methods are pure and allowed on an
+      // immutable binding (that is the point of the cell): no
+      // mutability or mutable-capture gate applies.
+      let pruned_ref = self.resolve(&object_ty);
+      if pruned_ref.is_ref() && matches!(name.as_str(), "get" | "set" | "update") {
+        let inner = pruned_ref.ref_inner().unwrap_or_else(Type::unknown);
+        return self.apply_ref_member(call_id, &name, &inner, arg_refs);
+      }
       if let Some(result) = self.apply_method_member(
         call_id, callee, object, &name, &object_ty, arg_refs, type_args,
       ) {
@@ -156,6 +172,119 @@ impl Checker<'_> {
       .map(|(sig, _)| ArgContext::from_signature(&sig, sig.name.clone()));
     let callee_ty = self.infer(callee, None);
     self.apply_function(call_id, callee, &callee_ty, arg_refs, context.as_ref())
+  }
+
+  /// Applies a pure numeric global (`Number(x)`, `parseInt(s,
+  /// radix?)`, `parseFloat(s)`): no `Js` effect, result `Number`.
+  /// `None` when the callee is not a bare unshadowed global of one
+  /// of those names.
+  pub(super) fn apply_pure_number_global(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    arg_refs: &[ArgRef],
+  ) -> Option<Type> {
+    let segments = self.path_segments(callee);
+    let [name] = segments.as_slice() else {
+      return None;
+    };
+    if !matches!(name.as_str(), "Number" | "parseInt" | "parseFloat") {
+      return None;
+    }
+    if self.scopes.iter().any(|scope| scope.contains_key(name))
+      || self.tree.items.iter().any(
+        |item| matches!(item, togi_hir::Item::Function(f) if f.name == *name && !f.is_method()),
+      )
+      || self.imported_signature(name).is_some()
+    {
+      return None;
+    }
+    let (min, max) = match name.as_str() {
+      "Number" => (0, 1),
+      "parseInt" => (1, 2),
+      _ => (1, 1),
+    };
+    if arg_refs.len() < min || arg_refs.len() > max {
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!(
+          "expected {} argument{}, found {}",
+          if min == max {
+            min.to_string()
+          } else {
+            format!("{min}..={max}")
+          },
+          if min == max && min == 1 { "" } else { "s" },
+          arg_refs.len()
+        ),
+        IssueAt::Expr(call_id),
+      ));
+    }
+    for arg in arg_refs {
+      let _ = self.infer(arg.expr, None);
+    }
+    self.call_rows.insert(call_id, EffectRow::empty());
+    Some(Type::number())
+  }
+
+  /// Applies a built-in `Ref<T>` method (`get`/`set`/`update`):
+  /// pure, with no mutability gate — an immutable `let r =
+  /// Ref::new(…)` may be mutated through the cell from any closure
+  /// that captures `r`.
+  pub(super) fn apply_ref_member(
+    &mut self,
+    call_id: ExprId,
+    name: &str,
+    inner: &Type,
+    arg_refs: &[ArgRef],
+  ) -> Type {
+    let expected_args = match name {
+      "get" => 0,
+      _ => 1,
+    };
+    if arg_refs.len() != expected_args || arg_refs.iter().any(|arg| arg.spread) {
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!(
+          "`Ref::{name}` expected {expected_args} argument{}, found {}",
+          if expected_args == 1 { "" } else { "s" },
+          arg_refs.len()
+        ),
+        IssueAt::Expr(call_id),
+      ));
+      for arg in arg_refs {
+        let _ = self.infer(arg.expr, None);
+      }
+      self.call_rows.insert(call_id, EffectRow::empty());
+      return if name == "get" {
+        inner.clone()
+      } else {
+        Type::unit()
+      };
+    }
+    self.call_rows.insert(call_id, EffectRow::empty());
+    match name {
+      "get" => inner.clone(),
+      "set" => {
+        let _ = self.infer(arg_refs[0].expr, Some(inner));
+        Type::unit()
+      },
+      _ => {
+        // `update(f: fn(T) -> T)`: `f` is invoked by the cell, so
+        // the callback's own effect row is performed here.
+        let fn_ty = Type::function_with_effects(
+          vec![inner.clone()],
+          inner.clone(),
+          self.fresh_callback_row(),
+        );
+        let arg_ty = self.infer(arg_refs[0].expr, Some(&fn_ty));
+        if let TypeData::Function { effects, .. } = self.resolve(&arg_ty).data().clone() {
+          let row = effects;
+          self.add_row(&row, call_id);
+        }
+        Type::unit()
+      },
+    }
   }
 
   /// Applies a directly applied closure (`(x => …)(lhs)`, which is

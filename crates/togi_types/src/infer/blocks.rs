@@ -20,7 +20,26 @@ use super::{
 impl Checker<'_> {
   pub(super) fn infer_template(&mut self, exprs: &[ExprId]) -> Type {
     for expr_id in exprs {
-      let _ = self.infer(*expr_id, None);
+      let ty = self.infer(*expr_id, None);
+      // A parameter annotated `Unknown` (undecoded, untrusted
+      // input) must not be interpolated into a string (ADR-0004):
+      // decode it to a concrete type first. The `Extern` hole
+      // still passes through unchecked, and an `Unknown` arising
+      // from inference itself (a destructured element whose type
+      // was never pinned) stays lenient — that is the checker's
+      // placeholder, not declared-untrusted data.
+      let is_unknown_param = matches!(self.body.exprs.get(expr_id.index()), Some(Expr::Name(name))
+      if self.signature.params.iter().any(|param| {
+        param.name == *name
+          && param.ty.as_ref().is_some_and(Type::is_unknown)
+      }));
+      if is_unknown_param && self.resolve(&ty).is_unknown() {
+        self.issues.push(TypeIssue::new(
+          TYPE_MISMATCH_CODE,
+          "cannot interpolate `Unknown` in a string; decode it first".to_owned(),
+          IssueAt::Expr(*expr_id),
+        ));
+      }
     }
     Type::string()
   }

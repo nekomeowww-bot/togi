@@ -155,7 +155,7 @@ pub const BRACE_FIELDS_CODE: &str = "togi/habit-brace-fields";
 /// JavaScript global of the same name in the value namespace.
 pub const BUILTIN_TYPES: &[&str] = &[
   "Array", "BigInt", "Bool", "Int", "JsArray", "JsMap", "Jsx", "Map", "Never", "Number", "Option",
-  "Promise", "Result", "Set", "String", "Unknown",
+  "Promise", "Ref", "Result", "Set", "String", "Unknown",
 ];
 
 /// The JavaScript globals a bare value name may fall back to (ADR-0019).

@@ -354,6 +354,11 @@ impl Resolver<'_> {
       // `Set::new()` (a user-defined `Map::new` method, found above,
       // still wins).
       self.record_expr(id, ResolvedExpr::BuiltinNew(segments[0].clone()));
+    } else if segments.len() == 2 && segments[0] == "Ref" && segments[1] == "new" {
+      // The built-in `Ref::new(value: T) -> Ref<T>`: pure, no `Js`
+      // effect; type inference and codegen recognise the path
+      // directly (a user-defined `Ref::new` method, found above,
+      // still wins).
     } else if segments.len() == 2 && segments[0] == "Int" && segments[1] == "from" {
       // The built-in `Int::from(n: Number) -> Option<Int>` (ADR-0017):
       // type inference and codegen recognise the path directly, so

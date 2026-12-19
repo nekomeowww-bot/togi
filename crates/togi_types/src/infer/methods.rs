@@ -23,6 +23,7 @@ use super::{
   fn_return_type,
   item_signature,
   method_suggestion,
+  resolve_decl_for_path,
   visible_methods_of_decl,
 };
 
@@ -202,6 +203,31 @@ impl Checker<'_> {
     })
   }
 
+  /// Whether the type named `type_name` (resolved from this module)
+  /// derives the trait `name` (`hash`/`encode`/`decode`/`inspect`/
+  /// `default`).
+  fn type_derives(&self, type_name: &str, name: &str) -> bool {
+    let Some(origin) =
+      resolve_decl_for_path(self.db, self.package, self.file, &[type_name.to_owned()])
+    else {
+      return false;
+    };
+    let tree = togi_hir::module_item_tree(self.db, origin.file);
+    let derives = match origin.item.get(&tree) {
+      Some(togi_hir::Item::Struct(item)) => item.derives,
+      Some(togi_hir::Item::Enum(item)) => item.derives,
+      _ => return false,
+    };
+    match name {
+      "hash" => derives.hash,
+      "encode" => derives.encode,
+      "decode" => derives.decode,
+      "inspect" => derives.inspect,
+      "default" => derives.default,
+      _ => false,
+    }
+  }
+
   /// Reports `togi/no-method` for a receiver type with an optional
   /// did-you-mean over its visible methods.
   pub(super) fn no_method(
@@ -216,7 +242,16 @@ impl Checker<'_> {
       .map(|method| method.signature.name.clone())
       .collect();
     let suggestion = method_suggestion(name, &candidates);
-    let suffix = suggestion.map_or_else(String::new, |s| format!("; did you mean `{s}`?"));
+    let mut suffix = suggestion.map_or_else(String::new, |s| format!("; did you mean `{s}`?"));
+    // Derived traits are associated functions, not methods:
+    // `c1.hash()` on a `Hash`-deriving `Counter` means
+    // `Counter::hash(c1)`.
+    if suffix.is_empty()
+      && matches!(name, "hash" | "encode" | "decode" | "inspect" | "default")
+      && self.type_derives(type_name, name)
+    {
+      suffix = format!("; did you mean `{type_name}::{name}(...)`?");
+    }
     self.issues.push(TypeIssue::new(
       NO_METHOD_CODE,
       format!("`{type_name}` has no method `{name}`{suffix}"),

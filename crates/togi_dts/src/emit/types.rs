@@ -104,6 +104,11 @@ impl Ctx<'_> {
       }
       return parts.join(" | ");
     }
+    if decl.module == "core" && decl.name == "Ref" {
+      // The shared mutable cell is a plain `{ value: T }` object.
+      let inner = args.first().cloned().unwrap_or_else(Type::unknown);
+      return format!("{{ value: {} }}", self.ty(&inner, true));
+    }
     if decl.module == "core" && decl.name == "Result" {
       let ok = args.first().cloned().unwrap_or_else(Type::unknown);
       let err = args.get(1).cloned().unwrap_or_else(Type::unknown);

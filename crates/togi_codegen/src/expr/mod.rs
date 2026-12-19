@@ -77,6 +77,12 @@ impl<'a> Emitter<'a> {
     if let Some(expr) = self.try_lower_int_from(callee, args, span, body, map, sink) {
       return expr;
     }
+    if let Some(expr) = self.try_lower_ref_new(callee, args, span, body, map, sink) {
+      return expr;
+    }
+    if let Some(expr) = self.try_lower_ref_method(id, callee, args, span, body, map, sink) {
+      return expr;
+    }
     if let Some(expr) = self.try_lower_number_rounding(id, callee, args, span, body, map, sink) {
       return expr;
     }
@@ -177,6 +183,24 @@ impl<'a> Emitter<'a> {
     match body.expr(id).clone() {
       Expr::Name(name) => self.lower_name_expr(span, id, &name, sink),
       Expr::Return(_) | Expr::Break | Expr::Continue => self.lower_never_expr(body, map, id, sink),
+      Expr::Path(_) if self.is_ref_new_path_expr(id, body) => {
+        // `Ref::new` as a value: `(v) => ({ value: v })`.
+        let param = self.fresh_temp();
+        let formal = self.formal_params(std::slice::from_ref(&param), &[], span);
+        let body_expr = self.make_object(span, vec![(
+          "value".to_owned(),
+          self.ident_expr(span, &param),
+        )]);
+        Expression::new_arrow_function_expression(
+          span,
+          false,
+          None,
+          formal,
+          None,
+          ArrowFunctionBody::from(body_expr),
+          &self.builder,
+        )
+      },
       Expr::Path(_) if self.is_int_from_path_expr(id, body) => {
         // `Int::from` as a value (R1-2): `(v) => Number.isSafeInteger(v) ? v : undefined`.
         let param = self.fresh_temp();

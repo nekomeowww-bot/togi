@@ -41,6 +41,7 @@ impl Checker<'_> {
     let mut clause_effects: Vec<(String, String)> = Vec::new();
     let mut ctl_clause_effects: Vec<(String, String)> = Vec::new();
     let mut handled: Vec<DeclKey> = Vec::new();
+    let mut missing_ops: Vec<String> = Vec::new();
     let mut return_clause: Option<&HandlerClause> = None;
     for clause in clauses {
       match clause {
@@ -55,11 +56,11 @@ impl Checker<'_> {
           }
           let candidates = self.effects_for_operation(name);
           if candidates.is_empty() {
-            self.issues.push(TypeIssue::new(
-              TYPE_MISMATCH_CODE,
-              format!("handler clause `{name}` names no operation of any effect in scope"),
-              IssueAt::Expr(id),
-            ));
+            // Deferred until the handled expression is inferred
+            // below, so the diagnostic can hint at the effects it
+            // actually performs (a missing import is the usual
+            // cause of an unknown operation here).
+            missing_ops.push(name.clone());
             continue;
           }
           if candidates.len() > 1 {
@@ -153,11 +154,38 @@ impl Checker<'_> {
     }
     let handled_set: BTreeSet<DeclKey> = handled.iter().cloned().collect();
     if let Some(frame) = self.effect_frames.last_mut() {
-      frame.handled.push(handled_set);
+      frame.handled.push(handled_set.clone());
     }
+    let effects_before = self
+      .effect_frames
+      .last()
+      .map_or(0, |frame| frame.effects.len());
     let expr_ty = self.infer(expr, None);
     if let Some(frame) = self.effect_frames.last_mut() {
       frame.handled.pop();
+    }
+    for name in &missing_ops {
+      let mut performed: Vec<String> = Vec::new();
+      if let Some(frame) = self.effect_frames.last() {
+        for app in &frame.effects[effects_before ..] {
+          if !handled_set.contains(&app.decl) && !performed.contains(&app.name) {
+            performed.push(app.name.clone());
+          }
+        }
+      }
+      let hint = if performed.is_empty() {
+        String::new()
+      } else {
+        format!(
+          "; hint: handled expression performs effect(s) {}; did you forget to import them?",
+          performed.join(", ")
+        )
+      };
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!("handler clause `{name}` names no operation of any effect in scope{hint}"),
+        IssueAt::Expr(id),
+      ));
     }
     // The result type `R` of the whole `handle`: the `return` clause's
     // result type when one is present (the expected type, else fresh),

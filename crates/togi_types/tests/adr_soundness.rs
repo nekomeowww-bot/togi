@@ -237,3 +237,101 @@ fn ieee_equals_and_rounding_arity_are_checked() {
     "togi/type-mismatch",
   );
 }
+
+#[test]
+fn ref_cell_is_mutable_through_immutable_binding_in_closures() {
+  // `Ref<T>`: an immutable `let r = Ref::new(…)` cell mutated
+  // through its pure `get`/`set`/`update` methods, including from
+  // a closure capturing `r` (the `let mut` mutable-capture
+  // deadlock this solves).
+  assert_clean(
+    "fn f() -> Int {\n  let r = Ref::new(0)\n  r.set(41)\n  r.update((n) => n + 1)\n  r.get()\n}\n",
+  );
+  assert_clean(
+    "fn f() -> Int {\n  let r = Ref::new(0)\n  let inc = () => r.update((n) => n + 1)\n  inc()\n  inc()\n  r.get()\n}\n",
+  );
+  // `Ref<T>` in annotation position, and `set`/`update` are
+  // type-checked against the cell's `T`.
+  assert_clean("fn f(r: Ref<Int>) -> Int = r.get()\n");
+  assert_has_code(
+    "fn f() -> Int {\n  let r = Ref::new(0)\n  r.set('x')\n  r.get()\n}\n",
+    "togi/type-mismatch",
+  );
+  assert_has_code(
+    "fn f() -> Int = Ref::new(0, 1).get()\n",
+    "togi/type-mismatch",
+  );
+}
+
+#[test]
+fn mutable_capture_hint_mentions_ref_new() {
+  let source =
+    "fn f() -> Int {\n  let mut xs = [1, 2]\n  let g = () => xs.push(3)\n  xs.length\n}\n";
+  assert_has_code(source, "togi/mutable-capture");
+  assert!(
+    rendered(source).contains("Ref::new"),
+    "{source:?}:\n{}",
+    rendered(source)
+  );
+}
+
+#[test]
+fn imported_extern_class_is_usable_in_type_annotations() {
+  // `import { Hono } from 'hono'` puts `Hono` in the value
+  // namespace; used as a return type it resolves to the extern
+  // (`Extern`) type, not `togi/unresolved-type`.
+  assert_clean("import { Hono } from 'hono'\nexport fn createApp() -> Hono with Js = new Hono()\n");
+  // A namespace import's member type (`THREE.Mesh`) is extern too.
+  assert_clean("import * as THREE from 'three'\nfn f(m: THREE.Mesh) -> Int = 1\n");
+}
+
+#[test]
+fn unknown_interpolation_in_string_is_rejected() {
+  let source = "fn f(u: Unknown) -> String = 'val={u}'\n";
+  assert_has_code(source, "togi/type-mismatch");
+  assert!(
+    rendered(source).contains("decode it first"),
+    "{source:?}:\n{}",
+    rendered(source)
+  );
+  // The `Extern` hole still interpolates unchecked.
+  assert_clean("fn f() -> String = 'val={JSON.parse('1')}'\n");
+  assert_clean("fn f(n: Int) -> String = 'val={n}'\n");
+}
+
+#[test]
+fn derived_trait_method_call_suggests_associated_function() {
+  let source = "#[derive(Hash)]\nstruct Counter { n: Int }\nfn f(c: Counter) -> Int = c.hash()\n";
+  assert_has_code(source, "togi/no-method");
+  assert!(
+    rendered(source).contains("Counter::hash"),
+    "{source:?}:\n{}",
+    rendered(source)
+  );
+}
+
+#[test]
+fn handle_clause_naming_unknown_operation_hints_at_unhandled_effects() {
+  // The clause names no operation in scope; the handled
+  // expression performs `TodoStore`, so the diagnostic hints at it
+  // (the import of the effect is the usual thing missing).
+  let source = "effect TodoStore {\n  fn loadAll() -> String\n}\nfn f() -> String with TodoStore = handle loadAll() {\n  load() => 'x'\n}\n";
+  assert_has_code(source, "togi/type-mismatch");
+  let text = rendered(source);
+  assert!(
+    text.contains("hint: handled expression performs effect(s) TodoStore"),
+    "{source:?}:\n{text}"
+  );
+}
+
+#[test]
+fn pure_number_parse_int_and_parse_float_return_number() {
+  assert_clean("fn f(s: String) -> Number = parseInt(s)\n");
+  assert_clean("fn f(s: String) -> Number = parseInt(s, 16)\n");
+  assert_clean("fn f(s: String) -> Number = parseFloat(s)\n");
+  assert_clean("fn f(s: String) -> Number = Number(s)\n");
+  // No `Js` effect is performed, and the `Number` result composes
+  // with other pure numeric code without a declaration.
+  assert_clean("fn f(s: String) -> Int = Int::from(parseInt(s)).unwrapOr(0)\n");
+  assert_clean("fn f(s: String) -> Number = Number(s) + parseFloat(s)\n");
+}

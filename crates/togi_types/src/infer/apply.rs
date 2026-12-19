@@ -182,7 +182,9 @@ impl Checker<'_> {
             format!(
               "cannot call mutating method `{name}` on `{receiver}` inside a closure \
                because it is a `let mut` binding declared outside the closure; \
-               return the new value, or keep the state outside the closure"
+               return the new value, or keep the state outside the closure \
+               (hint: for shared mutable state across closures, use an immutable \
+               `Ref::new(...)` cell and mutate it with `set`/`update`)"
             ),
             IssueAt::Expr(object),
           ));

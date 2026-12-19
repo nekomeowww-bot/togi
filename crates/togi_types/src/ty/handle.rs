@@ -175,6 +175,30 @@ impl Type {
     Self::nominal(DeclKey::core("Result"), vec![ok, err])
   }
 
+  /// `Ref<T>` (the core shared mutable cell): `{ value: T }` at
+  /// runtime, mutated through its pure `get`/`set`/`update` methods
+  /// even from an immutable binding captured by a closure.
+  #[must_use]
+  pub fn ref_(inner: Self) -> Self {
+    Self::nominal(DeclKey::core("Ref"), vec![inner])
+  }
+
+  /// Whether this is the built-in `Ref<T>` type.
+  #[must_use]
+  pub fn is_ref(&self) -> bool {
+    matches!(self.data(), TypeData::Nominal { decl, .. } if decl.module == "core" && decl.name == "Ref")
+  }
+
+  /// `Ref<T>`'s `T`, if this is a `Ref`.
+  #[must_use]
+  pub fn ref_inner(&self) -> Option<Self> {
+    match self.data() {
+      TypeData::Nominal { decl, args, .. } if decl.module == "core" && decl.name == "Ref" =>
+        args.first().cloned(),
+      _ => None,
+    }
+  }
+
   /// `Jsx`: a JSX element or fragment (ADR-0018), the element type of
   /// the configured JSX runtime.
   #[must_use]

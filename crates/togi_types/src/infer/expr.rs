@@ -90,6 +90,17 @@ impl Checker<'_> {
     }
   }
 
+  /// Whether the callee at `callee` is the path `Ref::new` with no
+  /// resolution classification of its own (a user-defined `Ref::new`
+  /// method records one and wins).
+  pub(super) fn is_ref_new_path(&mut self, callee: ExprId) -> bool {
+    if self.resolved_exprs.contains_key(&callee) {
+      return false;
+    }
+    let segments = self.path_segments(callee);
+    segments.len() == 2 && segments[0] == "Ref" && segments[1] == "new"
+  }
+
   /// Whether the callee at `callee` is the path `Int::from` with no
   /// resolution classification of its own (a user-defined
   /// `Int::from` method records one and wins).
@@ -263,6 +274,54 @@ impl Checker<'_> {
         }
       }
       return (Type::option(Type::int()), false);
+    }
+    // The built-in `Ref::new(value: T) -> Ref<T>`: pure (no `Js`
+    // effect); the resulting cell is an ordinary immutable binding
+    // whose `get`/`set`/`update` methods mutate through it.
+    if let Expr::Call { callee, args, .. } = expr
+      && self.is_ref_new_path(*callee)
+    {
+      if args.len() == 1 {
+        match &args[0] {
+          CallArg::Positional(arg_id) | CallArg::Named { value: arg_id, .. } => {
+            let arg_ty = self.infer(*arg_id, None);
+            return (Type::ref_(arg_ty), false);
+          },
+          CallArg::Spread(arg_id) => {
+            let _ = self.infer(*arg_id, None);
+            self.issues.push(TypeIssue::new(
+              TYPE_MISMATCH_CODE,
+              "`Ref::new` does not accept a spread argument; pass a single value instead"
+                .to_owned(),
+              IssueAt::Expr(*arg_id),
+            ));
+            return (Type::ref_(self.fresh()), false);
+          },
+        }
+      }
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!("expected 1 argument, found {}", args.len()),
+        IssueAt::Expr(id),
+      ));
+      for arg in args {
+        match arg {
+          CallArg::Positional(arg_id)
+          | CallArg::Named { value: arg_id, .. }
+          | CallArg::Spread(arg_id) => {
+            let _ = self.infer(*arg_id, None);
+          },
+        }
+      }
+      return (Type::ref_(self.fresh()), false);
+    }
+    // `Ref::new` used as a value: its (pure) function type.
+    if matches!(expr, Expr::Path(_)) && self.is_ref_new_path(id) {
+      let inner = self.fresh();
+      return (
+        Type::function(vec![inner.clone()], Type::ref_(inner)),
+        false,
+      );
     }
     // `Int::from` used as a value: its (pure) function type.
     if matches!(expr, Expr::Path(_)) && self.is_int_from_path(id) {
