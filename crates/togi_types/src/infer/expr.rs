@@ -62,7 +62,7 @@ impl Checker<'_> {
     let text = match expr {
       Expr::NumberLiteral(text) => Some(text.as_str()),
       Expr::Unary {
-        op: UnaryOp::Negate,
+        op: UnaryOp::Negate | UnaryOp::Plus,
         arg,
       } => match self.body.exprs.get(arg.index()) {
         Some(Expr::NumberLiteral(text)) => Some(text.as_str()),
@@ -238,6 +238,12 @@ impl Checker<'_> {
           },
           CallArg::Spread(arg_id) => {
             let _ = self.infer(*arg_id, None);
+            self.issues.push(TypeIssue::new(
+              TYPE_MISMATCH_CODE,
+              "`Int::from` does not accept a spread argument; pass a single `Number` value instead"
+                .to_owned(),
+              IssueAt::Expr(*arg_id),
+            ));
           },
         }
       } else {
@@ -537,7 +543,12 @@ fn collect_param_owners(ty: &Type, owners: &mut BTreeSet<String>) {
 /// spellings and `…n` (`BigInt`) literals are not integer literals.
 fn exceeds_safe_integer(text: &str) -> bool {
   const MAX_SAFE: u128 = 9_007_199_254_740_991;
-  let clean: String = text.chars().filter(|ch| *ch != '_').collect();
+  let clean_full: String = text.chars().filter(|ch| *ch != '_').collect();
+  let clean: String = clean_full
+    .strip_prefix('-')
+    .or_else(|| clean_full.strip_prefix('+'))
+    .unwrap_or(&clean_full)
+    .to_owned();
   if clean.ends_with('n') {
     return false;
   }

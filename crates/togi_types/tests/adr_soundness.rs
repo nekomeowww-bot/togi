@@ -153,6 +153,74 @@ fn unknown_does_not_leak_through_operators_index_or_iteration() {
 }
 
 #[test]
+fn unsafe_int_literals_in_negative_and_nested_patterns_are_rejected() {
+  // Finding #5: a signed literal and literals nested inside
+  // compound patterns are range-checked just like a bare one.
+  for source in [
+    "fn f(x: Int) -> Int = match x {\n  -9007199254740993 => 1\n  _ => 0\n}\n",
+    "fn f(xs: Array<Int>) -> Int = match xs {\n  [9007199254740993] => 1\n  _ => 0\n}\n",
+    "fn f(o: Option<Int>) -> Int = match o {\n  Some(9007199254740993) => 1\n  _ => 0\n}\n",
+    "fn f(p: (Int, Int)) -> Int = match p {\n  (9007199254740993, _) => 1\n  _ => 0\n}\n",
+    "fn f(o: Option<Int>) -> Int = match o {\n  Some(-9007199254740993) => 1\n  _ => 0\n}\n",
+    "fn f() -> Int = -9007199254740993\n",
+    "fn f() -> Int = +9007199254740993\n",
+  ] {
+    assert_has_code(source, "togi/int-expected");
+  }
+  assert_clean(
+    "fn f(o: Option<Int>) -> Int = match o {\n  Some(9007199254740991) => 1\n  _ => 0\n}\n",
+  );
+  assert_clean("fn f() -> Int = -9007199254740991\n");
+}
+
+#[test]
+fn unknown_equality_against_concrete_is_rejected() {
+  // Finding #8: an undecoded `Unknown` cannot be compared to a
+  // concrete value; decode it first. Nested `Unknown` inside an
+  // otherwise equal shape (`Some(None) == Some(None)`) still works.
+  for source in [
+    "fn f(u: Unknown) -> Bool = u == 1\n",
+    "fn f(u: Unknown) -> Bool = u == 'a'\n",
+    "fn f(u: Unknown) -> Bool = 1 == u\n",
+    "fn f(u: Unknown) -> Bool = u != true\n",
+  ] {
+    assert_has_code(source, "togi/type-mismatch");
+  }
+  assert_clean("fn f() -> Bool = Some(None) == Some(None)\n");
+  assert_clean("fn f() -> Bool = Some(Some(3)) == Some(None)\n");
+}
+
+#[test]
+fn int_from_spread_argument_is_rejected() {
+  // Finding #6: `Int::from(...xs)` is a type error, not a silent
+  // lowering of the whole collection as the argument.
+  assert_has_code(
+    "fn f(xs: Array<Number>) -> Option<Int> = Int::from(...xs)\n",
+    "togi/type-mismatch",
+  );
+  assert_clean("fn f(n: Number) -> Option<Int> = Int::from(n)\n");
+}
+
+#[test]
+fn closure_mutable_capture_via_mutating_method_is_rejected() {
+  // Finding #11 / ADR-0006: a closure cannot capture a `let mut`
+  // binding mutably, including through a mutating collection
+  // method (`xs.push(…)`), not only through assignment.
+  assert_has_code(
+    "fn f() -> Int {\n  let mut xs = [1, 2]\n  let g = () => xs.push(3)\n  xs.length\n}\n",
+    "togi/mutable-capture",
+  );
+  assert_has_code(
+    "fn f(mut xs: Array<Int>) -> Int {\n  let g = () => xs.push(3)\n  xs.length\n}\n",
+    "togi/mutable-capture",
+  );
+  // A mutating method on the closure's own `mut` parameter, and a
+  // direct (non-closure) mutation of a `let mut`, stay legal.
+  assert_clean("fn f() -> Int {\n  let g = (mut ys: Array<Int>) => ys.push(3)\n  g([1])\n}\n");
+  assert_clean("fn f() -> Int {\n  let mut xs = [1, 2]\n  xs.push(3)\n}\n");
+}
+
+#[test]
 fn ieee_equals_and_rounding_arity_are_checked() {
   // R1-3 / ADR-0025: pure `ieeeEquals(other: Number) -> Bool` on
   // `Number` and `Int`; rounding methods take no arguments.

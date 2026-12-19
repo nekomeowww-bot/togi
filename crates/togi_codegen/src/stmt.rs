@@ -207,7 +207,10 @@ impl<'a> Emitter<'a> {
         {
           self.emit_value_to(*value, ValueTarget::Return, body, map, sink);
         } else {
-          let argument = value.map(|value| self.lower_expr(body, map, value, sink));
+          let argument = value.map(|value| {
+            let lowered = self.lower_expr(body, map, value, sink);
+            self.maybe_clone_collection(body, span_of(map.expr_range(value)), value, lowered)
+          });
           self.emit_return_into(SPAN, argument, body, map, sink);
         }
       },
@@ -344,10 +347,44 @@ impl<'a> Emitter<'a> {
   /// those are already unaliased. `None` for primitives and every
   /// other shape, keeping those paths zero-overhead.
   pub fn collection_clone_kind(&self, body: &Body, id: ExprId) -> Option<CollectionClone> {
-    if !matches!(
+    // `opt.unwrapOr(default)` / `res.unwrapOr(default)` returns the
+    // payload itself, which may alias a caller's collection; a
+    // binding of that result copies it like any other collection
+    // read (ADR-0006).
+    let is_unwrap_or = matches!(
       body.expr(id),
-      Expr::Name(_) | Expr::Member { .. } | Expr::Index { .. }
-    ) {
+      Expr::Call { callee, .. } if matches!(
+        body.exprs.get(callee.index()),
+        Some(Expr::Member { name, .. }) if name == "unwrapOr"
+      )
+    );
+    // A plain user-function call (`let b = id(a)`) may return its
+    // argument (or a value aliasing it); binding the result copies
+    // it so later mutation of the source cannot leak into `b`
+    // (ADR-0006). Member calls (`JSON.stringify(x)`, methods) are
+    // interop/fresh results and are left alone.
+    let is_plain_call = matches!(
+      body.expr(id),
+      Expr::Call { callee, .. } if matches!(
+        body.exprs.get(callee.index()),
+        Some(Expr::Name(_))
+      ) || matches!(
+        body.exprs.get(callee.index()),
+        // `Map::new()` / `Set::new()` are fresh built-ins, already
+        // unaliased; every other path callee is a user function.
+        Some(Expr::Path(segments))
+          if !(segments.len() == 2
+            && (segments[0] == "Map" || segments[0] == "Set")
+            && segments[1] == "new")
+      )
+    );
+    if !is_unwrap_or
+      && !is_plain_call
+      && !matches!(
+        body.expr(id),
+        Expr::Name(_) | Expr::Member { .. } | Expr::Index { .. }
+      )
+    {
       return None;
     }
     match self.expr_types.get(&id.0)?.data() {
@@ -445,24 +482,24 @@ impl<'a> Emitter<'a> {
           self.assign_expr_to(init, &name, body, map, sink);
           let js = self.bind_let_here(&name);
           if js != name {
-            sink.push(self.variable_statement(
-              pattern_span,
-              kind,
-              &js,
-              Some(self.ident_expr(init_span, &name)),
-            ));
+            let value = self.ident_expr(init_span, &name);
+            let value = self.maybe_clone_collection(body, init_span, init, value);
+            sink.push(self.variable_statement(pattern_span, kind, &js, Some(value)));
+          } else if let Some(clone_kind) = self.collection_clone_kind(body, init) {
+            // The temp already carries the binding's name: copy the
+            // (possibly aliasing) result in place.
+            let cloned =
+              self.clone_collection(init_span, clone_kind, self.ident_expr(init_span, &name));
+            sink.push(self.assign_to(init_span, &name, cloned));
           }
         } else {
           let temp = self.fresh_temp();
           sink.push(self.declare_temp(init_span, &temp));
           self.assign_expr_to(init, &temp, body, map, sink);
           let js = self.bind_let_here(&name);
-          sink.push(self.variable_statement(
-            pattern_span,
-            kind,
-            &js,
-            Some(self.ident_expr(init_span, &temp)),
-          ));
+          let value = self.ident_expr(init_span, &temp);
+          let value = self.maybe_clone_collection(body, init_span, init, value);
+          sink.push(self.variable_statement(pattern_span, kind, &js, Some(value)));
         }
       },
       Pattern::Bind { .. } | Pattern::Identifier { .. } | Pattern::Wildcard => {

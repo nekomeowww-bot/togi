@@ -188,6 +188,34 @@ impl<'a> Emitter<'a> {
     }
   }
 
+  /// The collection shape of `param`'s written type (`Array`/`Map`/
+  /// `Set`, through a refinement wrapper), for the `mut`-parameter
+  /// copy on entry.
+  pub fn param_collection_kind(
+    body: &Body,
+    param: &togi_hir::Param,
+  ) -> Option<crate::stmt::CollectionClone> {
+    let ty_id = param.ty?;
+    match body.ty(ty_id) {
+      togi_hir::Type::Reference { names, .. } => match names.first().map(String::as_str) {
+        Some("Array") => Some(crate::stmt::CollectionClone::Array),
+        Some("Map") => Some(crate::stmt::CollectionClone::Map),
+        Some("Set") => Some(crate::stmt::CollectionClone::Set),
+        _ => None,
+      },
+      togi_hir::Type::Refined(inner) => match body.ty(*inner) {
+        togi_hir::Type::Reference { names, .. } => match names.first().map(String::as_str) {
+          Some("Array") => Some(crate::stmt::CollectionClone::Array),
+          Some("Map") => Some(crate::stmt::CollectionClone::Map),
+          Some("Set") => Some(crate::stmt::CollectionClone::Set),
+          _ => None,
+        },
+        _ => None,
+      },
+      _ => None,
+    }
+  }
+
   /// Whether the function defined by `params` returning `ret` needs
   /// the JSX evidence unpack: one props parameter, a `Jsx` return,
   /// and a trailing evidence parameter of its own.
@@ -402,6 +430,20 @@ impl<'a> Emitter<'a> {
     let mut statements = Vec::new();
     if jsx_eligible {
       statements.push(self.jsx_evidence_unpack_statement(span, &jsx_evidence, &jsx_props_js));
+    }
+    // Value semantics (ADR-0006): a `mut` collection parameter is
+    // copied on entry, so mutating it never leaks into the caller's
+    // collection (`fn clobber(mut xs: Array<Int>) { xs.push(9) }`).
+    for param in &body.params {
+      if !param.mutable || param.pattern.is_some() {
+        continue;
+      }
+      let Some(kind) = Self::param_collection_kind(body, param) else {
+        continue;
+      };
+      let js = self.lookup(&param.name);
+      let value = self.clone_collection(span, kind, self.ident_expr(span, &js));
+      statements.push(self.assign_to(span, &js, value));
     }
     self.emit_requires(body, map, &mut statements);
     self.emit_refinement_params(body, map, &mut statements);

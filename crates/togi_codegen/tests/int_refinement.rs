@@ -184,8 +184,7 @@ export fn viaValue() -> Option<Int> {\n\
 }\n\
 export fn viaPipe() -> Option<Int> = 3.0 |> Int::from\n\
 export fn eq(a: Number, b: Number) -> Bool = a.ieeeEquals(b)\n\
-export fn eqInt(n: Int) -> Bool = n.ieeeEquals(2)\n\
-export fn spreadFrom(xs: Array<Number>) -> Option<Int> = Int::from(...xs)\n";
+export fn eqInt(n: Int) -> Bool = n.ieeeEquals(2)\n";
   let code = emit(source);
   assert!(
     code.contains("Number.isSafeInteger"),
@@ -211,6 +210,56 @@ export fn spreadFrom(xs: Array<Number>) -> Option<Int> = Int::from(...xs)\n";
      console.log(m.eq(NaN, NaN), m.eq(1, 1), m.eqInt(2), m.eqInt(3));\n",
   );
   assert_eq!(stdout, "3 3\nfalse true true false\n", "{stdout}\n{code}");
+}
+
+#[test]
+fn int_from_spread_argument_is_rejected() {
+  // Finding #6: `Int::from(...xs)` must not silently lower the
+  // spread collection as the single `Number` argument.
+  let source = "export fn f(xs: Array<Number>) -> Option<Int> = Int::from(...xs)\n";
+  let (db, package, file) = module(source);
+  let rendered: String = togi_types::module_diagnostics(&db, package, file)
+    .iter()
+    .map(|d| d.render("m.tg", source))
+    .collect();
+  assert!(
+    rendered.contains("togi/type-mismatch") && rendered.contains("spread"),
+    "expected a spread-argument diagnostic, got:\n{rendered}"
+  );
+}
+
+#[test]
+fn unsafe_int_literals_in_negative_and_nested_patterns_fail() {
+  // Finding #5: signed and nested pattern literals are checked too.
+  for source in [
+    "export fn f(x: Int) -> Int = match x {\n  -9007199254740993 => 1\n  _ => 0\n}\n",
+    "export fn f(xs: Array<Int>) -> Int = match xs {\n  [9007199254740993] => 1\n  _ => 0\n}\n",
+    "export fn f(o: Option<Int>) -> Int = match o {\n  Some(9007199254740993) => 1\n  _ => 0\n}\n",
+    "export fn f() -> Int = -9007199254740993\n",
+  ] {
+    let (db, package, file) = module(source);
+    let rendered: String = togi_types::module_diagnostics(&db, package, file)
+      .iter()
+      .map(|d| d.render("m.tg", source))
+      .collect();
+    assert!(
+      rendered.contains("togi/int-expected"),
+      "expected an int-expected diagnostic for {source:?}, got:\n{rendered}"
+    );
+  }
+  // The boundary inside a nested pattern is fine.
+  let ok_source =
+    "export fn f(o: Option<Int>) -> Int = match o {\n  Some(9007199254740991) => 1\n  _ => 0\n}\n";
+  let (db, package, file) = module(ok_source);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
+  assert!(
+    diagnostics.is_empty(),
+    "MAX_SAFE_INTEGER in a nested pattern must be accepted, got:\n{}",
+    diagnostics
+      .iter()
+      .map(|d| d.render("m.tg", ok_source))
+      .collect::<String>()
+  );
 }
 
 #[test]

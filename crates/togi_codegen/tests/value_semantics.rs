@@ -173,6 +173,38 @@ fn sibling_closures_do_not_share_param_mutability() {
 }
 
 #[test]
+fn mut_parameter_does_not_clobber_the_caller() {
+  // Finding #10: a `mut` collection parameter is copied on entry.
+  let stdout = compile_and_run(
+    "mut-param-clobber",
+    "fn clobber(mut xs: Array<Int>) -> Int {\n  xs.push(9)\n  xs.length\n}\nlet mut a = [1]\nconsole.log(clobber(a))\nconsole.log(a.length)\n",
+  );
+  assert_eq!(stdout, "2\n1\n");
+}
+
+#[test]
+fn function_result_alias_does_not_leak_to_the_source() {
+  // Finding #10: `let b = id(a)` copies the returned collection,
+  // so mutating `a` afterwards leaves `b` alone.
+  let stdout = compile_and_run(
+    "function-result-alias",
+    "fn id(xs: Array<Int>) -> Array<Int> = xs\nlet mut a = [1]\nlet b = id(a)\nlet _ = a.push(2)\nconsole.log(b.length)\n",
+  );
+  assert_eq!(stdout.trim(), "1");
+}
+
+#[test]
+fn some_payload_alias_does_not_leak_through_unwrap_or() {
+  // Finding #10: `Some(a)` payloads alias `a`, but binding the
+  // `unwrapOr` result copies it, so mutating `a` leaves `b` alone.
+  let stdout = compile_and_run(
+    "some-unwrap-alias",
+    "let mut a = [1]\nlet opt = Some(a)\nlet b = opt.unwrapOr([])\nlet _ = a.push(2)\nconsole.log(b.length)\n",
+  );
+  assert_eq!(stdout.trim(), "1");
+}
+
+#[test]
 fn mutating_method_on_non_name_receiver_is_rejected() {
   // R2-4: `a[0].push(2)` mutates through a computed receiver, not
   // a `let mut` binding.

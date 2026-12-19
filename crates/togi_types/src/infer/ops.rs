@@ -117,6 +117,25 @@ impl Checker<'_> {
       let _ = self.assignable(&left_pruned, &right_pruned);
       return;
     }
+    // ADR-0004: an undecoded `Unknown` cannot be compared to a
+    // concrete value (nested `Unknown` inside an otherwise equal
+    // shape, e.g. `Some(None) == Some(None)`, still passes below).
+    if left_pruned.is_unknown() ^ right_pruned.is_unknown() {
+      let expected = if left_pruned.is_unknown() {
+        &right_pruned
+      } else {
+        &left_pruned
+      };
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!(
+          "expected {}, found Unknown (cannot compare an undecoded `Unknown`; decode it first)",
+          expected.print_abbreviated(),
+        ),
+        IssueAt::Expr(right_id),
+      ));
+      return;
+    }
     let numeric = |ty: &Type| matches!(ty.data(), TypeData::Int | TypeData::Number);
     if numeric(&left_pruned) && numeric(&right_pruned) {
       return;

@@ -1,4 +1,4 @@
-use togi_db::ASSIGN_TO_IMMUTABLE_CODE;
+use togi_db::{ASSIGN_TO_IMMUTABLE_CODE, MUTABLE_CAPTURE_CODE};
 
 use super::{
   ArgContext,
@@ -162,8 +162,8 @@ impl Checker<'_> {
       return None;
     }
     match self.body.exprs.get(object.index())?.clone() {
-      Expr::Name(receiver) =>
-        if self.binding_mutable(&receiver, object) == Some(false) {
+      Expr::Name(receiver) => match self.binding_mutable(&receiver, object) {
+        Some(false) => {
           self.issues.push(TypeIssue::new(
             ASSIGN_TO_IMMUTABLE_CODE,
             format!(
@@ -173,6 +173,22 @@ impl Checker<'_> {
             IssueAt::Expr(object),
           ));
         },
+        // ADR-0006: a closure cannot capture a `let mut` binding
+        // mutably, so `xs.push(…)` inside a closure over an outer
+        // `let mut xs` is a mutable-capture error.
+        Some(true) if self.is_mutable_capture(&receiver, object) => {
+          self.issues.push(TypeIssue::new(
+            MUTABLE_CAPTURE_CODE,
+            format!(
+              "cannot call mutating method `{name}` on `{receiver}` inside a closure \
+               because it is a `let mut` binding declared outside the closure; \
+               return the new value, or keep the state outside the closure"
+            ),
+            IssueAt::Expr(object),
+          ));
+        },
+        _ => {},
+      },
       // R2-4: a mutating call on a computed receiver (`a[0].push(2)`,
       // `r.items.push(2)`) would mutate through a shallow copy and
       // leak to aliases; only a `let mut` binding may be mutated.
@@ -432,6 +448,221 @@ impl Checker<'_> {
         }
         best.map(|(_, mutable)| mutable)
       },
+    }
+  }
+
+  /// Whether `object` (a mutating-method receiver for `name`) sits
+  /// inside a closure that does not itself bind `name` (ADR-0006):
+  /// only the innermost containing closure matters, and a binding
+  /// in its parameters or body (without crossing a nested closure)
+  /// makes the capture local, not outer.
+  fn is_mutable_capture(&self, name: &str, object: ExprId) -> bool {
+    let mut candidates: Vec<(ExprId, ExprId, Vec<togi_hir::Param>)> = Vec::new();
+    for (index, expr) in self.body.exprs.iter().enumerate() {
+      let Expr::Closure { params, body, .. } = expr else {
+        continue;
+      };
+      if self.expr_contains(*body, object, 0) {
+        candidates.push((
+          ExprId(u32::try_from(index).unwrap_or(u32::MAX)),
+          *body,
+          params.clone(),
+        ));
+      }
+    }
+    if candidates.is_empty() {
+      return false;
+    }
+    // Innermost: the candidate contained in the most others.
+    let mut best: Option<(usize, ExprId, Vec<togi_hir::Param>)> = None;
+    for (closure_id, body, params) in &candidates {
+      let score = candidates
+        .iter()
+        .filter(|(other_id, other_body, _)| {
+          other_id != closure_id && self.expr_contains(*other_body, *closure_id, 0)
+        })
+        .count();
+      if best
+        .as_ref()
+        .is_none_or(|(best_score, _, _)| score >= *best_score)
+      {
+        best = Some((score, *body, params.clone()));
+      }
+    }
+    let Some((_, body, params)) = best else {
+      return false;
+    };
+    let param_binds = params.iter().any(|param| {
+      param.name == name
+        || param.pattern.is_some_and(|pattern| {
+          Self::pattern_binding_mutable(&self.body, pattern, name, 0).is_some()
+        })
+    });
+    !param_binds && !self.expr_binds_name(body, name, 0)
+  }
+
+  fn pattern_binds_name(&self, pattern: PatternId, name: &str) -> bool {
+    Self::pattern_binding_mutable(&self.body, pattern, name, 0).is_some()
+  }
+
+  /// Whether expression `root` binds `name` (a `let`, loop or match
+  /// pattern) without crossing a nested closure boundary.
+  #[allow(clippy::too_many_lines, reason = "one arm per expression kind")]
+  fn expr_binds_name(&self, root: ExprId, name: &str, depth: usize) -> bool {
+    if depth > 256 {
+      return false;
+    }
+    let Some(expr) = self.body.exprs.get(root.index()) else {
+      return false;
+    };
+    let any = |ids: &[ExprId], this: &Self| {
+      ids
+        .iter()
+        .any(|id| this.expr_binds_name(*id, name, depth + 1))
+    };
+    match expr {
+      // A nested `Closure` falls through to the wildcard: a binding
+      // inside it is not a binding of this scope.
+      Expr::Block { statements, tail } =>
+        statements
+          .iter()
+          .any(|statement| self.statement_binds_name(statement, name, depth + 1))
+          || tail.is_some_and(|id| self.expr_binds_name(id, name, depth + 1)),
+      Expr::Match { subject, arms } =>
+        self.expr_binds_name(*subject, name, depth + 1)
+          || arms.iter().any(|arm| {
+            self.pattern_binds_name(arm.pattern, name)
+              || arm
+                .guard
+                .is_some_and(|id| self.expr_binds_name(id, name, depth + 1))
+              || self.expr_binds_name(arm.body, name, depth + 1)
+          }),
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => {
+        let in_condition = match condition {
+          togi_hir::IfCondition::Let { pattern, value } =>
+            self.pattern_binds_name(*pattern, name) || self.expr_binds_name(*value, name, depth + 1),
+          togi_hir::IfCondition::Expr(id) => self.expr_binds_name(*id, name, depth + 1),
+        };
+        in_condition
+          || self.expr_binds_name(*then_branch, name, depth + 1)
+          || else_branch.is_some_and(|id| self.expr_binds_name(id, name, depth + 1))
+      },
+      Expr::Handle { expr, clauses } =>
+        self.expr_binds_name(*expr, name, depth + 1)
+          || clauses.iter().any(|clause| match clause {
+            togi_hir::HandlerClause::Operation { params, body, .. }
+            | togi_hir::HandlerClause::Return { params, body, .. } =>
+              params.iter().any(|param| {
+                param.name == name
+                  || param
+                    .pattern
+                    .is_some_and(|pattern| self.pattern_binds_name(pattern, name))
+              }) || self.expr_binds_name(*body, name, depth + 1),
+          }),
+      Expr::Binary { left, right, .. } | Expr::Pipe { left, right } =>
+        self.expr_binds_name(*left, name, depth + 1)
+          || self.expr_binds_name(*right, name, depth + 1),
+      Expr::Range { start, end, .. } =>
+        self.expr_binds_name(*start, name, depth + 1) || self.expr_binds_name(*end, name, depth + 1),
+      Expr::Unary { arg, .. }
+      | Expr::Spread(arg)
+      | Expr::Unsafe(arg)
+      | Expr::Propagate(arg)
+      | Expr::Try(arg)
+      | Expr::Await(arg)
+      | Expr::Member { object: arg, .. } => self.expr_binds_name(*arg, name, depth + 1),
+      Expr::Index { object, index } =>
+        self.expr_binds_name(*object, name, depth + 1)
+          || self.expr_binds_name(*index, name, depth + 1),
+      Expr::Array(elems) | Expr::Tuple(elems) => any(elems, self),
+      Expr::Record { fields } => fields.iter().any(|field| match field {
+        togi_hir::RecordField::Field { value, .. } => self.expr_binds_name(*value, name, depth + 1),
+        togi_hir::RecordField::Spread(spread) => self.expr_binds_name(*spread, name, depth + 1),
+      }),
+      Expr::Template { exprs, .. } => any(exprs, self),
+      Expr::New { callee, args } =>
+        self.expr_binds_name(*callee, name, depth + 1) || any(args, self),
+      Expr::Call { callee, args, .. } =>
+        self.expr_binds_name(*callee, name, depth + 1)
+          || args.iter().any(|arg| {
+            let id = match arg {
+              togi_hir::CallArg::Positional(id)
+              | togi_hir::CallArg::Named { value: id, .. }
+              | togi_hir::CallArg::Spread(id) => *id,
+            };
+            self.expr_binds_name(id, name, depth + 1)
+          }),
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        let in_tag = match tag {
+          togi_hir::JsxTag::Component(id) => self.expr_binds_name(*id, name, depth + 1),
+          togi_hir::JsxTag::Intrinsic(_) | togi_hir::JsxTag::Fragment => false,
+        };
+        in_tag
+          || attributes
+            .iter()
+            .any(|attribute| self.expr_binds_name(attribute.value(), name, depth + 1))
+          || any(children, self)
+      },
+      Expr::Return(value) => value.is_some_and(|id| self.expr_binds_name(id, name, depth + 1)),
+      _ => false,
+    }
+  }
+
+  fn statement_binds_name(&self, statement: &Statement, name: &str, depth: usize) -> bool {
+    if depth > 256 {
+      return false;
+    }
+    match statement {
+      Statement::Let {
+        pattern,
+        init,
+        else_block,
+        ..
+      } =>
+        self.pattern_binds_name(*pattern, name)
+          || self.expr_binds_name(*init, name, depth + 1)
+          || else_block.is_some_and(|id| self.expr_binds_name(id, name, depth + 1)),
+      Statement::Assign { target, value, .. } =>
+        self.expr_binds_name(*target, name, depth + 1)
+          || self.expr_binds_name(*value, name, depth + 1),
+      Statement::Expr(id)
+      | Statement::Return(Some(id))
+      | Statement::LocalFn { definition: id, .. } => self.expr_binds_name(*id, name, depth + 1),
+      Statement::For {
+        pattern,
+        iterable,
+        body,
+      } => {
+        let in_iterable = match iterable {
+          togi_hir::ForIterable::Range { start, end, .. } =>
+            self.expr_binds_name(*start, name, depth + 1)
+              || self.expr_binds_name(*end, name, depth + 1),
+          togi_hir::ForIterable::Expr(id) => self.expr_binds_name(*id, name, depth + 1),
+        };
+        self.pattern_binds_name(*pattern, name)
+          || in_iterable
+          || self.expr_binds_name(*body, name, depth + 1)
+      },
+      Statement::While { condition, body } => {
+        let in_condition = match condition {
+          togi_hir::IfCondition::Let { pattern, value } =>
+            self.pattern_binds_name(*pattern, name) || self.expr_binds_name(*value, name, depth + 1),
+          togi_hir::IfCondition::Expr(id) => self.expr_binds_name(*id, name, depth + 1),
+        };
+        in_condition || self.expr_binds_name(*body, name, depth + 1)
+      },
+      Statement::Return(None)
+      | Statement::Break
+      | Statement::Continue
+      | Statement::Unsupported { .. } => false,
     }
   }
 

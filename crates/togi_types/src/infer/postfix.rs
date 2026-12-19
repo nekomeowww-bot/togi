@@ -21,7 +21,14 @@ use super::{
 /// `expr.rs` (not reachable from here).
 pub(super) fn exceeds_safe_integer_literal(text: &str) -> bool {
   const MAX_SAFE: u128 = 9_007_199_254_740_991;
-  let clean: String = text.chars().filter(|ch| *ch != '_').collect();
+  let clean_full: String = text.chars().filter(|ch| *ch != '_').collect();
+  // A leading `-`/`+` (a negated literal pattern or expression) does
+  // not change the magnitude being checked.
+  let clean: String = clean_full
+    .strip_prefix('-')
+    .or_else(|| clean_full.strip_prefix('+'))
+    .unwrap_or(&clean_full)
+    .to_owned();
   if clean.ends_with('n') {
     return false;
   }

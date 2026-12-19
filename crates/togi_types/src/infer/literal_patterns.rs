@@ -154,14 +154,20 @@ impl Checker<'_> {
   /// with an unknown subject, so only the subject-typed levels
   /// (the arm pattern itself and its range endpoints / or-branches)
   /// are checked.
-  pub(super) fn check_int_pattern_literal(&mut self, id: PatternId, subject: &Type) {
-    let subject_is_int = matches!(self.resolve(subject).data(), TypeData::Int);
+  pub(super) fn check_int_pattern_literal(&mut self, id: PatternId, _subject: &Type) {
+    self.check_int_pattern_literal_inner(id, 0);
+  }
+
+  fn check_int_pattern_literal_inner(&mut self, id: PatternId, depth: usize) {
+    if depth > 256 {
+      return;
+    }
     let Some(pattern) = self.body.patterns.get(id.index()).cloned() else {
       return;
     };
     match &pattern {
       Pattern::Literal(togi_hir::LiteralPattern::Number(text)) => {
-        if subject_is_int && exceeds_safe_integer_literal(text) {
+        if exceeds_safe_integer_literal(text) {
           let already = self.issues.iter().any(|issue| {
             issue.code == INT_EXPECTED_CODE && matches!(issue.at, IssueAt::Pattern(at) if at == id)
           });
@@ -177,12 +183,30 @@ impl Checker<'_> {
         }
       },
       Pattern::Range { start, end, .. } => {
-        self.check_int_pattern_literal(*start, subject);
-        self.check_int_pattern_literal(*end, subject);
+        self.check_int_pattern_literal_inner(*start, depth + 1);
+        self.check_int_pattern_literal_inner(*end, depth + 1);
       },
-      Pattern::Or(alts) =>
+      Pattern::Or(alts) | Pattern::Tuple(alts) =>
         for alt in alts {
-          self.check_int_pattern_literal(*alt, subject);
+          self.check_int_pattern_literal_inner(*alt, depth + 1);
+        },
+      Pattern::Array(elems) =>
+        for elem in elems {
+          match elem {
+            togi_hir::ArrayPatternElement::Pattern(sub)
+            | togi_hir::ArrayPatternElement::Rest(Some(sub)) => {
+              self.check_int_pattern_literal_inner(*sub, depth + 1);
+            },
+            togi_hir::ArrayPatternElement::Rest(None) => {},
+          }
+        },
+      Pattern::Record { fields, .. } =>
+        for field in fields {
+          self.check_int_pattern_literal_inner(field.pattern, depth + 1);
+        },
+      Pattern::PathVariant { fields, .. } =>
+        for field in fields {
+          self.check_int_pattern_literal_inner(field.pattern, depth + 1);
         },
       _ => {},
     }
