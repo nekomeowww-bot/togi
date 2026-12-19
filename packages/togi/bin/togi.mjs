@@ -31,7 +31,7 @@ const workspaceBinaryIn = (dir) => {
   return undefined
 }
 
-// Mirrors `resolveTogiBinary` in ../src/index.ts: $TOGI_BIN, then a
+// Mirrors `resolveTogiBinary` in ../src/binary.ts: $TOGI_BIN, then a
 // workspace `target/{release,debug}/togi` walking up from the cwd, then
 // bare `togi` for lookup on PATH.
 const resolveTogiBinary = () => {
