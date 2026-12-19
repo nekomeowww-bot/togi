@@ -89,7 +89,15 @@ mod tco;
 mod tsconfig;
 
 use derive::{decode::decode_expr, derived::derived_functions};
-use emitter::{Emitter, ctl_name_prefix, none_name_prefix, row_has_ctl_effect, row_needs_evidence};
+use emitter::{
+  Emitter,
+  ctl_name_prefix,
+  none_name_prefix,
+  poly_temp_name,
+  row_has_ctl_or_var,
+  row_has_var,
+  row_needs_evidence,
+};
 use expr::jsx::jsx_helper_name;
 use items::print_program;
 use scope::{collect_used_names, collect_user_names, final_module_scope, seed_module_scope};
@@ -195,6 +203,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
   let final_module_scope = final_module_scope(db, package, file, &tree.tree, &all_user_names);
   let none_prefix = none_name_prefix(&all_user_names);
   let ctl_prefix = ctl_name_prefix(&all_user_names);
+  let poly_temp = poly_temp_name(&all_user_names);
   let mut emitter = Emitter {
     builder,
     temp_counter: 0,
@@ -251,6 +260,47 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     ctl_used_async: false,
     ctl_used_gen: false,
     ctl_used_async_gen: false,
+    poly_callee_exprs: BTreeSet::new(),
+    poly_temp,
+    poly_temp_used: false,
+  };
+
+  // Effect-polymorphic top-level functions (`with e`): emitted as
+  // generators, so references to them in any body are marked as
+  // polymorphic callees (their instantiated call-site types hide
+  // the variable).
+  let mut poly_names: BTreeSet<String> = BTreeSet::new();
+  let mut poly_js_names: BTreeSet<String> = BTreeSet::new();
+  for item in &tree.tree.items {
+    if let Item::Function(fn_item) = item {
+      let row = togi_types::fn_effect_row(db, package, file, fn_item.id);
+      if row_has_var(&row) {
+        poly_names.insert(fn_item.name.clone());
+        poly_js_names.insert(fn_item.js_name());
+      }
+    }
+  }
+  let mark_poly_callees = |emitter: &mut Emitter<'_>, body: &togi_hir::Body| {
+    emitter.poly_callee_exprs = BTreeSet::new();
+    for (index, expr) in body.exprs.iter().enumerate() {
+      let named = match expr {
+        togi_hir::Expr::Name(name) => poly_names.contains(name),
+        togi_hir::Expr::Path(segments) => segments.len() == 1 && poly_names.contains(&segments[0]),
+        _ => false,
+      };
+      if named {
+        emitter
+          .poly_callee_exprs
+          .insert(u32::try_from(index).unwrap_or(u32::MAX));
+      }
+    }
+    for (index, resolved) in &emitter.expr_resolved {
+      if let togi_hir::ResolvedExpr::Method(target) = resolved
+        && poly_js_names.contains(&target.js_name)
+      {
+        emitter.poly_callee_exprs.insert(*index);
+      }
+    }
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
@@ -263,9 +313,10 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
         let saved = std::mem::replace(&mut emitter.scopes[0], emitter.final_module_scope.clone());
         emitter.set_resolved(db, file, fn_item.id);
         let with = togi_hir::function_body_with_source_map(db, file, fn_item.id);
+        mark_poly_callees(&mut emitter, &with.body);
         let fn_row = togi_types::fn_effect_row(db, package, file, fn_item.id);
         let needs_evidence = row_needs_evidence(&fn_row);
-        let is_gen = row_has_ctl_effect(db, package, &fn_row);
+        let is_gen = row_has_ctl_or_var(db, package, &fn_row);
         let saved_normalize = emitter.normalize_option_return;
         let listed = tree.tree.items.iter().any(|item| {
           matches!(item, Item::ExportNamed(named)
@@ -293,6 +344,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
       Item::TopLevel(top_level) => {
         emitter.set_resolved(db, file, top_level.id);
         let with = togi_hir::function_body_with_source_map(db, file, top_level.id);
+        mark_poly_callees(&mut emitter, &with.body);
         for stmt in &with.body.statements {
           emitter.lower_statement_into(&with.body, &with.source_map, stmt, &mut statements);
         }
@@ -316,6 +368,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
       Item::ExportDefault(default_item) => {
         emitter.set_resolved(db, file, default_item.id);
         let with = togi_hir::function_body_with_source_map(db, file, default_item.id);
+        mark_poly_callees(&mut emitter, &with.body);
         statements.extend(emitter.lower_export_default(
           default_item,
           &with.body,
@@ -394,6 +447,10 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
   let top_span = oxc_span::Span::new(0, 0);
   for level in &none_levels {
     program.push(emitter.none_const_statement(top_span, *level));
+  }
+  if emitter.poly_temp_used {
+    let temp = emitter.poly_temp.clone();
+    program.push(emitter.declare_temp(top_span, &temp));
   }
   program.extend(emitter.ctl_helper_statements(top_span));
   program.extend(statements);

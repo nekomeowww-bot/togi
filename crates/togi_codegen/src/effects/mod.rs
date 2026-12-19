@@ -1,5 +1,15 @@
 use oxc_allocator::ArenaVec;
-use oxc_ast::ast::{Argument, ArrayExpressionElement, ArrowFunctionBody, Expression, Statement};
+use oxc_ast::ast::{
+  Argument,
+  ArrayExpressionElement,
+  ArrowFunctionBody,
+  AssignmentOperator,
+  BinaryOperator,
+  Expression,
+  LogicalOperator,
+  Statement,
+  UnaryOperator,
+};
 use oxc_span::Span;
 use togi_hir::{self, Body, BodySourceMap, CallArg, ExprId, ResolvedExpr};
 pub mod ctl;
@@ -135,19 +145,161 @@ impl<'a> Emitter<'a> {
     Expression::new_yield_expression(span, delegate, Some(argument), &self.builder)
   }
 
+  /// The effect row of the function `id` names, if any.
+  pub fn callee_row(&self, id: ExprId) -> Option<togi_types::EffectRow> {
+    self
+      .expr_types
+      .get(&id.0)
+      .and_then(togi_types::Type::effect_row)
+  }
+
+  /// Whether `row` contains the native `Async` effect.
+  pub fn row_is_async(row: &togi_types::EffectRow) -> bool {
+    row
+      .effects
+      .iter()
+      .any(|app| app.is_native() && app.name == "Async")
+  }
+
+  /// Whether the function `id` names might be a generator at
+  /// runtime: its type's row has an open effect variable (a
+  /// parameter like `f: fn(A) -> B with e`), so it can be
+  /// instantiated with a `ctl` effect (generator) or a pure/`fn`
+  /// effect (plain value). Operation callees excluded.
+  pub fn callee_is_poly(&self, id: ExprId) -> bool {
+    !matches!(
+      self.expr_resolved.get(&id.0),
+      Some(ResolvedExpr::Operation(_))
+    ) && self
+      .callee_row(id)
+      .is_some_and(|row| crate::emitter::row_has_var(&row))
+  }
+
+  /// Whether `id` names an effect-polymorphic top-level function
+  /// (see `Emitter::poly_callee_exprs`): always a generator function.
+  pub fn callee_is_poly_named(&self, id: ExprId) -> bool {
+    self.poly_callee_exprs.contains(&id.0)
+  }
+
+  /// `_t != null && typeof _t.next === 'function'` (sync), or the
+  /// `Symbol.asyncIterator` form for an async row: the runtime check
+  /// discriminating a generator result from a plain (possibly
+  /// array) value — arrays have `Symbol.iterator` but no `next`.
+  fn poly_result_check(&self, span: Span, is_async: bool) -> Expression<'a> {
+    let not_null = Expression::new_binary_expression(
+      span,
+      self.ident_expr(span, &self.poly_temp),
+      BinaryOperator::Inequality,
+      Expression::new_null_literal(span, &self.builder),
+      &self.builder,
+    );
+    let probe = if is_async {
+      Expression::new_computed_member_expression(
+        span,
+        self.ident_expr(span, &self.poly_temp),
+        self.member_expr(span, self.ident_expr(span, "Symbol"), "asyncIterator"),
+        false,
+        &self.builder,
+      )
+    } else {
+      self.member_expr(span, self.ident_expr(span, &self.poly_temp), "next")
+    };
+    let is_fn = Expression::new_binary_expression(
+      span,
+      Expression::new_unary_expression(span, UnaryOperator::Typeof, probe, &self.builder),
+      BinaryOperator::StrictEquality,
+      Expression::new_string_literal(span, self.alloc("function"), None, &self.builder),
+      &self.builder,
+    );
+    Expression::new_logical_expression(span, not_null, LogicalOperator::And, is_fn, &self.builder)
+  }
+
+  /// `(_t = call, check ? yield* _t : _t)` in generator context, or
+  /// `(_t = call, check ? _t.next().value : _t)` (awaited when
+  /// async) outside it: a polymorphic callee returns either a plain
+  /// value or a generator, decided at runtime.
+  fn poly_call_expr(&mut self, span: Span, call: Expression<'a>, is_async: bool) -> Expression<'a> {
+    self.poly_temp_used = true;
+    let assign = Expression::new_assignment_expression(
+      span,
+      AssignmentOperator::Assign,
+      self.assignment_target(span, self.ident_expr(span, &self.poly_temp.clone())),
+      call,
+      &self.builder,
+    );
+    let value = if self.in_gen {
+      self.yield_expr(span, true, self.ident_expr(span, &self.poly_temp.clone()))
+    } else {
+      let next_call = self.call_expr(
+        span,
+        self.member_expr(span, self.ident_expr(span, &self.poly_temp.clone()), "next"),
+        Vec::new(),
+      );
+      if is_async {
+        self.member_expr(
+          span,
+          Expression::new_await_expression(span, next_call, &self.builder),
+          "value",
+        )
+      } else {
+        self.member_expr(span, next_call, "value")
+      }
+    };
+    let conditional = Expression::new_conditional_expression(
+      span,
+      self.poly_result_check(span, is_async),
+      value,
+      self.ident_expr(span, &self.poly_temp.clone()),
+      &self.builder,
+    );
+    let mut expressions = ArenaVec::new_in(&self.builder);
+    expressions.push(assign);
+    expressions.push(conditional);
+    Expression::new_sequence_expression(span, expressions, &self.builder)
+  }
+
+  /// `<callee>(…).next().value` (awaited when async `is_async`):
+  /// drives a known generator (an effect-polymorphic named function)
+  /// called outside generator context straight to its return.
+  fn drive_gen_call(&self, span: Span, call: Expression<'a>, is_async: bool) -> Expression<'a> {
+    let next_call = self.call_expr(span, self.member_expr(span, call, "next"), Vec::new());
+    if is_async {
+      self.member_expr(
+        span,
+        Expression::new_await_expression(span, next_call, &self.builder),
+        "value",
+      )
+    } else {
+      self.member_expr(span, next_call, "value")
+    }
+  }
+
   /// A call to a generator callee in generator context delegates to
   /// it (`yield* callee(…)`, ADR-0016); anywhere else the plain call
-  /// stands.
+  /// stands. Effect-polymorphic callees (an open row variable, or a
+  /// named polymorphic function emitted as a generator) delegate or
+  /// drive by the calling context, with a runtime check when the
+  /// callee's generator-ness depends on its instantiation.
   pub fn delegate_if_gen(
-    &self,
+    &mut self,
     span: Span,
     callee: ExprId,
     call: Expression<'a>,
   ) -> Expression<'a> {
     if self.is_async_resume_call(&call) {
       Expression::new_await_expression(span, call, &self.builder)
-    } else if self.in_gen && self.callee_is_gen(callee) {
+    } else if self.in_gen && (self.callee_is_gen(callee) || self.callee_is_poly_named(callee)) {
       self.yield_expr(span, true, call)
+    } else if self.callee_is_poly(callee) {
+      let is_async = self
+        .callee_row(callee)
+        .is_some_and(|row| Self::row_is_async(&row));
+      self.poly_call_expr(span, call, is_async)
+    } else if !self.in_gen && self.callee_is_poly_named(callee) {
+      let is_async = self
+        .callee_row(callee)
+        .is_some_and(|row| Self::row_is_async(&row));
+      self.drive_gen_call(span, call, is_async)
     } else {
       call
     }

@@ -11,6 +11,17 @@ use crate::{
 };
 
 impl<'a> Emitter<'a> {
+  /// Whether `id`'s type row has an open effect variable: such a
+  /// closure/local `fn` can be instantiated with a `ctl` effect, so
+  /// it emits as a generator (call sites check at runtime).
+  pub fn expr_row_has_var(&self, id: ExprId) -> bool {
+    self
+      .expr_types
+      .get(&id.0)
+      .and_then(togi_types::Type::effect_row)
+      .is_some_and(|row| crate::emitter::row_has_var(&row))
+  }
+
   /// Emits a local `fn` (ticket 04) as a nested JS `function`
   /// declaration — hoisting comes from JavaScript. The name was
   /// pre-bound by `pre_bind_local_fns`, so recursive and sibling
@@ -73,7 +84,7 @@ impl<'a> Emitter<'a> {
     if let Some(evidence) = &evidence_param {
       self.evidence = Some(evidence.clone());
     }
-    let is_gen = self.expr_performs_ctl(id);
+    let is_gen = self.expr_performs_ctl(id) || self.expr_row_has_var(id);
     let tco_ctx = if expr_contains_await(body, closure_body, 0) || is_gen {
       None
     } else {
@@ -308,7 +319,7 @@ impl<'a> Emitter<'a> {
       .map_or(&[][..], Vec::as_slice);
     let evidence_param = (self.expr_needs_evidence(id) && self.evidence.is_none())
       .then(|| self.evidence_name_after(None));
-    let is_gen = self.expr_performs_ctl(id);
+    let is_gen = self.expr_performs_ctl(id) || self.expr_row_has_var(id);
     self.lower_arrow(
       body,
       map,

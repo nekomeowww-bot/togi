@@ -1,10 +1,11 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "effect Log {\n  fn log(message: String) -> ()\n}\n\neffect State<S> {\n  fn get() -> S\n  fn set(s: S) -> ()\n}\n\nfn greet(name: String) -> String with Log {\n  log('hello {name}')\n  'hi {name}'\n}\n\nfn qualified() -> String with Log {\n  Log::log('qualified')\n  'q'\n}\n\nfn innerLog() -> String with Log {\n  log('from-inner')\n  'done'\n}\n\nfn nested() -> String with Log + Js = handle innerLog() {\n  log(message) => {\n    console.log('inner {message}')\n  }\n}\n\nfn runTransformed() -> Result<String, String> with Js = handle greet('Cy') {\n  return(text) => Ok(text)\n  log(message) => {\n    console.log('T {message}')\n  }\n}\n\nfn apply<T, e>(action: fn(T) -> T with e, value: T) -> T with e = action(value)\n\nfn shoutAll(names: Array<String>) -> Array<String> with Log {\n  names.map(name => {\n    log('shout {name}')\n    name\n  })\n}\n\nfn withLocal() -> String with Log {\n  fn localLog(message: String) -> () with Log {\n    log(message)\n  }\n  localLog('inside')\n  'local done'\n}\n\nstruct Counter(start: Int)\n\nfn Counter::announce(self) -> Int with Log {\n  log('count {self.start}')\n  self.start\n}\n\nfn bump() -> Int with State<Int> {\n  let current = get()\n  let next = current + 1\n  set(next)\n  next\n}\n\nfn delayed(value: String) = new Promise(resolve => {\n  setTimeout(() => resolve(value), 1)\n})\n\nfn fetchAndLog(id: String) -> String with Log + Async + Js {\n  let value = delayed(id).await\n  log('fetched {value}')\n  value\n}\n\nconsole.log(handle greet('Ada') {\n  log(message) => {\n    console.log('LOG: {message}')\n  }\n})\n\nconsole.log(handle greet('Bo') {\n  log(message) => {\n    console.log('fake: {message}')\n  }\n})\n\nconsole.log(handle qualified() {\n  log(message) => {\n    console.log('Q: {message}')\n  }\n})\n\nconsole.log(handle nested() {\n  log(message) => {\n    console.log('outer {message}')\n  }\n})\n\nconsole.log(JSON.stringify(runTransformed()))\n\nconsole.log(handle apply(text => {\n  log(text)\n  text\n}, 'via-apply') {\n  log(message) => {\n    console.log('apply: {message}')\n  }\n})\n\nconsole.log(JSON.stringify(handle shoutAll(['Di', 'Ed']) {\n  log(message) => {\n    console.log('M {message}')\n  }\n}))\n\nconsole.log(handle withLocal() {\n  log(message) => {\n    console.log('local: {message}')\n  }\n})\n\nlet counter = Counter(start: 7)\nconsole.log(handle counter.announce() {\n  log(message) => {\n    console.log('method: {message}')\n  }\n})\n\nconsole.log(handle fetchAndLog('Fi').await {\n  log(message) => {\n    console.log('A {message}')\n  }\n})\n\nconsole.log(handle bump() {\n  get() => 41\n  set(s) => {\n    console.log('state set to {s}')\n  }\n})\n"
+description: "effect Log {\n  fn log(message: String) -> ()\n}\n\neffect State<S> {\n  fn get() -> S\n  fn set(s: S) -> ()\n}\n\nfn greet(name: String) -> String with Log {\n  log('hello {name}')\n  'hi {name}'\n}\n\nfn qualified() -> String with Log {\n  Log::log('qualified')\n  'q'\n}\n\nfn innerLog() -> String with Log {\n  log('from-inner')\n  'done'\n}\n\nfn nested() -> String with Log + Js = handle innerLog() {\n  log(message) => {\n    console.log('inner {message}')\n  }\n}\n\nfn runTransformed() -> Result<String, String> with Js = handle greet('Cy') {\n  return(text) => Ok(text)\n  log(message) => {\n    console.log('T {message}')\n  }\n}\n\nfn apply<T, e>(action: fn(T) -> T with e, value: T) -> T with e = action(value)\n\nfn shoutAll(names: Array<String>) -> Array<String> with Log {\n  names.map(name => {\n    log('shout {name}')\n    name\n  })\n}\n\nfn withLocal() -> String with Log {\n  fn localLog(message: String) -> () with Log {\n    log(message)\n  }\n  localLog('inside')\n  'local done'\n}\n\nstruct Counter { start: Int }\n\nfn Counter::announce(self) -> Int with Log {\n  log('count {self.start}')\n  self.start\n}\n\nfn bump() -> Int with State<Int> {\n  let current = get()\n  let next = current + 1\n  set(next)\n  next\n}\n\nfn delayed(value: String) = new Promise(resolve => {\n  setTimeout(() => resolve(value), 1)\n})\n\nfn fetchAndLog(id: String) -> String with Log + Async + Js {\n  let value = delayed(id).await\n  log('fetched {value}')\n  value\n}\n\nconsole.log(handle greet('Ada') {\n  log(message) => {\n    console.log('LOG: {message}')\n  }\n})\n\nconsole.log(handle greet('Bo') {\n  log(message) => {\n    console.log('fake: {message}')\n  }\n})\n\nconsole.log(handle qualified() {\n  log(message) => {\n    console.log('Q: {message}')\n  }\n})\n\nconsole.log(handle nested() {\n  log(message) => {\n    console.log('outer {message}')\n  }\n})\n\nconsole.log(JSON.stringify(runTransformed()))\n\nconsole.log(handle apply(text => {\n  log(text)\n  text\n}, 'via-apply') {\n  log(message) => {\n    console.log('apply: {message}')\n  }\n})\n\nconsole.log(JSON.stringify(handle shoutAll(['Di', 'Ed']) {\n  log(message) => {\n    console.log('M {message}')\n  }\n}))\n\nconsole.log(handle withLocal() {\n  log(message) => {\n    console.log('local: {message}')\n  }\n})\n\nlet counter = Counter { start: 7 }\nconsole.log(handle counter.announce() {\n  log(message) => {\n    console.log('method: {message}')\n  }\n})\n\nconsole.log(handle fetchAndLog('Fi').await {\n  log(message) => {\n    console.log('A {message}')\n  }\n})\n\nconsole.log(handle bump() {\n  get() => 41\n  set(s) => {\n    console.log('state set to {s}')\n  }\n})\n"
 input_file: crates/togi_codegen/tests/fixtures/run/effects.tg
 ---
 ## JavaScript
 
+let _togi_poly;
 function greet(name, $h) {
   $h.Log.log(`hello ${name}`);
   return `hi ${name}`;
@@ -41,8 +42,8 @@ function runTransformed() {
     value: text
   }))(_t0);
 }
-function apply(action, value, $h) {
-  return action(value, $h);
+function* apply(action, value, $h) {
+  return _togi_poly = action(value, $h), _togi_poly != null && typeof _togi_poly.next === 'function' ? yield* _togi_poly : _togi_poly;
 }
 function shoutAll(names, $h) {
   return names.map((name) => {
@@ -118,7 +119,7 @@ let _t5;
   _t5 = apply((text) => {
     $h.Log.log(text);
     return text;
-  }, 'via-apply', $h);
+  }, 'via-apply', $h).next().value;
 }
 console.log(_t5);
 let _t6;

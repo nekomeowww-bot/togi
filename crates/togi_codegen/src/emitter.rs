@@ -42,6 +42,34 @@ pub fn row_has_ctl_effect(db: &dyn Db, package: Package, row: &togi_types::Effec
     .any(|app| togi_types::effect_has_ctl(db, package, &app.decl))
 }
 
+/// Whether `row` has an open effect variable (`with e`): such a
+/// function's row can be instantiated with a `ctl` effect at a call
+/// site, so it emits as a generator and call sites drive or delegate
+/// it depending on the calling context (P0-1).
+pub const fn row_has_var(row: &togi_types::EffectRow) -> bool {
+  !row.vars.is_empty()
+}
+
+/// Whether `row` has a concrete `ctl` effect or an open effect
+/// variable: a function with either emits as a generator.
+pub fn row_has_ctl_or_var(db: &dyn Db, package: Package, row: &togi_types::EffectRow) -> bool {
+  row_has_ctl_effect(db, package, row) || row_has_var(row)
+}
+
+/// The module-level temporary (`_togi_poly`, …) holding a
+/// polymorphic call's result for the runtime generator check,
+/// avoiding every name the user wrote in the module.
+pub fn poly_temp_name(all_user_names: &BTreeSet<String>) -> String {
+  let mut attempt = 0_u32;
+  loop {
+    let candidate = format!("_togi_poly{}", "$".repeat(attempt as usize));
+    if !all_user_names.contains(&candidate) {
+      return candidate;
+    }
+    attempt += 1;
+  }
+}
+
 #[allow(
   clippy::struct_excessive_bools,
   reason = "independent emission-mode flags (JSX helpers, test mode)"
@@ -229,6 +257,15 @@ pub struct Emitter<'a> {
   pub ctl_used_async: bool,
   pub ctl_used_gen: bool,
   pub ctl_used_async_gen: bool,
+  /// Callee expression arena indices (current body) naming an
+  /// effect-polymorphic top-level function (its declared row has a
+  /// variable): emitted as a generator, so call sites delegate or
+  /// drive it even though the instantiated call-site type no longer
+  /// shows the variable.
+  pub poly_callee_exprs: BTreeSet<u32>,
+  /// Module-level temporary for polymorphic-call runtime checks.
+  pub poly_temp: String,
+  pub poly_temp_used: bool,
 }
 
 pub const fn binary_operator(op: BinaryOp) -> BinaryOperator {
