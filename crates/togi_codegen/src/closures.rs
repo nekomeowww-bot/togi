@@ -1,0 +1,297 @@
+use oxc_ast::ast::{ArrowFunctionBody, Declaration, Expression, FunctionType, Statement};
+use oxc_span::Span;
+use togi_hir::{self, Body, BodySourceMap, Expr, ExprId, Param, Statement as HirStatement};
+use togi_syntax::TextRange;
+
+use crate::{
+  analysis::expr_contains_await,
+  emitter::{Emitter, span_of},
+  expr::value::ValueTarget,
+  tco::TcoCtx,
+};
+
+impl<'a> Emitter<'a> {
+  /// Emits a local `fn` (ticket 04) as a nested JS `function`
+  /// declaration — hoisting comes from JavaScript. The name was
+  /// pre-bound by `pre_bind_local_fns`, so recursive and sibling
+  /// references inside the body resolve through the outer scope.
+  pub fn emit_local_fn(
+    &mut self,
+    name: &str,
+    id: ExprId,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let span = span_of(map.expr_range(id));
+    let Expr::Closure {
+      params,
+      body: closure_body,
+      ..
+    } = body.expr(id).clone()
+    else {
+      return;
+    };
+    let js_name = self.lookup(name);
+    let ranges = map
+      .closure_param_ranges
+      .get(id.index())
+      .map_or(&[][..], Vec::as_slice);
+    let needs_evidence = self.expr_needs_evidence(id);
+    let evidence_param =
+      (needs_evidence && self.evidence.is_none()).then(|| self.evidence_name_after(None));
+    self.push_scope();
+    let block_statements: &[HirStatement] = match body.expr(closure_body) {
+      Expr::Block { statements, .. } => statements,
+      _ => &[],
+    };
+    let (formal, skip) = self.bind_and_formal_params(
+      &params,
+      ranges,
+      span,
+      body,
+      block_statements,
+      evidence_param.as_deref(),
+    );
+    let saved_evidence = self.evidence.clone();
+    if let Some(evidence) = &evidence_param {
+      self.evidence = Some(evidence.clone());
+    }
+    let is_gen = self.expr_performs_ctl(id);
+    let tco_ctx = if expr_contains_await(body, closure_body, 0) || is_gen {
+      None
+    } else {
+      let param_js: Vec<String> = params
+        .iter()
+        .map(|param| self.lookup(&param.name))
+        .collect();
+      let candidate = TcoCtx {
+        source_name: Some(name.to_owned()),
+        js_name: js_name.clone(),
+        param_js,
+      };
+      let (plan_statements, plan_tail): (&[HirStatement], Option<ExprId>) =
+        match body.expr(closure_body) {
+          Expr::Block { statements, tail } => (statements, *tail),
+          _ => (&[], Some(closure_body)),
+        };
+      self.plan_tail_call(&candidate, body, &params, plan_statements, plan_tail)
+    };
+    let saved_tco = self.tco.clone();
+    self.tco.clone_from(&tco_ctx);
+    let saved_ensures = std::mem::take(&mut self.ensures);
+    let saved_gen = self.in_gen;
+    self.in_gen = is_gen;
+    let mut inner = Vec::new();
+    if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
+      self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
+    } else if self.is_never_statement_expr(body, closure_body) {
+      self.lower_expr_statement_into(closure_body, body, map, &mut inner);
+    } else {
+      self.emit_value_to(closure_body, ValueTarget::Return, body, map, &mut inner);
+    }
+    self.in_gen = saved_gen;
+    self.evidence = saved_evidence;
+    self.tco = saved_tco;
+    self.ensures = saved_ensures;
+    self.pop_scope();
+    let inner = if tco_ctx.is_some() {
+      vec![self.wrap_tco_loop(span, inner)]
+    } else {
+      inner
+    };
+    let function_body = self.function_body_boxed(span, inner);
+    let binding = oxc_ast::ast::BindingIdentifier::new(span, self.ident(&js_name), &self.builder);
+    let declaration = Declaration::new_function_declaration(
+      span,
+      FunctionType::FunctionDeclaration,
+      Some(binding),
+      is_gen,
+      expr_contains_await(body, closure_body, 0),
+      false,
+      None,
+      None,
+      formal,
+      None,
+      Some(function_body),
+      &self.builder,
+    );
+    sink.push(Statement::from(declaration));
+  }
+
+  /// A closure over `params`/`closure_body`: the shared arrow
+  /// lowering for arrows and handler clauses. `evidence_param`, when
+  /// given, is the trailing `$h` parameter and the evidence in
+  /// scope inside the body; otherwise the enclosing evidence (if
+  /// any) is captured lexically.
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the arrow parts bundled like the other lowering helpers"
+  )]
+  pub fn lower_arrow(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    span: Span,
+    params: &[Param],
+    closure_body: ExprId,
+    ranges: &[TextRange],
+    evidence_param: Option<&str>,
+    is_gen: bool,
+  ) -> Expression<'a> {
+    self.push_scope();
+    let block_statements: &[HirStatement] = match body.expr(closure_body) {
+      Expr::Block { statements, .. } => statements,
+      _ => &[],
+    };
+    let (formal, skip) =
+      self.bind_and_formal_params(params, ranges, span, body, block_statements, evidence_param);
+    let saved_evidence = self.evidence.clone();
+    if let Some(evidence) = evidence_param {
+      self.evidence = Some(evidence.to_owned());
+    }
+    let saved_tco = self.tco.take();
+    let saved_normalize = std::mem::replace(&mut self.normalize_option_return, false);
+    let saved_ensures = std::mem::take(&mut self.ensures);
+    let saved_gen = self.in_gen;
+    self.in_gen = is_gen;
+    let mut inner = Vec::new();
+    let arrow_body = if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
+      self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
+      ArrowFunctionBody::FunctionBody(
+        self.function_body_boxed(span_of(map.expr_range(closure_body)), inner),
+      )
+    } else if self.is_never_statement_expr(body, closure_body) {
+      self.lower_expr_statement_into(closure_body, body, map, &mut inner);
+      ArrowFunctionBody::FunctionBody(
+        self.function_body_boxed(span_of(map.expr_range(closure_body)), inner),
+      )
+    } else if matches!(
+      body.expr(closure_body),
+      Expr::Match { .. } | Expr::Unsafe(_)
+    ) || (matches!(body.expr(closure_body), Expr::If { .. })
+      && self.ternary_parts(body, closure_body).is_none())
+    {
+      self.emit_value_to(closure_body, ValueTarget::Return, body, map, &mut inner);
+      ArrowFunctionBody::FunctionBody(
+        self.function_body_boxed(span_of(map.expr_range(closure_body)), inner),
+      )
+    } else {
+      let value = self.lower_expr(body, map, closure_body, &mut inner);
+      if inner.is_empty() && !is_gen {
+        ArrowFunctionBody::from(value)
+      } else {
+        let return_span = span_of(map.expr_range(closure_body));
+        inner.push(Statement::new_return_statement(
+          return_span,
+          Some(value),
+          &self.builder,
+        ));
+        ArrowFunctionBody::FunctionBody(self.function_body_boxed(return_span, inner))
+      }
+    };
+    self.evidence = saved_evidence;
+    self.in_gen = saved_gen;
+    self.tco = saved_tco;
+    self.normalize_option_return = saved_normalize;
+    self.ensures = saved_ensures;
+    self.pop_scope();
+    if is_gen {
+      let function_body = match arrow_body {
+        ArrowFunctionBody::FunctionBody(function_body) => function_body,
+        _ => self.function_body_boxed(span, Vec::new()),
+      };
+      Expression::new_function_expression(
+        span,
+        FunctionType::FunctionExpression,
+        None,
+        true,
+        expr_contains_await(body, closure_body, 0),
+        false,
+        None,
+        None,
+        formal,
+        None,
+        Some(function_body),
+        &self.builder,
+      )
+    } else {
+      Expression::new_arrow_function_expression(
+        span,
+        expr_contains_await(body, closure_body, 0),
+        None,
+        formal,
+        None,
+        arrow_body,
+        &self.builder,
+      )
+    }
+  }
+
+  /// An arrow closure (ADR-0008): where its row needs evidence and
+  /// an evidence variable is in scope at the definition, it captures
+  /// that variable lexically — so a closure handed to JavaScript
+  /// (`.map`, a callback) keeps the handlers in scope when it was
+  /// created (ADR-0016), and JavaScript's own call arguments never
+  /// land in a `$h` parameter. With no evidence in scope it takes
+  /// the trailing `$h` parameter instead (ADR-0007).
+  pub fn lower_closure(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    id: ExprId,
+    params: &[Param],
+    closure_body: ExprId,
+  ) -> Expression<'a> {
+    let span = span_of(map.expr_range(id));
+    let ranges = map
+      .closure_param_ranges
+      .get(id.index())
+      .map_or(&[][..], Vec::as_slice);
+    let evidence_param = (self.expr_needs_evidence(id) && self.evidence.is_none())
+      .then(|| self.evidence_name_after(None));
+    let is_gen = self.expr_performs_ctl(id);
+    self.lower_arrow(
+      body,
+      map,
+      span,
+      params,
+      closure_body,
+      ranges,
+      evidence_param.as_deref(),
+      is_gen,
+    )
+  }
+
+  /// A handler clause (`op(params) => body`, or the `return` clause)
+  /// as a plain arrow: it always runs with the evidence in scope at
+  /// the `handle` (the outer evidence), captured lexically.
+  pub fn lower_clause_arrow(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    span: Span,
+    params: &[Param],
+    clause_body: ExprId,
+    with_resume: bool,
+  ) -> Expression<'a> {
+    let owned_params;
+    let params = if with_resume && !params.iter().any(|param| param.name == "resume") {
+      owned_params = {
+        let mut owned = params.to_vec();
+        owned.push(Param {
+          name: "resume".to_owned(),
+          mutable: false,
+          ty: None,
+          pattern: None,
+          pattern_text: None,
+        });
+        owned
+      };
+      &owned_params
+    } else {
+      params
+    };
+    self.lower_arrow(body, map, span, params, clause_body, &[], None, false)
+  }
+}

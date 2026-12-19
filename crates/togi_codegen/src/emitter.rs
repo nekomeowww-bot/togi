@@ -1,0 +1,481 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use oxc_allocator::{ArenaVec, GetAllocator};
+use oxc_ast::{
+  ast::{
+    Argument,
+    AssignmentOperator,
+    BinaryOperator,
+    Expression,
+    IdentifierName,
+    LogicalOperator,
+    ObjectPropertyKind,
+    PropertyKey,
+    Statement,
+    UnaryOperator,
+  },
+  builder::AstBuilder,
+};
+use oxc_span::Span;
+use togi_db::{Db, Package};
+use togi_hir::{self, BinaryOp, ExprId, ResolvedExpr, ResolvedPattern, UnaryOp};
+use togi_syntax::TextRange;
+
+use crate::{derive::eq::EqShape, patterns::PathSeg, scope::Scope, tco::TcoCtx};
+
+/// Whether an effect row needs evidence passing (ADR-0007): it
+/// contains a handled (non-native) effect or an effect variable.
+/// Natives (`Async`/`Js`) have no evidence.
+pub fn row_needs_evidence(row: &togi_types::EffectRow) -> bool {
+  row.effects.iter().any(|app| !app.is_native()) || !row.vars.is_empty()
+}
+
+/// Whether any effect in `row` declares a `ctl` operation (ADR-0016):
+/// a function with such a residual row emits as a generator.
+pub fn row_has_ctl_effect(db: &dyn Db, package: Package, row: &togi_types::EffectRow) -> bool {
+  row
+    .effects
+    .iter()
+    .any(|app| togi_types::effect_has_ctl(db, package, &app.decl))
+}
+
+#[allow(
+  clippy::struct_excessive_bools,
+  reason = "independent emission-mode flags (JSX helpers, test mode)"
+)]
+pub struct Emitter<'a> {
+  pub builder: AstBuilder<'a>,
+  pub temp_counter: usize,
+  pub scopes: Vec<Scope>,
+  pub all_user_names: BTreeSet<String>,
+  pub final_module_scope: Scope,
+  /// The package being emitted, for resolving relative `.tg` specifiers.
+  pub package: Package,
+  /// This module's package-relative path (the base for specifiers).
+  pub from_path: String,
+  /// Names referenced as values anywhere in this module (plus the local
+  /// names of local `export { … }` specifiers): an imported binding
+  /// outside this set — or one whose target export is type-only — is
+  /// erased from the emitted import.
+  pub used_names: BTreeSet<String>,
+  /// Resolution classifications for the body currently being emitted,
+  /// keyed by arena index (`ExprId.0` / `PatternId.0`).
+  pub expr_resolved: BTreeMap<u32, ResolvedExpr>,
+  /// Pattern classifications for the current body, by arena index.
+  pub pattern_resolved: BTreeMap<u32, ResolvedPattern>,
+  /// Matches of the current body inference proved exhaustive, by
+  /// arena index.
+  pub exhaustive_matches: BTreeSet<u32>,
+  /// How each `?` of the current body was typed (typed `Option`,
+  /// typed `Result`, or `Dynamic` for an opaque operand).
+  pub propagates: BTreeMap<u32, togi_types::PropagateKind>,
+  /// Intrinsic `Option`/`Result` calls of the current body, by
+  /// call-expression arena index.
+  pub intrinsic_calls: BTreeMap<u32, togi_types::IntrinsicCall>,
+  /// Payload types of `Some(…)` constructions of the current body.
+  pub some_payloads: BTreeMap<u32, togi_types::Type>,
+  /// Concrete types pinned by built-in `decode::<T>(…)` calls of the
+  /// current body, by call-expression arena index.
+  pub decode_calls: BTreeMap<u32, togi_types::Type>,
+  /// Synthetic `decode` helper functions this module needs, in
+  /// first-use order: `(js name, pinned type)`. Each helper's body is
+  /// the codec generator's output for its type, appended like the
+  /// derived functions (ADR-0009).
+  pub decode_helpers: Vec<(String, togi_types::Type)>,
+  /// Pruned expression types of the current body (the receiver
+  /// types intrinsic and built-in member calls dispatch on).
+  pub expr_types: BTreeMap<u32, togi_types::Type>,
+  /// Pruned pattern subject types of the current body (the
+  /// `Option<T>` a `Some` pattern decodes against).
+  pub pattern_types: BTreeMap<u32, togi_types::Type>,
+  /// Method calls inference resolved, by call-expression arena index.
+  pub method_calls: BTreeMap<u32, togi_types::MethodCall>,
+  /// Method values inference resolved, by expression arena index.
+  pub method_values: BTreeMap<u32, togi_types::MethodValue>,
+  /// Cross-module method functions this module references, by
+  /// declaring module path: emitted as imports at the top.
+  pub method_imports: BTreeMap<String, BTreeSet<String>>,
+  /// Nested-`None` decode temporaries declared for the pattern
+  /// subject currently being matched, keyed by subject and path
+  /// (see [`Self::declare_decode_temps`]): each decode level is
+  /// computed once into a temporary instead of being rebuilt
+  /// inline at every test and binding. Saved and restored around
+  /// each subject site, so a nested match gets its own entries.
+  pub decode_temps: BTreeMap<String, String>,
+  /// Guard substitution for the match arm currently being tested:
+  /// pattern binding name → (subject base, access path). While a
+  /// guard lowers, a reference to a substituted name emits its access
+  /// path instead of an identifier, so the guard folds into the arm
+  /// condition (`_t.type === 'Rect' && _t.width > 10`) and the
+  /// bindings are only declared inside the arm body. Saved and
+  /// restored around each guard (a guard may contain a nested match
+  /// with guards of its own).
+  pub guard_paths: BTreeMap<String, (String, Vec<PathSeg>)>,
+  /// Scope depth at which the current guard started lowering: a
+  /// binding shadowing a substituted name inside the guard (a nested
+  /// `let`, match arm, closure parameter, …) suppresses substitution
+  /// for that name.
+  pub guard_depth: usize,
+  /// The evidence variable (`$h`, `$h1`, …) in scope for the code
+  /// being lowered, if any: a function's trailing `$h` parameter, a
+  /// `handle` block's handlers constant, or the variable those
+  /// shadow. `None` at module top level and inside a function whose
+  /// row needs no evidence. Saved and restored around every function
+  /// boundary and `handle` (clause bodies keep the outer evidence).
+  pub evidence: Option<String>,
+  /// Whether the code being lowered runs inside a generator function
+  /// (`function*`): a function whose residual row contains a `ctl`
+  /// effect, the handled expression of a `ctl` `handle`, or a closure
+  /// performing `ctl`. Only then may lowering emit `yield` /
+  /// `yield*`. Saved and restored around every function boundary and
+  /// plain arrow (ADR-0016).
+  pub in_gen: bool,
+  /// Effect declarations (by key) that declare a `ctl` operation and
+  /// appear in the current body's types: a call whose callee row
+  /// contains one is a `yield*` in generator context, and a function
+  /// whose row contains one emits as a generator (ADR-0016).
+  pub ctl_effect_decls: BTreeSet<togi_types::DeclKey>,
+  /// The callee being lowered at a call site: a function name there
+  /// receives the evidence as a trailing argument, so it is not
+  /// wrapped like a function value (see `evidence_bound_value`).
+  pub callee: Option<ExprId>,
+  /// Resolved operation-clause effects per `handle` of the current
+  /// body (see `BodyTypes::handle_effects`), by arena index.
+  pub handle_effects: BTreeMap<u32, Vec<(String, String)>>,
+  /// The `ctl` operation clauses per `handle` of the current body
+  /// (see `BodyTypes::ctl_handle_effects`), by arena index: a handle
+  /// listed here lowers with a generator trampoline (ADR-0016).
+  pub ctl_handle_effects: BTreeMap<u32, Vec<(String, String)>>,
+  /// Declared parameter counts of the effect operations the current
+  /// body names, by expression arena index: an operation used as a
+  /// value with no evidence in scope becomes a forwarding arrow
+  /// over exactly these parameters plus `$h`.
+  pub operation_arities: BTreeMap<u32, usize>,
+  /// Local names for the automatic JSX runtime helpers (`_jsx`,
+  /// `_jsxs`, `_Fragment` from `react/jsx-runtime`, ADR-0018), picked
+  /// to avoid every user-written name; the used flags record which
+  /// helpers this module actually emitted so the import names only
+  /// those.
+  pub jsx_helper: String,
+  pub jsxs_helper: String,
+  pub fragment_helper: String,
+  pub jsx_used: bool,
+  pub jsxs_used: bool,
+  pub fragment_used: bool,
+  /// Whether returns of the function currently being lowered are
+  /// normalised with `?? undefined` (ADR-0015): an exported
+  /// function whose return type is a top-level `Option<T>`, so a
+  /// `null` arriving from JavaScript never escapes past the
+  /// `.d.ts`'s `T | undefined` promise. Cleared inside closures.
+  pub normalize_option_return: bool,
+  /// The `#[ensures(...)]` clauses of the function currently being
+  /// lowered (ADR-0029), checked at every return; empty outside a
+  /// contracted function and inside nested closures/local `fn`s.
+  pub ensures: Vec<togi_hir::ContractClause>,
+  /// The return-refinement guards (ADR-0029) of the function currently
+  /// being lowered, checked at every return like `ensures`; empty
+  /// outside a function with a refined return type.
+  pub refinement_returns: Vec<togi_hir::RefinementGuard>,
+  /// The JSX runtime import source (`compilerOptions.jsxImportSource`
+  /// of the nearest `tsconfig.json`, ADR-0018), e.g. `preact`.
+  pub jsx_import_source: String,
+  /// The name used in contract-violation messages for the function
+  /// currently being lowered (ADR-0029).
+  pub contract_fn_name: String,
+  /// The self-tail-call plan of the function currently being lowered
+  /// (see the module docs), if it qualifies for the `_tco` loop:
+  /// tail-position self-calls then assign arguments to these
+  /// parameters and `continue` instead of returning a fresh call.
+  /// Cleared across every nested closure, local `fn` and `handle`
+  /// boundary.
+  pub tco: Option<TcoCtx>,
+  /// Test-mode emission (`togi test`, ADR-0032): `#[test]` functions
+  /// emit as exported `$test_<name>`.
+  pub test_mode: bool,
+  /// `#[derive(Eq)]` shapes of the nominal types appearing in the
+  /// current body (ADR-0009), keyed by `(module, name)`: structural
+  /// equality reads its fields from here.
+  pub eq_shapes: BTreeMap<(String, String), EqShape>,
+}
+
+pub const fn binary_operator(op: BinaryOp) -> BinaryOperator {
+  match op {
+    BinaryOp::Subtract => BinaryOperator::Subtraction,
+    BinaryOp::Multiply => BinaryOperator::Multiplication,
+    BinaryOp::Power => BinaryOperator::Exponential,
+    BinaryOp::Divide => BinaryOperator::Division,
+    BinaryOp::Remainder => BinaryOperator::Remainder,
+    BinaryOp::LessThan => BinaryOperator::LessThan,
+    BinaryOp::GreaterThan => BinaryOperator::GreaterThan,
+    BinaryOp::LessOrEqual => BinaryOperator::LessEqualThan,
+    BinaryOp::GreaterOrEqual => BinaryOperator::GreaterEqualThan,
+    BinaryOp::Equal => BinaryOperator::StrictEquality,
+    BinaryOp::NotEqual => BinaryOperator::StrictInequality,
+    BinaryOp::Add | BinaryOp::And | BinaryOp::Or => BinaryOperator::Addition,
+  }
+}
+
+/// `=` or the compound form of an arithmetic operator (`+=`, …). JavaScript's
+/// compound assignment evaluates the target once, as togi's does.
+pub const fn assignment_operator(operator: Option<BinaryOp>) -> AssignmentOperator {
+  match operator {
+    Some(BinaryOp::Add) => AssignmentOperator::Addition,
+    Some(BinaryOp::Subtract) => AssignmentOperator::Subtraction,
+    Some(BinaryOp::Multiply) => AssignmentOperator::Multiplication,
+    Some(BinaryOp::Divide) => AssignmentOperator::Division,
+    Some(BinaryOp::Remainder) => AssignmentOperator::Remainder,
+    _ => AssignmentOperator::Assign,
+  }
+}
+
+pub const fn unary_operator(op: UnaryOp) -> UnaryOperator {
+  match op {
+    UnaryOp::Negate => UnaryOperator::UnaryNegation,
+    UnaryOp::Plus => UnaryOperator::UnaryPlus,
+    UnaryOp::Not => UnaryOperator::LogicalNot,
+  }
+}
+
+/// The value of a JavaScript number literal (decimal, exponent, `0x`, `0o`,
+/// `0b`, `_` separators). Prefixed literals accumulate in `f64`, rounding as
+/// JavaScript does for values beyond 2^53.
+pub fn number_value(raw: &str) -> f64 {
+  let cleaned: String = raw.chars().filter(|c| *c != '_').collect();
+  for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+    let digits = cleaned
+      .strip_prefix(prefix)
+      .or_else(|| cleaned.strip_prefix(&prefix.to_uppercase()));
+    if let Some(digits) = digits {
+      return digits
+        .chars()
+        .filter_map(|c| c.to_digit(radix))
+        .fold(0.0, |acc, digit| {
+          acc.mul_add(f64::from(radix), f64::from(digit))
+        });
+    }
+  }
+  cleaned.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+pub fn is_valid_ident(name: &str) -> bool {
+  let mut chars = name.chars();
+  match chars.next() {
+    Some(first) if first.is_alphabetic() || first == '_' || first == '$' => {},
+    _ => return false,
+  }
+  chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+}
+
+pub fn span_of(range: TextRange) -> Span {
+  Span::new(u32::from(range.start()), u32::from(range.end()))
+}
+
+impl<'a> Emitter<'a> {
+  pub fn alloc(&self, text: &str) -> &'a str {
+    self.builder.allocator().alloc_str(text)
+  }
+
+  pub fn ident(&self, name: &str) -> oxc_str::Ident<'a> {
+    oxc_str::Ident::from_str_in(name, &self.builder)
+  }
+
+  pub fn ident_expr(&self, span: Span, js_name: &str) -> Expression<'a> {
+    Expression::new_identifier(span, self.ident(js_name), &self.builder)
+  }
+
+  /// A fresh temporary (`_t0`, `_t1`, …) that no user name collides with.
+  pub fn fresh_temp(&mut self) -> String {
+    loop {
+      let candidate = format!("_t{}", self.temp_counter);
+      self.temp_counter += 1;
+      if !self.all_user_names.contains(&candidate) {
+        return candidate;
+      }
+    }
+  }
+
+  /// Pushes the scope owning a new JavaScript block (the caller wraps
+  /// the emitted statements in braces, or a function body starts).
+  pub fn push_scope(&mut self) {
+    self.scopes.push(Scope {
+      js_block: true,
+      ..Scope::default()
+    });
+  }
+
+  /// Pushes a logical togi block scope whose declarations are flattened
+  /// into the enclosing JavaScript block (no new braces): bindings are
+  /// scoped for name lookup, but their JavaScript names stay reserved
+  /// in the enclosing block (see `bind_here`).
+  pub fn push_inline_scope(&mut self) {
+    self.scopes.push(Scope::default());
+  }
+
+  pub fn pop_scope(&mut self) {
+    self.scopes.pop();
+  }
+
+  /// Binds `name` in the innermost scope; returns its JavaScript name.
+  pub fn bind_here(&mut self, name: &str) -> String {
+    self.bind_here_inner(name, false)
+  }
+
+  /// Binds a plain `let` (whose initializer was already lowered
+  /// against the enclosing scopes). When an enclosing scope binds
+  /// `name` to the same JavaScript name, this binding must rename
+  /// even across a JavaScript block boundary: a nested block's
+  /// `const name = …name…` would otherwise shadow the outer binding
+  /// for the whole block and read it in its temporal dead zone
+  /// (`fn bump(x) { let y = if c { let x = x + 1; … } … }`).
+  /// Parameters and pattern extractions need no such rename: they
+  /// have no initializer referencing the outer binding.
+  pub fn bind_let_here(&mut self, name: &str) -> String {
+    let shadowed = self
+      .scopes
+      .iter()
+      .rev()
+      .skip(1)
+      .any(|scope| scope.map.get(name).is_some_and(|js| js == name));
+    self.bind_here_inner(name, shadowed)
+  }
+
+  /// The name must be free in the whole enclosing JavaScript block —
+  /// flattened inline blocks declare into it too, so every scope out
+  /// to (and including) the owning `js_block` scope counts, and the
+  /// chosen name is recorded there so it stays reserved after inline
+  /// scopes pop. Without this a `let` shadowing a match-pattern
+  /// binding inside its arm block (or a parameter inside a flattened
+  /// block expression) redeclared the same JavaScript name.
+  pub fn bind_here_inner(&mut self, name: &str, shadowed_outer: bool) -> String {
+    if self.scopes.is_empty() {
+      return name.to_owned();
+    }
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    for scope in self.scopes.iter().rev() {
+      taken.extend(scope.js_names.iter().cloned());
+      if scope.js_block {
+        break;
+      }
+    }
+    let js = if taken.contains(name) || shadowed_outer {
+      let mut suffix = 1_u32;
+      loop {
+        let candidate = format!("{name}${suffix}");
+        if !taken.contains(&candidate) && !self.all_user_names.contains(&candidate) {
+          break candidate;
+        }
+        suffix += 1;
+      }
+    } else {
+      name.to_owned()
+    };
+    let block_index = self
+      .scopes
+      .iter()
+      .rposition(|scope| scope.js_block)
+      .unwrap_or(0);
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.js_names.insert(js.clone());
+      scope.map.insert(name.to_owned(), js.clone());
+    }
+    if let Some(scope) = self.scopes.get_mut(block_index) {
+      scope.js_names.insert(js.clone());
+    }
+    js
+  }
+
+  pub fn lookup(&self, name: &str) -> String {
+    self
+      .scopes
+      .iter()
+      .rev()
+      .find_map(|scope| scope.map.get(name).cloned())
+      .unwrap_or_else(|| name.to_owned())
+  }
+
+  /// An object literal from key/value pairs (variant tags, struct
+  /// fields, `Ok`/`Err` results), each key a static identifier when it
+  /// is a valid one and a string literal otherwise.
+  pub fn make_object(
+    &self,
+    span: Span,
+    properties: Vec<(String, Expression<'a>)>,
+  ) -> Expression<'a> {
+    let mut lowered = ArenaVec::new_in(&self.builder);
+    for (key, value) in properties {
+      let property_key = if is_valid_ident(&key) {
+        PropertyKey::new_static_identifier(span, self.ident(&key), &self.builder)
+      } else {
+        PropertyKey::new_static_string_literal(span, self.alloc(&key), None, &self.builder)
+      };
+      let property =
+        oxc_ast::ast::ObjectProperty::boxed(span, property_key, value, false, &self.builder);
+      lowered.push(ObjectPropertyKind::ObjectProperty(property));
+    }
+    Expression::new_object_expression(span, lowered, &self.builder)
+  }
+
+  pub fn undefined_expr(&self, span: Span) -> Expression<'a> {
+    self.ident_expr(span, "undefined")
+  }
+
+  /// A `return` statement for the function currently being lowered,
+  /// applying the ADR-0015 `?? undefined` normalisation when that
+  /// function is exported and returns a top-level `Option<T>`.
+  pub fn make_return_statement(
+    &self,
+    span: Span,
+    argument: Option<Expression<'a>>,
+  ) -> Statement<'a> {
+    let argument = argument.map(|value| self.normalized_return_expr(span, value));
+    Statement::new_return_statement(span, argument, &self.builder)
+  }
+
+  /// `value ?? undefined` when the ADR-0015 normalisation applies to
+  /// the function currently being lowered, else `value` unchanged.
+  pub fn normalized_return_expr(&self, span: Span, value: Expression<'a>) -> Expression<'a> {
+    if self.normalize_option_return {
+      Expression::new_logical_expression(
+        span,
+        value,
+        LogicalOperator::Coalesce,
+        self.undefined_expr(span),
+        &self.builder,
+      )
+    } else {
+      value
+    }
+  }
+
+  /// `base.name` as a static member expression.
+  pub fn member_expr(&self, span: Span, base: Expression<'a>, name: &str) -> Expression<'a> {
+    let property = IdentifierName::new(span, self.ident(name), &self.builder);
+    Expression::new_static_member_expression(span, base, property, false, &self.builder)
+  }
+
+  /// A call expression from already-lowered parts.
+  pub fn call_expr(
+    &self,
+    span: Span,
+    callee: Expression<'a>,
+    args: Vec<Expression<'a>>,
+  ) -> Expression<'a> {
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    for arg in args {
+      arguments.push(Argument::from(arg));
+    }
+    Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
+  }
+
+  /// `Symbol.for('togi.none:<n>')` (ADR-0015's nested-`None` marker).
+  pub fn none_symbol_expr(&self, span: Span, level: usize) -> Expression<'a> {
+    let key = format!("togi.none:{level}");
+    let callee = self.member_expr(span, self.ident_expr(span, "Symbol"), "for");
+    self.call_expr(span, callee, vec![Expression::new_string_literal(
+      span,
+      self.alloc(&key),
+      None,
+      &self.builder,
+    )])
+  }
+}

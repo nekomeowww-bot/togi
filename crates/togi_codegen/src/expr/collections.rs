@@ -1,0 +1,416 @@
+use oxc_allocator::ArenaVec;
+use oxc_ast::ast::{
+  ArrayExpressionElement,
+  ArrowFunctionBody,
+  Expression,
+  ObjectPropertyKind,
+  PropertyKey,
+  SpreadElement,
+  Statement,
+  TemplateElement,
+  TemplateElementValue,
+};
+use oxc_span::Span;
+use togi_hir::{
+  self,
+  Body,
+  BodySourceMap,
+  CallArg,
+  ConstructorKind,
+  ConstructorTarget,
+  Expr,
+  ExprId,
+  RecordField,
+};
+
+use crate::{
+  emitter::{Emitter, is_valid_ident, span_of},
+  expr::value::{IfParts, ValueTarget},
+};
+
+/// The parts of a constructor call lowering, bundled for the helpers.
+#[derive(Clone, Copy)]
+pub struct ConstructParts<'a> {
+  pub target: &'a ConstructorTarget,
+  pub args: &'a [CallArg],
+  pub span: Span,
+  pub call_id: Option<ExprId>,
+}
+
+impl<'a> Emitter<'a> {
+  pub fn lower_array_like(
+    &mut self,
+    elements: &[ExprId],
+    empty_is_undefined: bool,
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    if elements.is_empty() && empty_is_undefined {
+      return self.ident_expr(span, "undefined");
+    }
+    let mut lowered = ArenaVec::new_in(&self.builder);
+    for element in elements {
+      let element_span = span_of(map.expr_range(*element));
+      if let Some(Expr::Spread(inner)) = body.exprs.get(element.index()) {
+        let inner = *inner;
+        let value = self.lower_expr(body, map, inner, sink);
+        lowered.push(ArrayExpressionElement::new_spread_element(
+          element_span,
+          value,
+          &self.builder,
+        ));
+      } else {
+        let value = self.lower_expr(body, map, *element, sink);
+        lowered.push(value.into());
+      }
+    }
+    Expression::new_array_expression(span, lowered, &self.builder)
+  }
+
+  pub fn lower_record_expr(
+    &mut self,
+    fields: &[togi_hir::RecordField],
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let mut properties = ArenaVec::new_in(&self.builder);
+    for field in fields {
+      if let RecordField::Spread(value_id) = field {
+        let field_span = span_of(map.expr_range(*value_id));
+        let value = self.lower_expr(body, map, *value_id, sink);
+        properties.push(ObjectPropertyKind::SpreadProperty(SpreadElement::boxed(
+          field_span,
+          value,
+          &self.builder,
+        )));
+        continue;
+      }
+      let RecordField::Field {
+        key,
+        value: value_id,
+      } = field
+      else {
+        continue;
+      };
+      let field_span = span_of(map.expr_range(*value_id));
+      let value = self.lower_expr(body, map, *value_id, sink);
+      let shorthand = matches!(body.exprs.get(value_id.index()), Some(Expr::Name(name)) if *name == *key && self.lookup(name) == *key && self.ctor_of_expr(*value_id).is_none() && self.guard_path_expr(field_span, name).is_none());
+      let key = if is_valid_ident(key) {
+        PropertyKey::new_static_identifier(field_span, self.ident(key), &self.builder)
+      } else {
+        PropertyKey::new_static_string_literal(field_span, self.alloc(key), None, &self.builder)
+      };
+      let property =
+        oxc_ast::ast::ObjectProperty::boxed(field_span, key, value, shorthand, &self.builder);
+      properties.push(ObjectPropertyKind::ObjectProperty(property));
+    }
+    Expression::new_object_expression(span, properties, &self.builder)
+  }
+
+  /// Builds the runtime value of a constructor call from resolved
+  /// per-field slots (declaration order) plus any extra named arguments.
+  pub fn build_construct(
+    &self,
+    span: Span,
+    target: &ConstructorTarget,
+    slots: Vec<Option<Expression<'a>>>,
+    extras: Vec<(String, Expression<'a>)>,
+  ) -> Expression<'a> {
+    let first_slot = |slots: Vec<Option<Expression<'a>>>| {
+      slots
+        .into_iter()
+        .next()
+        .flatten()
+        .unwrap_or_else(|| self.undefined_expr(span))
+    };
+    match target.kind {
+      ConstructorKind::Struct => {
+        let is_newtype = target.fields.len() == 1 && target.fields[0].is_none();
+        if is_newtype {
+          return first_slot(slots);
+        }
+        let mut properties = Vec::new();
+        for (index, value) in slots.into_iter().enumerate() {
+          if let Some(value) = value {
+            properties.push((Self::field_key(target, index), value));
+          }
+        }
+        properties.extend(extras);
+        self.make_object(span, properties)
+      },
+      ConstructorKind::Variant => {
+        if target.fields.is_empty() {
+          return Expression::new_string_literal(
+            span,
+            self.alloc(&target.name),
+            None,
+            &self.builder,
+          );
+        }
+        let mut properties = vec![(
+          target.tag.clone(),
+          Expression::new_string_literal(span, self.alloc(&target.name), None, &self.builder),
+        )];
+        for (index, value) in slots.into_iter().enumerate() {
+          if let Some(value) = value {
+            properties.push((Self::field_key(target, index), value));
+          }
+        }
+        properties.extend(extras);
+        self.make_object(span, properties)
+      },
+      ConstructorKind::Some => first_slot(slots),
+      ConstructorKind::None => self.undefined_expr(span),
+      ConstructorKind::Ok => self.make_object(span, vec![
+        (
+          "ok".to_owned(),
+          Expression::new_boolean_literal(span, true, &self.builder),
+        ),
+        ("value".to_owned(), first_slot(slots)),
+      ]),
+      ConstructorKind::Err => self.make_object(span, vec![
+        (
+          "ok".to_owned(),
+          Expression::new_boolean_literal(span, false, &self.builder),
+        ),
+        ("error".to_owned(), first_slot(slots)),
+      ]),
+    }
+  }
+
+  /// Resolves constructor arguments to per-field slots: positionals fill
+  /// declaration slots in order, named arguments fill their field (or
+  /// become extra properties when the field is not declared).
+  pub fn resolve_slots(
+    target: &ConstructorTarget,
+    args: Vec<(Option<String>, Expression<'a>)>,
+  ) -> (Vec<Option<Expression<'a>>>, Vec<(String, Expression<'a>)>) {
+    let mut slots: Vec<Option<Expression<'a>>> = (0 .. target.fields.len()).map(|_| None).collect();
+    let mut extras = Vec::new();
+    let mut positional = 0_usize;
+    for (key, value) in args {
+      match key {
+        None => {
+          if positional < slots.len() {
+            slots[positional] = Some(value);
+          } else {
+            extras.push((positional.to_string(), value));
+          }
+          positional += 1;
+        },
+        Some(key) => {
+          if let Some(index) = target
+            .fields
+            .iter()
+            .position(|field| field.as_deref() == Some(key.as_str()))
+          {
+            slots[index] = Some(value);
+          } else {
+            extras.push((key, value));
+          }
+        },
+      }
+    }
+    (slots, extras)
+  }
+
+  /// A constructor used as a value: an inline arrow whose parameters
+  /// are the declared fields (ADR-0021). No helper is emitted; the
+  /// arrow body is the same construction a call would build.
+  pub fn lower_constructor_value(
+    &self,
+    span: Span,
+    target: &ConstructorTarget,
+    payload_ty: Option<&togi_types::Type>,
+  ) -> Expression<'a> {
+    let mut params: Vec<String> = Vec::new();
+    for (index, field) in target.fields.iter().enumerate() {
+      let mut name = field
+        .clone()
+        .filter(|name| is_valid_ident(name))
+        .unwrap_or_else(|| format!("_p{index}"));
+      while params.contains(&name) {
+        name.push('_');
+      }
+      params.push(name);
+    }
+    let slots: Vec<Option<Expression<'a>>> = params
+      .iter()
+      .map(|name| Some(self.ident_expr(span, name)))
+      .collect();
+    let body = match payload_ty {
+      Some(payload_ty) if target.kind == ConstructorKind::Some =>
+        self.encode_some_expr(span, payload_ty, || self.ident_expr(span, &params[0])),
+      _ => self.build_construct(span, target, slots, Vec::new()),
+    };
+    let formal = self.formal_params(&params, &[], span);
+    Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      formal,
+      None,
+      ArrowFunctionBody::from(body),
+      &self.builder,
+    )
+  }
+
+  pub fn lower_template_expr(
+    &mut self,
+    quasis: &[String],
+    exprs: &[ExprId],
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let mut lowered_exprs = ArenaVec::new_in(&self.builder);
+    for expr in exprs {
+      let value = self.lower_expr(body, map, *expr, sink);
+      lowered_exprs.push(value);
+    }
+    let mut lowered_quasis = ArenaVec::new_in(&self.builder);
+    let count = quasis.len();
+    for (index, quasi) in quasis.iter().enumerate() {
+      let element = TemplateElement::new(
+        span,
+        TemplateElementValue {
+          raw: self.alloc(quasi).into(),
+          cooked: Some(self.alloc(quasi).into()),
+        },
+        index + 1 == count,
+        &self.builder,
+      );
+      lowered_quasis.push(element);
+    }
+    Expression::new_template_literal(span, lowered_quasis, lowered_exprs, &self.builder)
+  }
+
+  pub fn lower_if_expr(
+    &mut self,
+    id: ExprId,
+    parts: IfParts,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let span = parts.span;
+    self.lower_ternary(id, body, map, sink).unwrap_or_else(|| {
+      let temp = self.fresh_temp();
+      sink.push(self.declare_temp(span, &temp));
+      self.lower_if_to_target(parts, &ValueTarget::assign(&temp), body, map, sink);
+      self.ident_expr(span, &temp)
+    })
+  }
+
+  /// One `key: value` property of a struct-update object.
+  pub fn field_property(
+    &self,
+    span: Span,
+    key: &str,
+    value: Expression<'a>,
+  ) -> ObjectPropertyKind<'a> {
+    let property_key = if is_valid_ident(key) {
+      PropertyKey::new_static_identifier(span, self.ident(key), &self.builder)
+    } else {
+      PropertyKey::new_static_string_literal(span, self.alloc(key), None, &self.builder)
+    };
+    ObjectPropertyKind::ObjectProperty(oxc_ast::ast::ObjectProperty::boxed(
+      span,
+      property_key,
+      value,
+      false,
+      &self.builder,
+    ))
+  }
+
+  pub fn lower_construct(
+    &mut self,
+    parts: ConstructParts<'_>,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let ConstructParts {
+      target,
+      args,
+      span,
+      call_id,
+    } = parts;
+    let multi_named = target.fields.len() > 1 && target.fields.iter().all(Option::is_some);
+    let pun_field = |value: ExprId| -> Option<String> {
+      if !multi_named {
+        return None;
+      }
+      match body.exprs.get(value.index()) {
+        Some(Expr::Name(name))
+          if target
+            .fields
+            .iter()
+            .any(|field| field.as_deref() == Some(name.as_str())) =>
+          Some(name.clone()),
+        _ => None,
+      }
+    };
+    if target.kind == ConstructorKind::Struct
+      && target.fields.len() > 1
+      && args.iter().any(|arg| matches!(arg, CallArg::Spread(_)))
+    {
+      let mut properties = ArenaVec::new_in(&self.builder);
+      for arg in args {
+        match arg {
+          CallArg::Spread(value) => {
+            let value_span = span_of(map.expr_range(*value));
+            let spread_value = self.lower_expr(body, map, *value, sink);
+            properties.push(ObjectPropertyKind::SpreadProperty(SpreadElement::boxed(
+              value_span,
+              spread_value,
+              &self.builder,
+            )));
+          },
+          CallArg::Named { key, value } => {
+            let value_span = span_of(map.expr_range(*value));
+            let lowered_value = self.lower_expr(body, map, *value, sink);
+            properties.push(self.field_property(value_span, key, lowered_value));
+          },
+          CallArg::Positional(value) => {
+            let value_span = span_of(map.expr_range(*value));
+            let lowered_value = self.lower_expr(body, map, *value, sink);
+            if let Some(field) = pun_field(*value) {
+              properties.push(self.field_property(value_span, &field, lowered_value));
+            }
+          },
+        }
+      }
+      return Expression::new_object_expression(span, properties, &self.builder);
+    }
+    let mut lowered = Vec::new();
+    for arg in args {
+      match arg {
+        CallArg::Positional(value) | CallArg::Spread(value) => {
+          let field = pun_field(*value);
+          let value = self.lower_expr(body, map, *value, sink);
+          lowered.push((field, value));
+        },
+        CallArg::Named { key, value } => {
+          let value = self.lower_expr(body, map, *value, sink);
+          lowered.push((Some(key.clone()), value));
+        },
+      }
+    }
+    let (mut slots, extras) = Self::resolve_slots(target, lowered);
+    if target.kind == ConstructorKind::Some
+      && let Some(payload_ty) = call_id.and_then(|id| self.some_payloads.get(&id.0).cloned())
+      && let Some(slot) = slots.first_mut()
+      && slot.is_some()
+    {
+      let value = slot.take().expect("checked above");
+      *slot = Some(self.encode_some_value(span, &payload_ty, value, sink));
+    }
+    self.build_construct(span, target, slots, extras)
+  }
+}

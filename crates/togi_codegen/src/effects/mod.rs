@@ -1,0 +1,292 @@
+use oxc_allocator::ArenaVec;
+use oxc_ast::ast::{Argument, ArrayExpressionElement, ArrowFunctionBody, Expression, Statement};
+use oxc_span::Span;
+use togi_hir::{self, Body, BodySourceMap, CallArg, ExprId, ResolvedExpr};
+pub mod ctl;
+pub mod handle;
+
+use crate::emitter::{Emitter, row_needs_evidence};
+
+impl<'a> Emitter<'a> {
+  /// The next evidence variable name after `base` (`$h` for none,
+  /// `$h1` after `$h`, and so on), skipping every name the user wrote
+  /// and every name already declared in an enclosing scope.
+  pub fn evidence_name_after(&self, base: Option<&str>) -> String {
+    let mut suffix = base.map_or(0_u32, |current| {
+      current
+        .strip_prefix("$h")
+        .and_then(|digits| digits.parse::<u32>().ok())
+        .map_or(1, |n| n + 1)
+    });
+    loop {
+      let candidate = if suffix == 0 {
+        "$h".to_owned()
+      } else {
+        format!("$h{suffix}")
+      };
+      let taken = self.all_user_names.contains(&candidate)
+        || self
+          .scopes
+          .iter()
+          .any(|scope| scope.js_names.contains(&candidate));
+      if !taken && Some(candidate.as_str()) != base {
+        return candidate;
+      }
+      suffix += 1;
+    }
+  }
+
+  /// Whether `id`'s (pruned) type is a function whose row contains
+  /// a handled effect or an effect variable.
+  pub fn expr_needs_evidence(&self, id: ExprId) -> bool {
+    self
+      .expr_types
+      .get(&id.0)
+      .and_then(togi_types::Type::effect_row)
+      .is_some_and(|row| row_needs_evidence(&row))
+  }
+
+  /// Whether the function `id` names needs the evidence argument at
+  /// a call: its (pruned) type's row contains a handled effect or an
+  /// effect variable. Operation callees are excluded — performing
+  /// one is the `$h.Effect.op(…)` member call itself, which takes no
+  /// trailing argument.
+  pub fn callee_needs_evidence(&self, id: ExprId) -> bool {
+    !matches!(
+      self.expr_resolved.get(&id.0),
+      Some(ResolvedExpr::Operation(_))
+    ) && self.expr_needs_evidence(id)
+  }
+
+  /// Whether `row` contains an effect this body knows declares a
+  /// `ctl` operation (ADR-0016).
+  pub fn row_has_ctl(&self, row: &togi_types::EffectRow) -> bool {
+    row
+      .effects
+      .iter()
+      .any(|app| self.ctl_effect_decls.contains(&app.decl))
+  }
+
+  /// Whether the function `id` names is a generator function: its
+  /// type's row contains a `ctl` effect, so calling it in generator
+  /// context is a `yield*` delegation (ADR-0016). Operation callees
+  /// are excluded — performing one yields a tagged request directly.
+  pub fn callee_is_gen(&self, id: ExprId) -> bool {
+    !matches!(
+      self.expr_resolved.get(&id.0),
+      Some(ResolvedExpr::Operation(_))
+    ) && self
+      .expr_types
+      .get(&id.0)
+      .and_then(togi_types::Type::effect_row)
+      .is_some_and(|row| self.row_has_ctl(&row))
+  }
+
+  /// Whether `id`'s type is a function whose row contains a `ctl`
+  /// effect (a closure performing `ctl` emits as a generator function
+  /// expression, ADR-0016).
+  pub fn expr_performs_ctl(&self, id: ExprId) -> bool {
+    self
+      .expr_types
+      .get(&id.0)
+      .and_then(togi_types::Type::effect_row)
+      .is_some_and(|row| self.row_has_ctl(&row))
+  }
+
+  /// The current evidence variable as an expression, or `undefined`
+  /// where none is in scope (a checked program performs no effect
+  /// there, so a callee that ignores the argument stays correct).
+  pub fn evidence_argument(&self, span: Span) -> Expression<'a> {
+    self.evidence.as_ref().map_or_else(
+      || self.undefined_expr(span),
+      |name| self.ident_expr(span, name),
+    )
+  }
+
+  /// Appends the evidence argument to a lowered argument list when
+  /// the callee needs it.
+  pub fn append_evidence_argument(
+    &self,
+    span: Span,
+    arguments: &mut ArenaVec<'a, Argument<'a>>,
+    needs: bool,
+  ) {
+    if needs {
+      let argument = self.evidence_argument(span);
+      arguments.push(Argument::from(argument));
+    }
+  }
+
+  /// `$evidence.Effect.operation` as a member expression.
+  pub fn operation_member_expr(
+    &self,
+    span: Span,
+    target: &togi_hir::OperationTarget,
+    evidence: &str,
+  ) -> Expression<'a> {
+    let effect = self.member_expr(span, self.ident_expr(span, evidence), &target.effect);
+    self.member_expr(span, effect, &target.operation)
+  }
+
+  /// `yield <argument>` (or `yield*` when `delegate`): a generator
+  /// suspension (ADR-0016).
+  pub fn yield_expr(&self, span: Span, delegate: bool, argument: Expression<'a>) -> Expression<'a> {
+    Expression::new_yield_expression(span, delegate, Some(argument), &self.builder)
+  }
+
+  /// A call to a generator callee in generator context delegates to
+  /// it (`yield* callee(…)`, ADR-0016); anywhere else the plain call
+  /// stands.
+  pub fn delegate_if_gen(
+    &self,
+    span: Span,
+    callee: ExprId,
+    call: Expression<'a>,
+  ) -> Expression<'a> {
+    if self.in_gen && self.callee_is_gen(callee) {
+      self.yield_expr(span, true, call)
+    } else {
+      call
+    }
+  }
+
+  /// A `ctl` operation call in generator context: `yield { effect:
+  /// 'Ask', op: 'ask', args: […] }`, the tagged request the enclosing
+  /// `handle` trampoline drives (ADR-0016). Arguments lower exactly
+  /// as a call's, into the request array.
+  pub fn ctl_request_expr(
+    &mut self,
+    span: Span,
+    target: &togi_hir::OperationTarget,
+    args: &[CallArg],
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let mut elements = ArenaVec::new_in(&self.builder);
+    for arg in args {
+      match arg {
+        CallArg::Positional(value) | CallArg::Named { value, .. } => {
+          let lowered = self.lower_expr(body, map, *value, sink);
+          elements.push(ArrayExpressionElement::from(lowered));
+        },
+        CallArg::Spread(value) => {
+          let lowered = self.lower_expr(body, map, *value, sink);
+          elements.push(ArrayExpressionElement::new_spread_element(
+            span,
+            lowered,
+            &self.builder,
+          ));
+        },
+      }
+    }
+    let request_args = Expression::new_array_expression(span, elements, &self.builder);
+    let mut properties = ArenaVec::new_in(&self.builder);
+    properties.push(self.field_property(
+      span,
+      "effect",
+      Expression::new_string_literal(span, self.alloc(&target.effect), None, &self.builder),
+    ));
+    properties.push(self.field_property(
+      span,
+      "op",
+      Expression::new_string_literal(span, self.alloc(&target.operation), None, &self.builder),
+    ));
+    properties.push(self.field_property(span, "args", request_args));
+    let request = Expression::new_object_expression(span, properties, &self.builder);
+    self.yield_expr(span, false, request)
+  }
+
+  /// An effect operation as a value: the handler function itself
+  /// (`$h.Log.log`) where evidence is in scope; with none in scope,
+  /// a forwarding arrow over the operation's parameters plus a
+  /// trailing `$h` parameter, so a later effectful call can supply
+  /// the evidence.
+  pub fn operation_expr(
+    &mut self,
+    span: Span,
+    id: ExprId,
+    target: &togi_hir::OperationTarget,
+  ) -> Expression<'a> {
+    if let Some(evidence) = self.evidence.clone() {
+      return self.operation_member_expr(span, target, &evidence);
+    }
+    let Some(&arity) = self.operation_arities.get(&id.0) else {
+      return self.operation_member_expr(span, target, "$h");
+    };
+    let mut names: Vec<String> = (0 .. arity).map(|_| self.fresh_temp()).collect();
+    let evidence = self.evidence_name_after(None);
+    names.push(evidence.clone());
+    let formal = self.formal_params(&names, &[], span);
+    let arguments: Vec<Expression<'a>> = names[.. arity]
+      .iter()
+      .map(|name| self.ident_expr(span, name))
+      .collect();
+    let callee = self.operation_member_expr(span, target, &evidence);
+    let call = self.call_expr(span, callee, arguments);
+    Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      formal,
+      None,
+      ArrowFunctionBody::from(call),
+      &self.builder,
+    )
+  }
+
+  /// A function used as a value (not called here) whose row needs
+  /// evidence, where evidence is in scope: a forwarding arrow over its
+  /// declared parameters that appends the evidence,
+  /// `(a, b) => f(a, b, $h)`, so a function handed to JavaScript keeps
+  /// its handlers (ADR-0016) and `[].map(f)`'s extra index argument
+  /// never lands in the evidence slot. Otherwise the value unchanged.
+  pub fn evidence_bound_value(
+    &mut self,
+    span: Span,
+    id: ExprId,
+    value: Expression<'a>,
+  ) -> Expression<'a> {
+    if self.callee == Some(id) || self.evidence.is_none() || !self.expr_needs_evidence(id) {
+      return value;
+    }
+    self.evidence_forwarding_arrow(span, id, value)
+  }
+
+  /// `(a, …) => value(a, …, $evidence)` for the function type of
+  /// `id`: the forwarding arrow [`Self::evidence_bound_value`]
+  /// builds, shared with JSX component tags (whose runtime caller
+  /// supplies no evidence of its own). The value unchanged when
+  /// `id`'s type names no parameter count.
+  pub fn evidence_forwarding_arrow(
+    &mut self,
+    span: Span,
+    id: ExprId,
+    value: Expression<'a>,
+  ) -> Expression<'a> {
+    let Some(param_count) = self.expr_types.get(&id.0).and_then(|ty| match ty.data() {
+      togi_types::TypeData::Function { params, .. } => Some(params.len()),
+      _ => None,
+    }) else {
+      return value;
+    };
+    let names: Vec<String> = (0 .. param_count).map(|_| self.fresh_temp()).collect();
+    let formal = self.formal_params(&names, &[], span);
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    for name in &names {
+      arguments.push(Argument::from(self.ident_expr(span, name)));
+    }
+    let evidence = self.evidence_argument(span);
+    arguments.push(Argument::from(evidence));
+    let call = Expression::new_call_expression(span, value, None, arguments, false, &self.builder);
+    Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      formal,
+      None,
+      ArrowFunctionBody::from(call),
+      &self.builder,
+    )
+  }
+}

@@ -1,0 +1,466 @@
+use oxc_allocator::ArenaVec;
+use oxc_ast::ast::{Argument, Expression, LogicalOperator, Statement, VariableDeclarationKind};
+use oxc_span::Span;
+use togi_hir::{
+  self,
+  BinaryOp,
+  Body,
+  BodySourceMap,
+  CallArg,
+  Expr,
+  ExprId,
+  Param,
+  ResolvedExpr,
+  UnaryOp,
+};
+
+use crate::{
+  capture::expr_escapes_enclosing_fn,
+  emitter::{Emitter, binary_operator, span_of},
+  expr::{collections::ConstructParts, special::MethodCallParts},
+};
+
+impl<'a> Emitter<'a> {
+  pub fn lower_args(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    args: &[ExprId],
+    sink: &mut Vec<Statement<'a>>,
+    first: Option<Expression<'a>>,
+  ) -> ArenaVec<'a, Argument<'a>> {
+    let call_args: Vec<CallArg> = args.iter().map(|arg| CallArg::Positional(*arg)).collect();
+    self.lower_call_args(body, map, &call_args, sink, first)
+  }
+
+  /// Argument lists of a plain (non-constructor) call. Named arguments
+  /// on such a call carry a diagnostic, so emission never reaches
+  /// them; their values lower positionally as a fallback.
+  pub fn lower_call_args(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    args: &[CallArg],
+    sink: &mut Vec<Statement<'a>>,
+    first: Option<Expression<'a>>,
+  ) -> ArenaVec<'a, Argument<'a>> {
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    if let Some(first) = first {
+      arguments.push(Argument::from(first));
+    }
+    for arg in args {
+      match arg {
+        CallArg::Spread(value_id) => {
+          let arg_span = span_of(map.expr_range(*value_id));
+          let value = self.lower_expr(body, map, *value_id, sink);
+          arguments.push(Argument::new_spread_element(arg_span, value, &self.builder));
+        },
+        CallArg::Positional(value_id)
+        | CallArg::Named {
+          value: value_id, ..
+        } => {
+          let value = self.lower_expr(body, map, *value_id, sink);
+          arguments.push(Argument::from(value));
+        },
+      }
+    }
+    arguments
+  }
+
+  pub fn lower_ternary(
+    &mut self,
+    id: ExprId,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    let (condition, then_tail, else_branch) = self.ternary_parts(body, id)?;
+    let span = span_of(map.expr_range(id));
+    let test = self.lower_expr(body, map, condition, sink);
+    let consequent = self.lower_expr(body, map, then_tail, sink);
+    let alternate = match else_branch {
+      None => self.ident_expr(span, "undefined"),
+      Some(else_id) => match body.exprs.get(else_id.index()) {
+        Some(Expr::Block { .. }) => {
+          let tail = Self::branch_tail(body, else_id)?;
+          self.lower_expr(body, map, tail, sink)
+        },
+        Some(Expr::If { .. }) => self.lower_ternary(else_id, body, map, sink)?,
+        _ => return None,
+      },
+    };
+    Some(Expression::new_conditional_expression(
+      span,
+      test,
+      consequent,
+      alternate,
+      &self.builder,
+    ))
+  }
+
+  pub fn lower_pipe_expr(
+    &mut self,
+    left: ExprId,
+    right: ExprId,
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    if let Expr::Call { callee, args, .. } = body.expr(right).clone() {
+      if let Some(target) = self.ctor_of_expr(callee).cloned() {
+        let mut all_args = vec![CallArg::Positional(left)];
+        all_args.extend(args);
+        return self.lower_construct(
+          ConstructParts {
+            target: &target,
+            args: &all_args,
+            span,
+            call_id: Some(right),
+          },
+          body,
+          map,
+          sink,
+        );
+      }
+      if let Some(call) = self.method_calls.get(&right.0).cloned() {
+        let mut all_args = vec![CallArg::Positional(left)];
+        all_args.extend(args);
+        return self.lower_method_call(
+          MethodCallParts {
+            callee_id: callee,
+            call: &call,
+            args: &all_args,
+            span,
+          },
+          body,
+          map,
+          sink,
+        );
+      }
+      let saved_callee = self.callee.replace(callee);
+      let lowered_callee = self.lower_expr(body, map, callee, sink);
+      self.callee = saved_callee;
+      let first = self.lower_expr(body, map, left, sink);
+      let mut arguments = self.lower_call_args(body, map, &args, sink, Some(first));
+      self.append_evidence_argument(span, &mut arguments, self.callee_needs_evidence(callee));
+      let call = Expression::new_call_expression(
+        span,
+        lowered_callee,
+        None,
+        arguments,
+        false,
+        &self.builder,
+      );
+      self.delegate_if_gen(span, callee, call)
+    } else if let Some((param, inner)) = self.synthetic_capture_body(body, right) {
+      let first = self.lower_expr(body, map, left, sink);
+      self.push_scope();
+      self.bind_param_value(&param, first, span, sink);
+      let value = self.lower_expr(body, map, inner, sink);
+      self.pop_scope();
+      value
+    } else {
+      let saved_callee = self.callee.replace(right);
+      let lowered_callee = self.lower_expr(body, map, right, sink);
+      self.callee = saved_callee;
+      let first = self.lower_expr(body, map, left, sink);
+      let mut arguments = self.lower_args(body, map, &[], sink, Some(first));
+      self.append_evidence_argument(span, &mut arguments, self.callee_needs_evidence(right));
+      let call = Expression::new_call_expression(
+        span,
+        lowered_callee,
+        None,
+        arguments,
+        false,
+        &self.builder,
+      );
+      self.delegate_if_gen(span, right, call)
+    }
+  }
+
+  pub fn lower_binary_expr(
+    &mut self,
+    id: ExprId,
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let Expr::Binary { op, left, right } = body.expr(id).clone() else {
+      return Expression::new_null_literal(span, &self.builder);
+    };
+    match op {
+      BinaryOp::Equal | BinaryOp::NotEqual => self.lower_equality(id, body, map, sink),
+      BinaryOp::And | BinaryOp::Or => {
+        let left = self.lower_expr(body, map, left, sink);
+        let right = self.lower_expr(body, map, right, sink);
+        Expression::new_logical_expression(
+          span,
+          left,
+          if op == BinaryOp::And {
+            LogicalOperator::And
+          } else {
+            LogicalOperator::Or
+          },
+          right,
+          &self.builder,
+        )
+      },
+      _ => {
+        let left = self.lower_expr(body, map, left, sink);
+        let right = self.lower_expr(body, map, right, sink);
+        Expression::new_binary_expression(span, left, binary_operator(op), right, &self.builder)
+      },
+    }
+  }
+
+  /// Evaluates call argument `index` once into a temporary
+  /// declared in `sink` (before any branch the method emits, so
+  /// eager arguments stay eager and closures are created once),
+  /// and returns the temporary's name.
+  pub fn arg_temp(
+    &mut self,
+    args: &[CallArg],
+    index: usize,
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> String {
+    let temp = self.fresh_temp();
+    let (value_span, value) = match args.get(index) {
+      Some(CallArg::Positional(id) | CallArg::Named { value: id, .. }) => {
+        let arg_span = span_of(map.expr_range(*id));
+        (arg_span, self.lower_expr(body, map, *id, sink))
+      },
+      _ => (span, self.undefined_expr(span)),
+    };
+    sink.push(self.variable_statement(
+      value_span,
+      VariableDeclarationKind::Const,
+      &temp,
+      Some(value),
+    ));
+    temp
+  }
+
+  /// The `index`-th call argument's expression, positional or named.
+  pub fn call_arg_expr(args: &[CallArg], index: usize) -> Option<ExprId> {
+    match args.get(index) {
+      Some(CallArg::Positional(id) | CallArg::Named { value: id, .. }) => Some(*id),
+      _ => None,
+    }
+  }
+
+  /// Binds `param` in the innermost scope (pushed by the caller) to
+  /// the already-evaluated `value`: directly when it is a plain
+  /// identifier and the parameter is immutable (reads stay reads),
+  /// otherwise through a fresh temporary declared in `sink` first
+  /// (evaluated exactly once, and mutable parameters keep a binding
+  /// of their own to assign).
+  pub fn bind_param_value(
+    &mut self,
+    param: &Param,
+    value: Expression<'a>,
+    span: Span,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    let js = match &value {
+      Expression::Identifier(reference) if !param.mutable => reference.name.as_str().to_owned(),
+      _ => {
+        let temp = self.fresh_temp();
+        let kind = if param.mutable {
+          VariableDeclarationKind::Let
+        } else {
+          VariableDeclarationKind::Const
+        };
+        sink.push(self.variable_statement(span, kind, &temp, Some(value)));
+        temp
+      },
+    };
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.js_names.insert(js.clone());
+      scope.map.insert(param.name.clone(), js);
+    }
+  }
+
+  /// The literal closure passed as argument 0 of an intrinsic
+  /// combinator, when its body can be emitted inline in the branch
+  /// that would have called it: simple identifier parameters only
+  /// (no destructuring patterns), no construct tied to the closure
+  /// as a function (`return`, `?`, `.await`, a loop-escaping
+  /// `break`/`continue`), and evidence either unused or already in
+  /// scope under the same variable the arrow would capture.
+  pub fn combinator_closure(
+    &self,
+    args: &[CallArg],
+    expected_params: usize,
+    body: &Body,
+  ) -> Option<(Vec<Param>, ExprId)> {
+    let id = Self::call_arg_expr(args, 0)?;
+    let Expr::Closure {
+      params,
+      body: inner,
+      ..
+    } = body.exprs.get(id.index())?
+    else {
+      return None;
+    };
+    if params.len() != expected_params || params.iter().any(|param| param.pattern.is_some()) {
+      return None;
+    }
+    if (self.expr_needs_evidence(id) && self.evidence.is_none())
+      || expr_escapes_enclosing_fn(body, *inner, 0, 0)
+    {
+      return None;
+    }
+    Some((params.clone(), *inner))
+  }
+
+  /// The body of `id` when it is a synthetic `$capture` closure (the
+  /// `_` placeholder lift and `>>` compositions, ADR-0008) a call to
+  /// it can inline: one immutable `$capture` parameter, and the same
+  /// escaping-construct and evidence conditions as
+  /// [`Self::combinator_closure`].
+  pub fn synthetic_capture_body(&self, body: &Body, id: ExprId) -> Option<(Param, ExprId)> {
+    let Expr::Closure {
+      params,
+      body: inner,
+      ..
+    } = body.exprs.get(id.index())?
+    else {
+      return None;
+    };
+    let [param] = params.as_slice() else {
+      return None;
+    };
+    if param.name != "$capture" || param.pattern.is_some() || param.mutable {
+      return None;
+    }
+    if (self.expr_needs_evidence(id) && self.evidence.is_none())
+      || expr_escapes_enclosing_fn(body, *inner, 0, 0)
+    {
+      return None;
+    }
+    Some((param.clone(), *inner))
+  }
+
+  /// The default-value argument of `unwrapOr`. A literal (or a plain
+  /// name, whose read is side-effect free) is lowered straight into
+  /// the conditional that consumes it — no temporary for `0`; any
+  /// other argument keeps the eager temporary of [`Self::arg_temp`],
+  /// evaluated once before the branch.
+  pub fn unwrap_default_expr(
+    &mut self,
+    args: &[CallArg],
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let Some(id) = Self::call_arg_expr(args, 0) else {
+      return self.undefined_expr(span);
+    };
+    let expr = body.exprs.get(id.index());
+    let negated_number = matches!(expr, Some(Expr::Unary { op: UnaryOp::Negate, arg })
+      if matches!(body.exprs.get(arg.index()), Some(Expr::NumberLiteral(_))));
+    let direct = negated_number
+      || matches!(
+        expr,
+        Some(
+          Expr::StringLiteral(_) | Expr::NumberLiteral(_) | Expr::BooleanLiteral(_) | Expr::Name(_)
+        )
+      );
+    if direct {
+      self.lower_expr(body, map, id, sink)
+    } else {
+      let temp = self.arg_temp(args, 0, span, body, map, sink);
+      self.ident_expr(span, &temp)
+    }
+  }
+
+  /// The access-path expression for `name` while a guard folds into
+  /// its arm condition (see `guard_paths`), unless a binding pushed
+  /// since the guard started shadows the name.
+  pub fn guard_path_expr(&self, span: Span, name: &str) -> Option<Expression<'a>> {
+    let (base, path) = self.guard_paths.get(name)?;
+    if self
+      .scopes
+      .iter()
+      .skip(self.guard_depth)
+      .any(|scope| scope.map.contains_key(name))
+    {
+      return None;
+    }
+    Some(self.path_expr(span, base, path))
+  }
+
+  /// A bare name: an effect operation (`log` — the handler function
+  /// in the evidence object), a constructor value, a
+  /// `panic`/`unreachable` throw, an ordinary (possibly renamed)
+  /// reference, or — inside a folding guard — the pattern binding's
+  /// access path.
+  pub fn lower_name_expr(
+    &mut self,
+    span: Span,
+    id: ExprId,
+    name: &str,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    if let Some(ResolvedExpr::Operation(target)) = self.expr_resolved.get(&id.0).cloned() {
+      return self.operation_expr(span, id, &target);
+    }
+    if let Some(kind) = self.never_kind_of(id) {
+      sink.push(self.throw_statement(span, kind, None));
+      return self.undefined_expr(span);
+    }
+    if matches!(
+      self.expr_resolved.get(&id.0),
+      Some(ResolvedExpr::InspectBuiltin)
+    ) {
+      return self.inspect_value_expr(span);
+    }
+    if self.ctor_of_expr(id).is_none()
+      && let Some(path_expr) = self.guard_path_expr(span, name)
+    {
+      return path_expr;
+    }
+    if let Some(target) = self.ctor_of_expr(id).cloned() {
+      return self.ctor_value(span, &target, Some(id));
+    }
+    let js = self.lookup(name);
+    let value = self.ident_expr(span, &js);
+    self.evidence_bound_value(span, id, value)
+  }
+
+  /// A `Never` expression in value position: emit its statement into the
+  /// sink (flattening, like `if`/`match`) and yield a placeholder
+  /// `undefined` that can never be observed, because the statement leaves
+  /// the function or loop — or throws — first.
+  pub fn lower_never_expr(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    id: ExprId,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let span = span_of(map.expr_range(id));
+    match body.expr(id).clone() {
+      Expr::Return(value) => {
+        let argument = value.map(|value| self.lower_expr(body, map, value, sink));
+        self.emit_return_into(span, argument, body, map, sink);
+        self.undefined_expr(span)
+      },
+      Expr::Break => {
+        sink.push(Statement::new_break_statement(span, None, &self.builder));
+        self.undefined_expr(span)
+      },
+      Expr::Continue => {
+        sink.push(Statement::new_continue_statement(span, None, &self.builder));
+        self.undefined_expr(span)
+      },
+      _ => self.undefined_expr(span),
+    }
+  }
+}

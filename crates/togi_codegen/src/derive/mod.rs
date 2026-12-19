@@ -1,0 +1,238 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use togi_db::{Db, Package};
+use togi_hir::{self, Item};
+pub mod decode;
+pub mod derived;
+pub mod encode;
+pub mod eq;
+pub mod eq_expr;
+pub mod inspect;
+
+use crate::{derive::eq::EqShape, emitter::is_valid_ident};
+
+/// Every nominal declaration `ty` mentions, transitively (depth-capped
+/// against cyclic shapes).
+pub fn collect_nominals(ty: &togi_types::Type, out: &mut Vec<togi_types::DeclKey>, depth: usize) {
+  if depth > 64 {
+    return;
+  }
+  match ty.data() {
+    togi_types::TypeData::Nominal { decl, args, .. } => {
+      out.push(decl.clone());
+      for arg in args {
+        collect_nominals(arg, out, depth + 1);
+      }
+    },
+    togi_types::TypeData::Array(elem)
+    | togi_types::TypeData::Set(elem)
+    | togi_types::TypeData::Promise(elem) => collect_nominals(elem, out, depth + 1),
+    togi_types::TypeData::Map(key, value) => {
+      collect_nominals(key, out, depth + 1);
+      collect_nominals(value, out, depth + 1);
+    },
+    togi_types::TypeData::Tuple(elems) =>
+      for elem in elems {
+        collect_nominals(elem, out, depth + 1);
+      },
+    togi_types::TypeData::Function { params, ret, .. } => {
+      for param in params {
+        collect_nominals(param, out, depth + 1);
+      }
+      collect_nominals(ret, out, depth + 1);
+    },
+    togi_types::TypeData::Record { fields, .. } =>
+      for (_, field_ty) in fields {
+        collect_nominals(field_ty, out, depth + 1);
+      },
+    togi_types::TypeData::Union(members) =>
+      for member in members {
+        collect_nominals(member, out, depth + 1);
+      },
+    _ => {},
+  }
+}
+
+/// The `#[derive(...)]` flags of the declaration `decl`, if it is a
+/// `struct`/`enum` in the package.
+pub fn decl_derives(
+  db: &dyn Db,
+  package: Package,
+  decl: &togi_types::DeclKey,
+) -> Option<togi_hir::DeriveFlags> {
+  let file = togi_db::package_file(db, package, decl.module.clone())?;
+  let tree = togi_hir::module_item_tree(db, file);
+  tree.items.iter().find_map(|item| match item {
+    Item::Struct(item) if item.name == decl.name => Some(item.derives),
+    Item::Enum(item) if item.name == decl.name => Some(item.derives),
+    _ => None,
+  })
+}
+
+/// `ty` with each generic parameter of a declaration replaced by the
+/// corresponding type argument (matched by parameter name, falling
+/// back to position), recursively. Used to instantiate
+/// `#[derive(Eq)]` field types at a use site.
+pub fn substitute_type_params(
+  ty: &togi_types::Type,
+  params: &[String],
+  args: &[togi_types::Type],
+  depth: usize,
+) -> togi_types::Type {
+  use togi_types::TypeData;
+  if depth > 64 {
+    return ty.clone();
+  }
+  let inner = |t: &togi_types::Type| substitute_type_params(t, params, args, depth + 1);
+  match ty.data() {
+    TypeData::Param { index, name, .. } => {
+      let by_name = params.iter().position(|param| param == name);
+      let by_index = usize::try_from(*index).ok().filter(|i| *i < params.len());
+      by_name
+        .or(by_index)
+        .and_then(|position| args.get(position))
+        .cloned()
+        .unwrap_or_else(|| ty.clone())
+    },
+    TypeData::Array(elem) => togi_types::Type::array(inner(elem)),
+    TypeData::Set(elem) => togi_types::Type::set(inner(elem)),
+    TypeData::Promise(elem) => togi_types::Type::promise(inner(elem)),
+    TypeData::Map(key, value) => togi_types::Type::map(inner(key), inner(value)),
+    TypeData::Tuple(elems) => togi_types::Type::tuple(elems.iter().map(inner).collect()),
+    TypeData::Nominal {
+      decl,
+      args: nominal_args,
+      ..
+    } => togi_types::Type::nominal(decl.clone(), nominal_args.iter().map(inner).collect()),
+    TypeData::Record { fields, tail } => togi_types::Type::new(TypeData::Record {
+      fields: fields
+        .iter()
+        .map(|(name, field_ty)| (name.clone(), inner(field_ty)))
+        .collect(),
+      tail: *tail,
+    }),
+    TypeData::Union(members) =>
+      togi_types::Type::new(TypeData::Union(members.iter().map(inner).collect())),
+    TypeData::Function {
+      params: fn_params,
+      ret,
+      effects,
+    } => togi_types::Type::new(TypeData::Function {
+      params: fn_params.iter().map(inner).collect(),
+      ret: Box::new(inner(ret)),
+      effects: effects.clone(),
+    }),
+    _ => ty.clone(),
+  }
+}
+
+/// The [`EqShape`] of `decl` when it derives `Eq` (ADR-0009).
+pub fn eq_shape_of(db: &dyn Db, package: Package, decl: &togi_types::DeclKey) -> Option<EqShape> {
+  let file = togi_db::package_file(db, package, decl.module.clone())?;
+  let tree = togi_hir::module_item_tree(db, file);
+  for item in &tree.items {
+    match item {
+      Item::Struct(item) if item.name == decl.name && item.derives.eq => {
+        let fields = togi_types::struct_fields(db, package, file, item.id);
+        let shape_fields = fields
+          .fields
+          .iter()
+          .map(|field| (field.name.clone().unwrap_or_default(), field.ty.clone()))
+          .collect();
+        return Some(EqShape::Struct {
+          generic_params: item.generic_params.clone(),
+          fields: shape_fields,
+        });
+      },
+      Item::Enum(item) if item.name == decl.name && item.derives.eq => {
+        let variants = togi_types::enum_variants(db, package, file, item.id);
+        let shape_variants = variants
+          .variants
+          .iter()
+          .map(|variant| {
+            (
+              variant.name.clone(),
+              variant
+                .fields
+                .iter()
+                .map(|field| {
+                  (
+                    field.name.clone().unwrap_or_else(|| "value".to_owned()),
+                    field.ty.clone(),
+                  )
+                })
+                .collect(),
+            )
+          })
+          .collect();
+        return Some(EqShape::Enum {
+          generic_params: item.generic_params.clone(),
+          tag: variants.tag,
+          variants: shape_variants,
+        });
+      },
+      _ => {},
+    }
+  }
+  None
+}
+
+/// A single-quoted JavaScript string literal for `text`.
+pub fn js_sq(text: &str) -> String {
+  let mut out = String::from("'");
+  for ch in text.chars() {
+    match ch {
+      '\\' => out.push_str("\\\\"),
+      '\'' => out.push_str("\\'"),
+      '\n' => out.push_str("\\n"),
+      '\r' => out.push_str("\\r"),
+      '\t' => out.push_str("\\t"),
+      other => out.push(other),
+    }
+  }
+  out.push('\'');
+  out
+}
+
+/// The object-literal key spelling for `name`: bare when it is a valid
+/// identifier, a string literal otherwise.
+pub fn js_key(name: &str) -> String {
+  if is_valid_ident(name) {
+    name.to_owned()
+  } else {
+    js_sq(name)
+  }
+}
+
+/// Registers (when cross-module) and returns the JavaScript name of a
+/// derived function `kind` on `decl` (`Type$encode`, …).
+pub fn derived_js_name(
+  decl: &togi_types::DeclKey,
+  kind: &str,
+  current: &str,
+  imports: &mut BTreeMap<String, BTreeSet<String>>,
+) -> String {
+  let js_name = format!("{}${kind}", decl.name);
+  if decl.module != current {
+    imports
+      .entry(decl.module.clone())
+      .or_default()
+      .insert(js_name.clone());
+  }
+  js_name
+}
+
+/// Whether `decl` derives the trait `kind` (`encode`/`decode`/`inspect`).
+pub fn decl_derives_kind(
+  db: &dyn Db,
+  package: Package,
+  decl: &togi_types::DeclKey,
+  kind: &str,
+) -> bool {
+  decl_derives(db, package, decl).is_some_and(|flags| match kind {
+    "encode" => flags.encode,
+    "decode" => flags.decode,
+    "inspect" => flags.inspect,
+    _ => false,
+  })
+}

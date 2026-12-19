@@ -1,0 +1,261 @@
+use oxc_allocator::ArenaVec;
+use oxc_ast::ast::{
+  Argument,
+  AssignmentTarget,
+  BinaryOperator,
+  Expression,
+  IdentifierName,
+  IdentifierReference,
+  LogicalOperator,
+  MemberExpression,
+  SimpleAssignmentTarget,
+  UnaryOperator,
+};
+use oxc_span::Span;
+use togi_hir::{
+  self,
+  ArrayPatternElement,
+  Body,
+  BodySourceMap,
+  LiteralPattern,
+  Pattern,
+  PatternId,
+};
+
+use crate::{
+  emitter::{Emitter, span_of},
+  patterns::{PathSeg, array_layout},
+};
+
+impl<'a> Emitter<'a> {
+  /// The test for an array pattern: `Array.isArray`, a length check (`===`
+  /// the element count without a rest, `>=` the fixed count with one), then
+  /// each element's test at its index (from the end after a rest, or in the
+  /// rest's slice).
+  pub fn array_pattern_test(
+    &mut self,
+    pattern: PatternId,
+    body: &Body,
+    map: &BodySourceMap,
+    base_js: &str,
+    path: &mut Vec<PathSeg>,
+    depth: usize,
+  ) -> Option<Expression<'a>> {
+    let span = span_of(map.pattern_range(pattern));
+    let Pattern::Array(elements) = body.pattern(pattern).clone() else {
+      return None;
+    };
+    let path_ref: &[PathSeg] = path;
+    let mut acc = self.type_test_expr(span, || self.path_expr(span, base_js, path_ref), "Array");
+    let (pre, post, rest_at) = array_layout(&elements);
+    let length = self.length_of(span, self.path_expr(span, base_js, path));
+    let (operator, bound) = if rest_at.is_some() {
+      (BinaryOperator::GreaterEqualThan, pre + post)
+    } else {
+      (BinaryOperator::StrictEquality, elements.len())
+    };
+    acc = Expression::new_logical_expression(
+      span,
+      acc,
+      LogicalOperator::And,
+      Expression::new_binary_expression(
+        span,
+        length,
+        operator,
+        self.lower_number(span, &bound.to_string()),
+        &self.builder,
+      ),
+      &self.builder,
+    );
+    for (index, element) in elements.into_iter().enumerate() {
+      match element {
+        ArrayPatternElement::Pattern(sub) => {
+          if rest_at.is_some() && index > pre {
+            path.push(PathSeg::IndexFromEnd(post + pre + 1 - index));
+          } else {
+            path.push(PathSeg::Index(index));
+          }
+          if let Some(test) = self.pattern_test(body, map, sub, base_js, path, depth + 1) {
+            acc = Expression::new_logical_expression(
+              span,
+              acc,
+              LogicalOperator::And,
+              test,
+              &self.builder,
+            );
+          }
+          path.pop();
+        },
+        ArrayPatternElement::Rest(Some(sub)) => {
+          path.push(PathSeg::Slice {
+            start: pre,
+            trailing: post,
+          });
+          if let Some(test) = self.pattern_test(body, map, sub, base_js, path, depth + 1) {
+            acc = Expression::new_logical_expression(
+              span,
+              acc,
+              LogicalOperator::And,
+              test,
+              &self.builder,
+            );
+          }
+          path.pop();
+        },
+        ArrayPatternElement::Rest(None) => {},
+      }
+    }
+    Some(acc)
+  }
+
+  /// The test for an or-pattern: the alternatives' tests joined with `||`;
+  /// an always-matching alternative makes the whole pattern always match.
+  pub fn or_pattern_test(
+    &mut self,
+    pattern: PatternId,
+    body: &Body,
+    map: &BodySourceMap,
+    base_js: &str,
+    path: &[PathSeg],
+    depth: usize,
+  ) -> Option<Expression<'a>> {
+    let span = span_of(map.pattern_range(pattern));
+    let Pattern::Or(alternatives) = body.pattern(pattern).clone() else {
+      return None;
+    };
+    let mut acc: Option<Expression<'a>> = None;
+    for alternative in alternatives {
+      let test = self.pattern_test(
+        body,
+        map,
+        alternative,
+        base_js,
+        &mut path.to_vec(),
+        depth + 1,
+      )?;
+      acc = Some(match acc {
+        None => test,
+        Some(previous) => Expression::new_logical_expression(
+          span,
+          previous,
+          LogicalOperator::Or,
+          test,
+          &self.builder,
+        ),
+      });
+    }
+    acc
+  }
+
+  pub fn typeof_is(&self, span: Span, expr: Expression<'a>, expected: &str) -> Expression<'a> {
+    let typeof_expr =
+      Expression::new_unary_expression(span, UnaryOperator::Typeof, expr, &self.builder);
+    Expression::new_binary_expression(
+      span,
+      typeof_expr,
+      BinaryOperator::StrictEquality,
+      Expression::new_string_literal(span, self.alloc(expected), None, &self.builder),
+      &self.builder,
+    )
+  }
+
+  /// The runtime test for a type-test pattern (ADR-0019): `typeof` for
+  /// the primitive type names, `Array.isArray` for `Array`, and
+  /// `instanceof` for everything else (classes such as `Buffer`).
+  pub fn type_test_expr(
+    &self,
+    span: Span,
+    mut subject: impl FnMut() -> Expression<'a>,
+    type_name: &str,
+  ) -> Expression<'a> {
+    match type_name {
+      "String" => self.typeof_is(span, subject(), "string"),
+      "Number" => self.typeof_is(span, subject(), "number"),
+      "Bool" | "Boolean" => self.typeof_is(span, subject(), "boolean"),
+      "BigInt" => self.typeof_is(span, subject(), "bigint"),
+      "Symbol" => self.typeof_is(span, subject(), "symbol"),
+      "Function" => self.typeof_is(span, subject(), "function"),
+      "Object" => {
+        let object = self.typeof_is(span, subject(), "object");
+        let not_null = self.not_null(span, subject());
+        Expression::new_logical_expression(
+          span,
+          object,
+          LogicalOperator::And,
+          not_null,
+          &self.builder,
+        )
+      },
+      "Array" => {
+        let array = self.ident_expr(span, "Array");
+        let property = IdentifierName::new(span, self.ident("isArray"), &self.builder);
+        let callee =
+          Expression::new_static_member_expression(span, array, property, false, &self.builder);
+        let mut arguments = ArenaVec::new_in(&self.builder);
+        arguments.push(Argument::from(subject()));
+        Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
+      },
+      _ => {
+        let js = self.lookup(type_name);
+        Expression::new_binary_expression(
+          span,
+          subject(),
+          BinaryOperator::Instanceof,
+          self.ident_expr(span, &js),
+          &self.builder,
+        )
+      },
+    }
+  }
+
+  pub fn not_null(&self, span: Span, expr: Expression<'a>) -> Expression<'a> {
+    Expression::new_binary_expression(
+      span,
+      expr,
+      BinaryOperator::Inequality,
+      Expression::new_null_literal(span, &self.builder),
+      &self.builder,
+    )
+  }
+
+  pub fn literal_expr(&self, span: Span, literal: &LiteralPattern) -> Expression<'a> {
+    match literal {
+      LiteralPattern::String(value) =>
+        Expression::new_string_literal(span, self.alloc(value), None, &self.builder),
+      LiteralPattern::Bool(value) => Expression::new_boolean_literal(span, *value, &self.builder),
+      LiteralPattern::Number(raw) => raw.strip_prefix('-').map_or_else(
+        || self.lower_number(span, raw),
+        |rest| {
+          Expression::new_unary_expression(
+            span,
+            UnaryOperator::UnaryNegation,
+            self.lower_number(span, rest),
+            &self.builder,
+          )
+        },
+      ),
+    }
+  }
+
+  pub fn assignment_target(&self, span: Span, lowered: Expression<'a>) -> AssignmentTarget<'a> {
+    match lowered {
+      Expression::Identifier(reference) => AssignmentTarget::from(
+        SimpleAssignmentTarget::AssignmentTargetIdentifier(reference),
+      ),
+      Expression::StaticMemberExpression(member) => AssignmentTarget::from(
+        SimpleAssignmentTarget::from(MemberExpression::StaticMemberExpression(member)),
+      ),
+      Expression::ComputedMemberExpression(member) => AssignmentTarget::from(
+        SimpleAssignmentTarget::from(MemberExpression::ComputedMemberExpression(member)),
+      ),
+      _ => self.placeholder_target(span),
+    }
+  }
+
+  pub fn placeholder_target(&self, span: Span) -> AssignmentTarget<'a> {
+    let reference = IdentifierReference::boxed(span, self.ident("_"), &self.builder);
+    AssignmentTarget::from(SimpleAssignmentTarget::AssignmentTargetIdentifier(
+      reference,
+    ))
+  }
+}

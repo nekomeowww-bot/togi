@@ -1,0 +1,337 @@
+use oxc_allocator::ArenaVec;
+use oxc_ast::ast::{ArrowFunctionBody, Expression, IdentifierName, Statement};
+use oxc_span::Span;
+use togi_hir::{self, Body, BodySourceMap, CallArg, Expr, ExprId, ResolvedExpr};
+pub mod calls;
+pub mod collections;
+pub mod control;
+pub mod intrinsic;
+pub mod jsx;
+pub mod match_emit;
+pub mod match_expr;
+pub mod match_guard;
+pub mod match_paths;
+pub mod option;
+pub mod pattern_bind;
+pub mod pattern_test;
+pub mod range;
+pub mod result;
+pub mod special;
+pub mod try_expr;
+pub mod value;
+
+use crate::{
+  effects::handle::HandleParts,
+  emitter::{Emitter, number_value, span_of, unary_operator},
+  expr::{
+    collections::ConstructParts,
+    intrinsic::IntrinsicParts,
+    special::{MethodCallParts, SpecialParts},
+    value::{IfParts, ValueTarget},
+  },
+};
+
+impl<'a> Emitter<'a> {
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per call shape, mirroring the dispatch it feeds"
+  )]
+  pub fn lower_call_or_construct(
+    &mut self,
+    id: ExprId,
+    callee: ExprId,
+    args: &[CallArg],
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let span = span_of(map.expr_range(id));
+    if let Some(value) = self.try_inline_synthetic_call(callee, args, body, map, sink) {
+      return value;
+    }
+    if let Some(kind) = self.never_kind_of(callee) {
+      let argument = args.iter().find_map(|arg| match arg {
+        CallArg::Positional(value) => Some(*value),
+        _ => None,
+      });
+      let argument = argument.map(|value| self.lower_expr(body, map, value, sink));
+      sink.push(self.throw_statement(span, kind, argument));
+      return self.undefined_expr(span);
+    }
+    if self.emit_inspect_call(span, callee, args, body, map, sink) {
+      return self.undefined_expr(span);
+    }
+    if let Some(ResolvedExpr::BuiltinNew(name)) = self.expr_resolved.get(&callee.0).cloned() {
+      let arguments = self.lower_call_args(body, map, args, sink, None);
+      return Expression::new_new_expression(
+        span,
+        self.ident_expr(span, &name),
+        None,
+        arguments,
+        &self.builder,
+      );
+    }
+    if let Some(expr) = self.try_lower_decode_call(id, span, args, body, map, sink) {
+      return expr;
+    }
+    if let Some(target) = self.ctor_of_expr(callee).cloned() {
+      self.lower_construct(
+        ConstructParts {
+          target: &target,
+          args,
+          span,
+          call_id: Some(id),
+        },
+        body,
+        map,
+        sink,
+      )
+    } else if let Some(call) = self.method_calls.get(&id.0).cloned() {
+      self.lower_method_call(
+        MethodCallParts {
+          callee_id: callee,
+          call: &call,
+          args,
+          span,
+        },
+        body,
+        map,
+        sink,
+      )
+    } else if let Some(Expr::Member { object, name }) = body.exprs.get(callee.index()).cloned()
+      && self.intrinsic_calls.contains_key(&id.0)
+    {
+      self.lower_intrinsic(
+        IntrinsicParts {
+          id,
+          object,
+          name: &name,
+          args,
+          span,
+        },
+        body,
+        map,
+        sink,
+      )
+    } else if let Some(Expr::Member { object, name }) = body.exprs.get(callee.index()).cloned()
+      && self.special_member_payload(body, callee).is_some()
+    {
+      self
+        .lower_special_option_member(
+          SpecialParts {
+            object,
+            name: &name,
+            args,
+            span,
+          },
+          body,
+          map,
+          sink,
+        )
+        .expect("special member checked above")
+    } else {
+      if self.in_gen
+        && let Some(ResolvedExpr::Operation(target)) = self.expr_resolved.get(&callee.0).cloned()
+        && target.ctl
+      {
+        return self.ctl_request_expr(span, &target, args, body, map, sink);
+      }
+      let saved_callee = self.callee.replace(callee);
+      let lowered_callee = self.lower_expr(body, map, callee, sink);
+      self.callee = saved_callee;
+      let mut arguments = self.lower_call_args(body, map, args, sink, None);
+      self.append_evidence_argument(span, &mut arguments, self.callee_needs_evidence(callee));
+      let call = Expression::new_call_expression(
+        span,
+        lowered_callee,
+        None,
+        arguments,
+        false,
+        &self.builder,
+      );
+      self.delegate_if_gen(span, callee, call)
+    }
+  }
+
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per expression kind lowering into the sink"
+  )]
+  pub fn lower_expr(
+    &mut self,
+    body: &Body,
+    map: &BodySourceMap,
+    id: ExprId,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let span = span_of(map.expr_range(id));
+    match body.expr(id).clone() {
+      Expr::Name(name) => self.lower_name_expr(span, id, &name, sink),
+      Expr::Return(_) | Expr::Break | Expr::Continue => self.lower_never_expr(body, map, id, sink),
+      Expr::Path(_) => match self.expr_resolved.get(&id.0).cloned() {
+        Some(ResolvedExpr::Constructor(target)) => self.ctor_value(span, &target, Some(id)),
+        Some(ResolvedExpr::Number(name)) => self.ident_expr(span, &name),
+        Some(ResolvedExpr::Method(target)) => {
+          if let Some(value) = self.method_values.get(&id.0).cloned() {
+            self.bound_method_value(span, id, &value, body, map, sink)
+          } else {
+            self.method_fn_expr(span, &target.js_name, &target.module)
+          }
+        },
+        Some(ResolvedExpr::Operation(target)) => self.operation_expr(span, id, &target),
+        Some(ResolvedExpr::Derived(target)) =>
+          self.method_fn_expr(span, &target.js_name(), &target.module),
+        Some(ResolvedExpr::InspectBuiltin) => self.inspect_value_expr(span),
+        Some(ResolvedExpr::BuiltinNew(name)) => {
+          let new_expr = Expression::new_new_expression(
+            span,
+            self.ident_expr(span, &name),
+            None,
+            ArenaVec::new_in(&self.builder),
+            &self.builder,
+          );
+          let formal = self.formal_params(&[], &[], span);
+          Expression::new_arrow_function_expression(
+            span,
+            false,
+            None,
+            formal,
+            None,
+            ArrowFunctionBody::from(new_expr),
+            &self.builder,
+          )
+        },
+        Some(ResolvedExpr::Never(_)) | None => Expression::new_null_literal(span, &self.builder),
+      },
+      Expr::StringLiteral(value) =>
+        Expression::new_string_literal(span, self.alloc(&value), None, &self.builder),
+      Expr::BooleanLiteral(value) => Expression::new_boolean_literal(span, value, &self.builder),
+      Expr::NumberLiteral(raw) => self.lower_number(span, &raw),
+      Expr::Member { object, name } => {
+        if let Some(target) = self.ctor_of_expr(id).cloned() {
+          return self.ctor_value(span, &target, Some(id));
+        }
+        if let Some(ResolvedExpr::Operation(target)) = self.expr_resolved.get(&id.0).cloned() {
+          return self.operation_expr(span, id, &target);
+        }
+        if let Some(value) = self.method_values.get(&id.0).cloned() {
+          return self.bound_method_value(span, id, &value, body, map, sink);
+        }
+        let object_expr = self.lower_expr(body, map, object, sink);
+        let property = IdentifierName::new(span, self.ident(&name), &self.builder);
+        Expression::new_static_member_expression(span, object_expr, property, false, &self.builder)
+      },
+      Expr::Index { object, index } => {
+        let object = self.lower_expr(body, map, object, sink);
+        let index = self.lower_expr(body, map, index, sink);
+        Expression::new_computed_member_expression(span, object, index, false, &self.builder)
+      },
+      Expr::Call { callee, args, .. } =>
+        self.lower_call_or_construct(id, callee, &args, body, map, sink),
+      Expr::Match { .. } => {
+        let temp = self.fresh_temp();
+        sink.push(self.declare_temp(span, &temp));
+        self.assign_expr_to(id, &temp, body, map, sink);
+        self.ident_expr(span, &temp)
+      },
+      Expr::Try(argument) => self.lower_try(argument, span, body, map, sink),
+      Expr::Handle { expr, clauses } => {
+        let temp = self.fresh_temp();
+        sink.push(self.declare_temp(span, &temp));
+        let target = ValueTarget::assign(&temp);
+        self.lower_handle_to(
+          HandleParts {
+            id,
+            expr,
+            clauses: &clauses,
+            target: &target,
+          },
+          body,
+          map,
+          sink,
+        );
+        self.ident_expr(span, &temp)
+      },
+      Expr::Propagate(argument) => self.lower_propagate(id, argument, span, body, map, sink),
+      Expr::Await(argument) => self.lower_await(argument, span, body, map, sink),
+      Expr::New { callee, args } => {
+        let callee = self.lower_expr(body, map, callee, sink);
+        let arguments = self.lower_args(body, map, &args, sink, None);
+        Expression::new_new_expression(span, callee, None, arguments, &self.builder)
+      },
+      Expr::Pipe { left, right } => self.lower_pipe_expr(left, right, span, body, map, sink),
+      Expr::Binary { .. } => self.lower_binary_expr(id, span, body, map, sink),
+      Expr::Unary { op, arg } => {
+        let arg = self.lower_expr(body, map, arg, sink);
+        Expression::new_unary_expression(span, unary_operator(op), arg, &self.builder)
+      },
+      Expr::Spread(argument) => self.lower_expr(body, map, argument, sink),
+      Expr::Array(elements) => self.lower_array_like(&elements, false, span, body, map, sink),
+      Expr::Tuple(elements) => self.lower_array_like(&elements, true, span, body, map, sink),
+      Expr::Record { fields } => self.lower_record_expr(&fields, span, body, map, sink),
+      Expr::Jsx { .. } => self.lower_jsx_expr(body, map, id, sink),
+      Expr::Template { quasis, exprs } =>
+        self.lower_template_expr(&quasis, &exprs, span, body, map, sink),
+      Expr::Closure {
+        params,
+        body: inner,
+        ..
+      } => self.lower_closure(body, map, id, &params, inner),
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => self.lower_if_expr(
+        id,
+        IfParts {
+          condition,
+          then_branch,
+          else_branch,
+          span,
+        },
+        body,
+        map,
+        sink,
+      ),
+      Expr::Unsafe(block) => {
+        let temp = self.fresh_temp();
+        sink.push(self.declare_temp(span, &temp));
+        self.push_inline_scope();
+        self.emit_block_contents(body, map, block, sink, ValueTarget::assign(&temp));
+        self.pop_scope();
+        self.ident_expr(span, &temp)
+      },
+      Expr::Block { .. } => {
+        let temp = self.fresh_temp();
+        sink.push(self.declare_temp(span, &temp));
+        self.push_inline_scope();
+        self.emit_block_contents(body, map, id, sink, ValueTarget::assign(&temp));
+        self.pop_scope();
+        self.ident_expr(span, &temp)
+      },
+      Expr::Range {
+        start,
+        end,
+        inclusive,
+      } => self.lower_range_value(span, start, end, inclusive, body, map, sink),
+      Expr::Unsupported { .. } => Expression::new_null_literal(span, &self.builder),
+    }
+  }
+
+  pub fn lower_number(&self, span: Span, raw: &str) -> Expression<'a> {
+    if let Some(digits) = raw.strip_suffix('n') {
+      return Expression::new_big_int_literal(
+        span,
+        self.alloc(digits),
+        Some(self.alloc(raw).into()),
+        &self.builder,
+      );
+    }
+    Expression::new_numeric_literal(
+      span,
+      number_value(raw),
+      Some(self.alloc(raw).into()),
+      &self.builder,
+    )
+  }
+}
