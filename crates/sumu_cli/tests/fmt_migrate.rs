@@ -273,6 +273,57 @@ fn migrate_grit_reorder_and_variadic() {
 }
 
 #[test]
+fn migrate_grit_nested_same_name_matches_rewrite_bottom_up() {
+  let dir = temp_dir("grit-nested-same-name");
+  let cases: &[(&str, &str, &str, &str, &str)] = &[
+    (
+      "wrap",
+      "`wrap($x)` => `box($x)`\n",
+      "main.tg",
+      "fn f() = wrap(wrap(42))\nfn g() = wrap(wrap(wrap(1)))\n",
+      "fn f() = box(box(42))\nfn g() = box(box(box(1)))\n",
+    ),
+    (
+      "swap",
+      "`swap($a, $b)` => `swap($b, $a)`\n",
+      "main.tg",
+      "fn f() = swap(1, 2)\nfn g() = swap(swap(1, 2), 3)\n",
+      "fn f() = swap(2, 1)\nfn g() = swap(3, swap(2, 1))\n",
+    ),
+    (
+      "jsx",
+      "`<OldBox>$x</OldBox>` => `<NewBox>$x</NewBox>`\n\
+       or { `<OldBox />` => `<NewBox />` }\n",
+      "main.tgx",
+      "let el = <OldBox><OldBox /></OldBox>\n",
+      "let el = <NewBox><NewBox /></NewBox>\n",
+    ),
+  ];
+  for (index, (tag, rule, file_name, source, expected)) in cases.iter().enumerate() {
+    let case_dir = dir.join(tag);
+    let rule_file = case_dir.join("rule.grit");
+    write(&rule_file, rule);
+    let file = case_dir.join(file_name);
+    write(&file, source);
+    let applied = sumu()
+      .args([
+        "migrate",
+        &rule_file.to_string_lossy(),
+        &file.to_string_lossy(),
+      ])
+      .output()
+      .expect("run sumu migrate");
+    assert_eq!(applied.status.code(), Some(0), "case {index}: {applied:?}");
+    assert_eq!(
+      fs::read_to_string(&file).expect("read back"),
+      *expected,
+      "case {index}"
+    );
+  }
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn migrate_grit_nested_call_arguments_keep_paren_balance() {
   let dir = temp_dir("grit-nested");
   let rule_file = dir.join("swap.grit");

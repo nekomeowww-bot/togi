@@ -93,6 +93,12 @@ impl GritRule {
           && end > cursor
           && constraints_ok(&clause.constraints, &captures)
         {
+          // Bottom-up: rewrite inside captured sub-expressions first, so a
+          // nested match (e.g. the inner `wrap(..)` in `wrap(wrap(42))`) is
+          // rewritten before being spliced into this replacement. The
+          // rendered outer node is never re-scanned, so a swap rule still
+          // terminates in a single pass.
+          let captures = self.rewrite_captures(captures, &tokens, source, end - cursor, 0);
           let rendered = render(&clause.replacement_tokens, &captures);
           let replacement = preserve_leftover_comments(
             rendered,
@@ -114,7 +120,104 @@ impl GritRule {
     }
     finish(source, edits)
   }
+
+  /// Rewrites the inside of every capture in place (bottom-up): each
+  /// captured token range is rewritten with this rule's clauses before the
+  /// capture is spliced into a replacement. Only strictly shrinking
+  /// captures are recursed into, and `depth` is capped at
+  /// [`MAX_REWRITE_DEPTH`]. Comment-bearing gaps around a capture's core
+  /// survive as the prefix/suffix of its rewritten `raw`.
+  fn rewrite_captures(
+    &self,
+    mut captures: BTreeMap<String, Capture>,
+    tokens: &[SigTok],
+    source: &str,
+    matched_len: usize,
+    depth: usize,
+  ) -> BTreeMap<String, Capture> {
+    if depth >= MAX_REWRITE_DEPTH {
+      return captures;
+    }
+    for capture in captures.values_mut() {
+      if capture.texts.is_empty() || capture.texts.len() >= matched_len {
+        continue;
+      }
+      let rewritten = self.rewrite_range(tokens, source, capture.tok_start, capture.tok_end, depth);
+      let prefix = &source[capture.raw_start .. capture.core_start];
+      let suffix = &source[capture.core_end .. capture.raw_end];
+      capture.raw = format!("{prefix}{rewritten}{suffix}");
+      capture.core.clone_from(&rewritten);
+    }
+    captures
+  }
+
+  /// Rewrites the token range `tok_start..tok_end` and returns the text for
+  /// `tokens[tok_start].start..tokens[tok_end - 1].end`, preserving all
+  /// source between matches verbatim. Clauses are tried in source order at
+  /// each position; a match's captures are themselves rewritten (at
+  /// `depth + 1`) before rendering, and the rendered text is not re-scanned.
+  fn rewrite_range(
+    &self,
+    tokens: &[SigTok],
+    source: &str,
+    tok_start: usize,
+    tok_end: usize,
+    depth: usize,
+  ) -> String {
+    if tok_start >= tok_end {
+      return String::new();
+    }
+    let slice_start = tokens[tok_start].start;
+    let slice_end = tokens[tok_end - 1].end;
+    if depth >= MAX_REWRITE_DEPTH {
+      return source[slice_start .. slice_end].to_owned();
+    }
+    let mut out = String::new();
+    let mut cursor = tok_start;
+    let mut byte_cursor = slice_start;
+    while cursor < tok_end {
+      let mut found = None;
+      for clause in &self.clauses {
+        let mut captures = BTreeMap::new();
+        if let Some(end) = match_seq(
+          &clause.pattern_tokens,
+          0,
+          tokens,
+          cursor,
+          source,
+          &mut captures,
+        ) && end > cursor
+          && end <= tok_end
+          && constraints_ok(&clause.constraints, &captures)
+        {
+          found = Some((clause, end, captures));
+          break;
+        }
+      }
+      if let Some((clause, end, captures)) = found {
+        out.push_str(&source[byte_cursor .. tokens[cursor].start]);
+        let captures = self.rewrite_captures(captures, tokens, source, end - cursor, depth + 1);
+        let rendered = render(&clause.replacement_tokens, &captures);
+        let replacement = preserve_leftover_comments(
+          rendered,
+          source,
+          tokens[cursor].start,
+          tokens[end - 1].end,
+          &captures,
+        );
+        out.push_str(&replacement);
+        byte_cursor = tokens[end - 1].end;
+        cursor = end;
+      } else {
+        cursor += 1;
+      }
+    }
+    out.push_str(&source[byte_cursor .. slice_end]);
+    out
+  }
 }
+
+const MAX_REWRITE_DEPTH: usize = 64;
 
 /// Parses a `.grit` rule file's contents.
 ///
@@ -430,6 +533,14 @@ struct Capture {
   core: String,
   raw_start: usize,
   raw_end: usize,
+  /// Token range (`start..end` indices into the significant-token stream)
+  /// this capture spans, for bottom-up rewriting of its interior.
+  tok_start: usize,
+  tok_end: usize,
+  /// Byte range of `core` within the source (`raw_start..core_start` and
+  /// `core_end..raw_end` are any comment-bearing gaps carried in `raw`).
+  core_start: usize,
+  core_end: usize,
 }
 
 fn gap_has_comment(gap: &str) -> bool {
@@ -456,6 +567,10 @@ fn make_capture(
       core: String::new(),
       raw_start: at,
       raw_end: at,
+      tok_start: start,
+      tok_end: end,
+      core_start: at,
+      core_end: at,
     };
   }
   let core_start = tokens[start].start;
@@ -481,6 +596,10 @@ fn make_capture(
     core,
     raw_start,
     raw_end,
+    tok_start: start,
+    tok_end: end,
+    core_start,
+    core_end,
   }
 }
 
@@ -1128,6 +1247,61 @@ or { `legacy($x)` => `modern($x)` }\n";
       "fn f() = old(akeep) + old(keepMore)\n",
     );
     assert_eq!(suffix.output, "fn f() = new(akeep) + old(keepMore)\n");
+  }
+
+  #[test]
+  fn nested_same_name_matches_rewrite_bottom_up() {
+    let rule = "`wrap($x)` => `box($x)`";
+    assert_eq!(
+      apply(rule, "fn f() = wrap(wrap(42))\n").output,
+      "fn f() = box(box(42))\n"
+    );
+    assert_eq!(
+      apply(rule, "fn f() = wrap(wrap(wrap(1)))\n").output,
+      "fn f() = box(box(box(1)))\n"
+    );
+    // A comment inside the outer capture survives the inner rewrite.
+    assert_eq!(
+      apply(rule, "fn f() = wrap(/* keep */ wrap(42))\n").output,
+      "fn f() = box(/* keep */ box(42))\n"
+    );
+  }
+
+  #[test]
+  fn nested_spread_capture_rewrites_inner_calls() {
+    let result = apply(
+      "`foo($...args)` => `bar($...args)`",
+      "fn f() = foo(foo(1), 2)\n",
+    );
+    assert_eq!(result.output, "fn f() = bar(bar(1), 2)\n");
+  }
+
+  #[test]
+  fn swap_rule_terminates_in_one_pass_without_oscillation() {
+    let rule = "`swap($a, $b)` => `swap($b, $a)`";
+    assert_eq!(
+      apply(rule, "fn f() = swap(1, 2)\n").output,
+      "fn f() = swap(2, 1)\n"
+    );
+    assert_eq!(
+      apply(rule, "fn f() = swap(swap(1, 2), 3)\n").output,
+      "fn f() = swap(3, swap(2, 1))\n"
+    );
+  }
+
+  #[test]
+  fn nested_jsx_elements_rewrite_bottom_up() {
+    let parsed = parse_grit_rule(
+      "`<OldBox>$x</OldBox>` => `<NewBox>$x</NewBox>`\n\
+       or { `<OldBox />` => `<NewBox />` }",
+    )
+    .expect("rule parses");
+    let result = apply_grit_rule(
+      &parsed,
+      "let el = <OldBox><OldBox /></OldBox>\n",
+      togi_syntax::FileKind::Tgx,
+    );
+    assert_eq!(result.output, "let el = <NewBox><NewBox /></NewBox>\n");
   }
 
   #[test]
