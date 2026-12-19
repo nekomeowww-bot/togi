@@ -461,7 +461,7 @@ impl<'a> Emitter<'a> {
   /// its string (or `undefined` for `None`), anything else an inline
   /// arrow (ADR-0020/0021).
   pub fn ctor_value(
-    &self,
+    &mut self,
     span: Span,
     target: &ConstructorTarget,
     id: Option<ExprId>,

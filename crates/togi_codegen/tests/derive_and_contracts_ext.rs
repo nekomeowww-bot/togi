@@ -246,3 +246,29 @@ export struct Positive { count: Int }\n\
   );
   assert_eq!(out.trim(), r#"{"count":5,"threw":true}"#);
 }
+
+#[test]
+fn invariant_guards_first_class_constructor_value() {
+  // `let mk = Positive; mk(-5)` builds through the constructor
+  // arrow, which must run the same invariant guard as a direct
+  // construction.
+  let source = "\
+#[invariant(self.count >= 0)]\n\
+export struct Positive { count: Int }\n\
+\nexport fn makeViaValue(n: Int) -> Positive {\n  let mk = Positive\n  mk(n)\n}\n";
+  let code = emit(source);
+  assert!(
+    code.contains("invariant"),
+    "expected invariant check in:\n{code}"
+  );
+  let out = run_node(
+    "invariant_ctor_value",
+    &code,
+    "import * as m from './m.js';\n\
+     const ok = m.makeViaValue(5);\n\
+     let threw = false;\n\
+     try { m.makeViaValue(-5); } catch (e) { threw = String(e.message).includes('invariant'); }\n\
+     console.log(JSON.stringify({ count: ok.count, threw }));\n",
+  );
+  assert_eq!(out.trim(), r#"{"count":5,"threw":true}"#, "{code}");
+}

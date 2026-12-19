@@ -28,11 +28,43 @@ impl Checker<'_> {
       // from inference itself (a destructured element whose type
       // was never pinned) stays lenient — that is the checker's
       // placeholder, not declared-untrusted data.
-      let is_unknown_param = matches!(self.body.exprs.get(expr_id.index()), Some(Expr::Name(name))
-      if self.signature.params.iter().any(|param| {
-        param.name == *name
-          && param.ty.as_ref().is_some_and(Type::is_unknown)
-      }));
+      // A `let`-bound local aliasing an `Unknown` (e.g. `let v = u`
+      // for an `Unknown` parameter `u`) is tainted the same way.
+      // Pattern-bound names (a match arm's `Some(text)`, a parameter
+      // pattern) stay lenient: their `Unknown` is the checker's
+      // unpinned placeholder, not a declared alias. So the local
+      // case additionally requires the name's latest recorded
+      // binding to be the pattern of a `let` statement in this body.
+      let interpolated_name = match self.body.exprs.get(expr_id.index()) {
+        Some(Expr::Name(name)) => Some(name.clone()),
+        _ => None,
+      };
+      let is_unknown_param = interpolated_name.as_ref().is_some_and(|name| {
+        self.signature.params.iter().any(|param| {
+          param.name == *name && param.ty.as_ref().is_some_and(Type::is_unknown)
+        }) || {
+          let local_ty = self
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name.as_str()));
+          match local_ty {
+            Some(bound) => {
+              self.resolve(bound).is_unknown()
+                && self.bindings.iter().rev().find(|(bound_name, _, _)| bound_name == name).is_some_and(|(_, _, pattern)| {
+                  self.body.statements.iter().chain(self.body.exprs.iter().flat_map(|expr| match expr {
+                    Expr::Block { statements, .. } => statements.as_slice(),
+                    _ => &[],
+                  })).any(|statement| matches!(statement, Statement::Let { pattern: let_pattern, .. } if let_pattern == pattern))
+                })
+            },
+            None => self
+              .module_lets
+              .get(name.as_str())
+              .is_some_and(|bound| self.resolve(bound).is_unknown()),
+          }
+        }
+      });
       if is_unknown_param && self.resolve(&ty).is_unknown() {
         self.issues.push(TypeIssue::new(
           TYPE_MISMATCH_CODE,

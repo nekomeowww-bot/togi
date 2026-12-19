@@ -10,10 +10,12 @@ use super::{
   HirTypeId,
   IssueAt,
   ResolvedExpr,
+  Statement,
   TYPE_MISMATCH_CODE,
   Type,
   TypeData,
   TypeIssue,
+  pattern_names,
 };
 
 impl Checker<'_> {
@@ -191,12 +193,28 @@ impl Checker<'_> {
     if !matches!(name.as_str(), "Number" | "parseInt" | "parseFloat") {
       return None;
     }
-    if self.scopes.iter().any(|scope| scope.contains_key(name))
-      || self.tree.items.iter().any(
-        |item| matches!(item, togi_hir::Item::Function(f) if f.name == *name && !f.is_method()),
-      )
+    // Any binding of the same name shadows the global: a local, a
+    // module-level `fn` or `let`, or an import — including a
+    // non-togi (JavaScript) import, whose binding has no traced
+    // signature but still binds the name in this module.
+    let shadowed = self.scopes.iter().any(|scope| scope.contains_key(name))
+      || self.module_lets.contains_key(name.as_str())
+      || self.tree.items.iter().any(|item| {
+        matches!(item, togi_hir::Item::Function(f) if f.name == *name && !f.is_method())
+          || matches!(item, togi_hir::Item::Import(import) if import.bindings.iter().any(|binding| binding.local == *name))
+      })
       || self.imported_signature(name).is_some()
-    {
+      || self.tree.items.iter().any(|item| {
+        let togi_hir::Item::TopLevel(top) = item else {
+          return false;
+        };
+        let top_body = togi_hir::function_body(self.db, self.file, top.id);
+        top_body.statements.iter().any(|statement| {
+          matches!(statement, Statement::Let { pattern, .. }
+            if pattern_names(&top_body, *pattern).iter().any(|bound| bound == name.as_str()))
+        })
+      });
+    if shadowed {
       return None;
     }
     let (min, max) = match name.as_str() {

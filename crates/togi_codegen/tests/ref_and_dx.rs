@@ -82,6 +82,43 @@ fn ref_in_annotation_and_dts_render_as_value_object() {
 }
 
 #[test]
+fn ref_new_clones_collection_argument() {
+  // The cell owns a copy: pushing to the source afterwards does
+  // not leak into the cell.
+  let code = emit(
+    "fn count() -> Int {\n  let mut a = [1, 2]\n  let r = Ref::new(a)\n  let _ = a.push(3)\n  r.get().length\n}\n\nconsole.log(count())\n",
+  );
+  assert_eq!(run_node("new-clone", &code).trim(), "2", "{code}");
+}
+
+#[test]
+fn ref_set_clones_collection_argument() {
+  let code = emit(
+    "fn count() -> Int {\n  let mut a = [1, 2]\n  let r = Ref::new([0])\n  r.set(a)\n  let _ = a.push(3)\n  r.get().length\n}\n\nconsole.log(count())\n",
+  );
+  assert_eq!(run_node("set-clone", &code).trim(), "2", "{code}");
+}
+
+#[test]
+fn ref_get_clones_collection_result() {
+  // Mutating a collection read out of the cell never mutates the
+  // cell's own contents.
+  let code = emit(
+    "fn count() -> Int {\n  let r = Ref::new([1])\n  let mut b = r.get()\n  let _ = b.push(2)\n  r.get().length\n}\n\nconsole.log(count())\n",
+  );
+  assert_eq!(run_node("get-clone", &code).trim(), "1", "{code}");
+}
+
+#[test]
+fn ref_update_evaluates_receiver_once() {
+  // `make().update(f)` must call `make` exactly once.
+  let code = emit(
+    "fn probe() -> Int {\n  let calls = Ref::new(0)\n  let make = () => {\n    calls.update((n) => n + 1)\n    Ref::new(41)\n  }\n  make().update((n) => n + 1)\n  calls.get()\n}\n\nconsole.log(probe())\n",
+  );
+  assert_eq!(run_node("update-once", &code).trim(), "1", "{code}");
+}
+
+#[test]
 fn pure_number_coercions_run_under_node() {
   let code = emit(
     "fn total(s: String) -> Number = parseInt(s, 10) + parseFloat('0.5') + Number('1')\n\nconsole.log(total('41'))\n",

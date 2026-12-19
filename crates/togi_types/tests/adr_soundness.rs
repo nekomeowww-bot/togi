@@ -335,3 +335,42 @@ fn pure_number_parse_int_and_parse_float_return_number() {
   assert_clean("fn f(s: String) -> Int = Int::from(parseInt(s)).unwrapOr(0)\n");
   assert_clean("fn f(s: String) -> Number = Number(s) + parseFloat(s)\n");
 }
+
+#[test]
+fn unknown_alias_interpolation_in_string_is_rejected() {
+  // `let v = u` aliases the `Unknown` parameter; interpolating the
+  // alias must be rejected just like interpolating `u` directly.
+  let source = "export fn f(u: Unknown) -> String {\n  let v = u\n  'val={v}'\n}\n";
+  assert_has_code(source, "togi/type-mismatch");
+  assert!(
+    rendered(source).contains("decode it first"),
+    "{source:?}:\n{}",
+    rendered(source)
+  );
+  // A second alias hop stays tainted.
+  let chained = "fn f(u: Unknown) -> String {\n  let v = u\n  let w = v\n  'val={w}'\n}\n";
+  assert_has_code(chained, "togi/type-mismatch");
+}
+
+#[test]
+fn top_level_let_shadows_pure_parse_int() {
+  // A module-level `let parseInt = 5` shadows the pure built-in, so
+  // calling it is calling a number — not the pure coercion.
+  let source = "let parseInt = 5\nfn g() -> Number = parseInt('41')\n";
+  assert_has_code(source, "togi/type-mismatch");
+  // The unshadowed built-in stays pure and clean.
+  assert_clean("fn g(s: String) -> Number = parseInt(s)\n");
+}
+
+#[test]
+fn imported_parse_int_stays_extern_with_js() {
+  // An imported (non-togi) `parseInt` shadows the pure built-in and
+  // is an extern JavaScript call, not the pure `Number`-returning
+  // coercion: its result is the `Extern` hole, assignable to `Int`
+  // (the pure result `Number` would need an `Int` conversion), and
+  // it declares `Js` when used from an exported function.
+  assert_clean("import { parseInt } from './ext.js'\nfn g() -> Int = parseInt('41')\n");
+  assert_clean(
+    "import { parseInt } from './ext.js'\nexport fn g() -> Number with Js = parseInt('41')\n",
+  );
+}

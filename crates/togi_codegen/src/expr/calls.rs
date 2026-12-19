@@ -526,8 +526,35 @@ impl<'a> Emitter<'a> {
       return None;
     }
     let arg_id = Self::call_arg_expr(args, 0)?;
+    let arg_span = span_of(map.expr_range(arg_id));
     let value = self.lower_expr(body, map, arg_id, sink);
+    // Value semantics: the cell owns a shallow copy of a collection
+    // argument, so later mutation of the source cannot alias it.
+    let value = self.maybe_clone_collection(body, arg_span, arg_id, value);
     Some(self.make_object(span, vec![("value".to_owned(), value)]))
+  }
+
+  /// The shallow-copy shape for a `Ref::get` result: `Array`/`Map`/
+  /// `Set` when the cell's inner type (or the call's inferred type)
+  /// is a native collection, `None` otherwise.
+  pub fn ref_get_clone_kind(
+    &self,
+    id: ExprId,
+    object: ExprId,
+  ) -> Option<crate::stmt::CollectionClone> {
+    use crate::stmt::CollectionClone;
+    let kind_of = |ty: &togi_types::Type| match ty.data() {
+      togi_types::TypeData::Array(_) => Some(CollectionClone::Array),
+      togi_types::TypeData::Map(..) => Some(CollectionClone::Map),
+      togi_types::TypeData::Set(_) => Some(CollectionClone::Set),
+      _ => None,
+    };
+    self
+      .expr_types
+      .get(&object.0)
+      .and_then(togi_types::Type::ref_inner)
+      .and_then(|inner| kind_of(&inner))
+      .or_else(|| self.expr_types.get(&id.0).and_then(kind_of))
   }
 
   /// Lowers the built-in `Ref<T>` methods: `r.get()` to `r.value`,
@@ -569,12 +596,21 @@ impl<'a> Emitter<'a> {
     match name.as_str() {
       "get" => {
         let receiver = self.lower_expr(body, map, object, sink);
-        Some(self.member_expr(span, receiver, "value"))
+        let value = self.member_expr(span, receiver, "value");
+        // A collection read out of the cell is shallow-copied, so
+        // mutating the result never mutates the cell's contents.
+        let clone_kind = self.ref_get_clone_kind(id, object);
+        Some(match clone_kind {
+          Some(kind) => self.clone_collection(span, kind, value),
+          None => value,
+        })
       },
       "set" => {
         let arg_id = Self::call_arg_expr(args, 0)?;
+        let arg_span = span_of(map.expr_range(arg_id));
         let receiver = self.lower_expr(body, map, object, sink);
         let value = self.lower_expr(body, map, arg_id, sink);
+        let value = self.maybe_clone_collection(body, arg_span, arg_id, value);
         let assign = Expression::new_assignment_expression(
           span,
           AssignmentOperator::Assign,
@@ -591,8 +627,30 @@ impl<'a> Emitter<'a> {
       },
       _ => {
         let arg_id = Self::call_arg_expr(args, 0)?;
-        let receiver = self.lower_expr(body, map, object, sink);
-        let receiver_read = self.lower_expr(body, map, object, sink);
+        // A non-trivial receiver (`make().update(f)`) is evaluated
+        // once into a temporary; lowering it twice would call it
+        // twice. A plain name read is pure and stays inline.
+        let receiver_temp = if matches!(body.exprs.get(object.index()), Some(Expr::Name(_))) {
+          None
+        } else {
+          let temp = self.fresh_temp();
+          let receiver_value = self.lower_expr(body, map, object, sink);
+          sink.push(self.variable_statement(
+            span,
+            VariableDeclarationKind::Const,
+            &temp,
+            Some(receiver_value),
+          ));
+          Some(temp)
+        };
+        let receiver = match &receiver_temp {
+          Some(temp) => self.ident_expr(span, temp),
+          None => self.lower_expr(body, map, object, sink),
+        };
+        let receiver_read = match &receiver_temp {
+          Some(temp) => self.ident_expr(span, temp),
+          None => self.lower_expr(body, map, object, sink),
+        };
         let read_back = self.member_expr(span, receiver_read, "value");
         let func = self.lower_expr(body, map, arg_id, sink);
         let new_value = self.call_expr(span, func, vec![read_back]);

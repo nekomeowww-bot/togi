@@ -235,7 +235,7 @@ impl<'a> Emitter<'a> {
   /// are the declared fields (ADR-0021). No helper is emitted; the
   /// arrow body is the same construction a call would build.
   pub fn lower_constructor_value(
-    &self,
+    &mut self,
     span: Span,
     target: &ConstructorTarget,
     payload_ty: Option<&togi_types::Type>,
@@ -261,13 +261,25 @@ impl<'a> Emitter<'a> {
       _ => self.build_construct(span, target, slots, Vec::new()),
     };
     let formal = self.formal_params(&params, &[], span);
+    let arrow_body = if target.invariants.is_empty() {
+      ArrowFunctionBody::from(body)
+    } else {
+      let mut fn_body = Vec::new();
+      let guarded = self.guard_struct_invariants(span, target, body, &mut fn_body);
+      fn_body.push(Statement::new_return_statement(
+        span,
+        Some(guarded),
+        &self.builder,
+      ));
+      ArrowFunctionBody::FunctionBody(self.function_body_boxed(span, fn_body))
+    };
     Expression::new_arrow_function_expression(
       span,
       false,
       None,
       formal,
       None,
-      ArrowFunctionBody::from(body),
+      arrow_body,
       &self.builder,
     )
   }
@@ -466,9 +478,20 @@ impl<'a> Emitter<'a> {
       scope.map.insert("self".to_owned(), temp.clone());
       scope.js_names.insert(temp.clone());
     }
+    // The snippet is a standalone body whose `ExprId`s collide with
+    // the enclosing body's by arena index, so every per-body side
+    // table is cleared while it lowers and restored afterwards.
     let saved_resolved = std::mem::take(&mut self.expr_resolved);
     let saved_method_calls = std::mem::take(&mut self.method_calls);
+    let saved_method_values = std::mem::take(&mut self.method_values);
     let saved_expr_types = std::mem::take(&mut self.expr_types);
+    let saved_intrinsic_calls = std::mem::take(&mut self.intrinsic_calls);
+    let saved_some_payloads = std::mem::take(&mut self.some_payloads);
+    let saved_decode_calls = std::mem::take(&mut self.decode_calls);
+    let saved_propagates = std::mem::take(&mut self.propagates);
+    let saved_decode_temps = std::mem::take(&mut self.decode_temps);
+    let saved_handle_effects = std::mem::take(&mut self.handle_effects);
+    let saved_ctl_handle_effects = std::mem::take(&mut self.ctl_handle_effects);
     for inv_text in &target.invariants {
       if let Some(with) = togi_hir::lower_expr_snippet(inv_text)
         && let Some(tail) = with.body.tail
@@ -479,7 +502,15 @@ impl<'a> Emitter<'a> {
     }
     self.expr_resolved = saved_resolved;
     self.method_calls = saved_method_calls;
+    self.method_values = saved_method_values;
     self.expr_types = saved_expr_types;
+    self.intrinsic_calls = saved_intrinsic_calls;
+    self.some_payloads = saved_some_payloads;
+    self.decode_calls = saved_decode_calls;
+    self.propagates = saved_propagates;
+    self.decode_temps = saved_decode_temps;
+    self.handle_effects = saved_handle_effects;
+    self.ctl_handle_effects = saved_ctl_handle_effects;
     self.pop_scope();
     self.contract_fn_name = saved_fn_name;
     self.ident_expr(span, &temp)
