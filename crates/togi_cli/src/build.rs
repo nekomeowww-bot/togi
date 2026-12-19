@@ -178,6 +178,11 @@ fn write_emitted_file(
     eprintln!("error: cannot write {}: {error}", map_path.display());
     return Err(ExitCode::from(2));
   }
+  // Remove stale opposite-extension outputs when switching between
+  // `"jsx": "preserve"` (`.jsx`) and runtime lowering (`.js`).
+  let other_ext = if ext == "jsx" { "js" } else { "jsx" };
+  let _ = std::fs::remove_file(js_path.with_extension(other_ext));
+  let _ = std::fs::remove_file(js_path.with_extension(format!("{other_ext}.map")));
   let Some(declarations) = togi_dts::emit_dts(db, package, file_id) else {
     eprintln!("error: internal error: declaration emission produced nothing for {rel}");
     return Err(ExitCode::from(2));

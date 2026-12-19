@@ -29,15 +29,54 @@ pub(super) fn resolve_jsx_import_source(package_root: &str, file_path: &str) -> 
     }
     let candidate = dir.join("tsconfig.json");
     if candidate.is_file() {
-      let found = std::fs::read_to_string(&candidate)
-        .ok()
-        .and_then(|text| extract_jsx_import_source(&text))
+      let mut visited = std::collections::BTreeSet::new();
+      return resolve_source_chain(&candidate, &mut visited, 0)
         .map(|source| source.trim_end_matches('/').to_owned())
         .filter(|source| !source.is_empty());
-      return found;
     }
   }
   None
+}
+
+fn resolve_extends_path(from_config: &Path, extends: &str) -> Option<PathBuf> {
+  if !extends.starts_with('.') && !Path::new(extends).is_absolute() {
+    return None;
+  }
+  let base_dir = from_config.parent()?;
+  let raw = base_dir.join(extends);
+  if raw.is_file() {
+    return Some(raw);
+  }
+  let with_json = base_dir.join(format!("{extends}.json"));
+  if with_json.is_file() {
+    return Some(with_json);
+  }
+  let dir_tsconfig = raw.join("tsconfig.json");
+  if dir_tsconfig.is_file() {
+    return Some(dir_tsconfig);
+  }
+  None
+}
+
+fn resolve_source_chain(
+  config_path: &Path,
+  visited: &mut std::collections::BTreeSet<PathBuf>,
+  depth: usize,
+) -> Option<String> {
+  if depth >= 16 {
+    return None;
+  }
+  let key = std::fs::canonicalize(config_path).unwrap_or_else(|_| config_path.to_path_buf());
+  if !visited.insert(key) {
+    return None;
+  }
+  let text = std::fs::read_to_string(config_path).ok()?;
+  let (source, extends) = extract_jsx_import_source_and_extends(&text);
+  if source.is_some() {
+    return source;
+  }
+  let parent = resolve_extends_path(config_path, extends.as_deref()?)?;
+  resolve_source_chain(&parent, visited, depth + 1)
 }
 
 /// The module specifier `JSX` should be imported from for a raw
@@ -52,18 +91,27 @@ pub(super) fn jsx_module_specifier(source: &str) -> String {
   }
 }
 
-/// Extracts `compilerOptions.jsxImportSource` from `tsconfig.json`
-/// text by parsing its structure (JSONC: comments and trailing
-/// commas tolerated), so a `"jsxImportSource"` occurring inside a
-/// string value elsewhere is never mistaken for the key.
-fn extract_jsx_import_source(text: &str) -> Option<String> {
+/// Extracts `compilerOptions.jsxImportSource` and top-level `extends`
+/// from `tsconfig.json` text by parsing its structure (JSONC:
+/// comments and trailing commas tolerated), so a `"jsxImportSource"`
+/// occurring inside a string value elsewhere is never mistaken for
+/// the key.
+fn extract_jsx_import_source_and_extends(text: &str) -> (Option<String>, Option<String>) {
   let cleaned = strip_json_comments(text);
-  let root = JsonParser::new(&cleaned).parse_value()?;
-  let options = object_get(&root, "compilerOptions")?;
-  match object_get(options, "jsxImportSource") {
-    Some(JsonValue::Text(value)) => Some(value.clone()),
+  let Some(root) = JsonParser::new(&cleaned).parse_value() else {
+    return (None, None);
+  };
+  let extends = match object_get(&root, "extends") {
+    Some(JsonValue::Text(value)) if !value.trim().is_empty() => Some(value.clone()),
     _ => None,
-  }
+  };
+  let source = object_get(&root, "compilerOptions").and_then(|options| {
+    match object_get(options, "jsxImportSource") {
+      Some(JsonValue::Text(value)) if !value.trim().is_empty() => Some(value.clone()),
+      _ => None,
+    }
+  });
+  (source, extends)
 }
 
 /// Removes `//` and `/* … */` comments outside string literals.
@@ -235,5 +283,33 @@ impl<'a> JsonParser<'a> {
       }
     }
     None
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::resolve_jsx_import_source;
+
+  #[test]
+  fn resolve_jsx_import_source_follows_extends() {
+    let dir = std::env::temp_dir().join(format!("togi-dts-extends-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("app/src")).unwrap();
+    std::fs::write(
+      dir.join("tsconfig.base.json"),
+      "{ \"compilerOptions\": { \"jsxImportSource\": \"hono/jsx\" } }\n",
+    )
+    .unwrap();
+    std::fs::write(
+      dir.join("app/tsconfig.json"),
+      "{ \"extends\": \"../tsconfig.base\" }\n",
+    )
+    .unwrap();
+    let app_root = dir.join("app").to_string_lossy().into_owned();
+    assert_eq!(
+      resolve_jsx_import_source(&app_root, "src/view.tgx").as_deref(),
+      Some("hono/jsx")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

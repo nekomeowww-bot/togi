@@ -47,15 +47,13 @@ fn jsx_config_for_path(path: &Path) -> JsxConfig {
     }
     let candidate = dir.join("tsconfig.json");
     if candidate.is_file() {
-      let mut config = JsxConfig::default();
-      if let Ok(text) = std::fs::read_to_string(&candidate) {
-        config = extract_jsx_config(&text);
-        let source = config.import_source.trim_end_matches('/').to_owned();
-        if source.is_empty() {
-          "react".clone_into(&mut config.import_source);
-        } else {
-          source.clone_into(&mut config.import_source);
-        }
+      let mut visited = std::collections::BTreeSet::new();
+      let mut config = resolve_jsx_config_chain(&candidate, &mut visited, 0);
+      let source = config.import_source.trim_end_matches('/').to_owned();
+      if source.is_empty() {
+        "react".clone_into(&mut config.import_source);
+      } else {
+        config.import_source = source;
       }
       return config;
     }
@@ -63,25 +61,104 @@ fn jsx_config_for_path(path: &Path) -> JsxConfig {
   JsxConfig::default()
 }
 
+struct PartialJsxConfig {
+  import_source: Option<String>,
+  preserve: Option<bool>,
+  extends: Option<String>,
+}
+
+fn parse_partial_jsx_config(text: &str) -> PartialJsxConfig {
+  let mut out = PartialJsxConfig {
+    import_source: None,
+    preserve: None,
+    extends: None,
+  };
+  let cleaned = strip_json_comments(text);
+  let Some(root) = JsonParser::new(&cleaned).parse_value() else {
+    return out;
+  };
+  if let Some(JsonValue::Text(extends)) = object_get(&root, "extends")
+    && !extends.trim().is_empty()
+  {
+    out.extends = Some(extends.clone());
+  }
+  if let Some(options) = object_get(&root, "compilerOptions") {
+    if let Some(JsonValue::Text(value)) = object_get(options, "jsxImportSource")
+      && !value.trim().is_empty()
+    {
+      out.import_source = Some(value.clone());
+    }
+    if let Some(JsonValue::Text(value)) = object_get(options, "jsx") {
+      out.preserve = Some(value == "preserve");
+    }
+  }
+  out
+}
+
+fn resolve_extends_path(from_config: &Path, extends: &str) -> Option<PathBuf> {
+  if !extends.starts_with('.') && !Path::new(extends).is_absolute() {
+    return None;
+  }
+  let base_dir = from_config.parent()?;
+  let raw = base_dir.join(extends);
+  if raw.is_file() {
+    return Some(raw);
+  }
+  let with_json = base_dir.join(format!("{extends}.json"));
+  if with_json.is_file() {
+    return Some(with_json);
+  }
+  let dir_tsconfig = raw.join("tsconfig.json");
+  if dir_tsconfig.is_file() {
+    return Some(dir_tsconfig);
+  }
+  None
+}
+
+fn resolve_jsx_config_chain(
+  config_path: &Path,
+  visited: &mut std::collections::BTreeSet<PathBuf>,
+  depth: usize,
+) -> JsxConfig {
+  if depth >= 16 {
+    return JsxConfig::default();
+  }
+  let key = std::fs::canonicalize(config_path).unwrap_or_else(|_| config_path.to_path_buf());
+  if !visited.insert(key) {
+    return JsxConfig::default();
+  }
+  let Ok(text) = std::fs::read_to_string(config_path) else {
+    return JsxConfig::default();
+  };
+  let partial = parse_partial_jsx_config(&text);
+  let mut config = partial
+    .extends
+    .as_deref()
+    .and_then(|ext| resolve_extends_path(config_path, ext))
+    .map_or_else(JsxConfig::default, |parent| {
+      resolve_jsx_config_chain(&parent, visited, depth + 1)
+    });
+  if let Some(source) = partial.import_source {
+    config.import_source = source;
+  }
+  if let Some(preserve) = partial.preserve {
+    config.preserve = preserve;
+  }
+  config
+}
+
 /// Extracts `compilerOptions.jsxImportSource` and `"jsx": "preserve"`
 /// from `tsconfig.json` text (JSONC tolerated). Defaults apply when
 /// the keys are absent or malformed.
+#[allow(dead_code)]
 pub fn extract_jsx_config(text: &str) -> JsxConfig {
+  let partial = parse_partial_jsx_config(text);
   let mut config = JsxConfig::default();
-  let cleaned = strip_json_comments(text);
-  let Some(root) = JsonParser::new(&cleaned).parse_value() else {
-    return config;
-  };
-  let Some(options) = object_get(&root, "compilerOptions") else {
-    return config;
-  };
-  if let Some(JsonValue::Text(value)) = object_get(options, "jsxImportSource")
-    && !value.trim().is_empty()
-  {
-    config.import_source.clone_from(value);
+  if let Some(source) = partial.import_source {
+    config.import_source = source;
   }
-  if let Some(JsonValue::Text(value)) = object_get(options, "jsx") {
-    config.preserve = value == "preserve";
+  if let Some(preserve) = partial.preserve {
+    config.preserve = preserve;
   }
   config
 }
@@ -345,6 +422,38 @@ mod tests {
     // An empty root keeps the plain (relative) behavior: no tsconfig
     // is found walking up from a bare relative path.
     assert_eq!(jsx_import_source_for_file("", "nope/view.tgx"), "react");
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn jsx_config_follows_tsconfig_extends_and_child_overrides() {
+    let dir = std::env::temp_dir().join(format!("togi-tsconfig-extends-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("app/src")).unwrap();
+    std::fs::write(
+      dir.join("tsconfig.base.json"),
+      "{ \"compilerOptions\": { \"jsx\": \"preserve\", \"jsxImportSource\": \"hono/jsx\" } }\n",
+    )
+    .unwrap();
+    std::fs::write(
+      dir.join("app/tsconfig.json"),
+      "{ \"extends\": \"../tsconfig.base\" }\n",
+    )
+    .unwrap();
+    let app_root = dir.join("app").to_string_lossy().into_owned();
+    let inherited = super::jsx_config_for_file(&app_root, "src/view.tgx");
+    assert_eq!(inherited.import_source, "hono/jsx");
+    assert!(inherited.preserve);
+
+    // Child overrides base while inheriting untouched fields.
+    std::fs::write(
+      dir.join("app/tsconfig.json"),
+      "{ \"extends\": \"../tsconfig.base.json\", \"compilerOptions\": { \"jsx\": \"react-jsx\" } }\n",
+    )
+    .unwrap();
+    let overridden = super::jsx_config_for_file(&app_root, "src/view.tgx");
+    assert_eq!(overridden.import_source, "hono/jsx");
+    assert!(!overridden.preserve);
     let _ = std::fs::remove_dir_all(&dir);
   }
 }
