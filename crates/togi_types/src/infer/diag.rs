@@ -6,6 +6,7 @@ use super::{
   Diagnostic,
   ExprId,
   Fix,
+  FixSafety,
   IssueAt,
   Item,
   ItemId,
@@ -81,6 +82,7 @@ pub fn signature_diagnostics(
           .filter(|ty| !contains_unknown(ty))
       {
         diagnostic = diagnostic.with_fix(Fix {
+          safety: FixSafety::Exact,
           message: format!("add type annotation `: {param_ty}`"),
           edits: vec![TextEdit {
             range: TextRange::empty(param_range.end()),
@@ -95,6 +97,7 @@ pub fn signature_diagnostics(
         && let Some(at) = return_type_insert_position(&text, item_map)
       {
         diagnostic = diagnostic.with_fix(Fix {
+          safety: FixSafety::Exact,
           message: format!("add return type `-> {return_ty}`"),
           edits: vec![TextEdit {
             range: TextRange::empty(at),
@@ -190,6 +193,7 @@ pub fn infer_body_diagnostics(
           let fix = item_map.effects.map_or_else(
             || {
               item_map.signature_tail.map(|tail| Fix {
+                safety: FixSafety::Exact,
                 message: format!("declare the row `with {row_text}`"),
                 edits: vec![TextEdit {
                   range: TextRange::empty(tail.end()),
@@ -199,6 +203,7 @@ pub fn infer_body_diagnostics(
             },
             |row_range| {
               Some(Fix {
+                safety: FixSafety::Exact,
                 message: format!("declare the row `with {row_text}`"),
                 edits: vec![TextEdit {
                   range: row_range,
@@ -214,6 +219,7 @@ pub fn infer_body_diagnostics(
       }
       if issue.code == MISSING_AWAIT_CODE {
         diagnostic = diagnostic.with_fix(Fix {
+          safety: FixSafety::Exact,
           message: "add `.await`".to_owned(),
           edits: vec![TextEdit {
             range: TextRange::empty(range.end()),
@@ -223,6 +229,7 @@ pub fn infer_body_diagnostics(
       }
       if issue.code == NEEDLESS_AWAIT_CODE && u32::from(range.end()) >= 6 {
         diagnostic = diagnostic.with_fix(Fix {
+          safety: FixSafety::Exact,
           message: "remove the needless `.await`".to_owned(),
           edits: vec![TextEdit {
             range: TextRange::new(TextSize::from(u32::from(range.end()) - 6), range.end()),
@@ -239,6 +246,7 @@ pub fn infer_body_diagnostics(
         if let Some(first) = candidates.and_then(|candidates| candidates.first()) {
           let qualified = qualified_variant_name(first);
           diagnostic = diagnostic.with_fix(Fix {
+            safety: FixSafety::Suggestion,
             message: format!("qualify the variant as `{qualified}`"),
             edits: vec![TextEdit {
               range,

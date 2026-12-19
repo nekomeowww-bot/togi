@@ -7,6 +7,7 @@ use super::{
   Expr,
   ExprId,
   Fix,
+  FixSafety,
   MAX_DEPTH,
   NEW_CONSTRUCTOR_CODE,
   PositionalCheck,
@@ -185,6 +186,7 @@ impl Resolver<'_> {
           range,
         )
         .with_fix(Fix {
+          safety: FixSafety::Exact,
           message: "drop `new`".to_owned(),
           edits: vec![TextEdit {
             range: TextRange::new(range.start(), callee_range.start()),
@@ -406,6 +408,7 @@ impl Resolver<'_> {
       diagnostic
     } else {
       diagnostic.with_fix(Fix {
+        safety: FixSafety::Exact,
         message: format!("name the arguments: {listing}"),
         edits,
       })

@@ -1,9 +1,6 @@
-use std::{
-  collections::{HashMap, HashSet},
-  fmt::Write as _,
-  path::Path,
-};
+use std::{fmt::Write as _, path::Path};
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use togi_db::{Database, Diagnostic, Package, SourceFile};
 use togi_hir::{Item, ItemId};
 use togi_syntax::TextRange;
@@ -25,7 +22,7 @@ impl<'a> ModuleChecker<'a> {
   ) -> Self {
     let tree = togi_hir::module_item_tree(db, file);
     let file_path = file.path(db).to_owned();
-    let mut imported_locals: HashSet<String> = HashSet::new();
+    let mut imported_locals: FxHashSet<String> = FxHashSet::default();
     for item in &tree.items {
       if let Item::Import(item) = item
         && let Some(source) = &item.source
@@ -48,9 +45,9 @@ impl<'a> ModuleChecker<'a> {
       project_root: absolute,
       effective_root,
       imported_locals,
-      module_value_names: HashSet::new(),
-      local_type_names: HashMap::new(),
-      foreign_type_names: HashMap::new(),
+      module_value_names: FxHashSet::default(),
+      local_type_names: FxHashMap::default(),
+      foreign_type_names: FxHashMap::default(),
       import_lines: Vec::new(),
       any_locals: Vec::new(),
       siblings: Vec::new(),
@@ -133,7 +130,7 @@ impl<'a> ModuleChecker<'a> {
       let with = togi_hir::function_body_with_source_map(self.db, self.file, item_id);
       let types = togi_types::infer_body(self.db, self.package, self.file, item_id);
       let resolved = togi_hir::resolve_body(self.db, self.package, self.file, item_id);
-      let mut declared_names: HashSet<String> = with
+      let mut declared_names: FxHashSet<String> = with
         .body
         .params
         .iter()

@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rustc_hash::FxHashSet;
 use togi_db::{
   AMBIGUOUS_OPERATION_CODE,
   AMBIGUOUS_VARIANT_CODE,
@@ -63,7 +64,7 @@ use togi_hir::{
   VariantPatternField,
   VariantPatternInfo,
 };
-use togi_syntax::{Fix, TextEdit, TextRange, TextSize};
+use togi_syntax::{Fix, FixSafety, TextEdit, TextRange, TextSize};
 
 use crate::{
   signatures::{
@@ -235,7 +236,7 @@ struct Checker<'a> {
   method_values: BTreeMap<ExprId, MethodValue>,
   /// Usefulness states on the current recursion path (see
   /// [`Checker::useful`]).
-  useful_active: std::collections::HashSet<UsefulState>,
+  useful_active: FxHashSet<UsefulState>,
   subs: BTreeMap<u32, Type>,
   next_var: u32,
   /// Row-variable substitutions (effect rows bound to row variables).

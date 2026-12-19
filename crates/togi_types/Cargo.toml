@@ -14,6 +14,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rustc-hash.workspace = true
 salsa.workspace = true
 togi_db.workspace = true
 togi_hir.workspace = true

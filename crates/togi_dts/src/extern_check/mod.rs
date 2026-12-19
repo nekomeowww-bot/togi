@@ -14,11 +14,9 @@
 //! Packages with no installed types are declared `any` instead of
 //! imported, so an uninstalled `zod` never produces `TS2307`.
 
-use std::{
-  collections::{HashMap, HashSet},
-  path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use togi_db::{Database, Diagnostic, Package, SourceFile};
 use togi_hir::{Body, BodySourceMap, ExprId, ModuleItemTree, ResolvedExpr};
 use togi_syntax::TextRange;
@@ -65,8 +63,8 @@ struct BodyCtx {
   body: Body,
   source_map: BodySourceMap,
   types: BodyTypes,
-  resolved: HashMap<ExprId, ResolvedExpr>,
-  declared_names: HashSet<String>,
+  resolved: FxHashMap<ExprId, ResolvedExpr>,
+  declared_names: FxHashSet<String>,
   /// Whether this context is a top-level statement item: its `let`
   /// bindings are module values visible to later contexts.
   top_level: bool,
@@ -112,12 +110,12 @@ struct ModuleChecker<'a> {
   tree: ModuleItemTree,
   project_root: PathBuf,
   effective_root: PathBuf,
-  imported_locals: HashSet<String>,
-  module_value_names: HashSet<String>,
+  imported_locals: FxHashSet<String>,
+  module_value_names: FxHashSet<String>,
   /// Local `struct`/`enum`/`type` name -> shadow TypeScript name.
-  local_type_names: HashMap<String, String>,
+  local_type_names: FxHashMap<String, String>,
   /// Foreign declaration -> shadow import alias.
-  foreign_type_names: HashMap<DeclKey, String>,
+  foreign_type_names: FxHashMap<DeclKey, String>,
   import_lines: Vec<String>,
   any_locals: Vec<String>,
   siblings: Vec<(String, String)>,
@@ -126,7 +124,7 @@ struct ModuleChecker<'a> {
   /// Togi function name (local or imported from a `.tg` module) ->
   /// parameter types in order (`None` for unannotated): the boundary
   /// types for call arguments (ADR-0019 slice C).
-  fn_params: HashMap<String, Vec<Option<Type>>>,
+  fn_params: FxHashMap<String, Vec<Option<Type>>>,
   /// Closure nesting depth during interaction collection: a
   /// `return` inside a closure is checked against the closure's
   /// own return type, never the enclosing function's.
@@ -154,12 +152,12 @@ struct Builder<'m> {
   text: String,
   spans: Vec<(usize, usize, TextRange)>,
   decls: Vec<Decl>,
-  decl_names: HashSet<String>,
+  decl_names: FxHashSet<String>,
   depth: usize,
   /// Names bound by enclosing shadow arrow parameters / block
   /// locals: uses refer to those bindings, never to a hoisted
   /// `const … = undefined as any` declaration.
-  scopes: Vec<HashSet<String>>,
+  scopes: Vec<FxHashSet<String>>,
 }
 
 type Checkpoint = (usize, usize, usize);

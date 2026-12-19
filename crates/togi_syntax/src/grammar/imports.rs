@@ -19,7 +19,7 @@ use super::{
 )]
 use crate::{
   TogiSyntaxKind::{self, *},
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   parser::TogiParser,
 };
 /// Every ECMAScript import form (ADR-0031): `import { a, b } from 'x'`,
@@ -43,6 +43,7 @@ pub(super) fn parse_import_declaration(p: &mut TogiParser) -> CompletedMarker {
         ),
     );
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: "drop `type`".to_owned(),
       edits: vec![TextEdit {
         range,

@@ -1,0 +1,5 @@
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "HashMap uses randomized hashing; use rustc_hash::FxHashMap or BTreeMap for deterministic output (ADR-0033)" },
+  { path = "std::collections::HashSet", reason = "HashSet uses randomized hashing; use rustc_hash::FxHashSet or BTreeSet for deterministic output (ADR-0033)" },
+  { path = "std::collections::hash_map::RandomState", reason = "RandomState is non-deterministic; use rustc_hash::FxBuildHasher (ADR-0033)" },
+]

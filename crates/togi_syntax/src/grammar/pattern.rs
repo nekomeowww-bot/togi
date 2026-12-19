@@ -32,7 +32,7 @@ use super::{
   parse_name,
   scan_delimited,
 };
-use crate::diagnostics::{Fix, TextEdit};
+use crate::diagnostics::{Fix, FixSafety, TextEdit};
 #[allow(
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
@@ -255,6 +255,7 @@ fn parse_variant_pattern(p: &mut TogiParser) -> CompletedMarker {
           )),
       );
       p.add_fix(open_range, Fix {
+        safety: FixSafety::Exact,
         message: "replace `( … )` with `{ … }`".to_owned(),
         edits: vec![
           TextEdit {

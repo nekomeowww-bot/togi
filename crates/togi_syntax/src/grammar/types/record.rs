@@ -6,7 +6,7 @@ use biome_parser::{
 };
 
 use super::{super::expect_closing_brace, parse_type};
-use crate::diagnostics::{Fix, TextEdit};
+use crate::diagnostics::{Fix, FixSafety, TextEdit};
 #[allow(
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
@@ -57,6 +57,7 @@ pub(super) fn parse_record_type(p: &mut TogiParser) -> CompletedMarker {
               .with_hint("separate type fields with `,`: `{ a: Int, b: String }`"),
           );
           p.add_fix(semi_range, Fix {
+            safety: FixSafety::Exact,
             message: "replace `;` with `,`".to_owned(),
             edits: vec![TextEdit {
               range: semi_range,
@@ -75,6 +76,7 @@ pub(super) fn parse_record_type(p: &mut TogiParser) -> CompletedMarker {
               .with_hint("add a `,` after each field: `{ a: Int, b: String }`"),
           );
           p.add_fix(field_range, Fix {
+            safety: FixSafety::Exact,
             message: "add a `,` after the field".to_owned(),
             edits: vec![TextEdit {
               range: biome_rowan::TextRange::empty(field_end),

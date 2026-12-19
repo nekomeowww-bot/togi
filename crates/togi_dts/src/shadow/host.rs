@@ -1,22 +1,19 @@
-use std::{
-  collections::{HashMap, HashSet},
-  sync::Arc,
-  time::SystemTime,
-};
+use std::{sync::Arc, time::SystemTime};
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_vfs::{Entries, FS, FileInfo, FileMode, bundled, osvfs};
 
 /// Overlay file system: virtual shadow/sibling sources from memory,
 /// everything else from tsrs's bundled libraries over the OS files.
 pub(super) struct OverlayFs {
-  files: HashMap<String, String>,
-  directories: HashSet<String>,
+  files: FxHashMap<String, String>,
+  directories: FxHashSet<String>,
   inner: Arc<dyn FS>,
 }
 
 impl OverlayFs {
-  pub(super) fn new(files: HashMap<String, String>) -> Self {
-    let mut directories = HashSet::new();
+  pub(super) fn new(files: FxHashMap<String, String>) -> Self {
+    let mut directories = FxHashSet::default();
     for path in files.keys() {
       let mut dir = path.rsplit_once('/').map(|(parent, _)| parent);
       while let Some(parent) = dir {

@@ -30,7 +30,7 @@ use super::{
 )]
 use crate::{
   TogiSyntaxKind::{self, *},
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   parser::TogiParser,
 };
 pub(super) fn parse_statement(p: &mut TogiParser) -> ParsedSyntax {
@@ -68,6 +68,7 @@ pub(super) fn parse_statement(p: &mut TogiParser) -> ParsedSyntax {
         .with_hint("drop `export`: a `fn` declared inside a block is private to that block"),
     );
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: "remove `export`".to_owned(),
       edits: vec![TextEdit {
         range,
@@ -108,6 +109,7 @@ pub(super) fn parse_loop_statement(p: &mut TogiParser) -> CompletedMarker {
       .with_hint("an endless loop is `while true { … }`"),
   );
   p.add_fix(range, Fix {
+    safety: FixSafety::Exact,
     message: "replace `loop` with `while true`".to_owned(),
     edits: vec![TextEdit {
       range,
@@ -131,6 +133,7 @@ pub(super) fn parse_let_statement(p: &mut TogiParser) -> CompletedMarker {
         .with_hint("declare with `let`: `let name = …` (`let mut name = …` when it changes)"),
     );
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: format!("replace `{keyword}` with `let`"),
       edits: vec![TextEdit {
         range,
@@ -231,6 +234,7 @@ pub(super) fn parse_for_statement(p: &mut TogiParser) -> CompletedMarker {
         .with_hint("iterate with `in`: `for x in xs`"),
     );
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: "replace `of` with `in`".to_owned(),
       edits: vec![TextEdit {
         range,
@@ -336,6 +340,7 @@ pub(super) fn parse_postfix_increment(
       .with_hint(format!("write `{compound} 1`")),
   );
   p.add_fix(range, Fix {
+    safety: FixSafety::Exact,
     message: format!("replace `{operator}` with `{compound} 1`"),
     edits: vec![TextEdit {
       range: TextRange::new(target_end, range.end()),
@@ -359,6 +364,7 @@ pub(super) fn parse_prefix_increment(p: &mut TogiParser, m: Marker) -> ParsedSyn
   if let Present(target) = expression {
     let target = target.range(p);
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: format!("replace `{operator}` with `{compound} 1`"),
       edits: vec![
         TextEdit {

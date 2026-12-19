@@ -1,5 +1,4 @@
-use std::collections::HashSet;
-
+use rustc_hash::FxHashSet;
 use togi_hir::{CallArg, ConstructorKind, Expr, ExprId, Param, Statement};
 
 use super::{
@@ -140,7 +139,7 @@ impl Builder<'_> {
       names.push(&param.name);
     }
     let is_async = expr_contains_await(self.ctx, body, 0);
-    let scope: HashSet<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    let scope: FxHashSet<String> = names.iter().map(|name| (*name).to_owned()).collect();
     self.scopes.push(scope);
     if is_async {
       self.text.push_str("async ");
@@ -172,7 +171,7 @@ impl Builder<'_> {
     statements: &[Statement],
     tail: Option<ExprId>,
   ) -> bool {
-    self.scopes.push(HashSet::new());
+    self.scopes.push(FxHashSet::default());
     self.text.push_str("{ ");
     let mut ok = true;
     for statement in statements {

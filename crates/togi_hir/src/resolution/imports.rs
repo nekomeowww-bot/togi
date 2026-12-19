@@ -6,6 +6,7 @@ use super::{
   Diagnostic,
   EXPORT_STAR_CLASH_CODE,
   Fix,
+  FixSafety,
   IMPORT_CYCLE_CODE,
   Item,
   MISSING_EXPORT_CODE,
@@ -140,6 +141,7 @@ pub(super) fn missing_extension_diagnostic(
   if let Some(ext) = existing {
     let at = TextSize::from(u32::from(range.end()).saturating_sub(1));
     diagnostic = diagnostic.with_fix(Fix {
+      safety: FixSafety::Exact,
       message: format!("add the `.{ext}` extension"),
       edits: vec![TextEdit {
         range: TextRange::empty(at),
@@ -388,6 +390,7 @@ pub(super) fn tag_clash_diagnostics(
             range,
           )
           .with_fix(Fix {
+            safety: FixSafety::Suggestion,
             message: format!("use #[tag('{new_tag}')] as the discriminant"),
             edits: vec![edit],
           }),

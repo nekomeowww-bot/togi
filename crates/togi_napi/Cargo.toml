@@ -30,6 +30,7 @@ nursery = { level = "warn", priority = -1 }
 [dependencies]
 napi.workspace = true
 napi-derive.workspace = true
+rustc-hash.workspace = true
 salsa.workspace = true
 togi_cli.workspace = true
 togi_codegen.workspace = true

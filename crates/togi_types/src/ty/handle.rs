@@ -1,10 +1,12 @@
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{cell::RefCell, sync::Arc};
+
+use rustc_hash::FxHashMap;
 
 use super::{DeclKey, EffectRow, RowTail, TypeData};
 
 thread_local! {
-  static INTERN: RefCell<HashMap<TypeData, Arc<TypeData>>> =
-    RefCell::new(HashMap::new());
+  static INTERN: RefCell<FxHashMap<TypeData, Arc<TypeData>>> =
+    RefCell::new(FxHashMap::default());
 }
 
 /// An interned type: a cheap cloneable handle on shared [`TypeData`].

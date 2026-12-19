@@ -34,7 +34,7 @@ use super::{
 )]
 use crate::{
   TogiSyntaxKind::{self, *},
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   parser::TogiParser,
 };
 pub(super) fn parse_match_expression(p: &mut TogiParser, subjectless_ok: bool) -> CompletedMarker {
@@ -163,6 +163,7 @@ pub(super) fn parse_arm_body(p: &mut TogiParser, arrow_range: TextRange) {
         .with_hint("wrap the record in parentheses: `({ value: v })`"),
     );
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: "wrap the record in parentheses".to_owned(),
       edits: vec![
         TextEdit {

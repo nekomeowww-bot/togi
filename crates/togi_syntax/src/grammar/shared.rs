@@ -27,7 +27,7 @@ use super::{
 )]
 use crate::{
   TogiSyntaxKind::{self, *},
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   parser::TogiParser,
 };
 pub fn parse_name(p: &mut TogiParser) -> ParsedSyntax {
@@ -200,6 +200,7 @@ pub(super) fn parse_function_body(p: &mut TogiParser) {
           .with_hint("a record body is `= { x: 1 }`: write the body after `=`"),
       );
       p.add_fix(open_range, Fix {
+        safety: FixSafety::Exact,
         message: "make the body a record body: `= { … }`".to_owned(),
         edits: vec![TextEdit {
           range: TextRange::empty(open_range.start()),

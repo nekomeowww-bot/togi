@@ -26,7 +26,7 @@ use super::{
 )]
 use crate::{
   TogiSyntaxKind::{self, *},
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   parser::TogiParser,
 };
 /// Item keywords that can start the line after a broken foreign declaration
@@ -140,6 +140,7 @@ pub(super) fn parse_at_attribute(p: &mut TogiParser) -> CompletedMarker {
     });
   }
   p.add_fix(at_range, Fix {
+    safety: FixSafety::Exact,
     message: "rewrite `@test` as `#[test]`".to_owned(),
     edits,
   });
@@ -201,6 +202,7 @@ pub(super) fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
         ),
     );
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: "drop `async`".to_owned(),
       edits: vec![TextEdit {
         range,
@@ -241,6 +243,7 @@ pub(super) fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
           ),
       );
       p.add_fix(range, Fix {
+        safety: FixSafety::Exact,
         message: "drop `type`".to_owned(),
         edits: vec![TextEdit {
           range,
@@ -316,6 +319,7 @@ pub(super) fn diagnose_pub(p: &mut TogiParser) {
       .with_hint("togi marks exports with `export`, as in JavaScript (ADR-0018)"),
   );
   p.add_fix(range, Fix {
+    safety: FixSafety::Exact,
     message: "replace `pub` with `export`".to_owned(),
     edits: vec![TextEdit {
       range,

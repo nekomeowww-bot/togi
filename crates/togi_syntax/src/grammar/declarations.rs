@@ -35,7 +35,7 @@ use super::{
 )]
 use crate::{
   TogiSyntaxKind::{self, *},
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   parser::TogiParser,
 };
 /// `fn name(params) -> Type with e = expr`, or a
@@ -195,6 +195,7 @@ pub(super) fn parse_declaration_fields(
         .with_hint(format!("declare the fields in braces: `{brace_example}`")),
     );
     p.add_fix(open_range, Fix {
+      safety: FixSafety::Exact,
       message: "replace `( … )` with `{ … }`".to_owned(),
       edits: vec![
         TextEdit {
@@ -215,6 +216,7 @@ pub(super) fn parse_declaration_fields(
         )),
     );
     p.add_fix(open_range, Fix {
+      safety: FixSafety::Exact,
       message: "replace `{ … }` with `( … )`".to_owned(),
       edits: vec![
         TextEdit {

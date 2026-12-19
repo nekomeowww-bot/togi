@@ -1,5 +1,6 @@
-use std::{collections::HashSet, path::Path};
+use std::path::Path;
 
+use rustc_hash::FxHashSet;
 use togi_hir::Item;
 use togi_types::{DeclKey, Type};
 
@@ -67,7 +68,7 @@ impl ModuleChecker<'_> {
   /// Shadow names for this module's local type declarations,
   /// suffixed on collision with an import or foreign alias.
   pub(super) fn assign_local_type_names(&mut self) {
-    let mut taken: HashSet<String> = self.imported_locals.clone();
+    let mut taken: FxHashSet<String> = self.imported_locals.clone();
     taken.extend(self.foreign_type_names.values().cloned());
     for item in &self.tree.items {
       let name = match item {

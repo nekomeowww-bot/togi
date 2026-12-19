@@ -281,6 +281,7 @@ pub(super) fn brace_diagnostic(candidate: &FailedInterpolation, source: &str) ->
     candidate.brace,
   )
   .with_fix(togi_syntax::Fix {
+    safety: togi_syntax::FixSafety::Exact,
     message: message.to_owned(),
     edits: vec![togi_syntax::TextEdit {
       range: TextRange::empty(at),

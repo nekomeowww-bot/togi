@@ -20,7 +20,7 @@ use super::{
 )]
 use crate::{
   TogiSyntaxKind::*,
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   grammar::types::parse_field_name,
   parser::TogiParser,
 };
@@ -133,6 +133,7 @@ pub(super) fn parse_brace_constructor(
       )),
     );
     p.add_fix(open_range, Fix {
+      safety: FixSafety::Exact,
       message: "parenthesize the struct literal".to_owned(),
       edits: vec![
         TextEdit {
@@ -163,6 +164,7 @@ pub(super) fn parse_brace_argument(p: &mut TogiParser) -> ParsedSyntax {
         .with_hint("spread uses `...`, as in JavaScript: `Point { ...p, x: 5 }`"),
     );
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: "replace `..` with `...`".to_owned(),
       edits: vec![TextEdit {
         range,
@@ -263,6 +265,7 @@ pub(super) fn parse_pipe_closure(p: &mut TogiParser) -> CompletedMarker {
       .with_hint("write closures as arrows: `x => …`, `(x, y) => …` or `() => …`"),
   );
   p.add_fix(range, Fix {
+    safety: FixSafety::Exact,
     message: "rewrite the closure as an arrow closure".to_owned(),
     edits,
   });

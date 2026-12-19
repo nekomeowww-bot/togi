@@ -11,7 +11,7 @@ use super::{
   parse_type,
   primary::parse_type_arguments,
 };
-use crate::diagnostics::{Fix, TextEdit};
+use crate::diagnostics::{Fix, FixSafety, TextEdit};
 #[allow(
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
@@ -62,6 +62,7 @@ pub fn parse_return_type(p: &mut TogiParser) -> ParsedSyntax {
         .with_hint("return types use `-> Type`: `fn name() -> Int = …`"),
     );
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: "replace `:` with `->`".to_owned(),
       edits: vec![TextEdit {
         range,
@@ -114,6 +115,7 @@ pub fn parse_effect_sum(p: &mut TogiParser) -> ParsedSyntax {
           .with_hint("join effects with `+` (`with Async + Log`, `effect App = Async + Log`)"),
       );
       p.add_fix(range, Fix {
+        safety: FixSafety::Exact,
         message: "replace `,` with `+`".to_owned(),
         edits: vec![TextEdit {
           range,

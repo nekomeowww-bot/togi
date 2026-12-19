@@ -9,6 +9,7 @@ use super::{
   Expr,
   ExprId,
   Fix,
+  FixSafety,
   NEVER_CALL_CODE,
   NeverKind,
   POSITIONAL_AFTER_NAMED_CODE,
@@ -88,6 +89,7 @@ impl Resolver<'_> {
       })
     };
     Some(Fix {
+      safety: FixSafety::Exact,
       message: if to_braces {
         "replace `( … )` with `{ … }`".to_owned()
       } else {
@@ -112,6 +114,7 @@ impl Resolver<'_> {
       return None;
     }
     Some(Fix {
+      safety: FixSafety::Exact,
       message: "drop the empty delimiters".to_owned(),
       edits: vec![TextEdit {
         range: TextRange::new(
@@ -344,6 +347,7 @@ impl Resolver<'_> {
     let range = self.expr_range(value);
     let named_fix = |diagnostic: Diagnostic, field_name: Option<&String>| match field_name {
       Some(field_name) => diagnostic.with_fix(Fix {
+        safety: FixSafety::Exact,
         message: format!("name the argument: `{field_name}: …`"),
         edits: vec![TextEdit {
           range: TextRange::empty(range.start()),

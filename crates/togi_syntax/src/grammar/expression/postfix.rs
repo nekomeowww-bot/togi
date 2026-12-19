@@ -20,7 +20,7 @@ use super::{
 )]
 use crate::{
   TogiSyntaxKind::{self, *},
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   grammar::types::{parse_type, parse_type_arguments},
   parser::TogiParser,
 };
@@ -77,6 +77,7 @@ pub(super) fn parse_postfix(p: &mut TogiParser, mut left: CompletedMarker) -> Co
               )),
           );
           p.add_fix(open_range, Fix {
+            safety: FixSafety::Exact,
             message: "replace `( … )` with `{ … }`".to_owned(),
             edits: vec![
               TextEdit {
@@ -182,6 +183,7 @@ pub(super) fn diagnose_missing_turbofish(p: &mut TogiParser) {
       .with_hint("explicit type arguments use turbofish syntax: `id::<Int>(3)`"),
   );
   p.add_fix(lt_range, Fix {
+    safety: FixSafety::Exact,
     message: "insert `::` for turbofish syntax".to_owned(),
     edits: vec![TextEdit {
       range: TextRange::empty(lt_range.start()),

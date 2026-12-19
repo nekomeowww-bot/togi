@@ -1,7 +1,6 @@
 //! The formatter's token-emission core.
 
-use std::collections::HashMap;
-
+use rustc_hash::{FxHashMap, FxHashSet};
 use togi_syntax::{TogiSyntaxKind, TogiSyntaxNode};
 
 use super::{
@@ -14,8 +13,8 @@ use super::{
 pub struct Formatter<'a> {
   pub toks: Vec<Tok>,
   pub pairs: Vec<Pair>,
-  pub open_to_pair: HashMap<usize, usize>,
-  pub close_to_pair: HashMap<usize, usize>,
+  pub open_to_pair: FxHashMap<usize, usize>,
+  pub close_to_pair: FxHashMap<usize, usize>,
   pub eof_comments: Vec<Comment>,
   pub out: String,
   pub col: usize,
@@ -86,7 +85,7 @@ impl<'a> Formatter<'a> {
     std::mem::take(&mut self.out)
   }
 
-  pub fn drop_set(&self) -> std::collections::HashSet<usize> {
+  pub fn drop_set(&self) -> FxHashSet<usize> {
     self
       .pairs
       .iter()

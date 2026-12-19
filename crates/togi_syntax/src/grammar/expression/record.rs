@@ -22,7 +22,7 @@ use super::{
 )]
 use crate::{
   TogiSyntaxKind::*,
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   grammar::types::parse_field_name,
   parser::TogiParser,
 };
@@ -79,6 +79,7 @@ pub(super) fn parse_record(p: &mut TogiParser) -> CompletedMarker {
             .with_hint("add a `,` after each field: `{ a: 1, b: 2 }`"),
         );
         p.add_fix(field_range, Fix {
+          safety: FixSafety::Exact,
           message: "add a `,` after the field".to_owned(),
           edits: vec![TextEdit {
             range: TextRange::empty(member_end),
@@ -154,6 +155,7 @@ pub(super) fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
         )),
     );
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: format!("rewrite the method as `{name}: () => {{ … }}`"),
       edits: vec![
         TextEdit {
@@ -185,6 +187,7 @@ pub(super) fn parse_record_member(p: &mut TogiParser) -> ParsedSyntax {
         .with_hint("spread uses `...`, as in JavaScript: `{ ...base }`"),
     );
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: "replace `..` with `...`".to_owned(),
       edits: vec![TextEdit {
         range,

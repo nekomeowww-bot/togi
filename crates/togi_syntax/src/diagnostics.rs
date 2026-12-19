@@ -35,13 +35,58 @@ pub struct TextEdit {
   pub replacement: String,
 }
 
+/// Whether a [`Fix`] is safe to apply automatically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FixSafety {
+  /// Safe to apply automatically without changing intent.
+  #[default]
+  Exact,
+  /// A likely guess or template, shown but not blindly auto-applied.
+  Suggestion,
+}
+
+impl FixSafety {
+  /// The JSON spelling of the safety.
+  #[must_use]
+  pub const fn as_str(self) -> &'static str {
+    match self {
+      Self::Exact => "exact",
+      Self::Suggestion => "suggestion",
+    }
+  }
+}
+
 /// A machine-applicable fix: applying all its edits resolves the diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fix {
   /// What the fix does, for people.
   pub message: String,
+  /// Whether applying it automatically is safe.
+  pub safety: FixSafety,
   /// The edits, in source order, not overlapping.
   pub edits: Vec<TextEdit>,
+}
+
+impl Fix {
+  /// An exact fix: safe to apply automatically.
+  #[must_use]
+  pub fn exact(message: impl Into<String>, edits: Vec<TextEdit>) -> Self {
+    Self {
+      message: message.into(),
+      safety: FixSafety::Exact,
+      edits,
+    }
+  }
+
+  /// A suggestion fix: a likely guess, not blindly auto-applied.
+  #[must_use]
+  pub fn suggestion(message: impl Into<String>, edits: Vec<TextEdit>) -> Self {
+    Self {
+      message: message.into(),
+      safety: FixSafety::Suggestion,
+      edits,
+    }
+  }
 }
 
 /// A problem found while parsing.

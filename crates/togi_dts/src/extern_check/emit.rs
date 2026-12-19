@@ -1,5 +1,6 @@
-use std::{collections::HashSet, fmt::Write as _};
+use std::fmt::Write as _;
 
+use rustc_hash::FxHashSet;
 use togi_hir::{Expr, ExprId};
 use togi_syntax::TextRange;
 use togi_types::{Type, TypeData};
@@ -32,7 +33,7 @@ impl ModuleChecker<'_> {
       text: String::new(),
       spans: Vec::new(),
       decls: Vec::new(),
-      decl_names: HashSet::new(),
+      decl_names: FxHashSet::default(),
       depth: 0,
       scopes: Vec::new(),
     };

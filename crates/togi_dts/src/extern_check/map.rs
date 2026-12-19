@@ -1,8 +1,6 @@
-use std::{
-  collections::{BTreeSet, HashMap},
-  path::Path,
-};
+use std::{collections::BTreeSet, path::Path};
 
+use rustc_hash::FxHashMap;
 use togi_db::{Database, Diagnostic, Package, SourceFile};
 use togi_hir::{Item, ItemId, ModuleItemTree};
 use togi_syntax::TextRange;
@@ -22,8 +20,8 @@ pub(super) fn togi_fn_params(
   file: SourceFile,
   tree: &ModuleItemTree,
   file_path: &str,
-) -> HashMap<String, Vec<Option<Type>>> {
-  let mut out: HashMap<String, Vec<Option<Type>>> = HashMap::new();
+) -> FxHashMap<String, Vec<Option<Type>>> {
+  let mut out: FxHashMap<String, Vec<Option<Type>>> = FxHashMap::default();
   let params_of = |file: SourceFile, item: ItemId| -> Vec<Option<Type>> {
     togi_types::item_signature(db, package, file, item)
       .params

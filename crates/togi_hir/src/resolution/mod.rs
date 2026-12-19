@@ -36,7 +36,7 @@ use togi_db::{
   UNRESOLVED_NAME_CODE,
   UNRESOLVED_TYPE_CODE,
 };
-use togi_syntax::{Fix, TextEdit, TextRange, TextSize};
+use togi_syntax::{Fix, FixSafety, TextEdit, TextRange, TextSize};
 
 use crate::{
   ArrayPatternElement,

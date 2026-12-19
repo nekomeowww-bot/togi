@@ -9,8 +9,9 @@
 //! diagnostics are collected for the shadow file only, and each named
 //! probe binding's type is projected to [`ProjectedType`].
 
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
+use rustc_hash::FxHashMap;
 use tsrs_ast::Node;
 use tsrs_compiler::{Context, ProgramOptions, new_compiler_host, new_program};
 use tsrs_core::{
@@ -129,7 +130,7 @@ pub fn check_shadow_ts(req: &ShadowCheckRequest<'_>) -> ShadowCheckResult {
   let root = normalized_root(req.project_root);
   let shadow_path = join_virtual(&root, req.virtual_file_name);
 
-  let mut files: HashMap<String, String> = HashMap::new();
+  let mut files: FxHashMap<String, String> = FxHashMap::default();
   files.insert(shadow_path.clone(), req.source.to_owned());
   for (name, text) in req.sibling_files {
     files.insert(join_virtual(&root, name), (*text).to_owned());
@@ -217,7 +218,7 @@ pub fn check_shadow_ts(req: &ShadowCheckRequest<'_>) -> ShadowCheckResult {
     .map(|diagnostic| shadow_diagnostic(diagnostic, req.source))
     .collect();
 
-  let mut probe_nodes: HashMap<String, P<Node>> = HashMap::new();
+  let mut probe_nodes: FxHashMap<String, P<Node>> = FxHashMap::default();
   for &statement in file.statements().nodes() {
     collect_probes(statement, req.probes, &mut probe_nodes);
   }

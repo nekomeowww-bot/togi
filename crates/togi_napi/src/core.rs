@@ -8,12 +8,13 @@
 //! re-parsing (and package-id churn) this binding exists to avoid.
 
 use std::{
-  collections::{HashMap, HashSet, VecDeque},
+  collections::VecDeque,
   fs,
   path::{Path, PathBuf},
   time::SystemTime,
 };
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use salsa::Setter as _;
 use togi_syntax::FileKind;
 
@@ -45,11 +46,11 @@ pub struct PersistentCompiler {
   /// physical file can appear under different relative paths from
   /// different entry points, and salsa fixes a `SourceFile`'s path
   /// at creation, so each relative spelling gets its own handle.
-  files: HashMap<(PathBuf, String), CachedFile>,
+  files: FxHashMap<(PathBuf, String), CachedFile>,
   /// Absolute paths forced to re-read on the next compile.
-  invalidated: HashSet<PathBuf>,
+  invalidated: FxHashSet<PathBuf>,
   /// Entry absolute path -> (its sorted file ids, its package).
-  packages: HashMap<PathBuf, (Vec<togi_db::SourceFile>, togi_db::Package)>,
+  packages: FxHashMap<PathBuf, (Vec<togi_db::SourceFile>, togi_db::Package)>,
 }
 
 impl PersistentCompiler {
@@ -175,7 +176,7 @@ impl PersistentCompiler {
     entry_rel: &str,
     entry_dir: &Path,
   ) -> Result<Vec<GraphFile>, String> {
-    let mut seen: HashSet<PathBuf> = HashSet::from([entry_abs.to_path_buf()]);
+    let mut seen: FxHashSet<PathBuf> = FxHashSet::from_iter([entry_abs.to_path_buf()]);
     let mut queue: VecDeque<(PathBuf, String)> =
       VecDeque::from([(entry_abs.to_path_buf(), entry_rel.to_owned())]);
     let mut graph = Vec::new();

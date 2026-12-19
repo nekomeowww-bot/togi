@@ -1,7 +1,6 @@
 //! Bracket-pair matching and multiline decisions.
 
-use std::collections::HashMap;
-
+use rustc_hash::FxHashMap;
 use togi_syntax::TogiSyntaxKind;
 
 use super::{
@@ -18,12 +17,14 @@ pub enum Break {
   Continuation(usize),
 }
 
-pub fn match_pairs(toks: &mut [Tok]) -> (Vec<Pair>, HashMap<usize, usize>, HashMap<usize, usize>) {
+pub fn match_pairs(
+  toks: &mut [Tok],
+) -> (Vec<Pair>, FxHashMap<usize, usize>, FxHashMap<usize, usize>) {
   let mut pairs: Vec<Pair> = Vec::new();
   let mut opener_stack: Vec<usize> = Vec::new();
   let mut enclosing: Vec<Option<usize>> = vec![None; toks.len()];
-  let mut open_to_pair: HashMap<usize, usize> = HashMap::new();
-  let mut close_to_pair: HashMap<usize, usize> = HashMap::new();
+  let mut open_to_pair: FxHashMap<usize, usize> = FxHashMap::default();
+  let mut close_to_pair: FxHashMap<usize, usize> = FxHashMap::default();
   for (index, tok) in toks.iter().enumerate() {
     match tok.kind {
       TogiSyntaxKind::L_PAREN | TogiSyntaxKind::L_CURLY | TogiSyntaxKind::L_BRACK => {
@@ -72,7 +73,7 @@ pub fn match_pairs(toks: &mut [Tok]) -> (Vec<Pair>, HashMap<usize, usize>, HashM
   (pairs, open_to_pair, close_to_pair)
 }
 
-pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &HashMap<usize, usize>) {
+pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<usize, usize>) {
   let mut order: Vec<usize> = (0 .. pairs.len()).collect();
   order.sort_by_key(|&index| pairs[index].close - pairs[index].open);
   for &pair_index in &order {

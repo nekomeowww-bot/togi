@@ -24,7 +24,7 @@ use super::{escape_single_quotes, sub_range};
 )]
 use crate::{
   TogiSyntaxKind::*,
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   parser::TogiParser,
 };
 pub(super) fn diagnose_template_dollar(p: &mut TogiParser, dollar_range: TextRange) {
@@ -33,6 +33,7 @@ pub(super) fn diagnose_template_dollar(p: &mut TogiParser, dollar_range: TextRan
       .with_hint("togi interpolation is `{expr}` without the `$`: drop the `$`"),
   );
   p.add_fix(dollar_range, Fix {
+    safety: FixSafety::Exact,
     message: "drop the `$`".to_owned(),
     edits: vec![TextEdit {
       range: dollar_range,
@@ -136,6 +137,7 @@ pub(super) fn fail_template_at_brace(
   };
   p.error(p.err_builder(crate::BRACE_INTERPOLATION_MESSAGE, brace_range));
   p.add_fix(brace_range, Fix {
+    safety: FixSafety::Exact,
     message: fix_message.to_owned(),
     edits,
   });
@@ -294,6 +296,7 @@ pub(in crate::grammar) fn parse_template(p: &mut TogiParser) -> CompletedMarker 
         .with_hint("togi strings use single quotes: '…{expr}…'"),
     );
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: "rewrite the template string with single quotes and `{expr}`".to_owned(),
       edits,
     });

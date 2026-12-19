@@ -54,11 +54,7 @@ pub fn module_type_diagnostics(db: &dyn Db, package: Package, file: SourceFile) 
       });
     }
   }
-  diagnostics.sort_by_key(|diagnostic| {
-    diagnostic
-      .range()
-      .map_or(0, |range| u32::from(range.start()))
-  });
+  sort_diagnostics(&mut diagnostics);
   diagnostics
 }
 
@@ -144,10 +140,94 @@ pub fn module_diagnostics(db: &dyn Db, package: Package, file: SourceFile) -> Ve
         }))
     });
   }
-  diagnostics.sort_by_key(|diagnostic| {
-    diagnostic
-      .range()
-      .map_or(0, |range| u32::from(range.start()))
-  });
+  sort_diagnostics(&mut diagnostics);
+  dedup_diagnostics(&mut diagnostics);
   diagnostics
+}
+
+/// Sorts diagnostics deterministically by range, code, message, severity, and
+/// attached metadata counts.
+fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
+  diagnostics.sort_by(|a, b| {
+    let (a_start, a_end) = a.range().map_or((0, 0), |range| {
+      (u32::from(range.start()), u32::from(range.end()))
+    });
+    let (b_start, b_end) = b.range().map_or((0, 0), |range| {
+      (u32::from(range.start()), u32::from(range.end()))
+    });
+    a_start
+      .cmp(&b_start)
+      .then_with(|| a_end.cmp(&b_end))
+      .then_with(|| a.code().cmp(b.code()))
+      .then_with(|| a.message().cmp(b.message()))
+      .then_with(|| a.is_warning().cmp(&b.is_warning()))
+      .then_with(|| a.related().len().cmp(&b.related().len()))
+      .then_with(|| a.fixes().len().cmp(&b.fixes().len()))
+  });
+}
+
+/// Drops adjacent identical diagnostics (full [`Diagnostic`] equality), keeping
+/// the first of each run so sorted order is preserved.
+fn dedup_diagnostics(diagnostics: &mut Vec<Diagnostic>) {
+  diagnostics.dedup();
+}
+
+#[cfg(test)]
+mod tests {
+  use togi_syntax::{TextRange, TextSize};
+
+  use super::{Diagnostic, dedup_diagnostics, sort_diagnostics};
+
+  fn diagnostic(code: &'static str, message: &'static str, start: u32, end: u32) -> Diagnostic {
+    Diagnostic::new(
+      code,
+      message,
+      TextRange::new(TextSize::from(start), TextSize::from(end)),
+    )
+  }
+
+  #[test]
+  fn sorts_ties_deterministically_and_dedups_identical() {
+    let mut diagnostics = vec![
+      diagnostic("togi/b", "second at range", 2, 5),
+      diagnostic("togi/a", "same range later code", 2, 5),
+      diagnostic("togi/a", "shorter range", 2, 3),
+      diagnostic("togi/z", "later start", 7, 9),
+      diagnostic("togi/a", "same range later code", 2, 5),
+      diagnostic("togi/a", "earlier message", 2, 5),
+    ];
+    sort_diagnostics(&mut diagnostics);
+    dedup_diagnostics(&mut diagnostics);
+    let got: Vec<(&str, &str, u32, u32)> = diagnostics
+      .iter()
+      .map(|diagnostic| {
+        let range = diagnostic.range().expect("test diagnostics carry ranges");
+        (
+          diagnostic.code(),
+          diagnostic.message(),
+          u32::from(range.start()),
+          u32::from(range.end()),
+        )
+      })
+      .collect();
+    assert_eq!(got, vec![
+      ("togi/a", "shorter range", 2, 3),
+      ("togi/a", "earlier message", 2, 5),
+      ("togi/a", "same range later code", 2, 5),
+      ("togi/b", "second at range", 2, 5),
+      ("togi/z", "later start", 7, 9),
+    ]);
+  }
+
+  #[test]
+  fn dedup_preserves_diagnostics_with_distinct_metadata() {
+    let range = TextRange::new(TextSize::from(0), TextSize::from(4));
+    let mut diagnostics = vec![
+      Diagnostic::new("togi/a", "same message", range),
+      Diagnostic::warning("togi/a", "same message", range),
+    ];
+    sort_diagnostics(&mut diagnostics);
+    dedup_diagnostics(&mut diagnostics);
+    assert_eq!(diagnostics.len(), 2);
+  }
 }

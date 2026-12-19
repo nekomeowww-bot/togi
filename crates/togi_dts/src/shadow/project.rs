@@ -1,5 +1,6 @@
-use std::{collections::HashMap, path::Path};
+use std::path::Path;
 
+use rustc_hash::FxHashMap;
 use tsrs_ast::Node;
 use tsrs_checker::{Checker, ObjectFlags, Type, TypeFlags};
 use tsrs_core::P;
@@ -66,7 +67,11 @@ pub(super) fn shadow_diagnostic(
 
 /// Records the name node of each variable declaration whose name is a
 /// requested probe, recursing into nested statements.
-pub(super) fn collect_probes(node: P<Node>, probes: &[String], out: &mut HashMap<String, P<Node>>) {
+pub(super) fn collect_probes(
+  node: P<Node>,
+  probes: &[String],
+  out: &mut FxHashMap<String, P<Node>>,
+) {
   if tsrs_ast::generated::is_variable_declaration(node) {
     let name = node.as_variable_declaration().name;
     let text = tsrs_scanner::get_text_of_node(name);

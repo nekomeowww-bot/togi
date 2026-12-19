@@ -12,7 +12,7 @@ use super::{
   parse_type,
   record::parse_record_type,
 };
-use crate::diagnostics::{Fix, TextEdit};
+use crate::diagnostics::{Fix, FixSafety, TextEdit};
 #[allow(
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
@@ -58,6 +58,7 @@ pub(super) fn parse_primary_type(p: &mut TogiParser) -> ParsedSyntax {
         .with_hint(hint),
     );
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: format!("replace `{name}` with `{replacement}`"),
       edits: vec![TextEdit {
         range,
@@ -81,6 +82,7 @@ pub(super) fn parse_primary_type(p: &mut TogiParser) -> ParsedSyntax {
           .with_hint("write `Array<T>`: `Array<Int>`"),
       );
       p.add_fix(range, Fix {
+        safety: FixSafety::Exact,
         message: "rewrite `T[]` as `Array<T>`".to_owned(),
         edits: vec![
           TextEdit {
@@ -101,6 +103,7 @@ pub(super) fn parse_primary_type(p: &mut TogiParser) -> ParsedSyntax {
           .with_hint("write `Option<T>`: `Option<String>`"),
       );
       p.add_fix(range, Fix {
+        safety: FixSafety::Exact,
         message: "rewrite `T?` as `Option<T>`".to_owned(),
         edits: vec![
           TextEdit {

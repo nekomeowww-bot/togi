@@ -47,6 +47,21 @@ When your output names a domain concept (in an issue title, a refactor proposal,
 
 If the concept you need isn't in the glossary yet, that's a signal: either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for the `design` skill).
 
+## Design cost order
+
+When a change needs a new mechanism, you prefer the lowest-cost option that works:
+
+1. Core or standard library code, meaning ordinary `.tg` code or `@togi-lang/std` code that uses existing rules
+2. A compiler intrinsic, meaning a name the compiler knows by name
+3. A semantic rule exception, meaning a special case inside an existing rule
+4. New syntax, meaning a keyword, a grammar form, or a token
+
+Rank each design proposal by its costliest required change. Break ties by count, so a proposal that needs one cheap change beats a proposal that needs three at the same level.
+
+## Writing .tg and .tgx code
+
+When you write `.tg` or `.tgx` code and a diagnostic does not lead you to the fix, log the mistake in `docs/audit/togi-writing-log.md`. Duplicate entries tell you which diagnostics and which docs need work.
+
 ## Flag ADR conflicts
 
 If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:

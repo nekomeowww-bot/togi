@@ -1937,6 +1937,7 @@ dependencies = [
 name = "sumu_fmt"
 version = "0.1.0"
 dependencies = [
+ "rustc-hash",
  "togi_db",
  "togi_syntax",
 ]
@@ -2115,6 +2116,7 @@ dependencies = [
 name = "togi_dts"
 version = "0.1.0"
 dependencies = [
+ "rustc-hash",
  "togi_db",
  "togi_hir",
  "togi_syntax",
@@ -2144,6 +2146,7 @@ dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
+ "rustc-hash",
  "salsa",
  "serde_json",
  "togi_cli",
@@ -2183,6 +2186,7 @@ name = "togi_types"
 version = "0.1.0"
 dependencies = [
  "insta",
+ "rustc-hash",
  "salsa",
  "togi_db",
  "togi_hir",

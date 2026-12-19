@@ -17,7 +17,7 @@ use super::{
   postfix::parse_member_name,
   primary::parse_path,
 };
-use crate::diagnostics::{Fix, TextEdit};
+use crate::diagnostics::{Fix, FixSafety, TextEdit};
 #[allow(
   clippy::enum_glob_use,
   reason = "syntax kinds read like grammar terminals"
@@ -152,6 +152,7 @@ pub(in crate::grammar) fn parse_throw_habit(
       .with_hint("fail hard with the built-in `panic(message)`, or return an `Err(…)` (ADR-0013)"),
   );
   p.add_fix(range, Fix {
+    safety: FixSafety::Exact,
     message: "rewrite `throw e` as `panic(e)`".to_owned(),
     edits: vec![
       TextEdit {
@@ -278,6 +279,7 @@ pub(super) fn parse_null_habit(p: &mut TogiParser) -> CompletedMarker {
       ),
   );
   p.add_fix(range, Fix {
+    safety: FixSafety::Exact,
     message: "replace `null` with `None`".to_owned(),
     edits: vec![TextEdit {
       range,
@@ -326,6 +328,7 @@ pub(super) fn parse_regex_habit(p: &mut TogiParser) -> CompletedMarker {
       .with_hint("build the pattern with `new RegExp(r'…')`: `new RegExp(r'\\s+')`"),
   );
   p.add_fix(range, Fix {
+    safety: FixSafety::Exact,
     message: "rewrite the regex literal as `new RegExp(r'…')`".to_owned(),
     edits: vec![TextEdit { range, replacement }],
   });

@@ -567,3 +567,22 @@ fn check_json_error_file_prints_diagnostic_objects() {
     "diagnostics must not also print to stderr: {stderr}"
   );
 }
+
+#[test]
+fn check_json_diagnostic_with_fix_carries_fixes_array() {
+  let dir = root("json-fix");
+  write(&dir, "main.tg", "const x = 1\n");
+  let (status, stdout, stderr) = run(&dir, &["main.tg", "--json"]);
+  assert_eq!(status, 1, "--json check with a habit fix must exit 1");
+  assert!(
+    stdout.contains(
+      "\"fixes\":[{\"message\":\"replace `const` with `let`\",\"safety\":\"exact\",\
+       \"edits\":[{\"start\":0,\"end\":5,\"replacement\":\"let\"}]}]"
+    ),
+    "stdout must carry the fix with message, safety, and edits: {stdout}"
+  );
+  assert!(
+    !stderr.contains("replace `const`"),
+    "diagnostics must not also print to stderr: {stderr}"
+  );
+}

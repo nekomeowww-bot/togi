@@ -27,7 +27,7 @@ use super::{
 )]
 use crate::{
   TogiSyntaxKind::{self, *},
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   parser::TogiParser,
 };
 pub(super) const fn infix(kind: TogiSyntaxKind) -> Option<(u8, TogiSyntaxKind)> {
@@ -90,6 +90,7 @@ pub(super) fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
           )),
       );
       p.add_fix(strict_range, Fix {
+        safety: FixSafety::Exact,
         message: format!("replace `{spelling}` with `{replacement}`"),
         edits: vec![TextEdit {
           range: strict_range,
@@ -147,6 +148,7 @@ pub(super) fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
         .with_hint("parenthesize it: `(-2) ** 2`, or negate the power: `-(2 ** 2)`"),
       );
       p.add_fix(star_range, Fix {
+        safety: FixSafety::Exact,
         message: "parenthesize the unary operand: `(-2) ** 2`".to_owned(),
         edits: vec![
           TextEdit {
@@ -302,6 +304,7 @@ pub(super) fn parse_question_habit(
         .with_hint("write an `if` expression: `if cond { x } else { y }`"),
     );
     p.add_fix(question_range, Fix {
+      safety: FixSafety::Exact,
       message: "rewrite the ternary as an `if` expression".to_owned(),
       edits: vec![
         TextEdit {

@@ -9,6 +9,7 @@ use super::{
   Expr,
   ExprId,
   Fix,
+  FixSafety,
   NeverKind,
   ResolvedExpr,
   Resolver,
@@ -50,6 +51,7 @@ impl Resolver<'_> {
     );
     if let Some(suggestion) = suggestion {
       diagnostic = diagnostic.with_fix(Fix {
+        safety: FixSafety::Suggestion,
         message: format!("write `{suggestion}`"),
         edits: vec![TextEdit {
           range,
@@ -94,6 +96,7 @@ impl Resolver<'_> {
           range,
         )
         .with_fix(Fix {
+          safety: FixSafety::Suggestion,
           message: format!("qualify the operation as `{qualified}`"),
           edits: vec![TextEdit {
             range,

@@ -43,7 +43,7 @@ use self::{
 )]
 use crate::{
   TogiSyntaxKind::{self, *},
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   parser::TogiParser,
 };
 /// Tokens that can start an item at the top level: a declaration, an import
@@ -147,6 +147,7 @@ fn eat_semicolons(p: &mut TogiParser, end: TogiSyntaxKind) -> bool {
       .with_hint(hint),
     );
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: fix_message.to_owned(),
       edits: vec![TextEdit {
         range,

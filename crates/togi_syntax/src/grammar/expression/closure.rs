@@ -28,7 +28,7 @@ use super::{
 )]
 use crate::{
   TogiSyntaxKind::*,
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   grammar::types::{parse_effect_row, parse_return_type},
   parser::TogiParser,
 };
@@ -57,6 +57,7 @@ pub(super) fn parse_fn_closure(p: &mut TogiParser) -> CompletedMarker {
       ),
   );
   p.add_fix(range, Fix {
+    safety: FixSafety::Exact,
     message: "rewrite the closure as an arrow closure".to_owned(),
     edits,
   });
@@ -179,6 +180,7 @@ pub(super) fn parse_prefix_habit(p: &mut TogiParser, word: &str, suffix: &str) -
       .with_hint(format!("write the postfix form: `value{suffix}`")),
   );
   p.add_fix(keyword_range, Fix {
+    safety: FixSafety::Exact,
     message: format!("rewrite `{word} e` as `e{suffix}`"),
     edits: vec![
       TextEdit {

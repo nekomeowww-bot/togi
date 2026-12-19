@@ -36,7 +36,7 @@ pub(super) use self::{
 )]
 use crate::{
   TogiSyntaxKind::{self, *},
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   parser::TogiParser,
 };
 /// Tokens that continue the expression on the previous line (ADR-0008). `<`,
@@ -136,6 +136,7 @@ pub(super) fn diagnose_foreign_string_literal(p: &mut TogiParser) {
   };
   p.error(p.err_builder(message, range).with_hint(hint));
   p.add_fix(range, Fix {
+    safety: FixSafety::Exact,
     message: "rewrite the string with single quotes".to_owned(),
     edits,
   });

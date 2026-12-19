@@ -1,7 +1,6 @@
 //! Token collection for the formatter.
 
-use std::collections::HashMap;
-
+use rustc_hash::FxHashMap;
 use togi_syntax::{
   TogiSyntaxElement,
   TogiSyntaxKind,
@@ -126,7 +125,7 @@ pub fn collect_raw_tokens(node: &TogiSyntaxNode, out: &mut Vec<TogiSyntaxToken>)
 
 pub fn first_index_of(
   node: &TogiSyntaxNode,
-  offset_to_index: &HashMap<u32, usize>,
+  offset_to_index: &FxHashMap<u32, usize>,
 ) -> Option<usize> {
   let first = node.first_token()?;
   offset_to_index
@@ -137,15 +136,15 @@ pub fn first_index_of(
 pub fn mark_tokens(
   root: &TogiSyntaxNode,
   raw_len: usize,
-  offset_to_index: &HashMap<u32, usize>,
+  offset_to_index: &FxHashMap<u32, usize>,
 ) -> (
   Vec<bool>,
   Vec<Option<TogiSyntaxKind>>,
-  HashMap<usize, usize>,
+  FxHashMap<usize, usize>,
 ) {
   let mut structural = vec![false; raw_len];
   let mut element_list: Vec<Option<TogiSyntaxKind>> = vec![None; raw_len];
-  let mut block_stmt_counts: HashMap<usize, usize> = HashMap::new();
+  let mut block_stmt_counts: FxHashMap<usize, usize> = FxHashMap::default();
   for node in root.descendants() {
     let node_kind = node.kind();
     if STRUCTURAL_KINDS.contains(&node_kind)
@@ -225,7 +224,7 @@ pub fn template_membership(token: &TogiSyntaxToken) -> (bool, bool) {
   (in_element, in_single)
 }
 
-pub fn collect_tokens(root: &TogiSyntaxNode) -> (Vec<Tok>, Vec<Comment>, HashMap<usize, usize>) {
+pub fn collect_tokens(root: &TogiSyntaxNode) -> (Vec<Tok>, Vec<Comment>, FxHashMap<usize, usize>) {
   let mut raw: Vec<TogiSyntaxToken> = Vec::new();
   collect_raw_tokens(root, &mut raw);
   raw.retain(|token| token.kind() != TogiSyntaxKind::EOF);
@@ -236,7 +235,7 @@ pub fn collect_tokens(root: &TogiSyntaxNode) -> (Vec<Tok>, Vec<Comment>, HashMap
     _ => (Vec::new(), 0, 0),
   };
 
-  let offset_to_index: HashMap<u32, usize> = raw
+  let offset_to_index: FxHashMap<u32, usize> = raw
     .iter()
     .enumerate()
     .map(|(index, token)| (u32::from(token.text_range().start()), index))

@@ -7,6 +7,7 @@ use super::{
   ConstructorTarget,
   Diagnostic,
   Fix,
+  FixSafety,
   NumberConstant,
   OR_PATTERN_CODE,
   PATTERN_FIELD_CODE,
@@ -352,6 +353,7 @@ impl Resolver<'_> {
     );
     if let Some(field_name) = matched {
       diagnostic = diagnostic.with_fix(Fix {
+        safety: FixSafety::Exact,
         message: format!("name the field: `{field_name}: …`"),
         edits: vec![TextEdit {
           range: TextRange::empty(range.start()),

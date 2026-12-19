@@ -4,6 +4,7 @@ use super::{
   Expr,
   ExprId,
   Fix,
+  FixSafety,
   ForIterable,
   IfCondition,
   MUTABLE_CAPTURE_CODE,
@@ -158,6 +159,7 @@ impl Resolver<'_> {
                 Some(declared) => diagnostic
                   .with_related("binding declared here", declared)
                   .with_fix(Fix {
+                    safety: FixSafety::Exact,
                     message: format!("declare `{name}` mutable"),
                     edits: vec![TextEdit {
                       range: TextRange::empty(declared.start()),

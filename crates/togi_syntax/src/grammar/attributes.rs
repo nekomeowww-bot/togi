@@ -12,7 +12,7 @@ use super::{expression::parse_expression, list::Delimited, parse_name};
 )]
 use crate::{
   TogiSyntaxKind::*,
-  diagnostics::{Fix, TextEdit},
+  diagnostics::{Fix, FixSafety, TextEdit},
   parser::TogiParser,
 };
 /// `#[...]` attributes on an item or variant (ADR-0009). Doc comments
@@ -79,6 +79,7 @@ pub(super) fn parse_attribute_argument(p: &mut TogiParser) -> ParsedSyntax {
       .with_hint("named attribute arguments use `:` like record fields: `reason: '…'`"),
     );
     p.add_fix(range, Fix {
+      safety: FixSafety::Exact,
       message: "replace `=` with `:`".to_owned(),
       edits: vec![TextEdit {
         range,

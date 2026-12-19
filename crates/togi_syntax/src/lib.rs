@@ -25,6 +25,7 @@ pub use crate::{
     BRACE_INTERPOLATION_CODE,
     BRACE_INTERPOLATION_MESSAGE,
     Fix,
+    FixSafety,
     SyntaxDiagnostic,
     TextEdit,
   },
