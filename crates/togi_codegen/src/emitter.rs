@@ -126,6 +126,13 @@ pub struct Emitter<'a> {
   /// row needs no evidence. Saved and restored around every function
   /// boundary and `handle` (clause bodies keep the outer evidence).
   pub evidence: Option<String>,
+  /// The `resume` parameter of the async `ctl` operation clause
+  /// currently being lowered, if any: its JavaScript name and the
+  /// scope count at that clause's parameter scope. Calls to it lower
+  /// as `await resume(…)` (the trampoline's `resume` is `async`);
+  /// cleared across every nested function boundary and suppressed
+  /// when an inner scope rebinds `resume`.
+  pub async_resume: Option<(String, usize)>,
   /// Whether the code being lowered runs inside a generator function
   /// (`function*`): a function whose residual row contains a `ctl`
   /// effect, the handled expression of a `ctl` `handle`, or a closure

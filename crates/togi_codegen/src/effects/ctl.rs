@@ -409,9 +409,17 @@ impl<'a> Emitter<'a> {
       }
     }
     let is_async = self.ctl_handle_is_async(body, expr, clauses);
-    let object = self.handlers_object(span, clauses, clause_effects, ctl_effects, body, map);
+    let object = self.handlers_object(
+      span,
+      clauses,
+      clause_effects,
+      ctl_effects,
+      is_async,
+      body,
+      map,
+    );
     let return_arrow = return_clause.map(|(params, clause_body)| {
-      self.lower_clause_arrow(body, map, span, params, *clause_body, false)
+      self.lower_clause_arrow(body, map, span, params, *clause_body, false, false)
     });
     let new_evidence = self.evidence_name_after(outer_evidence.as_deref());
     let wrapper_fn = self.ctl_wrapper_function(span, expr, body, map, &new_evidence, is_async);

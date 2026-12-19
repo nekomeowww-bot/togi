@@ -35,12 +35,17 @@ impl<'a> Emitter<'a> {
   /// first-appearance order. Clause arrows are lowered with the
   /// outer evidence in scope, so clause bodies run as ordinary
   /// enclosing code (ADR-0007).
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the handle parts bundled like the other lowering helpers"
+  )]
   pub fn handlers_object(
     &mut self,
     span: Span,
     clauses: &[togi_hir::HandlerClause],
     clause_effects: &[(String, String)],
     ctl_effects: &[(String, String)],
+    ctl_async: bool,
     body: &Body,
     map: &BodySourceMap,
   ) -> Expression<'a> {
@@ -70,7 +75,15 @@ impl<'a> Emitter<'a> {
       let with_resume = ctl_effects
         .iter()
         .any(|(ctl_effect, ctl_op)| ctl_effect == effect && ctl_op == name);
-      let arrow = self.lower_clause_arrow(body, map, span, params, *clause_body, with_resume);
+      let arrow = self.lower_clause_arrow(
+        body,
+        map,
+        span,
+        params,
+        *clause_body,
+        with_resume,
+        ctl_async,
+      );
       let group_index = groups
         .iter()
         .position(|(seen, _)| seen == effect)
@@ -99,6 +112,10 @@ impl<'a> Emitter<'a> {
   /// the result with the outer evidence restored. Without a return
   /// clause the handled value goes straight to the target, in tail
   /// position returning from inside the block.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "the handle parts bundled like the other lowering helpers"
+  )]
   pub fn lower_handle_to(
     &mut self,
     parts: HandleParts<'_>,
@@ -143,7 +160,15 @@ impl<'a> Emitter<'a> {
       self.tco = saved_tco;
       return;
     }
-    let object = self.handlers_object(span, clauses, &clause_effects, &ctl_effects, body, map);
+    let object = self.handlers_object(
+      span,
+      clauses,
+      &clause_effects,
+      &ctl_effects,
+      false,
+      body,
+      map,
+    );
     let new_evidence = self.evidence_name_after(outer_evidence.as_deref());
     let mut block: Vec<Statement<'a>> = vec![self.variable_statement(
       span,
@@ -181,7 +206,7 @@ impl<'a> Emitter<'a> {
     }
     sink.push(self.block_statement(span, block));
     if let (Some((params, clause_body)), Some(temp)) = (return_clause, temp) {
-      let arrow = self.lower_clause_arrow(body, map, span, &params, clause_body, false);
+      let arrow = self.lower_clause_arrow(body, map, span, &params, clause_body, false, false);
       let mut arguments = ArenaVec::new_in(&self.builder);
       arguments.push(Argument::from(self.ident_expr(span, &temp)));
       let applied =

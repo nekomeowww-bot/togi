@@ -120,6 +120,7 @@ impl<'a> Emitter<'a> {
     let mut wrapper_body: Vec<Statement<'a>> = Vec::new();
     wrapper_body.push(self.declare_temp(span, &wrapper_temp));
     let saved_evidence = self.evidence.clone();
+    let saved_async_resume = self.async_resume.take();
     let saved_gen = self.in_gen;
     self.evidence = Some(evidence.to_owned());
     self.in_gen = true;
@@ -129,6 +130,7 @@ impl<'a> Emitter<'a> {
     }
     self.assign_expr_to(expr, &wrapper_temp, body, map, &mut wrapper_body);
     self.pop_scope();
+    self.async_resume = saved_async_resume;
     self.in_gen = saved_gen;
     self.evidence = saved_evidence;
     wrapper_body.push(Statement::new_return_statement(

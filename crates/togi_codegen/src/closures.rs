@@ -96,6 +96,7 @@ impl<'a> Emitter<'a> {
     let saved_tco = self.tco.clone();
     self.tco.clone_from(&tco_ctx);
     let saved_ensures = std::mem::take(&mut self.ensures);
+    let saved_async_resume = self.async_resume.take();
     let saved_gen = self.in_gen;
     self.in_gen = is_gen;
     let mut inner = Vec::new();
@@ -113,6 +114,7 @@ impl<'a> Emitter<'a> {
     self.evidence = saved_evidence;
     self.tco = saved_tco;
     self.ensures = saved_ensures;
+    self.async_resume = saved_async_resume;
     self.pop_scope();
     let inner = if tco_ctx.is_some() {
       vec![self.wrap_tco_loop(span, inner)]
@@ -161,6 +163,8 @@ impl<'a> Emitter<'a> {
     ranges: &[TextRange],
     evidence_param: Option<&str>,
     is_gen: bool,
+    force_async: bool,
+    await_resume: bool,
   ) -> Expression<'a> {
     let ret_id = match body.expr(closure_body) {
       Expr::Block { tail, .. } => *tail,
@@ -187,6 +191,15 @@ impl<'a> Emitter<'a> {
       String::new()
     };
     let jsx_evidence = evidence_param.unwrap_or_default().to_owned();
+    // A nested arrow is a new function boundary: an outer async
+    // clause's `resume` is not awaited inside it. An async `ctl`
+    // clause (`await_resume`) re-arms it for its own `resume` below.
+    let saved_async_resume = self.async_resume.take();
+    if await_resume {
+      let resume_js = self.lookup("resume");
+      let depth = self.scopes.len();
+      self.async_resume = Some((resume_js, depth));
+    }
     let saved_evidence = self.evidence.clone();
     if let Some(evidence) = evidence_param {
       self.evidence = Some(evidence.to_owned());
@@ -239,6 +252,7 @@ impl<'a> Emitter<'a> {
     self.tco = saved_tco;
     self.normalize_option_return = saved_normalize;
     self.ensures = saved_ensures;
+    self.async_resume = saved_async_resume;
     self.pop_scope();
     if is_gen {
       let function_body = match arrow_body {
@@ -262,7 +276,7 @@ impl<'a> Emitter<'a> {
     } else {
       Expression::new_arrow_function_expression(
         span,
-        expr_contains_await(body, closure_body, 0),
+        force_async || expr_contains_await(body, closure_body, 0),
         None,
         formal,
         None,
@@ -304,12 +318,18 @@ impl<'a> Emitter<'a> {
       ranges,
       evidence_param.as_deref(),
       is_gen,
+      false,
+      false,
     )
   }
 
   /// A handler clause (`op(params) => body`, or the `return` clause)
   /// as a plain arrow: it always runs with the evidence in scope at
   /// the `handle` (the outer evidence), captured lexically.
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the clause parts bundled like the other lowering helpers"
+  )]
   pub fn lower_clause_arrow(
     &mut self,
     body: &Body,
@@ -318,6 +338,7 @@ impl<'a> Emitter<'a> {
     params: &[Param],
     clause_body: ExprId,
     with_resume: bool,
+    ctl_async: bool,
   ) -> Expression<'a> {
     let owned_params;
     let params = if with_resume && !params.iter().any(|param| param.name == "resume") {
@@ -336,6 +357,21 @@ impl<'a> Emitter<'a> {
     } else {
       params
     };
-    self.lower_arrow(body, map, span, params, clause_body, &[], None, false)
+    // An async `ctl` handle's `resume` returns a promise, so its
+    // operation clauses are async arrows awaiting `resume(…)`;
+    // a sync handle's clauses stay sync.
+    let await_resume = with_resume && ctl_async;
+    self.lower_arrow(
+      body,
+      map,
+      span,
+      params,
+      clause_body,
+      &[],
+      None,
+      false,
+      await_resume,
+      await_resume,
+    )
   }
 }

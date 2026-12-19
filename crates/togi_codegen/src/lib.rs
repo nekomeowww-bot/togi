@@ -224,6 +224,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     guard_paths: BTreeMap::new(),
     guard_depth: 0,
     evidence: None,
+    async_resume: None,
     in_gen: false,
     ctl_effect_decls: BTreeSet::new(),
     tco: None,

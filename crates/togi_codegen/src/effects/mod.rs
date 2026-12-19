@@ -144,11 +144,38 @@ impl<'a> Emitter<'a> {
     callee: ExprId,
     call: Expression<'a>,
   ) -> Expression<'a> {
-    if self.in_gen && self.callee_is_gen(callee) {
+    if self.is_async_resume_call(&call) {
+      Expression::new_await_expression(span, call, &self.builder)
+    } else if self.in_gen && self.callee_is_gen(callee) {
       self.yield_expr(span, true, call)
     } else {
       call
     }
+  }
+
+  /// Whether `call` calls the `resume` parameter of the async `ctl`
+  /// clause currently being lowered: the callee is that parameter's
+  /// JavaScript name, it still resolves to that binding (no inner
+  /// scope rebinds `resume`), and no scope past the clause's own
+  /// rebinds it either. Nested functions clear `async_resume`, so a
+  /// captured `resume` called inside one is not awaited.
+  fn is_async_resume_call(&self, call: &Expression<'a>) -> bool {
+    let Some((js, depth)) = &self.async_resume else {
+      return false;
+    };
+    if self.scopes.len() < *depth || self.lookup("resume") != *js {
+      return false;
+    }
+    if self
+      .scopes
+      .iter()
+      .skip(*depth)
+      .any(|scope| scope.map.contains_key("resume"))
+    {
+      return false;
+    }
+    matches!(call, Expression::CallExpression(call_expr)
+      if matches!(&call_expr.callee, Expression::Identifier(reference) if reference.name.as_str() == js.as_str()))
   }
 
   /// A `ctl` operation call in generator context: `yield { effect:

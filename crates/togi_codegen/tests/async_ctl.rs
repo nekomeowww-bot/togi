@@ -406,6 +406,55 @@ console.log(handle get() {
   );
 }
 
+/// Async `ctl` clauses must `await resume(…)`: the trampoline's
+/// `resume` is async, so an un-awaited call leaks a promise into
+/// arithmetic (`Promise * 2`, `[object Promise]5`) or drops it.
+#[test]
+fn async_clause_awaits_resume() {
+  let template = "\
+effect Ask {
+  ctl ask() -> Int
+}
+
+fn work() -> Int with Async + Ask + Js {
+  let v = delayed(10).await
+  ask() + v
+}
+
+{DELAYED}
+console.log(handle work().await {
+  ask() => CLAUSE
+})
+";
+  let run = |case: &str, clause: &str| {
+    let source = template
+      .replace("{DELAYED}", DELAYED)
+      .replace("CLAUSE", clause);
+    compile_and_run(case, &source)
+  };
+
+  let (code, stdout) = run("await-resume-arith", "resume(21) * 2");
+  assert_eq!(stdout, "62\n", "resume(21) * 2 over ask() + 10");
+  assert!(
+    code.contains("await resume(21)"),
+    "the async clause must await resume, got:\n{code}"
+  );
+
+  let (_code, stdout) = run(
+    "await-resume-let",
+    "{\n    let n = resume(21)\n    n + 5\n  }",
+  );
+  assert_eq!(stdout, "36\n", "31 from resume(21), +5");
+
+  // A discarded resume is still awaited (and node exits cleanly, so
+  // no unhandled rejection from the dropped promise).
+  let (_code, stdout) = run(
+    "await-resume-discard",
+    "{\n    let _ = resume(1)\n    99\n  }",
+  );
+  assert_eq!(stdout, "99\n");
+}
+
 /// P2 code size: the trampoline lives in one module-level helper per
 /// flavour (sync/async × plain/generator), emitted once however many
 /// `ctl` handles the module has — and not at all without one.
