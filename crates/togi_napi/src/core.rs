@@ -27,6 +27,9 @@ pub struct CompiledOutput {
   pub dts: String,
   /// The source map JSON.
   pub map: String,
+  /// Whether the code preserves native JSX (`"jsx": "preserve"`),
+  /// so consumers should treat it as `.jsx` rather than `.js`.
+  pub jsx_preserved: bool,
 }
 
 /// One loaded source file: the persistent salsa handle plus the
@@ -79,7 +82,7 @@ impl PersistentCompiler {
       .find(|file| file.abs == entry_abs)
       .map_or_else(|| graph.first().map(|file| file.id), |file| Some(file.id))
       .ok_or_else(|| format!("{}: no source file discovered", entry_abs.display()))?;
-    let package = self.package_for(&entry_abs, &graph);
+    let package = self.package_for(&entry_abs, &entry_dir.to_string_lossy(), &graph);
     self.check_diagnostics(package, &graph, &entry_dir)?;
     let emitted = togi_codegen::emit_js(&self.db, package, entry_id);
     let (Some(code), Some(map)) = (emitted.code, emitted.source_map) else {
@@ -90,7 +93,12 @@ impl PersistentCompiler {
     let dts = togi_dts::emit_dts(&self.db, package, entry_id).ok_or_else(|| {
       format!("internal error: declaration emission produced nothing for {entry_rel}")
     })?;
-    Ok(CompiledOutput { code, dts, map })
+    Ok(CompiledOutput {
+      code,
+      dts,
+      map,
+      jsx_preserved: emitted.jsx_preserved,
+    })
   }
 
   /// Mark `file_path` so the next compile re-reads it from disk
@@ -113,14 +121,23 @@ impl PersistentCompiler {
 
   /// The cached package for this entry and file set, rebuilding
   /// the salsa `Package` input only when the set changed.
-  fn package_for(&mut self, entry_abs: &Path, graph: &[GraphFile]) -> togi_db::Package {
+  fn package_for(
+    &mut self,
+    entry_abs: &Path,
+    entry_dir: &str,
+    graph: &[GraphFile],
+  ) -> togi_db::Package {
     let ids: Vec<togi_db::SourceFile> = graph.iter().map(|file| file.id).collect();
     if let Some((cached_ids, package)) = self.packages.get(entry_abs)
       && *cached_ids == ids
     {
       return *package;
     }
-    let package = togi_db::Package::new(&self.db, String::new(), ids.clone());
+    // The package root anchors `tsconfig.json` lookup for `jsx` /
+    // `jsxImportSource` (and `.d.ts` extern resolution) at the
+    // entry's directory; an empty root would resolve them against
+    // the process cwd instead.
+    let package = togi_db::Package::new(&self.db, entry_dir.to_owned(), ids.clone());
     self
       .packages
       .insert(entry_abs.to_path_buf(), (ids, package));

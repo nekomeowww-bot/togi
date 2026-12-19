@@ -48,6 +48,36 @@ fn compiles_a_single_file() {
 }
 
 #[test]
+fn resolves_jsx_config_from_the_entry_directory() {
+  let dir = root("jsx-preserve");
+  write(
+    &dir,
+    "tsconfig.json",
+    "{ \"compilerOptions\": { \"jsx\": \"preserve\", \"jsxImportSource\": \"solid-js\" } }\n",
+  );
+  write(
+    &dir,
+    "view.tgx",
+    "export fn Badge() -> Jsx = <span>hi</span>\n",
+  );
+  let mut compiler = Compiler::new();
+  let output = compiler
+    .compile_file(dir.join("view.tgx").display().to_string())
+    .expect("preserved JSX compiles");
+  assert!(
+    output.jsx_preserved,
+    "jsx preserved, code:\n{}",
+    output.code
+  );
+  assert!(
+    output.code.contains("<span>"),
+    "native JSX must be preserved:\n{}",
+    output.code
+  );
+  cleanup(&dir);
+}
+
+#[test]
 fn recompiles_a_multi_file_graph_after_invalidate() {
   let dir = root("multi");
   write(&dir, "dep.tg", "export fn value() -> Int = 1\n");

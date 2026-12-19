@@ -36,6 +36,18 @@ describe('compileFile', () => {
     expect(result.map.sources).toEqual([path.join(project, 'view.tgx')])
   })
 
+  it('compiles .tgx with "jsx": "preserve" from .jsx output', () => {
+    const jsxProject = writeTempProject({
+      'tsconfig.json': '{ "compilerOptions": { "jsx": "preserve" } }\n',
+      'view.tgx': 'export fn View() -> Int = 1\n',
+    })
+    const result = compileFile(path.join(jsxProject, 'view.tgx'), { togiBin: fakeBin })
+    expect(result.extension).toBe('.jsx')
+    expect(result.jsx).toBe(true)
+    expect(result.code).toContain('export const value')
+    expect(result.map.sources).toEqual([path.join(jsxProject, 'view.tgx')])
+  })
+
   it('removes its temporary output directory', () => {
     const result = compileFile(path.join(project, 'main.tg'), { togiBin: fakeBin })
     const marker = /fake-out-dir:(\S+)/.exec(result.code)

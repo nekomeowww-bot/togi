@@ -16,6 +16,10 @@ pub struct CompileOutput {
   pub dts: String,
   /// The source map JSON.
   pub map: String,
+  /// Whether the code preserves native JSX (`"jsx": "preserve"`),
+  /// so consumers should treat it as `.jsx` rather than `.js`.
+  /// Exposed to JavaScript as `jsxPreserved`.
+  pub jsx_preserved: bool,
 }
 
 impl From<CompiledOutput> for CompileOutput {
@@ -24,6 +28,7 @@ impl From<CompiledOutput> for CompileOutput {
       code: output.code,
       dts: output.dts,
       map: output.map,
+      jsx_preserved: output.jsx_preserved,
     }
   }
 }

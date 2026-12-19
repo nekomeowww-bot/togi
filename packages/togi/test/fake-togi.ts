@@ -32,12 +32,17 @@ if (mode === 'missing') {
 }
 mkdirSync(outDir, { recursive: true })
 const source = readFileSync(file, 'utf8')
+let preserved = mode === 'jsx-preserve'
+try {
+  preserved = preserved || readFileSync(path.join(path.dirname(file), 'tsconfig.json'), 'utf8').includes('"preserve"')
+} catch {}
+const outExt = preserved ? '.jsx' : '.js'
 writeFileSync(
-  path.join(outDir, stem + '.js'),
-  '// fake-out-dir:' + outDir + '\\nexport const value = ' + stem.length + ';\\n//# sourceMappingURL=' + stem + '.js.map\\n',
+  path.join(outDir, stem + outExt),
+  '// fake-out-dir:' + outDir + '\\nexport const value = ' + stem.length + ';\\n//# sourceMappingURL=' + stem + outExt + '.map\\n',
 )
 writeFileSync(
-  path.join(outDir, stem + '.js.map'),
+  path.join(outDir, stem + outExt + '.map'),
   mode === 'badmap'
     ? 'not json'
     : JSON.stringify({ version: 3, sources: [stem + ext], sourcesContent: [source], names: [], mappings: 'AAAA' }),

@@ -15,6 +15,10 @@ export interface CompileResult {
   code: string
   /** TypeScript declarations emitted beside the JavaScript. */
   dts: string
+  /** Emitted file extension: `.jsx` when JSX is preserved, else `.js`. */
+  extension: '.js' | '.jsx'
+  /** Whether native JSX is preserved (`"jsx": "preserve"`). */
+  jsx: boolean
   /** Source map pointing back at the `.tg` / `.tgx` source. */
   map: TogiSourceMap
 }
@@ -186,10 +190,23 @@ export const compileFileViaBinary = (
         })
       }
     }
-    const code = stripSourceMappingUrl(readOutputFile(`${stem}.js`))
-    const mapText = readOutputFile(`${stem}.js.map`)
+    // `togi build` writes `.jsx` (not `.js`) for `"jsx": "preserve"`
+    // projects; check `.js` first, then fall back to `.jsx`.
+    const extension: '.js' | '.jsx' = existsSync(path.join(outDir, `${stem}.js`))
+      ? '.js'
+      : existsSync(path.join(outDir, `${stem}.jsx`))
+        ? '.jsx'
+        : '.js'
+    const code = stripSourceMappingUrl(readOutputFile(`${stem}${extension}`))
+    const mapText = readOutputFile(`${stem}${extension}.map`)
     const dts = readOutputFile(`${stem}.d.ts`)
-    return { code, dts, map: parseSourceMap(mapText, sourcePath, sourceText) }
+    return {
+      code,
+      dts,
+      extension,
+      jsx: extension === '.jsx',
+      map: parseSourceMap(mapText, sourcePath, sourceText),
+    }
   }
   finally {
     rmSync(outDir, { force: true, recursive: true })

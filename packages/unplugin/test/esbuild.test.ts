@@ -72,6 +72,17 @@ describe('togiEsbuildPlugin', () => {
     expect(map.sources).toEqual([mainPath])
   })
 
+  it('uses the jsx loader for preserved JSX output', () => {
+    const jsxProject = writeTempProject({
+      'tsconfig.json': '{ "compilerOptions": { "jsx": "preserve" } }\n',
+      'view.tgx': 'export fn View() -> Int = 1\n',
+    })
+    const { onLoadCallback } = captureBuild({ togiBin: writeFakeTogi() })
+    const loaded = onLoadCallback({ path: path.join(jsxProject, 'view.tgx') })
+    expect(loaded?.loader).toBe('jsx')
+    expect(loaded?.contents).toContain('export const value')
+  })
+
   it('resolves emitted .js specifiers back to .tg sources', () => {
     const { onResolveCallback, onResolveFilter } = captureBuild({
       togiBin: writeFakeTogi(),

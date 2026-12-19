@@ -46,15 +46,23 @@ const resolveTogiSpecifier = (cleanSource: string, importer?: string): null | st
   return path.resolve(path.dirname(stripQuery(importer)), cleanSource)
 }
 
-// `togi build` rewrites `.tg` specifiers to `.js`; when only the `.tg`
-// source exists on disk, map the emitted specifier back to it.
+// `togi build` rewrites `.tg` specifiers to `.js` (or `.jsx` when
+// JSX is preserved); when only the `.tg` source exists on disk, map
+// the emitted specifier back to it.
+const emittedExtension = (cleanSource: string): '.js' | '.jsx' | undefined =>
+  cleanSource.endsWith('.jsx') ? '.jsx' : cleanSource.endsWith('.js') ? '.js' : undefined
+
 const resolveEmittedJsSpecifier = (cleanSource: string, importer: string): null | string => {
+  const emitted = emittedExtension(cleanSource)
+  if (emitted === undefined) {
+    return null
+  }
   const jsPath = path.resolve(path.dirname(stripQuery(importer)), cleanSource)
   if (existsSync(jsPath)) {
     return null
   }
   for (const extension of ['.tg', '.tgx']) {
-    const candidate = `${jsPath.slice(0, -'.js'.length)}${extension}`
+    const candidate = `${jsPath.slice(0, -emitted.length)}${extension}`
     if (existsSync(candidate)) {
       return candidate
     }
@@ -70,7 +78,7 @@ const resolveSpecifier = (source: string, importer?: string): null | string => {
   if (isTogiPath(cleanSource)) {
     return resolveTogiSpecifier(cleanSource, importer)
   }
-  if (cleanSource.endsWith('.js') && importer !== undefined && importer !== '') {
+  if (emittedExtension(cleanSource) !== undefined && importer !== undefined && importer !== '') {
     return resolveEmittedJsSpecifier(cleanSource, importer)
   }
   return null
@@ -157,16 +165,18 @@ export interface TogiEsbuildPlugin {
 export const togiEsbuildPlugin = (options: TogiPluginOptions = {}): TogiEsbuildPlugin => ({
   name: 'togi',
   setup: (build) => {
-    build.onResolve({ filter: /\.js$/ }, (args) => {
+    build.onResolve({ filter: /\.(js|jsx)$/ }, (args) => {
       const resolved = resolveSpecifier(args.path, args.importer)
       return resolved === null ? undefined : { path: resolved }
     })
     build.onLoad({ filter: /\.tgx?$/ }, (args) => {
-      const { code, map } = compileFile(args.path, options)
+      const result = compileFile(args.path, options)
+      const { code, map } = result
       const inlineMap = Buffer.from(JSON.stringify(map), 'utf8').toString('base64')
       return {
         contents: `${code.replace(/\n?$/, '\n')}//# sourceMappingURL=data:application/json;base64,${inlineMap}\n`,
-        loader: 'js',
+        // Preserved JSX must go through esbuild's JSX loader, not `js`.
+        loader: result.extension === '.jsx' || result.jsx ? 'jsx' : 'js',
       }
     })
   },

@@ -20,6 +20,10 @@ interface NativeBinding {
 interface NativeCompileOutput {
   code: string
   dts?: string
+  extension?: string
+  jsx?: boolean
+  jsx_preserved?: boolean
+  jsxPreserved?: boolean
   map: string
 }
 
@@ -138,10 +142,20 @@ const parseNativeOutput = (value: unknown, addonPath: string): NativeCompileOutp
       code: 'INVALID_OUTPUT',
     })
   }
+  const jsxFlag
+    = typeof value.jsxPreserved === 'boolean'
+      ? value.jsxPreserved
+      : typeof value.jsx_preserved === 'boolean'
+        ? value.jsx_preserved
+        : typeof value.jsx === 'boolean'
+          ? value.jsx
+          : undefined
   return {
     code: value.code,
     dts: typeof value.dts === 'string' ? value.dts : undefined,
     map: value.map,
+    ...(jsxFlag === undefined ? {} : { jsx: jsxFlag, jsxPreserved: jsxFlag }),
+    ...(typeof value.extension === 'string' ? { extension: value.extension } : {}),
   }
 }
 
@@ -185,9 +199,14 @@ const compileViaNative = (
     })
   }
   const out = parseNativeOutput(raw, addonPath)
+  const jsx
+    = out.jsxPreserved ?? out.jsx_preserved ?? out.jsx ?? out.extension === '.jsx'
+  const extension: '.js' | '.jsx' = jsx || out.extension === '.jsx' ? '.jsx' : '.js'
   return {
     code: stripSourceMappingUrl(out.code),
     dts: out.dts ?? '',
+    extension,
+    jsx: extension === '.jsx',
     map: parseSourceMap(out.map, sourcePath, sourceText),
   }
 }
