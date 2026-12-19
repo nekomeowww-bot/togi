@@ -46,8 +46,9 @@ impl Checker<'_> {
   /// `Result<T, E>` ones, and the call is recorded for codegen's
   /// inline emission. `None` when the name is no intrinsic, when
   /// `map` belongs to a collection receiver, or when the receiver
-  /// is `Extern`/`Unknown` (the interim hole: an ordinary member
-  /// call, unchecked). A variable receiver binds to the table the
+  /// is `Extern` (the interim hole: an ordinary member call,
+  /// unchecked). An `Unknown` receiver is rejected instead
+  /// (ADR-0004). A variable receiver binds to the table the
   /// method name (or an expected `Option`/`Result` result) calls
   /// for; an ambiguous method defaults to `Option`, as `?` does.
   #[allow(
@@ -88,7 +89,23 @@ impl Checker<'_> {
         (false, inner, None)
       } else if let Some((ok, err)) = pruned.result_args() {
         (true, ok, Some(err))
-      } else if matches!(pruned.data(), TypeData::Extern | TypeData::Unknown)
+      } else if matches!(pruned.data(), TypeData::Unknown) {
+        // ADR-0004: an undecoded `Unknown` receiver has no
+        // Option/Result methods — decode it into a concrete type
+        // first instead of falling through to the unchecked hole.
+        self.issues.push(TypeIssue::new(
+          TYPE_MISMATCH_CODE,
+          format!(
+            "`{name}` is an Option/Result method, found {}",
+            pruned.print_abbreviated()
+          ),
+          IssueAt::Expr(callee),
+        ));
+        for arg in arg_refs {
+          let _ = self.infer(arg.expr, None);
+        }
+        return Some(Type::extern_());
+      } else if matches!(pruned.data(), TypeData::Extern)
         || name == "map" && !matches!(pruned.data(), TypeData::Var(_))
       {
         // The opaque hole, and `map` on a collection receiver

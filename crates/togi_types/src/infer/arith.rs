@@ -21,9 +21,31 @@ impl Checker<'_> {
     if left.is_never() || right.is_never() {
       return Type::never();
     }
+    // ADR-0004: an undecoded `Unknown` value fits no arithmetic —
+    // decode it into a concrete type first. (`Extern` above keeps
+    // passing through the interim hole unchanged.) Inputs arrive
+    // resolved, so an unbound inference variable is still a `Var`
+    // here and binds below; only a genuine `Unknown` is rejected.
+    if left.is_unknown() || right.is_unknown() {
+      if diagnose {
+        let expected = if op == BinaryOp::Add
+          && (matches!(left.data(), TypeData::Str) || matches!(right.data(), TypeData::Str))
+        {
+          Type::string()
+        } else {
+          Type::number()
+        };
+        for (side, side_id) in [(left, left_id), (right, right_id)] {
+          if side.is_unknown() {
+            self.mismatch(IssueAt::Expr(side_id), &expected, side);
+          }
+        }
+      }
+      return Type::extern_();
+    }
     // String concatenation with `+`: both sides must be strings (a
-    // variable binds to String; `Extern`/`Unknown` pass through the
-    // interim hole).
+    // variable binds to String; `Extern` passes through the interim
+    // hole, while `Unknown` was already rejected above, ADR-0004).
     if op == BinaryOp::Add
       && (matches!(left.data(), TypeData::Str) || matches!(right.data(), TypeData::Str))
     {
@@ -40,11 +62,7 @@ impl Checker<'_> {
         for (side, side_id) in [(left, left_id), (right, right_id)] {
           if !matches!(
             side.data(),
-            TypeData::Str
-              | TypeData::Var(_)
-              | TypeData::Extern
-              | TypeData::Unknown
-              | TypeData::Never
+            TypeData::Str | TypeData::Var(_) | TypeData::Extern | TypeData::Never
           ) {
             self.mismatch(IssueAt::Expr(side_id), &string_ty, side);
           }
@@ -100,7 +118,18 @@ impl Checker<'_> {
     let (left_id, right_id) = ids;
     let (left_class, right_class) = (Self::type_class(left), Self::type_class(right));
     let numeric = |kind: &str| matches!(kind, "Int" | "Number" | "BigInt");
+    // ADR-0004: unreachable via `arithmetic_result` (which rejects
+    // `Unknown` first), but kept sound for any direct caller.
     if left_class == "Unknown" || right_class == "Unknown" {
+      if diagnose {
+        let number_ty = Type::number();
+        if left_class == "Unknown" {
+          self.mismatch(IssueAt::Expr(left_id), &number_ty, left);
+        }
+        if right_class == "Unknown" {
+          self.mismatch(IssueAt::Expr(right_id), &number_ty, right);
+        }
+      }
       return Type::extern_();
     }
     if numeric(left_class) && numeric(right_class) {

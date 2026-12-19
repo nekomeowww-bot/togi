@@ -311,11 +311,11 @@ impl Checker<'_> {
       return;
     }
     if matches!(pruned.data(), TypeData::Var(_)) {
-      // Prune turns free vars into Unknown; a still-variable type is an
-      // unbound inference variable, which an Int fits.
-      return;
-    }
-    if pruned.is_unknown() {
+      // A still-variable type is an unbound inference variable
+      // (`resolve` keeps variables, unlike `prune`), which an Int
+      // fits. A genuine `Unknown` (ADR-0004) instead falls through
+      // to the diagnostic below: decode it before using it as an
+      // `Int`. (`Extern` keeps passing through the interim hole.)
       return;
     }
     self.issues.push(TypeIssue::new(

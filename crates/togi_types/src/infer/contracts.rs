@@ -344,13 +344,25 @@ impl Checker<'_> {
   /// added by the rangeful diagnostics from the stored row.
   pub(super) fn check_declared_row(&mut self, performed: &EffectRow) {
     let name = self.signature.name.clone();
+    // ADR-0032: a `#[test]` function is hermetic by default — even a
+    // private one must declare the effects it performs, exactly like
+    // an exported function; `#[test]` carries no exemption.
+    let is_test = matches!(
+      self.tree.items.get(self.item_id.index()),
+      Some(togi_hir::Item::Function(item)) if item.is_test
+    );
     match &self.signature.effects {
       None =>
-        if self.signature.exported {
+        if self.signature.exported || is_test {
+          let kind = if is_test {
+            "test function"
+          } else {
+            "exported function"
+          };
           self.issues.push(TypeIssue::new(
             MISSING_EFFECTS_CODE,
             format!(
-              "exported function `{name}` performs effects {} but does not declare them (write `with {}`)",
+              "{kind} `{name}` performs effects {} but does not declare them (write `with {}`)",
               performed.display(),
               performed.display()
             ),

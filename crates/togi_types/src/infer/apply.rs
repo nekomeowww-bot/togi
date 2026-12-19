@@ -206,7 +206,10 @@ impl Checker<'_> {
         }
         ret
       },
-      TypeData::Extern | TypeData::Unknown => {
+      // ADR-0004: `Unknown` is deliberately not this arm — an
+      // undecoded value cannot be called; it falls through to the
+      // type-mismatch arm below. `Extern` keeps the interim hole.
+      TypeData::Extern => {
         for arg in arg_refs {
           let _ = self.infer(arg.expr, None);
         }
