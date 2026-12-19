@@ -11,7 +11,7 @@
 
 use std::{
   collections::{HashMap, HashSet},
-  path::Path,
+  path::{Path, PathBuf},
   sync::Arc,
   time::SystemTime,
 };
@@ -26,6 +26,7 @@ use tsrs_core::{
   P,
   ScriptTarget,
   Tristate,
+  collections::OrderedMap,
   tspath::ComparePathsOptions,
 };
 use tsrs_tsoptions::new_parsed_command_line;
@@ -140,13 +141,27 @@ pub fn check_shadow_ts(req: &ShadowCheckRequest<'_>) -> ShadowCheckResult {
     None,
   );
 
-  // When `@types/node` is installed, include it explicitly: with
-  // `types: ["node"]` the ambient `node:*` module declarations and
-  // globals (`process`, `Buffer`, …) resolve from the real package
-  // instead of failing as uninstalled. `typeRoots` points at the
-  // `@types` directory that holds it.
-  let (types, type_roots) = node_types_root(Path::new(&root)).map_or((None, None), |types_dir| {
-    (Some(vec!["node".to_owned()]), Some(vec![types_dir]))
+  // The project's nearest `tsconfig.json` (walking up from
+  // `project_root`, stopping at the filesystem root or a
+  // `node_modules` boundary) overrides the hardcoded defaults for
+  // `lib`, `types`, `typeRoots`, `baseUrl`, and `paths`; anything it
+  // does not set keeps the bundled `es2022`/`dom` libraries and the
+  // `@types/node` auto-discovery below.
+  let tsconfig = load_tsconfig(Path::new(&root));
+  let node_root = node_types_root(Path::new(&root));
+  let (types, type_roots) = shadow_types(tsconfig.as_ref(), node_root.as_deref());
+  let lib = tsconfig
+    .as_ref()
+    .and_then(|config| config.lib.clone())
+    .unwrap_or_else(|| vec!["es2022".to_owned(), "dom".to_owned()]);
+  let paths = tsconfig.as_ref().and_then(|config| {
+    config.paths.as_ref().map(|entries| {
+      let mut map: OrderedMap<String, Option<Vec<String>>> = OrderedMap::default();
+      for (pattern, substitutions) in entries {
+        map.insert(pattern.clone(), Some(substitutions.clone()));
+      }
+      Arc::new(map)
+    })
   });
   let options = CompilerOptions {
     strict: Tristate::True,
@@ -159,9 +174,17 @@ pub fn check_shadow_ts(req: &ShadowCheckRequest<'_>) -> ShadowCheckResult {
     target: ScriptTarget::ES2022,
     module: ModuleKind::ES_NEXT,
     module_resolution: ModuleResolutionKind::BUNDLER,
-    lib: Some(vec!["es2022".to_owned(), "dom".to_owned()]),
+    lib: Some(lib),
     types,
     type_roots,
+    base_url: tsconfig
+      .as_ref()
+      .and_then(|config| config.base_url.clone())
+      .unwrap_or_default(),
+    paths,
+    paths_base_path: tsconfig
+      .as_ref()
+      .map_or_else(String::new, |config| config.paths_base_path.clone()),
     ..CompilerOptions::default()
   };
   let parsed = new_parsed_command_line(
@@ -243,6 +266,431 @@ fn node_types_root(root: &Path) -> Option<String> {
     current = dir.parent();
   }
   None
+}
+
+/// The `types`/`typeRoots` pair for the shadow program: explicit
+/// tsconfig values win; otherwise, when `@types/node` is installed
+/// (and reachable from any explicit `typeRoots`), include it
+/// explicitly so the ambient `node:*` declarations and globals
+/// (`process`, `Buffer`, …) resolve from the real package instead of
+/// failing as uninstalled. `typeRoots` points at the `@types`
+/// directory that holds it.
+fn shadow_types(
+  tsconfig: Option<&TsconfigOptions>,
+  node_root: Option<&str>,
+) -> (Option<Vec<String>>, Option<Vec<String>>) {
+  let explicit_roots = tsconfig.and_then(|config| config.type_roots.clone());
+  let type_roots = explicit_roots
+    .clone()
+    .or_else(|| node_root.map(|dir| vec![dir.to_owned()]));
+  let explicit_types = tsconfig.and_then(|config| config.types.clone());
+  let types = explicit_types.or_else(|| {
+    let node_reachable = node_root.is_some()
+      && explicit_roots.as_ref().is_none_or(|roots| {
+        roots
+          .iter()
+          .any(|root| Path::new(root).join("node").is_dir())
+      });
+    node_reachable.then(|| vec!["node".to_owned()])
+  });
+  (types, type_roots)
+}
+
+/// The subset of a project's `tsconfig.json` `compilerOptions` the
+/// shadow checker honors. Paths are resolved against the config
+/// file's directory (forward slashes); `paths` substitutions stay
+/// as written, resolved by tsrs against `paths_base_path`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TsconfigOptions {
+  lib: Option<Vec<String>>,
+  types: Option<Vec<String>>,
+  type_roots: Option<Vec<String>>,
+  base_url: Option<String>,
+  paths: Option<Vec<(String, Vec<String>)>>,
+  paths_base_path: String,
+}
+
+/// Finds the nearest `tsconfig.json` at or above `start` (a
+/// directory, or a file whose parent directory), stopping at the
+/// filesystem root or a `node_modules` boundary.
+fn find_tsconfig(start: &Path) -> Option<PathBuf> {
+  let start_dir: &Path = if start.is_file() {
+    start.parent()?
+  } else {
+    start
+  };
+  for dir in start_dir.ancestors() {
+    if dir.file_name().is_some_and(|name| name == "node_modules") {
+      break;
+    }
+    let candidate = dir.join("tsconfig.json");
+    if candidate.is_file() {
+      return Some(candidate);
+    }
+  }
+  None
+}
+
+/// Loads the nearest `tsconfig.json` at or above `start`, if any
+/// parses. An unreadable or malformed config is ignored (the
+/// hardcoded defaults then apply, as before tsconfig support).
+fn load_tsconfig(start: &Path) -> Option<TsconfigOptions> {
+  let config_path = find_tsconfig(start)?;
+  let text = std::fs::read_to_string(&config_path).ok()?;
+  let config_dir = config_path.parent()?;
+  parse_tsconfig_text(&text, config_dir)
+}
+
+/// Parses the honoured `compilerOptions` fields out of `text`
+/// (JSONC: comments and trailing commas tolerated), resolving
+/// `typeRoots`/`baseUrl` against `config_dir`.
+fn parse_tsconfig_text(text: &str, config_dir: &Path) -> Option<TsconfigOptions> {
+  let value = parse_jsonc(text)?;
+  let root = value.as_object()?;
+  let options = object_get(root, "compilerOptions")?.as_object()?;
+  let resolve = |candidate: &str| resolve_config_path(config_dir, candidate);
+  let type_roots = object_get(options, "typeRoots")
+    .and_then(JsonValue::as_string_array)
+    .map(|roots| roots.iter().map(|root| resolve(root)).collect::<Vec<_>>());
+  let base_url = object_get(options, "baseUrl")
+    .and_then(JsonValue::as_str)
+    .map(resolve);
+  let paths = object_get(options, "paths")
+    .and_then(JsonValue::as_object)
+    .map(|entries| {
+      entries
+        .iter()
+        .filter_map(|(pattern, substitutions)| {
+          substitutions
+            .as_string_array()
+            .map(|subs| (pattern.clone(), subs))
+        })
+        .collect()
+    });
+  // `paths` substitutions are relative to `baseUrl` when set, and
+  // to the config file's directory otherwise (TypeScript semantics,
+  // which tsrs applies via `paths_base_path`).
+  let paths_base_path = base_url
+    .clone()
+    .unwrap_or_else(|| forward_slashes(config_dir));
+  Some(TsconfigOptions {
+    lib: object_get(options, "lib").and_then(JsonValue::as_string_array),
+    types: object_get(options, "types").and_then(JsonValue::as_string_array),
+    type_roots,
+    base_url,
+    paths,
+    paths_base_path,
+  })
+}
+
+/// `value` resolved against `dir` when relative, as a forward-slash
+/// path string.
+fn resolve_config_path(dir: &Path, value: &str) -> String {
+  let value = value.replace('\\', "/");
+  if value.starts_with('/')
+    || value
+      .get(1 .. 3)
+      .is_some_and(|drive| drive == ":/" || drive == ":\\")
+  {
+    return value;
+  }
+  let mut relative = value.as_str();
+  while let Some(rest) = relative.strip_prefix("./") {
+    relative = rest;
+  }
+  if relative.is_empty() || relative == "." {
+    return forward_slashes(dir);
+  }
+  forward_slashes(&dir.join(relative))
+}
+
+fn forward_slashes(path: &Path) -> String {
+  path.to_string_lossy().replace('\\', "/")
+}
+
+/// A JSON value, just enough of JSONC for `tsconfig.json` parsing.
+#[derive(Clone, Debug, PartialEq)]
+enum JsonValue {
+  Null,
+  Bool,
+  Number,
+  String(String),
+  Array(Vec<Self>),
+  Object(Vec<(String, Self)>),
+}
+
+impl JsonValue {
+  fn as_object(&self) -> Option<&[(String, Self)]> {
+    match self {
+      Self::Object(entries) => Some(entries),
+      _ => None,
+    }
+  }
+
+  fn as_str(&self) -> Option<&str> {
+    match self {
+      Self::String(text) => Some(text),
+      _ => None,
+    }
+  }
+
+  fn as_string_array(&self) -> Option<Vec<String>> {
+    match self {
+      Self::Array(items) => items
+        .iter()
+        .map(|item| item.as_str().map(ToOwned::to_owned))
+        .collect(),
+      _ => None,
+    }
+  }
+}
+
+fn object_get<'a>(object: &'a [(String, JsonValue)], key: &str) -> Option<&'a JsonValue> {
+  object
+    .iter()
+    .rev()
+    .find(|(name, _)| name == key)
+    .map(|(_, value)| value)
+}
+
+/// Parses JSONC text (comments and trailing commas tolerated).
+fn parse_jsonc(text: &str) -> Option<JsonValue> {
+  let cleaned = strip_trailing_commas(&strip_jsonc_comments(text));
+  let chars: Vec<char> = cleaned.chars().collect();
+  let mut parser = JsonParser {
+    chars: &chars,
+    pos: 0,
+  };
+  let value = parser.parse_value()?;
+  parser.skip_whitespace();
+  (parser.pos == chars.len()).then_some(value)
+}
+
+/// Removes `//` and `/* … */` comments outside string literals.
+fn strip_jsonc_comments(text: &str) -> String {
+  let chars: Vec<char> = text.chars().collect();
+  let mut out = String::with_capacity(text.len());
+  let mut index = 0_usize;
+  let mut in_string = false;
+  while index < chars.len() {
+    let ch = chars[index];
+    if in_string {
+      out.push(ch);
+      if ch == '\\' && index + 1 < chars.len() {
+        out.push(chars[index + 1]);
+        index += 2;
+        continue;
+      }
+      if ch == '"' {
+        in_string = false;
+      }
+      index += 1;
+      continue;
+    }
+    if ch == '"' {
+      in_string = true;
+      out.push(ch);
+      index += 1;
+    } else if ch == '/' && chars.get(index + 1) == Some(&'/') {
+      while index < chars.len() && chars[index] != '\n' {
+        index += 1;
+      }
+    } else if ch == '/' && chars.get(index + 1) == Some(&'*') {
+      index += 2;
+      while index + 1 < chars.len() && !(chars[index] == '*' && chars[index + 1] == '/') {
+        index += 1;
+      }
+      index = (index + 2).min(chars.len());
+    } else {
+      out.push(ch);
+      index += 1;
+    }
+  }
+  out
+}
+
+/// Removes commas that precede a closing `]` or `}` outside string
+/// literals.
+fn strip_trailing_commas(text: &str) -> String {
+  let chars: Vec<char> = text.chars().collect();
+  let mut out = String::with_capacity(text.len());
+  let mut in_string = false;
+  let mut escaped = false;
+  for index in 0 .. chars.len() {
+    let ch = chars[index];
+    if in_string {
+      out.push(ch);
+      if escaped {
+        escaped = false;
+      } else if ch == '\\' {
+        escaped = true;
+      } else if ch == '"' {
+        in_string = false;
+      }
+      continue;
+    }
+    if ch == '"' {
+      in_string = true;
+      out.push(ch);
+    } else if ch == ',' {
+      let next = chars[index + 1 ..]
+        .iter()
+        .find(|next| !next.is_whitespace())
+        .copied();
+      if !matches!(next, Some(']' | '}')) {
+        out.push(ch);
+      }
+    } else {
+      out.push(ch);
+    }
+  }
+  out
+}
+
+/// A tiny recursive-descent JSON parser over pre-cleaned text.
+struct JsonParser<'a> {
+  chars: &'a [char],
+  pos: usize,
+}
+
+impl JsonParser<'_> {
+  fn skip_whitespace(&mut self) {
+    while self
+      .chars
+      .get(self.pos)
+      .is_some_and(|ch| ch.is_whitespace())
+    {
+      self.pos += 1;
+    }
+  }
+
+  fn peek(&mut self) -> Option<char> {
+    self.skip_whitespace();
+    self.chars.get(self.pos).copied()
+  }
+
+  fn expect(&mut self, ch: char) -> Option<()> {
+    (self.peek()? == ch).then(|| self.pos += 1)
+  }
+
+  fn parse_value(&mut self) -> Option<JsonValue> {
+    match self.peek()? {
+      '{' => self.parse_object(),
+      '[' => self.parse_array(),
+      '"' => self.parse_string().map(JsonValue::String),
+      't' => self.parse_literal("true").map(|()| JsonValue::Bool),
+      'f' => self.parse_literal("false").map(|()| JsonValue::Bool),
+      'n' => self.parse_literal("null").map(|()| JsonValue::Null),
+      _ => self.parse_number(),
+    }
+  }
+
+  fn parse_literal(&mut self, literal: &str) -> Option<()> {
+    let width = literal.chars().count();
+    let matched = self.chars[self.pos ..]
+      .iter()
+      .take(width)
+      .copied()
+      .collect::<String>()
+      == literal;
+    matched.then(|| self.pos += width)
+  }
+
+  fn parse_number(&mut self) -> Option<JsonValue> {
+    let start = self.pos;
+    while self
+      .chars
+      .get(self.pos)
+      .is_some_and(|ch| ch.is_ascii_digit() || matches!(ch, '-' | '+' | '.' | 'e' | 'E'))
+    {
+      self.pos += 1;
+    }
+    (self.pos > start).then_some(JsonValue::Number)
+  }
+
+  fn parse_string(&mut self) -> Option<String> {
+    self.expect('"')?;
+    let mut out = String::new();
+    loop {
+      let ch = *self.chars.get(self.pos)?;
+      self.pos += 1;
+      match ch {
+        '"' => return Some(out),
+        '\\' => {
+          let escaped = *self.chars.get(self.pos)?;
+          self.pos += 1;
+          match escaped {
+            '"' => out.push('"'),
+            '\\' => out.push('\\'),
+            '/' => out.push('/'),
+            'b' => out.push('\u{0008}'),
+            'f' => out.push('\u{000C}'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'u' => {
+              let hex: String = self.chars.get(self.pos .. self.pos + 4)?.iter().collect();
+              self.pos += 4;
+              let mut code = u32::from_str_radix(&hex, 16).ok()?;
+              // Combine a surrogate pair when one follows.
+              if (0xD800 .. 0xDC00).contains(&code)
+                && self.chars.get(self.pos) == Some(&'\\')
+                && self.chars.get(self.pos + 1) == Some(&'u')
+              {
+                let low_hex: String = self
+                  .chars
+                  .get(self.pos + 2 .. self.pos + 6)?
+                  .iter()
+                  .collect();
+                if let Ok(low) = u32::from_str_radix(&low_hex, 16)
+                  && (0xDC00 .. 0xE000).contains(&low)
+                {
+                  code = 0x1_0000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                  self.pos += 6;
+                }
+              }
+              out.push(char::from_u32(code)?);
+            },
+            _ => return None,
+          }
+        },
+        _ => out.push(ch),
+      }
+    }
+  }
+
+  fn parse_array(&mut self) -> Option<JsonValue> {
+    self.expect('[')?;
+    let mut items = Vec::new();
+    if self.expect(']').is_some() {
+      return Some(JsonValue::Array(items));
+    }
+    loop {
+      items.push(self.parse_value()?);
+      if self.expect(']').is_some() {
+        return Some(JsonValue::Array(items));
+      }
+      self.expect(',')?;
+    }
+  }
+
+  fn parse_object(&mut self) -> Option<JsonValue> {
+    self.expect('{')?;
+    let mut entries = Vec::new();
+    if self.expect('}').is_some() {
+      return Some(JsonValue::Object(entries));
+    }
+    loop {
+      let key = self.parse_string()?;
+      self.expect(':')?;
+      let value = self.parse_value()?;
+      entries.push((key, value));
+      if self.expect('}').is_some() {
+        return Some(JsonValue::Object(entries));
+      }
+      self.expect(',')?;
+    }
+  }
 }
 
 /// `project_root` as a forward-slash path string, canonicalized when
@@ -540,5 +988,56 @@ impl FS for OverlayFs {
     } else {
       self.inner.realpath(path)
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::path::Path;
+
+  use super::parse_tsconfig_text;
+
+  #[test]
+  fn tsconfig_jsonc_fields_resolve_against_config_dir() {
+    let text = "{\n\
+      // a comment\n\
+      \"compilerOptions\": {\n\
+        \"lib\": [\"es2022\", \"dom\",],\n\
+        /* block */ \"types\": [\"node\"],\n\
+        \"typeRoots\": [\"./types\"],\n\
+        \"baseUrl\": \".\",\n\
+        \"paths\": { \"@util/*\": [\"./src/util/*\"], },\n\
+      },\n\
+      }\n";
+    let options = parse_tsconfig_text(text, Path::new("/proj")).expect("valid JSONC");
+    assert_eq!(
+      options.lib,
+      Some(vec!["es2022".to_owned(), "dom".to_owned()])
+    );
+    assert_eq!(options.types, Some(vec!["node".to_owned()]));
+    assert_eq!(options.type_roots, Some(vec!["/proj/types".to_owned()]));
+    assert_eq!(options.base_url.as_deref(), Some("/proj"));
+    assert_eq!(
+      options.paths,
+      Some(vec![("@util/*".to_owned(), vec![
+        "./src/util/*".to_owned()
+      ])])
+    );
+    assert_eq!(options.paths_base_path, "/proj");
+  }
+
+  #[test]
+  fn tsconfig_without_base_url_bases_paths_on_config_dir() {
+    let text = "{ \"compilerOptions\": { \"paths\": { \"@x\": [\"./x\"] } } }";
+    let options = parse_tsconfig_text(text, Path::new("/proj")).expect("valid JSON");
+    assert_eq!(options.base_url, None);
+    assert_eq!(options.paths_base_path, "/proj");
+    assert_eq!(options.lib, None);
+  }
+
+  #[test]
+  fn malformed_tsconfig_is_none() {
+    assert!(parse_tsconfig_text("{ nope", Path::new("/proj")).is_none());
+    assert!(parse_tsconfig_text("{}", Path::new("/proj")).is_none());
   }
 }

@@ -237,6 +237,33 @@ fn virtual_sibling_declaration_file_resolves() {
   assert_eq!(probe_type(&result), ProjectedType::String);
 }
 
+const MATH_DTS: &str = "export declare function double(n: number): number;\n";
+
+#[test]
+fn tsconfig_paths_alias_resolves_aliased_dts_import() {
+  // The nearest `tsconfig.json`'s `paths` (here with JSONC comments
+  // and trailing commas) must be honored by the shadow checker:
+  // `@util/math` resolves to `src/util/math.d.ts` under `baseUrl`.
+  let project = TempProject::new();
+  project.write("src/util/math.d.ts", MATH_DTS);
+  project.write(
+    "tsconfig.json",
+    "{\n\
+     // path aliases\n\
+     \"compilerOptions\": {\n\
+       \"baseUrl\": \".\",\n\
+       \"paths\": {\n\
+         \"@util/*\": [\"./src/util/*\"],\n\
+       },\n\
+     },\n\
+     }\n",
+  );
+  let result = project
+    .check_source("import { double } from '@util/math';\nconst __togi_probe_0 = double(21);\n");
+  assert_no_diagnostics(&result);
+  assert_eq!(probe_type(&result), ProjectedType::Number);
+}
+
 #[test]
 fn tuple_and_set_probes() {
   let project = TempProject::new();
