@@ -50,21 +50,20 @@ Besides `=` there are `+=`, `-=`, `*=`, `/=`, and `%=`. There is no
 shadows the earlier one. Shadowing means the new binding hides the
 old one in the code after it.
 
-Today `mut` controls rebinding only. Rebinding means making the name
-point at a new value, as in `count = count + 1`. `mut` does not make
-the value immutable, and binding a record or array does not copy it.
-Two names can alias one object: aliasing means both names refer to the
-same JS object or array, so a change through one name is seen through
-the other. Field assignment (`counter.value = 2`), array methods such
-as `push`, and field updates inside a closure are all allowed on a
-plain `let` binding, because none of them rebinds the name:
+`mut` controls rebinding (`count = count + 1`) and mutating methods
+on core collections (`Array`, `Map`, `Set`, ADR-0006 / ADR-0024).
+Calling a mutating method such as `push`, `pop`, `sort`, `set`, or
+`add` requires a `let mut` binding, and binding or assigning an
+existing collection (`let ys = xs`) makes a shallow copy so mutating
+`xs` does not change `ys`. For plain records, field assignment
+(`counter.value = 2`) still mutates the underlying JS object:
 
 ```togi build
 let counter = { value: 0 }
 let alias = counter
 counter.value = 2
 console.log(alias.value)
-let xs = [1]
+let mut xs = [1]
 let ys = xs
 xs.push(2)
 console.log(ys.length)
@@ -76,10 +75,9 @@ bump()
 console.log(tally.value)
 ```
 
-Value semantics is not implemented yet. Value semantics means that,
-after `let b = a`, mutating `a` never changes `b` (ADR-0006 plans
-this, with a copy made where a value is shared). Today it does
-change `b`, as the example above shows. See "What the compiler
+Full value semantics for records is planned in ADR-0006; core
+collections (`Array`, `Map`, `Set`) already copy on binding/assignment
+and gate mutating methods on `let mut`. See "What the compiler
 supports today" at the end.
 
 A closure may read a `let mut` binding from an enclosing function

@@ -89,7 +89,7 @@ console.log(stash())
 // A self-call that is not in tail position stays an ordinary call:
 // the statements after it still run (a miscompiled `continue _tco`
 // would skip the `push` on every recursion).
-let out: Array<Int> = []
+let mut out: Array<Int> = []
 
 fn countdown(n: Int) -> () {
   if n > 0 {

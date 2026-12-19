@@ -86,7 +86,7 @@ console.log(wrappedLabel)
 console.log(wrap(42).unwrapOr(0))
 console.log(wrap(()).isSome())
 
-let table: Map<String, Option<Int>> = new Map()
+let mut table: Map<String, Option<Int>> = new Map()
 table.set('present', None)
 table.set('value', Some(5))
 
@@ -102,10 +102,13 @@ console.log(lookupLabel(table, 'absent'))
 console.log(table.get('present').isSome())
 console.log(table.get('absent').isSome())
 
-fn popLabel(xs: Array<Option<Int>>) -> String = match xs.pop() {
-  Some(None) => 'popped-none'
-  Some(Some(value)) => 'popped {value}'
-  None => 'empty'
+fn popLabel(xs: Array<Option<Int>>) -> String {
+  let mut items = xs
+  match items.pop() {
+    Some(None) => 'popped-none'
+    Some(Some(value)) => 'popped {value}'
+    None => 'empty'
+  }
 }
 
 console.log(popLabel([None]))

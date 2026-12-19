@@ -65,7 +65,7 @@ someOpt.unwrap()
 let picked = if someOpt.isSome() { someOpt.map(x => x + 10) } else { None }
 console.log(picked.unwrapOr(0))
 
-let stack = [5, 6]
+let mut stack = [5, 6]
 console.log(stack.pop().unwrapOr(0))
 console.log(stack.pop().unwrapOr(0))
 console.log(stack.pop().unwrapOr(9))
