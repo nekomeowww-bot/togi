@@ -2,13 +2,17 @@ use std::path::{Path, PathBuf};
 
 /// The JSX runtime import source for a source file (ADR-0018):
 /// `compilerOptions.jsxImportSource` of the nearest `tsconfig.json`
-/// walking up from the file's directory, defaulting to `react`.
+/// walking up from the file's directory, stopping at a
+/// `node_modules` boundary, defaulting to `react`.
 pub fn jsx_import_source_for(from_path: &str) -> String {
   let path = PathBuf::from(from_path);
-  let mut dir = path
+  let start_dir = path
     .parent()
     .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-  loop {
+  for dir in start_dir.ancestors() {
+    if dir.file_name().is_some_and(|name| name == "node_modules") {
+      break;
+    }
     let candidate = dir.join("tsconfig.json");
     if candidate.is_file() {
       if let Ok(text) = std::fs::read_to_string(&candidate)
@@ -21,64 +25,23 @@ pub fn jsx_import_source_for(from_path: &str) -> String {
       }
       break;
     }
-    match dir.parent() {
-      Some(parent) if parent != dir => {
-        dir = parent.to_path_buf();
-      },
-      _ => break,
-    }
-    if dir.as_os_str().is_empty() {
-      dir = PathBuf::from(".");
-    }
-    if dir == Path::new(".") {
-      let candidate = dir.join("tsconfig.json");
-      if candidate.is_file()
-        && let Ok(text) = std::fs::read_to_string(&candidate)
-        && let Some(source) = extract_jsx_import_source(&text)
-        && !source.trim_end_matches('/').is_empty()
-      {
-        return source.trim_end_matches('/').to_owned();
-      }
-      break;
-    }
   }
   "react".to_owned()
 }
 
 /// Extracts `compilerOptions.jsxImportSource` from `tsconfig.json`
-/// text, tolerating `//` and `/* … */` comments and trailing commas
-/// (JSONC). Returns `None` when the key is absent or malformed.
+/// text by parsing its structure (JSONC: comments and trailing
+/// commas tolerated), so a `"jsxImportSource"` occurring inside a
+/// string value elsewhere is never mistaken for the key. Returns
+/// `None` when the key is absent or malformed.
 pub fn extract_jsx_import_source(text: &str) -> Option<String> {
   let cleaned = strip_json_comments(text);
-  let key_at = cleaned.find("\"jsxImportSource\"")?;
-  let rest = &cleaned[key_at + "\"jsxImportSource\"".len() ..];
-  let colon = rest.find(':')?;
-  let mut chars = rest[colon + 1 ..].chars();
-  let mut quote = chars.next()?;
-  while quote.is_whitespace() {
-    quote = chars.next()?;
+  let root = JsonParser::new(&cleaned).parse_value()?;
+  let options = object_get(&root, "compilerOptions")?;
+  match object_get(options, "jsxImportSource") {
+    Some(JsonValue::Text(value)) => Some(value.clone()),
+    _ => None,
   }
-  if quote != '"' {
-    return None;
-  }
-  let mut value = String::new();
-  while let Some(ch) = chars.next() {
-    match ch {
-      '"' => return Some(value),
-      '\\' => match chars.next()? {
-        'n' => value.push('\n'),
-        't' => value.push('\t'),
-        'r' => value.push('\r'),
-        'u' => {
-          let hex: String = chars.by_ref().take(4).collect();
-          value.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
-        },
-        other => value.push(other),
-      },
-      _ => value.push(ch),
-    }
-  }
-  None
 }
 
 /// Removes `//` and `/* … */` comments outside string literals.
@@ -124,4 +87,153 @@ pub fn strip_json_comments(text: &str) -> String {
     }
   }
   out
+}
+
+#[derive(Debug)]
+enum JsonValue {
+  Text(String),
+  Object(Vec<(String, Self)>),
+  Other,
+}
+
+fn object_get<'a>(value: &'a JsonValue, key: &str) -> Option<&'a JsonValue> {
+  match value {
+    JsonValue::Object(entries) => entries
+      .iter()
+      .rev()
+      .find(|(name, _)| name == key)
+      .map(|(_, value)| value),
+    JsonValue::Text(_) | JsonValue::Other => None,
+  }
+}
+
+/// A minimal structural JSONC reader: objects keep their entries,
+/// strings their decoded value, everything else collapses to
+/// `Other` (skipped structurally, strings inside stay strings).
+struct JsonParser<'a> {
+  chars: std::iter::Peekable<std::str::Chars<'a>>,
+}
+
+impl<'a> JsonParser<'a> {
+  fn new(text: &'a str) -> Self {
+    Self {
+      chars: text.chars().peekable(),
+    }
+  }
+
+  fn skip_ws(&mut self) {
+    while self.chars.peek().is_some_and(|ch| ch.is_whitespace()) {
+      self.chars.next();
+    }
+  }
+
+  fn parse_value(&mut self) -> Option<JsonValue> {
+    self.skip_ws();
+    match self.chars.peek().copied()? {
+      '{' => self.parse_object(),
+      '[' => self.parse_array(),
+      '"' => self.parse_string().map(JsonValue::Text),
+      _ => {
+        while let Some(&ch) = self.chars.peek() {
+          if matches!(ch, ',' | '}' | ']') {
+            break;
+          }
+          self.chars.next();
+        }
+        Some(JsonValue::Other)
+      },
+    }
+  }
+
+  fn parse_object(&mut self) -> Option<JsonValue> {
+    self.chars.next();
+    let mut entries = Vec::new();
+    loop {
+      self.skip_ws();
+      match self.chars.peek().copied()? {
+        '}' => {
+          self.chars.next();
+          return Some(JsonValue::Object(entries));
+        },
+        ',' => {
+          self.chars.next();
+        },
+        '"' => {
+          let key = self.parse_string()?;
+          self.skip_ws();
+          if self.chars.next() != Some(':') {
+            return None;
+          }
+          let value = self.parse_value()?;
+          entries.push((key, value));
+        },
+        _ => return None,
+      }
+    }
+  }
+
+  fn parse_array(&mut self) -> Option<JsonValue> {
+    self.chars.next();
+    loop {
+      self.skip_ws();
+      match self.chars.peek().copied()? {
+        ']' => {
+          self.chars.next();
+          return Some(JsonValue::Other);
+        },
+        ',' => {
+          self.chars.next();
+        },
+        _ => {
+          self.parse_value()?;
+        },
+      }
+    }
+  }
+
+  fn parse_string(&mut self) -> Option<String> {
+    if self.chars.next() != Some('"') {
+      return None;
+    }
+    let mut value = String::new();
+    while let Some(ch) = self.chars.next() {
+      match ch {
+        '"' => return Some(value),
+        '\\' => match self.chars.next()? {
+          'n' => value.push('\n'),
+          't' => value.push('\t'),
+          'r' => value.push('\r'),
+          'u' => {
+            let hex: String = self.chars.by_ref().take(4).collect();
+            value.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+          },
+          other => value.push(other),
+        },
+        _ => value.push(ch),
+      }
+    }
+    None
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::extract_jsx_import_source;
+
+  #[test]
+  fn jsx_import_source_is_structural() {
+    // A `"jsxImportSource"` inside an unrelated string value must
+    // not be mistaken for the compiler option.
+    let text = r#"{
+      "description": "set \"jsxImportSource\": \"bogus\" here",
+      "compilerOptions": { "jsx": "react-jsx", "jsxImportSource": "preact" }
+    }"#;
+    assert_eq!(extract_jsx_import_source(text).as_deref(), Some("preact"));
+    // Nested elsewhere, it is not the compiler option at all.
+    let text = r#"{ "other": { "jsxImportSource": "bogus" } }"#;
+    assert_eq!(extract_jsx_import_source(text), None);
+    // JSONC comments and trailing commas still parse.
+    let text = "{\n // c\n \"compilerOptions\": { \"jsxImportSource\": \"solid-js\", }\n}";
+    assert_eq!(extract_jsx_import_source(text).as_deref(), Some("solid-js"));
+  }
 }

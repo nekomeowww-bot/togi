@@ -18,7 +18,6 @@ impl<'a> Emitter<'a> {
   /// Structural equality for `#[derive(Eq)]` values (ADR-0009):
   /// discriminant tag plus each field recursively, `SameValueZero` on
   /// numbers. Types without a derived shape fall back to `===`.
-  #[allow(clippy::too_many_lines, reason = "one arm per compared type shape")]
   pub fn eq_expr(
     &mut self,
     span: Span,
@@ -38,53 +37,7 @@ impl<'a> Emitter<'a> {
           .first()
           .cloned()
           .unwrap_or_else(togi_types::Type::unknown);
-        let both_none = self.and_all(span, vec![
-          Expression::new_binary_expression(
-            span,
-            self.eq_operand_expr(span, l),
-            BinaryOperator::StrictEquality,
-            self.undefined_expr(span),
-            &self.builder,
-          ),
-          Expression::new_binary_expression(
-            span,
-            self.eq_operand_expr(span, r),
-            BinaryOperator::StrictEquality,
-            self.undefined_expr(span),
-            &self.builder,
-          ),
-        ]);
-        let both_some = self.and_all(span, vec![
-          Expression::new_binary_expression(
-            span,
-            self.eq_operand_expr(span, l),
-            BinaryOperator::StrictInequality,
-            self.undefined_expr(span),
-            &self.builder,
-          ),
-          Expression::new_binary_expression(
-            span,
-            self.eq_operand_expr(span, r),
-            BinaryOperator::StrictInequality,
-            self.undefined_expr(span),
-            &self.builder,
-          ),
-        ]);
-        let inner_eq = self.eq_expr(span, &inner, l, r, depth + 1);
-        let both_some_eq = Expression::new_logical_expression(
-          span,
-          both_some,
-          LogicalOperator::And,
-          inner_eq,
-          &self.builder,
-        );
-        Expression::new_logical_expression(
-          span,
-          both_none,
-          LogicalOperator::Or,
-          both_some_eq,
-          &self.builder,
-        )
+        self.eq_option_expr(span, &inner, l, r, depth)
       },
       TypeData::Nominal { decl, args, .. } if decl.module == "core" && decl.name == "Result" => {
         let ok_ty = args
@@ -95,267 +48,397 @@ impl<'a> Emitter<'a> {
           .get(1)
           .cloned()
           .unwrap_or_else(togi_types::Type::unknown);
-        let ok_eq = Expression::new_binary_expression(
-          span,
-          self.member_expr(span, self.eq_operand_expr(span, l), "ok"),
-          BinaryOperator::StrictEquality,
-          self.member_expr(span, self.eq_operand_expr(span, r), "ok"),
-          &self.builder,
-        );
-        let value_eq = self.eq_expr(
-          span,
-          &ok_ty,
-          &EqOperand::Field(Box::new(l.clone()), "value".to_owned()),
-          &EqOperand::Field(Box::new(r.clone()), "value".to_owned()),
-          depth + 1,
-        );
-        let error_eq = self.eq_expr(
-          span,
-          &err_ty,
-          &EqOperand::Field(Box::new(l.clone()), "error".to_owned()),
-          &EqOperand::Field(Box::new(r.clone()), "error".to_owned()),
-          depth + 1,
-        );
-        let branch = self.conditional_expr(
-          span,
-          self.member_expr(span, self.eq_operand_expr(span, l), "ok"),
-          value_eq,
-          error_eq,
-        );
-        self.and_all(span, vec![ok_eq, branch])
+        self.eq_result_expr(span, &ok_ty, &err_ty, l, r, depth)
       },
-      TypeData::Nominal { .. } => {
-        let Some(shape) = self.eq_shape_for(ty) else {
-          return self.strict_eq_expr(span, l, r);
-        };
-        match shape {
-          EqShape::Struct { fields, .. } => {
-            if fields.is_empty() {
-              return Expression::new_boolean_literal(span, true, &self.builder);
-            }
-            let mut parts = Vec::new();
-            for (key, field_ty) in &fields {
-              if key.is_empty() {
-                parts.push(self.eq_expr(span, field_ty, l, r, depth + 1));
-              } else {
-                parts.push(self.eq_expr(
-                  span,
-                  field_ty,
-                  &EqOperand::Field(Box::new(l.clone()), key.clone()),
-                  &EqOperand::Field(Box::new(r.clone()), key.clone()),
-                  depth + 1,
-                ));
-              }
-            }
-            self.and_all(span, parts)
-          },
-          EqShape::Enum { tag, variants, .. } => {
-            if variants.iter().all(|(_, fields)| fields.is_empty()) {
-              return self.strict_eq_expr(span, l, r);
-            }
-            let mut alternate = Expression::new_boolean_literal(span, false, &self.builder);
-            for (variant_name, fields) in variants.iter().rev() {
-              let disc_eq = |emitter: &Self, operand: &EqOperand| {
-                Expression::new_binary_expression(
-                  span,
-                  emitter.eq_disc_expr(span, operand, &tag),
-                  BinaryOperator::StrictEquality,
-                  Expression::new_string_literal(
-                    span,
-                    emitter.alloc(variant_name),
-                    None,
-                    &emitter.builder,
-                  ),
-                  &emitter.builder,
-                )
-              };
-              let condition = self.and_all(span, vec![disc_eq(self, l), disc_eq(self, r)]);
-              let consequent = if fields.is_empty() {
-                Expression::new_boolean_literal(span, true, &self.builder)
-              } else {
-                let mut parts = Vec::new();
-                for (key, field_ty) in fields {
-                  parts.push(self.eq_expr(
-                    span,
-                    field_ty,
-                    &EqOperand::Field(Box::new(l.clone()), key.clone()),
-                    &EqOperand::Field(Box::new(r.clone()), key.clone()),
-                    depth + 1,
-                  ));
-                }
-                self.and_all(span, parts)
-              };
-              alternate = self.conditional_expr(span, condition, consequent, alternate);
-            }
-            alternate
-          },
-        }
-      },
+      TypeData::Nominal { .. } => self.eq_nominal_expr(span, ty, l, r, depth),
       TypeData::Array(elem) => {
         let elem = (**elem).clone();
-        let length_eq = Expression::new_binary_expression(
-          span,
-          self.member_expr(span, self.eq_operand_expr(span, l), "length"),
-          BinaryOperator::StrictEquality,
-          self.member_expr(span, self.eq_operand_expr(span, r), "length"),
-          &self.builder,
-        );
-        let elem_name = self.fresh_temp();
-        let index_name = self.fresh_temp();
-        let body = self.eq_expr(
-          span,
-          &elem,
-          &EqOperand::Name(elem_name.clone()),
-          &EqOperand::IndexName(Box::new(r.clone()), index_name.clone()),
-          depth + 1,
-        );
-        let formal = self.formal_params(&[elem_name, index_name], &[], span);
-        let arrow = Expression::new_arrow_function_expression(
-          span,
-          false,
-          None,
-          formal,
-          None,
-          ArrowFunctionBody::from(body),
-          &self.builder,
-        );
-        let every = self.call_expr(
-          span,
-          self.member_expr(span, self.eq_operand_expr(span, l), "every"),
-          vec![arrow],
-        );
-        self.and_all(span, vec![length_eq, every])
+        self.eq_array_expr(span, &elem, l, r, depth)
       },
-      TypeData::Tuple(elems) => {
-        if elems.is_empty() {
-          return Expression::new_boolean_literal(span, true, &self.builder);
-        }
-        let mut parts = Vec::new();
-        for (index, elem_ty) in elems.iter().enumerate() {
-          parts.push(self.eq_expr(
-            span,
-            elem_ty,
-            &EqOperand::Index(Box::new(l.clone()), index),
-            &EqOperand::Index(Box::new(r.clone()), index),
-            depth + 1,
-          ));
-        }
-        self.and_all(span, parts)
-      },
-      TypeData::Record { fields, .. } => {
-        if fields.is_empty() {
-          return Expression::new_boolean_literal(span, true, &self.builder);
-        }
-        let mut parts = Vec::new();
-        for (name, field_ty) in fields {
-          parts.push(self.eq_expr(
-            span,
-            field_ty,
-            &EqOperand::Field(Box::new(l.clone()), name.clone()),
-            &EqOperand::Field(Box::new(r.clone()), name.clone()),
-            depth + 1,
-          ));
-        }
-        self.and_all(span, parts)
-      },
+      TypeData::Tuple(elems) => self.eq_tuple_expr(span, elems, l, r, depth),
+      TypeData::Record { fields, .. } => self.eq_record_expr(span, fields, l, r, depth),
       TypeData::Set(elem) => {
         let elem = (**elem).clone();
-        let size_eq = Expression::new_binary_expression(
-          span,
-          self.member_expr(span, self.eq_operand_expr(span, l), "size"),
-          BinaryOperator::StrictEquality,
-          self.member_expr(span, self.eq_operand_expr(span, r), "size"),
-          &self.builder,
-        );
-        let elem_name = self.fresh_temp();
-        let body = if Self::eq_primitive_ty(&elem) {
-          self.call_expr(
-            span,
-            self.member_expr(span, self.eq_operand_expr(span, r), "has"),
-            vec![self.ident_expr(span, &elem_name)],
-          )
-        } else {
-          let other_name = self.fresh_temp();
-          let inner = self.eq_expr(
-            span,
-            &elem,
-            &EqOperand::Name(elem_name.clone()),
-            &EqOperand::Name(other_name.clone()),
-            depth + 1,
-          );
-          let some_arrow = self.one_param_arrow(span, &other_name, inner);
-          self.call_expr(
-            span,
-            self.member_expr(span, self.spread_operand_expr(span, r), "some"),
-            vec![some_arrow],
-          )
-        };
-        let every_arrow = self.one_param_arrow(span, &elem_name, body);
-        let every = self.call_expr(
-          span,
-          self.member_expr(span, self.spread_operand_expr(span, l), "every"),
-          vec![every_arrow],
-        );
-        self.and_all(span, vec![size_eq, every])
+        self.eq_set_expr(span, &elem, l, r, depth)
       },
       TypeData::Map(key_ty, value_ty) => {
         let key_ty = (**key_ty).clone();
         let value_ty = (**value_ty).clone();
-        let size_eq = Expression::new_binary_expression(
-          span,
-          self.member_expr(span, self.eq_operand_expr(span, l), "size"),
-          BinaryOperator::StrictEquality,
-          self.member_expr(span, self.eq_operand_expr(span, r), "size"),
-          &self.builder,
-        );
-        let entry_name = self.fresh_temp();
-        let key_op = EqOperand::Index(Box::new(EqOperand::Name(entry_name.clone())), 0);
-        let value_op = EqOperand::Index(Box::new(EqOperand::Name(entry_name.clone())), 1);
-        let body = if Self::eq_primitive_ty(&key_ty) {
-          let has = self.call_expr(
-            span,
-            self.member_expr(span, self.eq_operand_expr(span, r), "has"),
-            vec![self.eq_operand_expr(span, &key_op)],
-          );
-          let value_eq = self.eq_expr(
-            span,
-            &value_ty,
-            &value_op,
-            &EqOperand::Call(
-              Box::new(r.clone()),
-              "get".to_owned(),
-              Box::new(key_op.clone()),
-            ),
-            depth + 1,
-          );
-          self.and_all(span, vec![has, value_eq])
-        } else {
-          let other_name = self.fresh_temp();
-          let other_key = EqOperand::Index(Box::new(EqOperand::Name(other_name.clone())), 0);
-          let other_value = EqOperand::Index(Box::new(EqOperand::Name(other_name.clone())), 1);
-          let key_eq = self.eq_expr(span, &key_ty, &key_op, &other_key, depth + 1);
-          let value_eq = self.eq_expr(span, &value_ty, &value_op, &other_value, depth + 1);
-          let some_arrow = self.one_param_arrow(
-            span,
-            &other_name,
-            self.and_all(span, vec![key_eq, value_eq]),
-          );
-          self.call_expr(
-            span,
-            self.member_expr(span, self.spread_operand_expr(span, r), "some"),
-            vec![some_arrow],
-          )
-        };
-        let every_arrow = self.one_param_arrow(span, &entry_name, body);
-        let every = self.call_expr(
-          span,
-          self.member_expr(span, self.spread_operand_expr(span, l), "every"),
-          vec![every_arrow],
-        );
-        self.and_all(span, vec![size_eq, every])
+        self.eq_map_expr(span, &key_ty, &value_ty, l, r, depth)
       },
       _ => self.strict_eq_expr(span, l, r),
     }
+  }
+
+  fn eq_option_expr(
+    &mut self,
+    span: Span,
+    inner: &togi_types::Type,
+    l: &EqOperand,
+    r: &EqOperand,
+    depth: usize,
+  ) -> Expression<'a> {
+    let both_none = self.and_all(span, vec![
+      Expression::new_binary_expression(
+        span,
+        self.eq_operand_expr(span, l),
+        BinaryOperator::StrictEquality,
+        self.undefined_expr(span),
+        &self.builder,
+      ),
+      Expression::new_binary_expression(
+        span,
+        self.eq_operand_expr(span, r),
+        BinaryOperator::StrictEquality,
+        self.undefined_expr(span),
+        &self.builder,
+      ),
+    ]);
+    let both_some = self.and_all(span, vec![
+      Expression::new_binary_expression(
+        span,
+        self.eq_operand_expr(span, l),
+        BinaryOperator::StrictInequality,
+        self.undefined_expr(span),
+        &self.builder,
+      ),
+      Expression::new_binary_expression(
+        span,
+        self.eq_operand_expr(span, r),
+        BinaryOperator::StrictInequality,
+        self.undefined_expr(span),
+        &self.builder,
+      ),
+    ]);
+    let inner_eq = self.eq_expr(span, inner, l, r, depth + 1);
+    let both_some_eq = Expression::new_logical_expression(
+      span,
+      both_some,
+      LogicalOperator::And,
+      inner_eq,
+      &self.builder,
+    );
+    Expression::new_logical_expression(
+      span,
+      both_none,
+      LogicalOperator::Or,
+      both_some_eq,
+      &self.builder,
+    )
+  }
+
+  fn eq_result_expr(
+    &mut self,
+    span: Span,
+    ok_ty: &togi_types::Type,
+    err_ty: &togi_types::Type,
+    l: &EqOperand,
+    r: &EqOperand,
+    depth: usize,
+  ) -> Expression<'a> {
+    let ok_eq = Expression::new_binary_expression(
+      span,
+      self.member_expr(span, self.eq_operand_expr(span, l), "ok"),
+      BinaryOperator::StrictEquality,
+      self.member_expr(span, self.eq_operand_expr(span, r), "ok"),
+      &self.builder,
+    );
+    let value_eq = self.eq_expr(
+      span,
+      ok_ty,
+      &EqOperand::Field(Box::new(l.clone()), "value".to_owned()),
+      &EqOperand::Field(Box::new(r.clone()), "value".to_owned()),
+      depth + 1,
+    );
+    let error_eq = self.eq_expr(
+      span,
+      err_ty,
+      &EqOperand::Field(Box::new(l.clone()), "error".to_owned()),
+      &EqOperand::Field(Box::new(r.clone()), "error".to_owned()),
+      depth + 1,
+    );
+    let branch = self.conditional_expr(
+      span,
+      self.member_expr(span, self.eq_operand_expr(span, l), "ok"),
+      value_eq,
+      error_eq,
+    );
+    self.and_all(span, vec![ok_eq, branch])
+  }
+
+  fn eq_nominal_expr(
+    &mut self,
+    span: Span,
+    ty: &togi_types::Type,
+    l: &EqOperand,
+    r: &EqOperand,
+    depth: usize,
+  ) -> Expression<'a> {
+    let Some(shape) = self.eq_shape_for(ty) else {
+      return self.strict_eq_expr(span, l, r);
+    };
+    match shape {
+      EqShape::Struct { fields, .. } => {
+        if fields.is_empty() {
+          return Expression::new_boolean_literal(span, true, &self.builder);
+        }
+        let mut parts = Vec::new();
+        for (key, field_ty) in &fields {
+          if key.is_empty() {
+            parts.push(self.eq_expr(span, field_ty, l, r, depth + 1));
+          } else {
+            parts.push(self.eq_expr(
+              span,
+              field_ty,
+              &EqOperand::Field(Box::new(l.clone()), key.clone()),
+              &EqOperand::Field(Box::new(r.clone()), key.clone()),
+              depth + 1,
+            ));
+          }
+        }
+        self.and_all(span, parts)
+      },
+      EqShape::Enum { tag, variants, .. } => {
+        if variants.iter().all(|(_, fields)| fields.is_empty()) {
+          return self.strict_eq_expr(span, l, r);
+        }
+        let mut alternate = Expression::new_boolean_literal(span, false, &self.builder);
+        for (variant_name, fields) in variants.iter().rev() {
+          let disc_eq = |emitter: &Self, operand: &EqOperand| {
+            Expression::new_binary_expression(
+              span,
+              emitter.eq_disc_expr(span, operand, &tag),
+              BinaryOperator::StrictEquality,
+              Expression::new_string_literal(
+                span,
+                emitter.alloc(variant_name),
+                None,
+                &emitter.builder,
+              ),
+              &emitter.builder,
+            )
+          };
+          let condition = self.and_all(span, vec![disc_eq(self, l), disc_eq(self, r)]);
+          let consequent = if fields.is_empty() {
+            Expression::new_boolean_literal(span, true, &self.builder)
+          } else {
+            let mut parts = Vec::new();
+            for (key, field_ty) in fields {
+              parts.push(self.eq_expr(
+                span,
+                field_ty,
+                &EqOperand::Field(Box::new(l.clone()), key.clone()),
+                &EqOperand::Field(Box::new(r.clone()), key.clone()),
+                depth + 1,
+              ));
+            }
+            self.and_all(span, parts)
+          };
+          alternate = self.conditional_expr(span, condition, consequent, alternate);
+        }
+        alternate
+      },
+    }
+  }
+
+  fn eq_array_expr(
+    &mut self,
+    span: Span,
+    elem: &togi_types::Type,
+    l: &EqOperand,
+    r: &EqOperand,
+    depth: usize,
+  ) -> Expression<'a> {
+    let length_eq = Expression::new_binary_expression(
+      span,
+      self.member_expr(span, self.eq_operand_expr(span, l), "length"),
+      BinaryOperator::StrictEquality,
+      self.member_expr(span, self.eq_operand_expr(span, r), "length"),
+      &self.builder,
+    );
+    let elem_name = self.fresh_temp();
+    let index_name = self.fresh_temp();
+    let body = self.eq_expr(
+      span,
+      elem,
+      &EqOperand::Name(elem_name.clone()),
+      &EqOperand::IndexName(Box::new(r.clone()), index_name.clone()),
+      depth + 1,
+    );
+    let formal = self.formal_params(&[elem_name, index_name], &[], span);
+    let arrow = Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      formal,
+      None,
+      ArrowFunctionBody::from(body),
+      &self.builder,
+    );
+    let every = self.call_expr(
+      span,
+      self.member_expr(span, self.eq_operand_expr(span, l), "every"),
+      vec![arrow],
+    );
+    self.and_all(span, vec![length_eq, every])
+  }
+
+  fn eq_tuple_expr(
+    &mut self,
+    span: Span,
+    elems: &[togi_types::Type],
+    l: &EqOperand,
+    r: &EqOperand,
+    depth: usize,
+  ) -> Expression<'a> {
+    if elems.is_empty() {
+      return Expression::new_boolean_literal(span, true, &self.builder);
+    }
+    let mut parts = Vec::new();
+    for (index, elem_ty) in elems.iter().enumerate() {
+      parts.push(self.eq_expr(
+        span,
+        elem_ty,
+        &EqOperand::Index(Box::new(l.clone()), index),
+        &EqOperand::Index(Box::new(r.clone()), index),
+        depth + 1,
+      ));
+    }
+    self.and_all(span, parts)
+  }
+
+  fn eq_record_expr(
+    &mut self,
+    span: Span,
+    fields: &[(String, togi_types::Type)],
+    l: &EqOperand,
+    r: &EqOperand,
+    depth: usize,
+  ) -> Expression<'a> {
+    if fields.is_empty() {
+      return Expression::new_boolean_literal(span, true, &self.builder);
+    }
+    let mut parts = Vec::new();
+    for (name, field_ty) in fields {
+      parts.push(self.eq_expr(
+        span,
+        field_ty,
+        &EqOperand::Field(Box::new(l.clone()), name.clone()),
+        &EqOperand::Field(Box::new(r.clone()), name.clone()),
+        depth + 1,
+      ));
+    }
+    self.and_all(span, parts)
+  }
+
+  fn eq_set_expr(
+    &mut self,
+    span: Span,
+    elem: &togi_types::Type,
+    l: &EqOperand,
+    r: &EqOperand,
+    depth: usize,
+  ) -> Expression<'a> {
+    let size_eq = Expression::new_binary_expression(
+      span,
+      self.member_expr(span, self.eq_operand_expr(span, l), "size"),
+      BinaryOperator::StrictEquality,
+      self.member_expr(span, self.eq_operand_expr(span, r), "size"),
+      &self.builder,
+    );
+    let elem_name = self.fresh_temp();
+    let body = if Self::eq_primitive_ty(elem) {
+      self.call_expr(
+        span,
+        self.member_expr(span, self.eq_operand_expr(span, r), "has"),
+        vec![self.ident_expr(span, &elem_name)],
+      )
+    } else {
+      let other_name = self.fresh_temp();
+      let inner = self.eq_expr(
+        span,
+        elem,
+        &EqOperand::Name(elem_name.clone()),
+        &EqOperand::Name(other_name.clone()),
+        depth + 1,
+      );
+      let some_arrow = self.one_param_arrow(span, &other_name, inner);
+      self.call_expr(
+        span,
+        self.member_expr(span, self.spread_operand_expr(span, r), "some"),
+        vec![some_arrow],
+      )
+    };
+    let every_arrow = self.one_param_arrow(span, &elem_name, body);
+    let every = self.call_expr(
+      span,
+      self.member_expr(span, self.spread_operand_expr(span, l), "every"),
+      vec![every_arrow],
+    );
+    self.and_all(span, vec![size_eq, every])
+  }
+
+  fn eq_map_expr(
+    &mut self,
+    span: Span,
+    key_ty: &togi_types::Type,
+    value_ty: &togi_types::Type,
+    l: &EqOperand,
+    r: &EqOperand,
+    depth: usize,
+  ) -> Expression<'a> {
+    let size_eq = Expression::new_binary_expression(
+      span,
+      self.member_expr(span, self.eq_operand_expr(span, l), "size"),
+      BinaryOperator::StrictEquality,
+      self.member_expr(span, self.eq_operand_expr(span, r), "size"),
+      &self.builder,
+    );
+    let entry_name = self.fresh_temp();
+    let key_op = EqOperand::Index(Box::new(EqOperand::Name(entry_name.clone())), 0);
+    let value_op = EqOperand::Index(Box::new(EqOperand::Name(entry_name.clone())), 1);
+    let body = if Self::eq_primitive_ty(key_ty) {
+      let has = self.call_expr(
+        span,
+        self.member_expr(span, self.eq_operand_expr(span, r), "has"),
+        vec![self.eq_operand_expr(span, &key_op)],
+      );
+      let value_eq = self.eq_expr(
+        span,
+        value_ty,
+        &value_op,
+        &EqOperand::Call(
+          Box::new(r.clone()),
+          "get".to_owned(),
+          Box::new(key_op.clone()),
+        ),
+        depth + 1,
+      );
+      self.and_all(span, vec![has, value_eq])
+    } else {
+      let other_name = self.fresh_temp();
+      let other_key = EqOperand::Index(Box::new(EqOperand::Name(other_name.clone())), 0);
+      let other_value = EqOperand::Index(Box::new(EqOperand::Name(other_name.clone())), 1);
+      let key_eq = self.eq_expr(span, key_ty, &key_op, &other_key, depth + 1);
+      let value_eq = self.eq_expr(span, value_ty, &value_op, &other_value, depth + 1);
+      let some_arrow = self.one_param_arrow(
+        span,
+        &other_name,
+        self.and_all(span, vec![key_eq, value_eq]),
+      );
+      self.call_expr(
+        span,
+        self.member_expr(span, self.spread_operand_expr(span, r), "some"),
+        vec![some_arrow],
+      )
+    };
+    let every_arrow = self.one_param_arrow(span, &entry_name, body);
+    let every = self.call_expr(
+      span,
+      self.member_expr(span, self.spread_operand_expr(span, l), "every"),
+      vec![every_arrow],
+    );
+    self.and_all(span, vec![size_eq, every])
   }
 
   pub fn lower_equality(

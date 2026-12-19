@@ -204,6 +204,16 @@ pub fn js_key(name: &str) -> String {
   }
 }
 
+/// `{expr}.{name}` for a valid identifier, else
+/// `{expr}[{js_sq(name)}]` for a quoted key such as `'content-type'`.
+pub fn js_prop(expr: &str, name: &str) -> String {
+  if is_valid_ident(name) {
+    format!("{expr}.{name}")
+  } else {
+    format!("{expr}[{}]", js_sq(name))
+  }
+}
+
 /// Registers (when cross-module) and returns the JavaScript name of a
 /// derived function `kind` on `decl` (`Type$encode`, …).
 pub fn derived_js_name(
@@ -235,4 +245,19 @@ pub fn decl_derives_kind(
     "inspect" => flags.inspect,
     _ => false,
   })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::js_prop;
+
+  #[test]
+  fn js_prop_spells_dot_and_computed_access() {
+    assert_eq!(js_prop("value", "name"), "value.name");
+    assert_eq!(js_prop("raw", "content-type"), "raw['content-type']");
+    assert_eq!(
+      js_prop("value.headers", "x-count"),
+      "value.headers['x-count']"
+    );
+  }
 }

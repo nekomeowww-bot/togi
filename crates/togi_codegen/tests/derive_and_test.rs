@@ -201,6 +201,92 @@ export fn h() -> Option<Option<Int>> = Some(None)\n",
 }
 
 #[test]
+fn none_marker_inside_string_literal_is_untouched() {
+  if !has_node() {
+    eprintln!("skipping node none-literal test: no node on PATH");
+    return;
+  }
+  // The string literal contains the very text the old post-processor
+  // rewrote; with AST emission it must survive verbatim while the
+  // real `Some(None)` sites reference the cached const.
+  let source = "\
+export fn label() -> String = r#'Symbol.for('togi.none:1')'#\n\
+export fn nested() -> Option<Option<Int>> = Some(None)\n\
+export fn isNested(v: Option<Option<Int>>) -> Bool = v == Some(None)\n";
+  let code = emit(source, false);
+  assert_eq!(
+    code
+      .matches("const _togi_none_1 = Symbol.for('togi.none:1');")
+      .count(),
+    1,
+    "exactly one cached declaration:\n{code}"
+  );
+  let stdout = run_node(
+    "none-literal",
+    &code,
+    "import * as m from './m.js';\n\
+     console.log(m.label());\n\
+     console.log(m.nested() === Symbol.for('togi.none:1'));\n\
+     console.log(m.isNested(Symbol.for('togi.none:1')));\n\
+     console.log(m.isNested(undefined));\n",
+  );
+  assert_eq!(
+    stdout.lines().collect::<Vec<_>>(),
+    ["Symbol.for('togi.none:1')", "true", "true", "false"],
+    "the literal is untouched and the marker sites work:\n{stdout}\n{code}"
+  );
+}
+
+#[test]
+fn quoted_record_key_access_runs_on_node() {
+  if !has_node() {
+    eprintln!("skipping node quoted-key test: no node on PATH");
+    return;
+  }
+  // A quoted record key cannot be spelled in a record *type*
+  // (the syntax crate's field names are plain identifiers), so
+  // the codecs' computed-access paths are exercised through the
+  // reachable inferred-record routes: structural equality and
+  // record patterns. The codec generators share the same
+  // `js_prop` spelling (unit-tested in `derive::mod`).
+  let source = "\
+export fn sameHeaders() -> Bool {\n\
+  let a = { 'content-type': 'x' }\n\
+  let b = { 'content-type': 'x' }\n\
+  a == b\n\
+}\n\
+\n\
+export fn differentHeaders() -> Bool {\n\
+  let a = { 'content-type': 'x' }\n\
+  let b = { 'content-type': 'y' }\n\
+  a == b\n\
+}\n\
+\n\
+export fn headerValue() -> String {\n\
+  let r = { 'content-type': 'text/html' }\n\
+  match r {\n\
+    { 'content-type': v } => v\n\
+  }\n\
+}\n";
+  let code = emit(source, false);
+  assert!(
+    code.contains("['content-type']") && !code.contains(".content-type"),
+    "quoted keys use computed access, never dot access:\n{code}"
+  );
+  let stdout = run_node(
+    "quoted-key",
+    &code,
+    "import * as m from './m.js';\n\
+     console.log(m.sameHeaders(), m.differentHeaders(), m.headerValue());\n",
+  );
+  assert_eq!(
+    stdout.trim(),
+    "true false text/html",
+    "quoted-key results:\n{stdout}\n{code}"
+  );
+}
+
+#[test]
 fn inline_decode_builtin_runs_on_node() {
   if !has_node() {
     eprintln!("skipping inline-decode node test: no node on PATH");

@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use oxc_allocator::ArenaVec;
 use oxc_ast::ast::{Argument, Expression, Statement, UnaryOperator, VariableDeclarationKind};
 use oxc_span::Span;
@@ -18,10 +20,6 @@ pub fn return_refinements(body: &Body) -> Vec<togi_hir::RefinementGuard> {
 impl<'a> Emitter<'a> {
   /// `if (!(test)) { throw new Error("contract violation: …"); }`
   /// for one contract clause (ADR-0029).
-  #[allow(
-    clippy::format_push_string,
-    reason = "assembling one contract-violation message"
-  )]
   pub fn contract_check(
     &self,
     span: Span,
@@ -31,7 +29,7 @@ impl<'a> Emitter<'a> {
   ) -> Statement<'a> {
     let mut message = format!("contract violation: {kind} in {}", self.contract_fn_name);
     if let Some(name) = clause_name {
-      message.push_str(&format!(" ({name})"));
+      let _ = write!(message, " ({name})");
     }
     let mut arguments = ArenaVec::new_in(&self.builder);
     arguments.push(Argument::from(Expression::new_string_literal(

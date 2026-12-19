@@ -58,7 +58,11 @@
 //!   parameter declared as
 //!   `handlers: { Log: { log(message: string): void } }`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+  cell::RefCell,
+  collections::{BTreeMap, BTreeSet},
+  fmt::Write as _,
+};
 
 use oxc_allocator::{Allocator, GetAllocator};
 use oxc_ast::{ast::Statement, builder::AstBuilder};
@@ -83,12 +87,8 @@ mod stmt;
 mod tco;
 mod tsconfig;
 
-use derive::{
-  decode::decode_expr,
-  derived::{cache_none_symbols, derived_functions},
-};
-use emitter::{Emitter, row_has_ctl_effect, row_needs_evidence};
-use exports::relative_method_specifier;
+use derive::{decode::decode_expr, derived::derived_functions};
+use emitter::{Emitter, none_name_prefix, row_has_ctl_effect, row_needs_evidence};
 use expr::jsx::jsx_helper_name;
 use items::print_program;
 use scope::{collect_used_names, collect_user_names, final_module_scope, seed_module_scope};
@@ -163,10 +163,6 @@ pub fn emit_js_test(db: &dyn Db, package: Package, file: SourceFile) -> EmitOutp
   clippy::too_many_lines,
   reason = "the gate checks plus the per-item emission dispatch in one query"
 )]
-#[allow(
-  clippy::format_push_string,
-  reason = "assembling derived-function import lines"
-)]
 fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: bool) -> EmitOutput {
   if togi_types::module_diagnostics(db, package, file)
     .iter()
@@ -185,6 +181,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
   let tree = togi_hir::module_item_tree_with_source_map(db, file);
   let all_user_names = collect_user_names(db, file, &tree.tree);
   let final_module_scope = final_module_scope(db, package, file, &tree.tree, &all_user_names);
+  let none_prefix = none_name_prefix(&all_user_names);
   let mut emitter = Emitter {
     builder,
     temp_counter: 0,
@@ -231,6 +228,8 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     contract_fn_name: String::new(),
     test_mode,
     eq_shapes: BTreeMap::new(),
+    none_prefix,
+    none_levels: RefCell::new(BTreeSet::new()),
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
@@ -312,80 +311,86 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     }
   }
 
-  let mut imports: Vec<Statement<'_>> = Vec::new();
+  // The derived/decode string bodies are generated before printing
+  // so their cross-module imports join the module imports as real
+  // AST (deduplicated against the method imports and each other)
+  // and their static none depths join the cached-marker consts
+  // emitted right after the imports — never by rewriting printed
+  // text, which would corrupt user string literals and the
+  // source map's line numbers.
+  let mut none_levels = emitter.used_none_levels();
+  let (derived, derived_imports) = derived_functions(
+    db,
+    package,
+    file,
+    &tree.tree,
+    &emitter.none_prefix,
+    &mut none_levels,
+  );
+  let mut helper_imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+  let mut helpers = String::new();
+  if !emitter.decode_helpers.is_empty() {
+    let current = file.path(db).to_owned();
+    for (name, ty) in &emitter.decode_helpers {
+      let label = ty.to_string();
+      let code_expr = decode_expr(
+        db,
+        package,
+        ty,
+        "raw",
+        &label,
+        &current,
+        &mut helper_imports,
+        &emitter.none_prefix,
+        &mut none_levels,
+      );
+      let _ = writeln!(
+        helpers,
+        "function {name}(raw) {{\n  return {code_expr};\n}}"
+      );
+    }
+  }
+  let mut all_imports: BTreeMap<String, BTreeSet<String>> = emitter.method_imports.clone();
+  for (module, names) in &derived_imports {
+    all_imports
+      .entry(module.clone())
+      .or_default()
+      .extend(names.iter().cloned());
+  }
+  for (module, names) in &helper_imports {
+    all_imports
+      .entry(module.clone())
+      .or_default()
+      .extend(names.iter().cloned());
+  }
+  let mut program: Vec<Statement<'_>> = Vec::new();
   if let Some(statement) = emitter.jsx_import_statement() {
-    imports.push(statement);
+    program.push(statement);
   }
-  for (module, names) in &emitter.method_imports {
-    imports.push(emitter.method_import_statement(module, names));
+  for (module, names) in &all_imports {
+    program.push(emitter.method_import_statement(module, names));
   }
-  imports.extend(statements);
+  let top_span = oxc_span::Span::new(0, 0);
+  for level in &none_levels {
+    program.push(emitter.none_const_statement(top_span, *level));
+  }
+  program.extend(statements);
   let mut output = print_program(
     &emitter.builder,
-    imports,
+    program,
     source_text,
     source_owned.len(),
     file.path(db),
   );
   if let Some(code) = output.code.as_mut() {
-    let (derived, derived_imports) = derived_functions(db, package, file, &tree.tree);
-    if !derived.is_empty() {
-      let mut prefix = String::new();
-      for (module, names) in &derived_imports {
-        let specifier =
-          togi_hir::rewrite_specifier(&relative_method_specifier(file.path(db), module));
-        let members: Vec<String> = names.iter().cloned().collect();
-        prefix.push_str(&format!(
-          "import {{ {} }} from '{}';\n",
-          members.join(", "),
-          specifier.replace('\\', "\\\\").replace('\'', "\\'")
-        ));
-      }
+    let appended = format!("{derived}{helpers}");
+    if !appended.is_empty() {
       let marker = "//# sourceMappingURL=";
-      let body = code.rfind(marker).map_or_else(
-        || format!("{code}{derived}"),
-        |at| format!("{}{}{}", &code[.. at], derived, &code[at ..]),
-      );
-      *code = format!("{prefix}{body}");
-    }
-    if !emitter.decode_helpers.is_empty() {
-      let current = file.path(db).to_owned();
-      let mut helper_imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-      let mut helpers = String::new();
-      for (name, ty) in &emitter.decode_helpers {
-        let label = ty.to_string();
-        let code_expr = decode_expr(
-          db,
-          package,
-          ty,
-          "raw",
-          &label,
-          &current,
-          &mut helper_imports,
-        );
-        helpers.push_str(&format!(
-          "function {name}(raw) {{\n  return {code_expr};\n}}\n"
-        ));
+      match code.rfind(marker) {
+        Some(at) => code.insert_str(at, &appended),
+        None => code.push_str(&appended),
       }
-      let mut prefix = String::new();
-      for (module, names) in &helper_imports {
-        let specifier =
-          togi_hir::rewrite_specifier(&relative_method_specifier(file.path(db), module));
-        let members: Vec<String> = names.iter().cloned().collect();
-        prefix.push_str(&format!(
-          "import {{ {} }} from '{}';\n",
-          members.join(", "),
-          specifier.replace('\\', "\\\\").replace('\'', "\\'")
-        ));
-      }
-      let marker = "//# sourceMappingURL=";
-      let body = code.rfind(marker).map_or_else(
-        || format!("{code}{helpers}"),
-        |at| format!("{}{}{}", &code[.. at], helpers, &code[at ..]),
-      );
-      *code = format!("{prefix}{body}");
     }
-    *code = cache_none_symbols(code, &emitter.all_user_names);
   }
   output
 }

@@ -54,8 +54,8 @@ export function statusOf(task) {
 ## report.tg → report.js
 
 import { Priority$label, Task$isDone } from './models.js';
-import { statusOf } from './models.js';
 const _togi_none_1 = Symbol.for('togi.none:1');
+import { statusOf } from './models.js';
 export function summarize(tasks) {
   let lines = [`tasks: ${tasks.length}`];
   let doneCount = 0;

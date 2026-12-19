@@ -1,18 +1,15 @@
 use oxc_allocator::ArenaVec;
 use oxc_ast::ast::{
-  Argument,
   ArrayExpressionElement,
   ArrowFunctionBody,
   BinaryOperator,
-  BindingPattern,
   Expression,
-  FunctionType,
   LogicalOperator,
   Statement,
   UnaryOperator,
   VariableDeclarationKind,
 };
-use oxc_span::{SPAN, Span};
+use oxc_span::Span;
 use togi_hir::{self, Body, BodySourceMap, ExprId, NeverKind, Param};
 
 use crate::{
@@ -142,10 +139,7 @@ impl<'a> Emitter<'a> {
   /// it aborts the `handle` with its own value. A request for an
   /// effect this handle does not handle is re-yielded to the
   /// enclosing generator when there is one, and throws otherwise.
-  #[allow(
-    clippy::too_many_lines,
-    reason = "the trampoline block is built in one pass like lower_handle_to"
-  )]
+  /// The drive arrow and inline loop live in `ctl_drive`.
   #[allow(
     clippy::too_many_arguments,
     reason = "the handle parts bundled like the other lowering helpers"
@@ -180,211 +174,19 @@ impl<'a> Emitter<'a> {
       self.lower_clause_arrow(body, map, span, params, *clause_body, false)
     });
     let new_evidence = self.evidence_name_after(outer_evidence.as_deref());
-    let wrapper_temp = self.fresh_temp();
-    let mut wrapper_body: Vec<Statement<'a>> = Vec::new();
-    wrapper_body.push(self.declare_temp(span, &wrapper_temp));
-    let saved_evidence = self.evidence.clone();
-    self.evidence = Some(new_evidence.clone());
-    self.in_gen = true;
-    self.push_scope();
-    if let Some(scope) = self.scopes.last_mut() {
-      scope.js_names.insert(new_evidence.clone());
-    }
-    self.assign_expr_to(expr, &wrapper_temp, body, map, &mut wrapper_body);
-    self.pop_scope();
-    self.in_gen = outer_gen;
-    self.evidence = saved_evidence;
-    wrapper_body.push(Statement::new_return_statement(
-      span,
-      Some(self.ident_expr(span, &wrapper_temp)),
-      &self.builder,
-    ));
-    let wrapper_fn = Expression::new_function_expression(
-      span,
-      FunctionType::FunctionExpression,
-      None,
-      true,
-      false,
-      false,
-      None,
-      None,
-      self.formal_params(&[], &[], span),
-      None,
-      Some(self.function_body_boxed(span, wrapper_body)),
-      &self.builder,
-    );
+    let wrapper_fn = self.ctl_wrapper_function(span, expr, body, map, &new_evidence);
     let gen_var = self.fresh_temp();
     let result_var = self.fresh_temp();
     let drive_var = self.fresh_temp();
     let ret_var = self.fresh_temp();
-    let has_return = return_arrow.is_some();
-    let handler_lookup = |emitter: &Self, req: &str| -> Expression<'a> {
-      let by_effect = Expression::new_computed_member_expression(
-        span,
-        emitter.ident_expr(span, &new_evidence),
-        emitter.member_expr(span, emitter.ident_expr(span, req), "effect"),
-        false,
-        &emitter.builder,
-      );
-      Expression::new_computed_member_expression(
-        span,
-        by_effect,
-        emitter.member_expr(span, emitter.ident_expr(span, req), "op"),
-        false,
-        &emitter.builder,
-      )
-    };
-    let handler_call = |emitter: &Self, handler: &str, req: &str, resume: &str| -> Expression<'a> {
-      let mut arguments = ArenaVec::new_in(&emitter.builder);
-      arguments.push(Argument::new_spread_element(
-        span,
-        emitter.member_expr(span, emitter.ident_expr(span, req), "args"),
-        &emitter.builder,
-      ));
-      arguments.push(Argument::from(emitter.ident_expr(span, resume)));
-      Expression::new_call_expression(
-        span,
-        emitter.ident_expr(span, handler),
-        None,
-        arguments,
-        false,
-        &emitter.builder,
-      )
-    };
-    let applied = |emitter: &Self, value: Expression<'a>| -> Expression<'a> {
-      if has_return {
-        emitter.call_expr(span, emitter.ident_expr(span, &ret_var), vec![value])
-      } else {
-        value
-      }
-    };
-    let handled_check = |emitter: &Self, req: &str| -> Expression<'a> {
-      emitter.call_expr(
-        span,
-        emitter.member_expr(
-          span,
-          emitter.ctl_handled_array(span, &handled_names),
-          "includes",
-        ),
-        vec![emitter.member_expr(span, emitter.ident_expr(span, req), "effect")],
-      )
-    };
-    let bool_literal =
-      |emitter: &Self, value: bool| Expression::new_boolean_literal(span, value, &emitter.builder);
-    let negated = |emitter: &Self, value: Expression<'a>| {
-      Expression::new_unary_expression(span, UnaryOperator::LogicalNot, value, &emitter.builder)
-    };
-    let drive_step = self.fresh_temp();
-    let drive_req = self.fresh_temp();
-    let drive_handler = self.fresh_temp();
-    let drive_used = self.fresh_temp();
-    let drive_live = self.fresh_temp();
-    let drive_param = self.fresh_temp();
-    let drive_resume = self.fresh_temp();
-    let drive_resume_param = self.fresh_temp();
-    let drive_out = self.fresh_temp();
-    let mut drive_loop: Vec<Statement<'a>> = Vec::new();
-    drive_loop.push(self.variable_statement(
+    let ret_name = return_arrow.is_some().then_some(ret_var.as_str());
+    let drive_arrow = self.ctl_drive_arrow(
       span,
-      VariableDeclarationKind::Const,
-      &drive_req,
-      Some(self.member_expr(span, self.ident_expr(span, &drive_step), "value")),
-    ));
-    drive_loop.push(Statement::new_if_statement(
-      span,
-      negated(self, handled_check(self, &drive_req)),
-      self.block_statement(span, vec![Statement::new_throw_statement(
-        span,
-        {
-          let mut properties = ArenaVec::new_in(&self.builder);
-          properties.push(self.field_property(span, "forward", self.ident_expr(span, &drive_req)));
-          Expression::new_object_expression(span, properties, &self.builder)
-        },
-        &self.builder,
-      )]),
-      None,
-      &self.builder,
-    ));
-    drive_loop.push(self.variable_statement(
-      span,
-      VariableDeclarationKind::Const,
-      &drive_handler,
-      Some(handler_lookup(self, &drive_req)),
-    ));
-    drive_loop.push(self.variable_statement(
-      span,
-      VariableDeclarationKind::Let,
-      &drive_used,
-      Some(bool_literal(self, false)),
-    ));
-    drive_loop.push(self.variable_statement(
-      span,
-      VariableDeclarationKind::Let,
-      &drive_live,
-      Some(bool_literal(self, true)),
-    ));
-    drive_loop.push(self.variable_statement(
-      span,
-      VariableDeclarationKind::Const,
-      &drive_resume,
-      Some(self.ctl_resume_arrow(
-        span,
-        &drive_var,
-        &drive_used,
-        &drive_live,
-        &drive_resume_param,
-      )),
-    ));
-    drive_loop.push(self.variable_statement(
-      span,
-      VariableDeclarationKind::Const,
-      &drive_out,
-      Some(handler_call(
-        self,
-        &drive_handler,
-        &drive_req,
-        &drive_resume,
-      )),
-    ));
-    drive_loop.push(self.assign_to(span, &drive_live, bool_literal(self, false)));
-    drive_loop.push(Statement::new_return_statement(
-      span,
-      Some(self.ident_expr(span, &drive_out)),
-      &self.builder,
-    ));
-    let drive_body: Vec<Statement<'a>> = vec![
-      self.variable_statement(
-        span,
-        VariableDeclarationKind::Let,
-        &drive_step,
-        Some(self.ctl_next_call(span, &gen_var, Some(self.ident_expr(span, &drive_param)))),
-      ),
-      Statement::new_while_statement(
-        span,
-        negated(
-          self,
-          self.member_expr(span, self.ident_expr(span, &drive_step), "done"),
-        ),
-        self.block_statement(span, drive_loop),
-        &self.builder,
-      ),
-      Statement::new_return_statement(
-        span,
-        Some(applied(
-          self,
-          self.member_expr(span, self.ident_expr(span, &drive_step), "value"),
-        )),
-        &self.builder,
-      ),
-    ];
-    let drive_arrow = Expression::new_arrow_function_expression(
-      span,
-      false,
-      None,
-      self.formal_params(std::slice::from_ref(&drive_param), &[], span),
-      None,
-      ArrowFunctionBody::FunctionBody(self.function_body_boxed(span, drive_body)),
-      &self.builder,
+      &gen_var,
+      &drive_var,
+      ret_name,
+      &new_evidence,
+      &handled_names,
     );
     let mut block: Vec<Statement<'a>> = Vec::new();
     block.push(self.variable_statement(
@@ -415,206 +217,22 @@ impl<'a> Emitter<'a> {
     ));
     block.push(self.declare_temp(span, &result_var));
     let step_var = self.fresh_temp();
-    let step_req = self.fresh_temp();
-    let handler_var = self.fresh_temp();
-    let used_var = self.fresh_temp();
-    let live_var = self.fresh_temp();
-    let resume_var = self.fresh_temp();
-    let resume_param = self.fresh_temp();
-    let fwd_var = self.fresh_temp();
-    let settled_var = self.fresh_temp();
-    let feed_var = self.fresh_temp();
-    let has_feed_var = self.fresh_temp();
-    let error_var = self.fresh_temp();
-    let bad_var = self.fresh_temp();
     block.push(self.variable_statement(
       span,
       VariableDeclarationKind::Let,
       &step_var,
       Some(self.ctl_next_call(span, &gen_var, None)),
     ));
-    let forward: Vec<Statement<'a>> = if outer_gen {
-      vec![
-        self.variable_statement(
-          span,
-          VariableDeclarationKind::Const,
-          &fwd_var,
-          Some(self.yield_expr(span, false, self.ident_expr(span, &step_req))),
-        ),
-        self.assign_to(
-          span,
-          &step_var,
-          self.ctl_next_call(span, &gen_var, Some(self.ident_expr(span, &fwd_var))),
-        ),
-      ]
-    } else {
-      vec![self.ctl_unhandled_throw(span, &step_req)]
-    };
-    let catch_forward: Vec<Statement<'a>> = if outer_gen {
-      vec![
-        self.assign_to(
-          span,
-          &feed_var,
-          self.yield_expr(
-            span,
-            false,
-            self.member_expr(span, self.ident_expr(span, &error_var), "forward"),
-          ),
-        ),
-        self.assign_to(span, &has_feed_var, bool_literal(self, true)),
-      ]
-    } else {
-      vec![
-        self.variable_statement(
-          span,
-          VariableDeclarationKind::Const,
-          &bad_var,
-          Some(self.member_expr(span, self.ident_expr(span, &error_var), "forward")),
-        ),
-        self.ctl_unhandled_throw(span, &bad_var),
-      ]
-    };
-    let catch_body: Vec<Statement<'a>> = vec![Statement::new_if_statement(
+    block.push(self.ctl_inline_loop(
       span,
-      Expression::new_logical_expression(
-        span,
-        self.ident_expr(span, &error_var),
-        LogicalOperator::And,
-        self.member_expr(span, self.ident_expr(span, &error_var), "forward"),
-        &self.builder,
-      ),
-      self.block_statement(span, catch_forward),
-      Some(
-        self.else_statement(span, vec![Statement::new_throw_statement(
-          span,
-          self.ident_expr(span, &error_var),
-          &self.builder,
-        )]),
-      ),
-      &self.builder,
-    )];
-    let catch_param = oxc_ast::ast::CatchParameter::new(
-      span,
-      BindingPattern::new_binding_identifier(span, self.ident(&error_var), &self.builder),
-      None,
-      &self.builder,
-    );
-    let catch_clause = oxc_ast::ast::CatchClause::boxed(
-      span,
-      Some(catch_param),
-      self.block_boxed(span, catch_body),
-      &self.builder,
-    );
-    let invoke = Expression::new_conditional_expression(
-      span,
-      self.ident_expr(span, &has_feed_var),
-      self.call_expr(span, self.ident_expr(span, &drive_var), vec![
-        self.ident_expr(span, &feed_var),
-      ]),
-      handler_call(self, &handler_var, &step_req, &resume_var),
-      &self.builder,
-    );
-    let try_block: Vec<Statement<'a>> = vec![
-      self.assign_to(span, &result_var, invoke),
-      self.assign_to(span, &settled_var, bool_literal(self, true)),
-    ];
-    let retry_loop: Vec<Statement<'a>> = vec![
-      self.variable_statement(
-        span,
-        VariableDeclarationKind::Let,
-        &settled_var,
-        Some(bool_literal(self, false)),
-      ),
-      self.declare_temp(span, &feed_var),
-      self.variable_statement(
-        span,
-        VariableDeclarationKind::Let,
-        &has_feed_var,
-        Some(bool_literal(self, false)),
-      ),
-      Statement::new_while_statement(
-        span,
-        negated(self, self.ident_expr(span, &settled_var)),
-        self.block_statement(span, vec![Statement::new_try_statement(
-          span,
-          self.block_boxed(span, try_block),
-          Some(catch_clause),
-          None,
-          &self.builder,
-        )]),
-        &self.builder,
-      ),
-    ];
-    let handled_branch: Vec<Statement<'a>> = vec![
-      self.variable_statement(
-        span,
-        VariableDeclarationKind::Const,
-        &handler_var,
-        Some(handler_lookup(self, &step_req)),
-      ),
-      self.variable_statement(
-        span,
-        VariableDeclarationKind::Let,
-        &used_var,
-        Some(bool_literal(self, false)),
-      ),
-      self.variable_statement(
-        span,
-        VariableDeclarationKind::Let,
-        &live_var,
-        Some(bool_literal(self, true)),
-      ),
-      self.variable_statement(
-        span,
-        VariableDeclarationKind::Const,
-        &resume_var,
-        Some(self.ctl_resume_arrow(span, &drive_var, &used_var, &live_var, &resume_param)),
-      ),
-    ]
-    .into_iter()
-    .chain(retry_loop)
-    .chain([
-      self.assign_to(span, &live_var, bool_literal(self, false)),
-      Statement::new_break_statement(SPAN, None, &self.builder),
-    ])
-    .collect();
-    let inline_loop: Vec<Statement<'a>> = vec![
-      Statement::new_if_statement(
-        span,
-        self.member_expr(span, self.ident_expr(span, &step_var), "done"),
-        self.block_statement(span, vec![
-          self.assign_to(
-            span,
-            &result_var,
-            applied(
-              self,
-              self.member_expr(span, self.ident_expr(span, &step_var), "value"),
-            ),
-          ),
-          Statement::new_break_statement(SPAN, None, &self.builder),
-        ]),
-        None,
-        &self.builder,
-      ),
-      self.variable_statement(
-        span,
-        VariableDeclarationKind::Const,
-        &step_req,
-        Some(self.member_expr(span, self.ident_expr(span, &step_var), "value")),
-      ),
-      Statement::new_if_statement(
-        span,
-        negated(self, handled_check(self, &step_req)),
-        self.block_statement(span, forward),
-        Some(self.else_statement(span, handled_branch)),
-        &self.builder,
-      ),
-    ];
-    block.push(Statement::new_while_statement(
-      span,
-      Expression::new_boolean_literal(span, true, &self.builder),
-      self.block_statement(span, inline_loop),
-      &self.builder,
+      &gen_var,
+      &result_var,
+      &drive_var,
+      &step_var,
+      &new_evidence,
+      &handled_names,
+      ret_name,
+      outer_gen,
     ));
     match target {
       ValueTarget::Assign(name) => {

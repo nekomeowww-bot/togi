@@ -18,7 +18,7 @@ use togi_hir::{
 };
 
 use crate::{
-  derive::{decl_derives_kind, derived_js_name, js_key, js_sq},
+  derive::{decl_derives_kind, derived_js_name, js_key, js_prop, js_sq},
   emitter::{Emitter, span_of},
   patterns::{PathSeg, array_layout},
 };
@@ -29,6 +29,10 @@ use crate::{
 /// tuples, records and results inline; `Type$decode(...)` calls for
 /// derived nominals; pass-through for everything else.
 #[allow(clippy::too_many_lines, reason = "one arm per decoded type shape")]
+#[allow(
+  clippy::too_many_arguments,
+  reason = "the codec context (imports, cached-none tracking) bundled like the other generators"
+)]
 pub fn decode_expr(
   db: &dyn Db,
   package: Package,
@@ -37,6 +41,8 @@ pub fn decode_expr(
   label: &str,
   current: &str,
   imports: &mut BTreeMap<String, BTreeSet<String>>,
+  none_prefix: &str,
+  none_levels: &mut BTreeSet<usize>,
 ) -> String {
   let err = |what: &str| {
     format!(
@@ -57,21 +63,51 @@ pub fn decode_expr(
     togi_types::TypeData::BigInt => check(format!("typeof {expr} === 'bigint'"), "BigInt"),
     togi_types::TypeData::Unit => check(format!("{expr} === undefined || {expr} === null"), "()"),
     togi_types::TypeData::Map(_key, value) => {
-      let inner = decode_expr(db, package, value, "_v", label, current, imports);
+      let inner = decode_expr(
+        db,
+        package,
+        value,
+        "_v",
+        label,
+        current,
+        imports,
+        none_prefix,
+        none_levels,
+      );
       format!(
         "(typeof {expr} !== 'object' || {expr} === null || Array.isArray({expr}) ? {} : ((_ds) => _ds.every((_d) => _d.ok) ? {{ ok: true, value: new Map(Object.entries({expr}).map(([_k, _v], _i) => [_k, _ds[_i].value])) }} : _ds.find((_d) => !_d.ok))(Object.entries({expr}).map(([_k, _v]) => {inner})))",
         err("Map")
       )
     },
     togi_types::TypeData::Set(elem) => {
-      let inner = decode_expr(db, package, elem, "_v", label, current, imports);
+      let inner = decode_expr(
+        db,
+        package,
+        elem,
+        "_v",
+        label,
+        current,
+        imports,
+        none_prefix,
+        none_levels,
+      );
       format!(
         "(!Array.isArray({expr}) ? {} : ((_ds) => _ds.every((_d) => _d.ok) ? {{ ok: true, value: new Set(_ds.map((_d) => _d.value)) }} : _ds.find((_d) => !_d.ok))({expr}.map((_v) => {inner})))",
         err("Set")
       )
     },
     togi_types::TypeData::Array(elem) => {
-      let inner = decode_expr(db, package, elem, "_v", label, current, imports);
+      let inner = decode_expr(
+        db,
+        package,
+        elem,
+        "_v",
+        label,
+        current,
+        imports,
+        none_prefix,
+        none_levels,
+      );
       format!(
         "(!Array.isArray({expr}) ? {} : ((_ds) => _ds.every((_d) => _d.ok) ? {{ ok: true, value: _ds.map((_d) => _d.value) }} : _ds.find((_d) => !_d.ok))({expr}.map((_v) => {inner})))",
         err("Array")
@@ -90,6 +126,8 @@ pub fn decode_expr(
             label,
             current,
             imports,
+            none_prefix,
+            none_levels,
           )
         })
         .collect();
@@ -114,10 +152,12 @@ pub fn decode_expr(
             db,
             package,
             field_ty,
-            &format!("{expr}.{name}"),
+            &js_prop(expr, name),
             &format!("{label}.{name}"),
             current,
             imports,
+            none_prefix,
+            none_levels,
           )
         })
         .collect();
@@ -149,13 +189,26 @@ pub fn decode_expr(
           label,
           current,
           imports,
+          none_prefix,
+          none_levels,
         );
+        none_levels.insert(1);
         format!(
-          "({expr} === undefined || {expr} === null ? {{ ok: true, value: undefined }} : (typeof {expr} !== 'object' || {expr} === null || !('some' in {expr}) ? {} : ((_d) => _d.ok ? {{ ok: true, value: (_d.value === undefined ? Symbol.for('togi.none:1') : (typeof _d.value === 'symbol' && Symbol.keyFor(_d.value) !== undefined && Symbol.keyFor(_d.value).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_d.value).slice(10), 10) + 1)) : _d.value)) }} : _d)({inner})))",
+          "({expr} === undefined || {expr} === null ? {{ ok: true, value: undefined }} : (typeof {expr} !== 'object' || {expr} === null || !('some' in {expr}) ? {} : ((_d) => _d.ok ? {{ ok: true, value: (_d.value === undefined ? {none_prefix}1 : (typeof _d.value === 'symbol' && Symbol.keyFor(_d.value) !== undefined && Symbol.keyFor(_d.value).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_d.value).slice(10), 10) + 1)) : _d.value)) }} : _d)({inner})))",
           err("Option")
         )
       } else {
-        let inner = decode_expr(db, package, &inner_ty, expr, label, current, imports);
+        let inner = decode_expr(
+          db,
+          package,
+          &inner_ty,
+          expr,
+          label,
+          current,
+          imports,
+          none_prefix,
+          none_levels,
+        );
         format!(
           "({expr} === undefined || {expr} === null ? {{ ok: true, value: undefined }} : {inner})"
         )
@@ -180,6 +233,8 @@ pub fn decode_expr(
         label,
         current,
         imports,
+        none_prefix,
+        none_levels,
       );
       let err_code = decode_expr(
         db,
@@ -189,6 +244,8 @@ pub fn decode_expr(
         label,
         current,
         imports,
+        none_prefix,
+        none_levels,
       );
       format!(
         "(typeof {expr} !== 'object' || {expr} === null || typeof {expr}.ok !== 'boolean' ? {} : {expr}.ok ? ((_d) => _d.ok ? {{ ok: true, value: _d.value }} : _d)({ok_code}) : ((_d) => _d.ok ? {{ ok: false, error: _d.value }} : _d)({err_code}))",

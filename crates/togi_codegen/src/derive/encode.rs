@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use togi_db::{Db, Package};
 
-use crate::derive::{decl_derives_kind, derived_js_name, js_key};
+use crate::derive::{decl_derives_kind, derived_js_name, js_key, js_prop};
 
 /// The JSON-safe encoding of an `Option<T>` payload inside a tagged
 /// `{ some: … }` wrapper (ADR-0015): `()` becomes `null` (its runtime
@@ -83,7 +83,7 @@ pub fn encode_expr(
       let mut entries = Vec::new();
       let mut identity = true;
       for (name, field_ty) in fields {
-        let access = format!("{expr}.{name}");
+        let access = js_prop(expr, name);
         let encoded = encode_expr(db, package, field_ty, &access, current, imports);
         identity &= encoded == access;
         entries.push(format!("{}: {encoded}", js_key(name)));

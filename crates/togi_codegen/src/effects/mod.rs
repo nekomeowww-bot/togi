@@ -3,6 +3,7 @@ use oxc_ast::ast::{Argument, ArrayExpressionElement, ArrowFunctionBody, Expressi
 use oxc_span::Span;
 use togi_hir::{self, Body, BodySourceMap, CallArg, ExprId, ResolvedExpr};
 pub mod ctl;
+pub mod ctl_drive;
 pub mod handle;
 
 use crate::emitter::{Emitter, row_needs_evidence};

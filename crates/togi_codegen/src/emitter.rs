@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+  cell::RefCell,
+  collections::{BTreeMap, BTreeSet},
+};
 
 use oxc_allocator::{ArenaVec, GetAllocator};
 use oxc_ast::{
@@ -196,6 +199,15 @@ pub struct Emitter<'a> {
   /// current body (ADR-0009), keyed by `(module, name)`: structural
   /// equality reads its fields from here.
   pub eq_shapes: BTreeMap<(String, String), EqShape>,
+  /// Prefix for cached nested-`None` marker constants
+  /// (`_togi_none_<level>`, ADR-0015), chosen to avoid every
+  /// user-written name.
+  pub none_prefix: String,
+  /// Static `togi.none:<level>` depths this module referenced
+  /// through [`Self::none_symbol_expr`]; the caller emits one
+  /// `const` per level after the imports. Interior mutability
+  /// because the `&self` expression helpers register levels.
+  pub none_levels: RefCell<BTreeSet<usize>>,
 }
 
 pub const fn binary_operator(op: BinaryOp) -> BinaryOperator {
@@ -467,15 +479,69 @@ impl<'a> Emitter<'a> {
     Expression::new_call_expression(span, callee, None, arguments, false, &self.builder)
   }
 
-  /// `Symbol.for('togi.none:<n>')` (ADR-0015's nested-`None` marker).
+  /// `_togi_none_<level>`: the cached marker identifier, registering
+  /// `level` so its `const` declaration is emitted once per module
+  /// after the imports (ADR-0015).
   pub fn none_symbol_expr(&self, span: Span, level: usize) -> Expression<'a> {
+    self.none_levels.borrow_mut().insert(level);
+    self.ident_expr(span, &format!("{}{level}", self.none_prefix))
+  }
+
+  /// The static `togi.none:<level>` depths referenced so far.
+  pub fn used_none_levels(&self) -> BTreeSet<usize> {
+    self.none_levels.borrow().clone()
+  }
+
+  /// `const _togi_none_<level> = Symbol.for('togi.none:<level>');`
+  /// as a real statement, emitted after the imports.
+  pub fn none_const_statement(&self, span: Span, level: usize) -> Statement<'a> {
     let key = format!("togi.none:{level}");
     let callee = self.member_expr(span, self.ident_expr(span, "Symbol"), "for");
-    self.call_expr(span, callee, vec![Expression::new_string_literal(
+    let init = self.call_expr(span, callee, vec![Expression::new_string_literal(
       span,
       self.alloc(&key),
       None,
       &self.builder,
-    )])
+    )]);
+    let name = format!("{}{level}", self.none_prefix);
+    self.variable_statement(
+      span,
+      oxc_ast::ast::VariableDeclarationKind::Const,
+      &name,
+      Some(init),
+    )
+  }
+
+  /// `base.name`, or `base['name']` when `name` is not a valid
+  /// identifier (a quoted record key such as `'content-type'`).
+  pub fn field_expr(&self, span: Span, base: Expression<'a>, name: &str) -> Expression<'a> {
+    if is_valid_ident(name) {
+      self.member_expr(span, base, name)
+    } else {
+      Expression::new_computed_member_expression(
+        span,
+        base,
+        Expression::new_string_literal(span, self.alloc(name), None, &self.builder),
+        false,
+        &self.builder,
+      )
+    }
+  }
+}
+
+/// The cached-marker prefix (`_togi_none_`, or with `$`s inserted
+/// when the user wrote a colliding name), avoiding every name the
+/// user wrote in the module.
+pub fn none_name_prefix(all_user_names: &BTreeSet<String>) -> String {
+  let mut attempt = 0_u32;
+  loop {
+    let candidate = format!("_togi_none{}_", "$".repeat(attempt as usize));
+    if !all_user_names
+      .iter()
+      .any(|name| name.starts_with(&candidate))
+    {
+      return candidate;
+    }
+    attempt += 1;
   }
 }

@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  fmt::Write as _,
+};
 
 use oxc_allocator::ArenaVec;
 use oxc_ast::ast::{
@@ -16,16 +19,12 @@ use togi_db::{Db, Package};
 use togi_hir::{self, Body, BodySourceMap, CallArg, ExprId, ResolvedExpr};
 
 use crate::{
-  derive::{decl_derives_kind, derived_js_name, js_sq},
+  derive::{decl_derives_kind, derived_js_name, js_prop, js_sq},
   emitter::Emitter,
 };
 
 /// The JS expression rendering a value of type `ty` held in `expr`
 /// for `Type$inspect` (ADR-0009).
-#[allow(
-  clippy::format_push_string,
-  reason = "assembling one generated inspect expression"
-)]
 pub fn inspect_expr(
   db: &dyn Db,
   package: Package,
@@ -54,7 +53,8 @@ pub fn inspect_expr(
         if index > 0 {
           out.push_str(" + ', '");
         }
-        out.push_str(&format!(
+        let _ = write!(
+          out,
           " + {}",
           inspect_expr(
             db,
@@ -64,7 +64,7 @@ pub fn inspect_expr(
             current,
             imports
           )
-        ));
+        );
       }
       out.push_str(" + ']')");
       out
@@ -78,18 +78,19 @@ pub fn inspect_expr(
         if index > 0 {
           out.push_str(" + ', '");
         }
-        out.push_str(&format!(
+        let _ = write!(
+          out,
           " + {} + ': ' + {}",
           js_sq(name),
           inspect_expr(
             db,
             package,
             field_ty,
-            &format!("{expr}.{name}"),
+            &js_prop(expr, name),
             current,
             imports
           )
-        ));
+        );
       }
       out.push_str(" + ' }')");
       out

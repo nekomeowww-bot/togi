@@ -157,7 +157,7 @@ impl<'a> Emitter<'a> {
   pub fn eq_operand_expr(&self, span: Span, operand: &EqOperand) -> Expression<'a> {
     match operand {
       EqOperand::Name(name) => self.ident_expr(span, name),
-      EqOperand::Field(base, key) => self.member_expr(span, self.eq_operand_expr(span, base), key),
+      EqOperand::Field(base, key) => self.field_expr(span, self.eq_operand_expr(span, base), key),
       EqOperand::Index(base, index) => Expression::new_computed_member_expression(
         span,
         self.eq_operand_expr(span, base),
@@ -233,7 +233,7 @@ impl<'a> Emitter<'a> {
       span,
       is_string,
       self.eq_operand_expr(span, operand),
-      self.member_expr(span, self.eq_operand_expr(span, operand), tag),
+      self.field_expr(span, self.eq_operand_expr(span, operand), tag),
     )
   }
 
