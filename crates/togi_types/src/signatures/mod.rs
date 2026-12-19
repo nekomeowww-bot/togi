@@ -73,7 +73,13 @@ pub use methods::{
   resolve_decl_for_path,
   visible_methods_of_decl,
 };
-pub use queries::{enum_variants, struct_fields, type_alias_target};
+pub use queries::{
+  derived_default_type,
+  derived_hash_type,
+  enum_variants,
+  struct_fields,
+  type_alias_target,
+};
 pub use types::{
   AliasTarget,
   EnumVariants,

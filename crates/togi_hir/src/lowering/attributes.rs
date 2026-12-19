@@ -36,6 +36,12 @@ pub(super) fn report_unsupported_attributes(
 pub(super) struct ParsedAttributes {
   pub(super) derives: crate::DeriveFlags,
   pub(super) is_test: bool,
+  /// Whether `#[total]` was written (ADR-0029).
+  pub(super) is_total: bool,
+  /// The `#[decreases(...)]` argument text, as written (ADR-0029).
+  pub(super) decreases: Option<String>,
+  /// `#[invariant(...)]` argument texts, as written (ADR-0029).
+  pub(super) invariants: Vec<String>,
   pub(super) tag: Option<(String, TextRange)>,
   /// Whether any attribute was present that this position does not
   /// recognize (those keep the `not supported yet: attributes`
@@ -43,11 +49,16 @@ pub(super) struct ParsedAttributes {
   pub(super) others: bool,
 }
 
-/// Parses an item's attributes (ADR-0009, ADR-0020, ADR-0032),
-/// recognizing only what the flags allow: `#[derive(Eq, Inspect,
-/// Decode, Encode)]` on `struct`/`enum`, `#[tag('…')]` on `enum`, and
-/// `#[test]` on `fn`. An unknown derive name is its own diagnostic;
-/// every other unrecognized attribute reports through `others`.
+/// Parses an item's attributes (ADR-0009, ADR-0020, ADR-0029,
+/// ADR-0032), recognizing only what the flags allow:
+/// `#[derive(Eq, Inspect, Decode, Encode, Default, Hash)]` on
+/// `struct`/`enum`, `#[tag('…')]` on `enum`, `#[test]` /
+/// `#[requires(...)]` / `#[ensures(...)]` / `#[decreases(...)]` /
+/// `#[total]` on `fn`, and `#[invariant(...)]` on `struct` (ADR-0029).
+/// An unknown derive name is its own diagnostic; every other
+/// unrecognized attribute reports through `others`. Contract
+/// arguments are recorded as written text here; `fn` clauses are
+/// lowered into the body arena separately.
 #[derive(Clone, Copy)]
 pub(super) enum AttributePosition {
   Function,
@@ -67,9 +78,13 @@ pub(super) fn parse_attributes(
   );
   let allow_test = matches!(position, AttributePosition::Function);
   let allow_contracts = allow_test;
+  let allow_invariant = matches!(position, AttributePosition::Struct);
   let mut parsed = ParsedAttributes {
     derives: crate::DeriveFlags::default(),
     is_test: false,
+    is_total: false,
+    decreases: None,
+    invariants: Vec::new(),
     tag: None,
     others: false,
   };
@@ -98,9 +113,13 @@ pub(super) fn parse_attributes(
               "Inspect" => parsed.derives.inspect = true,
               "Decode" => parsed.derives.decode = true,
               "Encode" => parsed.derives.encode = true,
+              "Default" => parsed.derives.default = true,
+              "Hash" => parsed.derives.hash = true,
               _ => diagnostics.push(Diagnostic::new(
                 "togi/unknown-derive",
-                format!("unknown derive `{text}`: expected Eq, Inspect, Decode or Encode"),
+                format!(
+                  "unknown derive `{text}`: expected Eq, Inspect, Decode, Encode, Default or Hash"
+                ),
                 argument.syntax().text_trimmed_range(),
               )),
             }
@@ -115,6 +134,24 @@ pub(super) fn parse_attributes(
       // recognized on `fn` here so they do not report as unsupported;
       // their clauses are lowered (and validated) with the body.
       "requires" | "ensures" if allow_contracts => {},
+      // `#[total]` (ADR-0029): a no-argument marker on `fn`.
+      "total" if allow_contracts && attribute.arguments().is_none() => {
+        parsed.is_total = true;
+      },
+      // `#[decreases(...)]` on `fn` and `#[invariant(...)]` on
+      // `struct` (ADR-0029): recorded as written text on the item.
+      "decreases" if allow_contracts =>
+        if let Some(text) = first_argument_text(&attribute) {
+          parsed.decreases = Some(text);
+        } else {
+          parsed.others = true;
+        },
+      "invariant" if allow_invariant =>
+        if let Some(text) = first_argument_text(&attribute) {
+          parsed.invariants.push(text);
+        } else {
+          parsed.others = true;
+        },
       "tag" if allow_tag => {
         let mut found = false;
         if let Some(arguments) = attribute.arguments() {
@@ -141,4 +178,18 @@ pub(super) fn parse_attributes(
     }
   }
   parsed
+}
+
+/// The written text of an attribute's first argument, trimmed.
+fn first_argument_text(attribute: &togi_syntax::TogiAttribute) -> Option<String> {
+  let arguments = attribute.arguments()?;
+  let items = arguments.items();
+  (&items).into_iter().flatten().next().map(|argument| {
+    argument
+      .syntax()
+      .text_trimmed()
+      .to_string()
+      .trim()
+      .to_owned()
+  })
 }

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use togi_db::{Db, Package};
 use togi_hir::{self, Item};
 pub mod decode;
+pub mod default_hash;
 pub mod derived;
 pub mod encode;
 pub mod eq;
@@ -243,6 +244,8 @@ pub fn decl_derives_kind(
     "encode" => flags.encode,
     "decode" => flags.decode,
     "inspect" => flags.inspect,
+    "default" => flags.default,
+    "hash" => flags.hash,
     _ => false,
   })
 }

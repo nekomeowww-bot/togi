@@ -8,6 +8,7 @@ use togi_hir::{self, Item};
 
 use crate::derive::{
   decode::decode_expr,
+  default_hash::{emit_enum_default, emit_enum_hash, emit_struct_default, emit_struct_hash},
   encode::encode_expr,
   inspect::inspect_expr,
   js_key,
@@ -15,9 +16,10 @@ use crate::derive::{
   js_sq,
 };
 
-/// The synthesized `Type$encode` / `Type$decode` / `Type$inspect`
-/// functions for every type this module declares with those derives
-/// (ADR-0009), plus the cross-module imports they need. Static
+/// The synthesized `Type$encode` / `Type$decode` / `Type$inspect` /
+/// `Type$default` / `Type$hash` functions for every type this module
+/// declares with those derives (ADR-0009), plus the cross-module
+/// imports they need. Static
 /// nested-`None` depths the generated decode code references are
 /// recorded in `none_levels` (the caller emits their cached
 /// constants, see `Emitter::none_symbol_expr`).
@@ -45,7 +47,7 @@ pub fn derived_functions(
       Item::Enum(item) => (&item.name, item.exported, item.derives),
       _ => continue,
     };
-    if !(derives.encode || derives.decode || derives.inspect) {
+    if !(derives.encode || derives.decode || derives.inspect || derives.default || derives.hash) {
       continue;
     }
     let exported = exported || listed.contains(name.as_str());
@@ -62,6 +64,30 @@ pub fn derived_functions(
         if derives.inspect {
           ctx.struct_inspect(&mut out, name, prefix, &fields);
         }
+        if derives.default {
+          emit_struct_default(
+            db,
+            package,
+            name,
+            prefix,
+            &fields,
+            &ctx.current.clone(),
+            &mut ctx.imports,
+            &mut out,
+          );
+        }
+        if derives.hash {
+          emit_struct_hash(
+            db,
+            package,
+            name,
+            prefix,
+            &fields,
+            &ctx.current.clone(),
+            &mut ctx.imports,
+            &mut out,
+          );
+        }
       },
       Item::Enum(enum_item) => {
         let variants = togi_types::enum_variants(db, package, file, enum_item.id).variants;
@@ -73,6 +99,32 @@ pub fn derived_functions(
         }
         if derives.inspect {
           ctx.enum_inspect(&mut out, name, prefix, &enum_item.tag, &variants);
+        }
+        if derives.default {
+          emit_enum_default(
+            db,
+            package,
+            name,
+            prefix,
+            &enum_item.tag,
+            &variants,
+            &ctx.current.clone(),
+            &mut ctx.imports,
+            &mut out,
+          );
+        }
+        if derives.hash {
+          emit_enum_hash(
+            db,
+            package,
+            name,
+            prefix,
+            &enum_item.tag,
+            &variants,
+            &ctx.current.clone(),
+            &mut ctx.imports,
+            &mut out,
+          );
         }
       },
       _ => {},

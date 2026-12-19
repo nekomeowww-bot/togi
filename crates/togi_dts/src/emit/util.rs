@@ -66,6 +66,12 @@ pub(super) fn derives_prefix(derives: togi_hir::DeriveFlags) -> String {
   if derives.encode {
     traits.push("Encode");
   }
+  if derives.default {
+    traits.push("Default");
+  }
+  if derives.hash {
+    traits.push("Hash");
+  }
   if traits.is_empty() {
     String::new()
   } else {

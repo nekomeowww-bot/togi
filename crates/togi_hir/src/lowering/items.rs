@@ -159,9 +159,13 @@ pub(super) fn lower_fn_header(
     }
   });
   let mut is_test = false;
+  let mut is_total = false;
+  let mut decreases = None;
   if let Some(attributes) = decl.attributes() {
     let parsed = parse_attributes(&attributes, AttributePosition::Function, diagnostics);
     is_test = parsed.is_test;
+    is_total = parsed.is_total;
+    decreases = parsed.decreases;
     if parsed.others {
       diagnostics.push(Diagnostic::unsupported(
         "not supported yet: attributes",
@@ -208,6 +212,8 @@ pub(super) fn lower_fn_header(
     effects: signature.effects,
     generic_params: signature.generic_params,
     is_test,
+    is_total,
+    decreases,
   })
 }
 
@@ -220,9 +226,11 @@ pub(super) fn lower_struct_header(
 ) -> Item {
   map.name = decl.name().ok().map(|name| name_range(&name));
   let mut derives = crate::DeriveFlags::default();
+  let mut invariants = Vec::new();
   if let Some(attributes) = decl.attributes() {
     let parsed = parse_attributes(&attributes, AttributePosition::Struct, diagnostics);
     derives = parsed.derives;
+    invariants = parsed.invariants;
     if parsed.others {
       diagnostics.push(Diagnostic::unsupported(
         "not supported yet: attributes",
@@ -247,6 +255,7 @@ pub(super) fn lower_struct_header(
     generic_params,
     fields,
     derives,
+    invariants,
   })
 }
 

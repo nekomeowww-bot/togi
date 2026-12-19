@@ -107,13 +107,18 @@ pub struct FnItem {
   /// Whether declared `#[test]` (ADR-0032): a test function, omitted
   /// from normal emission and emitted by `togi test`.
   pub is_test: bool,
+  /// Whether declared `#[total]` (ADR-0029).
+  pub is_total: bool,
+  /// The `#[decreases(...)]` argument text (ADR-0029), as written,
+  /// when declared.
+  pub decreases: Option<String>,
 }
 
 /// The built-in derives a `#[derive(...)]` attribute requested
 /// (ADR-0009): a fixed set, no user-defined derives.
 #[allow(
   clippy::struct_excessive_bools,
-  reason = "four independent derive traits, one flag each"
+  reason = "six independent derive traits, one flag each"
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DeriveFlags {
@@ -125,6 +130,10 @@ pub struct DeriveFlags {
   pub decode: bool,
   /// `Encode`: `Type::encode(value) -> Unknown`.
   pub encode: bool,
+  /// `Default`: `Type$default() -> Type` (ADR-0009).
+  pub default: bool,
+  /// `Hash`: `Type$hash(value) -> Int` (ADR-0009).
+  pub hash: bool,
 }
 
 impl FnItem {

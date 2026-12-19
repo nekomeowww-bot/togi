@@ -1,0 +1,434 @@
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  fmt::Write as _,
+};
+
+use togi_db::{Db, Package};
+
+use crate::derive::{decl_derives_kind, derived_js_name, js_key, js_prop, js_sq};
+
+/// The JS expression for the default value of type `ty` (ADR-0009).
+pub fn default_expr(
+  db: &dyn Db,
+  package: Package,
+  ty: &togi_types::Type,
+  current: &str,
+  imports: &mut BTreeMap<String, BTreeSet<String>>,
+) -> String {
+  match ty.data() {
+    togi_types::TypeData::Int | togi_types::TypeData::Number => "0".to_owned(),
+    togi_types::TypeData::BigInt => "0n".to_owned(),
+    togi_types::TypeData::Str => "''".to_owned(),
+    togi_types::TypeData::Bool => "false".to_owned(),
+    togi_types::TypeData::Array(_) => "[]".to_owned(),
+    togi_types::TypeData::Set(_) => "new Set()".to_owned(),
+    togi_types::TypeData::Map(..) => "new Map()".to_owned(),
+    togi_types::TypeData::Tuple(elems) => {
+      let entries: Vec<String> = elems
+        .iter()
+        .map(|elem| default_expr(db, package, elem, current, imports))
+        .collect();
+      format!("[{}]", entries.join(", "))
+    },
+    togi_types::TypeData::Record { fields, .. } =>
+      if fields.is_empty() {
+        "{}".to_owned()
+      } else {
+        let entries: Vec<String> = fields
+          .iter()
+          .map(|(name, field_ty)| {
+            format!(
+              "{}: {}",
+              js_key(name),
+              default_expr(db, package, field_ty, current, imports)
+            )
+          })
+          .collect();
+        format!("{{ {} }}", entries.join(", "))
+      },
+    togi_types::TypeData::Nominal { decl, args, .. } if decl.module == "core" => {
+      // `Option<T>` defaults to `None` (`undefined`); anything else
+      // core (`Result`, …) has no scalar default here.
+      let _ = args;
+      "undefined".to_owned()
+    },
+    togi_types::TypeData::Nominal { decl, .. } => {
+      if decl_derives_kind(db, package, decl, "default") {
+        let js_name = derived_js_name(decl, "default", current, imports);
+        format!("{js_name}()")
+      } else {
+        "undefined".to_owned()
+      }
+    },
+    togi_types::TypeData::Union(members) => members.first().map_or_else(
+      || "undefined".to_owned(),
+      |member| default_expr(db, package, member, current, imports),
+    ),
+    togi_types::TypeData::Literal(text) => text.trim().to_owned(),
+    _ => "undefined".to_owned(),
+  }
+}
+
+/// Appends statements mixing the value of `ty` in `expr` into the
+/// 32-bit FNV-1a accumulator `h` (via the `mix`/`mixStr` helpers the
+/// generated function declares).
+#[allow(
+  clippy::too_many_arguments,
+  clippy::too_many_lines,
+  reason = "one shared generation context, one arm per type shape"
+)]
+pub fn hash_stmts(
+  db: &dyn Db,
+  package: Package,
+  ty: &togi_types::Type,
+  expr: &str,
+  current: &str,
+  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  out: &mut String,
+  indent: &str,
+  counter: &mut usize,
+) {
+  let line = |out: &mut String, text: String| {
+    let _ = writeln!(out, "{indent}{text}");
+  };
+  match ty.data() {
+    togi_types::TypeData::Bool => line(out, format!("mix({expr} ? 1 : 0);")),
+    togi_types::TypeData::Array(elem) | togi_types::TypeData::Set(elem) => {
+      *counter += 1;
+      let var = format!("_v{}", *counter);
+      let len = if matches!(ty.data(), togi_types::TypeData::Array(_)) {
+        format!("{expr}.length")
+      } else {
+        format!("{expr}.size")
+      };
+      line(out, format!("mix({len});"));
+      let _ = writeln!(out, "{indent}for (const {var} of {expr}) {{");
+      hash_stmts(
+        db,
+        package,
+        elem,
+        &var,
+        current,
+        imports,
+        out,
+        &format!("{indent}  "),
+        counter,
+      );
+      let _ = writeln!(out, "{indent}}}");
+    },
+    togi_types::TypeData::Tuple(elems) =>
+      for (index, elem) in elems.iter().enumerate() {
+        hash_stmts(
+          db,
+          package,
+          elem,
+          &format!("{expr}[{index}]"),
+          current,
+          imports,
+          out,
+          indent,
+          counter,
+        );
+      },
+    togi_types::TypeData::Record { fields, .. } =>
+      for (name, field_ty) in fields {
+        hash_stmts(
+          db,
+          package,
+          field_ty,
+          &js_prop(expr, name),
+          current,
+          imports,
+          out,
+          indent,
+          counter,
+        );
+      },
+    togi_types::TypeData::Map(key_ty, value_ty) => {
+      *counter += 1;
+      let key_var = format!("_k{}", *counter);
+      let val_var = format!("_mv{}", *counter);
+      line(out, format!("mix({expr}.size);"));
+      let _ = writeln!(
+        out,
+        "{indent}for (const [{key_var}, {val_var}] of {expr}) {{"
+      );
+      hash_stmts(
+        db,
+        package,
+        key_ty,
+        &key_var,
+        current,
+        imports,
+        out,
+        &format!("{indent}  "),
+        counter,
+      );
+      hash_stmts(
+        db,
+        package,
+        value_ty,
+        &val_var,
+        current,
+        imports,
+        out,
+        &format!("{indent}  "),
+        counter,
+      );
+      let _ = writeln!(out, "{indent}}}");
+    },
+    togi_types::TypeData::Nominal { decl, args, .. }
+      if decl.module == "core" && decl.name == "Option" =>
+    {
+      let inner_ty = args
+        .first()
+        .cloned()
+        .unwrap_or_else(togi_types::Type::unknown);
+      let _ = writeln!(out, "{indent}if ({expr} === undefined) {{");
+      let _ = writeln!(out, "{indent}  mix(2654435761);");
+      let _ = writeln!(out, "{indent}}} else {{");
+      hash_stmts(
+        db,
+        package,
+        &inner_ty,
+        expr,
+        current,
+        imports,
+        out,
+        &format!("{indent}  "),
+        counter,
+      );
+      let _ = writeln!(out, "{indent}}}");
+    },
+    togi_types::TypeData::Nominal { decl, args, .. }
+      if decl.module == "core" && decl.name == "Result" =>
+    {
+      let ok_ty = args
+        .first()
+        .cloned()
+        .unwrap_or_else(togi_types::Type::unknown);
+      let err_ty = args
+        .get(1)
+        .cloned()
+        .unwrap_or_else(togi_types::Type::unknown);
+      let _ = writeln!(out, "{indent}if ({expr}.ok) {{");
+      let _ = writeln!(out, "{indent}  mix(1);");
+      hash_stmts(
+        db,
+        package,
+        &ok_ty,
+        &format!("{expr}.value"),
+        current,
+        imports,
+        out,
+        &format!("{indent}  "),
+        counter,
+      );
+      let _ = writeln!(out, "{indent}}} else {{");
+      let _ = writeln!(out, "{indent}  mix(0);");
+      hash_stmts(
+        db,
+        package,
+        &err_ty,
+        &format!("{expr}.error"),
+        current,
+        imports,
+        out,
+        &format!("{indent}  "),
+        counter,
+      );
+      let _ = writeln!(out, "{indent}}}");
+    },
+    togi_types::TypeData::Nominal { decl, .. } if decl.module != "core" => {
+      if decl_derives_kind(db, package, decl, "hash") {
+        let js_name = derived_js_name(decl, "hash", current, imports);
+        line(out, format!("mix({js_name}({expr}));"));
+      } else {
+        line(
+          out,
+          format!(
+            "mixStr(typeof {expr} === 'object' && {expr} !== null ? JSON.stringify({expr}) : String({expr}));"
+          ),
+        );
+      }
+    },
+    // Scalars, unions (literals in practice) and everything else:
+    // hash the runtime string form.
+    _ => line(out, format!("mixStr(String({expr}));")),
+  }
+}
+
+fn hash_prologue(out: &mut String, name: &str, prefix: &str) {
+  let _ = writeln!(out, "{prefix}function {name}$hash(value) {{");
+  out.push_str("  let h = 2166136261;\n");
+  out.push_str("  const mix = (n) => { h ^= n >>> 0; h = Math.imul(h, 16777619); };\n");
+  out.push_str(
+    "  const mixStr = (s) => { for (let i = 0; i < s.length; i++) { mix(s.charCodeAt(i)); } };\n",
+  );
+  let _ = writeln!(out, "  mixStr({});", js_sq(name));
+}
+
+/// Emits `Type$default` for a struct (ADR-0009).
+#[allow(clippy::too_many_arguments, reason = "one shared generation context")]
+pub fn emit_struct_default(
+  db: &dyn Db,
+  package: Package,
+  name: &str,
+  prefix: &str,
+  fields: &[togi_types::FieldSig],
+  current: &str,
+  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  out: &mut String,
+) {
+  let _ = writeln!(out, "{prefix}function {name}$default() {{");
+  if fields.len() == 1 && fields[0].name.is_none() {
+    let code = default_expr(db, package, &fields[0].ty, current, imports);
+    let _ = writeln!(out, "  return {code};");
+  } else if fields.is_empty() {
+    out.push_str("  return {};\n");
+  } else {
+    let entries: Vec<String> = fields
+      .iter()
+      .map(|field| {
+        let key = field.name.clone().unwrap_or_default();
+        format!(
+          "{}: {}",
+          js_key(&key),
+          default_expr(db, package, &field.ty, current, imports)
+        )
+      })
+      .collect();
+    let _ = writeln!(out, "  return {{ {} }};", entries.join(", "));
+  }
+  out.push_str("}\n");
+}
+
+/// Emits `Type$default` for an enum: the first variant (ADR-0009).
+#[allow(clippy::too_many_arguments, reason = "one shared generation context")]
+pub fn emit_enum_default(
+  db: &dyn Db,
+  package: Package,
+  name: &str,
+  prefix: &str,
+  tag: &str,
+  variants: &[togi_types::VariantSig],
+  current: &str,
+  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  out: &mut String,
+) {
+  let _ = writeln!(out, "{prefix}function {name}$default() {{");
+  if let Some(variant) = variants.first() {
+    if variant.fields.is_empty() {
+      let _ = writeln!(out, "  return {};", js_sq(&variant.name));
+    } else {
+      let mut entries = vec![format!("{}: {}", js_key(tag), js_sq(&variant.name))];
+      for field in &variant.fields {
+        let key = field.name.clone().unwrap_or_else(|| "value".to_owned());
+        entries.push(format!(
+          "{}: {}",
+          js_key(&key),
+          default_expr(db, package, &field.ty, current, imports)
+        ));
+      }
+      let _ = writeln!(out, "  return {{ {} }};", entries.join(", "));
+    }
+  } else {
+    out.push_str("  return undefined;\n");
+  }
+  out.push_str("}\n");
+}
+
+/// Emits `Type$hash` for a struct (ADR-0009).
+#[allow(clippy::too_many_arguments, reason = "one shared generation context")]
+pub fn emit_struct_hash(
+  db: &dyn Db,
+  package: Package,
+  name: &str,
+  prefix: &str,
+  fields: &[togi_types::FieldSig],
+  current: &str,
+  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  out: &mut String,
+) {
+  hash_prologue(out, name, prefix);
+  let mut counter = 0_usize;
+  if fields.len() == 1 && fields[0].name.is_none() {
+    hash_stmts(
+      db,
+      package,
+      &fields[0].ty,
+      "value",
+      current,
+      imports,
+      out,
+      "  ",
+      &mut counter,
+    );
+  } else {
+    for field in fields {
+      let key = field.name.clone().unwrap_or_default();
+      hash_stmts(
+        db,
+        package,
+        &field.ty,
+        &js_prop("value", &key),
+        current,
+        imports,
+        out,
+        "  ",
+        &mut counter,
+      );
+    }
+  }
+  out.push_str("  return h | 0;\n}\n");
+}
+
+/// Emits `Type$hash` for an enum (ADR-0009).
+#[allow(clippy::too_many_arguments, reason = "one shared generation context")]
+pub fn emit_enum_hash(
+  db: &dyn Db,
+  package: Package,
+  name: &str,
+  prefix: &str,
+  tag: &str,
+  variants: &[togi_types::VariantSig],
+  current: &str,
+  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  out: &mut String,
+) {
+  hash_prologue(out, name, prefix);
+  let mut counter = 0_usize;
+  let with_fields = variants.iter().any(|v| !v.fields.is_empty());
+  if with_fields {
+    out
+      .push_str("  if (typeof value === 'string') {\n    mixStr(value);\n    return h | 0;\n  }\n");
+    let tag_access = js_prop("value", tag);
+    let _ = writeln!(out, "  mixStr(String({tag_access}));");
+    let _ = writeln!(out, "  switch ({tag_access}) {{");
+    for variant in variants {
+      if variant.fields.is_empty() {
+        continue;
+      }
+      let _ = writeln!(out, "    case {}: {{", js_sq(&variant.name));
+      for field in &variant.fields {
+        let key = field.name.clone().unwrap_or_else(|| "value".to_owned());
+        hash_stmts(
+          db,
+          package,
+          &field.ty,
+          &js_prop("value", &key),
+          current,
+          imports,
+          out,
+          "      ",
+          &mut counter,
+        );
+      }
+      out.push_str("      break;\n    }\n");
+    }
+    out.push_str("    default:\n      break;\n  }\n");
+  } else {
+    out.push_str("  mixStr(String(value));\n");
+  }
+  out.push_str("  return h | 0;\n}\n");
+}

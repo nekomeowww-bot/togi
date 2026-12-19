@@ -10,6 +10,7 @@ use super::{
   Package,
   SourceFile,
   StructFields,
+  Type,
   VariantSig,
   dedup_issues,
   generic_map,
@@ -119,4 +120,18 @@ pub fn type_alias_target(
     ty: Some(ty),
     issues,
   }
+}
+
+/// The signature of a `#[derive(Default)]` function (ADR-0009):
+/// `fn() -> Type`, pure.
+#[must_use]
+pub fn derived_default_type(nominal: Type) -> Type {
+  Type::function(Vec::new(), nominal)
+}
+
+/// The signature of a `#[derive(Hash)]` function (ADR-0009):
+/// `fn(Type) -> Int`, pure.
+#[must_use]
+pub fn derived_hash_type(nominal: Type) -> Type {
+  Type::function(vec![nominal], Type::int())
 }

@@ -96,6 +96,9 @@ pub struct StructItem {
   pub fields: Vec<TypeField>,
   /// The `#[derive(...)]` traits requested on this struct.
   pub derives: DeriveFlags,
+  /// `#[invariant(...)]` argument texts (ADR-0029), as written, in
+  /// source order.
+  pub invariants: Vec<String>,
 }
 
 /// An `enum` declaration.

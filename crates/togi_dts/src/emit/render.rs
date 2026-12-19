@@ -85,8 +85,8 @@ impl Ctx<'_> {
   }
 
   /// Declarations for a type's derived functions (ADR-0009):
-  /// `Type$encode` / `Type$decode` / `Type$inspect` for each trait
-  /// the type derives.
+  /// `Type$encode` / `Type$decode` / `Type$inspect` / `Type$default` /
+  /// `Type$hash` for each trait the type derives.
   pub(super) fn derived_blocks(
     &self,
     name: &str,
@@ -123,6 +123,17 @@ impl Ctx<'_> {
     if derives.inspect {
       blocks.push(format!(
         "export function {name}$inspect{generics}(value: {nominal_text}): string;"
+      ));
+    }
+    if derives.default {
+      blocks.push(format!(
+        "export function {name}$default{generics}(): {nominal_text};"
+      ));
+    }
+    if derives.hash {
+      let int_text = self.ty(&Type::int(), false);
+      blocks.push(format!(
+        "export function {name}$hash{generics}(value: {nominal_text}): {int_text};"
       ));
     }
     blocks

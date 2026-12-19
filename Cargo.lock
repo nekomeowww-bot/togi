@@ -2097,6 +2097,7 @@ dependencies = [
  "proptest",
  "salsa",
  "togi_db",
+ "togi_dts",
  "togi_hir",
  "togi_syntax",
  "togi_types",
