@@ -1,0 +1,46 @@
+[package]
+name = "togi_napi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "NAPI-RS native binding for the togi compiler (ADR-0036)."
+readme.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# `cdylib` for Node loading, `rlib` so Rust tests link the same code.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Mirrors the workspace lint levels, except `unsafe_code`: the
+# `#[napi]` macro expansion generates `unsafe extern "C"` FFI
+# shims, so this crate (only) allows it; every other workspace
+# crate keeps the workspace `forbid` (cargo rejects overriding a
+# `workspace = true` lint table, hence the spelled-out levels).
+[lints.rust]
+unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+
+[dependencies]
+napi.workspace = true
+napi-derive.workspace = true
+salsa.workspace = true
+togi_cli.workspace = true
+togi_codegen.workspace = true
+togi_db.workspace = true
+togi_dts.workspace = true
+togi_hir.workspace = true
+togi_syntax.workspace = true
+togi_types.workspace = true
+
+[build-dependencies]
+napi-build.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
