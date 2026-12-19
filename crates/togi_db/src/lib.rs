@@ -79,8 +79,7 @@ impl Db for Database {}
 impl salsa::Database for Database {}
 
 /// The salsa input types.
-// Generated constructors and setters carry no docs; the field docs above
-// each getter document the generated API.
+// Salsa-generated constructors/setters have no docs; field docs document them.
 #[allow(missing_docs)]
 pub mod inputs;
 
@@ -247,8 +246,6 @@ mod tests {
       rendered.contains("first defined here"),
       "related label missing:\n{rendered}"
     );
-    // Both the duplicate and the first definition are framed (each frame
-    // also shows the other line as context).
     assert!(rendered.matches("fn a()").count() >= 2, "{rendered}");
     assert_eq!(diagnostic.related().len(), 1);
     assert_eq!(diagnostic.related()[0].range(), first);

@@ -4,8 +4,6 @@
 ///
 /// `path` is package-relative and `/`-separated (ADR-0033: output, including
 /// source maps, never contains absolute paths). `text` is the whole file.
-// The salsa macro generates the getters, setters and constructor; the field
-// docs above document them.
 #[salsa::input(debug)]
 pub struct SourceFile {
   /// Package-relative, `/`-separated path, also used in diagnostics and
