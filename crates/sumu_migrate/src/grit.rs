@@ -49,8 +49,10 @@ pub enum GritConstraintOp {
   Equal,
   /// `$x != operand`.
   NotEqual,
-  /// `$x <: operand`: the capture text contains the operand (a plain-text
-  /// reading of `GritQL`'s `regex` containment, optional `^`/`$` anchors stripped).
+  /// `$x <: operand`: plain-text `regex`-style containment honoring an
+  /// optional leading `^` (start anchor) and trailing `$` (end anchor):
+  /// `^keep$` is exact equality, `^keep` is a prefix, `keep$` is a suffix,
+  /// and unanchored `keep` is a substring.
   Contains,
 }
 
@@ -91,10 +93,18 @@ impl GritRule {
           && end > cursor
           && constraints_ok(&clause.constraints, &captures)
         {
+          let rendered = render(&clause.replacement_tokens, &captures);
+          let replacement = preserve_leftover_comments(
+            rendered,
+            source,
+            tokens[cursor].start,
+            tokens[end - 1].end,
+            &captures,
+          );
           edits.push(super::edit::Edit {
             start: tokens[cursor].start,
             end: tokens[end - 1].end,
-            replacement: render(&clause.replacement_tokens, &captures),
+            replacement,
           });
           cursor = end;
         } else {
@@ -263,8 +273,9 @@ fn tokenize_code(text: &str) -> Vec<CodeTok> {
       );
     } else {
       const MULTI: &[&str] = &[
-        "...", "=>", "===", "!==", "==", "!=", "<=", ">=", "&&", "||", "++", "--", "+=", "-=",
-        "*=", "/=", "%=", "**", "|>", "?.", "::", "..",
+        "...", "..=", "===", "!==", "=>", "->", "==", "!=", "<=", ">=", "&&", "||", "++", "--",
+        "+=", "-=", "*=", "/=", "%=", "**", "|>", "?.", "::", "..", ">>=", "<<=", ">>", "<<", "??",
+        "&=", "|=", "^=",
       ];
       let rest: String = chars[i ..].iter().take(3).collect();
       let op = MULTI.iter().find(|candidate| rest.starts_with(**candidate));
@@ -404,20 +415,151 @@ fn spread_item_ends(tokens: &[SigTok], start: usize) -> Vec<usize> {
 #[derive(Debug, Clone)]
 struct Capture {
   texts: Vec<String>,
+  /// Source slice emitted on render: the core slice, extended with any
+  /// comment-bearing gap before the first token (leading) and/or after the
+  /// last token when the next pattern token is a literal (trailing), so
+  /// comments such as `oldFn(/* keep me */ a)` survive a rewrite.
   raw: String,
+  /// Core slice without surrounding comment gaps; used for `where` checks.
+  core: String,
+  raw_start: usize,
+  raw_end: usize,
 }
 
-fn make_capture(tokens: &[SigTok], start: usize, end: usize, source: &str) -> Capture {
+fn gap_has_comment(gap: &str) -> bool {
+  gap.contains("/*") || gap.contains("//")
+}
+
+fn make_capture(
+  tokens: &[SigTok],
+  start: usize,
+  end: usize,
+  source: &str,
+  include_leading: bool,
+  include_trailing: bool,
+) -> Capture {
+  let texts: Vec<String> = tokens[start .. end]
+    .iter()
+    .map(|t| t.text.clone())
+    .collect();
+  if end <= start {
+    let at = tokens.get(start).map_or(source.len(), |t| t.start);
+    return Capture {
+      texts,
+      raw: String::new(),
+      core: String::new(),
+      raw_start: at,
+      raw_end: at,
+    };
+  }
+  let core_start = tokens[start].start;
+  let core_end = tokens[end - 1].end;
+  let core = source[core_start .. core_end].to_owned();
+  let mut raw_start = core_start;
+  if include_leading && start > 0 {
+    let gap_start = tokens[start - 1].end;
+    if gap_has_comment(&source[gap_start .. core_start]) {
+      raw_start = gap_start;
+    }
+  }
+  let mut raw_end = core_end;
+  if include_trailing && end < tokens.len() {
+    let gap_end = tokens[end].start;
+    if gap_has_comment(&source[core_end .. gap_end]) {
+      raw_end = gap_end;
+    }
+  }
   Capture {
-    texts: tokens[start .. end]
-      .iter()
-      .map(|t| t.text.clone())
-      .collect(),
-    raw: if end > start {
-      source[tokens[start].start .. tokens[end - 1].end].to_owned()
-    } else {
-      String::new()
-    },
+    texts,
+    raw: source[raw_start .. raw_end].to_owned(),
+    core,
+    raw_start,
+    raw_end,
+  }
+}
+
+/// Comments in `source[span_start..span_end]` not already carried inside a
+/// capture's `raw` (e.g. between two matched literals) are re-inserted into
+/// `rendered` just before a trailing closer, or appended at the end, so no
+/// comment inside a matched span is silently dropped.
+fn preserve_leftover_comments(
+  rendered: String,
+  source: &str,
+  span_start: usize,
+  span_end: usize,
+  captures: &BTreeMap<String, Capture>,
+) -> String {
+  let slice = &source[span_start .. span_end];
+  let bytes = slice.as_bytes();
+  let mut leftovers: Vec<String> = Vec::new();
+  let mut i = 0usize;
+  while i < bytes.len() {
+    match bytes[i] {
+      b'\'' | b'"' | b'`' => {
+        let quote = bytes[i];
+        i += 1;
+        while i < bytes.len() {
+          if bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+          } else if bytes[i] == quote {
+            i += 1;
+            break;
+          } else {
+            i += 1;
+          }
+        }
+      },
+      b'/' if bytes.get(i + 1) == Some(&b'/') => {
+        let start = i;
+        while i < bytes.len() && bytes[i] != b'\n' {
+          i += 1;
+        }
+        let abs = span_start + start;
+        if !captures
+          .values()
+          .any(|c| abs >= c.raw_start && span_start + i <= c.raw_end)
+        {
+          leftovers.push(slice[start .. i].trim_end().to_owned());
+        }
+      },
+      b'/' if bytes.get(i + 1) == Some(&b'*') => {
+        let start = i;
+        i += 2;
+        while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+          i += 1;
+        }
+        i = (i + 2).min(bytes.len());
+        let abs = span_start + start;
+        if !captures
+          .values()
+          .any(|c| abs >= c.raw_start && span_start + i <= c.raw_end)
+        {
+          leftovers.push(slice[start .. i].to_owned());
+        }
+      },
+      _ => i += slice[i ..].chars().next().map_or(1, char::len_utf8),
+    }
+  }
+  if leftovers.is_empty() {
+    return rendered;
+  }
+  let insert: String = leftovers
+    .iter()
+    .map(|c| {
+      if c.starts_with("//") {
+        format!(" {c}\n")
+      } else {
+        format!(" {c}")
+      }
+    })
+    .collect();
+  // `insert` keeps a trailing newline after any line comment, so inserting
+  // it before a closer (or at the end) never comments out following text.
+  if matches!(rendered.chars().last(), Some(')' | ']' | '}')) {
+    let split = rendered.len() - 1;
+    format!("{}{}{}", &rendered[.. split], insert, &rendered[split ..])
+  } else {
+    format!("{rendered}{insert}")
   }
 }
 
@@ -478,9 +620,18 @@ fn match_meta(
     return None;
   }
   let anonymous = name.is_empty();
+  // Leading comment gaps belong to this capture; a trailing gap is taken
+  // only when the next pattern token is a literal (otherwise the next
+  // capture's leading gap would carry the same comment twice).
+  let include_trailing = pattern
+    .get(pi + 1)
+    .is_some_and(|t| t.kind == CodeTokKind::Literal);
   for end in ends {
     if !anonymous {
-      captures.insert(name.to_owned(), make_capture(tokens, ti, end, source));
+      captures.insert(
+        name.to_owned(),
+        make_capture(tokens, ti, end, source, pi > 0, include_trailing),
+      );
     }
     if let Some(done) = match_seq(pattern, pi + 1, tokens, end, source, captures) {
       return Some(done);
@@ -515,16 +666,24 @@ fn constraints_ok(constraints: &[GritConstraint], captures: &BTreeMap<String, Ca
     let Some(capture) = captures.get(&constraint.variable) else {
       return false;
     };
+    let text = capture.core.trim();
     match constraint.op {
-      GritConstraintOp::Equal => capture.raw.trim() == constraint.operand,
-      GritConstraintOp::NotEqual => capture.raw.trim() != constraint.operand,
+      GritConstraintOp::Equal => text == constraint.operand,
+      GritConstraintOp::NotEqual => text != constraint.operand,
       GritConstraintOp::Contains => {
-        let needle = constraint
+        let anchored_start = constraint.operand.starts_with('^');
+        let rest = constraint
           .operand
           .strip_prefix('^')
           .unwrap_or(&constraint.operand);
-        let needle = needle.strip_suffix('$').unwrap_or(needle);
-        capture.raw.contains(needle)
+        let anchored_end = rest.ends_with('$');
+        let needle = rest.strip_suffix('$').unwrap_or(rest);
+        match (anchored_start, anchored_end) {
+          (true, true) => text == needle,
+          (true, false) => text.starts_with(needle),
+          (false, true) => text.ends_with(needle),
+          (false, false) => text.contains(needle),
+        }
       },
     }
   })
@@ -895,6 +1054,48 @@ or { `legacy($x)` => `modern($x)` }\n";
       "fn f() = old(keepMe) + old(dropMe)\n",
     );
     assert_eq!(contains.output, "fn f() = new(keepMe) + old(dropMe)\n");
+  }
+
+  #[test]
+  fn preserves_comment_before_captured_expression() {
+    let result = apply(
+      "`oldFn($arg)` => `newFn($arg)`",
+      "fn f() = oldFn(/* keep me */ a + b)\n",
+    );
+    assert_eq!(result.output, "fn f() = newFn(/* keep me */ a + b)\n");
+    assert_eq!(result.edits, 1);
+  }
+
+  #[test]
+  fn arrow_operator_is_a_single_token() {
+    let result = apply(
+      "`fn($x) -> Int` => `fn($x) -> Number`",
+      "let f: fn(Int) -> Int = x => x\n",
+    );
+    assert_eq!(result.output, "let f: fn(Int) -> Number = x => x\n");
+    assert_eq!(result.edits, 1);
+  }
+
+  #[test]
+  fn contains_constraint_honors_anchors() {
+    let exact = apply(
+      "`old($x)` => `new($x)` where { $x <: `^keep$` }",
+      "fn f() = old(keep) + old(keepMore)\n",
+    );
+    assert_eq!(exact.output, "fn f() = new(keep) + old(keepMore)\n");
+    assert_eq!(exact.edits, 1);
+
+    let prefix = apply(
+      "`old($x)` => `new($x)` where { $x <: `^keep` }",
+      "fn f() = old(keepMore) + old(aKeep)\n",
+    );
+    assert_eq!(prefix.output, "fn f() = new(keepMore) + old(aKeep)\n");
+
+    let suffix = apply(
+      "`old($x)` => `new($x)` where { $x <: `keep$` }",
+      "fn f() = old(akeep) + old(keepMore)\n",
+    );
+    assert_eq!(suffix.output, "fn f() = new(akeep) + old(keepMore)\n");
   }
 
   #[test]
