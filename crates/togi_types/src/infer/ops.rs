@@ -20,7 +20,8 @@ impl Checker<'_> {
       },
       UnaryOp::Negate | UnaryOp::Plus => match pruned.data() {
         TypeData::Int | TypeData::Number | TypeData::BigInt => pruned.clone(),
-        TypeData::Extern | TypeData::Unknown => Type::extern_(),
+        TypeData::Extern => Type::extern_(),
+        // (`Unknown` falls through to the mismatch arm: ADR-0004.)
         TypeData::Var(id) => {
           let id = *id;
           let int_ty = Type::int();
@@ -324,7 +325,19 @@ impl Checker<'_> {
     {
       return;
     }
+    // ADR-0004: an undecoded `Unknown` is not comparable.
     if left_pruned.is_unknown() || right_pruned.is_unknown() {
+      let bad = if left_pruned.is_unknown() {
+        &left_pruned
+      } else {
+        &right_pruned
+      };
+      let expected = if left_pruned.is_unknown() {
+        &right_pruned
+      } else {
+        &left_pruned
+      };
+      self.mismatch(IssueAt::Expr(right_id), expected, bad);
       return;
     }
     if left_pruned.data() == right_pruned.data() {

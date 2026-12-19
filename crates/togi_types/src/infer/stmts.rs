@@ -228,7 +228,7 @@ impl Checker<'_> {
         self.process_for(*pattern, iterable, *body);
       },
       Statement::While { condition, body } => {
-        self.scopes.push(BTreeMap::new());
+        self.push_tracked_scope();
         match condition {
           IfCondition::Expr(id) => {
             let _ = self.infer(*id, None);
@@ -239,7 +239,7 @@ impl Checker<'_> {
           },
         }
         let _ = self.infer(*body, None);
-        self.scopes.pop();
+        self.pop_tracked_scope();
       },
     }
   }
@@ -255,13 +255,13 @@ impl Checker<'_> {
       },
       ForIterable::Expr(id) => {
         let iterated = self.infer(*id, None);
-        self.iter_elem_type(&iterated)
+        self.iter_elem_type_at(&iterated, Some(*id))
       },
     };
-    self.scopes.push(BTreeMap::new());
+    self.push_tracked_scope();
     self.bind_pattern(pattern, elem);
     let _ = self.infer(body, None);
-    self.scopes.pop();
+    self.pop_tracked_scope();
   }
 
   pub(super) fn process_assign(
@@ -286,6 +286,16 @@ impl Checker<'_> {
     match operator {
       Some(op) => {
         let value_ty = self.infer(value, None);
+        // ADR-0004: `x += u` (and `u += x`) reject the undecoded
+        // `Unknown` side; `binary_result` runs undiagnosed here, so
+        // report it directly. `Extern` keeps passing through.
+        let target_pruned = self.resolve(&target_ty);
+        let value_pruned = self.resolve(&value_ty);
+        if target_pruned.is_unknown() {
+          self.mismatch(IssueAt::Expr(target), &value_pruned, &target_pruned);
+        } else if value_pruned.is_unknown() {
+          self.mismatch(IssueAt::Expr(value), &target_pruned, &value_pruned);
+        }
         let _ = self.binary_result(op, &target_ty, &value_ty, value, target, false);
       },
       None => {
@@ -326,7 +336,24 @@ impl Checker<'_> {
   }
 
   pub(super) fn iter_elem_type(&mut self, iterated: &Type) -> Type {
+    self.iter_elem_type_at(iterated, None)
+  }
+
+  /// `iter_elem_type` with an optional site: an `Unknown` iterable
+  /// is rejected at the site when one is known (ADR-0004, `for x in
+  /// u {}`); pattern subjects (no site) keep the silent `Extern`.
+  pub(super) fn iter_elem_type_at(&mut self, iterated: &Type, at: Option<ExprId>) -> Type {
     let pruned = self.resolve(iterated);
+    if pruned.is_unknown()
+      && let Some(at_id) = at
+    {
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        "cannot iterate `Unknown`; decode it first".to_owned(),
+        IssueAt::Expr(at_id),
+      ));
+      return Type::extern_();
+    }
     match pruned.data() {
       TypeData::Array(elem) | TypeData::Set(elem) => (**elem).clone(),
       TypeData::Map(key, value) => Type::tuple(vec![(**key).clone(), (**value).clone()]),

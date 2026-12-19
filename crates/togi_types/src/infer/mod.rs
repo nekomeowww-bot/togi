@@ -270,6 +270,15 @@ struct Checker<'a> {
   /// current per-item rows intra-group calls are checked against.
   scc_overrides: Option<BTreeMap<ItemId, EffectRow>>,
   scopes: Vec<BTreeMap<String, Type>>,
+  /// `bindings.len()` at entry of each tracked (owned) scope push,
+  /// parallel to `owned_scope_depths` (R2-4 scope tracking).
+  scope_binding_marks: Vec<usize>,
+  /// `scopes.len()` after each tracked scope push still live.
+  owned_scope_depths: Vec<usize>,
+  /// Binding-index ranges recorded inside tracked scopes that have
+  /// exited; ignored by `binding_mutable` so inner shadowing lets
+  /// never leak mutability outward.
+  dead_binding_ranges: Vec<(usize, usize)>,
   issues: Vec<TypeIssue>,
   expr_types: BTreeMap<ExprId, Type>,
   pattern_types: BTreeMap<PatternId, Type>,

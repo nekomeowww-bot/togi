@@ -1,6 +1,5 @@
 use super::{
   ArgRef,
-  BTreeMap,
   Checker,
   EffectRow,
   Expr,
@@ -191,7 +190,7 @@ impl Checker<'_> {
     tail: Option<ExprId>,
     expected: Option<&Type>,
   ) -> (Type, bool) {
-    self.scopes.push(BTreeMap::new());
+    self.push_tracked_scope();
     self.hoist_local_fns(statements);
     for statement in statements {
       self.process_statement(statement);
@@ -201,7 +200,7 @@ impl Checker<'_> {
     if let (Some(tail_id), Some(expected_ty)) = (tail, expected) {
       self.annotate_unit_tail_hint(issue_count_before_tail, tail_id, expected_ty, &result);
     }
-    self.scopes.pop();
+    self.pop_tracked_scope();
     (result, expected.is_some())
   }
 

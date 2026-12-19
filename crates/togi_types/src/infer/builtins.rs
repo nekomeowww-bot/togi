@@ -66,6 +66,9 @@ impl Checker<'_> {
       // codegen lowers them to `Math.floor`/`trunc`/`round`/`ceil`.
       TypeData::Number | TypeData::Int => match name {
         "floor" | "trunc" | "round" | "ceil" => function(Vec::new(), Type::int()),
+        // ADR-0025: pure IEEE-754 strict equality as a method;
+        // `NaN.ieeeEquals(NaN)` is `false` (it lowers to `===`).
+        "ieeeEquals" => function(vec![Type::number()], Type::bool_()),
         _ => None,
       },
       TypeData::Str => match name {

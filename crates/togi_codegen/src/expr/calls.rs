@@ -1,5 +1,12 @@
 use oxc_allocator::ArenaVec;
-use oxc_ast::ast::{Argument, Expression, LogicalOperator, Statement, VariableDeclarationKind};
+use oxc_ast::ast::{
+  Argument,
+  BinaryOperator,
+  Expression,
+  LogicalOperator,
+  Statement,
+  VariableDeclarationKind,
+};
 use oxc_span::Span;
 use togi_hir::{
   self,
@@ -108,6 +115,18 @@ impl<'a> Emitter<'a> {
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
     if let Expr::Call { callee, args, .. } = body.expr(right).clone() {
+      {
+        let mut all_args = vec![CallArg::Positional(left)];
+        all_args.extend(args.iter().cloned());
+        if let Some(expr) = self.try_lower_int_from(callee, &all_args, span, body, map, sink) {
+          return expr;
+        }
+        if let Some(expr) =
+          self.try_lower_ieee_equals(right, callee, &all_args, span, body, map, sink)
+        {
+          return expr;
+        }
+      }
       if let Some(target) = self.ctor_of_expr(callee).cloned() {
         let mut all_args = vec![CallArg::Positional(left)];
         all_args.extend(args);
@@ -160,6 +179,23 @@ impl<'a> Emitter<'a> {
       let value = self.lower_expr(body, map, inner, sink);
       self.pop_scope();
       value
+    } else if self.is_int_from_path_expr(right, body) {
+      let temp = self.fresh_temp();
+      let value_span = span_of(map.expr_range(left));
+      let value = self.lower_expr(body, map, left, sink);
+      sink.push(self.variable_statement(
+        value_span,
+        VariableDeclarationKind::Const,
+        &temp,
+        Some(value),
+      ));
+      self.int_from_ternary(
+        span,
+        self.ident_expr(span, &temp),
+        self.ident_expr(span, &temp),
+      )
+    } else if let Some(expr) = self.try_lower_ieee_pipe(left, right, span, body, map, sink) {
+      expr
     } else {
       let saved_callee = self.callee.replace(right);
       let lowered_callee = self.lower_expr(body, map, right, sink);
@@ -404,6 +440,17 @@ impl<'a> Emitter<'a> {
     if !(segments.len() == 2 && segments[0] == "Int" && segments[1] == "from") {
       return None;
     }
+    // A spread argument (`Int::from(...xs)`) lowers cleanly over
+    // the spread expression itself rather than falling through to
+    // a call of `null` (R1-2).
+    let spread_owned: Vec<CallArg>;
+    let args = match args.first() {
+      Some(CallArg::Spread(inner)) => {
+        spread_owned = vec![CallArg::Positional(*inner)];
+        &spread_owned
+      },
+      _ => args,
+    };
     let arg_id = Self::call_arg_expr(args, 0)?;
     let direct = matches!(
       body.exprs.get(arg_id.index()),
@@ -421,6 +468,16 @@ impl<'a> Emitter<'a> {
       let temp = self.arg_temp(args, 0, span, body, map, sink);
       (self.ident_expr(span, &temp), self.ident_expr(span, &temp))
     };
+    Some(self.int_from_ternary(span, first, second))
+  }
+
+  /// `Number.isSafeInteger(first) ? second : undefined` (ADR-0017).
+  pub fn int_from_ternary(
+    &self,
+    span: Span,
+    first: Expression<'a>,
+    second: Expression<'a>,
+  ) -> Expression<'a> {
     let mut arguments = ArenaVec::new_in(&self.builder);
     arguments.push(Argument::from(first));
     let test = Expression::new_call_expression(
@@ -431,13 +488,25 @@ impl<'a> Emitter<'a> {
       false,
       &self.builder,
     );
-    Some(Expression::new_conditional_expression(
+    Expression::new_conditional_expression(
       span,
       test,
       second,
       self.undefined_expr(span),
       &self.builder,
-    ))
+    )
+  }
+
+  /// Whether expression `id` is the built-in `Int::from` path with
+  /// no resolution classification of its own.
+  pub fn is_int_from_path_expr(&self, id: ExprId, body: &Body) -> bool {
+    if self.expr_resolved.contains_key(&id.0) {
+      return false;
+    }
+    matches!(
+      body.exprs.get(id.index()),
+      Some(Expr::Path(segments)) if segments.len() == 2 && segments[0] == "Int" && segments[1] == "from"
+    )
   }
 
   /// Lowers a `Number`/`Int` rounding method call (ADR-0017) to its
@@ -451,13 +520,13 @@ impl<'a> Emitter<'a> {
     &mut self,
     id: ExprId,
     callee: ExprId,
-    args: &[CallArg],
+    _args: &[CallArg],
     span: Span,
     body: &Body,
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) -> Option<Expression<'a>> {
-    if !args.is_empty() || self.method_calls.contains_key(&id.0) {
+    if self.method_calls.contains_key(&id.0) {
       return None;
     }
     let Expr::Member { object, name } = body.exprs.get(callee.index())?.clone() else {
@@ -487,6 +556,73 @@ impl<'a> Emitter<'a> {
       false,
       &self.builder,
     ))
+  }
+
+  /// Lowers `Number`/`Int` `ieeeEquals` (ADR-0025) to strict IEEE
+  /// equality `receiver === other`; `None` for any other call.
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the call context bundled like the other call lowerings"
+  )]
+  pub fn try_lower_ieee_equals(
+    &mut self,
+    id: ExprId,
+    callee: ExprId,
+    args: &[CallArg],
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    if self.method_calls.contains_key(&id.0) || args.len() != 1 {
+      return None;
+    }
+    let Expr::Member { object, name } = body.exprs.get(callee.index())?.clone() else {
+      return None;
+    };
+    if name != "ieeeEquals" {
+      return None;
+    }
+    let numeric = matches!(body.exprs.get(object.index()), Some(Expr::NumberLiteral(_)))
+      || self.expr_types.get(&object.0).is_some_and(|ty| {
+        matches!(
+          ty.data(),
+          togi_types::TypeData::Number | togi_types::TypeData::Int
+        )
+      });
+    if !numeric {
+      return None;
+    }
+    let arg_id = Self::call_arg_expr(args, 0)?;
+    let receiver = self.lower_expr(body, map, object, sink);
+    let other = self.lower_expr(body, map, arg_id, sink);
+    Some(Expression::new_binary_expression(
+      span,
+      receiver,
+      BinaryOperator::StrictEquality,
+      other,
+      &self.builder,
+    ))
+  }
+
+  /// `value |> receiver.ieeeEquals`: the piped value is the argument.
+  pub fn try_lower_ieee_pipe(
+    &mut self,
+    left: ExprId,
+    right: ExprId,
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    let Expr::Member { name, .. } = body.exprs.get(right.index())?.clone() else {
+      return None;
+    };
+    if name != "ieeeEquals" {
+      return None;
+    }
+    let args = [CallArg::Positional(left)];
+    self.try_lower_ieee_equals(right, right, &args, span, body, map, sink)
   }
 
   /// The access-path expression for `name` while a guard folds into

@@ -1,18 +1,44 @@
 use super::{
-  BTreeMap,
   Checker,
   Expr,
   ExprId,
+  INT_EXPECTED_CODE,
   IfCondition,
   IssueAt,
   NEEDLESS_AWAIT_CODE,
+  TYPE_MISMATCH_CODE,
   Type,
   TypeData,
   TypeIssue,
+  UnaryOp,
   native_async_app,
   number_literal_type,
   type_mentions_extern,
 };
+
+/// Whether an integer literal spelling exceeds
+/// `Number.MAX_SAFE_INTEGER` (9007199254740991). Mirrors the check in
+/// `expr.rs` (not reachable from here).
+pub(super) fn exceeds_safe_integer_literal(text: &str) -> bool {
+  const MAX_SAFE: u128 = 9_007_199_254_740_991;
+  let clean: String = text.chars().filter(|ch| *ch != '_').collect();
+  if clean.ends_with('n') {
+    return false;
+  }
+  let lower = clean.to_ascii_lowercase();
+  let parsed = if let Some(hex) = lower.strip_prefix("0x") {
+    u128::from_str_radix(hex, 16).ok()
+  } else if let Some(bin) = lower.strip_prefix("0b") {
+    u128::from_str_radix(bin, 2).ok()
+  } else if let Some(oct) = lower.strip_prefix("0o") {
+    u128::from_str_radix(oct, 8).ok()
+  } else if clean.chars().all(|ch| ch.is_ascii_digit()) && !clean.is_empty() {
+    clean.parse::<u128>().ok()
+  } else {
+    return false;
+  };
+  parsed.is_none_or(|value| value > MAX_SAFE)
+}
 
 impl Checker<'_> {
   /// The postfix shapes (`?`, `.try`, `.await`, `return`, `break`,
@@ -69,6 +95,24 @@ impl Checker<'_> {
       ),
       Expr::NumberLiteral(text) => {
         let base = number_literal_type(text);
+        // R1-1: an integer literal inferred as `Int` must be in the
+        // safe range even with no `Int` expectation (`let x = …`,
+        // range bounds, unary operands). With an `Int` expectation
+        // `expr.rs::check_safe_int_literal` reports it instead.
+        let no_int_expectation =
+          expected.is_none_or(|ty| matches!(self.resolve(ty).data(), TypeData::Var(_)));
+        if no_int_expectation
+          && matches!(base.data(), TypeData::Int)
+          && exceeds_safe_integer_literal(text)
+        {
+          self.issues.push(TypeIssue::new(
+            INT_EXPECTED_CODE,
+            format!(
+              "integer literal `{text}` exceeds the safe integer range (Number.MAX_SAFE_INTEGER = 9007199254740991)"
+            ),
+            IssueAt::Expr(id),
+          ));
+        }
         expected.map_or_else(
           || (number_literal_type(text), false),
           |expected_ty| {
@@ -126,7 +170,21 @@ impl Checker<'_> {
         )
       },
       Expr::Unary { op, arg } => {
-        let arg_ty = self.infer(*arg, None);
+        // `-9007199254740993` in an `Int` position is reported once,
+        // by the outer literal check in `expr.rs`; inferring the
+        // operand against `Number` keeps the inner literal from
+        // reporting the same magnitude a second time. Every other
+        // shape (including `+…`) infers unchecked, so the literal
+        // check above still catches it there.
+        let number_ty = Type::number();
+        let arg_expected = if *op == UnaryOp::Negate
+          && expected.is_some_and(|ty| matches!(self.resolve(ty).data(), TypeData::Int))
+        {
+          Some(&number_ty)
+        } else {
+          None
+        };
+        let arg_ty = self.infer(*arg, arg_expected);
         let result = self.unary_result(*op, &arg_ty, *arg);
         (result, false)
       },
@@ -169,7 +227,7 @@ impl Checker<'_> {
       let elem_ty = match &elem {
         Some(Expr::Spread(inner)) => {
           let spread_ty = self.infer(*inner, None);
-          self.iter_elem_type(&spread_ty)
+          self.iter_elem_type_at(&spread_ty, Some(*inner))
         },
         _ => self.infer(*elem_id, expected_elem.as_ref()),
       };
@@ -216,10 +274,11 @@ impl Checker<'_> {
       },
       IfCondition::Let { pattern, value } => {
         let subject = self.infer(*value, None);
-        self.scopes.push(BTreeMap::new());
+        self.check_int_pattern_literal(*pattern, &subject);
+        self.push_tracked_scope();
         self.bind_pattern(*pattern, subject);
         let then_ty = self.infer(then_branch, expected);
-        self.scopes.pop();
+        self.pop_tracked_scope();
         result = Some(then_ty);
       },
     }
@@ -256,14 +315,15 @@ impl Checker<'_> {
     );
     let mut joined: Option<Type> = None;
     for arm in arms {
-      self.scopes.push(BTreeMap::new());
+      self.check_int_pattern_literal(arm.pattern, &subject_ty);
+      self.push_tracked_scope();
       self.bind_pattern(arm.pattern, subject_ty.clone());
       if let Some(guard) = arm.guard {
         let guard_ty = self.infer(guard, None);
         self.check_bool(guard, &guard_ty);
       }
       let body_ty = self.infer(arm.body, expected);
-      self.scopes.pop();
+      self.pop_tracked_scope();
       joined = Some(joined.map_or_else(
         || body_ty.clone(),
         |current| {
@@ -282,7 +342,8 @@ impl Checker<'_> {
   pub(super) fn check_bool(&mut self, at_id: ExprId, ty: &Type) {
     let pruned = self.resolve(ty);
     match pruned.data() {
-      TypeData::Bool | TypeData::Extern | TypeData::Unknown => {},
+      TypeData::Bool | TypeData::Extern => {},
+      // (`Unknown` falls through to the mismatch arm: ADR-0004.)
       TypeData::Var(id) => {
         let id = *id;
         let bool_ty = Type::bool_();
@@ -340,6 +401,15 @@ impl Checker<'_> {
         let array_ty = Type::array(elem.clone());
         let _ = self.bind_var(id, &array_ty);
         elem
+      },
+      // ADR-0004: an undecoded `Unknown` cannot be indexed.
+      TypeData::Unknown => {
+        self.issues.push(TypeIssue::new(
+          TYPE_MISMATCH_CODE,
+          "cannot index `Unknown`; decode it first".to_owned(),
+          IssueAt::Expr(index_id),
+        ));
+        Type::extern_()
       },
       _ => Type::extern_(),
     }

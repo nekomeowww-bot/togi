@@ -115,3 +115,82 @@ fn aliased_map_and_set_bindings_copy_on_bind() {
   );
   assert_eq!(stdout, "0\n1\n0\n1\n");
 }
+
+#[test]
+fn inner_shadowing_let_does_not_corrupt_outer_mut() {
+  // R2-4: an inner immutable `let xs` must not leak its
+  // immutability to the outer `let mut xs` after the block exits.
+  let stdout = compile_and_run(
+    "shadow-outer-mut",
+    "fn f() -> Int {\n  let mut xs = [1, 2]\n  let n = if true {\n    let xs = [9]\n    xs.length\n  } else {\n    0\n  }\n  let _ = xs.push(3)\n  xs.length\n}\nconsole.log(f())\n",
+  );
+  assert_eq!(stdout.trim(), "3");
+}
+
+#[test]
+fn inner_mut_let_does_not_leak_to_outer_immutable() {
+  // R2-4: an inner `let mut xs` must not make the outer immutable
+  // `let xs` mutable after the block exits.
+  let diags = diagnostics(
+    "fn f() -> Int {\n  let xs = [1, 2]\n  let n = if true {\n    let mut xs = [9]\n    xs.push(10)\n    xs.length\n  } else {\n    0\n  }\n  xs.push(3)\n}\n",
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code() == togi_db::ASSIGN_TO_IMMUTABLE_CODE),
+    "expected togi/assign-to-immutable, got: {}",
+    diags
+      .iter()
+      .map(|d| format!("{}: {}", d.code(), d.message()))
+      .collect::<Vec<_>>()
+      .join("; ")
+  );
+}
+
+#[test]
+fn sibling_closures_do_not_share_param_mutability() {
+  // R2-4: a mutating closure parameter is fine; its immutable
+  // sibling (same parameter name) is still rejected.
+  let stdout = compile_and_run(
+    "sibling-closures-ok",
+    "let f = (mut xs: Array<Int>) => xs.push(1)\nlet g = (xs: Array<Int>) => xs.length\nconsole.log(f([1]))\nconsole.log(g([1, 2]))\n",
+  );
+  assert_eq!(stdout, "2\n2\n");
+  let diags = diagnostics(
+    "let f = (mut xs: Array<Int>) => xs.push(1)\nlet g = (xs: Array<Int>) => xs.push(2)\n",
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code() == togi_db::ASSIGN_TO_IMMUTABLE_CODE),
+    "expected togi/assign-to-immutable, got: {}",
+    diags
+      .iter()
+      .map(|d| format!("{}: {}", d.code(), d.message()))
+      .collect::<Vec<_>>()
+      .join("; ")
+  );
+}
+
+#[test]
+fn mutating_method_on_non_name_receiver_is_rejected() {
+  // R2-4: `a[0].push(2)` mutates through a computed receiver, not
+  // a `let mut` binding.
+  for source in [
+    "let a = [[1, 2]]\nlet _ = a[0].push(3)\n",
+    "let mut a = [[1]]\nlet _ = a[0].push(2)\n",
+  ] {
+    let diags = diagnostics(source);
+    assert!(
+      diags
+        .iter()
+        .any(|d| d.code() == togi_db::ASSIGN_TO_IMMUTABLE_CODE),
+      "expected togi/assign-to-immutable for {source:?}, got: {}",
+      diags
+        .iter()
+        .map(|d| format!("{}: {}", d.code(), d.message()))
+        .collect::<Vec<_>>()
+        .join("; ")
+    );
+  }
+}

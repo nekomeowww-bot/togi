@@ -2,6 +2,8 @@ use super::{
   Checker,
   CtorId,
   CtorPat,
+  INT_EXPECTED_CODE,
+  IssueAt,
   LitKey,
   Pat,
   Pattern,
@@ -9,10 +11,12 @@ use super::{
   ResolvedPattern,
   Type,
   TypeData,
+  TypeIssue,
   VariantPatternInfo,
   lit_key_from_type_text,
   lit_key_number,
   parse_int_literal,
+  postfix::exceeds_safe_integer_literal,
 };
 
 impl Checker<'_> {
@@ -141,6 +145,47 @@ impl Checker<'_> {
     fields.first().map_or(Pat::Wildcard, |field| {
       self.normalize_pattern(field.pattern, subject, depth + 1)
     })
+  }
+
+  /// R1-1: an integer pattern literal beyond the safe range
+  /// against an `Int` subject (`match x { 9007199254740993 => … }`)
+  /// is an `Int`-expected error; JavaScript would round it and the
+  /// arm could never match as written. Nested patterns are walked
+  /// with an unknown subject, so only the subject-typed levels
+  /// (the arm pattern itself and its range endpoints / or-branches)
+  /// are checked.
+  pub(super) fn check_int_pattern_literal(&mut self, id: PatternId, subject: &Type) {
+    let subject_is_int = matches!(self.resolve(subject).data(), TypeData::Int);
+    let Some(pattern) = self.body.patterns.get(id.index()).cloned() else {
+      return;
+    };
+    match &pattern {
+      Pattern::Literal(togi_hir::LiteralPattern::Number(text)) => {
+        if subject_is_int && exceeds_safe_integer_literal(text) {
+          let already = self.issues.iter().any(|issue| {
+            issue.code == INT_EXPECTED_CODE && matches!(issue.at, IssueAt::Pattern(at) if at == id)
+          });
+          if !already {
+            self.issues.push(TypeIssue::new(
+              INT_EXPECTED_CODE,
+              format!(
+                "integer literal `{text}` exceeds the safe integer range (Number.MAX_SAFE_INTEGER = 9007199254740991)"
+              ),
+              IssueAt::Pattern(id),
+            ));
+          }
+        }
+      },
+      Pattern::Range { start, end, .. } => {
+        self.check_int_pattern_literal(*start, subject);
+        self.check_int_pattern_literal(*end, subject);
+      },
+      Pattern::Or(alts) =>
+        for alt in alts {
+          self.check_int_pattern_literal(*alt, subject);
+        },
+      _ => {},
+    }
   }
 
   /// The pattern information inference resolved for `id`: its final

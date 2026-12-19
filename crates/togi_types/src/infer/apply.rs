@@ -3,6 +3,7 @@ use togi_db::ASSIGN_TO_IMMUTABLE_CODE;
 use super::{
   ArgContext,
   ArgRef,
+  BTreeMap,
   BTreeSet,
   Body,
   Checker,
@@ -156,22 +157,36 @@ impl Checker<'_> {
     let Expr::Member { object, name } = self.body.exprs.get(callee.index())?.clone() else {
       return None;
     };
-    let Expr::Name(receiver) = self.body.exprs.get(object.index())?.clone() else {
-      return None;
-    };
     let receiver_ty = self.expr_types.get(&object)?.clone();
     if !self.mutating_collection_method(&receiver_ty, &name) {
       return None;
     }
-    if self.binding_mutable(&receiver) == Some(false) {
-      self.issues.push(TypeIssue::new(
-        ASSIGN_TO_IMMUTABLE_CODE,
-        format!(
-          "cannot call mutating method `{name}` on immutable binding `{receiver}`; \
-           declare it with `let mut`"
-        ),
-        IssueAt::Expr(object),
-      ));
+    match self.body.exprs.get(object.index())?.clone() {
+      Expr::Name(receiver) =>
+        if self.binding_mutable(&receiver, object) == Some(false) {
+          self.issues.push(TypeIssue::new(
+            ASSIGN_TO_IMMUTABLE_CODE,
+            format!(
+              "cannot call mutating method `{name}` on immutable binding `{receiver}`; \
+               declare it with `let mut`"
+            ),
+            IssueAt::Expr(object),
+          ));
+        },
+      // R2-4: a mutating call on a computed receiver (`a[0].push(2)`,
+      // `r.items.push(2)`) would mutate through a shallow copy and
+      // leak to aliases; only a `let mut` binding may be mutated.
+      Expr::Index { .. } | Expr::Member { .. } => {
+        self.issues.push(TypeIssue::new(
+          ASSIGN_TO_IMMUTABLE_CODE,
+          format!(
+            "cannot call mutating method `{name}` on a non-binding receiver; \
+             bind it with `let mut` first"
+          ),
+          IssueAt::Expr(object),
+        ));
+      },
+      _ => {},
     }
     match self.resolve(callee_ty).data().clone() {
       TypeData::Function { .. } => Some(self.apply_builtin_member(call_id, callee_ty, arg_refs)),
@@ -179,51 +194,320 @@ impl Checker<'_> {
     }
   }
 
+  /// Pushes a scope together with its mutability-tracking mark
+  /// (R2-4): bindings recorded before this push belong to outer
+  /// scopes, and bindings recorded inside are dead once it pops.
+  pub(super) fn push_tracked_scope(&mut self) {
+    self.scopes.push(BTreeMap::new());
+    self.scope_binding_marks.push(self.bindings.len());
+    self.owned_scope_depths.push(self.scopes.len());
+  }
+
+  /// Pops a tracked scope (see [`Self::push_tracked_scope`]).
+  pub(super) fn pop_tracked_scope(&mut self) {
+    self.scopes.pop();
+    self.owned_scope_depths.pop();
+    if let Some(mark) = self.scope_binding_marks.pop() {
+      self.dead_binding_ranges.push((mark, self.bindings.len()));
+    }
+  }
+
+  /// Whether binding index `index` was recorded inside a tracked
+  /// scope that has since exited.
+  fn binding_is_dead(&self, index: usize) -> bool {
+    self
+      .dead_binding_ranges
+      .iter()
+      .any(|(start, end)| index >= *start && index < *end)
+  }
+
+  /// The mutability of the latest live pattern binding of `name`
+  /// recorded at or after binding index `mark`.
+  fn live_binding_mutable(&self, name: &str, mark: usize) -> Option<bool> {
+    for (index, (bound_name, _, pattern)) in self.bindings.iter().enumerate().rev() {
+      if index < mark {
+        break;
+      }
+      if bound_name != name || self.binding_is_dead(index) {
+        continue;
+      }
+      return match self.body.patterns.get(pattern.index()) {
+        Some(Pattern::Bind { mutable, .. } | Pattern::Identifier { mutable, .. }) => Some(*mutable),
+        _ => Some(false),
+      };
+    }
+    None
+  }
+
+  /// Whether the object expression at `root` is or contains
+  /// `target` (lexical containment over expressions and statements).
+  #[allow(clippy::too_many_lines, reason = "one arm per expression kind")]
+  fn expr_contains(&self, root: ExprId, target: ExprId, depth: usize) -> bool {
+    if depth > 256 {
+      return false;
+    }
+    if root == target {
+      return true;
+    }
+    let Some(expr) = self.body.exprs.get(root.index()) else {
+      return false;
+    };
+    let any = |ids: &[ExprId], this: &Self| {
+      ids
+        .iter()
+        .any(|id| this.expr_contains(*id, target, depth + 1))
+    };
+    match expr {
+      Expr::Binary { left, right, .. }
+      | Expr::Range {
+        start: left,
+        end: right,
+        ..
+      }
+      | Expr::Pipe { left, right } =>
+        self.expr_contains(*left, target, depth + 1)
+          || self.expr_contains(*right, target, depth + 1),
+      Expr::Unary { arg, .. }
+      | Expr::Spread(arg)
+      | Expr::Unsafe(arg)
+      | Expr::Propagate(arg)
+      | Expr::Try(arg)
+      | Expr::Await(arg)
+      | Expr::Member { object: arg, .. }
+      | Expr::Closure { body: arg, .. } => self.expr_contains(*arg, target, depth + 1),
+      Expr::Index { object, index } =>
+        self.expr_contains(*object, target, depth + 1)
+          || self.expr_contains(*index, target, depth + 1),
+      Expr::Array(elems) | Expr::Tuple(elems) => any(elems, self),
+      Expr::Record { fields } => fields.iter().any(|field| match field {
+        togi_hir::RecordField::Field { value, .. } => self.expr_contains(*value, target, depth + 1),
+        togi_hir::RecordField::Spread(spread) => self.expr_contains(*spread, target, depth + 1),
+      }),
+      Expr::Template { exprs, .. } => any(exprs, self),
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => {
+        let in_condition = match condition {
+          togi_hir::IfCondition::Expr(id) => self.expr_contains(*id, target, depth + 1),
+          togi_hir::IfCondition::Let { value, .. } => self.expr_contains(*value, target, depth + 1),
+        };
+        in_condition
+          || self.expr_contains(*then_branch, target, depth + 1)
+          || else_branch.is_some_and(|id| self.expr_contains(id, target, depth + 1))
+      },
+      Expr::New { callee, args } =>
+        self.expr_contains(*callee, target, depth + 1) || any(args, self),
+      Expr::Match { subject, arms } =>
+        self.expr_contains(*subject, target, depth + 1)
+          || arms.iter().any(|arm| {
+            arm
+              .guard
+              .is_some_and(|id| self.expr_contains(id, target, depth + 1))
+              || self.expr_contains(arm.body, target, depth + 1)
+          }),
+      Expr::Handle { expr, clauses } =>
+        self.expr_contains(*expr, target, depth + 1)
+          || clauses.iter().any(|clause| match clause {
+            togi_hir::HandlerClause::Operation { body, .. }
+            | togi_hir::HandlerClause::Return { body, .. } =>
+              self.expr_contains(*body, target, depth + 1),
+          }),
+      Expr::Call { callee, args, .. } =>
+        self.expr_contains(*callee, target, depth + 1)
+          || args.iter().any(|arg| {
+            let id = match arg {
+              togi_hir::CallArg::Positional(id)
+              | togi_hir::CallArg::Named { value: id, .. }
+              | togi_hir::CallArg::Spread(id) => *id,
+            };
+            self.expr_contains(id, target, depth + 1)
+          }),
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        let in_tag = match tag {
+          togi_hir::JsxTag::Component(id) => self.expr_contains(*id, target, depth + 1),
+          togi_hir::JsxTag::Intrinsic(_) | togi_hir::JsxTag::Fragment => false,
+        };
+        in_tag
+          || attributes
+            .iter()
+            .any(|attribute| self.expr_contains(attribute.value(), target, depth + 1))
+          || any(children, self)
+      },
+      Expr::Block { statements, tail } =>
+        statements.iter().any(|statement| match statement {
+          Statement::Let {
+            init, else_block, ..
+          } =>
+            self.expr_contains(*init, target, depth + 1)
+              || else_block.is_some_and(|id| self.expr_contains(id, target, depth + 1)),
+          Statement::Assign {
+            target: t, value, ..
+          } =>
+            self.expr_contains(*t, target, depth + 1)
+              || self.expr_contains(*value, target, depth + 1),
+          Statement::Expr(id)
+          | Statement::Return(Some(id))
+          | Statement::LocalFn { definition: id, .. } => self.expr_contains(*id, target, depth + 1),
+          Statement::Return(None)
+          | Statement::Break
+          | Statement::Continue
+          | Statement::Unsupported { .. } => false,
+          Statement::For { iterable, body, .. } => {
+            let in_iterable = match iterable {
+              togi_hir::ForIterable::Range { start, end, .. } =>
+                self.expr_contains(*start, target, depth + 1)
+                  || self.expr_contains(*end, target, depth + 1),
+              togi_hir::ForIterable::Expr(id) => self.expr_contains(*id, target, depth + 1),
+            };
+            in_iterable || self.expr_contains(*body, target, depth + 1)
+          },
+          Statement::While { condition, body } => {
+            let in_condition = match condition {
+              togi_hir::IfCondition::Expr(id) => self.expr_contains(*id, target, depth + 1),
+              togi_hir::IfCondition::Let { value, .. } =>
+                self.expr_contains(*value, target, depth + 1),
+            };
+            in_condition || self.expr_contains(*body, target, depth + 1)
+          },
+        }) || tail.is_some_and(|id| self.expr_contains(id, target, depth + 1)),
+      Expr::Return(value) => value.is_some_and(|id| self.expr_contains(id, target, depth + 1)),
+      _ => false,
+    }
+  }
+
+  /// The mutability of `name` as a parameter of the closure that
+  /// lexically contains `object` (R2-4): sibling closures with
+  /// same-named parameters never interfere, because only a closure
+  /// whose body contains the receiver expression is considered,
+  /// and nested candidates resolve to the innermost one.
+  fn closure_param_mutable(&self, name: &str, object: ExprId) -> Option<bool> {
+    let mut candidates: Vec<(ExprId, ExprId, bool)> = Vec::new();
+    for (index, expr) in self.body.exprs.iter().enumerate() {
+      let Expr::Closure { params, body, .. } = expr else {
+        continue;
+      };
+      let mutable = params.iter().find_map(|param| {
+        if param.name == name {
+          Some(param.mutable)
+        } else {
+          param
+            .pattern
+            .and_then(|pattern| Self::pattern_binding_mutable(&self.body, pattern, name, 0))
+        }
+      });
+      if let Some(mutable) = mutable {
+        candidates.push((
+          ExprId(u32::try_from(index).unwrap_or(u32::MAX)),
+          *body,
+          mutable,
+        ));
+      }
+    }
+    let containing: Vec<(ExprId, ExprId, bool)> = candidates
+      .into_iter()
+      .filter(|(_, body, _)| self.expr_contains(*body, object, 0))
+      .collect();
+    match containing.len() {
+      0 => None,
+      1 => containing.first().map(|(_, _, mutable)| *mutable),
+      _ => {
+        // Innermost: the candidate contained in the most others.
+        let mut best: Option<(usize, bool)> = None;
+        for (closure_id, _, mutable) in &containing {
+          let score = containing
+            .iter()
+            .filter(|(other_id, other_body, _)| {
+              other_id != closure_id && self.expr_contains(*other_body, *closure_id, 0)
+            })
+            .count();
+          if best.is_none_or(|(best_score, _)| score >= best_score) {
+            best = Some((score, *mutable));
+          }
+        }
+        best.map(|(_, mutable)| mutable)
+      },
+    }
+  }
+
   /// Whether the binding `name` currently refers to was declared
   /// `mut`: the latest recorded pattern binding, else a function or
   /// closure parameter of that name. `None` when this checker has
   /// no such binding (a module-level binding, an import, a global).
-  pub(super) fn binding_mutable(&self, name: &str) -> Option<bool> {
-    if let Some((_, _, pattern)) = self.bindings.iter().rev().find(|(n, _, _)| n == name)
-      && let Some(Pattern::Bind { mutable, .. } | Pattern::Identifier { mutable, .. }) =
-        self.body.patterns.get(pattern.index())
-    {
-      return Some(*mutable);
-    }
-    if let Some(param) = self.body.params.iter().find(|param| param.name == name) {
-      return Some(param.mutable);
-    }
-    if let Some(param) = self
-      .signature
-      .params
+  pub(super) fn binding_mutable(&self, name: &str, object: ExprId) -> Option<bool> {
+    // The innermost scope frame that currently binds `name`
+    // decides: inner scopes shadow outer ones, and exited tracked
+    // scopes no longer contribute bindings (R2-4).
+    let frame = self
+      .scopes
       .iter()
-      .find(|param| param.name == name)
-    {
-      return Some(param.mutable);
-    }
-    for expr in &self.body.exprs {
-      if let Expr::Closure { params, .. } = expr
-        && let Some(param) = params.iter().find(|param| param.name == name)
-      {
-        return Some(param.mutable);
-      }
-    }
-    // Fallback for bindings `bind_pattern` reached through a
-    // resolved pattern (which records no plain binding): the last
-    // binding pattern of this name in lowering order.
-    for pattern in self.body.patterns.iter().rev() {
-      match pattern {
-        Pattern::Bind { name: n, mutable } | Pattern::Identifier { name: n, mutable }
-          if n == name =>
+      .enumerate()
+      .rev()
+      .find_map(|(index, scope)| scope.contains_key(name).then_some(index));
+    match frame {
+      Some(0) => {
+        if let Some(mutable) = self.live_binding_mutable(name, 0) {
+          return Some(mutable);
+        }
+        if let Some(param) = self.body.params.iter().find(|param| param.name == name) {
+          return Some(param.mutable);
+        }
+        if let Some(param) = self
+          .signature
+          .params
+          .iter()
+          .find(|param| param.name == name)
         {
-          return Some(*mutable);
-        },
-        _ => {},
-      }
+          return Some(param.mutable);
+        }
+        if let Some(mutable) = self.closure_param_mutable(name, object) {
+          return Some(mutable);
+        }
+        None
+      },
+      Some(frame_index) => {
+        if let Some(position) = self
+          .owned_scope_depths
+          .iter()
+          .position(|depth| *depth == frame_index + 1)
+        {
+          let mark = self.scope_binding_marks[position];
+          // In a tracked frame, a live binding recorded in it (or a
+          // still-live deeper tracked frame, which would have been
+          // the innermost frame instead) decides; names hoisted
+          // into the frame without a pattern binding are immutable.
+          return Some(self.live_binding_mutable(name, mark).unwrap_or(false));
+        }
+        // An untracked frame is a closure/handle parameter frame.
+        if let Some(mutable) = self.closure_param_mutable(name, object) {
+          return Some(mutable);
+        }
+        if let Some(param) = self.body.params.iter().find(|param| param.name == name) {
+          return Some(param.mutable);
+        }
+        if let Some(param) = self
+          .signature
+          .params
+          .iter()
+          .find(|param| param.name == name)
+        {
+          return Some(param.mutable);
+        }
+        None
+      },
+      None => self.module_binding_mutable(name),
     }
-    // Top-level `let`s are their own items/bodies, so a later item
-    // (this body) never saw the binding pattern: recover the
-    // declaration from the item tree, last binding wins.
+  }
+
+  /// Fallback for bindings this body's scopes never saw: a
+  /// top-level `let` in another item body of this module, last
+  /// binding wins.
+  fn module_binding_mutable(&self, name: &str) -> Option<bool> {
     for item in self.tree.items.iter().rev() {
       let Item::TopLevel(top) = item else {
         continue;

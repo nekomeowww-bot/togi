@@ -280,6 +280,33 @@ impl Checker<'_> {
       }
       return Type::extern_();
     };
+    // R1-3: the `Number`/`Int` rounding methods take no arguments
+    // and `ieeeEquals` takes exactly one; extra arguments are a
+    // compile error (other built-in members keep JavaScript's
+    // lenient trailing-argument behaviour).
+    if let Some(togi_hir::Expr::Call { callee, .. }) = self.body.exprs.get(call_id.index()).cloned()
+      && let Some(togi_hir::Expr::Member { object, name }) =
+        self.body.exprs.get(callee.index()).cloned()
+    {
+      let strict_arity =
+        matches!(name.as_str(), "floor" | "trunc" | "round" | "ceil") || name == "ieeeEquals";
+      let numeric_receiver = self
+        .expr_types
+        .get(&object)
+        .is_some_and(|ty| matches!(self.resolve(ty).data(), TypeData::Number | TypeData::Int));
+      let has_spread = arg_refs.iter().any(|arg| arg.spread);
+      if strict_arity && numeric_receiver && (has_spread || params.len() != arg_refs.len()) {
+        self.issues.push(TypeIssue::new(
+          TYPE_MISMATCH_CODE,
+          if name == "ieeeEquals" {
+            format!("expected 1 argument, found {}", arg_refs.len())
+          } else {
+            format!("expected 0 arguments, found {}", arg_refs.len())
+          },
+          IssueAt::Expr(call_id),
+        ));
+      }
+    }
     for (index, arg) in arg_refs.iter().enumerate() {
       if arg.spread {
         let _ = self.infer(arg.expr, None);

@@ -116,3 +116,56 @@ fn test_function_declaring_js_is_accepted() {
   // A pure `#[test]` needs no declaration.
   assert_clean("#[test]\nfn pure() {\n  inspect(1 + 1, '2')\n}\n");
 }
+
+#[test]
+fn unsafe_int_literal_without_int_expectation_is_rejected() {
+  // R1-1: inferred-as-`Int` literals are range-checked everywhere,
+  // even with no `Int` expectation.
+  for source in [
+    "fn f() -> Int {\n  let x = 9007199254740993\n  x\n}\n",
+    "fn f() -> Int = +9007199254740993\n",
+    "fn f() -> Array<Int> = 0..9007199254740993\n",
+    "fn f(x: Int) -> Int = match x {\n  9007199254740993 => 1\n  _ => 0\n}\n",
+  ] {
+    assert_has_code(source, "togi/int-expected");
+  }
+  assert_clean("fn f() -> Int {\n  let x = 9007199254740991\n  x\n}\n");
+}
+
+#[test]
+fn unknown_does_not_leak_through_operators_index_or_iteration() {
+  // R1-4: an undecoded `Unknown` is rejected in every concrete use.
+  for source in [
+    "fn f(u: Unknown) -> Int = -u\n",
+    "fn f(u: Unknown) -> Int = +u\n",
+    "fn f(u: Unknown) -> Bool = !u\n",
+    "fn f(u: Unknown) -> Int {\n  if u { 1 } else { 2 }\n}\n",
+    "fn f(u: Unknown) -> Bool = u < 1\n",
+    "fn f(u: Unknown) -> Int = u[0]\n",
+    "fn f(u: Unknown) -> Int {\n  let mut s = 0\n  for x in u {\n    s += 1\n  }\n  s\n}\n",
+    "fn f(u: Unknown) -> Int {\n  let mut x = 1\n  x += u\n  x\n}\n",
+  ] {
+    assert_has_code(source, "togi/type-mismatch");
+  }
+  // The `Extern` hole is unchanged in the same positions.
+  assert_clean("fn f() -> Int = -JSON.parse('1')\n");
+  assert_clean("fn f() -> Int {\n  if JSON.parse('true') { 1 } else { 2 }\n}\n");
+}
+
+#[test]
+fn ieee_equals_and_rounding_arity_are_checked() {
+  // R1-3 / ADR-0025: pure `ieeeEquals(other: Number) -> Bool` on
+  // `Number` and `Int`; rounding methods take no arguments.
+  assert_clean("fn f(n: Number) -> Bool = n.ieeeEquals(1.5)\n");
+  assert_clean("fn f(n: Int) -> Bool = n.ieeeEquals(2)\n");
+  assert_clean("fn f(n: Number) -> Int = n.floor()\n");
+  assert_has_code("fn f() -> Int = (3.7).floor(1)\n", "togi/type-mismatch");
+  assert_has_code(
+    "fn f(n: Number) -> Bool = n.ieeeEquals()\n",
+    "togi/type-mismatch",
+  );
+  assert_has_code(
+    "fn f(n: Number) -> Bool = n.ieeeEquals(1, 2)\n",
+    "togi/type-mismatch",
+  );
+}

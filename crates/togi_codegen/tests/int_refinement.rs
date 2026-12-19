@@ -172,3 +172,57 @@ export fn big() -> Int {\n\
       .collect::<String>()
   );
 }
+
+#[test]
+fn int_from_as_value_pipe_and_ieee_equals_lower_and_run() {
+  // R1-2 / ADR-0025: `Int::from` as a value and in a pipe lowers to
+  // the safe-integer ternary; `ieeeEquals` lowers to `===`.
+  let source = "\
+export fn viaValue() -> Option<Int> {\n\
+  let f = Int::from\n\
+  f(3.0)\n\
+}\n\
+export fn viaPipe() -> Option<Int> = 3.0 |> Int::from\n\
+export fn eq(a: Number, b: Number) -> Bool = a.ieeeEquals(b)\n\
+export fn eqInt(n: Int) -> Bool = n.ieeeEquals(2)\n\
+export fn spreadFrom(xs: Array<Number>) -> Option<Int> = Int::from(...xs)\n";
+  let code = emit(source);
+  assert!(
+    code.contains("Number.isSafeInteger"),
+    "Int::from value/pipe must lower to a safe-integer check:\n{code}"
+  );
+  assert!(
+    !code.contains("ieeeEquals"),
+    "ieeeEquals must lower away:\n{code}"
+  );
+  assert!(
+    !code.contains("null("),
+    "Int::from must not fall through to a null call:\n{code}"
+  );
+  if !has_node() {
+    eprintln!("skipping node int-from value test: no node on PATH");
+    return;
+  }
+  let stdout = run_node(
+    "int-from-value",
+    &code,
+    "import * as m from './m.js';\n\
+     console.log(m.viaValue(), m.viaPipe());\n\
+     console.log(m.eq(NaN, NaN), m.eq(1, 1), m.eqInt(2), m.eqInt(3));\n",
+  );
+  assert_eq!(stdout, "3 3\nfalse true true false\n", "{stdout}\n{code}");
+}
+
+#[test]
+fn rounding_method_with_extra_argument_fails_typecheck() {
+  let source = "export fn f() -> Int = (3.7).floor(1)\n";
+  let (db, package, file) = module(source);
+  let rendered: String = togi_types::module_diagnostics(&db, package, file)
+    .iter()
+    .map(|d| d.render("m.tg", source))
+    .collect();
+  assert!(
+    rendered.contains("togi/type-mismatch") && rendered.contains("expected 0 arguments"),
+    "expected an arity diagnostic, got:\n{rendered}"
+  );
+}
