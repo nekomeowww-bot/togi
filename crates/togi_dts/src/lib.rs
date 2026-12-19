@@ -14,7 +14,9 @@
 //! `Option<T>` is flat `T | undefined` and `Result<T, E>` the
 //! `{ ok: true, value } | { ok: false, error }` union (ADR-0015).
 //! `TSDoc` comments pass through unchanged (ADR-0010). No module with
-//! diagnostics emits anything.
+//! diagnostics emits anything. Per ADR-0028 the file starts with
+//! `/** @togi-interface 1 */` and each exported declaration's `TSDoc`
+//! block ends with an `@togi` tag holding its exact togi signature.
 
 pub mod extern_check;
 pub mod shadow;
@@ -409,7 +411,8 @@ impl Ctx<'_> {
   /// exported declaration in source order.
   fn render(&mut self) -> String {
     let docs = doc_comments(self.db, self.file);
-    let mut blocks: Vec<String> = Vec::new();
+    // ADR-0028: the interface-format version header comes first.
+    let mut blocks: Vec<String> = vec!["/** @togi-interface 1 */".to_owned()];
     let imports = self.import_lines();
     if !imports.is_empty() {
       blocks.push(imports.join("\n"));
@@ -419,9 +422,9 @@ impl Ctx<'_> {
       let doc = docs.get(index).cloned().unwrap_or_default();
       blocks.extend(self.render_item(item, &doc));
     }
-    if blocks.is_empty() {
+    if blocks.len() == 1 {
       // No exported declarations: still a module, not a global script.
-      "export {};\n".to_owned()
+      format!("{}\nexport {{}};\n", blocks[0])
     } else {
       format!("{}\n", blocks.join("\n\n"))
     }
@@ -466,12 +469,197 @@ impl Ctx<'_> {
       },
       _ => Vec::new(),
     };
+    // ADR-0028: end the first block's TSDoc with its `@togi` tag.
+    let doc = match self.togi_tag(item) {
+      Some(tag) if !blocks.is_empty() => togi_doc_block(doc, &tag),
+      _ => doc.to_owned(),
+    };
     if !doc.is_empty()
       && let Some(first) = blocks.first_mut()
     {
       *first = format!("{doc}\n{first}");
     }
     blocks
+  }
+
+  /// The ADR-0028 `@togi` signature tag for an exported declaration
+  /// item, in togi syntax (types render via their `Display`).
+  #[allow(clippy::too_many_lines, reason = "one arm per declaration kind")]
+  fn togi_tag(&self, item: &Item) -> Option<String> {
+    match item {
+      Item::Function(item) => {
+        if item.is_test
+          || !(item.is_exported_value(self.tree)
+            || self.is_listed(&item.js_name())
+            || self.is_listed(&item.name))
+        {
+          return None;
+        }
+        let signature = togi_types::item_signature(self.db, self.package, self.file, item.id);
+        let inferred = togi_types::infer_body(self.db, self.package, self.file, item.id);
+        let mut generics: Vec<String> = Vec::new();
+        for name in signature
+          .type_generic_params
+          .iter()
+          .chain(&signature.generic_params)
+        {
+          if !generics.contains(name) {
+            generics.push(name.clone());
+          }
+        }
+        let params: Vec<String> = signature
+          .params
+          .iter()
+          .enumerate()
+          .map(|(index, param)| {
+            let ty = param
+              .ty
+              .clone()
+              .or_else(|| inferred.param_types.get(index).cloned())
+              .unwrap_or_else(Type::unknown);
+            format!("{}: {ty}", param_name(&param.name, index))
+          })
+          .collect();
+        let ret = signature
+          .return_type
+          .or_else(|| togi_types::fn_return_type(self.db, self.package, self.file, item.id))
+          .or_else(|| inferred.return_type.clone())
+          .unwrap_or_else(Type::unknown);
+        let row = togi_types::fn_effect_row(self.db, self.package, self.file, item.id);
+        let with = if row.is_empty() {
+          String::new()
+        } else {
+          format!(" with {}", row.display())
+        };
+        let generics = generics_str(&generics);
+        Some(format!(
+          "fn {}{generics}({}) -> {ret}{with}",
+          item.name,
+          params.join(", ")
+        ))
+      },
+      Item::Struct(item) if self.type_exported(item.exported, &item.name) => {
+        let fields = togi_types::struct_fields(self.db, self.package, self.file, item.id);
+        let body = if fields.fields.len() == 1 && fields.fields[0].name.is_none() {
+          // Newtype: `UserId(String)`, no space before the parens.
+          let generics = generics_str(&item.generic_params);
+          return Some(format!(
+            "{}struct {}{generics}({})",
+            derives_prefix(item.derives),
+            item.name,
+            fields.fields[0].ty
+          ));
+        } else if fields.fields.is_empty() {
+          "{}".to_owned()
+        } else {
+          let members: Vec<String> = fields
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+              let name = field
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("field{index}"));
+              format!("{name}: {}", field.ty)
+            })
+            .collect();
+          format!("{{ {} }}", members.join(", "))
+        };
+        let generics = generics_str(&item.generic_params);
+        Some(format!(
+          "{}struct {}{generics} {body}",
+          derives_prefix(item.derives),
+          item.name
+        ))
+      },
+      Item::Enum(item) if self.type_exported(item.exported, &item.name) => {
+        let variants = togi_types::enum_variants(self.db, self.package, self.file, item.id);
+        let members: Vec<String> = variants
+          .variants
+          .iter()
+          .map(|variant| {
+            if variant.fields.is_empty() {
+              variant.name.clone()
+            } else if variant.fields.iter().all(|field| field.name.is_none()) {
+              let tys: Vec<String> = variant
+                .fields
+                .iter()
+                .map(|field| field.ty.to_string())
+                .collect();
+              format!("{}({})", variant.name, tys.join(", "))
+            } else {
+              let parts: Vec<String> = variant
+                .fields
+                .iter()
+                .map(|field| {
+                  field.name.as_ref().map_or_else(
+                    || field.ty.to_string(),
+                    |name| format!("{name}: {}", field.ty),
+                  )
+                })
+                .collect();
+              format!("{} {{ {} }}", variant.name, parts.join(", "))
+            }
+          })
+          .collect();
+        let tag_attr = if variants.tag.is_empty() || variants.tag == "type" {
+          String::new()
+        } else {
+          format!("#[tag('{}')] ", variants.tag.replace('\'', "\\'"))
+        };
+        let generics = generics_str(&item.generic_params);
+        Some(format!(
+          "{}{tag_attr}enum {}{generics} {{ {} }}",
+          derives_prefix(item.derives),
+          item.name,
+          members.join(", ")
+        ))
+      },
+      Item::TypeAlias(item) if self.type_exported(item.exported, &item.name) => {
+        let target = togi_types::type_alias_target(self.db, self.package, self.file, item.id);
+        let ty = target.ty.unwrap_or_else(Type::unknown);
+        let generics = generics_str(&item.generic_params);
+        Some(format!("type {}{generics} = {ty}", item.name))
+      },
+      Item::Effect(item) if self.type_exported(item.exported, &item.name) => {
+        let decl = togi_types::effect_decl(self.db, self.package, self.file, item.id);
+        let ops: Vec<String> = decl
+          .operations
+          .iter()
+          .enumerate()
+          .map(|(op_index, operation)| {
+            let hir_op = item.operations.get(op_index);
+            let params: Vec<String> = operation
+              .params
+              .iter()
+              .enumerate()
+              .map(|(index, ty)| {
+                let name = hir_op.and_then(|op| op.params.get(index)).map_or_else(
+                  || format!("arg{index}"),
+                  |param| param_name(&param.name, index),
+                );
+                format!("{name}: {ty}")
+              })
+              .collect();
+            format!(
+              "fn {}({}) -> {}",
+              operation.name,
+              params.join(", "),
+              operation.ret
+            )
+          })
+          .collect();
+        let generics = generics_str(&item.generic_params);
+        let body = if ops.is_empty() {
+          "{}".to_owned()
+        } else {
+          format!("{{ {} }}", ops.join(", "))
+        };
+        Some(format!("effect {}{generics} {body}", item.name))
+      },
+      _ => None,
+    }
   }
 
   /// Declarations for a type's derived functions (ADR-0009):
@@ -1302,6 +1490,71 @@ fn json_quote(text: &str) -> String {
   out
 }
 
+/// `#[derive(Eq, Inspect)] ` for the derived traits, empty when none.
+fn derives_prefix(derives: togi_hir::DeriveFlags) -> String {
+  let mut traits: Vec<&str> = Vec::new();
+  if derives.eq {
+    traits.push("Eq");
+  }
+  if derives.inspect {
+    traits.push("Inspect");
+  }
+  if derives.decode {
+    traits.push("Decode");
+  }
+  if derives.encode {
+    traits.push("Encode");
+  }
+  if traits.is_empty() {
+    String::new()
+  } else {
+    format!("#[derive({})] ", traits.join(", "))
+  }
+}
+
+/// The `TSDoc` block for a declaration (ADR-0028): the existing doc
+/// text (when any) followed by an `@togi <tag>` line, in one valid
+/// `/** … */` block. A single existing block is re-emitted in
+/// canonical multiline form; anything else keeps its text and gains
+/// a second tag block.
+fn togi_doc_block(doc: &str, tag: &str) -> String {
+  let tag = format!(
+    "@togi {}",
+    tag.replace("*/", "* /").replace('\n', " ").trim()
+  );
+  if doc.is_empty() {
+    return format!("/** {tag} */");
+  }
+  let trimmed = doc.trim();
+  let single =
+    trimmed.starts_with("/**") && trimmed.ends_with("*/") && trimmed.matches("/**").count() == 1;
+  if !single {
+    return format!("{doc}\n/** {tag} */");
+  }
+  let inner = trimmed[3 .. trimmed.len() - 2].trim();
+  if inner.is_empty() {
+    return format!("/** {tag} */");
+  }
+  let mut out = String::from("/**");
+  for line in inner.lines() {
+    let text = line.trim_start();
+    let text = text
+      .strip_prefix('*')
+      .map_or(text, |rest| rest.strip_prefix(' ').unwrap_or(rest));
+    let text = text.trim_end();
+    if text.is_empty() {
+      out.push_str("\n *");
+    } else {
+      out.push_str("\n * ");
+      out.push_str(text);
+    }
+  }
+  out.push_str("\n * ");
+  out.push_str(&tag);
+  out.push_str("\n */");
+  out
+}
+
 /// `<T, U>` for generic parameter names, empty when there are none.
 fn generics_str(names: &[String]) -> String {
   if names.is_empty() {
@@ -1545,9 +1798,12 @@ mod tests {
     )
     .unwrap();
     assert!(
-      dts.contains("/** A point. */\nexport interface Point<T>"),
+      dts.contains(
+        "/**\n * A point.\n * @togi struct Point<T> { x: T, y: T }\n */\nexport interface Point<T>"
+      ),
       "{dts}"
     );
+    assert!(dts.contains("@togi fn swap"), "{dts}");
     assert!(
       dts.contains("export function Point$swap<T>(self: Point<T>): Point<T>;"),
       "{dts}"
@@ -1646,6 +1902,72 @@ mod tests {
     assert!(dts.contains("export const version: string;"), "{dts}");
     assert!(dts.contains("declare const _default: number;"), "{dts}");
     assert!(dts.contains("export default _default;"), "{dts}");
+  }
+
+  #[test]
+  fn emits_togi_interface_tags() {
+    let dts = emit(
+      "export struct Point<T> { x: T, y: T }\n\
+       export struct UserId(String)\n\
+       export enum Shape { Circle(Number), Rect { width: Number }, Empty }\n\
+       export effect Log { fn log(message: String) -> () }\n\
+       export type Align = 'left' | 'center'\n\
+       export fn greet(name: String) -> String with Log {\n\
+         log('hi {name}')\n\
+         'hi {name}'\n\
+       }\n",
+      &[],
+    )
+    .unwrap();
+    assert!(
+      dts.starts_with("/** @togi-interface 1 */\n"),
+      "interface header must come first: {dts}"
+    );
+    assert!(
+      dts.contains("/** @togi struct Point<T> { x: T, y: T } */"),
+      "{dts}"
+    );
+    assert!(dts.contains("/** @togi struct UserId(String) */"), "{dts}");
+    assert!(
+      dts.contains("/** @togi enum Shape { Circle(Number), Rect { width: Number }, Empty } */"),
+      "{dts}"
+    );
+    assert!(
+      dts.contains("/** @togi effect Log { fn log(message: String) -> () } */"),
+      "{dts}"
+    );
+    assert!(
+      dts.contains("/** @togi type Align = 'left' | 'center' */"),
+      "{dts}"
+    );
+    assert!(
+      dts.contains("/** @togi fn greet(name: String) -> String with Log */\nexport function greet"),
+      "{dts}"
+    );
+  }
+
+  #[test]
+  fn togi_tags_keep_dts_valid_typescript() {
+    // The tagged `.d.ts` must still check cleanly as strict TS.
+    let dts = emit(
+      "/** A point. */\n\
+       export struct Point<T> { x: T, y: T }\n\
+       export fn origin() -> Point<Number> = Point { x: 0, y: 0 }\n",
+      &[],
+    )
+    .unwrap();
+    let result = crate::shadow::check_shadow_ts(&crate::shadow::ShadowCheckRequest {
+      project_root: &std::env::temp_dir(),
+      virtual_file_name: "__togi_shadow__.d.ts",
+      source: &dts,
+      probes: &[],
+      sibling_files: &[],
+    });
+    assert!(
+      result.diagnostics.is_empty(),
+      "tagged .d.ts must be valid TypeScript: {:?}\n{dts}",
+      result.diagnostics
+    );
   }
 
   #[test]

@@ -10,6 +10,7 @@ exit code: 0
 
 --- files written ---
 ## main.d.ts
+/** @togi-interface 1 */
 export {};
 
 ## main.js
@@ -21,6 +22,9 @@ console.log(add(20, 22));
 <source map>
 
 ## math.d.ts
+/** @togi-interface 1 */
+
+/** @togi fn add(a: Int, b: Int) -> Int */
 export function add(a: number, b: number): number;
 
 ## math.js

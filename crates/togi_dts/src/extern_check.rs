@@ -33,6 +33,7 @@ use togi_hir::{
   ItemId,
   JsxTag,
   ModuleItemTree,
+  Param,
   RecordField,
   ResolvedExpr,
   Statement,
@@ -555,6 +556,26 @@ impl<'a> ModuleChecker<'a> {
     }
   }
 
+  /// Whether `id` is a closure under transparent wrappers
+  /// (`.await`/`.try`/`?`/`...`/`unsafe`), i.e. a callback argument.
+  fn is_wrapped_closure(&self, index: usize, mut id: ExprId) -> bool {
+    let ctx = &self.contexts[index];
+    for _ in 0 .. 8 {
+      match ctx.body.exprs.get(id.index()) {
+        Some(Expr::Closure { .. }) => return true,
+        Some(
+          Expr::Await(inner)
+          | Expr::Try(inner)
+          | Expr::Propagate(inner)
+          | Expr::Spread(inner)
+          | Expr::Unsafe(inner),
+        ) => id = *inner,
+        _ => return false,
+      }
+    }
+    false
+  }
+
   /// Whether `id` is an extern interaction root: a call/`new` on an
   /// `Extern` callee, or a member/index on an `Extern` object (the
   /// outermost such expression; pipes into an extern call count).
@@ -616,13 +637,19 @@ impl<'a> ModuleChecker<'a> {
         self.param_boundaries(index, callee, &args, found);
         self.walk_expr(index, callee, spine_covered, found, depth + 1);
         for arg in &args {
-          self.walk_expr(index, call_arg_value(arg), false, found, depth + 1);
+          // A closure argument of an already-emitted extern call is
+          // emitted as a real arrow inside that call (ADR-0019), so
+          // its body must not be re-emitted as a detached interaction
+          // (where its parameters would degrade to `any`).
+          let arg_covered = spine_covered && self.is_wrapped_closure(index, call_arg_value(arg));
+          self.walk_expr(index, call_arg_value(arg), arg_covered, found, depth + 1);
         }
       },
       Expr::New { callee, args } => {
         self.walk_expr(index, callee, spine_covered, found, depth + 1);
         for arg in &args {
-          self.walk_expr(index, *arg, false, found, depth + 1);
+          let arg_covered = spine_covered && self.is_wrapped_closure(index, *arg);
+          self.walk_expr(index, *arg, arg_covered, found, depth + 1);
         }
       },
       Expr::Member { object, .. } => self.walk_expr(index, object, spine_covered, found, depth + 1),
@@ -682,7 +709,9 @@ impl<'a> ModuleChecker<'a> {
       },
       Expr::Closure { body, .. } => {
         self.closure_depth += 1;
-        self.walk_expr(index, body, false, found, depth + 1);
+        // Propagate `covered`: a closure already emitted inside an
+        // enclosing extern call keeps its body covered.
+        self.walk_expr(index, body, covered, found, depth + 1);
         self.closure_depth -= 1;
       },
       Expr::Handle { expr, clauses } => {
@@ -1324,6 +1353,7 @@ impl<'a> ModuleChecker<'a> {
       decls: Vec::new(),
       decl_names: HashSet::new(),
       depth: 0,
+      scopes: Vec::new(),
     };
     let ok = match &interaction.kind {
       InteractionKind::Expr(id) => builder.emit_expr(*id),
@@ -1386,6 +1416,10 @@ struct Builder<'m> {
   decls: Vec<Decl>,
   decl_names: HashSet<String>,
   depth: usize,
+  /// Names bound by enclosing shadow arrow parameters / block
+  /// locals: uses refer to those bindings, never to a hoisted
+  /// `const … = undefined as any` declaration.
+  scopes: Vec<HashSet<String>>,
 }
 
 type Checkpoint = (usize, usize, usize);
@@ -1408,8 +1442,13 @@ impl Builder<'_> {
     self.spans.push((start, end, range));
   }
 
+  /// Whether `name` is bound by an enclosing shadow arrow/block.
+  fn in_scope(&self, name: &str) -> bool {
+    self.scopes.iter().any(|scope| scope.contains(name))
+  }
+
   fn declare(&mut self, name: &str, ty: &Type, use_id: ExprId) {
-    if self.decl_names.contains(name) || !is_ident(name) {
+    if self.decl_names.contains(name) || !is_ident(name) || self.in_scope(name) {
       return;
     }
     self.decl_names.insert(name.to_owned());
@@ -1477,6 +1516,7 @@ impl Builder<'_> {
       decls: Vec::new(),
       decl_names: self.decl_names.clone(),
       depth: self.depth,
+      scopes: self.scopes.clone(),
     };
     if !sub.emit_expr(init) {
       return false;
@@ -1698,6 +1738,7 @@ impl Builder<'_> {
         self.emit_expr(*inner)
       },
       Expr::Pipe { left, right } => self.emit_pipe(*left, *right),
+      Expr::Closure { params, body, .. } => self.emit_closure(params, *body),
       _ => false,
     };
     if ok {
@@ -1716,7 +1757,8 @@ impl Builder<'_> {
     if !is_ident(name) {
       return false;
     }
-    if self.checker.imported_locals.contains(name) {
+    if self.in_scope(name) || self.checker.imported_locals.contains(name) {
+      // An arrow parameter shadows any import/global of its name.
       self.text.push_str(name);
       return true;
     }
@@ -1952,6 +1994,125 @@ impl Builder<'_> {
     }
   }
 
+  /// Emits a closure as a real TypeScript arrow function with
+  /// unannotated parameters, so `tsrs` infers parameter types from
+  /// the enclosing extern signature (`Promise<number>.then`
+  /// contextually types `x` as `number`). Pattern parameters and
+  /// other shapes the shadow cannot spell fall back (`false`) to
+  /// the caller's `(undefined as any)` placeholder.
+  fn emit_closure(&mut self, params: &[Param], body: ExprId) -> bool {
+    let cp = self.checkpoint();
+    let mut names: Vec<&str> = Vec::new();
+    for param in params {
+      if param.pattern.is_some()
+        || !is_ident(&param.name)
+        || param.name.starts_with('$')
+        || names.contains(&param.name.as_str())
+      {
+        return false;
+      }
+      names.push(&param.name);
+    }
+    let is_async = expr_contains_await(self.ctx, body, 0);
+    let scope: HashSet<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    self.scopes.push(scope);
+    if is_async {
+      self.text.push_str("async ");
+    }
+    self.text.push('(');
+    self.text.push_str(&names.join(", "));
+    self.text.push_str(") => ");
+    let ok = match self.ctx.body.exprs.get(body.index()).cloned() {
+      Some(Expr::Block { statements, tail }) => self.emit_arrow_block(&statements, tail),
+      Some(_) => {
+        self.text.push('(');
+        self.emit_arg(body);
+        self.text.push(')');
+        true
+      },
+      None => false,
+    };
+    self.scopes.pop();
+    if !ok {
+      self.rollback(cp);
+    }
+    ok
+  }
+
+  /// Emits a closure block body as `{ …; return <tail>; }`.
+  /// Statements outside the shadow subset fail the whole closure.
+  fn emit_arrow_block(&mut self, statements: &[Statement], tail: Option<ExprId>) -> bool {
+    self.scopes.push(HashSet::new());
+    self.text.push_str("{ ");
+    let mut ok = true;
+    for statement in statements {
+      if !ok {
+        break;
+      }
+      match statement {
+        Statement::Let { pattern, init, .. } => {
+          let name = match self.ctx.body.patterns.get(pattern.index()) {
+            Some(
+              togi_hir::Pattern::Bind { name, .. } | togi_hir::Pattern::Identifier { name, .. },
+            ) if is_ident(name) && !name.starts_with('$') => name.clone(),
+            _ => {
+              ok = false;
+              break;
+            },
+          };
+          self.text.push_str("const ");
+          self.text.push_str(&name);
+          self.text.push_str(" = ");
+          self.emit_arg(*init);
+          self.text.push_str("; ");
+          if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name);
+          }
+        },
+        Statement::Assign { target, value, .. } => {
+          let cp = self.checkpoint();
+          if self.emit_expr(*target) {
+            self.text.push_str(" = ");
+            self.emit_arg(*value);
+            self.text.push_str("; ");
+          } else {
+            self.rollback(cp);
+            ok = false;
+          }
+        },
+        Statement::Expr(expr) => {
+          self.emit_arg(*expr);
+          self.text.push_str("; ");
+        },
+        Statement::Return(Some(expr)) => {
+          self.text.push_str("return ");
+          self.emit_arg(*expr);
+          self.text.push_str("; ");
+        },
+        Statement::Return(None) => self.text.push_str("return; "),
+        Statement::LocalFn { name, definition } if is_ident(name) => {
+          if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name.clone());
+          }
+          self.text.push_str("const ");
+          self.text.push_str(name);
+          self.text.push_str(" = ");
+          self.emit_arg(*definition);
+          self.text.push_str("; ");
+        },
+        _ => ok = false,
+      }
+    }
+    if ok && let Some(tail) = tail {
+      self.text.push_str("return ");
+      self.emit_arg(tail);
+      self.text.push_str("; ");
+    }
+    self.text.push('}');
+    self.scopes.pop();
+    ok
+  }
+
   fn emit_pipe(&mut self, left: ExprId, right: ExprId) -> bool {
     let cp = self.checkpoint();
     self.text.push('(');
@@ -1986,6 +2147,131 @@ impl Builder<'_> {
       self.rollback(cp);
     }
     ok
+  }
+}
+
+/// Whether `id` contains an `.await` without crossing a nested
+/// closure boundary (such a closure is emitted `async`).
+fn expr_contains_await(ctx: &BodyCtx, id: ExprId, depth: usize) -> bool {
+  if depth > 256 {
+    return false;
+  }
+  let Some(expr) = ctx.body.exprs.get(id.index()) else {
+    return false;
+  };
+  match expr {
+    Expr::Await(_) => true,
+    // Nested closures are a boundary: their awaits are their own.
+    Expr::Call { callee, args, .. } =>
+      expr_contains_await(ctx, *callee, depth + 1)
+        || args
+          .iter()
+          .any(|arg| expr_contains_await(ctx, call_arg_value(arg), depth + 1)),
+    Expr::New { callee, args } =>
+      expr_contains_await(ctx, *callee, depth + 1)
+        || args
+          .iter()
+          .any(|arg| expr_contains_await(ctx, *arg, depth + 1)),
+    Expr::Member { object, .. } => expr_contains_await(ctx, *object, depth + 1),
+    Expr::Index { object, index } =>
+      expr_contains_await(ctx, *object, depth + 1) || expr_contains_await(ctx, *index, depth + 1),
+    Expr::Try(inner)
+    | Expr::Propagate(inner)
+    | Expr::Spread(inner)
+    | Expr::Unsafe(inner)
+    | Expr::Return(Some(inner)) => expr_contains_await(ctx, *inner, depth + 1),
+    Expr::Binary { left, right, .. } | Expr::Pipe { left, right } =>
+      expr_contains_await(ctx, *left, depth + 1) || expr_contains_await(ctx, *right, depth + 1),
+    Expr::Unary { arg, .. } => expr_contains_await(ctx, *arg, depth + 1),
+    Expr::Array(elems) | Expr::Tuple(elems) => elems
+      .iter()
+      .any(|elem| expr_contains_await(ctx, *elem, depth + 1)),
+    Expr::Record { fields } => fields
+      .iter()
+      .any(|field| expr_contains_await(ctx, field.value(), depth + 1)),
+    Expr::Template { exprs, .. } => exprs
+      .iter()
+      .any(|expr| expr_contains_await(ctx, *expr, depth + 1)),
+    Expr::If {
+      condition,
+      then_branch,
+      else_branch,
+    } =>
+      condition_contains_await(ctx, condition, depth + 1)
+        || expr_contains_await(ctx, *then_branch, depth + 1)
+        || else_branch.is_some_and(|branch| expr_contains_await(ctx, branch, depth + 1)),
+    Expr::Range { start, end, .. } =>
+      expr_contains_await(ctx, *start, depth + 1) || expr_contains_await(ctx, *end, depth + 1),
+    Expr::Match { subject, arms } =>
+      expr_contains_await(ctx, *subject, depth + 1)
+        || arms.iter().any(|arm| {
+          arm
+            .guard
+            .is_some_and(|guard| expr_contains_await(ctx, guard, depth + 1))
+            || expr_contains_await(ctx, arm.body, depth + 1)
+        }),
+    Expr::Handle { expr, clauses } =>
+      expr_contains_await(ctx, *expr, depth + 1)
+        || clauses.iter().any(|clause| {
+          let body = match clause {
+            togi_hir::HandlerClause::Operation { body, .. }
+            | togi_hir::HandlerClause::Return { body, .. } => body,
+          };
+          expr_contains_await(ctx, *body, depth + 1)
+        }),
+    Expr::Jsx {
+      tag,
+      attributes,
+      children,
+    } =>
+      matches!(tag, JsxTag::Component(tag_expr) if expr_contains_await(ctx, *tag_expr, depth + 1))
+        || attributes
+          .iter()
+          .any(|attribute| expr_contains_await(ctx, attribute.value(), depth + 1))
+        || children
+          .iter()
+          .any(|child| expr_contains_await(ctx, *child, depth + 1)),
+    Expr::Block { statements, tail } =>
+      statements
+        .iter()
+        .any(|statement| statement_contains_await(ctx, statement, depth + 1))
+        || tail.is_some_and(|tail| expr_contains_await(ctx, tail, depth + 1)),
+    _ => false,
+  }
+}
+
+fn condition_contains_await(
+  ctx: &BodyCtx,
+  condition: &togi_hir::IfCondition,
+  depth: usize,
+) -> bool {
+  match condition {
+    togi_hir::IfCondition::Expr(expr) => expr_contains_await(ctx, *expr, depth),
+    togi_hir::IfCondition::Let { value, .. } => expr_contains_await(ctx, *value, depth),
+  }
+}
+
+fn statement_contains_await(ctx: &BodyCtx, statement: &Statement, depth: usize) -> bool {
+  match statement {
+    Statement::Let {
+      init, else_block, ..
+    } =>
+      expr_contains_await(ctx, *init, depth)
+        || else_block.is_some_and(|expr| expr_contains_await(ctx, expr, depth)),
+    Statement::Assign { target, value, .. } =>
+      expr_contains_await(ctx, *target, depth) || expr_contains_await(ctx, *value, depth),
+    Statement::Expr(expr) | Statement::Return(Some(expr)) => expr_contains_await(ctx, *expr, depth),
+    Statement::For { iterable, body, .. } => {
+      let iterable_awaits = match iterable {
+        togi_hir::ForIterable::Expr(expr) => expr_contains_await(ctx, *expr, depth),
+        togi_hir::ForIterable::Range { start, end, .. } =>
+          expr_contains_await(ctx, *start, depth) || expr_contains_await(ctx, *end, depth),
+      };
+      iterable_awaits || expr_contains_await(ctx, *body, depth)
+    },
+    Statement::While { condition, body } =>
+      condition_contains_await(ctx, condition, depth) || expr_contains_await(ctx, *body, depth),
+    _ => false,
   }
 }
 
@@ -2406,4 +2692,69 @@ fn mapped_range(
     }
   }
   best.map(|span| span.2)
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::atomic::{AtomicU32, Ordering};
+
+  use togi_db::{Database, Package, SourceFile};
+  use togi_syntax::FileKind;
+
+  use super::{EXTERN_TYPE_ERROR_CODE, check_module_externs};
+
+  /// Runs the extern shadow check over a one-file module in a fresh
+  /// temporary project root (bundled TS libs only).
+  fn check(source: &str) -> Vec<togi_db::Diagnostic> {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+      "togi-dts-extern-test-{}-{unique}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create temp project root");
+    let db = Database::default();
+    let file = SourceFile::new(&db, "main.tg".to_owned(), source.to_owned(), FileKind::Tg);
+    let package = Package::new(&db, String::new(), vec![file]);
+    let diagnostics = check_module_externs(&db, package, file, &root);
+    let _ = std::fs::remove_dir_all(&root);
+    diagnostics
+  }
+
+  #[test]
+  fn promise_then_callback_param_is_contextually_typed() {
+    // `x` is inferred `number` from `Promise<number>.then`, so
+    // `x.toUpperCase()` is a TS2339 extern-type-error, mapped once.
+    let diagnostics = check("Promise.resolve(1).then(x => x.toUpperCase())\n");
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let diagnostic = &diagnostics[0];
+    assert_eq!(diagnostic.code(), EXTERN_TYPE_ERROR_CODE);
+    assert!(
+      diagnostic.message().contains("TS2339"),
+      "expected TS2339, got {}",
+      diagnostic.message()
+    );
+    assert!(
+      diagnostic.message().contains("toUpperCase"),
+      "expected the member name in the message, got {}",
+      diagnostic.message()
+    );
+
+    // The same body over `Promise<string>` checks cleanly.
+    let diagnostics = check("Promise.resolve('hi').then(x => x.toUpperCase())\n");
+    assert!(
+      diagnostics.is_empty(),
+      "string callback must pass, got {diagnostics:?}"
+    );
+  }
+
+  #[test]
+  fn set_timeout_callback_body_is_checked() {
+    let diagnostics = check("setTimeout(() => console.log(1), 100)\n");
+    assert!(
+      diagnostics.is_empty(),
+      "setTimeout callback must pass, got {diagnostics:?}"
+    );
+  }
 }
