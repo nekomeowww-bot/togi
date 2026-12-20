@@ -54,19 +54,38 @@ pub(super) fn exported_type_names(dts: &str) -> Vec<String> {
   names
 }
 
-/// Whether package `spec` (bare or `node:`) has installed types
-/// under the `node_modules` of `effective_root` (the nearest
-/// ancestor directory containing one).
-pub(super) fn package_has_types(effective_root: &Path, spec: &str) -> bool {
-  let Some(rest) = spec.strip_prefix("node:") else {
-    return bare_package_has_types(effective_root, spec);
-  };
-  let _ = rest;
-  has_types_node(effective_root)
+/// Whether `spec` (bare or `node:`) resolves to declaration files
+/// from `containing_file`, decided by `oxc_resolver`'s DTS resolution
+/// (TypeScript bundler-mode semantics: `types` conditions, the
+/// `types`/`typings` fields, `@types` fallback with scoped-name
+/// mangling, and `typesVersions`). Node built-ins are typed by
+/// `@types/node` when it is installed on the way up from the file.
+pub(super) fn specifier_has_types(
+  resolver: &oxc_resolver::Resolver,
+  containing_file: &Path,
+  spec: &str,
+) -> bool {
+  let bare = spec.strip_prefix("node:").unwrap_or(spec);
+  let head = bare.split('/').next().unwrap_or(bare);
+  if is_node_builtin(head) && has_types_node(containing_file) {
+    return true;
+  }
+  // `resolve_dts` also succeeds through its JavaScript pass for
+  // type-less packages; only a declaration (or TypeScript source)
+  // counts as installed types.
+  resolver
+    .resolve_dts(containing_file, spec)
+    .is_ok_and(|resolution| {
+      resolution
+        .path()
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext, "ts" | "tsx" | "mts" | "cts"))
+    })
 }
 
-pub(super) fn has_types_node(effective_root: &Path) -> bool {
-  let mut current: Option<&Path> = Some(effective_root);
+fn has_types_node(containing_file: &Path) -> bool {
+  let mut current = containing_file.parent();
   while let Some(dir) = current {
     if dir.join("node_modules/@types/node").is_dir() {
       return true;
@@ -74,62 +93,6 @@ pub(super) fn has_types_node(effective_root: &Path) -> bool {
     current = dir.parent();
   }
   false
-}
-
-pub(super) fn bare_package_has_types(effective_root: &Path, spec: &str) -> bool {
-  let (package, types_name) = if let Some(stripped) = spec.strip_prefix('@') {
-    let mut parts = stripped.splitn(2, '/');
-    let scope = parts.next().unwrap_or("");
-    let name = parts.next().unwrap_or("");
-    if name.is_empty() {
-      return false;
-    }
-    (format!("@{scope}/{name}"), format!("{scope}__{name}"))
-  } else {
-    let head = spec.split('/').next().unwrap_or(spec);
-    (head.to_owned(), head.to_owned())
-  };
-  let nm = effective_root.join("node_modules");
-  if nm.join("@types").join(&types_name).is_dir() {
-    return true;
-  }
-  // A bare Node built-in name (`fs`, `path`, …) is typed by
-  // `@types/node` when present.
-  if !spec.contains('/') && is_node_builtin(spec) && has_types_node(effective_root) {
-    return true;
-  }
-  let pkg_dir = nm.join(&package);
-  if !pkg_dir.is_dir() {
-    return false;
-  }
-  if dir_has_dts(&pkg_dir) {
-    return true;
-  }
-  let manifest = pkg_dir.join("package.json");
-  if let Ok(text) = std::fs::read_to_string(&manifest)
-    && text.contains(".d.ts")
-  {
-    return true;
-  }
-  // One level down (`dist/index.d.ts` style entries).
-  if let Ok(entries) = std::fs::read_dir(&pkg_dir) {
-    for entry in entries.flatten() {
-      if entry.path().is_dir() && dir_has_dts(&entry.path()) {
-        return true;
-      }
-    }
-  }
-  false
-}
-
-pub(super) fn dir_has_dts(dir: &Path) -> bool {
-  let Ok(entries) = std::fs::read_dir(dir) else {
-    return false;
-  };
-  entries.flatten().any(|entry| {
-    entry.path().extension().is_some_and(|ext| ext == "ts")
-      && entry.path().to_string_lossy().ends_with(".d.ts")
-  })
 }
 
 pub(super) fn is_node_builtin(name: &str) -> bool {
@@ -176,4 +139,118 @@ pub(super) fn is_node_builtin(name: &str) -> bool {
       | "worker_threads"
       | "zlib"
   )
+}
+
+#[cfg(test)]
+mod tests {
+  use std::path::{Path, PathBuf};
+
+  use super::specifier_has_types;
+
+  fn resolver() -> oxc_resolver::Resolver {
+    oxc_resolver::Resolver::new(oxc_resolver::ResolveOptions {
+      condition_names: vec!["import".to_owned(), "default".to_owned()],
+      ..oxc_resolver::ResolveOptions::default()
+    })
+  }
+
+  fn project(tag: &str) -> PathBuf {
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+      "togi-dts-packages-test-{tag}-{}-{unique}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).expect("create project");
+    std::fs::write(root.join("src/main.tg"), "fn main() = 1\n").expect("write main");
+    root
+  }
+
+  fn write(root: &Path, rel: &str, text: &str) {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("create dirs");
+    std::fs::write(path, text).expect("write fixture");
+  }
+
+  #[test]
+  fn exports_types_condition_resolves() {
+    let root = project("exports");
+    write(
+      &root,
+      "node_modules/pkg/package.json",
+      "{\"exports\":{\".\":{\"types\":\"./index.d.ts\",\"default\":\"./index.js\"}}}",
+    );
+    write(
+      &root,
+      "node_modules/pkg/index.d.ts",
+      "export declare const x: number;\n",
+    );
+    write(&root, "node_modules/pkg/index.js", "export const x = 1;\n");
+    let containing = root.join("src/main.tg");
+    assert!(specifier_has_types(&resolver(), &containing, "pkg"));
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn description_mentioning_dts_is_not_types() {
+    // The old heuristic grepped package.json for ".d.ts"; a description
+    // mentioning it must not count as installed types.
+    let root = project("false-positive");
+    write(
+      &root,
+      "node_modules/pkg/package.json",
+      "{\"description\":\"ships no .d.ts files\",\"main\":\"index.js\"}",
+    );
+    write(&root, "node_modules/pkg/index.js", "export const x = 1;\n");
+    let containing = root.join("src/main.tg");
+    assert!(!specifier_has_types(&resolver(), &containing, "pkg"));
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn scoped_at_types_and_subpath_exports_resolve() {
+    let root = project("scoped");
+    write(
+      &root,
+      "node_modules/@types/scope__pkg/index.d.ts",
+      "export declare const x: number;\n",
+    );
+    write(
+      &root,
+      "node_modules/pkg/package.json",
+      "{\"exports\":{\".\":\"./index.js\",\"./sub\":\"./lib/sub.d.ts\"}}",
+    );
+    write(&root, "node_modules/pkg/index.js", "export const x = 1;\n");
+    write(
+      &root,
+      "node_modules/pkg/lib/sub.d.ts",
+      "export declare const y: number;\n",
+    );
+    let containing = root.join("src/main.tg");
+    assert!(specifier_has_types(&resolver(), &containing, "@scope/pkg"));
+    assert!(specifier_has_types(&resolver(), &containing, "pkg/sub"));
+    assert!(!specifier_has_types(&resolver(), &containing, "pkg/other"));
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn node_builtin_needs_types_node() {
+    let root = project("builtin");
+    let containing = root.join("src/main.tg");
+    assert!(!specifier_has_types(&resolver(), &containing, "node:fs"));
+    write(
+      &root,
+      "node_modules/@types/node/package.json",
+      "{\"name\":\"@types/node\",\"types\":\"index.d.ts\"}",
+    );
+    write(
+      &root,
+      "node_modules/@types/node/index.d.ts",
+      "declare module \"fs\" {}\n",
+    );
+    assert!(specifier_has_types(&resolver(), &containing, "node:fs"));
+    assert!(specifier_has_types(&resolver(), &containing, "fs/promises"));
+    let _ = std::fs::remove_dir_all(&root);
+  }
 }

@@ -36,6 +36,11 @@ impl<'a> ModuleChecker<'a> {
     }
     let absolute = absolutize(project_root);
     let effective_root = nearest_node_modules_root(&absolute);
+    let containing_file = absolute.join(&file_path);
+    let resolver = oxc_resolver::Resolver::new(oxc_resolver::ResolveOptions {
+      condition_names: vec!["import".to_owned(), "default".to_owned()],
+      ..oxc_resolver::ResolveOptions::default()
+    });
     let fn_params = togi_fn_params(db, package, file, &tree, &file_path);
     Self {
       db,
@@ -45,6 +50,8 @@ impl<'a> ModuleChecker<'a> {
       tree,
       project_root: absolute,
       effective_root,
+      containing_file,
+      resolver,
       imported_locals,
       module_value_names: FxHashSet::default(),
       local_type_names: FxHashMap::default(),

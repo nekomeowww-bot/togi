@@ -4,7 +4,7 @@ use togi_hir::{ImportBindingKind, Item};
 
 use super::{
   ModuleChecker,
-  packages::package_has_types,
+  packages::specifier_has_types,
   paths::{is_ident, normalize_path, quote_string},
 };
 
@@ -75,7 +75,7 @@ impl ModuleChecker<'_> {
         .siblings
         .push((format!("__togi_sib_{index}.d.ts"), text));
       Some(format!("./__togi_sib_{index}"))
-    } else if package_has_types(&self.effective_root, spec) {
+    } else if specifier_has_types(&self.resolver, &self.containing_file, spec) {
       Some(spec.to_owned())
     } else {
       None

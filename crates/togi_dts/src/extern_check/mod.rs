@@ -143,6 +143,10 @@ struct ModuleChecker<'a> {
   tree: ModuleItemTree,
   project_root: PathBuf,
   effective_root: PathBuf,
+  /// Absolute path of the source file being checked: the containing
+  /// file for package-specifier resolution.
+  containing_file: PathBuf,
+  resolver: oxc_resolver::Resolver,
   imported_locals: FxHashSet<String>,
   module_value_names: FxHashSet<String>,
   /// Local `struct`/`enum`/`type` name -> shadow TypeScript name.
