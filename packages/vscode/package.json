@@ -107,11 +107,11 @@
     "main": "./dist/extension.mjs"
   },
   "scripts": {
-    "build": "tsdown src/extension.ts --format esm --external vscode",
+    "build": "tsdown src/extension.ts --format esm --external vscode --sourcemap",
     "ext:package": "vsce package --no-dependencies",
     "test": "vitest run",
     "test:e2e": "tsc -p e2e/tsconfig.json && vscode-test",
-    "vscode:prepublish": "tsdown src/extension.ts --format esm --external vscode"
+    "vscode:prepublish": "tsdown src/extension.ts --format esm --external vscode --sourcemap"
   },
   "devDependencies": {
     "@togi-lang/sumu": "workspace:*",

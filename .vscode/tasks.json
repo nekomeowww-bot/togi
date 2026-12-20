@@ -5,7 +5,7 @@
       "label": "togi: build extension",
       "type": "shell",
       "command": "pnpm",
-      "args": ["--filter", "togi", "build"],
+      "args": ["--filter", "./packages/vscode", "build"],
       "group": "build",
       "problemMatcher": []
     }

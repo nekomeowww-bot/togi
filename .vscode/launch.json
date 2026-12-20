@@ -2,6 +2,18 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "type": "extensionHost",
+      "request": "launch",
+      "name": "Debug Togi Extension",
+      "runtimeExecutable": "${execPath}",
+      "args": [
+        "--extensionDevelopmentPath=${workspaceFolder}/packages/vscode",
+        "${workspaceFolder}"
+      ],
+      "outFiles": ["${workspaceFolder}/packages/vscode/dist/**/*.mjs"],
+      "preLaunchTask": "togi: build extension"
+    },
+    {
       "type": "lldb",
       "request": "launch",
       "name": "Debug executable 'togi'",
@@ -17,18 +29,6 @@
       },
       "cwd": "${workspaceFolder}",
       "args": []
-    },
-    {
-      "type": "extensionHost",
-      "request": "launch",
-      "name": "Debug Togi Extension",
-      "runtimeExecutable": "${execPath}",
-      "args": [
-        "--extensionDevelopmentPath=${workspaceFolder}/packages/vscode",
-        "${workspaceFolder}"
-      ],
-      "outFiles": ["${workspaceFolder}/packages/vscode/dist/**/*.js"],
-      "preLaunchTask": "togi: build extension"
     }
   ]
 }
