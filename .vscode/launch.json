@@ -12,23 +12,18 @@
       ],
       "outFiles": ["${workspaceFolder}/packages/vscode/dist/**/*.mjs"],
       "preLaunchTask": "togi: build extension"
-    },
-    {
-      "type": "lldb",
-      "request": "launch",
-      "name": "Debug executable 'togi'",
-      "cargo": {
-        "args": [
-          "build",
-          "--bin=togi"
-        ],
-        "filter": {
-          "name": "togi",
-          "kind": "bin"
-        }
-      },
-      "cwd": "${workspaceFolder}",
-      "args": []
     }
+    // To debug the `togi` binary instead, uncomment:
+    // {
+    //   "type": "lldb",
+    //   "request": "launch",
+    //   "name": "Debug executable 'togi'",
+    //   "cargo": {
+    //     "args": ["build", "--bin=togi"],
+    //     "filter": { "name": "togi", "kind": "bin" }
+    //   },
+    //   "cwd": "${workspaceFolder}",
+    //   "args": []
+    // }
   ]
 }
