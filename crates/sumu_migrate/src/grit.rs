@@ -1,8 +1,12 @@
 //! A focused GritQL rewrite engine over `togi_syntax`'s lossless token stream.
 //!
-//! A `.grit` file holds one or more rewrite clauses,
-//! `` `pattern` => `replacement` ``, optionally followed by `where { ... }`
-//! constraints and `or { ... }` alternation clauses. Patterns and
+//! A `.grit` file holds one or more clauses, optionally followed by
+//! `where { ... }` constraints and `or { ... }` alternation clauses.
+//! A clause either rewrites (`` `pattern` => `replacement` ``) or registers
+//! a diagnostic instead of rewriting: `` `pattern` => `register_diagnostic("message")` ``
+//! (the replacement may also be written bare, without backticks). Diagnostic
+//! messages interpolate `$name` captures from the match (`$$` is a literal
+//! `$`). Patterns and
 //! replacements are tokenized like togi/JS code: `$name` matches one balanced
 //! expression (never crossing a top-level comma or an unmatched closer),
 //! `$...name` matches zero or more comma-separated items, and a repeated
@@ -13,7 +17,14 @@
 
 use std::collections::BTreeMap;
 
-use togi_syntax::{FileKind, TogiSyntaxElement, TogiSyntaxKind, TogiSyntaxNode};
+use togi_syntax::{
+  FileKind,
+  TextRange,
+  TextSize,
+  TogiSyntaxElement,
+  TogiSyntaxKind,
+  TogiSyntaxNode,
+};
 
 use super::{MigrationResult, edit::finish};
 
@@ -27,8 +38,22 @@ pub struct GritClause {
   pub replacement: String,
   /// `where` constraints on captures.
   pub constraints: Vec<GritConstraint>,
+  /// The diagnostic message template when this clause registers a
+  /// diagnostic (`register_diagnostic("...")`) instead of rewriting.
+  /// `$name` placeholders interpolate captures in [`GritRule::diagnose`].
+  pub diagnostic: Option<String>,
   pattern_tokens: Vec<CodeTok>,
   replacement_tokens: Vec<CodeTok>,
+}
+
+/// One diagnostic registered by a `register_diagnostic` clause match:
+/// the interpolated message and the matched token range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GritDiagnostic {
+  /// The message with `$name` captures substituted.
+  pub message: String,
+  /// The source range the pattern matched.
+  pub range: TextRange,
 }
 
 /// A simple `where` constraint: `$name <op> operand`.
@@ -78,6 +103,9 @@ impl GritRule {
     };
     let mut edits = Vec::new();
     for clause in &self.clauses {
+      if clause.diagnostic.is_some() {
+        continue;
+      }
       let mut cursor = 0usize;
       while cursor < tokens.len() {
         let mut captures = BTreeMap::new();
@@ -119,6 +147,51 @@ impl GritRule {
       }
     }
     finish(source, edits)
+  }
+
+  /// Registers diagnostics for every match of the rule's
+  /// `register_diagnostic` clauses, in source order. Rewrite clauses
+  /// are ignored; a source with parse errors yields none. `$name` in a
+  /// message template substitutes the capture's core text.
+  #[must_use]
+  pub fn diagnose(&self, source: &str, kind: FileKind) -> Vec<GritDiagnostic> {
+    let Some(tokens) = significant_tokens(source, kind) else {
+      return Vec::new();
+    };
+    let mut diagnostics = Vec::new();
+    for clause in &self.clauses {
+      let Some(template) = &clause.diagnostic else {
+        continue;
+      };
+      let mut cursor = 0usize;
+      while cursor < tokens.len() {
+        let mut captures = BTreeMap::new();
+        let matched = match_seq(
+          &clause.pattern_tokens,
+          0,
+          &tokens,
+          cursor,
+          source,
+          &mut captures,
+        );
+        if let Some(end) = matched
+          && end > cursor
+          && constraints_ok(&clause.constraints, &captures)
+        {
+          diagnostics.push(GritDiagnostic {
+            message: interpolate(template, &captures),
+            range: TextRange::new(
+              TextSize::from(u32::try_from(tokens[cursor].start).unwrap_or(u32::MAX)),
+              TextSize::from(u32::try_from(tokens[end - 1].end).unwrap_or(u32::MAX)),
+            ),
+          });
+          cursor = end;
+        } else {
+          cursor += 1;
+        }
+      }
+    }
+    diagnostics
   }
 
   /// Rewrites the inside of every capture in place (bottom-up): each
@@ -178,6 +251,9 @@ impl GritRule {
     while cursor < tok_end {
       let mut found = None;
       for clause in &self.clauses {
+        if clause.diagnostic.is_some() {
+          continue;
+        }
         let mut captures = BTreeMap::new();
         if let Some(end) = match_seq(
           &clause.pattern_tokens,
@@ -853,6 +929,84 @@ fn match_meta(
   None
 }
 
+/// The message template when `tokens` are exactly
+/// `register_diagnostic ( "…" )` with a quoted literal argument.
+fn diagnostic_template(tokens: &[CodeTok]) -> Option<String> {
+  fn literal(token: &CodeTok) -> Option<&str> {
+    match &token.kind {
+      CodeTokKind::Literal => Some(&token.text),
+      _ => None,
+    }
+  }
+  let [func, open, message, close] = tokens else {
+    return None;
+  };
+  if literal(func)? != "register_diagnostic" || literal(open)? != "(" || literal(close)? != ")" {
+    return None;
+  }
+  unquote(literal(message)?)
+}
+
+fn unquote(raw: &str) -> Option<String> {
+  let quote = raw.chars().next()?;
+  if quote != '\'' && quote != '"' {
+    return None;
+  }
+  let body = raw.strip_prefix(quote)?.strip_suffix(quote)?;
+  let mut out = String::new();
+  let mut chars = body.chars();
+  while let Some(ch) = chars.next() {
+    if ch != '\\' {
+      out.push(ch);
+      continue;
+    }
+    match chars.next() {
+      Some(next @ ('\'' | '"' | '\\')) => out.push(next),
+      Some('n') => out.push('\n'),
+      Some(other) => {
+        out.push('\\');
+        out.push(other);
+      },
+      None => out.push('\\'),
+    }
+  }
+  Some(out)
+}
+
+/// Substitutes `$name` captures (core text) into a diagnostic message
+/// template; `$$` is a literal `$`, a missing capture renders empty
+/// (mirroring `render`).
+fn interpolate(template: &str, captures: &BTreeMap<String, Capture>) -> String {
+  let chars: Vec<char> = template.chars().collect();
+  let mut out = String::new();
+  let mut i = 0usize;
+  while i < chars.len() {
+    if chars[i] == '$' && chars.get(i + 1) == Some(&'$') {
+      out.push('$');
+      i += 2;
+      continue;
+    }
+    if chars[i] == '$' {
+      let start = i + 1;
+      let mut end = start;
+      while end < chars.len() && (chars[end].is_alphanumeric() || chars[end] == '_') {
+        end += 1;
+      }
+      if end > start {
+        let name: String = chars[start .. end].iter().collect();
+        if let Some(capture) = captures.get(&name) {
+          out.push_str(&capture.core);
+        }
+        i = end;
+        continue;
+      }
+    }
+    out.push(chars[i]);
+    i += 1;
+  }
+  out
+}
+
 fn render(replacement: &[CodeTok], captures: &BTreeMap<String, Capture>) -> String {
   let mut out = String::new();
   for token in replacement {
@@ -1052,14 +1206,26 @@ impl GritParser {
       ));
     }
     self.pos += 2;
-    let replacement = self.parse_backtick("replacement")?;
+    self.skip_trivia();
+    let replacement = if self.peek() == Some('`') {
+      self.parse_backtick("replacement")?
+    } else if self.starts_word("register_diagnostic") {
+      self.parse_register_diagnostic()?
+    } else {
+      return Err(format!(
+        "grit parse error at character {}: expected a backtick-quoted replacement or `register_diagnostic(...)`",
+        self.pos + 1
+      ));
+    };
     let replacement_tokens = tokenize_code(&replacement);
+    let diagnostic = diagnostic_template(&replacement_tokens);
     let mut clauses = vec![GritClause {
       pattern_tokens: tokenize_code(&pattern),
       pattern,
       replacement,
       replacement_tokens,
       constraints: Vec::new(),
+      diagnostic,
     }];
     loop {
       self.skip_trivia();
@@ -1090,6 +1256,28 @@ impl GritParser {
       }
     }
     Ok(clauses)
+  }
+
+  /// Parses a bare `register_diagnostic("message")` replacement (no
+  /// backticks) and returns it in the normalized backticked-body form
+  /// `register_diagnostic("message")` so classification is uniform.
+  fn parse_register_diagnostic(&mut self) -> Result<String, String> {
+    self.pos += "register_diagnostic".len();
+    self.skip_trivia();
+    self.expect_char('(', "after `register_diagnostic`")?;
+    self.skip_trivia();
+    let quote = self
+      .peek()
+      .filter(|ch| *ch == '\'' || *ch == '"')
+      .ok_or_else(|| {
+        "grit parse error: register_diagnostic expects a string literal message".to_owned()
+      })?;
+    let start = self.pos;
+    self.pos = quoted_end(&self.chars, self.pos, quote);
+    let literal: String = self.chars[start .. self.pos].iter().collect();
+    self.skip_trivia();
+    self.expect_char(')', "to close `register_diagnostic(...)`")?;
+    Ok(format!("register_diagnostic({literal})"))
   }
 
   fn parse_where_block(&mut self) -> Result<Vec<GritConstraint>, String> {
@@ -1431,6 +1619,48 @@ or { `legacy($x)` => `modern($x)` }\n";
     let result = apply("`oldFn($a)` => `newFn($a)`", "fn broken( {\n");
     assert!(!result.changed);
     assert_eq!(result.edits, 0);
+  }
+
+  fn diagnose(rule: &str, source: &str) -> Vec<crate::GritDiagnostic> {
+    let parsed = parse_grit_rule(rule).expect("rule parses");
+    parsed.diagnose(source, togi_syntax::FileKind::Tg)
+  }
+
+  #[test]
+  fn bare_register_diagnostic_interpolates_captures() {
+    let source = "fn f() {\n  panic('boom')\n}\n";
+    let found = diagnose(
+      "`panic($msg)` => register_diagnostic(\"no panic: $msg\")",
+      source,
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].message, "no panic: 'boom'");
+    let range = found[0].range;
+    assert_eq!(
+      &source[usize::from(range.start()) .. usize::from(range.end())],
+      "panic('boom')"
+    );
+  }
+
+  #[test]
+  fn backticked_register_diagnostic_honours_where() {
+    let source = "fn f(v) = v.unwrap()\nfn g(w) = w.unwrap()\n";
+    let found = diagnose(
+      "`= $x.unwrap()` => `register_diagnostic(\"avoid unwrap on $x\")` where { $x != `w` }",
+      source,
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].message, "avoid unwrap on v");
+  }
+
+  #[test]
+  fn apply_skips_diagnostic_clauses() {
+    let result = apply(
+      "`old($x)` => `new($x)`\n`$y.unwrap()` => register_diagnostic(\"bad unwrap\")",
+      "fn f(v) = old(v.unwrap())\n",
+    );
+    assert_eq!(result.output, "fn f(v) = new(v.unwrap())\n");
+    assert_eq!(result.edits, 1);
   }
 
   #[test]

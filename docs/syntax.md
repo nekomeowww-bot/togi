@@ -1658,6 +1658,40 @@ Apply the fix and the code parses.
 | `Vec<T>`, `HashMap<K, V>` | `Array<T>`, `Map<K, V>` (JS names; `Map::new()` / `Set::new()` construct them) |
 | `String::from(...)`, `Int::parse(...)` | qualified constructor paths and associated functions on user types build (`Shape::Circle { ... }`, `Point::origin()`); the built-in associated paths `Map::new()` / `Set::new()` build too |
 
+## Project lint rules in GritQL
+
+Projects can add lint rules of their own as `.grit` files (ADR-0034),
+listed in the `togi.lint.rules` field of the nearest `package.json`:
+
+```json
+{
+  "togi": {
+    "lint": {
+      "rules": [
+        "./rules/no-panic.grit",
+        { "file": "./rules/old-api.grit", "code": "custom/deprecated-old", "severity": "warning" }
+      ]
+    }
+  }
+}
+```
+
+A rule file holds clauses like the codemod clauses `sumu migrate` accepts.
+A clause whose replacement is `register_diagnostic("…")` reports instead of
+rewriting; the call may be backticked or bare. `$name` in the message
+interpolates the capture's text, and `where { … }` constraints filter
+matches:
+
+```
+`panic($msg)` => register_diagnostic("no panic: $msg")
+`$x.unwrap()` => `register_diagnostic("avoid unwrap")` where { $x != `ok` }
+```
+
+Plain string entries get the code `custom/<file stem>`; findings default
+to errors and, like built-in error rules, suppression with
+`#[allow(<code>, reason: '…')]` needs a reason. GritQL sees syntax only:
+rules that need types stay built-in `sumu` rules.
+
 ## What the compiler supports today
 
 "Compiles" means the construct builds to JS with no diagnostics.

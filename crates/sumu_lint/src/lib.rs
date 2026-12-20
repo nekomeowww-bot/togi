@@ -30,6 +30,10 @@
 //!   `Some(...)` expression statement (not a block's tail expression).
 //! - `sumu/placeholder-reason`: an `#[allow(...)]` whose `reason:` is a
 //!   placeholder (`TODO`, `FIXME`, `...`, ...) instead of a concrete reason.
+//! - Project `GritQL` rules (ADR-0034): `.grit` files listed in
+//!   `togi.lint.rules` of the nearest `package.json`, whose
+//!   `register_diagnostic` clauses report under their configured code
+//!   (default `custom/<file stem>`, error severity).
 //!
 //! A diagnostic can be suppressed with
 //! `#[allow(<rule>, reason: '...')]` on the enclosing item; a non-empty
@@ -121,8 +125,9 @@ impl std::fmt::Display for Severity {
 /// One lint finding.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LintDiagnostic {
-  /// The rule code, e.g. `sumu/naming`.
-  pub code: &'static str,
+  /// The rule code, e.g. `sumu/naming` or a project grit rule's
+  /// `custom/<stem>` (or its declared `code`).
+  pub code: String,
   /// Whether this is a warning or an error.
   pub severity: Severity,
   /// What is wrong, without location or code.
@@ -137,13 +142,13 @@ impl LintDiagnostic {
   /// Builds a diagnostic.
   #[must_use]
   pub fn new(
-    code: &'static str,
+    code: impl Into<String>,
     severity: Severity,
     message: impl Into<String>,
     range: TextRange,
   ) -> Self {
     Self {
-      code,
+      code: code.into(),
       severity,
       message: message.into(),
       range,
@@ -160,8 +165,8 @@ impl LintDiagnostic {
 
   /// The rule code, e.g. `sumu/naming`.
   #[must_use]
-  pub const fn code(&self) -> &'static str {
-    self.code
+  pub fn code(&self) -> &str {
+    &self.code
   }
 
   /// Whether this is a warning or an error.
@@ -239,6 +244,21 @@ pub struct LintConfig {
   /// Architecture rules; when empty, the nearest `package.json` above the
   /// file (when it is on disk under `package.root`) is consulted.
   pub architecture_rules: Vec<ArchitectureRule>,
+  /// Project `GritQL` rules; when empty, `togi.lint.rules` of the nearest
+  /// `package.json` above the file is consulted the same way.
+  pub grit_rules: Vec<GritRuleConfig>,
+}
+
+/// One project `GritQL` lint rule (ADR-0034): a `.grit` file whose
+/// `register_diagnostic` clauses become diagnostics under `code`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GritRuleConfig {
+  /// The diagnostic code, e.g. `custom/no-panic`.
+  pub code: String,
+  /// The severity findings are reported at (errors by default).
+  pub severity: Severity,
+  /// The parsed rule.
+  pub rule: sumu_migrate::GritRule,
 }
 
 /// Lints one file against every rule.
@@ -263,6 +283,11 @@ pub fn lint_file(
   } else {
     config.architecture_rules.clone()
   };
+  let grit_rules = if config.grit_rules.is_empty() {
+    grit_rules_for_db_file(package.root(db), &file_path)
+  } else {
+    config.grit_rules.clone()
+  };
   let mut state = State {
     allows: collect_allows(&root),
     references: Vec::new(),
@@ -280,10 +305,11 @@ pub fn lint_file(
   check_unused_imports(&mut state);
   check_architecture(&root, &file_path, &rules, &mut state);
   check_anti_slop(&root, &mut state);
+  check_grit_rules(db, file, &grit_rules, &mut state);
   state.diagnostics.sort_by(|a, b| {
-    (u32::from(a.range.start()), a.code, &a.message).cmp(&(
+    (u32::from(a.range.start()), &a.code, &a.message).cmp(&(
       u32::from(b.range.start()),
-      b.code,
+      &b.code,
       &b.message,
     ))
   });
@@ -296,12 +322,16 @@ mod json;
 mod rules;
 
 use allow::{State, check_placeholder_reasons, collect_allows};
-pub use rules::architecture::{architecture_rules_for_path, architecture_rules_from_package_json};
 use rules::{
   anti_slop::{check_anti_slop, check_unused_must_use},
   architecture::{architecture_rules_for_db_file, check_architecture},
+  grit::{check_grit_rules, grit_rules_for_db_file},
   naming::check_naming,
   unused::{check_unused_bindings, check_unused_imports, collect_usages},
+};
+pub use rules::{
+  architecture::{architecture_rules_for_path, architecture_rules_from_package_json},
+  grit::{grit_rules_for_path, grit_rules_from_package_json},
 };
 
 /// Decodes a togi / JSON-ish string token (`'...'`, `"..."`, raw forms)

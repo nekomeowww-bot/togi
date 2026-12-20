@@ -41,6 +41,7 @@ togi_verify.path = "./crates/togi_verify"
 togi_cli.path = "./crates/togi_cli"
 sumu_fmt.path = "./crates/sumu_fmt"
 sumu_lint.path = "./crates/sumu_lint"
+sumu_migrate.path = "./crates/sumu_migrate"
 
 # Biome (ADR-0026): pre-1.0, pinned exactly; bump together.
 biome_diagnostics = "=0.7.3"

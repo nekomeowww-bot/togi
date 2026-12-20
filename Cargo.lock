@@ -2139,6 +2139,7 @@ dependencies = [
 name = "sumu_lint"
 version = "0.1.0"
 dependencies = [
+ "sumu_migrate",
  "togi_db",
  "togi_syntax",
 ]

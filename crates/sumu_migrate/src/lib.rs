@@ -11,6 +11,7 @@ pub use grit::{
   GritClause,
   GritConstraint,
   GritConstraintOp,
+  GritDiagnostic,
   GritRule,
   apply_grit_rule,
   parse_grit_rule,

@@ -120,6 +120,7 @@ fn collect_findings(
     }
     let config = sumu_lint::LintConfig {
       architecture_rules: sumu_lint::architecture_rules_for_path(file),
+      grit_rules: Vec::new(),
     };
     for diagnostic in sumu_lint::lint_file(db, package, file_id, &config) {
       findings.push(finding(&display, &diagnostic.into_diagnostic()));

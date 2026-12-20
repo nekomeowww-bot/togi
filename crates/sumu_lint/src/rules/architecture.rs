@@ -1,6 +1,6 @@
 //! The `sumu/architecture` rule and `package.json` rule loading.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use togi_syntax::{AstNode as _, TogiImportDeclaration, TogiSyntaxKind, TogiSyntaxNode};
 
@@ -14,10 +14,9 @@ use crate::{
   json::{Json, parse_json},
 };
 
-/// Reads architecture rules from the nearest `package.json` at or above
-/// `path` (a file path, or a directory), walking up parent directories.
-/// Returns an empty list when no such file has `togi.rules`.
-pub fn architecture_rules_for_path(path: &Path) -> Vec<ArchitectureRule> {
+/// The nearest `package.json` at or above `path` (a file path, or a
+/// directory), walking up parent directories: its directory and text.
+pub(super) fn nearest_package_json(path: &Path) -> Option<(PathBuf, String)> {
   let start = if path.is_dir() {
     path.to_path_buf()
   } else {
@@ -28,10 +27,19 @@ pub fn architecture_rules_for_path(path: &Path) -> Vec<ArchitectureRule> {
   for dir in start.ancestors() {
     let candidate = dir.join("package.json");
     if let Ok(text) = std::fs::read_to_string(&candidate) {
-      return architecture_rules_from_package_json(&text);
+      return Some((dir.to_path_buf(), text));
     }
   }
-  Vec::new()
+  None
+}
+
+/// Reads architecture rules from the nearest `package.json` at or above
+/// `path` (a file path, or a directory), walking up parent directories.
+/// Returns an empty list when no such file has `togi.rules`.
+pub fn architecture_rules_for_path(path: &Path) -> Vec<ArchitectureRule> {
+  nearest_package_json(path).map_or_else(Vec::new, |(_dir, text)| {
+    architecture_rules_from_package_json(&text)
+  })
 }
 
 pub fn architecture_rules_for_db_file(root: &str, file_path: &str) -> Vec<ArchitectureRule> {
@@ -130,7 +138,7 @@ fn json_string_list(fields: &[(String, Json)], keys: &[&str]) -> Vec<String> {
   Vec::new()
 }
 
-fn json_get<'a>(fields: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
+pub(super) fn json_get<'a>(fields: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
   fields
     .iter()
     .find(|(name, _)| name == key)

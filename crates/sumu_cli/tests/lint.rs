@@ -304,3 +304,32 @@ fn lint_unnecessary_mut_allows_mutating_method_calls() {
   );
   let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn lint_loads_project_grit_rules_from_package_json() {
+  let dir = temp_dir("grit-rules");
+  write(
+    &dir.join("package.json"),
+    "{\"togi\":{\"lint\":{\"rules\":[\"./rules/no-panic.grit\"]}}}",
+  );
+  write(
+    &dir.join("rules/no-panic.grit"),
+    "`panic($msg)` => register_diagnostic(\"no panic: $msg\")\n",
+  );
+  let file = dir.join("main.tg");
+  write(&file, "fn f() {\n  panic('boom')\n}\n");
+  let output = sumu()
+    .args(["lint", "--json"])
+    .arg(&file)
+    .output()
+    .expect("run sumu lint");
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  assert!(
+    !output.status.success(),
+    "an error-severity grit finding must fail lint: {stdout}"
+  );
+  assert!(stdout.contains("\"code\":\"custom/no-panic\""), "{stdout}");
+  assert!(stdout.contains("\"severity\":\"error\""), "{stdout}");
+  assert!(stdout.contains("no panic: 'boom'"), "{stdout}");
+  let _ = fs::remove_dir_all(&dir);
+}

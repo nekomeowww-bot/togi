@@ -36,8 +36,8 @@ pub fn lint_with(source: &str, path: &str, config: LintConfig) -> Vec<super::Lin
   lint_file(&db, package, file, &config)
 }
 
-pub fn codes(diagnostics: &[super::LintDiagnostic]) -> Vec<&'static str> {
-  diagnostics.iter().map(|d| d.code).collect()
+pub fn codes(diagnostics: &[super::LintDiagnostic]) -> Vec<&str> {
+  diagnostics.iter().map(|d| d.code.as_str()).collect()
 }
 
 fn domain_rule() -> ArchitectureRule {
@@ -239,6 +239,7 @@ fn architecture_denies_imports_and_effects_as_errors() {
                 fn fetchData() -> String with Async + Js = [React, Panel]\n";
   let config = LintConfig {
     architecture_rules: vec![domain_rule()],
+    grit_rules: Vec::new(),
   };
   let diags = lint_with(source, "src/domain/main.tg", config);
   assert_eq!(diags.len(), 4, "{diags:?}");
@@ -257,6 +258,7 @@ fn architecture_ignores_files_outside_the_glob() {
   let source = "import React from 'react'\nfn fetchData() = React\n";
   let config = LintConfig {
     architecture_rules: vec![domain_rule()],
+    grit_rules: Vec::new(),
   };
   assert_eq!(lint_with(source, "src/ui/main.tg", config), Vec::new());
 }
@@ -267,18 +269,21 @@ fn architecture_suppression_needs_a_reason() {
                      fn fetchData() -> String with Js = 'x'\n";
   let config = LintConfig {
     architecture_rules: vec![domain_rule()],
+    grit_rules: Vec::new(),
   };
   assert!(
     lint_with(with_reason, "src/domain/main.tg", config).is_empty(),
     "{:?}",
     lint_with(with_reason, "src/domain/main.tg", LintConfig {
-      architecture_rules: vec![domain_rule()]
+      architecture_rules: vec![domain_rule()],
+      grit_rules: Vec::new(),
     })
   );
 
   let without = "#[allow(sumu/architecture)]\nfn fetchData() -> String with Js = 'x'\n";
   let config = LintConfig {
     architecture_rules: vec![domain_rule()],
+    grit_rules: Vec::new(),
   };
   let diags = lint_with(without, "src/domain/main.tg", config);
   assert_eq!(codes(&diags), vec![ARCHITECTURE_CODE], "{diags:?}");
@@ -366,4 +371,93 @@ fn lint_diagnostic_converts_to_the_shared_diagnostic() {
   let converted = error.into_diagnostic();
   assert!(!converted.is_warning());
   assert_eq!(converted.hint(), None);
+}
+
+fn grit_config(code: &str, severity: Severity, rule: &str) -> super::GritRuleConfig {
+  super::GritRuleConfig {
+    code: code.to_owned(),
+    severity,
+    rule: sumu_migrate::parse_grit_rule(rule).expect("grit rule parses"),
+  }
+}
+
+#[test]
+fn grit_rule_reports_registered_diagnostics() {
+  let config = LintConfig {
+    architecture_rules: Vec::new(),
+    grit_rules: vec![grit_config(
+      "custom/no-panic",
+      Severity::Error,
+      "`panic($msg)` => register_diagnostic(\"no panic: $msg\")",
+    )],
+  };
+  let diags = lint_with("fn f() {\n  panic('boom')\n}\n", "src/main.tg", config);
+  let found: Vec<_> = diags
+    .iter()
+    .filter(|d| d.code == "custom/no-panic")
+    .collect();
+  assert_eq!(found.len(), 1, "{diags:?}");
+  assert_eq!(found[0].message, "no panic: 'boom'");
+  assert_eq!(found[0].severity, Severity::Error);
+  assert_eq!(
+    &"fn f() {\n  panic('boom')\n}\n"
+      [usize::from(found[0].range.start()) .. usize::from(found[0].range.end())],
+    "panic('boom')"
+  );
+}
+
+#[test]
+fn grit_rule_suppression_needs_a_reason() {
+  let config = || LintConfig {
+    architecture_rules: Vec::new(),
+    grit_rules: vec![grit_config(
+      "custom/no-panic",
+      Severity::Warning,
+      "`panic($msg)` => register_diagnostic(\"no panic\")",
+    )],
+  };
+  let with_reason = "#[allow(custom/no-panic, reason: 'test panic')]\n\
+                     fn f() {\n  panic('boom')\n}\n";
+  assert!(
+    lint_with(with_reason, "src/main.tg", config())
+      .iter()
+      .all(|d| d.code != "custom/no-panic")
+  );
+  let without = "#[allow(custom/no-panic)]\nfn f() {\n  panic('boom')\n}\n";
+  let diags = lint_with(without, "src/main.tg", config());
+  let custom: Vec<_> = diags
+    .iter()
+    .filter(|d| d.code == "custom/no-panic")
+    .collect();
+  assert_eq!(custom.len(), 1, "{diags:?}");
+  assert_eq!(custom[0].severity, Severity::Warning);
+  assert!(custom[0].hint.is_some(), "{diags:?}");
+}
+
+#[test]
+fn grit_rules_load_from_package_json() {
+  let dir = std::env::temp_dir().join(format!("sumu-lint-grit-test-{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(dir.join("rules")).expect("create rules dir");
+  std::fs::write(
+    dir.join("rules/no-panic.grit"),
+    "`panic($m)` => register_diagnostic(\"no panic\")\n",
+  )
+  .expect("write rule");
+  std::fs::write(
+    dir.join("rules/old-api.grit"),
+    "`oldApi()` => register_diagnostic(\"old api\")\n",
+  )
+  .expect("write rule");
+  let text = "{\"togi\":{\"lint\":{\"rules\":[\
+    \"./rules/no-panic.grit\",\
+    {\"file\":\"./rules/old-api.grit\",\"code\":\"custom/deprecated-old\",\"severity\":\"warning\"},\
+    \"./rules/missing.grit\"]}}}";
+  let rules = super::grit_rules_from_package_json(text, &dir);
+  assert_eq!(rules.len(), 2, "{rules:?}");
+  assert_eq!(rules[0].code, "custom/no-panic");
+  assert_eq!(rules[0].severity, Severity::Error);
+  assert_eq!(rules[1].code, "custom/deprecated-old");
+  assert_eq!(rules[1].severity, Severity::Warning);
+  let _ = std::fs::remove_dir_all(&dir);
 }

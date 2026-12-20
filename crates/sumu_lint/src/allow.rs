@@ -50,7 +50,7 @@ impl State {
     let short = diagnostic
       .code
       .strip_prefix("sumu/")
-      .unwrap_or(diagnostic.code);
+      .unwrap_or(&diagnostic.code);
     let matching: Vec<&AllowDirective> = self
       .allows
       .iter()
