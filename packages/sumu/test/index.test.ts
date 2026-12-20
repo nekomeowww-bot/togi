@@ -98,7 +98,7 @@ describe.skipIf(realBin === undefined)('bin/sumu.mjs', () => {
     })
     expect(result.error).toBeUndefined()
     expect(result.status).toBe(0)
-    expect(result.stdout).toContain('usage: sumu')
+    expect(result.stdout).toContain('Usage: sumu')
   })
 
   it('discovers the workspace binary from the repo root', () => {

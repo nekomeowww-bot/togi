@@ -42,38 +42,18 @@ fn finding(file: &str, diagnostic: &togi_db::Diagnostic) -> LintFinding {
   }
 }
 
-struct LintArgs {
-  json: bool,
-  deny_warnings: bool,
-  paths: Vec<PathBuf>,
-}
-
-fn parse_lint_args(args: &[String]) -> Result<LintArgs, ExitCode> {
-  let mut json = false;
-  let mut deny_warnings = false;
-  let mut paths: Vec<PathBuf> = Vec::new();
-  for arg in args {
-    match arg.as_str() {
-      "--json" => json = true,
-      "--deny-warnings" => deny_warnings = true,
-      "-h" | "--help" => {
-        println!("usage: sumu lint [--json] [--deny-warnings] <file-or-dir>...");
-        return Err(ExitCode::SUCCESS);
-      },
-      other if other.starts_with('-') => {
-        eprintln!(
-          "error: unknown flag '{other}'\nusage: sumu lint [--json] [--deny-warnings] <file-or-dir>..."
-        );
-        return Err(ExitCode::from(2));
-      },
-      other => paths.push(PathBuf::from(other)),
-    }
-  }
-  Ok(LintArgs {
-    json,
-    deny_warnings,
-    paths,
-  })
+/// Lint `.tg`/`.tgx` sources.
+#[derive(clap::Args)]
+pub struct LintArgs {
+  /// Print findings as a JSON array
+  #[arg(long)]
+  pub json: bool,
+  /// Fail on warnings too
+  #[arg(long)]
+  pub deny_warnings: bool,
+  /// Files or directories to lint
+  #[arg(value_name = "FILE_OR_DIR")]
+  pub paths: Vec<PathBuf>,
 }
 
 fn load_files(
@@ -129,19 +109,18 @@ fn collect_findings(
   findings
 }
 
-pub fn lint(args: &[String]) -> ExitCode {
+#[allow(
+  clippy::needless_pass_by_value,
+  reason = "clap dispatch consumes the parsed args"
+)]
+pub fn lint(args: LintArgs) -> ExitCode {
   let LintArgs {
     json,
     deny_warnings,
     paths,
-  } = match parse_lint_args(args) {
-    Ok(args) => args,
-    Err(code) => return code,
-  };
+  } = args;
   if paths.is_empty() {
-    eprintln!(
-      "error: no files given\nusage: sumu lint [--json] [--deny-warnings] <file-or-dir>..."
-    );
+    eprintln!("error: no files given");
     return ExitCode::from(2);
   }
   let (files, mut io_error) = match collect_target_files(&paths) {
@@ -253,68 +232,54 @@ fn line_column(source: &str, offset: u32) -> (usize, usize) {
   (line, column)
 }
 
-fn json_escape(text: &str) -> String {
-  let mut out = String::with_capacity(text.len());
-  for ch in text.chars() {
-    match ch {
-      '"' => out.push_str("\\\""),
-      '\\' => out.push_str("\\\\"),
-      '\n' => out.push_str("\\n"),
-      '\r' => out.push_str("\\r"),
-      '\t' => out.push_str("\\t"),
-      ch if (ch as u32) < 0x20 => {
-        use std::fmt::Write as _;
-        let _ = write!(out, "\\u{:04x}", ch as u32);
-      },
-      ch => out.push(ch),
-    }
-  }
-  out
+#[derive(serde::Serialize)]
+struct FindingOut {
+  file: String,
+  code: String,
+  severity: &'static str,
+  message: String,
+  line: usize,
+  column: usize,
+  range: togi_cli::json::JsonRange,
+  hint: Option<String>,
+  related: Vec<togi_cli::json::JsonRelated>,
 }
 
 fn render_json(findings: &[LintFinding], files: &[PathBuf], sources: &[String]) -> String {
-  use std::fmt::Write as _;
-  let mut out = String::from("[");
-  for (index, finding) in findings.iter().enumerate() {
-    if index > 0 {
-      out.push(',');
-    }
-    let source = files
-      .iter()
-      .zip(sources)
-      .find(|(path, _)| path.display().to_string() == finding.file)
-      .map_or("", |(_, text)| text.as_str());
-    let (line, column) = line_column(source, finding.start);
-    let hint = finding.hint.as_ref().map_or_else(
-      || "null".to_owned(),
-      |hint| format!("\"{}\"", json_escape(hint)),
-    );
-    let mut related = String::from("[");
-    for (related_index, location) in finding.related.iter().enumerate() {
-      if related_index > 0 {
-        related.push(',');
+  let out: Vec<FindingOut> = findings
+    .iter()
+    .map(|finding| {
+      let source = files
+        .iter()
+        .zip(sources)
+        .find(|(path, _)| path.display().to_string() == finding.file)
+        .map_or("", |(_, text)| text.as_str());
+      let (line, column) = line_column(source, finding.start);
+      FindingOut {
+        file: finding.file.clone(),
+        code: finding.code.clone(),
+        severity: finding.severity.as_str(),
+        message: finding.message.clone(),
+        line,
+        column,
+        range: togi_cli::json::JsonRange {
+          start: finding.start,
+          end: finding.end,
+        },
+        hint: finding.hint.clone(),
+        related: finding
+          .related
+          .iter()
+          .map(|location| togi_cli::json::JsonRelated {
+            message: location.message().to_owned(),
+            range: togi_cli::json::JsonRange {
+              start: u32::from(location.range().start()),
+              end: u32::from(location.range().end()),
+            },
+          })
+          .collect(),
       }
-      let range = location.range();
-      let _ = write!(
-        related,
-        "{{\"message\":\"{}\",\"range\":{{\"start\":{},\"end\":{}}}}}",
-        json_escape(location.message()),
-        u32::from(range.start()),
-        u32::from(range.end()),
-      );
-    }
-    related.push(']');
-    let _ = write!(
-      out,
-      "{{\"file\":\"{}\",\"code\":\"{}\",\"severity\":\"{}\",\"message\":\"{}\",\"line\":{line},\"column\":{column},\"range\":{{\"start\":{},\"end\":{}}},\"hint\":{hint},\"related\":{related}}}",
-      json_escape(&finding.file),
-      json_escape(&finding.code),
-      finding.severity.as_str(),
-      json_escape(&finding.message),
-      finding.start,
-      finding.end,
-    );
-  }
-  out.push(']');
-  out
+    })
+    .collect();
+  serde_json::to_string(&out).unwrap_or_else(|_| "[]".to_owned())
 }

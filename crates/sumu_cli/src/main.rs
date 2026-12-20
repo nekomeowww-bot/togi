@@ -25,7 +25,46 @@
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: sumu <command> [args]\n\ncommands:\n  build <path> [--out-dir <dir>] [--json] [--watch]   compile to .js + .d.ts\n  check <path> [--types] [--json]   type-check without emitting\n  run <file> [args...]              compile and run with node\n  test <path> [--filter <pattern>]  run #[test] functions with node\n  verify <path> [--only <prefix>] [--json] [--strict] [--emit-smt <dir>] [--emit-lean <dir>]   verify contracts\n  fmt [--check] [--stdin [--ext tg|tgx]] <file-or-dir>...   format .tg/.tgx sources\n  lint [--json] [--deny-warnings] <file-or-dir>...   lint .tg/.tgx sources\n  migrate [--list] [--check] [--from <old> --to <new>] <name> <file-or-dir>...   run a codemod migration\n  lsp                              run the stdio language server\n  help                             show this help";
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(name = "sumu", version, about = "The sumu developer CLI")]
+struct Cli {
+  #[command(subcommand)]
+  command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+  /// Compile to .js + .d.ts
+  Build(compiler::BuildArgs),
+  /// Type-check without emitting
+  Check(compiler::CheckArgs),
+  /// Compile and run with node
+  Run(compiler::RunArgs),
+  /// Run #[test] functions with node
+  Test(compiler::TestArgs),
+  /// Verify contracts
+  Verify(compiler::VerifyArgs),
+  /// Format .tg/.tgx sources
+  Fmt(fmt::FmtArgs),
+  /// Lint .tg/.tgx sources
+  Lint(lint::LintArgs),
+  /// Run a codemod migration
+  #[command(
+    after_help = "Built-in migrations: double-quotes-to-single, rename-ident (alias: rename), remove-redundant-closure. Run `sumu migrate --list` for details."
+  )]
+  Migrate(migrate::MigrateArgs),
+  /// Run the stdio language server
+  Lsp(LspArgs),
+}
+
+#[derive(clap::Args)]
+struct LspArgs {
+  /// Accept (and ignore) the --stdio flag LSP clients pass by default
+  #[arg(long)]
+  stdio: bool,
+}
 
 fn main() -> ExitCode {
   let args: Vec<String> = std::env::args().skip(1).collect();
@@ -33,7 +72,15 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &[String]) -> ExitCode {
-  match args.first().map(String::as_str) {
+  let cli =
+    match Cli::try_parse_from(std::iter::once("sumu".to_owned()).chain(args.iter().cloned())) {
+      Ok(cli) => cli,
+      Err(error) => {
+        let _ = error.print();
+        return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
+      },
+    };
+  match cli.command {
     None => {
       println!(
         "sumu {} (fmt: {}, lint: {}, migrate: {}, lsp: {}, db: {})",
@@ -46,45 +93,20 @@ fn run(args: &[String]) -> ExitCode {
       );
       ExitCode::SUCCESS
     },
-    Some("help" | "--help" | "-h") => {
-      println!("{USAGE}");
-      ExitCode::SUCCESS
-    },
-    Some("build") => compiler::build_command(&args[1 ..]),
-    Some("check") => compiler::check_command(&args[1 ..]),
-    Some("run") => compiler::run_command(&args[1 ..]),
-    Some("test") => compiler::test_command_entry(&args[1 ..]),
-    Some("verify") => compiler::verify_command_entry(&args[1 ..]),
-    Some("fmt") => fmt::fmt(&args[1 ..]),
-    Some("lint") => lint::lint(&args[1 ..]),
-    Some("migrate") => migrate::migrate(&args[1 ..]),
-    Some("lsp") => lsp(&args[1 ..]),
-    Some(other) => {
-      eprintln!("error: unknown command '{other}'\n{USAGE}");
-      ExitCode::from(2)
-    },
+    Some(Command::Build(args)) => compiler::build_command(args),
+    Some(Command::Check(args)) => compiler::check_command(args),
+    Some(Command::Run(args)) => compiler::run_command(args),
+    Some(Command::Test(args)) => compiler::test_command(args),
+    Some(Command::Verify(args)) => compiler::verify_command(args),
+    Some(Command::Fmt(args)) => fmt::fmt(args),
+    Some(Command::Lint(args)) => lint::lint(args),
+    Some(Command::Migrate(args)) => migrate::migrate(args),
+    Some(Command::Lsp(_args)) => lsp(),
   }
 }
 
 /// `sumu lsp`: runs the stdio LSP server until `exit` or EOF.
-/// `--stdio` is accepted and ignored: LSP clients (vscode-languageclient
-/// with a stdio transport) pass it by default.
-fn lsp(args: &[String]) -> ExitCode {
-  let mut rest = args.iter().map(String::as_str).peekable();
-  while rest.peek() == Some(&"--stdio") {
-    rest.next();
-  }
-  match rest.next() {
-    None => {},
-    Some("-h" | "--help") => {
-      println!("usage: sumu lsp");
-      return ExitCode::SUCCESS;
-    },
-    Some(other) => {
-      eprintln!("error: unexpected argument '{other}'\nusage: sumu lsp");
-      return ExitCode::from(2);
-    },
-  }
+fn lsp() -> ExitCode {
   match sumu_lsp::serve_stdio() {
     Ok(0) => ExitCode::SUCCESS,
     Ok(_) => ExitCode::FAILURE,

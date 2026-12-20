@@ -103,7 +103,7 @@ fn migrate_list_and_help() {
     .expect("run sumu migrate");
   assert_eq!(help.status.code(), Some(0), "{help:?}");
   let stdout = String::from_utf8_lossy(&help.stdout).into_owned();
-  assert!(stdout.contains("usage: sumu migrate"), "{stdout}");
+  assert!(stdout.contains("Usage: sumu migrate"), "{stdout}");
   assert!(stdout.contains("double-quotes-to-single"), "{stdout}");
 
   let unknown = sumu()

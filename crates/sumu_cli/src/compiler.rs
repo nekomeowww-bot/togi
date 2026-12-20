@@ -1,258 +1,150 @@
 use std::{path::PathBuf, process::ExitCode};
 
+use clap::Args;
 use togi_cli::{build::build, check::check};
 
-use crate::{run::run_file, test_cmd::test_command, verify::verify_command, watch::build_watch};
+use crate::{
+  run::run_file,
+  test_cmd::test_command as run_test_command,
+  verify::verify_command as run_verify_command,
+  watch::build_watch,
+};
 
-const BUILD_USAGE: &str = "usage: sumu build <path> [--out-dir <dir>] [--json] [--watch]";
-const CHECK_USAGE: &str = "usage: sumu check <path> [--types] [--json]";
-const RUN_USAGE: &str = "usage: sumu run <file> [args...]";
-const TEST_USAGE: &str = "usage: sumu test <path> [--filter <pattern>]";
-const VERIFY_USAGE: &str = "usage: sumu verify <path> [--only <prefix>] [--json] [--strict] \
-  [--emit-smt <dir>] [--emit-lean <dir>] [--check-lean]";
-
-fn usage_error(message: &str, usage: &str) -> ExitCode {
-  eprintln!("error: {message}\n{usage}");
-  ExitCode::from(2)
+/// Compile a `.tg`/`.tgx` file or package directory to JS + `.d.ts`.
+#[derive(Args)]
+pub struct BuildArgs {
+  /// File or package directory to compile
+  pub path: PathBuf,
+  /// Write output here instead of next to the source (single-file
+  /// builds) or `dist/` (directory builds)
+  #[arg(long)]
+  pub out_dir: Option<PathBuf>,
+  /// Print diagnostics as a JSON array on stdout
+  #[arg(long)]
+  pub json: bool,
+  /// Rebuild when sources change
+  #[arg(long)]
+  pub watch: bool,
+  /// Maximum edit cycles for `--watch` rebuilds (0 = unlimited)
+  #[arg(long)]
+  pub max_cycles: Option<usize>,
 }
 
-fn flag_value(
-  args: &[String],
-  index: &mut usize,
-  arg: &str,
-  flag: &str,
-) -> Result<String, ExitCode> {
-  if let Some(value) = arg.strip_prefix(&format!("{flag}=")) {
-    return Ok(value.to_owned());
-  }
-  *index += 1;
-  args
-    .get(*index)
-    .map_or_else(|| Err(ExitCode::from(2)), |value| Ok(value.clone()))
-}
-
-fn missing_value(flag: &str, usage: &str) -> ExitCode {
-  usage_error(&format!("{flag} needs a value"), usage)
-}
-
-pub fn build_command(args: &[String]) -> ExitCode {
-  let mut path: Option<PathBuf> = None;
-  let mut out_dir: Option<PathBuf> = None;
-  let mut json = false;
-  let mut watch = false;
-  let mut max_cycles: Option<usize> = None;
-  let mut index = 0;
-  while index < args.len() {
-    let arg = &args[index];
-    match arg.as_str() {
-      "-h" | "--help" => {
-        println!("{BUILD_USAGE}");
-        return ExitCode::SUCCESS;
-      },
-      "--json" => json = true,
-      "--watch" => watch = true,
-      "--out-dir" | "--max-cycles" => {
-        let flag = arg.clone();
-        match flag_value(args, &mut index, arg, &flag) {
-          Ok(value) =>
-            if flag == "--out-dir" {
-              out_dir = Some(PathBuf::from(value));
-            } else {
-              match value.parse() {
-                Ok(cycles) => max_cycles = Some(cycles),
-                Err(_) => return usage_error("--max-cycles needs a number", BUILD_USAGE),
-              }
-            },
-          Err(_) => return missing_value(&flag, BUILD_USAGE),
-        }
-      },
-      other if other.starts_with("--out-dir=") || other.starts_with("--max-cycles=") => {
-        let flag = other.split('=').next().unwrap_or_default().to_owned();
-        match flag_value(args, &mut index, arg, &flag) {
-          Ok(value) =>
-            if flag == "--out-dir" {
-              out_dir = Some(PathBuf::from(value));
-            } else {
-              match value.parse() {
-                Ok(cycles) => max_cycles = Some(cycles),
-                Err(_) => return usage_error("--max-cycles needs a number", BUILD_USAGE),
-              }
-            },
-          Err(_) => return missing_value(&flag, BUILD_USAGE),
-        }
-      },
-      other if other.starts_with('-') => {
-        return usage_error(&format!("unknown flag '{other}'"), BUILD_USAGE);
-      },
-      other => {
-        if path.is_some() {
-          return usage_error("unexpected argument", BUILD_USAGE);
-        }
-        path = Some(PathBuf::from(other));
-      },
-    }
-    index += 1;
-  }
-  let Some(path) = path else {
-    return usage_error("no path given", BUILD_USAGE);
-  };
-  if watch {
-    build_watch(&path, out_dir.as_deref(), json, max_cycles)
+#[allow(
+  clippy::needless_pass_by_value,
+  reason = "clap dispatch consumes the parsed args"
+)]
+pub fn build_command(args: BuildArgs) -> ExitCode {
+  if args.watch {
+    build_watch(
+      &args.path,
+      args.out_dir.as_deref(),
+      args.json,
+      args.max_cycles,
+    )
   } else {
-    build(&path, out_dir.as_deref(), json)
+    build(&args.path, args.out_dir.as_deref(), args.json)
   }
 }
 
-pub fn check_command(args: &[String]) -> ExitCode {
-  let mut path: Option<PathBuf> = None;
-  let mut types = false;
-  let mut json = false;
-  for arg in args {
-    match arg.as_str() {
-      "-h" | "--help" => {
-        println!("{CHECK_USAGE}");
-        return ExitCode::SUCCESS;
-      },
-      "--types" => types = true,
-      "--json" => json = true,
-      other if other.starts_with('-') => {
-        return usage_error(&format!("unknown flag '{other}'"), CHECK_USAGE);
-      },
-      other => {
-        if path.is_some() {
-          return usage_error("unexpected argument", CHECK_USAGE);
-        }
-        path = Some(PathBuf::from(other));
-      },
-    }
-  }
-  let Some(path) = path else {
-    return usage_error("no path given", CHECK_USAGE);
-  };
-  check(&path, types, json)
+/// Type-check a file or package without emitting output.
+#[derive(Args)]
+pub struct CheckArgs {
+  /// File or package directory to check
+  pub path: PathBuf,
+  /// Also dump inferred/declared types to stdout
+  #[arg(long)]
+  pub types: bool,
+  /// Print diagnostics as a JSON array on stdout
+  #[arg(long)]
+  pub json: bool,
 }
 
-pub fn run_command(args: &[String]) -> ExitCode {
-  let Some((file, rest)) = args.split_first() else {
-    return usage_error("no file given", RUN_USAGE);
-  };
-  if file == "-h" || file == "--help" {
-    println!("{RUN_USAGE}");
-    return ExitCode::SUCCESS;
-  }
-  let rest = match rest.first().map(String::as_str) {
-    Some("--") => &rest[1 ..],
-    _ => rest,
-  };
-  run_file(&PathBuf::from(file), rest)
+#[allow(
+  clippy::needless_pass_by_value,
+  reason = "clap dispatch consumes the parsed args"
+)]
+pub fn check_command(args: CheckArgs) -> ExitCode {
+  check(&args.path, args.types, args.json)
 }
 
-pub fn test_command_entry(args: &[String]) -> ExitCode {
-  let mut path: Option<PathBuf> = None;
-  let mut filter: Option<String> = None;
-  let mut index = 0;
-  while index < args.len() {
-    let arg = &args[index];
-    match arg.as_str() {
-      "-h" | "--help" => {
-        println!("{TEST_USAGE}");
-        return ExitCode::SUCCESS;
-      },
-      "--filter" => match flag_value(args, &mut index, arg, "--filter") {
-        Ok(value) => filter = Some(value),
-        Err(_) => return missing_value("--filter", TEST_USAGE),
-      },
-      other if other.starts_with("--filter=") => {
-        match flag_value(args, &mut index, arg, "--filter") {
-          Ok(value) => filter = Some(value),
-          Err(_) => return missing_value("--filter", TEST_USAGE),
-        }
-      },
-      other if other.starts_with('-') => {
-        return usage_error(&format!("unknown flag '{other}'"), TEST_USAGE);
-      },
-      other => {
-        if path.is_some() {
-          return usage_error("unexpected argument", TEST_USAGE);
-        }
-        path = Some(PathBuf::from(other));
-      },
-    }
-    index += 1;
-  }
-  let Some(path) = path else {
-    return usage_error("no path given", TEST_USAGE);
-  };
-  test_command(&path, filter.as_deref())
+/// Compile and run a file with node.
+#[derive(Args)]
+pub struct RunArgs {
+  /// File to compile and run
+  pub file: PathBuf,
+  /// Arguments passed to the program
+  #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+  pub args: Vec<String>,
 }
 
-pub fn verify_command_entry(args: &[String]) -> ExitCode {
-  let mut path: Option<PathBuf> = None;
-  let mut only: Option<String> = None;
-  let mut json = false;
-  let mut strict = false;
-  let mut check_lean = false;
-  let mut emit_smt: Option<PathBuf> = None;
-  let mut emit_lean: Option<PathBuf> = None;
-  let mut index = 0;
-  while index < args.len() {
-    let arg = &args[index];
-    match arg.as_str() {
-      "-h" | "--help" => {
-        println!("{VERIFY_USAGE}");
-        return ExitCode::SUCCESS;
-      },
-      "--json" => json = true,
-      "--strict" => strict = true,
-      "--check-lean" => check_lean = true,
-      "--only" | "--emit-smt" | "--emit-lean" => {
-        let flag = arg.clone();
-        match flag_value(args, &mut index, arg, &flag) {
-          Ok(value) => match flag.as_str() {
-            "--only" => only = Some(value),
-            "--emit-smt" => emit_smt = Some(PathBuf::from(value)),
-            _ => emit_lean = Some(PathBuf::from(value)),
-          },
-          Err(_) => return missing_value(&flag, VERIFY_USAGE),
-        }
-      },
-      other
-        if other.starts_with("--only=")
-          || other.starts_with("--emit-smt=")
-          || other.starts_with("--emit-lean=") =>
-      {
-        let flag = other.split('=').next().unwrap_or_default().to_owned();
-        match flag_value(args, &mut index, arg, &flag) {
-          Ok(value) => match flag.as_str() {
-            "--only" => only = Some(value),
-            "--emit-smt" => emit_smt = Some(PathBuf::from(value)),
-            _ => emit_lean = Some(PathBuf::from(value)),
-          },
-          Err(_) => return missing_value(&flag, VERIFY_USAGE),
-        }
-      },
-      other if other.starts_with('-') => {
-        return usage_error(&format!("unknown flag '{other}'"), VERIFY_USAGE);
-      },
-      other => {
-        if path.is_some() {
-          return usage_error("unexpected argument", VERIFY_USAGE);
-        }
-        path = Some(PathBuf::from(other));
-      },
-    }
-    index += 1;
-  }
-  let Some(path) = path else {
-    return usage_error("no path given", VERIFY_USAGE);
+#[allow(
+  clippy::needless_pass_by_value,
+  reason = "clap dispatch consumes the parsed args"
+)]
+pub fn run_command(args: RunArgs) -> ExitCode {
+  let rest: &[String] = match args.args.first().map(String::as_str) {
+    Some("--") => &args.args[1 ..],
+    _ => &args.args,
   };
-  verify_command(
-    &path,
-    only.as_deref(),
-    json,
-    strict,
-    emit_smt.as_deref(),
-    emit_lean.as_deref(),
-    check_lean,
+  run_file(&args.file, rest)
+}
+
+/// Run `#[test]` functions with node.
+#[derive(Args)]
+pub struct TestArgs {
+  /// File or package directory holding the tests
+  pub path: PathBuf,
+  /// Only run tests whose name contains this pattern
+  #[arg(long)]
+  pub filter: Option<String>,
+}
+
+#[allow(
+  clippy::needless_pass_by_value,
+  reason = "clap dispatch consumes the parsed args"
+)]
+pub fn test_command(args: TestArgs) -> ExitCode {
+  run_test_command(&args.path, args.filter.as_deref())
+}
+
+/// Verify contracts (SMT, contracts-as-tests, Lean export).
+#[derive(Args)]
+pub struct VerifyArgs {
+  /// File or package directory to verify
+  pub path: PathBuf,
+  /// Only verify obligations whose function name starts with this prefix
+  #[arg(long)]
+  pub only: Option<String>,
+  /// Print the verification receipt as JSON
+  #[arg(long)]
+  pub json: bool,
+  /// Treat unproven obligations as failures
+  #[arg(long)]
+  pub strict: bool,
+  /// Also check emitted Lean proofs with `lean`
+  #[arg(long)]
+  pub check_lean: bool,
+  /// Write emitted SMT scripts to this directory
+  #[arg(long)]
+  pub emit_smt: Option<PathBuf>,
+  /// Write emitted Lean proofs to this directory
+  #[arg(long)]
+  pub emit_lean: Option<PathBuf>,
+}
+
+#[allow(
+  clippy::needless_pass_by_value,
+  reason = "clap dispatch consumes the parsed args"
+)]
+pub fn verify_command(args: VerifyArgs) -> ExitCode {
+  run_verify_command(
+    &args.path,
+    args.only.as_deref(),
+    args.json,
+    args.strict,
+    args.emit_smt.as_deref(),
+    args.emit_lean.as_deref(),
+    args.check_lean,
   )
 }

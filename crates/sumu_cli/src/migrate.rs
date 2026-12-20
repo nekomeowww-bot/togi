@@ -8,89 +8,41 @@ use std::{
 
 use crate::fmt::{collect_files, file_kind_for};
 
-fn print_migrate_help() {
-  println!(
-    "usage: sumu migrate [--list] [--check] [--from <old> --to <new>] (<name> | <rule.grit>) <file-or-dir>..."
-  );
-  println!("\nbuilt-in migrations:");
-  for migration in sumu_migrate::available_migrations() {
-    println!("  {}  {}", migration.name, migration.description);
-  }
-  println!("  rename  alias for rename-ident");
-  println!("\nor give a .grit file to apply a GritQL rewrite rule, e.g.:");
-  println!("  sumu migrate rename_old.grit src/");
+/// Run a codemod migration (built-in name or `.grit` rule file).
+#[derive(clap::Args)]
+pub struct MigrateArgs {
+  /// Only report files that would change (exit 1)
+  #[arg(long)]
+  pub check: bool,
+  /// List built-in migrations and exit
+  #[arg(long)]
+  pub list: bool,
+  /// Old name (`rename-ident` only)
+  #[arg(long)]
+  pub from: Option<String>,
+  /// New name (`rename-ident` only)
+  #[arg(long)]
+  pub to: Option<String>,
+  /// Migration name or `.grit` rule file
+  pub name: Option<String>,
+  /// Files or directories to migrate
+  #[arg(value_name = "FILE_OR_DIR")]
+  pub files: Vec<PathBuf>,
 }
 
-struct MigrateArgs {
-  check: bool,
-  list: bool,
-  from: Option<String>,
-  to: Option<String>,
-  positional: Vec<String>,
-}
-
-fn parse_migrate_args(args: &[String]) -> Result<MigrateArgs, ExitCode> {
-  let mut check = false;
-  let mut list = false;
-  let mut from: Option<String> = None;
-  let mut to: Option<String> = None;
-  let mut positional: Vec<String> = Vec::new();
-  let mut iter = args.iter();
-  while let Some(arg) = iter.next() {
-    match arg.as_str() {
-      "--check" => check = true,
-      "--list" => list = true,
-      "-h" | "--help" => {
-        print_migrate_help();
-        return Err(ExitCode::SUCCESS);
-      },
-      "--from" => {
-        let Some(value) = iter.next() else {
-          eprintln!("error: --from needs a value");
-          return Err(ExitCode::from(2));
-        };
-        from = Some(value.clone());
-      },
-      "--to" => {
-        let Some(value) = iter.next() else {
-          eprintln!("error: --to needs a value");
-          return Err(ExitCode::from(2));
-        };
-        to = Some(value.clone());
-      },
-      other if other.starts_with("--from=") => {
-        from = Some(other["--from=".len() ..].to_owned());
-      },
-      other if other.starts_with("--to=") => {
-        to = Some(other["--to=".len() ..].to_owned());
-      },
-      other if other.starts_with('-') => {
-        eprintln!("error: unknown flag '{other}'\nusage: sumu migrate <name> <file-or-dir>...");
-        return Err(ExitCode::from(2));
-      },
-      other => positional.push(other.to_owned()),
-    }
-  }
-  Ok(MigrateArgs {
-    check,
-    list,
-    from,
-    to,
-    positional,
-  })
-}
-
-pub fn migrate(args: &[String]) -> ExitCode {
+#[allow(
+  clippy::needless_pass_by_value,
+  reason = "clap dispatch consumes the parsed args"
+)]
+pub fn migrate(args: MigrateArgs) -> ExitCode {
   let MigrateArgs {
     check,
     list,
     from,
     to,
-    positional,
-  } = match parse_migrate_args(args) {
-    Ok(args) => args,
-    Err(code) => return code,
-  };
+    name,
+    files: paths,
+  } = args;
   if list {
     for migration in sumu_migrate::available_migrations() {
       println!("{}  {}", migration.name, migration.description);
@@ -98,8 +50,8 @@ pub fn migrate(args: &[String]) -> ExitCode {
     println!("rename  alias for rename-ident");
     return ExitCode::SUCCESS;
   }
-  let Some(name) = positional.first() else {
-    eprintln!("error: no migration given\nusage: sumu migrate <name> <file-or-dir>...");
+  let Some(name) = &name else {
+    eprintln!("error: no migration given");
     return ExitCode::from(2);
   };
   let canonical = if name == "rename" {
@@ -138,9 +90,8 @@ pub fn migrate(args: &[String]) -> ExitCode {
     eprintln!("error: rename-ident needs --from <old> --to <new>");
     return ExitCode::from(2);
   }
-  let paths: Vec<PathBuf> = positional[1 ..].iter().map(PathBuf::from).collect();
   if paths.is_empty() {
-    eprintln!("error: no files given\nusage: sumu migrate <name> <file-or-dir>...");
+    eprintln!("error: no files given");
     return ExitCode::from(2);
   }
   let Ok(files) = collect_files(&paths) else {

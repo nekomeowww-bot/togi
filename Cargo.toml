@@ -67,6 +67,9 @@ oxc_codegen = "=0.162.0"
 oxc_span = "=0.162.0"
 oxc_str = "=0.162.0"
 
+# globset: pre-1.0, pinned exactly to the version already in Cargo.lock.
+globset = "=0.4.22"
+
 anyhow = "1.0.104"
 miette = { version = "7.6.0", features = ["fancy"] }
 clap = { version = "4.6.10", features = ["derive"] }
@@ -74,7 +77,8 @@ insta = { version = "1.49.0", features = ["glob"] }
 napi = "3"
 napi-build = "2"
 napi-derive = "3"
-serde_json = "1.0.157"
+notify = "9.0.1"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 logos = "0.16.1"
 proptest = "1.12.0"
 rustc-hash = "2.1.4"

@@ -47,34 +47,38 @@ fn default_code(relative: &str) -> String {
 /// files are skipped.
 #[must_use]
 pub fn grit_rules_from_package_json(text: &str, dir: &Path) -> Vec<GritRuleConfig> {
-  let Some(Json::Object(root)) = parse_json(text) else {
+  let Some(parsed) = parse_json(text) else {
     return Vec::new();
   };
-  let Some(Json::Object(togi)) = json_get(&root, "togi") else {
+  let Some(togi) = parsed
+    .as_object()
+    .and_then(|root| json_get(root, "togi"))
+    .and_then(Json::as_object)
+  else {
     return Vec::new();
   };
-  let Some(Json::Object(lint)) = json_get(togi, "lint") else {
+  let Some(lint) = json_get(togi, "lint").and_then(Json::as_object) else {
     return Vec::new();
   };
-  let Some(Json::Array(items)) = json_get(lint, "rules") else {
+  let Some(items) = json_get(lint, "rules").and_then(Json::as_array) else {
     return Vec::new();
   };
   let mut rules = Vec::new();
   for item in items {
     let (relative, code, severity) = match item {
-      Json::Str(relative) => (relative.clone(), default_code(relative), Severity::Error),
+      Json::String(relative) => (relative.clone(), default_code(relative), Severity::Error),
       Json::Object(fields) => {
-        let Some(Json::Str(relative)) =
+        let Some(Json::String(relative)) =
           json_get(fields, "file").or_else(|| json_get(fields, "path"))
         else {
           continue;
         };
         let code = match json_get(fields, "code") {
-          Some(Json::Str(code)) => code.clone(),
+          Some(Json::String(code)) => code.clone(),
           _ => default_code(relative),
         };
         let severity = match json_get(fields, "severity") {
-          Some(Json::Str(text)) if text == "warning" => Severity::Warning,
+          Some(Json::String(text)) if text == "warning" => Severity::Warning,
           _ => Severity::Error,
         };
         (relative.clone(), code, severity)

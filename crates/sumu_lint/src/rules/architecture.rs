@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use globset::GlobBuilder;
 use togi_syntax::{AstNode as _, TogiImportDeclaration, TogiSyntaxKind, TogiSyntaxNode};
 
 use crate::{
@@ -55,14 +56,17 @@ pub fn architecture_rules_for_db_file(root: &str, file_path: &str) -> Vec<Archit
 /// rule object instead of a list also works.
 #[must_use]
 pub fn architecture_rules_from_package_json(text: &str) -> Vec<ArchitectureRule> {
-  let Some(Json::Object(root)) = parse_json(text) else {
+  let Some(parsed) = parse_json(text) else {
+    return Vec::new();
+  };
+  let Some(root) = parsed.as_object() else {
     return Vec::new();
   };
   let mut rules = Vec::new();
-  if let Some(togi) = json_get(&root, "togi") {
+  if let Some(togi) = root.get("togi") {
     match togi {
       Json::Object(fields) =>
-        if let Some(rules_value) = json_get(fields, "rules") {
+        if let Some(rules_value) = fields.get("rules") {
           rules.extend(rules_from_value(rules_value));
         } else {
           rules.extend(rule_from_object(fields));
@@ -72,10 +76,10 @@ pub fn architecture_rules_from_package_json(text: &str) -> Vec<ArchitectureRule>
     }
   }
   if rules.is_empty() {
-    if let Some(rules_value) = json_get(&root, "rules") {
+    if let Some(rules_value) = root.get("rules") {
       rules.extend(rules_from_value(rules_value));
     } else {
-      rules.extend(rule_from_object(&root));
+      rules.extend(rule_from_object(root));
     }
   }
   rules
@@ -85,25 +89,19 @@ fn rules_from_value(value: &Json) -> Vec<ArchitectureRule> {
   match value {
     Json::Array(items) => items
       .iter()
-      .flat_map(|item| match item {
-        Json::Object(fields) => rule_from_object(fields),
-        _ => Vec::new(),
-      })
+      .flat_map(|item| item.as_object().map_or_else(Vec::new, rule_from_object))
       .collect(),
     Json::Object(fields) => rule_from_object(fields),
     _ => Vec::new(),
   }
 }
 
-fn rule_from_object(fields: &[(String, Json)]) -> Vec<ArchitectureRule> {
-  let files_values: Vec<String> = match json_get(fields, "files") {
-    Some(Json::Str(text)) => vec![text.clone()],
+fn rule_from_object(fields: &serde_json::Map<String, Json>) -> Vec<ArchitectureRule> {
+  let files_values: Vec<String> = match fields.get("files") {
+    Some(Json::String(text)) => vec![text.clone()],
     Some(Json::Array(items)) => items
       .iter()
-      .filter_map(|item| match item {
-        Json::Str(text) => Some(text.clone()),
-        _ => None,
-      })
+      .filter_map(|item| item.as_str().map(ToOwned::to_owned))
       .collect(),
     _ => return Vec::new(),
   };
@@ -119,17 +117,14 @@ fn rule_from_object(fields: &[(String, Json)]) -> Vec<ArchitectureRule> {
     .collect()
 }
 
-fn json_string_list(fields: &[(String, Json)], keys: &[&str]) -> Vec<String> {
+fn json_string_list(fields: &serde_json::Map<String, Json>, keys: &[&str]) -> Vec<String> {
   for key in keys {
-    match json_get(fields, key) {
-      Some(Json::Str(text)) => return vec![text.clone()],
+    match fields.get(*key) {
+      Some(Json::String(text)) => return vec![text.clone()],
       Some(Json::Array(items)) => {
         return items
           .iter()
-          .filter_map(|item| match item {
-            Json::Str(text) => Some(text.clone()),
-            _ => None,
-          })
+          .filter_map(|item| item.as_str().map(ToOwned::to_owned))
           .collect();
       },
       _ => {},
@@ -138,11 +133,11 @@ fn json_string_list(fields: &[(String, Json)], keys: &[&str]) -> Vec<String> {
   Vec::new()
 }
 
-pub(super) fn json_get<'a>(fields: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
-  fields
-    .iter()
-    .find(|(name, _)| name == key)
-    .map(|(_, value)| value)
+pub(super) fn json_get<'a>(
+  fields: &'a serde_json::Map<String, Json>,
+  key: &str,
+) -> Option<&'a Json> {
+  fields.get(key)
 }
 
 pub fn check_architecture(
@@ -260,49 +255,63 @@ fn glob_matches(pattern: &str, path: &str) -> bool {
   let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
   let path = path.strip_prefix("./").unwrap_or(path);
   if !pattern.contains('/') {
+    // With `literal_separator`, a slash-less pattern cannot match a path
+    // containing `/` (and `*`/`?` never cross it), so matching the basename
+    // alone preserves the old basename-or-full-path behaviour.
     let basename = path.rsplit('/').next().unwrap_or(path);
-    return wildcard_matches(pattern, basename) || wildcard_matches(pattern, path);
+    return globset_matches(pattern, basename);
   }
-  let pattern_segments: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
-  let path_segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-  glob_segments(&pattern_segments, &path_segments)
-}
-
-fn glob_segments(pattern: &[&str], path: &[&str]) -> bool {
-  if pattern.is_empty() {
-    return path.is_empty();
+  let pattern = normalize_pattern(pattern);
+  let path = path
+    .split('/')
+    .filter(|segment| !segment.is_empty())
+    .collect::<Vec<_>>()
+    .join("/");
+  if globset_matches(&pattern, &path) {
+    return true;
   }
-  if pattern[0] == "**" {
-    // `**` matches zero or more segments.
-    return (0 ..= path.len()).any(|skip| glob_segments(&pattern[1 ..], &path[skip ..]));
-  }
-  if path.is_empty() {
-    return false;
-  }
-  if pattern[0].contains('*') && pattern[0].len() > 2 && pattern[0].starts_with("**") {
-    // `**.tg` style: treat a segment starting with `**` as `*` plus a
-    // zero-or-more-segments match by also trying the rest.
-    if wildcard_matches(pattern[0], path[0]) && glob_segments(&pattern[1 ..], &path[1 ..]) {
+  // The old matcher treated a trailing `**` as zero or more segments, so
+  // `src/domain/**` also matched `src/domain`; globset requires the
+  // separator, so retry with trailing `**` segments stripped.
+  let mut stripped = pattern.as_str();
+  while let Some(prefix) = stripped.strip_suffix("/**") {
+    if globset_matches(prefix, &path) {
       return true;
     }
-    return glob_segments(pattern, &path[1 ..]);
+    stripped = prefix;
   }
-  wildcard_matches(pattern[0], path[0]) && glob_segments(&pattern[1 ..], &path[1 ..])
+  false
 }
 
-fn wildcard_matches(pattern: &str, text: &str) -> bool {
-  let pattern: Vec<char> = pattern.chars().collect();
-  let text: Vec<char> = text.chars().collect();
-  wildcard_inner(&pattern, &text)
+/// Rewrites a slash-containing pattern for globset, preserving the old
+/// matcher's segment handling: empty segments are dropped, and a segment
+/// starting with `**` (e.g. `**.tg`) becomes `**` plus a single-segment
+/// wildcard (`**/*.tg`), so it still matches at any depth.
+fn normalize_pattern(pattern: &str) -> String {
+  let mut segments: Vec<String> = Vec::new();
+  for segment in pattern.split('/').filter(|segment| !segment.is_empty()) {
+    if segment.len() > 2 && segment.starts_with("**") {
+      let rest = segment.trim_start_matches('*');
+      segments.push("**".to_owned());
+      segments.push(format!("*{rest}"));
+    } else {
+      segments.push(segment.to_owned());
+    }
+  }
+  segments.join("/")
 }
 
-fn wildcard_inner(pattern: &[char], text: &[char]) -> bool {
-  match pattern.first() {
-    None => text.is_empty(),
-    Some('*') => (0 ..= text.len()).any(|skip| wildcard_inner(&pattern[1 ..], &text[skip ..])),
-    Some('?') => !text.is_empty() && wildcard_inner(&pattern[1 ..], &text[1 ..]),
-    Some(expected) =>
-      text.first().is_some_and(|actual| actual == expected)
-        && wildcard_inner(&pattern[1 ..], &text[1 ..]),
-  }
+fn globset_matches(pattern: &str, path: &str) -> bool {
+  // `literal_separator` keeps `*` (and `?`) inside a single segment, as the
+  // old segment matcher did; `backslash_escape` stays off because the old
+  // matcher had no escape mechanism and treated `\` literally. Invalid
+  // patterns (unclosed character class, ...) simply do not match.
+  let Ok(glob) = GlobBuilder::new(pattern)
+    .literal_separator(true)
+    .backslash_escape(false)
+    .build()
+  else {
+    return false;
+  };
+  glob.compile_matcher().is_match(path)
 }

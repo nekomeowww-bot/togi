@@ -1,8 +1,43 @@
-use std::{fmt::Write as _, path::Path};
+use std::path::Path;
+
+use serde::Serialize;
 
 use crate::workspace::DiskFile;
 
-/// One diagnostic collected for `--json` output.
+/// A byte range in `--json` output (`range` object).
+#[derive(Serialize)]
+pub struct JsonRange {
+  /// Start byte offset.
+  pub start: u32,
+  /// End byte offset.
+  pub end: u32,
+}
+
+/// One related location in `--json` output.
+#[derive(Serialize)]
+pub struct JsonRelated {
+  /// The related location's label.
+  pub message: String,
+  /// Where it points.
+  pub range: JsonRange,
+}
+
+#[derive(Serialize)]
+struct JsonEdit {
+  start: u32,
+  end: u32,
+  replacement: String,
+}
+
+#[derive(Serialize)]
+struct JsonFix {
+  message: String,
+  safety: &'static str,
+  edits: Vec<JsonEdit>,
+}
+
+/// One diagnostic collected for `--json` output, in wire field order.
+#[derive(Serialize)]
 pub struct CollectedDiagnostic {
   file: String,
   code: String,
@@ -10,11 +45,10 @@ pub struct CollectedDiagnostic {
   message: String,
   line: usize,
   column: usize,
-  start: u32,
-  end: u32,
+  range: JsonRange,
   hint: Option<String>,
-  fixes: Vec<togi_syntax::Fix>,
-  related: Vec<togi_db::RelatedLocation>,
+  fixes: Vec<JsonFix>,
+  related: Vec<JsonRelated>,
 }
 
 /// Where diagnostics go: human-readable stderr frames or a JSON array.
@@ -56,14 +90,39 @@ impl DiagSink {
           message: diagnostic.message().to_owned(),
           line,
           column,
-          start,
-          end,
+          range: JsonRange { start, end },
           hint: diagnostic
             .hint()
             .map(ToOwned::to_owned)
             .or_else(|| diagnostic.fixes().first().map(|fix| fix.message.clone())),
-          fixes: diagnostic.fixes().to_vec(),
-          related: diagnostic.related().to_vec(),
+          fixes: diagnostic
+            .fixes()
+            .iter()
+            .map(|fix| JsonFix {
+              message: fix.message.clone(),
+              safety: fix.safety.as_str(),
+              edits: fix
+                .edits
+                .iter()
+                .map(|edit| JsonEdit {
+                  start: u32::from(edit.range.start()),
+                  end: u32::from(edit.range.end()),
+                  replacement: edit.replacement.clone(),
+                })
+                .collect(),
+            })
+            .collect(),
+          related: diagnostic
+            .related()
+            .iter()
+            .map(|location| JsonRelated {
+              message: location.message().to_owned(),
+              range: JsonRange {
+                start: u32::from(location.range().start()),
+                end: u32::from(location.range().end()),
+              },
+            })
+            .collect(),
         });
       },
     }
@@ -72,7 +131,10 @@ impl DiagSink {
   /// Flush collected diagnostics as JSON when in JSON mode.
   pub fn finish(self) {
     if let Self::Json(collected) = self {
-      println!("{}", render_diagnostics_json(&collected));
+      println!(
+        "{}",
+        serde_json::to_string(&collected).unwrap_or_else(|_| "[]".to_owned())
+      );
     }
   }
 }
@@ -90,106 +152,10 @@ fn line_column(source: &str, start: u32) -> (usize, usize) {
   (line, column)
 }
 
-fn json_escape(text: &str) -> String {
-  let mut out = String::with_capacity(text.len());
-  for ch in text.chars() {
-    match ch {
-      '"' => out.push_str("\\\""),
-      '\\' => out.push_str("\\\\"),
-      '\n' => out.push_str("\\n"),
-      '\r' => out.push_str("\\r"),
-      '\t' => out.push_str("\\t"),
-      ch if (ch as u32) < 0x20 => {
-        let _ = write!(out, "\\u{:04x}", ch as u32);
-      },
-      ch => out.push(ch),
-    }
-  }
-  out
-}
 /// Render `text` as a JSON string literal.
 #[must_use]
 pub fn json_string(text: &str) -> String {
-  format!("\"{}\"", json_escape(text))
-}
-
-fn render_fixes_json(fixes: &[togi_syntax::Fix]) -> String {
-  let mut out = String::from("[");
-  for (index, fix) in fixes.iter().enumerate() {
-    if index > 0 {
-      out.push(',');
-    }
-    let mut edits = String::from("[");
-    for (edit_index, edit) in fix.edits.iter().enumerate() {
-      if edit_index > 0 {
-        edits.push(',');
-      }
-      let _ = write!(
-        edits,
-        "{{\"start\":{},\"end\":{},\"replacement\":{}}}",
-        u32::from(edit.range.start()),
-        u32::from(edit.range.end()),
-        json_string(&edit.replacement),
-      );
-    }
-    edits.push(']');
-    let _ = write!(
-      out,
-      "{{\"message\":{},\"safety\":{},\"edits\":{edits}}}",
-      json_string(&fix.message),
-      json_string(fix.safety.as_str()),
-    );
-  }
-  out.push(']');
-  out
-}
-
-fn render_related_json(related: &[togi_db::RelatedLocation]) -> String {
-  let mut out = String::from("[");
-  for (index, location) in related.iter().enumerate() {
-    if index > 0 {
-      out.push(',');
-    }
-    let range = location.range();
-    let _ = write!(
-      out,
-      "{{\"message\":{},\"range\":{{\"start\":{},\"end\":{}}}}}",
-      json_string(location.message()),
-      u32::from(range.start()),
-      u32::from(range.end()),
-    );
-  }
-  out.push(']');
-  out
-}
-
-fn render_diagnostics_json(diagnostics: &[CollectedDiagnostic]) -> String {
-  let mut out = String::from("[");
-  for (index, diagnostic) in diagnostics.iter().enumerate() {
-    if index > 0 {
-      out.push(',');
-    }
-    let hint = diagnostic
-      .hint
-      .as_ref()
-      .map_or_else(|| "null".to_owned(), |hint| json_string(hint));
-    let fixes = render_fixes_json(&diagnostic.fixes);
-    let related = render_related_json(&diagnostic.related);
-    let _ = write!(
-      out,
-      "{{\"file\":{},\"code\":{},\"severity\":{},\"message\":{},\"line\":{},\"column\":{},\"range\":{{\"start\":{},\"end\":{}}},\"hint\":{hint},\"fixes\":{fixes},\"related\":{related}}}",
-      json_string(&diagnostic.file),
-      json_string(&diagnostic.code),
-      json_string(diagnostic.severity),
-      json_string(&diagnostic.message),
-      diagnostic.line,
-      diagnostic.column,
-      diagnostic.start,
-      diagnostic.end,
-    );
-  }
-  out.push(']');
-  out
+  serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
 /// Report type diagnostics; returns true when any error-severity one exists.

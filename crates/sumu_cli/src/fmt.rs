@@ -8,65 +8,34 @@ use std::{
   process::ExitCode,
 };
 
-struct FmtArgs {
-  check: bool,
-  stdin: bool,
-  ext: Option<String>,
-  paths: Vec<PathBuf>,
+/// Format `.tg`/`.tgx` sources in place (or stdin with `--stdin`).
+#[derive(clap::Args)]
+pub struct FmtArgs {
+  /// Exit 1 when any file differs from its formatted form
+  #[arg(long)]
+  pub check: bool,
+  /// Read from stdin and write the formatted result to stdout
+  #[arg(long)]
+  pub stdin: bool,
+  /// Source extension for `--stdin` input (`tg` or `tgx`, default `tg`)
+  #[arg(long)]
+  pub ext: Option<String>,
+  /// Files or directories to format
+  #[arg(value_name = "FILE_OR_DIR")]
+  pub paths: Vec<PathBuf>,
 }
 
-fn parse_fmt_args(args: &[String]) -> Result<FmtArgs, ExitCode> {
-  let mut check = false;
-  let mut stdin = false;
-  let mut ext: Option<String> = None;
-  let mut paths: Vec<PathBuf> = Vec::new();
-  let mut iter = args.iter();
-  while let Some(arg) = iter.next() {
-    match arg.as_str() {
-      "--check" => check = true,
-      "--stdin" => stdin = true,
-      "--ext" => {
-        let Some(value) = iter.next() else {
-          eprintln!("error: --ext needs a value (tg or tgx)");
-          return Err(ExitCode::from(2));
-        };
-        ext = Some(value.clone());
-      },
-      "-h" | "--help" => {
-        println!("usage: sumu fmt [--check] [--stdin [--ext tg|tgx]] <file-or-dir>...");
-        return Err(ExitCode::SUCCESS);
-      },
-      other if other.starts_with("--ext=") => {
-        ext = Some(other["--ext=".len() ..].to_owned());
-      },
-      other if other.starts_with('-') => {
-        eprintln!(
-          "error: unknown flag '{other}'\nusage: sumu fmt [--check] [--stdin [--ext tg|tgx]] \
-         <file-or-dir>..."
-        );
-        return Err(ExitCode::from(2));
-      },
-      other => paths.push(PathBuf::from(other)),
-    }
-  }
-  Ok(FmtArgs {
-    check,
-    stdin,
-    ext,
-    paths,
-  })
-}
-
-pub fn fmt(args: &[String]) -> ExitCode {
+#[allow(
+  clippy::needless_pass_by_value,
+  reason = "clap dispatch consumes the parsed args"
+)]
+pub fn fmt(args: FmtArgs) -> ExitCode {
   let FmtArgs {
     check,
     stdin,
     ext,
     paths,
-  } = match parse_fmt_args(args) {
-    Ok(args) => args,
-    Err(code) => return code,
-  };
+  } = args;
   let kind = match ext.as_deref() {
     None | Some("tg") => sumu_fmt::FileKind::Tg,
     Some("tgx") => sumu_fmt::FileKind::Tgx,
@@ -83,9 +52,7 @@ pub fn fmt(args: &[String]) -> ExitCode {
     return ExitCode::from(2);
   }
   if paths.is_empty() {
-    eprintln!(
-      "error: no files given\nusage: sumu fmt [--check] [--stdin [--ext tg|tgx]] <file-or-dir>..."
-    );
+    eprintln!("error: no files given");
     return ExitCode::from(2);
   }
 
