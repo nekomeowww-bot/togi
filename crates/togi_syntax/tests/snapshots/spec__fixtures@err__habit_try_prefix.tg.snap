@@ -50,6 +50,8 @@ habit_try_prefix.tg:1:9 ━━━━━━━━━━━━━━━━━━�
   
   i write the postfix form: `value.try`
   
+  i fix: rewrite `try e` as `e.try`
+  
 
 fix: rewrite `try e` as `e.try`
   8..12: "try " -> ""

@@ -51,6 +51,8 @@ habit_type_semicolon_fields.tg:1:18 ━━━━━━━━━━━━━━�
   
   i separate type fields with `,`: `{ a: Int, b: String }`
   
+  i fix: replace `;` with `,`
+  
 
 fix: replace `;` with `,`
   17..18: ";" -> ","

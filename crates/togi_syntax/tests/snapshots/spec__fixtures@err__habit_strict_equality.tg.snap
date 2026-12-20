@@ -69,6 +69,8 @@ habit_strict_equality.tg:1:15 ━━━━━━━━━━━━━━━━�
   
   i togi equality is `==` (SameValueZero, ADR-0025: `NaN == NaN` is true)
   
+  i fix: replace `===` with `==`
+  
 
 fix: replace `===` with `==`
   14..17: "===" -> "=="
@@ -82,6 +84,8 @@ habit_strict_equality.tg:2:15 ━━━━━━━━━━━━━━━━�
     3 │ 
   
   i togi equality is `!=` (SameValueZero, ADR-0025: `NaN == NaN` is true)
+  
+  i fix: replace `!==` with `!=`
   
 
 fix: replace `!==` with `!=`

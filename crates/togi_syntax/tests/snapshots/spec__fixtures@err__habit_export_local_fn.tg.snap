@@ -113,6 +113,8 @@ habit_export_local_fn.tg:2:3 ━━━━━━━━━━━━━━━━━
   
   i drop `export`: a `fn` declared inside a block is private to that block
   
+  i fix: remove `export`
+  
 
 fix: remove `export`
   21..27: "export" -> ""

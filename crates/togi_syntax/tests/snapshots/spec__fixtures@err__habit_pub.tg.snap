@@ -89,6 +89,8 @@ habit_pub.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━
   
   i togi marks exports with `export`, as in JavaScript (ADR-0018)
   
+  i fix: replace `pub` with `export`
+  
 
 fix: replace `pub` with `export`
   0..3: "pub" -> "export"
@@ -104,6 +106,8 @@ habit_pub.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━
   
   i togi marks exports with `export`, as in JavaScript (ADR-0018)
   
+  i fix: replace `pub` with `export`
+  
 
 fix: replace `pub` with `export`
   19..22: "pub" -> "export"
@@ -118,6 +122,8 @@ habit_pub.tg:3:1 ━━━━━━━━━━━━━━━━━━━━━
     4 │ 
   
   i togi marks exports with `export`, as in JavaScript (ADR-0018)
+  
+  i fix: replace `pub` with `export`
   
 
 fix: replace `pub` with `export`

@@ -78,6 +78,8 @@ habit_import_type.tg:1:8 ━━━━━━━━━━━━━━━━━━�
   
   i drop `type`: togi knows types from values, so it erases type-only imports itself (ADR-0018)
   
+  i fix: drop `type`
+  
 
 fix: drop `type`
   7..11: "type" -> ""
@@ -92,6 +94,8 @@ habit_import_type.tg:2:8 ━━━━━━━━━━━━━━━━━━�
     4 │ 
   
   i drop `type`: togi knows types from values, so it erases type-only imports itself (ADR-0018)
+  
+  i fix: drop `type`
   
 
 fix: drop `type`

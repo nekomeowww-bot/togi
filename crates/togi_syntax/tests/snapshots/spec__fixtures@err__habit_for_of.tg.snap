@@ -60,6 +60,8 @@ habit_for_of.tg:1:7 ━━━━━━━━━━━━━━━━━━━━
   
   i iterate with `in`: `for x in xs`
   
+  i fix: replace `of` with `in`
+  
 
 fix: replace `of` with `in`
   6..8: "of" -> "in"

@@ -1,9 +1,11 @@
 //! The one diagnostic type shared by every compiler stage (ADR-0035).
 //!
-//! Syntax diagnostics keep their original Biome payload so a wrapped syntax
-//! error renders exactly like `togi parse`. A togi code such as
-//! `togi/unsupported` cannot be a Biome category (a closed upstream list),
-//! so it is rendered as a prefix of the message instead.
+//! Syntax diagnostics enter through [`Diagnostic::from_syntax`] as plain
+//! fields (code, message, range, fixes, the parser hint, and detail
+//! locations as related), so a wrapped syntax error renders exactly like
+//! `togi parse`. A togi code such as `togi/unsupported` cannot be a Biome
+//! category (a closed upstream list), so it is rendered as a prefix of
+//! the message instead.
 
 mod codes;
 mod core;

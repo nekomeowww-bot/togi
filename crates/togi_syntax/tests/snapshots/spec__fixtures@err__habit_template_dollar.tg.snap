@@ -39,6 +39,8 @@ habit_template_dollar.tg:1:10 ━━━━━━━━━━━━━━━━�
   
   i togi interpolation is `{expr}` without the `$`: drop the `$`
   
+  i fix: drop the `$`
+  
 
 fix: drop the `$`
   9..10: "$" -> ""

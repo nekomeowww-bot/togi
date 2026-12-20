@@ -46,6 +46,8 @@ habit_unary_power.tg:1:16 ━━━━━━━━━━━━━━━━━━
   
   i parenthesize it: `(-2) ** 2`, or negate the power: `-(2 ** 2)`
   
+  i fix: parenthesize the unary operand: `(-2) ** 2`
+  
 
 fix: parenthesize the unary operand: `(-2) ** 2`
   12..12: "" -> "("

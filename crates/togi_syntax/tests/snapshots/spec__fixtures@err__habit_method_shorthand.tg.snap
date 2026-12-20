@@ -45,6 +45,8 @@ habit_method_shorthand.tg:1:11 ━━━━━━━━━━━━━━━━�
   
   i write the method as a field holding a closure: `greet: () => { … }`
   
+  i fix: rewrite the method as `greet: () => { … }`
+  
 
 fix: rewrite the method as `greet: () => { … }`
   15..15: "" -> ": "

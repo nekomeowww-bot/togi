@@ -50,6 +50,8 @@ habit_arrow_record_body.tg:1:14 ━━━━━━━━━━━━━━━━
   
   i wrap the record in parentheses: `({ value: v })`
   
+  i fix: wrap the record in parentheses
+  
 
 fix: wrap the record in parentheses
   13..13: "" -> "("

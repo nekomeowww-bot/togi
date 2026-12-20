@@ -37,6 +37,8 @@ brace_in_string_css.tg:1:12 ━━━━━━━━━━━━━━━━━�
       │            ^
     2 │ 
   
+  i fix: rewrite the string as a raw string `r'…'`
+  
 
 fix: rewrite the string as a raw string `r'…'`
   8..8: "" -> "r"

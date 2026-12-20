@@ -38,6 +38,8 @@ brace_in_string_escaped.tg:2:13 ━━━━━━━━━━━━━━━━
       │             ^
     3 │ 
   
+  i fix: escape the `{` as `\{`
+  
 
 fix: escape the `{` as `\{`
   79..79: "" -> "\\"

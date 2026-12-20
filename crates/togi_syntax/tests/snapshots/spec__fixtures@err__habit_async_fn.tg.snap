@@ -72,6 +72,8 @@ habit_async_fn.tg:1:1 ━━━━━━━━━━━━━━━━━━━�
   
   i a function is async when it awaits: drop `async`, write `fn name() { … }`, and use `.await` inside
   
+  i fix: drop `async`
+  
 
 fix: drop `async`
   0..5: "async" -> ""

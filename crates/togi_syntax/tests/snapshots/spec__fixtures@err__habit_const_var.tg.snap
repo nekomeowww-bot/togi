@@ -43,6 +43,8 @@ habit_const_var.tg:1:1 ━━━━━━━━━━━━━━━━━━━
   
   i declare with `let`: `let name = …` (`let mut name = …` when it changes)
   
+  i fix: replace `const` with `let`
+  
 
 fix: replace `const` with `let`
   0..5: "const" -> "let"
@@ -56,6 +58,8 @@ habit_const_var.tg:2:1 ━━━━━━━━━━━━━━━━━━━
     3 │ 
   
   i declare with `let`: `let name = …` (`let mut name = …` when it changes)
+  
+  i fix: replace `var` with `let`
   
 
 fix: replace `var` with `let`

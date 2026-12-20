@@ -80,6 +80,8 @@ habit_increment.tg:3:4 ━━━━━━━━━━━━━━━━━━━
   
   i write `+= 1`
   
+  i fix: replace `++` with `+= 1`
+  
 
 fix: replace `++` with `+= 1`
   31..33: "++" -> " += 1"
@@ -95,6 +97,8 @@ habit_increment.tg:4:4 ━━━━━━━━━━━━━━━━━━━
     6 │   --i
   
   i write `-= 1`
+  
+  i fix: replace `--` with `-= 1`
   
 
 fix: replace `--` with `-= 1`
@@ -112,6 +116,8 @@ habit_increment.tg:5:3 ━━━━━━━━━━━━━━━━━━━
   
   i write `+= 1` after the target
   
+  i fix: replace `++` with `+= 1`
+  
 
 fix: replace `++` with `+= 1`
   42..44: "++" -> ""
@@ -128,6 +134,8 @@ habit_increment.tg:6:3 ━━━━━━━━━━━━━━━━━━━
     8 │ 
   
   i write `-= 1` after the target
+  
+  i fix: replace `--` with `-= 1`
   
 
 fix: replace `--` with `-= 1`

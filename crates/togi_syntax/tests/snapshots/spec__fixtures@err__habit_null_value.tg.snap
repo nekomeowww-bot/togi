@@ -38,6 +38,8 @@ habit_null_value.tg:1:14 ━━━━━━━━━━━━━━━━━━�
   
   i write `None` for an absent `Option` value; `undefined` is accepted as a JS global, but togi has no `null`
   
+  i fix: replace `null` with `None`
+  
 
 fix: replace `null` with `None`
   13..17: "null" -> "None"

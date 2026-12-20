@@ -43,6 +43,8 @@ habit_at_test.tg:1:1 ━━━━━━━━━━━━━━━━━━━�
   
   i attributes use `#[…]`: write `#[test]`
   
+  i fix: rewrite `@test` as `#[test]`
+  
 
 fix: rewrite `@test` as `#[test]`
   0..1: "@" -> "#["

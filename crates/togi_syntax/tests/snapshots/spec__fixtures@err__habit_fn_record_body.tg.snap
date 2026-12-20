@@ -47,6 +47,8 @@ habit_fn_record_body.tg:1:8 ━━━━━━━━━━━━━━━━━�
   
   i a record body is `= { x: 1 }`: write the body after `=`
   
+  i fix: make the body a record body: `= { … }`
+  
 
 fix: make the body a record body: `= { … }`
   7..7: "" -> "= "

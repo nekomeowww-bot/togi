@@ -48,6 +48,8 @@ habit_regex_literal.tg:1:20 ━━━━━━━━━━━━━━━━━�
   
   i build the pattern with `new RegExp(r'…')`: `new RegExp(r'\s+')`
   
+  i fix: rewrite the regex literal as `new RegExp(r'…')`
+  
 
 fix: rewrite the regex literal as `new RegExp(r'…')`
   19..24: "/\\s+/" -> "new RegExp(r'\\s+')"

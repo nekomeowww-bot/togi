@@ -143,6 +143,8 @@ habit_types.tg:1:9 ━━━━━━━━━━━━━━━━━━━━�
   
   i write `Bool`
   
+  i fix: replace `boolean` with `Bool`
+  
 
 fix: replace `boolean` with `Bool`
   8..15: "boolean" -> "Bool"
@@ -156,6 +158,8 @@ habit_types.tg:1:21 ━━━━━━━━━━━━━━━━━━━━
     3 │ fn c(x: Int[]) = x
   
   i write `()` when there is no return value
+  
+  i fix: replace `void` with `()`
   
 
 fix: replace `void` with `()`
@@ -171,6 +175,8 @@ habit_types.tg:2:11 ━━━━━━━━━━━━━━━━━━━━
     4 │ fn d(x: String?) = x
   
   i write `None` for an absent `Option` value
+  
+  i fix: replace `null` with `None`
   
 
 fix: replace `null` with `None`
@@ -188,6 +194,8 @@ habit_types.tg:3:12 ━━━━━━━━━━━━━━━━━━━━
   
   i write `Array<T>`: `Array<Int>`
   
+  i fix: rewrite `T[]` as `Array<T>`
+  
 
 fix: rewrite `T[]` as `Array<T>`
   59..59: "" -> "Array<"
@@ -203,6 +211,8 @@ habit_types.tg:4:15 ━━━━━━━━━━━━━━━━━━━━
     5 │ 
   
   i write `Option<T>`: `Option<String>`
+  
+  i fix: rewrite `T?` as `Option<T>`
   
 
 fix: rewrite `T?` as `Option<T>`

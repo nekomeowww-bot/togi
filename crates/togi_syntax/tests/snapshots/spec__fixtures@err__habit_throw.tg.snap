@@ -23,6 +23,8 @@ habit_throw.tg:1:1 ━━━━━━━━━━━━━━━━━━━━�
   
   i fail hard with the built-in `panic(message)`, or return an `Err(…)` (ADR-0013)
   
+  i fix: rewrite `throw e` as `panic(e)`
+  
 
 fix: rewrite `throw e` as `panic(e)`
   0..5: "throw" -> "panic("

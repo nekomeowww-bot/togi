@@ -93,6 +93,8 @@ habit_struct_literal_header.tg:1:20 ━━━━━━━━━━━━━━�
   
   i parenthesize the struct literal: `(Point { … })`
   
+  i fix: parenthesize the struct literal
+  
 
 fix: parenthesize the struct literal
   13..13: "" -> "("

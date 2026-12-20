@@ -63,6 +63,8 @@ habit_attribute_equals.tg:2:24 ━━━━━━━━━━━━━━━━�
   
   i named attribute arguments use `:` like record fields: `reason: '…'`
   
+  i fix: replace `=` with `:`
+  
 
 fix: replace `=` with `:`
   95..96: "=" -> ":"

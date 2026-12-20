@@ -45,6 +45,8 @@ habit_await_prefix.tg:1:9 ━━━━━━━━━━━━━━━━━━
   
   i write the postfix form: `value.await`
   
+  i fix: rewrite `await e` as `e.await`
+  
 
 fix: rewrite `await e` as `e.await`
   8..14: "await " -> ""

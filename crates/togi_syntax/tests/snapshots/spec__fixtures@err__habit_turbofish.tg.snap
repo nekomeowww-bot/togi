@@ -51,6 +51,8 @@ habit_turbofish.tg:1:11 ━━━━━━━━━━━━━━━━━━�
   
   i explicit type arguments use turbofish syntax: `id::<Int>(3)`
   
+  i fix: insert `::` for turbofish syntax
+  
 
 fix: insert `::` for turbofish syntax
   10..10: "" -> "::"

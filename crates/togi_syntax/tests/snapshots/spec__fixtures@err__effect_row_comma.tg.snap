@@ -125,6 +125,8 @@ effect_row_comma.tg:2:22 ━━━━━━━━━━━━━━━━━━�
   
   i join effects with `+` (`with Async + Log`, `effect App = Async + Log`)
   
+  i fix: replace `,` with `+`
+  
 
 fix: replace `,` with `+`
   97..98: "," -> "+"
@@ -139,6 +141,8 @@ effect_row_comma.tg:7:38 ━━━━━━━━━━━━━━━━━━�
     8 │ 
   
   i join effects with `+` (`with Async + Log`, `effect App = Async + Log`)
+  
+  i fix: replace `,` with `+`
   
 
 fix: replace `,` with `+`

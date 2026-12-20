@@ -90,6 +90,8 @@ habit_paren_pattern_fields.tg:1:35 ━━━━━━━━━━━━━━━
   
   i write the pattern fields in braces: `State::Loading { … }`
   
+  i fix: replace `( … )` with `{ … }`
+  
 
 fix: replace `( … )` with `{ … }`
   34..35: "(" -> "{"

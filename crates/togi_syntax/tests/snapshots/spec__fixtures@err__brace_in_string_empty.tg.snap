@@ -30,6 +30,8 @@ brace_in_string_empty.tg:1:10 ━━━━━━━━━━━━━━━━�
       │          ^
     2 │ 
   
+  i fix: rewrite the string as a raw string `r'…'`
+  
 
 fix: rewrite the string as a raw string `r'…'`
   8..8: "" -> "r"

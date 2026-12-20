@@ -79,6 +79,8 @@ habit_return_type_colon.tg:1:23 ━━━━━━━━━━━━━━━━
   
   i return types use `-> Type`: `fn name() -> Int = …`
   
+  i fix: replace `:` with `->`
+  
 
 fix: replace `:` with `->`
   22..23: ":" -> "->"

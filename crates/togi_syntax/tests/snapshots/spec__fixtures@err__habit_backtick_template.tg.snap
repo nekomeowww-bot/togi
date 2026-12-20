@@ -94,6 +94,8 @@ habit_backtick_template.tg:1:18 ━━━━━━━━━━━━━━━━
   
   i togi strings use single quotes: '…{expr}…'
   
+  i fix: rewrite the template string with single quotes and `{expr}`
+  
 
 fix: rewrite the template string with single quotes and `{expr}`
   17..18: "`" -> "'"
@@ -111,6 +113,8 @@ habit_backtick_template.tg:2:14 ━━━━━━━━━━━━━━━━
   
   i togi strings use single quotes: '…{expr}…'
   
+  i fix: rewrite the string with single quotes
+  
 
 fix: rewrite the string with single quotes
   47..48: "`" -> "'"
@@ -126,6 +130,8 @@ habit_backtick_template.tg:3:14 ━━━━━━━━━━━━━━━━
     4 │ 
   
   i togi strings use single quotes: '…{expr}…'
+  
+  i fix: rewrite the template string with single quotes and `{expr}`
   
 
 fix: rewrite the template string with single quotes and `{expr}`

@@ -234,6 +234,8 @@ habit_pipe_closure.tg:1:16 ━━━━━━━━━━━━━━━━━�
   
   i write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
   
+  i fix: rewrite the closure as an arrow closure
+  
 
 fix: rewrite the closure as an arrow closure
   15..16: "|" -> ""
@@ -249,6 +251,8 @@ habit_pipe_closure.tg:2:14 ━━━━━━━━━━━━━━━━━�
     4 │ fn empty() = || 'none'
   
   i write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
+  
+  i fix: rewrite the closure as an arrow closure
   
 
 fix: rewrite the closure as an arrow closure
@@ -267,6 +271,8 @@ habit_pipe_closure.tg:3:15 ━━━━━━━━━━━━━━━━━�
   
   i write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
   
+  i fix: rewrite the closure as an arrow closure
+  
 
 fix: rewrite the closure as an arrow closure
   67..68: "|" -> ""
@@ -284,6 +290,8 @@ habit_pipe_closure.tg:4:14 ━━━━━━━━━━━━━━━━━�
   
   i write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
   
+  i fix: rewrite the closure as an arrow closure
+  
 
 fix: rewrite the closure as an arrow closure
   94..96: "||" -> "() =>"
@@ -300,6 +308,8 @@ habit_pipe_closure.tg:5:13 ━━━━━━━━━━━━━━━━━�
   
   i write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
   
+  i fix: rewrite the closure as an arrow closure
+  
 
 fix: rewrite the closure as an arrow closure
   116..117: "|" -> "("
@@ -315,6 +325,8 @@ habit_pipe_closure.tg:6:16 ━━━━━━━━━━━━━━━━━�
     7 │ 
   
   i write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
+  
+  i fix: rewrite the closure as an arrow closure
   
 
 fix: rewrite the closure as an arrow closure

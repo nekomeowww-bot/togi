@@ -39,6 +39,8 @@ habit_loop.tg:1:1 ━━━━━━━━━━━━━━━━━━━━�
   
   i an endless loop is `while true { … }`
   
+  i fix: replace `loop` with `while true`
+  
 
 fix: replace `loop` with `while true`
   0..4: "loop" -> "while true"

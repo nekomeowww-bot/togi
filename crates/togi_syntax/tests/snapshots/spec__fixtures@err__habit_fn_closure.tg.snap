@@ -230,6 +230,8 @@ habit_fn_closure.tg:1:16 ━━━━━━━━━━━━━━━━━━�
   
   i write closures as arrows: `x => …`, `(x, y) => …` or `() => …` (a block body is `x => { … }`)
   
+  i fix: rewrite the closure as an arrow closure
+  
 
 fix: rewrite the closure as an arrow closure
   15..17: "fn" -> ""
@@ -245,6 +247,8 @@ habit_fn_closure.tg:2:14 ━━━━━━━━━━━━━━━━━━�
     4 │ fn empty() = fn() = 0
   
   i write closures as arrows: `x => …`, `(x, y) => …` or `() => …` (a block body is `x => { … }`)
+  
+  i fix: rewrite the closure as an arrow closure
   
 
 fix: rewrite the closure as an arrow closure
@@ -264,6 +268,8 @@ habit_fn_closure.tg:3:15 ━━━━━━━━━━━━━━━━━━�
   
   i write closures as arrows: `x => …`, `(x, y) => …` or `() => …` (a block body is `x => { … }`)
   
+  i fix: rewrite the closure as an arrow closure
+  
 
 fix: rewrite the closure as an arrow closure
   82..84: "fn" -> ""
@@ -281,6 +287,8 @@ habit_fn_closure.tg:4:14 ━━━━━━━━━━━━━━━━━━�
   
   i write closures as arrows: `x => …`, `(x, y) => …` or `() => …` (a block body is `x => { … }`)
   
+  i fix: rewrite the closure as an arrow closure
+  
 
 fix: rewrite the closure as an arrow closure
   111..113: "fn" -> ""
@@ -296,6 +304,8 @@ habit_fn_closure.tg:5:16 ━━━━━━━━━━━━━━━━━━�
     6 │ 
   
   i write closures as arrows: `x => …`, `(x, y) => …` or `() => …` (a block body is `x => { … }`)
+  
+  i fix: rewrite the closure as an arrow closure
   
 
 fix: rewrite the closure as an arrow closure

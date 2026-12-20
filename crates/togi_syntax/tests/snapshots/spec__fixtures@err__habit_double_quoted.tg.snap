@@ -74,6 +74,8 @@ habit_double_quoted.tg:1:14 ━━━━━━━━━━━━━━━━━�
   
   i togi strings use single quotes: '…'
   
+  i fix: rewrite the string with single quotes
+  
 
 fix: rewrite the string with single quotes
   13..14: "\"" -> "'"
@@ -89,6 +91,8 @@ habit_double_quoted.tg:2:14 ━━━━━━━━━━━━━━━━━�
     4 │ 
   
   i togi strings use single quotes: '…'
+  
+  i fix: rewrite the string with single quotes
   
 
 fix: rewrite the string with single quotes
@@ -106,6 +110,8 @@ habit_double_quoted.tg:3:21 ━━━━━━━━━━━━━━━━━�
     4 │ 
   
   i togi strings use single quotes: '…'
+  
+  i fix: rewrite the string with single quotes
   
 
 fix: rewrite the string with single quotes

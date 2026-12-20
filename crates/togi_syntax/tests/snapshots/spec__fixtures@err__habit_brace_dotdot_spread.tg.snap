@@ -55,6 +55,8 @@ habit_brace_dotdot_spread.tg:1:17 ━━━━━━━━━━━━━━━�
   
   i spread uses `...`, as in JavaScript: `Point { ...p, x: 5 }`
   
+  i fix: replace `..` with `...`
+  
 
 fix: replace `..` with `...`
   16..18: ".." -> "..."

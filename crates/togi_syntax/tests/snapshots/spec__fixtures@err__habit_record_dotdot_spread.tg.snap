@@ -61,6 +61,8 @@ habit_record_dotdot_spread.tg:2:22 ━━━━━━━━━━━━━━━
   
   i spread uses `...`, as in JavaScript: `{ ...base }`
   
+  i fix: replace `..` with `...`
+  
 
 fix: replace `..` with `...`
   93..95: ".." -> "..."

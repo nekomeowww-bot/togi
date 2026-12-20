@@ -41,6 +41,8 @@ habit_ternary.tg:1:15 ━━━━━━━━━━━━━━━━━━━�
   
   i write an `if` expression: `if cond { x } else { y }`
   
+  i fix: rewrite the ternary as an `if` expression
+  
 
 fix: rewrite the ternary as an `if` expression
   12..12: "" -> "if "

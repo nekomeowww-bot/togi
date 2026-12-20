@@ -83,6 +83,8 @@ habit_paren_fields.tg:1:13 ━━━━━━━━━━━━━━━━━�
   
   i declare the fields in braces: `struct Point { x: Number, y: Number }`
   
+  i fix: replace `( … )` with `{ … }`
+  
 
 fix: replace `( … )` with `{ … }`
   12..13: "(" -> "{"
@@ -98,6 +100,8 @@ habit_paren_fields.tg:4:9 ━━━━━━━━━━━━━━━━━━
     6 │ 
   
   i declare the fields in braces: `Rect { width: Number, height: Number }`
+  
+  i fix: replace `( … )` with `{ … }`
   
 
 fix: replace `( … )` with `{ … }`

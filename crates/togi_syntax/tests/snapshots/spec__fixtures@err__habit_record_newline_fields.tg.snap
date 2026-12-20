@@ -47,6 +47,8 @@ habit_record_newline_fields.tg:2:3 ━━━━━━━━━━━━━━━
   
   i add a `,` after each field: `{ a: 1, b: 2 }`
   
+  i fix: add a `,` after the field
+  
 
 fix: add a `,` after the field
   14..14: "" -> ","

@@ -38,6 +38,8 @@ habit_effect_comma_alias.tg:1:19 ━━━━━━━━━━━━━━━�
   
   i join effects with `+` (`with Async + Log`, `effect App = Async + Log`)
   
+  i fix: replace `,` with `+`
+  
 
 fix: replace `,` with `+`
   18..19: "," -> "+"

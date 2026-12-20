@@ -2,76 +2,54 @@ use std::{fmt, io};
 
 use togi_syntax::TextRange;
 
-use super::core::{Diagnostic, Kind};
+use super::core::Diagnostic;
 
+// The Biome category stays unset (a `togi/…` code is not a registered
+// category), so the code rides in the message. Advices are the related
+// log lines, the hint, then the fixes as `fix: …` logs — the same order
+// `SyntaxDiagnostic` replays its captured advice events plus fixes in,
+// so `togi parse` and later stages render identically.
 impl biome_diagnostics::Diagnostic for Diagnostic {
   fn category(&self) -> Option<&'static biome_diagnostics::Category> {
-    match &self.kind {
-      Kind::Syntax(diagnostic) => biome_diagnostics::Diagnostic::category(diagnostic.inner()),
-      Kind::Semantic => None,
-    }
+    None
   }
 
   fn severity(&self) -> biome_diagnostics::Severity {
-    match &self.kind {
-      Kind::Syntax(diagnostic) => biome_diagnostics::Diagnostic::severity(diagnostic.inner()),
-      Kind::Semantic if self.warning => biome_diagnostics::Severity::Warning,
-      Kind::Semantic => biome_diagnostics::Severity::Error,
+    if self.warning {
+      biome_diagnostics::Severity::Warning
+    } else {
+      biome_diagnostics::Severity::Error
     }
   }
 
   fn message(&self, fmt: &mut biome_diagnostics::console::fmt::Formatter<'_>) -> io::Result<()> {
-    match &self.kind {
-      Kind::Syntax(diagnostic) =>
-        fmt.write_str(&format!("{}: {}", self.code, diagnostic.message())),
-      Kind::Semantic => fmt.write_str(&self.to_string()),
-    }
+    fmt.write_str(&self.to_string())
   }
 
   fn description(&self, fmt: &mut std::fmt::Formatter<'_>) -> fmt::Result {
-    match &self.kind {
-      Kind::Syntax(diagnostic) => write!(fmt, "{}: {}", self.code, diagnostic.message()),
-      Kind::Semantic => write!(fmt, "{self}"),
-    }
+    write!(fmt, "{self}")
   }
 
   fn location(&self) -> biome_diagnostics::Location<'_> {
-    match &self.kind {
-      Kind::Syntax(diagnostic) => biome_diagnostics::Diagnostic::location(diagnostic.inner()),
-      Kind::Semantic => biome_diagnostics::Location::builder()
-        .span(&self.range)
-        .build(),
-    }
+    biome_diagnostics::Location::builder()
+      .span(&self.range)
+      .build()
   }
 
   fn advices(&self, visitor: &mut dyn biome_diagnostics::Visit) -> io::Result<()> {
-    match &self.kind {
-      Kind::Syntax(diagnostic) =>
-        biome_diagnostics::Diagnostic::advices(diagnostic.inner(), visitor),
-      Kind::Semantic => {
-        for related in &self.related {
-          visitor.record_log(biome_diagnostics::LogCategory::Info, &related.message)?;
-        }
-        if let Some(hint) = &self.hint {
-          visitor.record_log(biome_diagnostics::LogCategory::Info, hint)?;
-        }
-        for fix in &self.fixes {
-          visitor.record_log(
-            biome_diagnostics::LogCategory::Info,
-            &format!("fix: {}", fix.message),
-          )?;
-        }
-        Ok(())
-      },
+    for related in &self.related {
+      visitor.record_log(biome_diagnostics::LogCategory::Info, &related.message)?;
     }
-  }
-
-  fn verbose_advices(&self, visitor: &mut dyn biome_diagnostics::Visit) -> io::Result<()> {
-    match &self.kind {
-      Kind::Syntax(diagnostic) =>
-        biome_diagnostics::Diagnostic::verbose_advices(diagnostic.inner(), visitor),
-      Kind::Semantic => Ok(()),
+    if let Some(hint) = &self.hint {
+      visitor.record_log(biome_diagnostics::LogCategory::Info, hint)?;
     }
+    for fix in &self.fixes {
+      visitor.record_log(
+        biome_diagnostics::LogCategory::Info,
+        &format!("fix: {}", fix.message),
+      )?;
+    }
+    Ok(())
   }
 }
 

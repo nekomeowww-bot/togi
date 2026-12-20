@@ -47,6 +47,8 @@ brace_in_string_json.tg:2:10 ━━━━━━━━━━━━━━━━━
     3 │ let after = 1
     4 │ 
   
+  i fix: rewrite the string as a raw string `r'…'`
+  
 
 fix: rewrite the string as a raw string `r'…'`
   82..82: "" -> "r"

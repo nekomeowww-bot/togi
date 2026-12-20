@@ -93,6 +93,8 @@ habit_semicolons.tg:2:12 ━━━━━━━━━━━━━━━━━━�
   
   i remove the `;`
   
+  i fix: remove `;`
+  
 
 fix: remove `;`
   20..21: ";" -> ""
@@ -109,6 +111,8 @@ habit_semicolons.tg:3:12 ━━━━━━━━━━━━━━━━━━�
   
   i replace the `;` with a line break
   
+  i fix: replace `;` with a line break
+  
 
 fix: replace `;` with a line break
   33..34: ";" -> "\n"
@@ -123,6 +127,8 @@ habit_semicolons.tg:5:11 ━━━━━━━━━━━━━━━━━━�
     6 │ 
   
   i remove the `;`
+  
+  i fix: remove `;`
   
 
 fix: remove `;`

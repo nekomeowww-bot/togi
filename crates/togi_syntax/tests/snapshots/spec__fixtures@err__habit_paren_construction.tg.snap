@@ -54,6 +54,8 @@ habit_paren_construction.tg:1:15 ━━━━━━━━━━━━━━━�
   
   i construct the fields in braces: `Config { … }`
   
+  i fix: replace `( … )` with `{ … }`
+  
 
 fix: replace `( … )` with `{ … }`
   14..15: "(" -> "{"

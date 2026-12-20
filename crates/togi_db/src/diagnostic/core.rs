@@ -8,17 +8,10 @@ use togi_syntax::{Fix, SyntaxDiagnostic, TextRange};
 
 use super::{codes::UNSUPPORTED_CODE, related::RelatedLocation, render::RelatedDiagnostic};
 
-#[derive(Debug, Clone)]
-pub(super) enum Kind {
-  /// A parser diagnostic, retained whole so its rendering (detail frames,
-  /// hints) is unchanged.
-  Syntax(SyntaxDiagnostic),
-  /// A diagnostic built by a later stage from a code, message and range.
-  Semantic,
-}
-
-/// A problem found by any compiler stage: syntax, HIR lowering, name
-/// resolution or code generation. All stages render through
+/// A problem found by any compiler stage.
+///
+/// Syntax diagnostics enter as plain fields through
+/// [`Diagnostic::from_syntax`]; all stages render through
 /// [`Diagnostic::render`], so errors from every stage look the same.
 #[derive(Debug, Clone)]
 pub struct Diagnostic {
@@ -29,23 +22,30 @@ pub struct Diagnostic {
   pub(super) hint: Option<String>,
   pub(super) related: Vec<RelatedLocation>,
   pub(super) warning: bool,
-  pub(super) kind: Kind,
 }
 
 impl Diagnostic {
-  /// Wraps a syntax diagnostic without changing how it renders.
+  /// Converts a syntax diagnostic into the shared type: its copied fields
+  /// plus the parser's hint and detail locations as related locations.
   #[must_use]
   pub fn from_syntax(diagnostic: &SyntaxDiagnostic) -> Self {
-    Self {
+    let mut converted = Self {
       code: diagnostic.code().to_owned(),
       message: diagnostic.message().to_owned(),
       range: diagnostic.range(),
       fixes: diagnostic.fixes().to_vec(),
-      hint: None,
+      hint: diagnostic.hint().map(ToOwned::to_owned),
       related: Vec::new(),
       warning: false,
-      kind: Kind::Syntax(diagnostic.clone()),
+    };
+    for (message, span) in diagnostic.detail_advices() {
+      if let Some(span) = span {
+        converted
+          .related
+          .push(RelatedLocation::new(message.clone(), *span));
+      }
     }
+    converted
   }
 
   /// A semantic diagnostic with a stable code such as `togi/unsupported`.
@@ -59,7 +59,6 @@ impl Diagnostic {
       hint: None,
       related: Vec::new(),
       warning: false,
-      kind: Kind::Semantic,
     }
   }
 
@@ -151,24 +150,20 @@ impl Diagnostic {
   /// renders syntax diagnostics.
   #[must_use]
   pub fn render(&self, path: &str, source: &str) -> String {
-    match &self.kind {
-      Kind::Syntax(diagnostic) => diagnostic.render(path, source),
-      Kind::Semantic if self.related.is_empty() => {
-        let error = self
-          .clone()
-          .with_file_path(path)
-          .with_file_source_code(source);
-        print_diagnostic_to_string(&error)
-      },
-      Kind::Semantic => {
-        let wrapped = RelatedDiagnostic {
-          inner: self.clone(),
-          path: path.to_owned(),
-          source: source.to_owned(),
-        };
-        let error = wrapped.with_file_path(path).with_file_source_code(source);
-        print_diagnostic_to_string(&error)
-      },
+    if self.related.is_empty() {
+      let error = self
+        .clone()
+        .with_file_path(path)
+        .with_file_source_code(source);
+      print_diagnostic_to_string(&error)
+    } else {
+      let wrapped = RelatedDiagnostic {
+        inner: self.clone(),
+        path: path.to_owned(),
+        source: source.to_owned(),
+      };
+      let error = wrapped.with_file_path(path).with_file_source_code(source);
+      print_diagnostic_to_string(&error)
     }
   }
 }
