@@ -88,7 +88,7 @@ fn load_files(
     let (source, ok) = match fs::read_to_string(file) {
       Ok(source) => (source, true),
       Err(error) => {
-        eprintln!("error: cannot read {}: {error}", file.display());
+        togi_cli::report::print_error(format!("cannot read {}", file.display()), error);
         (String::new(), false)
       },
     };

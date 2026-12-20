@@ -161,7 +161,7 @@ fn verify_package_inputs(path: &Path) -> Option<LoadedPackage> {
 
 fn emit_smt_files(receipt: &togi_verify::VerificationReceipt, dir: &Path) -> Result<(), ExitCode> {
   if let Err(error) = fs::create_dir_all(dir) {
-    eprintln!("error: cannot create {}: {error}", dir.display());
+    togi_cli::report::print_error(format!("cannot create {}", dir.display()), error);
     return Err(ExitCode::from(2));
   }
   for function in &receipt.functions {
@@ -175,7 +175,7 @@ fn emit_smt_files(receipt: &togi_verify::VerificationReceipt, dir: &Path) -> Res
       );
       let path = dir.join(filename);
       if let Err(error) = write_output(&path, &obligation.content) {
-        eprintln!("error: cannot write {}: {error}", path.display());
+        togi_cli::report::print_error(format!("cannot write {}", path.display()), error);
         return Err(ExitCode::from(2));
       }
     }
@@ -185,7 +185,7 @@ fn emit_smt_files(receipt: &togi_verify::VerificationReceipt, dir: &Path) -> Res
 
 fn emit_lean_files(receipt: &togi_verify::VerificationReceipt, dir: &Path) -> Result<(), ExitCode> {
   if let Err(error) = fs::create_dir_all(dir) {
-    eprintln!("error: cannot create {}: {error}", dir.display());
+    togi_cli::report::print_error(format!("cannot create {}", dir.display()), error);
     return Err(ExitCode::from(2));
   }
   let mut files: Vec<String> = Vec::new();
@@ -202,7 +202,7 @@ fn emit_lean_files(receipt: &togi_verify::VerificationReceipt, dir: &Path) -> Re
     };
     let content = togi_verify::lean::emit_lean_for_file(receipt, &receipt.functions, file);
     if let Err(error) = write_output(&lean_path, &content) {
-      eprintln!("error: cannot write {}: {error}", lean_path.display());
+      togi_cli::report::print_error(format!("cannot write {}", lean_path.display()), error);
       return Err(ExitCode::from(2));
     }
   }
@@ -211,7 +211,7 @@ fn emit_lean_files(receipt: &togi_verify::VerificationReceipt, dir: &Path) -> Re
     &axioms_path,
     &togi_verify::lean::axioms_json(&receipt.axioms),
   ) {
-    eprintln!("error: cannot write {}: {error}", axioms_path.display());
+    togi_cli::report::print_error(format!("cannot write {}", axioms_path.display()), error);
     return Err(ExitCode::from(2));
   }
   Ok(())

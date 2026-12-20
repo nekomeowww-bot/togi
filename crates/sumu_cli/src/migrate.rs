@@ -116,14 +116,14 @@ pub fn migrate(args: &[String]) -> ExitCode {
     let rule_text = match fs::read_to_string(name.as_str()) {
       Ok(text) => text,
       Err(error) => {
-        eprintln!("error: cannot read grit rule {name}: {error}");
+        togi_cli::report::print_error(format!("cannot read grit rule {name}"), error);
         return ExitCode::from(2);
       },
     };
     match sumu_migrate::parse_grit_rule(&rule_text) {
       Ok(rule) => Some(rule),
       Err(error) => {
-        eprintln!("error: cannot parse grit rule {name}: {error}");
+        togi_cli::report::print_message(&format!("cannot parse grit rule {name}: {error}"));
         return ExitCode::from(2);
       },
     }
@@ -189,7 +189,7 @@ fn migrate_file(
   let source = match fs::read_to_string(file) {
     Ok(source) => source,
     Err(error) => {
-      eprintln!("error: cannot read {}: {error}", file.display());
+      togi_cli::report::print_error(format!("cannot read {}", file.display()), error);
       return Ok(MigrateOutcome::IoError);
     },
   };
@@ -228,7 +228,7 @@ fn migrate_file(
     );
     Ok(MigrateOutcome::Differs)
   } else if let Err(error) = crate::atomic::replace_file(file, &result.output) {
-    eprintln!("error: cannot write {}: {error}", file.display());
+    togi_cli::report::print_error(format!("cannot write {}", file.display()), error);
     Ok(MigrateOutcome::IoError)
   } else {
     println!(

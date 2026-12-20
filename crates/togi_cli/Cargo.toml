@@ -19,6 +19,7 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+miette.workspace = true
 togi_codegen.workspace = true
 togi_db.workspace = true
 togi_dts.workspace = true

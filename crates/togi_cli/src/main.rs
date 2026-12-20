@@ -88,7 +88,7 @@ fn parse_file(file: &PathBuf) -> ExitCode {
   let source = match fs::read_to_string(file) {
     Ok(source) => source,
     Err(error) => {
-      eprintln!("error: cannot read {}: {error}", file.display());
+      togi_cli::report::print_error(format!("cannot read {}", file.display()), error);
       return ExitCode::from(2);
     },
   };

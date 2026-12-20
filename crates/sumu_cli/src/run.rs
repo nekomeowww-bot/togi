@@ -101,7 +101,7 @@ fn link_relative_imports(
       if let Some(parent) = dest.parent()
         && let Err(error) = fs::create_dir_all(parent)
       {
-        eprintln!("error: cannot create {}: {error}", parent.display());
+        togi_cli::report::print_error(format!("cannot create {}", parent.display()), error);
         return Err(ExitCode::from(2));
       }
       let linked = {
@@ -178,7 +178,10 @@ fn emit_package_to_temp(
       .components()
       .any(|component| matches!(component, Component::ParentDir))
     {
-      eprintln!("error: module path escapes the common root: {}", disk.rel);
+      togi_cli::report::print_message(&format!(
+        "module path escapes the common root: {}",
+        disk.rel
+      ));
       return Err(ExitCode::from(2));
     }
     let emitted = if test_mode {
@@ -195,7 +198,7 @@ fn emit_package_to_temp(
     };
     let js_path = temp.join(rel_path.with_extension("js"));
     if let Err(error) = write_output(&js_path, &code) {
-      eprintln!("error: cannot write {}: {error}", js_path.display());
+      togi_cli::report::print_error(format!("cannot write {}", js_path.display()), error);
       return Err(ExitCode::from(2));
     }
     if disk.rel == entry_rel {
@@ -235,13 +238,13 @@ pub fn prepare_temp(origin: &Path) -> Result<TempDir, ExitCode> {
   let temp = match TempDir::new() {
     Ok(temp) => temp,
     Err(error) => {
-      eprintln!("error: cannot create temporary directory: {error}");
+      togi_cli::report::print_error("cannot create temporary directory".to_owned(), error);
       return Err(ExitCode::from(2));
     },
   };
   let package_json = temp.path().join("package.json");
   if let Err(error) = write_output(&package_json, "{ \"type\": \"module\" }\n") {
-    eprintln!("error: cannot write {}: {error}", package_json.display());
+    togi_cli::report::print_error(format!("cannot write {}", package_json.display()), error);
     return Err(ExitCode::from(2));
   }
   link_node_modules(temp.path(), origin)?;
@@ -254,16 +257,16 @@ pub fn run_node(path: &Path, args: &[String]) -> ExitCode {
       Some(code) if (0 ..= 255).contains(&code) =>
         ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)),
       Some(code) => {
-        eprintln!("error: node exited with code {code}");
+        togi_cli::report::print_message(&format!("node exited with code {code}"));
         ExitCode::FAILURE
       },
       None => {
-        eprintln!("error: node was terminated by a signal");
+        togi_cli::report::print_message("node was terminated by a signal");
         ExitCode::FAILURE
       },
     },
     Err(error) => {
-      eprintln!("error: cannot run node: {error}");
+      togi_cli::report::print_error("cannot run node".to_owned(), error);
       ExitCode::from(2)
     },
   }

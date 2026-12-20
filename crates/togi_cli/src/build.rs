@@ -66,12 +66,12 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode
     let rel_path = Path::new(&disk.rel);
     let js_path = out_root.join(rel_path.with_extension(ext));
     if let Err(error) = write_output(&js_path, &code) {
-      eprintln!("error: cannot write {}: {error}", js_path.display());
+      crate::report::print_error(format!("cannot write {}", js_path.display()), error);
       return ExitCode::from(2);
     }
     let map_path = out_root.join(rel_path.with_extension(format!("{ext}.map")));
     if let Err(error) = write_output(&map_path, &source_map) {
-      eprintln!("error: cannot write {}: {error}", map_path.display());
+      crate::report::print_error(format!("cannot write {}", map_path.display()), error);
       return ExitCode::from(2);
     }
     // Remove stale opposite-extension outputs when switching between
@@ -89,7 +89,7 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode
     };
     let dts_path = out_root.join(rel_path.with_extension("d.ts"));
     if let Err(error) = write_output(&dts_path, &declarations) {
-      eprintln!("error: cannot write {}: {error}", dts_path.display());
+      crate::report::print_error(format!("cannot write {}", dts_path.display()), error);
       return ExitCode::from(2);
     }
   }
@@ -213,17 +213,19 @@ fn write_emitted_file(
   let map_path_owned = js_path.with_extension(format!("{ext}.map"));
   let map_path = &map_path_owned;
   let Some(code) = emitted.code else {
-    eprintln!("error: internal error: emission produced no code for {rel}");
+    crate::report::print_message(&format!(
+      "internal error: emission produced no code for {rel}"
+    ));
     return Err(ExitCode::from(2));
   };
   if let Err(error) = write_output(js_path, &code) {
-    eprintln!("error: cannot write {}: {error}", js_path.display());
+    crate::report::print_error(format!("cannot write {}", js_path.display()), error);
     return Err(ExitCode::from(2));
   }
   if let Some(source_map) = emitted.source_map
     && let Err(error) = write_output(map_path, &source_map)
   {
-    eprintln!("error: cannot write {}: {error}", map_path.display());
+    crate::report::print_error(format!("cannot write {}", map_path.display()), error);
     return Err(ExitCode::from(2));
   }
   // Remove stale opposite-extension outputs when switching between
@@ -232,11 +234,13 @@ fn write_emitted_file(
   let _ = std::fs::remove_file(js_path.with_extension(other_ext));
   let _ = std::fs::remove_file(js_path.with_extension(format!("{other_ext}.map")));
   let Some(declarations) = togi_dts::emit_dts(db, package, file_id) else {
-    eprintln!("error: internal error: declaration emission produced nothing for {rel}");
+    crate::report::print_message(&format!(
+      "internal error: declaration emission produced nothing for {rel}"
+    ));
     return Err(ExitCode::from(2));
   };
   if let Err(error) = write_output(dts_path, &declarations) {
-    eprintln!("error: cannot write {}: {error}", dts_path.display());
+    crate::report::print_error(format!("cannot write {}", dts_path.display()), error);
     return Err(ExitCode::from(2));
   }
   Ok(())

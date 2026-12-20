@@ -83,7 +83,7 @@ fn lsp(args: &[String]) -> ExitCode {
     Ok(0) => ExitCode::SUCCESS,
     Ok(_) => ExitCode::FAILURE,
     Err(error) => {
-      eprintln!("error: sumu lsp: {error}");
+      togi_cli::report::print_message(&format!("sumu lsp: {error}"));
       ExitCode::from(2)
     },
   }

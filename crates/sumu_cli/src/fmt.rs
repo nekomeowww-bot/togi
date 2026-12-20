@@ -125,7 +125,7 @@ fn run_fmt_stdin(kind: sumu_fmt::FileKind, check: bool, has_paths: bool) -> Exit
   }
   let mut source = String::new();
   if let Err(error) = std::io::stdin().read_to_string(&mut source) {
-    eprintln!("error: cannot read stdin: {error}");
+    togi_cli::report::print_error("cannot read stdin".to_owned(), error);
     return ExitCode::from(2);
   }
   let (code, output) = fmt_stdin_source(&source, kind, check);
@@ -150,7 +150,7 @@ pub fn collect_target_files(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, bool), E
             }
           },
         Err(error) => {
-          eprintln!("error: cannot read {}: {error}", path.display());
+          togi_cli::report::print_error(format!("cannot read {}", path.display()), error);
           io_error = true;
         },
       }
@@ -181,7 +181,7 @@ fn format_file(file: &Path, check: bool) -> FileOutcome {
   let source = match fs::read_to_string(file) {
     Ok(source) => source,
     Err(error) => {
-      eprintln!("error: cannot read {}: {error}", file.display());
+      togi_cli::report::print_error(format!("cannot read {}", file.display()), error);
       return FileOutcome::IoError;
     },
   };
@@ -204,7 +204,7 @@ fn format_file(file: &Path, check: bool) -> FileOutcome {
     eprintln!("error: {} is not formatted", file.display());
     FileOutcome::Differs
   } else if let Err(error) = crate::atomic::replace_file(file, &formatted) {
-    eprintln!("error: cannot write {}: {error}", file.display());
+    togi_cli::report::print_error(format!("cannot write {}", file.display()), error);
     FileOutcome::IoError
   } else {
     FileOutcome::Clean
@@ -258,7 +258,7 @@ pub fn collect_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, ()> {
             }
           },
         Err(error) => {
-          eprintln!("error: cannot read {}: {error}", path.display());
+          togi_cli::report::print_error(format!("cannot read {}", path.display()), error);
           io_error = true;
         },
       }

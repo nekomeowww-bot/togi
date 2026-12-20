@@ -14,5 +14,7 @@ pub mod check;
 pub mod json;
 /// Path normalization helpers.
 pub mod paths;
+/// Operational failures printed as miette reports.
+pub mod report;
 /// Package loading and single-file module discovery.
 pub mod workspace;

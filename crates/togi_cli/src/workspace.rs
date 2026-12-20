@@ -198,7 +198,7 @@ pub fn load_package_dir(dir: &Path, verb: &str) -> Result<LoadedPackage, ExitCod
   let files = match collect_disk_files(&src) {
     Ok(files) => files,
     Err((path, error)) => {
-      eprintln!("error: cannot read {}: {error}", path.display());
+      crate::report::print_error(format!("cannot read {}", path.display()), error);
       return Err(ExitCode::from(2));
     },
   };
@@ -255,7 +255,7 @@ pub fn load_entry(path: &Path) -> Result<EntryFile, ExitCode> {
   let source = match fs::read_to_string(path) {
     Ok(source) => source,
     Err(error) => {
-      eprintln!("error: cannot read {}: {error}", path.display());
+      crate::report::print_error(format!("cannot read {}", path.display()), error);
       return Err(ExitCode::from(2));
     },
   };

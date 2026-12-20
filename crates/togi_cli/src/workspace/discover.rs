@@ -141,7 +141,7 @@ pub fn discover_single_package(
       let target_text = match fs::read_to_string(&target_abs) {
         Ok(text) => text,
         Err(error) => {
-          eprintln!("error: cannot read {}: {error}", target_abs.display());
+          crate::report::print_error(format!("cannot read {}", target_abs.display()), error);
           return Err(ExitCode::from(2));
         },
       };

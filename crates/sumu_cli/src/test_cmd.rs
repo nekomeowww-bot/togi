@@ -209,7 +209,7 @@ fn run_tests(
   let runner = render_runner(db, files, file_ids, filter);
   let runner_path = temp.path().join("run-tests.mjs");
   if let Err(error) = write_output(&runner_path, &runner) {
-    eprintln!("error: cannot write {}: {error}", runner_path.display());
+    togi_cli::report::print_error(format!("cannot write {}", runner_path.display()), error);
     return ExitCode::from(2);
   }
   run_node(&runner_path, &[])

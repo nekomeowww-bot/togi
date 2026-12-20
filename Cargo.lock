@@ -2148,6 +2148,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "insta",
+ "miette",
  "togi_codegen",
  "togi_db",
  "togi_dts",

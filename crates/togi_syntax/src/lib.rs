@@ -30,6 +30,7 @@ pub use crate::{
     TextEdit,
     error_code_url,
     help_text,
+    install_terminal_hook,
     render_report,
     render_terminal_report,
     source_span,

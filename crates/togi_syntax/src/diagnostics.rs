@@ -347,11 +347,13 @@ pub fn error_code_url(code: &str) -> String {
   )
 }
 
-/// Installs the terminal-aware miette hook once: unicode graphical
-/// output at width 80 with one context line, with color and terminal
-/// hyperlinks auto-detected from the terminal (stderr). An interactive
-/// terminal gets colors and clickable error codes; piped output is
-/// plain graphical with documentation URLs printed as text.
+/// Installs the terminal-aware miette hook once.
+///
+/// Unicode graphical output at width 80 with one context line, with
+/// color and terminal hyperlinks auto-detected from the terminal
+/// (stderr). An interactive terminal gets colors and clickable error
+/// codes; piped output is plain graphical with documentation URLs
+/// printed as text.
 pub fn install_terminal_hook() {
   static HOOK: std::sync::Once = std::sync::Once::new();
   HOOK.call_once(|| {
