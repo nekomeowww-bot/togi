@@ -8,9 +8,21 @@ grammars.
 
 ## Running locally (no global install)
 
-The extension normally runs inside an isolated Extension Development Host
-window, loaded straight from this checkout — nothing is installed into your
-VS Code profile:
+Inside this repository's nix dev shell (`nix develop`, or direnv via the
+repo's `.envrc`), the shell's `code` is a shim provided by `flake.nix`: it
+builds the extension bundle and `sumu` on demand and launches your
+machine's own VS Code with `--extensionDevelopmentPath` pointing at this
+package. Nothing is installed globally and no system configuration
+changes; outside a togi checkout the shim is a transparent pass-through
+to the next `code` on `PATH`. Just run:
+
+```sh
+code .
+```
+
+Without the dev shell, the extension runs inside an isolated Extension
+Development Host window, loaded straight from this checkout — nothing is
+installed into your VS Code profile either:
 
 1. Build it: `pnpm --filter togi build`
 2. In this repository, press F5 with the **Debug Togi Extension** launch
