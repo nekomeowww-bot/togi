@@ -96,7 +96,7 @@ fn parse_file(file: &PathBuf) -> ExitCode {
   println!("{:#?}", parse.syntax());
   let path = file.display().to_string();
   for diagnostic in parse.diagnostics() {
-    eprint!("{}", diagnostic.render(&path, &source));
+    eprint!("{}", diagnostic.render_terminal(&path, &source));
   }
   if parse.has_errors() {
     ExitCode::FAILURE

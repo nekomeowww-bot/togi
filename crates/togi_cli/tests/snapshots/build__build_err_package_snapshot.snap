@@ -7,7 +7,7 @@ exit code: 1
 --- stdout ---
 
 --- stderr ---
-togi/missing-export
+togi/missing-export (https://github.com/togi-lang/togi/blob/main/docs/errors.md#togi-missing-export)
 
   × module `./a.tg` does not export `nope`
    ╭─[main.tg:1:10]

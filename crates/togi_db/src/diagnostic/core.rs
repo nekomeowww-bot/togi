@@ -151,6 +151,13 @@ impl Diagnostic {
   pub fn render(&self, path: &str, source: &str) -> String {
     togi_syntax::render_report(self.clone().into(), path, source)
   }
+
+  /// Like [`Self::render`], but terminal-aware (colors and clickable
+  /// codes on an interactive terminal).
+  #[must_use]
+  pub fn render_terminal(&self, path: &str, source: &str) -> String {
+    togi_syntax::render_terminal_report(self.clone().into(), path, source)
+  }
 }
 
 impl PartialEq for Diagnostic {

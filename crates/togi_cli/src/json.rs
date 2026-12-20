@@ -39,7 +39,7 @@ impl DiagSink {
   /// Record one diagnostic for `file`/`source`.
   pub fn emit(&mut self, file: &str, source: &str, diagnostic: &togi_db::Diagnostic) {
     match self {
-      Self::Stderr => eprint!("{}", diagnostic.render(file, source)),
+      Self::Stderr => eprint!("{}", diagnostic.render_terminal(file, source)),
       Self::Json(collected) => {
         let (start, end) = diagnostic.range().map_or((0, 0), |range| {
           (u32::from(range.start()), u32::from(range.end()))

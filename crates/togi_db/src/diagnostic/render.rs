@@ -21,6 +21,10 @@ impl miette::Diagnostic for Diagnostic {
     })
   }
 
+  fn url(&self) -> Option<Box<dyn fmt::Display + '_>> {
+    Some(Box::new(togi_syntax::error_code_url(&self.code)))
+  }
+
   fn help(&self) -> Option<Box<dyn fmt::Display + '_>> {
     togi_syntax::help_text(self.hint.as_deref(), &self.fixes)
   }

@@ -47,7 +47,7 @@ exit code: Some(1)
 
 
 --- stderr ---
-togi/syntax
+togi/syntax (https://github.com/togi-lang/togi/blob/main/docs/errors.md#togi-syntax)
 
   × expected a function name but instead found `(`
    ╭─[err/missing_name.tg:1:4]

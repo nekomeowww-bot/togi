@@ -224,6 +224,13 @@ impl SyntaxDiagnostic {
   pub fn render(&self, path: &str, source: &str) -> String {
     render_report(self.clone().into(), path, source)
   }
+
+  /// Like [`Self::render`], but terminal-aware (colors and clickable
+  /// codes on an interactive terminal).
+  #[must_use]
+  pub fn render_terminal(&self, path: &str, source: &str) -> String {
+    render_terminal_report(self.clone().into(), path, source)
+  }
 }
 
 /// The standalone log advices (not introducing a frame or a list), joined
@@ -276,6 +283,10 @@ impl miette::Diagnostic for SyntaxDiagnostic {
     Some(miette::Severity::Error)
   }
 
+  fn url(&self) -> Option<Box<dyn fmt::Display + '_>> {
+    Some(Box::new(error_code_url(self.code)))
+  }
+
   fn help(&self) -> Option<Box<dyn fmt::Display + '_>> {
     help_text(self.hint.as_deref(), &self.fixes)
   }
@@ -325,6 +336,37 @@ pub fn source_span(range: TextRange) -> miette::SourceSpan {
   (start, len).into()
 }
 
+/// The documentation URL for a diagnostic code: its anchor in
+/// `docs/errors.md` in the togi repository (the anchor is the code with
+/// `/` replaced by `-`).
+#[must_use]
+pub fn error_code_url(code: &str) -> String {
+  format!(
+    "https://github.com/togi-lang/togi/blob/main/docs/errors.md#{}",
+    code.replace('/', "-")
+  )
+}
+
+/// Installs the terminal-aware miette hook once: unicode graphical
+/// output at width 80 with one context line, with color and terminal
+/// hyperlinks auto-detected from the terminal (stderr). An interactive
+/// terminal gets colors and clickable error codes; piped output is
+/// plain graphical with documentation URLs printed as text.
+pub fn install_terminal_hook() {
+  static HOOK: std::sync::Once = std::sync::Once::new();
+  HOOK.call_once(|| {
+    let _ = miette::set_hook(Box::new(|_| {
+      Box::new(
+        miette::MietteHandlerOpts::new()
+          .unicode(true)
+          .width(80)
+          .context_lines(1)
+          .build(),
+      )
+    }));
+  });
+}
+
 /// Renders a diagnostic report against `source` (the file at `path`).
 ///
 /// Uses the one handler configuration every togi surface shares: unicode
@@ -337,10 +379,26 @@ pub fn render_report(report: miette::Report, path: &str, source: &str) -> String
     miette::GraphicalReportHandler::new_themed(miette::GraphicalTheme::unicode_nocolor())
       .with_width(80)
       .with_context_lines(1)
-      .with_links(false);
+      .with_urls(false);
   let mut out = String::new();
   let diagnostic: &dyn miette::Diagnostic = report.as_ref();
   let _ = handler.render_report(&mut out, diagnostic);
+  if !out.ends_with('\n') {
+    out.push('\n');
+  }
+  out
+}
+
+/// Like [`render_report`], but through the terminal-aware handler.
+///
+/// Installed by [`install_terminal_hook`]: an interactive terminal gets
+/// colors and clickable error-code links; piped output is plain graphical
+/// with the code's documentation URL printed as text.
+#[must_use]
+pub fn render_terminal_report(report: miette::Report, path: &str, source: &str) -> String {
+  install_terminal_hook();
+  let report = report.with_source_code(miette::NamedSource::new(path, source.to_owned()));
+  let mut out = format!("{report:?}");
   if !out.ends_with('\n') {
     out.push('\n');
   }
