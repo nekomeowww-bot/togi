@@ -31,12 +31,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_template_brace.tg
 
 ## Diagnostics
 
-habit_template_brace.tg:1:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-template-brace
 
-  × togi/habit-template-brace: `{{` starts a record interpolation in a togi string
-  
-  > 1 │ let s = '{{x}}'
-      │           ^^^
-    2 │ 
-  
-  i a literal brace is written `\{`; to interpolate a record, write `{ ({ … }) }` with spaces around it
+  × `{{` starts a record interpolation in a togi string
+   ╭─[habit_template_brace.tg:1:11]
+ 1 │ let s = '{{x}}'
+   ·           ───
+   ╰────
+  help: a literal brace is written `\{`; to interpolate a record, write
+        `{ ({ … }) }` with spaces around it

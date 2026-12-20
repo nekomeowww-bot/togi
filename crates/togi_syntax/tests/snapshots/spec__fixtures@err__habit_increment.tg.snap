@@ -67,77 +67,57 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_increment.tg
 
 ## Diagnostics
 
-habit_increment.tg:3:4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-increment
 
-  × togi/habit-increment: togi has no `++`
-  
-    1 │ fn bump() {
-    2 │   let mut i = 0
-  > 3 │   i++
-      │    ^^
-    4 │   i--
-    5 │   ++i
-  
-  i write `+= 1`
-  
-  i fix: replace `++` with `+= 1`
-  
-
+  × togi has no `++`
+   ╭─[habit_increment.tg:3:4]
+ 2 │   let mut i = 0
+ 3 │   i++
+   ·    ──
+ 4 │   i--
+   ╰────
+  help: write `+= 1`
+        fix: replace `++` with `+= 1`
 fix: replace `++` with `+= 1`
   31..33: "++" -> " += 1"
-habit_increment.tg:4:4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-increment
 
-  × togi/habit-increment: togi has no `--`
-  
-    2 │   let mut i = 0
-    3 │   i++
-  > 4 │   i--
-      │    ^^
-    5 │   ++i
-    6 │   --i
-  
-  i write `-= 1`
-  
-  i fix: replace `--` with `-= 1`
-  
-
+  × togi has no `--`
+   ╭─[habit_increment.tg:4:4]
+ 3 │   i++
+ 4 │   i--
+   ·    ──
+ 5 │   ++i
+   ╰────
+  help: write `-= 1`
+        fix: replace `--` with `-= 1`
 fix: replace `--` with `-= 1`
   37..39: "--" -> " -= 1"
-habit_increment.tg:5:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-increment
 
-  × togi/habit-increment: togi has no `++`
-  
-    3 │   i++
-    4 │   i--
-  > 5 │   ++i
-      │   ^^
-    6 │   --i
-    7 │ }
-  
-  i write `+= 1` after the target
-  
-  i fix: replace `++` with `+= 1`
-  
-
+  × togi has no `++`
+   ╭─[habit_increment.tg:5:3]
+ 4 │   i--
+ 5 │   ++i
+   ·   ──
+ 6 │   --i
+   ╰────
+  help: write `+= 1` after the target
+        fix: replace `++` with `+= 1`
 fix: replace `++` with `+= 1`
   42..44: "++" -> ""
   45..45: "" -> " += 1"
-habit_increment.tg:6:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-increment
 
-  × togi/habit-increment: togi has no `--`
-  
-    4 │   i--
-    5 │   ++i
-  > 6 │   --i
-      │   ^^
-    7 │ }
-    8 │ 
-  
-  i write `-= 1` after the target
-  
-  i fix: replace `--` with `-= 1`
-  
-
+  × togi has no `--`
+   ╭─[habit_increment.tg:6:3]
+ 5 │   ++i
+ 6 │   --i
+   ·   ──
+ 7 │ }
+   ╰────
+  help: write `-= 1` after the target
+        fix: replace `--` with `-= 1`
 fix: replace `--` with `-= 1`
   48..50: "--" -> ""
   51..51: "" -> " -= 1"

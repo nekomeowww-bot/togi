@@ -3,11 +3,11 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "let r = 'a'..3\nconsole.log(r)\n"
 input_file: crates/togi_codegen/tests/fixtures/err/range_value.tg
 ---
-range_value.tg:1:9 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/int-expected
 
-  × togi/int-expected: expected Int, found String
-  
-  > 1 │ let r = 'a'..3
-      │         ^^^
-    2 │ console.log(r)
-    3 │
+  × expected Int, found String
+   ╭─[range_value.tg:1:9]
+ 1 │ let r = 'a'..3
+   ·         ───
+ 2 │ console.log(r)
+   ╰────

@@ -44,12 +44,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/bad_assignment_target.tg
 
 ## Diagnostics
 
-bad_assignment_target.tg:2:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: expected a name, member or index to assign to
-  
-    1 │ fn f() {
-  > 2 │   compute() = 1
-      │             ^
-    3 │ }
-    4 │
+  × expected a name, member or index to assign to
+   ╭─[bad_assignment_target.tg:2:13]
+ 1 │ fn f() {
+ 2 │   compute() = 1
+   ·             ─
+ 3 │ }
+   ╰────

@@ -3,22 +3,19 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "// A local `fn` captures like a closure (ADR-0006): it may read an\n// outer `let mut` but not rebind it.\nfn demo() -> Int {\n  let mut count = 0\n  fn bump() -> Int {\n    count = count + 1\n    count\n  }\n  bump()\n}\nconsole.log(demo())\n"
 input_file: crates/togi_codegen/tests/fixtures/err/local_fn_mutable_capture.tg
 ---
-local_fn_mutable_capture.tg:6:5 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/mutable-capture
 
-  × togi/mutable-capture: cannot assign to `count` inside a closure because it is a `let mut` binding declared outside the closure; return the new value, or keep the state outside the closure (for example, have the closure return the new value and assign it outside: `let inc = () => count + 1`)
-  
-    4 │   let mut count = 0
-    5 │   fn bump() -> Int {
-  > 6 │     count = count + 1
-      │     ^^^^^
-    7 │     count
-    8 │   }
-  
-  i binding declared here
-  
-    2 │ // outer `let mut` but not rebind it.
-    3 │ fn demo() -> Int {
-  > 4 │   let mut count = 0
-      │       ^^^^^^^^^
-    5 │   fn bump() -> Int {
-    6 │     count = count + 1
+  × cannot assign to `count` inside a closure because it is a `let mut`
+  │ binding declared outside the closure; return the new value, or keep the
+  │ state outside the closure (for example, have the closure return the new
+  │ value and assign it outside: `let inc = () => count + 1`)
+   ╭─[local_fn_mutable_capture.tg:6:5]
+ 3 │ fn demo() -> Int {
+ 4 │   let mut count = 0
+   ·       ────┬────
+   ·           ╰── binding declared here
+ 5 │   fn bump() -> Int {
+ 6 │     count = count + 1
+   ·     ─────
+ 7 │     count
+   ╰────

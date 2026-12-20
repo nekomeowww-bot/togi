@@ -48,10 +48,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/jsx_missing_attribute_value.tg
 
 ## Diagnostics
 
-jsx_missing_attribute_value.tgx:1:22 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: expected a JSX attribute value but instead found `>`
-  
-  > 1 │ fn view() = <div id= >hi</div>
-      │                      ^
-    2 │
+  × expected a JSX attribute value but instead found `>`
+   ╭─[jsx_missing_attribute_value.tgx:1:22]
+ 1 │ fn view() = <div id= >hi</div>
+   ·                      ─
+   ╰────

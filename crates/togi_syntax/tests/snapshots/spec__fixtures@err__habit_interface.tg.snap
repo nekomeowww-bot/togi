@@ -18,15 +18,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_interface.tg
 
 ## Diagnostics
 
-habit_interface.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-interface
 
-  × togi/habit-interface: `interface` is not togi syntax
-  
-  > 1 │ interface Bar {
-      │ ^^^^^^^^^^^^^^^
-  > 2 │   x: Number
-  > 3 │ }
-      │ ^
-    4 │ 
-  
-  i declare a structural type: `type Bar = { x: Number }`
+  × `interface` is not togi syntax
+   ╭─[habit_interface.tg:1:1]
+ 1 │ ╭─▶ interface Bar {
+ 2 │ │     x: Number
+ 3 │ ╰─▶ }
+   ╰────
+  help: declare a structural type: `type Bar = { x: Number }`

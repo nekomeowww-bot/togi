@@ -36,19 +36,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_unary_power.tg
 
 ## Diagnostics
 
-habit_unary_power.tg:1:16 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: a unary expression cannot be the left operand of `**`
-  
-  > 1 │ console.log(-2 ** 2)
-      │                ^^
-    2 │ 
-  
-  i parenthesize it: `(-2) ** 2`, or negate the power: `-(2 ** 2)`
-  
-  i fix: parenthesize the unary operand: `(-2) ** 2`
-  
-
+  × a unary expression cannot be the left operand of `**`
+   ╭─[habit_unary_power.tg:1:16]
+ 1 │ console.log(-2 ** 2)
+   ·                ──
+   ╰────
+  help: parenthesize it: `(-2) ** 2`, or negate the power: `-(2 ** 2)`
+        fix: parenthesize the unary operand: `(-2) ** 2`
 fix: parenthesize the unary operand: `(-2) ** 2`
   12..12: "" -> "("
   14..14: "" -> ")"

@@ -3,14 +3,13 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "enum First {\n  Circle { radius: Number },\n}\n\nenum Second {\n  Circle { diameter: Number },\n}\n\nconsole.log(Circle { 1 })\n"
 input_file: crates/togi_codegen/tests/fixtures/err/ambiguous_variant_call.tg
 ---
-ambiguous_variant_call.tg:9:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/ambiguous-variant
 
-  × togi/ambiguous-variant: ambiguous variant `Circle`: it belongs to several enums in scope (First::Circle, Second::Circle); qualify it
-  
-     7 │ }
-     8 │ 
-   > 9 │ console.log(Circle { 1 })
-       │             ^^^^^^
-    10 │ 
-  
-  i fix: qualify the variant as `First::Circle`
+  × ambiguous variant `Circle`: it belongs to several enums in scope
+  │ (First::Circle, Second::Circle); qualify it
+   ╭─[ambiguous_variant_call.tg:9:13]
+ 8 │ 
+ 9 │ console.log(Circle { 1 })
+   ·             ──────
+   ╰────
+  help: fix: qualify the variant as `First::Circle`

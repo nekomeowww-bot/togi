@@ -28,19 +28,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_loop.tg
 
 ## Diagnostics
 
-habit_loop.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-loop
 
-  × togi/habit-loop: `loop` is not togi syntax
-  
-  > 1 │ loop {
-      │ ^^^^
-    2 │   tick()
-    3 │ }
-  
-  i an endless loop is `while true { … }`
-  
-  i fix: replace `loop` with `while true`
-  
-
+  × `loop` is not togi syntax
+   ╭─[habit_loop.tg:1:1]
+ 1 │ loop {
+   · ────
+ 2 │   tick()
+   ╰────
+  help: an endless loop is `while true { … }`
+        fix: replace `loop` with `while true`
 fix: replace `loop` with `while true`
   0..4: "loop" -> "while true"

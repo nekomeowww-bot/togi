@@ -3,10 +3,9 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "type F = fn\n"
 input_file: crates/togi_codegen/tests/fixtures/err/fn_type_missing_parameters.tg
 ---
-fn_type_missing_parameters.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: expected `(` but instead the file ends
-  
-    1 │ type F = fn
-  > 2 │ 
-      │
+  × expected `(` but instead the file ends
+   ╭─[fn_type_missing_parameters.tg:2:1]
+ 1 │ type F = fn
+   ╰────

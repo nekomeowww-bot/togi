@@ -3,11 +3,11 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "let value = Some(1)?\nconsole.log(value)\n"
 input_file: crates/togi_codegen/tests/fixtures/err/propagate_top_level.tg
 ---
-propagate_top_level.tg:1:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/unsupported
 
-  × togi/unsupported: not supported yet: `?` outside a function
-  
-  > 1 │ let value = Some(1)?
-      │             ^^^^^^^^
-    2 │ console.log(value)
-    3 │
+  × not supported yet: `?` outside a function
+   ╭─[propagate_top_level.tg:1:13]
+ 1 │ let value = Some(1)?
+   ·             ────────
+ 2 │ console.log(value)
+   ╰────

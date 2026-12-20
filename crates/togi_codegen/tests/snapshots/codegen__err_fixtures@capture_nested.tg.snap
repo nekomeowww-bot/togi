@@ -3,36 +3,29 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "// A capture hole must be a whole direct argument: nested in an\n// array or under a spread it keeps the ordinary `_` error.\nfn add(a: Int, b: Int) -> Int = a + b\nlet f = add([_], 1)\nlet g = add(..._, 1)\n"
 input_file: crates/togi_codegen/tests/fixtures/err/capture_nested.tg
 ---
-capture_nested.tg:4:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/type-mismatch
 
-  × togi/type-mismatch: expected Int, found Array<Unknown> (parameter `a` of `add`)
-  
-    2 │ // array or under a spread it keeps the ordinary `_` error.
-    3 │ fn add(a: Int, b: Int) -> Int = a + b
-  > 4 │ let f = add([_], 1)
-      │             ^^^
-    5 │ let g = add(..._, 1)
-    6 │ 
-  
+  × expected Int, found Array<Unknown> (parameter `a` of `add`)
+   ╭─[capture_nested.tg:4:13]
+ 3 │ fn add(a: Int, b: Int) -> Int = a + b
+ 4 │ let f = add([_], 1)
+   ·             ───
+ 5 │ let g = add(..._, 1)
+   ╰────
+togi/unresolved-name
 
-capture_nested.tg:4:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  × unknown name `_`
+   ╭─[capture_nested.tg:4:14]
+ 3 │ fn add(a: Int, b: Int) -> Int = a + b
+ 4 │ let f = add([_], 1)
+   ·              ─
+ 5 │ let g = add(..._, 1)
+   ╰────
+togi/unresolved-name
 
-  × togi/unresolved-name: unknown name `_`
-  
-    2 │ // array or under a spread it keeps the ordinary `_` error.
-    3 │ fn add(a: Int, b: Int) -> Int = a + b
-  > 4 │ let f = add([_], 1)
-      │              ^
-    5 │ let g = add(..._, 1)
-    6 │ 
-  
-
-capture_nested.tg:5:16 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  × togi/unresolved-name: unknown name `_`
-  
-    3 │ fn add(a: Int, b: Int) -> Int = a + b
-    4 │ let f = add([_], 1)
-  > 5 │ let g = add(..._, 1)
-      │                ^
-    6 │
+  × unknown name `_`
+   ╭─[capture_nested.tg:5:16]
+ 4 │ let f = add([_], 1)
+ 5 │ let g = add(..._, 1)
+   ·                ─
+   ╰────

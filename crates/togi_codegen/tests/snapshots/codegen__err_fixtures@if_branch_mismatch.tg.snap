@@ -3,10 +3,10 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "fn pick(flag: Bool) = if flag { 1 } else { 'one' }\n"
 input_file: crates/togi_codegen/tests/fixtures/err/if_branch_mismatch.tg
 ---
-if_branch_mismatch.tg:1:42 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/type-mismatch
 
-  × togi/type-mismatch: expected Int, found String
-  
-  > 1 │ fn pick(flag: Bool) = if flag { 1 } else { 'one' }
-      │                                          ^^^^^^^^^
-    2 │
+  × expected Int, found String
+   ╭─[if_branch_mismatch.tg:1:42]
+ 1 │ fn pick(flag: Bool) = if flag { 1 } else { 'one' }
+   ·                                          ─────────
+   ╰────

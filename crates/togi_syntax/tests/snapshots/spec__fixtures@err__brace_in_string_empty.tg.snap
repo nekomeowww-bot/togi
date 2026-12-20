@@ -22,16 +22,14 @@ input_file: crates/togi_syntax/tests/fixtures/err/brace_in_string_empty.tg
 
 ## Diagnostics
 
-brace_in_string_empty.tg:1:10 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-template-brace
 
-  × togi/habit-template-brace: `{` starts an interpolation; write `\{` for a literal brace, or use a raw string `r'…'`
-  
-  > 1 │ let s = '{}'
-      │          ^
-    2 │ 
-  
-  i fix: rewrite the string as a raw string `r'…'`
-  
-
+  × `{` starts an interpolation; write `\{` for a literal brace, or use a raw
+  │ string `r'…'`
+   ╭─[brace_in_string_empty.tg:1:10]
+ 1 │ let s = '{}'
+   ·          ─
+   ╰────
+  help: fix: rewrite the string as a raw string `r'…'`
 fix: rewrite the string as a raw string `r'…'`
   8..8: "" -> "r"

@@ -30,12 +30,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_typeof.tg
 
 ## Diagnostics
 
-habit_typeof.tg:1:10 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-typeof
 
-  × togi/habit-typeof: `typeof` is not togi syntax
-  
-  > 1 │ let ok = typeof x == 'string'
-      │          ^^^^^^
-    2 │ 
-  
-  i test a value's type with a type-test pattern: `match x { String(s) => …, _ => … }`
+  × `typeof` is not togi syntax
+   ╭─[habit_typeof.tg:1:10]
+ 1 │ let ok = typeof x == 'string'
+   ·          ──────
+   ╰────
+  help: test a value's type with a type-test pattern: `match x { String(s) =>
+        …, _ => … }`

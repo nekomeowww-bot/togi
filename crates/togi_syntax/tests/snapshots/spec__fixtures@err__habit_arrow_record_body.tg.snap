@@ -40,19 +40,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_arrow_record_body.tg
 
 ## Diagnostics
 
-habit_arrow_record_body.tg:1:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-arm-record
 
-  × togi/habit-arm-record: a `{` after `=>` starts a block, not a record
-  
-  > 1 │ let f = x => { name: x }
-      │              ^^^^^^^^^^^
-    2 │ 
-  
-  i wrap the record in parentheses: `({ value: v })`
-  
-  i fix: wrap the record in parentheses
-  
-
+  × a `{` after `=>` starts a block, not a record
+   ╭─[habit_arrow_record_body.tg:1:14]
+ 1 │ let f = x => { name: x }
+   ·              ───────────
+   ╰────
+  help: wrap the record in parentheses: `({ value: v })`
+        fix: wrap the record in parentheses
 fix: wrap the record in parentheses
   13..13: "" -> "("
   24..24: "" -> ")"

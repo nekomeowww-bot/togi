@@ -67,36 +67,30 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_import_type.tg
 
 ## Diagnostics
 
-habit_import_type.tg:1:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-import-type
 
-  × togi/habit-import-type: `import type` is not togi syntax
-  
-  > 1 │ import type { Size } from './shape.tg'
-      │        ^^^^
-    2 │ import type * as shapes from './shapes.tg'
-    3 │ fn area(shape) = shape
-  
-  i drop `type`: togi knows types from values, so it erases type-only imports itself (ADR-0018)
-  
-  i fix: drop `type`
-  
-
+  × `import type` is not togi syntax
+   ╭─[habit_import_type.tg:1:8]
+ 1 │ import type { Size } from './shape.tg'
+   ·        ────
+ 2 │ import type * as shapes from './shapes.tg'
+   ╰────
+  help: drop `type`: togi knows types from values, so it erases type-only
+        imports itself (ADR-0018)
+        fix: drop `type`
 fix: drop `type`
   7..11: "type" -> ""
-habit_import_type.tg:2:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-import-type
 
-  × togi/habit-import-type: `import type` is not togi syntax
-  
-    1 │ import type { Size } from './shape.tg'
-  > 2 │ import type * as shapes from './shapes.tg'
-      │        ^^^^
-    3 │ fn area(shape) = shape
-    4 │ 
-  
-  i drop `type`: togi knows types from values, so it erases type-only imports itself (ADR-0018)
-  
-  i fix: drop `type`
-  
-
+  × `import type` is not togi syntax
+   ╭─[habit_import_type.tg:2:8]
+ 1 │ import type { Size } from './shape.tg'
+ 2 │ import type * as shapes from './shapes.tg'
+   ·        ────
+ 3 │ fn area(shape) = shape
+   ╰────
+  help: drop `type`: togi knows types from values, so it erases type-only
+        imports itself (ADR-0018)
+        fix: drop `type`
 fix: drop `type`
   46..50: "type" -> ""

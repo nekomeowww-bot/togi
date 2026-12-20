@@ -78,53 +78,40 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_pub.tg
 
 ## Diagnostics
 
-habit_pub.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-pub
 
-  × togi/habit-pub: `pub` is not togi syntax
-  
-  > 1 │ pub fn greet() = 1
-      │ ^^^
-    2 │ pub struct Point { x: Int, y: Int }
-    3 │ pub(crate) fn hidden() = 2
-  
-  i togi marks exports with `export`, as in JavaScript (ADR-0018)
-  
-  i fix: replace `pub` with `export`
-  
-
+  × `pub` is not togi syntax
+   ╭─[habit_pub.tg:1:1]
+ 1 │ pub fn greet() = 1
+   · ───
+ 2 │ pub struct Point { x: Int, y: Int }
+   ╰────
+  help: togi marks exports with `export`, as in JavaScript (ADR-0018)
+        fix: replace `pub` with `export`
 fix: replace `pub` with `export`
   0..3: "pub" -> "export"
-habit_pub.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-pub
 
-  × togi/habit-pub: `pub` is not togi syntax
-  
-    1 │ pub fn greet() = 1
-  > 2 │ pub struct Point { x: Int, y: Int }
-      │ ^^^
-    3 │ pub(crate) fn hidden() = 2
-    4 │ 
-  
-  i togi marks exports with `export`, as in JavaScript (ADR-0018)
-  
-  i fix: replace `pub` with `export`
-  
-
+  × `pub` is not togi syntax
+   ╭─[habit_pub.tg:2:1]
+ 1 │ pub fn greet() = 1
+ 2 │ pub struct Point { x: Int, y: Int }
+   · ───
+ 3 │ pub(crate) fn hidden() = 2
+   ╰────
+  help: togi marks exports with `export`, as in JavaScript (ADR-0018)
+        fix: replace `pub` with `export`
 fix: replace `pub` with `export`
   19..22: "pub" -> "export"
-habit_pub.tg:3:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-pub
 
-  × togi/habit-pub: `pub` is not togi syntax
-  
-    1 │ pub fn greet() = 1
-    2 │ pub struct Point { x: Int, y: Int }
-  > 3 │ pub(crate) fn hidden() = 2
-      │ ^^^^^^^^^^
-    4 │ 
-  
-  i togi marks exports with `export`, as in JavaScript (ADR-0018)
-  
-  i fix: replace `pub` with `export`
-  
-
+  × `pub` is not togi syntax
+   ╭─[habit_pub.tg:3:1]
+ 2 │ pub struct Point { x: Int, y: Int }
+ 3 │ pub(crate) fn hidden() = 2
+   · ──────────
+   ╰────
+  help: togi marks exports with `export`, as in JavaScript (ADR-0018)
+        fix: replace `pub` with `export`
 fix: replace `pub` with `export`
   55..65: "pub(crate)" -> "export"

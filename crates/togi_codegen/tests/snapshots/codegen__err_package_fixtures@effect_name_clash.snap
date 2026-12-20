@@ -4,13 +4,13 @@ description: "--- a.tg\nexport effect Log {\n  fn log(message: String) -> ()\n}\
 ---
 ## main.tg
 
-main.tg:6:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/effect-name-clash
 
-  × togi/effect-name-clash: two different effects are both named `Log` (`a.tg`, `b.tg`) in one row; handlers are keyed by effect name
-  
-    4 │ fn both() {
-    5 │   a::Log::log('a')
-  > 6 │   b::Log::log('b')
-      │   ^^^^^^^^^^^^^^^^
-    7 │   'done'
-    8 │ }
+  × two different effects are both named `Log` (`a.tg`, `b.tg`) in one row;
+  │ handlers are keyed by effect name
+   ╭─[main.tg:6:3]
+ 5 │   a::Log::log('a')
+ 6 │   b::Log::log('b')
+   ·   ────────────────
+ 7 │   'done'
+   ╰────

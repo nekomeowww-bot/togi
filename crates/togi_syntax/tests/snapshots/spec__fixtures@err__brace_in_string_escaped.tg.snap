@@ -29,17 +29,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/brace_in_string_escaped.tg
 
 ## Diagnostics
 
-brace_in_string_escaped.tg:2:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-template-brace
 
-  × togi/habit-template-brace: `{` starts an interpolation; write `\{` for a literal brace, or use a raw string `r'…'`
-  
-    1 │ // The string already has an escape, so the fix escapes the brace.
-  > 2 │ let s = 'a\n{ color: red }'
-      │             ^
-    3 │ 
-  
-  i fix: escape the `{` as `\{`
-  
-
+  × `{` starts an interpolation; write `\{` for a literal brace, or use a raw
+  │ string `r'…'`
+   ╭─[brace_in_string_escaped.tg:2:13]
+ 1 │ // The string already has an escape, so the fix escapes the brace.
+ 2 │ let s = 'a\n{ color: red }'
+   ·             ─
+   ╰────
+  help: fix: escape the `{` as `\{`
 fix: escape the `{` as `\{`
   79..79: "" -> "\\"

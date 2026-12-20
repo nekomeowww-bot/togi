@@ -4,23 +4,21 @@ description: "--- main.tg\nimport { Point } from './shapes.tg'\n\nfn Point::leng
 ---
 ## main.tg
 
-main.tg:3:4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/invalid-method-receiver
 
-  × togi/invalid-method-receiver: method `length` for type `Point` must be declared in the module that declares `Point` (`shapes.tg`)
-  
-    1 │ import { Point } from './shapes.tg'
-    2 │ 
-  > 3 │ fn Point::length(self) -> Number = self.x
-      │    ^^^^^
-    4 │ 
-    5 │ let p = Point { x: 1, y: 2 }
-  
+  × method `length` for type `Point` must be declared in the module that
+  │ declares `Point` (`shapes.tg`)
+   ╭─[main.tg:3:4]
+ 2 │ 
+ 3 │ fn Point::length(self) -> Number = self.x
+   ·    ─────
+ 4 │ 
+   ╰────
+togi/no-method
 
-main.tg:6:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  × togi/no-method: `Point` has no method `length`
-  
-    5 │ let p = Point { x: 1, y: 2 }
-  > 6 │ console.log(p.length())
-      │             ^^^^^^^^
-    7 │
+  × `Point` has no method `length`
+   ╭─[main.tg:6:13]
+ 5 │ let p = Point { x: 1, y: 2 }
+ 6 │ console.log(p.length())
+   ·             ────────
+   ╰────

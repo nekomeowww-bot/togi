@@ -3,13 +3,12 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "// At most one capture hole per call (togi/multiple-captures).\nfn add(a: Int, b: Int) -> Int = a + b\nlet f = add(_, _)\nconsole.log(f(1))\n"
 input_file: crates/togi_codegen/tests/fixtures/err/capture_multiple.tg
 ---
-capture_multiple.tg:3:16 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/multiple-captures
 
-  × togi/multiple-captures: multiple `_` captures in one call: a call can capture at most one argument
-  
-    1 │ // At most one capture hole per call (togi/multiple-captures).
-    2 │ fn add(a: Int, b: Int) -> Int = a + b
-  > 3 │ let f = add(_, _)
-      │                ^
-    4 │ console.log(f(1))
-    5 │
+  × multiple `_` captures in one call: a call can capture at most one argument
+   ╭─[capture_multiple.tg:3:16]
+ 2 │ fn add(a: Int, b: Int) -> Int = a + b
+ 3 │ let f = add(_, _)
+   ·                ─
+ 4 │ console.log(f(1))
+   ╰────

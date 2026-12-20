@@ -28,18 +28,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_null_value.tg
 
 ## Diagnostics
 
-habit_null_value.tg:1:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-null-value
 
-  × togi/habit-null-value: `null` is not a togi value
-  
-  > 1 │ let a = b == null
-      │              ^^^^
-    2 │ 
-  
-  i write `None` for an absent `Option` value; `undefined` is accepted as a JS global, but togi has no `null`
-  
-  i fix: replace `null` with `None`
-  
-
+  × `null` is not a togi value
+   ╭─[habit_null_value.tg:1:14]
+ 1 │ let a = b == null
+   ·              ────
+   ╰────
+  help: write `None` for an absent `Option` value; `undefined` is accepted as
+        a JS global, but togi has no `null`
+        fix: replace `null` with `None`
 fix: replace `null` with `None`
   13..17: "null" -> "None"

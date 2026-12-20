@@ -4,11 +4,11 @@ description: "--- main.tg\nimport { Shape } from './nope.tg'\n\nlet shapes = [Ci
 ---
 ## main.tg
 
-main.tg:1:23 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/unresolved-module
 
-  × togi/unresolved-module: module `./nope.tg` was not found in this package
-  
-  > 1 │ import { Shape } from './nope.tg'
-      │                       ^^^^^^^^^^^
-    2 │ 
-    3 │ let shapes = [Circle { radius: 1 }, Rect { width: 2, height: 3 }, Shape::Circle { radius: 4 }]
+  × module `./nope.tg` was not found in this package
+   ╭─[main.tg:1:23]
+ 1 │ import { Shape } from './nope.tg'
+   ·                       ───────────
+ 2 │ 
+   ╰────

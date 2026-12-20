@@ -3,11 +3,11 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "struct User { name: String, age: Int }\n\nlet user = User { name: 'Ada', age: 36 }\nconsole.log(user.naem)\n"
 input_file: crates/togi_codegen/tests/fixtures/err/no_field_access.tg
 ---
-no_field_access.tg:4:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/no-field
 
-  × togi/no-field: `User` has no field `naem`; its fields are `name`, `age`
-  
-    3 │ let user = User { name: 'Ada', age: 36 }
-  > 4 │ console.log(user.naem)
-      │             ^^^^^^^^^
-    5 │
+  × `User` has no field `naem`; its fields are `name`, `age`
+   ╭─[no_field_access.tg:4:13]
+ 3 │ let user = User { name: 'Ada', age: 36 }
+ 4 │ console.log(user.naem)
+   ·             ─────────
+   ╰────

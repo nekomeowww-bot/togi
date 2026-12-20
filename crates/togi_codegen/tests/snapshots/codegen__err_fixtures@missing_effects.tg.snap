@@ -3,13 +3,13 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "export fn shout() -> String {\n  console.log('x')\n  'y'\n}\n"
 input_file: crates/togi_codegen/tests/fixtures/err/missing_effects.tg
 ---
-missing_effects.tg:1:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/missing-effects
 
-  × togi/missing-effects: exported function `shout` performs effects Js but does not declare them (write `with Js`)
-  
-  > 1 │ export fn shout() -> String {
-      │           ^^^^^
-    2 │   console.log('x')
-    3 │   'y'
-  
-  i fix: declare the row `with Js`
+  × exported function `shout` performs effects Js but does not declare them
+  │ (write `with Js`)
+   ╭─[missing_effects.tg:1:11]
+ 1 │ export fn shout() -> String {
+   ·           ─────
+ 2 │   console.log('x')
+   ╰────
+  help: fix: declare the row `with Js`

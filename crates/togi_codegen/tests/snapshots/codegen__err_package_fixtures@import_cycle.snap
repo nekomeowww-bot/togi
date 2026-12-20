@@ -4,23 +4,21 @@ description: "--- a.tg\nimport { bFn } from './b.tg'\n\nexport fn aFn() -> Unkno
 ---
 ## a.tg
 
-a.tg:1:21 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/import-cycle
 
-  × togi/import-cycle: import cycle among togi modules: a.tg -> b.tg -> a.tg
-  
-  > 1 │ import { bFn } from './b.tg'
-      │                     ^^^^^^^^
-    2 │ 
-    3 │ export fn aFn() -> Unknown = bFn()
-  
-
+  × import cycle among togi modules: a.tg -> b.tg -> a.tg
+   ╭─[a.tg:1:21]
+ 1 │ import { bFn } from './b.tg'
+   ·                     ────────
+ 2 │ 
+   ╰────
 ## b.tg
 
-b.tg:1:21 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/import-cycle
 
-  × togi/import-cycle: import cycle among togi modules: b.tg -> a.tg -> b.tg
-  
-  > 1 │ import { aFn } from './a.tg'
-      │                     ^^^^^^^^
-    2 │ 
-    3 │ export fn bFn() -> Unknown = aFn()
+  × import cycle among togi modules: b.tg -> a.tg -> b.tg
+   ╭─[b.tg:1:21]
+ 1 │ import { aFn } from './a.tg'
+   ·                     ────────
+ 2 │ 
+   ╰────

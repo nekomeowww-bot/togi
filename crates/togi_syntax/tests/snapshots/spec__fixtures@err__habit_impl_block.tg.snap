@@ -74,17 +74,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_impl_block.tg
 
 ## Diagnostics
 
-habit_impl_block.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-impl
 
-  × togi/habit-impl: togi has no `impl` blocks
-  
-    1 │ struct Point { x: Int, y: Int }
-  > 2 │ impl Point {
-      │ ^^^^^^^^^^^^
-  > 3 │   fn length(self) = self.x
-  > 4 │ }
-      │ ^
-    5 │ fn main() = 1
-    6 │ 
-  
-  i declare the method directly: `fn Type::method(self, …) { … }` (ADR-0005)
+  × togi has no `impl` blocks
+   ╭─[habit_impl_block.tg:2:1]
+ 1 │     struct Point { x: Int, y: Int }
+ 2 │ ╭─▶ impl Point {
+ 3 │ │     fn length(self) = self.x
+ 4 │ ╰─▶ }
+ 5 │     fn main() = 1
+   ╰────
+  help: declare the method directly: `fn Type::method(self, …) { … }` (ADR-
+        0005)

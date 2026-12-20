@@ -37,18 +37,14 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_fn_record_body.tg
 
 ## Diagnostics
 
-habit_fn_record_body.tg:1:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-fn-record-body
 
-  × togi/habit-fn-record-body: this `{` is a block, not a record body
-  
-  > 1 │ fn f() { x: 1 }
-      │        ^
-    2 │ 
-  
-  i a record body is `= { x: 1 }`: write the body after `=`
-  
-  i fix: make the body a record body: `= { … }`
-  
-
+  × this `{` is a block, not a record body
+   ╭─[habit_fn_record_body.tg:1:8]
+ 1 │ fn f() { x: 1 }
+   ·        ─
+   ╰────
+  help: a record body is `= { x: 1 }`: write the body after `=`
+        fix: make the body a record body: `= { … }`
 fix: make the body a record body: `= { … }`
   7..7: "" -> "= "

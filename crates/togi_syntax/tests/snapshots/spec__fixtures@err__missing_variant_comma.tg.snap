@@ -64,13 +64,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/missing_variant_comma.tg
 
 ## Diagnostics
 
-missing_variant_comma.tg:3:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: expected `,` but instead found `Empty`
-  
-    1 │ enum Shape {
-    2 │   Circle { radius: Number }
-  > 3 │   Empty,
-      │   ^^^^^
-    4 │ }
-    5 │ fn ok() = 1
+  × expected `,` but instead found `Empty`
+   ╭─[missing_variant_comma.tg:3:3]
+ 2 │   Circle { radius: Number }
+ 3 │   Empty,
+   ·   ─────
+ 4 │ }
+   ╰────

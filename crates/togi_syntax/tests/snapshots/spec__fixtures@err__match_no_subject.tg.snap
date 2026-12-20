@@ -33,14 +33,14 @@ input_file: crates/togi_syntax/tests/fixtures/err/match_no_subject.tg
 
 ## Diagnostics
 
-match_no_subject.tg:2:9 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: a `match` needs a subject
-  
-    1 │ // A subjectless `match` is only legal on the right of `|>`.
-  > 2 │ let x = match {
-      │         ^^^^^
-    3 │   _ => 1
-    4 │ }
-  
-  i write the subject first: `match value { … }`, or pipe into the match: `value |> match { … }`
+  × a `match` needs a subject
+   ╭─[match_no_subject.tg:2:9]
+ 1 │ // A subjectless `match` is only legal on the right of `|>`.
+ 2 │ let x = match {
+   ·         ─────
+ 3 │   _ => 1
+   ╰────
+  help: write the subject first: `match value { … }`, or pipe into the match:
+        `value |> match { … }`

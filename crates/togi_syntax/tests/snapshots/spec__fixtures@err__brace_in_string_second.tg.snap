@@ -49,17 +49,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/brace_in_string_second.tg
 
 ## Diagnostics
 
-brace_in_string_second.tg:2:25 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-template-brace
 
-  × togi/habit-template-brace: `{` starts an interpolation; write `\{` for a literal brace, or use a raw string `r'…'`
-  
-    1 │ // A second, failing interpolation: the fix escapes this brace only.
-  > 2 │ fn f(name) = 'hi {name} { color: red }'
-      │                         ^
-    3 │ 
-  
-  i fix: escape the `{` as `\{`
-  
-
+  × `{` starts an interpolation; write `\{` for a literal brace, or use a raw
+  │ string `r'…'`
+   ╭─[brace_in_string_second.tg:2:25]
+ 1 │ // A second, failing interpolation: the fix escapes this brace only.
+ 2 │ fn f(name) = 'hi {name} { color: red }'
+   ·                         ─
+   ╰────
+  help: fix: escape the `{` as `\{`
 fix: escape the `{` as `\{`
   93..93: "" -> "\\"

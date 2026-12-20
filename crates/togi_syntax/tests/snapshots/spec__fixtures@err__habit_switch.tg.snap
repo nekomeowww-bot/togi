@@ -25,12 +25,11 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_switch.tg
 
 ## Diagnostics
 
-habit_switch.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-switch
 
-  × togi/habit-switch: `switch` is not togi syntax
-  
-  > 1 │ switch (x) { case 1: console.log(1) }
-      │ ^^^^^^
-    2 │ 
-  
-  i use `match`: `match x { 1 => 'one', _ => 'other' }`
+  × `switch` is not togi syntax
+   ╭─[habit_switch.tg:1:1]
+ 1 │ switch (x) { case 1: console.log(1) }
+   · ──────
+   ╰────
+  help: use `match`: `match x { 1 => 'one', _ => 'other' }`

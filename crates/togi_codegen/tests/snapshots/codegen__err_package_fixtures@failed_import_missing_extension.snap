@@ -4,13 +4,12 @@ description: "--- main.tg\nimport { Shape, area } from './shapes'\n\nlet shapes 
 ---
 ## main.tg
 
-main.tg:1:29 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/missing-extension
 
-  × togi/missing-extension: module `./shapes` needs an extension; write `./shapes.tg`
-  
-  > 1 │ import { Shape, area } from './shapes'
-      │                             ^^^^^^^^^^
-    2 │ 
-    3 │ let shapes = [Circle { radius: 1 }, Rect { width: 2, height: 3 }]
-  
-  i fix: add the `.tg` extension
+  × module `./shapes` needs an extension; write `./shapes.tg`
+   ╭─[main.tg:1:29]
+ 1 │ import { Shape, area } from './shapes'
+   ·                             ──────────
+ 2 │ 
+   ╰────
+  help: fix: add the `.tg` extension

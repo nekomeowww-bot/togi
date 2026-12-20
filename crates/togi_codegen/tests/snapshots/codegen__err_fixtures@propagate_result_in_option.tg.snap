@@ -3,12 +3,13 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "fn f(result: Result<Int, String>) -> Option<Int> {\n  let value = result?\n  Some(value)\n}\nconsole.log(f(Err('bad')))\n"
 input_file: crates/togi_codegen/tests/fixtures/err/propagate_result_in_option.tg
 ---
-propagate_result_in_option.tg:2:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/type-mismatch
 
-  × togi/type-mismatch: `?` on a Result returns its `Err` early, so the function must return a Result, found Option<Int>; convert it first with `.ok()`
-  
-    1 │ fn f(result: Result<Int, String>) -> Option<Int> {
-  > 2 │   let value = result?
-      │               ^^^^^^^
-    3 │   Some(value)
-    4 │ }
+  × `?` on a Result returns its `Err` early, so the function must return a
+  │ Result, found Option<Int>; convert it first with `.ok()`
+   ╭─[propagate_result_in_option.tg:2:15]
+ 1 │ fn f(result: Result<Int, String>) -> Option<Int> {
+ 2 │   let value = result?
+   ·               ───────
+ 3 │   Some(value)
+   ╰────

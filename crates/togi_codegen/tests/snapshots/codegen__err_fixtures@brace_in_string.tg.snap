@@ -3,15 +3,14 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "// CSS in a plain string: `{ display }` parses as an interpolation of a\n// name that does not resolve, so the brace itself is reported.\nlet css = '.btn { display }'\nconsole.log(css)\n"
 input_file: crates/togi_codegen/tests/fixtures/err/brace_in_string.tg
 ---
-brace_in_string.tg:3:18 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-template-brace
 
-  × togi/habit-template-brace: `{` starts an interpolation; write `\{` for a literal brace, or use a raw string `r'…'`
-  
-    1 │ // CSS in a plain string: `{ display }` parses as an interpolation of a
-    2 │ // name that does not resolve, so the brace itself is reported.
-  > 3 │ let css = '.btn { display }'
-      │                  ^
-    4 │ console.log(css)
-    5 │ 
-  
-  i fix: rewrite the string as a raw string `r'…'`
+  × `{` starts an interpolation; write `\{` for a literal brace, or use a raw
+  │ string `r'…'`
+   ╭─[brace_in_string.tg:3:18]
+ 2 │ // name that does not resolve, so the brace itself is reported.
+ 3 │ let css = '.btn { display }'
+   ·                  ─
+ 4 │ console.log(css)
+   ╰────
+  help: fix: rewrite the string as a raw string `r'…'`

@@ -78,25 +78,25 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_as_cast.tg
 
 ## Diagnostics
 
-habit_as_cast.tg:1:25 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-as-cast
 
-  × togi/habit-as-cast: `as` casts are not togi syntax outside `unsafe`
-  
-  > 1 │ fn toInt(value) = value as Int
-      │                         ^^
-    2 │ fn label(value) = value as String
-    3 │ 
-  
-  i convert the value explicitly: write a conversion function (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that; `as` is only allowed inside `unsafe { … }` (ADR-0004)
-  
+  × `as` casts are not togi syntax outside `unsafe`
+   ╭─[habit_as_cast.tg:1:25]
+ 1 │ fn toInt(value) = value as Int
+   ·                         ──
+ 2 │ fn label(value) = value as String
+   ╰────
+  help: convert the value explicitly: write a conversion function (`fn
+        toInt(value) -> Int = …`) or `Type::from(value)`, and call that; `as`
+        is only allowed inside `unsafe { … }` (ADR-0004)
+togi/habit-as-cast
 
-habit_as_cast.tg:2:25 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  × togi/habit-as-cast: `as` casts are not togi syntax outside `unsafe`
-  
-    1 │ fn toInt(value) = value as Int
-  > 2 │ fn label(value) = value as String
-      │                         ^^
-    3 │ 
-  
-  i convert the value explicitly: write a conversion function (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that; `as` is only allowed inside `unsafe { … }` (ADR-0004)
+  × `as` casts are not togi syntax outside `unsafe`
+   ╭─[habit_as_cast.tg:2:25]
+ 1 │ fn toInt(value) = value as Int
+ 2 │ fn label(value) = value as String
+   ·                         ──
+   ╰────
+  help: convert the value explicitly: write a conversion function (`fn
+        toInt(value) -> Int = …`) or `Type::from(value)`, and call that; `as`
+        is only allowed inside `unsafe { … }` (ADR-0004)

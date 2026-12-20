@@ -113,37 +113,28 @@ input_file: crates/togi_syntax/tests/fixtures/err/effect_row_comma.tg
 
 ## Diagnostics
 
-effect_row_comma.tg:2:22 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-effect-comma
 
-  × togi/habit-effect-comma: expected `+` between effects, not `,`
-  
-    1 │ // `with` rows join effects with `+` (ADR-0007); a comma gets a fix to `+`.
-  > 2 │ fn named() with Async, Log = 1
-      │                      ^
-    3 │ fn withClosure() {
-    4 │   let handler = () => 1
-  
-  i join effects with `+` (`with Async + Log`, `effect App = Async + Log`)
-  
-  i fix: replace `,` with `+`
-  
-
+  × expected `+` between effects, not `,`
+   ╭─[effect_row_comma.tg:2:22]
+ 1 │ // `with` rows join effects with `+` (ADR-0007); a comma gets a fix to `+`.
+ 2 │ fn named() with Async, Log = 1
+   ·                      ─
+ 3 │ fn withClosure() {
+   ╰────
+  help: join effects with `+` (`with Async + Log`, `effect App = Async + Log`)
+        fix: replace `,` with `+`
 fix: replace `,` with `+`
   97..98: "," -> "+"
-effect_row_comma.tg:7:38 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-effect-comma
 
-  × togi/habit-effect-comma: expected `+` between effects, not `,`
-  
-    5 │   handler
-    6 │ }
-  > 7 │ type Handler = fn() -> Int with Async, Js
-      │                                      ^
-    8 │ 
-  
-  i join effects with `+` (`with Async + Log`, `effect App = Async + Log`)
-  
-  i fix: replace `,` with `+`
-  
-
+  × expected `+` between effects, not `,`
+   ╭─[effect_row_comma.tg:7:38]
+ 6 │ }
+ 7 │ type Handler = fn() -> Int with Async, Js
+   ·                                      ─
+   ╰────
+  help: join effects with `+` (`with Async + Log`, `effect App = Async + Log`)
+        fix: replace `,` with `+`
 fix: replace `,` with `+`
   199..200: "," -> "+"

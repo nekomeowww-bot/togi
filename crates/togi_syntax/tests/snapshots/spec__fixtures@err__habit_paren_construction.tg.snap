@@ -44,19 +44,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_paren_construction.tg
 
 ## Diagnostics
 
-habit_paren_construction.tg:1:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-brace-fields
 
-  × togi/habit-brace-fields: fields use `{ … }`, not `( … )`
-  
-  > 1 │ let c = Config(host: 'a', port: 2)
-      │               ^
-    2 │ 
-  
-  i construct the fields in braces: `Config { … }`
-  
-  i fix: replace `( … )` with `{ … }`
-  
-
+  × fields use `{ … }`, not `( … )`
+   ╭─[habit_paren_construction.tg:1:15]
+ 1 │ let c = Config(host: 'a', port: 2)
+   ·               ─
+   ╰────
+  help: construct the fields in braces: `Config { … }`
+        fix: replace `( … )` with `{ … }`
 fix: replace `( … )` with `{ … }`
   14..15: "(" -> "{"
   33..34: ")" -> "}"

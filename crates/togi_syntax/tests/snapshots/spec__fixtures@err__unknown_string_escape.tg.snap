@@ -28,13 +28,14 @@ input_file: crates/togi_syntax/tests/fixtures/err/unknown_string_escape.tg
 
 ## Diagnostics
 
-unknown_string_escape.tg:2:17 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: unknown escape `\d` in a string
-  
-    1 │ // An unknown escape is an error (ADR-0008); write `\\d` for a regex digit.
-  > 2 │ fn pattern() = '\d+'
-      │                 ^^
-    3 │ 
-  
-  i write `\\` for a literal backslash, then the character; known escapes are `\n`, `\r`, `\t`, `\0`, `\b`, `\f`, `\v`, `\'`, `\"`, `\\`, `\xNN`, `\u{…}`, `\{` and `\}`
+  × unknown escape `\d` in a string
+   ╭─[unknown_string_escape.tg:2:17]
+ 1 │ // An unknown escape is an error (ADR-0008); write `\\d` for a regex digit.
+ 2 │ fn pattern() = '\d+'
+   ·                 ──
+   ╰────
+  help: write `\\` for a literal backslash, then the character; known escapes
+        are `\n`, `\r`, `\t`, `\0`, `\b`, `\f`, `\v`, `\'`, `\"`, `\\`,
+        `\xNN`, `\u{…}`, `\{` and `\}`

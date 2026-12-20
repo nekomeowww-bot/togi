@@ -3,12 +3,11 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "fn id<T>(value: T) -> T = value\n\nlet pinned = id::<String, Int>('a')\n"
 input_file: crates/togi_codegen/tests/fixtures/err/turbofish_arity.tg
 ---
-turbofish_arity.tg:3:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/type-mismatch
 
-  × togi/type-mismatch: expected 1 type argument, found 2
-  
-    1 │ fn id<T>(value: T) -> T = value
-    2 │ 
-  > 3 │ let pinned = id::<String, Int>('a')
-      │              ^^^^^^^^^^^^^^^^^^^^^^
-    4 │
+  × expected 1 type argument, found 2
+   ╭─[turbofish_arity.tg:3:14]
+ 2 │ 
+ 3 │ let pinned = id::<String, Int>('a')
+   ·              ──────────────────────
+   ╰────

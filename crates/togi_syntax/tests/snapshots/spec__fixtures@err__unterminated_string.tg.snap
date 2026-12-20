@@ -46,13 +46,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/unterminated_string.tg
 
 ## Diagnostics
 
-unterminated_string.tg:1:10 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: unterminated string
-  
-  > 1 │ fn a() = 'open
-      │          ^
-    2 │ fn b() = 1
-    3 │ 
-  
-  i strings end on the line they start; add the closing `'`
+  × unterminated string
+   ╭─[unterminated_string.tg:1:10]
+ 1 │ fn a() = 'open
+   ·          ─
+ 2 │ fn b() = 1
+   ╰────
+  help: strings end on the line they start; add the closing `'`

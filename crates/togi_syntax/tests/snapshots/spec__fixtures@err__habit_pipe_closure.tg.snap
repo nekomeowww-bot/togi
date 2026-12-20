@@ -223,112 +223,84 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_pipe_closure.tg
 
 ## Diagnostics
 
-habit_pipe_closure.tg:1:16 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-pipe-closure
 
-  × togi/habit-pipe-closure: `|x|` closures are not togi syntax
-  
-  > 1 │ fn doubler() = |x| x * 2
-      │                ^^^^^^^^^
-    2 │ fn typed() = |x: Int| x + 1
-    3 │ fn blocky() = |y| { y + 1 }
-  
-  i write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
-  
-  i fix: rewrite the closure as an arrow closure
-  
-
+  × `|x|` closures are not togi syntax
+   ╭─[habit_pipe_closure.tg:1:16]
+ 1 │ fn doubler() = |x| x * 2
+   ·                ─────────
+ 2 │ fn typed() = |x: Int| x + 1
+   ╰────
+  help: write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
+        fix: rewrite the closure as an arrow closure
 fix: rewrite the closure as an arrow closure
   15..16: "|" -> ""
   17..18: "|" -> " =>"
-habit_pipe_closure.tg:2:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-pipe-closure
 
-  × togi/habit-pipe-closure: `|x|` closures are not togi syntax
-  
-    1 │ fn doubler() = |x| x * 2
-  > 2 │ fn typed() = |x: Int| x + 1
-      │              ^^^^^^^^^^^^^^
-    3 │ fn blocky() = |y| { y + 1 }
-    4 │ fn empty() = || 'none'
-  
-  i write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
-  
-  i fix: rewrite the closure as an arrow closure
-  
-
+  × `|x|` closures are not togi syntax
+   ╭─[habit_pipe_closure.tg:2:14]
+ 1 │ fn doubler() = |x| x * 2
+ 2 │ fn typed() = |x: Int| x + 1
+   ·              ──────────────
+ 3 │ fn blocky() = |y| { y + 1 }
+   ╰────
+  help: write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
+        fix: rewrite the closure as an arrow closure
 fix: rewrite the closure as an arrow closure
   38..39: "|" -> "("
   45..46: "|" -> ") =>"
-habit_pipe_closure.tg:3:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-pipe-closure
 
-  × togi/habit-pipe-closure: `|x|` closures are not togi syntax
-  
-    1 │ fn doubler() = |x| x * 2
-    2 │ fn typed() = |x: Int| x + 1
-  > 3 │ fn blocky() = |y| { y + 1 }
-      │               ^^^^^^^^^^^^^
-    4 │ fn empty() = || 'none'
-    5 │ fn both() = |x, y| x + y
-  
-  i write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
-  
-  i fix: rewrite the closure as an arrow closure
-  
-
+  × `|x|` closures are not togi syntax
+   ╭─[habit_pipe_closure.tg:3:15]
+ 2 │ fn typed() = |x: Int| x + 1
+ 3 │ fn blocky() = |y| { y + 1 }
+   ·               ─────────────
+ 4 │ fn empty() = || 'none'
+   ╰────
+  help: write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
+        fix: rewrite the closure as an arrow closure
 fix: rewrite the closure as an arrow closure
   67..68: "|" -> ""
   69..70: "|" -> " =>"
-habit_pipe_closure.tg:4:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-pipe-closure
 
-  × togi/habit-pipe-closure: `|x|` closures are not togi syntax
-  
-    2 │ fn typed() = |x: Int| x + 1
-    3 │ fn blocky() = |y| { y + 1 }
-  > 4 │ fn empty() = || 'none'
-      │              ^^^^^^^^^
-    5 │ fn both() = |x, y| x + y
-    6 │ fn mutable() = |mut x| x + 1
-  
-  i write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
-  
-  i fix: rewrite the closure as an arrow closure
-  
-
+  × `|x|` closures are not togi syntax
+   ╭─[habit_pipe_closure.tg:4:14]
+ 3 │ fn blocky() = |y| { y + 1 }
+ 4 │ fn empty() = || 'none'
+   ·              ─────────
+ 5 │ fn both() = |x, y| x + y
+   ╰────
+  help: write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
+        fix: rewrite the closure as an arrow closure
 fix: rewrite the closure as an arrow closure
   94..96: "||" -> "() =>"
-habit_pipe_closure.tg:5:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-pipe-closure
 
-  × togi/habit-pipe-closure: `|x|` closures are not togi syntax
-  
-    3 │ fn blocky() = |y| { y + 1 }
-    4 │ fn empty() = || 'none'
-  > 5 │ fn both() = |x, y| x + y
-      │             ^^^^^^^^^^^^
-    6 │ fn mutable() = |mut x| x + 1
-    7 │ 
-  
-  i write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
-  
-  i fix: rewrite the closure as an arrow closure
-  
-
+  × `|x|` closures are not togi syntax
+   ╭─[habit_pipe_closure.tg:5:13]
+ 4 │ fn empty() = || 'none'
+ 5 │ fn both() = |x, y| x + y
+   ·             ────────────
+ 6 │ fn mutable() = |mut x| x + 1
+   ╰────
+  help: write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
+        fix: rewrite the closure as an arrow closure
 fix: rewrite the closure as an arrow closure
   116..117: "|" -> "("
   121..122: "|" -> ") =>"
-habit_pipe_closure.tg:6:16 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-pipe-closure
 
-  × togi/habit-pipe-closure: `|x|` closures are not togi syntax
-  
-    4 │ fn empty() = || 'none'
-    5 │ fn both() = |x, y| x + y
-  > 6 │ fn mutable() = |mut x| x + 1
-      │                ^^^^^^^^^^^^^
-    7 │ 
-  
-  i write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
-  
-  i fix: rewrite the closure as an arrow closure
-  
-
+  × `|x|` closures are not togi syntax
+   ╭─[habit_pipe_closure.tg:6:16]
+ 5 │ fn both() = |x, y| x + y
+ 6 │ fn mutable() = |mut x| x + 1
+   ·                ─────────────
+   ╰────
+  help: write closures as arrows: `x => …`, `(x, y) => …` or `() => …`
+        fix: rewrite the closure as an arrow closure
 fix: rewrite the closure as an arrow closure
   144..145: "|" -> "("
   145..148: "mut" -> ""

@@ -3,10 +3,10 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "fn a b(c) = c\n"
 input_file: crates/togi_codegen/tests/fixtures/err/fn_missing_parameters.tg
 ---
-fn_missing_parameters.tg:1:6 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: expected `(` but instead found `b`
-  
-  > 1 │ fn a b(c) = c
-      │      ^
-    2 │
+  × expected `(` but instead found `b`
+   ╭─[fn_missing_parameters.tg:1:6]
+ 1 │ fn a b(c) = c
+   ·      ─
+   ╰────

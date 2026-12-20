@@ -58,14 +58,13 @@ input_file: crates/togi_syntax/tests/fixtures/err/match_arm_missing_body.tg
 
 ## Diagnostics
 
-match_arm_missing_body.tg:2:5 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: expected an expression after `=>`
-  
-    1 │ fn sign(x) = match x {
-  > 2 │   0 =>
-      │     ^^
-    3 │   _ => 'other'
-    4 │ }
-  
-  i add the arm body after the `=>` (a record value is written `({ … })`)
+  × expected an expression after `=>`
+   ╭─[match_arm_missing_body.tg:2:5]
+ 1 │ fn sign(x) = match x {
+ 2 │   0 =>
+   ·     ──
+ 3 │   _ => 'other'
+   ╰────
+  help: add the arm body after the `=>` (a record value is written `({ … })`)

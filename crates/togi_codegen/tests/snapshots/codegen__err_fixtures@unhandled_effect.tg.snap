@@ -3,12 +3,12 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "effect Log {\n  fn log(message: String) -> ()\n}\n\nlog('top')\n"
 input_file: crates/togi_codegen/tests/fixtures/err/unhandled_effect.tg
 ---
-unhandled_effect.tg:5:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/unhandled-effect
 
-  × togi/unhandled-effect: top-level code performs `Log`; handle it with `handle` or move it into a function
-  
-    3 │ }
-    4 │ 
-  > 5 │ log('top')
-      │ ^^^^^^^^^^
-    6 │
+  × top-level code performs `Log`; handle it with `handle` or move it into
+  │ a function
+   ╭─[unhandled_effect.tg:5:1]
+ 4 │ 
+ 5 │ log('top')
+   · ──────────
+   ╰────

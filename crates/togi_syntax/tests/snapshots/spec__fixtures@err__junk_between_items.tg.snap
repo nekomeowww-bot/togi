@@ -49,12 +49,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/junk_between_items.tg
 
 ## Diagnostics
 
-junk_between_items.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: expected an item but instead found `)`
-  
-    1 │ fn a() = 1
-  > 2 │ ) 2
-      │ ^
-    3 │ fn b() = 3
-    4 │
+  × expected an item but instead found `)`
+   ╭─[junk_between_items.tg:2:1]
+ 1 │ fn a() = 1
+ 2 │ ) 2
+   · ─
+ 3 │ fn b() = 3
+   ╰────

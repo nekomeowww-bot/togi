@@ -63,57 +63,44 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_double_quoted.tg
 
 ## Diagnostics
 
-habit_double_quoted.tg:1:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-string-quote
 
-  × togi/habit-string-quote: double-quoted strings are not togi syntax
-  
-  > 1 │ fn greet() = "hello"
-      │              ^^^^^^^
-    2 │ fn quote() = "it's fine"
-    3 │ import { abs } from "./math.tg"
-  
-  i togi strings use single quotes: '…'
-  
-  i fix: rewrite the string with single quotes
-  
-
+  × double-quoted strings are not togi syntax
+   ╭─[habit_double_quoted.tg:1:14]
+ 1 │ fn greet() = "hello"
+   ·              ───────
+ 2 │ fn quote() = "it's fine"
+   ╰────
+  help: togi strings use single quotes: '…'
+        fix: rewrite the string with single quotes
 fix: rewrite the string with single quotes
   13..14: "\"" -> "'"
   19..20: "\"" -> "'"
-habit_double_quoted.tg:2:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-string-quote
 
-  × togi/habit-string-quote: double-quoted strings are not togi syntax
-  
-    1 │ fn greet() = "hello"
-  > 2 │ fn quote() = "it's fine"
-      │              ^^^^^^^^^^^
-    3 │ import { abs } from "./math.tg"
-    4 │ 
-  
-  i togi strings use single quotes: '…'
-  
-  i fix: rewrite the string with single quotes
-  
-
+  × double-quoted strings are not togi syntax
+   ╭─[habit_double_quoted.tg:2:14]
+ 1 │ fn greet() = "hello"
+ 2 │ fn quote() = "it's fine"
+   ·              ───────────
+ 3 │ import { abs } from "./math.tg"
+   ╰────
+  help: togi strings use single quotes: '…'
+        fix: rewrite the string with single quotes
 fix: rewrite the string with single quotes
   34..35: "\"" -> "'"
   37..38: "'" -> "\\'"
   44..45: "\"" -> "'"
-habit_double_quoted.tg:3:21 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-string-quote
 
-  × togi/habit-string-quote: double-quoted strings are not togi syntax
-  
-    1 │ fn greet() = "hello"
-    2 │ fn quote() = "it's fine"
-  > 3 │ import { abs } from "./math.tg"
-      │                     ^^^^^^^^^^^
-    4 │ 
-  
-  i togi strings use single quotes: '…'
-  
-  i fix: rewrite the string with single quotes
-  
-
+  × double-quoted strings are not togi syntax
+   ╭─[habit_double_quoted.tg:3:21]
+ 2 │ fn quote() = "it's fine"
+ 3 │ import { abs } from "./math.tg"
+   ·                     ───────────
+   ╰────
+  help: togi strings use single quotes: '…'
+        fix: rewrite the string with single quotes
 fix: rewrite the string with single quotes
   66..67: "\"" -> "'"
   76..77: "\"" -> "'"

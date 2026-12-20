@@ -3,16 +3,14 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "effect Log {\n  fn log(message: String) -> ()\n}\n\nfn pure(action: fn() -> String) -> String = action()\n\nfn caller() -> String = pure(() => {\n  log('x')\n  'y'\n})\n"
 input_file: crates/togi_codegen/tests/fixtures/err/effect_mismatch_pure_param.tg
 ---
-effect_mismatch_pure_param.tg:7:30 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/effect-mismatch
 
-  × togi/effect-mismatch: expected fn() -> String, found a function performing Log; the expected type does not allow Log
-  
-     5 │ fn pure(action: fn() -> String) -> String = action()
-     6 │ 
-   > 7 │ fn caller() -> String = pure(() => {
-       │                              ^^^^^^^
-   > 8 │   log('x')
-   > 9 │   'y'
-  > 10 │ })
-       │ ^
-    11 │
+  × expected fn() -> String, found a function performing Log; the expected
+  │ type does not allow Log
+    ╭─[effect_mismatch_pure_param.tg:7:30]
+  6 │     
+  7 │ ╭─▶ fn caller() -> String = pure(() => {
+  8 │ │     log('x')
+  9 │ │     'y'
+ 10 │ ╰─▶ })
+    ╰────

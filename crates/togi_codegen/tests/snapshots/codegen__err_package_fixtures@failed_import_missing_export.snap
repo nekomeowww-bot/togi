@@ -4,11 +4,11 @@ description: "--- main.tg\nimport { Shape } from './shapes.tg'\n\nlet shapes = [
 ---
 ## main.tg
 
-main.tg:1:10 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/missing-export
 
-  × togi/missing-export: module `./shapes.tg` does not export `Shape`
-  
-  > 1 │ import { Shape } from './shapes.tg'
-      │          ^^^^^
-    2 │ 
-    3 │ let shapes = [Circle { radius: 1 }, Rect { width: 2, height: 3 }]
+  × module `./shapes.tg` does not export `Shape`
+   ╭─[main.tg:1:10]
+ 1 │ import { Shape } from './shapes.tg'
+   ·          ─────
+ 2 │ 
+   ╰────

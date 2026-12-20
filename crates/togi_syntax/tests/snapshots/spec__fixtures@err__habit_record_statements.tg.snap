@@ -51,14 +51,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_record_statements.tg
 
 ## Diagnostics
 
-habit_record_statements.tg:1:9 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-record-block
 
-  × togi/habit-record-block: records cannot contain statements
-  
-  > 1 │ let r = { let a = f()
-      │         ^^^^^^^^^^^^^
-  > 2 │   a + 1 }
-      │   ^^^^^^^
-    3 │ 
-  
-  i extract a local `fn` or use a block body / closure for a multi-statement computation: `(() => { … })()`
+  × records cannot contain statements
+   ╭─[habit_record_statements.tg:1:9]
+ 1 │ ╭─▶ let r = { let a = f()
+ 2 │ ╰─▶   a + 1 }
+   ╰────
+  help: extract a local `fn` or use a block body / closure for a multi-
+        statement computation: `(() => { … })()`

@@ -10,13 +10,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/unterminated_doc_comment.tg
 
 ## Diagnostics
 
-unterminated_doc_comment.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: unterminated block comment
-  
-  > 1 │ /** never closed
-      │ ^^^
-    2 │ fn ok() = 1
-    3 │ 
-  
-  i add `*/` to close it
+  × unterminated block comment
+   ╭─[unterminated_doc_comment.tg:1:1]
+ 1 │ /** never closed
+   · ───
+ 2 │ fn ok() = 1
+   ╰────
+  help: add `*/` to close it

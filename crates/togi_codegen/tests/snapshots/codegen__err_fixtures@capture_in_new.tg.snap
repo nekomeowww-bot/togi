@@ -3,23 +3,21 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "// Capture does not apply to `new`: the `_` keeps its ordinary error.\nlet z = new Thing(_)\nconsole.log(z)\n"
 input_file: crates/togi_codegen/tests/fixtures/err/capture_in_new.tg
 ---
-capture_in_new.tg:2:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/unresolved-name
 
-  × togi/unresolved-name: unknown name `Thing`
-  
-    1 │ // Capture does not apply to `new`: the `_` keeps its ordinary error.
-  > 2 │ let z = new Thing(_)
-      │             ^^^^^
-    3 │ console.log(z)
-    4 │ 
-  
+  × unknown name `Thing`
+   ╭─[capture_in_new.tg:2:13]
+ 1 │ // Capture does not apply to `new`: the `_` keeps its ordinary error.
+ 2 │ let z = new Thing(_)
+   ·             ─────
+ 3 │ console.log(z)
+   ╰────
+togi/unresolved-name
 
-capture_in_new.tg:2:19 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  × togi/unresolved-name: unknown name `_`
-  
-    1 │ // Capture does not apply to `new`: the `_` keeps its ordinary error.
-  > 2 │ let z = new Thing(_)
-      │                   ^
-    3 │ console.log(z)
-    4 │
+  × unknown name `_`
+   ╭─[capture_in_new.tg:2:19]
+ 1 │ // Capture does not apply to `new`: the `_` keeps its ordinary error.
+ 2 │ let z = new Thing(_)
+   ·                   ─
+ 3 │ console.log(z)
+   ╰────

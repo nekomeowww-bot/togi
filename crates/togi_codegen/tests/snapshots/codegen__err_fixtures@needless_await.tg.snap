@@ -3,14 +3,13 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "fn one() -> Int = 1\n\nfn run() -> Int = one().await\n"
 input_file: crates/togi_codegen/tests/fixtures/err/needless_await.tg
 ---
-needless_await.tg:3:19 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/needless-await
 
-  × togi/needless-await: `.await` on a value of type Int; only a Promise or a call that definitely performs `Async` needs `.await`
-  
-    1 │ fn one() -> Int = 1
-    2 │ 
-  > 3 │ fn run() -> Int = one().await
-      │                   ^^^^^^^^^^^
-    4 │ 
-  
-  i fix: remove the needless `.await`
+  × `.await` on a value of type Int; only a Promise or a call that definitely
+  │ performs `Async` needs `.await`
+   ╭─[needless_await.tg:3:19]
+ 2 │ 
+ 3 │ fn run() -> Int = one().await
+   ·                   ───────────
+   ╰────
+  help: fix: remove the needless `.await`

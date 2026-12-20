@@ -35,35 +35,29 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_export_type_star.tg
 
 ## Diagnostics
 
-habit_export_type_star.tg:1:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-export-type
 
-  × togi/habit-export-type: `export type` is not togi syntax
-  
-  > 1 │ export type * from './shapes.tg'
-      │        ^^^^
-    2 │ export type { Size } from './shape.tg'
-    3 │ 
-  
-  i drop `type`: write `export * from '…'` or `export { … } from '…'`; the compiler erases type-only re-exports itself (ADR-0018)
-  
-  i fix: drop `type`
-  
-
+  × `export type` is not togi syntax
+   ╭─[habit_export_type_star.tg:1:8]
+ 1 │ export type * from './shapes.tg'
+   ·        ────
+ 2 │ export type { Size } from './shape.tg'
+   ╰────
+  help: drop `type`: write `export * from '…'` or `export { … } from '…'`; the
+        compiler erases type-only re-exports itself (ADR-0018)
+        fix: drop `type`
 fix: drop `type`
   7..11: "type" -> ""
-habit_export_type_star.tg:2:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-export-type
 
-  × togi/habit-export-type: `export type` is not togi syntax
-  
-    1 │ export type * from './shapes.tg'
-  > 2 │ export type { Size } from './shape.tg'
-      │        ^^^^
-    3 │ 
-  
-  i drop `type`: write `export * from '…'` or `export { … } from '…'`; the compiler erases type-only re-exports itself (ADR-0018)
-  
-  i fix: drop `type`
-  
-
+  × `export type` is not togi syntax
+   ╭─[habit_export_type_star.tg:2:8]
+ 1 │ export type * from './shapes.tg'
+ 2 │ export type { Size } from './shape.tg'
+   ·        ────
+   ╰────
+  help: drop `type`: write `export * from '…'` or `export { … } from '…'`; the
+        compiler erases type-only re-exports itself (ADR-0018)
+        fix: drop `type`
 fix: drop `type`
   40..44: "type" -> ""

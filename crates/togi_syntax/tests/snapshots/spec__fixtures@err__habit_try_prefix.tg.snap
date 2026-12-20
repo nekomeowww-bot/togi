@@ -40,19 +40,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_try_prefix.tg
 
 ## Diagnostics
 
-habit_try_prefix.tg:1:9 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-try
 
-  × togi/habit-try: prefix `try` is not togi syntax
-  
-  > 1 │ let v = try JSON.parse('1')
-      │         ^^^
-    2 │ 
-  
-  i write the postfix form: `value.try`
-  
-  i fix: rewrite `try e` as `e.try`
-  
-
+  × prefix `try` is not togi syntax
+   ╭─[habit_try_prefix.tg:1:9]
+ 1 │ let v = try JSON.parse('1')
+   ·         ───
+   ╰────
+  help: write the postfix form: `value.try`
+        fix: rewrite `try e` as `e.try`
 fix: rewrite `try e` as `e.try`
   8..12: "try " -> ""
   27..27: "" -> ".try"

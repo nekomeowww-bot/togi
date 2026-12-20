@@ -1,15 +1,15 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "--- a.tg\nexport fn same() = 'a'\n\n--- b.tg\nexport fn same() = 'b'\n\n--- barrel.tg\nexport * from './a.tg'\n\nexport * from './b.tg'\n"
+description: "--- a.tg\nexport fn same() -> String = 'a'\n\n--- b.tg\nexport fn same() -> String = 'b'\n\n--- barrel.tg\nexport * from './a.tg'\n\nexport * from './b.tg'\n"
 ---
 ## barrel.tg
 
-barrel.tg:3:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/export-star-clash
 
-  × togi/export-star-clash: `same` is brought in by both `export *` from `./a.tg` and `./b.tg`; export it explicitly to resolve the clash
-  
-    1 │ export * from './a.tg'
-    2 │ 
-  > 3 │ export * from './b.tg'
-      │               ^^^^^^^^
-    4 │
+  × `same` is brought in by both `export *` from `./a.tg` and `./b.tg`; export
+  │ it explicitly to resolve the clash
+   ╭─[barrel.tg:3:15]
+ 2 │ 
+ 3 │ export * from './b.tg'
+   ·               ────────
+   ╰────

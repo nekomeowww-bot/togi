@@ -29,16 +29,14 @@ input_file: crates/togi_syntax/tests/fixtures/err/brace_in_string_css.tg
 
 ## Diagnostics
 
-brace_in_string_css.tg:1:12 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-template-brace
 
-  × togi/habit-template-brace: `{` starts an interpolation; write `\{` for a literal brace, or use a raw string `r'…'`
-  
-  > 1 │ let s = 'a { color: red }'
-      │            ^
-    2 │ 
-  
-  i fix: rewrite the string as a raw string `r'…'`
-  
-
+  × `{` starts an interpolation; write `\{` for a literal brace, or use a raw
+  │ string `r'…'`
+   ╭─[brace_in_string_css.tg:1:12]
+ 1 │ let s = 'a { color: red }'
+   ·            ─
+   ╰────
+  help: fix: rewrite the string as a raw string `r'…'`
 fix: rewrite the string as a raw string `r'…'`
   8..8: "" -> "r"

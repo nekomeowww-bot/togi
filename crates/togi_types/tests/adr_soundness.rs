@@ -319,7 +319,7 @@ fn handle_clause_naming_unknown_operation_hints_at_unhandled_effects() {
   assert_has_code(source, "togi/type-mismatch");
   let text = rendered(source);
   assert!(
-    text.contains("hint: handled expression performs effect(s) TodoStore"),
+    text.contains("handled expression performs effect(s) TodoStore"),
     "{source:?}:\n{text}"
   );
 }

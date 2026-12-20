@@ -46,10 +46,10 @@ input_file: crates/togi_syntax/tests/fixtures/err/two_items_on_one_line.tg
 
 ## Diagnostics
 
-two_items_on_one_line.tg:1:12 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: expected a line break after the item
-  
-  > 1 │ fn a() = 1 fn b() = 2
-      │            ^^
-    2 │
+  × expected a line break after the item
+   ╭─[two_items_on_one_line.tg:1:12]
+ 1 │ fn a() = 1 fn b() = 2
+   ·            ──
+   ╰────

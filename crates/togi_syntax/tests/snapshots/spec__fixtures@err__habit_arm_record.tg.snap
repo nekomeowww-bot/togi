@@ -73,21 +73,17 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_arm_record.tg
 
 ## Diagnostics
 
-habit_arm_record.tg:2:12 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-arm-record
 
-  × togi/habit-arm-record: a `{` after `=>` starts a block, not a record
-  
-    1 │ fn wrap(r) = match r {
-  > 2 │   Ok(v) => { value: v }
-      │            ^^^^^^^^^^^^
-    3 │ }
-    4 │ 
-  
-  i wrap the record in parentheses: `({ value: v })`
-  
-  i fix: wrap the record in parentheses
-  
-
+  × a `{` after `=>` starts a block, not a record
+   ╭─[habit_arm_record.tg:2:12]
+ 1 │ fn wrap(r) = match r {
+ 2 │   Ok(v) => { value: v }
+   ·            ────────────
+ 3 │ }
+   ╰────
+  help: wrap the record in parentheses: `({ value: v })`
+        fix: wrap the record in parentheses
 fix: wrap the record in parentheses
   34..34: "" -> "("
   46..46: "" -> ")"

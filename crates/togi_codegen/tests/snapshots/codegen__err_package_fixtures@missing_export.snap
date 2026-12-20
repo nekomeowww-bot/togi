@@ -1,14 +1,14 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "--- a.tg\nexport fn yes() = 'yes'\n\n--- main.tg\nimport { yes, nope } from './a.tg'\n\nconsole.log(yes())\nconsole.log(nope())\n"
+description: "--- a.tg\nexport fn yes() -> String = 'yes'\n\n--- main.tg\nimport { yes, nope } from './a.tg'\n\nconsole.log(yes())\nconsole.log(nope())\n"
 ---
 ## main.tg
 
-main.tg:1:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/missing-export
 
-  × togi/missing-export: module `./a.tg` does not export `nope`
-  
-  > 1 │ import { yes, nope } from './a.tg'
-      │               ^^^^
-    2 │ 
-    3 │ console.log(yes())
+  × module `./a.tg` does not export `nope`
+   ╭─[main.tg:1:15]
+ 1 │ import { yes, nope } from './a.tg'
+   ·               ────
+ 2 │ 
+   ╰────

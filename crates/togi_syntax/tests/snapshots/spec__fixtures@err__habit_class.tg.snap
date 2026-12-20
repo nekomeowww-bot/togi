@@ -45,16 +45,14 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_class.tg
 
 ## Diagnostics
 
-habit_class.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-class
 
-  × togi/habit-class: togi has no `class` declarations
-  
-  > 1 │ class Animal {
-      │ ^^^^^^^^^^^^^^
-  > 2 │   speak() { return 'woof'; }
-  > 3 │ }
-      │ ^
-    4 │ struct Cat { name: String }
-    5 │ 
-  
-  i declare a `struct` and its methods as `fn Type::method(self, …) { … }`; construct extern classes with `new` (ADR-0005)
+  × togi has no `class` declarations
+   ╭─[habit_class.tg:1:1]
+ 1 │ ╭─▶ class Animal {
+ 2 │ │     speak() { return 'woof'; }
+ 3 │ ╰─▶ }
+ 4 │     struct Cat { name: String }
+   ╰────
+  help: declare a `struct` and its methods as `fn Type::method(self, …) { … }
+        `; construct extern classes with `new` (ADR-0005)

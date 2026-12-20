@@ -51,15 +51,13 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_for_c_style.tg
 
 ## Diagnostics
 
-habit_for_c_style.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-for-loop
 
-  × togi/habit-for-loop: C-style `for` loops are not togi syntax
-  
-  > 1 │ for (let k = 0; k < 3; k++) {
-      │ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  > 2 │   console.log(k)
-  > 3 │ }
-      │ ^
-    4 │ 
-  
-  i iterate over a range: `for k in 0..3 { … }`, or `0..=3` when the end is included; there is no `++` step
+  × C-style `for` loops are not togi syntax
+   ╭─[habit_for_c_style.tg:1:1]
+ 1 │ ╭─▶ for (let k = 0; k < 3; k++) {
+ 2 │ │     console.log(k)
+ 3 │ ╰─▶ }
+   ╰────
+  help: iterate over a range: `for k in 0..3 { … }`, or `0..=3` when the end
+        is included; there is no `++` step

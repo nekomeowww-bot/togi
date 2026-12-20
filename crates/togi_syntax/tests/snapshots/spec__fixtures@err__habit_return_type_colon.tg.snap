@@ -69,18 +69,14 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_return_type_colon.tg
 
 ## Diagnostics
 
-habit_return_type_colon.tg:1:23 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-return-type
 
-  × togi/habit-return-type: expected `->` for a return type, not `:`
-  
-  > 1 │ fn add(a: Int, b: Int): Int = a + b
-      │                       ^
-    2 │ 
-  
-  i return types use `-> Type`: `fn name() -> Int = …`
-  
-  i fix: replace `:` with `->`
-  
-
+  × expected `->` for a return type, not `:`
+   ╭─[habit_return_type_colon.tg:1:23]
+ 1 │ fn add(a: Int, b: Int): Int = a + b
+   ·                       ─
+   ╰────
+  help: return types use `-> Type`: `fn name() -> Int = …`
+        fix: replace `:` with `->`
 fix: replace `:` with `->`
   22..23: ":" -> "->"

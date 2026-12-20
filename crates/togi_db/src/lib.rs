@@ -221,15 +221,16 @@ mod tests {
     let diagnostic = Diagnostic::unsupported("not supported yet: binary expressions", range);
     let rendered = diagnostic.render("f.tg", source);
     assert_eq!(diagnostic.code(), "togi/unsupported");
+    assert!(rendered.contains("togi/unsupported"), "{rendered}");
     assert!(
-      rendered.contains("togi/unsupported: not supported yet: binary expressions"),
+      rendered.contains("not supported yet: binary expressions"),
       "{rendered}"
     );
     assert!(rendered.contains("f.tg:1:"), "{rendered}");
   }
 
   #[test]
-  fn related_location_renders_a_second_frame() {
+  fn related_location_renders_in_the_same_snippet() {
     let source = "fn a() = 1\nfn a() = 2\n";
     let second = togi_syntax::TextRange::new(
       togi_syntax::TextSize::from(14),

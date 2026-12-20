@@ -3,12 +3,12 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "struct User { name: String, age: Int }\n\nfn greet(u: User) -> String = u.name\n\nlet greeting = greet({ name: 'Ada' })\n"
 input_file: crates/togi_codegen/tests/fixtures/err/record_to_struct.tg
 ---
-record_to_struct.tg:5:22 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/type-mismatch
 
-  × togi/type-mismatch: expected User, found { name: String }; construct a User with `User { name: …, age: … }` (parameter `u` of `greet`)
-  
-    3 │ fn greet(u: User) -> String = u.name
-    4 │ 
-  > 5 │ let greeting = greet({ name: 'Ada' })
-      │                      ^^^^^^^^^^^^^^^
-    6 │
+  × expected User, found { name: String }; construct a User with `User { name:
+  │ …, age: … }` (parameter `u` of `greet`)
+   ╭─[record_to_struct.tg:5:22]
+ 4 │ 
+ 5 │ let greeting = greet({ name: 'Ada' })
+   ·                      ───────────────
+   ╰────

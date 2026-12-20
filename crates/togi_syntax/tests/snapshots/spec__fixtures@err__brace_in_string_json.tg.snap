@@ -37,18 +37,16 @@ input_file: crates/togi_syntax/tests/fixtures/err/brace_in_string_json.tg
 
 ## Diagnostics
 
-brace_in_string_json.tg:2:10 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-template-brace
 
-  × togi/habit-template-brace: `{` starts an interpolation; write `\{` for a literal brace, or use a raw string `r'…'`
-  
-    1 │ // JSON in a plain string: the `{` is literal text, not an interpolation.
-  > 2 │ let s = '{"a": 1}'
-      │          ^
-    3 │ let after = 1
-    4 │ 
-  
-  i fix: rewrite the string as a raw string `r'…'`
-  
-
+  × `{` starts an interpolation; write `\{` for a literal brace, or use a raw
+  │ string `r'…'`
+   ╭─[brace_in_string_json.tg:2:10]
+ 1 │ // JSON in a plain string: the `{` is literal text, not an interpolation.
+ 2 │ let s = '{"a": 1}'
+   ·          ─
+ 3 │ let after = 1
+   ╰────
+  help: fix: rewrite the string as a raw string `r'…'`
 fix: rewrite the string as a raw string `r'…'`
   82..82: "" -> "r"

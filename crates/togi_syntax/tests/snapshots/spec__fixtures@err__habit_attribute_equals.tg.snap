@@ -51,20 +51,16 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_attribute_equals.tg
 
 ## Diagnostics
 
-habit_attribute_equals.tg:2:24 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-attribute-equals
 
-  × togi/habit-attribute-equals: expected `:` for a named attribute argument, not `=`
-  
-    1 │ // Named attribute arguments use `:` (ADR-0009); Rust's `=` gets a fix.
-  > 2 │ #[allow(unused, reason = 'demonstration')]
-      │                        ^
-    3 │ fn documentedUnused() = 1
-    4 │ 
-  
-  i named attribute arguments use `:` like record fields: `reason: '…'`
-  
-  i fix: replace `=` with `:`
-  
-
+  × expected `:` for a named attribute argument, not `=`
+   ╭─[habit_attribute_equals.tg:2:24]
+ 1 │ // Named attribute arguments use `:` (ADR-0009); Rust's `=` gets a fix.
+ 2 │ #[allow(unused, reason = 'demonstration')]
+   ·                        ─
+ 3 │ fn documentedUnused() = 1
+   ╰────
+  help: named attribute arguments use `:` like record fields: `reason: '…'`
+        fix: replace `=` with `:`
 fix: replace `=` with `:`
   95..96: "=" -> ":"

@@ -1,22 +1,20 @@
 ---
 source: crates/togi_cli/tests/build.rs
-expression: "build_snapshot(\"snap-err\",\n&[(\"src/main.tg\", \"import { nope } from './a.tg'\\n\\nconsole.log(nope())\\n\",),\n(\"src/a.tg\", \"export fn yes() = 'yes'\\n\"),], \".\")"
+expression: "build_snapshot(\"snap-err\",\n&[(\"src/main.tg\", \"import { nope } from './a.tg'\\n\\nconsole.log(nope())\\n\",),\n(\"src/a.tg\", \"export fn yes() -> String = 'yes'\\n\"),], \".\")"
 ---
 exit code: 1
 
 --- stdout ---
 
 --- stderr ---
-main.tg:1:10 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/missing-export
 
-  × togi/missing-export: module `./a.tg` does not export `nope`
-  
-  > 1 │ import { nope } from './a.tg'
-      │          ^^^^
-    2 │ 
-    3 │ console.log(nope())
-  
-
+  × module `./a.tg` does not export `nope`
+   ╭─[main.tg:1:10]
+ 1 │ import { nope } from './a.tg'
+   ·          ────
+ 2 │ 
+   ╰────
 
 --- files written ---
 (none)

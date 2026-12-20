@@ -74,25 +74,23 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_default_optional_paramet
 
 ## Diagnostics
 
-habit_default_optional_parameters.tg:1:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-default-parameter
 
-  × togi/habit-default-parameter: togi has no default parameters
-  
-  > 1 │ fn f(a, b = 2) = b
-      │           ^
-    2 │ fn g(a?: Int) = 1
-    3 │ 
-  
-  i togi has no default parameters; take an `Option` and unwrap it in the body, or pass the value explicitly
-  
+  × togi has no default parameters
+   ╭─[habit_default_optional_parameters.tg:1:11]
+ 1 │ fn f(a, b = 2) = b
+   ·           ─
+ 2 │ fn g(a?: Int) = 1
+   ╰────
+  help: togi has no default parameters; take an `Option` and unwrap it in the
+        body, or pass the value explicitly
+togi/habit-optional-parameter
 
-habit_default_optional_parameters.tg:2:7 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  × togi/habit-optional-parameter: togi has no optional parameters
-  
-    1 │ fn f(a, b = 2) = b
-  > 2 │ fn g(a?: Int) = 1
-      │       ^
-    3 │ 
-  
-  i togi has no optional parameters; take an `Option`: `a: Option<Int>`, and pass `None` where the argument is absent
+  × togi has no optional parameters
+   ╭─[habit_default_optional_parameters.tg:2:7]
+ 1 │ fn f(a, b = 2) = b
+ 2 │ fn g(a?: Int) = 1
+   ·       ─
+   ╰────
+  help: togi has no optional parameters; take an `Option`: `a: Option<Int>`,
+        and pass `None` where the argument is absent

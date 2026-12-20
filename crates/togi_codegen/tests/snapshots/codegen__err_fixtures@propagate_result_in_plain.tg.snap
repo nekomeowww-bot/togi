@@ -3,12 +3,14 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "fn load(result: Result<Int, String>) -> Int {\n  let value = result?\n  value\n}\n\nconsole.log(load(Err('bad')))\n"
 input_file: crates/togi_codegen/tests/fixtures/err/propagate_result_in_plain.tg
 ---
-propagate_result_in_plain.tg:2:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/type-mismatch
 
-  × togi/type-mismatch: `?` on a Result returns its `Err` early, so the function must return a Result, found Int; change the function to return a Result, or handle the error here with `match` or `.unwrapOrElse(...)`
-  
-    1 │ fn load(result: Result<Int, String>) -> Int {
-  > 2 │   let value = result?
-      │               ^^^^^^^
-    3 │   value
-    4 │ }
+  × `?` on a Result returns its `Err` early, so the function must return a
+  │ Result, found Int; change the function to return a Result, or handle the
+  │ error here with `match` or `.unwrapOrElse(...)`
+   ╭─[propagate_result_in_plain.tg:2:15]
+ 1 │ fn load(result: Result<Int, String>) -> Int {
+ 2 │   let value = result?
+   ·               ───────
+ 3 │   value
+   ╰────

@@ -41,13 +41,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_assignment_expression.tg
 
 ## Diagnostics
 
-habit_assignment_expression.tg:2:12 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-assignment-expression
 
-  × togi/habit-assignment-expression: assignment is a statement, not a value
-  
-    1 │ let x = 1
-  > 2 │ let y = (x = 2)
-      │            ^
-    3 │ 
-  
-  i write the assignment as its own statement: `x = …`
+  × assignment is a statement, not a value
+   ╭─[habit_assignment_expression.tg:2:12]
+ 1 │ let x = 1
+ 2 │ let y = (x = 2)
+   ·            ─
+   ╰────
+  help: write the assignment as its own statement: `x = …`

@@ -35,19 +35,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_await_prefix.tg
 
 ## Diagnostics
 
-habit_await_prefix.tg:1:9 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-await
 
-  × togi/habit-await: prefix `await` is not togi syntax
-  
-  > 1 │ let p = await fetch('/users')
-      │         ^^^^^
-    2 │ 
-  
-  i write the postfix form: `value.await`
-  
-  i fix: rewrite `await e` as `e.await`
-  
-
+  × prefix `await` is not togi syntax
+   ╭─[habit_await_prefix.tg:1:9]
+ 1 │ let p = await fetch('/users')
+   ·         ─────
+   ╰────
+  help: write the postfix form: `value.await`
+        fix: rewrite `await e` as `e.await`
 fix: rewrite `await e` as `e.await`
   8..14: "await " -> ""
   29..29: "" -> ".await"

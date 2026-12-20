@@ -3,12 +3,11 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "console.log('before')\n\nreturn 1\n"
 input_file: crates/togi_codegen/tests/fixtures/err/top_level_return.tg
 ---
-top_level_return.tg:3:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/unsupported
 
-  × togi/unsupported: not supported yet: `return` outside a function
-  
-    1 │ console.log('before')
-    2 │ 
-  > 3 │ return 1
-      │ ^^^^^^^^
-    4 │
+  × not supported yet: `return` outside a function
+   ╭─[top_level_return.tg:3:1]
+ 2 │ 
+ 3 │ return 1
+   · ────────
+   ╰────

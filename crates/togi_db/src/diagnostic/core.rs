@@ -3,10 +3,9 @@ use std::{
   hash::{Hash, Hasher},
 };
 
-use biome_diagnostics::{DiagnosticExt, print_diagnostic_to_string};
 use togi_syntax::{Fix, SyntaxDiagnostic, TextRange};
 
-use super::{codes::UNSUPPORTED_CODE, related::RelatedLocation, render::RelatedDiagnostic};
+use super::{codes::UNSUPPORTED_CODE, related::RelatedLocation};
 
 /// A problem found by any compiler stage.
 ///
@@ -150,21 +149,7 @@ impl Diagnostic {
   /// renders syntax diagnostics.
   #[must_use]
   pub fn render(&self, path: &str, source: &str) -> String {
-    if self.related.is_empty() {
-      let error = self
-        .clone()
-        .with_file_path(path)
-        .with_file_source_code(source);
-      print_diagnostic_to_string(&error)
-    } else {
-      let wrapped = RelatedDiagnostic {
-        inner: self.clone(),
-        path: path.to_owned(),
-        source: source.to_owned(),
-      };
-      let error = wrapped.with_file_path(path).with_file_source_code(source);
-      print_diagnostic_to_string(&error)
-    }
+    togi_syntax::render_report(self.clone().into(), path, source)
   }
 }
 
@@ -197,6 +182,8 @@ impl Hash for Diagnostic {
 
 impl fmt::Display for Diagnostic {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "{}: {}", self.code, self.message)
+    f.write_str(&self.message)
   }
 }
+
+impl std::error::Error for Diagnostic {}

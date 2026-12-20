@@ -68,7 +68,7 @@ fn check_reports_type_mismatch() {
   let (status, _stdout, stderr) = run(&dir, &["main.tg"]);
   assert_eq!(status, 1, "a type mismatch must exit 1: {stderr}");
   assert!(
-    stderr.contains("togi/type-mismatch: expected String, found Int"),
+    stderr.contains("togi/type-mismatch") && stderr.contains("expected String, found Int"),
     "stderr must name the mismatch: {stderr}"
   );
 }
@@ -250,7 +250,8 @@ fn check_non_exhaustive_match_fails() {
   let (status, _stdout, stderr) = run(&dir, &["main.tg"]);
   assert_eq!(status, 1, "a non-exhaustive match must exit 1: {stderr}");
   assert!(
-    stderr.contains("togi/non-exhaustive-match: non-exhaustive match: missing `Empty`"),
+    stderr.contains("togi/non-exhaustive-match")
+      && stderr.contains("non-exhaustive match: missing `Empty`"),
     "stderr must name the missing pattern: {stderr}"
   );
 }
@@ -274,7 +275,7 @@ fn check_single_file_sees_imported_modules() {
     "the imported call mismatch must exit 1: {stderr}"
   );
   assert!(
-    stderr.contains("togi/type-mismatch: expected String, found Int"),
+    stderr.contains("togi/type-mismatch") && stderr.contains("expected String, found Int"),
     "stderr must name the mismatch through the import: {stderr}"
   );
 }

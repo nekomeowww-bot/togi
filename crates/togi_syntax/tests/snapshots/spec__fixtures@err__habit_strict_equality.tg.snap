@@ -58,35 +58,27 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_strict_equality.tg
 
 ## Diagnostics
 
-habit_strict_equality.tg:1:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: `===` is not togi syntax
-  
-  > 1 │ console.log(1 === 1)
-      │               ^^^
-    2 │ console.log(2 !== 3)
-    3 │ 
-  
-  i togi equality is `==` (SameValueZero, ADR-0025: `NaN == NaN` is true)
-  
-  i fix: replace `===` with `==`
-  
-
+  × `===` is not togi syntax
+   ╭─[habit_strict_equality.tg:1:15]
+ 1 │ console.log(1 === 1)
+   ·               ───
+ 2 │ console.log(2 !== 3)
+   ╰────
+  help: togi equality is `==` (SameValueZero, ADR-0025: `NaN == NaN` is true)
+        fix: replace `===` with `==`
 fix: replace `===` with `==`
   14..17: "===" -> "=="
-habit_strict_equality.tg:2:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: `!==` is not togi syntax
-  
-    1 │ console.log(1 === 1)
-  > 2 │ console.log(2 !== 3)
-      │               ^^^
-    3 │ 
-  
-  i togi equality is `!=` (SameValueZero, ADR-0025: `NaN == NaN` is true)
-  
-  i fix: replace `!==` with `!=`
-  
-
+  × `!==` is not togi syntax
+   ╭─[habit_strict_equality.tg:2:15]
+ 1 │ console.log(1 === 1)
+ 2 │ console.log(2 !== 3)
+   ·               ───
+   ╰────
+  help: togi equality is `!=` (SameValueZero, ADR-0025: `NaN == NaN` is true)
+        fix: replace `!==` with `!=`
 fix: replace `!==` with `!=`
   35..38: "!==" -> "!="

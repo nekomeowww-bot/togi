@@ -32,20 +32,16 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_at_test.tg
 
 ## Diagnostics
 
-habit_at_test.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-attribute
 
-  × togi/habit-attribute: `@` is not togi syntax
-  
-  > 1 │ @test
-      │ ^
-    2 │ fn c() = 3
-    3 │ 
-  
-  i attributes use `#[…]`: write `#[test]`
-  
-  i fix: rewrite `@test` as `#[test]`
-  
-
+  × `@` is not togi syntax
+   ╭─[habit_at_test.tg:1:1]
+ 1 │ @test
+   · ─
+ 2 │ fn c() = 3
+   ╰────
+  help: attributes use `#[…]`: write `#[test]`
+        fix: rewrite `@test` as `#[test]`
 fix: rewrite `@test` as `#[test]`
   0..1: "@" -> "#["
   5..5: "" -> "]"

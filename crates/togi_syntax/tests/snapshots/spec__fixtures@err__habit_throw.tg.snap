@@ -13,19 +13,16 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_throw.tg
 
 ## Diagnostics
 
-habit_throw.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: `throw` is not togi syntax
-  
-  > 1 │ throw 'oops'
-      │ ^^^^^
-    2 │ 
-  
-  i fail hard with the built-in `panic(message)`, or return an `Err(…)` (ADR-0013)
-  
-  i fix: rewrite `throw e` as `panic(e)`
-  
-
+  × `throw` is not togi syntax
+   ╭─[habit_throw.tg:1:1]
+ 1 │ throw 'oops'
+   · ─────
+   ╰────
+  help: fail hard with the built-in `panic(message)`, or return an `Err(…)`
+        (ADR-0013)
+        fix: rewrite `throw e` as `panic(e)`
 fix: rewrite `throw e` as `panic(e)`
   0..5: "throw" -> "panic("
   12..12: "" -> ")"

@@ -3,12 +3,11 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "// Capture does not cross a closure boundary: the `_` inside the arrow\n// keeps its ordinary unresolved-name error.\nconsole.log([1, 2].map(x => _ + x))\n"
 input_file: crates/togi_codegen/tests/fixtures/err/placeholder_closure_boundary.tg
 ---
-placeholder_closure_boundary.tg:3:29 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/unresolved-name
 
-  × togi/unresolved-name: unknown name `_`
-  
-    1 │ // Capture does not cross a closure boundary: the `_` inside the arrow
-    2 │ // keeps its ordinary unresolved-name error.
-  > 3 │ console.log([1, 2].map(x => _ + x))
-      │                             ^
-    4 │
+  × unknown name `_`
+   ╭─[placeholder_closure_boundary.tg:3:29]
+ 2 │ // keeps its ordinary unresolved-name error.
+ 3 │ console.log([1, 2].map(x => _ + x))
+   ·                             ─
+   ╰────

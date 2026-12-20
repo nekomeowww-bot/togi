@@ -32,12 +32,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_nullish.tg
 
 ## Diagnostics
 
-habit_nullish.tg:1:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-nullish
 
-  × togi/habit-nullish: `??` is not togi syntax
-  
-  > 1 │ let v = a ?? b
-      │           ^^
-    2 │ 
-  
-  i for an `Option` use `.unwrapOr(default)`; otherwise use `match` first: `match value { Some(v) => v, None => default }`
+  × `??` is not togi syntax
+   ╭─[habit_nullish.tg:1:11]
+ 1 │ let v = a ?? b
+   ·           ──
+   ╰────
+  help: for an `Option` use `.unwrapOr(default)`; otherwise use `match` first:
+        `match value { Some(v) => v, None => default }`

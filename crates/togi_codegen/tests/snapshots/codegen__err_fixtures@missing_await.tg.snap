@@ -3,14 +3,12 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "fn load() -> String with Async = 'x'\n\nfn run() -> String with Async = load()\n"
 input_file: crates/togi_codegen/tests/fixtures/err/missing_await.tg
 ---
-missing_await.tg:3:33 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/missing-await
 
-  × togi/missing-await: this call definitely performs `Async`, so it must be followed by `.await`
-  
-    1 │ fn load() -> String with Async = 'x'
-    2 │ 
-  > 3 │ fn run() -> String with Async = load()
-      │                                 ^^^^^^
-    4 │ 
-  
-  i fix: add `.await`
+  × this call definitely performs `Async`, so it must be followed by `.await`
+   ╭─[missing_await.tg:3:33]
+ 2 │ 
+ 3 │ fn run() -> String with Async = load()
+   ·                                 ──────
+   ╰────
+  help: fix: add `.await`

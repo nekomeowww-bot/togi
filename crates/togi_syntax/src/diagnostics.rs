@@ -1,7 +1,8 @@
 //! Syntax diagnostics: a message, a byte range, a stable `togi/…` code, and
 //! optional machine-applicable fixes. The stored form is plain data (the
-//! normalized message, the span, the advice events replayed from the Biome
-//! diagnostic, and the fixes); rendering goes through `biome_diagnostics`.
+//! normalized message, the span, the advice events captured from the Biome
+//! diagnostic, and the fixes); rendering goes through `miette` (see
+//! [`render_report`]).
 //!
 //! Every diagnostic renders in one style (ADR-0008): lowercase, backticks
 //! around code, no trailing period, and no hint unless the parser knows what
@@ -10,9 +11,8 @@
 //! rewritten in [`normalize`](crate::diagnostics) at conversion time: a
 //! rebuilt diagnostic carries the normalized message and no advice.
 
-use std::io;
+use std::{fmt, io};
 
-use biome_diagnostics::{DiagnosticExt, Severity, print_diagnostic_to_string};
 use biome_parser::diagnostic::ParseDiagnostic;
 use biome_rowan::TextRange;
 
@@ -91,13 +91,13 @@ impl Fix {
   }
 }
 
-/// One advice event replayed from the wrapped Biome diagnostic: a log line,
-/// a list, or a code frame. Stored plain so the diagnostic carries no parser
-/// internals; rendering replays the events in order.
+/// One advice event captured from the wrapped Biome diagnostic: a log
+/// line, a list, or a code frame. Only the patterns the hint/detail
+/// derivation reads are kept; list contents are dropped.
 #[derive(Debug, Clone)]
 enum AdviceEvent {
   Log(String),
-  List(Vec<String>),
+  List,
   Frame(Option<TextRange>),
 }
 
@@ -130,11 +130,9 @@ impl biome_diagnostics::Visit for AdviceCollector {
 
   fn record_list(
     &mut self,
-    list: &[&dyn biome_diagnostics::console::fmt::Display],
+    _list: &[&dyn biome_diagnostics::console::fmt::Display],
   ) -> io::Result<()> {
-    self.events.push(AdviceEvent::List(
-      list.iter().map(|item| markup_to_string(item)).collect(),
-    ));
+    self.events.push(AdviceEvent::List);
     Ok(())
   }
 
@@ -145,7 +143,7 @@ impl biome_diagnostics::Visit for AdviceCollector {
 }
 
 /// A problem found while parsing, as plain data: normalized message, span,
-/// advice events, derived hint/details, and fixes.
+/// derived hint/details, and fixes.
 #[derive(Debug, Clone)]
 pub struct SyntaxDiagnostic {
   code: &'static str,
@@ -158,7 +156,6 @@ pub struct SyntaxDiagnostic {
   /// `(message, span)` per detail advice (a log immediately followed by
   /// its frame), for renderers that show related locations.
   details: Vec<(String, Option<TextRange>)>,
-  advices: Vec<AdviceEvent>,
 }
 
 impl SyntaxDiagnostic {
@@ -179,7 +176,6 @@ impl SyntaxDiagnostic {
       fixes,
       hint,
       details,
-      advices,
     }
   }
 
@@ -223,15 +219,10 @@ impl SyntaxDiagnostic {
     &self.details
   }
 
-  /// Renders the diagnostic with a code frame, as `togi parse` prints it,
-  /// prefixed with its stable code.
+  /// Renders the diagnostic with a code frame, as `togi parse` prints it.
   #[must_use]
   pub fn render(&self, path: &str, source: &str) -> String {
-    let error = self
-      .clone()
-      .with_file_path(path)
-      .with_file_source_code(source);
-    print_diagnostic_to_string(&error)
+    render_report(self.clone().into(), path, source)
   }
 }
 
@@ -245,7 +236,7 @@ fn standalone_logs(events: &[AdviceEvent]) -> Option<String> {
       AdviceEvent::Log(text)
         if !matches!(
           events.get(index + 1),
-          Some(AdviceEvent::Frame(_) | AdviceEvent::List(_))
+          Some(AdviceEvent::Frame(_) | AdviceEvent::List)
         ) =>
         Some(text.as_str()),
       _ => None,
@@ -265,58 +256,95 @@ fn detail_pairs(events: &[AdviceEvent]) -> Vec<(String, Option<TextRange>)> {
     .collect()
 }
 
-// The Biome category stays unset (a `togi/…` code is not a registered
-// category), so the code rides in the message, exactly like the semantic
-// diagnostics in `togi_db`. Advices replay the captured events, then the
-// fixes as `fix: …` logs, mirroring the shared diagnostic's rendering.
-impl biome_diagnostics::Diagnostic for SyntaxDiagnostic {
-  fn category(&self) -> Option<&'static biome_diagnostics::Category> {
-    None
+impl fmt::Display for SyntaxDiagnostic {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(&self.message)
+  }
+}
+
+impl std::error::Error for SyntaxDiagnostic {}
+
+/// The miette mapping shared with `togi_db::Diagnostic`: primary span from
+/// `range`, detail locations as labelled spans, and the hint plus each
+/// fix (`fix: …` lines) as the help text.
+impl miette::Diagnostic for SyntaxDiagnostic {
+  fn code(&self) -> Option<Box<dyn fmt::Display + '_>> {
+    Some(Box::new(self.code))
   }
 
-  fn severity(&self) -> Severity {
-    Severity::Error
+  fn severity(&self) -> Option<miette::Severity> {
+    Some(miette::Severity::Error)
   }
 
-  fn message(&self, fmt: &mut biome_diagnostics::console::fmt::Formatter<'_>) -> io::Result<()> {
-    fmt.write_str(&format!("{}: {}", self.code, self.message))
+  fn help(&self) -> Option<Box<dyn fmt::Display + '_>> {
+    help_text(self.hint.as_deref(), &self.fixes)
   }
 
-  fn description(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(fmt, "{}: {}", self.code, self.message)
-  }
-
-  fn location(&self) -> biome_diagnostics::Location<'_> {
-    biome_diagnostics::Location::builder()
-      .span(&self.span)
-      .build()
-  }
-
-  fn advices(&self, visitor: &mut dyn biome_diagnostics::Visit) -> io::Result<()> {
-    for event in &self.advices {
-      match event {
-        AdviceEvent::Log(text) => {
-          visitor.record_log(biome_diagnostics::LogCategory::Info, text)?;
-        },
-        AdviceEvent::List(items) => {
-          let items: Vec<&dyn biome_diagnostics::console::fmt::Display> =
-            items.iter().map(|item| item as _).collect();
-          visitor.record_list(&items)?;
-        },
-        AdviceEvent::Frame(span) => {
-          let location = biome_diagnostics::Location::builder().span(span).build();
-          visitor.record_frame(location)?;
-        },
+  fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
+    let mut labels = Vec::new();
+    if let Some(range) = self.span {
+      labels.push(miette::LabeledSpan::new_primary_with_span(
+        None,
+        source_span(range),
+      ));
+    }
+    for (message, span) in &self.details {
+      if let Some(span) = span {
+        labels.push(miette::LabeledSpan::new_with_span(
+          Some(message.clone()),
+          source_span(*span),
+        ));
       }
     }
-    for fix in &self.fixes {
-      visitor.record_log(
-        biome_diagnostics::LogCategory::Info,
-        &format!("fix: {}", fix.message),
-      )?;
-    }
-    Ok(())
+    Some(Box::new(labels.into_iter()))
   }
+}
+
+/// The help text for a diagnostic with an optional hint and machine fixes:
+/// the hint first, then one `fix: …` line per fix.
+#[must_use]
+pub fn help_text<'a>(
+  hint: Option<&'a str>,
+  fixes: &'a [Fix],
+) -> Option<Box<dyn fmt::Display + 'a>> {
+  let mut lines: Vec<String> = Vec::new();
+  if let Some(hint) = hint {
+    lines.push(hint.to_owned());
+  }
+  for fix in fixes {
+    lines.push(format!("fix: {}", fix.message));
+  }
+  (!lines.is_empty()).then(|| Box::new(lines.join("\n")) as Box<dyn fmt::Display + '_>)
+}
+
+/// A byte range as a miette source span (offset, length).
+#[must_use]
+pub fn source_span(range: TextRange) -> miette::SourceSpan {
+  let start = usize::from(range.start());
+  let len = usize::from(range.end()) - start;
+  (start, len).into()
+}
+
+/// Renders a diagnostic report against `source` (the file at `path`).
+///
+/// Uses the one handler configuration every togi surface shares: unicode
+/// graphical output, no color, no terminal links, width 80, one context
+/// line. Pinned so snapshot output is deterministic.
+#[must_use]
+pub fn render_report(report: miette::Report, path: &str, source: &str) -> String {
+  let report = report.with_source_code(miette::NamedSource::new(path, source.to_owned()));
+  let handler =
+    miette::GraphicalReportHandler::new_themed(miette::GraphicalTheme::unicode_nocolor())
+      .with_width(80)
+      .with_context_lines(1)
+      .with_links(false);
+  let mut out = String::new();
+  let diagnostic: &dyn miette::Diagnostic = report.as_ref();
+  let _ = handler.render_report(&mut out, diagnostic);
+  if !out.ends_with('\n') {
+    out.push('\n');
+  }
+  out
 }
 
 /// Rewrites a generic `biome_parser` message into the one togi style and

@@ -101,20 +101,16 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_export_local_fn.tg
 
 ## Diagnostics
 
-habit_export_local_fn.tg:2:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: a local `fn` cannot be exported
-  
-    1 │ fn demo() -> Int {
-  > 2 │   export fn five() -> Int = 5
-      │   ^^^^^^
-    3 │   five()
-    4 │ }
-  
-  i drop `export`: a `fn` declared inside a block is private to that block
-  
-  i fix: remove `export`
-  
-
+  × a local `fn` cannot be exported
+   ╭─[habit_export_local_fn.tg:2:3]
+ 1 │ fn demo() -> Int {
+ 2 │   export fn five() -> Int = 5
+   ·   ──────
+ 3 │   five()
+   ╰────
+  help: drop `export`: a `fn` declared inside a block is private to that block
+        fix: remove `export`
 fix: remove `export`
   21..27: "export" -> ""

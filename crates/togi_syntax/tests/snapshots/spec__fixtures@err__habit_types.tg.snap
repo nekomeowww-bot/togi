@@ -132,89 +132,67 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_types.tg
 
 ## Diagnostics
 
-habit_types.tg:1:9 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-type-names
 
-  × togi/habit-type-names: `boolean` is not a togi type
-  
-  > 1 │ fn a(x: boolean) -> void = x
-      │         ^^^^^^^
-    2 │ fn b() -> null = None
-    3 │ fn c(x: Int[]) = x
-  
-  i write `Bool`
-  
-  i fix: replace `boolean` with `Bool`
-  
-
+  × `boolean` is not a togi type
+   ╭─[habit_types.tg:1:9]
+ 1 │ fn a(x: boolean) -> void = x
+   ·         ───────
+ 2 │ fn b() -> null = None
+   ╰────
+  help: write `Bool`
+        fix: replace `boolean` with `Bool`
 fix: replace `boolean` with `Bool`
   8..15: "boolean" -> "Bool"
-habit_types.tg:1:21 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-type-names
 
-  × togi/habit-type-names: `void` is not a togi type
-  
-  > 1 │ fn a(x: boolean) -> void = x
-      │                     ^^^^
-    2 │ fn b() -> null = None
-    3 │ fn c(x: Int[]) = x
-  
-  i write `()` when there is no return value
-  
-  i fix: replace `void` with `()`
-  
-
+  × `void` is not a togi type
+   ╭─[habit_types.tg:1:21]
+ 1 │ fn a(x: boolean) -> void = x
+   ·                     ────
+ 2 │ fn b() -> null = None
+   ╰────
+  help: write `()` when there is no return value
+        fix: replace `void` with `()`
 fix: replace `void` with `()`
   20..24: "void" -> "()"
-habit_types.tg:2:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-type-names
 
-  × togi/habit-type-names: `null` is not a togi type
-  
-    1 │ fn a(x: boolean) -> void = x
-  > 2 │ fn b() -> null = None
-      │           ^^^^
-    3 │ fn c(x: Int[]) = x
-    4 │ fn d(x: String?) = x
-  
-  i write `None` for an absent `Option` value
-  
-  i fix: replace `null` with `None`
-  
-
+  × `null` is not a togi type
+   ╭─[habit_types.tg:2:11]
+ 1 │ fn a(x: boolean) -> void = x
+ 2 │ fn b() -> null = None
+   ·           ────
+ 3 │ fn c(x: Int[]) = x
+   ╰────
+  help: write `None` for an absent `Option` value
+        fix: replace `null` with `None`
 fix: replace `null` with `None`
   39..43: "null" -> "None"
-habit_types.tg:3:12 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-array-type
 
-  × togi/habit-array-type: `[]` after a type is not togi syntax
-  
-    1 │ fn a(x: boolean) -> void = x
-    2 │ fn b() -> null = None
-  > 3 │ fn c(x: Int[]) = x
-      │            ^^
-    4 │ fn d(x: String?) = x
-    5 │ 
-  
-  i write `Array<T>`: `Array<Int>`
-  
-  i fix: rewrite `T[]` as `Array<T>`
-  
-
+  × `[]` after a type is not togi syntax
+   ╭─[habit_types.tg:3:12]
+ 2 │ fn b() -> null = None
+ 3 │ fn c(x: Int[]) = x
+   ·            ──
+ 4 │ fn d(x: String?) = x
+   ╰────
+  help: write `Array<T>`: `Array<Int>`
+        fix: rewrite `T[]` as `Array<T>`
 fix: rewrite `T[]` as `Array<T>`
   59..59: "" -> "Array<"
   62..64: "[]" -> ">"
-habit_types.tg:4:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-optional-type
 
-  × togi/habit-optional-type: `?` after a type is not togi syntax
-  
-    2 │ fn b() -> null = None
-    3 │ fn c(x: Int[]) = x
-  > 4 │ fn d(x: String?) = x
-      │               ^
-    5 │ 
-  
-  i write `Option<T>`: `Option<String>`
-  
-  i fix: rewrite `T?` as `Option<T>`
-  
-
+  × `?` after a type is not togi syntax
+   ╭─[habit_types.tg:4:15]
+ 3 │ fn c(x: Int[]) = x
+ 4 │ fn d(x: String?) = x
+   ·               ─
+   ╰────
+  help: write `Option<T>`: `Option<String>`
+        fix: rewrite `T?` as `Option<T>`
 fix: rewrite `T?` as `Option<T>`
   78..78: "" -> "Option<"
   84..85: "?" -> ">"

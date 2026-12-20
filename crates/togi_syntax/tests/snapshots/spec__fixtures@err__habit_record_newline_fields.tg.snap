@@ -36,19 +36,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_record_newline_fields.tg
 
 ## Diagnostics
 
-habit_record_newline_fields.tg:2:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-record-comma
 
-  × togi/habit-record-comma: expected `,` between record fields
-  
-    1 │ let r = { a: 1
-  > 2 │   b: 2 }
-      │   ^
-    3 │ 
-  
-  i add a `,` after each field: `{ a: 1, b: 2 }`
-  
-  i fix: add a `,` after the field
-  
-
+  × expected `,` between record fields
+   ╭─[habit_record_newline_fields.tg:2:3]
+ 1 │ let r = { a: 1
+ 2 │   b: 2 }
+   ·   ─
+   ╰────
+  help: add a `,` after each field: `{ a: 1, b: 2 }`
+        fix: add a `,` after the field
 fix: add a `,` after the field
   14..14: "" -> ","

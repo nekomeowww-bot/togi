@@ -3,13 +3,12 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "fn pick(n: Int) = match n {\n  0 => 1\n  _ => 'other'\n}\n"
 input_file: crates/togi_codegen/tests/fixtures/err/match_branch_mismatch.tg
 ---
-match_branch_mismatch.tg:3:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/type-mismatch
 
-  × togi/type-mismatch: expected Int, found String
-  
-    1 │ fn pick(n: Int) = match n {
-    2 │   0 => 1
-  > 3 │   _ => 'other'
-      │        ^^^^^^^
-    4 │ }
-    5 │
+  × expected Int, found String
+   ╭─[match_branch_mismatch.tg:3:8]
+ 2 │   0 => 1
+ 3 │   _ => 'other'
+   ·        ───────
+ 4 │ }
+   ╰────

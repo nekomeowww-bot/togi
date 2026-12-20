@@ -57,12 +57,12 @@ input_file: crates/togi_syntax/tests/fixtures/err/match_missing_pattern.tg
 
 ## Diagnostics
 
-match_missing_pattern.tg:2:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: expected a pattern but instead found `=>`
-  
-    1 │ fn sign(x) = match x {
-  > 2 │   => 'zero'
-      │   ^^
-    3 │   _ => 'other'
-    4 │ }
+  × expected a pattern but instead found `=>`
+   ╭─[match_missing_pattern.tg:2:3]
+ 1 │ fn sign(x) = match x {
+ 2 │   => 'zero'
+   ·   ──
+ 3 │   _ => 'other'
+   ╰────

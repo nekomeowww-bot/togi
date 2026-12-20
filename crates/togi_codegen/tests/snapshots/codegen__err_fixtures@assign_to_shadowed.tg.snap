@@ -3,23 +3,16 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "let mut count = 1\n\nfn f() {\n  let count = 2\n  count = 3\n}\n\nf()\n"
 input_file: crates/togi_codegen/tests/fixtures/err/assign_to_shadowed.tg
 ---
-assign_to_shadowed.tg:5:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/assign-to-immutable
 
-  × togi/assign-to-immutable: cannot assign to `count` because it is not declared `mut`
-  
-    3 │ fn f() {
-    4 │   let count = 2
-  > 5 │   count = 3
-      │   ^^^^^
-    6 │ }
-    7 │ 
-  
-  i binding declared here
-  
-    3 │ fn f() {
-  > 4 │   let count = 2
-      │       ^^^^^
-    5 │   count = 3
-    6 │ }
-  
-  i fix: declare `count` mutable
+  × cannot assign to `count` because it is not declared `mut`
+   ╭─[assign_to_shadowed.tg:5:3]
+ 3 │ fn f() {
+ 4 │   let count = 2
+   ·       ──┬──
+   ·         ╰── binding declared here
+ 5 │   count = 3
+   ·   ─────
+ 6 │ }
+   ╰────
+  help: fix: declare `count` mutable

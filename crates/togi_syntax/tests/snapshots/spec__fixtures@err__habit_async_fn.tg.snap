@@ -61,19 +61,16 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_async_fn.tg
 
 ## Diagnostics
 
-habit_async_fn.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-async
 
-  × togi/habit-async: `async` is not togi syntax
-  
-  > 1 │ async fn wait(ms: Int) {
-      │ ^^^^^
-    2 │   delayed(ms).await
-    3 │ }
-  
-  i a function is async when it awaits: drop `async`, write `fn name() { … }`, and use `.await` inside
-  
-  i fix: drop `async`
-  
-
+  × `async` is not togi syntax
+   ╭─[habit_async_fn.tg:1:1]
+ 1 │ async fn wait(ms: Int) {
+   · ─────
+ 2 │   delayed(ms).await
+   ╰────
+  help: a function is async when it awaits: drop `async`, write `fn name()
+        { … }`, and use `.await` inside
+        fix: drop `async`
 fix: drop `async`
   0..5: "async" -> ""

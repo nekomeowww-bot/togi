@@ -3,10 +3,10 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "let x = 1 == 'a'\n"
 input_file: crates/togi_codegen/tests/fixtures/err/equality_mismatch.tg
 ---
-equality_mismatch.tg:1:14 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/type-mismatch
 
-  × togi/type-mismatch: expected Int, found String
-  
-  > 1 │ let x = 1 == 'a'
-      │              ^^^
-    2 │
+  × expected Int, found String
+   ╭─[equality_mismatch.tg:1:14]
+ 1 │ let x = 1 == 'a'
+   ·              ───
+   ╰────

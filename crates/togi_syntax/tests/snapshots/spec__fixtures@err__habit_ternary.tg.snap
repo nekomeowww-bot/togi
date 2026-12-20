@@ -31,19 +31,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_ternary.tg
 
 ## Diagnostics
 
-habit_ternary.tg:1:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-ternary
 
-  × togi/habit-ternary: `? :` is not togi syntax
-  
-  > 1 │ let label = c ? 'a' : 'b'
-      │               ^
-    2 │ 
-  
-  i write an `if` expression: `if cond { x } else { y }`
-  
-  i fix: rewrite the ternary as an `if` expression
-  
-
+  × `? :` is not togi syntax
+   ╭─[habit_ternary.tg:1:15]
+ 1 │ let label = c ? 'a' : 'b'
+   ·               ─
+   ╰────
+  help: write an `if` expression: `if cond { x } else { y }`
+        fix: rewrite the ternary as an `if` expression
 fix: rewrite the ternary as an `if` expression
   12..12: "" -> "if "
   14..15: "?" -> "{"

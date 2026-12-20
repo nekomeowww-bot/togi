@@ -3,22 +3,19 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "fn f(x: Numbre) = x\n\nlet y: Wudget = 1\n"
 input_file: crates/togi_codegen/tests/fixtures/err/unresolved_type.tg
 ---
-unresolved_type.tg:1:9 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/unresolved-type
 
-  × togi/unresolved-type: unknown type `Numbre`; did you mean `Number`?
-  
-  > 1 │ fn f(x: Numbre) = x
-      │         ^^^^^^
-    2 │ 
-    3 │ let y: Wudget = 1
-  
+  × unknown type `Numbre`; did you mean `Number`?
+   ╭─[unresolved_type.tg:1:9]
+ 1 │ fn f(x: Numbre) = x
+   ·         ──────
+ 2 │ 
+   ╰────
+togi/unresolved-type
 
-unresolved_type.tg:3:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  × togi/unresolved-type: unknown type `Wudget`
-  
-    1 │ fn f(x: Numbre) = x
-    2 │ 
-  > 3 │ let y: Wudget = 1
-      │        ^^^^^^
-    4 │
+  × unknown type `Wudget`
+   ╭─[unresolved_type.tg:3:8]
+ 2 │ 
+ 3 │ let y: Wudget = 1
+   ·        ──────
+   ╰────

@@ -83,19 +83,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_struct_literal_header.tg
 
 ## Diagnostics
 
-habit_struct_literal_header.tg:1:20 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-struct-literal-header
 
-  × togi/habit-struct-literal-header: a struct literal here would clash with the body block
-  
-  > 1 │ fn f(p) = if Point { x: 1, y: 2 } == p { 1 } else { 0 }
-      │                    ^
-    2 │ 
-  
-  i parenthesize the struct literal: `(Point { … })`
-  
-  i fix: parenthesize the struct literal
-  
-
+  × a struct literal here would clash with the body block
+   ╭─[habit_struct_literal_header.tg:1:20]
+ 1 │ fn f(p) = if Point { x: 1, y: 2 } == p { 1 } else { 0 }
+   ·                    ─
+   ╰────
+  help: parenthesize the struct literal: `(Point { … })`
+        fix: parenthesize the struct literal
 fix: parenthesize the struct literal
   13..13: "" -> "("
   33..33: "" -> ")"

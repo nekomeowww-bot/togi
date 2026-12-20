@@ -3,17 +3,14 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "effect Log {\n  fn log(message: String) -> ()\n  fn log2(message: String) -> ()\n}\n\nfn greet() -> String with Log {\n  log('hi')\n  'x'\n}\n\nfn run() -> String = handle greet() {\n  log(message) => {\n    console.log(message)\n  }\n}\n"
 input_file: crates/togi_codegen/tests/fixtures/err/missing_handler_clause.tg
 ---
-missing_handler_clause.tg:11:22 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/missing-handler-clause
 
-  × togi/missing-handler-clause: handler for `Log` is missing a clause for operation `log2`
-  
-     9 │ }
-    10 │ 
-  > 11 │ fn run() -> String = handle greet() {
-       │                      ^^^^^^^^^^^^^^^^
-  > 12 │   log(message) => {
-  > 13 │     console.log(message)
-  > 14 │   }
-  > 15 │ }
-       │ ^
-    16 │
+  × handler for `Log` is missing a clause for operation `log2`
+    ╭─[missing_handler_clause.tg:11:22]
+ 10 │     
+ 11 │ ╭─▶ fn run() -> String = handle greet() {
+ 12 │ │     log(message) => {
+ 13 │ │       console.log(message)
+ 14 │ │     }
+ 15 │ ╰─▶ }
+    ╰────

@@ -3,14 +3,13 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "enum Left {\n  Ping,\n  LeftOnly,\n}\n\nenum Right {\n  Ping,\n  RightOnly,\n}\n\nconsole.log(Ping)\n"
 input_file: crates/togi_codegen/tests/fixtures/err/ambiguous_variant.tg
 ---
-ambiguous_variant.tg:11:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/ambiguous-variant
 
-  × togi/ambiguous-variant: ambiguous variant `Ping`: it belongs to several enums in scope (Left::Ping, Right::Ping); qualify it
-  
-     9 │ }
-    10 │ 
-  > 11 │ console.log(Ping)
-       │             ^^^^
-    12 │ 
-  
-  i fix: qualify the variant as `Left::Ping`
+  × ambiguous variant `Ping`: it belongs to several enums in scope
+  │ (Left::Ping, Right::Ping); qualify it
+    ╭─[ambiguous_variant.tg:11:13]
+ 10 │ 
+ 11 │ console.log(Ping)
+    ·             ────
+    ╰────
+  help: fix: qualify the variant as `Left::Ping`

@@ -41,12 +41,11 @@ input_file: crates/togi_syntax/tests/fixtures/err/jsx_unterminated.tgx
 
 ## Diagnostics
 
-jsx_unterminated.tgx:1:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: unterminated JSX element
-  
-  > 1 │ fn view() = <div>hi
-      │             ^^^^^
-    2 │ 
-  
-  i add `</div>` to close it
+  × unterminated JSX element
+   ╭─[jsx_unterminated.tgx:1:13]
+ 1 │ fn view() = <div>hi
+   ·             ─────
+   ╰────
+  help: add `</div>` to close it

@@ -3,25 +3,21 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "enum Shape {\n  Circle { radius: Number },\n  Empty,\n}\n\nfn label(shape: Shape) -> String = match shape {\n  Circle { radius: _ } => 'circle'\n  _ => 'other'\n  Empty => 'empty'\n}\n\nfn describe(flag: Bool) -> String = match flag {\n  true => 'on'\n  false => 'off'\n  _ => 'other'\n}\n\nconsole.log(label(Shape::Empty))\nconsole.log(describe(true))\n"
 input_file: crates/togi_codegen/tests/fixtures/err/unreachable_arm.tg
 ---
-unreachable_arm.tg:9:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/unreachable-arm
 
-  ! togi/unreachable-arm: unreachable match arm: earlier arms already match this pattern
-  
-     7 │   Circle { radius: _ } => 'circle'
-     8 │   _ => 'other'
-   > 9 │   Empty => 'empty'
-       │   ^^^^^
-    10 │ }
-    11 │ 
-  
+  ⚠ unreachable match arm: earlier arms already match this pattern
+    ╭─[unreachable_arm.tg:9:3]
+  8 │   _ => 'other'
+  9 │   Empty => 'empty'
+    ·   ─────
+ 10 │ }
+    ╰────
+togi/unreachable-arm
 
-unreachable_arm.tg:15:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  ! togi/unreachable-arm: unreachable match arm: earlier arms already match this pattern
-  
-    13 │   true => 'on'
-    14 │   false => 'off'
-  > 15 │   _ => 'other'
-       │   ^
-    16 │ }
-    17 │
+  ⚠ unreachable match arm: earlier arms already match this pattern
+    ╭─[unreachable_arm.tg:15:3]
+ 14 │   false => 'off'
+ 15 │   _ => 'other'
+    ·   ─
+ 16 │ }
+    ╰────

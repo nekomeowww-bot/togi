@@ -35,19 +35,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_method_shorthand.tg
 
 ## Diagnostics
 
-habit_method_shorthand.tg:1:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-method-shorthand
 
-  × togi/habit-method-shorthand: object method shorthand is not togi syntax
-  
-  > 1 │ let o = { greet() { 1 } }
-      │           ^^^^^^^^^^^^^
-    2 │ 
-  
-  i write the method as a field holding a closure: `greet: () => { … }`
-  
-  i fix: rewrite the method as `greet: () => { … }`
-  
-
+  × object method shorthand is not togi syntax
+   ╭─[habit_method_shorthand.tg:1:11]
+ 1 │ let o = { greet() { 1 } }
+   ·           ─────────────
+   ╰────
+  help: write the method as a field holding a closure: `greet: () => { … }`
+        fix: rewrite the method as `greet: () => { … }`
 fix: rewrite the method as `greet: () => { … }`
   15..15: "" -> ": "
   17..17: "" -> " =>"

@@ -3,12 +3,12 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "export fn greet(name: String) = 'hi {name}'\n"
 input_file: crates/togi_codegen/tests/fixtures/err/missing_return_type.tg
 ---
-missing_return_type.tg:1:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/missing-return-type
 
-  × togi/missing-return-type: exported function `greet` needs a return type (write `-> <type>` after the parameters)
-  
-  > 1 │ export fn greet(name: String) = 'hi {name}'
-      │           ^^^^^
-    2 │ 
-  
-  i fix: add return type `-> String`
+  × exported function `greet` needs a return type (write `-> <type>` after
+  │ the parameters)
+   ╭─[missing_return_type.tg:1:11]
+ 1 │ export fn greet(name: String) = 'hi {name}'
+   ·           ─────
+   ╰────
+  help: fix: add return type `-> String`

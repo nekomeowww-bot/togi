@@ -3,12 +3,11 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "let xs = ['a', 'b']\n\nlet joined: Int = xs.join(',')\n"
 input_file: crates/togi_codegen/tests/fixtures/err/member_return_mismatch.tg
 ---
-member_return_mismatch.tg:3:19 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/type-mismatch
 
-  × togi/type-mismatch: expected Int, found String
-  
-    1 │ let xs = ['a', 'b']
-    2 │ 
-  > 3 │ let joined: Int = xs.join(',')
-      │                   ^^^^^^^^^^^^
-    4 │
+  × expected Int, found String
+   ╭─[member_return_mismatch.tg:3:19]
+ 2 │ 
+ 3 │ let joined: Int = xs.join(',')
+   ·                   ────────────
+   ╰────

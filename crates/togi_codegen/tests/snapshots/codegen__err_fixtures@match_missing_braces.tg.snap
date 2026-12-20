@@ -3,19 +3,16 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "let x = match y\n"
 input_file: crates/togi_codegen/tests/fixtures/err/match_missing_braces.tg
 ---
-match_missing_braces.tg:1:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/unresolved-name
 
-  × togi/unresolved-name: unknown name `y`
-  
-  > 1 │ let x = match y
-      │               ^
-    2 │ 
-  
+  × unknown name `y`
+   ╭─[match_missing_braces.tg:1:15]
+ 1 │ let x = match y
+   ·               ─
+   ╰────
+togi/syntax
 
-match_missing_braces.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  × togi/syntax: expected `{` to start the match arms
-  
-    1 │ let x = match y
-  > 2 │ 
-      │
+  × expected `{` to start the match arms
+   ╭─[match_missing_braces.tg:2:1]
+ 1 │ let x = match y
+   ╰────

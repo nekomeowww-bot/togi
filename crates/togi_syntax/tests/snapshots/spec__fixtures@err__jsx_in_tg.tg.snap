@@ -36,21 +36,18 @@ input_file: crates/togi_syntax/tests/fixtures/err/jsx_in_tg.tg
 
 ## Diagnostics
 
-jsx_in_tg.tg:1:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: expected an expression after `=`
-  
-  > 1 │ fn view() = <div>hi</div>
-      │           ^
-    2 │ 
-  
-  i add the expression on the same line as the `=`
-  
+  × expected an expression after `=`
+   ╭─[jsx_in_tg.tg:1:11]
+ 1 │ fn view() = <div>hi</div>
+   ·           ─
+   ╰────
+  help: add the expression on the same line as the `=`
+togi/syntax
 
-jsx_in_tg.tg:1:13 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  × togi/syntax: expected a line break after the item
-  
-  > 1 │ fn view() = <div>hi</div>
-      │             ^
-    2 │
+  × expected a line break after the item
+   ╭─[jsx_in_tg.tg:1:13]
+ 1 │ fn view() = <div>hi</div>
+   ·             ─
+   ╰────

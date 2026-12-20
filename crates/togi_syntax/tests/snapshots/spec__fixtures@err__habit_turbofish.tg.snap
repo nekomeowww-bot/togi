@@ -41,18 +41,14 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_turbofish.tg
 
 ## Diagnostics
 
-habit_turbofish.tg:1:11 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-turbofish
 
-  × togi/habit-turbofish: expected `::` before the type arguments
-  
-  > 1 │ let a = id<Int>(3)
-      │           ^
-    2 │ 
-  
-  i explicit type arguments use turbofish syntax: `id::<Int>(3)`
-  
-  i fix: insert `::` for turbofish syntax
-  
-
+  × expected `::` before the type arguments
+   ╭─[habit_turbofish.tg:1:11]
+ 1 │ let a = id<Int>(3)
+   ·           ─
+   ╰────
+  help: explicit type arguments use turbofish syntax: `id::<Int>(3)`
+        fix: insert `::` for turbofish syntax
 fix: insert `::` for turbofish syntax
   10..10: "" -> "::"

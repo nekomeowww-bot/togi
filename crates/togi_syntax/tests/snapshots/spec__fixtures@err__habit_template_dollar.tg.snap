@@ -29,18 +29,14 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_template_dollar.tg
 
 ## Diagnostics
 
-habit_template_dollar.tg:1:10 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-template-dollar
 
-  × togi/habit-template-dollar: `${` is not togi syntax in a togi string
-  
-  > 1 │ let s = '${x}'
-      │          ^
-    2 │ 
-  
-  i togi interpolation is `{expr}` without the `$`: drop the `$`
-  
-  i fix: drop the `$`
-  
-
+  × `${` is not togi syntax in a togi string
+   ╭─[habit_template_dollar.tg:1:10]
+ 1 │ let s = '${x}'
+   ·          ─
+   ╰────
+  help: togi interpolation is `{expr}` without the `$`: drop the `$`
+        fix: drop the `$`
 fix: drop the `$`
   9..10: "$" -> ""

@@ -77,15 +77,14 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_leading_operator.tg
 
 ## Diagnostics
 
-habit_leading_operator.tg:4:3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-leading-operator
 
-  × togi/habit-leading-operator: a line starting with a unary operator is a new statement
-  
-    2 │ let b = 2
-    3 │ let total = a
-  > 4 │   + b
-      │   ^
-    5 │ console.log(total)
-    6 │ 
-  
-  i this line does not continue the line above; to continue it, end the previous line with `+` instead
+  × a line starting with a unary operator is a new statement
+   ╭─[habit_leading_operator.tg:4:3]
+ 3 │ let total = a
+ 4 │   + b
+   ·   ─
+ 5 │ console.log(total)
+   ╰────
+  help: this line does not continue the line above; to continue it, end the
+        previous line with `+` instead

@@ -1,120 +1,44 @@
-use std::{fmt, io};
-
-use togi_syntax::TextRange;
+use std::fmt;
 
 use super::core::Diagnostic;
 
-// The Biome category stays unset (a `togi/…` code is not a registered
-// category), so the code rides in the message. Advices are the related
-// log lines, the hint, then the fixes as `fix: …` logs — the same order
-// `SyntaxDiagnostic` replays its captured advice events plus fixes in,
-// so `togi parse` and later stages render identically.
-impl biome_diagnostics::Diagnostic for Diagnostic {
-  fn category(&self) -> Option<&'static biome_diagnostics::Category> {
-    None
+// The shared diagnostic as a miette diagnostic: the stable code, severity
+// from the warning flag, the primary span unlabeled (the message is the
+// title), related locations as labelled spans in the same snippet, and
+// the hint plus fixes as help text. `togi_syntax::SyntaxDiagnostic` maps
+// its fields the same way, so `togi parse` and later stages render
+// identically through `togi_syntax::render_report`.
+impl miette::Diagnostic for Diagnostic {
+  fn code(&self) -> Option<Box<dyn fmt::Display + '_>> {
+    Some(Box::new(self.code.as_str()))
   }
 
-  fn severity(&self) -> biome_diagnostics::Severity {
-    if self.warning {
-      biome_diagnostics::Severity::Warning
+  fn severity(&self) -> Option<miette::Severity> {
+    Some(if self.warning {
+      miette::Severity::Warning
     } else {
-      biome_diagnostics::Severity::Error
+      miette::Severity::Error
+    })
+  }
+
+  fn help(&self) -> Option<Box<dyn fmt::Display + '_>> {
+    togi_syntax::help_text(self.hint.as_deref(), &self.fixes)
+  }
+
+  fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
+    let mut labels = Vec::new();
+    if let Some(range) = self.range {
+      labels.push(miette::LabeledSpan::new_primary_with_span(
+        None,
+        togi_syntax::source_span(range),
+      ));
     }
-  }
-
-  fn message(&self, fmt: &mut biome_diagnostics::console::fmt::Formatter<'_>) -> io::Result<()> {
-    fmt.write_str(&self.to_string())
-  }
-
-  fn description(&self, fmt: &mut std::fmt::Formatter<'_>) -> fmt::Result {
-    write!(fmt, "{self}")
-  }
-
-  fn location(&self) -> biome_diagnostics::Location<'_> {
-    biome_diagnostics::Location::builder()
-      .span(&self.range)
-      .build()
-  }
-
-  fn advices(&self, visitor: &mut dyn biome_diagnostics::Visit) -> io::Result<()> {
     for related in &self.related {
-      visitor.record_log(biome_diagnostics::LogCategory::Info, &related.message)?;
+      labels.push(miette::LabeledSpan::new_with_span(
+        Some(related.message().to_owned()),
+        togi_syntax::source_span(related.range()),
+      ));
     }
-    if let Some(hint) = &self.hint {
-      visitor.record_log(biome_diagnostics::LogCategory::Info, hint)?;
-    }
-    for fix in &self.fixes {
-      visitor.record_log(
-        biome_diagnostics::LogCategory::Info,
-        &format!("fix: {}", fix.message),
-      )?;
-    }
-    Ok(())
-  }
-}
-
-/// Owns path/source so related locations render as labelled frames;
-/// owned strings keep it `'static`, as `DiagnosticExt` requires.
-#[derive(Debug)]
-pub(super) struct RelatedDiagnostic {
-  pub(super) inner: Diagnostic,
-  pub(super) path: String,
-  pub(super) source: String,
-}
-
-impl RelatedDiagnostic {
-  fn frame<'a>(&'a self, range: &'a TextRange) -> biome_diagnostics::Location<'a> {
-    biome_diagnostics::Location::builder()
-      .resource(&self.path)
-      .span(range)
-      .source_code(&self.source)
-      .build()
-  }
-}
-
-impl biome_diagnostics::Diagnostic for RelatedDiagnostic {
-  fn category(&self) -> Option<&'static biome_diagnostics::Category> {
-    biome_diagnostics::Diagnostic::category(&self.inner)
-  }
-
-  fn severity(&self) -> biome_diagnostics::Severity {
-    biome_diagnostics::Diagnostic::severity(&self.inner)
-  }
-
-  fn message(&self, fmt: &mut biome_diagnostics::console::fmt::Formatter<'_>) -> io::Result<()> {
-    biome_diagnostics::Diagnostic::message(&self.inner, fmt)
-  }
-
-  fn description(&self, fmt: &mut std::fmt::Formatter<'_>) -> fmt::Result {
-    biome_diagnostics::Diagnostic::description(&self.inner, fmt)
-  }
-
-  fn location(&self) -> biome_diagnostics::Location<'_> {
-    self.inner.range.as_ref().map_or_else(
-      || biome_diagnostics::Location::builder().build(),
-      |range| self.frame(range),
-    )
-  }
-
-  fn advices(&self, visitor: &mut dyn biome_diagnostics::Visit) -> io::Result<()> {
-    for related in &self.inner.related {
-      visitor.record_log(biome_diagnostics::LogCategory::Info, &related.message)?;
-      visitor.record_frame(self.frame(&related.range))?;
-    }
-    if let Some(hint) = &self.inner.hint {
-      visitor.record_log(biome_diagnostics::LogCategory::Info, hint)?;
-    }
-    for fix in &self.inner.fixes {
-      visitor.record_log(
-        biome_diagnostics::LogCategory::Info,
-        &format!("fix: {}", fix.message),
-      )?;
-    }
-    Ok(())
-  }
-
-  fn verbose_advices(&self, visitor: &mut dyn biome_diagnostics::Visit) -> io::Result<()> {
-    let _ = visitor;
-    Ok(())
+    Some(Box::new(labels.into_iter()))
   }
 }

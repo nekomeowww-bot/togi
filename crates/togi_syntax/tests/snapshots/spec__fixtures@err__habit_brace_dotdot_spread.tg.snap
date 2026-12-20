@@ -45,18 +45,14 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_brace_dotdot_spread.tg
 
 ## Diagnostics
 
-habit_brace_dotdot_spread.tg:1:17 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-record-spread
 
-  × togi/habit-record-spread: `..` is not spread syntax
-  
-  > 1 │ let q = Point { ..p, x: 5 }
-      │                 ^^
-    2 │ 
-  
-  i spread uses `...`, as in JavaScript: `Point { ...p, x: 5 }`
-  
-  i fix: replace `..` with `...`
-  
-
+  × `..` is not spread syntax
+   ╭─[habit_brace_dotdot_spread.tg:1:17]
+ 1 │ let q = Point { ..p, x: 5 }
+   ·                 ──
+   ╰────
+  help: spread uses `...`, as in JavaScript: `Point { ...p, x: 5 }`
+        fix: replace `..` with `...`
 fix: replace `..` with `...`
   16..18: ".." -> "..."

@@ -38,18 +38,14 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_regex_literal.tg
 
 ## Diagnostics
 
-habit_regex_literal.tg:1:20 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-regex-literal
 
-  × togi/habit-regex-literal: regular-expression literals are not togi syntax
-  
-  > 1 │ let r = text.split(/\s+/)
-      │                    ^^^^^
-    2 │ 
-  
-  i build the pattern with `new RegExp(r'…')`: `new RegExp(r'\s+')`
-  
-  i fix: rewrite the regex literal as `new RegExp(r'…')`
-  
-
+  × regular-expression literals are not togi syntax
+   ╭─[habit_regex_literal.tg:1:20]
+ 1 │ let r = text.split(/\s+/)
+   ·                    ─────
+   ╰────
+  help: build the pattern with `new RegExp(r'…')`: `new RegExp(r'\s+')`
+        fix: rewrite the regex literal as `new RegExp(r'…')`
 fix: rewrite the regex literal as `new RegExp(r'…')`
   19..24: "/\\s+/" -> "new RegExp(r'\\s+')"

@@ -3,10 +3,10 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "fn Int::twice(self) -> Int = self + self\n"
 input_file: crates/togi_codegen/tests/fixtures/err/method_on_builtin.tg
 ---
-method_on_builtin.tg:1:4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/invalid-method-receiver
 
-  × togi/invalid-method-receiver: methods attach only to `struct`/`enum` types, not to `Int`
-  
-  > 1 │ fn Int::twice(self) -> Int = self + self
-      │    ^^^
-    2 │
+  × methods attach only to `struct`/`enum` types, not to `Int`
+   ╭─[method_on_builtin.tg:1:4]
+ 1 │ fn Int::twice(self) -> Int = self + self
+   ·    ───
+   ╰────

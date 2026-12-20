@@ -1,16 +1,15 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "--- main.tg\nimport { x } from './math'\n\nconsole.log(x)\n\n--- math.tg\nexport fn x() = 1\n"
+description: "--- main.tg\nimport { x } from './math'\n\nconsole.log(x)\n\n--- math.tg\nexport fn x() -> Int = 1\n"
 ---
 ## main.tg
 
-main.tg:1:19 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/missing-extension
 
-  × togi/missing-extension: module `./math` needs an extension; write `./math.tg`
-  
-  > 1 │ import { x } from './math'
-      │                   ^^^^^^^^
-    2 │ 
-    3 │ console.log(x)
-  
-  i fix: add the `.tg` extension
+  × module `./math` needs an extension; write `./math.tg`
+   ╭─[main.tg:1:19]
+ 1 │ import { x } from './math'
+   ·                   ────────
+ 2 │ 
+   ╰────
+  help: fix: add the `.tg` extension

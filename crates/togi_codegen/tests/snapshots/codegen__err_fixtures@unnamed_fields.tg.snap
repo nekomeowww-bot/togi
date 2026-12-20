@@ -3,47 +3,39 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "enum Pair {\n  Two(Number, Number),\n}\n\nstruct Scores(Number, Number)\n\nconsole.log('declared')\n"
 input_file: crates/togi_codegen/tests/fixtures/err/unnamed_fields.tg
 ---
-unnamed_fields.tg:2:7 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/unnamed-field
 
-  × togi/unnamed-field: `Pair::Two` has more than one field, so every field must have a name
-  
-    1 │ enum Pair {
-  > 2 │   Two(Number, Number),
-      │       ^^^^^^
-    3 │ }
-    4 │ 
-  
+  × `Pair::Two` has more than one field, so every field must have a name
+   ╭─[unnamed_fields.tg:2:7]
+ 1 │ enum Pair {
+ 2 │   Two(Number, Number),
+   ·       ──────
+ 3 │ }
+   ╰────
+togi/unnamed-field
 
-unnamed_fields.tg:2:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  × `Pair::Two` has more than one field, so every field must have a name
+   ╭─[unnamed_fields.tg:2:15]
+ 1 │ enum Pair {
+ 2 │   Two(Number, Number),
+   ·               ──────
+ 3 │ }
+   ╰────
+togi/unnamed-field
 
-  × togi/unnamed-field: `Pair::Two` has more than one field, so every field must have a name
-  
-    1 │ enum Pair {
-  > 2 │   Two(Number, Number),
-      │               ^^^^^^
-    3 │ }
-    4 │ 
-  
+  × `Scores` has more than one field, so every field must have a name
+   ╭─[unnamed_fields.tg:5:15]
+ 4 │ 
+ 5 │ struct Scores(Number, Number)
+   ·               ──────
+ 6 │ 
+   ╰────
+togi/unnamed-field
 
-unnamed_fields.tg:5:15 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  × togi/unnamed-field: `Scores` has more than one field, so every field must have a name
-  
-    3 │ }
-    4 │ 
-  > 5 │ struct Scores(Number, Number)
-      │               ^^^^^^
-    6 │ 
-    7 │ console.log('declared')
-  
-
-unnamed_fields.tg:5:23 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  × togi/unnamed-field: `Scores` has more than one field, so every field must have a name
-  
-    3 │ }
-    4 │ 
-  > 5 │ struct Scores(Number, Number)
-      │                       ^^^^^^
-    6 │ 
-    7 │ console.log('declared')
+  × `Scores` has more than one field, so every field must have a name
+   ╭─[unnamed_fields.tg:5:23]
+ 4 │ 
+ 5 │ struct Scores(Number, Number)
+   ·                       ──────
+ 6 │ 
+   ╰────

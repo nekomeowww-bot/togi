@@ -32,35 +32,29 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_const_var.tg
 
 ## Diagnostics
 
-habit_const_var.tg:1:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-let-keyword
 
-  × togi/habit-let-keyword: `const` is not togi syntax
-  
-  > 1 │ const a = 1
-      │ ^^^^^
-    2 │ var b = 2
-    3 │ 
-  
-  i declare with `let`: `let name = …` (`let mut name = …` when it changes)
-  
-  i fix: replace `const` with `let`
-  
-
+  × `const` is not togi syntax
+   ╭─[habit_const_var.tg:1:1]
+ 1 │ const a = 1
+   · ─────
+ 2 │ var b = 2
+   ╰────
+  help: declare with `let`: `let name = …` (`let mut name = …` when it
+        changes)
+        fix: replace `const` with `let`
 fix: replace `const` with `let`
   0..5: "const" -> "let"
-habit_const_var.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-let-keyword
 
-  × togi/habit-let-keyword: `var` is not togi syntax
-  
-    1 │ const a = 1
-  > 2 │ var b = 2
-      │ ^^^
-    3 │ 
-  
-  i declare with `let`: `let name = …` (`let mut name = …` when it changes)
-  
-  i fix: replace `var` with `let`
-  
-
+  × `var` is not togi syntax
+   ╭─[habit_const_var.tg:2:1]
+ 1 │ const a = 1
+ 2 │ var b = 2
+   · ───
+   ╰────
+  help: declare with `let`: `let name = …` (`let mut name = …` when it
+        changes)
+        fix: replace `var` with `let`
 fix: replace `var` with `let`
   12..15: "var" -> "let"

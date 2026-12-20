@@ -61,15 +61,14 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_return_newline.tg
 
 ## Diagnostics
 
-habit_return_newline.tg:4:7 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-return-newline
 
-  × togi/habit-return-newline: an expression on the line after `return` is a new statement
-  
-    2 │   if x > 0 {
-    3 │     return
-  > 4 │       'positive'
-      │       ^^^^^^^^^^
-    5 │   }
-    6 │   'other'
-  
-  i put the value on the same line as the `return`: `return value`; a line break after `return` ends it
+  × an expression on the line after `return` is a new statement
+   ╭─[habit_return_newline.tg:4:7]
+ 3 │     return
+ 4 │       'positive'
+   ·       ──────────
+ 5 │   }
+   ╰────
+  help: put the value on the same line as the `return`: `return value`; a line
+        break after `return` ends it

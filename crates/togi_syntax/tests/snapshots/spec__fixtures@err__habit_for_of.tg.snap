@@ -49,19 +49,15 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_for_of.tg
 
 ## Diagnostics
 
-habit_for_of.tg:1:7 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-for-of
 
-  × togi/habit-for-of: expected `in` in a `for` loop, not `of`
-  
-  > 1 │ for x of xs {
-      │       ^^
-    2 │   console.log(x)
-    3 │ }
-  
-  i iterate with `in`: `for x in xs`
-  
-  i fix: replace `of` with `in`
-  
-
+  × expected `in` in a `for` loop, not `of`
+   ╭─[habit_for_of.tg:1:7]
+ 1 │ for x of xs {
+   ·       ──
+ 2 │   console.log(x)
+   ╰────
+  help: iterate with `in`: `for x in xs`
+        fix: replace `of` with `in`
 fix: replace `of` with `in`
   6..8: "of" -> "in"

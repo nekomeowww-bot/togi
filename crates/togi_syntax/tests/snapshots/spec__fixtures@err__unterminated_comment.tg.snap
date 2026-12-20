@@ -28,14 +28,13 @@ input_file: crates/togi_syntax/tests/fixtures/err/unterminated_comment.tg
 
 ## Diagnostics
 
-unterminated_comment.tg:2:1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/syntax
 
-  × togi/syntax: unterminated block comment
-  
-    1 │ fn a() = 1
-  > 2 │ /* never closed
-      │ ^^
-    3 │ fn b() = 2
-    4 │ 
-  
-  i add `*/` to close it
+  × unterminated block comment
+   ╭─[unterminated_comment.tg:2:1]
+ 1 │ fn a() = 1
+ 2 │ /* never closed
+   · ──
+ 3 │ fn b() = 2
+   ╰────
+  help: add `*/` to close it

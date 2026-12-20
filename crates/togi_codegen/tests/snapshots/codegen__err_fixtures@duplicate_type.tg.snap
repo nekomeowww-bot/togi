@@ -3,19 +3,14 @@ source: crates/togi_codegen/tests/codegen.rs
 description: "struct Point { x: Number }\n\nstruct Point { y: Number }\n"
 input_file: crates/togi_codegen/tests/fixtures/err/duplicate_type.tg
 ---
-duplicate_type.tg:3:8 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/duplicate-item
 
-  × togi/duplicate-item: duplicate item name `Point`
-  
-    1 │ struct Point { x: Number }
-    2 │ 
-  > 3 │ struct Point { y: Number }
-      │        ^^^^^
-    4 │ 
-  
-  i first defined here
-  
-  > 1 │ struct Point { x: Number }
-      │        ^^^^^
-    2 │ 
-    3 │ struct Point { y: Number }
+  × duplicate item name `Point`
+   ╭─[duplicate_type.tg:3:8]
+ 1 │ struct Point { x: Number }
+   ·        ──┬──
+   ·          ╰── first defined here
+ 2 │ 
+ 3 │ struct Point { y: Number }
+   ·        ─────
+   ╰────

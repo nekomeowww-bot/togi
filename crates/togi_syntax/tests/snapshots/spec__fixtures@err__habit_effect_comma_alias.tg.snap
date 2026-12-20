@@ -28,18 +28,14 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_effect_comma_alias.tg
 
 ## Diagnostics
 
-habit_effect_comma_alias.tg:1:19 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+togi/habit-effect-comma
 
-  × togi/habit-effect-comma: expected `+` between effects, not `,`
-  
-  > 1 │ effect App = Async, Log
-      │                   ^
-    2 │ 
-  
-  i join effects with `+` (`with Async + Log`, `effect App = Async + Log`)
-  
-  i fix: replace `,` with `+`
-  
-
+  × expected `+` between effects, not `,`
+   ╭─[habit_effect_comma_alias.tg:1:19]
+ 1 │ effect App = Async, Log
+   ·                   ─
+   ╰────
+  help: join effects with `+` (`with Async + Log`, `effect App = Async + Log`)
+        fix: replace `,` with `+`
 fix: replace `,` with `+`
   18..19: "," -> "+"
