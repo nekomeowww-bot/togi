@@ -586,3 +586,17 @@ fn check_json_diagnostic_with_fix_carries_fixes_array() {
     "diagnostics must not also print to stderr: {stderr}"
   );
 }
+
+#[test]
+fn check_json_diagnostic_with_related_carries_related_array() {
+  let dir = root("json-related");
+  write(&dir, "main.tg", "fn a() = 1\nfn a() = 2\n");
+  let (status, stdout, _stderr) = run(&dir, &["main.tg", "--json"]);
+  assert_eq!(status, 1, "--json check with a duplicate item must exit 1");
+  assert!(
+    stdout.contains(
+      "\"related\":[{\"message\":\"first defined here\",\"range\":{\"start\":3,\"end\":4}}]"
+    ),
+    "stdout must carry the related location with message and range: {stdout}"
+  );
+}

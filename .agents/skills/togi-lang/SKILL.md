@@ -22,6 +22,6 @@ If two edits do not clear one error, stop guessing. Read `docs/syntax.md` or the
 
 Both CLIs exit 0 when the command passes. Both exit 1 when the check or lint run reports errors. Both exit 2 on a usage error or a file you cannot read.
 
-Each object in a `--json` array has `file`, `code`, `severity`, `message`, `line`, `column`, `range`, and `hint`. The `range` object has `start` and `end` byte offsets. The `hint` field holds the message of the first fix when the diagnostic has one, or `null` otherwise.
+Each object in a `--json` array has `file`, `code`, `severity`, `message`, `line`, `column`, `range`, `hint`, and `related`. The `range` object has `start` and `end` byte offsets. The `hint` field holds the diagnostic's hint, or the message of its first fix, or `null`. Each `related` entry has `message` and a `range` of the same shape (for example the first definition of a duplicate item).
 
 `check --json` and `build --json` also include `fixes`. `lint --json` omits `fixes`. Each entry in `fixes` has `message`, `safety` (`exact` or `suggestion`), and `edits` (`start`, `end`, and `replacement`).

@@ -32,36 +32,49 @@ impl Server {
   /// clean (ADR-0019 slice B), plus `sumu_lint` findings, in source
   /// order, as LSP diagnostics.
   pub fn diagnostics(&self, doc: &Document) -> Vec<Json> {
-    // (start, end, severity, code, message) so sorting/dedup is by value.
-    let mut found: Vec<(u32, u32, i64, String, String)> = Vec::new();
-    let mut core_has_error = false;
-    for diagnostic in togi_types::module_diagnostics(&self.db, self.package, doc.file) {
+    // (start, end, severity, code, message, related) so sorting/dedup
+    // is by value. Every source maps through the shared
+    // `togi_db::Diagnostic` (`related` becomes LSP
+    // `relatedInformation`, an explicit hint rides in the message).
+    type Found = (u32, u32, i64, String, String, Vec<(String, u32, u32)>);
+    fn push(found: &mut Vec<Found>, diagnostic: &togi_db::Diagnostic) {
       let (start, end) = diagnostic.range().map_or((0, 0), |range| {
         (u32::from(range.start()), u32::from(range.end()))
       });
-      core_has_error |= !diagnostic.is_warning();
-      let severity = if diagnostic.is_warning() { 2 } else { 1 };
+      let message = diagnostic.hint().map_or_else(
+        || diagnostic.message().to_owned(),
+        |hint| format!("{}\n\n{hint}", diagnostic.message()),
+      );
+      let related = diagnostic
+        .related()
+        .iter()
+        .map(|location| {
+          (
+            location.message().to_owned(),
+            u32::from(location.range().start()),
+            u32::from(location.range().end()),
+          )
+        })
+        .collect();
       found.push((
         start,
         end,
-        severity,
+        if diagnostic.is_warning() { 2 } else { 1 },
         diagnostic.code().to_owned(),
-        diagnostic.message().to_owned(),
+        message,
+        related,
       ));
+    }
+    let mut found: Vec<Found> = Vec::new();
+    let mut core_has_error = false;
+    for diagnostic in togi_types::module_diagnostics(&self.db, self.package, doc.file) {
+      core_has_error |= !diagnostic.is_warning();
+      push(&mut found, &diagnostic);
     }
     if !core_has_error {
       let root = uri_parent_path(&doc.uri, &doc.path);
       for diagnostic in togi_dts::check_module_externs(&self.db, self.package, doc.file, &root) {
-        let (start, end) = diagnostic.range().map_or((0, 0), |range| {
-          (u32::from(range.start()), u32::from(range.end()))
-        });
-        found.push((
-          start,
-          end,
-          1,
-          diagnostic.code().to_owned(),
-          diagnostic.message().to_owned(),
-        ));
+        push(&mut found, &diagnostic);
       }
     }
     for diagnostic in sumu_lint::lint_file(
@@ -70,30 +83,39 @@ impl Server {
       doc.file,
       &sumu_lint::LintConfig::default(),
     ) {
-      let severity = match diagnostic.severity {
-        sumu_lint::Severity::Warning => 2,
-        sumu_lint::Severity::Error => 1,
-      };
-      found.push((
-        u32::from(diagnostic.range.start()),
-        u32::from(diagnostic.range.end()),
-        severity,
-        diagnostic.code.to_owned(),
-        diagnostic.message,
-      ));
+      push(&mut found, &diagnostic.into_diagnostic());
     }
     found.sort();
     found.dedup();
     found
       .into_iter()
-      .map(|(start, end, severity, code, message)| {
-        object(vec![
+      .map(|(start, end, severity, code, message, related)| {
+        let mut fields = vec![
           ("range", byte_range(&doc.text, start, end)),
           ("severity", Json::Int(severity)),
           ("code", Json::Str(code)),
           ("message", Json::Str(message)),
           ("source", Json::Str("togi/sumu".to_owned())),
-        ])
+        ];
+        if !related.is_empty() {
+          let related = related
+            .into_iter()
+            .map(|(related_message, related_start, related_end)| {
+              object(vec![
+                (
+                  "location",
+                  object(vec![
+                    ("uri", Json::Str(doc.uri.clone())),
+                    ("range", byte_range(&doc.text, related_start, related_end)),
+                  ]),
+                ),
+                ("message", Json::Str(related_message)),
+              ])
+            })
+            .collect();
+          fields.push(("relatedInformation", Json::Array(related)));
+        }
+        object(fields)
       })
       .collect()
   }

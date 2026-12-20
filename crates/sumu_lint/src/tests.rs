@@ -346,3 +346,24 @@ fn decode_string_token_escaped_backslash_before_n_is_not_a_newline() {
 pub fn count_code(diagnostics: &[super::LintDiagnostic], code: &str) -> usize {
   diagnostics.iter().filter(|d| d.code == code).count()
 }
+
+#[test]
+fn lint_diagnostic_converts_to_the_shared_diagnostic() {
+  let range = togi_syntax::TextRange::new(
+    togi_syntax::TextSize::from(3),
+    togi_syntax::TextSize::from(10),
+  );
+  let warning = super::LintDiagnostic::new(NAMING_CODE, Severity::Warning, "bad name", range)
+    .with_hint("use `badName`");
+  let converted = warning.into_diagnostic();
+  assert_eq!(converted.code(), NAMING_CODE);
+  assert_eq!(converted.message(), "bad name");
+  assert_eq!(converted.range(), Some(range));
+  assert!(converted.is_warning());
+  assert_eq!(converted.hint(), Some("use `badName`"));
+
+  let error = super::LintDiagnostic::new(ARCHITECTURE_CODE, Severity::Error, "denied", range);
+  let converted = error.into_diagnostic();
+  assert!(!converted.is_warning());
+  assert_eq!(converted.hint(), None);
+}

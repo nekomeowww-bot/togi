@@ -46,6 +46,7 @@ fn lint_json_reports_warning_with_location_and_rule() {
   assert!(stdout.contains("\"severity\":\"warning\""), "{stdout}");
   assert!(stdout.contains("\"line\":1"), "{stdout}");
   assert!(stdout.contains("\"column\":4"), "{stdout}");
+  assert!(stdout.contains("\"related\":[]"), "{stdout}");
   assert!(stdout.contains("bad_name"), "{stdout}");
   let _ = fs::remove_dir_all(&dir);
 }

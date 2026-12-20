@@ -14,6 +14,7 @@ pub struct CollectedDiagnostic {
   end: u32,
   hint: Option<String>,
   fixes: Vec<togi_syntax::Fix>,
+  related: Vec<togi_db::RelatedLocation>,
 }
 
 /// Where diagnostics go: human-readable stderr frames or a JSON array.
@@ -57,8 +58,12 @@ impl DiagSink {
           column,
           start,
           end,
-          hint: diagnostic.fixes().first().map(|fix| fix.message.clone()),
+          hint: diagnostic
+            .hint()
+            .map(ToOwned::to_owned)
+            .or_else(|| diagnostic.fixes().first().map(|fix| fix.message.clone())),
           fixes: diagnostic.fixes().to_vec(),
+          related: diagnostic.related().to_vec(),
         });
       },
     }
@@ -139,6 +144,25 @@ fn render_fixes_json(fixes: &[togi_syntax::Fix]) -> String {
   out
 }
 
+fn render_related_json(related: &[togi_db::RelatedLocation]) -> String {
+  let mut out = String::from("[");
+  for (index, location) in related.iter().enumerate() {
+    if index > 0 {
+      out.push(',');
+    }
+    let range = location.range();
+    let _ = write!(
+      out,
+      "{{\"message\":{},\"range\":{{\"start\":{},\"end\":{}}}}}",
+      json_string(location.message()),
+      u32::from(range.start()),
+      u32::from(range.end()),
+    );
+  }
+  out.push(']');
+  out
+}
+
 fn render_diagnostics_json(diagnostics: &[CollectedDiagnostic]) -> String {
   let mut out = String::from("[");
   for (index, diagnostic) in diagnostics.iter().enumerate() {
@@ -150,9 +174,10 @@ fn render_diagnostics_json(diagnostics: &[CollectedDiagnostic]) -> String {
       .as_ref()
       .map_or_else(|| "null".to_owned(), |hint| json_string(hint));
     let fixes = render_fixes_json(&diagnostic.fixes);
+    let related = render_related_json(&diagnostic.related);
     let _ = write!(
       out,
-      "{{\"file\":{},\"code\":{},\"severity\":{},\"message\":{},\"line\":{},\"column\":{},\"range\":{{\"start\":{},\"end\":{}}},\"hint\":{hint},\"fixes\":{fixes}}}",
+      "{{\"file\":{},\"code\":{},\"severity\":{},\"message\":{},\"line\":{},\"column\":{},\"range\":{{\"start\":{},\"end\":{}}},\"hint\":{hint},\"fixes\":{fixes},\"related\":{related}}}",
       json_string(&diagnostic.file),
       json_string(&diagnostic.code),
       json_string(diagnostic.severity),

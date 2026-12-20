@@ -16,6 +16,30 @@ pub struct LintFinding {
   start: u32,
   end: u32,
   hint: Option<String>,
+  related: Vec<togi_db::RelatedLocation>,
+}
+
+fn finding(file: &str, diagnostic: &togi_db::Diagnostic) -> LintFinding {
+  let (start, end) = diagnostic.range().map_or((0, 0), |range| {
+    (u32::from(range.start()), u32::from(range.end()))
+  });
+  LintFinding {
+    file: file.to_owned(),
+    code: diagnostic.code().to_owned(),
+    severity: if diagnostic.is_warning() {
+      sumu_lint::Severity::Warning
+    } else {
+      sumu_lint::Severity::Error
+    },
+    message: diagnostic.message().to_owned(),
+    start,
+    end,
+    hint: diagnostic
+      .hint()
+      .map(ToOwned::to_owned)
+      .or_else(|| diagnostic.fixes().first().map(|fix| fix.message.clone())),
+    related: diagnostic.related().to_vec(),
+  }
 }
 
 struct LintArgs {
@@ -92,31 +116,13 @@ fn collect_findings(
     let file_id = file_ids[index];
     let display = file.display().to_string();
     for diagnostic in togi_db::parse(db, file_id).diagnostics() {
-      findings.push(LintFinding {
-        file: display.clone(),
-        code: diagnostic.code().to_owned(),
-        severity: sumu_lint::Severity::Error,
-        message: diagnostic.message().to_owned(),
-        start: diagnostic
-          .range()
-          .map_or(0, |range| u32::from(range.start())),
-        end: diagnostic.range().map_or(0, |range| u32::from(range.end())),
-        hint: None,
-      });
+      findings.push(finding(&display, diagnostic));
     }
     let config = sumu_lint::LintConfig {
       architecture_rules: sumu_lint::architecture_rules_for_path(file),
     };
     for diagnostic in sumu_lint::lint_file(db, package, file_id, &config) {
-      findings.push(LintFinding {
-        file: display.clone(),
-        code: diagnostic.code().to_owned(),
-        severity: diagnostic.severity,
-        message: diagnostic.message.clone(),
-        start: u32::from(diagnostic.range.start()),
-        end: u32::from(diagnostic.range.end()),
-        hint: diagnostic.hint.clone(),
-      });
+      findings.push(finding(&display, &diagnostic.into_diagnostic()));
     }
   }
   findings
@@ -282,9 +288,24 @@ fn render_json(findings: &[LintFinding], files: &[PathBuf], sources: &[String]) 
       || "null".to_owned(),
       |hint| format!("\"{}\"", json_escape(hint)),
     );
+    let mut related = String::from("[");
+    for (related_index, location) in finding.related.iter().enumerate() {
+      if related_index > 0 {
+        related.push(',');
+      }
+      let range = location.range();
+      let _ = write!(
+        related,
+        "{{\"message\":\"{}\",\"range\":{{\"start\":{},\"end\":{}}}}}",
+        json_escape(location.message()),
+        u32::from(range.start()),
+        u32::from(range.end()),
+      );
+    }
+    related.push(']');
     let _ = write!(
       out,
-      "{{\"file\":\"{}\",\"code\":\"{}\",\"severity\":\"{}\",\"message\":\"{}\",\"line\":{line},\"column\":{column},\"range\":{{\"start\":{},\"end\":{}}},\"hint\":{hint}}}",
+      "{{\"file\":\"{}\",\"code\":\"{}\",\"severity\":\"{}\",\"message\":\"{}\",\"line\":{line},\"column\":{column},\"range\":{{\"start\":{},\"end\":{}}},\"hint\":{hint},\"related\":{related}}}",
       json_escape(&finding.file),
       json_escape(&finding.code),
       finding.severity.as_str(),

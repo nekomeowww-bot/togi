@@ -252,6 +252,20 @@ mod tests {
   }
 
   #[test]
+  fn hint_renders_as_advice_and_round_trips() {
+    let source = "fn f(x) = x\n";
+    let range = togi_syntax::TextRange::new(
+      togi_syntax::TextSize::from(5),
+      togi_syntax::TextSize::from(6),
+    );
+    let diagnostic =
+      Diagnostic::new("togi/unsupported", "bad x", range).with_hint("rename `x` to `y`");
+    assert_eq!(diagnostic.hint(), Some("rename `x` to `y`"));
+    let rendered = diagnostic.render("f.tg", source);
+    assert!(rendered.contains("rename `x` to `y`"), "{rendered}");
+  }
+
+  #[test]
   fn parse_query_handles_a_leading_bom() {
     let db = Database::default();
     let file = SourceFile::new(

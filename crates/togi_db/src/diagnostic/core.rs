@@ -26,6 +26,7 @@ pub struct Diagnostic {
   pub(super) message: String,
   pub(super) range: Option<TextRange>,
   pub(super) fixes: Vec<Fix>,
+  pub(super) hint: Option<String>,
   pub(super) related: Vec<RelatedLocation>,
   pub(super) warning: bool,
   pub(super) kind: Kind,
@@ -40,6 +41,7 @@ impl Diagnostic {
       message: diagnostic.message().to_owned(),
       range: diagnostic.range(),
       fixes: diagnostic.fixes().to_vec(),
+      hint: None,
       related: Vec::new(),
       warning: false,
       kind: Kind::Syntax(diagnostic.clone()),
@@ -54,6 +56,7 @@ impl Diagnostic {
       message: message.into(),
       range: Some(range),
       fixes: Vec::new(),
+      hint: None,
       related: Vec::new(),
       warning: false,
       kind: Kind::Semantic,
@@ -82,6 +85,20 @@ impl Diagnostic {
   pub fn with_related(mut self, message: impl Into<String>, range: TextRange) -> Self {
     self.related.push(RelatedLocation::new(message, range));
     self
+  }
+
+  /// Adds free-text advice: what to do instead, without a machine edit.
+  /// Distinct from a [`Fix`], which carries edits a tool can apply.
+  #[must_use]
+  pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+    self.hint = Some(hint.into());
+    self
+  }
+
+  /// The free-text advice, if any.
+  #[must_use]
+  pub fn hint(&self) -> Option<&str> {
+    self.hint.as_deref()
   }
 
   /// Adds a machine-applicable fix (see [`Fix`]), e.g. qualifying an
@@ -162,6 +179,7 @@ impl PartialEq for Diagnostic {
       && self.message == other.message
       && self.range == other.range
       && self.fixes == other.fixes
+      && self.hint == other.hint
       && self.related == other.related
       && self.warning == other.warning
   }
@@ -176,6 +194,7 @@ impl Hash for Diagnostic {
     self.code.hash(state);
     self.message.hash(state);
     self.range.hash(state);
+    self.hint.hash(state);
     self.related.hash(state);
     self.warning.hash(state);
   }

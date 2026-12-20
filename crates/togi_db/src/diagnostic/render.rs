@@ -52,6 +52,9 @@ impl biome_diagnostics::Diagnostic for Diagnostic {
         for related in &self.related {
           visitor.record_log(biome_diagnostics::LogCategory::Info, &related.message)?;
         }
+        if let Some(hint) = &self.hint {
+          visitor.record_log(biome_diagnostics::LogCategory::Info, hint)?;
+        }
         for fix in &self.fixes {
           visitor.record_log(
             biome_diagnostics::LogCategory::Info,
@@ -119,6 +122,9 @@ impl biome_diagnostics::Diagnostic for RelatedDiagnostic {
     for related in &self.inner.related {
       visitor.record_log(biome_diagnostics::LogCategory::Info, &related.message)?;
       visitor.record_frame(self.frame(&related.range))?;
+    }
+    if let Some(hint) = &self.inner.hint {
+      visitor.record_log(biome_diagnostics::LogCategory::Info, hint)?;
     }
     for fix in &self.inner.fixes {
       visitor.record_log(

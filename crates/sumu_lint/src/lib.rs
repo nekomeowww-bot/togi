@@ -187,6 +187,21 @@ impl LintDiagnostic {
   pub fn hint(&self) -> Option<&str> {
     self.hint.as_deref()
   }
+
+  /// The shared compiler diagnostic for this finding, so lint results
+  /// render, serialize (JSON `related`/`fixes`) and publish (LSP
+  /// `relatedInformation`) exactly like compiler diagnostics.
+  #[must_use]
+  pub fn into_diagnostic(self) -> togi_db::Diagnostic {
+    let diagnostic = match self.severity {
+      Severity::Warning => togi_db::Diagnostic::warning(self.code, self.message, self.range),
+      Severity::Error => togi_db::Diagnostic::new(self.code, self.message, self.range),
+    };
+    match self.hint {
+      Some(hint) => diagnostic.with_hint(hint),
+      None => diagnostic,
+    }
+  }
 }
 
 /// One architecture rule from `togi.rules` in `package.json` (ADR-0031):

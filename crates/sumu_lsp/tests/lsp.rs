@@ -611,3 +611,43 @@ fn references_and_rename_skip_comments_and_strings() {
     assert!(invalid.contains("invalid new name"), "{invalid}");
   }
 }
+
+#[test]
+fn related_locations_publish_as_related_information() {
+  // A duplicate item's first definition rides along as LSP
+  // relatedInformation on the duplicate-item diagnostic.
+  let source = "fn a() = 1\nfn a() = 2\n";
+  let mut input = String::new();
+  input.push_str(&request(1, "initialize", "{}"));
+  input.push_str(&notification(
+    "textDocument/didOpen",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{URI}\",\"languageId\":\"togi\",\"version\":1,\"text\":\"{}\"}}}}",
+      json_escape(source)
+    ),
+  ));
+  input.push_str(&request(2, "shutdown", "null"));
+  input.push_str(&notification("exit", "null"));
+
+  let mut output: Vec<u8> = Vec::new();
+  let code =
+    sumu_lsp::serve(Cursor::new(input.into_bytes()), &mut output).expect("serve related session");
+  assert_eq!(code, 0);
+  let messages = frames(&output);
+  let published = messages
+    .iter()
+    .find(|body| body.contains("textDocument/publishDiagnostics"))
+    .expect("didOpen must publish diagnostics");
+  assert!(
+    published.contains("\"code\":\"togi/duplicate-item\""),
+    "{published}"
+  );
+  assert!(
+    published.contains(
+      "\"relatedInformation\":[{\"location\":{\"uri\":\"file:///tmp/sumu-lsp-test/main.tg\",\
+       \"range\":{\"start\":{\"line\":0,\"character\":3},\"end\":{\"line\":0,\"character\":4}}},\
+       \"message\":\"first defined here\"}]"
+    ),
+    "{published}"
+  );
+}
