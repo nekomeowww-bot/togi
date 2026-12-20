@@ -651,3 +651,48 @@ fn related_locations_publish_as_related_information() {
     "{published}"
   );
 }
+
+#[test]
+fn code_actions_offer_the_diagnostic_fix_as_quickfix() {
+  // `const` carries a machine fix; the code action request naming that
+  // diagnostic returns one quickfix edit replacing `const` with `let`.
+  let source = "const x = 1\n";
+  let range = "{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":5}}";
+  let mut input = String::new();
+  input.push_str(&request(1, "initialize", "{}"));
+  input.push_str(&notification(
+    "textDocument/didOpen",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{URI}\",\"languageId\":\"togi\",\"version\":1,\"text\":\"{}\"}}}}",
+      json_escape(source)
+    ),
+  ));
+  input.push_str(&request(
+    2,
+    "textDocument/codeAction",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{URI}\"}},\"range\":{range},\"context\":{{\"diagnostics\":[\
+       {{\"range\":{range},\"severity\":1,\"code\":\"togi/habit-let-keyword\",\
+       \"message\":\"`const` is not togi syntax\"}}]}}}}"
+    ),
+  ));
+  input.push_str(&request(3, "shutdown", "null"));
+  input.push_str(&notification("exit", "null"));
+
+  let mut output: Vec<u8> = Vec::new();
+  let code =
+    sumu_lsp::serve(Cursor::new(input.into_bytes()), &mut output).expect("serve code action");
+  assert_eq!(code, 0);
+  let messages = frames(&output);
+  let action = by_id(&messages, 2);
+  assert!(
+    action.contains("\"title\":\"replace `const` with `let`\""),
+    "{action}"
+  );
+  assert!(action.contains("\"kind\":\"quickfix\""), "{action}");
+  assert!(
+    action.contains("\"newText\":\"let\"")
+      && action.contains("\"code\":\"togi/habit-let-keyword\""),
+    "{action}"
+  );
+}

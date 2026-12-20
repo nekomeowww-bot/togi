@@ -31,6 +31,10 @@ pub fn initialize_result() -> Json {
         ("renameProvider", Json::Bool(true)),
         ("documentSymbolProvider", Json::Bool(true)),
         (
+          "codeActionProvider",
+          object(vec![("quickFix", Json::Bool(true))]),
+        ),
+        (
           "completionProvider",
           object(vec![(
             "triggerCharacters",

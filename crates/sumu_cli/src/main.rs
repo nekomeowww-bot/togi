@@ -67,8 +67,14 @@ fn run(args: &[String]) -> ExitCode {
 }
 
 /// `sumu lsp`: runs the stdio LSP server until `exit` or EOF.
+/// `--stdio` is accepted and ignored: LSP clients (vscode-languageclient
+/// with a stdio transport) pass it by default.
 fn lsp(args: &[String]) -> ExitCode {
-  match args.first().map(String::as_str) {
+  let mut rest = args.iter().map(String::as_str).peekable();
+  while rest.peek() == Some(&"--stdio") {
+    rest.next();
+  }
+  match rest.next() {
     None => {},
     Some("-h" | "--help") => {
       println!("usage: sumu lsp");

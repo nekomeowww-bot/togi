@@ -226,6 +226,10 @@ impl Server {
         let result = params.map_or(Json::Null, |params| self.completion(params));
         write_message(writer, &response(id, result))?;
       },
+      "textDocument/codeAction" => {
+        let result = params.map_or(Json::Null, |params| self.code_action(params));
+        write_message(writer, &response(id, result))?;
+      },
       other => {
         write_message(
           writer,
