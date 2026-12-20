@@ -7,7 +7,7 @@ packages:
 
 allowBuilds:
   '@parcel/watcher': false
-  '@vscode/vsce-sign': set this to true or false
+  '@vscode/vsce-sign': true
   esbuild: false
   protobufjs: false
   sharp: false
