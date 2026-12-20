@@ -1,0 +1,126 @@
+{
+  "publisher": "togi-lang",
+  "name": "togi",
+  "displayName": "Togi",
+  "type": "module",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Togi language support for VS Code: diagnostics, formatting, hover, go-to-definition, completion, rename, and quick fixes, provided by the sumu language server.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/togi-lang/togi.git",
+    "directory": "packages/vscode"
+  },
+  "keywords": [
+    "togi",
+    "sumu",
+    "lsp"
+  ],
+  "categories": [
+    "Programming Languages"
+  ],
+  "sideEffects": false,
+  "exports": "./src/extension.ts",
+  "main": "./dist/extension.mjs",
+  "icon": "res/icon.png",
+  "files": [
+    "README.md",
+    "dist",
+    "language-configuration.json",
+    "res",
+    "syntaxes"
+  ],
+  "engines": {
+    "vscode": "^1.91.0",
+    "node": ">=26"
+  },
+  "activationEvents": [
+    "onLanguage:togi",
+    "onLanguage:togi-x",
+    "onCommand:togi.build",
+    "onCommand:togi.check"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "togi",
+        "aliases": [
+          "Togi",
+          "togi"
+        ],
+        "extensions": [
+          ".tg"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "togi-x",
+        "aliases": [
+          "Togi JSX",
+          "togi-x"
+        ],
+        "extensions": [
+          ".tgx"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "togi",
+        "scopeName": "source.togi",
+        "path": "./syntaxes/togi.tmLanguage.json"
+      },
+      {
+        "language": "togi-x",
+        "scopeName": "source.togi.x",
+        "path": "./syntaxes/togi-x.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "togi.build",
+        "title": "Togi: Build"
+      },
+      {
+        "command": "togi.check",
+        "title": "Togi: Check"
+      }
+    ],
+    "configuration": {
+      "title": "Togi",
+      "properties": {
+        "togi.sumu.path": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `sumu` binary the language server runs. Empty means: `$SUMU_BIN`, then a togi workspace's `target/release/sumu` or `target/debug/sumu`, then `sumu` on `PATH`."
+        }
+      }
+    }
+  },
+  "publishConfig": {
+    "exports": {
+      ".": "./dist/extension.mjs",
+      "./package.json": "./package.json"
+    },
+    "main": "./dist/extension.mjs"
+  },
+  "scripts": {
+    "build": "tsdown src/extension.ts --format esm --external vscode",
+    "ext:package": "vsce package --no-dependencies",
+    "test": "vitest run",
+    "test:e2e": "tsc -p e2e/tsconfig.json && vscode-test",
+    "vscode:prepublish": "tsdown src/extension.ts --format esm --external vscode"
+  },
+  "devDependencies": {
+    "@togi-lang/sumu": "workspace:*",
+    "@types/mocha": "catalog:",
+    "@types/vscode": "catalog:",
+    "@vscode/test-cli": "catalog:",
+    "@vscode/test-electron": "catalog:",
+    "@vscode/vsce": "catalog:",
+    "tsdown": "catalog:",
+    "vscode-languageclient": "catalog:"
+  }
+}

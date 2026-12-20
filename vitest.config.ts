@@ -7,6 +7,6 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'json', 'html'],
     },
-    exclude: [...configDefaults.exclude, '**/.direnv/**', '**/e2e/**'],
+    exclude: [...configDefaults.exclude, '**/.direnv/**', '**/.vscode-test/**', '**/dist-e2e/**', '**/e2e/**'],
   },
 })

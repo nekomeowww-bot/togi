@@ -7,6 +7,7 @@ packages:
 
 allowBuilds:
   '@parcel/watcher': false
+  '@vscode/vsce-sign': set this to true or false
   esbuild: false
   protobufjs: false
   sharp: false
@@ -19,14 +20,21 @@ catalog:
   '@kwaa/skills': 0.2.0
   '@moeru/eslint-config': ^0.1.0-beta.20
   '@moeru/tsconfig': ^0.1.0-beta.20
+  '@types/mocha': ^10.0.10
   '@types/node': ^26.6.4
+  '@types/vscode': ^1.150.0
   '@vitest/coverage-v8': ^5.0.3
+  '@vscode/test-cli': ^0.0.16
+  '@vscode/test-electron': ^4.0.0
+  '@vscode/vsce': ^4.1.1
   eslint: ^10.12.0
   eslint-plugin-oxlint: ^1.87.0
   jiti: ^2.7.0
   oxlint: ^1.87.0
   pkgroll: ^2.28.1
   skills: ^1.11.0
+  tsdown: ^0.23.11
   turbo: ^2.11.7
   typescript: ~6.0.3
   vitest: ^5.0.3
+  vscode-languageclient: ^12.0.0

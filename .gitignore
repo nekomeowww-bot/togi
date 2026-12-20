@@ -26,6 +26,8 @@ rustc-ice-*.txt
 # Node / pnpm
 node_modules/
 dist/
+dist-e2e/
+.vscode-test/
 .turbo/
 coverage/
 *.tsbuildinfo

@@ -1,0 +1,13 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "togi: build extension",
+      "type": "shell",
+      "command": "pnpm",
+      "args": ["--filter", "togi", "build"],
+      "group": "build",
+      "problemMatcher": []
+    }
+  ]
+}

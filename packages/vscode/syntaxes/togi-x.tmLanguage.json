@@ -1,0 +1,192 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Togi JSX",
+  "scopeName": "source.togi.x",
+  "patterns": [
+    {
+      "include": "#togi"
+    }
+  ],
+  "repository": {
+    "togi": {
+      "patterns": [
+        {
+          "include": "#jsx-tag"
+        },
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#attribute"
+        },
+        {
+          "include": "#raw-string"
+        },
+        {
+          "include": "#string"
+        },
+        {
+          "include": "#double-string"
+        },
+        {
+          "include": "#number"
+        },
+        {
+          "include": "#fn-decl"
+        },
+        {
+          "include": "#keyword"
+        },
+        {
+          "include": "#constant"
+        },
+        {
+          "include": "#type"
+        },
+        {
+          "include": "#function-call"
+        },
+        {
+          "include": "#operator"
+        }
+      ]
+    },
+    "comment": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.togi",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.togi",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "attribute": {
+      "name": "meta.attribute.togi",
+      "begin": "#\\[",
+      "end": "\\]",
+      "patterns": [
+        {
+          "include": "#string"
+        },
+        {
+          "include": "#raw-string"
+        },
+        {
+          "name": "constant.numeric.togi",
+          "match": "\\b\\d[\\d_]*\\b"
+        },
+        {
+          "name": "entity.name.attribute.togi",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_-]*\\b"
+        }
+      ]
+    },
+    "raw-string": {
+      "name": "string.quoted.raw.togi",
+      "begin": "\\br'",
+      "end": "'"
+    },
+    "string": {
+      "name": "string.quoted.single.togi",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape.togi",
+          "match": "\\\\."
+        },
+        {
+          "name": "meta.interpolation.togi",
+          "begin": "\\{",
+          "end": "\\}",
+          "patterns": [
+            {
+              "include": "#togi"
+            }
+          ]
+        }
+      ]
+    },
+    "double-string": {
+      "name": "string.quoted.double.togi",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.togi",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "number": {
+      "name": "constant.numeric.togi",
+      "match": "\\b(0[xX][0-9a-fA-F_]+|0[bB][01_]+|\\d[\\d_]*(\\.\\d[\\d_]*)?([eE][+-]?\\d+)?)\\b"
+    },
+    "fn-decl": {
+      "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": {
+          "name": "keyword.declaration.function.togi"
+        },
+        "2": {
+          "name": "entity.name.function.togi"
+        }
+      }
+    },
+    "keyword": {
+      "name": "keyword.control.togi",
+      "match": "\\b(let|mut|fn|export|import|from|effect|handle|match|if|else|return|break|continue|for|while|type|struct|enum|unsafe|as|new|with|where|or|and|not|in|resume|ctl)\\b"
+    },
+    "constant": {
+      "name": "constant.language.togi",
+      "match": "\\b(true|false|self)\\b"
+    },
+    "type": {
+      "name": "support.type.togi",
+      "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+    },
+    "function-call": {
+      "name": "support.function.togi",
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+    },
+    "operator": {
+      "name": "keyword.operator.togi",
+      "match": "=>|->|\\|>|::|==|!=|>=|<=|&&|\\|\\||\\+=|-="
+    },
+    "jsx-tag": {
+      "name": "meta.tag.togi.x",
+      "begin": "<(/?)([A-Za-z][A-Za-z0-9_.-]*)",
+      "end": "/?>",
+      "beginCaptures": {
+        "2": {
+          "name": "entity.name.tag.togi.x"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#string"
+        },
+        {
+          "include": "#raw-string"
+        },
+        {
+          "include": "#double-string"
+        },
+        {
+          "include": "#comment"
+        },
+        {
+          "name": "variable.other.attribute.togi.x",
+          "match": "[A-Za-z_][A-Za-z0-9_-]*"
+        },
+        {
+          "include": "#number"
+        }
+      ]
+    }
+  }
+}

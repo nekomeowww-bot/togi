@@ -1,0 +1,15 @@
+{
+  "extends": "@moeru/tsconfig/tsconfig.node.json",
+  "compilerOptions": {
+    "lib": ["ES2024"],
+    "rootDir": ".",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node", "mocha", "vscode"],
+    "allowImportingTsExtensions": false,
+    "noEmit": false,
+    "outDir": "../dist-e2e",
+    "verbatimModuleSyntax": false
+  },
+  "include": ["*.ts", "*.cts"]
+}

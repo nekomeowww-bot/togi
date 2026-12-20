@@ -1,0 +1,12 @@
+.gitignore
+.vscode/**
+.vscode-test/**
+dist-e2e/**
+e2e/**
+src/**
+test/**
+tsconfig.json
+tsconfig.tsbuildinfo
+.eslintcache
+**/*.map
+**/*.ts
