@@ -21,21 +21,19 @@ fn lsp_answers_initialize_and_shuts_down_cleanly() {
     .expect("spawn sumu lsp");
 
   let mut stdin = child.stdin.take().expect("child stdin");
-  stdin
-    .write_all(
-      [
-        frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#),
-        frame(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#),
-        frame(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}"#),
-        frame(r#"{"jsonrpc":"2.0","method":"exit","params":null}"#),
-      ]
-      .concat()
-      .as_bytes(),
-    )
-    .expect("write framed requests");
-  drop(stdin);
+  let payload = [
+    frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#),
+    frame(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#),
+    frame(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}"#),
+    frame(r#"{"jsonrpc":"2.0","method":"exit","params":null}"#),
+  ]
+  .concat();
+  let writer = std::thread::spawn(move || {
+    let _ = stdin.write_all(payload.as_bytes());
+  });
 
   let output = child.wait_with_output().expect("wait for sumu lsp");
+  let _ = writer.join();
   let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
   assert_eq!(
     output.status.code(),
@@ -70,10 +68,11 @@ fn lsp_exits_nonzero_without_shutdown() {
     .spawn()
     .expect("spawn sumu lsp");
   let mut stdin = child.stdin.take().expect("child stdin");
-  stdin
-    .write_all(frame(r#"{"jsonrpc":"2.0","method":"exit","params":null}"#).as_bytes())
-    .expect("write exit");
-  drop(stdin);
+  let payload = frame(r#"{"jsonrpc":"2.0","method":"exit","params":null}"#);
+  let writer = std::thread::spawn(move || {
+    let _ = stdin.write_all(payload.as_bytes());
+  });
   let output = child.wait_with_output().expect("wait for sumu lsp");
+  let _ = writer.join();
   assert_eq!(output.status.code(), Some(1));
 }

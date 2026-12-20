@@ -37,13 +37,13 @@ fn run(code: &str, script: &str) -> String {
     .stderr(Stdio::piped())
     .spawn()
     .expect("node is on PATH");
-  child
-    .stdin
-    .as_mut()
-    .expect("stdin")
-    .write_all(format!("{code}\n{script}\n").as_bytes())
-    .expect("write script to node");
+  let mut input = child.stdin.take().expect("stdin");
+  let payload = format!("{code}\n{script}\n");
+  let writer = std::thread::spawn(move || {
+    let _ = input.write_all(payload.as_bytes());
+  });
   let output = child.wait_with_output().expect("run node");
+  let _ = writer.join();
   assert!(
     output.status.success(),
     "node failed: {}",

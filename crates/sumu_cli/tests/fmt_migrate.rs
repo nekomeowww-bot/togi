@@ -37,13 +37,18 @@ fn run_with_stdin(args: &[&str], stdin: &str) -> std::process::Output {
     .stderr(Stdio::piped())
     .spawn()
     .expect("spawn sumu");
-  child
-    .stdin
-    .as_mut()
-    .expect("stdin pipe")
-    .write_all(stdin.as_bytes())
-    .expect("write stdin");
-  child.wait_with_output().expect("run sumu")
+  // Write from a side thread: under parallel test load the child may
+  // not have started reading yet (or may exit early), and a synchronous
+  // write on this thread races that into a BrokenPipe panic that hides
+  // the child's real status and output, which the assertions check.
+  let mut input = child.stdin.take().expect("stdin pipe");
+  let payload = stdin.as_bytes().to_vec();
+  let writer = std::thread::spawn(move || {
+    let _ = input.write_all(&payload);
+  });
+  let output = child.wait_with_output().expect("run sumu");
+  let _ = writer.join();
+  output
 }
 
 #[test]
