@@ -213,6 +213,42 @@ fn mut_parameter_does_not_clobber_the_caller() {
 }
 
 #[test]
+fn mut_struct_parameter_does_not_clobber_the_caller() {
+  // Ember MEDIUM: a `mut` struct parameter copies on entry like an
+  // anonymous record parameter, so field assignment inside the
+  // callee never leaks into the caller's struct.
+  let stdout = compile_and_run(
+    "mut-struct-param-clobber",
+    "struct Point { x: Int, y: Int }\nfn bump(mut p: Point) -> Int {\n  p.x = 9\n  p.x\n}\nlet mut p = Point { x: 1, y: 2 }\nconsole.log(bump(p))\nconsole.log(p.x)\n",
+  );
+  assert_eq!(stdout, "9\n1\n");
+}
+
+#[test]
+fn mut_record_parameter_does_not_clobber_the_caller() {
+  // Twin of the struct case: an anonymous record `mut` parameter
+  // already copies on entry.
+  let stdout = compile_and_run(
+    "mut-record-param-clobber",
+    "fn bump(mut p: { x: Int }) -> Int {\n  p.x = 9\n  p.x\n}\nlet mut p = { x: 1 }\nconsole.log(bump(p))\nconsole.log(p.x)\n",
+  );
+  assert_eq!(stdout, "9\n1\n");
+}
+
+#[test]
+fn docs_bindings_example_matches_shipped_copy_semantics() {
+  // The `docs/syntax.md` Bindings example: `let alias = counter`
+  // copies the record, so mutating `counter` leaves `alias.value`
+  // at 0; the array alias likewise stays length 1, while the
+  // closure mutating `tally.value` in place still prints 1.
+  let stdout = compile_and_run(
+    "docs-bindings-example",
+    "let counter = { value: 0 }\nlet alias = counter\ncounter.value = 2\nconsole.log(alias.value)\nlet mut xs = [1]\nlet ys = xs\nxs.push(2)\nconsole.log(ys.length)\nlet tally = { value: 0 }\nlet bump = () => {\n  tally.value += 1\n}\nbump()\nconsole.log(tally.value)\n",
+  );
+  assert_eq!(stdout, "0\n1\n1\n");
+}
+
+#[test]
 fn function_result_alias_does_not_leak_to_the_source() {
   // Finding #10: `let b = id(a)` copies the returned collection,
   // so mutating `a` afterwards leaves `b` alone.

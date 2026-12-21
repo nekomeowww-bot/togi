@@ -55,8 +55,11 @@ on core collections (`Array`, `Map`, `Set`, ADR-0006 / ADR-0024).
 Calling a mutating method such as `push`, `pop`, `sort`, `set`, or
 `add` requires a `let mut` binding, and binding or assigning an
 existing collection (`let ys = xs`) makes a shallow copy so mutating
-`xs` does not change `ys`. For plain records, field assignment
-(`counter.value = 2`) still mutates the underlying JS object:
+`xs` does not change `ys`. Records and plain-object structs copy the
+same way: binding one (`let alias = counter`) makes a shallow copy,
+so a later field assignment (`counter.value = 2`) changes only
+`counter` — `alias.value` stays `0`. The copy is shallow: nested
+records, structs and collections inside the value still alias:
 
 ```togi build
 let counter = { value: 0 }
@@ -75,10 +78,14 @@ bump()
 console.log(tally.value)
 ```
 
-Full value semantics for records is planned in ADR-0006; core
-collections (`Array`, `Map`, `Set`) already copy on binding/assignment
-and gate mutating methods on `let mut`. See "What the compiler
-supports today" at the end.
+Records, plain-object structs, arrays, maps and sets are
+shallow-copied on aliasing bindings and assignments (ADR-0006;
+nested values still alias), and a `mut` function parameter copies
+such an argument on entry, so mutating it inside the function never
+changes the caller's value. Copying is not what `mut` does: `mut`
+controls rebinding (and gates mutating methods on core collections),
+while the shallow copy above is what keeps aliases unchanged. See
+"What the compiler supports today" at the end.
 
 A closure may read a `let mut` binding from an enclosing function
 or the module, but it cannot rebind it (ADR-0006). Return the

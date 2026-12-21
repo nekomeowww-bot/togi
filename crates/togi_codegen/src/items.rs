@@ -189,34 +189,45 @@ impl<'a> Emitter<'a> {
   }
 
   /// The collection shape of `param`'s written type (`Array`/`Map`/
-  /// `Set`, or an anonymous record type, through a refinement
-  /// wrapper), for the `mut`-parameter copy on entry. A written
-  /// struct name is not resolved here (the declaration's identity is
-  /// not visible from the written type alone), so `mut` struct
-  /// parameters keep aliasing the caller's object.
+  /// `Set`, an anonymous record type, or a written plain-object
+  /// struct name, through a refinement wrapper), for the
+  /// `mut`-parameter copy on entry. A written struct name resolves
+  /// against [`Self::plain_object_nominals`] by name, so `mut`
+  /// struct parameters copy on entry like anonymous records;
+  /// one-field newtypes, enums and `Ref` are not in that set and
+  /// stay uncopied.
   pub fn param_collection_kind(
+    &self,
     body: &Body,
     param: &togi_hir::Param,
   ) -> Option<crate::stmt::CollectionClone> {
+    fn reference_kind(
+      emitter: &Emitter<'_>,
+      names: &[String],
+    ) -> Option<crate::stmt::CollectionClone> {
+      match names.first().map(String::as_str) {
+        Some("Array") => Some(crate::stmt::CollectionClone::Array),
+        Some("Map") => Some(crate::stmt::CollectionClone::Map),
+        Some("Set") => Some(crate::stmt::CollectionClone::Set),
+        Some(name)
+          if emitter
+            .plain_object_nominals
+            .iter()
+            .any(|(_, nominal)| nominal == name) =>
+          Some(crate::stmt::CollectionClone::Record),
+        _ => None,
+      }
+    }
+
     let ty_id = param.ty?;
     match body.ty(ty_id) {
       togi_hir::Type::Record(_) => Some(crate::stmt::CollectionClone::Record),
       togi_hir::Type::Refined(inner) => match body.ty(*inner) {
         togi_hir::Type::Record(_) => Some(crate::stmt::CollectionClone::Record),
-        togi_hir::Type::Reference { names, .. } => match names.first().map(String::as_str) {
-          Some("Array") => Some(crate::stmt::CollectionClone::Array),
-          Some("Map") => Some(crate::stmt::CollectionClone::Map),
-          Some("Set") => Some(crate::stmt::CollectionClone::Set),
-          _ => None,
-        },
+        togi_hir::Type::Reference { names, .. } => reference_kind(self, names),
         _ => None,
       },
-      togi_hir::Type::Reference { names, .. } => match names.first().map(String::as_str) {
-        Some("Array") => Some(crate::stmt::CollectionClone::Array),
-        Some("Map") => Some(crate::stmt::CollectionClone::Map),
-        Some("Set") => Some(crate::stmt::CollectionClone::Set),
-        _ => None,
-      },
+      togi_hir::Type::Reference { names, .. } => reference_kind(self, names),
       _ => None,
     }
   }
@@ -444,7 +455,7 @@ impl<'a> Emitter<'a> {
       if !param.mutable || param.pattern.is_some() {
         continue;
       }
-      let Some(kind) = Self::param_collection_kind(body, param) else {
+      let Some(kind) = self.param_collection_kind(body, param) else {
         continue;
       };
       let js = self.lookup(&param.name);
