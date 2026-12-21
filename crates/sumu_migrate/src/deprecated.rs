@@ -16,6 +16,15 @@
 //!
 //! Only call sites are rewritten: the deprecated declaration itself
 //! (and any non-call reference to its name) is left untouched.
+//!
+//! The migrate writer is stricter than the lint warning in three
+//! ways, because a rewrite must never change which binding a call
+//! resolves to: only top-level `fn` declarations enter the map (a
+//! block-local `@deprecated fn` never rewrites sibling calls), the
+//! replacement name (or, for a qualified replacement, its head) must
+//! be unshadowed at the call site, and replacement chains are
+//! resolved transitively to a fixed point within one run — a chain
+//! that cycles yields no rewrites for its members.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -92,13 +101,27 @@ pub fn deprecated_replacements_edits(source: &str, kind: FileKind) -> Vec<Edit> 
     if callee_name.is_empty() || is_shadowed(&callee_name, range, &bindings) {
       continue;
     }
-    if let Some(replacement) = replacements.get(&callee_name) {
-      edits.push(Edit {
-        start: u32::from(range.start()) as usize,
-        end: u32::from(range.end()) as usize,
-        replacement: replacement.clone(),
-      });
+    let Some(replacement) = replacements.get(&callee_name) else {
+      continue;
+    };
+    // The name the rewrite would bind at this site — the replacement
+    // itself, or the head of a qualified replacement (`ns.newFn`
+    // binds through `ns`) — must not be shadowed here either;
+    // otherwise the rewritten call would silently rebind to the
+    // shadowing local instead of the intended replacement.
+    let binding_name = replacement
+      .split("::")
+      .next()
+      .and_then(|head| head.split('.').next())
+      .unwrap_or("");
+    if binding_name.is_empty() || is_shadowed(binding_name, range, &bindings) {
+      continue;
     }
+    edits.push(Edit {
+      start: u32::from(range.start()) as usize,
+      end: u32::from(range.end()) as usize,
+      replacement: replacement.clone(),
+    });
   }
   edits
 }
@@ -107,18 +130,23 @@ pub fn deprecated_replacements_edits(source: &str, kind: FileKind) -> Vec<Edit> 
 /// replacement named in their `@deprecated` tag, when the tag gives
 /// one that resolves to a declaration or import in this file (the
 /// same constraint `sumu/tsdoc-deprecated` applies before naming a
-/// replacement). A method's tag never enters the map.
+/// replacement). A method's tag never enters the map, and neither
+/// does a nested (block-local) `fn`'s: its scope is its enclosing
+/// block, so using its tag file-globally would rewrite sibling calls
+/// to a same-named import or top-level declaration. Chains are
+/// resolved transitively (see `resolve_chains`).
 fn collect_replacements(root: &TogiSyntaxNode) -> BTreeMap<String, String> {
   let known_names = collect_known_names(root);
+  let qualified_heads = collect_qualified_heads(root);
   let mut replacements: BTreeMap<String, String> = BTreeMap::new();
   for node in root.descendants() {
     if node.kind() != TogiSyntaxKind::TOGI_FN_DECLARATION {
       continue;
     }
-    let Some(decl) = TogiFnDeclaration::cast(node) else {
+    let Some(decl) = TogiFnDeclaration::cast(node.clone()) else {
       continue;
     };
-    if decl.receiver().is_some() {
+    if decl.receiver().is_some() || is_nested_fn(&node) {
       continue;
     }
     let Ok(name) = decl.name() else {
@@ -131,13 +159,45 @@ fn collect_replacements(root: &TogiSyntaxNode) -> BTreeMap<String, String> {
     let Some(text) = deprecated_text(&decl) else {
       continue;
     };
-    if let Some(replacement) = replacement_from(&text, &known_names)
+    if let Some(replacement) = replacement_from(&text, &known_names, &qualified_heads)
       && replacement != fn_name
     {
       replacements.insert(fn_name, replacement);
     }
   }
-  replacements
+  resolve_chains(&replacements)
+}
+
+/// Follows replacement chains to their fixed point within one run:
+/// `A -> B -> C` rewrites `A` calls directly to `C`, so a second run
+/// changes nothing. Only an exact (unqualified) replacement name can
+/// continue a chain — a qualified replacement names another module's
+/// binding, not this file's deprecated function. A chain that cycles
+/// (`A -> B -> A`) has no fixed point: every name whose resolution
+/// enters the cycle is dropped, so cycle members never rewrite (and
+/// the walk always terminates).
+fn resolve_chains(replacements: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+  let mut resolved: BTreeMap<String, String> = BTreeMap::new();
+  for name in replacements.keys() {
+    let mut path: Vec<&String> = Vec::new();
+    let mut current: &String = name;
+    let fixed_point = loop {
+      if path.contains(&current) {
+        break None;
+      }
+      path.push(current);
+      match replacements.get(current) {
+        Some(next) => current = next,
+        None => break Some(current.clone()),
+      }
+    };
+    if let Some(target) = fixed_point
+      && target != *name
+    {
+      resolved.insert(name.clone(), target);
+    }
+  }
+  resolved
 }
 
 /// The text of `decl`'s `@deprecated` tag (last one wins, with
@@ -218,7 +278,11 @@ fn parse_tag_head(line: &str) -> Option<(String, &str)> {
 /// replace with oldFn; use newFn`) is skipped in favor of the first
 /// surviving resolved candidate. Mirrors `replacement_from` in
 /// `sumu_lint`'s `rules/tsdoc.rs`.
-fn replacement_from(text: &str, known: &BTreeSet<String>) -> Option<String> {
+fn replacement_from(
+  text: &str,
+  known: &BTreeSet<String>,
+  qualified_heads: &BTreeSet<String>,
+) -> Option<String> {
   let (tokens, clause_starts, comma_starts) = deprecated_tokens(text);
   for (index, token) in tokens.iter().enumerate() {
     let lower = token.to_ascii_lowercase();
@@ -238,7 +302,7 @@ fn replacement_from(text: &str, known: &BTreeSet<String>) -> Option<String> {
       && let Some(candidate) = tokens.get(index + skip)
     {
       let candidate = candidate.trim_matches('.');
-      if resolves_to_declaration(candidate, known) {
+      if resolves_to_declaration(candidate, known, qualified_heads) {
         return Some(candidate.to_owned());
       }
     }
@@ -373,19 +437,86 @@ fn is_negation_word(lower: &str) -> bool {
 }
 
 /// Whether `candidate` is a non-keyword identifier chain whose last
-/// segment is a declaration known in this file.
-fn resolves_to_declaration(candidate: &str, known: &BTreeSet<String>) -> bool {
+/// segment is a declaration known in this file. A qualified candidate
+/// (`missingNs.newFn`) additionally requires its head to resolve to
+/// an imported namespace/module or a declared type in this file
+/// (`qualified_heads`): the last segment being a local declaration
+/// does not make `missingNs.newFn` name anything.
+fn resolves_to_declaration(
+  candidate: &str,
+  known: &BTreeSet<String>,
+  qualified_heads: &BTreeSet<String>,
+) -> bool {
   if candidate.is_empty() || TogiSyntaxKind::from_keyword(candidate).is_some() {
     return false;
   }
-  let mut last = "";
-  for segment in candidate.split("::").flat_map(|part| part.split('.')) {
+  let mut segments = candidate.split("::").flat_map(|part| part.split('.'));
+  let Some(head) = segments.next() else {
+    return false;
+  };
+  let mut last = head;
+  if !is_plain_ident(head) || TogiSyntaxKind::from_keyword(head).is_some() {
+    return false;
+  }
+  let mut qualified = false;
+  for segment in segments {
     if !is_plain_ident(segment) || TogiSyntaxKind::from_keyword(segment).is_some() {
       return false;
     }
+    qualified = true;
     last = segment;
   }
-  known.contains(last)
+  (!qualified || qualified_heads.contains(head)) && known.contains(last)
+}
+
+/// The heads of qualified replacements that resolve in this file:
+/// every imported local name (a namespace import, a default import,
+/// or a named import used as a module object) and every declared
+/// type/effect name.
+fn collect_qualified_heads(root: &TogiSyntaxNode) -> BTreeSet<String> {
+  let mut heads: BTreeSet<String> = BTreeSet::new();
+  for node in root.descendants() {
+    match node.kind() {
+      TogiSyntaxKind::TOGI_STRUCT_DECLARATION => {
+        if let Some(decl) = TogiStructDeclaration::cast(node.clone())
+          && let Ok(name) = decl.name()
+        {
+          heads.insert(name_info(&name).0);
+        }
+      },
+      TogiSyntaxKind::TOGI_ENUM_DECLARATION => {
+        if let Some(decl) = TogiEnumDeclaration::cast(node.clone())
+          && let Ok(name) = decl.name()
+        {
+          heads.insert(name_info(&name).0);
+        }
+      },
+      TogiSyntaxKind::TOGI_TYPE_ALIAS_DECLARATION => {
+        if let Some(decl) = TogiTypeAliasDeclaration::cast(node.clone())
+          && let Ok(name) = decl.name()
+        {
+          heads.insert(name_info(&name).0);
+        }
+      },
+      TogiSyntaxKind::TOGI_EFFECT_DECLARATION => {
+        if let Some(decl) = TogiEffectDeclaration::cast(node.clone())
+          && let Ok(name) = decl.name()
+        {
+          heads.insert(name_info(&name).0);
+        }
+      },
+      TogiSyntaxKind::TOGI_EFFECT_ALIAS_DECLARATION => {
+        if let Some(decl) = TogiEffectAliasDeclaration::cast(node.clone())
+          && let Ok(name) = decl.name()
+        {
+          heads.insert(name_info(&name).0);
+        }
+      },
+      TogiSyntaxKind::TOGI_IMPORT_DECLARATION => collect_import_names(&node, &mut heads),
+      _ => {},
+    }
+  }
+  heads
 }
 
 /// A strict identifier: an alphabetic/`_`/`$` head and identifier
@@ -694,7 +825,10 @@ fn parent_scope_range(node: &TogiSyntaxNode) -> TextRange {
 }
 
 /// The range a parameter binding is visible over: its enclosing
-/// function, closure, or handler clause.
+/// function, closure, or handler clause. A declaration that failed
+/// to parse as a `fn` (a bogus statement) still scopes its
+/// parameters over the whole attempted declaration, so a rewrite
+/// inside malformed code stays suppressed rather than rebinding.
 fn parameter_owner_range(node: &TogiSyntaxNode) -> Option<TextRange> {
   node.ancestors().find_map(|ancestor| {
     matches!(
@@ -702,6 +836,7 @@ fn parameter_owner_range(node: &TogiSyntaxNode) -> Option<TextRange> {
       TogiSyntaxKind::TOGI_FN_DECLARATION
         | TogiSyntaxKind::TOGI_CLOSURE_EXPRESSION
         | TogiSyntaxKind::TOGI_FN_CLOSURE_EXPRESSION
+        | TogiSyntaxKind::TOGI_BOGUS_STATEMENT
         | TogiSyntaxKind::TOGI_OPERATION_CLAUSE
         | TogiSyntaxKind::TOGI_RETURN_CLAUSE
     )

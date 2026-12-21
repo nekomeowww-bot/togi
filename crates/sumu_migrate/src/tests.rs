@@ -215,6 +215,107 @@ fn deprecated_replacements_skip_member_qualified_and_shadowed_calls() {
 }
 
 #[test]
+fn deprecated_replacements_skip_sites_where_the_replacement_is_shadowed() {
+  // A parameter/local named like the replacement would capture the
+  // rewritten call, so those sites stay; only the plain site rewrites.
+  let source = "/** @deprecated use newFn instead */\n\
+                export fn oldFn(x: Int) -> Int = x\n\
+                export fn newFn(x: Int) -> Int = x * 10\n\
+                export fn useParam(newFn: (Int) -> Int) -> Int = oldFn(1)\n\
+                export fn useLet() -> Int {\n  let newFn = 1\n  oldFn(2)\n}\n\
+                export fn plain() -> Int = oldFn(3)\n";
+  let result =
+    apply_migration("deprecated-replacements", source, FileKind::Tg).expect("known migration");
+  assert_eq!(result.edits, 1, "{}", result.output);
+  assert!(result.output.contains("= oldFn(1)"), "{}", result.output);
+  assert!(result.output.contains("oldFn(2)"), "{}", result.output);
+  assert!(result.output.contains("= newFn(3)"), "{}", result.output);
+
+  // The head of a qualified replacement is shadow-checked the same way.
+  let qualified = "import * as ns from './ns.tg'\n\
+                   /** @deprecated use ns.newFn instead */\n\
+                   export fn oldFn(x: Int) -> Int = x\n\
+                   export fn newFn(x: Int) -> Int = x\n\
+                   export fn useIt(ns: Int) -> Int = oldFn(1)\n";
+  let result =
+    apply_migration("deprecated-replacements", qualified, FileKind::Tg).expect("known migration");
+  assert!(!result.changed, "{}", result.output);
+}
+
+#[test]
+fn deprecated_replacements_ignore_nested_fn_tags() {
+  // A block-local `@deprecated fn` must not rewrite sibling calls to
+  // a same-named import (nor the nested call itself, file-globally).
+  let source = "import { oldFn } from './elsewhere.tg'\n\
+                export fn newFn(x: Int) -> Int = x * 10\n\
+                export fn a() -> Int {\n\
+                \u{20}\u{20}/** @deprecated use newFn instead */\n\
+                \u{20}\u{20}fn oldFn(x: Int) -> Int = x\n\
+                \u{20}\u{20}oldFn(1)\n\
+                }\n\
+                export fn b() -> Int = oldFn(2)\n";
+  let result =
+    apply_migration("deprecated-replacements", source, FileKind::Tg).expect("known migration");
+  assert!(!result.changed, "{}", result.output);
+}
+
+#[test]
+fn deprecated_replacements_require_a_resolving_qualified_head() {
+  // `missingNs.newFn` names nothing: the local `newFn` declaration
+  // does not make the qualified head resolve.
+  let missing = "/** @deprecated use missingNs.newFn instead */\n\
+                 export fn oldFn(x: Int) -> Int = x\n\
+                 export fn newFn(x: Int) -> Int = x\n\
+                 export fn useIt() -> Int = oldFn(1)\n";
+  let result =
+    apply_migration("deprecated-replacements", missing, FileKind::Tg).expect("known migration");
+  assert!(!result.changed, "{}", result.output);
+
+  // An imported namespace head does resolve.
+  let imported = "import * as ns from './ns.tg'\n\
+                  /** @deprecated use ns.newFn instead */\n\
+                  export fn oldFn(x: Int) -> Int = x\n\
+                  export fn newFn(x: Int) -> Int = x\n\
+                  export fn useIt() -> Int = oldFn(1)\n";
+  let result =
+    apply_migration("deprecated-replacements", imported, FileKind::Tg).expect("known migration");
+  assert!(result.output.contains("= ns.newFn(1)"), "{}", result.output);
+}
+
+#[test]
+fn deprecated_replacements_resolve_chains_in_one_run() {
+  let source = "/** @deprecated use midFn instead */\n\
+                export fn oldFn(x: Int) -> Int = x\n\
+                /** @deprecated use newFn instead */\n\
+                export fn midFn(x: Int) -> Int = x\n\
+                export fn newFn(x: Int) -> Int = x\n\
+                export fn useIt() -> Int = oldFn(1) + midFn(2)\n";
+  let result =
+    apply_migration("deprecated-replacements", source, FileKind::Tg).expect("known migration");
+  assert!(
+    result.output.contains("= newFn(1) + newFn(2)"),
+    "{}",
+    result.output
+  );
+  // Fixed point: a second run changes nothing further.
+  let rerun = apply_migration("deprecated-replacements", &result.output, FileKind::Tg)
+    .expect("known migration");
+  assert!(!rerun.changed, "{}", rerun.output);
+}
+
+#[test]
+fn deprecated_replacements_leave_cycles_alone() {
+  let source = "/** @deprecated use bFn instead */\n\
+                export fn aFn(x: Int) -> Int = x\n\
+                /** @deprecated use aFn instead */\n\
+                export fn bFn(x: Int) -> Int = x\n\
+                export fn useIt() -> Int = aFn(1) + bFn(2)\n";
+  let result =
+    apply_migration("deprecated-replacements", source, FileKind::Tg).expect("known migration");
+  assert!(!result.changed, "{}", result.output);
+}
+
+#[test]
 fn unknown_migration_is_none() {
   assert!(apply_migration("nope", "let x = 1\n", FileKind::Tg).is_none());
 }
