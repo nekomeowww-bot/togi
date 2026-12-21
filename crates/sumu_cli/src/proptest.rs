@@ -400,6 +400,21 @@ pub fn render_prop_tests(metas: &[PropTestMeta]) -> String {
   out
 }
 
+/// Whether `ty` generates real values, recursively: an
+/// [`PropArgType::Unsupported`] anywhere inside `Option`/`Array` or a
+/// `derive(Arbitrary)` struct field also makes it unsupported, since
+/// generation would otherwise embed `undefined` there.
+fn prop_type_is_supported(ty: &PropArgType) -> bool {
+  match ty {
+    PropArgType::Unsupported => false,
+    PropArgType::Option(inner) | PropArgType::Array(inner) => prop_type_is_supported(inner),
+    PropArgType::Struct { fields, .. } => fields
+      .iter()
+      .all(|(_, field_ty)| prop_type_is_supported(field_ty)),
+    PropArgType::Int | PropArgType::Number | PropArgType::Bool | PropArgType::String => true,
+  }
+}
+
 /// A contract-derived test (ADR-0029): the generated cases for one
 /// contracted function, to be called through its module's export.
 pub struct ContractTestMeta {
@@ -410,13 +425,21 @@ pub struct ContractTestMeta {
   /// The index of the defining module in the runner's module list.
   module_index: usize,
   cases: Vec<PropTestCase>,
+  /// Why no cases were generated (an unsupported parameter type):
+  /// the runner prints a visible skip note instead of calling the
+  /// function with `undefined`.
+  skip_reason: Option<String>,
 }
 
 /// Collects contract-derived tests: every non-test, plain (non-method,
 /// non-generic) exported function with `#[requires(...)]` or
-/// `#[ensures(...)]` clauses whose effect row `sumu test` can run
-/// (no custom effects). Cases reuse the property candidates, so
-/// `derive(Arbitrary)` parameters generate field-wise values too.
+/// `#[ensures(...)]` clauses whose effect row is empty (pure: no
+/// custom effects and no native `Js`/`Async` either, since only pure
+/// functions are safe to call from the plain Node runner). Cases
+/// reuse the property candidates, so `derive(Arbitrary)` parameters
+/// generate field-wise values too. A contracted function with an
+/// unsupported parameter type yields a skip entry instead of cases,
+/// never a call with `undefined`.
 pub fn collect_contract_tests(
   db: &togi_db::Database,
   package: togi_db::Package,
@@ -448,7 +471,7 @@ pub fn collect_contract_tests(
         continue;
       }
       let row = togi_types::fn_effect_row(db, package, file_ids[tree_index], item.id);
-      if row.sorted_effects().iter().any(|app| !app.is_native()) {
+      if !row.is_empty() {
         continue;
       }
       let param_types: Vec<PropArgType> = item
@@ -460,6 +483,16 @@ pub fn collect_contract_tests(
           })
         })
         .collect();
+      if param_types.iter().any(|ty| !prop_type_is_supported(ty)) {
+        metas.push(ContractTestMeta {
+          name: format!("contract_{}", item.name),
+          fn_name: item.js_name(),
+          module_index: tree_index,
+          cases: Vec::new(),
+          skip_reason: Some(format!("unsupported parameter type for `{}`", item.name)),
+        });
+        continue;
+      }
       let cases = if param_types.is_empty() {
         vec![PropTestCase {
           args: Vec::new(),
@@ -473,6 +506,7 @@ pub fn collect_contract_tests(
         fn_name: item.js_name(),
         module_index: tree_index,
         cases,
+        skip_reason: None,
       });
     }
   }
@@ -481,7 +515,8 @@ pub fn collect_contract_tests(
 
 /// Renders the contract-derived metadata as the runner's
 /// `contractTests` JavaScript array:
-/// `[{name, fn, module, cases, displays}]`.
+/// `[{name, fn, module, cases, displays, skip}]`, where `skip` is
+/// `null` for runnable entries and the skip reason otherwise.
 pub fn render_contract_tests(metas: &[ContractTestMeta]) -> String {
   let mut out = String::from("const contractTests = [");
   for (index, meta) in metas.iter().enumerate() {
@@ -502,9 +537,13 @@ pub fn render_contract_tests(metas: &[ContractTestMeta]) -> String {
       .map(|case| json_string(&case.display))
       .collect::<Vec<_>>()
       .join(",");
+    let skip = meta
+      .skip_reason
+      .as_deref()
+      .map_or_else(|| "null".to_owned(), json_string);
     let _ = write!(
       out,
-      "{{\"name\":{},\"fn\":{},\"module\":{},\"cases\":{cases},\"displays\":[{displays}]}}",
+      "{{\"name\":{},\"fn\":{},\"module\":{},\"cases\":{cases},\"displays\":[{displays}],\"skip\":{skip}}}",
       json_string(&meta.name),
       json_string(&meta.fn_name),
       meta.module_index,

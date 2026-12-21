@@ -549,6 +549,101 @@ fn test_contract_derived_correct_body_passes() {
   assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
 }
 
+#[test]
+fn test_contract_derived_zero_cases_fails_loudly() {
+  if !has_node() {
+    eprintln!("skipping contract-derived execution test: no node on PATH");
+    return;
+  }
+  let dir = root("contract-zero");
+  write(
+    &dir,
+    "main.tg",
+    "#[requires(n == 424242)]\n#[ensures(result >= 0)]\nexport fn f(n: Int) -> Int = n - 1\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 1,
+    "a contracted function whose generated cases all violate \
+     'requires' must fail, never pass vacuously, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("FAIL contract_f:") && stdout.contains("0 cases"),
+    "the failure must name the function and the 0 executed cases:\n{stdout}"
+  );
+  assert!(
+    !stdout.contains("ok contract_f"),
+    "zero executed cases must never print ok:\n{stdout}"
+  );
+  assert!(stdout.contains("0 passed, 1 failed"), "{stdout}");
+}
+
+#[test]
+fn test_contract_derived_unsupported_param_is_skipped_not_called() {
+  if !has_node() {
+    eprintln!("skipping contract-derived execution test: no node on PATH");
+    return;
+  }
+  let dir = root("contract-unsupported");
+  write(
+    &dir,
+    "main.tg",
+    "struct Hidden { x: Int }\n\n\
+     #[ensures(result >= 0)]\nexport fn g(h: Hidden) -> Int = h.x\n\n\
+     #[ensures(result >= 0)]\nexport fn w(h: Option<Hidden>) -> Int = match h { Some(v) => v.x, None => 0 }\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "unsupported parameter types must be skipped, not fail, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("skip contract_g:") && stdout.contains("unsupported parameter type"),
+    "a visible skip note must name the skipped function:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("skip contract_w:"),
+    "an unsupported type nested in Option must also be skipped:\n{stdout}"
+  );
+  assert!(
+    !stdout.contains("FAIL contract_g") && !stdout.contains("FAIL contract_w"),
+    "skipped functions must not be called (no spurious FAIL):\n{stdout}"
+  );
+  assert!(
+    !stdout.contains("Cannot read properties of undefined"),
+    "the function must never be called with undefined:\n{stdout}"
+  );
+  assert!(stdout.contains("0 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_contract_derived_effectful_fns_are_excluded() {
+  if !has_node() {
+    eprintln!("skipping contract-derived execution test: no node on PATH");
+    return;
+  }
+  let dir = root("contract-effectful");
+  write(
+    &dir,
+    "main.tg",
+    "#[requires(n >= 0)]\n#[ensures(result >= 0)]\nexport fn f(n: Int) -> Int with Js = n + 1\n\n\
+     #[requires(n >= 0)]\n#[ensures(result >= 0)]\nexport fn g(n: Int) -> Int with Async = n + 1\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "effectful contracted functions must be excluded, not fail, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    !stdout.contains("contract_f") && !stdout.contains("contract_g"),
+    "Js/Async contracted functions must not get generated Node contract tests:\n{stdout}"
+  );
+  assert!(stdout.contains("0 passed, 0 failed"), "{stdout}");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead
 /// of failing on a checkout without it).

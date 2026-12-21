@@ -176,7 +176,8 @@ fn render_runner(
        if (filter !== null && !meta.fn.includes(filter)) {{\n\
          continue;\n\
        }}\n\
-       const fn = modules[meta.module] ? modules[meta.module][meta.fn] : undefined;\n\
+       if (meta.skip !== null) {{ console.log(`skip ${{meta.name}}: ${{meta.skip}} (no contract cases generated)`); continue; }}\n\
+        const fn = modules[meta.module] ? modules[meta.module][meta.fn] : undefined;\n\
        if (typeof fn !== 'function') {{\n\
          continue;\n\
        }}\n\
@@ -201,7 +202,7 @@ fn render_runner(
          console.log(`ok ${{meta.name}} (${{ran}} cases)`);\n\
          passed += 1;\n\
        }} else if (!caseFailed) {{\n\
-         console.log(`ok ${{meta.name}} (0 cases)`);\n\
+         failed += 1; console.log(`FAIL ${{meta.name}}: 0 cases ran (all generated cases were skipped by 'requires' or parameter refinements)`);\n\
        }}\n\
      }}\n\
      console.log(`${{passed}} passed, ${{failed}} failed`);\n\
