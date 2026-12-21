@@ -14,8 +14,10 @@
 //! crate docs): a binding counts as copyable when its own
 //! declaration proves it — an `Array`/`Map`/`Set`/record type
 //! annotation (through a local alias or non-newtype struct name,
-//! declared in this file or any other package file — an imported
-//! plain struct is cloned by codegen just the same),
+//! declared in this file or imported into this file from the file
+//! declaring that exact struct — an imported plain struct is
+//! cloned by codegen just the same, but a same-name struct in an
+//! unrelated package file proves nothing),
 //! an array or record literal, a `Map::new()`/`Set::new()`
 //! construction, or a copy of an already-copyable binding. Later
 //! use reuses the reference collection the unused-binding rules
@@ -34,10 +36,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use togi_syntax::{
   AstNode as _,
   TextRange,
+  TogiExportAllDeclaration,
+  TogiExportNamedDeclaration,
   TogiIdentifierPattern,
+  TogiImportDeclaration,
   TogiLetCondition,
   TogiLetStatement,
   TogiMatchArm,
+  TogiModuleSourceClause,
   TogiParameter,
   TogiPathExpression,
   TogiPipeParameter,
@@ -52,7 +58,7 @@ use super::{
   helpers::{compact_text, name_info, unwrap_parenthesized},
   unused::enclosing_scope_range,
 };
-use crate::{LintDiagnostic, PEDANTIC_COPY_CODE, Severity, allow::State};
+use crate::{LintDiagnostic, PEDANTIC_COPY_CODE, Severity, allow::State, decode_string_token};
 
 /// One whole-pattern binding whose copyability the rule could
 /// decide from its declaration.
@@ -70,13 +76,9 @@ pub fn check_pedantic_copies(
   state: &mut State,
 ) {
   let (mut structs, aliases) = collect_type_names(root);
-  // A plain struct declared in another package file is cloned by
-  // codegen on binding just like a local one, so its name counts
-  // as copyable here too (same newtype exclusion as codegen).
-  for file in package.files(db).iter().copied() {
-    let (other_structs, _) = collect_type_names(&togi_db::parse(db, file).syntax());
-    structs.extend(other_structs);
-  }
+  // Copyable-struct knowledge is scoped to this file (see
+  // `extend_with_imported_plain_structs`).
+  extend_with_imported_plain_structs(db, package, root, &mut structs);
   let mut decls = collect_decls(root, &structs, &aliases);
   decls.sort_by_key(|decl| decl.name_range.start());
   // A copy of an already-copyable binding is itself copyable; the
@@ -420,6 +422,255 @@ fn collect_type_names(
     }
   }
   (structs, aliases)
+}
+
+/// Names this file declares as one-field newtypes. A local newtype
+/// declaration shadows any imported plain struct of the same local
+/// name, so such names never count as copyable here.
+fn local_newtype_names(root: &TogiSyntaxNode) -> BTreeSet<String> {
+  let mut names = BTreeSet::new();
+  for node in root.descendants() {
+    if node.kind() == TogiSyntaxKind::TOGI_STRUCT_DECLARATION
+      && let Some(decl) = TogiStructDeclaration::cast(node)
+      && is_one_field_newtype(&decl)
+      && let Ok(name) = decl.name()
+    {
+      names.insert(name_info(&name).0);
+    }
+  }
+  names
+}
+
+/// Add this file's imported plain structs to its local plain
+/// `structs`: a name counts only when this file declares it plain
+/// or imports that exact plain declaration, same-name structs in
+/// other files must not leak in, and a local newtype declaration
+/// wins over an imported plain name of the same local name.
+fn extend_with_imported_plain_structs(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  root: &TogiSyntaxNode,
+  structs: &mut BTreeSet<String>,
+) {
+  let local_newtypes = local_newtype_names(root);
+  structs.extend(
+    imported_plain_struct_names(db, package, root)
+      .into_iter()
+      .filter(|name| !local_newtypes.contains(name)),
+  );
+}
+
+/// Local names under which this file imports a plain-object struct:
+/// the imported name must be declared (directly, or through a
+/// re-export) as a plain struct in the exact package file the
+/// import specifier names. Imports from other packages, namespace
+/// and default imports (which bind no bare struct name), and
+/// same-name declarations in files this file does not import from
+/// contribute nothing.
+fn imported_plain_struct_names(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  root: &TogiSyntaxNode,
+) -> BTreeSet<String> {
+  let mut names = BTreeSet::new();
+  let from_path = current_file_path(db, package, root);
+  for node in root.descendants() {
+    if node.kind() != TogiSyntaxKind::TOGI_IMPORT_DECLARATION {
+      continue;
+    }
+    let Some(import) = TogiImportDeclaration::cast(node) else {
+      continue;
+    };
+    let Some(specifier) = module_specifier(import.source_clause()) else {
+      continue;
+    };
+    let Some(target) = target_package_file(db, package, from_path.as_deref(), &specifier) else {
+      continue;
+    };
+    if let Some(togi_syntax::AnyTogiImportSpecifiers::TogiNamedImports(named)) = import.specifiers()
+    {
+      for spec in &named.specifiers() {
+        let Ok(spec) = spec else {
+          continue;
+        };
+        let Ok(imported_node) = spec.name() else {
+          continue;
+        };
+        let imported = name_info(&imported_node).0;
+        let local = spec
+          .alias()
+          .map_or_else(|| imported.clone(), |alias| name_info(&alias).0);
+        if plain_struct_declared_in(db, package, target, &imported, &mut BTreeSet::new()) {
+          names.insert(local);
+        }
+      }
+    }
+  }
+  names
+}
+
+/// Whether `file` declares `name` as a plain-object struct,
+/// following named re-exports (`export { … } from '…'`) and star
+/// re-exports in `file` back to the declaring file.
+fn plain_struct_declared_in(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  file: togi_db::SourceFile,
+  name: &str,
+  visited: &mut BTreeSet<(String, String)>,
+) -> bool {
+  let path = file.path(db).to_owned();
+  if !visited.insert((path.clone(), name.to_owned())) {
+    return false;
+  }
+  let root = togi_db::parse(db, file).syntax();
+  let (structs, _) = collect_type_names(&root);
+  if structs.contains(name) {
+    return true;
+  }
+  for node in root.descendants() {
+    match node.kind() {
+      TogiSyntaxKind::TOGI_EXPORT_NAMED_DECLARATION => {
+        let Some(decl) = TogiExportNamedDeclaration::cast(node) else {
+          continue;
+        };
+        let Some(specifier) = module_specifier(decl.source_clause()) else {
+          continue;
+        };
+        for spec in &decl.specifiers() {
+          let Ok(spec) = spec else {
+            continue;
+          };
+          let Ok(name_node) = spec.name() else {
+            continue;
+          };
+          let exported = spec
+            .alias()
+            .map_or_else(|| name_info(&name_node).0, |alias| name_info(&alias).0);
+          if exported != name {
+            continue;
+          }
+          let imported = name_info(&name_node).0;
+          if let Some(target) = target_package_file(db, package, Some(&path), &specifier)
+            && plain_struct_declared_in(db, package, target, &imported, visited)
+          {
+            return true;
+          }
+        }
+      },
+      TogiSyntaxKind::TOGI_EXPORT_ALL_DECLARATION => {
+        let Some(decl) = TogiExportAllDeclaration::cast(node) else {
+          continue;
+        };
+        if decl.name().is_some() {
+          continue;
+        }
+        let Some(specifier) = module_specifier(decl.source_clause()) else {
+          continue;
+        };
+        if let Some(target) = target_package_file(db, package, Some(&path), &specifier)
+          && plain_struct_declared_in(db, package, target, name, visited)
+        {
+          return true;
+        }
+      },
+      _ => {},
+    }
+  }
+  false
+}
+
+/// The package-relative path of the package file `root` was parsed
+/// from, matched first by tree identity, then by whole-file text.
+fn current_file_path(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  root: &TogiSyntaxNode,
+) -> Option<String> {
+  let files = package.files(db);
+  for file in files.iter().copied() {
+    if togi_db::parse(db, file).syntax() == *root {
+      return Some(file.path(db).to_owned());
+    }
+  }
+  let text = root.to_string();
+  files
+    .iter()
+    .find(|file| file.text(db) == text.as_str())
+    .map(|file| file.path(db).to_owned())
+}
+
+/// The decoded module specifier of a `from '…'` clause, if any.
+fn module_specifier(clause: Option<TogiModuleSourceClause>) -> Option<String> {
+  let token = clause?.source().ok()?.value().ok()?;
+  Some(decode_string_token(token.text_trimmed()))
+}
+
+/// The package file a relative togi `specifier` written in the file
+/// at `from_path` names. Without a known `from_path` (the current
+/// file could not be identified in the package), fall back to the
+/// specifier's trailing path segments.
+fn target_package_file(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  from_path: Option<&str>,
+  specifier: &str,
+) -> Option<togi_db::SourceFile> {
+  if let Some(from_path) = from_path {
+    let target_path = resolve_togi_specifier(from_path, specifier)?;
+    return togi_db::package_file(db, package, target_path);
+  }
+  if !is_togi_specifier(specifier) {
+    return None;
+  }
+  let suffix: Vec<&str> = specifier
+    .split('/')
+    .filter(|segment| !matches!(*segment, "" | "." | ".."))
+    .collect();
+  if suffix.is_empty() {
+    return None;
+  }
+  package
+    .files(db)
+    .iter()
+    .find(|file| {
+      let segments: Vec<&str> = file.path(db).split('/').collect();
+      segments.len() >= suffix.len() && segments[segments.len() - suffix.len() ..] == suffix[..]
+    })
+    .copied()
+}
+
+/// Whether `specifier` is a relative `.tg`/`.tgx` path.
+fn is_togi_specifier(specifier: &str) -> bool {
+  (specifier.starts_with("./") || specifier.starts_with("../"))
+    && std::path::Path::new(specifier)
+      .extension()
+      .is_some_and(|ext| ext.eq_ignore_ascii_case("tg") || ext.eq_ignore_ascii_case("tgx"))
+}
+
+/// The package-relative path a relative togi `specifier` written in
+/// `from_path` names (`.`/`..` folded lexically), mirroring the
+/// compiler's module resolution.
+fn resolve_togi_specifier(from_path: &str, specifier: &str) -> Option<String> {
+  if !is_togi_specifier(specifier) {
+    return None;
+  }
+  let mut segments: Vec<&str> = from_path
+    .rsplit_once('/')
+    .map_or_else(Vec::new, |(dir, _)| dir.split('/').collect());
+  for segment in specifier.split('/') {
+    match segment {
+      "" | "." => {},
+      ".." =>
+        if matches!(segments.last().copied(), Some("..") | None) {
+          segments.push("..");
+        } else {
+          segments.pop();
+        },
+      segment => segments.push(segment),
+    }
+  }
+  Some(segments.join("/"))
 }
 
 fn simple_pattern_name(pattern: &TogiSyntaxNode) -> Option<(String, TextRange)> {

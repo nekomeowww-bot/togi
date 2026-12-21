@@ -830,3 +830,86 @@ fn pedantic_copy_warns_for_imported_plain_struct_across_package_files() {
     "imported newtype must not warn: {newtype:?}"
   );
 }
+
+#[test]
+fn pedantic_copy_struct_knowledge_is_scoped_per_file() {
+  let lint_target = |files: &[(&str, &str)], target: &str| {
+    let db = togi_db::Database::default();
+    let source_files: Vec<_> = files
+      .iter()
+      .map(|(path, source)| {
+        togi_db::SourceFile::new(&db, (*path).to_owned(), (*source).to_owned(), FileKind::Tg)
+      })
+      .collect();
+    let target_file = source_files
+      .iter()
+      .copied()
+      .find(|file| file.path(&db) == target)
+      .expect("target file in package");
+    let package = togi_db::Package::new(&db, String::new(), source_files);
+    lint_file(&db, package, target_file, &LintConfig::default())
+      .into_iter()
+      .filter(|d| d.code == PEDANTIC_COPY_CODE)
+      .collect::<Vec<_>>()
+  };
+  // A same-name plain struct in another package file must not leak
+  // into this file: the local one-field newtype `Point` is not a
+  // copyable record shape, so copying it stays silent.
+  let same_name_newtype = lint_target(
+    &[
+      ("a.tg", "export struct Point { x: Int }\n"),
+      (
+        "b.tg",
+        "struct Point(Int)\n\
+         fn f(p: Point) -> Array<Point> {\n  let q = p\n  [q, p]\n}\n",
+      ),
+    ],
+    "b.tg",
+  );
+  assert!(
+    same_name_newtype.is_empty(),
+    "cross-file same-name newtype must not warn: {same_name_newtype:?}"
+  );
+  // With no local declaration and no import, a same-name plain
+  // struct in another file proves nothing either.
+  let not_imported = lint_target(
+    &[
+      ("a.tg", "export struct Point { x: Int }\n"),
+      (
+        "b.tg",
+        "fn f(p: Point) -> Int {\n  let q = p\n  p.x + q.x\n}\n",
+      ),
+    ],
+    "b.tg",
+  );
+  assert!(
+    not_imported.is_empty(),
+    "plain struct that is not imported must not warn: {not_imported:?}"
+  );
+  // Importing that exact plain declaration into this file still
+  // warns, including under a local alias and across directories.
+  let imported = lint_target(
+    &[
+      ("src/types.tg", "export struct Point { x: Int }\n"),
+      (
+        "src/main.tg",
+        "import { Point as Pt } from './types.tg'\n\
+         fn f(p: Pt) -> Int {\n  let q = p\n  p.x + q.x\n}\n",
+      ),
+    ],
+    "src/main.tg",
+  );
+  assert_eq!(imported.len(), 1, "{imported:?}");
+  let imported_up = lint_target(
+    &[
+      ("types.tg", "export struct Point { x: Int }\n"),
+      (
+        "src/main.tg",
+        "import { Point } from '../types.tg'\n\
+         fn f(p: Point) -> Int {\n  let q = p\n  p.x + q.x\n}\n",
+      ),
+    ],
+    "src/main.tg",
+  );
+  assert_eq!(imported_up.len(), 1, "{imported_up:?}");
+}
