@@ -500,6 +500,159 @@ fn test_derive_arbitrary_property_passing() {
 }
 
 #[test]
+fn test_snapshot_update_rewrites_inline_literal() {
+  if !has_node() {
+    eprintln!("skipping snapshot update test: no node on PATH");
+    return;
+  }
+  let dir = root("snap-inline");
+  let src = dir.join("m.tg");
+  write(&dir, "m.tg", "#[test]\nfn t() { inspect(42, '43') }\n");
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 0,
+    "--update must exit 0 after rewriting, got:\n{stdout}\n{stderr}"
+  );
+  let rewritten = fs::read_to_string(&src).unwrap();
+  assert!(
+    rewritten.contains("inspect(42, '42')"),
+    "the inline snapshot literal must be rewritten:\n{rewritten}"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(status, 0, "rerun must pass, got:\n{stdout}\n{stderr}");
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_snapshot_file_form_update_and_rerun() {
+  if !has_node() {
+    eprintln!("skipping snapshot file test: no node on PATH");
+    return;
+  }
+  let dir = root("snap-file");
+  let src = dir.join("m.tg");
+  let snap = dir.join("pair.snap");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() { inspect([1, 2], file: 'pair.snap') }\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(status, 0, "--update must exit 0, got:\n{stdout}\n{stderr}");
+  assert!(
+    snap.is_file(),
+    "pair.snap must be created next to the source"
+  );
+  let snap_text = fs::read_to_string(&snap).unwrap();
+  assert!(
+    snap_text.contains('1') && snap_text.contains('2'),
+    "pair.snap must hold the rendered value:\n{snap_text}"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 0,
+    "rerun against pair.snap must pass, got:\n{stdout}\n{stderr}"
+  );
+
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() { inspect([1, 3], file: 'pair.snap') }\n",
+  );
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 1,
+    "a changed value must fail against the old snapshot, got:\n{stdout}\n{stderr}"
+  );
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 0,
+    "second --update must exit 0, got:\n{stdout}\n{stderr}"
+  );
+  let snap_text = fs::read_to_string(&snap).unwrap();
+  assert!(
+    snap_text.contains('3'),
+    "second --update must rewrite pair.snap:\n{snap_text}"
+  );
+}
+
+#[test]
+fn test_fuzz_flag_reports_more_cases_and_seed_on_failure() {
+  if !has_node() {
+    eprintln!("skipping --fuzz test: no node on PATH");
+    return;
+  }
+  let dir = root("fuzz");
+  let good = dir.join("good.tg");
+  write(
+    &dir,
+    "good.tg",
+    "#[test]\nfn comm(a: Int, b: Int) -> Bool = a + b == b + a\n",
+  );
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", good.to_str().unwrap(), "--fuzz"]);
+  assert_eq!(
+    status, 0,
+    "--fuzz on a passing property must exit 0, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("fuzz") && stdout.contains("(100 cases"),
+    "--fuzz must report the fuzz marker and case count above 20:\n{stdout}"
+  );
+
+  let bad = dir.join("bad.tg");
+  write(
+    &dir,
+    "bad.tg",
+    "#[test]\nfn alwaysGreater(a: Int, b: Int) -> Bool = a > b\n",
+  );
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", bad.to_str().unwrap(), "--fuzz"]);
+  assert_eq!(
+    status, 1,
+    "--fuzz on a false property must exit 1, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("counterexample") && stdout.contains("seed: "),
+    "--fuzz failure must print counterexample and seed:\n{stdout}"
+  );
+}
+
+#[test]
+fn test_failing_property_seed_and_rerun_are_identical() {
+  if !has_node() {
+    eprintln!("skipping seed rerun test: no node on PATH");
+    return;
+  }
+  let dir = root("seed-rerun");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn alwaysGreater(a: Int, b: Int) -> Bool = a > b\n",
+  );
+
+  let (status1, stdout1, _) = run_sumu_test(&dir, &src);
+  let (status2, stdout2, _) = run_sumu_test(&dir, &src);
+  assert_eq!(status1, 1, "first run must fail:\n{stdout1}");
+  assert_eq!(status2, 1, "second run must fail:\n{stdout2}");
+  assert_eq!(stdout1, stdout2, "identical reruns must be byte-identical");
+  let seed_of = |stdout: &str| -> String {
+    let at = stdout.find("seed: ").expect("seed line printed");
+    stdout[at + "seed: ".len() ..]
+      .chars()
+      .take_while(char::is_ascii_digit)
+      .collect()
+  };
+  assert!(
+    !seed_of(&stdout1).is_empty() && seed_of(&stdout1) == seed_of(&stdout2),
+    "both runs must print the identical seed:\n{stdout1}\n{stdout2}"
+  );
+}
+
+#[test]
 fn test_contract_same_named_arbitrary_structs_in_different_modules() {
   if !has_node() {
     eprintln!("skipping same-named Arbitrary contract test: no node on PATH");

@@ -4,6 +4,32 @@ use togi_cli::json::json_string;
 
 pub const PROPERTY_CASES: usize = 20;
 
+/// Cases generated per property test under `--fuzz` (ADR-0032): five
+/// times the default count. The cases are the same deterministic
+/// candidate cycle, so a `--fuzz` run is reproducible, never
+/// wall-clock dependent.
+pub const FUZZ_CASES: usize = 100;
+
+/// The deterministic seed reported for one generated case of one
+/// property test (ADR-0032: "a failing test prints its seed and
+/// reruns identically"): an FNV-1a hash of the test name and the
+/// case index, so the same failure prints the same seed on every
+/// run while different cases of different tests print different
+/// seeds.
+#[must_use]
+pub fn prop_seed(test_name: &str, case_index: usize) -> u64 {
+  let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+  for byte in test_name
+    .bytes()
+    .chain(b"#".iter().copied())
+    .chain(case_index.to_string().bytes())
+  {
+    hash ^= u64::from(byte);
+    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+  }
+  hash
+}
+
 /// The property-test argument shapes `sumu test` generates values for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PropArgType {
@@ -183,10 +209,14 @@ fn prop_value(js: impl Into<String>, display: impl Into<String>) -> PropValue {
 /// those of `T` plus `undefined`.
 /// Candidates for a `derive(Arbitrary)` struct: field-wise object
 /// values, or the bare field value for a newtype.
-fn prop_struct_candidates(name: &str, fields: &[(Option<String>, PropArgType)]) -> Vec<PropValue> {
+fn prop_struct_candidates(
+  name: &str,
+  fields: &[(Option<String>, PropArgType)],
+  case_count: usize,
+) -> Vec<PropValue> {
   if let Some((None, inner)) = fields.first() {
     // Newtype: the JavaScript value is the field value itself.
-    return prop_candidates(inner)
+    return prop_candidates(inner, case_count)
       .into_iter()
       .map(|value| prop_value(value.js, format!("{name}({})", value.display)))
       .collect();
@@ -194,8 +224,11 @@ fn prop_struct_candidates(name: &str, fields: &[(Option<String>, PropArgType)]) 
   if fields.is_empty() {
     return vec![prop_value("{}", format!("{name} {{}}"))];
   }
-  let per_field: Vec<Vec<PropValue>> = fields.iter().map(|(_, ty)| prop_candidates(ty)).collect();
-  (0 .. PROPERTY_CASES)
+  let per_field: Vec<Vec<PropValue>> = fields
+    .iter()
+    .map(|(_, ty)| prop_candidates(ty, case_count))
+    .collect();
+  (0 .. case_count)
     .map(|case| {
       let mut js_parts = Vec::with_capacity(fields.len());
       let mut display_parts = Vec::with_capacity(fields.len());
@@ -214,7 +247,7 @@ fn prop_struct_candidates(name: &str, fields: &[(Option<String>, PropArgType)]) 
     .collect()
 }
 
-fn prop_candidates(ty: &PropArgType) -> Vec<PropValue> {
+fn prop_candidates(ty: &PropArgType, case_count: usize) -> Vec<PropValue> {
   match ty {
     PropArgType::Int => [
       "0", "1", "-1", "42", "-100", "2", "-2", "100", "-1000", "7", "-7", "123456", "-999", "3",
@@ -262,7 +295,7 @@ fn prop_candidates(ty: &PropArgType) -> Vec<PropValue> {
     PropArgType::Option(inner) => {
       let mut out = vec![prop_value("undefined", "None")];
       out.extend(
-        prop_candidates(inner)
+        prop_candidates(inner, case_count)
           .into_iter()
           .take(9)
           .map(|value| prop_value(value.js, format!("Some({})", value.display))),
@@ -270,7 +303,7 @@ fn prop_candidates(ty: &PropArgType) -> Vec<PropValue> {
       out
     },
     PropArgType::Array(inner) => {
-      let candidates = prop_candidates(inner);
+      let candidates = prop_candidates(inner, case_count);
       let at = |index: usize| {
         candidates.get(index).map_or_else(
           || prop_value("undefined", "undefined"),
@@ -298,7 +331,7 @@ fn prop_candidates(ty: &PropArgType) -> Vec<PropValue> {
         build(&[at(4)]),
       ]
     },
-    PropArgType::Struct { name, fields } => prop_struct_candidates(name, fields),
+    PropArgType::Struct { name, fields } => prop_struct_candidates(name, fields, case_count),
     PropArgType::Unsupported => vec![prop_value("undefined", "undefined")],
   }
 }
@@ -308,13 +341,16 @@ struct PropTestCase {
   display: String,
 }
 
-/// `PROPERTY_CASES` deterministic cases: case `i` takes candidate
+/// `case_count` deterministic cases: case `i` takes candidate
 /// `(i + 7 * param_index) mod len` of each parameter, so the edge
 /// candidates lead for the first parameter and every parameter still
 /// cycles through many distinct pairings.
-fn prop_cases(param_types: &[PropArgType]) -> Vec<PropTestCase> {
-  let candidates: Vec<Vec<PropValue>> = param_types.iter().map(prop_candidates).collect();
-  (0 .. PROPERTY_CASES)
+fn prop_cases(param_types: &[PropArgType], case_count: usize) -> Vec<PropTestCase> {
+  let candidates: Vec<Vec<PropValue>> = param_types
+    .iter()
+    .map(|ty| prop_candidates(ty, case_count))
+    .collect();
+  (0 .. case_count)
     .map(|case| {
       let mut args = Vec::with_capacity(candidates.len());
       let mut displays = Vec::with_capacity(candidates.len());
@@ -337,6 +373,7 @@ pub struct PropTestMeta {
   name: String,
   returns_bool: bool,
   cases: Vec<PropTestCase>,
+  seeds: Vec<u64>,
 }
 
 pub fn collect_property_tests(
@@ -344,6 +381,7 @@ pub fn collect_property_tests(
   package: togi_db::Package,
   file_ids: &[togi_db::SourceFile],
   filter: Option<&str>,
+  case_count: usize,
 ) -> Vec<PropTestMeta> {
   let trees: Vec<togi_hir::ModuleItemTree> = file_ids
     .iter()
@@ -382,10 +420,17 @@ pub fn collect_property_tests(
           togi_hir::Type::Reference { names, .. } if names.len() == 1 && names[0] == "Bool"
         )
       });
+      let cases = prop_cases(&param_types, case_count);
+      let seeds = cases
+        .iter()
+        .enumerate()
+        .map(|(index, _)| prop_seed(&item.name, index))
+        .collect();
       metas.push(PropTestMeta {
         name: item.name.clone(),
         returns_bool,
-        cases: prop_cases(&param_types),
+        cases,
+        seeds,
       });
     }
   }
@@ -393,7 +438,7 @@ pub fn collect_property_tests(
 }
 
 /// Renders the property-test metadata as the runner's `propTests`
-/// JavaScript object: name -> `{bool, cases, displays}`.
+/// JavaScript object: name -> `{bool, cases, displays, seeds}`.
 pub fn render_prop_tests(metas: &[PropTestMeta]) -> String {
   let mut out = String::from("const propTests = {");
   for (index, meta) in metas.iter().enumerate() {
@@ -414,9 +459,15 @@ pub fn render_prop_tests(metas: &[PropTestMeta]) -> String {
       .map(|case| json_string(&case.display))
       .collect::<Vec<_>>()
       .join(",");
+    let seeds = meta
+      .seeds
+      .iter()
+      .map(ToString::to_string)
+      .collect::<Vec<_>>()
+      .join(",");
     let _ = write!(
       out,
-      "{}:{{\"bool\":{},\"cases\":{cases},\"displays\":[{displays}]}}",
+      "{}:{{\"bool\":{},\"cases\":{cases},\"displays\":[{displays}],\"seeds\":[{seeds}]}}",
       json_string(&meta.name),
       meta.returns_bool,
     );
@@ -450,6 +501,7 @@ pub struct ContractTestMeta {
   /// The index of the defining module in the runner's module list.
   module_index: usize,
   cases: Vec<PropTestCase>,
+  seeds: Vec<u64>,
   /// Why no cases were generated (an unsupported parameter type):
   /// the runner prints a visible skip note instead of calling the
   /// function with `undefined`.
@@ -520,6 +572,7 @@ pub fn collect_contract_tests(
           fn_name: item.js_name(),
           module_index: tree_index,
           cases: Vec::new(),
+          seeds: Vec::new(),
           skip_reason: Some(format!("unsupported parameter type for `{}`", item.name)),
         });
         continue;
@@ -530,13 +583,20 @@ pub fn collect_contract_tests(
           display: String::new(),
         }]
       } else {
-        prop_cases(&param_types)
+        prop_cases(&param_types, PROPERTY_CASES)
       };
+      let test_name = format!("contract_{}", item.name);
+      let seeds = cases
+        .iter()
+        .enumerate()
+        .map(|(index, _)| prop_seed(&test_name, index))
+        .collect();
       metas.push(ContractTestMeta {
-        name: format!("contract_{}", item.name),
+        name: test_name,
         fn_name: item.js_name(),
         module_index: tree_index,
         cases,
+        seeds,
         skip_reason: None,
       });
     }
@@ -546,7 +606,7 @@ pub fn collect_contract_tests(
 
 /// Renders the contract-derived metadata as the runner's
 /// `contractTests` JavaScript array:
-/// `[{name, fn, module, cases, displays, skip}]`, where `skip` is
+/// `[{name, fn, module, cases, displays, seeds, skip}]`, where `skip` is
 /// `null` for runnable entries and the skip reason otherwise.
 pub fn render_contract_tests(metas: &[ContractTestMeta]) -> String {
   let mut out = String::from("const contractTests = [");
@@ -572,9 +632,15 @@ pub fn render_contract_tests(metas: &[ContractTestMeta]) -> String {
       .skip_reason
       .as_deref()
       .map_or_else(|| "null".to_owned(), json_string);
+    let seeds = meta
+      .seeds
+      .iter()
+      .map(ToString::to_string)
+      .collect::<Vec<_>>()
+      .join(",");
     let _ = write!(
       out,
-      "{{\"name\":{},\"fn\":{},\"module\":{},\"cases\":{cases},\"displays\":[{displays}],\"skip\":{skip}}}",
+      "{{\"name\":{},\"fn\":{},\"module\":{},\"cases\":{cases},\"displays\":[{displays}],\"seeds\":[{seeds}],\"skip\":{skip}}}",
       json_string(&meta.name),
       json_string(&meta.fn_name),
       meta.module_index,

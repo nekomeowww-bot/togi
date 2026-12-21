@@ -1,7 +1,9 @@
 use std::{
   fmt::Write as _,
-  path::{Path, PathBuf},
-  process::ExitCode,
+  fs,
+  io::Write as _,
+  path::{Component, Path, PathBuf},
+  process::{Command as ProcessCommand, ExitCode},
 };
 
 use togi_cli::{
@@ -20,6 +22,8 @@ use togi_cli::{
 
 use crate::{
   proptest::{
+    FUZZ_CASES,
+    PROPERTY_CASES,
     collect_contract_tests,
     collect_property_tests,
     render_contract_tests,
@@ -28,7 +32,17 @@ use crate::{
   run::{EmitRequest, emit_package_and_link, prepare_temp, run_node},
 };
 
-pub fn test_command(path: &Path, filter: Option<&str>) -> ExitCode {
+/// Options for `sumu test` beyond the target and name filter.
+#[derive(Clone, Copy, Default)]
+pub struct TestOptions {
+  /// Rewrite inline snapshot literals and `file:` snapshots to the
+  /// actual rendered values.
+  pub update: bool,
+  /// Generate `--fuzz` case counts for property tests.
+  pub fuzz: bool,
+}
+
+pub fn test_command(path: &Path, filter: Option<&str>, options: TestOptions) -> ExitCode {
   if path.is_dir() {
     let loaded = match load_package_dir(path, "test") {
       Ok(loaded) => loaded,
@@ -42,7 +56,7 @@ pub fn test_command(path: &Path, filter: Option<&str>) -> ExitCode {
       .collect();
     let (files, file_ids, common_root) =
       rebase_to_common_ancestor(&loaded.db, &loaded.files, &loaded.file_ids, &abs_paths);
-    run_tests(&loaded.db, &files, &file_ids, &common_root, filter)
+    run_tests(&loaded.db, &files, &file_ids, &common_root, filter, options)
   } else {
     let (loaded, entry) = match single_package(path) {
       Ok(found) => found,
@@ -56,7 +70,14 @@ pub fn test_command(path: &Path, filter: Option<&str>) -> ExitCode {
     let (disk_files, file_ids, common_root) =
       rebase_to_common_ancestor(&loaded.db, &loaded.files, &loaded.file_ids, &abs_paths);
     let (sorted_files, sorted_ids) = sorted_package(&disk_files, &file_ids);
-    run_tests(&loaded.db, &sorted_files, &sorted_ids, &common_root, filter)
+    run_tests(
+      &loaded.db,
+      &sorted_files,
+      &sorted_ids,
+      &common_root,
+      filter,
+      options,
+    )
   }
 }
 
@@ -102,12 +123,17 @@ fn report_unhandled_test_effects(
   reported
 }
 
+#[allow(
+  clippy::too_many_lines,
+  reason = "the runner is one generated JS program; splitting it would scatter the template"
+)]
 fn render_runner(
   db: &togi_db::Database,
   package: togi_db::Package,
   files: &[DiskFile],
   file_ids: &[togi_db::SourceFile],
   filter: Option<&str>,
+  options: TestOptions,
 ) -> String {
   let mut imports = String::new();
   for disk in files {
@@ -119,10 +145,19 @@ fn render_runner(
     );
   }
   let filter_js = filter.map_or_else(|| "null".to_owned(), json_string);
-  let prop_js = render_prop_tests(&collect_property_tests(db, package, file_ids, filter));
+  let case_count = if options.fuzz {
+    FUZZ_CASES
+  } else {
+    PROPERTY_CASES
+  };
+  let prop_js = render_prop_tests(&collect_property_tests(
+    db, package, file_ids, filter, case_count,
+  ));
   let contract_js = render_contract_tests(&collect_contract_tests(db, package, file_ids, filter));
+  let fuzz_js = if options.fuzz { "true" } else { "false" };
   let runner = format!(
     "{prop_js}{contract_js}const filter = {filter_js};\n\
+     const fuzz = {fuzz_js};\n\
      const modules = [\n{imports}];\n\
      let passed = 0;\n\
      let failed = 0;\n\
@@ -144,19 +179,19 @@ fn render_runner(
                if (meta.bool && result === false) {{\n\
                  failed += 1;\n\
                  caseFailed = true;\n\
-                 console.log(`FAIL ${{testName}} (counterexample: ${{meta.displays[i]}})`);\n\
+                 console.log(`FAIL ${{testName}} (counterexample: ${{meta.displays[i]}}) seed: ${{meta.seeds[i]}}`);\n\
                  break;\n\
                }}\n\
              }} catch (error) {{\n\
                failed += 1;\n\
                caseFailed = true;\n\
                const message = error && error.message ? error.message : String(error);\n\
-               console.log(`FAIL ${{testName}} (counterexample: ${{meta.displays[i]}}): ${{message}}`);\n\
+               console.log(`FAIL ${{testName}} (counterexample: ${{meta.displays[i]}}): ${{message}} seed: ${{meta.seeds[i]}}`);\n\
                break;\n\
              }}\n\
            }}\n\
            if (!caseFailed) {{\n\
-             console.log(`ok ${{testName}} (${{meta.cases.length}} cases)`);\n\
+             console.log(fuzz ? `ok ${{testName}} (${{meta.cases.length}} cases, fuzz)` : `ok ${{testName}} (${{meta.cases.length}} cases)`);\n\
              passed += 1;\n\
            }}\n\
            continue;\n\
@@ -194,7 +229,7 @@ fn render_runner(
            }}\n\
            failed += 1;\n\
            caseFailed = true;\n\
-           console.log(`FAIL ${{meta.name}} (counterexample: ${{meta.displays[i]}}): ${{message}}`);\n\
+           console.log(`FAIL ${{meta.name}} (counterexample: ${{meta.displays[i]}}): ${{message}} seed: ${{meta.seeds[i]}}`);\n\
            break;\n\
          }}\n\
        }}\n\
@@ -211,21 +246,551 @@ fn render_runner(
   runner
 }
 
+/// The expected value substituted for a `file:` snapshot while
+/// updating (and while the snapshot file is missing): a value no
+/// rendered snapshot legitimately equals in practice, so the
+/// `inspect` failure's `got <actual>` tail carries the rendered
+/// value to record.
+const SNAPSHOT_UPDATE_SENTINEL: &str = "__sumu_snapshot_update__";
+
+/// One `inspect` snapshot assertion in a test body: an inline
+/// string-literal expectation, or a `file: 'name.snap'` golden.
+#[derive(Clone, Debug)]
+enum SnapshotKind {
+  Inline {
+    /// The decoded expected string.
+    expected: String,
+    /// The literal exactly as written in the source.
+    literal_text: String,
+    /// Byte range of the literal in its file's source text.
+    range: (usize, usize),
+  },
+  File {
+    /// The snapshot file name as written.
+    name: String,
+    /// Byte range of the whole `file: 'name'` segment in the source.
+    arg_range: (usize, usize),
+  },
+}
+
+/// One pending inline rewrite: (line index, file index, byte
+/// range, literal as recorded, replacement literal).
+type InlineEdit = (usize, usize, (usize, usize), String, String);
+
+#[derive(Clone, Debug)]
+struct SnapshotSite {
+  file_index: usize,
+  test_name: String,
+  kind: SnapshotKind,
+}
+
+fn byte_range(range: togi_syntax::TextRange) -> (usize, usize) {
+  (usize::from(range.start()), usize::from(range.end()))
+}
+
+/// The byte range of the whole `file: <literal>` segment ending at
+/// `value_range`: scans back over whitespace, the colon and the key
+/// (verified to be `file`), so the rewrite replaces the segment
+/// itself, never a guessed substring.
+fn named_file_arg_range(source: &str, value_range: (usize, usize)) -> Option<(usize, usize)> {
+  let bytes = source.as_bytes();
+  let mut at = value_range.0;
+  let skip_ws_back = |at: &mut usize| {
+    while *at > 0 && matches!(bytes[*at - 1], b' ' | b'\t' | b'\n' | b'\r') {
+      *at -= 1;
+    }
+  };
+  skip_ws_back(&mut at);
+  if at == 0 || bytes[at - 1] != b':' {
+    return None;
+  }
+  at -= 1;
+  skip_ws_back(&mut at);
+  let key_end = at;
+  while at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_') {
+    at -= 1;
+  }
+  if source.get(at .. key_end) != Some("file") {
+    return None;
+  }
+  Some((at, value_range.1))
+}
+
+/// Every `inspect` snapshot assertion in every (filter-matching)
+/// test function, located through the HIR source map: the callee
+/// must resolve to the `inspect` built-in, and the expected/file
+/// argument must be a string literal whose CST range is recorded.
+#[allow(
+  clippy::too_many_lines,
+  reason = "one scan over every test body: resolution, classification and range recording belong together"
+)]
+fn collect_snapshot_sites(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+  filter: Option<&str>,
+) -> Vec<SnapshotSite> {
+  let mut sites = Vec::new();
+  for (file_index, file_id) in file_ids.iter().enumerate() {
+    let Some(disk) = files.get(file_index) else {
+      continue;
+    };
+    let tree = togi_hir::module_item_tree(db, *file_id);
+    for item in &tree.items {
+      let togi_hir::Item::Function(item) = item else {
+        continue;
+      };
+      if !item.is_test {
+        continue;
+      }
+      if filter.is_some_and(|pattern| !item.name.contains(pattern)) {
+        continue;
+      }
+      let with_map = togi_hir::function_body_with_source_map(db, *file_id, item.id);
+      let resolved = togi_hir::resolve_body(db, package, *file_id, item.id);
+      for expr in &with_map.body.exprs {
+        let togi_hir::Expr::Call { callee, args, .. } = expr else {
+          continue;
+        };
+        let is_inspect = resolved.exprs.iter().any(|(id, kind)| {
+          *id == *callee && matches!(kind, togi_hir::ResolvedExpr::InspectBuiltin)
+        });
+        if !is_inspect {
+          continue;
+        }
+        let mut positional: Vec<togi_hir::ExprId> = Vec::new();
+        let mut file_value: Option<togi_hir::ExprId> = None;
+        for arg in args {
+          match arg {
+            togi_hir::CallArg::Positional(value) => positional.push(*value),
+            togi_hir::CallArg::Named { key, value } if key == "file" => file_value = Some(*value),
+            _ => {},
+          }
+        }
+        if let Some(value_id) = file_value
+          && positional.len() == 1
+          && let togi_hir::Expr::StringLiteral(name) = with_map.body.expr(value_id)
+        {
+          let value_range = byte_range(with_map.source_map.expr_range(value_id));
+          if let Some(arg_range) = named_file_arg_range(&disk.text, value_range) {
+            sites.push(SnapshotSite {
+              file_index,
+              test_name: item.name.clone(),
+              kind: SnapshotKind::File {
+                name: name.clone(),
+                arg_range,
+              },
+            });
+          }
+          continue;
+        }
+        if positional.len() >= 2
+          && let togi_hir::Expr::StringLiteral(expected) = with_map.body.expr(positional[1])
+        {
+          let range = byte_range(with_map.source_map.expr_range(positional[1]));
+          if let Some(literal_text) = disk.text.get(range.0 .. range.1) {
+            sites.push(SnapshotSite {
+              file_index,
+              test_name: item.name.clone(),
+              kind: SnapshotKind::Inline {
+                expected: expected.clone(),
+                literal_text: literal_text.to_owned(),
+                range,
+              },
+            });
+          }
+        }
+      }
+    }
+  }
+  sites
+}
+
+/// The snapshot file for a `file:` site: next to the source file
+/// that holds the assertion. Absolute names and `..` escapes are
+/// refused (the site then never updates).
+fn snapshot_path(origin_dir: &Path, files: &[DiskFile], site: &SnapshotSite) -> Option<PathBuf> {
+  let SnapshotKind::File { name, .. } = &site.kind else {
+    return None;
+  };
+  let name_path = Path::new(name);
+  let escapes = name_path.is_absolute()
+    || name_path.components().any(|component| {
+      matches!(
+        component,
+        Component::ParentDir | Component::RootDir | Component::Prefix(_)
+      )
+    });
+  if escapes {
+    return None;
+  }
+  let disk = files.get(site.file_index)?;
+  let source_path = origin_dir.join(&disk.rel);
+  Some(source_path.parent()?.join(name_path))
+}
+
+/// A snapshot file's expected text: the file contents with one
+/// trailing newline (the terminator `--update` writes) removed.
+fn read_snapshot(path: &Path) -> Option<String> {
+  let text = fs::read_to_string(path).ok()?;
+  Some(
+    text
+      .strip_suffix("\r\n")
+      .or_else(|| text.strip_suffix('\n'))
+      .unwrap_or(&text)
+      .to_owned(),
+  )
+}
+
+/// Quotes a rendered value as a togi single-quoted string literal
+/// (escapes resolved by the lexer, `{` escaped so no interpolation
+/// opens). `None` for values carrying control characters the
+/// literal syntax cannot spell.
+fn quote_togi_string(value: &str) -> Option<String> {
+  let mut out = String::from("'");
+  for ch in value.chars() {
+    match ch {
+      '\\' => out.push_str("\\\\"),
+      '\'' => out.push_str("\\'"),
+      '{' => out.push_str("\\{"),
+      '\n' => out.push_str("\\n"),
+      '\r' => out.push_str("\\r"),
+      '\t' => out.push_str("\\t"),
+      '\0' => out.push_str("\\0"),
+      c if c.is_control() => return None,
+      c => out.push(c),
+    }
+  }
+  out.push('\'');
+  Some(out)
+}
+
+/// A package copy whose `file:` snapshot assertions are rewritten
+/// to plain inline `inspect(value, '<expected>')` calls: the
+/// snapshot contents when present, the update sentinel while
+/// updating or when missing. The compiler's `file:` form emits
+/// nothing today, so this in-memory rewrite is what makes a plain
+/// run compare against the golden and an `--update` run surface
+/// the actual value in the failure message.
+struct TransformedPackage {
+  db: togi_db::Database,
+  files: Vec<DiskFile>,
+  file_ids: Vec<togi_db::SourceFile>,
+}
+
+fn build_transformed_package(
+  files: &[DiskFile],
+  sites: &[SnapshotSite],
+  origin_dir: &Path,
+  update: bool,
+) -> Option<TransformedPackage> {
+  if !sites
+    .iter()
+    .any(|site| matches!(site.kind, SnapshotKind::File { .. }))
+  {
+    return None;
+  }
+  let mut texts: Vec<String> = files.iter().map(|file| file.text.clone()).collect();
+  for (file_index, text) in texts.iter_mut().enumerate() {
+    let mut edits: Vec<((usize, usize), String)> = Vec::new();
+    for site in sites.iter().filter(|site| site.file_index == file_index) {
+      let SnapshotKind::File { arg_range, .. } = &site.kind else {
+        continue;
+      };
+      let expected = if update {
+        SNAPSHOT_UPDATE_SENTINEL.to_owned()
+      } else {
+        snapshot_path(origin_dir, files, site)
+          .and_then(|path| read_snapshot(&path))
+          .unwrap_or_else(|| SNAPSHOT_UPDATE_SENTINEL.to_owned())
+      };
+      let replacement = quote_togi_string(&expected)
+        .unwrap_or_else(|| quote_togi_string(SNAPSHOT_UPDATE_SENTINEL).expect("sentinel quotes"));
+      if text.get(arg_range.0 .. arg_range.1).is_some() {
+        edits.push((*arg_range, replacement));
+      }
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.0));
+    for ((start, end), replacement) in edits {
+      text.replace_range(start .. end, &replacement);
+    }
+  }
+  let db = togi_db::Database::default();
+  let mut out_files = Vec::with_capacity(files.len());
+  let mut file_ids = Vec::with_capacity(files.len());
+  for (disk, text) in files.iter().zip(texts) {
+    file_ids.push(togi_db::SourceFile::new(
+      &db,
+      disk.rel.clone(),
+      text.clone(),
+      disk.kind,
+    ));
+    out_files.push(DiskFile {
+      rel: disk.rel.clone(),
+      text,
+      kind: disk.kind,
+    });
+  }
+  Some(TransformedPackage {
+    db,
+    files: out_files,
+    file_ids,
+  })
+}
+
+/// Runs node capturing stdout/stderr (the `--update` path needs the
+/// failure text before printing anything).
+fn run_node_captured(path: &Path) -> (ExitCode, String, String) {
+  match ProcessCommand::new("node").arg(path).output() {
+    Ok(output) => {
+      let code = match output.status.code() {
+        Some(code) if (0 ..= 255).contains(&code) =>
+          ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)),
+        Some(code) => {
+          togi_cli::report::print_message(&format!("node exited with code {code}"));
+          ExitCode::FAILURE
+        },
+        None => {
+          togi_cli::report::print_message("node was terminated by a signal");
+          ExitCode::FAILURE
+        },
+      };
+      (
+        code,
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+      )
+    },
+    Err(error) => {
+      togi_cli::report::print_error("cannot run node".to_owned(), error);
+      (ExitCode::from(2), String::new(), String::new())
+    },
+  }
+}
+
+/// Parses a runner summary line `<n> passed, <m> failed`.
+fn parse_summary(line: &str) -> Option<(usize, usize)> {
+  let (passed, failed) = line.trim().split_once(" passed, ")?;
+  let failed = failed.strip_suffix(" failed")?;
+  Some((passed.parse().ok()?, failed.parse().ok()?))
+}
+
+/// Strips the runner's trailing ` seed: <digits>` from a captured
+/// actual value (property failures carry it after the message).
+fn strip_seed_suffix(actual: &str) -> &str {
+  if let Some(at) = actual.rfind(" seed: ") {
+    let tail = &actual[at + " seed: ".len() ..];
+    if !tail.is_empty() && tail.bytes().all(|byte| byte.is_ascii_digit()) {
+      return &actual[.. at];
+    }
+  }
+  actual
+}
+
+/// Writes pending inline rewrites, grouped per file in descending
+/// range order (so earlier offsets stay valid). A file whose
+/// recorded range no longer holds the recorded literal is refused
+/// wholesale rather than guessed at. Returns the updated runner
+/// line indices and whether any write failed.
+fn write_inline_edits(
+  inline_edits: &[InlineEdit],
+  files: &[DiskFile],
+  origin_dir: &Path,
+) -> (Vec<usize>, bool) {
+  let mut write_failed = false;
+  let mut updated_lines = Vec::new();
+  let mut file_indices: Vec<usize> = inline_edits
+    .iter()
+    .map(|edit| edit.1)
+    .collect::<std::collections::BTreeSet<_>>()
+    .into_iter()
+    .collect();
+  file_indices.sort_unstable();
+  for file_index in file_indices {
+    let Some(disk) = files.get(file_index) else {
+      continue;
+    };
+    let mut text = disk.text.clone();
+    let mut edits: Vec<&InlineEdit> = inline_edits
+      .iter()
+      .filter(|edit| edit.1 == file_index)
+      .collect();
+    edits.sort_by_key(|edit| std::cmp::Reverse(edit.2.0));
+    let mut file_ok = true;
+    for edit in &edits {
+      if text.get(edit.2.0 .. edit.2.1) != Some(edit.3.as_str()) {
+        // The recorded range no longer holds the recorded literal:
+        // refuse to guess at a rewrite of this file.
+        eprintln!(
+          "error: cannot update snapshot in {}: source changed since it was read",
+          disk.rel
+        );
+        file_ok = false;
+        break;
+      }
+    }
+    if !file_ok {
+      write_failed = true;
+      continue;
+    }
+    for edit in &edits {
+      text.replace_range(edit.2.0 .. edit.2.1, &edit.4);
+    }
+    let path = origin_dir.join(&disk.rel);
+    match fs::write(&path, text) {
+      Ok(()) => updated_lines.extend(edits.iter().map(|edit| edit.0)),
+      Err(error) => {
+        write_failed = true;
+        togi_cli::report::print_error(format!("cannot write {}", path.display()), error);
+      },
+    }
+  }
+  (updated_lines, write_failed)
+}
+
+/// Applies `--update` to a captured runner output: each failing
+/// `inspect` whose actual value can be read from its failure line
+/// rewrites its inline literal (verified against the recorded CST
+/// range and literal text) or its snapshot file. Returns the
+/// output to print (updated failures read as `ok … (snapshot
+/// updated)` with the summary counts adjusted), how many lines
+/// were updated, and whether any write failed.
+fn apply_snapshot_updates(
+  stdout: &str,
+  sites: &[SnapshotSite],
+  files: &[DiskFile],
+  origin_dir: &Path,
+) -> (String, usize, bool) {
+  let mut lines: Vec<String> = stdout.lines().map(ToOwned::to_owned).collect();
+  let trailing_newline = stdout.ends_with('\n') || stdout.is_empty();
+  let mut used: Vec<usize> = Vec::new();
+  // (line index, site index, actual value)
+  let mut matched: Vec<(usize, usize, String)> = Vec::new();
+  for (line_index, line) in lines.iter().enumerate() {
+    let Some(rest) = line.strip_prefix("FAIL ") else {
+      continue;
+    };
+    let Some(name_end) = rest.find([' ', ':']) else {
+      continue;
+    };
+    let test_name = &rest[.. name_end];
+    for (site_index, site) in sites.iter().enumerate() {
+      if site.test_name != test_name || used.contains(&site_index) {
+        continue;
+      }
+      let expected = match &site.kind {
+        SnapshotKind::Inline { expected, .. } => expected.as_str(),
+        SnapshotKind::File { .. } => SNAPSHOT_UPDATE_SENTINEL,
+      };
+      let marker = format!("inspect failed: expected {expected}, got ");
+      if let Some(at) = line.find(&marker) {
+        let actual = strip_seed_suffix(&line[at + marker.len() ..]).to_owned();
+        used.push(site_index);
+        matched.push((line_index, site_index, actual));
+        break;
+      }
+    }
+  }
+  let mut write_failed = false;
+  let mut updated_lines: Vec<usize> = Vec::new();
+  // File snapshots first, then inline literals grouped per file
+  // (descending ranges so earlier offsets stay valid).
+  let mut inline_edits: Vec<InlineEdit> = Vec::new();
+  for (line_index, site_index, actual) in &matched {
+    let site = &sites[*site_index];
+    match &site.kind {
+      SnapshotKind::File { .. } => {
+        let Some(path) = snapshot_path(origin_dir, files, site) else {
+          continue;
+        };
+        let write_result = path
+          .parent()
+          .map_or(Ok(()), fs::create_dir_all)
+          .and_then(|()| fs::write(&path, format!("{actual}\n")));
+        match write_result {
+          Ok(()) => updated_lines.push(*line_index),
+          Err(error) => {
+            write_failed = true;
+            togi_cli::report::print_error(
+              format!("cannot write snapshot {}", path.display()),
+              error,
+            );
+          },
+        }
+      },
+      SnapshotKind::Inline {
+        literal_text,
+        range,
+        ..
+      } =>
+        if let Some(replacement) = quote_togi_string(actual) {
+          inline_edits.push((
+            *line_index,
+            site.file_index,
+            *range,
+            literal_text.clone(),
+            replacement,
+          ));
+        },
+    }
+  }
+  let (inline_updated, inline_failed) = write_inline_edits(&inline_edits, files, origin_dir);
+  updated_lines.extend(inline_updated);
+  write_failed |= inline_failed;
+  let updated = updated_lines.len();
+  for line_index in &updated_lines {
+    let line = &lines[*line_index];
+    let rest = line.strip_prefix("FAIL ").unwrap_or(line);
+    let name_end = rest.find([' ', ':']).unwrap_or(rest.len());
+    lines[*line_index] = format!("ok {} (snapshot updated)", &rest[.. name_end]);
+  }
+  if updated > 0
+    && let Some(summary_at) = lines.iter().rposition(|line| parse_summary(line).is_some())
+    && let Some((passed, failed)) = parse_summary(&lines[summary_at].clone())
+  {
+    lines[summary_at] = format!(
+      "{} passed, {} failed",
+      passed + updated,
+      failed.saturating_sub(updated)
+    );
+  }
+  let mut out = lines.join("\n");
+  if trailing_newline && !out.is_empty() {
+    out.push('\n');
+  }
+  (out, updated, write_failed)
+}
+
 fn run_tests(
   db: &togi_db::Database,
   files: &[DiskFile],
   file_ids: &[togi_db::SourceFile],
   origin_dir: &Path,
   filter: Option<&str>,
+  options: TestOptions,
 ) -> ExitCode {
-  let package = togi_db::Package::new(
+  let original_package = togi_db::Package::new(
     db,
     origin_dir.to_string_lossy().into_owned(),
     file_ids.to_vec(),
   );
+  let sites = collect_snapshot_sites(db, original_package, files, file_ids, filter);
+  let transformed = build_transformed_package(files, &sites, origin_dir, options.update);
+  let (eff_db, eff_files, eff_ids): (&togi_db::Database, &[DiskFile], &[togi_db::SourceFile]) =
+    transformed
+      .as_ref()
+      .map_or((db, files, file_ids), |transformed| {
+        (&transformed.db, &transformed.files, &transformed.file_ids)
+      });
+  let package = togi_db::Package::new(
+    eff_db,
+    origin_dir.to_string_lossy().into_owned(),
+    eff_ids.to_vec(),
+  );
   let mut sink = DiagSink::Stderr;
-  if report_build_gate(db, package, files, file_ids, origin_dir, &mut sink)
-    || report_unhandled_test_effects(db, package, files, file_ids, filter)
+  if report_build_gate(eff_db, package, eff_files, eff_ids, origin_dir, &mut sink)
+    || report_unhandled_test_effects(eff_db, package, eff_files, eff_ids, filter)
   {
     return ExitCode::FAILURE;
   }
@@ -233,12 +798,14 @@ fn run_tests(
     Ok(temp) => temp,
     Err(code) => return code,
   };
-  let entry_rel = files.first().map_or("main.tg", |file| file.rel.as_str());
+  let entry_rel = eff_files
+    .first()
+    .map_or("main.tg", |file| file.rel.as_str());
   if let Err(code) = emit_package_and_link(EmitRequest {
-    db,
+    db: eff_db,
     package,
-    files,
-    file_ids,
+    files: eff_files,
+    file_ids: eff_ids,
     entry_rel,
     temp: temp.path(),
     test_mode: true,
@@ -246,11 +813,36 @@ fn run_tests(
   }) {
     return code;
   }
-  let runner = render_runner(db, package, files, file_ids, filter);
+  let runner = render_runner(eff_db, package, eff_files, eff_ids, filter, options);
   let runner_path = temp.path().join("run-tests.mjs");
   if let Err(error) = write_output(&runner_path, &runner) {
     togi_cli::report::print_error(format!("cannot write {}", runner_path.display()), error);
     return ExitCode::from(2);
   }
-  run_node(&runner_path, &[])
+  if options.update {
+    let (code, stdout, stderr) = run_node_captured(&runner_path);
+    if !stderr.is_empty() {
+      let _ = std::io::stderr().lock().write_all(stderr.as_bytes());
+    }
+    let (out, updated, write_failed) = apply_snapshot_updates(&stdout, &sites, files, origin_dir);
+    let _ = std::io::stdout().lock().write_all(out.as_bytes());
+    if write_failed {
+      return ExitCode::from(2);
+    }
+    if updated > 0 {
+      let failed = out
+        .lines()
+        .rev()
+        .find_map(parse_summary)
+        .map_or(1, |(_, failed)| failed);
+      return if failed == 0 {
+        ExitCode::SUCCESS
+      } else {
+        ExitCode::FAILURE
+      };
+    }
+    code
+  } else {
+    run_node(&runner_path, &[])
+  }
 }

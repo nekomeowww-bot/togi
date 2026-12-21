@@ -98,6 +98,12 @@ pub struct TestArgs {
   /// Only run tests whose name contains this pattern
   #[arg(long)]
   pub filter: Option<String>,
+  /// Rewrite inline snapshots and file snapshots to the actual values
+  #[arg(long)]
+  pub update: bool,
+  /// Run property tests with more generated cases (fuzz)
+  #[arg(long)]
+  pub fuzz: bool,
 }
 
 #[allow(
@@ -105,7 +111,14 @@ pub struct TestArgs {
   reason = "clap dispatch consumes the parsed args"
 )]
 pub fn test_command(args: TestArgs) -> ExitCode {
-  run_test_command(&args.path, args.filter.as_deref())
+  run_test_command(
+    &args.path,
+    args.filter.as_deref(),
+    crate::test_cmd::TestOptions {
+      update: args.update,
+      fuzz: args.fuzz,
+    },
+  )
 }
 
 /// Verify contracts (SMT, contracts-as-tests, Lean export).
