@@ -324,6 +324,218 @@ fn async_callback_forwarded_through_a_traced_closure_parameter_is_rejected() {
 }
 
 #[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one spelling per repro form, kept together for the audit trail"
+)]
+fn wrapped_and_identity_forwarded_callbacks_keep_their_effects_at_the_escape_site() {
+  let later = "fn later() -> Int with Async = 1\n";
+  let void_dts = "export declare const api: { register: (f: () => void) => void };\n\
+      export declare const el: { onclick: () => void };\n";
+  let promise_dts = "export declare const api: { register: (f: () => Promise<void>) => void };\n\
+      export declare const el: { onclick: () => Promise<void> };\n";
+  // Wrapped forward through both `if` arms.
+  let main = format!(
+    "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+     let f = (cb, c) => api.register(if c {{ cb }} else {{ cb }})\n\
+     f(() => later().await, true)\n\
+     }}\n"
+  );
+  assert_async_rejected(&check_with_lib_dts(void_dts, &main));
+  // Wrapped forward through `match` arms.
+  let main = format!(
+    "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+     let f = (cb, c) => api.register(match c {{\n\
+       true => cb\n\
+       false => cb\n\
+     }})\n\
+     f(() => later().await, true)\n\
+     }}\n"
+  );
+  assert_async_rejected(&check_with_lib_dts(void_dts, &main));
+  // Wrapped forward through a block tail with a `let` transfer.
+  let main = format!(
+    "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+     let f = (cb) => {{\n\
+       let g = cb\n\
+       api.register(g)\n\
+     }}\n\
+     f(() => later().await)\n\
+     }}\n"
+  );
+  assert_async_rejected(&check_with_lib_dts(void_dts, &main));
+  // Identity call as the forwarded argument.
+  let main = format!(
+    "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+     let f = (cb) => api.register(cb)\n\
+     let id = (x) => x\n\
+     f(id(() => later().await))\n\
+     }}\n"
+  );
+  assert_async_rejected(&check_with_lib_dts(void_dts, &main));
+  // Identity call directly at the escape site.
+  let main = format!(
+    "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+     let id = (x) => x\n\
+     api.register(id(() => later().await))\n\
+     }}\n"
+  );
+  assert_async_rejected(&check_with_lib_dts(void_dts, &main));
+  // Pipe through an identity closure at the escape site.
+  let main = format!(
+    "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+     let id = (x) => x\n\
+     (() => later().await) |> id |> api.register\n\
+     }}\n"
+  );
+  assert_async_rejected(&check_with_lib_dts(void_dts, &main));
+  // `ctl` twin through an identity call at the escape site.
+  let main = "effect Abort { ctl abort(reason: String) -> Never }\n\
+       import { api } from './lib.d.ts'\n\
+       export fn go() -> () with Js + Abort {\n\
+         let id = (x) => x\n\
+         api.register(id(() => Abort::abort('x')))\n\
+       }\n";
+  let diagnostics = check_with_lib_dts(void_dts, main);
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/effect-mismatch") && d.contains("ctl effect Abort")),
+    "{diagnostics:?}"
+  );
+  // Clean controls: `Promise`-accepting members through the wrapped
+  // and identity spellings.
+  for main in [
+    format!(
+      "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+       let f = (cb, c) => api.register(if c {{ cb }} else {{ cb }})\n\
+       f(() => later().await, true)\n\
+       }}\n"
+    ),
+    format!(
+      "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+       let f = (cb) => api.register(cb)\n\
+       let id = (x) => x\n\
+       f(id(() => later().await))\n\
+       }}\n"
+    ),
+  ] {
+    let diagnostics = check_with_lib_dts(promise_dts, &main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
+  // Clean controls: pure callbacks selected by `if` and forwarded
+  // through an identity call stay clean on a void member.
+  for main in [
+    "import { api } from './lib.d.ts'\n\
+     export fn go() -> () with Js {\n\
+       let f = (cb, c) => api.register(if c { cb } else { cb })\n\
+       f(() => {\n\
+         let _ = 1\n\
+       }, true)\n\
+     }\n",
+    "import { api } from './lib.d.ts'\n\
+     export fn go() -> () with Js {\n\
+       let f = (cb) => api.register(cb)\n\
+       let id = (x) => x\n\
+       f(id(() => {\n\
+         let _ = 1\n\
+       }))\n\
+     }\n",
+  ] {
+    let diagnostics = check_with_lib_dts(void_dts, main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
+}
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one spelling per repro form, kept together for the audit trail"
+)]
+fn factory_captured_callbacks_keep_their_effects_at_the_escape_site() {
+  let later = "fn later() -> Int with Async = 1\n";
+  let void_dts = "export declare const api: { register: (f: () => void) => void };\n\
+      export declare const el: { onclick: () => void };\n";
+  let promise_dts = "export declare const api: { register: (f: () => Promise<void>) => void };\n\
+      export declare const el: { onclick: () => Promise<void> };\n";
+  // Callback captured through a returned closure.
+  let main = format!(
+    "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+     let make = (cb) => () => api.register(cb)\n\
+     let g = make(() => later().await)\n\
+     g()\n\
+     }}\n"
+  );
+  assert_async_rejected(&check_with_lib_dts(void_dts, &main));
+  // Callback returned by a block-local closure inside the traced body.
+  let main = format!(
+    "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+     let f = (cb) => {{\n\
+       let g = () => cb\n\
+       api.register(g())\n\
+     }}\n\
+     f(() => later().await)\n\
+     }}\n"
+  );
+  assert_async_rejected(&check_with_lib_dts(void_dts, &main));
+  // Composition through nested factories of depth two.
+  let main = format!(
+    "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+     let make = (cb) => () => () => api.register(cb)\n\
+     let h = make(() => later().await)\n\
+     let g = h()\n\
+     g()\n\
+     }}\n"
+  );
+  assert_async_rejected(&check_with_lib_dts(void_dts, &main));
+  // Clean controls: `Promise`-accepting member through the factory
+  // spellings, and pure callbacks through them on a void member.
+  for main in [
+    format!(
+      "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+       let make = (cb) => () => api.register(cb)\n\
+       let g = make(() => later().await)\n\
+       g()\n\
+       }}\n"
+    ),
+    format!(
+      "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+       let make = (cb) => () => () => api.register(cb)\n\
+       let h = make(() => later().await)\n\
+       let g = h()\n\
+       g()\n\
+       }}\n"
+    ),
+  ] {
+    let diagnostics = check_with_lib_dts(promise_dts, &main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
+  for main in [
+    "import { api } from './lib.d.ts'\n\
+     export fn go() -> () with Js {\n\
+       let make = (cb) => () => api.register(cb)\n\
+       let g = make(() => {\n\
+         let _ = 1\n\
+       })\n\
+       g()\n\
+     }\n",
+    "import { api } from './lib.d.ts'\n\
+     export fn go() -> () with Js {\n\
+       let f = (cb) => {\n\
+         let g = () => cb\n\
+         api.register(g())\n\
+       }\n\
+       f(() => {\n\
+         let _ = 1\n\
+       })\n\
+     }\n",
+  ] {
+    let diagnostics = check_with_lib_dts(void_dts, main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
+}
+
+#[test]
 fn async_escape_via_bare_exports_types_and_deep_chains_is_rejected() {
   let void_dts = "export declare const api: {\n\
     register: (f: () => void) => void,\n\

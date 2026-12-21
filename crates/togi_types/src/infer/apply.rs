@@ -1949,6 +1949,30 @@ impl Checker<'_> {
     promise_ok: Option<bool>,
   ) {
     self.check_function_escapes_to_js_depth(arg, arg_ty, promise_ok, 0);
+    // A wrapped/identity-forwarded argument (`id(cb)`, a pipe
+    // through an identity closure, an `if` selecting `cb`) keeps
+    // an undecided inference variable as its recorded type: the
+    // closure value's effects never unified into it. Re-read the
+    // argument under the structural type substitution (see
+    // `substituted_type_of`) and check that type too, dropping
+    // duplicates of what the recorded type already reported.
+    let Some(traced_ty) =
+      self.substituted_type_of(arg, 0, &BTreeSet::new(), &BTreeMap::new(), &BTreeMap::new())
+    else {
+      return;
+    };
+    if traced_ty == *arg_ty {
+      return;
+    }
+    let before = self.issues.len();
+    self.check_function_escapes_to_js_depth(arg, &traced_ty, promise_ok, 0);
+    let mut index = self.issues.len();
+    while index > before {
+      index -= 1;
+      if self.issues[.. before].contains(&self.issues[index]) {
+        self.issues.remove(index);
+      }
+    }
   }
 
   fn check_function_escapes_to_js_depth(
