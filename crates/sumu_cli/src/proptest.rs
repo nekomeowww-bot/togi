@@ -39,16 +39,22 @@ struct PropValue {
 /// to the single `undefined` unsupported value.
 const MAX_PROP_DEPTH: usize = 8;
 
-fn prop_arg_type(
-  trees: &[togi_hir::ModuleItemTree],
-  tree_index: usize,
-  ty: &togi_hir::Type,
-) -> PropArgType {
-  prop_arg_type_inner(trees, tree_index, ty, &[], 0)
+/// The package context type resolution needs: the database, the
+/// package (for module lookup) and the parallel tree/file lists of
+/// the tested package. `trees[i]` is the item tree of `file_ids[i]`.
+struct PropCtx<'a> {
+  db: &'a togi_db::Database,
+  package: togi_db::Package,
+  trees: &'a [togi_hir::ModuleItemTree],
+  file_ids: &'a [togi_db::SourceFile],
+}
+
+fn prop_arg_type(ctx: &PropCtx<'_>, tree_index: usize, ty: &togi_hir::Type) -> PropArgType {
+  prop_arg_type_inner(ctx, tree_index, ty, &[], 0)
 }
 
 fn prop_arg_type_inner(
-  trees: &[togi_hir::ModuleItemTree],
+  ctx: &PropCtx<'_>,
   tree_index: usize,
   ty: &togi_hir::Type,
   subst: &[(String, PropArgType)],
@@ -57,80 +63,92 @@ fn prop_arg_type_inner(
   let togi_hir::Type::Reference { names, args } = ty else {
     return PropArgType::Unsupported;
   };
-  if names.len() != 1 {
+  let tree = &ctx.trees[tree_index];
+  // Built-in shapes are single-segment names only; a dotted name
+  // (`a.Config`) goes straight to origin resolution below.
+  if let [name] = names.as_slice() {
+    match name.as_str() {
+      "Int" => return PropArgType::Int,
+      "Number" => return PropArgType::Number,
+      "Bool" => return PropArgType::Bool,
+      "String" => return PropArgType::String,
+      "Option" if args.len() == 1 => {
+        return PropArgType::Option(Box::new(prop_arg_type_inner(
+          ctx,
+          tree_index,
+          tree.ty(args[0]),
+          subst,
+          depth,
+        )));
+      },
+      "Array" if args.len() == 1 => {
+        return PropArgType::Array(Box::new(prop_arg_type_inner(
+          ctx,
+          tree_index,
+          tree.ty(args[0]),
+          subst,
+          depth,
+        )));
+      },
+      _ => {
+        if args.is_empty()
+          && let Some((_, substituted)) = subst.iter().find(|(param, _)| param == name)
+        {
+          return substituted.clone();
+        }
+      },
+    }
+  }
+  if depth >= MAX_PROP_DEPTH {
     return PropArgType::Unsupported;
   }
-  let name = &names[0];
-  let tree = &trees[tree_index];
-  match name.as_str() {
-    "Int" => PropArgType::Int,
-    "Number" => PropArgType::Number,
-    "Bool" => PropArgType::Bool,
-    "String" => PropArgType::String,
-    "Option" if args.len() == 1 => PropArgType::Option(Box::new(prop_arg_type_inner(
-      trees,
-      tree_index,
-      tree.ty(args[0]),
-      subst,
-      depth,
-    ))),
-    "Array" if args.len() == 1 => PropArgType::Array(Box::new(prop_arg_type_inner(
-      trees,
-      tree_index,
-      tree.ty(args[0]),
-      subst,
-      depth,
-    ))),
-    _ => {
-      if args.is_empty()
-        && let Some((_, substituted)) = subst.iter().find(|(param, _)| param == name)
-      {
-        return substituted.clone();
-      }
-      if depth >= MAX_PROP_DEPTH {
-        return PropArgType::Unsupported;
-      }
-      // A struct deriving `Arbitrary` (ADR-0009) in any module of the
-      // tested package generates field-wise values; generic arguments
-      // substitute for the declaration's type parameters.
-      for (index, candidate) in trees.iter().enumerate() {
-        let Some(item) = candidate.items.iter().find_map(|item| match item {
-          togi_hir::Item::Struct(item) if item.name == *name && item.derives.arbitrary =>
-            Some(item),
-          _ => None,
-        }) else {
-          continue;
-        };
-        let mut inner_subst: Vec<(String, PropArgType)> = Vec::new();
-        for (param, arg) in item.generic_params.iter().zip(args.iter()) {
-          inner_subst.push((
-            param.clone(),
-            prop_arg_type_inner(trees, tree_index, tree.ty(*arg), subst, depth + 1),
-          ));
-        }
-        let mut fields = Vec::with_capacity(item.fields.len());
-        for field in &item.fields {
-          if field.name.is_none() && item.fields.len() != 1 {
-            return PropArgType::Unsupported;
-          }
-          fields.push((
-            field.name.clone(),
-            prop_arg_type_inner(
-              trees,
-              index,
-              candidate.ty(field.ty),
-              &inner_subst,
-              depth + 1,
-            ),
-          ));
-        }
-        return PropArgType::Struct {
-          name: name.clone(),
-          fields,
-        };
-      }
-      PropArgType::Unsupported
-    },
+  // A struct deriving `Arbitrary` (ADR-0009) generates field-wise
+  // values; generic arguments substitute for the declaration's type
+  // parameters. The struct is found by resolving the name path in
+  // the referring module to its declaration origin (local, imported
+  // or namespace-qualified), never by scanning the package for the
+  // first same-named struct: two modules may each declare a
+  // `Config`, and only the origin's fields are the right shape.
+  let Some(origin) = togi_types::signatures::resolve_type_path(
+    ctx.db,
+    ctx.package,
+    tree,
+    ctx.file_ids[tree_index],
+    names,
+  )
+  .filter(|origin| origin.kind == togi_types::DeclKind::Struct) else {
+    return PropArgType::Unsupported;
+  };
+  let Some(index) = ctx.file_ids.iter().position(|file| *file == origin.file) else {
+    return PropArgType::Unsupported;
+  };
+  let candidate = &ctx.trees[index];
+  let Some(item) = candidate.items.iter().find_map(|item| match item {
+    togi_hir::Item::Struct(item) if item.id == origin.item && item.derives.arbitrary => Some(item),
+    _ => None,
+  }) else {
+    return PropArgType::Unsupported;
+  };
+  let mut inner_subst: Vec<(String, PropArgType)> = Vec::new();
+  for (param, arg) in item.generic_params.iter().zip(args.iter()) {
+    inner_subst.push((
+      param.clone(),
+      prop_arg_type_inner(ctx, tree_index, tree.ty(*arg), subst, depth + 1),
+    ));
+  }
+  let mut fields = Vec::with_capacity(item.fields.len());
+  for field in &item.fields {
+    if field.name.is_none() && item.fields.len() != 1 {
+      return PropArgType::Unsupported;
+    }
+    fields.push((
+      field.name.clone(),
+      prop_arg_type_inner(ctx, index, candidate.ty(field.ty), &inner_subst, depth + 1),
+    ));
+  }
+  PropArgType::Struct {
+    name: item.name.clone(),
+    fields,
   }
 }
 
@@ -323,6 +341,7 @@ pub struct PropTestMeta {
 
 pub fn collect_property_tests(
   db: &togi_db::Database,
+  package: togi_db::Package,
   file_ids: &[togi_db::SourceFile],
   filter: Option<&str>,
 ) -> Vec<PropTestMeta> {
@@ -330,6 +349,12 @@ pub fn collect_property_tests(
     .iter()
     .map(|file_id| togi_hir::module_item_tree(db, *file_id))
     .collect();
+  let ctx = PropCtx {
+    db,
+    package,
+    trees: &trees,
+    file_ids,
+  };
   let mut metas = Vec::new();
   for (tree_index, tree) in trees.iter().enumerate() {
     for item in &tree.items {
@@ -347,7 +372,7 @@ pub fn collect_property_tests(
         .iter()
         .map(|param| {
           param.ty.map_or(PropArgType::Unsupported, |id| {
-            prop_arg_type(&trees, tree_index, tree.ty(id))
+            prop_arg_type(&ctx, tree_index, tree.ty(id))
           })
         })
         .collect();
@@ -450,6 +475,12 @@ pub fn collect_contract_tests(
     .iter()
     .map(|file_id| togi_hir::module_item_tree(db, *file_id))
     .collect();
+  let ctx = PropCtx {
+    db,
+    package,
+    trees: &trees,
+    file_ids,
+  };
   let mut metas = Vec::new();
   for (tree_index, tree) in trees.iter().enumerate() {
     for item in &tree.items {
@@ -479,7 +510,7 @@ pub fn collect_contract_tests(
         .iter()
         .map(|param| {
           param.ty.map_or(PropArgType::Unsupported, |id| {
-            prop_arg_type(&trees, tree_index, tree.ty(id))
+            prop_arg_type(&ctx, tree_index, tree.ty(id))
           })
         })
         .collect();

@@ -500,6 +500,56 @@ fn test_derive_arbitrary_property_passing() {
 }
 
 #[test]
+fn test_contract_same_named_arbitrary_structs_in_different_modules() {
+  if !has_node() {
+    eprintln!("skipping same-named Arbitrary contract test: no node on PATH");
+    return;
+  }
+  let dir = root("arbitrary-same-name");
+  write(
+    &dir,
+    "a.tg",
+    "#[derive(Arbitrary)]\nexport struct Config { x: Int }\n\n\
+     #[requires(c.x >= 0)]\n#[ensures(result >= 0)]\nexport fn getX(c: Config) -> Int = c.x\n",
+  );
+  write(
+    &dir,
+    "b.tg",
+    "#[derive(Arbitrary)]\nexport struct Config { y: Int }\n\n\
+     #[requires(c.y >= 0)]\n#[ensures(result >= 0)]\nexport fn getY(c: Config) -> Int = c.y\n",
+  );
+  write(
+    &dir,
+    "main.tg",
+    "import * as a from './a.tg'\nimport * as b from './b.tg'\n\n\
+     #[requires(c.x >= 0)]\n#[ensures(result >= 0)]\nexport fn viaA(c: a.Config) -> Int = c.x\n\n\
+     #[requires(c.y >= 0)]\n#[ensures(result >= 0)]\nexport fn viaB(c: b.Config) -> Int = c.y\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "each module's Config shape must generate for its own functions, got:\n{stdout}\n{stderr}"
+  );
+  for name in [
+    "contract_getX",
+    "contract_getY",
+    "contract_viaA",
+    "contract_viaB",
+  ] {
+    assert!(
+      stdout.contains(&format!("ok {name} (")) && !stdout.contains(&format!("ok {name} (0 cases)")),
+      "{name} must run generated cases with its defining module's shape:\n{stdout}"
+    );
+  }
+  assert!(
+    !stdout.contains("0 cases ran") && !stdout.contains("unsupported parameter type"),
+    "no generated case may be skipped or unsupported:\n{stdout}"
+  );
+  assert!(stdout.contains("4 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
 fn test_contract_derived_ensures_failure() {
   if !has_node() {
     eprintln!("skipping contract-derived execution test: no node on PATH");

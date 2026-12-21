@@ -119,7 +119,7 @@ fn render_runner(
     );
   }
   let filter_js = filter.map_or_else(|| "null".to_owned(), json_string);
-  let prop_js = render_prop_tests(&collect_property_tests(db, file_ids, filter));
+  let prop_js = render_prop_tests(&collect_property_tests(db, package, file_ids, filter));
   let contract_js = render_contract_tests(&collect_contract_tests(db, package, file_ids, filter));
   let runner = format!(
     "{prop_js}{contract_js}const filter = {filter_js};\n\
