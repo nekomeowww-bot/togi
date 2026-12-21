@@ -746,6 +746,96 @@ fn test_snapshot_update_rewrites_first_duplicate_when_it_fails() {
 }
 
 #[test]
+fn test_snapshot_update_helper_inline_failure_never_steals_passing_inline() {
+  if !has_node() {
+    eprintln!("skipping helper-inline-steal snapshot test: no node on PATH");
+    return;
+  }
+  // Regression: the only collected candidate for the helper's
+  // failure (expected 'same', actual 'new') is t's own passing
+  // inline snapshot. A lone same-test inline candidate must still
+  // be probed: rewriting it to 'new' makes it fail at the probe
+  // value, so nothing is rewritten and the failure stands.
+  let dir = root("snap-helper-inline-steal");
+  let src = dir.join("m.tg");
+  let original = "fn h() { inspect('new', 'same') }\n\n\
+       #[test]\nfn t() {\n  inspect('same', 'same')\n  h()\n}\n";
+  write(&dir, "m.tg", original);
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 1,
+    "--update must exit 1: the helper failure has no recorded site, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("FAIL t:") && !stdout.contains("(snapshot updated)"),
+    "the helper failure must be reported, not rewritten:\n{stdout}"
+  );
+  assert_eq!(
+    fs::read_to_string(&src).unwrap(),
+    original,
+    "the passing inline literal must be untouched"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 1,
+    "rerun must still fail on the helper, got:\n{stdout}\n{stderr}"
+  );
+}
+
+#[test]
+fn test_snapshot_update_never_rewrites_unexecuted_earlier_helper_file_site() {
+  if !has_node() {
+    eprintln!("skipping unexecuted-helper-file snapshot test: no node on PATH");
+    return;
+  }
+  // Regression: the helper's `file:` site precedes t's inline
+  // snapshot in source order, and both expect 'same'. t fails on
+  // the inline assertion before `h()` ever runs, so probing the
+  // helper site reproduces the original failure untouched: the
+  // probe must fail (not pass empty-handed), leaving a.snap and
+  // the inline literal unchanged.
+  let dir = root("snap-unexecuted-helper-file");
+  let src = dir.join("m.tg");
+  let snap = dir.join("a.snap");
+  let original = "fn h() { inspect('whatever', file: 'a.snap') }\n\n\
+       #[test]\nfn t() {\n  inspect('new', 'same')\n  h()\n}\n";
+  write(&dir, "m.tg", original);
+  write(&dir, "a.snap", "same\n");
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 1,
+    "--update must exit 1: the inline failure is not the helper site's, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("FAIL t:") && !stdout.contains("(snapshot updated)"),
+    "the inline failure must stand:\n{stdout}"
+  );
+  assert_eq!(
+    fs::read_to_string(&snap).unwrap(),
+    "same\n",
+    "the unexecuted helper's snapshot file must be unchanged"
+  );
+  assert_eq!(
+    fs::read_to_string(&src).unwrap(),
+    original,
+    "the inline literal must be unchanged"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 1,
+    "rerun must still fail on the inline assertion, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("inspect failed: expected same, got new"),
+    "rerun must still report the inline failure:\n{stdout}"
+  );
+}
+
+#[test]
 fn test_snapshot_file_in_helper_is_compared_and_updated() {
   if !has_node() {
     eprintln!("skipping helper file snapshot test: no node on PATH");

@@ -1273,25 +1273,31 @@ fn write_inline_edits(
 }
 
 /// A disambiguation probe: re-run with one site's expected
-/// rewritten to a probe value (site index, probe value) and
-/// report the outcome. See `run_snapshot_probe`.
-type SnapshotProbe<'a> = &'a dyn Fn(usize, &str) -> ProbeResult;
+/// rewritten to a probe value and report the outcome. The probe
+/// takes the site index, the probe value (the original failure's
+/// actual), and the original payload's name and expected, so the
+/// verdict can reject a probe run in which the original failure
+/// still reproduces. See `run_snapshot_probe`.
+type SnapshotProbe<'a> = &'a dyn Fn(usize, &str, &str, &str) -> ProbeResult;
 
 /// The outcome of one disambiguation probe run (see
 /// `run_snapshot_probe`): whether the probed site failed against
-/// the probe value, the probe run completed without any site
-/// failing against the probe value, or no verdict could be
+/// the probe value (or the original failure still reproduced),
+/// the probe run completed clean of both, or no verdict could be
 /// reached.
 enum ProbeResult {
-  /// No payload in the probe run failed against the probe value
-  /// and the runner completed: the probed site produced the
-  /// original failure's actual (rewriting it to that actual made
-  /// it pass, whatever else happened in the run).
+  /// No payload in the probe run failed against the probe value,
+  /// the original failure did not reproduce, and the runner
+  /// completed: the probed site produced the original failure's
+  /// actual (rewriting it to that actual made it pass, whatever
+  /// else happened in the run).
   Passed,
   /// Some payload in the probe run failed expecting the probe
-  /// value: a site executed against the probe value and its
-  /// actual differs from it, so the probed site is not the site
-  /// that produced the original failure.
+  /// value (the probed site executed against the probe value and
+  /// its actual differs from it), or the original failure still
+  /// reproduced (the probed site was never executed, or is not
+  /// the failing site): the probed site is not the site that
+  /// produced the original failure.
   FailedAtProbe,
   /// The probe could not run or could not be classified; no site
   /// may be rewritten on its basis.
@@ -1323,6 +1329,13 @@ fn parse_snapshot_payloads(stdout: &str) -> Vec<(usize, SnapshotActualPayload)> 
 /// made the failing site pass. The verdict keys on payloads
 /// only, never on outcome lines: another test's failure (its
 /// payload carries its own expected string) must not sway it.
+///
+/// A completed run is not by itself enough: when the probed site
+/// sits behind the original failure (a helper call after the
+/// failing assertion, say), the probe never executes, no payload
+/// expects the probe value, yet the original failure reproduces
+/// untouched. That reproduction (a payload with the original
+/// payload's name and expected) also fails the probe.
 #[allow(
   clippy::too_many_arguments,
   reason = "a probe run needs the same inputs as a normal run plus the probed site"
@@ -1335,6 +1348,8 @@ fn run_snapshot_probe(
   options: TestOptions,
   site_index: usize,
   probe_expected: &str,
+  original_name: &str,
+  original_expected: &str,
   doctests: &[Doctest],
 ) -> ProbeResult {
   if quote_togi_string(probe_expected).is_none() {
@@ -1406,11 +1421,15 @@ fn run_snapshot_probe(
   // Payloads only: a site rewritten to the probe value that now
   // fails reports `expected == probe_expected`; the probed
   // failing site instead passes (its payload disappears), and
-  // other tests' payloads carry their own expected strings.
-  if parse_snapshot_payloads(&stdout)
-    .iter()
-    .any(|(_, payload)| payload.expected == probe_expected)
-  {
+  // other tests' payloads carry their own expected strings. A
+  // payload still reporting the original failure (`name` and
+  // `expected` unchanged) proves the probed site never ran or
+  // is not the failing site, even when no payload expects the
+  // probe value.
+  if parse_snapshot_payloads(&stdout).iter().any(|(_, payload)| {
+    payload.expected == probe_expected
+      || (payload.name == original_name && payload.expected == original_expected)
+  }) {
     return ProbeResult::FailedAtProbe;
   }
   // No failure at the probe value: the probed site is the
@@ -1474,15 +1493,16 @@ fn apply_snapshot_updates(
     // by content, since the payload name is the calling test, not
     // the helper function), inline sites only within their test.
     //
-    // A lone candidate is accepted without probing only when it
-    // is an inline site in the failing test itself. Every other
-    // acceptance — any `file:` candidate, and any candidate from
-    // a different test or helper — must be probed (in source
-    // order: a passing candidate fails its probe, the failing
-    // one passes it): content alone can be coincidence, e.g. an
+    // Every candidate is probed (in source order: a passing
+    // candidate fails its probe, the failing one passes it),
+    // including a lone inline site in the failing test itself:
+    // content alone can be coincidence there too, e.g. an
     // uncollected helper inline failure whose expected happens
-    // to equal a passing snapshot's contents, and such a lone
-    // `file:` candidate must never steal the payload.
+    // to equal a passing snapshot's contents in the same test,
+    // and such a lone candidate must never steal the payload.
+    // Unprobed acceptance is only the fallback for when no probe
+    // is available at all, and then only a lone inline site in
+    // the failing test itself.
     let candidates: Vec<usize> = sites
       .iter()
       .enumerate()
@@ -1498,25 +1518,33 @@ fn apply_snapshot_updates(
         matches!(site.kind, SnapshotKind::Inline { .. }) && site.test_name == payload.name
       })
     };
-    let site_index = match candidates.as_slice() {
-      [only] if same_test_inline(*only) => Some(*only),
-      [] => None,
-      _ => {
-        let mut found = None;
-        for candidate in &candidates {
-          match probe.map_or(ProbeResult::Inconclusive, |probe| {
-            probe(*candidate, &payload.actual)
-          }) {
-            ProbeResult::FailedAtProbe => {},
-            ProbeResult::Passed => {
-              found = Some(*candidate);
-              break;
-            },
-            ProbeResult::Inconclusive => break,
-          }
+    let site_index = if candidates.is_empty() {
+      None
+    } else if let Some(probe) = probe {
+      let mut found = None;
+      for candidate in &candidates {
+        match probe(
+          *candidate,
+          &payload.actual,
+          &payload.name,
+          &payload.expected,
+        ) {
+          ProbeResult::FailedAtProbe => {},
+          ProbeResult::Passed => {
+            found = Some(*candidate);
+            break;
+          },
+          ProbeResult::Inconclusive => break,
         }
-        found
-      },
+      }
+      found
+    } else {
+      // No probe available: accept unprobed only a lone inline
+      // site in the failing test itself.
+      match candidates.as_slice() {
+        [only] if same_test_inline(*only) => Some(*only),
+        _ => None,
+      }
     };
     if let Some(site_index) = site_index {
       used.push(site_index);
@@ -1695,18 +1723,21 @@ fn run_tests(
     if !stderr.is_empty() {
       let _ = std::io::stderr().lock().write_all(stderr.as_bytes());
     }
-    let probe = |site_index: usize, probe_expected: &str| {
-      run_snapshot_probe(
-        files,
-        &sites,
-        origin_dir,
-        filter,
-        options,
-        site_index,
-        probe_expected,
-        &doctests,
-      )
-    };
+    let probe =
+      |site_index: usize, probe_expected: &str, original_name: &str, original_expected: &str| {
+        run_snapshot_probe(
+          files,
+          &sites,
+          origin_dir,
+          filter,
+          options,
+          site_index,
+          probe_expected,
+          original_name,
+          original_expected,
+          &doctests,
+        )
+      };
     let (out, updated, write_failed) =
       apply_snapshot_updates(&stdout, &sites, files, origin_dir, Some(&probe));
     let _ = std::io::stdout().lock().write_all(out.as_bytes());
