@@ -52,7 +52,14 @@ fn check_package_dir(dir: &Path, types: bool, json: bool) -> ExitCode {
     &mut sink,
   );
   if !any {
-    any = report_no_std_diagnostics(&loaded.db, &loaded.files, &loaded.file_ids, dir, &mut sink);
+    any = report_no_std_diagnostics(
+      &loaded.db,
+      loaded.package,
+      &loaded.files,
+      &loaded.file_ids,
+      dir,
+      &mut sink,
+    );
   }
   if !any {
     any = report_extern_diagnostics(
@@ -98,7 +105,14 @@ fn check_single_file(file: &Path, types: bool, json: bool) -> ExitCode {
     &mut sink,
   );
   if !any {
-    any = report_no_std_diagnostics(&loaded.db, &loaded.files, &loaded.file_ids, file, &mut sink);
+    any = report_no_std_diagnostics(
+      &loaded.db,
+      loaded.package,
+      &loaded.files,
+      &loaded.file_ids,
+      file,
+      &mut sink,
+    );
   }
   if !any {
     any = report_extern_diagnostics(

@@ -231,14 +231,303 @@ fn is_std_specifier(source: &str) -> bool {
   source == "@togi-lang/std" || source.starts_with("@togi-lang/std/")
 }
 
-/// Report `togi/no-std` for std imports under `togi.noStd`.
+/// The compiler-declared `std` prelude effects (ADR-0016/0030) and
+/// their operations, mirroring `STD_EFFECTS` in `togi_hir`
+/// resolution; genuine uses target the pseudo-module `core`.
+const STD_EFFECTS: &[(&str, &[&str])] = &[
+  ("Clock", &["now"]),
+  ("Console", &["error", "log", "warn"]),
+  ("Net", &["fetch"]),
+  ("Random", &["randomInt"]),
+  ("Task", &["all", "allMap", "race", "sleep", "spawn"]),
+];
+
+/// Whether `(effect, operation)` is a genuine `std` operation.
+fn is_std_operation(effect: &str, operation: &str) -> bool {
+  STD_EFFECTS
+    .iter()
+    .any(|(name, ops)| *name == effect && ops.contains(&operation))
+}
+
+/// The range of `name` searched for in `text` at or after `cursor`
+/// (bounded by `container`'s end); advances `cursor` past the hit.
+fn find_name_range(
+  text: &str,
+  container: togi_syntax::TextRange,
+  name: &str,
+  cursor: &mut usize,
+) -> Option<togi_syntax::TextRange> {
+  let end = usize::try_from(u32::from(container.end())).unwrap_or(usize::MAX);
+  let start = (*cursor).min(end).min(text.len());
+  let at = text.get(start .. end.min(text.len()))?.find(name)? + start;
+  *cursor = at + name.len();
+  Some(togi_syntax::TextRange::new(
+    u32::try_from(at).unwrap_or(u32::MAX).into(),
+    u32::try_from(at + name.len()).unwrap_or(u32::MAX).into(),
+  ))
+}
+
+/// Emits one `togi/no-std` diagnostic for a std effect use.
+fn emit_no_std_effect(
+  sink: &mut DiagSink,
+  rel: &str,
+  text: &str,
+  range: togi_syntax::TextRange,
+  effect: &str,
+  operation: Option<&str>,
+) {
+  let feature = operation.map_or_else(
+    || format!("`{effect}` is a std effect"),
+    |operation| format!("`{effect}` is a std effect (operation `{operation}`)"),
+  );
+  sink.emit(
+    rel,
+    text,
+    &togi_db::Diagnostic::new(
+      NO_STD_CODE,
+      format!(
+        "{feature}, but this package sets `togi.noStd: true` \
+         in package.json, so std features are not available under noStd"
+      ),
+      range,
+    )
+    .with_hint(format!(
+      "remove the `{effect}` std effect use, or remove `togi.noStd` from package.json \
+       to use std features"
+    )),
+  );
+}
+
+/// Reports genuine `std` effect uses in one file under `noStd`:
+/// effect-row terms and resolved `core` operations. Returns true
+/// when any diagnostic was emitted.
+#[allow(
+  clippy::too_many_lines,
+  reason = "one scan per effect-use shape (item rows, fn types, closures, resolved ops)"
+)]
+fn report_no_std_effects_in_file(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  disk: &DiskFile,
+  file: togi_db::SourceFile,
+  tree: &togi_hir::ModuleItemTree,
+  map: &togi_hir::ModuleItemTreeSourceMap,
+  sink: &mut DiagSink,
+) -> bool {
+  let mut any = false;
+  // Names a user declaration or togi-module import brings in
+  // under a `std` effect's name: those shadow the prelude effect.
+  let mut shadowed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+  for item in &tree.items {
+    match item {
+      togi_hir::Item::Effect(item) => {
+        shadowed.insert(item.name.clone());
+      },
+      togi_hir::Item::EffectAlias(item) => {
+        shadowed.insert(item.name.clone());
+      },
+      togi_hir::Item::Import(item)
+        if item
+          .source
+          .as_deref()
+          .is_some_and(togi_hir::is_togi_specifier) =>
+        for binding in &item.bindings {
+          if binding.kind != togi_hir::ImportBindingKind::Namespace {
+            shadowed.insert(binding.local.clone());
+          }
+        },
+      _ => {},
+    }
+  }
+  let is_genuine_std = |name: &str| {
+    STD_EFFECTS.iter().any(|(std_name, _)| *std_name == name) && !shadowed.contains(name)
+  };
+  let mut emitted: std::collections::BTreeSet<(u32, u32, String)> =
+    std::collections::BTreeSet::new();
+  let mut row_flagged: std::collections::BTreeSet<(usize, String)> =
+    std::collections::BTreeSet::new();
+  // Effect rows carried by items (`fn … with …`, `effect A = …`).
+  for (index, item) in tree.items.iter().enumerate() {
+    let (terms, item_map) = match item {
+      togi_hir::Item::Function(item) => (item.effects.as_deref(), map.item(item.id)),
+      togi_hir::Item::EffectAlias(item) => (Some(item.effects.as_slice()), map.item(item.id)),
+      _ => (None, map.item(item.id())),
+    };
+    let Some(terms) = terms else { continue };
+    let container = item_map.effects.unwrap_or(item_map.range);
+    let mut cursor = usize::try_from(u32::from(container.start())).unwrap_or(usize::MAX);
+    for term in terms {
+      let name = term.name.trim();
+      if !is_genuine_std(name) {
+        continue;
+      }
+      let Some(range) = find_name_range(&disk.text, container, name, &mut cursor) else {
+        continue;
+      };
+      let key = (
+        u32::from(range.start()),
+        u32::from(range.end()),
+        name.to_owned(),
+      );
+      if !emitted.insert(key) {
+        continue;
+      }
+      emit_no_std_effect(sink, &disk.rel, &disk.text, range, name, None);
+      row_flagged.insert((index, name.to_owned()));
+      any = true;
+    }
+  }
+  // Effect rows of `fn` types in signatures (`fn(A) -> B with …`).
+  for (index, ty) in tree.types.iter().enumerate() {
+    let togi_hir::Type::Function { effects, .. } = ty else {
+      continue;
+    };
+    let Some(container) = map.type_ranges.get(index).copied() else {
+      continue;
+    };
+    let mut cursor = usize::try_from(u32::from(container.start())).unwrap_or(usize::MAX);
+    for term in effects {
+      let name = term.name.trim();
+      if !is_genuine_std(name) {
+        continue;
+      }
+      let Some(range) = find_name_range(&disk.text, container, name, &mut cursor) else {
+        continue;
+      };
+      let key = (
+        u32::from(range.start()),
+        u32::from(range.end()),
+        name.to_owned(),
+      );
+      if !emitted.insert(key) {
+        continue;
+      }
+      emit_no_std_effect(sink, &disk.rel, &disk.text, range, name, None);
+      any = true;
+    }
+  }
+  // Closure rows and function-type rows in bodies, plus resolved
+  // genuine `std` operations (their target module is `core`;
+  // a shadowed user effect resolves to its own module instead).
+  for (index, item) in tree.items.iter().enumerate() {
+    if !matches!(
+      item,
+      togi_hir::Item::Function(_) | togi_hir::Item::TopLevel(_) | togi_hir::Item::ExportDefault(_)
+    ) {
+      continue;
+    }
+    let body_with = togi_hir::function_body_with_source_map(db, file, item.id());
+    let body = &body_with.body;
+    let body_map = &body_with.source_map;
+    for (expr_index, expr) in body.exprs.iter().enumerate() {
+      let togi_hir::Expr::Closure {
+        effects: Some(terms),
+        ..
+      } = expr
+      else {
+        continue;
+      };
+      let expr_id = togi_hir::ExprId(u32::try_from(expr_index).unwrap_or(u32::MAX));
+      let container = body_map.expr_range(expr_id);
+      let mut cursor = usize::try_from(u32::from(container.start())).unwrap_or(usize::MAX);
+      for term in terms {
+        let name = term.name.trim();
+        if !is_genuine_std(name) {
+          continue;
+        }
+        let Some(range) = find_name_range(&disk.text, container, name, &mut cursor) else {
+          continue;
+        };
+        let key = (
+          u32::from(range.start()),
+          u32::from(range.end()),
+          name.to_owned(),
+        );
+        if !emitted.insert(key) {
+          continue;
+        }
+        emit_no_std_effect(sink, &disk.rel, &disk.text, range, name, None);
+        row_flagged.insert((index, name.to_owned()));
+        any = true;
+      }
+    }
+    for (type_index, ty) in body.types.iter().enumerate() {
+      let togi_hir::Type::Function { effects, .. } = ty else {
+        continue;
+      };
+      let Some(container) = body_map.type_ranges.get(type_index).copied() else {
+        continue;
+      };
+      let mut cursor = usize::try_from(u32::from(container.start())).unwrap_or(usize::MAX);
+      for term in effects {
+        let name = term.name.trim();
+        if !is_genuine_std(name) {
+          continue;
+        }
+        let Some(range) = find_name_range(&disk.text, container, name, &mut cursor) else {
+          continue;
+        };
+        let key = (
+          u32::from(range.start()),
+          u32::from(range.end()),
+          name.to_owned(),
+        );
+        if !emitted.insert(key) {
+          continue;
+        }
+        emit_no_std_effect(sink, &disk.rel, &disk.text, range, name, None);
+        any = true;
+      }
+    }
+    let resolved = togi_hir::resolve_body(db, package, file, item.id());
+    for (expr_id, resolved_expr) in &resolved.exprs {
+      let togi_hir::ResolvedExpr::Operation(target) = resolved_expr else {
+        continue;
+      };
+      if target.module != "core"
+        || !is_std_operation(&target.effect, &target.operation)
+        || row_flagged.contains(&(index, target.effect.clone()))
+      {
+        continue;
+      }
+      let range = body_map.expr_range(*expr_id);
+      let key = (
+        u32::from(range.start()),
+        u32::from(range.end()),
+        target.effect.clone(),
+      );
+      if !emitted.insert(key) {
+        continue;
+      }
+      emit_no_std_effect(
+        sink,
+        &disk.rel,
+        &disk.text,
+        range,
+        &target.effect,
+        Some(&target.operation),
+      );
+      any = true;
+    }
+  }
+  any
+}
+
+/// Report `togi/no-std` for std imports and genuine `std` effect
+/// uses under `togi.noStd`.
 ///
 /// When the package at `root` sets `"togi": { "noStd": true }`
 /// (ADR-0014), every import or re-export of the std runtime
-/// package is a compile error naming the feature. Returns true
-/// when any diagnostic was emitted.
+/// package, every effect-row term naming a `std` prelude effect
+/// (`Clock`/`Console`/`Net`/`Random`/`Task`), and every use of
+/// their operations is a compile error naming the feature. A
+/// user-declared or imported effect of the same name shadows the
+/// `std` one (mirroring name resolution) and is not gated; only
+/// genuine `std`/`core` effects are. Returns true when any
+/// diagnostic was emitted.
 pub fn report_no_std_diagnostics(
   db: &togi_db::Database,
+  package: togi_db::Package,
   files: &[DiskFile],
   file_ids: &[togi_db::SourceFile],
   root: &Path,
@@ -249,7 +538,10 @@ pub fn report_no_std_diagnostics(
   }
   let mut any = false;
   for (disk, file) in files.iter().zip(file_ids) {
-    let tree = togi_hir::module_item_tree(db, *file);
+    let with = togi_hir::module_item_tree_with_source_map(db, *file);
+    let tree = &with.tree;
+    let map = &with.source_map;
+    any |= report_no_std_effects_in_file(db, package, disk, *file, tree, map, sink);
     let mut cursor = 0_usize;
     for item in &tree.items {
       let Some(source) = crate::workspace::item_specifier(item) else {
@@ -301,6 +593,6 @@ pub fn report_build_gate(
 ) -> bool {
   report_diagnostics(db, package, files, file_ids, sink)
     || report_effect_diagnostics(db, package, files, file_ids, sink)
-    || report_no_std_diagnostics(db, files, file_ids, root, sink)
+    || report_no_std_diagnostics(db, package, files, file_ids, root, sink)
     || report_extern_diagnostics(db, package, files, file_ids, root, sink)
 }

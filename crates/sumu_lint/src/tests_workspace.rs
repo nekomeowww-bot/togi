@@ -103,6 +103,42 @@ fn dead_code_reachable_import_is_clean() {
 }
 
 #[test]
+fn dead_code_test_files_are_roots() {
+  // ADR-0031: tests are roots alongside `exports`/`bin`. A helper
+  // used only by a `test/` file (and that file's own export) is
+  // clean, as is an export in a file containing a `#[test]` item;
+  // a genuinely unreachable export still warns.
+  let results = lint_package(
+    "testroots",
+    Some("{\"name\":\"pkg\",\"exports\":{\".\":\"./src/index.tg\"}}"),
+    &[
+      ("src/index.tg", "export fn used() -> Int = 1\n"),
+      ("src/helper.tg", "export fn helper() -> Int = 2\n"),
+      (
+        "test/helper_test.tg",
+        "import { helper } from '../src/helper.tg'\n\
+         export fn helperTest() -> Int = helper()\n\
+         #[test]\nfn itWorks() -> Int = helperTest()\n",
+      ),
+      (
+        "src/unit.tg",
+        "export fn unit() -> Int = 3\n#[test]\nfn checksUnit() -> Int = unit()\n",
+      ),
+      ("src/dead.tg", "export fn unreachable() -> Int = 4\n"),
+    ],
+  );
+  for clean in ["test/helper_test.tg", "src/helper.tg", "src/unit.tg"] {
+    assert_eq!(
+      with_code(&results, clean, DEAD_CODE_CODE),
+      Vec::<&super::LintDiagnostic>::new(),
+      "{clean} must be clean: {results:?}"
+    );
+  }
+  let dead = with_code(&results, "src/dead.tg", DEAD_CODE_CODE);
+  assert_eq!(dead.len(), 1, "{results:?}");
+}
+
+#[test]
 fn dead_code_silent_without_readable_roots() {
   // No package.json at the root: no roots, no verdict.
   let results = lint_package("noroots", None, &[

@@ -7,15 +7,18 @@
 //! being re-derived per file like the syntax-local rules.
 //!
 //! Dead code: package roots are the entry modules named by
-//! `package.json` `exports` and `bin`. Reachability follows
+//! `package.json` `exports` and `bin`, plus tests (ADR-0031:
+//! "`exports`, `bin` and tests as roots"): every file under a
+//! package `test/` directory and every file containing a `#[test]`
+//! item. Reachability follows
 //! intra-package imports and re-exports (`import … from`,
 //! side-effect imports, `export { … } from`, `export * … from`).
 //! Every export of a module unreachable from the roots is reported
 //! at its declaration; exports of root modules are the package's
-//! public surface and stay clean. The rule stays silent when the
-//! roots cannot be read from disk, when no root resolves inside
-//! the linted package, or when a relative togi edge points outside
-//! the linted files — a partial graph cannot prove unreachability.
+//! public surface and stay clean. The rule stays silent when no
+//! root (entry or test) resolves inside the linted package, or
+//! when a relative togi edge points outside the linted files — a
+//! partial graph cannot prove unreachability.
 //!
 //! Barrel: a plain `export * from '…'` re-export whose target is
 //! also imported directly (with bindings) by another module is
@@ -46,7 +49,7 @@ use togi_syntax::{
   TogiTypeAliasDeclaration,
 };
 
-use super::helpers::name_info;
+use super::helpers::{is_test_fn, name_info};
 use crate::{
   BARREL_REEXPORT_CODE,
   DEAD_CODE_CODE,
@@ -78,22 +81,21 @@ struct FileScan {
   barrels: Vec<(String, String, TextRange)>,
   /// Exported names with their declaration ranges.
   exports: Vec<(String, TextRange)>,
+  /// Whether the file contains a `#[test]` item (a root, ADR-0031).
+  has_test_item: bool,
 }
 
 /// Computes the per-file workspace diagnostics for `package`:
 /// dead-code findings on unreachable modules' exports and barrel
-/// findings on bypassed `export *` re-exports. Empty when the
-/// package roots are unreadable, unresolvable, or the package
-/// graph is incomplete (see the module docs).
+/// findings on bypassed `export *` re-exports. Empty when no
+/// root (entry or test) resolves, or the package graph is
+/// incomplete (see the module docs).
 #[must_use]
 pub fn workspace_diagnostics(
   db: &togi_db::Database,
   package: togi_db::Package,
 ) -> BTreeMap<String, Vec<LintDiagnostic>> {
   let mut out: BTreeMap<String, Vec<LintDiagnostic>> = BTreeMap::new();
-  let Some(roots) = package_roots(db, package) else {
-    return out;
-  };
   let files: BTreeMap<String, togi_db::SourceFile> = package
     .files(db)
     .iter()
@@ -105,6 +107,19 @@ pub fn workspace_diagnostics(
     scans.insert(path.clone(), scan_file(path, &root, &files));
   }
   if scans.values().any(|scan| scan.has_unresolved_edge) {
+    return out;
+  }
+  // Roots (ADR-0031): the `exports`/`bin` entry modules, plus
+  // tests — files under a package `test/` directory and files
+  // containing a `#[test]` item. Silent only when neither kind
+  // of root resolves inside the package.
+  let mut roots = package_roots(db, package).unwrap_or_default();
+  for (path, scan) in &scans {
+    if (scan.has_test_item || is_test_dir_path(path)) && !roots.contains(path) {
+      roots.push(path.clone());
+    }
+  }
+  if roots.is_empty() {
     return out;
   }
   // Reachable modules: breadth-first from the roots over edges.
@@ -139,7 +154,9 @@ pub fn workspace_diagnostics(
             format!("exported `{name}` is unreachable from the package entry points (dead code)"),
             *range,
           )
-          .with_hint("reach it from an `exports`/`bin` entry module, or remove the export"),
+          .with_hint(
+            "reach it from an `exports`/`bin` entry module or a test, or remove the export",
+          ),
         );
       }
     }
@@ -267,6 +284,7 @@ fn scan_file(
     has_unresolved_edge: false,
     barrels: Vec::new(),
     exports: Vec::new(),
+    has_test_item: false,
   };
   for node in root.descendants() {
     match node.kind() {
@@ -340,10 +358,29 @@ fn scan_file(
           },
         }
       },
-      _ => scan_declared_export(node, &mut scan),
+      _ => {
+        if node.kind() == TogiSyntaxKind::TOGI_FN_DECLARATION
+          && TogiFnDeclaration::cast(node.clone()).is_some_and(|decl| is_test_fn(&decl))
+        {
+          scan.has_test_item = true;
+        }
+        scan_declared_export(node, &mut scan);
+      },
     }
   }
   scan
+}
+
+/// Whether the package-relative `path` lives under a `test/`
+/// directory (ADR-0032's integration-test location).
+fn is_test_dir_path(path: &str) -> bool {
+  let mut segments = path.split('/').peekable();
+  while let Some(segment) = segments.next() {
+    if segments.peek().is_some() && segment == "test" {
+      return true;
+    }
+  }
+  false
 }
 
 /// Records the export of one declaration node whose kind carries an

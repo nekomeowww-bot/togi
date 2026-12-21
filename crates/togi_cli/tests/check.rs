@@ -58,6 +58,61 @@ fn check_clean_file_passes() {
 }
 
 #[test]
+fn check_no_std_rejects_std_effects_and_imports() {
+  let dir = root("nostd-effects");
+  write(
+    &dir,
+    "app/package.json",
+    "{\"name\":\"app\",\"togi\":{\"noStd\":true}}\n",
+  );
+  // Idiomatic std-effect use (no `@togi-lang/std` import) is gated.
+  write(
+    &dir,
+    "app/src/main.tg",
+    "export fn roll() -> Int with Random = randomInt(0, 100)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["app"]);
+  assert_eq!(status, 1, "noStd + Random must fail: {stderr}");
+  assert!(
+    stderr.contains("togi/no-std") && stderr.contains("`Random`"),
+    "stderr must name Random under togi/no-std: {stderr}"
+  );
+
+  // The specifier gate still fires.
+  write(
+    &dir,
+    "app/src/main.tg",
+    "import { something } from '@togi-lang/std'\n\nexport fn one() -> Int = 1\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["app"]);
+  assert_eq!(status, 1, "noStd + std import must fail: {stderr}");
+  assert!(
+    stderr.contains("togi/no-std") && stderr.contains("@togi-lang/std"),
+    "stderr must name the std import: {stderr}"
+  );
+
+  // A user effect named `Random` shadows the std one: not gated.
+  write(
+    &dir,
+    "app/src/main.tg",
+    "effect Random { fn randomInt(low: Int, high: Int) -> Int }\n\
+     export fn roll() -> Int with Random = randomInt(0, 100)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["app"]);
+  assert_eq!(status, 0, "shadowed Random must pass: {stderr}");
+
+  // The std-mode twin (no `noStd`) checks cleanly.
+  write(&dir, "app/package.json", "{\"name\":\"app\"}\n");
+  write(
+    &dir,
+    "app/src/main.tg",
+    "export fn roll() -> Int with Random = randomInt(0, 100)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["app"]);
+  assert_eq!(status, 0, "without noStd, Random must pass: {stderr}");
+}
+
+#[test]
 fn check_reports_type_mismatch() {
   let dir = root("mismatch");
   write(

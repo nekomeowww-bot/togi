@@ -775,6 +775,18 @@ Shadow TypeScript checking found a type error at a JavaScript boundary (the TS c
 
 Example message: TS2345: Argument of type …
 
+<a id="togi-no-std"></a>
+
+### `togi/no-std`
+
+A std feature is used in a package that sets `togi.noStd: true` in
+`package.json` (ADR-0014): an `@togi-lang/std` import or re-export, a
+`std` prelude effect (`Clock`, `Console`, `Net`, `Random`, `Task`) in
+an effect row, or one of their operations. A user effect of the same
+name shadows the `std` one and is not gated.
+
+Example message: `Random` is a std effect, but this package sets `togi.noStd: true` in package.json, so std features are not available under noStd
+
 ## Lint
 
 <a id="sumu-naming"></a>
