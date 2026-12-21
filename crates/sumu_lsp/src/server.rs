@@ -45,6 +45,19 @@ pub struct Server {
   pub docs: BTreeMap<String, Document>,
   pub package: Package,
   pub shutdown: bool,
+  /// Session cache of `.d.ts` `JSDoc` lookups for imported JS names,
+  /// keyed by (importing directory, specifier, exported name):
+  /// building a tsrs program per hover stalls the single-threaded
+  /// server, so a lookup (a `None` included) is reused while its
+  /// stamped files are unchanged — see `JsdocLookup::is_fresh` in
+  /// `togi_dts`. Interior mutability because hover takes `&self`.
+  pub jsdoc_cache: std::cell::RefCell<
+    BTreeMap<(std::path::PathBuf, String, String), togi_dts::shadow::JsdocLookup>,
+  >,
+  /// Test seam: how many uncached `JSDoc` lookups (tsrs program
+  /// builds) this session has performed.
+  #[cfg(test)]
+  pub(crate) jsdoc_builds: std::cell::Cell<usize>,
 }
 
 /// Runs the LSP server loop over `reader`/`writer` until an `exit`
@@ -87,6 +100,9 @@ impl Server {
       docs: BTreeMap::new(),
       package,
       shutdown: false,
+      jsdoc_cache: std::cell::RefCell::new(BTreeMap::new()),
+      #[cfg(test)]
+      jsdoc_builds: std::cell::Cell::new(0),
     }
   }
 

@@ -35,7 +35,7 @@ mod project;
 mod tsconfig;
 
 use host::OverlayFs;
-pub use jsdoc::export_jsdoc;
+pub use jsdoc::{JsdocLookup, export_jsdoc, export_jsdoc_lookup};
 use project::{collect_probes, join_virtual, normalized_root, project_type, shadow_diagnostic};
 use tsconfig::{TsconfigOptions, load_tsconfig};
 

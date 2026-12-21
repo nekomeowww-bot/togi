@@ -1114,6 +1114,50 @@ fn test_contract_derived_effectful_fns_are_excluded() {
   assert!(stdout.contains("0 passed, 0 failed"), "{stdout}");
 }
 
+#[test]
+fn test_prose_after_bare_example_tag_is_not_a_doctest() {
+  if !has_node() {
+    eprintln!("skipping prose-after-example test: no node on PATH");
+    return;
+  }
+  // Regression: prose lines after a bare `@example` were captured
+  // as a doctest body, so the generated test failed to compile and
+  // broke the whole run. The inline and fenced forms on sibling
+  // items must still run as doctests.
+  let dir = root("doctest-prose");
+  write(
+    &dir,
+    "main.tg",
+    "/**\n * Adds two numbers.\n * @example\n * Here is how you call it:\n * just add the numbers together\n */\n\
+     export fn add(a: Int, b: Int) -> Int = a + b\n\n\
+     /** @example inspect(mul(2, 3), '6') */\n\
+     export fn mul(a: Int, b: Int) -> Int = a * b\n\n\
+     /**\n * Doubles.\n * @example\n * ```\n * inspect(double(21), '42')\n * ```\n */\n\
+     export fn double(x: Int) -> Int = x * 2\n\n\
+     #[test]\nfn adds() {\n  inspect(add(1, 2), '3')\n}\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "prose after a bare @example must not break the run, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok adds"), "{stdout}");
+  assert!(
+    stdout.contains("ok sumu_doctest_mul_0"),
+    "the inline @example must still run as a doctest:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("ok sumu_doctest_double_0"),
+    "the fenced @example must still run as a doctest:\n{stdout}"
+  );
+  assert!(
+    !stdout.contains("sumu_doctest_add"),
+    "no doctest may be generated from the prose:\n{stdout}"
+  );
+  assert!(stdout.contains("3 passed, 0 failed"), "{stdout}");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead
 /// of failing on a checkout without it).

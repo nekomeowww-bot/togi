@@ -10,31 +10,91 @@
 //! range sliced from the declaration file's text as parsed by tsrs
 //! — never a search over file text.
 
-use std::path::Path;
+use std::{
+  path::{Path, PathBuf},
+  time::SystemTime,
+};
 
 use tsrs_ast::{Node, SymbolFlags};
-use tsrs_compiler::Context;
+use tsrs_compiler::{Context, Program};
 use tsrs_core::P;
+use tsrs_vfs::bundled;
 
 use super::{build_shadow_program, project::normalized_root};
 
-/// The raw `/** ... */` comment text for one export, if any.
+/// One export's `JSDoc` lookup result plus the on-disk stamps that
+/// validate it for reuse.
 ///
-/// `export_name` is as exported by the module `specifier`
-/// resolves to from `from_dir` (the directory of the importing
-/// source file); `None` when the export does not resolve or its
-/// declaration carries no `JSDoc` comment.
-///
-/// `export_name` is the exported name (the name before any `as`
-/// alias at the import site); `default` is accepted. Specifiers
-/// that are not TypeScript-resolvable from `from_dir` (a togi
-/// module, an uninstalled package) simply yield `None`.
-#[must_use]
-pub fn export_jsdoc(from_dir: &Path, specifier: &str, export_name: &str) -> Option<String> {
-  if !(export_name == "default" || is_ident(export_name)) {
-    return None;
+/// Building the tsrs program behind a lookup is the expensive part
+/// (tens of milliseconds on a large `.d.ts`), so a session-long
+/// caller (the LSP hover path) caches the whole lookup — a `None`
+/// result included — and reuses it while [`JsdocLookup::is_fresh`]
+/// holds. Invalidation rule: fresh means every stamped file still
+/// has the same length and modification time it had when the
+/// program was built. The stamps cover every real source file the
+/// program loaded (the resolved `.d.ts` and anything it re-exports
+/// from), excluding the virtual shadow file and the bundled
+/// libraries, plus the `tsconfig.json` candidate chain (a candidate
+/// recorded absent must stay absent). A lookup that resolved
+/// nothing stamps nothing and is never fresh, so an uninstalled
+/// package is retried instead of caching its `None` forever.
+#[derive(Clone, Debug)]
+pub struct JsdocLookup {
+  /// The raw `/** ... */` comment text for the export, if any.
+  pub text: Option<String>,
+  stamps: Vec<FileStamp>,
+}
+
+impl JsdocLookup {
+  const fn unresolved() -> Self {
+    Self {
+      text: None,
+      stamps: Vec::new(),
+    }
   }
-  let quoted = serde_json::to_string(specifier).ok()?;
+
+  /// Whether the stamped files are unchanged since this lookup
+  /// was built (see the type-level invalidation rule).
+  #[must_use]
+  pub fn is_fresh(&self) -> bool {
+    !self.stamps.is_empty()
+      && self
+        .stamps
+        .iter()
+        .all(|stamp| FileStamp::new(stamp.path.clone()) == *stamp)
+  }
+}
+
+/// One stamped file: its length and modification time when the
+/// lookup was built (`None`/`None` when it did not exist).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+  path: PathBuf,
+  len: Option<u64>,
+  modified: Option<SystemTime>,
+}
+
+impl FileStamp {
+  fn new(path: PathBuf) -> Self {
+    let metadata = std::fs::metadata(&path).ok();
+    Self {
+      len: metadata.as_ref().map(std::fs::Metadata::len),
+      modified: metadata.and_then(|metadata| metadata.modified().ok()),
+      path,
+    }
+  }
+}
+
+/// The `JSDoc` lookup for one export, stamped for session caching
+/// (see [`JsdocLookup`]). Same resolution as [`export_jsdoc`].
+#[must_use]
+pub fn export_jsdoc_lookup(from_dir: &Path, specifier: &str, export_name: &str) -> JsdocLookup {
+  if !(export_name == "default" || is_ident(export_name)) {
+    return JsdocLookup::unresolved();
+  }
+  let Some(quoted) = serde_json::to_string(specifier).ok() else {
+    return JsdocLookup::unresolved();
+  };
   let target = if export_name == "default" {
     "__togi_jsdoc_target".to_owned()
   } else {
@@ -52,47 +112,107 @@ pub fn export_jsdoc(from_dir: &Path, specifier: &str, export_name: &str) -> Opti
   let root = normalized_root(from_dir);
   let shadow_path = super::project::join_virtual(&root, "__togi_jsdoc_shadow__.ts");
   let ctx = Context::default();
-  let (program, file) = build_shadow_program(&ctx, &root, &shadow_path, &source, &[]).ok()?;
+  let Ok((program, file)) = build_shadow_program(&ctx, &root, &shadow_path, &source, &[]) else {
+    return JsdocLookup::unresolved();
+  };
+  let stamps = file_stamps(program, &root, &shadow_path);
   program.bind_source_files();
 
-  let mut probe_use: Option<P<Node>> = None;
-  find_probe_use(file.as_node(), &mut probe_use);
-  let probe_use = probe_use?;
+  let text = (|| {
+    let mut probe_use: Option<P<Node>> = None;
+    find_probe_use(file.as_node(), &mut probe_use);
+    let probe_use = probe_use?;
 
-  let mut checker = program.get_type_checker(&ctx);
-  let mut symbol = checker.get_symbol_at_location_exported(probe_use)?;
-  // Chase alias/re-export declarations (import specifier, export
-  // specifier) to the declaration that owns the comment, bounded
-  // so a cycle cannot spin.
-  for _ in 0 .. 8 {
-    for &declaration in symbol.declarations() {
-      if let Some(text) = jsdoc_text_of(declaration) {
-        return Some(text);
+    let mut checker = program.get_type_checker(&ctx);
+    let mut symbol = checker.get_symbol_at_location_exported(probe_use)?;
+    // Chase alias/re-export declarations (import specifier, export
+    // specifier) to the declaration that owns the comment, bounded
+    // so a cycle cannot spin.
+    for _ in 0 .. 8 {
+      for &declaration in symbol.declarations() {
+        if let Some(text) = jsdoc_text_of(declaration) {
+          return Some(text);
+        }
       }
-    }
-    let mut next = None;
-    for &declaration in symbol.declarations() {
-      let Some(name) = declaration.name() else {
-        continue;
-      };
-      let Some(found) = checker.get_symbol_at_location_exported(name) else {
-        continue;
-      };
-      // `get_aliased_symbol` panics on a non-alias symbol, so only
-      // ask it to resolve actual aliases.
-      let aliased = if found.flags().intersects(SymbolFlags::Alias) {
-        checker.get_aliased_symbol(found)
-      } else {
-        found
-      };
-      if aliased != symbol {
-        next = Some(aliased);
-        break;
+      let mut next = None;
+      for &declaration in symbol.declarations() {
+        let Some(name) = declaration.name() else {
+          continue;
+        };
+        let Some(found) = checker.get_symbol_at_location_exported(name) else {
+          continue;
+        };
+        // `get_aliased_symbol` panics on a non-alias symbol, so only
+        // ask it to resolve actual aliases.
+        let aliased = if found.flags().intersects(SymbolFlags::Alias) {
+          checker.get_aliased_symbol(found)
+        } else {
+          found
+        };
+        if aliased != symbol {
+          next = Some(aliased);
+          break;
+        }
       }
+      symbol = next?;
     }
-    symbol = next?;
+    None
+  })();
+  JsdocLookup { text, stamps }
+}
+
+/// The raw `/** ... */` comment text for one export, if any.
+///
+/// `export_name` is as exported by the module `specifier`
+/// resolves to from `from_dir` (the directory of the importing
+/// source file); `None` when the export does not resolve or its
+/// declaration carries no `JSDoc` comment.
+///
+/// `export_name` is the exported name (the name before any `as`
+/// alias at the import site); `default` is accepted. Specifiers
+/// that are not TypeScript-resolvable from `from_dir` (a togi
+/// module, an uninstalled package) simply yield `None`.
+#[must_use]
+pub fn export_jsdoc(from_dir: &Path, specifier: &str, export_name: &str) -> Option<String> {
+  export_jsdoc_lookup(from_dir, specifier, export_name).text
+}
+
+/// Stamps for every real source file in `program` (excluding the
+/// virtual shadow file and the bundled libraries, which are not
+/// on disk to change), plus the `tsconfig.json` candidate chain
+/// from `root` upward (stopping at the found config or a
+/// `node_modules` boundary, as `find_tsconfig` does), so a config
+/// appearing, disappearing or changing also invalidates.
+fn file_stamps(program: &Program, root: &str, shadow_path: &str) -> Vec<FileStamp> {
+  let libs = bundled::lib_path();
+  let mut stamps: Vec<FileStamp> = Vec::new();
+  let stamp = |path: &Path, stamps: &mut Vec<FileStamp>| {
+    if !stamps.iter().any(|existing| existing.path == path) {
+      stamps.push(FileStamp::new(path.to_path_buf()));
+    }
+  };
+  for source_file in program.source_files() {
+    // `file_name` is the path as the program's host sees it
+    // (forward slashes); `SourceFile::path` is tsrs's own type.
+    let text = source_file.get().file_name().replace('\\', "/");
+    if text == shadow_path || text.starts_with(&libs) {
+      continue;
+    }
+    stamp(Path::new(&text), &mut stamps);
   }
-  None
+  let root_path = Path::new(root);
+  for dir in root_path.ancestors() {
+    if dir.file_name().is_some_and(|name| name == "node_modules") {
+      break;
+    }
+    let candidate = dir.join("tsconfig.json");
+    let found = candidate.is_file();
+    stamp(&candidate, &mut stamps);
+    if found {
+      break;
+    }
+  }
+  stamps
 }
 
 /// Whether `name` is a plain (ASCII) identifier usable as a TS

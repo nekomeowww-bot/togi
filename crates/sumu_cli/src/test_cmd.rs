@@ -614,8 +614,11 @@ fn collect_fence(lines: &[String], index: &mut usize) -> Vec<String> {
 }
 
 /// Every `@example` body in one doc comment's lines: fenced blocks
-/// (the documented form), code trailing the tag on its own line, and
-/// unfenced code on the lines following the tag up to the next tag.
+/// (the documented form), and code trailing the tag on its own
+/// line. Lines following a bare `@example` tag are prose, never
+/// code, unless they open a fenced block — capturing prose as a
+/// doctest would make the generated test fail to compile and break
+/// the whole `sumu test` run under it.
 fn example_bodies(lines: &[String]) -> Vec<String> {
   let mut bodies = Vec::new();
   let mut index = 0;
@@ -649,17 +652,10 @@ fn example_bodies(lines: &[String]) -> Vec<String> {
         if !body.is_empty() {
           bodies.push(body);
         }
-      } else {
-        let mut body_lines = Vec::new();
-        while index < lines.len() && !lines[index].trim_start().starts_with('@') {
-          body_lines.push(lines[index].clone());
-          index += 1;
-        }
-        let body = example_body(&body_lines);
-        if !body.is_empty() {
-          bodies.push(body);
-        }
       }
+      // A bare tag with no fence following is prose-only: the
+      // following lines stay unscanned-as-code (the outer loop
+      // still finds a later `@example` among them).
     }
   }
   bodies
@@ -1558,15 +1554,28 @@ mod tests {
   }
 
   #[test]
-  fn example_bodies_read_fenced_inline_and_unfenced_forms() {
+  fn example_bodies_read_fenced_and_inline_forms_only() {
     let fenced = lines("@example\n```\ninspect(add(1, 2), '4')\n```");
     assert_eq!(example_bodies(&fenced), ["inspect(add(1, 2), '4')"]);
     let fenced_lang = lines("@example\n```togi\nlet x = 1\ninspect(x, '1')\n```\n@param a");
     assert_eq!(example_bodies(&fenced_lang), ["let x = 1\ninspect(x, '1')"]);
     let inline = lines("@example inspect(add(1, 2), '4')");
     assert_eq!(example_bodies(&inline), ["inspect(add(1, 2), '4')"]);
+    // Unfenced lines after a bare `@example` are prose, even when
+    // they look like code: capturing them would generate a doctest
+    // out of explanatory text.
     let unfenced = lines("@example\ninspect(add(1, 2), '4')\n@returns sum");
-    assert_eq!(example_bodies(&unfenced), ["inspect(add(1, 2), '4')"]);
+    assert_eq!(example_bodies(&unfenced), Vec::<String>::new());
+    let prose = lines("@example\nHere is how you call it:\ninspect(add(1, 2), '4')");
+    assert_eq!(example_bodies(&prose), Vec::<String>::new());
+    // A fence after blank lines still belongs to the tag.
+    let blank_then_fence = lines("@example\n\n```\ninspect(add(1, 2), '4')\n```");
+    assert_eq!(example_bodies(&blank_then_fence), [
+      "inspect(add(1, 2), '4')"
+    ]);
+    // Prose after a bare tag does not hide a later example.
+    let later = lines("@example\nSome prose.\n@example inspect(add(1, 2), '4')");
+    assert_eq!(example_bodies(&later), ["inspect(add(1, 2), '4')"]);
     assert_eq!(
       example_bodies(&lines("Adds two numbers.")),
       Vec::<String>::new()
@@ -1602,6 +1611,30 @@ mod tests {
     let filtered = collect_doctests(&db, &files, &[file_id], Some("mul"));
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].test_name, "sumu_doctest_mul_0");
+  }
+
+  #[test]
+  fn collect_doctests_ignores_prose_after_a_bare_example_tag() {
+    // Regression: prose following `@example` must not become a
+    // doctest (it would not compile and would fail every test run),
+    // while the inline and fenced forms on sibling items still do.
+    let text = "/**\n * Adds.\n * @example\n * Here is how you call it:\n * just add the numbers\n */\nexport fn add(a: Int, b: Int) -> Int = a + b\n\n/** @example inspect(mul(2, 3), '6') */\nexport fn mul(a: Int, b: Int) -> Int = a * b\n";
+    let db = togi_db::Database::default();
+    let file_id = togi_db::SourceFile::new(
+      &db,
+      "m.tg".to_owned(),
+      text.to_owned(),
+      togi_syntax::FileKind::Tg,
+    );
+    let files = vec![DiskFile {
+      rel: "m.tg".to_owned(),
+      text: text.to_owned(),
+      kind: togi_syntax::FileKind::Tg,
+    }];
+    let doctests = collect_doctests(&db, &files, &[file_id], None);
+    assert_eq!(doctests.len(), 1);
+    assert_eq!(doctests[0].test_name, "sumu_doctest_mul_0");
+    assert_eq!(doctests[0].body, "inspect(mul(2, 3), '6')");
   }
 
   #[test]

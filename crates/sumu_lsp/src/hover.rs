@@ -128,11 +128,44 @@ impl Server {
           )
         {
           let root = uri_parent_path(&doc.uri, &doc.path);
-          return togi_dts::shadow::export_jsdoc(&root, source, &binding.imported);
+          return self.cached_imported_jsdoc(&root, source, &binding.imported);
         }
       }
     }
     None
+  }
+
+  /// The `.d.ts` `JSDoc` for one imported name, through the session
+  /// cache: a fresh cached lookup (keyed by importing directory,
+  /// specifier and exported name, `None` results included) is
+  /// returned without rebuilding the tsrs program; a stale or
+  /// missing entry is rebuilt and re-stamped. Freshness is the
+  /// stamped files' length/mtime check in `JsdocLookup::is_fresh`.
+  pub fn cached_imported_jsdoc(
+    &self,
+    root: &std::path::Path,
+    specifier: &str,
+    export_name: &str,
+  ) -> Option<String> {
+    let key = (
+      root.to_path_buf(),
+      specifier.to_owned(),
+      export_name.to_owned(),
+    );
+    {
+      let cache = self.jsdoc_cache.borrow();
+      if let Some(hit) = cache.get(&key)
+        && hit.is_fresh()
+      {
+        return hit.text.clone();
+      }
+    }
+    #[cfg(test)]
+    self.jsdoc_builds.set(self.jsdoc_builds.get() + 1);
+    let lookup = togi_dts::shadow::export_jsdoc_lookup(root, specifier, export_name);
+    let text = lookup.text.clone();
+    self.jsdoc_cache.borrow_mut().insert(key, lookup);
+    text
   }
 
   pub fn definition_range(&self, doc: &Document, word: &str, offset: usize) -> Option<TextRange> {
@@ -380,5 +413,82 @@ impl Server {
       .collect::<Vec<_>>()
       .join(" + ");
     Some(format!("effect {} = {text}", alias_item.name))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use crate::server::Server;
+
+  #[test]
+  fn repeated_hover_on_an_import_reuses_the_cached_jsdoc_lookup() {
+    // Regression: every hover rebuilt a full tsrs program for the
+    // imported name's JSDoc. The second hover on the same import
+    // must come from the session cache (counted via the
+    // `jsdoc_builds` test seam, not wall-clock), `None` results
+    // cache too, and editing the `.d.ts` (length changes) must
+    // invalidate and rebuild.
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+      "sumu-lsp-jsdoc-cache-test-{}-{unique}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |rel: &str, text: &str| {
+      let path = root.join(rel);
+      std::fs::create_dir_all(path.parent().expect("parent")).expect("create dirs");
+      std::fs::write(path, text).expect("write fixture");
+    };
+    write(
+      "node_modules/libpkg/package.json",
+      "{\"name\":\"libpkg\",\"type\":\"module\",\"exports\":{\".\":{\"types\":\"./index.d.ts\",\"import\":\"./index.js\"}}}",
+    );
+    write(
+      "node_modules/libpkg/index.d.ts",
+      "/** Adds two numbers. */\nexport declare function add(a: number, b: number): number;\n\
+       export declare function undocumented(x: number): number;\n",
+    );
+    write(
+      "node_modules/libpkg/index.js",
+      "export function add(a, b) { return a + b }\n",
+    );
+    let source = "import { add, undocumented } from 'libpkg'\n\
+                  export fn f() -> Int with Js {\n  add(1, 2)\n}\n";
+    let uri = format!("file://{}/src/m.tg", root.display());
+
+    let mut server = Server::new();
+    server.open_document(uri, source.to_owned());
+    let doc = server.docs.values().next().expect("open document");
+
+    let first = server.imported_jsdoc(doc, "add").expect("JSDoc resolves");
+    assert!(first.contains("Adds two numbers"), "{first}");
+    assert_eq!(server.jsdoc_builds.get(), 1, "first hover builds once");
+    let second = server.imported_jsdoc(doc, "add").expect("JSDoc resolves");
+    assert_eq!(second, first);
+    assert_eq!(server.jsdoc_builds.get(), 1, "second hover hits the cache");
+
+    // A `None` (no JSDoc on the export) is a result and caches too.
+    assert_eq!(server.imported_jsdoc(doc, "undocumented"), None);
+    assert_eq!(server.jsdoc_builds.get(), 2);
+    assert_eq!(server.imported_jsdoc(doc, "undocumented"), None);
+    assert_eq!(
+      server.jsdoc_builds.get(),
+      2,
+      "the None must come from cache"
+    );
+
+    // Editing the declaration file changes its length stamp: the
+    // next hover rebuilds and sees the new comment.
+    let dts = root.join("node_modules/libpkg/index.d.ts");
+    let edited = std::fs::read_to_string(&dts)
+      .expect("fixture readable")
+      .replace("Adds two numbers.", "Adds two numbers, edited edition.");
+    std::fs::write(&dts, edited).expect("rewrite fixture");
+    let third = server.imported_jsdoc(doc, "add").expect("JSDoc resolves");
+    assert!(third.contains("edited edition"), "{third}");
+    assert_eq!(server.jsdoc_builds.get(), 3, "a changed .d.ts rebuilds");
+
+    let _ = std::fs::remove_dir_all(&root);
   }
 }
