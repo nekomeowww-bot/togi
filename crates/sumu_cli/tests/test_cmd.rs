@@ -250,6 +250,32 @@ fn test_std_net_refuses_by_default() {
 }
 
 #[test]
+fn test_std_net_refuses_under_alias_row() {
+  if !has_node() {
+    eprintln!("skipping std-effect test-runner test: no node on PATH");
+    return;
+  }
+  let dir = root("std-net-alias");
+  write(
+    &dir,
+    "net.tg",
+    "effect App = Net + Async + Js\n\n\
+     #[test]\n\
+     fn t() with App { inspect(fetch('data:text/plain,leak'), 'refused') }\n",
+  );
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("net.tg"));
+  assert_eq!(
+    status, 1,
+    "an alias-row Net test must fail closed, got:\n{stdout}\n{stderr}"
+  );
+  let combined = format!("{stdout}{stderr}");
+  assert!(
+    combined.contains("Net effect refused"),
+    "the failure must be the Net refusal, not a JavaScript-global fetch, got:\n{combined}"
+  );
+}
+
+#[test]
 fn test_std_task_allmap_preserves_order() {
   if !has_node() {
     eprintln!("skipping std-effect test-runner test: no node on PATH");

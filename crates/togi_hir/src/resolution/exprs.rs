@@ -10,15 +10,23 @@ use super::{
   ExprId,
   Fix,
   FixSafety,
+  ForIterable,
+  IfCondition,
+  MAX_DEPTH,
+  ModuleItemTree,
   NeverKind,
   ResolvedExpr,
   Resolver,
+  STD_EFFECTS,
   SourceFile,
   TextEdit,
   TextRange,
   UNKNOWN_VARIANT_CODE,
+  UNRESOLVED_NAME_CODE,
   did_you_mean,
+  effect_env,
   effect_origin_decl,
+  effects::EffectEntry,
   export_origin,
   exported_decl,
   find_derived_target,
@@ -27,9 +35,11 @@ use super::{
   index_of_expr,
   is_js_global,
   is_pascal_case,
+  module_item_tree,
   target_module,
   unknown_message,
 };
+use crate::{CallArg, EffectTermHir, HandlerClause, Item, JsxTag, Statement};
 
 impl Resolver<'_> {
   /// Reports a `PascalCase` pattern name that is no variant or constant in
@@ -183,24 +193,14 @@ impl Resolver<'_> {
     // `Event::Error` variant in scope is the global `Error`, and the
     // variant must be qualified (`Event::Error`). Patterns are unaffected
     // (they classify through `bind_pattern`/`path_pattern` below).
-    // `fetch` under a declared `Net` row is the `std` `Net` operation
+    // `fetch` under a declared `Net` row is the `Net` operation
     // (ADR-0016), not the JavaScript global: handled network access
     // is refused by default in tests and bound by the entry in
     // programs, while `fetch` in any other row stays the global
-    // (`Async + Js`) it has always been.
-    if name == "fetch"
-      && self
-        .body
-        .effects
-        .as_ref()
-        .is_some_and(|terms| terms.iter().any(|term| term.name == "Net"))
-      && let Some(entry) = self.effects.by_local_name("Net")
-    {
-      let entry = entry.clone();
-      self.record_expr(
-        id,
-        ResolvedExpr::Operation(entry.target("fetch", false, self.db)),
-      );
+    // (`Async + Js`) it has always been. The row is the resolved one
+    // (effect aliases expanded, a user `Net` shadowing `std` whole)
+    // of the innermost enclosing `fn`/closure that declares a row.
+    if name == "fetch" && self.classify_fetch(id) {
       return;
     }
     if is_js_global(name) {
@@ -421,6 +421,437 @@ impl Resolver<'_> {
         exported_decl(self.db, self.package, module, name, name)
     {
       self.record_expr(id, ResolvedExpr::Constructor(target));
+    }
+  }
+}
+
+/// State of the containment search for a `fetch` name: still
+/// searching, or found with the innermost declared row in force
+/// there (`None` when no enclosing closure/local `fn` declares one).
+enum RowSearch {
+  Searching,
+  Found(Option<Vec<EffectTermHir>>),
+}
+
+/// What a resolved effect row says about a bare `fetch`.
+enum NetFetch {
+  /// The row contains the `std` prelude `Net` (its `fetch` operation).
+  Std,
+  /// The row contains a user-declared `Net`, shadowing `std` whole.
+  User(EffectEntry),
+}
+
+impl Resolver<'_> {
+  /// Classifies a bare `fetch` against the resolved active row (see
+  /// `classify_name`), returning whether it classified one. A user
+  /// `Net` without a `fetch` operation is an error, never the
+  /// JavaScript global and never a silent binding to a nonexistent
+  /// operation.
+  fn classify_fetch(&mut self, id: ExprId) -> bool {
+    let Some(terms) = self.active_row_terms(id) else {
+      return false;
+    };
+    let Some(net) = self.net_in_row(&terms, self.file, self.tree, &mut BTreeSet::new()) else {
+      return false;
+    };
+    match net {
+      NetFetch::Std => {
+        let entry = EffectEntry {
+          local_name: "Net".to_owned(),
+          file: self.file,
+          item: STD_EFFECTS
+            .iter()
+            .position(|(name, _)| *name == "Net")
+            .map_or(u32::MAX, |index| u32::try_from(index).unwrap_or(u32::MAX)),
+          effect: "Net".to_owned(),
+          exported: true,
+          operations: vec![("fetch".to_owned(), false)],
+          prelude: true,
+        };
+        self.record_expr(
+          id,
+          ResolvedExpr::Operation(entry.target("fetch", false, self.db)),
+        );
+      },
+      NetFetch::User(entry) => {
+        if let Some((_, ctl)) = entry.operations.iter().find(|(op, _)| op == "fetch") {
+          let ctl = *ctl;
+          self.record_expr(
+            id,
+            ResolvedExpr::Operation(entry.target("fetch", ctl, self.db)),
+          );
+        } else {
+          let range = self.expr_range(id);
+          self.diagnostics.push(Diagnostic::new(
+            UNRESOLVED_NAME_CODE,
+            "effect `Net` has no operation `fetch`; `fetch` does not resolve to the \
+             JavaScript global or a `std` operation here"
+              .to_owned(),
+            range,
+          ));
+        }
+      },
+    }
+    true
+  }
+
+  /// The resolved `Net` a row `terms` (written in module `file` with
+  /// item tree `tree`) contains, expanding effect aliases in their
+  /// defining module's context: a user `Net` (effect or alias,
+  /// declared or imported) shadows the `std` one whole, matching the
+  /// type checker's row lowering.
+  fn net_in_row(
+    &self,
+    terms: &[EffectTermHir],
+    file: SourceFile,
+    tree: &ModuleItemTree,
+    seen: &mut BTreeSet<(String, String)>,
+  ) -> Option<NetFetch> {
+    for term in terms {
+      if let Some((origin_file, origin_tree, alias_name, alias_terms)) =
+        self.effect_alias(&term.name, file, tree)
+      {
+        let key = (origin_file.path(self.db).to_owned(), alias_name);
+        if seen.insert(key.clone()) {
+          let found = self.net_in_row(&alias_terms, origin_file, &origin_tree, seen);
+          seen.remove(&key);
+          if found.is_some() {
+            return found;
+          }
+        }
+        continue;
+      }
+      if term.name == "Net" {
+        let env = effect_env(self.db, self.package, tree, file);
+        return Some(match env.by_local_name("Net") {
+          Some(entry) if entry.prelude => NetFetch::Std,
+          Some(entry) => NetFetch::User(entry.clone()),
+          // Unreachable in practice (`std` is always added unless a
+          // user `Net` shadows it, handled above); treat as `std`.
+          None => NetFetch::Std,
+        });
+      }
+    }
+    None
+  }
+
+  /// The `(origin file, origin tree, declared name, terms)` of the
+  /// effect alias `name` denotes in module `file`, declared there or
+  /// imported (traced to its origin), if any.
+  fn effect_alias(
+    &self,
+    name: &str,
+    file: SourceFile,
+    tree: &ModuleItemTree,
+  ) -> Option<(SourceFile, ModuleItemTree, String, Vec<EffectTermHir>)> {
+    for item in &tree.items {
+      if let Item::EffectAlias(alias) = item
+        && alias.name == name
+      {
+        return Some((
+          file,
+          tree.clone(),
+          alias.name.clone(),
+          alias.effects.clone(),
+        ));
+      }
+    }
+    let from_path = file.path(self.db);
+    for item in &tree.items {
+      let Item::Import(import) = item else {
+        continue;
+      };
+      let Some(source) = import.source.as_deref() else {
+        continue;
+      };
+      let Some(binding) = import.bindings.iter().find(|b| b.local == name) else {
+        continue;
+      };
+      let Some(target) = target_module(self.db, self.package, from_path, source) else {
+        continue;
+      };
+      let (origin_file, origin_name) = export_origin(
+        self.db,
+        self.package,
+        target,
+        &binding.imported,
+        &mut BTreeSet::new(),
+      )?;
+      let origin_tree = module_item_tree(self.db, origin_file);
+      for origin_item in &origin_tree.items {
+        if let Item::EffectAlias(alias) = origin_item
+          && alias.name == origin_name
+        {
+          return Some((
+            origin_file,
+            origin_tree.clone(),
+            alias.name.clone(),
+            alias.effects.clone(),
+          ));
+        }
+      }
+      return None;
+    }
+    None
+  }
+
+  /// The effect row in force at `target`: the declared row of the
+  /// innermost enclosing closure/local `fn` that writes one, else the
+  /// owning body's declared row. Containment is structural over this
+  /// body's arena (contracts and refinements resolve in the owning
+  /// function's row).
+  fn active_row_terms(&self, target: ExprId) -> Option<Vec<EffectTermHir>> {
+    let mut stack: Vec<Option<Vec<EffectTermHir>>> = Vec::new();
+    let mut found = RowSearch::Searching;
+    for clause in &self.body.requires {
+      self.search_expr(clause.expr, target, &mut stack, 0, &mut found);
+    }
+    for clause in &self.body.ensures {
+      self.search_expr(clause.expr, target, &mut stack, 0, &mut found);
+    }
+    for guard in &self.body.refinements {
+      self.search_expr(guard.expr, target, &mut stack, 0, &mut found);
+    }
+    for invariant in &self.body.loop_invariants {
+      self.search_expr(invariant.expr, target, &mut stack, 0, &mut found);
+    }
+    for statement in &self.body.statements {
+      self.search_statement(statement, target, &mut stack, 0, &mut found);
+    }
+    if let Some(tail) = self.body.tail {
+      self.search_expr(tail, target, &mut stack, 0, &mut found);
+    }
+    match found {
+      RowSearch::Found(Some(terms)) => Some(terms),
+      RowSearch::Found(None) | RowSearch::Searching => self.body.effects.clone(),
+    }
+  }
+
+  fn found_row(stack: &[Option<Vec<EffectTermHir>>]) -> Option<Vec<EffectTermHir>> {
+    stack.iter().rev().find_map(Clone::clone)
+  }
+
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per expression form, mirroring the resolver's own dispatch"
+  )]
+  fn search_expr(
+    &self,
+    id: ExprId,
+    target: ExprId,
+    stack: &mut Vec<Option<Vec<EffectTermHir>>>,
+    depth: usize,
+    found: &mut RowSearch,
+  ) {
+    if !matches!(found, RowSearch::Searching) || depth > MAX_DEPTH {
+      return;
+    }
+    if id == target {
+      *found = RowSearch::Found(Self::found_row(stack));
+      return;
+    }
+    let Some(expr) = self.body.exprs.get(index_of_expr(id)) else {
+      return;
+    };
+    match expr {
+      Expr::Binary { left, right, .. } | Expr::Pipe { left, right } => {
+        self.search_expr(*left, target, stack, depth + 1, found);
+        self.search_expr(*right, target, stack, depth + 1, found);
+      },
+      Expr::Unary { arg, .. } => self.search_expr(*arg, target, stack, depth + 1, found),
+      Expr::Array(items) | Expr::Tuple(items) =>
+        for item in items {
+          self.search_expr(*item, target, stack, depth + 1, found);
+        },
+      Expr::Record { fields } =>
+        for field in fields {
+          self.search_expr(field.value(), target, stack, depth + 1, found);
+        },
+      Expr::Template { exprs, .. } =>
+        for expr in exprs {
+          self.search_expr(*expr, target, stack, depth + 1, found);
+        },
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => {
+        self.search_condition(*condition, target, stack, depth + 1, found);
+        self.search_expr(*then_branch, target, stack, depth + 1, found);
+        if let Some(else_branch) = else_branch {
+          self.search_expr(*else_branch, target, stack, depth + 1, found);
+        }
+      },
+      Expr::Range { start, end, .. } => {
+        self.search_expr(*start, target, stack, depth + 1, found);
+        self.search_expr(*end, target, stack, depth + 1, found);
+      },
+      Expr::Spread(inner)
+      | Expr::Unsafe(inner)
+      | Expr::Propagate(inner)
+      | Expr::Try(inner)
+      | Expr::Await(inner) => {
+        self.search_expr(*inner, target, stack, depth + 1, found);
+      },
+      Expr::New { callee, args } => {
+        self.search_expr(*callee, target, stack, depth + 1, found);
+        for arg in args {
+          self.search_expr(*arg, target, stack, depth + 1, found);
+        }
+      },
+      Expr::Index { object, index } => {
+        self.search_expr(*object, target, stack, depth + 1, found);
+        self.search_expr(*index, target, stack, depth + 1, found);
+      },
+      Expr::Match { subject, arms } => {
+        self.search_expr(*subject, target, stack, depth + 1, found);
+        for arm in arms {
+          if let Some(guard) = arm.guard {
+            self.search_expr(guard, target, stack, depth + 1, found);
+          }
+          self.search_expr(arm.body, target, stack, depth + 1, found);
+        }
+      },
+      Expr::Return(Some(value)) => {
+        self.search_expr(*value, target, stack, depth + 1, found);
+      },
+      Expr::Member { object, .. } => {
+        self.search_expr(*object, target, stack, depth + 1, found);
+      },
+      Expr::Call { callee, args, .. } => {
+        self.search_expr(*callee, target, stack, depth + 1, found);
+        for arg in args {
+          let value = match arg {
+            CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
+              *value,
+          };
+          self.search_expr(value, target, stack, depth + 1, found);
+        }
+      },
+      Expr::Closure { effects, body, .. } => {
+        stack.push(effects.clone());
+        self.search_expr(*body, target, stack, depth + 1, found);
+        stack.pop();
+      },
+      Expr::Handle { expr, clauses } => {
+        self.search_expr(*expr, target, stack, depth + 1, found);
+        for clause in clauses {
+          let body = match clause {
+            HandlerClause::Operation { body, .. } | HandlerClause::Return { body, .. } => *body,
+          };
+          self.search_expr(body, target, stack, depth + 1, found);
+        }
+      },
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        if let JsxTag::Component(component) = tag {
+          self.search_expr(*component, target, stack, depth + 1, found);
+        }
+        for attribute in attributes {
+          self.search_expr(attribute.value(), target, stack, depth + 1, found);
+        }
+        for child in children {
+          self.search_expr(*child, target, stack, depth + 1, found);
+        }
+      },
+      Expr::Block { statements, tail } => {
+        for statement in statements {
+          self.search_statement(statement, target, stack, depth + 1, found);
+        }
+        if let Some(tail) = tail {
+          self.search_expr(*tail, target, stack, depth + 1, found);
+        }
+      },
+      Expr::Name(_)
+      | Expr::Path(_)
+      | Expr::StringLiteral(_)
+      | Expr::NumberLiteral(_)
+      | Expr::BooleanLiteral(_)
+      | Expr::Return(None)
+      | Expr::Break
+      | Expr::Continue
+      | Expr::Unsupported { .. } => {},
+    }
+  }
+
+  fn search_statement(
+    &self,
+    statement: &Statement,
+    target: ExprId,
+    stack: &mut Vec<Option<Vec<EffectTermHir>>>,
+    depth: usize,
+    found: &mut RowSearch,
+  ) {
+    if !matches!(found, RowSearch::Searching) || depth > MAX_DEPTH {
+      return;
+    }
+    match statement {
+      Statement::Let {
+        init, else_block, ..
+      } => {
+        self.search_expr(*init, target, stack, depth + 1, found);
+        if let Some(else_block) = else_block {
+          self.search_expr(*else_block, target, stack, depth + 1, found);
+        }
+      },
+      Statement::Assign {
+        target: hole,
+        value,
+        ..
+      } => {
+        self.search_expr(*hole, target, stack, depth + 1, found);
+        self.search_expr(*value, target, stack, depth + 1, found);
+      },
+      Statement::Expr(expr)
+      | Statement::LocalFn {
+        definition: expr, ..
+      } => {
+        self.search_expr(*expr, target, stack, depth + 1, found);
+      },
+      Statement::Return(Some(value)) => {
+        self.search_expr(*value, target, stack, depth + 1, found);
+      },
+      Statement::For { iterable, body, .. } => {
+        match iterable {
+          ForIterable::Expr(iterable) => {
+            self.search_expr(*iterable, target, stack, depth + 1, found);
+          },
+          ForIterable::Range { start, end, .. } => {
+            self.search_expr(*start, target, stack, depth + 1, found);
+            self.search_expr(*end, target, stack, depth + 1, found);
+          },
+        }
+        self.search_expr(*body, target, stack, depth + 1, found);
+      },
+      Statement::While { condition, body } => {
+        self.search_condition(*condition, target, stack, depth + 1, found);
+        self.search_expr(*body, target, stack, depth + 1, found);
+      },
+      Statement::Return(None)
+      | Statement::Break
+      | Statement::Continue
+      | Statement::Unsupported { .. } => {},
+    }
+  }
+
+  fn search_condition(
+    &self,
+    condition: IfCondition,
+    target: ExprId,
+    stack: &mut Vec<Option<Vec<EffectTermHir>>>,
+    depth: usize,
+    found: &mut RowSearch,
+  ) {
+    match condition {
+      IfCondition::Expr(expr) => {
+        self.search_expr(expr, target, stack, depth + 1, found);
+      },
+      IfCondition::Let { value, .. } => {
+        self.search_expr(value, target, stack, depth + 1, found);
+      },
     }
   }
 }

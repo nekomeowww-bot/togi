@@ -1,10 +1,14 @@
 use std::collections::BTreeSet;
 
+use togi_db::{Database, Package, SourceFile};
+use togi_syntax::FileKind;
+
 use super::{
   BUILTIN_TYPES,
   JS_GLOBALS,
   type_checks::{did_you_mean, edit_distance},
 };
+use crate::{Expr, ExprId, Item, ResolvedExpr, lowering::function_body_with_source_map};
 
 #[test]
 fn global_and_builtin_lists_are_sorted_without_duplicates() {
@@ -16,6 +20,102 @@ fn global_and_builtin_lists_are_sorted_without_duplicates() {
   assert!(BUILTIN_TYPES.contains(&"Number"));
   assert!(!JS_GLOBALS.contains(&"Int"));
   assert!(!JS_GLOBALS.contains(&"Bool"));
+}
+
+/// The classifications of every bare `fetch` name in `source`, plus
+/// the diagnostic codes of the bodies that use it.
+fn fetch_classifications(source: &str) -> (Vec<Option<ResolvedExpr>>, Vec<String>) {
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tg".to_owned(), source.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, String::new(), vec![file]);
+  let tree = crate::lowering::module_item_tree(&db, file);
+  let mut classified = Vec::new();
+  let mut codes = Vec::new();
+  for item in &tree.items {
+    let Item::Function(_) = item else {
+      continue;
+    };
+    let body = function_body_with_source_map(&db, file, item.id());
+    let resolved = crate::resolve_body(&db, package, file, item.id());
+    codes.extend(
+      resolved
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code().to_owned()),
+    );
+    let by_id: std::collections::BTreeMap<_, _> = resolved.exprs.into_iter().collect();
+    for (index, expr) in body.body.exprs.iter().enumerate() {
+      if let Expr::Name(name) = expr
+        && name == "fetch"
+      {
+        let id = ExprId(u32::try_from(index).unwrap_or(u32::MAX));
+        classified.push(by_id.get(&id).cloned());
+      }
+    }
+  }
+  (classified, codes)
+}
+
+#[test]
+fn fetch_under_alias_row_is_the_std_net_operation() {
+  let source = "effect App = Net + Async + Js\n\
+                fn t() -> String with App { fetch('data:text/plain,leak') }\n";
+  let (classified, codes) = fetch_classifications(source);
+  assert!(codes.is_empty(), "unexpected diagnostics: {codes:?}");
+  assert_eq!(classified.len(), 1, "expected one bare fetch");
+  match &classified[0] {
+    Some(ResolvedExpr::Operation(target)) => {
+      assert_eq!(target.effect, "Net");
+      assert_eq!(target.operation, "fetch");
+      assert_eq!(target.module, "core");
+    },
+    other => panic!("fetch under an alias row must be the std Net operation, got: {other:?}"),
+  }
+}
+
+#[test]
+fn fetch_in_inner_fn_uses_the_inner_row() {
+  let source = "fn outer() -> String with Js {\n  fn inner() -> String with Net = fetch('data:,x')\n  'y'\n}\n";
+  let (classified, _) = fetch_classifications(source);
+  assert_eq!(classified.len(), 1, "expected one bare fetch");
+  match &classified[0] {
+    Some(ResolvedExpr::Operation(target)) => {
+      assert_eq!(target.effect, "Net");
+      assert_eq!(target.module, "core");
+    },
+    other => panic!("fetch in the inner Net fn must be the std Net operation, got: {other:?}"),
+  }
+}
+
+#[test]
+fn user_net_alias_shadows_std_for_fetch() {
+  let source = "effect Net = Async + Js\n\
+                fn f(url: String) -> String with Net { fetch(url).await }\n";
+  let (classified, codes) = fetch_classifications(source);
+  assert!(codes.is_empty(), "unexpected diagnostics: {codes:?}");
+  assert_eq!(classified.len(), 1, "expected one bare fetch");
+  assert!(
+    !matches!(classified[0], Some(ResolvedExpr::Operation(_))),
+    "a user `effect Net` alias must not bind fetch to the std Net operation, got: {:?}",
+    classified[0]
+  );
+}
+
+#[test]
+fn user_net_without_fetch_operation_is_an_error() {
+  let source = "effect Net { fn ping() -> String }\n\
+                fn f() -> String with Net { fetch('data:,x') }\n";
+  let (classified, codes) = fetch_classifications(source);
+  assert_eq!(classified.len(), 1, "expected one bare fetch");
+  assert!(
+    !matches!(classified[0], Some(ResolvedExpr::Operation(_))),
+    "fetch must not silently bind to a nonexistent Net operation, got: {:?}",
+    classified[0]
+  );
+  assert!(
+    codes.iter().any(|code| code == "togi/unresolved-name"),
+    "expected an unresolved-name diagnostic, got: {codes:?}"
+  );
 }
 
 #[test]
