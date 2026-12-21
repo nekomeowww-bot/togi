@@ -55,6 +55,11 @@ impl Checker<'_> {
     };
     let before = self.bindings.len();
     self.bind_pattern(pattern, subject.clone());
+    if annotation.is_some() {
+      for index in before .. self.bindings.len() {
+        self.annotated_bindings.insert(index);
+      }
+    }
     // One shared transfer for every bound name: a plain bind
     // copies source slots slot-for-slot; a destructuring bind
     // (single or many, shorthand or renamed) takes the source

@@ -100,6 +100,7 @@ impl<'a> Checker<'a> {
         .filter_map(|param| param.pattern)
         .collect(),
       bindings: Vec::new(),
+      annotated_bindings: BTreeSet::new(),
       return_stack: Vec::new(),
       unsafe_depth: 0,
       unsafe_tainted_bindings: BTreeMap::new(),

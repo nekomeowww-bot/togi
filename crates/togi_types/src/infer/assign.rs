@@ -103,13 +103,21 @@ impl Checker<'_> {
     // every argument the expected type promises to pass, and may
     // declare fewer parameters than the expected type has (the
     // rest are ignored, as in TypeScript — `xs.map(UserId)`).
-    let shape_ok = fp.len() <= ep.len()
+    let params_ok = fp.len() <= ep.len()
       && fp
         .iter()
         .zip(ep.iter())
-        .all(|(f, e)| self.assignable(&f.clone(), &e.clone()))
-      && self.assignable(er, fr);
-    if !shape_ok {
+        .all(|(f, e)| self.assignable(&f.clone(), &e.clone()));
+    if !params_ok {
+      return false;
+    }
+    // ADR-0016: an `Async` function fits where the expected return
+    // accepts a `Promise` of its return — the caller then performs
+    // no `Async` (the shadow renders an `Async` row exactly so).
+    if self.async_function_fits_promise(er, ee, fr, fe) {
+      return true;
+    }
+    if !self.assignable(er, fr) {
       return false;
     }
     if self.row_assignable(ee, fe) {
@@ -120,6 +128,27 @@ impl Checker<'_> {
       }
       false
     }
+  }
+
+  /// Whether a found function performing `Async` fits an expected
+  /// function whose return is a `Promise` of the found return and
+  /// whose row admits the found row without `Async` (ADR-0016).
+  pub(super) fn async_function_fits_promise(
+    &mut self,
+    expected_ret: &Type,
+    expected_row: &EffectRow,
+    found_ret: &Type,
+    found_row: &EffectRow,
+  ) -> bool {
+    if !self.row_definitely_async(found_row) {
+      return false;
+    }
+    let TypeData::Promise(inner) = self.resolve(expected_ret).data().clone() else {
+      return false;
+    };
+    let inner = (*inner).clone();
+    self.assignable_snapshot(&inner, found_ret)
+      && self.row_assignable_after_dropping_async(expected_row, found_row)
   }
 
   pub(super) fn nominal_assignable(&mut self, expected: &Type, found: &Type) -> bool {

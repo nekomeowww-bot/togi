@@ -273,6 +273,37 @@ impl Checker<'_> {
     }
   }
 
+  /// Whether `found` fits `expected` once its definite `Async`
+  /// effect is dropped (an `Async` function value crossing where a
+  /// `Promise` return is expected performs no `Async` in the
+  /// caller). Row-variable bindings made by a failed attempt are
+  /// rolled back.
+  pub(super) fn row_assignable_after_dropping_async(
+    &mut self,
+    expected: &EffectRow,
+    found: &EffectRow,
+  ) -> bool {
+    let saved_rows = self.row_subs.clone();
+    let saved_next = self.next_row_var;
+    let resolved = self.resolve_row(found);
+    let async_decl = DeclKey::core("Async");
+    let stripped = EffectRow {
+      effects: resolved
+        .effects
+        .iter()
+        .filter(|app| app.decl != async_decl)
+        .cloned()
+        .collect(),
+      vars: resolved.vars.clone(),
+    };
+    let ok = self.row_assignable(expected, &stripped);
+    if !ok {
+      self.row_subs = saved_rows;
+      self.next_row_var = saved_next;
+    }
+    ok
+  }
+
   /// Whether `row` definitely contains `Async` (named concretely,
   /// not only through a variable).
   pub(super) fn row_definitely_async(&self, row: &EffectRow) -> bool {

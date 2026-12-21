@@ -306,6 +306,11 @@ struct Checker<'a> {
   /// refutability (`togi/refutable-parameter`).
   param_patterns: BTreeSet<PatternId>,
   bindings: Vec<(String, Type, PatternId)>,
+  /// Binding indices whose `let` carried a type annotation
+  /// (recorded in `lets.rs`): their type is the written contract,
+  /// so reassignment never widens them (ADR-0017's join widening
+  /// applies to inferred `let mut` bindings only).
+  annotated_bindings: BTreeSet<usize>,
   /// Stack of enclosing-function return expectations (annotations or a
   /// fresh variable for an inferred return).
   return_stack: Vec<Type>,

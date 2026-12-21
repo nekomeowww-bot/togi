@@ -2149,6 +2149,297 @@ pub fn relative_fn_is_pure(from_dir: &Path, specifier: &str, imported: &str) -> 
   file_annotates_pure(selected, imported)
 }
 
+/// Whether an imported function's parameter accepts a `Promise`.
+///
+/// The `arg_index` parameter (or the parameter named `arg_name`) of
+/// `imported` in the `.d.ts` `specifier` (a bare package specifier
+/// resolved from the package root, or a relative specifier resolved
+/// from `file_path`'s directory, preferring a sibling `.d.ts`
+/// declaration file) is a function type whose declared return
+/// accepts a `Promise`
+/// (ADR-0016: `Async` may cross to JavaScript only where the
+/// callback's declared return type accepts one).
+/// `Some(true)`/`Some(false)` only on positive evidence from the
+/// declaration text (return `Promise<…>`/`PromiseLike<…>`, versus a
+/// concrete `void`-family return); named/aliased, generic, or
+/// unresolvable shapes stay `None` (unknown — the shadow check
+/// decides those, as before).
+#[must_use]
+pub fn dts_param_accepts_promise(
+  db: &dyn Db,
+  package: Package,
+  file_path: &str,
+  specifier: &str,
+  imported: &str,
+  arg_name: Option<&str>,
+  arg_index: usize,
+) -> Option<bool> {
+  let text = if let Some((pkg, sub)) = split_bare(specifier) {
+    let pkg_dir = find_pkg_dir(package.root(db), &pkg)?;
+    let pkg_json = fs_read_json(&pkg_dir.join("package.json"));
+    let dts = resolve_dts(&pkg_dir, pkg_json.as_ref(), &sub)?;
+    std::fs::read_to_string(dts).ok()?
+  } else {
+    let file_abs = Path::new(package.root(db)).join(file_path);
+    let from_dir = file_abs
+      .parent()
+      .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
+    let base = from_dir.join(specifier);
+    let selected = [
+      base.clone(),
+      base.with_extension("d.ts"),
+      base.join("index.d.ts"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file() && p.to_string_lossy().contains(".d."))?;
+    std::fs::read_to_string(selected).ok()?
+  };
+  param_accepts_promise_in_text(&text, imported, arg_name, arg_index)
+}
+
+/// `dts_param_accepts_promise` over already-read declaration text:
+/// every `function`/`const` declaration of `imported` votes; one
+/// `Promise`-returning overload allows, any undecidable overload
+/// keeps the answer undecided, and `Some(false)` needs every found
+/// declaration to concretely return a non-Promise type.
+fn param_accepts_promise_in_text(
+  text: &str,
+  imported: &str,
+  arg_name: Option<&str>,
+  arg_index: usize,
+) -> Option<bool> {
+  let mut saw_declaration = false;
+  let mut saw_undecided = false;
+  for params_text in declaration_param_texts(text, imported) {
+    saw_declaration = true;
+    match param_return_accepts_promise(&params_text, arg_name, arg_index) {
+      Some(true) => return Some(true),
+      Some(false) => {},
+      None => saw_undecided = true,
+    }
+  }
+  if saw_declaration && !saw_undecided {
+    Some(false)
+  } else {
+    None
+  }
+}
+
+/// The parameter-list texts of every top-level-shaped declaration
+/// of `imported` in `text`: `function name<…>(params)` forms and
+/// `const name: (params) => …` / `const name = (params) => …` forms.
+fn declaration_param_texts(text: &str, imported: &str) -> Vec<String> {
+  let mut out = Vec::new();
+  for (start, _) in text.match_indices("function") {
+    if !word_before_ok(text, start) {
+      continue;
+    }
+    let after = text[start + "function".len() ..].trim_start();
+    let after = after.strip_prefix('*').unwrap_or(after).trim_start();
+    let Some((name, rest)) = take_identifier(after) else {
+      continue;
+    };
+    if name != imported {
+      continue;
+    }
+    let rest = rest.trim_start();
+    let rest = if let Some(stripped) = rest.strip_prefix('<') {
+      let full = format!("<{stripped}");
+      match matching(&full, 0, '<', '>') {
+        Some(close) => &rest[close + 1 ..],
+        None => continue,
+      }
+    } else {
+      rest
+    };
+    let rest = rest.trim_start();
+    if let Some(params) = take_parens(rest) {
+      out.push(params.to_owned());
+    }
+  }
+  for (start, _) in text.match_indices("const") {
+    if !word_before_ok(text, start) {
+      continue;
+    }
+    let after = text[start + "const".len() ..].trim_start();
+    let Some((name, rest)) = take_identifier(after) else {
+      continue;
+    };
+    if name != imported {
+      continue;
+    }
+    let rest = rest.trim_start();
+    // `<name>: (params) => …` or `<name> = (params) => …`: the first
+    // parenthesised group is the parameter list only when a `=>`
+    // follows it.
+    let ty_start = if let Some(stripped) = rest.strip_prefix(':') {
+      stripped.trim_start()
+    } else if let Some(stripped) = rest.strip_prefix('=') {
+      stripped.trim_start()
+    } else {
+      continue;
+    };
+    if let Some(close) = matching(ty_start, 0, '(', ')')
+      && ty_start[close + 1 ..].trim_start().starts_with("=>")
+    {
+      out.push(ty_start[1 .. close].to_owned());
+    }
+  }
+  out
+}
+
+fn word_before_ok(text: &str, start: usize) -> bool {
+  text[.. start]
+    .chars()
+    .next_back()
+    .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '$'))
+}
+
+fn take_identifier(text: &str) -> Option<(String, &str)> {
+  let end = text
+    .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+    .unwrap_or(text.len());
+  if end == 0 {
+    return None;
+  }
+  Some((text[.. end].to_owned(), &text[end ..]))
+}
+
+fn take_parens(text: &str) -> Option<&str> {
+  if !text.starts_with('(') {
+    return None;
+  }
+  let close = matching(text, 0, '(', ')')?;
+  Some(&text[1 .. close])
+}
+
+/// The verdict for one declaration's parameter list: the selected
+/// parameter's type must be a function type; its return verdict is
+/// the answer.
+fn param_return_accepts_promise(
+  params_text: &str,
+  arg_name: Option<&str>,
+  arg_index: usize,
+) -> Option<bool> {
+  let params = split_top_level(params_text, ',');
+  let param = match arg_name {
+    Some(want) => params.iter().find(|p| param_name(p) == Some(want))?,
+    None => params.get(arg_index)?,
+  };
+  let ty = param_type_of(param)?;
+  fn_type_return_accepts_promise(ty)
+}
+
+fn param_name(param: &str) -> Option<&str> {
+  let colon = find_top_level(param, ':')?;
+  let name = param[.. colon]
+    .trim()
+    .trim_start_matches("...")
+    .trim_end_matches('?')
+    .trim();
+  if name.is_empty() || name.contains(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')) {
+    None
+  } else {
+    Some(name)
+  }
+}
+
+fn param_type_of(param: &str) -> Option<&str> {
+  let colon = find_top_level(param, ':')?;
+  let ty = param[colon + 1 ..].trim().trim_start_matches("...");
+  Some(ty.trim())
+}
+
+/// The byte index of the first top-level `target` in `text`
+/// (depth over `()`, `[]`, `{}`, `<>`).
+fn find_top_level(text: &str, target: char) -> Option<usize> {
+  let mut depth: i32 = 0;
+  for (index, ch) in text.char_indices() {
+    match ch {
+      '(' | '[' | '{' | '<' => depth += 1,
+      ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+      c if c == target && depth <= 0 => return Some(index),
+      _ => {},
+    }
+  }
+  None
+}
+
+/// The byte index of the top-level `=>` in a function type.
+fn find_top_level_arrow(text: &str) -> Option<usize> {
+  let mut depth: i32 = 0;
+  let chars: Vec<(usize, char)> = text.char_indices().collect();
+  for (position, (index, ch)) in chars.iter().enumerate() {
+    match ch {
+      '(' | '[' | '{' | '<' => depth += 1,
+      ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+      '='
+        if depth <= 0
+          && chars
+            .get(position + 1)
+            .is_some_and(|(_, next)| *next == '>') =>
+      {
+        return Some(*index);
+      },
+      _ => {},
+    }
+  }
+  None
+}
+
+fn strip_outer_parens(mut text: &str) -> &str {
+  loop {
+    let text_trimmed = text.trim();
+    if text_trimmed.starts_with('(')
+      && let Some(close) = matching(text_trimmed, 0, '(', ')')
+      && text_trimmed[close + 1 ..].trim().is_empty()
+    {
+      text = &text_trimmed[1 .. close];
+    } else {
+      return text_trimmed;
+    }
+  }
+}
+
+/// Whether a function-type text's declared return accepts a
+/// `Promise`: `Some(true)` for a `Promise<…>`/`PromiseLike<…>`
+/// return (including inside a top-level union), `Some(false)` for
+/// the concrete `void` family, `None` for anything else (aliases,
+/// generics, `any`/`unknown`, non-function shapes).
+fn fn_type_return_accepts_promise(ty: &str) -> Option<bool> {
+  let ty = strip_outer_parens(ty.trim().trim_end_matches(';'));
+  let arrow = find_top_level_arrow(ty)?;
+  let ret = ty[arrow + 2 ..].trim();
+  for part in split_top_level(ret, '|') {
+    let part = strip_outer_parens(part.trim().trim_end_matches(';'));
+    if is_promise_name_start(part) {
+      return Some(true);
+    }
+  }
+  let ret_parts = split_top_level(ret, '|');
+  let single = ret_parts.first().map_or(ret, |part| part.trim());
+  let single = strip_outer_parens(single.trim_end_matches(';'));
+  match single {
+    "void" | "undefined" | "null" | "never" | "number" | "string" | "boolean" | "bigint"
+    | "symbol" | "object" => Some(false),
+    _ => None,
+  }
+}
+
+fn is_promise_name_start(text: &str) -> bool {
+  for name in ["PromiseLike", "Promise"] {
+    if let Some(rest) = text.strip_prefix(name)
+      && rest
+        .chars()
+        .next()
+        .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '$'))
+    {
+      return true;
+    }
+  }
+  false
+}
+
 #[cfg(test)]
 mod pure_tests {
   use std::path::PathBuf;
@@ -2440,5 +2731,74 @@ mod entry_tests {
     assert_eq!(exports_source_targets(&dir, &json, "missing"), []
       as [std::path::PathBuf; 0]);
     let _ = std::fs::remove_dir_all(&dir);
+  }
+}
+#[cfg(test)]
+mod promise_param_tests {
+  use super::param_accepts_promise_in_text;
+
+  #[test]
+  fn void_returning_callback_rejects_promise() {
+    let text = "export declare function onClick(h: () => void): void;\n";
+    assert_eq!(
+      param_accepts_promise_in_text(text, "onClick", None, 0),
+      Some(false)
+    );
+    let text = "export declare function onClick(label: string, h: (e: Event) => void): void;\n";
+    assert_eq!(
+      param_accepts_promise_in_text(text, "onClick", None, 1),
+      Some(false)
+    );
+    assert_eq!(
+      param_accepts_promise_in_text(text, "onClick", Some("h"), 0),
+      Some(false)
+    );
+  }
+
+  #[test]
+  fn promise_returning_callback_accepts() {
+    let text = "export declare function onClick(h: () => Promise<number>): void;\n";
+    assert_eq!(
+      param_accepts_promise_in_text(text, "onClick", None, 0),
+      Some(true)
+    );
+    let text = "export declare const load: (h: () => PromiseLike<void>) => void;\n";
+    assert_eq!(
+      param_accepts_promise_in_text(text, "load", None, 0),
+      Some(true)
+    );
+    // One `Promise` overload among undecidable ones still allows.
+    let text = "export declare function f(h: Handler): void;\n\
+                export declare function f(h: () => Promise<void>): void;\n";
+    assert_eq!(
+      param_accepts_promise_in_text(text, "f", None, 0),
+      Some(true)
+    );
+  }
+
+  #[test]
+  fn undecidable_shapes_stay_unknown() {
+    // A named handler alias, `any`, and a missing declaration are
+    // not positive evidence either way.
+    let text = "export declare function onClick(h: Handler): void;\n";
+    assert_eq!(
+      param_accepts_promise_in_text(text, "onClick", None, 0),
+      None
+    );
+    let text = "export declare function onClick(h: any): void;\n";
+    assert_eq!(
+      param_accepts_promise_in_text(text, "onClick", None, 0),
+      None
+    );
+    let text = "export declare function other(h: () => void): void;\n";
+    assert_eq!(
+      param_accepts_promise_in_text(text, "onClick", None, 0),
+      None
+    );
+    let text = "export declare function onClick(h: () => Result): void;\n";
+    assert_eq!(
+      param_accepts_promise_in_text(text, "onClick", None, 0),
+      None
+    );
   }
 }

@@ -474,6 +474,60 @@ impl Checker<'_> {
     false
   }
 
+  /// Whether the declared return of the `arg_index`-th (or named
+  /// `arg_name`) parameter of the genuine extern callee at `callee`
+  /// accepts a `Promise`, read from the imported function's `.d.ts`
+  /// declaration (ADR-0016): `Some(true)`/`Some(false)` on positive
+  /// evidence, `None` when the callee is no import of this module
+  /// (a JavaScript global, a member chain on a computed receiver,
+  /// a shadowed name) or the declaration shape is undecidable.
+  pub(super) fn extern_param_accepts_promise(
+    &mut self,
+    callee: ExprId,
+    arg_name: Option<&str>,
+    arg_index: usize,
+  ) -> Option<bool> {
+    let segments = self.path_segments(callee);
+    let head = segments.first()?;
+    if self.scopes.iter().any(|scope| scope.contains_key(head)) || self.module_level_binds(head) {
+      return None;
+    }
+    for item in &self.tree.items {
+      let Item::Import(import) = item else {
+        continue;
+      };
+      let Some(binding) = import
+        .bindings
+        .iter()
+        .find(|binding| &binding.local == head)
+      else {
+        continue;
+      };
+      let source = import.source.as_deref()?;
+      let imported = if binding.kind == togi_hir::ImportBindingKind::Namespace {
+        if segments.len() != 2 {
+          return None;
+        }
+        segments[1].clone()
+      } else {
+        if segments.len() != 1 {
+          return None;
+        }
+        binding.imported.clone()
+      };
+      return crate::pkg_interface::dts_param_accepts_promise(
+        self.db,
+        self.package,
+        self.file.path(self.db),
+        source,
+        &imported,
+        arg_name,
+        arg_index,
+      );
+    }
+    None
+  }
+
   pub(super) fn body_type(&mut self, id: HirTypeId, top_param: bool, at: IssueAt) -> Type {
     let shim = ModuleItemTree {
       items: self.tree.items.clone(),

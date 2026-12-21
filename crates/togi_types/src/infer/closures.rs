@@ -9,6 +9,7 @@ use super::{
   IssueAt,
   LowerCtx,
   ModuleItemTree,
+  TYPE_MISMATCH_CODE,
   Type,
   TypeData,
   TypeIssue,
@@ -85,10 +86,34 @@ impl Checker<'_> {
     }
     let annotated_ret = return_type
       .map(|ty_id| self.body_type(ty_id, false, IssueAt::ClosureParam { expr: id, index: 0 }));
-    let ret_ty = annotated_ret
+    let mut ret_ty = annotated_ret
       .clone()
       .or_else(|| expected_fn.as_ref().map(|(_, ret, _)| ret.clone()))
       .unwrap_or_else(|| self.fresh());
+    // ADR-0016 Promise crossing: an expected (or annotated, with a
+    // declared `Async` row) `Promise<inner>` return means an
+    // `Async` closure's body produces `inner`, not the `Promise`.
+    // The expected-promise case is deferred until the performed
+    // row is known (infer the body unannotated, then decide); the
+    // annotated case knows from the declared row up front.
+    let promise_inner = |ty: &Type| match self.resolve(ty).data().clone() {
+      TypeData::Promise(inner) => Some((*inner).clone()),
+      _ => None,
+    };
+    let declared_async = declared_row
+      .as_ref()
+      .is_some_and(|row| self.row_definitely_async(row));
+    let expected_promise_inner = if annotated_ret.is_none() {
+      expected_fn
+        .as_ref()
+        .and_then(|(_, ret, _)| promise_inner(ret))
+    } else {
+      None
+    };
+    let annotated_body_expected = annotated_ret
+      .as_ref()
+      .filter(|_| declared_async)
+      .and_then(promise_inner);
     self.scopes.push(scope);
     self.return_stack.push(ret_ty.clone());
     // A closure gets a fresh row variable's worth of frame: what its
@@ -99,8 +124,13 @@ impl Checker<'_> {
     // the definition merges may-style over the pre-body state and
     // the body end, while flow inside the body is straight-line.
     let before_body = self.taint_snapshot();
-    if annotated_ret.is_some() || expected_fn.is_some() {
+    let mut deferred_body_ty: Option<Type> = None;
+    if let Some(inner) = &annotated_body_expected {
+      let _ = self.infer(body_id, Some(inner));
+    } else if annotated_ret.is_some() || expected_promise_inner.is_none() && expected_fn.is_some() {
       let _ = self.infer(body_id, Some(&ret_ty));
+    } else if expected_promise_inner.is_some() {
+      deferred_body_ty = Some(self.infer(body_id, None));
     } else {
       let body_ty = self.infer(body_id, None);
       let _ = self.assignable(&ret_ty, &body_ty);
@@ -132,7 +162,50 @@ impl Checker<'_> {
       },
       None => performed_row,
     };
-    if let Some((_, _, expected_row)) = &expected_fn
+    if let (Some(inner), Some(body_ty)) = (&expected_promise_inner, &deferred_body_ty) {
+      if self.row_definitely_async(&closure_row) {
+        if !self.assignable_snapshot(inner, body_ty) {
+          let expected_text = expected_fn
+            .as_ref()
+            .map_or_else(String::new, |(_, ret, _)| {
+              self.prune(ret).print_abbreviated()
+            });
+          self.issues.push(TypeIssue::new(
+            TYPE_MISMATCH_CODE,
+            format!(
+              "expected {expected_text}, found {}",
+              self.prune(body_ty).print_abbreviated()
+            ),
+            IssueAt::Expr(body_id),
+          ));
+        }
+        ret_ty = inner.clone();
+      } else {
+        // Not an `Async` crossing: the found return is the body's
+        // own type (a pure `Int` return does not become a
+        // `Promise` here), checked against the expected `Promise`
+        // return now — the deferred body was inferred without an
+        // expected type, so no other check compares them.
+        if !self.assignable_snapshot(&ret_ty, body_ty) {
+          let expected_text = expected_fn
+            .as_ref()
+            .map_or_else(String::new, |(_, ret, _)| {
+              self.prune(ret).print_abbreviated()
+            });
+          self.issues.push(TypeIssue::new(
+            TYPE_MISMATCH_CODE,
+            format!(
+              "expected {expected_text}, found {}",
+              self.prune(body_ty).print_abbreviated()
+            ),
+            IssueAt::Expr(body_id),
+          ));
+        }
+        ret_ty.clone_from(body_ty);
+      }
+    }
+    if let Some((_, expected_ret, expected_row)) = &expected_fn
+      && !self.async_function_fits_promise(expected_ret, expected_row, &ret_ty, &closure_row)
       && !self.row_assignable(expected_row, &closure_row)
     {
       let extra = self.extra_effect_names(expected_row, &closure_row);

@@ -315,9 +315,21 @@ impl Checker<'_> {
         let _ = self.infer(arg.expr, None);
       } else if let Some(expected) = params.get(index) {
         let expected = expected.clone();
-        self.infer(arg.expr, Some(&expected));
+        let arg_ty = self.infer(arg.expr, Some(&expected));
+        // A built-in member is called in JavaScript, so a callback
+        // argument escapes to JavaScript (ADR-0016): `ctl` rows are
+        // rejected outright, and `Async` rows unless the expected
+        // callback return accepts a `Promise` (read here, after
+        // inference pinned the expected return variable).
+        let promise_ok = match self.resolve(&expected).data().clone() {
+          TypeData::Function { ret, .. } =>
+            Some(matches!(self.resolve(&ret).data(), TypeData::Promise(_))),
+          _ => None,
+        };
+        self.check_function_escapes_to_js(arg.expr, &arg_ty, promise_ok);
       } else {
-        let _ = self.infer(arg.expr, None);
+        let arg_ty = self.infer(arg.expr, None);
+        self.check_function_escapes_to_js(arg.expr, &arg_ty, None);
       }
     }
     // A callback handed to a built-in is invoked by it, so the

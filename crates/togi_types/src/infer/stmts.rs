@@ -15,6 +15,7 @@ use super::{
   IssueAt,
   ItemId,
   MISSING_ANNOTATION_CODE,
+  Pattern,
   PatternId,
   RECURSIVE_INFERENCE_CODE,
   Statement,
@@ -358,7 +359,9 @@ impl Checker<'_> {
         {
           let expected = target_ty.clone();
           let found = self.infer(value, None);
-          if !self.assignable_snapshot(&expected, &found) {
+          if !self.assignable_snapshot(&expected, &found)
+            && !self.try_widen_mut_binding(target, &expected, &found)
+          {
             // Re-run for real to bind/record precisely once.
             self.mismatch(IssueAt::Expr(value), &expected, &found);
           }
@@ -367,6 +370,54 @@ impl Checker<'_> {
         }
       },
     }
+  }
+
+  /// ADR-0017: an inferred `let mut` binding takes the join of its
+  /// assignments — `x = 2.5` after `let mut x = 1` widens `x` to
+  /// `Number` instead of failing. Only a plain-name target with a
+  /// live, mutable, unannotated binding widens, and only when the
+  /// join is a proper supertype of both sides (an incompatible
+  /// assignment joins to `Unknown` and keeps the mismatch).
+  pub(super) fn try_widen_mut_binding(
+    &mut self,
+    target: ExprId,
+    current: &Type,
+    found: &Type,
+  ) -> bool {
+    let Some(Expr::Name(name)) = self.body.exprs.get(target.index()).cloned() else {
+      return false;
+    };
+    let Some(index) = self.live_binding_index(&name) else {
+      return false;
+    };
+    if self.annotated_bindings.contains(&index) {
+      return false;
+    }
+    let mutable = matches!(
+      self.body.patterns.get(self.bindings[index].2.index()),
+      Some(Pattern::Bind { mutable: true, .. } | Pattern::Identifier { mutable: true, .. })
+    );
+    if !mutable {
+      return false;
+    }
+    let joined = self.join_types(current, found);
+    if joined.is_unknown() || joined == self.resolve(current) {
+      return false;
+    }
+    if !self.assignable_snapshot(&joined, current) || !self.assignable_snapshot(&joined, found) {
+      return false;
+    }
+    self.bindings[index].1.clone_from(&joined);
+    if let Some(frame) = self
+      .scopes
+      .iter()
+      .rposition(|scope| scope.contains_key(&name))
+      && let std::collections::btree_map::Entry::Occupied(mut entry) =
+        self.scopes[frame].entry(name)
+    {
+      entry.insert(joined);
+    }
+    true
   }
 
   pub(super) fn check_int(&mut self, at_id: ExprId, ty: &Type) {

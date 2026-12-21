@@ -7,6 +7,8 @@ use super::{
   BTreeSet,
   Body,
   Checker,
+  DeclKey,
+  EFFECT_MISMATCH_CODE,
   EffectRow,
   Expr,
   ExprId,
@@ -1042,7 +1044,7 @@ impl Checker<'_> {
   }
 
   /// The latest live binding index for `name`, when one decides.
-  fn live_binding_index(&self, name: &str) -> Option<usize> {
+  pub(super) fn live_binding_index(&self, name: &str) -> Option<usize> {
     self.live_binding_scan(name).1
   }
 
@@ -1824,6 +1826,98 @@ impl Checker<'_> {
     ));
   }
 
+  /// Rejects a function value handed to JavaScript at `arg` that
+  /// JavaScript cannot call (ADR-0016): a function whose row still
+  /// performs a `ctl` effect (JavaScript receives a generator it
+  /// never drives — the effect must be handled inside the callback,
+  /// which codegen classifies by the same effect-level test,
+  /// `effect_has_ctl`), and — only when the parameter's declared
+  /// return is positively known not to accept a `Promise`
+  /// (`promise_ok == Some(false)`) — a function performing `Async`
+  /// (the floating-promise bug). Function values nested in
+  /// containers, and functions a handed-over function returns, are
+  /// checked with the `Promise` question undecided (`None`):
+  /// only the `ctl` prohibition is unconditional. Row variables
+  /// are not definite effects and never trigger this gate.
+  pub(super) fn check_function_escapes_to_js(
+    &mut self,
+    arg: ExprId,
+    arg_ty: &Type,
+    promise_ok: Option<bool>,
+  ) {
+    self.check_function_escapes_to_js_depth(arg, arg_ty, promise_ok, 0);
+  }
+
+  fn check_function_escapes_to_js_depth(
+    &mut self,
+    arg: ExprId,
+    arg_ty: &Type,
+    promise_ok: Option<bool>,
+    depth: usize,
+  ) {
+    if depth > 8 {
+      return;
+    }
+    let pruned = self.resolve(arg_ty);
+    match pruned.data().clone() {
+      TypeData::Function { ret, effects, .. } => {
+        let row = self.resolve_row(&effects);
+        let ctl_names: Vec<String> = row
+          .effects
+          .iter()
+          .filter(|app| crate::signatures::effect_has_ctl(self.db, self.package, &app.decl))
+          .map(|app| app.name.clone())
+          .collect();
+        if !ctl_names.is_empty() {
+          self.issues.push(TypeIssue::new(
+            EFFECT_MISMATCH_CODE,
+            format!(
+              "a function performing ctl effect{} {} cannot be handed to JavaScript: \
+               JavaScript cannot drive its generator frames; handle the effect \
+               inside the callback",
+              if ctl_names.len() == 1 { "" } else { "s" },
+              ctl_names.join(", ")
+            ),
+            IssueAt::Expr(arg),
+          ));
+        } else if promise_ok == Some(false) && row.contains_decl(&DeclKey::core("Async")) {
+          self.issues.push(TypeIssue::new(
+            EFFECT_MISMATCH_CODE,
+            "an `Async` function cannot be handed to a JavaScript parameter whose \
+             declared return does not accept a `Promise`; `spawn` it, or pass it \
+             where the declared return accepts a `Promise`"
+              .to_owned(),
+            IssueAt::Expr(arg),
+          ));
+        }
+        let ret = (*ret).clone();
+        self.check_function_escapes_to_js_depth(arg, &ret, None, depth + 1);
+      },
+      TypeData::Array(elem) | TypeData::Set(elem) | TypeData::Promise(elem) => {
+        let elem = (*elem).clone();
+        self.check_function_escapes_to_js_depth(arg, &elem, None, depth + 1);
+      },
+      TypeData::Map(key, value) => {
+        let (key, value) = ((*key).clone(), (*value).clone());
+        self.check_function_escapes_to_js_depth(arg, &key, None, depth + 1);
+        self.check_function_escapes_to_js_depth(arg, &value, None, depth + 1);
+      },
+      TypeData::Tuple(elems) =>
+        for elem in elems {
+          self.check_function_escapes_to_js_depth(arg, &elem, None, depth + 1);
+        },
+      TypeData::Record { fields, .. } =>
+        for (_, field_ty) in fields {
+          self.check_function_escapes_to_js_depth(arg, &field_ty, None, depth + 1);
+        },
+      TypeData::Nominal { args, .. } =>
+        for arg_ty in args {
+          self.check_function_escapes_to_js_depth(arg, &arg_ty, None, depth + 1);
+        },
+      _ => {},
+    }
+  }
+
   pub(super) fn apply_function(
     &mut self,
     call_id: ExprId,
@@ -1918,11 +2012,20 @@ impl Checker<'_> {
         // extracted out of them, and those must not launder the
         // cast.
         let genuine_extern = self.callee_is_genuine_extern(callee);
-        for arg in arg_refs {
+        for (index, arg) in arg_refs.iter().enumerate() {
           if genuine_extern && !arg.spread && self.cast_arguments.contains(&arg.expr) {
             self.allowed_casts.insert(arg.expr);
           }
-          let _ = self.infer(arg.expr, None);
+          let arg_ty = self.infer(arg.expr, None);
+          // ADR-0016: a `ctl`/`Async` function handed to a genuine
+          // extern (JS) call escapes to JavaScript, which cannot
+          // drive it (see `check_function_escapes_to_js`). The
+          // `Async` half needs the parameter's declared return,
+          // read from the import's `.d.ts` when resolvable.
+          if genuine_extern && !arg.spread {
+            let promise_ok = self.extern_param_accepts_promise(callee, arg.named.as_deref(), index);
+            self.check_function_escapes_to_js(arg.expr, &arg_ty, promise_ok);
+          }
         }
         // Every call on an `Extern` value performs `Js`, except the
         // pure built-in list (one table: `is_pure_extern_callee`) and
