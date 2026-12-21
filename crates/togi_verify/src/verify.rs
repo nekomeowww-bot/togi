@@ -1,4 +1,7 @@
-use std::collections::BTreeSet;
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  path::{Path, PathBuf},
+};
 
 use togi_db::Diagnostic;
 
@@ -31,12 +34,172 @@ struct PendingFunction {
   display_name: String,
   plain_name: String,
   file_index: usize,
+  /// Callee names (as written in this file) whose type/purity came
+  /// from another package's `@togi` tags, mapped to the receipt
+  /// axiom reason naming that package and tag origin file.
+  package_tags: BTreeMap<String, String>,
 }
 
 struct Collected {
   pending: Vec<PendingFunction>,
   bodies: Vec<togi_hir::BodyWithSourceMap>,
   error_ranges_by_file: Vec<Vec<(u32, u32)>>,
+}
+
+/// Every `.d.ts` file under `dir`, recursively, in path order.
+fn dts_files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+  let Ok(entries) = std::fs::read_dir(dir) else {
+    return;
+  };
+  let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+  paths.sort();
+  for path in paths {
+    if path.is_dir() {
+      dts_files_under(&path, out);
+    } else if path.extension().is_some_and(|ext| ext == "ts")
+      && path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().ends_with(".d.ts"))
+    {
+      out.push(path);
+    }
+  }
+}
+
+/// The `node_modules/<pkg>` directory visible from `root` (walking
+/// up ancestors, as package resolution does), if any.
+fn pkg_dir_of(root: &str, pkg: &str) -> Option<PathBuf> {
+  if root.is_empty() {
+    return None;
+  }
+  Path::new(root).ancestors().find_map(|ancestor| {
+    let candidate = ancestor.join("node_modules").join(pkg);
+    (candidate.join("package.json").is_file() || candidate.is_dir()).then_some(candidate)
+  })
+}
+
+/// The fn names carried by `@togi fn …` tags in one `.d.ts` text, in
+/// source order (attributes before `fn` are skipped over).
+fn togi_fn_tag_names(text: &str) -> Vec<String> {
+  let mut names = Vec::new();
+  let mut rest = text;
+  while let Some(index) = rest.find("@togi") {
+    let after = &rest[index + "@togi".len() ..];
+    if let Some(fn_at) = after.find("fn ") {
+      let name_text = after[fn_at + 3 ..].trim_start();
+      let end = name_text
+        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .unwrap_or(name_text.len());
+      let name = &name_text[.. end];
+      if !name.is_empty()
+        && name_text[end ..].starts_with(['(', '<'])
+        && !names.contains(&name.to_owned())
+      {
+        names.push(name.to_owned());
+      }
+    }
+    rest = after;
+  }
+  names
+}
+
+/// The package-relative origin file of the `@togi` tag for
+/// `imported` in package `pkg`: the first `.d.ts` under
+/// `node_modules/<pkg>` (path order) whose tags name that fn,
+/// rendered as `node_modules/<pkg>/<rel>` so the receipt carries
+/// no absolute path.
+fn tag_origin_file(root: &str, pkg: &str, imported: &str) -> Option<String> {
+  let pkg_dir = pkg_dir_of(root, pkg)?;
+  let mut files = Vec::new();
+  dts_files_under(&pkg_dir, &mut files);
+  for file in files {
+    let Ok(text) = std::fs::read_to_string(&file) else {
+      continue;
+    };
+    if !togi_fn_tag_names(&text).iter().any(|name| name == imported) {
+      continue;
+    }
+    let rel = file.strip_prefix(&pkg_dir).unwrap_or(&file);
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    return Some(format!("node_modules/{pkg}/{rel}"));
+  }
+  None
+}
+
+/// The receipt axiom reason for a callee whose type/purity was
+/// taken from `specifier`'s `@togi` tags, when the tags really
+/// provide `imported`: `None` for plain `.d.ts` dependencies, so
+/// they keep the generic unverified-call axiom.
+fn package_tag_reason(
+  db: &dyn togi_db::Db,
+  package: togi_db::Package,
+  specifier: &str,
+  imported: &str,
+) -> Option<String> {
+  let _ = togi_types::bare_pkg_fn_type(db, package, specifier, imported)?;
+  let (pkg, _sub) = togi_types::split_bare(specifier)?;
+  let root = package.root(db).to_owned();
+  Some(tag_origin_file(&root, &pkg, imported).map_or_else(
+    || format!("package tag from '{pkg}': {imported}"),
+    |origin| format!("package tag from '{pkg}' ({origin}): {imported}"),
+  ))
+}
+
+/// The `@togi`-tagged callees of one file: imported bare-package
+/// bindings whose fn type really came from `@togi` tags
+/// (`bare_pkg_fn_type`, ADR-0028), keyed by the callee name as
+/// written at a call site. Namespace imports are expanded over
+/// the tag names of the resolved `.d.ts`.
+fn package_tags_of(
+  db: &dyn togi_db::Db,
+  package: togi_db::Package,
+  tree: &togi_hir::ModuleItemTree,
+) -> BTreeMap<String, String> {
+  let mut tags: BTreeMap<String, String> = BTreeMap::new();
+  for item in &tree.items {
+    let togi_hir::Item::Import(import) = item else {
+      continue;
+    };
+    let Some(source) = import.source.as_deref() else {
+      continue;
+    };
+    if togi_types::split_bare(source).is_none() {
+      continue;
+    }
+    for binding in &import.bindings {
+      match binding.kind {
+        togi_hir::ImportBindingKind::Namespace => {
+          let Some((pkg, _)) = togi_types::split_bare(source) else {
+            continue;
+          };
+          let root = package.root(db);
+          let Some(pkg_dir) = pkg_dir_of(root, &pkg) else {
+            continue;
+          };
+          let mut files = Vec::new();
+          dts_files_under(&pkg_dir, &mut files);
+          let mut names: BTreeSet<String> = BTreeSet::new();
+          for file in files {
+            if let Ok(text) = std::fs::read_to_string(&file) {
+              names.extend(togi_fn_tag_names(&text));
+            }
+          }
+          for imported in names {
+            if let Some(reason) = package_tag_reason(db, package, source, &imported) {
+              tags.insert(format!("{}.{}", binding.local, imported), reason);
+            }
+          }
+        },
+        togi_hir::ImportBindingKind::Named => {
+          if let Some(reason) = package_tag_reason(db, package, source, &binding.imported) {
+            tags.insert(binding.local.clone(), reason);
+          }
+        },
+        togi_hir::ImportBindingKind::Default => {},
+      }
+    }
+  }
+  tags
 }
 
 fn collect(
@@ -72,6 +235,7 @@ fn collect(
     }
     error_ranges_by_file.push(error_ranges);
     let tree = togi_hir::module_item_tree(db, file);
+    let package_tags = package_tags_of(db, package, &tree);
     for item in &tree.items {
       // Struct invariants (ADR-0029) are runtime-guarded at
       // construction; list each one explicitly so `sumu verify`
@@ -115,6 +279,7 @@ fn collect(
         display_name: function,
         plain_name: item.name.clone(),
         file_index,
+        package_tags: package_tags.clone(),
       });
       bodies.push(togi_hir::function_body_with_source_map(db, file, item.id));
     }
@@ -155,12 +320,13 @@ fn lower_all(
   let mut axioms: Vec<AxiomEntry> = Vec::new();
   let mut functions: Vec<VFunction> = Vec::new();
   for (entry, with) in pending.iter().zip(bodies) {
-    functions.push(crate::ir::lower_function(
+    functions.push(crate::ir::lower_function_with_package_tags(
       &entry.file,
       &entry.display_name,
       &with.body,
       pure_callees,
       &mut axioms,
+      &entry.package_tags,
     ));
   }
   axioms.sort();

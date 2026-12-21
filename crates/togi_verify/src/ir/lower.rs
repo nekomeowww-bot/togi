@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use togi_hir::{BinaryOp, Body, ExprId, Pattern, UnaryOp};
 
@@ -74,6 +74,12 @@ pub(super) struct Lowerer<'a> {
   pub(super) file: &'a str,
   pub(super) function: &'a str,
   pub(super) pure_callees: &'a BTreeSet<String>,
+  /// Callee names (as written at the call site) whose purity/typing
+  /// was taken from another package's `@togi` tags (ADR-0028/0029):
+  /// calls to them are axioms with a package-tag reason naming the
+  /// package and the tag's origin file, instead of the generic
+  /// unverified-call reason.
+  pub(super) package_tags: &'a BTreeMap<String, String>,
   pub(super) axioms: &'a mut Vec<AxiomEntry>,
   pub(super) substitutions: Vec<(String, String)>,
 }
@@ -166,7 +172,11 @@ impl Lowerer<'_> {
             args: lowered_args,
           })
         } else {
-          self.axiom(&name, "call to unverified/extern function");
+          let reason = self
+            .package_tags
+            .get(&name)
+            .map_or("call to unverified/extern function", String::as_str);
+          self.axiom(&name, reason);
           Err(format!("call to unverified function `{name}`"))
         }
       },

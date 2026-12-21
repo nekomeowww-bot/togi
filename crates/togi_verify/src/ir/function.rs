@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use togi_hir::{Body, TypeId};
 
@@ -55,6 +55,23 @@ pub fn lower_function(
   pure_callees: &BTreeSet<String>,
   axioms: &mut Vec<AxiomEntry>,
 ) -> VFunction {
+  lower_function_with_package_tags(file, function, body, pure_callees, axioms, &BTreeMap::new())
+}
+
+/// Lowers one function body like [`lower_function`].
+///
+/// Additionally records a package-tag axiom (ADR-0028/0029) for
+/// calls whose callee name (as written) is in `package_tags`: the
+/// map value is the axiom reason, naming the package and the
+/// `@togi` tag origin file the callee's type/purity was taken from.
+pub fn lower_function_with_package_tags(
+  file: &str,
+  function: &str,
+  body: &Body,
+  pure_callees: &BTreeSet<String>,
+  axioms: &mut Vec<AxiomEntry>,
+  package_tags: &BTreeMap<String, String>,
+) -> VFunction {
   let params: Vec<(String, VType)> = body
     .params
     .iter()
@@ -65,6 +82,7 @@ pub fn lower_function(
     file,
     function,
     pure_callees,
+    package_tags,
     axioms,
     substitutions: Vec::new(),
   };

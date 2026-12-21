@@ -1,15 +1,22 @@
 //! `sumu test --mutate` (ADR-0032): deterministically mutate exported
-//! function bodies, re-run the test suite against each mutant through
-//! the same emit+node pipeline as a plain `sumu test`, and report the
-//! mutants that survive (suite still passes) with their source
-//! locations. Exit 1 when any mutant survives, 0 when none does.
+//! function bodies and the comparison operators of their
+//! `#[requires]` / `#[ensures]` contract clauses, re-run the test
+//! suite against each mutant through the same emit+node pipeline as
+//! a plain `sumu test`, and report the mutants that survive (suite
+//! still passes) with their source locations. Exit 1 when any mutant
+//! survives, 0 when none does.
 //!
 //! The mutant set is deliberately small and compile-preserving:
 //! integer literal bumps (`v + 1`, `v - 1`, `0`), arithmetic swaps
 //! (`+` <-> `-`, `*` -> `+`), and comparison flips (`<` <-> `>`,
-//! `<=` <-> `>=`, `==` <-> `!=`). A mutant whose mutated package no
-//! longer compiles or emits counts as invalid, never as killed or
-//! surviving.
+//! `<=` <-> `>=`, `==` <-> `!=`). A clause mutant flips one
+//! comparison inside a `requires`/`ensures` clause of an exported
+//! function (same operator set as body mutants) and is reported with
+//! its clause location; a surviving clause mutant means the suite
+//! (contract tests included) never exercises that clause boundary.
+//! Refinement and loop-invariant ranges stay excluded. A mutant
+//! whose mutated package no longer compiles or emits counts as
+//! invalid, never as killed or surviving.
 
 use std::{io::Write as _, path::Path, process::ExitCode, time::Duration};
 
@@ -47,10 +54,13 @@ pub const MAX_MUTANTS: usize = 50;
 pub const MUTANT_RUN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One generated mutant: a single source-text edit in an exported
-/// function body.
+/// function body, or in a `#[requires]` / `#[ensures]` clause of one
+/// (`clause` is then `"requires"` or `"ensures"`).
+#[derive(Debug)]
 struct Mutant {
   file_index: usize,
   function_name: String,
+  clause: Option<&'static str>,
   range: (usize, usize),
   original: String,
   replacement: String,
@@ -177,8 +187,9 @@ fn range_of(source_map: &togi_hir::BodySourceMap, id: togi_hir::ExprId) -> (usiz
   (usize::from(range.start()), usize::from(range.end()))
 }
 
-/// Whether `range` starts inside any excluded (contract/refinement/
-/// invariant) clause range.
+/// Whether `range` starts inside any excluded (refinement/invariant)
+/// clause range. Contract clauses are not excluded wholesale: they
+/// generate clause mutants instead (see `collect_mutants`).
 fn in_excluded(range: (usize, usize), excluded: &[(usize, usize)]) -> bool {
   excluded
     .iter()
@@ -303,9 +314,10 @@ const fn is_comparison(op: togi_hir::BinaryOp) -> bool {
 }
 
 /// Generates every mutant of every exported (non-test) function body
-/// in source order: files in package order, then by byte range, then
-/// by replacement text. Generation is a pure function of the sources,
-/// so survivor ordering is identical across runs.
+/// and every comparison flip of its `#[requires]` / `#[ensures]`
+/// clauses, in source order: files in package order, then by byte
+/// range, then by replacement text. Generation is a pure function
+/// of the sources, so survivor ordering is identical across runs.
 #[allow(
   clippy::too_many_lines,
   reason = "one scan over every exported body: exclusion ranges, literal bumps and operator flips belong together"
@@ -330,10 +342,23 @@ fn collect_mutants(
         continue;
       }
       let with_map = togi_hir::function_body_with_source_map(db, *file_id, item.id);
+      // Contract clauses generate clause mutants: a comparison flip
+      // inside a `requires`/`ensures` clause (same operator set as
+      // body mutants), reported with its clause. Refinement and
+      // loop-invariant ranges stay excluded from generation.
+      let mut clause_ranges: Vec<(&'static str, (usize, usize))> = Vec::new();
+      for (kind, ranges) in [
+        ("requires", &with_map.source_map.requires_ranges),
+        ("ensures", &with_map.source_map.ensures_ranges),
+      ] {
+        clause_ranges.extend(
+          ranges
+            .iter()
+            .map(|range| (kind, (usize::from(range.start()), usize::from(range.end())))),
+        );
+      }
       let mut excluded: Vec<(usize, usize)> = Vec::new();
       for ranges in [
-        &with_map.source_map.requires_ranges,
-        &with_map.source_map.ensures_ranges,
         &with_map.source_map.refinement_ranges,
         &with_map.source_map.loop_invariant_ranges,
       ] {
@@ -344,9 +369,54 @@ fn collect_mutants(
         );
       }
       let line_of = |at: usize| disk.text[.. at.min(disk.text.len())].matches('\n').count() + 1;
+      let clause_of = |range: (usize, usize)| {
+        clause_ranges
+          .iter()
+          .find(|(_, (start, end))| range.0 >= *start && range.0 < *end)
+          .map(|(kind, _)| *kind)
+      };
       for (index, expr) in with_map.body.exprs.iter().enumerate() {
         let expr_id = togi_hir::ExprId(u32::try_from(index).unwrap_or(u32::MAX));
         let range = range_of(&with_map.source_map, expr_id);
+        if let Some(clause) = clause_of(range) {
+          // Only comparison flips are generated inside a clause:
+          // literal bumps and arithmetic swaps there would change
+          // the spec's constants rather than its boundary, and the
+          // clause mutants exist to probe exactly those boundaries.
+          let togi_hir::Expr::Binary { op, left, right } = expr else {
+            continue;
+          };
+          if !is_comparison(*op) {
+            continue;
+          }
+          let left_range = range_of(&with_map.source_map, *left);
+          let right_range = range_of(&with_map.source_map, *right);
+          let Some((op_range, original, replacement)) = operator_range(
+            &disk.text,
+            &operator_tokens,
+            left_range.1,
+            right_range.0,
+            *op,
+          ) else {
+            continue;
+          };
+          if !clause_ranges.iter().any(|(kind, (start, end))| {
+            *kind == clause && op_range.0 >= *start && op_range.0 < *end
+          }) {
+            continue;
+          }
+          mutants.push(Mutant {
+            file_index,
+            function_name: item.name.clone(),
+            clause: Some(clause),
+            range: op_range,
+            description: format!("comparison {original} -> {replacement}"),
+            original,
+            replacement,
+            line: line_of(op_range.0),
+          });
+          continue;
+        }
         if in_excluded(range, &excluded) {
           continue;
         }
@@ -369,6 +439,7 @@ fn collect_mutants(
               mutants.push(Mutant {
                 file_index,
                 function_name: item.name.clone(),
+                clause: None,
                 range,
                 original: original.to_owned(),
                 description: format!("integer literal {original} -> {replacement}"),
@@ -401,6 +472,7 @@ fn collect_mutants(
             mutants.push(Mutant {
               file_index,
               function_name: item.name.clone(),
+              clause: None,
               range: op_range,
               original,
               description,
@@ -508,8 +580,11 @@ fn mutant_verdict_line(verdict: &str, files: &[DiskFile], mutant: &Mutant) -> St
   let rel = files
     .get(mutant.file_index)
     .map_or("?", |disk| disk.rel.as_str());
+  let clause = mutant
+    .clause
+    .map_or_else(String::new, |clause| format!(" ({clause} clause)"));
   format!(
-    "{verdict} mutant: {rel}:{}: {} in `{}` ({} -> {})",
+    "{verdict} mutant: {rel}:{}: {} in `{}`{clause} ({} -> {})",
     mutant.line, mutant.description, mutant.function_name, mutant.original, mutant.replacement
   )
 }
@@ -605,5 +680,85 @@ fn run_mutants(
       MUTANT_RUN_TIMEOUT.as_secs()
     );
     ExitCode::FAILURE
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use togi_cli::workspace::DiskFile;
+  use togi_syntax::FileKind;
+
+  use super::{Mutant, collect_mutants, mutant_verdict_line};
+
+  fn collect(source: &str) -> Vec<Mutant> {
+    let db = togi_db::Database::default();
+    let file = togi_db::SourceFile::new(&db, "m.tg".to_owned(), source.to_owned(), FileKind::Tg);
+    let files = vec![DiskFile {
+      rel: "m.tg".to_owned(),
+      text: source.to_owned(),
+      kind: FileKind::Tg,
+    }];
+    collect_mutants(&db, &files, &[file])
+  }
+
+  #[test]
+  fn contract_clauses_generate_comparison_mutants() {
+    let source = "#[requires(x > 0)]\n\
+                  #[ensures(result > x)]\n\
+                  export fn inc(x: Int) -> Int = x + 1\n";
+    let mutants = collect(source);
+    let clauses: Vec<&Mutant> = mutants.iter().filter(|m| m.clause.is_some()).collect();
+    assert_eq!(clauses.len(), 2, "{mutants:?}");
+    assert_eq!(clauses[0].clause, Some("requires"), "{mutants:?}");
+    assert_eq!(clauses[0].line, 1, "{mutants:?}");
+    assert_eq!(clauses[0].original, ">", "{mutants:?}");
+    assert_eq!(clauses[0].replacement, "<", "{mutants:?}");
+    assert_eq!(clauses[1].clause, Some("ensures"), "{mutants:?}");
+    assert_eq!(clauses[1].line, 2, "{mutants:?}");
+    // Wholesale exclusion is gone for clauses, but literal bumps and
+    // arithmetic swaps are still body-only: the `1` bump mutants
+    // carry no clause, and no clause mutant edits the literal `0`.
+    assert!(
+      mutants
+        .iter()
+        .any(|m| m.clause.is_none() && m.description.starts_with("integer literal")),
+      "{mutants:?}"
+    );
+    assert!(
+      clauses.iter().all(|m| m.original == ">"),
+      "clause mutants flip comparisons only: {mutants:?}"
+    );
+    // The verdict line reports the clause location.
+    let files = vec![DiskFile {
+      rel: "m.tg".to_owned(),
+      text: source.to_owned(),
+      kind: FileKind::Tg,
+    }];
+    let line = mutant_verdict_line("surviving", &files, clauses[1]);
+    assert!(
+      line.contains("(ensures clause)") && line.contains("m.tg:2:"),
+      "verdict must name the clause and its line: {line}"
+    );
+  }
+
+  #[test]
+  fn clause_arithmetic_and_literals_are_not_mutated() {
+    // `x + 1 > 0`: only the comparison flips as a clause mutant;
+    // the `+` swap and the `1`/`0` bumps stay body-only (none here,
+    // the body is a plain name).
+    let source = "#[requires(x + 1 > 0)]\nexport fn f(x: Int) -> Bool = x > 0\n";
+    let mutants = collect(source);
+    let clauses: Vec<&Mutant> = mutants.iter().filter(|m| m.clause.is_some()).collect();
+    assert_eq!(clauses.len(), 1, "{mutants:?}");
+    assert_eq!(clauses[0].original, ">", "{mutants:?}");
+    // Two comparisons joined by `&&` in one clause flip separately.
+    let source = "#[requires(x > 0 && x < 10)]\nexport fn g(x: Int) -> Int = x\n";
+    let mutants = collect(source);
+    let clauses: Vec<&Mutant> = mutants.iter().filter(|m| m.clause.is_some()).collect();
+    assert_eq!(clauses.len(), 2, "{mutants:?}");
+    assert!(
+      clauses.iter().all(|m| m.clause == Some("requires")),
+      "{mutants:?}"
+    );
   }
 }

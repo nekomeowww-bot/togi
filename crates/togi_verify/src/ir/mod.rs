@@ -13,7 +13,7 @@ mod lower;
 mod references;
 mod types;
 
-pub use function::{lower_function, lower_type};
+pub use function::{lower_function, lower_function_with_package_tags, lower_type};
 pub use references::hir_references;
 pub use types::{
   AxiomEntry,

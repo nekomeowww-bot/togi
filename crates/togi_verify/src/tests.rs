@@ -1,3 +1,5 @@
+use std::{fs, path::Path};
+
 use togi_db::{Database, Package, SourceFile};
 use togi_syntax::FileKind;
 
@@ -565,6 +567,88 @@ fn loop_invariant_pure_prefix_rhs_is_proven() {
   let receipt = run_receipt(source, None, &solver);
   assert_eq!(receipt.obligations[0].status, "proven", "{receipt:?}");
   assert!(receipt.diagnostics.is_empty(), "{receipt:?}");
+}
+
+fn write_dep(root: &Path, rel: &str, text: &str) {
+  let path = root.join(rel);
+  fs::create_dir_all(path.parent().unwrap()).unwrap();
+  fs::write(path, text).unwrap();
+}
+
+/// A one-file package importing `double` from a `node_modules`
+/// dependency whose `.d.ts` is `dts`, verified and receipted.
+fn run_receipt_with_dep(source: &str, dts: &str) -> super::VerificationReceipt {
+  let dir = tempfile::tempdir().unwrap();
+  let root = dir.path();
+  write_dep(
+    root,
+    "node_modules/dep-togi/package.json",
+    "{\n  \"name\": \"dep-togi\",\n  \"exports\": {\n    \".\": {\n      \"types\": \"./dist/index.d.ts\",\n      \"import\": \"./dist/index.js\"\n    }\n  }\n}\n",
+  );
+  write_dep(root, "node_modules/dep-togi/dist/index.d.ts", dts);
+  write_dep(
+    root,
+    "node_modules/dep-togi/dist/index.js",
+    "export function double(x) { return x * 2; }\n",
+  );
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tg".to_owned(), source.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, root.to_string_lossy().into_owned(), vec![file]);
+  verify_package_with_solver(&db, package, None, &unavailable())
+}
+
+const TAGGED_DTS: &str = "/** @togi-interface 1 */\n\n\
+  /** @togi fn double(x: Int) -> Int */\n\
+  export function double(x: number): number;\n";
+
+#[test]
+fn tagged_dep_call_is_a_package_tag_axiom() {
+  let source = "import { double } from 'dep-togi'\n\n\
+                #[requires(x > 0)]\n\
+                #[ensures(result > x)]\n\
+                export fn bump(x: Int) -> Int = double(x) + 1\n";
+  let receipt = run_receipt_with_dep(source, TAGGED_DTS);
+  assert_eq!(receipt.axioms.len(), 1, "{receipt:?}");
+  let axiom = &receipt.axioms[0];
+  assert_eq!(axiom.callee, "double", "{receipt:?}");
+  assert_eq!(axiom.function, "bump", "{receipt:?}");
+  assert!(
+    axiom.reason.contains("package tag")
+      && axiom.reason.contains("dep-togi")
+      && axiom
+        .reason
+        .contains("node_modules/dep-togi/dist/index.d.ts"),
+    "the axiom reason must name the package and the @togi tag origin \
+     file, got: {}",
+    axiom.reason
+  );
+}
+
+#[test]
+fn plain_dep_call_keeps_the_generic_axiom() {
+  // No `@togi` interface: the dependency is trusted only as plain
+  // extern, so the receipt keeps the generic unverified reason.
+  let source = "import { double } from 'dep-togi'\n\n\
+                export fn bump(x: Int) -> Int = double(x) + 1\n";
+  let receipt = run_receipt_with_dep(source, "export function double(x: number): number;\n");
+  assert_eq!(receipt.axioms.len(), 1, "{receipt:?}");
+  assert_eq!(
+    receipt.axioms[0].reason, "call to unverified/extern function",
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn tagged_namespace_dep_call_is_a_package_tag_axiom() {
+  let source = "import * as dep from 'dep-togi'\n\n\
+                export fn bump(x: Int) -> Int = dep.double(x) + 1\n";
+  let receipt = run_receipt_with_dep(source, TAGGED_DTS);
+  assert_eq!(receipt.axioms.len(), 1, "{receipt:?}");
+  assert_eq!(receipt.axioms[0].callee, "dep.double", "{receipt:?}");
+  assert!(
+    receipt.axioms[0].reason.contains("package tag"),
+    "{receipt:?}"
+  );
 }
 
 #[test]
