@@ -97,6 +97,102 @@ fn assert_async_rejected(diagnostics: &[String]) {
 }
 
 #[test]
+fn namespace_call_results_are_checked_against_entry_exports() {
+  // Direct call result: `get().secret()` where `get` returns the
+  // namespace itself.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       fn get() = aa\n\
+       export fn go() -> Int with Js = get().secret()\n",
+    ),
+    "secret",
+  );
+  // Through a binding: `let x = get(); x.secret()`.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       fn get() = aa\n\
+       export fn go() -> Int with Js {\n\
+         let x = get()\n\
+         x.secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // The callee builds the namespace through its own local alias.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       fn get() {\n\
+         let x = aa\n\
+         x\n\
+       }\n\
+       export fn go() -> Int with Js = get().secret()\n",
+    ),
+    "secret",
+  );
+  // Two hops through same-module functions.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       fn inner() = aa\n\
+       fn outer() = inner()\n\
+       export fn go() -> Int with Js = outer().secret()\n",
+    ),
+    "secret",
+  );
+  // Destructured from a call result.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       fn get() = aa\n\
+       export fn go() -> Int with Js {\n\
+         let { secret } = get()\n\
+         secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Clean controls: entry members through call results pass.
+  for main in [
+    "import * as aa from 'aa'\n\
+     fn get() = aa\n\
+     export fn go() -> Int with Js = get().pubFn()\n",
+    "import * as aa from 'aa'\n\
+     fn get() = aa\n\
+     export fn go() -> Int with Js {\n\
+       let x = get()\n\
+       x.pubFn()\n\
+     }\n",
+  ] {
+    let diagnostics = check_with_aa_source(main);
+    assert!(
+      !diagnostics
+        .iter()
+        .any(|d| d.contains("togi/missing-export")),
+      "{diagnostics:?} for {main:?}"
+    );
+  }
+  // Shadowing control: a local closure bound under the callee name
+  // is not the module `fn`, so no tracing (and no diagnostic).
+  let diagnostics = check_with_aa_source(
+    "import * as aa from 'aa'\n\
+     fn get() = aa\n\
+     export fn go() -> Int with Js {\n\
+       let get = () => { secret: 1 }\n\
+       get().secret\n\
+     }\n",
+  );
+  assert!(
+    !diagnostics
+      .iter()
+      .any(|d| d.contains("togi/missing-export")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
 #[allow(
   clippy::too_many_lines,
   reason = "one spelling per repro form, kept together for the audit trail"
@@ -417,4 +513,117 @@ fn extracted_extern_objects_keep_their_escape_verdicts() {
     !diagnostics.iter().any(|d| d.contains("`Async`")),
     "{diagnostics:?}"
   );
+}
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one spelling per repro form, kept together for the audit trail"
+)]
+fn extern_objects_keep_escape_verdicts_through_calls_closures_and_pipes() {
+  // Closure-returned object, member call on the call result.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = () => api\n\
+       f().register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // The same through a binding of the call result.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = () => api\n\
+       let a2 = f()\n\
+       a2.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Same-module function returning the extracted object.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}fn getApi() = dep.api\n\
+       export fn go() -> () with Js = getApi().register(() => later().await)\n"
+    ),
+  ));
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}fn getApi() {{\n\
+         let api = dep.api\n\
+         api\n\
+       }}\n\
+       export fn go() -> () with Js = getApi().register(() => later().await)\n"
+    ),
+  ));
+  // Pipe-capture member call on the piped receiver.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       api |> _.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js = dep.api |> _.register(() => later().await)\n"
+    ),
+  ));
+  // `Promise`-accepting declarations stay clean through every form.
+  for main in [
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = () => api\n\
+       f().register(() => later().await)\n\
+       }}\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}fn getApi() = dep.api\n\
+       export fn go() -> () with Js = getApi().register(() => later().await)\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js = dep.api |> _.register(() => later().await)\n"
+    ),
+  ] {
+    let diagnostics = check_with_bare_dep(PROMISE_DTS, &main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
+  // Pure callbacks through the same forms: clean.
+  for main in [
+    "import * as dep from 'dep-togi'\n\
+     export fn go() -> () with Js {\n\
+       let api = dep.api\n\
+       let f = () => api\n\
+       f().register(() => {\n\
+         let _ = 1\n\
+       })\n\
+     }\n",
+    "import * as dep from 'dep-togi'\n\
+     export fn go() -> () with Js {\n\
+       let api = dep.api\n\
+       api |> _.register(() => {\n\
+         let _ = 1\n\
+       })\n\
+     }\n",
+  ] {
+    let diagnostics = check_with_bare_dep(VOID_DTS, main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
+  // Genuine dep direct forms still reject as before (control).
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js = dep.api.register(() => later().await)\n"
+    ),
+  ));
 }

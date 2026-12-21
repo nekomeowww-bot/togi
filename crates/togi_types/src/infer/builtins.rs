@@ -504,16 +504,24 @@ impl Checker<'_> {
       Some(Expr::Path(segments)) => segments
         .first()
         .is_some_and(|root| self.chain_root_is_genuine(root)),
-      Some(Expr::Member { .. } | Expr::Index { .. }) => self
-        .chain_root_name(callee)
-        .is_some_and(|root| self.chain_root_is_genuine(&root)),
+      Some(Expr::Member { .. } | Expr::Index { .. }) => {
+        self
+          .chain_root_name(callee)
+          .is_some_and(|root| self.chain_root_is_genuine(&root))
+          // A computed receiver tracing to a dep object (`f().register(…)`
+          // through a closure/`fn` return, a pipe capture) is a
+          // genuine JS call by its traced provenance.
+          || self.init_provenance(callee).is_some()
+      },
       // Decision (documented): an `unsafe`-wrapped callee counts
       // genuine only when the wrapped expression is itself a
       // genuine member-access/call/name on a genuine root — the
       // wrapper neither creates nor destroys genuineness (hence
-      // the merged `Call`/`Unsafe` arm).
+      // the merged `Call`/`Unsafe` arm). A call result tracing to
+      // a dep object counts for the same reason as above.
       Some(Expr::Call { callee: inner, .. } | Expr::Unsafe(inner)) =>
-        self.callee_is_genuine_extern_depth(inner, depth + 1),
+        self.callee_is_genuine_extern_depth(inner, depth + 1)
+          || self.init_provenance(callee).is_some(),
       Some(Expr::Block {
         tail: Some(tail), ..
       }) => self.callee_is_genuine_extern_depth(tail, depth + 1),

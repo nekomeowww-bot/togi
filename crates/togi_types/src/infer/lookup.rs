@@ -31,6 +31,24 @@ use super::{
   pattern_names,
 };
 
+/// Whether tracing a callee through a closure binding decided
+/// its provenance (`Traced`, possibly carrying none) or did not
+/// apply (`Untraced`, identifiers fall through to the declared
+/// return-type provenance).
+enum TracedCall {
+  Untraced,
+  Traced(Option<ExternProvenance>),
+}
+
+/// Whether a computed receiver carries traced provenance for the
+/// escape verdicts: `Untracked` leaves the syntactic-root checks
+/// in charge; `Verdict` carries the (possibly undecidable)
+/// verdict.
+enum ReceiverVerdict {
+  Untracked,
+  Verdict(Option<bool>),
+}
+
 impl Checker<'_> {
   pub(super) fn lookup(&mut self, name: &str) -> Option<Type> {
     for scope in self.scopes.iter().rev() {
@@ -521,6 +539,14 @@ impl Checker<'_> {
         )
       });
     }
+    // A computed receiver (`f().register(…)`, `($capture).register(…)`
+    // inside a pipe): decompose the member chain to its base
+    // expression and decide by the base's traced provenance.
+    if let ReceiverVerdict::Verdict(verdict) =
+      self.receiver_param_verdict(callee, arg_name, arg_index)
+    {
+      return verdict;
+    }
     if self.scopes.iter().any(|scope| scope.contains_key(head)) || self.module_level_binds(head) {
       return None;
     }
@@ -622,6 +648,18 @@ impl Checker<'_> {
   /// non-`Promise` return; `None` otherwise (the `ctl` prohibition
   /// in `check_function_escapes_to_js` is unconditional).
   pub(super) fn extern_member_accepts_promise(&mut self, target: ExprId) -> Option<bool> {
+    // A computed receiver (`f().onclick = …`): decide by the
+    // receiver base's traced provenance through the member chain.
+    if let Some((base, chain)) = member_chain_base(&self.body, target)
+      && !chain.is_empty()
+      && !matches!(
+        self.body.exprs.get(base.index()),
+        Some(Expr::Name(_) | Expr::Path(_))
+      )
+      && let Some(prov) = self.init_provenance(base)
+    {
+      return self.provenance_member_verdict(&prov, &chain);
+    }
     let segments = self.path_segments(target);
     if segments.len() < 2 {
       return None;
@@ -680,6 +718,45 @@ impl Checker<'_> {
       return self.module_binding_provenance(head);
     }
     None
+  }
+
+  /// The `Promise` verdict for a member call whose receiver is a
+  /// computed expression (`f().register(…)`, a pipe capture):
+  /// `Some(verdict)` when the receiver base carries traced
+  /// provenance, `None` when it carries none (the syntactic-root
+  /// checks then stand). The verdict itself may be `None` on
+  /// undecidable declarations, exactly as for a tracked head.
+  fn receiver_param_verdict(
+    &self,
+    callee: ExprId,
+    arg_name: Option<&str>,
+    arg_index: usize,
+  ) -> ReceiverVerdict {
+    let Some((base, chain)) = member_chain_base(&self.body, callee) else {
+      return ReceiverVerdict::Untracked;
+    };
+    if chain.is_empty() {
+      return ReceiverVerdict::Untracked;
+    }
+    let Some(prov) = self.init_provenance(base) else {
+      return ReceiverVerdict::Untracked;
+    };
+    let verdict = self.provenance_param_verdict(&prov, &chain, arg_name, arg_index);
+    let verdict = verdict.or_else(|| {
+      let full = provenance_full_chain(&prov, &chain);
+      full.last().and_then(|member| {
+        crate::pkg_interface::dts_param_accepts_promise(
+          self.db,
+          self.package,
+          self.file.path(self.db),
+          provenance_source(&prov),
+          member,
+          arg_name,
+          arg_index,
+        )
+      })
+    });
+    ReceiverVerdict::Verdict(verdict)
   }
 
   /// The `Promise` verdict for one parameter of the function at
@@ -757,6 +834,17 @@ impl Checker<'_> {
   /// a module-level binding's syntactic provenance, or the import
   /// binding itself.
   pub(super) fn name_provenance(&self, name: &str) -> Option<ExternProvenance> {
+    // A pipe capture (`api |> _.register(…)` lowers the right side
+    // to `$capture => $capture.register(…)`, applied to the piped
+    // value): the capture carries the piped receiver's provenance
+    // while that closure body is inferred. Piped values that
+    // themselves read a capture resolve to none here (the scan
+    // shadows `$capture`), so nested captures stay conservative.
+    if name == "$capture"
+      && let Some(prov) = self.pipe_capture_provenance()
+    {
+      return Some(prov);
+    }
     if let Some(prov) = self.binding_provenance(name) {
       return Some(prov);
     }
@@ -767,6 +855,32 @@ impl Checker<'_> {
       return self.module_binding_provenance(name);
     }
     self.import_provenance(name)
+  }
+
+  /// The provenances of every pipe-capture closure's piped value
+  /// in this body, when they all agree on one.
+  fn pipe_capture_provenance(&self) -> Option<ExternProvenance> {
+    let mut shadowed = BTreeSet::new();
+    shadowed.insert("$capture".to_owned());
+    let mut result: Option<ExternProvenance> = None;
+    for expr in &self.body.exprs {
+      let Expr::Pipe { left, right } = expr else {
+        continue;
+      };
+      let Some(Expr::Closure { params, .. }) = self.body.exprs.get(right.index()).cloned() else {
+        continue;
+      };
+      if params.len() != 1 || params[0].name != "$capture" {
+        continue;
+      }
+      let prov = self.init_provenance_depth(*left, 0, &shadowed, None)?;
+      if result.as_ref().is_none() {
+        result = Some(prov);
+      } else if result.as_ref() != Some(&prov) {
+        return None;
+      }
+    }
+    result
   }
 
   /// The dep provenance an import binding introduces: the whole
@@ -803,44 +917,76 @@ impl Checker<'_> {
   /// provenance, wrappers recurse, and conditionals only when
   /// every branch agrees. `None` carries no provenance.
   pub(super) fn init_provenance(&self, init: ExprId) -> Option<ExternProvenance> {
-    self.init_provenance_depth(init, 0)
+    self.init_provenance_depth(init, 0, &BTreeSet::new(), None)
   }
 
-  fn init_provenance_depth(&self, init: ExprId, depth: usize) -> Option<ExternProvenance> {
+  /// `shadowed` names (closure parameters of a closure whose body
+  /// is being traced) resolve to no provenance; `capture` is the
+  /// one pipe-capture parameter substituted by the piped value's
+  /// provenance while a pipe's right-hand closure body is traced.
+  #[allow(clippy::too_many_arguments, reason = "one tracing context")]
+  fn init_provenance_depth(
+    &self,
+    init: ExprId,
+    depth: usize,
+    shadowed: &BTreeSet<String>,
+    capture: Option<&(String, ExternProvenance)>,
+  ) -> Option<ExternProvenance> {
     if depth > 64 {
       return None;
     }
     match self.body.exprs.get(init.index())?.clone() {
-      Expr::Name(name) => self.name_provenance(&name),
+      Expr::Name(name) => {
+        if let Some((param, prov)) = capture
+          && param == &name
+        {
+          return Some(prov.clone());
+        }
+        if shadowed.contains(&name) {
+          return None;
+        }
+        self.name_provenance(&name)
+      },
       Expr::Path(segments) => {
-        let prov = self.name_provenance(segments.first()?)?;
+        let root = segments.first()?;
+        if let Some((param, prov)) = capture
+          && param == root
+        {
+          return Some(provenance_append_path(prov.clone(), &segments[1 ..]));
+        }
+        if shadowed.contains(root) {
+          return None;
+        }
+        let prov = self.name_provenance(root)?;
         Some(provenance_append_path(prov, &segments[1 ..]))
       },
       Expr::Member { object, name } => {
-        let prov = self.init_provenance_depth(object, depth + 1)?;
+        let prov = self.init_provenance_depth(object, depth + 1, shadowed, capture)?;
         Some(provenance_append(prov, &name))
       },
-      Expr::Call { callee, .. } => {
-        let callee_prov = self.init_provenance_depth(callee, depth + 1)?;
-        self.call_result_provenance(&callee_prov)
-      },
-      Expr::Unsafe(inner) => self.init_provenance_depth(inner, depth + 1),
+      Expr::Call { callee, .. } =>
+        self.traced_call_provenance(callee, depth + 1, shadowed, capture),
+      Expr::Pipe { left, right } =>
+        self.pipe_result_provenance(left, right, depth + 1, shadowed, capture),
+      Expr::Closure { params, body, .. } =>
+        self.closure_body_provenance(&params, body, depth + 1, shadowed, capture),
+      Expr::Unsafe(inner) => self.init_provenance_depth(inner, depth + 1, shadowed, capture),
       Expr::Block {
         tail: Some(tail), ..
-      } => self.init_provenance_depth(tail, depth + 1),
+      } => self.init_provenance_depth(tail, depth + 1, shadowed, capture),
       Expr::If {
         then_branch,
         else_branch: Some(else_branch),
         ..
       } => {
-        let then_prov = self.init_provenance_depth(then_branch, depth + 1)?;
-        let else_prov = self.init_provenance_depth(else_branch, depth + 1)?;
+        let then_prov = self.init_provenance_depth(then_branch, depth + 1, shadowed, capture)?;
+        let else_prov = self.init_provenance_depth(else_branch, depth + 1, shadowed, capture)?;
         (then_prov == else_prov).then_some(then_prov)
       },
       Expr::Match { arms, .. } => {
         let mut result: Option<ExternProvenance> = None;
         for (index, arm) in arms.iter().enumerate() {
-          let prov = self.init_provenance_depth(arm.body, depth + 1)?;
+          let prov = self.init_provenance_depth(arm.body, depth + 1, shadowed, capture)?;
           if index == 0 {
             result = Some(prov);
           } else if result.as_ref() != Some(&prov) {
@@ -850,6 +996,176 @@ impl Checker<'_> {
         result
       },
       _ => None,
+    }
+  }
+
+  /// The provenance of a closure body's value: the body traced with
+  /// the closure's parameters shadowed (a captured pipe parameter
+  /// keeps its substitution unless a parameter shadows it).
+  fn closure_body_provenance(
+    &self,
+    params: &[togi_hir::Param],
+    body: ExprId,
+    depth: usize,
+    shadowed: &BTreeSet<String>,
+    capture: Option<&(String, ExternProvenance)>,
+  ) -> Option<ExternProvenance> {
+    let mut inner_shadowed = shadowed.clone();
+    for param in params {
+      inner_shadowed.insert(param.name.clone());
+      if let Some(pattern) = param.pattern {
+        inner_shadowed.extend(pattern_names(&self.body, pattern));
+      }
+    }
+    let inner_capture = capture.filter(|(param, _)| !inner_shadowed.contains(param));
+    self.init_provenance_depth(body, depth, &inner_shadowed, inner_capture)
+  }
+
+  /// The provenance of a pipe result: a capture closure body traced
+  /// with its parameter substituted by the piped value's
+  /// provenance, a call already carrying the piped hole traced as
+  /// that call, anything else traced as a call of the right side on
+  /// the piped value.
+  fn pipe_result_provenance(
+    &self,
+    left: ExprId,
+    right: ExprId,
+    depth: usize,
+    shadowed: &BTreeSet<String>,
+    capture: Option<&(String, ExternProvenance)>,
+  ) -> Option<ExternProvenance> {
+    match self.body.exprs.get(right.index())?.clone() {
+      Expr::Closure { params, body, .. } if params.len() == 1 => {
+        let left_prov = self.init_provenance_depth(left, depth, shadowed, capture)?;
+        let capture = (params[0].name.clone(), left_prov);
+        self.closure_body_provenance(&params, body, depth, shadowed, Some(&capture))
+      },
+      Expr::Call { .. } => self.init_provenance_depth(right, depth, shadowed, capture),
+      _ => self.traced_call_provenance(right, depth, shadowed, capture),
+    }
+  }
+
+  /// The provenance of calling the value at `callee`: a closure
+  /// callee traces its body, a plain name traces a same-module
+  /// `fn`'s returns or a closure binding's bodies when every write
+  /// to it is a closure, and anything else keeps the declared
+  /// return-type provenance of the callee's own provenance.
+  fn traced_call_provenance(
+    &self,
+    callee: ExprId,
+    depth: usize,
+    shadowed: &BTreeSet<String>,
+    capture: Option<&(String, ExternProvenance)>,
+  ) -> Option<ExternProvenance> {
+    match self.body.exprs.get(callee.index())?.clone() {
+      Expr::Closure { params, body, .. } =>
+        self.closure_body_provenance(&params, body, depth, shadowed, capture),
+      Expr::Name(name) => {
+        let captured = capture.is_some_and(|(param, _)| param == &name);
+        if !captured && !shadowed.contains(&name) {
+          if let TracedCall::Traced(traced) = self.local_closure_call_provenance(&name, depth) {
+            return traced;
+          }
+          if !self.name_locally_live(&name)
+            && !self.module_let_binds(&name)
+            && let Some(item) = self.module_fn_item(&name)
+          {
+            return self.syn_fn_return_provenance(item, depth);
+          }
+          if self.module_let_binds(&name)
+            && let TracedCall::Traced(traced) = self.module_closure_call_provenance(&name, depth)
+          {
+            return traced;
+          }
+        }
+        let callee_prov = self.init_provenance_depth(callee, depth, shadowed, capture)?;
+        self.call_result_provenance(&callee_prov)
+      },
+      _ => {
+        let callee_prov = self.init_provenance_depth(callee, depth, shadowed, capture)?;
+        self.call_result_provenance(&callee_prov)
+      },
+    }
+  }
+
+  /// The traced call provenance of the local binding `name` when
+  /// every write to it in this body is a closure: the closure
+  /// bodies' provenances, only when they all agree. `Untraced`
+  /// means the binding is no closure binding here.
+  fn local_closure_call_provenance(&self, name: &str, depth: usize) -> TracedCall {
+    let inits = closure_binding_inits(&self.body, name);
+    if inits.is_empty() {
+      return TracedCall::Untraced;
+    }
+    let mut result: Option<ExternProvenance> = None;
+    for (index, init) in inits.iter().enumerate() {
+      let Some(Expr::Closure { params, body, .. }) = self
+        .body
+        .exprs
+        .get(unwrap_id(&self.body, *init).index())
+        .cloned()
+      else {
+        return TracedCall::Untraced;
+      };
+      let Some(prov) =
+        self.closure_body_provenance(&params, body, depth + 1, &BTreeSet::new(), None)
+      else {
+        return TracedCall::Untraced;
+      };
+      if index == 0 {
+        result = Some(prov);
+      } else if result.as_ref() != Some(&prov) {
+        return TracedCall::Traced(None);
+      }
+    }
+    TracedCall::Traced(result)
+  }
+
+  /// The traced call provenance of the module-level `let` binding
+  /// `name` when every write to it module-wide is a closure,
+  /// evaluated syntactically in its defining body. `None` (the
+  /// outer) means no closure binding decides it.
+  fn module_closure_call_provenance(&self, name: &str, depth: usize) -> TracedCall {
+    let mut result: Option<ExternProvenance> = None;
+    let mut seen = false;
+    for item in &self.tree.items {
+      let Item::TopLevel(top) = item else {
+        continue;
+      };
+      let body = togi_hir::function_body(self.db, self.file, top.id);
+      for init in closure_binding_inits(&body, name) {
+        let Some(Expr::Closure {
+          params,
+          body: inner,
+          ..
+        }) = body.exprs.get(unwrap_id(&body, init).index()).cloned()
+        else {
+          return TracedCall::Untraced;
+        };
+        seen = true;
+        let mut locals: BTreeMap<String, Option<ExternProvenance>> = BTreeMap::new();
+        for param in &params {
+          locals.insert(param.name.clone(), None);
+          if let Some(pattern) = param.pattern {
+            for bound in pattern_names(&body, pattern) {
+              locals.insert(bound, None);
+            }
+          }
+        }
+        let Some(prov) = self.syn_provenance(&body, inner, &locals, depth + 1) else {
+          return TracedCall::Untraced;
+        };
+        if result.as_ref().is_none() {
+          result = Some(prov);
+        } else if result.as_ref() != Some(&prov) {
+          return TracedCall::Traced(None);
+        }
+      }
+    }
+    if seen {
+      TracedCall::Traced(result)
+    } else {
+      TracedCall::Untraced
     }
   }
 
@@ -1739,9 +2055,64 @@ impl Checker<'_> {
         let prov = self.syn_provenance(body, object, locals, depth + 1)?;
         Some(provenance_append(prov, &name))
       },
-      Expr::Call { callee, .. } => {
-        let callee_prov = self.syn_provenance(body, callee, locals, depth + 1)?;
-        self.call_result_provenance(&callee_prov)
+      Expr::Call { callee, .. } => match body.exprs.get(callee.index()).cloned() {
+        Some(Expr::Closure {
+          params,
+          body: inner,
+          ..
+        }) => {
+          let mut inner_locals = locals.clone();
+          for param in &params {
+            inner_locals.insert(param.name.clone(), None);
+            if let Some(pattern) = param.pattern {
+              for bound in pattern_names(body, pattern) {
+                inner_locals.insert(bound, None);
+              }
+            }
+          }
+          self.syn_provenance(body, inner, &inner_locals, depth + 1)
+        },
+        Some(Expr::Name(name)) if !locals.contains_key(&name) && !self.module_let_binds(&name) =>
+          if let Some(item) = self.module_fn_item(&name) {
+            self.syn_fn_return_provenance(item, depth + 1)
+          } else {
+            let callee_prov = self.syn_provenance(body, callee, locals, depth + 1)?;
+            self.call_result_provenance(&callee_prov)
+          },
+        _ => {
+          let callee_prov = self.syn_provenance(body, callee, locals, depth + 1)?;
+          self.call_result_provenance(&callee_prov)
+        },
+      },
+      Expr::Closure {
+        params,
+        body: inner,
+        ..
+      } => {
+        let mut inner_locals = locals.clone();
+        for param in &params {
+          inner_locals.insert(param.name.clone(), None);
+          if let Some(pattern) = param.pattern {
+            for bound in pattern_names(body, pattern) {
+              inner_locals.insert(bound, None);
+            }
+          }
+        }
+        self.syn_provenance(body, inner, &inner_locals, depth + 1)
+      },
+      Expr::Pipe { left, right } => match body.exprs.get(right.index()).cloned() {
+        Some(Expr::Closure {
+          params,
+          body: inner,
+          ..
+        }) if params.len() == 1 => {
+          let left_prov = self.syn_provenance(body, left, locals, depth + 1)?;
+          let mut inner_locals = locals.clone();
+          inner_locals.insert(params[0].name.clone(), Some(left_prov));
+          self.syn_provenance(body, inner, &inner_locals, depth + 1)
+        },
+        Some(Expr::Call { .. }) => self.syn_provenance(body, right, locals, depth + 1),
+        _ => None,
       },
       Expr::Unsafe(inner) => self.syn_provenance(body, inner, locals, depth + 1),
       Expr::Block {
@@ -1785,6 +2156,174 @@ impl Checker<'_> {
       return self.module_binding_provenance_depth(name, depth + 1);
     }
     self.import_provenance(name)
+  }
+
+  /// The syntactic dep provenance every exit of the same-module
+  /// `fn` `item` returns (tail plus explicit returns, must-agree):
+  /// the sequential-locals scan of its body, mirroring
+  /// `fn_return_taint_depth` for provenance.
+  fn syn_fn_return_provenance(&self, item: ItemId, depth: usize) -> Option<ExternProvenance> {
+    if depth > 32 {
+      return None;
+    }
+    let body = togi_hir::function_body(self.db, self.file, item);
+    let mut locals: BTreeMap<String, Option<ExternProvenance>> = BTreeMap::new();
+    for param in &body.params {
+      locals.insert(param.name.clone(), None);
+      if let Some(pattern) = param.pattern {
+        for bound in pattern_names(&body, pattern) {
+          locals.insert(bound, None);
+        }
+      }
+    }
+    let mut exits: Vec<Option<ExternProvenance>> = Vec::new();
+    self.syn_ret_stmts(&body, &body.statements, &mut locals, depth, &mut exits);
+    if let Some(tail) = body.tail {
+      let tail_prov = self.syn_ret_value(&body, tail, &mut locals, depth, &mut exits);
+      exits.push(tail_prov);
+    }
+    let mut result: Option<ExternProvenance> = None;
+    for (index, exit) in exits.iter().enumerate() {
+      let exit = exit.clone()?;
+      if index == 0 {
+        result = Some(exit);
+      } else if result.as_ref() != Some(&exit) {
+        return None;
+      }
+    }
+    result
+  }
+
+  /// Sequential statement scan for `syn_fn_return_provenance`:
+  /// `let`/assignment update `locals`, returns record exits.
+  #[allow(clippy::too_many_arguments, reason = "one scan walk state")]
+  fn syn_ret_stmts(
+    &self,
+    body: &Body,
+    statements: &[Statement],
+    locals: &mut BTreeMap<String, Option<ExternProvenance>>,
+    depth: usize,
+    exits: &mut Vec<Option<ExternProvenance>>,
+  ) {
+    for statement in statements {
+      match statement {
+        Statement::Let { pattern, init, .. } => {
+          for (bound, prov) in self.syn_pattern_provenances(body, *init, *pattern, locals, depth) {
+            locals.insert(bound, prov);
+          }
+        },
+        Statement::Assign {
+          target,
+          operator,
+          value,
+        } => {
+          let prov = if operator.is_some() {
+            None
+          } else {
+            self.syn_provenance(body, *value, locals, depth)
+          };
+          if let Some(Expr::Name(name)) = body.exprs.get(target.index()).cloned() {
+            locals.insert(name, prov);
+          }
+        },
+        Statement::Return(Some(id)) => {
+          exits.push(self.syn_provenance(body, *id, locals, depth));
+        },
+        Statement::Return(None) => exits.push(None),
+        Statement::Expr(id) => {
+          let _ = self.syn_ret_value(body, *id, locals, depth, exits);
+        },
+        Statement::LocalFn { name, definition } => {
+          let prov = self.syn_provenance(body, *definition, locals, depth);
+          locals.insert(name.clone(), prov);
+        },
+        Statement::For {
+          pattern,
+          body: loop_body,
+          ..
+        } => {
+          let mut inner = locals.clone();
+          for bound in pattern_names(body, *pattern) {
+            inner.insert(bound, None);
+          }
+          let _ = self.syn_ret_value(body, *loop_body, &mut inner, depth, exits);
+        },
+        Statement::While {
+          body: loop_body, ..
+        } => {
+          let mut inner = locals.clone();
+          let _ = self.syn_ret_value(body, *loop_body, &mut inner, depth, exits);
+        },
+        Statement::Break | Statement::Continue | Statement::Unsupported { .. } => {},
+      }
+    }
+  }
+
+  /// The value provenance of one expression of a scanned body,
+  /// recording any nested `return` exits on the way (returns inside
+  /// a closure are its own, never recorded here).
+  #[allow(clippy::too_many_arguments, reason = "one scan walk state")]
+  fn syn_ret_value(
+    &self,
+    body: &Body,
+    id: ExprId,
+    locals: &mut BTreeMap<String, Option<ExternProvenance>>,
+    depth: usize,
+    exits: &mut Vec<Option<ExternProvenance>>,
+  ) -> Option<ExternProvenance> {
+    if depth > 64 {
+      return None;
+    }
+    match body.exprs.get(id.index())?.clone() {
+      Expr::Block { statements, tail } => {
+        let mut inner = locals.clone();
+        self.syn_ret_stmts(body, &statements, &mut inner, depth, exits);
+        let value = tail.and_then(|tail| self.syn_ret_value(body, tail, &mut inner, depth, exits));
+        syn_merge_locals_back(locals, &inner);
+        value
+      },
+      Expr::If {
+        then_branch,
+        else_branch,
+        ..
+      } => {
+        let mut then_locals = locals.clone();
+        let then_prov = self.syn_ret_value(body, then_branch, &mut then_locals, depth, exits);
+        syn_merge_locals_back(locals, &then_locals);
+        let else_prov = else_branch.and_then(|else_id| {
+          let mut else_locals = locals.clone();
+          self.syn_ret_value(body, else_id, &mut else_locals, depth, exits)
+        })?;
+        (then_prov.as_ref() == Some(&else_prov)).then_some(else_prov)
+      },
+      Expr::Match { subject, arms } => {
+        let mut result: Option<ExternProvenance> = None;
+        for (index, arm) in arms.iter().enumerate() {
+          let mut inner = locals.clone();
+          for (bound, prov) in
+            self.syn_pattern_provenances(body, subject, arm.pattern, &inner, depth)
+          {
+            inner.insert(bound, prov);
+          }
+          let prov = self.syn_ret_value(body, arm.body, &mut inner, depth, exits)?;
+          if index == 0 {
+            result = Some(prov);
+          } else if result.as_ref() != Some(&prov) {
+            return None;
+          }
+        }
+        result
+      },
+      Expr::Return(Some(value)) => {
+        exits.push(self.syn_provenance(body, value, locals, depth));
+        None
+      },
+      Expr::Return(None) => {
+        exits.push(None);
+        None
+      },
+      _ => self.syn_provenance(body, id, locals, depth),
+    }
   }
 
   /// The `Promise` verdict for one parameter of a member of the
@@ -1859,6 +2398,82 @@ impl Checker<'_> {
       _ => Vec::new(),
     }
   }
+}
+
+/// The expression under `unsafe`/block-tail wrappers around `id`.
+fn unwrap_id(body: &Body, mut id: ExprId) -> ExprId {
+  for _ in 0 .. 64 {
+    match body.exprs.get(id.index()) {
+      Some(Expr::Unsafe(inner)) => id = *inner,
+      Some(Expr::Block {
+        tail: Some(tail), ..
+      }) => id = *tail,
+      _ => return id,
+    }
+  }
+  id
+}
+
+/// Every initializer expression written to the plain binding
+/// `name` in `body`: pattern `let`s (plain name only), plain-name
+/// assignments, and local `fn` definitions, from the body's
+/// statements and every nested block's statements.
+fn closure_binding_inits(body: &Body, name: &str) -> Vec<ExprId> {
+  fn push_stmt(body: &Body, stmt: &Statement, name: &str, out: &mut Vec<ExprId>) {
+    match stmt {
+      Statement::Let { pattern, init, .. } => {
+        if let Some(Pattern::Bind { name: bound, .. } | Pattern::Identifier { name: bound, .. }) =
+          body.patterns.get(pattern.index())
+          && bound == name
+        {
+          out.push(*init);
+        }
+      },
+      Statement::Assign { target, value, .. } => {
+        if let Some(Expr::Name(written)) = body.exprs.get(target.index()).cloned()
+          && written == name
+        {
+          out.push(*value);
+        }
+      },
+      Statement::LocalFn {
+        name: fn_name,
+        definition,
+      } if fn_name == name => {
+        out.push(*definition);
+      },
+      _ => {},
+    }
+  }
+  let mut out = Vec::new();
+  for stmt in &body.statements {
+    push_stmt(body, stmt, name, &mut out);
+  }
+  for expr in &body.exprs {
+    if let Expr::Block { statements, .. } = expr {
+      for stmt in statements {
+        push_stmt(body, stmt, name, &mut out);
+      }
+    }
+  }
+  out
+}
+
+/// The base expression and member chain of a member expression:
+/// `f().a.b` decomposes to `(f(), [a, b])`.
+fn member_chain_base(body: &Body, mut id: ExprId) -> Option<(ExprId, Vec<String>)> {
+  let mut chain = Vec::new();
+  for _ in 0 .. 64 {
+    match body.exprs.get(id.index())?.clone() {
+      Expr::Member { object, name } => {
+        chain.push(name);
+        id = object;
+      },
+      _ => break,
+    }
+  }
+  chain.reverse();
+  Some((id, chain))
 }
 
 /// Appends one member step to a provenance (`dep.api` from the

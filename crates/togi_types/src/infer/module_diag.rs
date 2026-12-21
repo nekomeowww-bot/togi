@@ -9,6 +9,7 @@ use super::{
   HandlerClause,
   IfCondition,
   Item,
+  ItemId,
   MISSING_EXPORT_CODE,
   Package,
   Pattern,
@@ -163,6 +164,17 @@ enum NsOrigin {
   Member(usize, String),
 }
 
+/// Context for tracing a call result's origin through a
+/// same-module function declaration: the module's `fn` items by
+/// name, and the seed origins (namespace roots plus module-level
+/// aliases) a traced callee body resolves its free names against.
+struct NsCallCtx<'a> {
+  db: &'a dyn Db,
+  file: SourceFile,
+  fns: BTreeMap<String, ItemId>,
+  seeds: &'a BTreeMap<String, NsOrigin>,
+}
+
 /// One binding write in a body: a pattern bind from `init`, or a
 /// plain-name assignment of `init` (`compound` for `+=` and kin,
 /// which never preserve an origin wholesale).
@@ -190,6 +202,14 @@ fn namespace_alias_diagnostics(
   diagnostics: &mut Vec<Diagnostic>,
 ) {
   let module_bound = module_bound_names(db, file, tree);
+  let fns: BTreeMap<String, ItemId> = tree
+    .items
+    .iter()
+    .filter_map(|item| match item {
+      Item::Function(fn_item) if !fn_item.is_method() => Some((fn_item.name.clone(), fn_item.id)),
+      _ => None,
+    })
+    .collect();
   // Namespace roots no module-level binding shadows.
   let root_origins: BTreeMap<String, NsOrigin> = namespaces
     .iter()
@@ -238,6 +258,12 @@ fn namespace_alias_diagnostics(
     }
     let fp_writes: Vec<(&Body, &NsWrite)> =
       writes.iter().map(|(body, write)| (*body, write)).collect();
+    let module_ctx = NsCallCtx {
+      db,
+      file,
+      fns: fns.clone(),
+      seeds: &root_origins,
+    };
     ns_fixed_point(
       &fp_writes,
       &|name: &str, candidate: &BTreeMap<String, NsOrigin>| {
@@ -249,6 +275,8 @@ fn namespace_alias_diagnostics(
           root_origins.get(name).cloned()
         }
       },
+      Some(&module_ctx),
+      0,
     )
   };
   let mut seeds: BTreeMap<String, NsOrigin> = root_origins;
@@ -286,6 +314,12 @@ fn namespace_alias_diagnostics(
       .chain(writes.iter().filter_map(|write| write.assign.clone()))
       .collect();
     let fp_writes: Vec<(&Body, &NsWrite)> = writes.iter().map(|write| (body, write)).collect();
+    let call_ctx = NsCallCtx {
+      db,
+      file,
+      fns: fns.clone(),
+      seeds: &seeds,
+    };
     let candidate = ns_fixed_point(
       &fp_writes,
       &|name: &str, cand: &BTreeMap<String, NsOrigin>| {
@@ -297,6 +331,8 @@ fn namespace_alias_diagnostics(
           seeds.get(name).cloned()
         }
       },
+      Some(&call_ctx),
+      0,
     );
     let mut visible: BTreeMap<String, NsOrigin> = seeds
       .iter()
@@ -324,7 +360,7 @@ fn namespace_alias_diagnostics(
         continue;
       };
       let Some(NsOrigin::Namespace(index)) =
-        ns_origin_of_value(body, write.init, &resolve_final, 0)
+        ns_origin_of_value(body, write.init, &resolve_final, 0, Some(&call_ctx))
       else {
         continue;
       };
@@ -382,6 +418,39 @@ fn namespace_alias_diagnostics(
         );
         diagnostics.push(Diagnostic::new(MISSING_EXPORT_CODE, message, *range));
       }
+    }
+    // Member accesses on a call/pipe result that traces back to a
+    // namespace (`get().secret()`, `aa |> _.secret` via a traced
+    // receiver): the object spelling is not a plain binding, so the
+    // scan above cannot see it. Plain name/path objects are skipped
+    // (already diagnosed through their bindings).
+    for (expr_index, expr) in body.exprs.iter().enumerate() {
+      let Expr::Member { object, name } = expr else {
+        continue;
+      };
+      if matches!(
+        body.exprs.get(object.index()),
+        Some(Expr::Name(_) | Expr::Path(_))
+      ) {
+        continue;
+      }
+      let Some(NsOrigin::Namespace(index)) =
+        ns_origin_of_value(body, *object, &resolve_final, 0, Some(&call_ctx))
+      else {
+        continue;
+      };
+      let (source, exports) = (&namespaces[index].1, &namespaces[index].2);
+      if exports.contains(name) {
+        continue;
+      }
+      let Some(range) = with_body.source_map.expr_ranges.get(expr_index) else {
+        continue;
+      };
+      let message = format!(
+        "module `{source}` does not export `{name}` (only the exports of the \
+         entry module named by its package.json `exports` are public)"
+      );
+      diagnostics.push(Diagnostic::new(MISSING_EXPORT_CODE, message, *range));
     }
   }
 }
@@ -465,6 +534,8 @@ fn ns_write_origins(
   body: &Body,
   write: &NsWrite,
   resolve: &dyn Fn(&str) -> Option<NsOrigin>,
+  ctx: Option<&NsCallCtx<'_>>,
+  depth: usize,
 ) -> Vec<(String, Option<NsOrigin>)> {
   if write.compound {
     return write
@@ -475,13 +546,13 @@ fn ns_write_origins(
   if let Some(name) = &write.assign {
     return vec![(
       name.clone(),
-      ns_origin_of_value(body, write.init, resolve, 0),
+      ns_origin_of_value(body, write.init, resolve, depth, ctx),
     )];
   }
   let Some(pattern) = write.pattern else {
     return Vec::new();
   };
-  let init_origin = ns_origin_of_value(body, write.init, resolve, 0);
+  let init_origin = ns_origin_of_value(body, write.init, resolve, depth, ctx);
   ns_pattern_selectors(body, pattern)
     .into_iter()
     .map(|(name, selectors)| {
@@ -509,12 +580,16 @@ fn ns_write_origins(
 
 /// The namespace origin of the value at `expr` under `resolve`: a
 /// plain name through its binding, a member/path step naming the
-/// first exported member, wrappers recursing.
+/// first exported member, wrappers recursing, and a call/pipe result
+/// traced through the callee's resolved declaration (a same-module
+/// `fn`'s return expressions, or a closure's body) when `ctx` is
+/// present. Unresolvable callees carry no origin.
 fn ns_origin_of_value(
   body: &Body,
   expr: ExprId,
   resolve: &dyn Fn(&str) -> Option<NsOrigin>,
   depth: usize,
+  ctx: Option<&NsCallCtx<'_>>,
 ) -> Option<NsOrigin> {
   if depth > 64 {
     return None;
@@ -532,19 +607,339 @@ fn ns_origin_of_value(
         member @ NsOrigin::Member(..) => member,
       })
     },
-    Expr::Member { object, name } => match ns_origin_of_value(body, object, resolve, depth + 1)? {
-      NsOrigin::Namespace(index) => Some(NsOrigin::Member(index, name)),
-      member @ NsOrigin::Member(..) => Some(member),
+    Expr::Member { object, name } => {
+      match ns_origin_of_value(body, object, resolve, depth + 1, ctx)? {
+        NsOrigin::Namespace(index) => Some(NsOrigin::Member(index, name)),
+        member @ NsOrigin::Member(..) => Some(member),
+      }
     },
-    Expr::Unsafe(inner) => ns_origin_of_value(body, inner, resolve, depth + 1),
+    Expr::Call { callee, .. } => match body.exprs.get(callee.index())?.clone() {
+      Expr::Closure { body: inner, .. } => ns_origin_of_value(body, inner, resolve, depth + 1, ctx),
+      Expr::Name(name) => {
+        let ctx = ctx?;
+        // A name bound anywhere in this body (a parameter, a
+        // `let`, a closure parameter) shadows the module `fn`.
+        if body_bound_names(body).contains(&name) {
+          return None;
+        }
+        ns_fn_return_origin(ctx, &name, depth + 1)
+      },
+      _ => None,
+    },
+    Expr::Pipe { left, right } => match body.exprs.get(right.index())?.clone() {
+      Expr::Closure {
+        params,
+        body: inner,
+        ..
+      } if params.len() == 1 => {
+        let left_origin = ns_origin_of_value(body, left, resolve, depth + 1, ctx)?;
+        let capture = params[0].name.clone();
+        let substitute = |name: &str| {
+          if name == capture {
+            Some(left_origin.clone())
+          } else {
+            resolve(name)
+          }
+        };
+        ns_origin_of_value(body, inner, &substitute, depth + 1, ctx)
+      },
+      Expr::Call { .. } => ns_origin_of_value(body, right, resolve, depth + 1, ctx),
+      _ => None,
+    },
+    Expr::Unsafe(inner) => ns_origin_of_value(body, inner, resolve, depth + 1, ctx),
     Expr::Block {
       tail: Some(tail), ..
-    } => ns_origin_of_value(body, tail, resolve, depth + 1),
-    Expr::Index { object, .. } => match ns_origin_of_value(body, object, resolve, depth + 1) {
+    } => ns_origin_of_value(body, tail, resolve, depth + 1, ctx),
+    Expr::Index { object, .. } => match ns_origin_of_value(body, object, resolve, depth + 1, ctx) {
       Some(member @ NsOrigin::Member(..)) => Some(member),
       _ => None,
     },
     _ => None,
+  }
+}
+
+/// The origin every return of the same-module `fn` named `name`
+/// carries: its body's fixed-point origins resolve the return
+/// expressions (tail plus explicit returns), and every exit must
+/// agree — a bare `return`, a missing return, or disagreeing exits
+/// carry no origin. `depth` bounds crossings between bodies.
+fn ns_fn_return_origin(ctx: &NsCallCtx<'_>, name: &str, depth: usize) -> Option<NsOrigin> {
+  if depth > 64 {
+    return None;
+  }
+  let item = *ctx.fns.get(name)?;
+  let body = togi_hir::function_body(ctx.db, ctx.file, item);
+  let writes = collect_ns_writes(&body);
+  let bound_all = body_bound_names(&body);
+  let pattern_bound: BTreeSet<String> = writes
+    .iter()
+    .filter_map(|write| write.pattern)
+    .flat_map(|pattern| pattern_names(&body, pattern))
+    .collect();
+  let shadow_excluded: BTreeSet<String> = param_bound_names(&body)
+    .into_iter()
+    .chain(
+      bound_all
+        .iter()
+        .filter(|bound| !pattern_bound.contains(*bound))
+        .cloned(),
+    )
+    .collect();
+  let local_written: BTreeSet<String> = pattern_bound
+    .iter()
+    .cloned()
+    .chain(writes.iter().filter_map(|write| write.assign.clone()))
+    .collect();
+  let fp_writes: Vec<(&Body, &NsWrite)> = writes.iter().map(|write| (&body, write)).collect();
+  let seeds = ctx.seeds;
+  let candidate = ns_fixed_point(
+    &fp_writes,
+    &|candidate_name: &str, cand: &BTreeMap<String, NsOrigin>| {
+      if shadow_excluded.contains(candidate_name) {
+        None
+      } else if local_written.contains(candidate_name) {
+        cand.get(candidate_name).cloned()
+      } else {
+        seeds.get(candidate_name).cloned()
+      }
+    },
+    Some(ctx),
+    depth,
+  );
+  let resolve_final = |candidate_name: &str| {
+    if shadow_excluded.contains(candidate_name) {
+      None
+    } else if local_written.contains(candidate_name) {
+      candidate.get(candidate_name).cloned()
+    } else {
+      seeds.get(candidate_name).cloned()
+    }
+  };
+  let mut result: Option<NsOrigin> = None;
+  for (index, returned) in ns_return_sites(&body).iter().enumerate() {
+    let origin = returned
+      .and_then(|returned| ns_origin_of_value(&body, returned, &resolve_final, depth, Some(ctx)))?;
+    if index == 0 {
+      result = Some(origin);
+    } else if result.as_ref() != Some(&origin) {
+      return None;
+    }
+  }
+  result
+}
+
+/// The value expressions a body exits with: its tail plus every
+/// explicit `return`/`return …` outside a closure, each as
+/// `Some(expr)` (`None` for a bare `return`).
+fn ns_return_sites(body: &Body) -> Vec<Option<ExprId>> {
+  fn unwrap(body: &Body, id: ExprId) -> Option<ExprId> {
+    match body.exprs.get(id.index()) {
+      Some(Expr::Return(value)) => *value,
+      _ => Some(id),
+    }
+  }
+  fn collect_stmts(body: &Body, statements: &[Statement], out: &mut Vec<Option<ExprId>>) {
+    for statement in statements {
+      match statement {
+        Statement::Return(value) => out.push(*value),
+        Statement::Expr(id) | Statement::LocalFn { definition: id, .. } => {
+          collect_expr(body, *id, out);
+        },
+        _ => {},
+      }
+    }
+  }
+  fn collect_expr(body: &Body, id: ExprId, out: &mut Vec<Option<ExprId>>) {
+    match body.exprs.get(id.index()) {
+      Some(Expr::Block { statements, .. }) => collect_stmts(body, statements, out),
+      Some(Expr::Return(value)) => out.push(*value),
+      _ => {},
+    }
+  }
+  let mut out: Vec<Option<ExprId>> = Vec::new();
+  if let Some(tail) = body.tail {
+    out.push(unwrap(body, tail));
+  }
+  collect_stmts(body, &body.statements, &mut out);
+  // `return` expressions in expression position (match arms, block
+  // tails) outside any closure body.
+  let mut in_closure: BTreeSet<usize> = BTreeSet::new();
+  for (index, expr) in body.exprs.iter().enumerate() {
+    if let Expr::Closure { body: inner, .. } = expr {
+      ns_mark_closure(&mut in_closure, body, *inner, 0);
+      let _ = index;
+    }
+  }
+  for (index, expr) in body.exprs.iter().enumerate() {
+    if in_closure.contains(&index) {
+      continue;
+    }
+    if let Expr::Return(value) = expr
+      && !out.contains(value)
+    {
+      out.push(*value);
+    }
+  }
+  out
+}
+
+fn ns_mark_stmt_children(
+  marked: &mut BTreeSet<usize>,
+  body: &Body,
+  statements: &[Statement],
+  depth: usize,
+) {
+  for statement in statements {
+    let ids: Vec<ExprId> = match statement {
+      Statement::Let {
+        init, else_block, ..
+      } => else_block.map_or_else(|| vec![*init], |else_id| vec![*init, else_id]),
+      Statement::Assign { target, value, .. } => vec![*target, *value],
+      Statement::Expr(id) | Statement::Return(Some(id)) => vec![*id],
+      Statement::LocalFn { definition, .. } => vec![*definition],
+      Statement::For {
+        pattern: _,
+        iterable,
+        body,
+      } => {
+        let mut ids = vec![*body];
+        if let togi_hir::ForIterable::Expr(iterable) = iterable {
+          ids.push(*iterable);
+        }
+        ids
+      },
+      Statement::While { condition, body } => {
+        let mut ids = vec![*body];
+        if let IfCondition::Expr(cond) = condition {
+          ids.push(*cond);
+        }
+        if let IfCondition::Let { value, .. } = condition {
+          ids.push(*value);
+        }
+        ids
+      },
+      Statement::Return(None)
+      | Statement::Break
+      | Statement::Continue
+      | Statement::Unsupported { .. } => Vec::new(),
+    };
+    for child in ids {
+      ns_mark_closure(marked, body, child, depth + 1);
+    }
+  }
+}
+
+/// Marks every expression reachable from `id` (the inside of one
+/// closure body) in `marked`, so return sites there are not counted
+/// as the enclosing body's exits.
+#[allow(
+  clippy::too_many_lines,
+  reason = "one arm per expression kind in the closure-reachability walk"
+)]
+fn ns_mark_closure(marked: &mut BTreeSet<usize>, body: &Body, id: ExprId, depth: usize) {
+  if depth > 64 || !marked.insert(id.index()) {
+    return;
+  }
+  let Some(expr) = body.exprs.get(id.index()).cloned() else {
+    return;
+  };
+  let mut children: Vec<ExprId> = Vec::new();
+  match &expr {
+    Expr::Block { statements, tail } => {
+      ns_mark_stmt_children(marked, body, statements, depth + 1);
+      children.extend(*tail);
+    },
+    Expr::If {
+      condition,
+      then_branch,
+      else_branch,
+    } => {
+      match condition {
+        IfCondition::Expr(cond) => children.push(*cond),
+        IfCondition::Let { value, .. } => children.push(*value),
+      }
+      children.push(*then_branch);
+      children.extend(*else_branch);
+    },
+    Expr::Match { subject, arms } => {
+      children.push(*subject);
+      for arm in arms {
+        children.extend(arm.guard);
+        children.push(arm.body);
+      }
+    },
+    Expr::Handle {
+      expr: inner,
+      clauses,
+    } => {
+      children.push(*inner);
+      for clause in clauses {
+        match clause {
+          HandlerClause::Operation {
+            body: clause_body, ..
+          }
+          | HandlerClause::Return {
+            body: clause_body, ..
+          } => children.push(*clause_body),
+        }
+      }
+    },
+    Expr::Call { callee, args, .. } => {
+      children.push(*callee);
+      for arg in args {
+        children.push(match arg {
+          togi_hir::CallArg::Positional(arg) | togi_hir::CallArg::Spread(arg) => *arg,
+          togi_hir::CallArg::Named { value, .. } => *value,
+        });
+      }
+    },
+    Expr::Member { object, .. } | Expr::Index { object, .. } => children.push(*object),
+    Expr::Binary { left, right, .. } | Expr::Pipe { left, right } => {
+      children.push(*left);
+      children.push(*right);
+    },
+    Expr::Unary { arg, .. }
+    | Expr::Spread(arg)
+    | Expr::Propagate(arg)
+    | Expr::Try(arg)
+    | Expr::Await(arg)
+    | Expr::Unsafe(arg) => children.push(*arg),
+    Expr::Array(elems) | Expr::Tuple(elems) => children.extend(elems.iter().copied()),
+    Expr::Record { fields } =>
+      for field in fields {
+        match field {
+          togi_hir::RecordField::Field { value, .. } => children.push(*value),
+          togi_hir::RecordField::Spread(spread) => children.push(*spread),
+        }
+      },
+    Expr::Template { exprs, .. } => children.extend(exprs.iter().copied()),
+    Expr::Range { start, end, .. } => {
+      children.push(*start);
+      children.push(*end);
+    },
+    Expr::New { callee, args } => {
+      children.push(*callee);
+      children.extend(args.iter().copied());
+    },
+    Expr::Return(Some(value)) => children.push(*value),
+    Expr::Closure { body: inner, .. } => children.push(*inner),
+    Expr::Jsx {
+      tag,
+      attributes,
+      children: jsx_children,
+    } => {
+      if let togi_hir::JsxTag::Component(tag_expr) = tag {
+        children.push(*tag_expr);
+      }
+      for attribute in attributes {
+        children.push(attribute.value());
+      }
+      children.extend(jsx_children.iter().copied());
+    },
+    _ => {},
+  }
+  for child in children {
+    ns_mark_closure(marked, body, child, depth + 1);
   }
 }
 
@@ -574,6 +969,8 @@ type NsResolver<'a> = dyn Fn(&str, &BTreeMap<String, NsOrigin>) -> Option<NsOrig
 fn ns_fixed_point(
   writes: &[(&Body, &NsWrite)],
   resolve: &NsResolver<'_>,
+  ctx: Option<&NsCallCtx<'_>>,
+  depth: usize,
 ) -> BTreeMap<String, NsOrigin> {
   let mut candidate: BTreeMap<String, NsOrigin> = BTreeMap::new();
   for _ in 0 ..= writes.len() {
@@ -581,7 +978,7 @@ fn ns_fixed_point(
     let mut next: BTreeMap<String, NsOrigin> = BTreeMap::new();
     let mut failed: BTreeSet<String> = BTreeSet::new();
     for (body, write) in writes {
-      for (name, origin) in ns_write_origins(body, write, &resolver) {
+      for (name, origin) in ns_write_origins(body, write, &resolver, ctx, depth) {
         match origin {
           Some(origin)
             if next.get(&name).is_none_or(|existing| existing == &origin)
