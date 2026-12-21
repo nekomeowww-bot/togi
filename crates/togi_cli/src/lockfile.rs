@@ -4,30 +4,39 @@
 //! `node_modules` whose resolved `.d.ts` carries an `@togi` interface
 //! (ADR-0028), the resolved inputs are recorded in `togi.lock` next
 //! to the nearest `package.json`: per dependency, its name, the
-//! `version` from its own `package.json`, and the SHA-256 of the
-//! `.d.ts` files the compiler actually reads for the imported
-//! specifiers (sorted by package-relative path; each file contributes
+//! `version` from its own `package.json`, and per entrypoint the
+//! SHA-256 of the `.d.ts` files the compiler actually reads for that
+//! entrypoint (sorted by package-relative path; each file contributes
 //! its relative path, a NUL separator, its bytes and a NUL separator).
-//! The format is JSON (version 1), keys sorted, two-space indent:
+//! Entrypoints are keyed `"."` for the package root and `"./<sub>"`
+//! for subpaths. The format is JSON (version 2), keys sorted,
+//! two-space indent:
 //!
 //! ```json
 //! {
-//!   "version": 1,
+//!   "version": 2,
 //!   "dependencies": {
-//!     "dep-togi": { "version": "1.2.3", "sha256": "…" }
+//!     "dep-togi": {
+//!       "version": "1.2.3",
+//!       "entries": { ".": { "sha256": "…" }, "./sub": { "sha256": "…" } }
+//!     }
 //!   }
 //! }
 //! ```
 //!
 //! A successful build writes the lockfile when none exists; builds
 //! and checks verify an existing lockfile and fail — naming every
-//! drifted dependency (added, version or hash changed) —
+//! drifted dependency/entrypoint (added, version or hash changed) —
 //! when the inputs resolved in that invocation no longer match it.
-//! Verification has subset semantics: only dependencies resolved in
-//! the current invocation are compared, so a single-file build or
-//! check inside a locked package never fails over pins belonging to
-//! files it did not resolve. There is no network or registry
-//! involved: `node_modules` is the input.
+//! Verification has subset semantics at entrypoint granularity: only
+//! entrypoints resolved in the current invocation are compared, so a
+//! single-file build or check inside a locked package never fails
+//! over pins belonging to entrypoints (or files) it did not resolve.
+//! Version 1 locks (one aggregate hash per dependency) are not read:
+//! verification reports them as drift with an upgrade message and
+//! exits 2; deleting the lockfile and rebuilding re-pins it as
+//! version 2. There is no network or registry involved:
+//! `node_modules` is the input.
 
 use std::{
   collections::{BTreeMap, BTreeSet},
@@ -43,16 +52,28 @@ use crate::workspace::{absolute_normalized, item_specifier};
 /// File name of the lockfile, written beside `package.json`.
 const LOCKFILE_NAME: &str = "togi.lock";
 
-/// The lockfile format version recorded under `version`.
-const LOCKFILE_VERSION: u32 = 1;
+/// The lockfile format version recorded under `version`. Version 2
+/// pins hashes per entrypoint; version 1 pinned one aggregate hash
+/// per dependency over only the current invocation's specifiers,
+/// which made a root-only check of a root+subpath build look like
+/// drift. V1 locks are rejected with an upgrade message (see the
+/// module docs).
+const LOCKFILE_VERSION: u32 = 2;
+
+/// One pinned entrypoint of a dependency: the SHA-256 (lowercase
+/// hex) of its resolved `@togi` `.d.ts` inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct EntryPin {
+  sha256: String,
+}
 
 /// One pinned dependency: its installed version (empty when its
-/// `package.json` has none) and the SHA-256 (lowercase hex) of its
-/// resolved `@togi` `.d.ts` inputs.
+/// `package.json` has none) and the per-entrypoint pins keyed by
+/// entrypoint (`"."` for the root, `"./<sub>"` for subpaths).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct LockEntry {
   version: String,
-  sha256: String,
+  entries: BTreeMap<String, EntryPin>,
 }
 
 /// The on-disk `togi.lock` shape.
@@ -65,13 +86,14 @@ struct Lockfile {
 /// Verify an existing `togi.lock` against the `@togi` inputs this
 /// invocation resolved. Nothing is written.
 ///
-/// Verification has subset semantics: only dependencies resolved in
-/// the current invocation are compared against their pins (a
-/// resolved dependency that is unrecorded or whose version/hash
-/// changed drifts). Pins for dependencies this invocation did not
-/// resolve are neither required nor treated as removed, so checking
-/// one file of a locked package does not fail over another file's
-/// dependencies.
+/// Verification has subset semantics at entrypoint granularity:
+/// only entrypoints resolved in the current invocation are compared
+/// against their pins (a resolved entrypoint that is unrecorded or
+/// whose hash changed, or a dependency whose version changed,
+/// drifts). Pins for dependencies/entrypoints this invocation did
+/// not resolve are neither required nor treated as removed, so
+/// checking one file of a locked package does not fail over another
+/// file's dependencies or another entrypoint of the same dependency.
 ///
 /// # Errors
 ///
@@ -170,28 +192,47 @@ fn lock_context(
 }
 
 /// One human-readable line per difference between the recorded pins
-/// and the dependencies resolved in this invocation, naming the
-/// dependency. Subset semantics: only resolved dependencies are
-/// compared — a pin whose dependency this invocation did not
-/// resolve is not drift (it may belong to a file outside a
-/// single-file build or check), while a resolved dependency that
-/// is unrecorded or whose version/hash changed is drift.
+/// and the entrypoints resolved in this invocation, naming the
+/// dependency (and the entrypoint for entry-level drift). Subset
+/// semantics at entrypoint granularity: only resolved entrypoints
+/// are compared — a pin whose dependency/entrypoint this invocation
+/// did not resolve is not drift (it may belong to a file outside a
+/// single-file build or check), while a resolved entrypoint that is
+/// unrecorded or whose hash changed is drift. A version change is
+/// reported once per dependency and supersedes its entry lines.
 fn drift_lines(
   recorded: &BTreeMap<String, LockEntry>,
   resolved: &BTreeMap<String, LockEntry>,
 ) -> Vec<String> {
   let mut lines = Vec::new();
   for (name, got) in resolved {
-    match recorded.get(name) {
-      None => lines.push(format!(
+    let Some(want) = recorded.get(name) else {
+      lines.push(format!(
         "dependency `{name}` resolves from node_modules but is not recorded in togi.lock"
-      )),
-      Some(want) if got != want => lines.push(format!(
-        "dependency `{name}` drifted: togi.lock records version {} sha256 {}, \
-         node_modules now resolves version {} sha256 {}",
-        want.version, want.sha256, got.version, got.sha256
-      )),
-      Some(_) => {},
+      ));
+      continue;
+    };
+    if got.version != want.version {
+      lines.push(format!(
+        "dependency `{name}` drifted: togi.lock records version {}, \
+         node_modules now resolves version {}",
+        want.version, got.version
+      ));
+      continue;
+    }
+    for (entry, got_pin) in &got.entries {
+      match want.entries.get(entry) {
+        None => lines.push(format!(
+          "dependency `{name}` entrypoint `{entry}` resolves from node_modules \
+           but is not recorded in togi.lock"
+        )),
+        Some(want_pin) if got_pin != want_pin => lines.push(format!(
+          "dependency `{name}` entrypoint `{entry}` drifted: togi.lock records \
+           sha256 {}, node_modules now resolves sha256 {}",
+          want_pin.sha256, got_pin.sha256
+        )),
+        Some(_) => {},
+      }
     }
   }
   lines
@@ -200,17 +241,37 @@ fn drift_lines(
 fn read_lockfile(path: &Path) -> Result<Lockfile, String> {
   let text =
     fs::read_to_string(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-  let parsed: Lockfile = serde_json::from_str(&text)
+  // Peek at `version` before deserializing the v2 shape: a v1 lock
+  // carries a different per-dependency shape, and must be reported
+  // as an upgradable version mismatch rather than malformed JSON.
+  let value: serde_json::Value = serde_json::from_str(&text)
     .map_err(|error| format!("{} is malformed: {error}", path.display()))?;
-  if parsed.version != LOCKFILE_VERSION {
+  let Some(version) = value.get("version").and_then(serde_json::Value::as_u64) else {
     return Err(format!(
-      "{} has unsupported lockfile version {} (this togi reads version {LOCKFILE_VERSION})",
-      path.display(),
-      parsed.version
+      "{} is malformed: missing or invalid lockfile version",
+      path.display()
+    ));
+  };
+  if version != u64::from(LOCKFILE_VERSION) {
+    let upgrade = if version == 1 {
+      "; delete togi.lock and rebuild to re-pin it as version 2"
+    } else {
+      ""
+    };
+    return Err(format!(
+      "{} has unsupported lockfile version {version} (this togi reads version \
+       {LOCKFILE_VERSION}){upgrade}",
+      path.display()
     ));
   }
+  let parsed: Lockfile = serde_json::from_value(value)
+    .map_err(|error| format!("{} is malformed: {error}", path.display()))?;
   Ok(parsed)
 }
+
+/// Package name -> (version, entrypoint -> (package-relative
+/// `.d.ts` path -> bytes)) while resolving.
+type ByPackage = BTreeMap<String, (String, BTreeMap<String, BTreeMap<String, Vec<u8>>>)>;
 
 /// Resolve every bare specifier the package imports to the `@togi`
 /// `.d.ts` inputs the compiler reads for it, keyed by package name.
@@ -231,8 +292,10 @@ fn resolve_togi_deps(
       }
     }
   }
-  // package name -> (version, package-relative .d.ts path -> bytes)
-  let mut by_package: BTreeMap<String, (String, BTreeMap<String, Vec<u8>>)> = BTreeMap::new();
+  // package name -> (version, entrypoint -> (package-relative
+  // .d.ts path -> bytes)). Hashing is per entrypoint: a root-only
+  // invocation must match the root pin of a root+subpath build.
+  let mut by_package: ByPackage = BTreeMap::new();
   for specifier in &specifiers {
     let Some((pkg, sub)) = togi_types::pkg_interface::split_bare(specifier) else {
       continue;
@@ -263,27 +326,43 @@ fn resolve_togi_deps(
       .unwrap_or(&dts)
       .to_string_lossy()
       .replace('\\', "/");
+    let entrypoint = entrypoint_key(&sub);
     by_package
       .entry(pkg)
       .or_insert_with(|| (version, BTreeMap::new()))
       .1
+      .entry(entrypoint)
+      .or_default()
       .insert(rel, bytes);
   }
   let mut out = BTreeMap::new();
-  for (name, (version, files)) in by_package {
-    let mut hasher = Sha256::new();
-    for (rel, bytes) in &files {
-      hasher.update(rel.as_bytes());
-      hasher.update(&[0]);
-      hasher.update(bytes);
-      hasher.update(&[0]);
+  for (name, (version, entry_groups)) in by_package {
+    let mut entries = BTreeMap::new();
+    for (entrypoint, files) in entry_groups {
+      let mut hasher = Sha256::new();
+      for (rel, bytes) in &files {
+        hasher.update(rel.as_bytes());
+        hasher.update(&[0]);
+        hasher.update(bytes);
+        hasher.update(&[0]);
+      }
+      entries.insert(entrypoint, EntryPin {
+        sha256: hasher.finish_hex(),
+      });
     }
-    out.insert(name, LockEntry {
-      version,
-      sha256: hasher.finish_hex(),
-    });
+    out.insert(name, LockEntry { version, entries });
   }
   out
+}
+
+/// The lockfile key for a resolved subpath: `"."` for the package
+/// root, `"./<sub>"` otherwise (the `exports` key spelling).
+fn entrypoint_key(sub: &str) -> String {
+  if sub.is_empty() {
+    ".".to_owned()
+  } else {
+    format!("./{sub}")
+  }
 }
 
 /// Whether a `.d.ts` carries an `@togi` interface (ADR-0028): the
@@ -661,7 +740,23 @@ impl Sha256 {
 
 #[cfg(test)]
 mod tests {
-  use super::{LOCKFILE_VERSION, LockEntry, Lockfile, Sha256, drift_lines};
+  use super::{EntryPin, LOCKFILE_VERSION, LockEntry, Lockfile, Sha256, drift_lines};
+
+  fn pin(sha256: &str) -> EntryPin {
+    EntryPin {
+      sha256: sha256.to_owned(),
+    }
+  }
+
+  fn lock_entry(version: &str, entries: &[(&str, &str)]) -> LockEntry {
+    LockEntry {
+      version: version.to_owned(),
+      entries: entries
+        .iter()
+        .map(|(entry, sha256)| ((*entry).to_owned(), pin(sha256)))
+        .collect(),
+    }
+  }
 
   fn hash(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -698,41 +793,56 @@ mod tests {
   #[test]
   fn drift_names_changed_and_added_resolved_deps_only() {
     let recorded: std::collections::BTreeMap<String, LockEntry> = [
-      ("changed".to_owned(), LockEntry {
-        version: "1.0.0".to_owned(),
-        sha256: "aaaa".to_owned(),
-      }),
-      ("unresolved".to_owned(), LockEntry {
-        version: "2.0.0".to_owned(),
-        sha256: "bbbb".to_owned(),
-      }),
-      ("kept".to_owned(), LockEntry {
-        version: "3.0.0".to_owned(),
-        sha256: "cccc".to_owned(),
-      }),
+      (
+        "changed".to_owned(),
+        lock_entry("1.0.0", &[(".", "aaaa"), ("./sub", "aaaa")]),
+      ),
+      (
+        "unresolved".to_owned(),
+        lock_entry("2.0.0", &[(".", "bbbb")]),
+      ),
+      ("kept".to_owned(), lock_entry("3.0.0", &[(".", "cccc")])),
+      (
+        "multi".to_owned(),
+        lock_entry("4.0.0", &[(".", "dddd"), ("./sub", "eeee")]),
+      ),
     ]
     .into_iter()
     .collect();
     let mut resolved = recorded.clone();
-    resolved.insert("changed".to_owned(), LockEntry {
-      version: "1.0.0".to_owned(),
-      sha256: "dddd".to_owned(),
-    });
+    // Only the `./sub` entrypoint of `changed` drifted; its root pin
+    // still matches, so exactly one line names dep + entrypoint.
+    resolved.insert(
+      "changed".to_owned(),
+      lock_entry("1.0.0", &[(".", "aaaa"), ("./sub", "ffff")]),
+    );
     // A pin this invocation did not resolve (e.g. a single-file
     // check of a file outside this dependency's closure) is not
     // drift: subset semantics neither require nor remove it.
     resolved.remove("unresolved");
-    resolved.insert("added".to_owned(), LockEntry {
-      version: "0.1.0".to_owned(),
-      sha256: "eeee".to_owned(),
-    });
+    // Root-only resolution of `multi` (its `./sub` pin unresolved
+    // this invocation) is not drift either: subset semantics apply
+    // per entrypoint, not per dependency aggregate.
+    if let Some(multi) = resolved.get_mut("multi") {
+      multi.entries.remove("./sub");
+    }
+    resolved.insert("added".to_owned(), lock_entry("0.1.0", &[(".", "9999")]));
     let lines = drift_lines(&recorded, &resolved);
-    assert_eq!(lines.len(), 2, "kept must not drift: {lines:?}");
-    assert!(lines.iter().any(|l| l.contains("`changed`")), "{lines:?}");
+    assert_eq!(lines.len(), 2, "kept/multi-root must not drift: {lines:?}");
+    assert!(
+      lines
+        .iter()
+        .any(|l| l.contains("`changed`") && l.contains("`./sub`")),
+      "changed subpath entry must be named with its entrypoint: {lines:?}"
+    );
     assert!(lines.iter().any(|l| l.contains("`added`")), "{lines:?}");
     assert!(
       !lines.iter().any(|l| l.contains("`unresolved`")),
       "unresolved pin must not drift: {lines:?}"
+    );
+    assert!(
+      !lines.iter().any(|l| l.contains("`multi`")),
+      "unresolved entrypoint of a resolved dep must not drift: {lines:?}"
     );
     assert_eq!(drift_lines(&recorded, &recorded), Vec::<String>::new());
     assert_eq!(
@@ -740,20 +850,41 @@ mod tests {
       Vec::<String>::new(),
       "resolving nothing drifts nothing"
     );
+    // A version change is one dep-level line, even if hashes moved too.
+    let mut bumped = recorded.clone();
+    bumped.insert("kept".to_owned(), lock_entry("3.0.1", &[(".", "0000")]));
+    let lines = drift_lines(&recorded, &bumped);
+    assert_eq!(lines.len(), 1, "version drift is one line: {lines:?}");
+    assert!(lines[0].contains("`kept`"), "{lines:?}");
+    // A resolved entrypoint with no recorded pin drifts by entrypoint.
+    let mut extra = recorded.clone();
+    if let Some(kept) = extra.get_mut("kept") {
+      kept.entries.insert("./extra".to_owned(), pin("7777"));
+    }
+    let lines = drift_lines(&recorded, &extra);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+      lines[0].contains("`kept`") && lines[0].contains("`./extra`"),
+      "{lines:?}"
+    );
   }
 
   #[test]
   fn lockfile_round_trips_through_json() {
     let lockfile = Lockfile {
       version: LOCKFILE_VERSION,
-      dependencies: std::iter::once(("dep-togi".to_owned(), LockEntry {
-        version: "1.2.3".to_owned(),
-        sha256: "abc123".to_owned(),
-      }))
+      dependencies: std::iter::once((
+        "dep-togi".to_owned(),
+        lock_entry("1.2.3", &[(".", "abc123"), ("./sub", "def456")]),
+      ))
       .collect(),
     };
     let text = serde_json::to_string_pretty(&lockfile).unwrap();
     let parsed: Lockfile = serde_json::from_str(&text).unwrap();
     assert_eq!(parsed, lockfile);
+    assert!(
+      text.contains("\"./sub\""),
+      "entries keyed by entrypoint:\n{text}"
+    );
   }
 }

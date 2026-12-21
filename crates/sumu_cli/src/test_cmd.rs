@@ -55,10 +55,14 @@ pub struct TestOptions {
   /// `{tests:[{name,status,counterexample?,seed?,message?,output?}],passed,failed}`
   /// object (statuses `passed`/`failed`/`skipped`; seeds stay decimal
   /// strings so full u64 precision survives). Per-test `console.*`
-  /// output is captured into that test's `output` field (lines joined
-  /// by `\n`, present only when non-empty) instead of polluting
+  /// output — including the stdout-writing `dir`/`dirxml`/`table`/
+  /// `count`/`timeLog`/`timeEnd` (plus `trace`/`assert`/`group`) —
+  /// is captured into that test's `output` field (lines joined by
+  /// `\n`, present only when non-empty) instead of polluting
   /// stdout; output produced outside any test (module loading)
   /// goes to stderr, so stdout stays exactly one JSON object.
+  /// Direct `process.stdout.write` is the documented residual: it
+  /// is not captured and still pollutes stdout.
   pub json: bool,
 }
 
@@ -452,6 +456,18 @@ pub fn render_runner(
        console.warn = sumuCaptureConsole;\n\
        console.error = sumuCaptureConsole;\n\
        console.debug = sumuCaptureConsole;\n\
+       console.dir = sumuCaptureConsole;\n\
+       console.dirxml = sumuCaptureConsole;\n\
+       console.table = sumuCaptureConsole;\n\
+       console.count = sumuCaptureConsole;\n\
+       console.countReset = sumuCaptureConsole;\n\
+       console.timeLog = sumuCaptureConsole;\n\
+       console.timeEnd = sumuCaptureConsole;\n\
+       console.trace = sumuCaptureConsole;\n\
+       console.assert = (...args) => {{ if (!args[0]) {{ sumuCaptureConsole(...(args.length > 1 ? args.slice(1) : ['Assertion failed'])); }} }};\n\
+       console.group = (...args) => {{ if (args.length > 0) {{ sumuCaptureConsole(...args); }} }};\n\
+       console.groupCollapsed = console.group;\n\
+       console.clear = () => {{}};\n\
      }}\n\
      function sumuBeginCapture() {{ if (jsonMode) {{ sumuCapturedOutput = []; }} }}\n\
      function sumuPushResult(entry) {{\n\

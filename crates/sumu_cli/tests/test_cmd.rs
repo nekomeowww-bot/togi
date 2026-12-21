@@ -2510,6 +2510,52 @@ fn test_json_noisy_test_stdout_is_single_json() {
   let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn test_json_console_dir_and_table_stdout_is_single_json() {
+  if !has_node() {
+    eprintln!("skipping --json console.dir/table test: no node on PATH");
+    return;
+  }
+  let dir = root("json-console-dir-table");
+  write(
+    &dir,
+    "main.tg",
+    "#[test]\nfn noisyObjects() with Js {\n  console.dir({ a: 1 })\n  console.table([{ a: 1 }])\n}\n\n\
+     #[test]\nfn quiet() {\n  inspect(1, '1')\n}\n",
+  );
+  let target = dir.join("main.tg");
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", target.to_str().unwrap(), "--json"]);
+  assert_eq!(
+    status, 0,
+    "noisy passing suite must exit 0:\n{stdout}\n{stderr}"
+  );
+  // `console.dir`/`console.table` write straight to stdout in Node;
+  // the whole stdout must still parse as one JSON object.
+  let report: serde_json::Value =
+    serde_json::from_str(stdout.trim()).expect("--json stdout must parse as single JSON");
+  assert_eq!(report["passed"], 2, "{report}");
+  assert_eq!(report["failed"], 0, "{report}");
+  let tests = report["tests"].as_array().expect("tests array");
+  let noisy = tests
+    .iter()
+    .find(|test| test["name"] == "noisyObjects")
+    .unwrap_or_else(|| panic!("noisyObjects entry missing: {report}"));
+  assert_eq!(noisy["status"], "passed", "{noisy}");
+  let output = noisy["output"]
+    .as_str()
+    .unwrap_or_else(|| panic!("console.dir/table output must be captured: {noisy}"));
+  assert!(
+    output.contains('a') && output.contains('1'),
+    "captured dir/table output rides in the report: {noisy}"
+  );
+  assert!(
+    output.lines().count() >= 2,
+    "dir and table each capture a line: {noisy}"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead
 /// of failing on a checkout without it).

@@ -208,6 +208,122 @@ fn single_file_check_ignores_pins_outside_its_closure() {
   let _ = fs::remove_dir_all(&app);
 }
 
+const SUB_DTS: &str = "/** @togi-interface 1 */\n\n\
+  /** @togi fn triple(x: Int) -> Int */\n\
+  export function triple(x: number): number;\n";
+
+/// An app whose `@togi` dep exposes two entrypoints: the root and
+/// `./sub`, imported by separate files.
+fn app_with_two_entrypoint_dep(name: &str) -> PathBuf {
+  let app = root(name);
+  write(&app, "package.json", "{\n  \"name\": \"app\"\n}\n");
+  write(
+    &app,
+    "node_modules/dep-togi/package.json",
+    "{\n  \"name\": \"dep-togi\",\n  \"version\": \"1.2.3\",\n  \"exports\": {\n    \".\": {\n      \"types\": \"./dist/index.d.ts\",\n      \"import\": \"./dist/index.js\"\n    },\n    \"./sub\": {\n      \"types\": \"./dist/sub.d.ts\",\n      \"import\": \"./dist/sub.js\"\n    }\n  }\n}\n",
+  );
+  write(&app, "node_modules/dep-togi/dist/index.d.ts", DEP_DTS);
+  write(
+    &app,
+    "node_modules/dep-togi/dist/index.js",
+    "export function double(x) { return x * 2; }\n",
+  );
+  write(&app, "node_modules/dep-togi/dist/sub.d.ts", SUB_DTS);
+  write(
+    &app,
+    "node_modules/dep-togi/dist/sub.js",
+    "export function triple(x) { return x * 3; }\n",
+  );
+  write(
+    &app,
+    "src/main.tg",
+    "import { double } from 'dep-togi'\n\nconsole.log(double(21))\n",
+  );
+  write(
+    &app,
+    "src/subuser.tg",
+    "import { triple } from 'dep-togi/sub'\n\nconsole.log(triple(7))\n",
+  );
+  app
+}
+
+#[test]
+fn root_only_check_after_full_build_passes_and_sub_drift_names_entrypoint() {
+  let app = app_with_two_entrypoint_dep("two-entrypoints");
+  let (status, _stdout, stderr) = run_togi(&app, "build", ".");
+  assert_eq!(status, 0, "first full build must pass: {stderr}");
+  let text = fs::read_to_string(app.join("togi.lock")).unwrap();
+  assert!(text.contains("\"version\": 2"), "v2 lock written:\n{text}");
+  assert!(
+    text.contains("\".\"") && text.contains("\"./sub\""),
+    "both entrypoints pinned per-entrypoint:\n{text}"
+  );
+
+  // Regression (HIGH-1): a root-only check after a root+sub build
+  // must not false-drift — subset semantics are per entrypoint.
+  let (status, _stdout, stderr) = run_togi(&app, "check", "src/main.tg");
+  assert_eq!(
+    status, 0,
+    "root-only check must pass against a root+sub lock: {stderr}"
+  );
+  let (status, _stdout, stderr) = run_togi(&app, "check", "src/subuser.tg");
+  assert_eq!(status, 0, "sub-only check must pass: {stderr}");
+
+  // Drift confined to the sub entrypoint: root-only checks still
+  // pass, while resolving the sub entrypoint fails naming dep+entry.
+  write(
+    &app,
+    "node_modules/dep-togi/dist/sub.d.ts",
+    &SUB_DTS.replace("triple(x: Int)", "triple(x: Int) "),
+  );
+  let (status, _stdout, stderr) = run_togi(&app, "check", "src/main.tg");
+  assert_eq!(
+    status, 0,
+    "root-only check ignores sub-entrypoint drift: {stderr}"
+  );
+  let (status, _stdout, stderr) = run_togi(&app, "check", "src/subuser.tg");
+  assert_ne!(status, 0, "tampered sub entrypoint must fail");
+  assert!(
+    stderr.contains("togi.lock") && stderr.contains("dep-togi") && stderr.contains("./sub"),
+    "drift must name lockfile, dep and entrypoint:\n{stderr}"
+  );
+  let _ = fs::remove_dir_all(&app);
+}
+
+#[test]
+fn v1_lock_is_rejected_with_upgrade_message_then_deleting_repins_v2() {
+  let app = app_with_togi_dep("v1-upgrade");
+  let (status, _stdout, stderr) = run_togi(&app, "build", ".");
+  assert_eq!(status, 0, "first build must pass: {stderr}");
+
+  // A version-1 lock (one aggregate `sha256` per dependency) is
+  // drift-with-upgrade-message: exit 2 naming the versions and the
+  // delete-and-rebuild remedy, not a silent pass or a rewrite.
+  let v1 = "{\n  \"version\": 1,\n  \"dependencies\": {\n    \"dep-togi\": {\n      \"version\": \"1.2.3\",\n      \"sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\"\n    }\n  }\n}\n";
+  fs::write(app.join("togi.lock"), v1).unwrap();
+  let (status, _stdout, stderr) = run_togi(&app, "check", ".");
+  assert_ne!(status, 0, "v1 lock must not verify clean");
+  assert!(
+    stderr.contains("version 1")
+      && stderr.contains("version 2")
+      && stderr.contains("delete togi.lock"),
+    "v1 rejection must carry the upgrade message:\n{stderr}"
+  );
+  assert_eq!(
+    fs::read_to_string(app.join("togi.lock")).unwrap(),
+    v1,
+    "rejected v1 lock left byte-identical"
+  );
+
+  // The documented remedy: delete and rebuild re-pins as v2.
+  fs::remove_file(app.join("togi.lock")).unwrap();
+  let (status, _stdout, stderr) = run_togi(&app, "build", ".");
+  assert_eq!(status, 0, "rebuild after deleting v1 lock passes: {stderr}");
+  let text = fs::read_to_string(app.join("togi.lock")).unwrap();
+  assert!(text.contains("\"version\": 2"), "re-pinned as v2:\n{text}");
+  let _ = fs::remove_dir_all(&app);
+}
+
 #[test]
 fn plain_non_togi_dep_writes_no_lockfile() {
   let app = root("plain");
