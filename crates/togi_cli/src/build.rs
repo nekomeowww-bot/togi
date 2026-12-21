@@ -30,6 +30,9 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode
     file_ids,
   } = &loaded;
   let out_root = out_dir.map_or_else(|| dir.join("dist"), Path::to_path_buf);
+  if let Err(code) = crate::lockfile::verify_lockfile(db, *package, file_ids) {
+    return code;
+  }
   let mut sink = DiagSink::new(json);
   if report_build_gate(db, *package, files, file_ids, dir, &mut sink) {
     for disk in files {
@@ -93,6 +96,9 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode
       return ExitCode::from(2);
     }
   }
+  if let Err(code) = crate::lockfile::record_lockfile(db, *package, file_ids) {
+    return code;
+  }
   sink.finish();
   ExitCode::SUCCESS
 }
@@ -145,6 +151,9 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>, json: bool) -> ExitCod
       return ExitCode::from(2);
     }
   }
+  if let Err(code) = crate::lockfile::verify_lockfile(db, package, sorted_ids) {
+    return code;
+  }
   let mut sink = DiagSink::new(json);
   if report_build_gate(db, package, sorted_files, sorted_ids, &entry.dir, &mut sink) {
     for (js_path, map_path, dts_path) in &outputs {
@@ -171,6 +180,9 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>, json: bool) -> ExitCod
     ) {
       return code;
     }
+  }
+  if let Err(code) = crate::lockfile::record_lockfile(db, package, sorted_ids) {
+    return code;
   }
   sink.finish();
   ExitCode::SUCCESS

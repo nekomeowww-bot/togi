@@ -1,0 +1,740 @@
+//! `togi.lock` pinning of `@togi` dependency inputs (ADR-0033).
+//!
+//! When a package's sources import bare packages installed in
+//! `node_modules` whose resolved `.d.ts` carries an `@togi` interface
+//! (ADR-0028), the resolved inputs are recorded in `togi.lock` next
+//! to the nearest `package.json`: per dependency, its name, the
+//! `version` from its own `package.json`, and the SHA-256 of the
+//! `.d.ts` files the compiler actually reads for the imported
+//! specifiers (sorted by package-relative path; each file contributes
+//! its relative path, a NUL separator, its bytes and a NUL separator).
+//! The format is JSON (version 1), keys sorted, two-space indent:
+//!
+//! ```json
+//! {
+//!   "version": 1,
+//!   "dependencies": {
+//!     "dep-togi": { "version": "1.2.3", "sha256": "…" }
+//!   }
+//! }
+//! ```
+//!
+//! A successful build writes the lockfile when none exists; builds
+//! and checks verify an existing lockfile and fail — naming every
+//! drifted dependency (added, removed, version or hash changed) —
+//! when the resolved inputs no longer match it. There is no network
+//! or registry involved: `node_modules` is the input.
+
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  fs,
+  path::{Path, PathBuf},
+  process::ExitCode,
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::workspace::{absolute_normalized, item_specifier};
+
+/// File name of the lockfile, written beside `package.json`.
+const LOCKFILE_NAME: &str = "togi.lock";
+
+/// The lockfile format version recorded under `version`.
+const LOCKFILE_VERSION: u32 = 1;
+
+/// One pinned dependency: its installed version (empty when its
+/// `package.json` has none) and the SHA-256 (lowercase hex) of its
+/// resolved `@togi` `.d.ts` inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct LockEntry {
+  version: String,
+  sha256: String,
+}
+
+/// The on-disk `togi.lock` shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Lockfile {
+  version: u32,
+  dependencies: BTreeMap<String, LockEntry>,
+}
+
+/// Verify an existing `togi.lock` against the currently resolved
+/// `@togi` inputs. Nothing is written.
+///
+/// # Errors
+///
+/// Returns exit code 2 (already reported on stderr) when the lockfile
+/// is malformed or any dependency drifted; a missing lockfile, no
+/// `package.json` anchor, or no `@togi` deps pass.
+pub fn verify_lockfile(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  file_ids: &[togi_db::SourceFile],
+) -> Result<(), ExitCode> {
+  let Some((lock_path, resolved)) = lock_context(db, package, file_ids) else {
+    return Ok(());
+  };
+  if !lock_path.is_file() {
+    return Ok(());
+  }
+  let recorded = match read_lockfile(&lock_path) {
+    Ok(recorded) => recorded,
+    Err(message) => {
+      eprintln!("error: {message}");
+      return Err(ExitCode::from(2));
+    },
+  };
+  let drift = drift_lines(&recorded.dependencies, &resolved);
+  if drift.is_empty() {
+    return Ok(());
+  }
+  for line in drift {
+    eprintln!("error: togi.lock drift: {line}");
+  }
+  eprintln!(
+    "error: {} does not match the resolved @togi dependencies in node_modules; \
+     if the change is intended, delete togi.lock and rebuild to re-pin",
+    lock_path.display()
+  );
+  Err(ExitCode::from(2))
+}
+
+/// Record the resolved `@togi` inputs in `togi.lock` when none exists
+/// yet. Called only after a build has emitted successfully.
+///
+/// # Errors
+///
+/// Returns exit code 2 (already reported) when the lockfile cannot be
+/// serialized or written. An existing lockfile was already verified
+/// by [`verify_lockfile`] and is left byte-identical.
+pub fn record_lockfile(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  file_ids: &[togi_db::SourceFile],
+) -> Result<(), ExitCode> {
+  let Some((lock_path, resolved)) = lock_context(db, package, file_ids) else {
+    return Ok(());
+  };
+  if lock_path.exists() || resolved.is_empty() {
+    return Ok(());
+  }
+  let lockfile = Lockfile {
+    version: LOCKFILE_VERSION,
+    dependencies: resolved,
+  };
+  let Ok(mut text) = serde_json::to_string_pretty(&lockfile) else {
+    eprintln!("error: internal error: cannot serialize togi.lock");
+    return Err(ExitCode::from(2));
+  };
+  text.push('\n');
+  match crate::workspace::write_output(&lock_path, &text) {
+    Ok(()) => Ok(()),
+    Err(error) => {
+      crate::report::print_error(format!("cannot write {}", lock_path.display()), error);
+      Err(ExitCode::from(2))
+    },
+  }
+}
+
+/// The lockfile path and the currently resolved `@togi` inputs, or
+/// `None` when there is no `package.json` anchor (the lockfile lives
+/// beside the nearest one at or above the package root) to pin to.
+fn lock_context(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  file_ids: &[togi_db::SourceFile],
+) -> Option<(PathBuf, BTreeMap<String, LockEntry>)> {
+  let root = package.root(db);
+  if root.is_empty() {
+    return None;
+  }
+  let base = Path::new(root);
+  let lock_dir = base
+    .ancestors()
+    .find(|dir| dir.join("package.json").is_file())?;
+  let resolved = resolve_togi_deps(db, file_ids, base);
+  let lock_path = absolute_normalized(&lock_dir.join(LOCKFILE_NAME));
+  Some((lock_path, resolved))
+}
+
+/// One human-readable line per difference between the recorded and
+/// the resolved pins, naming the dependency.
+fn drift_lines(
+  recorded: &BTreeMap<String, LockEntry>,
+  resolved: &BTreeMap<String, LockEntry>,
+) -> Vec<String> {
+  let mut lines = Vec::new();
+  for (name, want) in recorded {
+    match resolved.get(name) {
+      None => lines.push(format!(
+        "dependency `{name}` is recorded in togi.lock (version {}, sha256 {}) \
+         but is no longer resolved from node_modules",
+        want.version, want.sha256
+      )),
+      Some(got) if got != want => lines.push(format!(
+        "dependency `{name}` drifted: togi.lock records version {} sha256 {}, \
+         node_modules now resolves version {} sha256 {}",
+        want.version, want.sha256, got.version, got.sha256
+      )),
+      Some(_) => {},
+    }
+  }
+  for name in resolved.keys() {
+    if !recorded.contains_key(name) {
+      lines.push(format!(
+        "dependency `{name}` resolves from node_modules but is not recorded in togi.lock"
+      ));
+    }
+  }
+  lines
+}
+
+fn read_lockfile(path: &Path) -> Result<Lockfile, String> {
+  let text =
+    fs::read_to_string(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+  let parsed: Lockfile = serde_json::from_str(&text)
+    .map_err(|error| format!("{} is malformed: {error}", path.display()))?;
+  if parsed.version != LOCKFILE_VERSION {
+    return Err(format!(
+      "{} has unsupported lockfile version {} (this togi reads version {LOCKFILE_VERSION})",
+      path.display(),
+      parsed.version
+    ));
+  }
+  Ok(parsed)
+}
+
+/// Resolve every bare specifier the package imports to the `@togi`
+/// `.d.ts` inputs the compiler reads for it, keyed by package name.
+/// Packages that are not installed, resolve to no `.d.ts`, or carry
+/// no `@togi` interface are not `@togi` inputs and are skipped —
+/// the same leniency the compiler itself applies.
+fn resolve_togi_deps(
+  db: &togi_db::Database,
+  file_ids: &[togi_db::SourceFile],
+  root: &Path,
+) -> BTreeMap<String, LockEntry> {
+  let mut specifiers: BTreeSet<String> = BTreeSet::new();
+  for file in file_ids {
+    let tree = togi_hir::module_item_tree(db, *file);
+    for item in &tree.items {
+      if let Some(source) = item_specifier(item) {
+        specifiers.insert(source.to_owned());
+      }
+    }
+  }
+  // package name -> (version, package-relative .d.ts path -> bytes)
+  let mut by_package: BTreeMap<String, (String, BTreeMap<String, Vec<u8>>)> = BTreeMap::new();
+  for specifier in &specifiers {
+    let Some((pkg, sub)) = togi_types::pkg_interface::split_bare(specifier) else {
+      continue;
+    };
+    let Some(pkg_dir) = find_pkg_dir(root, &pkg) else {
+      continue;
+    };
+    let pkg_json = fs::read_to_string(pkg_dir.join("package.json"))
+      .ok()
+      .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    let version = pkg_json
+      .as_ref()
+      .and_then(|json| json.get("version"))
+      .and_then(serde_json::Value::as_str)
+      .unwrap_or_default()
+      .to_owned();
+    let Some(dts) = resolve_dts(&pkg_dir, pkg_json.as_ref(), &sub) else {
+      continue;
+    };
+    let Ok(bytes) = fs::read(&dts) else {
+      continue;
+    };
+    if !carries_togi_interface(&bytes) {
+      continue;
+    }
+    let rel = dts
+      .strip_prefix(&pkg_dir)
+      .unwrap_or(&dts)
+      .to_string_lossy()
+      .replace('\\', "/");
+    by_package
+      .entry(pkg)
+      .or_insert_with(|| (version, BTreeMap::new()))
+      .1
+      .insert(rel, bytes);
+  }
+  let mut out = BTreeMap::new();
+  for (name, (version, files)) in by_package {
+    let mut hasher = Sha256::new();
+    for (rel, bytes) in &files {
+      hasher.update(rel.as_bytes());
+      hasher.update(&[0]);
+      hasher.update(bytes);
+      hasher.update(&[0]);
+    }
+    out.insert(name, LockEntry {
+      version,
+      sha256: hasher.finish_hex(),
+    });
+  }
+  out
+}
+
+/// Whether a `.d.ts` carries an `@togi` interface (ADR-0028): the
+/// `@togi-interface` header or a declaration `@togi` tag.
+fn carries_togi_interface(bytes: &[u8]) -> bool {
+  let text = String::from_utf8_lossy(bytes);
+  text.contains("@togi-interface")
+    || [
+      "@togi fn",
+      "@togi struct",
+      "@togi enum",
+      "@togi effect",
+      "@togi type",
+    ]
+    .iter()
+    .any(|tag| text.contains(tag))
+}
+
+fn find_pkg_dir(root: &Path, pkg: &str) -> Option<PathBuf> {
+  for anc in root.ancestors() {
+    let cand = anc.join("node_modules").join(pkg);
+    if cand.join("package.json").is_file() || cand.is_dir() {
+      return Some(cand);
+    }
+  }
+  None
+}
+
+/// Path candidates for one `package.json`-relative target string,
+/// mirroring the compiler's own `.d.ts` resolution: the path itself,
+/// plus the `.d.ts` sibling of a JS path or the `index.d.ts` of an
+/// extensionless one.
+fn add_candidate(cands: &mut Vec<PathBuf>, pkg_dir: &Path, rel: &str) {
+  let rel = rel.strip_prefix("./").unwrap_or(rel);
+  if rel.is_empty() {
+    return;
+  }
+  let path = pkg_dir.join(rel);
+  cands.push(path.clone());
+  let name = path
+    .file_name()
+    .and_then(|n| n.to_str())
+    .unwrap_or_default();
+  if matches!(
+    path.extension().and_then(|e| e.to_str()),
+    Some("js" | "mjs" | "cjs")
+  ) {
+    cands.push(path.with_extension("d.ts"));
+  } else if !name.contains('.') {
+    cands.push(path.with_extension("d.ts"));
+    cands.push(path.join("index.d.ts"));
+  }
+}
+
+/// The strings of an `exports` condition value selected in
+/// `types`/`typings`/`import`/`default`/`require` preference order.
+fn cond_strings(value: &serde_json::Value, out: &mut Vec<String>) {
+  match value {
+    serde_json::Value::String(s) => out.push(s.clone()),
+    serde_json::Value::Array(items) =>
+      for item in items {
+        cond_strings(item, out);
+      },
+    serde_json::Value::Object(map) => {
+      for key in ["types", "typings", "import", "default", "require"] {
+        if let Some(inner) = map.get(key) {
+          let before = out.len();
+          cond_strings(inner, out);
+          if out.len() > before {
+            return;
+          }
+        }
+      }
+      for inner in map.values() {
+        cond_strings(inner, out);
+      }
+    },
+    _ => {},
+  }
+}
+
+/// The first existing `.d.ts` for `sub` under `pkg_dir`, following
+/// `package.json` `exports` (exact key, then `*` patterns longest
+/// prefix first), `types`/`typings`, and the conventional fallbacks.
+/// When `exports` is present and does not match `sub`, there is no
+/// fallback (the exports boundary), mirroring the compiler.
+fn resolve_dts(pkg_dir: &Path, pkg_json: Option<&serde_json::Value>, sub: &str) -> Option<PathBuf> {
+  let mut cands: Vec<PathBuf> = Vec::new();
+  let key = if sub.is_empty() {
+    ".".to_owned()
+  } else {
+    format!("./{sub}")
+  };
+  let mut has_exports = false;
+  let mut exports_matched = false;
+  if let Some(json) = pkg_json {
+    match json.get("exports") {
+      Some(serde_json::Value::String(s)) => {
+        has_exports = true;
+        if sub.is_empty() {
+          exports_matched = true;
+          add_candidate(&mut cands, pkg_dir, s);
+        }
+      },
+      Some(serde_json::Value::Array(items)) => {
+        has_exports = true;
+        if sub.is_empty() {
+          exports_matched = true;
+          let mut strings = Vec::new();
+          for item in items {
+            cond_strings(item, &mut strings);
+          }
+          for s in &strings {
+            add_candidate(&mut cands, pkg_dir, s);
+          }
+        }
+      },
+      Some(serde_json::Value::Object(map)) => {
+        has_exports = true;
+        // Conditional-exports shorthand exports only the root `"."`.
+        let shorthand = !map.is_empty() && map.keys().all(|k| !k.starts_with('.'));
+        if shorthand {
+          if sub.is_empty() {
+            exports_matched = true;
+            let mut strings = Vec::new();
+            cond_strings(&serde_json::Value::Object(map.clone()), &mut strings);
+            for s in &strings {
+              add_candidate(&mut cands, pkg_dir, s);
+            }
+          }
+        } else {
+          let mut scored: Vec<(usize, String, String)> = Vec::new();
+          for (k, v) in map {
+            if let Some(capture) = match_export_key(k, &key) {
+              let mut strings = Vec::new();
+              cond_strings(v, &mut strings);
+              let score = k.find('*').unwrap_or(k.len());
+              for s in strings {
+                let s = if s.contains('*') {
+                  s.replace('*', &capture)
+                } else {
+                  s
+                };
+                scored.push((score, k.clone(), s));
+              }
+            }
+          }
+          scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+          exports_matched = !scored.is_empty();
+          for (_, _, s) in &scored {
+            add_candidate(&mut cands, pkg_dir, s);
+          }
+        }
+      },
+      Some(_) => {
+        has_exports = true;
+      },
+      None => {},
+    }
+    if has_exports && !exports_matched {
+      return None;
+    }
+    if sub.is_empty() && (cands.is_empty() || !has_exports) {
+      for field in ["types", "typings"] {
+        if let Some(s) = json.get(field).and_then(serde_json::Value::as_str) {
+          add_candidate(&mut cands, pkg_dir, s);
+        }
+      }
+    }
+    if has_exports {
+      return cands.into_iter().find(|p| p.is_file());
+    }
+  }
+  if sub.is_empty() {
+    add_candidate(&mut cands, pkg_dir, "index.d.ts");
+    add_candidate(&mut cands, pkg_dir, "dist/index.d.ts");
+  } else {
+    add_candidate(&mut cands, pkg_dir, &format!("./{sub}"));
+  }
+  cands.into_iter().find(|p| p.is_file())
+}
+
+/// The `*` capture when `key` (an `exports` key like `./dist/*`)
+/// matches `sub` (`./dist/x.js`), or the empty capture for an exact
+/// match.
+fn match_export_key(key: &str, sub: &str) -> Option<String> {
+  if let Some(star) = key.find('*') {
+    let (pre, suf) = (&key[.. star], &key[star + 1 ..]);
+    if sub.len() >= pre.len() + suf.len() && sub.starts_with(pre) && sub.ends_with(suf) {
+      return Some(sub[pre.len() .. sub.len() - suf.len()].to_owned());
+    }
+    None
+  } else if key == sub {
+    Some(String::new())
+  } else {
+    None
+  }
+}
+
+/// A small self-contained SHA-256 (FIPS 180-4): the lockfile needs a
+/// stable content hash and no workspace crate provides one, so this
+/// avoids a new dependency for ~60 lines.
+struct Sha256 {
+  state: [u32; 8],
+  buffer: Vec<u8>,
+  total_len: u64,
+}
+
+const SHA256_K: [u32; 64] = [
+  0x428a_2f98,
+  0x7137_4491,
+  0xb5c0_fbcf,
+  0xe9b5_dba5,
+  0x3956_c25b,
+  0x59f1_11f1,
+  0x923f_82a4,
+  0xab1c_5ed5,
+  0xd807_aa98,
+  0x1283_5b01,
+  0x2431_85be,
+  0x550c_7dc3,
+  0x72be_5d74,
+  0x80de_b1fe,
+  0x9bdc_06a7,
+  0xc19b_f174,
+  0xe49b_69c1,
+  0xefbe_4786,
+  0x0fc1_9dc6,
+  0x240c_a1cc,
+  0x2de9_2c6f,
+  0x4a74_84aa,
+  0x5cb0_a9dc,
+  0x76f9_88da,
+  0x983e_5152,
+  0xa831_c66d,
+  0xb003_27c8,
+  0xbf59_7fc7,
+  0xc6e0_0bf3,
+  0xd5a7_9147,
+  0x06ca_6351,
+  0x1429_2967,
+  0x27b7_0a85,
+  0x2e1b_2138,
+  0x4d2c_6dfc,
+  0x5338_0d13,
+  0x650a_7354,
+  0x766a_0abb,
+  0x81c2_c92e,
+  0x9272_2c85,
+  0xa2bf_e8a1,
+  0xa81a_664b,
+  0xc24b_8b70,
+  0xc76c_51a3,
+  0xd192_e819,
+  0xd699_0624,
+  0xf40e_3585,
+  0x106a_a070,
+  0x19a4_c116,
+  0x1e37_6c08,
+  0x2748_774c,
+  0x34b0_bcb5,
+  0x391c_0cb3,
+  0x4ed8_aa4a,
+  0x5b9c_ca4f,
+  0x682e_6ff3,
+  0x748f_82ee,
+  0x78a5_636f,
+  0x84c8_7814,
+  0x8cc7_0208,
+  0x90be_fffa,
+  0xa450_6ceb,
+  0xbef9_a3f7,
+  0xc671_78f2,
+];
+
+impl Sha256 {
+  const fn new() -> Self {
+    Self {
+      state: [
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
+      ],
+      buffer: Vec::new(),
+      total_len: 0,
+    }
+  }
+
+  fn update(&mut self, mut data: &[u8]) {
+    self.total_len = self.total_len.wrapping_add(data.len() as u64);
+    if !self.buffer.is_empty() {
+      let take = (64 - self.buffer.len()).min(data.len());
+      self.buffer.extend_from_slice(&data[.. take]);
+      data = &data[take ..];
+      if self.buffer.len() == 64 {
+        let block = std::mem::take(&mut self.buffer);
+        self.compress(&block);
+      }
+    }
+    while data.len() >= 64 {
+      self.compress(&data[.. 64]);
+      data = &data[64 ..];
+    }
+    self.buffer.extend_from_slice(data);
+  }
+
+  fn finish_hex(mut self) -> String {
+    let bit_len = self.total_len.wrapping_mul(8);
+    self.update(&[0x80]);
+    while self.buffer.len() != 56 {
+      self.update(&[0]);
+    }
+    self.update(&bit_len.to_be_bytes());
+    let mut out = String::with_capacity(64);
+    for word in self.state {
+      use std::fmt::Write as _;
+      let _ = write!(out, "{word:08x}");
+    }
+    out
+  }
+
+  #[allow(
+    clippy::many_single_char_names,
+    reason = "the SHA-256 working variables are conventionally a..h"
+  )]
+  fn compress(&mut self, block: &[u8]) {
+    let mut w = [0_u32; 64];
+    for i in 0 .. 16 {
+      w[i] = u32::from_be_bytes([
+        block[i * 4],
+        block[i * 4 + 1],
+        block[i * 4 + 2],
+        block[i * 4 + 3],
+      ]);
+    }
+    for i in 16 .. 64 {
+      let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+      let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+      w[i] = w[i - 16]
+        .wrapping_add(s0)
+        .wrapping_add(w[i - 7])
+        .wrapping_add(s1);
+    }
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+    for i in 0 .. 64 {
+      let sum1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+      let ch = (e & f) ^ ((!e) & g);
+      let temp1 = h
+        .wrapping_add(sum1)
+        .wrapping_add(ch)
+        .wrapping_add(SHA256_K[i])
+        .wrapping_add(w[i]);
+      let sum0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+      let maj = (a & b) ^ (a & c) ^ (b & c);
+      let temp2 = sum0.wrapping_add(maj);
+      h = g;
+      g = f;
+      f = e;
+      e = d.wrapping_add(temp1);
+      d = c;
+      c = b;
+      b = a;
+      a = temp1.wrapping_add(temp2);
+    }
+    for (slot, value) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+      *slot = slot.wrapping_add(value);
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{LOCKFILE_VERSION, LockEntry, Lockfile, Sha256, drift_lines};
+
+  fn hash(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hasher.finish_hex()
+  }
+
+  #[test]
+  fn sha256_matches_fips_vectors() {
+    assert_eq!(
+      hash(b""),
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+      hash(b"abc"),
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    // 56 bytes: exercises the two-block padding path.
+    assert_eq!(
+      hash(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+      "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    );
+    // Split updates hash identically to one update.
+    let mut hasher = Sha256::new();
+    hasher.update(b"ab");
+    hasher.update(b"c".repeat(100).as_slice());
+    let mut whole = Sha256::new();
+    let mut data = b"ab".to_vec();
+    data.extend(b"c".repeat(100));
+    whole.update(&data);
+    assert_eq!(hasher.finish_hex(), whole.finish_hex());
+  }
+
+  #[test]
+  fn drift_names_changed_added_and_removed_deps() {
+    let recorded: std::collections::BTreeMap<String, LockEntry> = [
+      ("changed".to_owned(), LockEntry {
+        version: "1.0.0".to_owned(),
+        sha256: "aaaa".to_owned(),
+      }),
+      ("removed".to_owned(), LockEntry {
+        version: "2.0.0".to_owned(),
+        sha256: "bbbb".to_owned(),
+      }),
+      ("kept".to_owned(), LockEntry {
+        version: "3.0.0".to_owned(),
+        sha256: "cccc".to_owned(),
+      }),
+    ]
+    .into_iter()
+    .collect();
+    let mut resolved = recorded.clone();
+    resolved.insert("changed".to_owned(), LockEntry {
+      version: "1.0.0".to_owned(),
+      sha256: "dddd".to_owned(),
+    });
+    resolved.remove("removed");
+    resolved.insert("added".to_owned(), LockEntry {
+      version: "0.1.0".to_owned(),
+      sha256: "eeee".to_owned(),
+    });
+    let lines = drift_lines(&recorded, &resolved);
+    assert_eq!(lines.len(), 3, "kept must not drift: {lines:?}");
+    assert!(lines.iter().any(|l| l.contains("`changed`")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("`removed`")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("`added`")), "{lines:?}");
+    assert_eq!(drift_lines(&recorded, &recorded), Vec::<String>::new());
+  }
+
+  #[test]
+  fn lockfile_round_trips_through_json() {
+    let lockfile = Lockfile {
+      version: LOCKFILE_VERSION,
+      dependencies: std::iter::once(("dep-togi".to_owned(), LockEntry {
+        version: "1.2.3".to_owned(),
+        sha256: "abc123".to_owned(),
+      }))
+      .collect(),
+    };
+    let text = serde_json::to_string_pretty(&lockfile).unwrap();
+    let parsed: Lockfile = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed, lockfile);
+  }
+}

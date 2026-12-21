@@ -12,6 +12,8 @@ pub mod build;
 pub mod check;
 /// Diagnostic collection and JSON rendering.
 pub mod json;
+/// `togi.lock` pinning of `@togi` dependency inputs (ADR-0033).
+pub mod lockfile;
 /// Path normalization helpers.
 pub mod paths;
 /// Operational failures printed as miette reports.

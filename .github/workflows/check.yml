@@ -50,6 +50,49 @@ jobs:
       # after another). It does not run doc tests; the workspace has none.
       - run: cargo nextest run --workspace
 
+  # ADR-0033: the same fixture package built in two different
+  # directories must produce byte-identical output. This complements
+  # the cargo-test two-dir check (build_directory_output_is_deterministic)
+  # with the CI-level gate the ADR names.
+  reproducible:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - run: cargo build -p togi_cli
+      - name: Build fixture twice in two directories and diff outputs
+        run: |
+          set -euo pipefail
+          for side in a b; do
+            dir="$RUNNER_TEMP/repro-$side"
+            mkdir -p "$dir/src"
+            cat > "$dir/package.json" <<'EOF'
+          {
+            "name": "fixture",
+            "version": "1.0.0"
+          }
+          EOF
+            cat > "$dir/src/math.tg" <<'EOF'
+          export fn add(a: Int, b: Int) -> Int = a + b
+          EOF
+            cat > "$dir/src/main.tg" <<'EOF'
+          import { add } from './math.tg'
+          import { deep } from './sub/deep.tg'
+
+          console.log(add(20, 22))
+          console.log(deep())
+          EOF
+            mkdir -p "$dir/src/sub"
+            cat > "$dir/src/sub/deep.tg" <<'EOF'
+          import { add } from '../math.tg'
+
+          export fn deep() -> Int = add(1, 2)
+          EOF
+            ./target/debug/togi build "$dir"
+          done
+          diff -r "$RUNNER_TEMP/repro-a/dist" "$RUNNER_TEMP/repro-b/dist"
+
   js:
     runs-on: ubuntu-latest
     steps:
