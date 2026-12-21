@@ -628,7 +628,8 @@ fn collect_fence(lines: &[String], index: &mut usize) -> Vec<String> {
 }
 
 /// Whether an inline remainder after `@example` is code: it must
-/// parse as togi statement(s) inside a function body. A remainder
+/// parse as togi statement(s) inside a function body AND its
+/// top-level form must contain a call expression. A remainder
 /// that does not parse (a caption such as `Usage: add two numbers`)
 /// is prose — emitting it as a doctest would fail compilation and
 /// break the whole `sumu test` run under it. A bare single token
@@ -636,12 +637,88 @@ fn collect_fence(lines: &[String], index: &mut usize) -> Vec<String> {
 /// `Usage` parses as a bare path expression, but as a doctest body
 /// it is an unresolved name that breaks the whole run, and a
 /// caption is followed by prose or a fence, never by nothing.
+/// Multi-token prose that merely parses as a bare name/path chain
+/// or a binary expression (`read-only` as `read - only`,
+/// `Count - 1`) is prose for the same reason; only a top-level
+/// member/call/index chain containing a call (`inspect(x)`,
+/// `foo().bar`) counts as code, so legitimate `inspect(...)`
+/// examples are unaffected.
 fn inline_example_is_code(rest: &str) -> bool {
   if rest.trim().is_empty() || is_bare_single_token(rest) {
     return false;
   }
   let probe = format!("fn __sumu_example_probe() {{\n{rest}\n}}\n");
-  !togi_syntax::parse(&probe, togi_syntax::FileKind::Tg).has_errors()
+  let parsed = togi_syntax::parse(&probe, togi_syntax::FileKind::Tg);
+  !parsed.has_errors() && probe_top_level_contains_call(&parsed)
+}
+
+/// Whether any top-level statement of the probe function body is
+/// a call-rooted form: an expression statement whose expression
+/// is a member/call/index chain containing a call, or a `let`,
+/// assignment or `return` statement whose value expression is
+/// such a chain.
+fn probe_top_level_contains_call(parsed: &togi_syntax::Parse) -> bool {
+  use togi_syntax::{AnyTogiItem, AnyTogiStatement};
+  for item in parsed.tree().items() {
+    let AnyTogiItem::TogiFnDeclaration(declaration) = item else {
+      continue;
+    };
+    let Ok(body) = declaration.body() else {
+      continue;
+    };
+    let Some(block) = body.as_togi_block_expression() else {
+      continue;
+    };
+    let statements = block.statements();
+    for statement in &statements {
+      let contains_call = match &statement {
+        AnyTogiStatement::TogiExpressionStatement(statement) => statement
+          .expression()
+          .is_ok_and(|expression| expression_chain_contains_call(&expression)),
+        AnyTogiStatement::TogiLetStatement(statement) => statement
+          .initializer()
+          .is_ok_and(|expression| expression_chain_contains_call(&expression)),
+        AnyTogiStatement::TogiAssignmentStatement(statement) => statement
+          .value()
+          .is_ok_and(|expression| expression_chain_contains_call(&expression)),
+        AnyTogiStatement::TogiReturnStatement(statement) => statement
+          .value()
+          .is_some_and(|expression| expression_chain_contains_call(&expression)),
+        _ => false,
+      };
+      if contains_call {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+/// Whether `expression` is a member/call/index chain containing
+/// a call expression: descend through member and index objects
+/// (and parenthesized/await wrappers) looking for a call, so
+/// `inspect(x)`, `obj.method(x)` and `foo()[0].bar` count, while
+/// a bare name/path (`some.path`), an index with no call
+/// (`items[0]`) and a binary expression (`read - only`,
+/// `Count - 1`, whatever its operands) do not.
+fn expression_chain_contains_call(expression: &togi_syntax::AnyTogiExpression) -> bool {
+  use togi_syntax::AnyTogiExpression;
+  match expression {
+    AnyTogiExpression::TogiCallExpression(_) => true,
+    AnyTogiExpression::TogiMemberExpression(member) => member
+      .object()
+      .is_ok_and(|object| expression_chain_contains_call(&object)),
+    AnyTogiExpression::TogiIndexExpression(index) => index
+      .object()
+      .is_ok_and(|object| expression_chain_contains_call(&object)),
+    AnyTogiExpression::TogiParenthesizedExpression(parenthesized) => parenthesized
+      .expression()
+      .is_ok_and(|inner| expression_chain_contains_call(&inner)),
+    AnyTogiExpression::TogiAwaitExpression(await_expression) => await_expression
+      .argument()
+      .is_ok_and(|argument| expression_chain_contains_call(&argument)),
+    _ => false,
+  }
 }
 
 /// Whether `rest` is one bare identifier/path token: no whitespace,

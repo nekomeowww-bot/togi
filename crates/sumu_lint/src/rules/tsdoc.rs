@@ -877,7 +877,7 @@ fn call_is_handled(node: &TogiSyntaxNode) -> bool {
 /// use newFn`) is skipped in favor of the first surviving resolved
 /// candidate.
 fn replacement_from(text: &str, known: &BTreeSet<String>) -> Option<String> {
-  let (tokens, clause_starts) = deprecated_tokens(text);
+  let (tokens, clause_starts, comma_starts) = deprecated_tokens(text);
   for (index, token) in tokens.iter().enumerate() {
     let lower = token.to_ascii_lowercase();
     let (skip, well_formed) = match lower.as_str() {
@@ -892,7 +892,7 @@ fn replacement_from(text: &str, known: &BTreeSet<String>) -> Option<String> {
       _ => (0, false),
     };
     if well_formed
-      && !replacement_is_negated(&tokens, &clause_starts, index)
+      && !replacement_is_negated(&tokens, &clause_starts, &comma_starts, index)
       && let Some(candidate) = tokens.get(index + skip)
     {
       let candidate = candidate.trim_matches('.');
@@ -907,16 +907,26 @@ fn replacement_from(text: &str, known: &BTreeSet<String>) -> Option<String> {
 /// The cleaned tokens of `@deprecated` text, with the clause-start
 /// token index for each: a new clause starts after a raw token
 /// ending in `;` or sentence-final `.`/`!`/`?`, so a negation in an
-/// earlier clause never governs a later replacement phrase.
-fn deprecated_tokens(text: &str) -> (Vec<String>, Vec<usize>) {
+/// earlier clause never governs a later replacement phrase. Also
+/// returns the token index beginning each post-comma segment (the
+/// first cleaned token after a raw token ending in `,`), so
+/// `replacement_is_negated` can stop a negation at a comma when the
+/// segment after it begins with a positive trigger.
+fn deprecated_tokens(text: &str) -> (Vec<String>, Vec<usize>, Vec<usize>) {
   let mut tokens: Vec<String> = Vec::new();
   let mut clause_starts: Vec<usize> = Vec::new();
+  let mut comma_starts: Vec<usize> = Vec::new();
   let mut clause_start = 0_usize;
   let mut at_clause_start = false;
+  let mut after_comma = false;
   for raw in text.split_whitespace() {
     if let Some(cleaned) = clean_token(raw) {
       if at_clause_start {
         clause_start = tokens.len();
+      }
+      if after_comma {
+        comma_starts.push(tokens.len());
+        after_comma = false;
       }
       clause_starts.push(clause_start);
       tokens.push(cleaned);
@@ -926,8 +936,11 @@ fn deprecated_tokens(text: &str) -> (Vec<String>, Vec<usize>) {
     if unquoted.ends_with([';', '.', '!', '?']) {
       at_clause_start = true;
     }
+    if unquoted.ends_with(',') {
+      after_comma = true;
+    }
   }
-  (tokens, clause_starts)
+  (tokens, clause_starts, comma_starts)
 }
 
 /// Whether the replacement phrase triggered at `index` is negated:
@@ -935,9 +948,39 @@ fn deprecated_tokens(text: &str) -> (Vec<String>, Vec<usize>) {
 /// or `no` in `no longer`) appears earlier in the same clause,
 /// before any earlier replacement trigger (a negation governing an
 /// earlier phrase does not govern this one: `Do not use oldFn,
-/// use newFn`).
-fn replacement_is_negated(tokens: &[String], clause_starts: &[usize], index: usize) -> bool {
-  let start = clause_starts.get(index).copied().unwrap_or(0);
+/// use newFn`). A negation also stops at a comma when the
+/// post-comma segment begins with a positive trigger, so
+/// `No longer supported, use newFn` names `newFn` rather than
+/// letting the opening `No longer` govern the `use` across the
+/// comma; a trigger before any such comma stays negated.
+fn replacement_is_negated(
+  tokens: &[String],
+  clause_starts: &[usize],
+  comma_starts: &[usize],
+  index: usize,
+) -> bool {
+  let mut start = clause_starts.get(index).copied().unwrap_or(0);
+  // The nearest post-comma segment beginning at or before this
+  // trigger, when that segment begins with a positive trigger (the
+  // trigger itself, or `in` before `favor`/`favour`), resets the
+  // clause start to the trigger so an earlier negation cannot leak
+  // across the comma.
+  for &segment in comma_starts.iter().rev() {
+    if segment > start && segment <= index {
+      let begins_with_trigger = tokens.get(segment).is_some_and(|token| {
+        (segment == index && is_replacement_trigger(token))
+          || (segment + 1 == index
+            && token.eq_ignore_ascii_case("in")
+            && tokens
+              .get(index)
+              .is_some_and(|trigger| matches!(lower_token(trigger).as_str(), "favor" | "favour")))
+      });
+      if begins_with_trigger {
+        start = index;
+      }
+      break;
+    }
+  }
   for at in (start .. index).rev() {
     let Some(token) = tokens.get(at) else {
       continue;
@@ -964,6 +1007,21 @@ fn replacement_is_negated(tokens: &[String], clause_starts: &[usize], index: usi
     }
   }
   false
+}
+
+/// Lowercases a token for trigger/negation comparisons, ignoring a
+/// trailing sentence stop.
+fn lower_token(token: &str) -> String {
+  token.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Whether `token` begins a positive replacement trigger phrase
+/// (`use`, `replace`, `replaced`, `favor`, `favour`).
+fn is_replacement_trigger(token: &str) -> bool {
+  matches!(
+    lower_token(token).as_str(),
+    "use" | "replace" | "replaced" | "favor" | "favour"
+  )
 }
 
 /// A standalone negation word (the `no` of `no longer` is handled by

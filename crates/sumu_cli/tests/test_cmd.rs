@@ -1428,6 +1428,54 @@ fn test_bare_word_example_caption_is_not_a_doctest_and_fence_still_found() {
   assert!(stdout.contains("3 passed, 0 failed"), "{stdout}");
 }
 
+#[test]
+fn test_hyphenated_and_arithmetic_example_captions_are_not_doctests() {
+  if !has_node() {
+    eprintln!("skipping hyphenated-caption test: no node on PATH");
+    return;
+  }
+  // Regression: the bare-token gate excluded `-`, so
+  // `@example read-only` parsed as the binary expression
+  // `read - only` and was emitted as a doctest, breaking the
+  // whole run; multi-token arithmetic prose (`Count - 1`) did
+  // the same. A remainder is code only when its top-level form
+  // contains a call, so both captions stay prose — and a fence
+  // after the hyphenated caption is still this tag's example —
+  // while a legitimate `inspect(...)` example still runs.
+  let dir = root("doctest-hyphenated-caption");
+  write(
+    &dir,
+    "main.tg",
+    "/**\n * Adds two numbers.\n * @example read-only\n * ```\n * inspect(add(1, 2), '3')\n * ```\n */\n\
+     export fn add(a: Int, b: Int) -> Int = a + b\n\n\
+     /** @example Count - 1 */\n\
+     export fn mul(a: Int, b: Int) -> Int = a * b\n\n\
+     /** @example inspect(double(21), '42') */\n\
+     export fn double(x: Int) -> Int = x * 2\n\n\
+     #[test]\nfn adds() {\n  inspect(add(1, 2), '3')\n}\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "hyphenated/arithmetic captions must not break the run, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok adds"), "{stdout}");
+  assert!(
+    stdout.contains("ok sumu_doctest_add_0"),
+    "the fence after the hyphenated caption must still run:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("ok sumu_doctest_double_0"),
+    "the inspect(...) example must still run as a doctest:\n{stdout}"
+  );
+  assert!(
+    !stdout.contains("sumu_doctest_mul"),
+    "no doctest may be generated from the arithmetic caption:\n{stdout}"
+  );
+  assert!(stdout.contains("3 passed, 0 failed"), "{stdout}");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead
 /// of failing on a checkout without it).

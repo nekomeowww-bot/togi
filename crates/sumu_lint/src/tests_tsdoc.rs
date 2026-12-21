@@ -342,6 +342,67 @@ fn negated_no_longer_and_replace_phrases_name_surviving_replacement() {
 }
 
 #[test]
+fn comma_before_positive_trigger_stops_negation_leaking_across_it() {
+  // Regression: `No longer supported, use newFn instead` treated
+  // the `use` as negated by the opening `No longer` in the same
+  // (comma-free) clause and fell back to quoting the tag instead
+  // of naming newFn. A negation governs only up to a comma when
+  // the post-comma segment begins with a positive trigger; a
+  // negated trigger before the comma is still skipped.
+  for text in [
+    "No longer supported, use newFn instead",
+    "No longer supported, replaced by newFn",
+    "No longer supported, in favor of newFn",
+    "No longer use oldFn, use newFn instead",
+  ] {
+    let source = format!(
+      "/** @deprecated {text} */\n\
+       export fn oldFn(x: Int) -> Int = x\n\
+       export fn newFn(x: Int) -> Int = x\n\
+       export fn useIt() -> Int = oldFn(1)\n"
+    );
+    let diags = lint(&source, "main.tg");
+    let deprecated: Vec<_> = diags
+      .iter()
+      .filter(|diag| diag.code == DEPRECATED_CODE)
+      .collect();
+    assert_eq!(deprecated.len(), 1, "{text}: {diags:?}");
+    assert!(
+      deprecated[0].message.contains("use `newFn` instead"),
+      "{text}: {diags:?}"
+    );
+    assert!(
+      !deprecated[0].message.contains("use `oldFn` instead"),
+      "{text}: {diags:?}"
+    );
+  }
+}
+
+#[test]
+fn negated_trigger_before_a_comma_still_falls_back_to_the_tag_text() {
+  // The comma reset applies only to a following trigger clause:
+  // with no positive trigger after the comma, the negated `use`
+  // still names no replacement and the tag text is quoted.
+  let source = "/** @deprecated Do not use oldFn, ever */\n\
+                export fn oldFn(x: Int) -> Int = x\n\
+                export fn useIt() -> Int = oldFn(1)\n";
+  let diags = lint(source, "main.tg");
+  let deprecated: Vec<_> = diags
+    .iter()
+    .filter(|diag| diag.code == DEPRECATED_CODE)
+    .collect();
+  assert_eq!(deprecated.len(), 1, "{diags:?}");
+  assert!(
+    deprecated[0].message.contains("Do not use oldFn, ever"),
+    "{diags:?}"
+  );
+  assert!(
+    !deprecated[0].message.contains("use `oldFn` instead"),
+    "{diags:?}"
+  );
+}
+
+#[test]
 fn only_negated_replace_falls_back_to_the_tag_text() {
   let source = "/** @deprecated Do not replace with oldFn */\n\
                 export fn oldFn(x: Int) -> Int = x\n\
