@@ -233,6 +233,117 @@ export fn sameBox(first: Box<Array<Int>>, second: Box<Array<Int>>) -> Bool = fir
   );
 }
 
+/// Compiles a multi-module package, emits every module to a temp
+/// dir, runs `entry` under node, and returns `(codes by path, stdout)`.
+fn compile_and_run_files(
+  case: &str,
+  files: &[(&str, &str)],
+  entry: &str,
+) -> (std::collections::BTreeMap<String, String>, String) {
+  let db = Database::default();
+  let sources: Vec<SourceFile> = files
+    .iter()
+    .map(|(path, source)| {
+      SourceFile::new(&db, (*path).to_owned(), (*source).to_owned(), FileKind::Tg)
+    })
+    .collect();
+  let package = Package::new(&db, String::new(), sources.clone());
+  for (path, source) in files {
+    let file = sources
+      .iter()
+      .find(|file| file.path(&db) == *path)
+      .expect("package contains the file");
+    let diagnostics = togi_types::module_diagnostics(&db, package, *file);
+    assert!(
+      diagnostics.is_empty(),
+      "{case}: {path} must compile cleanly, got:\n{}",
+      diagnostics
+        .iter()
+        .map(|d| d.render(path, source))
+        .collect::<String>()
+    );
+  }
+  let dir = env::temp_dir().join(format!("togi-{case}-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).unwrap();
+  fs::write(dir.join("package.json"), "{ \"type\": \"module\" }\n").unwrap();
+  let mut codes = std::collections::BTreeMap::new();
+  for file in &sources {
+    let emitted = togi_codegen::emit_js(&db, package, *file);
+    let code = emitted
+      .code
+      .unwrap_or_else(|| panic!("{case}: {} must emit code", file.path(&db)));
+    codes.insert(file.path(&db).to_owned(), code.clone());
+    let js_name = file.path(&db).replace(".tg", ".js");
+    fs::write(dir.join(&js_name), &code).unwrap();
+    if let Some(source_map) = emitted.source_map {
+      fs::write(dir.join(format!("{js_name}.map")), source_map).unwrap();
+    }
+  }
+  let output = Command::new("node")
+    .arg(dir.join(entry.replace(".tg", ".js")))
+    .output()
+    .unwrap();
+  assert!(
+    output.status.success(),
+    "{case}: node must run the emitted JavaScript, stderr:\n{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  (
+    codes,
+    String::from_utf8(output.stdout).expect("node stdout is UTF-8"),
+  )
+}
+
+#[test]
+fn cross_module_eq_on_unexported_type_links_and_runs() {
+  if !has_node() {
+    eprintln!("skipping node cross-module-eq test: no node on PATH");
+    return;
+  }
+  // Regression: `Secret` is not exported, but its `Eq` helper was
+  // imported by the using module while the declaring module emitted
+  // it unexported, so node failed to link `Secret$eq`.
+  let a = "\
+#[derive(Eq)]\n\
+struct Secret { n: Int }\n\
+export fn make() -> Secret = Secret { n: 7 }\n";
+  let b = "\
+import { make } from './a.tg'\n\
+console.log(make() == make())\n";
+  let (codes, stdout) = compile_and_run_files("xmodule-eq", &[("a.tg", a), ("b.tg", b)], "b.tg");
+  assert_eq!(stdout.trim(), "true", "cross-module eq result:\n{stdout}");
+  assert!(
+    codes["a.tg"].contains("export function Secret$eq(a, b)"),
+    "defining module must export Secret$eq:\n{}",
+    codes["a.tg"]
+  );
+  assert!(
+    codes["b.tg"].contains("import { Secret$eq }") && codes["b.tg"].contains("Secret$eq(_t0, _t1)"),
+    "using module must import and call the helper:\n{}",
+    codes["b.tg"]
+  );
+}
+
+#[test]
+fn unexported_type_hash_helper_is_exported_for_cross_module_use() {
+  // `$hash` shares the `$eq` emission prefix: both helpers are
+  // always exported so a cross-module reference can never import a
+  // name the defining module did not export. (Naming `Secret` in
+  // another module is a `missing-export` diagnostic, so the
+  // reachable cross-module case is `$eq` on a leaked type; this
+  // locks the shared always-export emission for `$hash`.)
+  let source = "\
+#[derive(Hash)]\n\
+struct Secret { n: Int }\n\
+export fn fingerprint() -> Int = Secret::hash(Secret { n: 7 })\n";
+  let code = emit(source, false);
+  assert!(
+    code.contains("export function Secret$hash(value)"),
+    "defining module must export Secret$hash:\n{code}"
+  );
+}
+
 fn has_node() -> bool {
   Command::new("node")
     .arg("--version")

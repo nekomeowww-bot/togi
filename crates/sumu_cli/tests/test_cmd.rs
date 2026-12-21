@@ -995,6 +995,52 @@ fn test_seed_flag_replays_printed_seed_and_changes_cases() {
 }
 
 #[test]
+fn test_seed_above_safe_integer_is_rejected() {
+  if !has_node() {
+    eprintln!("skipping --seed range test: no node on PATH");
+    return;
+  }
+  let dir = root("seed-range");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn alwaysGreater(a: Int, b: Int) -> Bool = a > b\n",
+  );
+
+  // Seeds round-trip through JavaScript `f64` rendering, so a seed
+  // above 2^53 - 1 would replay different cases than it printed.
+  let (status, stdout, stderr) = run_sumu(&dir, &[
+    "test",
+    src.to_str().unwrap(),
+    "--seed",
+    "18446744073709551615",
+  ]);
+  assert_ne!(status, 0, "oversized --seed must be rejected:\n{stdout}");
+  assert!(
+    stderr.contains("9007199254740991"),
+    "rejection must name the limit:\n{stderr}"
+  );
+
+  // The boundary itself is accepted and reruns identically.
+  let (status1, stdout1, _) = run_sumu(&dir, &[
+    "test",
+    src.to_str().unwrap(),
+    "--seed",
+    "9007199254740991",
+  ]);
+  let (status2, stdout2, _) = run_sumu(&dir, &[
+    "test",
+    src.to_str().unwrap(),
+    "--seed",
+    "9007199254740991",
+  ]);
+  assert_eq!(status1, 1, "boundary --seed run must fail:\n{stdout1}");
+  assert_eq!(status1, status2, "boundary --seed must rerun identically");
+  assert_eq!(stdout1, stdout2, "boundary --seed rerun must be identical");
+}
+
+#[test]
 fn test_enum_arbitrary_contract_generates_cases() {
   if !has_node() {
     eprintln!("skipping enum Arbitrary execution test: no node on PATH");

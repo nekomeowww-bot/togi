@@ -4,6 +4,51 @@ use togi_cli::json::json_string;
 
 pub const PROPERTY_CASES: usize = 20;
 
+/// Largest `--seed` accepted unconditionally: `2^53 - 1`
+/// (`Number.MAX_SAFE_INTEGER`). Printed seeds reach the user
+/// through JavaScript `f64` rendering, so a larger arbitrary seed
+/// would round-trip to a *different* `u64` and (in `Mixed` mode)
+/// replay different cases than the ones that failed. A larger
+/// seed is still accepted when it `f64`-matches a default-mode
+/// printed seed: that is exactly the `Rotate` replay, which
+/// reproduces its case regardless of the rounding.
+pub const MAX_SEED: u64 = 9_007_199_254_740_991;
+
+/// Whether an external `--seed` may be used for this run: any
+/// seed up to [`MAX_SEED`] round-trips exactly through the
+/// JavaScript `f64` rendering that prints it; a larger seed is
+/// accepted only when it matches (through `f64` equality, like
+/// [`resolve_case_seeding`]) a default-mode printed seed of a
+/// collected property or contract test, so it replays by
+/// rotation instead of mixing from a rounded value.
+#[allow(
+  clippy::float_cmp,
+  clippy::cast_precision_loss,
+  reason = "matching a seed the user copied from JS f64 rendering is exactly this lossy comparison"
+)]
+pub fn seed_is_replayable(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  file_ids: &[togi_db::SourceFile],
+  filter: Option<&str>,
+  case_count: usize,
+  seed: Option<u64>,
+) -> bool {
+  let Some(seed) = seed else {
+    return true;
+  };
+  if seed <= MAX_SEED {
+    return true;
+  }
+  let properties = collect_property_tests(db, package, file_ids, filter, case_count, None);
+  let contracts = collect_contract_tests(db, package, file_ids, filter, None);
+  properties
+    .iter()
+    .flat_map(|meta| meta.seeds.iter().copied())
+    .chain(contracts.iter().flat_map(|meta| meta.seeds.iter().copied()))
+    .any(|default| default as f64 == seed as f64)
+}
+
 /// Cases generated per property test under `--fuzz` (ADR-0032): five
 /// times the default count. The cases are the same deterministic
 /// candidate cycle, so a `--fuzz` run is reproducible, never

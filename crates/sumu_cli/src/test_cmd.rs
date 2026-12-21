@@ -1510,6 +1510,48 @@ fn apply_snapshot_updates(
   (out, updated, write_failed)
 }
 
+/// Rejects an external `--seed` that cannot round-trip: above
+/// `MAX_SEED` (2^53 - 1) a seed prints through JavaScript `f64`
+/// rendering rounded, so replaying the printed value would mix
+/// into different cases than the ones that failed. Seeds that
+/// match a default-mode printed seed still replay by rotation.
+fn reject_unreplayable_seed(
+  db: &togi_db::Database,
+  origin_dir: &Path,
+  file_ids: &[togi_db::SourceFile],
+  filter: Option<&str>,
+  options: TestOptions,
+) -> bool {
+  let seed_package = togi_db::Package::new(
+    db,
+    origin_dir.to_string_lossy().into_owned(),
+    file_ids.to_vec(),
+  );
+  let case_count = if options.fuzz {
+    FUZZ_CASES
+  } else {
+    PROPERTY_CASES
+  };
+  if crate::proptest::seed_is_replayable(
+    db,
+    seed_package,
+    file_ids,
+    filter,
+    case_count,
+    options.seed,
+  ) {
+    return false;
+  }
+  eprintln!(
+    "error: --seed {} exceeds the maximum supported seed {} (2^53 - 1): \
+     seeds print through JavaScript numbers, so this seed would not \
+     round-trip exactly and could replay different cases",
+    options.seed.unwrap_or_default(),
+    crate::proptest::MAX_SEED
+  );
+  true
+}
+
 fn run_tests(
   db: &togi_db::Database,
   files: &[DiskFile],
@@ -1518,6 +1560,9 @@ fn run_tests(
   filter: Option<&str>,
   options: TestOptions,
 ) -> ExitCode {
+  if reject_unreplayable_seed(db, origin_dir, file_ids, filter, options) {
+    return ExitCode::FAILURE;
+  }
   if options.mutate {
     return crate::mutate::run_mutation_tests(db, files, file_ids, origin_dir, filter, options);
   }

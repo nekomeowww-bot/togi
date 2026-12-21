@@ -73,6 +73,13 @@ pub fn derived_functions(
     }
     let exported = exported || listed.contains(name.as_str());
     let prefix = if exported { "export " } else { "" };
+    // `$eq`/`$hash` helpers are always exported, even for an
+    // unexported type: another module may reference them for a
+    // value whose type it never names (e.g. `make() == make()` for
+    // a private type leaked through an exported function's return
+    // type), and the import must link. JS-side only; `$eq` has no
+    // `.d.ts` declaration and `$hash`'s is emitted only for
+    // exported types, as before.
     match item {
       Item::Struct(struct_item) => {
         let fields = togi_types::struct_fields(db, package, file, struct_item.id).fields;
@@ -111,7 +118,7 @@ pub fn derived_functions(
             db,
             package,
             name,
-            prefix,
+            "export ",
             &fields,
             &ctx.current.clone(),
             &mut ctx.imports,
@@ -123,7 +130,7 @@ pub fn derived_functions(
             db,
             package,
             name,
-            prefix,
+            "export ",
             &fields,
             &struct_item.generic_params,
             &ctx.current.clone(),
@@ -161,7 +168,7 @@ pub fn derived_functions(
             db,
             package,
             name,
-            prefix,
+            "export ",
             &enum_item.tag,
             &variants,
             &ctx.current.clone(),
@@ -174,7 +181,7 @@ pub fn derived_functions(
             db,
             package,
             name,
-            prefix,
+            "export ",
             &enum_item.tag,
             &variants,
             &enum_item.generic_params,
