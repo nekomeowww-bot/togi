@@ -3,6 +3,7 @@ use super::{
   Expr,
   ExprId,
   IssueAt,
+  Item,
   NO_FIELD_CODE,
   Type,
   TypeData,
@@ -386,29 +387,122 @@ impl Checker<'_> {
     ));
   }
 
-  /// Whether an `Extern`-typed member callee is genuinely an extern
+  /// Whether `local` is introduced by an import whose source is a
+  /// JavaScript dependency (a bare package, a `node:` module, a
+  /// relative `.js` path, …) rather than a local togi module
+  /// (`./x.tg`/`../x.tgx`): `Some(false)` for a togi-module
+  /// import, `None` when no import binding introduces the name.
+  /// Aliased and namespace bindings count alike: the binding's
+  /// local name is what the source names.
+  fn import_is_js_dep(&self, local: &str) -> Option<bool> {
+    for item in &self.tree.items {
+      if let Item::Import(item) = item
+        && item.bindings.iter().any(|binding| binding.local == local)
+      {
+        return item
+          .source
+          .as_deref()
+          .map(|source| !togi_hir::is_togi_specifier(source));
+      }
+    }
+    None
+  }
+
+  /// Whether `name` is bound by a scope frame this checker sees
+  /// (a parameter, a `let`, a pattern). `module_lets` is not
+  /// consulted here: `lookup` caches import types there too, so
+  /// it cannot tell a module binding from an import.
+  fn name_is_locally_bound(&self, name: &str) -> bool {
+    self.scopes.iter().any(|scope| scope.contains_key(name))
+      || self.signature.params.iter().any(|param| param.name == name)
+      || self.body.params.iter().any(|param| param.name == name)
+  }
+
+  /// Whether the root binding `name` of a member/index chain is a
+  /// genuine JavaScript root for as-cast allowance (ADR-0004):
+  /// a JS-dependency import (named, namespace or aliased) that no
+  /// local binding shadows, a binding recorded genuine at its
+  /// `let`, or a JavaScript global. Generic, parameter, variable
+  /// and local-module roots are not genuine, however their
+  /// members resolve to the `Extern` hole.
+  fn chain_root_is_genuine(&self, name: &str) -> bool {
+    if let Some(genuine) = self.binding_genuine_extern(name) {
+      return genuine;
+    }
+    if self.name_is_locally_bound(name) {
+      return false;
+    }
+    if let Some(js_dep) = self.import_is_js_dep(name) {
+      return js_dep;
+    }
+    // A module-level binding resolved through `module_lets` (and
+    // not an import, handled above) is a togi root, not a JS one.
+    if self.module_lets.contains_key(name) {
+      return false;
+    }
+    togi_hir::JS_GLOBALS.contains(&name)
+  }
+
+  /// The root binding name under a member/index chain (through a
+  /// call-free chain only): `g.inner.take` roots at `g`.
+  fn chain_root_name(&self, mut target: ExprId) -> Option<String> {
+    for _ in 0 .. 64 {
+      match self.body.exprs.get(target.index())?.clone() {
+        Expr::Name(name) => return Some(name),
+        Expr::Path(segments) => return segments.first().cloned(),
+        Expr::Member { object, .. } | Expr::Index { object, .. } => target = object,
+        _ => return None,
+      }
+    }
+    None
+  }
+
+  /// Whether an `Extern`-typed callee is genuinely an extern
   /// (JS) call, as opposed to the `Extern` hole `member_result`
   /// defaults unknown members of `Param`/`Var`/`Unknown` (and other
-  /// concrete) receivers to (ADR-0004): a direct `as` cast argument
-  /// is only allowed for the genuine case. A member of an `Extern`
-  /// receiver, or a known field whose own type is `Extern`, is
-  /// genuine; a non-member `Extern` callee keeps the plain-call
-  /// marking (its type is `Extern` itself, not a default).
-  pub(super) fn member_callee_is_genuine_extern(&mut self, callee: ExprId) -> bool {
-    let Some(Expr::Member { object, name }) = self.body.exprs.get(callee.index()).cloned() else {
-      return true;
-    };
-    let Some(object_ty) = self.expr_types.get(&object).cloned() else {
-      return false;
-    };
-    if self.resolve(&object_ty).is_extern() {
-      return true;
+  /// concrete) receivers to (ADR-0004): a direct `as` cast
+  /// argument is only allowed for the genuine case. A member (or
+  /// index) chain counts only when its root binding is a genuine
+  /// JavaScript root (see `chain_root_is_genuine`); a plain name
+  /// counts by its binding's recorded genuineness, its import
+  /// kind, or — for a parameter/global `Extern` value itself —
+  /// the plain-call marking it always had.
+  pub(super) fn callee_is_genuine_extern(&self, callee: ExprId) -> bool {
+    match self.body.exprs.get(callee.index()).cloned() {
+      Some(Expr::Name(name)) => {
+        if let Some(genuine) = self.binding_genuine_extern(&name) {
+          return genuine;
+        }
+        self.import_is_js_dep(&name).unwrap_or(true)
+      },
+      Some(Expr::Path(segments)) => segments
+        .first()
+        .is_some_and(|root| self.chain_root_is_genuine(root)),
+      Some(Expr::Member { .. } | Expr::Index { .. }) => self
+        .chain_root_name(callee)
+        .is_some_and(|root| self.chain_root_is_genuine(&root)),
+      Some(Expr::Call { callee: inner, .. }) => self.callee_is_genuine_extern(inner),
+      _ => true,
     }
-    let member_ty = self.member_result(&object_ty, &name);
-    self.resolve(&member_ty).is_extern()
-      && self
-        .known_field_names(&object_ty)
-        .is_some_and(|(_, fields)| fields.iter().any(|field| field == &name))
+  }
+
+  /// The genuine-extern decision for a `let` initializer used as
+  /// provenance for the bindings it creates: a member/index
+  /// access or a call is decided by its callee/receiver chain, a
+  /// plain name by its own binding or import kind. `None` decides
+  /// nothing (the binding keeps the plain-call fallback).
+  pub(super) fn init_genuine_extern(&self, init: ExprId) -> Option<bool> {
+    match self.body.exprs.get(init.index())?.clone() {
+      Expr::Member { .. } | Expr::Index { .. } | Expr::Call { .. } =>
+        Some(self.callee_is_genuine_extern(init)),
+      Expr::Name(name) => self
+        .binding_genuine_extern(&name)
+        .or_else(|| self.import_is_js_dep(&name)),
+      Expr::Path(segments) => segments
+        .first()
+        .map(|root| self.chain_root_is_genuine(root)),
+      _ => None,
+    }
   }
 
   pub(super) fn member_result(&mut self, object_ty: &Type, name: &str) -> Type {

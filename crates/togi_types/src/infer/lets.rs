@@ -32,6 +32,12 @@ impl Checker<'_> {
     // while the binding indices it marks are those recorded by
     // the `bind_pattern` below.
     let taint = self.unsafe_taint_kind(init);
+    // Genuine-extern provenance, decided against the same
+    // pre-`let` bindings: a binding initialized from a member
+    // access/call on a non-genuine receiver is itself
+    // non-genuine, so extracting `g.take` into `let h` cannot
+    // launder an as-cast allowance through `h(...)`.
+    let genuine = self.init_genuine_extern(init);
     if let Some(else_id) = else_block {
       let _ = self.infer(else_id, Some(&Type::never()));
     }
@@ -49,6 +55,14 @@ impl Checker<'_> {
       for (index, (bound, _, _)) in self.bindings.iter().enumerate().skip(before) {
         if names.iter().any(|name| name == bound) {
           self.unsafe_tainted_bindings.insert(index, kind);
+        }
+      }
+    }
+    if let Some(genuine) = genuine {
+      let names = pattern_names(&self.body, pattern);
+      for (index, (bound, _, _)) in self.bindings.iter().enumerate().skip(before) {
+        if names.iter().any(|name| name == bound) {
+          self.genuine_extern_bindings.insert(index, genuine);
         }
       }
     }

@@ -24,6 +24,26 @@ fn habit_casts(source: &str) -> Vec<Diagnostic> {
     .collect()
 }
 
+fn habit_casts_in_package(files: &[(&str, &str)], main: &str) -> Vec<Diagnostic> {
+  let db = Database::default();
+  let sources: Vec<SourceFile> = files
+    .iter()
+    .map(|(path, source)| {
+      SourceFile::new(&db, (*path).to_owned(), (*source).to_owned(), FileKind::Tg)
+    })
+    .collect();
+  let main_file = sources
+    .iter()
+    .copied()
+    .find(|file| file.path(&db) == main)
+    .expect("main file in package");
+  let package = Package::new(&db, String::new(), sources);
+  togi_types::module_diagnostics(&db, package, main_file)
+    .into_iter()
+    .filter(|diagnostic| !diagnostic.is_warning() && diagnostic.code() == "togi/habit-as-cast")
+    .collect()
+}
+
 #[test]
 fn cast_as_direct_extern_argument_is_allowed() {
   // `take` is imported from a JavaScript dependency: its binding has
@@ -125,6 +145,104 @@ fn habit_cast_diagnostic_spans_the_cast_and_carries_the_hint() {
   assert!(
     hint.contains("convert the value explicitly"),
     "hint must match the parser habit: {hint}"
+  );
+}
+
+#[test]
+fn cast_in_nested_generic_member_call_is_rejected() {
+  // The receiver chain walks to its root binding: `g` is a
+  // generic parameter, so the member-of-member default `Extern`
+  // is not a genuine extern root.
+  let source =
+    "export fn f<T>(g: T, u: Unknown) -> Int with Js {\n  g.inner.take(u as String)\n}\n";
+  let found = habit_casts(source);
+  assert_eq!(
+    found.len(),
+    1,
+    "nested generic-receiver member cast must be reported: {found:?}"
+  );
+}
+
+#[test]
+fn cast_through_extracted_member_value_is_rejected() {
+  // Extracting the member into a `let` cannot launder the
+  // allowance: the binding keeps its non-genuine provenance.
+  let source =
+    "export fn f<T>(g: T, u: Unknown) -> Int with Js {\n  let h = g.take\n  h(u as String)\n}\n";
+  let found = habit_casts(source);
+  assert_eq!(
+    found.len(),
+    1,
+    "extracted member cast must be reported: {found:?}"
+  );
+}
+
+#[test]
+fn cast_through_genuinely_extracted_member_value_is_allowed() {
+  let source = "import * as ns from 'libpkg'\n\
+                export fn f(u: Unknown) -> Int with Js {\n  let h = ns.take\n  h(u as String)\n}\n";
+  let found = habit_casts(source);
+  assert!(
+    found.is_empty(),
+    "genuinely extracted extern member cast must pass: {found:?}"
+  );
+}
+
+#[test]
+fn cast_in_local_module_namespace_member_call_is_rejected() {
+  // A local `.tg` namespace import is a togi module, not a JS
+  // dependency, even though its members type as `Extern`.
+  let found = habit_casts_in_package(
+    &[
+      ("util.tg", "export fn other(x: Int) -> Int = x\n"),
+      (
+        "main.tg",
+        "import * as util from './util.tg'\n\
+         export fn f(u: Unknown) -> Int with Js {\n  util.take(u as String)\n}\n",
+      ),
+    ],
+    "main.tg",
+  );
+  assert_eq!(
+    found.len(),
+    1,
+    "local-module namespace member cast must be reported: {found:?}"
+  );
+}
+
+#[test]
+fn cast_in_js_dep_namespace_new_is_allowed() {
+  let source = "import * as dep from 'libpkg'\n\
+                export fn f(u: Unknown) -> Int with Js {\n  new dep.Foo(u as String)\n}\n";
+  let found = habit_casts(source);
+  assert!(
+    found.is_empty(),
+    "new on a JS-dependency namespace member must allow the cast: {found:?}"
+  );
+}
+
+#[test]
+fn cast_in_generic_receiver_new_is_rejected() {
+  let source = "export fn f<T>(g: T, u: Unknown) -> Int with Js {\n  new g.Foo(u as String)\n}\n";
+  let found = habit_casts(source);
+  assert_eq!(
+    found.len(),
+    1,
+    "generic-receiver new cast must be reported: {found:?}"
+  );
+}
+
+#[test]
+fn nested_cast_diagnostic_spans_the_outermost_cast() {
+  let source = "fn local(s: String) -> Int = 1\n\
+                export fn g(u: Unknown) -> Int = local(u as String as String)\n";
+  let found = habit_casts(source);
+  assert_eq!(found.len(), 1, "cast must be reported once: {found:?}");
+  let range = found[0].range().expect("diagnostic carries a range");
+  let text = &source[u32::from(range.start()) as usize .. u32::from(range.end()) as usize];
+  assert_eq!(
+    text, "u as String as String",
+    "span must cover the outer cast"
   );
 }
 

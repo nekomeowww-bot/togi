@@ -103,6 +103,7 @@ impl<'a> Checker<'a> {
       return_stack: Vec::new(),
       unsafe_depth: 0,
       unsafe_tainted_bindings: BTreeMap::new(),
+      genuine_extern_bindings: BTreeMap::new(),
       cast_arguments: body.casts.iter().map(|cast| cast.argument).collect(),
       allowed_casts: FxHashSet::default(),
       depth: 0,

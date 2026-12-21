@@ -268,6 +268,21 @@ impl Checker<'_> {
     index.and_then(|index| self.unsafe_tainted_bindings.get(&index).copied())
   }
 
+  /// The genuine-extern decision recorded for `name`'s current
+  /// binding at its `let` (see `genuine_extern_bindings` in
+  /// `mod.rs`): `Some(true)`/`Some(false)` when the initializer
+  /// was a member access/call (or alias) whose genuineness was
+  /// decided, `None` when no live local binding decides (a
+  /// parameter, an import, a module binding, …) — callers then
+  /// fall back to the root-name determination.
+  pub(super) fn binding_genuine_extern(&self, name: &str) -> Option<bool> {
+    let (found, index) = self.live_binding_scan(name);
+    if !found {
+      return None;
+    }
+    index.and_then(|index| self.genuine_extern_bindings.get(&index).copied())
+  }
+
   /// `(a scope frame decisively binds name, its latest live
   /// binding index)`: an untracked (parameter) frame or a frame
   /// whose latest binding is clean decides with no index, so
@@ -1120,11 +1135,14 @@ impl Checker<'_> {
       TypeData::Extern => {
         // A direct `as` cast argument of an extern (JS) call is
         // allowed (ADR-0004): the caller asserts the value matches
-        // what JavaScript expects at this boundary. A member call
-        // only counts when it is genuinely extern — `member_result`
-        // also defaults members of generic/`Var`/`Unknown` receivers
-        // to `Extern`, and those must not launder the cast.
-        let genuine_extern = self.member_callee_is_genuine_extern(callee);
+        // what JavaScript expects at this boundary. Only a
+        // genuinely extern callee counts — see
+        // `callee_is_genuine_extern`: a resolved `Extern` type
+        // alone also arises from `member_result`'s default for
+        // generic/`Var`/`Unknown` receivers and from values
+        // extracted out of them, and those must not launder the
+        // cast.
+        let genuine_extern = self.callee_is_genuine_extern(callee);
         for arg in arg_refs {
           if genuine_extern && !arg.spread && self.cast_arguments.contains(&arg.expr) {
             self.allowed_casts.insert(arg.expr);

@@ -303,6 +303,14 @@ struct Checker<'a> {
   /// outside-`unsafe` use, so aliasing the conversion as a value
   /// cannot launder the gate.
   unsafe_tainted_bindings: BTreeMap<usize, expr::JsConversion>,
+  /// `bindings` indices whose initializer's genuineness as an
+  /// extern (JS) callee was decided at the `let` (in `lets.rs`):
+  /// `true` when initialized from a member access/call on a
+  /// genuine JS-dependency receiver (or such a name itself),
+  /// `false` when on any other receiver. Mirrors
+  /// `unsafe_tainted_bindings` so an extracted member value
+  /// (`let h = g.take`) cannot launder a cast allowance.
+  genuine_extern_bindings: BTreeMap<usize, bool>,
   /// Arguments of `as` casts in this body (ADR-0004): a cast lowers
   /// to its argument, so this set is where inference finds them.
   cast_arguments: FxHashSet<ExprId>,

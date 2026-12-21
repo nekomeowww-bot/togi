@@ -86,8 +86,10 @@ impl Checker<'_> {
     let callee_ty = self.infer(callee, None);
     // A direct `as` cast argument of `new` on an `Extern` (JS class)
     // callee is allowed (ADR-0004), mirroring the `Extern` arm of
-    // `apply_function`.
-    if self.resolve(&callee_ty).is_extern() {
+    // `apply_function` — including its genuine-extern root rule,
+    // so `new g.Foo(…)` on a generic/parameter `g` (whose member
+    // merely defaults to `Extern`) does not launder the cast.
+    if self.resolve(&callee_ty).is_extern() && self.callee_is_genuine_extern(callee) {
       for arg in args {
         if self.cast_arguments.contains(arg) {
           self.allowed_casts.insert(*arg);

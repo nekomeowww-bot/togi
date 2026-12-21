@@ -178,7 +178,19 @@ pub fn infer_body_diagnostics(
       // through the asserted type when one was recorded.
       let range = if issue.code == HABIT_AS_CAST_CODE
         && let IssueAt::Expr(id) = issue.at
-        && let Some(cast) = with.body.casts.iter().find(|cast| cast.argument == id)
+        // Several casts may wrap one argument (`u as String as
+        // String` records both against `u`): span the outermost,
+        // i.e. the cast whose asserted type ends widest.
+        && let Some(cast) = with
+          .body
+          .casts
+          .iter()
+          .filter(|cast| cast.argument == id)
+          .max_by_key(|cast| {
+            cast.ty
+              .and_then(|ty| map.type_ranges.get(ty.index()))
+              .map_or(0, |ty_range| u32::from(ty_range.end()))
+          })
         && let Some(ty) = cast.ty
         && let Some(ty_range) = map.type_ranges.get(ty.index())
         && ty_range.end() >= range.start()
