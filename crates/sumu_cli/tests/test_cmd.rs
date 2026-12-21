@@ -1041,6 +1041,67 @@ fn test_seed_above_safe_integer_is_rejected() {
 }
 
 #[test]
+fn test_seed_matching_only_another_tests_default_is_rejected() {
+  if !has_node() {
+    eprintln!("skipping --seed repro test: no node on PATH");
+    return;
+  }
+  let dir = root("seed-repro");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn alwaysGreater(a: Int, b: Int) -> Bool = a > b\n\n\
+     #[ensures(result >= 0)]\nexport fn bad(n: Int) -> Int = n - 1\n",
+  );
+
+  // Regression: this seed `f64`-matches `contract_bad` case 0's
+  // default seed, so it used to be accepted, but `alwaysGreater`
+  // seeds by mixing the exact `u64` while JavaScript prints the
+  // rounded `...1000` -- rerunning with the printed seed gave a
+  // different counterexample. It does not equal its rendering,
+  // so it is now rejected with the limit error.
+  let (status, stdout, stderr) = run_sumu(&dir, &[
+    "test",
+    src.to_str().unwrap(),
+    "--seed",
+    "11820275917836601001",
+  ]);
+  assert_ne!(
+    status, 0,
+    "non-round-tripping --seed must be rejected:\n{stdout}"
+  );
+  assert!(
+    stderr.contains("9007199254740991"),
+    "rejection must name the limit:\n{stderr}"
+  );
+  assert!(
+    !stdout.contains("seed: "),
+    "a rejected seed must run no cases:\n{stdout}"
+  );
+
+  // The rendering itself round-trips: accepted, printed verbatim,
+  // and byte-identical on rerun.
+  let run = |dir: &Path| {
+    run_sumu(dir, &[
+      "test",
+      src.to_str().unwrap(),
+      "--seed",
+      "11820275917836601000",
+    ])
+  };
+  let (status1, stdout1, _) = run(&dir);
+  let (status2, stdout2, _) = run(&dir);
+  assert_eq!(status1, 1, "rendered --seed run must fail:\n{stdout1}");
+  assert_eq!(status1, status2, "rendered --seed must rerun identically");
+  assert_eq!(stdout1, stdout2, "rendered --seed rerun must be identical");
+  assert!(
+    stdout1.contains("seed: 11820275917836601000"),
+    "a seeded run must print its effective seed:\n{stdout1}"
+  );
+}
+
+#[test]
 fn test_enum_arbitrary_contract_generates_cases() {
   if !has_node() {
     eprintln!("skipping enum Arbitrary execution test: no node on PATH");
