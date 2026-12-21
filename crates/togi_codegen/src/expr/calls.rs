@@ -1007,17 +1007,32 @@ impl<'a> Emitter<'a> {
     ))
   }
 
-  /// Lowers an `Int` `div` call (ADR-0017) to a self-contained
-  /// immediately-invoked arrow expression binding both operands to
-  /// temporaries (evaluated exactly once, in order), guarding the
-  /// divisor with `if (other === 0) { throw … }` before returning
-  /// `Math.trunc(receiver / other)`, so `a.div(0)` throws instead of
-  /// yielding an `Infinity` masquerading as an `Int`. The guard and
+  /// Lowers an `Int` `div` call (ADR-0017) so `a.div(0)` throws
+  /// instead of yielding an `Infinity` masquerading as an `Int`.
+  /// Plain operands (whose lowering emits no statements) become
+  /// arguments of a self-contained immediately-invoked arrow that
+  /// binds both temporaries at the call site (evaluated exactly
+  /// once, in order), guards with `if (other === 0) { throw … }`,
+  /// and returns `Math.trunc(receiver / other)`. The guard and
   /// operand bindings live *inside* the expression — never in the
   /// shared statement `sink`, which callers hoist above enclosing
   /// `&&`/`||`/ternary branches — so a short-circuited or untaken
-  /// branch never evaluates the division (or its operands); `None`
-  /// for any other call.
+  /// branch never evaluates the division (or its operands).
+  ///
+  /// Operands whose lowering *does* emit statements (a `match`, a
+  /// `?` propagation, an `.await`) cannot move inside that arrow: a
+  /// `?`/`return` there would exit the arrow instead of the
+  /// enclosing function, leaking the `Err`/`None` payload into the
+  /// division. Those keep their statements and operand temporaries
+  /// in the enclosing `sink` (before this expression, preserving
+  /// `?` propagation) and the zero guard becomes an inline
+  /// conditional at the use site, throwing via an immediately
+  /// invoked arrow in the taken branch only. Trade-off: such
+  /// statement-emitting operands evaluate with the sink — eagerly
+  /// above an enclosing `&&`/`||`, like every other `match`/`?`
+  /// operand — because their control flow must target the enclosing
+  /// function; branch-local sinks (if/match arms) keep them local.
+  /// `None` for any other call.
   #[allow(
     clippy::too_many_arguments,
     reason = "the call context bundled like the other call lowerings"
@@ -1034,7 +1049,7 @@ impl<'a> Emitter<'a> {
     span: Span,
     body: &Body,
     map: &BodySourceMap,
-    _sink: &mut Vec<Statement<'a>>,
+    sink: &mut Vec<Statement<'a>>,
   ) -> Option<Expression<'a>> {
     if self.method_calls.contains_key(&id.0) || args.len() != 1 {
       return None;
@@ -1057,40 +1072,17 @@ impl<'a> Emitter<'a> {
     // Lower each operand into a private sink. Plain operands (the
     // common case) need no sink statements and become IIFE
     // *arguments*, evaluated once, receiver first, at the call site;
-    // operands whose lowering does emit statements (e.g. a `match`)
-    // keep those statements inside the IIFE body instead, so nothing
-    // escapes into the shared `sink` and hoists above an enclosing
-    // branch. Either way the zero guard runs inside the expression:
-    // `Math.trunc(a / 0)` is `Infinity`/`NaN`, which must never reach
-    // an `Int` result.
+    // operands whose lowering does emit statements keep them in the
+    // enclosing `sink` (see the sink-temp form below) so a `?` still
+    // early-returns from the enclosing function. Either way the zero
+    // guard runs at the expression: `Math.trunc(a / 0)` is
+    // `Infinity`/`NaN`, which must never reach an `Int` result.
     let mut receiver_stmts: Vec<Statement<'a>> = Vec::new();
     let receiver = self.lower_expr(body, map, object, &mut receiver_stmts);
     let mut other_stmts: Vec<Statement<'a>> = Vec::new();
     let other = self.lower_expr(body, map, arg_id, &mut other_stmts);
     let receiver_temp = self.fresh_temp();
     let other_temp = self.fresh_temp();
-    let bind_operands = !receiver_stmts.is_empty() || !other_stmts.is_empty();
-    let mut inner: Vec<Statement<'a>> = Vec::new();
-    let mut call_arguments = ArenaVec::new_in(&self.builder);
-    if bind_operands {
-      inner.append(&mut receiver_stmts);
-      inner.push(self.variable_statement(
-        span,
-        VariableDeclarationKind::Const,
-        &receiver_temp,
-        Some(receiver),
-      ));
-      inner.append(&mut other_stmts);
-      inner.push(self.variable_statement(
-        span,
-        VariableDeclarationKind::Const,
-        &other_temp,
-        Some(other),
-      ));
-    } else {
-      call_arguments.push(Argument::from(receiver));
-      call_arguments.push(Argument::from(other));
-    }
     let zero_test = Expression::new_binary_expression(
       span,
       self.ident_expr(span, &other_temp),
@@ -1098,6 +1090,70 @@ impl<'a> Emitter<'a> {
       Expression::new_numeric_literal(span, 0.0, Some(self.alloc("0").into()), &self.builder),
       &self.builder,
     );
+    let division = Expression::new_binary_expression(
+      span,
+      self.ident_expr(span, &receiver_temp),
+      BinaryOperator::Division,
+      self.ident_expr(span, &other_temp),
+      &self.builder,
+    );
+    let trunc = |emitter: &Self| {
+      emitter.call_expr(
+        span,
+        emitter.member_expr(span, emitter.ident_expr(span, "Math"), "trunc"),
+        vec![division],
+      )
+    };
+    if !receiver_stmts.is_empty() || !other_stmts.is_empty() {
+      // Sink-temp form: operand statements and bindings stay in the
+      // enclosing sink, evaluated before this expression, so `?`
+      // early returns (and `await`/`yield`/`return`) target the
+      // enclosing function — moving them into an IIFE arrow would
+      // capture them. The zero guard is an inline conditional at
+      // the use site; only the taken branch invokes the throwing
+      // arrow, so an untaken branch never throws.
+      sink.append(&mut receiver_stmts);
+      sink.push(self.variable_statement(
+        span,
+        VariableDeclarationKind::Const,
+        &receiver_temp,
+        Some(receiver),
+      ));
+      sink.append(&mut other_stmts);
+      sink.push(self.variable_statement(
+        span,
+        VariableDeclarationKind::Const,
+        &other_temp,
+        Some(other),
+      ));
+      let throw_arrow = Expression::new_arrow_function_expression(
+        span,
+        false,
+        None,
+        self.formal_params(&[], &[], span),
+        None,
+        ArrowFunctionBody::FunctionBody(self.function_body_boxed(span, vec![self.error_throw(
+          span,
+          Expression::new_string_literal(
+            span,
+            self.alloc("Int.div: division by zero"),
+            None,
+            &self.builder,
+          ),
+        )])),
+        &self.builder,
+      );
+      return Some(self.conditional_expr(
+        span,
+        zero_test,
+        self.call_expr(span, throw_arrow, vec![]),
+        trunc(self),
+      ));
+    }
+    let mut inner: Vec<Statement<'a>> = Vec::new();
+    let mut call_arguments = ArenaVec::new_in(&self.builder);
+    call_arguments.push(Argument::from(receiver));
+    call_arguments.push(Argument::from(other));
     inner.push(Statement::new_if_statement(
       span,
       zero_test,
@@ -1113,32 +1169,12 @@ impl<'a> Emitter<'a> {
       None,
       &self.builder,
     ));
-    let division = Expression::new_binary_expression(
-      span,
-      self.ident_expr(span, &receiver_temp),
-      BinaryOperator::Division,
-      self.ident_expr(span, &other_temp),
-      &self.builder,
-    );
-    let mut arguments = ArenaVec::new_in(&self.builder);
-    arguments.push(Argument::from(division));
     inner.push(Statement::new_return_statement(
       span,
-      Some(Expression::new_call_expression(
-        span,
-        self.member_expr(span, self.ident_expr(span, "Math"), "trunc"),
-        None,
-        arguments,
-        false,
-        &self.builder,
-      )),
+      Some(trunc(self)),
       &self.builder,
     ));
-    let params: &[String] = if bind_operands {
-      &[]
-    } else {
-      &[receiver_temp, other_temp]
-    };
+    let params: &[String] = &[receiver_temp, other_temp];
     let arrow = Expression::new_arrow_function_expression(
       span,
       false,

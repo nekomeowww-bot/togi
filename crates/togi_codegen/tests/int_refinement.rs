@@ -332,6 +332,68 @@ export fn unguarded(a: Int, b: Int) -> Int = a.div(b)\n";
 }
 
 #[test]
+fn int_div_propagates_through_question_operands() {
+  // Regression: an operand whose lowering emits statements (`r?`
+  // early-returns from the enclosing function) must not be moved
+  // inside the div IIFE arrow — a `return` there would return from
+  // the arrow, leaking the Err/None payload into the division.
+  // Err/None propagate, Ok/Some divide (and zero still throws),
+  // including through the pipe spelling and a statement-emitting
+  // `match` operand.
+  let source = "\
+export fn resultPlus(r: Result<Int, String>) -> Result<Int, String> = Ok((r?).div(2) + 1)\n\
+export fn resultDivisor(r: Result<Int, String>) -> Result<Int, String> = Ok(8.div(r?))\n\
+export fn resultPipe(r: Result<Int, String>) -> Result<Int, String> = Ok(r? |> 8.div)\n\
+export fn optionPlus(o: Option<Int>) -> Option<Int> = Some((o?).div(2) + 1)\n\
+export fn optionDivisor(o: Option<Int>) -> Option<Int> = Some(8.div(o?))\n\
+export fn branchDiv(flag: Bool, r: Result<Int, String>) -> Result<Int, String> = if flag { Ok((r?).div(2)) } else { Ok(7) }\n\
+export fn matchDiv(o: Option<Int>) -> Int = (match o { Some(v) => v, None => 0 }).div(2)\n\
+export fn plainDiv(a: Int, b: Int) -> Int = a.div(b)\n";
+  let code = emit(source);
+  assert!(
+    code.contains("Int.div: division by zero"),
+    "div emission must carry the zero-divisor guard:\n{code}"
+  );
+  assert!(!code.contains(".div("), "div must lower away:\n{code}");
+  if !has_node() {
+    eprintln!("skipping node int-div-propagate test: no node on PATH");
+    return;
+  }
+  let stdout = run_node(
+    "int-div-propagate",
+    &code,
+    "import * as m from './m.js';\n\
+     const attempt = f => { try { return 'value ' + f(); } catch (error) { return 'threw ' + error.message; } };\n\
+     const ok = v => ({ ok: true, value: v });\n\
+     const err = e => ({ ok: false, error: e });\n\
+     console.log(JSON.stringify(m.resultPlus(err('bad'))), JSON.stringify(m.resultPlus(ok(7))));\n\
+     console.log(JSON.stringify(m.resultDivisor(err('bad'))), JSON.stringify(m.resultDivisor(ok(2))));\n\
+     console.log(attempt(() => m.resultDivisor(ok(0))));\n\
+     console.log(JSON.stringify(m.resultPipe(err('bad'))), JSON.stringify(m.resultPipe(ok(2))));\n\
+     console.log(m.optionPlus(undefined), m.optionPlus(7));\n\
+     console.log(m.optionDivisor(undefined), m.optionDivisor(2));\n\
+     console.log(attempt(() => m.optionDivisor(0)));\n\
+     console.log(JSON.stringify(m.branchDiv(false, err('bad'))), JSON.stringify(m.branchDiv(true, err('bad'))), JSON.stringify(m.branchDiv(true, ok(7))));\n\
+     console.log(m.matchDiv(undefined), m.matchDiv(7));\n\
+     console.log(m.plainDiv(7, 2), attempt(() => m.plainDiv(7, 0)));\n",
+  );
+  assert_eq!(
+    stdout,
+    "{\"ok\":false,\"error\":\"bad\"} {\"ok\":true,\"value\":4}\n\
+     {\"ok\":false,\"error\":\"bad\"} {\"ok\":true,\"value\":4}\n\
+     threw Int.div: division by zero\n\
+     {\"ok\":false,\"error\":\"bad\"} {\"ok\":true,\"value\":4}\n\
+     undefined 4\n\
+     undefined 4\n\
+     threw Int.div: division by zero\n\
+     {\"ok\":true,\"value\":7} {\"ok\":false,\"error\":\"bad\"} {\"ok\":true,\"value\":3}\n\
+     0 3\n\
+     3 threw Int.div: division by zero\n",
+    "div propagate results:\n{stdout}\n{code}"
+  );
+}
+
+#[test]
 fn int_from_spread_argument_is_rejected() {
   // Finding #6: `Int::from(...xs)` must not silently lower the
   // spread collection as the single `Number` argument.
