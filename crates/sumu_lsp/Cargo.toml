@@ -14,6 +14,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+line-index.workspace = true
 serde_json.workspace = true
 sumu_fmt.workspace = true
 sumu_lint.workspace = true

@@ -1,60 +1,54 @@
 //! Conversions between byte offsets and LSP UTF-16 positions.
 
+use line_index::{LineIndex, TextSize, WideEncoding, WideLineCol};
 use togi_syntax::TextRange;
-
-fn to_u32(value: usize) -> u32 {
-  u32::try_from(value).unwrap_or(u32::MAX)
-}
 
 /// The LSP position (`line`, `character` in UTF-16 code units) of the
 /// byte `offset` in `text`. Offsets past the text, or inside a multi-byte
 /// character, clamp to the nearest preceding character boundary.
 #[must_use]
 pub fn offset_to_position(text: &str, offset: u32) -> (u32, u32) {
-  let offset = (offset as usize).min(text.len());
-  let prefix = floor_char_boundary(text, offset);
-  let up_to = &text[.. prefix];
-  let line = up_to.bytes().filter(|&b| b == b'\n').count();
-  let line_start = up_to.rfind('\n').map_or(0, |index| index + 1);
-  let character: usize = up_to[line_start ..].chars().map(char::len_utf16).sum();
-  (to_u32(line), to_u32(character))
+  let index = LineIndex::new(text);
+  let clamped = floor_char_boundary(text, (offset as usize).min(text.len()));
+  let clamped = u32::try_from(clamped).unwrap_or(u32::MAX);
+  let wide = index
+    .try_line_col(TextSize::from(clamped))
+    .and_then(|line_col| index.to_wide(WideEncoding::Utf16, line_col))
+    .expect("offset clamped to a char boundary inside the text");
+  (wide.line, wide.col)
 }
 
 /// The byte offset of the LSP position (`line`, `character` in UTF-16
 /// code units) in `text`, clamped to the text.
 #[must_use]
 pub fn position_to_offset(text: &str, line: u32, character: u32) -> usize {
-  let mut current_line = 0u32;
-  let mut line_start = 0usize;
-  for (index, byte) in text.bytes().enumerate() {
-    if current_line == line {
-      break;
-    }
-    if byte == b'\n' {
-      current_line += 1;
-      line_start = index + 1;
-      if current_line == line {
-        break;
-      }
-    }
-  }
-  if current_line < line {
+  let index = LineIndex::new(text);
+  let Some(line_range) = index.line(line) else {
     return text.len();
+  };
+  let line_start = u32::from(line_range.start());
+  let mut line_end = u32::from(line_range.end());
+  // `LineIndex::line` includes the trailing '\n' in the range; positions
+  // past the line content clamp to just before it.
+  if line_end > line_start && text.as_bytes().get((line_end - 1) as usize) == Some(&b'\n') {
+    line_end -= 1;
   }
-  let mut remaining = character;
-  let mut offset = line_start;
-  for ch in text[line_start ..].chars() {
-    if ch == '\n' || remaining == 0 {
-      break;
-    }
-    let width = to_u32(ch.len_utf16());
-    if width > remaining {
-      break;
-    }
-    remaining -= width;
-    offset += ch.len_utf8();
-  }
-  offset
+  // UTF-16 code units never exceed the line's UTF-8 byte length, so
+  // clamping first keeps the conversions below in range; anything still
+  // past the line content clamps to `line_end` afterwards.
+  let character = character.min(line_end - line_start);
+  let wide = WideLineCol {
+    line,
+    col: character,
+  };
+  let offset = index
+    .to_utf8(WideEncoding::Utf16, wide)
+    .and_then(|line_col| index.offset(line_col))
+    .map_or(u32::MAX, u32::from)
+    .min(line_end);
+  // A column inside a surrogate pair converts to a byte inside the
+  // character; floor it to the preceding boundary.
+  floor_char_boundary(text, offset as usize)
 }
 
 /// The LSP range of a byte range in `text`.
