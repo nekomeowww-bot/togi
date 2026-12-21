@@ -554,6 +554,238 @@ fn quote_togi_string(value: &str) -> Option<String> {
   Some(out)
 }
 
+/// One `@example` doctest (ADR-0010 + ADR-0032): a code block from a
+/// declaration's `TSDoc` comment, run as a generated `#[test]` function
+/// appended to the same file, so it compiles and runs in the module
+/// context the example was written against through the ordinary test
+/// pipeline.
+#[derive(Clone, Debug)]
+pub struct Doctest {
+  pub file_index: usize,
+  /// The generated test function name (`sumu_doctest_<owner>_<n>`),
+  /// unique within its file.
+  pub test_name: String,
+  /// The example source, lines dedented from the doc comment.
+  pub body: String,
+}
+
+/// The doc-comment text of one `/** … */` piece as plain lines: the
+/// delimiters removed and each line's leading `*` (plus one following
+/// space) stripped, so fenced example code keeps its own indentation.
+fn doc_comment_lines(text: &str) -> Vec<String> {
+  let inner = text.strip_prefix("/**").unwrap_or(text);
+  let inner = inner.strip_suffix("*/").unwrap_or(inner);
+  inner
+    .lines()
+    .map(|line| {
+      let trimmed = line.trim_start();
+      let trimmed = trimmed.strip_prefix('*').unwrap_or(trimmed);
+      trimmed.strip_prefix(' ').unwrap_or(trimmed).to_owned()
+    })
+    .collect()
+}
+
+/// Joins example lines, dropping leading/trailing blank lines.
+fn example_body(lines: &[String]) -> String {
+  let mut slice = lines;
+  while slice.first().is_some_and(|line| line.trim().is_empty()) {
+    slice = &slice[1 ..];
+  }
+  while slice.last().is_some_and(|line| line.trim().is_empty()) {
+    slice = &slice[.. slice.len() - 1];
+  }
+  slice.join("\n")
+}
+
+/// Collects the lines of a fenced block starting after `*index`
+/// (just past the opening fence), consuming the closing fence when
+/// present.
+fn collect_fence(lines: &[String], index: &mut usize) -> Vec<String> {
+  let mut body = Vec::new();
+  while *index < lines.len() {
+    let line = &lines[*index];
+    *index += 1;
+    if line.trim_start().starts_with("```") {
+      break;
+    }
+    body.push(line.clone());
+  }
+  body
+}
+
+/// Every `@example` body in one doc comment's lines: fenced blocks
+/// (the documented form), code trailing the tag on its own line, and
+/// unfenced code on the lines following the tag up to the next tag.
+fn example_bodies(lines: &[String]) -> Vec<String> {
+  let mut bodies = Vec::new();
+  let mut index = 0;
+  while index < lines.len() {
+    let line = lines[index].trim_start();
+    let Some(rest) = line.strip_prefix("@example") else {
+      index += 1;
+      continue;
+    };
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+      index += 1;
+      continue;
+    }
+    let rest = rest.trim();
+    index += 1;
+    if rest.starts_with("```") {
+      let body = example_body(&collect_fence(lines, &mut index));
+      if !body.is_empty() {
+        bodies.push(body);
+      }
+    } else if !rest.is_empty() {
+      bodies.push(rest.to_owned());
+    } else {
+      let mut next = index;
+      while next < lines.len() && lines[next].trim().is_empty() {
+        next += 1;
+      }
+      if next < lines.len() && lines[next].trim_start().starts_with("```") {
+        index = next + 1;
+        let body = example_body(&collect_fence(lines, &mut index));
+        if !body.is_empty() {
+          bodies.push(body);
+        }
+      } else {
+        let mut body_lines = Vec::new();
+        while index < lines.len() && !lines[index].trim_start().starts_with('@') {
+          body_lines.push(lines[index].clone());
+          index += 1;
+        }
+        let body = example_body(&body_lines);
+        if !body.is_empty() {
+          bodies.push(body);
+        }
+      }
+    }
+  }
+  bodies
+}
+
+/// The declared name of a named CST item (function, struct, enum or
+/// type alias), for doctest naming.
+fn declared_name(item: &togi_syntax::AnyTogiItem) -> Option<String> {
+  use togi_syntax::AnyTogiItem;
+  let name = match item {
+    AnyTogiItem::TogiFnDeclaration(item) => item.name(),
+    AnyTogiItem::TogiStructDeclaration(item) => item.name(),
+    AnyTogiItem::TogiEnumDeclaration(item) => item.name(),
+    AnyTogiItem::TogiTypeAliasDeclaration(item) => item.name(),
+    _ => return None,
+  };
+  name
+    .ok()?
+    .value_token()
+    .ok()
+    .map(|token| token.text_trimmed().to_owned())
+}
+
+/// `owner` made safe as (part of) a generated identifier.
+fn doctest_ident(owner: &str) -> String {
+  let mut ident: String = owner
+    .chars()
+    .map(|ch| {
+      if ch.is_ascii_alphanumeric() || ch == '_' {
+        ch
+      } else {
+        '_'
+      }
+    })
+    .collect();
+  if ident.is_empty() || ident.starts_with(|ch: char| ch.is_ascii_digit()) {
+    ident.insert(0, '_');
+  }
+  ident
+}
+
+/// Every `@example` doctest in the package (ADR-0010/0032), collected
+/// through the CST: each item's leading `/** … */` trivia pieces (the
+/// same source `togi_syntax`'s `doc_comments` accessors and the `.d.ts`
+/// emitter read) are scanned for `@example` bodies. Only `.tg` files
+/// contribute (a generated test cannot be appended inside a `.tgx`
+/// component tree). A doctest is kept when its generated test name
+/// matches the runner filter, exactly as the runner filters it.
+pub fn collect_doctests(
+  db: &togi_db::Database,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+  filter: Option<&str>,
+) -> Vec<Doctest> {
+  use togi_syntax::AstNode as _;
+  let mut doctests = Vec::new();
+  for (file_index, file_id) in file_ids.iter().enumerate() {
+    let Some(disk) = files.get(file_index) else {
+      continue;
+    };
+    if disk.kind != togi_syntax::FileKind::Tg {
+      continue;
+    }
+    let parsed = togi_db::parse(db, *file_id);
+    let Some(module) = parsed.module() else {
+      continue;
+    };
+    let items = module.items();
+    // Names already taken in this file, so a generated test name can
+    // never collide with a written declaration.
+    let mut taken: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for item in &items {
+      if let Some(name) = declared_name(&item) {
+        taken.insert(name);
+      }
+    }
+    for (index, item) in (&items).into_iter().enumerate() {
+      let Some(first) = item.syntax().first_token() else {
+        continue;
+      };
+      let mut lines: Vec<String> = Vec::new();
+      for piece in first.leading_trivia().pieces() {
+        if piece.kind().is_comment() && piece.text().starts_with("/**") {
+          lines.extend(doc_comment_lines(piece.text()));
+        }
+      }
+      if lines.is_empty() {
+        continue;
+      }
+      // The item's position is only a fallback owner name; named
+      // declarations carry theirs.
+      let owner = declared_name(&item).unwrap_or_else(|| format!("item{index}"));
+      for (example_index, body) in example_bodies(&lines).into_iter().enumerate() {
+        let stem = format!("sumu_doctest_{}_{}", doctest_ident(&owner), example_index);
+        let mut test_name = stem.clone();
+        let mut suffix = 1usize;
+        while taken.contains(&test_name) {
+          test_name = format!("{stem}_{suffix}");
+          suffix += 1;
+        }
+        if filter.is_some_and(|pattern| !test_name.contains(pattern)) {
+          continue;
+        }
+        taken.insert(test_name.clone());
+        doctests.push(Doctest {
+          file_index,
+          test_name,
+          body,
+        });
+      }
+    }
+  }
+  doctests
+}
+
+/// The generated `#[test]` function running one doctest: the example
+/// body verbatim, so an `inspect` mismatch surfaces as the ordinary
+/// named test failure (`FAIL sumu_doctest_<owner>_<n>: …`).
+fn render_doctest(doctest: &Doctest) -> String {
+  format!(
+    "\n#[test]\nfn {}() {{\n{}\n}}\n",
+    doctest.test_name,
+    doctest.body.trim()
+  )
+}
+
 /// A package copy whose `file:` snapshot assertions are rewritten
 /// to plain inline `inspect(value, '<expected>')` calls: the
 /// snapshot contents when present, the update sentinel while
@@ -579,7 +811,24 @@ pub fn build_transformed_package(
   update: bool,
   probe: Option<(usize, &str)>,
 ) -> Option<TransformedPackage> {
+  build_transformed_package_with(files, sites, origin_dir, update, probe, &[])
+}
+
+/// As [`build_transformed_package`], additionally appending one
+/// generated `#[test]` function per `@example` doctest to its file,
+/// so doctests compile and run in their module's context through the
+/// ordinary pipeline. The transform is needed whenever snapshots or
+/// doctests are present.
+fn build_transformed_package_with(
+  files: &[DiskFile],
+  sites: &[SnapshotSite],
+  origin_dir: &Path,
+  update: bool,
+  probe: Option<(usize, &str)>,
+  doctests: &[Doctest],
+) -> Option<TransformedPackage> {
   if probe.is_none()
+    && doctests.is_empty()
     && !sites
       .iter()
       .any(|site| matches!(site.kind, SnapshotKind::File { .. }))
@@ -629,6 +878,15 @@ pub fn build_transformed_package(
     edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.0));
     for ((start, end), replacement) in edits {
       text.replace_range(start .. end, &replacement);
+    }
+    for doctest in doctests
+      .iter()
+      .filter(|doctest| doctest.file_index == file_index)
+    {
+      if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+      }
+      text.push_str(&render_doctest(doctest));
     }
   }
   let db = togi_db::Database::default();
@@ -906,16 +1164,18 @@ fn run_snapshot_probe(
   site_index: usize,
   test_name: &str,
   probe_expected: &str,
+  doctests: &[Doctest],
 ) -> ProbeResult {
   if quote_togi_string(probe_expected).is_none() {
     return ProbeResult::Inconclusive;
   }
-  let Some(transformed) = build_transformed_package(
+  let Some(transformed) = build_transformed_package_with(
     files,
     sites,
     origin_dir,
     false,
     Some((site_index, probe_expected)),
+    doctests,
   ) else {
     return ProbeResult::Inconclusive;
   };
@@ -1200,7 +1460,9 @@ fn run_tests(
     file_ids.to_vec(),
   );
   let sites = collect_snapshot_sites(db, original_package, files, file_ids, filter);
-  let transformed = build_transformed_package(files, &sites, origin_dir, options.update, None);
+  let doctests = collect_doctests(db, files, file_ids, filter);
+  let transformed =
+    build_transformed_package_with(files, &sites, origin_dir, options.update, None, &doctests);
   let (eff_db, eff_files, eff_ids): (&togi_db::Database, &[DiskFile], &[togi_db::SourceFile]) =
     transformed
       .as_ref()
@@ -1258,6 +1520,7 @@ fn run_tests(
         site_index,
         test_name,
         probe_expected,
+        &doctests,
       )
     };
     let (out, updated, write_failed) =
@@ -1281,5 +1544,103 @@ fn run_tests(
     code
   } else {
     run_node(&runner_path, &[])
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use togi_cli::workspace::DiskFile;
+
+  use super::{Doctest, collect_doctests, example_bodies};
+
+  fn lines(text: &str) -> Vec<String> {
+    text.lines().map(ToOwned::to_owned).collect()
+  }
+
+  #[test]
+  fn example_bodies_read_fenced_inline_and_unfenced_forms() {
+    let fenced = lines("@example\n```\ninspect(add(1, 2), '4')\n```");
+    assert_eq!(example_bodies(&fenced), ["inspect(add(1, 2), '4')"]);
+    let fenced_lang = lines("@example\n```togi\nlet x = 1\ninspect(x, '1')\n```\n@param a");
+    assert_eq!(example_bodies(&fenced_lang), ["let x = 1\ninspect(x, '1')"]);
+    let inline = lines("@example inspect(add(1, 2), '4')");
+    assert_eq!(example_bodies(&inline), ["inspect(add(1, 2), '4')"]);
+    let unfenced = lines("@example\ninspect(add(1, 2), '4')\n@returns sum");
+    assert_eq!(example_bodies(&unfenced), ["inspect(add(1, 2), '4')"]);
+    assert_eq!(
+      example_bodies(&lines("Adds two numbers.")),
+      Vec::<String>::new()
+    );
+    assert_eq!(
+      example_bodies(&lines("@examples not a tag")),
+      Vec::<String>::new()
+    );
+  }
+
+  #[test]
+  fn collect_doctests_finds_examples_through_the_cst() {
+    let text = "/**\n * @example\n * ```\n * inspect(add(1, 2), '4')\n * ```\n */\nexport fn add(a: Int, b: Int) -> Int = a + b\n\n/** @example inspect(mul(2, 3), '6') */\nexport fn mul(a: Int, b: Int) -> Int = a * b\n";
+    let db = togi_db::Database::default();
+    let file_id = togi_db::SourceFile::new(
+      &db,
+      "m.tg".to_owned(),
+      text.to_owned(),
+      togi_syntax::FileKind::Tg,
+    );
+    let files = vec![DiskFile {
+      rel: "m.tg".to_owned(),
+      text: text.to_owned(),
+      kind: togi_syntax::FileKind::Tg,
+    }];
+    let doctests = collect_doctests(&db, &files, &[file_id], None);
+    assert_eq!(doctests.len(), 2);
+    assert_eq!(doctests[0].test_name, "sumu_doctest_add_0");
+    assert_eq!(doctests[0].body, "inspect(add(1, 2), '4')");
+    assert_eq!(doctests[1].test_name, "sumu_doctest_mul_0");
+    assert_eq!(doctests[1].body, "inspect(mul(2, 3), '6')");
+    // The runner filter matches on the generated test name.
+    let filtered = collect_doctests(&db, &files, &[file_id], Some("mul"));
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].test_name, "sumu_doctest_mul_0");
+  }
+
+  #[test]
+  fn transformed_package_appends_doctest_functions() {
+    let disk = DiskFile {
+      rel: "m.tg".to_owned(),
+      text: "export fn add(a: Int, b: Int) -> Int = a + b\n".to_owned(),
+      kind: togi_syntax::FileKind::Tg,
+    };
+    let doctests = vec![Doctest {
+      file_index: 0,
+      test_name: "sumu_doctest_add_0".to_owned(),
+      body: "inspect(add(1, 2), '4')".to_owned(),
+    }];
+    let transformed = super::build_transformed_package_with(
+      std::slice::from_ref(&disk),
+      &[],
+      std::path::Path::new("."),
+      false,
+      None,
+      &doctests,
+    )
+    .expect("doctests alone need the transform");
+    assert!(
+      transformed.files[0]
+        .text
+        .contains("#[test]\nfn sumu_doctest_add_0() {\ninspect(add(1, 2), '4')\n}")
+    );
+    // Without sites or doctests there is still nothing to transform.
+    assert!(
+      super::build_transformed_package_with(
+        std::slice::from_ref(&disk),
+        &[],
+        std::path::Path::new("."),
+        false,
+        None,
+        &[],
+      )
+      .is_none()
+    );
   }
 }
