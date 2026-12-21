@@ -145,16 +145,21 @@ fn is_smaller(body: &Body, id: ExprId, param: &str) -> bool {
 /// Whether the subtrahend of `param - …` is syntactically acceptable.
 ///
 /// Choice: reject non-trivial arithmetic forms rather than trying to
-/// prove them positive. A bare literal, a name, or a call/member/index
-/// (whose sign this syntactic check cannot see, as before) is
-/// accepted; a negated subtrahend (`n - -1`, `n - -k`) is rejected,
-/// since negating the subtrahend turns the subtraction into an
-/// addition; and a binary `+`/`-`/`*` subtrahend is accepted only when
-/// it constant-folds, over integer literals, to a positive value — so
-/// `n - (0 - 1)` and `n - (1 - 1)` are rejected while `n - (2 - 1)`
-/// is accepted. Unary `+` is transparent.
+/// prove them positive. A name, or a call/member/index (whose sign
+/// this syntactic check cannot see, as before) is accepted. Every
+/// literal form is constant-folded and must be positive: a bare
+/// integer literal (`n - 0`, `n - 0n`), unary `+` over one
+/// (`n - +0`, transparent), unary `-` over a foldable literal
+/// (`n - -1` rejected, `n - -(0 - 1)` accepted), a negated
+/// non-literal (`n - -k`, not foldable, rejected), and a binary
+/// `+`/`-`/`*` subtrahend are accepted only when they fold, over
+/// integer literals, to a positive value — so `n - (0 - 1)` and
+/// `n - (1 - 1)` are rejected while `n - (2 - 1)` is accepted. A
+/// literal that is not an integer (a float, an overflowing integer)
+/// does not fold and is rejected.
 fn is_acceptable_subtrahend(body: &Body, id: ExprId) -> bool {
   match body.exprs.get(id.index()) {
+    Some(Expr::NumberLiteral(text)) => parse_int_literal(text).is_some_and(|value| value > 0),
     Some(Expr::Unary {
       op: UnaryOp::Plus,
       arg,
@@ -162,7 +167,7 @@ fn is_acceptable_subtrahend(body: &Body, id: ExprId) -> bool {
     Some(Expr::Unary {
       op: UnaryOp::Negate,
       ..
-    }) => false,
+    }) => constant_value(body, id, 0).is_some_and(|value| value > 0),
     Some(Expr::Binary { .. }) => constant_value(body, id, 0).is_some_and(|value| value > 0),
     _ => true,
   }

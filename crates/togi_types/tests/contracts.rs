@@ -269,6 +269,29 @@ fn decreases_rejects_a_negative_or_zero_constant_subtrahend() {
 }
 
 #[test]
+fn decreases_rejects_a_zero_literal_subtrahend() {
+  // A bare (or unary-`+`) zero literal does not decrease `n`, however
+  // it is written: `0`, `0n`, `+0`.
+  for bad_call in ["f(n - 0)", "f(n - 0n)", "f(n - +0)"] {
+    let bad = format!(
+      "#[total]\n#[decreases(n)]\n\
+       export fn f(n: Int) -> Int {{ if n <= 0 {{ 0 }} else {{ {bad_call} }} }}\n"
+    );
+    assert!(
+      diagnostics(&bad)
+        .iter()
+        .any(|d| d.code() == "togi/termination"),
+      "expected a termination diagnostic for `{bad_call}`, got:\n{}",
+      rendered(&bad)
+    );
+  }
+
+  let good = "#[total]\n#[decreases(n)]\n\
+              export fn f(n: Int) -> Int { if n <= 0 { 0 } else { f(n - +1) } }\n";
+  assert!(diagnostics(good).is_empty(), "{}", rendered(good));
+}
+
+#[test]
 fn loop_invariants_are_type_checked_like_contracts() {
   let bad = r"export fn f(n: Int) -> Int {
   let mut i = 0
@@ -298,6 +321,44 @@ fn loop_invariants_are_type_checked_like_contracts() {
     s = s + i
   }
   s
+}
+";
+  assert!(diagnostics(good).is_empty(), "{}", rendered(good));
+}
+
+#[test]
+fn loop_invariants_use_the_scope_at_the_loop_statement() {
+  // At the loop, `p` is the `Int` parameter: `#[invariant(p)]` is not
+  // a `Bool`, even though a later `let p = true` shadows it.
+  let bad = r"export fn f(p: Int) -> Int {
+  let mut i = 0
+  #[invariant(p)]
+  while i < 1 {
+    i = i + 1
+  }
+  let p = true
+  i
+}
+";
+  assert!(
+    diagnostics(bad)
+      .iter()
+      .any(|d| d.code() == "togi/type-mismatch"),
+    "expected a type mismatch for the loop-scope `p`, got:\n{}",
+    rendered(bad)
+  );
+
+  // Conversely, at the loop `p` is the `Bool` parameter, so the
+  // invariant holds even though a later `let p = 1` shadows it with
+  // an `Int`.
+  let good = r"export fn f(p: Bool) -> Int {
+  let mut i = 0
+  #[invariant(p)]
+  while i < 1 {
+    i = i + 1
+  }
+  let p = 1
+  i
 }
 ";
   assert!(diagnostics(good).is_empty(), "{}", rendered(good));

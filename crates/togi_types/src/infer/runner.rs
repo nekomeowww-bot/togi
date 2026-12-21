@@ -4,29 +4,40 @@ use super::{
   BindingType,
   Body,
   BodyTypes,
+  CallArg,
   Checker,
   Db,
   DeclKey,
   EFFECT_NAME_CLASH_CODE,
   EffectFrame,
   EffectRow,
+  Expr,
   ExprId,
+  ForIterable,
   FxHashSet,
+  HandlerClause,
+  IfCondition,
   IssueAt,
   Item,
   ItemId,
+  MAX_DEPTH,
   MISSING_AWAIT_CODE,
   Package,
+  Pattern,
   PatternId,
   RECURSIVE_INFERENCE_CODE,
+  RecordField,
   SourceFile,
+  Statement,
   Type,
+  TypeData,
   TypeIssue,
   UNHANDLED_EFFECT_CODE,
   collect_function_rows,
   contract_impure_form,
   effect_name_clash,
   item_signature,
+  pattern_names,
 };
 
 impl<'a> Checker<'a> {
@@ -136,15 +147,15 @@ impl<'a> Checker<'a> {
   /// restored around each clause, so an invariant's effects never
   /// join the body's own row.
   ///
-  /// Called after the body's statements and tail have been processed,
-  /// so the scope still holds the parameters and the body's own
-  /// top-level `let`s — the closest available approximation to the
-  /// scope at each loop statement (resolution itself already checks
-  /// names in the exact loop scope). A name that only exists in an
-  /// exited block or closure scope falls back to a fresh variable,
-  /// as an ordinary unresolved name does during inference; the
-  /// `Bool` expectation still catches non-`Bool` invariants there.
-  pub(super) fn check_loop_invariants(&mut self) {
+  /// Each clause is inferred in the scope in effect at its loop
+  /// statement (resolution already checks names in that exact scope,
+  /// before any `while let` pattern binds), not in the end-of-body
+  /// scope: a later `let` shadowing a name must neither condemn a
+  /// valid invariant nor rescue an invalid one. The loop scope is
+  /// reconstructed by a lexical walk of the body (see
+  /// [`Self::invariant_loop_scope`]); a loop the walk cannot locate
+  /// keeps the previous end-of-body scope.
+  pub(super) fn check_loop_invariants(&mut self, param_vars: &[Type]) {
     if self.body.loop_invariants.is_empty() {
       return;
     }
@@ -155,7 +166,13 @@ impl<'a> Checker<'a> {
       let propagates_before = self.propagate_checks.len();
       let effect_uses_before = self.effect_uses.len();
       let impure_form = contract_impure_form(&self.body, invariant.expr);
+      let saved_scopes = self
+        .invariant_loop_scope(&invariant, param_vars)
+        .map(|scope| std::mem::replace(&mut self.scopes, vec![scope]));
       let _ = self.infer(invariant.expr, Some(&bool_ty));
+      if let Some(saved_scopes) = saved_scopes {
+        self.scopes = saved_scopes;
+      }
       let frame_after = self.effect_frames.first().cloned().unwrap_or_default();
       let frame_before_head = frame_before.first().cloned().unwrap_or_default();
       let performed_effects = frame_after.effects.len() > frame_before_head.effects.len()
@@ -175,6 +192,763 @@ impl<'a> Checker<'a> {
           IssueAt::Expr(invariant.expr),
         ));
       }
+    }
+  }
+
+  /// Reconstructs the scope in effect at `invariant`'s loop statement
+  /// as one flat name-to-type map: the seeded parameter types,
+  /// shadowed in lexical order by every `let` (or pattern binder)
+  /// binding before the loop in its enclosing scopes, with exited
+  /// blocks and closure/handler scopes popped. Binding types come
+  /// from the body's recorded bindings, keyed by the binding
+  /// pattern that introduced each name, so a shadow written after
+  /// the loop contributes nothing. Returns `None` when no `while`
+  /// statement matches the invariant's condition and body.
+  fn invariant_loop_scope(
+    &mut self,
+    invariant: &togi_hir::LoopInvariant,
+    param_vars: &[Type],
+  ) -> Option<BTreeMap<String, Type>> {
+    let mut binding_tys: BTreeMap<PatternId, Type> = BTreeMap::new();
+    for (_, ty, pattern) in &self.bindings {
+      binding_tys.entry(*pattern).or_insert_with(|| ty.clone());
+    }
+    let mut initial: BTreeMap<String, Type> = BTreeMap::new();
+    for (param, ty) in self.signature.params.iter().zip(param_vars) {
+      initial.insert(param.name.clone(), ty.clone());
+    }
+    let mut scopes = vec![initial];
+    let mut found: Option<BTreeMap<String, Type>> = None;
+    let statements = self.body.statements.clone();
+    self.walk_invariant_statements(
+      &statements,
+      &binding_tys,
+      &invariant.condition,
+      invariant.body,
+      &mut scopes,
+      &mut found,
+      0,
+    );
+    found
+  }
+
+  /// Binds a pattern's recorded names into the innermost scope, using
+  /// the types recorded for their leaf patterns. Leaves with no
+  /// recorded binding (a bare variant, say) bind nothing.
+  fn bind_invariant_pattern(
+    &self,
+    pattern: PatternId,
+    binding_tys: &BTreeMap<PatternId, Type>,
+    scopes: &mut [BTreeMap<String, Type>],
+  ) {
+    let mut leaves: Vec<(String, PatternId)> = Vec::new();
+    collect_pattern_leaves(&self.body, pattern, 0, &mut leaves);
+    if let Some(scope) = scopes.last_mut() {
+      for (name, leaf) in leaves {
+        if let Some(ty) = binding_tys.get(&leaf) {
+          scope.insert(name, ty.clone());
+        }
+      }
+    }
+  }
+
+  #[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "one arm per statement kind in the scope reconstruction walk"
+  )]
+  fn walk_invariant_statements(
+    &mut self,
+    statements: &[Statement],
+    binding_tys: &BTreeMap<PatternId, Type>,
+    target_condition: &IfCondition,
+    target_body: ExprId,
+    scopes: &mut Vec<BTreeMap<String, Type>>,
+    found: &mut Option<BTreeMap<String, Type>>,
+    depth: usize,
+  ) {
+    if depth > MAX_DEPTH {
+      return;
+    }
+    // Local `fn` names are hoisted over the whole statement list.
+    for statement in statements {
+      if let Statement::LocalFn { name, definition } = statement
+        && let Some(scope) = scopes.last_mut()
+        && !scope.contains_key(name)
+      {
+        let ty = self
+          .expr_types
+          .get(definition)
+          .cloned()
+          .unwrap_or_else(|| self.fresh());
+        scope.insert(name.clone(), ty);
+      }
+    }
+    for statement in statements {
+      match statement {
+        Statement::LocalFn { name, definition } => {
+          let (name, definition) = (name.clone(), *definition);
+          self.walk_invariant_expr(
+            definition,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+          if let Some(scope) = scopes.last_mut() {
+            let ty = self
+              .expr_types
+              .get(&definition)
+              .cloned()
+              .unwrap_or_else(|| self.fresh());
+            scope.insert(name, ty);
+          }
+        },
+        Statement::Let {
+          pattern,
+          init,
+          else_block,
+          ..
+        } => {
+          let (pattern, init, else_block) = (*pattern, *init, *else_block);
+          self.walk_invariant_expr(
+            init,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+          if let Some(else_id) = else_block {
+            self.walk_invariant_expr(
+              else_id,
+              binding_tys,
+              target_condition,
+              target_body,
+              scopes,
+              found,
+              depth + 1,
+            );
+          }
+          self.bind_invariant_pattern(pattern, binding_tys, scopes);
+        },
+        Statement::Assign { target, value, .. } => {
+          let (target, value) = (*target, *value);
+          self.walk_invariant_expr(
+            target,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+          self.walk_invariant_expr(
+            value,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+        },
+        Statement::Expr(id) => {
+          let id = *id;
+          self.walk_invariant_expr(
+            id,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+        },
+        Statement::Return(value) =>
+          if let Some(id) = value {
+            let id = *id;
+            self.walk_invariant_expr(
+              id,
+              binding_tys,
+              target_condition,
+              target_body,
+              scopes,
+              found,
+              depth + 1,
+            );
+          },
+        Statement::For {
+          pattern,
+          iterable,
+          body,
+        } => {
+          let (pattern, body) = (*pattern, *body);
+          match iterable {
+            ForIterable::Range { start, end, .. } => {
+              let (start, end) = (*start, *end);
+              self.walk_invariant_expr(
+                start,
+                binding_tys,
+                target_condition,
+                target_body,
+                scopes,
+                found,
+                depth + 1,
+              );
+              self.walk_invariant_expr(
+                end,
+                binding_tys,
+                target_condition,
+                target_body,
+                scopes,
+                found,
+                depth + 1,
+              );
+            },
+            ForIterable::Expr(id) => {
+              let id = *id;
+              self.walk_invariant_expr(
+                id,
+                binding_tys,
+                target_condition,
+                target_body,
+                scopes,
+                found,
+                depth + 1,
+              );
+            },
+          }
+          scopes.push(BTreeMap::new());
+          self.bind_invariant_pattern(pattern, binding_tys, scopes);
+          self.walk_invariant_expr(
+            body,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+          scopes.pop();
+        },
+        Statement::While { condition, body } => {
+          let (condition, body) = (*condition, *body);
+          // The invariant resolves at the loop statement, before any
+          // `while let` pattern binding: snapshot that scope now.
+          if found.is_none() && condition == *target_condition && body == target_body {
+            *found = Some(flatten_scopes(scopes));
+          }
+          match &condition {
+            IfCondition::Expr(id) => {
+              let id = *id;
+              self.walk_invariant_expr(
+                id,
+                binding_tys,
+                target_condition,
+                target_body,
+                scopes,
+                found,
+                depth + 1,
+              );
+              self.walk_invariant_expr(
+                body,
+                binding_tys,
+                target_condition,
+                target_body,
+                scopes,
+                found,
+                depth + 1,
+              );
+            },
+            IfCondition::Let { pattern, value } => {
+              let (pattern, value) = (*pattern, *value);
+              self.walk_invariant_expr(
+                value,
+                binding_tys,
+                target_condition,
+                target_body,
+                scopes,
+                found,
+                depth + 1,
+              );
+              scopes.push(BTreeMap::new());
+              self.bind_invariant_pattern(pattern, binding_tys, scopes);
+              self.walk_invariant_expr(
+                body,
+                binding_tys,
+                target_condition,
+                target_body,
+                scopes,
+                found,
+                depth + 1,
+              );
+              scopes.pop();
+            },
+          }
+        },
+        Statement::Break | Statement::Continue | Statement::Unsupported { .. } => {},
+      }
+    }
+  }
+
+  #[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "one arm per expression kind in the scope reconstruction walk"
+  )]
+  fn walk_invariant_expr(
+    &mut self,
+    id: ExprId,
+    binding_tys: &BTreeMap<PatternId, Type>,
+    target_condition: &IfCondition,
+    target_body: ExprId,
+    scopes: &mut Vec<BTreeMap<String, Type>>,
+    found: &mut Option<BTreeMap<String, Type>>,
+    depth: usize,
+  ) {
+    if depth > MAX_DEPTH {
+      return;
+    }
+    let Some(expr) = self.body.exprs.get(id.index()).cloned() else {
+      return;
+    };
+    match &expr {
+      Expr::Call { callee, args, .. } => {
+        let callee = *callee;
+        self.walk_invariant_expr(
+          callee,
+          binding_tys,
+          target_condition,
+          target_body,
+          scopes,
+          found,
+          depth + 1,
+        );
+        for arg in args {
+          let arg_id = match arg {
+            CallArg::Positional(arg_id)
+            | CallArg::Spread(arg_id)
+            | CallArg::Named { value: arg_id, .. } => *arg_id,
+          };
+          self.walk_invariant_expr(
+            arg_id,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+        }
+      },
+      Expr::Block { statements, tail } => {
+        scopes.push(BTreeMap::new());
+        self.walk_invariant_statements(
+          statements,
+          binding_tys,
+          target_condition,
+          target_body,
+          scopes,
+          found,
+          depth + 1,
+        );
+        if let Some(tail) = tail {
+          let tail = *tail;
+          self.walk_invariant_expr(
+            tail,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+        }
+        scopes.pop();
+      },
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => {
+        let (then_branch, else_branch) = (*then_branch, *else_branch);
+        match condition {
+          IfCondition::Expr(cond) => {
+            let cond = *cond;
+            self.walk_invariant_expr(
+              cond,
+              binding_tys,
+              target_condition,
+              target_body,
+              scopes,
+              found,
+              depth + 1,
+            );
+            self.walk_invariant_expr(
+              then_branch,
+              binding_tys,
+              target_condition,
+              target_body,
+              scopes,
+              found,
+              depth + 1,
+            );
+          },
+          IfCondition::Let { pattern, value } => {
+            let (pattern, value) = (*pattern, *value);
+            self.walk_invariant_expr(
+              value,
+              binding_tys,
+              target_condition,
+              target_body,
+              scopes,
+              found,
+              depth + 1,
+            );
+            scopes.push(BTreeMap::new());
+            self.bind_invariant_pattern(pattern, binding_tys, scopes);
+            self.walk_invariant_expr(
+              then_branch,
+              binding_tys,
+              target_condition,
+              target_body,
+              scopes,
+              found,
+              depth + 1,
+            );
+            scopes.pop();
+          },
+        }
+        if let Some(else_id) = else_branch {
+          self.walk_invariant_expr(
+            else_id,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+        }
+      },
+      Expr::Match { subject, arms } => {
+        let subject = *subject;
+        self.walk_invariant_expr(
+          subject,
+          binding_tys,
+          target_condition,
+          target_body,
+          scopes,
+          found,
+          depth + 1,
+        );
+        for arm in arms {
+          scopes.push(BTreeMap::new());
+          self.bind_invariant_pattern(arm.pattern, binding_tys, scopes);
+          if let Some(guard) = arm.guard {
+            self.walk_invariant_expr(
+              guard,
+              binding_tys,
+              target_condition,
+              target_body,
+              scopes,
+              found,
+              depth + 1,
+            );
+          }
+          let arm_body = arm.body;
+          self.walk_invariant_expr(
+            arm_body,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+          scopes.pop();
+        }
+      },
+      Expr::Handle { expr, clauses } => {
+        let expr_id = *expr;
+        self.walk_invariant_expr(
+          expr_id,
+          binding_tys,
+          target_condition,
+          target_body,
+          scopes,
+          found,
+          depth + 1,
+        );
+        for clause in clauses {
+          let (params, clause_body) = match clause {
+            HandlerClause::Operation { params, body, .. }
+            | HandlerClause::Return { params, body } => (params, *body),
+          };
+          scopes.push(BTreeMap::new());
+          for param in params {
+            let ty = match param.ty {
+              Some(ty_id) => self.body_type(ty_id, false, IssueAt::Expr(id)),
+              None => self.fresh(),
+            };
+            if let Some(scope) = scopes.last_mut() {
+              scope.insert(param.name.clone(), ty);
+            }
+          }
+          self.walk_invariant_expr(
+            clause_body,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+          scopes.pop();
+        }
+      },
+      Expr::Member { object, .. } => {
+        let object = *object;
+        self.walk_invariant_expr(
+          object,
+          binding_tys,
+          target_condition,
+          target_body,
+          scopes,
+          found,
+          depth + 1,
+        );
+      },
+      Expr::Record { fields } =>
+        for field in fields {
+          let value = match field {
+            RecordField::Field { value, .. } => *value,
+            RecordField::Spread(spread) => *spread,
+          };
+          self.walk_invariant_expr(
+            value,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+        },
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        if let togi_hir::JsxTag::Component(tag_expr) = tag {
+          let tag_expr = *tag_expr;
+          self.walk_invariant_expr(
+            tag_expr,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+        }
+        for attribute in attributes {
+          let value = attribute.value();
+          self.walk_invariant_expr(
+            value,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+        }
+        for child in children {
+          let child = *child;
+          self.walk_invariant_expr(
+            child,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+        }
+      },
+      Expr::Array(elems) | Expr::Tuple(elems) =>
+        for elem in elems {
+          let elem = *elem;
+          self.walk_invariant_expr(
+            elem,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+        },
+      Expr::Template { exprs, .. } =>
+        for elem in exprs {
+          let elem = *elem;
+          self.walk_invariant_expr(
+            elem,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+        },
+      Expr::Unary { arg, .. } => {
+        let arg = *arg;
+        self.walk_invariant_expr(
+          arg,
+          binding_tys,
+          target_condition,
+          target_body,
+          scopes,
+          found,
+          depth + 1,
+        );
+      },
+      Expr::Binary { left, right, .. }
+      | Expr::Range {
+        start: left,
+        end: right,
+        ..
+      }
+      | Expr::Index {
+        object: left,
+        index: right,
+      }
+      | Expr::Pipe { left, right } => {
+        let (left, right) = (*left, *right);
+        self.walk_invariant_expr(
+          left,
+          binding_tys,
+          target_condition,
+          target_body,
+          scopes,
+          found,
+          depth + 1,
+        );
+        self.walk_invariant_expr(
+          right,
+          binding_tys,
+          target_condition,
+          target_body,
+          scopes,
+          found,
+          depth + 1,
+        );
+      },
+      Expr::New { callee, args } => {
+        let callee = *callee;
+        self.walk_invariant_expr(
+          callee,
+          binding_tys,
+          target_condition,
+          target_body,
+          scopes,
+          found,
+          depth + 1,
+        );
+        for arg in args {
+          let arg = *arg;
+          self.walk_invariant_expr(
+            arg,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+        }
+      },
+      Expr::Propagate(inner)
+      | Expr::Try(inner)
+      | Expr::Await(inner)
+      | Expr::Unsafe(inner)
+      | Expr::Spread(inner) => {
+        let inner = *inner;
+        self.walk_invariant_expr(
+          inner,
+          binding_tys,
+          target_condition,
+          target_body,
+          scopes,
+          found,
+          depth + 1,
+        );
+      },
+      Expr::Return(value) =>
+        if let Some(inner) = value {
+          let inner = *inner;
+          self.walk_invariant_expr(
+            inner,
+            binding_tys,
+            target_condition,
+            target_body,
+            scopes,
+            found,
+            depth + 1,
+          );
+        },
+      Expr::Closure { params, body, .. } => {
+        let fn_params: Vec<Type> = self
+          .expr_types
+          .get(&id)
+          .map_or_else(Vec::new, |ty| match self.resolve(ty).data().clone() {
+            TypeData::Function { params, .. } => params,
+            _ => Vec::new(),
+          });
+        scopes.push(BTreeMap::new());
+        for (index, param) in params.iter().enumerate() {
+          let ty = fn_params
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| self.fresh());
+          if let Some(scope) = scopes.last_mut() {
+            scope.insert(param.name.clone(), ty.clone());
+          }
+          if let Some(pattern) = param.pattern {
+            for name in pattern_names(&self.body, pattern) {
+              if let Some(scope) = scopes.last_mut() {
+                scope.insert(name, ty.clone());
+              }
+            }
+            self.bind_invariant_pattern(pattern, binding_tys, scopes);
+          }
+        }
+        let body = *body;
+        self.walk_invariant_expr(
+          body,
+          binding_tys,
+          target_condition,
+          target_body,
+          scopes,
+          found,
+          depth + 1,
+        );
+        scopes.pop();
+      },
+      Expr::Name(_)
+      | Expr::Path(_)
+      | Expr::StringLiteral(_)
+      | Expr::NumberLiteral(_)
+      | Expr::BooleanLiteral(_)
+      | Expr::Break
+      | Expr::Continue
+      | Expr::Unsupported { .. } => {},
     }
   }
 
@@ -232,7 +1006,7 @@ impl<'a> Checker<'a> {
         }
       }
     }
-    self.check_loop_invariants();
+    self.check_loop_invariants(&param_vars);
     // Deferred `?` checks run now that inferred return variables
     // have settled, and before anything is pruned for the result.
     self.check_propagates();
@@ -442,5 +1216,69 @@ impl<'a> Checker<'a> {
         .into_iter()
         .collect(),
     }
+  }
+}
+
+/// Flattens a scope stack into one map (inner scopes win).
+fn flatten_scopes(scopes: &[BTreeMap<String, Type>]) -> BTreeMap<String, Type> {
+  let mut flat: BTreeMap<String, Type> = BTreeMap::new();
+  for scope in scopes {
+    for (name, ty) in scope {
+      flat.insert(name.clone(), ty.clone());
+    }
+  }
+  flat
+}
+
+/// Collects a pattern's binding leaves (`name` with its leaf pattern
+/// ID) in writing order.
+fn collect_pattern_leaves(
+  body: &Body,
+  id: PatternId,
+  depth: usize,
+  out: &mut Vec<(String, PatternId)>,
+) {
+  if depth > MAX_DEPTH {
+    return;
+  }
+  let Some(pattern) = body.patterns.get(id.index()) else {
+    return;
+  };
+  match pattern {
+    Pattern::Bind { name, .. } | Pattern::Identifier { name, .. } => {
+      out.push((name.clone(), id));
+    },
+    Pattern::Tuple(subs) | Pattern::Or(subs) =>
+      for sub in subs {
+        let sub = *sub;
+        collect_pattern_leaves(body, sub, depth + 1, out);
+      },
+    Pattern::Array(elems) =>
+      for elem in elems {
+        let sub = match elem {
+          togi_hir::ArrayPatternElement::Pattern(sub)
+          | togi_hir::ArrayPatternElement::Rest(Some(sub)) => Some(*sub),
+          togi_hir::ArrayPatternElement::Rest(None) => None,
+        };
+        if let Some(sub) = sub {
+          collect_pattern_leaves(body, sub, depth + 1, out);
+        }
+      },
+    Pattern::Range { start, end, .. } => {
+      let (start, end) = (*start, *end);
+      collect_pattern_leaves(body, start, depth + 1, out);
+      collect_pattern_leaves(body, end, depth + 1, out);
+    },
+    Pattern::Record { fields, .. } =>
+      for field in fields {
+        let sub = field.pattern;
+        collect_pattern_leaves(body, sub, depth + 1, out);
+      },
+    Pattern::PathVariant { fields, .. } =>
+      for field in fields {
+        let sub = field.pattern;
+        collect_pattern_leaves(body, sub, depth + 1, out);
+      },
+    Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. } => {},
   }
 }
