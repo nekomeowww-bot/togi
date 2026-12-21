@@ -23,7 +23,9 @@ pub struct MigrateArgs {
   /// New name (`rename-ident` only)
   #[arg(long)]
   pub to: Option<String>,
-  /// Migration name or `.grit` rule file
+  /// Migration name or `.grit` rule file; a `.tg`/`.tgx` file or an
+  /// existing directory here instead discovers `@deprecated`
+  /// replacements in the targets (bare `sumu migrate <path>`)
   pub name: Option<String>,
   /// Files or directories to migrate
   #[arg(value_name = "FILE_OR_DIR")]
@@ -50,10 +52,30 @@ pub fn migrate(args: MigrateArgs) -> ExitCode {
     println!("rename  alias for rename-ident");
     return ExitCode::SUCCESS;
   }
-  let Some(name) = &name else {
+  let Some(name) = name else {
     eprintln!("error: no migration given");
     return ExitCode::from(2);
   };
+  // Bare `sumu migrate <path>...`: when the first positional is a
+  // `.tg`/`.tgx` path or an existing directory rather than a migration
+  // name or `.grit` rule file, there is no migration to name — the
+  // `@deprecated` replacements declared in the targets themselves are
+  // discovered and applied. Built-in names (and the `rename` alias)
+  // keep their meaning even if a same-named path exists, and `.grit`
+  // rule files are never source targets, so the named and rule-file
+  // invocations are unchanged.
+  let (name, paths) = if is_bare_migrate_target(&name) {
+    let mut discovered = Vec::with_capacity(paths.len() + 1);
+    discovered.push(PathBuf::from(&name));
+    discovered.extend(paths);
+    (
+      sumu_migrate::DEPRECATED_REPLACEMENTS_NAME.to_owned(),
+      discovered,
+    )
+  } else {
+    (name, paths)
+  };
+  let name = &name;
   let canonical = if name == "rename" {
     "rename-ident"
   } else {
@@ -119,6 +141,20 @@ pub fn migrate(args: MigrateArgs) -> ExitCode {
   } else {
     ExitCode::SUCCESS
   }
+}
+
+/// Whether the first positional already names a migration target — a
+/// `.tg`/`.tgx` file path or an existing directory — rather than a
+/// built-in migration name, its `rename` alias, or a `.grit` rule
+/// file, so `sumu migrate <path>` runs in bare discovery mode.
+fn is_bare_migrate_target(name: &str) -> bool {
+  if sumu_migrate::migration_by_name(name).is_some() {
+    return false;
+  }
+  let path = Path::new(name);
+  path.extension().is_some_and(|extension| {
+    extension.eq_ignore_ascii_case("tg") || extension.eq_ignore_ascii_case("tgx")
+  }) || path.is_dir()
 }
 
 enum MigrateOutcome {

@@ -136,6 +136,63 @@ fn lint_reports_architecture_errors_from_package_json() {
 }
 
 #[test]
+fn bare_migrate_applies_deprecated_replacements_and_named_modes_still_work() {
+  let dir = temp_dir("migrate");
+  let file = dir.join("main.tg");
+  let source = "/** @deprecated use newFn instead */\n\
+                export fn oldFn(x: Int) -> Int = x\n\
+                export fn newFn(x: Int) -> Int = x\n\
+                export fn useIt() -> Int = oldFn(1)\n";
+  fs::write(&file, source).expect("write fixture");
+  let path = file.to_string_lossy().into_owned();
+
+  // `--check` reports drift without writing.
+  assert_eq!(
+    run(&arg_strings(&["migrate", "--check", &path])),
+    ExitCode::FAILURE
+  );
+  assert_eq!(fs::read_to_string(&file).expect("read back"), source);
+
+  // Bare `sumu migrate <path>` discovers the replacement and rewrites
+  // the call site, leaving the declaration untouched.
+  assert_eq!(run(&arg_strings(&["migrate", &path])), ExitCode::SUCCESS);
+  let migrated = fs::read_to_string(&file).expect("read back");
+  assert!(migrated.contains("= newFn(1)"), "{migrated}");
+  assert!(migrated.contains("fn oldFn(x: Int)"), "{migrated}");
+
+  // A second bare run is clean.
+  assert_eq!(run(&arg_strings(&["migrate", &path])), ExitCode::SUCCESS);
+
+  // The named mode keeps its meaning: `rename-ident` with --from/--to.
+  let renamed = dir.join("renamed.tg");
+  fs::write(&renamed, "fn oldName() = 1\nfn useIt() = oldName()\n").expect("write fixture");
+  assert_eq!(
+    run(&arg_strings(&[
+      "migrate",
+      "rename-ident",
+      "--from",
+      "oldName",
+      "--to",
+      "newName",
+      &renamed.to_string_lossy()
+    ])),
+    ExitCode::SUCCESS
+  );
+  assert_eq!(
+    fs::read_to_string(&renamed).expect("read back"),
+    "fn newName() = 1\nfn useIt() = newName()\n"
+  );
+
+  // Unknown migration names and a missing migration are still exit 2.
+  assert_eq!(
+    run(&arg_strings(&["migrate", "no-such-migration", &path])),
+    ExitCode::from(2)
+  );
+  assert_eq!(run(&arg_strings(&["migrate"])), ExitCode::from(2));
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn fmt_walks_directories_and_refuses_broken_files() {
   let dir = temp_dir("walk");
   let nested = dir.join("sub");

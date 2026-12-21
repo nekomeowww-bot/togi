@@ -18,7 +18,9 @@
 //!   request, 1 without one, 2 on I/O errors.
 //! - `sumu migrate [--list] <name> [--check] [--from <old> --to <new>] \
 //!   <file-or-dir>...` applies a `sumu_migrate` codemod in place (or,
-//!   with `--check`, only reports drift with exit 1).
+//!   with `--check`, only reports drift with exit 1). With no migration
+//!   name — `sumu migrate <file-or-dir>...` — the `@deprecated`
+//!   replacements declared in the targets are discovered and applied.
 //! - `sumu build|check|run|test|verify ...` are the everyday compiler
 //!   workflow (the `cargo` to `togi`'s `rustc`): they reuse the shared
 //!   driver modules in `togi_cli` directly.
@@ -52,7 +54,7 @@ enum Command {
   Lint(lint::LintArgs),
   /// Run a codemod migration
   #[command(
-    after_help = "Built-in migrations: double-quotes-to-single, rename-ident (alias: rename), remove-redundant-closure. Run `sumu migrate --list` for details."
+    after_help = "Built-in migrations: double-quotes-to-single, rename-ident (alias: rename), remove-redundant-closure, deprecated-replacements. Or run `sumu migrate <file-or-dir>...` with no migration name to apply the `@deprecated` replacements discovered in the targets. Run `sumu migrate --list` for details."
   )]
   Migrate(migrate::MigrateArgs),
   /// Run the stdio language server

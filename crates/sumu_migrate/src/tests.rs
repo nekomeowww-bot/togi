@@ -26,7 +26,8 @@ fn lists_built_in_migrations() {
   assert_eq!(names, [
     "double-quotes-to-single",
     "rename-ident",
-    "remove-redundant-closure"
+    "remove-redundant-closure",
+    "deprecated-replacements"
   ]);
 }
 
@@ -95,6 +96,122 @@ fn redundant_closure_is_replaced_by_callee() {
       apply_migration("remove-redundant-closure", source, FileKind::Tg).expect("known migration");
     assert!(!result.changed, "{source}");
   }
+}
+
+#[test]
+fn deprecated_replacements_rewrite_calls_not_the_declaration() {
+  let source = "/** @deprecated use newFn instead */\n\
+                export fn oldFn(x: Int) -> Int = x\n\
+                export fn newFn(x: Int) -> Int = x\n\
+                export fn useIt() -> Int = oldFn(1) + oldFn(2)\n";
+  let result =
+    apply_migration("deprecated-replacements", source, FileKind::Tg).expect("known migration");
+  assert!(result.changed);
+  assert_eq!(result.edits, 2);
+  assert_eq!(
+    result.output,
+    "/** @deprecated use newFn instead */\n\
+     export fn oldFn(x: Int) -> Int = x\n\
+     export fn newFn(x: Int) -> Int = x\n\
+     export fn useIt() -> Int = newFn(1) + newFn(2)\n"
+  );
+
+  // The other trigger phrases, a multi-line tag, and an imported
+  // replacement all rewrite the same way.
+  for text in [
+    "replaced by newFn",
+    "replace with newFn",
+    "in favor of newFn",
+    "Do not use oldFn; use newFn instead",
+    "Do not replace with oldFn; use newFn instead",
+  ] {
+    let source = format!(
+      "/** @deprecated {text} */\n\
+       export fn oldFn(x: Int) -> Int = x\n\
+       export fn newFn(x: Int) -> Int = x\n\
+       export fn useIt() -> Int = oldFn(1)\n"
+    );
+    let result =
+      apply_migration("deprecated-replacements", &source, FileKind::Tg).expect("known migration");
+    assert!(
+      result.output.contains("= newFn(1)"),
+      "{text}: {}",
+      result.output
+    );
+    assert!(result.output.contains("fn oldFn(x: Int)"), "{text}");
+  }
+
+  let multiline = "/**\n * @deprecated use\n * newFn instead\n */\n\
+                   export fn oldFn(x: Int) -> Int = x\n\
+                   export fn newFn(x: Int) -> Int = x\n\
+                   export fn useIt() -> Int = oldFn(1)\n";
+  let result =
+    apply_migration("deprecated-replacements", multiline, FileKind::Tg).expect("known migration");
+  assert!(result.output.contains("= newFn(1)"), "{}", result.output);
+
+  let imported = "import { newFn } from './new.tg'\n\
+                  /** @deprecated use newFn instead */\n\
+                  export fn oldFn(x: Int) -> Int = x\n\
+                  export fn useIt() -> Int = oldFn(1)\n";
+  let result =
+    apply_migration("deprecated-replacements", imported, FileKind::Tg).expect("known migration");
+  assert!(result.output.contains("= newFn(1)"), "{}", result.output);
+}
+
+#[test]
+fn deprecated_replacements_leave_unresolvable_or_negated_tags_alone() {
+  for text in [
+    "use with care",
+    "Do not use oldFn, ever",
+    "Do not replace with oldFn",
+    "use missingFn instead",
+  ] {
+    let source = format!(
+      "/** @deprecated {text} */\n\
+       export fn oldFn(x: Int) -> Int = x\n\
+       export fn newFn(x: Int) -> Int = x\n\
+       export fn useIt() -> Int = oldFn(1)\n"
+    );
+    let result =
+      apply_migration("deprecated-replacements", &source, FileKind::Tg).expect("known migration");
+    assert!(!result.changed, "{text}: {}", result.output);
+  }
+
+  // No `@deprecated` tag at all: nothing to discover.
+  let source = "export fn oldFn(x: Int) -> Int = x\nexport fn useIt() -> Int = oldFn(1)\n";
+  let result =
+    apply_migration("deprecated-replacements", source, FileKind::Tg).expect("known migration");
+  assert!(!result.changed);
+}
+
+#[test]
+fn deprecated_replacements_skip_member_qualified_and_shadowed_calls() {
+  let source = "/** @deprecated use newFn instead */\n\
+                export fn oldFn(x: Int) -> Int = x\n\
+                export fn newFn(x: Int) -> Int = x\n\
+                export fn useIt(s: Int) -> Int = s.oldFn(1) + other::oldFn(2)\n\
+                export fn useParam(oldFn: Int) -> Int = oldFn(1)\n\
+                export fn useLet() -> Int {\n  let oldFn = 1\n  oldFn(2)\n}\n\
+                export fn plain() -> Int = oldFn(3)\n";
+  let result =
+    apply_migration("deprecated-replacements", source, FileKind::Tg).expect("known migration");
+  assert_eq!(result.edits, 1, "{}", result.output);
+  assert!(result.output.contains("s.oldFn(1)"), "{}", result.output);
+  assert!(
+    result.output.contains("other::oldFn(2)"),
+    "{}",
+    result.output
+  );
+  assert!(result.output.contains("= newFn(3)"), "{}", result.output);
+
+  // A deprecated method's tag must not rewrite a same-named free call.
+  let method = "/** @deprecated use newFn instead */\n\
+                fn S::oldMeth(self, x: Int) -> Int = x\n\
+                export fn newFn(x: Int) -> Int = x\n\
+                export fn useIt() -> Int = oldMeth(1)\n";
+  let result =
+    apply_migration("deprecated-replacements", method, FileKind::Tg).expect("known migration");
+  assert!(!result.changed, "{}", result.output);
 }
 
 #[test]
