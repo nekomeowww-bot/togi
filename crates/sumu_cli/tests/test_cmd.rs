@@ -581,6 +581,107 @@ fn test_snapshot_file_form_update_and_rerun() {
 }
 
 #[test]
+fn test_snapshot_update_multiline_inline_string_round_trips() {
+  if !has_node() {
+    eprintln!("skipping multiline inline snapshot test: no node on PATH");
+    return;
+  }
+  let dir = root("snap-multiline-inline");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() { inspect('line1\\nline2', 'old') }\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 0,
+    "--update must exit 0 after rewriting, got:\n{stdout}\n{stderr}"
+  );
+  let rewritten = fs::read_to_string(&src).unwrap();
+  assert!(
+    rewritten.contains("inspect('line1\\nline2', 'line1\\nline2')"),
+    "the full multiline actual must be rewritten, not only its first line:\n{rewritten}"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 0,
+    "rerun against the rewritten literal must pass, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_snapshot_update_multiline_file_string_round_trips() {
+  if !has_node() {
+    eprintln!("skipping multiline file snapshot test: no node on PATH");
+    return;
+  }
+  let dir = root("snap-multiline-file");
+  let src = dir.join("m.tg");
+  let snap = dir.join("multi.snap");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() { inspect('line1\\nline2\\nline3', file: 'multi.snap') }\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(status, 0, "--update must exit 0, got:\n{stdout}\n{stderr}");
+  let snap_text = fs::read_to_string(&snap).unwrap();
+  assert_eq!(
+    snap_text, "line1\nline2\nline3\n",
+    "the snapshot file must hold the full multiline actual plus its terminator"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 0,
+    "rerun against multi.snap must pass, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_snapshot_update_actual_ending_in_seed_suffix_round_trips() {
+  if !has_node() {
+    eprintln!("skipping seed-suffix snapshot test: no node on PATH");
+    return;
+  }
+  let dir = root("snap-seed-suffix");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn plain() { inspect('result seed: 123', 'old') }\n\n\
+     #[test]\nfn prop(x: Int) { inspect('result seed: 123', 'old') }\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 0,
+    "--update must exit 0 after rewriting, got:\n{stdout}\n{stderr}"
+  );
+  let rewritten = fs::read_to_string(&src).unwrap();
+  assert_eq!(
+    rewritten
+      .matches("inspect('result seed: 123', 'result seed: 123')")
+      .count(),
+    2,
+    "both actuals must round-trip with their seed-looking suffix intact:\n{rewritten}"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 0,
+    "rerun must pass with the seed-looking suffix intact, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("2 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
 fn test_fuzz_flag_reports_more_cases_and_seed_on_failure() {
   if !has_node() {
     eprintln!("skipping --fuzz test: no node on PATH");
