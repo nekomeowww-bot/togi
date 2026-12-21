@@ -16,10 +16,14 @@
 //! Every export of a module unreachable from the roots is reported
 //! at its declaration; exports of root modules are the package's
 //! public surface and stay clean. A declared entry (`exports`,
-//! `bin` or `main`) that resolves to no package source file —
-//! built output such as `dist/index.js` in a mixed map whose other
-//! entries resolve — is stood in for by the conventional source
-//! entries, unioned with the resolved roots and the test roots;
+//! `bin` or `main`) that resolves to no package source file and
+//! looks like built CODE output (`dist/index.js`, a `.js`/`.mjs`
+//! wrapper, …; see `is_built_code_entry`) in a mixed map whose
+//! other entries resolve is stood in for by the conventional
+//! source entries, unioned with the resolved roots and the test
+//! roots. Asset entries (a `./package.json` export, a `.json`
+//! target, …) never trigger that fallback, so unreachable
+//! conventional entries still warn beside them;
 //! built-output entries never leave tests as the sole roots. The
 //! rule stays silent when declared entries produce no root and no
 //! conventional source entry stands in for them, when no root
@@ -226,8 +230,9 @@ struct EntryRoots {
 /// The package-relative root modules named by the `exports`,
 /// `bin` and `main` fields of the `package.json` at the package
 /// root, resolved against the linted files. A declared entry that
-/// names built output (`dist/index.js` and friends — no package
-/// source file resolves for it) is stood in for by the
+/// names built CODE output (`dist/index.js` and friends — no
+/// package source file resolves for it; see
+/// [`is_built_code_entry`]) is stood in for by the
 /// conventional source entry candidates (see
 /// [`conventional_entry_candidates`]), unioned with the roots the
 /// entries that do resolve produced; `declared` stays true with
@@ -313,22 +318,65 @@ fn package_roots(db: &togi_db::Database, package: togi_db::Package) -> EntryRoot
       unresolved.push(name.clone());
     }
   }
-  // Any declared entry that failed to resolve — built output in a
-  // mixed map whose other entries resolve, or a `main`-only built
-  // entry — is stood in for by the conventional source entries
-  // (and the `main` field's source equivalent), unioned with the
-  // resolved roots rather than only when none resolved. A
+  // Only an unresolved entry that looks like built CODE output
+  // (`is_built_code_entry`) is stood in for by the conventional
+  // source entries (and the `main` field's source equivalent when
+  // `main` itself is built code), unioned with the resolved roots
+  // rather than only when none resolved: built output in a mixed
+  // map whose other entries resolve, or a `main`-only built entry.
+  // Asset entries (a `./package.json` export, a `.json` target, …)
+  // never trigger the fallback,
+  // so they cannot silently root `src/index.tg`/`src/main.tg` and
+  // suppress real dead-code warnings beside a resolved entry. A
   // readable `package.json` declaring nothing roots on the
   // conventional entries alone. With no readable `package.json`
   // this function has already returned, so that case stays silent.
-  if !unresolved.is_empty() || !declared {
-    for candidate in conventional_entry_candidates(&unresolved, &main_name) {
+  let built_unresolved: Vec<String> = unresolved
+    .iter()
+    .filter(|name| is_built_code_entry(name, &paths))
+    .cloned()
+    .collect();
+  if !built_unresolved.is_empty() || !declared {
+    let main_for_fallback = if is_built_code_entry(&main_name, &paths) {
+      main_name.as_str()
+    } else {
+      ""
+    };
+    for candidate in conventional_entry_candidates(&built_unresolved, main_for_fallback) {
       if paths.contains(&candidate) && !roots.contains(&candidate) {
         roots.push(candidate);
       }
     }
   }
   EntryRoots { declared, roots }
+}
+
+/// Whether unresolved declared entry `name` looks like built CODE
+/// output, the only kind that triggers the conventional-entry
+/// fallback. A code extension (`.js`/`.mjs`/`.cjs`/`.ts`/`.tsx`/
+/// `.mts`/`.cts`) decides first — so an asset under an output
+/// directory (`./dist/data.json`, a `./package.json` export)
+/// never triggers, and a code wrapper outside one (`./bin/cli.mjs`,
+/// pinned by test: `.mjs` is built code, same class as `.js`)
+/// always does. Extensionless entries trigger on a `dist/` segment
+/// or when their stem maps (output directory swapped for `src`,
+/// or stem under `src`) to a source file in `paths`.
+fn is_built_code_entry(name: &str, paths: &BTreeSet<String>) -> bool {
+  if name.is_empty() {
+    return false;
+  }
+  let rel = name.strip_prefix("./").unwrap_or(name);
+  let last = rel.rsplit('/').next().unwrap_or(rel);
+  if let Some((_, ext)) = last.rsplit_once('.') {
+    return matches!(
+      ext.trim_end_matches('*').to_ascii_lowercase().as_str(),
+      "js" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts"
+    );
+  }
+  rel.split('/').any(|segment| segment == "dist")
+    || source_equivalents(name)
+      .iter()
+      .any(|candidate| paths.contains(candidate))
 }
 
 /// The conventional source entry paths that stand in for declared

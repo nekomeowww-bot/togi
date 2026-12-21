@@ -345,6 +345,86 @@ fn dead_code_main_only_source_equivalent_stem_is_root() {
 }
 
 #[test]
+fn dead_code_asset_export_does_not_trigger_conventional_fallback() {
+  // A `./package.json` export names an asset, not built code: it
+  // must not root the conventional `src/index.tg`/`src/main.tg`
+  // entries. The resolved `./sub` entry is the sole entry root, so
+  // the unreachable conventional entries warn as dead.
+  let results = lint_package(
+    "assetexport",
+    Some(
+      "{\"name\":\"pkg\",\"exports\":{\".\\/sub\":\"./src/sub.tg\",\
+       \".\\/package.json\":\"./package.json\"}}",
+    ),
+    &[
+      ("src/sub.tg", "export fn subApi() -> Int = 1\n"),
+      ("src/index.tg", "export fn indexApi() -> Int = 2\n"),
+      ("src/main.tg", "export fn mainApi() -> Int = 3\n"),
+    ],
+  );
+  assert_eq!(
+    with_code(&results, "src/sub.tg", DEAD_CODE_CODE),
+    Vec::<&super::LintDiagnostic>::new(),
+    "resolved entry must be a root: {results:?}"
+  );
+  for dead_path in ["src/index.tg", "src/main.tg"] {
+    let dead = with_code(&results, dead_path, DEAD_CODE_CODE);
+    assert_eq!(dead.len(), 1, "{dead_path} must warn: {results:?}");
+  }
+}
+
+#[test]
+fn dead_code_asset_in_output_dir_does_not_trigger_fallback() {
+  // A non-code extension wins over the output directory: a
+  // `./dist/data.json` asset entry never triggers the conventional
+  // fallback, even though it lives under `dist/`.
+  let results = lint_package(
+    "assetindist",
+    Some(
+      "{\"name\":\"pkg\",\"exports\":{\".\":\"./src/sub.tg\",\
+       \"./data\":\"./dist/data.json\"}}",
+    ),
+    &[
+      ("src/sub.tg", "export fn subApi() -> Int = 1\n"),
+      ("src/index.tg", "export fn indexApi() -> Int = 2\n"),
+    ],
+  );
+  let dead = with_code(&results, "src/index.tg", DEAD_CODE_CODE);
+  assert_eq!(
+    dead.len(),
+    1,
+    "asset entry must not root index: {results:?}"
+  );
+}
+
+#[test]
+fn dead_code_bin_wrapper_mjs_entry_triggers_conventional_fallback() {
+  // Decision pinned here: a `.mjs` bin wrapper is built CODE output
+  // (code-extension rule, same class as `.js`), so it triggers the
+  // conventional fallback even outside `dist/`: `src/index.tg`
+  // stands in as the root while a truly dead export still warns.
+  let results = lint_package(
+    "binwrapper",
+    Some(
+      "{\"name\":\"pkg\",\"exports\":{\".\":\"./src/sub.tg\"},\
+       \"bin\":\"./bin/cli.mjs\"}",
+    ),
+    &[
+      ("src/sub.tg", "export fn subApi() -> Int = 1\n"),
+      ("src/index.tg", "export fn indexApi() -> Int = 2\n"),
+      ("src/dead.tg", "export fn unreachable() -> Int = 3\n"),
+    ],
+  );
+  assert_eq!(
+    with_code(&results, "src/index.tg", DEAD_CODE_CODE),
+    Vec::<&super::LintDiagnostic>::new(),
+    "`.mjs` bin wrapper must trigger the conventional fallback: {results:?}"
+  );
+  let dead = with_code(&results, "src/dead.tg", DEAD_CODE_CODE);
+  assert_eq!(dead.len(), 1, "{results:?}");
+}
+
+#[test]
 fn dead_code_conventional_entry_roots_when_nothing_declared() {
   // A readable `package.json` declaring no entry at all roots on
   // the conventional source entry, so the entry stays clean
