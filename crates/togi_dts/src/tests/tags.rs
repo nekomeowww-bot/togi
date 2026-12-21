@@ -130,6 +130,31 @@ fn togi_interface_is_none_without_header() {
 }
 
 #[test]
+fn togi_tag_keeps_every_derive_including_arbitrary() {
+  // ADR-0009/0028 fidelity: the `@togi` tag must spell every derived
+  // trait, `Arbitrary` included, so the interface round-trips the
+  // source declaration.
+  let dts = emit(
+    "#[derive(Eq, Inspect, Decode, Encode, Default, Hash, Arbitrary)]\n\
+     export struct P { x: Int }\n\
+     #[derive(Arbitrary)]\n\
+     export enum Kind { A, B }\n",
+    &[],
+  )
+  .unwrap();
+  assert!(
+    dts.contains(
+      "/** @togi #[derive(Eq, Inspect, Decode, Encode, Default, Hash, Arbitrary)] struct P { x: Int } */"
+    ),
+    "{dts}"
+  );
+  assert!(
+    dts.contains("/** @togi #[derive(Arbitrary)] enum Kind { A, B } */"),
+    "{dts}"
+  );
+}
+
+#[test]
 fn emits_nothing_on_errors() {
   assert!(
     emit("export fn bad(x: Nope) -> Int = 1\n", &[]).is_none(),

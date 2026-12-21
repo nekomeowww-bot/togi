@@ -72,6 +72,9 @@ pub(super) fn derives_prefix(derives: togi_hir::DeriveFlags) -> String {
   if derives.hash {
     traits.push("Hash");
   }
+  if derives.arbitrary {
+    traits.push("Arbitrary");
+  }
   if traits.is_empty() {
     String::new()
   } else {
