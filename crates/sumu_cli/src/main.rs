@@ -122,6 +122,7 @@ mod compiler;
 mod fmt;
 mod lint;
 mod migrate;
+mod mutate;
 mod proptest;
 mod run;
 mod test_cmd;

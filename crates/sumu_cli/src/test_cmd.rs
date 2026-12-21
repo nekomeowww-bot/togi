@@ -40,6 +40,8 @@ pub struct TestOptions {
   pub update: bool,
   /// Generate `--fuzz` case counts for property tests.
   pub fuzz: bool,
+  /// Run mutation testing over exported functions (`--mutate`).
+  pub mutate: bool,
 }
 
 pub fn test_command(path: &Path, filter: Option<&str>, options: TestOptions) -> ExitCode {
@@ -81,7 +83,7 @@ pub fn test_command(path: &Path, filter: Option<&str>, options: TestOptions) -> 
   }
 }
 
-fn report_unhandled_test_effects(
+pub fn report_unhandled_test_effects(
   db: &togi_db::Database,
   package: togi_db::Package,
   files: &[DiskFile],
@@ -127,7 +129,7 @@ fn report_unhandled_test_effects(
   clippy::too_many_lines,
   reason = "the runner is one generated JS program; splitting it would scatter the template"
 )]
-fn render_runner(
+pub fn render_runner(
   db: &togi_db::Database,
   package: togi_db::Package,
   files: &[DiskFile],
@@ -329,7 +331,7 @@ struct SnapshotActualPayload {
 /// One `inspect` snapshot assertion in a test body: an inline
 /// string-literal expectation, or a `file: 'name.snap'` golden.
 #[derive(Clone, Debug)]
-enum SnapshotKind {
+pub enum SnapshotKind {
   Inline {
     /// The decoded expected string.
     expected: String,
@@ -351,10 +353,10 @@ enum SnapshotKind {
 type InlineEdit = (usize, usize, (usize, usize), String, String);
 
 #[derive(Clone, Debug)]
-struct SnapshotSite {
-  file_index: usize,
-  test_name: String,
-  kind: SnapshotKind,
+pub struct SnapshotSite {
+  pub file_index: usize,
+  pub test_name: String,
+  pub kind: SnapshotKind,
 }
 
 fn byte_range(range: togi_syntax::TextRange) -> (usize, usize) {
@@ -404,7 +406,7 @@ fn named_file_arg_range(source: &str, value_range: (usize, usize)) -> Option<(us
   clippy::too_many_lines,
   reason = "one scan over every test body: resolution, classification and range recording belong together"
 )]
-fn collect_snapshot_sites(
+pub fn collect_snapshot_sites(
   db: &togi_db::Database,
   package: togi_db::Package,
   files: &[DiskFile],
@@ -563,13 +565,13 @@ fn quote_togi_string(value: &str) -> Option<String> {
 /// the given value instead (see `run_snapshot_probe`); while
 /// probing, `file:` sites keep their snapshot contents so sites
 /// before the probed one pass or fail exactly as in a plain run.
-struct TransformedPackage {
-  db: togi_db::Database,
-  files: Vec<DiskFile>,
-  file_ids: Vec<togi_db::SourceFile>,
+pub struct TransformedPackage {
+  pub db: togi_db::Database,
+  pub files: Vec<DiskFile>,
+  pub file_ids: Vec<togi_db::SourceFile>,
 }
 
-fn build_transformed_package(
+pub fn build_transformed_package(
   files: &[DiskFile],
   sites: &[SnapshotSite],
   origin_dir: &Path,
@@ -653,7 +655,7 @@ fn build_transformed_package(
 
 /// Runs node capturing stdout/stderr (the `--update` path needs the
 /// failure text before printing anything).
-fn run_node_captured(path: &Path) -> (ExitCode, String, String) {
+pub fn run_node_captured(path: &Path) -> (ExitCode, String, String) {
   match ProcessCommand::new("node").arg(path).output() {
     Ok(output) => {
       let code = match output.status.code() {
@@ -682,7 +684,7 @@ fn run_node_captured(path: &Path) -> (ExitCode, String, String) {
 }
 
 /// Parses a runner summary line `<n> passed, <m> failed`.
-fn parse_summary(line: &str) -> Option<(usize, usize)> {
+pub fn parse_summary(line: &str) -> Option<(usize, usize)> {
   let (passed, failed) = line.trim().split_once(" passed, ")?;
   let failed = failed.strip_suffix(" failed")?;
   Some((passed.parse().ok()?, failed.parse().ok()?))
@@ -878,6 +880,7 @@ fn run_snapshot_probe(
   let probe_options = TestOptions {
     update: true,
     fuzz: options.fuzz,
+    mutate: false,
   };
   let runner = render_runner(
     &transformed.db,
@@ -1111,6 +1114,9 @@ fn run_tests(
   filter: Option<&str>,
   options: TestOptions,
 ) -> ExitCode {
+  if options.mutate {
+    return crate::mutate::run_mutation_tests(db, files, file_ids, origin_dir, filter, options);
+  }
   let original_package = togi_db::Package::new(
     db,
     origin_dir.to_string_lossy().into_owned(),
