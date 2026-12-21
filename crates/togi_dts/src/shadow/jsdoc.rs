@@ -34,10 +34,17 @@ use super::{build_shadow_program, project::normalized_root};
 /// program was built. The stamps cover every real source file the
 /// program loaded (the resolved `.d.ts` and anything it re-exports
 /// from), excluding the virtual shadow file and the bundled
-/// libraries, plus the `tsconfig.json` candidate chain (a candidate
-/// recorded absent must stay absent). A lookup that resolved
-/// nothing stamps nothing and is never fresh, so an uninstalled
-/// package is retried instead of caching its `None` forever.
+/// libraries, plus the `package.json` chain consulted for those
+/// files (every ancestor directory's `package.json`, so an
+/// `exports`/`types` retarget — or a nearer `package.json`
+/// appearing — invalidates), plus the `tsconfig.json` candidate
+/// chain (a candidate recorded absent must stay absent). A lookup
+/// that resolved nothing stamps nothing and is never fresh, so an
+/// uninstalled package is retried instead of caching its `None`
+/// forever: the extra chains are only stamped once at least one
+/// real source file resolved, since recording absences alone
+/// would otherwise keep an unresolved lookup "fresh" while the
+/// package it waits for is installed.
 #[derive(Clone, Debug)]
 pub struct JsdocLookup {
   /// The raw `/** ... */` comment text for the export, if any.
@@ -179,10 +186,16 @@ pub fn export_jsdoc(from_dir: &Path, specifier: &str, export_name: &str) -> Opti
 
 /// Stamps for every real source file in `program` (excluding the
 /// virtual shadow file and the bundled libraries, which are not
-/// on disk to change), plus the `tsconfig.json` candidate chain
-/// from `root` upward (stopping at the found config or a
-/// `node_modules` boundary, as `find_tsconfig` does), so a config
-/// appearing, disappearing or changing also invalidates.
+/// on disk to change), plus the `package.json` chain consulted
+/// for those files and the `tsconfig.json` candidate chain from
+/// `root` upward (stopping at the found config or a
+/// `node_modules` boundary, as `find_tsconfig` does), so a
+/// package retarget, a config appearing, disappearing or
+/// changing also invalidates. When no real source file loaded
+/// the returned stamps are empty: an unresolved lookup must
+/// never be fresh, however long its absent candidates stay
+/// absent, or installing the waited-for package would never be
+/// noticed.
 fn file_stamps(program: &Program, root: &str, shadow_path: &str) -> Vec<FileStamp> {
   let libs = bundled::lib_path();
   let mut stamps: Vec<FileStamp> = Vec::new();
@@ -191,6 +204,7 @@ fn file_stamps(program: &Program, root: &str, shadow_path: &str) -> Vec<FileStam
       stamps.push(FileStamp::new(path.to_path_buf()));
     }
   };
+  let mut loaded: Vec<PathBuf> = Vec::new();
   for source_file in program.source_files() {
     // `file_name` is the path as the program's host sees it
     // (forward slashes); `SourceFile::path` is tsrs's own type.
@@ -198,7 +212,27 @@ fn file_stamps(program: &Program, root: &str, shadow_path: &str) -> Vec<FileStam
     if text == shadow_path || text.starts_with(&libs) {
       continue;
     }
-    stamp(Path::new(&text), &mut stamps);
+    let path = PathBuf::from(text);
+    if !loaded.contains(&path) {
+      loaded.push(path.clone());
+    }
+    stamp(&path, &mut stamps);
+  }
+  if loaded.is_empty() {
+    return Vec::new();
+  }
+  // The `package.json` chain consulted to resolve the loaded
+  // files: every ancestor directory's `package.json`, absent
+  // ones recorded absent, so creating, editing or removing any
+  // of them (an `exports`/`types` retarget above all) goes
+  // stale and the next lookup re-resolves.
+  for file in &loaded {
+    let Some(parent) = file.parent() else {
+      continue;
+    };
+    for dir in parent.ancestors() {
+      stamp(&dir.join("package.json"), &mut stamps);
+    }
   }
   let root_path = Path::new(root);
   for dir in root_path.ancestors() {
