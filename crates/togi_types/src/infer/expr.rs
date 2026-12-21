@@ -6,6 +6,8 @@ use super::{
   ConstructorKind,
   Expr,
   ExprId,
+  FxHashSet,
+  HABIT_AS_CAST_CODE,
   INT_EXPECTED_CODE,
   IssueAt,
   JsxAttribute,
@@ -57,6 +59,12 @@ impl Checker<'_> {
     if self.depth > MAX_DEPTH {
       return Type::extern_();
     }
+    // A cast argument inferred inside `unsafe { … }` is allowed
+    // there (ADR-0004); the remaining allowed context (a direct
+    // argument of an extern call) is marked by `apply_function`.
+    if self.unsafe_depth > 0 && self.cast_arguments.contains(&id) {
+      self.allowed_casts.insert(id);
+    }
     let Some(expr) = self.body.exprs.get(id.index()).cloned() else {
       return Type::unknown();
     };
@@ -72,6 +80,24 @@ impl Checker<'_> {
       self.mismatch(IssueAt::Expr(id), expected_ty, &result);
     }
     result
+  }
+
+  /// Reports each `as` cast inference never saw in an allowed
+  /// context (`unsafe { … }`, or a direct argument of an extern
+  /// (JS) call): `togi/habit-as-cast` (ADR-0004). One report per
+  /// cast argument, however many casts wrap it.
+  pub(super) fn check_casts(&mut self) {
+    let mut reported: FxHashSet<ExprId> = FxHashSet::default();
+    for cast in self.body.casts.clone() {
+      if !self.allowed_casts.contains(&cast.argument) && reported.insert(cast.argument) {
+        self.issues.push(TypeIssue::new(
+          HABIT_AS_CAST_CODE,
+          "`as` casts are only allowed inside `unsafe { … }` or as an argument to an extern (JS) call"
+            .to_owned(),
+          IssueAt::Expr(cast.argument),
+        ));
+      }
+    }
   }
 
   /// ADR-0017: an integer literal outside the safe range

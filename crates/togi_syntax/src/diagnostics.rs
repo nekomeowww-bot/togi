@@ -472,7 +472,7 @@ pub const HABIT_CODES: &[(&str, &str)] = &[
   ("togi has no `impl` blocks", "togi/habit-impl"),
   ("togi has no `class` declarations", "togi/habit-class"),
   (
-    "`as` casts are not togi syntax outside `unsafe`",
+    "`as` casts are only allowed inside `unsafe { … }` or as an argument to an extern (JS) call",
     "togi/habit-as-cast",
   ),
   ("`fn` closures are not togi syntax", "togi/habit-fn-closure"),

@@ -168,6 +168,10 @@ pub const AMBIGUOUS_OPERATION_CODE: &str = "togi/ambiguous-operation";
 /// keyed by effect name, so such a row has no evidence object (ADR-0007).
 pub const EFFECT_NAME_CLASH_CODE: &str = "togi/effect-name-clash";
 
+/// An `as` cast outside `unsafe { … }` and outside a direct argument
+/// of an extern (JS) call (ADR-0004).
+pub const HABIT_AS_CAST_CODE: &str = "togi/habit-as-cast";
+
 /// A method declaration whose receiver is not a `struct`/`enum`
 /// declared in this module (ADR-0021, ADR-0005): methods attach only
 /// to nominal types, in the module that declares the type.

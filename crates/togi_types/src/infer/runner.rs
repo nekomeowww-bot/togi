@@ -103,6 +103,8 @@ impl<'a> Checker<'a> {
       return_stack: Vec::new(),
       unsafe_depth: 0,
       unsafe_tainted_bindings: BTreeMap::new(),
+      cast_arguments: body.casts.iter().map(|cast| cast.argument).collect(),
+      allowed_casts: FxHashSet::default(),
       depth: 0,
       module_lets: BTreeMap::new(),
       sccs: None,
@@ -1025,6 +1027,7 @@ impl<'a> Checker<'a> {
     // Deferred `?` checks run now that inferred return variables
     // have settled, and before anything is pruned for the result.
     self.check_propagates();
+    self.check_casts();
     // Effects: every definitely-async call not awaited is reported,
     // and the performed row is settled against the declaration rule
     // (exported functions must declare their row; top-level code may

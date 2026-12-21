@@ -962,6 +962,12 @@ impl Checker<'_> {
       // type-mismatch arm below. `Extern` keeps the interim hole.
       TypeData::Extern => {
         for arg in arg_refs {
+          // A direct `as` cast argument of an extern (JS) call is
+          // allowed (ADR-0004): the caller asserts the value matches
+          // what JavaScript expects at this boundary.
+          if !arg.spread && self.cast_arguments.contains(&arg.expr) {
+            self.allowed_casts.insert(arg.expr);
+          }
           let _ = self.infer(arg.expr, None);
         }
         // Every call on an `Extern` value performs `Js`, except the

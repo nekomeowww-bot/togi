@@ -199,6 +199,7 @@ pub(super) struct BodyBuilder {
   pub(super) refinement_ranges: Vec<TextRange>,
   pub(super) loop_invariants: Vec<crate::LoopInvariant>,
   pub(super) loop_invariant_ranges: Vec<TextRange>,
+  pub(super) casts: Vec<crate::CastSite>,
 }
 
 impl BodyBuilder {
@@ -220,6 +221,7 @@ impl BodyBuilder {
         ensures: self.ensures,
         refinements: self.refinements,
         loop_invariants: self.loop_invariants,
+        casts: self.casts,
         statements,
         tail,
         exprs: self.exprs,

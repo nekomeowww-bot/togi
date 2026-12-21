@@ -54,6 +54,13 @@ pub struct Body {
   /// unaffected; each entry names the loop it annotates by that loop's
   /// condition and body expression IDs.
   pub loop_invariants: Vec<LoopInvariant>,
+  /// `value as Type` casts (ADR-0004), in source order. A cast lowers
+  /// to its argument expression itself (codegen emits the value
+  /// unchanged), so the cast is recorded here instead of as an
+  /// expression: type inference decides whether each cast sits in an
+  /// allowed context (`unsafe { … }`, or a direct argument of an
+  /// extern (JS) call) and reports `togi/habit-as-cast` otherwise.
+  pub casts: Vec<CastSite>,
   /// Statements before the tail, in order.
   pub statements: Vec<Statement>,
   /// The body's result expression, if any.
@@ -79,6 +86,7 @@ impl Body {
       ensures: Vec::new(),
       refinements: Vec::new(),
       loop_invariants: Vec::new(),
+      casts: Vec::new(),
       statements: Vec::new(),
       tail: None,
       exprs: Vec::new(),
@@ -178,6 +186,19 @@ pub struct RefinementGuard {
   pub target: RefinementTarget,
   /// The predicate expression, pure and `Bool`-typed.
   pub expr: ExprId,
+}
+
+/// One `value as Type` cast (ADR-0004).
+///
+/// The cast expression lowers to `argument` itself, so this record is
+/// the only trace of the cast; `ty` is the asserted type in the
+/// body's type arena (`None` when the cast's type did not parse).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CastSite {
+  /// The expression the cast applies to (the cast lowers to it).
+  pub argument: ExprId,
+  /// The asserted type, if written and parseable.
+  pub ty: Option<TypeId>,
 }
 
 /// One `#[invariant(...)]` clause on a `while` statement (ADR-0029).

@@ -105,28 +105,19 @@ pub(super) fn parse_postfix(p: &mut TogiParser, mut left: CompletedMarker) -> Co
         p.expect(T![']']);
         m.complete(p, TOGI_INDEX_EXPRESSION)
       },
-      // `value as Type` is only allowed inside `unsafe { }` (ADR-0004): there
-      // it is a cast expression. Everywhere else it is a TypeScript/Rust cast
-      // habit (ADR-0008), kept in a bogus expression with a hint saying what
-      // to write instead. `as` in import/export specifier lists never reaches
-      // the expression grammar.
+      // `value as Type`: only inside `unsafe { }` or as a direct
+      // argument of an extern (JS) call (ADR-0004); call arguments
+      // parse too (the parser cannot tell callees apart) and
+      // inference gates the cast. Elsewhere it is a habit (ADR-0008).
       T![as] => {
         let range = p.cur_range();
-        let in_unsafe = p.in_unsafe();
         let m = left.precede(p);
         p.bump(T![as]);
-        if in_unsafe {
+        if p.in_unsafe() || p.in_call_arguments() {
           parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
           m.complete(p, TOGI_CAST_EXPRESSION)
         } else {
-          p.error(
-            p.err_builder("`as` casts are not togi syntax outside `unsafe`", range)
-              .with_hint(
-                "convert the value explicitly: write a conversion function \
-               (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that; \
-               `as` is only allowed inside `unsafe { … }` (ADR-0004)",
-              ),
-          );
+          habit_as_cast_error(p, range);
           parse_type(p).or_add_diagnostic(p, |p, range| expected_node("type", range, p));
           m.complete(p, TOGI_BOGUS_EXPRESSION)
         }
@@ -134,6 +125,22 @@ pub(super) fn parse_postfix(p: &mut TogiParser, mut left: CompletedMarker) -> Co
       _ => return left,
     };
   }
+}
+
+/// The `togi/habit-as-cast` diagnostic for an `as` cast outside
+/// `unsafe { … }` and outside call arguments (ADR-0004).
+fn habit_as_cast_error(p: &mut TogiParser, range: TextRange) {
+  p.error(
+    p.err_builder(
+      "`as` casts are only allowed inside `unsafe { … }` or as an argument to an extern (JS) call",
+      range,
+    )
+    .with_hint(
+      "convert the value explicitly: write a conversion function \
+       (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that; \
+       `as` is only allowed inside `unsafe { … }` or as an argument to an extern (JS) call (ADR-0004)",
+    ),
+  );
 }
 
 /// `.await`, `.try` or `.member`. `.try(` is a member call (`Promise.try(fn)`),

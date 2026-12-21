@@ -17,6 +17,7 @@ use togi_db::{
   EFFECT_MISMATCH_CODE,
   EFFECT_NAME_CLASH_CODE,
   EXCESS_FIELD_CODE,
+  HABIT_AS_CAST_CODE,
   INT_EXPECTED_CODE,
   MISSING_ANNOTATION_CODE,
   MISSING_AWAIT_CODE,
@@ -302,6 +303,13 @@ struct Checker<'a> {
   /// outside-`unsafe` use, so aliasing the conversion as a value
   /// cannot launder the gate.
   unsafe_tainted_bindings: BTreeMap<usize, expr::JsConversion>,
+  /// Arguments of `as` casts in this body (ADR-0004): a cast lowers
+  /// to its argument, so this set is where inference finds them.
+  cast_arguments: FxHashSet<ExprId>,
+  /// Cast arguments inference has seen in an allowed context: inside
+  /// `unsafe { … }`, or as a direct argument of an extern (JS) call.
+  /// Remaining cast sites are reported at the end of the body.
+  allowed_casts: FxHashSet<ExprId>,
   depth: usize,
   /// Types for top-level `let`s referenced from this body (annotation
   /// when written, else one cached variable per name).

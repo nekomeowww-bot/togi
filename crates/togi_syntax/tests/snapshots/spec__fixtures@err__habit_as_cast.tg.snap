@@ -80,7 +80,8 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_as_cast.tg
 
 togi/habit-as-cast
 
-  × `as` casts are not togi syntax outside `unsafe`
+  × `as` casts are only allowed inside `unsafe { … }` or as an argument to an
+  │ extern (JS) call
    ╭─[habit_as_cast.tg:1:25]
  1 │ fn toInt(value) = value as Int
    ·                         ──
@@ -88,10 +89,12 @@ togi/habit-as-cast
    ╰────
   help: convert the value explicitly: write a conversion function (`fn
         toInt(value) -> Int = …`) or `Type::from(value)`, and call that; `as`
-        is only allowed inside `unsafe { … }` (ADR-0004)
+        is only allowed inside `unsafe { … }` or as an argument to an extern
+        (JS) call (ADR-0004)
 togi/habit-as-cast
 
-  × `as` casts are not togi syntax outside `unsafe`
+  × `as` casts are only allowed inside `unsafe { … }` or as an argument to an
+  │ extern (JS) call
    ╭─[habit_as_cast.tg:2:25]
  1 │ fn toInt(value) = value as Int
  2 │ fn label(value) = value as String
@@ -99,4 +102,5 @@ togi/habit-as-cast
    ╰────
   help: convert the value explicitly: write a conversion function (`fn
         toInt(value) -> Int = …`) or `Type::from(value)`, and call that; `as`
-        is only allowed inside `unsafe { … }` (ADR-0004)
+        is only allowed inside `unsafe { … }` or as an argument to an extern
+        (JS) call (ADR-0004)

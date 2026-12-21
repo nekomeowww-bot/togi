@@ -36,7 +36,7 @@ Example message: `[]` after a type is not togi syntax
 
 A habit diagnostic: syntax borrowed from another language that togi deliberately rejects, with a hint naming the togi form.
 
-Example message: `as` casts are not togi syntax outside `unsafe`
+Example message: `as` casts are only allowed inside `unsafe { … }` or as an argument to an extern (JS) call
 
 <a id="togi-habit-assignment-expression"></a>
 

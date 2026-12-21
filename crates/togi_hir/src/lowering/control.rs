@@ -325,7 +325,15 @@ impl BodyBuilder {
         self.push_expr(Expr::Spread(argument), range)
       },
       AnyTogiExpression::TogiCastExpression(cast) => match cast.argument().ok() {
-        Some(argument) => self.lower_expr(&argument),
+        Some(argument) => {
+          // A cast emits its argument unchanged (ADR-0004); the cast
+          // itself is recorded on the body so inference can gate it
+          // (`unsafe { … }` or a direct extern-call argument).
+          let argument = self.lower_expr(&argument);
+          let ty = cast.ty().ok().map(|ty| self.types.lower_type(&ty));
+          self.casts.push(crate::CastSite { argument, ty });
+          argument
+        },
         None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
       },
       _ => self.unsupported_expr("bogus expressions".to_owned(), range, true),

@@ -30,14 +30,18 @@ pub(super) fn parse_call_arguments(p: &mut TogiParser) {
   p.with_newlines(false, |p| {
     // Inside `(…)` a struct literal's `{` cannot clash with a body block.
     p.with_struct_literals_banned(false, |p| {
-      Delimited {
-        list_kind: TOGI_ARGUMENT_LIST,
-        close: T![')'],
-        element_name: "argument",
-        bogus_kind: TOGI_BOGUS_EXPRESSION,
-        parse_element: parse_argument,
-      }
-      .parse_list(p);
+      // An `as` cast in an argument parses here; inference gates it to
+      // direct arguments of extern (JS) calls (ADR-0004).
+      p.with_call_arguments(|p| {
+        Delimited {
+          list_kind: TOGI_ARGUMENT_LIST,
+          close: T![')'],
+          element_name: "argument",
+          bogus_kind: TOGI_BOGUS_EXPRESSION,
+          parse_element: parse_argument,
+        }
+        .parse_list(p);
+      });
     });
   });
   p.expect(T![')']);

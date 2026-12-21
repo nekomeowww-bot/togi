@@ -36,6 +36,12 @@ pub struct TogiParser<'source> {
   /// `as` cast there parses instead of getting the habit diagnostic
   /// (ADR-0004).
   unsafe_depth: usize,
+  /// How many call-argument lists enclose the current position, so an
+  /// `as` cast there parses (as a cast expression) instead of getting
+  /// the habit diagnostic: whether the callee is an extern (JS) call
+  /// is only known at type inference, which gates the cast there
+  /// (ADR-0004).
+  call_argument_depth: usize,
   /// Stack of whether a bare struct literal is banned at the current
   /// position: header expressions of `if`/`while`/`for`/`match`/`handle`
   /// (ADR-0008), reset inside brackets where the `{` cannot clash with
@@ -63,6 +69,7 @@ impl<'source> TogiParser<'source> {
       pipe_parameters: vec![false],
       struct_literals_banned: vec![false],
       unsafe_depth: 0,
+      call_argument_depth: 0,
       delimited_depth: 0,
       fixes: Vec::new(),
     }
@@ -119,6 +126,19 @@ impl<'source> TogiParser<'source> {
     self.unsafe_depth += 1;
     let result = parse(self);
     self.unsafe_depth -= 1;
+    result
+  }
+
+  /// Whether the current position is inside call arguments.
+  pub const fn in_call_arguments(&self) -> bool {
+    self.call_argument_depth > 0
+  }
+
+  /// Runs `parse` with the call-argument depth raised by one.
+  pub fn with_call_arguments<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> T {
+    self.call_argument_depth += 1;
+    let result = parse(self);
+    self.call_argument_depth -= 1;
     result
   }
 
