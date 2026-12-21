@@ -1,9 +1,12 @@
 use super::{
+  BTreeMap,
+  BTreeSet,
   Db,
   Diagnostic,
   Expr,
   HandlerClause,
   Item,
+  MISSING_EXPORT_CODE,
   Package,
   SourceFile,
   TextRange,
@@ -25,6 +28,7 @@ pub fn module_type_diagnostics(db: &dyn Db, package: Package, file: SourceFile) 
     diagnostics.extend(infer_body_diagnostics(db, package, file, item.id()));
   }
   diagnostics.extend(derive_codec_diagnostics(db, package, file, &tree));
+  diagnostics.extend(entry_boundary_diagnostics(db, package, file, &tree));
   // Cascade reduction, as in `togi_hir::module_diagnostics`: a type
   // diagnostic inside an item whose parse failed repeats the syntax
   // error in other words — suppress it (the syntax diagnostic stands).
@@ -55,6 +59,67 @@ pub fn module_type_diagnostics(db: &dyn Db, package: Package, file: SourceFile) 
     }
   }
   sort_diagnostics(&mut diagnostics);
+  diagnostics
+}
+
+/// ADR-0031 entry-module boundary for bare specifiers: when a bare
+/// import resolves (through the named package's `package.json`
+/// `exports`, or the importing package's own name) to a togi source
+/// entry module, only that entry's expanded exports — its own
+/// exports plus what its re-exports bring in — are public; importing
+/// any other name (e.g. one defined in a non-entry sibling module
+/// and not re-exported) is `togi/missing-export`. Built `.js`/`.d.ts`
+/// entries and unmatched subpaths stay with their existing checks
+/// (shadow type checking and `togi_hir`'s `exports` boundary), and
+/// namespace imports bind the entry module itself, so neither is
+/// diagnosed here. Relative intra-package imports are unaffected:
+/// an exported item is visible to every module of its package
+/// (ADR-0031's first half).
+fn entry_boundary_diagnostics(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+  tree: &togi_hir::ModuleItemTree,
+) -> Vec<Diagnostic> {
+  let mut cache: BTreeMap<String, Option<BTreeSet<String>>> = BTreeMap::new();
+  let mut diagnostics = Vec::new();
+  let with = togi_hir::module_item_tree_with_source_map(db, file);
+  for item in &tree.items {
+    let Item::Import(item) = item else {
+      continue;
+    };
+    let Some(source) = item.source.as_deref() else {
+      continue;
+    };
+    if crate::pkg_interface::split_bare(source).is_none() {
+      continue;
+    }
+    let exports = cache
+      .entry(source.to_owned())
+      .or_insert_with(|| crate::pkg_interface::bare_source_entry_exports(db, package, source));
+    let Some(exports) = exports else {
+      continue;
+    };
+    let item_map = with.source_map.item(item.id);
+    for (binding, range) in item.bindings.iter().zip(&item_map.imports) {
+      if binding.imported == "*" || exports.contains(&binding.imported) {
+        continue;
+      }
+      let message = if binding.imported == "default" {
+        format!(
+          "module `{source}` does not export a default value (only the exports of the \
+           entry module named by its package.json `exports` are public)"
+        )
+      } else {
+        format!(
+          "module `{source}` does not export `{}` (only the exports of the entry module \
+           named by its package.json `exports` are public)",
+          binding.imported
+        )
+      };
+      diagnostics.push(Diagnostic::new(MISSING_EXPORT_CODE, message, *range));
+    }
+  }
   diagnostics
 }
 

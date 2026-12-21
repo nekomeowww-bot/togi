@@ -459,6 +459,394 @@ pub fn bare_pkg_fn_type(
   None
 }
 
+// ---------- same-package entry-module boundary (ADR-0031) ----------
+
+/// The directory of the package at or above `root` whose
+/// `package.json` `name` is `pkg` (Node self-referencing), if any:
+/// the nearest such `package.json` decides, as for the other
+/// per-package readers in this crate.
+fn self_pkg_dir(root: &str, pkg: &str) -> Option<PathBuf> {
+  if root.is_empty() {
+    return None;
+  }
+  for anc in Path::new(root).ancestors() {
+    let Some(json) = fs_read_json(&anc.join("package.json")) else {
+      continue;
+    };
+    if json.get("name").and_then(Json::as_str) == Some(pkg) {
+      return Some(anc.to_path_buf());
+    }
+  }
+  None
+}
+
+/// Every string leaf of a `package.json` value, in written order
+/// (exports conditions, fallback arrays).
+fn all_strings(value: &Json, out: &mut Vec<String>) {
+  match value {
+    Json::Str(s) => out.push(s.clone()),
+    Json::Arr(items) =>
+      for item in items {
+        all_strings(item, out);
+      },
+    Json::Obj(entries) =>
+      for (_, item) in entries {
+        all_strings(item, out);
+      },
+    Json::Other => {},
+  }
+}
+
+/// The existing `.tg`/`.tgx` files the `exports` entry for `sub`
+/// (`""` for the root) resolves to under `pkg_dir`: every string
+/// leaf of every matching condition (unioned, so a condition this
+/// build does not prefer cannot hide a source entry), with `*`
+/// captures substituted and the extension/index candidates tried
+/// in the same order the dead-code roots use. Empty when `exports`
+/// is absent, does not match `sub`, or names no togi source file.
+fn exports_source_targets(pkg_dir: &Path, pkg_json: &Json, sub: &str) -> Vec<PathBuf> {
+  let key = if sub.is_empty() {
+    ".".to_owned()
+  } else {
+    format!("./{sub}")
+  };
+  let mut strings: Vec<String> = Vec::new();
+  match pkg_json.get("exports") {
+    Some(Json::Str(s)) =>
+      if sub.is_empty() {
+        strings.push(s.clone());
+      },
+    Some(Json::Arr(items)) =>
+      if sub.is_empty() {
+        for item in items {
+          all_strings(item, &mut strings);
+        }
+      },
+    Some(Json::Obj(entries)) => {
+      // Conditional-exports shorthand (Node): keys not starting
+      // with `.` are conditions for the package root `"."` only.
+      if !entries.is_empty() && entries.iter().all(|(k, _)| !k.starts_with('.')) {
+        if sub.is_empty() {
+          for (_, value) in entries {
+            all_strings(value, &mut strings);
+          }
+        }
+      } else {
+        let mut scored: Vec<(usize, &String, &Json, ExportMatch)> = Vec::new();
+        for (k, v) in entries {
+          if let Some(cap) = match_export_key(k, &key) {
+            let score = k.find('*').unwrap_or(k.len());
+            scored.push((score, k, v, cap));
+          }
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.len().cmp(&a.1.len())));
+        for (_, _, value, cap) in scored {
+          let mut raw = Vec::new();
+          all_strings(value, &mut raw);
+          for text in raw {
+            strings.push(match &cap {
+              ExportMatch::Star(captured) if text.contains('*') =>
+                text.replace('*', captured.as_str()),
+              _ => text,
+            });
+          }
+        }
+      }
+    },
+    _ => {},
+  }
+  let mut targets: Vec<PathBuf> = Vec::new();
+  for text in strings {
+    let rel = text.strip_prefix("./").unwrap_or(&text);
+    let base = pkg_dir.join(rel);
+    let mut candidates = vec![base.clone()];
+    if base.extension().is_none() {
+      candidates.push(base.with_extension("tg"));
+      candidates.push(base.with_extension("tgx"));
+      candidates.push(base.join("index.tg"));
+      candidates.push(base.join("index.tgx"));
+    }
+    for candidate in candidates {
+      let is_togi_source = candidate
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext, "tg" | "tgx"));
+      if is_togi_source && candidate.is_file() && !targets.contains(&candidate) {
+        targets.push(candidate);
+        break;
+      }
+    }
+  }
+  targets
+}
+
+/// Decodes a module-specifier string token to its contents (enough
+/// for the relative `.tg` specifiers `export *` recursion follows).
+fn decode_specifier(token: &str) -> String {
+  fn strip<'a>(rest: &'a str, suffix: &str) -> &'a str {
+    rest.strip_suffix(suffix).unwrap_or(rest)
+  }
+  let token = token.trim().trim_start_matches('r');
+  let inner = token.strip_prefix("'''").map_or_else(
+    || {
+      token.strip_prefix('\'').map_or_else(
+        || {
+          token
+            .strip_prefix('"')
+            .map_or(token, |rest| strip(rest, "\""))
+        },
+        |rest| strip(rest, "'"),
+      )
+    },
+    |rest| strip(rest, "'''"),
+  );
+  let mut out = String::with_capacity(inner.len());
+  let mut chars = inner.chars();
+  while let Some(c) = chars.next() {
+    if c == '\\' {
+      match chars.next() {
+        Some(escaped @ ('\'' | '"' | '\\')) => out.push(escaped),
+        Some(other) => {
+          out.push('\\');
+          out.push(other);
+        },
+        None => out.push('\\'),
+      }
+    } else {
+      out.push(c);
+    }
+  }
+  out
+}
+
+/// The specifier of a `from '…'` clause, decoded, if any.
+fn clause_specifier(clause: Option<togi_syntax::TogiModuleSourceClause>) -> Option<String> {
+  let token = clause?.source().ok()?.value().ok()?;
+  Some(decode_specifier(token.text_trimmed()))
+}
+
+/// The trimmed text of a name node.
+fn cst_name(name: &togi_syntax::TogiName) -> String {
+  use togi_syntax::AstNode as _;
+  name.syntax().to_string().trim().to_owned()
+}
+
+/// The `.tg`/`.tgx` file a relative specifier written in `from_file`
+/// names, trying the exact path, then the togi extensions and index
+/// forms. `None` for bare specifiers and misses alike.
+fn resolve_relative_source(from_file: &Path, specifier: &str) -> Option<PathBuf> {
+  if !specifier.starts_with("./") && !specifier.starts_with("../") {
+    return None;
+  }
+  let dir = from_file.parent()?;
+  let base = dir.join(specifier);
+  let mut candidates = vec![base.clone()];
+  for ext in ["tg", "tgx"] {
+    candidates.push(dir.join(format!("{specifier}.{ext}")));
+  }
+  candidates.push(base.join("index.tg"));
+  candidates.push(base.join("index.tgx"));
+  candidates.into_iter().find(|candidate| {
+    candidate.is_file()
+      && candidate
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext, "tg" | "tgx"))
+  })
+}
+
+/// The expanded exports of the togi source file at `path` (ADR-0018):
+/// its own exported declarations and `export { … }` names, plus the
+/// names plain `export * from '…'` re-exports bring in (transitively,
+/// `default` excluded from stars, as in `togi_hir`). `visited`
+/// bounds re-export cycles; `depth` bounds the recursion.
+#[allow(clippy::too_many_lines, reason = "one branch per declaration kind")]
+fn source_file_exports(
+  path: &Path,
+  visited: &mut BTreeSet<PathBuf>,
+  depth: usize,
+) -> BTreeSet<String> {
+  use togi_syntax::{
+    AstNode as _,
+    TogiEffectAliasDeclaration,
+    TogiEffectDeclaration,
+    TogiEnumDeclaration,
+    TogiExportAllDeclaration,
+    TogiExportDefaultDeclaration,
+    TogiExportNamedDeclaration,
+    TogiFnDeclaration,
+    TogiStructDeclaration,
+    TogiSyntaxKind,
+    TogiTypeAliasDeclaration,
+  };
+  let mut out = BTreeSet::new();
+  if depth > 32 {
+    return out;
+  }
+  let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+  if !visited.insert(key) {
+    return out;
+  }
+  let Some(kind) = path
+    .extension()
+    .and_then(|ext| ext.to_str())
+    .and_then(togi_syntax::FileKind::from_extension)
+  else {
+    return out;
+  };
+  let Ok(text) = std::fs::read_to_string(path) else {
+    return out;
+  };
+  let root = togi_syntax::parse(&text, kind).syntax();
+  for node in root.descendants() {
+    match node.kind() {
+      TogiSyntaxKind::TOGI_FN_DECLARATION => {
+        if let Some(decl) = TogiFnDeclaration::cast(node)
+          && decl.export_token().is_some()
+          && decl.receiver().is_none()
+          && let Ok(name) = decl.name()
+        {
+          out.insert(cst_name(&name));
+        }
+      },
+      TogiSyntaxKind::TOGI_STRUCT_DECLARATION => {
+        if let Some(decl) = TogiStructDeclaration::cast(node)
+          && decl.export_token().is_some()
+          && let Ok(name) = decl.name()
+        {
+          out.insert(cst_name(&name));
+        }
+      },
+      TogiSyntaxKind::TOGI_ENUM_DECLARATION => {
+        if let Some(decl) = TogiEnumDeclaration::cast(node)
+          && decl.export_token().is_some()
+          && let Ok(name) = decl.name()
+        {
+          out.insert(cst_name(&name));
+        }
+      },
+      TogiSyntaxKind::TOGI_TYPE_ALIAS_DECLARATION => {
+        if let Some(decl) = TogiTypeAliasDeclaration::cast(node)
+          && decl.export_token().is_some()
+          && let Ok(name) = decl.name()
+        {
+          out.insert(cst_name(&name));
+        }
+      },
+      TogiSyntaxKind::TOGI_EFFECT_DECLARATION => {
+        if let Some(decl) = TogiEffectDeclaration::cast(node)
+          && decl.export_token().is_some()
+          && let Ok(name) = decl.name()
+        {
+          out.insert(cst_name(&name));
+          for operation in decl.operations() {
+            let op_name = match operation {
+              togi_syntax::AnyTogiEffectOperation::TogiEffectCtlOperation(operation) =>
+                operation.name().ok(),
+              togi_syntax::AnyTogiEffectOperation::TogiEffectFnOperation(operation) =>
+                operation.name().ok(),
+            };
+            if let Some(op_name) = op_name {
+              out.insert(cst_name(&op_name));
+            }
+          }
+        }
+      },
+      TogiSyntaxKind::TOGI_EFFECT_ALIAS_DECLARATION => {
+        if let Some(decl) = TogiEffectAliasDeclaration::cast(node)
+          && decl.export_token().is_some()
+          && let Ok(name) = decl.name()
+        {
+          out.insert(cst_name(&name));
+        }
+      },
+      TogiSyntaxKind::TOGI_EXPORT_NAMED_DECLARATION => {
+        if let Some(decl) = TogiExportNamedDeclaration::cast(node) {
+          for specifier in &decl.specifiers() {
+            let Ok(specifier) = specifier else { continue };
+            let exported = specifier.alias().map_or_else(
+              || specifier.name().ok().map(|name| cst_name(&name)),
+              |alias| Some(cst_name(&alias)),
+            );
+            if let Some(exported) = exported {
+              out.insert(exported);
+            }
+          }
+        }
+      },
+      TogiSyntaxKind::TOGI_EXPORT_ALL_DECLARATION => {
+        if let Some(decl) = TogiExportAllDeclaration::cast(node) {
+          if let Some(name) = decl.name() {
+            out.insert(cst_name(&name));
+          } else if let Some(specifier) = clause_specifier(decl.source_clause())
+            && let Some(target) = resolve_relative_source(path, &specifier)
+          {
+            for name in source_file_exports(&target, visited, depth + 1) {
+              if name != "default" {
+                out.insert(name);
+              }
+            }
+          }
+        }
+      },
+      TogiSyntaxKind::TOGI_EXPORT_DEFAULT_DECLARATION => {
+        if TogiExportDefaultDeclaration::cast(node).is_some() {
+          out.insert("default".to_owned());
+        }
+      },
+      _ => {},
+    }
+  }
+  out
+}
+
+/// The exports of the entry module(s) a bare specifier resolves to,
+/// when the resolution lands on togi source (ADR-0031: "only the
+/// exports of the entry modules it names are public").
+///
+/// `Some` only when `specifier` names a package — installed under
+/// `node_modules` walking up from the importing package root, or
+/// the importing package itself by name (self-referencing) — whose
+/// `package.json` `exports` matches the subpath and resolves to an
+/// existing `.tg`/`.tgx` file; the set is that entry file's expanded
+/// exports (its own exports plus everything its re-exports bring
+/// in). Every other shape is `None` (lenient, as bare imports have
+/// always been): no such package, no `exports` field, an unmatched
+/// subpath (the `exports` boundary diagnostic in `togi_hir` already
+/// covers it), or a built `.js`/`.d.ts` entry (name checking there
+/// is the shadow type checker's job).
+///
+/// This is the checker-side entry computation, deliberately minimal
+/// next to `sumu_lint`'s dead-code roots (`exports`/`bin`/`main`
+/// plus conventional stand-ins for built output): `togi_types`
+/// cannot depend on `sumu_lint` or `togi_cli` without inverting the
+/// compiler/tooling layering, and the built-entry stand-ins are
+/// meaningless here because only source entries are read. The two
+/// computations agree on source-resolved `exports` entries; parity
+/// is pinned by the `cross_pkg` integration tests (bare source
+/// entry) beside `sumu_lint`'s workspace tests (dead-code roots).
+#[must_use]
+pub fn bare_source_entry_exports(
+  db: &dyn Db,
+  package: Package,
+  specifier: &str,
+) -> Option<BTreeSet<String>> {
+  let (pkg, sub) = split_bare(specifier)?;
+  let root = package.root(db);
+  let pkg_dir = self_pkg_dir(root, &pkg).or_else(|| find_pkg_dir(root, &pkg))?;
+  let pkg_json = fs_read_json(&pkg_dir.join("package.json"))?;
+  let targets = exports_source_targets(&pkg_dir, &pkg_json, &sub);
+  if targets.is_empty() {
+    return None;
+  }
+  let mut visited = BTreeSet::new();
+  let mut out = BTreeSet::new();
+  for target in &targets {
+    out.extend(source_file_exports(target, &mut visited, 0));
+  }
+  Some(out)
+}
+
 fn fs_read_json(path: &Path) -> Option<Json> {
   let text = std::fs::read_to_string(path).ok()?;
   parse_json(&text)
@@ -1990,5 +2378,67 @@ mod interface_tests {
       "/** @togi #[derive(Eq)] struct Point { x: Int } */\n\
        export interface Point { x: number }\n"
     ));
+  }
+}
+
+#[cfg(test)]
+mod entry_tests {
+  use std::collections::BTreeSet;
+
+  use super::{exports_source_targets, parse_json, source_file_exports};
+
+  fn write(dir: &std::path::Path, rel: &str, text: &str) -> std::path::PathBuf {
+    let path = dir.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    path
+  }
+
+  fn names(set: &BTreeSet<String>) -> Vec<&str> {
+    set.iter().map(String::as_str).collect()
+  }
+
+  #[test]
+  fn source_entry_exports_expand_reexports() {
+    let dir = std::env::temp_dir().join(format!("togi-types-entry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    write(
+      &dir,
+      "internal.tg",
+      "export fn secret() -> Int = 2\nexport default 3\n",
+    );
+    let entry = write(
+      &dir,
+      "index.tg",
+      "export fn pubFn() -> Int = 1\n\
+       export { secret as renamed } from './internal.tg'\n\
+       export struct Point { x: Int }\n",
+    );
+    let exports = source_file_exports(&entry, &mut BTreeSet::new(), 0);
+    // The entry's own exports plus its named re-export; the
+    // sibling's `default` does not leak through a named re-export.
+    assert_eq!(names(&exports), ["Point", "pubFn", "renamed"]);
+
+    let entry = write(
+      &dir,
+      "index.tg",
+      "export * from './internal.tg'\nexport default 4\n",
+    );
+    let exports = source_file_exports(&entry, &mut BTreeSet::new(), 0);
+    // Star brings `secret` but never `default`; the entry's own
+    // default export counts.
+    assert_eq!(names(&exports), ["default", "secret"]);
+
+    // `exports` resolution picks only existing togi sources.
+    write(&dir, "dist/index.js", "export const x = 1;\n");
+    let json =
+      parse_json("{\"exports\":{\".\":\"./index.tg\",\"./built\":\"./dist/index.js\"}}").unwrap();
+    let targets = exports_source_targets(&dir, &json, "");
+    assert_eq!(targets, [dir.join("index.tg")]);
+    assert_eq!(exports_source_targets(&dir, &json, "built"), []
+      as [std::path::PathBuf; 0]);
+    assert_eq!(exports_source_targets(&dir, &json, "missing"), []
+      as [std::path::PathBuf; 0]);
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

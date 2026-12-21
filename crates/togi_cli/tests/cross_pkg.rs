@@ -245,6 +245,133 @@ fn cross_pkg_conditional_root_exports() {
   cleanup(&dir);
 }
 
+/// ADR-0031 entry-module boundary at the name level: a bare import
+/// whose `exports` entry is a togi *source* module may take only
+/// that entry's expanded exports (its own plus its re-exports);
+/// a name defined in a non-entry sibling module without a
+/// re-export is `togi/missing-export`, whether the named package
+/// is installed or the importing package itself (self-referencing).
+#[test]
+fn cross_pkg_source_entry_exports_boundary() {
+  let dir = root("src-entry");
+  write(
+    &dir,
+    "node_modules/aa/package.json",
+    "{\n  \"name\": \"aa\",\n  \"type\": \"module\",\n  \"exports\": { \".\": \"./index.tg\", \"./*.tg\": \"./*.tg\" }\n}\n",
+  );
+  write(
+    &dir,
+    "node_modules/aa/index.tg",
+    "export fn pubFn() -> Int = 1\n",
+  );
+  write(
+    &dir,
+    "node_modules/aa/internal.tg",
+    "export fn secret() -> Int = 2\n",
+  );
+
+  // The entry's own export passes.
+  write(
+    &dir,
+    "main.tg",
+    "import { pubFn } from 'aa'\n\nexport fn go() -> Int with Js = pubFn()\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", "main.tg");
+  assert_eq!(status, 0, "entry export pubFn must pass: {stderr}");
+
+  // A non-re-exported name from a non-entry sibling is diagnosed.
+  write(
+    &dir,
+    "main.tg",
+    "import { secret } from 'aa'\n\nexport fn go() -> Int with Js = secret()\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", "main.tg");
+  assert_eq!(status, 1, "non-entry secret must be rejected: {stderr}");
+  assert!(
+    stderr.contains("togi/missing-export")
+      && stderr.contains("secret")
+      && stderr.contains("exports"),
+    "stderr must name the missing entry export: {stderr}"
+  );
+
+  // The same name through a pattern subpath whose entry *is* the
+  // sibling module passes (that subpath's entry exports it).
+  write(
+    &dir,
+    "main.tg",
+    "import { secret } from 'aa/internal.tg'\n\nexport fn go() -> Int with Js = secret()\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", "main.tg");
+  assert_eq!(status, 0, "pattern-entry export secret must pass: {stderr}");
+
+  // Re-exporting the name from the entry makes it public.
+  write(
+    &dir,
+    "node_modules/aa/index.tg",
+    "export fn pubFn() -> Int = 1\nexport { secret } from './internal.tg'\n",
+  );
+  write(
+    &dir,
+    "main.tg",
+    "import { secret } from 'aa'\n\nexport fn go() -> Int with Js = secret()\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", "main.tg");
+  assert_eq!(status, 0, "re-exported secret must pass: {stderr}");
+  cleanup(&dir);
+}
+
+/// The self-referencing twin: a package importing its own name is
+/// held to its own `exports` entry module exactly like an installed
+/// dependency, while a relative sibling import stays package-internal
+/// (ADR-0031: an exported item is visible to every module of the
+/// package).
+#[test]
+fn cross_pkg_source_entry_self_reference_boundary() {
+  let dir = root("src-entry-self");
+  write(
+    &dir,
+    "package.json",
+    "{\n  \"name\": \"aa\",\n  \"type\": \"module\",\n  \"exports\": { \".\": \"./src/index.tg\" }\n}\n",
+  );
+  write(&dir, "src/index.tg", "export fn pubFn() -> Int = 1\n");
+  write(&dir, "src/internal.tg", "export fn secret() -> Int = 2\n");
+
+  write(
+    &dir,
+    "src/main.tg",
+    "import { secret } from 'aa'\n\nexport fn go() -> Int with Js = secret()\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", ".");
+  assert_eq!(
+    status, 1,
+    "self-referenced non-entry secret must be rejected: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/missing-export"),
+    "stderr must name the missing entry export: {stderr}"
+  );
+
+  write(
+    &dir,
+    "src/main.tg",
+    "import { pubFn } from 'aa'\n\nexport fn go() -> Int with Js = pubFn()\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", ".");
+  assert_eq!(status, 0, "self entry export pubFn must pass: {stderr}");
+
+  write(
+    &dir,
+    "src/main.tg",
+    "import { secret } from './internal.tg'\n\nexport fn go() -> Int = secret()\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", ".");
+  assert_eq!(
+    status, 0,
+    "relative sibling import stays package-internal: {stderr}"
+  );
+  cleanup(&dir);
+}
+
 #[test]
 fn cross_pkg_generic_fn_instantiates() {
   let app = root("generic");

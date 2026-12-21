@@ -26,6 +26,7 @@ pub use pkg_interface::{
   SUPPORTED_INTERFACE_VERSION,
   bare_pkg_fn_is_pure,
   bare_pkg_fn_type,
+  bare_source_entry_exports,
   relative_fn_is_pure,
   split_bare,
 };
