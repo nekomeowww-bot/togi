@@ -158,21 +158,23 @@ fn render_runner(
   let fuzz_js = if options.fuzz { "true" } else { "false" };
   let snapshot_update_js = if options.update { "true" } else { "false" };
   let snapshot_expected_js = if options.update {
-    let mut by_test: std::collections::BTreeMap<String, Vec<String>> =
-      std::collections::BTreeMap::new();
-    for site in snapshot_sites {
+    // A flat watch list, not per-test: a `file:` site in a helper
+    // fails under the calling test's name, so keying by the owning
+    // function would miss it. Inline sites watch their literal
+    // expected; `file:` sites watch their per-site sentinel.
+    let mut values: Vec<String> = Vec::new();
+    for (index, site) in snapshot_sites.iter().enumerate() {
       let expected = match &site.kind {
         SnapshotKind::Inline { expected, .. } => expected.clone(),
-        SnapshotKind::File { .. } => SNAPSHOT_UPDATE_SENTINEL.to_owned(),
+        SnapshotKind::File { .. } => snapshot_sentinel(index),
       };
-      let values = by_test.entry(site.test_name.clone()).or_default();
       if !values.contains(&expected) {
         values.push(expected);
       }
     }
-    serde_json::to_string(&by_test).unwrap_or_else(|_| "{}".to_owned())
+    serde_json::to_string(&values).unwrap_or_else(|_| "[]".to_owned())
   } else {
-    "{}".to_owned()
+    "[]".to_owned()
   };
   let runner = format!(
     "{prop_js}{contract_js}const filter = {filter_js};\n\
@@ -181,8 +183,7 @@ fn render_runner(
      const snapshotExpected = {snapshot_expected_js};\n\
      function emitSnapshotActual(name, message) {{\n\
        if (!snapshotUpdate || typeof message !== 'string') {{ return; }}\n\
-       const expecteds = snapshotExpected[name];\n\
-       if (!expecteds) {{ return; }}\n\
+       const expecteds = snapshotExpected;\n\
        let best = null;\n\
        for (const expected of expecteds) {{\n\
          const prefix = 'inspect failed: expected ' + expected + ', got ';\n\
@@ -291,6 +292,24 @@ fn render_runner(
 /// `inspect` failure surfaces instead of passing.
 const SNAPSHOT_UPDATE_SENTINEL: &str = "__sumu_snapshot_update__";
 
+/// The per-site update sentinel substituted for a `file:` site's
+/// expected while updating: encoding the site index lets the host
+/// attribute a failure to that exact site (never to a same-named
+/// site in another test or helper), unlike a shared sentinel.
+fn snapshot_sentinel(index: usize) -> String {
+  format!("__sumu_snapshot_{index}__")
+}
+
+/// The site index encoded by a per-site sentinel, if `expected` is
+/// one (the shared sentinel and ordinary literals return `None`).
+fn sentinel_site_index(expected: &str) -> Option<usize> {
+  expected
+    .strip_prefix("__sumu_snapshot_")?
+    .strip_suffix("__")?
+    .parse()
+    .ok()
+}
+
 /// Line prefix of the runner's update-mode side channel: each
 /// failing `inspect` whose expected value is a recorded snapshot
 /// site also logs this prefix plus a JSON object
@@ -371,9 +390,16 @@ fn named_file_arg_range(source: &str, value_range: (usize, usize)) -> Option<(us
 }
 
 /// Every `inspect` snapshot assertion in every (filter-matching)
-/// test function, located through the HIR source map: the callee
-/// must resolve to the `inspect` built-in, and the expected/file
-/// argument must be a string literal whose CST range is recorded.
+/// test function, plus every `file:` assertion in any other
+/// function (helpers included: the compiler emits nothing for the
+/// `file:` form, so without collecting those sites a helper's
+/// golden would never be compared), located through the HIR source
+/// map: the callee must resolve to the `inspect` built-in, and the
+/// expected/file argument must be a string literal whose CST range
+/// is recorded. Inline sites stay test-body-scoped (their update
+/// rewriting has no caller context to attribute a helper failure
+/// to); `file:` sites are collected from all functions and
+/// transformed the same way wherever they appear.
 #[allow(
   clippy::too_many_lines,
   reason = "one scan over every test body: resolution, classification and range recording belong together"
@@ -395,10 +421,12 @@ fn collect_snapshot_sites(
       let togi_hir::Item::Function(item) = item else {
         continue;
       };
-      if !item.is_test {
-        continue;
-      }
-      if filter.is_some_and(|pattern| !item.name.contains(pattern)) {
+      // A matching test contributes both kinds; any other function
+      // (helpers included) contributes only `file:` sites. A
+      // non-matching test body itself is skipped.
+      let is_matching_test =
+        item.is_test && filter.is_none_or(|pattern| item.name.contains(pattern));
+      if item.is_test && !is_matching_test {
         continue;
       }
       let with_map = togi_hir::function_body_with_source_map(db, *file_id, item.id);
@@ -439,7 +467,8 @@ fn collect_snapshot_sites(
           }
           continue;
         }
-        if positional.len() >= 2
+        if is_matching_test
+          && positional.len() >= 2
           && let togi_hir::Expr::StringLiteral(expected) = with_map.body.expr(positional[1])
         {
           let range = byte_range(with_map.source_map.expr_range(positional[1]));
@@ -484,17 +513,14 @@ fn snapshot_path(origin_dir: &Path, files: &[DiskFile], site: &SnapshotSite) -> 
   Some(source_path.parent()?.join(name_path))
 }
 
-/// A snapshot file's expected text: the file contents with one
-/// trailing newline (the terminator `--update` writes) removed.
+/// A snapshot file's expected text: the file contents with exactly
+/// one trailing `\n` removed (the terminator `--update` writes).
+/// Only `\n` is stripped: a `\r` before it belongs to the value
+/// (a value ending in `\r` is written as `…\r\n` and must read
+/// back with its `\r` intact).
 fn read_snapshot(path: &Path) -> Option<String> {
   let text = fs::read_to_string(path).ok()?;
-  Some(
-    text
-      .strip_suffix("\r\n")
-      .or_else(|| text.strip_suffix('\n'))
-      .unwrap_or(&text)
-      .to_owned(),
-  )
+  Some(text.strip_suffix('\n').unwrap_or(&text).to_owned())
 }
 
 /// Quotes a rendered value as a togi single-quoted string literal
@@ -512,6 +538,11 @@ fn quote_togi_string(value: &str) -> Option<String> {
       '\r' => out.push_str("\\r"),
       '\t' => out.push_str("\\t"),
       '\0' => out.push_str("\\0"),
+      // The lexer treats these as line breaks, so a raw one inside
+      // the literal would leave the rewritten source unparseable;
+      // the `\u{…}` escape spells the same character.
+      '\u{2028}' => out.push_str("\\u{2028}"),
+      '\u{2029}' => out.push_str("\\u{2029}"),
       c if c.is_control() => return None,
       c => out.push(c),
     }
@@ -527,6 +558,11 @@ fn quote_togi_string(value: &str) -> Option<String> {
 /// nothing today, so this in-memory rewrite is what makes a plain
 /// run compare against the golden and an `--update` run surface
 /// the actual value in the failure message.
+///
+/// `probe` names one inline site whose expected is rewritten to
+/// the given value instead (see `run_snapshot_probe`); while
+/// probing, `file:` sites keep their snapshot contents so sites
+/// before the probed one pass or fail exactly as in a plain run.
 struct TransformedPackage {
   db: togi_db::Database,
   files: Vec<DiskFile>,
@@ -538,31 +574,53 @@ fn build_transformed_package(
   sites: &[SnapshotSite],
   origin_dir: &Path,
   update: bool,
+  probe: Option<(usize, &str)>,
 ) -> Option<TransformedPackage> {
-  if !sites
-    .iter()
-    .any(|site| matches!(site.kind, SnapshotKind::File { .. }))
+  if probe.is_none()
+    && !sites
+      .iter()
+      .any(|site| matches!(site.kind, SnapshotKind::File { .. }))
+  {
+    return None;
+  }
+  if let Some((_, probe_expected)) = &probe
+    && quote_togi_string(probe_expected).is_none()
   {
     return None;
   }
   let mut texts: Vec<String> = files.iter().map(|file| file.text.clone()).collect();
   for (file_index, text) in texts.iter_mut().enumerate() {
     let mut edits: Vec<((usize, usize), String)> = Vec::new();
-    for site in sites.iter().filter(|site| site.file_index == file_index) {
-      let SnapshotKind::File { arg_range, .. } = &site.kind else {
-        continue;
-      };
-      let expected = if update {
-        SNAPSHOT_UPDATE_SENTINEL.to_owned()
-      } else {
-        snapshot_path(origin_dir, files, site)
-          .and_then(|path| read_snapshot(&path))
-          .unwrap_or_else(|| SNAPSHOT_UPDATE_SENTINEL.to_owned())
+    for (site_index, site) in sites
+      .iter()
+      .enumerate()
+      .filter(|(_, site)| site.file_index == file_index)
+    {
+      let (range, expected) = match &site.kind {
+        SnapshotKind::File { arg_range, .. } => {
+          let expected = if update && probe.is_none() {
+            snapshot_sentinel(site_index)
+          } else {
+            snapshot_path(origin_dir, files, site)
+              .and_then(|path| read_snapshot(&path))
+              .unwrap_or_else(|| SNAPSHOT_UPDATE_SENTINEL.to_owned())
+          };
+          (*arg_range, expected)
+        },
+        SnapshotKind::Inline { range, .. } => {
+          let Some((probe_index, probe_expected)) = probe else {
+            continue;
+          };
+          if probe_index != site_index {
+            continue;
+          }
+          (*range, probe_expected.to_owned())
+        },
       };
       let replacement = quote_togi_string(&expected)
         .unwrap_or_else(|| quote_togi_string(SNAPSHOT_UPDATE_SENTINEL).expect("sentinel quotes"));
-      if text.get(arg_range.0 .. arg_range.1).is_some() {
-        edits.push((*arg_range, replacement));
+      if text.get(range.0 .. range.1).is_some() {
+        edits.push((range, replacement));
       }
     }
     edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.0));
@@ -691,6 +749,176 @@ fn write_inline_edits(
   (updated_lines, write_failed)
 }
 
+/// A disambiguation probe: re-run with one site's expected
+/// rewritten to a probe value (site index, test name, probe value)
+/// and report the outcome. See `run_snapshot_probe`.
+type SnapshotProbe<'a> = &'a dyn Fn(usize, &str, &str) -> ProbeResult;
+
+/// The outcome of one disambiguation probe run (see
+/// `run_snapshot_probe`): whether the probed site failed against
+/// the probe value, the test passed, something else failed, or no
+/// verdict could be reached.
+enum ProbeResult {
+  /// The test passed with the probed site expecting the probe
+  /// value: the probed site is the one that produced the original
+  /// failure's actual.
+  Passed,
+  /// The probed site failed expecting the probe value: it was
+  /// executed and its actual differs from the probe value, so it
+  /// is not the site that produced the original failure.
+  FailedAtProbe,
+  /// The test failed at some other site (or with a non-`inspect`
+  /// error) after the probed site passed the probe.
+  OtherFailure,
+  /// The probe could not run or could not be classified; no site
+  /// may be rewritten on its basis.
+  Inconclusive,
+}
+
+/// Parses a captured runner output's side-channel payloads: (line
+/// index, decoded payload) per `inspect` failure.
+fn parse_snapshot_payloads(stdout: &str) -> Vec<(usize, SnapshotActualPayload)> {
+  let mut payloads = Vec::new();
+  for (line_index, line) in stdout.lines().enumerate() {
+    if let Some(json) = line.strip_prefix(SNAPSHOT_ACTUAL_PREFIX)
+      && let Ok(payload) = serde_json::from_str::<SnapshotActualPayload>(json)
+    {
+      payloads.push((line_index, payload));
+    }
+  }
+  payloads
+}
+
+/// Whether `line` is the `ok`/`FAIL` outcome line for `test_name`
+/// (plain tests print `ok <name>`; property and contract tests add
+/// a parenthesised suffix).
+fn is_outcome_line(line: &str, word: &str, test_name: &str) -> bool {
+  let Some(rest) = line
+    .strip_prefix(word)
+    .and_then(|rest| rest.strip_prefix(' '))
+  else {
+    return false;
+  };
+  rest == test_name
+    || rest
+      .strip_prefix(test_name)
+      .is_some_and(|tail| tail.starts_with(" (") || tail.starts_with(':'))
+}
+
+/// Re-runs the suite with one inline site's expected rewritten to
+/// `probe_expected`, to tell a passing site from the failing one
+/// when several sites in a test share the expected string a
+/// failure reported. Sites before the probed one keep their plain
+/// expectations (and `file:` sites their contents), so in
+/// straight-line test bodies the outcome is exact: a failure
+/// expecting the probe value proves the site passed originally; a
+/// pass (or a later failure) proves the probe made the failing
+/// site pass.
+#[allow(
+  clippy::too_many_arguments,
+  reason = "a probe run needs the same inputs as a normal run plus the probed site"
+)]
+fn run_snapshot_probe(
+  files: &[DiskFile],
+  sites: &[SnapshotSite],
+  origin_dir: &Path,
+  filter: Option<&str>,
+  options: TestOptions,
+  site_index: usize,
+  test_name: &str,
+  probe_expected: &str,
+) -> ProbeResult {
+  if quote_togi_string(probe_expected).is_none() {
+    return ProbeResult::Inconclusive;
+  }
+  let Some(transformed) = build_transformed_package(
+    files,
+    sites,
+    origin_dir,
+    false,
+    Some((site_index, probe_expected)),
+  ) else {
+    return ProbeResult::Inconclusive;
+  };
+  // The runner watches the probed site's probe value (plus every
+  // other site's expected) so its outcome arrives on the
+  // side channel rather than only in the human FAIL lines.
+  let mut probe_sites: Vec<SnapshotSite> = sites.to_vec();
+  if let Some(site) = probe_sites.get_mut(site_index)
+    && let SnapshotKind::Inline { expected, .. } = &mut site.kind
+  {
+    probe_expected.clone_into(expected);
+  }
+  let package = togi_db::Package::new(
+    &transformed.db,
+    origin_dir.to_string_lossy().into_owned(),
+    transformed.file_ids.clone(),
+  );
+  let Ok(temp) = prepare_temp(origin_dir) else {
+    return ProbeResult::Inconclusive;
+  };
+  let entry_rel = transformed
+    .files
+    .first()
+    .map_or("main.tg", |file| file.rel.as_str());
+  if emit_package_and_link(EmitRequest {
+    db: &transformed.db,
+    package,
+    files: &transformed.files,
+    file_ids: &transformed.file_ids,
+    entry_rel,
+    temp: temp.path(),
+    test_mode: true,
+    base_dir: origin_dir,
+  })
+  .is_err()
+  {
+    return ProbeResult::Inconclusive;
+  }
+  let probe_options = TestOptions {
+    update: true,
+    fuzz: options.fuzz,
+  };
+  let runner = render_runner(
+    &transformed.db,
+    package,
+    &transformed.files,
+    &transformed.file_ids,
+    filter,
+    probe_options,
+    &probe_sites,
+  );
+  let runner_path = temp.path().join("run-tests.mjs");
+  if write_output(&runner_path, &runner).is_err() {
+    return ProbeResult::Inconclusive;
+  }
+  let (_, stdout, _) = run_node_captured(&runner_path);
+  if let Some((_, payload)) = parse_snapshot_payloads(&stdout)
+    .iter()
+    .find(|(_, payload)| payload.name == test_name)
+  {
+    return if payload.expected == probe_expected {
+      ProbeResult::FailedAtProbe
+    } else {
+      ProbeResult::OtherFailure
+    };
+  }
+  let mut saw_fail = false;
+  for line in stdout.lines() {
+    if is_outcome_line(line, "ok", test_name) {
+      return ProbeResult::Passed;
+    }
+    if is_outcome_line(line, "FAIL", test_name) {
+      saw_fail = true;
+    }
+  }
+  if saw_fail {
+    ProbeResult::OtherFailure
+  } else {
+    ProbeResult::Inconclusive
+  }
+}
+
 /// Applies `--update` to a captured runner output: each failing
 /// `inspect` with a recorded snapshot site rewrites its inline
 /// literal (verified against the recorded CST range and literal
@@ -711,35 +939,66 @@ fn apply_snapshot_updates(
   sites: &[SnapshotSite],
   files: &[DiskFile],
   origin_dir: &Path,
+  probe: Option<SnapshotProbe<'_>>,
 ) -> (String, usize, bool) {
   let lines: Vec<String> = stdout.lines().map(ToOwned::to_owned).collect();
   let trailing_newline = stdout.ends_with('\n') || stdout.is_empty();
-  // (line index, decoded side-channel payload) per `inspect` failure.
-  let mut payloads: Vec<(usize, SnapshotActualPayload)> = Vec::new();
-  for (line_index, line) in lines.iter().enumerate() {
-    if let Some(json) = line.strip_prefix(SNAPSHOT_ACTUAL_PREFIX)
-      && let Ok(payload) = serde_json::from_str::<SnapshotActualPayload>(json)
-    {
-      payloads.push((line_index, payload));
-    }
-  }
+  let payloads = parse_snapshot_payloads(stdout);
   let mut used: Vec<usize> = Vec::new();
   // (payload index, site index)
   let mut matched: Vec<(usize, usize)> = Vec::new();
   for (payload_index, (_, payload)) in payloads.iter().enumerate() {
-    for (site_index, site) in sites.iter().enumerate() {
-      if used.contains(&site_index) || site.test_name != payload.name {
-        continue;
-      }
-      let expected = match &site.kind {
-        SnapshotKind::Inline { expected, .. } => expected.as_str(),
-        SnapshotKind::File { .. } => SNAPSHOT_UPDATE_SENTINEL,
-      };
-      if expected == payload.expected {
+    // A `file:` failure reports its per-site sentinel, which names
+    // the exact site whatever test or helper called it.
+    if let Some(site_index) = sentinel_site_index(&payload.expected) {
+      if !used.contains(&site_index)
+        && sites
+          .get(site_index)
+          .is_some_and(|site| matches!(site.kind, SnapshotKind::File { .. }))
+      {
         used.push(site_index);
         matched.push((payload_index, site_index));
-        break;
       }
+      continue;
+    }
+    // An inline failure reports its expected string. Sites sharing
+    // that expected within the test are candidates in source order;
+    // a single candidate is unambiguous, several are probed in
+    // order (a passing candidate fails its probe, the failing one
+    // passes it) so a passing `inspect` is never rewritten.
+    let candidates: Vec<usize> = sites
+      .iter()
+      .enumerate()
+      .filter(|(site_index, site)| {
+        !used.contains(site_index)
+          && site.test_name == payload.name
+          && matches!(&site.kind, SnapshotKind::Inline { expected, .. } if expected == &payload.expected)
+      })
+      .map(|(site_index, _)| site_index)
+      .collect();
+    let site_index = match candidates.as_slice() {
+      [only] => Some(*only),
+      [] => None,
+      _ => {
+        let mut found = None;
+        for candidate in &candidates {
+          match probe.map_or(ProbeResult::Inconclusive, |probe| {
+            probe(*candidate, &payload.name, &payload.actual)
+          }) {
+            ProbeResult::FailedAtProbe => {},
+            ProbeResult::Passed | ProbeResult::OtherFailure => {
+              found = Some(*candidate);
+              break;
+            },
+            ProbeResult::Inconclusive => break,
+          }
+        }
+        found
+      },
+    };
+    if let Some(site_index) = site_index {
+      used.push(site_index);
+      matched.push((payload_index, site_index));
     }
   }
   let mut write_failed = false;
@@ -858,7 +1117,7 @@ fn run_tests(
     file_ids.to_vec(),
   );
   let sites = collect_snapshot_sites(db, original_package, files, file_ids, filter);
-  let transformed = build_transformed_package(files, &sites, origin_dir, options.update);
+  let transformed = build_transformed_package(files, &sites, origin_dir, options.update, None);
   let (eff_db, eff_files, eff_ids): (&togi_db::Database, &[DiskFile], &[togi_db::SourceFile]) =
     transformed
       .as_ref()
@@ -906,7 +1165,20 @@ fn run_tests(
     if !stderr.is_empty() {
       let _ = std::io::stderr().lock().write_all(stderr.as_bytes());
     }
-    let (out, updated, write_failed) = apply_snapshot_updates(&stdout, &sites, files, origin_dir);
+    let probe = |site_index: usize, test_name: &str, probe_expected: &str| {
+      run_snapshot_probe(
+        files,
+        &sites,
+        origin_dir,
+        filter,
+        options,
+        site_index,
+        test_name,
+        probe_expected,
+      )
+    };
+    let (out, updated, write_failed) =
+      apply_snapshot_updates(&stdout, &sites, files, origin_dir, Some(&probe));
     let _ = std::io::stdout().lock().write_all(out.as_bytes());
     if write_failed {
       return ExitCode::from(2);

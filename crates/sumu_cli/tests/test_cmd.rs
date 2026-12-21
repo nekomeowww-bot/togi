@@ -682,6 +682,172 @@ fn test_snapshot_update_actual_ending_in_seed_suffix_round_trips() {
 }
 
 #[test]
+fn test_snapshot_update_rewrites_only_failing_duplicate_expected() {
+  if !has_node() {
+    eprintln!("skipping duplicate-expected snapshot test: no node on PATH");
+    return;
+  }
+  // The first `inspect` passes, the second fails; both expect
+  // 'same'. --update must rewrite the second literal only.
+  let dir = root("snap-dup-second-fails");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() {\n  inspect('same', 'same')\n  inspect('other', 'same')\n}\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 0,
+    "--update must exit 0 after rewriting the failing literal, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok t (snapshot updated)"), "{stdout}");
+  let rewritten = fs::read_to_string(&src).unwrap();
+  assert!(
+    rewritten.contains("inspect('same', 'same')")
+      && rewritten.contains("inspect('other', 'other')"),
+    "only the failing literal must be rewritten:\n{rewritten}"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(status, 0, "rerun must pass, got:\n{stdout}\n{stderr}");
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_snapshot_update_rewrites_first_duplicate_when_it_fails() {
+  if !has_node() {
+    eprintln!("skipping duplicate-expected snapshot test: no node on PATH");
+    return;
+  }
+  // Mirror image: the first `inspect` fails (the second never
+  // runs). --update must rewrite the first literal only.
+  let dir = root("snap-dup-first-fails");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() {\n  inspect('other', 'same')\n  inspect('same', 'same')\n}\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(status, 0, "--update must exit 0, got:\n{stdout}\n{stderr}");
+  let rewritten = fs::read_to_string(&src).unwrap();
+  assert!(
+    rewritten.contains("inspect('other', 'other')")
+      && rewritten.contains("inspect('same', 'same')"),
+    "only the failing literal must be rewritten:\n{rewritten}"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(status, 0, "rerun must pass, got:\n{stdout}\n{stderr}");
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_snapshot_file_in_helper_is_compared_and_updated() {
+  if !has_node() {
+    eprintln!("skipping helper file snapshot test: no node on PATH");
+    return;
+  }
+  let dir = root("snap-helper-file");
+  let src = dir.join("m.tg");
+  let snap = dir.join("x.snap");
+  write(
+    &dir,
+    "m.tg",
+    "fn check(x: Int) { inspect(x, file: 'x.snap') }\n\n\
+     #[test]\nfn t() { check(2) }\n",
+  );
+  write(&dir, "x.snap", "1\n");
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 1,
+    "a helper file snapshot with wrong contents must fail, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("FAIL t:"), "{stdout}");
+
+  write(&dir, "x.snap", "2\n");
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 0,
+    "a helper file snapshot with right contents must pass, got:\n{stdout}\n{stderr}"
+  );
+
+  write(
+    &dir,
+    "m.tg",
+    "fn check(x: Int) { inspect(x, file: 'x.snap') }\n\n\
+     #[test]\nfn t() { check(3) }\n",
+  );
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(status, 0, "--update must exit 0, got:\n{stdout}\n{stderr}");
+  assert_eq!(
+    fs::read_to_string(&snap).unwrap(),
+    "3\n",
+    "the helper's snapshot file must be updated"
+  );
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(status, 0, "rerun must pass, got:\n{stdout}\n{stderr}");
+}
+
+#[test]
+fn test_snapshot_file_trailing_cr_is_part_of_the_value() {
+  if !has_node() {
+    eprintln!("skipping trailing-CR snapshot test: no node on PATH");
+    return;
+  }
+  let dir = root("snap-trailing-cr");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() { inspect('a\\r', file: 'x.snap') }\n",
+  );
+  // Actual value is "a\r"; the file holds it plus the one `\n`
+  // terminator --update writes. Only that `\n` may be stripped.
+  write(&dir, "x.snap", "a\r\n");
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 0,
+    "the trailing CR belongs to the value and must be compared, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_snapshot_update_line_separator_round_trips() {
+  if !has_node() {
+    eprintln!("skipping line-separator snapshot test: no node on PATH");
+    return;
+  }
+  let dir = root("snap-line-separator");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() { inspect('\\u{2028}', 'old') }\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(status, 0, "--update must exit 0, got:\n{stdout}\n{stderr}");
+  let rewritten = fs::read_to_string(&src).unwrap();
+  assert!(
+    rewritten.contains("\\u{2028}") && !rewritten.contains('\u{2028}'),
+    "the rewritten literal must escape U+2028 (raw, it reads as a line break):\n{rewritten:?}"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 0,
+    "rerun against the rewritten literal must pass, got:\n{stdout}\n{stderr}"
+  );
+}
+
+#[test]
 fn test_fuzz_flag_reports_more_cases_and_seed_on_failure() {
   if !has_node() {
     eprintln!("skipping --fuzz test: no node on PATH");
