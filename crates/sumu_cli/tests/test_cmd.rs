@@ -1146,7 +1146,7 @@ fn test_seed_flag_replays_printed_seed_and_changes_cases() {
 }
 
 #[test]
-fn test_seed_above_safe_integer_is_rejected() {
+fn test_seed_above_safe_integer_round_trips_exactly() {
   if !has_node() {
     eprintln!("skipping --seed range test: no node on PATH");
     return;
@@ -1159,19 +1159,28 @@ fn test_seed_above_safe_integer_is_rejected() {
     "#[test]\nfn alwaysGreater(a: Int, b: Int) -> Bool = a > b\n",
   );
 
-  // Seeds round-trip through JavaScript `f64` rendering, so a seed
-  // above 2^53 - 1 would replay different cases than it printed.
-  let (status, stdout, stderr) = run_sumu(&dir, &[
+  // Seeds render as exact decimal strings (never through JS
+  // `f64`), so even `u64::MAX` is accepted, printed verbatim, and
+  // reruns identically.
+  let (status, stdout, _) = run_sumu(&dir, &[
     "test",
     src.to_str().unwrap(),
     "--seed",
     "18446744073709551615",
   ]);
-  assert_ne!(status, 0, "oversized --seed must be rejected:\n{stdout}");
+  assert_eq!(status, 1, "oversized --seed run must fail:\n{stdout}");
   assert!(
-    stderr.contains("9007199254740991"),
-    "rejection must name the limit:\n{stderr}"
+    stdout.contains("seed: 18446744073709551615"),
+    "oversized seed must print verbatim:\n{stdout}"
   );
+  let (status2, stdout2, _) = run_sumu(&dir, &[
+    "test",
+    src.to_str().unwrap(),
+    "--seed",
+    "18446744073709551615",
+  ]);
+  assert_eq!(status2, 1, "oversized --seed rerun must fail:\n{stdout2}");
+  assert_eq!(stdout, stdout2, "oversized --seed rerun must be identical");
 
   // The boundary itself is accepted and reruns identically.
   let (status1, stdout1, _) = run_sumu(&dir, &[
@@ -1192,7 +1201,7 @@ fn test_seed_above_safe_integer_is_rejected() {
 }
 
 #[test]
-fn test_seed_matching_only_another_tests_default_is_rejected() {
+fn test_seed_oversized_replays_exactly() {
   if !has_node() {
     eprintln!("skipping --seed repro test: no node on PATH");
     return;
@@ -1206,33 +1215,31 @@ fn test_seed_matching_only_another_tests_default_is_rejected() {
      #[ensures(result >= 0)]\nexport fn bad(n: Int) -> Int = n - 1\n",
   );
 
-  // Regression: this seed `f64`-matches `contract_bad` case 0's
-  // default seed, so it used to be accepted, but `alwaysGreater`
-  // seeds by mixing the exact `u64` while JavaScript prints the
-  // rounded `...1000` -- rerunning with the printed seed gave a
-  // different counterexample. It does not equal its rendering,
-  // so it is now rejected with the limit error.
-  let (status, stdout, stderr) = run_sumu(&dir, &[
-    "test",
-    src.to_str().unwrap(),
-    "--seed",
-    "11820275917836601001",
-  ]);
-  assert_ne!(
-    status, 0,
-    "non-round-tripping --seed must be rejected:\n{stdout}"
-  );
+  // Regression (PR #12 + FixG-B reconciliation): seeds render as
+  // exact decimal strings end to end, so this oversized seed is
+  // accepted, printed verbatim (never the f64-rounded `...1000`),
+  // and reruns byte-identically -- the printed seed always
+  // reproduces the run that printed it.
+  let run001 = |dir: &Path| {
+    run_sumu(dir, &[
+      "test",
+      src.to_str().unwrap(),
+      "--seed",
+      "11820275917836601001",
+    ])
+  };
+  let (status1, stdout1, _) = run001(&dir);
+  let (status2, stdout2, _) = run001(&dir);
+  assert_eq!(status1, 1, "oversized --seed run must fail:\n{stdout1}");
+  assert_eq!(status1, status2, "oversized --seed must rerun identically");
+  assert_eq!(stdout1, stdout2, "oversized --seed rerun must be identical");
   assert!(
-    stderr.contains("9007199254740991"),
-    "rejection must name the limit:\n{stderr}"
-  );
-  assert!(
-    !stdout.contains("seed: "),
-    "a rejected seed must run no cases:\n{stdout}"
+    stdout1.contains("seed: 11820275917836601001"),
+    "seed must print verbatim, never rounded:\n{stdout1}"
   );
 
-  // The rendering itself round-trips: accepted, printed verbatim,
-  // and byte-identical on rerun.
+  // The former f64 rendering also round-trips exactly as its own
+  // seed, with the same byte-identical rerun guarantee.
   let run = |dir: &Path| {
     run_sumu(dir, &[
       "test",

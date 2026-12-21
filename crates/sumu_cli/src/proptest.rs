@@ -4,66 +4,6 @@ use togi_cli::json::json_string;
 
 pub const PROPERTY_CASES: usize = 20;
 
-/// Largest `--seed` accepted unconditionally: `2^53 - 1`
-/// (`Number.MAX_SAFE_INTEGER`). Printed seeds reach the user
-/// through JavaScript `f64` rendering, so a larger seed is
-/// accepted only when that rendering reproduces the supplied
-/// seed exactly; otherwise the printed seed would be a different
-/// `u64` and (in `Mixed` mode) replay different cases than the
-/// ones that failed. Merely `f64`-matching *some* default seed is
-/// not enough: it may match one test (replaying there by
-/// `Rotate`) while another test falls through to `Mixed` with
-/// the exact `u64`, whose printed seed then does not reproduce.
-pub const MAX_SEED: u64 = 9_007_199_254_740_991;
-
-/// Whether an external `--seed` may be used for this run: any
-/// seed up to [`MAX_SEED`], and any larger seed whose JavaScript
-/// `f64` rendering equals its supplied decimal string (see
-/// [`seed_matches_js_rendering`]). Printed default seeds satisfy
-/// this by construction -- they already are that rendering -- so
-/// `Rotate` replay of a copied printed seed keeps working.
-pub fn seed_is_replayable(seed: Option<u64>) -> bool {
-  let Some(seed) = seed else {
-    return true;
-  };
-  seed <= MAX_SEED || seed_matches_js_rendering(seed)
-}
-
-/// Whether the JavaScript rendering of `seed` (as an `f64`) is
-/// exactly `seed`'s decimal string: the numeric value of the
-/// shortest decimal that parses to the same `f64` (ECMAScript
-/// `Number::toString`, ties to the even last digit) equals
-/// `seed`. Seeds are below `1e21`, so the rendering is a plain
-/// integer decimal, never exponential notation.
-#[allow(
-  clippy::float_cmp,
-  clippy::cast_precision_loss,
-  clippy::cast_possible_truncation,
-  clippy::cast_sign_loss,
-  reason = "the JS rendering of a seed is defined by this lossy conversion of a non-negative integer value"
-)]
-fn seed_matches_js_rendering(seed: u64) -> bool {
-  let value = seed as f64;
-  // The exact integer value of that `f64` (at most `2^64`).
-  let exact = value as u128;
-  let digits = exact.to_string().len();
-  for significant in 1 ..= digits {
-    let exponent = u32::try_from(digits - significant).unwrap_or(u32::MAX);
-    let divisor = 10u128.pow(exponent);
-    let mut quotient = exact / divisor;
-    let remainder = exact % divisor;
-    // Round to nearest, ties to even, as `Number::toString` does.
-    if remainder * 2 > divisor || (remainder * 2 == divisor && quotient % 2 == 1) {
-      quotient += 1;
-    }
-    let rendered = quotient * divisor;
-    if rendered as f64 == value {
-      return rendered == u128::from(seed);
-    }
-  }
-  false
-}
-
 /// Cases generated per property test under `--fuzz` (ADR-0032): five
 /// times the default count. The cases are the same deterministic
 /// candidate cycle, so a `--fuzz` run is reproducible, never
@@ -929,36 +869,4 @@ pub fn render_contract_tests(metas: &[ContractTestMeta]) -> String {
   }
   out.push_str("];\n");
   out
-}
-
-#[cfg(test)]
-mod tests {
-  use super::{MAX_SEED, seed_is_replayable};
-
-  #[test]
-  fn oversized_seed_must_equal_its_js_rendering() {
-    // The reported repro: this seed `f64`-matches a default seed
-    // (`contract_bad` case 0) but renders as `...1000`, so a
-    // `Mixed` test would print a seed that does not reproduce it.
-    assert!(!seed_is_replayable(Some(11_820_275_917_836_601_001)));
-    // Its rendering round-trips exactly and reruns identically.
-    assert!(seed_is_replayable(Some(11_820_275_917_836_601_000)));
-    assert!(!seed_is_replayable(Some(u64::MAX)));
-  }
-
-  #[test]
-  fn printed_default_seed_round_trips() {
-    // `prop_seed("alwaysGreater", 0)` is `487931369498605177`;
-    // JavaScript prints it as `487931369498605200`, which is not
-    // the exact `f64` integer (`...184`) but is its rendering.
-    assert!(!seed_is_replayable(Some(487_931_369_498_605_177)));
-    assert!(seed_is_replayable(Some(487_931_369_498_605_200)));
-  }
-
-  #[test]
-  fn small_seeds_are_always_replayable() {
-    assert!(seed_is_replayable(None));
-    assert!(seed_is_replayable(Some(42)));
-    assert!(seed_is_replayable(Some(MAX_SEED)));
-  }
 }

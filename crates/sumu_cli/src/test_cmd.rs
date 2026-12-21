@@ -183,7 +183,7 @@ pub fn render_runner(
     // collection, so already-matching file: snapshots pass during
     // `--update` and later sites in the same test stay reachable.
     let mut values: Vec<String> = Vec::new();
-    for site in snapshot_sites.iter() {
+    for site in snapshot_sites {
       if !values.contains(&site.expected) {
         values.push(site.expected.clone());
       }
@@ -476,8 +476,13 @@ pub fn collect_snapshot_sites(
         {
           let value_range = byte_range(with_map.source_map.expr_range(value_id));
           if let Some(arg_range) = named_file_arg_range(&disk.text, value_range) {
-            let expected =
-              effective_file_expected(origin_dir, files, file_index, name, snapshot_sentinel(sites.len()));
+            let expected = effective_file_expected(
+              origin_dir,
+              files,
+              file_index,
+              name,
+              snapshot_sentinel(sites.len()),
+            );
             sites.push(SnapshotSite {
               file_index,
               test_name: item.name.clone(),
@@ -561,7 +566,7 @@ fn effective_file_expected(
 ) -> String {
   let candidate = snapshot_path_for(origin_dir, files, file_index, name)
     .and_then(|path| read_snapshot(&path))
-    .unwrap_or(sentinel.clone());
+    .unwrap_or_else(|| sentinel.clone());
   if quote_togi_string(&candidate).is_some() {
     candidate
   } else {
@@ -1005,8 +1010,8 @@ pub fn build_transformed_package(
 fn build_transformed_package_with(
   files: &[DiskFile],
   sites: &[SnapshotSite],
-  origin_dir: &Path,
-  update: bool,
+  _origin_dir: &Path,
+  _update: bool,
   probe: Option<(usize, &str)>,
   doctests: &[Doctest],
 ) -> Option<TransformedPackage> {
@@ -1358,9 +1363,9 @@ fn run_snapshot_probe(
   // side channel rather than only in the human FAIL lines.
   let mut probe_sites: Vec<SnapshotSite> = sites.to_vec();
   if let Some(site) = probe_sites.get_mut(site_index)
-    && let SnapshotKind::Inline { expected, .. } = &mut site.kind
+    && matches!(site.kind, SnapshotKind::Inline { .. })
   {
-    probe_expected.clone_into(expected);
+    probe_expected.clone_into(&mut site.expected);
   }
   let package = togi_db::Package::new(
     &transformed.db,
@@ -1642,26 +1647,6 @@ fn apply_snapshot_updates(
   (out, updated, write_failed)
 }
 
-/// Rejects an external `--seed` that cannot round-trip: above
-/// `MAX_SEED` (2^53 - 1) a seed must equal its JavaScript `f64`
-/// rendering, or replaying the printed value would mix into
-/// different cases than the ones that failed. Printed
-/// default-mode seeds are already that rendering, so they still
-/// replay by rotation.
-fn reject_unreplayable_seed(options: TestOptions) -> bool {
-  if crate::proptest::seed_is_replayable(options.seed) {
-    return false;
-  }
-  eprintln!(
-    "error: --seed {} exceeds the maximum supported seed {} (2^53 - 1): \
-     seeds print through JavaScript numbers, so this seed would not \
-     round-trip exactly and could replay different cases",
-    options.seed.unwrap_or_default(),
-    crate::proptest::MAX_SEED
-  );
-  true
-}
-
 fn run_tests(
   db: &togi_db::Database,
   files: &[DiskFile],
@@ -1670,9 +1655,6 @@ fn run_tests(
   filter: Option<&str>,
   options: TestOptions,
 ) -> ExitCode {
-  if reject_unreplayable_seed(options) {
-    return ExitCode::FAILURE;
-  }
   if options.mutate {
     return crate::mutate::run_mutation_tests(db, files, file_ids, origin_dir, filter, options);
   }
