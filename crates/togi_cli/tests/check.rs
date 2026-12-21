@@ -601,3 +601,34 @@ fn check_json_diagnostic_with_related_carries_related_array() {
     "stdout must carry the related location with message and range: {stdout}"
   );
 }
+
+#[test]
+fn check_strict_contracts_package_fails_unproven() {
+  let dir = root("strictpkg");
+  write(
+    &dir,
+    "strictpkg/package.json",
+    "{\"name\":\"strictpkg\",\"togi\":{\"strictContracts\":true}}\n",
+  );
+  write(
+    &dir,
+    "strictpkg/src/m.tg",
+    "#[requires(n >= 0)]\n#[ensures(result >= 0)]\nexport fn f(n: Int) -> Int = n - 1\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["strictpkg"]);
+  assert_eq!(status, 1, "strictContracts must fail unproven: {stderr}");
+  assert!(
+    stderr.contains("togi/unproven-contract")
+      && stderr.contains("unproven")
+      && stderr.contains("strictContracts"),
+    "stderr must name the unproven obligation and strict mode: {stderr}"
+  );
+
+  // The same package without the flag checks cleanly.
+  write(&dir, "strictpkg/package.json", "{\"name\":\"strictpkg\"}\n");
+  let (status, _stdout, stderr) = run(&dir, &["strictpkg"]);
+  assert_eq!(
+    status, 0,
+    "without strictContracts the package passes: {stderr}"
+  );
+}

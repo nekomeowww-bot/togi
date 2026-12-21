@@ -461,3 +461,38 @@ fn grit_rules_load_from_package_json() {
   assert_eq!(rules[1].severity, Severity::Warning);
   let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn unproven_contract_warns_on_false_ensures() {
+  // `n - 1` violates `ensures(result >= 0)` at n = 0: proven-false
+  // with a solver, runtime-guarded without one — either way the
+  // receipt does not report the obligation proven.
+  let source = "#[requires(n >= 0)]\n\
+                #[ensures(result >= 0)]\n\
+                export fn f(n: Int) -> Int = n - 1\n";
+  let diags = lint(source, "m.tg");
+  let found: Vec<_> = diags
+    .iter()
+    .filter(|d| d.code == super::UNPROVEN_CONTRACT_CODE)
+    .collect();
+  assert!(!found.is_empty(), "{diags:?}");
+  assert!(
+    found.iter().all(|d| d.severity == Severity::Warning),
+    "{diags:?}"
+  );
+  assert!(
+    found.iter().any(|d| d.message.contains("ensures")),
+    "{diags:?}"
+  );
+}
+
+#[test]
+fn no_contract_clause_no_unproven_warning() {
+  let diags = lint("export fn f(n: Int) -> Int = n + 1\n", "m.tg");
+  assert!(
+    diags
+      .iter()
+      .all(|d| d.code != super::UNPROVEN_CONTRACT_CODE),
+    "{diags:?}"
+  );
+}

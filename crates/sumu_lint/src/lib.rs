@@ -30,6 +30,9 @@
 //!   `Some(...)` expression statement (not a block's tail expression).
 //! - `sumu/placeholder-reason`: an `#[allow(...)]` whose `reason:` is a
 //!   placeholder (`TODO`, `FIXME`, `...`, ...) instead of a concrete reason.
+//! - `sumu/unproven-contract`: a `#[requires]` / `#[ensures]` /
+//!   `#[invariant]` clause the verification receipt (ADR-0029) does
+//!   not report as proven; it stays runtime-guarded.
 //! - Project `GritQL` rules (ADR-0034): `.grit` files listed in
 //!   `togi.lint.rules` of the nearest `package.json`, whose
 //!   `register_diagnostic` clauses report under their configured code
@@ -41,8 +44,10 @@
 //!
 //! Analysis is syntax-based on the lossless CST from `togi_syntax` via
 //! the shared `togi_db` database; name uses are approximated by path and
-//! type-name references in the same file, which is enough for these rules
-//! and keeps the linter free of new dependencies.
+//! type-name references in the same file, which is enough for these rules.
+//! The one exception is `sumu/unproven-contract`, which reads the
+//! `togi_verify` receipt (run only for files carrying contract
+//! clauses) so its verdict is the solver's, not a syntax guess.
 
 use togi_syntax::{AstNode as _, TextRange};
 
@@ -75,6 +80,8 @@ pub const REDUNDANT_CLOSURE_CODE: &str = "sumu/redundant-closure";
 pub const UNUSED_MUST_USE_CODE: &str = "sumu/unused-must-use";
 /// The `sumu/placeholder-reason` rule code (ADR-0002 reason hygiene).
 pub const PLACEHOLDER_REASON_CODE: &str = "sumu/placeholder-reason";
+/// The `sumu/unproven-contract` rule code (ADR-0029 pedantic lint).
+pub const UNPROVEN_CONTRACT_CODE: &str = "sumu/unproven-contract";
 
 /// Returns the crate name.
 #[must_use]
@@ -304,6 +311,7 @@ pub fn lint_file(
   check_unused_bindings(&root, &mut state);
   check_unused_imports(&mut state);
   check_architecture(&root, &file_path, &rules, &mut state);
+  check_unproven_contracts(db, package, file, &root, &mut state);
   check_anti_slop(&root, &mut state);
   check_grit_rules(db, file, &grit_rules, &mut state);
   state.diagnostics.sort_by(|a, b| {
@@ -325,6 +333,7 @@ use allow::{State, check_placeholder_reasons, collect_allows};
 use rules::{
   anti_slop::{check_anti_slop, check_unused_must_use},
   architecture::{architecture_rules_for_db_file, check_architecture},
+  contracts::check_unproven_contracts,
   grit::{check_grit_rules, grit_rules_for_db_file},
   naming::check_naming,
   unused::{check_unused_bindings, check_unused_imports, collect_usages},

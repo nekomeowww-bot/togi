@@ -27,6 +27,7 @@ togi_db.workspace = true
 togi_dts.workspace = true
 togi_hir.workspace = true
 togi_syntax.workspace = true
+togi_verify.workspace = true
 togi_types.workspace = true
 walkdir.workspace = true
 
