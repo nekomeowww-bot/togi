@@ -52,9 +52,13 @@ pub struct TestOptions {
   pub seed: Option<u64>,
   /// Emit the machine-readable JSON report instead of human lines
   /// (`--json`): stdout is a single
-  /// `{tests:[{name,status,counterexample?,seed?,message?}],passed,failed}`
+  /// `{tests:[{name,status,counterexample?,seed?,message?,output?}],passed,failed}`
   /// object (statuses `passed`/`failed`/`skipped`; seeds stay decimal
-  /// strings so full u64 precision survives).
+  /// strings so full u64 precision survives). Per-test `console.*`
+  /// output is captured into that test's `output` field (lines joined
+  /// by `\n`, present only when non-empty) instead of polluting
+  /// stdout; output produced outside any test (module loading)
+  /// goes to stderr, so stdout stays exactly one JSON object.
   pub json: bool,
 }
 
@@ -431,6 +435,30 @@ pub fn render_runner(
      const snapshotExpected = {snapshot_expected_js};\n\
      const jsonMode = {json_js};\n\
      const testResults = [];\n\
+     const sumuRealLog = console.log.bind(console);\n\
+     let sumuCapturedOutput = null;\n\
+     function sumuFormatConsoleArg(arg) {{\n\
+       if (typeof arg === 'string') {{ return arg; }}\n\
+       try {{ const text = JSON.stringify(arg); if (text !== undefined) {{ return text; }} }} catch (ignored) {{}}\n\
+       return String(arg);\n\
+     }}\n\
+     function sumuCaptureConsole(...args) {{\n\
+       const line = args.map(sumuFormatConsoleArg).join(' ');\n\
+       if (sumuCapturedOutput !== null) {{ sumuCapturedOutput.push(line); }} else {{ process.stderr.write(line + '\\n'); }}\n\
+     }}\n\
+     if (jsonMode) {{\n\
+       console.log = sumuCaptureConsole;\n\
+       console.info = sumuCaptureConsole;\n\
+       console.warn = sumuCaptureConsole;\n\
+       console.error = sumuCaptureConsole;\n\
+       console.debug = sumuCaptureConsole;\n\
+     }}\n\
+     function sumuBeginCapture() {{ if (jsonMode) {{ sumuCapturedOutput = []; }} }}\n\
+     function sumuPushResult(entry) {{\n\
+       if (jsonMode && sumuCapturedOutput !== null && sumuCapturedOutput.length > 0) {{ entry.output = sumuCapturedOutput.join('\\n'); }}\n\
+       sumuCapturedOutput = null;\n\
+       testResults.push(entry);\n\
+     }}\n\
      function emitSnapshotActual(name, message) {{\n\
        if (!snapshotUpdate || jsonMode || typeof message !== 'string') {{ return; }}\n\
        const expecteds = snapshotExpected;\n\
@@ -459,6 +487,7 @@ pub fn render_runner(
          }}\n\
          const meta = Object.prototype.hasOwnProperty.call(propTests, testName) ? propTests[testName] : null;\n\
          if (meta !== null) {{\n\
+           sumuBeginCapture();\n\
            let caseFailed = false;\n\
            for (let i = 0; i < meta.cases.length; i += 1) {{\n\
              try {{\n\
@@ -471,7 +500,7 @@ pub fn render_runner(
                   if (jsonMode) {{\n\
                     const entry = {{ name: testName, status: 'failed', counterexample: display, seed: meta.seeds[i] }};\n\
                     if (shrunk.message !== null) {{ entry.message = shrunk.message; }}\n\
-                    testResults.push(entry);\n\
+                    sumuPushResult(entry);\n\
                   }} else if (shrunk.message !== null) {{\n\
                     console.log(`FAIL ${{testName}} (counterexample: ${{display}}): ${{shrunk.message}} seed: ${{meta.seeds[i]}}`);\n\
                   }} else {{\n\
@@ -487,7 +516,7 @@ pub fn render_runner(
                 const display = shrunk.displays.join(', ');\n\
                 const failMessage = shrunk.message === null ? message : shrunk.message;\n\
                 if (jsonMode) {{\n\
-                  testResults.push({{ name: testName, status: 'failed', counterexample: display, seed: meta.seeds[i], message: failMessage }});\n\
+                  sumuPushResult({{ name: testName, status: 'failed', counterexample: display, seed: meta.seeds[i], message: failMessage }});\n\
                 }} else {{\n\
                   console.log(`FAIL ${{testName}} (counterexample: ${{display}}): ${{failMessage}} seed: ${{meta.seeds[i]}}`);\n\
                 }}\n\
@@ -497,7 +526,7 @@ pub fn render_runner(
            }}\n\
             if (!caseFailed) {{\n\
               if (jsonMode) {{\n\
-                testResults.push({{ name: testName, status: 'passed' }});\n\
+                sumuPushResult({{ name: testName, status: 'passed' }});\n\
               }} else {{\n\
                 console.log(fuzz ? `ok ${{testName}} (${{meta.cases.length}} cases, fuzz)` : `ok ${{testName}} (${{meta.cases.length}} cases)`);\n\
               }}\n\
@@ -505,14 +534,15 @@ pub fn render_runner(
             }}\n\
            continue;\n\
          }}\n\
+         sumuBeginCapture();\n\
          try {{\n\
            await fn(sumuCaseHandlers(testName, 0, 1));\n\
-            if (jsonMode) {{ testResults.push({{ name: testName, status: 'passed' }}); }} else {{ console.log(`ok ${{testName}}`); }}\n\
+            if (jsonMode) {{ sumuPushResult({{ name: testName, status: 'passed' }}); }} else {{ console.log(`ok ${{testName}}`); }}\n\
            passed += 1;\n\
          }} catch (error) {{\n\
            failed += 1;\n\
            const message = error && error.message ? error.message : String(error);\n\
-            if (jsonMode) {{ testResults.push({{ name: testName, status: 'failed', message: message }}); }} else {{ console.log(`FAIL ${{testName}}: ${{message}}`); }}\n\
+            if (jsonMode) {{ sumuPushResult({{ name: testName, status: 'failed', message: message }}); }} else {{ console.log(`FAIL ${{testName}}: ${{message}}`); }}\n\
            emitSnapshotActual(testName, message);\n\
          }}\n\
        }}\n\
@@ -521,13 +551,14 @@ pub fn render_runner(
        if (filter !== null && !meta.fn.includes(filter)) {{\n\
          continue;\n\
        }}\n\
-        if (meta.skip !== null) {{ if (jsonMode) {{ testResults.push({{ name: meta.name, status: 'skipped', message: meta.skip }}); }} else {{ console.log(`skip ${{meta.name}}: ${{meta.skip}} (no contract cases generated)`); }} continue; }}\n\
+        if (meta.skip !== null) {{ if (jsonMode) {{ sumuPushResult({{ name: meta.name, status: 'skipped', message: meta.skip }}); }} else {{ console.log(`skip ${{meta.name}}: ${{meta.skip}} (no contract cases generated)`); }} continue; }}\n\
         const fn = modules[meta.module] ? modules[meta.module][meta.fn] : undefined;\n\
        if (typeof fn !== 'function') {{\n\
          continue;\n\
        }}\n\
        let ran = 0;\n\
        let caseFailed = false;\n\
+       sumuBeginCapture();\n\
        for (let i = 0; i < meta.cases.length; i += 1) {{\n\
          try {{\n\
            await fn(...meta.cases[i], sumuCaseHandlers(meta.name, i, meta.cases.length));\n\
@@ -542,20 +573,20 @@ pub fn render_runner(
             const shrunk = await sumuShrinkCounterexample(fn, meta.cases[i], meta.argDisplays[i], meta.shrink, meta.shrinkDisplays, () => sumuCaseHandlers(meta.name, i, meta.cases.length), 'contract', message);\n\
             const display = shrunk.displays.join(', ');\n\
             const failMessage = shrunk.message === null ? message : shrunk.message;\n\
-            if (jsonMode) {{ testResults.push({{ name: meta.name, status: 'failed', counterexample: display, seed: meta.seeds[i], message: failMessage }}); }} else {{ console.log(`FAIL ${{meta.name}} (counterexample: ${{display}}): ${{failMessage}} seed: ${{meta.seeds[i]}}`); }}\n\
+            if (jsonMode) {{ sumuPushResult({{ name: meta.name, status: 'failed', counterexample: display, seed: meta.seeds[i], message: failMessage }}); }} else {{ console.log(`FAIL ${{meta.name}} (counterexample: ${{display}}): ${{failMessage}} seed: ${{meta.seeds[i]}}`); }}\n\
             emitSnapshotActual(meta.name, failMessage);\n\
            break;\n\
          }}\n\
        }}\n\
         if (!caseFailed && ran > 0) {{\n\
-          if (jsonMode) {{ testResults.push({{ name: meta.name, status: 'passed' }}); }} else {{ console.log(`ok ${{meta.name}} (${{ran}} cases)`); }}\n\
+          if (jsonMode) {{ sumuPushResult({{ name: meta.name, status: 'passed' }}); }} else {{ console.log(`ok ${{meta.name}} (${{ran}} cases)`); }}\n\
           passed += 1;\n\
        }} else if (!caseFailed) {{\n\
           failed += 1;\n\
-          if (jsonMode) {{ testResults.push({{ name: meta.name, status: 'failed', message: \"0 cases ran (all generated cases were skipped by requires or parameter refinements)\" }}); }} else {{ console.log(`FAIL ${{meta.name}}: 0 cases ran (all generated cases were skipped by 'requires' or parameter refinements)`); }}\n\
+          if (jsonMode) {{ sumuPushResult({{ name: meta.name, status: 'failed', message: \"0 cases ran (all generated cases were skipped by requires or parameter refinements)\" }}); }} else {{ console.log(`FAIL ${{meta.name}}: 0 cases ran (all generated cases were skipped by 'requires' or parameter refinements)`); }}\n\
        }}\n\
      }}\n\
-      if (jsonMode) {{ console.log(JSON.stringify({{ tests: testResults, passed: passed, failed: failed }})); }} else {{ console.log(`${{passed}} passed, ${{failed}} failed`); }}\n\
+      if (jsonMode) {{ sumuRealLog(JSON.stringify({{ tests: testResults, passed: passed, failed: failed }})); }} else {{ console.log(`${{passed}} passed, ${{failed}} failed`); }}\n\
      process.exit(failed === 0 ? 0 : 1);\n"
   );
   runner

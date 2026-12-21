@@ -2455,6 +2455,61 @@ fn test_json_flag_emits_machine_readable_report() {
   assert!(!stdout.contains(" passed, "), "{stdout}");
 }
 
+#[test]
+fn test_json_noisy_test_stdout_is_single_json() {
+  if !has_node() {
+    eprintln!("skipping --json noisy execution test: no node on PATH");
+    return;
+  }
+  let dir = root("json-noisy");
+  write(
+    &dir,
+    "main.tg",
+    "#[test]\nfn noisy() with Js {\n  console.log('hello from test')\n}\n\n\
+     #[test]\nfn quiet() {\n  inspect(1, '1')\n}\n",
+  );
+  let target = dir.join("main.tg");
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", target.to_str().unwrap(), "--json"]);
+  assert_eq!(
+    status, 0,
+    "noisy passing suite must exit 0:\n{stdout}\n{stderr}"
+  );
+  // The whole stdout must parse as one JSON object: the test's own
+  // console output must not precede or follow it.
+  let report: serde_json::Value =
+    serde_json::from_str(stdout.trim()).expect("--json stdout must parse as single JSON");
+  assert_eq!(report["passed"], 2, "{report}");
+  assert_eq!(report["failed"], 0, "{report}");
+  let tests = report["tests"].as_array().expect("tests array");
+  let by_name = |name: &str| {
+    tests
+      .iter()
+      .find(|test| test["name"] == name)
+      .unwrap_or_else(|| panic!("{name} entry missing: {report}"))
+      .clone()
+  };
+  let noisy = by_name("noisy");
+  assert_eq!(noisy["status"], "passed", "{noisy}");
+  assert!(
+    noisy["output"]
+      .as_str()
+      .is_some_and(|output| output.contains("hello from test")),
+    "per-test console output rides in the report: {noisy}"
+  );
+  let quiet = by_name("quiet");
+  assert_eq!(quiet["status"], "passed", "{quiet}");
+  assert!(
+    quiet.get("output").is_none(),
+    "a silent test carries no output field: {quiet}"
+  );
+  assert!(
+    !stdout.contains("\n{"),
+    "exactly one JSON object:\n{stdout}"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead
 /// of failing on a checkout without it).

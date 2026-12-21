@@ -159,6 +159,56 @@ fn tampered_lockfile_hash_fails_build_naming_the_dep() {
 }
 
 #[test]
+fn single_file_check_ignores_pins_outside_its_closure() {
+  let app = app_with_togi_dep("single-file-subset");
+  let (status, _stdout, stderr) = run_togi(&app, "build", ".");
+  assert_eq!(status, 0, "first build must pass: {stderr}");
+  assert!(
+    app.join("togi.lock").is_file(),
+    "full build must record the @togi dep pin"
+  );
+
+  // A file that does not import the pinned dep checks clean inside
+  // the locked package: pins outside this invocation's resolved set
+  // are neither required nor treated as removed.
+  write(&app, "src/other.tg", "console.log(1)\n");
+  let (status, _stdout, stderr) = run_togi(&app, "check", "src/other.tg");
+  assert_eq!(
+    status, 0,
+    "single-file check must ignore pins it did not resolve: {stderr}"
+  );
+  let (status, _stdout, stderr) = run_togi(&app, "build", "src/other.tg");
+  assert_eq!(
+    status, 0,
+    "single-file build must ignore pins it did not resolve: {stderr}"
+  );
+
+  // Drift in a dependency the invocation does resolve still fails,
+  // naming it.
+  write(
+    &app,
+    "node_modules/dep-togi/dist/index.d.ts",
+    &DEP_DTS.replace("double(x: Int)", "double(x: Int) "),
+  );
+  let (status, _stdout, stderr) = run_togi(&app, "check", "src/main.tg");
+  assert_ne!(
+    status, 0,
+    "resolved dep drift must fail a single-file check"
+  );
+  assert!(
+    stderr.contains("togi.lock") && stderr.contains("dep-togi"),
+    "drifted resolved dep must be named with the lockfile:\n{stderr}"
+  );
+  // The file resolving nothing still passes against the same lock.
+  let (status, _stdout, stderr) = run_togi(&app, "check", "src/other.tg");
+  assert_eq!(
+    status, 0,
+    "a file resolving no @togi deps still passes: {stderr}"
+  );
+  let _ = fs::remove_dir_all(&app);
+}
+
+#[test]
 fn plain_non_togi_dep_writes_no_lockfile() {
   let app = root("plain");
   write(&app, "package.json", "{\n  \"name\": \"app\"\n}\n");

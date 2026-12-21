@@ -21,9 +21,13 @@
 //!
 //! A successful build writes the lockfile when none exists; builds
 //! and checks verify an existing lockfile and fail — naming every
-//! drifted dependency (added, removed, version or hash changed) —
-//! when the resolved inputs no longer match it. There is no network
-//! or registry involved: `node_modules` is the input.
+//! drifted dependency (added, version or hash changed) —
+//! when the inputs resolved in that invocation no longer match it.
+//! Verification has subset semantics: only dependencies resolved in
+//! the current invocation are compared, so a single-file build or
+//! check inside a locked package never fails over pins belonging to
+//! files it did not resolve. There is no network or registry
+//! involved: `node_modules` is the input.
 
 use std::{
   collections::{BTreeMap, BTreeSet},
@@ -58,14 +62,22 @@ struct Lockfile {
   dependencies: BTreeMap<String, LockEntry>,
 }
 
-/// Verify an existing `togi.lock` against the currently resolved
-/// `@togi` inputs. Nothing is written.
+/// Verify an existing `togi.lock` against the `@togi` inputs this
+/// invocation resolved. Nothing is written.
+///
+/// Verification has subset semantics: only dependencies resolved in
+/// the current invocation are compared against their pins (a
+/// resolved dependency that is unrecorded or whose version/hash
+/// changed drifts). Pins for dependencies this invocation did not
+/// resolve are neither required nor treated as removed, so checking
+/// one file of a locked package does not fail over another file's
+/// dependencies.
 ///
 /// # Errors
 ///
 /// Returns exit code 2 (already reported on stderr) when the lockfile
-/// is malformed or any dependency drifted; a missing lockfile, no
-/// `package.json` anchor, or no `@togi` deps pass.
+/// is malformed or any resolved dependency drifted; a missing
+/// lockfile, no `package.json` anchor, or no `@togi` deps pass.
 pub fn verify_lockfile(
   db: &togi_db::Database,
   package: togi_db::Package,
@@ -157,33 +169,29 @@ fn lock_context(
   Some((lock_path, resolved))
 }
 
-/// One human-readable line per difference between the recorded and
-/// the resolved pins, naming the dependency.
+/// One human-readable line per difference between the recorded pins
+/// and the dependencies resolved in this invocation, naming the
+/// dependency. Subset semantics: only resolved dependencies are
+/// compared — a pin whose dependency this invocation did not
+/// resolve is not drift (it may belong to a file outside a
+/// single-file build or check), while a resolved dependency that
+/// is unrecorded or whose version/hash changed is drift.
 fn drift_lines(
   recorded: &BTreeMap<String, LockEntry>,
   resolved: &BTreeMap<String, LockEntry>,
 ) -> Vec<String> {
   let mut lines = Vec::new();
-  for (name, want) in recorded {
-    match resolved.get(name) {
+  for (name, got) in resolved {
+    match recorded.get(name) {
       None => lines.push(format!(
-        "dependency `{name}` is recorded in togi.lock (version {}, sha256 {}) \
-         but is no longer resolved from node_modules",
-        want.version, want.sha256
+        "dependency `{name}` resolves from node_modules but is not recorded in togi.lock"
       )),
-      Some(got) if got != want => lines.push(format!(
+      Some(want) if got != want => lines.push(format!(
         "dependency `{name}` drifted: togi.lock records version {} sha256 {}, \
          node_modules now resolves version {} sha256 {}",
         want.version, want.sha256, got.version, got.sha256
       )),
       Some(_) => {},
-    }
-  }
-  for name in resolved.keys() {
-    if !recorded.contains_key(name) {
-      lines.push(format!(
-        "dependency `{name}` resolves from node_modules but is not recorded in togi.lock"
-      ));
     }
   }
   lines
@@ -688,13 +696,13 @@ mod tests {
   }
 
   #[test]
-  fn drift_names_changed_added_and_removed_deps() {
+  fn drift_names_changed_and_added_resolved_deps_only() {
     let recorded: std::collections::BTreeMap<String, LockEntry> = [
       ("changed".to_owned(), LockEntry {
         version: "1.0.0".to_owned(),
         sha256: "aaaa".to_owned(),
       }),
-      ("removed".to_owned(), LockEntry {
+      ("unresolved".to_owned(), LockEntry {
         version: "2.0.0".to_owned(),
         sha256: "bbbb".to_owned(),
       }),
@@ -710,17 +718,28 @@ mod tests {
       version: "1.0.0".to_owned(),
       sha256: "dddd".to_owned(),
     });
-    resolved.remove("removed");
+    // A pin this invocation did not resolve (e.g. a single-file
+    // check of a file outside this dependency's closure) is not
+    // drift: subset semantics neither require nor remove it.
+    resolved.remove("unresolved");
     resolved.insert("added".to_owned(), LockEntry {
       version: "0.1.0".to_owned(),
       sha256: "eeee".to_owned(),
     });
     let lines = drift_lines(&recorded, &resolved);
-    assert_eq!(lines.len(), 3, "kept must not drift: {lines:?}");
+    assert_eq!(lines.len(), 2, "kept must not drift: {lines:?}");
     assert!(lines.iter().any(|l| l.contains("`changed`")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.contains("`removed`")), "{lines:?}");
     assert!(lines.iter().any(|l| l.contains("`added`")), "{lines:?}");
+    assert!(
+      !lines.iter().any(|l| l.contains("`unresolved`")),
+      "unresolved pin must not drift: {lines:?}"
+    );
     assert_eq!(drift_lines(&recorded, &recorded), Vec::<String>::new());
+    assert_eq!(
+      drift_lines(&recorded, &std::collections::BTreeMap::new()),
+      Vec::<String>::new(),
+      "resolving nothing drifts nothing"
+    );
   }
 
   #[test]
