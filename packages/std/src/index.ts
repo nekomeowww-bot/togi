@@ -8,7 +8,7 @@ import { clockHandler, createFakeClock } from './clock'
 import { consoleHandler, createMemoryConsole } from './console'
 import { netHandler } from './net'
 import { createSeededRandom, randomHandler } from './random'
-import { createTestTaskHandler, taskHandler } from './task'
+import { createTaskHandler, createTestTaskHandler, taskHandler } from './task'
 
 export {
   clockHandler,
@@ -38,6 +38,7 @@ export {
 } from './model-checker'
 export { netHandler, type NetHandler } from './net'
 export {
+  createTaskHandler,
   createTestTaskHandler,
   type TaskFunction,
   type TaskHandle,
@@ -67,13 +68,31 @@ export interface StdHandlers {
   Task: TaskHandler
 }
 
-/** Handler evidence using the default (non-hermetic) `std` handlers. */
+/**
+ * The default `Clock`/`Task` pair: a virtual clock starting at the
+ * current time, advanced synchronously by `Task.sleep` (and by
+ * `Clock.sleep`), so elapsed time measured around a sleep equals the
+ * slept amount — the same deterministic semantics as the `sumu test`
+ * runner. The standalone {@link clockHandler}/{@link taskHandler}
+ * singletons remain available unlinked.
+ */
+const defaultClock = createFakeClock(Date.now())
+const defaultTaskHandler = createTaskHandler({
+  onSleep: ms => defaultClock.advance(ms),
+})
+
+/** Handler evidence using the default `std` handlers. */
 export const defaultHandlers: StdHandlers = {
-  Clock: clockHandler,
+  Clock: {
+    now: defaultClock.handler.now,
+    sleep: async (ms) => {
+      defaultClock.advance(ms)
+    },
+  },
   Console: consoleHandler,
   Net: netHandler,
   Random: randomHandler,
-  Task: taskHandler,
+  Task: defaultTaskHandler,
 }
 
 /** The hermetic pieces behind {@link TestHandlers}. */

@@ -374,6 +374,69 @@ fn test_std_random_seeds_do_not_alias_by_truncation() {
 }
 
 #[test]
+fn test_printed_seed_replay_reproduces_random_draw() {
+  if !has_node() {
+    eprintln!("skipping seed replay test: no node on PATH");
+    return;
+  }
+  let dir = root("seed-replay-random");
+  // Only the `42` case (case index 3) draws and fails, so the printed
+  // seed is that case's default seed, not case 0's.
+  write(
+    &dir,
+    "roll.tg",
+    "#[test]\nfn rollFor(x: Int) with Random {\n  if x == 42 { inspect(randomInt(0, 1000000), '') } else { inspect('ok', 'ok') }\n}\n",
+  );
+  let target = dir.join("roll.tg");
+  let got = |stdout: &str| -> String {
+    stdout
+      .split("got ")
+      .nth(1)
+      .and_then(|rest| rest.split_whitespace().next())
+      .unwrap_or_default()
+      .to_owned()
+  };
+  let seed_of = |stdout: &str| -> String {
+    stdout
+      .split("seed: ")
+      .nth(1)
+      .and_then(|rest| rest.split_whitespace().next())
+      .unwrap_or_default()
+      .to_owned()
+  };
+  let (status, stdout, stderr) = run_sumu_test(&dir, &target);
+  assert_eq!(status, 1, "the 42 case must fail, got:\n{stdout}\n{stderr}");
+  assert!(
+    stdout.contains("(counterexample: 42)"),
+    "the failing case must be the 42 candidate:\n{stdout}"
+  );
+  let (printed_seed, printed_got) = (seed_of(&stdout), got(&stdout));
+  assert!(
+    !printed_seed.is_empty() && !printed_got.is_empty(),
+    "the failure must print a seed and the drawn value:\n{stdout}"
+  );
+  let (replay_status, replay_stdout, replay_stderr) = run_sumu(&dir, &[
+    "test",
+    target.to_str().unwrap(),
+    "--seed",
+    &printed_seed,
+  ]);
+  assert_eq!(
+    replay_status, 1,
+    "the replayed seed must fail identically:\n{replay_stdout}\n{replay_stderr}"
+  );
+  assert_eq!(
+    got(&replay_stdout),
+    printed_got,
+    "replaying the printed seed must reproduce the Random draw:\n{stdout}\n{replay_stdout}"
+  );
+  assert!(
+    replay_stdout.contains("(counterexample: 42)"),
+    "the replay must hit the same counterexample:\n{replay_stdout}"
+  );
+}
+
+#[test]
 fn test_exits_1_on_compile_error_without_running_node() {
   let dir = root("err");
   write(

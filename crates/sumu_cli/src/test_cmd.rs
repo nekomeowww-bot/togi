@@ -135,7 +135,11 @@ pub fn report_unhandled_test_effects(
 /// The seeded `std` handlers the generated runner passes to every
 /// test function (ADR-0016/0030/0032): `Random` reproducible from a
 /// seed derived exactly like the property seeds (FNV-1a over
-/// `<test name>#<case index>`, mixed with `--seed` when given),
+/// `<test name>#<case index>`, mixed with `--seed` when given —
+/// except a `--seed` replaying a printed default case seed (the
+/// `Rotate` case in `proptest`): there the default derivation for
+/// the replayed case is used unchanged, so handler draws reproduce
+/// the original run exactly),
 /// `Net` refusing by default, `Clock`/`Task` on a virtual clock the
 /// seeded scheduler advances in `sleep`, and `Console` captured.
 /// The handlers are synchronous: `Task` runs its closures one at a
@@ -146,14 +150,14 @@ pub fn report_unhandled_test_effects(
 /// production `spawnTask`, so an unjoined spawn failure does not by
 /// itself fail the test. Test functions whose rows need no evidence
 /// ignore the extra argument.
-const STD_HANDLERS_JS: &str = r"function sumuMakeStdHandlers(seedText) {
+const STD_HANDLERS_JS: &str = r"function sumuMakeStdHandlers(seedText, ignoreSeedOption) {
   const encoder = new TextEncoder();
   let hash = 0xcbf29ce484222325n;
   for (const byte of encoder.encode(seedText)) {
     hash ^= BigInt(byte);
     hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
   }
-  if (sumuSeedOption !== null) {
+  if (!ignoreSeedOption && sumuSeedOption !== null) {
     // Hash the full decimal seed string, never a truncated numeric
     // form, so distinct u64 seeds (0 vs 2^32) do not alias in the low
     // 32 bits. The no-seed path above is untouched, keeping default
@@ -245,6 +249,31 @@ const STD_HANDLERS_JS: &str = r"function sumuMakeStdHandlers(seedText) {
       allMap: (items, f) => items.map(item => runSyncTask(() => f(item))),
     },
   };
+}
+function sumuPropSeed(testName, caseIndex) {
+  const encoder = new TextEncoder();
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of encoder.encode(testName + '#' + caseIndex)) {
+    hash ^= BigInt(byte);
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return hash;
+}
+function sumuRotateStart(testName, caseCount) {
+  if (sumuSeedOption === null) { return -1; }
+  const target = Number(sumuSeedOption);
+  for (let index = 0; index < caseCount; index += 1) {
+    if (Number(sumuPropSeed(testName, index)) === target) { return index; }
+  }
+  return -1;
+}
+function sumuCaseHandlers(testName, caseIndex, caseCount) {
+  const rotateStart = sumuRotateStart(testName, caseCount);
+  if (rotateStart < 0) {
+    return sumuMakeStdHandlers(testName + '#' + caseIndex, false);
+  }
+  const effective = caseCount > 0 ? (rotateStart + caseIndex) % caseCount : rotateStart;
+  return sumuMakeStdHandlers(testName + '#' + effective, true);
 }
 ";
 
@@ -351,7 +380,7 @@ pub fn render_runner(
            let caseFailed = false;\n\
            for (let i = 0; i < meta.cases.length; i += 1) {{\n\
              try {{\n\
-               const result = await fn(...meta.cases[i], sumuMakeStdHandlers(testName + '#' + i));\n\
+               const result = await fn(...meta.cases[i], sumuCaseHandlers(testName, i, meta.cases.length));\n\
                if (meta.bool && result === false) {{\n\
                  failed += 1;\n\
                  caseFailed = true;\n\
@@ -374,7 +403,7 @@ pub fn render_runner(
            continue;\n\
          }}\n\
          try {{\n\
-           await fn(sumuMakeStdHandlers(testName + '#0'));\n\
+           await fn(sumuCaseHandlers(testName, 0, 1));\n\
            console.log(`ok ${{testName}}`);\n\
            passed += 1;\n\
          }} catch (error) {{\n\
@@ -398,7 +427,7 @@ pub fn render_runner(
        let caseFailed = false;\n\
        for (let i = 0; i < meta.cases.length; i += 1) {{\n\
          try {{\n\
-           await fn(...meta.cases[i], sumuMakeStdHandlers(meta.name + '#' + i));\n\
+           await fn(...meta.cases[i], sumuCaseHandlers(meta.name, i, meta.cases.length));\n\
            ran += 1;\n\
          }} catch (error) {{\n\
            const message = error && error.message ? error.message : String(error);\n\
