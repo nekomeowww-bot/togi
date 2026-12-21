@@ -155,6 +155,7 @@ fn run_suite_once(
     fuzz,
     mutate: false,
     seed: None,
+    json: false,
   };
   let runner = render_runner(eff_db, package, eff_files, eff_ids, filter, options, &sites);
   let runner_path = temp.path().join("run-tests.mjs");

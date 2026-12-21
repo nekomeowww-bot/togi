@@ -35,6 +35,10 @@ use crate::{
 
 /// Options for `sumu test` beyond the target and name filter.
 #[derive(Clone, Copy, Default)]
+#[allow(
+  clippy::struct_excessive_bools,
+  reason = "four independent CLI flags; grouping them would churn every constructor for no gain"
+)]
 pub struct TestOptions {
   /// Rewrite inline snapshot literals and `file:` snapshots to the
   /// actual rendered values.
@@ -46,6 +50,12 @@ pub struct TestOptions {
   /// External `--seed` for generated cases; `None` keeps the default
   /// deterministic derivation byte-identical.
   pub seed: Option<u64>,
+  /// Emit the machine-readable JSON report instead of human lines
+  /// (`--json`): stdout is a single
+  /// `{tests:[{name,status,counterexample?,seed?,message?}],passed,failed}`
+  /// object (statuses `passed`/`failed`/`skipped`; seeds stay decimal
+  /// strings so full u64 precision survives).
+  pub json: bool,
 }
 
 pub fn test_command(path: &Path, filter: Option<&str>, options: TestOptions) -> ExitCode {
@@ -277,6 +287,75 @@ function sumuCaseHandlers(testName, caseIndex, caseCount) {
 }
 ";
 
+/// The greedy counterexample shrinker embedded in the runner: for a
+/// failing case it substitutes each parameter with smaller entries
+/// from that parameter's Rust-rendered shrink pool (smallest first),
+/// re-invoking the test with freshly seeded handlers each trial, and
+/// keeps a substitution only while the failure reproduces (a `false`
+/// return for bool property tests, a throw otherwise; for
+/// contract-derived tests a case skipped by `requires`/refinement
+/// never counts as failing). Passes repeat until no substitution is
+/// accepted, bounded by a fixed trial budget, so shrinking is
+/// deterministic. Seed semantics: the printed seed stays the
+/// ORIGINAL failing case's seed (replaying it reruns that case and
+/// re-shrinks deterministically to the same line), while the printed
+/// counterexample is the shrunk one.
+const SHRINK_JS: &str = r"
+function sumuValueKey(value) {
+  return value === undefined ? 'undefined' : JSON.stringify(value);
+}
+async function sumuTrialOutcome(fn, args, makeHandlers, kind) {
+  try {
+    const result = await fn(...args, makeHandlers());
+    return { failed: kind === 'bool' && result === false, message: null };
+  } catch (error) {
+    const message = error && error.message ? error.message : String(error);
+    if (kind === 'contract'
+      && (message.includes('contract violation: requires') || message.includes('refinement violation: parameter'))) {
+      return { failed: false, message: message };
+    }
+    return { failed: true, message: message };
+  }
+}
+async function sumuShrinkCounterexample(fn, args, argDisplays, shrink, shrinkDisplays, makeHandlers, kind, originalMessage) {
+  const pools = shrink || [];
+  const displayPools = shrinkDisplays || [];
+  let current = args.slice();
+  let displays = (argDisplays || args.map(() => '')).slice();
+  let message = originalMessage;
+  let indexes = current.map((value, param) => {
+    const pool = pools[param] || [];
+    const key = sumuValueKey(value);
+    const at = pool.findIndex(candidate => sumuValueKey(candidate) === key);
+    return at < 0 ? pool.length : at;
+  });
+  let budget = 200;
+  let improved = true;
+  while (improved && budget > 0) {
+    improved = false;
+    for (let param = 0; param < current.length && budget > 0; param += 1) {
+      const pool = pools[param] || [];
+      const poolDisplays = displayPools[param] || [];
+      for (let candidate = 0; candidate < indexes[param] && budget > 0; candidate += 1) {
+        budget -= 1;
+        const trial = current.slice();
+        trial[param] = pool[candidate];
+        const outcome = await sumuTrialOutcome(fn, trial, makeHandlers, kind);
+        if (outcome.failed) {
+          current = trial;
+          if (poolDisplays[candidate] !== undefined) { displays[param] = poolDisplays[candidate]; }
+          indexes[param] = candidate;
+          message = outcome.message;
+          improved = true;
+          break;
+        }
+      }
+    }
+  }
+  return { displays: displays, message: message };
+}
+";
+
 #[allow(
   clippy::too_many_lines,
   reason = "the runner is one generated JS program; splitting it would scatter the template"
@@ -343,14 +422,17 @@ pub fn render_runner(
   let seed_js = options
     .seed
     .map_or_else(|| "null".to_owned(), |seed| json_string(&seed.to_string()));
-  let std_js = format!("const sumuSeedOption = {seed_js};\n{STD_HANDLERS_JS}");
+  let json_js = if options.json { "true" } else { "false" };
+  let std_js = format!("const sumuSeedOption = {seed_js};\n{STD_HANDLERS_JS}{SHRINK_JS}");
   let runner = format!(
     "{prop_js}{contract_js}{std_js}const filter = {filter_js};\n\
      const fuzz = {fuzz_js};\n\
      const snapshotUpdate = {snapshot_update_js};\n\
      const snapshotExpected = {snapshot_expected_js};\n\
+     const jsonMode = {json_js};\n\
+     const testResults = [];\n\
      function emitSnapshotActual(name, message) {{\n\
-       if (!snapshotUpdate || typeof message !== 'string') {{ return; }}\n\
+       if (!snapshotUpdate || jsonMode || typeof message !== 'string') {{ return; }}\n\
        const expecteds = snapshotExpected;\n\
        let best = null;\n\
        for (const expected of expecteds) {{\n\
@@ -381,35 +463,56 @@ pub fn render_runner(
            for (let i = 0; i < meta.cases.length; i += 1) {{\n\
              try {{\n\
                const result = await fn(...meta.cases[i], sumuCaseHandlers(testName, i, meta.cases.length));\n\
-               if (meta.bool && result === false) {{\n\
-                 failed += 1;\n\
-                 caseFailed = true;\n\
-                 console.log(`FAIL ${{testName}} (counterexample: ${{meta.displays[i]}}) seed: ${{meta.seeds[i]}}`);\n\
-                 break;\n\
-               }}\n\
+                if (meta.bool && result === false) {{\n\
+                  failed += 1;\n\
+                  caseFailed = true;\n\
+                  const shrunk = await sumuShrinkCounterexample(fn, meta.cases[i], meta.argDisplays[i], meta.shrink, meta.shrinkDisplays, () => sumuCaseHandlers(testName, i, meta.cases.length), 'bool', null);\n\
+                  const display = shrunk.displays.join(', ');\n\
+                  if (jsonMode) {{\n\
+                    const entry = {{ name: testName, status: 'failed', counterexample: display, seed: meta.seeds[i] }};\n\
+                    if (shrunk.message !== null) {{ entry.message = shrunk.message; }}\n\
+                    testResults.push(entry);\n\
+                  }} else if (shrunk.message !== null) {{\n\
+                    console.log(`FAIL ${{testName}} (counterexample: ${{display}}): ${{shrunk.message}} seed: ${{meta.seeds[i]}}`);\n\
+                  }} else {{\n\
+                    console.log(`FAIL ${{testName}} (counterexample: ${{display}}) seed: ${{meta.seeds[i]}}`);\n\
+                  }}\n\
+                  break;\n\
+                }}\n\
              }} catch (error) {{\n\
                failed += 1;\n\
                caseFailed = true;\n\
-               const message = error && error.message ? error.message : String(error);\n\
-               console.log(`FAIL ${{testName}} (counterexample: ${{meta.displays[i]}}): ${{message}} seed: ${{meta.seeds[i]}}`);\n\
-               emitSnapshotActual(testName, message);\n\
+                const message = error && error.message ? error.message : String(error);\n\
+                const shrunk = await sumuShrinkCounterexample(fn, meta.cases[i], meta.argDisplays[i], meta.shrink, meta.shrinkDisplays, () => sumuCaseHandlers(testName, i, meta.cases.length), meta.bool ? 'bool' : 'throw', message);\n\
+                const display = shrunk.displays.join(', ');\n\
+                const failMessage = shrunk.message === null ? message : shrunk.message;\n\
+                if (jsonMode) {{\n\
+                  testResults.push({{ name: testName, status: 'failed', counterexample: display, seed: meta.seeds[i], message: failMessage }});\n\
+                }} else {{\n\
+                  console.log(`FAIL ${{testName}} (counterexample: ${{display}}): ${{failMessage}} seed: ${{meta.seeds[i]}}`);\n\
+                }}\n\
+                if (shrunk.message !== null) {{ emitSnapshotActual(testName, shrunk.message); }}\n\
                break;\n\
              }}\n\
            }}\n\
-           if (!caseFailed) {{\n\
-             console.log(fuzz ? `ok ${{testName}} (${{meta.cases.length}} cases, fuzz)` : `ok ${{testName}} (${{meta.cases.length}} cases)`);\n\
-             passed += 1;\n\
-           }}\n\
+            if (!caseFailed) {{\n\
+              if (jsonMode) {{\n\
+                testResults.push({{ name: testName, status: 'passed' }});\n\
+              }} else {{\n\
+                console.log(fuzz ? `ok ${{testName}} (${{meta.cases.length}} cases, fuzz)` : `ok ${{testName}} (${{meta.cases.length}} cases)`);\n\
+              }}\n\
+              passed += 1;\n\
+            }}\n\
            continue;\n\
          }}\n\
          try {{\n\
            await fn(sumuCaseHandlers(testName, 0, 1));\n\
-           console.log(`ok ${{testName}}`);\n\
+            if (jsonMode) {{ testResults.push({{ name: testName, status: 'passed' }}); }} else {{ console.log(`ok ${{testName}}`); }}\n\
            passed += 1;\n\
          }} catch (error) {{\n\
            failed += 1;\n\
            const message = error && error.message ? error.message : String(error);\n\
-           console.log(`FAIL ${{testName}}: ${{message}}`);\n\
+            if (jsonMode) {{ testResults.push({{ name: testName, status: 'failed', message: message }}); }} else {{ console.log(`FAIL ${{testName}}: ${{message}}`); }}\n\
            emitSnapshotActual(testName, message);\n\
          }}\n\
        }}\n\
@@ -418,7 +521,7 @@ pub fn render_runner(
        if (filter !== null && !meta.fn.includes(filter)) {{\n\
          continue;\n\
        }}\n\
-       if (meta.skip !== null) {{ console.log(`skip ${{meta.name}}: ${{meta.skip}} (no contract cases generated)`); continue; }}\n\
+        if (meta.skip !== null) {{ if (jsonMode) {{ testResults.push({{ name: meta.name, status: 'skipped', message: meta.skip }}); }} else {{ console.log(`skip ${{meta.name}}: ${{meta.skip}} (no contract cases generated)`); }} continue; }}\n\
         const fn = modules[meta.module] ? modules[meta.module][meta.fn] : undefined;\n\
        if (typeof fn !== 'function') {{\n\
          continue;\n\
@@ -436,19 +539,23 @@ pub fn render_runner(
            }}\n\
            failed += 1;\n\
            caseFailed = true;\n\
-           console.log(`FAIL ${{meta.name}} (counterexample: ${{meta.displays[i]}}): ${{message}} seed: ${{meta.seeds[i]}}`);\n\
-           emitSnapshotActual(meta.name, message);\n\
+            const shrunk = await sumuShrinkCounterexample(fn, meta.cases[i], meta.argDisplays[i], meta.shrink, meta.shrinkDisplays, () => sumuCaseHandlers(meta.name, i, meta.cases.length), 'contract', message);\n\
+            const display = shrunk.displays.join(', ');\n\
+            const failMessage = shrunk.message === null ? message : shrunk.message;\n\
+            if (jsonMode) {{ testResults.push({{ name: meta.name, status: 'failed', counterexample: display, seed: meta.seeds[i], message: failMessage }}); }} else {{ console.log(`FAIL ${{meta.name}} (counterexample: ${{display}}): ${{failMessage}} seed: ${{meta.seeds[i]}}`); }}\n\
+            emitSnapshotActual(meta.name, failMessage);\n\
            break;\n\
          }}\n\
        }}\n\
-       if (!caseFailed && ran > 0) {{\n\
-         console.log(`ok ${{meta.name}} (${{ran}} cases)`);\n\
-         passed += 1;\n\
+        if (!caseFailed && ran > 0) {{\n\
+          if (jsonMode) {{ testResults.push({{ name: meta.name, status: 'passed' }}); }} else {{ console.log(`ok ${{meta.name}} (${{ran}} cases)`); }}\n\
+          passed += 1;\n\
        }} else if (!caseFailed) {{\n\
-         failed += 1; console.log(`FAIL ${{meta.name}}: 0 cases ran (all generated cases were skipped by 'requires' or parameter refinements)`);\n\
+          failed += 1;\n\
+          if (jsonMode) {{ testResults.push({{ name: meta.name, status: 'failed', message: \"0 cases ran (all generated cases were skipped by requires or parameter refinements)\" }}); }} else {{ console.log(`FAIL ${{meta.name}}: 0 cases ran (all generated cases were skipped by 'requires' or parameter refinements)`); }}\n\
        }}\n\
      }}\n\
-     console.log(`${{passed}} passed, ${{failed}} failed`);\n\
+      if (jsonMode) {{ console.log(JSON.stringify({{ tests: testResults, passed: passed, failed: failed }})); }} else {{ console.log(`${{passed}} passed, ${{failed}} failed`); }}\n\
      process.exit(failed === 0 ? 0 : 1);\n"
   );
   runner
@@ -1567,6 +1674,7 @@ fn run_snapshot_probe(
     fuzz: options.fuzz,
     mutate: false,
     seed: options.seed,
+    json: false,
   };
   let runner = render_runner(
     &transformed.db,
@@ -1820,6 +1928,18 @@ fn apply_snapshot_updates(
   (out, updated, write_failed)
 }
 
+/// `--json` runs: capture so stdout stays the runner's single JSON
+/// report object; stderr passes through untouched and the node's
+/// exit code is the result.
+fn run_node_json(runner_path: &Path) -> ExitCode {
+  let run = run_node_captured_timeout(runner_path, None);
+  if !run.stderr.is_empty() {
+    let _ = std::io::stderr().lock().write_all(run.stderr.as_bytes());
+  }
+  let _ = std::io::stdout().lock().write_all(run.stdout.as_bytes());
+  run.code
+}
+
 fn run_tests(
   db: &togi_db::Database,
   files: &[DiskFile],
@@ -1921,6 +2041,8 @@ fn run_tests(
       };
     }
     code
+  } else if options.json {
+    run_node_json(&runner_path)
   } else {
     run_node(&runner_path, &[])
   }

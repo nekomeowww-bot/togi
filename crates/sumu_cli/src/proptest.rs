@@ -449,51 +449,57 @@ fn prop_enum_candidates(
     .collect()
 }
 
+const INT_POOL: [&str; 20] = [
+  "0", "1", "-1", "42", "-100", "2", "-2", "100", "-1000", "7", "-7", "123456", "-999", "3", "-3",
+  "10", "-10", "999999", "5", "-5",
+];
+
+const NUMBER_POOL: [&str; 20] = [
+  "0", "1", "-1", "42", "-100", "0.5", "-0.5", "3.14", "1e10", "-1e10", "2.5", "-2.5", "100",
+  "-100", "0.1", "123.456", "-999.9", "7.25", "1e-10", "999999",
+];
+
+const STRING_POOL: [&str; 20] = [
+  "",
+  "a",
+  "hello",
+  "Ada",
+  "x",
+  "hello world",
+  "0",
+  "true",
+  "\n",
+  "a b c",
+  "zzzz",
+  "long string for property tests",
+  "A",
+  "aa",
+  "é",
+  "  spaces  ",
+  "42",
+  "-1",
+  "\t",
+  "property",
+];
+
 fn prop_candidates(ty: &PropArgType, case_count: usize) -> Vec<PropValue> {
   match ty {
-    PropArgType::Int => [
-      "0", "1", "-1", "42", "-100", "2", "-2", "100", "-1000", "7", "-7", "123456", "-999", "3",
-      "-3", "10", "-10", "999999", "5", "-5",
-    ]
-    .iter()
-    .map(|value| prop_value(*value, *value))
-    .collect(),
-    PropArgType::Number => [
-      "0", "1", "-1", "42", "-100", "0.5", "-0.5", "3.14", "1e10", "-1e10", "2.5", "-2.5", "100",
-      "-100", "0.1", "123.456", "-999.9", "7.25", "1e-10", "999999",
-    ]
-    .iter()
-    .map(|value| prop_value(*value, *value))
-    .collect(),
+    PropArgType::Int => INT_POOL
+      .iter()
+      .map(|value| prop_value(*value, *value))
+      .collect(),
+    PropArgType::Number => NUMBER_POOL
+      .iter()
+      .map(|value| prop_value(*value, *value))
+      .collect(),
     PropArgType::Bool => ["true", "false"]
       .iter()
       .map(|value| prop_value(*value, *value))
       .collect(),
-    PropArgType::String => [
-      "",
-      "a",
-      "hello",
-      "Ada",
-      "x",
-      "hello world",
-      "0",
-      "true",
-      "\n",
-      "a b c",
-      "zzzz",
-      "long string for property tests",
-      "A",
-      "aa",
-      "é",
-      "  spaces  ",
-      "42",
-      "-1",
-      "\t",
-      "property",
-    ]
-    .iter()
-    .map(|value| prop_value(json_string(value), json_string(value)))
-    .collect(),
+    PropArgType::String => STRING_POOL
+      .iter()
+      .map(|value| prop_value(json_string(value), json_string(value)))
+      .collect(),
     PropArgType::Option(inner) => {
       let mut out = vec![prop_value("undefined", "None")];
       out.extend(
@@ -543,8 +549,313 @@ fn prop_candidates(ty: &PropArgType, case_count: usize) -> Vec<PropValue> {
   }
 }
 
+/// Cap on one parameter's shrink-candidate pool: greedy shrinking
+/// tries pool entries in order, so the runner's per-failure budget
+/// stays bounded no matter how nested the argument type is.
+const MAX_SHRINK_CANDIDATES: usize = 64;
+
+/// Array/object display shared shape: `[<values>]` in both the
+/// JavaScript and counterexample spellings.
+fn prop_array_value(values: &[PropValue]) -> PropValue {
+  let js = values
+    .iter()
+    .map(|value| value.js.as_str())
+    .collect::<Vec<_>>()
+    .join(", ");
+  let display = values
+    .iter()
+    .map(|value| value.display.as_str())
+    .collect::<Vec<_>>()
+    .join(", ");
+  prop_value(format!("[{js}]"), format!("[{display}]"))
+}
+
+/// Shrink candidates for `ty`, ordered smallest first (the order the
+/// runner tries substitutions in): numbers by absolute value (so `0`,
+/// `1`, `-1`, … lead), strings by length, `None` before `Some(…)`,
+/// the empty array first, then singletons/pairs of shrunk elements,
+/// struct/enum payloads varied field by field from the smallest
+/// combo. Generation candidates are appended last so every value the
+/// generator can produce stays reachable as a shrink target. The
+/// pool is deduplicated by JavaScript spelling and capped at
+/// [`MAX_SHRINK_CANDIDATES`].
+fn prop_shrink_candidates(ty: &PropArgType) -> Vec<PropValue> {
+  let mut values = prop_shrink_candidates_inner(ty);
+  let mut seen: Vec<String> = Vec::with_capacity(values.len());
+  values.retain(|value| {
+    if seen.contains(&value.js) {
+      false
+    } else {
+      seen.push(value.js.clone());
+      true
+    }
+  });
+  values.truncate(MAX_SHRINK_CANDIDATES);
+  values
+}
+
+#[allow(
+  clippy::too_many_lines,
+  reason = "one candidate builder per type shape: ordering rules belong together"
+)]
+fn prop_shrink_candidates_inner(ty: &PropArgType) -> Vec<PropValue> {
+  match ty {
+    PropArgType::Int => {
+      let mut pool: Vec<&str> = INT_POOL.to_vec();
+      pool.sort_by_key(|value| {
+        let parsed: i64 = value.parse().unwrap_or(i64::MAX);
+        (parsed.unsigned_abs(), parsed < 0)
+      });
+      pool
+        .into_iter()
+        .map(|value| prop_value(value, value))
+        .collect()
+    },
+    PropArgType::Number => {
+      let mut pool: Vec<&str> = NUMBER_POOL.to_vec();
+      pool.sort_by(|left, right| {
+        let left_abs = left.parse::<f64>().map_or(f64::INFINITY, f64::abs);
+        let right_abs = right.parse::<f64>().map_or(f64::INFINITY, f64::abs);
+        left_abs
+          .partial_cmp(&right_abs)
+          .unwrap_or(std::cmp::Ordering::Equal)
+      });
+      pool
+        .into_iter()
+        .map(|value| prop_value(value, value))
+        .collect()
+    },
+    PropArgType::Bool => ["true", "false"]
+      .iter()
+      .map(|value| prop_value(*value, *value))
+      .collect(),
+    PropArgType::String => {
+      let mut pool: Vec<&str> = STRING_POOL.to_vec();
+      pool.sort_by(|left, right| {
+        left
+          .chars()
+          .count()
+          .cmp(&right.chars().count())
+          .then_with(|| left.cmp(right))
+      });
+      pool
+        .into_iter()
+        .map(|value| prop_value(json_string(value), json_string(value)))
+        .collect()
+    },
+    PropArgType::Option(inner) => {
+      let mut out = vec![prop_value("undefined", "None")];
+      out.extend(
+        prop_shrink_candidates(inner)
+          .into_iter()
+          .map(|value| prop_value(value.js, format!("Some({})", value.display))),
+      );
+      out
+    },
+    PropArgType::Array(inner) => {
+      let inner_pool = prop_shrink_candidates(inner);
+      let mut out = vec![prop_array_value(&[])];
+      for value in inner_pool.iter().take(10) {
+        out.push(prop_array_value(std::slice::from_ref(value)));
+      }
+      for first in inner_pool.iter().take(4) {
+        for second in inner_pool.iter().take(4) {
+          out.push(prop_array_value(&[first.clone(), second.clone()]));
+        }
+      }
+      for first in inner_pool.iter().take(2) {
+        for second in inner_pool.iter().take(2) {
+          for third in inner_pool.iter().take(2) {
+            out.push(prop_array_value(&[
+              first.clone(),
+              second.clone(),
+              third.clone(),
+            ]));
+          }
+        }
+      }
+      out.extend(prop_candidates(ty, 20));
+      out
+    },
+    PropArgType::Struct { name, fields } => {
+      if let Some((None, inner)) = fields.first() {
+        // Newtype: the JavaScript value is the field value itself.
+        return prop_shrink_candidates(inner)
+          .into_iter()
+          .map(|value| prop_value(value.js, format!("{name}({})", value.display)))
+          .collect();
+      }
+      if fields.is_empty() {
+        return vec![prop_value("{}", format!("{name} {{}}"))];
+      }
+      let pools: Vec<Vec<PropValue>> = fields
+        .iter()
+        .map(|(_, field_ty)| prop_shrink_candidates(field_ty))
+        .collect();
+      let smallest: Vec<PropValue> = pools
+        .iter()
+        .map(|pool| {
+          pool
+            .first()
+            .cloned()
+            .unwrap_or_else(|| prop_value("undefined", "undefined"))
+        })
+        .collect();
+      let combo = |picks: &[PropValue]| {
+        let js_parts: Vec<String> = fields
+          .iter()
+          .zip(picks)
+          .map(|((field, _), value)| {
+            format!(
+              "{}: {}",
+              js_key_text(field.as_deref().unwrap_or_default()),
+              value.js
+            )
+          })
+          .collect();
+        let display_parts: Vec<String> = fields
+          .iter()
+          .zip(picks)
+          .map(|((field, _), value)| {
+            format!(
+              "{}: {}",
+              field.as_deref().unwrap_or_default(),
+              value.display
+            )
+          })
+          .collect();
+        prop_value(
+          format!("{{{}}}", js_parts.join(", ")),
+          format!("{name} {{ {} }}", display_parts.join(", ")),
+        )
+      };
+      let mut out = vec![combo(&smallest)];
+      for rank in 1 .. 12 {
+        for (index, pool) in pools.iter().enumerate() {
+          if let Some(value) = pool.get(rank) {
+            let mut picks = smallest.clone();
+            picks[index] = value.clone();
+            out.push(combo(&picks));
+          }
+        }
+      }
+      if fields.len() <= 3 {
+        let spans: Vec<usize> = pools.iter().map(|pool| pool.len().min(3)).collect();
+        let total: usize = spans.iter().product();
+        for n in 0 .. total {
+          let mut picks = smallest.clone();
+          let mut rest = n;
+          for (index, span) in spans.iter().enumerate() {
+            if *span > 0 {
+              picks[index] = pools[index][rest % span].clone();
+              rest /= span;
+            }
+          }
+          out.push(combo(&picks));
+        }
+      }
+      out.extend(prop_candidates(ty, 20));
+      out
+    },
+    PropArgType::Enum {
+      name,
+      tag,
+      variants,
+    } => {
+      if variants.is_empty() {
+        return vec![prop_value("undefined", "undefined")];
+      }
+      let mut out = Vec::new();
+      for (variant_name, fields) in variants {
+        let qualified = format!("{name}::{variant_name}");
+        if fields.is_empty() {
+          out.push(prop_value(json_string(variant_name), qualified));
+          continue;
+        }
+        if let [only] = fields.as_slice()
+          && only.0.is_none()
+        {
+          let inner_pool = prop_shrink_candidates(&only.1);
+          out.extend(inner_pool.into_iter().map(|value| {
+            prop_value(
+              format!(
+                "{{{}: {}, value: {}}}",
+                js_key_text(tag),
+                json_string(variant_name),
+                value.js
+              ),
+              format!("{qualified}({})", value.display),
+            )
+          }));
+          continue;
+        }
+        let pools: Vec<Vec<PropValue>> = fields
+          .iter()
+          .map(|(_, field_ty)| prop_shrink_candidates(field_ty))
+          .collect();
+        let smallest: Vec<PropValue> = pools
+          .iter()
+          .map(|pool| {
+            pool
+              .first()
+              .cloned()
+              .unwrap_or_else(|| prop_value("undefined", "undefined"))
+          })
+          .collect();
+        let combo = |picks: &[PropValue]| {
+          let mut js_parts = vec![format!(
+            "{}: {}",
+            js_key_text(tag),
+            json_string(variant_name)
+          )];
+          let mut display_parts = Vec::with_capacity(fields.len());
+          for ((field, _), value) in fields.iter().zip(picks) {
+            let key = field.as_deref().unwrap_or_default();
+            js_parts.push(format!("{}: {}", js_key_text(key), value.js));
+            display_parts.push(format!("{key}: {}", value.display));
+          }
+          prop_value(
+            format!("{{{}}}", js_parts.join(", ")),
+            format!("{qualified} {{ {} }}", display_parts.join(", ")),
+          )
+        };
+        out.push(combo(&smallest));
+        for rank in 1 .. 8 {
+          for (index, pool) in pools.iter().enumerate() {
+            if let Some(value) = pool.get(rank) {
+              let mut picks = smallest.clone();
+              picks[index] = value.clone();
+              out.push(combo(&picks));
+            }
+          }
+        }
+        if fields.len() <= 2 {
+          let spans: Vec<usize> = pools.iter().map(|pool| pool.len().min(3)).collect();
+          let total: usize = spans.iter().product();
+          for n in 0 .. total {
+            let mut picks = smallest.clone();
+            let mut rest = n;
+            for (index, span) in spans.iter().enumerate() {
+              if *span > 0 {
+                picks[index] = pools[index][rest % span].clone();
+                rest /= span;
+              }
+            }
+            out.push(combo(&picks));
+          }
+        }
+      }
+      out.extend(prop_candidates(ty, 20));
+      out
+    },
+    PropArgType::Unsupported => vec![prop_value("undefined", "undefined")],
+  }
+}
+
 struct PropTestCase {
   args: Vec<String>,
+  /// Per-argument counterexample spellings (the parts of `display`).
+  arg_displays: Vec<String>,
   display: String,
 }
 
@@ -581,9 +892,11 @@ fn prop_cases(
         args.push(value.js.clone());
         displays.push(value.display.clone());
       }
+      let display = displays.join(", ");
       PropTestCase {
         args,
-        display: displays.join(", "),
+        arg_displays: displays,
+        display,
       }
     })
     .collect()
@@ -596,6 +909,10 @@ pub struct PropTestMeta {
   returns_bool: bool,
   cases: Vec<PropTestCase>,
   seeds: Vec<u64>,
+  /// Per-parameter shrink pools, smallest first (see
+  /// [`prop_shrink_candidates`]); the runner substitutes pool entries
+  /// for a failing case's arguments while the failure reproduces.
+  shrink: Vec<Vec<PropValue>>,
 }
 
 pub fn collect_property_tests(
@@ -645,19 +962,56 @@ pub fn collect_property_tests(
       });
       let cases = prop_cases(&param_types, case_count, &item.name, seed);
       let seeds = case_seeds(&item.name, cases.len(), seed);
+      let shrink = param_types.iter().map(prop_shrink_candidates).collect();
       metas.push(PropTestMeta {
         name: item.name.clone(),
         returns_bool,
         cases,
         seeds,
+        shrink,
       });
     }
   }
   metas
 }
 
+/// Renders every parameter's shrink pool as the runner's `shrink`
+/// array-of-pools plus the parallel `shrinkDisplays` array.
+fn render_shrink_pools(pools: &[Vec<PropValue>]) -> (String, String) {
+  let values = pools
+    .iter()
+    .map(|pool| {
+      format!(
+        "[{}]",
+        pool
+          .iter()
+          .map(|value| value.js.clone())
+          .collect::<Vec<_>>()
+          .join(",")
+      )
+    })
+    .collect::<Vec<_>>()
+    .join(",");
+  let displays = pools
+    .iter()
+    .map(|pool| {
+      format!(
+        "[{}]",
+        pool
+          .iter()
+          .map(|value| json_string(&value.display))
+          .collect::<Vec<_>>()
+          .join(",")
+      )
+    })
+    .collect::<Vec<_>>()
+    .join(",");
+  (format!("[{values}]"), format!("[{displays}]"))
+}
+
 /// Renders the property-test metadata as the runner's `propTests`
-/// JavaScript object: name -> `{bool, cases, displays, seeds}`.
+/// JavaScript object:
+/// name -> `{bool, cases, displays, seeds, argDisplays, shrink, shrinkDisplays}`.
 pub fn render_prop_tests(metas: &[PropTestMeta]) -> String {
   let mut out = String::from("const propTests = {");
   for (index, meta) in metas.iter().enumerate() {
@@ -678,15 +1032,32 @@ pub fn render_prop_tests(metas: &[PropTestMeta]) -> String {
       .map(|case| json_string(&case.display))
       .collect::<Vec<_>>()
       .join(",");
+    let arg_displays = meta
+      .cases
+      .iter()
+      .map(|case| {
+        format!(
+          "[{}]",
+          case
+            .arg_displays
+            .iter()
+            .map(|display| json_string(display))
+            .collect::<Vec<_>>()
+            .join(",")
+        )
+      })
+      .collect::<Vec<_>>()
+      .join(",");
     let seeds = meta
       .seeds
       .iter()
       .map(|seed| json_string(&seed.to_string()))
       .collect::<Vec<_>>()
       .join(",");
+    let (shrink, shrink_displays) = render_shrink_pools(&meta.shrink);
     let _ = write!(
       out,
-      "{}:{{\"bool\":{},\"cases\":{cases},\"displays\":[{displays}],\"seeds\":[{seeds}]}}",
+      "{}:{{\"bool\":{},\"cases\":{cases},\"displays\":[{displays}],\"seeds\":[{seeds}],\"argDisplays\":[{arg_displays}],\"shrink\":{shrink},\"shrinkDisplays\":{shrink_displays}}}",
       json_string(&meta.name),
       meta.returns_bool,
     );
@@ -726,6 +1097,9 @@ pub struct ContractTestMeta {
   module_index: usize,
   cases: Vec<PropTestCase>,
   seeds: Vec<u64>,
+  /// Per-parameter shrink pools, smallest first (see
+  /// [`prop_shrink_candidates`]).
+  shrink: Vec<Vec<PropValue>>,
   /// Why no cases were generated (an unsupported parameter type):
   /// the runner prints a visible skip note instead of calling the
   /// function with `undefined`.
@@ -798,6 +1172,7 @@ pub fn collect_contract_tests(
           module_index: tree_index,
           cases: Vec::new(),
           seeds: Vec::new(),
+          shrink: Vec::new(),
           skip_reason: Some(format!("unsupported parameter type for `{}`", item.name)),
         });
         continue;
@@ -806,18 +1181,21 @@ pub fn collect_contract_tests(
       let cases = if param_types.is_empty() {
         vec![PropTestCase {
           args: Vec::new(),
+          arg_displays: Vec::new(),
           display: String::new(),
         }]
       } else {
         prop_cases(&param_types, PROPERTY_CASES, &test_name, seed)
       };
       let seeds = case_seeds(&test_name, cases.len(), seed);
+      let shrink = param_types.iter().map(prop_shrink_candidates).collect();
       metas.push(ContractTestMeta {
         name: test_name,
         fn_name: item.js_name(),
         module_index: tree_index,
         cases,
         seeds,
+        shrink,
         skip_reason: None,
       });
     }
@@ -827,8 +1205,8 @@ pub fn collect_contract_tests(
 
 /// Renders the contract-derived metadata as the runner's
 /// `contractTests` JavaScript array:
-/// `[{name, fn, module, cases, displays, seeds, skip}]`, where `skip` is
-/// `null` for runnable entries and the skip reason otherwise.
+/// `[{name, fn, module, cases, displays, seeds, argDisplays, shrink, shrinkDisplays, skip}]`,
+/// where `skip` is `null` for runnable entries and the skip reason otherwise.
 pub fn render_contract_tests(metas: &[ContractTestMeta]) -> String {
   let mut out = String::from("const contractTests = [");
   for (index, meta) in metas.iter().enumerate() {
@@ -859,9 +1237,26 @@ pub fn render_contract_tests(metas: &[ContractTestMeta]) -> String {
       .map(|seed| json_string(&seed.to_string()))
       .collect::<Vec<_>>()
       .join(",");
+    let arg_displays = meta
+      .cases
+      .iter()
+      .map(|case| {
+        format!(
+          "[{}]",
+          case
+            .arg_displays
+            .iter()
+            .map(|display| json_string(display))
+            .collect::<Vec<_>>()
+            .join(",")
+        )
+      })
+      .collect::<Vec<_>>()
+      .join(",");
+    let (shrink, shrink_displays) = render_shrink_pools(&meta.shrink);
     let _ = write!(
       out,
-      "{{\"name\":{},\"fn\":{},\"module\":{},\"cases\":{cases},\"displays\":[{displays}],\"seeds\":[{seeds}],\"skip\":{skip}}}",
+      "{{\"name\":{},\"fn\":{},\"module\":{},\"cases\":{cases},\"displays\":[{displays}],\"seeds\":[{seeds}],\"argDisplays\":[{arg_displays}],\"shrink\":{shrink},\"shrinkDisplays\":{shrink_displays},\"skip\":{skip}}}",
       json_string(&meta.name),
       json_string(&meta.fn_name),
       meta.module_index,
@@ -869,4 +1264,46 @@ pub fn render_contract_tests(metas: &[ContractTestMeta]) -> String {
   }
   out.push_str("];\n");
   out
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{PropArgType, prop_shrink_candidates};
+
+  #[test]
+  fn shrink_pools_are_smallest_first_and_deduplicated() {
+    let ints = prop_shrink_candidates(&PropArgType::Int);
+    let int_js: Vec<&str> = ints.iter().map(|value| value.js.as_str()).collect();
+    assert_eq!(&int_js[.. 3], ["0", "1", "-1"]);
+
+    let option = prop_shrink_candidates(&PropArgType::Option(Box::new(PropArgType::Int)));
+    assert_eq!(option[0].js, "undefined");
+    assert_eq!(option[0].display, "None");
+    assert_eq!(option[1].display, "Some(0)");
+
+    let array = prop_shrink_candidates(&PropArgType::Array(Box::new(PropArgType::Int)));
+    assert_eq!(array[0].js, "[]");
+    assert_eq!(array[1].js, "[0]");
+
+    let mut seen = std::collections::BTreeSet::new();
+    for value in &array {
+      assert!(
+        seen.insert(value.js.clone()),
+        "duplicate shrink candidate {}",
+        value.js
+      );
+    }
+  }
+
+  #[test]
+  fn shrink_pool_covers_generation_candidates() {
+    // Every generated Int value stays reachable as a shrink target.
+    let shrink = prop_shrink_candidates(&PropArgType::Int);
+    for value in super::INT_POOL {
+      assert!(
+        shrink.iter().any(|candidate| candidate.js == value),
+        "shrink pool must contain generated candidate {value}"
+      );
+    }
+  }
 }

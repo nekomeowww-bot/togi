@@ -110,6 +110,10 @@ pub fn run_command(args: RunArgs) -> ExitCode {
 
 /// Run `#[test]` functions with node.
 #[derive(Args)]
+#[allow(
+  clippy::struct_excessive_bools,
+  reason = "each bool is one independent `sumu test` flag"
+)]
 pub struct TestArgs {
   /// File or package directory holding the tests
   pub path: PathBuf,
@@ -130,6 +134,11 @@ pub struct TestArgs {
   /// the same counterexample
   #[arg(long)]
   pub seed: Option<u64>,
+  /// Print a single JSON report (per-test name/status, plus
+  /// counterexample, seed and message on failures) instead of human
+  /// result lines
+  #[arg(long, conflicts_with_all = ["update", "mutate"])]
+  pub json: bool,
 }
 
 #[allow(
@@ -145,6 +154,7 @@ pub fn test_command(args: TestArgs) -> ExitCode {
       fuzz: args.fuzz,
       mutate: args.mutate,
       seed: args.seed,
+      json: args.json,
     },
   )
 }

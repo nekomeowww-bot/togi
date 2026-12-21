@@ -693,8 +693,8 @@ fn test_property_failing_reports_counterexample() {
     "a failing property test must exit 1, got:\n{stdout}\n{stderr}"
   );
   assert!(
-    stdout.contains("FAIL alwaysGreater (counterexample: 0, 100)"),
-    "the first counterexample (a=0, b=100) must be reported:\n{stdout}"
+    stdout.contains("FAIL alwaysGreater (counterexample: 0, 0)"),
+    "the shrunk counterexample (a=0, b=0; originally a=0, b=100) must be reported:\n{stdout}"
   );
   assert!(stdout.contains("0 passed, 1 failed"), "{stdout}");
 }
@@ -1560,13 +1560,15 @@ fn test_seed_flag_replays_printed_seed_and_changes_cases() {
       .to_owned()
   };
 
-  // Default run: unchanged counterexample and printed seed.
+  // Default run: shrunk counterexample, but the printed seed is still
+  // the original failing case's seed (replaying it re-shrinks to the
+  // same line, asserted below).
   let (status, stdout, _) = run_sumu_test(&dir, &src);
   assert_eq!(status, 1, "default run must fail:\n{stdout}");
   let default_line = fail_line(&stdout);
   assert!(
-    default_line.starts_with("FAIL alwaysGreater (counterexample: 0, 100) seed: "),
-    "default output must stay byte-identical in shape:\n{default_line}"
+    default_line.starts_with("FAIL alwaysGreater (counterexample: 0, 0) seed: "),
+    "default output must keep its shape (shrunk counterexample, original seed):\n{default_line}"
   );
   let printed_seed = seed_of(&stdout);
   assert!(!printed_seed.is_empty(), "seed must print:\n{stdout}");
@@ -2312,6 +2314,145 @@ fn test_snapshot_update_cross_test_duplicate_snaps_rewrite_only_the_failing_test
   let (status, stdout, stderr) = run_sumu_test(&dir, &src);
   assert_eq!(status, 0, "rerun must pass:\n{stdout}\n{stderr}");
   assert!(stdout.contains("2 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_property_failure_shrinks_counterexample() {
+  if !has_node() {
+    eprintln!("skipping shrink execution test: no node on PATH");
+    return;
+  }
+  let dir = root("prop-shrink");
+  // First failing generated case for `small` is 42; shrinking tries
+  // smaller pool candidates and 10 is the first that still fails.
+  // For `arrSmall` the first failing case is `[1, -1, 42]`; shrinking
+  // keeps a still-failing length-3 array with smaller elements.
+  write(
+    &dir,
+    "main.tg",
+    "#[test]\nfn small(x: Int) -> Bool = x < 10\n\n\
+     #[test]\nfn arrSmall(xs: Array<Int>) -> Bool = xs.length < 3\n",
+  );
+  let target = dir.join("main.tg");
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &target);
+  assert_eq!(
+    status, 1,
+    "failing properties must exit 1:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("(counterexample: 10)"),
+    "42 must shrink to the still-failing 10:\n{stdout}"
+  );
+  assert!(
+    !stdout.contains("(counterexample: 42)"),
+    "the unshrunk counterexample must not print:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("(counterexample: [0, 0, 0])"),
+    "the array counterexample must shrink element-wise:\n{stdout}"
+  );
+
+  // The printed seed stays the original case's: replaying it reruns
+  // case 42 and re-shrinks to the identical line.
+  let seed_of = |text: &str| -> String {
+    let at = text
+      .find("(counterexample: 10)")
+      .expect("small failure printed");
+    let rest = &text[at ..];
+    let at = rest.find("seed: ").expect("seed printed");
+    rest[at + "seed: ".len() ..]
+      .chars()
+      .take_while(char::is_ascii_digit)
+      .collect()
+  };
+  let fail_line = |text: &str| -> String {
+    text
+      .lines()
+      .find(|line| line.starts_with("FAIL small"))
+      .expect("FAIL line printed")
+      .to_owned()
+  };
+  let printed_seed = seed_of(&stdout);
+  let (status, replay, stderr) = run_sumu(&dir, &[
+    "test",
+    target.to_str().unwrap(),
+    "--seed",
+    &printed_seed,
+    "--filter",
+    "small",
+  ]);
+  assert_eq!(
+    status, 1,
+    "seed replay must fail identically:\n{replay}\n{stderr}"
+  );
+  assert_eq!(
+    fail_line(&replay),
+    fail_line(&stdout),
+    "replaying the original seed must reproduce the shrunk line:\n{stdout}\n{replay}"
+  );
+}
+
+#[test]
+fn test_json_flag_emits_machine_readable_report() {
+  if !has_node() {
+    eprintln!("skipping --json execution test: no node on PATH");
+    return;
+  }
+  let dir = root("json-report");
+  write(
+    &dir,
+    "main.tg",
+    "#[test]\nfn good() {\n  inspect('a', 'a')\n}\n\n\
+     #[test]\nfn bad() {\n  inspect('b', 'a')\n}\n\n\
+     #[test]\nfn small(x: Int) -> Bool = x < 10\n\n\
+     #[ensures(result >= 0)]\nexport fn neg(n: Int) -> Int = n - 1\n",
+  );
+  let target = dir.join("main.tg");
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", target.to_str().unwrap(), "--json"]);
+  assert_eq!(status, 1, "failing suite must exit 1:\n{stdout}\n{stderr}");
+  let report: serde_json::Value =
+    serde_json::from_str(stdout.trim()).expect("--json stdout must parse as JSON");
+  assert_eq!(report["passed"], 1, "{report}");
+  assert_eq!(report["failed"], 3, "{report}");
+  let tests = report["tests"].as_array().expect("tests array");
+  let by_name = |name: &str| {
+    tests
+      .iter()
+      .find(|test| test["name"] == name)
+      .unwrap_or_else(|| panic!("{name} entry missing: {report}"))
+      .clone()
+  };
+  assert_eq!(by_name("good")["status"], "passed");
+  let bad = by_name("bad");
+  assert_eq!(bad["status"], "failed");
+  assert!(
+    bad["message"]
+      .as_str()
+      .is_some_and(|message| message.contains("inspect failed")),
+    "{bad}"
+  );
+  let small = by_name("small");
+  assert_eq!(small["status"], "failed");
+  assert_eq!(
+    small["counterexample"], "10",
+    "shrunk counterexample: {small}"
+  );
+  assert!(
+    small["seed"].as_str().is_some_and(|seed| !seed.is_empty()),
+    "seed must ride along as a decimal string: {small}"
+  );
+  let neg = by_name("contract_neg");
+  assert_eq!(neg["status"], "failed");
+  assert_eq!(neg["counterexample"], "0", "{neg}");
+  assert!(
+    neg["seed"].as_str().is_some_and(|seed| !seed.is_empty()),
+    "{neg}"
+  );
+  // No human result lines leak into JSON mode.
+  assert!(!stdout.contains("ok good"), "{stdout}");
+  assert!(!stdout.contains(" passed, "), "{stdout}");
 }
 
 /// Smoke check against the usability-loop fixture, when present
