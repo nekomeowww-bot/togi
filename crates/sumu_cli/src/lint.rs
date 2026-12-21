@@ -88,6 +88,31 @@ fn collect_findings(
   file_ids: &[togi_db::SourceFile],
   read_ok: &[bool],
 ) -> Vec<LintFinding> {
+  // Batch the lint pass so the contract rule's verification receipt
+  // is computed once for the whole invocation, not per file. Configs
+  // stay per-file (architecture rules resolve by path).
+  let indexed_pairs: Vec<(usize, togi_db::SourceFile, sumu_lint::LintConfig)> = files
+    .iter()
+    .enumerate()
+    .filter(|(index, _)| read_ok[*index])
+    .map(|(index, file)| {
+      (index, file_ids[index], sumu_lint::LintConfig {
+        architecture_rules: sumu_lint::architecture_rules_for_path(file),
+        grit_rules: Vec::new(),
+      })
+    })
+    .collect();
+  let pairs: Vec<(togi_db::SourceFile, sumu_lint::LintConfig)> = indexed_pairs
+    .iter()
+    .map(|&(_, file_id, ref config)| (file_id, config.clone()))
+    .collect();
+  let mut lint_by_index: Vec<Option<Vec<sumu_lint::LintDiagnostic>>> = vec![None; files.len()];
+  for ((_, diagnostics), &(index, _, _)) in sumu_lint::lint_files_with_configs(db, package, &pairs)
+    .into_iter()
+    .zip(&indexed_pairs)
+  {
+    lint_by_index[index] = Some(diagnostics);
+  }
   let mut findings: Vec<LintFinding> = Vec::new();
   for (index, file) in files.iter().enumerate() {
     if !read_ok[index] {
@@ -98,12 +123,10 @@ fn collect_findings(
     for diagnostic in togi_db::parse(db, file_id).diagnostics() {
       findings.push(finding(&display, diagnostic));
     }
-    let config = sumu_lint::LintConfig {
-      architecture_rules: sumu_lint::architecture_rules_for_path(file),
-      grit_rules: Vec::new(),
-    };
-    for diagnostic in sumu_lint::lint_file(db, package, file_id, &config) {
-      findings.push(finding(&display, &diagnostic.into_diagnostic()));
+    if let Some(diagnostics) = lint_by_index[index].take() {
+      for diagnostic in diagnostics {
+        findings.push(finding(&display, &diagnostic.into_diagnostic()));
+      }
     }
   }
   findings

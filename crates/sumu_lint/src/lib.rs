@@ -307,15 +307,33 @@ pub fn lint_files(
   files: &[togi_db::SourceFile],
   config: &LintConfig,
 ) -> Vec<(togi_db::SourceFile, Vec<LintDiagnostic>)> {
-  let receipt = files.iter().any(|&file| has_contract_attributes(db, file));
+  let pairs: Vec<(togi_db::SourceFile, LintConfig)> =
+    files.iter().map(|&file| (file, config.clone())).collect();
+  lint_files_with_configs(db, package, &pairs)
+}
+
+/// Like [`lint_files`], but per file.
+///
+/// Each file carries its own [`LintConfig`] (architecture/GritQL
+/// rules are resolved per file path by some callers). The
+/// verification receipt is still shared across the batch. Results
+/// are in input order.
+#[must_use]
+pub fn lint_files_with_configs(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  files: &[(togi_db::SourceFile, LintConfig)],
+) -> Vec<(togi_db::SourceFile, Vec<LintDiagnostic>)> {
+  let receipt = files
+    .iter()
+    .any(|&(file, _)| has_contract_attributes(db, file));
   let receipt = receipt.then(|| togi_verify::verify_package(db, package, None));
   files
     .iter()
-    .copied()
-    .map(|file| {
+    .map(|(file, config)| {
       (
-        file,
-        lint_file_with_receipt(db, package, file, config, receipt.as_ref()),
+        *file,
+        lint_file_with_receipt(db, package, *file, config, receipt.as_ref()),
       )
     })
     .collect()
