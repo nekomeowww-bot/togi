@@ -216,22 +216,89 @@ pub fn js_prop(expr: &str, name: &str) -> String {
   }
 }
 
-/// Registers (when cross-module) and returns the JavaScript name of a
-/// derived function `kind` on `decl` (`Type$encode`, …).
+/// Cross-module helper imports for one emitted module, allocating
+/// the local binding each `(module, exported)` pair is referenced
+/// by. Two modules may declare same-named types (`a.tg` and `b.tg`
+/// both deriving `Eq` on `Point`), so the first import of a name
+/// keeps it plain (`Point$eq`) and each later distinct import that
+/// would collide gets a deterministic suffix (`Point$eq_2`, …) in
+/// encounter order. One registry is shared by the AST emitter and
+/// the string-generated derived helpers so both agree on the alias
+/// for a pair, and [`Self::reserve`] pre-claims names this module
+/// declares itself (its own derived helpers) so an import never
+/// shadows them.
+#[derive(Default)]
+pub struct HelperImports {
+  /// `(declaring module, exported name)` → local binding.
+  aliases: BTreeMap<(String, String), String>,
+  /// Local names already bound in this module (reserved locals and
+  /// allocated aliases).
+  taken: BTreeSet<String>,
+}
+
+impl HelperImports {
+  /// Marks `local` bound in this module without importing it, so a
+  /// later import alias skips it.
+  pub fn reserve(&mut self, local: &str) {
+    self.taken.insert(local.to_owned());
+  }
+
+  /// The local binding for `exported` imported from `module`,
+  /// allocating the plain name or the next free `<name>_<n>` suffix
+  /// on first use and returning the same binding thereafter.
+  pub fn import_name(&mut self, module: &str, exported: &str) -> String {
+    let key = (module.to_owned(), exported.to_owned());
+    if let Some(local) = self.aliases.get(&key) {
+      return local.clone();
+    }
+    let mut local = exported.to_owned();
+    if self.taken.contains(&local) {
+      let mut suffix = 2_usize;
+      loop {
+        let candidate = format!("{exported}_{suffix}");
+        if !self.taken.contains(&candidate) {
+          local = candidate;
+          break;
+        }
+        suffix += 1;
+      }
+    }
+    self.taken.insert(local.clone());
+    self.aliases.insert(key, local.clone());
+    local
+  }
+
+  /// Imports grouped by declaring module as `(exported, local)`
+  /// pairs, in module-then-exported order.
+  pub fn by_module(&self) -> BTreeMap<String, Vec<(String, String)>> {
+    let mut grouped: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for ((module, exported), local) in &self.aliases {
+      grouped
+        .entry(module.clone())
+        .or_default()
+        .push((exported.clone(), local.clone()));
+    }
+    grouped
+  }
+}
+
+/// Registers (when cross-module) and returns the local JavaScript
+/// name of a derived function `kind` on `decl` (`Type$encode`, …):
+/// the plain name for a same-module declaration, otherwise the
+/// binding `imports` allocates for the import (see
+/// [`HelperImports`]).
 pub fn derived_js_name(
   decl: &togi_types::DeclKey,
   kind: &str,
   current: &str,
-  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  imports: &mut HelperImports,
 ) -> String {
   let js_name = format!("{}${kind}", decl.name);
-  if decl.module != current {
-    imports
-      .entry(decl.module.clone())
-      .or_default()
-      .insert(js_name.clone());
+  if decl.module == current {
+    js_name
+  } else {
+    imports.import_name(&decl.module, &js_name)
   }
-  js_name
 }
 
 /// Whether `decl` derives the trait `kind` (`encode`/`decode`/`inspect`).
@@ -253,7 +320,21 @@ pub fn decl_derives_kind(
 
 #[cfg(test)]
 mod tests {
-  use super::js_prop;
+  use super::{HelperImports, js_prop};
+
+  #[test]
+  fn helper_imports_alias_later_same_named_imports() {
+    let mut imports = HelperImports::default();
+    // A locally declared helper claims the plain name first.
+    imports.reserve("Point$eq");
+    assert_eq!(imports.import_name("a.tg", "Point$eq"), "Point$eq_2");
+    // The same pair keeps its binding; a later module suffixes again,
+    // skipping names already taken (including a real `Point$eq_3`).
+    assert_eq!(imports.import_name("a.tg", "Point$eq"), "Point$eq_2");
+    assert_eq!(imports.import_name("b.tg", "Point$eq"), "Point$eq_3");
+    assert_eq!(imports.import_name("c.tg", "Point$eq_3"), "Point$eq_3_2");
+    assert_eq!(imports.import_name("b.tg", "Point$hash"), "Point$hash");
+  }
 
   #[test]
   fn js_prop_spells_dot_and_computed_access() {

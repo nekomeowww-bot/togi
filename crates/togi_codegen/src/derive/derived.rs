@@ -1,13 +1,11 @@
-use std::{
-  collections::{BTreeMap, BTreeSet},
-  fmt::Write as _,
-};
+use std::{collections::BTreeSet, fmt::Write as _};
 
 use togi_db::{Db, Package, SourceFile};
 use togi_hir::{self, Item};
 
 use crate::{
   derive::{
+    HelperImports,
     decode::{InvariantCtx, decode_expr, decode_invariant_guards, invariant_temp_name},
     default_hash::{emit_enum_default, emit_enum_hash, emit_struct_default, emit_struct_hash},
     encode::encode_expr,
@@ -38,12 +36,13 @@ pub fn derived_functions(
   tree: &togi_hir::ModuleItemTree,
   none_prefix: &str,
   none_levels: &mut BTreeSet<usize>,
-) -> (String, BTreeMap<String, BTreeSet<String>>) {
+  imports: HelperImports,
+) -> (String, HelperImports) {
   let mut ctx = Derived {
     db,
     package,
     current: file.path(db).to_owned(),
-    imports: BTreeMap::new(),
+    imports,
     none_prefix,
     none_levels,
   };
@@ -194,7 +193,35 @@ pub fn derived_functions(
       _ => {},
     }
   }
-  (out, ctx.imports)
+  let imports = std::mem::take(&mut ctx.imports);
+  (out, imports)
+}
+
+/// Reserves the JS names of this module's own derived helpers
+/// (`Type$eq`, `Type$hash`, …) in `imports`, so a same-named helper
+/// imported from another module is aliased instead of colliding
+/// with the local declaration. Called before the module body lowers,
+/// so imports encountered there already skip the local names.
+pub fn reserve_local_derived_names(tree: &togi_hir::ModuleItemTree, imports: &mut HelperImports) {
+  for item in &tree.items {
+    let (name, derives) = match item {
+      Item::Struct(item) => (&item.name, item.derives),
+      Item::Enum(item) => (&item.name, item.derives),
+      _ => continue,
+    };
+    for (kind, derives_kind) in [
+      ("encode", derives.encode),
+      ("decode", derives.decode),
+      ("inspect", derives.inspect),
+      ("default", derives.default),
+      ("hash", derives.hash),
+      ("eq", derives.eq),
+    ] {
+      if derives_kind {
+        imports.reserve(&format!("{name}${kind}"));
+      }
+    }
+  }
 }
 
 /// Names a local `export { … }` specifier lists.
@@ -221,7 +248,7 @@ struct Derived<'a> {
   db: &'a dyn Db,
   package: Package,
   current: String,
-  imports: BTreeMap<String, BTreeSet<String>>,
+  imports: HelperImports,
   none_prefix: &'a str,
   none_levels: &'a mut BTreeSet<usize>,
 }

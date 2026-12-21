@@ -571,15 +571,17 @@ impl<'a> Emitter<'a> {
   }
 
   /// `import { Type$name, … } from '<declaring module>'` for the
-  /// cross-module methods this module references.
-  pub fn method_import_statement(&self, module: &str, names: &BTreeSet<String>) -> Statement<'a> {
+  /// cross-module methods/helpers this module references. `names`
+  /// are `(exported, local)` pairs: the local differs (aliased)
+  /// when another module's same-named helper was imported first.
+  pub fn method_import_statement(&self, module: &str, names: &[(String, String)]) -> Statement<'a> {
     let span = Span::new(0, 0);
     let mut specifiers = ArenaVec::new_in(&self.builder);
-    for name in names {
+    for (exported, local) in names {
       let specifier = ImportDeclarationSpecifier::new_import_specifier(
         span,
-        self.module_export_name(span, name),
-        self.binding_identifier(span, name),
+        self.module_export_name(span, exported),
+        self.binding_identifier(span, local),
         ImportOrExportKind::Value,
         &self.builder,
       );
@@ -602,14 +604,12 @@ impl<'a> Emitter<'a> {
   /// registering a cross-module import when the method lives in
   /// another module.
   pub fn method_fn_expr(&mut self, span: Span, js_name: &str, module: &str) -> Expression<'a> {
-    if module != self.from_path {
-      self
-        .method_imports
-        .entry(module.to_owned())
-        .or_default()
-        .insert(js_name.to_owned());
-    }
-    self.ident_expr(span, js_name)
+    let local = if module == self.from_path {
+      js_name.to_owned()
+    } else {
+      self.helper_imports.import_name(module, js_name)
+    };
+    self.ident_expr(span, &local)
   }
 
   /// Whether `imported` from the `.tg` module `source` names an

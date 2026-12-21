@@ -1,11 +1,9 @@
-use std::{
-  collections::{BTreeMap, BTreeSet},
-  fmt::Write as _,
-};
+use std::fmt::Write as _;
 
 use togi_db::{Db, Package};
 
 use crate::derive::{
+  HelperImports,
   decl_derives_kind,
   decode::{InvariantCtx, invariant_temp_name, lower_invariant_test},
   derived_js_name,
@@ -20,7 +18,7 @@ pub fn default_expr(
   package: Package,
   ty: &togi_types::Type,
   current: &str,
-  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  imports: &mut HelperImports,
 ) -> String {
   match ty.data() {
     togi_types::TypeData::Int | togi_types::TypeData::Number => "0".to_owned(),
@@ -90,7 +88,7 @@ pub fn hash_stmts(
   ty: &togi_types::Type,
   expr: &str,
   current: &str,
-  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  imports: &mut HelperImports,
   out: &mut String,
   indent: &str,
   counter: &mut usize,
@@ -319,7 +317,7 @@ pub fn emit_struct_default(
   prefix: &str,
   fields: &[togi_types::FieldSig],
   current: &str,
-  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  imports: &mut HelperImports,
   out: &mut String,
   invariants: &[String],
   inv_ctx: &InvariantCtx,
@@ -374,7 +372,7 @@ pub fn emit_enum_default(
   tag: &str,
   variants: &[togi_types::VariantSig],
   current: &str,
-  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  imports: &mut HelperImports,
   out: &mut String,
 ) {
   let _ = writeln!(out, "{prefix}function {name}$default() {{");
@@ -408,7 +406,7 @@ pub fn emit_struct_hash(
   prefix: &str,
   fields: &[togi_types::FieldSig],
   current: &str,
-  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  imports: &mut HelperImports,
   out: &mut String,
 ) {
   hash_prologue(out, name, prefix);
@@ -454,7 +452,7 @@ pub fn emit_enum_hash(
   tag: &str,
   variants: &[togi_types::VariantSig],
   current: &str,
-  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  imports: &mut HelperImports,
   out: &mut String,
 ) {
   hash_prologue(out, name, prefix);

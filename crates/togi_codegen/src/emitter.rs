@@ -24,7 +24,12 @@ use togi_db::{Db, Package};
 use togi_hir::{self, BinaryOp, ExprId, ResolvedExpr, ResolvedPattern, UnaryOp};
 use togi_syntax::TextRange;
 
-use crate::{derive::eq::EqShape, patterns::PathSeg, scope::Scope, tco::TcoCtx};
+use crate::{
+  derive::{HelperImports, eq::EqShape},
+  patterns::PathSeg,
+  scope::Scope,
+  tco::TcoCtx,
+};
 
 /// Whether an effect row needs evidence passing (ADR-0007): it
 /// contains a handled (non-native) effect or an effect variable.
@@ -123,9 +128,11 @@ pub struct Emitter<'a> {
   pub method_calls: BTreeMap<u32, togi_types::MethodCall>,
   /// Method values inference resolved, by expression arena index.
   pub method_values: BTreeMap<u32, togi_types::MethodValue>,
-  /// Cross-module method functions this module references, by
-  /// declaring module path: emitted as imports at the top.
-  pub method_imports: BTreeMap<String, BTreeSet<String>>,
+  /// Cross-module method/derived-helper imports this module
+  /// references, with the local binding each is referenced by
+  /// (same-named helpers from different modules are aliased apart,
+  /// see [`HelperImports`]): emitted as imports at the top.
+  pub helper_imports: HelperImports,
   /// Nested-`None` decode temporaries declared for the pattern
   /// subject currently being matched, keyed by subject and path
   /// (see [`Self::declare_decode_temps`]): each decode level is

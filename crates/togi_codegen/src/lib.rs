@@ -88,7 +88,10 @@ mod stmt;
 mod tco;
 mod tsconfig;
 
-use derive::{decode::decode_expr, derived::derived_functions};
+use derive::{
+  decode::decode_expr,
+  derived::{derived_functions, reserve_local_derived_names},
+};
 use emitter::{
   Emitter,
   ctl_name_prefix,
@@ -228,7 +231,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     pattern_types: BTreeMap::new(),
     method_calls: BTreeMap::new(),
     method_values: BTreeMap::new(),
-    method_imports: BTreeMap::new(),
+    helper_imports: derive::HelperImports::default(),
     decode_temps: BTreeMap::new(),
     guard_paths: BTreeMap::new(),
     guard_depth: 0,
@@ -265,6 +268,10 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     poly_temp,
     poly_temp_used: false,
   };
+  // This module's own derived helpers (`Type$eq`, …) claim their
+  // names before any body lowers, so a same-named helper imported
+  // from another module is aliased apart from the local declaration.
+  reserve_local_derived_names(&tree.tree, &mut emitter.helper_imports);
 
   // Effect-polymorphic top-level functions (`with e`): emitted as
   // generators, so references to them in any body are marked as
@@ -466,19 +473,24 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
   // text, which would corrupt user string literals and the
   // source map's line numbers.
   let mut none_levels = emitter.used_none_levels();
-  let (derived, derived_imports) = derived_functions(
+  // The derived helpers share the emitter's import registry, so a
+  // helper referenced both directly and through a derived type
+  // resolves to one local binding (aliased when a same-named helper
+  // from another module was imported first).
+  let (derived, helper_imports) = derived_functions(
     db,
     package,
     file,
     &tree.tree,
     &emitter.none_prefix,
     &mut none_levels,
+    std::mem::take(&mut emitter.helper_imports),
   );
-  let mut helper_imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+  emitter.helper_imports = helper_imports;
   let mut helpers = String::new();
   if !emitter.decode_helpers.is_empty() {
     let current = file.path(db).to_owned();
-    for (name, ty) in &emitter.decode_helpers {
+    for (name, ty) in &emitter.decode_helpers.clone() {
       let label = ty.to_string();
       let code_expr = decode_expr(
         db,
@@ -487,7 +499,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
         "raw",
         &label,
         &current,
-        &mut helper_imports,
+        &mut emitter.helper_imports,
         &emitter.none_prefix,
         &mut none_levels,
       );
@@ -497,25 +509,12 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
       );
     }
   }
-  let mut all_imports: BTreeMap<String, BTreeSet<String>> = emitter.method_imports.clone();
-  for (module, names) in &derived_imports {
-    all_imports
-      .entry(module.clone())
-      .or_default()
-      .extend(names.iter().cloned());
-  }
-  for (module, names) in &helper_imports {
-    all_imports
-      .entry(module.clone())
-      .or_default()
-      .extend(names.iter().cloned());
-  }
   let mut program: Vec<Statement<'_>> = Vec::new();
   if let Some(statement) = emitter.jsx_import_statement() {
     program.push(statement);
   }
-  for (module, names) in &all_imports {
-    program.push(emitter.method_import_statement(module, names));
+  for (module, names) in emitter.helper_imports.by_module() {
+    program.push(emitter.method_import_statement(&module, &names));
   }
   let top_span = oxc_span::Span::new(0, 0);
   for level in &none_levels {

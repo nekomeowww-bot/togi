@@ -1,12 +1,9 @@
-use std::{
-  collections::{BTreeMap, BTreeSet},
-  fmt::Write as _,
-};
+use std::{collections::BTreeMap, fmt::Write as _};
 
 use togi_db::{Db, Package};
 
 use crate::{
-  derive::{derived_js_name, eq::EqShape, eq_shape_of, js_prop, js_sq},
+  derive::{HelperImports, derived_js_name, eq::EqShape, eq_shape_of, js_prop, js_sq},
   emitter::Emitter,
 };
 
@@ -19,7 +16,7 @@ struct EqStr<'x> {
   db: &'x dyn Db,
   package: Package,
   current: &'x str,
-  imports: &'x mut BTreeMap<String, BTreeSet<String>>,
+  imports: &'x mut HelperImports,
   comparators: BTreeMap<String, String>,
   counter: usize,
 }
@@ -29,7 +26,7 @@ impl<'x> EqStr<'x> {
     db: &'x dyn Db,
     package: Package,
     current: &'x str,
-    imports: &'x mut BTreeMap<String, BTreeSet<String>>,
+    imports: &'x mut HelperImports,
     generic_params: &[String],
   ) -> Self {
     Self {
@@ -222,7 +219,7 @@ pub fn emit_struct_eq(
   fields: &[togi_types::FieldSig],
   generic_params: &[String],
   current: &str,
-  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  imports: &mut HelperImports,
   out: &mut String,
 ) {
   let _ = writeln!(out, "{}", eq_header(name, prefix, generic_params));
@@ -261,7 +258,7 @@ pub fn emit_enum_eq(
   variants: &[togi_types::VariantSig],
   generic_params: &[String],
   current: &str,
-  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  imports: &mut HelperImports,
   out: &mut String,
 ) {
   let _ = writeln!(out, "{}", eq_header(name, prefix, generic_params));

@@ -1,7 +1,4 @@
-use std::{
-  collections::{BTreeMap, BTreeSet},
-  fmt::Write as _,
-};
+use std::fmt::Write as _;
 
 use oxc_allocator::ArenaVec;
 use oxc_ast::ast::{
@@ -19,7 +16,7 @@ use togi_db::{Db, Package};
 use togi_hir::{self, Body, BodySourceMap, CallArg, ExprId, ResolvedExpr};
 
 use crate::{
-  derive::{decl_derives_kind, derived_js_name, js_prop, js_sq},
+  derive::{HelperImports, decl_derives_kind, derived_js_name, js_prop, js_sq},
   emitter::Emitter,
 };
 
@@ -31,7 +28,7 @@ pub fn inspect_expr(
   ty: &togi_types::Type,
   expr: &str,
   current: &str,
-  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  imports: &mut HelperImports,
 ) -> String {
   let fallback = format!(
     "(typeof {expr} === 'object' && {expr} !== null ? JSON.stringify({expr}) : String({expr}))"

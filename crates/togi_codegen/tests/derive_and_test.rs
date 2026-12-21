@@ -326,6 +326,92 @@ console.log(make() == make())\n";
 }
 
 #[test]
+fn same_named_eq_types_in_two_modules_keep_distinct_helper_bindings() {
+  if !has_node() {
+    eprintln!("skipping node same-named-eq test: no node on PATH");
+    return;
+  }
+  // Regression: `a` and `b` both declare `Point` with `#[derive(Eq)]`;
+  // importing both `Point$eq` helpers under one local name is a JS
+  // duplicate-declaration SyntaxError. The first import keeps the
+  // plain name; the later collision is aliased (`Point$eq_2`).
+  let a = "\
+#[derive(Eq)]\n\
+export struct Point { x: Int, y: Int }\n\
+export fn makeA() -> Point = Point { x: 1, y: 2 }\n";
+  let b = "\
+#[derive(Eq)]\n\
+export struct Point { x: Int, y: Int }\n\
+export fn makeB() -> Point = Point { x: 1, y: 3 }\n";
+  let main = "\
+import { makeA } from './a.tg'\n\
+import { makeB } from './b.tg'\n\
+console.log(makeA() == makeA())\n\
+console.log(makeB() == makeB())\n";
+  let (codes, stdout) = compile_and_run_files(
+    "same-named-eq",
+    &[("a.tg", a), ("b.tg", b), ("main.tg", main)],
+    "main.tg",
+  );
+  assert_eq!(
+    stdout.trim(),
+    "true\ntrue",
+    "same-named eq results:\n{stdout}"
+  );
+  assert!(
+    codes["main.tg"].contains("import { Point$eq } from './a.js';")
+      && codes["main.tg"].contains("import { Point$eq as Point$eq_2 } from './b.js';"),
+    "later same-named helper import must be aliased:\n{}",
+    codes["main.tg"]
+  );
+}
+
+#[test]
+fn same_named_eq_and_hash_fields_do_not_collide_in_local_derived_type() {
+  if !has_node() {
+    eprintln!("skipping node same-named-eq-hash test: no node on PATH");
+    return;
+  }
+  // Same collision through the string-generated derived helpers: a
+  // local `Wrap` deriving `Eq`/`Hash` over both modules' `Point`
+  // fields references both `Point$eq` and both `Point$hash` imported
+  // helpers; the aliases must agree with the direct comparisons.
+  let a = "\
+#[derive(Eq, Hash)]\n\
+export struct Point { x: Int, y: Int }\n\
+export fn makeA() -> Point = Point { x: 1, y: 2 }\n";
+  let b = "\
+#[derive(Eq, Hash)]\n\
+export struct Point { x: Int, y: Int }\n\
+export fn makeB() -> Point = Point { x: 1, y: 3 }\n";
+  let main = "\
+import { makeA, Point as APoint } from './a.tg'\n\
+import { makeB, Point as BPoint } from './b.tg'\n\
+#[derive(Eq, Hash)]\n\
+export struct Wrap { a: APoint, b: BPoint }\n\
+export fn makeWrap() -> Wrap = Wrap { a: makeA(), b: makeB() }\n\
+export fn wrapHash(w: Wrap) -> Int = Wrap::hash(w)\n\
+console.log(makeWrap() == makeWrap())\n\
+console.log(wrapHash(makeWrap()) == wrapHash(makeWrap()))\n";
+  let (codes, stdout) = compile_and_run_files(
+    "same-named-eq-hash",
+    &[("a.tg", a), ("b.tg", b), ("main.tg", main)],
+    "main.tg",
+  );
+  assert_eq!(
+    stdout.trim(),
+    "true\ntrue",
+    "same-named eq/hash results:\n{stdout}"
+  );
+  assert!(
+    codes["main.tg"].contains("Point$eq as Point$eq_2")
+      && codes["main.tg"].contains("Point$hash as Point$hash_2"),
+    "later same-named eq/hash helper imports must be aliased:\n{}",
+    codes["main.tg"]
+  );
+}
+
+#[test]
 fn unexported_type_hash_helper_is_exported_for_cross_module_use() {
   // `$hash` shares the `$eq` emission prefix: both helpers are
   // always exported so a cross-module reference can never import a

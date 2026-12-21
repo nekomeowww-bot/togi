@@ -27,7 +27,7 @@ use togi_hir::{
 };
 
 use crate::{
-  derive::{decl_derives_kind, derived_js_name, js_key, js_prop, js_sq},
+  derive::{HelperImports, decl_derives_kind, derived_js_name, js_key, js_prop, js_sq},
   emitter::{Emitter, ctl_name_prefix, none_name_prefix, poly_temp_name, span_of},
   expr::jsx::jsx_helper_name,
   patterns::{PathSeg, array_layout},
@@ -51,7 +51,7 @@ pub fn decode_expr(
   expr: &str,
   label: &str,
   current: &str,
-  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  imports: &mut HelperImports,
   none_prefix: &str,
   none_levels: &mut BTreeSet<usize>,
 ) -> String {
@@ -388,7 +388,7 @@ pub fn lower_invariant_test(inv_text: &str, temp: &str, ctx: &InvariantCtx) -> O
     pattern_types: BTreeMap::new(),
     method_calls: BTreeMap::new(),
     method_values: BTreeMap::new(),
-    method_imports: BTreeMap::new(),
+    helper_imports: HelperImports::default(),
     decode_temps: BTreeMap::new(),
     guard_paths: BTreeMap::new(),
     guard_depth: 0,

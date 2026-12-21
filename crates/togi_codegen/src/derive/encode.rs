@@ -1,8 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use togi_db::{Db, Package};
 
-use crate::derive::{decl_derives_kind, derived_js_name, js_key, js_prop};
+use crate::derive::{HelperImports, decl_derives_kind, derived_js_name, js_key, js_prop};
 
 /// The JSON-safe encoding of an `Option<T>` payload inside a tagged
 /// `{ some: … }` wrapper (ADR-0015): `()` becomes `null` (its runtime
@@ -15,7 +13,7 @@ pub fn encode_tagged_inner(
   ty: &togi_types::Type,
   expr: &str,
   current: &str,
-  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  imports: &mut HelperImports,
 ) -> String {
   if matches!(ty.data(), togi_types::TypeData::Unit) {
     "null".to_owned()
@@ -35,7 +33,7 @@ pub fn encode_expr(
   ty: &togi_types::Type,
   expr: &str,
   current: &str,
-  imports: &mut BTreeMap<String, BTreeSet<String>>,
+  imports: &mut HelperImports,
 ) -> String {
   match ty.data() {
     togi_types::TypeData::Array(elem) => {
