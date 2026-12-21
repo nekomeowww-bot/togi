@@ -1718,7 +1718,7 @@ the form (usually with a diagnostic that shows the togi form).
 | `panic(message)` / `unreachable()` (inline `throw new Error(…)`; `return`/`break`/`continue` as `Never` expressions in arm and `= expr` bodies) | Compiles |
 | `Option` / `Result` construction and matching (`Some`, `None`, `Ok`, `Err`) | Compiles |
 | `Option` / `Result` methods (`.unwrapOr`, `.unwrapOrElse`, `.unwrap`, `.expect`, `.map`, `.mapErr`, `.andThen`, `.orElse`, `.isSome`, `.isNone`, `.isOk`, `.isErr`, `.ok`, `.err`, `.okOr`) | Compiles — each call is emitted inline (temporaries and conditionals, no helpers, ADR-0014); `expect`/`unwrap` panic with `throw new Error(...)` |
-| Value semantics / copying (ADR-0006: mutating `a` after `let b = a` never changes `b`) | Not implemented yet — records and arrays alias (two names, one JS object); `mut` controls rebinding only (see Bindings) |
+| Value semantics / copying (ADR-0006: mutating `a` after `let b = a` never changes `b`) | Compiles — arrays, maps, sets, records and plain-object structs are shallow-copied on aliasing bindings/assignments (nested values still alias); `mut` controls rebinding only (see Bindings) |
 | `.d.ts` output (TypeScript declaration files, ADR-0001) | Compiles — `togi build` writes `<stem>.d.ts` alongside each `.js` (and `.js.map`), for a single file and for a package; a failed build removes the stale `.d.ts` too. Types map as `Number`/`Int` → `number`, `Option<T>` → `T \| undefined`, `Result<T, E>` → `{ readonly ok: true; readonly value: T } \| { readonly ok: false; readonly error: E }`, a one-field `struct` → a branded type, an `enum` → a discriminated union, `Async` → `Promise<…>`, handled effects → a trailing `handlers` parameter; `Extern` becomes `unknown` (never `any`) |
 | Postfix `.try`, `.await`, and `?` inside a function; chains such as `fetch(...).await.try?` | Compiles |
 | Relative imports with `.tg` / `.tgx` / `.js` (in a package), package imports (`'react'`, `'node:fs/promises'`), namespace/default/side-effect imports, `export` declarations, `export default`, re-exports in a package | Compiles |
@@ -1754,7 +1754,9 @@ is skipped until it is installed. Second,
 togi's own types (see `match` and patterns); a `match` over an
 `Extern` or `Unknown` subject still needs a catch-all `_` arm and
 keeps a runtime throw behind it. Third,
-records and arrays alias instead of copying (see the rows above).
+records, plain-object structs, arrays, maps and sets copy on
+aliasing bindings (shallow: nested values still alias; see the
+rows above).
 
 ## Naming
 
