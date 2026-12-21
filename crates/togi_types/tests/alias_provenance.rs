@@ -1215,3 +1215,216 @@ fn extern_escape_verdicts_flow_through_identity_call_arguments_and_pipes() {
   );
   assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one spelling per repro form, kept together for the audit trail"
+)]
+fn substituted_provenance_reaches_receivers_pipes_returns_and_block_locals() {
+  // F4 namespace: a member call on the substituted parameter inside
+  // the traced closure body.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let f = (x) => x.secret()\n\
+         f(aa)\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // F4 namespace: a destructured field of the substituted parameter.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let f = (x) => {\n\
+           let { secret } = x\n\
+           secret()\n\
+         }\n\
+         f(aa)\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // F1 namespace: a pipe capture on the substituted parameter.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let f = (x) => x |> _.secret()\n\
+         f(aa)\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // F2 namespace: a block-local closure returned by a factory.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let mk = () => {\n\
+           let h = (x) => x\n\
+           h\n\
+         }\n\
+         mk()(aa).secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // F3 namespace: a block-local closure returned by `return`.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let mk = () => {\n\
+           let h = (x) => x\n\
+           return h\n\
+         }\n\
+         mk()(aa).secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Clean controls: entry members through every spelling pass.
+  for main in [
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let f = (x) => x.pubFn()\n\
+       f(aa)\n\
+     }\n",
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let f = (x) => {\n\
+         let { pubFn } = x\n\
+         pubFn()\n\
+       }\n\
+       f(aa)\n\
+     }\n",
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let f = (x) => x |> _.pubFn()\n\
+       f(aa)\n\
+     }\n",
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let mk = () => {\n\
+         let h = (x) => x\n\
+         h\n\
+       }\n\
+       mk()(aa).pubFn()\n\
+     }\n",
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let mk = () => {\n\
+         let h = (x) => x\n\
+         return h\n\
+       }\n\
+       mk()(aa).pubFn()\n\
+     }\n",
+  ] {
+    let diagnostics = check_with_aa_source(main);
+    assert!(
+      !diagnostics
+        .iter()
+        .any(|d| d.contains("togi/missing-export")),
+      "{diagnostics:?} for {main:?}"
+    );
+  }
+  // F4 extern: a member call on the substituted parameter.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => x.register(() => later().await)\n\
+       f(api)\n\
+       }}\n"
+    ),
+  ));
+  // F4 extern: a destructured field of the substituted parameter.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => {{\n\
+         let {{ register }} = x\n\
+         register(() => later().await)\n\
+       }}\n\
+       f(api)\n\
+       }}\n"
+    ),
+  ));
+  // F1 extern: a pipe capture on the substituted parameter.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => x |> _.register(() => later().await)\n\
+       f(api)\n\
+       }}\n"
+    ),
+  ));
+  // F2 extern: a block-local closure returned by a factory.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let mk = () => {{\n\
+         let h = (x) => x\n\
+         h\n\
+       }}\n\
+       mk()(api).register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // F3 extern: a block-local closure returned by `return`.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let mk = () => {{\n\
+         let h = (x) => x\n\
+         return h\n\
+       }}\n\
+       mk()(api).register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Clean controls: `Promise`-accepting declarations through every
+  // spelling pass.
+  for main in [
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => x.register(() => later().await)\n\
+       f(api)\n\
+       }}\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => x |> _.register(() => later().await)\n\
+       f(api)\n\
+       }}\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let mk = () => {{\n\
+         let h = (x) => x\n\
+         return h\n\
+       }}\n\
+       mk()(api).register(() => later().await)\n\
+       }}\n"
+    ),
+  ] {
+    let diagnostics = check_with_bare_dep(PROMISE_DTS, &main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
+}

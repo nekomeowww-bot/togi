@@ -2085,6 +2085,11 @@ impl Checker<'_> {
             let _ = self.infer(arg.expr, None);
           }
         }
+        // ADR-0016 traced bodies: a call tracing to a closure in
+        // this body replays the closure's escapes under the
+        // arguments' seeded provenances (a member call on a
+        // substituted parameter the body was inferred without).
+        self.scan_traced_call_escapes(callee, arg_refs);
         // The callee's row is performed by the call (after argument
         // checking, so row variables the arguments pinned are read
         // in their bound form).
@@ -2099,6 +2104,9 @@ impl Checker<'_> {
         for arg in arg_refs {
           let _ = self.infer(arg.expr, None);
         }
+        // As in the `Function` arm: replay a traced closure
+        // body's escapes under the seeded provenances.
+        self.scan_traced_call_escapes(callee, arg_refs);
         ret
       },
       // ADR-0004: `Unknown` is deliberately not this arm — an
