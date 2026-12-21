@@ -2,8 +2,12 @@
 //! (ADR-0007, row 7.15): run a program with recording, resp.
 //! replaying, `std` effect handlers.
 //!
-//! Recording wraps the production handlers (the same live semantics
-//! as `@togi-lang/std`'s `defaultHandlers`): every `Random.randomInt`,
+//! Recording wraps the production handlers (the same semantics as
+//! `@togi-lang/std`'s `defaultHandlers`, including its linked
+//! `Clock`/`Task` pair: a virtual clock seeded from `Date.now()` at
+//! first use and advanced by `Clock.sleep`/`Task.sleep`, so elapsed
+//! time measured around a sleep equals the slept amount — in
+//! production and in record mode alike): every `Random.randomInt`,
 //! `Clock.now`/`Clock.sleep`, and `Task.sleep` call is appended to
 //! the trace file as one JSONL line
 //! `{"args":[0,100],"effect":"Random","op":"randomInt","result":42}`
@@ -389,18 +393,30 @@ const randomInt = (min, max) => {{
   recordCall('Random', 'randomInt', [min, max], result);
   return result;
 }};
-const liveTask = makeTaskHandler(() => undefined);
+let virtualNow = null;
+const seedVirtualClock = () => {{
+  if (virtualNow === null) {{
+    virtualNow = Date.now();
+  }}
+}};
+const advanceVirtualClock = ms => {{
+  if (!Number.isFinite(ms) || ms < 0) {{
+    throw new RangeError('sleep: ms must be finite and >= 0, got ' + ms);
+  }}
+  seedVirtualClock();
+  virtualNow += ms;
+}};
+const liveTask = makeTaskHandler(advanceVirtualClock);
 const handlers = {{
   Clock: {{
     now: () => {{
-      const result = Date.now();
+      seedVirtualClock();
+      const result = virtualNow;
       recordCall('Clock', 'now', [], result);
       return result;
     }},
     sleep: async ms => {{
-      if (!Number.isFinite(ms) || ms < 0) {{
-        throw new RangeError('sleep: ms must be finite and >= 0, got ' + ms);
-      }}
+      advanceVirtualClock(ms);
       recordCall('Clock', 'sleep', [ms], null);
     }},
   }},

@@ -197,27 +197,26 @@ fn now_results(recorded: &str) -> Vec<i64> {
 }
 
 #[test]
-fn record_mode_now_delegates_to_the_live_clock() {
-  // LOW-2 regression: recording `Clock.now` must read the live wall
-  // clock per call, not a virtual clock advanced only by sleeps —
-  // otherwise a program polling `now()` spins forever on a flat
-  // timestamp. The spin cap turns that regression into a failed
-  // assertion instead of a hang: under a frozen clock every recorded
-  // `now` result is identical, so the final delta is 0.
+fn record_mode_sleep_advances_clock_like_production() {
+  // LOW regression: record mode must wrap the production linked
+  // `Clock`/`Task` pair — a virtual clock seeded from `Date.now()`
+  // at first use and advanced by sleeps, exactly like
+  // `@togi-lang/std`'s `defaultHandlers` — not a live `Date.now()`
+  // per `now()` call with inert sleep. So `sleep(50)` then
+  // `now() - start` measures the slept amount (50), even though no
+  // real time elapses while the virtual sleep runs.
   if !has_node() {
-    eprintln!("skipping record/replay live-clock test: no node on PATH");
+    eprintln!("skipping record/replay virtual-clock test: no node on PATH");
     return;
   }
-  let dir = root("live-clock");
+  let dir = root("virtual-clock");
   write(
     &dir,
     "m.tg",
     "let start = now()\n\
-     let mut spins = 0\n\
-     while now() - start < 50 && spins < 5000000 {\n\
-     \x20 spins = spins + 1\n\
-     }\n\
-     console.log(now() - start >= 50)\n",
+     sleep(50)\n\
+     console.log(now() - start >= 50)\n\
+     console.log(now() - start)\n",
   );
   let trace = dir.join("trace.jsonl");
   let trace_text = trace.to_string_lossy().into_owned();
@@ -241,8 +240,8 @@ fn record_mode_now_delegates_to_the_live_clock() {
   .expect("wall millis fit in i64");
   assert_eq!(status, 0, "recording run failed:\n{stdout}\n{stderr}");
   assert_eq!(
-    stdout, "true\n",
-    "polling program must observe time passing:\n{stdout}"
+    stdout, "true\n50\n",
+    "sleep-then-now must measure the slept amount:\n{stdout}"
   );
 
   let recorded = fs::read_to_string(&trace).expect("trace file was written");
@@ -258,11 +257,11 @@ fn record_mode_now_delegates_to_the_live_clock() {
   let delta = results.last().expect("at least two results") - results[0];
   assert!(
     delta >= 50,
-    "recorded now() values must advance with the live clock (delta {delta}):\n{recorded}"
+    "recorded now() values must advance by the slept amount (delta {delta}):\n{recorded}"
   );
   assert!(
     results[0] >= window_start - 1000 && results[0] <= window_end + 1000,
-    "first recorded now() ({}) must be a live wall timestamp in [{window_start}, {window_end}]",
+    "first recorded now() ({}) must be seeded from the wall clock in [{window_start}, {window_end}]",
     results[0]
   );
 

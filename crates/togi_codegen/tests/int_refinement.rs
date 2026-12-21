@@ -290,6 +290,48 @@ export fn pipedZero() -> Int = 0 |> 7.div\n";
 }
 
 #[test]
+fn int_div_is_not_evaluated_when_guarded_out() {
+  // HIGH regression: the zero-divisor guard and operand bindings
+  // must not hoist out of the enclosing short-circuit/branch —
+  // `d != 0 && 10.div(d) > 1` with `d == 0` and the else branch of
+  // `if n > 0 { 10.div(n) } else { 7 }` with `n == 0` must not throw.
+  // The pipe spelling shares the lowering and is guarded out too.
+  let source = "\
+export fn guardedAnd(d: Int) -> Bool = d != 0 && 10.div(d) > 1\n\
+export fn guardedPipe(d: Int) -> Bool = d != 0 && (d |> 10.div) > 1\n\
+export fn branchDiv(n: Int) -> Int = if n > 0 { 10.div(n) } else { 7 }\n\
+export fn unguarded(a: Int, b: Int) -> Int = a.div(b)\n";
+  let code = emit(source);
+  assert!(
+    code.contains("Int.div: division by zero"),
+    "div emission must carry the zero-divisor guard:\n{code}"
+  );
+  assert!(!code.contains(".div("), "div must lower away:\n{code}");
+  if !has_node() {
+    eprintln!("skipping node int-div-short-circuit test: no node on PATH");
+    return;
+  }
+  let stdout = run_node(
+    "int-div-short-circuit",
+    &code,
+    "import * as m from './m.js';\n\
+     const attempt = f => { try { return 'value ' + f(); } catch (error) { return 'threw ' + error.message; } };\n\
+     console.log(m.guardedAnd(0), m.guardedAnd(2), m.guardedAnd(20));\n\
+     console.log(m.guardedPipe(0), m.guardedPipe(2), m.guardedPipe(20));\n\
+     console.log(m.branchDiv(0), m.branchDiv(2), m.branchDiv(3));\n\
+     console.log(attempt(() => m.unguarded(7, 0)));\n",
+  );
+  assert_eq!(
+    stdout,
+    "false true false\n\
+     false true false\n\
+     7 5 3\n\
+     threw Int.div: division by zero\n",
+    "guarded-out div results:\n{stdout}\n{code}"
+  );
+}
+
+#[test]
 fn int_from_spread_argument_is_rejected() {
   // Finding #6: `Int::from(...xs)` must not silently lower the
   // spread collection as the single `Number` argument.
