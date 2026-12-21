@@ -77,7 +77,7 @@ impl<'a> Emitter<'a> {
       Expr::Block { statements, .. } => statements,
       _ => &[],
     };
-    let (formal, skip) = self.bind_and_formal_params(
+    let (formal, skip, destructured_params) = self.bind_and_formal_params(
       &params,
       ranges,
       span,
@@ -134,6 +134,7 @@ impl<'a> Emitter<'a> {
       &params,
       param_tys.as_deref(),
       Some(closure_body),
+      &destructured_params,
     );
     inner.extend(entry_copies);
     if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
@@ -210,7 +211,7 @@ impl<'a> Emitter<'a> {
       Expr::Block { statements, .. } => statements,
       _ => &[],
     };
-    let (formal, skip) = self.bind_and_formal_params(
+    let (formal, skip, destructured_params) = self.bind_and_formal_params(
       params,
       ranges,
       span,
@@ -249,9 +250,16 @@ impl<'a> Emitter<'a> {
     }
     // Value semantics (ADR-0006): an arrow's parameters copy on
     // entry like a top-level function's (see `param_entry_copies`).
-    // Handler clauses pass no resolved types, so only the
-    // conservative same-module written-type rule applies there.
-    let entry_copies = self.param_entry_copies(span, body, params, param_tys, Some(closure_body));
+    // Handler clauses pass no resolved types: the written-type rule
+    // applies when annotated, else the body-use fallback decides.
+    let entry_copies = self.param_entry_copies(
+      span,
+      body,
+      params,
+      param_tys,
+      Some(closure_body),
+      &destructured_params,
+    );
     inner.extend(entry_copies);
     let arrow_body = if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);

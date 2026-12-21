@@ -81,7 +81,9 @@ export function summarize(tasks) {
   if (_t5 == null) {
     _t4 = undefined;
   } else {
-    _t4 = _t5.title;
+    const _t6 = _t5;
+    const _t7 = _t6 != null ? { ..._t6 } : _t6;
+    _t4 = _t7.title;
   }
   const _t3 = _t4;
   _t2 = _t3 == null ? 'nothing pending' : _t3;
@@ -91,17 +93,17 @@ export function summarize(tasks) {
   return lines;
 }
 function firstMatching(items, keep) {
-  const _t6 = items;
-  let _t7;
-  const _t8 = keep;
-  for (let _t9 = 0; _t9 < _t6.length; _t9++) {
-    const _t10 = _t6[_t9];
-    if (_t8(_t10, _t9, _t6)) {
-      _t7 = _t10 == null ? _togi_none_1 : typeof _t10 === 'symbol' && Symbol.keyFor(_t10) !== undefined && Symbol.keyFor(_t10).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t10).slice(10), 10) + 1)) : _t10;
+  const _t8 = items;
+  let _t9;
+  const _t10 = keep;
+  for (let _t11 = 0; _t11 < _t8.length; _t11++) {
+    const _t12 = _t8[_t11];
+    if (_t10(_t12, _t11, _t8)) {
+      _t9 = _t12 == null ? _togi_none_1 : typeof _t12 === 'symbol' && Symbol.keyFor(_t12) !== undefined && Symbol.keyFor(_t12).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t12).slice(10), 10) + 1)) : _t12;
       break;
     }
   }
-  return _t7;
+  return _t9;
 }
 /* @__NO_SIDE_EFFECTS__ */
 export function describeError(error) {

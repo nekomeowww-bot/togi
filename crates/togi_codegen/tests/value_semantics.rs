@@ -467,6 +467,75 @@ fn ref_update_clones_closure_result() {
 }
 
 #[test]
+fn handler_clause_params_copy_on_entry() {
+  // HIGH-1: handler-clause params copy on entry like fn params —
+  // unconditionally for records (field assignment), mut-only for
+  // collections (unambiguous mutating call). Params here are
+  // unannotated, so the body-use fallback decides the shape.
+  let stdout = compile_and_run(
+    "handler-param-copy",
+    "struct Point { x: Int, y: Int }\neffect Bump { fn bump(p: Point) -> Int }\nlet mut p = Point { x: 1, y: 2 }\nconsole.log(handle bump(p) {\n  bump(q) => {
+  q.x = 9
+  q.x
+}\n})\nconsole.log(p.x)\neffect PushAll { fn pushAll(ys: Array<Int>) -> Int }\nlet mut ys = [1]\nconsole.log(handle pushAll(ys) {\n  pushAll(mut zs) => {
+  zs.push(9)
+  zs.length
+}\n})\nconsole.log(ys.length)\n",
+  );
+  assert_eq!(stdout, "9\n1\n2\n1\n");
+}
+
+#[test]
+fn handler_clause_immutable_param_rejects_mutating_call() {
+  // MED: an immutable handler-clause param rejects mutating calls
+  // like an immutable fn param (handler params declared without
+  // `mut` are immutable; `mut` ones copy on entry, see above).
+  let diags = diagnostics(
+    "effect BumpArr { fn bump(ys: Array<Int>) -> Int }\nlet mut a = [1]\nlet _ = handle bump(a) {\n  bump(ys: Array<Int>) => ys.push(9)\n}\n",
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code() == togi_db::ASSIGN_TO_IMMUTABLE_CODE),
+    "expected togi/assign-to-immutable, got: {}",
+    diags
+      .iter()
+      .map(|d| format!("{}: {}", d.code(), d.message()))
+      .collect::<Vec<_>>()
+      .join("; ")
+  );
+}
+
+#[test]
+fn option_result_combinator_params_copy_on_entry() {
+  // HIGH-2: inlined Option/Result combinator closures copy their
+  // parameter on entry (record unconditional, collection mut-only),
+  // so mutating it never clobbers the receiver's payload.
+  let stdout = compile_and_run(
+    "combinator-param-copy",
+    "struct Point { x: Int, y: Int }\nlet opt = Some(Point { x: 1, y: 2 })\nlet _ = opt.map(q => {
+  q.x = 9
+  q.x
+})\nconsole.log(opt.unwrapOr(Point { x: 0, y: 0 }).x)\nlet arrOpt = Some([1, 2])\nlet _ = arrOpt.map((mut xs) => xs.push(9))\nconsole.log(arrOpt.unwrapOr([]).length)\nstruct Holder { x: Int }\nlet res: Result<Point, String> = Ok(Point { x: 3, y: 4 })\nlet _ = res.map(q => {
+  q.x = 9
+  q.x
+})\nconsole.log(res.unwrapOr(Point { x: 0, y: 0 }).x)\nlet resArr: Result<Array<Int>, String> = Ok([5])\nlet _ = resArr.map((mut xs) => xs.push(9))\nconsole.log(resArr.unwrapOr([]).length)\n",
+  );
+  assert_eq!(stdout, "1\n2\n3\n1\n");
+}
+
+#[test]
+fn pattern_param_and_destructured_record_bindings_copy() {
+  // HIGH-3: pattern parameters and destructuring bindings of
+  // record/struct values copy on bind like aliasing bindings.
+  let stdout = compile_and_run(
+    "pattern-param-copy",
+    "struct Point { x: Int, y: Int }\nfn card({ p }: { p: Point }) -> Int {\n  p.x = 9\n  p.x\n}\nlet props = { p: Point { x: 1, y: 2 } }\nconsole.log(card(props))\nconsole.log(props.p.x)\nlet { p } = props\np.x = 7\nconsole.log(props.p.x)\n",
+  );
+  assert_eq!(stdout, "9\n1\n1\n");
+}
+
+#[test]
 fn mutating_method_on_non_name_receiver_is_rejected() {
   // R2-4: `a[0].push(2)` mutates through a computed receiver, not
   // a `let mut` binding.

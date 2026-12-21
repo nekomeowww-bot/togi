@@ -409,18 +409,18 @@ impl Checker<'_> {
     }
   }
 
-  /// The mutability of `name` as a parameter of the closure that
-  /// lexically contains `object` (R2-4): sibling closures with
-  /// same-named parameters never interfere, because only a closure
-  /// whose body contains the receiver expression is considered,
-  /// and nested candidates resolve to the innermost one.
+  /// The mutability of `name` as a parameter of the closure — or
+  /// handler clause — that lexically contains `object` (R2-4):
+  /// sibling closures with same-named parameters never interfere,
+  /// because only a closure/clause whose body contains the receiver
+  /// expression is considered, and nested candidates resolve to the
+  /// innermost one. Handler-clause parameters carry their declared
+  /// `mut` (or lack of it: an undeclared handler parameter is
+  /// immutable and rejects mutating calls like an immutable fn
+  /// parameter).
   fn closure_param_mutable(&self, name: &str, object: ExprId) -> Option<bool> {
-    let mut candidates: Vec<(ExprId, ExprId, bool)> = Vec::new();
-    for (index, expr) in self.body.exprs.iter().enumerate() {
-      let Expr::Closure { params, body, .. } = expr else {
-        continue;
-      };
-      let mutable = params.iter().find_map(|param| {
+    let param_mutable = |params: &[togi_hir::Param]| {
+      params.iter().find_map(|param| {
         if param.name == name {
           Some(param.mutable)
         } else {
@@ -428,13 +428,27 @@ impl Checker<'_> {
             .pattern
             .and_then(|pattern| Self::pattern_binding_mutable(&self.body, pattern, name, 0))
         }
-      });
-      if let Some(mutable) = mutable {
-        candidates.push((
-          ExprId(u32::try_from(index).unwrap_or(u32::MAX)),
-          *body,
-          mutable,
-        ));
+      })
+    };
+    let mut candidates: Vec<(ExprId, ExprId, bool)> = Vec::new();
+    for (index, expr) in self.body.exprs.iter().enumerate() {
+      let id = ExprId(u32::try_from(index).unwrap_or(u32::MAX));
+      match expr {
+        Expr::Closure { params, body, .. } =>
+          if let Some(mutable) = param_mutable(params) {
+            candidates.push((id, *body, mutable));
+          },
+        Expr::Handle { clauses, .. } =>
+          for clause in clauses {
+            let (params, clause_body) = match clause {
+              togi_hir::HandlerClause::Operation { params, body, .. }
+              | togi_hir::HandlerClause::Return { params, body } => (params, *body),
+            };
+            if let Some(mutable) = param_mutable(params) {
+              candidates.push((id, clause_body, mutable));
+            }
+          },
+        _ => {},
       }
     }
     let containing: Vec<(ExprId, ExprId, bool)> = candidates

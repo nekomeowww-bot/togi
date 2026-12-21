@@ -67,11 +67,16 @@ impl<'a> Emitter<'a> {
   ) {
     let IntrinsicParts {
       id,
+      object,
       name,
       args,
       span,
-      ..
     } = parts;
+    let (ok_ty, err_ty) = self
+      .expr_types
+      .get(&object.0)
+      .and_then(togi_types::Type::result_args)
+      .unwrap_or_else(|| (togi_types::Type::unknown(), togi_types::Type::unknown()));
     let assign = |emitter: &Self, value: Expression<'a>| emitter.assign_to(span, target, value);
     let ok_object = |emitter: &Self, value: Expression<'a>| {
       emitter.make_object(span, vec![
@@ -107,15 +112,25 @@ impl<'a> Emitter<'a> {
         ));
       },
       "unwrapOrElse" =>
-        if let Some((params, inner)) = self.combinator_closure(args, 1, body) {
+        if let Some((params, inner, param_tys)) = self.combinator_closure(args, 1, body) {
           self.push_scope();
           let mut else_sink = Vec::new();
-          self.bind_param_value(
-            &params[0],
-            self.result_field(span, recv, "error"),
-            span,
-            &mut else_sink,
-          );
+          {
+            let kind = self.combinator_entry_kind(
+              body,
+              &params[0],
+              param_tys.as_deref().and_then(|tys| tys.first()),
+              Some(&err_ty),
+              inner,
+            );
+            self.bind_param_value_copied(
+              &params[0],
+              self.result_field(span, recv, "error"),
+              span,
+              &mut else_sink,
+              kind,
+            );
+          }
           self.emit_value_to(
             inner,
             ValueTarget::assign(target),
@@ -147,15 +162,25 @@ impl<'a> Emitter<'a> {
           );
         },
       "map" =>
-        if let Some((params, inner)) = self.combinator_closure(args, 1, body) {
+        if let Some((params, inner, param_tys)) = self.combinator_closure(args, 1, body) {
           self.push_scope();
           let mut then_sink = Vec::new();
-          self.bind_param_value(
-            &params[0],
-            self.result_field(span, recv, "value"),
-            span,
-            &mut then_sink,
-          );
+          {
+            let kind = self.combinator_entry_kind(
+              body,
+              &params[0],
+              param_tys.as_deref().and_then(|tys| tys.first()),
+              Some(&ok_ty),
+              inner,
+            );
+            self.bind_param_value_copied(
+              &params[0],
+              self.result_field(span, recv, "value"),
+              span,
+              &mut then_sink,
+              kind,
+            );
+          }
           let value_temp = self.fresh_temp();
           then_sink.push(self.declare_temp(span, &value_temp));
           self.emit_value_to(
@@ -196,15 +221,25 @@ impl<'a> Emitter<'a> {
           );
         },
       "mapErr" =>
-        if let Some((params, inner)) = self.combinator_closure(args, 1, body) {
+        if let Some((params, inner, param_tys)) = self.combinator_closure(args, 1, body) {
           self.push_scope();
           let mut else_sink = Vec::new();
-          self.bind_param_value(
-            &params[0],
-            self.result_field(span, recv, "error"),
-            span,
-            &mut else_sink,
-          );
+          {
+            let kind = self.combinator_entry_kind(
+              body,
+              &params[0],
+              param_tys.as_deref().and_then(|tys| tys.first()),
+              Some(&err_ty),
+              inner,
+            );
+            self.bind_param_value_copied(
+              &params[0],
+              self.result_field(span, recv, "error"),
+              span,
+              &mut else_sink,
+              kind,
+            );
+          }
           let value_temp = self.fresh_temp();
           else_sink.push(self.declare_temp(span, &value_temp));
           self.emit_value_to(
@@ -245,15 +280,25 @@ impl<'a> Emitter<'a> {
           );
         },
       "andThen" =>
-        if let Some((params, inner)) = self.combinator_closure(args, 1, body) {
+        if let Some((params, inner, param_tys)) = self.combinator_closure(args, 1, body) {
           self.push_scope();
           let mut then_sink = Vec::new();
-          self.bind_param_value(
-            &params[0],
-            self.result_field(span, recv, "value"),
-            span,
-            &mut then_sink,
-          );
+          {
+            let kind = self.combinator_entry_kind(
+              body,
+              &params[0],
+              param_tys.as_deref().and_then(|tys| tys.first()),
+              Some(&ok_ty),
+              inner,
+            );
+            self.bind_param_value_copied(
+              &params[0],
+              self.result_field(span, recv, "value"),
+              span,
+              &mut then_sink,
+              kind,
+            );
+          }
           self.emit_value_to(
             inner,
             ValueTarget::assign(target),
@@ -285,15 +330,25 @@ impl<'a> Emitter<'a> {
           );
         },
       "orElse" =>
-        if let Some((params, inner)) = self.combinator_closure(args, 1, body) {
+        if let Some((params, inner, param_tys)) = self.combinator_closure(args, 1, body) {
           self.push_scope();
           let mut else_sink = Vec::new();
-          self.bind_param_value(
-            &params[0],
-            self.result_field(span, recv, "error"),
-            span,
-            &mut else_sink,
-          );
+          {
+            let kind = self.combinator_entry_kind(
+              body,
+              &params[0],
+              param_tys.as_deref().and_then(|tys| tys.first()),
+              Some(&err_ty),
+              inner,
+            );
+            self.bind_param_value_copied(
+              &params[0],
+              self.result_field(span, recv, "error"),
+              span,
+              &mut else_sink,
+              kind,
+            );
+          }
           self.emit_value_to(
             inner,
             ValueTarget::assign(target),

@@ -371,9 +371,11 @@ impl<'a> Emitter<'a> {
   ) -> (
     oxc_allocator::ArenaBox<'a, FormalParameters<'a>>,
     BTreeSet<usize>,
+    BTreeSet<usize>,
   ) {
     let mut formal = ArenaVec::new_in(&self.builder);
     let mut converted: Vec<(PatternId, String)> = Vec::new();
+    let mut destructured_params = BTreeSet::new();
     for (index, param) in params.iter().enumerate() {
       let param_span = ranges.get(index).copied().map_or(fallback, span_of);
       let mut destructured = None;
@@ -384,6 +386,7 @@ impl<'a> Emitter<'a> {
         destructured = self.destructure_pattern(body, pattern, param_span, 0);
         if destructured.is_some() {
           converted.push((pattern, param.name.clone()));
+          destructured_params.insert(index);
         }
       }
       let binding = if let Some(pattern) = destructured {
@@ -422,6 +425,7 @@ impl<'a> Emitter<'a> {
         &self.builder,
       ),
       skip,
+      destructured_params,
     )
   }
 }

@@ -225,6 +225,41 @@ impl<'a> Emitter<'a> {
           VariableDeclarationKind::Const
         };
         let value = self.path_expr(span, base_js, path);
+        // Value semantics (ADR-0006): a destructured record/struct
+        // binding copies like an aliasing binding (`let p = props.p`
+        // copies), so mutating it never clobbers the subject's nested
+        // value; collections copy when `mut`, as for parameters.
+        let clone_kind = self
+          .pattern_types
+          .get(&pattern.0)
+          .and_then(|ty| self.clone_kind_of_type(ty));
+        let value = match clone_kind {
+          Some(clone_kind) if clone_kind == crate::stmt::CollectionClone::Record || mutable => {
+            let source = self.fresh_temp();
+            sink.push(self.variable_statement(
+              span,
+              VariableDeclarationKind::Const,
+              &source,
+              Some(value),
+            ));
+            let cloned = self.clone_collection(span, clone_kind, self.ident_expr(span, &source));
+            let not_null = Expression::new_binary_expression(
+              span,
+              self.ident_expr(span, &source),
+              oxc_ast::ast::BinaryOperator::Inequality,
+              Expression::new_null_literal(span, &self.builder),
+              &self.builder,
+            );
+            Expression::new_conditional_expression(
+              span,
+              not_null,
+              cloned,
+              self.ident_expr(span, &source),
+              &self.builder,
+            )
+          },
+          _ => value,
+        };
         sink.push(self.variable_statement(span, kind, &js, Some(value)));
       },
       Pattern::Tuple(elements) =>

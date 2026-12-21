@@ -137,7 +137,7 @@ impl<'a> Emitter<'a> {
         ));
       },
       "unwrapOrElse" =>
-        if let Some((_, inner)) = self.combinator_closure(args, 0, body) {
+        if let Some((_, inner, _)) = self.combinator_closure(args, 0, body) {
           let mut then_sink = Vec::new();
           self.emit_value_to(
             inner,
@@ -172,10 +172,19 @@ impl<'a> Emitter<'a> {
           .get(&id.0)
           .and_then(togi_types::Type::option_inner)
           .unwrap_or_else(togi_types::Type::unknown);
-        if let Some((params, inner)) = self.combinator_closure(args, 1, body) {
+        if let Some((params, inner, param_tys)) = self.combinator_closure(args, 1, body) {
           self.push_scope();
           let mut else_sink = Vec::new();
-          self.bind_param_value(&params[0], decode(self), span, &mut else_sink);
+          {
+            let kind = self.combinator_entry_kind(
+              body,
+              &params[0],
+              param_tys.as_deref().and_then(|tys| tys.first()),
+              Some(&inner_ty),
+              inner,
+            );
+            self.bind_param_value_copied(&params[0], decode(self), span, &mut else_sink, kind);
+          }
           if out_ty.may_be_empty() {
             let value_temp = self.fresh_temp();
             else_sink.push(self.declare_temp(span, &value_temp));
@@ -226,10 +235,19 @@ impl<'a> Emitter<'a> {
         }
       },
       "andThen" =>
-        if let Some((params, inner)) = self.combinator_closure(args, 1, body) {
+        if let Some((params, inner, param_tys)) = self.combinator_closure(args, 1, body) {
           self.push_scope();
           let mut else_sink = Vec::new();
-          self.bind_param_value(&params[0], decode(self), span, &mut else_sink);
+          {
+            let kind = self.combinator_entry_kind(
+              body,
+              &params[0],
+              param_tys.as_deref().and_then(|tys| tys.first()),
+              Some(&inner_ty),
+              inner,
+            );
+            self.bind_param_value_copied(&params[0], decode(self), span, &mut else_sink, kind);
+          }
           self.emit_value_to(
             inner,
             ValueTarget::assign(target),
@@ -259,7 +277,7 @@ impl<'a> Emitter<'a> {
           );
         },
       "orElse" =>
-        if let Some((_, inner)) = self.combinator_closure(args, 0, body) {
+        if let Some((_, inner, _)) = self.combinator_closure(args, 0, body) {
           let mut then_sink = Vec::new();
           self.emit_value_to(
             inner,

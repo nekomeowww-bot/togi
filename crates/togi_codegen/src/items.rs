@@ -298,15 +298,133 @@ impl<'a> Emitter<'a> {
   /// (see [`Self::param_collection_kind`]). Call after the
   /// parameters are bound, so `lookup` finds their JS names.
   ///
-  /// An unannotated closure/local-`fn` parameter whose lowered type
-  /// carries no information (`Unknown`/`Var`/`Extern` — inference
-  /// recorded nothing, e.g. the closure is defined in one top-level
-  /// statement body and called from another) falls back to how the
-  /// body uses it (`closure_body`, when given): a field assignment
-  /// on the parameter reads as a record/struct, an unambiguous
+  /// The copy shape for one parameter (see [`Self::param_entry_copies`]),
+  /// before the `mut` gate: the typed shape if known, else — for an
+  /// unannotated parameter whose lowered type carries no information
+  /// (`Unknown`/`Var`/`Extern`, or no resolved type at all, as for
+  /// handler-clause parameters) — the shape its body uses imply.
+  pub fn param_entry_kind(
+    &self,
+    body: &Body,
+    param: &togi_hir::Param,
+    resolved_ty: Option<&togi_types::Type>,
+    closure_body: Option<ExprId>,
+  ) -> Option<crate::stmt::CollectionClone> {
+    use togi_types::TypeData;
+
+    let mut kind = self.param_collection_kind(body, param, resolved_ty);
+    let uninformed = resolved_ty.is_none_or(|ty| {
+      matches!(
+        ty.data(),
+        TypeData::Var(_) | TypeData::Unknown | TypeData::Extern
+      )
+    });
+    if kind.is_none()
+      && uninformed
+      && param.ty.is_none()
+      && let Some(root) = closure_body
+    {
+      kind = self.param_use_kind(body, root, &param.name);
+    }
+    kind
+  }
+
+  /// A null-guarded copy-on-entry assignment for the binding `js`:
+  /// a nullish argument (from JavaScript, where the annotation is
+  /// not enforced) passes through untouched — `{...undefined}` would
+  /// silently turn it into `{}`, defeating the null checks such
+  /// parameters are written against.
+  pub fn entry_copy_statement(
+    &self,
+    span: Span,
+    js: &str,
+    kind: crate::stmt::CollectionClone,
+  ) -> Statement<'a> {
+    let cloned = self.clone_collection(span, kind, self.ident_expr(span, js));
+    let not_null = Expression::new_binary_expression(
+      span,
+      self.ident_expr(span, js),
+      BinaryOperator::Inequality,
+      Expression::new_null_literal(span, &self.builder),
+      &self.builder,
+    );
+    let value = Expression::new_conditional_expression(
+      span,
+      not_null,
+      cloned,
+      self.ident_expr(span, js),
+      &self.builder,
+    );
+    self.assign_to(span, js, value)
+  }
+
+  /// The leaf bindings of a parameter pattern, in source order, as
+  /// `(pattern, name, mutable)` — the leaves a formal destructuring
+  /// pattern binds directly (see [`Self::param_entry_copies`]).
+  pub fn param_pattern_leaves(
+    &self,
+    body: &Body,
+    pattern: togi_hir::PatternId,
+    out: &mut Vec<(togi_hir::PatternId, String, bool)>,
+    depth: usize,
+  ) {
+    if depth > 512 {
+      return;
+    }
+    match body.pattern(pattern).clone() {
+      togi_hir::Pattern::Bind { name, mutable }
+      | togi_hir::Pattern::Identifier { name, mutable }
+        if name != "_" && !self.pattern_is_ctor(pattern) =>
+      {
+        out.push((pattern, name, mutable));
+      },
+      togi_hir::Pattern::Tuple(elements) =>
+        for element in elements {
+          self.param_pattern_leaves(body, element, out, depth + 1);
+        },
+      togi_hir::Pattern::Array(elements) =>
+        for element in elements {
+          match element {
+            togi_hir::ArrayPatternElement::Pattern(sub)
+            | togi_hir::ArrayPatternElement::Rest(Some(sub)) =>
+              self.param_pattern_leaves(body, sub, out, depth + 1),
+            togi_hir::ArrayPatternElement::Rest(None) => {},
+          }
+        },
+      togi_hir::Pattern::Or(alternatives) =>
+        if let Some(first) = alternatives.first().copied() {
+          self.param_pattern_leaves(body, first, out, depth + 1);
+        },
+      togi_hir::Pattern::Record { fields, .. } =>
+        for field in fields {
+          self.param_pattern_leaves(body, field.pattern, out, depth + 1);
+        },
+      togi_hir::Pattern::PathVariant { fields, .. } =>
+        for field in fields {
+          self.param_pattern_leaves(body, field.pattern, out, depth + 1);
+        },
+      _ => {},
+    }
+  }
+
+  /// An unannotated closure/local-`fn`/handler-clause parameter
+  /// whose lowered type carries no information (`Unknown`/`Var`/
+  /// `Extern` — inference recorded nothing, e.g. the closure is
+  /// defined in one top-level statement body and called from
+  /// another; handler-clause parameters carry no resolved type at
+  /// this seam at all) falls back to how the body uses it
+  /// (`closure_body`, when given): a field assignment on the
+  /// parameter reads as a record/struct, an unambiguous
   /// mutating-method call as the collection it mutates. The usual
   /// `mut` gate still applies to collections, and a concrete
   /// lowered type (or a written annotation) never falls back.
+  ///
+  /// A pattern parameter emitted as a formal destructuring pattern
+  /// (`destructured_params`) copies each record/struct leaf on
+  /// entry the same way, so mutating a destructured binding never
+  /// clobbers the caller's nested value; a pattern parameter kept
+  /// as a plain formal is copied by its synthetic prologue's
+  /// destructuring bindings instead (see `emit_pattern_bindings`).
   #[allow(
     clippy::too_many_arguments,
     reason = "the entry-copy parts bundled like the other lowering helpers"
@@ -318,59 +436,55 @@ impl<'a> Emitter<'a> {
     params: &[togi_hir::Param],
     resolved_tys: Option<&[togi_types::Type]>,
     closure_body: Option<ExprId>,
+    destructured_params: &BTreeSet<usize>,
   ) -> Vec<Statement<'a>> {
-    use togi_types::TypeData;
-
     use crate::stmt::CollectionClone;
 
     let mut statements = Vec::new();
     for (index, param) in params.iter().enumerate() {
-      if param.pattern.is_some() {
+      if let Some(pattern) = param.pattern {
+        if !destructured_params.contains(&index) {
+          continue;
+        }
+        let mut leaves = Vec::new();
+        self.param_pattern_leaves(body, pattern, &mut leaves, 0);
+        for (leaf_pattern, name, mutable) in leaves {
+          let leaf_ty = self.pattern_types.get(&leaf_pattern.0);
+          let mut kind = leaf_ty.and_then(|ty| self.clone_kind_of_type(ty));
+          let uninformed = leaf_ty.is_none_or(|ty| {
+            matches!(
+              ty.data(),
+              togi_types::TypeData::Var(_)
+                | togi_types::TypeData::Unknown
+                | togi_types::TypeData::Extern
+            )
+          });
+          if kind.is_none()
+            && uninformed
+            && let Some(root) = closure_body
+          {
+            kind = self.param_use_kind(body, root, &name);
+          }
+          let Some(kind) = kind else {
+            continue;
+          };
+          if kind != CollectionClone::Record && !mutable {
+            continue;
+          }
+          let js = self.lookup(&name);
+          statements.push(self.entry_copy_statement(span, &js, kind));
+        }
         continue;
       }
       let resolved_ty = resolved_tys.and_then(|tys| tys.get(index));
-      let mut kind = self.param_collection_kind(body, param, resolved_ty);
-      let uninformed = resolved_ty.is_none_or(|ty| {
-        matches!(
-          ty.data(),
-          TypeData::Var(_) | TypeData::Unknown | TypeData::Extern
-        )
-      });
-      if kind.is_none()
-        && uninformed
-        && param.ty.is_none()
-        && resolved_tys.is_some()
-        && let Some(root) = closure_body
-      {
-        kind = self.param_use_kind(body, root, &param.name);
-      }
-      let Some(kind) = kind else {
+      let Some(kind) = self.param_entry_kind(body, param, resolved_ty, closure_body) else {
         continue;
       };
       if kind != CollectionClone::Record && !param.mutable {
         continue;
       }
       let js = self.lookup(&param.name);
-      let cloned = self.clone_collection(span, kind, self.ident_expr(span, &js));
-      // A nullish argument (from JavaScript, where the annotation
-      // is not enforced) passes through untouched: `{...undefined}`
-      // would silently turn it into `{}`, defeating the null checks
-      // such parameters are written against.
-      let not_null = Expression::new_binary_expression(
-        span,
-        self.ident_expr(span, &js),
-        BinaryOperator::Inequality,
-        Expression::new_null_literal(span, &self.builder),
-        &self.builder,
-      );
-      let value = Expression::new_conditional_expression(
-        span,
-        not_null,
-        cloned,
-        self.ident_expr(span, &js),
-        &self.builder,
-      );
-      statements.push(self.assign_to(span, &js, value));
+      statements.push(self.entry_copy_statement(span, &js, kind));
     }
     statements
   }
@@ -861,7 +975,7 @@ impl<'a> Emitter<'a> {
     let jsx_eligible =
       self.jsx_component_eligible(body, &body.params, body.tail, evidence_param.is_some());
     self.push_scope();
-    let (params, skip) = self.bind_and_formal_params(
+    let (params, skip, destructured_params) = self.bind_and_formal_params(
       &body.params,
       &map.param_ranges,
       span,
@@ -916,8 +1030,14 @@ impl<'a> Emitter<'a> {
     // Value semantics (ADR-0006): parameters copy on entry (see
     // `param_entry_copies`), so mutating one never leaks into the
     // caller's value (`fn clobber(mut xs: Array<Int>) { xs.push(9) }`).
-    let entry_copies =
-      self.param_entry_copies(span, body, &body.params, Some(&self.body_param_types), None);
+    let entry_copies = self.param_entry_copies(
+      span,
+      body,
+      &body.params,
+      Some(&self.body_param_types),
+      None,
+      &destructured_params,
+    );
     statements.extend(entry_copies);
     self.emit_requires(body, map, &mut statements);
     self.emit_refinement_params(body, map, &mut statements);

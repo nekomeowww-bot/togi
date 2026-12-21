@@ -322,6 +322,83 @@ impl<'a> Emitter<'a> {
     }
   }
 
+  /// The entry-copy shape for an inlined combinator parameter,
+  /// gated like a fn/closure parameter: records/structs copy
+  /// unconditionally, collections only when `mut`. The shape comes
+  /// from the closure's resolved parameter type (or the payload
+  /// type `payload_ty` when that is uninformative), falling back to
+  /// how the closure body uses an unannotated parameter.
+  pub fn combinator_entry_kind(
+    &self,
+    body: &Body,
+    param: &Param,
+    resolved_ty: Option<&togi_types::Type>,
+    payload_ty: Option<&togi_types::Type>,
+    closure_body: ExprId,
+  ) -> Option<crate::stmt::CollectionClone> {
+    use crate::stmt::CollectionClone;
+
+    let mut kind = self.param_entry_kind(body, param, resolved_ty, Some(closure_body));
+    if kind.is_none()
+      && let Some(payload_ty) = payload_ty
+    {
+      kind = self.clone_kind_of_type(payload_ty);
+    }
+    match kind {
+      Some(CollectionClone::Record) => kind,
+      Some(_) if param.mutable => kind,
+      _ => None,
+    }
+  }
+
+  /// [`Self::bind_param_value`] with the entry copy an inlined
+  /// combinator closure owes its parameter (see
+  /// [`Self::combinator_entry_kind`]): the value is evaluated once
+  /// into a source temporary, then bound as a null-guarded shallow
+  /// copy, so mutating the parameter never clobbers the value the
+  /// combinator read it from (the receiver's payload).
+  pub fn bind_param_value_copied(
+    &mut self,
+    param: &Param,
+    value: Expression<'a>,
+    span: Span,
+    sink: &mut Vec<Statement<'a>>,
+    kind: Option<crate::stmt::CollectionClone>,
+  ) {
+    let Some(kind) = kind else {
+      self.bind_param_value(param, value, span, sink);
+      return;
+    };
+    let source = self.fresh_temp();
+    sink.push(self.variable_statement(span, VariableDeclarationKind::Const, &source, Some(value)));
+    let cloned = self.clone_collection(span, kind, self.ident_expr(span, &source));
+    let not_null = Expression::new_binary_expression(
+      span,
+      self.ident_expr(span, &source),
+      BinaryOperator::Inequality,
+      Expression::new_null_literal(span, &self.builder),
+      &self.builder,
+    );
+    let copied = Expression::new_conditional_expression(
+      span,
+      not_null,
+      cloned,
+      self.ident_expr(span, &source),
+      &self.builder,
+    );
+    let temp = self.fresh_temp();
+    let decl_kind = if param.mutable {
+      VariableDeclarationKind::Let
+    } else {
+      VariableDeclarationKind::Const
+    };
+    sink.push(self.variable_statement(span, decl_kind, &temp, Some(copied)));
+    if let Some(scope) = self.scopes.last_mut() {
+      scope.js_names.insert(temp.clone());
+      scope.map.insert(param.name.clone(), temp);
+    }
+  }
+
   /// The literal closure passed as argument 0 of an intrinsic
   /// combinator, when its body can be emitted inline in the branch
   /// that would have called it: simple identifier parameters only
@@ -334,7 +411,7 @@ impl<'a> Emitter<'a> {
     args: &[CallArg],
     expected_params: usize,
     body: &Body,
-  ) -> Option<(Vec<Param>, ExprId)> {
+  ) -> Option<(Vec<Param>, ExprId, Option<Vec<togi_types::Type>>)> {
     let id = Self::call_arg_expr(args, 0)?;
     let Expr::Closure {
       params,
@@ -352,7 +429,7 @@ impl<'a> Emitter<'a> {
     {
       return None;
     }
-    Some((params.clone(), *inner))
+    Some((params.clone(), *inner, self.closure_param_types(id)))
   }
 
   /// The body of `id` when it is a synthetic `$capture` closure (the
