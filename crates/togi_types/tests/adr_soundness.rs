@@ -661,3 +661,79 @@ fn unsafe_taint_may_merge_module_writes_and_field_sensitivity() {
     "togi/type-mismatch",
   );
 }
+
+#[test]
+fn unsafe_taint_unified_propagation_closes_multi_hop_destructure_pattern_and_scan_escapes() {
+  // HIGH-1: multi-hop slots agree both ways — a store through
+  // `o.a.b` (and `arr[0][0]`) is read back through the same chain,
+  // and a nested record literal read at depth is caught.
+  for source in [
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let o = { a: { b: unsafe { Array::fromJsUnchecked } } }\n  o.a.b(a)\n}\n",
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let mut o = { a: { b: Array::from } }\n  o.a.b = unsafe { Array::fromJsUnchecked }\n  o.a.b(a)\n}\n",
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let mut arr = [[Array::from]]\n  arr[0][0] = unsafe { Array::fromJsUnchecked }\n  arr[0][0](a)\n}\n",
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let arr = [[unsafe { Array::fromJsUnchecked }]]\n  arr[0][0](a)\n}\n",
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let o = { a: { b: unsafe { Array::fromJsUnchecked } } }\n  let h = o.a.b\n  h(a)\n}\n",
+  ] {
+    assert_has_code(source, "togi/type-mismatch");
+    assert!(rendered(source).contains("unsafe"), "{}", rendered(source));
+  }
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let o = { a: { b: Array::from } }\n  o.a.b(a)\n}\n",
+  );
+  // HIGH-2: destructuring binds (shorthand, renamed, array) take
+  // their source slot's taint as a whole-name taint.
+  for source in [
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let { g } = { g: unsafe { Array::fromJsUnchecked } }\n  g(a)\n}\n",
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let { g: f2 } = { g: unsafe { Array::fromJsUnchecked } }\n  f2(a)\n}\n",
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let [g] = [unsafe { Array::fromJsUnchecked }]\n  g(a)\n}\n",
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let o = { g: unsafe { Array::fromJsUnchecked } }\n  let { g } = o\n  g(a)\n}\n",
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let arr = [unsafe { Array::fromJsUnchecked }]\n  let [g] = arr\n  g(a)\n}\n",
+  ] {
+    assert_has_code(source, "togi/type-mismatch");
+    assert!(rendered(source).contains("unsafe"), "{}", rendered(source));
+  }
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let { g, h } = { g: unsafe { Array::fromJsUnchecked }, h: Array::from }\n  h(a)\n}\n",
+  );
+  // HIGH-3: match / if-let / for pattern binds inherit subject
+  // taint (the subject here is an element read off a tainted
+  // container, or the container iterated itself).
+  for source in [
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let arr = [unsafe { Array::fromJsUnchecked }]\n  match arr[0] { g => g(a) }\n}\n",
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let arr = [unsafe { Array::fromJsUnchecked }]\n  match arr { [g] => g(a) }\n}\n",
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let arr = [unsafe { Array::fromJsUnchecked }]\n  if let g = arr[0] { g(a) } else { a }\n}\n",
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let arr = [unsafe { Array::fromJsUnchecked }]\n  let mut out = Array::from(a)\n  for g in arr { out = g(a) }\n  out\n}\n",
+  ] {
+    assert_has_code(source, "togi/type-mismatch");
+    assert!(rendered(source).contains("unsafe"), "{}", rendered(source));
+  }
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let arr = [Array::from]\n  match arr[0] { g => g(a) }\n}\n",
+  );
+  // HIGH-4: a conditional/loop assignment inside a scanned fn
+  // body taints its return (may-merge in the cross-body scan).
+  for source in [
+    "fn leak(c: Bool) {\n  let mut x = Array::from\n  if c { x = unsafe { Array::fromJsUnchecked } }\n  x\n}\nfn f(a: JsArray<Int>) -> Array<Int> {\n  let g = leak(true)\n  g(a)\n}\n",
+    "fn leak(c: Bool) {\n  let mut x = Array::from\n  while c { x = unsafe { Array::fromJsUnchecked } }\n  x\n}\nfn f(a: JsArray<Int>) -> Array<Int> {\n  let g = leak(true)\n  g(a)\n}\n",
+  ] {
+    assert_has_code(source, "togi/type-mismatch");
+    assert!(rendered(source).contains("unsafe"), "{}", rendered(source));
+  }
+  assert_clean(
+    "fn leak(c: Bool) {\n  let mut x = Array::from\n  if c { x = Array::from }\n  x\n}\nfn f(a: JsArray<Int>) -> Array<Int> {\n  let g = leak(true)\n  g(a)\n}\n",
+  );
+  // MED-5: leaking-fn recognition through a local alias and
+  // through a record member holding the function.
+  for source in [
+    "fn leak() = unsafe { Array::fromJsUnchecked }\nfn f(a: JsArray<Int>) -> Array<Int> {\n  let h = leak\n  let g = h()\n  g(a)\n}\n",
+    "fn leak() = unsafe { Array::fromJsUnchecked }\nfn f(a: JsArray<Int>) -> Array<Int> {\n  let g = { leak }.leak()\n  g(a)\n}\n",
+    "fn leak() = unsafe { Array::fromJsUnchecked }\nfn f(a: JsArray<Int>) -> Array<Int> {\n  let r = { leak }\n  let g = r.leak()\n  g(a)\n}\n",
+    "fn leak() = unsafe { Array::fromJsUnchecked }\nfn f(a: JsArray<Int>) -> Array<Int> {\n  let mut h = Array::from\n  h = leak\n  let g = h()\n  g(a)\n}\n",
+  ] {
+    assert_has_code(source, "togi/type-mismatch");
+    assert!(rendered(source).contains("unsafe"), "{}", rendered(source));
+  }
+  assert_clean(
+    "fn leak() = Array::from\nfn f(a: JsArray<Int>) -> Array<Int> {\n  let h = leak\n  let g = h()\n  g(a)\n}\n",
+  );
+}

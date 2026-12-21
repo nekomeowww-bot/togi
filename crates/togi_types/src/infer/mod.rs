@@ -327,6 +327,12 @@ struct Checker<'a> {
   /// `unsafe_tainted_bindings` so an extracted member value
   /// (`let h = g.take`) cannot launder a cast allowance.
   genuine_extern_bindings: BTreeMap<usize, bool>,
+  /// `bindings` indices holding (by whole value or by slot) a
+  /// reference to a same-module function declaration, recorded at
+  /// `let`/assignment/pattern transfer through the same slot rules
+  /// as `unsafe_tainted_bindings`: a call through such an alias
+  /// resolves to the declaration's cross-body return taint.
+  fn_alias_bindings: BTreeMap<(usize, TaintSlot), ItemId>,
   /// Arguments of `as` casts in this body (ADR-0004): a cast lowers
   /// to its argument, so this set is where inference finds them.
   cast_arguments: FxHashSet<ExprId>,

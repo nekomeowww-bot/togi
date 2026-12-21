@@ -247,6 +247,40 @@ fn nested_cast_diagnostic_spans_the_outermost_cast() {
 }
 
 #[test]
+fn cast_through_unsafe_or_conditional_laundering_is_rejected() {
+  // HIGH-6: no positive evidence ⇒ not genuine. An `unsafe`
+  // wrapper or an `if` around a non-genuine member extraction
+  // cannot launder the allowance, at the let or at the call.
+  for source in [
+    "export fn f<T>(g: T, u: Unknown) -> Int with Js {\n  let h = unsafe { g.take }\n  h(u as String)\n}\n",
+    "export fn f<T>(g: T, u: Unknown) -> Int with Js {\n  let h = if true { g.take } else { g.take }\n  h(u as String)\n}\n",
+    "export fn f<T>(g: T, u: Unknown) -> Int with Js {\n  (unsafe { g.take })(u as String)\n}\n",
+    "export fn f<T>(g: T, u: Unknown) -> Int with Js {\n  let h = g.take\n  let h = unsafe { h }\n  h(u as String)\n}\n",
+    "import * as ns from 'libpkg'\nexport fn f<T>(g: T, u: Unknown) -> Int with Js {\n  let mut h = ns.take\n  h = g.take\n  h(u as String)\n}\n",
+  ] {
+    let found = habit_casts(source);
+    assert_eq!(
+      found.len(),
+      1,
+      "laundered cast must be reported: {source:?} {found:?}"
+    );
+  }
+  // Documented decisions: `unsafe`-wrapped genuine access
+  // counts genuine when the inner root is genuine, and an
+  // `if` counts genuine when every branch is genuine.
+  for source in [
+    "import * as ns from 'libpkg'\nexport fn f(u: Unknown) -> Int with Js {\n  let h = unsafe { ns.take }\n  h(u as String)\n}\n",
+    "import * as ns from 'libpkg'\nexport fn f(u: Unknown) -> Int with Js {\n  let h = if true { ns.take } else { ns.take }\n  h(u as String)\n}\n",
+  ] {
+    let found = habit_casts(source);
+    assert!(
+      found.is_empty(),
+      "genuine wrapped cast must pass: {source:?} {found:?}"
+    );
+  }
+}
+
+#[test]
 fn cast_inside_unsafe_is_allowed() {
   let source = "export fn g(u: Unknown) -> String = unsafe { u as String }\n";
   let found = habit_casts(source);

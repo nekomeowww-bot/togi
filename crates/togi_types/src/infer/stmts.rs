@@ -13,6 +13,7 @@ use super::{
   INT_EXPECTED_CODE,
   IfCondition,
   IssueAt,
+  ItemId,
   MISSING_ANNOTATION_CODE,
   PatternId,
   RECURSIVE_INFERENCE_CODE,
@@ -240,7 +241,14 @@ impl Checker<'_> {
           },
           IfCondition::Let { pattern, value } => {
             let subject = self.infer(*value, None);
+            let entries = self.value_taint_entries(*value);
+            let alias_entries = self.fn_alias_entries(*value);
+            let genuines = self.pattern_genuines(*value, *pattern, false);
+            let bind_before = self.bindings.len();
             self.bind_pattern(*pattern, subject);
+            self.apply_pattern_taint(*pattern, &entries, bind_before);
+            self.apply_pattern_alias(*pattern, &alias_entries, bind_before);
+            self.apply_pattern_genuine(*pattern, &genuines, bind_before);
           },
         }
         let _ = self.infer(*body, None);
@@ -252,6 +260,12 @@ impl Checker<'_> {
   }
 
   pub(super) fn process_for(&mut self, pattern: PatternId, iterable: &ForIterable, body: ExprId) {
+    // A `for` bind is an element extraction from the iterable:
+    // container slots (Index/field) collapse to the element's
+    // Whole taint/alias through the shared pattern transfer.
+    let mut elem_entries: Vec<(super::TaintSlot, super::expr::JsConversion)> = Vec::new();
+    let mut elem_aliases: Vec<(super::TaintSlot, ItemId)> = Vec::new();
+    let mut elem_genuines: Vec<(String, bool)> = Vec::new();
     let elem = match iterable {
       ForIterable::Range { start, end, .. } => {
         let start_ty = self.infer(*start, None);
@@ -262,13 +276,33 @@ impl Checker<'_> {
       },
       ForIterable::Expr(id) => {
         let iterated = self.infer(*id, None);
+        elem_entries = self
+          .value_taint_entries(*id)
+          .into_iter()
+          .map(|(_, kind)| (super::TaintSlot::Whole, kind))
+          .collect();
+        if elem_entries.is_empty()
+          && let Some(kind) = self.transfer_taint(*id)
+        {
+          elem_entries.push((super::TaintSlot::Whole, kind));
+        }
+        elem_aliases = self
+          .fn_alias_entries(*id)
+          .into_iter()
+          .map(|(_, item)| (super::TaintSlot::Whole, item))
+          .collect();
+        elem_genuines = self.pattern_genuines(*id, pattern, true);
         self.iter_elem_type_at(&iterated, Some(*id))
       },
     };
     // May-analysis, as for `while`: the body may run zero times.
     let before_loop = self.taint_snapshot();
     self.push_tracked_scope();
+    let bind_before = self.bindings.len();
     self.bind_pattern(pattern, elem);
+    self.apply_pattern_taint(pattern, &elem_entries, bind_before);
+    self.apply_pattern_alias(pattern, &elem_aliases, bind_before);
+    self.apply_pattern_genuine(pattern, &elem_genuines, bind_before);
     let _ = self.infer(body, None);
     let body_end = self.taint_snapshot();
     self.pop_tracked_scope();

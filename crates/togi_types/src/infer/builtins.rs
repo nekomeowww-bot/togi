@@ -418,29 +418,37 @@ impl Checker<'_> {
       || self.body.params.iter().any(|param| param.name == name)
   }
 
-  /// Whether the root binding `name` of a member/index chain is a
-  /// genuine JavaScript root for as-cast allowance (ADR-0004):
-  /// a JS-dependency import (named, namespace or aliased) that no
-  /// local binding shadows, a binding recorded genuine at its
-  /// `let`, or a JavaScript global. Generic, parameter, variable
-  /// and local-module roots are not genuine, however their
-  /// members resolve to the `Extern` hole.
-  fn chain_root_is_genuine(&self, name: &str) -> bool {
+  /// Positive-evidence genuineness for a root/plain name: a
+  /// binding recorded genuine at its transfer, a JS-dependency
+  /// import no local binding shadows, or a JavaScript global.
+  /// `None` means no positive evidence (a parameter, a module
+  /// binding, an unknown): callers must treat that as NOT
+  /// genuine — there is no default-allow fallback anywhere.
+  fn name_genuine_evidence(&self, name: &str) -> Option<bool> {
     if let Some(genuine) = self.binding_genuine_extern(name) {
-      return genuine;
+      return Some(genuine);
     }
     if self.name_is_locally_bound(name) {
-      return false;
+      return Some(false);
     }
     if let Some(js_dep) = self.import_is_js_dep(name) {
-      return js_dep;
+      return Some(js_dep);
     }
     // A module-level binding resolved through `module_lets` (and
     // not an import, handled above) is a togi root, not a JS one.
     if self.module_lets.contains_key(name) {
-      return false;
+      return Some(false);
     }
-    togi_hir::JS_GLOBALS.contains(&name)
+    togi_hir::JS_GLOBALS.contains(&name).then_some(true)
+  }
+
+  /// Whether the root binding `name` of a member/index chain is a
+  /// genuine JavaScript root for as-cast allowance (ADR-0004):
+  /// see `name_genuine_evidence`. Generic, parameter, variable
+  /// and local-module roots are not genuine, however their
+  /// members resolve to the `Extern` hole.
+  fn chain_root_is_genuine(&self, name: &str) -> bool {
+    self.name_genuine_evidence(name).unwrap_or(false)
   }
 
   /// The root binding name under a member/index chain (through a
@@ -468,39 +476,106 @@ impl Checker<'_> {
   /// kind, or — for a parameter/global `Extern` value itself —
   /// the plain-call marking it always had.
   pub(super) fn callee_is_genuine_extern(&self, callee: ExprId) -> bool {
+    self.callee_is_genuine_extern_depth(callee, 0)
+  }
+
+  fn callee_is_genuine_extern_depth(&self, callee: ExprId, depth: usize) -> bool {
+    if depth > 64 {
+      return false;
+    }
     match self.body.exprs.get(callee.index()).cloned() {
-      Some(Expr::Name(name)) => {
-        if let Some(genuine) = self.binding_genuine_extern(&name) {
-          return genuine;
-        }
-        self.import_is_js_dep(&name).unwrap_or(true)
-      },
+      Some(Expr::Name(name)) => self.name_genuine_evidence(&name).unwrap_or(false),
       Some(Expr::Path(segments)) => segments
         .first()
         .is_some_and(|root| self.chain_root_is_genuine(root)),
       Some(Expr::Member { .. } | Expr::Index { .. }) => self
         .chain_root_name(callee)
         .is_some_and(|root| self.chain_root_is_genuine(&root)),
-      Some(Expr::Call { callee: inner, .. }) => self.callee_is_genuine_extern(inner),
-      _ => true,
+      // Decision (documented): an `unsafe`-wrapped callee counts
+      // genuine only when the wrapped expression is itself a
+      // genuine member-access/call/name on a genuine root — the
+      // wrapper neither creates nor destroys genuineness (hence
+      // the merged `Call`/`Unsafe` arm).
+      Some(Expr::Call { callee: inner, .. } | Expr::Unsafe(inner)) =>
+        self.callee_is_genuine_extern_depth(inner, depth + 1),
+      Some(Expr::Block {
+        tail: Some(tail), ..
+      }) => self.callee_is_genuine_extern_depth(tail, depth + 1),
+      // Decision (documented): a conditional callee is genuine
+      // only when every branch that can produce it is genuine.
+      Some(Expr::If {
+        then_branch,
+        else_branch: Some(else_branch),
+        ..
+      }) =>
+        self.callee_is_genuine_extern_depth(then_branch, depth + 1)
+          && self.callee_is_genuine_extern_depth(else_branch, depth + 1),
+      Some(Expr::Match { arms, .. }) =>
+        !arms.is_empty()
+          && arms
+            .iter()
+            .all(|arm| self.callee_is_genuine_extern_depth(arm.body, depth + 1)),
+      // No positive evidence through the root walk: NOT genuine.
+      _ => false,
     }
   }
 
-  /// The genuine-extern decision for a `let` initializer used as
-  /// provenance for the bindings it creates: a member/index
-  /// access or a call is decided by its callee/receiver chain, a
-  /// plain name by its own binding or import kind. `None` decides
-  /// nothing (the binding keeps the plain-call fallback).
+  /// The genuine-extern decision for an initializer/transfer
+  /// source used as provenance for the bindings it creates: a
+  /// member/index access or a call is decided by its
+  /// callee/receiver chain, a plain name by its positive
+  /// evidence (`name_genuine_evidence`), `unsafe`/block wrappers
+  /// by their wrapped expression, conditionals only when every
+  /// branch is genuine, and array/tuple literals only when
+  /// every element is. `None` (a shape with no such evidence)
+  /// must be treated by callers as NOT genuine.
   pub(super) fn init_genuine_extern(&self, init: ExprId) -> Option<bool> {
+    self.init_genuine_extern_depth(init, 0)
+  }
+
+  fn init_genuine_extern_depth(&self, init: ExprId, depth: usize) -> Option<bool> {
+    if depth > 64 {
+      return None;
+    }
     match self.body.exprs.get(init.index())?.clone() {
       Expr::Member { .. } | Expr::Index { .. } | Expr::Call { .. } =>
         Some(self.callee_is_genuine_extern(init)),
-      Expr::Name(name) => self
-        .binding_genuine_extern(&name)
-        .or_else(|| self.import_is_js_dep(&name)),
+      Expr::Name(name) => self.name_genuine_evidence(&name),
       Expr::Path(segments) => segments
         .first()
         .map(|root| self.chain_root_is_genuine(root)),
+      Expr::Unsafe(inner) => self.init_genuine_extern_depth(inner, depth + 1),
+      Expr::Block {
+        tail: Some(tail), ..
+      } => self.init_genuine_extern_depth(tail, depth + 1),
+      Expr::If {
+        then_branch,
+        else_branch: Some(else_branch),
+        ..
+      } => Some(
+        self
+          .init_genuine_extern_depth(then_branch, depth + 1)
+          .unwrap_or(false)
+          && self
+            .init_genuine_extern_depth(else_branch, depth + 1)
+            .unwrap_or(false),
+      ),
+      Expr::Match { arms, .. } => Some(
+        !arms.is_empty()
+          && arms.iter().all(|arm| {
+            self
+              .init_genuine_extern_depth(arm.body, depth + 1)
+              .unwrap_or(false)
+          }),
+      ),
+      Expr::Array(elems) | Expr::Tuple(elems) => Some(
+        !elems.is_empty()
+          && elems.iter().all(|elem| {
+            self
+              .init_genuine_extern_depth(*elem, depth + 1)
+              .unwrap_or(false)
+          }),
+      ),
       _ => None,
     }
   }

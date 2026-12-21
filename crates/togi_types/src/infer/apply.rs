@@ -16,6 +16,7 @@ use super::{
   ItemId,
   Pattern,
   PatternId,
+  ResolvedPattern,
   SourceFile,
   Statement,
   TYPE_MISMATCH_CODE,
@@ -324,68 +325,84 @@ impl Checker<'_> {
     }
   }
 
-  /// The root binding name and from-root slot under a
-  /// member/index chain: `(root, slot, single_hop)` where the
-  /// slot is the hop nearest the root (the whole chain's taint
-  /// is conservatively attributed there), or `Index` for a plain
-  /// name (an element store/call on the binding itself).
-  fn chain_root_slot(&self, mut target: ExprId) -> Option<(String, TaintSlot, bool)> {
+  /// The single slot-path derivation for every member/index
+  /// callee, store and read: `(root expression, from-root hops in
+  /// root-to-leaf order, index expressions along the chain)`.
+  /// Reads and writes both key slots by the hop nearest the root
+  /// (see `chain_root_slot`), so a multi-hop store (`o.a.b = …`)
+  /// and a multi-hop read (`o.a.b(…)`) always agree on the slot.
+  /// This is the one place chain shape is interpreted for taint.
+  fn chain_path(&self, id: ExprId) -> Option<(ExprId, Vec<TaintSlot>, Vec<ExprId>)> {
     let mut hops: Vec<TaintSlot> = Vec::new();
+    let mut index_exprs: Vec<ExprId> = Vec::new();
+    let mut cur = id;
     for _ in 0 .. 64 {
-      match self.body.exprs.get(target.index())?.clone() {
-        Expr::Name(name) => {
-          let single = hops.len() == 1;
-          let slot = hops.last().cloned().unwrap_or(TaintSlot::Index);
-          return Some((name, slot, single));
-        },
+      match self.body.exprs.get(cur.index())?.clone() {
         Expr::Member { object, name } => {
           hops.push(TaintSlot::Field(name));
-          target = object;
+          cur = object;
         },
-        Expr::Index { object, .. } => {
+        Expr::Index { object, index } => {
           hops.push(TaintSlot::Index);
-          target = object;
+          index_exprs.push(index);
+          cur = object;
         },
-        _ => return None,
+        _ => {
+          hops.reverse();
+          return Some((cur, hops, index_exprs));
+        },
       }
     }
     None
   }
 
+  /// The root binding name and from-root slot under a
+  /// member/index chain: `(root, slot, single_hop)` where the
+  /// slot is the hop nearest the root (the whole chain's taint
+  /// is conservatively attributed there), or `Index` for a plain
+  /// name (an element store/call on the binding itself).
+  fn chain_root_slot(&self, target: ExprId) -> Option<(String, TaintSlot, bool)> {
+    let (root_expr, hops, _) = self.chain_path(target)?;
+    let Expr::Name(name) = self.body.exprs.get(root_expr.index())?.clone() else {
+      return None;
+    };
+    let single = hops.len() == 1;
+    let slot = hops.first().cloned().unwrap_or(TaintSlot::Index);
+    Some((name, slot, single))
+  }
+
   /// The taint of a member/index chain expression: the slot
   /// nearest its root name binding (whole-binding taint also
-  /// counts), an index expression's own taint, or — for a
-  /// computed root — the root expression's taint.
+  /// counts) — the same slot a store through this chain writes —
+  /// an index expression's own taint, or — for a computed root —
+  /// the root expression's taint.
   pub(super) fn chain_taint(&mut self, id: ExprId, depth: usize) -> Option<JsConversion> {
     if depth > 256 {
       return None;
     }
-    let mut cur = id;
-    let mut slot: Option<TaintSlot> = None;
-    let mut index_exprs: Vec<ExprId> = Vec::new();
-    for _ in 0 .. 64 {
-      match self.body.exprs.get(cur.index()).cloned() {
-        Some(Expr::Member { object, name }) => {
-          slot.get_or_insert(TaintSlot::Field(name));
-          cur = object;
-        },
-        Some(Expr::Index { object, index }) => {
-          slot.get_or_insert(TaintSlot::Index);
-          index_exprs.push(index);
-          cur = object;
-        },
-        _ => break,
-      }
-    }
-    let root_taint = match self.body.exprs.get(cur.index()).cloned() {
-      Some(Expr::Name(root)) => self.slot_taint_of_name(&root, slot.as_ref()),
-      _ => self.unsafe_taint_in(cur, false, depth + 1),
+    let Some((root_expr, hops, index_exprs)) = self.chain_path(id) else {
+      return self.unsafe_taint_in(id, false, depth + 1);
+    };
+    let slot = hops.first();
+    let root_taint = match self.body.exprs.get(root_expr.index()).cloned() {
+      Some(Expr::Name(root)) => self.slot_taint_of_name(&root, slot),
+      _ => self.unsafe_taint_in(root_expr, false, depth + 1),
     };
     root_taint.or_else(|| {
       index_exprs
         .iter()
         .find_map(|index| self.unsafe_taint_in(*index, false, depth + 1))
     })
+  }
+
+  /// The shared transfer read: the unchecked-conversion taint an
+  /// expression's value carries, decided against the bindings in
+  /// effect now. Every transfer site (let, assignment,
+  /// destructuring, pattern subject, container read, call result)
+  /// flows through this / `value_taint_entries` / the cross-body
+  /// scan counterparts, never ad-hoc slot logic.
+  pub(super) fn transfer_taint(&mut self, id: ExprId) -> Option<JsConversion> {
+    self.unsafe_taint_in(id, false, 0)
   }
 
   /// The taint entries a value carries into a binding it is
@@ -462,6 +479,458 @@ impl Checker<'_> {
         .map_or_else(Vec::new, |kind| vec![(TaintSlot::Whole, kind)]),
       _ => whole(self),
     }
+  }
+
+  /// Whether `pattern` binds its subject whole (a plain name),
+  /// as opposed to destructuring it: a resolved constructor
+  /// pattern is not a plain bind even when written as one name.
+  fn pattern_is_plain_bind(&self, pattern: PatternId) -> bool {
+    match self.body.patterns.get(pattern.index()) {
+      Some(Pattern::Bind { .. } | Pattern::Identifier { .. }) => !matches!(
+        self.resolved_patterns.get(&pattern),
+        Some(ResolvedPattern::Constructor(_))
+      ),
+      _ => false,
+    }
+  }
+
+  /// Every name `pattern` binds, with the source-slot selector
+  /// reaching it (record field names / `Index` for array, tuple
+  /// and positional elements, outermost first). Renamed binds
+  /// (`{ g: f2 }`) carry the field's selector, so taint recorded
+  /// under the field name reaches `f2`.
+  fn pattern_bind_selectors(&self, pattern: PatternId) -> Vec<(String, Vec<TaintSlot>)> {
+    fn walk(
+      this: &Checker<'_>,
+      pattern: PatternId,
+      selector: &mut Vec<TaintSlot>,
+      out: &mut Vec<(String, Vec<TaintSlot>)>,
+      depth: usize,
+    ) {
+      if depth > 64 {
+        return;
+      }
+      let Some(pat) = this.body.patterns.get(pattern.index()).cloned() else {
+        return;
+      };
+      // A resolved bare constructor binds no written sub-name.
+      if matches!(
+        this.resolved_patterns.get(&pattern),
+        Some(ResolvedPattern::Constructor(_))
+          if matches!(pat, Pattern::Bind { .. } | Pattern::Identifier { .. })
+      ) {
+        return;
+      }
+      match pat {
+        Pattern::Bind { name, .. } | Pattern::Identifier { name, .. } => {
+          out.push((name, selector.clone()));
+        },
+        Pattern::Tuple(subs) =>
+          for sub in subs {
+            selector.push(TaintSlot::Index);
+            walk(this, sub, selector, out, depth + 1);
+            selector.pop();
+          },
+        Pattern::Or(subs) =>
+          for sub in subs {
+            walk(this, sub, selector, out, depth + 1);
+          },
+        Pattern::Array(elems) =>
+          for elem in elems {
+            match elem {
+              togi_hir::ArrayPatternElement::Pattern(sub)
+              | togi_hir::ArrayPatternElement::Rest(Some(sub)) => {
+                selector.push(TaintSlot::Index);
+                walk(this, sub, selector, out, depth + 1);
+                selector.pop();
+              },
+              togi_hir::ArrayPatternElement::Rest(None) => {},
+            }
+          },
+        Pattern::Record { fields, .. } =>
+          for field in fields {
+            selector.push(TaintSlot::Field(field.key.clone()));
+            walk(this, field.pattern, selector, out, depth + 1);
+            selector.pop();
+          },
+        Pattern::PathVariant { fields, .. } =>
+          for field in fields {
+            let bind_name = match this.body.patterns.get(field.pattern.index()) {
+              Some(Pattern::Bind { name, .. } | Pattern::Identifier { name, .. }) =>
+                Some(name.clone()),
+              _ => None,
+            };
+            let slot = field.name.as_ref().map_or_else(
+              || bind_name.map_or(TaintSlot::Index, TaintSlot::Field),
+              |name| TaintSlot::Field(name.clone()),
+            );
+            selector.push(slot);
+            walk(this, field.pattern, selector, out, depth + 1);
+            selector.pop();
+          },
+        Pattern::Range { start, end, .. } => {
+          walk(this, start, selector, out, depth + 1);
+          walk(this, end, selector, out, depth + 1);
+        },
+        Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. } => {},
+      }
+    }
+    let mut out = Vec::new();
+    walk(self, pattern, &mut Vec::new(), &mut out, 0);
+    out
+  }
+
+  /// The bindings recorded at/after `before` for `pattern`, each
+  /// with its selector (consumed in `pattern_names` order).
+  fn bound_pattern_selectors(
+    &self,
+    pattern: PatternId,
+    before: usize,
+  ) -> Vec<(usize, String, Vec<TaintSlot>)> {
+    let mut selectors: Vec<(String, Vec<TaintSlot>)> = self
+      .pattern_bind_selectors(pattern)
+      .into_iter()
+      .rev()
+      .collect();
+    let mut out = Vec::new();
+    for (index, (bound, _, _)) in self.bindings.iter().enumerate().skip(before) {
+      if let Some(position) = selectors.iter().rposition(|(name, _)| name == bound) {
+        let (_, selector) = selectors.remove(position);
+        out.push((index, bound.clone(), selector));
+      }
+    }
+    out
+  }
+
+  /// Whether a source-slot entry reaches a destructured bind.
+  fn entry_reaches(selector: &[TaintSlot], bound: &str, slot: &TaintSlot) -> bool {
+    match slot {
+      TaintSlot::Whole => true,
+      TaintSlot::Index => selector.contains(&TaintSlot::Index),
+      TaintSlot::Field(field) =>
+        bound == field || selector.contains(&TaintSlot::Field(field.clone())),
+    }
+  }
+
+  /// Applies source taint `entries` to the bindings `pattern`
+  /// just recorded at/after `before`. A plain bind copies the
+  /// entries slot-for-slot (later member/index reads stay
+  /// field-sensitive); a destructuring bind takes the entry that
+  /// reaches its selector as its own `Whole` taint, so a plain
+  /// name read (`g(a)`) is caught.
+  pub(super) fn apply_pattern_taint(
+    &mut self,
+    pattern: PatternId,
+    entries: &[(TaintSlot, JsConversion)],
+    before: usize,
+  ) {
+    if entries.is_empty() {
+      return;
+    }
+    let bound = self.bound_pattern_selectors(pattern, before);
+    if self.pattern_is_plain_bind(pattern) {
+      for (index, _, _) in &bound {
+        for (slot, kind) in entries {
+          self
+            .unsafe_tainted_bindings
+            .insert((*index, slot.clone()), *kind);
+        }
+      }
+      return;
+    }
+    for (index, name, selector) in &bound {
+      for (slot, kind) in entries {
+        if Self::entry_reaches(selector, name, slot) {
+          self
+            .unsafe_tainted_bindings
+            .insert((*index, TaintSlot::Whole), *kind);
+        }
+      }
+    }
+  }
+
+  /// The same-module function declaration `name`, when no
+  /// module-level `let` shadows it.
+  pub(super) fn module_fn_item(&self, name: &str) -> Option<ItemId> {
+    if self.module_let_binds(name) {
+      return None;
+    }
+    for item in &self.tree.items {
+      if let Item::Function(fn_item) = item
+        && fn_item.name == name
+        && !fn_item.is_method()
+      {
+        return Some(fn_item.id);
+      }
+    }
+    None
+  }
+
+  /// The same-module function a reference expression denotes:
+  /// a direct declaration name, a local alias recorded for the
+  /// binding/slot it reads, or a field/element of a record/array
+  /// literal holding the declaration. `None` for anything with
+  /// no such positive evidence.
+  pub(super) fn fn_alias_of_expr(&self, id: ExprId) -> Option<ItemId> {
+    self.fn_alias_of_expr_depth(id, 0)
+  }
+
+  fn fn_alias_of_expr_depth(&self, id: ExprId, depth: usize) -> Option<ItemId> {
+    if depth > 64 {
+      return None;
+    }
+    match self.body.exprs.get(id.index())?.clone() {
+      Expr::Name(name) => {
+        let (found, index) = self.live_binding_scan(&name);
+        if found {
+          let index = index?;
+          return self
+            .fn_alias_bindings
+            .get(&(index, TaintSlot::Whole))
+            .copied();
+        }
+        self.module_fn_item(&name)
+      },
+      Expr::Unsafe(inner) => self.fn_alias_of_expr_depth(inner, depth + 1),
+      Expr::Block {
+        tail: Some(tail), ..
+      } => self.fn_alias_of_expr_depth(tail, depth + 1),
+      Expr::Member { object, name } => {
+        if let Some(item) = self.fn_alias_of_chain_slot(id) {
+          return Some(item);
+        }
+        match self.body.exprs.get(object.index())?.clone() {
+          Expr::Record { fields } => fields.iter().find_map(|field| match field {
+            togi_hir::RecordField::Field { key, value } if key == &name =>
+              self.fn_alias_of_expr_depth(*value, depth + 1),
+            _ => None,
+          }),
+          _ => None,
+        }
+      },
+      Expr::Index { object, .. } => {
+        if let Some(item) = self.fn_alias_of_chain_slot(id) {
+          return Some(item);
+        }
+        match self.body.exprs.get(object.index())?.clone() {
+          Expr::Array(elems) | Expr::Tuple(elems) => elems
+            .iter()
+            .find_map(|elem| self.fn_alias_of_expr_depth(*elem, depth + 1)),
+          _ => None,
+        }
+      },
+      _ => None,
+    }
+  }
+
+  /// The alias recorded at the from-root slot a member/index
+  /// chain reads (the unified slot of `chain_root_slot`).
+  fn fn_alias_of_chain_slot(&self, id: ExprId) -> Option<ItemId> {
+    let (root, slot, _) = self.chain_root_slot(id)?;
+    let (found, index) = self.live_binding_scan(&root);
+    if !found {
+      return None;
+    }
+    let index = index?;
+    self
+      .fn_alias_bindings
+      .get(&(index, slot))
+      .copied()
+      .or_else(|| {
+        self
+          .fn_alias_bindings
+          .get(&(index, TaintSlot::Whole))
+          .copied()
+      })
+  }
+
+  /// The fn-alias entries a value carries into a binding, slot
+  /// by slot — the alias counterpart of `value_taint_entries`.
+  pub(super) fn fn_alias_entries(&self, value: ExprId) -> Vec<(TaintSlot, ItemId)> {
+    self.fn_alias_entries_depth(value, 0)
+  }
+
+  fn fn_alias_entries_depth(&self, value: ExprId, depth: usize) -> Vec<(TaintSlot, ItemId)> {
+    if depth > 64 {
+      return Vec::new();
+    }
+    match self.body.exprs.get(value.index()).cloned() {
+      Some(Expr::Unsafe(inner)) => self.fn_alias_entries_depth(inner, depth + 1),
+      Some(Expr::Block {
+        tail: Some(tail), ..
+      }) => self.fn_alias_entries_depth(tail, depth + 1),
+      Some(Expr::Record { fields }) => {
+        let mut entries = Vec::new();
+        for field in &fields {
+          if let togi_hir::RecordField::Field { key, value: fv } = field
+            && let Some(item) = self.fn_alias_of_expr_depth(*fv, depth + 1)
+          {
+            entries.push((TaintSlot::Field(key.clone()), item));
+          }
+        }
+        entries
+      },
+      Some(Expr::Array(elems) | Expr::Tuple(elems)) => elems
+        .iter()
+        .find_map(|elem| self.fn_alias_of_expr_depth(*elem, depth + 1))
+        .map_or_else(Vec::new, |item| vec![(TaintSlot::Index, item)]),
+      Some(Expr::Name(name)) => {
+        let (found, index) = self.live_binding_scan(&name);
+        match (found, index) {
+          (true, Some(source)) => self
+            .fn_alias_bindings
+            .iter()
+            .filter(|((bound, _), _)| *bound == source)
+            .map(|((_, slot), item)| (slot.clone(), *item))
+            .collect(),
+          (true, None) => Vec::new(),
+          (false, _) => self
+            .module_fn_item(&name)
+            .map_or_else(Vec::new, |item| vec![(TaintSlot::Whole, item)]),
+        }
+      },
+      Some(Expr::Member { .. } | Expr::Index { .. }) => self
+        .fn_alias_of_expr_depth(value, depth + 1)
+        .map_or_else(Vec::new, |item| vec![(TaintSlot::Whole, item)]),
+      _ => Vec::new(),
+    }
+  }
+
+  /// Applies source fn-alias `entries` to freshly recorded
+  /// pattern bindings, with the same plain/destructuring rules
+  /// as `apply_pattern_taint`.
+  pub(super) fn apply_pattern_alias(
+    &mut self,
+    pattern: PatternId,
+    entries: &[(TaintSlot, ItemId)],
+    before: usize,
+  ) {
+    if entries.is_empty() {
+      return;
+    }
+    let bound = self.bound_pattern_selectors(pattern, before);
+    if self.pattern_is_plain_bind(pattern) {
+      for (index, _, _) in &bound {
+        for (slot, item) in entries {
+          self.fn_alias_bindings.insert((*index, slot.clone()), *item);
+        }
+      }
+      return;
+    }
+    for (index, name, selector) in &bound {
+      for (slot, item) in entries {
+        if Self::entry_reaches(selector, name, slot) {
+          self
+            .fn_alias_bindings
+            .insert((*index, TaintSlot::Whole), *item);
+        }
+      }
+    }
+  }
+
+  /// Genuine-extern provenance per bound name of `pattern` for a
+  /// value read from `source`, decided before the pattern binds
+  /// (against the pre-bind bindings). `element` marks a `for`
+  /// element extraction: the iterable's own genuineness is then
+  /// replaced by its elements' (all must be genuine).
+  pub(super) fn pattern_genuines(
+    &self,
+    source: ExprId,
+    pattern: PatternId,
+    element: bool,
+  ) -> Vec<(String, bool)> {
+    self
+      .pattern_bind_selectors(pattern)
+      .into_iter()
+      .map(|(name, selector)| {
+        let genuine = if element && selector.is_empty() {
+          self.genuine_for_element(source)
+        } else {
+          self.genuine_for_selector(source, &selector)
+        };
+        (name, genuine)
+      })
+      .collect()
+  }
+
+  fn genuine_for_element(&self, source: ExprId) -> bool {
+    match self.body.exprs.get(source.index()).cloned() {
+      Some(Expr::Unsafe(inner)) => self.genuine_for_element(inner),
+      Some(Expr::Block {
+        tail: Some(tail), ..
+      }) => self.genuine_for_element(tail),
+      Some(Expr::Array(elems) | Expr::Tuple(elems)) =>
+        !elems.is_empty()
+          && elems
+            .iter()
+            .all(|elem| self.init_genuine_extern(*elem).unwrap_or(false)),
+      _ => self.init_genuine_extern(source).unwrap_or(false),
+    }
+  }
+
+  /// Whether the value at `selector` in `source` is positively
+  /// a genuine extern: record/array literals are followed to the
+  /// selected field/element; anything else is decided by the
+  /// root walk in `init_genuine_extern`.
+  fn genuine_for_selector(&self, source: ExprId, selector: &[TaintSlot]) -> bool {
+    self.genuine_for_selector_depth(source, selector, 0)
+  }
+
+  fn genuine_for_selector_depth(
+    &self,
+    source: ExprId,
+    selector: &[TaintSlot],
+    depth: usize,
+  ) -> bool {
+    if depth > 64 {
+      return false;
+    }
+    match self.body.exprs.get(source.index()).cloned() {
+      Some(Expr::Unsafe(inner)) => self.genuine_for_selector_depth(inner, selector, depth + 1),
+      Some(Expr::Block {
+        tail: Some(tail), ..
+      }) => self.genuine_for_selector_depth(tail, selector, depth + 1),
+      Some(Expr::Record { fields }) if !selector.is_empty() => {
+        let TaintSlot::Field(want) = &selector[0] else {
+          return self.init_genuine_extern(source).unwrap_or(false);
+        };
+        fields.iter().any(|field| {
+          let field_value = match field {
+            togi_hir::RecordField::Field { key, value } if key == want => Some(*value),
+            togi_hir::RecordField::Field { .. } => None,
+            togi_hir::RecordField::Spread(spread) => Some(*spread),
+          };
+          field_value
+            .is_some_and(|value| self.genuine_for_selector_depth(value, &selector[1 ..], depth + 1))
+        })
+      },
+      Some(Expr::Array(elems) | Expr::Tuple(elems)) if !selector.is_empty() =>
+        !elems.is_empty()
+          && elems
+            .iter()
+            .all(|elem| self.genuine_for_selector_depth(*elem, &selector[1 ..], depth + 1)),
+      _ => self.init_genuine_extern(source).unwrap_or(false),
+    }
+  }
+
+  /// Records precomputed genuine-extern provenance on the
+  /// bindings `pattern` just recorded. Absence of positive
+  /// evidence is recorded as `false` (not genuine), never left
+  /// to a default-allow fallback.
+  pub(super) fn apply_pattern_genuine(
+    &mut self,
+    pattern: PatternId,
+    genuines: &[(String, bool)],
+    before: usize,
+  ) {
+    let mut pending: Vec<(String, bool)> = genuines.to_vec();
+    for (index, (bound, _, _)) in self.bindings.iter().enumerate().skip(before) {
+      if let Some(position) = pending.iter().rposition(|(name, _)| name == bound) {
+        let (_, genuine) = pending.remove(position);
+        self.genuine_extern_bindings.insert(index, genuine);
+      }
+    }
+    let _ = pattern;
   }
 
   /// The genuine-extern decision recorded for `name`'s current
@@ -546,6 +1015,8 @@ impl Checker<'_> {
           return;
         };
         let entries = self.value_taint_entries(value);
+        let alias_entries = self.fn_alias_entries(value);
+        let genuine = self.init_genuine_extern(value).unwrap_or(false);
         if compound {
           let effective = self
             .unsafe_tainted_bindings
@@ -561,6 +1032,13 @@ impl Checker<'_> {
         for (slot, kind) in entries {
           self.set_slot_taint(index, slot, Some(kind));
         }
+        self
+          .fn_alias_bindings
+          .retain(|(bound, _), _| *bound != index);
+        for (slot, item) in alias_entries {
+          self.fn_alias_bindings.insert((index, slot), item);
+        }
+        self.genuine_extern_bindings.insert(index, genuine);
       },
       Some(Expr::Member { .. } | Expr::Index { .. }) => {
         let Some((root, slot, single_hop)) = self.chain_root_slot(target) else {
@@ -570,20 +1048,34 @@ impl Checker<'_> {
           return;
         };
         let value_taint = self.unsafe_taint_in(value, false, 0);
+        let alias_item = self.fn_alias_of_expr(value);
+        let genuine = self.init_genuine_extern(value).unwrap_or(false);
         let effective = if compound {
           self.slot_taint_of_name(&root, Some(&slot)).or(value_taint)
         } else {
           value_taint
         };
         match effective {
-          Some(kind) => self.set_slot_taint(index, slot, Some(kind)),
+          Some(kind) => self.set_slot_taint(index, slot.clone(), Some(kind)),
           // A clean direct field store cleans that field; deeper
           // chains and index stores keep their slot (may-write
           // through an unknown sub-path).
           None if single_hop && !compound && matches!(slot, TaintSlot::Field(_)) => {
-            self.set_slot_taint(index, slot, None);
+            self.set_slot_taint(index, slot.clone(), None);
           },
           None => {},
+        }
+        match alias_item {
+          Some(item) if !compound => {
+            self.fn_alias_bindings.insert((index, slot), item);
+          },
+          _ if single_hop && !compound && matches!(slot, TaintSlot::Field(_)) => {
+            self.fn_alias_bindings.remove(&(index, slot));
+          },
+          _ => {},
+        }
+        if !genuine {
+          self.genuine_extern_bindings.insert(index, false);
         }
       },
       _ => {},
@@ -607,11 +1099,19 @@ impl Checker<'_> {
     let kind = arg_refs
       .iter()
       .find_map(|arg| self.unsafe_taint_in(arg.expr, false, 0));
-    if let Some(kind) = kind
+    let alias_item = arg_refs
+      .iter()
+      .find_map(|arg| self.fn_alias_of_expr(arg.expr));
+    if (kind.is_some() || alias_item.is_some())
       && let Some((root, slot, _)) = self.chain_root_slot(object)
       && let Some(index) = self.live_binding_index(&root)
     {
-      self.set_slot_taint(index, slot, Some(kind));
+      if let Some(kind) = kind {
+        self.set_slot_taint(index, slot.clone(), Some(kind));
+      }
+      if let Some(item) = alias_item {
+        self.fn_alias_bindings.insert((index, slot), item);
+      }
     }
   }
 
