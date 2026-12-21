@@ -227,7 +227,12 @@ fn ns_seed_params(
     let arg = ns_arg_origin_for(args, index, &param.name);
     match param.pattern {
       Some(pattern) => {
-        seeded.insert(param.name.clone(), None);
+        // The synthetic `$paramN` carries the whole argument origin:
+        // the destructure replay at the top of the body
+        // (`let <pattern> = $paramN`) re-derives each bound name's
+        // origin from it, so seeding `None` here would clobber the
+        // caller-arg origin seeded for the bound names.
+        seeded.insert(param.name.clone(), arg.clone());
         for (bound, selectors) in ns_pattern_selectors(body, pattern) {
           seeded.insert(bound, ns_selector_agree_origin(arg.as_ref(), &selectors));
         }

@@ -1428,3 +1428,176 @@ fn substituted_provenance_reaches_receivers_pipes_returns_and_block_locals() {
     assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
   }
 }
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one spelling per repro form, kept together for the audit trail"
+)]
+fn pattern_parameters_keep_caller_provenance() {
+  // Namespace: a destructured pattern parameter calls the member.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let f = ({ secret }) => secret()\n\
+         f(aa)\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Namespace: renamed destructure in the pattern parameter.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let f = ({ secret: s }) => s()\n\
+         f(aa)\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Clean control: entry member through a pattern parameter passes.
+  let diagnostics = check_with_aa_source(
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let f = ({ pubFn }) => pubFn()\n\
+       f(aa)\n\
+     }\n",
+  );
+  assert!(
+    !diagnostics
+      .iter()
+      .any(|d| d.contains("togi/missing-export")),
+    "{diagnostics:?}"
+  );
+  // Extern: a destructured pattern parameter field receives `Async`.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let f = ({{ register }}) => register(() => later().await)\n\
+       f(dep.api)\n\
+       }}\n"
+    ),
+  ));
+  // Clean controls: `Promise`-accepting declaration and pure callback
+  // through a pattern parameter stay clean.
+  let diagnostics = check_with_bare_dep(
+    PROMISE_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let f = ({{ register }}) => register(() => later().await)\n\
+       f(dep.api)\n\
+       }}\n"
+    ),
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  let diagnostics = check_with_bare_dep(
+    VOID_DTS,
+    "import * as dep from 'dep-togi'\n\
+     export fn go() -> () with Js {\n\
+       let f = ({ register }) => register(() => {\n\
+         let _ = 1\n\
+       })\n\
+       f(dep.api)\n\
+     }\n",
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one spelling per repro form, kept together for the audit trail"
+)]
+fn forwarded_callback_arguments_keep_their_effects_at_traced_sites() {
+  // Member call: the callback parameter forwards the caller's
+  // `Async` closure to a void-returning member.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let f = (cb) => dep.api.register(cb)\n\
+       f(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Literal closure applied at the call site forwards the same way.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       ((cb) => dep.api.register(cb))(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Member assignment: forwarding `cb` to `dep.el.onclick`.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let f = (cb) => {{ dep.el.onclick = cb }}\n\
+       f(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Named-import root forwards the same way (relative `.d.ts`).
+  assert_async_rejected(&check_with_lib_dts(
+    VOID_DTS,
+    &format!(
+      "import {{ api, el }} from './lib.d.ts'\n{LATER}export fn go() -> () with Js {{\n\
+       let f = (cb) => api.register(cb)\n\
+       f(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  assert_async_rejected(&check_with_lib_dts(
+    VOID_DTS,
+    &format!(
+      "import {{ api, el }} from './lib.d.ts'\n{LATER}export fn go() -> () with Js {{\n\
+       let f = (cb) => {{ el.onclick = cb }}\n\
+       f(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Clean controls: `Promise`-accepting declaration forwards cleanly.
+  for main in [
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let f = (cb) => dep.api.register(cb)\n\
+       f(() => later().await)\n\
+       }}\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let f = (cb) => {{ dep.el.onclick = cb }}\n\
+       f(() => later().await)\n\
+       }}\n"
+    ),
+  ] {
+    let diagnostics = check_with_bare_dep(PROMISE_DTS, &main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
+  // Clean controls: a pure callback forwarded the same way stays clean
+  // on a void declaration.
+  for main in [
+    "import * as dep from 'dep-togi'\n\
+     export fn go() -> () with Js {\n\
+       let f = (cb) => dep.api.register(cb)\n\
+       f(() => {\n\
+         let _ = 1\n\
+       })\n\
+     }\n",
+    "import * as dep from 'dep-togi'\n\
+     export fn go() -> () with Js {\n\
+       let f = (cb) => { dep.el.onclick = cb }\n\
+       f(() => {\n\
+         let _ = 1\n\
+       })\n\
+     }\n",
+  ] {
+    let diagnostics = check_with_bare_dep(VOID_DTS, main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
+}

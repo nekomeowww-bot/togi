@@ -23,6 +23,7 @@ use super::{
   Statement,
   TaintSlot,
   Type,
+  TypeData,
   body_generics,
   call_graph_sccs,
   contains_unknown,
@@ -36,12 +37,20 @@ use super::{
 /// One call argument's traced dep provenance, in call order:
 /// `named` is the argument key for a named argument (`None` for a
 /// positional one, which also covers spreads, flagged by `spread`
-/// and carrying no usable per-parameter provenance).
+/// and carrying no usable per-parameter provenance). `ty` is the
+/// argument's type as known at the traced call site (the traced
+/// scan fills it; the provenance-only walks leave it `None`).
+#[derive(Clone)]
 struct ArgProv {
   named: Option<String>,
   prov: Option<ExternProvenance>,
+  ty: Option<Type>,
   spread: bool,
 }
+
+/// Caller-argument type substitutions of a traced-body scan,
+/// by parameter/binding name (see `seed_param_type_subs`).
+type TypeSubs = BTreeMap<String, Type>;
 
 /// The provenance a call with evaluated arguments `args` gives the
 /// parameter at positional `index` (or named `param`): a named
@@ -56,6 +65,21 @@ fn arg_prov_for(args: &[ArgProv], index: usize, param: &str) -> Option<ExternPro
     None
   } else {
     positional.prov.clone()
+  }
+}
+
+/// The type a call with evaluated arguments `args` gives the
+/// parameter at positional `index` (or named `param`), as in
+/// `arg_prov_for`.
+fn arg_ty_for(args: &[ArgProv], index: usize, param: &str) -> Option<Type> {
+  if let Some(arg) = args.iter().find(|arg| arg.named.as_deref() == Some(param)) {
+    return if arg.spread { None } else { arg.ty.clone() };
+  }
+  let positional = args.iter().filter(|arg| arg.named.is_none()).nth(index)?;
+  if positional.spread {
+    None
+  } else {
+    positional.ty.clone()
   }
 }
 
@@ -102,6 +126,7 @@ fn syn_call_arg_provs(
       ArgProv {
         named,
         prov: checker.syn_provenance(body, id, locals, depth),
+        ty: None,
         spread,
       }
     })
@@ -126,7 +151,12 @@ fn seed_syn_locals(
     let arg = arg_prov_for(args, index, &param.name);
     match param.pattern {
       Some(pattern) => {
-        locals.insert(param.name.clone(), None);
+        // The synthetic `$paramN` carries the whole argument
+        // provenance: the destructure replay at the top of the body
+        // (`let <pattern> = $paramN`) re-derives each bound name's
+        // provenance from it, so seeding `None` here would clobber
+        // the caller-arg provenance seeded for the bound names.
+        locals.insert(param.name.clone(), arg.clone());
         for (bound, selectors) in syn_pattern_selectors(body, pattern) {
           locals.insert(bound, selector_agree_prov(arg.as_ref(), &selectors));
         }
@@ -161,7 +191,10 @@ fn seed_param_subs(
     shadowed.remove(&param.name);
     match param.pattern {
       Some(pattern) => {
-        subs.insert(param.name.clone(), None);
+        // As in `seed_syn_locals`: the synthetic `$paramN` carries
+        // the whole argument provenance so the destructure replay
+        // re-derives the bound names from the caller's argument.
+        subs.insert(param.name.clone(), arg.clone());
         for (bound, selectors) in syn_pattern_selectors(body, pattern) {
           subs.remove(&bound);
           shadowed.remove(&bound);
@@ -1897,6 +1930,7 @@ impl Checker<'_> {
         ArgProv {
           named,
           prov: self.init_provenance_depth(id, depth, shadowed, subs),
+          ty: None,
           spread,
         }
       })
@@ -1921,6 +1955,7 @@ impl Checker<'_> {
     let left_arg = ArgProv {
       named: None,
       prov: left_prov,
+      ty: None,
       spread: false,
     };
     match self.body.exprs.get(right.index())?.clone() {
@@ -2045,6 +2080,11 @@ impl Checker<'_> {
         } else {
           self.init_provenance(arg.expr)
         },
+        ty: if arg.spread {
+          None
+        } else {
+          self.expr_types.get(&arg.expr).cloned()
+        },
         spread: arg.spread,
       })
       .collect();
@@ -2065,7 +2105,210 @@ impl Checker<'_> {
         &closure.subs,
         &closure.shadowed,
       );
-      self.scan_traced_body_expr(closure.body, &inner_shadowed, &inner_subs, 0);
+      let inner_type_subs =
+        self.seed_param_type_subs(&closure.params, &arg_provs, &BTreeMap::new());
+      self.scan_traced_body_expr(
+        closure.body,
+        &inner_shadowed,
+        &inner_subs,
+        &inner_type_subs,
+        0,
+      );
+    }
+  }
+
+  /// The type a scanned expression carries under the traced call's
+  /// type substitution: a plain name a substitution binds resolves
+  /// to the caller's argument type (its definition-time type is a
+  /// fresh parameter variable that knows nothing of the call
+  /// site's `Async`/`ctl` row); every other shape keeps its
+  /// recorded definition-time type.
+  fn substituted_type_of(&self, expr: ExprId, type_subs: &TypeSubs) -> Option<Type> {
+    if let Some(Expr::Name(name)) = self.body.exprs.get(expr.index()).cloned()
+      && let Some(ty) = type_subs.get(&name)
+    {
+      return Some(ty.clone());
+    }
+    self.expr_types.get(&expr).cloned()
+  }
+
+  /// The type at `selector` in `ty`: record fields and homogeneous
+  /// container elements are followed; anything else is undecidable.
+  fn type_for_selector(&self, ty: &Type, selector: &[TaintSlot]) -> Option<Type> {
+    if selector.is_empty() {
+      return Some(ty.clone());
+    }
+    let resolved = self.resolve(ty);
+    match &selector[0] {
+      TaintSlot::Whole => self.type_for_selector(ty, &selector[1 ..]),
+      TaintSlot::Field(want) => match resolved.data() {
+        TypeData::Record { fields, .. } => fields
+          .iter()
+          .find(|(name, _)| name == want)
+          .and_then(|(_, field_ty)| self.type_for_selector(field_ty, &selector[1 ..])),
+        _ => None,
+      },
+      TaintSlot::Index => match resolved.data().clone() {
+        TypeData::Array(elem) | TypeData::Set(elem) | TypeData::Promise(elem) =>
+          self.type_for_selector(&elem, &selector[1 ..]),
+        TypeData::Tuple(elems) => {
+          let mut result: Option<Type> = None;
+          for (index, elem) in elems.iter().enumerate() {
+            let elem_ty = self.type_for_selector(elem, &selector[1 ..])?;
+            if index == 0 {
+              result = Some(elem_ty);
+            } else if result.as_ref() != Some(&elem_ty) {
+              return None;
+            }
+          }
+          result
+        },
+        _ => None,
+      },
+    }
+  }
+
+  /// The type a pattern-bound name carries from argument type
+  /// `arg` through its `selectors`: every alternative must agree,
+  /// as in `selector_agree_prov`.
+  fn selector_agree_type(&self, arg: Option<&Type>, selectors: &[Vec<TaintSlot>]) -> Option<Type> {
+    let mut candidates: Vec<Option<Type>> = selectors
+      .iter()
+      .map(|selector| arg.and_then(|ty| self.type_for_selector(ty, selector)))
+      .collect();
+    if !candidates.is_empty()
+      && candidates
+        .iter()
+        .all(|candidate| candidate == &candidates[0])
+    {
+      candidates.remove(0)
+    } else {
+      None
+    }
+  }
+
+  /// The type substitutions of a traced closure body called with
+  /// arguments `args`: `outer` with every parameter replaced by
+  /// its caller's argument type by position/name (pattern bounds
+  /// through their selectors; the synthetic `$paramN` carries the
+  /// whole argument type so the body's destructure replay
+  /// re-derives the bound names from it, as in `seed_param_subs`).
+  /// A parameter no argument reaches, or reached only by a spread,
+  /// drops any outer entry.
+  fn seed_param_type_subs(
+    &self,
+    params: &[togi_hir::Param],
+    args: &[ArgProv],
+    outer: &TypeSubs,
+  ) -> TypeSubs {
+    let mut subs = outer.clone();
+    for (index, param) in params.iter().enumerate() {
+      let arg = arg_ty_for(args, index, &param.name);
+      subs.remove(&param.name);
+      match param.pattern {
+        Some(pattern) => {
+          if let Some(ty) = &arg {
+            subs.insert(param.name.clone(), ty.clone());
+          }
+          for (bound, selectors) in syn_pattern_selectors(&self.body, pattern) {
+            subs.remove(&bound);
+            if let Some(ty) = self.selector_agree_type(arg.as_ref(), &selectors) {
+              subs.insert(bound, ty);
+            }
+          }
+        },
+        None =>
+          if let Some(ty) = arg {
+            subs.insert(param.name.clone(), ty);
+          },
+      }
+    }
+    subs
+  }
+
+  /// Pattern-bound types of a traced transfer in this body under
+  /// the current type substitution (the type counterpart of
+  /// `traced_pattern_provenances`).
+  fn pattern_substituted_types(
+    &self,
+    source: ExprId,
+    pattern: PatternId,
+    type_subs: &TypeSubs,
+  ) -> Vec<(String, Option<Type>)> {
+    let source_ty = self.substituted_type_of(source, type_subs);
+    syn_pattern_selectors(&self.body, pattern)
+      .into_iter()
+      .map(|(name, selectors)| {
+        (
+          name,
+          self.selector_agree_type(source_ty.as_ref(), &selectors),
+        )
+      })
+      .collect()
+  }
+
+  /// One statement of sequential type transfer for a traced scan:
+  /// updates `type_subs` in place, mirroring
+  /// `traced_block_apply_stmt` for provenances (a binding resolving
+  /// to closure(s) leaves the map, its recorded types then stand).
+  #[allow(clippy::too_many_arguments, reason = "one tracing context")]
+  fn scan_block_apply_type_stmt(
+    &self,
+    statement: &Statement,
+    depth: usize,
+    shadowed: &BTreeSet<String>,
+    subs: &BTreeMap<String, Option<ExternProvenance>>,
+    type_subs: &mut TypeSubs,
+  ) {
+    match statement {
+      Statement::Let { pattern, init, .. } => {
+        if self
+          .resolve_traced_closure_value(*init, depth, shadowed, subs, &mut BTreeSet::new())
+          .is_some()
+        {
+          for name in pattern_names(&self.body, *pattern) {
+            type_subs.remove(&name);
+          }
+        } else {
+          for (name, ty) in self.pattern_substituted_types(*init, *pattern, type_subs) {
+            match ty {
+              Some(ty) => {
+                type_subs.insert(name, ty);
+              },
+              None => {
+                type_subs.remove(&name);
+              },
+            }
+          }
+        }
+      },
+      Statement::Assign {
+        target,
+        operator,
+        value,
+      } =>
+        if let Some(Expr::Name(name)) = self.body.exprs.get(target.index()).cloned() {
+          if operator.is_some()
+            || self
+              .resolve_traced_closure_value(*value, depth, shadowed, subs, &mut BTreeSet::new())
+              .is_some()
+          {
+            type_subs.remove(&name);
+          } else {
+            match self.substituted_type_of(*value, type_subs) {
+              Some(ty) => {
+                type_subs.insert(name, ty);
+              },
+              None => {
+                type_subs.remove(&name);
+              },
+            }
+          }
+        },
+      Statement::LocalFn { name, .. } => {
+        type_subs.remove(name);
+      },
+      _ => {},
     }
   }
 
@@ -2100,9 +2343,12 @@ impl Checker<'_> {
   /// Runs the ADR-0016 escape check for one scanned argument,
   /// dropping a duplicate of an issue the mainline inference
   /// already emitted for the same argument (definition-time
-  /// checks of the same body, an earlier traced call).
-  fn scanned_escape_check(&mut self, arg: ExprId, promise_ok: Option<bool>) {
-    let Some(arg_ty) = self.expr_types.get(&arg).cloned() else {
+  /// checks of the same body, an earlier traced call). The
+  /// argument's type is read under the type substitution: a
+  /// forwarded parameter carries its caller's argument type (and
+  /// effect row), never its definition-time fresh variable.
+  fn scanned_escape_check(&mut self, arg: ExprId, type_subs: &TypeSubs, promise_ok: Option<bool>) {
+    let Some(arg_ty) = self.substituted_type_of(arg, type_subs) else {
       return;
     };
     let before = self.issues.len();
@@ -2128,6 +2374,7 @@ impl Checker<'_> {
     prepend: Option<ExprId>,
     shadowed: &BTreeSet<String>,
     subs: &BTreeMap<String, Option<ExternProvenance>>,
+    type_subs: &TypeSubs,
     depth: usize,
   ) {
     let offset = usize::from(prepend.is_some());
@@ -2159,7 +2406,7 @@ impl Checker<'_> {
     };
     for (arg, named, index) in &checks {
       let verdict = self.scanned_param_verdict(&prov, &rest, named.as_deref(), *index);
-      self.scanned_escape_check(*arg, verdict);
+      self.scanned_escape_check(*arg, type_subs, verdict);
     }
   }
 
@@ -2172,6 +2419,7 @@ impl Checker<'_> {
     args: &[ArgProv],
     shadowed: &BTreeSet<String>,
     subs: &BTreeMap<String, Option<ExternProvenance>>,
+    type_subs: &TypeSubs,
     depth: usize,
   ) {
     let Some(closures) =
@@ -2187,7 +2435,14 @@ impl Checker<'_> {
         &closure.subs,
         &closure.shadowed,
       );
-      self.scan_traced_body_expr(closure.body, &inner_shadowed, &inner_subs, depth + 1);
+      let inner_type_subs = self.seed_param_type_subs(&closure.params, args, type_subs);
+      self.scan_traced_body_expr(
+        closure.body,
+        &inner_shadowed,
+        &inner_subs,
+        &inner_type_subs,
+        depth + 1,
+      );
     }
   }
 
@@ -2195,20 +2450,25 @@ impl Checker<'_> {
   /// `scan_traced_call_escapes`): walks its expressions under the
   /// substitution in effect at the statement.
   #[allow(clippy::too_many_arguments, reason = "one tracing context")]
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per statement kind in the tracing walk"
+  )]
   fn scan_traced_body_stmt(
     &mut self,
     statement: &Statement,
     shadowed: &BTreeSet<String>,
     subs: &BTreeMap<String, Option<ExternProvenance>>,
+    type_subs: &TypeSubs,
     depth: usize,
   ) {
     match statement {
       Statement::Let {
         init, else_block, ..
       } => {
-        self.scan_traced_body_expr(*init, shadowed, subs, depth);
+        self.scan_traced_body_expr(*init, shadowed, subs, type_subs, depth);
         if let Some(else_id) = else_block {
-          self.scan_traced_body_expr(*else_id, shadowed, subs, depth);
+          self.scan_traced_body_expr(*else_id, shadowed, subs, type_subs, depth);
         }
       },
       Statement::Assign {
@@ -2216,19 +2476,19 @@ impl Checker<'_> {
         operator,
         value,
       } => {
-        self.scan_traced_body_expr(*target, shadowed, subs, depth);
-        self.scan_traced_body_expr(*value, shadowed, subs, depth);
+        self.scan_traced_body_expr(*target, shadowed, subs, type_subs, depth);
+        self.scan_traced_body_expr(*value, shadowed, subs, type_subs, depth);
         if operator.is_none()
           && let Some((base, chain)) = member_chain_base(&self.body, *target)
           && !chain.is_empty()
           && let Some(prov) = self.init_provenance_depth(base, depth, shadowed, subs)
         {
           let verdict = self.provenance_member_verdict(&prov, &chain);
-          self.scanned_escape_check(*value, verdict);
+          self.scanned_escape_check(*value, type_subs, verdict);
         }
       },
       Statement::Expr(id) | Statement::Return(Some(id)) => {
-        self.scan_traced_body_expr(*id, shadowed, subs, depth);
+        self.scan_traced_body_expr(*id, shadowed, subs, type_subs, depth);
       },
       Statement::LocalFn { .. }
       | Statement::Return(None)
@@ -2242,20 +2502,28 @@ impl Checker<'_> {
       } => {
         match iterable {
           togi_hir::ForIterable::Expr(id) => {
-            self.scan_traced_body_expr(*id, shadowed, subs, depth);
+            self.scan_traced_body_expr(*id, shadowed, subs, type_subs, depth);
           },
           togi_hir::ForIterable::Range { start, end, .. } => {
-            self.scan_traced_body_expr(*start, shadowed, subs, depth);
-            self.scan_traced_body_expr(*end, shadowed, subs, depth);
+            self.scan_traced_body_expr(*start, shadowed, subs, type_subs, depth);
+            self.scan_traced_body_expr(*end, shadowed, subs, type_subs, depth);
           },
         }
         let mut inner_subs = subs.clone();
         let mut inner_shadowed = shadowed.clone();
+        let mut inner_type_subs = type_subs.clone();
         for name in pattern_names(&self.body, *pattern) {
           inner_subs.insert(name.clone(), None);
           inner_shadowed.remove(&name);
+          inner_type_subs.remove(&name);
         }
-        self.scan_traced_body_expr(*loop_body, &inner_shadowed, &inner_subs, depth + 1);
+        self.scan_traced_body_expr(
+          *loop_body,
+          &inner_shadowed,
+          &inner_subs,
+          &inner_type_subs,
+          depth + 1,
+        );
       },
       Statement::While {
         condition,
@@ -2263,21 +2531,38 @@ impl Checker<'_> {
       } => {
         let mut inner_subs = subs.clone();
         let mut inner_shadowed = shadowed.clone();
+        let mut inner_type_subs = type_subs.clone();
         match condition {
           IfCondition::Expr(id) => {
-            self.scan_traced_body_expr(*id, shadowed, subs, depth);
+            self.scan_traced_body_expr(*id, shadowed, subs, type_subs, depth);
           },
           IfCondition::Let { pattern, value } => {
-            self.scan_traced_body_expr(*value, shadowed, subs, depth);
+            self.scan_traced_body_expr(*value, shadowed, subs, type_subs, depth);
             for (name, prov) in
               self.traced_pattern_provenances(*value, *pattern, depth, shadowed, subs)
             {
               inner_subs.insert(name.clone(), prov);
               inner_shadowed.remove(&name);
             }
+            for (name, ty) in self.pattern_substituted_types(*value, *pattern, type_subs) {
+              match ty {
+                Some(ty) => {
+                  inner_type_subs.insert(name, ty);
+                },
+                None => {
+                  inner_type_subs.remove(&name);
+                },
+              }
+            }
           },
         }
-        self.scan_traced_body_expr(*loop_body, &inner_shadowed, &inner_subs, depth + 1);
+        self.scan_traced_body_expr(
+          *loop_body,
+          &inner_shadowed,
+          &inner_subs,
+          &inner_type_subs,
+          depth + 1,
+        );
       },
     }
   }
@@ -2297,6 +2582,7 @@ impl Checker<'_> {
     id: ExprId,
     shadowed: &BTreeSet<String>,
     subs: &BTreeMap<String, Option<ExternProvenance>>,
+    type_subs: &TypeSubs,
     depth: usize,
   ) {
     if depth > 32 {
@@ -2315,14 +2601,34 @@ impl Checker<'_> {
             CallArg::Spread(arg_id) => (*arg_id, None, true),
           })
           .collect();
-        self.scan_call_escapes(callee, &scanned_args, None, shadowed, subs, depth);
-        let arg_provs = self.call_arg_provs(&args, depth + 1, shadowed, subs);
-        self.scan_nested_traced_call(callee, &arg_provs, shadowed, subs, depth);
+        self.scan_call_escapes(
+          callee,
+          &scanned_args,
+          None,
+          shadowed,
+          subs,
+          type_subs,
+          depth,
+        );
+        let mut arg_provs = self.call_arg_provs(&args, depth + 1, shadowed, subs);
+        for (arg_prov, arg) in arg_provs.iter_mut().zip(&args) {
+          let arg_id = match arg {
+            CallArg::Positional(arg_id)
+            | CallArg::Named { value: arg_id, .. }
+            | CallArg::Spread(arg_id) => *arg_id,
+          };
+          arg_prov.ty = if arg_prov.spread {
+            None
+          } else {
+            self.substituted_type_of(arg_id, type_subs)
+          };
+        }
+        self.scan_nested_traced_call(callee, &arg_provs, shadowed, subs, type_subs, depth);
         if !matches!(
           self.body.exprs.get(callee.index()),
           Some(Expr::Closure { .. })
         ) {
-          self.scan_traced_body_expr(callee, shadowed, subs, depth + 1);
+          self.scan_traced_body_expr(callee, shadowed, subs, type_subs, depth + 1);
         }
         for arg in &args {
           let arg_id = match arg {
@@ -2330,7 +2636,7 @@ impl Checker<'_> {
             | CallArg::Named { value: arg_id, .. }
             | CallArg::Spread(arg_id) => *arg_id,
           };
-          self.scan_traced_body_expr(arg_id, shadowed, subs, depth + 1);
+          self.scan_traced_body_expr(arg_id, shadowed, subs, type_subs, depth + 1);
         }
       },
       Expr::Pipe { left, right } => {
@@ -2338,14 +2644,27 @@ impl Checker<'_> {
         let left_arg = ArgProv {
           named: None,
           prov: left_prov,
+          ty: self.substituted_type_of(left, type_subs),
           spread: false,
         };
-        self.scan_traced_body_expr(left, shadowed, subs, depth + 1);
+        self.scan_traced_body_expr(left, shadowed, subs, type_subs, depth + 1);
         match self.body.exprs.get(right.index()).cloned() {
           Some(Expr::Closure { params, body, .. }) => {
-            let (inner_subs, inner_shadowed) =
-              seed_param_subs(&self.body, &params, &[left_arg], subs, shadowed);
-            self.scan_traced_body_expr(body, &inner_shadowed, &inner_subs, depth + 1);
+            let (inner_subs, inner_shadowed) = seed_param_subs(
+              &self.body,
+              &params,
+              std::slice::from_ref(&left_arg),
+              subs,
+              shadowed,
+            );
+            let inner_type_subs = self.seed_param_type_subs(&params, &[left_arg], type_subs);
+            self.scan_traced_body_expr(
+              body,
+              &inner_shadowed,
+              &inner_subs,
+              &inner_type_subs,
+              depth + 1,
+            );
           },
           Some(Expr::Call { callee, args, .. }) => {
             let scanned_args: Vec<(ExprId, Option<String>, bool)> = args
@@ -2356,15 +2675,36 @@ impl Checker<'_> {
                 CallArg::Spread(arg_id) => (*arg_id, None, true),
               })
               .collect();
-            self.scan_call_escapes(callee, &scanned_args, Some(left), shadowed, subs, depth);
+            self.scan_call_escapes(
+              callee,
+              &scanned_args,
+              Some(left),
+              shadowed,
+              subs,
+              type_subs,
+              depth,
+            );
             let mut arg_provs = vec![left_arg];
-            arg_provs.extend(self.call_arg_provs(&args, depth + 1, shadowed, subs));
-            self.scan_nested_traced_call(callee, &arg_provs, shadowed, subs, depth);
+            let mut rest_provs = self.call_arg_provs(&args, depth + 1, shadowed, subs);
+            for (arg_prov, arg) in rest_provs.iter_mut().zip(&args) {
+              let arg_id = match arg {
+                CallArg::Positional(arg_id)
+                | CallArg::Named { value: arg_id, .. }
+                | CallArg::Spread(arg_id) => *arg_id,
+              };
+              arg_prov.ty = if arg_prov.spread {
+                None
+              } else {
+                self.substituted_type_of(arg_id, type_subs)
+              };
+            }
+            arg_provs.extend(rest_provs);
+            self.scan_nested_traced_call(callee, &arg_provs, shadowed, subs, type_subs, depth);
             if !matches!(
               self.body.exprs.get(callee.index()),
               Some(Expr::Closure { .. })
             ) {
-              self.scan_traced_body_expr(callee, shadowed, subs, depth + 1);
+              self.scan_traced_body_expr(callee, shadowed, subs, type_subs, depth + 1);
             }
             for arg in &args {
               let arg_id = match arg {
@@ -2372,17 +2712,17 @@ impl Checker<'_> {
                 | CallArg::Named { value: arg_id, .. }
                 | CallArg::Spread(arg_id) => *arg_id,
               };
-              self.scan_traced_body_expr(arg_id, shadowed, subs, depth + 1);
+              self.scan_traced_body_expr(arg_id, shadowed, subs, type_subs, depth + 1);
             }
           },
           _ => {
-            self.scan_call_escapes(right, &[], Some(left), shadowed, subs, depth);
-            self.scan_nested_traced_call(right, &[left_arg], shadowed, subs, depth);
+            self.scan_call_escapes(right, &[], Some(left), shadowed, subs, type_subs, depth);
+            self.scan_nested_traced_call(right, &[left_arg], shadowed, subs, type_subs, depth);
             if !matches!(
               self.body.exprs.get(right.index()),
               Some(Expr::Closure { .. })
             ) {
-              self.scan_traced_body_expr(right, shadowed, subs, depth + 1);
+              self.scan_traced_body_expr(right, shadowed, subs, type_subs, depth + 1);
             }
           },
         }
@@ -2390,12 +2730,32 @@ impl Checker<'_> {
       Expr::Block { statements, tail } => {
         let mut block_subs = subs.clone();
         let mut block_shadowed = shadowed.clone();
+        let mut block_type_subs = type_subs.clone();
         for statement in &statements {
-          self.scan_traced_body_stmt(statement, &block_shadowed, &block_subs, depth + 1);
+          self.scan_traced_body_stmt(
+            statement,
+            &block_shadowed,
+            &block_subs,
+            &block_type_subs,
+            depth + 1,
+          );
+          self.scan_block_apply_type_stmt(
+            statement,
+            depth + 1,
+            &block_shadowed,
+            &block_subs,
+            &mut block_type_subs,
+          );
           self.traced_block_apply_stmt(statement, depth + 1, &mut block_shadowed, &mut block_subs);
         }
         if let Some(tail) = tail {
-          self.scan_traced_body_expr(tail, &block_shadowed, &block_subs, depth + 1);
+          self.scan_traced_body_expr(
+            tail,
+            &block_shadowed,
+            &block_subs,
+            &block_type_subs,
+            depth + 1,
+          );
         }
       },
       Expr::If {
@@ -2405,46 +2765,86 @@ impl Checker<'_> {
       } => {
         let mut branch_subs = subs.clone();
         let mut branch_shadowed = shadowed.clone();
+        let mut branch_type_subs = type_subs.clone();
         match condition {
           IfCondition::Expr(cond) => {
-            self.scan_traced_body_expr(cond, shadowed, subs, depth + 1);
+            self.scan_traced_body_expr(cond, shadowed, subs, type_subs, depth + 1);
           },
           IfCondition::Let { pattern, value } => {
-            self.scan_traced_body_expr(value, shadowed, subs, depth + 1);
+            self.scan_traced_body_expr(value, shadowed, subs, type_subs, depth + 1);
             for (name, prov) in
               self.traced_pattern_provenances(value, pattern, depth, shadowed, subs)
             {
               branch_subs.insert(name.clone(), prov);
               branch_shadowed.remove(&name);
             }
+            for (name, ty) in self.pattern_substituted_types(value, pattern, type_subs) {
+              match ty {
+                Some(ty) => {
+                  branch_type_subs.insert(name, ty);
+                },
+                None => {
+                  branch_type_subs.remove(&name);
+                },
+              }
+            }
           },
         }
-        self.scan_traced_body_expr(then_branch, &branch_shadowed, &branch_subs, depth + 1);
+        self.scan_traced_body_expr(
+          then_branch,
+          &branch_shadowed,
+          &branch_subs,
+          &branch_type_subs,
+          depth + 1,
+        );
         if let Some(else_id) = else_branch {
-          self.scan_traced_body_expr(else_id, &branch_shadowed, &branch_subs, depth + 1);
+          self.scan_traced_body_expr(
+            else_id,
+            &branch_shadowed,
+            &branch_subs,
+            &branch_type_subs,
+            depth + 1,
+          );
         }
       },
       Expr::Match { subject, arms } => {
-        self.scan_traced_body_expr(subject, shadowed, subs, depth + 1);
+        self.scan_traced_body_expr(subject, shadowed, subs, type_subs, depth + 1);
         for arm in &arms {
           let mut arm_subs = subs.clone();
           let mut arm_shadowed = shadowed.clone();
+          let mut arm_type_subs = type_subs.clone();
           for (name, prov) in
             self.traced_pattern_provenances(subject, arm.pattern, depth, shadowed, subs)
           {
             arm_subs.insert(name.clone(), prov);
             arm_shadowed.remove(&name);
           }
-          if let Some(guard) = arm.guard {
-            self.scan_traced_body_expr(guard, &arm_shadowed, &arm_subs, depth + 1);
+          for (name, ty) in self.pattern_substituted_types(subject, arm.pattern, type_subs) {
+            match ty {
+              Some(ty) => {
+                arm_type_subs.insert(name, ty);
+              },
+              None => {
+                arm_type_subs.remove(&name);
+              },
+            }
           }
-          self.scan_traced_body_expr(arm.body, &arm_shadowed, &arm_subs, depth + 1);
+          if let Some(guard) = arm.guard {
+            self.scan_traced_body_expr(guard, &arm_shadowed, &arm_subs, &arm_type_subs, depth + 1);
+          }
+          self.scan_traced_body_expr(
+            arm.body,
+            &arm_shadowed,
+            &arm_subs,
+            &arm_type_subs,
+            depth + 1,
+          );
         }
       },
       Expr::Closure { .. } => {},
       _ =>
         for child in expr_children(&self.body, &expr) {
-          self.scan_traced_body_expr(child, shadowed, subs, depth + 1);
+          self.scan_traced_body_expr(child, shadowed, subs, type_subs, depth + 1);
         },
     }
   }
@@ -3707,6 +4107,7 @@ impl Checker<'_> {
         let left_arg = ArgProv {
           named: None,
           prov: self.syn_provenance(body, left, locals, depth + 1),
+          ty: None,
           spread: false,
         };
         match body.exprs.get(right.index()).cloned() {

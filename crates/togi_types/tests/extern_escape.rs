@@ -257,6 +257,73 @@ fn assert_async_rejected(diagnostics: &[String]) {
 }
 
 #[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one spelling per repro form, kept together for the audit trail"
+)]
+fn async_callback_forwarded_through_a_traced_closure_parameter_is_rejected() {
+  let later = "fn later() -> Int with Async = 1\n";
+  let void_dts = "export declare const api: { register: (f: () => void) => void };\n\
+      export declare const el: { onclick: () => void };\n";
+  let promise_dts = "export declare const api: { register: (f: () => Promise<void>) => void };\n\
+      export declare const el: { onclick: () => Promise<void> };\n";
+  // Forwarded to a void member call.
+  let main = format!(
+    "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+     let f = (cb) => api.register(cb)\n\
+     f(() => later().await)\n\
+     }}\n"
+  );
+  assert_async_rejected(&check_with_lib_dts(void_dts, &main));
+  // Forwarded to a void member assignment.
+  let main = format!(
+    "import {{ el }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+     let f = (cb) => {{ el.onclick = cb }}\n\
+     f(() => later().await)\n\
+     }}\n"
+  );
+  assert_async_rejected(&check_with_lib_dts(void_dts, &main));
+  // `Promise`-accepting members forwarded the same way: clean.
+  for main in [
+    format!(
+      "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+       let f = (cb) => api.register(cb)\n\
+       f(() => later().await)\n\
+       }}\n"
+    ),
+    format!(
+      "import {{ el }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+       let f = (cb) => {{ el.onclick = cb }}\n\
+       f(() => later().await)\n\
+       }}\n"
+    ),
+  ] {
+    let diagnostics = check_with_lib_dts(promise_dts, &main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
+  // Pure callback forwarded the same way to a void member: clean.
+  for main in [
+    "import { api } from './lib.d.ts'\n\
+     export fn go() -> () with Js {\n\
+       let f = (cb) => api.register(cb)\n\
+       f(() => {\n\
+         let _ = 1\n\
+       })\n\
+     }\n",
+    "import { el } from './lib.d.ts'\n\
+     export fn go() -> () with Js {\n\
+       let f = (cb) => { el.onclick = cb }\n\
+       f(() => {\n\
+         let _ = 1\n\
+       })\n\
+     }\n",
+  ] {
+    let diagnostics = check_with_lib_dts(void_dts, main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
+}
+
+#[test]
 fn async_escape_via_bare_exports_types_and_deep_chains_is_rejected() {
   let void_dts = "export declare const api: {\n\
     register: (f: () => void) => void,\n\
