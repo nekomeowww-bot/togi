@@ -4,7 +4,7 @@ use oxc_span::Span;
 use togi_hir::{self, Body, BodySourceMap, Expr, ExprId, IfCondition};
 
 use crate::{
-  emitter::{Emitter, span_of},
+  emitter::{Emitter, PatternUseCtx, span_of},
   expr::value::{IfParts, ValueTarget},
 };
 
@@ -61,7 +61,11 @@ impl<'a> Emitter<'a> {
         let mut then_sink = Vec::new();
         self.push_scope();
         let mut path = Vec::new();
+        let saved_use_ctx = self
+          .pattern_use_ctx
+          .replace(PatternUseCtx::Body(then_branch));
         self.emit_pattern_bindings(body, map, pattern, &subject, &mut path, &mut then_sink);
+        self.pattern_use_ctx = saved_use_ctx;
         self.emit_block_contents(body, map, then_branch, &mut then_sink, ValueTarget::Discard);
         self.pop_scope();
         match test {
@@ -183,7 +187,11 @@ impl<'a> Emitter<'a> {
         let mut then_sink = Vec::new();
         self.push_scope();
         let mut path = Vec::new();
+        let saved_use_ctx = self
+          .pattern_use_ctx
+          .replace(PatternUseCtx::Body(then_branch));
         self.emit_pattern_bindings(body, map, pattern, &subject, &mut path, &mut then_sink);
+        self.pattern_use_ctx = saved_use_ctx;
         self.emit_block_contents(body, map, then_branch, &mut then_sink, target.clone());
         self.pop_scope();
         match test {

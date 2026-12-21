@@ -525,6 +525,46 @@ impl<'a> Emitter<'a> {
     }
   }
 
+  /// [`Self::param_use_kind`] over the statements following a `let`
+  /// in its enclosing block, plus the block's tail, continued over
+  /// `bodies` (each scanned in its own arena): a top-level `let`'s
+  /// following statements are later top-level items, each its own
+  /// body. The scan is sequential, so a later rebinding of `name`
+  /// shadows the earlier binding's uses exactly as in a block scan.
+  /// (field assignment seen, collection kind from a mutating call)
+  pub fn param_use_kind_following_bodies(
+    &self,
+    body: &Body,
+    statements: &[HirStatement],
+    tail: Option<ExprId>,
+    bodies: &[Body],
+    name: &str,
+  ) -> Option<crate::stmt::CollectionClone> {
+    use crate::stmt::CollectionClone;
+
+    let mut found: (bool, Option<CollectionClone>) = (false, None);
+    let mut shadowed = BTreeSet::new();
+    for statement in statements {
+      self.scan_stmt_param_uses(body, statement, name, &mut shadowed, 0, &mut found);
+    }
+    if let Some(tail) = tail {
+      self.scan_param_uses(body, tail, name, &shadowed, 0, &mut found);
+    }
+    for following in bodies {
+      for statement in &following.statements {
+        self.scan_stmt_param_uses(following, statement, name, &mut shadowed, 0, &mut found);
+      }
+      if let Some(following_tail) = following.tail {
+        self.scan_param_uses(following, following_tail, name, &shadowed, 0, &mut found);
+      }
+    }
+    if found.0 {
+      Some(CollectionClone::Record)
+    } else {
+      found.1
+    }
+  }
+
   #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,

@@ -18,7 +18,7 @@ use oxc_span::Span;
 use togi_hir::{self, Body, BodySourceMap, ExprId, ForIterable, IfCondition, Pattern, PatternId};
 
 use crate::{
-  emitter::{Emitter, span_of},
+  emitter::{Emitter, PatternUseCtx, span_of},
   expr::value::ValueTarget,
 };
 
@@ -121,7 +121,9 @@ impl<'a> Emitter<'a> {
       self.declare_decode_temps(body, map, pattern, &loop_var, &mut path, &mut body_sink);
     }
     let mut path = Vec::new();
+    let saved_use_ctx = self.pattern_use_ctx.replace(PatternUseCtx::Body(loop_body));
     self.emit_pattern_bindings(body, map, pattern, &loop_var, &mut path, &mut body_sink);
+    self.pattern_use_ctx = saved_use_ctx;
     self.emit_block_contents(body, map, loop_body, &mut body_sink, ValueTarget::Discard);
     self.decode_temps = saved_decode_temps;
     self.pop_scope();
@@ -273,7 +275,9 @@ impl<'a> Emitter<'a> {
           self.declare_decode_temps(body, map, pattern, &subject, &mut path, &mut body_sink);
         }
         let mut path = Vec::new();
+        let saved_use_ctx = self.pattern_use_ctx.replace(PatternUseCtx::Body(loop_body));
         self.emit_pattern_bindings(body, map, pattern, &subject, &mut path, &mut body_sink);
+        self.pattern_use_ctx = saved_use_ctx;
         self.emit_block_contents(body, map, loop_body, &mut body_sink, ValueTarget::Discard);
         self.decode_temps = saved_decode_temps;
         self.pop_scope();

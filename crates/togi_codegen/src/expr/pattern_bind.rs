@@ -10,7 +10,7 @@ use togi_hir::{
 };
 
 use crate::{
-  emitter::{Emitter, span_of},
+  emitter::{Emitter, PatternUseCtx, span_of},
   patterns::{PathSeg, array_layout},
 };
 
@@ -19,6 +19,21 @@ use crate::{
 type LeafBind = (String, bool, Vec<PathSeg>, PatternId);
 
 impl<'a> Emitter<'a> {
+  /// The copy shape the current pattern-use context implies for the
+  /// binding `name` (see `Emitter::pattern_use_ctx`): how the
+  /// enclosing body (or the statements following the `let`) uses it.
+  pub fn pattern_use_kind(&self, body: &Body, name: &str) -> Option<crate::stmt::CollectionClone> {
+    match &self.pattern_use_ctx {
+      Some(PatternUseCtx::Body(root)) => self.param_use_kind(body, *root, name),
+      Some(PatternUseCtx::Following {
+        statements,
+        tail,
+        bodies,
+      }) => self.param_use_kind_following_bodies(body, statements, *tail, bodies, name),
+      None => None,
+    }
+  }
+
   /// The leaf bindings of a pattern, each with the access path it extracts
   /// from and its leaf pattern (for the binding's inferred type): used
   /// to merge an or-pattern's alternatives, whose bindings for one name
@@ -199,11 +214,8 @@ impl<'a> Emitter<'a> {
                 | togi_types::TypeData::Extern
             )
           });
-          if clone_kind.is_none()
-            && uninformed
-            && let Some(root) = self.pattern_arm_body
-          {
-            clone_kind = self.param_use_kind(body, root, name);
+          if clone_kind.is_none() && uninformed {
+            clone_kind = self.pattern_use_kind(body, name);
           }
           let mut branch: Vec<Statement<'a>> = Vec::new();
           let value = match clone_kind {
@@ -291,8 +303,8 @@ impl<'a> Emitter<'a> {
         let leaf_ty = self.pattern_types.get(&pattern.0);
         let mut clone_kind = leaf_ty.and_then(|ty| self.clone_kind_of_type(ty));
         // An uninformed leaf type (e.g. an `Extern` element of a
-        // heterogeneous array subject) falls back to how the match
-        // arm body uses the binding, mirroring uninformed parameters.
+        // heterogeneous array subject) falls back to how the enclosing
+        // body uses the binding, mirroring uninformed parameters.
         let uninformed = leaf_ty.is_none_or(|ty| {
           matches!(
             ty.data(),
@@ -301,11 +313,8 @@ impl<'a> Emitter<'a> {
               | togi_types::TypeData::Extern
           )
         });
-        if clone_kind.is_none()
-          && uninformed
-          && let Some(root) = self.pattern_arm_body
-        {
-          clone_kind = self.param_use_kind(body, root, &name);
+        if clone_kind.is_none() && uninformed {
+          clone_kind = self.pattern_use_kind(body, &name);
         }
         let value = match clone_kind {
           Some(clone_kind) if clone_kind == crate::stmt::CollectionClone::Record || mutable => {

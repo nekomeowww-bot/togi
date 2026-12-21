@@ -259,7 +259,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     eq_shapes: BTreeMap::new(),
     plain_object_nominals: BTreeSet::new(),
     written_ref_kinds: BTreeMap::new(),
-    pattern_arm_body: None,
+    pattern_use_ctx: None,
     none_prefix,
     none_levels: RefCell::new(BTreeSet::new()),
     ctl_prefix,
@@ -388,7 +388,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
   };
 
   let mut statements: Vec<Statement<'_>> = Vec::new();
-  for item in &tree.tree.items {
+  for (item_index, item) in tree.tree.items.iter().enumerate() {
     match item {
       Item::Function(fn_item) => {
         if fn_item.is_test && !test_mode {
@@ -438,8 +438,32 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
         emitter.set_resolved(db, file, top_level.id);
         let with = togi_hir::function_body_with_source_map(db, file, top_level.id);
         mark_poly_callees(&mut emitter, &with.body);
-        for stmt in &with.body.statements {
+        for (index, stmt) in with.body.statements.iter().enumerate() {
+          // A pattern `let`'s following statements are the rest of
+          // this body plus the later top-level items' bodies (each
+          // top-level statement is its own body).
+          let pattern_let = match stmt {
+            togi_hir::Statement::Let { pattern, .. } =>
+              !matches!(
+                with.body.pattern(*pattern),
+                togi_hir::Pattern::Bind { .. } | togi_hir::Pattern::Identifier { .. }
+              ) || emitter.pattern_is_ctor(*pattern),
+            _ => false,
+          };
+          let use_ctx = pattern_let.then(|| emitter::PatternUseCtx::Following {
+            statements: with.body.statements[index + 1 ..].to_vec(),
+            tail: with.body.tail,
+            bodies: tree.tree.items[item_index + 1 ..]
+              .iter()
+              .filter_map(|next| match next {
+                Item::TopLevel(next_top) => Some(togi_hir::function_body(db, file, next_top.id)),
+                _ => None,
+              })
+              .collect(),
+          });
+          let saved_use_ctx = std::mem::replace(&mut emitter.pattern_use_ctx, use_ctx);
           emitter.lower_statement_into(&with.body, &with.source_map, stmt, &mut statements);
+          emitter.pattern_use_ctx = saved_use_ctx;
         }
       },
       Item::Import(import_item) => {

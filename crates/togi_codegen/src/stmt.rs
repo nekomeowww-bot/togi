@@ -291,6 +291,64 @@ fn collect_namespace_candidates(
   }
 }
 
+/// The written candidates one import binding stands for: a namespace
+/// import expands its target module's exported types under the local
+/// name; a named import is a single candidate — unless it imports a
+/// namespace re-export (`import { shapes as sp } from './barrel.tg'`
+/// where the barrel has `export * as shapes from './shapes.tg'`),
+/// which expands the target module's types under the local name
+/// exactly like a direct namespace import, so `sp.Point` resolves in
+/// `written_ref_kinds` like `shapes.Point`.
+fn expand_import_binding_candidates(
+  db: &dyn togi_db::Db,
+  package: togi_db::Package,
+  from_path: &str,
+  item: &togi_hir::ImportItem,
+  binding: &togi_hir::ImportBinding,
+  candidates: &mut Vec<Vec<String>>,
+) {
+  use std::collections::BTreeSet;
+
+  let Some(source) = &item.source else {
+    if binding.kind != togi_hir::ImportBindingKind::Namespace {
+      candidates.push(vec![binding.local.clone()]);
+    }
+    return;
+  };
+  let Some(target) = togi_types::signatures::target_module(db, package, from_path, source) else {
+    if binding.kind != togi_hir::ImportBindingKind::Namespace {
+      candidates.push(vec![binding.local.clone()]);
+    }
+    return;
+  };
+  if binding.kind == togi_hir::ImportBindingKind::Namespace {
+    collect_namespace_candidates(
+      db,
+      package,
+      target,
+      std::slice::from_ref(&binding.local),
+      candidates,
+      &mut BTreeSet::new(),
+      0,
+    );
+    return;
+  }
+  candidates.push(vec![binding.local.clone()]);
+  if let Some(ns_target) =
+    namespace_member_target(db, package, target, &binding.imported, &mut BTreeSet::new())
+  {
+    collect_namespace_candidates(
+      db,
+      package,
+      ns_target,
+      std::slice::from_ref(&binding.local),
+      candidates,
+      &mut BTreeSet::new(),
+      0,
+    );
+  }
+}
+
 impl<'a> Emitter<'a> {
   pub fn variable_statement(
     &self,
@@ -715,24 +773,14 @@ impl<'a> Emitter<'a> {
           togi_hir::Item::TypeAlias(item) => candidates.push(vec![item.name.clone()]),
           togi_hir::Item::Import(item) =>
             for binding in &item.bindings {
-              if binding.kind == togi_hir::ImportBindingKind::Namespace {
-                if let Some(source) = &item.source
-                  && let Some(target) =
-                    togi_types::signatures::target_module(db, self.package, &self.from_path, source)
-                {
-                  collect_namespace_candidates(
-                    db,
-                    self.package,
-                    target,
-                    std::slice::from_ref(&binding.local),
-                    &mut candidates,
-                    &mut BTreeSet::new(),
-                    0,
-                  );
-                }
-              } else {
-                candidates.push(vec![binding.local.clone()]);
-              }
+              expand_import_binding_candidates(
+                db,
+                self.package,
+                &self.from_path,
+                item,
+                binding,
+                &mut candidates,
+              );
             },
           _ => {},
         }

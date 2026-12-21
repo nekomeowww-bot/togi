@@ -75,6 +75,23 @@ pub fn poly_temp_name(all_user_names: &BTreeSet<String>) -> String {
   }
 }
 
+/// Where a pattern binding's uses live, for the uninformed-leaf
+/// copy fallback in `emit_pattern_bindings`: a single body expression
+/// (a match arm, or an `if let`/`while let`/`for` body), or the
+/// statements following a `let` in its enclosing block plus that
+/// block's tail.
+#[derive(Debug, Clone)]
+pub enum PatternUseCtx {
+  Body(ExprId),
+  Following {
+    statements: Vec<togi_hir::Statement>,
+    tail: Option<ExprId>,
+    /// Bodies following the enclosing one (top-level statements are
+    /// each their own body), scanned in order after `statements`.
+    bodies: Vec<togi_hir::Body>,
+  },
+}
+
 #[allow(
   clippy::struct_excessive_bools,
   reason = "independent emission-mode flags (JSX helpers, test mode)"
@@ -264,13 +281,15 @@ pub struct Emitter<'a> {
   /// unresolvable or a non-copying declaration (newtype/enum): the
   /// conservative no-copy outcome.
   pub written_ref_kinds: BTreeMap<String, crate::stmt::CollectionClone>,
-  /// The match-arm body whose pattern bindings are being emitted, if
+  /// The body context whose pattern bindings are being emitted, if
   /// any: a pattern leaf whose inferred type carries no information
-  /// falls back to how this body uses the binding (field assignment
+  /// falls back to how this context uses the binding (field assignment
   /// reads as a record, as for uninformed parameters) when deciding
-  /// the copy on bind. Set only around a match arm's
-  /// `emit_pattern_bindings` call and restored afterwards.
-  pub pattern_arm_body: Option<ExprId>,
+  /// the copy on bind. Set only around an `emit_pattern_bindings`
+  /// call (a match arm, an `if let`/`while let`/`for` body, or the
+  /// statements following a `let` in its enclosing block) and restored
+  /// afterwards.
+  pub pattern_use_ctx: Option<PatternUseCtx>,
   /// Prefix for cached nested-`None` marker constants
   /// (`_togi_none_<level>`, ADR-0015), chosen to avoid every
   /// user-written name.

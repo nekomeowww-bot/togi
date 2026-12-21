@@ -6,7 +6,7 @@ use togi_hir::{self, Body, BodySourceMap, Expr, ExprId, IfCondition, Statement a
 
 use crate::{
   effects::handle::HandleParts,
-  emitter::{Emitter, span_of},
+  emitter::{Emitter, PatternUseCtx, span_of},
   expr::{intrinsic::IntrinsicParts, match_expr::MatchParts, try_expr::PropagateParts},
 };
 
@@ -55,14 +55,24 @@ impl<'a> Emitter<'a> {
       if skip_statements.contains(&index) {
         continue;
       }
+      // A `let` pattern's uninformed leaves fall back to how the
+      // following statements (and the tail) use them.
+      let use_ctx = matches!(stmt, HirStatement::Let { .. }).then(|| PatternUseCtx::Following {
+        statements: statements[index + 1 ..].to_vec(),
+        tail,
+        bodies: Vec::new(),
+      });
+      let saved_use_ctx = std::mem::replace(&mut self.pattern_use_ctx, use_ctx);
       if tail.is_none()
         && index + 1 == statements.len()
         && let HirStatement::Expr(expr) = stmt
         && self.emit_tail_self_call(*expr, body, map, sink)
       {
+        self.pattern_use_ctx = saved_use_ctx;
         continue;
       }
       self.lower_statement_into(body, map, stmt, sink);
+      self.pattern_use_ctx = saved_use_ctx;
     }
     if let Some(tail) = tail {
       self.emit_value_to(tail, ValueTarget::Return, body, map, sink);
@@ -85,8 +95,17 @@ impl<'a> Emitter<'a> {
       return;
     };
     self.pre_bind_local_fns(&statements);
-    for stmt in &statements {
+    for (index, stmt) in statements.iter().enumerate() {
+      // A `let` pattern's uninformed leaves fall back to how the
+      // following statements (and the tail) use them.
+      let use_ctx = matches!(stmt, HirStatement::Let { .. }).then(|| PatternUseCtx::Following {
+        statements: statements[index + 1 ..].to_vec(),
+        tail,
+        bodies: Vec::new(),
+      });
+      let saved_use_ctx = std::mem::replace(&mut self.pattern_use_ctx, use_ctx);
       self.lower_statement_into(body, map, stmt, sink);
+      self.pattern_use_ctx = saved_use_ctx;
     }
     if let Some(tail) = tail {
       self.emit_value_to(tail, target, body, map, sink);

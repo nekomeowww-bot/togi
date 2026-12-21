@@ -571,6 +571,53 @@ fn or_pattern_record_bindings_copy() {
 }
 
 #[test]
+fn reexported_namespace_handler_params_copy_on_entry() {
+  // S4 round-3 HIGH: a named import of a namespace re-export
+  // (`import { shapes as sp } from './barrel.tg'`, barrel:
+  // `export * as shapes from './shapes.tg'`) expands into
+  // `written_ref_kinds` candidates like a direct namespace import,
+  // renamed and unrenamed alike, so a handler param written
+  // `sp.Point`/`shapes.Point` copies on entry.
+  let stdout = compile_and_run_multi(
+    "reexported-namespace-handler-param",
+    &[
+      ("shapes.tg", "export struct Point { x: Int, y: Int }\n"),
+      ("barrel.tg", "export * as shapes from './shapes.tg'\n"),
+      (
+        "main.tg",
+        "import { shapes as sp } from './barrel.tg'\nimport { shapes } from './barrel.tg'\neffect Bump { fn bump(p: sp.Point) -> Int }\neffect Bump2 { fn bump2(p: shapes.Point) -> Int }\nlet mut a = sp.Point { x: 1, y: 2 }\nconsole.log(handle bump(a) {\n  bump(q: sp.Point) => {\n    q.x = 9\n    q.x\n  }\n})\nconsole.log(a.x)\nlet mut b = shapes.Point { x: 1, y: 2 }\nconsole.log(handle bump2(b) {\n  bump2(q: shapes.Point) => {\n    q.x = 9\n    q.x\n  }\n})\nconsole.log(b.x)\n",
+      ),
+    ],
+    "main.tg",
+  );
+  assert_eq!(stdout, "9\n1\n9\n1\n");
+}
+
+#[test]
+fn uninformed_pattern_leaves_copy_in_let_and_if_let() {
+  // S4 round-3 MED: an uninformed pattern leaf (a record element of
+  // a heterogeneous array subject) falls back to how the enclosing
+  // body uses it in `let` (following statements) and `if let`
+  // (then-branch) too, not only in match arms.
+  let stdout = compile_and_run(
+    "uninformed-pattern-let-iflet",
+    "struct Point { x: Int, y: Int }\nlet pair = [Point { x: 1, y: 2 }, 1]\nlet [q, 1] = pair\nq.x = 8\nconsole.log(pair[0].x)\nlet pair2 = [Point { x: 1, y: 2 }, 1]\nif let [p, 1] | [p, 2] = pair2 {\n  p.x = 7\n}\nconsole.log(pair2[0].x)\n",
+  );
+  assert_eq!(stdout, "1\n1\n");
+}
+
+#[test]
+fn uninformed_pattern_leaves_copy_in_for_and_while_let() {
+  // S4 round-3 MED (loop twins): the same body-use fallback decides
+  // copies for uninformed leaves of `for` and `while let` patterns.
+  let stdout = compile_and_run(
+    "uninformed-pattern-for-whilelet",
+    "struct Point { x: Int, y: Int }\nlet pair = [Point { x: 1, y: 2 }, 1]\nlet pairs = [pair]\nfor [p, 1] in pairs {\n  p.x = 6\n}\nconsole.log(pair[0].x)\nlet pair2 = [Point { x: 1, y: 2 }, 1]\nwhile let [p, 1] = pair2 {\n  p.x = 5\n  break\n}\nconsole.log(pair2[0].x)\n",
+  );
+  assert_eq!(stdout, "1\n1\n");
+}
+
+#[test]
 fn mutating_method_on_non_name_receiver_is_rejected() {
   // R2-4: `a[0].push(2)` mutates through a computed receiver, not
   // a `let mut` binding.
