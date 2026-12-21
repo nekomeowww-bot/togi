@@ -36,6 +36,12 @@ use togi_hir::{
   self,
   Body,
   BodySourceMap,
+  CallArg,
+  Expr,
+  ExprId,
+  ForIterable,
+  HandlerClause,
+  IfCondition,
   Item,
   ModuleItemTreeSourceMap,
   Statement as HirStatement,
@@ -291,13 +297,30 @@ impl<'a> Emitter<'a> {
   /// given, are the parameters' lowered types in declaration order
   /// (see [`Self::param_collection_kind`]). Call after the
   /// parameters are bound, so `lookup` finds their JS names.
+  ///
+  /// An unannotated closure/local-`fn` parameter whose lowered type
+  /// carries no information (`Unknown`/`Var`/`Extern` — inference
+  /// recorded nothing, e.g. the closure is defined in one top-level
+  /// statement body and called from another) falls back to how the
+  /// body uses it (`closure_body`, when given): a field assignment
+  /// on the parameter reads as a record/struct, an unambiguous
+  /// mutating-method call as the collection it mutates. The usual
+  /// `mut` gate still applies to collections, and a concrete
+  /// lowered type (or a written annotation) never falls back.
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the entry-copy parts bundled like the other lowering helpers"
+  )]
   pub fn param_entry_copies(
     &self,
     span: Span,
     body: &Body,
     params: &[togi_hir::Param],
     resolved_tys: Option<&[togi_types::Type]>,
+    closure_body: Option<ExprId>,
   ) -> Vec<Statement<'a>> {
+    use togi_types::TypeData;
+
     use crate::stmt::CollectionClone;
 
     let mut statements = Vec::new();
@@ -306,7 +329,22 @@ impl<'a> Emitter<'a> {
         continue;
       }
       let resolved_ty = resolved_tys.and_then(|tys| tys.get(index));
-      let Some(kind) = self.param_collection_kind(body, param, resolved_ty) else {
+      let mut kind = self.param_collection_kind(body, param, resolved_ty);
+      let uninformed = resolved_ty.is_none_or(|ty| {
+        matches!(
+          ty.data(),
+          TypeData::Var(_) | TypeData::Unknown | TypeData::Extern
+        )
+      });
+      if kind.is_none()
+        && uninformed
+        && param.ty.is_none()
+        && resolved_tys.is_some()
+        && let Some(root) = closure_body
+      {
+        kind = self.param_use_kind(body, root, &param.name);
+      }
+      let Some(kind) = kind else {
         continue;
       };
       if kind != CollectionClone::Record && !param.mutable {
@@ -335,6 +373,328 @@ impl<'a> Emitter<'a> {
       statements.push(self.assign_to(span, &js, value));
     }
     statements
+  }
+
+  /// The collection shape an unannotated, uninformed closure
+  /// parameter's uses imply (see [`Self::param_entry_copies`]): a
+  /// field assignment on the parameter is a record/struct use; a
+  /// call to an unambiguous mutating method (`push`/`pop`/…,
+  /// `set`, `add`) is that collection. Methods shared by kinds
+  /// (`delete`, `clear`) are skipped — they do not decide the shape.
+  /// Uses under a same-named rebinding (a `let`, pattern, nested
+  /// closure or handler-clause parameter) do not count; captures by
+  /// nested closures do.
+  pub fn param_use_kind(
+    &self,
+    body: &Body,
+    root: ExprId,
+    name: &str,
+  ) -> Option<crate::stmt::CollectionClone> {
+    use crate::stmt::CollectionClone;
+
+    // (field assignment seen, collection kind from a mutating call)
+    let mut found: (bool, Option<CollectionClone>) = (false, None);
+    self.scan_param_uses(body, root, name, &BTreeSet::new(), 0, &mut found);
+    if found.0 {
+      Some(CollectionClone::Record)
+    } else {
+      found.1
+    }
+  }
+
+  #[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the use scan walks like the other body analyses"
+  )]
+  fn scan_param_uses(
+    &self,
+    body: &Body,
+    id: ExprId,
+    name: &str,
+    shadowed: &BTreeSet<String>,
+    depth: usize,
+    found: &mut (bool, Option<crate::stmt::CollectionClone>),
+  ) {
+    use crate::stmt::CollectionClone;
+
+    if depth > 512 {
+      return;
+    }
+    let Some(expr) = body.exprs.get(id.index()) else {
+      return;
+    };
+    let shadowed_with = |pattern: togi_hir::PatternId| {
+      let mut next = shadowed.clone();
+      if self.pattern_binds_name(body, pattern, name) {
+        next.insert(name.to_owned());
+      }
+      next
+    };
+    match expr {
+      Expr::Name(_)
+      | Expr::Path(_)
+      | Expr::StringLiteral(_)
+      | Expr::NumberLiteral(_)
+      | Expr::BooleanLiteral(_)
+      | Expr::Break
+      | Expr::Continue
+      | Expr::Unsupported { .. } => {},
+      Expr::Block { statements, tail } => {
+        let mut block_shadowed = shadowed.clone();
+        for statement in statements {
+          self.scan_stmt_param_uses(body, statement, name, &mut block_shadowed, depth + 1, found);
+        }
+        if let Some(tail) = tail {
+          self.scan_param_uses(body, *tail, name, &block_shadowed, depth + 1, found);
+        }
+      },
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => {
+        let then_shadowed = match condition {
+          IfCondition::Expr(condition) => {
+            self.scan_param_uses(body, *condition, name, shadowed, depth + 1, found);
+            shadowed.clone()
+          },
+          IfCondition::Let { pattern, value } => {
+            self.scan_param_uses(body, *value, name, shadowed, depth + 1, found);
+            shadowed_with(*pattern)
+          },
+        };
+        self.scan_param_uses(body, *then_branch, name, &then_shadowed, depth + 1, found);
+        if let Some(else_branch) = else_branch {
+          self.scan_param_uses(body, *else_branch, name, shadowed, depth + 1, found);
+        }
+      },
+      Expr::Match { subject, arms } => {
+        self.scan_param_uses(body, *subject, name, shadowed, depth + 1, found);
+        for arm in arms {
+          let arm_shadowed = shadowed_with(arm.pattern);
+          if let Some(guard) = arm.guard {
+            self.scan_param_uses(body, guard, name, &arm_shadowed, depth + 1, found);
+          }
+          self.scan_param_uses(body, arm.body, name, &arm_shadowed, depth + 1, found);
+        }
+      },
+      Expr::Closure {
+        params,
+        body: inner,
+        ..
+      } => {
+        let binds = params.iter().any(|param| {
+          param.name == name
+            || param
+              .pattern
+              .is_some_and(|pattern| self.pattern_binds_name(body, pattern, name))
+        });
+        if !binds {
+          self.scan_param_uses(body, *inner, name, shadowed, depth + 1, found);
+        }
+      },
+      Expr::Unsafe(inner) => self.scan_param_uses(body, *inner, name, shadowed, depth + 1, found),
+      Expr::Handle { expr, clauses } => {
+        self.scan_param_uses(body, *expr, name, shadowed, depth + 1, found);
+        for clause in clauses {
+          let (params, clause_body) = match clause {
+            HandlerClause::Operation { params, body, .. }
+            | HandlerClause::Return { params, body } => (params, *body),
+          };
+          let binds = params.iter().any(|param| {
+            param.name == name
+              || param
+                .pattern
+                .is_some_and(|pattern| self.pattern_binds_name(body, pattern, name))
+          });
+          if !binds {
+            self.scan_param_uses(body, clause_body, name, shadowed, depth + 1, found);
+          }
+        }
+      },
+      Expr::Binary { left, right, .. } | Expr::Pipe { left, right } => {
+        self.scan_param_uses(body, *left, name, shadowed, depth + 1, found);
+        self.scan_param_uses(body, *right, name, shadowed, depth + 1, found);
+      },
+      Expr::Unary { arg, .. }
+      | Expr::Try(arg)
+      | Expr::Propagate(arg)
+      | Expr::Await(arg)
+      | Expr::Spread(arg) => self.scan_param_uses(body, *arg, name, shadowed, depth + 1, found),
+      Expr::Return(value) =>
+        if let Some(value) = value {
+          self.scan_param_uses(body, *value, name, shadowed, depth + 1, found);
+        },
+      Expr::Array(elements) | Expr::Tuple(elements) =>
+        for element in elements {
+          self.scan_param_uses(body, *element, name, shadowed, depth + 1, found);
+        },
+      Expr::Record { fields } =>
+        for field in fields {
+          self.scan_param_uses(body, field.value(), name, shadowed, depth + 1, found);
+        },
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        if let togi_hir::JsxTag::Component(component) = tag {
+          self.scan_param_uses(body, *component, name, shadowed, depth + 1, found);
+        }
+        for attribute in attributes {
+          self.scan_param_uses(body, attribute.value(), name, shadowed, depth + 1, found);
+        }
+        for child in children {
+          self.scan_param_uses(body, *child, name, shadowed, depth + 1, found);
+        }
+      },
+      Expr::Template { exprs, .. } =>
+        for part in exprs {
+          self.scan_param_uses(body, *part, name, shadowed, depth + 1, found);
+        },
+      Expr::Range { start, end, .. } => {
+        self.scan_param_uses(body, *start, name, shadowed, depth + 1, found);
+        self.scan_param_uses(body, *end, name, shadowed, depth + 1, found);
+      },
+      Expr::New { callee, args } => {
+        self.scan_param_uses(body, *callee, name, shadowed, depth + 1, found);
+        for arg in args {
+          self.scan_param_uses(body, *arg, name, shadowed, depth + 1, found);
+        }
+      },
+      Expr::Call { callee, args, .. } => {
+        if !shadowed.contains(name)
+          && let Some(Expr::Member {
+            object,
+            name: method,
+          }) = body.exprs.get(callee.index())
+          && matches!(body.exprs.get(object.index()), Some(Expr::Name(object_name)) if object_name == name)
+        {
+          let kind = match method.as_str() {
+            "push" | "pop" | "shift" | "unshift" | "splice" | "fill" | "sort" | "reverse"
+            | "copyWithin" => Some(CollectionClone::Array),
+            "set" => Some(CollectionClone::Map),
+            "add" => Some(CollectionClone::Set),
+            _ => None,
+          };
+          if kind.is_some() && found.1.is_none() {
+            found.1 = kind;
+          }
+        }
+        self.scan_param_uses(body, *callee, name, shadowed, depth + 1, found);
+        for arg in args {
+          let value = match arg {
+            CallArg::Positional(value) | CallArg::Spread(value) | CallArg::Named { value, .. } =>
+              *value,
+          };
+          self.scan_param_uses(body, value, name, shadowed, depth + 1, found);
+        }
+      },
+      Expr::Index { object, index } => {
+        self.scan_param_uses(body, *object, name, shadowed, depth + 1, found);
+        self.scan_param_uses(body, *index, name, shadowed, depth + 1, found);
+      },
+      Expr::Member { object, .. } => {
+        self.scan_param_uses(body, *object, name, shadowed, depth + 1, found);
+      },
+    }
+  }
+
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the use scan walks like the other body analyses"
+  )]
+  fn scan_stmt_param_uses(
+    &self,
+    body: &Body,
+    statement: &HirStatement,
+    name: &str,
+    shadowed: &mut BTreeSet<String>,
+    depth: usize,
+    found: &mut (bool, Option<crate::stmt::CollectionClone>),
+  ) {
+    match statement {
+      HirStatement::Let {
+        pattern,
+        init,
+        else_block,
+        ..
+      } => {
+        self.scan_param_uses(body, *init, name, shadowed, depth + 1, found);
+        if let Some(else_block) = else_block {
+          self.scan_param_uses(body, *else_block, name, shadowed, depth + 1, found);
+        }
+        if self.pattern_binds_name(body, *pattern, name) {
+          shadowed.insert(name.to_owned());
+        }
+      },
+      HirStatement::Assign { target, value, .. } => {
+        if !shadowed.contains(name)
+          && let Some(Expr::Member { object, .. }) = body.exprs.get(target.index())
+          && matches!(body.exprs.get(object.index()), Some(Expr::Name(object_name)) if object_name == name)
+        {
+          found.0 = true;
+        }
+        self.scan_param_uses(body, *target, name, shadowed, depth + 1, found);
+        self.scan_param_uses(body, *value, name, shadowed, depth + 1, found);
+      },
+      HirStatement::Expr(expr) => {
+        self.scan_param_uses(body, *expr, name, shadowed, depth + 1, found);
+      },
+      HirStatement::Return(value) =>
+        if let Some(value) = value {
+          self.scan_param_uses(body, *value, name, shadowed, depth + 1, found);
+        },
+      HirStatement::For {
+        pattern,
+        iterable,
+        body: loop_body,
+      } => {
+        match iterable {
+          ForIterable::Expr(iterable) => {
+            self.scan_param_uses(body, *iterable, name, shadowed, depth + 1, found);
+          },
+          ForIterable::Range { start, end, .. } => {
+            self.scan_param_uses(body, *start, name, shadowed, depth + 1, found);
+            self.scan_param_uses(body, *end, name, shadowed, depth + 1, found);
+          },
+        }
+        let mut loop_shadowed = shadowed.clone();
+        if self.pattern_binds_name(body, *pattern, name) {
+          loop_shadowed.insert(name.to_owned());
+        }
+        self.scan_param_uses(body, *loop_body, name, &loop_shadowed, depth + 1, found);
+      },
+      HirStatement::While {
+        condition,
+        body: loop_body,
+      } => {
+        let mut loop_shadowed = shadowed.clone();
+        match condition {
+          IfCondition::Expr(condition) => {
+            self.scan_param_uses(body, *condition, name, shadowed, depth + 1, found);
+          },
+          IfCondition::Let { pattern, value } => {
+            self.scan_param_uses(body, *value, name, shadowed, depth + 1, found);
+            if self.pattern_binds_name(body, *pattern, name) {
+              loop_shadowed.insert(name.to_owned());
+            }
+          },
+        }
+        self.scan_param_uses(body, *loop_body, name, &loop_shadowed, depth + 1, found);
+      },
+      HirStatement::LocalFn {
+        name: fn_name,
+        definition,
+      } => {
+        self.scan_param_uses(body, *definition, name, shadowed, depth + 1, found);
+        if fn_name == name {
+          shadowed.insert(name.to_owned());
+        }
+      },
+      HirStatement::Break | HirStatement::Continue | HirStatement::Unsupported { .. } => {},
+    }
   }
 
   /// Whether the function defined by `params` returning `ret` needs
@@ -557,7 +917,7 @@ impl<'a> Emitter<'a> {
     // `param_entry_copies`), so mutating one never leaks into the
     // caller's value (`fn clobber(mut xs: Array<Int>) { xs.push(9) }`).
     let entry_copies =
-      self.param_entry_copies(span, body, &body.params, Some(&self.body_param_types));
+      self.param_entry_copies(span, body, &body.params, Some(&self.body_param_types), None);
     statements.extend(entry_copies);
     self.emit_requires(body, map, &mut statements);
     self.emit_refinement_params(body, map, &mut statements);

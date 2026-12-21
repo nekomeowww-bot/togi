@@ -431,6 +431,19 @@ fn closure_and_local_fn_mut_params_copy_on_entry() {
 }
 
 #[test]
+fn untyped_mut_closure_param_does_not_clobber_the_caller() {
+  // Untyped `mut` closure parameters still copy on entry when the
+  // inferred parameter type is a record/struct (or, mut-only, a
+  // collection): the copy keys on the inferred type, not only on a
+  // written annotation.
+  let stdout = compile_and_run(
+    "untyped-mut-closure-param",
+    "let mut p = { x: 1 }\nlet g = (mut q) => { q.x = 9 }\ng(p)\nconsole.log(p.x)\nstruct Point { x: Int, y: Int }\nlet h = (mut r) => { r.x = 9 }\nlet mut pt = Point { x: 1, y: 2 }\nh(pt)\nconsole.log(pt.x)\nlet f = (mut xs) => xs.push(9)\nlet mut a = [1]\nconsole.log(f(a))\nconsole.log(a.length)\n",
+  );
+  assert_eq!(stdout, "1\n1\n2\n1\n");
+}
+
+#[test]
 fn non_mut_record_params_copy_on_entry() {
   // HIGH-3: record/struct parameters copy on entry unconditionally
   // (field assignment on an immutable binding is sanctioned), for

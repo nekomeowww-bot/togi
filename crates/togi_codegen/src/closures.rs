@@ -128,7 +128,13 @@ impl<'a> Emitter<'a> {
     }
     // Value semantics (ADR-0006): a local `fn`'s parameters copy on
     // entry like a top-level function's (see `param_entry_copies`).
-    let entry_copies = self.param_entry_copies(span, body, &params, param_tys.as_deref());
+    let entry_copies = self.param_entry_copies(
+      span,
+      body,
+      &params,
+      param_tys.as_deref(),
+      Some(closure_body),
+    );
     inner.extend(entry_copies);
     if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
@@ -245,7 +251,7 @@ impl<'a> Emitter<'a> {
     // entry like a top-level function's (see `param_entry_copies`).
     // Handler clauses pass no resolved types, so only the
     // conservative same-module written-type rule applies there.
-    let entry_copies = self.param_entry_copies(span, body, params, param_tys);
+    let entry_copies = self.param_entry_copies(span, body, params, param_tys, Some(closure_body));
     inner.extend(entry_copies);
     let arrow_body = if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
