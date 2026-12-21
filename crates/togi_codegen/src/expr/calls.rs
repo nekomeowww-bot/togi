@@ -116,6 +116,10 @@ impl<'a> Emitter<'a> {
     ))
   }
 
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per pipe shape, like the shadow pipe emitter"
+  )]
   pub fn lower_pipe_expr(
     &mut self,
     left: ExprId,
@@ -134,6 +138,10 @@ impl<'a> Emitter<'a> {
         }
         if let Some(expr) =
           self.try_lower_ieee_equals(right, callee, &all_args, span, body, map, sink)
+        {
+          return expr;
+        }
+        if let Some(expr) = self.try_lower_int_div(right, callee, &all_args, span, body, map, sink)
         {
           return expr;
         }
@@ -206,6 +214,8 @@ impl<'a> Emitter<'a> {
         self.ident_expr(span, &temp),
       )
     } else if let Some(expr) = self.try_lower_ieee_pipe(left, right, span, body, map, sink) {
+      expr
+    } else if let Some(expr) = self.try_lower_int_div_pipe(left, right, span, body, map, sink) {
       expr
     } else {
       let saved_callee = self.callee.replace(right);
@@ -994,6 +1004,81 @@ impl<'a> Emitter<'a> {
       other,
       &self.builder,
     ))
+  }
+
+  /// Lowers an `Int` `div` call (ADR-0017) to truncating division
+  /// `Math.trunc(receiver / other)`; `None` for any other call.
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the call context bundled like the other call lowerings"
+  )]
+  pub fn try_lower_int_div(
+    &mut self,
+    id: ExprId,
+    callee: ExprId,
+    args: &[CallArg],
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    if self.method_calls.contains_key(&id.0) || args.len() != 1 {
+      return None;
+    }
+    let Expr::Member { object, name } = body.exprs.get(callee.index())?.clone() else {
+      return None;
+    };
+    if name != "div" {
+      return None;
+    }
+    let int_receiver = matches!(body.exprs.get(object.index()), Some(Expr::NumberLiteral(_)))
+      || self
+        .expr_types
+        .get(&object.0)
+        .is_some_and(|ty| matches!(ty.data(), togi_types::TypeData::Int));
+    if !int_receiver {
+      return None;
+    }
+    let arg_id = Self::call_arg_expr(args, 0)?;
+    let receiver = self.lower_expr(body, map, object, sink);
+    let other = self.lower_expr(body, map, arg_id, sink);
+    let division = Expression::new_binary_expression(
+      span,
+      receiver,
+      BinaryOperator::Division,
+      other,
+      &self.builder,
+    );
+    let mut arguments = ArenaVec::new_in(&self.builder);
+    arguments.push(Argument::from(division));
+    Some(Expression::new_call_expression(
+      span,
+      self.member_expr(span, self.ident_expr(span, "Math"), "trunc"),
+      None,
+      arguments,
+      false,
+      &self.builder,
+    ))
+  }
+
+  /// `value |> receiver.div`: the piped value is the argument.
+  pub fn try_lower_int_div_pipe(
+    &mut self,
+    left: ExprId,
+    right: ExprId,
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    let Expr::Member { name, .. } = body.exprs.get(right.index())?.clone() else {
+      return None;
+    };
+    if name != "div" {
+      return None;
+    }
+    let args = [CallArg::Positional(left)];
+    self.try_lower_int_div(right, right, &args, span, body, map, sink)
   }
 
   /// `value |> receiver.ieeeEquals`: the piped value is the argument.

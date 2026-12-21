@@ -266,6 +266,59 @@ impl Builder<'_> {
     true
   }
 
+  /// Emits an `Int.div` call (ADR-0017) as truncating division
+  /// `Math.trunc((receiver) / (arg))` in the shadow program, so a
+  /// `div` inside an extern call argument does not read as a
+  /// missing `div` property on `number`. `false` when the callee
+  /// is no `Int` `div` call (or its receiver cannot be emitted;
+  /// the caller then bails out of the enclosing expression).
+  pub(super) fn emit_int_div(&mut self, callee: ExprId, args: &[CallArg]) -> bool {
+    let Some(Expr::Member { object, name }) = self.ctx.body.exprs.get(callee.index()).cloned()
+    else {
+      return false;
+    };
+    if name != "div" || args.len() != 1 {
+      return false;
+    }
+    self.emit_int_div_parts(object, call_arg_value(&args[0]))
+  }
+
+  /// The `(receiver) / (arg)` emission behind [`Self::emit_int_div`],
+  /// shared with the pipe forms (`value |> receiver.div`).
+  pub(super) fn emit_int_div_parts(&mut self, object: ExprId, arg: ExprId) -> bool {
+    let int_receiver = self.ctx.expr_type(object).is_some_and(|ty| ty.is_int())
+      || self.is_int_literal_receiver(object);
+    if !int_receiver {
+      return false;
+    }
+    let cp = self.checkpoint();
+    self.text.push_str("Math.trunc((");
+    if !self.emit_expr(object) {
+      self.rollback(cp);
+      return false;
+    }
+    self.text.push_str(") / (");
+    self.emit_arg(arg);
+    self.text.push_str("))");
+    true
+  }
+
+  /// Whether `object` is an integer literal (`7`, `-7`, `+7`): the
+  /// literal forms `Int.div` accepts before any type is recorded.
+  fn is_int_literal_receiver(&self, object: ExprId) -> bool {
+    match self.ctx.body.exprs.get(object.index()) {
+      Some(Expr::NumberLiteral(_)) => true,
+      Some(Expr::Unary {
+        op: UnaryOp::Negate | UnaryOp::Plus,
+        arg,
+      }) => matches!(
+        self.ctx.body.exprs.get(arg.index()),
+        Some(Expr::NumberLiteral(_))
+      ),
+      _ => false,
+    }
+  }
+
   /// Emits a built-in collection conversion call (ADR-0024;
   /// `Array::from`/`Map::from`/`…::fromJsUnchecked` paths and
   /// `toJs` member calls) as its copy shape. `false` when the
@@ -410,6 +463,11 @@ impl Builder<'_> {
     // `fromJsUnchecked` forms likewise (the shadow only checks
     // types, where copy and alias agree).
     if !self.ctx.resolved.contains_key(&callee) && self.emit_js_conversion(callee, args) {
+      return true;
+    }
+    // An `Int.div` call (ADR-0017) emits its truncating-division
+    // shape in the shadow program, like the conversions above.
+    if !self.ctx.resolved.contains_key(&callee) && self.emit_int_div(callee, args) {
       return true;
     }
     if self.ctx.resolved.contains_key(&callee) {

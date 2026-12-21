@@ -93,7 +93,7 @@ _t6 = 3 == null ? _togi_none_1 : 3;
 const nested = _t6;
 let _t7;
 _t7 = 3 == null ? _togi_none_1 : 3;
-console.log(nested === undefined && _t7 === undefined || nested !== undefined && _t7 !== undefined && (nested === undefined && _t7 === undefined || nested !== undefined && _t7 !== undefined && (nested === _t7 || nested !== nested && _t7 !== _t7)));
+console.log(nested === undefined && _t7 === undefined || nested !== undefined && _t7 !== undefined && (nested === undefined && _t7 === undefined || nested !== undefined && _t7 !== undefined && nested === _t7));
 const deep = [{
   ok: true,
   value: 1

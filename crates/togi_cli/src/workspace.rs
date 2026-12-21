@@ -154,6 +154,41 @@ pub fn strict_contracts_from_package_json(text: &str) -> bool {
     .is_some_and(|value| value.as_bool() == Some(true))
 }
 
+/// Whether `noStd` mode is enabled for `path` (a file path, or a
+/// package directory).
+///
+/// The nearest `package.json` at or above it must have
+/// `"togi": { "noStd": true }` (ADR-0014); only the exact frozen
+/// key `noStd` with the boolean value `true` counts.
+#[must_use]
+pub fn no_std_for_path(path: &Path) -> bool {
+  let start = if path.is_dir() {
+    path.to_path_buf()
+  } else {
+    path
+      .parent()
+      .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf)
+  };
+  for dir in start.ancestors() {
+    if let Ok(text) = fs::read_to_string(dir.join("package.json")) {
+      return no_std_from_package_json(&text);
+    }
+  }
+  false
+}
+
+/// Parses the `togi.noStd` flag out of `package.json` text.
+#[must_use]
+pub fn no_std_from_package_json(text: &str) -> bool {
+  let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text) else {
+    return false;
+  };
+  parsed
+    .get("togi")
+    .and_then(|togi| togi.get("noStd"))
+    .is_some_and(|value| value.as_bool() == Some(true))
+}
+
 /// The `togi.pureFunctions` list for `path` (a file path, or a
 /// package directory): the nearest `package.json` at or above it
 /// decides, exactly as for [`strict_contracts_for_path`].
@@ -193,6 +228,20 @@ pub fn pure_functions_from_package_json(text: &str) -> Vec<String> {
       .filter_map(|item| item.as_str().map(ToOwned::to_owned))
       .collect(),
     _ => Vec::new(),
+  }
+}
+
+#[cfg(test)]
+mod no_std_tests {
+  use super::no_std_from_package_json;
+
+  #[test]
+  fn reads_the_frozen_no_std_key() {
+    assert!(no_std_from_package_json("{\"togi\":{\"noStd\":true}}"));
+    assert!(!no_std_from_package_json("{\"togi\":{\"noStd\":false}}"));
+    assert!(!no_std_from_package_json("{\"togi\":{\"no_std\":true}}"));
+    assert!(!no_std_from_package_json("{\"togi\":{\"noStd\":\"true\"}}"));
+    assert!(!no_std_from_package_json("not json"));
   }
 }
 

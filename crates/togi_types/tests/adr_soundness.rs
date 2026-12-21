@@ -389,6 +389,12 @@ fn ieee_equals_and_rounding_arity_are_checked() {
     "fn f(n: Number) -> Bool = n.ieeeEquals(1, 2)\n",
     "togi/type-mismatch",
   );
+  // ADR-0017: pure `Int.div(other: Int) -> Int` (no effect row),
+  // exactly one argument; literal receivers are `Int`s.
+  assert_clean("fn f(a: Int, b: Int) -> Int = a.div(b)\n");
+  assert_clean("fn f() -> Int = 7.div(2)\n");
+  assert_has_code("fn f(a: Int) -> Int = a.div()\n", "togi/type-mismatch");
+  assert_has_code("fn f(a: Int) -> Int = a.div(1, 2)\n", "togi/type-mismatch");
 }
 
 #[test]

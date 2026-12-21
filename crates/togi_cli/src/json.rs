@@ -221,7 +221,76 @@ pub fn report_extern_diagnostics(
   any
 }
 
-/// The full build gate: type, effect-codegen, and extern diagnostics.
+/// Diagnostic code for a std feature used under `togi.noStd`
+/// (ADR-0014).
+const NO_STD_CODE: &str = "togi/no-std";
+
+/// Whether `source` names the std runtime package (`@togi-lang/std`
+/// or a subpath of it).
+fn is_std_specifier(source: &str) -> bool {
+  source == "@togi-lang/std" || source.starts_with("@togi-lang/std/")
+}
+
+/// Report `togi/no-std` for std imports under `togi.noStd`.
+///
+/// When the package at `root` sets `"togi": { "noStd": true }`
+/// (ADR-0014), every import or re-export of the std runtime
+/// package is a compile error naming the feature. Returns true
+/// when any diagnostic was emitted.
+pub fn report_no_std_diagnostics(
+  db: &togi_db::Database,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+  root: &Path,
+  sink: &mut DiagSink,
+) -> bool {
+  if !crate::workspace::no_std_for_path(root) {
+    return false;
+  }
+  let mut any = false;
+  for (disk, file) in files.iter().zip(file_ids) {
+    let tree = togi_hir::module_item_tree(db, *file);
+    let mut cursor = 0_usize;
+    for item in &tree.items {
+      let Some(source) = crate::workspace::item_specifier(item) else {
+        continue;
+      };
+      if !is_std_specifier(source) {
+        continue;
+      }
+      let (start, end) = disk.text[cursor ..]
+        .find(source)
+        .map_or((0_usize, 0_usize), |at| {
+          cursor += at + source.len();
+          (cursor - source.len(), cursor)
+        });
+      let range = togi_syntax::TextRange::new(
+        u32::try_from(start).unwrap_or(u32::MAX).into(),
+        u32::try_from(end).unwrap_or(u32::MAX).into(),
+      );
+      sink.emit(
+        &disk.rel,
+        &disk.text,
+        &togi_db::Diagnostic::new(
+          NO_STD_CODE,
+          format!(
+            "`{source}` is a std feature, but this package sets `togi.noStd: true` \
+             in package.json, so std features are not available under noStd"
+          ),
+          range,
+        )
+        .with_hint(
+          "remove the `@togi-lang/std` import, or remove `togi.noStd` from package.json \
+           to use std features",
+        ),
+      );
+      any = true;
+    }
+  }
+  any
+}
+
+/// The full build gate: type, effect-codegen, noStd, and extern diagnostics.
 pub fn report_build_gate(
   db: &togi_db::Database,
   package: togi_db::Package,
@@ -232,5 +301,6 @@ pub fn report_build_gate(
 ) -> bool {
   report_diagnostics(db, package, files, file_ids, sink)
     || report_effect_diagnostics(db, package, files, file_ids, sink)
+    || report_no_std_diagnostics(db, files, file_ids, root, sink)
     || report_extern_diagnostics(db, package, files, file_ids, root, sink)
 }

@@ -96,11 +96,20 @@ impl Checker<'_> {
       // ADR-0017's rounding methods: pure, and the result is an `Int`
       // whenever the rounded value is a safe integer in practice —
       // codegen lowers them to `Math.floor`/`trunc`/`round`/`ceil`.
-      TypeData::Number | TypeData::Int => match name {
+      TypeData::Number => match name {
         "floor" | "trunc" | "round" | "ceil" => function(Vec::new(), Type::int()),
         // ADR-0025: pure IEEE-754 strict equality as a method;
         // `NaN.ieeeEquals(NaN)` is `false` (it lowers to `===`).
         "ieeeEquals" => function(vec![Type::number()], Type::bool_()),
+        _ => None,
+      },
+      // ADR-0017: `a.div(b)` is pure truncating integer division on
+      // an `Int` receiver (no effect row); codegen lowers it to
+      // `Math.trunc(a / b)`. A `Number` receiver has no `div` row.
+      TypeData::Int => match name {
+        "floor" | "trunc" | "round" | "ceil" => function(Vec::new(), Type::int()),
+        "ieeeEquals" => function(vec![Type::number()], Type::bool_()),
+        "div" => function(vec![Type::int()], Type::int()),
         _ => None,
       },
       TypeData::Str => match name {

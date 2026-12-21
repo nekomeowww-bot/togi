@@ -18,6 +18,10 @@ impl<'a> Emitter<'a> {
   /// Structural equality for `#[derive(Eq)]` values (ADR-0009):
   /// discriminant tag plus each field recursively, `SameValueZero` on
   /// numbers. Types without a derived shape fall back to `===`.
+  #[allow(
+    clippy::match_same_arms,
+    reason = "the Int arm documents ADR-0025's plain-=== rule for Int"
+  )]
   pub fn eq_expr(
     &mut self,
     span: Span,
@@ -31,7 +35,10 @@ impl<'a> Emitter<'a> {
       return self.strict_eq_expr(span, l, r);
     }
     match ty.data() {
-      TypeData::Int | TypeData::Number => self.same_value_zero_expr(span, l, r),
+      // ADR-0025: an `Int` excludes `NaN`, so both-`Int` equality
+      // is plain `===`; a general `Number` keeps SameValueZero.
+      TypeData::Int => self.strict_eq_expr(span, l, r),
+      TypeData::Number => self.same_value_zero_expr(span, l, r),
       TypeData::Nominal { decl, args, .. } if decl.module == "core" && decl.name == "Option" => {
         let inner = args
           .first()
@@ -476,6 +483,30 @@ impl<'a> Emitter<'a> {
       } else {
         equality
       };
+    }
+    // ADR-0025: when both sides are `Int` (which excludes `NaN`),
+    // plain `===`/`!==` suffices — no SameValueZero fallback.
+    let both_int = self
+      .expr_types
+      .get(&left.0)
+      .is_some_and(togi_types::Type::is_int)
+      && self
+        .expr_types
+        .get(&right.0)
+        .is_some_and(togi_types::Type::is_int);
+    if both_int {
+      let operator = if negated {
+        BinaryOperator::StrictInequality
+      } else {
+        BinaryOperator::StrictEquality
+      };
+      return Expression::new_binary_expression(
+        span,
+        self.ident_expr(span, &l),
+        operator,
+        self.ident_expr(span, &r),
+        &self.builder,
+      );
     }
     let eq = Expression::new_binary_expression(
       span,

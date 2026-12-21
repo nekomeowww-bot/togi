@@ -88,13 +88,20 @@ impl<'x> EqStr<'x> {
     clippy::too_many_lines,
     reason = "one arm per type shape, like eq_expr"
   )]
+  #[allow(
+    clippy::match_same_arms,
+    reason = "the Int arm documents ADR-0025's plain-=== rule for Int"
+  )]
   fn expr(&mut self, ty: &togi_types::Type, a: &str, b: &str, depth: usize) -> String {
     use togi_types::TypeData;
     if depth > 64 {
       return format!("{a} === {b}");
     }
     match ty.data() {
-      TypeData::Int | TypeData::Number => format!("({a} === {b} || ({a} !== {a} && {b} !== {b}))"),
+      // ADR-0025: an `Int` excludes `NaN`, so both-`Int` equality
+      // is plain `===`; a general `Number` keeps SameValueZero.
+      TypeData::Int => format!("{a} === {b}"),
+      TypeData::Number => format!("({a} === {b} || ({a} !== {a} && {b} !== {b}))"),
       TypeData::Param { name, .. } => self.comparators.get(name).map_or_else(
         || format!("{a} === {b}"),
         |comparator| format!("{comparator}({a}, {b})"),

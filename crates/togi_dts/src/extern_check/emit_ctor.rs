@@ -251,30 +251,45 @@ impl Builder<'_> {
     let cp = self.checkpoint();
     self.text.push('(');
     let right_expr = self.ctx.body.exprs.get(right.index()).cloned();
-    let ok = match right_expr {
-      Some(Expr::Call { callee, args, .. }) =>
-        if self.emit_expr(callee) {
-          self.text.push('(');
-          self.emit_arg(left);
-          for arg in &args {
-            self.text.push_str(", ");
-            self.emit_arg(call_arg_value(arg));
-          }
-          self.text.push(')');
-          true
-        } else {
-          false
-        },
-      _ =>
-        if self.emit_expr(right) {
-          self.text.push('(');
-          self.emit_arg(left);
-          self.text.push(')');
-          true
-        } else {
-          false
-        },
+    // `value |> receiver.div` / `value |> receiver.div()` (ADR-0017):
+    // the piped value is the divisor argument.
+    let div_handled = match &right_expr {
+      Some(Expr::Member { object, name }) if name == "div" =>
+        self.emit_int_div_parts(*object, left),
+      Some(Expr::Call { callee, args, .. }) if args.is_empty() => {
+        match self.ctx.body.exprs.get(callee.index()).cloned() {
+          Some(Expr::Member { object, name }) if name == "div" =>
+            self.emit_int_div_parts(object, left),
+          _ => false,
+        }
+      },
+      _ => false,
     };
+    let ok = div_handled
+      || match right_expr {
+        Some(Expr::Call { callee, args, .. }) =>
+          if self.emit_expr(callee) {
+            self.text.push('(');
+            self.emit_arg(left);
+            for arg in &args {
+              self.text.push_str(", ");
+              self.emit_arg(call_arg_value(arg));
+            }
+            self.text.push(')');
+            true
+          } else {
+            false
+          },
+        _ =>
+          if self.emit_expr(right) {
+            self.text.push('(');
+            self.emit_arg(left);
+            self.text.push(')');
+            true
+          } else {
+            false
+          },
+      };
     if ok {
       self.text.push(')');
     } else {

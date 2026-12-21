@@ -213,6 +213,36 @@ export fn eqInt(n: Int) -> Bool = n.ieeeEquals(2)\n";
 }
 
 #[test]
+fn int_div_and_both_int_eq_lower_and_run() {
+  // ADR-0017/0025: `Int.div` lowers to `Math.trunc(a / b)` and
+  // both-`Int` `==` emits plain `===` with no NaN fallback.
+  let source = "\
+export fn idiv(a: Int, b: Int) -> Int = a.div(b)\n\
+export fn eqInt(a: Int, b: Int) -> Bool = a == b\n";
+  let code = emit(source);
+  assert!(
+    code.contains("Math.trunc(a / b)"),
+    "Int.div must lower to truncating division:\n{code}"
+  );
+  assert!(
+    code.contains("a === b") && !code.contains("a !== a"),
+    "both-Int == must emit plain ===:\n{code}"
+  );
+  assert!(!code.contains(".div("), "div must lower away:\n{code}");
+  if !has_node() {
+    eprintln!("skipping node int-div test: no node on PATH");
+    return;
+  }
+  let stdout = run_node(
+    "int-div",
+    &code,
+    "import * as m from './m.js';\n\
+     console.log(m.idiv(7, 2), m.idiv(-7, 2), m.eqInt(2, 2), m.eqInt(2, 3));\n",
+  );
+  assert_eq!(stdout, "3 -3 true false\n", "{stdout}\n{code}");
+}
+
+#[test]
 fn int_from_spread_argument_is_rejected() {
   // Finding #6: `Int::from(...xs)` must not silently lower the
   // spread collection as the single `Number` argument.

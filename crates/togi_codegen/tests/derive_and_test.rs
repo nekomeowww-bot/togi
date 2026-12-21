@@ -152,9 +152,12 @@ export fn same(a: Expr, b: Expr) -> Bool = a == b\n";
      console.log(m.same(lit(NaN), lit(NaN)));\n\
      console.log(m.same(lit(1), neg(lit(1))));\n",
   );
+  // ADR-0025: the `Lit(Int)` field compares with plain `===` (an
+  // `Int` excludes `NaN` in togi-typed code), so a raw NaN smuggled
+  // in through a JS object literal is not equal to itself.
   assert_eq!(
     stdout.trim(),
-    "true\nfalse\ntrue\nfalse",
+    "true\nfalse\nfalse\nfalse",
     "neg eq results:\n{stdout}\n{code}"
   );
 }
@@ -655,11 +658,11 @@ export fn parseBoxed(raw: String) -> Result<{ v: Option<Int> }, String> {\n\
     lines,
     [
       "{\"ok\":true,\"value\":{\"id\":7,\"name\":\"Ada\"}}",
-      "{\"ok\":false,\"error\":\"expected { id: Int, name: String }.id to be Int\"}",
+      "{\"ok\":false,\"error\":\"expected { id: Int, name: String }.id to be Int (or BigInt or String)\"}",
       "{\"ok\":false,\"error\":\"expected { id: Int, name: String }.name to be String\"}",
       "{\"ok\":true,\"value\":{}}",
       "{\"ok\":true,\"value\":{\"v\":3}}",
-      "{\"ok\":false,\"error\":\"expected { v: Option<Int> }.v to be Int\"}",
+      "{\"ok\":false,\"error\":\"expected { v: Option<Int> }.v to be Int (or BigInt or String)\"}",
     ],
     "decode results:\n{stdout}"
   );

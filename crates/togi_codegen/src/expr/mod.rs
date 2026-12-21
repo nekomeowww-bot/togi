@@ -95,6 +95,9 @@ impl<'a> Emitter<'a> {
     if let Some(expr) = self.try_lower_ieee_equals(id, callee, args, span, body, map, sink) {
       return expr;
     }
+    if let Some(expr) = self.try_lower_int_div(id, callee, args, span, body, map, sink) {
+      return expr;
+    }
     if let Some(target) = self.ctor_of_expr(callee).cloned() {
       self.lower_construct(
         ConstructParts {
