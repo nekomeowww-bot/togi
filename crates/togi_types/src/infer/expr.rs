@@ -71,7 +71,7 @@ impl Checker<'_> {
     self.depth += 1;
     let (result, handled) = self.infer_inner(id, &expr, expected);
     self.depth -= 1;
-    self.check_safe_int_literal(id, &expr, expected);
+    self.check_safe_int_literal(id, &expr);
     self.expr_types.insert(id, result.clone());
     if !handled
       && let Some(expected_ty) = expected
@@ -100,41 +100,35 @@ impl Checker<'_> {
     }
   }
 
-  /// ADR-0017: an integer literal outside the safe range
-  /// (`-(2^53 - 1)..=2^53 - 1`) in an `Int` position is a compile
-  /// error — JavaScript would silently round it. Checked here, on
-  /// the whole (possibly negated) literal, against the expected type.
-  pub(super) fn check_safe_int_literal(
-    &mut self,
-    id: ExprId,
-    expr: &Expr,
-    expected: Option<&Type>,
-  ) {
-    let Some(expected_ty) = expected else {
-      return;
-    };
-    if !matches!(self.resolve(expected_ty).data(), TypeData::Int) {
-      return;
-    }
-    let text = match expr {
-      Expr::NumberLiteral(text) => Some(text.as_str()),
+  /// ADR-0017: an integer literal that cannot be represented
+  /// exactly (outside the safe range `-(2^53 - 1)..=2^53 - 1`) is a
+  /// compile error in every position — `Int`, `Number`, or
+  /// unannotated inference — because JavaScript would silently
+  /// round it. Checked here, on the whole (possibly negated)
+  /// literal. Fraction/exponent spellings are `Number` literals,
+  /// not integer literals, and `…n` spellings are `BigInt`s;
+  /// `exceeds_safe_integer` leaves both untouched.
+  pub(super) fn check_safe_int_literal(&mut self, id: ExprId, expr: &Expr) {
+    let (text, literal_id) = match expr {
+      Expr::NumberLiteral(text) => (text.as_str(), id),
       Expr::Unary {
         op: UnaryOp::Negate | UnaryOp::Plus,
         arg,
       } => match self.body.exprs.get(arg.index()) {
-        Some(Expr::NumberLiteral(text)) => Some(text.as_str()),
-        _ => None,
+        Some(Expr::NumberLiteral(text)) => (text.as_str(), *arg),
+        _ => return,
       },
-      _ => None,
-    };
-    let Some(text) = text else {
-      return;
+      _ => return,
     };
     if !exceeds_safe_integer(text) {
       return;
     }
+    // One report per literal: a plain literal already reported by
+    // the `postfix.rs` check (or a negated/plus literal already
+    // reported at its inner literal) is not reported again here.
     let already = self.issues.iter().any(|issue| {
-      issue.code == INT_EXPECTED_CODE && matches!(issue.at, IssueAt::Expr(at) if at == id)
+      issue.code == INT_EXPECTED_CODE
+        && matches!(issue.at, IssueAt::Expr(at) if at == id || at == literal_id)
     });
     if !already {
       self.issues.push(TypeIssue::new(

@@ -133,6 +133,48 @@ fn unsafe_int_literal_without_int_expectation_is_rejected() {
 }
 
 #[test]
+fn unsafe_int_literal_in_number_and_unannotated_positions_is_rejected() {
+  // ADR-0017 / ledger 17.5: an integer literal that cannot be
+  // represented exactly is a compile error unqualified by position
+  // — not only in an `Int` position.
+  for source in [
+    // `Number` positions (return and annotated `let`).
+    "fn f() -> Number = 9007199254740993\n",
+    "fn f() -> Number {\n  let x: Number = 9007199254740993\n  x\n}\n",
+    // Negated and plus forms in a `Number` position.
+    "fn f() -> Number = -9007199254740993\n",
+    "fn f() -> Number = +9007199254740993\n",
+    // Unannotated `let`: inferred, never forced to `Int`.
+    "fn f() -> Int {\n  let x = 9007199254740993\n  1\n}\n",
+    // Hex spelling of 2^53.
+    "fn f() -> Number = 0x20000000000000\n",
+  ] {
+    assert_has_code(source, "togi/int-expected");
+  }
+  // A negated unsafe literal is reported once, not once per layer.
+  let negated = diagnostics("fn f() -> Number = -9007199254740993\n");
+  assert_eq!(
+    negated
+      .iter()
+      .filter(|d| d.code() == "togi/int-expected")
+      .count(),
+    1,
+    "expected exactly one int-expected diagnostic, got:\n{}",
+    rendered("fn f() -> Number = -9007199254740993\n")
+  );
+  // The boundary itself is representable exactly in every position.
+  assert_clean("fn f() -> Number = 9007199254740991\n");
+  assert_clean("fn f() -> Number = -9007199254740991\n");
+  // Fraction/exponent spellings are `Number` literals, not integer
+  // literals, and stay accepted.
+  assert_clean("fn f() -> Number = 1.5\n");
+  assert_clean("fn f() -> Number = 1e3\n");
+  assert_clean("fn f() -> Number = 1.5e2\n");
+  // The `…n` spelling is a `BigInt`, exact at any magnitude.
+  assert_clean("fn f() -> BigInt = 9007199254740993n\n");
+}
+
+#[test]
 fn unknown_does_not_leak_through_operators_index_or_iteration() {
   // R1-4: an undecoded `Unknown` is rejected in every concrete use.
   for source in [

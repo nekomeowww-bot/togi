@@ -102,8 +102,9 @@ impl Checker<'_> {
         let base = number_literal_type(text);
         // R1-1: an integer literal inferred as `Int` must be in the
         // safe range even with no `Int` expectation (`let x = …`,
-        // range bounds, unary operands). With an `Int` expectation
-        // `expr.rs::check_safe_int_literal` reports it instead.
+        // range bounds, unary operands). `expr.rs::check_safe_int_literal`
+        // reports every unsafe integer literal regardless of the
+        // expected type (ADR-0017) and dedupes against this report.
         let no_int_expectation =
           expected.is_none_or(|ty| matches!(self.resolve(ty).data(), TypeData::Var(_)));
         if no_int_expectation
@@ -183,12 +184,14 @@ impl Checker<'_> {
         )
       },
       Expr::Unary { op, arg } => {
-        // `-9007199254740993` in an `Int` position is reported once,
-        // by the outer literal check in `expr.rs`; inferring the
-        // operand against `Number` keeps the inner literal from
-        // reporting the same magnitude a second time. Every other
-        // shape (including `+…`) infers unchecked, so the literal
-        // check above still catches it there.
+        // `-9007199254740993` in an `Int` position infers its operand
+        // against `Number` (so `literal_check` does not also flag the
+        // magnitude); every other shape (including `+…`) infers
+        // unchecked. Either way the inner literal is reported once —
+        // by the check above or by the ungated
+        // `expr.rs::check_safe_int_literal` (ADR-0017), whose dedupe
+        // against the inner literal id keeps the outer check from
+        // reporting the same magnitude a second time.
         let number_ty = Type::number();
         let arg_expected = if *op == UnaryOp::Negate
           && expected.is_some_and(|ty| matches!(self.resolve(ty).data(), TypeData::Int))
