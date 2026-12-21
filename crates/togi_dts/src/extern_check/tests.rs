@@ -892,6 +892,86 @@ fn extern_return_push_on_immutable_let_is_rejected() {
 }
 
 #[test]
+fn extern_tuple_pattern_fresh_push_on_immutable_is_rejected() {
+  // A tuple-pattern binding traces to its initializer element: the
+  // fresh return in element 0 gates `xs.push` like a plain `let`.
+  let source = "import { fresh } from 'libpkg'\n\
+                export fn bad() -> Int with Js {\n\
+                \x20 let (xs, n) = (fresh(), 1)\n\
+                \x20 xs.push(3)\n\
+                \x20 n + xs.length\n\
+                }\n";
+  let diagnostics = check_with_libpkg(source, false);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert_eq!(diagnostics[0].code(), "togi/assign-to-immutable");
+  assert_eq!(
+    u32::from(diagnostics[0].range().expect("range").start()),
+    offset_of(source, "xs.push"),
+    "diagnostic must point at the receiver binding: {diagnostics:?}"
+  );
+
+  // `mut` on the tuple element binds it mutably: passes.
+  let diagnostics = check_with_libpkg(&source.replace("(xs, n)", "(mut xs, n)"), false);
+  assert!(
+    diagnostics.is_empty(),
+    "let mut tuple-element fresh push must pass, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn extern_conditional_init_fresh_push_on_immutable_is_rejected() {
+  // A conditional initializer combines its branch origins: every
+  // branch a fresh return projects to a plain `Array`, so the push
+  // through the immutable binding is rejected.
+  let source = "import { fresh } from 'libpkg'\n\
+                export fn bad() -> Int with Js {\n\
+                \x20 let xs = if true { fresh() } else { fresh() }\n\
+                \x20 xs.push(3)\n\
+                \x20 xs.length\n\
+                }\n";
+  let diagnostics = check_with_libpkg(source, false);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert_eq!(diagnostics[0].code(), "togi/assign-to-immutable");
+
+  // Any live branch makes the combination live: the push passes.
+  let source = "import { fresh, scene } from 'libpkg'\n\
+                export fn good() -> Int with Js {\n\
+                \x20 let xs = if true { fresh() } else { scene.children }\n\
+                \x20 xs.push(3)\n\
+                \x20 xs.length\n\
+                }\n";
+  let diagnostics = check_with_libpkg(source, false);
+  assert!(
+    diagnostics.is_empty(),
+    "mixed fresh/live conditional push must pass, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn extern_inner_block_shadow_does_not_gate_outer_live_push() {
+  // The inner `let xs = fresh()` is scoped to the `if` block: only
+  // its own push is gated, never the outer live `xs.push` after it.
+  let source = "import { fresh, scene } from 'libpkg'\n\
+                export fn mixed() -> Int with Js {\n\
+                \x20 let xs = scene.children\n\
+                \x20 if true {\n\
+                \x20   let xs = fresh()\n\
+                \x20   xs.push(9)\n\
+                \x20 }\n\
+                \x20 xs.push(1)\n\
+                \x20 xs.length\n\
+                }\n";
+  let diagnostics = check_with_libpkg(source, false);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert_eq!(diagnostics[0].code(), "togi/assign-to-immutable");
+  assert_eq!(
+    u32::from(diagnostics[0].range().expect("range").start()),
+    offset_of(source, "xs.push(9)"),
+    "only the inner-block push is gated: {diagnostics:?}"
+  );
+}
+
+#[test]
 fn extern_return_arrays_override_flips_projection() {
   // The providing package's `togi.returnArrays: "JsArray"` flips
   // returns to live `JsArray`, so the immutable push passes.

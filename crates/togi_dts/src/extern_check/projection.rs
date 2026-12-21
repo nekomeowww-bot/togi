@@ -20,9 +20,14 @@ use std::fmt::Write as _;
 
 use rustc_hash::FxHashSet;
 use togi_db::Diagnostic;
-use togi_hir::{Expr, ExprId, Item, Pattern, Statement};
+use togi_hir::{Expr, ExprId, Item, Statement};
 
-use super::{Builder, ModuleChecker, await_::name_extern_init};
+use super::{
+  Builder,
+  ModuleChecker,
+  await_::name_extern_init,
+  collect::{pattern_binding_mutable, pattern_origin_expr},
+};
 use crate::shadow::{CollectionOrigin, ProjectedType};
 
 /// Mutating collection method names (ADR-0024's tables, unioned):
@@ -108,9 +113,12 @@ impl ModuleChecker<'_> {
     };
     let (binding, mutable) = match self.contexts[ctx_index].body.exprs.get(object.index()) {
       Some(Expr::Name(receiver)) => {
-        let mutable = self
-          .find_init(ctx_index, receiver, object)
-          .and_then(|(init_ctx, init)| self.binding_mutable(init_ctx, receiver, init));
+        let mutable =
+          self
+            .find_binding(ctx_index, receiver, object)
+            .and_then(|(init_ctx, pattern, _init)| {
+              pattern_binding_mutable(&self.contexts[init_ctx].body, pattern, receiver, 0)
+            });
         (Some(receiver.clone()), mutable)
       },
       _ => (None, None),
@@ -131,7 +139,10 @@ impl ModuleChecker<'_> {
   /// Classifies a receiver expression by where its value came from:
   /// property/index reads and imported bindings are live, call
   /// results are fresh returns. Names bound by `let` follow their
-  /// initializer (callers refine binding info separately).
+  /// initializer (tuple-pattern bindings trace to their element);
+  /// conditional initializers combine their branch origins (any
+  /// live branch is live, all-fresh is fresh, an unclassifiable
+  /// branch vetoes classification).
   fn classify_receiver(&self, ctx_index: usize, id: ExprId, depth: usize) -> Option<Classified> {
     if depth > 8 {
       return None;
@@ -160,11 +171,21 @@ impl ModuleChecker<'_> {
           root_name: self.root_name(ctx_index, callee),
         })
       },
+      Expr::Block { statements, tail } => {
+        let value = block_value(statements, *tail)?;
+        self.classify_receiver(ctx_index, value, depth + 1)
+      },
+      Expr::If {
+        then_branch,
+        else_branch,
+        ..
+      } => self.classify_if(ctx_index, *then_branch, *else_branch, depth),
       Expr::Name(name) => {
         let name = name.clone();
         // A local `let` shadows any same-named import.
-        if let Some((init_ctx, init)) = self.find_init(ctx_index, &name, id) {
-          return self.classify_receiver(init_ctx, init, depth + 1);
+        if let Some((init_ctx, pattern, init)) = self.find_binding(ctx_index, &name, id) {
+          let origin = pattern_origin_expr(&self.contexts[init_ctx].body, pattern, init, &name, 0)?;
+          return self.classify_receiver(init_ctx, origin, depth + 1);
         }
         if self.imported_locals.contains(&name) {
           Some(Classified {
@@ -179,6 +200,47 @@ impl ModuleChecker<'_> {
       },
       _ => None,
     }
+  }
+
+  /// Classifies a conditional by combining its branch origins: any
+  /// live branch makes the value live, every branch fresh makes it
+  /// fresh, and a missing `else` or an unclassifiable branch vetoes
+  /// classification (conservative: no gate). The probe is the
+  /// deciding branch's origin expression.
+  fn classify_if(
+    &self,
+    ctx_index: usize,
+    then_branch: ExprId,
+    else_branch: Option<ExprId>,
+    depth: usize,
+  ) -> Option<Classified> {
+    let else_branch = else_branch?;
+    let mut classifieds: Vec<Classified> = Vec::new();
+    for branch in [then_branch, else_branch] {
+      let value = match self.contexts[ctx_index].body.exprs.get(branch.index()) {
+        Some(Expr::Block { statements, tail }) => block_value(statements, *tail)?,
+        _ => branch,
+      };
+      classifieds.push(self.classify_receiver(ctx_index, value, depth + 1)?);
+    }
+    if let Some(live) = classifieds
+      .iter()
+      .find(|classified| classified.origin == CollectionOrigin::Live)
+    {
+      return Some(Classified {
+        probe_ctx: live.probe_ctx,
+        probe_expr: live.probe_expr,
+        origin: CollectionOrigin::Live,
+        root_name: live.root_name.clone(),
+      });
+    }
+    let first = classifieds.into_iter().next()?;
+    Some(Classified {
+      probe_ctx: first.probe_ctx,
+      probe_expr: first.probe_expr,
+      origin: CollectionOrigin::Fresh,
+      root_name: first.root_name,
+    })
   }
 
   /// Whether `id`'s value comes from JavaScript with no concrete
@@ -210,53 +272,6 @@ impl ModuleChecker<'_> {
       },
       _ => None,
     }
-  }
-
-  /// The `let mut` flag of the simple-pattern binding `name`
-  /// initialized by `init` in context `ctx_index`, if found.
-  fn binding_mutable(&self, ctx_index: usize, name: &str, init: ExprId) -> Option<bool> {
-    let ctx = &self.contexts[ctx_index];
-    let scan = |statements: &[Statement]| -> Option<bool> {
-      for statement in statements {
-        let Statement::Let {
-          pattern,
-          init: let_init,
-          ..
-        } = statement
-        else {
-          continue;
-        };
-        if *let_init != init {
-          continue;
-        }
-        if let Some(
-          Pattern::Bind {
-            name: bound,
-            mutable,
-          }
-          | Pattern::Identifier {
-            name: bound,
-            mutable,
-          },
-        ) = ctx.body.patterns.get(pattern.index())
-          && bound == name
-        {
-          return Some(*mutable);
-        }
-      }
-      None
-    };
-    if let Some(found) = scan(&ctx.body.statements) {
-      return Some(found);
-    }
-    for expr in &ctx.body.exprs {
-      if let Expr::Block { statements, .. } = expr
-        && let Some(found) = scan(statements)
-      {
-        return Some(found);
-      }
-    }
-    None
   }
 
   /// The effective origin of a candidate: a fresh return flips to
@@ -384,6 +399,21 @@ impl ModuleChecker<'_> {
     }
     diagnostics
   }
+}
+
+/// The value expression of a block: its tail, else its last
+/// expression statement.
+fn block_value(statements: &[Statement], tail: Option<ExprId>) -> Option<ExprId> {
+  if let Some(tail) = tail {
+    return Some(tail);
+  }
+  statements
+    .iter()
+    .rev()
+    .find_map(|statement| match statement {
+      Statement::Expr(expr) => Some(*expr),
+      _ => None,
+    })
 }
 
 /// The frozen `togi.returnArrays` reader: only the exact string
