@@ -608,6 +608,96 @@ fn pedantic_copy_ignores_primitives_and_reference_types() {
 }
 
 #[test]
+fn pedantic_copy_ignores_one_field_newtypes() {
+  // Codegen emits no copy for a one-field newtype (its value is
+  // its payload), so copying one while still using the source is
+  // not a pedantic copy — directly annotated or through an alias.
+  let direct = "#[derive(Eq)]\n\
+                struct UserId(Int)\n\
+                fn f(id: UserId) -> Array<UserId> {\n  let copy = id\n  [copy, id]\n}\n";
+  assert!(
+    pedantic_copy_diags(direct).is_empty(),
+    "newtype copy must not warn: {direct}"
+  );
+  let via_alias = "struct UserId(Int)\n\
+                   type Id = UserId\n\
+                   fn f(id: Id) -> Array<Id> {\n  let copy = id\n  [copy, id]\n}\n";
+  assert!(
+    pedantic_copy_diags(via_alias).is_empty(),
+    "alias to a newtype must not warn: {via_alias}"
+  );
+  // A single *named* field is a plain-object record and still warns.
+  let named = "struct Point { x: Int }\n\
+               fn f(p: Point) -> Int {\n  let q = p\n  p.x + q.x\n}\n";
+  assert_eq!(pedantic_copy_diags(named).len(), 1, "{named}");
+}
+
+#[test]
+fn pedantic_copy_ignores_later_use_of_a_pattern_shadow() {
+  // `let [xs] = ys` rebinds `xs`, so the later `xs` is `ys[0]`,
+  // not the copied source; the original is dead after the copy.
+  let shadowed = "fn f() -> Int {\n\
+                  \x20 let xs = [1, 2]\n\
+                  \x20 let ys = xs\n\
+                  \x20 let [xs] = ys\n\
+                  \x20 xs + ys.length\n\
+                  }\n";
+  assert!(
+    pedantic_copy_diags(shadowed).is_empty(),
+    "pattern shadowed use must not warn: {shadowed}"
+  );
+  // A use of the original before the pattern shadow still warns.
+  let alive = "fn f() -> Int {\n\
+               \x20 let xs = [1, 2]\n\
+               \x20 let ys = xs\n\
+               \x20 let n = xs.length + ys.length\n\
+               \x20 let [xs] = ys\n\
+               \x20 n + xs\n\
+               }\n";
+  assert_eq!(pedantic_copy_diags(alive).len(), 1, "{alive}");
+}
+
+#[test]
+fn pedantic_copy_warns_when_source_used_earlier_in_loop_body() {
+  // `xs` is read before the copy in each iteration, so it is
+  // live again when the copy re-executes next iteration.
+  let for_loop = "fn f(xs: Array<Int>, n: Int) -> Int {\n\
+                  \x20 let mut total = 0\n\
+                  \x20 for _ in 0..n {\n\
+                  \x20   total += xs.length\n\
+                  \x20   let ys = xs\n\
+                  \x20   total += ys.length\n\
+                  \x20 }\n\
+                  \x20 total\n\
+                  }\n";
+  assert_eq!(pedantic_copy_diags(for_loop).len(), 1, "{for_loop}");
+  let while_loop = "fn f(xs: Array<Int>, n: Int) -> Int {\n\
+                    \x20 let mut total = 0\n\
+                    \x20 while total < n {\n\
+                    \x20   total += xs.length\n\
+                    \x20   let ys = xs\n\
+                    \x20   total += ys.length\n\
+                    \x20 }\n\
+                    \x20 total\n\
+                    }\n";
+  assert_eq!(pedantic_copy_diags(while_loop).len(), 1, "{while_loop}");
+  // The copy's own read is not a later use: a source read only by
+  // the copy inside the loop stays silent.
+  let dead = "fn f(xs: Array<Int>, n: Int) -> Int {\n\
+              \x20 let mut total = 0\n\
+              \x20 for _ in 0..n {\n\
+              \x20   let ys = xs\n\
+              \x20   total += ys.length\n\
+              \x20 }\n\
+              \x20 total\n\
+              }\n";
+  assert!(
+    pedantic_copy_diags(dead).is_empty(),
+    "source read only by the copy must not warn: {dead}"
+  );
+}
+
+#[test]
 fn pedantic_copy_ignores_later_use_of_a_shadow() {
   let source = "fn f() -> Int {\n\
                 \x20 let xs = [1, 2]\n\
