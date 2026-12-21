@@ -798,6 +798,25 @@ fn set_timeout_callback_body_is_checked() {
 /// (`scene.children: number[]`, `fresh(): number[]`), optionally
 /// with the `"togi": { "returnArrays": "JsArray" }` package override.
 fn check_with_libpkg(source: &str, return_arrays_js: bool) -> Vec<togi_db::Diagnostic> {
+  check_with_libpkg_dts(
+    source,
+    return_arrays_js,
+    "export interface Scene { children: number[] }\n\
+     export declare const scene: Scene;\n\
+     export declare function fresh(): number[];\n\
+     export declare function freshStr(): string;\n",
+    &[],
+  )
+}
+
+/// Like [`check_with_libpkg`], but with a custom `index.d.ts` for
+/// `libpkg` plus extra package files (`(relative path, text)`).
+fn check_with_libpkg_dts(
+  source: &str,
+  return_arrays_js: bool,
+  dts: &str,
+  extra_files: &[(&str, &str)],
+) -> Vec<togi_db::Diagnostic> {
   static COUNTER: AtomicU32 = AtomicU32::new(0);
   let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
   let root = std::env::temp_dir().join(format!(
@@ -825,14 +844,14 @@ fn check_with_libpkg(source: &str, return_arrays_js: bool) -> Vec<togi_db::Diagn
     "export const scene = { children: [] }\nexport function fresh() { return [] }\nexport function freshStr() { return '' }\n",
   )
   .expect("write libpkg index.js");
-  std::fs::write(
-    pkg_dir.join("index.d.ts"),
-    "export interface Scene { children: number[] }\n\
-     export declare const scene: Scene;\n\
-     export declare function fresh(): number[];\n\
-     export declare function freshStr(): string;\n",
-  )
-  .expect("write libpkg index.d.ts");
+  std::fs::write(pkg_dir.join("index.d.ts"), dts).expect("write libpkg index.d.ts");
+  for (rel, text) in extra_files {
+    let path = pkg_dir.join(rel);
+    if let Some(parent) = path.parent() {
+      std::fs::create_dir_all(parent).expect("create libpkg extra dir");
+    }
+    std::fs::write(&path, text).expect("write libpkg extra file");
+  }
   let db = Database::default();
   let file = SourceFile::new(&db, "main.tg".to_owned(), source.to_owned(), FileKind::Tg);
   let package = Package::new(&db, String::new(), vec![file]);
@@ -992,6 +1011,139 @@ fn extern_conditional_fresh_probe_is_order_independent() {
     assert_eq!(diagnostics.len(), 1, "init `{init}`: {diagnostics:?}");
     assert_eq!(diagnostics[0].code(), "togi/assign-to-immutable");
   }
+}
+
+#[test]
+fn extern_conditional_alias_return_gated_both_orders() {
+  // MED-1: `fresh(): Nums` with `type Nums = number[]` must resolve
+  // as a collection return for probe selection, in either order.
+  let dts = "export type Nums = number[];\n\
+             export interface Scene { children: number[] }\n\
+             export declare const scene: Scene;\n\
+             export declare function fresh(): Nums;\n\
+             export declare function freshStr(): string;\n";
+  for init in [
+    "if true { freshStr() } else { fresh() }",
+    "if true { fresh() } else { freshStr() }",
+  ] {
+    let source = format!(
+      "import {{ fresh, freshStr }} from 'libpkg'\n\
+       export fn bad() -> Int with Js {{\n\
+       \x20 let xs = {init}\n\
+       \x20 xs.push(3)\n\
+       \x20 xs.length\n\
+       }}\n"
+    );
+    let diagnostics = check_with_libpkg_dts(&source, false, dts, &[]);
+    assert_eq!(diagnostics.len(), 1, "init `{init}`: {diagnostics:?}");
+    assert_eq!(diagnostics[0].code(), "togi/assign-to-immutable");
+    assert_eq!(
+      u32::from(diagnostics[0].range().expect("range").start()),
+      offset_of(&source, "xs.push"),
+      "init `{init}` diagnostic must point at the receiver: {diagnostics:?}"
+    );
+  }
+
+  // An imported alias resolves the same way.
+  let dts = "import type { Nums } from './types.js'\n\
+             export declare function fresh(): Nums;\n\
+             export declare function freshStr(): string;\n";
+  let source = "import { fresh, freshStr } from 'libpkg'\n\
+                export fn bad() -> Int with Js {\n\
+                \x20 let xs = if true { freshStr() } else { fresh() }\n\
+                \x20 xs.push(3)\n\
+                \x20 xs.length\n\
+                }\n";
+  let diagnostics = check_with_libpkg_dts(source, false, dts, &[(
+    "types.d.ts",
+    "export type Nums = number[];\n",
+  )]);
+  assert_eq!(diagnostics.len(), 1, "imported alias: {diagnostics:?}");
+  assert_eq!(diagnostics[0].code(), "togi/assign-to-immutable");
+}
+
+#[test]
+fn extern_conditional_union_return_gated_both_orders() {
+  // MED-1: `fresh(): number[] | null` counts as a collection return
+  // (a union containing a collection member), gated in either order
+  // against a fresh string branch and against a live branch.
+  let dts = "export interface Scene { children: number[] }\n\
+             export declare const scene: Scene;\n\
+             export declare function fresh(): number[] | null;\n\
+             export declare function freshStr(): string;\n";
+  for init in [
+    "if true { freshStr() } else { fresh() }",
+    "if true { fresh() } else { freshStr() }",
+    "if true { fresh() } else { scene.children }",
+    "if true { scene.children } else { fresh() }",
+  ] {
+    let imports = if init.contains("scene") {
+      "import { fresh, scene } from 'libpkg'"
+    } else {
+      "import { fresh, freshStr } from 'libpkg'"
+    };
+    let source = format!(
+      "{imports}\n\
+       export fn bad() -> Int with Js {{\n\
+       \x20 let xs = {init}\n\
+       \x20 xs.push(3)\n\
+       \x20 xs.length\n\
+       }}\n"
+    );
+    let diagnostics = check_with_libpkg_dts(&source, false, dts, &[]);
+    assert_eq!(diagnostics.len(), 1, "init `{init}`: {diagnostics:?}");
+    assert_eq!(diagnostics[0].code(), "togi/assign-to-immutable");
+  }
+}
+
+#[test]
+fn extern_nested_match_fresh_gated_and_all_live_passes() {
+  // MED-2: a match nested in a conditional branch recurses: any
+  // fresh arm makes the combination fresh.
+  let source = "import { fresh, scene } from 'libpkg'\n\
+                export fn bad() -> Int with Js {\n\
+                \x20 let xs = if true { match true { true => fresh(), false => fresh() } } else { scene.children }\n\
+                \x20 xs.push(3)\n\
+                \x20 xs.length\n\
+                }\n";
+  let diagnostics = check_with_libpkg(source, false);
+  assert_eq!(diagnostics.len(), 1, "nested match: {diagnostics:?}");
+  assert_eq!(diagnostics[0].code(), "togi/assign-to-immutable");
+  assert_eq!(
+    u32::from(diagnostics[0].range().expect("range").start()),
+    offset_of(source, "xs.push"),
+    "nested-match diagnostic must point at the receiver: {diagnostics:?}"
+  );
+
+  // A direct match initializer with one fresh arm is gated too.
+  let source = "import { fresh, scene } from 'libpkg'\n\
+                export fn bad() -> Int with Js {\n\
+                \x20 let xs = match true {\n\
+                \x20   true => fresh()\n\
+                \x20   false => scene.children\n\
+                \x20 }\n\
+                \x20 xs.push(3)\n\
+                \x20 xs.length\n\
+                }\n";
+  let diagnostics = check_with_libpkg(source, false);
+  assert_eq!(diagnostics.len(), 1, "direct match: {diagnostics:?}");
+  assert_eq!(diagnostics[0].code(), "togi/assign-to-immutable");
+
+  // Every match arm live: the combination is live and passes.
+  let source = "import { scene } from 'libpkg'\n\
+                export fn good() -> Int with Js {\n\
+                \x20 let xs = match true {\n\
+                \x20   true => scene.children\n\
+                \x20   false => scene.children\n\
+                \x20 }\n\
+                \x20 xs.push(3)\n\
+                \x20 xs.length\n\
+                }\n";
+  let diagnostics = check_with_libpkg(source, false);
+  assert!(
+    diagnostics.is_empty(),
+    "all-live match push must pass, got {diagnostics:?}"
+  );
 }
 
 #[test]

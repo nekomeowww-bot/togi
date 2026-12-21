@@ -179,7 +179,14 @@ impl ModuleChecker<'_> {
         then_branch,
         else_branch,
         ..
-      } => self.classify_if(ctx_index, *then_branch, *else_branch, depth),
+      } => {
+        let branches = else_branch.map(|else_branch| [*then_branch, else_branch])?;
+        self.classify_branches(ctx_index, &branches, depth)
+      },
+      Expr::Match { arms, .. } => {
+        let branches: Vec<ExprId> = arms.iter().map(|arm| arm.body).collect();
+        self.classify_branches(ctx_index, &branches, depth)
+      },
       Expr::Name(name) => {
         let name = name.clone();
         // A local `let` shadows any same-named import.
@@ -202,27 +209,32 @@ impl ModuleChecker<'_> {
     }
   }
 
-  /// Classifies a conditional by combining its branch origins: any
-  /// fresh branch makes the value fresh (the gate applies — the
-  /// result may be a plain `Array`/`Map`), and the value is live
-  /// only when every branch is live. An unclassifiable branch does
-  /// not downgrade a fresh verdict from another branch, so the
-  /// probe is a fresh branch's origin expression whenever one is
+  /// Classifies a conditional (`if` branches or `match` arms) by
+  /// combining its branch origins: any fresh branch makes the value
+  /// fresh (the gate applies — the result may be a plain
+  /// `Array`/`Map`), and the value is live only when every branch is
+  /// live. Nested conditionals recurse through
+  /// [`Self::classify_receiver`], so a fresh arm of a nested `match`
+  /// inside one branch gates the whole value. An unclassifiable
+  /// branch does not veto a fresh verdict from a sibling branch, so
+  /// the probe is a fresh branch's origin expression whenever one is
   /// known (order-independent); with no fresh branch and not every
-  /// branch live (e.g. a `match` or tuple-over-call origin), the
-  /// conditional stays unclassified — a documented residual, never
-  /// fail-open on a known-fresh path. A missing `else` also stays
-  /// unclassified.
-  fn classify_if(
+  /// branch live (e.g. a tuple-over-call origin), the conditional
+  /// stays unclassified — a documented residual, never fail-open on
+  /// a known-fresh path. A missing `else`, or an empty `match`,
+  /// also stays unclassified.
+  fn classify_branches(
     &self,
     ctx_index: usize,
-    then_branch: ExprId,
-    else_branch: Option<ExprId>,
+    branches: &[ExprId],
     depth: usize,
   ) -> Option<Classified> {
-    let else_branch = else_branch?;
+    if branches.is_empty() {
+      return None;
+    }
     let mut classifieds: Vec<Option<Classified>> = Vec::new();
-    for branch in [then_branch, else_branch] {
+    for branch in branches {
+      let branch = *branch;
       let value = match self.contexts[ctx_index].body.exprs.get(branch.index()) {
         Some(Expr::Block { statements, tail }) => block_value(statements, *tail),
         _ => Some(branch),
@@ -270,10 +282,15 @@ impl ModuleChecker<'_> {
   }
 
   /// Whether `classified`'s probe is a plain imported call whose
-  /// `.d.ts` declaration returns an array/map type. Only the
-  /// probe-selection signal for conditional branches; every other
-  /// shape answers `false` and the caller falls back to the first
-  /// fresh branch.
+  /// `.d.ts` declaration returns an array/map type. The declared
+  /// return is resolved through union members and type aliases
+  /// (same-file declarations and imported aliases), so
+  /// `fresh(): Nums` with `type Nums = number[]` and
+  /// `fresh(): number[] | null` both count as collection returns.
+  /// Only the probe-selection signal for conditional branches (and
+  /// the alias-probe fallback in [`Self::projection_diagnostics`]);
+  /// every other shape answers `false` and the caller falls back to
+  /// the first fresh branch.
   fn declared_return_is_collection(&self, classified: &Classified) -> bool {
     let ctx = &self.contexts[classified.probe_ctx];
     let Some(Expr::Call { callee, .. }) = ctx.body.exprs.get(classified.probe_expr.index()) else {
@@ -291,14 +308,87 @@ impl ModuleChecker<'_> {
     let Ok(text) = std::fs::read_to_string(resolution.path()) else {
       return false;
     };
-    declared_return_text(&text, name).is_some_and(|ret| {
-      let ret = ret.trim();
-      ret.ends_with("[]")
-        || ret.contains("Array<")
-        || ret.contains("Map<")
-        || ret.contains("ReadonlyArray<")
-        || ret.contains("ReadonlyMap<")
-    })
+    let Some(ret) = declared_return_text(&text, name) else {
+      return false;
+    };
+    let mut visited = FxHashSet::default();
+    self.ret_is_collection(&ret, resolution.path(), &text, &mut visited, 0)
+  }
+
+  /// Whether the type text `ret` (declared in the `.d.ts` at `path`
+  /// with source `text`) denotes an array/map type, resolving union
+  /// members and bare type names through aliases in that file.
+  fn ret_is_collection(
+    &self,
+    ret: &str,
+    path: &std::path::Path,
+    text: &str,
+    visited: &mut FxHashSet<(std::path::PathBuf, String)>,
+    depth: usize,
+  ) -> bool {
+    if depth > 8 {
+      return false;
+    }
+    for member in split_top_level_union(ret) {
+      let member = unwrap_parens(member.trim());
+      if member_is_textual_collection(member) {
+        return true;
+      }
+      let Some(name) = bare_type_name(member) else {
+        continue;
+      };
+      // `Ns.Nums`: resolve `Nums` in the namespace import's file.
+      if let Some((namespace, rest)) = name.split_once('.')
+        && let Some(spec) = namespace_import_specifier(text, namespace)
+        && let Ok(resolution) = self.resolver.resolve_dts(path, &spec)
+        && let Ok(other) = std::fs::read_to_string(resolution.path())
+        && self.named_type_is_collection(
+          rest.rsplit('.').next().unwrap_or(rest),
+          resolution.path(),
+          &other,
+          visited,
+          depth + 1,
+        )
+      {
+        return true;
+      }
+      if self.named_type_is_collection(&name, path, text, visited, depth + 1) {
+        return true;
+      }
+    }
+    false
+  }
+
+  /// Whether the type name `name` in the `.d.ts` at `path` resolves
+  /// (through a same-file alias declaration, or an imported alias)
+  /// to an array/map type. `visited` breaks alias cycles.
+  fn named_type_is_collection(
+    &self,
+    name: &str,
+    path: &std::path::Path,
+    text: &str,
+    visited: &mut FxHashSet<(std::path::PathBuf, String)>,
+    depth: usize,
+  ) -> bool {
+    if depth > 8 || !visited.insert((path.to_path_buf(), name.to_owned())) {
+      return false;
+    }
+    if let Some(rhs) = type_alias_rhs(text, name) {
+      return self.ret_is_collection(&rhs, path, text, visited, depth + 1);
+    }
+    if let Some((spec, original)) = imported_alias(text, name)
+      && let Ok(resolution) = self.resolver.resolve_dts(path, &spec)
+      && let Ok(other) = std::fs::read_to_string(resolution.path())
+    {
+      return self.named_type_is_collection(
+        &original,
+        resolution.path(),
+        &other,
+        visited,
+        depth + 1,
+      );
+    }
+    false
   }
 
   /// Whether `id`'s value comes from JavaScript with no concrete
@@ -433,11 +523,43 @@ impl ModuleChecker<'_> {
       let Some((_, projected)) = probe_types.iter().find(|(name, _)| name == &probe_name) else {
         continue;
       };
-      let (kind, live) = match projected {
+      // A nullable collection (`number[] | null`) projects to
+      // `Option(Array)`: unwrapping counts the union's collection
+      // member for origin purposes, but only a fresh candidate is
+      // gated — the shadow projection forces a fresh inner origin
+      // under `Option`, so a live (or overridden) nullable must not
+      // gate on the variant alone.
+      let unwrapped = match projected {
+        ProjectedType::Option(inner) => inner.as_ref(),
+        other => other,
+      };
+      let (kind, live) = match unwrapped {
         ProjectedType::Array(_) => ("Array", "JsArray"),
         ProjectedType::Map(..) => ("Map", "JsMap"),
-        _ => continue,
+        _ => {
+          // An alias return (`Nums` for `number[]`) can project to
+          // `Extern`; a probe whose resolved declared return is a
+          // collection still gates as a fresh array return.
+          let probe = Classified {
+            probe_ctx: candidate.probe_ctx,
+            probe_expr: candidate.probe_expr,
+            origin: candidate.origin,
+            root_name: candidate.root_name.clone(),
+          };
+          let fresh_collection = candidate.origin == CollectionOrigin::Fresh
+            && self.effective_origin(candidate) == CollectionOrigin::Fresh
+            && self.declared_return_is_collection(&probe);
+          if !fresh_collection {
+            continue;
+          }
+          ("Array", "JsArray")
+        },
       };
+      if matches!(projected, ProjectedType::Option(_))
+        && self.effective_origin(candidate) != CollectionOrigin::Fresh
+      {
+        continue;
+      }
       let (Some(binding), Some(false)) = (&candidate.binding, candidate.mutable) else {
         continue;
       };
@@ -490,6 +612,277 @@ pub(super) fn return_arrays_from_package_json(text: &str) -> bool {
     == Some("JsArray")
 }
 
+/// Whether `bytes[index]` is not an identifier byte (or is absent).
+fn is_ident_boundary(bytes: &[u8], index: usize) -> bool {
+  bytes
+    .get(index)
+    .is_none_or(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_' && *byte != b'$')
+}
+
+/// The type text up to the first top-level `;` (or the whole text).
+fn type_until_semicolon(types: &str) -> String {
+  let bytes = types.as_bytes();
+  let mut depth = 0_i32;
+  let mut index = 0;
+  while index < bytes.len() {
+    match bytes[index] {
+      b'=' if bytes.get(index + 1) == Some(&b'>') => index += 1,
+      b'<' | b'(' | b'{' | b'[' => depth += 1,
+      b'>' | b')' | b'}' | b']' => depth -= 1,
+      b';' if depth <= 0 => return types[.. index].to_owned(),
+      _ => {},
+    }
+    index += 1;
+  }
+  types.to_owned()
+}
+
+/// Splits a type text on top-level `|` union separators.
+fn split_top_level_union(ret: &str) -> Vec<String> {
+  let mut members = Vec::new();
+  let mut depth = 0_i32;
+  let mut quote: Option<u8> = None;
+  let mut start = 0;
+  for (index, byte) in ret.bytes().enumerate() {
+    if let Some(active) = quote {
+      if byte == active {
+        quote = None;
+      }
+      continue;
+    }
+    match byte {
+      b'\'' | b'"' => quote = Some(byte),
+      b'<' | b'(' | b'{' | b'[' => depth += 1,
+      b'>' | b')' | b'}' | b']' => depth -= 1,
+      b'|' if depth <= 0 => {
+        members.push(ret[start .. index].to_owned());
+        start = index + 1;
+      },
+      _ => {},
+    }
+  }
+  members.push(ret[start ..].to_owned());
+  members
+}
+
+/// Strips fully-enclosing parentheses from a type member.
+fn unwrap_parens(member: &str) -> &str {
+  let mut member = member.trim();
+  while member.starts_with('(') && member.ends_with(')') && member.len() >= 2 {
+    let bytes = member.as_bytes();
+    let mut depth = 0_i32;
+    let mut enclosing = true;
+    for (index, byte) in bytes.iter().enumerate() {
+      match byte {
+        b'(' => depth += 1,
+        b')' => {
+          depth -= 1;
+          if depth == 0 && index != bytes.len() - 1 {
+            enclosing = false;
+            break;
+          }
+        },
+        _ => {},
+      }
+    }
+    if !enclosing || depth != 0 {
+      break;
+    }
+    member = member[1 .. member.len() - 1].trim();
+  }
+  member
+}
+
+/// Whether a single (non-union) type member textually denotes an
+/// array/map type (`T[]`, `Array<…>`, `Map<…>`, readonly forms).
+fn member_is_textual_collection(member: &str) -> bool {
+  let member = member.trim();
+  member.ends_with("[]")
+    || member.contains("Array<")
+    || member.contains("Map<")
+    || member.contains("ReadonlyArray<")
+    || member.contains("ReadonlyMap<")
+}
+
+/// The bare (possibly qualified) type name a member consists of
+/// alone (`Nums`, `Ns.Nums`, `Nums<number>`), else `None`.
+fn bare_type_name(member: &str) -> Option<String> {
+  let mut rest = member.trim();
+  let first: String = rest
+    .chars()
+    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+    .collect();
+  if first.is_empty() || !first.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '$') {
+    return None;
+  }
+  rest = rest[first.len() ..].trim_start();
+  let mut name = first;
+  while let Some(after_dot) = rest.strip_prefix('.') {
+    let segment: String = after_dot
+      .chars()
+      .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+      .collect();
+    if segment.is_empty() {
+      return None;
+    }
+    let consumed = segment.len();
+    name.push('.');
+    name.push_str(&segment);
+    rest = after_dot[consumed ..].trim_start();
+  }
+  if rest.is_empty() {
+    return Some(name);
+  }
+  if rest.starts_with('<') {
+    // Generic arguments must span the remainder.
+    let bytes = rest.as_bytes();
+    let mut depth = 0_i32;
+    for (index, byte) in bytes.iter().enumerate() {
+      match byte {
+        b'<' => depth += 1,
+        b'>' => depth -= 1,
+        _ => {},
+      }
+      if depth == 0 {
+        return rest[index + 1 ..].trim().is_empty().then_some(name);
+      }
+    }
+  }
+  None
+}
+
+/// The right-hand side of `type <name> … = <rhs>;` in a `.d.ts`
+/// text (generic parameters on the alias are skipped).
+fn type_alias_rhs(text: &str, name: &str) -> Option<String> {
+  let bytes = text.as_bytes();
+  for (start, _) in text.match_indices("type") {
+    if start > 0 && !is_ident_boundary(bytes, start - 1) {
+      continue;
+    }
+    if !is_ident_boundary(bytes, start + "type".len()) {
+      continue;
+    }
+    let rest = text[start + "type".len() ..].trim_start();
+    if !rest.starts_with(name) || !is_ident_boundary(rest.as_bytes(), name.len()) {
+      continue;
+    }
+    let mut rest = rest[name.len() ..].trim_start();
+    if let Some(generics) = rest.strip_prefix('<') {
+      let mut depth = 1_i32;
+      let mut end = None;
+      for (index, byte) in generics.bytes().enumerate() {
+        match byte {
+          b'<' => depth += 1,
+          b'>' => {
+            depth -= 1;
+            if depth == 0 {
+              end = Some(index);
+              break;
+            }
+          },
+          _ => {},
+        }
+      }
+      let Some(end) = end else { continue };
+      rest = generics[end + 1 ..].trim_start();
+    }
+    let Some(rhs) = rest.strip_prefix('=') else {
+      continue;
+    };
+    if rhs.starts_with('>') {
+      continue;
+    }
+    return Some(type_until_semicolon(rhs));
+  }
+  None
+}
+
+/// The specifier and original name of `local` imported (or
+/// re-exported `from`) in a `.d.ts` text:
+/// `import type { Nums as Local } from './x.js'`.
+fn imported_alias(text: &str, local: &str) -> Option<(String, String)> {
+  for keyword in ["import", "export"] {
+    let bytes = text.as_bytes();
+    for (start, _) in text.match_indices(keyword) {
+      if start > 0 && !is_ident_boundary(bytes, start - 1) {
+        continue;
+      }
+      if !is_ident_boundary(bytes, start + keyword.len()) {
+        continue;
+      }
+      let clause = &text[start + keyword.len() ..];
+      let Some(clause) = clause.split(';').next() else {
+        continue;
+      };
+      let Some((bindings, spec)) = clause.split_once(" from ") else {
+        continue;
+      };
+      let Some(spec) = quoted_specifier(spec) else {
+        continue;
+      };
+      let (Some(braces), Some(close)) = (bindings.find('{'), bindings.rfind('}')) else {
+        continue;
+      };
+      let list = bindings[braces + 1 .. close].trim();
+      for entry in list.split(',') {
+        let entry = entry.trim();
+        let entry = entry.strip_prefix("type ").unwrap_or(entry).trim();
+        if entry.is_empty() {
+          continue;
+        }
+        let (original, bound) = match entry.split_once(" as ") {
+          Some((original, bound)) => (original.trim(), bound.trim()),
+          None => (entry, entry),
+        };
+        if bound == local {
+          return Some((spec, original.to_owned()));
+        }
+      }
+    }
+  }
+  None
+}
+
+/// The specifier bound to namespace import `local`
+/// (`import type * as Ns from './x.js'`), if any.
+fn namespace_import_specifier(text: &str, local: &str) -> Option<String> {
+  let bytes = text.as_bytes();
+  for (start, _) in text.match_indices("import") {
+    if start > 0 && !is_ident_boundary(bytes, start - 1) {
+      continue;
+    }
+    if !is_ident_boundary(bytes, start + "import".len()) {
+      continue;
+    }
+    let clause = &text[start + "import".len() ..];
+    let Some(clause) = clause.split(';').next() else {
+      continue;
+    };
+    let Some((bindings, spec)) = clause.split_once(" from ") else {
+      continue;
+    };
+    let marker = format!("* as {local}");
+    if let Some(at) = bindings.find(&marker)
+      && is_ident_boundary(bindings.as_bytes(), at + marker.len())
+    {
+      return quoted_specifier(spec);
+    }
+  }
+  None
+}
+
+/// The first quoted string in a `from …` tail.
+fn quoted_specifier(tail: &str) -> Option<String> {
+  let tail = tail.trim_start();
+  let quote = tail.chars().next()?;
+  if quote != '\'' && quote != '"' {
+    return None;
+  }
+  let rest = &tail[quote.len_utf8() ..];
+  let end = rest.find(quote)?;
+  Some(rest[.. end].to_owned())
+}
+
 /// The declared return-type text of `name` in a `.d.ts` source: a
 /// `function` declaration's return annotation, or a `const` arrow
 /// type's result. A best-effort text scan used only to choose
@@ -497,25 +890,7 @@ pub(super) fn return_arrays_from_package_json(text: &str) -> bool {
 /// first-fresh fallback.
 fn declared_return_text(text: &str, name: &str) -> Option<String> {
   fn boundary(bytes: &[u8], index: usize) -> bool {
-    bytes
-      .get(index)
-      .is_none_or(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_' && *byte != b'$')
-  }
-  fn type_until_semicolon(types: &str) -> String {
-    let bytes = types.as_bytes();
-    let mut depth = 0_i32;
-    let mut index = 0;
-    while index < bytes.len() {
-      match bytes[index] {
-        b'=' if bytes.get(index + 1) == Some(&b'>') => index += 1,
-        b'<' | b'(' | b'{' | b'[' => depth += 1,
-        b'>' | b')' | b'}' | b']' => depth -= 1,
-        b';' if depth <= 0 => return types[.. index].to_owned(),
-        _ => {},
-      }
-      index += 1;
-    }
-    types.to_owned()
+    is_ident_boundary(bytes, index)
   }
   for (start, _) in text.match_indices("function") {
     if !boundary(text.as_bytes(), start + "function".len()) {
@@ -571,7 +946,15 @@ fn declared_return_text(text: &str, name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-  use super::{declared_return_text, return_arrays_from_package_json};
+  use super::{
+    bare_type_name,
+    declared_return_text,
+    imported_alias,
+    namespace_import_specifier,
+    return_arrays_from_package_json,
+    split_top_level_union,
+    type_alias_rhs,
+  };
 
   #[test]
   fn return_arrays_reader_honors_only_exact_jsarray() {
@@ -612,5 +995,61 @@ mod tests {
       Some(" Map<string, number[]>")
     );
     assert_eq!(declared_return_text(text, "missing"), None);
+  }
+
+  #[test]
+  fn type_alias_rhs_reads_same_file_decls() {
+    let text = "export type Nums = number[];\n\
+                export type Pair<T> = Array<T> | null;\n\
+                export type Strs = string;\n";
+    assert_eq!(type_alias_rhs(text, "Nums").as_deref(), Some(" number[]"));
+    assert_eq!(
+      type_alias_rhs(text, "Pair").as_deref(),
+      Some(" Array<T> | null")
+    );
+    assert_eq!(type_alias_rhs(text, "Strs").as_deref(), Some(" string"));
+    assert_eq!(type_alias_rhs(text, "Missing"), None);
+  }
+
+  #[test]
+  fn imported_alias_reads_import_and_reexport_clauses() {
+    let text = "import type { Nums } from './types.js';\n\
+                import { type Renamed as Local, other } from './more.js';\n\
+                export type { Reexported } from \"./re.js\";\n\
+                import type * as Ns from './ns.js';\n";
+    assert_eq!(
+      imported_alias(text, "Nums"),
+      Some(("./types.js".to_owned(), "Nums".to_owned()))
+    );
+    assert_eq!(
+      imported_alias(text, "Local"),
+      Some(("./more.js".to_owned(), "Renamed".to_owned()))
+    );
+    assert_eq!(
+      imported_alias(text, "Reexported"),
+      Some(("./re.js".to_owned(), "Reexported".to_owned()))
+    );
+    assert_eq!(imported_alias(text, "Missing"), None);
+    assert_eq!(
+      namespace_import_specifier(text, "Ns").as_deref(),
+      Some("./ns.js")
+    );
+  }
+
+  #[test]
+  fn union_split_and_bare_name_shapes() {
+    assert_eq!(split_top_level_union("number[] | null"), vec![
+      "number[] ".to_owned(),
+      " null".to_owned()
+    ]);
+    assert_eq!(
+      split_top_level_union("Map<string, number[]> | string"),
+      vec!["Map<string, number[]> ".to_owned(), " string".to_owned()]
+    );
+    assert_eq!(bare_type_name("Nums"), Some("Nums".to_owned()));
+    assert_eq!(bare_type_name("Ns.Nums"), Some("Ns.Nums".to_owned()));
+    assert_eq!(bare_type_name("Nums<number>"), Some("Nums".to_owned()));
+    assert_eq!(bare_type_name("number[]"), None);
+    assert_eq!(bare_type_name("string | null"), None);
   }
 }
