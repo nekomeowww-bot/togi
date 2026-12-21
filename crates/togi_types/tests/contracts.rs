@@ -246,6 +246,81 @@ fn recursive_call_inside_a_closure_body_must_decrease() {
 }
 
 #[test]
+fn decreases_rejects_a_shadowed_measure_from_a_let_binding() {
+  // The `n` in `f(n - 1)` is the `let` binding (`n + 10`), not the
+  // parameter, so it does not decrease the parameter.
+  let bad = "#[total]\n#[decreases(n)]\n\
+             export fn f(n: Int) -> Int {\n\
+               let n = n + 10\n\
+               if n <= 0 { 0 } else { f(n - 1) }\n\
+             }\n";
+  assert!(
+    diagnostics(bad)
+      .iter()
+      .any(|d| d.code() == "togi/termination" && d.message().contains("decreases")),
+    "expected a termination diagnostic for the shadowed `n`, got:\n{}",
+    rendered(bad)
+  );
+
+  // Conservative by design: even `let n = n - 1` rejects, because
+  // the proof only accepts the parameter itself at the call site.
+  let shadowed_decrease = "#[total]\n#[decreases(n)]\n\
+                           export fn f(n: Int) -> Int {\n\
+                             let n = n - 1\n\
+                             if n <= 0 { 0 } else { f(n - 1) }\n\
+                           }\n";
+  assert!(
+    diagnostics(shadowed_decrease)
+      .iter()
+      .any(|d| d.code() == "togi/termination"),
+    "expected a termination diagnostic for `let n = n - 1`, got:\n{}",
+    rendered(shadowed_decrease)
+  );
+
+  // A shadowing binding confined to an inner block does not poison
+  // a later decrease of the parameter outside that block.
+  let scoped = "#[total]\n#[decreases(n)]\n\
+                export fn f(n: Int) -> Int {\n\
+                  if n <= 0 { 0 } else {\n\
+                    let k = (() => { let n = n + 10\n n })()\n\
+                    f(n - 1)\n\
+                  }\n\
+                }\n";
+  assert!(diagnostics(scoped).is_empty(), "{}", rendered(scoped));
+}
+
+#[test]
+fn decreases_rejects_a_measure_shadowed_by_a_closure_parameter() {
+  // The `n` in `f(n - 1)` is the closure parameter, invoked with a
+  // large literal below — not the enclosing function's parameter.
+  let bad = "#[total]\n#[decreases(n)]\n\
+             export fn f(n: Int) -> Int {\n\
+               if n <= 0 { 0 } else {\n\
+                 let g = (n) => f(n - 1)\n\
+                 g(1000000)\n\
+               }\n\
+             }\n";
+  assert!(
+    diagnostics(bad)
+      .iter()
+      .any(|d| d.code() == "togi/termination" && d.message().contains("decreases")),
+    "expected a termination diagnostic for the closure-shadowed `n`, got:\n{}",
+    rendered(bad)
+  );
+
+  // A closure parameter with a different name does not shadow the
+  // measure, so capturing the parameter still decreases it.
+  let good = "#[total]\n#[decreases(n)]\n\
+              export fn f(n: Int) -> Int {\n\
+                if n <= 0 { 0 } else {\n\
+                  let g = (k) => f(n - 1)\n\
+                  g(0)\n\
+                }\n\
+              }\n";
+  assert!(diagnostics(good).is_empty(), "{}", rendered(good));
+}
+
+#[test]
 fn decreases_rejects_a_negative_or_zero_constant_subtrahend() {
   // `n - (0 - 1)` is `n + 1`: a constant-folded non-positive
   // subtrahend does not decrease `n`.
