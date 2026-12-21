@@ -1,0 +1,116 @@
+use super::{
+  DEPRECATED_CODE,
+  TSDOC_PARAM_CODE,
+  TSDOC_THROWS_CODE,
+  tests::{codes, lint},
+};
+
+#[test]
+fn typed_param_tag_is_rejected() {
+  let source = "/** @param {string} x */\nexport fn f(x: Int) -> Int = x\n";
+  let diags = lint(source, "main.tg");
+  assert_eq!(diags.len(), 1, "{diags:?}");
+  assert_eq!(diags[0].code, TSDOC_PARAM_CODE, "{diags:?}");
+  assert!(diags[0].message.contains("@param"), "{diags:?}");
+  assert!(diags[0].message.contains("no types"), "{diags:?}");
+}
+
+#[test]
+fn param_mismatch_missing_and_extra_each_diagnosed() {
+  let source = "/** @param wrongName the x value */\nexport fn a(x: Int) -> Int = x\n\n\
+                /** Documents b but no parameters. */\nexport fn b(y: Int) -> Int = y\n\n\
+                /** @param z an extra parameter */\nexport fn c(x: Int) -> Int = x\n";
+  let diags = lint(source, "main.tg");
+  assert!(
+    diags.iter().all(|diag| diag.code == TSDOC_PARAM_CODE),
+    "{diags:?}"
+  );
+  assert!(diags.len() >= 3, "{diags:?}");
+  assert!(
+    diags.iter().any(|diag| diag.message.contains("wrongName")),
+    "{diags:?}"
+  );
+  assert!(
+    diags.iter().any(|diag| diag.message.contains("@param z`")),
+    "{diags:?}"
+  );
+  assert!(
+    diags.iter().any(|diag| diag.message.contains("`y`")),
+    "{diags:?}"
+  );
+}
+
+#[test]
+fn matching_param_tags_are_clean() {
+  let source = "/**\n * Adds.\n * @param a first\n * @param b second\n */\n\
+                export fn add(a: Int, b: Int) -> Int = a + b\n";
+  let diags = lint(source, "main.tg");
+  assert!(diags.is_empty(), "{diags:?}");
+}
+
+#[test]
+fn undocumented_fn_params_are_not_required() {
+  let source = "export fn f(x: Int) -> Int = x\n";
+  let diags = lint(source, "main.tg");
+  assert!(diags.is_empty(), "{diags:?}");
+}
+
+#[test]
+fn duplicate_param_tag_is_diagnosed() {
+  let source = "/** @param x one\n * @param x again */\nexport fn f(x: Int) -> Int = x\n";
+  let diags = lint(source, "main.tg");
+  assert_eq!(diags.len(), 1, "{diags:?}");
+  assert!(diags[0].message.contains("duplicate"), "{diags:?}");
+}
+
+#[test]
+fn deprecated_call_warns_naming_replacement() {
+  let source = "/** @deprecated use newFn instead */\nexport fn oldFn(x: Int) -> Int = x\n\
+                export fn newFn(x: Int) -> Int = x\n\
+                export fn useIt() -> Int = oldFn(1)\n";
+  let diags = lint(source, "main.tg");
+  let deprecated: Vec<_> = diags
+    .iter()
+    .filter(|diag| diag.code == DEPRECATED_CODE)
+    .collect();
+  assert_eq!(deprecated.len(), 1, "{diags:?}");
+  assert!(deprecated[0].message.contains("newFn"), "{diags:?}");
+  assert!(deprecated[0].message.contains("oldFn"), "{diags:?}");
+}
+
+#[test]
+fn throws_bare_call_warns_and_try_is_clean() {
+  let bare = "/** @throws when the argument is negative */\nexport fn mayFail(x: Int) -> Int = x\n\
+              export fn useIt() -> Int = mayFail(-1)\n";
+  let diags = lint(bare, "main.tg");
+  let thrown: Vec<_> = diags
+    .iter()
+    .filter(|diag| diag.code == TSDOC_THROWS_CODE)
+    .collect();
+  assert_eq!(thrown.len(), 1, "{diags:?}");
+  assert!(thrown[0].message.contains("mayFail"), "{diags:?}");
+
+  let tried = "/** @throws when the argument is negative */\nexport fn mayFail(x: Int) -> Int = x\n\
+               export fn useIt() -> Unknown = mayFail(-1).try\n";
+  let diags = lint(tried, "main.tg");
+  assert!(
+    diags.iter().all(|diag| diag.code != TSDOC_THROWS_CODE),
+    "{diags:?}"
+  );
+  assert!(
+    codes(&diags).iter().all(|code| *code != TSDOC_THROWS_CODE),
+    "{diags:?}"
+  );
+}
+
+#[test]
+fn throws_inside_enclosing_try_argument_still_warns() {
+  let source = "/** @throws boom */\nexport fn mayFail(x: Int) -> Int = x\n\
+                export fn wrap(y: Int) -> Int = y\n\
+                export fn useIt() -> Unknown = wrap(mayFail(-1)).try\n";
+  let diags = lint(source, "main.tg");
+  assert!(
+    diags.iter().any(|diag| diag.code == TSDOC_THROWS_CODE),
+    "{diags:?}"
+  );
+}
