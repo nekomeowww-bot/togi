@@ -31,6 +31,7 @@ use togi_db::{
   RECURSIVE_INFERENCE_CODE,
   REFUTABLE_PARAMETER_CODE,
   SourceFile,
+  TERMINATION_CODE,
   TYPE_MISMATCH_CODE,
   UNHANDLED_EFFECT_CODE,
   UNREACHABLE_ARM_CODE,
@@ -127,6 +128,7 @@ mod record;
 mod rows;
 mod runner;
 mod stmts;
+mod termination;
 mod types;
 mod unify;
 mod useful;

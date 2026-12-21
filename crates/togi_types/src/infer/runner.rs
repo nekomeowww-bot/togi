@@ -158,6 +158,7 @@ impl<'a> Checker<'a> {
     if is_function {
       self.check_contracts();
       self.check_refinements();
+      self.check_termination();
     }
     self.hoist_local_fns(&self.body.statements.clone());
     for statement in self.body.statements.clone() {

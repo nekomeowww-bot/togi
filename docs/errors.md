@@ -722,6 +722,17 @@ Two effects in scope share a name.
 
 A method is defined on a type that cannot carry methods.
 
+<a id="togi-termination"></a>
+
+### `togi/termination`
+
+A `#[total]` / `#[decreases(p)]` termination contract (ADR-0029) the
+body does not show: a direct recursive call whose `p` argument is not
+written as `p - …`, or a `#[total]` function that calls itself without
+any `#[decreases(...)]`.
+
+Example message: recursive call to `f` does not decrease `n` as required by `#[decreases(n)]` (termination)
+
 <a id="togi-extern-type-error"></a>
 
 ### `togi/extern-type-error`

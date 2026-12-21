@@ -79,6 +79,10 @@ pub const NEW_CONSTRUCTOR_CODE: &str = "togi/new-constructor";
 /// (ADR-0031: the extension is required).
 pub const MISSING_EXTENSION_CODE: &str = "togi/missing-extension";
 
+/// A termination contract (`#[total]` / `#[decreases(...)]`,
+/// ADR-0029) the body does not show.
+pub const TERMINATION_CODE: &str = "togi/termination";
+
 /// The code of a value whose type does not match the expected type
 /// (ADR-0003).
 pub const TYPE_MISMATCH_CODE: &str = "togi/type-mismatch";

@@ -119,6 +119,61 @@ fn non_bool_refinement_predicate_is_rejected() {
 }
 
 #[test]
+fn decreases_rejects_a_recursive_call_that_does_not_decrease() {
+  let bad = "#[total]\n#[decreases(n)]\n\
+             export fn f(n: Int) -> Int { if n <= 0 { 0 } else { f(n + 1) } }\n";
+  assert!(
+    diagnostics(bad)
+      .iter()
+      .any(|d| d.code() == "togi/termination" && d.message().contains("decreases")),
+    "expected a termination diagnostic, got:\n{}",
+    rendered(bad)
+  );
+
+  let unchanged = "#[decreases(n)]\n\
+                   export fn f(n: Int) -> Int { if n <= 0 { 0 } else { f(n) } }\n";
+  assert!(
+    diagnostics(unchanged)
+      .iter()
+      .any(|d| d.code() == "togi/termination"),
+    "expected a termination diagnostic for f(n), got:\n{}",
+    rendered(unchanged)
+  );
+
+  let good = "#[total]\n#[decreases(n)]\n\
+              export fn f(n: Int) -> Int { if n <= 0 { 0 } else { f(n - 1) } }\n";
+  assert!(diagnostics(good).is_empty(), "{}", rendered(good));
+}
+
+#[test]
+fn total_recursive_call_without_decreases_is_rejected() {
+  let spin = "#[total]\nexport fn spin(n: Int) -> Int = spin(n)\n";
+  assert!(
+    diagnostics(spin)
+      .iter()
+      .any(|d| d.code() == "togi/termination" && d.message().contains("total")),
+    "expected a termination diagnostic, got:\n{}",
+    rendered(spin)
+  );
+
+  let plain = "#[total]\nexport fn inc(n: Int) -> Int = n + 1\n";
+  assert!(diagnostics(plain).is_empty(), "{}", rendered(plain));
+}
+
+#[test]
+fn decreases_must_name_a_parameter() {
+  let source = "#[decreases(m)]\n\
+                export fn f(n: Int) -> Int { if n <= 0 { 0 } else { f(n - 1) } }\n";
+  assert!(
+    diagnostics(source)
+      .iter()
+      .any(|d| d.code() == "togi/termination"),
+    "expected a termination diagnostic, got:\n{}",
+    rendered(source)
+  );
+}
+
+#[test]
 fn empty_and_multi_argument_contracts_are_diagnosed_not_panicked() {
   let empty = "#[requires()]\nfn f(x: Int) -> Int = x\n";
   assert!(
