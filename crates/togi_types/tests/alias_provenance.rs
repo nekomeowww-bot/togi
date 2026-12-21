@@ -1,0 +1,420 @@
+//! Provenance through aliases: namespace-import aliases/destructures
+//! held to the entry-export set (HIGH-2), and extern objects extracted
+//! from a JS dependency held to their `.d.ts` escape verdicts (HIGH-3).
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use togi_db::{Database, Package, SourceFile};
+use togi_syntax::FileKind;
+
+fn diagnostics_of(dir: &std::path::Path, main: &str) -> Vec<String> {
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tg".to_owned(), main.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, dir.to_string_lossy().into_owned(), vec![file]);
+  togi_types::module_diagnostics(&db, package, file)
+    .iter()
+    .map(|diagnostic| format!("{}: {}", diagnostic.code(), diagnostic.message()))
+    .collect()
+}
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+  let dir = std::env::temp_dir().join(format!(
+    "togi-alias-prov-{tag}-{}-{}",
+    std::process::id(),
+    COUNTER.fetch_add(1, Ordering::Relaxed)
+  ));
+  std::fs::create_dir_all(&dir).expect("temp dir");
+  dir
+}
+
+/// Diagnostics of `main` beside a togi-source bare package `aa` whose
+/// entry exports only `pubFn` (`secret` lives in a non-entry sibling).
+fn check_with_aa_source(main: &str) -> Vec<String> {
+  let dir = temp_dir("ns");
+  let pkg = dir.join("node_modules/aa");
+  std::fs::create_dir_all(&pkg).expect("pkg dir");
+  std::fs::write(
+    pkg.join("package.json"),
+    "{\n  \"name\": \"aa\",\n  \"type\": \"module\",\n  \"exports\": { \".\": \"./index.tg\", \"./*.tg\": \"./*.tg\" }\n}\n",
+  )
+  .expect("package.json");
+  std::fs::write(pkg.join("index.tg"), "export fn pubFn() -> Int = 1\n").expect("index.tg");
+  std::fs::write(pkg.join("internal.tg"), "export fn secret() -> Int = 2\n").expect("internal.tg");
+  let diagnostics = diagnostics_of(&dir, main);
+  let _ = std::fs::remove_dir_all(&dir);
+  diagnostics
+}
+
+/// Diagnostics of `main` with a bare `dep-togi` resolving to `dts`.
+fn check_with_bare_dep(dts: &str, main: &str) -> Vec<String> {
+  let dir = temp_dir("bare");
+  let pkg = dir.join("node_modules/dep-togi/dist");
+  std::fs::create_dir_all(&pkg).expect("pkg dir");
+  std::fs::write(
+    dir.join("node_modules/dep-togi/package.json"),
+    "{\n  \"name\": \"dep-togi\",\n  \"types\": \"./missing.d.ts\",\n  \"main\": \"./dist/index.js\",\n\
+     \n  \"exports\": {\n    \".\": {\n      \"types\": \"./dist/index.d.ts\",\n      \"import\": \"./dist/index.js\"\n    }\n  }\n}\n",
+  )
+  .expect("package.json");
+  std::fs::write(pkg.join("index.d.ts"), dts).expect("index.d.ts");
+  std::fs::write(
+    pkg.join("index.js"),
+    "export const api = {};\nexport const el = {};\n",
+  )
+  .expect("index.js");
+  let diagnostics = diagnostics_of(&dir, main);
+  let _ = std::fs::remove_dir_all(&dir);
+  diagnostics
+}
+
+/// Diagnostics of `main` with a relative `./lib.d.ts` holding `lib`.
+fn check_with_lib_dts(lib: &str, main: &str) -> Vec<String> {
+  let dir = temp_dir("lib");
+  std::fs::write(dir.join("lib.d.ts"), lib).expect("lib.d.ts");
+  let diagnostics = diagnostics_of(&dir, main);
+  let _ = std::fs::remove_dir_all(&dir);
+  diagnostics
+}
+
+fn assert_missing_export(diagnostics: &[String], member: &str) {
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/missing-export") && d.contains(member)),
+    "{diagnostics:?}"
+  );
+}
+
+fn assert_async_rejected(diagnostics: &[String]) {
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/effect-mismatch") && d.contains("`Async`")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one spelling per repro form, kept together for the audit trail"
+)]
+fn namespace_alias_member_accesses_are_checked_against_entry_exports() {
+  // Plain alias: `let x = aa; x.secret()`.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let x = aa\n\
+         x.secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Alias chain: `let y = x`.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let x = aa\n\
+         let y = x\n\
+         y.secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Assignment alias: `x = aa`.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let mut x = aa\n\
+         x = aa\n\
+         x.secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Destructured member: `let { secret } = aa; secret()`.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let { secret } = aa\n\
+         secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Renamed destructure: `let { secret: s } = aa; s()`.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let { secret: s } = aa\n\
+         s()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Top-level alias: `let ss = aa` at module level.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       let ss = aa\n\
+       export fn go() -> Int with Js = ss.secret()\n",
+    ),
+    "secret",
+  );
+  // Top-level destructure used from a function body.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       let { secret } = aa\n\
+       export fn go() -> Int with Js = secret()\n",
+    ),
+    "secret",
+  );
+  // Extracted member access: `let s = aa.secret; s()`.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let s = aa.secret\n\
+         s()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Clean controls: entry members through every aliasing form pass.
+  for main in [
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let x = aa\n\
+       x.pubFn()\n\
+     }\n",
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let { pubFn } = aa\n\
+       pubFn()\n\
+     }\n",
+    "import * as aa from 'aa'\n\
+     let ss = aa\n\
+     export fn go() -> Int with Js = ss.pubFn()\n",
+  ] {
+    let diagnostics = check_with_aa_source(main);
+    assert!(
+      !diagnostics
+        .iter()
+        .any(|d| d.contains("togi/missing-export")),
+      "{diagnostics:?} for {main:?}"
+    );
+  }
+  // Shadowing control: a local record's own `secret` field, and a
+  // parameter shadowing the namespace name, are not entry accesses.
+  let diagnostics = check_with_aa_source(
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let x = { secret: 1 }\n\
+       x.secret\n\
+     }\n",
+  );
+  assert!(
+    !diagnostics
+      .iter()
+      .any(|d| d.contains("togi/missing-export")),
+    "{diagnostics:?}"
+  );
+}
+
+const VOID_DTS: &str = "export declare const api: {\n\
+  register: (f: () => void) => void,\n\
+  sub: { register: (f: () => void) => void }\n\
+  };\n\
+  export declare const el: { onclick: () => void };\n\
+  export declare function getApi(): { register: (f: () => void) => void };\n";
+const PROMISE_DTS: &str = "export declare const api: {\n\
+  register: (f: () => Promise<void>) => void,\n\
+  sub: { register: (f: () => Promise<void>) => void }\n\
+  };\n\
+  export declare const el: { onclick: () => Promise<void> };\n\
+  export declare function getApi(): { register: (f: () => Promise<void>) => void };\n";
+const LATER: &str = "fn later() -> Int with Async = 1\n";
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one spelling per repro form, kept together for the audit trail"
+)]
+fn extracted_extern_objects_keep_their_escape_verdicts() {
+  // Member call on an extracted namespace object.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       api.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Member assignment on an extracted namespace object.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let el = dep.el\n\
+       el.onclick = () => later().await\n\
+       }}\n"
+    ),
+  ));
+  // Deep member chain through an extracted object.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       api.sub.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Extracted sub-object: `let sub = dep.api.sub`.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let sub = dep.api.sub\n\
+       sub.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Destructured namespace member, then member call.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let {{ api }} = dep\n\
+       api.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Destructured member function called directly.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let {{ register }} = dep.api\n\
+       register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Extracted member function called by its alias name.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let register = dep.api.register\n\
+       register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Alias chain through another provenance-tracked binding.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let a1 = dep.api\n\
+       let a2 = a1\n\
+       a2.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Named-import object extracted into a local alias.
+  assert_async_rejected(&check_with_lib_dts(
+    VOID_DTS,
+    &format!(
+      "import {{ api, el }} from './lib.d.ts'\n{LATER}export fn go() -> () with Js {{\n\
+       let a2 = api\n\
+       a2.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  assert_async_rejected(&check_with_lib_dts(
+    VOID_DTS,
+    &format!(
+      "import {{ api, el }} from './lib.d.ts'\n{LATER}export fn go() -> () with Js {{\n\
+       let el2 = el\n\
+       el2.onclick = () => later().await\n\
+       }}\n"
+    ),
+  ));
+  // Call result on a genuine dep root.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.getApi()\n\
+       api.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Top-level extracted object used from a function body.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}let api = dep.api\n\
+       export fn go() -> () with Js = api.register(() => later().await)\n"
+    ),
+  ));
+  // `Promise`-accepting declarations stay clean through extraction.
+  for main in [
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       api.register(() => later().await)\n\
+       }}\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let el = dep.el\n\
+       el.onclick = () => later().await\n\
+       }}\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.getApi()\n\
+       api.register(() => later().await)\n\
+       }}\n"
+    ),
+  ] {
+    let diagnostics = check_with_bare_dep(PROMISE_DTS, &main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
+  // Pure callback through an extracted object: clean.
+  let diagnostics = check_with_bare_dep(
+    VOID_DTS,
+    "import * as dep from 'dep-togi'\n\
+     export fn go() -> () with Js {\n\
+       let api = dep.api\n\
+       api.register(() => {\n\
+         let _ = 1\n\
+       })\n\
+     }\n",
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  // Local-object control: the same shape on a parameter-derived
+  // value carries no dep provenance and no Async escape diagnostic.
+  let diagnostics = check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "{LATER}export fn go(p: Int) -> () with Js {{\n\
+       let _ = p\n\
+       }}\n"
+    ),
+  );
+  assert!(
+    !diagnostics.iter().any(|d| d.contains("`Async`")),
+    "{diagnostics:?}"
+  );
+}

@@ -43,6 +43,7 @@ impl Checker<'_> {
     // extracting `g.take` into `let h` cannot launder an
     // as-cast allowance through `h(...)`.
     let pattern_genuines = self.pattern_genuines(init, pattern, false);
+    let pattern_provenances = self.pattern_provenances(init, pattern);
     if let Some(else_id) = else_block {
       let _ = self.infer(else_id, Some(&Type::never()));
     }
@@ -69,6 +70,7 @@ impl Checker<'_> {
     self.apply_pattern_taint(pattern, &taint_entries, before);
     self.apply_pattern_alias(pattern, &alias_entries, before);
     self.apply_pattern_genuine(pattern, &pattern_genuines, before);
+    self.apply_pattern_provenance(pattern, &pattern_provenances, before);
     if self.param_patterns.contains(&pattern) {
       self.check_refutable_parameter(pattern, &subject);
     }

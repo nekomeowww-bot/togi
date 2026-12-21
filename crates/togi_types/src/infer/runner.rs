@@ -105,12 +105,15 @@ impl<'a> Checker<'a> {
       unsafe_depth: 0,
       unsafe_tainted_bindings: BTreeMap::new(),
       genuine_extern_bindings: BTreeMap::new(),
+      extern_provenance_bindings: BTreeMap::new(),
       fn_alias_bindings: BTreeMap::new(),
       cast_arguments: body.casts.iter().map(|cast| cast.argument).collect(),
       allowed_casts: FxHashSet::default(),
       depth: 0,
       module_lets: BTreeMap::new(),
       module_taint_cache: std::cell::RefCell::new(BTreeMap::new()),
+      module_prov_cache: std::cell::RefCell::new(BTreeMap::new()),
+      module_prov_in_progress: std::cell::RefCell::new(BTreeSet::new()),
       sccs: None,
     }
   }

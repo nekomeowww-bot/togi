@@ -331,6 +331,7 @@ impl Checker<'_> {
         let entries = self.value_taint_entries(*value);
         let alias_entries = self.fn_alias_entries(*value);
         let genuines = self.pattern_genuines(*value, *pattern, false);
+        let provenances = self.pattern_provenances(*value, *pattern);
         let before = self.taint_snapshot();
         self.push_tracked_scope();
         let bind_before = self.bindings.len();
@@ -338,6 +339,7 @@ impl Checker<'_> {
         self.apply_pattern_taint(*pattern, &entries, bind_before);
         self.apply_pattern_alias(*pattern, &alias_entries, bind_before);
         self.apply_pattern_genuine(*pattern, &genuines, bind_before);
+        self.apply_pattern_provenance(*pattern, &provenances, bind_before);
         let then_ty = self.infer(then_branch, expected);
         let then_end = self.taint_snapshot();
         self.pop_tracked_scope();
@@ -388,12 +390,14 @@ impl Checker<'_> {
       let entries = self.value_taint_entries(subject);
       let alias_entries = self.fn_alias_entries(subject);
       let genuines = self.pattern_genuines(subject, arm.pattern, false);
+      let provenances = self.pattern_provenances(subject, arm.pattern);
       self.push_tracked_scope();
       let bind_before = self.bindings.len();
       self.bind_pattern(arm.pattern, subject_ty.clone());
       self.apply_pattern_taint(arm.pattern, &entries, bind_before);
       self.apply_pattern_alias(arm.pattern, &alias_entries, bind_before);
       self.apply_pattern_genuine(arm.pattern, &genuines, bind_before);
+      self.apply_pattern_provenance(arm.pattern, &provenances, bind_before);
       if let Some(guard) = arm.guard {
         let guard_ty = self.infer(guard, None);
         self.check_bool(guard, &guard_ty);

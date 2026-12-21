@@ -245,11 +245,13 @@ impl Checker<'_> {
             let entries = self.value_taint_entries(*value);
             let alias_entries = self.fn_alias_entries(*value);
             let genuines = self.pattern_genuines(*value, *pattern, false);
+            let provenances = self.pattern_provenances(*value, *pattern);
             let bind_before = self.bindings.len();
             self.bind_pattern(*pattern, subject);
             self.apply_pattern_taint(*pattern, &entries, bind_before);
             self.apply_pattern_alias(*pattern, &alias_entries, bind_before);
             self.apply_pattern_genuine(*pattern, &genuines, bind_before);
+            self.apply_pattern_provenance(*pattern, &provenances, bind_before);
           },
         }
         let _ = self.infer(*body, None);

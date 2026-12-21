@@ -19,6 +19,33 @@ enum TaintSlot {
   Index,
 }
 
+/// Dep provenance of an extern object value (HIGH-3): where a binding's
+/// value comes from in a JS dependency's `.d.ts`, recorded at its
+/// `let`/assignment/pattern transfer alongside
+/// `genuine_extern_bindings`. The escape checks consult it for the
+/// receiver binding, so extracting `dep.api` into a local keeps the
+/// `.d.ts` verdicts of the member chain that produced it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ExternProvenance {
+  /// The whole module namespace of the dependency at `source`.
+  Namespace(String),
+  /// The member `chain` inside the `.d.ts` object type named
+  /// `object_name` (itself an exported root of `source`): `[]` is the
+  /// object itself, `["sub"]` its `sub` member.
+  Object {
+    source: String,
+    object_name: String,
+    chain: Vec<String>,
+  },
+  /// The member `chain` inside an inline object type text `inner`
+  /// (a dep function's declared return type) from `source`.
+  Inline {
+    source: String,
+    inner: String,
+    chain: Vec<String>,
+  },
+}
+
 /// A snapshot of every binding's taint slots, for may-analysis
 /// merges at conditional boundaries.
 type TaintMap = BTreeMap<(usize, TaintSlot), expr::JsConversion>;
@@ -333,6 +360,13 @@ struct Checker<'a> {
   /// `unsafe_tainted_bindings` so an extracted member value
   /// (`let h = g.take`) cannot launder a cast allowance.
   genuine_extern_bindings: BTreeMap<usize, bool>,
+  /// `bindings` indices whose value carries dep provenance
+  /// ([`ExternProvenance`]), recorded at `let`/assignment/pattern
+  /// transfer through the same machinery as
+  /// `genuine_extern_bindings`: a binding initialized from a member
+  /// access/call on a genuine JS-dep root, or from another
+  /// provenance-tracked binding, keeps its `.d.ts` escape verdicts.
+  extern_provenance_bindings: BTreeMap<usize, ExternProvenance>,
   /// `bindings` indices holding (by whole value or by slot) a
   /// reference to a same-module function declaration, recorded at
   /// `let`/assignment/pattern transfer through the same slot rules
@@ -356,6 +390,14 @@ struct Checker<'a> {
   /// budget is reused (taint is monotone in budget), which keeps
   /// mutual alias cycles between module bindings polynomial.
   module_taint_cache: std::cell::RefCell<BTreeMap<String, (usize, Option<expr::JsConversion>)>>,
+  /// Memoized module-binding provenance results keyed by name,
+  /// storing the remaining depth budget the result was computed
+  /// with (a result computed with at least the call's budget is
+  /// reused verbatim, as for `module_taint_cache`), plus the set
+  /// of names currently being computed (a re-entrant computation
+  /// is a cycle and carries no provenance).
+  module_prov_cache: std::cell::RefCell<BTreeMap<String, (usize, Option<ExternProvenance>)>>,
+  module_prov_in_progress: std::cell::RefCell<BTreeSet<String>>,
   /// Lazily fetched call-graph components of this module, keyed by item
   /// index: `(component id, cyclic)`.
   sccs: Option<BTreeMap<u32, (u32, bool)>>,

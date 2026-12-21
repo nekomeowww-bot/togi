@@ -1,11 +1,14 @@
 use super::{
   BTreeMap,
   BTreeSet,
+  Body,
   Checker,
   EffectRow,
   Expr,
   ExprId,
+  ExternProvenance,
   HirTypeId,
+  IfCondition,
   IssueAt,
   Item,
   ItemId,
@@ -13,8 +16,10 @@ use super::{
   ModuleItemTree,
   OperationTarget,
   Pattern,
+  PatternId,
   SourceFile,
   Statement,
+  TaintSlot,
   Type,
   body_generics,
   call_graph_sccs,
@@ -481,6 +486,10 @@ impl Checker<'_> {
   /// evidence, `None` when the callee is no import of this module
   /// (a JavaScript global, a member chain on a computed receiver,
   /// a shadowed name) or the declaration shape is undecidable.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "provenance pre-check plus the import-root verdict chains"
+  )]
   pub(super) fn extern_param_accepts_promise(
     &mut self,
     callee: ExprId,
@@ -489,6 +498,29 @@ impl Checker<'_> {
   ) -> Option<bool> {
     let segments = self.path_segments(callee);
     let head = segments.first()?;
+    // A receiver binding carrying dep provenance (an extracted
+    // `dep.api`, a destructured member, a call result on a dep root)
+    // is decided by that provenance through the member chain the
+    // callee spelling adds, not by its syntactic root shape.
+    if let Some(prov) = self.head_provenance(head) {
+      if let Some(verdict) =
+        self.provenance_param_verdict(&prov, &segments[1 ..], arg_name, arg_index)
+      {
+        return Some(verdict);
+      }
+      let full = provenance_full_chain(&prov, &segments[1 ..]);
+      return full.last().and_then(|member| {
+        crate::pkg_interface::dts_param_accepts_promise(
+          self.db,
+          self.package,
+          self.file.path(self.db),
+          provenance_source(&prov),
+          member,
+          arg_name,
+          arg_index,
+        )
+      });
+    }
     if self.scopes.iter().any(|scope| scope.contains_key(head)) || self.module_level_binds(head) {
       return None;
     }
@@ -595,6 +627,12 @@ impl Checker<'_> {
       return None;
     }
     let head = segments.first()?;
+    // As for member calls, a provenance-tracked receiver (`let el =
+    // dep.el; el.onclick = …`) is decided by its dep provenance
+    // through the assigned member chain.
+    if let Some(prov) = self.head_provenance(head) {
+      return self.provenance_member_verdict(&prov, &segments[1 ..]);
+    }
     if self.scopes.iter().any(|scope| scope.contains_key(head)) || self.module_level_binds(head) {
       return None;
     }
@@ -623,6 +661,1130 @@ impl Checker<'_> {
       return dts_member_value_accepts_promise(&text, &object_name, &chain, 0);
     }
     None
+  }
+
+  /// The dep provenance of the receiver binding `head`, when a
+  /// local provenance-tracked binding or a module-level `let`
+  /// decides it: `Some` is authoritative for the escape checks,
+  /// `None` with a deciding local/module binding means no
+  /// provenance (the syntactic import-root checks then stand down),
+  /// and `None` otherwise leaves the import-root checks in charge.
+  fn head_provenance(&self, head: &str) -> Option<ExternProvenance> {
+    if let Some(prov) = self.binding_provenance(head) {
+      return Some(prov);
+    }
+    if self.name_locally_live(head) {
+      return None;
+    }
+    if self.module_level_binds(head) {
+      return self.module_binding_provenance(head);
+    }
+    None
+  }
+
+  /// The `Promise` verdict for one parameter of the function at
+  /// `rest` (the callee chain past its provenance-tracked head) of
+  /// the value carrying `prov`.
+  fn provenance_param_verdict(
+    &self,
+    prov: &ExternProvenance,
+    rest: &[String],
+    arg_name: Option<&str>,
+    arg_index: usize,
+  ) -> Option<bool> {
+    let text = self.read_extern_dts_text(provenance_source(prov))?;
+    match prov {
+      ExternProvenance::Namespace(_) => {
+        let (object, chain) = rest.split_first()?;
+        dts_member_param_accepts_promise(&text, object, chain, arg_name, arg_index, 0)
+      },
+      ExternProvenance::Object {
+        object_name, chain, ..
+      } => {
+        let mut full = chain.clone();
+        full.extend(rest.iter().cloned());
+        if full.is_empty() {
+          // The alias itself is the called function: its top-level
+          // declaration's parameter decides.
+          let params = dts_top_level_fn_params_text(&text, object_name)?;
+          dts_param_verdict(&params, arg_name, arg_index)
+        } else {
+          dts_member_param_accepts_promise(&text, object_name, &full, arg_name, arg_index, 0)
+        }
+      },
+      ExternProvenance::Inline { inner, chain, .. } => {
+        let mut full = chain.clone();
+        full.extend(rest.iter().cloned());
+        if full.is_empty() {
+          return None;
+        }
+        dts_inner_param_accepts_promise(&text, inner, &full, arg_name, arg_index, 0)
+      },
+    }
+  }
+
+  /// Whether the member value at the end of `rest` (the assignment
+  /// target chain past its provenance-tracked head) accepts a
+  /// `Promise`, for the value carrying `prov`.
+  fn provenance_member_verdict(&self, prov: &ExternProvenance, rest: &[String]) -> Option<bool> {
+    let text = self.read_extern_dts_text(provenance_source(prov))?;
+    match prov {
+      ExternProvenance::Namespace(_) => {
+        let (object, chain) = rest.split_first()?;
+        if chain.is_empty() {
+          return None;
+        }
+        dts_member_value_accepts_promise(&text, object, chain, 0)
+      },
+      ExternProvenance::Object {
+        object_name, chain, ..
+      } => {
+        let mut full = chain.clone();
+        full.extend(rest.iter().cloned());
+        dts_member_value_accepts_promise(&text, object_name, &full, 0)
+      },
+      ExternProvenance::Inline { inner, chain, .. } => {
+        let mut full = chain.clone();
+        full.extend(rest.iter().cloned());
+        dts_inner_value_accepts_promise(&text, inner, &full, 0)
+      },
+    }
+  }
+
+  /// The dep provenance of the root `name` in this body: a recorded
+  /// local binding, a deciding local binding without provenance
+  /// (no evidence is `None`, never a fall-through to the import),
+  /// a module-level binding's syntactic provenance, or the import
+  /// binding itself.
+  pub(super) fn name_provenance(&self, name: &str) -> Option<ExternProvenance> {
+    if let Some(prov) = self.binding_provenance(name) {
+      return Some(prov);
+    }
+    if self.name_locally_live(name) {
+      return None;
+    }
+    if self.module_level_binds(name) {
+      return self.module_binding_provenance(name);
+    }
+    self.import_provenance(name)
+  }
+
+  /// The dep provenance an import binding introduces: the whole
+  /// namespace, or the imported object itself, for any non-togi
+  /// source (bare packages and relative `.js`/`.d.ts` alike).
+  fn import_provenance(&self, local: &str) -> Option<ExternProvenance> {
+    for item in &self.tree.items {
+      let Item::Import(item) = item else {
+        continue;
+      };
+      let Some(binding) = item.bindings.iter().find(|binding| binding.local == local) else {
+        continue;
+      };
+      let source = item.source.as_deref()?;
+      if togi_hir::is_togi_specifier(source) {
+        return None;
+      }
+      return Some(match binding.kind {
+        togi_hir::ImportBindingKind::Namespace => ExternProvenance::Namespace(source.to_owned()),
+        _ => ExternProvenance::Object {
+          source: source.to_owned(),
+          object_name: binding.imported.clone(),
+          chain: Vec::new(),
+        },
+      });
+    }
+    None
+  }
+
+  /// The dep provenance of an initializer/transfer source in this
+  /// body: a member/path access appends to its root's provenance, a
+  /// call on a provenance-tracked callee takes its declared return
+  /// type's object provenance, a plain name takes its root's
+  /// provenance, wrappers recurse, and conditionals only when
+  /// every branch agrees. `None` carries no provenance.
+  pub(super) fn init_provenance(&self, init: ExprId) -> Option<ExternProvenance> {
+    self.init_provenance_depth(init, 0)
+  }
+
+  fn init_provenance_depth(&self, init: ExprId, depth: usize) -> Option<ExternProvenance> {
+    if depth > 64 {
+      return None;
+    }
+    match self.body.exprs.get(init.index())?.clone() {
+      Expr::Name(name) => self.name_provenance(&name),
+      Expr::Path(segments) => {
+        let prov = self.name_provenance(segments.first()?)?;
+        Some(provenance_append_path(prov, &segments[1 ..]))
+      },
+      Expr::Member { object, name } => {
+        let prov = self.init_provenance_depth(object, depth + 1)?;
+        Some(provenance_append(prov, &name))
+      },
+      Expr::Call { callee, .. } => {
+        let callee_prov = self.init_provenance_depth(callee, depth + 1)?;
+        self.call_result_provenance(&callee_prov)
+      },
+      Expr::Unsafe(inner) => self.init_provenance_depth(inner, depth + 1),
+      Expr::Block {
+        tail: Some(tail), ..
+      } => self.init_provenance_depth(tail, depth + 1),
+      Expr::If {
+        then_branch,
+        else_branch: Some(else_branch),
+        ..
+      } => {
+        let then_prov = self.init_provenance_depth(then_branch, depth + 1)?;
+        let else_prov = self.init_provenance_depth(else_branch, depth + 1)?;
+        (then_prov == else_prov).then_some(then_prov)
+      },
+      Expr::Match { arms, .. } => {
+        let mut result: Option<ExternProvenance> = None;
+        for (index, arm) in arms.iter().enumerate() {
+          let prov = self.init_provenance_depth(arm.body, depth + 1)?;
+          if index == 0 {
+            result = Some(prov);
+          } else if result.as_ref() != Some(&prov) {
+            return None;
+          }
+        }
+        result
+      },
+      _ => None,
+    }
+  }
+
+  /// The provenance of a call result on the provenance-tracked
+  /// callee `prov`: the object provenance of its declared return
+  /// type in the dependency's `.d.ts`, when resolvable.
+  fn call_result_provenance(&self, prov: &ExternProvenance) -> Option<ExternProvenance> {
+    let source = provenance_source(prov).to_owned();
+    let text = self.read_extern_dts_text(&source)?;
+    let inner = call_return_inner(&text, prov)?;
+    Some(ExternProvenance::Inline {
+      source,
+      inner,
+      chain: Vec::new(),
+    })
+  }
+
+  /// The syntactic dep provenance of the module-level binding
+  /// `name`: every write to it module-wide (its defining top-level
+  /// `let`s and assignments anywhere it is not locally shadowed)
+  /// must carry the same provenance.
+  pub(super) fn module_binding_provenance(&self, name: &str) -> Option<ExternProvenance> {
+    self.module_binding_provenance_depth(name, 0)
+  }
+
+  fn module_binding_provenance_depth(&self, name: &str, depth: usize) -> Option<ExternProvenance> {
+    if depth > 16 || !self.module_let_binds(name) {
+      return None;
+    }
+    // Memoized by remaining depth budget (taint is monotone in
+    // budget): a result computed with at least this call's budget
+    // is reused verbatim, keeping alias cycles between module
+    // bindings polynomial instead of exponential. A name already
+    // being computed is a cycle and carries no provenance.
+    let budget = 16 - depth;
+    if let Some((cached_budget, result)) = self.module_prov_cache.borrow().get(name).cloned()
+      && cached_budget >= budget
+    {
+      return result;
+    }
+    if !self
+      .module_prov_in_progress
+      .borrow_mut()
+      .insert(name.to_owned())
+    {
+      return None;
+    }
+    let result = self.compute_module_binding_provenance(name, depth);
+    self.module_prov_in_progress.borrow_mut().remove(name);
+    let mut cache = self.module_prov_cache.borrow_mut();
+    let entry = cache.entry(name.to_owned()).or_insert((0, None));
+    if budget > entry.0 {
+      *entry = (budget, result.clone());
+    }
+    result
+  }
+
+  fn compute_module_binding_provenance(
+    &self,
+    name: &str,
+    depth: usize,
+  ) -> Option<ExternProvenance> {
+    let mut writes: Vec<Option<ExternProvenance>> = Vec::new();
+    for item in &self.tree.items {
+      let (id, module_top) = match item {
+        Item::TopLevel(top) => (top.id, true),
+        Item::Function(function) => (function.id, false),
+        Item::ExportDefault(default) => (default.id, false),
+        _ => continue,
+      };
+      let body = togi_hir::function_body(self.db, self.file, id);
+      let mut locals: BTreeMap<String, Option<ExternProvenance>> = BTreeMap::new();
+      let mut bound: BTreeSet<String> = BTreeSet::new();
+      for param in &body.params {
+        locals.insert(param.name.clone(), None);
+        bound.insert(param.name.clone());
+        if let Some(pattern) = param.pattern {
+          for bound_name in pattern_names(&body, pattern) {
+            locals.insert(bound_name.clone(), None);
+            bound.insert(bound_name);
+          }
+        }
+      }
+      self.syn_collect_stmts(
+        &body,
+        &body.statements,
+        name,
+        module_top,
+        &mut locals,
+        &mut bound,
+        depth,
+        &mut writes,
+        0,
+      );
+      if let Some(tail) = body.tail {
+        self.syn_collect_expr(
+          &body,
+          tail,
+          name,
+          &mut locals,
+          &mut bound,
+          depth,
+          &mut writes,
+          0,
+        );
+      }
+    }
+    if !writes.is_empty() && writes.iter().all(|write| write == &writes[0]) {
+      writes[0].clone()
+    } else {
+      None
+    }
+  }
+
+  #[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one walk over a scanned body, one arm per statement kind"
+  )]
+  fn syn_collect_stmts(
+    &self,
+    body: &Body,
+    statements: &[Statement],
+    target: &str,
+    module_top: bool,
+    locals: &mut BTreeMap<String, Option<ExternProvenance>>,
+    bound: &mut BTreeSet<String>,
+    depth: usize,
+    writes: &mut Vec<Option<ExternProvenance>>,
+    expr_depth: usize,
+  ) {
+    for statement in statements {
+      match statement {
+        Statement::Let {
+          pattern,
+          init,
+          else_block,
+          ..
+        } => {
+          self.syn_collect_expr(
+            body, *init, target, locals, bound, depth, writes, expr_depth,
+          );
+          let provs = self.syn_pattern_provenances(body, *init, *pattern, locals, depth);
+          let bound_names = pattern_names(body, *pattern);
+          if module_top && bound_names.iter().any(|bound_name| bound_name == target) {
+            writes.push(
+              provs
+                .iter()
+                .find(|(bound_name, _)| bound_name == target)
+                .and_then(|(_, prov)| prov.clone()),
+            );
+          }
+          for (bound_name, prov) in provs {
+            locals.insert(bound_name.clone(), prov);
+            if !module_top {
+              bound.insert(bound_name);
+            }
+          }
+          if let Some(else_id) = else_block {
+            self.syn_collect_expr(
+              body, *else_id, target, locals, bound, depth, writes, expr_depth,
+            );
+          }
+        },
+        Statement::Assign {
+          target: assign_target,
+          operator,
+          value,
+        } => {
+          self.syn_collect_expr(
+            body, *value, target, locals, bound, depth, writes, expr_depth,
+          );
+          self.syn_collect_expr(
+            body,
+            *assign_target,
+            target,
+            locals,
+            bound,
+            depth,
+            writes,
+            expr_depth,
+          );
+          let prov = if operator.is_some() {
+            None
+          } else {
+            self.syn_provenance(body, *value, locals, depth)
+          };
+          if let Some(Expr::Name(written)) = body.exprs.get(assign_target.index()).cloned()
+            && written == target
+            && !bound.contains(&written)
+          {
+            writes.push(prov);
+          } else if let Some(Expr::Name(written)) = body.exprs.get(assign_target.index()).cloned() {
+            locals.insert(written, prov);
+          }
+        },
+        Statement::Expr(id) | Statement::Return(Some(id)) => {
+          self.syn_collect_expr(body, *id, target, locals, bound, depth, writes, expr_depth);
+        },
+        Statement::LocalFn {
+          name: fn_name,
+          definition,
+        } => {
+          self.syn_collect_expr(
+            body,
+            *definition,
+            target,
+            locals,
+            bound,
+            depth,
+            writes,
+            expr_depth,
+          );
+          locals.insert(fn_name.clone(), None);
+          if !module_top {
+            bound.insert(fn_name.clone());
+          }
+        },
+        Statement::For {
+          pattern,
+          iterable,
+          body: loop_body,
+        } => {
+          match iterable {
+            togi_hir::ForIterable::Range { start, end, .. } => {
+              self.syn_collect_expr(
+                body, *start, target, locals, bound, depth, writes, expr_depth,
+              );
+              self.syn_collect_expr(body, *end, target, locals, bound, depth, writes, expr_depth);
+            },
+            togi_hir::ForIterable::Expr(id) => {
+              self.syn_collect_expr(body, *id, target, locals, bound, depth, writes, expr_depth);
+            },
+          }
+          let mut inner_locals = locals.clone();
+          let mut inner_bound = bound.clone();
+          for bound_name in pattern_names(body, *pattern) {
+            inner_locals.insert(bound_name.clone(), None);
+            inner_bound.insert(bound_name);
+          }
+          self.syn_collect_expr(
+            body,
+            *loop_body,
+            target,
+            &mut inner_locals,
+            &mut inner_bound,
+            depth,
+            writes,
+            expr_depth,
+          );
+          syn_merge_locals_back(locals, &inner_locals);
+        },
+        Statement::While {
+          condition,
+          body: loop_body,
+        } => {
+          let mut inner_locals = locals.clone();
+          let mut inner_bound = bound.clone();
+          match condition {
+            IfCondition::Expr(id) => {
+              self.syn_collect_expr(
+                body,
+                *id,
+                target,
+                &mut inner_locals,
+                &mut inner_bound,
+                depth,
+                writes,
+                expr_depth,
+              );
+            },
+            IfCondition::Let { pattern, value } => {
+              self.syn_collect_expr(
+                body,
+                *value,
+                target,
+                &mut inner_locals,
+                &mut inner_bound,
+                depth,
+                writes,
+                expr_depth,
+              );
+              for (bound_name, prov) in
+                self.syn_pattern_provenances(body, *value, *pattern, locals, depth)
+              {
+                inner_locals.insert(bound_name.clone(), prov);
+                inner_bound.insert(bound_name);
+              }
+            },
+          }
+          self.syn_collect_expr(
+            body,
+            *loop_body,
+            target,
+            &mut inner_locals,
+            &mut inner_bound,
+            depth,
+            writes,
+            expr_depth,
+          );
+          syn_merge_locals_back(locals, &inner_locals);
+        },
+        Statement::Return(None)
+        | Statement::Break
+        | Statement::Continue
+        | Statement::Unsupported { .. } => {},
+      }
+    }
+  }
+
+  #[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one walk over a scanned body, one arm per expression kind"
+  )]
+  fn syn_collect_expr(
+    &self,
+    body: &Body,
+    id: ExprId,
+    target: &str,
+    locals: &mut BTreeMap<String, Option<ExternProvenance>>,
+    bound: &mut BTreeSet<String>,
+    depth: usize,
+    writes: &mut Vec<Option<ExternProvenance>>,
+    expr_depth: usize,
+  ) {
+    if expr_depth > 256 {
+      return;
+    }
+    let Some(expr) = body.exprs.get(id.index()).cloned() else {
+      return;
+    };
+    match expr {
+      Expr::Block { statements, tail } => {
+        let mut inner_locals = locals.clone();
+        let mut inner_bound = bound.clone();
+        self.syn_collect_stmts(
+          body,
+          &statements,
+          target,
+          false,
+          &mut inner_locals,
+          &mut inner_bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+        if let Some(tail) = tail {
+          self.syn_collect_expr(
+            body,
+            tail,
+            target,
+            &mut inner_locals,
+            &mut inner_bound,
+            depth,
+            writes,
+            expr_depth + 1,
+          );
+        }
+        syn_merge_locals_back(locals, &inner_locals);
+      },
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => {
+        let mut cond_locals = locals.clone();
+        let mut cond_bound = bound.clone();
+        match condition {
+          IfCondition::Expr(cond) => {
+            self.syn_collect_expr(
+              body,
+              cond,
+              target,
+              &mut cond_locals,
+              &mut cond_bound,
+              depth,
+              writes,
+              expr_depth + 1,
+            );
+          },
+          IfCondition::Let { pattern, value } => {
+            self.syn_collect_expr(
+              body,
+              value,
+              target,
+              &mut cond_locals,
+              &mut cond_bound,
+              depth,
+              writes,
+              expr_depth + 1,
+            );
+            for (bound_name, prov) in
+              self.syn_pattern_provenances(body, value, pattern, locals, depth)
+            {
+              cond_locals.insert(bound_name.clone(), prov);
+              cond_bound.insert(bound_name);
+            }
+          },
+        }
+        syn_merge_locals_back(locals, &cond_locals);
+        let mut then_locals = cond_locals.clone();
+        let mut then_bound = cond_bound.clone();
+        self.syn_collect_expr(
+          body,
+          then_branch,
+          target,
+          &mut then_locals,
+          &mut then_bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+        syn_merge_locals_back(locals, &then_locals);
+        if let Some(else_id) = else_branch {
+          let mut else_locals = cond_locals.clone();
+          let mut else_bound = cond_bound.clone();
+          self.syn_collect_expr(
+            body,
+            else_id,
+            target,
+            &mut else_locals,
+            &mut else_bound,
+            depth,
+            writes,
+            expr_depth + 1,
+          );
+          syn_merge_locals_back(locals, &else_locals);
+        }
+      },
+      Expr::Match { subject, arms } => {
+        self.syn_collect_expr(
+          body,
+          subject,
+          target,
+          locals,
+          bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+        for arm in &arms {
+          let mut inner_locals = locals.clone();
+          let mut inner_bound = bound.clone();
+          for (bound_name, prov) in
+            self.syn_pattern_provenances(body, subject, arm.pattern, locals, depth)
+          {
+            inner_locals.insert(bound_name.clone(), prov);
+            inner_bound.insert(bound_name);
+          }
+          if let Some(guard) = arm.guard {
+            self.syn_collect_expr(
+              body,
+              guard,
+              target,
+              &mut inner_locals,
+              &mut inner_bound,
+              depth,
+              writes,
+              expr_depth + 1,
+            );
+          }
+          self.syn_collect_expr(
+            body,
+            arm.body,
+            target,
+            &mut inner_locals,
+            &mut inner_bound,
+            depth,
+            writes,
+            expr_depth + 1,
+          );
+          syn_merge_locals_back(locals, &inner_locals);
+        }
+      },
+      Expr::Closure {
+        params,
+        body: inner_body,
+        ..
+      } => {
+        let mut inner_locals = locals.clone();
+        let mut inner_bound = bound.clone();
+        for param in &params {
+          inner_locals.insert(param.name.clone(), None);
+          inner_bound.insert(param.name.clone());
+          if let Some(pattern) = param.pattern {
+            for bound_name in pattern_names(body, pattern) {
+              inner_locals.insert(bound_name.clone(), None);
+              inner_bound.insert(bound_name);
+            }
+          }
+        }
+        self.syn_collect_expr(
+          body,
+          inner_body,
+          target,
+          &mut inner_locals,
+          &mut inner_bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+      },
+      Expr::Handle { expr, clauses } => {
+        self.syn_collect_expr(
+          body,
+          expr,
+          target,
+          locals,
+          bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+        for clause in &clauses {
+          let (params, clause_body) = match clause {
+            togi_hir::HandlerClause::Operation { params, body, .. }
+            | togi_hir::HandlerClause::Return { params, body } => (params, *body),
+          };
+          let mut inner_locals = locals.clone();
+          let mut inner_bound = bound.clone();
+          for param in params {
+            inner_locals.insert(param.name.clone(), None);
+            inner_bound.insert(param.name.clone());
+            if let Some(pattern) = param.pattern {
+              for bound_name in pattern_names(body, pattern) {
+                inner_locals.insert(bound_name.clone(), None);
+                inner_bound.insert(bound_name);
+              }
+            }
+          }
+          self.syn_collect_expr(
+            body,
+            clause_body,
+            target,
+            &mut inner_locals,
+            &mut inner_bound,
+            depth,
+            writes,
+            expr_depth + 1,
+          );
+        }
+      },
+      Expr::Call { callee, args, .. } => {
+        self.syn_collect_expr(
+          body,
+          callee,
+          target,
+          locals,
+          bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+        for arg in &args {
+          let arg_id = match arg {
+            togi_hir::CallArg::Positional(arg_id)
+            | togi_hir::CallArg::Named { value: arg_id, .. }
+            | togi_hir::CallArg::Spread(arg_id) => *arg_id,
+          };
+          self.syn_collect_expr(
+            body,
+            arg_id,
+            target,
+            locals,
+            bound,
+            depth,
+            writes,
+            expr_depth + 1,
+          );
+        }
+      },
+      Expr::Binary { left, right, .. } | Expr::Pipe { left, right } => {
+        self.syn_collect_expr(
+          body,
+          left,
+          target,
+          locals,
+          bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+        self.syn_collect_expr(
+          body,
+          right,
+          target,
+          locals,
+          bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+      },
+      Expr::Range { start, end, .. } => {
+        self.syn_collect_expr(
+          body,
+          start,
+          target,
+          locals,
+          bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+        self.syn_collect_expr(
+          body,
+          end,
+          target,
+          locals,
+          bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+      },
+      Expr::Unary { arg, .. }
+      | Expr::Spread(arg)
+      | Expr::Propagate(arg)
+      | Expr::Try(arg)
+      | Expr::Await(arg)
+      | Expr::Unsafe(arg)
+      | Expr::Member { object: arg, .. } => {
+        self.syn_collect_expr(
+          body,
+          arg,
+          target,
+          locals,
+          bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+      },
+      Expr::Index { object, index } => {
+        self.syn_collect_expr(
+          body,
+          object,
+          target,
+          locals,
+          bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+        self.syn_collect_expr(
+          body,
+          index,
+          target,
+          locals,
+          bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+      },
+      Expr::Array(elems) | Expr::Tuple(elems) =>
+        for elem in &elems {
+          self.syn_collect_expr(
+            body,
+            *elem,
+            target,
+            locals,
+            bound,
+            depth,
+            writes,
+            expr_depth + 1,
+          );
+        },
+      Expr::Record { fields } =>
+        for field in &fields {
+          let value = match field {
+            togi_hir::RecordField::Field { value, .. } => *value,
+            togi_hir::RecordField::Spread(spread) => *spread,
+          };
+          self.syn_collect_expr(
+            body,
+            value,
+            target,
+            locals,
+            bound,
+            depth,
+            writes,
+            expr_depth + 1,
+          );
+        },
+      Expr::Template { exprs, .. } =>
+        for expr_id in &exprs {
+          self.syn_collect_expr(
+            body,
+            *expr_id,
+            target,
+            locals,
+            bound,
+            depth,
+            writes,
+            expr_depth + 1,
+          );
+        },
+      Expr::New { callee, args } => {
+        self.syn_collect_expr(
+          body,
+          callee,
+          target,
+          locals,
+          bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+        for arg in args {
+          self.syn_collect_expr(
+            body,
+            arg,
+            target,
+            locals,
+            bound,
+            depth,
+            writes,
+            expr_depth + 1,
+          );
+        }
+      },
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        if let togi_hir::JsxTag::Component(tag_expr) = tag {
+          self.syn_collect_expr(
+            body,
+            tag_expr,
+            target,
+            locals,
+            bound,
+            depth,
+            writes,
+            expr_depth + 1,
+          );
+        }
+        for attribute in &attributes {
+          self.syn_collect_expr(
+            body,
+            attribute.value(),
+            target,
+            locals,
+            bound,
+            depth,
+            writes,
+            expr_depth + 1,
+          );
+        }
+        for child in &children {
+          self.syn_collect_expr(
+            body,
+            *child,
+            target,
+            locals,
+            bound,
+            depth,
+            writes,
+            expr_depth + 1,
+          );
+        }
+      },
+      Expr::Return(Some(value)) => {
+        self.syn_collect_expr(
+          body,
+          value,
+          target,
+          locals,
+          bound,
+          depth,
+          writes,
+          expr_depth + 1,
+        );
+      },
+      _ => {},
+    }
+  }
+
+  /// Pattern provenances of a syntactic transfer in body `body`,
+  /// resolved against sequential `locals` (a present clean entry
+  /// shadows module bindings; an absent name falls back to them).
+  fn syn_pattern_provenances(
+    &self,
+    body: &Body,
+    source: ExprId,
+    pattern: PatternId,
+    locals: &BTreeMap<String, Option<ExternProvenance>>,
+    depth: usize,
+  ) -> Vec<(String, Option<ExternProvenance>)> {
+    syn_pattern_selectors(body, pattern)
+      .into_iter()
+      .map(|(name, selectors)| {
+        let mut candidates: Vec<Option<ExternProvenance>> = selectors
+          .iter()
+          .map(|selector| self.syn_provenance_for_selector(body, source, selector, locals, depth))
+          .collect();
+        let prov = if !candidates.is_empty()
+          && candidates
+            .iter()
+            .all(|candidate| candidate == &candidates[0])
+        {
+          candidates.remove(0)
+        } else {
+          None
+        };
+        (name, prov)
+      })
+      .collect()
+  }
+
+  fn syn_provenance_for_selector(
+    &self,
+    body: &Body,
+    source: ExprId,
+    selector: &[TaintSlot],
+    locals: &BTreeMap<String, Option<ExternProvenance>>,
+    depth: usize,
+  ) -> Option<ExternProvenance> {
+    if depth > 64 {
+      return None;
+    }
+    if selector.is_empty() {
+      return self.syn_provenance(body, source, locals, depth);
+    }
+    match body.exprs.get(source.index()).cloned() {
+      Some(Expr::Unsafe(inner)) =>
+        self.syn_provenance_for_selector(body, inner, selector, locals, depth + 1),
+      Some(Expr::Block {
+        tail: Some(tail), ..
+      }) => self.syn_provenance_for_selector(body, tail, selector, locals, depth + 1),
+      Some(Expr::Record { fields }) if matches!(&selector[0], TaintSlot::Field(_)) => {
+        let TaintSlot::Field(want) = &selector[0] else {
+          return None;
+        };
+        fields
+          .iter()
+          .find_map(|field| match field {
+            togi_hir::RecordField::Field { key, value } if key == want => Some(*value),
+            _ => None,
+          })
+          .and_then(|value| {
+            self.syn_provenance_for_selector(body, value, &selector[1 ..], locals, depth + 1)
+          })
+      },
+      Some(Expr::Array(elems) | Expr::Tuple(elems)) if matches!(&selector[0], TaintSlot::Index) => {
+        let mut result: Option<ExternProvenance> = None;
+        for (index, elem) in elems.iter().enumerate() {
+          let prov =
+            self.syn_provenance_for_selector(body, *elem, &selector[1 ..], locals, depth + 1)?;
+          if index == 0 {
+            result = Some(prov);
+          } else if result.as_ref() != Some(&prov) {
+            return None;
+          }
+        }
+        result
+      },
+      _ => {
+        let prov = self.syn_provenance(body, source, locals, depth)?;
+        provenance_apply_selector(prov, selector)
+      },
+    }
+  }
+
+  /// The syntactic dep provenance of expression `id` in body
+  /// `body`, given sequential `locals`.
+  fn syn_provenance(
+    &self,
+    body: &Body,
+    id: ExprId,
+    locals: &BTreeMap<String, Option<ExternProvenance>>,
+    depth: usize,
+  ) -> Option<ExternProvenance> {
+    if depth > 64 {
+      return None;
+    }
+    match body.exprs.get(id.index())?.clone() {
+      Expr::Name(name) => self.syn_name_provenance(&name, locals, depth),
+      Expr::Path(segments) => {
+        let prov = self.syn_name_provenance(segments.first()?, locals, depth)?;
+        Some(provenance_append_path(prov, &segments[1 ..]))
+      },
+      Expr::Member { object, name } => {
+        let prov = self.syn_provenance(body, object, locals, depth + 1)?;
+        Some(provenance_append(prov, &name))
+      },
+      Expr::Call { callee, .. } => {
+        let callee_prov = self.syn_provenance(body, callee, locals, depth + 1)?;
+        self.call_result_provenance(&callee_prov)
+      },
+      Expr::Unsafe(inner) => self.syn_provenance(body, inner, locals, depth + 1),
+      Expr::Block {
+        tail: Some(tail), ..
+      } => self.syn_provenance(body, tail, locals, depth + 1),
+      Expr::If {
+        then_branch,
+        else_branch: Some(else_branch),
+        ..
+      } => {
+        let then_prov = self.syn_provenance(body, then_branch, locals, depth + 1)?;
+        let else_prov = self.syn_provenance(body, else_branch, locals, depth + 1)?;
+        (then_prov == else_prov).then_some(then_prov)
+      },
+      Expr::Match { arms, .. } => {
+        let mut result: Option<ExternProvenance> = None;
+        for (index, arm) in arms.iter().enumerate() {
+          let prov = self.syn_provenance(body, arm.body, locals, depth + 1)?;
+          if index == 0 {
+            result = Some(prov);
+          } else if result.as_ref() != Some(&prov) {
+            return None;
+          }
+        }
+        result
+      },
+      _ => None,
+    }
+  }
+
+  fn syn_name_provenance(
+    &self,
+    name: &str,
+    locals: &BTreeMap<String, Option<ExternProvenance>>,
+    depth: usize,
+  ) -> Option<ExternProvenance> {
+    if let Some(prov) = locals.get(name) {
+      return prov.clone();
+    }
+    if self.module_let_binds(name) {
+      return self.module_binding_provenance_depth(name, depth + 1);
+    }
+    self.import_provenance(name)
   }
 
   /// The `Promise` verdict for one parameter of a member of the
@@ -699,6 +1861,246 @@ impl Checker<'_> {
   }
 }
 
+/// Appends one member step to a provenance (`dep.api` from the
+/// namespace, `api.sub` from the object, …).
+pub(super) fn provenance_append(prov: ExternProvenance, member: &str) -> ExternProvenance {
+  match prov {
+    ExternProvenance::Namespace(source) => ExternProvenance::Object {
+      source,
+      object_name: member.to_owned(),
+      chain: Vec::new(),
+    },
+    ExternProvenance::Object {
+      source,
+      object_name,
+      mut chain,
+    } => {
+      chain.push(member.to_owned());
+      ExternProvenance::Object {
+        source,
+        object_name,
+        chain,
+      }
+    },
+    ExternProvenance::Inline {
+      source,
+      inner,
+      mut chain,
+    } => {
+      chain.push(member.to_owned());
+      ExternProvenance::Inline {
+        source,
+        inner,
+        chain,
+      }
+    },
+  }
+}
+
+/// Appends a path's tail segments to a provenance.
+fn provenance_append_path(prov: ExternProvenance, segments: &[String]) -> ExternProvenance {
+  let mut current = prov;
+  for segment in segments {
+    current = provenance_append(current, segment);
+  }
+  current
+}
+
+/// Applies a pattern selector to a provenance: field steps append
+/// to the chain (the first field of a namespace becomes its object
+/// root); an index step or a field step on an inline value with no
+/// matching member shape carries no provenance.
+pub(super) fn provenance_apply_selector(
+  prov: ExternProvenance,
+  selector: &[TaintSlot],
+) -> Option<ExternProvenance> {
+  let mut current = prov;
+  for slot in selector {
+    let TaintSlot::Field(field) = slot else {
+      return None;
+    };
+    current = provenance_append(current, field);
+  }
+  Some(current)
+}
+
+/// The dependency source a provenance reads its `.d.ts` from.
+fn provenance_source(prov: &ExternProvenance) -> &str {
+  match prov {
+    ExternProvenance::Namespace(source)
+    | ExternProvenance::Object { source, .. }
+    | ExternProvenance::Inline { source, .. } => source,
+  }
+}
+
+/// The full member chain a provenance plus the use-site tail
+/// `rest` names (for the member-name fallback verdict).
+fn provenance_full_chain(prov: &ExternProvenance, rest: &[String]) -> Vec<String> {
+  match prov {
+    ExternProvenance::Namespace(_) => rest.to_vec(),
+    ExternProvenance::Object { chain, .. } | ExternProvenance::Inline { chain, .. } => {
+      let mut full = chain.clone();
+      full.extend(rest.iter().cloned());
+      full
+    },
+  }
+}
+
+/// The object-type inner text a call on the provenance-tracked
+/// callee `prov` returns, read from `text`.
+fn call_return_inner(text: &str, prov: &ExternProvenance) -> Option<String> {
+  match prov {
+    ExternProvenance::Namespace(_) => None,
+    ExternProvenance::Object {
+      object_name, chain, ..
+    } =>
+      if chain.is_empty() {
+        let ret = dts_top_level_fn_return_text(text, object_name)?;
+        dts_type_to_object_inner(text, &ret, 0)
+      } else {
+        let inner = dts_object_inner(text, object_name, 0)?;
+        member_chain_fn_return_inner(text, &inner, chain)
+      },
+    ExternProvenance::Inline { inner, chain, .. } =>
+      if chain.is_empty() {
+        None
+      } else {
+        member_chain_fn_return_inner(text, inner, chain)
+      },
+  }
+}
+
+/// The object inner text the last member of `chain` on the object
+/// type `inner` returns (walking `chain` member by member).
+fn member_chain_fn_return_inner(full: &str, inner: &str, chain: &[String]) -> Option<String> {
+  let (last, head) = chain.split_last()?;
+  let mut current = inner.to_owned();
+  for seg in head {
+    let segment = dts_member_segment(&current, seg)?;
+    let ty = dts_member_type_text(&segment, seg)?;
+    current = dts_type_to_object_inner(full, &ty, 1)?;
+  }
+  let segment = dts_member_segment(&current, last)?;
+  let ret = dts_member_fn_return_text(&segment, last)?;
+  dts_type_to_object_inner(full, &ret, 1)
+}
+
+/// Merges a branch-local sequential-locals end state back into the
+/// outer state may-style: names that already existed outside keep
+/// whatever provenance any branch end carries.
+fn syn_merge_locals_back(
+  outer: &mut BTreeMap<String, Option<ExternProvenance>>,
+  inner: &BTreeMap<String, Option<ExternProvenance>>,
+) {
+  for (name, prov) in inner {
+    if outer.contains_key(name) && prov.is_some() {
+      outer.insert(name.clone(), prov.clone());
+    }
+  }
+}
+
+/// Binding names of `pattern` in `body` with their selectors: a
+/// syntactic copy of the checker's pattern-selector walk for
+/// bodies other than the one being checked.
+fn syn_pattern_selectors(body: &Body, pattern: PatternId) -> Vec<(String, Vec<Vec<TaintSlot>>)> {
+  fn walk(
+    body: &Body,
+    pattern: PatternId,
+    selector: &mut Vec<TaintSlot>,
+    out: &mut Vec<(String, Vec<Vec<TaintSlot>>)>,
+    depth: usize,
+  ) {
+    if depth > 64 {
+      return;
+    }
+    let Some(pat) = body.patterns.get(pattern.index()).cloned() else {
+      return;
+    };
+    match pat {
+      Pattern::Bind { name, .. } | Pattern::Identifier { name, .. } => {
+        out.push((name, vec![selector.clone()]));
+      },
+      Pattern::Tuple(subs) =>
+        for sub in subs {
+          selector.push(TaintSlot::Index);
+          walk(body, sub, selector, out, depth + 1);
+          selector.pop();
+        },
+      Pattern::Or(subs) => {
+        let mut collected: Vec<(String, Vec<Vec<TaintSlot>>, usize)> = Vec::new();
+        for (sub_index, sub) in subs.iter().enumerate() {
+          let mut sub_out = Vec::new();
+          walk(body, *sub, selector, &mut sub_out, depth + 1);
+          collected.extend(
+            sub_out
+              .into_iter()
+              .map(|(name, selectors)| (name, selectors, sub_index)),
+          );
+        }
+        let mut by_name: BTreeMap<String, (BTreeSet<usize>, Vec<Vec<TaintSlot>>)> = BTreeMap::new();
+        for (name, selectors, sub_index) in &collected {
+          let (seen, union) = by_name.entry(name.clone()).or_default();
+          seen.insert(*sub_index);
+          union.extend(selectors.iter().cloned());
+        }
+        for (name, selectors, _) in &mut collected {
+          if let Some((seen, union)) = by_name.get(name)
+            && seen.len() > 1
+          {
+            selectors.clone_from(union);
+          }
+        }
+        out.extend(
+          collected
+            .into_iter()
+            .map(|(name, selectors, _)| (name, selectors)),
+        );
+      },
+      Pattern::Array(elems) =>
+        for elem in elems {
+          match elem {
+            togi_hir::ArrayPatternElement::Pattern(sub)
+            | togi_hir::ArrayPatternElement::Rest(Some(sub)) => {
+              selector.push(TaintSlot::Index);
+              walk(body, sub, selector, out, depth + 1);
+              selector.pop();
+            },
+            togi_hir::ArrayPatternElement::Rest(None) => {},
+          }
+        },
+      Pattern::Record { fields, .. } =>
+        for field in fields {
+          selector.push(TaintSlot::Field(field.key.clone()));
+          walk(body, field.pattern, selector, out, depth + 1);
+          selector.pop();
+        },
+      Pattern::PathVariant { fields, .. } =>
+        for field in fields {
+          let bind_name = match body.patterns.get(field.pattern.index()) {
+            Some(Pattern::Bind { name, .. } | Pattern::Identifier { name, .. }) =>
+              Some(name.clone()),
+            _ => None,
+          };
+          let slot = field.name.as_ref().map_or_else(
+            || bind_name.map_or(TaintSlot::Index, TaintSlot::Field),
+            |name| TaintSlot::Field(name.clone()),
+          );
+          selector.push(slot);
+          walk(body, field.pattern, selector, out, depth + 1);
+          selector.pop();
+        },
+      Pattern::Range { start, end, .. } => {
+        walk(body, start, selector, out, depth + 1);
+        walk(body, end, selector, out, depth + 1);
+      },
+      Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. } => {},
+    }
+  }
+  let mut out = Vec::new();
+  walk(body, pattern, &mut Vec::new(), &mut out, 0);
+  out
+}
+
 /// A `d.ts` member call verdict: the parameter at `arg_index` (or
 /// `arg_name`) of the last member of `chain` on object `imported`.
 fn dts_member_param_accepts_promise(
@@ -713,12 +2115,29 @@ fn dts_member_param_accepts_promise(
     return None;
   }
   let inner = dts_object_inner(text, imported, depth)?;
+  dts_inner_param_accepts_promise(text, &inner, chain, arg_name, arg_index, depth)
+}
+
+/// The inner-based member call verdict: `inner` is the object type
+/// text the chain starts from, `full` the whole `.d.ts` (for named
+/// references inside member types).
+fn dts_inner_param_accepts_promise(
+  full: &str,
+  inner: &str,
+  chain: &[String],
+  arg_name: Option<&str>,
+  arg_index: usize,
+  depth: usize,
+) -> Option<bool> {
+  if depth > 8 || chain.is_empty() {
+    return None;
+  }
   let (last, head) = chain.split_last()?;
-  let mut current = inner;
+  let mut current = inner.to_owned();
   for seg in head {
     let segment = dts_member_segment(&current, seg)?;
     let ty = dts_member_type_text(&segment, seg)?;
-    current = dts_type_to_object_inner(text, &ty, depth + 1)?;
+    current = dts_type_to_object_inner(full, &ty, depth + 1)?;
   }
   let segment = dts_member_segment(&current, last)?;
   let params = dts_member_params_text(&segment, last)?;
@@ -738,15 +2157,97 @@ fn dts_member_value_accepts_promise(
     return None;
   }
   let inner = dts_object_inner(text, imported, depth)?;
+  dts_inner_value_accepts_promise(text, &inner, chain, depth)
+}
+
+/// The inner-based member value verdict (see
+/// [`dts_inner_param_accepts_promise`]).
+fn dts_inner_value_accepts_promise(
+  full: &str,
+  inner: &str,
+  chain: &[String],
+  depth: usize,
+) -> Option<bool> {
+  if depth > 8 || chain.is_empty() {
+    return None;
+  }
   let (last, head) = chain.split_last()?;
-  let mut current = inner;
+  let mut current = inner.to_owned();
   for seg in head {
     let segment = dts_member_segment(&current, seg)?;
     let ty = dts_member_type_text(&segment, seg)?;
-    current = dts_type_to_object_inner(text, &ty, depth + 1)?;
+    current = dts_type_to_object_inner(full, &ty, depth + 1)?;
   }
   let segment = dts_member_segment(&current, last)?;
   dts_member_fn_return_verdict(&segment, last)
+}
+
+/// The declared return-type text of a top-level function `name` in
+/// `text` (`function name(…): Ret`, a const function type, or a
+/// const arrow value).
+fn dts_top_level_fn_return_text(text: &str, name: &str) -> Option<String> {
+  dts_top_level_fn(text, name).and_then(|(_, ret)| ret)
+}
+
+/// The declared parameter-list text of a top-level function `name`.
+fn dts_top_level_fn_params_text(text: &str, name: &str) -> Option<String> {
+  dts_top_level_fn(text, name).map(|(params, _)| params)
+}
+
+fn dts_top_level_fn(text: &str, name: &str) -> Option<(String, Option<String>)> {
+  if let Some(after) = dts_decl_after_name(text, &["function"], name) {
+    let rest = text[after ..].trim_start();
+    let rest = dts_strip_generics_prefix(rest);
+    if let Some(rest) = rest
+      && rest.starts_with('(')
+    {
+      let close = dts_matching(rest, 0, '(', ')')?;
+      let params = rest[1 .. close].to_owned();
+      let tail = rest[close + 1 ..].trim_start();
+      let returned = tail
+        .strip_prefix(':')
+        .map(|text| text.trim().trim_end_matches(';').trim().to_owned());
+      return Some((params, returned));
+    }
+  }
+  if let Some(after) = dts_decl_after_name(text, &["const", "let", "var"], name) {
+    let rest = text[after ..].trim_start();
+    if let Some(ty) = rest.strip_prefix(':') {
+      let ty = dts_strip_outer_parens(ty.trim().trim_end_matches(';'));
+      let (params, returned) = dts_fn_type_parts(ty)?;
+      return Some((params, Some(returned)));
+    }
+    if let Some(value) = rest.strip_prefix('=') {
+      let value = dts_strip_outer_parens(value.trim());
+      let (params, returned) = dts_fn_type_parts(value)?;
+      return Some((params, Some(returned)));
+    }
+  }
+  None
+}
+
+/// `ty` without a leading `<…>` generic parameter list, when present.
+fn dts_strip_generics_prefix(ty: &str) -> Option<&str> {
+  let ty = ty.trim_start();
+  if ty.starts_with('<') {
+    let close = dts_matching(ty, 0, '<', '>')?;
+    Some(ty[close + 1 ..].trim_start())
+  } else {
+    Some(ty)
+  }
+}
+
+/// The `(params, return)` texts of a function type text
+/// (`(…) => Ret`, generics allowed before the parens).
+fn dts_fn_type_parts(ty: &str) -> Option<(String, String)> {
+  let ty = dts_strip_generics_prefix(ty.trim())?;
+  if !ty.starts_with('(') {
+    return None;
+  }
+  let close = dts_matching(ty, 0, '(', ')')?;
+  let tail = ty[close + 1 ..].trim_start();
+  let ret = tail.strip_prefix("=>")?.trim().trim_end_matches(';').trim();
+  Some((ty[1 .. close].to_owned(), ret.to_owned()))
 }
 
 /// The `{…}` inner text of the object type `imported` names: a
@@ -974,6 +2475,33 @@ fn dts_member_params_text(segment: &str, member: &str) -> Option<String> {
     }
   }
   None
+}
+
+/// The declared return-type text of a member (method return
+/// annotation or property function type).
+fn dts_member_fn_return_text(segment: &str, member: &str) -> Option<String> {
+  let after = segment.strip_prefix(member)?;
+  let after = after
+    .trim_start()
+    .strip_prefix('?')
+    .unwrap_or(after)
+    .trim_start();
+  if after.starts_with('(') {
+    let close = dts_matching(after, 0, '(', ')')?;
+    let tail = after[close + 1 ..].trim_start();
+    let returned = tail.strip_prefix(':')?;
+    return Some(returned.trim().trim_end_matches(';').trim().to_owned());
+  }
+  let ty = after.strip_prefix(':')?;
+  let ty = dts_strip_outer_parens(ty.trim().trim_end_matches(';'));
+  let arrow = dts_fn_arrow(ty)?;
+  Some(
+    ty[arrow + 2 ..]
+      .trim()
+      .trim_end_matches(';')
+      .trim()
+      .to_owned(),
+  )
 }
 
 /// Whether a member's own declared return accepts a `Promise`

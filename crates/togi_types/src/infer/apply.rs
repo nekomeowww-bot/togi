@@ -12,6 +12,7 @@ use super::{
   EffectRow,
   Expr,
   ExprId,
+  ExternProvenance,
   HirTypeId,
   IssueAt,
   Item,
@@ -986,6 +987,132 @@ impl Checker<'_> {
     let _ = pattern;
   }
 
+  /// Dep provenance per bound name of `pattern` for a value read
+  /// from `source`, decided before the pattern binds (against the
+  /// pre-bind bindings), through each name's selector: a whole
+  /// bind copies the source provenance, a destructured field
+  /// appends its step, and record/array literals are followed to
+  /// the selected field/element (as in `genuine_for_selector`).
+  /// Names whose alternatives disagree carry no provenance.
+  pub(super) fn pattern_provenances(
+    &self,
+    source: ExprId,
+    pattern: PatternId,
+  ) -> Vec<(String, Option<ExternProvenance>)> {
+    self
+      .pattern_bind_selectors(pattern)
+      .into_iter()
+      .map(|(name, selectors)| {
+        let mut candidates: Vec<Option<ExternProvenance>> = selectors
+          .iter()
+          .map(|selector| self.provenance_for_selector(source, selector, 0))
+          .collect();
+        let prov = if !candidates.is_empty()
+          && candidates
+            .iter()
+            .all(|candidate| candidate == &candidates[0])
+        {
+          candidates.remove(0)
+        } else {
+          None
+        };
+        (name, prov)
+      })
+      .collect()
+  }
+
+  /// Whether the value at `selector` in `source` carries dep
+  /// provenance: record/array literals are followed to the
+  /// selected field/element; anything else applies the selector
+  /// to the source's own provenance.
+  fn provenance_for_selector(
+    &self,
+    source: ExprId,
+    selector: &[TaintSlot],
+    depth: usize,
+  ) -> Option<ExternProvenance> {
+    if depth > 64 {
+      return None;
+    }
+    if selector.is_empty() {
+      return self.init_provenance(source);
+    }
+    match self.body.exprs.get(source.index()).cloned() {
+      Some(Expr::Unsafe(inner)) => self.provenance_for_selector(inner, selector, depth + 1),
+      Some(Expr::Block {
+        tail: Some(tail), ..
+      }) => self.provenance_for_selector(tail, selector, depth + 1),
+      Some(Expr::Record { fields }) if matches!(&selector[0], TaintSlot::Field(_)) => {
+        let TaintSlot::Field(want) = &selector[0] else {
+          return None;
+        };
+        fields
+          .iter()
+          .find_map(|field| match field {
+            togi_hir::RecordField::Field { key, value } if key == want => Some(*value),
+            togi_hir::RecordField::Spread(spread) => Some(*spread),
+            togi_hir::RecordField::Field { .. } => None,
+          })
+          .and_then(|value| self.provenance_for_selector(value, &selector[1 ..], depth + 1))
+      },
+      Some(Expr::Array(elems) | Expr::Tuple(elems)) if matches!(&selector[0], TaintSlot::Index) => {
+        let mut result: Option<ExternProvenance> = None;
+        for (index, elem) in elems.iter().enumerate() {
+          let prov = self.provenance_for_selector(*elem, &selector[1 ..], depth + 1)?;
+          if index == 0 {
+            result = Some(prov);
+          } else if result.as_ref() != Some(&prov) {
+            return None;
+          }
+        }
+        result
+      },
+      _ => {
+        let prov = self.init_provenance(source)?;
+        super::lookup::provenance_apply_selector(prov, selector)
+      },
+    }
+  }
+
+  /// Records precomputed dep provenance on the bindings `pattern`
+  /// just recorded; a binding without provenance carries none.
+  pub(super) fn apply_pattern_provenance(
+    &mut self,
+    pattern: PatternId,
+    provs: &[(String, Option<ExternProvenance>)],
+    before: usize,
+  ) {
+    let mut pending: Vec<(String, Option<ExternProvenance>)> = provs.to_vec();
+    for (index, (bound, _, _)) in self.bindings.iter().enumerate().skip(before) {
+      if let Some(position) = pending.iter().rposition(|(name, _)| name == bound) {
+        let (_, prov) = pending.remove(position);
+        match prov {
+          Some(prov) => {
+            self.extern_provenance_bindings.insert(index, prov);
+          },
+          None => {
+            self.extern_provenance_bindings.remove(&index);
+          },
+        }
+      }
+    }
+    let _ = pattern;
+  }
+
+  /// The dep provenance recorded for `name`'s current binding at
+  /// its transfer (see `extern_provenance_bindings` in `mod.rs`).
+  pub(super) fn binding_provenance(&self, name: &str) -> Option<ExternProvenance> {
+    self
+      .live_binding_index(name)
+      .and_then(|index| self.extern_provenance_bindings.get(&index).cloned())
+  }
+
+  /// Whether a scope frame this checker sees decisively binds
+  /// `name` (a parameter or a tracked local binding).
+  pub(super) fn name_locally_live(&self, name: &str) -> bool {
+    self.live_binding_scan(name).0
+  }
+
   /// The genuine-extern decision recorded for `name`'s current
   /// binding at its `let` (see `genuine_extern_bindings` in
   /// `mod.rs`): `Some(true)`/`Some(false)` when the initializer
@@ -1070,6 +1197,11 @@ impl Checker<'_> {
         let entries = self.value_taint_entries(value);
         let alias_entries = self.fn_alias_entries(value);
         let genuine = self.init_genuine_extern(value).unwrap_or(false);
+        let provenance = if compound {
+          None
+        } else {
+          self.init_provenance(value)
+        };
         if compound {
           let effective = self
             .unsafe_tainted_bindings
@@ -1077,6 +1209,7 @@ impl Checker<'_> {
             .copied()
             .or_else(|| entries.first().map(|(_, kind)| *kind));
           self.set_slot_taint(index, TaintSlot::Whole, effective);
+          self.extern_provenance_bindings.remove(&index);
           return;
         }
         self
@@ -1092,6 +1225,14 @@ impl Checker<'_> {
           self.fn_alias_bindings.insert((index, slot), item);
         }
         self.genuine_extern_bindings.insert(index, genuine);
+        match provenance {
+          Some(prov) => {
+            self.extern_provenance_bindings.insert(index, prov);
+          },
+          None => {
+            self.extern_provenance_bindings.remove(&index);
+          },
+        }
       },
       Some(Expr::Member { .. } | Expr::Index { .. }) => {
         let Some((root, slot, single_hop)) = self.chain_root_slot(target) else {

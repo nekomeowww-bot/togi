@@ -5,10 +5,13 @@ use super::{
   Db,
   Diagnostic,
   Expr,
+  ExprId,
   HandlerClause,
+  IfCondition,
   Item,
   MISSING_EXPORT_CODE,
   Package,
+  Pattern,
   PatternId,
   SourceFile,
   Statement,
@@ -135,45 +138,607 @@ fn entry_boundary_diagnostics(
       diagnostics.push(Diagnostic::new(MISSING_EXPORT_CODE, message, *range));
     }
   }
-  // Namespace members: `aa.secret` / `aa::secret` names entry export
-  // `secret`. A local or module-level binding of the same name shadows
-  // the import (as in `lookup`), so a body binding the alias anywhere
-  // is skipped for that body rather than risk a false positive.
+  // Namespace members and their aliases: `aa.secret` / `aa::secret`
+  // names entry export `secret`, and so does every spelling that
+  // reaches the namespace through a binding derived from it — a
+  // local or top-level alias (`let x = aa`, `let ss = aa` at module
+  // level, assignment aliases, alias chains), checked at its member
+  // accesses, and a destructured member (`let { secret } = aa`),
+  // checked at the destructure against its origin field. A local
+  // or module-level binding of the same name shadows the import
+  // (as in `lookup`), so a name bound anywhere but by a deriving
+  // write is skipped rather than risk a false positive.
   if !namespaces.is_empty() {
-    for item in &tree.items {
-      let item_id = match item {
-        Item::Function(item) => item.id,
-        Item::TopLevel(item) => item.id,
-        Item::ExportDefault(item) => item.id,
-        _ => continue,
-      };
-      let with_body = togi_hir::function_body_with_source_map(db, file, item_id);
-      let body = &with_body.body;
-      let bound = body_bound_names(body);
-      for (local, source, exports) in &namespaces {
-        if bound.contains(local) || module_level_binds(db, file, tree, local) {
-          continue;
+    namespace_alias_diagnostics(db, file, tree, &namespaces, &mut diagnostics);
+  }
+  diagnostics
+}
+
+/// The origin of a value deriving from a namespace import: the
+/// whole namespace (an index into the namespaces table of
+/// [`entry_boundary_diagnostics`]) or one exported member of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NsOrigin {
+  Namespace(usize),
+  Member(usize, String),
+}
+
+/// One binding write in a body: a pattern bind from `init`, or a
+/// plain-name assignment of `init` (`compound` for `+=` and kin,
+/// which never preserve an origin wholesale).
+#[derive(Clone)]
+struct NsWrite {
+  pattern: Option<PatternId>,
+  init: ExprId,
+  assign: Option<String>,
+  compound: bool,
+}
+
+/// The per-item scan: module-level aliases first, then each body's
+/// local writes to a fixed point, diagnosing destructured members
+/// against their origin field and member accesses through
+/// namespace-valued bindings against the entry exports.
+#[allow(
+  clippy::too_many_lines,
+  reason = "module-level fixed point plus the per-item scans in one pass"
+)]
+fn namespace_alias_diagnostics(
+  db: &dyn Db,
+  file: SourceFile,
+  tree: &togi_hir::ModuleItemTree,
+  namespaces: &[(String, String, BTreeSet<String>)],
+  diagnostics: &mut Vec<Diagnostic>,
+) {
+  let module_bound = module_bound_names(db, file, tree);
+  // Namespace roots no module-level binding shadows.
+  let root_origins: BTreeMap<String, NsOrigin> = namespaces
+    .iter()
+    .enumerate()
+    .filter(|(_, (local, _, _))| !module_bound.contains(local))
+    .map(|(index, (local, _, _))| (local.clone(), NsOrigin::Namespace(index)))
+    .collect();
+  // Module-level aliases: the outer `let`s of top-level items plus
+  // plain-name assignments anywhere in top-level bodies (writes to
+  // module bindings), resolved to a fixed point over the module.
+  let module_aliases: BTreeMap<String, NsOrigin> = {
+    let bodies: Vec<Body> = tree
+      .items
+      .iter()
+      .filter_map(|item| match item {
+        Item::TopLevel(top) => Some(togi_hir::function_body(db, file, top.id)),
+        _ => None,
+      })
+      .collect();
+    let mut writes: Vec<(&Body, NsWrite)> = Vec::new();
+    for body in &bodies {
+      for stmt in &body.statements {
+        if let Statement::Let { pattern, init, .. } = stmt {
+          writes.push((body, NsWrite {
+            pattern: Some(*pattern),
+            init: *init,
+            assign: None,
+            compound: false,
+          }));
         }
-        for (index, expr) in body.exprs.iter().enumerate() {
-          let Some(member) = namespace_member(body, expr, local) else {
-            continue;
-          };
-          if exports.contains(member) {
-            continue;
-          }
-          let Some(range) = with_body.source_map.expr_ranges.get(index) else {
-            continue;
-          };
-          let message = format!(
-            "module `{source}` does not export `{member}` (only the exports of the \
-             entry module named by its package.json `exports` are public)"
-          );
-          diagnostics.push(Diagnostic::new(MISSING_EXPORT_CODE, message, *range));
+      }
+      for write in collect_ns_writes(body) {
+        if write.assign.is_some() {
+          writes.push((body, write));
         }
       }
     }
+    let mut written: BTreeSet<String> = BTreeSet::new();
+    for (body, write) in &writes {
+      if let Some(name) = &write.assign {
+        written.insert(name.clone());
+      }
+      if let Some(pattern) = write.pattern {
+        written.extend(pattern_names(body, pattern));
+      }
+    }
+    let fp_writes: Vec<(&Body, &NsWrite)> =
+      writes.iter().map(|(body, write)| (*body, write)).collect();
+    ns_fixed_point(
+      &fp_writes,
+      &|name: &str, candidate: &BTreeMap<String, NsOrigin>| {
+        if written.contains(name) {
+          candidate.get(name).cloned()
+        } else if module_bound.contains(name) {
+          None
+        } else {
+          root_origins.get(name).cloned()
+        }
+      },
+    )
+  };
+  let mut seeds: BTreeMap<String, NsOrigin> = root_origins;
+  seeds.extend(module_aliases);
+  for item in &tree.items {
+    let item_id = match item {
+      Item::Function(item) => item.id,
+      Item::TopLevel(item) => item.id,
+      Item::ExportDefault(item) => item.id,
+      _ => continue,
+    };
+    let with_body = togi_hir::function_body_with_source_map(db, file, item_id);
+    let body = &with_body.body;
+    let writes = collect_ns_writes(body);
+    let bound_all = body_bound_names(body);
+    let pattern_bound: BTreeSet<String> = writes
+      .iter()
+      .filter_map(|write| write.pattern)
+      .flat_map(|pattern| pattern_names(body, pattern))
+      .collect();
+    // Names bound anywhere but by a pattern write (parameters,
+    // match/for/closure binds) shadow every derivation.
+    let shadow_excluded: BTreeSet<String> = param_bound_names(body)
+      .into_iter()
+      .chain(
+        bound_all
+          .iter()
+          .filter(|name| !pattern_bound.contains(*name))
+          .cloned(),
+      )
+      .collect();
+    let local_written: BTreeSet<String> = pattern_bound
+      .iter()
+      .cloned()
+      .chain(writes.iter().filter_map(|write| write.assign.clone()))
+      .collect();
+    let fp_writes: Vec<(&Body, &NsWrite)> = writes.iter().map(|write| (body, write)).collect();
+    let candidate = ns_fixed_point(
+      &fp_writes,
+      &|name: &str, cand: &BTreeMap<String, NsOrigin>| {
+        if shadow_excluded.contains(name) {
+          None
+        } else if local_written.contains(name) {
+          cand.get(name).cloned()
+        } else {
+          seeds.get(name).cloned()
+        }
+      },
+    );
+    let mut visible: BTreeMap<String, NsOrigin> = seeds
+      .iter()
+      .filter(|(name, _)| !local_written.contains(*name) && !shadow_excluded.contains(*name))
+      .map(|(name, origin)| (name.clone(), origin.clone()))
+      .collect();
+    visible.extend(
+      candidate
+        .iter()
+        .map(|(name, origin)| (name.clone(), origin.clone())),
+    );
+    let resolve_final = |name: &str| {
+      if shadow_excluded.contains(name) {
+        None
+      } else if local_written.contains(name) {
+        candidate.get(name).cloned()
+      } else {
+        seeds.get(name).cloned()
+      }
+    };
+    // Destructured members check their origin field at the pattern.
+    let mut seen: BTreeSet<(usize, String)> = BTreeSet::new();
+    for write in &writes {
+      let Some(pattern) = write.pattern else {
+        continue;
+      };
+      let Some(NsOrigin::Namespace(index)) =
+        ns_origin_of_value(body, write.init, &resolve_final, 0)
+      else {
+        continue;
+      };
+      let (source, exports) = (&namespaces[index].1, &namespaces[index].2);
+      for (_name, selectors) in ns_pattern_selectors(body, pattern) {
+        for selector in &selectors {
+          let Some(Some(field)) = selector.first() else {
+            continue;
+          };
+          if exports.contains(field) || !seen.insert((pattern.index(), field.clone())) {
+            continue;
+          }
+          let Some(range) = with_body
+            .source_map
+            .pattern_ranges
+            .get(pattern.index())
+            .copied()
+            .or_else(|| {
+              with_body
+                .source_map
+                .expr_ranges
+                .get(write.init.index())
+                .copied()
+            })
+          else {
+            continue;
+          };
+          let message = format!(
+            "module `{source}` does not export `{field}` (only the exports of the \
+             entry module named by its package.json `exports` are public)"
+          );
+          diagnostics.push(Diagnostic::new(MISSING_EXPORT_CODE, message, range));
+        }
+      }
+    }
+    // Member accesses through namespace-valued bindings.
+    for (name, origin) in &visible {
+      let NsOrigin::Namespace(index) = origin else {
+        continue;
+      };
+      let (source, exports) = (&namespaces[*index].1, &namespaces[*index].2);
+      for (expr_index, expr) in body.exprs.iter().enumerate() {
+        let Some(member) = namespace_member(body, expr, name) else {
+          continue;
+        };
+        if exports.contains(member) {
+          continue;
+        }
+        let Some(range) = with_body.source_map.expr_ranges.get(expr_index) else {
+          continue;
+        };
+        let message = format!(
+          "module `{source}` does not export `{member}` (only the exports of the \
+           entry module named by its package.json `exports` are public)"
+        );
+        diagnostics.push(Diagnostic::new(MISSING_EXPORT_CODE, message, *range));
+      }
+    }
   }
-  diagnostics
+}
+
+/// Every binding write of `body`: `let`s and plain-name assignments
+/// from its statements and every nested block's statements, plus
+/// `if`/`while`-let and match-arm pattern binds (their subjects are
+/// the transfer sources).
+fn collect_ns_writes(body: &Body) -> Vec<NsWrite> {
+  fn push_stmt(body: &Body, stmt: &Statement, writes: &mut Vec<NsWrite>) {
+    match stmt {
+      Statement::Let { pattern, init, .. } => writes.push(NsWrite {
+        pattern: Some(*pattern),
+        init: *init,
+        assign: None,
+        compound: false,
+      }),
+      Statement::Assign {
+        target,
+        operator,
+        value,
+      } =>
+        if let Some(Expr::Name(name)) = body.exprs.get(target.index()).cloned() {
+          writes.push(NsWrite {
+            pattern: None,
+            init: *value,
+            assign: Some(name),
+            compound: operator.is_some(),
+          });
+        },
+      Statement::While {
+        condition: IfCondition::Let { pattern, value },
+        ..
+      } => writes.push(NsWrite {
+        pattern: Some(*pattern),
+        init: *value,
+        assign: None,
+        compound: false,
+      }),
+      _ => {},
+    }
+  }
+  let mut writes = Vec::new();
+  for stmt in &body.statements {
+    push_stmt(body, stmt, &mut writes);
+  }
+  for expr in &body.exprs {
+    match expr {
+      Expr::Block { statements, .. } =>
+        for stmt in statements {
+          push_stmt(body, stmt, &mut writes);
+        },
+      Expr::If {
+        condition: IfCondition::Let { pattern, value },
+        ..
+      } => writes.push(NsWrite {
+        pattern: Some(*pattern),
+        init: *value,
+        assign: None,
+        compound: false,
+      }),
+      Expr::Match { subject, arms } =>
+        for arm in arms {
+          writes.push(NsWrite {
+            pattern: Some(arm.pattern),
+            init: *subject,
+            assign: None,
+            compound: false,
+          });
+        },
+      _ => {},
+    }
+  }
+  writes
+}
+
+/// The origin each write of `body` gives its bound names under
+/// `resolve`: a name derives only when every write to it derives
+/// the same origin (a must-analysis over the body's writes).
+fn ns_write_origins(
+  body: &Body,
+  write: &NsWrite,
+  resolve: &dyn Fn(&str) -> Option<NsOrigin>,
+) -> Vec<(String, Option<NsOrigin>)> {
+  if write.compound {
+    return write
+      .assign
+      .clone()
+      .map_or_else(Vec::new, |name| vec![(name, None)]);
+  }
+  if let Some(name) = &write.assign {
+    return vec![(
+      name.clone(),
+      ns_origin_of_value(body, write.init, resolve, 0),
+    )];
+  }
+  let Some(pattern) = write.pattern else {
+    return Vec::new();
+  };
+  let init_origin = ns_origin_of_value(body, write.init, resolve, 0);
+  ns_pattern_selectors(body, pattern)
+    .into_iter()
+    .map(|(name, selectors)| {
+      let mut candidates: Vec<Option<NsOrigin>> = selectors
+        .iter()
+        .map(|selector| {
+          init_origin
+            .clone()
+            .and_then(|origin| ns_apply_selector(origin, selector))
+        })
+        .collect();
+      let origin = if !candidates.is_empty()
+        && candidates
+          .iter()
+          .all(|candidate| candidate == &candidates[0])
+      {
+        candidates.remove(0)
+      } else {
+        None
+      };
+      (name, origin)
+    })
+    .collect()
+}
+
+/// The namespace origin of the value at `expr` under `resolve`: a
+/// plain name through its binding, a member/path step naming the
+/// first exported member, wrappers recursing.
+fn ns_origin_of_value(
+  body: &Body,
+  expr: ExprId,
+  resolve: &dyn Fn(&str) -> Option<NsOrigin>,
+  depth: usize,
+) -> Option<NsOrigin> {
+  if depth > 64 {
+    return None;
+  }
+  match body.exprs.get(expr.index())?.clone() {
+    Expr::Name(name) => resolve(&name),
+    Expr::Path(segments) => {
+      let root = resolve(segments.first()?)?;
+      Some(match root {
+        NsOrigin::Namespace(index) => segments
+          .get(1)
+          .map_or(NsOrigin::Namespace(index), |second| {
+            NsOrigin::Member(index, second.clone())
+          }),
+        member @ NsOrigin::Member(..) => member,
+      })
+    },
+    Expr::Member { object, name } => match ns_origin_of_value(body, object, resolve, depth + 1)? {
+      NsOrigin::Namespace(index) => Some(NsOrigin::Member(index, name)),
+      member @ NsOrigin::Member(..) => Some(member),
+    },
+    Expr::Unsafe(inner) => ns_origin_of_value(body, inner, resolve, depth + 1),
+    Expr::Block {
+      tail: Some(tail), ..
+    } => ns_origin_of_value(body, tail, resolve, depth + 1),
+    Expr::Index { object, .. } => match ns_origin_of_value(body, object, resolve, depth + 1) {
+      Some(member @ NsOrigin::Member(..)) => Some(member),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
+/// Applies a pattern selector to an origin: the first field step
+/// of a namespace names that exported member; any selector of a
+/// member value derives from that member.
+fn ns_apply_selector(origin: NsOrigin, selector: &[Option<String>]) -> Option<NsOrigin> {
+  match selector.first() {
+    None => Some(origin),
+    Some(Some(field)) => Some(match origin {
+      NsOrigin::Namespace(index) => NsOrigin::Member(index, field.clone()),
+      member @ NsOrigin::Member(..) => member,
+    }),
+    Some(None) => match origin {
+      member @ NsOrigin::Member(..) => Some(member),
+      NsOrigin::Namespace(_) => None,
+    },
+  }
+}
+
+/// The fixed point of `writes` under `resolve` (which reads the
+/// current candidate map): a name keeps an origin only when every
+/// write to it derives that same origin under the candidate.
+/// A name resolver over a candidate fixed-point map.
+type NsResolver<'a> = dyn Fn(&str, &BTreeMap<String, NsOrigin>) -> Option<NsOrigin> + 'a;
+
+fn ns_fixed_point(
+  writes: &[(&Body, &NsWrite)],
+  resolve: &NsResolver<'_>,
+) -> BTreeMap<String, NsOrigin> {
+  let mut candidate: BTreeMap<String, NsOrigin> = BTreeMap::new();
+  for _ in 0 ..= writes.len() {
+    let resolver = |name: &str| resolve(name, &candidate);
+    let mut next: BTreeMap<String, NsOrigin> = BTreeMap::new();
+    let mut failed: BTreeSet<String> = BTreeSet::new();
+    for (body, write) in writes {
+      for (name, origin) in ns_write_origins(body, write, &resolver) {
+        match origin {
+          Some(origin)
+            if next.get(&name).is_none_or(|existing| existing == &origin)
+              && !failed.contains(&name) =>
+          {
+            next.insert(name, origin);
+          },
+          Some(origin) if next.get(&name).is_some_and(|existing| existing != &origin) => {
+            failed.insert(name);
+          },
+          Some(_) => {},
+          None => {
+            failed.insert(name);
+          },
+        }
+      }
+    }
+    next.retain(|name, _| !failed.contains(name));
+    if next == candidate {
+      return next;
+    }
+    candidate = next;
+  }
+  candidate
+}
+
+/// One name's pattern selectors (`Some(field)` per field step,
+/// `None` per index step).
+type NsSelectors = Vec<Vec<Option<String>>>;
+
+/// Binding names of `pattern` in `body` with their selectors.
+fn ns_pattern_selectors(body: &Body, pattern: PatternId) -> Vec<(String, NsSelectors)> {
+  fn walk(
+    body: &Body,
+    pattern: PatternId,
+    selector: &mut Vec<Option<String>>,
+    out: &mut Vec<(String, NsSelectors)>,
+    depth: usize,
+  ) {
+    if depth > 64 {
+      return;
+    }
+    let Some(pat) = body.patterns.get(pattern.index()).cloned() else {
+      return;
+    };
+    match pat {
+      Pattern::Bind { name, .. } | Pattern::Identifier { name, .. } => {
+        out.push((name, vec![selector.clone()]));
+      },
+      Pattern::Tuple(subs) =>
+        for sub in subs {
+          selector.push(None);
+          walk(body, sub, selector, out, depth + 1);
+          selector.pop();
+        },
+      Pattern::Or(subs) => {
+        let mut collected: Vec<(String, NsSelectors, usize)> = Vec::new();
+        for (sub_index, sub) in subs.iter().enumerate() {
+          let mut sub_out = Vec::new();
+          walk(body, *sub, selector, &mut sub_out, depth + 1);
+          collected.extend(
+            sub_out
+              .into_iter()
+              .map(|(name, selectors)| (name, selectors, sub_index)),
+          );
+        }
+        let mut by_name: BTreeMap<String, (BTreeSet<usize>, NsSelectors)> = BTreeMap::new();
+        for (name, selectors, sub_index) in &collected {
+          let (seen, union) = by_name.entry(name.clone()).or_default();
+          seen.insert(*sub_index);
+          union.extend(selectors.iter().cloned());
+        }
+        for (name, selectors, _) in &mut collected {
+          if let Some((seen, union)) = by_name.get(name)
+            && seen.len() > 1
+          {
+            selectors.clone_from(union);
+          }
+        }
+        out.extend(
+          collected
+            .into_iter()
+            .map(|(name, selectors, _)| (name, selectors)),
+        );
+      },
+      Pattern::Array(elems) =>
+        for elem in elems {
+          match elem {
+            togi_hir::ArrayPatternElement::Pattern(sub)
+            | togi_hir::ArrayPatternElement::Rest(Some(sub)) => {
+              selector.push(None);
+              walk(body, sub, selector, out, depth + 1);
+              selector.pop();
+            },
+            togi_hir::ArrayPatternElement::Rest(None) => {},
+          }
+        },
+      Pattern::Record { fields, .. } =>
+        for field in fields {
+          selector.push(Some(field.key.clone()));
+          walk(body, field.pattern, selector, out, depth + 1);
+          selector.pop();
+        },
+      Pattern::PathVariant { fields, .. } =>
+        for field in fields {
+          let bind_name = match body.patterns.get(field.pattern.index()) {
+            Some(Pattern::Bind { name, .. } | Pattern::Identifier { name, .. }) =>
+              Some(name.clone()),
+            _ => None,
+          };
+          selector.push(field.name.clone().or(bind_name));
+          walk(body, field.pattern, selector, out, depth + 1);
+          selector.pop();
+        },
+      Pattern::Range { start, end, .. } => {
+        walk(body, start, selector, out, depth + 1);
+        walk(body, end, selector, out, depth + 1);
+      },
+      Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. } => {},
+    }
+  }
+  let mut out = Vec::new();
+  walk(body, pattern, &mut Vec::new(), &mut out, 0);
+  out
+}
+
+/// Every parameter name of `body` (function, closure and handler
+/// parameters, including pattern-bound names).
+fn param_bound_names(body: &Body) -> BTreeSet<String> {
+  let mut out = BTreeSet::new();
+  let add_param = |param: &togi_hir::Param, out: &mut BTreeSet<String>| {
+    out.insert(param.name.clone());
+    if let Some(pattern) = param.pattern {
+      out.extend(pattern_names(body, pattern));
+    }
+  };
+  for param in &body.params {
+    add_param(param, &mut out);
+  }
+  for expr in &body.exprs {
+    match expr {
+      Expr::Closure { params, .. } =>
+        for param in params {
+          add_param(param, &mut out);
+        },
+      Expr::Handle { clauses, .. } =>
+        for clause in clauses {
+          if let HandlerClause::Operation { params, .. } = clause {
+            for param in params {
+              add_param(param, &mut out);
+            }
+          }
+        },
+      _ => {},
+    }
+  }
+  out
 }
 
 /// The first member a namespace-rooted access names: `local.member`
@@ -232,33 +797,32 @@ fn body_bound_names(body: &Body) -> BTreeSet<String> {
   out
 }
 
-/// Whether a module-level `fn`/`let` of this module binds `name`,
-/// shadowing any import of the same name (mirrors `lookup`).
-fn module_level_binds(
+/// Every name a module-level `fn` or top-level `let` of this
+/// module binds, shadowing any import of the same name (mirrors
+/// `lookup`).
+fn module_bound_names(
   db: &dyn Db,
   file: SourceFile,
   tree: &togi_hir::ModuleItemTree,
-  name: &str,
-) -> bool {
+) -> BTreeSet<String> {
+  let mut out = BTreeSet::new();
   for item in &tree.items {
     match item {
-      Item::Function(fn_item) if !fn_item.is_method() && fn_item.name == name => {
-        return true;
+      Item::Function(fn_item) if !fn_item.is_method() => {
+        out.insert(fn_item.name.clone());
       },
       Item::TopLevel(top) => {
         let body = togi_hir::function_body(db, file, top.id);
-        let binds = body.statements.iter().any(|statement| {
-          matches!(statement, Statement::Let { pattern, .. }
-            if pattern_names(&body, *pattern).iter().any(|bound| bound == name))
-        });
-        if binds {
-          return true;
+        for statement in &body.statements {
+          if let Statement::Let { pattern, .. } = statement {
+            out.extend(pattern_names(&body, *pattern));
+          }
         }
       },
       _ => {},
     }
   }
-  false
+  out
 }
 
 /// Every diagnostic of a module, from every stage, in source order:

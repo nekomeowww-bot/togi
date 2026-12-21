@@ -440,6 +440,13 @@ impl Checker<'_> {
     if self.name_is_locally_bound(name) {
       return Some(false);
     }
+    // A module-level `let` shadows any import of the same name (as
+    // in `lookup`): its genuineness is its syntactic dep
+    // provenance — an extracted dep object (`let api = dep.api`)
+    // is genuine, a locally built module object is not.
+    if self.module_let_binds(name) {
+      return Some(self.module_binding_provenance(name).is_some());
+    }
     if let Some(js_dep) = self.import_is_js_dep(name) {
       return Some(js_dep);
     }
