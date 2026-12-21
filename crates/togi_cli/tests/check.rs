@@ -703,3 +703,129 @@ fn check_pure_extern_annotation_and_config_need_no_js() {
   let (status, _stdout, stderr) = run(&dir, &["app"]);
   assert_eq!(status, 0, "pure twins must check effect-free: {stderr}");
 }
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one end-to-end scenario covering all five purity regressions"
+)]
+fn check_pure_extern_annotations_are_lexical_exported_and_selected() {
+  // Self-review regressions for pure-extern scanning: a marker in a
+  // line comment, an inner-scope/private annotation naming another
+  // export, an annotation in an unselected condition file, an
+  // annotation on a default-export call, and a bare app-level
+  // `pureFunctions` entry must none of them grant purity.
+  let dir = root("pure-extern-regressions");
+  let dep = |name: &str, dts: &str, js: &str| {
+    write(
+      &dir,
+      &format!("node_modules/{name}/package.json"),
+      &format!(
+        "{{\"name\":\"{name}\",\"type\":\"module\",\
+         \"exports\":{{\".\":{{\"types\":\"./index.d.ts\",\"import\":\"./index.js\"}}}}}}\n"
+      ),
+    );
+    write(&dir, &format!("node_modules/{name}/index.d.ts"), dts);
+    write(&dir, &format!("node_modules/{name}/index.js"), js);
+  };
+  dep(
+    "cmtdep",
+    "export declare function impureCmt(a: number): number\n",
+    "// see @__NO_SIDE_EFFECTS__\n/*h*/ export function impureCmt(a) { return a }\n",
+  );
+  dep(
+    "innerdep",
+    "export declare function f(a: number): number\n",
+    "export function wrap() { /* @__NO_SIDE_EFFECTS__ */ const f = (a) => a; return f }\n\
+     export function f(a) { return a }\n",
+  );
+  dep(
+    "lowdep",
+    "export declare function shared(a: number): number\n\
+     export declare function okQualified(a: number): number\n",
+    "export function shared(a) { return a }\nexport function okQualified(a) { return a }\n",
+  );
+  dep(
+    "defdep",
+    "declare function defImpure(a: number): number\nexport default defImpure;\n",
+    "function makeImpure(a) { return a }\n\
+     /* @__NO_SIDE_EFFECTS__ */ export default makeImpure()\n",
+  );
+  // The `browser` condition file is not the resolved entry.
+  write(
+    &dir,
+    "node_modules/conddep/package.json",
+    "{\"name\":\"conddep\",\"type\":\"module\",\"exports\":{\".\":\
+     {\"types\":\"./index.d.ts\",\"browser\":\"./browser.js\",\
+     \"import\":\"./node.js\",\"default\":\"./node.js\"}}}\n",
+  );
+  for (file, text) in [
+    (
+      "browser.js",
+      "/* @__NO_SIDE_EFFECTS__ */ export function sel(a) { return a }\n",
+    ),
+    ("node.js", "export function sel(a) { return a }\n"),
+    (
+      "index.d.ts",
+      "export declare function sel(a: number): number\n",
+    ),
+  ] {
+    write(&dir, &format!("node_modules/conddep/{file}"), text);
+  }
+  // App-level list: bare `shared` must not match lowdep's export;
+  // the qualified entry still grants `okQualified`.
+  write(
+    &dir,
+    "app/package.json",
+    "{\"name\":\"app\",\"togi\":{\"pureFunctions\":[\"shared\",\"lowdep/okQualified\"]}}\n",
+  );
+  write(
+    &dir,
+    "app/src/m.tg",
+    "import { impureCmt } from 'cmtdep'\n\
+     import { f } from 'innerdep'\n\
+     import { sel } from 'conddep'\n\
+     import defImpure from 'defdep'\n\
+     import { shared } from 'lowdep'\n\
+     import { okQualified } from 'lowdep'\n\
+     export fn badComment() -> Int = impureCmt(1)\n\
+     export fn badInner() -> Int = f(1)\n\
+     export fn badCond() -> Int = sel(1)\n\
+     export fn badDefaultCall() -> Int = defImpure(1)\n\
+     export fn badShared() -> Int = shared(1)\n\
+     export fn goodQualified() -> Int = okQualified(1)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["app"]);
+  assert_eq!(
+    status, 1,
+    "every regression twin must still demand Js: {stderr}"
+  );
+  for bad in [
+    "badComment",
+    "badInner",
+    "badCond",
+    "badDefaultCall",
+    "badShared",
+  ] {
+    assert!(
+      stderr.contains(&format!("exported function `{bad}` performs effects Js")),
+      "{bad} must demand Js: {stderr}"
+    );
+  }
+  assert!(
+    !stderr.contains("exported function `goodQualified`"),
+    "the qualified app entry must still grant purity: {stderr}"
+  );
+
+  write(
+    &dir,
+    "app/src/m.tg",
+    "import { okQualified } from 'lowdep'\n\
+     export fn goodQualified() -> Int = okQualified(1)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["app"]);
+  assert_eq!(
+    status, 0,
+    "the qualified twin alone checks cleanly: {stderr}"
+  );
+}

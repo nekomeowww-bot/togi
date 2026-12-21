@@ -9,7 +9,7 @@
 //! reader for `package.json`.
 
 use std::{
-  collections::BTreeSet,
+  collections::{BTreeMap, BTreeSet},
   path::{Path, PathBuf},
 };
 
@@ -235,24 +235,32 @@ fn match_export_key(key: &str, sub: &str) -> Option<ExportMatch> {
 }
 
 fn cond_strings(value: &Json, out: &mut Vec<String>) {
+  cond_strings_with(
+    value,
+    &["types", "typings", "import", "default", "require"],
+    out,
+  );
+}
+
+fn cond_strings_with(value: &Json, preferred: &[&str], out: &mut Vec<String>) {
   match value {
     Json::Str(s) => out.push(s.clone()),
     Json::Arr(items) =>
       for item in items {
-        cond_strings(item, out);
+        cond_strings_with(item, preferred, out);
       },
     Json::Obj(entries) => {
-      for preferred in ["types", "typings", "import", "default", "require"] {
-        if let Some(v) = entries.iter().find(|(k, _)| k == preferred).map(|(_, v)| v) {
+      for key in preferred {
+        if let Some(v) = entries.iter().find(|(k, _)| k == key).map(|(_, v)| v) {
           let before = out.len();
-          cond_strings(v, out);
+          cond_strings_with(v, preferred, out);
           if out.len() > before {
             return;
           }
         }
       }
       for (_, v) in entries {
-        cond_strings(v, out);
+        cond_strings_with(v, preferred, out);
       }
     },
     Json::Other => {},
@@ -287,6 +295,14 @@ fn add_candidate(cands: &mut Vec<PathBuf>, pkg_dir: &Path, rel: &str) {
 /// `exports` is present and does not match `sub`, there is no fallback
 /// to direct-path / `index.d.ts` resolution (the exports boundary).
 fn resolve_dts(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Option<PathBuf> {
+  dts_candidates(pkg_dir, pkg_json, sub)
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+/// The ordered `.d.ts` candidates for `sub` (see [`resolve_dts`]);
+/// empty when `exports` is present and does not match `sub`.
+fn dts_candidates(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Vec<PathBuf> {
   let mut cands: Vec<PathBuf> = Vec::new();
   let key = if sub.is_empty() {
     ".".to_owned()
@@ -362,7 +378,7 @@ fn resolve_dts(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Option<Pat
       None => {},
     }
     if has_exports && !exports_matched {
-      return None;
+      return Vec::new();
     }
     if sub.is_empty() && (cands.is_empty() || !has_exports) {
       for field in ["types", "typings"] {
@@ -372,7 +388,7 @@ fn resolve_dts(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Option<Pat
       }
     }
     if has_exports {
-      return cands.into_iter().find(|p| p.is_file());
+      return cands;
     }
   }
   if sub.is_empty() {
@@ -381,7 +397,7 @@ fn resolve_dts(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Option<Pat
   } else {
     add_candidate(&mut cands, pkg_dir, &format!("./{sub}"));
   }
-  cands.into_iter().find(|p| p.is_file())
+  cands
 }
 
 /// The function type of `imported` from bare package `specifier`,
@@ -893,202 +909,691 @@ fn app_pure_functions(root: &str) -> Vec<String> {
   Vec::new()
 }
 
-/// Whether a `togi.pureFunctions` entry names `imported` (bare), or
-/// the qualified `specifier/imported` / `specifier.imported` forms.
+/// Whether a `togi.pureFunctions` entry names `imported` in qualified
+/// `specifier/imported` or `specifier.imported` form. Bare entries do
+/// not count here: they only match inside the `package.json` that
+/// declares them (a dependency's own list), never from an importing
+/// app's list, where they would otherwise name every dependency's
+/// like-named export.
 fn pure_entry_names(entry: &str, specifier: &str, imported: &str) -> bool {
-  entry == imported
-    || entry == format!("{specifier}/{imported}")
-    || entry == format!("{specifier}.{imported}")
+  entry == format!("{specifier}/{imported}") || entry == format!("{specifier}.{imported}")
 }
 
-/// Every string leaf of an `exports` value (used to find the
-/// JavaScript entry behind a condition object).
-fn all_export_strings(value: &Json, out: &mut Vec<String>) {
-  match value {
-    Json::Str(text) => out.push(text.clone()),
-    Json::Arr(items) =>
-      for item in items {
-        all_export_strings(item, out);
+fn is_js_rel(rel: &str) -> bool {
+  ["js", "mjs", "cjs"]
+    .iter()
+    .any(|ext| rel.ends_with(&format!(".{ext}")))
+}
+
+/// JavaScript entry strings selected for `sub` from `exports`, in JS
+/// condition-preference order (`import` before `default`/`require`,
+/// then the remaining conditions in written order). An annotation in
+/// an unselected condition file (e.g. `browser`) never counts.
+fn export_js_strings(pkg_json: &Json, sub: &str) -> Vec<String> {
+  let Some(exports) = pkg_json.get("exports") else {
+    return Vec::new();
+  };
+  let key = if sub.is_empty() {
+    ".".to_owned()
+  } else {
+    format!("./{sub}")
+  };
+  let mut strings: Vec<String> = Vec::new();
+  let mut collect = |value: &Json, cap: &ExportMatch| {
+    let mut raw = Vec::new();
+    cond_strings_with(value, &["import", "default", "require"], &mut raw);
+    for text in raw {
+      let text = match cap {
+        ExportMatch::Star(captured) if text.contains('*') => text.replace('*', captured),
+        _ => text,
+      };
+      if is_js_rel(&text) && !text.ends_with(".d.ts") {
+        strings.push(text);
+      }
+    }
+  };
+  match exports {
+    Json::Str(_) | Json::Arr(_) =>
+      if sub.is_empty() {
+        collect(exports, &ExportMatch::Exact);
       },
-    Json::Obj(entries) =>
-      for (_, value) in entries {
-        all_export_strings(value, out);
-      },
+    Json::Obj(entries)
+      if !entries.is_empty() && entries.iter().all(|(k, _)| !k.starts_with('.')) =>
+    {
+      if sub.is_empty() {
+        collect(exports, &ExportMatch::Exact);
+      }
+    },
+    Json::Obj(entries) => {
+      let mut scored: Vec<(usize, &String, &Json, ExportMatch)> = Vec::new();
+      for (k, v) in entries {
+        if let Some(cap) = match_export_key(k, &key) {
+          let score = k.find('*').unwrap_or(k.len());
+          scored.push((score, k, v, cap));
+        }
+      }
+      scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.len().cmp(&a.1.len())));
+      for (_, _, value, cap) in &scored {
+        collect(value, cap);
+      }
+    },
     Json::Other => {},
   }
+  strings
 }
 
-/// Candidate JavaScript entries for `sub` of the package at
-/// `pkg_dir`: the `exports` strings that are `.js`/`.mjs`/`.cjs`
-/// (never `.d.ts`), the `.d.ts` sibling substitutions, and the
-/// conventional `index.js` / `dist/index.js` fallbacks.
-fn js_candidates(
-  pkg_dir: &Path,
-  sub: &str,
-  pkg_json: Option<&Json>,
-  dts: Option<&Path>,
-) -> Vec<PathBuf> {
+/// The `.js`/`.mjs`/`.cjs` counterparts of one resolved candidate:
+/// itself for a JS file, the same-stem siblings for a `.d.ts`, and the
+/// extension/index forms for an extensionless path.
+fn js_siblings(path: &Path) -> Vec<PathBuf> {
+  let mut out = Vec::new();
+  let name = path
+    .file_name()
+    .and_then(|n| n.to_str())
+    .unwrap_or_default();
+  let parent = path.parent().unwrap_or_else(|| Path::new(""));
+  if let Some(stem) = [".d.ts", ".d.mts", ".d.cts"]
+    .iter()
+    .find_map(|suffix| name.strip_suffix(suffix))
+  {
+    for ext in ["js", "mjs", "cjs"] {
+      out.push(parent.join(format!("{stem}.{ext}")));
+    }
+  } else if ["js", "mjs", "cjs"].contains(
+    &path
+      .extension()
+      .and_then(|e| e.to_str())
+      .unwrap_or_default(),
+  ) {
+    out.push(path.to_path_buf());
+  } else if !name.contains('.') {
+    for ext in ["js", "mjs", "cjs"] {
+      out.push(path.with_extension(ext));
+    }
+    for ext in ["js", "mjs", "cjs"] {
+      out.push(path.join(format!("index.{ext}")));
+    }
+  }
+  out
+}
+
+/// The single file whose annotation may grant purity for `sub`: the
+/// JS entry resolution selected (exports JS conditions in preference
+/// order, then the sibling JS of the selected `.d.ts`, then — only
+/// without `exports` — the conventional fallbacks), or, when no JS
+/// file exists, the selected `.d.ts` itself. Files resolution did not
+/// select (other conditions, stale `index.js` fallbacks, `.ts`
+/// shadows) never count.
+fn selected_annotation_file(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Option<PathBuf> {
+  let selected_dts = dts_candidates(pkg_dir, pkg_json, sub)
+    .into_iter()
+    .find(|p| p.is_file());
   let mut candidates: Vec<PathBuf> = Vec::new();
   let mut push = |path: PathBuf| {
     if !candidates.contains(&path) {
       candidates.push(path);
     }
   };
-  if let Some(json) = pkg_json
-    && let Some(exports) = json.get("exports")
-  {
-    let key = if sub.is_empty() {
-      ".".to_owned()
+  let has_exports = pkg_json.is_some_and(|json| json.get("exports").is_some());
+  if let Some(json) = pkg_json {
+    for text in export_js_strings(json, sub) {
+      let rel = text.strip_prefix("./").unwrap_or(&text);
+      push(pkg_dir.join(rel));
+    }
+  }
+  if let Some(dts) = &selected_dts {
+    for sibling in js_siblings(dts) {
+      push(sibling);
+    }
+  }
+  if !has_exports {
+    if sub.is_empty() {
+      push(pkg_dir.join("index.js"));
+      push(pkg_dir.join("dist/index.js"));
     } else {
-      format!("./{sub}")
-    };
-    let target = match exports {
-      Json::Obj(entries)
-        if !entries.is_empty() && entries.iter().all(|(k, _)| !k.starts_with('.')) =>
-        Some(exports.clone()),
-      _ => entries_get(exports, &key).cloned(),
-    };
-    if let Some(target) = &target {
-      let mut strings = Vec::new();
-      all_export_strings(target, &mut strings);
-      for text in strings {
-        let rel = text.strip_prefix("./").unwrap_or(&text);
-        let is_js = ["js", "mjs", "cjs"]
-          .iter()
-          .any(|ext| rel.ends_with(&format!(".{ext}")));
-        if is_js && !rel.ends_with(".d.ts") {
-          push(pkg_dir.join(rel));
-        }
+      let direct = pkg_dir.join(sub);
+      push(direct.clone());
+      for ext in ["js", "mjs", "cjs"] {
+        push(direct.with_extension(ext));
       }
     }
   }
-  if let Some(dts) = dts
-    && let Some(file_name) = dts.file_name().and_then(|name| name.to_str())
-    && let Some(stem) = [".d.ts", ".d.mts", ".d.cts"]
-      .iter()
-      .find_map(|suffix| file_name.strip_suffix(suffix))
-  {
-    let parent = dts.parent().unwrap_or(pkg_dir);
-    for ext in ["js", "mjs", "cjs"] {
-      push(parent.join(format!("{stem}.{ext}")));
-    }
+  if let Some(hit) = candidates.into_iter().find(|p| p.is_file()) {
+    return Some(hit);
   }
-  if sub.is_empty() {
-    push(pkg_dir.join("index.js"));
-    push(pkg_dir.join("dist/index.js"));
-  }
-  candidates
+  selected_dts
 }
 
-fn entries_get<'a>(value: &'a Json, key: &str) -> Option<&'a Json> {
-  match value {
-    Json::Obj(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+// ---------- lexical scanner for pure annotations ----------
+
+/// One lexical token of JavaScript/TypeScript source. String and
+/// template literals are opaque (`Literal`): their contents can never
+/// form an annotation or a declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ScanToken {
+  Word(String),
+  BlockComment(String),
+  Literal,
+  Punct(char),
+}
+
+type CharIt<'a> = std::iter::Peekable<std::str::Chars<'a>>;
+
+fn skip_line_comment(it: &mut CharIt<'_>) {
+  for c in it.by_ref() {
+    if c == '\n' {
+      break;
+    }
+  }
+}
+
+fn read_block_comment(it: &mut CharIt<'_>) -> String {
+  let mut content = String::new();
+  while let Some(c) = it.next() {
+    if c == '*' && it.peek() == Some(&'/') {
+      it.next();
+      break;
+    }
+    content.push(c);
+  }
+  content
+}
+
+fn skip_string(it: &mut CharIt<'_>, quote: char) {
+  while let Some(c) = it.next() {
+    match c {
+      '\\' => {
+        it.next();
+      },
+      _ if c == quote => break,
+      '\n' if quote != '`' => break,
+      _ => {},
+    }
+  }
+}
+
+fn skip_template(it: &mut CharIt<'_>) {
+  while let Some(c) = it.next() {
+    match c {
+      '\\' => {
+        it.next();
+      },
+      '`' => break,
+      '$' if it.peek() == Some(&'{') => {
+        it.next();
+        skip_interpolation(it);
+      },
+      _ => {},
+    }
+  }
+}
+
+fn skip_interpolation(it: &mut CharIt<'_>) {
+  let mut depth: i32 = 1;
+  while let Some(c) = it.next() {
+    match c {
+      '{' => depth += 1,
+      '}' => {
+        depth -= 1;
+        if depth == 0 {
+          break;
+        }
+      },
+      '\'' | '"' => skip_string(it, c),
+      '`' => skip_template(it),
+      '/' if it.peek() == Some(&'/') => {
+        it.next();
+        skip_line_comment(it);
+      },
+      '/' if it.peek() == Some(&'*') => {
+        it.next();
+        let _ = read_block_comment(it);
+      },
+      _ => {},
+    }
+  }
+}
+
+/// Tokenizes `text`, skipping line comments and string/template
+/// literal contents entirely; block comments surface as tokens so a
+/// `/* @__NO_SIDE_EFFECTS__ */` marker counts only as a real block
+/// comment, never from a line comment or a literal.
+fn scan_tokens(text: &str) -> Vec<ScanToken> {
+  let mut tokens = Vec::new();
+  let mut it = text.chars().peekable();
+  while let Some(c) = it.next() {
+    match c {
+      c if c.is_whitespace() => {},
+      '/' if it.peek() == Some(&'/') => {
+        it.next();
+        skip_line_comment(&mut it);
+      },
+      '/' if it.peek() == Some(&'*') => {
+        it.next();
+        tokens.push(ScanToken::BlockComment(read_block_comment(&mut it)));
+      },
+      '\'' | '"' => {
+        skip_string(&mut it, c);
+        tokens.push(ScanToken::Literal);
+      },
+      '`' => {
+        skip_template(&mut it);
+        tokens.push(ScanToken::Literal);
+      },
+      c if c == '_' || c == '$' || c.is_alphabetic() => {
+        let mut word = String::from(c);
+        while let Some(&next) = it.peek() {
+          if next == '_' || next == '$' || next.is_alphanumeric() {
+            word.push(it.next().unwrap_or_default());
+          } else {
+            break;
+          }
+        }
+        tokens.push(ScanToken::Word(word));
+      },
+      c if c.is_ascii_digit() => {
+        while let Some(&next) = it.peek() {
+          if next.is_alphanumeric() || next == '_' || next == '.' {
+            it.next();
+          } else {
+            break;
+          }
+        }
+        tokens.push(ScanToken::Literal);
+      },
+      c => tokens.push(ScanToken::Punct(c)),
+    }
+  }
+  tokens
+}
+
+fn skip_comments(tokens: &[ScanToken], mut i: usize) -> usize {
+  while matches!(tokens.get(i), Some(ScanToken::BlockComment(_))) {
+    i += 1;
+  }
+  i
+}
+
+fn word_at(tokens: &[ScanToken], i: usize) -> Option<&str> {
+  match tokens.get(i) {
+    Some(ScanToken::Word(word)) => Some(word),
     _ => None,
   }
 }
 
-/// Reads one leading word (a JS identifier or keyword) starting at
-/// `text`, skipping whitespace and comments before it; returns the
-/// word and the remainder after it.
-fn next_word(text: &str) -> Option<(String, &str)> {
-  let mut rest = text.trim_start();
-  loop {
-    if let Some(stripped) = rest.strip_prefix("//") {
-      rest = stripped.split('\n').nth(1).map_or("", str::trim_start);
-    } else if let Some(stripped) = rest.strip_prefix("/*") {
-      rest = stripped.split("*/").nth(1).map_or("", str::trim_start);
-    } else {
-      break;
-    }
-  }
-  let end = rest
-    .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'))
-    .unwrap_or(rest.len());
-  if end == 0 {
-    return None;
-  }
-  Some((rest[.. end].to_owned(), &rest[end ..]))
+fn is_punct(tokens: &[ScanToken], i: usize, c: char) -> bool {
+  matches!(tokens.get(i), Some(ScanToken::Punct(p)) if *p == c)
 }
 
-/// The name declared right after a `/* @__NO_SIDE_EFFECTS__ */`
-/// marker: `export (declare)? (default)? (async)? function NAME`,
-/// `export (const|let|var) NAME`, and the `default` alias of the
-/// `export default …` forms. Anything else (a call-site annotation,
-/// a plain expression) names nothing.
-fn pure_decl_name(after: &str) -> Option<BTreeSet<String>> {
-  let (mut word, mut rest) = next_word(after)?;
-  let mut is_default = false;
-  if word == "export" {
-    (word, rest) = next_word(rest)?;
-  }
-  if word == "declare" {
-    (word, rest) = next_word(rest)?;
-  }
-  if word == "default" {
-    is_default = true;
-    (word, rest) = next_word(rest)?;
-  }
-  if word == "async" {
-    (word, rest) = next_word(rest)?;
-  }
-  let mut names = BTreeSet::new();
-  if matches!(word.as_str(), "function" | "const" | "let" | "var") {
-    if word == "function"
-      && let Some(stripped) = rest.trim_start().strip_prefix('*')
-    {
-      rest = stripped;
+/// Index just past the balanced `{/[/(` group starting at `i`.
+fn skip_balanced(tokens: &[ScanToken], mut i: usize) -> usize {
+  let (open, close) = match tokens.get(i) {
+    Some(ScanToken::Punct('{')) => ('{', '}'),
+    Some(ScanToken::Punct('[')) => ('[', ']'),
+    Some(ScanToken::Punct('(')) => ('(', ')'),
+    _ => return i,
+  };
+  let mut depth: i32 = 0;
+  while i < tokens.len() {
+    if is_punct(tokens, i, open) {
+      depth += 1;
+    } else if is_punct(tokens, i, close) {
+      depth -= 1;
+      i += 1;
+      if depth == 0 {
+        break;
+      }
+      continue;
     }
-    let (name, _) = next_word(rest)?;
-    names.insert(name);
-  } else if is_default {
-    // `export default <expression>`: the default binding itself is
-    // the annotated declaration.
-    names.insert("default".to_owned());
+    i += 1;
   }
-  if is_default {
-    names.insert("default".to_owned());
+  i
+}
+
+/// Declarator names of a `const`/`let`/`var` list starting just after
+/// the keyword (destructuring patterns contribute none), plus the
+/// index of the terminator (`;`, the enclosing `}`, `export`, or EOF).
+fn var_decl_names(tokens: &[ScanToken], mut i: usize) -> (Vec<String>, usize) {
+  let mut names = Vec::new();
+  'decl: loop {
+    i = skip_comments(tokens, i);
+    match tokens.get(i) {
+      Some(ScanToken::Word(word)) => {
+        names.push(word.clone());
+        i += 1;
+      },
+      Some(ScanToken::Punct('{' | '[')) => {
+        i = skip_balanced(tokens, i);
+      },
+      _ => break 'decl,
+    }
+    let mut nest: i32 = 0;
+    // Whether the previous significant token ended a complete
+    // initializer expression; a following identifier then starts a
+    // new (semicolon-less) statement, never a continuation.
+    let mut prev_value_end = true;
+    loop {
+      if i >= tokens.len() {
+        break 'decl;
+      }
+      if nest == 0 {
+        if is_punct(tokens, i, ',') {
+          i += 1;
+          continue 'decl;
+        }
+        if is_punct(tokens, i, ';')
+          || is_punct(tokens, i, '}')
+          || word_at(tokens, i) == Some("export")
+        {
+          break 'decl;
+        }
+        if prev_value_end
+          && matches!(tokens.get(i), Some(ScanToken::Word(w)) if !matches!(w.as_str(), "as" | "in" | "instanceof" | "typeof" | "void" | "delete" | "new" | "await" | "yield" | "of" | "satisfies" | "is"))
+        {
+          break 'decl;
+        }
+      }
+      match tokens.get(i) {
+        Some(ScanToken::Punct('(' | '[' | '{')) => {
+          nest += 1;
+          prev_value_end = false;
+        },
+        Some(ScanToken::Punct(')' | ']' | '}')) => {
+          nest = nest.saturating_sub(1);
+          prev_value_end = true;
+        },
+        Some(ScanToken::Punct(_)) => prev_value_end = false,
+        Some(ScanToken::Word(w)) => {
+          prev_value_end = !matches!(
+            w.as_str(),
+            "as"
+              | "in"
+              | "instanceof"
+              | "typeof"
+              | "void"
+              | "delete"
+              | "new"
+              | "await"
+              | "yield"
+              | "of"
+              | "satisfies"
+              | "is"
+          );
+        },
+        Some(ScanToken::Literal) => prev_value_end = true,
+        _ => {},
+      }
+      i += 1;
+    }
   }
-  if names.is_empty() { None } else { Some(names) }
+  (names, i)
+}
+
+/// The name of a `function [*] NAME` declaration whose `function`
+/// keyword precedes `i`, plus the index just past the name.
+fn function_name(tokens: &[ScanToken], mut i: usize) -> (Option<String>, usize) {
+  i = skip_comments(tokens, i);
+  if is_punct(tokens, i, '*') {
+    i = skip_comments(tokens, i + 1);
+  }
+  word_at(tokens, i).map_or((None, i), |word| (Some(word.to_owned()), i + 1))
+}
+
+/// Parses an `export { … }` list whose `{` is at `i`, recording
+/// `exported -> local` bindings (a `from` re-export records none,
+/// names there are not declared in this file). Returns the index
+/// just past the list (or past `from`).
+fn parse_export_list(
+  tokens: &[ScanToken],
+  i: usize,
+  bindings: &mut BTreeMap<String, String>,
+) -> usize {
+  let mut entries: Vec<Vec<String>> = vec![Vec::new()];
+  let mut j = i + 1;
+  while j < tokens.len() && !is_punct(tokens, j, '}') {
+    match &tokens[j] {
+      ScanToken::Word(text) =>
+        if let Some(current) = entries.last_mut() {
+          current.push(text.clone());
+        },
+      ScanToken::Punct(',') => entries.push(Vec::new()),
+      _ => {},
+    }
+    j += 1;
+  }
+  let after = skip_comments(tokens, j + 1);
+  if word_at(tokens, after) == Some("from") {
+    // A re-export: the local name is not declared in this file.
+    return after + 1;
+  }
+  for words in entries {
+    let words: Vec<&str> = words
+      .iter()
+      .map(String::as_str)
+      .filter(|text| *text != "type" || words.len() == 1)
+      .collect();
+    let pair = match words.iter().position(|text| *text == "as") {
+      Some(at) if at + 1 < words.len() && at > 0 =>
+        Some((words[at + 1].to_owned(), words[0].to_owned())),
+      _ => words
+        .first()
+        .map(|text| ((*text).to_owned(), (*text).to_owned())),
+    };
+    let Some((exported, local)) = pair else {
+      continue;
+    };
+    bindings.insert(exported, local);
+  }
+  j + 1
+}
+
+/// Parses one `export …` form starting at the `export` token `start`.
+/// Records directly annotated exported names in `direct` and every
+/// export binding (`exported -> local`) in `bindings`; returns the
+/// next token index for the main scan.
+///
+/// Decision (default exports): `export default function [NAME] …`
+/// (anonymous included) counts for `default`, since the annotation
+/// directly precedes the function declaration itself. Any other
+/// `export default <expression>` does not count — notably a call
+/// `export default make()` — because the annotation covers only the
+/// initializer, not the value it produces. A bare
+/// `export default IDENT` is a binding instead: it counts only when
+/// `IDENT`'s own declaration was annotated.
+fn parse_export(
+  tokens: &[ScanToken],
+  start: usize,
+  annotated: bool,
+  direct: &mut BTreeSet<String>,
+  bindings: &mut BTreeMap<String, String>,
+) -> usize {
+  let mut i = skip_comments(tokens, start + 1);
+  let mut is_default = false;
+  if word_at(tokens, i) == Some("default") {
+    is_default = true;
+    i = skip_comments(tokens, i + 1);
+  }
+  if word_at(tokens, i) == Some("declare") {
+    i = skip_comments(tokens, i + 1);
+  }
+  let word = word_at(tokens, i).unwrap_or_default().to_owned();
+  if word == "async" && word_at(tokens, skip_comments(tokens, i + 1)) == Some("function") {
+    i = skip_comments(tokens, i + 1);
+  }
+  let word = word_at(tokens, i).unwrap_or_default().to_owned();
+  let kind = if is_punct(tokens, i, '{') {
+    "{"
+  } else {
+    word_at(tokens, i).unwrap_or_default()
+  };
+  match kind {
+    "{" => {
+      if is_default {
+        // `export default { … }` is an object expression, not a list.
+        return i;
+      }
+      parse_export_list(tokens, i, bindings)
+    },
+    "function" => {
+      let (name, next) = function_name(tokens, i + 1);
+      if let Some(name) = name {
+        if is_default {
+          bindings.insert("default".to_owned(), name.clone());
+          if annotated {
+            direct.insert("default".to_owned());
+            direct.insert(name);
+          }
+        } else {
+          bindings.insert(name.clone(), name.clone());
+          if annotated {
+            direct.insert(name);
+          }
+        }
+      } else if is_default && annotated {
+        direct.insert("default".to_owned());
+      }
+      next
+    },
+    "const" | "let" | "var" => {
+      let (names, next) = var_decl_names(tokens, i + 1);
+      for name in names {
+        bindings.insert(name.clone(), name.clone());
+        if annotated {
+          direct.insert(name);
+        }
+      }
+      next
+    },
+    _ => {
+      if is_default && !word.is_empty() {
+        let after = skip_comments(tokens, i + 1);
+        if after >= tokens.len()
+          || is_punct(tokens, after, ';')
+          || word_at(tokens, after) == Some("export")
+        {
+          bindings.insert("default".to_owned(), word);
+          return after;
+        }
+      }
+      i
+    },
+  }
+}
+
+/// Parses one top-level local declaration starting at `i`; when
+/// `annotated`, records its names in `locals`. `None` when the tokens
+/// start no declaration.
+fn parse_local_decl(
+  tokens: &[ScanToken],
+  i: usize,
+  annotated: bool,
+  locals: &mut BTreeSet<String>,
+) -> Option<usize> {
+  let mut j = skip_comments(tokens, i);
+  if word_at(tokens, j) == Some("declare") {
+    j = skip_comments(tokens, j + 1);
+  }
+  if word_at(tokens, j) == Some("async")
+    && word_at(tokens, skip_comments(tokens, j + 1)) == Some("function")
+  {
+    j = skip_comments(tokens, j + 1);
+  }
+  match word_at(tokens, j).unwrap_or_default() {
+    "function" => {
+      let (name, next) = function_name(tokens, j + 1);
+      if annotated && let Some(name) = name {
+        locals.insert(name);
+      }
+      Some(next)
+    },
+    "const" | "let" | "var" => {
+      let (names, next) = var_decl_names(tokens, j + 1);
+      if annotated {
+        locals.extend(names);
+      }
+      Some(next)
+    },
+    _ => None,
+  }
 }
 
 /// The export names carrying a `/* @__NO_SIDE_EFFECTS__ */`
-/// annotation in `text` (ADR-0016 source 2): the marker inside a
-/// block comment immediately preceding the export's declaration.
+/// annotation in `text` (ADR-0016 source 2): the marker as a real
+/// block comment (never inside a line comment or a string/template
+/// literal) immediately preceding a top-level exported declaration,
+/// or preceding a top-level local declaration that an
+/// `export { local as name }` (or bare `export default local`) binds.
+/// Inner-scope and unexported-private annotations never count.
 fn annotated_pure_names(text: &str) -> BTreeSet<String> {
-  let mut names = BTreeSet::new();
-  let mut rest = text;
-  while let Some(at) = rest.find("@__NO_SIDE_EFFECTS__") {
-    let after = &rest[at + "@__NO_SIDE_EFFECTS__".len() ..];
-    let Some(end) = after.find("*/") else {
-      break;
-    };
-    let tail = &after[end + 2 ..];
-    if let Some(declared) = pure_decl_name(tail) {
-      names.extend(declared);
+  let tokens = scan_tokens(text);
+  let mut annotated_locals: BTreeSet<String> = BTreeSet::new();
+  let mut direct: BTreeSet<String> = BTreeSet::new();
+  let mut bindings: BTreeMap<String, String> = BTreeMap::new();
+  let mut pending = false;
+  let mut depth: i32 = 0;
+  let mut i = 0;
+  while i < tokens.len() {
+    if let ScanToken::BlockComment(content) = &tokens[i] {
+      if depth == 0 && content.contains("@__NO_SIDE_EFFECTS__") {
+        pending = true;
+      }
+      i += 1;
+      continue;
     }
-    rest = tail;
+    if is_punct(&tokens, i, '{') {
+      depth += 1;
+      pending = false;
+      i += 1;
+      continue;
+    }
+    if is_punct(&tokens, i, '}') {
+      depth = depth.saturating_sub(1);
+      pending = false;
+      i += 1;
+      continue;
+    }
+    if depth == 0 {
+      if word_at(&tokens, i) == Some("export") {
+        i = parse_export(&tokens, i, pending, &mut direct, &mut bindings);
+        pending = false;
+        continue;
+      }
+      if matches!(
+        word_at(&tokens, i),
+        Some("function" | "const" | "let" | "var" | "declare" | "async")
+      ) {
+        let was_pending = pending;
+        pending = false;
+        i = parse_local_decl(&tokens, i, was_pending, &mut annotated_locals).unwrap_or(i + 1);
+        continue;
+      }
+    }
+    pending = false;
+    i += 1;
   }
-  names
+  for (exported, local) in &bindings {
+    if annotated_locals.contains(local) {
+      direct.insert(exported.clone());
+    }
+  }
+  direct
 }
 
-/// Whether any candidate file exists and annotates `imported` pure.
-fn any_file_annotates_pure(candidates: &[PathBuf], imported: &str) -> bool {
-  candidates.iter().any(|path| {
-    std::fs::read_to_string(path).is_ok_and(|text| annotated_pure_names(&text).contains(imported))
-  })
+fn file_annotates_pure(path: &Path, imported: &str) -> bool {
+  std::fs::read_to_string(path).is_ok_and(|text| annotated_pure_names(&text).contains(imported))
 }
 
 /// Whether the bare package's `imported` export is known pure.
 ///
 /// ADR-0016 sources 2+3: annotated `/* @__NO_SIDE_EFFECTS__ */` in
-/// its JavaScript (or `.d.ts`), listed in the dependency's own
-/// `togi.pureFunctions`, or listed in the importing package's
-/// `togi.pureFunctions` (bare or qualified entries). The annotation
-/// is read from the resolved files by this crate's own scan: the
-/// `togi_dts` `JSDoc` seam reads `/** */` comments off `.d.ts`
-/// declarations through tsrs, whose program never loads the `.js`
-/// the annotation lives in, and a plain `/* */` marker is not a
-/// `JSDoc` node there.
+/// the one file resolution selected for this import, listed in the
+/// dependency's own `togi.pureFunctions` (bare or qualified entries),
+/// or listed in qualified form in the importing package's
+/// `togi.pureFunctions`. The annotation is read from the resolved
+/// file by this crate's own scan: the `togi_dts` `JSDoc` seam reads
+/// `/** */` comments off `.d.ts` declarations through tsrs, whose
+/// program never loads the `.js` the annotation lives in, and a plain
+/// `/* */` marker is not a `JSDoc` node there.
 #[must_use]
 pub fn bare_pkg_fn_is_pure(db: &dyn Db, package: Package, specifier: &str, imported: &str) -> bool {
   let Some((pkg, sub)) = split_bare(specifier) else {
@@ -1107,23 +1612,23 @@ pub fn bare_pkg_fn_is_pure(db: &dyn Db, package: Package, specifier: &str, impor
   let pkg_json = fs_read_json(&pkg_dir.join("package.json"));
   if let Some(json) = &pkg_json
     && pure_function_entries(json).iter().any(|entry| {
-      pure_entry_names(entry, specifier, imported) || pure_entry_names(entry, &pkg, imported)
+      entry == imported
+        || pure_entry_names(entry, specifier, imported)
+        || pure_entry_names(entry, &pkg, imported)
     })
   {
     return true;
   }
-  let dts = resolve_dts(&pkg_dir, pkg_json.as_ref(), &sub);
-  let mut candidates = js_candidates(&pkg_dir, &sub, pkg_json.as_ref(), dts.as_deref());
-  if let Some(dts) = &dts {
-    candidates.push(dts.clone());
-  }
-  any_file_annotates_pure(&candidates, imported)
+  let Some(selected) = selected_annotation_file(&pkg_dir, pkg_json.as_ref(), &sub) else {
+    return false;
+  };
+  file_annotates_pure(&selected, imported)
 }
 
-/// Whether the relative specifier's `imported` export is annotated pure.
+/// Whether the relative specifier's `imported` export is annotated
+/// pure in the one file it resolves to (from `from_dir`).
 ///
-/// The annotation is read from the file the specifier resolves to
-/// (relative to `from_dir`, the importing source file's directory).
+/// That file is the first existing candidate, never any candidate.
 /// Relative targets carry no package config of their own, so only
 /// the annotation counts.
 #[must_use]
@@ -1139,20 +1644,33 @@ pub fn relative_fn_is_pure(from_dir: &Path, specifier: &str, imported: &str) -> 
   for file in ["index.js", "index.mjs", "index.d.ts"] {
     candidates.push(base.join(file));
   }
-  any_file_annotates_pure(&candidates, imported)
+  let Some(selected) = candidates.iter().find(|p| p.is_file()) else {
+    return false;
+  };
+  file_annotates_pure(selected, imported)
 }
 
 #[cfg(test)]
 mod pure_tests {
-  use super::{annotated_pure_names, parse_json, pure_decl_name, pure_function_entries};
+  use std::path::PathBuf;
+
+  use super::{
+    annotated_pure_names,
+    file_annotates_pure,
+    parse_json,
+    pure_entry_names,
+    pure_function_entries,
+    selected_annotation_file,
+  };
+
+  fn names(text: &str) -> Vec<String> {
+    annotated_pure_names(text).into_iter().collect()
+  }
 
   #[test]
   fn annotation_precedes_export_function() {
     let text = "/* @__NO_SIDE_EFFECTS__ */\nexport function pureAdd(a, b) { return a + b }\n";
-    assert_eq!(
-      annotated_pure_names(text).into_iter().collect::<Vec<_>>(),
-      ["pureAdd"]
-    );
+    assert_eq!(names(text), ["pureAdd"]);
   }
 
   #[test]
@@ -1164,19 +1682,124 @@ mod pure_tests {
       /** doc @__NO_SIDE_EFFECTS__ */ export async function load() {}\n";
     let names = annotated_pure_names(text);
     assert!(names.contains("inc"), "{names:?}");
-    assert!(names.contains("tally"), "{names:?}");
     assert!(names.contains("load"), "{names:?}");
     assert!(!names.contains("raw"), "{names:?}");
+    assert!(
+      !names.contains("tally"),
+      "unexported locals never count: {names:?}"
+    );
     assert!(!names.contains("bar"), "{names:?}");
   }
 
   #[test]
-  fn default_export_names_default() {
-    let names = pure_decl_name("export default function main() {}").unwrap();
-    assert!(
-      names.contains("main") && names.contains("default"),
-      "{names:?}"
+  fn marker_in_line_comment_or_literal_does_not_count() {
+    let text = "// see @__NO_SIDE_EFFECTS__ for details\n\
+      /*h*/ export function impureA() { track() }\n\
+      const s = \"/* @__NO_SIDE_EFFECTS__ */ export function impureB() {}\";\n\
+      const t = `/* @__NO_SIDE_EFFECTS__ */ export function impureC() {}`;\n\
+      const u = `x ${\"/* @__NO_SIDE_EFFECTS__ */\"} y`;\n\
+      /* @__NO_SIDE_EFFECTS__ */ export function pureD() {}\n";
+    assert_eq!(names(text), ["pureD"]);
+  }
+
+  #[test]
+  fn inner_scope_and_private_annotations_do_not_grant_other_exports() {
+    let text = "export function wrap() { /* @__NO_SIDE_EFFECTS__ */ const f = (a) => a; return f }\n\
+      /* @__NO_SIDE_EFFECTS__ */ const g = (a) => { track(); return a }\n\
+      export function f(a) { track(); return a }\n\
+      export { g as gAlias }\n";
+    assert_eq!(names(text), ["gAlias"]);
+  }
+
+  #[test]
+  fn annotated_local_counts_only_under_its_exported_name() {
+    let text =
+      "/* @__NO_SIDE_EFFECTS__ */ function tally(a) { return a }\nexport { tally as inc }\n";
+    assert_eq!(names(text), ["inc"]);
+  }
+
+  #[test]
+  fn export_default_call_does_not_count() {
+    assert_eq!(
+      names("/* @__NO_SIDE_EFFECTS__ */ export default makeImpure()\n"),
+      Vec::<String>::new()
     );
+    assert_eq!(
+      names("/* @__NO_SIDE_EFFECTS__ */ export default function main() {}\n"),
+      ["default", "main"]
+    );
+    // Decision: an annotated anonymous default function declaration
+    // counts for `default` (the annotation precedes the declaration).
+    assert_eq!(
+      names("/* @__NO_SIDE_EFFECTS__ */ export default function () {}\n"),
+      ["default"]
+    );
+    assert_eq!(
+      names("/* @__NO_SIDE_EFFECTS__ */ function helper() {}\nexport default helper;\n"),
+      ["default"]
+    );
+  }
+
+  #[test]
+  fn bare_pure_entry_matches_no_foreign_export() {
+    assert!(!pure_entry_names("f", "dep", "f"));
+    assert!(pure_entry_names("dep/f", "dep", "f"));
+    assert!(pure_entry_names("dep.f", "dep", "f"));
+    assert!(!pure_entry_names("dep/f", "other", "f"));
+  }
+
+  #[test]
+  fn selected_annotation_file_is_the_resolved_entry() {
+    let dir = std::env::temp_dir().join(format!("togi-pure-selected-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |rel: &str, text: &str| {
+      let path: PathBuf = dir.join(rel);
+      std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+      std::fs::write(&path, text).unwrap();
+    };
+    write(
+      "browser.js",
+      "/* @__NO_SIDE_EFFECTS__ */ export function sel(a) { return a }\n",
+    );
+    write("node.js", "export function sel(a) { track(); return a }\n");
+    write(
+      "index.js",
+      "/* @__NO_SIDE_EFFECTS__ */ export function sel(a) { return a }\n",
+    );
+    write(
+      "index.d.ts",
+      "export declare function sel(a: number): number\n",
+    );
+    let json = parse_json(
+      "{\"exports\":{\".\":{\"types\":\"./index.d.ts\",\"browser\":\"./browser.js\",\
+       \"import\":\"./node.js\",\"default\":\"./node.js\"}}}",
+    )
+    .unwrap();
+    let selected = selected_annotation_file(&dir, Some(&json), "").unwrap();
+    assert_eq!(selected, dir.join("node.js"));
+    assert!(!file_annotates_pure(&selected, "sel"));
+
+    write(
+      "node.js",
+      "/* @__NO_SIDE_EFFECTS__ */ export function sel(a) { return a }\n",
+    );
+    let selected = selected_annotation_file(&dir, Some(&json), "").unwrap();
+    assert!(file_annotates_pure(&selected, "sel"));
+
+    std::fs::create_dir_all(dir.join("dist")).unwrap();
+    std::fs::write(
+      dir.join("dist/index.js"),
+      "export function sel(a) { track(); return a }\n",
+    )
+    .unwrap();
+    let dist_json = parse_json(
+      "{\"exports\":{\".\":{\"types\":\"./index.d.ts\",\"import\":\"./dist/index.js\"}}}",
+    )
+    .unwrap();
+    let selected = selected_annotation_file(&dir, Some(&dist_json), "").unwrap();
+    assert_eq!(selected, dir.join("dist/index.js"));
+    assert!(!file_annotates_pure(&selected, "sel"));
+    let _ = std::fs::remove_dir_all(&dir);
   }
 
   #[test]
