@@ -270,6 +270,11 @@ impl Checker<'_> {
     operator: Option<BinaryOp>,
     value: ExprId,
   ) {
+    // Assignment flows through the target binding (ADR-0024):
+    // a tainted value taints it, a clean one clears it, decided
+    // against the bindings in effect before the value is inferred.
+    let value_taint = self.unsafe_taint_kind(value);
+    self.update_assign_taint(target, operator.is_some(), value_taint);
     let target_ty = self.infer(target, None);
     // A member/index write on an `Extern` value performs `Js`
     // (reading a member does not).

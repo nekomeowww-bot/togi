@@ -259,20 +259,43 @@ impl Checker<'_> {
   /// only by an untracked (closure/handler parameter) frame is a
   /// parameter, never tainted.
   pub(super) fn unsafe_tainted_kind(&self, name: &str) -> Option<JsConversion> {
-    let frame = self
+    let (found, index) = self.live_binding_scan(name);
+    if !found {
+      // No live scope frame binds `name`: a module-level binding
+      // (or nothing at all) decides.
+      return self.module_binding_taint(name);
+    }
+    index.and_then(|index| self.unsafe_tainted_bindings.get(&index).copied())
+  }
+
+  /// `(a scope frame decisively binds name, its latest live
+  /// binding index)`: an untracked (parameter) frame or a frame
+  /// whose latest binding is clean decides with no index, so
+  /// module-level bindings never leak through a shadow.
+  fn live_binding_scan(&self, name: &str) -> (bool, Option<usize>) {
+    let Some(frame) = self
       .scopes
       .iter()
       .enumerate()
       .rev()
-      .find_map(|(index, scope)| scope.contains_key(name).then_some(index))?;
+      .find_map(|(index, scope)| scope.contains_key(name).then_some(index))
+    else {
+      return (false, None);
+    };
     let mark = match frame {
       0 => 0,
       frame_index => {
-        let position = self
+        let Some(position) = self
           .owned_scope_depths
           .iter()
-          .position(|depth| *depth == frame_index + 1)?;
-        *self.scope_binding_marks.get(position)?
+          .position(|depth| *depth == frame_index + 1)
+        else {
+          return (true, None);
+        };
+        let Some(mark) = self.scope_binding_marks.get(position) else {
+          return (true, None);
+        };
+        *mark
       },
     };
     for (index, (bound_name, _, _)) in self.bindings.iter().enumerate().rev() {
@@ -282,9 +305,98 @@ impl Checker<'_> {
       if bound_name != name || self.binding_is_dead(index) {
         continue;
       }
-      return self.unsafe_tainted_bindings.get(&index).copied();
+      return (true, Some(index));
+    }
+    (true, None)
+  }
+
+  /// The latest live binding index for `name`, when one decides.
+  fn live_binding_index(&self, name: &str) -> Option<usize> {
+    self.live_binding_scan(name).1
+  }
+
+  /// Sets (or, for `None`, clears) the taint of `name`'s current
+  /// binding: assignment flows through the binding, so a tainted
+  /// reassignment taints and a clean one cleans. A name with no
+  /// live local binding (a module-level `let mut` assigned from a
+  /// function) is not tracked here.
+  pub(super) fn set_binding_taint(&mut self, name: &str, kind: Option<JsConversion>) {
+    if let Some(index) = self.live_binding_index(name) {
+      match kind {
+        Some(kind) => {
+          self.unsafe_tainted_bindings.insert(index, kind);
+        },
+        None => {
+          self.unsafe_tainted_bindings.remove(&index);
+        },
+      }
+    }
+  }
+
+  /// The root binding name under a member/index chain.
+  fn root_binding_name(&self, mut target: ExprId) -> Option<String> {
+    for _ in 0 .. 64 {
+      match self.body.exprs.get(target.index())?.clone() {
+        Expr::Name(name) => return Some(name),
+        Expr::Member { object, .. } | Expr::Index { object, .. } => target = object,
+        _ => return None,
+      }
     }
     None
+  }
+
+  /// Records an assignment's taint effect: a plain-name target
+  /// takes the value's taint (a compound target keeps any taint
+  /// it had); a member/index store taints the container binding
+  /// when the stored value is tainted (a clean store never
+  /// clears it — other slots may still hold tainted values).
+  pub(super) fn update_assign_taint(
+    &mut self,
+    target: ExprId,
+    compound: bool,
+    value_taint: Option<JsConversion>,
+  ) {
+    match self.body.exprs.get(target.index()).cloned() {
+      Some(Expr::Name(name)) => {
+        let effective = if compound {
+          self.unsafe_tainted_kind(&name).or(value_taint)
+        } else {
+          value_taint
+        };
+        self.set_binding_taint(&name, effective);
+      },
+      Some(Expr::Member { .. } | Expr::Index { .. }) => {
+        if let Some(kind) = value_taint
+          && let Some(root) = self.root_binding_name(target)
+        {
+          self.set_binding_taint(&root, Some(kind));
+        }
+      },
+      _ => {},
+    }
+  }
+
+  /// A tainted value handed to a mutating collection call
+  /// (`push`/`set`/`add`/…) is stored into the receiver, so its
+  /// root binding becomes tainted.
+  fn taint_via_mutating_call(&mut self, callee: ExprId, arg_refs: &[ArgRef]) {
+    let Some(Expr::Member { object, name }) = self.body.exprs.get(callee.index()).cloned() else {
+      return;
+    };
+    if !matches!(
+      name.as_str(),
+      "push" | "set" | "add" | "insert" | "append" | "extend"
+    ) {
+      return;
+    }
+    let kind = arg_refs
+      .iter()
+      .find_map(|arg| self.unsafe_taint_in(arg.expr, false, 0));
+    if let Some(kind) = kind
+      && let Some(root) = self.root_binding_name(object)
+    {
+      self.set_binding_taint(&root, Some(kind));
+    }
   }
 
   /// The mutability of the latest live pattern binding of `name`
@@ -861,21 +973,65 @@ impl Checker<'_> {
   /// `unsafe { ... }`, exactly like spelling the conversion at
   /// the call site — aliasing it as a value cannot launder the
   /// gate. This also covers the pipe form, whose right-hand
-  /// name reaches here as the callee.
+  /// name reaches here as the callee, and callees that read the
+  /// tainted value out of a container (member/index) or are the
+  /// result of a call that produced it (a tainted callee, or a
+  /// same-module function returning it).
   fn check_tainted_callee(&mut self, callee: ExprId) {
-    if self.unsafe_depth == 0
-      && let Some(Expr::Name(name)) = self.body.exprs.get(callee.index()).cloned()
-      && let Some(kind) = self.unsafe_tainted_kind(&name)
-    {
-      self.issues.push(TypeIssue::new(
-        TYPE_MISMATCH_CODE,
+    if self.unsafe_depth != 0 {
+      return;
+    }
+    let (kind, name) = match self.body.exprs.get(callee.index()).cloned() {
+      Some(Expr::Name(name)) => match self.unsafe_tainted_kind(&name) {
+        Some(kind) => (kind, Some(name)),
+        None => return,
+      },
+      Some(Expr::Member { object, name }) => {
+        // A mutating collection method (`aliased.push(…)`) runs on
+        // the receiver *value* — which a conversion result binding
+        // legitimately is — it does not read a stored function out
+        // of a tainted container, so it is not the escape this
+        // flags. (Other method-style members never reach here:
+        // user methods, intrinsics and built-in members are
+        // applied before `apply_function`.)
+        let method_style = self
+          .expr_types
+          .get(&object)
+          .is_some_and(|receiver_ty| self.mutating_collection_method(receiver_ty, &name));
+        if method_style {
+          return;
+        }
+        match self.unsafe_taint_in(callee, false, 0) {
+          Some(kind) => (kind, None),
+          None => return,
+        }
+      },
+      Some(Expr::Index { .. } | Expr::Call { .. }) =>
+        match self.unsafe_taint_in(callee, false, 0) {
+          Some(kind) => (kind, None),
+          None => return,
+        },
+      _ => return,
+    };
+    let message = name.as_ref().map_or_else(
+      || {
+        format!(
+          "`{}` is only allowed inside `unsafe {{ ... }}`: it aliases the JavaScript value without a copy",
+          kind.spelling()
+        )
+      },
+      |name| {
         format!(
           "`{}` (bound as `{name}`) is only allowed inside `unsafe {{ ... }}`: it aliases the JavaScript value without a copy",
           kind.spelling()
-        ),
-        IssueAt::Expr(callee),
-      ));
-    }
+        )
+      },
+    );
+    self.issues.push(TypeIssue::new(
+      TYPE_MISMATCH_CODE,
+      message,
+      IssueAt::Expr(callee),
+    ));
   }
 
   pub(super) fn apply_function(
@@ -887,6 +1043,7 @@ impl Checker<'_> {
     context: Option<&ArgContext>,
   ) -> Type {
     self.check_tainted_callee(callee);
+    self.taint_via_mutating_call(callee, arg_refs);
     if let Some(ty) = self.apply_mutating_collection_call(call_id, callee, callee_ty, arg_refs) {
       return ty;
     }

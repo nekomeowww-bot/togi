@@ -527,3 +527,91 @@ fn imported_parse_int_stays_extern_with_js() {
     "import { parseInt } from './ext.js'\nexport fn g() -> Number with Js = parseInt('41')\n",
   );
 }
+
+#[test]
+fn unsafe_taint_escapes_via_assignment_module_level_and_containers() {
+  // HIGH-1a: assignment (not shadow `let`) sets taint, and a clean
+  // reassignment clears it — both directions flow through the
+  // binding, not the `let` that introduced it.
+  let assign_set = "fn f(a: JsArray<Int>) -> Array<Int> {\n  let mut g = Array::from\n  g = unsafe { Array::fromJsUnchecked }\n  g(a)\n}\n";
+  assert_has_code(assign_set, "togi/type-mismatch");
+  assert!(
+    rendered(assign_set).contains("unsafe"),
+    "{}",
+    rendered(assign_set)
+  );
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let mut g = unsafe { Array::fromJsUnchecked }\n  g = Array::from\n  g(a)\n}\n",
+  );
+  // A clean shadow `let` still clears taint (existing behavior).
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let g = unsafe { Array::fromJsUnchecked }\n  let g = Array::from\n  g(a)\n}\n",
+  );
+  // HIGH-1b: a module-level tainted binding is visible inside
+  // functions; a clean module binding, and a clean local shadow of
+  // a tainted module binding, stay clean.
+  let module_level =
+    "let g = unsafe { Array::fromJsUnchecked }\nfn f(a: JsArray<Int>) -> Array<Int> = g(a)\n";
+  assert_has_code(module_level, "togi/type-mismatch");
+  assert_clean("let g = Array::from\nfn f(a: JsArray<Int>) -> Array<Int> = g(a)\n");
+  assert_clean(
+    "let g = unsafe { Array::fromJsUnchecked }\nfn f(a: JsArray<Int>) -> Array<Int> {\n  let g = Array::from\n  g(a)\n}\n",
+  );
+  // HIGH-2a: taint stored in a record field / array element is
+  // caught at the member/index call, and when aliased out first.
+  assert_has_code(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let o = { g: unsafe { Array::fromJsUnchecked } }\n  o.g(a)\n}\n",
+    "togi/type-mismatch",
+  );
+  assert_has_code(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let o = { g: unsafe { Array::fromJsUnchecked } }\n  let h = o.g\n  h(a)\n}\n",
+    "togi/type-mismatch",
+  );
+  assert_has_code(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let arr = [unsafe { Array::fromJsUnchecked }]\n  arr[0](a)\n}\n",
+    "togi/type-mismatch",
+  );
+  // Stores into a clean container taint it (field, index, push).
+  assert_has_code(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let mut o = { g: Array::from }\n  o.g = unsafe { Array::fromJsUnchecked }\n  o.g(a)\n}\n",
+    "togi/type-mismatch",
+  );
+  assert_has_code(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let mut arr = [Array::from]\n  arr[0] = unsafe { Array::fromJsUnchecked }\n  arr[0](a)\n}\n",
+    "togi/type-mismatch",
+  );
+  assert_has_code(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let mut arr = [Array::from]\n  arr.push(unsafe { Array::fromJsUnchecked })\n  arr[0](a)\n}\n",
+    "togi/type-mismatch",
+  );
+  // Clean containers stay clean.
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let o = { g: Array::from }\n  o.g(a)\n}\n",
+  );
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let arr = [Array::from]\n  arr[0](a)\n}\n",
+  );
+  // HIGH-2b: a call result carrying the unchecked conversion — via
+  // a same-module function returning it, bound or called directly —
+  // is tainted; the checked conversion returned the same way is not.
+  assert_has_code(
+    "fn leak() = unsafe { Array::fromJsUnchecked }\nfn f(a: JsArray<Int>) -> Array<Int> {\n  let g = leak()\n  g(a)\n}\n",
+    "togi/type-mismatch",
+  );
+  assert_has_code(
+    "fn leak() = unsafe { Array::fromJsUnchecked }\nfn f(a: JsArray<Int>) -> Array<Int> = leak()(a)\n",
+    "togi/type-mismatch",
+  );
+  assert_clean(
+    "fn leak() = Array::from\nfn f(a: JsArray<Int>) -> Array<Int> {\n  let g = leak()\n  g(a)\n}\n",
+  );
+  // Method calls on a conversion *result* value stay clean: the
+  // `unsafe` grant covered producing the value, and `push`/`set`
+  // on it reads no stored conversion out of a container.
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Int {\n  let mut aliased = unsafe { Array::fromJsUnchecked(a) }\n  aliased.push(9)\n  aliased.length\n}\n",
+  );
+  assert_clean(
+    "fn f(m: JsMap<String, Int>) -> Int {\n  let mut aliased = unsafe { Map::fromJsUnchecked(m) }\n  aliased.set('k', 9)\n  9\n}\n",
+  );
+}
