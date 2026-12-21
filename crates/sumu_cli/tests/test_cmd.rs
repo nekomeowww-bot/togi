@@ -848,6 +848,98 @@ fn test_snapshot_update_line_separator_round_trips() {
 }
 
 #[test]
+fn test_snapshot_update_rewriting_existing_multiline_expected_collapses_fail_record() {
+  if !has_node() {
+    eprintln!("skipping multiline expected snapshot test: no node on PATH");
+    return;
+  }
+  let dir = root("snap-multiline-expected");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t2() {\n  let dynamic = 'line1\\nline2'\n  inspect('other', dynamic)\n}\n\n\
+     #[test]\nfn t() { inspect('line1\\nline3', 'line1\\nline2') }\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 1,
+    "non-literal failure t2 must keep exit 1 while t updates, got:\n{stdout}\n{stderr}"
+  );
+  let rewritten = fs::read_to_string(&src).unwrap();
+  assert!(
+    rewritten.contains("inspect('line1\\nline3', 'line1\\nline3')"),
+    "multiline inline snapshot must be rewritten:\n{rewritten}"
+  );
+  assert!(
+    stdout.contains("FAIL t2:"),
+    "earlier same-prefix failing test t2 must be preserved:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("ok t (snapshot updated)"),
+    "an updated multiline expected snapshot must print ok (snapshot updated):\n{stdout}"
+  );
+  assert!(
+    !stdout.contains("FAIL t:"),
+    "an updated multiline expected snapshot must not leave stale FAIL lines:\n{stdout}"
+  );
+  assert!(stdout.contains("1 passed, 1 failed"), "{stdout}");
+}
+
+#[test]
+fn test_snapshot_update_multiple_file_snapshots_in_one_test() {
+  if !has_node() {
+    eprintln!("skipping multi-file snapshot test: no node on PATH");
+    return;
+  }
+  let dir = root("snap-multi-file");
+  let src = dir.join("m.tg");
+  let first = dir.join("first.snap");
+  let second = dir.join("second.snap");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() {\n  inspect('one', file: 'first.snap')\n  inspect('two\\nline2', file: 'second.snap')\n}\n",
+  );
+  // First snapshot already matches; second snapshot is missing.
+  write(&dir, "first.snap", "one\n");
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(status, 0, "--update must exit 0, got:\n{stdout}\n{stderr}");
+  assert!(
+    second.is_file(),
+    "second.snap must be created when first.snap already matches:\n{stdout}"
+  );
+  assert_eq!(fs::read_to_string(&first).unwrap(), "one\n");
+  assert_eq!(fs::read_to_string(&second).unwrap(), "two\nline2\n");
+
+  // Updating an existing multiline file snapshot must also collapse cleanly.
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() {\n  inspect('one', file: 'first.snap')\n  inspect('two\\nupdated', file: 'second.snap')\n}\n",
+  );
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 0,
+    "second --update must exit 0, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("ok t (snapshot updated)") && !stdout.contains("FAIL t:"),
+    "updating a multiline file snapshot must collapse FAIL cleanly:\n{stdout}"
+  );
+  assert_eq!(fs::read_to_string(&second).unwrap(), "two\nupdated\n");
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 0,
+    "rerun against both snapshots must pass, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
 fn test_fuzz_flag_reports_more_cases_and_seed_on_failure() {
   if !has_node() {
     eprintln!("skipping --fuzz test: no node on PATH");

@@ -177,16 +177,15 @@ pub fn render_runner(
   let snapshot_expected_js = if options.update {
     // A flat watch list, not per-test: a `file:` site in a helper
     // fails under the calling test's name, so keying by the owning
-    // function would miss it. Inline sites watch their literal
-    // expected; `file:` sites watch their per-site sentinel.
+    // function would miss it. `site.expected` is the decoded literal
+    // (inline) or the existing snap contents — falling back to the
+    // per-site sentinel when missing (file:) — computed at
+    // collection, so already-matching file: snapshots pass during
+    // `--update` and later sites in the same test stay reachable.
     let mut values: Vec<String> = Vec::new();
-    for (index, site) in snapshot_sites.iter().enumerate() {
-      let expected = match &site.kind {
-        SnapshotKind::Inline { expected, .. } => expected.clone(),
-        SnapshotKind::File { .. } => snapshot_sentinel(index),
-      };
-      if !values.contains(&expected) {
-        values.push(expected);
+    for site in snapshot_sites.iter() {
+      if !values.contains(&site.expected) {
+        values.push(site.expected.clone());
       }
     }
     serde_json::to_string(&values).unwrap_or_else(|_| "[]".to_owned())
@@ -348,8 +347,6 @@ struct SnapshotActualPayload {
 #[derive(Clone, Debug)]
 pub enum SnapshotKind {
   Inline {
-    /// The decoded expected string.
-    expected: String,
     /// The literal exactly as written in the source.
     literal_text: String,
     /// Byte range of the literal in its file's source text.
@@ -371,6 +368,11 @@ type InlineEdit = (usize, usize, (usize, usize), String, String);
 pub struct SnapshotSite {
   pub file_index: usize,
   pub test_name: String,
+  /// Expected text compared at runtime: the decoded literal for
+  /// inline snapshots, or the existing `.snap` contents when present
+  /// and quotable (falling back to the per-site update sentinel when
+  /// missing, unreadable or unquotable) for `file:` snapshots.
+  pub expected: String,
   pub kind: SnapshotKind,
 }
 
@@ -426,6 +428,7 @@ pub fn collect_snapshot_sites(
   package: togi_db::Package,
   files: &[DiskFile],
   file_ids: &[togi_db::SourceFile],
+  origin_dir: &Path,
   filter: Option<&str>,
 ) -> Vec<SnapshotSite> {
   let mut sites = Vec::new();
@@ -473,9 +476,12 @@ pub fn collect_snapshot_sites(
         {
           let value_range = byte_range(with_map.source_map.expr_range(value_id));
           if let Some(arg_range) = named_file_arg_range(&disk.text, value_range) {
+            let expected =
+              effective_file_expected(origin_dir, files, file_index, name, snapshot_sentinel(sites.len()));
             sites.push(SnapshotSite {
               file_index,
               test_name: item.name.clone(),
+              expected,
               kind: SnapshotKind::File {
                 name: name.clone(),
                 arg_range,
@@ -493,8 +499,8 @@ pub fn collect_snapshot_sites(
             sites.push(SnapshotSite {
               file_index,
               test_name: item.name.clone(),
+              expected: expected.clone(),
               kind: SnapshotKind::Inline {
-                expected: expected.clone(),
                 literal_text: literal_text.to_owned(),
                 range,
               },
@@ -510,10 +516,12 @@ pub fn collect_snapshot_sites(
 /// The snapshot file for a `file:` site: next to the source file
 /// that holds the assertion. Absolute names and `..` escapes are
 /// refused (the site then never updates).
-fn snapshot_path(origin_dir: &Path, files: &[DiskFile], site: &SnapshotSite) -> Option<PathBuf> {
-  let SnapshotKind::File { name, .. } = &site.kind else {
-    return None;
-  };
+fn snapshot_path_for(
+  origin_dir: &Path,
+  files: &[DiskFile],
+  file_index: usize,
+  name: &str,
+) -> Option<PathBuf> {
   let name_path = Path::new(name);
   let escapes = name_path.is_absolute()
     || name_path.components().any(|component| {
@@ -525,9 +533,40 @@ fn snapshot_path(origin_dir: &Path, files: &[DiskFile], site: &SnapshotSite) -> 
   if escapes {
     return None;
   }
-  let disk = files.get(site.file_index)?;
+  let disk = files.get(file_index)?;
   let source_path = origin_dir.join(&disk.rel);
   Some(source_path.parent()?.join(name_path))
+}
+
+fn snapshot_path(origin_dir: &Path, files: &[DiskFile], site: &SnapshotSite) -> Option<PathBuf> {
+  let SnapshotKind::File { name, .. } = &site.kind else {
+    return None;
+  };
+  snapshot_path_for(origin_dir, files, site.file_index, name)
+}
+
+/// The runtime expected text for a `file:` snapshot site: the
+/// existing snapshot contents when present and quotable as a togi
+/// single-quoted literal, or [`SNAPSHOT_UPDATE_SENTINEL`] when
+/// missing, unreadable, escaping `origin_dir`, or carrying unquotable
+/// control characters. Reusing existing contents during `--update`
+/// lets already-matching `file:` snapshots pass so later snapshots in
+/// the same test can be reached and updated.
+fn effective_file_expected(
+  origin_dir: &Path,
+  files: &[DiskFile],
+  file_index: usize,
+  name: &str,
+  sentinel: String,
+) -> String {
+  let candidate = snapshot_path_for(origin_dir, files, file_index, name)
+    .and_then(|path| read_snapshot(&path))
+    .unwrap_or(sentinel.clone());
+  if quote_togi_string(&candidate).is_some() {
+    candidate
+  } else {
+    sentinel
+  }
 }
 
 /// A snapshot file's expected text: the file contents with exactly
@@ -931,11 +970,12 @@ fn render_doctest(doctest: &Doctest) -> String {
 
 /// A package copy whose `file:` snapshot assertions are rewritten
 /// to plain inline `inspect(value, '<expected>')` calls: the
-/// snapshot contents when present, the update sentinel while
-/// updating or when missing. The compiler's `file:` form emits
-/// nothing today, so this in-memory rewrite is what makes a plain
-/// run compare against the golden and an `--update` run surface
-/// the actual value in the failure message.
+/// snapshot contents when present and quotable, or the per-site
+/// update sentinel when missing. The compiler's `file:` form emits
+/// nothing today, so this in-memory rewrite is what makes both plain
+/// and `--update` runs compare against the golden and surface actual
+/// values on mismatch: already-matching `file:` sites pass during
+/// `--update`, so later sites in the same test stay reachable.
 ///
 /// `probe` names one inline site whose expected is rewritten to
 /// the given value instead (see `run_snapshot_probe`); while
@@ -992,16 +1032,7 @@ fn build_transformed_package_with(
       .filter(|(_, site)| site.file_index == file_index)
     {
       let (range, expected) = match &site.kind {
-        SnapshotKind::File { arg_range, .. } => {
-          let expected = if update && probe.is_none() {
-            snapshot_sentinel(site_index)
-          } else {
-            snapshot_path(origin_dir, files, site)
-              .and_then(|path| read_snapshot(&path))
-              .unwrap_or_else(|| SNAPSHOT_UPDATE_SENTINEL.to_owned())
-          };
-          (*arg_range, expected)
-        },
+        SnapshotKind::File { arg_range, .. } => (*arg_range, site.expected.clone()),
         SnapshotKind::Inline { range, .. } => {
           let Some((probe_index, probe_expected)) = probe else {
             continue;
@@ -1432,8 +1463,9 @@ fn apply_snapshot_updates(
   // (payload index, site index)
   let mut matched: Vec<(usize, usize)> = Vec::new();
   for (payload_index, (_, payload)) in payloads.iter().enumerate() {
-    // A `file:` failure reports its per-site sentinel, which names
-    // the exact site whatever test or helper called it.
+    // A `file:` failure against a missing snap reports its per-site
+    // sentinel, which names the exact site whatever test or helper
+    // called it.
     if let Some(site_index) = sentinel_site_index(&payload.expected) {
       if !used.contains(&site_index)
         && sites
@@ -1443,6 +1475,25 @@ fn apply_snapshot_updates(
         used.push(site_index);
         matched.push((payload_index, site_index));
       }
+      continue;
+    }
+    // A `file:` failure against an existing snap reports its contents
+    // as expected: match the first unused such site in source order
+    // (helper sites attribute by content here, since the payload
+    // name is the calling test, not the helper function).
+    let file_candidates: Vec<usize> = sites
+      .iter()
+      .enumerate()
+      .filter(|(site_index, site)| {
+        !used.contains(site_index)
+          && matches!(site.kind, SnapshotKind::File { .. })
+          && site.expected == payload.expected
+      })
+      .map(|(site_index, _)| site_index)
+      .collect();
+    if let Some(&site_index) = file_candidates.first() {
+      used.push(site_index);
+      matched.push((payload_index, site_index));
       continue;
     }
     // An inline failure reports its expected string. Sites sharing
@@ -1456,7 +1507,8 @@ fn apply_snapshot_updates(
       .filter(|(site_index, site)| {
         !used.contains(site_index)
           && site.test_name == payload.name
-          && matches!(&site.kind, SnapshotKind::Inline { expected, .. } if expected == &payload.expected)
+          && matches!(site.kind, SnapshotKind::Inline { .. })
+          && site.expected == payload.expected
       })
       .map(|(site_index, _)| site_index)
       .collect();
@@ -1535,10 +1587,10 @@ fn apply_snapshot_updates(
   write_failed |= inline_failed;
   let updated = updated_payloads.len();
   // Side-channel lines never print; an updated failure's whole
-  // `FAIL` record (which may span lines when the actual does)
-  // collapses to one `ok` line. The record ends at its payload
-  // line; its start is the first line after the previous payload
-  // line that opens the matching `FAIL` for this test.
+  // `FAIL` record (which may span lines when either expected or
+  // actual does) collapses to one `ok` line. The record ends at its
+  // payload line; scan back to the matching `FAIL <name>:` or
+  // `FAIL <name> (` header after the previous payload line.
   let mut dropped: std::collections::BTreeSet<usize> =
     payloads.iter().map(|(line_index, _)| *line_index).collect();
   let mut replacements: std::collections::BTreeMap<usize, String> =
@@ -1551,11 +1603,14 @@ fn apply_snapshot_updates(
       .filter(|line_index| line_index < payload_line)
       .max()
       .map_or(0, |previous| previous + 1);
-    let marker = format!("inspect failed: expected {}, got ", payload.expected);
-    let fail_prefix = format!("FAIL {}", payload.name);
-    if let Some(start) = (search_from .. *payload_line)
-      .find(|&index| lines[index].starts_with(&fail_prefix) && lines[index].contains(&marker))
-    {
+    let marker =
+      format!("inspect failed: expected {}, got ", payload.expected).replace("\r\n", "\n");
+    let fail_colon = format!("FAIL {}:", payload.name);
+    let fail_paren = format!("FAIL {} (", payload.name);
+    if let Some(start) = (search_from .. *payload_line).rev().find(|&index| {
+      (lines[index].starts_with(&fail_colon) || lines[index].starts_with(&fail_paren))
+        && lines[index .. *payload_line].join("\n").contains(&marker)
+    }) {
       replacements.insert(start, format!("ok {} (snapshot updated)", payload.name));
       dropped.extend(start .. *payload_line);
     }
@@ -1626,7 +1681,7 @@ fn run_tests(
     origin_dir.to_string_lossy().into_owned(),
     file_ids.to_vec(),
   );
-  let sites = collect_snapshot_sites(db, original_package, files, file_ids, filter);
+  let sites = collect_snapshot_sites(db, original_package, files, file_ids, origin_dir, filter);
   let doctests = collect_doctests(db, files, file_ids, filter);
   let transformed =
     build_transformed_package_with(files, &sites, origin_dir, options.update, None, &doctests);
