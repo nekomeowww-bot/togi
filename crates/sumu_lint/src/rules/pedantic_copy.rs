@@ -2,8 +2,12 @@
 //! aliasing copy site (`let ys = xs`) whose source binding is still
 //! used afterwards, where the copy is a real one — the source holds
 //! an `Array`/`Map`/`Set` or a record, the value shapes codegen
-//! clones on binding. No warning when the source is dead after the
-//! copy, and none for primitives or reference types (`JsArray` goes
+//! clones on binding. Qualified references through a namespace
+//! import (`vals.Point`) resolve to the actual declaration in the
+//! target file: only that declaration's shape counts, never a
+//! same-name declaration in this file. No warning when the source
+//! is dead after the copy, and none for primitives or reference
+//! types (`JsArray` goes
 //! through the same code path with no clone). A one-field newtype
 //! struct (`struct UserId(Int)`) is not a copyable record shape:
 //! codegen excludes it (its runtime value is its payload, not an
@@ -69,17 +73,63 @@ struct Decl {
   copyable: bool,
 }
 
+/// Type knowledge for the file types are being judged in:
+/// plain-struct names and aliases visible there, plus the
+/// namespace-alias → target-file map for qualified references.
+/// `file_path` scopes alias-cycle detection (empty for the linted
+/// root file, whose path need not be known here).
+struct TypeContext<'a> {
+  db: &'a togi_db::Database,
+  package: togi_db::Package,
+  structs: BTreeSet<String>,
+  aliases: BTreeMap<String, TogiSyntaxNode>,
+  namespaces: BTreeMap<String, togi_db::SourceFile>,
+  file_path: String,
+}
+
+impl<'a> TypeContext<'a> {
+  /// The knowledge for the file `root` was parsed from: its local
+  /// plain structs plus the plain structs it imports, its aliases,
+  /// and its namespace aliases.
+  fn for_syntax(
+    db: &'a togi_db::Database,
+    package: togi_db::Package,
+    root: &TogiSyntaxNode,
+    file_path: String,
+  ) -> Self {
+    let (mut structs, aliases) = collect_type_names(root);
+    extend_with_imported_plain_structs(db, package, root, &mut structs);
+    let namespaces = collect_namespace_imports(db, package, root);
+    Self {
+      db,
+      package,
+      structs,
+      aliases,
+      namespaces,
+      file_path,
+    }
+  }
+
+  fn for_file(
+    db: &'a togi_db::Database,
+    package: togi_db::Package,
+    file: togi_db::SourceFile,
+  ) -> Self {
+    let root = togi_db::parse(db, file).syntax();
+    Self::for_syntax(db, package, &root, file.path(db).to_owned())
+  }
+}
+
 pub fn check_pedantic_copies(
   db: &togi_db::Database,
   package: togi_db::Package,
   root: &TogiSyntaxNode,
   state: &mut State,
 ) {
-  let (mut structs, aliases) = collect_type_names(root);
   // Copyable-struct knowledge is scoped to this file (see
   // `extend_with_imported_plain_structs`).
-  extend_with_imported_plain_structs(db, package, root, &mut structs);
-  let mut decls = collect_decls(root, &structs, &aliases);
+  let ctx = TypeContext::for_syntax(db, package, root, String::new());
+  let mut decls = collect_decls(root, &ctx);
   decls.sort_by_key(|decl| decl.name_range.start());
   // A copy of an already-copyable binding is itself copyable; the
   // declarations are now in source order, so one pass propagates
@@ -231,11 +281,7 @@ struct RawDecl {
   init_name: Option<(String, TextRange)>,
 }
 
-fn collect_decls(
-  root: &TogiSyntaxNode,
-  structs: &BTreeSet<String>,
-  aliases: &BTreeMap<String, TogiSyntaxNode>,
-) -> Vec<RawDecl> {
+fn collect_decls(root: &TogiSyntaxNode, ctx: &TypeContext<'_>) -> Vec<RawDecl> {
   let mut decls = Vec::new();
   for node in root.descendants() {
     if push_scoped_pattern_bindings(&node, &mut decls) {
@@ -257,7 +303,7 @@ fn collect_decls(
           push_pattern_bindings(&mut decls, pattern.syntax(), scope);
           continue;
         };
-        let mut copyable = annotation_is_copyable(let_stmt.type_annotation(), structs, aliases);
+        let mut copyable = annotation_is_copyable(let_stmt.type_annotation(), ctx);
         let mut init_name = None;
         if !copyable && let Ok(initializer) = let_stmt.initializer() {
           let init = unwrap_parenthesized(initializer.syntax());
@@ -286,7 +332,7 @@ fn collect_decls(
           push_pattern_bindings(&mut decls, pattern.syntax(), scope);
           continue;
         };
-        let copyable = annotation_is_copyable(param.type_annotation(), structs, aliases);
+        let copyable = annotation_is_copyable(param.type_annotation(), ctx);
         decls.push(RawDecl {
           name,
           name_range: range,
@@ -319,7 +365,7 @@ fn collect_decls(
           continue;
         };
         let (name, range) = name_info(&name_node);
-        let copyable = annotation_is_copyable(param.type_annotation(), structs, aliases);
+        let copyable = annotation_is_copyable(param.type_annotation(), ctx);
         decls.push(RawDecl {
           name,
           name_range: range,
@@ -507,6 +553,165 @@ fn imported_plain_struct_names(
     }
   }
   names
+}
+
+/// Local namespace aliases of this file mapped to the package file
+/// each names: `import * as vals from './vals.tg'` (also in the
+/// `import def, * as vals from …` combined form), and a named import
+/// of a namespace another file re-exports (`import { shapes } from
+/// './barrel.tg'` where the barrel has `export * as shapes from
+/// './shape.tg'`), under its local alias when renamed.
+fn collect_namespace_imports(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  root: &TogiSyntaxNode,
+) -> BTreeMap<String, togi_db::SourceFile> {
+  let mut namespaces = BTreeMap::new();
+  let from_path = current_file_path(db, package, root);
+  for node in root.descendants() {
+    if node.kind() != TogiSyntaxKind::TOGI_IMPORT_DECLARATION {
+      continue;
+    }
+    let Some(import) = TogiImportDeclaration::cast(node) else {
+      continue;
+    };
+    let Some(specifier) = module_specifier(import.source_clause()) else {
+      continue;
+    };
+    let Some(target) = target_package_file(db, package, from_path.as_deref(), &specifier) else {
+      continue;
+    };
+    match import.specifiers() {
+      Some(togi_syntax::AnyTogiImportSpecifiers::TogiNamespaceSpecifier(namespace)) => {
+        if let Ok(name_node) = namespace.name() {
+          namespaces.insert(name_info(&name_node).0, target);
+        }
+      },
+      Some(togi_syntax::AnyTogiImportSpecifiers::TogiNamedImports(named)) => {
+        for spec in &named.specifiers() {
+          let Ok(spec) = spec else {
+            continue;
+          };
+          let Ok(imported_node) = spec.name() else {
+            continue;
+          };
+          let imported = name_info(&imported_node).0;
+          let local = spec
+            .alias()
+            .map_or_else(|| imported.clone(), |alias| name_info(&alias).0);
+          if let Some(ns_target) =
+            exported_namespace_target(db, package, target, &imported, &mut BTreeSet::new())
+          {
+            namespaces.insert(local, ns_target);
+          }
+        }
+      },
+      None => {},
+    }
+  }
+  namespaces
+}
+
+/// The package file `file` exports under `exported` as a namespace
+/// (an `export * as exported from '…'` declaration), following
+/// named re-exports of such a namespace back to the declaring file.
+fn exported_namespace_target(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  file: togi_db::SourceFile,
+  exported: &str,
+  visited: &mut BTreeSet<(String, String)>,
+) -> Option<togi_db::SourceFile> {
+  let path = file.path(db).to_owned();
+  if !visited.insert((path.clone(), exported.to_owned())) {
+    return None;
+  }
+  let root = togi_db::parse(db, file).syntax();
+  for node in root.descendants() {
+    match node.kind() {
+      TogiSyntaxKind::TOGI_EXPORT_ALL_DECLARATION => {
+        let Some(decl) = TogiExportAllDeclaration::cast(node) else {
+          continue;
+        };
+        let Some(name_node) = decl.name() else {
+          continue;
+        };
+        if name_info(&name_node).0 != exported {
+          continue;
+        }
+        let Some(specifier) = module_specifier(decl.source_clause()) else {
+          continue;
+        };
+        if let Some(target) = target_package_file(db, package, Some(&path), &specifier) {
+          return Some(target);
+        }
+      },
+      TogiSyntaxKind::TOGI_EXPORT_NAMED_DECLARATION => {
+        let Some(decl) = TogiExportNamedDeclaration::cast(node) else {
+          continue;
+        };
+        let Some(specifier) = module_specifier(decl.source_clause()) else {
+          continue;
+        };
+        for spec in &decl.specifiers() {
+          let Ok(spec) = spec else {
+            continue;
+          };
+          let Ok(name_node) = spec.name() else {
+            continue;
+          };
+          let exported_here = spec
+            .alias()
+            .map_or_else(|| name_info(&name_node).0, |alias| name_info(&alias).0);
+          if exported_here != exported {
+            continue;
+          }
+          let imported = name_info(&name_node).0;
+          if let Some(target) = target_package_file(db, package, Some(&path), &specifier)
+            && let Some(found) = exported_namespace_target(db, package, target, &imported, visited)
+          {
+            return Some(found);
+          }
+        }
+      },
+      _ => {},
+    }
+  }
+  None
+}
+
+/// Whether the member named by `rest` (the segments after a
+/// namespace alias) of `file` is a copyable type there: a plain
+/// struct declared (or re-exported) in `file`, or a type alias in
+/// `file` of a copyable type judged in `file`'s own context.
+/// Deeper paths go through namespaces `file` itself re-exports.
+fn qualified_member_is_copyable(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  file: togi_db::SourceFile,
+  rest: &[String],
+  visited: &mut BTreeSet<String>,
+) -> bool {
+  if rest.len() == 1 {
+    if plain_struct_declared_in(db, package, file, &rest[0], &mut BTreeSet::new()) {
+      return true;
+    }
+    let ctx = TypeContext::for_file(db, package, file);
+    let Some(alias_ty) = ctx.aliases.get(&rest[0]).cloned() else {
+      return false;
+    };
+    let key = format!("{}:{}", ctx.file_path, rest[0]);
+    if !visited.insert(key) {
+      return false;
+    }
+    type_is_copyable(&alias_ty, &ctx, visited)
+  } else if let Some(next) =
+    exported_namespace_target(db, package, file, &rest[0], &mut BTreeSet::new())
+  {
+    qualified_member_is_copyable(db, package, next, &rest[1 ..], visited)
+  } else {
+    false
+  }
 }
 
 /// Whether `file` declares `name` as a plain-object struct,
@@ -743,15 +948,11 @@ fn push_pattern_bindings(decls: &mut Vec<RawDecl>, pattern: &TogiSyntaxNode, sco
 }
 
 /// Whether an optional type annotation proves a copyable type.
-fn annotation_is_copyable(
-  annotation: Option<TogiTypeAnnotation>,
-  structs: &BTreeSet<String>,
-  aliases: &BTreeMap<String, TogiSyntaxNode>,
-) -> bool {
+fn annotation_is_copyable(annotation: Option<TogiTypeAnnotation>, ctx: &TypeContext<'_>) -> bool {
   annotation.is_some_and(|annotation| {
     annotation
       .ty()
-      .is_ok_and(|ty| type_is_copyable(ty.syntax(), structs, aliases, &mut BTreeSet::new()))
+      .is_ok_and(|ty| type_is_copyable(ty.syntax(), ctx, &mut BTreeSet::new()))
   })
 }
 
@@ -790,13 +991,15 @@ fn initializer_is_copyable(init: &TogiSyntaxNode) -> bool {
 }
 
 /// Whether a type is one whose values codegen clones on binding:
-/// `Array`/`Map`/`Set`, a record type, a local struct name, or a
-/// local alias of one of those. Reference types (`JsArray` and
+/// `Array`/`Map`/`Set`, a record type, a plain struct name visible
+/// in this file, or an alias of one of those. A qualified
+/// reference (`vals.Point`) is judged by the declaration it names
+/// in the namespace target file alone — never by a same-name
+/// declaration in this file. Reference types (`JsArray` and
 /// friends) and primitives are not.
 fn type_is_copyable(
   ty: &TogiSyntaxNode,
-  structs: &BTreeSet<String>,
-  aliases: &BTreeMap<String, TogiSyntaxNode>,
+  ctx: &TypeContext<'_>,
   visited: &mut BTreeSet<String>,
 ) -> bool {
   match ty.kind() {
@@ -807,26 +1010,37 @@ fn type_is_copyable(
       };
       paren
         .ty()
-        .is_ok_and(|inner| type_is_copyable(inner.syntax(), structs, aliases, visited))
+        .is_ok_and(|inner| type_is_copyable(inner.syntax(), ctx, visited))
     },
     TogiSyntaxKind::TOGI_REFERENCE_TYPE => {
       let Some(reference) = togi_syntax::TogiReferenceType::cast(ty.clone()) else {
         return false;
       };
-      let names = reference.names();
-      let Some(Ok(last)) = (&names).into_iter().next_back() else {
-        return false;
-      };
-      let head = name_info(&last).0;
-      if matches!(head.as_str(), "Array" | "Map" | "Set") || structs.contains(&head) {
-        return true;
+      let mut segments = Vec::new();
+      for name in &reference.names() {
+        let Ok(name) = name else {
+          return false;
+        };
+        segments.push(name_info(&name).0);
       }
-      if visited.insert(head.clone())
-        && let Some(target) = aliases.get(&head)
-      {
-        return type_is_copyable(target, structs, aliases, visited);
+      if segments.len() == 1 {
+        let head = &segments[0];
+        if matches!(head.as_str(), "Array" | "Map" | "Set") || ctx.structs.contains(head) {
+          return true;
+        }
+        let key = format!("{}:{head}", ctx.file_path);
+        if visited.insert(key)
+          && let Some(target) = ctx.aliases.get(head)
+        {
+          return type_is_copyable(target, ctx, visited);
+        }
+        false
+      } else if let Some(target) = ctx.namespaces.get(&segments[0]) {
+        let target = *target;
+        qualified_member_is_copyable(ctx.db, ctx.package, target, &segments[1 ..], visited)
+      } else {
+        false
       }
-      false
     },
     _ => false,
   }

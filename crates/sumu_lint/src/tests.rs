@@ -913,3 +913,191 @@ fn pedantic_copy_struct_knowledge_is_scoped_per_file() {
   );
   assert_eq!(imported_up.len(), 1, "{imported_up:?}");
 }
+
+#[test]
+fn pedantic_copy_resolves_namespace_qualified_types() {
+  let lint_target = |files: &[(&str, &str)], target: &str| {
+    let db = togi_db::Database::default();
+    let source_files: Vec<_> = files
+      .iter()
+      .map(|(path, source)| {
+        togi_db::SourceFile::new(&db, (*path).to_owned(), (*source).to_owned(), FileKind::Tg)
+      })
+      .collect();
+    let target_file = source_files
+      .iter()
+      .copied()
+      .find(|file| file.path(&db) == target)
+      .expect("target file in package");
+    let package = togi_db::Package::new(&db, String::new(), source_files);
+    lint_file(&db, package, target_file, &LintConfig::default())
+      .into_iter()
+      .filter(|d| d.code == PEDANTIC_COPY_CODE)
+      .collect::<Vec<_>>()
+  };
+  // A namespace-qualified plain struct warns even though this file
+  // declares no `Point` at all.
+  let namespace_plain = lint_target(
+    &[
+      ("vals.tg", "export struct Point { x: Int }\n"),
+      (
+        "main.tg",
+        "import * as vals from './vals.tg'\n\
+         fn f(p: vals.Point) -> Int {\n  let q = p\n  p.x + q.x\n}\n",
+      ),
+    ],
+    "main.tg",
+  );
+  assert_eq!(namespace_plain.len(), 1, "{namespace_plain:?}");
+  // A namespace-qualified newtype stays silent even though this
+  // file declares a plain `Point`: the qualified name never falls
+  // back to the local declaration.
+  let namespace_newtype = lint_target(
+    &[
+      ("vals.tg", "export struct Point(Int)\n"),
+      (
+        "main.tg",
+        "import * as vals from './vals.tg'\n\
+         struct Point { x: Int }\n\
+         fn f(p: vals.Point) -> Array<vals.Point> {\n  let q = p\n  [q, p]\n}\n",
+      ),
+    ],
+    "main.tg",
+  );
+  assert!(
+    namespace_newtype.is_empty(),
+    "namespace newtype must not warn: {namespace_newtype:?}"
+  );
+  // The reverse shapes: a local newtype does not suppress a
+  // namespace-qualified plain struct of the same name.
+  let namespace_plain_local_newtype = lint_target(
+    &[
+      ("vals.tg", "export struct Point { x: Int }\n"),
+      (
+        "main.tg",
+        "import * as vals from './vals.tg'\n\
+         struct Point(Int)\n\
+         fn f(p: vals.Point) -> Int {\n  let q = p\n  p.x + q.x\n}\n",
+      ),
+    ],
+    "main.tg",
+  );
+  assert_eq!(
+    namespace_plain_local_newtype.len(),
+    1,
+    "{namespace_plain_local_newtype:?}"
+  );
+  // A qualified name whose head is not a namespace import of this
+  // file proves nothing, local plain `Point` notwithstanding.
+  let unknown_namespace = lint_target(
+    &[(
+      "main.tg",
+      "struct Point { x: Int }\n\
+       fn f(p: other.Point) -> Int {\n  let q = p\n  p.x + q.x\n}\n",
+    )],
+    "main.tg",
+  );
+  assert!(
+    unknown_namespace.is_empty(),
+    "unimported qualified name must not warn: {unknown_namespace:?}"
+  );
+}
+
+#[test]
+fn pedantic_copy_resolves_aliased_namespace_forms() {
+  let lint_target = |files: &[(&str, &str)], target: &str| {
+    let db = togi_db::Database::default();
+    let source_files: Vec<_> = files
+      .iter()
+      .map(|(path, source)| {
+        togi_db::SourceFile::new(&db, (*path).to_owned(), (*source).to_owned(), FileKind::Tg)
+      })
+      .collect();
+    let target_file = source_files
+      .iter()
+      .copied()
+      .find(|file| file.path(&db) == target)
+      .expect("target file in package");
+    let package = togi_db::Package::new(&db, String::new(), source_files);
+    lint_file(&db, package, target_file, &LintConfig::default())
+      .into_iter()
+      .filter(|d| d.code == PEDANTIC_COPY_CODE)
+      .collect::<Vec<_>>()
+  };
+  // The namespace alias need not match the file stem, including in
+  // the combined default-plus-namespace import form.
+  let aliased = lint_target(
+    &[
+      ("vals.tg", "export struct Point { x: Int }\n"),
+      (
+        "main.tg",
+        "import fallback, * as v from './vals.tg'\n\
+         fn f(p: v.Point) -> Int {\n  let q = p\n  p.x + q.x\n}\n",
+      ),
+    ],
+    "main.tg",
+  );
+  assert_eq!(aliased.len(), 1, "{aliased:?}");
+  // A namespace re-exported by a barrel and imported by name
+  // (here renamed) resolves the same way.
+  let barrel_newtype = lint_target(
+    &[
+      ("vals.tg", "export struct Point(Int)\n"),
+      ("barrel.tg", "export * as vals from './vals.tg'\n"),
+      (
+        "main.tg",
+        "import { vals as v } from './barrel.tg'\n\
+         struct Point { x: Int }\n\
+         fn f(p: v.Point) -> Array<v.Point> {\n  let q = p\n  [q, p]\n}\n",
+      ),
+    ],
+    "main.tg",
+  );
+  assert!(
+    barrel_newtype.is_empty(),
+    "renamed barrel namespace newtype must not warn: {barrel_newtype:?}"
+  );
+  let barrel_plain = lint_target(
+    &[
+      ("vals.tg", "export struct Point { x: Int }\n"),
+      ("barrel.tg", "export * as vals from './vals.tg'\n"),
+      (
+        "main.tg",
+        "import { vals } from './barrel.tg'\n\
+         fn f(p: vals.Point) -> Int {\n  let q = p\n  p.x + q.x\n}\n",
+      ),
+    ],
+    "main.tg",
+  );
+  assert_eq!(barrel_plain.len(), 1, "{barrel_plain:?}");
+  // A local alias of the qualified type, and an alias declared in
+  // the namespace target file, follow the qualified resolution.
+  let via_local_alias = lint_target(
+    &[
+      ("vals.tg", "export struct Point { x: Int }\n"),
+      (
+        "main.tg",
+        "import * as vals from './vals.tg'\n\
+         type P = vals.Point\n\
+         fn f(p: P) -> Int {\n  let q = p\n  p.x + q.x\n}\n",
+      ),
+    ],
+    "main.tg",
+  );
+  assert_eq!(via_local_alias.len(), 1, "{via_local_alias:?}");
+  let via_target_alias = lint_target(
+    &[
+      (
+        "vals.tg",
+        "export struct Point { x: Int }\nexport type P = Point\n",
+      ),
+      (
+        "main.tg",
+        "import * as vals from './vals.tg'\n\
+         fn f(p: vals.P) -> Int {\n  let q = p\n  p.x + q.x\n}\n",
+      ),
+    ],
+    "main.tg",
+  );
+  assert_eq!(via_target_alias.len(), 1, "{via_target_alias:?}");
+}
