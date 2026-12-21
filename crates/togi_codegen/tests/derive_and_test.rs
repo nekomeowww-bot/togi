@@ -80,10 +80,14 @@ fn derive_emits_functions_and_structural_equality() {
   ] {
     assert!(code.contains(needle), "missing {needle}:\n{code}");
   }
-  // `Eq` compares fields structurally, not by reference.
+  // `Eq` compares fields structurally through the recursive
+  // `User$eq` helper, not by reference.
   assert!(
-    code.contains("first.id === second.id") && code.contains("first.name === second.name"),
-    "structural equality missing:\n{code}"
+    code.contains("User$eq(first, second)")
+      && code.contains("function User$eq(a, b)")
+      && code.contains("a.id === b.id")
+      && code.contains("a.name === b.name"),
+    "structural equality helper missing:\n{code}"
   );
   // Decode rejects a wrong-typed field at runtime.
   assert!(
@@ -109,6 +113,123 @@ fn test_mode_emits_test_functions() {
     code.contains("export function $test_userIdRoundTrips()")
       && code.contains("export function $test_statusRoundTrips()"),
     "test-mode exports missing:\n{code}"
+  );
+}
+
+#[test]
+fn recursive_eq_helper_bounds_neg_emission_and_runs() {
+  if !has_node() {
+    eprintln!("skipping node recursive-eq test: no node on PATH");
+    return;
+  }
+  // Regression: inlining the `Neg` recursion emitted ~242KB for one
+  // `==`; the recursive helper keeps the whole module small.
+  let source = "\
+#[derive(Eq)]\n\
+export enum Expr {\n\
+  Lit(Int),\n\
+  Neg(Expr),\n\
+}\n\
+export fn same(a: Expr, b: Expr) -> Bool = a == b\n";
+  let code = emit(source, false);
+  assert!(
+    code.len() < 5_000,
+    "neg eq emission must stay small, got {} bytes:\n{code}",
+    code.len()
+  );
+  assert!(
+    code.contains("export function Expr$eq(a, b)") && code.contains("Expr$eq(a.value, b.value)"),
+    "recursive Expr$eq helper missing:\n{code}"
+  );
+  let stdout = run_node(
+    "recursive-eq",
+    &code,
+    "import * as m from './m.js';\n\
+     const lit = (v) => ({ type: 'Lit', value: v });\n\
+     const neg = (v) => ({ type: 'Neg', value: v });\n\
+     console.log(m.same(neg(neg(lit(1))), neg(neg(lit(1)))));\n\
+     console.log(m.same(neg(neg(lit(1))), neg(lit(1))));\n\
+     console.log(m.same(lit(NaN), lit(NaN)));\n\
+     console.log(m.same(lit(1), neg(lit(1))));\n",
+  );
+  assert_eq!(
+    stdout.trim(),
+    "true\nfalse\ntrue\nfalse",
+    "neg eq results:\n{stdout}\n{code}"
+  );
+}
+
+#[test]
+fn branching_recursive_eq_compiles_and_runs() {
+  if !has_node() {
+    eprintln!("skipping node branching-eq test: no node on PATH");
+    return;
+  }
+  // Regression: inlining the two-field `Add` recursion blew up
+  // exponentially and OOM-killed the compiler; merely emitting is
+  // the regression check, plus runtime spot-checks.
+  let source = "\
+#[derive(Eq)]\n\
+export enum Expr {\n\
+  Lit(Int),\n\
+  Add { left: Expr, right: Expr },\n\
+}\n\
+export fn same(a: Expr, b: Expr) -> Bool = a == b\n";
+  let code = emit(source, false);
+  assert!(
+    code.len() < 5_000,
+    "add eq emission must stay small, got {} bytes:\n{code}",
+    code.len()
+  );
+  assert!(
+    code.contains("Expr$eq(a.left, b.left)") && code.contains("Expr$eq(a.right, b.right)"),
+    "recursive Expr$eq calls missing:\n{code}"
+  );
+  let stdout = run_node(
+    "branching-eq",
+    &code,
+    "import * as m from './m.js';\n\
+     const lit = (v) => ({ type: 'Lit', value: v });\n\
+     const add = (l, r) => ({ type: 'Add', left: l, right: r });\n\
+     console.log(m.same(add(lit(1), add(lit(2), lit(3))), add(lit(1), add(lit(2), lit(3)))));\n\
+     console.log(m.same(add(lit(1), add(lit(2), lit(3))), add(lit(1), add(lit(2), lit(4)))));\n\
+     console.log(m.same(add(lit(1), lit(2)), lit(1)));\n",
+  );
+  assert_eq!(
+    stdout.trim(),
+    "true\nfalse\nfalse",
+    "add eq results:\n{stdout}\n{code}"
+  );
+}
+
+#[test]
+fn generic_eq_helper_substitutes_composite_argument() {
+  if !has_node() {
+    eprintln!("skipping node generic-eq test: no node on PATH");
+    return;
+  }
+  // `Box<Array<Int>>` must compare its field element-wise through
+  // the comparator passed to `Box$eq`, not by reference.
+  let source = "\
+#[derive(Eq)]\n\
+export struct Box<T> { value: T }\n\
+export fn sameBox(first: Box<Array<Int>>, second: Box<Array<Int>>) -> Bool = first == second\n";
+  let code = emit(source, false);
+  assert!(
+    code.contains("function Box$eq(a, b, $eq_T)") && code.contains("Box$eq(first, second,"),
+    "generic Box$eq helper missing:\n{code}"
+  );
+  let stdout = run_node(
+    "generic-eq",
+    &code,
+    "import * as m from './m.js';\n\
+     console.log(m.sameBox({ value: [1, 2] }, { value: [1, 2] }));\n\
+     console.log(m.sameBox({ value: [1, 2] }, { value: [1, 3] }));\n",
+  );
+  assert_eq!(
+    stdout.trim(),
+    "true\nfalse",
+    "generic eq results:\n{stdout}\n{code}"
   );
 }
 

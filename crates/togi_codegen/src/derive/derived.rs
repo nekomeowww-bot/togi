@@ -11,6 +11,7 @@ use crate::{
     decode::{InvariantCtx, decode_expr, decode_invariant_guards, invariant_temp_name},
     default_hash::{emit_enum_default, emit_enum_hash, emit_struct_default, emit_struct_hash},
     encode::encode_expr,
+    eq_helper::{emit_enum_eq, emit_struct_eq},
     inspect::inspect_expr,
     js_key,
     js_prop,
@@ -20,7 +21,7 @@ use crate::{
 };
 
 /// The synthesized `Type$encode` / `Type$decode` / `Type$inspect` /
-/// `Type$default` / `Type$hash` functions for every type this module
+/// `Type$default` / `Type$hash` / `Type$eq` functions for every type this module
 /// declares with those derives (ADR-0009), plus the cross-module
 /// imports they need. Static
 /// nested-`None` depths the generated decode code references are
@@ -61,7 +62,13 @@ pub fn derived_functions(
       Item::Enum(item) => (&item.name, item.exported, item.derives),
       _ => continue,
     };
-    if !(derives.encode || derives.decode || derives.inspect || derives.default || derives.hash) {
+    if !(derives.encode
+      || derives.decode
+      || derives.inspect
+      || derives.default
+      || derives.hash
+      || derives.eq)
+    {
       continue;
     }
     let exported = exported || listed.contains(name.as_str());
@@ -111,6 +118,19 @@ pub fn derived_functions(
             &mut out,
           );
         }
+        if derives.eq {
+          emit_struct_eq(
+            db,
+            package,
+            name,
+            prefix,
+            &fields,
+            &struct_item.generic_params,
+            &ctx.current.clone(),
+            &mut ctx.imports,
+            &mut out,
+          );
+        }
       },
       Item::Enum(enum_item) => {
         let variants = togi_types::enum_variants(db, package, file, enum_item.id).variants;
@@ -144,6 +164,20 @@ pub fn derived_functions(
             prefix,
             &enum_item.tag,
             &variants,
+            &ctx.current.clone(),
+            &mut ctx.imports,
+            &mut out,
+          );
+        }
+        if derives.eq {
+          emit_enum_eq(
+            db,
+            package,
+            name,
+            prefix,
+            &enum_item.tag,
+            &variants,
+            &enum_item.generic_params,
             &ctx.current.clone(),
             &mut ctx.imports,
             &mut out,

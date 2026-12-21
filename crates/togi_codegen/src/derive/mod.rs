@@ -8,6 +8,7 @@ pub mod derived;
 pub mod encode;
 pub mod eq;
 pub mod eq_expr;
+pub mod eq_helper;
 pub mod inspect;
 
 use crate::{derive::eq::EqShape, emitter::is_valid_ident};

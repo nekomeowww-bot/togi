@@ -177,68 +177,51 @@ impl<'a> Emitter<'a> {
     let Some(shape) = self.eq_shape_for(ty) else {
       return self.strict_eq_expr(span, l, r);
     };
-    match shape {
-      EqShape::Struct { fields, .. } => {
-        if fields.is_empty() {
-          return Expression::new_boolean_literal(span, true, &self.builder);
-        }
-        let mut parts = Vec::new();
-        for (key, field_ty) in &fields {
-          if key.is_empty() {
-            parts.push(self.eq_expr(span, field_ty, l, r, depth + 1));
-          } else {
-            parts.push(self.eq_expr(
-              span,
-              field_ty,
-              &EqOperand::Field(Box::new(l.clone()), key.clone()),
-              &EqOperand::Field(Box::new(r.clone()), key.clone()),
-              depth + 1,
-            ));
-          }
-        }
-        self.and_all(span, parts)
-      },
-      EqShape::Enum { tag, variants, .. } => {
-        if variants.iter().all(|(_, fields)| fields.is_empty()) {
-          return self.strict_eq_expr(span, l, r);
-        }
-        let mut alternate = Expression::new_boolean_literal(span, false, &self.builder);
-        for (variant_name, fields) in variants.iter().rev() {
-          let disc_eq = |emitter: &Self, operand: &EqOperand| {
-            Expression::new_binary_expression(
-              span,
-              emitter.eq_disc_expr(span, operand, &tag),
-              BinaryOperator::StrictEquality,
-              Expression::new_string_literal(
-                span,
-                emitter.alloc(variant_name),
-                None,
-                &emitter.builder,
-              ),
-              &emitter.builder,
-            )
-          };
-          let condition = self.and_all(span, vec![disc_eq(self, l), disc_eq(self, r)]);
-          let consequent = if fields.is_empty() {
-            Expression::new_boolean_literal(span, true, &self.builder)
-          } else {
-            let mut parts = Vec::new();
-            for (key, field_ty) in fields {
-              parts.push(self.eq_expr(
-                span,
-                field_ty,
-                &EqOperand::Field(Box::new(l.clone()), key.clone()),
-                &EqOperand::Field(Box::new(r.clone()), key.clone()),
-                depth + 1,
-              ));
-            }
-            self.and_all(span, parts)
-          };
-          alternate = self.conditional_expr(span, condition, consequent, alternate);
-        }
-        alternate
-      },
+    let generic_params = match &shape {
+      EqShape::Struct { generic_params, .. } | EqShape::Enum { generic_params, .. } =>
+        generic_params.clone(),
+    };
+    let togi_types::TypeData::Nominal { decl, args, .. } = ty.data() else {
+      return self.strict_eq_expr(span, l, r);
+    };
+    let decl = decl.clone();
+    let args = args.clone();
+    // Compare through the recursive `Type$eq` helper emitted in the
+    // declaring module (`derive/eq_helper.rs`), never by inlining the
+    // shape here: inlining a recursive shape expands without bound.
+    // A generic declaration's helper takes one trailing comparator
+    // per type parameter; the comparator for the concrete argument
+    // is an arrow over this same structural equality, so e.g.
+    // `Box<Array<Int>>` still compares its field element-wise.
+    let js_name = format!("{}${}", decl.name, "eq");
+    let callee = self.method_fn_expr(span, &js_name, &decl.module);
+    let mut call_args = vec![self.eq_operand_expr(span, l), self.eq_operand_expr(span, r)];
+    for (index, _) in generic_params.iter().enumerate() {
+      let arg_ty = args
+        .get(index)
+        .cloned()
+        .unwrap_or_else(togi_types::Type::unknown);
+      let x = self.fresh_temp();
+      let y = self.fresh_temp();
+      let body = self.eq_expr(
+        span,
+        &arg_ty,
+        &EqOperand::Name(x.clone()),
+        &EqOperand::Name(y.clone()),
+        depth + 1,
+      );
+      let formal = self.formal_params(&[x, y], &[], span);
+      call_args.push(Expression::new_arrow_function_expression(
+        span,
+        false,
+        None,
+        formal,
+        None,
+        ArrowFunctionBody::from(body),
+        &self.builder,
+      ));
     }
+    self.call_expr(span, callee, call_args)
   }
 
   fn eq_array_expr(
