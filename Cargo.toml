@@ -56,6 +56,9 @@ biome_ungrammar = { git = "https://github.com/biomejs/biome", rev = "522d2c6b275
 # salsa (ADR-0035): pre-1.0, pinned exactly.
 salsa = "=0.28.7"
 
+# lsp-server: pre-1.0, pinned exactly; framing only (no lsp-types).
+lsp-server = "=0.10.0"
+
 # oxc_resolver: Node.js resolution for package specifiers; its versioning is
 # independent of the oxc codegen crates below, pinned exactly on its own.
 oxc_resolver = "=11.25.0"

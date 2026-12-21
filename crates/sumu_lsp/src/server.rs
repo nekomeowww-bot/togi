@@ -1,5 +1,6 @@
-//! The stdio LSP server: JSON-RPC framing over `Content-Length`
-//! headers, the document lifecycle, and the v1 features (diagnostics,
+//! The stdio LSP server: JSON-RPC framing via `lsp-server`
+//! (`Message::read`/`write`, handshake-free), the document
+//! lifecycle, and the v1 features (diagnostics,
 //! formatting, hover, definition, references, rename, document symbols)
 //! over the shared
 //! salsa database (ADR-0002, ADR-0035).
@@ -9,17 +10,11 @@ use std::{
   io::{self, BufRead, Write},
 };
 
+use lsp_server::{Message, RequestId};
 use togi_db::{Database, Package, SourceFile};
 
 use crate::{
-  framing::{
-    error_response,
-    initialize_result,
-    notification,
-    read_message,
-    response,
-    write_message,
-  },
+  framing::{error_response, initialize_result, notification, response, write_message},
   json::{Json, object},
   position::position_to_offset,
   util::{
@@ -63,10 +58,10 @@ pub struct Server {
 pub fn serve<R: BufRead, W: Write>(mut reader: R, mut writer: W) -> io::Result<i32> {
   let mut server = Server::new();
   loop {
-    let Some(message) = read_message(&mut reader)? else {
+    let Some(message) = Message::read(&mut reader)? else {
       return Ok(i32::from(!server.shutdown));
     };
-    if server.handle(&message, &mut writer)? {
+    if server.handle(message, &mut writer)? {
       return Ok(i32::from(!server.shutdown));
     }
   }
@@ -103,10 +98,28 @@ impl Server {
   /// Handles one message; returns `true` when the loop should exit
   /// (an `exit` notification). Responses and publish-diagnostics
   /// notifications go to `writer`.
-  pub fn handle<W: Write>(&mut self, message: &Json, writer: &mut W) -> io::Result<bool> {
-    let method = message.get("method").and_then(Json::as_str).unwrap_or("");
-    let id = message.get("id").cloned();
-    let params = message.get("params");
+  ///
+  /// Dispatch stays lenient exactly as before the framing swap: a
+  /// response-shaped message has no method and is answered as an
+  /// unknown-method request, and absent (or explicit `null`) params
+  /// behave as missing params. Params stay opaque: the wire `Value`
+  /// converts to the internal [`Json`] only here, at the boundary.
+  pub fn handle<W: Write>(&mut self, message: Message, writer: &mut W) -> io::Result<bool> {
+    let (method, id, params) = match message {
+      Message::Request(request) => {
+        let params = Json::from_value(request.params);
+        let params = (!matches!(params, Json::Null)).then_some(params);
+        (request.method, Some(request.id), params)
+      },
+      Message::Notification(notification) => {
+        let params = Json::from_value(notification.params);
+        let params = (!matches!(params, Json::Null)).then_some(params);
+        (notification.method, None, params)
+      },
+      Message::Response(response) => (String::new(), Some(response.id), None),
+    };
+    let method = method.as_str();
+    let params = params.as_ref();
     match method {
       "exit" => return Ok(true),
       "initialized" | "$/cancelRequest" => return Ok(false),
@@ -176,7 +189,7 @@ impl Server {
   fn handle_request<W: Write>(
     &mut self,
     method: &str,
-    id: Option<Json>,
+    id: Option<RequestId>,
     params: Option<&Json>,
     writer: &mut W,
   ) -> io::Result<()> {
@@ -209,14 +222,14 @@ impl Server {
         write_message(writer, &response(id, result))?;
       },
       "textDocument/rename" => {
-        let response_json = match params.map_or_else(
+        let response_message = match params.map_or_else(
           || Err("missing rename params".to_owned()),
           |params| self.rename(params),
         ) {
           Ok(result) => response(id, result),
           Err(message) => error_response(id, -32602, message),
         };
-        write_message(writer, &response_json)?;
+        write_message(writer, &response_message)?;
       },
       "textDocument/documentSymbol" => {
         let result = params.map_or(Json::Null, |params| self.document_symbols(params));
@@ -233,17 +246,7 @@ impl Server {
       other => {
         write_message(
           writer,
-          &Json::Object(vec![
-            ("jsonrpc".to_owned(), Json::Str("2.0".to_owned())),
-            ("id".to_owned(), id),
-            (
-              "error".to_owned(),
-              object(vec![
-                ("code", Json::Int(-32601)),
-                ("message", Json::Str(format!("method not found: {other}"))),
-              ]),
-            ),
-          ]),
+          &error_response(id, -32601, format!("method not found: {other}")),
         )?;
       },
     }
