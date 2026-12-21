@@ -567,7 +567,7 @@ fn prop_candidates(ty: &PropArgType, case_count: usize) -> Vec<PropValue> {
     PropArgType::Array(inner) => {
       let candidates = prop_candidates(inner, case_count);
       let at = |index: usize| {
-        candidates.get(index).map_or_else(
+        candidates.get(index % candidates.len().max(1)).map_or_else(
           || prop_value("undefined", "undefined"),
           |value| prop_value(value.js.clone(), value.display.clone()),
         )
@@ -741,7 +741,7 @@ pub fn render_prop_tests(metas: &[PropTestMeta]) -> String {
     let seeds = meta
       .seeds
       .iter()
-      .map(ToString::to_string)
+      .map(|seed| json_string(&seed.to_string()))
       .collect::<Vec<_>>()
       .join(",");
     let _ = write!(
@@ -916,7 +916,7 @@ pub fn render_contract_tests(metas: &[ContractTestMeta]) -> String {
     let seeds = meta
       .seeds
       .iter()
-      .map(ToString::to_string)
+      .map(|seed| json_string(&seed.to_string()))
       .collect::<Vec<_>>()
       .join(",");
     let _ = write!(

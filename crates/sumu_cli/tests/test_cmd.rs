@@ -940,6 +940,65 @@ fn test_snapshot_update_multiple_file_snapshots_in_one_test() {
 }
 
 #[test]
+fn test_property_array_of_bool_and_empty_struct_never_generates_undefined() {
+  if !has_node() {
+    eprintln!("skipping Array<Bool> property test: no node on PATH");
+    return;
+  }
+  let dir = root("prop-array-small-domain");
+  write(
+    &dir,
+    "main.tg",
+    "#[derive(Arbitrary)]\nexport struct Unit {}\n\n\
+     #[test]\nfn boolArray(xs: Array<Bool>) -> Bool = xs.every(b => b == true || b == false)\n\n\
+     #[test]\nfn unitArray(xs: Array<Unit>) -> Bool with Js = xs.every(u => Object.keys(u).length == 0)\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "Array<Bool> and Array<Unit> must never contain undefined elements, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok boolArray (20 cases)"), "{stdout}");
+  assert!(stdout.contains("ok unitArray (20 cases)"), "{stdout}");
+  assert!(stdout.contains("2 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_failing_property_seed_preserves_full_u64_precision() {
+  if !has_node() {
+    eprintln!("skipping u64 seed precision test: no node on PATH");
+    return;
+  }
+  let dir = root("seed-u64-precision");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn alwaysGreater(a: Int, b: Int) -> Bool = a > b\n",
+  );
+
+  let (status, stdout, _) = run_sumu_test(&dir, &src);
+  assert_eq!(status, 1, "failing property must exit 1:\n{stdout}");
+  // Exact 64-bit FNV-1a hash of "alwaysGreater#0" (exceeds JS Number.MAX_SAFE_INTEGER).
+  let mut expected: u64 = 0xcbf2_9ce4_8422_2325;
+  for byte in b"alwaysGreater#0" {
+    expected ^= u64::from(*byte);
+    expected = expected.wrapping_mul(0x0000_0100_0000_01b3);
+  }
+  let at = stdout.find("seed: ").expect("seed printed");
+  let printed: String = stdout[at + "seed: ".len() ..]
+    .chars()
+    .take_while(char::is_ascii_digit)
+    .collect();
+  assert_eq!(
+    printed,
+    expected.to_string(),
+    "printed seed must preserve exact 64-bit u64 precision without JS f64 rounding:\n{stdout}"
+  );
+}
+
+#[test]
 fn test_fuzz_flag_reports_more_cases_and_seed_on_failure() {
   if !has_node() {
     eprintln!("skipping --fuzz test: no node on PATH");
