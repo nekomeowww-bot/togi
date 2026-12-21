@@ -296,6 +296,122 @@ fn loop_invariant_shadowed_in_body_is_not_proven() {
 }
 
 #[test]
+fn loop_invariant_body_shadow_of_captured_name_is_not_proven() {
+  // `x = i` captures the outer `i` in `x`'s substitution; the later
+  // `let i = 0` shadows that captured name and must poison
+  // preservation instead of rewriting `x` to 0 (the body really sets
+  // `x` to the outer `i`, here 10).
+  let source = r"export fn f() -> Int {
+  let mut i = 10
+  let mut x = 0
+  #[invariant(x == 0)]
+  while i > 0 {
+    x = i
+    let i = 0
+  }
+  x
+}
+";
+  let solver = super::FnSolver {
+    check_fn: |_smt: &str| SolverResult::Unsat,
+  };
+  let receipt = run_receipt(source, None, &solver);
+  assert_eq!(
+    receipt.obligations[0].status, "runtime-guarded",
+    "{receipt:?}"
+  );
+  assert_eq!(
+    receipt.obligations[0].solver_status.as_deref(),
+    Some("unsupported"),
+    "{receipt:?}"
+  );
+  assert!(
+    receipt.obligations[0]
+      .unsupported_reason
+      .as_deref()
+      .is_some_and(|reason| reason.contains("shadow")),
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn loop_invariant_prefix_shadow_of_captured_name_is_not_proven() {
+  // `let a = i` captures the parameter `i`; the later `let i = 5`
+  // shadows it. Initiation must not rewrite `a` to 5: `a` still holds
+  // the parameter's value, so `a == 5` is not established.
+  let source = r"export fn f(i: Int) -> Int {
+  let a = i
+  let i = 5
+  #[invariant(a == 5)]
+  while i > 0 {
+    i = i - 1
+  }
+  a
+}
+";
+  let solver = super::FnSolver {
+    check_fn: |_smt: &str| SolverResult::Unsat,
+  };
+  let receipt = run_receipt(source, None, &solver);
+  assert_eq!(
+    receipt.obligations[0].status, "runtime-guarded",
+    "{receipt:?}"
+  );
+  assert_eq!(
+    receipt.obligations[0].solver_status.as_deref(),
+    Some("unsupported"),
+    "{receipt:?}"
+  );
+  assert!(
+    receipt.obligations[0]
+      .unsupported_reason
+      .as_deref()
+      .is_some_and(|reason| reason.contains("shadow")),
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn loop_invariant_preservation_does_not_assume_unsupported_sibling() {
+  // The second invariant is unsupported (`let k = 0` shadows the `k`
+  // it reads), so the first invariant's preservation must not assume
+  // it: assuming `i == -1` would make `i + 1 <= 0` trivially follow,
+  // but with only itself assumed the first invariant is refuted by
+  // the body's `i = i + 1`.
+  let source = r"export fn f() -> Int {
+  let mut i = 0
+  let mut k = 0
+  #[invariant(i <= 0)]
+  #[invariant(i == -1 && k == 0)]
+  while i < 10 {
+    i = i + 1
+    let k = 0
+  }
+  i
+}
+";
+  let solver = super::Z3Solver::new();
+  let receipt = run_receipt(source, None, &solver);
+  if receipt.obligations[0].solver_status.as_deref() == Some("unavailable") {
+    return;
+  }
+  assert_eq!(receipt.obligations.len(), 2, "{receipt:?}");
+  assert_eq!(
+    receipt.obligations[0].status, "counterexample",
+    "{receipt:?}"
+  );
+  assert_eq!(
+    receipt.obligations[1].status, "runtime-guarded",
+    "{receipt:?}"
+  );
+  assert_eq!(
+    receipt.obligations[1].solver_status.as_deref(),
+    Some("unsupported"),
+    "{receipt:?}"
+  );
+}
+
+#[test]
 fn loop_invariant_after_preceding_loop_is_not_proven() {
   // The first loop increments `x`, so `x == 0` does not hold when the
   // second loop starts; prefix bindings from before the first loop

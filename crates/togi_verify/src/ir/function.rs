@@ -222,10 +222,64 @@ fn apply_binding(
   Ok(())
 }
 
+/// Applies an environment simultaneously: a variable is replaced by
+/// its bound value verbatim, without re-substituting inside the
+/// inserted value. Bound values were already expanded with the
+/// environment in effect when the binding ran (`apply_binding`), so
+/// their free names denote the state at that point; a sequential fold
+/// would let a later binding rewrite a name captured by an earlier
+/// substitution (e.g. `x = i` then `i = 0` would claim `x` is 0).
 fn apply_env(expr: &VExpr, env: &[(String, VExpr)]) -> VExpr {
-  env.iter().fold(expr.clone(), |current, (name, value)| {
-    current.substitute(name, value)
-  })
+  match expr {
+    VExpr::Var(name) => env
+      .iter()
+      .find(|(bound, _)| bound == name)
+      .map_or_else(|| expr.clone(), |(_, value)| value.clone()),
+    VExpr::IntLit(_) | VExpr::BoolLit(_) => expr.clone(),
+    VExpr::Unary(op, operand) => VExpr::Unary(*op, Box::new(apply_env(operand, env))),
+    VExpr::Binary(op, left, right) => VExpr::Binary(
+      *op,
+      Box::new(apply_env(left, env)),
+      Box::new(apply_env(right, env)),
+    ),
+    VExpr::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => VExpr::If {
+      cond: Box::new(apply_env(cond, env)),
+      then_branch: Box::new(apply_env(then_branch, env)),
+      else_branch: Box::new(apply_env(else_branch, env)),
+    },
+    VExpr::Let { name, value, body } => {
+      let outer: Vec<(String, VExpr)> = env
+        .iter()
+        .filter(|(bound, _)| bound != name)
+        .cloned()
+        .collect();
+      VExpr::Let {
+        name: name.clone(),
+        value: Box::new(apply_env(value, env)),
+        body: Box::new(apply_env(body, &outer)),
+      }
+    },
+    VExpr::Call { name, args } => VExpr::Call {
+      name: name.clone(),
+      args: args.iter().map(|arg| apply_env(arg, env)).collect(),
+    },
+  }
+}
+
+/// Whether a `let` binding shadows a name already captured by the
+/// environment: the name is a bound key, or occurs free in an existing
+/// substitution value. Such a shadow must poison instead of rebinding,
+/// because the earlier value denotes the outer variable the shadowed
+/// name used to refer to.
+fn let_shadows_captured(binding: &SimpleBinding, env: &[(String, VExpr)]) -> bool {
+  binding.3
+    && env
+      .iter()
+      .any(|(bound, value)| bound == &binding.0 || value.references(&binding.0))
 }
 
 /// Finds the `while` whose body is `target`, returning the simple
@@ -340,7 +394,147 @@ fn search_prefix_expr(
         || else_branch
           .is_some_and(|else_id| search_prefix_expr(body, else_id, target, prefix, poisoned))
     },
-    _ => false,
+    _ => {
+      // A preceding call may have mutated variables the straight-line
+      // prefix bindings do not model; poison conservatively.
+      if expr_contains_call(body, id) {
+        *poisoned = true;
+      }
+      false
+    },
+  }
+}
+
+/// Whether the HIR expression rooted at `id` contains a call (or a
+/// `new`), anywhere but inside a closure body that is not executed.
+fn expr_contains_call(body: &Body, id: togi_hir::ExprId) -> bool {
+  match body.expr(id) {
+    togi_hir::Expr::Call { .. } | togi_hir::Expr::New { .. } => true,
+    togi_hir::Expr::Binary { left, right, .. } | togi_hir::Expr::Pipe { left, right } =>
+      expr_contains_call(body, *left) || expr_contains_call(body, *right),
+    togi_hir::Expr::Unary { arg, .. } => expr_contains_call(body, *arg),
+    togi_hir::Expr::Array(items) | togi_hir::Expr::Tuple(items) =>
+      items.iter().any(|item| expr_contains_call(body, *item)),
+    togi_hir::Expr::Record { fields } => fields
+      .iter()
+      .any(|field| expr_contains_call(body, field.value())),
+    togi_hir::Expr::Template { exprs, .. } =>
+      exprs.iter().any(|expr| expr_contains_call(body, *expr)),
+    togi_hir::Expr::If {
+      condition,
+      then_branch,
+      else_branch,
+    } => {
+      let condition_call = match condition {
+        togi_hir::IfCondition::Expr(condition_id) => expr_contains_call(body, *condition_id),
+        togi_hir::IfCondition::Let { value, .. } => expr_contains_call(body, *value),
+      };
+      condition_call
+        || expr_contains_call(body, *then_branch)
+        || else_branch.is_some_and(|branch| expr_contains_call(body, branch))
+    },
+    togi_hir::Expr::Range { start, end, .. } =>
+      expr_contains_call(body, *start) || expr_contains_call(body, *end),
+    togi_hir::Expr::Spread(inner)
+    | togi_hir::Expr::Unsafe(inner)
+    | togi_hir::Expr::Propagate(inner)
+    | togi_hir::Expr::Try(inner)
+    | togi_hir::Expr::Await(inner) => expr_contains_call(body, *inner),
+    togi_hir::Expr::Index { object, index } =>
+      expr_contains_call(body, *object) || expr_contains_call(body, *index),
+    togi_hir::Expr::Member { object, .. } => expr_contains_call(body, *object),
+    togi_hir::Expr::Match { subject, arms } =>
+      expr_contains_call(body, *subject)
+        || arms.iter().any(|arm| {
+          arm
+            .guard
+            .is_some_and(|guard| expr_contains_call(body, guard))
+            || expr_contains_call(body, arm.body)
+        }),
+    togi_hir::Expr::Return(Some(value)) => expr_contains_call(body, *value),
+    togi_hir::Expr::Handle { expr, clauses } =>
+      expr_contains_call(body, *expr)
+        || clauses.iter().any(|clause| {
+          let clause_body = match clause {
+            togi_hir::HandlerClause::Operation { body, .. }
+            | togi_hir::HandlerClause::Return { body, .. } => body,
+          };
+          expr_contains_call(body, *clause_body)
+        }),
+    togi_hir::Expr::Jsx {
+      tag,
+      attributes,
+      children,
+    } => {
+      let tag_call = match tag {
+        togi_hir::JsxTag::Component(component) => expr_contains_call(body, *component),
+        togi_hir::JsxTag::Intrinsic(_) | togi_hir::JsxTag::Fragment => false,
+      };
+      tag_call
+        || attributes.iter().any(|attribute| match attribute {
+          togi_hir::JsxAttribute::Field { value, .. } | togi_hir::JsxAttribute::Spread(value) =>
+            expr_contains_call(body, *value),
+        })
+        || children
+          .iter()
+          .any(|child| expr_contains_call(body, *child))
+    },
+    togi_hir::Expr::Block { statements, tail } =>
+      statements
+        .iter()
+        .any(|stmt| statement_contains_call(body, stmt))
+        || tail.is_some_and(|tail_id| expr_contains_call(body, tail_id)),
+    togi_hir::Expr::Name(_)
+    | togi_hir::Expr::Path(_)
+    | togi_hir::Expr::StringLiteral(_)
+    | togi_hir::Expr::NumberLiteral(_)
+    | togi_hir::Expr::BooleanLiteral(_)
+    | togi_hir::Expr::Break
+    | togi_hir::Expr::Continue
+    | togi_hir::Expr::Closure { .. }
+    | togi_hir::Expr::Return(None)
+    | togi_hir::Expr::Unsupported { .. } => false,
+  }
+}
+
+fn statement_contains_call(body: &Body, statement: &togi_hir::Statement) -> bool {
+  match statement {
+    togi_hir::Statement::Let {
+      init, else_block, ..
+    } =>
+      expr_contains_call(body, *init)
+        || else_block.is_some_and(|block| expr_contains_call(body, block)),
+    togi_hir::Statement::Assign { target, value, .. } =>
+      expr_contains_call(body, *target) || expr_contains_call(body, *value),
+    togi_hir::Statement::Expr(id) | togi_hir::Statement::Return(Some(id)) =>
+      expr_contains_call(body, *id),
+    togi_hir::Statement::For {
+      iterable,
+      body: loop_body,
+      ..
+    } => {
+      let iterable_call = match iterable {
+        togi_hir::ForIterable::Expr(id) => expr_contains_call(body, *id),
+        togi_hir::ForIterable::Range { start, end, .. } =>
+          expr_contains_call(body, *start) || expr_contains_call(body, *end),
+      };
+      iterable_call || expr_contains_call(body, *loop_body)
+    },
+    togi_hir::Statement::While {
+      condition,
+      body: loop_body,
+    } => {
+      let condition_call = match condition {
+        togi_hir::IfCondition::Expr(id) => expr_contains_call(body, *id),
+        togi_hir::IfCondition::Let { value, .. } => expr_contains_call(body, *value),
+      };
+      condition_call || expr_contains_call(body, *loop_body)
+    },
+    togi_hir::Statement::LocalFn { .. }
+    | togi_hir::Statement::Return(None)
+    | togi_hir::Statement::Break
+    | togi_hir::Statement::Continue
+    | togi_hir::Statement::Unsupported { .. } => false,
   }
 }
 
@@ -354,6 +548,7 @@ fn search_prefix_expr(
 )]
 fn lower_loop_invariant_clauses(lowerer: &mut Lowerer<'_>, body: &Body) -> Vec<VLoopInvariant> {
   let mut clauses: Vec<VLoopInvariant> = Vec::new();
+  let mut clause_bodies: Vec<togi_hir::ExprId> = Vec::new();
   for invariant in &body.loop_invariants {
     let mut unsupported: Option<String> = None;
     let mut note = |reason: String| {
@@ -388,6 +583,21 @@ fn lower_loop_invariant_clauses(lowerer: &mut Lowerer<'_>, body: &Body) -> Vec<V
         let mut env: Vec<(String, VExpr)> = Vec::new();
         let mut failed = None;
         for binding in &prefix {
+          // A prefix `let` defines the variable the invariant reads at
+          // loop entry, so shadowing the invariant's own names is the
+          // definition, not a shadow. But a `let` that shadows a name
+          // captured by an earlier substitution (bound in the
+          // environment or free in one of its values, as in
+          // `let a = i; let i = 5`) would rewrite that captured outer
+          // variable: poison initiation instead of rebinding.
+          if let_shadows_captured(binding, &env) {
+            failed = Some(
+              "loop prefix shadows a captured variable: initiation is outside the \
+               straight-line SMT fragment"
+                .to_owned(),
+            );
+            break;
+          }
           if let Err(reason) = apply_binding(lowerer, body, &mut env, binding) {
             failed = Some(format!("loop prefix is outside the SMT fragment: {reason}"));
             break;
@@ -431,9 +641,11 @@ fn lower_loop_invariant_clauses(lowerer: &mut Lowerer<'_>, body: &Body) -> Vec<V
             // substituted name would claim the outer variable (which
             // the invariant reads at the next iteration) took the
             // shadow's value. Poison preservation instead.
+            // Also poison when the shadowed name occurs free inside an
+            // existing substitution value (e.g. `x = i` then `let i = 0`
+            // would rewrite the `i` captured by `x`).
             let shadows_substituted = binding.3
-              && (predicate.references(&binding.0)
-                || env.iter().any(|(bound, _)| bound == &binding.0));
+              && (predicate.references(&binding.0) || let_shadows_captured(&binding, &env));
             if shadows_substituted {
               failed = Some(
                 "loop body shadows a substituted variable: preservation is outside the \
@@ -465,12 +677,7 @@ fn lower_loop_invariant_clauses(lowerer: &mut Lowerer<'_>, body: &Body) -> Vec<V
         None
       }
     });
-    let assumptions: Vec<VExpr> = body
-      .loop_invariants
-      .iter()
-      .filter(|sibling| sibling.body == invariant.body)
-      .filter_map(|sibling| lowerer.expr(body, sibling.expr).ok())
-      .collect();
+    clause_bodies.push(invariant.body);
     clauses.push(VLoopInvariant {
       name: Some(invariant.text.clone()),
       invariant: predicate,
@@ -478,9 +685,42 @@ fn lower_loop_invariant_clauses(lowerer: &mut Lowerer<'_>, body: &Body) -> Vec<V
       initiation,
       initiation_guard,
       preservation,
-      assumptions,
+      // Filled in after every clause is lowered: only jointly
+      // supported siblings may be assumed (see below).
+      assumptions: Vec::new(),
       unsupported_reason: unsupported,
     });
+  }
+  // Preservation may assume only sibling invariants on the same loop
+  // that are themselves supported (lowered, with initiation and
+  // preservation): assuming an unsupported sibling would let a false
+  // invariant prove a true-looking one. Counterexampled siblings are
+  // pruned again at discharge time.
+  let supported: Vec<bool> = clauses
+    .iter()
+    .map(|clause| {
+      clause.unsupported_reason.is_none()
+        && clause.invariant.is_some()
+        && clause.initiation.is_some()
+        && clause.preservation.is_some()
+    })
+    .collect();
+  let all_assumptions: Vec<Vec<VExpr>> = clauses
+    .iter()
+    .enumerate()
+    .map(|(index, _)| {
+      clauses
+        .iter()
+        .zip(clause_bodies.iter().zip(supported.iter()))
+        .filter(|(_, (sibling_body, sibling_supported))| {
+          **sibling_body == clause_bodies[index] && **sibling_supported
+        })
+        .filter_map(|(sibling, _)| sibling.invariant.clone())
+        .collect()
+    })
+    .collect();
+  for (clause, assumptions) in clauses.iter_mut().zip(all_assumptions) {
+    clause.assumptions = assumptions;
   }
   clauses
 }
