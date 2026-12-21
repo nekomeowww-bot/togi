@@ -22,6 +22,17 @@ impl<'a> Emitter<'a> {
       .is_some_and(|row| crate::emitter::row_has_var(&row))
   }
 
+  /// The lowered parameter types of the closure expression `id`
+  /// (its `Function` type's parameters, in declaration order), for
+  /// the resolved-identity entry copy; `None` when inference
+  /// recorded no function type for it.
+  pub fn closure_param_types(&self, id: ExprId) -> Option<Vec<togi_types::Type>> {
+    match self.expr_types.get(&id.0).map(togi_types::Type::data) {
+      Some(togi_types::TypeData::Function { params, .. }) => Some(params.clone()),
+      _ => None,
+    }
+  }
+
   /// Emits a local `fn` (ticket 04) as a nested JS `function`
   /// declaration — hoisting comes from JavaScript. The name was
   /// pre-bound by `pre_bind_local_fns`, so recursive and sibling
@@ -48,6 +59,7 @@ impl<'a> Emitter<'a> {
       return;
     };
     let js_name = self.lookup(name);
+    let param_tys = self.closure_param_types(id);
     let ranges = map
       .closure_param_ranges
       .get(id.index())
@@ -114,6 +126,10 @@ impl<'a> Emitter<'a> {
     if jsx_eligible {
       inner.push(self.jsx_evidence_unpack_statement(span, &jsx_evidence, &jsx_props_js));
     }
+    // Value semantics (ADR-0006): a local `fn`'s parameters copy on
+    // entry like a top-level function's (see `param_entry_copies`).
+    let entry_copies = self.param_entry_copies(span, body, &params, param_tys.as_deref());
+    inner.extend(entry_copies);
     if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
     } else if self.is_never_statement_expr(body, closure_body) {
@@ -176,6 +192,7 @@ impl<'a> Emitter<'a> {
     is_gen: bool,
     force_async: bool,
     await_resume: bool,
+    param_tys: Option<&[togi_types::Type]>,
   ) -> Expression<'a> {
     let ret_id = match body.expr(closure_body) {
       Expr::Block { tail, .. } => *tail,
@@ -224,6 +241,12 @@ impl<'a> Emitter<'a> {
     if jsx_eligible {
       inner.push(self.jsx_evidence_unpack_statement(span, &jsx_evidence, &jsx_props_js));
     }
+    // Value semantics (ADR-0006): an arrow's parameters copy on
+    // entry like a top-level function's (see `param_entry_copies`).
+    // Handler clauses pass no resolved types, so only the
+    // conservative same-module written-type rule applies there.
+    let entry_copies = self.param_entry_copies(span, body, params, param_tys);
+    inner.extend(entry_copies);
     let arrow_body = if let Expr::Block { statements, tail } = body.expr(closure_body).clone() {
       self.emit_body_contents(body, map, &statements, tail, &skip, &mut inner);
       ArrowFunctionBody::FunctionBody(
@@ -320,6 +343,7 @@ impl<'a> Emitter<'a> {
     let evidence_param = (self.expr_needs_evidence(id) && self.evidence.is_none())
       .then(|| self.evidence_name_after(None));
     let is_gen = self.expr_performs_ctl(id) || self.expr_row_has_var(id);
+    let param_tys = self.closure_param_types(id);
     self.lower_arrow(
       body,
       map,
@@ -331,6 +355,7 @@ impl<'a> Emitter<'a> {
       is_gen,
       false,
       false,
+      param_tys.as_deref(),
     )
   }
 
@@ -383,6 +408,7 @@ impl<'a> Emitter<'a> {
       false,
       await_resume,
       await_resume,
+      None,
     )
   }
 }

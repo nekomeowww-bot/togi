@@ -228,6 +228,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     decode_calls: BTreeMap::new(),
     decode_helpers: Vec::new(),
     expr_types: BTreeMap::new(),
+    body_param_types: Vec::new(),
     pattern_types: BTreeMap::new(),
     method_calls: BTreeMap::new(),
     method_values: BTreeMap::new(),

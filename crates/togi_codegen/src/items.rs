@@ -188,48 +188,149 @@ impl<'a> Emitter<'a> {
     }
   }
 
-  /// The collection shape of `param`'s written type (`Array`/`Map`/
-  /// `Set`, an anonymous record type, or a written plain-object
-  /// struct name, through a refinement wrapper), for the
-  /// `mut`-parameter copy on entry. A written struct name resolves
-  /// against [`Self::plain_object_nominals`] by name, so `mut`
-  /// struct parameters copy on entry like anonymous records;
-  /// one-field newtypes, enums and `Ref` are not in that set and
-  /// stay uncopied.
+  /// The collection shape of `param`'s type for the copy on entry
+  /// (ADR-0006 value semantics): a native `Array`/`Map`/`Set`, an
+  /// anonymous record type, or a plain-object struct nominal.
+  ///
+  /// Identity comes from `resolved_ty` — the lowered type inference
+  /// assigned the parameter (top-level `param_types`, or a closure's
+  /// `Function` parameter types) — never from the bare written name:
+  /// a local one-field newtype or enum sharing its name with an
+  /// imported struct must not copy, while a written alias
+  /// (`type P = Point`) or qualified name (`shapes.Point`) resolves
+  /// to the same declaration identity as the bare name. A nominal
+  /// copies only when its exact `(module, name)` declaration is a
+  /// plain-object struct in [`Self::plain_object_nominals`];
+  /// one-field newtypes, enums and `Ref` are not in that set.
+  ///
+  /// When no resolved type is available at this seam (handler-clause
+  /// parameters, whose types live on the operation signature), the
+  /// written annotation is used conservatively: an inline record
+  /// type and the core `Array`/`Map`/`Set` names copy, and a written
+  /// plain-object struct copies only for an unqualified name this
+  /// module itself declares as one — no copy otherwise.
   pub fn param_collection_kind(
     &self,
     body: &Body,
     param: &togi_hir::Param,
+    resolved_ty: Option<&togi_types::Type>,
   ) -> Option<crate::stmt::CollectionClone> {
+    use togi_types::TypeData;
+
+    use crate::stmt::CollectionClone;
+
     fn reference_kind(
       emitter: &Emitter<'_>,
       names: &[String],
     ) -> Option<crate::stmt::CollectionClone> {
-      match names.first().map(String::as_str) {
-        Some("Array") => Some(crate::stmt::CollectionClone::Array),
-        Some("Map") => Some(crate::stmt::CollectionClone::Map),
-        Some("Set") => Some(crate::stmt::CollectionClone::Set),
-        Some(name)
+      match names {
+        [name] if name == "Array" => Some(crate::stmt::CollectionClone::Array),
+        [name] if name == "Map" => Some(crate::stmt::CollectionClone::Map),
+        [name] if name == "Set" => Some(crate::stmt::CollectionClone::Set),
+        [name]
           if emitter
             .plain_object_nominals
-            .iter()
-            .any(|(_, nominal)| nominal == name) =>
+            .contains(&(emitter.from_path.clone(), name.clone())) =>
           Some(crate::stmt::CollectionClone::Record),
         _ => None,
       }
     }
 
+    if let Some(ty) = resolved_ty {
+      return match ty.data() {
+        TypeData::Array(_) => Some(CollectionClone::Array),
+        TypeData::Map(..) => Some(CollectionClone::Map),
+        TypeData::Set(_) => Some(CollectionClone::Set),
+        TypeData::Record { .. } => Some(CollectionClone::Record),
+        TypeData::Nominal { decl, .. } =>
+          if decl.module == "core" {
+            match decl.name.as_str() {
+              "Array" => Some(CollectionClone::Array),
+              "Map" => Some(CollectionClone::Map),
+              "Set" => Some(CollectionClone::Set),
+              _ => None,
+            }
+          } else if self
+            .plain_object_nominals
+            .contains(&(decl.module.clone(), decl.name.clone()))
+          {
+            Some(CollectionClone::Record)
+          } else {
+            None
+          },
+        _ => None,
+      };
+    }
+
     let ty_id = param.ty?;
     match body.ty(ty_id) {
-      togi_hir::Type::Record(_) => Some(crate::stmt::CollectionClone::Record),
+      togi_hir::Type::Record(_) => Some(CollectionClone::Record),
       togi_hir::Type::Refined(inner) => match body.ty(*inner) {
-        togi_hir::Type::Record(_) => Some(crate::stmt::CollectionClone::Record),
+        togi_hir::Type::Record(_) => Some(CollectionClone::Record),
         togi_hir::Type::Reference { names, .. } => reference_kind(self, names),
         _ => None,
       },
       togi_hir::Type::Reference { names, .. } => reference_kind(self, names),
       _ => None,
     }
+  }
+
+  /// The copy-on-entry statements for `params` (ADR-0006): a
+  /// record/struct parameter is shallow-copied on entry
+  /// unconditionally — field assignment on an immutable binding is
+  /// sanctioned (see the docs Bindings example), so gating the copy
+  /// on `mut` would let it clobber the caller's value — while a
+  /// collection parameter copies only when `mut` (the checker
+  /// already rejects mutating calls on immutable bindings).
+  /// Pattern parameters are skipped: their synthetic prologue
+  /// destructures or binds the value itself. `resolved_tys`, when
+  /// given, are the parameters' lowered types in declaration order
+  /// (see [`Self::param_collection_kind`]). Call after the
+  /// parameters are bound, so `lookup` finds their JS names.
+  pub fn param_entry_copies(
+    &self,
+    span: Span,
+    body: &Body,
+    params: &[togi_hir::Param],
+    resolved_tys: Option<&[togi_types::Type]>,
+  ) -> Vec<Statement<'a>> {
+    use crate::stmt::CollectionClone;
+
+    let mut statements = Vec::new();
+    for (index, param) in params.iter().enumerate() {
+      if param.pattern.is_some() {
+        continue;
+      }
+      let resolved_ty = resolved_tys.and_then(|tys| tys.get(index));
+      let Some(kind) = self.param_collection_kind(body, param, resolved_ty) else {
+        continue;
+      };
+      if kind != CollectionClone::Record && !param.mutable {
+        continue;
+      }
+      let js = self.lookup(&param.name);
+      let cloned = self.clone_collection(span, kind, self.ident_expr(span, &js));
+      // A nullish argument (from JavaScript, where the annotation
+      // is not enforced) passes through untouched: `{...undefined}`
+      // would silently turn it into `{}`, defeating the null checks
+      // such parameters are written against.
+      let not_null = Expression::new_binary_expression(
+        span,
+        self.ident_expr(span, &js),
+        BinaryOperator::Inequality,
+        Expression::new_null_literal(span, &self.builder),
+        &self.builder,
+      );
+      let value = Expression::new_conditional_expression(
+        span,
+        not_null,
+        cloned,
+        self.ident_expr(span, &js),
+        &self.builder,
+      );
+      statements.push(self.assign_to(span, &js, value));
+    }
+    statements
   }
 
   /// Whether the function defined by `params` returning `ret` needs
@@ -448,20 +549,12 @@ impl<'a> Emitter<'a> {
     if jsx_eligible {
       statements.push(self.jsx_evidence_unpack_statement(span, &jsx_evidence, &jsx_props_js));
     }
-    // Value semantics (ADR-0006): a `mut` collection parameter is
-    // copied on entry, so mutating it never leaks into the caller's
-    // collection (`fn clobber(mut xs: Array<Int>) { xs.push(9) }`).
-    for param in &body.params {
-      if !param.mutable || param.pattern.is_some() {
-        continue;
-      }
-      let Some(kind) = self.param_collection_kind(body, param) else {
-        continue;
-      };
-      let js = self.lookup(&param.name);
-      let value = self.clone_collection(span, kind, self.ident_expr(span, &js));
-      statements.push(self.assign_to(span, &js, value));
-    }
+    // Value semantics (ADR-0006): parameters copy on entry (see
+    // `param_entry_copies`), so mutating one never leaks into the
+    // caller's value (`fn clobber(mut xs: Array<Int>) { xs.push(9) }`).
+    let entry_copies =
+      self.param_entry_copies(span, body, &body.params, Some(&self.body_param_types));
+    statements.extend(entry_copies);
     self.emit_requires(body, map, &mut statements);
     self.emit_refinement_params(body, map, &mut statements);
     self.emit_body_contents(

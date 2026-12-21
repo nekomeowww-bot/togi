@@ -534,28 +534,45 @@ impl<'a> Emitter<'a> {
     Some(self.make_object(span, vec![("value".to_owned(), value)]))
   }
 
-  /// The shallow-copy shape for a `Ref::get` result: `Array`/`Map`/
-  /// `Set` when the cell's inner type (or the call's inferred type)
-  /// is a native collection, `None` otherwise.
-  pub fn ref_get_clone_kind(
-    &self,
-    id: ExprId,
-    object: ExprId,
-  ) -> Option<crate::stmt::CollectionClone> {
+  /// The shallow-copy shape of a `Ref<T>` cell's contents: when
+  /// `T` is a native collection or a plain-object record, values
+  /// crossing the cell boundary (read by `get`, written by `set` /
+  /// `update`) copy so the cell never aliases the caller's value.
+  pub fn ref_inner_clone_kind(&self, object: ExprId) -> Option<crate::stmt::CollectionClone> {
+    self
+      .expr_types
+      .get(&object.0)
+      .and_then(togi_types::Type::ref_inner)
+      .and_then(|inner| self.clone_kind_of_type(&inner))
+  }
+
+  /// The shallow-copy shape of a type `ty`: a native collection or
+  /// a plain-object record, `None` otherwise.
+  pub fn clone_kind_of_type(&self, ty: &togi_types::Type) -> Option<crate::stmt::CollectionClone> {
     use crate::stmt::CollectionClone;
-    let kind_of = |ty: &togi_types::Type| match ty.data() {
+    match ty.data() {
       togi_types::TypeData::Array(_) => Some(CollectionClone::Array),
       togi_types::TypeData::Map(..) => Some(CollectionClone::Map),
       togi_types::TypeData::Set(_) => Some(CollectionClone::Set),
       _ if self.type_is_plain_object_record(ty) => Some(CollectionClone::Record),
       _ => None,
-    };
-    self
-      .expr_types
-      .get(&object.0)
-      .and_then(togi_types::Type::ref_inner)
-      .and_then(|inner| kind_of(&inner))
-      .or_else(|| self.expr_types.get(&id.0).and_then(kind_of))
+    }
+  }
+
+  /// The shallow-copy shape for a `Ref::get` result: the cell's
+  /// inner shape (see [`Self::ref_inner_clone_kind`]), falling back
+  /// to the call's inferred type.
+  pub fn ref_get_clone_kind(
+    &self,
+    id: ExprId,
+    object: ExprId,
+  ) -> Option<crate::stmt::CollectionClone> {
+    self.ref_inner_clone_kind(object).or_else(|| {
+      self
+        .expr_types
+        .get(&id.0)
+        .and_then(|ty| self.clone_kind_of_type(ty))
+    })
   }
 
   /// Lowers the built-in `Ref<T>` methods: `r.get()` to `r.value`,
@@ -655,6 +672,13 @@ impl<'a> Emitter<'a> {
         let read_back = self.member_expr(span, receiver_read, "value");
         let func = self.lower_expr(body, map, arg_id, sink);
         let new_value = self.call_expr(span, func, vec![read_back]);
+        // Like `set`, the assigned result is cloned when the cell's
+        // contents are a collection/record, so the cell never
+        // aliases a value the closure returned (or read back).
+        let new_value = match self.ref_inner_clone_kind(object) {
+          Some(kind) => self.clone_collection(span, kind, new_value),
+          None => new_value,
+        };
         let assign = Expression::new_assignment_expression(
           span,
           AssignmentOperator::Assign,

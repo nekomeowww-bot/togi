@@ -80,6 +80,7 @@ impl<'a> Emitter<'a> {
       .iter()
       .map(|(id, ty)| (id.0, ty.clone()))
       .collect();
+    self.body_param_types.clone_from(&types.param_types);
     self.pattern_types = types
       .pattern_types
       .iter()

@@ -121,6 +121,12 @@ pub struct Emitter<'a> {
   /// Pruned expression types of the current body (the receiver
   /// types intrinsic and built-in member calls dispatch on).
   pub expr_types: BTreeMap<u32, togi_types::Type>,
+  /// Pruned types of the current top-level item's declared
+  /// parameters, in declaration order (empty for non-function
+  /// items): the resolved identity a parameter's entry copy
+  /// dispatches on, so a written alias or qualified name and a
+  /// same-named local declaration resolve to their true nominal.
+  pub body_param_types: Vec<togi_types::Type>,
   /// Pruned pattern subject types of the current body (the
   /// `Option<T>` a `Some` pattern decodes against).
   pub pattern_types: BTreeMap<u32, togi_types::Type>,

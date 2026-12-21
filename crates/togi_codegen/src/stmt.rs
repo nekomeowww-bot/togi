@@ -438,6 +438,26 @@ impl<'a> Emitter<'a> {
     for ty in self.expr_types.values() {
       crate::derive::collect_nominals(ty, &mut queue, 0);
     }
+    for ty in &self.body_param_types {
+      crate::derive::collect_nominals(ty, &mut queue, 0);
+    }
+    // This module's own plain-object structs are classified too, so
+    // a written same-module name resolves by identity even when the
+    // nominal never appears in an expression type (handler-clause
+    // parameters carry no resolved type at their seam).
+    if let Some(file) = togi_db::package_file(db, self.package, self.from_path.clone()) {
+      let tree = togi_hir::module_item_tree(db, file);
+      for item in &tree.items {
+        if let togi_hir::Item::Struct(item) = item
+          && !(item.fields.len() == 1 && item.fields[0].name.is_none())
+        {
+          queue.push(togi_types::DeclKey::new(
+            self.from_path.clone(),
+            item.name.clone(),
+          ));
+        }
+      }
+    }
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     while let Some(decl) = queue.pop() {
       if decl.module == "core" || !seen.insert((decl.module.clone(), decl.name.clone())) {

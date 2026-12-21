@@ -299,6 +299,148 @@ fn map_and_set_struct_fields_copy_on_construction() {
   assert_eq!(stdout, "0\n0\n1\n1\n");
 }
 
+/// Multi-file variant of `compile_and_run`: emits every file in the
+/// package to a temp dir and runs the entry module.
+fn compile_and_run_multi(case: &str, files: &[(&str, &str)], entry: &str) -> String {
+  let db = Database::default();
+  let sources: Vec<SourceFile> = files
+    .iter()
+    .map(|(name, source)| {
+      SourceFile::new(&db, (*name).to_owned(), (*source).to_owned(), FileKind::Tg)
+    })
+    .collect();
+  let package = Package::new(&db, String::new(), sources.clone());
+  for file in &sources {
+    let name = file.path(&db).to_owned();
+    let diags = togi_types::module_diagnostics(&db, package, *file);
+    assert!(
+      diags.is_empty(),
+      "{case}: {name} must compile cleanly, got:\n{}",
+      diags
+        .iter()
+        .map(|d| d.render(&name, file.text(&db)))
+        .collect::<Vec<_>>()
+        .join("\n")
+    );
+  }
+  let dir = env::temp_dir().join(format!(
+    "togi-value-semantics-multi-{case}-{}",
+    std::process::id()
+  ));
+  fs::create_dir_all(&dir).unwrap();
+  fs::write(dir.join("package.json"), "{\"type\":\"module\"}\n").unwrap();
+  for file in &sources {
+    let code = togi_codegen::emit_js(&db, package, *file)
+      .code
+      .unwrap_or_else(|| panic!("{case}: {} must emit code", file.path(&db)));
+    let js_name = file.path(&db).trim_end_matches(".tg").to_owned() + ".js";
+    let js_path = dir.join(&js_name);
+    if let Some(parent) = js_path.parent() {
+      fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(&js_path, &code).unwrap();
+  }
+  let output = Command::new(node_path())
+    .arg(dir.join(entry.trim_end_matches(".tg").to_owned() + ".js"))
+    .output()
+    .unwrap();
+  assert!(
+    output.status.success(),
+    "{case}: node must run the emitted JavaScript, stderr:\n{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  String::from_utf8(output.stdout).expect("node stdout is UTF-8")
+}
+
+#[test]
+fn same_name_newtype_param_is_not_copied() {
+  // HIGH-1: a local one-field newtype sharing its bare name with an
+  // imported plain-object struct must not be record-copied.
+  let stdout = compile_and_run_multi(
+    "same-name-newtype",
+    &[
+      ("shapes.tg", "export struct Point { x: Int, y: Int }\n"),
+      (
+        "main.tg",
+        "import * as shapes from './shapes.tg'\nstruct Point(Int)\nfn show(mut p: Point) -> Point {\n  let origin = shapes.Point { x: 0, y: 0 }\n  p\n}\nconsole.log(show(Point(3)))\nconsole.log(shapes.Point { x: 1, y: 2 }.x)\n",
+      ),
+    ],
+    "main.tg",
+  );
+  assert_eq!(stdout, "3\n1\n");
+}
+
+#[test]
+fn same_name_enum_param_is_not_copied() {
+  // HIGH-1 (enum twin): a local enum sharing its bare name with an
+  // imported plain-object struct must not be record-copied.
+  let stdout = compile_and_run_multi(
+    "same-name-enum",
+    &[
+      ("shapes.tg", "export struct Point { x: Int, y: Int }\n"),
+      (
+        "main.tg",
+        "import * as shapes from './shapes.tg'\nenum Point {\n  Dot,\n  Line { n: Int },\n}\nfn show(mut p: Point) -> Point {\n  let origin = shapes.Point { x: 0, y: 0 }\n  p\n}\nconsole.log(show(Dot))\n",
+      ),
+    ],
+    "main.tg",
+  );
+  assert_eq!(stdout, "Dot\n");
+}
+
+#[test]
+fn aliased_and_qualified_record_params_copy() {
+  // MED: a written alias (`type P = Point`) and a qualified written
+  // type (`shapes.Point`) resolve to the same plain-object struct
+  // identity as the bare name.
+  let stdout = compile_and_run_multi(
+    "alias-qualified-param",
+    &[
+      ("shapes.tg", "export struct Point { x: Int, y: Int }\n"),
+      (
+        "main.tg",
+        "import * as shapes from './shapes.tg'\ntype P = shapes.Point\nfn bumpAlias(mut p: P) -> Int {\n  p.x = 9\n  p.x\n}\nfn bumpQualified(mut p: shapes.Point) -> Int {\n  p.x = 9\n  p.x\n}\nlet mut a = shapes.Point { x: 1, y: 2 }\nlet mut b = shapes.Point { x: 1, y: 2 }\nconsole.log(bumpAlias(a))\nconsole.log(bumpQualified(b))\nconsole.log(a.x)\nconsole.log(b.x)\n",
+      ),
+    ],
+    "main.tg",
+  );
+  assert_eq!(stdout, "9\n9\n1\n1\n");
+}
+
+#[test]
+fn closure_and_local_fn_mut_params_copy_on_entry() {
+  // HIGH-2: arrow closures and local `fn`s copy `mut` parameters on
+  // entry like top-level functions.
+  let stdout = compile_and_run(
+    "closure-localfn-mut-param",
+    "struct Point { x: Int, y: Int }\nlet bumpClosure = (mut p: Point) => {\n  p.x = 9\n}\nbumpClosure(Point { x: 1, y: 2 })\nlet mut p = Point { x: 1, y: 2 }\nbumpClosure(p)\nconsole.log(p.x)\nfn outer() -> Int {\n  fn bump(mut q: Point) -> Int {\n    q.x = 9\n    q.x\n  }\n  let mut r = Point { x: 1, y: 2 }\n  let _ = bump(r)\n  r.x\n}\nconsole.log(outer())\nlet f = (mut xs: Array<Int>) => xs.push(9)\nlet mut a = [1]\nconsole.log(f(a))\nconsole.log(a.length)\n",
+  );
+  assert_eq!(stdout, "1\n1\n2\n1\n");
+}
+
+#[test]
+fn non_mut_record_params_copy_on_entry() {
+  // HIGH-3: record/struct parameters copy on entry unconditionally
+  // (field assignment on an immutable binding is sanctioned), for
+  // top-level fns and closures alike.
+  let stdout = compile_and_run(
+    "nonmut-record-param",
+    "struct Point { x: Int, y: Int }\nfn bump(p: Point) -> Int {\n  p.x = 9\n  p.x\n}\nlet mut p = Point { x: 1, y: 2 }\nconsole.log(bump(p))\nconsole.log(p.x)\nfn bumpAnon(p: { x: Int }) -> Int {\n  p.x = 9\n  p.x\n}\nlet mut q = { x: 1 }\nconsole.log(bumpAnon(q))\nconsole.log(q.x)\nlet bumpClosure = (p: Point) => {\n  p.x = 9\n}\nlet mut r = Point { x: 1, y: 2 }\nbumpClosure(r)\nconsole.log(r.x)\n",
+  );
+  assert_eq!(stdout, "9\n1\n9\n1\n1\n");
+}
+
+#[test]
+fn ref_update_clones_closure_result() {
+  // MED: `Ref::update` clones the closure result like `set`, so the
+  // cell never aliases the value the closure returned.
+  let stdout = compile_and_run(
+    "ref-update-clone",
+    "struct Point { x: Int, y: Int }\nlet r = Ref::new(Point { x: 1, y: 2 })\nlet mut ext = Point { x: 5, y: 6 }\nr.update((old) => ext)\next.x = 9\nconsole.log(r.get().x)\n",
+  );
+  assert_eq!(stdout.trim(), "5");
+}
+
 #[test]
 fn mutating_method_on_non_name_receiver_is_rejected() {
   // R2-4: `a[0].push(2)` mutates through a computed receiver, not

@@ -1,7 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-assertion_line: 205
-description: "// Pattern parameters (ADR-0008): a non-name pattern lowers to a fresh\n// parameter destructured at the top of the body.\nfn addPair((a, b): (Int, Int)) -> Int = a + b\nconsole.log(addPair((19, 23)))\n\nfn greet({ name, age }: { name: String, age: Int }) -> String = '{name} is {age}'\nconsole.log(greet({ name: 'Ada', age: 36 }))\n\nfn nested(((a, b), { label }): ((Int, Int), { label: String })) -> String =\n  '{label}: {a + b}'\nconsole.log(nested(((19, 23), { label: 'sum' })))\n\nfn bump(mut x: Int) -> Int {\n  x = x + 1\n  x\n}\nconsole.log(bump(41))\n\nfn swap((mut a, mut b): (Int, Int)) -> (Int, Int) {\n  let t = a\n  a = b\n  b = t\n  (a, b)\n}\nconsole.log(JSON.stringify(swap((1, 2))))\n\nfn whole([..all]: Array<Int>) -> Array<Int> = all\nconsole.log(JSON.stringify(whole([1, 2, 3])))\n\nstruct Point(x: Int, y: Int)\n\nfn Point::shift(self, (dx, dy): (Int, Int)) -> Point =\n  Point(x: self.x + dx, y: self.y + dy)\n\nfn xOf(Point(x, y): Point) -> Int = x + y\nconsole.log(xOf(Point(x: 19, y: 23).shift((1, 1))))\n\nlet sumPair = ((a, b)) => a + b\nconsole.log(sumPair((20, 22)))\n\nlet personName = ({ name }) => name\nconsole.log(personName({ name: 'Bo', age: 3 }))\n\nlet annotated: fn((Int, Int)) -> Int = ((a, b)) => a * b\nconsole.log(annotated((6, 7)))\n"
+description: "// Pattern parameters (ADR-0008): a non-name pattern lowers to a fresh\n// parameter destructured at the top of the body.\nfn addPair((a, b): (Int, Int)) -> Int = a + b\nconsole.log(addPair((19, 23)))\n\nfn greet({ name, age }: { name: String, age: Int }) -> String = '{name} is {age}'\nconsole.log(greet({ name: 'Ada', age: 36 }))\n\nfn nested(((a, b), { label }): ((Int, Int), { label: String })) -> String =\n  '{label}: {a + b}'\nconsole.log(nested(((19, 23), { label: 'sum' })))\n\nfn bump(mut x: Int) -> Int {\n  x = x + 1\n  x\n}\nconsole.log(bump(41))\n\nfn swap((mut a, mut b): (Int, Int)) -> (Int, Int) {\n  let t = a\n  a = b\n  b = t\n  (a, b)\n}\nconsole.log(JSON.stringify(swap((1, 2))))\n\nfn whole([..all]: Array<Int>) -> Array<Int> = all\nconsole.log(JSON.stringify(whole([1, 2, 3])))\n\nstruct Point { x: Int, y: Int }\n\nfn Point::shift(self, (dx, dy): (Int, Int)) -> Point =\n  Point { x: self.x + dx, y: self.y + dy }\n\nfn xOf(Point { x, y }: Point) -> Int = x + y\nconsole.log(xOf(Point { x: 19, y: 23 }.shift((1, 1))))\n\nlet sumPair = ((a, b)) => a + b\nconsole.log(sumPair((20, 22)))\n\nlet personName = ({ name }) => name\nconsole.log(personName({ name: 'Bo', age: 3 }))\n\nlet annotated: fn((Int, Int)) -> Int = ((a, b)) => a * b\nconsole.log(annotated((6, 7)))\n"
 input_file: crates/togi_codegen/tests/fixtures/run/pattern_parameters.tg
 ---
 ## JavaScript
@@ -42,6 +41,7 @@ console.log(JSON.stringify(whole([
   3
 ])));
 function Point$shift(self, [dx, dy]) {
+  self = self != null ? { ...self } : self;
   return {
     x: self.x + dx,
     y: self.y + dy

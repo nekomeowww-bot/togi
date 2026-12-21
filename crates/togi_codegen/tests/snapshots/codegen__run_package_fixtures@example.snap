@@ -25,6 +25,7 @@ await main();
 ## models.tg → models.js
 
 export function Task$isDone(self) {
+  self = self != null ? { ...self } : self;
   return self.done;
 }
 export function Priority$label(self) {
@@ -42,6 +43,7 @@ export function Priority$label(self) {
 }
 /* @__NO_SIDE_EFFECTS__ */
 export function statusOf(task) {
+  task = task != null ? { ...task } : task;
   return task.done ? {
     type: 'Completed',
     task: { ...task }
@@ -72,7 +74,10 @@ export function summarize(tasks) {
   }
   let _t2;
   let _t4;
-  const _t5 = firstMatching(tasks, (task) => !Task$isDone(task));
+  const _t5 = firstMatching(tasks, (task) => {
+    task = task != null ? { ...task } : task;
+    return !Task$isDone(task);
+  });
   if (_t5 == null) {
     _t4 = undefined;
   } else {
@@ -117,6 +122,7 @@ export function describeError(error) {
   }
 }
 function describeTask(task) {
+  task = task != null ? { ...task } : task;
   const status = statusLabel(statusOf(task));
   const priority = Priority$label(task.priority);
   return `#${task.id} ${task.title} (${priority}, ${status})`;

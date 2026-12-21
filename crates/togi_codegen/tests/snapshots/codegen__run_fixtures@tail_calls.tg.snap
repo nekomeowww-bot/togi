@@ -94,6 +94,7 @@ function earlyReturn(n, acc) {
 console.log(earlyReturn(1e5, 0));
 function Counter$countDown(self, n) {
   _tco: while (true) {
+    self = self != null ? { ...self } : self;
     if (n === 0) {
       return self.value;
     } else {
