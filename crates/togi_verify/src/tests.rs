@@ -259,6 +259,77 @@ fn real_z3_discharges_loop_invariant_initiation_and_preservation() {
 }
 
 #[test]
+fn loop_invariant_shadowed_in_body_is_not_proven() {
+  // `x = x + 1` makes the outer `x` 1, but the shadowing `let x = 0`
+  // must not rebind the substituted variable: the invariant refers to
+  // the outer `x` again at the next iteration.
+  let source = r"export fn f(n: Int) -> Int {
+  let mut x = 0
+  #[invariant(x == 0)]
+  while n > 0 {
+    x = x + 1
+    let x = 0
+  }
+  x
+}
+";
+  let solver = super::FnSolver {
+    check_fn: |_smt: &str| SolverResult::Unsat,
+  };
+  let receipt = run_receipt(source, None, &solver);
+  assert_eq!(
+    receipt.obligations[0].status, "runtime-guarded",
+    "{receipt:?}"
+  );
+  assert_eq!(
+    receipt.obligations[0].solver_status.as_deref(),
+    Some("unsupported"),
+    "{receipt:?}"
+  );
+  assert!(
+    receipt.obligations[0]
+      .unsupported_reason
+      .as_deref()
+      .is_some_and(|reason| reason.contains("shadow")),
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn loop_invariant_after_preceding_loop_is_not_proven() {
+  // The first loop increments `x`, so `x == 0` does not hold when the
+  // second loop starts; prefix bindings from before the first loop
+  // must not prove its initiation.
+  let source = r"export fn f(n: Int) -> Int {
+  let mut x = 0
+  let mut i = 0
+  while i < n {
+    x = x + 1
+    i = i + 1
+  }
+  #[invariant(x == 0)]
+  while i < n {
+    i = i + 1
+  }
+  x
+}
+";
+  let solver = super::FnSolver {
+    check_fn: |_smt: &str| SolverResult::Unsat,
+  };
+  let receipt = run_receipt(source, None, &solver);
+  assert_eq!(
+    receipt.obligations[0].status, "runtime-guarded",
+    "{receipt:?}"
+  );
+  assert_eq!(
+    receipt.obligations[0].solver_status.as_deref(),
+    Some("unsupported"),
+    "{receipt:?}"
+  );
+}
+
+#[test]
 fn ensures_without_result_is_spec_slop_even_without_solver() {
   let source = "#[ensures(x > 0)]\nfn f(x: Int) -> Int = x\n";
   let receipt = run_receipt(source, None, &unavailable());

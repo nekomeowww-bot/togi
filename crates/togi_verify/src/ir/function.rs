@@ -161,8 +161,11 @@ pub fn lower_function(
 
 /// One simple binding that can be substituted into an invariant: a
 /// `let name = value` or an assignment `name = value` (`+=` and friends
-/// carry their operator).
-type SimpleBinding = (String, togi_hir::ExprId, Option<togi_hir::BinaryOp>);
+/// carry their operator). The flag distinguishes a `let` (which may
+/// shadow an outer binding, changing which variable later reads and
+/// the next iteration's invariant refer to) from an assignment to the
+/// existing binding.
+type SimpleBinding = (String, togi_hir::ExprId, Option<togi_hir::BinaryOp>, bool);
 
 fn simple_binding(body: &Body, statement: &togi_hir::Statement) -> Option<SimpleBinding> {
   match statement {
@@ -177,14 +180,14 @@ fn simple_binding(body: &Body, statement: &togi_hir::Statement) -> Option<Simple
           name.clone(),
         _ => return None,
       };
-      Some((name, *init, None))
+      Some((name, *init, None, true))
     },
     togi_hir::Statement::Assign {
       target,
       operator,
       value,
     } => match body.expr(*target) {
-      togi_hir::Expr::Name(name) => Some((name.clone(), *value, *operator)),
+      togi_hir::Expr::Name(name) => Some((name.clone(), *value, *operator, false)),
       _ => None,
     },
     _ => None,
@@ -200,7 +203,7 @@ fn apply_binding(
   env: &mut Vec<(String, VExpr)>,
   binding: &SimpleBinding,
 ) -> Result<(), String> {
-  let (name, value_id, operator) = binding;
+  let (name, value_id, operator, _is_let) = binding;
   let value = apply_env(&lowerer.expr(body, *value_id)?, env);
   let new_value = match operator {
     None => value,
@@ -284,10 +287,11 @@ fn search_prefix_statement(
     | togi_hir::Statement::For {
       body: loop_body, ..
     } => {
-      if matches!(statement, togi_hir::Statement::For { .. }) {
-        // The loop variable's value is not a simple binding.
-        *poisoned = true;
-      }
+      // Any preceding or enclosing loop poisons the prefix: its
+      // iterations may have mutated variables the straight-line
+      // bindings do not model (and a `for` loop variable's value is
+      // not a simple binding either).
+      *poisoned = true;
       let block_id = *loop_body;
       match body.expr(block_id) {
         togi_hir::Expr::Block { statements, .. } =>
@@ -421,6 +425,23 @@ fn lower_loop_invariant_clauses(lowerer: &mut Lowerer<'_>, body: &Body) -> Vec<V
         let mut failed = None;
         for statement in statements {
           if let Some(binding) = simple_binding(body, statement) {
+            // A `let` shadowing a name already substituted in this
+            // body, or named by the invariant, binds a fresh variable
+            // whose scope ends with the iteration: rebinding the
+            // substituted name would claim the outer variable (which
+            // the invariant reads at the next iteration) took the
+            // shadow's value. Poison preservation instead.
+            let shadows_substituted = binding.3
+              && (predicate.references(&binding.0)
+                || env.iter().any(|(bound, _)| bound == &binding.0));
+            if shadows_substituted {
+              failed = Some(
+                "loop body shadows a substituted variable: preservation is outside the \
+                 straight-line SMT fragment"
+                  .to_owned(),
+              );
+              break;
+            }
             if let Err(reason) = apply_binding(lowerer, body, &mut env, &binding) {
               failed = Some(format!("loop body is outside the SMT fragment: {reason}"));
               break;
