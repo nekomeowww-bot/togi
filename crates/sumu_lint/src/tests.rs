@@ -7,6 +7,7 @@ use super::{
   ArchitectureRule,
   LintConfig,
   NAMING_CODE,
+  PEDANTIC_COPY_CODE,
   Severity,
   UNNECESSARY_MUT_CODE,
   UNUSED_BINDING_CODE,
@@ -543,4 +544,76 @@ fn no_contract_clause_no_unproven_warning() {
       .all(|d| d.code != super::UNPROVEN_CONTRACT_CODE),
     "{diags:?}"
   );
+}
+
+fn pedantic_copy_diags(source: &str) -> Vec<super::LintDiagnostic> {
+  lint(source, "m.tg")
+    .into_iter()
+    .filter(|d| d.code == PEDANTIC_COPY_CODE)
+    .collect()
+}
+
+#[test]
+fn pedantic_copy_warns_at_copy_site_when_source_stays_used() {
+  let source = "export fn alive() -> Int {\n\
+                \x20 let mut xs = [1, 2]\n\
+                \x20 let mut ys = xs\n\
+                \x20 ys.push(3)\n\
+                \x20 xs.length + ys.length\n\
+                }\n";
+  let diags = pedantic_copy_diags(source);
+  assert_eq!(diags.len(), 1, "{diags:?}");
+  assert_eq!(diags[0].severity, Severity::Warning);
+  let text = &source[usize::from(diags[0].range.start()) .. usize::from(diags[0].range.end())];
+  assert_eq!(
+    text, "xs",
+    "range must point at the copied source: {text:?}"
+  );
+}
+
+#[test]
+fn pedantic_copy_silent_when_source_dead_after_copy() {
+  let source = "export fn dead() -> Array<Int> {\n\
+                \x20 let mut xs = [1, 2]\n\
+                \x20 xs.push(3)\n\
+                \x20 let ys = xs\n\
+                \x20 ys\n\
+                }\n";
+  let diags = lint(source, "m.tg");
+  assert!(diags.is_empty(), "{diags:?}");
+}
+
+#[test]
+fn pedantic_copy_warns_for_annotated_map_param_and_record_literal() {
+  let from_param =
+    "fn f(counts: Map<String, Int>) -> Int {\n  let copy = counts\n  copy.size + counts.size\n}\n";
+  assert_eq!(pedantic_copy_diags(from_param).len(), 1, "{from_param}");
+  let from_record = "fn f() -> Int {\n  let mut r = { x: 1 }\n  let s = r\n  r.x = 2\n  s.x\n}\n";
+  assert_eq!(pedantic_copy_diags(from_record).len(), 1, "{from_record}");
+  let from_struct = "struct Point { x: Int }\n\
+                     fn f(p: Point) -> Int {\n  let q = p\n  p.x + q.x\n}\n";
+  assert_eq!(pedantic_copy_diags(from_struct).len(), 1, "{from_struct}");
+}
+
+#[test]
+fn pedantic_copy_ignores_primitives_and_reference_types() {
+  let from_int = "fn f(n: Int) -> Int {\n  let m = n\n  n + m\n}\n";
+  assert!(pedantic_copy_diags(from_int).is_empty(), "{from_int}");
+  let from_js_array =
+    "fn f(xs: JsArray<Int>) -> Int {\n  let ys = xs\n  xs.length + ys.length\n}\n";
+  assert!(
+    pedantic_copy_diags(from_js_array).is_empty(),
+    "{from_js_array}"
+  );
+}
+
+#[test]
+fn pedantic_copy_ignores_later_use_of_a_shadow() {
+  let source = "fn f() -> Int {\n\
+                \x20 let xs = [1, 2]\n\
+                \x20 let ys = xs\n\
+                \x20 let xs = 7\n\
+                \x20 xs + ys.length\n\
+                }\n";
+  assert!(pedantic_copy_diags(source).is_empty(), "{source}");
 }

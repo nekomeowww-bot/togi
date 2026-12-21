@@ -12,6 +12,10 @@
 //!   reassigned nor mutated in place via a mutating collection method
 //!   (`push`, `pop`, `sort`, `set`, ... — ADR-0006/0024 requires `mut` for
 //!   those, e.g. `let mut arr = []; arr.push(1)` is legitimate).
+//! - `sumu/pedantic-copy`: an aliasing copy of a collection/record
+//!   binding (`let ys = xs`) whose source is still used afterwards
+//!   (ADR-0006/0024); a copy whose source is dead afterwards is
+//!   silent.
 //! - `sumu/architecture`: violations of `togi.rules` from the nearest
 //!   `package.json` (`denyImports` / `denyEffects`), reported as errors.
 //! - `sumu/no-unwrap`: `.unwrap()`, `.expect(...)` or `panic(...)` outside
@@ -70,6 +74,8 @@ pub const UNUSED_BINDING_CODE: &str = "sumu/unused-binding";
 pub const UNUSED_IMPORT_CODE: &str = "sumu/unused-import";
 /// The `sumu/unnecessary-mut` rule code.
 pub const UNNECESSARY_MUT_CODE: &str = "sumu/unnecessary-mut";
+/// The `sumu/pedantic-copy` rule code (ADR-0006/0024).
+pub const PEDANTIC_COPY_CODE: &str = "sumu/pedantic-copy";
 /// The `sumu/architecture` rule code (ADR-0031).
 pub const ARCHITECTURE_CODE: &str = "sumu/architecture";
 /// The `sumu/no-unwrap` rule code.
@@ -389,6 +395,7 @@ fn lint_file_with_receipt(
   check_unused_must_use(&root, &mut state);
   check_naming(&root, &mut state);
   check_unused_bindings(&root, &mut state);
+  check_pedantic_copies(&root, &mut state);
   check_unused_imports(&mut state);
   check_architecture(&root, &file_path, &rules, &mut state);
   check_unproven_contracts(db, receipt, file, &root, &mut state);
@@ -417,6 +424,7 @@ use rules::{
   contracts::{check_unproven_contracts, has_contract_attributes},
   grit::{check_grit_rules, grit_rules_for_db_file},
   naming::check_naming,
+  pedantic_copy::check_pedantic_copies,
   tsdoc::check_tsdoc,
   unused::{check_unused_bindings, check_unused_imports, collect_usages},
 };

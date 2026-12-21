@@ -258,7 +258,7 @@ fn pattern_bindings(pattern: &AnyTogiPattern) -> Vec<Binding> {
   bindings
 }
 
-fn enclosing_scope_range(node: &TogiSyntaxNode) -> TextRange {
+pub fn enclosing_scope_range(node: &TogiSyntaxNode) -> TextRange {
   for ancestor in node.ancestors() {
     if matches!(
       ancestor.kind(),
