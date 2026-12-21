@@ -257,6 +257,20 @@ pub struct Emitter<'a> {
   /// the nominal types in the current body: binding or assigning one
   /// shallow-copies it like a record (ADR-0006).
   pub plain_object_nominals: BTreeSet<(String, String)>,
+  /// Written type references of this module (dot-joined name paths,
+  /// e.g. `Point`, `shapes.Point`, `P`) resolved through imports,
+  /// aliases and qualified paths to their declaration's copy shape,
+  /// populated by `load_plain_object_nominals`. An absent key is
+  /// unresolvable or a non-copying declaration (newtype/enum): the
+  /// conservative no-copy outcome.
+  pub written_ref_kinds: BTreeMap<String, crate::stmt::CollectionClone>,
+  /// The match-arm body whose pattern bindings are being emitted, if
+  /// any: a pattern leaf whose inferred type carries no information
+  /// falls back to how this body uses the binding (field assignment
+  /// reads as a record, as for uninformed parameters) when deciding
+  /// the copy on bind. Set only around a match arm's
+  /// `emit_pattern_bindings` call and restored afterwards.
+  pub pattern_arm_body: Option<ExprId>,
   /// Prefix for cached nested-`None` marker constants
   /// (`_togi_none_<level>`, ADR-0015), chosen to avoid every
   /// user-written name.

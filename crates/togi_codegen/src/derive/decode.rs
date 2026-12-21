@@ -417,6 +417,8 @@ pub fn lower_invariant_test(inv_text: &str, temp: &str, ctx: &InvariantCtx) -> O
     eq_shapes: BTreeMap::new(),
     body_param_types: Vec::new(),
     plain_object_nominals: BTreeSet::new(),
+    written_ref_kinds: BTreeMap::new(),
+    pattern_arm_body: None,
     none_prefix: none_name_prefix(&ctx.all_user_names),
     none_levels: RefCell::new(BTreeSet::new()),
     ctl_prefix: ctl_name_prefix(&ctx.all_user_names),

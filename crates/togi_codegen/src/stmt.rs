@@ -50,6 +50,247 @@ pub enum CollectionClone {
   Record,
 }
 
+/// The outcome of resolving a written type reference: its copy shape
+/// (`None` for a non-copying or unresolvable type) and, when it traced
+/// to a declaration, that declaration's identity for
+/// `plain_object_nominals` queueing.
+type WrittenOutcome = (Option<CollectionClone>, Option<togi_types::DeclKey>);
+
+/// Resolves the written name path `segments` used in `file` to its
+/// declaration outcome: imports, namespace-qualified paths and
+/// re-exports trace to their origin via `resolve_type_path` (origin
+/// tracking), a type alias recurses into its right-hand side in the
+/// alias's own module, and the terminal declaration decides — a
+/// plain-object struct (not a one-field newtype) or an anonymous
+/// record copies, everything else does not.
+fn written_type_outcome(
+  db: &dyn togi_db::Db,
+  package: togi_db::Package,
+  file: togi_db::SourceFile,
+  segments: &[String],
+  visited: &mut std::collections::BTreeSet<(String, String)>,
+) -> WrittenOutcome {
+  if segments.len() > 2 {
+    let tree = togi_hir::module_item_tree(db, file);
+    let Some(module) =
+      togi_types::signatures::namespace_module(db, package, &tree, file, &segments[0])
+    else {
+      return (None, None);
+    };
+    return written_type_outcome(db, package, module, &segments[1 ..], visited);
+  }
+  let tree = togi_hir::module_item_tree(db, file);
+  let Some(origin) = togi_types::signatures::resolve_type_path(db, package, &tree, file, segments)
+  else {
+    // A core collection name no declaration shadowed.
+    return match segments {
+      [name] if name == "Array" => (
+        Some(CollectionClone::Array),
+        Some(togi_types::DeclKey::core("Array")),
+      ),
+      [name] if name == "Map" => (
+        Some(CollectionClone::Map),
+        Some(togi_types::DeclKey::core("Map")),
+      ),
+      [name] if name == "Set" => (
+        Some(CollectionClone::Set),
+        Some(togi_types::DeclKey::core("Set")),
+      ),
+      _ => (None, None),
+    };
+  };
+  let decl = togi_types::signatures::decl_key_of(db, origin);
+  let origin_tree = togi_hir::module_item_tree(db, origin.file);
+  match origin.item.get(&origin_tree) {
+    Some(togi_hir::Item::Struct(item)) => {
+      let plain = !(item.fields.len() == 1 && item.fields[0].name.is_none());
+      (plain.then_some(CollectionClone::Record), Some(decl))
+    },
+    Some(togi_hir::Item::TypeAlias(item)) => {
+      if !visited.insert((decl.module.clone(), decl.name)) {
+        return (None, None);
+      }
+      let ty = item.ty;
+      written_type_id_outcome(db, package, origin.file, &origin_tree, ty, visited)
+    },
+    Some(_) => (None, Some(decl)),
+    None => (None, None),
+  }
+}
+
+/// Resolves an alias right-hand side (a type in `file`'s item-tree
+/// arena) to its copy outcome; see [`written_type_outcome`].
+fn written_type_id_outcome(
+  db: &dyn togi_db::Db,
+  package: togi_db::Package,
+  file: togi_db::SourceFile,
+  tree: &togi_hir::ModuleItemTree,
+  ty: togi_hir::TypeId,
+  visited: &mut std::collections::BTreeSet<(String, String)>,
+) -> WrittenOutcome {
+  match tree.ty(ty).clone() {
+    togi_hir::Type::Reference { names, .. } =>
+      written_type_outcome(db, package, file, &names, visited),
+    togi_hir::Type::Record(_) => (Some(CollectionClone::Record), None),
+    togi_hir::Type::Refined(inner) =>
+      written_type_id_outcome(db, package, file, tree, inner, visited),
+    _ => (None, None),
+  }
+}
+
+/// The type names `file` exports, following unnamed `export *` chains.
+fn collect_exported_type_names(
+  db: &dyn togi_db::Db,
+  package: togi_db::Package,
+  file: togi_db::SourceFile,
+  visited_files: &mut std::collections::BTreeSet<String>,
+  out: &mut std::collections::BTreeSet<String>,
+) {
+  if !visited_files.insert(file.path(db).to_owned()) {
+    return;
+  }
+  let tree = togi_hir::module_item_tree(db, file);
+  for item in &tree.items {
+    match item {
+      togi_hir::Item::Struct(item) if item.exported => {
+        out.insert(item.name.clone());
+      },
+      togi_hir::Item::Enum(item) if item.exported => {
+        out.insert(item.name.clone());
+      },
+      togi_hir::Item::TypeAlias(item) if item.exported => {
+        out.insert(item.name.clone());
+      },
+      togi_hir::Item::ExportNamed(item) =>
+        for specifier in &item.specifiers {
+          out.insert(specifier.exported().to_owned());
+        },
+      togi_hir::Item::ExportAll(item) =>
+        if let Some(name) = &item.name {
+          out.insert(name.clone());
+        } else if let Some(source) = &item.source
+          && let Some(target) =
+            togi_types::signatures::target_module(db, package, file.path(db), source)
+        {
+          collect_exported_type_names(db, package, target, visited_files, out);
+        },
+      _ => {},
+    }
+  }
+}
+
+/// The module `file`'s namespace export `member` stands for, traced
+/// through named namespace exports and re-exports (the codegen-local
+/// counterpart of the types crate's unexported-trace helper).
+fn namespace_member_target(
+  db: &dyn togi_db::Db,
+  package: togi_db::Package,
+  file: togi_db::SourceFile,
+  member: &str,
+  visited: &mut std::collections::BTreeSet<(String, String)>,
+) -> Option<togi_db::SourceFile> {
+  let path = file.path(db).to_owned();
+  if !visited.insert((path.clone(), member.to_owned())) {
+    return None;
+  }
+  let tree = togi_hir::module_item_tree(db, file);
+  for item in &tree.items {
+    match item {
+      togi_hir::Item::ExportAll(item) if item.name.as_deref() == Some(member) => {
+        return item
+          .source
+          .as_deref()
+          .and_then(|source| togi_types::signatures::target_module(db, package, &path, source));
+      },
+      togi_hir::Item::ExportNamed(item) =>
+        for specifier in &item.specifiers {
+          if specifier.exported() != member {
+            continue;
+          }
+          return match &item.source {
+            None => {
+              let import = tree.items.iter().find_map(|item| {
+                if let togi_hir::Item::Import(item) = item
+                  && let Some(binding) = item
+                    .bindings
+                    .iter()
+                    .find(|binding| binding.local == specifier.name)
+                {
+                  Some((item, binding))
+                } else {
+                  None
+                }
+              })?;
+              let source = import.0.source.as_deref()?;
+              let target = togi_types::signatures::target_module(db, package, &path, source)?;
+              if import.1.kind == togi_hir::ImportBindingKind::Namespace {
+                Some(target)
+              } else {
+                namespace_member_target(db, package, target, &import.1.imported, visited)
+              }
+            },
+            Some(source) => {
+              let target = togi_types::signatures::target_module(db, package, &path, source)?;
+              namespace_member_target(db, package, target, &specifier.name, visited)
+            },
+          };
+        },
+      _ => {},
+    }
+  }
+  for item in &tree.items {
+    if let togi_hir::Item::ExportAll(item) = item
+      && item.name.is_none()
+      && let Some(source) = &item.source
+      && let Some(target) = togi_types::signatures::target_module(db, package, &path, source)
+      && togi_hir::module_exports(db, package, target).exports(member)
+      && let Some(found) = namespace_member_target(db, package, target, member, visited)
+    {
+      return Some(found);
+    }
+  }
+  None
+}
+
+/// Every written candidate under the namespace prefix `prefix` of the
+/// module `target` stands for (`shapes.Point`, nested namespace
+/// exports recursively), for `written_ref_kinds` population.
+fn collect_namespace_candidates(
+  db: &dyn togi_db::Db,
+  package: togi_db::Package,
+  target: togi_db::SourceFile,
+  prefix: &[String],
+  out: &mut Vec<Vec<String>>,
+  visited: &mut std::collections::BTreeSet<String>,
+  depth: usize,
+) {
+  if depth > 4 || !visited.insert(format!("{}\0{}", target.path(db), prefix.join("."))) {
+    return;
+  }
+  let mut names = std::collections::BTreeSet::new();
+  collect_exported_type_names(
+    db,
+    package,
+    target,
+    &mut std::collections::BTreeSet::new(),
+    &mut names,
+  );
+  for name in names {
+    let mut segments = prefix.to_owned();
+    segments.push(name.clone());
+    out.push(segments.clone());
+    if let Some(module) = namespace_member_target(
+      db,
+      package,
+      target,
+      &name,
+      &mut std::collections::BTreeSet::new(),
+    ) {
+      collect_namespace_candidates(db, package, module, &segments, out, visited, depth + 1);
+    }
+  }
+}
+
 impl<'a> Emitter<'a> {
   pub fn variable_statement(
     &self,
@@ -429,11 +670,15 @@ impl<'a> Emitter<'a> {
   /// Loads the plain-object struct declarations among the nominal
   /// types in the current body (the `load_eq_shapes` walk, without
   /// the `Eq` restriction): a `struct` whose runtime value is an
-  /// object, i.e. not a one-field newtype.
+  /// object, i.e. not a one-field newtype. Also resolves this
+  /// module's written type references to their declaration outcomes
+  /// ([`Self::written_ref_kinds`]); unresolvable names stay absent,
+  /// conservatively not copied at the written-type fallback.
   pub fn load_plain_object_nominals(&mut self, db: &dyn togi_db::Db) {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     self.plain_object_nominals = BTreeSet::new();
+    self.written_ref_kinds = BTreeMap::new();
     let mut queue: Vec<togi_types::DeclKey> = Vec::new();
     for ty in self.expr_types.values() {
       crate::derive::collect_nominals(ty, &mut queue, 0);
@@ -444,17 +689,62 @@ impl<'a> Emitter<'a> {
     // This module's own plain-object structs are classified too, so
     // a written same-module name resolves by identity even when the
     // nominal never appears in an expression type (handler-clause
-    // parameters carry no resolved type at their seam).
+    // parameters carry no resolved type at their seam). Every written
+    // reference form this module can name — local declarations,
+    // import locals, and namespace members — is likewise resolved
+    // through imports/aliases/qualified paths to its declaration
+    // identity (`written_ref_kinds`, with the traced declaration also
+    // queued here): an imported or aliased plain-object struct copies
+    // at the written-type fallback, a newtype/enum or an unresolvable
+    // name does not.
     if let Some(file) = togi_db::package_file(db, self.package, self.from_path.clone()) {
       let tree = togi_hir::module_item_tree(db, file);
+      let mut candidates: Vec<Vec<String>> = Vec::new();
       for item in &tree.items {
-        if let togi_hir::Item::Struct(item) = item
-          && !(item.fields.len() == 1 && item.fields[0].name.is_none())
-        {
-          queue.push(togi_types::DeclKey::new(
-            self.from_path.clone(),
-            item.name.clone(),
-          ));
+        match item {
+          togi_hir::Item::Struct(item) => {
+            if !(item.fields.len() == 1 && item.fields[0].name.is_none()) {
+              queue.push(togi_types::DeclKey::new(
+                self.from_path.clone(),
+                item.name.clone(),
+              ));
+            }
+            candidates.push(vec![item.name.clone()]);
+          },
+          togi_hir::Item::Enum(item) => candidates.push(vec![item.name.clone()]),
+          togi_hir::Item::TypeAlias(item) => candidates.push(vec![item.name.clone()]),
+          togi_hir::Item::Import(item) =>
+            for binding in &item.bindings {
+              if binding.kind == togi_hir::ImportBindingKind::Namespace {
+                if let Some(source) = &item.source
+                  && let Some(target) =
+                    togi_types::signatures::target_module(db, self.package, &self.from_path, source)
+                {
+                  collect_namespace_candidates(
+                    db,
+                    self.package,
+                    target,
+                    std::slice::from_ref(&binding.local),
+                    &mut candidates,
+                    &mut BTreeSet::new(),
+                    0,
+                  );
+                }
+              } else {
+                candidates.push(vec![binding.local.clone()]);
+              }
+            },
+          _ => {},
+        }
+      }
+      for segments in candidates {
+        let (kind, decl) =
+          written_type_outcome(db, self.package, file, &segments, &mut BTreeSet::new());
+        if let Some(decl) = decl {
+          queue.push(decl);
+        }
+        if let Some(kind) = kind {
+          self.written_ref_kinds.insert(segments.join("."), kind);
         }
       }
     }

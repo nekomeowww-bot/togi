@@ -215,10 +215,13 @@ impl<'a> Emitter<'a> {
   ///
   /// When no resolved type is available at this seam (handler-clause
   /// parameters, whose types live on the operation signature), the
-  /// written annotation is used conservatively: an inline record
-  /// type and the core `Array`/`Map`/`Set` names copy, and a written
-  /// plain-object struct copies only for an unqualified name this
-  /// module itself declares as one — no copy otherwise.
+  /// written annotation is resolved through this module's imports,
+  /// aliases and qualified paths to its declaration identity
+  /// ([`Self::written_ref_kinds`], populated with origin tracking by
+  /// `load_plain_object_nominals`): an imported, qualified
+  /// (`shapes.Point`) or aliased (`type P = shapes.Point`) plain-object
+  /// struct copies, a newtype/enum declaration does not, and an
+  /// unresolvable written type conservatively does not copy.
   pub fn param_collection_kind(
     &self,
     body: &Body,
@@ -234,9 +237,15 @@ impl<'a> Emitter<'a> {
       names: &[String],
     ) -> Option<crate::stmt::CollectionClone> {
       match names {
-        [name] if name == "Array" => Some(crate::stmt::CollectionClone::Array),
-        [name] if name == "Map" => Some(crate::stmt::CollectionClone::Map),
-        [name] if name == "Set" => Some(crate::stmt::CollectionClone::Set),
+        [name] if name == "Array" => return Some(crate::stmt::CollectionClone::Array),
+        [name] if name == "Map" => return Some(crate::stmt::CollectionClone::Map),
+        [name] if name == "Set" => return Some(crate::stmt::CollectionClone::Set),
+        _ => {},
+      }
+      if let Some(kind) = emitter.written_ref_kinds.get(&names.join(".")) {
+        return Some(*kind);
+      }
+      match names {
         [name]
           if emitter
             .plain_object_nominals

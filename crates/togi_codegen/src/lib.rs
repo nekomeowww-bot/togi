@@ -258,6 +258,8 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     test_mode,
     eq_shapes: BTreeMap::new(),
     plain_object_nominals: BTreeSet::new(),
+    written_ref_kinds: BTreeMap::new(),
+    pattern_arm_body: None,
     none_prefix,
     none_levels: RefCell::new(BTreeSet::new()),
     ctl_prefix,

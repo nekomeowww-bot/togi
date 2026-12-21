@@ -122,6 +122,7 @@ impl<'a> Emitter<'a> {
       let mut case_sink = Vec::new();
       self.push_scope();
       let mut path = Vec::new();
+      let saved_arm_body = self.pattern_arm_body.replace(arm.body);
       self.emit_pattern_bindings(
         body,
         map,
@@ -130,6 +131,7 @@ impl<'a> Emitter<'a> {
         &mut path,
         &mut case_sink,
       );
+      self.pattern_arm_body = saved_arm_body;
       self.emit_arm_body(arm.body, ctx.target.clone(), body, map, &mut case_sink);
       self.pop_scope();
       let returns = matches!(ctx.target, ValueTarget::Return)
@@ -195,6 +197,7 @@ impl<'a> Emitter<'a> {
     let mut then_sink = Vec::new();
     self.push_scope();
     let mut path = Vec::new();
+    let saved_arm_body = self.pattern_arm_body.replace(arm.body);
     self.emit_pattern_bindings(
       body,
       map,
@@ -203,6 +206,7 @@ impl<'a> Emitter<'a> {
       &mut path,
       &mut then_sink,
     );
+    self.pattern_arm_body = saved_arm_body;
     self.emit_arm_body(arm.body, target, body, map, &mut then_sink);
     self.pop_scope();
     let last_of_exhaustive = ctx.exhaustive && arms.len() == 1;
@@ -261,6 +265,7 @@ impl<'a> Emitter<'a> {
       let mut arm_sink = Vec::new();
       self.push_scope();
       let mut path = Vec::new();
+      let saved_arm_body = self.pattern_arm_body.replace(arm.body);
       self.emit_pattern_bindings(
         body,
         map,
@@ -269,6 +274,7 @@ impl<'a> Emitter<'a> {
         &mut path,
         &mut arm_sink,
       );
+      self.pattern_arm_body = saved_arm_body;
       if let Some(guard) = arm.guard {
         let guard_expr = self.lower_expr(body, map, guard, &mut arm_sink);
         let mut body_sink = Vec::new();

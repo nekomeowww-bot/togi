@@ -536,6 +536,41 @@ fn pattern_param_and_destructured_record_bindings_copy() {
 }
 
 #[test]
+fn imported_handler_clause_params_copy_on_entry() {
+  // S4 round-2 HIGH: a handler-clause param whose written type is an
+  // imported, qualified, or aliased plain-object struct copies on
+  // entry like a same-module one (the written-type fallback resolves
+  // through imports/aliases to the declaration identity), while an
+  // imported one-field newtype does not copy.
+  let stdout = compile_and_run_multi(
+    "handler-imported-struct-param",
+    &[
+      (
+        "shapes.tg",
+        "export struct Point { x: Int, y: Int }\nexport struct Wrap(Int)\n",
+      ),
+      (
+        "main.tg",
+        "import { Point, Wrap } from './shapes.tg'\nimport * as shapes from './shapes.tg'\ntype P = shapes.Point\neffect Bump { fn bump(p: Point) -> Int }\neffect WrapIt { fn wrapIt(w: Wrap) -> Wrap }\nlet mut a = Point { x: 1, y: 2 }\nconsole.log(handle bump(a) {\n  bump(q: Point) => {\n    q.x = 9\n    q.x\n  }\n})\nconsole.log(a.x)\nlet mut b = shapes.Point { x: 1, y: 2 }\nconsole.log(handle bump(b) {\n  bump(q: shapes.Point) => {\n    q.x = 9\n    q.x\n  }\n})\nconsole.log(b.x)\nlet mut c = shapes.Point { x: 1, y: 2 }\nconsole.log(handle bump(c) {\n  bump(q: P) => {\n    q.x = 9\n    q.x\n  }\n})\nconsole.log(c.x)\nconsole.log(handle wrapIt(Wrap(3)) {\n  wrapIt(w: Wrap) => w\n})\n",
+      ),
+    ],
+    "main.tg",
+  );
+  assert_eq!(stdout, "9\n1\n9\n1\n9\n1\n3\n");
+}
+
+#[test]
+fn or_pattern_record_bindings_copy() {
+  // S4 round-2 MED: an or-pattern record binding copies like the
+  // single-bind branch, so mutating it leaves the subject alone.
+  let stdout = compile_and_run(
+    "or-pattern-record-copy",
+    "struct Point { x: Int, y: Int }\nlet pair = [Point { x: 1, y: 2 }, 1]\nlet result = match pair {\n  [p, 1] | [p, 2] => {\n    p.x = 9\n    p.x\n  }\n  _ => 0\n}\nconsole.log(result)\nconsole.log(pair[0].x)\n",
+  );
+  assert_eq!(stdout, "9\n1\n");
+}
+
+#[test]
 fn mutating_method_on_non_name_receiver_is_rejected() {
   // R2-4: `a[0].push(2)` mutates through a computed receiver, not
   // a `let mut` binding.
