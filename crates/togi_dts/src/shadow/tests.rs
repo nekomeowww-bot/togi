@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::{project::line_column, tsconfig::parse_tsconfig_text};
+use super::{export_jsdoc, project::line_column, tsconfig::parse_tsconfig_text};
 
 #[test]
 fn tsconfig_jsonc_fields_resolve_against_config_dir() {
@@ -49,6 +49,47 @@ fn line_column_counts_characters_not_bytes() {
   // An offset inside a multi-byte character floors to its boundary.
   assert_eq!(line_column(source, 3), (1, 2));
   assert_eq!(line_column(source, 7), (2, 1));
+}
+
+#[test]
+fn export_jsdoc_reads_the_declaration_comment() {
+  static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+  let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+  let root = std::env::temp_dir().join(format!(
+    "togi-dts-jsdoc-test-{}-{unique}",
+    std::process::id()
+  ));
+  let _ = std::fs::remove_dir_all(&root);
+  let write = |rel: &str, text: &str| {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("create dirs");
+    std::fs::write(path, text).expect("write fixture");
+  };
+  write(
+    "node_modules/libpkg/package.json",
+    "{\"name\":\"libpkg\",\"type\":\"module\",\"exports\":{\".\":{\"types\":\"./index.d.ts\",\"import\":\"./index.js\"}}}",
+  );
+  write(
+    "node_modules/libpkg/index.d.ts",
+    "/** Adds two numbers. @param a first */\nexport declare function add(a: number, b: number): number;\n\
+     export declare function undocumented(x: number): number;\n",
+  );
+  write(
+    "node_modules/libpkg/index.js",
+    "export function add(a, b) { return a + b }\n",
+  );
+  let from_dir = root.join("src");
+  std::fs::create_dir_all(&from_dir).expect("create src");
+
+  let text = export_jsdoc(&from_dir, "libpkg", "add").expect("JSDoc resolves");
+  assert!(text.contains("Adds two numbers"), "{text}");
+  assert!(text.contains("@param a"), "{text}");
+  // No comment / no such export: no hover text, not an error.
+  assert_eq!(export_jsdoc(&from_dir, "libpkg", "undocumented"), None);
+  assert_eq!(export_jsdoc(&from_dir, "libpkg", "missing"), None);
+  assert_eq!(export_jsdoc(&from_dir, "not-installed", "add"), None);
+
+  let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

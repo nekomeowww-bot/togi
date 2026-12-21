@@ -13,7 +13,7 @@ use std::{path::Path, sync::Arc};
 
 use rustc_hash::FxHashMap;
 use tsrs_ast::Node;
-use tsrs_compiler::{Context, ProgramOptions, new_compiler_host, new_program};
+use tsrs_compiler::{Context, Program, ProgramOptions, new_compiler_host, new_program};
 use tsrs_core::{
   CompilerOptions,
   JsxEmit,
@@ -29,11 +29,13 @@ use tsrs_tsoptions::new_parsed_command_line;
 use tsrs_vfs::{FS, bundled};
 
 mod host;
+mod jsdoc;
 mod json;
 mod project;
 mod tsconfig;
 
 use host::OverlayFs;
+pub use jsdoc::export_jsdoc;
 use project::{collect_probes, join_virtual, normalized_root, project_type, shadow_diagnostic};
 use tsconfig::{TsconfigOptions, load_tsconfig};
 
@@ -131,54 +133,12 @@ pub fn check_shadow_ts(req: &ShadowCheckRequest<'_>) -> ShadowCheckResult {
   let root = normalized_root(req.project_root);
   let shadow_path = join_virtual(&root, req.virtual_file_name);
 
-  let mut files: FxHashMap<String, String> = FxHashMap::default();
-  files.insert(shadow_path.clone(), req.source.to_owned());
-  for (name, text) in req.sibling_files {
-    files.insert(join_virtual(&root, name), (*text).to_owned());
-  }
-  let fs: Arc<dyn FS> = Arc::new(OverlayFs::new(files));
-  let host = new_compiler_host(
-    &root,
-    Arc::clone(&fs),
-    &bundled::lib_path(),
-    None,
-    None,
-    None,
-  );
-
-  // The project's nearest `tsconfig.json` (walking up from
-  // `project_root`, stopping at the filesystem root or a
-  // `node_modules` boundary) overrides the hardcoded defaults for
-  // `lib`, `types`, `typeRoots`, `baseUrl`, and `paths`; anything it
-  // does not set keeps the bundled `es2022`/`dom` libraries and the
-  // `@types/node` auto-discovery below.
-  let tsconfig = load_tsconfig(Path::new(&root));
-  let node_root = node_types_root(Path::new(&root));
-  let (types, type_roots) = shadow_types(tsconfig.as_ref(), node_root.as_deref());
-  let lib = tsconfig
-    .as_ref()
-    .and_then(|config| config.lib.clone())
-    .unwrap_or_else(|| vec!["es2022".to_owned(), "dom".to_owned()]);
-  let options = shadow_options(tsconfig.as_ref(), lib, types, type_roots);
-  let parsed = new_parsed_command_line(
-    P::new(options),
-    vec![shadow_path.clone()],
-    Vec::new(),
-    ComparePathsOptions {
-      use_case_sensitive_file_names: true,
-      current_directory: root.clone(),
-    },
-  );
-
   let ctx = Context::default();
-  let program = match new_program(&ctx, ProgramOptions::new(P::new(parsed), host)) {
-    Ok(program) => program,
-    Err(error) => return failed(&format!("failed to create TypeScript program: {error:?}")),
-  };
-  program.bind_source_files();
-  let Some(file) = program.get_source_file(&shadow_path) else {
-    return failed("shadow file is not in the TypeScript program");
-  };
+  let (program, file) =
+    match build_shadow_program(&ctx, &root, &shadow_path, req.source, req.sibling_files) {
+      Ok(pair) => pair,
+      Err(message) => return failed(&message),
+    };
 
   let diagnostics = program
     .get_semantic_diagnostics(&ctx, Some(file))
@@ -209,6 +169,66 @@ pub fn check_shadow_ts(req: &ShadowCheckRequest<'_>) -> ShadowCheckResult {
     diagnostics,
     probe_types,
   }
+}
+
+/// Builds a tsrs program over a virtual shadow `source` file at
+/// `root` (plus any virtual siblings) and returns the program with
+/// the bound shadow source file. Real files under `root` (the
+/// bundled libraries, `node_modules`, `@types/*`) come from disk;
+/// see [`check_shadow_ts`] for the module doc.
+fn build_shadow_program(
+  ctx: &Context,
+  root: &str,
+  shadow_path: &str,
+  source: &str,
+  sibling_files: &[(&str, &str)],
+) -> Result<(&'static Program, P<tsrs_ast::SourceFile>), String> {
+  let mut files: FxHashMap<String, String> = FxHashMap::default();
+  files.insert(shadow_path.to_owned(), source.to_owned());
+  for (name, text) in sibling_files {
+    files.insert(join_virtual(root, name), (*text).to_owned());
+  }
+  let fs: Arc<dyn FS> = Arc::new(OverlayFs::new(files));
+  let host = new_compiler_host(
+    root,
+    Arc::clone(&fs),
+    &bundled::lib_path(),
+    None,
+    None,
+    None,
+  );
+
+  // The project's nearest `tsconfig.json` (walking up from
+  // `root`, stopping at the filesystem root or a
+  // `node_modules` boundary) overrides the hardcoded defaults for
+  // `lib`, `types`, `typeRoots`, `baseUrl`, and `paths`; anything it
+  // does not set keeps the bundled `es2022`/`dom` libraries and the
+  // `@types/node` auto-discovery below.
+  let tsconfig = load_tsconfig(Path::new(root));
+  let node_root = node_types_root(Path::new(root));
+  let (types, type_roots) = shadow_types(tsconfig.as_ref(), node_root.as_deref());
+  let lib = tsconfig
+    .as_ref()
+    .and_then(|config| config.lib.clone())
+    .unwrap_or_else(|| vec!["es2022".to_owned(), "dom".to_owned()]);
+  let options = shadow_options(tsconfig.as_ref(), lib, types, type_roots);
+  let parsed = new_parsed_command_line(
+    P::new(options),
+    vec![shadow_path.to_owned()],
+    Vec::new(),
+    ComparePathsOptions {
+      use_case_sensitive_file_names: true,
+      current_directory: root.to_owned(),
+    },
+  );
+
+  let program = new_program(ctx, ProgramOptions::new(P::new(parsed), host))
+    .map_err(|error| format!("failed to create TypeScript program: {error:?}"))?;
+  program.bind_source_files();
+  let file = program
+    .get_source_file(shadow_path)
+    .ok_or_else(|| "shadow file is not in the TypeScript program".to_owned())?;
+  Ok((program, file))
 }
 
 /// The result for a request that could not build a program at all: no

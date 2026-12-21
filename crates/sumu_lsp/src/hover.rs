@@ -7,7 +7,7 @@ use togi_syntax::TextRange;
 
 use super::{
   server::{Document, Server},
-  util::{LocalDef, byte_range_usize, item_name, lsp_range, word_at_offset},
+  util::{LocalDef, byte_range_usize, item_name, lsp_range, uri_parent_path, word_at_offset},
 };
 use crate::{
   json::{Json, object},
@@ -93,7 +93,46 @@ impl Server {
         return self.top_level_hover(doc, item);
       }
     }
-    self.expr_hover(doc, word, offset)
+    // An imported JavaScript name carries its `.d.ts` JSDoc when
+    // it has one (ADR-0010 row 10.3), above the inferred type the
+    // cursor name expression resolves to (`Extern` when the
+    // cursor is on the import binding itself).
+    let expr = self.expr_hover(doc, word, offset);
+    match (expr, self.imported_jsdoc(doc, word)) {
+      (Some(base), Some(jsdoc)) => Some(format!("{jsdoc}\n\n{base}")),
+      (None, Some(jsdoc)) => Some(format!("{jsdoc}\n\n{word}: Extern")),
+      (base, None) => base,
+    }
+  }
+
+  /// The `.d.ts` `JSDoc` of `word` when it is a named/default import
+  /// from a JavaScript (non-togi) module, resolved through the
+  /// shadow checker from the document's directory.
+  pub fn imported_jsdoc(&self, doc: &Document, word: &str) -> Option<String> {
+    let with = togi_hir::module_item_tree_with_source_map(&self.db, doc.file);
+    for item in &with.tree.items {
+      let Item::Import(import) = item else {
+        continue;
+      };
+      let Some(source) = import.source.as_deref() else {
+        continue;
+      };
+      if togi_hir::is_togi_specifier(source) {
+        continue;
+      }
+      for binding in &import.bindings {
+        if binding.local == word
+          && matches!(
+            binding.kind,
+            togi_hir::ImportBindingKind::Named | togi_hir::ImportBindingKind::Default
+          )
+        {
+          let root = uri_parent_path(&doc.uri, &doc.path);
+          return togi_dts::shadow::export_jsdoc(&root, source, &binding.imported);
+        }
+      }
+    }
+    None
   }
 
   pub fn definition_range(&self, doc: &Document, word: &str, offset: usize) -> Option<TextRange> {
