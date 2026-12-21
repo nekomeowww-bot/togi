@@ -615,3 +615,49 @@ fn unsafe_taint_escapes_via_assignment_module_level_and_containers() {
     "fn f(m: JsMap<String, Int>) -> Int {\n  let mut aliased = unsafe { Map::fromJsUnchecked(m) }\n  aliased.set('k', 9)\n  9\n}\n",
   );
 }
+
+#[test]
+fn unsafe_taint_may_merge_module_writes_and_field_sensitivity() {
+  // HIGH-1 (round 3): a clean assignment on only one path must not
+  // clear taint for the other path — may-analysis merge at branch
+  // and loop boundaries (taint after = taint before OR branch end).
+  let conditional_clear = "fn f(a: JsArray<Int>, cond: Bool) -> Array<Int> {\n  let mut g = unsafe { Array::fromJsUnchecked }\n  if cond { g = Array::from }\n  g(a)\n}\n";
+  assert_has_code(conditional_clear, "togi/type-mismatch");
+  assert!(
+    rendered(conditional_clear).contains("unsafe"),
+    "{}",
+    rendered(conditional_clear)
+  );
+  let loop_clear = "fn f(a: JsArray<Int>, cond: Bool) -> Array<Int> {\n  let mut g = unsafe { Array::fromJsUnchecked }\n  while cond { g = Array::from }\n  g(a)\n}\n";
+  assert_has_code(loop_clear, "togi/type-mismatch");
+  // Both paths clean stay clean: a conditional clean assignment to
+  // a clean binding, and the straight-line unconditional clear.
+  assert_clean(
+    "fn f(a: JsArray<Int>, cond: Bool) -> Array<Int> {\n  let mut g = Array::from\n  if cond { g = Array::from }\n  g(a)\n}\n",
+  );
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let mut g = unsafe { Array::fromJsUnchecked }\n  g = Array::from\n  g(a)\n}\n",
+  );
+  // HIGH-2: module taint unions every may-write anywhere in the
+  // module — a write inside a function body, and a write inside a
+  // top-level conditional block, both taint the module binding.
+  let fn_body_write = "let mut g = Array::from\nfn set() with Js { g = unsafe { Array::fromJsUnchecked } }\nexport fn f(a: JsArray<Int>) -> Array<Int> = g(a)\n";
+  assert_has_code(fn_body_write, "togi/type-mismatch");
+  assert!(
+    rendered(fn_body_write).contains("unsafe"),
+    "{}",
+    rendered(fn_body_write)
+  );
+  let top_if_write = "let mut g = Array::from\nif true { g = unsafe { Array::fromJsUnchecked } }\nexport fn f(a: JsArray<Int>) -> Array<Int> = g(a)\n";
+  assert_has_code(top_if_write, "togi/type-mismatch");
+  // MED: field sensitivity — a record literal taints only the field
+  // carrying the unchecked conversion; calling the clean sibling
+  // field is allowed, calling the tainted field is not.
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let state = { items: unsafe { Array::fromJsUnchecked }, onDone: Array::from }\n  state.onDone(a)\n}\n",
+  );
+  assert_has_code(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let state = { items: unsafe { Array::fromJsUnchecked }, onDone: Array::from }\n  state.items(a)\n}\n",
+    "togi/type-mismatch",
+  );
+}

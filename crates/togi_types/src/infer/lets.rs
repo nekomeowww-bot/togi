@@ -1,5 +1,6 @@
 use super::{
   BTreeMap,
+  BTreeSet,
   Body,
   CallArg,
   Checker,
@@ -13,6 +14,7 @@ use super::{
   PatternId,
   RecordField,
   Statement,
+  TaintSlot,
   Type,
   expr::JsConversion,
   pattern_names,
@@ -30,8 +32,10 @@ impl Checker<'_> {
     // Taint is decided against the bindings in effect before this
     // `let` (an alias chain reads the previous binding of a name),
     // while the binding indices it marks are those recorded by
-    // the `bind_pattern` below.
-    let taint = self.unsafe_taint_kind(init);
+    // the `bind_pattern` below. Entries are slot-wise: a record
+    // literal taints only its tainted fields, so a sibling clean
+    // field stays callable.
+    let taint_entries = self.value_taint_entries(init);
     // Genuine-extern provenance, decided against the same
     // pre-`let` bindings: a binding initialized from a member
     // access/call on a non-genuine receiver is itself
@@ -50,11 +54,38 @@ impl Checker<'_> {
     };
     let before = self.bindings.len();
     self.bind_pattern(pattern, subject.clone());
-    if let Some(kind) = taint {
+    if !taint_entries.is_empty() {
       let names = pattern_names(&self.body, pattern);
-      for (index, (bound, _, _)) in self.bindings.iter().enumerate().skip(before) {
-        if names.iter().any(|name| name == bound) {
-          self.unsafe_tainted_bindings.insert(index, kind);
+      let bound_indices: Vec<usize> = self
+        .bindings
+        .iter()
+        .enumerate()
+        .skip(before)
+        .filter(|(_, (bound, _, _))| names.iter().any(|name| name == bound))
+        .map(|(index, _)| index)
+        .collect();
+      if bound_indices.len() == 1 {
+        // A single whole-value binding (plain name, alias or
+        // container literal) takes the entries slot-for-slot.
+        let index = bound_indices[0];
+        for (slot, kind) in taint_entries {
+          self.unsafe_tainted_bindings.insert((index, slot), kind);
+        }
+      } else {
+        // A destructuring pattern: each bound name takes whole
+        // taint when the entry that reaches it (whole value, its
+        // same-named field, or an indexed element) is tainted.
+        for index in bound_indices {
+          let bound = self.bindings[index].0.clone();
+          for (slot, kind) in &taint_entries {
+            let reaches = matches!(slot, TaintSlot::Whole | TaintSlot::Index)
+              || matches!(slot, TaintSlot::Field(field) if field == &bound);
+            if reaches {
+              self
+                .unsafe_tainted_bindings
+                .insert((index, TaintSlot::Whole), *kind);
+            }
+          }
         }
       }
     }
@@ -69,14 +100,6 @@ impl Checker<'_> {
     if self.param_patterns.contains(&pattern) {
       self.check_refutable_parameter(pattern, &subject);
     }
-  }
-
-  /// The unchecked conversion an initializer derives from, when
-  /// it is the `unsafe`-wrapped conversion path (or a closure or
-  /// other value built from it inside the `unsafe` block), or a
-  /// binding already tainted that way (ADR-0024).
-  pub(super) fn unsafe_taint_kind(&mut self, init: ExprId) -> Option<JsConversion> {
-    self.unsafe_taint_in(init, false, 0)
   }
 
   fn unsafe_taint_any(
@@ -149,10 +172,12 @@ impl Checker<'_> {
       | Expr::Spread(arg)
       | Expr::Propagate(arg)
       | Expr::Try(arg)
-      | Expr::Await(arg)
-      | Expr::Member { object: arg, .. } => self.unsafe_taint_in(arg, in_unsafe, depth + 1),
-      Expr::Index { object, index } =>
-        self.unsafe_taint_any(&[object, index], in_unsafe, depth + 1),
+      | Expr::Await(arg) => self.unsafe_taint_in(arg, in_unsafe, depth + 1),
+      // Field-sensitive: a member/index read takes the taint of
+      // its from-root slot (or the whole binding), not the whole
+      // container's taint — a record with one tainted field does
+      // not taint reads of its clean fields.
+      Expr::Member { .. } | Expr::Index { .. } => self.chain_taint(id, depth + 1),
       Expr::Array(elems) | Expr::Tuple(elems) =>
         self.unsafe_taint_any(&elems, in_unsafe, depth + 1),
       Expr::Record { fields } => {
@@ -291,8 +316,13 @@ impl Checker<'_> {
   // bounds crossings between bodies (cycles included).
 
   /// The unchecked-conversion kind a module-level `let name`
-  /// binding derives from, when that binding (the last writer in
-  /// source order) is tainted; `None` when it is clean or unbound.
+  /// binding derives from: the union (may-analysis) over every
+  /// write to that binding anywhere in the module — the defining
+  /// top-level `let`, assignments in top-level bodies (including
+  /// nested conditional blocks), and assignments inside function
+  /// and closure bodies where `name` is not locally bound. A
+  /// clean may-write never clears another write's taint; the
+  /// binding is clean only when every write to it is clean.
   pub(super) fn module_binding_taint(&self, name: &str) -> Option<JsConversion> {
     self.module_binding_taint_depth(name, 0)
   }
@@ -301,40 +331,587 @@ impl Checker<'_> {
     if hop > 16 {
       return None;
     }
-    for item in self.tree.items.iter().rev() {
-      let Item::TopLevel(top) = item else {
-        continue;
+    // Memoized by remaining hop budget: a result computed with
+    // at least this call's budget is reused verbatim (taint is
+    // monotone in budget), keeping alias cycles between module
+    // bindings polynomial instead of exponential.
+    let budget = 16 - hop;
+    if let Some((cached_budget, result)) = self.module_taint_cache.borrow().get(name).copied()
+      && cached_budget >= budget
+    {
+      return result;
+    }
+    let result = self.compute_module_binding_taint(name, hop);
+    let mut cache = self.module_taint_cache.borrow_mut();
+    let entry = cache.entry(name.to_owned()).or_insert((0, None));
+    if budget > entry.0 {
+      *entry = (budget, result);
+    }
+    result
+  }
+
+  fn compute_module_binding_taint(&self, name: &str, hop: usize) -> Option<JsConversion> {
+    // Only a name a top-level `let` actually binds can be a
+    // module binding with may-writes; anything else (function
+    // names, unknowns) is clean here without scanning function
+    // bodies — keeping this body's salsa dependencies off every
+    // other item's body unless a module `let` is in play.
+    if !self.module_let_binds(name) {
+      return None;
+    }
+    let mut found: Option<JsConversion> = None;
+    for item in &self.tree.items {
+      let (id, module_top) = match item {
+        Item::TopLevel(top) => (top.id, true),
+        Item::Function(function) => (function.id, false),
+        Item::ExportDefault(default) => (default.id, false),
+        _ => continue,
       };
-      let body = togi_hir::function_body(self.db, self.file, top.id);
-      for (index, statement) in body.statements.iter().enumerate().rev() {
-        let writes = match statement {
-          Statement::Let { pattern, .. } => pattern_names(&body, *pattern)
-            .iter()
-            .any(|bound| bound == name),
-          Statement::Assign {
-            target,
-            operator: None,
-            ..
-          } => matches!(body.exprs.get(target.index()), Some(Expr::Name(bound)) if bound == name),
-          _ => false,
-        };
-        if !writes {
-          continue;
+      let body = togi_hir::function_body(self.db, self.file, id);
+      let mut locals: BTreeMap<String, Option<JsConversion>> = BTreeMap::new();
+      let mut bound: BTreeSet<String> = BTreeSet::new();
+      for param in &body.params {
+        locals.insert(param.name.clone(), None);
+        bound.insert(param.name.clone());
+        if let Some(pattern) = param.pattern {
+          for bound_name in pattern_names(&body, pattern) {
+            locals.insert(bound_name.clone(), None);
+            bound.insert(bound_name);
+          }
         }
-        let mut locals: BTreeMap<String, Option<JsConversion>> = BTreeMap::new();
-        for previous in &body.statements[.. index] {
-          let _ = self.scan_stmt_taint(&body, previous, &mut locals, hop + 1);
-        }
-        return match statement {
-          Statement::Let { init, .. } =>
-            self.scan_expr_taint(&body, *init, false, &locals, 0, hop + 1),
-          Statement::Assign { value, .. } =>
-            self.scan_expr_taint(&body, *value, false, &locals, 0, hop + 1),
-          _ => None,
-        };
+      }
+      self.collect_module_writes_stmts(
+        &body,
+        &body.statements,
+        name,
+        module_top,
+        &mut locals,
+        &mut bound,
+        hop + 1,
+        &mut found,
+      );
+      if found.is_none()
+        && let Some(tail) = body.tail
+      {
+        self.collect_module_writes_expr(
+          &body,
+          tail,
+          name,
+          &mut locals,
+          &mut bound,
+          hop + 1,
+          &mut found,
+          0,
+        );
+      }
+      if found.is_some() {
+        return found;
       }
     }
-    None
+    found
+  }
+
+  /// Walks one scanned body's statements sequentially (the same
+  /// local-taint simulation as `scan_stmt_taint`, plus lexical
+  /// bound-name tracking), recording the first tainted write to
+  /// the module binding `name` in `found`. `module_top` marks
+  /// the outermost statement list of a top-level item, whose
+  /// `let`s define (not shadow) module bindings.
+  #[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one walk over a scanned body, one arm per statement kind"
+  )]
+  fn collect_module_writes_stmts(
+    &self,
+    body: &Body,
+    statements: &[Statement],
+    name: &str,
+    module_top: bool,
+    locals: &mut BTreeMap<String, Option<JsConversion>>,
+    bound: &mut BTreeSet<String>,
+    hop: usize,
+    found: &mut Option<JsConversion>,
+  ) {
+    for statement in statements {
+      if found.is_some() {
+        return;
+      }
+      match statement {
+        Statement::Let {
+          pattern,
+          init,
+          else_block,
+          ..
+        } => {
+          self.collect_module_writes_expr(body, *init, name, locals, bound, hop, found, 0);
+          let taint = self.scan_expr_taint(body, *init, false, locals, 0, hop);
+          let bound_names = pattern_names(body, *pattern);
+          if module_top
+            && bound_names.iter().any(|bound_name| bound_name == name)
+            && let Some(kind) = taint
+          {
+            *found = Some(kind);
+            return;
+          }
+          for bound_name in bound_names {
+            locals.insert(bound_name.clone(), taint);
+            if !module_top {
+              bound.insert(bound_name);
+            }
+          }
+          if let Some(else_id) = else_block {
+            self.collect_module_writes_expr(body, *else_id, name, locals, bound, hop, found, 0);
+          }
+        },
+        Statement::Assign {
+          target,
+          operator,
+          value,
+        } => {
+          self.collect_module_writes_expr(body, *value, name, locals, bound, hop, found, 0);
+          self.collect_module_writes_expr(body, *target, name, locals, bound, hop, found, 0);
+          let taint = self.scan_expr_taint(body, *value, false, locals, 0, hop);
+          match body.exprs.get(target.index()).cloned() {
+            Some(Expr::Name(written)) => {
+              let effective = if operator.is_some() {
+                locals.get(&written).copied().flatten().or(taint)
+              } else {
+                taint
+              };
+              if written == name && !bound.contains(&written) {
+                if let Some(kind) = effective {
+                  *found = Some(kind);
+                  return;
+                }
+              } else {
+                locals.insert(written, effective);
+              }
+            },
+            Some(Expr::Member { .. } | Expr::Index { .. }) => {
+              if let Some(kind) = taint
+                && let Some(root) = scan_root_name(body, *target)
+              {
+                if root == name && !bound.contains(&root) {
+                  *found = Some(kind);
+                  return;
+                }
+                locals.insert(root, Some(kind));
+              }
+            },
+            _ => {},
+          }
+        },
+        Statement::Expr(id)
+        | Statement::Return(Some(id))
+        | Statement::LocalFn { definition: id, .. } => {
+          self.collect_module_writes_expr(body, *id, name, locals, bound, hop, found, 0);
+        },
+        Statement::For {
+          pattern,
+          iterable,
+          body: loop_body,
+        } => {
+          let elem = match iterable {
+            togi_hir::ForIterable::Range { start, end, .. } => {
+              self.collect_module_writes_expr(body, *start, name, locals, bound, hop, found, 0);
+              self.collect_module_writes_expr(body, *end, name, locals, bound, hop, found, 0);
+              self
+                .scan_expr_taint(body, *start, false, locals, 0, hop)
+                .or_else(|| self.scan_expr_taint(body, *end, false, locals, 0, hop))
+            },
+            togi_hir::ForIterable::Expr(id) => {
+              self.collect_module_writes_expr(body, *id, name, locals, bound, hop, found, 0);
+              self.scan_expr_taint(body, *id, false, locals, 0, hop)
+            },
+          };
+          let mut inner_locals = locals.clone();
+          let mut inner_bound = bound.clone();
+          for bound_name in pattern_names(body, *pattern) {
+            inner_locals.insert(bound_name.clone(), elem);
+            inner_bound.insert(bound_name);
+          }
+          self.collect_module_writes_expr(
+            body,
+            *loop_body,
+            name,
+            &mut inner_locals,
+            &mut inner_bound,
+            hop,
+            found,
+            0,
+          );
+        },
+        Statement::While {
+          condition,
+          body: loop_body,
+        } => {
+          let mut inner_locals = locals.clone();
+          let mut inner_bound = bound.clone();
+          match condition {
+            IfCondition::Expr(id) => {
+              self.collect_module_writes_expr(
+                body,
+                *id,
+                name,
+                &mut inner_locals,
+                &mut inner_bound,
+                hop,
+                found,
+                0,
+              );
+            },
+            IfCondition::Let { pattern, value } => {
+              self.collect_module_writes_expr(
+                body,
+                *value,
+                name,
+                &mut inner_locals,
+                &mut inner_bound,
+                hop,
+                found,
+                0,
+              );
+              let taint = self.scan_expr_taint(body, *value, false, locals, 0, hop);
+              for bound_name in pattern_names(body, *pattern) {
+                inner_locals.insert(bound_name.clone(), taint);
+                inner_bound.insert(bound_name);
+              }
+            },
+          }
+          self.collect_module_writes_expr(
+            body,
+            *loop_body,
+            name,
+            &mut inner_locals,
+            &mut inner_bound,
+            hop,
+            found,
+            0,
+          );
+        },
+        Statement::Return(None)
+        | Statement::Break
+        | Statement::Continue
+        | Statement::Unsupported { .. } => {},
+      }
+    }
+  }
+
+  /// Recursively walks an expression of a scanned body for writes
+  /// to the module binding `name` (nested blocks, conditionals,
+  /// loop and handler bodies, closures), with branch-local
+  /// clones of the sequential locals/bound state merged back
+  /// may-style for names that already existed outside the branch.
+  #[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one walk over a scanned body, one arm per expression kind"
+  )]
+  fn collect_module_writes_expr(
+    &self,
+    body: &Body,
+    id: ExprId,
+    name: &str,
+    locals: &mut BTreeMap<String, Option<JsConversion>>,
+    bound: &mut BTreeSet<String>,
+    hop: usize,
+    found: &mut Option<JsConversion>,
+    depth: usize,
+  ) {
+    if found.is_some() || depth > 256 {
+      return;
+    }
+    let Some(expr) = body.exprs.get(id.index()).cloned() else {
+      return;
+    };
+    match expr {
+      Expr::Block { statements, tail } => {
+        let mut inner_locals = locals.clone();
+        let mut inner_bound = bound.clone();
+        self.collect_module_writes_stmts(
+          body,
+          &statements,
+          name,
+          false,
+          &mut inner_locals,
+          &mut inner_bound,
+          hop,
+          found,
+        );
+        if let Some(tail) = tail {
+          self.collect_module_writes_expr(
+            body,
+            tail,
+            name,
+            &mut inner_locals,
+            &mut inner_bound,
+            hop,
+            found,
+            depth + 1,
+          );
+        }
+        merge_locals_back(locals, &inner_locals);
+      },
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => {
+        let mut cond_locals = locals.clone();
+        let mut cond_bound = bound.clone();
+        match condition {
+          IfCondition::Expr(cond) => {
+            self.collect_module_writes_expr(
+              body,
+              cond,
+              name,
+              &mut cond_locals,
+              &mut cond_bound,
+              hop,
+              found,
+              depth + 1,
+            );
+          },
+          IfCondition::Let { pattern, value } => {
+            self.collect_module_writes_expr(
+              body,
+              value,
+              name,
+              &mut cond_locals,
+              &mut cond_bound,
+              hop,
+              found,
+              depth + 1,
+            );
+            let taint = self.scan_expr_taint(body, value, false, &cond_locals, 0, hop);
+            for bound_name in pattern_names(body, pattern) {
+              cond_locals.insert(bound_name.clone(), taint);
+              cond_bound.insert(bound_name);
+            }
+          },
+        }
+        merge_locals_back(locals, &cond_locals);
+        let mut then_locals = cond_locals.clone();
+        let mut then_bound = cond_bound.clone();
+        self.collect_module_writes_expr(
+          body,
+          then_branch,
+          name,
+          &mut then_locals,
+          &mut then_bound,
+          hop,
+          found,
+          depth + 1,
+        );
+        merge_locals_back(locals, &then_locals);
+        if let Some(else_id) = else_branch {
+          self.collect_module_writes_expr(
+            body,
+            else_id,
+            name,
+            &mut cond_locals,
+            &mut cond_bound,
+            hop,
+            found,
+            depth + 1,
+          );
+          merge_locals_back(locals, &cond_locals);
+        }
+      },
+      Expr::Match { subject, arms } => {
+        self.collect_module_writes_expr(body, subject, name, locals, bound, hop, found, depth + 1);
+        for arm in &arms {
+          let mut inner_locals = locals.clone();
+          let mut inner_bound = bound.clone();
+          for bound_name in pattern_names(body, arm.pattern) {
+            inner_locals.insert(bound_name.clone(), None);
+            inner_bound.insert(bound_name);
+          }
+          if let Some(guard) = arm.guard {
+            self.collect_module_writes_expr(
+              body,
+              guard,
+              name,
+              &mut inner_locals,
+              &mut inner_bound,
+              hop,
+              found,
+              depth + 1,
+            );
+          }
+          self.collect_module_writes_expr(
+            body,
+            arm.body,
+            name,
+            &mut inner_locals,
+            &mut inner_bound,
+            hop,
+            found,
+            depth + 1,
+          );
+          merge_locals_back(locals, &inner_locals);
+        }
+      },
+      Expr::Closure {
+        params,
+        body: inner_body,
+        ..
+      } => {
+        let mut inner_locals = locals.clone();
+        let mut inner_bound = bound.clone();
+        for param in &params {
+          inner_locals.insert(param.name.clone(), None);
+          inner_bound.insert(param.name.clone());
+          if let Some(pattern) = param.pattern {
+            for bound_name in pattern_names(body, pattern) {
+              inner_locals.insert(bound_name.clone(), None);
+              inner_bound.insert(bound_name);
+            }
+          }
+        }
+        self.collect_module_writes_expr(
+          body,
+          inner_body,
+          name,
+          &mut inner_locals,
+          &mut inner_bound,
+          hop,
+          found,
+          depth + 1,
+        );
+      },
+      Expr::Handle { expr, clauses } => {
+        self.collect_module_writes_expr(body, expr, name, locals, bound, hop, found, depth + 1);
+        for clause in &clauses {
+          let (params, clause_body) = match clause {
+            togi_hir::HandlerClause::Operation { params, body, .. }
+            | togi_hir::HandlerClause::Return { params, body } => (params, *body),
+          };
+          let mut inner_locals = locals.clone();
+          let mut inner_bound = bound.clone();
+          for param in params {
+            inner_locals.insert(param.name.clone(), None);
+            inner_bound.insert(param.name.clone());
+            if let Some(pattern) = param.pattern {
+              for bound_name in pattern_names(body, pattern) {
+                inner_locals.insert(bound_name.clone(), None);
+                inner_bound.insert(bound_name);
+              }
+            }
+          }
+          self.collect_module_writes_expr(
+            body,
+            clause_body,
+            name,
+            &mut inner_locals,
+            &mut inner_bound,
+            hop,
+            found,
+            depth + 1,
+          );
+        }
+      },
+      Expr::Call { callee, args, .. } => {
+        self.collect_module_writes_expr(body, callee, name, locals, bound, hop, found, depth + 1);
+        for arg in &args {
+          let arg_id = match arg {
+            CallArg::Positional(arg_id)
+            | CallArg::Named { value: arg_id, .. }
+            | CallArg::Spread(arg_id) => *arg_id,
+          };
+          self.collect_module_writes_expr(body, arg_id, name, locals, bound, hop, found, depth + 1);
+        }
+      },
+      Expr::Binary { left, right, .. } | Expr::Pipe { left, right } => {
+        self.collect_module_writes_expr(body, left, name, locals, bound, hop, found, depth + 1);
+        self.collect_module_writes_expr(body, right, name, locals, bound, hop, found, depth + 1);
+      },
+      Expr::Range { start, end, .. } => {
+        self.collect_module_writes_expr(body, start, name, locals, bound, hop, found, depth + 1);
+        self.collect_module_writes_expr(body, end, name, locals, bound, hop, found, depth + 1);
+      },
+      Expr::Unary { arg, .. }
+      | Expr::Spread(arg)
+      | Expr::Propagate(arg)
+      | Expr::Try(arg)
+      | Expr::Await(arg)
+      | Expr::Unsafe(arg)
+      | Expr::Member { object: arg, .. } =>
+        self.collect_module_writes_expr(body, arg, name, locals, bound, hop, found, depth + 1),
+      Expr::Index { object, index } => {
+        self.collect_module_writes_expr(body, object, name, locals, bound, hop, found, depth + 1);
+        self.collect_module_writes_expr(body, index, name, locals, bound, hop, found, depth + 1);
+      },
+      Expr::Array(elems) | Expr::Tuple(elems) =>
+        for elem in &elems {
+          self.collect_module_writes_expr(body, *elem, name, locals, bound, hop, found, depth + 1);
+        },
+      Expr::Record { fields } =>
+        for field in &fields {
+          let value = match field {
+            RecordField::Field { value, .. } => *value,
+            RecordField::Spread(spread) => *spread,
+          };
+          self.collect_module_writes_expr(body, value, name, locals, bound, hop, found, depth + 1);
+        },
+      Expr::Template { exprs, .. } =>
+        for expr_id in &exprs {
+          self.collect_module_writes_expr(
+            body,
+            *expr_id,
+            name,
+            locals,
+            bound,
+            hop,
+            found,
+            depth + 1,
+          );
+        },
+      Expr::New { callee, args } => {
+        self.collect_module_writes_expr(body, callee, name, locals, bound, hop, found, depth + 1);
+        for arg in args {
+          self.collect_module_writes_expr(body, arg, name, locals, bound, hop, found, depth + 1);
+        }
+      },
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        if let togi_hir::JsxTag::Component(tag_expr) = tag {
+          self.collect_module_writes_expr(
+            body,
+            tag_expr,
+            name,
+            locals,
+            bound,
+            hop,
+            found,
+            depth + 1,
+          );
+        }
+        for attribute in &attributes {
+          self.collect_module_writes_expr(
+            body,
+            attribute.value(),
+            name,
+            locals,
+            bound,
+            hop,
+            found,
+            depth + 1,
+          );
+        }
+        for child in &children {
+          self.collect_module_writes_expr(body, *child, name, locals, bound, hop, found, depth + 1);
+        }
+      },
+      Expr::Return(Some(value)) => {
+        self.collect_module_writes_expr(body, value, name, locals, bound, hop, found, depth + 1);
+      },
+      _ => {},
+    }
   }
 
   /// Whether any module-level `let` binds `name` (clean or not).
@@ -721,6 +1298,23 @@ fn syntactic_js_conversion(segments: &[String]) -> Option<JsConversion> {
     (Some("Array"), Some("fromJsUnchecked"), 2) => Some(JsConversion::ArrayFromJsUnchecked),
     (Some("Map"), Some("fromJsUnchecked"), 2) => Some(JsConversion::MapFromJsUnchecked),
     _ => None,
+  }
+}
+
+/// Merges a branch-local sequential-locals end state back into
+/// the outer state may-style: names that already existed outside
+/// keep a taint any branch end carries; block-local names do not
+/// leak. A branch clearing a name never clears its outer taint.
+fn merge_locals_back(
+  outer: &mut BTreeMap<String, Option<JsConversion>>,
+  inner: &BTreeMap<String, Option<JsConversion>>,
+) {
+  for (name, taint) in inner {
+    if outer.contains_key(name)
+      && let Some(kind) = taint
+    {
+      outer.insert(name.clone(), Some(*kind));
+    }
   }
 }
 

@@ -108,6 +108,7 @@ impl<'a> Checker<'a> {
       allowed_casts: FxHashSet::default(),
       depth: 0,
       module_lets: BTreeMap::new(),
+      module_taint_cache: std::cell::RefCell::new(BTreeMap::new()),
       sccs: None,
     }
   }

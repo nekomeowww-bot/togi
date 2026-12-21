@@ -228,6 +228,11 @@ impl Checker<'_> {
         self.process_for(*pattern, iterable, *body);
       },
       Statement::While { condition, body } => {
+        // May-analysis: the body may run zero times, so taint
+        // after the loop is the merge of the pre-loop state and
+        // the body-end state (a clean assignment in the body never
+        // cleans the zero-iteration path).
+        let before_loop = self.taint_snapshot();
         self.push_tracked_scope();
         match condition {
           IfCondition::Expr(id) => {
@@ -239,7 +244,9 @@ impl Checker<'_> {
           },
         }
         let _ = self.infer(*body, None);
+        let body_end = self.taint_snapshot();
         self.pop_tracked_scope();
+        self.restore_merged_taint(&[before_loop, body_end]);
       },
     }
   }
@@ -258,10 +265,14 @@ impl Checker<'_> {
         self.iter_elem_type_at(&iterated, Some(*id))
       },
     };
+    // May-analysis, as for `while`: the body may run zero times.
+    let before_loop = self.taint_snapshot();
     self.push_tracked_scope();
     self.bind_pattern(pattern, elem);
     let _ = self.infer(body, None);
+    let body_end = self.taint_snapshot();
     self.pop_tracked_scope();
+    self.restore_merged_taint(&[before_loop, body_end]);
   }
 
   pub(super) fn process_assign(
@@ -273,8 +284,7 @@ impl Checker<'_> {
     // Assignment flows through the target binding (ADR-0024):
     // a tainted value taints it, a clean one clears it, decided
     // against the bindings in effect before the value is inferred.
-    let value_taint = self.unsafe_taint_kind(value);
-    self.update_assign_taint(target, operator.is_some(), value_taint);
+    self.update_assign_taint(target, operator.is_some(), value);
     let target_ty = self.infer(target, None);
     // A member/index write on an `Extern` value performs `Js`
     // (reading a member does not).

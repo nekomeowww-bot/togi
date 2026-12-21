@@ -294,36 +294,59 @@ impl Checker<'_> {
     else_branch: Option<ExprId>,
     expected: Option<&Type>,
   ) -> (Type, bool) {
-    let mut result: Option<Type> = None;
+    // Taint is merged may-style at the branch boundary: the
+    // condition always runs, but each branch may not, so taint
+    // after the `if` is the union of the pre-branch state and
+    // every branch end. A clean assignment on one path therefore
+    // never clears taint carried by the other path; straight-line
+    // flow inside a branch still applies while it is inferred.
     match condition {
       IfCondition::Expr(cond) => {
         let cond_ty = self.infer(*cond, None);
         self.check_bool(*cond, &cond_ty);
+        let before = self.taint_snapshot();
+        let then_ty = self.infer(then_branch, expected);
+        let then_end = self.taint_snapshot();
+        self.restore_taint(before.clone());
+        if let Some(else_id) = else_branch {
+          let else_ty = self.infer(else_id, expected);
+          let else_end = self.taint_snapshot();
+          self.restore_merged_taint(&[before, then_end, else_end]);
+          let joined = if expected.is_some() {
+            self.join_types(&then_ty, &else_ty)
+          } else {
+            self.unify_branch(else_id, &then_ty, &else_ty)
+          };
+          return (joined, expected.is_some());
+        }
+        self.restore_merged_taint(&[before, then_end]);
+        (then_ty, expected.is_some())
       },
       IfCondition::Let { pattern, value } => {
         let subject = self.infer(*value, None);
         self.check_int_pattern_literal(*pattern, &subject);
+        let before = self.taint_snapshot();
         self.push_tracked_scope();
         self.bind_pattern(*pattern, subject);
         let then_ty = self.infer(then_branch, expected);
+        let then_end = self.taint_snapshot();
         self.pop_tracked_scope();
-        result = Some(then_ty);
+        self.restore_taint(before.clone());
+        if let Some(else_id) = else_branch {
+          let else_ty = self.infer(else_id, expected);
+          let else_end = self.taint_snapshot();
+          self.restore_merged_taint(&[before, then_end, else_end]);
+          let joined = if expected.is_some() {
+            self.join_types(&then_ty, &else_ty)
+          } else {
+            self.unify_branch(else_id, &then_ty, &else_ty)
+          };
+          return (joined, expected.is_some());
+        }
+        self.restore_merged_taint(&[before, then_end]);
+        (then_ty, expected.is_some())
       },
     }
-    if result.is_none() {
-      let then_ty = self.infer(then_branch, expected);
-      result = Some(then_ty);
-    }
-    if let Some(else_id) = else_branch {
-      let else_ty = self.infer(else_id, expected);
-      let then_ty = result.unwrap_or_else(Type::unit);
-      result = Some(if expected.is_some() {
-        self.join_types(&then_ty, &else_ty)
-      } else {
-        self.unify_branch(else_id, &then_ty, &else_ty)
-      });
-    }
-    (result.unwrap_or_else(Type::unit), expected.is_some())
   }
 
   pub(super) fn infer_match(
@@ -342,7 +365,13 @@ impl Checker<'_> {
       TypeData::Unknown | TypeData::Extern | TypeData::Var(_) | TypeData::Never
     );
     let mut joined: Option<Type> = None;
+    // May-analysis: each arm is an alternative path, so every arm
+    // starts from the pre-match taint and the states at all arm
+    // ends (plus the pre-match state) are merged afterwards.
+    let before_match = self.taint_snapshot();
+    let mut arm_ends: Vec<super::TaintMap> = Vec::new();
     for arm in arms {
+      self.restore_taint(before_match.clone());
       self.check_int_pattern_literal(arm.pattern, &subject_ty);
       self.push_tracked_scope();
       self.bind_pattern(arm.pattern, subject_ty.clone());
@@ -351,6 +380,7 @@ impl Checker<'_> {
         self.check_bool(guard, &guard_ty);
       }
       let body_ty = self.infer(arm.body, expected);
+      arm_ends.push(self.taint_snapshot());
       self.pop_tracked_scope();
       joined = Some(joined.map_or_else(
         || body_ty.clone(),
@@ -363,6 +393,9 @@ impl Checker<'_> {
         },
       ));
     }
+    let mut merged = vec![before_match];
+    merged.extend(arm_ends);
+    self.restore_merged_taint(&merged);
     self.analyze_match(match_id, &subject_ty, arms);
     (joined.unwrap_or_else(Type::unit), expected.is_some())
   }

@@ -19,6 +19,8 @@ use super::{
   SourceFile,
   Statement,
   TYPE_MISMATCH_CODE,
+  TaintMap,
+  TaintSlot,
   Type,
   TypeData,
   TypeIssue,
@@ -259,13 +261,207 @@ impl Checker<'_> {
   /// only by an untracked (closure/handler parameter) frame is a
   /// parameter, never tainted.
   pub(super) fn unsafe_tainted_kind(&self, name: &str) -> Option<JsConversion> {
+    self.slot_taint_of_name(name, None)
+  }
+
+  /// The taint of one slot of `name`'s current binding: the whole
+  /// binding's taint, or (when `slot` is given) that named-field /
+  /// indexed slot's taint. A name no live scope frame binds falls
+  /// back to its module-level binding taint (whole-slot only).
+  fn slot_taint_of_name(&self, name: &str, slot: Option<&TaintSlot>) -> Option<JsConversion> {
     let (found, index) = self.live_binding_scan(name);
     if !found {
-      // No live scope frame binds `name`: a module-level binding
-      // (or nothing at all) decides.
       return self.module_binding_taint(name);
     }
-    index.and_then(|index| self.unsafe_tainted_bindings.get(&index).copied())
+    let index = index?;
+    self
+      .unsafe_tainted_bindings
+      .get(&(index, TaintSlot::Whole))
+      .copied()
+      .or_else(|| {
+        slot.and_then(|slot| {
+          self
+            .unsafe_tainted_bindings
+            .get(&(index, slot.clone()))
+            .copied()
+        })
+      })
+  }
+
+  /// A snapshot of all taint slots, saved at a conditional
+  /// boundary so branch ends can be merged back may-style.
+  pub(super) fn taint_snapshot(&self) -> TaintMap {
+    self.unsafe_tainted_bindings.clone()
+  }
+
+  /// Restores a taint snapshot wholesale.
+  pub(super) fn restore_taint(&mut self, snapshot: TaintMap) {
+    self.unsafe_tainted_bindings = snapshot;
+  }
+
+  /// Restores the union of `snapshots`: the may-analysis merge —
+  /// a slot is tainted after the boundary when it was tainted
+  /// before it or at the end of any branch that ran.
+  pub(super) fn restore_merged_taint(&mut self, snapshots: &[TaintMap]) {
+    let mut merged: TaintMap = TaintMap::new();
+    for snapshot in snapshots {
+      for (key, kind) in snapshot {
+        merged.entry(key.clone()).or_insert(*kind);
+      }
+    }
+    self.unsafe_tainted_bindings = merged;
+  }
+
+  /// Sets (or, for `None`, clears) one slot of one binding.
+  fn set_slot_taint(&mut self, index: usize, slot: TaintSlot, kind: Option<JsConversion>) {
+    match kind {
+      Some(kind) => {
+        self.unsafe_tainted_bindings.insert((index, slot), kind);
+      },
+      None => {
+        self.unsafe_tainted_bindings.remove(&(index, slot));
+      },
+    }
+  }
+
+  /// The root binding name and from-root slot under a
+  /// member/index chain: `(root, slot, single_hop)` where the
+  /// slot is the hop nearest the root (the whole chain's taint
+  /// is conservatively attributed there), or `Index` for a plain
+  /// name (an element store/call on the binding itself).
+  fn chain_root_slot(&self, mut target: ExprId) -> Option<(String, TaintSlot, bool)> {
+    let mut hops: Vec<TaintSlot> = Vec::new();
+    for _ in 0 .. 64 {
+      match self.body.exprs.get(target.index())?.clone() {
+        Expr::Name(name) => {
+          let single = hops.len() == 1;
+          let slot = hops.last().cloned().unwrap_or(TaintSlot::Index);
+          return Some((name, slot, single));
+        },
+        Expr::Member { object, name } => {
+          hops.push(TaintSlot::Field(name));
+          target = object;
+        },
+        Expr::Index { object, .. } => {
+          hops.push(TaintSlot::Index);
+          target = object;
+        },
+        _ => return None,
+      }
+    }
+    None
+  }
+
+  /// The taint of a member/index chain expression: the slot
+  /// nearest its root name binding (whole-binding taint also
+  /// counts), an index expression's own taint, or — for a
+  /// computed root — the root expression's taint.
+  pub(super) fn chain_taint(&mut self, id: ExprId, depth: usize) -> Option<JsConversion> {
+    if depth > 256 {
+      return None;
+    }
+    let mut cur = id;
+    let mut slot: Option<TaintSlot> = None;
+    let mut index_exprs: Vec<ExprId> = Vec::new();
+    for _ in 0 .. 64 {
+      match self.body.exprs.get(cur.index()).cloned() {
+        Some(Expr::Member { object, name }) => {
+          slot.get_or_insert(TaintSlot::Field(name));
+          cur = object;
+        },
+        Some(Expr::Index { object, index }) => {
+          slot.get_or_insert(TaintSlot::Index);
+          index_exprs.push(index);
+          cur = object;
+        },
+        _ => break,
+      }
+    }
+    let root_taint = match self.body.exprs.get(cur.index()).cloned() {
+      Some(Expr::Name(root)) => self.slot_taint_of_name(&root, slot.as_ref()),
+      _ => self.unsafe_taint_in(cur, false, depth + 1),
+    };
+    root_taint.or_else(|| {
+      index_exprs
+        .iter()
+        .find_map(|index| self.unsafe_taint_in(*index, false, depth + 1))
+    })
+  }
+
+  /// The taint entries a value carries into a binding it is
+  /// stored in, slot by slot: a record literal taints only its
+  /// tainted fields, an array/tuple literal its indexed slot, a
+  /// name copy mirrors the source binding's slots, a member/index
+  /// read takes the slot it read, and anything else (a call
+  /// result, a closure, a block) taints the whole binding.
+  pub(super) fn value_taint_entries(&mut self, value: ExprId) -> Vec<(TaintSlot, JsConversion)> {
+    self.value_taint_entries_in(value, false, 0)
+  }
+
+  fn value_taint_entries_in(
+    &mut self,
+    value: ExprId,
+    in_unsafe: bool,
+    depth: usize,
+  ) -> Vec<(TaintSlot, JsConversion)> {
+    let whole = |this: &mut Self| {
+      this
+        .unsafe_taint_in(value, in_unsafe, 0)
+        .map_or_else(Vec::new, |kind| vec![(TaintSlot::Whole, kind)])
+    };
+    if depth > 64 {
+      return whole(self);
+    }
+    match self.body.exprs.get(value.index()).cloned() {
+      Some(Expr::Unsafe(inner)) => self.value_taint_entries_in(inner, true, depth + 1),
+      Some(Expr::Block {
+        statements,
+        tail: Some(tail),
+      }) if statements.is_empty() => self.value_taint_entries_in(tail, in_unsafe, depth + 1),
+      Some(Expr::Record { fields }) => {
+        let mut entries = Vec::new();
+        for field in &fields {
+          match field {
+            togi_hir::RecordField::Field {
+              key,
+              value: field_value,
+            } =>
+              if let Some(kind) = self.unsafe_taint_in(*field_value, in_unsafe, 0) {
+                entries.push((TaintSlot::Field(key.clone()), kind));
+              },
+            togi_hir::RecordField::Spread(spread) => {
+              if let Some(kind) = self.unsafe_taint_in(*spread, in_unsafe, 0) {
+                entries.push((TaintSlot::Whole, kind));
+              }
+            },
+          }
+        }
+        entries
+      },
+      Some(Expr::Array(elems) | Expr::Tuple(elems)) => elems
+        .iter()
+        .find_map(|elem| self.unsafe_taint_in(*elem, in_unsafe, 0))
+        .map_or_else(Vec::new, |kind| vec![(TaintSlot::Index, kind)]),
+      Some(Expr::Name(name)) => {
+        let (found, index) = self.live_binding_scan(&name);
+        match (found, index) {
+          (true, Some(source)) => self
+            .unsafe_tainted_bindings
+            .iter()
+            .filter(|((bound, _), _)| *bound == source)
+            .map(|((_, slot), kind)| (slot.clone(), *kind))
+            .collect(),
+          (true, None) => Vec::new(),
+          (false, _) => self
+            .module_binding_taint(&name)
+            .map_or_else(Vec::new, |kind| vec![(TaintSlot::Whole, kind)]),
+        }
+      },
+      Some(Expr::Member { .. } | Expr::Index { .. }) => self
+        .chain_taint(value, depth)
+        .map_or_else(Vec::new, |kind| vec![(TaintSlot::Whole, kind)]),
+      _ => whole(self),
+    }
   }
 
   /// The genuine-extern decision recorded for `name`'s current
@@ -330,61 +526,64 @@ impl Checker<'_> {
     self.live_binding_scan(name).1
   }
 
-  /// Sets (or, for `None`, clears) the taint of `name`'s current
-  /// binding: assignment flows through the binding, so a tainted
-  /// reassignment taints and a clean one cleans. A name with no
-  /// live local binding (a module-level `let mut` assigned from a
-  /// function) is not tracked here.
-  pub(super) fn set_binding_taint(&mut self, name: &str, kind: Option<JsConversion>) {
-    if let Some(index) = self.live_binding_index(name) {
-      match kind {
-        Some(kind) => {
-          self.unsafe_tainted_bindings.insert(index, kind);
-        },
-        None => {
-          self.unsafe_tainted_bindings.remove(&index);
-        },
-      }
-    }
-  }
-
-  /// The root binding name under a member/index chain.
-  fn root_binding_name(&self, mut target: ExprId) -> Option<String> {
-    for _ in 0 .. 64 {
-      match self.body.exprs.get(target.index())?.clone() {
-        Expr::Name(name) => return Some(name),
-        Expr::Member { object, .. } | Expr::Index { object, .. } => target = object,
-        _ => return None,
-      }
-    }
-    None
-  }
-
-  /// Records an assignment's taint effect: a plain-name target
-  /// takes the value's taint (a compound target keeps any taint
-  /// it had); a member/index store taints the container binding
-  /// when the stored value is tainted (a clean store never
-  /// clears it — other slots may still hold tainted values).
-  pub(super) fn update_assign_taint(
-    &mut self,
-    target: ExprId,
-    compound: bool,
-    value_taint: Option<JsConversion>,
-  ) {
+  /// Records an assignment's taint effect, decided against the
+  /// bindings in effect before the value is inferred (the caller
+  /// invokes this first). A plain-name target takes the value's
+  /// taint entries wholesale — a clean reassignment clears every
+  /// slot (straight-line flow; conditional branches are merged
+  /// back may-style at their boundaries) — while a compound
+  /// target keeps any taint it had. A direct field store sets or
+  /// clears exactly that field's slot; an index store (and any
+  /// deeper chain store) taints its from-root slot when the
+  /// value is tainted and never clears on a clean value (other
+  /// slots may still hold tainted values). A name with no live
+  /// local binding (a module-level `let mut` assigned from a
+  /// function) is not tracked here; the module scan covers it.
+  pub(super) fn update_assign_taint(&mut self, target: ExprId, compound: bool, value: ExprId) {
     match self.body.exprs.get(target.index()).cloned() {
       Some(Expr::Name(name)) => {
+        let Some(index) = self.live_binding_index(&name) else {
+          return;
+        };
+        let entries = self.value_taint_entries(value);
+        if compound {
+          let effective = self
+            .unsafe_tainted_bindings
+            .get(&(index, TaintSlot::Whole))
+            .copied()
+            .or_else(|| entries.first().map(|(_, kind)| *kind));
+          self.set_slot_taint(index, TaintSlot::Whole, effective);
+          return;
+        }
+        self
+          .unsafe_tainted_bindings
+          .retain(|(bound, _), _| *bound != index);
+        for (slot, kind) in entries {
+          self.set_slot_taint(index, slot, Some(kind));
+        }
+      },
+      Some(Expr::Member { .. } | Expr::Index { .. }) => {
+        let Some((root, slot, single_hop)) = self.chain_root_slot(target) else {
+          return;
+        };
+        let Some(index) = self.live_binding_index(&root) else {
+          return;
+        };
+        let value_taint = self.unsafe_taint_in(value, false, 0);
         let effective = if compound {
-          self.unsafe_tainted_kind(&name).or(value_taint)
+          self.slot_taint_of_name(&root, Some(&slot)).or(value_taint)
         } else {
           value_taint
         };
-        self.set_binding_taint(&name, effective);
-      },
-      Some(Expr::Member { .. } | Expr::Index { .. }) => {
-        if let Some(kind) = value_taint
-          && let Some(root) = self.root_binding_name(target)
-        {
-          self.set_binding_taint(&root, Some(kind));
+        match effective {
+          Some(kind) => self.set_slot_taint(index, slot, Some(kind)),
+          // A clean direct field store cleans that field; deeper
+          // chains and index stores keep their slot (may-write
+          // through an unknown sub-path).
+          None if single_hop && !compound && matches!(slot, TaintSlot::Field(_)) => {
+            self.set_slot_taint(index, slot, None);
+          },
+          None => {},
         }
       },
       _ => {},
@@ -392,8 +591,9 @@ impl Checker<'_> {
   }
 
   /// A tainted value handed to a mutating collection call
-  /// (`push`/`set`/`add`/…) is stored into the receiver, so its
-  /// root binding becomes tainted.
+  /// (`push`/`set`/`add`/…) is stored into the receiver, so the
+  /// receiver binding's element (or from-root field) slot becomes
+  /// tainted.
   fn taint_via_mutating_call(&mut self, callee: ExprId, arg_refs: &[ArgRef]) {
     let Some(Expr::Member { object, name }) = self.body.exprs.get(callee.index()).cloned() else {
       return;
@@ -408,9 +608,10 @@ impl Checker<'_> {
       .iter()
       .find_map(|arg| self.unsafe_taint_in(arg.expr, false, 0));
     if let Some(kind) = kind
-      && let Some(root) = self.root_binding_name(object)
+      && let Some((root, slot, _)) = self.chain_root_slot(object)
+      && let Some(index) = self.live_binding_index(&root)
     {
-      self.set_binding_taint(&root, Some(kind));
+      self.set_slot_taint(index, slot, Some(kind));
     }
   }
 

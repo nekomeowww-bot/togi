@@ -8,6 +8,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The slot of a binding carrying unsafe-conversion taint: the
+/// binding as a whole, one named field of a record/container
+/// binding, or its indexed elements (the coarse slot for index
+/// stores, array literals and mutating collection calls).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum TaintSlot {
+  Whole,
+  Field(String),
+  Index,
+}
+
+/// A snapshot of every binding's taint slots, for may-analysis
+/// merges at conditional boundaries.
+type TaintMap = BTreeMap<(usize, TaintSlot), expr::JsConversion>;
+
 use rustc_hash::FxHashSet;
 use togi_db::{
   AMBIGUOUS_OPERATION_CODE,
@@ -301,8 +316,9 @@ struct Checker<'a> {
   /// `fromJsUnchecked` conversion (ADR-0024): calling such a
   /// binding at unsafe depth 0 is rejected like a direct
   /// outside-`unsafe` use, so aliasing the conversion as a value
-  /// cannot launder the gate.
-  unsafe_tainted_bindings: BTreeMap<usize, expr::JsConversion>,
+  /// cannot launder the gate. Keys are field-sensitive: a whole
+  /// binding, one named field of it, or its indexed elements.
+  unsafe_tainted_bindings: BTreeMap<(usize, TaintSlot), expr::JsConversion>,
   /// `bindings` indices whose initializer's genuineness as an
   /// extern (JS) callee was decided at the `let` (in `lets.rs`):
   /// `true` when initialized from a member access/call on a
@@ -322,6 +338,12 @@ struct Checker<'a> {
   /// Types for top-level `let`s referenced from this body (annotation
   /// when written, else one cached variable per name).
   module_lets: BTreeMap<String, Type>,
+  /// Memoized module-binding taint results keyed by name, storing
+  /// the cross-body hop budget the result was computed with: a
+  /// result computed with at least the current call's remaining
+  /// budget is reused (taint is monotone in budget), which keeps
+  /// mutual alias cycles between module bindings polynomial.
+  module_taint_cache: std::cell::RefCell<BTreeMap<String, (usize, Option<expr::JsConversion>)>>,
   /// Lazily fetched call-graph components of this module, keyed by item
   /// index: `(component id, cyclic)`.
   sccs: Option<BTreeMap<u32, (u32, bool)>>,
