@@ -164,6 +164,121 @@ enum NsOrigin {
   Member(usize, String),
 }
 
+/// One call argument's namespace origin, in call order: `named`
+/// is the argument key for a named argument (`None` for a
+/// positional one, which also covers spreads, flagged by `spread`
+/// and carrying no usable per-parameter origin).
+struct NsArgOrigin {
+  named: Option<String>,
+  origin: Option<NsOrigin>,
+  spread: bool,
+}
+
+/// The origin a call with evaluated arguments `args` gives the
+/// parameter at positional `index` (or named `param`): a named
+/// argument for the parameter wins, else the positional argument
+/// at that index; a spread or a missing argument carries none.
+fn ns_arg_origin_for(args: &[NsArgOrigin], index: usize, param: &str) -> Option<NsOrigin> {
+  if let Some(arg) = args.iter().find(|arg| arg.named.as_deref() == Some(param)) {
+    return if arg.spread { None } else { arg.origin.clone() };
+  }
+  let positional = args.iter().filter(|arg| arg.named.is_none()).nth(index)?;
+  if positional.spread {
+    None
+  } else {
+    positional.origin.clone()
+  }
+}
+
+/// The origin a pattern-bound name carries from source origin
+/// `origin` through its `selectors`: every alternative must
+/// agree, as in `ns_write_origins`.
+fn ns_selector_agree_origin(
+  origin: Option<&NsOrigin>,
+  selectors: &[Vec<Option<String>>],
+) -> Option<NsOrigin> {
+  let mut candidates: Vec<Option<NsOrigin>> = selectors
+    .iter()
+    .map(|selector| origin.and_then(|origin| ns_apply_selector(origin.clone(), selector)))
+    .collect();
+  if !candidates.is_empty()
+    && candidates
+      .iter()
+      .all(|candidate| candidate == &candidates[0])
+  {
+    candidates.remove(0)
+  } else {
+    None
+  }
+}
+
+/// The seeded origins of a traced callee's parameters (defined in
+/// `body`) when called with arguments `args`: each parameter by
+/// position/name, pattern-bound names through their selectors;
+/// parameters no argument reaches carry none. A name present in
+/// the map (even with `None`) shadows the caller's resolver.
+fn ns_seed_params(
+  body: &Body,
+  params: &[togi_hir::Param],
+  args: &[NsArgOrigin],
+) -> BTreeMap<String, Option<NsOrigin>> {
+  let mut seeded = BTreeMap::new();
+  for (index, param) in params.iter().enumerate() {
+    let arg = ns_arg_origin_for(args, index, &param.name);
+    match param.pattern {
+      Some(pattern) => {
+        seeded.insert(param.name.clone(), None);
+        for (bound, selectors) in ns_pattern_selectors(body, pattern) {
+          seeded.insert(bound, ns_selector_agree_origin(arg.as_ref(), &selectors));
+        }
+      },
+      None => {
+        seeded.insert(param.name.clone(), arg);
+      },
+    }
+  }
+  seeded
+}
+
+/// A resolver over another resolver with seeded parameter
+/// origins substituted first (see `ns_seeded_resolve`).
+type NsSeededResolver<'a> = Box<dyn Fn(&str) -> Option<NsOrigin> + 'a>;
+
+/// A resolver over `resolve` with the seeded parameter origins
+/// substituted first: a seeded name resolves to its caller's
+/// argument origin, every other name to `resolve`.
+fn ns_seeded_resolve(
+  resolve: &dyn Fn(&str) -> Option<NsOrigin>,
+  seeded: BTreeMap<String, Option<NsOrigin>>,
+) -> NsSeededResolver<'_> {
+  Box::new(move |name| seeded.get(name).map_or_else(|| resolve(name), Clone::clone))
+}
+
+/// The traced origins of one call's `args` under `resolve`.
+fn ns_eval_args(
+  body: &Body,
+  args: &[togi_hir::CallArg],
+  resolve: &dyn Fn(&str) -> Option<NsOrigin>,
+  depth: usize,
+  ctx: Option<&NsCallCtx<'_>>,
+) -> Vec<NsArgOrigin> {
+  args
+    .iter()
+    .map(|arg| {
+      let (named, id, spread) = match arg {
+        togi_hir::CallArg::Positional(id) => (None, *id, false),
+        togi_hir::CallArg::Named { key, value } => (Some(key.clone()), *value, false),
+        togi_hir::CallArg::Spread(id) => (None, *id, true),
+      };
+      NsArgOrigin {
+        named,
+        origin: ns_origin_of_value(body, id, resolve, depth, ctx),
+        spread,
+      }
+    })
+    .collect()
+}
+
 /// Context for tracing a call result's origin through a
 /// same-module function declaration: the module's `fn` items by
 /// name, and the seed origins (namespace roots plus module-level
@@ -423,20 +538,31 @@ fn namespace_alias_diagnostics(
     // namespace (`get().secret()`, `aa |> _.secret` via a traced
     // receiver): the object spelling is not a plain binding, so the
     // scan above cannot see it. Plain name/path objects are skipped
-    // (already diagnosed through their bindings).
+    // (already diagnosed through their bindings), except a pipe
+    // capture (`$capture.secret`), whose binding is the pipe's left
+    // side and which no binding scan diagnoses.
     for (expr_index, expr) in body.exprs.iter().enumerate() {
       let Expr::Member { object, name } = expr else {
         continue;
       };
-      if matches!(
+      let is_capture = matches!(
         body.exprs.get(object.index()),
-        Some(Expr::Name(_) | Expr::Path(_))
-      ) {
+        Some(Expr::Name(capture)) if capture == "$capture"
+      );
+      if !is_capture
+        && matches!(
+          body.exprs.get(object.index()),
+          Some(Expr::Name(_) | Expr::Path(_))
+        )
+      {
         continue;
       }
-      let Some(NsOrigin::Namespace(index)) =
+      let object_origin = if is_capture {
+        ns_pipe_capture_origin(body, &resolve_final, Some(&call_ctx))
+      } else {
         ns_origin_of_value(body, *object, &resolve_final, 0, Some(&call_ctx))
-      else {
+      };
+      let Some(NsOrigin::Namespace(index)) = object_origin else {
         continue;
       };
       let (source, exports) = (&namespaces[index].1, &namespaces[index].2);
@@ -613,38 +739,33 @@ fn ns_origin_of_value(
         member @ NsOrigin::Member(..) => Some(member),
       }
     },
-    Expr::Call { callee, .. } => match body.exprs.get(callee.index())?.clone() {
-      Expr::Closure { body: inner, .. } => ns_origin_of_value(body, inner, resolve, depth + 1, ctx),
-      Expr::Name(name) => {
-        let ctx = ctx?;
-        // A name bound anywhere in this body (a parameter, a
-        // `let`, a closure parameter) shadows the module `fn`.
-        if body_bound_names(body).contains(&name) {
-          return None;
-        }
-        ns_fn_return_origin(ctx, &name, depth + 1)
-      },
-      _ => None,
+    Expr::Call { callee, args, .. } => {
+      let arg_origins = ns_eval_args(body, &args, resolve, depth + 1, ctx);
+      ns_call_origin(body, callee, &arg_origins, resolve, depth + 1, ctx)
     },
-    Expr::Pipe { left, right } => match body.exprs.get(right.index())?.clone() {
-      Expr::Closure {
-        params,
-        body: inner,
-        ..
-      } if params.len() == 1 => {
-        let left_origin = ns_origin_of_value(body, left, resolve, depth + 1, ctx)?;
-        let capture = params[0].name.clone();
-        let substitute = |name: &str| {
-          if name == capture {
-            Some(left_origin.clone())
-          } else {
-            resolve(name)
-          }
-        };
-        ns_origin_of_value(body, inner, &substitute, depth + 1, ctx)
-      },
-      Expr::Call { .. } => ns_origin_of_value(body, right, resolve, depth + 1, ctx),
-      _ => None,
+    Expr::Pipe { left, right } => {
+      let left_arg = NsArgOrigin {
+        named: None,
+        origin: ns_origin_of_value(body, left, resolve, depth + 1, ctx),
+        spread: false,
+      };
+      match body.exprs.get(right.index())?.clone() {
+        Expr::Closure {
+          params,
+          body: inner,
+          ..
+        } => {
+          let seeded = ns_seed_params(body, &params, &[left_arg]);
+          let substituted = ns_seeded_resolve(resolve, seeded);
+          ns_origin_of_value(body, inner, &substituted, depth + 1, ctx)
+        },
+        Expr::Call { callee, args, .. } => {
+          let mut arg_origins = vec![left_arg];
+          arg_origins.extend(ns_eval_args(body, &args, resolve, depth + 1, ctx));
+          ns_call_origin(body, callee, &arg_origins, resolve, depth + 1, ctx)
+        },
+        _ => ns_call_origin(body, right, &[left_arg], resolve, depth + 1, ctx),
+      }
     },
     Expr::Unsafe(inner) => ns_origin_of_value(body, inner, resolve, depth + 1, ctx),
     Expr::Block {
@@ -658,12 +779,182 @@ fn ns_origin_of_value(
   }
 }
 
+/// The origin of calling `callee` in `body` with arguments `args`
+/// (already evaluated under `resolve`): a closure callee traces
+/// its body with parameters substituted by `args`, a plain name
+/// traces a same-module `fn`'s returns or a local closure
+/// binding's bodies, and anything else carries no origin. A name
+/// bound anywhere in `body` (a parameter, a `let`, a closure
+/// parameter) shadows the module `fn` and traces only through
+/// its local closure writes.
+fn ns_call_origin(
+  body: &Body,
+  callee: ExprId,
+  args: &[NsArgOrigin],
+  resolve: &dyn Fn(&str) -> Option<NsOrigin>,
+  depth: usize,
+  ctx: Option<&NsCallCtx<'_>>,
+) -> Option<NsOrigin> {
+  match body.exprs.get(callee.index())?.clone() {
+    Expr::Closure {
+      params,
+      body: inner,
+      ..
+    } => {
+      let seeded = ns_seed_params(body, &params, args);
+      let substituted = ns_seeded_resolve(resolve, seeded);
+      ns_origin_of_value(body, inner, &substituted, depth + 1, ctx)
+    },
+    Expr::Name(name) => {
+      if body_bound_names(body).contains(&name) {
+        return ns_local_closure_origin(body, &name, args, resolve, depth + 1, ctx);
+      }
+      let ctx = ctx?;
+      ns_fn_return_origin(ctx, &name, args, depth + 1)
+    },
+    _ => None,
+  }
+}
+
+/// The origin calling the local binding `name` of `body` with
+/// arguments `args` carries when every write to it in this body
+/// is a closure: the closure bodies' origins with parameters
+/// substituted by `args`, only when they all agree.
+fn ns_local_closure_origin(
+  body: &Body,
+  name: &str,
+  args: &[NsArgOrigin],
+  resolve: &dyn Fn(&str) -> Option<NsOrigin>,
+  depth: usize,
+  ctx: Option<&NsCallCtx<'_>>,
+) -> Option<NsOrigin> {
+  let inits = ns_closure_binding_inits(body, name);
+  if inits.is_empty() {
+    return None;
+  }
+  let mut result: Option<NsOrigin> = None;
+  for (index, init) in inits.iter().enumerate() {
+    let Some(Expr::Closure {
+      params,
+      body: inner,
+      ..
+    }) = body.exprs.get(ns_unwrap_id(body, *init).index()).cloned()
+    else {
+      return None;
+    };
+    let seeded = ns_seed_params(body, &params, args);
+    let substituted = ns_seeded_resolve(resolve, seeded);
+    let origin = ns_origin_of_value(body, inner, &substituted, depth + 1, ctx)?;
+    if index == 0 {
+      result = Some(origin);
+    } else if result.as_ref() != Some(&origin) {
+      return None;
+    }
+  }
+  result
+}
+
+/// The expression under `unsafe`/block-tail wrappers around `id`.
+fn ns_unwrap_id(body: &Body, mut id: ExprId) -> ExprId {
+  for _ in 0 .. 64 {
+    match body.exprs.get(id.index()) {
+      Some(Expr::Unsafe(inner)) => id = *inner,
+      Some(Expr::Block {
+        tail: Some(tail), ..
+      }) => id = *tail,
+      _ => return id,
+    }
+  }
+  id
+}
+
+/// Every initializer expression written to the plain binding
+/// `name` in `body`: plain-name pattern `let`s, plain-name
+/// assignments, and local `fn` definitions, from the body's
+/// statements and every nested block's statements (the
+/// `closure_binding_inits` scan of the extern-provenance walk).
+fn ns_closure_binding_inits(body: &Body, name: &str) -> Vec<ExprId> {
+  fn push_stmt(body: &Body, stmt: &Statement, name: &str, out: &mut Vec<ExprId>) {
+    match stmt {
+      Statement::Let { pattern, init, .. } => {
+        if let Some(Pattern::Bind { name: bound, .. } | Pattern::Identifier { name: bound, .. }) =
+          body.patterns.get(pattern.index())
+          && bound == name
+        {
+          out.push(*init);
+        }
+      },
+      Statement::Assign { target, value, .. } => {
+        if let Some(Expr::Name(written)) = body.exprs.get(target.index()).cloned()
+          && written == name
+        {
+          out.push(*value);
+        }
+      },
+      Statement::LocalFn {
+        name: fn_name,
+        definition,
+      } if fn_name == name => {
+        out.push(*definition);
+      },
+      _ => {},
+    }
+  }
+  let mut out = Vec::new();
+  for stmt in &body.statements {
+    push_stmt(body, stmt, name, &mut out);
+  }
+  for expr in &body.exprs {
+    if let Expr::Block { statements, .. } = expr {
+      for stmt in statements {
+        push_stmt(body, stmt, name, &mut out);
+      }
+    }
+  }
+  out
+}
+
+/// The namespace origin every pipe-capture closure's piped value
+/// in `body` traces to, when they all agree on one: the origin a
+/// `$capture` receiver carries while its closure body is scanned
+/// (the extern-provenance walk's `pipe_capture_provenance`).
+fn ns_pipe_capture_origin(
+  body: &Body,
+  resolve: &dyn Fn(&str) -> Option<NsOrigin>,
+  ctx: Option<&NsCallCtx<'_>>,
+) -> Option<NsOrigin> {
+  let mut result: Option<NsOrigin> = None;
+  for expr in &body.exprs {
+    let Expr::Pipe { left, right } = expr else {
+      continue;
+    };
+    let Some(Expr::Closure { params, .. }) = body.exprs.get(right.index()) else {
+      continue;
+    };
+    if params.len() != 1 || params[0].name != "$capture" {
+      continue;
+    }
+    let origin = ns_origin_of_value(body, *left, resolve, 0, ctx)?;
+    if result.as_ref().is_none() {
+      result = Some(origin);
+    } else if result.as_ref() != Some(&origin) {
+      return None;
+    }
+  }
+  result
+}
+
 /// The origin every return of the same-module `fn` named `name`
 /// carries: its body's fixed-point origins resolve the return
 /// expressions (tail plus explicit returns), and every exit must
 /// agree — a bare `return`, a missing return, or disagreeing exits
 /// carry no origin. `depth` bounds crossings between bodies.
-fn ns_fn_return_origin(ctx: &NsCallCtx<'_>, name: &str, depth: usize) -> Option<NsOrigin> {
+fn ns_fn_return_origin(
+  ctx: &NsCallCtx<'_>,
+  name: &str,
+  args: &[NsArgOrigin],
+  depth: usize,
+) -> Option<NsOrigin> {
   if depth > 64 {
     return None;
   }
@@ -692,13 +983,19 @@ fn ns_fn_return_origin(ctx: &NsCallCtx<'_>, name: &str, depth: usize) -> Option<
     .collect();
   let fp_writes: Vec<(&Body, &NsWrite)> = writes.iter().map(|write| (&body, write)).collect();
   let seeds = ctx.seeds;
+  // The caller's argument origins, by parameter position/name: a
+  // seeded parameter resolves to its argument origin unless a
+  // write in this body rebinds the name (`local_written` wins).
+  let seeded = ns_seed_params(&body, &body.params, args);
   let candidate = ns_fixed_point(
     &fp_writes,
     &|candidate_name: &str, cand: &BTreeMap<String, NsOrigin>| {
-      if shadow_excluded.contains(candidate_name) {
-        None
-      } else if local_written.contains(candidate_name) {
+      if local_written.contains(candidate_name) {
         cand.get(candidate_name).cloned()
+      } else if let Some(origin) = seeded.get(candidate_name) {
+        origin.clone()
+      } else if shadow_excluded.contains(candidate_name) {
+        None
       } else {
         seeds.get(candidate_name).cloned()
       }
@@ -707,10 +1004,12 @@ fn ns_fn_return_origin(ctx: &NsCallCtx<'_>, name: &str, depth: usize) -> Option<
     depth,
   );
   let resolve_final = |candidate_name: &str| {
-    if shadow_excluded.contains(candidate_name) {
-      None
-    } else if local_written.contains(candidate_name) {
+    if local_written.contains(candidate_name) {
       candidate.get(candidate_name).cloned()
+    } else if let Some(origin) = seeded.get(candidate_name) {
+      origin.clone()
+    } else if shadow_excluded.contains(candidate_name) {
+      None
     } else {
       seeds.get(candidate_name).cloned()
     }

@@ -212,6 +212,41 @@ fn async_function_to_named_import_member_call_is_rejected_unless_promise() {
   );
 }
 
+#[test]
+fn async_escape_through_identity_call_on_named_import_is_rejected() {
+  let later = "fn later() -> Int with Async = 1\n";
+  let main = format!(
+    "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+     let f = (x) => x\n\
+     f(api).register(() => later().await)\n\
+     }}\n"
+  );
+  assert_async_rejected(&check_with_lib_dts(
+    "export declare const api: { register: (f: () => void) => void };\n",
+    &main,
+  ));
+  // Literal identity closure over the named import.
+  let main = format!(
+    "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js = ((x) => x)(api).register(() => later().await)\n"
+  );
+  assert_async_rejected(&check_with_lib_dts(
+    "export declare const api: { register: (f: () => void) => void };\n",
+    &main,
+  ));
+  // `Promise`-accepting member through the same spelling: clean.
+  let main = format!(
+    "import {{ api }} from './lib.d.ts'\n{later}export fn go() -> () with Js {{\n\
+     let f = (x) => x\n\
+     f(api).register(() => later().await)\n\
+     }}\n"
+  );
+  let diagnostics = check_with_lib_dts(
+    "export declare const api: { register: (f: () => Promise<void>) => void };\n",
+    &main,
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
 fn assert_async_rejected(diagnostics: &[String]) {
   assert!(
     diagnostics

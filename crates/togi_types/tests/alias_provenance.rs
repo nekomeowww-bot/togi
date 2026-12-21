@@ -627,3 +627,265 @@ fn extern_objects_keep_escape_verdicts_through_calls_closures_and_pipes() {
     ),
   ));
 }
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one spelling per repro form, kept together for the audit trail"
+)]
+fn namespace_origins_flow_through_identity_call_arguments_and_pipes() {
+  // Same-module generic identity `fn`: the caller's argument
+  // origin substitutes for the return-position parameter.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       fn id<T>(x: T) -> T = x\n\
+       export fn go() -> Int with Js = id(aa).secret()\n",
+    ),
+    "secret",
+  );
+  // Local identity closure bound to a name.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let f = (x) => x\n\
+         f(aa).secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Literal identity closure applied at the call site.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js = ((x) => x)(aa).secret()\n",
+    ),
+    "secret",
+  );
+  // Nested identity applications substitute through both calls.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let f = (x) => x\n\
+         f(f(aa)).secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Through a binding of the identity call result.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let f = (x) => x\n\
+         let y = f(aa)\n\
+         y.secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Pipe chain: the piped namespace flows as the first argument
+  // through the identity closure, then into the capture member.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let f = (x) => x\n\
+         aa |> f |> _.secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Direct pipe capture member call.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js = aa |> _.secret()\n",
+    ),
+    "secret",
+  );
+  // Clean controls: entry members through every identity/pipe
+  // spelling pass.
+  for main in [
+    "import * as aa from 'aa'\n\
+     fn id<T>(x: T) -> T = x\n\
+     export fn go() -> Int with Js = id(aa).pubFn()\n",
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let f = (x) => x\n\
+       f(aa).pubFn()\n\
+     }\n",
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js = ((x) => x)(aa).pubFn()\n",
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let f = (x) => x\n\
+       aa |> f |> _.pubFn()\n\
+     }\n",
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js = aa |> _.pubFn()\n",
+  ] {
+    let diagnostics = check_with_aa_source(main);
+    assert!(
+      !diagnostics
+        .iter()
+        .any(|d| d.contains("togi/missing-export")),
+      "{diagnostics:?} for {main:?}"
+    );
+  }
+  // Identity over a clean local object: its own `secret` field is
+  // no entry access, so nothing reports.
+  let diagnostics = check_with_aa_source(
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let f = (x) => x\n\
+       let o = { secret: 1 }\n\
+       f(o).secret\n\
+     }\n",
+  );
+  assert!(
+    !diagnostics
+      .iter()
+      .any(|d| d.contains("togi/missing-export")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one spelling per repro form, kept together for the audit trail"
+)]
+fn extern_escape_verdicts_flow_through_identity_call_arguments_and_pipes() {
+  // Local identity closure over the extracted object.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => x\n\
+       f(api).register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Literal identity closure applied at the call site.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       ((x) => x)(api).register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Same-module generic identity `fn`.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}fn id<T>(x: T) -> T = x\n\
+       export fn go() -> () with Js {{\n\
+         let api = dep.api\n\
+         id(api).register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Nested identity applications substitute through both calls.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => x\n\
+       f(f(api)).register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Through a binding of the identity call result.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => x\n\
+       let a2 = f(api)\n\
+       a2.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Module-level identity closure.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}let f = (x) => x\n\
+       export fn go() -> () with Js = f(dep.api).register(() => later().await)\n"
+    ),
+  ));
+  // Pipe chain: the extracted object flows as the first argument
+  // through the identity closure, then into the capture call.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => x\n\
+       api |> f |> _.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Through a binding of a pipe into the identity closure.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => x\n\
+       let a2 = api |> f\n\
+       a2.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // `Promise`-accepting declarations stay clean through the
+  // identity/pipe spellings.
+  for main in [
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => x\n\
+       f(api).register(() => later().await)\n\
+       }}\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}fn id<T>(x: T) -> T = x\n\
+       export fn go() -> () with Js {{\n\
+         let api = dep.api\n\
+         id(api).register(() => later().await)\n\
+       }}\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => x\n\
+       api |> f |> _.register(() => later().await)\n\
+       }}\n"
+    ),
+  ] {
+    let diagnostics = check_with_bare_dep(PROMISE_DTS, &main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
+  // Pure callback through an identity call on a void declaration:
+  // clean (no false positive from the substituted provenance).
+  let diagnostics = check_with_bare_dep(
+    VOID_DTS,
+    "import * as dep from 'dep-togi'\n\
+     export fn go() -> () with Js {\n\
+       let api = dep.api\n\
+       let f = (x) => x\n\
+       f(api).register(() => {\n\
+         let _ = 1\n\
+       })\n\
+     }\n",
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
