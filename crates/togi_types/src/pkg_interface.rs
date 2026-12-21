@@ -2179,6 +2179,42 @@ pub fn relative_fn_is_pure(from_dir: &Path, specifier: &str, imported: &str) -> 
   file_annotates_pure(selected, imported)
 }
 
+/// The `.d.ts` text `specifier` resolves to.
+///
+/// Bare specifiers go through the shadow-resolution order
+/// (`exports` with the `types` condition first, then top-level
+/// `types`/`typings`, then the conventional fallbacks — see
+/// [`dts_candidates`]), walking up from the package root; relative
+/// specifiers prefer the written `.d.ts`.
+#[must_use]
+pub fn dts_text_for_specifier(
+  db: &dyn Db,
+  package: Package,
+  file_path: &str,
+  specifier: &str,
+) -> Option<String> {
+  if let Some((pkg, sub)) = split_bare(specifier) {
+    let pkg_dir = find_pkg_dir(package.root(db), &pkg)?;
+    let pkg_json = fs_read_json(&pkg_dir.join("package.json"));
+    let dts = resolve_dts(&pkg_dir, pkg_json.as_ref(), &sub)?;
+    std::fs::read_to_string(dts).ok()
+  } else {
+    let file_abs = Path::new(package.root(db)).join(file_path);
+    let from_dir = file_abs
+      .parent()
+      .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
+    let base = from_dir.join(specifier);
+    let selected = [
+      base.clone(),
+      base.with_extension("d.ts"),
+      base.join("index.d.ts"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file() && p.to_string_lossy().contains(".d."))?;
+    std::fs::read_to_string(selected).ok()
+  }
+}
+
 /// Whether an imported function's parameter accepts a `Promise`.
 ///
 /// The `arg_index` parameter (or the parameter named `arg_name`) of
@@ -2204,26 +2240,7 @@ pub fn dts_param_accepts_promise(
   arg_name: Option<&str>,
   arg_index: usize,
 ) -> Option<bool> {
-  let text = if let Some((pkg, sub)) = split_bare(specifier) {
-    let pkg_dir = find_pkg_dir(package.root(db), &pkg)?;
-    let pkg_json = fs_read_json(&pkg_dir.join("package.json"));
-    let dts = resolve_dts(&pkg_dir, pkg_json.as_ref(), &sub)?;
-    std::fs::read_to_string(dts).ok()?
-  } else {
-    let file_abs = Path::new(package.root(db)).join(file_path);
-    let from_dir = file_abs
-      .parent()
-      .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
-    let base = from_dir.join(specifier);
-    let selected = [
-      base.clone(),
-      base.with_extension("d.ts"),
-      base.join("index.d.ts"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file() && p.to_string_lossy().contains(".d."))?;
-    std::fs::read_to_string(selected).ok()?
-  };
+  let text = dts_text_for_specifier(db, package, file_path, specifier)?;
   param_accepts_promise_in_text(&text, imported, arg_name, arg_index)
 }
 

@@ -304,6 +304,52 @@ fn cross_pkg_source_entry_exports_boundary() {
   let (status, _stdout, stderr) = run_togi(&dir, "check", "main.tg");
   assert_eq!(status, 0, "pattern-entry export secret must pass: {stderr}");
 
+  // Namespace member access is checked against the same entry
+  // exports: an entry member passes, a non-entry or absent member
+  // is `togi/missing-export` at the access.
+  write(
+    &dir,
+    "main.tg",
+    "import * as aa from 'aa'\n\nexport fn go() -> Int with Js = aa.pubFn()\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", "main.tg");
+  assert_eq!(
+    status, 0,
+    "namespace entry export pubFn must pass: {stderr}"
+  );
+
+  write(
+    &dir,
+    "main.tg",
+    "import * as aa from 'aa'\n\nexport fn go() -> Int with Js = aa.secret()\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", "main.tg");
+  assert_eq!(
+    status, 1,
+    "namespace non-entry secret must be rejected: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/missing-export")
+      && stderr.contains("secret")
+      && stderr.contains("exports"),
+    "stderr must name the missing entry export: {stderr}"
+  );
+
+  write(
+    &dir,
+    "main.tg",
+    "import * as aa from 'aa'\n\nexport fn go() -> Int with Js = aa.notThere()\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", "main.tg");
+  assert_eq!(
+    status, 1,
+    "namespace absent member must be rejected: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/missing-export") && stderr.contains("notThere"),
+    "stderr must name the missing entry export: {stderr}"
+  );
+
   // Re-exporting the name from the entry makes it public.
   write(
     &dir,
@@ -317,6 +363,17 @@ fn cross_pkg_source_entry_exports_boundary() {
   );
   let (status, _stdout, stderr) = run_togi(&dir, "check", "main.tg");
   assert_eq!(status, 0, "re-exported secret must pass: {stderr}");
+
+  write(
+    &dir,
+    "main.tg",
+    "import * as aa from 'aa'\n\nexport fn go() -> Int with Js = aa.secret()\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", "main.tg");
+  assert_eq!(
+    status, 0,
+    "namespace re-exported secret must pass: {stderr}"
+  );
   cleanup(&dir);
 }
 
@@ -358,6 +415,22 @@ fn cross_pkg_source_entry_self_reference_boundary() {
   );
   let (status, _stdout, stderr) = run_togi(&dir, "check", ".");
   assert_eq!(status, 0, "self entry export pubFn must pass: {stderr}");
+
+  // The namespace twin of the self-reference boundary.
+  write(
+    &dir,
+    "src/main.tg",
+    "import * as aa from 'aa'\n\nexport fn go() -> Int with Js = aa.secret()\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&dir, "check", ".");
+  assert_eq!(
+    status, 1,
+    "self-referenced namespace secret must be rejected: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/missing-export") && stderr.contains("secret"),
+    "stderr must name the missing entry export: {stderr}"
+  );
 
   write(
     &dir,

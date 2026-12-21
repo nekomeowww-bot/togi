@@ -1,6 +1,7 @@
 use super::{
   BTreeMap,
   BTreeSet,
+  Body,
   Db,
   Diagnostic,
   Expr,
@@ -8,12 +9,15 @@ use super::{
   Item,
   MISSING_EXPORT_CODE,
   Package,
+  PatternId,
   SourceFile,
+  Statement,
   TextRange,
   UNRESOLVED_NAME_CODE,
   derive_codec_diagnostics,
   infer_body,
   infer_body_diagnostics,
+  pattern_names,
   signature_diagnostics,
 };
 
@@ -70,9 +74,14 @@ pub fn module_type_diagnostics(db: &dyn Db, package: Package, file: SourceFile) 
 /// any other name (e.g. one defined in a non-entry sibling module
 /// and not re-exported) is `togi/missing-export`. Built `.js`/`.d.ts`
 /// entries and unmatched subpaths stay with their existing checks
-/// (shadow type checking and `togi_hir`'s `exports` boundary), and
-/// namespace imports bind the entry module itself, so neither is
-/// diagnosed here. Relative intra-package imports are unaffected:
+/// (shadow type checking and `togi_hir`'s `exports` boundary).
+/// A namespace import of such an entry is checked at its member
+/// accesses instead: `aa.secret()` names entry export `secret`
+/// exactly like a named import would, so a member the entry does
+/// not export (ADR-0031's expanded set) is `togi/missing-export`
+/// at the access. Namespace imports of external JS deps resolve
+/// to no source entry (`None` above) and stay unchecked here.
+/// Relative intra-package imports are unaffected:
 /// an exported item is visible to every module of its package
 /// (ADR-0031's first half).
 fn entry_boundary_diagnostics(
@@ -83,6 +92,8 @@ fn entry_boundary_diagnostics(
 ) -> Vec<Diagnostic> {
   let mut cache: BTreeMap<String, Option<BTreeSet<String>>> = BTreeMap::new();
   let mut diagnostics = Vec::new();
+  // Namespace aliases backed by a source entry: (local, source, exports).
+  let mut namespaces: Vec<(String, String, BTreeSet<String>)> = Vec::new();
   let with = togi_hir::module_item_tree_with_source_map(db, file);
   for item in &tree.items {
     let Item::Import(item) = item else {
@@ -102,6 +113,10 @@ fn entry_boundary_diagnostics(
     };
     let item_map = with.source_map.item(item.id);
     for (binding, range) in item.bindings.iter().zip(&item_map.imports) {
+      if binding.kind == togi_hir::ImportBindingKind::Namespace {
+        namespaces.push((binding.local.clone(), source.to_owned(), exports.clone()));
+        continue;
+      }
       if binding.imported == "*" || exports.contains(&binding.imported) {
         continue;
       }
@@ -120,7 +135,130 @@ fn entry_boundary_diagnostics(
       diagnostics.push(Diagnostic::new(MISSING_EXPORT_CODE, message, *range));
     }
   }
+  // Namespace members: `aa.secret` / `aa::secret` names entry export
+  // `secret`. A local or module-level binding of the same name shadows
+  // the import (as in `lookup`), so a body binding the alias anywhere
+  // is skipped for that body rather than risk a false positive.
+  if !namespaces.is_empty() {
+    for item in &tree.items {
+      let item_id = match item {
+        Item::Function(item) => item.id,
+        Item::TopLevel(item) => item.id,
+        Item::ExportDefault(item) => item.id,
+        _ => continue,
+      };
+      let with_body = togi_hir::function_body_with_source_map(db, file, item_id);
+      let body = &with_body.body;
+      let bound = body_bound_names(body);
+      for (local, source, exports) in &namespaces {
+        if bound.contains(local) || module_level_binds(db, file, tree, local) {
+          continue;
+        }
+        for (index, expr) in body.exprs.iter().enumerate() {
+          let Some(member) = namespace_member(body, expr, local) else {
+            continue;
+          };
+          if exports.contains(member) {
+            continue;
+          }
+          let Some(range) = with_body.source_map.expr_ranges.get(index) else {
+            continue;
+          };
+          let message = format!(
+            "module `{source}` does not export `{member}` (only the exports of the \
+             entry module named by its package.json `exports` are public)"
+          );
+          diagnostics.push(Diagnostic::new(MISSING_EXPORT_CODE, message, *range));
+        }
+      }
+    }
+  }
   diagnostics
+}
+
+/// The first member a namespace-rooted access names: `local.member`
+/// (the innermost `Member` on a plain `local` name, so a deeper chain
+/// reports once) or `local::member…` (a `Path`).
+fn namespace_member<'a>(body: &Body, expr: &'a Expr, local: &str) -> Option<&'a str> {
+  match expr {
+    Expr::Member { object, name } => {
+      if matches!(body.exprs.get(object.index()), Some(Expr::Name(root)) if root == local) {
+        Some(name)
+      } else {
+        None
+      }
+    },
+    Expr::Path(segments) if segments.len() >= 2 && segments[0] == local => Some(&segments[1]),
+    _ => None,
+  }
+}
+
+/// Every name `body` binds anywhere (parameters, patterns, closure and
+/// handler parameters): a deliberately coarse shadowing test for the
+/// namespace scan above.
+fn body_bound_names(body: &Body) -> BTreeSet<String> {
+  let mut out = BTreeSet::new();
+  let add_param = |param: &togi_hir::Param, out: &mut BTreeSet<String>| {
+    out.insert(param.name.clone());
+    if let Some(pattern) = param.pattern {
+      out.extend(pattern_names(body, pattern));
+    }
+  };
+  for param in &body.params {
+    add_param(param, &mut out);
+  }
+  for index in 0 .. body.patterns.len() {
+    if let Ok(index) = u32::try_from(index) {
+      out.extend(pattern_names(body, PatternId(index)));
+    }
+  }
+  for expr in &body.exprs {
+    match expr {
+      Expr::Closure { params, .. } =>
+        for param in params {
+          add_param(param, &mut out);
+        },
+      Expr::Handle { clauses, .. } =>
+        for clause in clauses {
+          if let HandlerClause::Operation { params, .. } = clause {
+            for param in params {
+              add_param(param, &mut out);
+            }
+          }
+        },
+      _ => {},
+    }
+  }
+  out
+}
+
+/// Whether a module-level `fn`/`let` of this module binds `name`,
+/// shadowing any import of the same name (mirrors `lookup`).
+fn module_level_binds(
+  db: &dyn Db,
+  file: SourceFile,
+  tree: &togi_hir::ModuleItemTree,
+  name: &str,
+) -> bool {
+  for item in &tree.items {
+    match item {
+      Item::Function(fn_item) if !fn_item.is_method() && fn_item.name == name => {
+        return true;
+      },
+      Item::TopLevel(top) => {
+        let body = togi_hir::function_body(db, file, top.id);
+        let binds = body.statements.iter().any(|statement| {
+          matches!(statement, Statement::Let { pattern, .. }
+            if pattern_names(&body, *pattern).iter().any(|bound| bound == name))
+        });
+        if binds {
+          return true;
+        }
+      },
+      _ => {},
+    }
+  }
+  false
 }
 
 /// Every diagnostic of a module, from every stage, in source order:

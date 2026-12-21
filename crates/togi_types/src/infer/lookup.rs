@@ -505,13 +505,24 @@ impl Checker<'_> {
       };
       let source = import.source.as_deref()?;
       if binding.kind != togi_hir::ImportBindingKind::Namespace && segments.len() > 1 {
-        // A member call on a named-import object (`api.register(cb)`):
-        // the member's declared parameter decides, exactly as for a
-        // direct `register(cb)` import — the member name as a
-        // top-level declaration first, then the object's `.d.ts`
-        // member declaration.
+        // A member call on a named-import object (`api.register(cb)`,
+        // `api.sub.register(cb)`): resolve the root binding's type,
+        // then walk member → member… to the called member — that
+        // verdict is authoritative. Only when the walk is undecidable
+        // fall back to the member name as a top-level declaration
+        // (exactly as for a direct `register(cb)` import).
+        let chain: Vec<String> = segments[1 ..].to_vec();
+        if let Some(verdict) = self.dts_member_param_accepts_promise(
+          source,
+          &binding.imported.clone(),
+          &chain,
+          arg_name,
+          arg_index,
+        ) {
+          return Some(verdict);
+        }
         let member = segments.last()?.clone();
-        if let Some(verdict) = crate::pkg_interface::dts_param_accepts_promise(
+        return crate::pkg_interface::dts_param_accepts_promise(
           self.db,
           self.package,
           self.file.path(self.db),
@@ -519,14 +530,30 @@ impl Checker<'_> {
           &member,
           arg_name,
           arg_index,
+        );
+      }
+      if binding.kind == togi_hir::ImportBindingKind::Namespace && segments.len() > 2 {
+        // A member-chain call through a namespace import
+        // (`dep.api.register(cb)`, `dep.a.b.register(cb)`): the
+        // first member is the exported root object, the rest of the
+        // chain walks its type member by member.
+        let chain: Vec<String> = segments[2 ..].to_vec();
+        if let Some(verdict) = self.dts_member_param_accepts_promise(
+          source,
+          &segments[1].clone(),
+          &chain,
+          arg_name,
+          arg_index,
         ) {
           return Some(verdict);
         }
-        let chain: Vec<String> = segments[1 ..].to_vec();
-        return self.dts_member_param_accepts_promise(
+        let member = segments.last()?.clone();
+        return crate::pkg_interface::dts_param_accepts_promise(
+          self.db,
+          self.package,
+          self.file.path(self.db),
           source,
-          &binding.imported.clone(),
-          &chain,
+          &member,
           arg_name,
           arg_index,
         );
@@ -614,43 +641,18 @@ impl Checker<'_> {
   }
 
   /// Reads the `.d.ts` text a relative or bare specifier resolves
-  /// to (mirroring `pkg_interface::dts_param_accepts_promise`'s
-  /// file choice for the relative case; bare packages try the
-  /// common `node_modules` shapes).
+  /// to, in the same resolution order as shadow resolution
+  /// (`pkg_interface::dts_text_for_specifier`: `exports` with the
+  /// `types` condition first, then top-level `types`/`typings`,
+  /// then the conventional fallbacks; relative specifiers prefer
+  /// the written `.d.ts`).
   fn read_extern_dts_text(&self, source: &str) -> Option<String> {
-    let root = std::path::Path::new(self.package.root(self.db));
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Some((pkg, sub)) = crate::pkg_interface::split_bare(source) {
-      let pkg_dir = root.join("node_modules").join(&pkg);
-      if sub.is_empty() {
-        if let Ok(pkg_json) = std::fs::read_to_string(pkg_dir.join("package.json"))
-          && let Some(types) = json_string_field(&pkg_json, "types")
-            .or_else(|| json_string_field(&pkg_json, "typings"))
-        {
-          candidates.push(pkg_dir.join(types));
-        }
-        candidates.push(pkg_dir.join("index.d.ts"));
-      } else {
-        let base = pkg_dir.join(&sub);
-        candidates.push(base.clone());
-        candidates.push(base.with_extension("d.ts"));
-        candidates.push(base.join("index.d.ts"));
-      }
-    } else {
-      let file_abs = root.join(self.file.path(self.db));
-      let from_dir = file_abs.parent().map_or_else(
-        || std::path::Path::new(".").to_path_buf(),
-        std::path::Path::to_path_buf,
-      );
-      let base = from_dir.join(source);
-      candidates.push(base.clone());
-      candidates.push(base.with_extension("d.ts"));
-      candidates.push(base.join("index.d.ts"));
-    }
-    let selected = candidates
-      .into_iter()
-      .find(|p| p.is_file() && p.to_string_lossy().contains(".d."))?;
-    std::fs::read_to_string(selected).ok()
+    crate::pkg_interface::dts_text_for_specifier(
+      self.db,
+      self.package,
+      self.file.path(self.db),
+      source,
+    )
   }
 
   pub(super) fn body_type(&mut self, id: HirTypeId, top_param: bool, at: IssueAt) -> Type {
@@ -867,9 +869,14 @@ fn dts_member_segment(inner: &str, member: &str) -> Option<String> {
   let mut depth: i32 = 0;
   while i < inner.len() {
     let ch = inner[i ..].chars().next()?;
+    // The `>` of a `=>` does not close a `<…>`; closers never drive
+    // the depth below the top level (a negative depth would hide
+    // every later member from the `depth == 0` test below).
+    let arrow_gt = ch == '>' && inner[.. i].ends_with('=');
     match ch {
       '(' | '[' | '{' | '<' => depth += 1,
-      ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+      ')' | ']' | '}' => depth = (depth - 1).max(0),
+      '>' if !arrow_gt => depth = (depth - 1).max(0),
       _ => {},
     }
     if depth == 0 && (ch.is_alphabetic() || ch == '_' || ch == '$') {
@@ -895,9 +902,11 @@ fn dts_member_end(inner: &str, start: usize) -> usize {
   let mut i = start;
   while i < inner.len() {
     let ch = inner[i ..].chars().next().unwrap_or(' ');
+    let arrow_gt = ch == '>' && inner[.. i].ends_with('=');
     match ch {
       '(' | '[' | '{' | '<' => depth += 1,
-      ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+      ')' | ']' | '}' => depth = (depth - 1).max(0),
+      '>' if !arrow_gt => depth = (depth - 1).max(0),
       ';' | ',' if depth <= 0 => return i,
       '\n' if depth <= 0 => {
         let so_far = inner[start .. i].trim_end();
@@ -1167,15 +1176,4 @@ fn dts_split_top_level(text: &str, sep: char) -> Vec<String> {
   }
   out.push(text[start ..].to_owned());
   out
-}
-
-/// The string value of a top-level `"field": "value"` pair in a
-/// JSON text (last-resort `types` lookup for bare packages).
-fn json_string_field(text: &str, field: &str) -> Option<String> {
-  let needle = format!("\"{field}\"");
-  let at = text.find(&needle)? + needle.len();
-  let rest = text[at ..].trim_start().strip_prefix(':')?.trim_start();
-  let rest = rest.strip_prefix('"')?;
-  let end = rest.find('"')?;
-  Some(rest[.. end].to_owned())
 }

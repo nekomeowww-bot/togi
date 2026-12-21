@@ -10,6 +10,41 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use togi_db::{Database, Package, SourceFile};
 use togi_syntax::FileKind;
 
+/// Diagnostics of `main` in a package whose bare `dep-togi` resolves
+/// (via `exports.types` to `dist/index.d.ts`, past a stale top-level
+/// `types`) to `dts`.
+fn check_with_bare_dep(dts: &str, main: &str) -> Vec<String> {
+  static COUNTER: AtomicUsize = AtomicUsize::new(0);
+  let dir = std::env::temp_dir().join(format!(
+    "togi-escape-bare-{}-{}",
+    std::process::id(),
+    COUNTER.fetch_add(1, Ordering::Relaxed)
+  ));
+  let pkg = dir.join("node_modules/dep-togi/dist");
+  std::fs::create_dir_all(&pkg).expect("pkg dir");
+  std::fs::write(
+    dir.join("node_modules/dep-togi/package.json"),
+    "{\n  \"name\": \"dep-togi\",\n  \"types\": \"./missing.d.ts\",\n  \"main\": \"./dist/index.js\",\n\
+     \n  \"exports\": {\n    \".\": {\n      \"types\": \"./dist/index.d.ts\",\n      \"import\": \"./dist/index.js\"\n    }\n  }\n}\n",
+  )
+  .expect("package.json");
+  std::fs::write(pkg.join("index.d.ts"), dts).expect("index.d.ts");
+  std::fs::write(
+    pkg.join("index.js"),
+    "export const api = {};\nexport const el = {};\n",
+  )
+  .expect("index.js");
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tg".to_owned(), main.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, dir.to_string_lossy().into_owned(), vec![file]);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file)
+    .iter()
+    .map(|diagnostic| format!("{}: {}", diagnostic.code(), diagnostic.message()))
+    .collect();
+  let _ = std::fs::remove_dir_all(&dir);
+  diagnostics
+}
+
 /// Diagnostics of `main` in a package rooted at a temp directory
 /// holding `lib.d.ts` with `lib` (the `.d.ts` extern-import seam).
 fn check_with_lib_dts(lib: &str, main: &str) -> Vec<String> {
@@ -175,4 +210,88 @@ fn async_function_to_named_import_member_call_is_rejected_unless_promise() {
       .any(|d| d.contains("togi/effect-mismatch") && d.contains("ctl effect Abort")),
     "{diagnostics:?}"
   );
+}
+
+fn assert_async_rejected(diagnostics: &[String]) {
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/effect-mismatch") && d.contains("`Async`")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn async_escape_via_bare_exports_types_and_deep_chains_is_rejected() {
+  let void_dts = "export declare const api: {\n\
+    register: (f: () => void) => void,\n\
+    sub: { register: (f: () => void) => void }\n\
+    };\n\
+    export declare const el: { onclick: () => void };\n";
+  let promise_dts = "export declare const api: {\n\
+    register: (f: () => Promise<void>) => void,\n\
+    sub: { register: (f: () => Promise<void>) => void }\n\
+    };\n\
+    export declare const el: { onclick: () => Promise<void> };\n";
+  let later = "fn later() -> Int with Async = 1\n";
+  // Named-import root resolved through `exports.types`.
+  assert_async_rejected(&check_with_bare_dep(
+    void_dts,
+    &format!(
+      "import {{ api }} from 'dep-togi'\n{later}export fn go() -> () with Js = api.register(() => later().await)\n"
+    ),
+  ));
+  assert_async_rejected(&check_with_bare_dep(
+    void_dts,
+    &format!(
+      "import {{ el }} from 'dep-togi'\n{later}export fn go() -> () with Js {{\n el.onclick = () => later().await\n}}\n"
+    ),
+  ));
+  // Deep named chains walk member by member.
+  assert_async_rejected(&check_with_bare_dep(
+    void_dts,
+    &format!(
+      "import {{ api }} from 'dep-togi'\n{later}export fn go() -> () with Js = api.sub.register(() => later().await)\n"
+    ),
+  ));
+  // Namespace chains of any depth (bare and relative `.d.ts`).
+  assert_async_rejected(&check_with_bare_dep(
+    void_dts,
+    &format!(
+      "import * as dep from 'dep-togi'\n{later}export fn go() -> () with Js = dep.api.register(() => later().await)\n"
+    ),
+  ));
+  assert_async_rejected(&check_with_bare_dep(
+    void_dts,
+    &format!(
+      "import * as dep from 'dep-togi'\n{later}export fn go() -> () with Js = dep.api.sub.register(() => later().await)\n"
+    ),
+  ));
+  assert_async_rejected(&check_with_bare_dep(
+    void_dts,
+    &format!(
+      "import * as dep from 'dep-togi'\n{later}export fn go() -> () with Js {{\n dep.el.onclick = () => later().await\n}}\n"
+    ),
+  ));
+  assert_async_rejected(&check_with_lib_dts(
+    void_dts,
+    &format!(
+      "import * as dep from './lib.d.ts'\n{later}export fn go() -> () with Js = dep.api.register(() => later().await)\n"
+    ),
+  ));
+  // `Promise`-accepting declarations stay clean at every depth.
+  for main in [
+    format!(
+      "import {{ api }} from 'dep-togi'\n{later}export fn go() -> () with Js = api.sub.register(() => later().await)\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{later}export fn go() -> () with Js = dep.api.sub.register(() => later().await)\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{later}export fn go() -> () with Js {{\n dep.el.onclick = () => later().await\n}}\n"
+    ),
+  ] {
+    let diagnostics = check_with_bare_dep(promise_dts, &main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
 }
