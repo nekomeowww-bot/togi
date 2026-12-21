@@ -1,9 +1,10 @@
 use std::{
   fmt::Write as _,
   fs,
-  io::Write as _,
+  io::{Read as _, Write as _},
   path::{Component, Path, PathBuf},
-  process::{Command as ProcessCommand, ExitCode},
+  process::{Command as ProcessCommand, ExitCode, Stdio},
+  time::{Duration, Instant},
 };
 
 use togi_cli::{
@@ -653,33 +654,109 @@ pub fn build_transformed_package(
   })
 }
 
+/// The outcome of one captured node run, optionally bounded by a
+/// timeout (see [`run_node_captured_timeout`]).
+pub struct CapturedNodeRun {
+  pub code: ExitCode,
+  pub stdout: String,
+  pub stderr: String,
+  /// Whether the run was killed because its deadline passed (the
+  /// suite therefore did not pass).
+  pub timed_out: bool,
+}
+
 /// Runs node capturing stdout/stderr (the `--update` path needs the
 /// failure text before printing anything).
 pub fn run_node_captured(path: &Path) -> (ExitCode, String, String) {
-  match ProcessCommand::new("node").arg(path).output() {
-    Ok(output) => {
-      let code = match output.status.code() {
-        Some(code) if (0 ..= 255).contains(&code) =>
-          ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)),
-        Some(code) => {
-          togi_cli::report::print_message(&format!("node exited with code {code}"));
-          ExitCode::FAILURE
-        },
-        None => {
-          togi_cli::report::print_message("node was terminated by a signal");
-          ExitCode::FAILURE
-        },
-      };
-      (
-        code,
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-      )
-    },
+  let run = run_node_captured_timeout(path, None);
+  (run.code, run.stdout, run.stderr)
+}
+
+/// Runs node capturing stdout/stderr, killing the process once
+/// `timeout` elapses (when given). Stdout/stderr are drained on
+/// reader threads so a process filling a pipe cannot deadlock the
+/// polling loop; after a kill the readers finish at pipe close.
+pub fn run_node_captured_timeout(path: &Path, timeout: Option<Duration>) -> CapturedNodeRun {
+  let mut child = match ProcessCommand::new("node")
+    .arg(path)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+  {
+    Ok(child) => child,
     Err(error) => {
       togi_cli::report::print_error("cannot run node".to_owned(), error);
-      (ExitCode::from(2), String::new(), String::new())
+      return CapturedNodeRun {
+        code: ExitCode::from(2),
+        stdout: String::new(),
+        stderr: String::new(),
+        timed_out: false,
+      };
     },
+  };
+  let mut stdout_handle = child.stdout.take().map(|mut pipe| {
+    std::thread::spawn(move || {
+      let mut buf = Vec::new();
+      let _ = pipe.read_to_end(&mut buf);
+      buf
+    })
+  });
+  let mut stderr_handle = child.stderr.take().map(|mut pipe| {
+    std::thread::spawn(move || {
+      let mut buf = Vec::new();
+      let _ = pipe.read_to_end(&mut buf);
+      buf
+    })
+  });
+  let deadline = timeout.map(|limit| Instant::now() + limit);
+  let mut timed_out = false;
+  let status = loop {
+    match child.try_wait() {
+      Ok(Some(status)) => break Some(status),
+      Ok(None) => {
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+          timed_out = true;
+          let _ = child.kill();
+          break child.wait().ok();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+      },
+      Err(_) => {
+        let _ = child.kill();
+        break child.wait().ok();
+      },
+    }
+  };
+  let stdout = stdout_handle
+    .take()
+    .and_then(|handle| handle.join().ok())
+    .unwrap_or_default();
+  let stderr = stderr_handle
+    .take()
+    .and_then(|handle| handle.join().ok())
+    .unwrap_or_default();
+  let code = if timed_out {
+    ExitCode::FAILURE
+  } else {
+    match status.and_then(|status| status.code()) {
+      Some(code) if (0 ..= 255).contains(&code) =>
+        ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)),
+      Some(code) => {
+        togi_cli::report::print_message(&format!("node exited with code {code}"));
+        ExitCode::FAILURE
+      },
+      None => {
+        togi_cli::report::print_message("node was terminated by a signal");
+        ExitCode::FAILURE
+      },
+    }
+  };
+  CapturedNodeRun {
+    code,
+    stdout: String::from_utf8_lossy(&stdout).into_owned(),
+    stderr: String::from_utf8_lossy(&stderr).into_owned(),
+    timed_out,
   }
 }
 

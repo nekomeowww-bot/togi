@@ -7,6 +7,7 @@ use std::{
   fs,
   path::{Path, PathBuf},
   process::Command,
+  time::{Duration, Instant},
 };
 
 fn bin() -> PathBuf {
@@ -64,6 +65,28 @@ export fn pos(x: Int) -> Bool = x > 0\n\n\
 fn strongInc() {\n  inspect(inc(0), '1')\n  inspect(inc(41), '42')\n}\n\n\
 #[test]\n\
 fn strongPos() {\n  inspect(pos(1), 'true')\n  inspect(pos(0), 'false')\n  inspect(pos(-1), 'false')\n}\n";
+
+/// A `+` inside a comment between the operands: the operator
+/// mutant must edit the real `+`, not the comment (editing the
+/// comment would leave the suite passing and falsely survive).
+const COMMENT_BETWEEN_OPERANDS: &str = "\
+export fn inc(x: Int) -> Int = x /* + */ + 1\n\n\
+#[test]\n\
+fn strongInc() {\n  inspect(inc(0), '1')\n  inspect(inc(41), '42')\n}\n";
+
+/// A countdown whose literal `1 -> 0` mutant loops forever
+/// (`i -= 0` never reaches the `while` exit): the mutant run must
+/// be killed by the per-run timeout instead of hanging `--mutate`.
+const LOOPING_MUTANT: &str = "\
+export fn down(n: Int) -> Int {\n\
+  let mut i = n\n\
+  while i > 0 {\n\
+    i -= 1\n\
+  }\n\
+  i\n\
+}\n\n\
+#[test]\n\
+fn countsDown() { inspect(down(3), '0') }\n";
 
 fn survivor_lines(stdout: &str) -> Vec<&str> {
   stdout
@@ -133,5 +156,68 @@ fn mutate_strong_test_reports_no_survivors_and_exits_0() {
   assert!(
     survivor_lines(&stdout).is_empty(),
     "no surviving mutant may be named:\n{stdout}"
+  );
+}
+
+#[test]
+fn mutate_comment_between_operands_strong_test_reports_no_survivors() {
+  if !has_node() {
+    eprintln!("skipping --mutate execution test: no node on PATH");
+    return;
+  }
+  let dir = root("comment");
+  write(&dir, "m.tg", COMMENT_BETWEEN_OPERANDS);
+  let src = dir.join("m.tg");
+
+  let (status, stdout, stderr) = run_mutate(&dir, &src);
+  assert_eq!(
+    status, 0,
+    "mutating the real `+` (not the comment) must be killed by the strong test, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("no survivors") && survivor_lines(&stdout).is_empty(),
+    "no survivor may be reported for the comment `+`:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("3 killed"),
+    "both literal mutants and the real operator mutant must run and be killed:\n{stdout}"
+  );
+}
+
+#[test]
+fn mutate_looping_mutant_times_out_as_killed_within_bounded_time() {
+  if !has_node() {
+    eprintln!("skipping --mutate execution test: no node on PATH");
+    return;
+  }
+  let dir = root("looping");
+  write(&dir, "m.tg", LOOPING_MUTANT);
+  let src = dir.join("m.tg");
+
+  // The timeout path itself is the test: the `1 -> 0` countdown
+  // mutant never terminates, so `--mutate` can only finish by
+  // killing that run at the per-run timeout.
+  let started = Instant::now();
+  let (status, stdout, stderr) = run_mutate(&dir, &src);
+  let elapsed = started.elapsed();
+  assert!(
+    elapsed < Duration::from_secs(30),
+    "--mutate over a looping mutant must stay bounded, took {elapsed:?}:\n{stdout}\n{stderr}"
+  );
+  assert_eq!(
+    status, 0,
+    "a timed-out mutant counts as killed, so with every mutant killed the exit is 0, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("timeout mutant:") && stdout.contains("by timeout"),
+    "the timeout kill must be reported distinctly:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("timeout per mutant run"),
+    "the summary must disclose the per-run timeout bound:\n{stdout}"
+  );
+  assert!(
+    survivor_lines(&stdout).is_empty(),
+    "the looping mutant is killed by timeout, not a survivor:\n{stdout}"
   );
 }

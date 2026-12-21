@@ -11,12 +11,13 @@
 //! longer compiles or emits counts as invalid, never as killed or
 //! surviving.
 
-use std::{io::Write as _, path::Path, process::ExitCode};
+use std::{io::Write as _, path::Path, process::ExitCode, time::Duration};
 
 use togi_cli::{
   json::{DiagSink, report_build_gate},
   workspace::{DiskFile, write_output},
 };
+use togi_syntax::{AstNode as _, TogiSyntaxKind};
 
 use crate::{
   run::{EmitRequest, emit_package_and_link, prepare_temp},
@@ -27,7 +28,7 @@ use crate::{
     parse_summary,
     render_runner,
     report_unhandled_test_effects,
-    run_node_captured,
+    run_node_captured_timeout,
   },
 };
 
@@ -35,6 +36,15 @@ use crate::{
 /// generated mutants beyond the cap (in deterministic source order)
 /// are reported and skipped.
 pub const MAX_MUTANTS: usize = 50;
+
+/// Per-run timeout for every captured suite run under `--mutate`
+/// (baseline and mutants alike): a mutant whose suite does not
+/// finish within it — e.g. a countdown mutated into an endless
+/// loop — is killed and counts as killed by timeout, so total
+/// `--mutate` wall time stays bounded (at most this per run plus
+/// compile/emit overhead per mutant). The bound is disclosed in
+/// every summary line.
+pub const MUTANT_RUN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One generated mutant: a single source-text edit in an exported
 /// function body.
@@ -53,11 +63,14 @@ enum SuiteOutcome {
   /// The package did not compile, emit, or reach node (gate, emit, or
   /// runner-write failure; diagnostics already shown when noisy).
   Invalid,
-  /// Node ran the suite to completion with this captured output.
+  /// Node ran the suite to completion with this captured output
+  /// (or was killed at [`MUTANT_RUN_TIMEOUT`], in which case
+  /// `timed_out` is set and the suite did not pass).
   Ran {
     code: ExitCode,
     stdout: String,
     stderr: String,
+    timed_out: bool,
   },
 }
 
@@ -147,11 +160,12 @@ fn run_suite_once(
   if write_output(&runner_path, &runner).is_err() {
     return SuiteOutcome::Invalid;
   }
-  let (code, stdout, stderr) = run_node_captured(&runner_path);
+  let run = run_node_captured_timeout(&runner_path, Some(MUTANT_RUN_TIMEOUT));
   SuiteOutcome::Ran {
-    code,
-    stdout,
-    stderr,
+    code: run.code,
+    stdout: run.stdout,
+    stderr: run.stderr,
+    timed_out: run.timed_out,
   }
 }
 
@@ -181,44 +195,95 @@ fn plain_int(literal: &str) -> Option<i128> {
   literal.replace('_', "").parse().ok()
 }
 
-/// Locates the operator token between the operand ranges and returns
-/// its byte range plus the exact text as written (so `===` mutants to
-/// `!==`, not to `!=` plus a stray `=`). `None` when the operator
-/// text is not found in the gap (the mutant is then skipped).
+/// One binary-expression operator token from the CST: its trimmed
+/// byte range, its kind, and the exact text as written (so `===`
+/// mutants to `!==`, not to `!=` plus a stray `=`).
+struct OperatorToken {
+  range: (usize, usize),
+  kind: TogiSyntaxKind,
+  text: String,
+}
+
+/// Every operator token of a `TOGI_BINARY_EXPRESSION` in `text`,
+/// located through the CST (comments and strings are trivia/literal
+/// tokens, never operator tokens, so an operator character inside
+/// `x /* + */ + 1` cannot be mistaken for the real operator).
+fn binary_operator_tokens(text: &str, kind: togi_syntax::FileKind) -> Vec<OperatorToken> {
+  let parsed = togi_syntax::parse(text, kind);
+  let mut tokens = Vec::new();
+  for node in parsed.syntax().descendants() {
+    let Some(binary) = togi_syntax::TogiBinaryExpression::cast(node) else {
+      continue;
+    };
+    let Ok(operator) = binary.operator() else {
+      continue;
+    };
+    let range = operator.text_trimmed_range();
+    tokens.push(OperatorToken {
+      range: (usize::from(range.start()), usize::from(range.end())),
+      kind: operator.kind(),
+      text: operator.text_trimmed().to_owned(),
+    });
+  }
+  tokens
+}
+
+/// Locates the operator token between the operand ranges among the
+/// CST operator `tokens` and returns its byte range plus the exact
+/// text as written. `None` — the mutant is then skipped, never
+/// guessed at — unless exactly one token for `op` lies wholly in
+/// the gap and its text matches the spelling for its kind.
 fn operator_range(
   text: &str,
+  tokens: &[OperatorToken],
   left_end: usize,
   right_start: usize,
   op: togi_hir::BinaryOp,
 ) -> Option<((usize, usize), String, String)> {
   use togi_hir::BinaryOp;
-  // (spellings as written, mutant spelling), longest first so `===`
-  // mutants to `!==`, never to `!=` plus a stray `=`.
-  let candidates: &[(&str, &str)] = match op {
-    BinaryOp::Add => &[("+", "-")],
-    BinaryOp::Subtract => &[("-", "+")],
-    BinaryOp::Multiply => &[("*", "+")],
-    BinaryOp::LessThan => &[("<", ">")],
-    BinaryOp::GreaterThan => &[(">", "<")],
-    BinaryOp::LessOrEqual => &[("<=", ">=")],
-    BinaryOp::GreaterOrEqual => &[(">=", "<=")],
-    BinaryOp::Equal => &[("===", "!=="), ("==", "!=")],
-    BinaryOp::NotEqual => &[("!==", "=="), ("!=", "==")],
+  // (token kind, spelling as written, mutant spelling).
+  let candidates: &[(TogiSyntaxKind, &str, &str)] = match op {
+    BinaryOp::Add => &[(TogiSyntaxKind::PLUS, "+", "-")],
+    BinaryOp::Subtract => &[(TogiSyntaxKind::MINUS, "-", "+")],
+    BinaryOp::Multiply => &[(TogiSyntaxKind::STAR, "*", "+")],
+    BinaryOp::LessThan => &[(TogiSyntaxKind::L_ANGLE, "<", ">")],
+    BinaryOp::GreaterThan => &[(TogiSyntaxKind::R_ANGLE, ">", "<")],
+    BinaryOp::LessOrEqual => &[(TogiSyntaxKind::LTEQ, "<=", ">=")],
+    BinaryOp::GreaterOrEqual => &[(TogiSyntaxKind::GTEQ, ">=", "<=")],
+    BinaryOp::Equal => &[
+      (TogiSyntaxKind::EQ3, "===", "!=="),
+      (TogiSyntaxKind::EQ2, "==", "!="),
+    ],
+    BinaryOp::NotEqual => &[
+      (TogiSyntaxKind::NEQ2, "!==", "=="),
+      (TogiSyntaxKind::NEQ, "!=", "=="),
+    ],
     BinaryOp::Power | BinaryOp::Divide | BinaryOp::Remainder | BinaryOp::And | BinaryOp::Or => {
       return None;
     },
   };
-  let gap = text.get(left_end .. right_start)?;
-  for &(spelling, replacement) in candidates {
-    if let Some(found) = gap.find(spelling) {
-      return Some((
-        (left_end + found, left_end + found + spelling.len()),
-        spelling.to_owned(),
-        replacement.to_owned(),
-      ));
+  let mut found: Option<((usize, usize), String, String)> = None;
+  for token in tokens {
+    let Some(&(_, spelling, replacement)) =
+      candidates.iter().find(|(kind, _, _)| *kind == token.kind)
+    else {
+      continue;
+    };
+    if token.range.0 < left_end || token.range.1 > right_start {
+      continue;
     }
+    // The token's own text must be the spelling for its kind, and
+    // the source slice at its range must agree; otherwise the
+    // location is ambiguous and the mutant is skipped.
+    if token.text != spelling || text.get(token.range.0 .. token.range.1) != Some(spelling) {
+      return None;
+    }
+    if found.is_some() {
+      return None;
+    }
+    found = Some((token.range, spelling.to_owned(), replacement.to_owned()));
   }
-  None
+  found
 }
 
 /// Whether `op` is a comparison operator (its flip is described as a
@@ -253,6 +318,7 @@ fn collect_mutants(
     let Some(disk) = files.get(file_index) else {
       continue;
     };
+    let operator_tokens = binary_operator_tokens(&disk.text, disk.kind);
     let tree = togi_hir::module_item_tree(db, *file_id);
     for item in &tree.items {
       let togi_hir::Item::Function(item) = item else {
@@ -312,9 +378,13 @@ fn collect_mutants(
           togi_hir::Expr::Binary { op, left, right } => {
             let left_range = range_of(&with_map.source_map, *left);
             let right_range = range_of(&with_map.source_map, *right);
-            let Some((op_range, original, replacement)) =
-              operator_range(&disk.text, left_range.1, right_range.0, *op)
-            else {
+            let Some((op_range, original, replacement)) = operator_range(
+              &disk.text,
+              &operator_tokens,
+              left_range.1,
+              right_range.0,
+              *op,
+            ) else {
               continue;
             };
             if in_excluded(op_range, &excluded) {
@@ -386,10 +456,12 @@ fn mutated_package(
 
 /// `sumu test --mutate`: run the baseline suite, then re-run it
 /// against each mutant. A mutant is killed when the mutated suite
-/// fails (non-zero exit or a failing summary), survives when it
-/// still passes, and is invalid when the mutated package cannot
-/// compile/emit. Prints one line per surviving mutant with its
-/// source location; exits 1 when any mutant survives.
+/// fails (non-zero exit or a failing summary) or does not finish
+/// within [`MUTANT_RUN_TIMEOUT`] (reported distinctly as a timeout
+/// kill), survives when it still passes, and is invalid when the
+/// mutated package cannot compile/emit. Prints one line per
+/// surviving mutant with its source location; exits 1 when any
+/// mutant survives.
 pub fn run_mutation_tests(
   db: &togi_db::Database,
   files: &[DiskFile],
@@ -407,15 +479,37 @@ pub fn run_mutation_tests(
       code,
       stdout,
       stderr,
-    } if code != ExitCode::SUCCESS || suite_failed(&stdout) => {
+      timed_out,
+    } if timed_out || code != ExitCode::SUCCESS || suite_failed(&stdout) => {
       print!("{stdout}");
       let _ = std::io::stdout().lock().flush();
       eprint!("{stderr}");
-      println!("mutation testing aborted: the baseline test suite does not pass");
+      if timed_out {
+        println!(
+          "mutation testing aborted: the baseline test suite timed out \
+           after {}s ({}s per-run timeout)",
+          MUTANT_RUN_TIMEOUT.as_secs(),
+          MUTANT_RUN_TIMEOUT.as_secs()
+        );
+      } else {
+        println!("mutation testing aborted: the baseline test suite does not pass");
+      }
       ExitCode::FAILURE
     },
     SuiteOutcome::Ran { .. } => run_mutants(db, files, file_ids, origin_dir, filter, options),
   }
+}
+
+/// One per-mutant verdict line (`surviving mutant: …` /
+/// `timeout mutant: …`) with its source location.
+fn mutant_verdict_line(verdict: &str, files: &[DiskFile], mutant: &Mutant) -> String {
+  let rel = files
+    .get(mutant.file_index)
+    .map_or("?", |disk| disk.rel.as_str());
+  format!(
+    "{verdict} mutant: {rel}:{}: {} in `{}` ({} -> {})",
+    mutant.line, mutant.description, mutant.function_name, mutant.original, mutant.replacement
+  )
 }
 
 /// The baseline passed: generate mutants (capped) and run each one.
@@ -445,8 +539,10 @@ fn run_mutants(
   }
   let run_count = mutants.len();
   let mut killed = 0usize;
+  let mut timed_out_count = 0usize;
   let mut invalid = 0usize;
   let mut survivors: Vec<String> = Vec::new();
+  let mut timeouts: Vec<String> = Vec::new();
   for mutant in &mutants {
     let Some((mut_db, mut_files, mut_ids)) = mutated_package(files, mutant) else {
       invalid += 1;
@@ -462,23 +558,27 @@ fn run_mutants(
       false,
     ) {
       SuiteOutcome::Invalid => invalid += 1,
+      SuiteOutcome::Ran {
+        timed_out: true, ..
+      } => {
+        killed += 1;
+        timed_out_count += 1;
+        timeouts.push(format!(
+          "{} killed after {}s timeout",
+          mutant_verdict_line("timeout", files, mutant),
+          MUTANT_RUN_TIMEOUT.as_secs()
+        ));
+      },
       SuiteOutcome::Ran { code, stdout, .. }
         if code == ExitCode::SUCCESS && !suite_failed(&stdout) =>
       {
-        let rel = files
-          .get(mutant.file_index)
-          .map_or("?", |disk| disk.rel.as_str());
-        survivors.push(format!(
-          "surviving mutant: {rel}:{}: {} in `{}` ({} -> {})",
-          mutant.line,
-          mutant.description,
-          mutant.function_name,
-          mutant.original,
-          mutant.replacement
-        ));
+        survivors.push(mutant_verdict_line("surviving", files, mutant));
       },
       SuiteOutcome::Ran { .. } => killed += 1,
     }
+  }
+  for timeout in &timeouts {
+    println!("{timeout}");
   }
   for survivor in &survivors {
     println!("{survivor}");
@@ -486,17 +586,21 @@ fn run_mutants(
   if survivors.is_empty() {
     println!(
       "mutation testing: no survivors (no surviving mutants): \
-       {killed} killed, {invalid} invalid, {run_count} run (cap {MAX_MUTANTS})"
+       {killed} killed ({timed_out_count} by timeout), {invalid} invalid, \
+       {run_count} run (cap {MAX_MUTANTS}; {}s timeout per mutant run)",
+      MUTANT_RUN_TIMEOUT.as_secs()
     );
     ExitCode::SUCCESS
   } else {
     println!(
-      "mutation testing: {} surviving mutant(s): {} killed, {} invalid, \
-       {} run (cap {MAX_MUTANTS})",
+      "mutation testing: {} surviving mutant(s): {} killed \
+       ({timed_out_count} by timeout), {} invalid, \
+       {} run (cap {MAX_MUTANTS}; {}s timeout per mutant run)",
       survivors.len(),
       killed,
       invalid,
-      run_count
+      run_count,
+      MUTANT_RUN_TIMEOUT.as_secs()
     );
     ExitCode::FAILURE
   }
