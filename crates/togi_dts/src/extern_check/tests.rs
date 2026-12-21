@@ -793,3 +793,119 @@ fn set_timeout_callback_body_is_checked() {
     "setTimeout callback must pass, got {diagnostics:?}"
   );
 }
+
+/// Runs the shadow check over a module importing a mocked `libpkg`
+/// (`scene.children: number[]`, `fresh(): number[]`), optionally
+/// with the `"togi": { "returnArrays": "JsArray" }` package override.
+fn check_with_libpkg(source: &str, return_arrays_js: bool) -> Vec<togi_db::Diagnostic> {
+  static COUNTER: AtomicU32 = AtomicU32::new(0);
+  let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+  let root = std::env::temp_dir().join(format!(
+    "togi-dts-extern-projection-test-{}-{unique}",
+    std::process::id()
+  ));
+  let _ = std::fs::remove_dir_all(&root);
+  let pkg_dir = root.join("node_modules/libpkg");
+  std::fs::create_dir_all(&pkg_dir).expect("create libpkg dir");
+  let togi_field = if return_arrays_js {
+    ",\"togi\":{\"returnArrays\":\"JsArray\"}"
+  } else {
+    ""
+  };
+  std::fs::write(
+    pkg_dir.join("package.json"),
+    format!(
+      "{{\"name\":\"libpkg\",\"type\":\"module\",\
+       \"exports\":{{\".\":{{\"types\":\"./index.d.ts\",\"import\":\"./index.js\"}}}}{togi_field}}}"
+    ),
+  )
+  .expect("write libpkg package.json");
+  std::fs::write(
+    pkg_dir.join("index.js"),
+    "export const scene = { children: [] }\nexport function fresh() { return [] }\n",
+  )
+  .expect("write libpkg index.js");
+  std::fs::write(
+    pkg_dir.join("index.d.ts"),
+    "export interface Scene { children: number[] }\n\
+     export declare const scene: Scene;\n\
+     export declare function fresh(): number[];\n",
+  )
+  .expect("write libpkg index.d.ts");
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tg".to_owned(), source.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, String::new(), vec![file]);
+  let diagnostics = check_module_externs(&db, package, file, &root);
+  let _ = std::fs::remove_dir_all(&root);
+  diagnostics
+}
+
+#[test]
+fn extern_property_read_push_on_immutable_passes() {
+  // ADR-0024: `scene.children` is a property read, projected to a
+  // live `JsArray`, so pushing through the immutable import passes.
+  let diagnostics = check_with_libpkg(
+    "import { scene } from 'libpkg'\n\
+     export fn good() -> Int with Js {\n\
+       scene.children.push(1)\n\
+       scene.children.length\n\
+     }\n",
+    false,
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "property-read JsArray push must pass, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn extern_return_push_on_immutable_let_is_rejected() {
+  // ADR-0024: `fresh()` returns project to a fresh `Array`, so a
+  // push through an immutable `let` is assign-to-immutable.
+  let source = "import { fresh } from 'libpkg'\n\
+                export fn bad() -> Int with Js {\n\
+                \x20 let xs = fresh()\n\
+                \x20 xs.push(1)\n\
+                \x20 xs.length\n\
+                }\n";
+  let diagnostics = check_with_libpkg(source, false);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  let diagnostic = &diagnostics[0];
+  assert_eq!(diagnostic.code(), "togi/assign-to-immutable");
+  assert!(
+    diagnostic.message().contains("immutable") && diagnostic.message().contains("let mut"),
+    "message must name the fix: {}",
+    diagnostic.message()
+  );
+  assert_eq!(
+    u32::from(diagnostic.range().expect("range").start()),
+    offset_of(source, "xs.push"),
+    "diagnostic must point at the receiver binding: {diagnostic:?}"
+  );
+
+  // `let mut` binds the fresh array mutably: passes.
+  let diagnostics = check_with_libpkg(&source.replace("let xs", "let mut xs"), false);
+  assert!(
+    diagnostics.is_empty(),
+    "let mut fresh-array push must pass, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn extern_return_arrays_override_flips_projection() {
+  // The providing package's `togi.returnArrays: "JsArray"` flips
+  // returns to live `JsArray`, so the immutable push passes.
+  let diagnostics = check_with_libpkg(
+    "import { fresh } from 'libpkg'\n\
+     export fn bad() -> Int with Js {\n\
+       let xs = fresh()\n\
+       xs.push(1)\n\
+       xs.length\n\
+     }\n",
+    true,
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "overridden JsArray return push must pass, got {diagnostics:?}"
+  );
+}

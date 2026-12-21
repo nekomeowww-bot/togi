@@ -58,11 +58,45 @@ fn togi_tags_keep_dts_valid_typescript() {
     virtual_file_name: "__togi_shadow__.d.ts",
     source: &dts,
     probes: &[],
+    probe_origins: &[],
     sibling_files: &[],
   });
   assert!(
     result.diagnostics.is_empty(),
     "tagged .d.ts must be valid TypeScript: {:?}\n{dts}",
+    result.diagnostics
+  );
+}
+
+#[test]
+fn js_collections_emit_valid_typescript_types() {
+  // ADR-0024: `JsArray`/`JsMap` nominals must not leak as undefined
+  // TS names into declarations; they emit `Array<T>`/`Map<K, V>`
+  // (the `@togi` tag keeps the exact togi types).
+  let dts = emit(
+    "export fn f(a: JsArray<Int>, m: JsMap<String, Int>) -> Int with Js {\n\
+       a.push(1)\n\
+       m.set('k', 7)\n\
+       a.length + m.size\n\
+     }\n",
+    &[],
+  )
+  .unwrap();
+  assert!(
+    dts.contains("export function f(a: Array<number>, m: Map<string, number>): number;"),
+    "{dts}"
+  );
+  let result = crate::shadow::check_shadow_ts(&crate::shadow::ShadowCheckRequest {
+    project_root: &std::env::temp_dir(),
+    virtual_file_name: "__togi_shadow__.d.ts",
+    source: &dts,
+    probes: &[],
+    probe_origins: &[],
+    sibling_files: &[],
+  });
+  assert!(
+    result.diagnostics.is_empty(),
+    "emitted .d.ts must be valid TypeScript: {:?}\n{dts}",
     result.diagnostics
   );
 }

@@ -12,7 +12,7 @@ use super::{
   map::{map_diagnostics, togi_fn_params},
   paths::{absolutize, nearest_node_modules_root},
 };
-use crate::shadow::{ShadowCheckRequest, check_shadow_ts};
+use crate::shadow::{CollectionOrigin, ShadowCheckRequest, check_shadow_ts};
 
 impl<'a> ModuleChecker<'a> {
   pub(super) fn new(
@@ -61,6 +61,8 @@ impl<'a> ModuleChecker<'a> {
       siblings: Vec::new(),
       contexts: Vec::new(),
       interactions: Vec::new(),
+      projection_candidates: Vec::new(),
+      projection_seen: FxHashSet::default(),
       fn_params,
       closure_depth: 0,
     }
@@ -100,6 +102,17 @@ impl<'a> ModuleChecker<'a> {
       }
       shadow.push_str(&block);
     }
+    // ADR-0024 projection probes: one top-level const per
+    // candidate, types read back after the shadow run. Spans are
+    // not recorded (see `emit_probe`).
+    let mut probe_names: Vec<String> = Vec::new();
+    let mut probe_origins: Vec<CollectionOrigin> = Vec::new();
+    for (index, candidate) in self.projection_candidates.iter().enumerate() {
+      let probe_name = format!("__togi_probe_{index}");
+      shadow.push_str(&self.emit_probe(candidate, &probe_name));
+      probe_names.push(probe_name);
+      probe_origins.push(self.effective_origin(candidate));
+    }
     shadow.push_str("export {};\n");
 
     let sibling_refs: Vec<(&str, &str)> = self
@@ -124,10 +137,13 @@ impl<'a> ModuleChecker<'a> {
       project_root: &self.effective_root,
       virtual_file_name,
       source: &shadow,
-      probes: &[],
+      probes: &probe_names,
+      probe_origins: &probe_origins,
       sibling_files: &sibling_refs,
     });
-    map_diagnostics(&result.diagnostics, &spans)
+    let mut diagnostics = map_diagnostics(&result.diagnostics, &spans);
+    diagnostics.extend(self.projection_diagnostics(&result.probe_types));
+    diagnostics
   }
 
   /// Lowers and infers every body item of the module, once.

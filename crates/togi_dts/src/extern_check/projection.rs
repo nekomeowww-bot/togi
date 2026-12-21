@@ -1,0 +1,424 @@
+//! Extern collection projection (ADR-0024): `.d.ts` does not say
+//! whether a `T[]` is fresh or live, so the origin is read from the
+//! togi syntax — property reads (and live imported bindings) project
+//! to `JsArray`/`JsMap`, function returns to plain `Array`/`Map` —
+//! and the providing package's `package.json` may flip returns with
+//! `"togi": { "returnArrays": "JsArray" }` (the only honored value;
+//! every other shape reads as the default).
+//!
+//! Detection rides the interaction walk in `walk.rs`: a mutating
+//! collection call (`push`, `set`, …) whose receiver is
+//! `Extern`-typed gets classified by receiver origin, probed in the
+//! shadow program (see `shadow::CollectionOrigin`), and a plain
+//! (fresh) collection mutated through an immutable `let` binding is
+//! reported here as `togi/assign-to-immutable`, mirroring the gate
+//! `togi_types` applies to declared `Array`s. Receivers whose type
+//! is already concrete (`Array`/`JsArray`/…) keep that gate and are
+//! never classified.
+
+use std::fmt::Write as _;
+
+use rustc_hash::FxHashSet;
+use togi_db::Diagnostic;
+use togi_hir::{Expr, ExprId, Item, Pattern, Statement};
+
+use super::{Builder, ModuleChecker, await_::name_extern_init};
+use crate::shadow::{CollectionOrigin, ProjectedType};
+
+/// Mutating collection method names (ADR-0024's tables, unioned):
+/// the probe decides whether the receiver is an array or a map.
+const MUTATING_METHODS: &[&str] = &[
+  "push",
+  "pop",
+  "shift",
+  "unshift",
+  "splice",
+  "sort",
+  "reverse",
+  "fill",
+  "copyWithin",
+  "set",
+  "delete",
+  "clear",
+  "add",
+];
+
+/// One mutating call on an extern collection receiver.
+pub(super) struct ProjectionCandidate {
+  /// Context index of the call (and its receiver as written).
+  ctx: usize,
+  /// The receiver expression as written (the binding a plain
+  /// fallthrough diagnosis points at).
+  receiver: ExprId,
+  /// The receiver binding name, when the receiver is a plain name.
+  binding: Option<String>,
+  /// That binding's `let mut` flag, when a `let` initializer was found.
+  mutable: Option<bool>,
+  /// Context holding the expression to probe (the defining
+  /// initializer's context for a bound name).
+  probe_ctx: usize,
+  /// The expression whose shadow type decides array-vs-map.
+  probe_expr: ExprId,
+  /// Origin of the probed value before any package override.
+  origin: CollectionOrigin,
+  /// Root imported/global name of the probed value, for the
+  /// `togi.returnArrays` override lookup.
+  root_name: Option<String>,
+  /// The mutating method name.
+  method: String,
+}
+
+/// The classification of one receiver expression.
+struct Classified {
+  probe_ctx: usize,
+  probe_expr: ExprId,
+  origin: CollectionOrigin,
+  root_name: Option<String>,
+}
+
+impl ModuleChecker<'_> {
+  /// Records a projection candidate when `id` is a mutating
+  /// collection call on an `Extern`-typed receiver (ADR-0024).
+  /// Called from the interaction walk for every visited expression;
+  /// each call site is recorded once.
+  pub(super) fn note_projection_candidate(&mut self, ctx_index: usize, id: ExprId) {
+    if !self.projection_seen.insert((ctx_index, id.index())) {
+      return;
+    }
+    let ctx = &self.contexts[ctx_index];
+    let Some(Expr::Call { callee, .. }) = ctx.body.exprs.get(id.index()) else {
+      return;
+    };
+    let Some(Expr::Member { object, name }) = ctx.body.exprs.get(callee.index()) else {
+      return;
+    };
+    if !MUTATING_METHODS.contains(&name.as_str()) {
+      return;
+    }
+    let (object, name) = (*object, name.clone());
+    // Concrete receiver types (`Array`/`JsArray`/…) already carry
+    // the `togi_types` mutability gate; only opaque extern
+    // receivers are projected here.
+    let receiver_ty = self.contexts[ctx_index].expr_type(object);
+    if receiver_ty.as_ref().is_some_and(|ty| !ty.is_extern()) {
+      return;
+    }
+    let Some(classified) = self.classify_receiver(ctx_index, object, 0) else {
+      return;
+    };
+    let (binding, mutable) = match self.contexts[ctx_index].body.exprs.get(object.index()) {
+      Some(Expr::Name(receiver)) => {
+        let mutable = self
+          .find_init(ctx_index, receiver, object)
+          .and_then(|(init_ctx, init)| self.binding_mutable(init_ctx, receiver, init));
+        (Some(receiver.clone()), mutable)
+      },
+      _ => (None, None),
+    };
+    self.projection_candidates.push(ProjectionCandidate {
+      ctx: ctx_index,
+      receiver: object,
+      binding,
+      mutable,
+      probe_ctx: classified.probe_ctx,
+      probe_expr: classified.probe_expr,
+      origin: classified.origin,
+      root_name: classified.root_name,
+      method: name,
+    });
+  }
+
+  /// Classifies a receiver expression by where its value came from:
+  /// property/index reads and imported bindings are live, call
+  /// results are fresh returns. Names bound by `let` follow their
+  /// initializer (callers refine binding info separately).
+  fn classify_receiver(&self, ctx_index: usize, id: ExprId, depth: usize) -> Option<Classified> {
+    if depth > 8 {
+      return None;
+    }
+    let ctx = &self.contexts[ctx_index];
+    match ctx.body.exprs.get(id.index())? {
+      Expr::Await(inner) => {
+        let inner = *inner;
+        self.classify_receiver(ctx_index, inner, depth + 1)
+      },
+      Expr::Member { object, .. } | Expr::Index { object, .. } => {
+        let object = *object;
+        self.externish_expr(ctx_index, object).then(|| Classified {
+          probe_ctx: ctx_index,
+          probe_expr: id,
+          origin: CollectionOrigin::Live,
+          root_name: self.root_name(ctx_index, object),
+        })
+      },
+      Expr::Call { callee, .. } => {
+        let callee = *callee;
+        self.externish_expr(ctx_index, callee).then(|| Classified {
+          probe_ctx: ctx_index,
+          probe_expr: id,
+          origin: CollectionOrigin::Fresh,
+          root_name: self.root_name(ctx_index, callee),
+        })
+      },
+      Expr::Name(name) => {
+        let name = name.clone();
+        // A local `let` shadows any same-named import.
+        if let Some((init_ctx, init)) = self.find_init(ctx_index, &name, id) {
+          return self.classify_receiver(init_ctx, init, depth + 1);
+        }
+        if self.imported_locals.contains(&name) {
+          Some(Classified {
+            probe_ctx: ctx_index,
+            probe_expr: id,
+            origin: CollectionOrigin::Live,
+            root_name: Some(name),
+          })
+        } else {
+          None
+        }
+      },
+      _ => None,
+    }
+  }
+
+  /// Whether `id`'s value comes from JavaScript with no concrete
+  /// togi type: `Extern`-typed, or a name bound to such a value.
+  fn externish_expr(&self, ctx_index: usize, id: ExprId) -> bool {
+    self.contexts[ctx_index]
+      .expr_type(id)
+      .is_some_and(|ty| ty.is_extern())
+      || name_extern_init(self, ctx_index, id, id)
+  }
+
+  /// The root name of a member/call chain (`scene.children` →
+  /// `scene`, `res.json()` → `res`), for override lookup.
+  fn root_name(&self, ctx_index: usize, id: ExprId) -> Option<String> {
+    let ctx = &self.contexts[ctx_index];
+    match ctx.body.exprs.get(id.index())? {
+      Expr::Name(name) => Some(name.clone()),
+      Expr::Member { object, .. } | Expr::Index { object, .. } => {
+        let object = *object;
+        self.root_name(ctx_index, object)
+      },
+      Expr::Await(inner) => {
+        let inner = *inner;
+        self.root_name(ctx_index, inner)
+      },
+      Expr::Call { callee, .. } => {
+        let callee = *callee;
+        self.root_name(ctx_index, callee)
+      },
+      _ => None,
+    }
+  }
+
+  /// The `let mut` flag of the simple-pattern binding `name`
+  /// initialized by `init` in context `ctx_index`, if found.
+  fn binding_mutable(&self, ctx_index: usize, name: &str, init: ExprId) -> Option<bool> {
+    let ctx = &self.contexts[ctx_index];
+    let scan = |statements: &[Statement]| -> Option<bool> {
+      for statement in statements {
+        let Statement::Let {
+          pattern,
+          init: let_init,
+          ..
+        } = statement
+        else {
+          continue;
+        };
+        if *let_init != init {
+          continue;
+        }
+        if let Some(
+          Pattern::Bind {
+            name: bound,
+            mutable,
+          }
+          | Pattern::Identifier {
+            name: bound,
+            mutable,
+          },
+        ) = ctx.body.patterns.get(pattern.index())
+          && bound == name
+        {
+          return Some(*mutable);
+        }
+      }
+      None
+    };
+    if let Some(found) = scan(&ctx.body.statements) {
+      return Some(found);
+    }
+    for expr in &ctx.body.exprs {
+      if let Expr::Block { statements, .. } = expr
+        && let Some(found) = scan(statements)
+      {
+        return Some(found);
+      }
+    }
+    None
+  }
+
+  /// The effective origin of a candidate: a fresh return flips to
+  /// live when its providing package sets `togi.returnArrays` to
+  /// exactly `"JsArray"` (ADR-0024). Maps follow the same flip
+  /// (`JsMap`), as the key governs extern collection returns.
+  pub(super) fn effective_origin(&self, candidate: &ProjectionCandidate) -> CollectionOrigin {
+    if candidate.origin == CollectionOrigin::Fresh
+      && candidate
+        .root_name
+        .as_deref()
+        .is_some_and(|root| self.return_arrays_live(root))
+    {
+      return CollectionOrigin::Live;
+    }
+    candidate.origin
+  }
+
+  /// Whether the package providing the import bound to `root_name`
+  /// sets `togi.returnArrays: "JsArray"`: the nearest
+  /// `package.json` at or above the resolved declaration file of
+  /// its specifier decides.
+  fn return_arrays_live(&self, root_name: &str) -> bool {
+    let Some(spec) = self.import_specifier_for(root_name) else {
+      return false;
+    };
+    let Ok(resolution) = self.resolver.resolve_dts(&self.containing_file, &spec) else {
+      return false;
+    };
+    let mut dir = resolution.path().parent().map(std::path::Path::to_path_buf);
+    while let Some(current) = dir {
+      let manifest = current.join("package.json");
+      if let Ok(text) = std::fs::read_to_string(&manifest) {
+        return return_arrays_from_package_json(&text);
+      }
+      dir = current.parent().map(std::path::Path::to_path_buf);
+    }
+    false
+  }
+
+  /// The non-togi specifier binding `root_name`, if it is an import.
+  fn import_specifier_for(&self, root_name: &str) -> Option<String> {
+    for item in &self.tree.items {
+      if let Item::Import(import) = item
+        && import
+          .bindings
+          .iter()
+          .any(|binding| binding.local == root_name)
+        && let Some(source) = &import.source
+        && !togi_hir::is_togi_specifier(source)
+      {
+        return Some(source.clone());
+      }
+    }
+    None
+  }
+
+  /// Emits one top-level probe line (`const __togi_probe_N = …;`)
+  /// for a candidate, with the declarations its expression needs
+  /// hoisted above it. Probe spans are deliberately not recorded:
+  /// the probe only observes types, and any diagnostic it raises
+  /// duplicates the interaction emission for the same expression.
+  pub(super) fn emit_probe(&self, candidate: &ProjectionCandidate, probe_name: &str) -> String {
+    let mut builder = Builder {
+      checker: self,
+      ctx: &self.contexts[candidate.probe_ctx],
+      ctx_index: candidate.probe_ctx,
+      text: String::new(),
+      spans: Vec::new(),
+      decls: Vec::new(),
+      decl_names: FxHashSet::default(),
+      depth: 0,
+      scopes: Vec::new(),
+      return_ty: None,
+      bound_counter: 0,
+    };
+    if !builder.emit_expr(candidate.probe_expr) {
+      return String::new();
+    }
+    let mut text = String::new();
+    for decl in &builder.decls {
+      text.push_str(&decl.line);
+      text.push('\n');
+    }
+    let _ = writeln!(text, "const {probe_name} = {};", builder.text);
+    text
+  }
+
+  /// The assign-to-immutable diagnostics for candidates whose
+  /// probed type is a plain (fresh) collection mutated through an
+  /// immutable `let` binding (ADR-0024). Live projections, `let mut`
+  /// bindings, and unbound receivers (an ephemeral return value)
+  /// pass.
+  pub(super) fn projection_diagnostics(
+    &self,
+    probe_types: &[(String, ProjectedType)],
+  ) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for (index, candidate) in self.projection_candidates.iter().enumerate() {
+      let probe_name = format!("__togi_probe_{index}");
+      let Some((_, projected)) = probe_types.iter().find(|(name, _)| name == &probe_name) else {
+        continue;
+      };
+      let (kind, live) = match projected {
+        ProjectedType::Array(_) => ("Array", "JsArray"),
+        ProjectedType::Map(..) => ("Map", "JsMap"),
+        _ => continue,
+      };
+      let (Some(binding), Some(false)) = (&candidate.binding, candidate.mutable) else {
+        continue;
+      };
+      let range = self.contexts[candidate.ctx].range(candidate.receiver);
+      diagnostics.push(Diagnostic::new(
+        togi_db::ASSIGN_TO_IMMUTABLE_CODE,
+        format!(
+          "cannot call mutating method `{}` on immutable binding `{binding}`; \
+           declare it with `let mut` (the extern value is a fresh function return, \
+           which projects to a plain `{kind}` — ADR-0024; set \
+           `\"togi\": {{ \"returnArrays\": \"JsArray\" }}` in the providing \
+           package's package.json to project returns as live `{live}`)",
+          candidate.method
+        ),
+        range,
+      ));
+    }
+    diagnostics
+  }
+}
+
+/// The frozen `togi.returnArrays` reader: only the exact string
+/// value `"JsArray"` flips returns to live; every other shape
+/// (missing key, `"Array"`, non-string, invalid JSON) keeps the
+/// ADR-0024 default. Documented limitation: the value governs
+/// array and map returns alike.
+pub(super) fn return_arrays_from_package_json(text: &str) -> bool {
+  let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text) else {
+    return false;
+  };
+  parsed
+    .get("togi")
+    .and_then(|togi| togi.get("returnArrays"))
+    .and_then(serde_json::Value::as_str)
+    == Some("JsArray")
+}
+
+#[cfg(test)]
+mod tests {
+  use super::return_arrays_from_package_json;
+
+  #[test]
+  fn return_arrays_reader_honors_only_exact_jsarray() {
+    assert!(return_arrays_from_package_json(
+      "{\"togi\":{\"returnArrays\":\"JsArray\"}}"
+    ));
+    assert!(!return_arrays_from_package_json(
+      "{\"togi\":{\"returnArrays\":\"Array\"}}"
+    ));
+    assert!(!return_arrays_from_package_json(
+      "{\"togi\":{\"returnArrays\":true}}"
+    ));
+    assert!(!return_arrays_from_package_json("{\"togi\":{}}"));
+    assert!(!return_arrays_from_package_json("{}"));
+    assert!(!return_arrays_from_package_json("not json"));
+  }
+}

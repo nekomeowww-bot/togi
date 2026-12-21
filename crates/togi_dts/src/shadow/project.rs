@@ -5,7 +5,7 @@ use tsrs_ast::Node;
 use tsrs_checker::{Checker, ObjectFlags, Type, TypeFlags};
 use tsrs_core::P;
 
-use super::{ProjectedType, ShadowDiagnostic};
+use super::{CollectionOrigin, ProjectedType, ShadowDiagnostic};
 
 /// `project_root` as a forward-slash path string, canonicalized when
 /// it exists so symlinked roots match the paths tsrs resolves.
@@ -89,7 +89,12 @@ const MAX_DEPTH: usize = 16;
 
 /// Projects a tsrs type to [`ProjectedType`]; see that enum for the
 /// mapping. Depth-capped so recursive types terminate as `Extern`.
-pub(super) fn project_type(checker: &mut Checker, ty: P<Type>, depth: usize) -> ProjectedType {
+pub(super) fn project_type(
+  checker: &mut Checker,
+  ty: P<Type>,
+  depth: usize,
+  origin: CollectionOrigin,
+) -> ProjectedType {
   if depth > MAX_DEPTH {
     return ProjectedType::Extern;
   }
@@ -122,11 +127,11 @@ pub(super) fn project_type(checker: &mut Checker, ty: P<Type>, depth: usize) -> 
     return checker
       .get_constraint_of_type_parameter_exported(ty)
       .map_or(ProjectedType::Unknown, |constraint| {
-        project_type(checker, constraint, depth + 1)
+        project_type(checker, constraint, depth + 1, origin)
       });
   }
   if flags.intersects(TypeFlags::Object) {
-    return project_object(checker, ty, depth);
+    return project_object(checker, ty, depth, origin);
   }
   ProjectedType::Extern
 }
@@ -146,7 +151,12 @@ pub(super) fn project_union(checker: &mut Checker, ty: P<Type>, depth: usize) ->
     return ProjectedType::Void;
   }
   if non_nullish.len() == 1 && non_nullish.len() < members.len() {
-    return ProjectedType::Option(Box::new(project_type(checker, non_nullish[0], depth + 1)));
+    return ProjectedType::Option(Box::new(project_type(
+      checker,
+      non_nullish[0],
+      depth + 1,
+      CollectionOrigin::Fresh,
+    )));
   }
   if non_nullish.iter().all(|member| {
     member
@@ -160,7 +170,12 @@ pub(super) fn project_union(checker: &mut Checker, ty: P<Type>, depth: usize) ->
   ProjectedType::Extern
 }
 
-pub(super) fn project_object(checker: &mut Checker, ty: P<Type>, depth: usize) -> ProjectedType {
+pub(super) fn project_object(
+  checker: &mut Checker,
+  ty: P<Type>,
+  depth: usize,
+  origin: CollectionOrigin,
+) -> ProjectedType {
   let object_flags = ty.object_flags();
   if !object_flags.intersects(ObjectFlags::Reference) {
     return ProjectedType::Extern;
@@ -173,7 +188,7 @@ pub(super) fn project_object(checker: &mut Checker, ty: P<Type>, depth: usize) -
     return ProjectedType::Tuple(
       elements
         .iter()
-        .map(|&element| project_type(checker, element, depth + 1))
+        .map(|&element| project_type(checker, element, depth + 1, CollectionOrigin::Fresh))
         .collect(),
     );
   }
@@ -183,13 +198,26 @@ pub(super) fn project_object(checker: &mut Checker, ty: P<Type>, depth: usize) -
   let arguments: Vec<P<Type>> = checker.get_type_arguments(ty).to_vec();
   let mut argument = |index: usize| {
     arguments.get(index).map_or(ProjectedType::Unknown, |&arg| {
-      project_type(checker, arg, depth + 1)
+      project_type(checker, arg, depth + 1, CollectionOrigin::Fresh)
     })
   };
+  // ADR-0024: only the probed value's own origin decides fresh vs
+  // live; nested collections (type arguments) stay plain.
+  let live = depth == 0 && origin == CollectionOrigin::Live;
   match name.as_str() {
-    "Array" | "ReadonlyArray" => ProjectedType::Array(Box::new(argument(0))),
+    "Array" | "ReadonlyArray" =>
+      if live {
+        ProjectedType::JsArray(Box::new(argument(0)))
+      } else {
+        ProjectedType::Array(Box::new(argument(0)))
+      },
     "Promise" | "PromiseLike" => ProjectedType::Promise(Box::new(argument(0))),
-    "Map" | "ReadonlyMap" => ProjectedType::Map(Box::new(argument(0)), Box::new(argument(1))),
+    "Map" | "ReadonlyMap" =>
+      if live {
+        ProjectedType::JsMap(Box::new(argument(0)), Box::new(argument(1)))
+      } else {
+        ProjectedType::Map(Box::new(argument(0)), Box::new(argument(1)))
+      },
     "Set" | "ReadonlySet" => ProjectedType::Set(Box::new(argument(0))),
     _ => ProjectedType::Extern,
   }

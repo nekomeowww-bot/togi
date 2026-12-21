@@ -8,7 +8,7 @@ use std::{
   time::Instant,
 };
 
-use togi_dts::shadow::{ProjectedType, ShadowCheckRequest, check_shadow_ts};
+use togi_dts::shadow::{CollectionOrigin, ProjectedType, ShadowCheckRequest, check_shadow_ts};
 
 /// A temporary project root, removed on drop.
 struct TempProject {
@@ -45,12 +45,29 @@ impl TempProject {
       virtual_file_name: "__togi_shadow__.ts",
       source,
       probes,
+      probe_origins: &[],
       sibling_files: siblings,
     })
   }
 
   fn check_source(&self, source: &str) -> togi_dts::shadow::ShadowCheckResult {
     self.check(source, &probe_names(), &[])
+  }
+
+  fn check_with_origins(
+    &self,
+    source: &str,
+    probes: &[String],
+    origins: &[CollectionOrigin],
+  ) -> togi_dts::shadow::ShadowCheckResult {
+    check_shadow_ts(&ShadowCheckRequest {
+      project_root: &self.root,
+      virtual_file_name: "__togi_shadow__.ts",
+      source,
+      probes,
+      probe_origins: origins,
+      sibling_files: &[],
+    })
   }
 }
 
@@ -282,6 +299,38 @@ fn tuple_and_set_probes() {
     (
       "__togi_probe_1".to_owned(),
       ProjectedType::Set(Box::new(ProjectedType::String))
+    ),
+  ]);
+}
+
+#[test]
+fn collection_origin_distinguishes_property_read_from_return() {
+  // ADR-0024: the same `number[]` TS type projects to live
+  // `JsArray` for a property read and plain `Array` for a return.
+  let project = TempProject::new();
+  project.write("node_modules/libpkg/package.json", "{\"name\":\"libpkg\"}");
+  project.write(
+    "node_modules/libpkg/index.d.ts",
+    "export interface Scene { children: number[] }\n\
+     export declare const scene: Scene;\n\
+     export declare function fresh(): number[];\n",
+  );
+  let result = project.check_with_origins(
+    "import { scene, fresh } from 'libpkg';\n\
+     const __togi_probe_0 = scene.children;\n\
+     const __togi_probe_1 = fresh();\n",
+    &["__togi_probe_0".to_owned(), "__togi_probe_1".to_owned()],
+    &[CollectionOrigin::Live, CollectionOrigin::Fresh],
+  );
+  assert_no_diagnostics(&result);
+  assert_eq!(result.probe_types, vec![
+    (
+      "__togi_probe_0".to_owned(),
+      ProjectedType::JsArray(Box::new(ProjectedType::Number))
+    ),
+    (
+      "__togi_probe_1".to_owned(),
+      ProjectedType::Array(Box::new(ProjectedType::Number))
     ),
   ]);
 }

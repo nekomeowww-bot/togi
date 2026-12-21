@@ -46,6 +46,9 @@ impl ModuleChecker<'_> {
       });
     }
     let spine_covered = covered || root;
+    // ADR-0024: classify mutating calls on extern receivers for
+    // collection projection (deduped inside; visits here may repeat).
+    self.note_projection_candidate(index, id);
     let Some(expr) = self.contexts[index].body.exprs.get(id.index()).cloned() else {
       return;
     };

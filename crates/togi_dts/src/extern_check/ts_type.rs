@@ -131,6 +131,22 @@ impl ModuleChecker<'_> {
     if decl.module == "core" && decl.name == "Jsx" {
       return "unknown".to_owned();
     }
+    if decl.module == "core" && decl.name == "JsArray" {
+      // ADR-0024: the live JS array's shadow shape is `Array<T>`
+      // (as in emitted declarations), never an undefined name.
+      let inner = args.first().cloned().unwrap_or_else(Type::unknown);
+      let inner_text = self.ts_type_depth(&inner, generics, true, depth + 1);
+      return format!("Array<{inner_text}>");
+    }
+    if decl.module == "core" && decl.name == "JsMap" {
+      let key = args.first().cloned().unwrap_or_else(Type::unknown);
+      let value = args.get(1).cloned().unwrap_or_else(Type::unknown);
+      return format!(
+        "Map<{}, {}>",
+        self.ts_type_depth(&key, generics, true, depth + 1),
+        self.ts_type_depth(&value, generics, true, depth + 1)
+      );
+    }
     if decl.module == "core" && decl.name == "Ref" {
       // Shadow users read `r.value` and call `r.get()`/`r.set(v)`/
       // `r.update(f)` in togi source, so the shadow type must declare

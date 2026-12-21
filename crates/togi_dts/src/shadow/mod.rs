@@ -52,6 +52,12 @@ pub struct ShadowCheckRequest<'a> {
   /// Binding names declared in `source` (for example
   /// `const __togi_probe_0 = ...`) whose types should be projected.
   pub probes: &'a [String],
+  /// Per-probe collection origin (ADR-0024), parallel to `probes`:
+  /// a probe whose top-level type is an array/map projects to the
+  /// live `JsArray`/`JsMap` under [`CollectionOrigin::Live`] and to
+  /// the plain `Array`/`Map` under [`CollectionOrigin::Fresh`].
+  /// Missing entries default to `Fresh`.
+  pub probe_origins: &'a [CollectionOrigin],
   /// Extra virtual files served alongside the shadow file, as
   /// `(name relative to project_root, source)` pairs, for example
   /// `("./local.d.ts", "...")` for a local togi module.
@@ -97,20 +103,45 @@ pub enum ProjectedType {
   Never,
   /// `any` or `unknown` (ADR-0004), or a probe that was not found.
   Unknown,
-  /// `Array<T>` / `readonly T[]` / `T[]`.
+  /// `Array<T>` / `readonly T[]` / `T[]` projected as a fresh value
+  /// (a function return, ADR-0024).
   Array(Box<Self>),
+  /// `Array<T>` / `T[]` projected as a live JavaScript reference
+  /// (a property read or live binding, ADR-0024): `JsArray<T>`.
+  JsArray(Box<Self>),
   /// `T | undefined` / `T | null`.
   Option(Box<Self>),
   /// `Promise<T>` (and `PromiseLike<T>`).
   Promise(Box<Self>),
-  /// `Map<K, V>`.
+  /// `Map<K, V>` projected as a fresh value (ADR-0024).
   Map(Box<Self>, Box<Self>),
+  /// `Map<K, V>` projected as a live JavaScript reference:
+  /// `JsMap<K, V>` (ADR-0024).
+  JsMap(Box<Self>, Box<Self>),
   /// `Set<T>`.
   Set(Box<Self>),
   /// A tuple type `[A, B, ...]`.
   Tuple(Vec<Self>),
   /// Any other (extern) type.
   Extern,
+}
+
+/// Where a probed extern collection value came from (ADR-0024).
+///
+/// `.d.ts` does not say whether a `T[]` is fresh or live, so the
+/// caller — which sees the togi syntax — supplies the origin and
+/// the shadow translation projects accordingly. Only the probe's
+/// top-level array/map type is affected; nested collections keep
+/// their plain projection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CollectionOrigin {
+  /// A function return value: assumed fresh, projects to the plain
+  /// `Array<T>` / `Map<K, V>`.
+  #[default]
+  Fresh,
+  /// A property read or live binding: assumed kept and mutated by
+  /// JavaScript, projects to `JsArray<T>` / `JsMap<K, V>`.
+  Live,
 }
 
 /// The outcome of [`check_shadow_ts`].
@@ -154,12 +185,13 @@ pub fn check_shadow_ts(req: &ShadowCheckRequest<'_>) -> ShadowCheckResult {
 
   let mut checker = program.get_type_checker(&ctx);
   let mut probe_types = Vec::with_capacity(req.probes.len());
-  for probe in req.probes {
+  for (index, probe) in req.probes.iter().enumerate() {
+    let origin = req.probe_origins.get(index).copied().unwrap_or_default();
     let projected = probe_nodes
       .get(probe.as_str())
       .map_or(ProjectedType::Unknown, |&node| {
         let ty = checker.get_type_at_location(node);
-        project_type(&mut checker, ty, 0)
+        project_type(&mut checker, ty, 0, origin)
       });
     probe_types.push((probe.clone(), projected));
   }

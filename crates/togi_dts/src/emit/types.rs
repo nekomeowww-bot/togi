@@ -104,6 +104,21 @@ impl Ctx<'_> {
       }
       return parts.join(" | ");
     }
+    if decl.module == "core" && decl.name == "JsArray" {
+      // ADR-0024: a live JS array is a plain TS `Array<T>` at the
+      // declaration boundary (the `@togi` tag keeps the exact
+      // `JsArray<T>` for togi readers); emitting the nominal name
+      // would be an undefined TS name downstream.
+      let inner = args.first().cloned().unwrap_or_else(Type::unknown);
+      return format!("Array<{}>", self.ty(&inner, true));
+    }
+    if decl.module == "core" && decl.name == "JsMap" {
+      // As `JsArray`: the runtime object is a JS `Map`, declared
+      // `Map<K, V>` (the `@togi` tag keeps `JsMap<K, V>`).
+      let key = args.first().cloned().unwrap_or_else(Type::unknown);
+      let value = args.get(1).cloned().unwrap_or_else(Type::unknown);
+      return format!("Map<{}, {}>", self.ty(&key, true), self.ty(&value, true));
+    }
     if decl.module == "core" && decl.name == "Ref" {
       // The shared mutable cell is a plain `{ value: T }` object.
       let inner = args.first().cloned().unwrap_or_else(Type::unknown);

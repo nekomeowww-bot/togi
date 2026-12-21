@@ -33,6 +33,7 @@ mod imports;
 mod map;
 mod packages;
 mod paths;
+mod projection;
 mod siblings;
 mod ts_type;
 mod walk;
@@ -158,6 +159,12 @@ struct ModuleChecker<'a> {
   siblings: Vec<(String, String)>,
   contexts: Vec<BodyCtx>,
   interactions: Vec<Interaction>,
+  /// Mutating calls on extern collection receivers awaiting
+  /// ADR-0024 projection (see `projection`).
+  projection_candidates: Vec<projection::ProjectionCandidate>,
+  /// `(context index, expression index)` pairs already classified
+  /// for projection (the walk may visit a node more than once).
+  projection_seen: FxHashSet<(usize, usize)>,
   /// Togi function name (local or imported from a `.tg` module) ->
   /// parameter types in order (`None` for unannotated): the boundary
   /// types for call arguments (ADR-0019 slice C).
