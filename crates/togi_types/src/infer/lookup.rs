@@ -392,18 +392,48 @@ impl Checker<'_> {
     None
   }
 
+  /// Whether a module-level `let`/`fn` item of this module binds
+  /// `name`, shadowing any import of the same name. This is a
+  /// syntactic scan (no type inference), mirroring the bindings
+  /// [`lookup`](Self::lookup) prefers over imports.
+  fn module_level_binds(&self, name: &str) -> bool {
+    for item in &self.tree.items {
+      match &item {
+        Item::Function(fn_item) if !fn_item.is_method() && fn_item.name == name => {
+          return true;
+        },
+        Item::TopLevel(top) => {
+          let body = togi_hir::function_body(self.db, self.file, top.id);
+          let binds = body.statements.iter().any(|statement| {
+            matches!(statement, Statement::Let { pattern, .. }
+              if pattern_names(&body, *pattern).iter().any(|bound| bound == name))
+          });
+          if binds {
+            return true;
+          }
+        },
+        _ => {},
+      }
+    }
+    false
+  }
+
   /// Whether the `Extern` callee at `callee` is an imported function
   /// known pure (ADR-0016 sources 2+3): annotated
   /// `/* @__NO_SIDE_EFFECTS__ */` in the dependency, or listed in a
-  /// `togi.pureFunctions` config. A local scope binding shadowing
-  /// the import name disqualifies it; a namespace import counts
-  /// only its direct member (`dep.fn()`).
+  /// `togi.pureFunctions` config. A local scope binding or a
+  /// module-level `let`/`fn` shadowing the import name disqualifies
+  /// it; a namespace import counts only its direct member
+  /// (`dep.fn()`).
   pub(super) fn extern_callee_is_pure(&mut self, callee: ExprId) -> bool {
     let segments = self.path_segments(callee);
     let Some(head) = segments.first() else {
       return false;
     };
     if self.scopes.iter().any(|scope| scope.contains_key(head)) {
+      return false;
+    }
+    if self.module_level_binds(head) {
       return false;
     }
     for item in self.tree.items.clone() {

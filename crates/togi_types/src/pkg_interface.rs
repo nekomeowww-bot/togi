@@ -1438,10 +1438,11 @@ fn parse_export(
       let (name, next) = function_name(tokens, i + 1);
       if let Some(name) = name {
         if is_default {
-          bindings.insert("default".to_owned(), name.clone());
+          bindings.insert("default".to_owned(), name);
           if annotated {
+            // Only `default` is exported; the local name must never
+            // enter the pure set under its own spelling.
             direct.insert("default".to_owned());
-            direct.insert(name);
           }
         } else {
           bindings.insert(name.clone(), name.clone());
@@ -1726,7 +1727,18 @@ mod pure_tests {
     );
     assert_eq!(
       names("/* @__NO_SIDE_EFFECTS__ */ export default function main() {}\n"),
-      ["default", "main"]
+      ["default"]
+    );
+    // The local name of a default-exported function is not itself
+    // exported: an impure `export { impure as main }` must not
+    // inherit the default export's annotation.
+    assert_eq!(
+      names(
+        "/* @__NO_SIDE_EFFECTS__ */ export default function main(a) { return a }\n\
+         function impure(a) { track(); return a }\n\
+         export { impure as main }\n"
+      ),
+      ["default"]
     );
     // Decision: an annotated anonymous default function declaration
     // counts for `default` (the annotation precedes the declaration).

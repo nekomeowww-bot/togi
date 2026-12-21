@@ -829,3 +829,66 @@ fn check_pure_extern_annotations_are_lexical_exported_and_selected() {
     "the qualified twin alone checks cleanly: {stderr}"
   );
 }
+
+#[test]
+fn check_pure_extern_module_shadow_and_default_local_name_demand_js() {
+  // A module-level `let` shadowing an import name disqualifies the
+  // import's purity, and the local name of an annotated
+  // `export default function NAME` grants no purity to a named
+  // export of the same spelling.
+  let dir = root("pure-extern-shadow-default-name");
+  let dep = |name: &str, dts: &str, js: &str| {
+    write(
+      &dir,
+      &format!("node_modules/{name}/package.json"),
+      &format!(
+        "{{\"name\":\"{name}\",\"type\":\"module\",\
+         \"exports\":{{\".\":{{\"types\":\"./index.d.ts\",\"import\":\"./index.js\"}}}}}}\n"
+      ),
+    );
+    write(&dir, &format!("node_modules/{name}/index.d.ts"), dts);
+    write(&dir, &format!("node_modules/{name}/index.js"), js);
+  };
+  dep(
+    "puredep",
+    "export declare function pureAdd(a: number, b: number): number\n",
+    "/* @__NO_SIDE_EFFECTS__ */\nexport function pureAdd(a, b) { return a + b }\n",
+  );
+  dep(
+    "maindep",
+    "export declare function main(a: number): number\n",
+    "/* @__NO_SIDE_EFFECTS__ */\nexport default function main(a) { return a }\n\
+     function impure(a) { track(); return a }\n\
+     export { impure as main }\n",
+  );
+  write(
+    &dir,
+    "app/src/m.tg",
+    "import { pureAdd } from 'puredep'\n\
+     import { main } from 'maindep'\n\
+     let pureAdd: Math.Value = console.log\n\
+     export fn badShadow() -> Unknown = pureAdd(1, 2)\n\
+     export fn badDefaultName() -> Int = main(1)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["app"]);
+  assert_eq!(
+    status, 1,
+    "shadowed and default-named calls must demand Js: {stderr}"
+  );
+  for bad in ["badShadow", "badDefaultName"] {
+    assert!(
+      stderr.contains(&format!("exported function `{bad}` performs effects Js")),
+      "{bad} must demand Js: {stderr}"
+    );
+  }
+
+  // Without the shadowing `let`, the annotated import stays pure.
+  write(
+    &dir,
+    "app/src/m.tg",
+    "import { pureAdd } from 'puredep'\n\
+     export fn goodAnnotated() -> Int = pureAdd(1, 2)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["app"]);
+  assert_eq!(status, 0, "unshadowed pure twin checks cleanly: {stderr}");
+}
