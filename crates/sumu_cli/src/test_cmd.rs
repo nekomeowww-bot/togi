@@ -139,8 +139,13 @@ pub fn report_unhandled_test_effects(
 /// `Net` refusing by default, `Clock`/`Task` on a virtual clock the
 /// seeded scheduler advances in `sleep`, and `Console` captured.
 /// The handlers are synchronous: `Task` runs its closures one at a
-/// time in input order, so `allMap` preserves that order. Test
-/// functions whose rows need no evidence ignore the extra argument.
+/// time in input order, so `allMap` preserves that order. A closure
+/// returning a thenable (an async closure the sync signatures admit)
+/// fails the test loudly instead of leaking a `Promise` where a value
+/// was typed; `spawn` instead captures a synchronous throw like the
+/// production `spawnTask`, so an unjoined spawn failure does not by
+/// itself fail the test. Test functions whose rows need no evidence
+/// ignore the extra argument.
 const STD_HANDLERS_JS: &str = r"function sumuMakeStdHandlers(seedText) {
   const encoder = new TextEncoder();
   let hash = 0xcbf29ce484222325n;
@@ -149,7 +154,14 @@ const STD_HANDLERS_JS: &str = r"function sumuMakeStdHandlers(seedText) {
     hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
   }
   if (sumuSeedOption !== null) {
-    hash ^= (BigInt(sumuSeedOption) * 0x9e3779b97f4a7c15n) & 0xffffffffffffffffn;
+    // Hash the full decimal seed string, never a truncated numeric
+    // form, so distinct u64 seeds (0 vs 2^32) do not alias in the low
+    // 32 bits. The no-seed path above is untouched, keeping default
+    // Random sequences byte-identical.
+    for (const byte of encoder.encode(String(sumuSeedOption))) {
+      hash ^= BigInt(byte);
+      hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
+    }
   }
   let state = Number(hash & 0xffffffffn) >>> 0;
   if (state === 0) { state = 0x9e3779b9; }
@@ -162,6 +174,22 @@ const STD_HANDLERS_JS: &str = r"function sumuMakeStdHandlers(seedText) {
   };
   let virtualNow = 0;
   const consoleEntries = [];
+  const isThenable = value => value !== null
+    && (typeof value === 'object' || typeof value === 'function')
+    && typeof value.then === 'function';
+  const unsupportedTaskError = () => {
+    const error = new Error('Task: async closures are not supported by the sumu test runner (a Task closure returned a thenable); handle the async work inside the test or use the production handlers');
+    error.sumuUnsupportedTask = true;
+    return error;
+  };
+  const runSyncTask = task => {
+    const result = task();
+    if (isThenable(result)) {
+      result.then(() => {}, () => {});
+      throw unsupportedTaskError();
+    }
+    return result;
+  };
   return {
     Clock: { now: () => virtualNow },
     Console: {
@@ -191,20 +219,30 @@ const STD_HANDLERS_JS: &str = r"function sumuMakeStdHandlers(seedText) {
         }
         virtualNow += ms;
       },
-      spawn: task => { task(); },
-      all: tasks => tasks.map(task => task()),
+      spawn: task => {
+        try {
+          runSyncTask(task);
+        } catch (error) {
+          if (error && error.sumuUnsupportedTask) { throw error; }
+          // Captured like the production `spawnTask`: the failure is
+          // held on the (here unjoined, sync-signature) handle, so an
+          // unjoined spawn failure must not fail the test by itself.
+        }
+      },
+      all: tasks => tasks.map(task => runSyncTask(task)),
       race: tasks => {
         if (tasks.length === 0) { throw new RangeError('race: at least one task is required'); }
         let firstError;
         let hasError = false;
         for (const task of tasks) {
-          try { return task(); } catch (error) {
+          try { return runSyncTask(task); } catch (error) {
+            if (error && error.sumuUnsupportedTask) { throw error; }
             if (!hasError) { hasError = true; firstError = error; }
           }
         }
         throw firstError;
       },
-      allMap: (items, f) => items.map(item => f(item)),
+      allMap: (items, f) => items.map(item => runSyncTask(() => f(item))),
     },
   };
 }

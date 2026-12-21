@@ -31,18 +31,50 @@ export const randomHandler: RandomHandler = {
 }
 
 /**
+ * Derives the 32-bit mulberry state from a whole seed string (FNV-1a
+ * over its UTF-8 bytes), so distinct decimal seeds beyond 32 bits —
+ * `0` versus `4294967296` — do not alias by truncation the way
+ * `seed >>> 0` would make them.
+ */
+const stateFromSeedString = (seed: string): number => {
+  let hash = 0x811C_9DC5
+  for (const byte of new TextEncoder().encode(seed)) {
+    hash ^= byte
+    hash = Math.imul(hash, 0x0100_0193)
+  }
+  const state = hash >>> 0
+  return state === 0 ? 0x9E37_79B9 : state
+}
+
+/**
  * Creates a seeded {@link SeededRandom} (mulberry32): the same seed
  * reproduces the same sequence on every run. `randomInt(min, max)` is
  * inclusive at both ends; an empty or non-finite range is a
  * `RangeError`.
+ *
+ * A numeric seed keeps the legacy `seed >>> 0` derivation (so existing
+ * small-seed sequences are unchanged), except integers above
+ * `0xFFFF_FFFF`, which are hashed from their full decimal string
+ * instead of truncating. Pass a string seed for exact precision
+ * beyond the safe-integer range (`Number` values above `2^53` are
+ * already rounded before they reach this handler).
  */
-export const createSeededRandom = (seed: number): SeededRandom => {
-  if (!Number.isFinite(seed)) {
+export const createSeededRandom = (seed: number | string): SeededRandom => {
+  let state: number
+  if (typeof seed === 'string') {
+    state = stateFromSeedString(seed)
+  }
+  else if (!Number.isFinite(seed)) {
     throw new RangeError(`createSeededRandom: seed must be finite, got ${seed}`)
   }
-  let state = seed >>> 0
-  if (state === 0) {
-    state = 0x9E37_79B9
+  else if (Number.isInteger(seed) && seed > 0xFFFF_FFFF) {
+    state = stateFromSeedString(String(seed))
+  }
+  else {
+    state = seed >>> 0
+    if (state === 0) {
+      state = 0x9E37_79B9
+    }
   }
   const next = (): number => {
     state = (state + 0x6D2B_79F5) | 0

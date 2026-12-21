@@ -90,8 +90,12 @@ export interface TestTaskHandler extends TaskHandler {
  * a time in array order and cancels the rest on the first rejection;
  * `race` runs tasks in order and returns the first success, throwing the
  * first error when every task fails (and a `RangeError` for no tasks).
+ * `options.onSleep`, when given, is called with each validated sleep
+ * duration (used by `createTestHandlers` to advance its fake clock).
  */
-export const createTestTaskHandler = (): TestTaskHandler => {
+export const createTestTaskHandler = (
+  options: { onSleep?: (ms: number) => void } = {},
+): TestTaskHandler => {
   interface Entry {
     controller: AbortController
     reject: (reason: unknown) => void
@@ -259,9 +263,13 @@ export const createTestTaskHandler = (): TestTaskHandler => {
     join: joinEntry,
     race: raceEntries,
     // Virtual time: a seeded sleep elapses instantly, in the order
-    // the sequential scheduler reaches it.
+    // the sequential scheduler reaches it. When wired to a clock
+    // (see `createTestHandlers`), it also advances that clock by the
+    // slept amount — the same elapsed-time semantics as the `sumu
+    // test` runner — so `Clock.now()` reads measure the sleep.
     sleep: async (ms) => {
       assertSleepMs(ms)
+      options.onSleep?.(ms)
     },
     spawn: spawnEntry,
   }

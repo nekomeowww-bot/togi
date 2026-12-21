@@ -396,6 +396,20 @@ describe('createSeededRandom', () => {
   it('rejects a non-finite seed', () => {
     expect(() => createSeededRandom(Number.POSITIVE_INFINITY)).toThrow(RangeError)
   })
+
+  it('does not alias seeds 0 and 2^32 by 32-bit truncation', () => {
+    const sequence = (seed: number | string): number[] => {
+      const random = createSeededRandom(seed)
+      return [random.randomInt(0, 1_000_000), random.randomInt(0, 1_000_000), random.next()]
+    }
+    // String seeds hash every digit, so oversized u64 seeds that
+    // would collide under `seed >>> 0` now diverge.
+    expect(sequence('4294967296')).not.toEqual(sequence('0'))
+    expect(sequence(4_294_967_296)).not.toEqual(sequence(0))
+    // The same printed decimal seed still replays its sequence.
+    expect(sequence('18446744073709551615')).toEqual(sequence('18446744073709551615'))
+    expect(sequence('18446744073709551615')).not.toEqual(sequence('18446744073709551614'))
+  })
 })
 
 describe('netHandler', () => {
@@ -452,5 +466,19 @@ describe('createTestHandlers', () => {
     expect(roll).toBeGreaterThanOrEqual(0)
     expect(roll).toBeLessThanOrEqual(100)
     expect(createTestHandlers().handlers.Random.randomInt(0, 100)).toBe(roll)
+  })
+
+  it('advances the fake clock on Task.sleep, like the sumu test runner', async () => {
+    const test = createTestHandlers({ clockStartMs: 500 })
+    const started = test.handlers.Clock.now()
+    await test.handlers.Task.sleep(50)
+    expect(test.handlers.Clock.now() - started).toBe(50)
+    expect(test.clock.now()).toBe(550)
+    // The exposed test task handler shares the same wiring.
+    await test.tasks.sleep(10)
+    expect(test.clock.now()).toBe(560)
+    // An invalid sleep is refused without moving time.
+    await expect(test.handlers.Task.sleep(-1)).rejects.toThrow(RangeError)
+    expect(test.clock.now()).toBe(560)
   })
 })

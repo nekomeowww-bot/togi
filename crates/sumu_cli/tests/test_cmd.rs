@@ -272,6 +272,108 @@ fn test_std_task_allmap_preserves_order() {
 }
 
 #[test]
+fn test_std_task_async_closure_fails_loudly() {
+  if !has_node() {
+    eprintln!("skipping std-effect test-runner test: no node on PATH");
+    return;
+  }
+  let dir = root("std-task-async");
+  write(
+    &dir,
+    "async.tg",
+    "fn loadUser(id: Int) -> Promise<Int> = new Promise(resolve => resolve(id))\n\n\
+     #[test]\n\
+     fn asyncAllMap() with Task + Js {\n  let r = allMap([3, 1], loadUser)\n  inspect(r[0], '3')\n}\n",
+  );
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("async.tg"));
+  assert_eq!(
+    status, 1,
+    "an async closure via allMap must fail, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("async closures are not supported"),
+    "the failure must name the unsupported async closure, got:\n{stdout}"
+  );
+  assert!(
+    !stdout.contains("[object Promise]"),
+    "the failure must not be a silent wrong value from a Promise, got:\n{stdout}"
+  );
+}
+
+#[test]
+fn test_std_task_unjoined_spawn_failure_does_not_fail_test() {
+  if !has_node() {
+    eprintln!("skipping std-effect test-runner test: no node on PATH");
+    return;
+  }
+  let dir = root("std-task-spawn");
+  write(
+    &dir,
+    "spawn.tg",
+    "fn failing() with Task {\n  sleep(-1)\n}\n\n\
+     #[test]\n\
+     fn unjoinedSpawn() with Task {\n  spawn(failing)\n  inspect('ok', 'ok')\n}\n",
+  );
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("spawn.tg"));
+  assert_eq!(
+    status, 0,
+    "an unjoined spawn failure must not fail the test, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok unjoinedSpawn"), "{stdout}");
+}
+
+#[test]
+fn test_std_random_seeds_do_not_alias_by_truncation() {
+  if !has_node() {
+    eprintln!("skipping std-effect test-runner test: no node on PATH");
+    return;
+  }
+  let dir = root("std-seed-alias");
+  write(
+    &dir,
+    "roll.tg",
+    "#[test]\nfn rollInRange() with Random { inspect(randomInt(0, 1000000), '') }\n",
+  );
+  let target = dir.join("roll.tg");
+  let got = |stdout: &str| -> String {
+    stdout
+      .split("got ")
+      .nth(1)
+      .and_then(|rest| rest.split_whitespace().next())
+      .unwrap_or_default()
+      .to_owned()
+  };
+  let rolled = |seed: &str| -> (i32, String) {
+    let (status, stdout, _stderr) =
+      run_sumu(&dir, &["test", target.to_str().unwrap(), "--seed", seed]);
+    (status, got(&stdout))
+  };
+  let (status0, value0) = rolled("0");
+  let (status32, value32) = rolled("4294967296");
+  assert_eq!(status0, 1, "seed 0 run must fail its empty expectation");
+  assert_eq!(status32, 1, "seed 2^32 run must fail its empty expectation");
+  assert!(
+    !value0.is_empty() && !value32.is_empty() && value0 != value32,
+    "seeds 0 and 2^32 must not alias by truncation, got {value0} vs {value32}"
+  );
+  // Replay of a printed oversized seed reproduces its sequence.
+  let (status_a, value_a) = rolled("18446744073709551615");
+  let (status_b, value_b) = rolled("18446744073709551615");
+  assert_eq!(
+    status_a, 1,
+    "oversized seed run must fail its empty expectation"
+  );
+  assert_eq!(
+    status_a, status_b,
+    "oversized seed rerun must fail identically"
+  );
+  assert!(
+    !value_a.is_empty() && value_a == value_b,
+    "replaying an oversized seed must reproduce its Random sequence, got {value_a} vs {value_b}"
+  );
+}
+
+#[test]
 fn test_exits_1_on_compile_error_without_running_node() {
   let dir = root("err");
   write(

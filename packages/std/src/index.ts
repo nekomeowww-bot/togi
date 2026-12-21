@@ -90,15 +90,21 @@ export interface TestHandlers {
  * Creates a fully hermetic handler set for tests: captured console output,
  * a fake clock, a seeded random source, a refusing network handler, and a
  * deterministic task runner. `options.clockStartMs` sets the fake clock's
- * start time; `options.randomSeed` seeds the random source (default `0`).
+ * start time; `options.randomSeed` seeds the random source (default `0`;
+ * a string seed keeps full decimal precision, see `createSeededRandom`).
+ * `Task.sleep` advances the fake clock by the slept amount, matching the
+ * `sumu test` runner, so elapsed-time assertions behave identically in
+ * both harnesses.
  */
 export const createTestHandlers = (
-  options: { clockStartMs?: number, randomSeed?: number } = {},
+  options: { clockStartMs?: number, randomSeed?: number | string } = {},
 ): TestHandlers => {
   const memoryConsole = createMemoryConsole()
   const clock = createFakeClock(options.clockStartMs ?? 0)
   const random = createSeededRandom(options.randomSeed ?? 0)
-  const tasks = createTestTaskHandler()
+  const tasks = createTestTaskHandler({
+    onSleep: ms => clock.advance(ms),
+  })
   return {
     clock,
     console: memoryConsole,
