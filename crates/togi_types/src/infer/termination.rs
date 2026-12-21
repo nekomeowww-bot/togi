@@ -24,11 +24,12 @@ impl Checker<'_> {
   /// Enforces the `#[total]` / `#[decreases(p)]` termination contracts
   /// (ADR-0029) on this body, syntactically and for direct recursion
   /// only: a plain function that calls itself by name anywhere in its
-  /// body (outside nested `fn`/closure bodies) must, under
+  /// body (including inside closure bodies, and via a pipe into itself,
+  /// where the piped value becomes the first argument) must, under
   /// `#[decreases(p)]`, pass `p - …` for `p` at every such call, and a
-  /// `#[total]` function with a direct recursive call must declare a
-  /// `#[decreases(...)]`. Mutual and indirect recursion and methods
-  /// are out of scope for this slice.
+  /// `#[total]` function with such a call must declare a
+  /// `#[decreases(...)]`. Nested `fn` bodies are not descended into.
+  /// Mutual and indirect recursion and methods are out of scope.
   pub(super) fn check_termination(&mut self) {
     let Some(Item::Function(item)) = self.tree.items.get(self.item_id.index()) else {
       return;
@@ -100,8 +101,8 @@ impl Checker<'_> {
 }
 
 /// Whether the argument for the parameter at `index` (named `param`)
-/// is written as `param - …` with a right side that is not an obvious
-/// negative literal.
+/// is written as `param - …` with an acceptable subtrahend (see
+/// [`is_acceptable_subtrahend`]).
 fn is_decreased(body: &Body, args: &[CallArg], index: usize, param: &str) -> bool {
   let mut positional = 0_usize;
   for arg in args {
@@ -124,8 +125,8 @@ fn is_decreased(body: &Body, args: &[CallArg], index: usize, param: &str) -> boo
   false
 }
 
-/// Whether `id` is syntactically `param - <expr>` (not a negative
-/// literal).
+/// Whether `id` is syntactically `param - <expr>` with an acceptable
+/// subtrahend.
 fn is_smaller(body: &Body, id: ExprId, param: &str) -> bool {
   let Some(Expr::Binary {
     op: BinaryOp::Subtract,
@@ -138,17 +139,79 @@ fn is_smaller(body: &Body, id: ExprId, param: &str) -> bool {
   let Some(Expr::Name(left_name)) = body.exprs.get(left.index()) else {
     return false;
   };
-  left_name == param && !is_negative_literal(body, *right)
+  left_name == param && is_acceptable_subtrahend(body, *right)
 }
 
-fn is_negative_literal(body: &Body, id: ExprId) -> bool {
-  matches!(
-    body.exprs.get(id.index()),
+/// Whether the subtrahend of `param - …` is syntactically acceptable.
+///
+/// Choice: reject non-trivial arithmetic forms rather than trying to
+/// prove them positive. A bare literal, a name, or a call/member/index
+/// (whose sign this syntactic check cannot see, as before) is
+/// accepted; a negated subtrahend (`n - -1`, `n - -k`) is rejected,
+/// since negating the subtrahend turns the subtraction into an
+/// addition; and a binary `+`/`-`/`*` subtrahend is accepted only when
+/// it constant-folds, over integer literals, to a positive value — so
+/// `n - (0 - 1)` and `n - (1 - 1)` are rejected while `n - (2 - 1)`
+/// is accepted. Unary `+` is transparent.
+fn is_acceptable_subtrahend(body: &Body, id: ExprId) -> bool {
+  match body.exprs.get(id.index()) {
+    Some(Expr::Unary {
+      op: UnaryOp::Plus,
+      arg,
+    }) => is_acceptable_subtrahend(body, *arg),
     Some(Expr::Unary {
       op: UnaryOp::Negate,
+      ..
+    }) => false,
+    Some(Expr::Binary { .. }) => constant_value(body, id, 0).is_some_and(|value| value > 0),
+    _ => true,
+  }
+}
+
+/// The constant value of a literal-arithmetic expression (`1`,
+/// `-(2 + 3)`, `0x10 - 1`), or `None` when it is not one or overflows.
+fn constant_value(body: &Body, id: ExprId, depth: usize) -> Option<i128> {
+  if depth > 64 {
+    return None;
+  }
+  match body.exprs.get(id.index())? {
+    Expr::NumberLiteral(text) => parse_int_literal(text),
+    Expr::Unary {
+      op: UnaryOp::Negate,
       arg,
-    }) if matches!(body.exprs.get(arg.index()), Some(Expr::NumberLiteral(_)))
-  )
+    } => constant_value(body, *arg, depth + 1)?.checked_neg(),
+    Expr::Unary {
+      op: UnaryOp::Plus,
+      arg,
+    } => constant_value(body, *arg, depth + 1),
+    Expr::Binary { op, left, right } => {
+      let left = constant_value(body, *left, depth + 1)?;
+      let right = constant_value(body, *right, depth + 1)?;
+      match op {
+        BinaryOp::Add => left.checked_add(right),
+        BinaryOp::Subtract => left.checked_sub(right),
+        BinaryOp::Multiply => left.checked_mul(right),
+        _ => None,
+      }
+    },
+    _ => None,
+  }
+}
+
+/// Parses an integer literal as written (`1_000`, `0xFF`, `10n`) into
+/// its value; floats and exponents are not constant-folded here.
+fn parse_int_literal(text: &str) -> Option<i128> {
+  let digits: String = text
+    .strip_suffix('n')
+    .unwrap_or(text)
+    .chars()
+    .filter(|ch| *ch != '_')
+    .collect();
+  let (radix, digits) = [("0x", 16), ("0o", 8), ("0b", 2)]
+    .iter()
+    .find_map(|&(prefix, radix)| digits.strip_prefix(prefix).map(|rest| (radix, rest)))
+    .unwrap_or((10, digits.as_str()));
+  i128::from_str_radix(digits, radix).ok()
 }
 
 /// Collects direct recursive calls (callee is the bare function name,
@@ -376,10 +439,44 @@ fn walk_expr(
     | Expr::Index {
       object: a,
       index: b,
-    }
-    | Expr::Pipe { left: a, right: b } => {
+    } => {
       walk_expr(body, *a, bound, name, calls, depth + 1);
       walk_expr(body, *b, bound, name, calls, depth + 1);
+    },
+    // A pipe into the function itself is a recursive call whose first
+    // argument is the piped value: synthesize the effective arguments
+    // (the left side, then any written arguments) so the decrease
+    // rule sees the call as `f(left, …)`.
+    Expr::Pipe { left, right } => {
+      walk_expr(body, *left, bound, name, calls, depth + 1);
+      let unshadowed = !bound.contains(name);
+      match body.exprs.get(right.index()) {
+        Some(Expr::Name(right_name)) if unshadowed && right_name == name => {
+          calls.push((id, vec![CallArg::Positional(*left)]));
+        },
+        Some(Expr::Call { callee, args, .. })
+          if unshadowed
+            && matches!(body.exprs.get(callee.index()), Some(Expr::Name(callee_name)) if callee_name == name) =>
+        {
+          let mut effective = vec![CallArg::Positional(*left)];
+          effective.extend(args.iter().cloned());
+          calls.push((id, effective));
+          // Walk the written arguments for nested self-calls without
+          // re-registering this call (already recorded, with the pipe
+          // argument inserted).
+          walk_expr(body, *callee, bound, name, calls, depth + 1);
+          for arg in args {
+            match arg {
+              CallArg::Positional(arg_id)
+              | CallArg::Spread(arg_id)
+              | CallArg::Named { value: arg_id, .. } => {
+                walk_expr(body, *arg_id, bound, name, calls, depth + 1);
+              },
+            }
+          }
+        },
+        _ => walk_expr(body, *right, bound, name, calls, depth + 1),
+      }
     },
     Expr::New { callee, args } => {
       walk_expr(body, *callee, bound, name, calls, depth + 1);
@@ -396,9 +493,28 @@ fn walk_expr(
       if let Some(inner) = value {
         walk_expr(body, *inner, bound, name, calls, depth + 1);
       },
-    // Nested `fn`/closure bodies are not descended into.
-    Expr::Closure { .. }
-    | Expr::Name(_)
+    // A closure body runs (perhaps later) in this function's scope,
+    // so a self-call inside it — with its arguments as written there —
+    // counts exactly like a direct one. Closure parameters bind in
+    // the closure's scope, like any other binder. Nested `fn` bodies
+    // (`Statement::LocalFn`) are still not descended into.
+    Expr::Closure {
+      params,
+      body: closure_body,
+      ..
+    } => {
+      let mut inner = bound.clone();
+      for param in params {
+        inner.insert(param.name.clone());
+        if let Some(pattern) = param.pattern {
+          for bound_name in pattern_names(body, pattern) {
+            inner.insert(bound_name);
+          }
+        }
+      }
+      walk_expr(body, *closure_body, &inner, name, calls, depth + 1);
+    },
+    Expr::Name(_)
     | Expr::Path(_)
     | Expr::StringLiteral(_)
     | Expr::NumberLiteral(_)

@@ -24,6 +24,7 @@ use super::{
   TypeIssue,
   UNHANDLED_EFFECT_CODE,
   collect_function_rows,
+  contract_impure_form,
   effect_name_clash,
   item_signature,
 };
@@ -126,6 +127,57 @@ impl<'a> Checker<'a> {
     param_vars
   }
 
+  /// Checks `#[invariant(...)]` clauses on `while` loops (ADR-0029):
+  /// each must be a pure `Bool` expression, exactly like a
+  /// `#[requires(...)]` clause (same diagnostics:
+  /// `togi/type-mismatch` for a non-`Bool` invariant,
+  /// `togi/contract-effect` for an impure one). The effect frame,
+  /// pending-async set and deferred `?` checks are snapshotted and
+  /// restored around each clause, so an invariant's effects never
+  /// join the body's own row.
+  ///
+  /// Called after the body's statements and tail have been processed,
+  /// so the scope still holds the parameters and the body's own
+  /// top-level `let`s — the closest available approximation to the
+  /// scope at each loop statement (resolution itself already checks
+  /// names in the exact loop scope). A name that only exists in an
+  /// exited block or closure scope falls back to a fresh variable,
+  /// as an ordinary unresolved name does during inference; the
+  /// `Bool` expectation still catches non-`Bool` invariants there.
+  pub(super) fn check_loop_invariants(&mut self) {
+    if self.body.loop_invariants.is_empty() {
+      return;
+    }
+    let bool_ty = Type::bool_();
+    for invariant in self.body.loop_invariants.clone() {
+      let frame_before = self.effect_frames.clone();
+      let pending_before = self.pending_async.clone();
+      let propagates_before = self.propagate_checks.len();
+      let effect_uses_before = self.effect_uses.len();
+      let impure_form = contract_impure_form(&self.body, invariant.expr);
+      let _ = self.infer(invariant.expr, Some(&bool_ty));
+      let frame_after = self.effect_frames.first().cloned().unwrap_or_default();
+      let frame_before_head = frame_before.first().cloned().unwrap_or_default();
+      let performed_effects = frame_after.effects.len() > frame_before_head.effects.len()
+        || frame_after.vars.len() > frame_before_head.vars.len();
+      let impure = impure_form
+        || performed_effects
+        || self.propagate_checks.len() > propagates_before
+        || self.effect_uses.len() > effect_uses_before;
+      self.effect_frames = frame_before;
+      self.pending_async = pending_before;
+      self.propagate_checks.truncate(propagates_before);
+      if impure {
+        self.issues.push(TypeIssue::new(
+          "togi/contract-effect",
+          "`#[invariant(...)]` loop invariant must be pure: specifications \
+           may not perform effects",
+          IssueAt::Expr(invariant.expr),
+        ));
+      }
+    }
+  }
+
   #[allow(
     clippy::too_many_lines,
     reason = "the whole-body driver: seed, statements, tail, prune"
@@ -180,6 +232,7 @@ impl<'a> Checker<'a> {
         }
       }
     }
+    self.check_loop_invariants();
     // Deferred `?` checks run now that inferred return variables
     // have settled, and before anything is pruned for the result.
     self.check_propagates();

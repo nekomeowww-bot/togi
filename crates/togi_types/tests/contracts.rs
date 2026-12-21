@@ -174,6 +174,136 @@ fn decreases_must_name_a_parameter() {
 }
 
 #[test]
+fn pipe_into_self_counts_as_a_recursive_call() {
+  let bad = "#[total]\n#[decreases(n)]\n\
+             export fn f(n: Int) -> Int { if n <= 0 { 0 } else { n |> f } }\n";
+  assert!(
+    diagnostics(bad)
+      .iter()
+      .any(|d| d.code() == "togi/termination" && d.message().contains("decreases")),
+    "expected a termination diagnostic for `n |> f`, got:\n{}",
+    rendered(bad)
+  );
+
+  let good = "#[total]\n#[decreases(n)]\n\
+              export fn f(n: Int) -> Int { if n <= 0 { 0 } else { (n - 1) |> f } }\n";
+  assert!(diagnostics(good).is_empty(), "{}", rendered(good));
+
+  // The piped value becomes the first argument of a written call:
+  // `k |> f(n)` is `f(k, n)`, which does not decrease `n`, while
+  // `k |> f(n - 1)` does.
+  let bad_call = "#[decreases(n)]\n\
+                  export fn f(k: Int, n: Int) -> Int \
+                  { if n <= 0 { 0 } else { k |> f(n) } }\n";
+  assert!(
+    diagnostics(bad_call)
+      .iter()
+      .any(|d| d.code() == "togi/termination"),
+    "expected a termination diagnostic for `k |> f(n)`, got:\n{}",
+    rendered(bad_call)
+  );
+
+  let good_call = "#[decreases(n)]\n\
+                   export fn f(k: Int, n: Int) -> Int \
+                   { if n <= 0 { 0 } else { k |> f(n - 1) } }\n";
+  assert!(diagnostics(good_call).is_empty(), "{}", rendered(good_call));
+
+  let spin = "#[total]\nexport fn spin(n: Int) -> Int = n |> spin\n";
+  assert!(
+    diagnostics(spin)
+      .iter()
+      .any(|d| d.code() == "togi/termination" && d.message().contains("total")),
+    "expected a termination diagnostic, got:\n{}",
+    rendered(spin)
+  );
+}
+
+#[test]
+fn recursive_call_inside_a_closure_body_must_decrease() {
+  let bad = "#[total]\n#[decreases(n)]\n\
+             export fn f(n: Int) -> Int {\n\
+               if n <= 0 { 0 } else {\n\
+                 let g = () => f(n)\n\
+                 g()\n\
+               }\n\
+             }\n";
+  assert!(
+    diagnostics(bad)
+      .iter()
+      .any(|d| d.code() == "togi/termination" && d.message().contains("decreases")),
+    "expected a termination diagnostic for the closure body, got:\n{}",
+    rendered(bad)
+  );
+
+  let good = "#[total]\n#[decreases(n)]\n\
+              export fn f(n: Int) -> Int {\n\
+                if n <= 0 { 0 } else {\n\
+                  let g = () => f(n - 1)\n\
+                  g()\n\
+                }\n\
+              }\n";
+  assert!(diagnostics(good).is_empty(), "{}", rendered(good));
+}
+
+#[test]
+fn decreases_rejects_a_negative_or_zero_constant_subtrahend() {
+  // `n - (0 - 1)` is `n + 1`: a constant-folded non-positive
+  // subtrahend does not decrease `n`.
+  for bad_call in ["f(n - (0 - 1))", "f(n - (1 - 1))", "f(n - -1)"] {
+    let bad = format!(
+      "#[decreases(n)]\n\
+       export fn f(n: Int) -> Int {{ if n <= 0 {{ 0 }} else {{ {bad_call} }} }}\n"
+    );
+    assert!(
+      diagnostics(&bad)
+        .iter()
+        .any(|d| d.code() == "togi/termination"),
+      "expected a termination diagnostic for `{bad_call}`, got:\n{}",
+      rendered(&bad)
+    );
+  }
+
+  let good = "#[total]\n#[decreases(n)]\n\
+              export fn f(n: Int) -> Int { if n <= 0 { 0 } else { f(n - (2 - 1)) } }\n";
+  assert!(diagnostics(good).is_empty(), "{}", rendered(good));
+}
+
+#[test]
+fn loop_invariants_are_type_checked_like_contracts() {
+  let bad = r"export fn f(n: Int) -> Int {
+  let mut i = 0
+  let mut s = 0
+  #[invariant(1)]
+  while i < n {
+    i = i + 1
+    s = s + i
+  }
+  s
+}
+";
+  assert!(
+    diagnostics(bad)
+      .iter()
+      .any(|d| d.code() == "togi/type-mismatch"),
+    "expected a type mismatch for `#[invariant(1)]`, got:\n{}",
+    rendered(bad)
+  );
+
+  let good = r"export fn f(n: Int) -> Int {
+  let mut i = 0
+  let mut s = 0
+  #[invariant(i <= n)]
+  while i < n {
+    i = i + 1
+    s = s + i
+  }
+  s
+}
+";
+  assert!(diagnostics(good).is_empty(), "{}", rendered(good));
+}
+
+#[test]
 fn empty_and_multi_argument_contracts_are_diagnosed_not_panicked() {
   let empty = "#[requires()]\nfn f(x: Int) -> Int = x\n";
   assert!(
