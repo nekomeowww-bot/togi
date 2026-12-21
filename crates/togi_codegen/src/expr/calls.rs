@@ -1007,7 +1007,11 @@ impl<'a> Emitter<'a> {
   }
 
   /// Lowers an `Int` `div` call (ADR-0017) to truncating division
-  /// `Math.trunc(receiver / other)`; `None` for any other call.
+  /// `Math.trunc(receiver / other)`, preceded in `sink` by a zero-divisor
+  /// guard: both operands are bound to temporaries (evaluated exactly
+  /// once, in order) and `if (other === 0) { throw … }` runs before the
+  /// division, so `a.div(0)` throws instead of yielding an `Infinity`
+  /// masquerading as an `Int`; `None` for any other call.
   #[allow(
     clippy::too_many_arguments,
     reason = "the call context bundled like the other call lowerings"
@@ -1042,11 +1046,50 @@ impl<'a> Emitter<'a> {
     let arg_id = Self::call_arg_expr(args, 0)?;
     let receiver = self.lower_expr(body, map, object, sink);
     let other = self.lower_expr(body, map, arg_id, sink);
+    // Bind both operands once (receiver first, as a call would
+    // evaluate them), then guard the divisor: `Math.trunc(a / 0)` is
+    // `Infinity`/`NaN`, which must never reach an `Int` result.
+    let receiver_temp = self.fresh_temp();
+    sink.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &receiver_temp,
+      Some(receiver),
+    ));
+    let other_temp = self.fresh_temp();
+    sink.push(self.variable_statement(
+      span,
+      VariableDeclarationKind::Const,
+      &other_temp,
+      Some(other),
+    ));
+    let zero_test = Expression::new_binary_expression(
+      span,
+      self.ident_expr(span, &other_temp),
+      BinaryOperator::StrictEquality,
+      Expression::new_numeric_literal(span, 0.0, Some(self.alloc("0").into()), &self.builder),
+      &self.builder,
+    );
+    sink.push(Statement::new_if_statement(
+      span,
+      zero_test,
+      self.block_statement(span, vec![self.error_throw(
+        span,
+        Expression::new_string_literal(
+          span,
+          self.alloc("Int.div: division by zero"),
+          None,
+          &self.builder,
+        ),
+      )]),
+      None,
+      &self.builder,
+    ));
     let division = Expression::new_binary_expression(
       span,
-      receiver,
+      self.ident_expr(span, &receiver_temp),
       BinaryOperator::Division,
-      other,
+      self.ident_expr(span, &other_temp),
       &self.builder,
     );
     let mut arguments = ArenaVec::new_in(&self.builder);

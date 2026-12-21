@@ -214,15 +214,15 @@ export fn eqInt(n: Int) -> Bool = n.ieeeEquals(2)\n";
 
 #[test]
 fn int_div_and_both_int_eq_lower_and_run() {
-  // ADR-0017/0025: `Int.div` lowers to `Math.trunc(a / b)` and
+  // ADR-0017/0025: `Int.div` lowers to guarded `Math.trunc(a / b)` and
   // both-`Int` `==` emits plain `===` with no NaN fallback.
   let source = "\
 export fn idiv(a: Int, b: Int) -> Int = a.div(b)\n\
 export fn eqInt(a: Int, b: Int) -> Bool = a == b\n";
   let code = emit(source);
   assert!(
-    code.contains("Math.trunc(a / b)"),
-    "Int.div must lower to truncating division:\n{code}"
+    code.contains("Math.trunc(") && code.contains("=== 0"),
+    "Int.div must lower to guarded truncating division:\n{code}"
   );
   assert!(
     code.contains("a === b") && !code.contains("a !== a"),
@@ -240,6 +240,53 @@ export fn eqInt(a: Int, b: Int) -> Bool = a == b\n";
      console.log(m.idiv(7, 2), m.idiv(-7, 2), m.eqInt(2, 2), m.eqInt(2, 3));\n",
   );
   assert_eq!(stdout, "3 -3 true false\n", "{stdout}\n{code}");
+}
+
+#[test]
+fn int_div_by_zero_throws_and_pipe_form_agrees() {
+  // LOW-1 regression: `7.div(0)` must throw at runtime (an unchecked
+  // `Math.trunc(7 / 0)` is `Infinity` typed `Int`), in both the method
+  // and pipe spellings; nonzero divisors keep truncating semantics,
+  // including negative and zero dividends.
+  let source = "\
+export fn idiv(a: Int, b: Int) -> Int = a.div(b)\n\
+export fn divZero() -> Int = 7.div(0)\n\
+export fn piped(a: Int, b: Int) -> Int = b |> a.div\n\
+export fn pipedZero() -> Int = 0 |> 7.div\n";
+  let code = emit(source);
+  assert!(
+    code.contains("division by zero"),
+    "div emission must carry the zero-divisor guard:\n{code}"
+  );
+  assert!(!code.contains(".div("), "div must lower away:\n{code}");
+  if !has_node() {
+    eprintln!("skipping node int-div-by-zero test: no node on PATH");
+    return;
+  }
+  let stdout = run_node(
+    "int-div-zero",
+    &code,
+    "import * as m from './m.js';\n\
+     const attempt = f => { try { return 'value ' + f(); } catch (error) { return 'threw ' + error.message; } };\n\
+     console.log(attempt(() => m.divZero()));\n\
+     console.log(attempt(() => m.idiv(7, 0)));\n\
+     console.log(attempt(() => m.idiv(-7, 0)));\n\
+     console.log(attempt(() => m.idiv(0, 0)));\n\
+     console.log(attempt(() => m.pipedZero()));\n\
+     console.log(attempt(() => m.piped(7, 0)));\n\
+     console.log(m.idiv(7, 2), m.idiv(-7, 2), m.idiv(0, 5), m.idiv(7, -2), m.piped(7, 2), m.piped(-7, 2));\n",
+  );
+  assert_eq!(
+    stdout,
+    "threw Int.div: division by zero\n\
+     threw Int.div: division by zero\n\
+     threw Int.div: division by zero\n\
+     threw Int.div: division by zero\n\
+     threw Int.div: division by zero\n\
+     threw Int.div: division by zero\n\
+     3 -3 0 -3 3 -3\n",
+    "div-by-zero results:\n{stdout}\n{code}"
+  );
 }
 
 #[test]

@@ -379,7 +379,6 @@ const recordCall = (effect, op, args, result) => {{
     result: result === undefined ? null : result,
   }}) + '\n');
 }};
-let virtualNow = Date.now();
 const randomInt = (min, max) => {{
   const lo = Math.ceil(min);
   const hi = Math.floor(max);
@@ -390,18 +389,18 @@ const randomInt = (min, max) => {{
   recordCall('Random', 'randomInt', [min, max], result);
   return result;
 }};
-const liveTask = makeTaskHandler(ms => {{ virtualNow += ms; }});
+const liveTask = makeTaskHandler(() => undefined);
 const handlers = {{
   Clock: {{
     now: () => {{
-      recordCall('Clock', 'now', [], virtualNow);
-      return virtualNow;
+      const result = Date.now();
+      recordCall('Clock', 'now', [], result);
+      return result;
     }},
     sleep: async ms => {{
       if (!Number.isFinite(ms) || ms < 0) {{
         throw new RangeError('sleep: ms must be finite and >= 0, got ' + ms);
       }}
-      virtualNow += ms;
       recordCall('Clock', 'sleep', [ms], null);
     }},
   }},

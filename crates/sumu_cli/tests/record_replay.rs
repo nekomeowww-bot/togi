@@ -10,6 +10,7 @@ use std::{
   fs,
   path::{Path, PathBuf},
   process::Command,
+  time::{SystemTime, UNIX_EPOCH},
 };
 
 fn bin() -> PathBuf {
@@ -179,6 +180,98 @@ fn replay_divergence_and_leftover_entries_fail_loudly() {
   assert!(
     stderr.contains("replay divergence") && stderr.contains("unconsumed"),
     "leftover replay must report unconsumed entries, got:\n{stderr}"
+  );
+}
+
+/// The `result` values of the trace's `Clock.now` entries, in order.
+fn now_results(recorded: &str) -> Vec<i64> {
+  recorded
+    .lines()
+    .filter(|line| line.contains("\"op\":\"now\""))
+    .map(|line| {
+      let start = line.find("\"result\":").expect("now entry has a result") + "\"result\":".len();
+      let text = line[start ..].trim_end_matches('}');
+      text.parse::<i64>().expect("now result is an integer")
+    })
+    .collect()
+}
+
+#[test]
+fn record_mode_now_delegates_to_the_live_clock() {
+  // LOW-2 regression: recording `Clock.now` must read the live wall
+  // clock per call, not a virtual clock advanced only by sleeps —
+  // otherwise a program polling `now()` spins forever on a flat
+  // timestamp. The spin cap turns that regression into a failed
+  // assertion instead of a hang: under a frozen clock every recorded
+  // `now` result is identical, so the final delta is 0.
+  if !has_node() {
+    eprintln!("skipping record/replay live-clock test: no node on PATH");
+    return;
+  }
+  let dir = root("live-clock");
+  write(
+    &dir,
+    "m.tg",
+    "let start = now()\n\
+     let mut spins = 0\n\
+     while now() - start < 50 && spins < 5000000 {\n\
+     \x20 spins = spins + 1\n\
+     }\n\
+     console.log(now() - start >= 50)\n",
+  );
+  let trace = dir.join("trace.jsonl");
+  let trace_text = trace.to_string_lossy().into_owned();
+  let prog = dir.join("m.tg");
+  let prog_text = prog.to_string_lossy().into_owned();
+
+  let window_start = i64::try_from(
+    SystemTime::now()
+      .duration_since(UNIX_EPOCH)
+      .expect("wall clock after epoch")
+      .as_millis(),
+  )
+  .expect("wall millis fit in i64");
+  let (status, stdout, stderr) = run_sumu(&dir, &["run", "--record", &trace_text, &prog_text]);
+  let window_end = i64::try_from(
+    SystemTime::now()
+      .duration_since(UNIX_EPOCH)
+      .expect("wall clock after epoch")
+      .as_millis(),
+  )
+  .expect("wall millis fit in i64");
+  assert_eq!(status, 0, "recording run failed:\n{stdout}\n{stderr}");
+  assert_eq!(
+    stdout, "true\n",
+    "polling program must observe time passing:\n{stdout}"
+  );
+
+  let recorded = fs::read_to_string(&trace).expect("trace file was written");
+  let results = now_results(&recorded);
+  assert!(
+    results.len() >= 2,
+    "expected recorded now() calls:\n{recorded}"
+  );
+  assert!(
+    results.windows(2).all(|pair| pair[1] >= pair[0]),
+    "recorded now() values must be non-decreasing:\n{recorded}"
+  );
+  let delta = results.last().expect("at least two results") - results[0];
+  assert!(
+    delta >= 50,
+    "recorded now() values must advance with the live clock (delta {delta}):\n{recorded}"
+  );
+  assert!(
+    results[0] >= window_start - 1000 && results[0] <= window_end + 1000,
+    "first recorded now() ({}) must be a live wall timestamp in [{window_start}, {window_end}]",
+    results[0]
+  );
+
+  let (status, replay_stdout, stderr) =
+    run_sumu(&dir, &["run", "--replay", &trace_text, &prog_text]);
+  assert_eq!(status, 0, "replay run failed:\n{replay_stdout}\n{stderr}");
+  assert_eq!(
+    replay_stdout, stdout,
+    "replay stdout differs from the recorded run"
   );
 }
 
