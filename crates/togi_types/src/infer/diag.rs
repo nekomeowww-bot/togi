@@ -7,6 +7,7 @@ use super::{
   ExprId,
   Fix,
   FixSafety,
+  HABIT_AS_CAST_CODE,
   IssueAt,
   Item,
   ItemId,
@@ -172,11 +173,32 @@ pub fn infer_body_diagnostics(
           .unwrap_or(empty),
         IssueAt::Receiver | IssueAt::Item => map.expr_ranges.first().copied().unwrap_or(empty),
       };
+      // A habit-as-cast issue points at the cast argument alone
+      // (`u` in `u as String`); span the whole cast construct,
+      // through the asserted type when one was recorded.
+      let range = if issue.code == HABIT_AS_CAST_CODE
+        && let IssueAt::Expr(id) = issue.at
+        && let Some(cast) = with.body.casts.iter().find(|cast| cast.argument == id)
+        && let Some(ty) = cast.ty
+        && let Some(ty_range) = map.type_ranges.get(ty.index())
+        && ty_range.end() >= range.start()
+      {
+        TextRange::new(range.start(), ty_range.end())
+      } else {
+        range
+      };
       let mut diagnostic = if issue.warning {
         Diagnostic::warning(issue.code.clone(), issue.message.clone(), range)
       } else {
         Diagnostic::new(issue.code.clone(), issue.message.clone(), range)
       };
+      if issue.code == HABIT_AS_CAST_CODE {
+        diagnostic = diagnostic.with_hint(
+          "convert the value explicitly: write a conversion function \
+           (`fn toInt(value) -> Int = …`) or `Type::from(value)`, and call that; \
+           `as` is only allowed inside `unsafe { … }` or as an argument to an extern (JS) call (ADR-0004)",
+        );
+      }
       if issue.code == MISSING_EFFECTS_CODE
         && let Some(item_map) = item_map
         && let Some(performed) = &types.effect_row

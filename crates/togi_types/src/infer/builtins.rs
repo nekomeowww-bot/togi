@@ -1,5 +1,6 @@
 use super::{
   Checker,
+  Expr,
   ExprId,
   IssueAt,
   NO_FIELD_CODE,
@@ -383,6 +384,31 @@ impl Checker<'_> {
       format!("{display} has no field `{name}`{suffix}"),
       IssueAt::Expr(id),
     ));
+  }
+
+  /// Whether an `Extern`-typed member callee is genuinely an extern
+  /// (JS) call, as opposed to the `Extern` hole `member_result`
+  /// defaults unknown members of `Param`/`Var`/`Unknown` (and other
+  /// concrete) receivers to (ADR-0004): a direct `as` cast argument
+  /// is only allowed for the genuine case. A member of an `Extern`
+  /// receiver, or a known field whose own type is `Extern`, is
+  /// genuine; a non-member `Extern` callee keeps the plain-call
+  /// marking (its type is `Extern` itself, not a default).
+  pub(super) fn member_callee_is_genuine_extern(&mut self, callee: ExprId) -> bool {
+    let Some(Expr::Member { object, name }) = self.body.exprs.get(callee.index()).cloned() else {
+      return true;
+    };
+    let Some(object_ty) = self.expr_types.get(&object).cloned() else {
+      return false;
+    };
+    if self.resolve(&object_ty).is_extern() {
+      return true;
+    }
+    let member_ty = self.member_result(&object_ty, &name);
+    self.resolve(&member_ty).is_extern()
+      && self
+        .known_field_names(&object_ty)
+        .is_some_and(|(_, fields)| fields.iter().any(|field| field == &name))
   }
 
   pub(super) fn member_result(&mut self, object_ty: &Type, name: &str) -> Type {

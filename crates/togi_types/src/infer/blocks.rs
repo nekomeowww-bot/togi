@@ -84,6 +84,16 @@ impl Checker<'_> {
     expected: Option<&Type>,
   ) -> Type {
     let callee_ty = self.infer(callee, None);
+    // A direct `as` cast argument of `new` on an `Extern` (JS class)
+    // callee is allowed (ADR-0004), mirroring the `Extern` arm of
+    // `apply_function`.
+    if self.resolve(&callee_ty).is_extern() {
+      for arg in args {
+        if self.cast_arguments.contains(arg) {
+          self.allowed_casts.insert(*arg);
+        }
+      }
+    }
     let mut arg_tys = Vec::new();
     for arg in args {
       arg_tys.push(self.infer(*arg, None));

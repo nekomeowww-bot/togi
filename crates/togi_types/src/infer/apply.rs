@@ -961,11 +961,15 @@ impl Checker<'_> {
       // undecoded value cannot be called; it falls through to the
       // type-mismatch arm below. `Extern` keeps the interim hole.
       TypeData::Extern => {
+        // A direct `as` cast argument of an extern (JS) call is
+        // allowed (ADR-0004): the caller asserts the value matches
+        // what JavaScript expects at this boundary. A member call
+        // only counts when it is genuinely extern — `member_result`
+        // also defaults members of generic/`Var`/`Unknown` receivers
+        // to `Extern`, and those must not launder the cast.
+        let genuine_extern = self.member_callee_is_genuine_extern(callee);
         for arg in arg_refs {
-          // A direct `as` cast argument of an extern (JS) call is
-          // allowed (ADR-0004): the caller asserts the value matches
-          // what JavaScript expects at this boundary.
-          if !arg.spread && self.cast_arguments.contains(&arg.expr) {
+          if genuine_extern && !arg.spread && self.cast_arguments.contains(&arg.expr) {
             self.allowed_casts.insert(arg.expr);
           }
           let _ = self.infer(arg.expr, None);
