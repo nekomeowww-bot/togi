@@ -1037,7 +1037,14 @@ fn build_transformed_package_with(
       .filter(|(_, site)| site.file_index == file_index)
     {
       let (range, expected) = match &site.kind {
-        SnapshotKind::File { arg_range, .. } => (*arg_range, site.expected.clone()),
+        SnapshotKind::File { arg_range, .. } => {
+          let expected = match probe {
+            Some((probe_index, probe_expected)) if probe_index == site_index =>
+              probe_expected.to_owned(),
+            _ => site.expected.clone(),
+          };
+          (*arg_range, expected)
+        },
         SnapshotKind::Inline { range, .. } => {
           let Some((probe_index, probe_expected)) = probe else {
             continue;
@@ -1362,9 +1369,7 @@ fn run_snapshot_probe(
   // other site's expected) so its outcome arrives on the
   // side channel rather than only in the human FAIL lines.
   let mut probe_sites: Vec<SnapshotSite> = sites.to_vec();
-  if let Some(site) = probe_sites.get_mut(site_index)
-    && matches!(site.kind, SnapshotKind::Inline { .. })
-  {
+  if let Some(site) = probe_sites.get_mut(site_index) {
     probe_expected.clone_into(&mut site.expected);
   }
   let package = togi_db::Package::new(
@@ -1482,38 +1487,22 @@ fn apply_snapshot_updates(
       }
       continue;
     }
-    // A `file:` failure against an existing snap reports its contents
-    // as expected: match the first unused such site in source order
-    // (helper sites attribute by content here, since the payload
-    // name is the calling test, not the helper function).
-    let file_candidates: Vec<usize> = sites
-      .iter()
-      .enumerate()
-      .filter(|(site_index, site)| {
-        !used.contains(site_index)
-          && matches!(site.kind, SnapshotKind::File { .. })
-          && site.expected == payload.expected
-      })
-      .map(|(site_index, _)| site_index)
-      .collect();
-    if let Some(&site_index) = file_candidates.first() {
-      used.push(site_index);
-      matched.push((payload_index, site_index));
-      continue;
-    }
-    // An inline failure reports its expected string. Sites sharing
-    // that expected within the test are candidates in source order;
-    // a single candidate is unambiguous, several are probed in
-    // order (a passing candidate fails its probe, the failing one
-    // passes it) so a passing `inspect` is never rewritten.
+    // A failure against an existing snap reports its contents as
+    // expected; an inline failure reports its literal. Candidates
+    // are the unused sites with that expected in source order:
+    // `file:` sites match by content alone (helper sites attribute
+    // by content, since the payload name is the calling test, not
+    // the helper function), inline sites only within their test. A
+    // single candidate is unambiguous; several are probed in order
+    // (a passing candidate fails its probe, the failing one passes
+    // it) so a passing `inspect`/snapshot is never rewritten.
     let candidates: Vec<usize> = sites
       .iter()
       .enumerate()
       .filter(|(site_index, site)| {
         !used.contains(site_index)
-          && site.test_name == payload.name
-          && matches!(site.kind, SnapshotKind::Inline { .. })
           && site.expected == payload.expected
+          && (matches!(site.kind, SnapshotKind::File { .. }) || site.test_name == payload.name)
       })
       .map(|(site_index, _)| site_index)
       .collect();

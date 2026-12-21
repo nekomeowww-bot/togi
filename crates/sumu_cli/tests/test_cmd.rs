@@ -1695,6 +1695,67 @@ fn test_hyphenated_and_arithmetic_example_captions_are_not_doctests() {
   assert!(stdout.contains("3 passed, 0 failed"), "{stdout}");
 }
 
+#[test]
+fn test_snapshot_update_duplicate_snap_contents_rewrite_only_the_failing_site() {
+  if !has_node() {
+    eprintln!("skipping duplicate-snap test: no node on PATH");
+    return;
+  }
+  let dir = root("snapshot-dup-contents");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() { inspect('same', file: 'a.snap')\n inspect('other', file: 'b.snap') }\n",
+  );
+  write(&dir, "a.snap", "same\n");
+  write(&dir, "b.snap", "same\n");
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(status, 0, "update must succeed:\n{stdout}\n{stderr}");
+  assert_eq!(
+    std::fs::read_to_string(dir.join("a.snap")).unwrap(),
+    "same\n",
+    "the passing snapshot must not be rewritten"
+  );
+  assert_eq!(
+    std::fs::read_to_string(dir.join("b.snap")).unwrap(),
+    "other\n",
+    "the failing snapshot must be rewritten to its actual"
+  );
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(status, 0, "rerun must pass:\n{stdout}\n{stderr}");
+}
+
+#[test]
+fn test_snapshot_update_inline_failing_site_not_stolen_by_file_site() {
+  if !has_node() {
+    eprintln!("skipping inline/file dup test: no node on PATH");
+    return;
+  }
+  let dir = root("snapshot-inline-vs-file");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() { inspect('dup', file: 'x.snap')\n inspect('real', 'dup') }\n",
+  );
+  write(&dir, "x.snap", "dup\n");
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(status, 0, "update must succeed:\n{stdout}\n{stderr}");
+  assert_eq!(
+    std::fs::read_to_string(dir.join("x.snap")).unwrap(),
+    "dup\n",
+    "the passing file snapshot must not be rewritten"
+  );
+  let updated = std::fs::read_to_string(&src).unwrap();
+  assert!(
+    updated.contains("inspect('real', 'real')"),
+    "the failing inline literal must be rewritten:\n{updated}"
+  );
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(status, 0, "rerun must pass:\n{stdout}\n{stderr}");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead
 /// of failing on a checkout without it).
