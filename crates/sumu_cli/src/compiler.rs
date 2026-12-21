@@ -4,6 +4,7 @@ use clap::Args;
 use togi_cli::{build::build, check::check};
 
 use crate::{
+  record_replay::{RecordReplay, run_file_record_replay},
   run::run_file,
   test_cmd::test_command as run_test_command,
   verify::verify_command as run_verify_command,
@@ -71,6 +72,15 @@ pub fn check_command(args: CheckArgs) -> ExitCode {
 /// Compile and run a file with node.
 #[derive(Args)]
 pub struct RunArgs {
+  /// Record `std` effect calls (Random/Clock/Task.sleep) to this
+  /// trace file (JSONL) while the program runs normally
+  #[arg(long, conflicts_with = "replay")]
+  pub record: Option<PathBuf>,
+  /// Replay recorded effect results from this trace file; live
+  /// Random/Clock sources are never consulted, and a divergent
+  /// program fails loudly instead of fabricating values
+  #[arg(long)]
+  pub replay: Option<PathBuf>,
   /// File to compile and run
   pub file: PathBuf,
   /// Arguments passed to the program
@@ -87,7 +97,15 @@ pub fn run_command(args: RunArgs) -> ExitCode {
     Some("--") => &args.args[1 ..],
     _ => &args.args,
   };
-  run_file(&args.file, rest)
+  let mode = match (&args.record, &args.replay) {
+    (Some(trace), None) => Some(RecordReplay::Record(trace.clone())),
+    (None, Some(trace)) => Some(RecordReplay::Replay(trace.clone())),
+    (Some(_), Some(_)) | (None, None) => None,
+  };
+  match mode {
+    Some(mode) => run_file_record_replay(&args.file, rest, &mode),
+    None => run_file(&args.file, rest),
+  }
 }
 
 /// Run `#[test]` functions with node.

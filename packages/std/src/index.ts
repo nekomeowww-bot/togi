@@ -38,6 +38,12 @@ export {
 } from './model-checker'
 export { netHandler, type NetHandler } from './net'
 export {
+  createSeededRandom,
+  randomHandler,
+  type RandomHandler,
+  type SeededRandom,
+} from './random'
+export {
   createTaskHandler,
   createTestTaskHandler,
   type TaskFunction,
@@ -47,11 +53,23 @@ export {
   type TestTaskHandler,
 }
 export {
-  createSeededRandom,
-  randomHandler,
-  type RandomHandler,
-  type SeededRandom,
-} from './random'
+  createRecordingClockHandler,
+  createRecordingRandomHandler,
+  createReplayingClockHandler,
+  createReplayingHandlers,
+  createReplayingRandomHandler,
+  createReplayingTaskHandler,
+  createTraceCursor,
+  formatTraceEntry,
+  parseTrace,
+  type RecordableHandlers,
+  type ReplayingHandlers,
+  type TraceCursor,
+  type TraceEntry,
+  type TraceSink,
+  wrapRecordingHandlers,
+  wrapRecordingTaskHandler,
+} from './record-replay'
 
 /** Version of the togi standard library. */
 export const version = '0.1.0' as const

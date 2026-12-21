@@ -23,7 +23,10 @@
 //!   replacements declared in the targets are discovered and applied.
 //! - `sumu build|check|run|test|verify ...` are the everyday compiler
 //!   workflow (the `cargo` to `togi`'s `rustc`): they reuse the shared
-//!   driver modules in `togi_cli` directly.
+//!   driver modules in `togi_cli` directly. `sumu run` additionally
+//!   takes `--record <trace>` / `--replay <trace>` to record `std`
+//!   effect calls to a JSONL trace, resp. replay them from one
+//!   without consulting live sources (ADR-0007, row 7.15).
 
 use std::process::ExitCode;
 
@@ -126,6 +129,7 @@ mod lint;
 mod migrate;
 mod mutate;
 mod proptest;
+mod record_replay;
 mod run;
 mod test_cmd;
 mod verify;
