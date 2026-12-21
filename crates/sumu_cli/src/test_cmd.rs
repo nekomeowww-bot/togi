@@ -1365,12 +1365,24 @@ fn run_snapshot_probe(
   ) else {
     return ProbeResult::Inconclusive;
   };
-  // The runner watches the probed site's probe value (plus every
-  // other site's expected) so its outcome arrives on the
+  // The runner watches the probed site's probe value plus every
+  // original site's expected, so its outcome arrives on the
   // side channel rather than only in the human FAIL lines.
+  // Appending (not replacing) is load-bearing: when the probed
+  // site is the only collected site with the original expected
+  // `E`, replacing it drops `E` from the watch list, so an
+  // uncollected inspect expecting `E` (a helper inline or a
+  // doctest) whose failure is the true one emits no payload,
+  // the reproduction check goes blind, and the probe passes
+  // empty-handed. Keeping `E` watched lets that payload still
+  // arrive and fail the probe. `render_runner` consumes these
+  // sites only for the watch list; the transformed package
+  // already rewrites the probed literal via the probe parameter.
   let mut probe_sites: Vec<SnapshotSite> = sites.to_vec();
-  if let Some(site) = probe_sites.get_mut(site_index) {
-    probe_expected.clone_into(&mut site.expected);
+  if let Some(site) = sites.get(site_index) {
+    let mut probe_site = site.clone();
+    probe_expected.clone_into(&mut probe_site.expected);
+    probe_sites.push(probe_site);
   }
   let package = togi_db::Package::new(
     &transformed.db,
