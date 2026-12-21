@@ -627,12 +627,28 @@ fn collect_fence(lines: &[String], index: &mut usize) -> Vec<String> {
   body
 }
 
+/// Whether an inline remainder after `@example` is code: it must
+/// parse as togi statement(s) inside a function body. A remainder
+/// that does not parse (a caption such as `Usage: add two numbers`)
+/// is prose — emitting it as a doctest would fail compilation and
+/// break the whole `sumu test` run under it.
+fn inline_example_is_code(rest: &str) -> bool {
+  if rest.trim().is_empty() {
+    return false;
+  }
+  let probe = format!("fn __sumu_example_probe() {{\n{rest}\n}}\n");
+  !togi_syntax::parse(&probe, togi_syntax::FileKind::Tg).has_errors()
+}
+
 /// Every `@example` body in one doc comment's lines: fenced blocks
 /// (the documented form), and code trailing the tag on its own
 /// line. Lines following a bare `@example` tag are prose, never
 /// code, unless they open a fenced block — capturing prose as a
 /// doctest would make the generated test fail to compile and break
-/// the whole `sumu test` run under it.
+/// the whole `sumu test` run under it. Prose between a bare tag
+/// (or a caption remainder) and a following fence is skipped, not
+/// captured, and does not hide the fence; the next `@tag` line (or
+/// the end of the comment) ends the search for that tag's fence.
 fn example_bodies(lines: &[String]) -> Vec<String> {
   let mut bodies = Vec::new();
   let mut index = 0;
@@ -653,23 +669,34 @@ fn example_bodies(lines: &[String]) -> Vec<String> {
       if !body.is_empty() {
         bodies.push(body);
       }
-    } else if !rest.is_empty() {
+    } else if !rest.is_empty() && inline_example_is_code(rest) {
       bodies.push(rest.to_owned());
     } else {
+      // Bare tag, or a caption remainder that is not code: skip
+      // prose lines until a fenced block (still this tag's example)
+      // or the next `@tag` line / end of comment (prose-only tag).
+      // A following `@example` line is left for the outer loop.
       let mut next = index;
-      while next < lines.len() && lines[next].trim().is_empty() {
+      let mut found_fence = false;
+      while next < lines.len() {
+        let trimmed = lines[next].trim_start();
+        if trimmed.starts_with("```") {
+          index = next + 1;
+          found_fence = true;
+          let body = example_body(&collect_fence(lines, &mut index));
+          if !body.is_empty() {
+            bodies.push(body);
+          }
+          break;
+        }
+        if trimmed.starts_with('@') {
+          break;
+        }
         next += 1;
       }
-      if next < lines.len() && lines[next].trim_start().starts_with("```") {
-        index = next + 1;
-        let body = example_body(&collect_fence(lines, &mut index));
-        if !body.is_empty() {
-          bodies.push(body);
-        }
+      if !found_fence {
+        index = next;
       }
-      // A bare tag with no fence following is prose-only: the
-      // following lines stay unscanned-as-code (the outer loop
-      // still finds a later `@example` among them).
     }
   }
   bodies
@@ -1576,6 +1603,25 @@ mod tests {
     assert_eq!(example_bodies(&fenced_lang), ["let x = 1\ninspect(x, '1')"]);
     let inline = lines("@example inspect(add(1, 2), '4')");
     assert_eq!(example_bodies(&inline), ["inspect(add(1, 2), '4')"]);
+    // A caption remainder that does not parse as togi is prose, not
+    // a doctest body.
+    let caption = lines("@example Usage: add two numbers");
+    assert_eq!(example_bodies(&caption), Vec::<String>::new());
+    let caption_words = lines("@example add two numbers together");
+    assert_eq!(example_bodies(&caption_words), Vec::<String>::new());
+    // Prose between a bare tag and a fence is skipped; the fence is
+    // still this tag's example.
+    let prose_then_fence =
+      lines("@example\nHere is how you call it:\n```\ninspect(add(1, 2), '4')\n```");
+    assert_eq!(example_bodies(&prose_then_fence), [
+      "inspect(add(1, 2), '4')"
+    ]);
+    // A caption on the tag line likewise does not hide a later fence.
+    let caption_then_fence =
+      lines("@example Usage: add two numbers\n```\ninspect(add(1, 2), '4')\n```");
+    assert_eq!(example_bodies(&caption_then_fence), [
+      "inspect(add(1, 2), '4')"
+    ]);
     // Unfenced lines after a bare `@example` are prose, even when
     // they look like code: capturing them would generate a doctest
     // out of explanatory text.

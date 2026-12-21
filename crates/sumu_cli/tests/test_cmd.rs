@@ -1296,6 +1296,46 @@ fn test_prose_after_bare_example_tag_is_not_a_doctest() {
   assert!(stdout.contains("3 passed, 0 failed"), "{stdout}");
 }
 
+#[test]
+fn test_caption_example_and_prose_then_fence() {
+  if !has_node() {
+    eprintln!("skipping caption/prose-then-fence test: no node on PATH");
+    return;
+  }
+  // Regression: a caption after `@example` on the tag line itself
+  // (`@example Usage: …`) was executed as a doctest body and broke
+  // the whole run, and prose between a bare `@example` and its
+  // fenced block silently dropped that example. The caption must
+  // yield no doctest (other tests still run and count), and the
+  // prose-then-fence example must run.
+  let dir = root("doctest-caption-prose-fence");
+  write(
+    &dir,
+    "main.tg",
+    "/**\n * Adds two numbers.\n * @example Usage: add two numbers\n */\n\
+     export fn add(a: Int, b: Int) -> Int = a + b\n\n\
+     /**\n * Multiplies two numbers.\n * @example\n * Call it like this:\n * ```\n * inspect(mul(2, 3), '6')\n * ```\n */\n\
+     export fn mul(a: Int, b: Int) -> Int = a * b\n\n\
+     #[test]\nfn adds() {\n  inspect(add(1, 2), '3')\n}\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "a caption after @example must not break the run, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok adds"), "{stdout}");
+  assert!(
+    stdout.contains("ok sumu_doctest_mul_0"),
+    "prose before a fence must not hide the fenced example:\n{stdout}"
+  );
+  assert!(
+    !stdout.contains("sumu_doctest_add"),
+    "no doctest may be generated from the caption prose:\n{stdout}"
+  );
+  assert!(stdout.contains("2 passed, 0 failed"), "{stdout}");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead
 /// of failing on a checkout without it).
