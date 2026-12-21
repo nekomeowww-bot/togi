@@ -32,6 +32,12 @@
 //! entrypoints resolved in the current invocation are compared, so a
 //! single-file build or check inside a locked package never fails
 //! over pins belonging to entrypoints (or files) it did not resolve.
+//! An imported entrypoint this invocation could not resolve to a
+//! `@togi` input (missing/unreadable `.d.ts`, or no `@togi` tags) is
+//! drift when that dep/entrypoint is pinned — it is not the same as
+//! an entrypoint this invocation never imported, which stays subset
+//! (no drift). Imported plain deps with no pin for that entrypoint
+//! stay unpinned.
 //! Version 1 locks (one aggregate hash per dependency) are not read:
 //! verification reports them as drift with an upgrade message and
 //! exits 2; deleting the lockfile and rebuilding re-pins it as
@@ -91,9 +97,12 @@ struct Lockfile {
 /// against their pins (a resolved entrypoint that is unrecorded or
 /// whose hash changed, or a dependency whose version changed,
 /// drifts). Pins for dependencies/entrypoints this invocation did
-/// not resolve are neither required nor treated as removed, so
+/// not import are neither required nor treated as removed, so
 /// checking one file of a locked package does not fail over another
 /// file's dependencies or another entrypoint of the same dependency.
+/// The exception is an entrypoint this invocation did import but
+/// which no longer resolves to a `@togi` input: when that
+/// dep/entrypoint is pinned, that is drift (see [`drift_lines`]).
 ///
 /// # Errors
 ///
@@ -105,7 +114,7 @@ pub fn verify_lockfile(
   package: togi_db::Package,
   file_ids: &[togi_db::SourceFile],
 ) -> Result<(), ExitCode> {
-  let Some((lock_path, resolved)) = lock_context(db, package, file_ids) else {
+  let Some((lock_path, resolved, unresolved)) = lock_context(db, package, file_ids) else {
     return Ok(());
   };
   if !lock_path.is_file() {
@@ -118,7 +127,7 @@ pub fn verify_lockfile(
       return Err(ExitCode::from(2));
     },
   };
-  let drift = drift_lines(&recorded.dependencies, &resolved);
+  let drift = drift_lines(&recorded.dependencies, &resolved, &unresolved);
   if drift.is_empty() {
     return Ok(());
   }
@@ -146,7 +155,7 @@ pub fn record_lockfile(
   package: togi_db::Package,
   file_ids: &[togi_db::SourceFile],
 ) -> Result<(), ExitCode> {
-  let Some((lock_path, resolved)) = lock_context(db, package, file_ids) else {
+  let Some((lock_path, resolved, _unresolved)) = lock_context(db, package, file_ids) else {
     return Ok(());
   };
   if lock_path.exists() || resolved.is_empty() {
@@ -177,7 +186,7 @@ fn lock_context(
   db: &togi_db::Database,
   package: togi_db::Package,
   file_ids: &[togi_db::SourceFile],
-) -> Option<(PathBuf, BTreeMap<String, LockEntry>)> {
+) -> Option<(PathBuf, BTreeMap<String, LockEntry>, UnresolvedImports)> {
   let root = package.root(db);
   if root.is_empty() {
     return None;
@@ -186,23 +195,37 @@ fn lock_context(
   let lock_dir = base
     .ancestors()
     .find(|dir| dir.join("package.json").is_file())?;
-  let resolved = resolve_togi_deps(db, file_ids, base);
+  let (resolved, unresolved) = resolve_togi_deps(db, file_ids, base);
   let lock_path = absolute_normalized(&lock_dir.join(LOCKFILE_NAME));
-  Some((lock_path, resolved))
+  Some((lock_path, resolved, unresolved))
 }
+
+/// Bare specifiers imported by this invocation that no longer yield
+/// a `@togi` input, as `(package name, entrypoint key)` pairs.
+/// Distinguishing these from entrypoints this invocation never
+/// imported is what keeps subset semantics (§[`drift_lines`]) from
+/// silently swallowing a deleted or untagged `.d.ts`.
+type UnresolvedImports = BTreeSet<(String, String)>;
 
 /// One human-readable line per difference between the recorded pins
 /// and the entrypoints resolved in this invocation, naming the
 /// dependency (and the entrypoint for entry-level drift). Subset
 /// semantics at entrypoint granularity: only resolved entrypoints
 /// are compared — a pin whose dependency/entrypoint this invocation
-/// did not resolve is not drift (it may belong to a file outside a
+/// did not import is not drift (it may belong to a file outside a
 /// single-file build or check), while a resolved entrypoint that is
 /// unrecorded or whose hash changed is drift. A version change is
 /// reported once per dependency and supersedes its entry lines.
+///
+/// `unresolved` is the middle case §subset must not swallow: this
+/// invocation imported the entrypoint, but it no longer resolves to
+/// a `@togi` input. That is drift only when the dep/entrypoint is
+/// pinned; an imported plain dep with no pin for that entrypoint
+/// stays unpinned.
 fn drift_lines(
   recorded: &BTreeMap<String, LockEntry>,
   resolved: &BTreeMap<String, LockEntry>,
+  unresolved: &UnresolvedImports,
 ) -> Vec<String> {
   let mut lines = Vec::new();
   for (name, got) in resolved {
@@ -233,6 +256,23 @@ fn drift_lines(
         )),
         Some(_) => {},
       }
+    }
+  }
+  for (name, entry) in unresolved {
+    if resolved
+      .get(name)
+      .is_some_and(|got| got.entries.contains_key(entry))
+    {
+      continue;
+    }
+    if recorded
+      .get(name)
+      .is_some_and(|want| want.entries.contains_key(entry))
+    {
+      lines.push(format!(
+        "dependency `{name}` entrypoint `{entry}` is imported but no longer \
+         resolves to a @togi input in node_modules"
+      ));
     }
   }
   lines
@@ -274,15 +314,17 @@ fn read_lockfile(path: &Path) -> Result<Lockfile, String> {
 type ByPackage = BTreeMap<String, (String, BTreeMap<String, BTreeMap<String, Vec<u8>>>)>;
 
 /// Resolve every bare specifier the package imports to the `@togi`
-/// `.d.ts` inputs the compiler reads for it, keyed by package name.
-/// Packages that are not installed, resolve to no `.d.ts`, or carry
-/// no `@togi` interface are not `@togi` inputs and are skipped —
-/// the same leniency the compiler itself applies.
+/// `.d.ts` inputs the compiler reads for it, keyed by package name,
+/// alongside the imported `(package, entrypoint)` pairs that no
+/// longer yield a `@togi` input. The latter are not `@togi` inputs
+/// (the same leniency the compiler itself applies when recording a
+/// fresh lock), but [`drift_lines`] needs them to distinguish
+/// "imported but tampered/missing" from "never imported".
 fn resolve_togi_deps(
   db: &togi_db::Database,
   file_ids: &[togi_db::SourceFile],
   root: &Path,
-) -> BTreeMap<String, LockEntry> {
+) -> (BTreeMap<String, LockEntry>, UnresolvedImports) {
   let mut specifiers: BTreeSet<String> = BTreeSet::new();
   for file in file_ids {
     let tree = togi_hir::module_item_tree(db, *file);
@@ -296,11 +338,14 @@ fn resolve_togi_deps(
   // .d.ts path -> bytes)). Hashing is per entrypoint: a root-only
   // invocation must match the root pin of a root+subpath build.
   let mut by_package: ByPackage = BTreeMap::new();
+  let mut unresolved: UnresolvedImports = BTreeSet::new();
   for specifier in &specifiers {
     let Some((pkg, sub)) = togi_types::pkg_interface::split_bare(specifier) else {
       continue;
     };
+    let entrypoint = entrypoint_key(&sub);
     let Some(pkg_dir) = find_pkg_dir(root, &pkg) else {
+      unresolved.insert((pkg, entrypoint));
       continue;
     };
     let pkg_json = fs::read_to_string(pkg_dir.join("package.json"))
@@ -313,12 +358,15 @@ fn resolve_togi_deps(
       .unwrap_or_default()
       .to_owned();
     let Some(dts) = resolve_dts(&pkg_dir, pkg_json.as_ref(), &sub) else {
+      unresolved.insert((pkg, entrypoint));
       continue;
     };
     let Ok(bytes) = fs::read(&dts) else {
+      unresolved.insert((pkg, entrypoint));
       continue;
     };
     if !carries_togi_interface(&bytes) {
+      unresolved.insert((pkg, entrypoint));
       continue;
     }
     let rel = dts
@@ -326,7 +374,6 @@ fn resolve_togi_deps(
       .unwrap_or(&dts)
       .to_string_lossy()
       .replace('\\', "/");
-    let entrypoint = entrypoint_key(&sub);
     by_package
       .entry(pkg)
       .or_insert_with(|| (version, BTreeMap::new()))
@@ -352,7 +399,7 @@ fn resolve_togi_deps(
     }
     out.insert(name, LockEntry { version, entries });
   }
-  out
+  (out, unresolved)
 }
 
 /// The lockfile key for a resolved subpath: `"."` for the package
@@ -740,7 +787,15 @@ impl Sha256 {
 
 #[cfg(test)]
 mod tests {
-  use super::{EntryPin, LOCKFILE_VERSION, LockEntry, Lockfile, Sha256, drift_lines};
+  use super::{
+    EntryPin,
+    LOCKFILE_VERSION,
+    LockEntry,
+    Lockfile,
+    Sha256,
+    UnresolvedImports,
+    drift_lines,
+  };
 
   fn pin(sha256: &str) -> EntryPin {
     EntryPin {
@@ -827,7 +882,8 @@ mod tests {
       multi.entries.remove("./sub");
     }
     resolved.insert("added".to_owned(), lock_entry("0.1.0", &[(".", "9999")]));
-    let lines = drift_lines(&recorded, &resolved);
+    let no_unresolved = UnresolvedImports::new();
+    let lines = drift_lines(&recorded, &resolved, &no_unresolved);
     assert_eq!(lines.len(), 2, "kept/multi-root must not drift: {lines:?}");
     assert!(
       lines
@@ -844,16 +900,23 @@ mod tests {
       !lines.iter().any(|l| l.contains("`multi`")),
       "unresolved entrypoint of a resolved dep must not drift: {lines:?}"
     );
-    assert_eq!(drift_lines(&recorded, &recorded), Vec::<String>::new());
     assert_eq!(
-      drift_lines(&recorded, &std::collections::BTreeMap::new()),
+      drift_lines(&recorded, &recorded, &no_unresolved),
+      Vec::<String>::new()
+    );
+    assert_eq!(
+      drift_lines(
+        &recorded,
+        &std::collections::BTreeMap::new(),
+        &no_unresolved
+      ),
       Vec::<String>::new(),
-      "resolving nothing drifts nothing"
+      "resolving nothing (and importing nothing) drifts nothing"
     );
     // A version change is one dep-level line, even if hashes moved too.
     let mut bumped = recorded.clone();
     bumped.insert("kept".to_owned(), lock_entry("3.0.1", &[(".", "0000")]));
-    let lines = drift_lines(&recorded, &bumped);
+    let lines = drift_lines(&recorded, &bumped, &no_unresolved);
     assert_eq!(lines.len(), 1, "version drift is one line: {lines:?}");
     assert!(lines[0].contains("`kept`"), "{lines:?}");
     // A resolved entrypoint with no recorded pin drifts by entrypoint.
@@ -861,11 +924,63 @@ mod tests {
     if let Some(kept) = extra.get_mut("kept") {
       kept.entries.insert("./extra".to_owned(), pin("7777"));
     }
-    let lines = drift_lines(&recorded, &extra);
+    let lines = drift_lines(&recorded, &extra, &no_unresolved);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
       lines[0].contains("`kept`") && lines[0].contains("`./extra`"),
       "{lines:?}"
+    );
+  }
+
+  #[test]
+  fn drift_names_imported_deps_that_no_longer_resolve_to_togi_inputs() {
+    let recorded: std::collections::BTreeMap<String, LockEntry> = [
+      (
+        "dep-togi".to_owned(),
+        lock_entry("1.2.3", &[(".", "aaaa"), ("./sub", "bbbb")]),
+      ),
+      ("kept".to_owned(), lock_entry("3.0.0", &[(".", "cccc")])),
+    ]
+    .into_iter()
+    .collect();
+    // Imported this invocation but no longer a @togi input, and
+    // pinned: drift naming dep + entrypoint.
+    let unresolved: UnresolvedImports =
+      std::iter::once(("dep-togi".to_owned(), "./sub".to_owned())).collect();
+    let lines = drift_lines(&recorded, &std::collections::BTreeMap::new(), &unresolved);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+      lines[0].contains("`dep-togi`") && lines[0].contains("`./sub`"),
+      "{lines:?}"
+    );
+    // Imported plain dep with no lock entry: stays unpinned.
+    let plain: UnresolvedImports = std::iter::once(("plain".to_owned(), ".".to_owned())).collect();
+    assert_eq!(
+      drift_lines(&recorded, &std::collections::BTreeMap::new(), &plain),
+      Vec::<String>::new(),
+      "an unpinned imported dep must not drift"
+    );
+    // Pinned dep, but an entrypoint that is not pinned: unpinned.
+    let unpinned_entry: UnresolvedImports =
+      std::iter::once(("kept".to_owned(), "./extra".to_owned())).collect();
+    assert_eq!(
+      drift_lines(
+        &recorded,
+        &std::collections::BTreeMap::new(),
+        &unpinned_entry
+      ),
+      Vec::<String>::new(),
+      "an imported entrypoint with no pin must not drift"
+    );
+    // Not imported at all: subset semantics, no drift even though
+    // the pin exists and nothing resolved.
+    assert_eq!(
+      drift_lines(
+        &recorded,
+        &std::collections::BTreeMap::new(),
+        &UnresolvedImports::new()
+      ),
+      Vec::<String>::new()
     );
   }
 

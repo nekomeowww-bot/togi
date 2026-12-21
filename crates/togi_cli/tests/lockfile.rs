@@ -356,3 +356,77 @@ fn plain_non_togi_dep_writes_no_lockfile() {
   );
   let _ = fs::remove_dir_all(&app);
 }
+
+#[test]
+fn single_file_check_with_intact_locked_dep_passes() {
+  let app = app_with_togi_dep("single-file-intact");
+  let (status, _stdout, stderr) = run_togi(&app, "build", ".");
+  assert_eq!(status, 0, "first build must pass: {stderr}");
+  // Regression (Fix-S9F behaviour preserved): a single-file check
+  // that imports the pinned dep, intact, passes.
+  let (status, _stdout, stderr) = run_togi(&app, "check", "src/main.tg");
+  assert_eq!(
+    status, 0,
+    "single-file check with intact dep must pass: {stderr}"
+  );
+  let _ = fs::remove_dir_all(&app);
+}
+
+#[test]
+fn deleted_dts_for_imported_locked_dep_drifts_but_unimported_file_passes() {
+  let app = app_with_togi_dep("deleted-dts");
+  let (status, _stdout, stderr) = run_togi(&app, "build", ".");
+  assert_eq!(status, 0, "first build must pass: {stderr}");
+  assert!(app.join("togi.lock").is_file(), "lock written: {stderr}");
+
+  fs::remove_file(app.join("node_modules/dep-togi/dist/index.d.ts")).unwrap();
+  for verb in ["check", "build"] {
+    let (status, _stdout, stderr) = run_togi(&app, verb, "src/main.tg");
+    assert_eq!(
+      status, 2,
+      "{verb} of a file importing the locked dep must exit 2 when its .d.ts is deleted:\n{stderr}"
+    );
+    assert!(
+      stderr.contains("togi.lock") && stderr.contains("dep-togi") && stderr.contains("`.`"),
+      "{verb} drift must name lockfile, dep and entrypoint:\n{stderr}"
+    );
+  }
+  // Subset semantics preserved: a file that does not import the
+  // dep still passes against the same lock.
+  write(&app, "src/other.tg", "console.log(1)\n");
+  let (status, _stdout, stderr) = run_togi(&app, "check", "src/other.tg");
+  assert_eq!(
+    status, 0,
+    "a file not importing the broken dep must still pass: {stderr}"
+  );
+  let _ = fs::remove_dir_all(&app);
+}
+
+#[test]
+fn untagged_replacement_dts_for_imported_locked_dep_drifts() {
+  let app = app_with_togi_dep("untagged-replacement");
+  let (status, _stdout, stderr) = run_togi(&app, "build", ".");
+  assert_eq!(status, 0, "first build must pass: {stderr}");
+  assert!(app.join("togi.lock").is_file(), "lock written: {stderr}");
+
+  // Replace the @togi .d.ts with plain TS declarations carrying
+  // no @togi header/tags: it resolves, but no longer yields a
+  // @togi input, so the pin must drift.
+  write(
+    &app,
+    "node_modules/dep-togi/dist/index.d.ts",
+    "export function double(x: number): number;\n",
+  );
+  for verb in ["check", "build"] {
+    let (status, _stdout, stderr) = run_togi(&app, verb, "src/main.tg");
+    assert_eq!(
+      status, 2,
+      "{verb} must exit 2 when the locked dep's .d.ts loses its @togi tags:\n{stderr}"
+    );
+    assert!(
+      stderr.contains("togi.lock") && stderr.contains("dep-togi") && stderr.contains("`.`"),
+      "{verb} drift must name lockfile, dep and entrypoint:\n{stderr}"
+    );
+  }
+  let _ = fs::remove_dir_all(&app);
+}
