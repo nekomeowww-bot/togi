@@ -746,6 +746,193 @@ fn test_snapshot_update_rewrites_first_duplicate_when_it_fails() {
 }
 
 #[test]
+fn test_snapshot_update_helper_inline_failure_never_steals_passing_inline() {
+  if !has_node() {
+    eprintln!("skipping helper-inline-steal snapshot test: no node on PATH");
+    return;
+  }
+  // Regression: the only collected candidate for the helper's
+  // failure (expected 'same', actual 'new') is t's own passing
+  // inline snapshot. A lone same-test inline candidate must still
+  // be probed: rewriting it to 'new' makes it fail at the probe
+  // value, so nothing is rewritten and the failure stands.
+  let dir = root("snap-helper-inline-steal");
+  let src = dir.join("m.tg");
+  let original = "fn h() { inspect('new', 'same') }\n\n\
+       #[test]\nfn t() {\n  inspect('same', 'same')\n  h()\n}\n";
+  write(&dir, "m.tg", original);
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 1,
+    "--update must exit 1: the helper failure has no recorded site, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("FAIL t:") && !stdout.contains("(snapshot updated)"),
+    "the helper failure must be reported, not rewritten:\n{stdout}"
+  );
+  assert_eq!(
+    fs::read_to_string(&src).unwrap(),
+    original,
+    "the passing inline literal must be untouched"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 1,
+    "rerun must still fail on the helper, got:\n{stdout}\n{stderr}"
+  );
+}
+
+#[test]
+fn test_snapshot_update_never_rewrites_unexecuted_earlier_helper_file_site() {
+  if !has_node() {
+    eprintln!("skipping unexecuted-helper-file snapshot test: no node on PATH");
+    return;
+  }
+  // Regression: the helper's `file:` site precedes t's inline
+  // snapshot in source order, and both expect 'same'. t fails on
+  // the inline assertion before `h()` ever runs, so probing the
+  // helper site reproduces the original failure untouched: the
+  // probe must fail (not pass empty-handed), leaving a.snap and
+  // the inline literal unchanged.
+  let dir = root("snap-unexecuted-helper-file");
+  let src = dir.join("m.tg");
+  let snap = dir.join("a.snap");
+  let original = "fn h() { inspect('whatever', file: 'a.snap') }\n\n\
+       #[test]\nfn t() {\n  inspect('new', 'same')\n  h()\n}\n";
+  write(&dir, "m.tg", original);
+  write(&dir, "a.snap", "same\n");
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 1,
+    "--update must exit 1: the inline failure is not the helper site's, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("FAIL t:") && !stdout.contains("(snapshot updated)"),
+    "the inline failure must stand:\n{stdout}"
+  );
+  assert_eq!(
+    fs::read_to_string(&snap).unwrap(),
+    "same\n",
+    "the unexecuted helper's snapshot file must be unchanged"
+  );
+  assert_eq!(
+    fs::read_to_string(&src).unwrap(),
+    original,
+    "the inline literal must be unchanged"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 1,
+    "rerun must still fail on the inline assertion, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("inspect failed: expected same, got new"),
+    "rerun must still report the inline failure:\n{stdout}"
+  );
+}
+
+#[test]
+fn test_snapshot_update_probe_watches_original_for_unexecuted_helper_file_site() {
+  if !has_node() {
+    eprintln!("skipping probe-original-file snapshot test: no node on PATH");
+    return;
+  }
+  // Regression: the only collected site expecting 'same' is h2's
+  // unexecuted `file:` site; the failure comes from h1's
+  // uncollected helper inline. Probing h2 must keep 'same' on the
+  // side-channel watch list, so h1's reproduced failure still
+  // emits its payload and fails the probe. Replacing 'same' with
+  // the probe value 'new' would drop it, pass the probe blind,
+  // and rewrite a.snap to 'new' with a false ok.
+  let dir = root("snap-probe-original-file");
+  let src = dir.join("m.tg");
+  let snap = dir.join("a.snap");
+  let original = "fn h1() { inspect('new', 'same') }\n\n\
+       fn h2() { inspect('whatever', file: 'a.snap') }\n\n\
+       #[test]\nfn t() { h1() }\n";
+  write(&dir, "m.tg", original);
+  write(&dir, "a.snap", "same\n");
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 1,
+    "--update must exit 1: the helper inline failure has no recorded site, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("FAIL t:") && !stdout.contains("(snapshot updated)"),
+    "the helper failure must stand, not a false ok:\n{stdout}"
+  );
+  assert_eq!(
+    fs::read_to_string(&snap).unwrap(),
+    "same\n",
+    "the unexecuted helper's snapshot file must be unchanged"
+  );
+  assert_eq!(
+    fs::read_to_string(&src).unwrap(),
+    original,
+    "the source must be unchanged"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 1,
+    "rerun must still fail on the helper inline, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("inspect failed: expected same, got new"),
+    "rerun must still report the helper inline failure:\n{stdout}"
+  );
+}
+
+#[test]
+fn test_snapshot_update_probe_watches_original_for_unexecuted_same_test_inline() {
+  if !has_node() {
+    eprintln!("skipping probe-original-inline snapshot test: no node on PATH");
+    return;
+  }
+  // Same blindness, inline candidate: h1's uncollected helper
+  // inline fails first, so t's own `inspect('same', 'same')`
+  // after `h1()` never runs. It is the lone collected candidate
+  // for expected 'same'; probing it must keep 'same' watched so
+  // h1's reproduced failure fails the probe instead of rewriting
+  // the unexecuted literal to 'new' with a false ok.
+  let dir = root("snap-probe-original-inline");
+  let src = dir.join("m.tg");
+  let original = "fn h1() { inspect('new', 'same') }\n\n\
+       #[test]\nfn t() {\n  h1()\n  inspect('same', 'same')\n}\n";
+  write(&dir, "m.tg", original);
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 1,
+    "--update must exit 1: the helper inline failure has no recorded site, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("FAIL t:") && !stdout.contains("(snapshot updated)"),
+    "the helper failure must stand, not a false ok:\n{stdout}"
+  );
+  assert_eq!(
+    fs::read_to_string(&src).unwrap(),
+    original,
+    "the unexecuted inline literal must be unchanged"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 1,
+    "rerun must still fail on the helper inline, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("inspect failed: expected same, got new"),
+    "rerun must still report the helper inline failure:\n{stdout}"
+  );
+}
+
+#[test]
 fn test_snapshot_file_in_helper_is_compared_and_updated() {
   if !has_node() {
     eprintln!("skipping helper file snapshot test: no node on PATH");
@@ -844,6 +1031,157 @@ fn test_snapshot_update_line_separator_round_trips() {
   assert_eq!(
     status, 0,
     "rerun against the rewritten literal must pass, got:\n{stdout}\n{stderr}"
+  );
+}
+
+#[test]
+fn test_snapshot_update_rewriting_existing_multiline_expected_collapses_fail_record() {
+  if !has_node() {
+    eprintln!("skipping multiline expected snapshot test: no node on PATH");
+    return;
+  }
+  let dir = root("snap-multiline-expected");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t2() {\n  let dynamic = 'line1\\nline2'\n  inspect('other', dynamic)\n}\n\n\
+     #[test]\nfn t() { inspect('line1\\nline3', 'line1\\nline2') }\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 1,
+    "non-literal failure t2 must keep exit 1 while t updates, got:\n{stdout}\n{stderr}"
+  );
+  let rewritten = fs::read_to_string(&src).unwrap();
+  assert!(
+    rewritten.contains("inspect('line1\\nline3', 'line1\\nline3')"),
+    "multiline inline snapshot must be rewritten:\n{rewritten}"
+  );
+  assert!(
+    stdout.contains("FAIL t2:"),
+    "earlier same-prefix failing test t2 must be preserved:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("ok t (snapshot updated)"),
+    "an updated multiline expected snapshot must print ok (snapshot updated):\n{stdout}"
+  );
+  assert!(
+    !stdout.contains("FAIL t:"),
+    "an updated multiline expected snapshot must not leave stale FAIL lines:\n{stdout}"
+  );
+  assert!(stdout.contains("1 passed, 1 failed"), "{stdout}");
+}
+
+#[test]
+fn test_snapshot_update_multiple_file_snapshots_in_one_test() {
+  if !has_node() {
+    eprintln!("skipping multi-file snapshot test: no node on PATH");
+    return;
+  }
+  let dir = root("snap-multi-file");
+  let src = dir.join("m.tg");
+  let first = dir.join("first.snap");
+  let second = dir.join("second.snap");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() {\n  inspect('one', file: 'first.snap')\n  inspect('two\\nline2', file: 'second.snap')\n}\n",
+  );
+  // First snapshot already matches; second snapshot is missing.
+  write(&dir, "first.snap", "one\n");
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(status, 0, "--update must exit 0, got:\n{stdout}\n{stderr}");
+  assert!(
+    second.is_file(),
+    "second.snap must be created when first.snap already matches:\n{stdout}"
+  );
+  assert_eq!(fs::read_to_string(&first).unwrap(), "one\n");
+  assert_eq!(fs::read_to_string(&second).unwrap(), "two\nline2\n");
+
+  // Updating an existing multiline file snapshot must also collapse cleanly.
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() {\n  inspect('one', file: 'first.snap')\n  inspect('two\\nupdated', file: 'second.snap')\n}\n",
+  );
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 0,
+    "second --update must exit 0, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("ok t (snapshot updated)") && !stdout.contains("FAIL t:"),
+    "updating a multiline file snapshot must collapse FAIL cleanly:\n{stdout}"
+  );
+  assert_eq!(fs::read_to_string(&second).unwrap(), "two\nupdated\n");
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 0,
+    "rerun against both snapshots must pass, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_property_array_of_bool_and_empty_struct_never_generates_undefined() {
+  if !has_node() {
+    eprintln!("skipping Array<Bool> property test: no node on PATH");
+    return;
+  }
+  let dir = root("prop-array-small-domain");
+  write(
+    &dir,
+    "main.tg",
+    "#[derive(Arbitrary)]\nexport struct Unit {}\n\n\
+     #[test]\nfn boolArray(xs: Array<Bool>) -> Bool = xs.every(b => b == true || b == false)\n\n\
+     #[test]\nfn unitArray(xs: Array<Unit>) -> Bool with Js = xs.every(u => Object.keys(u).length == 0)\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "Array<Bool> and Array<Unit> must never contain undefined elements, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok boolArray (20 cases)"), "{stdout}");
+  assert!(stdout.contains("ok unitArray (20 cases)"), "{stdout}");
+  assert!(stdout.contains("2 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_failing_property_seed_preserves_full_u64_precision() {
+  if !has_node() {
+    eprintln!("skipping u64 seed precision test: no node on PATH");
+    return;
+  }
+  let dir = root("seed-u64-precision");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn alwaysGreater(a: Int, b: Int) -> Bool = a > b\n",
+  );
+
+  let (status, stdout, _) = run_sumu_test(&dir, &src);
+  assert_eq!(status, 1, "failing property must exit 1:\n{stdout}");
+  // Exact 64-bit FNV-1a hash of "alwaysGreater#0" (exceeds JS Number.MAX_SAFE_INTEGER).
+  let mut expected: u64 = 0xcbf2_9ce4_8422_2325;
+  for byte in b"alwaysGreater#0" {
+    expected ^= u64::from(*byte);
+    expected = expected.wrapping_mul(0x0000_0100_0000_01b3);
+  }
+  let at = stdout.find("seed: ").expect("seed printed");
+  let printed: String = stdout[at + "seed: ".len() ..]
+    .chars()
+    .take_while(char::is_ascii_digit)
+    .collect();
+  assert_eq!(
+    printed,
+    expected.to_string(),
+    "printed seed must preserve exact 64-bit u64 precision without JS f64 rounding:\n{stdout}"
   );
 }
 
@@ -995,7 +1333,7 @@ fn test_seed_flag_replays_printed_seed_and_changes_cases() {
 }
 
 #[test]
-fn test_seed_above_safe_integer_is_rejected() {
+fn test_seed_above_safe_integer_round_trips_exactly() {
   if !has_node() {
     eprintln!("skipping --seed range test: no node on PATH");
     return;
@@ -1008,19 +1346,28 @@ fn test_seed_above_safe_integer_is_rejected() {
     "#[test]\nfn alwaysGreater(a: Int, b: Int) -> Bool = a > b\n",
   );
 
-  // Seeds round-trip through JavaScript `f64` rendering, so a seed
-  // above 2^53 - 1 would replay different cases than it printed.
-  let (status, stdout, stderr) = run_sumu(&dir, &[
+  // Seeds render as exact decimal strings (never through JS
+  // `f64`), so even `u64::MAX` is accepted, printed verbatim, and
+  // reruns identically.
+  let (status, stdout, _) = run_sumu(&dir, &[
     "test",
     src.to_str().unwrap(),
     "--seed",
     "18446744073709551615",
   ]);
-  assert_ne!(status, 0, "oversized --seed must be rejected:\n{stdout}");
+  assert_eq!(status, 1, "oversized --seed run must fail:\n{stdout}");
   assert!(
-    stderr.contains("9007199254740991"),
-    "rejection must name the limit:\n{stderr}"
+    stdout.contains("seed: 18446744073709551615"),
+    "oversized seed must print verbatim:\n{stdout}"
   );
+  let (status2, stdout2, _) = run_sumu(&dir, &[
+    "test",
+    src.to_str().unwrap(),
+    "--seed",
+    "18446744073709551615",
+  ]);
+  assert_eq!(status2, 1, "oversized --seed rerun must fail:\n{stdout2}");
+  assert_eq!(stdout, stdout2, "oversized --seed rerun must be identical");
 
   // The boundary itself is accepted and reruns identically.
   let (status1, stdout1, _) = run_sumu(&dir, &[
@@ -1041,7 +1388,7 @@ fn test_seed_above_safe_integer_is_rejected() {
 }
 
 #[test]
-fn test_seed_matching_only_another_tests_default_is_rejected() {
+fn test_seed_oversized_replays_exactly() {
   if !has_node() {
     eprintln!("skipping --seed repro test: no node on PATH");
     return;
@@ -1055,33 +1402,31 @@ fn test_seed_matching_only_another_tests_default_is_rejected() {
      #[ensures(result >= 0)]\nexport fn bad(n: Int) -> Int = n - 1\n",
   );
 
-  // Regression: this seed `f64`-matches `contract_bad` case 0's
-  // default seed, so it used to be accepted, but `alwaysGreater`
-  // seeds by mixing the exact `u64` while JavaScript prints the
-  // rounded `...1000` -- rerunning with the printed seed gave a
-  // different counterexample. It does not equal its rendering,
-  // so it is now rejected with the limit error.
-  let (status, stdout, stderr) = run_sumu(&dir, &[
-    "test",
-    src.to_str().unwrap(),
-    "--seed",
-    "11820275917836601001",
-  ]);
-  assert_ne!(
-    status, 0,
-    "non-round-tripping --seed must be rejected:\n{stdout}"
-  );
+  // Regression (PR #12 + FixG-B reconciliation): seeds render as
+  // exact decimal strings end to end, so this oversized seed is
+  // accepted, printed verbatim (never the f64-rounded `...1000`),
+  // and reruns byte-identically -- the printed seed always
+  // reproduces the run that printed it.
+  let run001 = |dir: &Path| {
+    run_sumu(dir, &[
+      "test",
+      src.to_str().unwrap(),
+      "--seed",
+      "11820275917836601001",
+    ])
+  };
+  let (status1, stdout1, _) = run001(&dir);
+  let (status2, stdout2, _) = run001(&dir);
+  assert_eq!(status1, 1, "oversized --seed run must fail:\n{stdout1}");
+  assert_eq!(status1, status2, "oversized --seed must rerun identically");
+  assert_eq!(stdout1, stdout2, "oversized --seed rerun must be identical");
   assert!(
-    stderr.contains("9007199254740991"),
-    "rejection must name the limit:\n{stderr}"
-  );
-  assert!(
-    !stdout.contains("seed: "),
-    "a rejected seed must run no cases:\n{stdout}"
+    stdout1.contains("seed: 11820275917836601001"),
+    "seed must print verbatim, never rounded:\n{stdout1}"
   );
 
-  // The rendering itself round-trips: accepted, printed verbatim,
-  // and byte-identical on rerun.
+  // The former f64 rendering also round-trips exactly as its own
+  // seed, with the same byte-identical rerun guarantee.
   let run = |dir: &Path| {
     run_sumu(dir, &[
       "test",
@@ -1535,6 +1880,164 @@ fn test_hyphenated_and_arithmetic_example_captions_are_not_doctests() {
     "no doctest may be generated from the arithmetic caption:\n{stdout}"
   );
   assert!(stdout.contains("3 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_snapshot_update_duplicate_snap_contents_rewrite_only_the_failing_site() {
+  if !has_node() {
+    eprintln!("skipping duplicate-snap test: no node on PATH");
+    return;
+  }
+  let dir = root("snapshot-dup-contents");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() { inspect('same', file: 'a.snap')\n inspect('other', file: 'b.snap') }\n",
+  );
+  write(&dir, "a.snap", "same\n");
+  write(&dir, "b.snap", "same\n");
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(status, 0, "update must succeed:\n{stdout}\n{stderr}");
+  assert_eq!(
+    std::fs::read_to_string(dir.join("a.snap")).unwrap(),
+    "same\n",
+    "the passing snapshot must not be rewritten"
+  );
+  assert_eq!(
+    std::fs::read_to_string(dir.join("b.snap")).unwrap(),
+    "other\n",
+    "the failing snapshot must be rewritten to its actual"
+  );
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(status, 0, "rerun must pass:\n{stdout}\n{stderr}");
+}
+
+#[test]
+fn test_snapshot_update_inline_failing_site_not_stolen_by_file_site() {
+  if !has_node() {
+    eprintln!("skipping inline/file dup test: no node on PATH");
+    return;
+  }
+  let dir = root("snapshot-inline-vs-file");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn t() { inspect('dup', file: 'x.snap')\n inspect('real', 'dup') }\n",
+  );
+  write(&dir, "x.snap", "dup\n");
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(status, 0, "update must succeed:\n{stdout}\n{stderr}");
+  assert_eq!(
+    std::fs::read_to_string(dir.join("x.snap")).unwrap(),
+    "dup\n",
+    "the passing file snapshot must not be rewritten"
+  );
+  let updated = std::fs::read_to_string(&src).unwrap();
+  assert!(
+    updated.contains("inspect('real', 'real')"),
+    "the failing inline literal must be rewritten:\n{updated}"
+  );
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(status, 0, "rerun must pass:\n{stdout}\n{stderr}");
+}
+
+#[test]
+fn test_snapshot_update_lone_file_candidate_cannot_steal_helper_inline_failure() {
+  if !has_node() {
+    eprintln!("skipping helper-inline vs file snapshot test: no node on PATH");
+    return;
+  }
+  // The failing `inspect` lives in helper `h`, whose inline sites
+  // are not collected, so the payload (expected 'same', actual
+  // 'new') has no collected inline candidate. The only site with
+  // that expected is the unrelated passing `file:` site in `u`
+  // (a.snap holds 'same'): as a lone `file:` candidate it must be
+  // probed, not accepted by content alone. The probe rewrites it
+  // to 'new', where it fails against its actual 'same', so no
+  // snapshot is rewritten and the run must not report false ok.
+  let dir = root("snapshot-helper-inline-vs-file");
+  let src = dir.join("m.tg");
+  let source = "fn h() { inspect('new', 'same') }\n\n\
+       #[test]\nfn t() { h() }\n\n\
+       #[test]\nfn u() { inspect('same', file: 'a.snap') }\n";
+  write(&dir, "m.tg", source);
+  write(&dir, "a.snap", "same\n");
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 1,
+    "--update must not false-ok the uncollected helper failure, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("FAIL t:") && stdout.contains("1 passed, 1 failed"),
+    "the helper failure must remain reported:\n{stdout}"
+  );
+  assert!(
+    !stdout.contains("(snapshot updated)"),
+    "nothing may be reported as updated:\n{stdout}"
+  );
+  assert_eq!(
+    fs::read_to_string(dir.join("a.snap")).unwrap(),
+    "same\n",
+    "the passing file snapshot must not be rewritten"
+  );
+  assert_eq!(
+    fs::read_to_string(&src).unwrap(),
+    source,
+    "the source (helper inline literal) must not be rewritten"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 1,
+    "rerun must still fail on the helper inline, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("FAIL t:"), "{stdout}");
+}
+
+#[test]
+fn test_snapshot_update_cross_test_duplicate_snaps_rewrite_only_the_failing_test() {
+  if !has_node() {
+    eprintln!("skipping cross-test duplicate snap test: no node on PATH");
+    return;
+  }
+  // `u` is declared (and runs) before `t`; both snapshots hold
+  // 'old', `u` passes and `t` fails with actual 'new'. Probing
+  // `u` first must not be swayed by `t`'s payload in the probe
+  // run: only `t.snap` is rewritten.
+  let dir = root("snapshot-dup-contents-cross-test");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn u() { inspect('old', file: 'u.snap') }\n\n\
+     #[test]\nfn t() { inspect('new', file: 't.snap') }\n",
+  );
+  write(&dir, "u.snap", "old\n");
+  write(&dir, "t.snap", "old\n");
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(status, 0, "--update must succeed:\n{stdout}\n{stderr}");
+  assert!(
+    stdout.contains("ok t (snapshot updated)") && stdout.contains("ok u"),
+    "only the failing test updates:\n{stdout}"
+  );
+  assert_eq!(
+    fs::read_to_string(dir.join("u.snap")).unwrap(),
+    "old\n",
+    "the earlier passing snapshot must not be rewritten"
+  );
+  assert_eq!(
+    fs::read_to_string(dir.join("t.snap")).unwrap(),
+    "new\n",
+    "the failing snapshot must be rewritten to its actual"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(status, 0, "rerun must pass:\n{stdout}\n{stderr}");
+  assert!(stdout.contains("2 passed, 0 failed"), "{stdout}");
 }
 
 /// Smoke check against the usability-loop fixture, when present

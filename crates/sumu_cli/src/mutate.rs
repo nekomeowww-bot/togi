@@ -104,7 +104,7 @@ fn run_suite_once(
     origin_dir.to_string_lossy().into_owned(),
     file_ids.to_vec(),
   );
-  let sites = collect_snapshot_sites(db, original_package, files, file_ids, filter);
+  let sites = collect_snapshot_sites(db, original_package, files, file_ids, origin_dir, filter);
   let transformed = build_transformed_package(files, &sites, origin_dir, false, None);
   let (eff_db, eff_files, eff_ids): (&togi_db::Database, &[DiskFile], &[togi_db::SourceFile]) =
     transformed
