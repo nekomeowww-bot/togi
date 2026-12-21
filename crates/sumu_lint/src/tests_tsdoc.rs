@@ -311,6 +311,58 @@ fn negated_use_names_the_surviving_replacement() {
 }
 
 #[test]
+fn negated_no_longer_and_replace_phrases_name_surviving_replacement() {
+  for text in [
+    "No longer use oldFn; use newFn instead",
+    "Do not replace with oldFn; use newFn instead",
+    "Do not use oldFn; replace with newFn instead",
+    "Do not use oldFn. Use newFn instead",
+  ] {
+    let source = format!(
+      "/** @deprecated {text} */\n\
+       export fn oldFn(x: Int) -> Int = x\n\
+       export fn newFn(x: Int) -> Int = x\n\
+       export fn useIt() -> Int = oldFn(1)\n"
+    );
+    let diags = lint(&source, "main.tg");
+    let deprecated: Vec<_> = diags
+      .iter()
+      .filter(|diag| diag.code == DEPRECATED_CODE)
+      .collect();
+    assert_eq!(deprecated.len(), 1, "{diags:?}");
+    assert!(
+      deprecated[0].message.contains("use `newFn` instead"),
+      "{text}: {diags:?}"
+    );
+    assert!(
+      !deprecated[0].message.contains("use `oldFn` instead"),
+      "{text}: {diags:?}"
+    );
+  }
+}
+
+#[test]
+fn only_negated_replace_falls_back_to_the_tag_text() {
+  let source = "/** @deprecated Do not replace with oldFn */\n\
+                export fn oldFn(x: Int) -> Int = x\n\
+                export fn useIt() -> Int = oldFn(1)\n";
+  let diags = lint(source, "main.tg");
+  let deprecated: Vec<_> = diags
+    .iter()
+    .filter(|diag| diag.code == DEPRECATED_CODE)
+    .collect();
+  assert_eq!(deprecated.len(), 1, "{diags:?}");
+  assert!(
+    deprecated[0].message.contains("Do not replace with oldFn"),
+    "{diags:?}"
+  );
+  assert!(
+    !deprecated[0].message.contains("use `oldFn` instead"),
+    "{diags:?}"
+  );
+}
+
+#[test]
 fn only_negated_use_falls_back_to_the_tag_text() {
   let source = "/** @deprecated Do not use oldFn */\n\
                 export fn oldFn(x: Int) -> Int = x\n\

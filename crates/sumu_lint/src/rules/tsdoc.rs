@@ -872,11 +872,12 @@ fn call_is_handled(node: &TogiSyntaxNode) -> bool {
 /// non-keyword identifier (or a qualified/dotted chain ending in one)
 /// that resolves to a declaration in this file (`known`); prose like
 /// `use with care` names no replacement and falls back to quoting
-/// the tag text. A `use X` candidate negated by a preceding
-/// `not`/`n't`/`never` (`Do not use oldFn; use newFn instead`) is
-/// skipped in favor of the first surviving resolved candidate.
+/// the tag text. A candidate whose phrase is negated in its clause
+/// (`No longer use oldFn; use newFn`, `Do not replace with oldFn;
+/// use newFn`) is skipped in favor of the first surviving resolved
+/// candidate.
 fn replacement_from(text: &str, known: &BTreeSet<String>) -> Option<String> {
-  let tokens: Vec<String> = text.split_whitespace().filter_map(clean_token).collect();
+  let (tokens, clause_starts) = deprecated_tokens(text);
   for (index, token) in tokens.iter().enumerate() {
     let lower = token.to_ascii_lowercase();
     let (skip, well_formed) = match lower.as_str() {
@@ -891,7 +892,7 @@ fn replacement_from(text: &str, known: &BTreeSet<String>) -> Option<String> {
       _ => (0, false),
     };
     if well_formed
-      && !(lower == "use" && use_is_negated(&tokens, index))
+      && !replacement_is_negated(&tokens, &clause_starts, index)
       && let Some(candidate) = tokens.get(index + skip)
     {
       let candidate = candidate.trim_matches('.');
@@ -903,23 +904,72 @@ fn replacement_from(text: &str, known: &BTreeSet<String>) -> Option<String> {
   None
 }
 
-/// Whether the `use` at `index` is negated by its preceding token
-/// (`not`, `never`, `cannot`, or an `n't` contraction), allowing one
-/// intervening `to` (`not to use X`).
-fn use_is_negated(tokens: &[String], index: usize) -> bool {
-  let is_negation = |token: &str| {
-    let lower = token.to_ascii_lowercase();
-    lower == "not" || lower == "never" || lower == "cannot" || lower.ends_with("n't")
-  };
-  let Some(previous) = index.checked_sub(1).and_then(|at| tokens.get(at)) else {
-    return false;
-  };
-  is_negation(previous)
-    || (previous.eq_ignore_ascii_case("to")
-      && index
-        .checked_sub(2)
-        .and_then(|at| tokens.get(at))
-        .is_some_and(|token| is_negation(token)))
+/// The cleaned tokens of `@deprecated` text, with the clause-start
+/// token index for each: a new clause starts after a raw token
+/// ending in `;` or sentence-final `.`/`!`/`?`, so a negation in an
+/// earlier clause never governs a later replacement phrase.
+fn deprecated_tokens(text: &str) -> (Vec<String>, Vec<usize>) {
+  let mut tokens: Vec<String> = Vec::new();
+  let mut clause_starts: Vec<usize> = Vec::new();
+  let mut clause_start = 0_usize;
+  let mut at_clause_start = false;
+  for raw in text.split_whitespace() {
+    if let Some(cleaned) = clean_token(raw) {
+      if at_clause_start {
+        clause_start = tokens.len();
+      }
+      clause_starts.push(clause_start);
+      tokens.push(cleaned);
+      at_clause_start = false;
+    }
+    let unquoted = raw.trim_end_matches(['`', '"', '\'']);
+    if unquoted.ends_with([';', '.', '!', '?']) {
+      at_clause_start = true;
+    }
+  }
+  (tokens, clause_starts)
+}
+
+/// Whether the replacement phrase triggered at `index` is negated:
+/// a negation word (`not`, an `n't` contraction, `never`, `cannot`,
+/// or `no` in `no longer`) appears earlier in the same clause,
+/// before any earlier replacement trigger (a negation governing an
+/// earlier phrase does not govern this one: `Do not use oldFn,
+/// use newFn`).
+fn replacement_is_negated(tokens: &[String], clause_starts: &[usize], index: usize) -> bool {
+  let start = clause_starts.get(index).copied().unwrap_or(0);
+  for at in (start .. index).rev() {
+    let Some(token) = tokens.get(at) else {
+      continue;
+    };
+    let lower = token
+      .trim_end_matches('.')
+      .replace('\u{2019}', "'")
+      .to_ascii_lowercase();
+    if matches!(
+      lower.as_str(),
+      "use" | "replace" | "replaced" | "favor" | "favour"
+    ) {
+      break;
+    }
+    if is_negation_word(&lower) {
+      return true;
+    }
+    if lower == "no"
+      && tokens
+        .get(at + 1)
+        .is_some_and(|next| next.trim_end_matches('.').eq_ignore_ascii_case("longer"))
+    {
+      return true;
+    }
+  }
+  false
+}
+
+/// A standalone negation word (the `no` of `no longer` is handled by
+/// the caller, which can see the following `longer`).
+fn is_negation_word(lower: &str) -> bool {
+  matches!(lower, "not" | "never" | "cannot" | "cant" | "dont" | "wont") || lower.ends_with("n't")
 }
 
 /// Whether `candidate` is a non-keyword identifier chain whose last

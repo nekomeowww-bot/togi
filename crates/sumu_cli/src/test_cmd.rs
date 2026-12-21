@@ -631,13 +631,42 @@ fn collect_fence(lines: &[String], index: &mut usize) -> Vec<String> {
 /// parse as togi statement(s) inside a function body. A remainder
 /// that does not parse (a caption such as `Usage: add two numbers`)
 /// is prose — emitting it as a doctest would fail compilation and
-/// break the whole `sumu test` run under it.
+/// break the whole `sumu test` run under it. A bare single token
+/// (one identifier or path, no call or operator) is also prose:
+/// `Usage` parses as a bare path expression, but as a doctest body
+/// it is an unresolved name that breaks the whole run, and a
+/// caption is followed by prose or a fence, never by nothing.
 fn inline_example_is_code(rest: &str) -> bool {
-  if rest.trim().is_empty() {
+  if rest.trim().is_empty() || is_bare_single_token(rest) {
     return false;
   }
   let probe = format!("fn __sumu_example_probe() {{\n{rest}\n}}\n");
   !togi_syntax::parse(&probe, togi_syntax::FileKind::Tg).has_errors()
+}
+
+/// Whether `rest` is one bare identifier/path token: no whitespace,
+/// and only identifier characters plus `.`/`::` separators (a call
+/// or operator token such as `inspect(x)` or `x+1` is not bare).
+fn is_bare_single_token(rest: &str) -> bool {
+  let mut tokens = rest.split_whitespace();
+  let Some(token) = tokens.next() else {
+    return false;
+  };
+  if tokens.next().is_some() {
+    return false;
+  }
+  let mut chars = token.chars();
+  let Some(first) = chars.next() else {
+    return false;
+  };
+  (first.is_alphabetic() || first == '_' || first == '$')
+    && chars.all(|character| {
+      character.is_alphanumeric()
+        || character == '_'
+        || character == '$'
+        || character == '.'
+        || character == ':'
+    })
 }
 
 /// Every `@example` body in one doc comment's lines: fenced blocks

@@ -1336,6 +1336,52 @@ fn test_caption_example_and_prose_then_fence() {
   assert!(stdout.contains("2 passed, 0 failed"), "{stdout}");
 }
 
+#[test]
+fn test_bare_word_example_caption_is_not_a_doctest_and_fence_still_found() {
+  if !has_node() {
+    eprintln!("skipping bare-word caption test: no node on PATH");
+    return;
+  }
+  // Regression: a single-word caption (`@example Usage`) parses as a
+  // bare path expression, so the parse-only gate emitted it as a
+  // doctest whose unresolved name broke compilation of the whole
+  // run. A bare-word caption must yield no doctest (a following
+  // fence is still this tag's example), while multi-token inline
+  // code on a sibling item still runs.
+  let dir = root("doctest-bare-word-caption");
+  write(
+    &dir,
+    "main.tg",
+    "/**\n * Adds two numbers.\n * @example Usage\n * ```\n * inspect(add(1, 2), '3')\n * ```\n */\n\
+     export fn add(a: Int, b: Int) -> Int = a + b\n\n\
+     /** @example Usage */\n\
+     export fn mul(a: Int, b: Int) -> Int = a * b\n\n\
+     /** @example inspect(double(21), '42') */\n\
+     export fn double(x: Int) -> Int = x * 2\n\n\
+     #[test]\nfn adds() {\n  inspect(add(1, 2), '3')\n}\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "a bare-word caption must not break the run, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok adds"), "{stdout}");
+  assert!(
+    stdout.contains("ok sumu_doctest_add_0"),
+    "the fence after the bare-word caption must still run:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("ok sumu_doctest_double_0"),
+    "multi-token inline code must still run as a doctest:\n{stdout}"
+  );
+  assert!(
+    !stdout.contains("sumu_doctest_mul"),
+    "no doctest may be generated from the bare-word caption:\n{stdout}"
+  );
+  assert!(stdout.contains("3 passed, 0 failed"), "{stdout}");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead
 /// of failing on a checkout without it).
