@@ -3,7 +3,15 @@ use std::{
   path::{Path, PathBuf},
 };
 
-use super::json::{JsonValue, object_get, parse_jsonc};
+use super::json::{
+  JsonObject,
+  JsonValue,
+  as_object,
+  as_str,
+  as_string_array,
+  object_get,
+  parse_jsonc,
+};
 
 /// The subset of a project's `tsconfig.json` `compilerOptions` the
 /// shadow checker honors. Paths are resolved against the config
@@ -155,10 +163,10 @@ fn load_tsconfig_chain(
 }
 
 /// The `extends` references of a config root (string or array form).
-fn extends_refs(root: &[(String, JsonValue)]) -> Vec<String> {
+fn extends_refs(root: &JsonObject) -> Vec<String> {
   match object_get(root, "extends") {
     Some(JsonValue::String(text)) => vec![text.clone()],
-    Some(value) => value.as_string_array().unwrap_or_default(),
+    Some(value) => as_string_array(value).unwrap_or_default(),
     None => Vec::new(),
   }
 }
@@ -206,26 +214,22 @@ fn resolve_extends(config_dir: &Path, reference: &str) -> Option<PathBuf> {
 
 /// Parses one file's honoured `compilerOptions` (absent options
 /// yield an empty partial, so an `extends`-only child merges).
-fn parse_partial(root: &[(String, JsonValue)], config_dir: &Path) -> PartialOptions {
-  let Some(options) = object_get(root, "compilerOptions").and_then(JsonValue::as_object) else {
+fn parse_partial(root: &JsonObject, config_dir: &Path) -> PartialOptions {
+  let Some(options) = object_get(root, "compilerOptions").and_then(as_object) else {
     return PartialOptions::default();
   };
   let resolve = |candidate: &str| resolve_config_path(config_dir, candidate);
   let type_roots = object_get(options, "typeRoots")
-    .and_then(JsonValue::as_string_array)
+    .and_then(as_string_array)
     .map(|roots| roots.iter().map(|root| resolve(root)).collect::<Vec<_>>());
-  let base_url = object_get(options, "baseUrl")
-    .and_then(JsonValue::as_str)
-    .map(resolve);
+  let base_url = object_get(options, "baseUrl").and_then(as_str).map(resolve);
   let paths = object_get(options, "paths")
-    .and_then(JsonValue::as_object)
+    .and_then(as_object)
     .map(|entries| {
       entries
         .iter()
         .filter_map(|(pattern, substitutions)| {
-          substitutions
-            .as_string_array()
-            .map(|subs| (pattern.clone(), subs))
+          as_string_array(substitutions).map(|subs| (pattern.clone(), subs))
         })
         .collect()
     });
@@ -236,17 +240,17 @@ fn parse_partial(root: &[(String, JsonValue)], config_dir: &Path) -> PartialOpti
     .clone()
     .unwrap_or_else(|| forward_slashes(config_dir));
   PartialOptions {
-    lib: object_get(options, "lib").and_then(JsonValue::as_string_array),
-    types: object_get(options, "types").and_then(JsonValue::as_string_array),
+    lib: object_get(options, "lib").and_then(as_string_array),
+    types: object_get(options, "types").and_then(as_string_array),
     type_roots,
     base_url,
     paths,
     paths_base_path: Some(paths_base_path),
     jsx: object_get(options, "jsx")
-      .and_then(JsonValue::as_str)
+      .and_then(as_str)
       .map(ToOwned::to_owned),
     jsx_import_source: object_get(options, "jsxImportSource")
-      .and_then(JsonValue::as_str)
+      .and_then(as_str)
       .map(ToOwned::to_owned),
     has_options: true,
   }

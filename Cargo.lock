@@ -1077,6 +1077,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonc-parser"
+version = "0.34.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37d02357f104f0cb7ef2b2d8c18b814af0350311618e8741ffb201d834fcc3f7"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kqueue"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2452,6 +2462,7 @@ name = "togi_codegen"
 version = "0.1.0"
 dependencies = [
  "insta",
+ "jsonc-parser",
  "oxc_allocator",
  "oxc_ast",
  "oxc_codegen",
@@ -2459,6 +2470,7 @@ dependencies = [
  "oxc_str",
  "proptest",
  "salsa",
+ "serde_json",
  "togi_db",
  "togi_dts",
  "togi_hir",
@@ -2480,9 +2492,11 @@ dependencies = [
 name = "togi_dts"
 version = "0.1.0"
 dependencies = [
+ "jsonc-parser",
  "oxc_resolver",
  "rustc-hash",
  "salsa",
+ "serde_json",
  "togi_db",
  "togi_hir",
  "togi_syntax",

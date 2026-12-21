@@ -73,22 +73,23 @@ fn parse_partial_jsx_config(text: &str) -> PartialJsxConfig {
     preserve: None,
     extends: None,
   };
-  let cleaned = strip_json_comments(text);
-  let Some(root) = JsonParser::new(&cleaned).parse_value() else {
+  let Some(root) = parse_jsonc(text) else {
     return out;
   };
-  if let Some(JsonValue::Text(extends)) = object_get(&root, "extends")
+  if let Some(extends) = root.get("extends").and_then(serde_json::Value::as_str)
     && !extends.trim().is_empty()
   {
-    out.extends = Some(extends.clone());
+    out.extends = Some(extends.to_owned());
   }
-  if let Some(options) = object_get(&root, "compilerOptions") {
-    if let Some(JsonValue::Text(value)) = object_get(options, "jsxImportSource")
+  if let Some(options) = root.get("compilerOptions") {
+    if let Some(value) = options
+      .get("jsxImportSource")
+      .and_then(serde_json::Value::as_str)
       && !value.trim().is_empty()
     {
-      out.import_source = Some(value.clone());
+      out.import_source = Some(value.to_owned());
     }
-    if let Some(JsonValue::Text(value)) = object_get(options, "jsx") {
+    if let Some(value) = options.get("jsx").and_then(serde_json::Value::as_str) {
       out.preserve = Some(value == "preserve");
     }
   }
@@ -193,185 +194,33 @@ pub fn jsx_import_source_for_file(package_root: &str, file_path: &str) -> String
 /// `None` when the key is absent or malformed.
 #[allow(dead_code)]
 pub fn extract_jsx_import_source(text: &str) -> Option<String> {
-  let cleaned = strip_json_comments(text);
-  let root = JsonParser::new(&cleaned).parse_value()?;
-  let options = object_get(&root, "compilerOptions")?;
-  match object_get(options, "jsxImportSource") {
-    Some(JsonValue::Text(value)) => Some(value.clone()),
-    _ => None,
-  }
+  let root = parse_jsonc(text)?;
+  root
+    .get("compilerOptions")?
+    .get("jsxImportSource")?
+    .as_str()
+    .map(ToOwned::to_owned)
 }
 
-/// Removes `//` and `/* … */` comments outside string literals.
-pub fn strip_json_comments(text: &str) -> String {
-  let mut out = String::with_capacity(text.len());
-  let mut chars = text.chars().peekable();
-  let mut in_string = false;
-  while let Some(ch) = chars.next() {
-    if in_string {
-      out.push(ch);
-      if ch == '\\' {
-        if let Some(escaped) = chars.next() {
-          out.push(escaped);
-        }
-      } else if ch == '"' {
-        in_string = false;
-      }
-      continue;
-    }
-    match ch {
-      '"' => {
-        in_string = true;
-        out.push(ch);
-      },
-      '/' if chars.peek() == Some(&'/') => {
-        for skipped in chars.by_ref().take_while(|c| *c != '\n') {
-          let _ = skipped;
-        }
-        out.push('\n');
-      },
-      '/' if chars.peek() == Some(&'*') => {
-        chars.next();
-        let mut previous = '\0';
-        for skipped in chars.by_ref() {
-          if previous == '*' && skipped == '/' {
-            break;
-          }
-          previous = skipped;
-        }
-        out.push(' ');
-      },
-      _ => out.push(ch),
-    }
-  }
-  out
-}
+/// Parses JSONC text (comments and trailing commas tolerated);
+/// anything else malformed is `None`. Every other loose-JSON
+/// extension stays off, so malformed input keeps yielding the
+/// defaults instead of being silently accepted.
+const PARSE_OPTIONS: jsonc_parser::ParseOptions = jsonc_parser::ParseOptions {
+  allow_comments: true,
+  allow_loose_object_property_names: false,
+  allow_trailing_commas: true,
+  allow_missing_commas: false,
+  allow_single_quoted_strings: false,
+  allow_hexadecimal_numbers: false,
+  allow_unary_plus_numbers: false,
+  allow_bare_decimal_point_numbers: false,
+  allow_non_finite_numbers: false,
+  allow_extended_string_escapes: false,
+};
 
-#[derive(Debug)]
-enum JsonValue {
-  Text(String),
-  Object(Vec<(String, Self)>),
-  Other,
-}
-
-fn object_get<'a>(value: &'a JsonValue, key: &str) -> Option<&'a JsonValue> {
-  match value {
-    JsonValue::Object(entries) => entries
-      .iter()
-      .rev()
-      .find(|(name, _)| name == key)
-      .map(|(_, value)| value),
-    JsonValue::Text(_) | JsonValue::Other => None,
-  }
-}
-
-/// A minimal structural JSONC reader: objects keep their entries,
-/// strings their decoded value, everything else collapses to
-/// `Other` (skipped structurally, strings inside stay strings).
-struct JsonParser<'a> {
-  chars: std::iter::Peekable<std::str::Chars<'a>>,
-}
-
-impl<'a> JsonParser<'a> {
-  fn new(text: &'a str) -> Self {
-    Self {
-      chars: text.chars().peekable(),
-    }
-  }
-
-  fn skip_ws(&mut self) {
-    while self.chars.peek().is_some_and(|ch| ch.is_whitespace()) {
-      self.chars.next();
-    }
-  }
-
-  fn parse_value(&mut self) -> Option<JsonValue> {
-    self.skip_ws();
-    match self.chars.peek().copied()? {
-      '{' => self.parse_object(),
-      '[' => self.parse_array(),
-      '"' => self.parse_string().map(JsonValue::Text),
-      _ => {
-        while let Some(&ch) = self.chars.peek() {
-          if matches!(ch, ',' | '}' | ']') {
-            break;
-          }
-          self.chars.next();
-        }
-        Some(JsonValue::Other)
-      },
-    }
-  }
-
-  fn parse_object(&mut self) -> Option<JsonValue> {
-    self.chars.next();
-    let mut entries = Vec::new();
-    loop {
-      self.skip_ws();
-      match self.chars.peek().copied()? {
-        '}' => {
-          self.chars.next();
-          return Some(JsonValue::Object(entries));
-        },
-        ',' => {
-          self.chars.next();
-        },
-        '"' => {
-          let key = self.parse_string()?;
-          self.skip_ws();
-          if self.chars.next() != Some(':') {
-            return None;
-          }
-          let value = self.parse_value()?;
-          entries.push((key, value));
-        },
-        _ => return None,
-      }
-    }
-  }
-
-  fn parse_array(&mut self) -> Option<JsonValue> {
-    self.chars.next();
-    loop {
-      self.skip_ws();
-      match self.chars.peek().copied()? {
-        ']' => {
-          self.chars.next();
-          return Some(JsonValue::Other);
-        },
-        ',' => {
-          self.chars.next();
-        },
-        _ => {
-          self.parse_value()?;
-        },
-      }
-    }
-  }
-
-  fn parse_string(&mut self) -> Option<String> {
-    if self.chars.next() != Some('"') {
-      return None;
-    }
-    let mut value = String::new();
-    while let Some(ch) = self.chars.next() {
-      match ch {
-        '"' => return Some(value),
-        '\\' => match self.chars.next()? {
-          'n' => value.push('\n'),
-          't' => value.push('\t'),
-          'r' => value.push('\r'),
-          'u' => {
-            let hex: String = self.chars.by_ref().take(4).collect();
-            value.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
-          },
-          other => value.push(other),
-        },
-        _ => value.push(ch),
-      }
-    }
-    None
-  }
+fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
+  jsonc_parser::parse_to_serde_value(text, &PARSE_OPTIONS).ok()
 }
 
 #[cfg(test)]

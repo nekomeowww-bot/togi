@@ -14,9 +14,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+jsonc-parser.workspace = true
 oxc_resolver.workspace = true
 rustc-hash.workspace = true
 salsa.workspace = true
+serde_json.workspace = true
 togi_db.workspace = true
 togi_hir.workspace = true
 togi_syntax.workspace = true
