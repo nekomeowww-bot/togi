@@ -494,17 +494,23 @@ impl Checker<'_> {
     }
   }
 
-  /// Every name `pattern` binds, with the source-slot selector
+  /// Every name `pattern` binds, with the source-slot selectors
   /// reaching it (record field names / `Index` for array, tuple
   /// and positional elements, outermost first). Renamed binds
   /// (`{ g: f2 }`) carry the field's selector, so taint recorded
-  /// under the field name reaches `f2`.
-  fn pattern_bind_selectors(&self, pattern: PatternId) -> Vec<(String, Vec<TaintSlot>)> {
+  /// under the field name reaches `f2`. A name bound by several
+  /// alternatives of an or-pattern carries every alternative's
+  /// selector: at runtime exactly one alternative matches, so
+  /// may-analysis consumers (taint, alias) take the union over
+  /// the list and must-analysis consumers (genuineness) the
+  /// intersection — never one arbitrary alternative's selector.
+  #[allow(clippy::too_many_lines, reason = "one arm per pattern kind")]
+  fn pattern_bind_selectors(&self, pattern: PatternId) -> Vec<(String, Vec<Vec<TaintSlot>>)> {
     fn walk(
       this: &Checker<'_>,
       pattern: PatternId,
       selector: &mut Vec<TaintSlot>,
-      out: &mut Vec<(String, Vec<TaintSlot>)>,
+      out: &mut Vec<(String, Vec<Vec<TaintSlot>>)>,
       depth: usize,
     ) {
       if depth > 64 {
@@ -523,7 +529,7 @@ impl Checker<'_> {
       }
       match pat {
         Pattern::Bind { name, .. } | Pattern::Identifier { name, .. } => {
-          out.push((name, selector.clone()));
+          out.push((name, vec![selector.clone()]));
         },
         Pattern::Tuple(subs) =>
           for sub in subs {
@@ -531,10 +537,41 @@ impl Checker<'_> {
             walk(this, sub, selector, out, depth + 1);
             selector.pop();
           },
-        Pattern::Or(subs) =>
-          for sub in subs {
-            walk(this, sub, selector, out, depth + 1);
-          },
+        Pattern::Or(subs) => {
+          // Collect each alternative separately, then give every
+          // occurrence of a name bound by more than one
+          // alternative the union of all those alternatives'
+          // selectors for that name.
+          let mut collected: Vec<(String, Vec<Vec<TaintSlot>>, usize)> = Vec::new();
+          for (sub_index, sub) in subs.iter().enumerate() {
+            let mut sub_out = Vec::new();
+            walk(this, *sub, selector, &mut sub_out, depth + 1);
+            collected.extend(
+              sub_out
+                .into_iter()
+                .map(|(name, selectors)| (name, selectors, sub_index)),
+            );
+          }
+          let mut by_name: BTreeMap<String, (BTreeSet<usize>, Vec<Vec<TaintSlot>>)> =
+            BTreeMap::new();
+          for (name, selectors, sub_index) in &collected {
+            let (seen, union) = by_name.entry(name.clone()).or_default();
+            seen.insert(*sub_index);
+            union.extend(selectors.iter().cloned());
+          }
+          for (name, selectors, _) in &mut collected {
+            if let Some((seen, union)) = by_name.get(name)
+              && seen.len() > 1
+            {
+              selectors.clone_from(union);
+            }
+          }
+          out.extend(
+            collected
+              .into_iter()
+              .map(|(name, selectors, _)| (name, selectors)),
+          );
+        },
         Pattern::Array(elems) =>
           for elem in elems {
             match elem {
@@ -581,13 +618,13 @@ impl Checker<'_> {
   }
 
   /// The bindings recorded at/after `before` for `pattern`, each
-  /// with its selector (consumed in `pattern_names` order).
+  /// with its selectors (consumed in `pattern_names` order).
   fn bound_pattern_selectors(
     &self,
     pattern: PatternId,
     before: usize,
-  ) -> Vec<(usize, String, Vec<TaintSlot>)> {
-    let mut selectors: Vec<(String, Vec<TaintSlot>)> = self
+  ) -> Vec<(usize, String, Vec<Vec<TaintSlot>>)> {
+    let mut selectors: Vec<(String, Vec<Vec<TaintSlot>>)> = self
       .pattern_bind_selectors(pattern)
       .into_iter()
       .rev()
@@ -638,9 +675,14 @@ impl Checker<'_> {
       }
       return;
     }
-    for (index, name, selector) in &bound {
+    for (index, name, selectors) in &bound {
       for (slot, kind) in entries {
-        if Self::entry_reaches(selector, name, slot) {
+        // May-analysis: any alternative's selector reaching the
+        // tainted entry taints the shared binding.
+        if selectors
+          .iter()
+          .any(|selector| Self::entry_reaches(selector, name, slot))
+        {
           self
             .unsafe_tainted_bindings
             .insert((*index, TaintSlot::Whole), *kind);
@@ -817,9 +859,12 @@ impl Checker<'_> {
       }
       return;
     }
-    for (index, name, selector) in &bound {
+    for (index, name, selectors) in &bound {
       for (slot, item) in entries {
-        if Self::entry_reaches(selector, name, slot) {
+        if selectors
+          .iter()
+          .any(|selector| Self::entry_reaches(selector, name, slot))
+        {
           self
             .fn_alias_bindings
             .insert((*index, TaintSlot::Whole), *item);
@@ -842,11 +887,17 @@ impl Checker<'_> {
     self
       .pattern_bind_selectors(pattern)
       .into_iter()
-      .map(|(name, selector)| {
-        let genuine = if element && selector.is_empty() {
+      .map(|(name, selectors)| {
+        // Must-analysis counterpart of the or-pattern union: a
+        // shared bind is genuine only when every alternative's
+        // selector is genuine.
+        let genuine = if element && selectors.iter().all(Vec::is_empty) {
           self.genuine_for_element(source)
         } else {
-          self.genuine_for_selector(source, &selector)
+          !selectors.is_empty()
+            && selectors
+              .iter()
+              .all(|selector| self.genuine_for_selector(source, selector))
         };
         (name, genuine)
       })
@@ -1684,17 +1735,62 @@ impl Checker<'_> {
     }
   }
 
-  /// ADR-0024: a binding tainted by an `unsafe`-wrapped
-  /// `fromJsUnchecked` value may only be called inside
-  /// `unsafe { ... }`, exactly like spelling the conversion at
-  /// the call site — aliasing it as a value cannot launder the
-  /// gate. This also covers the pipe form, whose right-hand
-  /// name reaches here as the callee, and callees that read the
-  /// tainted value out of a container (member/index) or are the
-  /// result of a call that produced it (a tainted callee, or a
-  /// same-module function returning it).
+  /// The taint a callee expression's value carries, for any
+  /// callee shape: the unified transfer (`transfer_taint`), with
+  /// `if`/`match` callees decided branch-wise — the callee value
+  /// is one branch's value, so branch taints union (may-analysis)
+  /// and a tainted condition/subject alone does not taint a clean
+  /// result. An `unsafe` block inside the callee expression
+  /// counts when the call itself is at depth 0 (the transfer's
+  /// `Unsafe` arm), so `(unsafe { Array::fromJsUnchecked })(a)`
+  /// and `(if c { unsafe { … } } else { … })(a)` are caught here
+  /// rather than only at a plain name/member/index/call callee.
+  fn callee_expr_taint(&mut self, callee: ExprId, depth: usize) -> Option<JsConversion> {
+    if depth > 64 {
+      return None;
+    }
+    match self.body.exprs.get(callee.index()).cloned() {
+      Some(Expr::If {
+        then_branch,
+        else_branch,
+        ..
+      }) => self
+        .callee_expr_taint(then_branch, depth + 1)
+        .or_else(|| else_branch.and_then(|else_id| self.callee_expr_taint(else_id, depth + 1))),
+      Some(Expr::Match { arms, .. }) => arms
+        .iter()
+        .find_map(|arm| self.callee_expr_taint(arm.body, depth + 1)),
+      _ => self.transfer_taint(callee),
+    }
+  }
+
+  /// ADR-0024: a value tainted by an `unsafe`-wrapped
+  /// `fromJsUnchecked` may only be called inside `unsafe { ... }`,
+  /// exactly like spelling the conversion at the call site —
+  /// aliasing it as a value, or wrapping the callee expression
+  /// (parentheses, a block, a conditional), cannot launder the
+  /// gate. This also covers the
+  /// pipe form, whose right-hand name reaches here as the callee,
+  /// and callees that read the tainted value out of a container
+  /// (member/index) or are the result of a call that produced it
+  /// (a tainted callee, or a same-module function returning it).
   fn check_tainted_callee(&mut self, callee: ExprId) {
     if self.unsafe_depth != 0 {
+      return;
+    }
+    // A mutating collection method (`aliased.push(…)`) runs on
+    // the receiver *value* — which a conversion result binding
+    // legitimately is — it does not read a stored function out
+    // of a tainted container, so it is not the escape this
+    // flags. (Other method-style members never reach here:
+    // user methods, intrinsics and built-in members are
+    // applied before `apply_function`.)
+    if let Some(Expr::Member { object, name }) = self.body.exprs.get(callee.index()).cloned()
+      && self
+        .expr_types
+        .get(&object)
+        .is_some_and(|receiver_ty| self.mutating_collection_method(receiver_ty, &name))
+    {
       return;
     }
     let (kind, name) = match self.body.exprs.get(callee.index()).cloned() {
@@ -1702,32 +1798,10 @@ impl Checker<'_> {
         Some(kind) => (kind, Some(name)),
         None => return,
       },
-      Some(Expr::Member { object, name }) => {
-        // A mutating collection method (`aliased.push(…)`) runs on
-        // the receiver *value* — which a conversion result binding
-        // legitimately is — it does not read a stored function out
-        // of a tainted container, so it is not the escape this
-        // flags. (Other method-style members never reach here:
-        // user methods, intrinsics and built-in members are
-        // applied before `apply_function`.)
-        let method_style = self
-          .expr_types
-          .get(&object)
-          .is_some_and(|receiver_ty| self.mutating_collection_method(receiver_ty, &name));
-        if method_style {
-          return;
-        }
-        match self.unsafe_taint_in(callee, false, 0) {
-          Some(kind) => (kind, None),
-          None => return,
-        }
+      _ => match self.callee_expr_taint(callee, 0) {
+        Some(kind) => (kind, None),
+        None => return,
       },
-      Some(Expr::Index { .. } | Expr::Call { .. }) =>
-        match self.unsafe_taint_in(callee, false, 0) {
-          Some(kind) => (kind, None),
-          None => return,
-        },
-      _ => return,
     };
     let message = name.as_ref().map_or_else(
       || {

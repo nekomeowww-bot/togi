@@ -737,3 +737,44 @@ fn unsafe_taint_unified_propagation_closes_multi_hop_destructure_pattern_and_sca
     "fn leak() = Array::from\nfn f(a: JsArray<Int>) -> Array<Int> {\n  let h = leak\n  let g = h()\n  g(a)\n}\n",
   );
 }
+
+#[test]
+fn unsafe_taint_or_pattern_union_and_callee_expression_taint() {
+  // HIGH-1: a name bound by several or-pattern alternatives is
+  // tainted when ANY alternative binds it from a tainted slot
+  // (may-analysis), in either alternative order.
+  for source in [
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let o = { x: Array::from, y: unsafe { Array::fromJsUnchecked } }\n  match o { { y: g } | { x: g } => g(a) }\n}\n",
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let o = { x: Array::from, y: unsafe { Array::fromJsUnchecked } }\n  match o { { x: g } | { y: g } => g(a) }\n}\n",
+  ] {
+    assert_has_code(source, "togi/type-mismatch");
+    assert!(rendered(source).contains("unsafe"), "{}", rendered(source));
+  }
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let o = { x: Array::from, y: Array::from }\n  match o { { y: g } | { x: g } => g(a) }\n}\n",
+  );
+  // HIGH-2: a callee expression (not just a name/member/index/call)
+  // carrying taint is rejected at depth 0 — parenthesized or
+  // conditional `unsafe` values alike.
+  for source in [
+    "fn f(a: JsArray<Int>) -> Array<Int> = (unsafe { Array::fromJsUnchecked })(a)\n",
+    "fn f(a: JsArray<Int>, c: Bool) -> Array<Int> = (if c { unsafe { Array::fromJsUnchecked } } else { unsafe { Array::fromJsUnchecked } })(a)\n",
+    "fn f(a: JsArray<Int>, c: Bool) -> Array<Int> = (match c { true => unsafe { Array::fromJsUnchecked }, false => unsafe { Array::fromJsUnchecked } })(a)\n",
+  ] {
+    assert_has_code(source, "togi/type-mismatch");
+    assert!(rendered(source).contains("unsafe"), "{}", rendered(source));
+  }
+  // Controls: the same call inside `unsafe` passes, as do clean
+  // parenthesized/conditional callees.
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> = unsafe { (unsafe { Array::fromJsUnchecked })(a) }\n",
+  );
+  assert_clean("fn f(a: JsArray<Int>) -> Array<Int> = unsafe { Array::fromJsUnchecked(a) }\n");
+  assert_clean("fn f(a: JsArray<Int>) -> Array<Int> = (Array::from)(a)\n");
+  assert_clean(
+    "fn f(a: JsArray<Int>, c: Bool) -> Array<Int> = (if c { Array::from } else { Array::from })(a)\n",
+  );
+  assert_clean(
+    "fn f(a: JsArray<Int>, c: Bool) -> Array<Int> = (match c { true => Array::from, false => Array::from })(a)\n",
+  );
+}
