@@ -1,0 +1,488 @@
+//! Workspace rules (ADR-0031): `sumu/dead-code` and
+//! `sumu/barrel-reexport`.
+//!
+//! Both rules are package-level, so they are computed once per lint
+//! batch from the whole package (every file in `package.files`) and
+//! handed back per file by `lint_files_with_configs` instead of
+//! being re-derived per file like the syntax-local rules.
+//!
+//! Dead code: package roots are the entry modules named by
+//! `package.json` `exports` and `bin`. Reachability follows
+//! intra-package imports and re-exports (`import … from`,
+//! side-effect imports, `export { … } from`, `export * … from`).
+//! Every export of a module unreachable from the roots is reported
+//! at its declaration; exports of root modules are the package's
+//! public surface and stay clean. The rule stays silent when the
+//! roots cannot be read from disk, when no root resolves inside
+//! the linted package, or when a relative togi edge points outside
+//! the linted files — a partial graph cannot prove unreachability.
+//!
+//! Barrel: a plain `export * from '…'` re-export whose target is
+//! also imported directly (with bindings) by another module is
+//! reported at the re-export: consumers bypass the barrel, so it
+//! only costs a hop. Namespace re-exports (`export * as ns from`)
+//! are a deliberate named surface and never count.
+
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  path::Path,
+};
+
+use togi_syntax::{
+  AstNode as _,
+  TextRange,
+  TogiEffectAliasDeclaration,
+  TogiEffectDeclaration,
+  TogiEnumDeclaration,
+  TogiExportAllDeclaration,
+  TogiExportDefaultDeclaration,
+  TogiExportNamedDeclaration,
+  TogiFnDeclaration,
+  TogiImportDeclaration,
+  TogiModuleSourceClause,
+  TogiStructDeclaration,
+  TogiSyntaxKind,
+  TogiSyntaxNode,
+  TogiTypeAliasDeclaration,
+};
+
+use super::helpers::name_info;
+use crate::{
+  BARREL_REEXPORT_CODE,
+  DEAD_CODE_CODE,
+  LintDiagnostic,
+  Severity,
+  decode_string_token,
+  json,
+};
+
+/// One inter-module edge kind found while scanning a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EdgeKind {
+  /// `import … from '…'` (bindings or side-effect only).
+  Import,
+  /// `export { … } from '…'` / `export * … from '…'`.
+  ReExport,
+}
+
+/// What the workspace scan learned about one package file.
+struct FileScan {
+  /// Resolved intra-package targets of its imports/re-exports.
+  edges: BTreeSet<String>,
+  /// `import` edges written with bindings (the barrel-bypass test).
+  direct_imports: BTreeSet<String>,
+  /// Whether a relative togi edge named a file outside the package.
+  has_unresolved_edge: bool,
+  /// Plain `export * from '…'` re-exports: (specifier as written,
+  /// resolved target path, decl range).
+  barrels: Vec<(String, String, TextRange)>,
+  /// Exported names with their declaration ranges.
+  exports: Vec<(String, TextRange)>,
+}
+
+/// Computes the per-file workspace diagnostics for `package`:
+/// dead-code findings on unreachable modules' exports and barrel
+/// findings on bypassed `export *` re-exports. Empty when the
+/// package roots are unreadable, unresolvable, or the package
+/// graph is incomplete (see the module docs).
+#[must_use]
+pub fn workspace_diagnostics(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+) -> BTreeMap<String, Vec<LintDiagnostic>> {
+  let mut out: BTreeMap<String, Vec<LintDiagnostic>> = BTreeMap::new();
+  let Some(roots) = package_roots(db, package) else {
+    return out;
+  };
+  let files: BTreeMap<String, togi_db::SourceFile> = package
+    .files(db)
+    .iter()
+    .map(|file| (file.path(db).to_owned(), *file))
+    .collect();
+  let mut scans: BTreeMap<String, FileScan> = BTreeMap::new();
+  for (path, file) in &files {
+    let root = togi_db::parse(db, *file).syntax();
+    scans.insert(path.clone(), scan_file(path, &root, &files));
+  }
+  if scans.values().any(|scan| scan.has_unresolved_edge) {
+    return out;
+  }
+  // Reachable modules: breadth-first from the roots over edges.
+  let mut reachable: BTreeSet<String> = BTreeSet::new();
+  let mut frontier: Vec<String> = roots;
+  while let Some(path) = frontier.pop() {
+    if !reachable.insert(path.clone()) {
+      continue;
+    }
+    if let Some(scan) = scans.get(&path) {
+      frontier.extend(scan.edges.iter().cloned());
+    }
+  }
+  let targets_directly_imported: BTreeMap<String, BTreeSet<String>> = {
+    // target path -> set of importing file paths (with bindings)
+    let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (path, scan) in &scans {
+      for target in &scan.direct_imports {
+        map.entry(target.clone()).or_default().insert(path.clone());
+      }
+    }
+    map
+  };
+  for (path, scan) in &scans {
+    let mut diags = Vec::new();
+    if !reachable.contains(path) {
+      for (name, range) in &scan.exports {
+        diags.push(
+          LintDiagnostic::new(
+            DEAD_CODE_CODE,
+            Severity::Warning,
+            format!("exported `{name}` is unreachable from the package entry points (dead code)"),
+            *range,
+          )
+          .with_hint("reach it from an `exports`/`bin` entry module, or remove the export"),
+        );
+      }
+    }
+    for (specifier, target, range) in &scan.barrels {
+      let bypassed = targets_directly_imported
+        .get(target)
+        .is_some_and(|importers| importers.iter().any(|other| other != path));
+      if bypassed {
+        diags.push(
+          LintDiagnostic::new(
+            BARREL_REEXPORT_CODE,
+            Severity::Warning,
+            format!(
+              "barrel re-export `export * from '{specifier}'` is bypassed: \
+               its target is also imported directly"
+            ),
+            *range,
+          )
+          .with_hint(
+            "import through the barrel, or drop the re-export and import the target directly",
+          ),
+        );
+      }
+    }
+    if !diags.is_empty() {
+      out.insert(path.clone(), diags);
+    }
+  }
+  out
+}
+
+/// The package-relative root modules named by the `exports` and
+/// `bin` fields of the `package.json` at the package root, resolved
+/// against the linted files. `None` (rule silent) when the root is
+/// empty, no `package.json` is readable there, or no named root
+/// resolves inside the package.
+fn package_roots(db: &togi_db::Database, package: togi_db::Package) -> Option<Vec<String>> {
+  let root = package.root(db);
+  if root.is_empty() {
+    return None;
+  }
+  let text = std::fs::read_to_string(Path::new(root).join("package.json")).ok()?;
+  let parsed = json::parse_json(&text)?;
+  let mut names: Vec<String> = Vec::new();
+  if let Some(exports) = parsed.get("exports") {
+    collect_strings(exports, &mut names);
+  }
+  if let Some(bin) = parsed.get("bin") {
+    collect_strings(bin, &mut names);
+  }
+  let paths: BTreeSet<String> = package
+    .files(db)
+    .iter()
+    .map(|file| file.path(db).to_owned())
+    .collect();
+  let mut roots: Vec<String> = Vec::new();
+  for name in names {
+    let rel = name.strip_prefix("./").unwrap_or(&name).to_owned();
+    if rel.contains('*') {
+      // A pattern root (`./src/*.tg`): every bundled match is a root.
+      let (pre, suf) = rel.split_once('*').unwrap_or((rel.as_str(), ""));
+      for path in &paths {
+        if path.len() >= pre.len() + suf.len()
+          && path.starts_with(pre)
+          && path.ends_with(suf)
+          && !roots.contains(path)
+        {
+          roots.push(path.clone());
+        }
+      }
+      continue;
+    }
+    for candidate in entry_candidates(&rel) {
+      if paths.contains(&candidate) {
+        if !roots.contains(&candidate) {
+          roots.push(candidate);
+        }
+        break;
+      }
+    }
+  }
+  if roots.is_empty() { None } else { Some(roots) }
+}
+
+/// Every string leaf of a `package.json` value (exports conditions,
+/// bin maps), in written order.
+fn collect_strings(value: &json::Json, out: &mut Vec<String>) {
+  match value {
+    json::Json::String(text) => out.push(text.clone()),
+    json::Json::Array(items) =>
+      for item in items {
+        collect_strings(item, out);
+      },
+    json::Json::Object(fields) =>
+      for (_, item) in fields {
+        collect_strings(item, out);
+      },
+    _ => {},
+  }
+}
+
+/// The package-relative paths entry string `rel` may name: itself,
+/// with a togi extension, or as a directory with an index module.
+fn entry_candidates(rel: &str) -> Vec<String> {
+  let mut out = vec![rel.to_owned()];
+  if Path::new(rel).extension().is_none() {
+    out.push(format!("{rel}.tg"));
+    out.push(format!("{rel}.tgx"));
+    out.push(format!("{rel}/index.tg"));
+    out.push(format!("{rel}/index.tgx"));
+  }
+  out
+}
+
+/// Scans one file's CST for module edges, barrel re-exports and
+/// exports.
+fn scan_file(
+  path: &str,
+  root: &TogiSyntaxNode,
+  files: &BTreeMap<String, togi_db::SourceFile>,
+) -> FileScan {
+  let mut scan = FileScan {
+    edges: BTreeSet::new(),
+    direct_imports: BTreeSet::new(),
+    has_unresolved_edge: false,
+    barrels: Vec::new(),
+    exports: Vec::new(),
+  };
+  for node in root.descendants() {
+    match node.kind() {
+      TogiSyntaxKind::TOGI_IMPORT_DECLARATION => {
+        let Some(import) = TogiImportDeclaration::cast(node) else {
+          continue;
+        };
+        record_edge(
+          path,
+          module_specifier(import.source_clause()),
+          import.specifiers().is_some(),
+          EdgeKind::Import,
+          files,
+          &mut scan,
+        );
+      },
+      TogiSyntaxKind::TOGI_EXPORT_NAMED_DECLARATION => {
+        let Some(decl) = TogiExportNamedDeclaration::cast(node) else {
+          continue;
+        };
+        record_edge(
+          path,
+          module_specifier(decl.source_clause()),
+          false,
+          EdgeKind::ReExport,
+          files,
+          &mut scan,
+        );
+        for spec in &decl.specifiers() {
+          let Ok(spec) = spec else {
+            continue;
+          };
+          let Ok(name_node) = spec.name() else {
+            continue;
+          };
+          let exported = spec
+            .alias()
+            .map_or_else(|| name_info(&name_node), |alias| name_info(&alias));
+          scan.exports.push(exported);
+        }
+      },
+      TogiSyntaxKind::TOGI_EXPORT_ALL_DECLARATION => {
+        let Some(decl) = TogiExportAllDeclaration::cast(node.clone()) else {
+          continue;
+        };
+        let specifier = module_specifier(decl.source_clause());
+        record_edge(
+          path,
+          specifier.clone(),
+          false,
+          EdgeKind::ReExport,
+          files,
+          &mut scan,
+        );
+        match decl.name() {
+          // `export * as ns from …`: a named export of this module.
+          Some(name_node) => scan.exports.push(name_info(&name_node)),
+          // Plain `export *`: a barrel candidate (its names are the
+          // target's exports, reported there when unreachable).
+          None => {
+            if let (Some(spec), Some(target)) = (
+              specifier.as_deref(),
+              specifier
+                .as_deref()
+                .and_then(|spec| resolve_relative(path, spec, files)),
+            ) {
+              scan
+                .barrels
+                .push((spec.to_owned(), target, node.text_trimmed_range()));
+            }
+          },
+        }
+      },
+      _ => scan_declared_export(node, &mut scan),
+    }
+  }
+  scan
+}
+
+/// Records the export of one declaration node whose kind carries an
+/// optional `export` token (`export fn`/`struct`/`enum`/`type`/
+/// `effect`), plus `export default …`. Methods (`fn Type::name`)
+/// export no module-level name and stay out.
+fn scan_declared_export(node: TogiSyntaxNode, scan: &mut FileScan) {
+  match node.kind() {
+    TogiSyntaxKind::TOGI_EXPORT_DEFAULT_DECLARATION => {
+      if TogiExportDefaultDeclaration::cast(node.clone()).is_some() {
+        scan
+          .exports
+          .push(("default".to_owned(), node.text_trimmed_range()));
+      }
+    },
+    TogiSyntaxKind::TOGI_FN_DECLARATION => {
+      if let Some(decl) = TogiFnDeclaration::cast(node)
+        && decl.export_token().is_some()
+        && decl.receiver().is_none()
+        && let Ok(name_node) = decl.name()
+      {
+        scan.exports.push(name_info(&name_node));
+      }
+    },
+    TogiSyntaxKind::TOGI_STRUCT_DECLARATION => {
+      if let Some(decl) = TogiStructDeclaration::cast(node)
+        && decl.export_token().is_some()
+        && let Ok(name_node) = decl.name()
+      {
+        scan.exports.push(name_info(&name_node));
+      }
+    },
+    TogiSyntaxKind::TOGI_ENUM_DECLARATION => {
+      if let Some(decl) = TogiEnumDeclaration::cast(node)
+        && decl.export_token().is_some()
+        && let Ok(name_node) = decl.name()
+      {
+        scan.exports.push(name_info(&name_node));
+      }
+    },
+    TogiSyntaxKind::TOGI_TYPE_ALIAS_DECLARATION => {
+      if let Some(decl) = TogiTypeAliasDeclaration::cast(node)
+        && decl.export_token().is_some()
+        && let Ok(name_node) = decl.name()
+      {
+        scan.exports.push(name_info(&name_node));
+      }
+    },
+    TogiSyntaxKind::TOGI_EFFECT_DECLARATION => {
+      if let Some(decl) = TogiEffectDeclaration::cast(node)
+        && decl.export_token().is_some()
+        && let Ok(name_node) = decl.name()
+      {
+        scan.exports.push(name_info(&name_node));
+      }
+    },
+    TogiSyntaxKind::TOGI_EFFECT_ALIAS_DECLARATION => {
+      if let Some(decl) = TogiEffectAliasDeclaration::cast(node)
+        && decl.export_token().is_some()
+        && let Ok(name_node) = decl.name()
+      {
+        scan.exports.push(name_info(&name_node));
+      }
+    },
+    _ => {},
+  }
+}
+
+/// Records one import/re-export edge from `path`: resolved relative
+/// togi targets join `edges` (and `direct_imports` for bound
+/// imports); a relative togi-looking specifier that resolves
+/// nowhere marks the graph incomplete.
+fn record_edge(
+  path: &str,
+  specifier: Option<String>,
+  has_bindings: bool,
+  kind: EdgeKind,
+  files: &BTreeMap<String, togi_db::SourceFile>,
+  scan: &mut FileScan,
+) {
+  let Some(specifier) = specifier else {
+    return;
+  };
+  if let Some(target) = resolve_relative(path, &specifier, files) {
+    scan.edges.insert(target.clone());
+    if kind == EdgeKind::Import && has_bindings {
+      scan.direct_imports.insert(target);
+    }
+  } else if is_relative_togi_specifier(&specifier) {
+    scan.has_unresolved_edge = true;
+  }
+}
+
+/// The package file a relative togi `specifier` written in the file
+/// at `from_path` names: the lexical join, then the extension and
+/// index candidates. `None` for bare specifiers and misses alike.
+fn resolve_relative(
+  from_path: &str,
+  specifier: &str,
+  files: &BTreeMap<String, togi_db::SourceFile>,
+) -> Option<String> {
+  if !specifier.starts_with("./") && !specifier.starts_with("../") {
+    return None;
+  }
+  let mut segments: Vec<&str> = from_path
+    .rsplit_once('/')
+    .map_or_else(Vec::new, |(dir, _)| dir.split('/').collect());
+  for segment in specifier.split('/') {
+    match segment {
+      "" | "." => {},
+      ".." =>
+        if matches!(segments.last().copied(), Some("..") | None) {
+          segments.push("..");
+        } else {
+          segments.pop();
+        },
+      other => segments.push(other),
+    }
+  }
+  let joined = segments.join("/");
+  entry_candidates(&joined)
+    .into_iter()
+    .find(|candidate| files.contains_key(candidate))
+}
+
+/// Whether `specifier` looks like a relative togi module path (an
+/// explicit `.tg`/`.tgx`, or extensionless): non-togi relatives
+/// (stylesheets, assets) never mark the graph incomplete.
+fn is_relative_togi_specifier(specifier: &str) -> bool {
+  if !specifier.starts_with("./") && !specifier.starts_with("../") {
+    return false;
+  }
+  Path::new(specifier)
+    .extension()
+    .is_none_or(|ext| ext.eq_ignore_ascii_case("tg") || ext.eq_ignore_ascii_case("tgx"))
+}
+
+/// The decoded module specifier of a `from '…'` clause, if any.
+fn module_specifier(clause: Option<TogiModuleSourceClause>) -> Option<String> {
+  let token = clause?.source().ok()?.value().ok()?;
+  Some(decode_string_token(token.text_trimmed()))
+}

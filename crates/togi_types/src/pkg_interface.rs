@@ -2,11 +2,15 @@
 //!
 //! Resolves a bare specifier against `node_modules` walking up from
 //! the package root, reads the resolved `.d.ts`, and when it carries
-//! a supported `/** @togi-interface 1 */` header, turns its
-//! `@togi fn …` tags into real function types (parameters, return,
-//! effect row) instead of the interim `Extern` hole. Self-contained
-//! (no `togi_dts` dependency, which would cycle) with a tiny JSON
-//! reader for `package.json`.
+//! a supported `/** @togi-interface N */` header (the current version
+//! and the one before, ADR-0028), turns its `@togi fn …` tags into
+//! real function types (parameters, return, effect row) instead of
+//! the interim `Extern` hole. A `.d.ts` whose `@togi` tags survive
+//! but whose header is gone (stripped by a tool) or unreadably new
+//! falls back to plain `.d.ts` projection with a one-time upgrade
+//! warning naming the restore. Self-contained (no `togi_dts`
+//! dependency, which would cycle) with a tiny JSON reader for
+//! `package.json`.
 
 use std::{
   collections::{BTreeMap, BTreeSet},
@@ -17,8 +21,13 @@ use togi_db::{Db, Package};
 
 use crate::ty::{DeclKey, EffectApp, EffectRow, Type};
 
-/// The interface-format version this crate understands.
+/// The interface-format version this crate understands: the current
+/// version and the one before it (ADR-0028 reads "the current one
+/// and the one before", the same pairing ADR-0027 uses for emit).
 pub const SUPPORTED_INTERFACE_VERSION: u32 = 1;
+
+/// The previous interface-format version, still read precisely.
+pub const PREVIOUS_INTERFACE_VERSION: u32 = 0;
 
 // ---------- minimal JSON ----------
 #[derive(Debug, Clone)]
@@ -404,8 +413,11 @@ fn dts_candidates(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Vec<Pat
 /// when its `.d.ts` carries a supported `@togi` interface.
 ///
 /// `None` (the interim `Extern` fallback) for uninstalled packages,
-/// non-togi `.d.ts` files, unsupported future interface versions,
-/// and non-function exports.
+/// non-togi `.d.ts` files, and non-function exports. A `.d.ts` that
+/// still carries `@togi` tags but no readable version — the header
+/// stripped by a tool, or a newer format than this build reads —
+/// also falls back, after a one-time warning that an upgrade
+/// restores the precise togi types (ADR-0028).
 #[must_use]
 pub fn bare_pkg_fn_type(
   db: &dyn Db,
@@ -419,9 +431,21 @@ pub fn bare_pkg_fn_type(
   let pkg_json = fs_read_json(&pkg_dir.join("package.json"));
   let dts = resolve_dts(&pkg_dir, pkg_json.as_ref(), &sub)?;
   let text = std::fs::read_to_string(&dts).ok()?;
-  let version = interface_version(&text)?;
-  if version != SUPPORTED_INTERFACE_VERSION {
-    return None;
+  let readable =
+    |version: u32| (PREVIOUS_INTERFACE_VERSION ..= SUPPORTED_INTERFACE_VERSION).contains(&version);
+  match interface_version(&text) {
+    Some(version) if readable(version) => {},
+    // A newer format than this build reads: plain-`.d.ts` fallback.
+    Some(_) => {
+      warn_unreadable_interface(&pkg, &dts);
+      return None;
+    },
+    // Tags survived but the header is gone: a stripped togi package.
+    None if has_togi_tags(&text) => {
+      warn_unreadable_interface(&pkg, &dts);
+      return None;
+    },
+    None => return None,
   }
   let module_key = format!("node_modules/{pkg}");
   for sig in fn_tag_signatures(&text) {
@@ -453,6 +477,54 @@ fn interface_version(dts: &str) -> Option<u32> {
     return None;
   }
   rest[.. digits_len].parse().ok()
+}
+
+/// Whether `text` carries any `@togi` tag (the `@togi-interface`
+/// header itself does not count): a dependency whose tags survive
+/// while its version header was stripped still reads as a togi
+/// package that lost its precise interface.
+fn has_togi_tags(text: &str) -> bool {
+  let mut rest = text;
+  while let Some(index) = rest.find("@togi") {
+    let after = &rest[index + "@togi".len() ..];
+    if !after.starts_with('-')
+      && !after
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+    {
+      return true;
+    }
+    rest = after;
+  }
+  false
+}
+
+/// The one-time (per process, per `.d.ts`) upgrade warning for a
+/// dependency whose `@togi` interface this build cannot read
+/// precisely (ADR-0028): it stays usable through plain `.d.ts`
+/// projection, and upgrading restores its togi types. Printed to
+/// stderr here because this lookup has no diagnostic channel of its
+/// own; the dedupe set keeps a package with many imports to a
+/// single line. A poisoned lock only loses the warning, never the
+/// fallback.
+fn warn_unreadable_interface(pkg: &str, dts: &Path) {
+  static WARNED: std::sync::OnceLock<std::sync::Mutex<BTreeSet<PathBuf>>> =
+    std::sync::OnceLock::new();
+  let warned = WARNED.get_or_init(|| std::sync::Mutex::new(BTreeSet::new()));
+  let fresh = warned
+    .lock()
+    .is_ok_and(|mut set| set.insert(dts.to_path_buf()));
+  if fresh {
+    eprintln!(
+      "warning: `{pkg}` ({}) carries @togi tags without a readable \
+       @togi-interface version; falling back to its plain .d.ts \
+       types — upgrading the dependency (rebuilding it with a \
+       current togi, or upgrading togi for a newer interface \
+       version) restores its precise togi types",
+      dts.display()
+    );
+  }
 }
 
 /// Every `@togi fn …` tag body, in source order.
@@ -1820,5 +1892,35 @@ mod pure_tests {
     assert_eq!(pure_function_entries(&json), ["a", "b/c"]);
     let other = parse_json("{\"togi\":{\"strictContracts\":true}}").unwrap();
     assert_eq!(pure_function_entries(&other), Vec::<String>::new());
+  }
+}
+
+#[cfg(test)]
+mod interface_tests {
+  use super::{has_togi_tags, interface_version};
+
+  #[test]
+  fn interface_versions_read_current_previous_and_future() {
+    assert_eq!(interface_version("/** @togi-interface 1 */"), Some(1));
+    assert_eq!(interface_version("/** @togi-interface 0 */"), Some(0));
+    assert_eq!(interface_version("/** @togi-interface 2 */"), Some(2));
+    assert_eq!(interface_version("export function f(): void;\n"), None);
+    // A non-integer version token is not a version at all.
+    assert_eq!(interface_version("/** @togi-interface 1x */"), None);
+  }
+
+  #[test]
+  fn stripped_header_still_carries_togi_tags() {
+    // The emitted shape with its header line removed: the per-decl
+    // `@togi fn` tag survives, which is the stripped-package signal.
+    let stripped = "/** @togi fn double(x: Int) -> Int */\n\
+                    export function double(x: number): number;\n";
+    assert!(has_togi_tags(stripped));
+    // The header alone is not a tag, and a plain `.d.ts` has neither.
+    assert!(!has_togi_tags("/** @togi-interface 1 */"));
+    assert!(!has_togi_tags("export function f(): void;\n"));
+    assert!(!has_togi_tags(
+      "/** @togiverse */\nexport function f(): void;\n"
+    ));
   }
 }

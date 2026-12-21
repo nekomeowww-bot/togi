@@ -44,6 +44,12 @@
 //!   function, naming the replacement when the tag gives one.
 //! - `sumu/tsdoc-throws`: a bare call to an `@throws`-documented
 //!   function (ADR-0013); `.try` / `?` handling is clean.
+//! - `sumu/dead-code`: an export of a module unreachable from the
+//!   package roots (`package.json` `exports` + `bin`) over
+//!   intra-package imports/re-exports (ADR-0031).
+//! - `sumu/barrel-reexport`: a pedantic warning at a plain
+//!   `export * from '…'` barrel whose target another module also
+//!   imports directly (ADR-0031).
 //! - Project `GritQL` rules (ADR-0034): `.grit` files listed in
 //!   `togi.lint.rules` of the nearest `package.json`, whose
 //!   `register_diagnostic` clauses report under their configured code
@@ -102,6 +108,12 @@ pub const TSDOC_PARAM_CODE: &str = "sumu/tsdoc-param";
 pub const DEPRECATED_CODE: &str = "sumu/tsdoc-deprecated";
 /// The `sumu/tsdoc-throws` rule code (ADR-0013).
 pub const TSDOC_THROWS_CODE: &str = "sumu/tsdoc-throws";
+/// The `sumu/dead-code` rule code (ADR-0031): exports unreachable
+/// from the package roots.
+pub const DEAD_CODE_CODE: &str = "sumu/dead-code";
+/// The `sumu/barrel-reexport` rule code (ADR-0031): a pedantic
+/// barrel `export *` bypassed by direct imports of its target.
+pub const BARREL_REEXPORT_CODE: &str = "sumu/barrel-reexport";
 
 /// Returns the crate name.
 #[must_use]
@@ -347,12 +359,16 @@ pub fn lint_files_with_configs(
     .iter()
     .any(|&(file, _)| has_contract_attributes(db, file));
   let receipt = receipt.then(|| togi_verify::verify_package(db, package, None));
+  // The workspace rules (`sumu/dead-code`, `sumu/barrel-reexport`)
+  // are computed once from the whole package, like the receipt.
+  let mut workspace = rules::workspace::workspace_diagnostics(db, package);
   files
     .iter()
     .map(|(file, config)| {
+      let file_workspace = workspace.remove(file.path(db)).unwrap_or_default();
       (
         *file,
-        lint_file_with_receipt(db, package, *file, config, receipt.as_ref()),
+        lint_file_with_receipt(db, package, *file, config, receipt.as_ref(), file_workspace),
       )
     })
     .collect()
@@ -364,6 +380,7 @@ fn lint_file_with_receipt(
   file: togi_db::SourceFile,
   config: &LintConfig,
   receipt: Option<&togi_verify::VerificationReceipt>,
+  workspace: Vec<LintDiagnostic>,
 ) -> Vec<LintDiagnostic> {
   let parsed = togi_db::parse(db, file);
   let Some(module) = parsed.module() else {
@@ -400,6 +417,9 @@ fn lint_file_with_receipt(
   check_architecture(&root, &file_path, &rules, &mut state);
   check_unproven_contracts(db, receipt, file, &root, &mut state);
   check_tsdoc(&root, &mut state);
+  for diagnostic in workspace {
+    state.push(diagnostic);
+  }
   check_anti_slop(&root, &mut state);
   check_grit_rules(db, file, &grit_rules, &mut state);
   state.diagnostics.sort_by(|a, b| {
@@ -547,3 +567,6 @@ mod tests_anti_slop;
 
 #[cfg(test)]
 mod tests_tsdoc;
+
+#[cfg(test)]
+mod tests_workspace;

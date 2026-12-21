@@ -10,3 +10,4 @@ pub mod naming;
 pub mod pedantic_copy;
 pub mod tsdoc;
 pub mod unused;
+pub mod workspace;
