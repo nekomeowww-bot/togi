@@ -140,15 +140,16 @@ fn check_lean_files(
 }
 
 fn collect_lean_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-  let Ok(entries) = fs::read_dir(dir) else {
-    return;
-  };
-  for entry in entries.flatten() {
+  for entry in walkdir::WalkDir::new(dir).into_iter().flatten() {
+    if entry.depth() == 0 {
+      continue;
+    }
     let path = entry.path();
     if path.is_dir() {
-      collect_lean_files(&path, out);
-    } else if path.extension().is_some_and(|ext| ext == "lean") {
-      out.push(path);
+      continue;
+    }
+    if path.extension().is_some_and(|ext| ext == "lean") {
+      out.push(path.to_path_buf());
     }
   }
 }

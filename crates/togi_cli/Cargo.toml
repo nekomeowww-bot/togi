@@ -28,6 +28,7 @@ togi_dts.workspace = true
 togi_hir.workspace = true
 togi_syntax.workspace = true
 togi_types.workspace = true
+walkdir.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

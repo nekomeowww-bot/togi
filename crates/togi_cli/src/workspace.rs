@@ -5,6 +5,7 @@ use std::{
 };
 
 use togi_syntax::FileKind;
+use walkdir::WalkDir;
 
 pub use crate::paths::{absolute_normalized, common_ancestor, mirror_rel, normalize_path};
 
@@ -28,34 +29,54 @@ pub struct DiskFile {
 ///
 /// Returns an error (already reported on stderr) on I/O or usage problems.
 pub fn collect_disk_files(root: &Path) -> Result<Vec<DiskFile>, (PathBuf, std::io::Error)> {
-  fn walk(
-    base: &Path,
-    current: &Path,
-    out: &mut Vec<(String, PathBuf)>,
-  ) -> Result<(), (PathBuf, std::io::Error)> {
-    let entries = fs::read_dir(current).map_err(|error| (current.to_path_buf(), error))?;
-    let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
-    paths.sort();
-    for path in paths {
-      if path.is_dir() {
-        walk(base, &path, out)?;
-      } else if path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| FileKind::from_extension(ext).is_some())
-      {
-        let rel = path
-          .strip_prefix(base)
-          .unwrap_or(&path)
-          .to_string_lossy()
-          .replace('\\', "/");
-        out.push((rel, path));
-      }
-    }
-    Ok(())
-  }
   let mut found = Vec::new();
-  walk(root, root, &mut found)?;
+  // `WalkDir` does not follow symlinks by default, so a symlink cycle
+  // terminates instead of recursing forever.
+  for entry in WalkDir::new(root) {
+    let entry = entry.map_err(|error| {
+      let path = error
+        .path()
+        .map_or_else(|| root.to_path_buf(), Path::to_path_buf);
+      let io_error = error.into_io_error().unwrap_or_else(|| {
+        std::io::Error::other("directory traversal failed without an I/O error")
+      });
+      (path, io_error)
+    })?;
+    if entry.depth() == 0 {
+      // WalkDir yields the root itself; a non-directory root used to fail
+      // in `read_dir(root)`, so preserve that error instead of collecting
+      // (or silently skipping) the root entry.
+      if !entry.path().is_dir() {
+        return Err(match fs::read_dir(root) {
+          Err(error) => (root.to_path_buf(), error),
+          Ok(_) => (
+            root.to_path_buf(),
+            std::io::Error::new(
+              std::io::ErrorKind::NotADirectory,
+              "collect_disk_files root is not a directory",
+            ),
+          ),
+        });
+      }
+      continue;
+    }
+    let path = entry.path();
+    if path.is_dir() {
+      continue;
+    }
+    if path
+      .extension()
+      .and_then(|ext| ext.to_str())
+      .is_some_and(|ext| FileKind::from_extension(ext).is_some())
+    {
+      let rel = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+      found.push((rel, path.to_path_buf()));
+    }
+  }
   found.sort();
   let mut files = Vec::new();
   for (rel, path) in found {
@@ -144,16 +165,15 @@ pub struct LoadedPackage {
 
 /// Whether `dir` contains any `.tg`/`.tgx` file (recursively, best-effort).
 fn contains_togi_file(dir: &Path) -> bool {
-  let Ok(entries) = fs::read_dir(dir) else {
-    return false;
-  };
-  for entry in entries.flatten() {
+  for entry in WalkDir::new(dir).into_iter().flatten() {
+    if entry.depth() == 0 {
+      continue;
+    }
     let path = entry.path();
     if path.is_dir() {
-      if contains_togi_file(&path) {
-        return true;
-      }
-    } else if path
+      continue;
+    }
+    if path
       .extension()
       .and_then(|ext| ext.to_str())
       .is_some_and(|ext| FileKind::from_extension(ext).is_some())

@@ -2249,6 +2249,7 @@ dependencies = [
  "togi_syntax",
  "togi_types",
  "togi_verify",
+ "walkdir",
 ]
 
 [[package]]
@@ -2455,6 +2456,7 @@ dependencies = [
  "togi_hir",
  "togi_syntax",
  "togi_types",
+ "walkdir",
 ]
 
 [[package]]

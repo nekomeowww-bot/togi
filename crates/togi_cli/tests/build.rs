@@ -99,6 +99,32 @@ fn build_directory_package() {
 }
 
 #[test]
+#[cfg(unix)]
+fn build_package_with_symlink_cycle_in_src_terminates() {
+  // `src/loop` points back at `src/` itself: the recursive walk used to
+  // follow `is_dir()` symlinks forever here. WalkDir does not follow
+  // symlinks, so the build must terminate and find the real files.
+  let dir = root("symlink-cycle");
+  write(&dir, "src/main.tg", MAIN);
+  write(&dir, "src/math.tg", MATH);
+  std::os::unix::fs::symlink(dir.join("src"), dir.join("src/loop")).unwrap();
+
+  let (status, stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "build failed: {stdout}\n{stderr}");
+  let files = dist_files(&dir);
+  assert!(
+    files.contains_key("main.js") && files.contains_key("math.js"),
+    "the real .tg files must still be found, got {:?}",
+    files.keys().collect::<Vec<_>>()
+  );
+  assert!(
+    !files.keys().any(|rel| rel.contains("loop")),
+    "the symlink cycle must not be descended into, got {:?}",
+    files.keys().collect::<Vec<_>>()
+  );
+}
+
+#[test]
 fn build_directory_writes_nothing_on_error() {
   let dir = root("err");
   write(
