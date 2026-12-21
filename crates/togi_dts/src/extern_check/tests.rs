@@ -1171,6 +1171,67 @@ fn extern_inner_block_shadow_does_not_gate_outer_live_push() {
 }
 
 #[test]
+fn extern_conditional_unclassifiable_call_plus_live_is_gated() {
+  // DeepSeek MEDIUM: a branch calling a local closure (`make()`)
+  // whose callee is not externish is unclassifiable on its own; the
+  // conditional with a live sibling must still gate (fail-closed),
+  // in either branch order. The probe traces the closure's inner
+  // fresh return.
+  for init in [
+    "if true { make() } else { scene.children }",
+    "if true { scene.children } else { make() }",
+    "match true { true => make(), false => scene.children }",
+    "match true { true => scene.children, false => make() }",
+  ] {
+    let source = format!(
+      "import {{ fresh, scene }} from 'libpkg'\n\
+       export fn bad() -> Int with Js {{\n\
+       \x20 let make = () => fresh()\n\
+       \x20 let xs = {init}\n\
+       \x20 xs.push(3)\n\
+       \x20 xs.length\n\
+       }}\n"
+    );
+    let diagnostics = check_with_libpkg(&source, false);
+    assert_eq!(diagnostics.len(), 1, "init `{init}`: {diagnostics:?}");
+    assert_eq!(diagnostics[0].code(), "togi/assign-to-immutable");
+    assert_eq!(
+      u32::from(diagnostics[0].range().expect("range").start()),
+      offset_of(&source, "xs.push"),
+      "init `{init}` diagnostic must point at the receiver: {diagnostics:?}"
+    );
+  }
+
+  // Every branch live (through the same conditional shape) passes.
+  let source = "import { scene } from 'libpkg'\n\
+                export fn good() -> Int with Js {\n\
+                \x20 let xs = if true { scene.children } else { scene.children }\n\
+                \x20 xs.push(3)\n\
+                \x20 xs.length\n\
+                }\n";
+  let diagnostics = check_with_libpkg(source, false);
+  assert!(
+    diagnostics.is_empty(),
+    "all-live conditional push must pass, got {diagnostics:?}"
+  );
+
+  // Unclassifiable-only conditional (no classified branch at all):
+  // stays unclassified — documented residual, no gate invented.
+  let source = "import { fresh } from 'libpkg'\n\
+                export fn bad() -> Int with Js {\n\
+                \x20 let make = () => fresh()\n\
+                \x20 let xs = if true { make() } else { make() }\n\
+                \x20 xs.push(3)\n\
+                \x20 xs.length\n\
+                }\n";
+  let diagnostics = check_with_libpkg(source, false);
+  assert!(
+    diagnostics.is_empty(),
+    "unclassifiable-only conditional stays unclassified, got {diagnostics:?}"
+  );
+}
+
+#[test]
 fn extern_return_arrays_override_flips_projection() {
   // The providing package's `togi.returnArrays: "JsArray"` flips
   // returns to live `JsArray`, so the immutable push passes.

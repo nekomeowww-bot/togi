@@ -102,10 +102,17 @@ impl ModuleChecker<'_> {
     }
     let (object, name) = (*object, name.clone());
     // Concrete receiver types (`Array`/`JsArray`/…) already carry
-    // the `togi_types` mutability gate; only opaque extern
-    // receivers are projected here.
+    // the `togi_types` mutability gate; only opaque receivers are
+    // projected here. `Unknown` counts as opaque, not concrete: a
+    // conditional joining an unclassifiable local-closure call
+    // stamps its binding `Unknown`, and classification below (which
+    // still decides, returning no candidate for unknown origins)
+    // must get to see it.
     let receiver_ty = self.contexts[ctx_index].expr_type(object);
-    if receiver_ty.as_ref().is_some_and(|ty| !ty.is_extern()) {
+    if receiver_ty
+      .as_ref()
+      .is_some_and(|ty| !ty.is_extern() && !ty.is_unknown())
+    {
       return;
     }
     let Some(classified) = self.classify_receiver(ctx_index, object, 0) else {
@@ -142,7 +149,9 @@ impl ModuleChecker<'_> {
   /// initializer (tuple-pattern bindings trace to their element);
   /// conditional initializers combine their branch origins (any
   /// fresh branch is fresh, live only when every branch is live;
-  /// an unclassifiable branch never downgrades a fresh verdict).
+  /// an unclassifiable call/match branch beside a live branch is
+  /// fresh too — see [`Self::classify_branches`]; an unclassifiable
+  /// branch never downgrades a fresh verdict).
   fn classify_receiver(&self, ctx_index: usize, id: ExprId, depth: usize) -> Option<Classified> {
     if depth > 8 {
       return None;
@@ -218,11 +227,30 @@ impl ModuleChecker<'_> {
   /// inside one branch gates the whole value. An unclassifiable
   /// branch does not veto a fresh verdict from a sibling branch, so
   /// the probe is a fresh branch's origin expression whenever one is
-  /// known (order-independent); with no fresh branch and not every
-  /// branch live (e.g. a tuple-over-call origin), the conditional
-  /// stays unclassified — a documented residual, never fail-open on
-  /// a known-fresh path. A missing `else`, or an empty `match`,
-  /// also stays unclassified.
+  /// known (order-independent).
+  ///
+  /// Fail-closed extension for unclassifiable *call/match* origins:
+  /// a call whose callee is not externish (e.g. a local closure
+  /// `let make = () => fresh(); make()`) classifies to `None` on
+  /// its own, so a conditional mixing it with a known-live branch
+  /// used to return `None` and slip the gate. Such a branch could
+  /// be a fresh return, so when at least one (other) branch is
+  /// known live and one branch is an unclassifiable call/match
+  /// origin ([`Self::branch_could_be_fresh`]), the verdict is
+  /// fresh. Probe selection for that verdict: the unclassifiable
+  /// branch's inner fresh-returning call when traceable
+  /// ([`Self::trace_inner_fresh`]: a let-bound closure callee whose
+  /// body is a fresh extern call), else the first branch (whose
+  /// probe projects under the fresh origin; a documented residual
+  /// — the fallback can hide behind a non-collection first branch).
+  ///
+  /// Documented residuals staying unclassified: a conditional with
+  /// no classified branch at all (unclassifiable-only — no live
+  /// sibling proves an extern-collection conditional, so no gate is
+  /// invented); an unclassifiable branch beside live that is not a
+  /// call/match origin (a parameter, a tuple-over-call origin);
+  /// a missing `else`, or an empty `match`. Never fail-open on a
+  /// known-fresh path.
   fn classify_branches(
     &self,
     ctx_index: usize,
@@ -232,6 +260,7 @@ impl ModuleChecker<'_> {
     if branches.is_empty() {
       return None;
     }
+    let mut values: Vec<Option<ExprId>> = Vec::new();
     let mut classifieds: Vec<Option<Classified>> = Vec::new();
     for branch in branches {
       let branch = *branch;
@@ -240,6 +269,7 @@ impl ModuleChecker<'_> {
         _ => Some(branch),
       };
       classifieds.push(value.and_then(|value| self.classify_receiver(ctx_index, value, depth + 1)));
+      values.push(value);
     }
     // Probe a fresh branch, preferring one whose imported
     // declaration returns a collection type: probing a fresh
@@ -270,15 +300,170 @@ impl ModuleChecker<'_> {
         .as_ref()
         .is_some_and(|classified| classified.origin == CollectionOrigin::Live)
     }) {
-      let live = classifieds.into_iter().flatten().next()?;
+      let live = classifieds.iter().flatten().next()?;
       return Some(Classified {
         probe_ctx: live.probe_ctx,
         probe_expr: live.probe_expr,
         origin: CollectionOrigin::Live,
-        root_name: live.root_name,
+        root_name: live.root_name.clone(),
+      });
+    }
+    // No classified-fresh branch and not every branch live: a
+    // known-live sibling plus an unclassifiable call/match branch
+    // is fresh (that branch could be a fresh return). An
+    // unclassifiable-only conditional (no live sibling) stays
+    // unclassified — documented above.
+    let has_live = classifieds
+      .iter()
+      .flatten()
+      .any(|classified| classified.origin == CollectionOrigin::Live);
+    let could_be_fresh: Vec<bool> = values
+      .iter()
+      .zip(&classifieds)
+      .map(|(value, classified)| {
+        classified.is_none()
+          && value.is_some_and(|value| self.branch_could_be_fresh(ctx_index, value, depth + 1))
+      })
+      .collect();
+    if has_live && could_be_fresh.iter().any(|could| *could) {
+      // Probe the unclassifiable branch's inner fresh-returning
+      // call when traceable, else the first branch (documented
+      // fallback above).
+      for (value, could) in values.iter().zip(&could_be_fresh) {
+        if *could
+          && let Some(value) = value
+          && let Some(traced) = self.trace_inner_fresh(ctx_index, *value, depth + 1)
+        {
+          return Some(Classified {
+            probe_ctx: traced.probe_ctx,
+            probe_expr: traced.probe_expr,
+            origin: CollectionOrigin::Fresh,
+            root_name: traced.root_name,
+          });
+        }
+      }
+      let probe_expr = values.first().copied().flatten().unwrap_or(branches[0]);
+      return Some(Classified {
+        probe_ctx: ctx_index,
+        probe_expr,
+        origin: CollectionOrigin::Fresh,
+        root_name: self.root_name(ctx_index, probe_expr),
       });
     }
     None
+  }
+
+  /// Whether the (unclassified) branch value `id` is a call/match
+  /// origin that could be a fresh return: a call whose callee is
+  /// not externish (a local closure call such as `make()`), an
+  /// `.await`/block/`let`-name wrapping one, or a nested
+  /// conditional with such an arm. Other unclassifiable origins
+  /// (parameters, tuple-over-call names, literals) answer `false`.
+  fn branch_could_be_fresh(&self, ctx_index: usize, id: ExprId, depth: usize) -> bool {
+    if depth > 8 {
+      return false;
+    }
+    let ctx = &self.contexts[ctx_index];
+    match ctx.body.exprs.get(id.index()) {
+      Some(Expr::Call { .. }) => true,
+      Some(Expr::Await(inner)) => self.branch_could_be_fresh(ctx_index, *inner, depth + 1),
+      Some(Expr::Block { statements, tail }) => block_value(statements, *tail)
+        .is_some_and(|value| self.branch_could_be_fresh(ctx_index, value, depth + 1)),
+      Some(Expr::If {
+        then_branch,
+        else_branch,
+        ..
+      }) =>
+        self.branch_could_be_fresh(ctx_index, *then_branch, depth + 1)
+          || else_branch
+            .is_some_and(|branch| self.branch_could_be_fresh(ctx_index, branch, depth + 1)),
+      Some(Expr::Match { arms, .. }) => arms
+        .iter()
+        .any(|arm| self.branch_could_be_fresh(ctx_index, arm.body, depth + 1)),
+      Some(Expr::Name(name)) => {
+        let name = name.clone();
+        self
+          .find_binding(ctx_index, &name, id)
+          .and_then(|(init_ctx, pattern, init)| {
+            let origin =
+              pattern_origin_expr(&self.contexts[init_ctx].body, pattern, init, &name, 0)?;
+            Some((init_ctx, origin))
+          })
+          .is_some_and(|(init_ctx, origin)| self.branch_could_be_fresh(init_ctx, origin, depth + 1))
+      },
+      _ => false,
+    }
+  }
+
+  /// The inner fresh-returning call behind an unclassifiable
+  /// branch value, when traceable: a call whose callee is a
+  /// let-bound closure (or a closure literal) whose body — through
+  /// blocks, name aliases and nested conditionals — classifies
+  /// fresh. The returned classification names that inner call as
+  /// the probe. `None` when the callee's origin cannot be followed
+  /// to such a call (the caller then probes the first branch).
+  fn trace_inner_fresh(&self, ctx_index: usize, id: ExprId, depth: usize) -> Option<Classified> {
+    if depth > 8 {
+      return None;
+    }
+    let ctx = &self.contexts[ctx_index];
+    match ctx.body.exprs.get(id.index())? {
+      Expr::Call { callee, .. } => {
+        let callee = *callee;
+        // Resolve the callee to the expression it denotes: a name
+        // bound by `let` follows its (pattern-traced) initializer,
+        // a closure literal is used as written.
+        let (origin_ctx, origin) = match self.contexts[ctx_index].body.exprs.get(callee.index()) {
+          Some(Expr::Name(name)) => {
+            let name = name.clone();
+            let (init_ctx, pattern, init) = self.find_binding(ctx_index, &name, callee)?;
+            let origin =
+              pattern_origin_expr(&self.contexts[init_ctx].body, pattern, init, &name, 0)?;
+            (init_ctx, origin)
+          },
+          Some(Expr::Closure { .. }) => (ctx_index, callee),
+          _ => return None,
+        };
+        self.trace_inner_fresh(origin_ctx, origin, depth + 1)
+      },
+      Expr::Closure { body, .. } => {
+        let body = *body;
+        let value = match self.contexts[ctx_index].body.exprs.get(body.index()) {
+          Some(Expr::Block { statements, tail }) => block_value(statements, *tail),
+          _ => Some(body),
+        };
+        let classified = self.classify_receiver(ctx_index, value?, depth + 1)?;
+        (classified.origin == CollectionOrigin::Fresh).then_some(classified)
+      },
+      Expr::Await(inner) => {
+        let inner = *inner;
+        self.trace_inner_fresh(ctx_index, inner, depth + 1)
+      },
+      Expr::Block { statements, tail } => {
+        let value = block_value(statements, *tail)?;
+        self.trace_inner_fresh(ctx_index, value, depth + 1)
+      },
+      Expr::Name(name) => {
+        let name = name.clone();
+        let (init_ctx, pattern, init) = self.find_binding(ctx_index, &name, id)?;
+        let origin = pattern_origin_expr(&self.contexts[init_ctx].body, pattern, init, &name, 0)?;
+        self.trace_inner_fresh(init_ctx, origin, depth + 1)
+      },
+      Expr::If {
+        then_branch,
+        else_branch,
+        ..
+      } => {
+        let branches = [*then_branch, (*else_branch)?];
+        branches
+          .iter()
+          .find_map(|branch| self.trace_inner_fresh(ctx_index, *branch, depth + 1))
+      },
+      Expr::Match { arms, .. } => arms
+        .iter()
+        .find_map(|arm| self.trace_inner_fresh(ctx_index, arm.body, depth + 1)),
+      _ => None,
+    }
   }
 
   /// Whether `classified`'s probe is a plain imported call whose
