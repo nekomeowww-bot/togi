@@ -141,8 +141,8 @@ impl ModuleChecker<'_> {
   /// results are fresh returns. Names bound by `let` follow their
   /// initializer (tuple-pattern bindings trace to their element);
   /// conditional initializers combine their branch origins (any
-  /// live branch is live, all-fresh is fresh, an unclassifiable
-  /// branch vetoes classification).
+  /// fresh branch is fresh, live only when every branch is live;
+  /// an unclassifiable branch never downgrades a fresh verdict).
   fn classify_receiver(&self, ctx_index: usize, id: ExprId, depth: usize) -> Option<Classified> {
     if depth > 8 {
       return None;
@@ -203,10 +203,16 @@ impl ModuleChecker<'_> {
   }
 
   /// Classifies a conditional by combining its branch origins: any
-  /// live branch makes the value live, every branch fresh makes it
-  /// fresh, and a missing `else` or an unclassifiable branch vetoes
-  /// classification (conservative: no gate). The probe is the
-  /// deciding branch's origin expression.
+  /// fresh branch makes the value fresh (the gate applies — the
+  /// result may be a plain `Array`/`Map`), and the value is live
+  /// only when every branch is live. An unclassifiable branch does
+  /// not downgrade a fresh verdict from another branch, so the
+  /// probe is a fresh branch's origin expression whenever one is
+  /// known (order-independent); with no fresh branch and not every
+  /// branch live (e.g. a `match` or tuple-over-call origin), the
+  /// conditional stays unclassified — a documented residual, never
+  /// fail-open on a known-fresh path. A missing `else` also stays
+  /// unclassified.
   fn classify_if(
     &self,
     ctx_index: usize,
@@ -215,31 +221,83 @@ impl ModuleChecker<'_> {
     depth: usize,
   ) -> Option<Classified> {
     let else_branch = else_branch?;
-    let mut classifieds: Vec<Classified> = Vec::new();
+    let mut classifieds: Vec<Option<Classified>> = Vec::new();
     for branch in [then_branch, else_branch] {
       let value = match self.contexts[ctx_index].body.exprs.get(branch.index()) {
-        Some(Expr::Block { statements, tail }) => block_value(statements, *tail)?,
-        _ => branch,
+        Some(Expr::Block { statements, tail }) => block_value(statements, *tail),
+        _ => Some(branch),
       };
-      classifieds.push(self.classify_receiver(ctx_index, value, depth + 1)?);
+      classifieds.push(value.and_then(|value| self.classify_receiver(ctx_index, value, depth + 1)));
     }
-    if let Some(live) = classifieds
+    // Probe a fresh branch, preferring one whose imported
+    // declaration returns a collection type: probing a fresh
+    // non-collection branch (a string return) would hide a gated
+    // fresh array/map branch in the other arm, making the verdict
+    // depend on branch order.
+    let fresh = classifieds
       .iter()
-      .find(|classified| classified.origin == CollectionOrigin::Live)
-    {
+      .flatten()
+      .filter(|classified| classified.origin == CollectionOrigin::Fresh)
+      .find(|classified| self.declared_return_is_collection(classified))
+      .or_else(|| {
+        classifieds
+          .iter()
+          .flatten()
+          .find(|classified| classified.origin == CollectionOrigin::Fresh)
+      });
+    if let Some(fresh) = fresh {
+      return Some(Classified {
+        probe_ctx: fresh.probe_ctx,
+        probe_expr: fresh.probe_expr,
+        origin: CollectionOrigin::Fresh,
+        root_name: fresh.root_name.clone(),
+      });
+    }
+    if classifieds.iter().all(|classified| {
+      classified
+        .as_ref()
+        .is_some_and(|classified| classified.origin == CollectionOrigin::Live)
+    }) {
+      let live = classifieds.into_iter().flatten().next()?;
       return Some(Classified {
         probe_ctx: live.probe_ctx,
         probe_expr: live.probe_expr,
         origin: CollectionOrigin::Live,
-        root_name: live.root_name.clone(),
+        root_name: live.root_name,
       });
     }
-    let first = classifieds.into_iter().next()?;
-    Some(Classified {
-      probe_ctx: first.probe_ctx,
-      probe_expr: first.probe_expr,
-      origin: CollectionOrigin::Fresh,
-      root_name: first.root_name,
+    None
+  }
+
+  /// Whether `classified`'s probe is a plain imported call whose
+  /// `.d.ts` declaration returns an array/map type. Only the
+  /// probe-selection signal for conditional branches; every other
+  /// shape answers `false` and the caller falls back to the first
+  /// fresh branch.
+  fn declared_return_is_collection(&self, classified: &Classified) -> bool {
+    let ctx = &self.contexts[classified.probe_ctx];
+    let Some(Expr::Call { callee, .. }) = ctx.body.exprs.get(classified.probe_expr.index()) else {
+      return false;
+    };
+    let Some(Expr::Name(name)) = ctx.body.exprs.get(callee.index()) else {
+      return false;
+    };
+    let Some(spec) = self.import_specifier_for(name) else {
+      return false;
+    };
+    let Ok(resolution) = self.resolver.resolve_dts(&self.containing_file, &spec) else {
+      return false;
+    };
+    let Ok(text) = std::fs::read_to_string(resolution.path()) else {
+      return false;
+    };
+    declared_return_text(&text, name).is_some_and(|ret| {
+      let ret = ret.trim();
+      ret.ends_with("[]")
+        || ret.contains("Array<")
+        || ret.contains("Map<")
+        || ret.contains("ReadonlyArray<")
+        || ret.contains("ReadonlyMap<")
     })
   }
 
@@ -432,9 +490,88 @@ pub(super) fn return_arrays_from_package_json(text: &str) -> bool {
     == Some("JsArray")
 }
 
+/// The declared return-type text of `name` in a `.d.ts` source: a
+/// `function` declaration's return annotation, or a `const` arrow
+/// type's result. A best-effort text scan used only to choose
+/// which fresh conditional branch to probe; `None` keeps the
+/// first-fresh fallback.
+fn declared_return_text(text: &str, name: &str) -> Option<String> {
+  fn boundary(bytes: &[u8], index: usize) -> bool {
+    bytes
+      .get(index)
+      .is_none_or(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_' && *byte != b'$')
+  }
+  fn type_until_semicolon(types: &str) -> String {
+    let bytes = types.as_bytes();
+    let mut depth = 0_i32;
+    let mut index = 0;
+    while index < bytes.len() {
+      match bytes[index] {
+        b'=' if bytes.get(index + 1) == Some(&b'>') => index += 1,
+        b'<' | b'(' | b'{' | b'[' => depth += 1,
+        b'>' | b')' | b'}' | b']' => depth -= 1,
+        b';' if depth <= 0 => return types[.. index].to_owned(),
+        _ => {},
+      }
+      index += 1;
+    }
+    types.to_owned()
+  }
+  for (start, _) in text.match_indices("function") {
+    if !boundary(text.as_bytes(), start + "function".len()) {
+      continue;
+    }
+    let rest = text[start + "function".len() ..].trim_start();
+    if !rest.starts_with(name) || !boundary(rest.as_bytes(), name.len()) {
+      continue;
+    }
+    let rest = &rest[name.len() ..];
+    let Some(open) = rest.find('(') else { continue };
+    let bytes = rest.as_bytes();
+    let mut depth = 0_i32;
+    let mut close = None;
+    for (index, byte) in bytes.iter().enumerate().skip(open) {
+      match byte {
+        b'(' => depth += 1,
+        b')' => {
+          depth -= 1;
+          if depth == 0 {
+            close = Some(index);
+            break;
+          }
+        },
+        _ => {},
+      }
+    }
+    let Some(close) = close else { continue };
+    let after = rest[close + 1 ..].trim_start();
+    if let Some(types) = after.strip_prefix(':') {
+      return Some(type_until_semicolon(types));
+    }
+  }
+  for (start, _) in text.match_indices("const") {
+    if !boundary(text.as_bytes(), start + "const".len()) {
+      continue;
+    }
+    let rest = text[start + "const".len() ..].trim_start();
+    if !rest.starts_with(name) || !boundary(rest.as_bytes(), name.len()) {
+      continue;
+    }
+    let rest = &rest[name.len() ..];
+    let Some(colon) = rest.find(':') else {
+      continue;
+    };
+    let Some(arrow) = rest[colon ..].find("=>") else {
+      continue;
+    };
+    return Some(type_until_semicolon(&rest[colon + arrow + 2 ..]));
+  }
+  None
+}
+
 #[cfg(test)]
 mod tests {
-  use super::return_arrays_from_package_json;
+  use super::{declared_return_text, return_arrays_from_package_json};
 
   #[test]
   fn return_arrays_reader_honors_only_exact_jsarray() {
@@ -450,5 +587,30 @@ mod tests {
     assert!(!return_arrays_from_package_json("{\"togi\":{}}"));
     assert!(!return_arrays_from_package_json("{}"));
     assert!(!return_arrays_from_package_json("not json"));
+  }
+
+  #[test]
+  fn declared_return_text_reads_function_and_arrow_returns() {
+    let text = "export declare function fresh(): number[];\n\
+                export declare function freshStr(): string;\n\
+                export declare const make: () => Map<string, number[]>;\n\
+                export declare function fresh2(extra: { x: number }): Array<string>;\n";
+    assert_eq!(
+      declared_return_text(text, "fresh").as_deref(),
+      Some(" number[]")
+    );
+    assert_eq!(
+      declared_return_text(text, "freshStr").as_deref(),
+      Some(" string")
+    );
+    assert_eq!(
+      declared_return_text(text, "fresh2").as_deref(),
+      Some(" Array<string>")
+    );
+    assert_eq!(
+      declared_return_text(text, "make").as_deref(),
+      Some(" Map<string, number[]>")
+    );
+    assert_eq!(declared_return_text(text, "missing"), None);
   }
 }

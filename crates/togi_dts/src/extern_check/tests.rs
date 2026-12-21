@@ -822,14 +822,15 @@ fn check_with_libpkg(source: &str, return_arrays_js: bool) -> Vec<togi_db::Diagn
   .expect("write libpkg package.json");
   std::fs::write(
     pkg_dir.join("index.js"),
-    "export const scene = { children: [] }\nexport function fresh() { return [] }\n",
+    "export const scene = { children: [] }\nexport function fresh() { return [] }\nexport function freshStr() { return '' }\n",
   )
   .expect("write libpkg index.js");
   std::fs::write(
     pkg_dir.join("index.d.ts"),
     "export interface Scene { children: number[] }\n\
      export declare const scene: Scene;\n\
-     export declare function fresh(): number[];\n",
+     export declare function fresh(): number[];\n\
+     export declare function freshStr(): string;\n",
   )
   .expect("write libpkg index.d.ts");
   let db = Database::default();
@@ -933,18 +934,64 @@ fn extern_conditional_init_fresh_push_on_immutable_is_rejected() {
   assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
   assert_eq!(diagnostics[0].code(), "togi/assign-to-immutable");
 
-  // Any live branch makes the combination live: the push passes.
+  // Any fresh branch makes the combination fresh (a live result is
+  // only possible when every branch is live): the push is gated.
   let source = "import { fresh, scene } from 'libpkg'\n\
-                export fn good() -> Int with Js {\n\
+                export fn bad() -> Int with Js {\n\
                 \x20 let xs = if true { fresh() } else { scene.children }\n\
+                \x20 xs.push(3)\n\
+                \x20 xs.length\n\
+                }\n";
+  let diagnostics = check_with_libpkg(source, false);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert_eq!(diagnostics[0].code(), "togi/assign-to-immutable");
+
+  // Same verdict with the branches swapped.
+  let source = "import { fresh, scene } from 'libpkg'\n\
+                export fn bad() -> Int with Js {\n\
+                \x20 let xs = if true { scene.children } else { fresh() }\n\
+                \x20 xs.push(3)\n\
+                \x20 xs.length\n\
+                }\n";
+  let diagnostics = check_with_libpkg(source, false);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert_eq!(diagnostics[0].code(), "togi/assign-to-immutable");
+
+  // Every branch live: the combination is live and the push passes.
+  let source = "import { scene } from 'libpkg'\n\
+                export fn good() -> Int with Js {\n\
+                \x20 let xs = if true { scene.children } else { scene.children }\n\
                 \x20 xs.push(3)\n\
                 \x20 xs.length\n\
                 }\n";
   let diagnostics = check_with_libpkg(source, false);
   assert!(
     diagnostics.is_empty(),
-    "mixed fresh/live conditional push must pass, got {diagnostics:?}"
+    "all-live conditional push must pass, got {diagnostics:?}"
   );
+}
+
+#[test]
+fn extern_conditional_fresh_probe_is_order_independent() {
+  // The deciding (fresh) branch is probed, not merely whichever
+  // branch comes first: a fresh string return in one branch must not
+  // hide the fresh array return in the other, in either order.
+  for init in [
+    "if true { freshStr() } else { fresh() }",
+    "if true { fresh() } else { freshStr() }",
+  ] {
+    let source = format!(
+      "import {{ fresh, freshStr }} from 'libpkg'\n\
+       export fn bad() -> Int with Js {{\n\
+       \x20 let xs = {init}\n\
+       \x20 xs.push(3)\n\
+       \x20 xs.length\n\
+       }}\n"
+    );
+    let diagnostics = check_with_libpkg(&source, false);
+    assert_eq!(diagnostics.len(), 1, "init `{init}`: {diagnostics:?}");
+    assert_eq!(diagnostics[0].code(), "togi/assign-to-immutable");
+  }
 }
 
 #[test]
