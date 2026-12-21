@@ -327,17 +327,20 @@ impl Checker<'_> {
       Some(Expr::Member { object, .. } | Expr::Index { object, .. }) => Some(*object),
       _ => None,
     };
-    if let Some(object) = object_id
-      && let Some(object_ty) = self.expr_types.get(&object).cloned()
-      && (self.resolve(&object_ty).is_extern()
-        || self.resolve(&object_ty).is_js_array()
-        || self.resolve(&object_ty).is_js_map())
-    {
+    let object_is_js = object_id.is_some_and(|object| {
+      self.expr_types.get(&object).is_some_and(|object_ty| {
+        self.resolve(object_ty).is_extern()
+          || self.resolve(object_ty).is_js_array()
+          || self.resolve(object_ty).is_js_map()
+      })
+    });
+    if object_is_js {
       // An index/member write on an `Extern` value performs `Js`
       // (reading a member does not); the same holds for a write
       // through a live `JsArray`/`JsMap` reference (ADR-0024).
       self.add_effect(native_js_app(), target);
     }
+    let mut assigned_value_ty: Option<Type> = None;
     match operator {
       Some(op) => {
         let value_ty = self.infer(value, None);
@@ -359,6 +362,7 @@ impl Checker<'_> {
         {
           let expected = target_ty.clone();
           let found = self.infer(value, None);
+          assigned_value_ty = Some(found.clone());
           if !self.assignable_snapshot(&expected, &found)
             && !self.try_widen_mut_binding(target, &expected, &found)
           {
@@ -366,9 +370,20 @@ impl Checker<'_> {
             self.mismatch(IssueAt::Expr(value), &expected, &found);
           }
         } else {
-          let _ = self.infer(value, None);
+          assigned_value_ty = Some(self.infer(value, None));
         }
       },
+    }
+    // ADR-0016: storing a function value into a member/index of an
+    // extern-typed object hands it to JavaScript exactly like an
+    // extern-call argument does, so the same escape check applies
+    // (the `Async` half against the member's declared type).
+    if operator.is_none()
+      && object_is_js
+      && let Some(value_ty) = assigned_value_ty
+    {
+      let promise_ok = self.extern_member_accepts_promise(target);
+      self.check_function_escapes_to_js(value, &value_ty, promise_ok);
     }
   }
 

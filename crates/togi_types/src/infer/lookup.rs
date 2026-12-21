@@ -504,6 +504,33 @@ impl Checker<'_> {
         continue;
       };
       let source = import.source.as_deref()?;
+      if binding.kind != togi_hir::ImportBindingKind::Namespace && segments.len() > 1 {
+        // A member call on a named-import object (`api.register(cb)`):
+        // the member's declared parameter decides, exactly as for a
+        // direct `register(cb)` import — the member name as a
+        // top-level declaration first, then the object's `.d.ts`
+        // member declaration.
+        let member = segments.last()?.clone();
+        if let Some(verdict) = crate::pkg_interface::dts_param_accepts_promise(
+          self.db,
+          self.package,
+          self.file.path(self.db),
+          source,
+          &member,
+          arg_name,
+          arg_index,
+        ) {
+          return Some(verdict);
+        }
+        let chain: Vec<String> = segments[1 ..].to_vec();
+        return self.dts_member_param_accepts_promise(
+          source,
+          &binding.imported.clone(),
+          &chain,
+          arg_name,
+          arg_index,
+        );
+      }
       let imported = if binding.kind == togi_hir::ImportBindingKind::Namespace {
         if segments.len() != 2 {
           return None;
@@ -526,6 +553,104 @@ impl Checker<'_> {
       );
     }
     None
+  }
+
+  /// Whether the declared type of the member at `target` (an
+  /// assignment target such as `el.onclick`) accepts a function
+  /// performing `Async`: read from the root import's `.d.ts` object
+  /// declaration (`export declare const el: { onclick: () => void }`).
+  /// `Some(false)` only on positive evidence of a concrete
+  /// non-`Promise` return; `None` otherwise (the `ctl` prohibition
+  /// in `check_function_escapes_to_js` is unconditional).
+  pub(super) fn extern_member_accepts_promise(&mut self, target: ExprId) -> Option<bool> {
+    let segments = self.path_segments(target);
+    if segments.len() < 2 {
+      return None;
+    }
+    let head = segments.first()?;
+    if self.scopes.iter().any(|scope| scope.contains_key(head)) || self.module_level_binds(head) {
+      return None;
+    }
+    for item in &self.tree.items {
+      let Item::Import(import) = item else {
+        continue;
+      };
+      let Some(binding) = import
+        .bindings
+        .iter()
+        .find(|binding| &binding.local == head)
+      else {
+        continue;
+      };
+      let source = import.source.as_deref()?;
+      let (object_name, chain): (String, Vec<String>) =
+        if binding.kind == togi_hir::ImportBindingKind::Namespace {
+          if segments.len() < 3 {
+            return None;
+          }
+          (segments[1].clone(), segments[2 ..].to_vec())
+        } else {
+          (binding.imported.clone(), segments[1 ..].to_vec())
+        };
+      let text = self.read_extern_dts_text(source)?;
+      return dts_member_value_accepts_promise(&text, &object_name, &chain, 0);
+    }
+    None
+  }
+
+  /// The `Promise` verdict for one parameter of a member of the
+  /// imported object `imported`, following `chain` through nested
+  /// object member types to the called member.
+  fn dts_member_param_accepts_promise(
+    &self,
+    source: &str,
+    imported: &str,
+    chain: &[String],
+    arg_name: Option<&str>,
+    arg_index: usize,
+  ) -> Option<bool> {
+    let text = self.read_extern_dts_text(source)?;
+    dts_member_param_accepts_promise(&text, imported, chain, arg_name, arg_index, 0)
+  }
+
+  /// Reads the `.d.ts` text a relative or bare specifier resolves
+  /// to (mirroring `pkg_interface::dts_param_accepts_promise`'s
+  /// file choice for the relative case; bare packages try the
+  /// common `node_modules` shapes).
+  fn read_extern_dts_text(&self, source: &str) -> Option<String> {
+    let root = std::path::Path::new(self.package.root(self.db));
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some((pkg, sub)) = crate::pkg_interface::split_bare(source) {
+      let pkg_dir = root.join("node_modules").join(&pkg);
+      if sub.is_empty() {
+        if let Ok(pkg_json) = std::fs::read_to_string(pkg_dir.join("package.json"))
+          && let Some(types) = json_string_field(&pkg_json, "types")
+            .or_else(|| json_string_field(&pkg_json, "typings"))
+        {
+          candidates.push(pkg_dir.join(types));
+        }
+        candidates.push(pkg_dir.join("index.d.ts"));
+      } else {
+        let base = pkg_dir.join(&sub);
+        candidates.push(base.clone());
+        candidates.push(base.with_extension("d.ts"));
+        candidates.push(base.join("index.d.ts"));
+      }
+    } else {
+      let file_abs = root.join(self.file.path(self.db));
+      let from_dir = file_abs.parent().map_or_else(
+        || std::path::Path::new(".").to_path_buf(),
+        std::path::Path::to_path_buf,
+      );
+      let base = from_dir.join(source);
+      candidates.push(base.clone());
+      candidates.push(base.with_extension("d.ts"));
+      candidates.push(base.join("index.d.ts"));
+    }
+    let selected = candidates
+      .into_iter()
+      .find(|p| p.is_file() && p.to_string_lossy().contains(".d."))?;
+    std::fs::read_to_string(selected).ok()
   }
 
   pub(super) fn body_type(&mut self, id: HirTypeId, top_param: bool, at: IssueAt) -> Type {
@@ -570,4 +695,487 @@ impl Checker<'_> {
       _ => Vec::new(),
     }
   }
+}
+
+/// A `d.ts` member call verdict: the parameter at `arg_index` (or
+/// `arg_name`) of the last member of `chain` on object `imported`.
+fn dts_member_param_accepts_promise(
+  text: &str,
+  imported: &str,
+  chain: &[String],
+  arg_name: Option<&str>,
+  arg_index: usize,
+  depth: usize,
+) -> Option<bool> {
+  if depth > 8 || chain.is_empty() {
+    return None;
+  }
+  let inner = dts_object_inner(text, imported, depth)?;
+  let (last, head) = chain.split_last()?;
+  let mut current = inner;
+  for seg in head {
+    let segment = dts_member_segment(&current, seg)?;
+    let ty = dts_member_type_text(&segment, seg)?;
+    current = dts_type_to_object_inner(text, &ty, depth + 1)?;
+  }
+  let segment = dts_member_segment(&current, last)?;
+  let params = dts_member_params_text(&segment, last)?;
+  dts_param_verdict(&params, arg_name, arg_index)
+}
+
+/// A `d.ts` member value verdict: whether the last member of
+/// `chain` on object `imported` is a function type whose declared
+/// return accepts a `Promise`.
+fn dts_member_value_accepts_promise(
+  text: &str,
+  imported: &str,
+  chain: &[String],
+  depth: usize,
+) -> Option<bool> {
+  if depth > 8 || chain.is_empty() {
+    return None;
+  }
+  let inner = dts_object_inner(text, imported, depth)?;
+  let (last, head) = chain.split_last()?;
+  let mut current = inner;
+  for seg in head {
+    let segment = dts_member_segment(&current, seg)?;
+    let ty = dts_member_type_text(&segment, seg)?;
+    current = dts_type_to_object_inner(text, &ty, depth + 1)?;
+  }
+  let segment = dts_member_segment(&current, last)?;
+  dts_member_fn_return_verdict(&segment, last)
+}
+
+/// The `{…}` inner text of the object type `imported` names: a
+/// `const imported: {…}` / `type` / `interface` declaration (or a
+/// named type it references), else a `const imported = {…}` value.
+fn dts_object_inner(text: &str, imported: &str, depth: usize) -> Option<String> {
+  if depth > 8 {
+    return None;
+  }
+  if let Some(after) = dts_decl_after_name(text, &["const", "let", "var"], imported) {
+    let rest = text[after ..].trim_start();
+    if let Some(ty) = rest.strip_prefix(':') {
+      return dts_type_to_object_inner(text, ty, depth + 1);
+    }
+    if let Some(value) = rest.strip_prefix('=') {
+      let value = value.trim_start();
+      if value.starts_with('{') {
+        let close = dts_matching(value, 0, '{', '}')?;
+        return Some(value[1 .. close].to_owned());
+      }
+    }
+    return None;
+  }
+  dts_named_type_inner(text, imported, depth)
+}
+
+/// The object `{…}` inner text a type text denotes: a brace block
+/// directly, or a named interface/type alias it references.
+fn dts_type_to_object_inner(full: &str, ty: &str, depth: usize) -> Option<String> {
+  if depth > 8 {
+    return None;
+  }
+  let ty = dts_strip_outer_parens(ty.trim().trim_end_matches(';'));
+  if ty.starts_with('{') {
+    let close = dts_matching(ty, 0, '{', '}')?;
+    return Some(ty[1 .. close].to_owned());
+  }
+  // A named (possibly qualified/generic) reference: follow its
+  // interface/alias declaration.
+  let name = ty
+    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$' || c == '.'))
+    .next()?
+    .rsplit('.')
+    .next()?;
+  if name.is_empty() {
+    return None;
+  }
+  dts_named_type_inner(full, name, depth + 1)
+}
+
+/// The `{…}` inner text of `interface <name> … {…}` or
+/// `type <name> … = {…}` (following a further alias reference).
+fn dts_named_type_inner(text: &str, name: &str, depth: usize) -> Option<String> {
+  if depth > 8 {
+    return None;
+  }
+  if let Some(after) = dts_decl_after_name(text, &["interface"], name) {
+    let brace = text[after ..].find('{')? + after;
+    let close = dts_matching(text, brace, '{', '}')?;
+    return Some(text[brace + 1 .. close].to_owned());
+  }
+  if let Some(after) = dts_decl_after_name(text, &["type"], name) {
+    let rest = text[after ..].trim_start();
+    let rest = if let Some(stripped) = rest.strip_prefix('<') {
+      let close = dts_matching(&format!("<{stripped}"), 0, '<', '>')?;
+      rest[close + 1 ..].trim_start()
+    } else {
+      rest
+    };
+    let ty = rest.strip_prefix('=')?.trim_start();
+    return dts_type_to_object_inner(text, ty, depth + 1);
+  }
+  None
+}
+
+/// Byte index just past the declaration of `name` introduced by
+/// any of `keywords` (`const api`, `interface Api`, …).
+fn dts_decl_after_name(text: &str, keywords: &[&str], name: &str) -> Option<usize> {
+  let mut start = 0;
+  while let Some(rel) = text[start ..].find(name) {
+    let at = start + rel;
+    let before_ok = text[.. at]
+      .chars()
+      .next_back()
+      .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '$'));
+    let after_idx = at + name.len();
+    let after_ok = text[after_idx ..]
+      .chars()
+      .next()
+      .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '$'));
+    if before_ok
+      && after_ok
+      && keywords
+        .iter()
+        .any(|kw| dts_prev_word_is(text[.. at].trim_end(), kw))
+    {
+      return Some(after_idx);
+    }
+    start = at + name.len();
+  }
+  None
+}
+
+fn dts_prev_word_is(before: &str, kw: &str) -> bool {
+  let word: String = before
+    .chars()
+    .rev()
+    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+    .collect::<String>()
+    .chars()
+    .rev()
+    .collect();
+  word == kw
+}
+
+/// The raw segment text of member `member` inside an object-type
+/// inner text (to its top-level `;`/`,`/next-member boundary).
+fn dts_member_segment(inner: &str, member: &str) -> Option<String> {
+  let mut i = 0;
+  let mut depth: i32 = 0;
+  while i < inner.len() {
+    let ch = inner[i ..].chars().next()?;
+    match ch {
+      '(' | '[' | '{' | '<' => depth += 1,
+      ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+      _ => {},
+    }
+    if depth == 0 && (ch.is_alphabetic() || ch == '_' || ch == '$') {
+      let word_end = inner[i ..]
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .map_or(inner.len(), |rel| i + rel);
+      if &inner[i .. word_end] == member {
+        let next = inner[word_end ..].trim_start();
+        if next.starts_with('(') || next.starts_with(':') || next.starts_with('?') {
+          return Some(inner[i .. dts_member_end(inner, i)].trim().to_owned());
+        }
+      }
+      i = word_end;
+      continue;
+    }
+    i += ch.len_utf8();
+  }
+  None
+}
+
+fn dts_member_end(inner: &str, start: usize) -> usize {
+  let mut depth: i32 = 0;
+  let mut i = start;
+  while i < inner.len() {
+    let ch = inner[i ..].chars().next().unwrap_or(' ');
+    match ch {
+      '(' | '[' | '{' | '<' => depth += 1,
+      ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+      ';' | ',' if depth <= 0 => return i,
+      '\n' if depth <= 0 => {
+        let so_far = inner[start .. i].trim_end();
+        let complete = so_far.contains(':') || so_far.contains("=>") || so_far.ends_with(')');
+        let dangling = so_far.ends_with(':')
+          || so_far.ends_with(',')
+          || so_far.ends_with("=>")
+          || so_far.ends_with('|');
+        if complete && !dangling {
+          return i;
+        }
+      },
+      _ => {},
+    }
+    i += ch.len_utf8();
+  }
+  inner.len()
+}
+
+/// The declared type text of a member: after its `:` for a
+/// property, or a reconstructed `(params) => ret` for a method.
+fn dts_member_type_text(segment: &str, member: &str) -> Option<String> {
+  let after = segment.strip_prefix(member)?;
+  let after = after
+    .trim_start()
+    .strip_prefix('?')
+    .unwrap_or(after)
+    .trim_start();
+  if let Some(ty) = after.strip_prefix(':') {
+    return Some(ty.trim().trim_end_matches(';').trim().to_owned());
+  }
+  if after.starts_with('(') {
+    let close = dts_matching(after, 0, '(', ')')?;
+    let params = &after[..= close];
+    let tail = after[close + 1 ..].trim_start();
+    let returned = tail.strip_prefix(':').map_or("any", str::trim);
+    return Some(format!(
+      "{params} => {}",
+      returned.trim_end_matches(';').trim()
+    ));
+  }
+  None
+}
+
+/// The parameter-list text of a member: a method's own parens, or
+/// the parens of its property function type.
+fn dts_member_params_text(segment: &str, member: &str) -> Option<String> {
+  let after = segment.strip_prefix(member)?;
+  let after = after
+    .trim_start()
+    .strip_prefix('?')
+    .unwrap_or(after)
+    .trim_start();
+  if after.starts_with('(') {
+    let close = dts_matching(after, 0, '(', ')')?;
+    return Some(after[1 .. close].to_owned());
+  }
+  let ty = after.strip_prefix(':')?.trim_start();
+  let ty = dts_strip_outer_parens(ty);
+  if ty.starts_with('(') {
+    let close = dts_matching(ty, 0, '(', ')')?;
+    // The parens must be the function's own (followed by `=>`).
+    if ty[close + 1 ..].trim_start().starts_with("=>") {
+      return Some(ty[1 .. close].to_owned());
+    }
+  }
+  None
+}
+
+/// Whether a member's own declared return accepts a `Promise`
+/// (property function type or method return annotation).
+fn dts_member_fn_return_verdict(segment: &str, member: &str) -> Option<bool> {
+  let after = segment.strip_prefix(member)?;
+  let after = after
+    .trim_start()
+    .strip_prefix('?')
+    .unwrap_or(after)
+    .trim_start();
+  if after.starts_with('(') {
+    let close = dts_matching(after, 0, '(', ')')?;
+    let tail = after[close + 1 ..].trim_start();
+    let returned = tail.strip_prefix(':')?;
+    return dts_ret_verdict(returned);
+  }
+  let ty = after.strip_prefix(':')?;
+  dts_fn_return_verdict(ty)
+}
+
+/// The verdict for one parameter of a parameter list: its type
+/// must be a function type whose return is the answer.
+fn dts_param_verdict(params: &str, arg_name: Option<&str>, arg_index: usize) -> Option<bool> {
+  let params = dts_split_top_level(params, ',');
+  let param = match arg_name {
+    Some(want) => params.iter().find(|p| {
+      let name = p
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('?');
+      name == want
+    })?,
+    None => params.get(arg_index)?,
+  };
+  let colon = dts_find_top_level(param, ':')?;
+  dts_fn_return_verdict(param[colon + 1 ..].trim())
+}
+
+fn dts_fn_return_verdict(ty: &str) -> Option<bool> {
+  let ty = dts_strip_outer_parens(ty.trim().trim_end_matches(';'));
+  let arrow = dts_fn_arrow(ty)?;
+  dts_ret_verdict(&ty[arrow + 2 ..])
+}
+
+fn dts_ret_verdict(ret: &str) -> Option<bool> {
+  let parts = dts_split_top_level(ret.trim().trim_end_matches(';'), '|');
+  let mut saw = false;
+  let mut all_concrete = true;
+  for part in &parts {
+    let part = dts_strip_outer_parens(part.trim());
+    if part.is_empty() {
+      continue;
+    }
+    saw = true;
+    if part.starts_with("PromiseLike") || part.starts_with("Promise") {
+      return Some(true);
+    }
+    let token: String = part
+      .chars()
+      .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+      .collect();
+    if !matches!(
+      token.as_str(),
+      "void"
+        | "undefined"
+        | "null"
+        | "never"
+        | "number"
+        | "string"
+        | "boolean"
+        | "bigint"
+        | "symbol"
+        | "object"
+    ) {
+      all_concrete = false;
+    }
+  }
+  if saw && all_concrete {
+    Some(false)
+  } else {
+    None
+  }
+}
+
+fn dts_fn_arrow(text: &str) -> Option<usize> {
+  let mut depth: i32 = 0;
+  let chars: Vec<(usize, char)> = text.char_indices().collect();
+  for (pos, (idx, ch)) in chars.iter().enumerate() {
+    match ch {
+      '(' | '[' | '{' | '<' => depth += 1,
+      ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+      '=' if depth <= 0 && chars.get(pos + 1).is_some_and(|(_, c)| *c == '>') => {
+        return Some(*idx);
+      },
+      _ => {},
+    }
+  }
+  None
+}
+
+fn dts_strip_outer_parens(mut text: &str) -> &str {
+  loop {
+    let trimmed = text.trim();
+    if trimmed.starts_with('(')
+      && let Some(close) = dts_matching(trimmed, 0, '(', ')')
+      && trimmed[close + 1 ..].trim().is_empty()
+    {
+      text = &trimmed[1 .. close];
+    } else {
+      return trimmed;
+    }
+  }
+}
+
+/// Index of the `close_ch` matching the `open_ch` at `open`,
+/// honouring string literals and comments.
+fn dts_matching(text: &str, open: usize, open_ch: char, close_ch: char) -> Option<usize> {
+  let chars: Vec<(usize, char)> = text[open ..].char_indices().collect();
+  let mut depth: i32 = 0;
+  let mut in_str: Option<char> = None;
+  let mut i = 0;
+  while i < chars.len() {
+    let (rel, ch) = chars[i];
+    let idx = open + rel;
+    i += 1;
+    if let Some(q) = in_str {
+      if ch == q {
+        in_str = None;
+      } else if ch == '\\' {
+        i += 1;
+      }
+      continue;
+    }
+    match ch {
+      '"' | '\'' | '`' => in_str = Some(ch),
+      '/' if chars.get(i).is_some_and(|(_, c)| *c == '/') => {
+        while i < chars.len() && chars[i].1 != '\n' {
+          i += 1;
+        }
+      },
+      '/' if chars.get(i).is_some_and(|(_, c)| *c == '*') => {
+        i += 1;
+        while i < chars.len() {
+          let c = chars[i].1;
+          i += 1;
+          if c == '*' && chars.get(i).is_some_and(|(_, next)| *next == '/') {
+            i += 1;
+            break;
+          }
+        }
+      },
+      c if c == open_ch => depth += 1,
+      c if c == close_ch => {
+        if close_ch == '>' && text[.. idx].ends_with('-') {
+          continue;
+        }
+        depth -= 1;
+        if depth == 0 {
+          return Some(idx);
+        }
+      },
+      _ => {},
+    }
+  }
+  None
+}
+
+fn dts_find_top_level(text: &str, target: char) -> Option<usize> {
+  let mut depth: i32 = 0;
+  for (idx, ch) in text.char_indices() {
+    match ch {
+      '<' if text[.. idx].ends_with('-') => {},
+      '(' | '[' | '{' | '<' => depth += 1,
+      ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+      c if c == target && depth <= 0 => return Some(idx),
+      _ => {},
+    }
+  }
+  None
+}
+
+fn dts_split_top_level(text: &str, sep: char) -> Vec<String> {
+  let mut out = Vec::new();
+  let mut depth: i32 = 0;
+  let mut start = 0;
+  for (idx, ch) in text.char_indices() {
+    match ch {
+      '<' if text[.. idx].ends_with('-') => {},
+      '(' | '[' | '{' | '<' => depth += 1,
+      ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+      c if c == sep && depth <= 0 => {
+        out.push(text[start .. idx].to_owned());
+        start = idx + ch.len_utf8();
+      },
+      _ => {},
+    }
+  }
+  out.push(text[start ..].to_owned());
+  out
+}
+
+/// The string value of a top-level `"field": "value"` pair in a
+/// JSON text (last-resort `types` lookup for bare packages).
+fn json_string_field(text: &str, field: &str) -> Option<String> {
+  let needle = format!("\"{field}\"");
+  let at = text.find(&needle)? + needle.len();
+  let rest = text[at ..].trim_start().strip_prefix(':')?.trim_start();
+  let rest = rest.strip_prefix('"')?;
+  let end = rest.find('"')?;
+  Some(rest[.. end].to_owned())
 }
