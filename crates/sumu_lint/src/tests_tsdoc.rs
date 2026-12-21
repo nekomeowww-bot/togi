@@ -225,6 +225,113 @@ fn deprecated_replacement_may_be_an_imported_name() {
 }
 
 #[test]
+fn if_let_shadowed_calls_are_clean_but_else_calls_warn() {
+  let shadowed = "/** @deprecated use newFn instead */\n\
+                  export fn oldFn(x: Int) -> Int = x\n\
+                  export fn newFn(x: Int) -> Int = x\n\
+                  /** @throws boom */\nexport fn mayFail(x: Int) -> Int = x\n\
+                  export fn useIt(maybeFn: Int, maybe2: Int) -> Int {\n  \
+                  if let oldFn = maybeFn { oldFn(1) } else { 0 }\n}\n\
+                  export fn useWhile(maybeFn: Int) -> Int {\n  \
+                  while let mayFail = maybeFn { mayFail(1) }\n  0\n}\n";
+  let diags = lint(shadowed, "main.tg");
+  assert!(
+    diags
+      .iter()
+      .all(|diag| diag.code != DEPRECATED_CODE && diag.code != TSDOC_THROWS_CODE),
+    "{diags:?}"
+  );
+
+  let in_else = "/** @deprecated use newFn instead */\n\
+                 export fn oldFn(x: Int) -> Int = x\n\
+                 export fn newFn(x: Int) -> Int = x\n\
+                 export fn useIt(maybeFn: Int) -> Int {\n  \
+                 if let oldFn = maybeFn { 0 } else { oldFn(1) }\n}\n";
+  let diags = lint(in_else, "main.tg");
+  assert!(
+    diags.iter().any(|diag| diag.code == DEPRECATED_CODE),
+    "{diags:?}"
+  );
+}
+
+#[test]
+fn nested_fn_shadowed_calls_are_clean_but_outside_scope_warns() {
+  let source = "/** @deprecated use newFn instead */\n\
+                export fn oldFn(x: Int) -> Int = x\n\
+                export fn newFn(x: Int) -> Int = x\n\
+                /** @throws boom */\nexport fn mayFail(x: Int) -> Int = x\n\
+                export fn useIt() -> Int {\n  \
+                let before = oldFn(1) + mayFail(2)\n  \
+                fn oldFn(x: Int) -> Int = x + before\n  \
+                fn mayFail(x: Int) -> Int = x + before\n  \
+                oldFn(1) + mayFail(2)\n}\n\
+                export fn after() -> Int = oldFn(3)\n";
+  let diags = lint(source, "main.tg");
+  let deprecated = diags
+    .iter()
+    .filter(|diag| diag.code == DEPRECATED_CODE)
+    .count();
+  // The hoisted block-local `oldFn` shadows the deprecated one inside
+  // `useIt` (including the earlier call); only `after` warns.
+  assert_eq!(deprecated, 1, "{diags:?}");
+  assert!(
+    diags.iter().all(|diag| diag.code != TSDOC_THROWS_CODE),
+    "{diags:?}"
+  );
+}
+
+#[test]
+fn negated_use_names_the_surviving_replacement() {
+  for text in [
+    "Do not use oldFn; use newFn instead",
+    "don't use oldFn; use newFn instead",
+    "never use oldFn; use newFn instead",
+  ] {
+    let source = format!(
+      "/** @deprecated {text} */\n\
+       export fn oldFn(x: Int) -> Int = x\n\
+       export fn newFn(x: Int) -> Int = x\n\
+       export fn useIt() -> Int = oldFn(1)\n"
+    );
+    let diags = lint(&source, "main.tg");
+    let deprecated: Vec<_> = diags
+      .iter()
+      .filter(|diag| diag.code == DEPRECATED_CODE)
+      .collect();
+    assert_eq!(deprecated.len(), 1, "{diags:?}");
+    assert!(
+      deprecated[0].message.contains("use `newFn` instead"),
+      "{diags:?}"
+    );
+    assert!(
+      !deprecated[0].message.contains("use `oldFn` instead"),
+      "{diags:?}"
+    );
+  }
+}
+
+#[test]
+fn only_negated_use_falls_back_to_the_tag_text() {
+  let source = "/** @deprecated Do not use oldFn */\n\
+                export fn oldFn(x: Int) -> Int = x\n\
+                export fn useIt() -> Int = oldFn(1)\n";
+  let diags = lint(source, "main.tg");
+  let deprecated: Vec<_> = diags
+    .iter()
+    .filter(|diag| diag.code == DEPRECATED_CODE)
+    .collect();
+  assert_eq!(deprecated.len(), 1, "{diags:?}");
+  assert!(
+    deprecated[0].message.contains("Do not use oldFn"),
+    "{diags:?}"
+  );
+  assert!(
+    !deprecated[0].message.contains("use `oldFn` instead"),
+    "{diags:?}"
+  );
+}
+
+#[test]
 fn throws_inside_enclosing_try_argument_still_warns() {
   let source = "/** @throws boom */\nexport fn mayFail(x: Int) -> Int = x\n\
                 export fn wrap(y: Int) -> Int = y\n\

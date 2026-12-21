@@ -38,7 +38,9 @@ use togi_syntax::{
   TogiFnDeclaration,
   TogiForStatement,
   TogiIdentifierPattern,
+  TogiIfExpression,
   TogiImportDeclaration,
+  TogiLetCondition,
   TogiLetStatement,
   TogiMatchArm,
   TogiMemberExpression,
@@ -49,6 +51,7 @@ use togi_syntax::{
   TogiSyntaxKind,
   TogiSyntaxNode,
   TogiTypeAliasDeclaration,
+  TogiWhileStatement,
 };
 
 use super::naming::ignored_name;
@@ -203,8 +206,10 @@ fn collect_import_names(node: &TogiSyntaxNode, known: &mut BTreeSet<String>) {
 /// Names bound by parameters and locals, scoped to where each binding
 /// is visible: parameters to their function/closure/handler clause,
 /// `let` bindings to the rest of their enclosing scope (never their
-/// own initializer), `for` bindings to the loop body, and match-arm
-/// bindings to the arm.
+/// own initializer), `for` bindings to the loop body, match-arm
+/// bindings to the arm, `if let`/`while let` bindings to the then
+/// branch/body, and nested (block-local) `fn` declarations to their
+/// whole enclosing scope (local `fn`s are hoisted within their block).
 fn collect_shadow_bindings(root: &TogiSyntaxNode) -> BTreeMap<String, Vec<TextRange>> {
   let mut bindings: BTreeMap<String, Vec<TextRange>> = BTreeMap::new();
   let insert = |name: String, scope: TextRange, bindings: &mut BTreeMap<String, Vec<TextRange>>| {
@@ -268,6 +273,14 @@ fn collect_shadow_bindings(root: &TogiSyntaxNode) -> BTreeMap<String, Vec<TextRa
           insert(name, scope, &mut bindings);
         }
       },
+      TogiSyntaxKind::TOGI_LET_CONDITION =>
+        for (name, scope) in let_condition_bindings(&node) {
+          insert(name, scope, &mut bindings);
+        },
+      TogiSyntaxKind::TOGI_FN_DECLARATION =>
+        if let Some((name, scope)) = nested_fn_binding(&node) {
+          insert(name, scope, &mut bindings);
+        },
       TogiSyntaxKind::TOGI_PIPE_PARAMETER => {
         let Some(parameter) = TogiPipeParameter::cast(node.clone()) else {
           continue;
@@ -288,6 +301,98 @@ fn collect_shadow_bindings(root: &TogiSyntaxNode) -> BTreeMap<String, Vec<TextRa
     }
   }
   bindings
+}
+
+/// The range an `if let`/`while let` binding is visible over: the
+/// `then` branch of the `if`, or the body of the `while` (never the
+/// condition's own initializer or an `else` branch).
+fn let_condition_scope(node: &TogiSyntaxNode) -> TextRange {
+  if let Some(parent) = node.parent() {
+    match parent.kind() {
+      TogiSyntaxKind::TOGI_IF_EXPRESSION => {
+        if let Some(if_expression) = TogiIfExpression::cast(parent)
+          && let Ok(branch) = if_expression.then_branch()
+        {
+          return branch.syntax().text_range_with_trivia();
+        }
+      },
+      TogiSyntaxKind::TOGI_WHILE_STATEMENT => {
+        if let Some(while_statement) = TogiWhileStatement::cast(parent)
+          && let Ok(body) = while_statement.body()
+        {
+          return body.syntax().text_range_with_trivia();
+        }
+      },
+      _ => {},
+    }
+  }
+  node.text_range_with_trivia()
+}
+
+/// The `(name, scope)` bindings of an `if let`/`while let` pattern.
+fn let_condition_bindings(node: &TogiSyntaxNode) -> Vec<(String, TextRange)> {
+  let Some(condition) = TogiLetCondition::cast(node.clone()) else {
+    return Vec::new();
+  };
+  let Ok(pattern) = condition.pattern() else {
+    return Vec::new();
+  };
+  let scope = let_condition_scope(node);
+  pattern_binding_names(pattern.syntax())
+    .into_iter()
+    .map(|name| (name, scope))
+    .collect()
+}
+
+/// The `(name, scope)` binding of a block-local `fn` declaration.
+/// Only a nested `fn` shadows a same-named top-level declaration;
+/// top-level (and method) declarations are the names the registries
+/// themselves hold, never shadows.
+fn nested_fn_binding(node: &TogiSyntaxNode) -> Option<(String, TextRange)> {
+  let decl = TogiFnDeclaration::cast(node.clone())?;
+  if decl.receiver().is_some() || !is_nested_fn(node) {
+    return None;
+  }
+  let name = name_info(&decl.name().ok()?).0;
+  (!name.is_empty()).then(|| (name, parent_scope_range(node)))
+}
+
+/// Whether `node` is a `fn` declaration nested inside a block,
+/// function, or closure, rather than a top-level declaration.
+fn is_nested_fn(node: &TogiSyntaxNode) -> bool {
+  parent_ancestors(node).any(|ancestor| {
+    matches!(
+      ancestor.kind(),
+      TogiSyntaxKind::TOGI_BLOCK_EXPRESSION
+        | TogiSyntaxKind::TOGI_FN_DECLARATION
+        | TogiSyntaxKind::TOGI_CLOSURE_EXPRESSION
+        | TogiSyntaxKind::TOGI_FN_CLOSURE_EXPRESSION
+    )
+  })
+}
+
+/// The ancestors of `node`, excluding `node` itself (`ancestors()`
+/// yields the node first, which would match a `fn` against itself).
+fn parent_ancestors(node: &TogiSyntaxNode) -> impl Iterator<Item = TogiSyntaxNode> {
+  std::iter::successors(node.parent(), TogiSyntaxNode::parent)
+}
+
+/// The nearest enclosing scope of `node` among its parents (as in
+/// `enclosing_scope_range`, but skipping `node` itself).
+fn parent_scope_range(node: &TogiSyntaxNode) -> TextRange {
+  for ancestor in parent_ancestors(node) {
+    if matches!(
+      ancestor.kind(),
+      TogiSyntaxKind::TOGI_BLOCK_EXPRESSION
+        | TogiSyntaxKind::TOGI_FN_DECLARATION
+        | TogiSyntaxKind::TOGI_MODULE
+        | TogiSyntaxKind::TOGI_CLOSURE_EXPRESSION
+        | TogiSyntaxKind::TOGI_MATCH_ARM
+    ) {
+      return ancestor.text_range_with_trivia();
+    }
+  }
+  node.text_range_with_trivia()
 }
 
 /// The range a parameter binding is visible over: its enclosing
@@ -767,7 +872,9 @@ fn call_is_handled(node: &TogiSyntaxNode) -> bool {
 /// non-keyword identifier (or a qualified/dotted chain ending in one)
 /// that resolves to a declaration in this file (`known`); prose like
 /// `use with care` names no replacement and falls back to quoting
-/// the tag text.
+/// the tag text. A `use X` candidate negated by a preceding
+/// `not`/`n't`/`never` (`Do not use oldFn; use newFn instead`) is
+/// skipped in favor of the first surviving resolved candidate.
 fn replacement_from(text: &str, known: &BTreeSet<String>) -> Option<String> {
   let tokens: Vec<String> = text.split_whitespace().filter_map(clean_token).collect();
   for (index, token) in tokens.iter().enumerate() {
@@ -783,7 +890,10 @@ fn replacement_from(text: &str, known: &BTreeSet<String>) -> Option<String> {
       "favor" | "favour" => (2, tokens.get(index + 1).is_some_and(|next| next == "of")),
       _ => (0, false),
     };
-    if well_formed && let Some(candidate) = tokens.get(index + skip) {
+    if well_formed
+      && !(lower == "use" && use_is_negated(&tokens, index))
+      && let Some(candidate) = tokens.get(index + skip)
+    {
       let candidate = candidate.trim_matches('.');
       if resolves_to_declaration(candidate, known) {
         return Some(candidate.to_owned());
@@ -791,6 +901,25 @@ fn replacement_from(text: &str, known: &BTreeSet<String>) -> Option<String> {
     }
   }
   None
+}
+
+/// Whether the `use` at `index` is negated by its preceding token
+/// (`not`, `never`, `cannot`, or an `n't` contraction), allowing one
+/// intervening `to` (`not to use X`).
+fn use_is_negated(tokens: &[String], index: usize) -> bool {
+  let is_negation = |token: &str| {
+    let lower = token.to_ascii_lowercase();
+    lower == "not" || lower == "never" || lower == "cannot" || lower.ends_with("n't")
+  };
+  let Some(previous) = index.checked_sub(1).and_then(|at| tokens.get(at)) else {
+    return false;
+  };
+  is_negation(previous)
+    || (previous.eq_ignore_ascii_case("to")
+      && index
+        .checked_sub(2)
+        .and_then(|at| tokens.get(at))
+        .is_some_and(|token| is_negation(token)))
 }
 
 /// Whether `candidate` is a non-keyword identifier chain whose last
