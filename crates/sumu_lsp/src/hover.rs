@@ -96,13 +96,46 @@ impl Server {
     // An imported JavaScript name carries its `.d.ts` JSDoc when
     // it has one (ADR-0010 row 10.3), above the inferred type the
     // cursor name expression resolves to (`Extern` when the
-    // cursor is on the import binding itself).
+    // cursor is on the import binding itself). The JSDoc attaches
+    // only to the import binding itself or to a name expression
+    // resolving to it (`expr_hover` matched one at the cursor):
+    // a same-named field, member selector or object key is
+    // neither, and locals and top-level items returned above, so
+    // none of them ever carry the import's JSDoc.
     let expr = self.expr_hover(doc, word, offset);
-    match (expr, self.imported_jsdoc(doc, word)) {
+    let jsdoc = if expr.is_some() || self.on_import_binding(doc, word, offset) {
+      self.imported_jsdoc(doc, word)
+    } else {
+      None
+    };
+    match (expr, jsdoc) {
       (Some(base), Some(jsdoc)) => Some(format!("{jsdoc}\n\n{base}")),
       (None, Some(jsdoc)) => Some(format!("{jsdoc}\n\n{word}: Extern")),
       (base, None) => base,
     }
+  }
+
+  /// Whether `offset` is on the local-name token of an import
+  /// binding for `word` (its `imports` source range): the import
+  /// binding itself, as opposed to a same-named field, member
+  /// selector or object key elsewhere in the document.
+  pub fn on_import_binding(&self, doc: &Document, word: &str, offset: usize) -> bool {
+    let with = togi_hir::module_item_tree_with_source_map(&self.db, doc.file);
+    for (item, item_map) in with.tree.items.iter().zip(&with.source_map.items) {
+      let Item::Import(import) = item else {
+        continue;
+      };
+      for (index, binding) in import.bindings.iter().enumerate() {
+        if binding.local == word
+          && let Some(range) = item_map.imports.get(index)
+          && (u32::from(range.start()) as usize) <= offset
+          && offset <= u32::from(range.end()) as usize
+        {
+          return true;
+        }
+      }
+    }
+    false
   }
 
   /// The `.d.ts` `JSDoc` of `word` when it is a named/default import
@@ -488,6 +521,96 @@ mod tests {
     let third = server.imported_jsdoc(doc, "add").expect("JSDoc resolves");
     assert!(third.contains("edited edition"), "{third}");
     assert_eq!(server.jsdoc_builds.get(), 3, "a changed .d.ts rebuilds");
+
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn jsdoc_attaches_only_to_the_import_binding_and_its_uses() {
+    // Regression: JSDoc attached to any same-named identifier —
+    // hovering a struct field, member selector or object key
+    // named like a JS import returned that import's `.d.ts` JSDoc
+    // plus a fabricated `add: Extern`. Only the import binding
+    // itself and name expressions resolving to it may carry the
+    // JSDoc; locals never do.
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+      "sumu-lsp-jsdoc-binding-test-{}-{unique}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |rel: &str, text: &str| {
+      let path = root.join(rel);
+      std::fs::create_dir_all(path.parent().expect("parent")).expect("create dirs");
+      std::fs::write(path, text).expect("write fixture");
+    };
+    write(
+      "node_modules/libpkg/package.json",
+      "{\"name\":\"libpkg\",\"type\":\"module\",\"exports\":{\".\":{\"types\":\"./index.d.ts\",\"import\":\"./index.js\"}}}",
+    );
+    write(
+      "node_modules/libpkg/index.d.ts",
+      "/** Adds two numbers. */\nexport declare function add(a: number, b: number): number;\n",
+    );
+    write(
+      "node_modules/libpkg/index.js",
+      "export function add(a, b) { return a + b }\n",
+    );
+    let source = "import { add } from 'libpkg'\n\
+                  struct S { add: Int }\n\
+                  fn paramUser(add: Int) -> Int = add\n\
+                  fn letUser() -> Int {\n  \
+                    let add = 3\n  \
+                    add\n\
+                  }\n\
+                  export fn f(p: S) -> Int with Js {\n  \
+                    let rec = { add: 1 }\n  \
+                    p.add + rec.add + add(1, 2)\n\
+                  }\n";
+    let uri = format!("file://{}/src/m.tg", root.display());
+
+    let mut server = Server::new();
+    server.open_document(uri, source.to_owned());
+    let doc = server.docs.values().next().expect("open document");
+    let at = |needle: &str, delta: usize| source.find(needle).expect("fixture needle") + delta;
+    let hover = |offset: usize| server.hover_text(doc, "add", offset);
+
+    // The import binding itself and a call-site use carry the JSDoc.
+    for (label, offset) in [
+      ("import binding", at("{ add }", 2)),
+      ("call site", at("add(1, 2)", 1)),
+    ] {
+      let got = hover(offset).unwrap_or_else(|| panic!("{label} hover missing"));
+      assert!(got.contains("Adds two numbers"), "{label}: {got}");
+      assert!(got.contains("add: Extern"), "{label}: {got}");
+    }
+
+    // A struct field, an object key and member selectors named
+    // `add` are unrelated identifiers: no hover at all, and never
+    // the import's JSDoc.
+    for (label, offset) in [
+      ("struct field", at("{ add: Int }", 2)),
+      ("object key", at("{ add: 1 }", 2)),
+      ("member selector", at("p.add", 3)),
+      ("record member selector", at("rec.add", 5)),
+    ] {
+      let got = hover(offset);
+      assert!(got.is_none(), "{label} must stay clean, got {got:?}");
+    }
+
+    // Locals named `add` (parameter and `let`, at declaration and
+    // use) show their own type and never the import's JSDoc.
+    for (label, offset, expected) in [
+      ("parameter declaration", at("paramUser(add", 10), "add: Int"),
+      ("parameter use", at("= add\n", 3), "add: Int"),
+      ("let declaration", at("let add = 3", 5), "let add: Int"),
+      ("let use", at("add\n}", 1), "let add: Int"),
+    ] {
+      let got = hover(offset).unwrap_or_else(|| panic!("{label} hover missing"));
+      assert!(got.contains(expected), "{label}: {got}");
+      assert!(!got.contains("Adds two numbers"), "{label}: {got}");
+    }
 
     let _ = std::fs::remove_dir_all(&root);
   }
