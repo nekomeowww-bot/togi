@@ -37,3 +37,6 @@ export function add(a, b) {
 
 ## math.js.map
 <source map>
+
+## package.json
+{"sideEffects":["./main.js"]}

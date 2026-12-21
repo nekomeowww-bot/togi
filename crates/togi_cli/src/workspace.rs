@@ -157,9 +157,10 @@ pub fn strict_contracts_from_package_json(text: &str) -> bool {
 /// Whether `noStd` mode is enabled for `path` (a file path, or a
 /// package directory).
 ///
-/// The nearest `package.json` at or above it must have
-/// `"togi": { "noStd": true }` (ADR-0014); only the exact frozen
-/// key `noStd` with the boolean value `true` counts.
+/// The nearest `package.json` at or above it decides (ADR-0014):
+/// an explicit boolean `"togi": { "noStd": … }` (exact frozen key)
+/// wins both ways; absent one, libraries default to `no_std` and
+/// applications to `std` (see [`no_std_from_package_json`]).
 #[must_use]
 pub fn no_std_for_path(path: &Path) -> bool {
   let start = if path.is_dir() {
@@ -177,16 +178,28 @@ pub fn no_std_for_path(path: &Path) -> bool {
   false
 }
 
-/// Parses the `togi.noStd` flag out of `package.json` text.
+/// Parses the effective `noStd` mode out of `package.json` text
+/// (ADR-0014).
+///
+/// The frozen signal: an explicit boolean `togi.noStd` overrides
+/// both ways. Without one, a package is a library — and defaults
+/// to `no_std` — exactly when the document has an `exports` key
+/// and no `bin` key; every other shape (including unparsable text)
+/// is an application and defaults to `std`. A non-boolean
+/// `togi.noStd` reads as absent.
 #[must_use]
 pub fn no_std_from_package_json(text: &str) -> bool {
   let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text) else {
     return false;
   };
-  parsed
+  if let Some(explicit) = parsed
     .get("togi")
     .and_then(|togi| togi.get("noStd"))
-    .is_some_and(|value| value.as_bool() == Some(true))
+    .and_then(serde_json::Value::as_bool)
+  {
+    return explicit;
+  }
+  parsed.get("exports").is_some() && parsed.get("bin").is_none()
 }
 
 /// The `togi.pureFunctions` list for `path` (a file path, or a
@@ -242,6 +255,38 @@ mod no_std_tests {
     assert!(!no_std_from_package_json("{\"togi\":{\"no_std\":true}}"));
     assert!(!no_std_from_package_json("{\"togi\":{\"noStd\":\"true\"}}"));
     assert!(!no_std_from_package_json("not json"));
+  }
+
+  #[test]
+  fn library_shape_defaults_to_no_std_and_explicit_overrides() {
+    // Library = `exports` present and no `bin` (ADR-0014 default).
+    assert!(no_std_from_package_json(
+      "{\"name\":\"lib\",\"exports\":{\".\":\"./index.js\"}}"
+    ));
+    assert!(no_std_from_package_json(
+      "{\"name\":\"lib\",\"exports\":\"./index.js\"}"
+    ));
+    // An app shape (`bin`, or no `exports`) defaults to std.
+    assert!(!no_std_from_package_json(
+      "{\"name\":\"app\",\"bin\":\"./cli.js\",\"exports\":{\".\":\"./index.js\"}}"
+    ));
+    assert!(!no_std_from_package_json(
+      "{\"name\":\"app\",\"bin\":\"./cli.js\"}"
+    ));
+    assert!(!no_std_from_package_json("{\"name\":\"app\"}"));
+    assert!(!no_std_from_package_json(
+      "{\"name\":\"app\",\"main\":\"./x.js\"}"
+    ));
+    // Explicit `togi.noStd` wins both ways over the shape default.
+    assert!(!no_std_from_package_json(
+      "{\"name\":\"lib\",\"exports\":{},\"togi\":{\"noStd\":false}}"
+    ));
+    assert!(no_std_from_package_json(
+      "{\"name\":\"app\",\"bin\":\"./cli.js\",\"togi\":{\"noStd\":true}}"
+    ));
+    assert!(no_std_from_package_json(
+      "{\"name\":\"app\",\"togi\":{\"noStd\":true}}"
+    ));
   }
 }
 

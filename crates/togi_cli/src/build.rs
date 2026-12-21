@@ -35,6 +35,13 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode
   }
   let mut sink = DiagSink::new(json);
   if report_build_gate(db, *package, files, file_ids, dir, &mut sink) {
+    if let Err(error) = remove_stale_output(&out_root.join("package.json")) {
+      eprintln!(
+        "error: cannot remove stale output {}: {error}",
+        out_root.join("package.json").display()
+      );
+      return ExitCode::from(2);
+    }
     for disk in files {
       let rel_path = Path::new(&disk.rel);
       for stale in [
@@ -56,9 +63,19 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode
     sink.finish();
     return ExitCode::FAILURE;
   }
+  let mut effectful_modules: Vec<String> = Vec::new();
   for (disk, file) in files.iter().zip(file_ids.iter()) {
     let emitted = togi_codegen::emit_js(db, *package, *file);
     let ext = emitted.extension();
+    if togi_codegen::module_has_effectful_top_level(db, *package, *file) {
+      effectful_modules.push(format!(
+        "./{}",
+        Path::new(&disk.rel)
+          .with_extension(ext)
+          .to_string_lossy()
+          .replace('\\', "/")
+      ));
+    }
     let (Some(code), Some(source_map)) = (emitted.code, emitted.source_map) else {
       eprintln!(
         "error: internal error: emission produced no code for {}",
@@ -96,11 +113,46 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode
       return ExitCode::from(2);
     }
   }
+  if let Err(code) = write_side_effects_manifest(&out_root, &effectful_modules, files.len()) {
+    return code;
+  }
   if let Err(code) = crate::lockfile::record_lockfile(db, *package, file_ids) {
     return code;
   }
   sink.finish();
   ExitCode::SUCCESS
+}
+
+/// Write the emitted `package.json` carrying the computed
+/// `sideEffects` (ADR-0016): `false` when no module runs effectful
+/// top-level code, `true` when every module does, else the list of
+/// modules that do (relative to the output directory).
+fn write_side_effects_manifest(
+  out_root: &Path,
+  effectful_modules: &[String],
+  total_modules: usize,
+) -> Result<(), ExitCode> {
+  let side_effects = if effectful_modules.is_empty() {
+    serde_json::Value::Bool(false)
+  } else if effectful_modules.len() == total_modules {
+    serde_json::Value::Bool(true)
+  } else {
+    serde_json::Value::Array(
+      effectful_modules
+        .iter()
+        .map(|module| serde_json::Value::String(module.clone()))
+        .collect(),
+    )
+  };
+  let manifest = format!(
+    "{{\"sideEffects\":{}}}\n",
+    serde_json::to_string(&side_effects).unwrap_or_else(|_| "true".to_owned())
+  );
+  let manifest_path = out_root.join("package.json");
+  write_output(&manifest_path, &manifest).map_err(|error| {
+    crate::report::print_error(format!("cannot write {}", manifest_path.display()), error);
+    ExitCode::from(2)
+  })
 }
 
 fn build_single_file(file: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode {

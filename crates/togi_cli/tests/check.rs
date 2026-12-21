@@ -989,3 +989,64 @@ fn check_pure_extern_module_shadow_and_default_local_name_demand_js() {
   let (status, _stdout, stderr) = run(&dir, &["app"]);
   assert_eq!(status, 0, "unshadowed pure twin checks cleanly: {stderr}");
 }
+
+#[test]
+fn check_no_std_library_default_and_explicit_overrides() {
+  // ADR-0014: libraries default to noStd, apps to std; the frozen
+  // signal is `exports` present and no `bin`, and an explicit
+  // `togi.noStd` boolean overrides both ways.
+  let dir = root("nostd-defaults");
+  let roll = "export fn roll() -> Int with Random = randomInt(0, 100)\n";
+
+  // Library shape, no explicit setting: std use rejected.
+  write(
+    &dir,
+    "lib/package.json",
+    "{\"name\":\"lib\",\"exports\":{\".\":\"./index.js\"}}\n",
+  );
+  write(&dir, "lib/src/m.tg", roll);
+  let (status, _stdout, stderr) = run(&dir, &["lib"]);
+  assert_eq!(status, 1, "library default must reject Random: {stderr}");
+  assert!(
+    stderr.contains("togi/no-std") && stderr.contains("`Random`"),
+    "stderr must name Random under togi/no-std: {stderr}"
+  );
+
+  // Explicit `togi.noStd: false` overrides the library default.
+  write(
+    &dir,
+    "lib/package.json",
+    "{\"name\":\"lib\",\"exports\":{},\"togi\":{\"noStd\":false}}\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["lib"]);
+  assert_eq!(
+    status, 0,
+    "explicit noStd:false must pass in a library: {stderr}"
+  );
+
+  // App shape (`bin` present), no explicit setting: std allowed.
+  write(
+    &dir,
+    "app/package.json",
+    "{\"name\":\"app\",\"bin\":\"./cli.js\",\"exports\":{}}\n",
+  );
+  write(&dir, "app/src/m.tg", roll);
+  let (status, _stdout, stderr) = run(&dir, &["app"]);
+  assert_eq!(status, 0, "app default must allow Random: {stderr}");
+
+  // Explicit `togi.noStd: true` overrides the app default.
+  write(
+    &dir,
+    "app/package.json",
+    "{\"name\":\"app\",\"bin\":\"./cli.js\",\"togi\":{\"noStd\":true}}\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["app"]);
+  assert_eq!(
+    status, 1,
+    "explicit noStd:true must reject in an app: {stderr}"
+  );
+  assert!(
+    stderr.contains("togi/no-std"),
+    "stderr must name togi/no-std: {stderr}"
+  );
+}

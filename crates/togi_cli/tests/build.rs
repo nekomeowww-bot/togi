@@ -179,7 +179,11 @@ fn build_directory_output_is_deterministic() {
     outputs[0], outputs[1],
     "output bytes must not depend on the directory"
   );
-  assert_eq!(outputs[0].len(), 9, "three modules, js + map + d.ts each");
+  assert_eq!(
+    outputs[0].len(),
+    10,
+    "three modules, js + map + d.ts each, plus the emitted package.json"
+  );
 }
 
 /// One `togi build` run as a snapshot: exit code, stdout, stderr and
@@ -1106,6 +1110,46 @@ fn single_file_out_dir_contains_modules_imported_from_above_the_entry() {
   remaining.retain(|path| !path.starts_with("out/"));
   assert_eq!(remaining, sources, "the sources are untouched");
   let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_package_emits_computed_side_effects() {
+  // ADR-0016: `dist/package.json` carries `sideEffects` computed
+  // from effectful top-level code — false when none, true when
+  // every module, else the effectful modules.
+  let dir = root("side-effects-pure");
+  write(
+    &dir,
+    "src/math.tg",
+    "export fn add(a: Int, b: Int) -> Int = a + b\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "pure package build failed: {stderr}");
+  assert_eq!(
+    fs::read_to_string(dir.join("dist/package.json")).unwrap(),
+    "{\"sideEffects\":false}\n"
+  );
+
+  // Mixed: main logs at top level, math stays pure.
+  let dir = root("side-effects-mixed");
+  write(&dir, "src/main.tg", MAIN);
+  write(&dir, "src/math.tg", MATH);
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "mixed package build failed: {stderr}");
+  assert_eq!(
+    fs::read_to_string(dir.join("dist/package.json")).unwrap(),
+    "{\"sideEffects\":[\"./main.js\"]}\n"
+  );
+
+  // Every module effectful at top level.
+  let dir = root("side-effects-all");
+  write(&dir, "src/main.tg", "console.log('hi')\n");
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 0, "effectful package build failed: {stderr}");
+  assert_eq!(
+    fs::read_to_string(dir.join("dist/package.json")).unwrap(),
+    "{\"sideEffects\":true}\n"
+  );
 }
 
 #[test]

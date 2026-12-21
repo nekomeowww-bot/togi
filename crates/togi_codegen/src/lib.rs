@@ -164,6 +164,25 @@ pub fn effect_codegen_diagnostics(
   diagnostics
 }
 
+/// Whether importing this module runs effectful top-level code
+/// (ADR-0016).
+///
+/// Any top-level statement body or `export default` item whose
+/// performed effect row is non-empty counts. Function declarations
+/// alone are not effectful — they run only when called — and a
+/// closure merely defined at top level performs nothing until
+/// called, so neither counts.
+#[must_use]
+pub fn module_has_effectful_top_level(db: &dyn Db, package: Package, file: SourceFile) -> bool {
+  let tree = togi_hir::module_item_tree(db, file);
+  tree.items.iter().any(|item| {
+    matches!(item, Item::TopLevel(_) | Item::ExportDefault(_))
+      && togi_types::infer_body(db, package, file, item.id())
+        .effect_row
+        .is_some_and(|row| !row.is_empty())
+  })
+}
+
 /// Emits a module's JavaScript (and source map) from its HIR.
 ///
 /// Returns no code while `togi_types::module_diagnostics` contains an

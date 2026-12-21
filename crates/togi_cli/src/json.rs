@@ -286,14 +286,14 @@ fn emit_no_std_effect(
     &togi_db::Diagnostic::new(
       NO_STD_CODE,
       format!(
-        "{feature}, but this package sets `togi.noStd: true` \
-         in package.json, so std features are not available under noStd"
+        "{feature}, but this package is noStd (libraries default to noStd), \
+         so std features are not available under noStd"
       ),
       range,
     )
     .with_hint(format!(
-      "remove the `{effect}` std effect use, or remove `togi.noStd` from package.json \
-       to use std features"
+      "remove the `{effect}` std effect use, or set `togi.noStd: false` \
+       in package.json to use std features"
     )),
   );
 }
@@ -655,8 +655,9 @@ fn report_no_std_effects_in_file(
 /// Report `togi/no-std` for std imports and genuine `std` effect
 /// uses under `togi.noStd`.
 ///
-/// When the package at `root` sets `"togi": { "noStd": true }`
-/// (ADR-0014), every import or re-export of the std runtime
+/// When the package at `root` is effectively noStd — explicit
+/// `"togi": { "noStd": true }`, or the library default (ADR-0014) —
+/// every import or re-export of the std runtime
 /// package, every effect-row term naming a `std` prelude effect
 /// (`Clock`/`Console`/`Net`/`Random`/`Task`), and every use of
 /// their operations is a compile error naming the feature. A
@@ -706,14 +707,14 @@ pub fn report_no_std_diagnostics(
         &togi_db::Diagnostic::new(
           NO_STD_CODE,
           format!(
-            "`{source}` is a std feature, but this package sets `togi.noStd: true` \
-             in package.json, so std features are not available under noStd"
+            "`{source}` is a std feature, but this package is noStd \
+             (libraries default to noStd), so std features are not available under noStd"
           ),
           range,
         )
         .with_hint(
-          "remove the `@togi-lang/std` import, or remove `togi.noStd` from package.json \
-           to use std features",
+          "remove the `@togi-lang/std` import, or set `togi.noStd: false` \
+           in package.json to use std features",
         ),
       );
       any = true;
