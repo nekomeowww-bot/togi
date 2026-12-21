@@ -292,6 +292,10 @@ struct Checker<'a> {
   /// Stack of enclosing-function return expectations (annotations or a
   /// fresh variable for an inferred return).
   return_stack: Vec<Type>,
+  /// Nesting depth of `unsafe { ... }` blocks currently being
+  /// inferred: the `fromJsUnchecked` conversions (ADR-0024) are
+  /// only allowed at depth > 0.
+  unsafe_depth: usize,
   depth: usize,
   /// Types for top-level `let`s referenced from this body (annotation
   /// when written, else one cached variable per name).

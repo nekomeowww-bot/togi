@@ -251,6 +251,61 @@ fn js_array_js_map_are_live_js_gated_references() {
 }
 
 #[test]
+fn to_js_and_from_conversions_are_typed_and_unchecked_is_unsafe_gated() {
+  // ADR-0024 / ACS 34: `xs.toJs()` copies an `Array`/`Map` to the
+  // live `JsArray`/`JsMap`; `Array::from`/`Map::from` copy back to
+  // the value kind; the `fromJsUnchecked` forms reinterpret with
+  // no copy and are only allowed inside `unsafe { ... }`. The
+  // conversions are pure (like a non-mutating `slice` read), so
+  // none of them needs a `with Js` row of its own.
+  assert_clean("export fn f(xs: Array<Int>) -> JsArray<Int> = xs.toJs()\n");
+  assert_clean("export fn f(m: Map<String, Int>) -> JsMap<String, Int> = m.toJs()\n");
+  assert_clean("fn f(a: JsArray<Int>) -> Array<Int> = Array::from(a)\n");
+  assert_clean("fn f(m: JsMap<String, Int>) -> Map<String, Int> = Map::from(m)\n");
+  // The ACS 34 shape: pushing the `toJs()` result through an
+  // immutable binding is the live-reference mutation ACS 32 pins.
+  assert_clean(
+    "export fn len(js: JsArray<Int>) -> Int with Js {\n  let xs = [1, 2]\n  let ys = xs.toJs()\n  ys.push(3)\n  ys.length\n}\n",
+  );
+  // A plain value-kind argument copies too (an extern `T[]` may
+  // still project to `Array`).
+  assert_clean("fn f(xs: Array<Int>) -> Array<Int> = Array::from(xs)\n");
+  // Unchecked forms inside `unsafe`, tail and multi-statement.
+  assert_clean("fn f(a: JsArray<Int>) -> Array<Int> = unsafe { Array::fromJsUnchecked(a) }\n");
+  assert_clean(
+    "fn f(m: JsMap<String, Int>) -> Map<String, Int> = unsafe { Map::fromJsUnchecked(m) }\n",
+  );
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let xs = unsafe {\n    let copied = Array::fromJsUnchecked(a)\n    copied\n  }\n  xs\n}\n",
+  );
+  // Outside `unsafe` the unchecked forms are rejected, naming it.
+  let outside = "fn f(a: JsArray<Int>) -> Array<Int> = Array::fromJsUnchecked(a)\n";
+  assert_has_code(outside, "togi/type-mismatch");
+  assert!(
+    rendered(outside).contains("unsafe"),
+    "{}",
+    rendered(outside)
+  );
+  assert_has_code(
+    "fn f(m: JsMap<String, Int>) -> Map<String, Int> = Map::fromJsUnchecked(m)\n",
+    "togi/type-mismatch",
+  );
+  // Wrong argument kinds, and `toJs()` is not the value kind.
+  assert_has_code(
+    "fn f() -> Array<Int> = Array::from(3)\n",
+    "togi/type-mismatch",
+  );
+  assert_has_code(
+    "fn f(a: JsArray<Int>) -> Map<String, Int> = Map::from(a)\n",
+    "togi/type-mismatch",
+  );
+  assert_has_code(
+    "fn f(xs: Array<Int>) -> Array<Int> = xs.toJs()\n",
+    "togi/type-mismatch",
+  );
+}
+
+#[test]
 fn ieee_equals_and_rounding_arity_are_checked() {
   // R1-3 / ADR-0025: pure `ieeeEquals(other: Number) -> Bool` on
   // `Number` and `Int`; rounding methods take no arguments.

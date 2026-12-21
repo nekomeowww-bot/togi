@@ -213,7 +213,12 @@ impl Checker<'_> {
         (result, false)
       },
       Expr::Unsafe(inner) => {
+        // Everything inferred for the block runs at unsafe depth
+        // > 0, which gates `Array::fromJsUnchecked` (ADR-0024).
+        let saved = self.unsafe_depth;
+        self.unsafe_depth += 1;
         let ty = self.infer(*inner, expected);
+        self.unsafe_depth = saved;
         (ty, true)
       },
       _ => return None,

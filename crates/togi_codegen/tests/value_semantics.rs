@@ -225,6 +225,41 @@ fn js_array_parameter_is_a_live_reference() {
 }
 
 #[test]
+fn to_js_result_is_a_copy() {
+  // ADR-0024 / ACS 34: `xs.toJs()` copies, so pushing the result
+  // does not grow `xs`.
+  let stdout = compile_and_run(
+    "tojs-copy",
+    "export fn go() -> Int with Js {\n  let xs = [1, 2]\n  let ys = xs.toJs()\n  ys.push(3)\n  xs.length * 10 + ys.length\n}\nconsole.log(go())\n",
+  );
+  assert_eq!(stdout, "23\n");
+}
+
+#[test]
+fn array_from_copies_and_from_js_unchecked_aliases() {
+  // ADR-0024 / ACS 34: `Array::from` copies (the source length is
+  // unchanged by the copy's push) and
+  // `unsafe { Array::fromJsUnchecked(...) }` aliases (the push is
+  // visible through the source).
+  let stdout = compile_and_run(
+    "array-from-unchecked",
+    "export fn go(a: JsArray<Int>) -> Int with Js {\n  let mut copy = Array::from(a)\n  copy.push(9)\n  let before = a.length\n  let mut aliased = unsafe { Array::fromJsUnchecked(a) }\n  aliased.push(9)\n  before * 10 + a.length\n}\nlet xs: JsArray<Int> = [1]\nconsole.log(go(xs))\n",
+  );
+  assert_eq!(stdout, "12\n");
+}
+
+#[test]
+fn map_conversions_copy_and_alias() {
+  // ADR-0024: the `Map` twins of the array conversions —
+  // `toJs()` and `Map::from` copy, `Map::fromJsUnchecked` aliases.
+  let stdout = compile_and_run(
+    "map-conversions",
+    "export fn go() -> Int with Js {\n  let mut base = Map::new()\n  base.set('a', 1)\n  let m = base.toJs()\n  let mut copy = Map::from(m)\n  copy.set('b', 2)\n  let before = m.size\n  let mut aliased = unsafe { Map::fromJsUnchecked(m) }\n  aliased.set('c', 3)\n  before * 10 + m.size\n}\nconsole.log(go())\n",
+  );
+  assert_eq!(stdout, "12\n");
+}
+
+#[test]
 fn mut_struct_parameter_does_not_clobber_the_caller() {
   // Ember MEDIUM: a `mut` struct parameter copies on entry like an
   // anonymous record parameter, so field assignment inside the

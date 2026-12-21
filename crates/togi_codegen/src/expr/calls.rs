@@ -28,6 +28,16 @@ use crate::{
   expr::{collections::ConstructParts, special::MethodCallParts},
 };
 
+/// A built-in collection conversion path (ADR-0024): the `from`
+/// forms copy, the `fromJsUnchecked` forms alias.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsConversion {
+  ArrayFrom,
+  MapFrom,
+  ArrayFromJsUnchecked,
+  MapFromJsUnchecked,
+}
+
 impl<'a> Emitter<'a> {
   pub fn lower_args(
     &mut self,
@@ -771,6 +781,111 @@ impl<'a> Emitter<'a> {
         Some(self.undefined_expr(span))
       },
     }
+  }
+
+  /// The built-in collection conversion expression `id` names
+  /// (`Array::from` / `Map::from` copies, `…::fromJsUnchecked`
+  /// aliases; ADR-0024), `None` for any other path or a path with
+  /// a resolution classification of its own.
+  pub fn js_conversion_path_expr(&self, id: ExprId, body: &Body) -> Option<JsConversion> {
+    if self.expr_resolved.contains_key(&id.0) {
+      return None;
+    }
+    match body.exprs.get(id.index()) {
+      Some(Expr::Path(segments)) if segments.len() == 2 => {
+        match (segments[0].as_str(), segments[1].as_str()) {
+          ("Array", "from") => Some(JsConversion::ArrayFrom),
+          ("Map", "from") => Some(JsConversion::MapFrom),
+          ("Array", "fromJsUnchecked") => Some(JsConversion::ArrayFromJsUnchecked),
+          ("Map", "fromJsUnchecked") => Some(JsConversion::MapFromJsUnchecked),
+          _ => None,
+        }
+      },
+      _ => None,
+    }
+  }
+
+  /// Lowers a built-in collection conversion call (ADR-0024):
+  /// `Array::from(v)` / `Map::from(v)` to the shallow copy
+  /// (`[...v]` / `new Map(v)`), and `…::fromJsUnchecked(v)` to `v`
+  /// itself (no copy; the checker has already required `unsafe`).
+  /// `None` for any other callee (a user-defined method of the same
+  /// path records a classification and wins).
+  pub fn try_lower_js_conversion(
+    &mut self,
+    callee: ExprId,
+    args: &[CallArg],
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    let kind = self.js_conversion_path_expr(callee, body)?;
+    let arg_id = match args.first() {
+      Some(CallArg::Positional(id) | CallArg::Named { value: id, .. } | CallArg::Spread(id)) => *id,
+      None => return None,
+    };
+    let value = self.lower_expr(body, map, arg_id, sink);
+    Some(match kind {
+      JsConversion::ArrayFrom =>
+        self.clone_collection(span, crate::stmt::CollectionClone::Array, value),
+      JsConversion::MapFrom =>
+        self.clone_collection(span, crate::stmt::CollectionClone::Map, value),
+      JsConversion::ArrayFromJsUnchecked | JsConversion::MapFromJsUnchecked => value,
+    })
+  }
+
+  /// Lowers `xs.toJs()` / `m.toJs()` (ADR-0024) to the shallow copy
+  /// that hands the value to JavaScript as a live reference
+  /// (`[...xs]` / `new Map(m)`). `None` for any other call (a user
+  /// method named `toJs` records a method call and wins; the
+  /// receiver's inferred type must be the value kind `Array`/`Map`,
+  /// never `JsArray`/`JsMap`).
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the call context bundled like the other call lowerings"
+  )]
+  pub fn try_lower_to_js(
+    &mut self,
+    id: ExprId,
+    callee: ExprId,
+    args: &[CallArg],
+    span: Span,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Option<Expression<'a>> {
+    if self.method_calls.contains_key(&id.0) {
+      return None;
+    }
+    let Expr::Member { object, name } = body.exprs.get(callee.index())?.clone() else {
+      return None;
+    };
+    if name != "toJs" || !args.is_empty() {
+      return None;
+    }
+    let receiver_ty = self.expr_types.get(&object.0)?.clone();
+    // The receiver's pruned type names the copy shape directly;
+    // when it stayed an inference variable (an unannotated
+    // top-level `let` checked in its own body), the call's result
+    // type (`JsArray`/`JsMap`) names it instead.
+    let kind = match receiver_ty.data() {
+      togi_types::TypeData::Array(_) => crate::stmt::CollectionClone::Array,
+      togi_types::TypeData::Map(..) => crate::stmt::CollectionClone::Map,
+      togi_types::TypeData::Var(_) | togi_types::TypeData::Unknown => {
+        let result_ty = self.expr_types.get(&id.0)?;
+        if result_ty.is_js_array() {
+          crate::stmt::CollectionClone::Array
+        } else if result_ty.is_js_map() {
+          crate::stmt::CollectionClone::Map
+        } else {
+          return None;
+        }
+      },
+      _ => return None,
+    };
+    let receiver = self.lower_expr(body, map, object, sink);
+    Some(self.clone_collection(span, kind, receiver))
   }
 
   /// Whether expression `id` is the built-in `Int::from` path with

@@ -80,6 +80,12 @@ impl<'a> Emitter<'a> {
     if let Some(expr) = self.try_lower_ref_new(callee, args, span, body, map, sink) {
       return expr;
     }
+    if let Some(expr) = self.try_lower_js_conversion(callee, args, span, body, map, sink) {
+      return expr;
+    }
+    if let Some(expr) = self.try_lower_to_js(id, callee, args, span, body, map, sink) {
+      return expr;
+    }
     if let Some(expr) = self.try_lower_ref_method(id, callee, args, span, body, map, sink) {
       return expr;
     }
@@ -191,6 +197,33 @@ impl<'a> Emitter<'a> {
           "value".to_owned(),
           self.ident_expr(span, &param),
         )]);
+        Expression::new_arrow_function_expression(
+          span,
+          false,
+          None,
+          formal,
+          None,
+          ArrowFunctionBody::from(body_expr),
+          &self.builder,
+        )
+      },
+      Expr::Path(_) if self.js_conversion_path_expr(id, body).is_some() => {
+        // A collection conversion as a value (ADR-0024): an arrow
+        // applying the same copy/alias lowering to its argument.
+        let kind = self
+          .js_conversion_path_expr(id, body)
+          .expect("checked by the match guard");
+        let param = self.fresh_temp();
+        let formal = self.formal_params(std::slice::from_ref(&param), &[], span);
+        let value = self.ident_expr(span, &param);
+        let body_expr = match kind {
+          calls::JsConversion::ArrayFrom =>
+            self.clone_collection(span, crate::stmt::CollectionClone::Array, value),
+          calls::JsConversion::MapFrom =>
+            self.clone_collection(span, crate::stmt::CollectionClone::Map, value),
+          calls::JsConversion::ArrayFromJsUnchecked | calls::JsConversion::MapFromJsUnchecked =>
+            value,
+        };
         Expression::new_arrow_function_expression(
           span,
           false,

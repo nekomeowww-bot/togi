@@ -43,20 +43,7 @@ impl Builder<'_> {
       },
       Expr::Name(name) => self.emit_name(id, name),
       Expr::Path(segments) => self.emit_path(id, segments),
-      Expr::Member { object, name } => {
-        if !self.emit_expr(*object) {
-          return false;
-        }
-        if is_ident(name) {
-          self.text.push('.');
-          self.text.push_str(name);
-        } else {
-          self.text.push('[');
-          self.text.push_str(&quote_string(name));
-          self.text.push(']');
-        }
-        true
-      },
+      Expr::Member { object, name } => self.emit_member(*object, name),
       Expr::Index { object, index } => {
         if !self.emit_expr(*object) {
           return false;
@@ -227,6 +214,117 @@ impl Builder<'_> {
     }
   }
 
+  /// Emits a member access: `object.name` faithfully, except
+  /// `xs.toJs` as a value (ADR-0024), which is the copy arrow so a
+  /// concretely typed receiver does not read as a missing `toJs`
+  /// property in the shadow program.
+  pub(super) fn emit_member(&mut self, object: ExprId, name: &str) -> bool {
+    if name == "toJs"
+      && let Some(ty) = self.ctx.expr_type(object)
+      && let Some(is_map) = match ty.data() {
+        togi_types::TypeData::Array(_) => Some(false),
+        togi_types::TypeData::Map(..) => Some(true),
+        _ => None,
+      }
+    {
+      self.text.push_str("(() => ");
+      if !self.emit_copy_of(object, is_map) {
+        return false;
+      }
+      self.text.push(')');
+      return true;
+    }
+    if !self.emit_expr(object) {
+      return false;
+    }
+    if is_ident(name) {
+      self.text.push('.');
+      self.text.push_str(name);
+    } else {
+      self.text.push('[');
+      self.text.push_str(&quote_string(name));
+      self.text.push(']');
+    }
+    true
+  }
+
+  /// Emits the shallow-copy shape of `expr` (`[...expr]` or
+  /// `new Map(expr)`; ADR-0024) for the shadow program. `false`
+  /// (rolled back) when `expr` cannot be emitted.
+  pub(super) fn emit_copy_of(&mut self, expr: ExprId, is_map: bool) -> bool {
+    let cp = self.checkpoint();
+    if is_map {
+      self.text.push_str("new Map(");
+    } else {
+      self.text.push_str("[...(");
+    }
+    if !self.emit_expr(expr) {
+      self.rollback(cp);
+      return false;
+    }
+    self.text.push_str(if is_map { ")" } else { ")]" });
+    true
+  }
+
+  /// Emits a built-in collection conversion call (ADR-0024;
+  /// `Array::from`/`Map::from`/`…::fromJsUnchecked` paths and
+  /// `toJs` member calls) as its copy shape. `false` when the
+  /// callee is none of those (or its operand cannot be emitted;
+  /// the caller then bails out of the enclosing expression).
+  pub(super) fn emit_js_conversion(&mut self, callee: ExprId, args: &[CallArg]) -> bool {
+    // `Array::from(v)` / `Map::from(v)` (and unchecked forms).
+    if let Some(Expr::Path(segments)) = self.ctx.body.exprs.get(callee.index())
+      && segments.len() == 2
+      && matches!(segments[1].as_str(), "from" | "fromJsUnchecked")
+      && let Some(is_map) = match segments[0].as_str() {
+        "Array" => Some(false),
+        "Map" => Some(true),
+        _ => None,
+      }
+    {
+      match args.first() {
+        Some(arg) => {
+          let arg = call_arg_value(arg);
+          if is_map {
+            self.text.push_str("new Map(");
+            self.emit_arg(arg);
+            self.text.push(')');
+          } else {
+            self.text.push_str("[...(");
+            self.emit_arg(arg);
+            self.text.push_str(")]");
+          }
+        },
+        None => self.text.push_str("(undefined as any)"),
+      }
+      return true;
+    }
+    // `xs.toJs()` / `m.toJs()`.
+    if let Some(Expr::Member { object, name }) = self.ctx.body.exprs.get(callee.index()).cloned()
+      && name == "toJs"
+    {
+      return match self.ctx.expr_type(object).map(|ty| ty.data().clone()) {
+        Some(togi_types::TypeData::Array(_)) => self.emit_copy_of(object, false),
+        Some(togi_types::TypeData::Map(..)) => self.emit_copy_of(object, true),
+        _ => {
+          let cp = self.checkpoint();
+          self.text.push('(');
+          if !self.emit_expr(object) {
+            self.rollback(cp);
+            return false;
+          }
+          self.text.push_str(" as any)");
+          true
+        },
+      };
+    }
+    false
+  }
+
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per call shape, mirroring the dispatch it feeds"
+  )]
   pub(super) fn emit_call(&mut self, id: ExprId, callee: ExprId, args: &[CallArg]) -> bool {
     if let Some(ResolvedExpr::Constructor(target)) = self.ctx.resolved.get(&id) {
       let target = target.clone();
@@ -302,6 +400,16 @@ impl Builder<'_> {
       self.text.push('(');
       self.emit_positional_args(args);
       self.text.push(')');
+      return true;
+    }
+    // The ADR-0024 collection conversions emit their copy shape
+    // in the shadow program (a user method of the same path was
+    // bailed out above, and a resolved path keeps the generic
+    // bail below): `Array::from(v)` / `xs.toJs()` as `[...v]`,
+    // `Map::from(v)` / `m.toJs()` as `new Map(v)`, and the
+    // `fromJsUnchecked` forms likewise (the shadow only checks
+    // types, where copy and alias agree).
+    if !self.ctx.resolved.contains_key(&callee) && self.emit_js_conversion(callee, args) {
       return true;
     }
     if self.ctx.resolved.contains_key(&callee) {

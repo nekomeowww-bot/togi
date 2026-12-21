@@ -80,7 +80,17 @@ impl Checker<'_> {
     let pruned = self.resolve(receiver);
     let function = |params: Vec<Type>, ret: Type| Some(Type::function(params, ret));
     match pruned.data().clone() {
-      TypeData::Array(elem) => self.array_member_type((*elem).clone(), name),
+      // ADR-0024: `xs.toJs()` is the explicit copy of a value
+      // `Array`/`Map` into its live JavaScript reference kind. It
+      // is handled here rather than in `array_member_type` so a
+      // `JsArray` receiver (which delegates there) does not gain
+      // a `toJs` row.
+      TypeData::Array(elem) =>
+        if name == "toJs" {
+          function(Vec::new(), Type::js_array((*elem).clone()))
+        } else {
+          self.array_member_type((*elem).clone(), name)
+        },
       // ADR-0017's rounding methods: pure, and the result is an `Int`
       // whenever the rounded value is a safe integer in practice —
       // codegen lowers them to `Math.floor`/`trunc`/`round`/`ceil`.
@@ -112,6 +122,8 @@ impl Checker<'_> {
         let (key, value) = ((*key).clone(), (*value).clone());
         match name {
           "get" => function(vec![key], Type::option(value)),
+          // ADR-0024: `m.toJs()` copies a `Map` into a live `JsMap`.
+          "toJs" => function(Vec::new(), Type::js_map(key, value)),
           "set" => function(vec![key.clone(), value.clone()], Type::map(key, value)),
           "has" | "delete" => function(vec![key], Type::bool_()),
           "clear" => function(Vec::new(), Type::unit()),

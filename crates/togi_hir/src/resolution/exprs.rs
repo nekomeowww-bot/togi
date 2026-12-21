@@ -396,6 +396,16 @@ impl Resolver<'_> {
       // type inference and codegen recognise the path directly, so
       // it records no classification (a user-defined `Int::from`
       // method, found above, still wins).
+    } else if segments.len() == 2
+      && (segments[0] == "Array" || segments[0] == "Map")
+      && (segments[1] == "from" || segments[1] == "fromJsUnchecked")
+    {
+      // The built-in collection conversions `Array::from` /
+      // `Map::from` (a shallow copy) and `Array::fromJsUnchecked` /
+      // `Map::fromJsUnchecked` (no copy, `unsafe` only; ADR-0024):
+      // type inference and codegen recognise the path directly, so
+      // they record no classification (a user-defined method found
+      // above still wins).
     } else if !segments
       .first()
       .is_some_and(|first| self.env.failed_import_locals.contains(first))

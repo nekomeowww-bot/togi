@@ -21,6 +21,37 @@ use super::{
   method_suggestion,
 };
 
+/// The built-in collection conversions (ADR-0024): `Array::from` /
+/// `Map::from` copy a live `JsArray`/`JsMap` into the value kind,
+/// and the `fromJsUnchecked` forms reinterpret without copying
+/// (allowed only inside `unsafe { ... }`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum JsConversion {
+  ArrayFrom,
+  MapFrom,
+  ArrayFromJsUnchecked,
+  MapFromJsUnchecked,
+}
+
+impl JsConversion {
+  pub(super) const fn spelling(self) -> &'static str {
+    match self {
+      Self::ArrayFrom => "Array::from",
+      Self::MapFrom => "Map::from",
+      Self::ArrayFromJsUnchecked => "Array::fromJsUnchecked",
+      Self::MapFromJsUnchecked => "Map::fromJsUnchecked",
+    }
+  }
+
+  const fn is_unchecked(self) -> bool {
+    matches!(self, Self::ArrayFromJsUnchecked | Self::MapFromJsUnchecked)
+  }
+
+  const fn is_map(self) -> bool {
+    matches!(self, Self::MapFrom | Self::MapFromJsUnchecked)
+  }
+}
+
 impl Checker<'_> {
   pub(super) fn infer(&mut self, id: ExprId, expected: Option<&Type>) -> Type {
     if self.depth > MAX_DEPTH {
@@ -110,6 +141,188 @@ impl Checker<'_> {
     }
     let segments = self.path_segments(callee);
     segments.len() == 2 && segments[0] == "Int" && segments[1] == "from"
+  }
+
+  /// The built-in collection conversion `callee` names (`Array::from`,
+  /// `Map::from`, `Array::fromJsUnchecked`, `Map::fromJsUnchecked`;
+  /// ADR-0024), with no resolution classification of its own (a
+  /// user-defined method of the same path records one and wins).
+  pub(super) fn js_conversion_kind(&mut self, callee: ExprId) -> Option<JsConversion> {
+    if self.resolved_exprs.contains_key(&callee) {
+      return None;
+    }
+    let segments = self.path_segments(callee);
+    match (
+      segments.first().map(String::as_str),
+      segments.get(1).map(String::as_str),
+      segments.len(),
+    ) {
+      (Some("Array"), Some("from"), 2) => Some(JsConversion::ArrayFrom),
+      (Some("Map"), Some("from"), 2) => Some(JsConversion::MapFrom),
+      (Some("Array"), Some("fromJsUnchecked"), 2) => Some(JsConversion::ArrayFromJsUnchecked),
+      (Some("Map"), Some("fromJsUnchecked"), 2) => Some(JsConversion::MapFromJsUnchecked),
+      _ => None,
+    }
+  }
+
+  /// Reports the `fromJsUnchecked` conversions outside
+  /// `unsafe { ... }` (ADR-0024: the caller vouches that JavaScript
+  /// keeps no reference to the aliased value).
+  fn check_js_conversion_unsafe(&mut self, id: ExprId, kind: JsConversion) {
+    if kind.is_unchecked() && self.unsafe_depth == 0 {
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!(
+          "`{}` is only allowed inside `unsafe {{ ... }}`: it aliases the JavaScript value without a copy",
+          kind.spelling()
+        ),
+        IssueAt::Expr(id),
+      ));
+    }
+  }
+
+  /// A fresh result type for a miscalled conversion (arity/spread
+  /// errors): the value kind with unconstrained elements, so the
+  /// surrounding expression still checks.
+  fn js_conversion_fresh_result(&mut self, kind: JsConversion) -> Type {
+    if kind.is_map() {
+      let key = self.fresh();
+      let value = self.fresh();
+      Type::map(key, value)
+    } else {
+      Type::array(self.fresh())
+    }
+  }
+
+  /// Infers the single argument of a collection conversion call
+  /// (ADR-0024) and returns the value-kind result: `Array::from`
+  /// copies a `JsArray<T>` to `Array<T>`, `Map::from` a `JsMap<K, V>`
+  /// to `Map<K, V>`; the `fromJsUnchecked` forms share the types
+  /// (codegen alone distinguishes copy from alias). A plain
+  /// `Array`/`Map` argument is accepted too (copying is copying;
+  /// an extern `T[]` may still project to the value kind), as are
+  /// the interim `Extern`/`Unknown` holes; any other concrete type
+  /// is a mismatch.
+  fn infer_js_conversion(
+    &mut self,
+    id: ExprId,
+    kind: JsConversion,
+    args: &[CallArg],
+    expected: Option<&Type>,
+  ) -> (Type, bool) {
+    self.check_js_conversion_unsafe(id, kind);
+    if args.len() == 1 {
+      match &args[0] {
+        CallArg::Positional(arg_id) | CallArg::Named { value: arg_id, .. } => {
+          let arg_ty = self.infer(*arg_id, None);
+          let result = self.js_conversion_result(kind, &arg_ty, *arg_id, expected);
+          return (result, false);
+        },
+        CallArg::Spread(arg_id) => {
+          let _ = self.infer(*arg_id, None);
+          self.issues.push(TypeIssue::new(
+            TYPE_MISMATCH_CODE,
+            format!(
+              "`{}` does not accept a spread argument; pass a single value instead",
+              kind.spelling()
+            ),
+            IssueAt::Expr(*arg_id),
+          ));
+          return (self.js_conversion_fresh_result(kind), false);
+        },
+      }
+    }
+    self.issues.push(TypeIssue::new(
+      TYPE_MISMATCH_CODE,
+      format!("expected 1 argument, found {}", args.len()),
+      IssueAt::Expr(id),
+    ));
+    for arg in args {
+      match arg {
+        CallArg::Positional(arg_id)
+        | CallArg::Named { value: arg_id, .. }
+        | CallArg::Spread(arg_id) => {
+          let _ = self.infer(*arg_id, None);
+        },
+      }
+    }
+    (self.js_conversion_fresh_result(kind), false)
+  }
+
+  /// The value-kind result type of a conversion applied to an
+  /// argument of type `arg_ty` (see [`Self::infer_js_conversion`]).
+  fn js_conversion_result(
+    &mut self,
+    kind: JsConversion,
+    arg_ty: &Type,
+    at: ExprId,
+    expected: Option<&Type>,
+  ) -> Type {
+    let pruned = self.resolve(arg_ty);
+    if kind.is_map() {
+      if let Some((key, value)) = pruned.js_map_args() {
+        return Type::map(key, value);
+      }
+      return match pruned.data().clone() {
+        TypeData::Map(key, value) => Type::map((*key).clone(), (*value).clone()),
+        TypeData::Var(var_id) => {
+          let (key, value) = match expected.map(|ty| self.resolve(ty)) {
+            Some(ty) => match ty.data().clone() {
+              TypeData::Map(key, value) => ((*key).clone(), (*value).clone()),
+              _ => (self.fresh(), self.fresh()),
+            },
+            None => (self.fresh(), self.fresh()),
+          };
+          let _ = self.bind_var(var_id, &Type::js_map(key.clone(), value.clone()));
+          Type::map(key, value)
+        },
+        TypeData::Extern | TypeData::Unknown | TypeData::Param { .. } =>
+          self.js_conversion_fresh_result(kind),
+        _ => {
+          self.issues.push(TypeIssue::new(
+            TYPE_MISMATCH_CODE,
+            format!(
+              "`{}` expects a `JsMap` argument, found `{}`",
+              kind.spelling(),
+              pruned.print_abbreviated()
+            ),
+            IssueAt::Expr(at),
+          ));
+          self.js_conversion_fresh_result(kind)
+        },
+      };
+    }
+    if let Some(elem) = pruned.js_array_elem() {
+      return Type::array(elem);
+    }
+    match pruned.data().clone() {
+      TypeData::Array(elem) => Type::array((*elem).clone()),
+      TypeData::Var(var_id) => {
+        let elem = match expected.map(|ty| self.resolve(ty)) {
+          Some(ty) => match ty.data().clone() {
+            TypeData::Array(elem) => (*elem).clone(),
+            _ => self.fresh(),
+          },
+          None => self.fresh(),
+        };
+        let _ = self.bind_var(var_id, &Type::js_array(elem.clone()));
+        Type::array(elem)
+      },
+      TypeData::Extern | TypeData::Unknown | TypeData::Param { .. } =>
+        self.js_conversion_fresh_result(kind),
+      _ => {
+        self.issues.push(TypeIssue::new(
+          TYPE_MISMATCH_CODE,
+          format!(
+            "`{}` expects a `JsArray` argument, found `{}`",
+            kind.spelling(),
+            pruned.print_abbreviated()
+          ),
+          IssueAt::Expr(at),
+        ));
+        self.js_conversion_fresh_result(kind)
+      },
+    }
   }
 
   #[allow(
@@ -315,6 +528,15 @@ impl Checker<'_> {
       }
       return (Type::ref_(self.fresh()), false);
     }
+    // The built-in collection conversions `Array::from` /
+    // `Map::from` / `…::fromJsUnchecked` (ADR-0024): pure (no `Js`
+    // effect; reads of a live collection are effect-free like
+    // `slice`), the unchecked forms gated on `unsafe` depth.
+    if let Expr::Call { callee, args, .. } = expr
+      && let Some(kind) = self.js_conversion_kind(*callee)
+    {
+      return self.infer_js_conversion(id, kind, args, expected);
+    }
     // `Ref::new` used as a value: its (pure) function type.
     if matches!(expr, Expr::Path(_)) && self.is_ref_new_path(id) {
       let inner = self.fresh();
@@ -329,6 +551,28 @@ impl Checker<'_> {
         Type::function(vec![Type::number()], Type::option(Type::int())),
         false,
       );
+    }
+    // A collection conversion used as a value (`Array::from` in a
+    // pipe or handed to a higher-order function): its (pure)
+    // function type over the live reference kind. The unchecked
+    // forms are gated here too, so a pipe outside `unsafe` cannot
+    // smuggle one in.
+    if matches!(expr, Expr::Path(_))
+      && let Some(kind) = self.js_conversion_kind(id)
+    {
+      self.check_js_conversion_unsafe(id, kind);
+      let ty = if kind.is_map() {
+        let key = self.fresh();
+        let value = self.fresh();
+        Type::function(
+          vec![Type::js_map(key.clone(), value.clone())],
+          Type::map(key, value),
+        )
+      } else {
+        let elem = self.fresh();
+        Type::function(vec![Type::js_array(elem.clone())], Type::array(elem))
+      };
+      return (ty, false);
     }
     if let Some(result) = self.infer_simple(expr, expected) {
       return result;
