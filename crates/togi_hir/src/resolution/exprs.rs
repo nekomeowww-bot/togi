@@ -499,7 +499,11 @@ impl Resolver<'_> {
   /// item tree `tree`) contains, expanding effect aliases in their
   /// defining module's context: a user `Net` (effect or alias,
   /// declared or imported) shadows the `std` one whole, matching the
-  /// type checker's row lowering.
+  /// type checker's row lowering. Each term is resolved through the
+  /// module's effect environment, so a user `Net` imported under an
+  /// alias (`import { Net as N } …`, row term `N`) is the user `Net`,
+  /// and the raw term name alone never claims the `std` `Net`: `std`
+  /// binds only when the resolved declaration is the prelude entry.
   fn net_in_row(
     &self,
     terms: &[EffectTermHir],
@@ -507,6 +511,7 @@ impl Resolver<'_> {
     tree: &ModuleItemTree,
     seen: &mut BTreeSet<(String, String)>,
   ) -> Option<NetFetch> {
+    let env = effect_env(self.db, self.package, tree, file);
     for term in terms {
       if let Some((origin_file, origin_tree, alias_name, alias_terms)) =
         self.effect_alias(&term.name, file, tree)
@@ -521,14 +526,14 @@ impl Resolver<'_> {
         }
         continue;
       }
-      if term.name == "Net" {
-        let env = effect_env(self.db, self.package, tree, file);
-        return Some(match env.by_local_name("Net") {
-          Some(entry) if entry.prelude => NetFetch::Std,
-          Some(entry) => NetFetch::User(entry.clone()),
-          // Unreachable in practice (`std` is always added unless a
-          // user `Net` shadows it, handled above); treat as `std`.
-          None => NetFetch::Std,
+      if let Some(entry) = env
+        .by_local_name(&term.name)
+        .filter(|entry| entry.effect == "Net")
+      {
+        return Some(if entry.prelude {
+          NetFetch::Std
+        } else {
+          NetFetch::User(entry.clone())
         });
       }
     }

@@ -25,9 +25,28 @@ fn global_and_builtin_lists_are_sorted_without_duplicates() {
 /// The classifications of every bare `fetch` name in `source`, plus
 /// the diagnostic codes of the bodies that use it.
 fn fetch_classifications(source: &str) -> (Vec<Option<ResolvedExpr>>, Vec<String>) {
+  fetch_classifications_in(&[("main.tg", source)], "main.tg")
+}
+
+/// The bare-`fetch` classifications of the functions in module `main`
+/// of a multi-file package (`files` as `(name, source)` pairs), plus
+/// their diagnostic codes.
+fn fetch_classifications_in(
+  files: &[(&str, &str)],
+  main: &str,
+) -> (Vec<Option<ResolvedExpr>>, Vec<String>) {
   let db = Database::default();
-  let file = SourceFile::new(&db, "main.tg".to_owned(), source.to_owned(), FileKind::Tg);
-  let package = Package::new(&db, String::new(), vec![file]);
+  let sources: Vec<SourceFile> = files
+    .iter()
+    .map(|(name, source)| {
+      SourceFile::new(&db, (*name).to_owned(), (*source).to_owned(), FileKind::Tg)
+    })
+    .collect();
+  let file = *sources
+    .iter()
+    .find(|candidate| candidate.path(&db) == main)
+    .expect("main module in files");
+  let package = Package::new(&db, String::new(), sources);
   let tree = crate::lowering::module_item_tree(&db, file);
   let mut classified = Vec::new();
   let mut codes = Vec::new();
@@ -106,6 +125,56 @@ fn user_net_without_fetch_operation_is_an_error() {
   let source = "effect Net { fn ping() -> String }\n\
                 fn f() -> String with Net { fetch('data:,x') }\n";
   let (classified, codes) = fetch_classifications(source);
+  assert_eq!(classified.len(), 1, "expected one bare fetch");
+  assert!(
+    !matches!(classified[0], Some(ResolvedExpr::Operation(_))),
+    "fetch must not silently bind to a nonexistent Net operation, got: {:?}",
+    classified[0]
+  );
+  assert!(
+    codes.iter().any(|code| code == "togi/unresolved-name"),
+    "expected an unresolved-name diagnostic, got: {codes:?}"
+  );
+}
+
+#[test]
+fn aliased_user_net_fetch_is_the_user_operation() {
+  let (classified, codes) = fetch_classifications_in(
+    &[
+      ("a.tg", "export effect Net { fn fetch() -> String }\n"),
+      (
+        "b.tg",
+        "import { Net as N } from './a.tg'\n\
+         fn t() -> String with N { fetch('data:,x') }\n",
+      ),
+    ],
+    "b.tg",
+  );
+  assert!(codes.is_empty(), "unexpected diagnostics: {codes:?}");
+  assert_eq!(classified.len(), 1, "expected one bare fetch");
+  match &classified[0] {
+    Some(ResolvedExpr::Operation(target)) => {
+      assert_eq!(target.effect, "Net");
+      assert_eq!(target.operation, "fetch");
+      assert_eq!(target.module, "a.tg");
+    },
+    other => panic!("fetch under an aliased user Net must be the user operation, got: {other:?}"),
+  }
+}
+
+#[test]
+fn aliased_user_net_without_fetch_operation_is_an_error() {
+  let (classified, codes) = fetch_classifications_in(
+    &[
+      ("a.tg", "export effect Net { fn ping() -> String }\n"),
+      (
+        "b.tg",
+        "import { Net as N } from './a.tg'\n\
+         fn t() -> String with N { fetch('data:,x') }\n",
+      ),
+    ],
+    "b.tg",
+  );
   assert_eq!(classified.len(), 1, "expected one bare fetch");
   assert!(
     !matches!(classified[0], Some(ResolvedExpr::Operation(_))),
