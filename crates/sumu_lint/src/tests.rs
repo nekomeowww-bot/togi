@@ -707,3 +707,126 @@ fn pedantic_copy_ignores_later_use_of_a_shadow() {
                 }\n";
   assert!(pedantic_copy_diags(source).is_empty(), "{source}");
 }
+
+#[test]
+fn pedantic_copy_ignores_later_use_of_match_and_let_pattern_bindings() {
+  // `Some(xs) => xs` reads the arm's binding, not the copied
+  // source, so the source is dead after the copy.
+  let match_arm = "fn f(xs: Array<Int>, opt: Option<Array<Int>>) -> Int {\n\
+                   \x20 let ys = xs\n\
+                   \x20 match opt {\n\
+                   \x20   Some(xs) => xs.length + ys.length,\n\
+                   \x20   None => 0,\n\
+                   \x20 }\n\
+                   }\n";
+  assert!(
+    pedantic_copy_diags(match_arm).is_empty(),
+    "match-arm shadow must not warn: {match_arm}"
+  );
+  let if_let = "fn f(xs: Array<Int>, opt: Option<Array<Int>>) -> Int {\n\
+                \x20 let ys = xs\n\
+                \x20 if let Some(xs) = opt {\n\
+                \x20   xs.length + ys.length\n\
+                \x20 } else {\n\
+                \x20   0\n\
+                \x20 }\n\
+                }\n";
+  assert!(
+    pedantic_copy_diags(if_let).is_empty(),
+    "if-let shadow must not warn: {if_let}"
+  );
+  let while_let = "fn f(xs: Array<Int>, opt: Option<Array<Int>>) -> Int {\n\
+                   \x20 let ys = xs\n\
+                   \x20 let mut total = 0\n\
+                   \x20 while let Some(xs) = opt {\n\
+                   \x20   total += xs.length + ys.length\n\
+                   \x20 }\n\
+                   \x20 total\n\
+                   }\n";
+  assert!(
+    pedantic_copy_diags(while_let).is_empty(),
+    "while-let shadow must not warn: {while_let}"
+  );
+  // A use of the original before the pattern shadow still warns.
+  let alive = "fn f(xs: Array<Int>, opt: Option<Array<Int>>) -> Int {\n\
+               \x20 let ys = xs\n\
+               \x20 let n = xs.length\n\
+               \x20 match opt {\n\
+               \x20   Some(xs) => n + xs.length + ys.length,\n\
+               \x20   None => n,\n\
+               \x20 }\n\
+               }\n";
+  assert_eq!(pedantic_copy_diags(alive).len(), 1, "{alive}");
+}
+
+#[test]
+fn pedantic_copy_warns_when_source_used_in_loop_condition_or_iterable() {
+  // `xs` is read by the `while` condition, so it is live again
+  // when the copy re-executes on the next iteration.
+  let while_condition = "fn f(xs: Array<Int>) -> Int {\n\
+                         \x20 let mut total = 0\n\
+                         \x20 while total < xs.length {\n\
+                         \x20   total += 1\n\
+                         \x20   let ys = xs\n\
+                         \x20   total += ys.length\n\
+                         \x20 }\n\
+                         \x20 total\n\
+                         }\n";
+  assert_eq!(
+    pedantic_copy_diags(while_condition).len(),
+    1,
+    "{while_condition}"
+  );
+  let for_iterable = "fn f(xs: Array<Int>) -> Int {\n\
+                      \x20 let mut total = 0\n\
+                      \x20 for _ in xs {\n\
+                      \x20   let ys = xs\n\
+                      \x20   total += ys.length\n\
+                      \x20 }\n\
+                      \x20 total\n\
+                      }\n";
+  assert_eq!(pedantic_copy_diags(for_iterable).len(), 1, "{for_iterable}");
+}
+
+#[test]
+fn pedantic_copy_warns_for_imported_plain_struct_across_package_files() {
+  let diags = |types_source: &str, main_source: &str| {
+    let db = togi_db::Database::default();
+    let types = togi_db::SourceFile::new(
+      &db,
+      "types.tg".to_owned(),
+      types_source.to_owned(),
+      FileKind::Tg,
+    );
+    let main = togi_db::SourceFile::new(
+      &db,
+      "main.tg".to_owned(),
+      main_source.to_owned(),
+      FileKind::Tg,
+    );
+    let package = togi_db::Package::new(&db, String::new(), vec![types, main]);
+    lint_file(&db, package, main, &LintConfig::default())
+      .into_iter()
+      .filter(|d| d.code == PEDANTIC_COPY_CODE)
+      .collect::<Vec<_>>()
+  };
+  // A plain struct declared in another package file is a record
+  // codegen clones on binding, imported or not.
+  let imported = diags(
+    "export struct Point { x: Int }\n",
+    "import { Point } from './types.tg'\n\
+     fn f(p: Point) -> Int {\n  let q = p\n  p.x + q.x\n}\n",
+  );
+  assert_eq!(imported.len(), 1, "{imported:?}");
+  // A one-field newtype in another file stays excluded, matching
+  // codegen's plain-object predicate.
+  let newtype = diags(
+    "export struct UserId(Int)\n",
+    "import { UserId } from './types.tg'\n\
+     fn f(id: UserId) -> Array<UserId> {\n  let copy = id\n  [copy, id]\n}\n",
+  );
+  assert!(
+    newtype.is_empty(),
+    "imported newtype must not warn: {newtype:?}"
+  );
+}

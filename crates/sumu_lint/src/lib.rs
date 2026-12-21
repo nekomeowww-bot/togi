@@ -395,7 +395,7 @@ fn lint_file_with_receipt(
   check_unused_must_use(&root, &mut state);
   check_naming(&root, &mut state);
   check_unused_bindings(&root, &mut state);
-  check_pedantic_copies(&root, &mut state);
+  check_pedantic_copies(db, package, &root, &mut state);
   check_unused_imports(&mut state);
   check_architecture(&root, &file_path, &rules, &mut state);
   check_unproven_contracts(db, receipt, file, &root, &mut state);

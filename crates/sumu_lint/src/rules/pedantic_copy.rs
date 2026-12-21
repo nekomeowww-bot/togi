@@ -13,17 +13,21 @@
 //! Like the other rules here this is syntax-layer analysis (see the
 //! crate docs): a binding counts as copyable when its own
 //! declaration proves it — an `Array`/`Map`/`Set`/record type
-//! annotation (through a local alias or non-newtype struct name),
+//! annotation (through a local alias or non-newtype struct name,
+//! declared in this file or any other package file — an imported
+//! plain struct is cloned by codegen just the same),
 //! an array or record literal, a `Map::new()`/`Set::new()`
 //! construction, or a copy of an already-copyable binding. Later
 //! use reuses the reference collection the unused-binding rules
 //! already gather, scoped to the source declaration and stopped
 //! at a shadowing redeclaration of the same name — including a
 //! name bound by a destructuring pattern (`let [xs] = ys` shadows
-//! an earlier `xs`). A copy inside a loop body whose source is
-//! referenced anywhere in that body (before the copy included)
-//! is still used: on the next iteration the source is live again
-//! when the copy re-executes.
+//! an earlier `xs`), a match-arm pattern (`Some(xs) => xs` reads
+//! the arm's binding), or an `if let`/`while let` pattern. A copy
+//! inside a loop body whose source is referenced anywhere in
+//! that body (before the copy included) or in the loop's
+//! condition/iterable is still used: on the next iteration the
+//! source is live again when the copy re-executes.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,7 +35,9 @@ use togi_syntax::{
   AstNode as _,
   TextRange,
   TogiIdentifierPattern,
+  TogiLetCondition,
   TogiLetStatement,
+  TogiMatchArm,
   TogiParameter,
   TogiPathExpression,
   TogiPipeParameter,
@@ -57,8 +63,20 @@ struct Decl {
   copyable: bool,
 }
 
-pub fn check_pedantic_copies(root: &TogiSyntaxNode, state: &mut State) {
-  let (structs, aliases) = collect_type_names(root);
+pub fn check_pedantic_copies(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  root: &TogiSyntaxNode,
+  state: &mut State,
+) {
+  let (mut structs, aliases) = collect_type_names(root);
+  // A plain struct declared in another package file is cloned by
+  // codegen on binding just like a local one, so its name counts
+  // as copyable here too (same newtype exclusion as codegen).
+  for file in package.files(db).iter().copied() {
+    let (other_structs, _) = collect_type_names(&togi_db::parse(db, file).syntax());
+    structs.extend(other_structs);
+  }
   let mut decls = collect_decls(root, &structs, &aliases);
   decls.sort_by_key(|decl| decl.name_range.start());
   // A copy of an already-copyable binding is itself copyable; the
@@ -218,6 +236,9 @@ fn collect_decls(
 ) -> Vec<RawDecl> {
   let mut decls = Vec::new();
   for node in root.descendants() {
+    if push_scoped_pattern_bindings(&node, &mut decls) {
+      continue;
+    }
     match node.kind() {
       TogiSyntaxKind::TOGI_LET_STATEMENT => {
         let Some(let_stmt) = TogiLetStatement::cast(node.clone()) else {
@@ -309,6 +330,62 @@ fn collect_decls(
     }
   }
   decls
+}
+
+/// Record the pattern bindings of a match arm (in scope over the
+/// whole arm, so `Some(xs) => xs` reads the arm's `xs`) or of an
+/// `if let`/`while let` condition (in scope over the then-branch/
+/// body only). Returns whether `node` was such a construct.
+fn push_scoped_pattern_bindings(node: &TogiSyntaxNode, decls: &mut Vec<RawDecl>) -> bool {
+  match node.kind() {
+    TogiSyntaxKind::TOGI_MATCH_ARM => {
+      let Some(arm) = TogiMatchArm::cast(node.clone()) else {
+        return false;
+      };
+      let Ok(pattern) = arm.pattern() else {
+        return false;
+      };
+      push_pattern_bindings(decls, pattern.syntax(), node.text_range_with_trivia());
+      true
+    },
+    TogiSyntaxKind::TOGI_LET_CONDITION => {
+      let Some(condition) = TogiLetCondition::cast(node.clone()) else {
+        return false;
+      };
+      let Ok(pattern) = condition.pattern() else {
+        return false;
+      };
+      push_pattern_bindings(decls, pattern.syntax(), let_condition_scope(node));
+      true
+    },
+    _ => false,
+  }
+}
+
+/// The range an `if let`/`while let` pattern binding is visible
+/// over: the `then` branch of the `if`, or the body of the
+/// `while`.
+fn let_condition_scope(node: &TogiSyntaxNode) -> TextRange {
+  if let Some(parent) = node.parent() {
+    match parent.kind() {
+      TogiSyntaxKind::TOGI_IF_EXPRESSION => {
+        if let Some(if_expression) = togi_syntax::TogiIfExpression::cast(parent)
+          && let Ok(branch) = if_expression.then_branch()
+        {
+          return branch.syntax().text_range_with_trivia();
+        }
+      },
+      TogiSyntaxKind::TOGI_WHILE_STATEMENT => {
+        if let Some(while_statement) = togi_syntax::TogiWhileStatement::cast(parent)
+          && let Ok(body) = while_statement.body()
+        {
+          return body.syntax().text_range_with_trivia();
+        }
+      },
+      _ => {},
+    }
+  }
+  node.text_range_with_trivia()
 }
 
 /// Local struct names (plain-object records) and type aliases by
@@ -531,10 +608,11 @@ fn nearest_copyable(
   nearest_decl(decls, name, pos, exclude).is_some_and(|decl| decl.copyable)
 }
 
-/// Whether the source is referenced anywhere in the body of a
-/// loop enclosing the copy at `node` — before the copy included,
-/// since that reference executes again on the iteration after
-/// each re-copy. The copy's own initializer read does not count,
+/// Whether the source is referenced anywhere in a loop
+/// enclosing the copy at `node` — in its body before the copy
+/// included, or in its condition/iterable expression — since
+/// that reference executes again on the iteration after each
+/// re-copy. The copy's own initializer read does not count,
 /// and a reference counts only when it still belongs to the
 /// source declaration (its nearest preceding declaration of the
 /// name, in scope, is the source — not a shadowing pattern bind).
@@ -547,33 +625,39 @@ fn used_in_enclosing_loop_body(
   rebinding_ranges: &BTreeSet<TextRange>,
   references: &[(String, TextRange)],
 ) -> bool {
-  let mut bodies = Vec::new();
+  let mut ranges = Vec::new();
   for ancestor in node.ancestors() {
     match ancestor.kind() {
       TogiSyntaxKind::TOGI_FOR_STATEMENT => {
-        if let Some(stmt) = togi_syntax::TogiForStatement::cast(ancestor)
-          && let Ok(body) = stmt.body()
-        {
-          bodies.push(body.syntax().text_range_with_trivia());
+        if let Some(stmt) = togi_syntax::TogiForStatement::cast(ancestor) {
+          if let Ok(iterable) = stmt.iterable() {
+            ranges.push(iterable.syntax().text_range_with_trivia());
+          }
+          if let Ok(body) = stmt.body() {
+            ranges.push(body.syntax().text_range_with_trivia());
+          }
         }
       },
       TogiSyntaxKind::TOGI_WHILE_STATEMENT => {
-        if let Some(stmt) = togi_syntax::TogiWhileStatement::cast(ancestor)
-          && let Ok(body) = stmt.body()
-        {
-          bodies.push(body.syntax().text_range_with_trivia());
+        if let Some(stmt) = togi_syntax::TogiWhileStatement::cast(ancestor) {
+          if let Ok(condition) = stmt.condition() {
+            ranges.push(condition.syntax().text_range_with_trivia());
+          }
+          if let Ok(body) = stmt.body() {
+            ranges.push(body.syntax().text_range_with_trivia());
+          }
         }
       },
       _ => {},
     }
   }
-  if bodies.is_empty() {
+  if ranges.is_empty() {
     return false;
   }
   references.iter().any(|(name, range)| {
     *name == source
       && *range != source_range
-      && bodies
+      && ranges
         .iter()
         .any(|body| range.start() >= body.start() && range.end() <= body.end())
       && range.start() >= source_decl.scope.start()
