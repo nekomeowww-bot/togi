@@ -483,21 +483,59 @@ fn interface_version(dts: &str) -> Option<u32> {
 /// header itself does not count): a dependency whose tags survive
 /// while its version header was stripped still reads as a togi
 /// package that lost its precise interface.
+///
+/// Only tag-shaped occurrences count, as actually emitted: an
+/// `@togi` anchored at the start of a `/** … */` block (`/**
+/// @togi … */`, or a ` * @togi …` continuation line of a multiline
+/// block) and followed by a declaration signature (`fn`/`struct`/
+/// `enum`/`effect`/`type`, after any `#[…]` attributes). A bare
+/// `@togi` in prose (`Compiled with @togi.`) is not a tag and
+/// never triggers the upgrade warning on a plain dependency.
 fn has_togi_tags(text: &str) -> bool {
   let mut rest = text;
-  while let Some(index) = rest.find("@togi") {
-    let after = &rest[index + "@togi".len() ..];
-    if !after.starts_with('-')
-      && !after
-        .chars()
-        .next()
-        .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
-    {
+  while let Some(relative) = rest.find("@togi") {
+    let index = text.len() - rest.len() + relative;
+    let after = &text[index + "@togi".len() ..];
+    if is_comment_anchored(text, index) && tag_body_is_signature(after) {
       return true;
     }
     rest = after;
   }
   false
+}
+
+/// Whether the `@togi` at `index` is anchored to the start of a
+/// `/** … */` comment: right after the opening `/**` (with
+/// whitespace between), or after the `*` continuation marker of a
+/// multiline block's line.
+fn is_comment_anchored(text: &str, index: usize) -> bool {
+  let prefix = &text[.. index];
+  if !prefix.ends_with(|ch: char| ch.is_whitespace()) {
+    return false;
+  }
+  if prefix.trim_end().ends_with("/**") {
+    return true;
+  }
+  let line_start = prefix.rfind('\n').map_or(0, |at| at + 1);
+  prefix[line_start ..].trim() == "*"
+}
+
+/// Whether `after` (the text following `@togi`) carries a
+/// declaration signature as emitted: whitespace, any `#[…]`
+/// attributes, then one of the declaration keywords followed by
+/// whitespace.
+fn tag_body_is_signature(after: &str) -> bool {
+  if !after.starts_with(|ch: char| ch.is_whitespace()) {
+    return false;
+  }
+  let body = strip_attrs(after.trim_start());
+  ["fn", "struct", "enum", "effect", "type"]
+    .iter()
+    .any(|keyword| {
+      body
+        .strip_prefix(keyword)
+        .is_some_and(|rest| rest.starts_with(|ch: char| ch.is_whitespace()))
+    })
 }
 
 /// The one-time (per process, per `.d.ts`) upgrade warning for a
@@ -1921,6 +1959,36 @@ mod interface_tests {
     assert!(!has_togi_tags("export function f(): void;\n"));
     assert!(!has_togi_tags(
       "/** @togiverse */\nexport function f(): void;\n"
+    ));
+  }
+
+  #[test]
+  fn only_comment_anchored_signature_tags_count() {
+    // Prose mentioning `@togi` in a plain dependency is not a
+    // tag: no upgrade warning for a non-togi package.
+    assert!(!has_togi_tags(
+      "/** Compiled with @togi. */\nexport function f(): void;\n"
+    ));
+    assert!(!has_togi_tags(
+      "// Compiled with @togi.\nexport function f(): void;\n"
+    ));
+    assert!(!has_togi_tags("Compiled with @togi.\n"));
+    assert!(!has_togi_tags(
+      "/** @togi is great */\nexport function f(): void;\n"
+    ));
+    // The multiline emitted form (doc text plus a ` * @togi …`
+    // continuation line) is a tag, as are non-`fn` declaration
+    // tags and attribute-prefixed signatures.
+    assert!(has_togi_tags(
+      "/**\n * Does things.\n * @togi fn double(x: Int) -> Int\n */\n\
+       export function double(x: number): number;\n"
+    ));
+    assert!(has_togi_tags(
+      "/** @togi struct Point { x: Int } */\nexport interface Point { x: number }\n"
+    ));
+    assert!(has_togi_tags(
+      "/** @togi #[derive(Eq)] struct Point { x: Int } */\n\
+       export interface Point { x: number }\n"
     ));
   }
 }

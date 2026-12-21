@@ -178,6 +178,123 @@ fn barrel_warns_when_target_imported_directly() {
 }
 
 #[test]
+fn dead_code_built_output_entries_fall_back_to_conventional_source() {
+  // `exports`/`bin` naming built output (`dist/index.js`) resolve
+  // to no package source file: the conventional source entry
+  // (`src/index.tg`) stands in as the root, so its export is the
+  // public surface (clean) even though only a test also roots the
+  // graph. A genuinely unreachable export still warns.
+  let results = lint_package(
+    "builtoutput",
+    Some(
+      "{\"name\":\"pkg\",\"exports\":{\".\":\"./dist/index.js\"},\
+       \"bin\":\"./dist/cli.js\"}",
+    ),
+    &[
+      ("src/index.tg", "export fn used() -> Int = 1\n"),
+      ("src/dead.tg", "export fn unreachable() -> Int = 2\n"),
+      (
+        "test/index_test.tg",
+        "export fn checks() -> Int = 0\n#[test]\nfn itWorks() -> Int = checks()\n",
+      ),
+    ],
+  );
+  assert_eq!(
+    with_code(&results, "src/index.tg", DEAD_CODE_CODE),
+    Vec::<&super::LintDiagnostic>::new(),
+    "conventional source entry must be a root: {results:?}"
+  );
+  let dead = with_code(&results, "src/dead.tg", DEAD_CODE_CODE);
+  assert_eq!(dead.len(), 1, "{results:?}");
+}
+
+#[test]
+fn dead_code_main_field_source_equivalent_falls_back() {
+  // Declared entries name built output and no `src/index.tg` /
+  // `src/main.tg` exists, but `main`'s source equivalent
+  // (`./dist/tool.js` -> `src/tool.tg`) does: it is the root.
+  let results = lint_package(
+    "mainfallback",
+    Some(
+      "{\"name\":\"pkg\",\"exports\":{\".\":\"./dist/index.js\"},\
+       \"main\":\"./dist/tool.js\"}",
+    ),
+    &[
+      ("src/tool.tg", "export fn used() -> Int = 1\n"),
+      ("src/dead.tg", "export fn unreachable() -> Int = 2\n"),
+    ],
+  );
+  assert_eq!(
+    with_code(&results, "src/tool.tg", DEAD_CODE_CODE),
+    Vec::<&super::LintDiagnostic>::new(),
+    "`main` source equivalent must be a root: {results:?}"
+  );
+  let dead = with_code(&results, "src/dead.tg", DEAD_CODE_CODE);
+  assert_eq!(dead.len(), 1, "{results:?}");
+}
+
+#[test]
+fn dead_code_declared_entries_without_source_fallback_stay_silent() {
+  // `exports` is declared but resolves nowhere and no
+  // conventional source entry exists either: the rule stays
+  // silent instead of letting the test file become the sole
+  // root and condemning every other export as dead.
+  let results = lint_package(
+    "nofallback",
+    Some("{\"name\":\"pkg\",\"exports\":{\".\":\"./dist/index.js\"}}"),
+    &[
+      ("src/other.tg", "export fn used() -> Int = 1\n"),
+      ("src/dead.tg", "export fn unreachable() -> Int = 2\n"),
+      (
+        "test/other_test.tg",
+        "import { used } from '../src/other.tg'\n\
+         export fn checks() -> Int = used()\n\
+         #[test]\nfn itWorks() -> Int = checks()\n",
+      ),
+    ],
+  );
+  assert!(
+    results
+      .iter()
+      .all(|(_, diags)| diags.iter().all(|d| d.code != DEAD_CODE_CODE)),
+    "declared-but-unresolvable entries must stay silent: {results:?}"
+  );
+}
+
+#[test]
+fn barrel_clean_when_only_tests_import_target_directly() {
+  // Test files (a `test/` file and a `#[test]`-carrying module)
+  // importing the barrel target directly are white-box tests,
+  // not production bypasses: no barrel warning.
+  let results = lint_package(
+    "barreltests",
+    Some("{\"name\":\"pkg\",\"exports\":{\".\":\"./src/index.tg\"}}"),
+    &[
+      ("src/index.tg", "export * from './a.tg'\n"),
+      ("src/a.tg", "export fn aFn() -> Int = 1\n"),
+      (
+        "test/a_test.tg",
+        "import { aFn } from '../src/a.tg'\n\
+         export fn checksA() -> Int = aFn()\n\
+         #[test]\nfn itWorks() -> Int = checksA()\n",
+      ),
+      (
+        "src/unit.tg",
+        "import { aFn } from './a.tg'\n\
+         export fn checksUnit() -> Int = aFn()\n\
+         #[test]\nfn checksIt() -> Int = checksUnit()\n",
+      ),
+    ],
+  );
+  assert!(
+    results
+      .iter()
+      .all(|(_, diags)| diags.iter().all(|d| d.code != BARREL_REEXPORT_CODE)),
+    "test-only direct importers must not warn: {results:?}"
+  );
+}
+
+#[test]
 fn barrel_clean_when_target_only_reached_through_barrel() {
   let results = lint_package(
     "barrelclean",

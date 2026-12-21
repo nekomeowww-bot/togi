@@ -298,6 +298,139 @@ fn emit_no_std_effect(
   );
 }
 
+/// The package file a relative togi `source` written in the module
+/// at `from_path` names, if any.
+fn togi_target_module(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  from_path: &str,
+  source: &str,
+) -> Option<togi_db::SourceFile> {
+  let target_path = togi_hir::resolve_togi_specifier(from_path, source)?;
+  togi_db::package_file(db, package, target_path)
+}
+
+/// Whether `binding` of import `item` in `file` resolves to an
+/// imported effect declaration: traced from the import's target
+/// module through its re-exports (`export { … } from`, named or
+/// aliased, and `export *`) to an exported `effect`/`effect alias`
+/// declaration — or one of its operations, as the resolver's
+/// effect environment treats an imported operation as bringing
+/// its effect in. Ordinary exported values (`fn`, `let`, types)
+/// never count.
+fn imported_binding_is_effect(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  file: togi_db::SourceFile,
+  item: &togi_hir::ImportItem,
+  binding: &togi_hir::ImportBinding,
+) -> bool {
+  let Some(source) = item.source.as_deref() else {
+    return false;
+  };
+  let Some(target) = togi_target_module(db, package, file.path(db), source) else {
+    return false;
+  };
+  resolves_to_effect_decl(
+    db,
+    package,
+    target,
+    &binding.imported,
+    &mut std::collections::BTreeSet::new(),
+  )
+}
+
+/// Whether `module` exports `exported` as an effect declaration
+/// (or one of its operations), traced through re-exports and
+/// `export *` chains to the origin declaration.
+fn resolves_to_effect_decl(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  module: togi_db::SourceFile,
+  exported: &str,
+  visited: &mut std::collections::BTreeSet<(String, String)>,
+) -> bool {
+  let path = module.path(db).to_owned();
+  if !visited.insert((path.clone(), exported.to_owned())) {
+    return false;
+  }
+  let tree = togi_hir::module_item_tree(db, module);
+  // Direct effect declarations and explicit re-exports win over
+  // stars, mirroring the resolver's origin tracing.
+  for item in &tree.items {
+    match item {
+      togi_hir::Item::Effect(item)
+        if item.exported
+          && (item.name == exported || item.operations.iter().any(|op| op.name == exported)) =>
+      {
+        return true;
+      },
+      togi_hir::Item::EffectAlias(item) if item.exported && item.name == exported => {
+        return true;
+      },
+      togi_hir::Item::ExportNamed(item) => {
+        for specifier in &item.specifiers {
+          if specifier.exported() != exported {
+            continue;
+          }
+          let traced = if let Some(source) = &item.source {
+            togi_target_module(db, package, &path, source).is_some_and(|target| {
+              resolves_to_effect_decl(db, package, target, &specifier.name, visited)
+            })
+          } else {
+            // A local export of an imported binding: follow it.
+            let mut found = false;
+            for candidate in &tree.items {
+              let togi_hir::Item::Import(import) = candidate else {
+                continue;
+              };
+              let Some(binding) = import
+                .bindings
+                .iter()
+                .find(|binding| binding.local == specifier.name)
+              else {
+                continue;
+              };
+              if binding.kind == togi_hir::ImportBindingKind::Namespace {
+                continue;
+              }
+              let Some(source) = import.source.as_deref() else {
+                continue;
+              };
+              found |= togi_target_module(db, package, &path, source).is_some_and(|target| {
+                resolves_to_effect_decl(db, package, target, &binding.imported, visited)
+              });
+            }
+            found
+          };
+          if traced {
+            return true;
+          }
+        }
+      },
+      _ => {},
+    }
+  }
+  // Stars: follow every plain `export *` target.
+  for item in &tree.items {
+    let togi_hir::Item::ExportAll(item) = item else {
+      continue;
+    };
+    if item.name.is_some() {
+      continue;
+    }
+    let Some(source) = item.source.as_deref() else {
+      continue;
+    };
+    if let Some(target) = togi_target_module(db, package, &path, source)
+      && resolves_to_effect_decl(db, package, target, exported, visited)
+    {
+      return true;
+    }
+  }
+  false
+}
+
 /// Reports genuine `std` effect uses in one file under `noStd`:
 /// effect-row terms and resolved `core` operations. Returns true
 /// when any diagnostic was emitted.
@@ -315,8 +448,12 @@ fn report_no_std_effects_in_file(
   sink: &mut DiagSink,
 ) -> bool {
   let mut any = false;
-  // Names a user declaration or togi-module import brings in
+  // Names a user declaration or an imported *effect* brings in
   // under a `std` effect's name: those shadow the prelude effect.
+  // An ordinary imported value (a `fn` named `Random`, say) is not
+  // an effect import and shadows nothing — only bindings that
+  // resolve to an imported effect declaration count, mirroring
+  // the resolver's effect environment.
   let mut shadowed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
   for item in &tree.items {
     match item {
@@ -332,7 +469,9 @@ fn report_no_std_effects_in_file(
           .as_deref()
           .is_some_and(togi_hir::is_togi_specifier) =>
         for binding in &item.bindings {
-          if binding.kind != togi_hir::ImportBindingKind::Namespace {
+          if binding.kind != togi_hir::ImportBindingKind::Namespace
+            && imported_binding_is_effect(db, package, file, item, binding)
+          {
             shadowed.insert(binding.local.clone());
           }
         },
@@ -522,9 +661,10 @@ fn report_no_std_effects_in_file(
 /// (`Clock`/`Console`/`Net`/`Random`/`Task`), and every use of
 /// their operations is a compile error naming the feature. A
 /// user-declared or imported effect of the same name shadows the
-/// `std` one (mirroring name resolution) and is not gated; only
-/// genuine `std`/`core` effects are. Returns true when any
-/// diagnostic was emitted.
+/// `std` one (mirroring name resolution) and is not gated; an
+/// imported ordinary value of the same name shadows nothing.
+/// Only genuine `std`/`core` effects are gated. Returns true when
+/// any diagnostic was emitted.
 pub fn report_no_std_diagnostics(
   db: &togi_db::Database,
   package: togi_db::Package,

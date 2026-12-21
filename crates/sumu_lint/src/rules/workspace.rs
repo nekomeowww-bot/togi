@@ -16,7 +16,10 @@
 //! Every export of a module unreachable from the roots is reported
 //! at its declaration; exports of root modules are the package's
 //! public surface and stay clean. The rule stays silent when no
-//! root (entry or test) resolves inside the linted package, or
+//! root (entry or test) resolves inside the linted package, when
+//! `exports`/`bin` are declared but resolve to no package source
+//! file and no conventional source entry stands in for them
+//! (built-output entries never leave tests as the sole roots), or
 //! when a relative togi edge points outside the linted files — a
 //! partial graph cannot prove unreachability.
 //!
@@ -112,8 +115,17 @@ pub fn workspace_diagnostics(
   // Roots (ADR-0031): the `exports`/`bin` entry modules, plus
   // tests — files under a package `test/` directory and files
   // containing a `#[test]` item. Silent only when neither kind
-  // of root resolves inside the package.
-  let mut roots = package_roots(db, package).unwrap_or_default();
+  // of root resolves inside the package. When `exports`/`bin`
+  // are declared but name only built output (no package source
+  // file resolves) and no conventional source entry stands in
+  // for them either, the rule stays silent rather than letting
+  // test files become the sole roots and condemning the entry
+  // module's exports as dead.
+  let entry_roots = package_roots(db, package);
+  if entry_roots.declared && entry_roots.roots.is_empty() {
+    return out;
+  }
+  let mut roots = entry_roots.roots;
   for (path, scan) in &scans {
     if (scan.has_test_item || is_test_dir_path(path)) && !roots.contains(path) {
       roots.push(path.clone());
@@ -134,9 +146,16 @@ pub fn workspace_diagnostics(
     }
   }
   let targets_directly_imported: BTreeMap<String, BTreeSet<String>> = {
-    // target path -> set of importing file paths (with bindings)
+    // target path -> set of importing file paths (with bindings).
+    // Test files never count as direct importers: a white-box test
+    // reaching past the barrel says nothing about production
+    // consumers bypassing it (same test classification as the
+    // dead-code roots above).
     let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (path, scan) in &scans {
+      if scan.has_test_item || is_test_dir_path(path) {
+        continue;
+      }
       for target in &scan.direct_imports {
         map.entry(target.clone()).or_default().insert(path.clone());
       }
@@ -188,18 +207,40 @@ pub fn workspace_diagnostics(
   out
 }
 
+/// The entry roots `package_roots` resolved for a package:
+/// whether `exports`/`bin` were declared at all, and the
+/// package-relative paths they (or their conventional source
+/// stand-ins) resolved to.
+struct EntryRoots {
+  declared: bool,
+  roots: Vec<String>,
+}
+
 /// The package-relative root modules named by the `exports` and
 /// `bin` fields of the `package.json` at the package root, resolved
-/// against the linted files. `None` (rule silent) when the root is
-/// empty, no `package.json` is readable there, or no named root
-/// resolves inside the package.
-fn package_roots(db: &togi_db::Database, package: togi_db::Package) -> Option<Vec<String>> {
+/// against the linted files. When those fields are declared but
+/// name only built output (`dist/index.js` and friends — no
+/// package source file resolves), the conventional source entry
+/// candidates stand in (see [`conventional_entry_candidates`]);
+/// `declared` stays true with no roots when even those miss, so
+/// the caller can stay silent instead of rooting on tests alone.
+/// With no readable `package.json`, or no `exports`/`bin` at all,
+/// `declared` is false and test roots may still carry the rule.
+fn package_roots(db: &togi_db::Database, package: togi_db::Package) -> EntryRoots {
+  let empty = EntryRoots {
+    declared: false,
+    roots: Vec::new(),
+  };
   let root = package.root(db);
   if root.is_empty() {
-    return None;
+    return empty;
   }
-  let text = std::fs::read_to_string(Path::new(root).join("package.json")).ok()?;
-  let parsed = json::parse_json(&text)?;
+  let Some(text) = std::fs::read_to_string(Path::new(root).join("package.json")).ok() else {
+    return empty;
+  };
+  let Some(parsed) = json::parse_json(&text) else {
+    return empty;
+  };
   let mut names: Vec<String> = Vec::new();
   if let Some(exports) = parsed.get("exports") {
     collect_strings(exports, &mut names);
@@ -207,14 +248,22 @@ fn package_roots(db: &togi_db::Database, package: togi_db::Package) -> Option<Ve
   if let Some(bin) = parsed.get("bin") {
     collect_strings(bin, &mut names);
   }
+  let declared = !names.is_empty();
+  let main_name = parsed
+    .get("main")
+    .and_then(|value| match value {
+      json::Json::String(text) => Some(text.clone()),
+      _ => None,
+    })
+    .unwrap_or_default();
   let paths: BTreeSet<String> = package
     .files(db)
     .iter()
     .map(|file| file.path(db).to_owned())
     .collect();
   let mut roots: Vec<String> = Vec::new();
-  for name in names {
-    let rel = name.strip_prefix("./").unwrap_or(&name).to_owned();
+  for name in &names {
+    let rel = name.strip_prefix("./").unwrap_or(name).to_owned();
     if rel.contains('*') {
       // A pattern root (`./src/*.tg`): every bundled match is a root.
       let (pre, suf) = rel.split_once('*').unwrap_or((rel.as_str(), ""));
@@ -238,7 +287,87 @@ fn package_roots(db: &togi_db::Database, package: togi_db::Package) -> Option<Ve
       }
     }
   }
-  if roots.is_empty() { None } else { Some(roots) }
+  if declared && roots.is_empty() {
+    // The declared entries name built output only: stand in the
+    // conventional source entries (and the `main` field's source
+    // equivalent) so the real entry module stays a root.
+    for candidate in conventional_entry_candidates(&names, &main_name) {
+      if paths.contains(&candidate) && !roots.contains(&candidate) {
+        roots.push(candidate);
+      }
+    }
+  }
+  EntryRoots { declared, roots }
+}
+
+/// The conventional source entry paths that stand in for declared
+/// `exports`/`bin` (and `main`) strings naming built output, in
+/// preference order: `src/index.tg`, then `src/main.tg`, then the
+/// source equivalent of each declared string and of `main` — the
+/// same path with a togi extension, its output directory (`dist`,
+/// `lib`, `build`, `out`) swapped for `src`, or its stem under
+/// `src` (`./dist/index.js` → `src/index.tg`).
+fn conventional_entry_candidates(names: &[String], main_name: &str) -> Vec<String> {
+  let mut out: Vec<String> = Vec::new();
+  let mut push = |candidate: String| {
+    if !out.contains(&candidate) {
+      out.push(candidate);
+    }
+  };
+  for base in ["src/index", "src/main"] {
+    push(format!("{base}.tg"));
+    push(format!("{base}.tgx"));
+  }
+  let mut declared: Vec<&str> = names.iter().map(String::as_str).collect();
+  if !main_name.is_empty() {
+    declared.push(main_name);
+  }
+  for name in declared {
+    for candidate in source_equivalents(name) {
+      push(candidate);
+    }
+  }
+  out
+}
+
+/// The package-relative togi source paths a built-output entry
+/// string may correspond to: the path restemmed to `.tg`/`.tgx`
+/// (with its output directory swapped for `src`), and its stem
+/// under `src`.
+fn source_equivalents(name: &str) -> Vec<String> {
+  let rel = name.strip_prefix("./").unwrap_or(name);
+  let stem = match rel.rsplit_once('.') {
+    Some((stem, ext))
+      if matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "js" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts"
+      ) =>
+      stem,
+    _ => rel,
+  }
+  .trim_end_matches(".d");
+  let mut out = Vec::new();
+  let mut push = |candidate: String| {
+    if !out.contains(&candidate) {
+      out.push(candidate);
+    }
+  };
+  let swapped = match stem.split_once('/') {
+    Some(("dist" | "lib" | "build" | "out", rest)) => Some(format!("src/{rest}")),
+    _ => None,
+  };
+  for base in [swapped.as_deref(), Some(stem)] {
+    let Some(base) = base else { continue };
+    push(format!("{base}.tg"));
+    push(format!("{base}.tgx"));
+  }
+  if let Some(file) = stem.rsplit('/').next()
+    && !file.is_empty()
+  {
+    push(format!("src/{file}.tg"));
+    push(format!("src/{file}.tgx"));
+  }
+  out
 }
 
 /// Every string leaf of a `package.json` value (exports conditions,

@@ -113,6 +113,48 @@ fn check_no_std_rejects_std_effects_and_imports() {
 }
 
 #[test]
+fn check_no_std_shadow_requires_imported_effect() {
+  let dir = root("nostd-shadow-precision");
+  write(
+    &dir,
+    "app/package.json",
+    "{\"name\":\"app\",\"togi\":{\"noStd\":true}}\n",
+  );
+  // An ordinary `fn` named `Random` imported from a togi module is
+  // not an effect import: the genuine prelude `with Random` is
+  // still gated under noStd.
+  write(&dir, "app/src/rand.tg", "export fn Random() -> Int = 1\n");
+  write(
+    &dir,
+    "app/src/main.tg",
+    "import { Random } from './rand.tg'\n\
+     export fn roll() -> Int with Random = randomInt(0, 100)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["app"]);
+  assert_eq!(status, 1, "ordinary-fn Random must not shadow: {stderr}");
+  assert!(
+    stderr.contains("togi/no-std") && stderr.contains("`Random`"),
+    "stderr must name Random under togi/no-std: {stderr}"
+  );
+
+  // An imported *effect* named `Random` does shadow the prelude:
+  // not gated.
+  write(
+    &dir,
+    "app/src/eff.tg",
+    "export effect Random { fn randomInt(low: Int, high: Int) -> Int }\n",
+  );
+  write(
+    &dir,
+    "app/src/main.tg",
+    "import { Random } from './eff.tg'\n\
+     export fn roll() -> Int with Random = randomInt(0, 100)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["app"]);
+  assert_eq!(status, 0, "imported-effect Random must shadow: {stderr}");
+}
+
+#[test]
 fn check_reports_type_mismatch() {
   let dir = root("mismatch");
   write(
