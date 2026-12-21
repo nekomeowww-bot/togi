@@ -262,6 +262,107 @@ fn dead_code_declared_entries_without_source_fallback_stay_silent() {
 }
 
 #[test]
+fn dead_code_mixed_exports_built_and_source_entries_both_root() {
+  // Mixed map: `.` names built output (no source resolves) while
+  // `./sub` resolves to source. The conventional source entry
+  // stands in for the built entry, unioned with the resolved
+  // root: neither entry's export is dead, a helper reachable
+  // from the entry stays clean, and a truly dead export warns.
+  let results = lint_package(
+    "mixedexports",
+    Some(
+      "{\"name\":\"pkg\",\"exports\":{\".\":\"./dist/index.js\",\
+       \"./sub\":\"./src/sub.tg\"}}",
+    ),
+    &[
+      (
+        "src/index.tg",
+        "import { helper } from './helper.tg'\nexport fn publicApi() -> Int = helper()\n",
+      ),
+      ("src/sub.tg", "export fn subApi() -> Int = 2\n"),
+      ("src/helper.tg", "export fn helper() -> Int = 3\n"),
+      ("src/dead.tg", "export fn unreachable() -> Int = 4\n"),
+    ],
+  );
+  for clean in ["src/index.tg", "src/sub.tg", "src/helper.tg"] {
+    assert_eq!(
+      with_code(&results, clean, DEAD_CODE_CODE),
+      Vec::<&super::LintDiagnostic>::new(),
+      "{clean} must be clean: {results:?}"
+    );
+  }
+  let dead = with_code(&results, "src/dead.tg", DEAD_CODE_CODE);
+  assert_eq!(dead.len(), 1, "{results:?}");
+}
+
+#[test]
+fn dead_code_main_only_built_output_entry_is_root() {
+  // No `exports`/`bin`: `main` alone declares the entry, and it
+  // names built output. The conventional source entry stands in
+  // (unioned with the test root), so the entry is not flagged
+  // dead merely because only the test rooted the graph.
+  let results = lint_package(
+    "mainonly",
+    Some("{\"name\":\"pkg\",\"main\":\"./dist/index.js\"}"),
+    &[
+      ("src/index.tg", "export fn publicApi() -> Int = 1\n"),
+      ("src/dead.tg", "export fn unreachable() -> Int = 2\n"),
+      (
+        "test/index_test.tg",
+        "export fn checks() -> Int = 0\n#[test]\nfn itWorks() -> Int = checks()\n",
+      ),
+    ],
+  );
+  assert_eq!(
+    with_code(&results, "src/index.tg", DEAD_CODE_CODE),
+    Vec::<&super::LintDiagnostic>::new(),
+    "`main`-only built-output entry must be a root: {results:?}"
+  );
+  let dead = with_code(&results, "src/dead.tg", DEAD_CODE_CODE);
+  assert_eq!(dead.len(), 1, "{results:?}");
+}
+
+#[test]
+fn dead_code_main_only_source_equivalent_stem_is_root() {
+  // `main`-only, and no `src/index.tg`/`src/main.tg` exists:
+  // `main`'s own source equivalent (`./dist/tool.js` ->
+  // `src/tool.tg`, output directory swapped for `src`) is the root.
+  let results = lint_package(
+    "mainonlystem",
+    Some("{\"name\":\"pkg\",\"main\":\"./dist/tool.js\"}"),
+    &[
+      ("src/tool.tg", "export fn publicApi() -> Int = 1\n"),
+      ("src/dead.tg", "export fn unreachable() -> Int = 2\n"),
+    ],
+  );
+  assert_eq!(
+    with_code(&results, "src/tool.tg", DEAD_CODE_CODE),
+    Vec::<&super::LintDiagnostic>::new(),
+    "`main` source equivalent must be a root: {results:?}"
+  );
+  let dead = with_code(&results, "src/dead.tg", DEAD_CODE_CODE);
+  assert_eq!(dead.len(), 1, "{results:?}");
+}
+
+#[test]
+fn dead_code_conventional_entry_roots_when_nothing_declared() {
+  // A readable `package.json` declaring no entry at all roots on
+  // the conventional source entry, so the entry stays clean
+  // while a truly dead export still warns.
+  let results = lint_package("nothingdeclared", Some("{\"name\":\"pkg\"}"), &[
+    ("src/index.tg", "export fn publicApi() -> Int = 1\n"),
+    ("src/dead.tg", "export fn unreachable() -> Int = 2\n"),
+  ]);
+  assert_eq!(
+    with_code(&results, "src/index.tg", DEAD_CODE_CODE),
+    Vec::<&super::LintDiagnostic>::new(),
+    "conventional entry must be a root: {results:?}"
+  );
+  let dead = with_code(&results, "src/dead.tg", DEAD_CODE_CODE);
+  assert_eq!(dead.len(), 1, "{results:?}");
+}
+
+#[test]
 fn barrel_clean_when_only_tests_import_target_directly() {
   // Test files (a `test/` file and a `#[test]`-carrying module)
   // importing the barrel target directly are white-box tests,

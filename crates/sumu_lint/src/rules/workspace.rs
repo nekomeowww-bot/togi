@@ -15,13 +15,17 @@
 //! side-effect imports, `export { … } from`, `export * … from`).
 //! Every export of a module unreachable from the roots is reported
 //! at its declaration; exports of root modules are the package's
-//! public surface and stay clean. The rule stays silent when no
-//! root (entry or test) resolves inside the linted package, when
-//! `exports`/`bin` are declared but resolve to no package source
-//! file and no conventional source entry stands in for them
-//! (built-output entries never leave tests as the sole roots), or
-//! when a relative togi edge points outside the linted files — a
-//! partial graph cannot prove unreachability.
+//! public surface and stay clean. A declared entry (`exports`,
+//! `bin` or `main`) that resolves to no package source file —
+//! built output such as `dist/index.js` in a mixed map whose other
+//! entries resolve — is stood in for by the conventional source
+//! entries, unioned with the resolved roots and the test roots;
+//! built-output entries never leave tests as the sole roots. The
+//! rule stays silent when declared entries produce no root and no
+//! conventional source entry stands in for them, when no root
+//! (entry, conventional or test) resolves inside the linted
+//! package, or when a relative togi edge points outside the
+//! linted files — a partial graph cannot prove unreachability.
 //!
 //! Barrel: a plain `export * from '…'` re-export whose target is
 //! also imported directly (with bindings) by another module is
@@ -112,15 +116,18 @@ pub fn workspace_diagnostics(
   if scans.values().any(|scan| scan.has_unresolved_edge) {
     return out;
   }
-  // Roots (ADR-0031): the `exports`/`bin` entry modules, plus
-  // tests — files under a package `test/` directory and files
+  // Roots (ADR-0031): the `exports`/`bin`/`main` entry modules,
+  // plus tests — files under a package `test/` directory and files
   // containing a `#[test]` item. Silent only when neither kind
-  // of root resolves inside the package. When `exports`/`bin`
-  // are declared but name only built output (no package source
-  // file resolves) and no conventional source entry stands in
-  // for them either, the rule stays silent rather than letting
-  // test files become the sole roots and condemning the entry
-  // module's exports as dead.
+  // of root resolves inside the package. When a declared entry
+  // names built output (no package source file resolves for it),
+  // the conventional source entries stand in for that entry and
+  // union with the resolved entry roots and the test roots —
+  // mixed maps root every entry. When declared entries produce
+  // no root at all and no conventional source entry stands in
+  // either, the rule stays silent rather than letting test files
+  // become the sole roots and condemning the entry module's
+  // exports as dead.
   let entry_roots = package_roots(db, package);
   if entry_roots.declared && entry_roots.roots.is_empty() {
     return out;
@@ -208,7 +215,7 @@ pub fn workspace_diagnostics(
 }
 
 /// The entry roots `package_roots` resolved for a package:
-/// whether `exports`/`bin` were declared at all, and the
+/// whether `exports`/`bin`/`main` were declared at all, and the
 /// package-relative paths they (or their conventional source
 /// stand-ins) resolved to.
 struct EntryRoots {
@@ -216,16 +223,19 @@ struct EntryRoots {
   roots: Vec<String>,
 }
 
-/// The package-relative root modules named by the `exports` and
-/// `bin` fields of the `package.json` at the package root, resolved
-/// against the linted files. When those fields are declared but
-/// name only built output (`dist/index.js` and friends — no
-/// package source file resolves), the conventional source entry
-/// candidates stand in (see [`conventional_entry_candidates`]);
-/// `declared` stays true with no roots when even those miss, so
-/// the caller can stay silent instead of rooting on tests alone.
-/// With no readable `package.json`, or no `exports`/`bin` at all,
-/// `declared` is false and test roots may still carry the rule.
+/// The package-relative root modules named by the `exports`,
+/// `bin` and `main` fields of the `package.json` at the package
+/// root, resolved against the linted files. A declared entry that
+/// names built output (`dist/index.js` and friends — no package
+/// source file resolves for it) is stood in for by the
+/// conventional source entry candidates (see
+/// [`conventional_entry_candidates`]), unioned with the roots the
+/// entries that do resolve produced; `declared` stays true with
+/// no roots when even those miss, so the caller can stay silent
+/// instead of rooting on tests alone. With no readable
+/// `package.json`, `declared` is false and test roots may still
+/// carry the rule; with a readable one declaring nothing, the
+/// conventional source entries are the only entry roots.
 fn package_roots(db: &togi_db::Database, package: togi_db::Package) -> EntryRoots {
   let empty = EntryRoots {
     declared: false,
@@ -248,7 +258,6 @@ fn package_roots(db: &togi_db::Database, package: togi_db::Package) -> EntryRoot
   if let Some(bin) = parsed.get("bin") {
     collect_strings(bin, &mut names);
   }
-  let declared = !names.is_empty();
   let main_name = parsed
     .get("main")
     .and_then(|value| match value {
@@ -256,42 +265,64 @@ fn package_roots(db: &togi_db::Database, package: togi_db::Package) -> EntryRoot
       _ => None,
     })
     .unwrap_or_default();
+  // `main` is a declared entry like `exports`/`bin`: a `main`-only
+  // package whose `main` names built output must fall back to the
+  // conventional source entry instead of flagging it dead.
+  let mut entry_names = names;
+  if !main_name.is_empty() {
+    entry_names.push(main_name.clone());
+  }
+  let declared = !entry_names.is_empty();
   let paths: BTreeSet<String> = package
     .files(db)
     .iter()
     .map(|file| file.path(db).to_owned())
     .collect();
   let mut roots: Vec<String> = Vec::new();
-  for name in &names {
+  let mut unresolved: Vec<String> = Vec::new();
+  for name in &entry_names {
     let rel = name.strip_prefix("./").unwrap_or(name).to_owned();
     if rel.contains('*') {
       // A pattern root (`./src/*.tg`): every bundled match is a root.
       let (pre, suf) = rel.split_once('*').unwrap_or((rel.as_str(), ""));
+      let mut matched = false;
       for path in &paths {
-        if path.len() >= pre.len() + suf.len()
-          && path.starts_with(pre)
-          && path.ends_with(suf)
-          && !roots.contains(path)
-        {
-          roots.push(path.clone());
+        if path.len() >= pre.len() + suf.len() && path.starts_with(pre) && path.ends_with(suf) {
+          matched = true;
+          if !roots.contains(path) {
+            roots.push(path.clone());
+          }
         }
+      }
+      if !matched {
+        unresolved.push(name.clone());
       }
       continue;
     }
+    let mut resolved = false;
     for candidate in entry_candidates(&rel) {
       if paths.contains(&candidate) {
         if !roots.contains(&candidate) {
           roots.push(candidate);
         }
+        resolved = true;
         break;
       }
     }
+    if !resolved {
+      unresolved.push(name.clone());
+    }
   }
-  if declared && roots.is_empty() {
-    // The declared entries name built output only: stand in the
-    // conventional source entries (and the `main` field's source
-    // equivalent) so the real entry module stays a root.
-    for candidate in conventional_entry_candidates(&names, &main_name) {
+  // Any declared entry that failed to resolve — built output in a
+  // mixed map whose other entries resolve, or a `main`-only built
+  // entry — is stood in for by the conventional source entries
+  // (and the `main` field's source equivalent), unioned with the
+  // resolved roots rather than only when none resolved. A
+  // readable `package.json` declaring nothing roots on the
+  // conventional entries alone. With no readable `package.json`
+  // this function has already returned, so that case stays silent.
+  if !unresolved.is_empty() || !declared {
+    for candidate in conventional_entry_candidates(&unresolved, &main_name) {
       if paths.contains(&candidate) && !roots.contains(&candidate) {
         roots.push(candidate);
       }
@@ -301,12 +332,13 @@ fn package_roots(db: &togi_db::Database, package: togi_db::Package) -> EntryRoot
 }
 
 /// The conventional source entry paths that stand in for declared
-/// `exports`/`bin` (and `main`) strings naming built output, in
+/// entries (`exports`/`bin`/`main`) naming built output, in
 /// preference order: `src/index.tg`, then `src/main.tg`, then the
-/// source equivalent of each declared string and of `main` — the
+/// source equivalent of each unresolved string and of `main` — the
 /// same path with a togi extension, its output directory (`dist`,
 /// `lib`, `build`, `out`) swapped for `src`, or its stem under
-/// `src` (`./dist/index.js` → `src/index.tg`).
+/// `src` (`./dist/index.js` → `src/index.tg`). With no strings at
+/// all only the `src/index`/`src/main` defaults remain.
 fn conventional_entry_candidates(names: &[String], main_name: &str) -> Vec<String> {
   let mut out: Vec<String> = Vec::new();
   let mut push = |candidate: String| {
