@@ -145,18 +145,27 @@ fn is_smaller(body: &Body, id: ExprId, param: &str) -> bool {
 /// Whether the subtrahend of `param - …` is syntactically acceptable.
 ///
 /// Choice: reject non-trivial arithmetic forms rather than trying to
-/// prove them positive. A name, or a call/member/index (whose sign
-/// this syntactic check cannot see, as before) is accepted. Every
-/// literal form is constant-folded and must be positive: a bare
-/// integer literal (`n - 0`, `n - 0n`), unary `+` over one
-/// (`n - +0`, transparent), unary `-` over a foldable literal
-/// (`n - -1` rejected, `n - -(0 - 1)` accepted), a negated
-/// non-literal (`n - -k`, not foldable, rejected), and a binary
-/// `+`/`-`/`*` subtrahend are accepted only when they fold, over
-/// integer literals, to a positive value — so `n - (0 - 1)` and
-/// `n - (1 - 1)` are rejected while `n - (2 - 1)` is accepted. A
-/// literal that is not an integer (a float, an overflowing integer)
-/// does not fold and is rejected.
+/// prove them positive. Only two shapes are acceptable:
+///
+/// - constant-folded positive literal arithmetic (the existing
+///   folder): a bare integer literal (`n - 0`, `n - 0n`), unary `+`
+///   over one (`n - +0`, transparent), unary `-` over a foldable
+///   literal (`n - -1` rejected, `n - -(0 - 1)` accepted), a negated
+///   non-literal (`n - -k`, not foldable, rejected), and a binary
+///   `+`/`-`/`*` subtrahend are accepted only when they fold, over
+///   integer literals, to a positive value — so `n - (0 - 1)` and
+///   `n - (1 - 1)` are rejected while `n - (2 - 1)` is accepted. A
+///   literal that is not an integer (a float, an overflowing integer)
+///   does not fold and is rejected.
+/// - a name, call, or member subtrahend (whose sign this syntactic
+///   check cannot see, as before) is accepted.
+///
+/// Every other composite form is rejected, however it evaluates:
+/// an `if`/`match`/block (parenthesized or not) such as
+/// `n - (if true { 0 } else { 0 })`, a pipe, an index, a path, a
+/// tuple, a template, a closure, and so on all fail here, so a
+/// concretely-zero subtrahend hidden inside a composite expression
+/// cannot masquerade as a decrease.
 fn is_acceptable_subtrahend(body: &Body, id: ExprId) -> bool {
   match body.exprs.get(id.index()) {
     Some(Expr::NumberLiteral(text)) => parse_int_literal(text).is_some_and(|value| value > 0),
@@ -169,7 +178,8 @@ fn is_acceptable_subtrahend(body: &Body, id: ExprId) -> bool {
       ..
     }) => constant_value(body, id, 0).is_some_and(|value| value > 0),
     Some(Expr::Binary { .. }) => constant_value(body, id, 0).is_some_and(|value| value > 0),
-    _ => true,
+    Some(Expr::Name(_) | Expr::Call { .. } | Expr::Member { .. }) => true,
+    _ => false,
   }
 }
 

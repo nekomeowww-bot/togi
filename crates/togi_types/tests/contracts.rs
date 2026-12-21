@@ -292,6 +292,41 @@ fn decreases_rejects_a_zero_literal_subtrahend() {
 }
 
 #[test]
+fn decreases_rejects_an_if_subtrahend_even_when_it_is_concretely_zero() {
+  // An `if` subtrahend is a composite form, never an acceptable
+  // decrease — however it evaluates, parenthesized or not.
+  for bad_call in [
+    "f(n - (if true { 0 } else { 0 }))",
+    "f(n - if true { 0 } else { 0 })",
+  ] {
+    let bad = format!(
+      "#[total]\n#[decreases(n)]\n\
+       export fn f(n: Int) -> Int {{ if n <= 0 {{ 0 }} else {{ {bad_call} }} }}\n"
+    );
+    assert!(
+      diagnostics(&bad)
+        .iter()
+        .any(|d| d.code() == "togi/termination"),
+      "expected a termination diagnostic for `{bad_call}`, got:\n{}",
+      rendered(&bad)
+    );
+  }
+
+  // The unknown-sign shapes stay accepted (the pre-existing
+  // choice): a name and a call still decrease `n`.
+  let named = "#[total]\n#[decreases(n)]\n\
+               export fn f(n: Int, k: Int) -> Int \
+               { if n <= 0 { 0 } else { f(n - k, k) } }\n";
+  assert!(diagnostics(named).is_empty(), "{}", rendered(named));
+
+  let called = "fn step(k: Int) -> Int = k\n\
+                #[total]\n#[decreases(n)]\n\
+                export fn f(n: Int) -> Int \
+                { if n <= 0 { 0 } else { f(n - step(1)) } }\n";
+  assert!(diagnostics(called).is_empty(), "{}", rendered(called));
+}
+
+#[test]
 fn loop_invariants_are_type_checked_like_contracts() {
   let bad = r"export fn f(n: Int) -> Int {
   let mut i = 0
@@ -362,6 +397,29 @@ fn loop_invariants_use_the_scope_at_the_loop_statement() {
 }
 ";
   assert!(diagnostics(good).is_empty(), "{}", rendered(good));
+}
+
+#[test]
+fn loop_invariant_scope_unresolved_when_the_loop_is_too_deep_to_locate() {
+  // The loop sits under a 300-term `+` chain, past the scope walk's
+  // depth guard, so its scope cannot be reconstructed. The
+  // invariant must be reported unresolved — never type-checked
+  // against the end-of-body scope, where the later `let p = true`
+  // would silently rescue `#[invariant(p)]` for the `Int`
+  // parameter `p`.
+  let mut source = String::from(
+    "export fn f(p: Int) -> Int {\n  let mut i = 0\n  (if true {\n    #[invariant(p)]\n    while i < 1 {\n      i = i + 1\n    }\n    0\n  } else {\n    0\n  })",
+  );
+  source.push_str(&" + 1".repeat(300));
+  source.push_str("\nlet p = true\ni\n}\n");
+  let found = diagnostics(&source);
+  assert!(
+    found.iter().any(|d| d.code() == "togi/invalid-contract"
+      && d.message().contains("invariant")
+      && d.message().contains("scope unresolved")),
+    "expected an unresolved-scope diagnostic for the invariant, got:\n{}",
+    rendered(&source)
+  );
 }
 
 #[test]

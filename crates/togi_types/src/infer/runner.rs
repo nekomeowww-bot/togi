@@ -153,8 +153,11 @@ impl<'a> Checker<'a> {
   /// scope: a later `let` shadowing a name must neither condemn a
   /// valid invariant nor rescue an invalid one. The loop scope is
   /// reconstructed by a lexical walk of the body (see
-  /// [`Self::invariant_loop_scope`]); a loop the walk cannot locate
-  /// keeps the previous end-of-body scope.
+  /// [`Self::invariant_loop_scope`]); when that reconstruction fails
+  /// (the walk hits its depth guard before locating the loop, say)
+  /// the invariant is reported unresolved — it is never type-checked
+  /// against the end-of-body scope, which could silently rescue or
+  /// condemn it.
   pub(super) fn check_loop_invariants(&mut self, param_vars: &[Type]) {
     if self.body.loop_invariants.is_empty() {
       return;
@@ -166,12 +169,22 @@ impl<'a> Checker<'a> {
       let propagates_before = self.propagate_checks.len();
       let effect_uses_before = self.effect_uses.len();
       let impure_form = contract_impure_form(&self.body, invariant.expr);
-      let saved_scopes = self
-        .invariant_loop_scope(&invariant, param_vars)
-        .map(|scope| std::mem::replace(&mut self.scopes, vec![scope]));
-      let _ = self.infer(invariant.expr, Some(&bool_ty));
-      if let Some(saved_scopes) = saved_scopes {
-        self.scopes = saved_scopes;
+      // Never fall back to the end-of-body scope: when the loop
+      // scope cannot be reconstructed, report the invariant
+      // unresolved instead of guessing.
+      match self.invariant_loop_scope(&invariant, param_vars) {
+        Some(scope) => {
+          let saved_scopes = std::mem::replace(&mut self.scopes, vec![scope]);
+          let _ = self.infer(invariant.expr, Some(&bool_ty));
+          self.scopes = saved_scopes;
+        },
+        None => self.issues.push(TypeIssue::new(
+          "togi/invalid-contract",
+          "`#[invariant(...)]` loop invariant scope unresolved: not \
+           type-checked, because the loop's scope could not be \
+           reconstructed",
+          IssueAt::Expr(invariant.expr),
+        )),
       }
       let frame_after = self.effect_frames.first().cloned().unwrap_or_default();
       let frame_before_head = frame_before.first().cloned().unwrap_or_default();
