@@ -487,6 +487,54 @@ fn unproven_contract_warns_on_false_ensures() {
 }
 
 #[test]
+fn unproven_loop_invariant_warns() {
+  // Regression: `#[invariant]` on a `while` loop was never collected,
+  // so an unproven (here: false at initiation, `s` starts at 0, so
+  // refuted with a solver and runtime-guarded without one — either
+  // way not proven) loop invariant drew no warning.
+  let source = "export fn f(n: Int) -> Int {\n  let mut i = 0\n  let mut s = 0\n  #[invariant(s < 0)]\n  while i < n {\n    i = i + 1\n    s = s + i\n  }\n  s\n}\n";
+  let diags = lint(source, "m.tg");
+  let found: Vec<_> = diags
+    .iter()
+    .filter(|d| d.code == super::UNPROVEN_CONTRACT_CODE)
+    .collect();
+  assert_eq!(found.len(), 1, "{diags:?}");
+  assert!(
+    found[0].message.contains("invariant"),
+    "warning must name the loop invariant: {diags:?}"
+  );
+  let text = &source[usize::try_from(u32::from(found[0].range.start())).unwrap_or(0)
+    .. usize::try_from(u32::from(found[0].range.end())).unwrap_or(0)];
+  assert!(
+    text.contains("invariant"),
+    "range must point at the clause: {text:?}"
+  );
+}
+
+#[test]
+fn lint_files_batch_flags_contracts_in_every_file() {
+  // The batch entry shares one receipt across files; each file's
+  // contract verdicts must still be reported per file.
+  let db = togi_db::Database::default();
+  let source_a = "#[ensures(result >= 0)]\nexport fn f(n: Int) -> Int = n - 1\n";
+  let source_b = "export fn g(n: Int) -> Int {\n  let mut i = 0\n  #[invariant(i < 0)]\n  while i < n {\n    i = i + 1\n  }\n  i\n}\n";
+  let file_a = togi_db::SourceFile::new(&db, "a.tg".to_owned(), source_a.to_owned(), FileKind::Tg);
+  let file_b = togi_db::SourceFile::new(&db, "b.tg".to_owned(), source_b.to_owned(), FileKind::Tg);
+  let package = togi_db::Package::new(&db, String::new(), vec![file_a, file_b]);
+  let results = super::lint_files(&db, package, &[file_a, file_b], &LintConfig::default());
+  assert_eq!(results.len(), 2, "{results:?}");
+  for (file, diags) in &results {
+    assert!(
+      diags
+        .iter()
+        .any(|d| d.code == super::UNPROVEN_CONTRACT_CODE),
+      "file {path:?} must flag its unproven contract: {diags:?}",
+      path = file.path(&db),
+    );
+  }
+}
+
+#[test]
 fn no_contract_clause_no_unproven_warning() {
   let diags = lint("export fn f(n: Int) -> Int = n + 1\n", "m.tg");
   assert!(

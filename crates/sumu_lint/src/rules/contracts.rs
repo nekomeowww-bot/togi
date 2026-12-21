@@ -21,6 +21,7 @@ use togi_syntax::{
   TogiStructDeclaration,
   TogiSyntaxKind,
   TogiSyntaxNode,
+  TogiWhileStatement,
 };
 
 use super::helpers::name_info;
@@ -38,9 +39,22 @@ struct ContractAttribute {
   range: TextRange,
 }
 
+/// Whether `root` carries any contract clause (including a
+/// `#[invariant(...)]` on a `while` loop) whose verdict needs the
+/// verification receipt.
+pub fn has_contract_attributes(db: &togi_db::Database, file: togi_db::SourceFile) -> bool {
+  let Some(root) = togi_db::parse(db, file)
+    .module()
+    .map(|module| module.syntax().clone())
+  else {
+    return false;
+  };
+  !contract_attributes(&root).is_empty()
+}
+
 pub fn check_unproven_contracts(
   db: &togi_db::Database,
-  package: togi_db::Package,
+  receipt: Option<&togi_verify::VerificationReceipt>,
   file: togi_db::SourceFile,
   root: &TogiSyntaxNode,
   state: &mut State,
@@ -49,8 +63,10 @@ pub fn check_unproven_contracts(
   if attributes.is_empty() {
     return;
   }
+  let Some(receipt) = receipt else {
+    return;
+  };
   let file_path = file.path(db).to_owned();
-  let receipt = togi_verify::verify_package(db, package, None);
   let mut by_key: BTreeMap<(String, &'static str), Vec<&togi_verify::ContractObligation>> =
     BTreeMap::new();
   for obligation in &receipt.obligations {
@@ -137,6 +153,35 @@ fn contract_attributes(root: &TogiSyntaxNode) -> Vec<ContractAttribute> {
           &mut counters,
           &mut attributes,
         );
+        // `#[invariant(...)]` on a `while` loop inside this function:
+        // the receipt lists it under the owning function's display
+        // name with kind `invariant` (ADR-0029 loop invariants), in
+        // source order across the function's loops.
+        for node in decl.syntax().descendants() {
+          if node.kind() != TogiSyntaxKind::TOGI_WHILE_STATEMENT {
+            continue;
+          }
+          let Some(stmt) = TogiWhileStatement::cast(node) else {
+            continue;
+          };
+          let Some(attrs) = stmt.attributes() else {
+            continue;
+          };
+          for attribute in &attrs.items() {
+            if attribute_kind(&attribute) != Some("invariant") {
+              continue;
+            }
+            let key = (display.clone(), "invariant");
+            let index = counters.entry(key).or_insert(0);
+            attributes.push(ContractAttribute {
+              display: display.clone(),
+              kind: "invariant",
+              index: *index,
+              range: attribute.syntax().text_trimmed_range(),
+            });
+            *index += 1;
+          }
+        }
       },
       TogiSyntaxKind::TOGI_STRUCT_DECLARATION => {
         let Some(decl) = TogiStructDeclaration::cast(node) else {

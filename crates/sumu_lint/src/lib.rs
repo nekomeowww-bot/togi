@@ -46,8 +46,9 @@
 //! the shared `togi_db` database; name uses are approximated by path and
 //! type-name references in the same file, which is enough for these rules.
 //! The one exception is `sumu/unproven-contract`, which reads the
-//! `togi_verify` receipt (run only for files carrying contract
-//! clauses) so its verdict is the solver's, not a syntax guess.
+//! `togi_verify` receipt (computed once per lint batch, and only
+//! when a file in the batch carries contract clauses) so its
+//! verdict is the solver's, not a syntax guess.
 
 use togi_syntax::{AstNode as _, TextRange};
 
@@ -271,13 +272,61 @@ pub struct GritRuleConfig {
 /// Lints one file against every rule.
 ///
 /// `package` and `file` are the salsa inputs in `db`; the returned
-/// diagnostics are in source order.
+/// diagnostics are in source order. This is [`lint_files`] over a
+/// single file: the verification receipt behind
+/// `sumu/unproven-contract` is computed once per call, so batch
+/// callers should prefer [`lint_files`] to share one receipt (and
+/// one solver run) across every file instead of re-verifying the
+/// package per file.
 #[must_use]
 pub fn lint_file(
   db: &togi_db::Database,
   package: togi_db::Package,
   file: togi_db::SourceFile,
   config: &LintConfig,
+) -> Vec<LintDiagnostic> {
+  lint_files(db, package, &[file], config)
+    .into_iter()
+    .next()
+    .map_or_else(Vec::new, |(_, diagnostics)| diagnostics)
+}
+
+/// Lints `files` against every rule, in input order, sharing one
+/// verification receipt across the batch.
+///
+/// The receipt (`togi_verify::verify_package`, which spawns the SMT
+/// solver and re-runs package diagnostics) is computed at most once
+/// — and only when at least one file in the batch carries a contract
+/// clause — instead of once per contract file, which made linting
+/// `N` contract files cost `N` full verifications. Each file's
+/// diagnostics are exactly what [`lint_file`] would return for it.
+#[must_use]
+pub fn lint_files(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  files: &[togi_db::SourceFile],
+  config: &LintConfig,
+) -> Vec<(togi_db::SourceFile, Vec<LintDiagnostic>)> {
+  let receipt = files.iter().any(|&file| has_contract_attributes(db, file));
+  let receipt = receipt.then(|| togi_verify::verify_package(db, package, None));
+  files
+    .iter()
+    .copied()
+    .map(|file| {
+      (
+        file,
+        lint_file_with_receipt(db, package, file, config, receipt.as_ref()),
+      )
+    })
+    .collect()
+}
+
+fn lint_file_with_receipt(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  file: togi_db::SourceFile,
+  config: &LintConfig,
+  receipt: Option<&togi_verify::VerificationReceipt>,
 ) -> Vec<LintDiagnostic> {
   let parsed = togi_db::parse(db, file);
   let Some(module) = parsed.module() else {
@@ -311,7 +360,7 @@ pub fn lint_file(
   check_unused_bindings(&root, &mut state);
   check_unused_imports(&mut state);
   check_architecture(&root, &file_path, &rules, &mut state);
-  check_unproven_contracts(db, package, file, &root, &mut state);
+  check_unproven_contracts(db, receipt, file, &root, &mut state);
   check_anti_slop(&root, &mut state);
   check_grit_rules(db, file, &grit_rules, &mut state);
   state.diagnostics.sort_by(|a, b| {
@@ -333,7 +382,7 @@ use allow::{State, check_placeholder_reasons, collect_allows};
 use rules::{
   anti_slop::{check_anti_slop, check_unused_must_use},
   architecture::{architecture_rules_for_db_file, check_architecture},
-  contracts::check_unproven_contracts,
+  contracts::{check_unproven_contracts, has_contract_attributes},
   grit::{check_grit_rules, grit_rules_for_db_file},
   naming::check_naming,
   unused::{check_unused_bindings, check_unused_imports, collect_usages},

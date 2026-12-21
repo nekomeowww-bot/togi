@@ -1,6 +1,12 @@
 use std::{collections::BTreeMap, path::Path, process::ExitCode};
 
-use togi_syntax::{AstNode as _, TogiFnDeclaration, TogiStructDeclaration, TogiSyntaxKind};
+use togi_syntax::{
+  AstNode as _,
+  TogiFnDeclaration,
+  TogiStructDeclaration,
+  TogiSyntaxKind,
+  TogiWhileStatement,
+};
 
 use crate::{
   json::{DiagSink, report_diagnostics, report_extern_diagnostics},
@@ -188,7 +194,8 @@ fn report_strict_contracts(
 /// `(file, owner display name, kind, index among that kind on the
 /// owner)` — the same keying the verification receipt uses, so an
 /// obligation can be pointed at its clause. Struct invariants key on
-/// `<Struct>::invariant_<i>`.
+/// `<Struct>::invariant_<i>`; loop invariants key on the owning
+/// function's display name with kind `invariant`.
 fn contract_attribute_ranges(
   db: &togi_db::Database,
   files: &[DiskFile],
@@ -220,24 +227,24 @@ fn contract_attribute_ranges(
                 format!("{last}::{name}")
               },
             );
-          let Some(attrs) = decl.attributes() else {
-            continue;
-          };
-          for attribute in &attrs.items() {
-            let Ok(attr_name) = attribute.name() else {
-              continue;
-            };
-            let kind = attr_name.syntax().to_string().trim().to_owned();
-            if kind != "requires" && kind != "ensures" {
-              continue;
+          if let Some(attrs) = decl.attributes() {
+            for attribute in &attrs.items() {
+              let Ok(attr_name) = attribute.name() else {
+                continue;
+              };
+              let kind = attr_name.syntax().to_string().trim().to_owned();
+              if kind != "requires" && kind != "ensures" {
+                continue;
+              }
+              let counter = counters.entry((display.clone(), kind.clone())).or_insert(0);
+              ranges.insert(
+                (disk.rel.clone(), display.clone(), kind, *counter),
+                attribute.syntax().text_trimmed_range(),
+              );
+              *counter += 1;
             }
-            let counter = counters.entry((display.clone(), kind.clone())).or_insert(0);
-            ranges.insert(
-              (disk.rel.clone(), display.clone(), kind, *counter),
-              attribute.syntax().text_trimmed_range(),
-            );
-            *counter += 1;
           }
+          collect_loop_invariant_ranges(&decl, &disk.rel, &display, &mut counters, &mut ranges);
         },
         TogiSyntaxKind::TOGI_STRUCT_DECLARATION => {
           let Some(decl) = TogiStructDeclaration::cast(node) else {
@@ -273,4 +280,89 @@ fn contract_attribute_ranges(
     }
   }
   ranges
+}
+
+/// Ranges of the `#[invariant(...)]` clauses on `while` loops inside
+/// `decl`, keyed like the receipt's loop-invariant obligations
+/// (ADR-0029): the owning function's display name, kind `invariant`,
+/// indexed in source order per function — so strict mode points at
+/// the clause instead of falling back to range 0..0.
+fn collect_loop_invariant_ranges(
+  decl: &TogiFnDeclaration,
+  rel: &str,
+  display: &str,
+  counters: &mut BTreeMap<(String, String), usize>,
+  ranges: &mut BTreeMap<(String, String, String, usize), togi_syntax::TextRange>,
+) {
+  for node in decl.syntax().descendants() {
+    if node.kind() != TogiSyntaxKind::TOGI_WHILE_STATEMENT {
+      continue;
+    }
+    let Some(stmt) = TogiWhileStatement::cast(node) else {
+      continue;
+    };
+    let Some(attrs) = stmt.attributes() else {
+      continue;
+    };
+    for attribute in &attrs.items() {
+      let Ok(attr_name) = attribute.name() else {
+        continue;
+      };
+      if attr_name.syntax().to_string().trim() != "invariant" {
+        continue;
+      }
+      let counter = counters
+        .entry((display.to_owned(), "invariant".to_owned()))
+        .or_insert(0);
+      ranges.insert(
+        (
+          rel.to_owned(),
+          display.to_owned(),
+          "invariant".to_owned(),
+          *counter,
+        ),
+        attribute.syntax().text_trimmed_range(),
+      );
+      *counter += 1;
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use togi_syntax::FileKind;
+
+  use super::{DiskFile, contract_attribute_ranges};
+
+  #[test]
+  fn strict_ranges_include_loop_invariant_with_real_range() {
+    // Regression: strict mode reported loop-invariant obligations
+    // (receipt kind `invariant` on the owning function) at the
+    // fallback range 0..0 because their ranges were never collected.
+    let source = "export fn f(n: Int) -> Int {\n  let mut i = 0\n  #[invariant(i <= n)]\n  while i < n {\n    i = i + 1\n  }\n  i\n}\n";
+    let db = togi_db::Database::default();
+    let file = togi_db::SourceFile::new(&db, "m.tg".to_owned(), source.to_owned(), FileKind::Tg);
+    let disk = DiskFile {
+      rel: "m.tg".to_owned(),
+      text: source.to_owned(),
+      kind: FileKind::Tg,
+    };
+    let ranges = contract_attribute_ranges(&db, &[disk], &[file]);
+    let key = ("m.tg".to_owned(), "f".to_owned(), "invariant".to_owned(), 0);
+    let range = ranges
+      .get(&key)
+      .copied()
+      .unwrap_or_else(|| panic!("loop invariant range missing; ranges: {ranges:?}"));
+    assert_ne!(
+      (u32::from(range.start()), u32::from(range.end())),
+      (0, 0),
+      "loop invariant must not fall back to 0..0"
+    );
+    let text = &source[usize::try_from(u32::from(range.start())).unwrap_or(0)
+      .. usize::try_from(u32::from(range.end())).unwrap_or(0)];
+    assert!(
+      text.contains("invariant"),
+      "range must point at the clause: {text:?}"
+    );
+  }
 }

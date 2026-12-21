@@ -733,6 +733,40 @@ any `#[decreases(...)]`.
 
 Example message: recursive call to `f` does not decrease `n` as required by `#[decreases(n)]` (termination)
 
+<a id="togi-unproven-contract"></a>
+
+### `togi/unproven-contract`
+
+A `#[requires]` / `#[ensures]` / `#[invariant]` contract obligation
+(ADR-0029) the verification receipt does not report as proven —
+runtime-guarded only — while strictContracts mode
+(`togi.strictContracts` in `package.json`) is enabled, so unproven
+contracts are errors instead of warnings.
+
+Example message: unproven `ensures` obligation on `f` is runtime-guarded: strictContracts mode is enabled (`togi.strictContracts` in package.json), so unproven contracts are errors
+
+<a id="togi-invariant-counterexample"></a>
+
+### `togi/invariant-counterexample`
+
+A `#[invariant(...)]` clause on a `while` loop (ADR-0029) is false:
+the SMT solver found a counterexample to its initiation (it does not
+hold before the first iteration) or preservation (it does not hold
+after one execution of the loop body, assuming it held before).
+
+Example message: loop invariant `s < 0` is false: initiation has a counterexample
+
+<a id="togi-invalid-invariant"></a>
+
+### `togi/invalid-invariant`
+
+A `#[invariant(...)]` attribute is misused on a `while` loop
+(ADR-0029): either another attribute annotates the loop (only
+`#[invariant(...)]` may), or the `#[invariant(...)]` clause does not
+take exactly one invariant argument.
+
+Example message: `#[invariant(…)]` on a `while` loop takes exactly one invariant argument
+
 <a id="togi-extern-type-error"></a>
 
 ### `togi/extern-type-error`

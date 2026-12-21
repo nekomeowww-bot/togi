@@ -131,13 +131,18 @@ impl Server {
         &root,
       ));
     }
-    for diagnostic in sumu_lint::lint_file(
+    // Batch entry: the verification receipt behind
+    // `sumu/unproven-contract` is computed once for the batch
+    // instead of once per file (and per edit).
+    for (_, diagnostics) in sumu_lint::lint_files(
       &self.db,
       self.package,
-      doc.file,
+      &[doc.file],
       &sumu_lint::LintConfig::default(),
     ) {
-      all.push(diagnostic.into_diagnostic());
+      for diagnostic in diagnostics {
+        all.push(diagnostic.into_diagnostic());
+      }
     }
     all
   }
