@@ -3,9 +3,9 @@
 //! outcome as proven, sorry-bearing, failed, or unavailable.
 
 use std::{
+  io::Write as _,
   path::{Path, PathBuf},
   process::{Command, Stdio},
-  sync::atomic::{AtomicU64, Ordering},
   time::{Duration, Instant},
 };
 
@@ -35,21 +35,28 @@ pub trait LeanChecker {
   /// Checks `source` by writing it to a temporary `.lean` file,
   /// running [`LeanChecker::check_file`] on it, and cleaning up.
   fn check_source(&self, source: &str) -> LeanCheckResult {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let serial = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-      "togi-lean-check-{}-{serial}.lean",
-      std::process::id()
-    ));
-    if let Err(error) = std::fs::write(&path, source) {
+    let mut temp_file = match tempfile::Builder::new()
+      .prefix("togi-lean-check-")
+      .suffix(".lean")
+      .tempfile()
+    {
+      Ok(file) => file,
+      Err(error) => {
+        return LeanCheckResult::Failed(format!("cannot write temp lean file: {error}"));
+      },
+    };
+    let write_result = temp_file.write_all(source.as_bytes());
+    let write_result = match write_result {
+      Ok(()) => temp_file.flush(),
+      Err(error) => Err(error),
+    };
+    if let Err(error) = write_result {
       return LeanCheckResult::Failed(format!(
         "cannot write temp lean file {}: {error}",
-        path.display()
+        temp_file.path().display()
       ));
     }
-    let result = self.check_file(&path);
-    let _ = std::fs::remove_file(&path);
-    result
+    self.check_file(temp_file.path())
   }
 }
 

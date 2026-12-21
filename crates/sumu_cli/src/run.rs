@@ -2,7 +2,6 @@ use std::{
   fs,
   path::{Component, Path, PathBuf},
   process::{Command as ProcessCommand, ExitCode},
-  time::{SystemTime, UNIX_EPOCH},
 };
 
 use togi_cli::{
@@ -127,41 +126,6 @@ fn link_relative_imports(
   Ok(())
 }
 
-pub struct TempDir {
-  path: PathBuf,
-}
-
-impl TempDir {
-  pub fn new() -> Result<Self, std::io::Error> {
-    let nanos = SystemTime::now()
-      .duration_since(UNIX_EPOCH)
-      .map_or(0, |duration| duration.as_nanos());
-    let pid = std::process::id();
-    for attempt in 0_u32 .. 100 {
-      let path = std::env::temp_dir().join(format!("togi-run-{pid}-{nanos}-{attempt}"));
-      match fs::create_dir(&path) {
-        Ok(()) => return Ok(Self { path }),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
-        Err(error) => return Err(error),
-      }
-    }
-    Err(std::io::Error::new(
-      std::io::ErrorKind::AlreadyExists,
-      "cannot create a unique temporary directory",
-    ))
-  }
-
-  pub fn path(&self) -> &Path {
-    &self.path
-  }
-}
-
-impl Drop for TempDir {
-  fn drop(&mut self) {
-    let _ = fs::remove_dir_all(&self.path);
-  }
-}
-
 fn emit_package_to_temp(
   db: &togi_db::Database,
   package: togi_db::Package,
@@ -234,8 +198,8 @@ pub fn emit_package_and_link(req: EmitRequest<'_>) -> Result<PathBuf, ExitCode> 
   Ok(entry_js)
 }
 
-pub fn prepare_temp(origin: &Path) -> Result<TempDir, ExitCode> {
-  let temp = match TempDir::new() {
+pub fn prepare_temp(origin: &Path) -> Result<tempfile::TempDir, ExitCode> {
+  let temp = match tempfile::tempdir() {
     Ok(temp) => temp,
     Err(error) => {
       togi_cli::report::print_error("cannot create temporary directory".to_owned(), error);

@@ -92,15 +92,20 @@ fn check_lean_files(
   use togi_verify::lean::{LeanCheckResult, LeanChecker, LocalLeanChecker};
 
   let temp_dir = if emit_lean.is_none() {
-    let dir = std::env::temp_dir().join(format!("sumu-verify-lean-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    emit_lean_files(receipt, &dir)?;
+    let dir = match tempfile::tempdir() {
+      Ok(dir) => dir,
+      Err(error) => {
+        togi_cli::report::print_error("cannot create temporary directory".to_owned(), error);
+        return Err(ExitCode::from(2));
+      },
+    };
+    emit_lean_files(receipt, dir.path())?;
     Some(dir)
   } else {
     None
   };
   let dir: &Path = emit_lean
-    .or(temp_dir.as_deref())
+    .or_else(|| temp_dir.as_ref().map(tempfile::TempDir::path))
     .unwrap_or_else(|| Path::new("."));
   let checker = LocalLeanChecker::default();
   let mut summary = LeanSummary {
@@ -130,9 +135,6 @@ fn check_lean_files(
         eprintln!("  lean {}: unavailable: {message}", file.display());
       },
     }
-  }
-  if let Some(dir) = &temp_dir {
-    let _ = fs::remove_dir_all(dir);
   }
   Ok(summary)
 }

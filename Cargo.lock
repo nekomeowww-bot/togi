@@ -2230,6 +2230,7 @@ dependencies = [
  "sumu_lint",
  "sumu_lsp",
  "sumu_migrate",
+ "tempfile",
  "togi_cli",
  "togi_codegen",
  "togi_db",
@@ -2570,6 +2571,7 @@ dependencies = [
 name = "togi_verify"
 version = "0.1.0"
 dependencies = [
+ "tempfile",
  "togi_db",
  "togi_hir",
  "togi_kernel",

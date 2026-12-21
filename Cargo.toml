@@ -76,6 +76,9 @@ strsim = "=0.11.1"
 # line-index: pre-1.0, pinned exactly.
 line-index = "=0.1.2"
 
+# tempfile: pinned exactly to the version already in Cargo.lock.
+tempfile = "=3.27.0"
+
 anyhow = "1.0.104"
 miette = { version = "7.6.0", features = ["fancy"] }
 clap = { version = "4.6.10", features = ["derive"] }
