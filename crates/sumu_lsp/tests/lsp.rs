@@ -161,10 +161,10 @@ fn full_lsp_session_over_in_memory_streams() {
 
   let messages = frames(&output);
 
-  // initialize: the v1 capabilities.
+  // initialize: the v2 (incremental) sync capability.
   let initialize = by_id(&messages, 1);
   assert!(
-    initialize.contains("\"textDocumentSync\":1"),
+    initialize.contains("\"textDocumentSync\":2"),
     "{initialize}"
   );
   assert!(
@@ -695,4 +695,163 @@ fn code_actions_offer_the_diagnostic_fix_as_quickfix() {
       && action.contains("\"code\":\"togi/habit-let-keyword\""),
     "{action}"
   );
+}
+
+/// Runs one scripted session to a clean shutdown and returns the
+/// framed message bodies.
+fn serve_session(input: String) -> Vec<String> {
+  let mut output: Vec<u8> = Vec::new();
+  let code =
+    sumu_lsp::serve(Cursor::new(input.into_bytes()), &mut output).expect("serve scripted session");
+  assert_eq!(code, 0, "shutdown then exit must exit 0");
+  frames(&output)
+}
+
+fn publish_diagnostics(messages: &[String]) -> Vec<&String> {
+  messages
+    .iter()
+    .filter(|body| body.contains("textDocument/publishDiagnostics"))
+    .collect()
+}
+
+fn did_open(text: &str) -> String {
+  notification(
+    "textDocument/didOpen",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{URI}\",\"languageId\":\"togi\",\"version\":1,\"text\":\"{}\"}}}}",
+      json_escape(text)
+    ),
+  )
+}
+
+fn did_change(version: u32, content_changes: &str) -> String {
+  notification(
+    "textDocument/didChange",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{URI}\",\"version\":{version}}},\"contentChanges\":[{content_changes}]}}"
+    ),
+  )
+}
+
+#[test]
+fn ranged_did_change_splices_at_utf16_positions_after_multibyte_text() {
+  // The `x` after the emoji on line 3 sits at UTF-16 character 17
+  // (the emoji is two UTF-16 units but four UTF-8 bytes) and at byte
+  // 19 of the line; only the UTF-16 reading splices `x` alone.
+  let source = "// \u{1f600} greeting\n\
+                fn   doubleValue( x:Int )->Int=x*2\n\
+                fn useIt() {\n  \
+                  let label = '\u{1f600}x'\n  \
+                  doubleValue(2)\n\
+                }\n";
+  let text_document = format!("{{\"uri\":\"{URI}\"}}");
+  let mut input = String::new();
+  input.push_str(&request(1, "initialize", "{}"));
+  input.push_str(&notification("initialized", "{}"));
+  input.push_str(&did_open(source));
+  input.push_str(&did_change(
+    2,
+    "{\"range\":{\"start\":{\"line\":3,\"character\":17},\"end\":{\"line\":3,\"character\":18}},\"text\":\"yz\"}",
+  ));
+  input.push_str(&request(
+    2,
+    "textDocument/formatting",
+    &format!("{{\"textDocument\":{text_document},\"options\":{{}}}}"),
+  ));
+  input.push_str(&request(3, "shutdown", "null"));
+  input.push_str(&notification("exit", "null"));
+
+  let messages = serve_session(input);
+  let initialize = by_id(&messages, 1);
+  assert!(
+    initialize.contains("\"textDocumentSync\":2"),
+    "{initialize}"
+  );
+
+  // The formatting edit carries the spliced text: `x` became `yz`
+  // and the emoji survived intact.
+  let formatting = by_id(&messages, 2);
+  assert!(
+    formatting.contains("let label = '\u{1f600}yz'"),
+    "{formatting}"
+  );
+  assert!(!formatting.contains("'\u{1f600}x'"), "{formatting}");
+}
+
+#[test]
+fn sequential_ranged_changes_in_one_notification_compose() {
+  // Per LSP semantics the second range is computed against the text
+  // after the first edit: renaming `bad_name` (3..11) to the shorter
+  // `good` shifts `String` from character 23 to 19, so the second
+  // change targets 19..25 in the intermediate text.
+  let source = "fn bad_name(x: Int) -> String = x\n";
+  let text_document = format!("{{\"uri\":\"{URI}\"}}");
+  let mut input = String::new();
+  input.push_str(&request(1, "initialize", "{}"));
+  input.push_str(&did_open(source));
+  input.push_str(&did_change(
+    2,
+    "{\"range\":{\"start\":{\"line\":0,\"character\":3},\"end\":{\"line\":0,\"character\":11}},\"text\":\"good\"},\
+     {\"range\":{\"start\":{\"line\":0,\"character\":19},\"end\":{\"line\":0,\"character\":25}},\"text\":\"Int\"}",
+  ));
+  input.push_str(&request(
+    2,
+    "textDocument/documentSymbol",
+    &format!("{{\"textDocument\":{text_document}}}"),
+  ));
+  input.push_str(&request(3, "shutdown", "null"));
+  input.push_str(&notification("exit", "null"));
+
+  let messages = serve_session(input);
+  let publishes = publish_diagnostics(&messages);
+  assert_eq!(publishes.len(), 2, "{publishes:?}");
+  assert!(
+    publishes[0].contains("\"code\":\"togi/type-mismatch\""),
+    "{}",
+    publishes[0]
+  );
+  assert!(
+    publishes[0].contains("\"code\":\"sumu/naming\""),
+    "{}",
+    publishes[0]
+  );
+  // Both edits applied in order: the rename fixes naming and the
+  // return-type splice fixes the mismatch.
+  let changed = publishes[1].as_str();
+  assert!(!changed.contains("togi/type-mismatch"), "{changed}");
+  assert!(!changed.contains("sumu/naming"), "{changed}");
+
+  let symbols = by_id(&messages, 2);
+  assert!(symbols.contains("\"name\":\"good\""), "{symbols}");
+}
+
+#[test]
+fn rangeless_did_change_still_full_replaces() {
+  let source = "fn bad_name(x: Int) -> String = x\n";
+  let fixed = "fn goodName(x: Int) -> Int = x\n";
+  let text_document = format!("{{\"uri\":\"{URI}\"}}");
+  let mut input = String::new();
+  input.push_str(&request(1, "initialize", "{}"));
+  input.push_str(&did_open(source));
+  input.push_str(&did_change(
+    2,
+    &format!("{{\"text\":\"{}\"}}", json_escape(fixed)),
+  ));
+  input.push_str(&request(
+    2,
+    "textDocument/documentSymbol",
+    &format!("{{\"textDocument\":{text_document}}}"),
+  ));
+  input.push_str(&request(3, "shutdown", "null"));
+  input.push_str(&notification("exit", "null"));
+
+  let messages = serve_session(input);
+  let publishes = publish_diagnostics(&messages);
+  assert_eq!(publishes.len(), 2, "{publishes:?}");
+  let changed = publishes[1].as_str();
+  assert!(!changed.contains("togi/type-mismatch"), "{changed}");
+  assert!(!changed.contains("sumu/naming"), "{changed}");
+
+  let symbols = by_id(&messages, 2);
+  assert!(symbols.contains("\"name\":\"goodName\""), "{symbols}");
 }

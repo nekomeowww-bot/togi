@@ -23,7 +23,7 @@ pub fn initialize_result() -> Json {
     (
       "capabilities",
       object(vec![
-        ("textDocumentSync", Json::Int(1)), // Full
+        ("textDocumentSync", Json::Int(2)), // Incremental
         ("documentFormattingProvider", Json::Bool(true)),
         ("hoverProvider", Json::Bool(true)),
         ("definitionProvider", Json::Bool(true)),
