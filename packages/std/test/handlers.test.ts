@@ -5,9 +5,12 @@ import {
   consoleHandler,
   createFakeClock,
   createMemoryConsole,
+  createSeededRandom,
   createTestHandlers,
   createTestTaskHandler,
   defaultHandlers,
+  netHandler,
+  randomHandler,
   stdVersion,
   taskHandler,
   version,
@@ -29,6 +32,8 @@ describe('@togi-lang/std', () => {
     expect(defaultHandlers.Console).toBe(consoleHandler)
     expect(defaultHandlers.Clock).toBe(clockHandler)
     expect(defaultHandlers.Task).toBe(taskHandler)
+    expect(defaultHandlers.Random).toBe(randomHandler)
+    expect(defaultHandlers.Net).toBe(netHandler)
   })
 })
 
@@ -358,6 +363,75 @@ describe('createTestTaskHandler', () => {
   })
 })
 
+describe('randomHandler', () => {
+  it('draws integers inside the inclusive range', () => {
+    for (let i = 0; i < 50; i++) {
+      const value = randomHandler.randomInt(2, 5)
+      expect(Number.isInteger(value)).toBe(true)
+      expect(value).toBeGreaterThanOrEqual(2)
+      expect(value).toBeLessThanOrEqual(5)
+    }
+    expect(randomHandler.randomInt(7, 7)).toBe(7)
+  })
+
+  it('rejects an empty range', () => {
+    expect(() => randomHandler.randomInt(6, 5)).toThrow(RangeError)
+    expect(() => randomHandler.randomInt(Number.NaN, 5)).toThrow(RangeError)
+  })
+})
+
+describe('createSeededRandom', () => {
+  it('reproduces the same sequence from the same seed', () => {
+    const first = createSeededRandom(42)
+    const second = createSeededRandom(42)
+    const draws = { first: [first.randomInt(0, 100), first.randomInt(0, 100), first.next()], second: [second.randomInt(0, 100), second.randomInt(0, 100), second.next()] }
+    expect(draws.second).toEqual(draws.first)
+    const other = createSeededRandom(43)
+    expect([other.randomInt(0, 100), other.randomInt(0, 100)]).not.toEqual([
+      draws.first[0],
+      draws.first[1],
+    ])
+  })
+
+  it('rejects a non-finite seed', () => {
+    expect(() => createSeededRandom(Number.POSITIVE_INFINITY)).toThrow(RangeError)
+  })
+})
+
+describe('netHandler', () => {
+  it('refuses by default', () => {
+    expect(() => netHandler.fetch('https://example.invalid/')).toThrow(/refused/)
+  })
+})
+
+describe('task allMap and sleep', () => {
+  it('taskHandler.allMap preserves input order', async () => {
+    await expect(taskHandler.allMap([3, 1, 2], async id => id * 10)).resolves.toEqual([
+      30,
+      10,
+      20,
+    ])
+  })
+
+  it('the seeded scheduler runs allMap in input order', async () => {
+    const tasks = createTestTaskHandler()
+    const seen: number[] = []
+    const results = await tasks.allMap([3, 1, 2], (id) => {
+      seen.push(id)
+      return id
+    })
+    expect(results).toEqual([3, 1, 2])
+    expect(seen).toEqual([3, 1, 2])
+  })
+
+  it('sleep resolves and rejects bad durations on both handlers', async () => {
+    await expect(taskHandler.sleep(1)).resolves.toBeUndefined()
+    await expect(createTestTaskHandler().sleep(1)).resolves.toBeUndefined()
+    await expect(taskHandler.sleep(-1)).rejects.toThrow(RangeError)
+    await expect(createTestTaskHandler().sleep(Number.NaN)).rejects.toThrow(RangeError)
+  })
+})
+
 describe('createTestHandlers', () => {
   it('wires the hermetic handlers together', async () => {
     const test = createTestHandlers({ clockStartMs: 500 })
@@ -372,5 +446,11 @@ describe('createTestHandlers', () => {
     await tick()
     expect(slept).toBe(true)
     await expect(test.handlers.Task.all([() => 1, () => 2])).resolves.toEqual([1, 2])
+    expect(test.handlers.Net).toBe(netHandler)
+    expect(() => test.handlers.Net.fetch('https://example.invalid/')).toThrow(/refused/)
+    const roll = test.handlers.Random.randomInt(0, 100)
+    expect(roll).toBeGreaterThanOrEqual(0)
+    expect(roll).toBeLessThanOrEqual(100)
+    expect(createTestHandlers().handlers.Random.randomInt(0, 100)).toBe(roll)
   })
 })

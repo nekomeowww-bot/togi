@@ -330,7 +330,14 @@ impl<'a> LowerCtx<'a> {
         let display = decl.name.clone();
         app(decl, display)
       },
-      None if name == "Async" || name == "Js" => app(DeclKey::core(name), name.to_owned()),
+      // The natives and the `std` prelude effects (ADR-0016/0030;
+      // the name list mirrors `STD_EFFECTS` in `togi_hir` resolution)
+      // are always in scope and declared by no module.
+      None
+        if name == "Async"
+          || name == "Js"
+          || matches!(name, "Clock" | "Console" | "Net" | "Random" | "Task") =>
+        app(DeclKey::core(name), name.to_owned()),
       None => app(
         DeclKey::new(file.path(self.db).to_owned(), name),
         name.to_owned(),

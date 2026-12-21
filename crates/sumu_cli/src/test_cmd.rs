@@ -108,10 +108,13 @@ pub fn report_unhandled_test_effects(
         continue;
       }
       let row = togi_types::fn_effect_row(db, package, *file_id, item.id);
+      // The `std` prelude effects (ADR-0016/0030) are supplied by the
+      // runner's seeded handlers (see `render_runner`); the natives
+      // need none. Only a declared custom effect stays unhandled.
       let custom: Vec<String> = row
         .sorted_effects()
         .iter()
-        .filter(|app| !app.is_native())
+        .filter(|app| !app.is_native() && app.decl.module != "core")
         .map(togi_types::EffectApp::display)
         .collect();
       if !custom.is_empty() {
@@ -128,6 +131,84 @@ pub fn report_unhandled_test_effects(
   }
   reported
 }
+
+/// The seeded `std` handlers the generated runner passes to every
+/// test function (ADR-0016/0030/0032): `Random` reproducible from a
+/// seed derived exactly like the property seeds (FNV-1a over
+/// `<test name>#<case index>`, mixed with `--seed` when given),
+/// `Net` refusing by default, `Clock`/`Task` on a virtual clock the
+/// seeded scheduler advances in `sleep`, and `Console` captured.
+/// The handlers are synchronous: `Task` runs its closures one at a
+/// time in input order, so `allMap` preserves that order. Test
+/// functions whose rows need no evidence ignore the extra argument.
+const STD_HANDLERS_JS: &str = r"function sumuMakeStdHandlers(seedText) {
+  const encoder = new TextEncoder();
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of encoder.encode(seedText)) {
+    hash ^= BigInt(byte);
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  if (sumuSeedOption !== null) {
+    hash ^= (BigInt(sumuSeedOption) * 0x9e3779b97f4a7c15n) & 0xffffffffffffffffn;
+  }
+  let state = Number(hash & 0xffffffffn) >>> 0;
+  if (state === 0) { state = 0x9e3779b9; }
+  const nextRandom = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  let virtualNow = 0;
+  const consoleEntries = [];
+  return {
+    Clock: { now: () => virtualNow },
+    Console: {
+      log: message => { consoleEntries.push(message); },
+      error: message => { consoleEntries.push(message); },
+      warn: message => { consoleEntries.push(message); },
+    },
+    Random: {
+      randomInt: (min, max) => {
+        const lo = Math.ceil(min);
+        const hi = Math.floor(max);
+        if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi < lo) {
+          throw new RangeError('randomInt: empty range ' + min + '..' + max);
+        }
+        return lo + Math.floor(nextRandom() * (hi - lo + 1));
+      },
+    },
+    Net: {
+      fetch: url => {
+        throw new Error('Net effect refused: sumu test supplies no network handler (fetch not available): ' + url);
+      },
+    },
+    Task: {
+      sleep: ms => {
+        if (!Number.isFinite(ms) || ms < 0) {
+          throw new RangeError('sleep: ms must be finite and >= 0, got ' + ms);
+        }
+        virtualNow += ms;
+      },
+      spawn: task => { task(); },
+      all: tasks => tasks.map(task => task()),
+      race: tasks => {
+        if (tasks.length === 0) { throw new RangeError('race: at least one task is required'); }
+        let firstError;
+        let hasError = false;
+        for (const task of tasks) {
+          try { return task(); } catch (error) {
+            if (!hasError) { hasError = true; firstError = error; }
+          }
+        }
+        throw firstError;
+      },
+      allMap: (items, f) => items.map(item => f(item)),
+    },
+  };
+}
+";
 
 #[allow(
   clippy::too_many_lines,
@@ -192,8 +273,12 @@ pub fn render_runner(
   } else {
     "[]".to_owned()
   };
+  let seed_js = options
+    .seed
+    .map_or_else(|| "null".to_owned(), |seed| json_string(&seed.to_string()));
+  let std_js = format!("const sumuSeedOption = {seed_js};\n{STD_HANDLERS_JS}");
   let runner = format!(
-    "{prop_js}{contract_js}const filter = {filter_js};\n\
+    "{prop_js}{contract_js}{std_js}const filter = {filter_js};\n\
      const fuzz = {fuzz_js};\n\
      const snapshotUpdate = {snapshot_update_js};\n\
      const snapshotExpected = {snapshot_expected_js};\n\
@@ -228,7 +313,7 @@ pub fn render_runner(
            let caseFailed = false;\n\
            for (let i = 0; i < meta.cases.length; i += 1) {{\n\
              try {{\n\
-               const result = await fn(...meta.cases[i]);\n\
+               const result = await fn(...meta.cases[i], sumuMakeStdHandlers(testName + '#' + i));\n\
                if (meta.bool && result === false) {{\n\
                  failed += 1;\n\
                  caseFailed = true;\n\
@@ -251,7 +336,7 @@ pub fn render_runner(
            continue;\n\
          }}\n\
          try {{\n\
-           await fn();\n\
+           await fn(sumuMakeStdHandlers(testName + '#0'));\n\
            console.log(`ok ${{testName}}`);\n\
            passed += 1;\n\
          }} catch (error) {{\n\
@@ -275,7 +360,7 @@ pub fn render_runner(
        let caseFailed = false;\n\
        for (let i = 0; i < meta.cases.length; i += 1) {{\n\
          try {{\n\
-           await fn(...meta.cases[i]);\n\
+           await fn(...meta.cases[i], sumuMakeStdHandlers(meta.name + '#' + i));\n\
            ran += 1;\n\
          }} catch (error) {{\n\
            const message = error && error.message ? error.message : String(error);\n\

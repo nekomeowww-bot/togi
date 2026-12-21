@@ -2,9 +2,11 @@ use super::{
   ArgRef,
   BTreeSet,
   Checker,
+  DeclKey,
   DeclOrigin,
   EffectApp,
   EffectRow,
+  EffectVar,
   ExprId,
   IssueAt,
   Item,
@@ -21,10 +23,113 @@ use super::{
 };
 
 impl Checker<'_> {
+  /// The fixed signature of a `std` prelude operation (ADR-0016:
+  /// `Clock`, `Console`, `Net`, `Random`; ADR-0030: `Task`), whose
+  /// names mirror `STD_EFFECTS` in `togi_hir` resolution. The `Task`
+  /// combinators are generic exactly as ADR-0030 writes them: the
+  /// closure's row is a fresh row variable the argument binds, and
+  /// the performed row is `Task` joined with it.
+  pub(super) fn std_operation_type(&mut self, target: &OperationTarget) -> Option<Type> {
+    let app = EffectApp {
+      decl: DeclKey::core(target.effect.clone()),
+      name: target.effect.clone(),
+      args: Vec::new(),
+    };
+    let plain = |params: Vec<Type>, ret: Type| {
+      Some(Type::function_with_effects(params, ret, EffectRow {
+        effects: vec![app.clone()],
+        vars: Vec::new(),
+      }))
+    };
+    match (target.effect.as_str(), target.operation.as_str()) {
+      ("Clock", "now") => plain(vec![], Type::number()),
+      ("Console", "log" | "error" | "warn") => plain(vec![Type::string()], Type::unit()),
+      ("Net", "fetch") => plain(vec![Type::string()], Type::string()),
+      ("Random", "randomInt") => plain(vec![Type::int(), Type::int()], Type::int()),
+      ("Task", "sleep") => plain(vec![Type::number()], Type::unit()),
+      ("Task", "spawn") => {
+        // ADR-0030 writes the closure as returning `()`, but a
+        // generic result (discarded) accepts that as the `()` case
+        // and the common `spawn(() => loadUser(0))` shape besides;
+        // `spawn` itself still returns `()`.
+        let t = self.fresh();
+        let e = self.fresh_row_var();
+        let task = Type::function_with_effects(vec![], t, EffectRow {
+          effects: Vec::new(),
+          vars: vec![EffectVar::Var(e)],
+        });
+        Some(Type::function_with_effects(
+          vec![task],
+          Type::unit(),
+          EffectRow {
+            effects: vec![app],
+            vars: vec![EffectVar::Var(e)],
+          },
+        ))
+      },
+      ("Task", "all") => {
+        let t = self.fresh();
+        let e = self.fresh_row_var();
+        let task = Type::function_with_effects(vec![], t.clone(), EffectRow {
+          effects: Vec::new(),
+          vars: vec![EffectVar::Var(e)],
+        });
+        Some(Type::function_with_effects(
+          vec![Type::array(task)],
+          Type::array(t),
+          EffectRow {
+            effects: vec![app],
+            vars: vec![EffectVar::Var(e)],
+          },
+        ))
+      },
+      ("Task", "race") => {
+        let t = self.fresh();
+        let e = self.fresh_row_var();
+        let task = Type::function_with_effects(vec![], t.clone(), EffectRow {
+          effects: Vec::new(),
+          vars: vec![EffectVar::Var(e)],
+        });
+        Some(Type::function_with_effects(
+          vec![Type::array(task)],
+          t,
+          EffectRow {
+            effects: vec![app],
+            vars: vec![EffectVar::Var(e)],
+          },
+        ))
+      },
+      ("Task", "allMap") => {
+        let a = self.fresh();
+        let b = self.fresh();
+        let e = self.fresh_row_var();
+        let f = Type::function_with_effects(vec![a.clone()], b.clone(), EffectRow {
+          effects: Vec::new(),
+          vars: vec![EffectVar::Var(e)],
+        });
+        Some(Type::function_with_effects(
+          vec![Type::array(a), f],
+          Type::array(b),
+          EffectRow {
+            effects: vec![app],
+            vars: vec![EffectVar::Var(e)],
+          },
+        ))
+      },
+      _ => None,
+    }
+  }
+
   /// Instantiates an effect operation's function type: the effect's
   /// generic parameters become fresh variables, its declaration
   /// becomes the row (`Log` for `Log.log`).
   pub(super) fn operation_type(&mut self, target: &OperationTarget) -> Option<Type> {
+    // A `std` prelude operation (ADR-0016/0030) is declared by no
+    // module: its signature is the fixed one below, under the
+    // pseudo-module `core` like the natives.
+    if target.module == "core" {
+      return self.std_operation_type(target);
+    }
     let file = togi_db::package_file(self.db, self.package, target.module.clone())?;
     let decl = effect_decl(self.db, self.package, file, ItemId(target.item));
     let operation = decl

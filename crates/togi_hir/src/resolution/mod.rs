@@ -99,7 +99,7 @@ use self::{
   bodies::Resolver,
   ctor::{CtorEnv, EnumDecl, ctor_env, field_runtime_key, struct_target},
   diagnostics::PositionalCheck,
-  effects::{BindingKind, EffectEnv, effect_env, effect_origin_decl},
+  effects::{BindingKind, EffectEnv, STD_EFFECTS, effect_env, effect_origin_decl},
   imports::{
     LinkTarget,
     cycle_diagnostic,

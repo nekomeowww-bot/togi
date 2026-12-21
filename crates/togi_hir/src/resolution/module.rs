@@ -208,6 +208,10 @@ pub fn resolve_module(db: &dyn Db, package: Package, file: SourceFile) -> Module
     scope.extend(BUILTIN_TYPES.iter().map(|name| (*name).to_owned()));
     scope.insert("Async".to_owned());
     scope.insert("Js".to_owned());
+    // The `std` prelude effects (ADR-0016/0030) are always in scope.
+    for (name, _) in super::STD_EFFECTS {
+      scope.insert((*name).to_owned());
+    }
     match item {
       Item::Function(item) => check_fn_item(item, tree, map, &mut scope, &mut diagnostics),
       Item::Effect(item) => check_effect_item(item, tree, map, &mut scope, &mut diagnostics),

@@ -71,6 +71,18 @@ impl Resolver<'_> {
     if op_candidates.is_empty() {
       return false;
     }
+    // A `std` prelude operation (say `Console::log`) never makes a
+    // bare call ambiguous against an operation of a declared effect
+    // (say a local `Log::log`): the declared effect wins unqualified,
+    // and the prelude one stays reachable qualified (`Console::log`).
+    let op_candidates: Vec<_> = if op_candidates.iter().any(|entry| !entry.prelude) {
+      op_candidates
+        .into_iter()
+        .filter(|entry| !entry.prelude)
+        .collect()
+    } else {
+      op_candidates
+    };
     let entry = op_candidates[0].clone();
     if let Some((_, ctl)) = entry.operations.iter().find(|(op, _)| op == name) {
       let ctl = *ctl;
@@ -171,6 +183,26 @@ impl Resolver<'_> {
     // `Event::Error` variant in scope is the global `Error`, and the
     // variant must be qualified (`Event::Error`). Patterns are unaffected
     // (they classify through `bind_pattern`/`path_pattern` below).
+    // `fetch` under a declared `Net` row is the `std` `Net` operation
+    // (ADR-0016), not the JavaScript global: handled network access
+    // is refused by default in tests and bound by the entry in
+    // programs, while `fetch` in any other row stays the global
+    // (`Async + Js`) it has always been.
+    if name == "fetch"
+      && self
+        .body
+        .effects
+        .as_ref()
+        .is_some_and(|terms| terms.iter().any(|term| term.name == "Net"))
+      && let Some(entry) = self.effects.by_local_name("Net")
+    {
+      let entry = entry.clone();
+      self.record_expr(
+        id,
+        ResolvedExpr::Operation(entry.target("fetch", false, self.db)),
+      );
+      return;
+    }
     if is_js_global(name) {
       return;
     }

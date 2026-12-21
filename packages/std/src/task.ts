@@ -13,12 +13,21 @@ export interface TaskHandle<T> {
   readonly signal: AbortSignal
 }
 
-/** The `Task` effect operations (ADR-0030): concurrent composition plus spawn/join. */
+/** The `Task` effect operations (ADR-0030): `spawn`/`all`/`allMap`/`race`/`sleep`, plus spawn's `join` handle. */
 export interface TaskHandler {
   all: <T>(tasks: readonly TaskFunction<T>[]) => Promise<T[]>
+  allMap: <A, B>(items: readonly A[], f: (item: A) => B | Promise<B>) => Promise<B[]>
   join: <T>(handle: TaskHandle<T>) => Promise<T>
   race: <T>(tasks: readonly TaskFunction<T>[]) => Promise<T>
+  sleep: (ms: number) => Promise<void>
   spawn: <T>(task: TaskFunction<T>) => TaskHandle<T>
+}
+
+const assertSleepMs = (ms: number): void => {
+  if (Number.isFinite(ms) && ms >= 0) {
+    return
+  }
+  throw new RangeError(`sleep: ms must be finite and >= 0, got ${ms}`)
 }
 
 const spawnTask = <T>(task: TaskFunction<T>): TaskHandle<T> => {
@@ -47,8 +56,18 @@ const spawnTask = <T>(task: TaskFunction<T>): TaskHandle<T> => {
 /** The default {@link TaskHandler}, backed by the JavaScript event loop. */
 export const taskHandler: TaskHandler = {
   all: async tasks => Promise.all(tasks.map(async task => spawnTask(task).promise)),
+  // `Promise.all` over the mapped results preserves input order.
+  allMap: async (items, f) =>
+    Promise.all(items.map(async item => spawnTask(async () => f(item)).promise)),
   join: async handle => handle.promise,
   race: async tasks => Promise.race(tasks.map(async task => spawnTask(task).promise)),
+  sleep: async (ms) => {
+    assertSleepMs(ms)
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms)
+      void timer
+    })
+  },
   spawn: spawnTask,
 }
 
@@ -184,6 +203,28 @@ export const createTestTaskHandler = (): TestTaskHandler => {
     return results
   }
 
+  // Sequential in input order, so the results preserve that order
+  // under the seeded scheduler (ADR-0030/0032).
+  const allMapEntries = async <A, B>(
+    items: readonly A[],
+    f: (item: A) => B | Promise<B>,
+  ): Promise<B[]> => {
+    const handles = items.map(item => spawnEntry(async () => f(item)))
+    const results: B[] = []
+    try {
+      for (const handle of handles) {
+        results.push(await joinEntry(handle))
+      }
+    }
+    catch (error) {
+      for (const handle of handles) {
+        handle.cancel()
+      }
+      throw error
+    }
+    return results
+  }
+
   const raceEntries = async <T>(tasks: readonly TaskFunction<T>[]): Promise<T> => {
     if (tasks.length === 0) {
       throw new RangeError('race: at least one task is required')
@@ -214,8 +255,14 @@ export const createTestTaskHandler = (): TestTaskHandler => {
 
   const handler: TaskHandler = {
     all: allEntries,
+    allMap: allMapEntries,
     join: joinEntry,
     race: raceEntries,
+    // Virtual time: a seeded sleep elapses instantly, in the order
+    // the sequential scheduler reaches it.
+    sleep: async (ms) => {
+      assertSleepMs(ms)
+    },
     spawn: spawnEntry,
   }
 

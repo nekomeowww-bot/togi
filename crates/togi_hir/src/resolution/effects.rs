@@ -42,6 +42,11 @@ pub(super) struct EffectEntry {
   pub(super) exported: bool,
   /// Operations as `(name, ctl)` pairs, in declaration order.
   pub(super) operations: Vec<(String, bool)>,
+  /// Whether this is a compiler-declared `std` effect (ADR-0016/0030:
+  /// `Clock`, `Console`, `Net`, `Random`, `Task`), which lives in no
+  /// module: its operations target the pseudo-module `core`, like the
+  /// natives, and a user effect of the same name shadows it.
+  pub(super) prelude: bool,
 }
 
 impl EffectEntry {
@@ -55,9 +60,16 @@ impl EffectEntry {
     crate::OperationTarget {
       effect: self.effect.clone(),
       operation: operation.to_owned(),
-      module: self.file.path(module_db).to_owned(),
+      // A `std` prelude effect is declared by no module (its item
+      // index is meaningless); it targets `core`, like the natives,
+      // and the type checker gives its operations fixed signatures.
+      module: if self.prelude {
+        "core".to_owned()
+      } else {
+        self.file.path(module_db).to_owned()
+      },
       item: self.item,
-      exported: self.exported,
+      exported: self.exported || self.prelude,
       ctl,
     }
   }
@@ -114,8 +126,26 @@ pub(super) fn effect_entry_for(
       .iter()
       .map(|op| (op.name.clone(), op.ctl))
       .collect(),
+    prelude: false,
   }
 }
+
+/// The `std` effect declarations (ADR-0016: `Clock`, `Console`,
+/// `Random` and `Net` are ordinary `fn` effects declared by `std`;
+/// ADR-0030 adds `Task`), in declaration order with their `fn`
+/// operations. They are always in scope, like the natives `Async` and
+/// `Js`, and bind to the JavaScript implementations the program entry
+/// (or `sumu test`) supplies under the effect's name. A module that
+/// declares or imports an effect of the same name shadows the entry
+/// here. The operation signatures live with the type checker
+/// (`std_operation_type` in `togi_types`); keep the names in step.
+pub(super) const STD_EFFECTS: &[(&str, &[&str])] = &[
+  ("Clock", &["now"]),
+  ("Console", &["error", "log", "warn"]),
+  ("Net", &["fetch"]),
+  ("Random", &["randomInt"]),
+  ("Task", &["all", "allMap", "race", "sleep", "spawn"]),
+];
 
 /// The effect declaration `module` exports as `exported` (an effect
 /// name, or one of its operation names), traced to its origin.
@@ -186,6 +216,26 @@ pub(super) fn effect_env(
         env.entries.push(entry);
       }
     }
+  }
+  // The `std` prelude effects (see [`STD_EFFECTS`]), suppressed per
+  // name by a local declaration or import of the same name, so a
+  // module's own `effect Random` (say) replaces the `std` one whole.
+  for (index, (name, operations)) in STD_EFFECTS.iter().enumerate() {
+    if env.entries.iter().any(|entry| entry.local_name == *name) {
+      continue;
+    }
+    env.entries.push(EffectEntry {
+      local_name: (*name).to_owned(),
+      file,
+      item: u32::try_from(index).unwrap_or(u32::MAX),
+      effect: (*name).to_owned(),
+      exported: true,
+      operations: operations
+        .iter()
+        .map(|operation| ((*operation).to_owned(), false))
+        .collect(),
+      prelude: true,
+    });
   }
   env
 }

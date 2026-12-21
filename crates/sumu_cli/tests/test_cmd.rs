@@ -189,6 +189,89 @@ fn test_with_unhandled_custom_effect_is_a_diagnostic() {
 }
 
 #[test]
+fn test_std_random_is_seeded_and_reproducible() {
+  if !has_node() {
+    eprintln!("skipping std-effect test-runner test: no node on PATH");
+    return;
+  }
+  let dir = root("std-random");
+  write(
+    &dir,
+    "roll.tg",
+    "#[test]\nfn rollInRange() with Random { inspect(randomInt(0, 100), '') }\n",
+  );
+  let target = dir.join("roll.tg");
+  let (status1, stdout1, _) = run_sumu_test(&dir, &target);
+  let (status2, stdout2, _) = run_sumu_test(&dir, &target);
+  assert_eq!(
+    status1, 1,
+    "the empty expectation must fail, got:\n{stdout1}"
+  );
+  assert_eq!(status1, status2);
+  let got = |stdout: &str| -> String {
+    stdout
+      .split("got ")
+      .nth(1)
+      .and_then(|rest| rest.split_whitespace().next())
+      .unwrap_or_default()
+      .to_owned()
+  };
+  let (value1, value2) = (got(&stdout1), got(&stdout2));
+  assert!(
+    !value1.is_empty() && value1 == value2,
+    "the seeded Random value must reproduce across runs, got:\n{stdout1}\n{stdout2}"
+  );
+  let value: i64 = value1.parse().expect("the drawn value is an integer");
+  assert!((0 ..= 100).contains(&value), "value {value} in 0..=100");
+}
+
+#[test]
+fn test_std_net_refuses_by_default() {
+  if !has_node() {
+    eprintln!("skipping std-effect test-runner test: no node on PATH");
+    return;
+  }
+  let dir = root("std-net");
+  write(
+    &dir,
+    "net.tg",
+    "#[test]\nfn netRefuses() with Net { fetch('https://example.invalid/data') }\n",
+  );
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("net.tg"));
+  assert_eq!(
+    status, 1,
+    "a Net test must fail closed, got:\n{stdout}\n{stderr}"
+  );
+  let combined = format!("{stdout}{stderr}");
+  assert!(
+    combined.contains("refused"),
+    "the failure must say the Net effect was refused, got:\n{combined}"
+  );
+}
+
+#[test]
+fn test_std_task_allmap_preserves_order() {
+  if !has_node() {
+    eprintln!("skipping std-effect test-runner test: no node on PATH");
+    return;
+  }
+  let dir = root("std-task");
+  write(
+    &dir,
+    "order.tg",
+    "fn loadUser(id: Int) -> Int with Task {\n  sleep(10)\n  id\n}\n\n\
+     #[test]\n\
+     fn preservesOrder() with Task {\n  let r = allMap([3, 1, 2], loadUser)\n  inspect(r[0], '3')\n  inspect(r[1], '1')\n  inspect(r[2], '2')\n}\n",
+  );
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("order.tg"));
+  assert_eq!(
+    status, 0,
+    "allMap must preserve input order 3, 1, 2, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("1 passed"), "{stdout}");
+}
+
+#[test]
 fn test_exits_1_on_compile_error_without_running_node() {
   let dir = root("err");
   write(

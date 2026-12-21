@@ -206,6 +206,26 @@ impl Ctx<'_> {
   /// application, or `None` when the effect's interface name is
   /// usable (exported here, or imported from another module).
   pub(super) fn inline_effect_shape(&self, app: &EffectApp) -> Option<String> {
+    // A `std` prelude effect (ADR-0016/0030) is declared by no
+    // module, so no interface name exists for it anywhere: inline
+    // its fixed handler shape, mirroring the operation signatures
+    // in `togi_types` (`std_operation_type`).
+    if app.decl.module == "core" {
+      return match app.decl.name.as_str() {
+        "Clock" => Some("{ now(): number; }".to_owned()),
+        "Console" => Some(
+          "{ error(message: string): void; log(message: string): void; warn(message: string): void; }"
+            .to_owned(),
+        ),
+        "Net" => Some("{ fetch(url: string): string; }".to_owned()),
+        "Random" => Some("{ randomInt(min: number, max: number): number; }".to_owned()),
+        "Task" => Some(
+          "{ all<T>(tasks: Array<() => T>): Array<T>; allMap<A, B>(items: Array<A>, f: (item: A) => B): Array<B>; race<T>(tasks: Array<() => T>): T; sleep(ms: number): void; spawn<T>(task: () => T): void; }"
+            .to_owned(),
+        ),
+        _ => None,
+      };
+    }
     if app.decl.module != self.module {
       return None;
     }

@@ -111,6 +111,10 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
   type_scope.extend(BUILTIN_TYPES.iter().map(|name| (*name).to_owned()));
   type_scope.insert("Async".to_owned());
   type_scope.insert("Js".to_owned());
+  // The `std` prelude effects (ADR-0016/0030) are always in scope.
+  for (name, _) in super::STD_EFFECTS {
+    type_scope.insert((*name).to_owned());
+  }
   type_scope.extend(body.generic_params.iter().cloned());
   // A method body also sees its receiver type's generic parameters.
   if let Some(Item::Function(fn_item)) = item.get(tree)
