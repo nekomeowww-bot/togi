@@ -30,6 +30,79 @@ pub fn prop_seed(test_name: &str, case_index: usize) -> u64 {
   hash
 }
 
+/// How an external `--seed` (when given) steers generated cases for
+/// one test. With no seed, generation is the historical derivation
+/// and output is byte-identical to before `--seed` existed.
+#[derive(Clone, Copy)]
+enum CaseSeeding {
+  /// No `--seed`: case `i` takes candidate `(i + 7 * param) mod len`.
+  Default,
+  /// The seed is a default-mode printed seed for case `start` of this
+  /// test: generation resumes at that case (wrapping), so the failing
+  /// case is the first case run and reproduces exactly. Printed seeds
+  /// reach the user through JavaScript `f64` rendering, so matching
+  /// goes through `f64` equality, recovering the case whose rendered
+  /// seed the user copied.
+  Rotate(usize),
+  /// Any other seed: mixed (splitmix64) with the test name, case and
+  /// parameter indices to choose candidates, so different seeds
+  /// generate different pairings while the same seed reruns identically.
+  Mixed(u64),
+}
+
+#[allow(
+  clippy::float_cmp,
+  clippy::cast_precision_loss,
+  reason = "matching a seed the user copied from JS f64 rendering is exactly this lossy comparison"
+)]
+fn resolve_case_seeding(test_name: &str, case_count: usize, seed: Option<u64>) -> CaseSeeding {
+  let Some(seed) = seed else {
+    return CaseSeeding::Default;
+  };
+  if let Some(start) =
+    (0 .. case_count).find(|&index| prop_seed(test_name, index) as f64 == seed as f64)
+  {
+    return CaseSeeding::Rotate(start);
+  }
+  CaseSeeding::Mixed(seed)
+}
+
+/// The seeds printed for `case_count` cases of one test: the
+/// historical per-case derivation with no `--seed` (byte-identical
+/// output), or the run's effective seed for every case with one, so
+/// a failing seeded run prints the seed that reproduces it.
+fn case_seeds(test_name: &str, case_count: usize, seed: Option<u64>) -> Vec<u64> {
+  seed.map_or_else(
+    || {
+      (0 .. case_count)
+        .map(|index| prop_seed(test_name, index))
+        .collect()
+    },
+    |seed| vec![seed; case_count],
+  )
+}
+
+fn mixed_candidate_index(
+  seed: u64,
+  test_name: &str,
+  case: usize,
+  param: usize,
+  len: usize,
+) -> usize {
+  let mut state =
+    seed ^ prop_seed(test_name, case) ^ (param as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+  // splitmix64 finalizer: deterministic avalanche of the mixed state.
+  state = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+  state = (state ^ (state >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+  state ^= state >> 31;
+  let modulus = u64::try_from(len.max(1)).unwrap_or(u64::MAX);
+  usize::try_from(state % modulus).unwrap_or(0)
+}
+
+/// One declared type's generated fields: `(name, type)` in order,
+/// where a `None` name is a bare (positional) field.
+type PropFields = Vec<(Option<String>, PropArgType)>;
+
 /// The property-test argument shapes `sumu test` generates values for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PropArgType {
@@ -45,7 +118,18 @@ enum PropArgType {
   /// itself, mirroring its JavaScript representation.
   Struct {
     name: String,
-    fields: Vec<(Option<String>, Self)>,
+    fields: PropFields,
+  },
+  /// An enum deriving `#[derive(Arbitrary)]`: variants in declaration
+  /// order, each with its payload fields and the enum's discriminant
+  /// (`tag`) key. A unit variant generates its bare name string; a
+  /// single bare payload generates `{ <tag>: '<variant>', value: … }`;
+  /// named payloads generate `{ <tag>: '<variant>', field: … }` —
+  /// exactly the JavaScript shapes the compiler emits for constructors.
+  Enum {
+    name: String,
+    tag: String,
+    variants: Vec<(String, PropFields)>,
   },
   /// Anything else (custom types without `derive(Arbitrary)`,
   /// `Unknown`, …): a single `undefined` argument, which fails inside
@@ -55,6 +139,7 @@ enum PropArgType {
 
 /// One generated argument value: its JavaScript expression and how it
 /// reads in a counterexample report.
+#[derive(Clone)]
 struct PropValue {
   js: String,
   display: String,
@@ -79,6 +164,10 @@ fn prop_arg_type(ctx: &PropCtx<'_>, tree_index: usize, ty: &togi_hir::Type) -> P
   prop_arg_type_inner(ctx, tree_index, ty, &[], 0)
 }
 
+#[allow(
+  clippy::too_many_lines,
+  reason = "one type-resolution walk: builtins, generic substitution and declared struct/enum shapes belong together"
+)]
 fn prop_arg_type_inner(
   ctx: &PropCtx<'_>,
   tree_index: usize,
@@ -128,53 +217,94 @@ fn prop_arg_type_inner(
   if depth >= MAX_PROP_DEPTH {
     return PropArgType::Unsupported;
   }
-  // A struct deriving `Arbitrary` (ADR-0009) generates field-wise
-  // values; generic arguments substitute for the declaration's type
-  // parameters. The struct is found by resolving the name path in
-  // the referring module to its declaration origin (local, imported
-  // or namespace-qualified), never by scanning the package for the
-  // first same-named struct: two modules may each declare a
-  // `Config`, and only the origin's fields are the right shape.
+  // A struct or enum deriving `Arbitrary` (ADR-0009) generates
+  // field-wise / variant-wise values; generic arguments substitute
+  // for the declaration's type parameters. The declaration is found
+  // by resolving the name path in the referring module to its
+  // declaration origin (local, imported or namespace-qualified),
+  // never by scanning the package for the first same-named type:
+  // two modules may each declare a `Config`, and only the origin's
+  // fields are the right shape.
   let Some(origin) = togi_types::signatures::resolve_type_path(
     ctx.db,
     ctx.package,
     tree,
     ctx.file_ids[tree_index],
     names,
-  )
-  .filter(|origin| origin.kind == togi_types::DeclKind::Struct) else {
+  ) else {
     return PropArgType::Unsupported;
   };
   let Some(index) = ctx.file_ids.iter().position(|file| *file == origin.file) else {
     return PropArgType::Unsupported;
   };
   let candidate = &ctx.trees[index];
-  let Some(item) = candidate.items.iter().find_map(|item| match item {
-    togi_hir::Item::Struct(item) if item.id == origin.item && item.derives.arbitrary => Some(item),
-    _ => None,
-  }) else {
-    return PropArgType::Unsupported;
+  let generic_subst = |generic_params: &[String]| -> Vec<(String, PropArgType)> {
+    generic_params
+      .iter()
+      .zip(args.iter())
+      .map(|(param, arg)| {
+        (
+          param.clone(),
+          prop_arg_type_inner(ctx, tree_index, tree.ty(*arg), subst, depth + 1),
+        )
+      })
+      .collect()
   };
-  let mut inner_subst: Vec<(String, PropArgType)> = Vec::new();
-  for (param, arg) in item.generic_params.iter().zip(args.iter()) {
-    inner_subst.push((
-      param.clone(),
-      prop_arg_type_inner(ctx, tree_index, tree.ty(*arg), subst, depth + 1),
-    ));
-  }
-  let mut fields = Vec::with_capacity(item.fields.len());
-  for field in &item.fields {
-    if field.name.is_none() && item.fields.len() != 1 {
-      return PropArgType::Unsupported;
-    }
-    fields.push((
-      field.name.clone(),
-      prop_arg_type_inner(ctx, index, candidate.ty(field.ty), &inner_subst, depth + 1),
-    ));
-  }
-  PropArgType::Struct {
-    name: item.name.clone(),
-    fields,
+  match origin.kind {
+    togi_types::DeclKind::Struct => {
+      let Some(item) = candidate.items.iter().find_map(|item| match item {
+        togi_hir::Item::Struct(item) if item.id == origin.item && item.derives.arbitrary =>
+          Some(item),
+        _ => None,
+      }) else {
+        return PropArgType::Unsupported;
+      };
+      let inner_subst = generic_subst(&item.generic_params);
+      let mut fields = Vec::with_capacity(item.fields.len());
+      for field in &item.fields {
+        if field.name.is_none() && item.fields.len() != 1 {
+          return PropArgType::Unsupported;
+        }
+        fields.push((
+          field.name.clone(),
+          prop_arg_type_inner(ctx, index, candidate.ty(field.ty), &inner_subst, depth + 1),
+        ));
+      }
+      PropArgType::Struct {
+        name: item.name.clone(),
+        fields,
+      }
+    },
+    togi_types::DeclKind::Enum => {
+      let Some(item) = candidate.items.iter().find_map(|item| match item {
+        togi_hir::Item::Enum(item) if item.id == origin.item && item.derives.arbitrary =>
+          Some(item),
+        _ => None,
+      }) else {
+        return PropArgType::Unsupported;
+      };
+      let inner_subst = generic_subst(&item.generic_params);
+      let mut variants = Vec::with_capacity(item.variants.len());
+      for variant in &item.variants {
+        if variant.fields.len() > 1 && variant.fields.iter().any(|field| field.name.is_none()) {
+          return PropArgType::Unsupported;
+        }
+        let mut fields = Vec::with_capacity(variant.fields.len());
+        for field in &variant.fields {
+          fields.push((
+            field.name.clone(),
+            prop_arg_type_inner(ctx, index, candidate.ty(field.ty), &inner_subst, depth + 1),
+          ));
+        }
+        variants.push((variant.name.clone(), fields));
+      }
+      PropArgType::Enum {
+        name: item.name.clone(),
+        tag: item.tag.clone(),
+        variants,
+      }
+    },
+    _ => PropArgType::Unsupported,
   }
 }
 
@@ -247,6 +377,78 @@ fn prop_struct_candidates(
     .collect()
 }
 
+/// Candidates for a `derive(Arbitrary)` enum: case `k` takes variant
+/// `k mod variants.len()` (so every variant is generated within the
+/// first cycle, and a `--seed` rotation/mix of the case index also
+/// rotates the variant), with payloads chosen field-wise exactly like
+/// struct fields. Recursive payloads bottom out through the depth cap
+/// in [`prop_arg_type_inner`] (`Unsupported` → `undefined` deep inside),
+/// the same policy as recursive structs.
+fn prop_enum_candidates(
+  name: &str,
+  tag: &str,
+  variants: &[(String, PropFields)],
+  case_count: usize,
+) -> Vec<PropValue> {
+  if variants.is_empty() {
+    return vec![prop_value("undefined", "undefined")];
+  }
+  let per_variant: Vec<Vec<Vec<PropValue>>> = variants
+    .iter()
+    .map(|(_, fields)| {
+      fields
+        .iter()
+        .map(|(_, ty)| prop_candidates(ty, case_count))
+        .collect()
+    })
+    .collect();
+  (0 .. case_count.max(1))
+    .map(|case| {
+      let (variant_name, fields) = &variants[case % variants.len()];
+      let qualified = format!("{name}::{variant_name}");
+      if fields.is_empty() {
+        // Unit variant: the bare name string, whatever the tag key.
+        return prop_value(json_string(variant_name), qualified);
+      }
+      let lists = &per_variant[case % variants.len()];
+      let pick = |lists: &[Vec<PropValue>], field_index: usize| {
+        let list = &lists[field_index];
+        list[(case + field_index * 7) % list.len()].clone()
+      };
+      if let [only] = fields.as_slice()
+        && only.0.is_none()
+      {
+        let value = pick(lists, 0);
+        return prop_value(
+          format!(
+            "{{{}: {}, value: {}}}",
+            js_key_text(tag),
+            json_string(variant_name),
+            value.js
+          ),
+          format!("{qualified}({})", value.display),
+        );
+      }
+      let mut js_parts = vec![format!(
+        "{}: {}",
+        js_key_text(tag),
+        json_string(variant_name)
+      )];
+      let mut display_parts = Vec::with_capacity(fields.len());
+      for (field_index, (field, _)) in fields.iter().enumerate() {
+        let value = pick(lists, field_index);
+        let key = field.as_deref().unwrap_or_default();
+        js_parts.push(format!("{}: {}", js_key_text(key), value.js));
+        display_parts.push(format!("{key}: {}", value.display));
+      }
+      prop_value(
+        format!("{{{}}}", js_parts.join(", ")),
+        format!("{qualified} {{ {} }}", display_parts.join(", ")),
+      )
+    })
+    .collect()
+}
+
 fn prop_candidates(ty: &PropArgType, case_count: usize) -> Vec<PropValue> {
   match ty {
     PropArgType::Int => [
@@ -305,7 +507,7 @@ fn prop_candidates(ty: &PropArgType, case_count: usize) -> Vec<PropValue> {
     PropArgType::Array(inner) => {
       let candidates = prop_candidates(inner, case_count);
       let at = |index: usize| {
-        candidates.get(index).map_or_else(
+        candidates.get(index % candidates.len().max(1)).map_or_else(
           || prop_value("undefined", "undefined"),
           |value| prop_value(value.js.clone(), value.display.clone()),
         )
@@ -332,6 +534,11 @@ fn prop_candidates(ty: &PropArgType, case_count: usize) -> Vec<PropValue> {
       ]
     },
     PropArgType::Struct { name, fields } => prop_struct_candidates(name, fields, case_count),
+    PropArgType::Enum {
+      name,
+      tag,
+      variants,
+    } => prop_enum_candidates(name, tag, variants, case_count),
     PropArgType::Unsupported => vec![prop_value("undefined", "undefined")],
   }
 }
@@ -344,8 +551,16 @@ struct PropTestCase {
 /// `case_count` deterministic cases: case `i` takes candidate
 /// `(i + 7 * param_index) mod len` of each parameter, so the edge
 /// candidates lead for the first parameter and every parameter still
-/// cycles through many distinct pairings.
-fn prop_cases(param_types: &[PropArgType], case_count: usize) -> Vec<PropTestCase> {
+/// cycles through many distinct pairings. An external seed steers
+/// the choice per [`resolve_case_seeding`] (absent: byte-identical
+/// to the historical derivation).
+fn prop_cases(
+  param_types: &[PropArgType],
+  case_count: usize,
+  test_name: &str,
+  seed: Option<u64>,
+) -> Vec<PropTestCase> {
+  let seeding = resolve_case_seeding(test_name, case_count, seed);
   let candidates: Vec<Vec<PropValue>> = param_types
     .iter()
     .map(|ty| prop_candidates(ty, case_count))
@@ -355,7 +570,14 @@ fn prop_cases(param_types: &[PropArgType], case_count: usize) -> Vec<PropTestCas
       let mut args = Vec::with_capacity(candidates.len());
       let mut displays = Vec::with_capacity(candidates.len());
       for (index, list) in candidates.iter().enumerate() {
-        let value = &list[(case + index * 7) % list.len()];
+        let chosen = match seeding {
+          CaseSeeding::Default => (case + index * 7) % list.len(),
+          CaseSeeding::Rotate(start) =>
+            ((start + case) % case_count.max(1) + index * 7) % list.len(),
+          CaseSeeding::Mixed(seed) =>
+            mixed_candidate_index(seed, test_name, case, index, list.len()),
+        };
+        let value = &list[chosen % list.len()];
         args.push(value.js.clone());
         displays.push(value.display.clone());
       }
@@ -382,6 +604,7 @@ pub fn collect_property_tests(
   file_ids: &[togi_db::SourceFile],
   filter: Option<&str>,
   case_count: usize,
+  seed: Option<u64>,
 ) -> Vec<PropTestMeta> {
   let trees: Vec<togi_hir::ModuleItemTree> = file_ids
     .iter()
@@ -420,12 +643,8 @@ pub fn collect_property_tests(
           togi_hir::Type::Reference { names, .. } if names.len() == 1 && names[0] == "Bool"
         )
       });
-      let cases = prop_cases(&param_types, case_count);
-      let seeds = cases
-        .iter()
-        .enumerate()
-        .map(|(index, _)| prop_seed(&item.name, index))
-        .collect();
+      let cases = prop_cases(&param_types, case_count, &item.name, seed);
+      let seeds = case_seeds(&item.name, cases.len(), seed);
       metas.push(PropTestMeta {
         name: item.name.clone(),
         returns_bool,
@@ -462,7 +681,7 @@ pub fn render_prop_tests(metas: &[PropTestMeta]) -> String {
     let seeds = meta
       .seeds
       .iter()
-      .map(ToString::to_string)
+      .map(|seed| json_string(&seed.to_string()))
       .collect::<Vec<_>>()
       .join(",");
     let _ = write!(
@@ -487,6 +706,11 @@ fn prop_type_is_supported(ty: &PropArgType) -> bool {
     PropArgType::Struct { fields, .. } => fields
       .iter()
       .all(|(_, field_ty)| prop_type_is_supported(field_ty)),
+    PropArgType::Enum { variants, .. } => variants.iter().all(|(_, fields)| {
+      fields
+        .iter()
+        .all(|(_, field_ty)| prop_type_is_supported(field_ty))
+    }),
     PropArgType::Int | PropArgType::Number | PropArgType::Bool | PropArgType::String => true,
   }
 }
@@ -522,6 +746,7 @@ pub fn collect_contract_tests(
   package: togi_db::Package,
   file_ids: &[togi_db::SourceFile],
   filter: Option<&str>,
+  seed: Option<u64>,
 ) -> Vec<ContractTestMeta> {
   let trees: Vec<togi_hir::ModuleItemTree> = file_ids
     .iter()
@@ -577,20 +802,16 @@ pub fn collect_contract_tests(
         });
         continue;
       }
+      let test_name = format!("contract_{}", item.name);
       let cases = if param_types.is_empty() {
         vec![PropTestCase {
           args: Vec::new(),
           display: String::new(),
         }]
       } else {
-        prop_cases(&param_types, PROPERTY_CASES)
+        prop_cases(&param_types, PROPERTY_CASES, &test_name, seed)
       };
-      let test_name = format!("contract_{}", item.name);
-      let seeds = cases
-        .iter()
-        .enumerate()
-        .map(|(index, _)| prop_seed(&test_name, index))
-        .collect();
+      let seeds = case_seeds(&test_name, cases.len(), seed);
       metas.push(ContractTestMeta {
         name: test_name,
         fn_name: item.js_name(),
@@ -635,7 +856,7 @@ pub fn render_contract_tests(metas: &[ContractTestMeta]) -> String {
     let seeds = meta
       .seeds
       .iter()
-      .map(ToString::to_string)
+      .map(|seed| json_string(&seed.to_string()))
       .collect::<Vec<_>>()
       .join(",");
     let _ = write!(

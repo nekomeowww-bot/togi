@@ -378,3 +378,58 @@ fn jsx_templates_and_long_names_do_not_break_inside() {
     "{out}"
   );
 }
+
+#[test]
+fn return_keeps_space_before_unary_operands() {
+  for source in [
+    "fn f() {\n  return -1\n}\n",
+    "fn f() {\n  return +1\n}\n",
+    "fn f(b) {\n  return !b\n}\n",
+    "fn f(b) {\n  return !!b\n}\n",
+    "fn f(x) {\n  return -x\n}\n",
+    "fn f(x) {\n  return -x.y\n}\n",
+    "fn f(a, b) {\n  return -(a + b)\n}\n",
+    "fn f() {\n  return - -1\n}\n",
+    "fn f(b) {\n  return -!b\n}\n",
+    "fn f() {\n  return [1, 2]\n}\n",
+  ] {
+    assert_eq!(fmt(source), source);
+    assert_eq!(fmt(&fmt(source)), source);
+  }
+}
+
+#[test]
+fn keyword_expression_keywords_keep_space_before_unary_operands() {
+  // Sibling contexts for the same spacing rule: `if`/`while`/`match`
+  // conditions and the `for ... in` iterable. (`throw`/`yield` are not
+  // togi keywords; `await`/`try` are postfix `.await`/`.try` only.)
+  for source in [
+    "fn f(b) {\n  if !b {\n    1\n  }\n}\n",
+    "fn f() {\n  if -1 {\n    1\n  }\n}\n",
+    "fn f(b) {\n  while !b {\n    1\n  }\n}\n",
+    "fn f() = match -1 {\n  _ => 1\n}\n",
+    "fn f() {\n  for x in [-1, !true] {\n    x\n  }\n}\n",
+    "fn f() {\n  if [true][0] {\n    1\n  }\n}\n",
+  ] {
+    assert_eq!(fmt(source), source);
+    assert_eq!(fmt(&fmt(source)), source);
+  }
+}
+
+#[test]
+fn unary_and_binary_spacing_unaffected_elsewhere() {
+  for source in [
+    "let x = -1\n",
+    "let y = !b\n",
+    "let x = -(1 + 2)\n",
+    "let y = !(a && b)\n",
+    "fn g() = -1\n",
+    "fn h(a) {\n  return a - 1\n}\n",
+    "fn i(xs) {\n  return xs[0]\n}\n",
+    "fn j() {\n  return self[0]\n}\n",
+    "fn chain(x) = x.await.try?\n",
+  ] {
+    assert_eq!(fmt(source), source);
+    assert_eq!(fmt(&fmt(source)), source);
+  }
+}

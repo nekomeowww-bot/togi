@@ -33,6 +33,13 @@
 //! - `sumu/unproven-contract`: a `#[requires]` / `#[ensures]` /
 //!   `#[invariant]` clause the verification receipt (ADR-0029) does
 //!   not report as proven; it stays runtime-guarded.
+//! - `sumu/tsdoc-param`: a typed `@param {type}` tag, an `@param`
+//!   naming no parameter (or duplicated), or a documented parameter
+//!   with no matching `@param` tag (ADR-0010).
+//! - `sumu/tsdoc-deprecated`: a call to an `@deprecated`-documented
+//!   function, naming the replacement when the tag gives one.
+//! - `sumu/tsdoc-throws`: a bare call to an `@throws`-documented
+//!   function (ADR-0013); `.try` / `?` handling is clean.
 //! - Project `GritQL` rules (ADR-0034): `.grit` files listed in
 //!   `togi.lint.rules` of the nearest `package.json`, whose
 //!   `register_diagnostic` clauses report under their configured code
@@ -83,6 +90,12 @@ pub const UNUSED_MUST_USE_CODE: &str = "sumu/unused-must-use";
 pub const PLACEHOLDER_REASON_CODE: &str = "sumu/placeholder-reason";
 /// The `sumu/unproven-contract` rule code (ADR-0029 pedantic lint).
 pub const UNPROVEN_CONTRACT_CODE: &str = "sumu/unproven-contract";
+/// The `sumu/tsdoc-param` rule code (ADR-0010).
+pub const TSDOC_PARAM_CODE: &str = "sumu/tsdoc-param";
+/// The `sumu/tsdoc-deprecated` rule code (ADR-0010).
+pub const DEPRECATED_CODE: &str = "sumu/tsdoc-deprecated";
+/// The `sumu/tsdoc-throws` rule code (ADR-0013).
+pub const TSDOC_THROWS_CODE: &str = "sumu/tsdoc-throws";
 
 /// Returns the crate name.
 #[must_use]
@@ -379,6 +392,7 @@ fn lint_file_with_receipt(
   check_unused_imports(&mut state);
   check_architecture(&root, &file_path, &rules, &mut state);
   check_unproven_contracts(db, receipt, file, &root, &mut state);
+  check_tsdoc(&root, &mut state);
   check_anti_slop(&root, &mut state);
   check_grit_rules(db, file, &grit_rules, &mut state);
   state.diagnostics.sort_by(|a, b| {
@@ -403,6 +417,7 @@ use rules::{
   contracts::{check_unproven_contracts, has_contract_attributes},
   grit::{check_grit_rules, grit_rules_for_db_file},
   naming::check_naming,
+  tsdoc::check_tsdoc,
   unused::{check_unused_bindings, check_unused_imports, collect_usages},
 };
 pub use rules::{
@@ -521,3 +536,6 @@ mod tests;
 
 #[cfg(test)]
 mod tests_anti_slop;
+
+#[cfg(test)]
+mod tests_tsdoc;

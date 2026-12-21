@@ -1,9 +1,10 @@
 use std::{
   fmt::Write as _,
   fs,
-  io::Write as _,
+  io::{Read as _, Write as _},
   path::{Component, Path, PathBuf},
-  process::{Command as ProcessCommand, ExitCode},
+  process::{Command as ProcessCommand, ExitCode, Stdio},
+  time::{Duration, Instant},
 };
 
 use togi_cli::{
@@ -40,6 +41,11 @@ pub struct TestOptions {
   pub update: bool,
   /// Generate `--fuzz` case counts for property tests.
   pub fuzz: bool,
+  /// Run mutation testing over exported functions (`--mutate`).
+  pub mutate: bool,
+  /// External `--seed` for generated cases; `None` keeps the default
+  /// deterministic derivation byte-identical.
+  pub seed: Option<u64>,
 }
 
 pub fn test_command(path: &Path, filter: Option<&str>, options: TestOptions) -> ExitCode {
@@ -81,7 +87,7 @@ pub fn test_command(path: &Path, filter: Option<&str>, options: TestOptions) -> 
   }
 }
 
-fn report_unhandled_test_effects(
+pub fn report_unhandled_test_effects(
   db: &togi_db::Database,
   package: togi_db::Package,
   files: &[DiskFile],
@@ -127,7 +133,7 @@ fn report_unhandled_test_effects(
   clippy::too_many_lines,
   reason = "the runner is one generated JS program; splitting it would scatter the template"
 )]
-fn render_runner(
+pub fn render_runner(
   db: &togi_db::Database,
   package: togi_db::Package,
   files: &[DiskFile],
@@ -152,27 +158,39 @@ fn render_runner(
     PROPERTY_CASES
   };
   let prop_js = render_prop_tests(&collect_property_tests(
-    db, package, file_ids, filter, case_count,
+    db,
+    package,
+    file_ids,
+    filter,
+    case_count,
+    options.seed,
   ));
-  let contract_js = render_contract_tests(&collect_contract_tests(db, package, file_ids, filter));
+  let contract_js = render_contract_tests(&collect_contract_tests(
+    db,
+    package,
+    file_ids,
+    filter,
+    options.seed,
+  ));
   let fuzz_js = if options.fuzz { "true" } else { "false" };
   let snapshot_update_js = if options.update { "true" } else { "false" };
   let snapshot_expected_js = if options.update {
-    let mut by_test: std::collections::BTreeMap<String, Vec<String>> =
-      std::collections::BTreeMap::new();
+    // A flat watch list, not per-test: a `file:` site in a helper
+    // fails under the calling test's name, so keying by the owning
+    // function would miss it. `site.expected` is the decoded literal
+    // (inline) or the existing snap contents — falling back to the
+    // per-site sentinel when missing (file:) — computed at
+    // collection, so already-matching file: snapshots pass during
+    // `--update` and later sites in the same test stay reachable.
+    let mut values: Vec<String> = Vec::new();
     for site in snapshot_sites {
-      let expected = match &site.kind {
-        SnapshotKind::Inline { expected, .. } => expected.clone(),
-        SnapshotKind::File { .. } => SNAPSHOT_UPDATE_SENTINEL.to_owned(),
-      };
-      let values = by_test.entry(site.test_name.clone()).or_default();
-      if !values.contains(&expected) {
-        values.push(expected);
+      if !values.contains(&site.expected) {
+        values.push(site.expected.clone());
       }
     }
-    serde_json::to_string(&by_test).unwrap_or_else(|_| "{}".to_owned())
+    serde_json::to_string(&values).unwrap_or_else(|_| "[]".to_owned())
   } else {
-    "{}".to_owned()
+    "[]".to_owned()
   };
   let runner = format!(
     "{prop_js}{contract_js}const filter = {filter_js};\n\
@@ -181,8 +199,7 @@ fn render_runner(
      const snapshotExpected = {snapshot_expected_js};\n\
      function emitSnapshotActual(name, message) {{\n\
        if (!snapshotUpdate || typeof message !== 'string') {{ return; }}\n\
-       const expecteds = snapshotExpected[name];\n\
-       if (!expecteds) {{ return; }}\n\
+       const expecteds = snapshotExpected;\n\
        let best = null;\n\
        for (const expected of expecteds) {{\n\
          const prefix = 'inspect failed: expected ' + expected + ', got ';\n\
@@ -291,6 +308,24 @@ fn render_runner(
 /// `inspect` failure surfaces instead of passing.
 const SNAPSHOT_UPDATE_SENTINEL: &str = "__sumu_snapshot_update__";
 
+/// The per-site update sentinel substituted for a `file:` site's
+/// expected while updating: encoding the site index lets the host
+/// attribute a failure to that exact site (never to a same-named
+/// site in another test or helper), unlike a shared sentinel.
+fn snapshot_sentinel(index: usize) -> String {
+  format!("__sumu_snapshot_{index}__")
+}
+
+/// The site index encoded by a per-site sentinel, if `expected` is
+/// one (the shared sentinel and ordinary literals return `None`).
+fn sentinel_site_index(expected: &str) -> Option<usize> {
+  expected
+    .strip_prefix("__sumu_snapshot_")?
+    .strip_suffix("__")?
+    .parse()
+    .ok()
+}
+
 /// Line prefix of the runner's update-mode side channel: each
 /// failing `inspect` whose expected value is a recorded snapshot
 /// site also logs this prefix plus a JSON object
@@ -310,10 +345,8 @@ struct SnapshotActualPayload {
 /// One `inspect` snapshot assertion in a test body: an inline
 /// string-literal expectation, or a `file: 'name.snap'` golden.
 #[derive(Clone, Debug)]
-enum SnapshotKind {
+pub enum SnapshotKind {
   Inline {
-    /// The decoded expected string.
-    expected: String,
     /// The literal exactly as written in the source.
     literal_text: String,
     /// Byte range of the literal in its file's source text.
@@ -332,10 +365,15 @@ enum SnapshotKind {
 type InlineEdit = (usize, usize, (usize, usize), String, String);
 
 #[derive(Clone, Debug)]
-struct SnapshotSite {
-  file_index: usize,
-  test_name: String,
-  kind: SnapshotKind,
+pub struct SnapshotSite {
+  pub file_index: usize,
+  pub test_name: String,
+  /// Expected text compared at runtime: the decoded literal for
+  /// inline snapshots, or the existing `.snap` contents when present
+  /// and quotable (falling back to the per-site update sentinel when
+  /// missing, unreadable or unquotable) for `file:` snapshots.
+  pub expected: String,
+  pub kind: SnapshotKind,
 }
 
 fn byte_range(range: togi_syntax::TextRange) -> (usize, usize) {
@@ -371,18 +409,26 @@ fn named_file_arg_range(source: &str, value_range: (usize, usize)) -> Option<(us
 }
 
 /// Every `inspect` snapshot assertion in every (filter-matching)
-/// test function, located through the HIR source map: the callee
-/// must resolve to the `inspect` built-in, and the expected/file
-/// argument must be a string literal whose CST range is recorded.
+/// test function, plus every `file:` assertion in any other
+/// function (helpers included: the compiler emits nothing for the
+/// `file:` form, so without collecting those sites a helper's
+/// golden would never be compared), located through the HIR source
+/// map: the callee must resolve to the `inspect` built-in, and the
+/// expected/file argument must be a string literal whose CST range
+/// is recorded. Inline sites stay test-body-scoped (their update
+/// rewriting has no caller context to attribute a helper failure
+/// to); `file:` sites are collected from all functions and
+/// transformed the same way wherever they appear.
 #[allow(
   clippy::too_many_lines,
   reason = "one scan over every test body: resolution, classification and range recording belong together"
 )]
-fn collect_snapshot_sites(
+pub fn collect_snapshot_sites(
   db: &togi_db::Database,
   package: togi_db::Package,
   files: &[DiskFile],
   file_ids: &[togi_db::SourceFile],
+  origin_dir: &Path,
   filter: Option<&str>,
 ) -> Vec<SnapshotSite> {
   let mut sites = Vec::new();
@@ -395,10 +441,12 @@ fn collect_snapshot_sites(
       let togi_hir::Item::Function(item) = item else {
         continue;
       };
-      if !item.is_test {
-        continue;
-      }
-      if filter.is_some_and(|pattern| !item.name.contains(pattern)) {
+      // A matching test contributes both kinds; any other function
+      // (helpers included) contributes only `file:` sites. A
+      // non-matching test body itself is skipped.
+      let is_matching_test =
+        item.is_test && filter.is_none_or(|pattern| item.name.contains(pattern));
+      if item.is_test && !is_matching_test {
         continue;
       }
       let with_map = togi_hir::function_body_with_source_map(db, *file_id, item.id);
@@ -428,9 +476,17 @@ fn collect_snapshot_sites(
         {
           let value_range = byte_range(with_map.source_map.expr_range(value_id));
           if let Some(arg_range) = named_file_arg_range(&disk.text, value_range) {
+            let expected = effective_file_expected(
+              origin_dir,
+              files,
+              file_index,
+              name,
+              snapshot_sentinel(sites.len()),
+            );
             sites.push(SnapshotSite {
               file_index,
               test_name: item.name.clone(),
+              expected,
               kind: SnapshotKind::File {
                 name: name.clone(),
                 arg_range,
@@ -439,7 +495,8 @@ fn collect_snapshot_sites(
           }
           continue;
         }
-        if positional.len() >= 2
+        if is_matching_test
+          && positional.len() >= 2
           && let togi_hir::Expr::StringLiteral(expected) = with_map.body.expr(positional[1])
         {
           let range = byte_range(with_map.source_map.expr_range(positional[1]));
@@ -447,8 +504,8 @@ fn collect_snapshot_sites(
             sites.push(SnapshotSite {
               file_index,
               test_name: item.name.clone(),
+              expected: expected.clone(),
               kind: SnapshotKind::Inline {
-                expected: expected.clone(),
                 literal_text: literal_text.to_owned(),
                 range,
               },
@@ -464,10 +521,12 @@ fn collect_snapshot_sites(
 /// The snapshot file for a `file:` site: next to the source file
 /// that holds the assertion. Absolute names and `..` escapes are
 /// refused (the site then never updates).
-fn snapshot_path(origin_dir: &Path, files: &[DiskFile], site: &SnapshotSite) -> Option<PathBuf> {
-  let SnapshotKind::File { name, .. } = &site.kind else {
-    return None;
-  };
+fn snapshot_path_for(
+  origin_dir: &Path,
+  files: &[DiskFile],
+  file_index: usize,
+  name: &str,
+) -> Option<PathBuf> {
   let name_path = Path::new(name);
   let escapes = name_path.is_absolute()
     || name_path.components().any(|component| {
@@ -479,22 +538,50 @@ fn snapshot_path(origin_dir: &Path, files: &[DiskFile], site: &SnapshotSite) -> 
   if escapes {
     return None;
   }
-  let disk = files.get(site.file_index)?;
+  let disk = files.get(file_index)?;
   let source_path = origin_dir.join(&disk.rel);
   Some(source_path.parent()?.join(name_path))
 }
 
-/// A snapshot file's expected text: the file contents with one
-/// trailing newline (the terminator `--update` writes) removed.
+fn snapshot_path(origin_dir: &Path, files: &[DiskFile], site: &SnapshotSite) -> Option<PathBuf> {
+  let SnapshotKind::File { name, .. } = &site.kind else {
+    return None;
+  };
+  snapshot_path_for(origin_dir, files, site.file_index, name)
+}
+
+/// The runtime expected text for a `file:` snapshot site: the
+/// existing snapshot contents when present and quotable as a togi
+/// single-quoted literal, or [`SNAPSHOT_UPDATE_SENTINEL`] when
+/// missing, unreadable, escaping `origin_dir`, or carrying unquotable
+/// control characters. Reusing existing contents during `--update`
+/// lets already-matching `file:` snapshots pass so later snapshots in
+/// the same test can be reached and updated.
+fn effective_file_expected(
+  origin_dir: &Path,
+  files: &[DiskFile],
+  file_index: usize,
+  name: &str,
+  sentinel: String,
+) -> String {
+  let candidate = snapshot_path_for(origin_dir, files, file_index, name)
+    .and_then(|path| read_snapshot(&path))
+    .unwrap_or_else(|| sentinel.clone());
+  if quote_togi_string(&candidate).is_some() {
+    candidate
+  } else {
+    sentinel
+  }
+}
+
+/// A snapshot file's expected text: the file contents with exactly
+/// one trailing `\n` removed (the terminator `--update` writes).
+/// Only `\n` is stripped: a `\r` before it belongs to the value
+/// (a value ending in `\r` is written as `…\r\n` and must read
+/// back with its `\r` intact).
 fn read_snapshot(path: &Path) -> Option<String> {
   let text = fs::read_to_string(path).ok()?;
-  Some(
-    text
-      .strip_suffix("\r\n")
-      .or_else(|| text.strip_suffix('\n'))
-      .unwrap_or(&text)
-      .to_owned(),
-  )
+  Some(text.strip_suffix('\n').unwrap_or(&text).to_owned())
 }
 
 /// Quotes a rendered value as a togi single-quoted string literal
@@ -512,6 +599,11 @@ fn quote_togi_string(value: &str) -> Option<String> {
       '\r' => out.push_str("\\r"),
       '\t' => out.push_str("\\t"),
       '\0' => out.push_str("\\0"),
+      // The lexer treats these as line breaks, so a raw one inside
+      // the literal would leave the rewritten source unparseable;
+      // the `\u{…}` escape spells the same character.
+      '\u{2028}' => out.push_str("\\u{2028}"),
+      '\u{2029}' => out.push_str("\\u{2029}"),
       c if c.is_control() => return None,
       c => out.push(c),
     }
@@ -520,54 +612,467 @@ fn quote_togi_string(value: &str) -> Option<String> {
   Some(out)
 }
 
-/// A package copy whose `file:` snapshot assertions are rewritten
-/// to plain inline `inspect(value, '<expected>')` calls: the
-/// snapshot contents when present, the update sentinel while
-/// updating or when missing. The compiler's `file:` form emits
-/// nothing today, so this in-memory rewrite is what makes a plain
-/// run compare against the golden and an `--update` run surface
-/// the actual value in the failure message.
-struct TransformedPackage {
-  db: togi_db::Database,
-  files: Vec<DiskFile>,
-  file_ids: Vec<togi_db::SourceFile>,
+/// One `@example` doctest (ADR-0010 + ADR-0032): a code block from a
+/// declaration's `TSDoc` comment, run as a generated `#[test]` function
+/// appended to the same file, so it compiles and runs in the module
+/// context the example was written against through the ordinary test
+/// pipeline.
+#[derive(Clone, Debug)]
+pub struct Doctest {
+  pub file_index: usize,
+  /// The generated test function name (`sumu_doctest_<owner>_<n>`),
+  /// unique within its file.
+  pub test_name: String,
+  /// The example source, lines dedented from the doc comment.
+  pub body: String,
 }
 
-fn build_transformed_package(
+/// The doc-comment text of one `/** … */` piece as plain lines: the
+/// delimiters removed and each line's leading `*` (plus one following
+/// space) stripped, so fenced example code keeps its own indentation.
+fn doc_comment_lines(text: &str) -> Vec<String> {
+  let inner = text.strip_prefix("/**").unwrap_or(text);
+  let inner = inner.strip_suffix("*/").unwrap_or(inner);
+  inner
+    .lines()
+    .map(|line| {
+      let trimmed = line.trim_start();
+      let trimmed = trimmed.strip_prefix('*').unwrap_or(trimmed);
+      trimmed.strip_prefix(' ').unwrap_or(trimmed).to_owned()
+    })
+    .collect()
+}
+
+/// Joins example lines, dropping leading/trailing blank lines.
+fn example_body(lines: &[String]) -> String {
+  let mut slice = lines;
+  while slice.first().is_some_and(|line| line.trim().is_empty()) {
+    slice = &slice[1 ..];
+  }
+  while slice.last().is_some_and(|line| line.trim().is_empty()) {
+    slice = &slice[.. slice.len() - 1];
+  }
+  slice.join("\n")
+}
+
+/// Collects the lines of a fenced block starting after `*index`
+/// (just past the opening fence), consuming the closing fence when
+/// present.
+fn collect_fence(lines: &[String], index: &mut usize) -> Vec<String> {
+  let mut body = Vec::new();
+  while *index < lines.len() {
+    let line = &lines[*index];
+    *index += 1;
+    if line.trim_start().starts_with("```") {
+      break;
+    }
+    body.push(line.clone());
+  }
+  body
+}
+
+/// Whether an inline remainder after `@example` is code: it must
+/// parse as togi statement(s) inside a function body AND its
+/// top-level form must contain a call expression. A remainder
+/// that does not parse (a caption such as `Usage: add two numbers`)
+/// is prose — emitting it as a doctest would fail compilation and
+/// break the whole `sumu test` run under it. A bare single token
+/// (one identifier or path, no call or operator) is also prose:
+/// `Usage` parses as a bare path expression, but as a doctest body
+/// it is an unresolved name that breaks the whole run, and a
+/// caption is followed by prose or a fence, never by nothing.
+/// Multi-token prose that merely parses as a bare name/path chain
+/// or a binary expression (`read-only` as `read - only`,
+/// `Count - 1`) is prose for the same reason; only a top-level
+/// member/call/index chain containing a call (`inspect(x)`,
+/// `foo().bar`) counts as code, so legitimate `inspect(...)`
+/// examples are unaffected.
+fn inline_example_is_code(rest: &str) -> bool {
+  if rest.trim().is_empty() || is_bare_single_token(rest) {
+    return false;
+  }
+  let probe = format!("fn __sumu_example_probe() {{\n{rest}\n}}\n");
+  let parsed = togi_syntax::parse(&probe, togi_syntax::FileKind::Tg);
+  !parsed.has_errors() && probe_top_level_contains_call(&parsed)
+}
+
+/// Whether any top-level statement of the probe function body is
+/// a call-rooted form: an expression statement whose expression
+/// is a member/call/index chain containing a call, or a `let`,
+/// assignment or `return` statement whose value expression is
+/// such a chain.
+fn probe_top_level_contains_call(parsed: &togi_syntax::Parse) -> bool {
+  use togi_syntax::{AnyTogiItem, AnyTogiStatement};
+  for item in parsed.tree().items() {
+    let AnyTogiItem::TogiFnDeclaration(declaration) = item else {
+      continue;
+    };
+    let Ok(body) = declaration.body() else {
+      continue;
+    };
+    let Some(block) = body.as_togi_block_expression() else {
+      continue;
+    };
+    let statements = block.statements();
+    for statement in &statements {
+      let contains_call = match &statement {
+        AnyTogiStatement::TogiExpressionStatement(statement) => statement
+          .expression()
+          .is_ok_and(|expression| expression_chain_contains_call(&expression)),
+        AnyTogiStatement::TogiLetStatement(statement) => statement
+          .initializer()
+          .is_ok_and(|expression| expression_chain_contains_call(&expression)),
+        AnyTogiStatement::TogiAssignmentStatement(statement) => statement
+          .value()
+          .is_ok_and(|expression| expression_chain_contains_call(&expression)),
+        AnyTogiStatement::TogiReturnStatement(statement) => statement
+          .value()
+          .is_some_and(|expression| expression_chain_contains_call(&expression)),
+        _ => false,
+      };
+      if contains_call {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+/// Whether `expression` is a member/call/index chain containing
+/// a call expression: descend through member and index objects
+/// (and parenthesized/await wrappers) looking for a call, so
+/// `inspect(x)`, `obj.method(x)` and `foo()[0].bar` count, while
+/// a bare name/path (`some.path`), an index with no call
+/// (`items[0]`) and a binary expression (`read - only`,
+/// `Count - 1`, whatever its operands) do not.
+fn expression_chain_contains_call(expression: &togi_syntax::AnyTogiExpression) -> bool {
+  use togi_syntax::AnyTogiExpression;
+  match expression {
+    AnyTogiExpression::TogiCallExpression(_) => true,
+    AnyTogiExpression::TogiMemberExpression(member) => member
+      .object()
+      .is_ok_and(|object| expression_chain_contains_call(&object)),
+    AnyTogiExpression::TogiIndexExpression(index) => index
+      .object()
+      .is_ok_and(|object| expression_chain_contains_call(&object)),
+    AnyTogiExpression::TogiParenthesizedExpression(parenthesized) => parenthesized
+      .expression()
+      .is_ok_and(|inner| expression_chain_contains_call(&inner)),
+    AnyTogiExpression::TogiAwaitExpression(await_expression) => await_expression
+      .argument()
+      .is_ok_and(|argument| expression_chain_contains_call(&argument)),
+    _ => false,
+  }
+}
+
+/// Whether `rest` is one bare identifier/path token: no whitespace,
+/// and only identifier characters plus `.`/`::` separators (a call
+/// or operator token such as `inspect(x)` or `x+1` is not bare).
+fn is_bare_single_token(rest: &str) -> bool {
+  let mut tokens = rest.split_whitespace();
+  let Some(token) = tokens.next() else {
+    return false;
+  };
+  if tokens.next().is_some() {
+    return false;
+  }
+  let mut chars = token.chars();
+  let Some(first) = chars.next() else {
+    return false;
+  };
+  (first.is_alphabetic() || first == '_' || first == '$')
+    && chars.all(|character| {
+      character.is_alphanumeric()
+        || character == '_'
+        || character == '$'
+        || character == '.'
+        || character == ':'
+    })
+}
+
+/// Every `@example` body in one doc comment's lines: fenced blocks
+/// (the documented form), and code trailing the tag on its own
+/// line. Lines following a bare `@example` tag are prose, never
+/// code, unless they open a fenced block — capturing prose as a
+/// doctest would make the generated test fail to compile and break
+/// the whole `sumu test` run under it. Prose between a bare tag
+/// (or a caption remainder) and a following fence is skipped, not
+/// captured, and does not hide the fence; the next `@tag` line (or
+/// the end of the comment) ends the search for that tag's fence.
+fn example_bodies(lines: &[String]) -> Vec<String> {
+  let mut bodies = Vec::new();
+  let mut index = 0;
+  while index < lines.len() {
+    let line = lines[index].trim_start();
+    let Some(rest) = line.strip_prefix("@example") else {
+      index += 1;
+      continue;
+    };
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+      index += 1;
+      continue;
+    }
+    let rest = rest.trim();
+    index += 1;
+    if rest.starts_with("```") {
+      let body = example_body(&collect_fence(lines, &mut index));
+      if !body.is_empty() {
+        bodies.push(body);
+      }
+    } else if !rest.is_empty() && inline_example_is_code(rest) {
+      bodies.push(rest.to_owned());
+    } else {
+      // Bare tag, or a caption remainder that is not code: skip
+      // prose lines until a fenced block (still this tag's example)
+      // or the next `@tag` line / end of comment (prose-only tag).
+      // A following `@example` line is left for the outer loop.
+      let mut next = index;
+      let mut found_fence = false;
+      while next < lines.len() {
+        let trimmed = lines[next].trim_start();
+        if trimmed.starts_with("```") {
+          index = next + 1;
+          found_fence = true;
+          let body = example_body(&collect_fence(lines, &mut index));
+          if !body.is_empty() {
+            bodies.push(body);
+          }
+          break;
+        }
+        if trimmed.starts_with('@') {
+          break;
+        }
+        next += 1;
+      }
+      if !found_fence {
+        index = next;
+      }
+    }
+  }
+  bodies
+}
+
+/// The declared name of a named CST item (function, struct, enum or
+/// type alias), for doctest naming.
+fn declared_name(item: &togi_syntax::AnyTogiItem) -> Option<String> {
+  use togi_syntax::AnyTogiItem;
+  let name = match item {
+    AnyTogiItem::TogiFnDeclaration(item) => item.name(),
+    AnyTogiItem::TogiStructDeclaration(item) => item.name(),
+    AnyTogiItem::TogiEnumDeclaration(item) => item.name(),
+    AnyTogiItem::TogiTypeAliasDeclaration(item) => item.name(),
+    _ => return None,
+  };
+  name
+    .ok()?
+    .value_token()
+    .ok()
+    .map(|token| token.text_trimmed().to_owned())
+}
+
+/// `owner` made safe as (part of) a generated identifier.
+fn doctest_ident(owner: &str) -> String {
+  let mut ident: String = owner
+    .chars()
+    .map(|ch| {
+      if ch.is_ascii_alphanumeric() || ch == '_' {
+        ch
+      } else {
+        '_'
+      }
+    })
+    .collect();
+  if ident.is_empty() || ident.starts_with(|ch: char| ch.is_ascii_digit()) {
+    ident.insert(0, '_');
+  }
+  ident
+}
+
+/// Every `@example` doctest in the package (ADR-0010/0032), collected
+/// through the CST: each item's leading `/** … */` trivia pieces (the
+/// same source `togi_syntax`'s `doc_comments` accessors and the `.d.ts`
+/// emitter read) are scanned for `@example` bodies. Only `.tg` files
+/// contribute (a generated test cannot be appended inside a `.tgx`
+/// component tree). A doctest is kept when its generated test name
+/// matches the runner filter, exactly as the runner filters it.
+pub fn collect_doctests(
+  db: &togi_db::Database,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+  filter: Option<&str>,
+) -> Vec<Doctest> {
+  use togi_syntax::AstNode as _;
+  let mut doctests = Vec::new();
+  for (file_index, file_id) in file_ids.iter().enumerate() {
+    let Some(disk) = files.get(file_index) else {
+      continue;
+    };
+    if disk.kind != togi_syntax::FileKind::Tg {
+      continue;
+    }
+    let parsed = togi_db::parse(db, *file_id);
+    let Some(module) = parsed.module() else {
+      continue;
+    };
+    let items = module.items();
+    // Names already taken in this file, so a generated test name can
+    // never collide with a written declaration.
+    let mut taken: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for item in &items {
+      if let Some(name) = declared_name(&item) {
+        taken.insert(name);
+      }
+    }
+    for (index, item) in (&items).into_iter().enumerate() {
+      let Some(first) = item.syntax().first_token() else {
+        continue;
+      };
+      let mut lines: Vec<String> = Vec::new();
+      for piece in first.leading_trivia().pieces() {
+        if piece.kind().is_comment() && piece.text().starts_with("/**") {
+          lines.extend(doc_comment_lines(piece.text()));
+        }
+      }
+      if lines.is_empty() {
+        continue;
+      }
+      // The item's position is only a fallback owner name; named
+      // declarations carry theirs.
+      let owner = declared_name(&item).unwrap_or_else(|| format!("item{index}"));
+      for (example_index, body) in example_bodies(&lines).into_iter().enumerate() {
+        let stem = format!("sumu_doctest_{}_{}", doctest_ident(&owner), example_index);
+        let mut test_name = stem.clone();
+        let mut suffix = 1usize;
+        while taken.contains(&test_name) {
+          test_name = format!("{stem}_{suffix}");
+          suffix += 1;
+        }
+        if filter.is_some_and(|pattern| !test_name.contains(pattern)) {
+          continue;
+        }
+        taken.insert(test_name.clone());
+        doctests.push(Doctest {
+          file_index,
+          test_name,
+          body,
+        });
+      }
+    }
+  }
+  doctests
+}
+
+/// The generated `#[test]` function running one doctest: the example
+/// body verbatim, so an `inspect` mismatch surfaces as the ordinary
+/// named test failure (`FAIL sumu_doctest_<owner>_<n>: …`).
+fn render_doctest(doctest: &Doctest) -> String {
+  format!(
+    "\n#[test]\nfn {}() {{\n{}\n}}\n",
+    doctest.test_name,
+    doctest.body.trim()
+  )
+}
+
+/// A package copy whose `file:` snapshot assertions are rewritten
+/// to plain inline `inspect(value, '<expected>')` calls: the
+/// snapshot contents when present and quotable, or the per-site
+/// update sentinel when missing. The compiler's `file:` form emits
+/// nothing today, so this in-memory rewrite is what makes both plain
+/// and `--update` runs compare against the golden and surface actual
+/// values on mismatch: already-matching `file:` sites pass during
+/// `--update`, so later sites in the same test stay reachable.
+///
+/// `probe` names one inline site whose expected is rewritten to
+/// the given value instead (see `run_snapshot_probe`); while
+/// probing, `file:` sites keep their snapshot contents so sites
+/// before the probed one pass or fail exactly as in a plain run.
+pub struct TransformedPackage {
+  pub db: togi_db::Database,
+  pub files: Vec<DiskFile>,
+  pub file_ids: Vec<togi_db::SourceFile>,
+}
+
+pub fn build_transformed_package(
   files: &[DiskFile],
   sites: &[SnapshotSite],
   origin_dir: &Path,
   update: bool,
+  probe: Option<(usize, &str)>,
 ) -> Option<TransformedPackage> {
-  if !sites
-    .iter()
-    .any(|site| matches!(site.kind, SnapshotKind::File { .. }))
+  build_transformed_package_with(files, sites, origin_dir, update, probe, &[])
+}
+
+/// As [`build_transformed_package`], additionally appending one
+/// generated `#[test]` function per `@example` doctest to its file,
+/// so doctests compile and run in their module's context through the
+/// ordinary pipeline. The transform is needed whenever snapshots or
+/// doctests are present.
+fn build_transformed_package_with(
+  files: &[DiskFile],
+  sites: &[SnapshotSite],
+  _origin_dir: &Path,
+  _update: bool,
+  probe: Option<(usize, &str)>,
+  doctests: &[Doctest],
+) -> Option<TransformedPackage> {
+  if probe.is_none()
+    && doctests.is_empty()
+    && !sites
+      .iter()
+      .any(|site| matches!(site.kind, SnapshotKind::File { .. }))
+  {
+    return None;
+  }
+  if let Some((_, probe_expected)) = &probe
+    && quote_togi_string(probe_expected).is_none()
   {
     return None;
   }
   let mut texts: Vec<String> = files.iter().map(|file| file.text.clone()).collect();
   for (file_index, text) in texts.iter_mut().enumerate() {
     let mut edits: Vec<((usize, usize), String)> = Vec::new();
-    for site in sites.iter().filter(|site| site.file_index == file_index) {
-      let SnapshotKind::File { arg_range, .. } = &site.kind else {
-        continue;
-      };
-      let expected = if update {
-        SNAPSHOT_UPDATE_SENTINEL.to_owned()
-      } else {
-        snapshot_path(origin_dir, files, site)
-          .and_then(|path| read_snapshot(&path))
-          .unwrap_or_else(|| SNAPSHOT_UPDATE_SENTINEL.to_owned())
+    for (site_index, site) in sites
+      .iter()
+      .enumerate()
+      .filter(|(_, site)| site.file_index == file_index)
+    {
+      let (range, expected) = match &site.kind {
+        SnapshotKind::File { arg_range, .. } => {
+          let expected = match probe {
+            Some((probe_index, probe_expected)) if probe_index == site_index =>
+              probe_expected.to_owned(),
+            _ => site.expected.clone(),
+          };
+          (*arg_range, expected)
+        },
+        SnapshotKind::Inline { range, .. } => {
+          let Some((probe_index, probe_expected)) = probe else {
+            continue;
+          };
+          if probe_index != site_index {
+            continue;
+          }
+          (*range, probe_expected.to_owned())
+        },
       };
       let replacement = quote_togi_string(&expected)
         .unwrap_or_else(|| quote_togi_string(SNAPSHOT_UPDATE_SENTINEL).expect("sentinel quotes"));
-      if text.get(arg_range.0 .. arg_range.1).is_some() {
-        edits.push((*arg_range, replacement));
+      if text.get(range.0 .. range.1).is_some() {
+        edits.push((range, replacement));
       }
     }
     edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.0));
     for ((start, end), replacement) in edits {
       text.replace_range(start .. end, &replacement);
+    }
+    for doctest in doctests
+      .iter()
+      .filter(|doctest| doctest.file_index == file_index)
+    {
+      if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+      }
+      text.push_str(&render_doctest(doctest));
     }
   }
   let db = togi_db::Database::default();
@@ -593,38 +1098,114 @@ fn build_transformed_package(
   })
 }
 
+/// The outcome of one captured node run, optionally bounded by a
+/// timeout (see [`run_node_captured_timeout`]).
+pub struct CapturedNodeRun {
+  pub code: ExitCode,
+  pub stdout: String,
+  pub stderr: String,
+  /// Whether the run was killed because its deadline passed (the
+  /// suite therefore did not pass).
+  pub timed_out: bool,
+}
+
 /// Runs node capturing stdout/stderr (the `--update` path needs the
 /// failure text before printing anything).
-fn run_node_captured(path: &Path) -> (ExitCode, String, String) {
-  match ProcessCommand::new("node").arg(path).output() {
-    Ok(output) => {
-      let code = match output.status.code() {
-        Some(code) if (0 ..= 255).contains(&code) =>
-          ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)),
-        Some(code) => {
-          togi_cli::report::print_message(&format!("node exited with code {code}"));
-          ExitCode::FAILURE
-        },
-        None => {
-          togi_cli::report::print_message("node was terminated by a signal");
-          ExitCode::FAILURE
-        },
-      };
-      (
-        code,
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-      )
-    },
+pub fn run_node_captured(path: &Path) -> (ExitCode, String, String) {
+  let run = run_node_captured_timeout(path, None);
+  (run.code, run.stdout, run.stderr)
+}
+
+/// Runs node capturing stdout/stderr, killing the process once
+/// `timeout` elapses (when given). Stdout/stderr are drained on
+/// reader threads so a process filling a pipe cannot deadlock the
+/// polling loop; after a kill the readers finish at pipe close.
+pub fn run_node_captured_timeout(path: &Path, timeout: Option<Duration>) -> CapturedNodeRun {
+  let mut child = match ProcessCommand::new("node")
+    .arg(path)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+  {
+    Ok(child) => child,
     Err(error) => {
       togi_cli::report::print_error("cannot run node".to_owned(), error);
-      (ExitCode::from(2), String::new(), String::new())
+      return CapturedNodeRun {
+        code: ExitCode::from(2),
+        stdout: String::new(),
+        stderr: String::new(),
+        timed_out: false,
+      };
     },
+  };
+  let mut stdout_handle = child.stdout.take().map(|mut pipe| {
+    std::thread::spawn(move || {
+      let mut buf = Vec::new();
+      let _ = pipe.read_to_end(&mut buf);
+      buf
+    })
+  });
+  let mut stderr_handle = child.stderr.take().map(|mut pipe| {
+    std::thread::spawn(move || {
+      let mut buf = Vec::new();
+      let _ = pipe.read_to_end(&mut buf);
+      buf
+    })
+  });
+  let deadline = timeout.map(|limit| Instant::now() + limit);
+  let mut timed_out = false;
+  let status = loop {
+    match child.try_wait() {
+      Ok(Some(status)) => break Some(status),
+      Ok(None) => {
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+          timed_out = true;
+          let _ = child.kill();
+          break child.wait().ok();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+      },
+      Err(_) => {
+        let _ = child.kill();
+        break child.wait().ok();
+      },
+    }
+  };
+  let stdout = stdout_handle
+    .take()
+    .and_then(|handle| handle.join().ok())
+    .unwrap_or_default();
+  let stderr = stderr_handle
+    .take()
+    .and_then(|handle| handle.join().ok())
+    .unwrap_or_default();
+  let code = if timed_out {
+    ExitCode::FAILURE
+  } else {
+    match status.and_then(|status| status.code()) {
+      Some(code) if (0 ..= 255).contains(&code) =>
+        ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)),
+      Some(code) => {
+        togi_cli::report::print_message(&format!("node exited with code {code}"));
+        ExitCode::FAILURE
+      },
+      None => {
+        togi_cli::report::print_message("node was terminated by a signal");
+        ExitCode::FAILURE
+      },
+    }
+  };
+  CapturedNodeRun {
+    code,
+    stdout: String::from_utf8_lossy(&stdout).into_owned(),
+    stderr: String::from_utf8_lossy(&stderr).into_owned(),
+    timed_out,
   }
 }
 
 /// Parses a runner summary line `<n> passed, <m> failed`.
-fn parse_summary(line: &str) -> Option<(usize, usize)> {
+pub fn parse_summary(line: &str) -> Option<(usize, usize)> {
   let (passed, failed) = line.trim().split_once(" passed, ")?;
   let failed = failed.strip_suffix(" failed")?;
   Some((passed.parse().ok()?, failed.parse().ok()?))
@@ -691,6 +1272,189 @@ fn write_inline_edits(
   (updated_lines, write_failed)
 }
 
+/// A disambiguation probe: re-run with one site's expected
+/// rewritten to a probe value and report the outcome. The probe
+/// takes the site index, the probe value (the original failure's
+/// actual), and the original payload's name and expected, so the
+/// verdict can reject a probe run in which the original failure
+/// still reproduces. See `run_snapshot_probe`.
+type SnapshotProbe<'a> = &'a dyn Fn(usize, &str, &str, &str) -> ProbeResult;
+
+/// The outcome of one disambiguation probe run (see
+/// `run_snapshot_probe`): whether the probed site failed against
+/// the probe value (or the original failure still reproduced),
+/// the probe run completed clean of both, or no verdict could be
+/// reached.
+enum ProbeResult {
+  /// No payload in the probe run failed against the probe value,
+  /// the original failure did not reproduce, and the runner
+  /// completed: the probed site produced the original failure's
+  /// actual (rewriting it to that actual made it pass, whatever
+  /// else happened in the run).
+  Passed,
+  /// Some payload in the probe run failed expecting the probe
+  /// value (the probed site executed against the probe value and
+  /// its actual differs from it), or the original failure still
+  /// reproduced (the probed site was never executed, or is not
+  /// the failing site): the probed site is not the site that
+  /// produced the original failure.
+  FailedAtProbe,
+  /// The probe could not run or could not be classified; no site
+  /// may be rewritten on its basis.
+  Inconclusive,
+}
+
+/// Parses a captured runner output's side-channel payloads: (line
+/// index, decoded payload) per `inspect` failure.
+fn parse_snapshot_payloads(stdout: &str) -> Vec<(usize, SnapshotActualPayload)> {
+  let mut payloads = Vec::new();
+  for (line_index, line) in stdout.lines().enumerate() {
+    if let Some(json) = line.strip_prefix(SNAPSHOT_ACTUAL_PREFIX)
+      && let Ok(payload) = serde_json::from_str::<SnapshotActualPayload>(json)
+    {
+      payloads.push((line_index, payload));
+    }
+  }
+  payloads
+}
+
+/// Re-runs the suite with one site's expected rewritten to
+/// `probe_expected`, to tell a passing site from the failing one
+/// when several sites share the expected string a failure
+/// reported. Sites before the probed one keep their plain
+/// expectations (and `file:` sites their contents), so in
+/// straight-line test bodies the outcome is exact: a failure
+/// expecting the probe value proves the site passed originally;
+/// a completed probe run with no such failure proves the probe
+/// made the failing site pass. The verdict keys on payloads
+/// only, never on outcome lines: another test's failure (its
+/// payload carries its own expected string) must not sway it.
+///
+/// A completed run is not by itself enough: when the probed site
+/// sits behind the original failure (a helper call after the
+/// failing assertion, say), the probe never executes, no payload
+/// expects the probe value, yet the original failure reproduces
+/// untouched. That reproduction (a payload with the original
+/// payload's name and expected) also fails the probe.
+#[allow(
+  clippy::too_many_arguments,
+  reason = "a probe run needs the same inputs as a normal run plus the probed site"
+)]
+fn run_snapshot_probe(
+  files: &[DiskFile],
+  sites: &[SnapshotSite],
+  origin_dir: &Path,
+  filter: Option<&str>,
+  options: TestOptions,
+  site_index: usize,
+  probe_expected: &str,
+  original_name: &str,
+  original_expected: &str,
+  doctests: &[Doctest],
+) -> ProbeResult {
+  if quote_togi_string(probe_expected).is_none() {
+    return ProbeResult::Inconclusive;
+  }
+  let Some(transformed) = build_transformed_package_with(
+    files,
+    sites,
+    origin_dir,
+    false,
+    Some((site_index, probe_expected)),
+    doctests,
+  ) else {
+    return ProbeResult::Inconclusive;
+  };
+  // The runner watches the probed site's probe value plus every
+  // original site's expected, so its outcome arrives on the
+  // side channel rather than only in the human FAIL lines.
+  // Appending (not replacing) is load-bearing: when the probed
+  // site is the only collected site with the original expected
+  // `E`, replacing it drops `E` from the watch list, so an
+  // uncollected inspect expecting `E` (a helper inline or a
+  // doctest) whose failure is the true one emits no payload,
+  // the reproduction check goes blind, and the probe passes
+  // empty-handed. Keeping `E` watched lets that payload still
+  // arrive and fail the probe. `render_runner` consumes these
+  // sites only for the watch list; the transformed package
+  // already rewrites the probed literal via the probe parameter.
+  let mut probe_sites: Vec<SnapshotSite> = sites.to_vec();
+  if let Some(site) = sites.get(site_index) {
+    let mut probe_site = site.clone();
+    probe_expected.clone_into(&mut probe_site.expected);
+    probe_sites.push(probe_site);
+  }
+  let package = togi_db::Package::new(
+    &transformed.db,
+    origin_dir.to_string_lossy().into_owned(),
+    transformed.file_ids.clone(),
+  );
+  let Ok(temp) = prepare_temp(origin_dir) else {
+    return ProbeResult::Inconclusive;
+  };
+  let entry_rel = transformed
+    .files
+    .first()
+    .map_or("main.tg", |file| file.rel.as_str());
+  if emit_package_and_link(EmitRequest {
+    db: &transformed.db,
+    package,
+    files: &transformed.files,
+    file_ids: &transformed.file_ids,
+    entry_rel,
+    temp: temp.path(),
+    test_mode: true,
+    base_dir: origin_dir,
+  })
+  .is_err()
+  {
+    return ProbeResult::Inconclusive;
+  }
+  let probe_options = TestOptions {
+    update: true,
+    fuzz: options.fuzz,
+    mutate: false,
+    seed: options.seed,
+  };
+  let runner = render_runner(
+    &transformed.db,
+    package,
+    &transformed.files,
+    &transformed.file_ids,
+    filter,
+    probe_options,
+    &probe_sites,
+  );
+  let runner_path = temp.path().join("run-tests.mjs");
+  if write_output(&runner_path, &runner).is_err() {
+    return ProbeResult::Inconclusive;
+  }
+  let (_, stdout, _) = run_node_captured(&runner_path);
+  // Payloads only: a site rewritten to the probe value that now
+  // fails reports `expected == probe_expected`; the probed
+  // failing site instead passes (its payload disappears), and
+  // other tests' payloads carry their own expected strings. A
+  // payload still reporting the original failure (`name` and
+  // `expected` unchanged) proves the probed site never ran or
+  // is not the failing site, even when no payload expects the
+  // probe value.
+  if parse_snapshot_payloads(&stdout).iter().any(|(_, payload)| {
+    payload.expected == probe_expected
+      || (payload.name == original_name && payload.expected == original_expected)
+  }) {
+    return ProbeResult::FailedAtProbe;
+  }
+  // No failure at the probe value: the probed site is the
+  // originator when the runner ran to completion (its summary
+  // line is present); a missing summary means the probe run
+  // itself broke and proves nothing.
+  if stdout.lines().any(|line| parse_summary(line).is_some()) {
+    ProbeResult::Passed
+  } else {
+    ProbeResult::Inconclusive
+  }
+}
+
 /// Applies `--update` to a captured runner output: each failing
 /// `inspect` with a recorded snapshot site rewrites its inline
 /// literal (verified against the recorded CST range and literal
@@ -711,35 +1475,92 @@ fn apply_snapshot_updates(
   sites: &[SnapshotSite],
   files: &[DiskFile],
   origin_dir: &Path,
+  probe: Option<SnapshotProbe<'_>>,
 ) -> (String, usize, bool) {
   let lines: Vec<String> = stdout.lines().map(ToOwned::to_owned).collect();
   let trailing_newline = stdout.ends_with('\n') || stdout.is_empty();
-  // (line index, decoded side-channel payload) per `inspect` failure.
-  let mut payloads: Vec<(usize, SnapshotActualPayload)> = Vec::new();
-  for (line_index, line) in lines.iter().enumerate() {
-    if let Some(json) = line.strip_prefix(SNAPSHOT_ACTUAL_PREFIX)
-      && let Ok(payload) = serde_json::from_str::<SnapshotActualPayload>(json)
-    {
-      payloads.push((line_index, payload));
-    }
-  }
+  let payloads = parse_snapshot_payloads(stdout);
   let mut used: Vec<usize> = Vec::new();
   // (payload index, site index)
   let mut matched: Vec<(usize, usize)> = Vec::new();
   for (payload_index, (_, payload)) in payloads.iter().enumerate() {
-    for (site_index, site) in sites.iter().enumerate() {
-      if used.contains(&site_index) || site.test_name != payload.name {
-        continue;
-      }
-      let expected = match &site.kind {
-        SnapshotKind::Inline { expected, .. } => expected.as_str(),
-        SnapshotKind::File { .. } => SNAPSHOT_UPDATE_SENTINEL,
-      };
-      if expected == payload.expected {
+    // A `file:` failure against a missing snap reports its per-site
+    // sentinel, which names the exact site whatever test or helper
+    // called it.
+    if let Some(site_index) = sentinel_site_index(&payload.expected) {
+      if !used.contains(&site_index)
+        && sites
+          .get(site_index)
+          .is_some_and(|site| matches!(site.kind, SnapshotKind::File { .. }))
+      {
         used.push(site_index);
         matched.push((payload_index, site_index));
-        break;
       }
+      continue;
+    }
+    // A failure against an existing snap reports its contents as
+    // expected; an inline failure reports its literal. Candidates
+    // are the unused sites with that expected in source order:
+    // `file:` sites match by content alone (helper sites attribute
+    // by content, since the payload name is the calling test, not
+    // the helper function), inline sites only within their test.
+    //
+    // Every candidate is probed (in source order: a passing
+    // candidate fails its probe, the failing one passes it),
+    // including a lone inline site in the failing test itself:
+    // content alone can be coincidence there too, e.g. an
+    // uncollected helper inline failure whose expected happens
+    // to equal a passing snapshot's contents in the same test,
+    // and such a lone candidate must never steal the payload.
+    // Unprobed acceptance is only the fallback for when no probe
+    // is available at all, and then only a lone inline site in
+    // the failing test itself.
+    let candidates: Vec<usize> = sites
+      .iter()
+      .enumerate()
+      .filter(|(site_index, site)| {
+        !used.contains(site_index)
+          && site.expected == payload.expected
+          && (matches!(site.kind, SnapshotKind::File { .. }) || site.test_name == payload.name)
+      })
+      .map(|(site_index, _)| site_index)
+      .collect();
+    let same_test_inline = |site_index: usize| {
+      sites.get(site_index).is_some_and(|site| {
+        matches!(site.kind, SnapshotKind::Inline { .. }) && site.test_name == payload.name
+      })
+    };
+    let site_index = if candidates.is_empty() {
+      None
+    } else if let Some(probe) = probe {
+      let mut found = None;
+      for candidate in &candidates {
+        match probe(
+          *candidate,
+          &payload.actual,
+          &payload.name,
+          &payload.expected,
+        ) {
+          ProbeResult::FailedAtProbe => {},
+          ProbeResult::Passed => {
+            found = Some(*candidate);
+            break;
+          },
+          ProbeResult::Inconclusive => break,
+        }
+      }
+      found
+    } else {
+      // No probe available: accept unprobed only a lone inline
+      // site in the failing test itself.
+      match candidates.as_slice() {
+        [only] if same_test_inline(*only) => Some(*only),
+        _ => None,
+      }
+    };
+    if let Some(site_index) = site_index {
+      used.push(site_index);
+      matched.push((payload_index, site_index));
     }
   }
   let mut write_failed = false;
@@ -792,10 +1613,10 @@ fn apply_snapshot_updates(
   write_failed |= inline_failed;
   let updated = updated_payloads.len();
   // Side-channel lines never print; an updated failure's whole
-  // `FAIL` record (which may span lines when the actual does)
-  // collapses to one `ok` line. The record ends at its payload
-  // line; its start is the first line after the previous payload
-  // line that opens the matching `FAIL` for this test.
+  // `FAIL` record (which may span lines when either expected or
+  // actual does) collapses to one `ok` line. The record ends at its
+  // payload line; scan back to the matching `FAIL <name>:` or
+  // `FAIL <name> (` header after the previous payload line.
   let mut dropped: std::collections::BTreeSet<usize> =
     payloads.iter().map(|(line_index, _)| *line_index).collect();
   let mut replacements: std::collections::BTreeMap<usize, String> =
@@ -808,11 +1629,14 @@ fn apply_snapshot_updates(
       .filter(|line_index| line_index < payload_line)
       .max()
       .map_or(0, |previous| previous + 1);
-    let marker = format!("inspect failed: expected {}, got ", payload.expected);
-    let fail_prefix = format!("FAIL {}", payload.name);
-    if let Some(start) = (search_from .. *payload_line)
-      .find(|&index| lines[index].starts_with(&fail_prefix) && lines[index].contains(&marker))
-    {
+    let marker =
+      format!("inspect failed: expected {}, got ", payload.expected).replace("\r\n", "\n");
+    let fail_colon = format!("FAIL {}:", payload.name);
+    let fail_paren = format!("FAIL {} (", payload.name);
+    if let Some(start) = (search_from .. *payload_line).rev().find(|&index| {
+      (lines[index].starts_with(&fail_colon) || lines[index].starts_with(&fail_paren))
+        && lines[index .. *payload_line].join("\n").contains(&marker)
+    }) {
       replacements.insert(start, format!("ok {} (snapshot updated)", payload.name));
       dropped.extend(start .. *payload_line);
     }
@@ -852,13 +1676,18 @@ fn run_tests(
   filter: Option<&str>,
   options: TestOptions,
 ) -> ExitCode {
+  if options.mutate {
+    return crate::mutate::run_mutation_tests(db, files, file_ids, origin_dir, filter, options);
+  }
   let original_package = togi_db::Package::new(
     db,
     origin_dir.to_string_lossy().into_owned(),
     file_ids.to_vec(),
   );
-  let sites = collect_snapshot_sites(db, original_package, files, file_ids, filter);
-  let transformed = build_transformed_package(files, &sites, origin_dir, options.update);
+  let sites = collect_snapshot_sites(db, original_package, files, file_ids, origin_dir, filter);
+  let doctests = collect_doctests(db, files, file_ids, filter);
+  let transformed =
+    build_transformed_package_with(files, &sites, origin_dir, options.update, None, &doctests);
   let (eff_db, eff_files, eff_ids): (&togi_db::Database, &[DiskFile], &[togi_db::SourceFile]) =
     transformed
       .as_ref()
@@ -906,7 +1735,23 @@ fn run_tests(
     if !stderr.is_empty() {
       let _ = std::io::stderr().lock().write_all(stderr.as_bytes());
     }
-    let (out, updated, write_failed) = apply_snapshot_updates(&stdout, &sites, files, origin_dir);
+    let probe =
+      |site_index: usize, probe_expected: &str, original_name: &str, original_expected: &str| {
+        run_snapshot_probe(
+          files,
+          &sites,
+          origin_dir,
+          filter,
+          options,
+          site_index,
+          probe_expected,
+          original_name,
+          original_expected,
+          &doctests,
+        )
+      };
+    let (out, updated, write_failed) =
+      apply_snapshot_updates(&stdout, &sites, files, origin_dir, Some(&probe));
     let _ = std::io::stdout().lock().write_all(out.as_bytes());
     if write_failed {
       return ExitCode::from(2);
@@ -926,5 +1771,159 @@ fn run_tests(
     code
   } else {
     run_node(&runner_path, &[])
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use togi_cli::workspace::DiskFile;
+
+  use super::{Doctest, collect_doctests, example_bodies};
+
+  fn lines(text: &str) -> Vec<String> {
+    text.lines().map(ToOwned::to_owned).collect()
+  }
+
+  #[test]
+  fn example_bodies_read_fenced_and_inline_forms_only() {
+    let fenced = lines("@example\n```\ninspect(add(1, 2), '4')\n```");
+    assert_eq!(example_bodies(&fenced), ["inspect(add(1, 2), '4')"]);
+    let fenced_lang = lines("@example\n```togi\nlet x = 1\ninspect(x, '1')\n```\n@param a");
+    assert_eq!(example_bodies(&fenced_lang), ["let x = 1\ninspect(x, '1')"]);
+    let inline = lines("@example inspect(add(1, 2), '4')");
+    assert_eq!(example_bodies(&inline), ["inspect(add(1, 2), '4')"]);
+    // A caption remainder that does not parse as togi is prose, not
+    // a doctest body.
+    let caption = lines("@example Usage: add two numbers");
+    assert_eq!(example_bodies(&caption), Vec::<String>::new());
+    let caption_words = lines("@example add two numbers together");
+    assert_eq!(example_bodies(&caption_words), Vec::<String>::new());
+    // Prose between a bare tag and a fence is skipped; the fence is
+    // still this tag's example.
+    let prose_then_fence =
+      lines("@example\nHere is how you call it:\n```\ninspect(add(1, 2), '4')\n```");
+    assert_eq!(example_bodies(&prose_then_fence), [
+      "inspect(add(1, 2), '4')"
+    ]);
+    // A caption on the tag line likewise does not hide a later fence.
+    let caption_then_fence =
+      lines("@example Usage: add two numbers\n```\ninspect(add(1, 2), '4')\n```");
+    assert_eq!(example_bodies(&caption_then_fence), [
+      "inspect(add(1, 2), '4')"
+    ]);
+    // Unfenced lines after a bare `@example` are prose, even when
+    // they look like code: capturing them would generate a doctest
+    // out of explanatory text.
+    let unfenced = lines("@example\ninspect(add(1, 2), '4')\n@returns sum");
+    assert_eq!(example_bodies(&unfenced), Vec::<String>::new());
+    let prose = lines("@example\nHere is how you call it:\ninspect(add(1, 2), '4')");
+    assert_eq!(example_bodies(&prose), Vec::<String>::new());
+    // A fence after blank lines still belongs to the tag.
+    let blank_then_fence = lines("@example\n\n```\ninspect(add(1, 2), '4')\n```");
+    assert_eq!(example_bodies(&blank_then_fence), [
+      "inspect(add(1, 2), '4')"
+    ]);
+    // Prose after a bare tag does not hide a later example.
+    let later = lines("@example\nSome prose.\n@example inspect(add(1, 2), '4')");
+    assert_eq!(example_bodies(&later), ["inspect(add(1, 2), '4')"]);
+    assert_eq!(
+      example_bodies(&lines("Adds two numbers.")),
+      Vec::<String>::new()
+    );
+    assert_eq!(
+      example_bodies(&lines("@examples not a tag")),
+      Vec::<String>::new()
+    );
+  }
+
+  #[test]
+  fn collect_doctests_finds_examples_through_the_cst() {
+    let text = "/**\n * @example\n * ```\n * inspect(add(1, 2), '4')\n * ```\n */\nexport fn add(a: Int, b: Int) -> Int = a + b\n\n/** @example inspect(mul(2, 3), '6') */\nexport fn mul(a: Int, b: Int) -> Int = a * b\n";
+    let db = togi_db::Database::default();
+    let file_id = togi_db::SourceFile::new(
+      &db,
+      "m.tg".to_owned(),
+      text.to_owned(),
+      togi_syntax::FileKind::Tg,
+    );
+    let files = vec![DiskFile {
+      rel: "m.tg".to_owned(),
+      text: text.to_owned(),
+      kind: togi_syntax::FileKind::Tg,
+    }];
+    let doctests = collect_doctests(&db, &files, &[file_id], None);
+    assert_eq!(doctests.len(), 2);
+    assert_eq!(doctests[0].test_name, "sumu_doctest_add_0");
+    assert_eq!(doctests[0].body, "inspect(add(1, 2), '4')");
+    assert_eq!(doctests[1].test_name, "sumu_doctest_mul_0");
+    assert_eq!(doctests[1].body, "inspect(mul(2, 3), '6')");
+    // The runner filter matches on the generated test name.
+    let filtered = collect_doctests(&db, &files, &[file_id], Some("mul"));
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].test_name, "sumu_doctest_mul_0");
+  }
+
+  #[test]
+  fn collect_doctests_ignores_prose_after_a_bare_example_tag() {
+    // Regression: prose following `@example` must not become a
+    // doctest (it would not compile and would fail every test run),
+    // while the inline and fenced forms on sibling items still do.
+    let text = "/**\n * Adds.\n * @example\n * Here is how you call it:\n * just add the numbers\n */\nexport fn add(a: Int, b: Int) -> Int = a + b\n\n/** @example inspect(mul(2, 3), '6') */\nexport fn mul(a: Int, b: Int) -> Int = a * b\n";
+    let db = togi_db::Database::default();
+    let file_id = togi_db::SourceFile::new(
+      &db,
+      "m.tg".to_owned(),
+      text.to_owned(),
+      togi_syntax::FileKind::Tg,
+    );
+    let files = vec![DiskFile {
+      rel: "m.tg".to_owned(),
+      text: text.to_owned(),
+      kind: togi_syntax::FileKind::Tg,
+    }];
+    let doctests = collect_doctests(&db, &files, &[file_id], None);
+    assert_eq!(doctests.len(), 1);
+    assert_eq!(doctests[0].test_name, "sumu_doctest_mul_0");
+    assert_eq!(doctests[0].body, "inspect(mul(2, 3), '6')");
+  }
+
+  #[test]
+  fn transformed_package_appends_doctest_functions() {
+    let disk = DiskFile {
+      rel: "m.tg".to_owned(),
+      text: "export fn add(a: Int, b: Int) -> Int = a + b\n".to_owned(),
+      kind: togi_syntax::FileKind::Tg,
+    };
+    let doctests = vec![Doctest {
+      file_index: 0,
+      test_name: "sumu_doctest_add_0".to_owned(),
+      body: "inspect(add(1, 2), '4')".to_owned(),
+    }];
+    let transformed = super::build_transformed_package_with(
+      std::slice::from_ref(&disk),
+      &[],
+      std::path::Path::new("."),
+      false,
+      None,
+      &doctests,
+    )
+    .expect("doctests alone need the transform");
+    assert!(
+      transformed.files[0]
+        .text
+        .contains("#[test]\nfn sumu_doctest_add_0() {\ninspect(add(1, 2), '4')\n}")
+    );
+    // Without sites or doctests there is still nothing to transform.
+    assert!(
+      super::build_transformed_package_with(
+        std::slice::from_ref(&disk),
+        &[],
+        std::path::Path::new("."),
+        false,
+        None,
+        &[],
+      )
+      .is_none()
+    );
   }
 }

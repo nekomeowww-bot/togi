@@ -23,6 +23,10 @@ use togi_syntax::FileKind;
 /// GritQL rewrite rules (`sumu migrate <file>.grit`, ADR-0034).
 pub mod grit;
 
+/// The built-in migration applying `@deprecated` replacements; also
+/// what bare `sumu migrate <file-or-dir>...` discovers and applies.
+pub const DEPRECATED_REPLACEMENTS_NAME: &str = "deprecated-replacements";
+
 /// Crate name.
 pub const NAME: &str = "sumu_migrate";
 
@@ -114,6 +118,7 @@ impl Migration {
       "double-quotes-to-single" => double_quotes_edits(source, kind),
       "rename-ident" => rename_edits(source, kind, options),
       "remove-redundant-closure" => redundant_closure_edits(source, kind),
+      DEPRECATED_REPLACEMENTS_NAME => deprecated::deprecated_replacements_edits(source, kind),
       _ => Vec::new(),
     };
     finish(source, edits)
@@ -133,6 +138,11 @@ pub const MIGRATIONS: &[Migration] = &[
   Migration {
     name: "remove-redundant-closure",
     description: "rewrite redundant forwarding closures `x => f(x)` to `f`",
+  },
+  Migration {
+    name: DEPRECATED_REPLACEMENTS_NAME,
+    description: "rewrite calls to `@deprecated` functions to the replacement named in their \
+                  TSDoc; bare `sumu migrate <file-or-dir>...` applies this",
   },
 ];
 
@@ -172,6 +182,7 @@ pub fn apply_migration_with_options(
 
 // Edit plumbing
 
+mod deprecated;
 mod edit;
 mod transforms;
 

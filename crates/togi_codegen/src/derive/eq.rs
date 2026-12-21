@@ -7,7 +7,6 @@ use oxc_ast::ast::{
   BinaryOperator,
   Expression,
   LogicalOperator,
-  UnaryOperator,
 };
 use oxc_span::Span;
 use togi_db::Db;
@@ -212,29 +211,6 @@ impl<'a> Emitter<'a> {
     let both_nan =
       Expression::new_logical_expression(span, l_nan, LogicalOperator::And, r_nan, &self.builder);
     Expression::new_logical_expression(span, eq, LogicalOperator::Or, both_nan, &self.builder)
-  }
-
-  /// The discriminant of an enum operand: the bare string for a
-  /// fieldless variant, `value[tag]` for a variant with data.
-  pub fn eq_disc_expr(&self, span: Span, operand: &EqOperand, tag: &str) -> Expression<'a> {
-    let is_string = Expression::new_binary_expression(
-      span,
-      Expression::new_unary_expression(
-        span,
-        UnaryOperator::Typeof,
-        self.eq_operand_expr(span, operand),
-        &self.builder,
-      ),
-      BinaryOperator::StrictEquality,
-      Expression::new_string_literal(span, self.alloc("string"), None, &self.builder),
-      &self.builder,
-    );
-    self.conditional_expr(
-      span,
-      is_string,
-      self.eq_operand_expr(span, operand),
-      self.field_expr(span, self.eq_operand_expr(span, operand), tag),
-    )
   }
 
   /// Whether values of `ty` compare soundly with `===`/`Set.has`

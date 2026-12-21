@@ -104,6 +104,14 @@ pub struct TestArgs {
   /// Run property tests with more generated cases (fuzz)
   #[arg(long)]
   pub fuzz: bool,
+  /// Run mutation testing over exported functions (`--mutate`)
+  #[arg(long)]
+  pub mutate: bool,
+  /// Seed for generated property/contract cases: a failing run prints
+  /// its effective seed, and rerunning with that `--seed` reproduces
+  /// the same counterexample
+  #[arg(long)]
+  pub seed: Option<u64>,
 }
 
 #[allow(
@@ -117,6 +125,8 @@ pub fn test_command(args: TestArgs) -> ExitCode {
     crate::test_cmd::TestOptions {
       update: args.update,
       fuzz: args.fuzz,
+      mutate: args.mutate,
+      seed: args.seed,
     },
   )
 }

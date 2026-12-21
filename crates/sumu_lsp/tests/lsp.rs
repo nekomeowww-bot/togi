@@ -855,3 +855,65 @@ fn rangeless_did_change_still_full_replaces() {
   let symbols = by_id(&messages, 2);
   assert!(symbols.contains("\"name\":\"goodName\""), "{symbols}");
 }
+
+#[test]
+fn hover_on_imported_js_name_carries_dts_jsdoc() {
+  // ADR-0010 row 10.3: hover on a use of an imported JS function
+  // includes the `.d.ts` JSDoc text, above the inferred type.
+  static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+  let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+  let root = std::env::temp_dir().join(format!(
+    "sumu-lsp-jsdoc-test-{}-{unique}",
+    std::process::id()
+  ));
+  let _ = std::fs::remove_dir_all(&root);
+  let write = |rel: &str, text: &str| {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("create dirs");
+    std::fs::write(path, text).expect("write fixture");
+  };
+  write(
+    "node_modules/libpkg/package.json",
+    "{\"name\":\"libpkg\",\"type\":\"module\",\"exports\":{\".\":{\"types\":\"./index.d.ts\",\"import\":\"./index.js\"}}}",
+  );
+  write(
+    "node_modules/libpkg/index.d.ts",
+    "/** Adds two numbers. @param a first */\nexport declare function add(a: number, b: number): number;\n",
+  );
+  write(
+    "node_modules/libpkg/index.js",
+    "export function add(a, b) { return a + b }\n",
+  );
+  let source = "import { add } from 'libpkg'\n\
+                export fn f() -> Int with Js {\n  \
+                  add(1, 2)\n\
+                }\n";
+  let uri = format!("file://{}/src/m.tg", root.display());
+  let text_document = format!("{{\"uri\":\"{uri}\"}}");
+  let mut input = String::new();
+  input.push_str(&request(1, "initialize", "{}"));
+  input.push_str(&notification("initialized", "{}"));
+  input.push_str(&notification(
+    "textDocument/didOpen",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"togi\",\"version\":1,\"text\":\"{}\"}}}}",
+      json_escape(source)
+    ),
+  ));
+  // Hover on the `add` use site (line 2, inside the word).
+  input.push_str(&request(
+    2,
+    "textDocument/hover",
+    &format!("{{\"textDocument\":{text_document},\"position\":{{\"line\":2,\"character\":3}}}}"),
+  ));
+  input.push_str(&request(3, "shutdown", "null"));
+  input.push_str(&notification("exit", "null"));
+
+  let messages = serve_session(input);
+  let hover = by_id(&messages, 2);
+  assert!(hover.contains("Adds two numbers"), "{hover}");
+  assert!(hover.contains("@param a"), "{hover}");
+  assert!(hover.contains("add: Extern"), "{hover}");
+
+  let _ = std::fs::remove_dir_all(&root);
+}

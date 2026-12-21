@@ -103,10 +103,20 @@ pub fn space_early(prev: &Tok, cur: &Tok) -> Option<bool> {
   None
 }
 
-pub fn needs_space(prev: &Tok, cur: &Tok) -> bool {
+/// Keywords that introduce an expression: an array literal after one
+/// takes a space, unlike indexing after a value-end.
+const fn takes_expr_keyword(kind: TogiSyntaxKind) -> bool {
   use TogiSyntaxKind as K;
-  if let Some(space) = space_early(prev, cur) {
-    return space;
+  matches!(
+    kind,
+    K::RETURN_KW | K::IF_KW | K::WHILE_KW | K::MATCH_KW | K::IN_KW
+  )
+}
+
+fn paren_or_bracket_space(prev: &Tok, cur: &Tok) -> bool {
+  use TogiSyntaxKind as K;
+  if prev.is_unary_op {
+    return false;
   }
   if cur.kind == K::L_PAREN {
     if prev.kind == K::RETURN_KW && prev.parent == Some(K::TOGI_RETURN_CLAUSE) {
@@ -116,8 +126,19 @@ pub fn needs_space(prev: &Tok, cur: &Tok) -> bool {
       || prev.kind == K::IDENT
       || prev.kind == K::FN_KW);
   }
-  if cur.kind == K::L_BRACK {
-    return !is_value_end(prev.kind);
+  if takes_expr_keyword(prev.kind) {
+    return true;
+  }
+  !is_value_end(prev.kind)
+}
+
+pub fn needs_space(prev: &Tok, cur: &Tok) -> bool {
+  use TogiSyntaxKind as K;
+  if let Some(space) = space_early(prev, cur) {
+    return space;
+  }
+  if cur.kind == K::L_PAREN || cur.kind == K::L_BRACK {
+    return paren_or_bracket_space(prev, cur);
   }
   if cur.kind == K::L_ANGLE {
     if prev.is_binary_op || ASSIGN_OP_KINDS.contains(&prev.kind) || prev.kind == K::COMMA {
@@ -150,7 +171,9 @@ pub fn needs_space(prev: &Tok, cur: &Tok) -> bool {
     return !prev.in_jsx_namespace;
   }
   if prev.is_unary_op {
-    return false;
+    // `- -1` / `+ +1` must keep their space: gluing them would re-lex as
+    // the decrement/increment tokens `--` / `++`.
+    return prev.kind == cur.kind && matches!(prev.kind, K::MINUS | K::PLUS);
   }
   if cur.in_pipe_closure && cur.is_pipe_closer {
     return false;
@@ -191,6 +214,13 @@ pub fn needs_space(prev: &Tok, cur: &Tok) -> bool {
   }
   if cur.kind == K::STAR && matches!(prev.kind, K::IMPORT_KW | K::EXPORT_KW) {
     return true;
+  }
+  if cur.is_unary_op {
+    // A unary operand follows a wordlike keyword (`return -1`, `if !b`)
+    // with a space; after operators and openers the checks above have
+    // already decided, and after a value a unary operator would have
+    // been marked binary instead.
+    return is_wordlike(prev.kind);
   }
   if is_value_end(prev.kind) {
     return is_wordlike(cur.kind) || is_literal(cur.kind);

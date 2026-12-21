@@ -7,4 +7,5 @@ pub mod contracts;
 pub mod grit;
 pub mod helpers;
 pub mod naming;
+pub mod tsdoc;
 pub mod unused;
