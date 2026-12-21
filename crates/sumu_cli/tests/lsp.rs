@@ -43,7 +43,7 @@ fn lsp_answers_initialize_and_shuts_down_cleanly() {
   );
   assert!(stdout.starts_with("Content-Length:"), "{stdout}");
   assert!(stdout.contains("\"id\":1"), "{stdout}");
-  assert!(stdout.contains("\"textDocumentSync\":1"), "{stdout}");
+  assert!(stdout.contains("\"textDocumentSync\":2"), "{stdout}");
   assert!(
     stdout.contains("\"documentFormattingProvider\":true"),
     "{stdout}"
