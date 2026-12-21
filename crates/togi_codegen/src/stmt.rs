@@ -8,7 +8,9 @@ use oxc_ast::ast::{
   Expression,
   FunctionBody,
   IdentifierReference,
+  ObjectPropertyKind,
   SimpleAssignmentTarget,
+  SpreadElement,
   Statement,
   UnaryOperator,
   VariableDeclarationKind,
@@ -35,13 +37,17 @@ use crate::{
   },
 };
 
-/// The shallow-copy shape emitted when a collection value is bound
-/// or plain-assigned from an existing binding/member (ADR-0006).
+/// The shallow-copy shape emitted when a collection or record value
+/// is bound or plain-assigned from an existing binding/member
+/// (ADR-0006).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CollectionClone {
   Array,
   Map,
   Set,
+  /// A plain-object record (`{...r}`): an anonymous record type or a
+  /// struct (never a one-field newtype, whose value is its payload).
+  Record,
 }
 
 impl<'a> Emitter<'a> {
@@ -387,16 +393,76 @@ impl<'a> Emitter<'a> {
     {
       return None;
     }
+    // A constructor call builds a fresh record/struct value, so it
+    // is already unaliased (like a fresh literal); only a plain
+    // function call may return an existing record.
+    let is_ctor_call = matches!(
+      body.expr(id),
+      Expr::Call { callee, .. } if self.ctor_of_expr(*callee).is_some()
+    );
     match self.expr_types.get(&id.0)?.data() {
       togi_types::TypeData::Array(_) => Some(CollectionClone::Array),
       togi_types::TypeData::Map(..) => Some(CollectionClone::Map),
       togi_types::TypeData::Set(_) => Some(CollectionClone::Set),
+      _ if !is_ctor_call && self.type_is_plain_object_record(self.expr_types.get(&id.0)?) =>
+        Some(CollectionClone::Record),
       _ => None,
     }
   }
 
+  /// Whether `ty` is a plain-object record value at runtime: an
+  /// anonymous record type, or a struct declaration in
+  /// [`Self::plain_object_nominals`] (every struct except a one-field
+  /// newtype, whose runtime value is its payload, not an object).
+  /// Enums (unit variants are strings), core nominals (`Option`,
+  /// `Result`, `Ref`), and extern values are not record-copied.
+  pub fn type_is_plain_object_record(&self, ty: &togi_types::Type) -> bool {
+    match ty.data() {
+      togi_types::TypeData::Record { .. } => true,
+      togi_types::TypeData::Nominal { decl, .. } => self
+        .plain_object_nominals
+        .contains(&(decl.module.clone(), decl.name.clone())),
+      _ => false,
+    }
+  }
+
+  /// Loads the plain-object struct declarations among the nominal
+  /// types in the current body (the `load_eq_shapes` walk, without
+  /// the `Eq` restriction): a `struct` whose runtime value is an
+  /// object, i.e. not a one-field newtype.
+  pub fn load_plain_object_nominals(&mut self, db: &dyn togi_db::Db) {
+    use std::collections::BTreeSet;
+
+    self.plain_object_nominals = BTreeSet::new();
+    let mut queue: Vec<togi_types::DeclKey> = Vec::new();
+    for ty in self.expr_types.values() {
+      crate::derive::collect_nominals(ty, &mut queue, 0);
+    }
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    while let Some(decl) = queue.pop() {
+      if decl.module == "core" || !seen.insert((decl.module.clone(), decl.name.clone())) {
+        continue;
+      }
+      let Some(file) = togi_db::package_file(db, self.package, decl.module.clone()) else {
+        continue;
+      };
+      let tree = togi_hir::module_item_tree(db, file);
+      let is_plain_struct = tree.items.iter().any(|item| match item {
+        togi_hir::Item::Struct(item) if item.name == decl.name =>
+          !(item.fields.len() == 1 && item.fields[0].name.is_none()),
+        _ => false,
+      });
+      if is_plain_struct {
+        self
+          .plain_object_nominals
+          .insert((decl.module.clone(), decl.name));
+      }
+    }
+  }
+
   /// Emits the shallow copy for [`CollectionClone`]: `[...xs]` for
-  /// an `Array`, `new Map(xs)` / `new Set(xs)` otherwise.
+  /// an `Array`, `new Map(xs)` / `new Set(xs)` for `Map`/`Set`, and
+  /// `{...r}` for a record.
   pub fn clone_collection(
     &self,
     span: Span,
@@ -404,6 +470,15 @@ impl<'a> Emitter<'a> {
     value: Expression<'a>,
   ) -> Expression<'a> {
     match kind {
+      CollectionClone::Record => {
+        let mut properties = ArenaVec::new_in(&self.builder);
+        properties.push(ObjectPropertyKind::SpreadProperty(SpreadElement::boxed(
+          span,
+          value,
+          &self.builder,
+        )));
+        Expression::new_object_expression(span, properties, &self.builder)
+      },
       CollectionClone::Array => {
         let mut elements = ArenaVec::new_in(&self.builder);
         elements.push(ArrayExpressionElement::new_spread_element(
@@ -417,7 +492,9 @@ impl<'a> Emitter<'a> {
         let ctor = match kind {
           CollectionClone::Map => "Map",
           CollectionClone::Set => "Set",
-          CollectionClone::Array => unreachable!("array handled above"),
+          CollectionClone::Array | CollectionClone::Record => {
+            unreachable!("array and record handled above")
+          },
         };
         let mut arguments = ArenaVec::new_in(&self.builder);
         arguments.push(Argument::from(value));

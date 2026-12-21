@@ -189,27 +189,32 @@ impl<'a> Emitter<'a> {
   }
 
   /// The collection shape of `param`'s written type (`Array`/`Map`/
-  /// `Set`, through a refinement wrapper), for the `mut`-parameter
-  /// copy on entry.
+  /// `Set`, or an anonymous record type, through a refinement
+  /// wrapper), for the `mut`-parameter copy on entry. A written
+  /// struct name is not resolved here (the declaration's identity is
+  /// not visible from the written type alone), so `mut` struct
+  /// parameters keep aliasing the caller's object.
   pub fn param_collection_kind(
     body: &Body,
     param: &togi_hir::Param,
   ) -> Option<crate::stmt::CollectionClone> {
     let ty_id = param.ty?;
     match body.ty(ty_id) {
-      togi_hir::Type::Reference { names, .. } => match names.first().map(String::as_str) {
-        Some("Array") => Some(crate::stmt::CollectionClone::Array),
-        Some("Map") => Some(crate::stmt::CollectionClone::Map),
-        Some("Set") => Some(crate::stmt::CollectionClone::Set),
-        _ => None,
-      },
+      togi_hir::Type::Record(_) => Some(crate::stmt::CollectionClone::Record),
       togi_hir::Type::Refined(inner) => match body.ty(*inner) {
+        togi_hir::Type::Record(_) => Some(crate::stmt::CollectionClone::Record),
         togi_hir::Type::Reference { names, .. } => match names.first().map(String::as_str) {
           Some("Array") => Some(crate::stmt::CollectionClone::Array),
           Some("Map") => Some(crate::stmt::CollectionClone::Map),
           Some("Set") => Some(crate::stmt::CollectionClone::Set),
           _ => None,
         },
+        _ => None,
+      },
+      togi_hir::Type::Reference { names, .. } => match names.first().map(String::as_str) {
+        Some("Array") => Some(crate::stmt::CollectionClone::Array),
+        Some("Map") => Some(crate::stmt::CollectionClone::Map),
+        Some("Set") => Some(crate::stmt::CollectionClone::Set),
         _ => None,
       },
       _ => None,

@@ -246,6 +246,11 @@ pub struct Emitter<'a> {
   /// current body (ADR-0009), keyed by `(module, name)`: structural
   /// equality reads its fields from here.
   pub eq_shapes: BTreeMap<(String, String), EqShape>,
+  /// Struct declarations (by `(module, name)`) whose runtime value is
+  /// a plain object — every struct except a one-field newtype — among
+  /// the nominal types in the current body: binding or assigning one
+  /// shallow-copies it like a record (ADR-0006).
+  pub plain_object_nominals: BTreeSet<(String, String)>,
   /// Prefix for cached nested-`None` marker constants
   /// (`_togi_none_<level>`, ADR-0015), chosen to avoid every
   /// user-written name.

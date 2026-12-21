@@ -415,6 +415,7 @@ pub fn lower_invariant_test(inv_text: &str, temp: &str, ctx: &InvariantCtx) -> O
     contract_fn_name: String::new(),
     test_mode: false,
     eq_shapes: BTreeMap::new(),
+    plain_object_nominals: BTreeSet::new(),
     none_prefix: none_name_prefix(&ctx.all_user_names),
     none_levels: RefCell::new(BTreeSet::new()),
     ctl_prefix: ctl_name_prefix(&ctx.all_user_names),

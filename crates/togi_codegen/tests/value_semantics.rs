@@ -117,6 +117,36 @@ fn aliased_map_and_set_bindings_copy_on_bind() {
 }
 
 #[test]
+fn aliased_record_binding_copies_on_bind() {
+  // ADR-0006 records half (ACS 30): `let s = r` copies, so mutating
+  // `r` afterwards leaves `s` alone.
+  let stdout = compile_and_run(
+    "alias-record",
+    "let mut r = { x: 1 }\nlet s = r\nr.x = 2\nconsole.log(s.x)\nconsole.log(r.x)\n",
+  );
+  assert_eq!(stdout, "1\n2\n");
+}
+
+#[test]
+fn aliased_record_assignment_copies() {
+  let stdout = compile_and_run(
+    "alias-record-assign",
+    "let mut r = { x: 1 }\nlet mut s = { x: 0 }\ns = r\nr.x = 2\nconsole.log(s.x)\nconsole.log(r.x)\n",
+  );
+  assert_eq!(stdout, "1\n2\n");
+}
+
+#[test]
+fn aliased_struct_binding_copies_on_bind() {
+  // A struct is a nominal record: binding it copies the object.
+  let stdout = compile_and_run(
+    "alias-struct",
+    "struct Point { x: Int, y: Int }\nlet mut p = Point { x: 1, y: 2 }\nlet s = p\np.x = 9\nconsole.log(s.x)\nconsole.log(p.x)\n",
+  );
+  assert_eq!(stdout, "1\n9\n");
+}
+
+#[test]
 fn inner_shadowing_let_does_not_corrupt_outer_mut() {
   // R2-4: an inner immutable `let xs` must not leak its
   // immutability to the outer `let mut xs` after the block exits.

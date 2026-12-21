@@ -547,6 +547,7 @@ impl<'a> Emitter<'a> {
       togi_types::TypeData::Array(_) => Some(CollectionClone::Array),
       togi_types::TypeData::Map(..) => Some(CollectionClone::Map),
       togi_types::TypeData::Set(_) => Some(CollectionClone::Set),
+      _ if self.type_is_plain_object_record(ty) => Some(CollectionClone::Record),
       _ => None,
     };
     self

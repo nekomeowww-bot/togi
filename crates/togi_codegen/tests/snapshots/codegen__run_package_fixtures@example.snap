@@ -44,10 +44,10 @@ export function Priority$label(self) {
 export function statusOf(task) {
   return task.done ? {
     type: 'Completed',
-    task
+    task: { ...task }
   } : {
     type: 'Pending',
-    task
+    task: { ...task }
   };
 }
 //# sourceMappingURL=models.js.map
@@ -64,7 +64,7 @@ export function summarize(tasks) {
   const _t1 = tasks.length;
   for (let _t0 = 0; _t0 < _t1; _t0++) {
     const index = _t0;
-    const task = tasks[index];
+    const task = { ...tasks[index] };
     if (Task$isDone(task)) {
       doneCount = doneCount + 1;
     }

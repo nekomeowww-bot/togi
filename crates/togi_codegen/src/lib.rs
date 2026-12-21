@@ -256,6 +256,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     contract_fn_name: String::new(),
     test_mode,
     eq_shapes: BTreeMap::new(),
+    plain_object_nominals: BTreeSet::new(),
     none_prefix,
     none_levels: RefCell::new(BTreeSet::new()),
     ctl_prefix,
