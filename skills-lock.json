@@ -13,14 +13,14 @@
       "skillPath": "skills/design/SKILL.md",
       "source": "@kwaa/skills",
       "sourceType": "node_modules",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "formal": {
       "computedHash": "0e774d27273cfbc24b1431e1bddf3e1d9eb1f582a43b947bbe1d4c1ec5806ce1",
       "skillPath": "skills/formal/SKILL.md",
       "source": "@kwaa/skills",
       "sourceType": "node_modules",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "frontend-design": {
       "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
@@ -35,70 +35,70 @@
       "skillPath": "skills/kwaa-create-pr/SKILL.md",
       "source": "@kwaa/skills",
       "sourceType": "node_modules",
-      "version": "0.2.0"
+      "version": "0.2.1"
+    },
+    "kwaa-loop": {
+      "computedHash": "5bfff8ef0761283a57ce69c78f3febe051d6ef6fc61b9e05493c8d05729459ee",
+      "skillPath": "skills/kwaa-loop/SKILL.md",
+      "source": "@kwaa/skills",
+      "sourceType": "node_modules",
+      "version": "0.2.1"
     },
     "kwaa-orchestrate": {
-      "computedHash": "eab0b513685e60f0f9b35defd4caacef81a621ab4c15440bbbbf54df32ff12ac",
+      "computedHash": "3b677751e3a272ae04edb95cbe3c20d34b9982cbd77de73ee02ec11c17e21bcc",
       "skillPath": "skills/kwaa-orchestrate/SKILL.md",
       "source": "@kwaa/skills",
       "sourceType": "node_modules",
-      "version": "0.2.0"
-    },
-    "kwaa-outcome-loop": {
-      "computedHash": "85a5aae5b22c87e21b3d275c3fecddcd519329b37db84e68eab792d6ed524e13",
-      "skillPath": "skills/kwaa-outcome-loop/SKILL.md",
-      "source": "@kwaa/skills",
-      "sourceType": "node_modules",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "kwaa-rust": {
       "computedHash": "aae715c91d4015a9efb0ab867719125c3d0a0d6198d2be3d728313305869262f",
       "skillPath": "skills/kwaa-rust/SKILL.md",
       "source": "@kwaa/skills",
       "sourceType": "node_modules",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "kwaa-tickets": {
       "computedHash": "f1991d5aa1c49001a0588e512919745a6bafa495724af69c760df063171d8d48",
       "skillPath": "skills/kwaa-tickets/SKILL.md",
       "source": "@kwaa/skills",
       "sourceType": "node_modules",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "kwaa-typescript": {
       "computedHash": "3e8ca8e88829615d725d2afb3b3011387a9712c57bb6d03f67af7d3ae91cbc29",
       "skillPath": "skills/kwaa-typescript/SKILL.md",
       "source": "@kwaa/skills",
       "sourceType": "node_modules",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "kwaa-verify": {
-      "computedHash": "bdddd8a3b175ec8b37d7d35a0cc5efcc05d6e8033afcb5dc0c74a98aad43dbe5",
+      "computedHash": "176a370e399d33f5063e6e8ca2a5cc7cd3ea05af369f2ff93820e04966a6b064",
       "skillPath": "skills/kwaa-verify/SKILL.md",
       "source": "@kwaa/skills",
       "sourceType": "node_modules",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "research": {
       "computedHash": "f458bcb9fd0e11dced0cb517358d3cd9d9cfdd3308f62ba8b02914aef09b7963",
       "skillPath": "skills/research/SKILL.md",
       "source": "@kwaa/skills",
       "sourceType": "node_modules",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "testing": {
       "computedHash": "c28b32eda6845efaae828431a08c9a51b655fd2b16db7461a510dd1ac2135d97",
       "skillPath": "skills/testing/SKILL.md",
       "source": "@kwaa/skills",
       "sourceType": "node_modules",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "writing": {
-      "computedHash": "ba9cab6a14a7a9a46888556bb599c58819d747c21f398fd38297f20d21375fa4",
+      "computedHash": "a6aa83cc6a12020185f1f393d99ed42904d14e9ba444cf5ccd4c8e5f59098797",
       "skillPath": "skills/writing/SKILL.md",
       "source": "@kwaa/skills",
       "sourceType": "node_modules",
-      "version": "0.2.0"
+      "version": "0.2.1"
     }
   },
   "version": 2
