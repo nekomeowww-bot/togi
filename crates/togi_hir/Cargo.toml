@@ -15,5 +15,6 @@ workspace = true
 
 [dependencies]
 salsa.workspace = true
+strsim.workspace = true
 togi_db.workspace = true
 togi_syntax.workspace = true

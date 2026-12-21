@@ -2483,6 +2483,7 @@ name = "togi_hir"
 version = "0.1.0"
 dependencies = [
  "salsa",
+ "strsim",
  "togi_db",
  "togi_syntax",
 ]
@@ -2541,6 +2542,7 @@ dependencies = [
  "insta",
  "rustc-hash",
  "salsa",
+ "strsim",
  "togi_db",
  "togi_hir",
  "togi_kernel",

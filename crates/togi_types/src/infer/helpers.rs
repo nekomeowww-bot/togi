@@ -58,27 +58,7 @@ pub(super) fn method_suggestion(name: &str, candidates: &[String]) -> Option<Str
 
 /// Levenshtein distance over chars (mirrors resolution's helper).
 pub(super) fn edit_distance(left: &str, right: &str) -> usize {
-  let left: Vec<char> = left.chars().collect();
-  let right: Vec<char> = right.chars().collect();
-  if left.is_empty() {
-    return right.len();
-  }
-  if right.is_empty() {
-    return left.len();
-  }
-  let mut previous: Vec<usize> = (0 ..= right.len()).collect();
-  let mut current: Vec<usize> = vec![0; right.len() + 1];
-  for (i, left_char) in left.iter().enumerate() {
-    current[0] = i + 1;
-    for (j, right_char) in right.iter().enumerate() {
-      let cost = usize::from(left_char != right_char);
-      current[j + 1] = (previous[j + 1] + 1)
-        .min(current[j] + 1)
-        .min(previous[j] + cost);
-    }
-    std::mem::swap(&mut previous, &mut current);
-  }
-  previous[right.len()]
+  strsim::levenshtein(left, right)
 }
 
 /// How a constructor is named qualified (`Shape::Rect`, `Option::Some`):
