@@ -222,9 +222,14 @@ impl Checker<'_> {
   }
 
   pub(super) fn infer_array(&mut self, elems: &[ExprId], expected: Option<&Type>) -> (Type, bool) {
-    let expected_elem = expected.and_then(|ty| match self.resolve(ty).data() {
-      TypeData::Array(elem) => Some((**elem).clone()),
-      _ => None,
+    // A literal checked against `JsArray<T>` (ADR-0024) keeps the
+    // live-reference type; against `Array<T>` it is a fresh copy type.
+    let expected_js_elem = expected.and_then(|ty| self.resolve(ty).js_array_elem());
+    let expected_elem = expected_js_elem.clone().or_else(|| {
+      expected.and_then(|ty| match self.resolve(ty).data() {
+        TypeData::Array(elem) => Some((**elem).clone()),
+        _ => None,
+      })
     });
     let mut joined: Option<Type> = None;
     for elem_id in elems {
@@ -246,7 +251,12 @@ impl Checker<'_> {
     }
     let handled = expected_elem.is_some();
     let elem_ty = expected_elem.unwrap_or_else(|| joined.unwrap_or_else(|| self.fresh()));
-    (Type::array(elem_ty), handled)
+    let ty = if expected_js_elem.is_some() {
+      Type::js_array(elem_ty)
+    } else {
+      Type::array(elem_ty)
+    };
+    (ty, handled)
   }
 
   pub(super) fn infer_tuple(&mut self, elems: &[ExprId], expected: Option<&Type>) -> (Type, bool) {
@@ -368,6 +378,13 @@ impl Checker<'_> {
     index_id: ExprId,
   ) -> Type {
     let pruned = self.resolve(object_ty);
+    if let Some(elem) = pruned.js_array_elem() {
+      self.check_int(index_id, index_ty);
+      return elem;
+    }
+    if let Some((_, value)) = pruned.js_map_args() {
+      return value;
+    }
     match pruned.data() {
       TypeData::Array(elem) => {
         self.check_int(index_id, index_ty);

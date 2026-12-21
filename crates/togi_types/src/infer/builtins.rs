@@ -21,6 +21,26 @@ impl Checker<'_> {
   /// routes them around the lenient built-in path below.
   pub(super) fn mutating_collection_method(&self, receiver: &Type, name: &str) -> bool {
     let pruned = self.resolve(receiver);
+    // ADR-0024: the same names mutate a live `JsArray`/`JsMap`; the
+    // gate differs (immutable bindings allowed — the call performs
+    // `Js` instead, see `apply_mutating_collection_call`).
+    if pruned.is_js_array() {
+      return matches!(
+        name,
+        "push"
+          | "pop"
+          | "shift"
+          | "unshift"
+          | "splice"
+          | "sort"
+          | "reverse"
+          | "fill"
+          | "copyWithin"
+      );
+    }
+    if pruned.is_js_map() {
+      return matches!(name, "set" | "delete" | "clear");
+    }
     match pruned.data() {
       TypeData::Array(_) => matches!(
         name,
@@ -100,6 +120,26 @@ impl Checker<'_> {
           _ => None,
         }
       },
+      // ADR-0024: live `JsArray`/`JsMap` receivers share the plain
+      // collections' member table, except in-place methods return
+      // the receiver type itself.
+      TypeData::Nominal { decl, args, .. } if decl.module == "core" && decl.name == "JsArray" => {
+        let elem = args.first().cloned().unwrap_or_else(Type::unknown);
+        self.js_array_member_type(elem, name)
+      },
+      TypeData::Nominal { decl, args, .. } if decl.module == "core" && decl.name == "JsMap" => {
+        let key = args.first().cloned().unwrap_or_else(Type::unknown);
+        let value = args.get(1).cloned().unwrap_or_else(Type::unknown);
+        let js_map = Type::js_map(key.clone(), value.clone());
+        match name {
+          "get" => function(vec![key], Type::option(value)),
+          "set" => function(vec![key, value], js_map),
+          "has" | "delete" => function(vec![key], Type::bool_()),
+          "clear" => function(Vec::new(), Type::unit()),
+          "keys" | "values" | "entries" => function(Vec::new(), Type::extern_()),
+          _ => None,
+        }
+      },
       TypeData::Set(elem) => {
         let elem = (*elem).clone();
         match name {
@@ -114,6 +154,25 @@ impl Checker<'_> {
       },
       _ => None,
     }
+  }
+
+  /// The `JsArray<T>` rows: the `Array<T>` table reused, with the
+  /// in-place `sort`/`reverse` returning the live receiver type
+  /// (fresh-result rows — `map`, `slice`, … — keep returning plain
+  /// `Array`, exactly as JavaScript produces a new array).
+  pub(super) fn js_array_member_type(&mut self, elem: Type, name: &str) -> Option<Type> {
+    let mut ty = self.array_member_type(elem.clone(), name)?;
+    if matches!(name, "sort" | "reverse")
+      && let TypeData::Function {
+        params,
+        ret,
+        effects,
+      } = ty.data().clone()
+      && *ret == Type::array(elem.clone())
+    {
+      ty = Type::function_with_effects(params, Type::js_array(elem), effects);
+    }
+    Some(ty)
   }
 
   /// The `Array<T>` rows of the built-in member table.
@@ -304,6 +363,21 @@ impl Checker<'_> {
         .map_or_else(Type::extern_, |(_, ty)| ty.clone()),
       TypeData::Nominal { decl, args, .. } => {
         let (decl, args) = (decl.clone(), args.clone());
+        // ADR-0024: `JsArray.length` / `JsMap.size` read as `Int`;
+        // other members use the built-in table (mutating rows
+        // included, so the gate in `apply_mutating_collection_call`
+        // still types the call).
+        if decl.module == "core" && (decl.name == "JsArray" || decl.name == "JsMap") {
+          let sized = (decl.name == "JsArray" && name == "length")
+            || (decl.name == "JsMap" && name == "size");
+          return if sized {
+            Type::int()
+          } else {
+            self
+              .builtin_member_function_type(&pruned, name)
+              .unwrap_or_else(Type::extern_)
+          };
+        }
         if decl.module == "core" && decl.name == "Result" {
           return match name {
             "isOk" | "isErr" => Type::bool_(),

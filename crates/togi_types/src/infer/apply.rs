@@ -161,50 +161,60 @@ impl Checker<'_> {
     if !self.mutating_collection_method(&receiver_ty, &name) {
       return None;
     }
-    match self.body.exprs.get(object.index())?.clone() {
-      Expr::Name(receiver) => match self.binding_mutable(&receiver, object) {
-        Some(false) => {
-          self.issues.push(TypeIssue::new(
-            ASSIGN_TO_IMMUTABLE_CODE,
-            format!(
-              "cannot call mutating method `{name}` on immutable binding `{receiver}`; \
+    // ADR-0024: a `JsArray`/`JsMap` is a live JavaScript reference —
+    // mutating it through any holder (immutable binding, computed
+    // receiver, closure capture) is allowed, but the call performs
+    // `Js`, so the enclosing declaration must write `with Js` (the
+    // declared-row check then rejects a missing row).
+    let pruned_receiver = self.resolve(&receiver_ty);
+    if pruned_receiver.is_js_array() || pruned_receiver.is_js_map() {
+      self.add_effect(native_js_app(), object);
+    } else {
+      match self.body.exprs.get(object.index())?.clone() {
+        Expr::Name(receiver) => match self.binding_mutable(&receiver, object) {
+          Some(false) => {
+            self.issues.push(TypeIssue::new(
+              ASSIGN_TO_IMMUTABLE_CODE,
+              format!(
+                "cannot call mutating method `{name}` on immutable binding `{receiver}`; \
                declare it with `let mut`"
-            ),
-            IssueAt::Expr(object),
-          ));
-        },
-        // ADR-0006: a closure cannot capture a `let mut` binding
-        // mutably, so `xs.push(…)` inside a closure over an outer
-        // `let mut xs` is a mutable-capture error.
-        Some(true) if self.is_mutable_capture(&receiver, object) => {
-          self.issues.push(TypeIssue::new(
-            MUTABLE_CAPTURE_CODE,
-            format!(
-              "cannot call mutating method `{name}` on `{receiver}` inside a closure \
+              ),
+              IssueAt::Expr(object),
+            ));
+          },
+          // ADR-0006: a closure cannot capture a `let mut` binding
+          // mutably, so `xs.push(…)` inside a closure over an outer
+          // `let mut xs` is a mutable-capture error.
+          Some(true) if self.is_mutable_capture(&receiver, object) => {
+            self.issues.push(TypeIssue::new(
+              MUTABLE_CAPTURE_CODE,
+              format!(
+                "cannot call mutating method `{name}` on `{receiver}` inside a closure \
                because it is a `let mut` binding declared outside the closure; \
                return the new value, or keep the state outside the closure \
                (hint: for shared mutable state across closures, use an immutable \
                `Ref::new(...)` cell and mutate it with `set`/`update`)"
+              ),
+              IssueAt::Expr(object),
+            ));
+          },
+          _ => {},
+        },
+        // R2-4: a mutating call on a computed receiver (`a[0].push(2)`,
+        // `r.items.push(2)`) would mutate through a shallow copy and
+        // leak to aliases; only a `let mut` binding may be mutated.
+        Expr::Index { .. } | Expr::Member { .. } => {
+          self.issues.push(TypeIssue::new(
+            ASSIGN_TO_IMMUTABLE_CODE,
+            format!(
+              "cannot call mutating method `{name}` on a non-binding receiver; \
+             bind it with `let mut` first"
             ),
             IssueAt::Expr(object),
           ));
         },
         _ => {},
-      },
-      // R2-4: a mutating call on a computed receiver (`a[0].push(2)`,
-      // `r.items.push(2)`) would mutate through a shallow copy and
-      // leak to aliases; only a `let mut` binding may be mutated.
-      Expr::Index { .. } | Expr::Member { .. } => {
-        self.issues.push(TypeIssue::new(
-          ASSIGN_TO_IMMUTABLE_CODE,
-          format!(
-            "cannot call mutating method `{name}` on a non-binding receiver; \
-             bind it with `let mut` first"
-          ),
-          IssueAt::Expr(object),
-        ));
-      },
-      _ => {},
+      }
     }
     match self.resolve(callee_ty).data().clone() {
       TypeData::Function { .. } => Some(self.apply_builtin_member(call_id, callee_ty, arg_refs)),

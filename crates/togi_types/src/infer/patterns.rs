@@ -88,44 +88,46 @@ impl Checker<'_> {
       },
       Pattern::Array(elements) => {
         let elements = elements.clone();
-        match subject.data().clone() {
-          TypeData::Array(elem) => {
-            let elem_ty = (*elem).clone();
-            let mut prefix = Vec::new();
-            let mut suffix = Vec::new();
-            let mut middle: Option<Pat> = None;
-            let mut seen_rest = false;
-            for element in &elements {
-              match element {
-                togi_hir::ArrayPatternElement::Pattern(sub) => {
-                  let normalized = self.normalize_pattern(*sub, &elem_ty, depth + 1);
-                  if seen_rest {
-                    suffix.push(normalized);
-                  } else {
-                    prefix.push(normalized);
-                  }
-                },
-                togi_hir::ArrayPatternElement::Rest(Some(sub)) => {
-                  let array_ty = Type::array(elem_ty.clone());
-                  middle = Some(self.normalize_pattern(*sub, &array_ty, depth + 1));
-                  seen_rest = true;
-                },
-                togi_hir::ArrayPatternElement::Rest(None) => {
-                  middle = Some(Pat::Wildcard);
-                  seen_rest = true;
-                },
-              }
+        // A `JsArray` subject (ADR-0024) destructures like `Array`;
+        // its rest element is a fresh `Array` (JS rest semantics).
+        let array_elem = match subject.data().clone() {
+          TypeData::Array(elem) => Some((*elem).clone()),
+          _ => subject.js_array_elem(),
+        };
+        array_elem.map_or(Pat::Opaque, |elem_ty| {
+          let mut prefix = Vec::new();
+          let mut suffix = Vec::new();
+          let mut middle: Option<Pat> = None;
+          let mut seen_rest = false;
+          for element in &elements {
+            match element {
+              togi_hir::ArrayPatternElement::Pattern(sub) => {
+                let normalized = self.normalize_pattern(*sub, &elem_ty, depth + 1);
+                if seen_rest {
+                  suffix.push(normalized);
+                } else {
+                  prefix.push(normalized);
+                }
+              },
+              togi_hir::ArrayPatternElement::Rest(Some(sub)) => {
+                let array_ty = Type::array(elem_ty.clone());
+                middle = Some(self.normalize_pattern(*sub, &array_ty, depth + 1));
+                seen_rest = true;
+              },
+              togi_hir::ArrayPatternElement::Rest(None) => {
+                middle = Some(Pat::Wildcard);
+                seen_rest = true;
+              },
             }
-            let exact = if seen_rest { None } else { Some(prefix.len()) };
-            Pat::Array(ArrayData {
-              prefix,
-              middle: Box::new(middle.unwrap_or(Pat::Wildcard)),
-              suffix,
-              exact,
-            })
-          },
-          _ => Pat::Opaque,
-        }
+          }
+          let exact = if seen_rest { None } else { Some(prefix.len()) };
+          Pat::Array(ArrayData {
+            prefix,
+            middle: Box::new(middle.unwrap_or(Pat::Wildcard)),
+            suffix,
+            exact,
+          })
+        })
       },
       Pattern::Record { fields, .. } => {
         let fields = fields.clone();

@@ -213,6 +213,18 @@ fn mut_parameter_does_not_clobber_the_caller() {
 }
 
 #[test]
+fn js_array_parameter_is_a_live_reference() {
+  // ADR-0024 / ACS 32: a `JsArray` parameter is never copied on
+  // entry or aliasing — the caller observes the push (contrast
+  // `mut_parameter_does_not_clobber_the_caller` for `Array`).
+  let stdout = compile_and_run(
+    "js-array-live-reference",
+    "export fn pushOne(a: JsArray<Int>) -> Int with Js {\n  a.push(9)\n  a.length\n}\nlet xs: JsArray<Int> = [1]\nconsole.log(pushOne(xs))\nconsole.log(xs.length)\n",
+  );
+  assert_eq!(stdout, "2\n2\n");
+}
+
+#[test]
 fn mut_struct_parameter_does_not_clobber_the_caller() {
   // Ember MEDIUM: a `mut` struct parameter copies on entry like an
   // anonymous record parameter, so field assignment inside the

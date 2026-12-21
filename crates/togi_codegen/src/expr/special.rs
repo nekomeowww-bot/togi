@@ -48,13 +48,20 @@ impl<'a> Emitter<'a> {
       return None;
     };
     let receiver_ty = self.expr_types.get(&object.0)?;
-    let (payload, special) = match (name.as_str(), receiver_ty.data()) {
-      ("get", togi_types::TypeData::Map(_, value)) => ((**value).clone(), value.may_be_empty()),
-      ("at" | "pop" | "find" | "findLast", togi_types::TypeData::Array(elem)) =>
-        ((**elem).clone(), elem.may_be_empty()),
-      _ => return None,
-    };
-    special.then_some(payload)
+    // ADR-0024: `JsArray`/`JsMap` receivers take the same
+    // presence-checked emission as `Array`/`Map`.
+    let payload = match name.as_str() {
+      "get" => match receiver_ty.data() {
+        togi_types::TypeData::Map(_, value) => Some((**value).clone()),
+        _ => receiver_ty.js_map_args().map(|(_, value)| value),
+      },
+      "at" | "pop" | "find" | "findLast" => match receiver_ty.data() {
+        togi_types::TypeData::Array(elem) => Some((**elem).clone()),
+        _ => receiver_ty.js_array_elem(),
+      },
+      _ => None,
+    }?;
+    payload.may_be_empty().then_some(payload)
   }
 
   /// Emits a `Map.get`/`Array.at`/`Array.pop` call whose payload
@@ -81,9 +88,15 @@ impl<'a> Emitter<'a> {
       span,
     } = parts;
     let receiver_ty = self.expr_types.get(&object.0)?.clone();
-    let payload_ty = match (name, receiver_ty.data()) {
-      ("get", togi_types::TypeData::Map(_, value)) => (**value).clone(),
-      ("at" | "pop" | "find" | "findLast", togi_types::TypeData::Array(elem)) => (**elem).clone(),
+    let payload_ty = match name {
+      "get" => match receiver_ty.data() {
+        togi_types::TypeData::Map(_, value) => (**value).clone(),
+        _ => receiver_ty.js_map_args().map(|(_, value)| value)?,
+      },
+      "at" | "pop" | "find" | "findLast" => match receiver_ty.data() {
+        togi_types::TypeData::Array(elem) => (**elem).clone(),
+        _ => receiver_ty.js_array_elem()?,
+      },
       _ => return None,
     };
     let recv = self.fresh_temp();

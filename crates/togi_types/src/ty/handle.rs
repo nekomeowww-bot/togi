@@ -100,6 +100,58 @@ impl Type {
     Self::new(TypeData::Map(Box::new(key), Box::new(value)))
   }
 
+  /// `JsArray<T>` (ADR-0024): a live JavaScript array reference,
+  /// distinct from the value-semantics `Array<T>`. Represented as a
+  /// core nominal (like `Option`/`Ref`) so every existing traversal
+  /// treats it generically, while clone-kind and mutability paths
+  /// that key on `TypeData::Array` never claim it.
+  #[must_use]
+  pub fn js_array(elem: Self) -> Self {
+    Self::nominal(DeclKey::core("JsArray"), vec![elem])
+  }
+
+  /// `JsMap<K, V>` (ADR-0024): a live JavaScript `Map` reference,
+  /// distinct from the value-semantics `Map<K, V>`; see [`Self::js_array`].
+  #[must_use]
+  pub fn js_map(key: Self, value: Self) -> Self {
+    Self::nominal(DeclKey::core("JsMap"), vec![key, value])
+  }
+
+  /// Whether this is the built-in `JsArray<T>` type.
+  #[must_use]
+  pub fn is_js_array(&self) -> bool {
+    matches!(self.data(), TypeData::Nominal { decl, .. } if decl.module == "core" && decl.name == "JsArray")
+  }
+
+  /// Whether this is the built-in `JsMap<K, V>` type.
+  #[must_use]
+  pub fn is_js_map(&self) -> bool {
+    matches!(self.data(), TypeData::Nominal { decl, .. } if decl.module == "core" && decl.name == "JsMap")
+  }
+
+  /// `JsArray<T>`'s `T`, if this is a `JsArray`.
+  #[must_use]
+  pub fn js_array_elem(&self) -> Option<Self> {
+    match self.data() {
+      TypeData::Nominal { decl, args, .. } if decl.module == "core" && decl.name == "JsArray" =>
+        args.first().cloned(),
+      _ => None,
+    }
+  }
+
+  /// `JsMap<K, V>`'s `(K, V)`, if this is a `JsMap`.
+  #[must_use]
+  pub fn js_map_args(&self) -> Option<(Self, Self)> {
+    match self.data() {
+      TypeData::Nominal { decl, args, .. } if decl.module == "core" && decl.name == "JsMap" =>
+        Some((
+          args.first().cloned().unwrap_or_else(Self::unknown),
+          args.get(1).cloned().unwrap_or_else(Self::unknown),
+        )),
+      _ => None,
+    }
+  }
+
   /// `Set<T>`.
   #[must_use]
   pub fn set(elem: Self) -> Self {

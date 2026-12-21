@@ -221,6 +221,36 @@ fn closure_mutable_capture_via_mutating_method_is_rejected() {
 }
 
 #[test]
+fn js_array_js_map_are_live_js_gated_references() {
+  // ADR-0024 / ACS 32: `JsArray`/`JsMap` are distinct from the
+  // value-semantics `Array`/`Map`; mutating them through an
+  // immutable binding is allowed but performs `Js`.
+  assert_clean("export fn f(a: JsArray<Int>) -> Int with Js {\n  a.push(1)\n  a.length\n}\n");
+  assert_clean(
+    "export fn f(m: JsMap<String, Int>) -> Int with Js {\n  m.set('k', 7)\n  m.size\n}\n",
+  );
+  // Without `with Js` the mutation is a missing-effects error
+  // naming `Js`, not an assign-to-immutable error.
+  let no_js = "export fn f(a: JsArray<Int>) -> Int {\n  a.push(1)\n  a.length\n}\n";
+  assert_has_code(no_js, "togi/missing-effects");
+  assert!(rendered(no_js).contains("Js"), "{}", rendered(no_js));
+  assert_has_code(
+    "export fn f(m: JsMap<String, Int>) -> Int {\n  m.set('k', 7)\n  m.size\n}\n",
+    "togi/missing-effects",
+  );
+  // Distinctness: a `JsArray` is not an `Array` (and vice versa the
+  // plain `Array` immutable gate below still applies).
+  assert_has_code(
+    "fn f(a: JsArray<Int>) -> Array<Int> = a\n",
+    "togi/type-mismatch",
+  );
+  assert_has_code(
+    "export fn f(a: Array<Int>) -> Int with Js {\n  a.push(1)\n  a.length\n}\n",
+    "togi/assign-to-immutable",
+  );
+}
+
+#[test]
 fn ieee_equals_and_rounding_arity_are_checked() {
   // R1-3 / ADR-0025: pure `ieeeEquals(other: Number) -> Bool` on
   // `Number` and `Int`; rounding methods take no arguments.

@@ -279,8 +279,13 @@ impl Checker<'_> {
     };
     if let Some(object) = object_id
       && let Some(object_ty) = self.expr_types.get(&object).cloned()
-      && self.resolve(&object_ty).is_extern()
+      && (self.resolve(&object_ty).is_extern()
+        || self.resolve(&object_ty).is_js_array()
+        || self.resolve(&object_ty).is_js_map())
     {
+      // An index/member write on an `Extern` value performs `Js`
+      // (reading a member does not); the same holds for a write
+      // through a live `JsArray`/`JsMap` reference (ADR-0024).
       self.add_effect(native_js_app(), target);
     }
     match operator {
@@ -353,6 +358,12 @@ impl Checker<'_> {
         IssueAt::Expr(at_id),
       ));
       return Type::extern_();
+    }
+    if let Some(elem) = pruned.js_array_elem() {
+      return elem;
+    }
+    if let Some((key, value)) = pruned.js_map_args() {
+      return Type::tuple(vec![key, value]);
     }
     match pruned.data() {
       TypeData::Array(elem) | TypeData::Set(elem) => (**elem).clone(),
