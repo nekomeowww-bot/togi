@@ -204,7 +204,8 @@ fn apply_binding(
   binding: &SimpleBinding,
 ) -> Result<(), String> {
   let (name, value_id, operator, _is_let) = binding;
-  let value = apply_env(&lowerer.expr(body, *value_id)?, env);
+  let value = apply_env(&lowerer.expr(body, *value_id)?, env)
+    .ok_or_else(|| "substitution captures a `let` binder".to_owned())?;
   let new_value = match operator {
     None => value,
     Some(operator) => {
@@ -229,57 +230,103 @@ fn apply_binding(
 /// their free names denote the state at that point; a sequential fold
 /// would let a later binding rewrite a name captured by an earlier
 /// substitution (e.g. `x = i` then `i = 0` would claim `x` is 0).
-fn apply_env(expr: &VExpr, env: &[(String, VExpr)]) -> VExpr {
+///
+/// Returns `None` on capture: under a `let name = …`, an environment
+/// value (the value being substituted in) that references `name`
+/// would have that reference silently rebind to the `let`, so the
+/// whole substitution poisons instead of alpha-renaming.
+fn apply_env(expr: &VExpr, env: &[(String, VExpr)]) -> Option<VExpr> {
   match expr {
-    VExpr::Var(name) => env
-      .iter()
-      .find(|(bound, _)| bound == name)
-      .map_or_else(|| expr.clone(), |(_, value)| value.clone()),
-    VExpr::IntLit(_) | VExpr::BoolLit(_) => expr.clone(),
-    VExpr::Unary(op, operand) => VExpr::Unary(*op, Box::new(apply_env(operand, env))),
-    VExpr::Binary(op, left, right) => VExpr::Binary(
-      *op,
-      Box::new(apply_env(left, env)),
-      Box::new(apply_env(right, env)),
+    VExpr::Var(name) => Some(
+      env
+        .iter()
+        .find(|(bound, _)| bound == name)
+        .map_or_else(|| expr.clone(), |(_, value)| value.clone()),
     ),
+    VExpr::IntLit(_) | VExpr::BoolLit(_) => Some(expr.clone()),
+    VExpr::Unary(op, operand) => Some(VExpr::Unary(*op, Box::new(apply_env(operand, env)?))),
+    VExpr::Binary(op, left, right) => Some(VExpr::Binary(
+      *op,
+      Box::new(apply_env(left, env)?),
+      Box::new(apply_env(right, env)?),
+    )),
     VExpr::If {
       cond,
       then_branch,
       else_branch,
-    } => VExpr::If {
-      cond: Box::new(apply_env(cond, env)),
-      then_branch: Box::new(apply_env(then_branch, env)),
-      else_branch: Box::new(apply_env(else_branch, env)),
-    },
+    } => Some(VExpr::If {
+      cond: Box::new(apply_env(cond, env)?),
+      then_branch: Box::new(apply_env(then_branch, env)?),
+      else_branch: Box::new(apply_env(else_branch, env)?),
+    }),
     VExpr::Let { name, value, body } => {
+      if env.iter().any(|(_, bound)| bound.references(name)) {
+        return None;
+      }
+      let substituted_value = apply_env(value, env)?;
       let outer: Vec<(String, VExpr)> = env
         .iter()
         .filter(|(bound, _)| bound != name)
         .cloned()
         .collect();
-      VExpr::Let {
+      Some(VExpr::Let {
         name: name.clone(),
-        value: Box::new(apply_env(value, env)),
-        body: Box::new(apply_env(body, &outer)),
-      }
+        value: Box::new(substituted_value),
+        body: Box::new(apply_env(body, &outer)?),
+      })
     },
-    VExpr::Call { name, args } => VExpr::Call {
-      name: name.clone(),
-      args: args.iter().map(|arg| apply_env(arg, env)).collect(),
+    VExpr::Call { name, args } => {
+      let mut substituted_args = Vec::with_capacity(args.len());
+      for arg in args {
+        substituted_args.push(apply_env(arg, env)?);
+      }
+      Some(VExpr::Call {
+        name: name.clone(),
+        args: substituted_args,
+      })
     },
   }
 }
 
 /// Whether a `let` binding shadows a name already captured by the
-/// environment: the name is a bound key, or occurs free in an existing
-/// substitution value. Such a shadow must poison instead of rebinding,
-/// because the earlier value denotes the outer variable the shadowed
-/// name used to refer to.
+/// environment: the name occurs in an existing substitution value.
+/// Such a shadow must poison instead of rebinding, because the
+/// earlier value denotes the outer variable the shadowed name used
+/// to refer to.
+///
+/// Merely rebinding the name's own slot does not poison: consecutive
+/// `let a = 1; let a = 2` in the loop prefix simply replaces the
+/// entry for `a` (neither value, and no other captured value,
+/// references the outer `a`), and proves as before.
 fn let_shadows_captured(binding: &SimpleBinding, env: &[(String, VExpr)]) -> bool {
-  binding.3
-    && env
-      .iter()
-      .any(|(bound, value)| bound == &binding.0 || value.references(&binding.0))
+  binding.3 && env.iter().any(|(_, value)| value.references(&binding.0))
+}
+
+/// Whether a HIR expression is in the pure whitelist allowed in a
+/// loop-prefix binding (or as a discarded prefix expression):
+/// literals and names combined with arithmetic, comparison, and
+/// logic operators only. Calls, `let`-expressions (blocks), matches,
+/// ifs, loops, handles, and every other form are outside the
+/// whitelist and poison initiation conservatively.
+fn is_whitelist_pure_expr(body: &Body, id: togi_hir::ExprId) -> bool {
+  match body.expr(id) {
+    togi_hir::Expr::Name(_)
+    | togi_hir::Expr::StringLiteral(_)
+    | togi_hir::Expr::NumberLiteral(_)
+    | togi_hir::Expr::BooleanLiteral(_) => true,
+    togi_hir::Expr::Unary { arg, .. } => is_whitelist_pure_expr(body, *arg),
+    togi_hir::Expr::Binary { op, left, right } =>
+      *op != togi_hir::BinaryOp::Power
+        && is_whitelist_pure_expr(body, *left)
+        && is_whitelist_pure_expr(body, *right),
+    _ => false,
+  }
+}
+
+/// Whether a simple binding has a whitelist-pure right-hand side (and
+/// no compound `**=` operator, which the SMT fragment rejects anyway).
+fn is_whitelist_pure_binding(body: &Body, binding: &SimpleBinding) -> bool {
+  binding.2 != Some(togi_hir::BinaryOp::Power) && is_whitelist_pure_expr(body, binding.1)
 }
 
 /// Finds the `while` whose body is `target`, returning the simple
@@ -314,7 +361,16 @@ fn search_prefix_block(
       return true;
     }
     if let Some(binding) = simple_binding(body, statement) {
-      prefix.push(binding);
+      // Whitelist discipline: only a binding whose right-hand side is
+      // a pure literal/name/arithmetic expression may be modelled in
+      // the prefix. Any other binding form poisons initiation (its
+      // effects are not modelled straight-line) but the search for
+      // the target loop continues.
+      if is_whitelist_pure_binding(body, &binding) {
+        prefix.push(binding);
+      } else {
+        *poisoned = true;
+      }
       continue;
     }
     let saved_len = prefix.len();
@@ -395,146 +451,20 @@ fn search_prefix_expr(
           .is_some_and(|else_id| search_prefix_expr(body, else_id, target, prefix, poisoned))
     },
     _ => {
-      // A preceding call may have mutated variables the straight-line
-      // prefix bindings do not model; poison conservatively.
-      if expr_contains_call(body, id) {
+      // Whitelist discipline: a preceding expression poisons
+      // initiation unless it is a pure literal/name/arithmetic
+      // expression evaluated for no effect. Matches, handles, calls,
+      // closures, and every other form may have mutated variables
+      // the straight-line prefix bindings do not model (e.g. a
+      // `match` arm assigning `x = 5`), so poison conservatively.
+      // `Block` and `If` above are searched for the target loop
+      // instead: a plain block runs its statements through the same
+      // whitelist, and an `if` already poisons.
+      if !is_whitelist_pure_expr(body, id) {
         *poisoned = true;
       }
       false
     },
-  }
-}
-
-/// Whether the HIR expression rooted at `id` contains a call (or a
-/// `new`), anywhere but inside a closure body that is not executed.
-fn expr_contains_call(body: &Body, id: togi_hir::ExprId) -> bool {
-  match body.expr(id) {
-    togi_hir::Expr::Call { .. } | togi_hir::Expr::New { .. } => true,
-    togi_hir::Expr::Binary { left, right, .. } | togi_hir::Expr::Pipe { left, right } =>
-      expr_contains_call(body, *left) || expr_contains_call(body, *right),
-    togi_hir::Expr::Unary { arg, .. } => expr_contains_call(body, *arg),
-    togi_hir::Expr::Array(items) | togi_hir::Expr::Tuple(items) =>
-      items.iter().any(|item| expr_contains_call(body, *item)),
-    togi_hir::Expr::Record { fields } => fields
-      .iter()
-      .any(|field| expr_contains_call(body, field.value())),
-    togi_hir::Expr::Template { exprs, .. } =>
-      exprs.iter().any(|expr| expr_contains_call(body, *expr)),
-    togi_hir::Expr::If {
-      condition,
-      then_branch,
-      else_branch,
-    } => {
-      let condition_call = match condition {
-        togi_hir::IfCondition::Expr(condition_id) => expr_contains_call(body, *condition_id),
-        togi_hir::IfCondition::Let { value, .. } => expr_contains_call(body, *value),
-      };
-      condition_call
-        || expr_contains_call(body, *then_branch)
-        || else_branch.is_some_and(|branch| expr_contains_call(body, branch))
-    },
-    togi_hir::Expr::Range { start, end, .. } =>
-      expr_contains_call(body, *start) || expr_contains_call(body, *end),
-    togi_hir::Expr::Spread(inner)
-    | togi_hir::Expr::Unsafe(inner)
-    | togi_hir::Expr::Propagate(inner)
-    | togi_hir::Expr::Try(inner)
-    | togi_hir::Expr::Await(inner) => expr_contains_call(body, *inner),
-    togi_hir::Expr::Index { object, index } =>
-      expr_contains_call(body, *object) || expr_contains_call(body, *index),
-    togi_hir::Expr::Member { object, .. } => expr_contains_call(body, *object),
-    togi_hir::Expr::Match { subject, arms } =>
-      expr_contains_call(body, *subject)
-        || arms.iter().any(|arm| {
-          arm
-            .guard
-            .is_some_and(|guard| expr_contains_call(body, guard))
-            || expr_contains_call(body, arm.body)
-        }),
-    togi_hir::Expr::Return(Some(value)) => expr_contains_call(body, *value),
-    togi_hir::Expr::Handle { expr, clauses } =>
-      expr_contains_call(body, *expr)
-        || clauses.iter().any(|clause| {
-          let clause_body = match clause {
-            togi_hir::HandlerClause::Operation { body, .. }
-            | togi_hir::HandlerClause::Return { body, .. } => body,
-          };
-          expr_contains_call(body, *clause_body)
-        }),
-    togi_hir::Expr::Jsx {
-      tag,
-      attributes,
-      children,
-    } => {
-      let tag_call = match tag {
-        togi_hir::JsxTag::Component(component) => expr_contains_call(body, *component),
-        togi_hir::JsxTag::Intrinsic(_) | togi_hir::JsxTag::Fragment => false,
-      };
-      tag_call
-        || attributes.iter().any(|attribute| match attribute {
-          togi_hir::JsxAttribute::Field { value, .. } | togi_hir::JsxAttribute::Spread(value) =>
-            expr_contains_call(body, *value),
-        })
-        || children
-          .iter()
-          .any(|child| expr_contains_call(body, *child))
-    },
-    togi_hir::Expr::Block { statements, tail } =>
-      statements
-        .iter()
-        .any(|stmt| statement_contains_call(body, stmt))
-        || tail.is_some_and(|tail_id| expr_contains_call(body, tail_id)),
-    togi_hir::Expr::Name(_)
-    | togi_hir::Expr::Path(_)
-    | togi_hir::Expr::StringLiteral(_)
-    | togi_hir::Expr::NumberLiteral(_)
-    | togi_hir::Expr::BooleanLiteral(_)
-    | togi_hir::Expr::Break
-    | togi_hir::Expr::Continue
-    | togi_hir::Expr::Closure { .. }
-    | togi_hir::Expr::Return(None)
-    | togi_hir::Expr::Unsupported { .. } => false,
-  }
-}
-
-fn statement_contains_call(body: &Body, statement: &togi_hir::Statement) -> bool {
-  match statement {
-    togi_hir::Statement::Let {
-      init, else_block, ..
-    } =>
-      expr_contains_call(body, *init)
-        || else_block.is_some_and(|block| expr_contains_call(body, block)),
-    togi_hir::Statement::Assign { target, value, .. } =>
-      expr_contains_call(body, *target) || expr_contains_call(body, *value),
-    togi_hir::Statement::Expr(id) | togi_hir::Statement::Return(Some(id)) =>
-      expr_contains_call(body, *id),
-    togi_hir::Statement::For {
-      iterable,
-      body: loop_body,
-      ..
-    } => {
-      let iterable_call = match iterable {
-        togi_hir::ForIterable::Expr(id) => expr_contains_call(body, *id),
-        togi_hir::ForIterable::Range { start, end, .. } =>
-          expr_contains_call(body, *start) || expr_contains_call(body, *end),
-      };
-      iterable_call || expr_contains_call(body, *loop_body)
-    },
-    togi_hir::Statement::While {
-      condition,
-      body: loop_body,
-    } => {
-      let condition_call = match condition {
-        togi_hir::IfCondition::Expr(id) => expr_contains_call(body, *id),
-        togi_hir::IfCondition::Let { value, .. } => expr_contains_call(body, *value),
-      };
-      condition_call || expr_contains_call(body, *loop_body)
-    },
-    togi_hir::Statement::LocalFn { .. }
-    | togi_hir::Statement::Return(None)
-    | togi_hir::Statement::Break
-    | togi_hir::Statement::Continue
-    | togi_hir::Statement::Unsupported { .. } => false,
   }
 }
 
@@ -586,10 +516,11 @@ fn lower_loop_invariant_clauses(lowerer: &mut Lowerer<'_>, body: &Body) -> Vec<V
           // A prefix `let` defines the variable the invariant reads at
           // loop entry, so shadowing the invariant's own names is the
           // definition, not a shadow. But a `let` that shadows a name
-          // captured by an earlier substitution (bound in the
-          // environment or free in one of its values, as in
-          // `let a = i; let i = 5`) would rewrite that captured outer
-          // variable: poison initiation instead of rebinding.
+          // captured by an earlier substitution (free in one of its
+          // values, as in `let a = i; let i = 5`) would rewrite that
+          // captured outer variable: poison initiation instead of
+          // rebinding. Rebinding a name's own slot (as in consecutive
+          // `let a = 1; let a = 2`) is not a captured shadow.
           if let_shadows_captured(binding, &env) {
             failed = Some(
               "loop prefix shadows a captured variable: initiation is outside the \
@@ -603,18 +534,29 @@ fn lower_loop_invariant_clauses(lowerer: &mut Lowerer<'_>, body: &Body) -> Vec<V
             break;
           }
         }
-        failed.map_or_else(
-          || {
-            (
-              Some(apply_env(predicate, &env)),
-              guard.as_ref().map(|guard| apply_env(guard, &env)),
-            )
-          },
-          |reason| {
-            note(reason);
+        if let Some(reason) = failed {
+          note(reason);
+          (None, None)
+        } else {
+          // A capture (`let` binder referenced by a substituted
+          // value) poisons the whole initiation, guard included.
+          let substituted_guard: Option<Option<VExpr>> =
+            guard.as_ref().map_or(Some(None), |guard_expr| {
+              apply_env(guard_expr, &env).map(Some)
+            });
+          if let (Some(initiated), Some(initiated_guard)) =
+            (apply_env(predicate, &env), substituted_guard)
+          {
+            (Some(initiated), initiated_guard)
+          } else {
+            note(
+              "loop invariant substitution captures a `let` binder: initiation is outside \
+               the straight-line SMT fragment"
+                .to_owned(),
+            );
             (None, None)
-          },
-        )
+          }
+        }
       },
       (Some(_), Some((_, true))) => {
         note("loop prefix contains a statement outside the straight-line SMT fragment".to_owned());
@@ -665,13 +607,22 @@ fn lower_loop_invariant_clauses(lowerer: &mut Lowerer<'_>, body: &Body) -> Vec<V
             break;
           }
         }
-        failed.map_or_else(
-          || Some(apply_env(predicate, &env)),
-          |reason| {
-            note(reason);
-            None
-          },
-        )
+        if let Some(reason) = failed {
+          note(reason);
+          None
+        } else {
+          apply_env(predicate, &env).map_or_else(
+            || {
+              note(
+                "loop invariant substitution captures a `let` binder: preservation is outside \
+                 the straight-line SMT fragment"
+                  .to_owned(),
+              );
+              None
+            },
+            Some,
+          )
+        }
       } else {
         note("loop body is outside the SMT fragment".to_owned());
         None

@@ -446,6 +446,128 @@ fn loop_invariant_after_preceding_loop_is_not_proven() {
 }
 
 #[test]
+fn loop_invariant_let_capture_in_predicate_is_not_proven() {
+  // `let i = n` captures the outer `n` in `i`'s substitution; the
+  // invariant's inner `let n = 0` must not rebind that captured `n`
+  // (which would claim `i == n` holds trivially in the then-branch):
+  // the whole initiation poisons as runtime-guarded instead.
+  let source = r"export fn f(n: Int, c: Bool) -> Int {
+  let i = n
+  #[invariant(if c {
+    let n = 0
+    i == n
+  } else {
+    i == n
+  })]
+  while i < n {
+  }
+  i
+}
+";
+  let solver = super::FnSolver {
+    check_fn: |_smt: &str| SolverResult::Unsat,
+  };
+  let receipt = run_receipt(source, None, &solver);
+  assert_eq!(
+    receipt.obligations[0].status, "runtime-guarded",
+    "{receipt:?}"
+  );
+  assert_eq!(
+    receipt.obligations[0].solver_status.as_deref(),
+    Some("unsupported"),
+    "{receipt:?}"
+  );
+  assert!(
+    receipt.obligations[0]
+      .unsupported_reason
+      .as_deref()
+      .is_some_and(|reason| reason.contains("capture")),
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn loop_invariant_after_match_prefix_is_not_proven() {
+  // The `match` before the loop sets `x = 5` when `n == 0`; ignoring
+  // it would leave the stale `x == 0` proving initiation. The match
+  // is outside the prefix whitelist and poisons initiation.
+  let source = r"export fn f(n: Int) -> Int {
+  let mut x = 0
+  let mut i = 0
+  match n {
+    0 => { x = 5 },
+    _ => {}
+  }
+  #[invariant(x == 0)]
+  while i < n {
+    i = i + 1
+    x = x + 0
+  }
+  x
+}
+";
+  let solver = super::FnSolver {
+    check_fn: |_smt: &str| SolverResult::Unsat,
+  };
+  let receipt = run_receipt(source, None, &solver);
+  assert_eq!(
+    receipt.obligations[0].status, "runtime-guarded",
+    "{receipt:?}"
+  );
+  assert_eq!(
+    receipt.obligations[0].solver_status.as_deref(),
+    Some("unsupported"),
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn loop_invariant_benign_prefix_rebinding_is_proven() {
+  // Consecutive `let a = 1; let a = 2` rebinds a new name whose own
+  // (and no other captured) value references the outer `a`, so it is
+  // not a captured shadow and still proves.
+  let source = r"export fn f(n: Int) -> Int {
+  let a = 1
+  let a = 2
+  let mut i = 0
+  #[invariant(a == 2 && i <= n)]
+  while i < n {
+    i = i + 1
+  }
+  a
+}
+";
+  let solver = super::FnSolver {
+    check_fn: |_smt: &str| SolverResult::Unsat,
+  };
+  let receipt = run_receipt(source, None, &solver);
+  assert_eq!(receipt.obligations[0].status, "proven", "{receipt:?}");
+  assert!(receipt.diagnostics.is_empty(), "{receipt:?}");
+}
+
+#[test]
+fn loop_invariant_pure_prefix_rhs_is_proven() {
+  // A pure arithmetic right-hand side (`let y = n + 1`) is inside the
+  // prefix whitelist and still proves.
+  let source = r"export fn f(n: Int) -> Int {
+  let y = n + 1
+  let mut i = 0
+  #[invariant(i <= y && y == n + 1)]
+  while i < y {
+    i = i + 1
+  }
+  i
+}
+";
+  let solver = super::FnSolver {
+    check_fn: |_smt: &str| SolverResult::Unsat,
+  };
+  let receipt = run_receipt(source, None, &solver);
+  assert_eq!(receipt.obligations[0].status, "proven", "{receipt:?}");
+  assert!(receipt.diagnostics.is_empty(), "{receipt:?}");
+}
+
+#[test]
 fn ensures_without_result_is_spec_slop_even_without_solver() {
   let source = "#[ensures(x > 0)]\nfn f(x: Int) -> Int = x\n";
   let receipt = run_receipt(source, None, &unavailable());
