@@ -1756,6 +1756,103 @@ fn test_snapshot_update_inline_failing_site_not_stolen_by_file_site() {
   assert_eq!(status, 0, "rerun must pass:\n{stdout}\n{stderr}");
 }
 
+#[test]
+fn test_snapshot_update_lone_file_candidate_cannot_steal_helper_inline_failure() {
+  if !has_node() {
+    eprintln!("skipping helper-inline vs file snapshot test: no node on PATH");
+    return;
+  }
+  // The failing `inspect` lives in helper `h`, whose inline sites
+  // are not collected, so the payload (expected 'same', actual
+  // 'new') has no collected inline candidate. The only site with
+  // that expected is the unrelated passing `file:` site in `u`
+  // (a.snap holds 'same'): as a lone `file:` candidate it must be
+  // probed, not accepted by content alone. The probe rewrites it
+  // to 'new', where it fails against its actual 'same', so no
+  // snapshot is rewritten and the run must not report false ok.
+  let dir = root("snapshot-helper-inline-vs-file");
+  let src = dir.join("m.tg");
+  let source = "fn h() { inspect('new', 'same') }\n\n\
+       #[test]\nfn t() { h() }\n\n\
+       #[test]\nfn u() { inspect('same', file: 'a.snap') }\n";
+  write(&dir, "m.tg", source);
+  write(&dir, "a.snap", "same\n");
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(
+    status, 1,
+    "--update must not false-ok the uncollected helper failure, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("FAIL t:") && stdout.contains("1 passed, 1 failed"),
+    "the helper failure must remain reported:\n{stdout}"
+  );
+  assert!(
+    !stdout.contains("(snapshot updated)"),
+    "nothing may be reported as updated:\n{stdout}"
+  );
+  assert_eq!(
+    fs::read_to_string(dir.join("a.snap")).unwrap(),
+    "same\n",
+    "the passing file snapshot must not be rewritten"
+  );
+  assert_eq!(
+    fs::read_to_string(&src).unwrap(),
+    source,
+    "the source (helper inline literal) must not be rewritten"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 1,
+    "rerun must still fail on the helper inline, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("FAIL t:"), "{stdout}");
+}
+
+#[test]
+fn test_snapshot_update_cross_test_duplicate_snaps_rewrite_only_the_failing_test() {
+  if !has_node() {
+    eprintln!("skipping cross-test duplicate snap test: no node on PATH");
+    return;
+  }
+  // `u` is declared (and runs) before `t`; both snapshots hold
+  // 'old', `u` passes and `t` fails with actual 'new'. Probing
+  // `u` first must not be swayed by `t`'s payload in the probe
+  // run: only `t.snap` is rewritten.
+  let dir = root("snapshot-dup-contents-cross-test");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn u() { inspect('old', file: 'u.snap') }\n\n\
+     #[test]\nfn t() { inspect('new', file: 't.snap') }\n",
+  );
+  write(&dir, "u.snap", "old\n");
+  write(&dir, "t.snap", "old\n");
+
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--update"]);
+  assert_eq!(status, 0, "--update must succeed:\n{stdout}\n{stderr}");
+  assert!(
+    stdout.contains("ok t (snapshot updated)") && stdout.contains("ok u"),
+    "only the failing test updates:\n{stdout}"
+  );
+  assert_eq!(
+    fs::read_to_string(dir.join("u.snap")).unwrap(),
+    "old\n",
+    "the earlier passing snapshot must not be rewritten"
+  );
+  assert_eq!(
+    fs::read_to_string(dir.join("t.snap")).unwrap(),
+    "new\n",
+    "the failing snapshot must be rewritten to its actual"
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(status, 0, "rerun must pass:\n{stdout}\n{stderr}");
+  assert!(stdout.contains("2 passed, 0 failed"), "{stdout}");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead
 /// of failing on a checkout without it).

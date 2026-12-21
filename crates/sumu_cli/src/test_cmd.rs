@@ -1273,26 +1273,26 @@ fn write_inline_edits(
 }
 
 /// A disambiguation probe: re-run with one site's expected
-/// rewritten to a probe value (site index, test name, probe value)
-/// and report the outcome. See `run_snapshot_probe`.
-type SnapshotProbe<'a> = &'a dyn Fn(usize, &str, &str) -> ProbeResult;
+/// rewritten to a probe value (site index, probe value) and
+/// report the outcome. See `run_snapshot_probe`.
+type SnapshotProbe<'a> = &'a dyn Fn(usize, &str) -> ProbeResult;
 
 /// The outcome of one disambiguation probe run (see
 /// `run_snapshot_probe`): whether the probed site failed against
-/// the probe value, the test passed, something else failed, or no
-/// verdict could be reached.
+/// the probe value, the probe run completed without any site
+/// failing against the probe value, or no verdict could be
+/// reached.
 enum ProbeResult {
-  /// The test passed with the probed site expecting the probe
-  /// value: the probed site is the one that produced the original
-  /// failure's actual.
+  /// No payload in the probe run failed against the probe value
+  /// and the runner completed: the probed site produced the
+  /// original failure's actual (rewriting it to that actual made
+  /// it pass, whatever else happened in the run).
   Passed,
-  /// The probed site failed expecting the probe value: it was
-  /// executed and its actual differs from the probe value, so it
-  /// is not the site that produced the original failure.
+  /// Some payload in the probe run failed expecting the probe
+  /// value: a site executed against the probe value and its
+  /// actual differs from it, so the probed site is not the site
+  /// that produced the original failure.
   FailedAtProbe,
-  /// The test failed at some other site (or with a non-`inspect`
-  /// error) after the probed site passed the probe.
-  OtherFailure,
   /// The probe could not run or could not be classified; no site
   /// may be rewritten on its basis.
   Inconclusive,
@@ -1312,31 +1312,17 @@ fn parse_snapshot_payloads(stdout: &str) -> Vec<(usize, SnapshotActualPayload)> 
   payloads
 }
 
-/// Whether `line` is the `ok`/`FAIL` outcome line for `test_name`
-/// (plain tests print `ok <name>`; property and contract tests add
-/// a parenthesised suffix).
-fn is_outcome_line(line: &str, word: &str, test_name: &str) -> bool {
-  let Some(rest) = line
-    .strip_prefix(word)
-    .and_then(|rest| rest.strip_prefix(' '))
-  else {
-    return false;
-  };
-  rest == test_name
-    || rest
-      .strip_prefix(test_name)
-      .is_some_and(|tail| tail.starts_with(" (") || tail.starts_with(':'))
-}
-
-/// Re-runs the suite with one inline site's expected rewritten to
+/// Re-runs the suite with one site's expected rewritten to
 /// `probe_expected`, to tell a passing site from the failing one
-/// when several sites in a test share the expected string a
-/// failure reported. Sites before the probed one keep their plain
+/// when several sites share the expected string a failure
+/// reported. Sites before the probed one keep their plain
 /// expectations (and `file:` sites their contents), so in
 /// straight-line test bodies the outcome is exact: a failure
-/// expecting the probe value proves the site passed originally; a
-/// pass (or a later failure) proves the probe made the failing
-/// site pass.
+/// expecting the probe value proves the site passed originally;
+/// a completed probe run with no such failure proves the probe
+/// made the failing site pass. The verdict keys on payloads
+/// only, never on outcome lines: another test's failure (its
+/// payload carries its own expected string) must not sway it.
 #[allow(
   clippy::too_many_arguments,
   reason = "a probe run needs the same inputs as a normal run plus the probed site"
@@ -1348,7 +1334,6 @@ fn run_snapshot_probe(
   filter: Option<&str>,
   options: TestOptions,
   site_index: usize,
-  test_name: &str,
   probe_expected: &str,
   doctests: &[Doctest],
 ) -> ProbeResult {
@@ -1418,27 +1403,22 @@ fn run_snapshot_probe(
     return ProbeResult::Inconclusive;
   }
   let (_, stdout, _) = run_node_captured(&runner_path);
-  if let Some((_, payload)) = parse_snapshot_payloads(&stdout)
+  // Payloads only: a site rewritten to the probe value that now
+  // fails reports `expected == probe_expected`; the probed
+  // failing site instead passes (its payload disappears), and
+  // other tests' payloads carry their own expected strings.
+  if parse_snapshot_payloads(&stdout)
     .iter()
-    .find(|(_, payload)| payload.name == test_name)
+    .any(|(_, payload)| payload.expected == probe_expected)
   {
-    return if payload.expected == probe_expected {
-      ProbeResult::FailedAtProbe
-    } else {
-      ProbeResult::OtherFailure
-    };
+    return ProbeResult::FailedAtProbe;
   }
-  let mut saw_fail = false;
-  for line in stdout.lines() {
-    if is_outcome_line(line, "ok", test_name) {
-      return ProbeResult::Passed;
-    }
-    if is_outcome_line(line, "FAIL", test_name) {
-      saw_fail = true;
-    }
-  }
-  if saw_fail {
-    ProbeResult::OtherFailure
+  // No failure at the probe value: the probed site is the
+  // originator when the runner ran to completion (its summary
+  // line is present); a missing summary means the probe run
+  // itself broke and proves nothing.
+  if stdout.lines().any(|line| parse_summary(line).is_some()) {
+    ProbeResult::Passed
   } else {
     ProbeResult::Inconclusive
   }
@@ -1492,10 +1472,17 @@ fn apply_snapshot_updates(
     // are the unused sites with that expected in source order:
     // `file:` sites match by content alone (helper sites attribute
     // by content, since the payload name is the calling test, not
-    // the helper function), inline sites only within their test. A
-    // single candidate is unambiguous; several are probed in order
-    // (a passing candidate fails its probe, the failing one passes
-    // it) so a passing `inspect`/snapshot is never rewritten.
+    // the helper function), inline sites only within their test.
+    //
+    // A lone candidate is accepted without probing only when it
+    // is an inline site in the failing test itself. Every other
+    // acceptance — any `file:` candidate, and any candidate from
+    // a different test or helper — must be probed (in source
+    // order: a passing candidate fails its probe, the failing
+    // one passes it): content alone can be coincidence, e.g. an
+    // uncollected helper inline failure whose expected happens
+    // to equal a passing snapshot's contents, and such a lone
+    // `file:` candidate must never steal the payload.
     let candidates: Vec<usize> = sites
       .iter()
       .enumerate()
@@ -1506,17 +1493,22 @@ fn apply_snapshot_updates(
       })
       .map(|(site_index, _)| site_index)
       .collect();
+    let same_test_inline = |site_index: usize| {
+      sites.get(site_index).is_some_and(|site| {
+        matches!(site.kind, SnapshotKind::Inline { .. }) && site.test_name == payload.name
+      })
+    };
     let site_index = match candidates.as_slice() {
-      [only] => Some(*only),
+      [only] if same_test_inline(*only) => Some(*only),
       [] => None,
       _ => {
         let mut found = None;
         for candidate in &candidates {
           match probe.map_or(ProbeResult::Inconclusive, |probe| {
-            probe(*candidate, &payload.name, &payload.actual)
+            probe(*candidate, &payload.actual)
           }) {
             ProbeResult::FailedAtProbe => {},
-            ProbeResult::Passed | ProbeResult::OtherFailure => {
+            ProbeResult::Passed => {
               found = Some(*candidate);
               break;
             },
@@ -1703,7 +1695,7 @@ fn run_tests(
     if !stderr.is_empty() {
       let _ = std::io::stderr().lock().write_all(stderr.as_bytes());
     }
-    let probe = |site_index: usize, test_name: &str, probe_expected: &str| {
+    let probe = |site_index: usize, probe_expected: &str| {
       run_snapshot_probe(
         files,
         &sites,
@@ -1711,7 +1703,6 @@ fn run_tests(
         filter,
         options,
         site_index,
-        test_name,
         probe_expected,
         &doctests,
       )
