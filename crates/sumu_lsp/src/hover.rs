@@ -324,9 +324,10 @@ impl Server {
   /// expression sits at the cursor (as in `expr_hover`) and no
   /// enclosing binder — a function or closure parameter, a
   /// `let`/`for`/match/if-let pattern binding, a handler-clause
-  /// parameter, or a hoisted block-local `fn` — shadows `word`
-  /// there. Merely having a name expression at the cursor is not
-  /// proof of resolving to the import.
+  /// parameter, a hoisted block-local `fn`, a visible module-level
+  /// `let`, or the synthetic `result` binder of an `ensures` clause
+  /// — shadows `word` there. Merely having a name expression at
+  /// the cursor is not proof of resolving to the import.
   pub fn name_expr_resolves_to_import(&self, doc: &Document, word: &str, offset: usize) -> bool {
     let with = togi_hir::module_item_tree_with_source_map(&self.db, doc.file);
     let has_import = with.tree.items.iter().any(|item| {
@@ -359,15 +360,50 @@ impl Server {
         .filter(|binding| binding.name == word)
         .map(|binding| binding.pattern)
         .collect();
+      let module_shadowed = self.module_let_binds_word(doc, &with.tree.items, item, word);
       let mut search = ShadowSearch {
         word,
         targets: &targets,
         bound_patterns: &bound_patterns,
+        module_shadowed,
         found_unshadowed: false,
       };
       search.search_body(&body_with.body);
       if search.found_unshadowed {
         return true;
+      }
+    }
+    false
+  }
+
+  /// Whether a module-level `let` binding visible from `item`
+  /// binds `word` (and so shadows a same-named import there),
+  /// mirroring `togi_hir` resolution: a `fn` body sees every
+  /// top-level `let` in the module, while a top-level statement
+  /// body sees only the `let`s of earlier top-level items.
+  fn module_let_binds_word(&self, doc: &Document, items: &[Item], item: &Item, word: &str) -> bool {
+    let top_level = matches!(item, Item::TopLevel(_));
+    for candidate in items {
+      if top_level && candidate.id().index() >= item.id().index() {
+        break;
+      }
+      if !matches!(candidate, Item::TopLevel(_)) {
+        continue;
+      }
+      let top_with = togi_hir::function_body_with_source_map(&self.db, doc.file, candidate.id());
+      let top_inferred = togi_types::infer_body(&self.db, self.package, doc.file, candidate.id());
+      let bound_patterns: BTreeSet<PatternId> = top_inferred
+        .bindings
+        .iter()
+        .filter(|binding| binding.name == word)
+        .map(|binding| binding.pattern)
+        .collect();
+      for statement in &top_with.body.statements {
+        if let Statement::Let { pattern, .. } = statement
+          && pattern_binds_word(&top_with.body, &bound_patterns, word, *pattern, 0)
+        {
+          return true;
+        }
       }
     }
     false
@@ -523,6 +559,47 @@ impl Server {
   }
 }
 
+/// Whether pattern `id` in `body` binds `word`: `bound` holds the
+/// leaf patterns inference recorded as binding `word` (a bare
+/// identifier pattern may be a variant instead of a binding), and
+/// a mutable identifier pattern always binds.
+fn pattern_binds_word(
+  body: &Body,
+  bound: &BTreeSet<PatternId>,
+  word: &str,
+  id: PatternId,
+  depth: usize,
+) -> bool {
+  if depth > 256 {
+    return false;
+  }
+  let Some(pattern) = body.patterns.get(id.index()) else {
+    return false;
+  };
+  match pattern {
+    Pattern::Bind { name, .. } => name == word,
+    Pattern::Identifier { name, mutable } => name == word && (*mutable || bound.contains(&id)),
+    Pattern::Tuple(subs) | Pattern::Or(subs) => subs
+      .iter()
+      .any(|sub| pattern_binds_word(body, bound, word, *sub, depth + 1)),
+    Pattern::Array(elems) => elems.iter().any(|elem| match elem {
+      ArrayPatternElement::Pattern(sub) | ArrayPatternElement::Rest(Some(sub)) =>
+        pattern_binds_word(body, bound, word, *sub, depth + 1),
+      ArrayPatternElement::Rest(None) => false,
+    }),
+    Pattern::Record { fields, .. } => fields
+      .iter()
+      .any(|field| pattern_binds_word(body, bound, word, field.pattern, depth + 1)),
+    Pattern::PathVariant { fields, .. } => fields
+      .iter()
+      .any(|field| pattern_binds_word(body, bound, word, field.pattern, depth + 1)),
+    Pattern::Range { start, end, .. } =>
+      pattern_binds_word(body, bound, word, *start, depth + 1)
+        || pattern_binds_word(body, bound, word, *end, depth + 1),
+    Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. } => false,
+  }
+}
+
 /// A scope-aware walk of one body (mirroring the binder semantics of
 /// `togi_types`' reference walk) recording whether any target name
 /// expression is reached unshadowed by `word`. Only `word` shadowing
@@ -533,6 +610,10 @@ struct ShadowSearch<'a> {
   /// Leaf patterns inference recorded as binding `word` (a bare
   /// identifier pattern may be a variant instead of a binding).
   bound_patterns: &'a BTreeSet<PatternId>,
+  /// A visible module-level `let` binds `word` underneath this
+  /// body, shadowing the import in the whole body (contracts
+  /// included) before any body-local binder is considered.
+  module_shadowed: bool,
   found_unshadowed: bool,
 }
 
@@ -542,28 +623,34 @@ impl ShadowSearch<'_> {
       .params
       .iter()
       .any(|param| self.param_binds_word(body, param));
-    let mut shadowed = param_shadowed;
+    // The module scope sits underneath the parameter scope.
+    let contract_shadowed = param_shadowed || self.module_shadowed;
+    let mut shadowed = contract_shadowed;
     self.walk_statements(body, &body.statements, &mut shadowed, 0);
     if let Some(tail) = body.tail {
       self.walk_expr(body, tail, shadowed, 0);
     }
     // Contracts and refinements resolve in the parameter scope.
     for clause in &body.requires {
-      self.walk_expr(body, clause.expr, param_shadowed, 0);
+      self.walk_expr(body, clause.expr, contract_shadowed, 0);
     }
+    // `ensures` clauses additionally bind the synthetic return
+    // value `result`, shadowing any same-named import (or
+    // parameter) there — but nowhere else in the body.
+    let ensures_shadowed = contract_shadowed || self.word == "result";
     for clause in &body.ensures {
-      self.walk_expr(body, clause.expr, param_shadowed, 0);
+      self.walk_expr(body, clause.expr, ensures_shadowed, 0);
     }
     for refinement in &body.refinements {
-      self.walk_expr(body, refinement.expr, param_shadowed, 0);
+      self.walk_expr(body, refinement.expr, contract_shadowed, 0);
     }
     for invariant in &body.loop_invariants {
       match invariant.condition {
-        IfCondition::Expr(id) => self.walk_expr(body, id, param_shadowed, 0),
-        IfCondition::Let { value, .. } => self.walk_expr(body, value, param_shadowed, 0),
+        IfCondition::Expr(id) => self.walk_expr(body, id, contract_shadowed, 0),
+        IfCondition::Let { value, .. } => self.walk_expr(body, value, contract_shadowed, 0),
       }
-      self.walk_expr(body, invariant.expr, param_shadowed, 0);
-      self.walk_expr(body, invariant.body, param_shadowed, 0);
+      self.walk_expr(body, invariant.expr, contract_shadowed, 0);
+      self.walk_expr(body, invariant.body, contract_shadowed, 0);
     }
   }
 
@@ -575,36 +662,7 @@ impl ShadowSearch<'_> {
   }
 
   fn pattern_binds_word(&self, body: &Body, id: PatternId, depth: usize) -> bool {
-    if depth > 256 {
-      return false;
-    }
-    let Some(pattern) = body.patterns.get(id.index()) else {
-      return false;
-    };
-    match pattern {
-      Pattern::Bind { name, .. } => name == self.word,
-      Pattern::Identifier { name, mutable } =>
-        name == self.word && (*mutable || self.bound_patterns.contains(&id)),
-      Pattern::Tuple(subs) | Pattern::Or(subs) => subs
-        .iter()
-        .any(|sub| self.pattern_binds_word(body, *sub, depth + 1)),
-      Pattern::Array(elems) => elems.iter().any(|elem| match elem {
-        ArrayPatternElement::Pattern(sub) | ArrayPatternElement::Rest(Some(sub)) =>
-          self.pattern_binds_word(body, *sub, depth + 1),
-        ArrayPatternElement::Rest(None) => false,
-      }),
-      Pattern::Record { fields, .. } => fields
-        .iter()
-        .any(|field| self.pattern_binds_word(body, field.pattern, depth + 1)),
-      Pattern::PathVariant { fields, .. } => fields
-        .iter()
-        .any(|field| self.pattern_binds_word(body, field.pattern, depth + 1)),
-      Pattern::Range { start, end, .. } =>
-        self.pattern_binds_word(body, *start, depth + 1)
-          || self.pattern_binds_word(body, *end, depth + 1),
-      Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. } =>
-        false,
-    }
+    pattern_binds_word(body, self.bound_patterns, self.word, id, depth)
   }
 
   fn walk_statements(
@@ -1095,6 +1153,99 @@ mod tests {
     // A genuine use of the import still carries the JSDoc.
     let genuine = hover(at("add(1, 2)", 1)).expect("genuine import hover");
     assert!(genuine.contains("Adds two numbers"), "genuine: {genuine}");
+
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn jsdoc_skips_module_let_and_ensures_result_shadows_of_an_import() {
+    // Regression: the shadow walk seeded only the body it was
+    // searching. A module-level `let add = 3` shadows the imported
+    // `add` in every `fn` body (a function body sees all top-level
+    // `let`s, wherever the `let` sits), and the synthetic `result`
+    // binder shadows an imported `result` inside `#[ensures(...)]`
+    // — yet uses in those scopes still carried the import's JSDoc.
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+      "sumu-lsp-jsdoc-module-shadow-test-{}-{unique}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |rel: &str, text: &str| {
+      let path = root.join(rel);
+      std::fs::create_dir_all(path.parent().expect("parent")).expect("create dirs");
+      std::fs::write(path, text).expect("write fixture");
+    };
+    write(
+      "node_modules/libpkg/package.json",
+      "{\"name\":\"libpkg\",\"type\":\"module\",\"exports\":{\".\":{\"types\":\"./index.d.ts\",\"import\":\"./index.js\"}}}",
+    );
+    write(
+      "node_modules/libpkg/index.d.ts",
+      "/** Adds two numbers. */\nexport declare function add(a: number, b: number): number;\n\
+       /** The imported result value. */\nexport declare const result: number;\n",
+    );
+    write(
+      "node_modules/libpkg/index.js",
+      "export function add(a, b) { return a + b }\nexport const result = 0\n",
+    );
+    // `user` precedes the module-level `let add` on purpose: a `fn`
+    // body sees every top-level `let` regardless of order.
+    let source = "import { add, result } from 'libpkg'\n\
+                  export fn user() -> Int {\n  \
+                    add + 1\n\
+                  }\n\
+                  let add = 3\n\
+                  let doubled = add + add\n\
+                  #[ensures(result > 0)]\n\
+                  export fn positive(x: Int) -> Int = x + 1\n\
+                  export fn genuine() -> Int with Js = result\n";
+    let uri = format!("file://{}/src/m.tg", root.display());
+
+    let mut server = Server::new();
+    server.open_document(uri, source.to_owned());
+    let doc = server.docs.values().next().expect("open document");
+    let at = |needle: &str, delta: usize| source.find(needle).expect("fixture needle") + delta;
+
+    // Inside `user`, `add` resolves to the module-level `let`, not
+    // the import: its own type shows, never the import's JSDoc.
+    let module_let = server.hover_text(doc, "add", at("add + 1", 1));
+    assert!(
+      module_let
+        .as_deref()
+        .is_some_and(|got| got.contains("add: Int") && !got.contains("Adds two numbers")),
+      "module-let shadow must stay clean, got {module_let:?}"
+    );
+
+    // A later top-level statement also sees the earlier `let add`.
+    let later_top = server.hover_text(doc, "add", at("let doubled = add", 15));
+    assert!(
+      later_top
+        .as_deref()
+        .is_none_or(|got| !got.contains("Adds two numbers")),
+      "later top-level use must stay clean, got {later_top:?}"
+    );
+
+    // `result` in `#[ensures(...)]` is the synthetic return-value
+    // binder, not the imported `result`.
+    let ensures = server.hover_text(doc, "result", at("ensures(result", 9));
+    assert!(
+      ensures
+        .as_deref()
+        .is_none_or(|got| !got.contains("The imported result value")),
+      "ensures result must stay clean, got {ensures:?}"
+    );
+
+    // A genuine use of the imported `result` in a body still
+    // carries its JSDoc.
+    let genuine = server
+      .hover_text(doc, "result", at("= result\n", 3))
+      .expect("genuine import hover");
+    assert!(
+      genuine.contains("The imported result value"),
+      "genuine: {genuine}"
+    );
 
     let _ = std::fs::remove_dir_all(&root);
   }
