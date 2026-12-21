@@ -1,4 +1,5 @@
 use super::{
+  AnyTogiAttributeArgument,
   AnyTogiExpression,
   AnyTogiFunctionBody,
   AnyTogiStatement,
@@ -9,6 +10,7 @@ use super::{
   ExprId,
   ForIterable,
   IfCondition,
+  LoopInvariant,
   MULTIPLE_CAPTURES_CODE,
   Param,
   Pattern,
@@ -265,6 +267,7 @@ impl BodyBuilder {
           )),
         };
         let body = self.lower_loop_body(stmt.body().ok(), stmt.range());
+        self.lower_loop_invariants(stmt, condition, body);
         Statement::While { condition, body }
       },
       other @ AnyTogiStatement::TogiBogusStatement(_) => {
@@ -283,6 +286,84 @@ impl BodyBuilder {
 }
 
 impl BodyBuilder {
+  /// Lowers a `while` statement's `#[invariant(...)]` attributes
+  /// (ADR-0029) into the body's arena, in source order, each naming the
+  /// loop by its condition and body IDs. An attribute that is not a
+  /// single-argument `invariant`, or an `invariant` without exactly one
+  /// argument, is a `togi/invalid-invariant` diagnostic, never a panic;
+  /// `#[allow(...)]` stays a linter suppression. The clauses themselves
+  /// are not statements: codegen ignores them and verification consumes
+  /// them from [`crate::Body::loop_invariants`].
+  pub(super) fn lower_loop_invariants(
+    &mut self,
+    stmt: &togi_syntax::TogiWhileStatement,
+    condition: IfCondition,
+    body: ExprId,
+  ) {
+    let Some(attributes) = stmt.attributes() else {
+      return;
+    };
+    let list = attributes.items();
+    for attribute in &list {
+      let name = attribute
+        .name()
+        .map_or_else(|_| String::new(), |name| name_text(&name));
+      if name == "allow" {
+        continue;
+      }
+      if name != "invariant" {
+        self.diagnostics.push(Diagnostic::new(
+          "togi/invalid-invariant",
+          format!(
+            "`#[{name}]` cannot annotate a `while` loop: only `#[invariant(…)]` may (ADR-0029)"
+          ),
+          attribute.range(),
+        ));
+        continue;
+      }
+      let invalid = |diagnostics: &mut Vec<Diagnostic>, range: TextRange| {
+        diagnostics.push(Diagnostic::new(
+          "togi/invalid-invariant",
+          "`#[invariant(…)]` on a `while` loop takes exactly one invariant argument",
+          range,
+        ));
+      };
+      let Some(arguments) = attribute.arguments() else {
+        invalid(&mut self.diagnostics, attribute.range());
+        continue;
+      };
+      let items_list = arguments.items();
+      let items: Vec<_> = (&items_list).into_iter().flatten().collect();
+      if items.len() != 1 {
+        invalid(&mut self.diagnostics, arguments.range());
+        continue;
+      }
+      let expr_node = match &items[0] {
+        AnyTogiAttributeArgument::TogiAttributeAssignment(assignment) => assignment.value().ok(),
+        AnyTogiAttributeArgument::AnyTogiExpression(expr) => Some(expr.clone()),
+      };
+      let Some(expr_node) = expr_node else {
+        invalid(&mut self.diagnostics, arguments.range());
+        continue;
+      };
+      let range = expr_node.range();
+      let text = expr_node
+        .syntax()
+        .text_trimmed()
+        .to_string()
+        .trim()
+        .to_owned();
+      let expr = self.lower_expr(&expr_node);
+      self.loop_invariants.push(LoopInvariant {
+        expr,
+        text,
+        condition,
+        body,
+      });
+      self.loop_invariant_ranges.push(range);
+    }
+  }
+
   /// A loop body, lowered with `loop_depth` raised so `break`/`continue`
   /// inside it check out.
   pub(super) fn lower_loop_body(

@@ -5,6 +5,7 @@ use crate::{
   EffectTermHir,
   Expr,
   ExprId,
+  IfCondition,
   Param,
   Pattern,
   PatternId,
@@ -47,6 +48,12 @@ pub struct Body {
   /// live in this body's arena and resolve with `self` bound to the
   /// guarded value.
   pub refinements: Vec<RefinementGuard>,
+  /// `#[invariant(...)]` clauses on `while` statements (ADR-0029), in
+  /// source order. They are kept on the body, not on
+  /// [`Statement::While`], so every other `Statement` consumer is
+  /// unaffected; each entry names the loop it annotates by that loop's
+  /// condition and body expression IDs.
+  pub loop_invariants: Vec<LoopInvariant>,
   /// Statements before the tail, in order.
   pub statements: Vec<Statement>,
   /// The body's result expression, if any.
@@ -71,6 +78,7 @@ impl Body {
       requires: Vec::new(),
       ensures: Vec::new(),
       refinements: Vec::new(),
+      loop_invariants: Vec::new(),
       statements: Vec::new(),
       tail: None,
       exprs: Vec::new(),
@@ -144,6 +152,9 @@ pub struct BodySourceMap {
   pub ensures_ranges: Vec<TextRange>,
   /// Refinement predicate ranges, parallel to [`Body::refinements`].
   pub refinement_ranges: Vec<TextRange>,
+  /// `#[invariant(...)]` clause ranges, parallel to
+  /// [`Body::loop_invariants`].
+  pub loop_invariant_ranges: Vec<TextRange>,
 }
 
 /// What a refinement guard checks (ADR-0029).
@@ -167,6 +178,24 @@ pub struct RefinementGuard {
   pub target: RefinementTarget,
   /// The predicate expression, pure and `Bool`-typed.
   pub expr: ExprId,
+}
+
+/// One `#[invariant(...)]` clause on a `while` statement (ADR-0029).
+///
+/// The predicate expression lives in the owning [`Body`]'s arena and
+/// resolves in the scope at the loop statement. `condition` and `body`
+/// copy the annotated loop's own IDs, identifying it for consumers
+/// (resolution, verification) without changing [`Statement::While`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoopInvariant {
+  /// The invariant predicate expression.
+  pub expr: ExprId,
+  /// The clause as written (`i <= n`), for receipts and diagnostics.
+  pub text: String,
+  /// The annotated loop's condition.
+  pub condition: IfCondition,
+  /// The annotated loop's body, a [`Expr::Block`] expression.
+  pub body: ExprId,
 }
 
 /// One `#[requires(...)]` / `#[ensures(...)]` clause (ADR-0029).

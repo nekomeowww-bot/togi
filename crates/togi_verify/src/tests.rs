@@ -159,6 +159,105 @@ fn unsatisfiable_requires_is_spec_slop() {
   );
 }
 
+const LOOP_GOOD: &str = r"export fn f(n: Int) -> Int {
+  let mut i = 0
+  let mut s = 0
+  #[invariant(i <= n)]
+  while i < n {
+    i = i + 1
+    s = s + i
+  }
+  s
+}
+";
+
+const LOOP_BAD: &str = r"export fn f(n: Int) -> Int {
+  let mut i = 0
+  let mut s = 0
+  #[invariant(s < 0)]
+  while i < n {
+    i = i + 1
+    s = s + i
+  }
+  s
+}
+";
+
+#[test]
+fn loop_invariant_proven_when_solver_refutes_both_obligations() {
+  let solver = super::FnSolver {
+    check_fn: |smt: &str| {
+      assert!(smt.contains("(not "), "{smt}");
+      SolverResult::Unsat
+    },
+  };
+  let receipt = run_receipt(LOOP_GOOD, None, &solver);
+  assert_eq!(receipt.obligation_count(), 1, "{receipt:?}");
+  assert_eq!(receipt.obligations[0].kind, "invariant");
+  assert_eq!(receipt.obligations[0].name.as_deref(), Some("i <= n"));
+  assert_eq!(receipt.obligations[0].status, "proven", "{receipt:?}");
+  assert!(receipt.diagnostics.is_empty(), "{receipt:?}");
+}
+
+#[test]
+fn loop_invariant_counterexample_is_an_error_diagnostic() {
+  let solver = super::FnSolver {
+    check_fn: |_smt: &str| SolverResult::Sat("(model)".to_owned()),
+  };
+  let receipt = run_receipt(LOOP_BAD, None, &solver);
+  assert_eq!(
+    receipt.obligations[0].status, "counterexample",
+    "{receipt:?}"
+  );
+  assert!(
+    receipt
+      .diagnostics
+      .iter()
+      .any(|d| d.code == "togi/invariant-counterexample"
+        && d.severity == "error"
+        && d.message.contains("s < 0")),
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn loop_invariant_without_solver_is_runtime_guarded() {
+  let receipt = run_receipt(LOOP_GOOD, None, &unavailable());
+  assert_eq!(
+    receipt.obligations[0].status, "runtime-guarded",
+    "{receipt:?}"
+  );
+  assert_eq!(
+    receipt.obligations[0].solver_status.as_deref(),
+    Some("unavailable")
+  );
+  assert!(receipt.diagnostics.is_empty(), "{receipt:?}");
+}
+
+#[test]
+fn real_z3_discharges_loop_invariant_initiation_and_preservation() {
+  let solver = super::Z3Solver::new();
+  let good = run_receipt(LOOP_GOOD, None, &solver);
+  if good.obligations[0].solver_status.as_deref() == Some("unavailable") {
+    return;
+  }
+  assert_eq!(good.obligations[0].status, "proven", "{good:?}");
+  assert!(good.diagnostics.is_empty(), "{good:?}");
+  // `s < 0` already fails initiation (`s` starts at 0).
+  let bad = run_receipt(LOOP_BAD, None, &solver);
+  assert_eq!(bad.obligations[0].status, "counterexample", "{bad:?}");
+  // An invariant that holds at entry but is not preserved: `i < n`
+  // holds at entry only when `0 < n`, so initiation refutes it for
+  // `n <= 0`; use `i <= n` with a body that overshoots instead.
+  let overshoot = LOOP_GOOD.replace("i = i + 1", "i = i + 2");
+  let overshoot = overshoot.replace("i <= n", "i < n + 1");
+  let receipt = run_receipt(&overshoot, None, &solver);
+  assert_eq!(
+    receipt.obligations[0].status, "counterexample",
+    "{receipt:?}"
+  );
+}
+
 #[test]
 fn ensures_without_result_is_spec_slop_even_without_solver() {
   let source = "#[ensures(x > 0)]\nfn f(x: Int) -> Int = x\n";

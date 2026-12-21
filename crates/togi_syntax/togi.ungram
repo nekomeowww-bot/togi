@@ -405,8 +405,9 @@ TogiForStatement =
   iterable: AnyTogiExpression
   body: TogiBlockExpression
 
-// while cond { ... }  |  while let pattern = expr { ... }
+// #[invariant(...)] while cond { ... }  |  while cond { ... }  |  while let pattern = expr { ... }
 TogiWhileStatement =
+  attributes: TogiAttributes?
   'while'
   condition: AnyTogiIfCondition
   body: TogiBlockExpression

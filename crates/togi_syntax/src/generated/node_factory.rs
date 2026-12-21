@@ -2852,15 +2852,39 @@ pub fn togi_while_statement(
   while_token: SyntaxToken,
   condition: AnyTogiIfCondition,
   body: TogiBlockExpression,
-) -> TogiWhileStatement {
-  TogiWhileStatement::unwrap_cast(SyntaxNode::new_detached(
-    TogiSyntaxKind::TOGI_WHILE_STATEMENT,
-    [
-      Some(SyntaxElement::Token(while_token)),
-      Some(SyntaxElement::Node(condition.into_syntax())),
-      Some(SyntaxElement::Node(body.into_syntax())),
-    ],
-  ))
+) -> TogiWhileStatementBuilder {
+  TogiWhileStatementBuilder {
+    while_token,
+    condition,
+    body,
+    attributes: None,
+  }
+}
+pub struct TogiWhileStatementBuilder {
+  while_token: SyntaxToken,
+  condition: AnyTogiIfCondition,
+  body: TogiBlockExpression,
+  attributes: Option<TogiAttributes>,
+}
+impl TogiWhileStatementBuilder {
+  pub fn with_attributes(mut self, attributes: TogiAttributes) -> Self {
+    self.attributes = Some(attributes);
+    self
+  }
+
+  pub fn build(self) -> TogiWhileStatement {
+    TogiWhileStatement::unwrap_cast(SyntaxNode::new_detached(
+      TogiSyntaxKind::TOGI_WHILE_STATEMENT,
+      [
+        self
+          .attributes
+          .map(|token| SyntaxElement::Node(token.into_syntax())),
+        Some(SyntaxElement::Token(self.while_token)),
+        Some(SyntaxElement::Node(self.condition.into_syntax())),
+        Some(SyntaxElement::Node(self.body.into_syntax())),
+      ],
+    ))
+  }
 }
 pub fn togi_wildcard_pattern(value_token: SyntaxToken) -> TogiWildcardPattern {
   TogiWildcardPattern::unwrap_cast(SyntaxNode::new_detached(

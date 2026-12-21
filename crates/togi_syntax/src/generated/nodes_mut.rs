@@ -3369,11 +3369,18 @@ impl TogiVariantPatternField {
   }
 }
 impl TogiWhileStatement {
+  pub fn with_attributes(self, element: Option<TogiAttributes>) -> Self {
+    Self::unwrap_cast(self.syntax.splice_slots(
+      0usize ..= 0usize,
+      once(element.map(|element| element.into_syntax().into())),
+    ))
+  }
+
   pub fn with_while_token(self, element: SyntaxToken) -> Self {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(0usize ..= 0usize, once(Some(element.into()))),
+        .splice_slots(1usize ..= 1usize, once(Some(element.into()))),
     )
   }
 
@@ -3381,7 +3388,7 @@ impl TogiWhileStatement {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(1usize ..= 1usize, once(Some(element.into_syntax().into()))),
+        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
     )
   }
 
@@ -3389,7 +3396,7 @@ impl TogiWhileStatement {
     Self::unwrap_cast(
       self
         .syntax
-        .splice_slots(2usize ..= 2usize, once(Some(element.into_syntax().into()))),
+        .splice_slots(3usize ..= 3usize, once(Some(element.into_syntax().into()))),
     )
   }
 }

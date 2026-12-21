@@ -3,7 +3,7 @@ use togi_kernel::ranges_overlap;
 use crate::{
   ir::{VExpr, VFunction},
   lean::{self, OpenGoal},
-  receipt::{ContractObligation, VerificationReceipt},
+  receipt::{ContractObligation, VerificationDiagnostic, VerificationReceipt},
   smt::{self, Solver, SolverResult},
 };
 
@@ -122,6 +122,118 @@ impl Discharge<'_> {
           guard.expr.as_ref(),
         );
       }
+    }
+    self.loop_invariants(receipt, with);
+  }
+
+  /// Discharges each `#[invariant(...)]` on a `while` loop (ADR-0029)
+  /// as two obligations rolled into one receipt entry: initiation
+  /// (the invariant holds at the first iteration point, under the
+  /// prefix-substituted guard) and preservation (it holds
+  /// after one straight-line execution of the body, assuming it held
+  /// before together with the guard). Proven only when both are
+  /// `unsat`; a counterexample in either is reported by name as an
+  /// error diagnostic so `sumu verify` fails naming the invariant.
+  pub fn loop_invariants(
+    &self,
+    receipt: &mut VerificationReceipt,
+    with: &togi_hir::BodyWithSourceMap,
+  ) {
+    for (index, invariant) in self.function.loop_invariants.iter().enumerate() {
+      let range = with
+        .source_map
+        .loop_invariant_ranges
+        .get(index)
+        .map(|range| (u32::from(range.start()), u32::from(range.end())));
+      let is_error = range.is_some_and(|(start, end)| {
+        self
+          .error_ranges
+          .iter()
+          .any(|&(other_start, other_end)| ranges_overlap(start, end, other_start, other_end))
+      });
+      let mut obligation = ContractObligation {
+        file: self.file.to_owned(),
+        function: self.function_name.to_owned(),
+        kind: "invariant".to_owned(),
+        name: invariant.name.clone(),
+        status: if is_error {
+          "error".to_owned()
+        } else {
+          "runtime-guarded".to_owned()
+        },
+        counterexample: None,
+        solver_status: invariant
+          .unsupported_reason
+          .as_ref()
+          .map(|_| "unsupported".to_owned()),
+        unsupported_reason: invariant.unsupported_reason.clone(),
+      };
+      if !is_error && invariant.unsupported_reason.is_none() {
+        let initiation = invariant.initiation.as_ref().and_then(|target| {
+          smt::emit_loop_invariant_obligation(
+            self.function,
+            &[],
+            invariant.initiation_guard.as_ref(),
+            target,
+          )
+        });
+        let preservation = invariant.preservation.as_ref().and_then(|target| {
+          smt::emit_loop_invariant_obligation(
+            self.function,
+            &invariant.assumptions,
+            invariant.guard.as_ref(),
+            target,
+          )
+        });
+        if let (Some(initiation), Some(preservation)) = (initiation, preservation) {
+          let mut verdict: Option<(&'static str, String)> = None;
+          let mut solver_status: Option<String> = None;
+          for (phase, script) in [("initiation", &initiation), ("preservation", &preservation)] {
+            match self.solver.check(script) {
+              SolverResult::Unsat => {},
+              SolverResult::Sat(model) => {
+                verdict = Some((phase, model));
+                solver_status = Some("sat".to_owned());
+                break;
+              },
+              SolverResult::Unknown(_) => {
+                solver_status = Some("unknown".to_owned());
+                break;
+              },
+              SolverResult::Unavailable(_) => {
+                solver_status = Some("unavailable".to_owned());
+                break;
+              },
+            }
+          }
+          obligation.solver_status.clone_from(&solver_status);
+          if let Some((phase, model)) = verdict {
+            "counterexample".clone_into(&mut obligation.status);
+            obligation.counterexample = Some(model);
+            let (start, end) = range.unwrap_or((0, 0));
+            receipt.diagnostics.push(VerificationDiagnostic {
+              file: self.file.to_owned(),
+              code: "togi/invariant-counterexample".to_owned(),
+              message: format!(
+                "loop invariant `{}` is false: {phase} has a counterexample",
+                invariant.name.as_deref().unwrap_or_default()
+              ),
+              severity: "error".to_owned(),
+              start,
+              end,
+            });
+          } else if solver_status.is_none() {
+            "proven".clone_into(&mut obligation.status);
+            obligation.solver_status = Some("unsat".to_owned());
+          }
+        } else {
+          obligation.solver_status = Some("unsupported".to_owned());
+          obligation.unsupported_reason = Some(
+            "loop invariant obligation contains an expression outside the SMT fragment".to_owned(),
+          );
+        }
+      }
+      receipt.obligations.push(obligation);
     }
   }
 }

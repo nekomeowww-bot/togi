@@ -262,6 +262,39 @@ pub struct VRefinement {
   pub unsupported_reason: Option<String>,
 }
 
+/// One `#[invariant(...)]` clause on a `while` loop (ADR-0029),
+/// lowered into initiation and preservation obligations.
+///
+/// `initiation` is the invariant after substituting the simple
+/// bindings that precede the loop; `preservation` is the invariant
+/// after substituting one straight-line execution of the loop body.
+/// `assumptions` are every invariant on the same loop (the hypotheses
+/// preservation may assume). Anything outside the straight-line pure
+/// fragment leaves the corresponding field `None` with an
+/// `unsupported_reason` instead.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VLoopInvariant {
+  /// The invariant as written (`i <= n`), when labelled.
+  pub name: Option<String>,
+  /// The lowered invariant predicate.
+  pub invariant: Option<VExpr>,
+  /// The lowered loop guard, when it is a plain expression.
+  pub guard: Option<VExpr>,
+  /// The invariant at the first iteration point (initiation target):
+  /// checked under `initiation_guard`, the guard with the loop prefix
+  /// substituted, so an invariant like `i <= n` with `i = 0` before
+  /// the loop is judged where the loop actually iterates.
+  pub initiation: Option<VExpr>,
+  /// The loop guard after substituting the loop prefix.
+  pub initiation_guard: Option<VExpr>,
+  /// The invariant after one loop-body execution (preservation target).
+  pub preservation: Option<VExpr>,
+  /// Every invariant on the same loop, including this one.
+  pub assumptions: Vec<VExpr>,
+  /// Why an obligation could not be lowered, when a field is `None`.
+  pub unsupported_reason: Option<String>,
+}
+
 /// A pure function lowered into the Core Verification IR.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VFunction {
@@ -284,6 +317,8 @@ pub struct VFunction {
   pub ensures: Vec<VClause>,
   /// Refinement guards from the signature, in source order.
   pub refinements: Vec<VRefinement>,
+  /// `#[invariant(...)]` clauses on `while` loops, in source order.
+  pub loop_invariants: Vec<VLoopInvariant>,
 }
 
 impl VFunction {
@@ -295,5 +330,10 @@ impl VFunction {
       && self.requires.iter().all(|clause| clause.expr.is_some())
       && self.ensures.iter().all(|clause| clause.expr.is_some())
       && self.refinements.iter().all(|guard| guard.expr.is_some())
+      && self.loop_invariants.iter().all(|invariant| {
+        invariant.invariant.is_some()
+          && invariant.initiation.is_some()
+          && invariant.preservation.is_some()
+      })
   }
 }

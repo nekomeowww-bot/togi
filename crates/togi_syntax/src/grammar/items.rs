@@ -18,7 +18,7 @@ use super::{
     parse_import_declaration,
   },
   parse_name,
-  statements::parse_statement,
+  statements::{parse_statement, parse_while_statement},
 };
 #[allow(
   clippy::enum_glob_use,
@@ -268,6 +268,9 @@ pub(super) fn parse_item(p: &mut TogiParser) -> ParsedSyntax {
     T![enum] => Present(parse_enum_declaration(p, m)),
     T![type] => Present(parse_type_alias_declaration(p, m)),
     T![effect] => Present(parse_effect_declaration(p, m)),
+    // A top-level attributed loop (`#[invariant(…)]` before `while`,
+    // ADR-0029): the attributes parsed above belong to the statement.
+    T![while] if has_attributes => Present(parse_while_statement(p, m)),
     T![impl] | T![class] => Present(parse_foreign_form(p, m, TOGI_BOGUS_ITEM)),
     _ =>
       if has_attributes || has_export {

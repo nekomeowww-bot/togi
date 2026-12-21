@@ -6737,22 +6737,27 @@ impl TogiWhileStatement {
 
   pub fn as_fields(&self) -> TogiWhileStatementFields {
     TogiWhileStatementFields {
+      attributes: self.attributes(),
       while_token: self.while_token(),
       condition: self.condition(),
       body: self.body(),
     }
   }
 
+  pub fn attributes(&self) -> Option<TogiAttributes> {
+    support::node(&self.syntax, 0usize)
+  }
+
   pub fn while_token(&self) -> SyntaxResult<SyntaxToken> {
-    support::required_token(&self.syntax, 0usize)
+    support::required_token(&self.syntax, 1usize)
   }
 
   pub fn condition(&self) -> SyntaxResult<AnyTogiIfCondition> {
-    support::required_node(&self.syntax, 1usize)
+    support::required_node(&self.syntax, 2usize)
   }
 
   pub fn body(&self) -> SyntaxResult<TogiBlockExpression> {
-    support::required_node(&self.syntax, 2usize)
+    support::required_node(&self.syntax, 3usize)
   }
 }
 impl Serialize for TogiWhileStatement {
@@ -6765,6 +6770,7 @@ impl Serialize for TogiWhileStatement {
 }
 #[derive(Serialize)]
 pub struct TogiWhileStatementFields {
+  pub attributes: Option<TogiAttributes>,
   pub while_token: SyntaxResult<SyntaxToken>,
   pub condition: SyntaxResult<AnyTogiIfCondition>,
   pub body: SyntaxResult<TogiBlockExpression>,
@@ -14783,6 +14789,10 @@ impl AstNode for TogiWhileStatement {
 impl std::fmt::Debug for TogiWhileStatement {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("TogiWhileStatement")
+      .field(
+        "attributes",
+        &support::DebugOptionalElement(self.attributes()),
+      )
       .field(
         "while_token",
         &support::DebugSyntaxResult(self.while_token()),

@@ -37,7 +37,7 @@ pub(super) fn parse_int_literal(text: &str) -> Option<i64> {
   })
 }
 
-fn binary_op(op: BinaryOp) -> Result<VBinaryOp, String> {
+pub(super) fn binary_op(op: BinaryOp) -> Result<VBinaryOp, String> {
   match op {
     BinaryOp::Add => Ok(VBinaryOp::Add),
     BinaryOp::Subtract => Ok(VBinaryOp::Sub),

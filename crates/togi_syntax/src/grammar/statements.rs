@@ -10,6 +10,7 @@ use biome_parser::{
 use biome_rowan::TextRange;
 
 use super::{
+  attributes::parse_attributes,
   declarations::parse_fn_declaration,
   expression::{
     literal,
@@ -34,6 +35,28 @@ use crate::{
   parser::TogiParser,
 };
 pub(super) fn parse_statement(p: &mut TogiParser) -> ParsedSyntax {
+  // An attributed `while` (`#[invariant(…)]`, ADR-0029): the attributes
+  // belong to the loop statement, so they are parsed inside its marker.
+  // Any other attributed statement is a syntax error below.
+  if p.at(T![#]) {
+    let m = p.start();
+    parse_attributes(p).ok();
+    if p.at(T![while]) {
+      return Present(parse_while_statement(p, m));
+    }
+    let completed = m.complete(p, TOGI_BOGUS_STATEMENT);
+    p.error(
+      p.err_builder(
+        "expected a `while` loop after the attributes",
+        completed.range(p),
+      )
+      .with_hint(
+        "loop attributes annotate a `while` statement: `#[invariant(…)]` \
+         on the line before `while … { … }`",
+      ),
+    );
+    return Present(completed);
+  }
   // `const`/`var` are the JS habit for `let`; `loop { … }` is Rust's for
   // `while true { … }` (ADR-0008). Both parse as their togi form under a
   // habit diagnostic.
@@ -81,7 +104,10 @@ pub(super) fn parse_statement(p: &mut TogiParser) -> ParsedSyntax {
     T![let] => Present(parse_let_statement(p)),
     T![return] => Present(parse_return_statement(p)),
     T![for] => Present(parse_for_statement(p)),
-    T![while] => Present(parse_while_statement(p)),
+    T![while] => {
+      let m = p.start();
+      Present(parse_while_statement(p, m))
+    },
     T![break] => Present(literal(p, TOGI_BREAK_STATEMENT)),
     T![continue] => Present(literal(p, TOGI_CONTINUE_STATEMENT)),
     _ => parse_expression_or_assignment_statement(p),
@@ -256,10 +282,12 @@ pub(super) fn parse_for_statement(p: &mut TogiParser) -> CompletedMarker {
   }
   m.complete(p, TOGI_FOR_STATEMENT)
 }
-/// `while cond { ... }` or `while let pat = expr { ... }`; the condition is
-/// the same as an `if` condition.
-pub(super) fn parse_while_statement(p: &mut TogiParser) -> CompletedMarker {
-  let m = p.start();
+/// `(#[invariant(...)]*)? while cond { ... }` or `while let pat = expr
+/// { ... }`; the condition is the same as an `if` condition. The caller
+/// owns `m`: a plain `while` starts a fresh marker, an attributed one
+/// (`#[invariant(...)]` before it, ADR-0029) has already parsed its
+/// attributes into the marker.
+pub(super) fn parse_while_statement(p: &mut TogiParser, m: Marker) -> CompletedMarker {
   p.bump(T![while]);
   parse_if_condition(p);
   if p.at(T!['{']) {

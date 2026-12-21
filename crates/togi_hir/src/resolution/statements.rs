@@ -108,6 +108,17 @@ impl Resolver<'_> {
       Statement::While { condition, body } => {
         let condition = *condition;
         let body = *body;
+        // Loop invariants (ADR-0029) resolve in the scope at the loop
+        // statement, before any `while let` pattern binding.
+        for invariant in self
+          .body
+          .loop_invariants
+          .iter()
+          .filter(|invariant| invariant.body == body)
+        {
+          let expr = invariant.expr;
+          self.expr(expr);
+        }
         match condition {
           IfCondition::Expr(condition) => {
             self.expr(condition);

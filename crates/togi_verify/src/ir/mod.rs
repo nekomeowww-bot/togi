@@ -15,4 +15,14 @@ mod types;
 
 pub use function::{lower_function, lower_type};
 pub use references::hir_references;
-pub use types::{AxiomEntry, VBinaryOp, VClause, VExpr, VFunction, VRefinement, VType, VUnaryOp};
+pub use types::{
+  AxiomEntry,
+  VBinaryOp,
+  VClause,
+  VExpr,
+  VFunction,
+  VLoopInvariant,
+  VRefinement,
+  VType,
+  VUnaryOp,
+};

@@ -100,6 +100,7 @@ use crate::{
   JsxAttribute,
   JsxTag,
   LiteralPattern,
+  LoopInvariant,
   MatchArm,
   MethodReceiver,
   ModuleExports,

@@ -110,6 +110,7 @@ fn manual_function(
     requires,
     ensures,
     refinements: Vec::new(),
+    loop_invariants: Vec::new(),
   }
 }
 

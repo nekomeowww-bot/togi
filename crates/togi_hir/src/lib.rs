@@ -43,6 +43,7 @@ pub use crate::{
     BodySourceMap,
     BodyWithSourceMap,
     ContractClause,
+    LoopInvariant,
     RefinementGuard,
     RefinementTarget,
   },

@@ -16,6 +16,7 @@ mod tests;
 
 pub use emit::{
   contains_div_or_mod,
+  emit_loop_invariant_obligation,
   emit_proof_obligation,
   emit_requires_satisfiability,
   emit_smt_expr,

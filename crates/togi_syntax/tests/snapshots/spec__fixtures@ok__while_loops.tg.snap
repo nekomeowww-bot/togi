@@ -44,8 +44,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/while_loops.tg
               1: (empty)
             5: (empty)
           1: TOGI_WHILE_STATEMENT@115..149
-            0: WHILE_KW@115..124 "while" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
-            1: TOGI_EXPRESSION_CONDITION@124..130
+            0: (empty)
+            1: WHILE_KW@115..124 "while" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+            2: TOGI_EXPRESSION_CONDITION@124..130
               0: TOGI_BINARY_EXPRESSION@124..130
                 0: TOGI_PATH_EXPRESSION@124..126
                   0: TOGI_PATH_SEGMENT_LIST@124..126
@@ -55,7 +56,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/while_loops.tg
                 1: R_ANGLE@126..128 ">" [] [Whitespace(" ")]
                 2: TOGI_NUMBER_LITERAL_EXPRESSION@128..130
                   0: TOGI_NUMBER_LITERAL@128..130 "0" [] [Whitespace(" ")]
-            2: TOGI_BLOCK_EXPRESSION@130..149
+            3: TOGI_BLOCK_EXPRESSION@130..149
               0: L_CURLY@130..131 "{" [] []
               1: TOGI_STATEMENT_LIST@131..145
                 0: TOGI_ASSIGNMENT_STATEMENT@131..145
@@ -114,8 +115,9 @@ input_file: crates/togi_syntax/tests/fixtures/ok/while_loops.tg
               1: (empty)
             5: (empty)
           1: TOGI_WHILE_STATEMENT@194..323
-            0: WHILE_KW@194..203 "while" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
-            1: TOGI_LET_CONDITION@203..231
+            0: (empty)
+            1: WHILE_KW@194..203 "while" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+            2: TOGI_LET_CONDITION@203..231
               0: LET_KW@203..207 "let" [] [Whitespace(" ")]
               1: TOGI_VARIANT_PATTERN@207..217
                 0: TOGI_PATH_SEGMENT_LIST@207..211
@@ -149,7 +151,7 @@ input_file: crates/togi_syntax/tests/fixtures/ok/while_loops.tg
                   2: TOGI_ARGUMENT_LIST@229..229
                   3: (empty)
                   4: R_PAREN@229..231 ")" [] [Whitespace(" ")]
-            2: TOGI_BLOCK_EXPRESSION@231..323
+            3: TOGI_BLOCK_EXPRESSION@231..323
               0: L_CURLY@231..232 "{" [] []
               1: TOGI_STATEMENT_LIST@232..319
                 0: TOGI_EXPRESSION_STATEMENT@232..271

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ir::{VBinaryOp, VExpr, VFunction, VType, VUnaryOp};
 
@@ -622,6 +622,160 @@ pub fn emit_requires_satisfiability(function: &VFunction) -> Option<String> {
     let conjunction: Vec<String> = hypotheses.iter().map(|e| emit_smt_expr(e)).collect();
     out.push_str(&format!("(assert (and {}))\n", conjunction.join(" ")));
   }
+  out.push_str("(check-sat)\n(get-model)\n");
+  Some(out)
+}
+
+/// Records the sort a variable's uses imply: `Bool` when every use is
+/// in a boolean position, `Int` when any use is arithmetic (a name
+/// used both ways defaults to `Int`, matching the opaque fallback).
+fn collect_var_sorts(
+  expr: &VExpr,
+  expected_bool: Option<bool>,
+  bool_vars: &mut BTreeSet<String>,
+  int_vars: &mut BTreeSet<String>,
+) {
+  match expr {
+    VExpr::Var(name) => match expected_bool {
+      Some(true) => {
+        bool_vars.insert(name.clone());
+      },
+      Some(false) => {
+        int_vars.insert(name.clone());
+      },
+      None => {},
+    },
+    VExpr::IntLit(_) | VExpr::BoolLit(_) => {},
+    VExpr::Unary(VUnaryOp::Not, operand) => {
+      collect_var_sorts(operand, Some(true), bool_vars, int_vars);
+    },
+    VExpr::Unary(VUnaryOp::Neg, operand) => {
+      collect_var_sorts(operand, Some(false), bool_vars, int_vars);
+    },
+    VExpr::Binary(op, left, right) => match op {
+      VBinaryOp::And | VBinaryOp::Or => {
+        collect_var_sorts(left, Some(true), bool_vars, int_vars);
+        collect_var_sorts(right, Some(true), bool_vars, int_vars);
+      },
+      VBinaryOp::Eq | VBinaryOp::Ne => {
+        let left_bool = matches!(**right, VExpr::BoolLit(_));
+        let right_bool = matches!(**left, VExpr::BoolLit(_));
+        collect_var_sorts(left, Some(left_bool), bool_vars, int_vars);
+        collect_var_sorts(right, Some(right_bool), bool_vars, int_vars);
+      },
+      _ => {
+        collect_var_sorts(left, Some(false), bool_vars, int_vars);
+        collect_var_sorts(right, Some(false), bool_vars, int_vars);
+      },
+    },
+    VExpr::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      collect_var_sorts(cond, Some(true), bool_vars, int_vars);
+      collect_var_sorts(then_branch, expected_bool, bool_vars, int_vars);
+      collect_var_sorts(else_branch, expected_bool, bool_vars, int_vars);
+    },
+    VExpr::Let { value, body, .. } => {
+      collect_var_sorts(value, None, bool_vars, int_vars);
+      collect_var_sorts(body, expected_bool, bool_vars, int_vars);
+    },
+    VExpr::Call { args, .. } =>
+      for arg in args {
+        collect_var_sorts(arg, None, bool_vars, int_vars);
+      },
+  }
+}
+
+/// Emits one loop-invariant obligation (ADR-0029).
+///
+/// Initiation or preservation: the function's `requires` and
+/// parameter refinements, the `assumptions` (for preservation, every
+/// invariant on the loop plus the loop guard), and the negation of
+/// `target` (the invariant at loop entry, resp. after one body
+/// execution). Free locals are declared here, sorted by their uses.
+/// Returns `None` when any involved expression contains `/` or `%`.
+#[must_use]
+#[allow(
+  clippy::format_push_string,
+  reason = "one formatted append per line reads clearer"
+)]
+pub fn emit_loop_invariant_obligation(
+  function: &VFunction,
+  assumptions: &[VExpr],
+  guard: Option<&VExpr>,
+  target: &VExpr,
+) -> Option<String> {
+  let mut roots: Vec<&VExpr> = assumptions.iter().collect();
+  if let Some(guard) = guard {
+    roots.push(guard);
+  }
+  roots.push(target);
+  for clause in &function.requires {
+    if let Some(expr) = &clause.expr {
+      roots.push(expr);
+    }
+  }
+  for refinement in &function.refinements {
+    if !refinement.is_return
+      && let Some(expr) = &refinement.expr
+    {
+      roots.push(expr);
+    }
+  }
+  if roots.iter().any(|expr| contains_div_or_mod(expr)) {
+    return None;
+  }
+  let mut bool_vars: BTreeSet<String> = BTreeSet::new();
+  let mut int_vars: BTreeSet<String> = BTreeSet::new();
+  for assumption in assumptions {
+    collect_var_sorts(assumption, Some(true), &mut bool_vars, &mut int_vars);
+  }
+  if let Some(guard) = guard {
+    collect_var_sorts(guard, Some(true), &mut bool_vars, &mut int_vars);
+  }
+  collect_var_sorts(target, Some(true), &mut bool_vars, &mut int_vars);
+  for clause in &function.requires {
+    if let Some(expr) = &clause.expr {
+      collect_var_sorts(expr, Some(true), &mut bool_vars, &mut int_vars);
+    }
+  }
+  let declared: BTreeSet<&str> = function
+    .params
+    .iter()
+    .map(|(name, _)| name.as_str())
+    .chain(std::iter::once("result"))
+    .collect();
+  let mut out = String::new();
+  header(function, &mut out);
+  let call_roots: Vec<(&VExpr, Option<VType>)> = roots
+    .iter()
+    .map(|expr| (*expr, Some(VType::Bool)))
+    .collect();
+  declare_calls(function, &call_roots, &mut out);
+  for name in bool_vars.union(&int_vars) {
+    if declared.contains(name.as_str()) {
+      continue;
+    }
+    let sort = if bool_vars.contains(name) && !int_vars.contains(name) {
+      "Bool"
+    } else {
+      "Int"
+    };
+    out.push_str(&format!(
+      "(declare-const {} {sort})\n",
+      sanitize_smt_name(name)
+    ));
+  }
+  assert_hypotheses(function, &mut out);
+  for assumption in assumptions {
+    out.push_str(&format!("(assert {})\n", emit_smt_expr(assumption)));
+  }
+  if let Some(guard) = guard {
+    out.push_str(&format!("(assert {})\n", emit_smt_expr(guard)));
+  }
+  out.push_str(&format!("(assert (not {}))\n", emit_smt_expr(target)));
   out.push_str("(check-sat)\n(get-model)\n");
   Some(out)
 }
