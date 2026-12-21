@@ -43,6 +43,9 @@ pub struct TestOptions {
   pub fuzz: bool,
   /// Run mutation testing over exported functions (`--mutate`).
   pub mutate: bool,
+  /// External `--seed` for generated cases; `None` keeps the default
+  /// deterministic derivation byte-identical.
+  pub seed: Option<u64>,
 }
 
 pub fn test_command(path: &Path, filter: Option<&str>, options: TestOptions) -> ExitCode {
@@ -155,9 +158,20 @@ pub fn render_runner(
     PROPERTY_CASES
   };
   let prop_js = render_prop_tests(&collect_property_tests(
-    db, package, file_ids, filter, case_count,
+    db,
+    package,
+    file_ids,
+    filter,
+    case_count,
+    options.seed,
   ));
-  let contract_js = render_contract_tests(&collect_contract_tests(db, package, file_ids, filter));
+  let contract_js = render_contract_tests(&collect_contract_tests(
+    db,
+    package,
+    file_ids,
+    filter,
+    options.seed,
+  ));
   let fuzz_js = if options.fuzz { "true" } else { "false" };
   let snapshot_update_js = if options.update { "true" } else { "false" };
   let snapshot_expected_js = if options.update {
@@ -1214,6 +1228,7 @@ fn run_snapshot_probe(
     update: true,
     fuzz: options.fuzz,
     mutate: false,
+    seed: options.seed,
   };
   let runner = render_runner(
     &transformed.db,

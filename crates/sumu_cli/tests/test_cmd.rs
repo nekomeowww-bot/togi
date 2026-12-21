@@ -920,6 +920,144 @@ fn test_failing_property_seed_and_rerun_are_identical() {
 }
 
 #[test]
+fn test_seed_flag_replays_printed_seed_and_changes_cases() {
+  if !has_node() {
+    eprintln!("skipping --seed execution test: no node on PATH");
+    return;
+  }
+  let dir = root("seed-flag");
+  let src = dir.join("m.tg");
+  write(
+    &dir,
+    "m.tg",
+    "#[test]\nfn alwaysGreater(a: Int, b: Int) -> Bool = a > b\n",
+  );
+
+  let seed_of = |stdout: &str| -> String {
+    let at = stdout.find("seed: ").expect("seed line printed");
+    stdout[at + "seed: ".len() ..]
+      .chars()
+      .take_while(char::is_ascii_digit)
+      .collect()
+  };
+  let fail_line = |stdout: &str| -> String {
+    stdout
+      .lines()
+      .find(|line| line.starts_with("FAIL "))
+      .expect("FAIL line printed")
+      .to_owned()
+  };
+
+  // Default run: unchanged counterexample and printed seed.
+  let (status, stdout, _) = run_sumu_test(&dir, &src);
+  assert_eq!(status, 1, "default run must fail:\n{stdout}");
+  let default_line = fail_line(&stdout);
+  assert!(
+    default_line.starts_with("FAIL alwaysGreater (counterexample: 0, 100) seed: "),
+    "default output must stay byte-identical in shape:\n{default_line}"
+  );
+  let printed_seed = seed_of(&stdout);
+  assert!(!printed_seed.is_empty(), "seed must print:\n{stdout}");
+
+  // Rerunning with the printed seed reproduces the same counterexample.
+  let (status, stdout, stderr) = run_sumu(&dir, &[
+    "test",
+    src.to_str().unwrap(),
+    "--seed",
+    &printed_seed,
+  ]);
+  assert_eq!(
+    status, 1,
+    "seed replay must fail identically:\n{stdout}\n{stderr}"
+  );
+  assert_eq!(
+    fail_line(&stdout),
+    default_line,
+    "rerunning with the printed seed must reproduce the same FAIL line:\n{stdout}"
+  );
+
+  // An arbitrary seed is itself printed, reruns identically, and
+  // steers generation to different cases.
+  let (status1, stdout1, _) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--seed", "42"]);
+  let (status2, stdout2, _) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--seed", "42"]);
+  assert_eq!(status1, 1, "--seed 42 run must fail:\n{stdout1}");
+  assert_eq!(status2, 1, "--seed 42 rerun must fail:\n{stdout2}");
+  assert_eq!(stdout1, stdout2, "same --seed must rerun byte-identically");
+  assert!(
+    fail_line(&stdout1).ends_with("seed: 42"),
+    "a seeded run must print its effective seed:\n{stdout1}"
+  );
+  assert_ne!(
+    fail_line(&stdout1),
+    default_line,
+    "--seed must actually change the generated cases:\n{stdout1}"
+  );
+}
+
+#[test]
+fn test_enum_arbitrary_contract_generates_cases() {
+  if !has_node() {
+    eprintln!("skipping enum Arbitrary execution test: no node on PATH");
+    return;
+  }
+  let dir = root("enum-arbitrary");
+  let src = dir.join("m.tg");
+  let enum_decl = "#[derive(Arbitrary)]\nexport enum Shape { Circle(Number), Rect { width: Number, height: Number }, Empty }\n\n";
+  let area = "#[ensures(result >= 0)]\nexport fn area(s: Shape) -> Number = match s { Circle(r) => r * r, Rect { width, height } => width * width + height * height, Empty => 0 }\n";
+  write(&dir, "m.tg", &format!("{enum_decl}{area}"));
+
+  // A correct contracted body over an enum parameter generates and
+  // passes real cases (no unsupported skip).
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 0,
+    "enum-parameter contract must run generated cases, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("ok contract_area (20 cases)"),
+    "all enum cases must run:\n{stdout}"
+  );
+  assert!(
+    !stdout.contains("unsupported parameter type"),
+    "enum parameters must not be skipped:\n{stdout}"
+  );
+
+  // A violating body fails with an enum counterexample.
+  write(
+    &dir,
+    "m.tg",
+    &format!(
+      "{enum_decl}#[ensures(result >= 0)]\nexport fn area(s: Shape) -> Number = match s {{ Circle(r) => r - 1, Rect {{ width, height }} => width * width, Empty => 0 }}\n"
+    ),
+  );
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 1,
+    "a violating enum-parameter body must fail, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains(
+      "FAIL contract_area (counterexample: Shape::Circle(0)): contract violation: ensures in area"
+    ),
+    "the failure must name the enum counterexample:\n{stdout}"
+  );
+
+  // A property test over the same enum also generates values.
+  write(
+    &dir,
+    "m.tg",
+    &format!("{enum_decl}{area}\n#[test]\nfn areaNonneg(s: Shape) -> Bool = area(s) >= 0\n"),
+  );
+  let (status, stdout, stderr) = run_sumu_test(&dir, &src);
+  assert_eq!(
+    status, 0,
+    "enum property must pass over generated variants, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok areaNonneg (20 cases)"), "{stdout}");
+  assert!(stdout.contains("ok contract_area (20 cases)"), "{stdout}");
+}
+
+#[test]
 fn test_contract_same_named_arbitrary_structs_in_different_modules() {
   if !has_node() {
     eprintln!("skipping same-named Arbitrary contract test: no node on PATH");

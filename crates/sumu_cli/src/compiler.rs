@@ -107,6 +107,11 @@ pub struct TestArgs {
   /// Run mutation testing over exported functions (`--mutate`)
   #[arg(long)]
   pub mutate: bool,
+  /// Seed for generated property/contract cases: a failing run prints
+  /// its effective seed, and rerunning with that `--seed` reproduces
+  /// the same counterexample
+  #[arg(long)]
+  pub seed: Option<u64>,
 }
 
 #[allow(
@@ -121,6 +126,7 @@ pub fn test_command(args: TestArgs) -> ExitCode {
       update: args.update,
       fuzz: args.fuzz,
       mutate: args.mutate,
+      seed: args.seed,
     },
   )
 }
