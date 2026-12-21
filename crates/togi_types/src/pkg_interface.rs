@@ -425,6 +425,36 @@ pub fn bare_pkg_fn_type(
   specifier: &str,
   imported: &str,
 ) -> Option<Type> {
+  bare_pkg_fn_type_with_origin(db, package, specifier, imported).map(|(ty, _dts)| ty)
+}
+
+/// The `.d.ts` file `specifier` resolves to for `package`, if any.
+///
+/// Uses the same `exports`/`types`/direct-path resolution
+/// [`bare_pkg_fn_type`] uses, so callers can attribute a tag to the
+/// file this specifier (including its subpath) actually resolved to
+/// instead of scanning the whole package.
+#[must_use]
+pub fn bare_pkg_resolved_dts(db: &dyn Db, package: Package, specifier: &str) -> Option<PathBuf> {
+  let (pkg, sub) = split_bare(specifier)?;
+  let pkg_dir = find_pkg_dir(package.root(db), &pkg)?;
+  let pkg_json = fs_read_json(&pkg_dir.join("package.json"));
+  resolve_dts(&pkg_dir, pkg_json.as_ref(), &sub)
+}
+
+/// Like [`bare_pkg_fn_type`], but also returns its `.d.ts` path.
+///
+/// Callers can name that file (not merely the package) as the tag's
+/// provenance. For a specifier with a subpath this is the subpath
+/// entry's `.d.ts`, even when another entrypoint of the same package
+/// tags a fn of the same name.
+#[must_use]
+pub fn bare_pkg_fn_type_with_origin(
+  db: &dyn Db,
+  package: Package,
+  specifier: &str,
+  imported: &str,
+) -> Option<(Type, PathBuf)> {
   let (pkg, sub) = split_bare(specifier)?;
   let root = package.root(db);
   let pkg_dir = find_pkg_dir(root, &pkg)?;
@@ -452,7 +482,7 @@ pub fn bare_pkg_fn_type(
     if let Some(ty) = parse_fn_signature(&sig, &module_key) {
       // parse_fn_signature extracts the name; compare via helper
       if fn_signature_name(&sig).as_deref() == Some(imported) {
-        return Some(ty);
+        return Some((ty, dts));
       }
     }
   }

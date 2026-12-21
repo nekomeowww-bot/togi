@@ -597,6 +597,45 @@ fn run_receipt_with_dep(source: &str, dts: &str) -> super::VerificationReceipt {
   verify_package_with_solver(&db, package, None, &unavailable())
 }
 
+/// A dependency with two entrypoints — root `dist/index.d.ts` and
+/// subpath `./extra` → `dist/zextra.d.ts` (sorting after `index`, so
+/// a package-wide path-order scan would wrongly pick the root file)
+/// — both tagging a fn named `create`.
+fn run_receipt_with_two_entry_dep(source: &str) -> super::VerificationReceipt {
+  let dir = tempfile::tempdir().unwrap();
+  let root = dir.path();
+  let tagged_create = "/** @togi-interface 1 */\n\n\
+    /** @togi fn create(x: Int) -> Int */\n\
+    export function create(x: number): number;\n";
+  write_dep(
+    root,
+    "node_modules/dep-togi/package.json",
+    "{\n  \"name\": \"dep-togi\",\n  \"exports\": {\n    \
+     \".\": { \"types\": \"./dist/index.d.ts\", \"import\": \"./dist/index.js\" },\n    \
+     \"./extra\": { \"types\": \"./dist/zextra.d.ts\", \"import\": \"./dist/zextra.js\" }\n  }\n}\n",
+  );
+  write_dep(root, "node_modules/dep-togi/dist/index.d.ts", tagged_create);
+  write_dep(
+    root,
+    "node_modules/dep-togi/dist/zextra.d.ts",
+    tagged_create,
+  );
+  write_dep(
+    root,
+    "node_modules/dep-togi/dist/index.js",
+    "export function create(x) { return x; }\n",
+  );
+  write_dep(
+    root,
+    "node_modules/dep-togi/dist/zextra.js",
+    "export function create(x) { return x; }\n",
+  );
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tg".to_owned(), source.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, root.to_string_lossy().into_owned(), vec![file]);
+  verify_package_with_solver(&db, package, None, &unavailable())
+}
+
 const TAGGED_DTS: &str = "/** @togi-interface 1 */\n\n\
   /** @togi fn double(x: Int) -> Int */\n\
   export function double(x: number): number;\n";
@@ -647,6 +686,52 @@ fn tagged_namespace_dep_call_is_a_package_tag_axiom() {
   assert_eq!(receipt.axioms[0].callee, "dep.double", "{receipt:?}");
   assert!(
     receipt.axioms[0].reason.contains("package tag"),
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn subpath_dep_call_axiom_names_the_subpath_file() {
+  // Both entrypoints tag `create`; the subpath call's axiom must
+  // name the file `./extra` resolved to, not the root entrypoint a
+  // package-wide scan would find first in path order.
+  let source = "import { create } from 'dep-togi/extra'\n\n\
+                export fn bump(x: Int) -> Int = create(x) + 1\n";
+  let receipt = run_receipt_with_two_entry_dep(source);
+  assert_eq!(receipt.axioms.len(), 1, "{receipt:?}");
+  assert_eq!(receipt.axioms[0].callee, "create", "{receipt:?}");
+  assert_eq!(
+    receipt.axioms[0].reason,
+    "package tag from 'dep-togi' (node_modules/dep-togi/dist/zextra.d.ts): create",
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn root_dep_call_axiom_still_names_the_root_file() {
+  // Plain (root) dependency provenance is unchanged.
+  let source = "import { create } from 'dep-togi'\n\n\
+                export fn bump(x: Int) -> Int = create(x) + 1\n";
+  let receipt = run_receipt_with_two_entry_dep(source);
+  assert_eq!(receipt.axioms.len(), 1, "{receipt:?}");
+  assert_eq!(
+    receipt.axioms[0].reason,
+    "package tag from 'dep-togi' (node_modules/dep-togi/dist/index.d.ts): create",
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn subpath_namespace_dep_call_axiom_names_the_subpath_file() {
+  let source = "import * as dep from 'dep-togi/extra'\n\n\
+                export fn bump(x: Int) -> Int = dep.create(x) + 1\n";
+  let receipt = run_receipt_with_two_entry_dep(source);
+  assert_eq!(receipt.axioms.len(), 1, "{receipt:?}");
+  assert_eq!(receipt.axioms[0].callee, "dep.create", "{receipt:?}");
+  assert!(
+    receipt.axioms[0]
+      .reason
+      .contains("node_modules/dep-togi/dist/zextra.d.ts"),
     "{receipt:?}"
   );
 }

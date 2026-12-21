@@ -46,26 +46,6 @@ struct Collected {
   error_ranges_by_file: Vec<Vec<(u32, u32)>>,
 }
 
-/// Every `.d.ts` file under `dir`, recursively, in path order.
-fn dts_files_under(dir: &Path, out: &mut Vec<PathBuf>) {
-  let Ok(entries) = std::fs::read_dir(dir) else {
-    return;
-  };
-  let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-  paths.sort();
-  for path in paths {
-    if path.is_dir() {
-      dts_files_under(&path, out);
-    } else if path.extension().is_some_and(|ext| ext == "ts")
-      && path
-        .file_name()
-        .is_some_and(|name| name.to_string_lossy().ends_with(".d.ts"))
-    {
-      out.push(path);
-    }
-  }
-}
-
 /// The `node_modules/<pkg>` directory visible from `root` (walking
 /// up ancestors, as package resolution does), if any.
 fn pkg_dir_of(root: &str, pkg: &str) -> Option<PathBuf> {
@@ -103,43 +83,34 @@ fn togi_fn_tag_names(text: &str) -> Vec<String> {
   names
 }
 
-/// The package-relative origin file of the `@togi` tag for
-/// `imported` in package `pkg`: the first `.d.ts` under
-/// `node_modules/<pkg>` (path order) whose tags name that fn,
-/// rendered as `node_modules/<pkg>/<rel>` so the receipt carries
-/// no absolute path.
-fn tag_origin_file(root: &str, pkg: &str, imported: &str) -> Option<String> {
+/// Render the actually-resolved `.d.ts` path `dts` for package
+/// `pkg` as `node_modules/<pkg>/<rel>` so the receipt carries no
+/// absolute path.
+fn origin_label(root: &str, pkg: &str, dts: &Path) -> Option<String> {
   let pkg_dir = pkg_dir_of(root, pkg)?;
-  let mut files = Vec::new();
-  dts_files_under(&pkg_dir, &mut files);
-  for file in files {
-    let Ok(text) = std::fs::read_to_string(&file) else {
-      continue;
-    };
-    if !togi_fn_tag_names(&text).iter().any(|name| name == imported) {
-      continue;
-    }
-    let rel = file.strip_prefix(&pkg_dir).unwrap_or(&file);
-    let rel = rel.to_string_lossy().replace('\\', "/");
-    return Some(format!("node_modules/{pkg}/{rel}"));
-  }
-  None
+  let rel = dts.strip_prefix(&pkg_dir).ok()?;
+  let rel = rel.to_string_lossy().replace('\\', "/");
+  Some(format!("node_modules/{pkg}/{rel}"))
 }
 
 /// The receipt axiom reason for a callee whose type/purity was
 /// taken from `specifier`'s `@togi` tags, when the tags really
 /// provide `imported`: `None` for plain `.d.ts` dependencies, so
-/// they keep the generic unverified-call axiom.
+/// they keep the generic unverified-call axiom. The origin file is
+/// the `.d.ts` `specifier` (subpath included) actually resolved to,
+/// threaded through `bare_pkg_fn_type_with_origin` — never a scan
+/// of the whole package, which could attribute the tag to another
+/// entrypoint that happens to tag a fn of the same name.
 fn package_tag_reason(
   db: &dyn togi_db::Db,
   package: togi_db::Package,
   specifier: &str,
   imported: &str,
 ) -> Option<String> {
-  let _ = togi_types::bare_pkg_fn_type(db, package, specifier, imported)?;
+  let (_ty, dts) = togi_types::bare_pkg_fn_type_with_origin(db, package, specifier, imported)?;
   let (pkg, _sub) = togi_types::split_bare(specifier)?;
   let root = package.root(db).to_owned();
-  Some(tag_origin_file(&root, &pkg, imported).map_or_else(
+  Some(origin_label(&root, &pkg, &dts).map_or_else(
     || format!("package tag from '{pkg}': {imported}"),
     |origin| format!("package tag from '{pkg}' ({origin}): {imported}"),
   ))
@@ -169,21 +140,16 @@ fn package_tags_of(
     for binding in &import.bindings {
       match binding.kind {
         togi_hir::ImportBindingKind::Namespace => {
-          let Some((pkg, _)) = togi_types::split_bare(source) else {
+          // Expand over the tag names of the `.d.ts` this specifier
+          // (subpath included) actually resolved to, not every
+          // entrypoint of the package.
+          let Some(dts) = togi_types::bare_pkg_resolved_dts(db, package, source) else {
             continue;
           };
-          let root = package.root(db);
-          let Some(pkg_dir) = pkg_dir_of(root, &pkg) else {
+          let Ok(text) = std::fs::read_to_string(&dts) else {
             continue;
           };
-          let mut files = Vec::new();
-          dts_files_under(&pkg_dir, &mut files);
-          let mut names: BTreeSet<String> = BTreeSet::new();
-          for file in files {
-            if let Ok(text) = std::fs::read_to_string(&file) {
-              names.extend(togi_fn_tag_names(&text));
-            }
-          }
+          let names: BTreeSet<String> = togi_fn_tag_names(&text).into_iter().collect();
           for imported in names {
             if let Some(reason) = package_tag_reason(db, package, source, &imported) {
               tags.insert(format!("{}.{}", binding.local, imported), reason);
