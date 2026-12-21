@@ -1,8 +1,24 @@
 //! Hover, definition and references for `sumu_lsp`.
 
-use std::fmt::Write as _;
+use std::{collections::BTreeSet, fmt::Write as _};
 
-use togi_hir::{Expr, Item};
+use togi_hir::{
+  ArrayPatternElement,
+  Body,
+  CallArg,
+  Expr,
+  ExprId,
+  ForIterable,
+  HandlerClause,
+  IfCondition,
+  Item,
+  JsxTag,
+  Param,
+  Pattern,
+  PatternId,
+  RecordField,
+  Statement,
+};
 use togi_syntax::TextRange;
 
 use super::{
@@ -98,12 +114,16 @@ impl Server {
     // cursor name expression resolves to (`Extern` when the
     // cursor is on the import binding itself). The JSDoc attaches
     // only to the import binding itself or to a name expression
-    // resolving to it (`expr_hover` matched one at the cursor):
-    // a same-named field, member selector or object key is
-    // neither, and locals and top-level items returned above, so
-    // none of them ever carry the import's JSDoc.
+    // that actually resolves to it (`name_expr_resolves_to_import`:
+    // scope-aware, so a closure parameter or block-local `fn`
+    // shadowing the import name does not qualify): a same-named
+    // field, member selector or object key is neither, and locals
+    // and top-level items returned above, so none of them ever
+    // carry the import's JSDoc.
     let expr = self.expr_hover(doc, word, offset);
-    let jsdoc = if expr.is_some() || self.on_import_binding(doc, word, offset) {
+    let jsdoc = if self.on_import_binding(doc, word, offset)
+      || self.name_expr_resolves_to_import(doc, word, offset)
+    {
       self.imported_jsdoc(doc, word)
     } else {
       None
@@ -299,6 +319,60 @@ impl Server {
     None
   }
 
+  /// Whether the name expression for `word` at `offset` actually
+  /// resolves to the import binding of the same name: a name
+  /// expression sits at the cursor (as in `expr_hover`) and no
+  /// enclosing binder — a function or closure parameter, a
+  /// `let`/`for`/match/if-let pattern binding, a handler-clause
+  /// parameter, or a hoisted block-local `fn` — shadows `word`
+  /// there. Merely having a name expression at the cursor is not
+  /// proof of resolving to the import.
+  pub fn name_expr_resolves_to_import(&self, doc: &Document, word: &str, offset: usize) -> bool {
+    let with = togi_hir::module_item_tree_with_source_map(&self.db, doc.file);
+    let has_import = with.tree.items.iter().any(|item| {
+      matches!(item, Item::Import(import) if import.bindings.iter().any(|binding| binding.local == word))
+    });
+    if !has_import {
+      return false;
+    }
+    for item in &with.tree.items {
+      let item_id = item.id();
+      let body_with = togi_hir::function_body_with_source_map(&self.db, doc.file, item_id);
+      let inferred = togi_types::infer_body(&self.db, self.package, doc.file, item_id);
+      let targets: BTreeSet<ExprId> = inferred
+        .expr_types
+        .iter()
+        .filter_map(|(expr_id, _ty)| {
+          let range = body_with.source_map.expr_range(*expr_id);
+          ((u32::from(range.start()) as usize) <= offset
+            && offset <= u32::from(range.end()) as usize
+            && matches!(body_with.body.expr(*expr_id), Expr::Name(name) if name == word))
+          .then_some(*expr_id)
+        })
+        .collect();
+      if targets.is_empty() {
+        continue;
+      }
+      let bound_patterns: BTreeSet<PatternId> = inferred
+        .bindings
+        .iter()
+        .filter(|binding| binding.name == word)
+        .map(|binding| binding.pattern)
+        .collect();
+      let mut search = ShadowSearch {
+        word,
+        targets: &targets,
+        bound_patterns: &bound_patterns,
+        found_unshadowed: false,
+      };
+      search.search_body(&body_with.body);
+      if search.found_unshadowed {
+        return true;
+      }
+    }
+    false
+  }
+
   pub fn top_level_hover(&self, doc: &Document, item: &Item) -> Option<String> {
     match item {
       Item::Function(_) => self.function_hover(doc, item),
@@ -446,6 +520,339 @@ impl Server {
       .collect::<Vec<_>>()
       .join(" + ");
     Some(format!("effect {} = {text}", alias_item.name))
+  }
+}
+
+/// A scope-aware walk of one body (mirroring the binder semantics of
+/// `togi_types`' reference walk) recording whether any target name
+/// expression is reached unshadowed by `word`. Only `word` shadowing
+/// matters here, so the scope state is a single boolean.
+struct ShadowSearch<'a> {
+  word: &'a str,
+  targets: &'a BTreeSet<ExprId>,
+  /// Leaf patterns inference recorded as binding `word` (a bare
+  /// identifier pattern may be a variant instead of a binding).
+  bound_patterns: &'a BTreeSet<PatternId>,
+  found_unshadowed: bool,
+}
+
+impl ShadowSearch<'_> {
+  fn search_body(&mut self, body: &Body) {
+    let param_shadowed = body
+      .params
+      .iter()
+      .any(|param| self.param_binds_word(body, param));
+    let mut shadowed = param_shadowed;
+    self.walk_statements(body, &body.statements, &mut shadowed, 0);
+    if let Some(tail) = body.tail {
+      self.walk_expr(body, tail, shadowed, 0);
+    }
+    // Contracts and refinements resolve in the parameter scope.
+    for clause in &body.requires {
+      self.walk_expr(body, clause.expr, param_shadowed, 0);
+    }
+    for clause in &body.ensures {
+      self.walk_expr(body, clause.expr, param_shadowed, 0);
+    }
+    for refinement in &body.refinements {
+      self.walk_expr(body, refinement.expr, param_shadowed, 0);
+    }
+    for invariant in &body.loop_invariants {
+      match invariant.condition {
+        IfCondition::Expr(id) => self.walk_expr(body, id, param_shadowed, 0),
+        IfCondition::Let { value, .. } => self.walk_expr(body, value, param_shadowed, 0),
+      }
+      self.walk_expr(body, invariant.expr, param_shadowed, 0);
+      self.walk_expr(body, invariant.body, param_shadowed, 0);
+    }
+  }
+
+  fn param_binds_word(&self, body: &Body, param: &Param) -> bool {
+    (param.name == self.word && !param.name.starts_with('$'))
+      || param
+        .pattern
+        .is_some_and(|pattern| self.pattern_binds_word(body, pattern, 0))
+  }
+
+  fn pattern_binds_word(&self, body: &Body, id: PatternId, depth: usize) -> bool {
+    if depth > 256 {
+      return false;
+    }
+    let Some(pattern) = body.patterns.get(id.index()) else {
+      return false;
+    };
+    match pattern {
+      Pattern::Bind { name, .. } => name == self.word,
+      Pattern::Identifier { name, mutable } =>
+        name == self.word && (*mutable || self.bound_patterns.contains(&id)),
+      Pattern::Tuple(subs) | Pattern::Or(subs) => subs
+        .iter()
+        .any(|sub| self.pattern_binds_word(body, *sub, depth + 1)),
+      Pattern::Array(elems) => elems.iter().any(|elem| match elem {
+        ArrayPatternElement::Pattern(sub) | ArrayPatternElement::Rest(Some(sub)) =>
+          self.pattern_binds_word(body, *sub, depth + 1),
+        ArrayPatternElement::Rest(None) => false,
+      }),
+      Pattern::Record { fields, .. } => fields
+        .iter()
+        .any(|field| self.pattern_binds_word(body, field.pattern, depth + 1)),
+      Pattern::PathVariant { fields, .. } => fields
+        .iter()
+        .any(|field| self.pattern_binds_word(body, field.pattern, depth + 1)),
+      Pattern::Range { start, end, .. } =>
+        self.pattern_binds_word(body, *start, depth + 1)
+          || self.pattern_binds_word(body, *end, depth + 1),
+      Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. } =>
+        false,
+    }
+  }
+
+  fn walk_statements(
+    &mut self,
+    body: &Body,
+    statements: &[Statement],
+    shadowed: &mut bool,
+    depth: usize,
+  ) {
+    if depth > 256 {
+      return;
+    }
+    // Local `fn` names are hoisted over the whole statement list.
+    for statement in statements {
+      if let Statement::LocalFn { name, .. } = statement
+        && name == self.word
+      {
+        *shadowed = true;
+      }
+    }
+    for statement in statements {
+      match statement {
+        Statement::LocalFn { definition, .. } => {
+          self.walk_expr(body, *definition, *shadowed, depth + 1);
+        },
+        Statement::Let {
+          pattern,
+          init,
+          else_block,
+          ..
+        } => {
+          self.walk_expr(body, *init, *shadowed, depth + 1);
+          if let Some(else_id) = else_block {
+            // The `else` block does not see the pattern's bindings.
+            self.walk_expr(body, *else_id, *shadowed, depth + 1);
+          }
+          if self.pattern_binds_word(body, *pattern, 0) {
+            *shadowed = true;
+          }
+        },
+        Statement::Assign { target, value, .. } => {
+          self.walk_expr(body, *target, *shadowed, depth + 1);
+          self.walk_expr(body, *value, *shadowed, depth + 1);
+        },
+        Statement::Expr(id) => self.walk_expr(body, *id, *shadowed, depth + 1),
+        Statement::Return(value) =>
+          if let Some(id) = value {
+            self.walk_expr(body, *id, *shadowed, depth + 1);
+          },
+        Statement::For {
+          pattern,
+          iterable,
+          body: loop_body,
+        } => {
+          match iterable {
+            ForIterable::Range { start, end, .. } => {
+              self.walk_expr(body, *start, *shadowed, depth + 1);
+              self.walk_expr(body, *end, *shadowed, depth + 1);
+            },
+            ForIterable::Expr(id) => self.walk_expr(body, *id, *shadowed, depth + 1),
+          }
+          let inner = *shadowed || self.pattern_binds_word(body, *pattern, 0);
+          self.walk_expr(body, *loop_body, inner, depth + 1);
+        },
+        Statement::While {
+          condition,
+          body: loop_body,
+        } => {
+          let inner = match condition {
+            IfCondition::Expr(id) => {
+              self.walk_expr(body, *id, *shadowed, depth + 1);
+              *shadowed
+            },
+            IfCondition::Let { pattern, value } => {
+              self.walk_expr(body, *value, *shadowed, depth + 1);
+              *shadowed || self.pattern_binds_word(body, *pattern, 0)
+            },
+          };
+          self.walk_expr(body, *loop_body, inner, depth + 1);
+        },
+        Statement::Break | Statement::Continue | Statement::Unsupported { .. } => {},
+      }
+    }
+  }
+
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per expression kind in the shadow walk"
+  )]
+  fn walk_expr(&mut self, body: &Body, id: ExprId, shadowed: bool, depth: usize) {
+    if depth > 256 {
+      return;
+    }
+    if self.targets.contains(&id) {
+      if !shadowed {
+        self.found_unshadowed = true;
+      }
+      return;
+    }
+    let Some(expr) = body.exprs.get(id.index()) else {
+      return;
+    };
+    match expr {
+      Expr::Closure {
+        params,
+        body: inner,
+        ..
+      } => {
+        let inner_shadowed = shadowed
+          || params
+            .iter()
+            .any(|param| self.param_binds_word(body, param));
+        self.walk_expr(body, *inner, inner_shadowed, depth + 1);
+      },
+      Expr::Block { statements, tail } => {
+        let mut inner_shadowed = shadowed;
+        self.walk_statements(body, statements, &mut inner_shadowed, depth + 1);
+        if let Some(tail_id) = tail {
+          self.walk_expr(body, *tail_id, inner_shadowed, depth + 1);
+        }
+      },
+      Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      } => {
+        let then_shadowed = match condition {
+          IfCondition::Expr(cond) => {
+            self.walk_expr(body, *cond, shadowed, depth + 1);
+            shadowed
+          },
+          IfCondition::Let { pattern, value } => {
+            self.walk_expr(body, *value, shadowed, depth + 1);
+            shadowed || self.pattern_binds_word(body, *pattern, 0)
+          },
+        };
+        self.walk_expr(body, *then_branch, then_shadowed, depth + 1);
+        if let Some(else_id) = else_branch {
+          self.walk_expr(body, *else_id, shadowed, depth + 1);
+        }
+      },
+      Expr::Match { subject, arms } => {
+        self.walk_expr(body, *subject, shadowed, depth + 1);
+        for arm in arms {
+          let arm_shadowed = shadowed || self.pattern_binds_word(body, arm.pattern, 0);
+          if let Some(guard) = arm.guard {
+            self.walk_expr(body, guard, arm_shadowed, depth + 1);
+          }
+          self.walk_expr(body, arm.body, arm_shadowed, depth + 1);
+        }
+      },
+      Expr::Handle { expr, clauses } => {
+        self.walk_expr(body, *expr, shadowed, depth + 1);
+        for clause in clauses {
+          let (params, clause_body) = match clause {
+            HandlerClause::Operation { params, body, .. }
+            | HandlerClause::Return { params, body } => (params, *body),
+          };
+          let inner_shadowed = shadowed
+            || params
+              .iter()
+              .any(|param| self.param_binds_word(body, param));
+          self.walk_expr(body, clause_body, inner_shadowed, depth + 1);
+        }
+      },
+      Expr::Member { object, .. } => self.walk_expr(body, *object, shadowed, depth + 1),
+      Expr::Call { callee, args, .. } => {
+        self.walk_expr(body, *callee, shadowed, depth + 1);
+        for arg in args {
+          match arg {
+            CallArg::Positional(arg_id)
+            | CallArg::Spread(arg_id)
+            | CallArg::Named { value: arg_id, .. } => {
+              self.walk_expr(body, *arg_id, shadowed, depth + 1);
+            },
+          }
+        }
+      },
+      Expr::Record { fields } =>
+        for field in fields {
+          match field {
+            RecordField::Field { value, .. } => {
+              self.walk_expr(body, *value, shadowed, depth + 1);
+            },
+            RecordField::Spread(spread) => {
+              self.walk_expr(body, *spread, shadowed, depth + 1);
+            },
+          }
+        },
+      Expr::Jsx {
+        tag,
+        attributes,
+        children,
+      } => {
+        if let JsxTag::Component(tag_expr) = tag {
+          self.walk_expr(body, *tag_expr, shadowed, depth + 1);
+        }
+        for attribute in attributes {
+          self.walk_expr(body, attribute.value(), shadowed, depth + 1);
+        }
+        for child in children {
+          self.walk_expr(body, *child, shadowed, depth + 1);
+        }
+      },
+      Expr::Array(elems) | Expr::Tuple(elems) | Expr::Template { exprs: elems, .. } => {
+        for elem in elems {
+          self.walk_expr(body, *elem, shadowed, depth + 1);
+        }
+      },
+      Expr::Unary { arg, .. } => self.walk_expr(body, *arg, shadowed, depth + 1),
+      Expr::Binary {
+        left: a, right: b, ..
+      }
+      | Expr::Range {
+        start: a, end: b, ..
+      }
+      | Expr::Index {
+        object: a,
+        index: b,
+      }
+      | Expr::Pipe { left: a, right: b } => {
+        self.walk_expr(body, *a, shadowed, depth + 1);
+        self.walk_expr(body, *b, shadowed, depth + 1);
+      },
+      Expr::New { callee, args } => {
+        self.walk_expr(body, *callee, shadowed, depth + 1);
+        for arg in args {
+          self.walk_expr(body, *arg, shadowed, depth + 1);
+        }
+      },
+      Expr::Propagate(inner)
+      | Expr::Try(inner)
+      | Expr::Await(inner)
+      | Expr::Unsafe(inner)
+      | Expr::Spread(inner) => self.walk_expr(body, *inner, shadowed, depth + 1),
+      Expr::Return(value) =>
+        if let Some(inner) = value {
+          self.walk_expr(body, *inner, shadowed, depth + 1);
+        },
+      Expr::Name(_)
+      | Expr::Path(_)
+      | Expr::StringLiteral(_)
+      | Expr::NumberLiteral(_)
+      | Expr::BooleanLiteral(_)
+      | Expr::Break
+      | Expr::Continue
+      | Expr::Unsupported { .. } => {},
+    }
   }
 }
 
@@ -611,6 +1018,83 @@ mod tests {
       assert!(got.contains(expected), "{label}: {got}");
       assert!(!got.contains("Adds two numbers"), "{label}: {got}");
     }
+
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn jsdoc_skips_closure_param_and_local_fn_shadows_of_an_import() {
+    // Regression: `expr.is_some()` proved only that *some* name
+    // expression sat at the cursor, not that it resolved to the
+    // import. A closure parameter or a block-local `fn` shadowing
+    // the import name still carried the import's `.d.ts` JSDoc.
+    // JSDoc may attach only when the name expression actually
+    // resolves to the import binding (scope-aware lookup).
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+      "sumu-lsp-jsdoc-shadow-test-{}-{unique}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |rel: &str, text: &str| {
+      let path = root.join(rel);
+      std::fs::create_dir_all(path.parent().expect("parent")).expect("create dirs");
+      std::fs::write(path, text).expect("write fixture");
+    };
+    write(
+      "node_modules/libpkg/package.json",
+      "{\"name\":\"libpkg\",\"type\":\"module\",\"exports\":{\".\":{\"types\":\"./index.d.ts\",\"import\":\"./index.js\"}}}",
+    );
+    write(
+      "node_modules/libpkg/index.d.ts",
+      "/** Adds two numbers. */\nexport declare function add(a: number, b: number): number;\n",
+    );
+    write(
+      "node_modules/libpkg/index.js",
+      "export function add(a, b) { return a + b }\n",
+    );
+    let source = "import { add } from 'libpkg'\n\
+                  export fn f() -> Int {\n  \
+                    let g = (add: Int) => add + 1\n  \
+                    g(2)\n\
+                  }\n\
+                  export fn h() -> Int {\n  \
+                    fn add(x: Int) -> Int = x + 1\n  \
+                    add(2)\n\
+                  }\n\
+                  export fn genuine() -> Int with Js {\n  \
+                    add(1, 2)\n\
+                  }\n";
+    let uri = format!("file://{}/src/m.tg", root.display());
+
+    let mut server = Server::new();
+    server.open_document(uri, source.to_owned());
+    let doc = server.docs.values().next().expect("open document");
+    let at = |needle: &str, delta: usize| source.find(needle).expect("fixture needle") + delta;
+    let hover = |offset: usize| server.hover_text(doc, "add", offset);
+
+    // The closure-parameter shadow shows its own type, never the
+    // import's JSDoc.
+    let shadowed = hover(at("add + 1", 1)).expect("closure shadow hover");
+    assert!(shadowed.contains("add: Int"), "closure shadow: {shadowed}");
+    assert!(
+      !shadowed.contains("Adds two numbers"),
+      "closure shadow: {shadowed}"
+    );
+
+    // The block-local `fn add` call likewise stays clean.
+    let local = hover(at("add(2)", 1));
+    assert!(
+      local
+        .as_deref()
+        .is_none_or(|got| !got.contains("Adds two numbers")),
+      "local-fn shadow must stay clean, got {local:?}"
+    );
+
+    // A genuine use of the import still carries the JSDoc.
+    let genuine = hover(at("add(1, 2)", 1)).expect("genuine import hover");
+    assert!(genuine.contains("Adds two numbers"), "genuine: {genuine}");
 
     let _ = std::fs::remove_dir_all(&root);
   }
