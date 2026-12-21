@@ -607,6 +607,19 @@ fn uninformed_pattern_leaves_copy_in_let_and_if_let() {
 }
 
 #[test]
+fn top_level_pattern_leaf_copy_scans_later_fn_bodies() {
+  // DeepSeek final-review MEDIUM: a top-level `let` pattern's
+  // uninformed leaf falls back to uses in later items' bodies —
+  // including a later `fn` capturing the leaf — so mutating it in
+  // that fn copies on bind and leaves the subject unchanged.
+  let stdout = compile_and_run(
+    "top-level-pattern-later-fn",
+    "struct Point { x: Int, y: Int }\nlet pair = [Point { x: 1, y: 2 }, 1]\nlet [q, 1] = pair\nfn bump() -> Int {\n  q.x = 8\n  q.x\n}\nconsole.log(bump())\nconsole.log(pair[0].x)\n",
+  );
+  assert_eq!(stdout, "8\n1\n");
+}
+
+#[test]
 fn uninformed_pattern_leaves_copy_in_for_and_while_let() {
   // S4 round-3 MED (loop twins): the same body-use fallback decides
   // copies for uninformed leaves of `for` and `while let` patterns.

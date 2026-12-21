@@ -441,7 +441,8 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
         for (index, stmt) in with.body.statements.iter().enumerate() {
           // A pattern `let`'s following statements are the rest of
           // this body plus the later top-level items' bodies (each
-          // top-level statement is its own body).
+          // top-level statement is its own body, and a later `fn`
+          // body may capture the binding).
           let pattern_let = match stmt {
             togi_hir::Statement::Let { pattern, .. } =>
               !matches!(
@@ -457,6 +458,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
               .iter()
               .filter_map(|next| match next {
                 Item::TopLevel(next_top) => Some(togi_hir::function_body(db, file, next_top.id)),
+                Item::Function(next_fn) => Some(togi_hir::function_body(db, file, next_fn.id)),
                 _ => None,
               })
               .collect(),
