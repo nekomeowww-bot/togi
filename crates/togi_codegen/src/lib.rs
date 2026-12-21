@@ -408,6 +408,14 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
         emitter.normalize_option_return = (fn_item.is_exported_value(&tree.tree) || listed)
           && togi_types::fn_return_type(db, package, file, fn_item.id)
             .is_some_and(|ty| ty.option_inner().is_some());
+        // ADR-0016 emission consequence: an exported function whose
+        // row performs nothing (no effects, no row variables) is
+        // annotated `/* @__NO_SIDE_EFFECTS__ */` in the emitted
+        // JavaScript, so downstream bundlers tree-shake it.
+        let pure_export = !fn_item.is_method()
+          && (fn_item.is_exported_value(&tree.tree) || listed)
+          && fn_row.effects.is_empty()
+          && fn_row.vars.is_empty();
         let statement = emitter.lower_function(
           fn_item,
           &tree.tree,
@@ -416,6 +424,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
           &tree.source_map,
           needs_evidence,
           is_gen,
+          pure_export,
         );
         emitter.normalize_option_return = saved_normalize;
         emitter.scopes[0] = saved;

@@ -27,6 +27,7 @@ export * from './origin.js';
 
 ## origin.tg → origin.js
 
+/* @__NO_SIDE_EFFECTS__ */
 export function same() {
   return 'same-origin';
 }

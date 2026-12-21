@@ -154,6 +154,66 @@ pub fn strict_contracts_from_package_json(text: &str) -> bool {
     .is_some_and(|value| value.as_bool() == Some(true))
 }
 
+/// The `togi.pureFunctions` list for `path` (a file path, or a
+/// package directory): the nearest `package.json` at or above it
+/// decides, exactly as for [`strict_contracts_for_path`].
+#[must_use]
+pub fn pure_functions_for_path(path: &Path) -> Vec<String> {
+  let start = if path.is_dir() {
+    path.to_path_buf()
+  } else {
+    path
+      .parent()
+      .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf)
+  };
+  for dir in start.ancestors() {
+    if let Ok(text) = fs::read_to_string(dir.join("package.json")) {
+      return pure_functions_from_package_json(&text);
+    }
+  }
+  Vec::new()
+}
+
+/// Parses the `togi.pureFunctions` list out of `package.json` text.
+///
+/// ADR-0016's project-config purity source: the key is frozen as
+/// `pureFunctions` in the `togi` field; only an array of strings
+/// counts, every other shape reads as no list.
+#[must_use]
+pub fn pure_functions_from_package_json(text: &str) -> Vec<String> {
+  let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text) else {
+    return Vec::new();
+  };
+  match parsed
+    .get("togi")
+    .and_then(|togi| togi.get("pureFunctions"))
+  {
+    Some(serde_json::Value::Array(items)) => items
+      .iter()
+      .filter_map(|item| item.as_str().map(ToOwned::to_owned))
+      .collect(),
+    _ => Vec::new(),
+  }
+}
+
+#[cfg(test)]
+mod pure_functions_tests {
+  use super::pure_functions_from_package_json;
+
+  #[test]
+  fn reads_the_frozen_pure_functions_key() {
+    let text = "{\"togi\":{\"pureFunctions\":[\"cfgPure\", 1, \"dep/f\"]}}";
+    assert_eq!(pure_functions_from_package_json(text), ["cfgPure", "dep/f"]);
+    let empty: Vec<String> = Vec::new();
+    assert_eq!(pure_functions_from_package_json("{\"togi\":{}}"), empty);
+    assert_eq!(pure_functions_from_package_json("not json"), empty);
+    assert_eq!(
+      pure_functions_from_package_json("{\"togi\":{\"pureFunctions\":\"cfgPure\"}}"),
+      empty
+    );
+  }
+}
+
 /// The module specifier of an import/re-export item, when it has one.
 #[must_use]
 pub fn item_specifier(item: &togi_hir::Item) -> Option<&str> {

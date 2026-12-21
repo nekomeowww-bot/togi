@@ -880,8 +880,13 @@ impl Checker<'_> {
           let _ = self.infer(arg.expr, None);
         }
         // Every call on an `Extern` value performs `Js`, except the
-        // pure built-in list (one table: `is_pure_extern_callee`).
-        if pruned.is_extern() && !is_pure_extern_callee(&self.path_segments(callee)) {
+        // pure built-in list (one table: `is_pure_extern_callee`) and
+        // imported functions known pure by annotation or config
+        // (ADR-0016 sources 2+3).
+        if pruned.is_extern()
+          && !is_pure_extern_callee(&self.path_segments(callee))
+          && !self.extern_callee_is_pure(callee)
+        {
           self.add_effect(native_js_app(), call_id);
         }
         self.call_rows.insert(call_id, EffectRow::empty());

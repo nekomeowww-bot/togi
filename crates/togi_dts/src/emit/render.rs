@@ -197,8 +197,16 @@ impl Ctx<'_> {
       .or_else(|| inferred.return_type.clone())
       .unwrap_or_else(Type::unknown);
     let ret = self.promise_ret(&ret, &row);
+    // ADR-0016 emission consequence: an exported function whose row
+    // performs nothing carries `/* @__NO_SIDE_EFFECTS__ */` in the
+    // emitted declaration, mirroring the emitted JavaScript.
+    let pure_prefix = if row.effects.is_empty() && row.vars.is_empty() {
+      "/* @__NO_SIDE_EFFECTS__ */\n"
+    } else {
+      ""
+    };
     format!(
-      "export function {exported_name}{}({}): {ret};",
+      "{pure_prefix}export function {exported_name}{}({}): {ret};",
       generics_str(&generics),
       param_text.join(", ")
     )

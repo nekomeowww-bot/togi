@@ -22,7 +22,13 @@ pub mod pkg_interface;
 pub mod signatures;
 pub mod ty;
 
-pub use pkg_interface::{SUPPORTED_INTERFACE_VERSION, bare_pkg_fn_type, split_bare};
+pub use pkg_interface::{
+  SUPPORTED_INTERFACE_VERSION,
+  bare_pkg_fn_is_pure,
+  bare_pkg_fn_type,
+  relative_fn_is_pure,
+  split_bare,
+};
 
 pub use crate::{
   infer::{

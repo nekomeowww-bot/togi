@@ -8,7 +8,10 @@
 //! (no `togi_dts` dependency, which would cycle) with a tiny JSON
 //! reader for `package.json`.
 
-use std::path::{Path, PathBuf};
+use std::{
+  collections::BTreeSet,
+  path::{Path, PathBuf},
+};
 
 use togi_db::{Db, Package};
 
@@ -854,4 +857,333 @@ fn parse_fn_signature(signature: &str, module: &str) -> Option<Type> {
     parse_type(ret_text, &ctx),
     row,
   ))
+}
+
+// ---------- pure extern annotations and lists (ADR-0016, sources 2+3) ----------
+
+/// The `togi.pureFunctions` entries of a parsed `package.json`: the
+/// frozen config key (ADR-0016's project-config purity source). Only
+/// an array of strings counts; every other shape reads as no list.
+fn pure_function_entries(json: &Json) -> Vec<String> {
+  match json.get("togi").and_then(|togi| togi.get("pureFunctions")) {
+    Some(Json::Arr(items)) => items
+      .iter()
+      .filter_map(|item| match item {
+        Json::Str(entry) => Some(entry.clone()),
+        _ => None,
+      })
+      .collect(),
+    _ => Vec::new(),
+  }
+}
+
+/// The `togi.pureFunctions` list of the nearest `package.json` at or
+/// above `root` (the importing package's own config, mirroring the
+/// `strictContracts` reader in `togi_cli`): the first readable
+/// `package.json` decides, even when it carries no list.
+fn app_pure_functions(root: &str) -> Vec<String> {
+  if root.is_empty() {
+    return Vec::new();
+  }
+  for dir in Path::new(root).ancestors() {
+    if let Some(json) = fs_read_json(&dir.join("package.json")) {
+      return pure_function_entries(&json);
+    }
+  }
+  Vec::new()
+}
+
+/// Whether a `togi.pureFunctions` entry names `imported` (bare), or
+/// the qualified `specifier/imported` / `specifier.imported` forms.
+fn pure_entry_names(entry: &str, specifier: &str, imported: &str) -> bool {
+  entry == imported
+    || entry == format!("{specifier}/{imported}")
+    || entry == format!("{specifier}.{imported}")
+}
+
+/// Every string leaf of an `exports` value (used to find the
+/// JavaScript entry behind a condition object).
+fn all_export_strings(value: &Json, out: &mut Vec<String>) {
+  match value {
+    Json::Str(text) => out.push(text.clone()),
+    Json::Arr(items) =>
+      for item in items {
+        all_export_strings(item, out);
+      },
+    Json::Obj(entries) =>
+      for (_, value) in entries {
+        all_export_strings(value, out);
+      },
+    Json::Other => {},
+  }
+}
+
+/// Candidate JavaScript entries for `sub` of the package at
+/// `pkg_dir`: the `exports` strings that are `.js`/`.mjs`/`.cjs`
+/// (never `.d.ts`), the `.d.ts` sibling substitutions, and the
+/// conventional `index.js` / `dist/index.js` fallbacks.
+fn js_candidates(
+  pkg_dir: &Path,
+  sub: &str,
+  pkg_json: Option<&Json>,
+  dts: Option<&Path>,
+) -> Vec<PathBuf> {
+  let mut candidates: Vec<PathBuf> = Vec::new();
+  let mut push = |path: PathBuf| {
+    if !candidates.contains(&path) {
+      candidates.push(path);
+    }
+  };
+  if let Some(json) = pkg_json
+    && let Some(exports) = json.get("exports")
+  {
+    let key = if sub.is_empty() {
+      ".".to_owned()
+    } else {
+      format!("./{sub}")
+    };
+    let target = match exports {
+      Json::Obj(entries)
+        if !entries.is_empty() && entries.iter().all(|(k, _)| !k.starts_with('.')) =>
+        Some(exports.clone()),
+      _ => entries_get(exports, &key).cloned(),
+    };
+    if let Some(target) = &target {
+      let mut strings = Vec::new();
+      all_export_strings(target, &mut strings);
+      for text in strings {
+        let rel = text.strip_prefix("./").unwrap_or(&text);
+        let is_js = ["js", "mjs", "cjs"]
+          .iter()
+          .any(|ext| rel.ends_with(&format!(".{ext}")));
+        if is_js && !rel.ends_with(".d.ts") {
+          push(pkg_dir.join(rel));
+        }
+      }
+    }
+  }
+  if let Some(dts) = dts
+    && let Some(file_name) = dts.file_name().and_then(|name| name.to_str())
+    && let Some(stem) = [".d.ts", ".d.mts", ".d.cts"]
+      .iter()
+      .find_map(|suffix| file_name.strip_suffix(suffix))
+  {
+    let parent = dts.parent().unwrap_or(pkg_dir);
+    for ext in ["js", "mjs", "cjs"] {
+      push(parent.join(format!("{stem}.{ext}")));
+    }
+  }
+  if sub.is_empty() {
+    push(pkg_dir.join("index.js"));
+    push(pkg_dir.join("dist/index.js"));
+  }
+  candidates
+}
+
+fn entries_get<'a>(value: &'a Json, key: &str) -> Option<&'a Json> {
+  match value {
+    Json::Obj(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+    _ => None,
+  }
+}
+
+/// Reads one leading word (a JS identifier or keyword) starting at
+/// `text`, skipping whitespace and comments before it; returns the
+/// word and the remainder after it.
+fn next_word(text: &str) -> Option<(String, &str)> {
+  let mut rest = text.trim_start();
+  loop {
+    if let Some(stripped) = rest.strip_prefix("//") {
+      rest = stripped.split('\n').nth(1).map_or("", str::trim_start);
+    } else if let Some(stripped) = rest.strip_prefix("/*") {
+      rest = stripped.split("*/").nth(1).map_or("", str::trim_start);
+    } else {
+      break;
+    }
+  }
+  let end = rest
+    .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'))
+    .unwrap_or(rest.len());
+  if end == 0 {
+    return None;
+  }
+  Some((rest[.. end].to_owned(), &rest[end ..]))
+}
+
+/// The name declared right after a `/* @__NO_SIDE_EFFECTS__ */`
+/// marker: `export (declare)? (default)? (async)? function NAME`,
+/// `export (const|let|var) NAME`, and the `default` alias of the
+/// `export default …` forms. Anything else (a call-site annotation,
+/// a plain expression) names nothing.
+fn pure_decl_name(after: &str) -> Option<BTreeSet<String>> {
+  let (mut word, mut rest) = next_word(after)?;
+  let mut is_default = false;
+  if word == "export" {
+    (word, rest) = next_word(rest)?;
+  }
+  if word == "declare" {
+    (word, rest) = next_word(rest)?;
+  }
+  if word == "default" {
+    is_default = true;
+    (word, rest) = next_word(rest)?;
+  }
+  if word == "async" {
+    (word, rest) = next_word(rest)?;
+  }
+  let mut names = BTreeSet::new();
+  if matches!(word.as_str(), "function" | "const" | "let" | "var") {
+    if word == "function"
+      && let Some(stripped) = rest.trim_start().strip_prefix('*')
+    {
+      rest = stripped;
+    }
+    let (name, _) = next_word(rest)?;
+    names.insert(name);
+  } else if is_default {
+    // `export default <expression>`: the default binding itself is
+    // the annotated declaration.
+    names.insert("default".to_owned());
+  }
+  if is_default {
+    names.insert("default".to_owned());
+  }
+  if names.is_empty() { None } else { Some(names) }
+}
+
+/// The export names carrying a `/* @__NO_SIDE_EFFECTS__ */`
+/// annotation in `text` (ADR-0016 source 2): the marker inside a
+/// block comment immediately preceding the export's declaration.
+fn annotated_pure_names(text: &str) -> BTreeSet<String> {
+  let mut names = BTreeSet::new();
+  let mut rest = text;
+  while let Some(at) = rest.find("@__NO_SIDE_EFFECTS__") {
+    let after = &rest[at + "@__NO_SIDE_EFFECTS__".len() ..];
+    let Some(end) = after.find("*/") else {
+      break;
+    };
+    let tail = &after[end + 2 ..];
+    if let Some(declared) = pure_decl_name(tail) {
+      names.extend(declared);
+    }
+    rest = tail;
+  }
+  names
+}
+
+/// Whether any candidate file exists and annotates `imported` pure.
+fn any_file_annotates_pure(candidates: &[PathBuf], imported: &str) -> bool {
+  candidates.iter().any(|path| {
+    std::fs::read_to_string(path).is_ok_and(|text| annotated_pure_names(&text).contains(imported))
+  })
+}
+
+/// Whether the bare package's `imported` export is known pure.
+///
+/// ADR-0016 sources 2+3: annotated `/* @__NO_SIDE_EFFECTS__ */` in
+/// its JavaScript (or `.d.ts`), listed in the dependency's own
+/// `togi.pureFunctions`, or listed in the importing package's
+/// `togi.pureFunctions` (bare or qualified entries). The annotation
+/// is read from the resolved files by this crate's own scan: the
+/// `togi_dts` `JSDoc` seam reads `/** */` comments off `.d.ts`
+/// declarations through tsrs, whose program never loads the `.js`
+/// the annotation lives in, and a plain `/* */` marker is not a
+/// `JSDoc` node there.
+#[must_use]
+pub fn bare_pkg_fn_is_pure(db: &dyn Db, package: Package, specifier: &str, imported: &str) -> bool {
+  let Some((pkg, sub)) = split_bare(specifier) else {
+    return false;
+  };
+  let root = package.root(db);
+  if app_pure_functions(root)
+    .iter()
+    .any(|entry| pure_entry_names(entry, specifier, imported))
+  {
+    return true;
+  }
+  let Some(pkg_dir) = find_pkg_dir(root, &pkg) else {
+    return false;
+  };
+  let pkg_json = fs_read_json(&pkg_dir.join("package.json"));
+  if let Some(json) = &pkg_json
+    && pure_function_entries(json).iter().any(|entry| {
+      pure_entry_names(entry, specifier, imported) || pure_entry_names(entry, &pkg, imported)
+    })
+  {
+    return true;
+  }
+  let dts = resolve_dts(&pkg_dir, pkg_json.as_ref(), &sub);
+  let mut candidates = js_candidates(&pkg_dir, &sub, pkg_json.as_ref(), dts.as_deref());
+  if let Some(dts) = &dts {
+    candidates.push(dts.clone());
+  }
+  any_file_annotates_pure(&candidates, imported)
+}
+
+/// Whether the relative specifier's `imported` export is annotated pure.
+///
+/// The annotation is read from the file the specifier resolves to
+/// (relative to `from_dir`, the importing source file's directory).
+/// Relative targets carry no package config of their own, so only
+/// the annotation counts.
+#[must_use]
+pub fn relative_fn_is_pure(from_dir: &Path, specifier: &str, imported: &str) -> bool {
+  if !specifier.starts_with("./") && !specifier.starts_with("../") {
+    return false;
+  }
+  let base = from_dir.join(specifier);
+  let mut candidates = vec![base.clone()];
+  for ext in ["js", "mjs", "cjs", "ts", "d.ts"] {
+    candidates.push(base.with_extension(ext));
+  }
+  for file in ["index.js", "index.mjs", "index.d.ts"] {
+    candidates.push(base.join(file));
+  }
+  any_file_annotates_pure(&candidates, imported)
+}
+
+#[cfg(test)]
+mod pure_tests {
+  use super::{annotated_pure_names, parse_json, pure_decl_name, pure_function_entries};
+
+  #[test]
+  fn annotation_precedes_export_function() {
+    let text = "/* @__NO_SIDE_EFFECTS__ */\nexport function pureAdd(a, b) { return a + b }\n";
+    assert_eq!(
+      annotated_pure_names(text).into_iter().collect::<Vec<_>>(),
+      ["pureAdd"]
+    );
+  }
+
+  #[test]
+  fn annotation_forms_and_non_declarations() {
+    let text = "export function raw(a) { return a }\n\
+      /* @__NO_SIDE_EFFECTS__ */ export const inc = (a) => a + 1\n\
+      /* @__NO_SIDE_EFFECTS__ */\nconst tally = (a) => a\n\
+      foo(/* @__NO_SIDE_EFFECTS__ */ bar())\n\
+      /** doc @__NO_SIDE_EFFECTS__ */ export async function load() {}\n";
+    let names = annotated_pure_names(text);
+    assert!(names.contains("inc"), "{names:?}");
+    assert!(names.contains("tally"), "{names:?}");
+    assert!(names.contains("load"), "{names:?}");
+    assert!(!names.contains("raw"), "{names:?}");
+    assert!(!names.contains("bar"), "{names:?}");
+  }
+
+  #[test]
+  fn default_export_names_default() {
+    let names = pure_decl_name("export default function main() {}").unwrap();
+    assert!(
+      names.contains("main") && names.contains("default"),
+      "{names:?}"
+    );
+  }
+
+  #[test]
+  fn pure_functions_entries_read_the_frozen_key() {
+    let json = parse_json("{\"togi\":{\"pureFunctions\":[\"a\", 1, \"b/c\"]}}").unwrap();
+    assert_eq!(pure_function_entries(&json), ["a", "b/c"]);
+    let other = parse_json("{\"togi\":{\"strictContracts\":true}}").unwrap();
+    assert_eq!(pure_function_entries(&other), Vec::<String>::new());
+  }
 }

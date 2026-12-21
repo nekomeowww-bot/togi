@@ -150,6 +150,7 @@ console.log(label);
 
 ## shape.tg → shape.js
 
+/* @__NO_SIDE_EFFECTS__ */
 export function originItem() {
   return {
     name: 'origin',

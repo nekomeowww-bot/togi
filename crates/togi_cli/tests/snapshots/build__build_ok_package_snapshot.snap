@@ -25,9 +25,11 @@ console.log(add(20, 22));
 /** @togi-interface 1 */
 
 /** @togi fn add(a: Int, b: Int) -> Int */
+/* @__NO_SIDE_EFFECTS__ */
 export function add(a: number, b: number): number;
 
 ## math.js
+/* @__NO_SIDE_EFFECTS__ */
 export function add(a, b) {
   return a + b;
 }

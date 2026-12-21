@@ -392,6 +392,58 @@ impl Checker<'_> {
     None
   }
 
+  /// Whether the `Extern` callee at `callee` is an imported function
+  /// known pure (ADR-0016 sources 2+3): annotated
+  /// `/* @__NO_SIDE_EFFECTS__ */` in the dependency, or listed in a
+  /// `togi.pureFunctions` config. A local scope binding shadowing
+  /// the import name disqualifies it; a namespace import counts
+  /// only its direct member (`dep.fn()`).
+  pub(super) fn extern_callee_is_pure(&mut self, callee: ExprId) -> bool {
+    let segments = self.path_segments(callee);
+    let Some(head) = segments.first() else {
+      return false;
+    };
+    if self.scopes.iter().any(|scope| scope.contains_key(head)) {
+      return false;
+    }
+    for item in self.tree.items.clone() {
+      let Item::Import(import) = &item else {
+        continue;
+      };
+      let Some(source) = import.source.as_deref() else {
+        continue;
+      };
+      let Some(binding) = import
+        .bindings
+        .iter()
+        .find(|binding| &binding.local == head)
+      else {
+        continue;
+      };
+      let imported = if binding.kind == togi_hir::ImportBindingKind::Namespace {
+        if segments.len() != 2 {
+          return false;
+        }
+        segments[1].clone()
+      } else {
+        if segments.len() != 1 {
+          return false;
+        }
+        binding.imported.clone()
+      };
+      if crate::pkg_interface::split_bare(source).is_some() {
+        return crate::pkg_interface::bare_pkg_fn_is_pure(self.db, self.package, source, &imported);
+      }
+      let file_abs = std::path::Path::new(self.package.root(self.db)).join(self.file.path(self.db));
+      let from_dir = file_abs.parent().map_or_else(
+        || std::path::Path::new(".").to_path_buf(),
+        std::path::Path::to_path_buf,
+      );
+      return crate::pkg_interface::relative_fn_is_pure(&from_dir, source, &imported);
+    }
+    false
+  }
+
   pub(super) fn body_type(&mut self, id: HirTypeId, top_param: bool, at: IssueAt) -> Type {
     let shim = ModuleItemTree {
       items: self.tree.items.clone(),

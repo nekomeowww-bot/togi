@@ -632,3 +632,74 @@ fn check_strict_contracts_package_fails_unproven() {
     "without strictContracts the package passes: {stderr}"
   );
 }
+
+#[test]
+fn check_pure_extern_annotation_and_config_need_no_js() {
+  // ADR-0016 purity sources 2+3 (ACS 41): an annotated or configured
+  // pure extern call needs no `with Js`; the unannotated twin does.
+  let dir = root("pure-extern");
+  let dep = |name: &str, dts: &str, js: &str, extra: &str| {
+    write(
+      &dir,
+      &format!("node_modules/{name}/package.json"),
+      &format!(
+        "{{\"name\":\"{name}\",\"type\":\"module\",\
+         \"exports\":{{\".\":{{\"types\":\"./index.d.ts\",\"import\":\"./index.js\"}}}}\
+         {extra}}}\n"
+      ),
+    );
+    write(&dir, &format!("node_modules/{name}/index.d.ts"), dts);
+    write(&dir, &format!("node_modules/{name}/index.js"), js);
+  };
+  dep(
+    "puredep",
+    "export declare function pureAdd(a: number, b: number): number\n",
+    "/* @__NO_SIDE_EFFECTS__ */\nexport function pureAdd(a, b) { return a + b }\n",
+    "",
+  );
+  dep(
+    "cfgdep",
+    "export declare function cfgPure(a: number, b: number): number\n",
+    "export function cfgPure(a, b) { return a + b }\n",
+    ",\"togi\":{\"pureFunctions\":[\"cfgPure\"]}",
+  );
+  dep(
+    "rawdep",
+    "export declare function rawAdd(a: number, b: number): number\n",
+    "export function rawAdd(a, b) { return a + b }\n",
+    "",
+  );
+  write(
+    &dir,
+    "app/src/m.tg",
+    "import { pureAdd } from 'puredep'\n\
+     import { cfgPure } from 'cfgdep'\n\
+     import { rawAdd } from 'rawdep'\n\
+     export fn goodAnnotated() -> Int = pureAdd(1, 2)\n\
+     export fn goodConfigured() -> Int = cfgPure(1, 2)\n\
+     export fn badRaw() -> Int = rawAdd(1, 2)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["app"]);
+  assert_eq!(status, 1, "the unannotated twin must still fail: {stderr}");
+  assert!(
+    stderr.contains("exported function `badRaw` performs effects Js"),
+    "only badRaw may draw the missing-effects error: {stderr}"
+  );
+  assert!(
+    !stderr.contains("exported function `goodAnnotated`")
+      && !stderr.contains("exported function `goodConfigured`"),
+    "annotated/configured pure calls must not demand Js: {stderr}"
+  );
+
+  // Without the unannotated twin the package checks cleanly.
+  write(
+    &dir,
+    "app/src/m.tg",
+    "import { pureAdd } from 'puredep'\n\
+     import { cfgPure } from 'cfgdep'\n\
+     export fn goodAnnotated() -> Int = pureAdd(1, 2)\n\
+     export fn goodConfigured() -> Int = cfgPure(1, 2)\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, &["app"]);
+  assert_eq!(status, 0, "pure twins must check effect-free: {stderr}");
+}

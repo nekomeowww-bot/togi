@@ -6,6 +6,7 @@ description: "--- defaulted.tg\nlet greeting = fn(name) = 'hello ' + name\n\nexp
 
 const greeting = (name) => 'hello ' + name;
 export default greeting;
+/* @__NO_SIDE_EFFECTS__ */
 export function loud() {
   return 'LOUD';
 }
@@ -13,6 +14,7 @@ export function loud() {
 
 ## extra.tg → extra.js
 
+/* @__NO_SIDE_EFFECTS__ */
 export function triple(n) {
   return n * 3;
 }
@@ -57,9 +59,11 @@ console.log(handled());
 
 ## math.tg → math.js
 
+/* @__NO_SIDE_EFFECTS__ */
 export function add(a, b) {
   return a + b;
 }
+/* @__NO_SIDE_EFFECTS__ */
 export function multiply(a, b) {
   return a * b;
 }
@@ -74,6 +78,7 @@ export { default as greet } from './defaulted.js';
 export { triple, offset } from './extra.js';
 export * from './starred.js';
 export * as extraNs from './extra.js';
+/* @__NO_SIDE_EFFECTS__ */
 function handler() {
   return 'handled';
 }
@@ -82,6 +87,7 @@ export { handler as default };
 
 ## shapes.tg → shapes.js
 
+/* @__NO_SIDE_EFFECTS__ */
 export function origin() {
   return {
     x: 0,
@@ -97,6 +103,7 @@ console.log('side-effect loaded');
 
 ## starred.tg → starred.js
 
+/* @__NO_SIDE_EFFECTS__ */
 export function starValue() {
   return 'star';
 }

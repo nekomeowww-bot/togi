@@ -372,6 +372,7 @@ impl<'a> Emitter<'a> {
     tree_map: &ModuleItemTreeSourceMap,
     needs_evidence: bool,
     is_gen: bool,
+    pure_export: bool,
   ) -> Statement<'a> {
     let item_map = tree_map.item(item.id);
     let span = span_of(item_map.range);
@@ -473,7 +474,7 @@ impl<'a> Emitter<'a> {
       self.ident(&fn_js_name),
       &self.builder,
     );
-    let declaration = Declaration::new_function_declaration(
+    let mut declaration = Declaration::new_function_declaration(
       span,
       FunctionType::FunctionDeclaration,
       Some(id),
@@ -487,6 +488,12 @@ impl<'a> Emitter<'a> {
       Some(function_body),
       &self.builder,
     );
+    // oxc codegen prints `/* @__NO_SIDE_EFFECTS__ */` before a pure
+    // function declaration (ADR-0016): set for exported functions
+    // whose effect row is empty.
+    if pure_export && let Declaration::FunctionDeclaration(function) = &mut declaration {
+      function.pure = true;
+    }
     if item.is_exported_value(tree) || is_test_fn {
       let export = ModuleDeclaration::new_export_declaration(span, declaration, &self.builder);
       Statement::from(export)

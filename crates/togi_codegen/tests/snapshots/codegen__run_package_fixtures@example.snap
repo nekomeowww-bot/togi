@@ -40,6 +40,7 @@ export function Priority$label(self) {
     }
   }
 }
+/* @__NO_SIDE_EFFECTS__ */
 export function statusOf(task) {
   return task.done ? {
     type: 'Completed',
@@ -56,6 +57,7 @@ export function statusOf(task) {
 import { Priority$label, Task$isDone } from './models.js';
 const _togi_none_1 = Symbol.for('togi.none:1');
 import { statusOf } from './models.js';
+/* @__NO_SIDE_EFFECTS__ */
 export function summarize(tasks) {
   let lines = [`tasks: ${tasks.length}`];
   let doneCount = 0;
@@ -96,6 +98,7 @@ function firstMatching(items, keep) {
   }
   return _t7;
 }
+/* @__NO_SIDE_EFFECTS__ */
 export function describeError(error) {
   switch (error.type) {
     case 'ReadFailed': {
@@ -186,6 +189,7 @@ async function readText(path) {
   }
   return _t2;
 }
+/* @__NO_SIDE_EFFECTS__ */
 export function parseTasks(text) {
   let _t8;
   try {
