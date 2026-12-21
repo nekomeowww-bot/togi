@@ -43,7 +43,7 @@ impl JsConversion {
     }
   }
 
-  const fn is_unchecked(self) -> bool {
+  pub(super) const fn is_unchecked(self) -> bool {
     matches!(self, Self::ArrayFromJsUnchecked | Self::MapFromJsUnchecked)
   }
 

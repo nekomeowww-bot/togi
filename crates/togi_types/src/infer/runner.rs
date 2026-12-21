@@ -102,6 +102,7 @@ impl<'a> Checker<'a> {
       bindings: Vec::new(),
       return_stack: Vec::new(),
       unsafe_depth: 0,
+      unsafe_tainted_bindings: BTreeMap::new(),
       depth: 0,
       module_lets: BTreeMap::new(),
       sccs: None,

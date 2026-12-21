@@ -142,16 +142,24 @@ impl Checker<'_> {
         let object_ty = self.infer(*object, None);
         // Access prefers a field over a same-named method; a method
         // with no field twin is a bound function value.
-        self
-          .member_method_value(id, *object, &object_ty, name)
-          .map_or_else(
-            || {
-              let result = self.member_result(&object_ty, name);
-              self.check_no_field(id, &object_ty, name);
-              (result, false)
-            },
-            |ty| (ty, false),
-          )
+        if let Some(ty) = self.member_method_value(id, *object, &object_ty, name) {
+          (ty, false)
+        } else if name == "toJs" && self.js_conversion_value_rejected(&object_ty) {
+          // ADR-0024: `toJs` is a call-form conversion only; a
+          // bare member value has no copy arrow to bind and would
+          // read a missing property at runtime.
+          self.issues.push(TypeIssue::new(
+            TYPE_MISMATCH_CODE,
+            "`toJs` must be called: `xs.toJs()` copies an `Array`/`Map` to its JavaScript reference kind, so a bare `toJs` value is not the conversion"
+              .to_owned(),
+            IssueAt::Expr(id),
+          ));
+          (Type::extern_(), false)
+        } else {
+          let result = self.member_result(&object_ty, name);
+          self.check_no_field(id, &object_ty, name);
+          (result, false)
+        }
       },
       _ => return None,
     };

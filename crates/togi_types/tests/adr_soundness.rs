@@ -306,6 +306,74 @@ fn to_js_and_from_conversions_are_typed_and_unchecked_is_unsafe_gated() {
 }
 
 #[test]
+fn unsafe_conversion_alias_escape_and_to_js_holes_are_rejected() {
+  // F1: aliasing the unchecked conversion as a value inside
+  // `unsafe` must not launder it: calling the alias outside
+  // `unsafe` is rejected like a direct outside-`unsafe` use.
+  let alias = "fn f(a: JsArray<Int>) -> Array<Int> {\n  let g = unsafe { Array::fromJsUnchecked }\n  g(a)\n}\n";
+  assert_has_code(alias, "togi/type-mismatch");
+  assert!(rendered(alias).contains("unsafe"), "{}", rendered(alias));
+  // The alias chain and a closure derived inside `unsafe` are
+  // tainted the same way.
+  assert_has_code(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let g = unsafe { Array::fromJsUnchecked }\n  let h = g\n  h(a)\n}\n",
+    "togi/type-mismatch",
+  );
+  assert_has_code(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let g = unsafe { (x: JsArray<Int>) => Array::fromJsUnchecked(x) }\n  g(a)\n}\n",
+    "togi/type-mismatch",
+  );
+  assert_has_code(
+    "fn f(m: JsMap<String, Int>) -> Map<String, Int> {\n  let g = unsafe { Map::fromJsUnchecked }\n  g(m)\n}\n",
+    "togi/type-mismatch",
+  );
+  // The pipe form through an alias is a call too.
+  assert_has_code(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let g = unsafe { Array::fromJsUnchecked }\n  a |> g\n}\n",
+    "togi/type-mismatch",
+  );
+  // Direct and pipe forms spelled at the use site stay rejected.
+  assert_has_code(
+    "fn f(a: JsArray<Int>) -> Array<Int> = a |> Array::fromJsUnchecked\n",
+    "togi/type-mismatch",
+  );
+  // Calling the alias inside `unsafe`, or aliasing the checked
+  // conversion, stays clean.
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> {\n  let g = unsafe { Array::fromJsUnchecked }\n  unsafe { g(a) }\n}\n",
+  );
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> = unsafe {\n  let g = Array::fromJsUnchecked\n  g(a)\n}\n",
+  );
+  assert_clean("fn f(a: JsArray<Int>) -> Array<Int> {\n  let g = Array::from\n  g(a)\n}\n");
+  // F2: `toJs` is a call-form conversion on `Array`/`Map` only.
+  // `Js*` (and `Extern`) receivers are rejected rather than
+  // falling through the interim hole to a runtime
+  // `a.toJs is not a function`.
+  let js_array = "fn f(a: JsArray<Int>) -> JsArray<Int> = a.toJs()\n";
+  assert_has_code(js_array, "togi/type-mismatch");
+  assert!(
+    rendered(js_array).contains("toJs"),
+    "{}",
+    rendered(js_array)
+  );
+  assert_has_code(
+    "fn f(m: JsMap<String, Int>) -> JsMap<String, Int> = m.toJs()\n",
+    "togi/type-mismatch",
+  );
+  assert_has_code("fn f(x: Extern) -> Int = x.toJs()\n", "togi/type-mismatch");
+  // A bare member value is not the conversion either: there is
+  // no copy arrow to bind.
+  let bare = "fn f(xs: Array<Int>) -> Int {\n  let g = xs.toJs\n  xs.length\n}\n";
+  assert_has_code(bare, "togi/type-mismatch");
+  assert!(rendered(bare).contains("toJs"), "{}", rendered(bare));
+  assert_has_code(
+    "fn f(a: JsArray<Int>) -> Int {\n  let g = a.toJs\n  a.length\n}\n",
+    "togi/type-mismatch",
+  );
+}
+
+#[test]
 fn ieee_equals_and_rounding_arity_are_checked() {
   // R1-3 / ADR-0025: pure `ieeeEquals(other: Number) -> Bool` on
   // `Number` and `Int`; rounding methods take no arguments.

@@ -168,6 +168,37 @@ impl Checker<'_> {
     }
   }
 
+  /// Whether `receiver` is one of the live JavaScript reference
+  /// kinds or the `Extern` hole (ADR-0024): a `toJs()` call on
+  /// such a receiver is rejected rather than falling through to
+  /// the lenient member path, because codegen lowers only a
+  /// direct `Array`/`Map` call and anything else would emit a
+  /// runtime `a.toJs is not a function`.
+  pub(super) fn js_conversion_call_rejected(&self, receiver: &Type) -> bool {
+    let pruned = self.resolve(receiver);
+    matches!(pruned.data(), TypeData::Extern)
+      || (matches!(
+        pruned.data(),
+        TypeData::Nominal { decl, .. } if decl.module == "core" && (decl.name == "JsArray" || decl.name == "JsMap")
+      ))
+  }
+
+  /// Whether a bare `receiver.toJs` member value is rejected
+  /// (ADR-0024): `toJs` is a call-form conversion with no value
+  /// lowering, so on an `Array`/`Map`/`JsArray`/`JsMap`/`Extern`
+  /// receiver binding it would bind a missing property, not the
+  /// copy arrow.
+  pub(super) fn js_conversion_value_rejected(&self, receiver: &Type) -> bool {
+    let pruned = self.resolve(receiver);
+    matches!(
+      pruned.data(),
+      TypeData::Array(_) | TypeData::Map(..) | TypeData::Extern
+    ) || (matches!(
+      pruned.data(),
+      TypeData::Nominal { decl, .. } if decl.module == "core" && (decl.name == "JsArray" || decl.name == "JsMap")
+    ))
+  }
+
   /// The `JsArray<T>` rows: the `Array<T>` table reused, with the
   /// in-place `sort`/`reverse` returning the live receiver type
   /// (fresh-result rows — `map`, `slice`, … — keep returning plain

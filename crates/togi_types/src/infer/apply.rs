@@ -23,6 +23,7 @@ use super::{
   TypeData,
   TypeIssue,
   contains_unknown,
+  expr::JsConversion,
   fn_effect_row,
   fn_return_type,
   is_pure_extern_callee,
@@ -247,6 +248,43 @@ impl Checker<'_> {
       .dead_binding_ranges
       .iter()
       .any(|(start, end)| index >= *start && index < *end)
+  }
+
+  /// The unchecked conversion kind `name` is tainted with, when
+  /// its current binding was recorded from an `unsafe`-wrapped
+  /// `fromJsUnchecked` value (ADR-0024): the latest live binding
+  /// in the innermost scope frame holding `name` decides, so a
+  /// later non-tainted `let` shadowing the name clears the taint
+  /// and an exited tracked scope contributes nothing. A name held
+  /// only by an untracked (closure/handler parameter) frame is a
+  /// parameter, never tainted.
+  pub(super) fn unsafe_tainted_kind(&self, name: &str) -> Option<JsConversion> {
+    let frame = self
+      .scopes
+      .iter()
+      .enumerate()
+      .rev()
+      .find_map(|(index, scope)| scope.contains_key(name).then_some(index))?;
+    let mark = match frame {
+      0 => 0,
+      frame_index => {
+        let position = self
+          .owned_scope_depths
+          .iter()
+          .position(|depth| *depth == frame_index + 1)?;
+        *self.scope_binding_marks.get(position)?
+      },
+    };
+    for (index, (bound_name, _, _)) in self.bindings.iter().enumerate().rev() {
+      if index < mark {
+        break;
+      }
+      if bound_name != name || self.binding_is_dead(index) {
+        continue;
+      }
+      return self.unsafe_tainted_bindings.get(&index).copied();
+    }
+    None
   }
 
   /// The mutability of the latest live pattern binding of `name`
@@ -818,6 +856,28 @@ impl Checker<'_> {
     }
   }
 
+  /// ADR-0024: a binding tainted by an `unsafe`-wrapped
+  /// `fromJsUnchecked` value may only be called inside
+  /// `unsafe { ... }`, exactly like spelling the conversion at
+  /// the call site — aliasing it as a value cannot launder the
+  /// gate. This also covers the pipe form, whose right-hand
+  /// name reaches here as the callee.
+  fn check_tainted_callee(&mut self, callee: ExprId) {
+    if self.unsafe_depth == 0
+      && let Some(Expr::Name(name)) = self.body.exprs.get(callee.index()).cloned()
+      && let Some(kind) = self.unsafe_tainted_kind(&name)
+    {
+      self.issues.push(TypeIssue::new(
+        TYPE_MISMATCH_CODE,
+        format!(
+          "`{}` (bound as `{name}`) is only allowed inside `unsafe {{ ... }}`: it aliases the JavaScript value without a copy",
+          kind.spelling()
+        ),
+        IssueAt::Expr(callee),
+      ));
+    }
+  }
+
   pub(super) fn apply_function(
     &mut self,
     call_id: ExprId,
@@ -826,6 +886,7 @@ impl Checker<'_> {
     arg_refs: &[ArgRef],
     context: Option<&ArgContext>,
   ) -> Type {
+    self.check_tainted_callee(callee);
     if let Some(ty) = self.apply_mutating_collection_call(call_id, callee, callee_ty, arg_refs) {
       return ty;
     }

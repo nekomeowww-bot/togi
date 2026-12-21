@@ -50,6 +50,39 @@ impl Checker<'_> {
     self.apply_call(call_id, callee, &arg_refs, type_args, expected)
   }
 
+  /// ADR-0024: `toJs()` is a call-form conversion valid only on
+  /// `Array`/`Map` receivers. On a live `JsArray`/`JsMap` (or an
+  /// `Extern` receiver) it is rejected before the lenient
+  /// fallthrough accepts it through the `Extern` hole and codegen
+  /// emits a call to a missing runtime method; a user method
+  /// named `toJs` has already won by the time this runs. `None`
+  /// when the call is not a rejected `toJs`.
+  fn reject_js_conversion_call(
+    &mut self,
+    call_id: ExprId,
+    callee: ExprId,
+    name: &str,
+    object_ty: &Type,
+    arg_refs: &[ArgRef],
+  ) -> Option<Type> {
+    if name != "toJs" || !self.js_conversion_call_rejected(object_ty) {
+      return None;
+    }
+    let shown = self.resolve(object_ty).print_abbreviated();
+    self.issues.push(TypeIssue::new(
+      TYPE_MISMATCH_CODE,
+      format!(
+        "`toJs()` copies an `Array`/`Map` to its JavaScript reference kind; it is not available on `{shown}`"
+      ),
+      IssueAt::Expr(callee),
+    ));
+    for arg in arg_refs {
+      let _ = self.infer(arg.expr, None);
+    }
+    self.call_rows.insert(call_id, EffectRow::empty());
+    Some(Type::extern_())
+  }
+
   pub(super) fn apply_call(
     &mut self,
     call_id: ExprId,
@@ -148,6 +181,11 @@ impl Checker<'_> {
       }
       if let Some(result) =
         self.apply_intrinsic(call_id, callee, &name, &object_ty, arg_refs, expected)
+      {
+        return result;
+      }
+      if let Some(result) =
+        self.reject_js_conversion_call(call_id, callee, &name, &object_ty, arg_refs)
       {
         return result;
       }

@@ -296,6 +296,12 @@ struct Checker<'a> {
   /// inferred: the `fromJsUnchecked` conversions (ADR-0024) are
   /// only allowed at depth > 0.
   unsafe_depth: usize,
+  /// `bindings` indices tainted by an `unsafe`-wrapped
+  /// `fromJsUnchecked` conversion (ADR-0024): calling such a
+  /// binding at unsafe depth 0 is rejected like a direct
+  /// outside-`unsafe` use, so aliasing the conversion as a value
+  /// cannot launder the gate.
+  unsafe_tainted_bindings: BTreeMap<usize, expr::JsConversion>,
   depth: usize,
   /// Types for top-level `let`s referenced from this body (annotation
   /// when written, else one cached variable per name).
