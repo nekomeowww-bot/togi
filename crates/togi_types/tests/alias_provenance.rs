@@ -758,6 +758,332 @@ fn namespace_origins_flow_through_identity_call_arguments_and_pipes() {
   clippy::too_many_lines,
   reason = "one spelling per repro form, kept together for the audit trail"
 )]
+fn pipe_captures_resolve_per_pipe_without_poisoning_each_other() {
+  // Namespace: an innocent pipe first, then the secret capture.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let x = 1\n\
+         let _ = x |> _.pubFn\n\
+         aa |> _.secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Clean control: entry member capture after an innocent pipe.
+  let diagnostics = check_with_aa_source(
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let x = 1\n\
+       let _ = x |> _.pubFn\n\
+       aa |> _.pubFn()\n\
+     }\n",
+  );
+  assert!(
+    !diagnostics
+      .iter()
+      .any(|d| d.contains("togi/missing-export")),
+    "{diagnostics:?}"
+  );
+  // Extern: an innocent pipe first, then the async escape capture.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let _ = 1 |> _.register(() => 1)\n\
+       api |> _.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Clean control: `Promise`-accepting declaration after an innocent pipe.
+  let diagnostics = check_with_bare_dep(
+    PROMISE_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let _ = 1 |> _.register(() => 1)\n\
+       api |> _.register(() => later().await)\n\
+       }}\n"
+    ),
+  );
+  assert!(
+    !diagnostics.iter().any(|d| d.contains("`Async`")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one spelling per repro form, kept together for the audit trail"
+)]
+fn traced_closure_bodies_transfer_provenance_through_block_locals() {
+  // Namespace: block-local transfer inside a bound closure.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let f = (x) => {\n          let y = x\n          y\n        }\n\
+         f(aa).secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Namespace: literal closure with a block local.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js = ((x) => {\n        let y = x\n        y\n      })(aa).secret()\n",
+    ),
+    "secret",
+  );
+  // Namespace: assignment transfer inside the block.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let f = (x) => {\n          let mut y = 1\n          y = x\n          y\n        }\n\
+         f(aa).secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Clean controls: entry members through block-local transfers pass.
+  for main in [
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let f = (x) => {\n          let y = x\n          y\n        }\n\
+       f(aa).pubFn()\n\
+     }\n",
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js = ((x) => {\n        let y = x\n        y\n      })(aa).pubFn()\n",
+  ] {
+    let diagnostics = check_with_aa_source(main);
+    assert!(
+      !diagnostics
+        .iter()
+        .any(|d| d.contains("togi/missing-export")),
+      "{diagnostics:?} for {main:?}"
+    );
+  }
+  // Extern: block-local transfer inside a bound closure.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => {{\n        let y = x\n        y\n        }}\n\
+       f(api).register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => {{\n        let mut y = 1\n        y = x\n        y\n        }}\n\
+       f(api).register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Clean control: `Promise`-accepting declaration through a block local.
+  let diagnostics = check_with_bare_dep(
+    PROMISE_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => {{\n        let y = x\n        y\n        }}\n\
+       f(api).register(() => later().await)\n\
+       }}\n"
+    ),
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one spelling per repro form, kept together for the audit trail"
+)]
+fn identity_bindings_and_factories_trace_through_alias_chains() {
+  // Namespace: alias chain to a bound identity closure.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let f = (x) => x\n\
+         let g = f\n\
+         g(aa).secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Namespace: factory call result applied directly.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let mk = () => (x) => x\n\
+         mk()(aa).secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Namespace: factory result bound, then applied.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let mk = () => (x) => x\n\
+         let g = mk()\n\
+         g(aa).secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Namespace: module-level alias chain.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       let f = (x) => x\n\
+       let g = f\n\
+       export fn go() -> Int with Js = g(aa).secret()\n",
+    ),
+    "secret",
+  );
+  // Namespace: factory returning a block-bodied closure.
+  assert_missing_export(
+    &check_with_aa_source(
+      "import * as aa from 'aa'\n\
+       export fn go() -> Int with Js {\n\
+         let mk = () => (x) => {\n\
+           let y = x\n\
+           y\n\
+         }\n\
+         mk()(aa).secret()\n\
+       }\n",
+    ),
+    "secret",
+  );
+  // Clean controls: entry members through every alias/factory spelling.
+  for main in [
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let f = (x) => x\n\
+       let g = f\n\
+       g(aa).pubFn()\n\
+     }\n",
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let mk = () => (x) => x\n\
+       mk()(aa).pubFn()\n\
+     }\n",
+    "import * as aa from 'aa'\n\
+     export fn go() -> Int with Js {\n\
+       let mk = () => (x) => x\n\
+       let g = mk()\n\
+       g(aa).pubFn()\n\
+     }\n",
+  ] {
+    let diagnostics = check_with_aa_source(main);
+    assert!(
+      !diagnostics
+        .iter()
+        .any(|d| d.contains("togi/missing-export")),
+      "{diagnostics:?} for {main:?}"
+    );
+  }
+  // Extern: alias chain to a bound identity closure.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => x\n\
+       let g = f\n\
+       g(api).register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Extern: module-level alias chain and module-level bound factory.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}let f = (x) => x\n\
+       let g = f\n\
+       export fn go() -> () with Js = g(dep.api).register(() => later().await)\n"
+    ),
+  ));
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}let mk = () => (x) => x\n\
+       let g = mk()\n\
+       export fn go() -> () with Js = g(dep.api).register(() => later().await)\n"
+    ),
+  ));
+  // Extern: factory call result applied directly.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let mk = () => (x) => x\n\
+       mk()(api).register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Extern: factory result bound, then applied.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let mk = () => (x) => x\n\
+       let g = mk()\n\
+       g(api).register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Clean controls: `Promise`-accepting declarations through the spellings.
+  for main in [
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let f = (x) => x\n\
+       let g = f\n\
+       g(api).register(() => later().await)\n\
+       }}\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let mk = () => (x) => x\n\
+       mk()(api).register(() => later().await)\n\
+       }}\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.api\n\
+       let mk = () => (x) => x\n\
+       let g = mk()\n\
+       g(api).register(() => later().await)\n\
+       }}\n"
+    ),
+  ] {
+    let diagnostics = check_with_bare_dep(PROMISE_DTS, &main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
+  }
+}
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one spelling per repro form, kept together for the audit trail"
+)]
 fn extern_escape_verdicts_flow_through_identity_call_arguments_and_pipes() {
   // Local identity closure over the extracted object.
   assert_async_rejected(&check_with_bare_dep(

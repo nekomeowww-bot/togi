@@ -254,6 +254,35 @@ fn ns_seeded_resolve(
   Box::new(move |name| seeded.get(name).map_or_else(|| resolve(name), Clone::clone))
 }
 
+/// A resolver over `resolve` with `layers` (innermost first)
+/// substituted before it.
+fn ns_layered_resolve(
+  resolve: &dyn Fn(&str) -> Option<NsOrigin>,
+  layers: Vec<BTreeMap<String, Option<NsOrigin>>>,
+) -> NsSeededResolver<'_> {
+  Box::new(move |name| {
+    for layer in &layers {
+      if let Some(origin) = layer.get(name) {
+        return origin.clone();
+      }
+    }
+    resolve(name)
+  })
+}
+
+/// A closure value resolved for namespace-origin tracing: its
+/// defining body, parameters, body expression, captured env
+/// layers (innermost first), and whether free names resolve
+/// against the module seeds rather than the caller's resolver
+/// (a module-level binding's closure).
+struct NsClosure {
+  body: Body,
+  params: Vec<togi_hir::Param>,
+  inner: ExprId,
+  layers: Vec<BTreeMap<String, Option<NsOrigin>>>,
+  module_seeds: bool,
+}
+
 /// The traced origins of one call's `args` under `resolve`.
 fn ns_eval_args(
   body: &Body,
@@ -558,7 +587,7 @@ fn namespace_alias_diagnostics(
         continue;
       }
       let object_origin = if is_capture {
-        ns_pipe_capture_origin(body, &resolve_final, Some(&call_ctx))
+        ns_pipe_capture_origin_for(body, *object, &resolve_final, Some(&call_ctx), 0)
       } else {
         ns_origin_of_value(body, *object, &resolve_final, 0, Some(&call_ctx))
       };
@@ -721,7 +750,15 @@ fn ns_origin_of_value(
     return None;
   }
   match body.exprs.get(expr.index())?.clone() {
-    Expr::Name(name) => resolve(&name),
+    Expr::Name(name) => {
+      if name == "$capture" {
+        if let Some(origin) = resolve(&name) {
+          return Some(origin);
+        }
+        return ns_pipe_capture_origin_for(body, expr, resolve, ctx, depth);
+      }
+      resolve(&name)
+    },
     Expr::Path(segments) => {
       let root = resolve(segments.first()?)?;
       Some(match root {
@@ -769,8 +806,13 @@ fn ns_origin_of_value(
     },
     Expr::Unsafe(inner) => ns_origin_of_value(body, inner, resolve, depth + 1, ctx),
     Expr::Block {
-      tail: Some(tail), ..
-    } => ns_origin_of_value(body, tail, resolve, depth + 1, ctx),
+      statements,
+      tail: Some(tail),
+    } => {
+      let block_map = ns_block_map(body, &statements, resolve, ctx, depth + 1, &[], false);
+      let layered = ns_layered_resolve(resolve, vec![block_map]);
+      ns_origin_of_value(body, tail, &layered, depth + 1, ctx)
+    },
     Expr::Index { object, .. } => match ns_origin_of_value(body, object, resolve, depth + 1, ctx) {
       Some(member @ NsOrigin::Member(..)) => Some(member),
       _ => None,
@@ -806,45 +848,144 @@ fn ns_call_origin(
       ns_origin_of_value(body, inner, &substituted, depth + 1, ctx)
     },
     Expr::Name(name) => {
-      if body_bound_names(body).contains(&name) {
-        return ns_local_closure_origin(body, &name, args, resolve, depth + 1, ctx);
+      let bound = body_bound_names(body).contains(&name);
+      if let Some(closures) = ns_resolve_closure_value(
+        body,
+        callee,
+        resolve,
+        ctx,
+        depth + 1,
+        &mut BTreeSet::new(),
+        &[],
+        false,
+      ) {
+        return ns_trace_closures(&closures, args, resolve, ctx, depth + 1);
+      }
+      if bound {
+        return None;
       }
       let ctx = ctx?;
       ns_fn_return_origin(ctx, &name, args, depth + 1)
     },
-    _ => None,
+    _ => ns_resolve_closure_value(
+      body,
+      callee,
+      resolve,
+      ctx,
+      depth + 1,
+      &mut BTreeSet::new(),
+      &[],
+      false,
+    )
+    .and_then(|closures| ns_trace_closures(&closures, args, resolve, ctx, depth + 1)),
   }
 }
 
-/// The origin calling the local binding `name` of `body` with
-/// arguments `args` carries when every write to it in this body
-/// is a closure: the closure bodies' origins with parameters
-/// substituted by `args`, only when they all agree.
-fn ns_local_closure_origin(
+/// Sequential block-local origins for a traced block: `let`/
+/// assignment origins transfer to later uses; a binding resolving
+/// to closure(s) carries none here (its identity is recovered at
+/// call sites by `ns_resolve_closure_value`).
+#[allow(clippy::too_many_arguments, reason = "one tracing context")]
+fn ns_block_map(
   body: &Body,
-  name: &str,
+  statements: &[Statement],
+  resolve: &dyn Fn(&str) -> Option<NsOrigin>,
+  ctx: Option<&NsCallCtx<'_>>,
+  depth: usize,
+  base_layers: &[BTreeMap<String, Option<NsOrigin>>],
+  module_seeds: bool,
+) -> BTreeMap<String, Option<NsOrigin>> {
+  let mut map: BTreeMap<String, Option<NsOrigin>> = BTreeMap::new();
+  for statement in statements {
+    let mut layers = vec![map.clone()];
+    layers.extend(base_layers.iter().cloned());
+    let layered = ns_layered_resolve(resolve, layers.clone());
+    match statement {
+      Statement::Let { pattern, init, .. } => {
+        if ns_resolve_closure_value(
+          body,
+          *init,
+          &layered,
+          ctx,
+          depth + 1,
+          &mut BTreeSet::new(),
+          &layers,
+          module_seeds,
+        )
+        .is_some()
+        {
+          for name in pattern_names(body, *pattern) {
+            map.insert(name, None);
+          }
+        } else {
+          let init_origin = ns_origin_of_value(body, *init, &layered, depth + 1, ctx);
+          for (name, selectors) in ns_pattern_selectors(body, *pattern) {
+            map.insert(
+              name,
+              ns_selector_agree_origin(init_origin.as_ref(), &selectors),
+            );
+          }
+        }
+      },
+      Statement::Assign {
+        target,
+        operator,
+        value,
+      } =>
+        if let Some(Expr::Name(name)) = body.exprs.get(target.index()).cloned() {
+          if operator.is_some()
+            || ns_resolve_closure_value(
+              body,
+              *value,
+              &layered,
+              ctx,
+              depth + 1,
+              &mut BTreeSet::new(),
+              &layers,
+              module_seeds,
+            )
+            .is_some()
+          {
+            map.insert(name, None);
+          } else {
+            let origin = ns_origin_of_value(body, *value, &layered, depth + 1, ctx);
+            map.insert(name, origin);
+          }
+        },
+      Statement::LocalFn { name, .. } => {
+        map.insert(name.clone(), None);
+      },
+      _ => {},
+    }
+  }
+  map
+}
+
+/// The origin calling resolved `closures` with `args` carries:
+/// each closure body traced with its parameters substituted by
+/// `args` over its captured layers, only when they all agree.
+fn ns_trace_closures(
+  closures: &[NsClosure],
   args: &[NsArgOrigin],
   resolve: &dyn Fn(&str) -> Option<NsOrigin>,
-  depth: usize,
   ctx: Option<&NsCallCtx<'_>>,
+  depth: usize,
 ) -> Option<NsOrigin> {
-  let inits = ns_closure_binding_inits(body, name);
-  if inits.is_empty() {
-    return None;
-  }
   let mut result: Option<NsOrigin> = None;
-  for (index, init) in inits.iter().enumerate() {
-    let Some(Expr::Closure {
-      params,
-      body: inner,
-      ..
-    }) = body.exprs.get(ns_unwrap_id(body, *init).index()).cloned()
-    else {
-      return None;
+  for (index, closure) in closures.iter().enumerate() {
+    let seeded = ns_seed_params(&closure.body, &closure.params, args);
+    let mut layers = vec![seeded];
+    layers.extend(closure.layers.iter().cloned());
+    let origin = if closure.module_seeds {
+      let ctx = ctx?;
+      let seeds_resolve = |name: &str| ctx.seeds.get(name).cloned();
+      let layered = ns_layered_resolve(&seeds_resolve, layers);
+      ns_origin_of_value(&closure.body, closure.inner, &layered, depth + 1, Some(ctx))
+    } else {
+      let layered = ns_layered_resolve(resolve, layers);
+      ns_origin_of_value(&closure.body, closure.inner, &layered, depth + 1, ctx)
     };
-    let seeded = ns_seed_params(body, &params, args);
-    let substituted = ns_seeded_resolve(resolve, seeded);
-    let origin = ns_origin_of_value(body, inner, &substituted, depth + 1, ctx)?;
+    let origin = origin?;
     if index == 0 {
       result = Some(origin);
     } else if result.as_ref() != Some(&origin) {
@@ -854,18 +995,200 @@ fn ns_local_closure_origin(
   result
 }
 
-/// The expression under `unsafe`/block-tail wrappers around `id`.
-fn ns_unwrap_id(body: &Body, mut id: ExprId) -> ExprId {
-  for _ in 0 .. 64 {
-    match body.exprs.get(id.index()) {
-      Some(Expr::Unsafe(inner)) => id = *inner,
-      Some(Expr::Block {
-        tail: Some(tail), ..
-      }) => id = *tail,
-      _ => return id,
-    }
+/// The closure value(s) `expr` evaluates to in `body` under the
+/// tracing context: closure literals, binding alias chains
+/// (local, or module-level when `ctx` decides and no local bind
+/// shadows), block tails, and factory calls. `layers` are the
+/// captured env layers (innermost first) a literal captures;
+/// `module_seeds` marks resolution inside a module-level
+/// defining body. `None` when any step is unknown.
+#[allow(
+  clippy::too_many_arguments,
+  clippy::too_many_lines,
+  reason = "one tracing context, one arm per closure-value shape"
+)]
+fn ns_resolve_closure_value(
+  body: &Body,
+  expr: ExprId,
+  resolve: &dyn Fn(&str) -> Option<NsOrigin>,
+  ctx: Option<&NsCallCtx<'_>>,
+  depth: usize,
+  visited: &mut BTreeSet<String>,
+  layers: &[BTreeMap<String, Option<NsOrigin>>],
+  module_seeds: bool,
+) -> Option<Vec<NsClosure>> {
+  if depth > 32 {
+    return None;
   }
-  id
+  match body.exprs.get(expr.index())?.clone() {
+    Expr::Closure {
+      params,
+      body: inner,
+      ..
+    } => Some(vec![NsClosure {
+      body: body.clone(),
+      params,
+      inner,
+      layers: layers.to_vec(),
+      module_seeds,
+    }]),
+    Expr::Name(name) => {
+      if layers.iter().any(|layer| layer.contains_key(&name)) {
+        return None;
+      }
+      if !visited.insert(name.clone()) {
+        return None;
+      }
+      let inits = ns_closure_binding_inits(body, &name);
+      if !inits.is_empty() {
+        let mut out = Vec::new();
+        for init in &inits {
+          let mut branch = visited.clone();
+          let mut resolved = ns_resolve_closure_value(
+            body,
+            *init,
+            resolve,
+            ctx,
+            depth + 1,
+            &mut branch,
+            layers,
+            module_seeds,
+          )?;
+          out.append(&mut resolved);
+        }
+        return Some(out);
+      }
+      let ctx = ctx?;
+      if body_bound_names(body).contains(&name) {
+        return None;
+      }
+      let tree = togi_hir::module_item_tree(ctx.db, ctx.file);
+      let seeds_resolve = |candidate: &str| ctx.seeds.get(candidate).cloned();
+      let mut out = Vec::new();
+      let mut seen = false;
+      for item in &tree.items {
+        let Item::TopLevel(top) = item else {
+          continue;
+        };
+        let def_body = togi_hir::function_body(ctx.db, ctx.file, top.id);
+        for init in ns_closure_binding_inits(&def_body, &name) {
+          seen = true;
+          let mut branch = visited.clone();
+          let mut resolved = ns_resolve_closure_value(
+            &def_body,
+            init,
+            &seeds_resolve,
+            Some(ctx),
+            depth + 1,
+            &mut branch,
+            &[],
+            true,
+          )?;
+          out.append(&mut resolved);
+        }
+      }
+      seen.then_some(out)
+    },
+    Expr::Call { callee, args, .. } => {
+      let mut branch = visited.clone();
+      let factories = ns_resolve_closure_value(
+        body,
+        callee,
+        resolve,
+        ctx,
+        depth + 1,
+        &mut branch,
+        layers,
+        module_seeds,
+      )?;
+      let layered = ns_layered_resolve(resolve, layers.to_vec());
+      let arg_origins = ns_eval_args(body, &args, &layered, depth + 1, ctx);
+      let mut out = Vec::new();
+      for factory in &factories {
+        let seeded = ns_seed_params(&factory.body, &factory.params, &arg_origins);
+        let mut inner_layers = vec![seeded];
+        inner_layers.extend(factory.layers.iter().cloned());
+        let mut fresh = visited.clone();
+        let resolved = if factory.module_seeds {
+          let ctx = ctx?;
+          let seeds_resolve = |candidate: &str| ctx.seeds.get(candidate).cloned();
+          let inner_layered = ns_layered_resolve(&seeds_resolve, inner_layers.clone());
+          ns_resolve_closure_value(
+            &factory.body,
+            factory.inner,
+            &inner_layered,
+            Some(ctx),
+            depth + 1,
+            &mut fresh,
+            &inner_layers,
+            true,
+          )?
+        } else {
+          let inner_layered = ns_layered_resolve(resolve, inner_layers.clone());
+          ns_resolve_closure_value(
+            &factory.body,
+            factory.inner,
+            &inner_layered,
+            ctx,
+            depth + 1,
+            &mut fresh,
+            &inner_layers,
+            false,
+          )?
+        };
+        out.extend(resolved);
+      }
+      Some(out)
+    },
+    Expr::Block {
+      statements,
+      tail: Some(tail),
+    } => {
+      let map = ns_block_map(
+        body,
+        &statements,
+        resolve,
+        ctx,
+        depth + 1,
+        layers,
+        module_seeds,
+      );
+      let mut inner_layers = vec![map];
+      inner_layers.extend(layers.iter().cloned());
+      let layered = ns_layered_resolve(resolve, inner_layers.clone());
+      ns_resolve_closure_value(
+        body,
+        tail,
+        &layered,
+        ctx,
+        depth + 1,
+        visited,
+        &inner_layers,
+        module_seeds,
+      )
+    },
+    Expr::Unsafe(inner) => ns_resolve_closure_value(
+      body,
+      inner,
+      resolve,
+      ctx,
+      depth + 1,
+      visited,
+      layers,
+      module_seeds,
+    ),
+    Expr::Return(Some(value)) => ns_resolve_closure_value(
+      body,
+      value,
+      resolve,
+      ctx,
+      depth + 1,
+      visited,
+      layers,
+      module_seeds,
+    ),
+    _ => None,
+  }
 }
 
 /// Every initializer expression written to the plain binding
@@ -914,34 +1237,45 @@ fn ns_closure_binding_inits(body: &Body, name: &str) -> Vec<ExprId> {
   out
 }
 
-/// The namespace origin every pipe-capture closure's piped value
-/// in `body` traces to, when they all agree on one: the origin a
-/// `$capture` receiver carries while its closure body is scanned
-/// (the extern-provenance walk's `pipe_capture_provenance`).
-fn ns_pipe_capture_origin(
+/// The namespace origin the `$capture` at `capture` carries:
+/// only its own pipe's left side, found as the innermost pipe
+/// capture closure whose body reaches `capture`. An unprovenanced
+/// owning pipe carries none and poisons no other capture.
+fn ns_pipe_capture_origin_for(
   body: &Body,
+  capture: ExprId,
   resolve: &dyn Fn(&str) -> Option<NsOrigin>,
   ctx: Option<&NsCallCtx<'_>>,
+  depth: usize,
 ) -> Option<NsOrigin> {
-  let mut result: Option<NsOrigin> = None;
+  let mut best: Option<(usize, ExprId)> = None;
   for expr in &body.exprs {
     let Expr::Pipe { left, right } = expr else {
       continue;
     };
-    let Some(Expr::Closure { params, .. }) = body.exprs.get(right.index()) else {
+    let Some(Expr::Closure {
+      params,
+      body: inner,
+      ..
+    }) = body.exprs.get(right.index()).cloned()
+    else {
       continue;
     };
     if params.len() != 1 || params[0].name != "$capture" {
       continue;
     }
-    let origin = ns_origin_of_value(body, *left, resolve, 0, ctx)?;
-    if result.as_ref().is_none() {
-      result = Some(origin);
-    } else if result.as_ref() != Some(&origin) {
-      return None;
+    let mut reached: BTreeSet<usize> = BTreeSet::new();
+    ns_mark_closure(&mut reached, body, inner, 0);
+    if !reached.contains(&capture.index()) {
+      continue;
+    }
+    let size = reached.len();
+    if best.as_ref().is_none_or(|(best_size, _)| size < *best_size) {
+      best = Some((size, *left));
     }
   }
-  result
+  let (_, left) = best?;
+  ns_origin_of_value(body, left, resolve, depth + 1, ctx)
 }
 
 /// The origin every return of the same-module `fn` named `name`

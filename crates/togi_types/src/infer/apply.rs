@@ -1031,47 +1031,9 @@ impl Checker<'_> {
     selector: &[TaintSlot],
     depth: usize,
   ) -> Option<ExternProvenance> {
-    if depth > 64 {
-      return None;
-    }
-    if selector.is_empty() {
-      return self.init_provenance(source);
-    }
-    match self.body.exprs.get(source.index()).cloned() {
-      Some(Expr::Unsafe(inner)) => self.provenance_for_selector(inner, selector, depth + 1),
-      Some(Expr::Block {
-        tail: Some(tail), ..
-      }) => self.provenance_for_selector(tail, selector, depth + 1),
-      Some(Expr::Record { fields }) if matches!(&selector[0], TaintSlot::Field(_)) => {
-        let TaintSlot::Field(want) = &selector[0] else {
-          return None;
-        };
-        fields
-          .iter()
-          .find_map(|field| match field {
-            togi_hir::RecordField::Field { key, value } if key == want => Some(*value),
-            togi_hir::RecordField::Spread(spread) => Some(*spread),
-            togi_hir::RecordField::Field { .. } => None,
-          })
-          .and_then(|value| self.provenance_for_selector(value, &selector[1 ..], depth + 1))
-      },
-      Some(Expr::Array(elems) | Expr::Tuple(elems)) if matches!(&selector[0], TaintSlot::Index) => {
-        let mut result: Option<ExternProvenance> = None;
-        for (index, elem) in elems.iter().enumerate() {
-          let prov = self.provenance_for_selector(*elem, &selector[1 ..], depth + 1)?;
-          if index == 0 {
-            result = Some(prov);
-          } else if result.as_ref() != Some(&prov) {
-            return None;
-          }
-        }
-        result
-      },
-      _ => {
-        let prov = self.init_provenance(source)?;
-        super::lookup::provenance_apply_selector(prov, selector)
-      },
-    }
+    // The traced selector walk (record/array literals followed,
+    // blocks scanned statement-wise for their tail).
+    self.traced_provenance_for_selector(source, selector, depth, &BTreeSet::new(), &BTreeMap::new())
   }
 
   /// Records precomputed dep provenance on the bindings `pattern`

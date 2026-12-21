@@ -175,6 +175,187 @@ fn seed_param_subs(
   (subs, shadowed)
 }
 
+/// Child expressions of one statement (for reachability walks).
+fn stmt_expr_children(stmt: &Statement) -> Vec<ExprId> {
+  match stmt {
+    Statement::Let {
+      init, else_block, ..
+    } => else_block.map_or_else(|| vec![*init], |else_id| vec![*init, else_id]),
+    Statement::Assign { target, value, .. } => vec![*target, *value],
+    Statement::Expr(id) | Statement::Return(Some(id)) => vec![*id],
+    Statement::LocalFn { definition, .. } => vec![*definition],
+    Statement::For { iterable, body, .. } => {
+      let mut ids = vec![*body];
+      if let togi_hir::ForIterable::Expr(iterable) = iterable {
+        ids.push(*iterable);
+      }
+      if let togi_hir::ForIterable::Range { start, end, .. } = iterable {
+        ids.push(*start);
+        ids.push(*end);
+      }
+      ids
+    },
+    Statement::While { condition, body } => {
+      let mut ids = vec![*body];
+      match condition {
+        IfCondition::Expr(cond) => ids.push(*cond),
+        IfCondition::Let { value, .. } => ids.push(*value),
+      }
+      ids
+    },
+    Statement::Return(None)
+    | Statement::Break
+    | Statement::Continue
+    | Statement::Unsupported { .. } => Vec::new(),
+  }
+}
+
+/// Child expressions of one expression in `body` (for reachability).
+#[allow(
+  clippy::too_many_lines,
+  reason = "one arm per expression kind in the reachability walk"
+)]
+fn expr_children(body: &Body, expr: &Expr) -> Vec<ExprId> {
+  let _ = body;
+  match expr {
+    Expr::Name(_)
+    | Expr::Path(_)
+    | Expr::StringLiteral(_)
+    | Expr::NumberLiteral(_)
+    | Expr::BooleanLiteral(_)
+    | Expr::Break
+    | Expr::Continue
+    | Expr::Unsupported { .. } => Vec::new(),
+    Expr::Binary { left, right, .. } | Expr::Pipe { left, right } => vec![*left, *right],
+    Expr::Unary { arg, .. }
+    | Expr::Spread(arg)
+    | Expr::Propagate(arg)
+    | Expr::Try(arg)
+    | Expr::Await(arg)
+    | Expr::Unsafe(arg) => vec![*arg],
+    Expr::Array(elems) | Expr::Tuple(elems) => elems.clone(),
+    Expr::Record { fields } => fields
+      .iter()
+      .map(|field| match field {
+        togi_hir::RecordField::Field { value, .. } => *value,
+        togi_hir::RecordField::Spread(spread) => *spread,
+      })
+      .collect(),
+    Expr::Template { exprs, .. } => exprs.clone(),
+    Expr::If {
+      condition,
+      then_branch,
+      else_branch,
+    } => {
+      let mut ids = vec![
+        match condition {
+          IfCondition::Expr(cond) => *cond,
+          IfCondition::Let { value, .. } => *value,
+        },
+        *then_branch,
+      ];
+      ids.extend(*else_branch);
+      ids
+    },
+    Expr::Range { start, end, .. } => vec![*start, *end],
+    Expr::New { callee, args } => {
+      let mut ids = vec![*callee];
+      ids.extend(args.iter().copied());
+      ids
+    },
+    Expr::Index { object, index } => vec![*object, *index],
+    Expr::Match { subject, arms } => {
+      let mut ids = vec![*subject];
+      for arm in arms {
+        ids.extend(arm.guard);
+        ids.push(arm.body);
+      }
+      ids
+    },
+    Expr::Return(value) => value.iter().copied().collect(),
+    Expr::Member { object, .. } => vec![*object],
+    Expr::Call { callee, args, .. } => {
+      let mut ids = vec![*callee];
+      for arg in args {
+        ids.push(match arg {
+          CallArg::Positional(arg) | CallArg::Spread(arg) => *arg,
+          CallArg::Named { value, .. } => *value,
+        });
+      }
+      ids
+    },
+    Expr::Closure { body, .. } => vec![*body],
+    Expr::Handle { expr, clauses } => {
+      let mut ids = vec![*expr];
+      for clause in clauses {
+        match clause {
+          togi_hir::HandlerClause::Operation {
+            body: clause_body, ..
+          }
+          | togi_hir::HandlerClause::Return {
+            body: clause_body, ..
+          } => ids.push(*clause_body),
+        }
+      }
+      ids
+    },
+    Expr::Jsx {
+      tag,
+      attributes,
+      children,
+    } => {
+      let mut ids = Vec::new();
+      if let togi_hir::JsxTag::Component(tag_expr) = tag {
+        ids.push(*tag_expr);
+      }
+      for attribute in attributes {
+        ids.push(attribute.value());
+      }
+      ids.extend(children.iter().copied());
+      ids
+    },
+    Expr::Block { statements, tail } => {
+      let mut ids: Vec<ExprId> = statements.iter().flat_map(stmt_expr_children).collect();
+      ids.extend(*tail);
+      ids
+    },
+  }
+}
+
+/// Every expression index reachable from `root` in `body`.
+fn reachable_exprs(body: &Body, root: ExprId) -> BTreeSet<usize> {
+  let mut seen: BTreeSet<usize> = BTreeSet::new();
+  let mut stack = vec![root];
+  while let Some(id) = stack.pop() {
+    if !seen.insert(id.index()) {
+      continue;
+    }
+    if let Some(expr) = body.exprs.get(id.index()) {
+      stack.extend(expr_children(body, expr));
+    }
+  }
+  seen
+}
+
+/// A closure value resolved in the body being checked, with the
+/// substitution/shadow state its captured environment traces under
+/// (factory/block locals layered under the caller's state).
+struct TracedClosure {
+  params: Vec<togi_hir::Param>,
+  body: ExprId,
+  subs: BTreeMap<String, Option<ExternProvenance>>,
+  shadowed: BTreeSet<String>,
+}
+
+/// A closure value resolved syntactically in some scanned body,
+/// with that body's sequential locals as its captured environment.
+struct SynClosure {
+  body: Body,
+  params: Vec<togi_hir::Param>,
+  inner: ExprId,
+  locals: BTreeMap<String, Option<ExternProvenance>>,
+}
+
 /// Whether tracing a callee through a closure binding decided
 /// its provenance (`Traced`, possibly carrying none) or did not
 /// apply (`Untraced`, identifiers fall through to the declared
@@ -1002,7 +1183,10 @@ impl Checker<'_> {
   }
 
   /// The provenances of every pipe-capture closure's piped value
-  /// in this body, when they all agree on one.
+  /// in this body, when the provenanced ones all agree on one: an
+  /// unprovenanced capture neither matches nor poisons the others
+  /// (name-only fallback; expression sites use
+  /// `pipe_capture_provenance_for`).
   fn pipe_capture_provenance(&self) -> Option<ExternProvenance> {
     let mut shadowed = BTreeSet::new();
     shadowed.insert("$capture".to_owned());
@@ -1017,7 +1201,9 @@ impl Checker<'_> {
       if params.len() != 1 || params[0].name != "$capture" {
         continue;
       }
-      let prov = self.init_provenance_depth(*left, 0, &shadowed, &BTreeMap::new())?;
+      let Some(prov) = self.init_provenance_depth(*left, 0, &shadowed, &BTreeMap::new()) else {
+        continue;
+      };
       if result.as_ref().is_none() {
         result = Some(prov);
       } else if result.as_ref() != Some(&prov) {
@@ -1025,6 +1211,42 @@ impl Checker<'_> {
       }
     }
     result
+  }
+
+  /// The provenance the `$capture` at expression `capture` carries:
+  /// only its own pipe's left side, found as the innermost pipe
+  /// capture closure whose body reaches `capture`. An unprovenanced
+  /// owning pipe carries none and poisons no other capture.
+  fn pipe_capture_provenance_for(&self, capture: ExprId) -> Option<ExternProvenance> {
+    let mut shadowed = BTreeSet::new();
+    shadowed.insert("$capture".to_owned());
+    let mut best: Option<(usize, ExprId)> = None;
+    for expr in &self.body.exprs {
+      let Expr::Pipe { left, right } = expr else {
+        continue;
+      };
+      let Some(Expr::Closure {
+        params,
+        body: inner,
+        ..
+      }) = self.body.exprs.get(right.index()).cloned()
+      else {
+        continue;
+      };
+      if params.len() != 1 || params[0].name != "$capture" {
+        continue;
+      }
+      let reached = reachable_exprs(&self.body, inner);
+      if !reached.contains(&capture.index()) {
+        continue;
+      }
+      let size = reached.len();
+      if best.as_ref().is_none_or(|(best_size, _)| size < *best_size) {
+        best = Some((size, *left));
+      }
+    }
+    let (_, left) = best?;
+    self.init_provenance_depth(left, 0, &shadowed, &BTreeMap::new())
   }
 
   /// The dep provenance an import binding introduces: the whole
@@ -1088,6 +1310,9 @@ impl Checker<'_> {
         if shadowed.contains(&name) {
           return None;
         }
+        if name == "$capture" {
+          return self.pipe_capture_provenance_for(init);
+        }
         self.name_provenance(&name)
       },
       Expr::Path(segments) => {
@@ -1097,6 +1322,10 @@ impl Checker<'_> {
         }
         if subs.contains_key(root) || shadowed.contains(root) {
           return None;
+        }
+        if root == "$capture" {
+          let prov = self.pipe_capture_provenance_for(init)?;
+          return Some(provenance_append_path(prov, &segments[1 ..]));
         }
         let prov = self.name_provenance(root)?;
         Some(provenance_append_path(prov, &segments[1 ..]))
@@ -1115,8 +1344,13 @@ impl Checker<'_> {
         self.closure_body_provenance(&params, body, depth + 1, shadowed, subs),
       Expr::Unsafe(inner) => self.init_provenance_depth(inner, depth + 1, shadowed, subs),
       Expr::Block {
-        tail: Some(tail), ..
-      } => self.init_provenance_depth(tail, depth + 1, shadowed, subs),
+        statements,
+        tail: Some(tail),
+      } => {
+        let (block_subs, block_shadowed) =
+          self.traced_block_subs(&statements, depth + 1, shadowed, subs);
+        self.init_provenance_depth(tail, depth + 1, &block_shadowed, &block_subs)
+      },
       Expr::If {
         then_branch,
         else_branch: Some(else_branch),
@@ -1140,6 +1374,326 @@ impl Checker<'_> {
       },
       _ => None,
     }
+  }
+
+  /// Statement-level transfer for a traced block: sequential
+  /// `let`/assignment provenance under the current substitution,
+  /// so a block local bound from a substituted parameter carries
+  /// that provenance to the tail. A binding whose value resolves
+  /// to closure(s) is left out of the substitutions (its identity
+  /// is recovered by `resolve_traced_closure_value` at call sites,
+  /// not by a provenance value).
+  #[allow(clippy::too_many_arguments, reason = "one tracing context")]
+  fn traced_block_subs(
+    &self,
+    statements: &[Statement],
+    depth: usize,
+    shadowed: &BTreeSet<String>,
+    subs: &BTreeMap<String, Option<ExternProvenance>>,
+  ) -> (BTreeMap<String, Option<ExternProvenance>>, BTreeSet<String>) {
+    let mut block_subs = subs.clone();
+    let mut block_shadowed = shadowed.clone();
+    for statement in statements {
+      match statement {
+        Statement::Let { pattern, init, .. } => {
+          if self
+            .resolve_traced_closure_value(
+              *init,
+              depth + 1,
+              &block_shadowed,
+              &block_subs,
+              &mut BTreeSet::new(),
+            )
+            .is_some()
+          {
+            for name in pattern_names(&self.body, *pattern) {
+              block_subs.remove(&name);
+              block_shadowed.remove(&name);
+            }
+          } else {
+            for (name, prov) in self.traced_pattern_provenances(
+              *init,
+              *pattern,
+              depth + 1,
+              &block_shadowed,
+              &block_subs,
+            ) {
+              block_subs.insert(name.clone(), prov);
+              block_shadowed.remove(&name);
+            }
+          }
+        },
+        Statement::Assign {
+          target,
+          operator,
+          value,
+        } =>
+          if let Some(Expr::Name(name)) = self.body.exprs.get(target.index()).cloned() {
+            if operator.is_some() {
+              block_subs.insert(name.clone(), None);
+            } else if self
+              .resolve_traced_closure_value(
+                *value,
+                depth + 1,
+                &block_shadowed,
+                &block_subs,
+                &mut BTreeSet::new(),
+              )
+              .is_some()
+            {
+              block_subs.remove(&name);
+            } else {
+              let prov =
+                self.init_provenance_depth(*value, depth + 1, &block_shadowed, &block_subs);
+              block_subs.insert(name.clone(), prov);
+            }
+            block_shadowed.remove(&name);
+          },
+        Statement::LocalFn { name, .. } => {
+          block_subs.remove(name);
+          block_shadowed.remove(name);
+        },
+        _ => {},
+      }
+    }
+    (block_subs, block_shadowed)
+  }
+
+  /// Pattern provenances of a traced transfer in this body under
+  /// the current substitution (see `traced_provenance_for_selector`).
+  #[allow(clippy::too_many_arguments, reason = "one tracing context")]
+  fn traced_pattern_provenances(
+    &self,
+    source: ExprId,
+    pattern: PatternId,
+    depth: usize,
+    shadowed: &BTreeSet<String>,
+    subs: &BTreeMap<String, Option<ExternProvenance>>,
+  ) -> Vec<(String, Option<ExternProvenance>)> {
+    syn_pattern_selectors(&self.body, pattern)
+      .into_iter()
+      .map(|(name, selectors)| {
+        let mut candidates: Vec<Option<ExternProvenance>> = selectors
+          .iter()
+          .map(|selector| {
+            self.traced_provenance_for_selector(source, selector, depth, shadowed, subs)
+          })
+          .collect();
+        let prov = if !candidates.is_empty()
+          && candidates
+            .iter()
+            .all(|candidate| candidate == &candidates[0])
+        {
+          candidates.remove(0)
+        } else {
+          None
+        };
+        (name, prov)
+      })
+      .collect()
+  }
+
+  /// The traced provenance at `selector` in `source` under the
+  /// current substitution: record/array literals are followed,
+  /// blocks scan their statements for the tail, anything else
+  /// applies the selector to the source provenance.
+  #[allow(clippy::too_many_arguments, reason = "one tracing context")]
+  pub(super) fn traced_provenance_for_selector(
+    &self,
+    source: ExprId,
+    selector: &[TaintSlot],
+    depth: usize,
+    shadowed: &BTreeSet<String>,
+    subs: &BTreeMap<String, Option<ExternProvenance>>,
+  ) -> Option<ExternProvenance> {
+    if depth > 64 {
+      return None;
+    }
+    if selector.is_empty() {
+      return self.init_provenance_depth(source, depth, shadowed, subs);
+    }
+    match self.body.exprs.get(source.index()).cloned() {
+      Some(Expr::Unsafe(inner)) =>
+        self.traced_provenance_for_selector(inner, selector, depth + 1, shadowed, subs),
+      Some(Expr::Block {
+        statements,
+        tail: Some(tail),
+      }) => {
+        let (block_subs, block_shadowed) =
+          self.traced_block_subs(&statements, depth + 1, shadowed, subs);
+        self.traced_provenance_for_selector(tail, selector, depth + 1, &block_shadowed, &block_subs)
+      },
+      Some(Expr::Record { fields }) if matches!(&selector[0], TaintSlot::Field(_)) => {
+        let TaintSlot::Field(want) = &selector[0] else {
+          return None;
+        };
+        fields
+          .iter()
+          .find_map(|field| match field {
+            togi_hir::RecordField::Field { key, value } if key == want => Some(*value),
+            togi_hir::RecordField::Spread(spread) => Some(*spread),
+            togi_hir::RecordField::Field { .. } => None,
+          })
+          .and_then(|value| {
+            self.traced_provenance_for_selector(value, &selector[1 ..], depth + 1, shadowed, subs)
+          })
+      },
+      Some(Expr::Array(elems) | Expr::Tuple(elems)) if matches!(&selector[0], TaintSlot::Index) => {
+        let mut result: Option<ExternProvenance> = None;
+        for (index, elem) in elems.iter().enumerate() {
+          let prov = self.traced_provenance_for_selector(
+            *elem,
+            &selector[1 ..],
+            depth + 1,
+            shadowed,
+            subs,
+          )?;
+          if index == 0 {
+            result = Some(prov);
+          } else if result.as_ref() != Some(&prov) {
+            return None;
+          }
+        }
+        result
+      },
+      _ => {
+        let prov = self.init_provenance_depth(source, depth, shadowed, subs)?;
+        provenance_apply_selector(prov, selector)
+      },
+    }
+  }
+
+  /// The closure value(s) expression `expr` evaluates to in this
+  /// body under the tracing context, when it resolves through
+  /// closure literals, binding alias chains, block tails, and
+  /// factory calls (a call whose callee resolves to closures
+  /// whose bodies resolve to closures). `None` when any step is
+  /// unknown or a binding is not wholly closure-valued; `visited`
+  /// bounds alias cycles and the recursion depth is capped.
+  #[allow(clippy::too_many_arguments, reason = "one tracing context")]
+  fn resolve_traced_closure_value(
+    &self,
+    expr: ExprId,
+    depth: usize,
+    shadowed: &BTreeSet<String>,
+    subs: &BTreeMap<String, Option<ExternProvenance>>,
+    visited: &mut BTreeSet<String>,
+  ) -> Option<Vec<TracedClosure>> {
+    if depth > 32 {
+      return None;
+    }
+    match self.body.exprs.get(expr.index())?.clone() {
+      Expr::Closure { params, body, .. } => {
+        let mut env_subs = subs.clone();
+        let mut env_shadowed = shadowed.clone();
+        for param in &params {
+          env_subs.remove(&param.name);
+          env_shadowed.remove(&param.name);
+          if let Some(pattern) = param.pattern {
+            for bound in pattern_names(&self.body, pattern) {
+              env_subs.remove(&bound);
+              env_shadowed.remove(&bound);
+            }
+          }
+        }
+        Some(vec![TracedClosure {
+          params,
+          body,
+          subs: env_subs,
+          shadowed: env_shadowed,
+        }])
+      },
+      Expr::Name(name) => {
+        if subs.contains_key(&name) || shadowed.contains(&name) {
+          return None;
+        }
+        if !visited.insert(name.clone()) {
+          return None;
+        }
+        let inits = closure_binding_inits(&self.body, &name);
+        if inits.is_empty() {
+          return None;
+        }
+        let mut out = Vec::new();
+        for init in &inits {
+          let mut branch = visited.clone();
+          let mut resolved =
+            self.resolve_traced_closure_value(*init, depth + 1, shadowed, subs, &mut branch)?;
+          out.append(&mut resolved);
+        }
+        Some(out)
+      },
+      Expr::Call { callee, args, .. } => {
+        let factories =
+          self.resolve_traced_closure_value(callee, depth + 1, shadowed, subs, visited)?;
+        let arg_provs = self.call_arg_provs(&args, depth + 1, shadowed, subs);
+        let mut out = Vec::new();
+        for factory in &factories {
+          let (inner_subs, inner_shadowed) = seed_param_subs(
+            &self.body,
+            &factory.params,
+            &arg_provs,
+            &factory.subs,
+            &factory.shadowed,
+          );
+          let mut fresh: BTreeSet<String> = visited.clone();
+          let mut resolved = self.resolve_traced_closure_value(
+            factory.body,
+            depth + 1,
+            &inner_shadowed,
+            &inner_subs,
+            &mut fresh,
+          )?;
+          out.append(&mut resolved);
+        }
+        Some(out)
+      },
+      Expr::Block {
+        statements,
+        tail: Some(tail),
+      } => {
+        let (block_subs, block_shadowed) =
+          self.traced_block_subs(&statements, depth + 1, shadowed, subs);
+        self.resolve_traced_closure_value(tail, depth + 1, &block_shadowed, &block_subs, visited)
+      },
+      Expr::Unsafe(inner) =>
+        self.resolve_traced_closure_value(inner, depth + 1, shadowed, subs, visited),
+      Expr::Return(Some(value)) =>
+        self.resolve_traced_closure_value(value, depth + 1, shadowed, subs, visited),
+      _ => None,
+    }
+  }
+
+  /// The traced call provenance of resolved `closures` called
+  /// with `args`: `Traced` when they all agree (an undecidable
+  /// body leaves the call untraced).
+  fn trace_traced_closures(
+    &self,
+    closures: &[TracedClosure],
+    args: &[ArgProv],
+    depth: usize,
+  ) -> TracedCall {
+    let mut result: Option<ExternProvenance> = None;
+    for (index, closure) in closures.iter().enumerate() {
+      let (inner_subs, inner_shadowed) = seed_param_subs(
+        &self.body,
+        &closure.params,
+        args,
+        &closure.subs,
+        &closure.shadowed,
+      );
+      let Some(prov) =
+        self.init_provenance_depth(closure.body, depth + 1, &inner_shadowed, &inner_subs)
+      else {
+        return TracedCall::Untraced;
+      };
+      if index == 0 {
+        result = Some(prov);
+      } else if result.as_ref() != Some(&prov) {
+        return TracedCall::Traced(None);
+      }
+    }
+    TracedCall::Traced(result)
   }
 
   /// The provenance of a closure body's value (the closure as a
@@ -1268,7 +1822,7 @@ impl Checker<'_> {
       Expr::Name(name) => {
         if !subs.contains_key(&name) && !shadowed.contains(&name) {
           if let TracedCall::Traced(traced) =
-            self.local_closure_call_provenance(&name, args, depth, shadowed, subs)
+            self.local_closure_call_provenance(callee, args, depth, shadowed, subs)
           {
             return traced;
           }
@@ -1285,67 +1839,87 @@ impl Checker<'_> {
             return traced;
           }
         }
+        if let Some(prov) =
+          self.syn_delegated_call_provenance(callee, args, depth + 1, shadowed, subs)
+        {
+          return Some(prov);
+        }
         let callee_prov = self.init_provenance_depth(callee, depth, shadowed, subs)?;
         self.call_result_provenance(&callee_prov)
       },
       _ => {
+        if let Some(closures) =
+          self.resolve_traced_closure_value(callee, depth + 1, shadowed, subs, &mut BTreeSet::new())
+          && let TracedCall::Traced(traced) = self.trace_traced_closures(&closures, args, depth + 1)
+        {
+          return traced;
+        }
+        if let Some(prov) =
+          self.syn_delegated_call_provenance(callee, args, depth + 1, shadowed, subs)
+        {
+          return Some(prov);
+        }
         let callee_prov = self.init_provenance_depth(callee, depth, shadowed, subs)?;
         self.call_result_provenance(&callee_prov)
       },
     }
   }
 
-  /// The traced call provenance of the local binding `name` when
-  /// every write to it in this body is a closure: the closure
-  /// bodies' provenances, only when they all agree. `Untraced`
-  /// means the binding is no closure binding here.
+  /// The traced call provenance of the local binding at `callee`
+  /// when every write to it in this body resolves to closure
+  /// value(s) (directly, through alias chains, or as a factory
+  /// call result): their bodies' provenances, only when they all
+  /// agree. `Untraced` means the binding is no closure binding here.
   fn local_closure_call_provenance(
     &self,
-    name: &str,
+    callee: ExprId,
     args: &[ArgProv],
     depth: usize,
     shadowed: &BTreeSet<String>,
     subs: &BTreeMap<String, Option<ExternProvenance>>,
   ) -> TracedCall {
-    let inits = closure_binding_inits(&self.body, name);
-    if inits.is_empty() {
+    let Some(closures) =
+      self.resolve_traced_closure_value(callee, depth + 1, shadowed, subs, &mut BTreeSet::new())
+    else {
       return TracedCall::Untraced;
+    };
+    self.trace_traced_closures(&closures, args, depth + 1)
+  }
+
+  /// The syntactic-world call provenance of `callee` with the
+  /// tracing substitutions carried over as sequential locals:
+  /// resolves bindings the mainline walk cannot (a local factory
+  /// result whose factory is a module-level closure, and kin).
+  /// Only a positive provenance is taken from this delegation.
+  fn syn_delegated_call_provenance(
+    &self,
+    callee: ExprId,
+    args: &[ArgProv],
+    depth: usize,
+    shadowed: &BTreeSet<String>,
+    subs: &BTreeMap<String, Option<ExternProvenance>>,
+  ) -> Option<ExternProvenance> {
+    if depth > 32 {
+      return None;
     }
-    let mut result: Option<ExternProvenance> = None;
-    for (index, init) in inits.iter().enumerate() {
-      let Some(Expr::Closure { params, body, .. }) = self
-        .body
-        .exprs
-        .get(unwrap_id(&self.body, *init).index())
-        .cloned()
-      else {
-        return TracedCall::Untraced;
-      };
-      let Some(prov) =
-        self.call_closure_body_provenance(&params, body, args, depth + 1, shadowed, subs)
-      else {
-        return TracedCall::Untraced;
-      };
-      if index == 0 {
-        result = Some(prov);
-      } else if result.as_ref() != Some(&prov) {
-        return TracedCall::Traced(None);
-      }
+    let mut locals = subs.clone();
+    for name in shadowed {
+      locals.entry(name.clone()).or_insert(None);
     }
-    TracedCall::Traced(result)
+    self.syn_call_provenance(&self.body, callee, args, &locals, depth + 1)
   }
 
   /// The traced call provenance of the module-level `let` binding
-  /// `name` when every write to it module-wide is a closure,
-  /// evaluated syntactically in its defining body. `None` (the
-  /// outer) means no closure binding decides it.
+  /// `name` when every write to it module-wide resolves to closure
+  /// value(s), evaluated syntactically in their defining bodies.
+  /// `Untraced` means no closure binding decides it.
   fn module_closure_call_provenance(
     &self,
     name: &str,
     args: &[ArgProv],
     depth: usize,
   ) -> TracedCall {
-    let mut result: Option<ExternProvenance> = None;
+    let mut closures: Vec<SynClosure> = Vec::new();
     let mut seen = false;
     for item in &self.tree.items {
       let Item::TopLevel(top) = item else {
@@ -1353,31 +1927,21 @@ impl Checker<'_> {
       };
       let body = togi_hir::function_body(self.db, self.file, top.id);
       for init in closure_binding_inits(&body, name) {
-        let Some(Expr::Closure {
-          params,
-          body: inner,
-          ..
-        }) = body.exprs.get(unwrap_id(&body, init).index()).cloned()
+        seen = true;
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        visited.insert(name.to_owned());
+        let Some(mut resolved) =
+          self.syn_resolve_closure_value(&body, init, &BTreeMap::new(), depth + 1, &mut visited)
         else {
           return TracedCall::Untraced;
         };
-        seen = true;
-        let locals = seed_syn_locals(&body, &params, args, &BTreeMap::new());
-        let Some(prov) = self.syn_provenance(&body, inner, &locals, depth + 1) else {
-          return TracedCall::Untraced;
-        };
-        if result.as_ref().is_none() {
-          result = Some(prov);
-        } else if result.as_ref() != Some(&prov) {
-          return TracedCall::Traced(None);
-        }
+        closures.append(&mut resolved);
       }
     }
-    if seen {
-      TracedCall::Traced(result)
-    } else {
-      TracedCall::Untraced
+    if !seen {
+      return TracedCall::Untraced;
     }
+    self.syn_trace_closures(&closures, args, depth + 1)
   }
 
   /// The provenance of a call result on the provenance-tracked
@@ -2190,6 +2754,206 @@ impl Checker<'_> {
       .collect()
   }
 
+  /// Sequential `locals` after scanning a traced block's
+  /// statements: `let`/assignment provenances transfer to later
+  /// uses; a binding resolving to closure(s) leaves the map (its
+  /// identity is recovered at call sites by resolution).
+  fn syn_block_locals(
+    &self,
+    body: &Body,
+    statements: &[Statement],
+    locals: &BTreeMap<String, Option<ExternProvenance>>,
+    depth: usize,
+  ) -> BTreeMap<String, Option<ExternProvenance>> {
+    let mut current = locals.clone();
+    for statement in statements {
+      match statement {
+        Statement::Let { pattern, init, .. } => {
+          if self
+            .syn_resolve_closure_value(body, *init, &current, depth + 1, &mut BTreeSet::new())
+            .is_some()
+          {
+            for name in pattern_names(body, *pattern) {
+              current.remove(&name);
+            }
+          } else {
+            for (name, prov) in self.syn_pattern_provenances(body, *init, *pattern, &current, depth)
+            {
+              current.insert(name, prov);
+            }
+          }
+        },
+        Statement::Assign {
+          target,
+          operator,
+          value,
+        } =>
+          if let Some(Expr::Name(name)) = body.exprs.get(target.index()).cloned() {
+            if operator.is_some() {
+              current.insert(name, None);
+            } else if self
+              .syn_resolve_closure_value(body, *value, &current, depth + 1, &mut BTreeSet::new())
+              .is_some()
+            {
+              current.remove(&name);
+            } else {
+              let prov = self.syn_provenance(body, *value, &current, depth);
+              current.insert(name, prov);
+            }
+          },
+        Statement::LocalFn { name, .. } => {
+          current.remove(name);
+        },
+        _ => {},
+      }
+    }
+    current
+  }
+
+  /// The closure value(s) `expr` evaluates to in scanned `body`
+  /// under sequential `locals`, through closure literals, binding
+  /// alias chains (local or module-level), block tails, and
+  /// factory calls. `None` when any step is unknown.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per closure-value shape in the resolution walk"
+  )]
+  fn syn_resolve_closure_value(
+    &self,
+    body: &Body,
+    expr: ExprId,
+    locals: &BTreeMap<String, Option<ExternProvenance>>,
+    depth: usize,
+    visited: &mut BTreeSet<String>,
+  ) -> Option<Vec<SynClosure>> {
+    if depth > 32 {
+      return None;
+    }
+    match body.exprs.get(expr.index())?.clone() {
+      Expr::Closure {
+        params,
+        body: inner,
+        ..
+      } => {
+        let mut env = locals.clone();
+        for param in &params {
+          env.remove(&param.name);
+          if let Some(pattern) = param.pattern {
+            for bound in pattern_names(body, pattern) {
+              env.remove(&bound);
+            }
+          }
+        }
+        Some(vec![SynClosure {
+          body: body.clone(),
+          params,
+          inner,
+          locals: env,
+        }])
+      },
+      Expr::Name(name) => {
+        if locals.contains_key(&name) {
+          return None;
+        }
+        if !visited.insert(name.clone()) {
+          return None;
+        }
+        let inits = closure_binding_inits(body, &name);
+        if !inits.is_empty() {
+          let mut out = Vec::new();
+          for init in &inits {
+            let mut branch = visited.clone();
+            let mut resolved =
+              self.syn_resolve_closure_value(body, *init, locals, depth + 1, &mut branch)?;
+            out.append(&mut resolved);
+          }
+          return Some(out);
+        }
+        if !self.module_let_binds(&name) {
+          return None;
+        }
+        let mut out = Vec::new();
+        let mut seen = false;
+        for item in &self.tree.items {
+          let Item::TopLevel(top) = item else {
+            continue;
+          };
+          let def_body = togi_hir::function_body(self.db, self.file, top.id);
+          for init in closure_binding_inits(&def_body, &name) {
+            seen = true;
+            let mut branch = visited.clone();
+            let mut resolved = self.syn_resolve_closure_value(
+              &def_body,
+              init,
+              &BTreeMap::new(),
+              depth + 1,
+              &mut branch,
+            )?;
+            out.append(&mut resolved);
+          }
+        }
+        seen.then_some(out)
+      },
+      Expr::Call { callee, args, .. } => {
+        let mut branch = visited.clone();
+        let factories =
+          self.syn_resolve_closure_value(body, callee, locals, depth + 1, &mut branch)?;
+        let arg_provs = syn_call_arg_provs(self, body, &args, locals, depth + 1);
+        let mut out = Vec::new();
+        for factory in &factories {
+          let inner_locals =
+            seed_syn_locals(&factory.body, &factory.params, &arg_provs, &factory.locals);
+          let mut fresh = visited.clone();
+          let mut resolved = self.syn_resolve_closure_value(
+            &factory.body,
+            factory.inner,
+            &inner_locals,
+            depth + 1,
+            &mut fresh,
+          )?;
+          out.append(&mut resolved);
+        }
+        Some(out)
+      },
+      Expr::Block {
+        statements,
+        tail: Some(tail),
+      } => {
+        let inner = self.syn_block_locals(body, &statements, locals, depth + 1);
+        self.syn_resolve_closure_value(body, tail, &inner, depth + 1, visited)
+      },
+      Expr::Unsafe(inner) =>
+        self.syn_resolve_closure_value(body, inner, locals, depth + 1, visited),
+      Expr::Return(Some(value)) =>
+        self.syn_resolve_closure_value(body, value, locals, depth + 1, visited),
+      _ => None,
+    }
+  }
+
+  /// The traced call provenance of resolved syntactic `closures`
+  /// called with `args`, only when they all agree.
+  fn syn_trace_closures(
+    &self,
+    closures: &[SynClosure],
+    args: &[ArgProv],
+    depth: usize,
+  ) -> TracedCall {
+    let mut result: Option<ExternProvenance> = None;
+    for (index, closure) in closures.iter().enumerate() {
+      let inner_locals = seed_syn_locals(&closure.body, &closure.params, args, &closure.locals);
+      let Some(prov) = self.syn_provenance(&closure.body, closure.inner, &inner_locals, depth + 1)
+      else {
+        return TracedCall::Untraced;
+      };
+      if index == 0 {
+        result = Some(prov);
+      } else if result.as_ref() != Some(&prov) {
+        return TracedCall::Traced(None);
+      }
+    }
+    TracedCall::Traced(result)
+  }
+
   fn syn_provenance_for_selector(
     &self,
     body: &Body,
@@ -2208,8 +2972,12 @@ impl Checker<'_> {
       Some(Expr::Unsafe(inner)) =>
         self.syn_provenance_for_selector(body, inner, selector, locals, depth + 1),
       Some(Expr::Block {
-        tail: Some(tail), ..
-      }) => self.syn_provenance_for_selector(body, tail, selector, locals, depth + 1),
+        statements,
+        tail: Some(tail),
+      }) => {
+        let inner = self.syn_block_locals(body, &statements, locals, depth + 1);
+        self.syn_provenance_for_selector(body, tail, selector, &inner, depth + 1)
+      },
       Some(Expr::Record { fields }) if matches!(&selector[0], TaintSlot::Field(_)) => {
         let TaintSlot::Field(want) = &selector[0] else {
           return None;
@@ -2303,8 +3071,12 @@ impl Checker<'_> {
       },
       Expr::Unsafe(inner) => self.syn_provenance(body, inner, locals, depth + 1),
       Expr::Block {
-        tail: Some(tail), ..
-      } => self.syn_provenance(body, tail, locals, depth + 1),
+        statements,
+        tail: Some(tail),
+      } => {
+        let inner = self.syn_block_locals(body, &statements, locals, depth + 1);
+        self.syn_provenance(body, tail, &inner, depth + 1)
+      },
       Expr::If {
         then_branch,
         else_branch: Some(else_branch),
@@ -2355,18 +3127,21 @@ impl Checker<'_> {
         self.syn_provenance(body, inner, &inner_locals, depth + 1)
       },
       Some(Expr::Name(name)) => {
-        if !locals.contains_key(&name) && !self.module_let_binds(&name) {
-          if let Some(item) = self.module_fn_item(&name) {
-            return self.syn_fn_return_provenance(item, args, depth + 1);
-          }
-        } else if !locals.contains_key(&name) && self.module_let_binds(&name) {
-          if let TracedCall::Traced(traced) =
-            self.module_closure_call_provenance(&name, args, depth)
-          {
-            return traced;
-          }
-        } else if let TracedCall::Traced(traced) =
+        if !locals.contains_key(&name)
+          && !self.module_let_binds(&name)
+          && let Some(item) = self.module_fn_item(&name)
+        {
+          return self.syn_fn_return_provenance(item, args, depth + 1);
+        }
+        if let TracedCall::Traced(traced) =
           self.syn_local_closure_call_provenance(body, &name, args, locals, depth)
+        {
+          return traced;
+        }
+        if !locals.contains_key(&name)
+          && self.module_let_binds(&name)
+          && let TracedCall::Traced(traced) =
+            self.module_closure_call_provenance(&name, args, depth)
         {
           return traced;
         }
@@ -2374,6 +3149,12 @@ impl Checker<'_> {
         self.call_result_provenance(&callee_prov)
       },
       _ => {
+        if let Some(closures) =
+          self.syn_resolve_closure_value(body, callee, locals, depth + 1, &mut BTreeSet::new())
+          && let TracedCall::Traced(traced) = self.syn_trace_closures(&closures, args, depth + 1)
+        {
+          return traced;
+        }
         let callee_prov = self.syn_provenance(body, callee, locals, depth + 1)?;
         self.call_result_provenance(&callee_prov)
       },
@@ -2381,9 +3162,12 @@ impl Checker<'_> {
   }
 
   /// The traced call provenance of the local binding `name` of
-  /// scanned `body` when every write to it there is a closure:
-  /// the closure bodies' provenances under `locals` with
-  /// parameters substituted by `args`, only when they all agree.
+  /// scanned `body` when every write to it there resolves to
+  /// closure value(s) (directly, through alias chains, or as a
+  /// factory call result): their bodies' provenances under
+  /// `locals` with parameters substituted by `args`, only when
+  /// they all agree. A name present in `locals` (a seeded
+  /// parameter or a non-closure block local) never resolves here.
   fn syn_local_closure_call_provenance(
     &self,
     body: &Body,
@@ -2392,31 +3176,25 @@ impl Checker<'_> {
     locals: &BTreeMap<String, Option<ExternProvenance>>,
     depth: usize,
   ) -> TracedCall {
+    if locals.contains_key(name) {
+      return TracedCall::Untraced;
+    }
     let inits = closure_binding_inits(body, name);
     if inits.is_empty() {
       return TracedCall::Untraced;
     }
-    let mut result: Option<ExternProvenance> = None;
-    for (index, init) in inits.iter().enumerate() {
-      let Some(Expr::Closure {
-        params,
-        body: inner,
-        ..
-      }) = body.exprs.get(unwrap_id(body, *init).index()).cloned()
+    let mut closures: Vec<SynClosure> = Vec::new();
+    for init in &inits {
+      let mut visited: BTreeSet<String> = BTreeSet::new();
+      visited.insert(name.to_owned());
+      let Some(mut resolved) =
+        self.syn_resolve_closure_value(body, *init, locals, depth + 1, &mut visited)
       else {
         return TracedCall::Untraced;
       };
-      let inner_locals = seed_syn_locals(body, &params, args, locals);
-      let Some(prov) = self.syn_provenance(body, inner, &inner_locals, depth + 1) else {
-        return TracedCall::Untraced;
-      };
-      if index == 0 {
-        result = Some(prov);
-      } else if result.as_ref() != Some(&prov) {
-        return TracedCall::Traced(None);
-      }
+      closures.append(&mut resolved);
     }
-    TracedCall::Traced(result)
+    self.syn_trace_closures(&closures, args, depth + 1)
   }
 
   fn syn_name_provenance(
@@ -2672,20 +3450,6 @@ impl Checker<'_> {
       _ => Vec::new(),
     }
   }
-}
-
-/// The expression under `unsafe`/block-tail wrappers around `id`.
-fn unwrap_id(body: &Body, mut id: ExprId) -> ExprId {
-  for _ in 0 .. 64 {
-    match body.exprs.get(id.index()) {
-      Some(Expr::Unsafe(inner)) => id = *inner,
-      Some(Expr::Block {
-        tail: Some(tail), ..
-      }) => id = *tail,
-      _ => return id,
-    }
-  }
-  id
 }
 
 /// Every initializer expression written to the plain binding
