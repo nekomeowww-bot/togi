@@ -19,7 +19,12 @@ use togi_cli::{
 };
 
 use crate::{
-  proptest::{collect_property_tests, render_prop_tests},
+  proptest::{
+    collect_contract_tests,
+    collect_property_tests,
+    render_contract_tests,
+    render_prop_tests,
+  },
   run::{EmitRequest, emit_package_and_link, prepare_temp, run_node},
 };
 
@@ -99,6 +104,7 @@ fn report_unhandled_test_effects(
 
 fn render_runner(
   db: &togi_db::Database,
+  package: togi_db::Package,
   files: &[DiskFile],
   file_ids: &[togi_db::SourceFile],
   filter: Option<&str>,
@@ -114,8 +120,9 @@ fn render_runner(
   }
   let filter_js = filter.map_or_else(|| "null".to_owned(), json_string);
   let prop_js = render_prop_tests(&collect_property_tests(db, file_ids, filter));
+  let contract_js = render_contract_tests(&collect_contract_tests(db, package, file_ids, filter));
   let runner = format!(
-    "{prop_js}const filter = {filter_js};\n\
+    "{prop_js}{contract_js}const filter = {filter_js};\n\
      const modules = [\n{imports}];\n\
      let passed = 0;\n\
      let failed = 0;\n\
@@ -165,6 +172,38 @@ fn render_runner(
          }}\n\
        }}\n\
      }}\n\
+     for (const meta of contractTests) {{\n\
+       if (filter !== null && !meta.fn.includes(filter)) {{\n\
+         continue;\n\
+       }}\n\
+       const fn = modules[meta.module] ? modules[meta.module][meta.fn] : undefined;\n\
+       if (typeof fn !== 'function') {{\n\
+         continue;\n\
+       }}\n\
+       let ran = 0;\n\
+       let caseFailed = false;\n\
+       for (let i = 0; i < meta.cases.length; i += 1) {{\n\
+         try {{\n\
+           await fn(...meta.cases[i]);\n\
+           ran += 1;\n\
+         }} catch (error) {{\n\
+           const message = error && error.message ? error.message : String(error);\n\
+           if (message.includes('contract violation: requires') || message.includes('refinement violation: parameter')) {{\n\
+             continue;\n\
+           }}\n\
+           failed += 1;\n\
+           caseFailed = true;\n\
+           console.log(`FAIL ${{meta.name}} (counterexample: ${{meta.displays[i]}}): ${{message}}`);\n\
+           break;\n\
+         }}\n\
+       }}\n\
+       if (!caseFailed && ran > 0) {{\n\
+         console.log(`ok ${{meta.name}} (${{ran}} cases)`);\n\
+         passed += 1;\n\
+       }} else if (!caseFailed) {{\n\
+         console.log(`ok ${{meta.name}} (0 cases)`);\n\
+       }}\n\
+     }}\n\
      console.log(`${{passed}} passed, ${{failed}} failed`);\n\
      process.exit(failed === 0 ? 0 : 1);\n"
   );
@@ -206,7 +245,7 @@ fn run_tests(
   }) {
     return code;
   }
-  let runner = render_runner(db, files, file_ids, filter);
+  let runner = render_runner(db, package, files, file_ids, filter);
   let runner_path = temp.path().join("run-tests.mjs");
   if let Err(error) = write_output(&runner_path, &runner) {
     togi_cli::report::print_error(format!("cannot write {}", runner_path.display()), error);

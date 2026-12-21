@@ -51,7 +51,7 @@ pub(super) struct ParsedAttributes {
 
 /// Parses an item's attributes (ADR-0009, ADR-0020, ADR-0029,
 /// ADR-0032), recognizing only what the flags allow:
-/// `#[derive(Eq, Inspect, Decode, Encode, Default, Hash)]` on
+/// `#[derive(Eq, Inspect, Decode, Encode, Default, Hash, Arbitrary)]` on
 /// `struct`/`enum`, `#[tag('…')]` on `enum`, `#[test]` /
 /// `#[requires(...)]` / `#[ensures(...)]` / `#[decreases(...)]` /
 /// `#[total]` on `fn`, and `#[invariant(...)]` on `struct` (ADR-0029).
@@ -115,10 +115,11 @@ pub(super) fn parse_attributes(
               "Encode" => parsed.derives.encode = true,
               "Default" => parsed.derives.default = true,
               "Hash" => parsed.derives.hash = true,
+              "Arbitrary" => parsed.derives.arbitrary = true,
               _ => diagnostics.push(Diagnostic::new(
                 "togi/unknown-derive",
                 format!(
-                  "unknown derive `{text}`: expected Eq, Inspect, Decode, Encode, Default or Hash"
+                  "unknown derive `{text}`: expected Eq, Inspect, Decode, Encode, Default, Hash or Arbitrary"
                 ),
                 argument.syntax().text_trimmed_range(),
               )),

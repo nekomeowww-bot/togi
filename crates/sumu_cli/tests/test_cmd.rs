@@ -450,6 +450,105 @@ fn test_property_throwing_reports_counterexample() {
   assert!(stdout.contains("0 passed, 1 failed"), "{stdout}");
 }
 
+#[test]
+fn test_derive_arbitrary_property_reports_counterexample() {
+  if !has_node() {
+    eprintln!("skipping Arbitrary property execution test: no node on PATH");
+    return;
+  }
+  let dir = root("arbitrary-fail");
+  write(
+    &dir,
+    "main.tg",
+    "#[derive(Arbitrary)]\nexport struct P { x: Int }\n\n\
+     #[test]\nfn nonneg(p: P) -> Bool = p.x >= 0\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 1,
+    "a failing Arbitrary property must exit 1, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("FAIL nonneg (counterexample: P { x: -1 })"),
+    "the generated negative P value must be the counterexample:\n{stdout}"
+  );
+  assert!(stdout.contains("0 passed, 1 failed"), "{stdout}");
+}
+
+#[test]
+fn test_derive_arbitrary_property_passing() {
+  if !has_node() {
+    eprintln!("skipping Arbitrary property execution test: no node on PATH");
+    return;
+  }
+  let dir = root("arbitrary-pass");
+  write(
+    &dir,
+    "main.tg",
+    "#[derive(Arbitrary)]\nexport struct P { x: Int, label: String }\n\n\
+     #[test]\nfn reflexive(p: P) -> Bool = p.x == p.x && p.label.length >= 0\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "a passing Arbitrary property must exit 0, got:\n{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("ok reflexive (20 cases)"), "{stdout}");
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+}
+
+#[test]
+fn test_contract_derived_ensures_failure() {
+  if !has_node() {
+    eprintln!("skipping contract-derived execution test: no node on PATH");
+    return;
+  }
+  let dir = root("contract-fail");
+  write(
+    &dir,
+    "main.tg",
+    "#[requires(n >= 0)]\n#[ensures(result >= 0)]\nexport fn f(n: Int) -> Int = n - 1\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 1,
+    "an ensures-violating body must fail its derived test, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("FAIL contract_f (counterexample: 0): contract violation: ensures in f"),
+    "the failure must name the violated contract:\n{stdout}"
+  );
+  assert!(stdout.contains("0 passed, 1 failed"), "{stdout}");
+}
+
+#[test]
+fn test_contract_derived_correct_body_passes() {
+  if !has_node() {
+    eprintln!("skipping contract-derived execution test: no node on PATH");
+    return;
+  }
+  let dir = root("contract-pass");
+  write(
+    &dir,
+    "main.tg",
+    "#[requires(n >= 0)]\n#[ensures(result >= 0)]\nexport fn f(n: Int) -> Int = n + 1\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "a correct body must pass its derived tests, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("ok contract_f (") && !stdout.contains("ok contract_f (0 cases)"),
+    "requires-satisfying cases must run and count:\n{stdout}"
+  );
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+}
+
 /// Smoke check against the usability-loop fixture, when present
 /// (`.scratch/` is local-only and gitignored, so this skips instead
 /// of failing on a checkout without it).

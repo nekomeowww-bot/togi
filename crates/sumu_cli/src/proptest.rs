@@ -13,8 +13,17 @@ enum PropArgType {
   String,
   Option(Box<Self>),
   Array(Box<Self>),
-  /// Anything else (custom types, `Unknown`, …): a single `undefined`
-  /// argument, which fails inside the test rather than silently passing.
+  /// A struct deriving `#[derive(Arbitrary)]` (ADR-0009): values are
+  /// built field by field from each field type's candidates. A
+  /// single unnamed field is a newtype and generates the field value
+  /// itself, mirroring its JavaScript representation.
+  Struct {
+    name: String,
+    fields: Vec<(Option<String>, Self)>,
+  },
+  /// Anything else (custom types without `derive(Arbitrary)`,
+  /// `Unknown`, …): a single `undefined` argument, which fails inside
+  /// the test rather than silently passing.
   Unsupported,
 }
 
@@ -25,23 +34,120 @@ struct PropValue {
   display: String,
 }
 
-fn prop_arg_type(tree: &togi_hir::ModuleItemTree, ty: &togi_hir::Type) -> PropArgType {
+/// The generation depth cap for nested `derive(Arbitrary)` structs:
+/// beyond it (including self-recursive shapes) generation falls back
+/// to the single `undefined` unsupported value.
+const MAX_PROP_DEPTH: usize = 8;
+
+fn prop_arg_type(
+  trees: &[togi_hir::ModuleItemTree],
+  tree_index: usize,
+  ty: &togi_hir::Type,
+) -> PropArgType {
+  prop_arg_type_inner(trees, tree_index, ty, &[], 0)
+}
+
+fn prop_arg_type_inner(
+  trees: &[togi_hir::ModuleItemTree],
+  tree_index: usize,
+  ty: &togi_hir::Type,
+  subst: &[(String, PropArgType)],
+  depth: usize,
+) -> PropArgType {
   let togi_hir::Type::Reference { names, args } = ty else {
     return PropArgType::Unsupported;
   };
   if names.len() != 1 {
     return PropArgType::Unsupported;
   }
-  match names[0].as_str() {
+  let name = &names[0];
+  let tree = &trees[tree_index];
+  match name.as_str() {
     "Int" => PropArgType::Int,
     "Number" => PropArgType::Number,
     "Bool" => PropArgType::Bool,
     "String" => PropArgType::String,
-    "Option" if args.len() == 1 =>
-      PropArgType::Option(Box::new(prop_arg_type(tree, tree.ty(args[0])))),
-    "Array" if args.len() == 1 =>
-      PropArgType::Array(Box::new(prop_arg_type(tree, tree.ty(args[0])))),
-    _ => PropArgType::Unsupported,
+    "Option" if args.len() == 1 => PropArgType::Option(Box::new(prop_arg_type_inner(
+      trees,
+      tree_index,
+      tree.ty(args[0]),
+      subst,
+      depth,
+    ))),
+    "Array" if args.len() == 1 => PropArgType::Array(Box::new(prop_arg_type_inner(
+      trees,
+      tree_index,
+      tree.ty(args[0]),
+      subst,
+      depth,
+    ))),
+    _ => {
+      if args.is_empty()
+        && let Some((_, substituted)) = subst.iter().find(|(param, _)| param == name)
+      {
+        return substituted.clone();
+      }
+      if depth >= MAX_PROP_DEPTH {
+        return PropArgType::Unsupported;
+      }
+      // A struct deriving `Arbitrary` (ADR-0009) in any module of the
+      // tested package generates field-wise values; generic arguments
+      // substitute for the declaration's type parameters.
+      for (index, candidate) in trees.iter().enumerate() {
+        let Some(item) = candidate.items.iter().find_map(|item| match item {
+          togi_hir::Item::Struct(item) if item.name == *name && item.derives.arbitrary =>
+            Some(item),
+          _ => None,
+        }) else {
+          continue;
+        };
+        let mut inner_subst: Vec<(String, PropArgType)> = Vec::new();
+        for (param, arg) in item.generic_params.iter().zip(args.iter()) {
+          inner_subst.push((
+            param.clone(),
+            prop_arg_type_inner(trees, tree_index, tree.ty(*arg), subst, depth + 1),
+          ));
+        }
+        let mut fields = Vec::with_capacity(item.fields.len());
+        for field in &item.fields {
+          if field.name.is_none() && item.fields.len() != 1 {
+            return PropArgType::Unsupported;
+          }
+          fields.push((
+            field.name.clone(),
+            prop_arg_type_inner(
+              trees,
+              index,
+              candidate.ty(field.ty),
+              &inner_subst,
+              depth + 1,
+            ),
+          ));
+        }
+        return PropArgType::Struct {
+          name: name.clone(),
+          fields,
+        };
+      }
+      PropArgType::Unsupported
+    },
+  }
+}
+
+/// The JavaScript object-literal key spelling for `name`: bare when
+/// it is a valid identifier, a string literal otherwise.
+fn js_key_text(name: &str) -> String {
+  let mut chars = name.chars();
+  let valid = chars
+    .next()
+    .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_' || ch == '$')
+    && name
+      .chars()
+      .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$');
+  if valid {
+    name.to_owned()
+  } else {
+    json_string(name)
   }
 }
 
@@ -57,6 +163,39 @@ fn prop_value(js: impl Into<String>, display: impl Into<String>) -> PropValue {
 /// the JavaScript value `v` and `None` is `undefined` (the exported
 /// `Option` boundary representation), so `Option<T>` candidates are
 /// those of `T` plus `undefined`.
+/// Candidates for a `derive(Arbitrary)` struct: field-wise object
+/// values, or the bare field value for a newtype.
+fn prop_struct_candidates(name: &str, fields: &[(Option<String>, PropArgType)]) -> Vec<PropValue> {
+  if let Some((None, inner)) = fields.first() {
+    // Newtype: the JavaScript value is the field value itself.
+    return prop_candidates(inner)
+      .into_iter()
+      .map(|value| prop_value(value.js, format!("{name}({})", value.display)))
+      .collect();
+  }
+  if fields.is_empty() {
+    return vec![prop_value("{}", format!("{name} {{}}"))];
+  }
+  let per_field: Vec<Vec<PropValue>> = fields.iter().map(|(_, ty)| prop_candidates(ty)).collect();
+  (0 .. PROPERTY_CASES)
+    .map(|case| {
+      let mut js_parts = Vec::with_capacity(fields.len());
+      let mut display_parts = Vec::with_capacity(fields.len());
+      for (index, (field, _)) in fields.iter().enumerate() {
+        let list = &per_field[index];
+        let value = &list[(case + index * 7) % list.len()];
+        let key = field.as_deref().unwrap_or_default();
+        js_parts.push(format!("{}: {}", js_key_text(key), value.js));
+        display_parts.push(format!("{key}: {}", value.display));
+      }
+      prop_value(
+        format!("{{{}}}", js_parts.join(", ")),
+        format!("{name} {{ {} }}", display_parts.join(", ")),
+      )
+    })
+    .collect()
+}
+
 fn prop_candidates(ty: &PropArgType) -> Vec<PropValue> {
   match ty {
     PropArgType::Int => [
@@ -141,6 +280,7 @@ fn prop_candidates(ty: &PropArgType) -> Vec<PropValue> {
         build(&[at(4)]),
       ]
     },
+    PropArgType::Struct { name, fields } => prop_struct_candidates(name, fields),
     PropArgType::Unsupported => vec![prop_value("undefined", "undefined")],
   }
 }
@@ -186,9 +326,12 @@ pub fn collect_property_tests(
   file_ids: &[togi_db::SourceFile],
   filter: Option<&str>,
 ) -> Vec<PropTestMeta> {
+  let trees: Vec<togi_hir::ModuleItemTree> = file_ids
+    .iter()
+    .map(|file_id| togi_hir::module_item_tree(db, *file_id))
+    .collect();
   let mut metas = Vec::new();
-  for file_id in file_ids {
-    let tree = togi_hir::module_item_tree(db, *file_id);
+  for (tree_index, tree) in trees.iter().enumerate() {
     for item in &tree.items {
       let togi_hir::Item::Function(item) = item else {
         continue;
@@ -204,7 +347,7 @@ pub fn collect_property_tests(
         .iter()
         .map(|param| {
           param.ty.map_or(PropArgType::Unsupported, |id| {
-            prop_arg_type(&tree, tree.ty(id))
+            prop_arg_type(&trees, tree_index, tree.ty(id))
           })
         })
         .collect();
@@ -254,5 +397,119 @@ pub fn render_prop_tests(metas: &[PropTestMeta]) -> String {
     );
   }
   out.push_str("};\n");
+  out
+}
+
+/// A contract-derived test (ADR-0029): the generated cases for one
+/// contracted function, to be called through its module's export.
+pub struct ContractTestMeta {
+  /// The runner-facing test name (`contract_<fn>`).
+  name: String,
+  /// The exported JavaScript function name.
+  fn_name: String,
+  /// The index of the defining module in the runner's module list.
+  module_index: usize,
+  cases: Vec<PropTestCase>,
+}
+
+/// Collects contract-derived tests: every non-test, plain (non-method,
+/// non-generic) exported function with `#[requires(...)]` or
+/// `#[ensures(...)]` clauses whose effect row `sumu test` can run
+/// (no custom effects). Cases reuse the property candidates, so
+/// `derive(Arbitrary)` parameters generate field-wise values too.
+pub fn collect_contract_tests(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  file_ids: &[togi_db::SourceFile],
+  filter: Option<&str>,
+) -> Vec<ContractTestMeta> {
+  let trees: Vec<togi_hir::ModuleItemTree> = file_ids
+    .iter()
+    .map(|file_id| togi_hir::module_item_tree(db, *file_id))
+    .collect();
+  let mut metas = Vec::new();
+  for (tree_index, tree) in trees.iter().enumerate() {
+    for item in &tree.items {
+      let togi_hir::Item::Function(item) = item else {
+        continue;
+      };
+      if item.is_test
+        || item.is_method()
+        || !item.generic_params.is_empty()
+        || !item.is_exported_value(tree)
+      {
+        continue;
+      }
+      if filter.is_some_and(|pattern| !item.name.contains(pattern)) {
+        continue;
+      }
+      let body = togi_hir::function_body_with_source_map(db, file_ids[tree_index], item.id).body;
+      if body.requires.is_empty() && body.ensures.is_empty() {
+        continue;
+      }
+      let row = togi_types::fn_effect_row(db, package, file_ids[tree_index], item.id);
+      if row.sorted_effects().iter().any(|app| !app.is_native()) {
+        continue;
+      }
+      let param_types: Vec<PropArgType> = item
+        .params
+        .iter()
+        .map(|param| {
+          param.ty.map_or(PropArgType::Unsupported, |id| {
+            prop_arg_type(&trees, tree_index, tree.ty(id))
+          })
+        })
+        .collect();
+      let cases = if param_types.is_empty() {
+        vec![PropTestCase {
+          args: Vec::new(),
+          display: String::new(),
+        }]
+      } else {
+        prop_cases(&param_types)
+      };
+      metas.push(ContractTestMeta {
+        name: format!("contract_{}", item.name),
+        fn_name: item.js_name(),
+        module_index: tree_index,
+        cases,
+      });
+    }
+  }
+  metas
+}
+
+/// Renders the contract-derived metadata as the runner's
+/// `contractTests` JavaScript array:
+/// `[{name, fn, module, cases, displays}]`.
+pub fn render_contract_tests(metas: &[ContractTestMeta]) -> String {
+  let mut out = String::from("const contractTests = [");
+  for (index, meta) in metas.iter().enumerate() {
+    if index > 0 {
+      out.push(',');
+    }
+    let mut cases = String::from("[");
+    for (case_index, case) in meta.cases.iter().enumerate() {
+      if case_index > 0 {
+        cases.push(',');
+      }
+      let _ = write!(cases, "[{}]", case.args.join(", "));
+    }
+    cases.push(']');
+    let displays = meta
+      .cases
+      .iter()
+      .map(|case| json_string(&case.display))
+      .collect::<Vec<_>>()
+      .join(",");
+    let _ = write!(
+      out,
+      "{{\"name\":{},\"fn\":{},\"module\":{},\"cases\":{cases},\"displays\":[{displays}]}}",
+      json_string(&meta.name),
+      json_string(&meta.fn_name),
+      meta.module_index,
+    );
+  }
+  out.push_str("];\n");
   out
 }

@@ -118,7 +118,7 @@ pub struct FnItem {
 /// (ADR-0009): a fixed set, no user-defined derives.
 #[allow(
   clippy::struct_excessive_bools,
-  reason = "six independent derive traits, one flag each"
+  reason = "seven independent derive traits, one flag each"
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DeriveFlags {
@@ -134,6 +134,10 @@ pub struct DeriveFlags {
   pub default: bool,
   /// `Hash`: `Type$hash(value) -> Int` (ADR-0009).
   pub hash: bool,
+  /// `Arbitrary`: `sumu test` generates values of this type for
+  /// property-test parameters (ADR-0009, ADR-0032). Unlike the other
+  /// derives it emits no JavaScript function.
+  pub arbitrary: bool,
 }
 
 impl FnItem {
