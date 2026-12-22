@@ -277,6 +277,7 @@ use self::{
     signature_covers,
     specialize_matrix,
   },
+  postfix::discarded_value_exprs,
   walk::{contract_impure_form, walk_statements},
   walk_expr::walk_expr,
 };
@@ -371,6 +372,11 @@ struct Checker<'a> {
   /// `let` at the top of the body): exhaustiveness-checked for
   /// refutability (`togi/refutable-parameter`).
   param_patterns: BTreeSet<PatternId>,
+  /// Expressions whose value is discarded (statement position,
+  /// loop bodies, `let _ = …`), propagated through block tails,
+  /// `if` branches, `match` arms and `unsafe`: an `if` without
+  /// `else` is only legal among these (`postfix.rs`).
+  discarded_values: BTreeSet<ExprId>,
   bindings: Vec<(String, Type, PatternId)>,
   /// Binding indices whose `let` carried a type annotation
   /// (recorded in `lets.rs`): their type is the written contract,

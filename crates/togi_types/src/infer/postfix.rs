@@ -1,5 +1,7 @@
 use super::{
+  BTreeSet,
   BinaryOp,
+  Body,
   Checker,
   Expr,
   ExprId,
@@ -7,6 +9,8 @@ use super::{
   IfCondition,
   IssueAt,
   NEEDLESS_AWAIT_CODE,
+  Pattern,
+  Statement,
   TYPE_MISMATCH_CODE,
   Type,
   TypeData,
@@ -46,7 +50,109 @@ pub(super) fn exceeds_safe_integer_literal(text: &str) -> bool {
   parsed.is_none_or(|value| !togi_kernel::is_safe_magnitude(value))
 }
 
+/// The expressions of `body` whose value is discarded: the direct
+/// operands of expression statements and loop bodies, `let _ = …`
+/// initializers, and — transitively — the block tails, `if`
+/// branches, `match` arm bodies and `unsafe` bodies of a discarded
+/// expression. An `if` without `else` produces `undefined` on the
+/// untaken path, so it may type as its then-branch value only here
+/// (S23, #50); everywhere else the missing `else` is diagnosed.
+pub(super) fn discarded_value_exprs(body: &Body) -> BTreeSet<ExprId> {
+  let mut discarded: BTreeSet<ExprId> = BTreeSet::new();
+  let mut seed = |statements: &[Statement]| {
+    for statement in statements {
+      match statement {
+        Statement::Expr(id) => {
+          discarded.insert(*id);
+        },
+        Statement::Let { pattern, init, .. }
+          if matches!(body.patterns.get(pattern.index()), Some(Pattern::Wildcard)) =>
+        {
+          discarded.insert(*init);
+        },
+        Statement::For {
+          body: loop_body, ..
+        }
+        | Statement::While {
+          body: loop_body, ..
+        } => {
+          discarded.insert(*loop_body);
+        },
+        _ => {},
+      }
+    }
+  };
+  seed(&body.statements);
+  for expr in &body.exprs {
+    if let Expr::Block { statements, .. } = expr {
+      seed(statements);
+    }
+  }
+  // Propagate through the value-transparent constructs until the
+  // set settles (branch/tail/arm ids may be seeded in any order).
+  loop {
+    let mut changed = false;
+    for (index, expr) in body.exprs.iter().enumerate() {
+      let id = ExprId(u32::try_from(index).unwrap_or(u32::MAX));
+      if !discarded.contains(&id) {
+        continue;
+      }
+      let mut add = |target: ExprId| changed |= discarded.insert(target);
+      match expr {
+        Expr::Block {
+          tail: Some(tail), ..
+        } => add(*tail),
+        Expr::If {
+          then_branch,
+          else_branch,
+          ..
+        } => {
+          add(*then_branch);
+          if let Some(else_branch) = else_branch {
+            add(*else_branch);
+          }
+        },
+        Expr::Match { arms, .. } =>
+          for arm in arms {
+            add(arm.body);
+          },
+        Expr::Unsafe(inner) => add(*inner),
+        _ => {},
+      }
+    }
+    if !changed {
+      break;
+    }
+  }
+  discarded
+}
+
 impl Checker<'_> {
+  /// S23 (#50): an `if` without `else` in value position. The
+  /// untaken path produces `undefined`, not the then-branch value,
+  /// so typing it as the then type silently flows `undefined` into
+  /// a typed slot. Statement position (a discarded value) and a
+  /// unit then-branch (`()` on both paths, and `undefined` is the
+  /// runtime form of `()`) stay legal.
+  fn check_missing_else(&mut self, id: ExprId, then_ty: &Type, expected: Option<&Type>) {
+    if self.discarded_values.contains(&id) {
+      return;
+    }
+    if matches!(self.resolve(then_ty).data(), TypeData::Unit) {
+      return;
+    }
+    if expected.is_some_and(|expected| matches!(self.resolve(expected).data(), TypeData::Unit)) {
+      return;
+    }
+    self.issues.push(TypeIssue::new(
+      TYPE_MISMATCH_CODE,
+      "if expression without `else` used as a value: the untaken path \
+       produces `undefined`, not the then-branch value; add an `else` branch"
+        .to_owned(),
+      IssueAt::Expr(id),
+    ));
+  }
+
   /// The postfix shapes (`?`, `.try`, `.await`, `return`, `break`,
   /// member access), split out of `infer_inner` like `infer_simple`.
   pub(super) fn infer_postfix(
@@ -316,6 +422,7 @@ impl Checker<'_> {
 
   pub(super) fn infer_if(
     &mut self,
+    id: ExprId,
     condition: &IfCondition,
     then_branch: ExprId,
     else_branch: Option<ExprId>,
@@ -376,6 +483,7 @@ impl Checker<'_> {
           let after_refs = self.guard_refinements(*cond, false);
           self.apply_post_exit_refinements(&after_refs);
         }
+        self.check_missing_else(id, &then_ty, expected);
         (then_ty, expected.is_some())
       },
       IfCondition::Let { pattern, value } => {
@@ -416,6 +524,7 @@ impl Checker<'_> {
           return (joined, expected.is_some());
         }
         self.restore_merged_facts(&[before, then_end]);
+        self.check_missing_else(id, &then_ty, expected);
         (then_ty, expected.is_some())
       },
     }

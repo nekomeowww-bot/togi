@@ -126,6 +126,71 @@ fn unit_block_tail_mismatch_suggests_let_underscore_discard() {
 }
 
 #[test]
+fn if_without_else_in_value_position_is_rejected() {
+  // S23 (#50): an `if` without `else` used as a value yields
+  // `undefined` on the untaken path, so it must not type as the
+  // then-branch value.
+  for source in [
+    // Unannotated `let` binding later used as `Int`.
+    "fn f(c: Bool) -> Int {\n  let x = if c { 1 }\n  x\n}\n",
+    // Annotated `let` binding.
+    "fn f(c: Bool) -> Int {\n  let x: Int = if c { 1 }\n  x\n}\n",
+    // Function body (`= expr`) with a declared return type.
+    "fn f(c: Bool) -> Int = if c { 1 }\n",
+    // Block tail of a function with a declared return type.
+    "fn f(c: Bool) -> Int {\n  if c { 1 }\n}\n",
+    // Call argument.
+    "fn g(n: Int) -> Int = n\nfn f(c: Bool) -> Int = g(if c { 1 })\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/type-mismatch") && d.contains("without `else`")),
+      "{source:?}: {diagnostics:?}"
+    );
+  }
+  // With an `else`, the same shapes are legal.
+  let diagnostics = check("fn f(c: Bool) -> Int {\n  let x = if c { 1 } else { 2 }\n  x\n}\n");
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  // A unit then-branch is `()` on both paths, so it stays legal.
+  let diagnostics = check("fn f(c: Bool) -> Int {\n  let u = if c { let z = 1 }\n  1\n}\n");
+  assert!(
+    !diagnostics.iter().any(|d| d.contains("without `else`")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn if_without_else_as_statement_is_legal() {
+  // Statement position discards the value, so no `else` is needed:
+  // as a statement in a block, and as a block tail discarded by an
+  // enclosing discarded `if`/`match`.
+  for source in [
+    "fn f(c: Bool) -> Int {\n  if c { 1 }\n  0\n}\n",
+    "fn f(c: Bool) {\n  while c {\n    if c { 1 }\n  }\n}\n",
+    "fn f(c: Bool) -> Int {\n  if c { if c { 1 } }\n  0\n}\n",
+    "fn f(c: Bool) -> Int {\n  let _ = if c { 1 }\n  0\n}\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(
+      !diagnostics.iter().any(|d| d.contains("without `else`")),
+      "{source:?}: {diagnostics:?}"
+    );
+  }
+}
+
+#[test]
+fn plain_refutable_let_stays_legal_by_design() {
+  // S23 (#50 refutable-let half) / S6 #47b: docs require
+  // irrefutability only of parameters (and `for` constructor
+  // patterns); a plain `let` destructures like JS, so this shapes
+  // checks clean and must not gain the reverted check.
+  let diagnostics = check("fn f(opt: Option<Int>) -> Int {\n  let Some(x) = opt\n  x\n}\n");
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
 fn derive_eq_allows_equality_and_structural_compare() {
   // `#[derive(Eq)]` admits `==` on the type (ADR-0009).
   let diagnostics = check(

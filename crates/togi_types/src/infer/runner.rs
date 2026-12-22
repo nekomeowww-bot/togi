@@ -36,6 +36,7 @@ use super::{
   UNHANDLED_EFFECT_CODE,
   collect_function_rows,
   contract_impure_form,
+  discarded_value_exprs,
   effect_name_clash,
   item_signature,
   pattern_names,
@@ -100,6 +101,7 @@ impl<'a> Checker<'a> {
         .iter()
         .filter_map(|param| param.pattern)
         .collect(),
+      discarded_values: discarded_value_exprs(body),
       bindings: Vec::new(),
       annotated_bindings: BTreeSet::new(),
       return_stack: Vec::new(),
@@ -169,6 +171,7 @@ impl<'a> Checker<'a> {
       expr_types: BTreeMap::new(),
       pattern_types: BTreeMap::new(),
       param_patterns: BTreeSet::new(),
+      discarded_values: BTreeSet::new(),
       bindings: Vec::new(),
       annotated_bindings: BTreeSet::new(),
       return_stack: Vec::new(),

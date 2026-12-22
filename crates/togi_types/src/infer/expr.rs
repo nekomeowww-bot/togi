@@ -683,7 +683,7 @@ impl Checker<'_> {
         condition,
         then_branch,
         else_branch,
-      } => self.infer_if(condition, *then_branch, *else_branch, expected),
+      } => self.infer_if(id, condition, *then_branch, *else_branch, expected),
       Expr::Pipe { left, right } => {
         let result = self.infer_pipe(id, *left, *right, expected);
         (result, false)
