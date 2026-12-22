@@ -393,7 +393,8 @@ impl<'a> Formatter<'a> {
       self.write_space();
     }
     self.adjust_indent(opener_level);
-    let fits = self.newline_count == newlines_before && self.col + 1 <= MAX_WIDTH;
+    // `col` counts emitted chars; the closer itself takes one more.
+    let fits = self.newline_count == newlines_before && self.col < MAX_WIDTH;
     let trial_items = std::mem::replace(&mut self.items, main_items);
 
     // Expanded layout. Block/arms/op-list pairs expand through the
@@ -406,7 +407,6 @@ impl<'a> Formatter<'a> {
     if fits {
       self.items.extend(trial_items);
     } else {
-      drop(trial_items);
       self.restore(after_opener);
       self.flat_pair = None;
       self.expand_pair = None;
@@ -429,7 +429,7 @@ impl<'a> Formatter<'a> {
           let saved_multiline = self.pairs[pair_index].multiline;
           self.pairs[pair_index].multiline = true;
           if self.pairs[pair_index].category == super::tokens::PairCategory::Arms {
-            self.pairs[pair_index].drop_commas = top_commas.clone();
+            self.pairs[pair_index].drop_commas.clone_from(&top_commas);
           }
           restore_multiline = Some((saved_multiline, saved_drops));
           self.emit_range(open + 1, close);

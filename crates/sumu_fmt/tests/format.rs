@@ -192,7 +192,7 @@ fn measured_params_not_pulled_open_by_following_body() {
   assert_eq!(assert_idempotent(tgx, FileKind::Tgx), tgx);
 
   let source = "fn f(idx, total, joined, hasNeg, allPos, first, last, trimmed, replaced, repeated, sub) = '{idx} {total} {joined} {hasNeg} {allPos} {first} {last} {trimmed} {replaced} {repeated} {sub}'\n";
-  let out = assert_idempotent(&source, FileKind::Tg);
+  let out = assert_idempotent(source, FileKind::Tg);
   assert!(out.starts_with("fn f(idx, total,"), "{out}");
   assert!(out.contains("sub) = '"), "{out}");
 

@@ -159,31 +159,7 @@ pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<u
     // explicit heuristic until that interaction is fixed. Blocks are
     // measured only with at most one statement: several statements
     // always break (the explicit `stmts > 1` rule) regardless of fit.
-    let measured_family = (matches!(category, PairCategory::CommaList | PairCategory::TupleList)
-      && matches!(
-        toks[open].parent,
-        Some(
-          TogiSyntaxKind::TOGI_PARAMETERS
-            | TogiSyntaxKind::TOGI_ARRAY_EXPRESSION
-            | TogiSyntaxKind::TOGI_ARRAY_PATTERN
-            | TogiSyntaxKind::TOGI_RECORD_EXPRESSION
-            | TogiSyntaxKind::TOGI_RECORD_PATTERN
-            | TogiSyntaxKind::TOGI_RECORD_TYPE
-            | TogiSyntaxKind::TOGI_STRUCT_FIELDS
-            | TogiSyntaxKind::TOGI_VARIANT_FIELDS
-            | TogiSyntaxKind::TOGI_VARIANT_PATTERN_ARGUMENTS
-            | TogiSyntaxKind::TOGI_TUPLE_EXPRESSION
-            | TogiSyntaxKind::TOGI_TUPLE_PATTERN
-            | TogiSyntaxKind::TOGI_TUPLE_TYPE
-            | TogiSyntaxKind::TOGI_NAMED_IMPORTS
-            | TogiSyntaxKind::TOGI_EXPORT_NAMED_DECLARATION
-            | TogiSyntaxKind::TOGI_FUNCTION_TYPE_PARAMETERS
-            | TogiSyntaxKind::TOGI_ENUM_DECLARATION
-        )
-      ))
-      || (category == PairCategory::Block && stmts <= 1)
-      || category == PairCategory::Arms
-      || category == PairCategory::OpList;
+    let measured_family = is_measured_family(category, toks[open].parent, stmts);
     let measured = measured_family
       && !empty
       && !forced
@@ -226,4 +202,41 @@ pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<u
       pairs[pair_index].insert_trailing_comma = false;
     }
   }
+}
+
+/// Families whose width fit is measured at build time (see
+/// `Formatter::emit_measured_pair`): comma-list/tuple parents gated
+/// one by one, single-statement blocks (several statements always
+/// break), arms, and op lists. Attributes are excluded (see the
+/// gate comment in `finish_pairs`).
+fn is_measured_family(
+  category: PairCategory,
+  parent: Option<TogiSyntaxKind>,
+  stmts: usize,
+) -> bool {
+  (matches!(category, PairCategory::CommaList | PairCategory::TupleList)
+    && matches!(
+      parent,
+      Some(
+        TogiSyntaxKind::TOGI_PARAMETERS
+          | TogiSyntaxKind::TOGI_ARRAY_EXPRESSION
+          | TogiSyntaxKind::TOGI_ARRAY_PATTERN
+          | TogiSyntaxKind::TOGI_RECORD_EXPRESSION
+          | TogiSyntaxKind::TOGI_RECORD_PATTERN
+          | TogiSyntaxKind::TOGI_RECORD_TYPE
+          | TogiSyntaxKind::TOGI_STRUCT_FIELDS
+          | TogiSyntaxKind::TOGI_VARIANT_FIELDS
+          | TogiSyntaxKind::TOGI_VARIANT_PATTERN_ARGUMENTS
+          | TogiSyntaxKind::TOGI_TUPLE_EXPRESSION
+          | TogiSyntaxKind::TOGI_TUPLE_PATTERN
+          | TogiSyntaxKind::TOGI_TUPLE_TYPE
+          | TogiSyntaxKind::TOGI_NAMED_IMPORTS
+          | TogiSyntaxKind::TOGI_EXPORT_NAMED_DECLARATION
+          | TogiSyntaxKind::TOGI_FUNCTION_TYPE_PARAMETERS
+          | TogiSyntaxKind::TOGI_ENUM_DECLARATION
+      )
+    ))
+    || (category == PairCategory::Block && stmts <= 1)
+    || category == PairCategory::Arms
+    || category == PairCategory::OpList
 }
