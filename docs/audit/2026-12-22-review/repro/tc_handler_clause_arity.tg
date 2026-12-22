@@ -1,0 +1,16 @@
+effect St<T> {
+  fn get() -> T
+  fn put(v: T) -> ()
+}
+effect Log { fn log(m: String) -> () }
+fn f() -> Int with Log {
+  log('a')
+  1
+}
+let r = handle f() {
+  log(m, extra) => ()
+}
+let q = handle f() {
+  log() => ()
+}
+console.log(r, q)

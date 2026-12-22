@@ -1,0 +1,4 @@
+#[test]
+fn pairs(a: Int, b: Int) with Js {
+  console.log('{a},{b}')
+}

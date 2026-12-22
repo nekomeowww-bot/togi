@@ -1,0 +1,5 @@
+#[test]
+fn seeded(a: Int, b: Int) with Random {
+  let r = randomInt(0, 1000000)
+  inspect(a + b + r < 1000, 'true')
+}

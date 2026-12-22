@@ -1,0 +1,3 @@
+fn apply(g: fn(String) -> (), s: String) -> () = g(s)
+export fn go() -> () = apply(console.log, 'hello')
+go()

@@ -1,0 +1,5 @@
+fn main(t: (Int, Int)) -> String {
+  let (c, d, e) = t
+  e
+}
+console.log(main((1, 2)))

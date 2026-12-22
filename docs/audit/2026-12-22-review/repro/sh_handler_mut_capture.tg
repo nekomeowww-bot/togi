@@ -1,0 +1,13 @@
+effect Ask { fn ask() -> Int }
+fn compute() -> Int with Ask = Ask::ask() + 1
+fn run() -> Int {
+  let mut count = 0
+  let n = handle compute() {
+    ask() => {
+      count += 5
+      count
+    },
+  }
+  n + count
+}
+console.log(run())

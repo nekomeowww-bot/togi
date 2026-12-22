@@ -1,0 +1,4 @@
+effect Log { fn log(m: String) -> () }
+export fn a(m: Map<String, Int>) -> () with Js { m.forEach((v, k) => log(k)) }
+export fn b(s: Set<String>) -> () with Js { s.forEach(v => log(v)) }
+a(new Map([['k', 1]]))

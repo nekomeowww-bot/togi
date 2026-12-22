@@ -1,0 +1,9 @@
+struct Plain { n: Int }
+
+#[test]
+fn unsupportedParam(p: Plain) {
+  inspect(1, '1')
+}
+
+#[test]
+fn unsupportedBool(p: Plain) -> Bool = true

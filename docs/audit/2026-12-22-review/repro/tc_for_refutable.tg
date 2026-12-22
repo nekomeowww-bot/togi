@@ -1,0 +1,5 @@
+let opts: Array<Option<Int>> = [Some(1), None]
+for Some(x) in opts {
+  let n: Int = x
+  console.log(n + 1)
+}

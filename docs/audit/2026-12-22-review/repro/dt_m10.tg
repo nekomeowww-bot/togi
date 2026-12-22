@@ -1,0 +1,6 @@
+import { takeGetter } from 'fake'
+fn main() -> () with Js {
+  let r = Ref::new(1)
+  console.log(takeGetter(r))
+}
+main()

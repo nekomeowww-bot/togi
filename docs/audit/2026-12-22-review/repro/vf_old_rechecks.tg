@@ -1,0 +1,16 @@
+fn zero() -> Int = 0
+#[ensures(result == 0)]
+export fn g() -> Int = zero()
+
+#[ensures(result >= 0)]
+export fn abs(x: Int) -> Int = if x < 0 { -x } else { x }
+#[ensures(result >= 0)]
+export fn h(x: Int) -> Int = abs(x)
+
+#[requires(x > 0)]
+export fn pos(x: Int) -> Int = x
+export fn caller() -> Int = pos(-1)
+
+#[ensures(result > 0)]
+#[ensures(result > 100)]
+export fn two(x: Int) -> Int = 1

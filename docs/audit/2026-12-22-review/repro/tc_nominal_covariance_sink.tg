@@ -1,0 +1,5 @@
+struct Sink<T> { put: fn(T) -> Int }
+let s: Sink<Int> = Sink { put: (n: Int) => n % 2 }
+let t: Sink<Number> = s
+let i: Int = (t.put)(0.5)
+console.log(i)

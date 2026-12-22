@@ -1,0 +1,16 @@
+export fn go() -> Int {
+  let f0 = (x: Int) => x
+  let f1 = (x: Int) => f0(f0(x))
+  let f2 = (x: Int) => f1(f1(x))
+  let f3 = (x: Int) => f2(f2(x))
+  let f4 = (x: Int) => f3(f3(x))
+  let f5 = (x: Int) => f4(f4(x))
+  let f6 = (x: Int) => f5(f5(x))
+  let f7 = (x: Int) => f6(f6(x))
+  let f8 = (x: Int) => f7(f7(x))
+  let f9 = (x: Int) => f8(f8(x))
+  let f10 = (x: Int) => f9(f9(x))
+  let f11 = (x: Int) => f10(f10(x))
+  let f12 = (x: Int) => f11(f11(x))
+  f12(1)
+}

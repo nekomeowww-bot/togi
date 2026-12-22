@@ -1,0 +1,14 @@
+export const str = () => "s";
+export const num = () => 1.5;
+export const maybe = () => undefined;
+export const nul = () => null;
+export const anyv = () => "any";
+export const unk = () => "unk";
+export const big = () => 1n;
+export const strs = ["a"];
+export const takeStrs = (xs) => { xs.push("x") };
+export const takeGetter = (s) => s.get();
+export const cb = (f) => f("hello");
+export const obj = () => ({a: 1});
+export const opt = () => ({});
+let c = 0; export const flip = () => (c++ === 0 ? "first" : undefined);

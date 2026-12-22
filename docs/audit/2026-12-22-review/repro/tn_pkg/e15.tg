@@ -1,0 +1,5 @@
+import * as aa from 'aa'
+export fn go() -> Int with Js {
+  let r = { a: aa }
+  r.a.secret()
+}

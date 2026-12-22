@@ -1,0 +1,2 @@
+fn apply(g: fn(JsArray<Int>) -> Array<Int>, a: JsArray<Int>) -> Array<Int> = g(a)
+fn f(a: JsArray<Int>) -> Array<Int> = apply(unsafe { Array::fromJsUnchecked }, a)

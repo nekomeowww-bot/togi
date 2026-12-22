@@ -1,0 +1,2 @@
+fn j(r: { a: Int }) -> String = match r { { a, b } => b, _ => 's' }
+console.log(j({ a: 1 }))

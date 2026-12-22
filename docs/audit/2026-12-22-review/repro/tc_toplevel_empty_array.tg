@@ -1,0 +1,5 @@
+let mut xs = []
+xs.push(1)
+let t: Array<String> = xs
+let s: String = t[0]
+console.log(s.length)

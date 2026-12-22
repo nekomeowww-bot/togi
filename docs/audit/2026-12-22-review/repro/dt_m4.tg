@@ -1,0 +1,12 @@
+import { flip } from 'fake'
+enum Mode { A, B }
+fn run(mode: Mode) -> () with Js {
+  let mut v = flip()
+  if v == undefined { return }
+  match mode {
+    A => { v = flip() },
+    B => {},
+  }
+  console.log(v.length)
+}
+run(A)

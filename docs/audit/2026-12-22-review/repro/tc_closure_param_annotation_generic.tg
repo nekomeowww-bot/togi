@@ -1,0 +1,3 @@
+fn apply<A, B>(f: fn(A) -> B, a: A) -> B = f(a)
+let n: Int = apply((s: String) => s.length, 5)
+console.log(n)

@@ -1,0 +1,5 @@
+import { each, run, viaAlias, over, objRet, withThis, later } from 'lib2'
+fn slow() -> () with Async = ()
+export fn go() -> () with Js {
+  viaAlias(x => slow().await)
+}

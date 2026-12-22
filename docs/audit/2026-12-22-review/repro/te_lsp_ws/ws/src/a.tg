@@ -1,0 +1,4 @@
+import { helper } from './b.tg'
+import { bad } from './forbidden.tg'
+import { greet } from 'evil'
+console.log(helper(1), bad(), greet('x'))

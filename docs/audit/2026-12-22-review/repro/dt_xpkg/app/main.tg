@@ -1,0 +1,9 @@
+import { add, area, title } from 'lib'
+fn main() -> () with Js {
+  let s: String = add('a', 'b')
+  let a: Number = area(Shape { w: 2 })
+  let t: Int = title()
+  console.log(s, a, t)
+}
+struct Shape { w: Number }
+main()

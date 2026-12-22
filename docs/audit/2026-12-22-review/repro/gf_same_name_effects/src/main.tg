@@ -1,0 +1,9 @@
+import { Ask, compA } from './a.tg'
+fn body<e>(f: fn() -> String with e) -> String with Ask + e {
+  let n = compA()
+  let s = f()
+  '{n} {s}'
+}
+export fn run<e>(f: fn() -> String with e) -> String with e = handle body(f) {
+  ask() => resume(1)
+}

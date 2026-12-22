@@ -1,0 +1,4 @@
+let base = { a: 'x' }
+let u = { a: 1, ...base }
+let n: Int = u.a
+console.log(n)

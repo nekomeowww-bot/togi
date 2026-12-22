@@ -1,0 +1,21 @@
+fn store(r: Ref<Int>, c: Bool) {
+  if c { r.set(1) } else { r.set(2) }
+}
+fn storeIf(r: Ref<Int>, c: Bool) {
+  if c { r.set(99) }
+}
+fn bump(r: Ref<Int>, c: Bool) {
+  if c { r.update(n => n + 1) }
+}
+let r = Ref::new(0)
+store(r, true)
+console.log('expect 1:', r.get())
+let r2 = Ref::new(0)
+storeIf(r2, false)
+console.log('expect 0:', r2.get())
+let r3 = Ref::new(0)
+bump(r3, false)
+console.log('expect 0:', r3.get())
+let f = (c: Bool) => if c { r3.set(7) } else { r3.set(8) }
+f(true)
+console.log('expect 7:', r3.get())

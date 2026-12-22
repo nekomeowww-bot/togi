@@ -1,0 +1,2 @@
+#[ensures(result > x + 5)]
+export fn f(x: Int) -> Int = x

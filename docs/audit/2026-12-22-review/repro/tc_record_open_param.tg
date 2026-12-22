@@ -1,0 +1,4 @@
+fn widen(p: { a: Int }) -> { a: Int, b: String } = p
+let q = widen({ a: 1 })
+let n: Int = q.b.length
+console.log(n)

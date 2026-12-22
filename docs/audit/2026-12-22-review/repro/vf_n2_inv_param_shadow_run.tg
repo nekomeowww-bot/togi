@@ -1,0 +1,11 @@
+#[requires(n >= 10)]
+fn f(n: Int) -> Int {
+  let mut n = 0
+  let mut ok = 1
+  while n < 5 {
+    ok = if n >= 10 { 1 } else { 0 }
+    n = n + 1
+  }
+  ok
+}
+console.log(f(10))

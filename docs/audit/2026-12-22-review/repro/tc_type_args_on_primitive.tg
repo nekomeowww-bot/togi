@@ -1,0 +1,3 @@
+fn f(x: Int<String>) -> Int = x
+fn g(x: String<Int, Int>) -> String = x
+console.log(f(1), g('a'))

@@ -1,0 +1,6 @@
+effect Log { fn log(m: String) -> () }
+fn t() {
+  helper('x')
+  fn helper(n: Int) -> () { log('{n + 1}') }
+}
+t()

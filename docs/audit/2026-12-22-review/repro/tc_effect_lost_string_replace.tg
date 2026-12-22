@@ -1,0 +1,6 @@
+effect Log { fn log(m: String) -> () }
+export fn a(s: String) -> String = s.replace('a', m => {
+  log(m)
+  m
+})
+console.log(a('banana'))

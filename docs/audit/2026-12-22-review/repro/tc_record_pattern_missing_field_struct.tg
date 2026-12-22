@@ -1,0 +1,6 @@
+struct P { x: Int }
+fn main(p: P) -> String {
+  let { x, y } = p
+  y
+}
+console.log(main(P { x: 1 }))

@@ -1,0 +1,5 @@
+let mut cache = None
+cache = Some(1)
+let s: Option<String> = cache
+let n: Int = match s { Some(v) => v.length, None => 0 }
+console.log(n)

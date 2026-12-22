@@ -1,0 +1,19 @@
+/**
+ * Adds numbers. In older togi this was written as:
+ * @togi fn add(a: String, b: String) -> String
+ */
+export fn add(a: Int, b: Int) -> Int = a + b
+
+export struct Shape { w: Number }
+export fn Shape::area(self) -> Number = self.w
+export fn area(r: Int) -> Int = r
+
+/** Returns the title; see `@togi fn title() -> Int` for the tag syntax. */
+export fn title() -> String = 'x'
+
+export fn sep(s: 'a*/b') -> Int = 1
+
+export fn pureLooking() -> Int with Js {
+  console.log('side effect')
+  1
+}

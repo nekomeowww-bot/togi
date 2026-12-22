@@ -1,0 +1,4 @@
+fn f(x: Option<Int>, fallback: Int) -> Int {
+  if x == None { fallback } else { 0 }
+}
+console.log(f(None, 2))

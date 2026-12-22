@@ -1,0 +1,7 @@
+import { add } from 'lib'
+fn len(s: String) -> Int = s.length
+fn main() -> () with Js {
+  let s: String = add('a', 'b')
+  console.log(len(s), s)
+}
+main()

@@ -1,0 +1,5 @@
+let x: Int = 5
+let zero: Int = 0
+let z: Int = x % zero
+let w: Int = (0 / 0).floor()
+console.log(z, w, z == z)

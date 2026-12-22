@@ -1,0 +1,7 @@
+import { appendFileSync } from 'node:fs'
+
+#[test]
+fn edits() with Js {
+  appendFileSync(process.env.TOCTOU_FILE, '// concurrent editor save: important new code\n')
+  inspect(1, 'old')
+}

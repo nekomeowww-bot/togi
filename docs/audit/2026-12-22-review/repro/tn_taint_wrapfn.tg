@@ -1,0 +1,2 @@
+fn conv(a: JsArray<Int>) -> Array<Int> = unsafe { Array::fromJsUnchecked(a) }
+fn f(a: JsArray<Int>) -> Array<Int> = conv(a)

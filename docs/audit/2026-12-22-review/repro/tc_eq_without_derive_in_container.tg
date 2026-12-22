@@ -1,0 +1,5 @@
+struct P { x: Int }
+let a = [P { x: 1 }] == [P { x: 1 }]
+let b = Some(P { x: 1 }) == Some(P { x: 1 })
+let c = { p: P { x: 1 } } == { p: P { x: 1 } }
+console.log(a, b, c)

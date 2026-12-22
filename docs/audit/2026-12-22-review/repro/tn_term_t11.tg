@@ -1,0 +1,7 @@
+#[total]
+#[decreases(n)]
+export fn f(mut n: Int) -> Int {
+  if n <= 0 { return 0 }
+  if true { n = n + 2 }
+  f(n - 1)
+}

@@ -1,0 +1,4 @@
+enum E { A { v: Int }, B { v: String } }
+fn f(e: E) -> String = match e { A { v } | B { v } => v }
+fn g(t: (Int, String)) -> String = match t { (a, _) | (_, a) => a }
+console.log(f(E::A { v: 1 }).length, g((1, 'x')).length)

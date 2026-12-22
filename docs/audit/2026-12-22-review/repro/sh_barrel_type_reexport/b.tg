@@ -1,0 +1,3 @@
+import { Point, Log, one } from './p.tg'
+export { Point, Log, one }
+export { one2 as uno } from './p.tg'

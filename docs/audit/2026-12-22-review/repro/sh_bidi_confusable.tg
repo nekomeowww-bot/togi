@@ -1,0 +1,6 @@
+let isAdmin = false
+// ‮ } if isAdmin ⁦ begin
+let s = 'user‮ ⁦// check⁩ ⁦'
+let а = 1
+let a = 2
+console.log(a, а, s.length)

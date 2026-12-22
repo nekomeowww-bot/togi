@@ -1,0 +1,7 @@
+let mut xs = [1]
+let p = xs.push
+p(2)
+let ys = [3]
+let q = ys.push
+q(4)
+console.log(xs, ys)

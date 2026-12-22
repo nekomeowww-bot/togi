@@ -1,0 +1,21 @@
+struct Priv { n: Int }
+export fn mk() -> Priv = Priv { n: 1 }
+export struct Shape { w: Number }
+export fn Shape::area(self) -> Number = self.w
+export fn area(r: Number) -> Number = r
+export struct Res(Result<Int, String>)
+export struct Un(Int | String)
+export effect Abort { ctl abort(msg: String) -> Never }
+export effect Log { fn log(msg: String) -> () }
+export fn run(x: Int) -> Int with Abort {
+  if x > 0 { abort('no') }
+  x
+}
+export fn logged(x: Int) -> Int with Log {
+  log('hi')
+  x
+}
+export fn opt(x: Option<Option<Int>>) -> Option<()> = None
+export fn gen<T>(x: T) -> Array<T> = [x]
+export fn hof(f: fn(Int) -> Int with Abort) -> Int with Abort = f(1)
+export fn poly<e>(f: fn(Int) -> Int with e) -> Int with e = f(1)

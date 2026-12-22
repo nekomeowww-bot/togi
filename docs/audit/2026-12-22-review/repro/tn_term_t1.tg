@@ -1,0 +1,3 @@
+#[total]
+#[decreases(n)]
+export fn f(n: Int) -> Int = f(n - 1)

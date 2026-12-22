@@ -1,0 +1,5 @@
+struct P { x: Int }
+fn show(p: P) -> Int = match p { P { x: 'a' } => 1, _ => 0 }
+fn g(n: Int) -> Int = match n { 'a' => 1, true => 2, _ => 0 }
+fn h(o: Option<Int>) -> Int = match o { Some('a') => 1, Ok(v) => 2, _ => 0 }
+console.log(show(P { x: 1 }))

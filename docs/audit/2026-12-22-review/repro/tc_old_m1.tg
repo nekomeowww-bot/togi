@@ -1,0 +1,7 @@
+effect Log { fn log(m: String) -> () }
+fn outer() -> () with Js {
+  fn a() -> () with Js { b() }
+  fn b() -> () { log('x') }
+  a()
+}
+outer()

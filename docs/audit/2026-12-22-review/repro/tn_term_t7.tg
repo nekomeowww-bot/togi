@@ -1,0 +1,3 @@
+fn app(g: fn(Int) -> Int, n: Int) -> Int = g(n)
+#[total]
+export fn f(n: Int) -> Int = app(f, n)

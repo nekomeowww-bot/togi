@@ -1,0 +1,4 @@
+export struct Point { x: Int, y: Int }
+export effect Log { fn log(m: String) -> () }
+export fn one() -> Int = 1
+export fn one2() -> Int = 2

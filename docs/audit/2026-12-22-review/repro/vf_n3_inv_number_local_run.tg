@@ -1,0 +1,9 @@
+fn f(h: Number) -> Number {
+  let mut x = h
+  while x < 0 {
+    x = x + 1
+  }
+  x
+}
+let r = f(-0.5)
+console.log(r, r <= 0 || r >= 1)

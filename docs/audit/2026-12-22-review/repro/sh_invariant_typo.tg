@@ -1,0 +1,4 @@
+#[invariant(self.nope > 0)]
+struct S { x: Int }
+let s = S { x: 1 }
+console.log(s)

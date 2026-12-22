@@ -1,0 +1,19 @@
+fn side(s: String, v: Int) -> Int {
+  console.log(s)
+  v
+}
+fn q(a: Int, b: Int) -> Int = a.div(b)
+console.log(q(7, 2), q(-7, 2), q(-1, 2), q(0, -5))
+console.log(side('recv', 7).div(side('arg', 2)))
+fn safe(a: Int, b: Int) -> Int = if b == 0 { 0 } else { a.div(b) }
+console.log(safe(1, 0))
+fn guarded(a: Int, b: Int) -> Bool = b != 0 && a.div(b) > 1
+console.log(guarded(1, 0))
+console.log(7 |> 21.div)
+let big: Int = 9007199254740991
+console.log(big.div(1) == big, (0 - 1).div(2) == 0)
+let z = (0 - 1).div(2)
+console.log(Object.is(z, 0), '{z}')
+fn eqs(a: Int, b: Int, x: Number, y: Number) -> Bool = a == b && x == y
+console.log(eqs(1, 1, NaN, NaN))
+let m: Map<Int, String> = Map::new()

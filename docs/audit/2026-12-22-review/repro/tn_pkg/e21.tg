@@ -1,0 +1,2 @@
+import * as aa from 'aa'
+export fn go() -> Int with Js = match Some(aa) { Some(n) => n.secret(), None => 0 }

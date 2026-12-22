@@ -1,0 +1,16 @@
+fn app(g: fn(Int) -> Int, n: Int) -> Int = g(n)
+
+#[total]
+export fn bad(n: Int) -> Int = app(bad, n) + 1
+
+#[total]
+#[decreases(n)]
+export fn bad2(n: Int) -> Int = bad2(n - zero()) + 1
+
+fn zero() -> Int = 0
+
+#[ensures(wrong: result == 1)]
+export fn two() -> Int {
+  let x = bad2(0)
+  2
+}

@@ -1,0 +1,4 @@
+enum Shape { Circle { radius: Number }, Rect { w: Number, h: Number } }
+let s: Shape = Rect { w: 1, h: 2 }
+let r: Number = s.radius
+console.log(r)

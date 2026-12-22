@@ -1,0 +1,21 @@
+effect App = Js
+fn log(x: Int) {
+  console.log(x)
+}
+fn viaAlias(x: Int) -> Int with App {
+  console.log(x)
+  x
+}
+export { widget } from '../ui/x.tg'
+export * from '../ui/x.tg'
+import * as ui from '../ui/x.tg'
+import { widget as w2 } from '../ui/./x.tg'
+import { widget as w3 } from '../../src/ui/x.tg'
+export fn total(x: Int) -> Int {
+  log(x)
+  x + ui.widget() + w2() + w3()
+}
+export fn explicit(x: Int) -> Int with Js {
+  console.log(x)
+  x
+}

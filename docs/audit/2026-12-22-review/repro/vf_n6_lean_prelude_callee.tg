@@ -1,0 +1,4 @@
+fn max(a: Int, b: Int) -> Int = a
+#[ensures(result >= b)]
+export fn top(a: Int, b: Int) -> Int = max(a, b)
+console.log(top(1, 5))

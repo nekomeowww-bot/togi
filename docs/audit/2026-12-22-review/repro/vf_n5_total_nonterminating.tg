@@ -1,0 +1,28 @@
+#[total]
+#[decreases(n)]
+export fn down(n: Int) -> Int = down(n - 1)
+
+#[total]
+#[decreases(n)]
+export fn stay(n: Int, k: Int) -> Int = if n == 0 { 0 } else { stay(n - k, k) }
+
+#[total]
+#[decreases(x)]
+export fn frac(x: Number) -> Number = if x == 0 { 0 } else { frac(x - 1) }
+
+#[total]
+export fn ping(n: Int) -> Int = pong(n)
+#[total]
+export fn pong(n: Int) -> Int = ping(n)
+
+#[total]
+export fn viaAlias(n: Int) -> Int {
+  let g = viaAlias
+  g(n)
+}
+#[total]
+export fn spin(n: Int) -> Int {
+  let mut i = 0
+  while true { i = i + 1 }
+  i
+}

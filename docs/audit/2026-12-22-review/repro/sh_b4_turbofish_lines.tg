@@ -1,0 +1,6 @@
+fn g(a: Int, b: Int, c: Int, d: Int) -> Bool {
+  let ok = a < b
+  let t = c > (d)
+  ok && t
+}
+console.log(g(1, 2, 3, 1))

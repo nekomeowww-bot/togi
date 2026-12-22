@@ -1,0 +1,5 @@
+import { nope } from 'fake'
+fn main() -> () with Js {
+  console.log(nope('x'))
+}
+main()

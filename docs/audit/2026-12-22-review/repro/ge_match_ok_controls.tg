@@ -1,0 +1,32 @@
+fn side(s: String, v: Int) -> Int {
+  console.log('side', s)
+  v
+}
+fn chain(c: Bool) -> Int {
+  if c {
+    1
+  } else if side('elseif-l', 1) == side('elseif-r', 1) {
+    2
+  } else {
+    3
+  }
+}
+console.log(chain(true))
+fn chk(r: { v: Int }) -> Bool = r.v > 0
+fn g(o: Option<Int>) -> String = match o {
+  Some(v) if chk({ v }) => 'pos'
+  Some(v) if [v].length == 1 && (() => v)() < 0 => 'neg'
+  _ => 'other'
+}
+console.log(g(Some(1)), g(Some(-1)), g(None))
+fn orp(r: Result<Int, Int>) -> Int = match r {
+  Ok(n) | Err(n) if n > 0 => n
+  _ => 0
+}
+console.log(orp(Ok(1)), orp(Err(2)), orp(Ok(-1)))
+fn lt(o: Option<Int>) -> Int {
+  let Some(v) = o else { return -1 }
+  let f = () => v
+  f()
+}
+console.log(lt(Some(0)), lt(None))

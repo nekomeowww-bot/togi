@@ -1,0 +1,3 @@
+export type Sep = r'\n' | 'b'
+export type T3 = '''x'''
+export fn f(s: Sep) -> Sep = s

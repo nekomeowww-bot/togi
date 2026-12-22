@@ -1,0 +1,4 @@
+#[test]
+fn alsoFailing() {
+  inspect(1, '2')
+}

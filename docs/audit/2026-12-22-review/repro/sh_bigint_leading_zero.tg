@@ -1,0 +1,5 @@
+let a = 0123
+let b = 08
+let g = 0123n
+let c = 00.5
+console.log(a, b, g, c)

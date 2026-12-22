@@ -1,0 +1,9 @@
+import { add, area, title, pureLooking } from 'lib'
+fn len(s: String) -> Int = s.length
+fn main() -> () with Js {
+  let s: String = add(1, 2)
+  console.log(len(s))
+  let t = title()
+  console.log(t)
+}
+main()

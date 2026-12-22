@@ -1,0 +1,5 @@
+#[derive(Eq, Decode)]
+struct P { x: Int }
+fn P::eq(self, o: P) -> Bool = true
+fn P::decode(raw: Unknown) -> Int = 1
+console.log(P { x: 1 } == P { x: 2 }, P::decode(1))

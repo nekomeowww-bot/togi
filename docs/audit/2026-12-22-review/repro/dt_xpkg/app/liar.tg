@@ -1,0 +1,4 @@
+import { parse } from 'liar'
+fn pure(s: String) -> Int = parse(s) + 1
+fn main() -> () with Js { console.log(pure('x')) }
+main()

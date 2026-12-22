@@ -1,0 +1,12 @@
+fn k(u: Unknown) -> Int = match u {
+  Array(ys) => {
+    let zs: Array<Int> = ys
+    zs[0] + 1
+  }
+  Map(m) => {
+    let q: Map<String, Int> = m
+    1
+  }
+  _ => 0
+}
+console.log(k(['a']))

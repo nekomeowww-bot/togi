@@ -1,0 +1,2 @@
+fn bad<T>(x: T) -> Int = x + 1
+console.log(bad('s'))

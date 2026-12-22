@@ -1,0 +1,4 @@
+export effect Ask {
+  ctl ask() -> Int
+}
+export fn compA() -> Int with Ask = ask() + 1

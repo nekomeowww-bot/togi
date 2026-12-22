@@ -1,0 +1,17 @@
+/** @example inspect(add(2, 3), '5') */
+export fn add(a: Int, b: Int) -> Int = a + b
+
+export fn loopy(n: Int) -> Int {
+  let mut i = n
+  let mut acc = 0
+  while i > 0 {
+    acc = acc + i
+    i = i - 1
+  }
+  acc
+}
+
+#[test]
+fn loopyWorks() {
+  inspect(loopy(3), '6')
+}

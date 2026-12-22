@@ -1,0 +1,5 @@
+fn f(x: Int) -> Int {
+  let y = g(x) // c
+  (x)
+  y
+}

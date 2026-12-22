@@ -1,0 +1,2 @@
+let f: fn(Int) -> Int = (a, b) => a + b.length
+console.log(f(1))

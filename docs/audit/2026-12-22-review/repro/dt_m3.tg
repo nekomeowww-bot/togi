@@ -1,0 +1,8 @@
+import { maybe, str } from 'fake'
+fn main() -> () with Js {
+  let s = str()
+  if s == undefined { return }
+  let s = maybe()
+  console.log(s.length)
+}
+main()

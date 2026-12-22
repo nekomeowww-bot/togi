@@ -1,0 +1,15 @@
+let t0 = now()
+let mut i = 0
+let mut acc = 0
+while i < 300000000 {
+  acc = acc + i
+  i = i + 1
+}
+let t1 = now()
+console.log('elapsed by Clock: {t1 - t0} ms')
+let w0 = Date.now()
+sleep(3000)
+console.log('wall time spent in sleep(3000): {Date.now() - w0} ms; Clock says {now() - t1}')
+let xs = [10, 20, 30]
+let idx = randomInt(0, 2)
+console.log('idx {idx} -> {xs[idx]}')

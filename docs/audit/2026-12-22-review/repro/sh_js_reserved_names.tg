@@ -1,0 +1,10 @@
+fn f() -> Option<Int> {
+  let undefined = 0
+  None
+}
+fn g() -> Int {
+  let delete = 1
+  let arguments = 2
+  delete + arguments
+}
+console.log(f(), g())

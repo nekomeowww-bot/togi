@@ -1,0 +1,8 @@
+export fn f(h: Number) -> Number {
+  let mut x = h
+  #[invariant(x <= 0 || x >= 1)]
+  while x < 0 {
+    x = x + 1
+  }
+  x
+}

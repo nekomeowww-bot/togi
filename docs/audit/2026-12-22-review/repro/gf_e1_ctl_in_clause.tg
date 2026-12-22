@@ -1,0 +1,11 @@
+effect Ask {
+  ctl ask() -> Int
+}
+effect Outer {
+  ctl outer() -> Int
+}
+fn comp() -> Int with Ask = ask() + 1
+fn f() -> Int with Outer {
+  handle comp() { ask() => resume(outer()) }
+}
+console.log(handle f() { outer() => resume(41) })

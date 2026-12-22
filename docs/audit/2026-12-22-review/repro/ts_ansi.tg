@@ -1,0 +1,4 @@
+#[test]
+fn ansiGolden() {
+  inspect('\u{1b}[31mred\u{1b}[0m', file: 'ansi.snap')
+}

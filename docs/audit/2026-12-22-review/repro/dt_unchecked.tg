@@ -1,0 +1,22 @@
+import { str } from 'fake'
+struct P { n: Int }
+fn takeInt(n: Int) -> Int = n + 1
+fn pick(c: Bool) -> Int with Js {
+  let v: Int = if c { str() } else { 1 }
+  v
+}
+fn main() -> () with Js {
+  let p = P { n: str() }
+  let mut k: Int = 0
+  k = str()
+  let mut xs: Array<Int> = []
+  xs.push(str())
+  let ys: Array<Int> = [str()]
+  let o: Option<Int> = Some(str())
+  let t: (Int, Int) = (str(), 1)
+  let q: { a: Int } = { a: str() }
+  let w = str() |> takeInt
+  let r: Result<Int, String> = Ok(str())
+  console.log(p.n + 1, k + 1, xs[0], ys, o, t, q.a + 1, w, r, pick(true) + 1)
+}
+main()

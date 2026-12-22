@@ -1,0 +1,7 @@
+import { takeStrs } from 'fake'
+fn main() -> () with Js {
+  let xs: Array<Unknown> = [1, 2]
+  takeStrs(xs)
+  console.log(xs)
+}
+main()

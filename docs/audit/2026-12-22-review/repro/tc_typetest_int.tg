@@ -1,0 +1,5 @@
+fn f(u: Unknown) -> Int = match u {
+  Int(i) => i
+  _ => -1
+}
+console.log(f(1.5))

@@ -1,0 +1,37 @@
+struct P { x: Int }
+fn zero(xs: Array<Int>) {
+  xs[0] = 0
+}
+fn t() {
+  let xs = [1, 2]
+  zero(xs)
+  console.log('param index-assign, expect 1:', xs[0])
+  let o = Some([1, 2])
+  match o {
+    Some(ys) => {
+      ys[0] = 50
+    }
+    None => {}
+  }
+  console.log('match binding index-assign, expect 1:', o.unwrap()[0])
+  let grid = [[1], [2]]
+  for row in grid {
+    row[0] = 9
+  }
+  console.log('for var index-assign, expect 1:', grid[0][0])
+  let ps = [P { x: 1 }]
+  for q in ps {
+    q.x = 5
+  }
+  console.log('for var field-assign, expect 1:', ps[0].x)
+  let (a, b) = ([1], 2)
+  let f = (zs: Array<Int>) => {
+    zs[0] = 70
+  }
+  f(a)
+  console.log('closure param index-assign, expect 1:', a[0])
+  let ys = xs
+  ys[1] = 400
+  console.log('let alias copy ok, expect 2:', xs[1])
+}
+t()

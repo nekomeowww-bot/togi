@@ -1,0 +1,6 @@
+fn fail(flag: Bool) {
+  console.log(fail(false))
+  let c1 = fail(true).try
+  let c2 = fail(true).try
+  let c3 = fail(true).try
+}

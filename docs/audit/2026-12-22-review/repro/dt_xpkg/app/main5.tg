@@ -1,0 +1,2 @@
+import { pureLooking } from 'lib'
+fn pure() -> Int = pureLooking()

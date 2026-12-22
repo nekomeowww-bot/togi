@@ -1,0 +1,20 @@
+fn add(a: Int, b: Int) -> Int = a + b
+export { add as plus }
+export fn kw(var: Int, function: Int, debugger: Int) -> Int = var
+export fn switch(x: Int) -> Int = x
+let top: Int = JSON.parse('"str"')
+let ext = JSON.parse('1')
+export { top, ext }
+export type Rec = { c: Map<String, Set<Int>> }
+export fn handlersClash(handlers: Int) -> Int with Log { 
+  log('x')
+  handlers
+}
+effect Log { fn log(m: String) -> () }
+#[tag('k*/ind')]
+export enum E { A { x: Int }, B }
+export fn asyncy() -> Int with Async + Js {
+  Promise.resolve(1).await
+  1
+}
+export default add(1, 2)

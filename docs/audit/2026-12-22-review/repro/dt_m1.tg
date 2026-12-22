@@ -1,0 +1,8 @@
+import { takeStrs } from 'fake'
+fn f(u: Unknown) -> () with Js { takeStrs(u) }
+fn g<T>(x: T) -> () with Js { takeStrs(x) }
+fn main() -> () with Js {
+  f(42)
+  g(42)
+}
+main()

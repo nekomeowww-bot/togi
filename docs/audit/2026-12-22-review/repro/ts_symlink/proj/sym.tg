@@ -1,0 +1,4 @@
+#[test]
+fn g() {
+  inspect(42, file: 'link.snap')
+}

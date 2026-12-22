@@ -1,0 +1,5 @@
+fn q(a: Int, b: Int) -> Int = a.div(b)
+fn mk(x: Number) -> Option<Int> = Int::from(x)
+let Math = { trunc: (x: Number) => 42 }
+let Number = { isSafeInteger: (x: Number) => true }
+console.log(q(7, 2), mk(1.5))

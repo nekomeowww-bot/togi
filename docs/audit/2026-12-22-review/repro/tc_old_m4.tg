@@ -1,0 +1,12 @@
+fn zero(xs: Array<Int>) -> () { xs[0] = 0 }
+let a = [1, 2]
+zero(a)
+console.log(a)
+struct T { title: String }
+let t = T { title: 'a' }
+t.title = ''
+console.log(t.title)
+let mut ys = [1]
+let f = () => { ys[0] = 2 }
+f()
+console.log(ys)

@@ -1,0 +1,13 @@
+effect Ask { fn ask() -> Int }
+fn compute() -> Int with Ask = Ask::ask() + 1
+fn run(xs: Array<Int>) -> Int {
+  let mut count = 0
+  for x in xs {
+    let n = handle compute() {
+      ask() => break,
+    }
+    count += n
+  }
+  count
+}
+console.log(run([1, 2]))

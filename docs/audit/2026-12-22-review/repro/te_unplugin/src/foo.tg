@@ -1,0 +1,1 @@
+export fn a() -> Int = 1

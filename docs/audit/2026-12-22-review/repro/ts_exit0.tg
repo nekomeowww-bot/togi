@@ -1,0 +1,14 @@
+#[test]
+fn first() {
+  inspect(1, '2')
+}
+
+#[test]
+fn sneaky() with Js {
+  process.exit(0)
+}
+
+#[test]
+fn never() {
+  inspect(1, '2')
+}

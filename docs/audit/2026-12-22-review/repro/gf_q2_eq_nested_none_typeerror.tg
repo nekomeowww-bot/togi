@@ -1,0 +1,3 @@
+let c: Option<Option<Array<Int>>> = Some(None)
+let d: Option<Option<Array<Int>>> = Some(None)
+console.log(c == d)

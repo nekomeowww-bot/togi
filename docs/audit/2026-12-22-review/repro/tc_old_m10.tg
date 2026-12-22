@@ -1,0 +1,7 @@
+type A = 'a' | 'b'
+fn f(s: String) -> Int = s.length
+let a: A = 'a'
+console.log(f(a))
+type U = Int | String
+fn g(u: U) -> Int = u + 1
+console.log(g('x'))

@@ -1,0 +1,6 @@
+effect Abort { ctl abort(reason: String) -> Never }
+import { take, each, eachP, api, mk, Foo, anyv, callIt } from 'libpkg'
+enum E { A(fn(Int) -> Int with Abort) }
+export fn go() -> () with Js + Abort {
+  anyv(E::A(x => Abort::abort('x')))
+}

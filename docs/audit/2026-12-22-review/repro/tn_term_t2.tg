@@ -1,0 +1,3 @@
+#[total]
+export fn a(n: Int) -> Int = b(n)
+fn b(n: Int) -> Int = a(n)

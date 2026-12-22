@@ -1,0 +1,2 @@
+fn inRange(a: Int, b: Int, c: Int, d: Int) -> Bool = a < b && c > (d)
+console.log(inRange(1, 2, 3, 1))

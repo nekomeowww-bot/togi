@@ -1,0 +1,5 @@
+#[test]
+fn returnsFalse() -> Bool = false
+
+#[test]
+fn propFalse(x: Int) -> Bool = false

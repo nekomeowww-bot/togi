@@ -1,0 +1,2 @@
+#[ensures(result > x)]
+export fn inc(x: Int) -> Int = x + 1

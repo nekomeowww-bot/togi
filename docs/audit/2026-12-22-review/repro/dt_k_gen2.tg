@@ -1,0 +1,10 @@
+import { genNoInfer, idx, Foo } from 'kinds'
+struct P { n: Int }
+fn inc(n: Int) -> Int = n + 1
+fn main() -> () with Js {
+  let n: Int = genNoInfer()
+  let m: Int = idx['missing']
+  let p: P = new Foo()
+  console.log(inc(n), inc(m), p)
+}
+main()

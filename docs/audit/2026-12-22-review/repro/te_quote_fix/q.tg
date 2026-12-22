@@ -1,0 +1,4 @@
+let name = 1
+let a = "literal {name} here"
+let b = "u\u{41} q\"x\" it's $5"
+console.log(a, b)

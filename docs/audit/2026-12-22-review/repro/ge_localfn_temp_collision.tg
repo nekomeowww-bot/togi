@@ -1,0 +1,6 @@
+fn outer(o: Option<Int>) -> Int {
+  fn _t0() -> Int = 1
+  let r = 1 + match o { Some(v) => v, None => 0 }
+  r
+}
+console.log(outer(Some(1)))

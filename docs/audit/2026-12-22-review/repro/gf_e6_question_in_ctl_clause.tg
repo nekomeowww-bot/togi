@@ -1,0 +1,38 @@
+effect Ask {
+  ctl ask() -> Int
+}
+effect St {
+  ctl get() -> Int
+}
+// same effect nested: inner shadows outer
+fn comp() -> Int with Ask = ask() + ask()
+fn mid() -> Int with Ask = handle comp() { ask() => resume(1) } + ask()
+console.log(handle mid() { ask() => resume(100) })
+// clause exception object with `forward` property hijack
+struct Fwd { forward: Int }
+fn c2() -> Int with Ask + Js {
+  let a = ask()
+  unsafe { panicWith(a) }
+}
+fn panicWith(a: Int) -> Int with Js = Promise.reject(1) |> (_ => a)
+// return clause + ctl
+fn c3() -> String = handle comp() {
+  return(x) => 'done {x}'
+  ask() => resume(2)
+}
+console.log(c3())
+// abort skipping return clause
+fn c4() -> String = handle comp() {
+  return(x) => 'done {x}'
+  ask() => 'aborted'
+}
+console.log(c4())
+// handler in match arm, ? inside clause
+fn p(s: String) -> Result<Int, String> = if s == 'ok' { Ok(1) } else { Err('bad') }
+fn c5(s: String) -> Result<Int, String> {
+  let n = handle comp() {
+    ask() => resume(p(s)?)
+  }
+  Ok(n + 1000)
+}
+console.log(c5('ok'), c5('no'))

@@ -1,0 +1,4 @@
+export effect Ask {
+  ctl ask() -> String
+}
+export fn compB() -> String with Ask = ask().toUpperCase()

@@ -1,0 +1,6 @@
+fn fail(flag: Bool) {
+  let c1 = fail(true)
+  let c2 = fail(true)
+  let c3 = fail(true)
+  let c4 = fail(true)
+}

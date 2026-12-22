@@ -1,0 +1,19 @@
+export fn bump(r: Ref<Int>) -> () {
+  r.set(r.get() + 1)
+}
+export fn push1(mut xs: Array<Int>) -> Array<Int> {
+  xs.push(1)
+  xs
+}
+export fn boom(n: Int) -> Int = if n > 0 { n } else { panic('neg') }
+export fn loopy(n: Int) -> Int {
+  let mut i = 0
+  while i < n { i += 1 }
+  i
+}
+export fn setIdx(xs: Array<Int>) -> () {
+  xs[0] = 1
+}
+export fn viaCb(f: fn() -> ()) -> () {
+  f()
+}

@@ -1,0 +1,13 @@
+effect Abort { ctl abort(reason: String) -> Never }
+import { take, each, eachP, api, mk, Foo, anyv, callIt } from 'libpkg'
+fn pass<e>(cb: fn(Int) -> Int with e) -> () with Js {
+  each(cb)
+}
+fn body() -> Int with Js + Abort {
+  pass(x => Abort::abort('x'))
+  0
+}
+let r = handle body() {
+  abort(reason) => -1
+}
+console.log(r)
