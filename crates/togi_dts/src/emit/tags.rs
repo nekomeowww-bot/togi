@@ -178,8 +178,11 @@ impl Ctx<'_> {
             format!("{name}: {ty}")
           })
           .collect();
+        // Audit #58/M-H: a `ctl` operation must keep its kind in
+        // the tag, not degrade to a plain `fn`.
         format!(
-          "fn {}({}) -> {}",
+          "{} {}({}) -> {}",
+          if operation.ctl { "ctl" } else { "fn" },
           operation.name,
           params.join(", "),
           operation.ret

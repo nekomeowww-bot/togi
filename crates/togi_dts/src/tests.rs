@@ -409,3 +409,34 @@ fn emits_exported_lets_and_default() {
 
 #[cfg(test)]
 mod tags;
+
+#[test]
+fn s7_58_private_type_named_in_exported_signature_is_declared() {
+  let dts = emit(
+    "struct Priv { n: Int }\n\
+     export fn mk() -> Priv = Priv { n: 1 }\n",
+    &[],
+  )
+  .expect("dts emitted");
+  assert!(
+    dts.contains("type Priv") || dts.contains("interface Priv"),
+    "private type named by an exported signature must be declared, got:\n{dts}"
+  );
+}
+
+#[test]
+fn s7_58_ctl_effect_function_is_a_generator_in_dts() {
+  let dts = emit(
+    "export effect Abort { ctl abort(msg: String) -> Never }\n\
+     export fn run(x: Int) -> Int with Abort {\n\
+     \x20 if x > 0 { abort('no') }\n\
+     \x20 x\n\
+     }\n",
+    &[],
+  )
+  .expect("dts emitted");
+  assert!(
+    dts.contains("function*") || dts.contains("Generator"),
+    "ctl-performing function must be a generator declaration, got:\n{dts}"
+  );
+}

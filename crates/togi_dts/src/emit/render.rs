@@ -20,6 +20,11 @@ impl Ctx<'_> {
       let doc = docs.get(index).cloned().unwrap_or_default();
       blocks.extend(self.render_item(item, &doc));
     }
+    // Audit #58/M-I: a non-exported type named by an exported
+    // signature was previously emitted nowhere, leaving a dangling
+    // name in the output. Declare such types unexported (only
+    // those actually named, transitively).
+    blocks.extend(self.private_type_blocks(&items, &blocks));
     let imports = self.import_lines();
     if !imports.is_empty() {
       blocks.insert(1, imports.join("\n"));
@@ -158,6 +163,46 @@ impl Ctx<'_> {
     vec![self.fn_decl(item, &exported_name)]
   }
 
+  /// Declarations for non-exported local types named (transitively)
+  /// by the already-rendered blocks, rendered without `export`.
+  fn private_type_blocks(&self, items: &[Item], rendered: &[String]) -> Vec<String> {
+    let mut text = rendered.join("\n");
+    let mut done: Vec<String> = Vec::new();
+    let mut blocks: Vec<String> = Vec::new();
+    loop {
+      let mut progressed = false;
+      for item in items {
+        let (name, item_blocks): (String, Vec<String>) = match item {
+          Item::Struct(item) if !self.type_exported(item.exported, &item.name) => {
+            (item.name.clone(), self.struct_blocks(item))
+          },
+          Item::Enum(item) if !self.type_exported(item.exported, &item.name) => {
+            (item.name.clone(), self.enum_blocks(item))
+          },
+          Item::TypeAlias(item) if !self.type_exported(item.exported, &item.name) => {
+            (item.name.clone(), self.alias_blocks(item))
+          },
+          _ => continue,
+        };
+        if done.contains(&name) || !contains_word(&text, &name) {
+          continue;
+        }
+        done.push(name);
+        progressed = true;
+        if let Some(first) = item_blocks.into_iter().next() {
+          let decl = first.strip_prefix("export ").map_or(first.clone(), str::to_owned);
+          text.push('\n');
+          text.push_str(&decl);
+          blocks.push(decl);
+        }
+      }
+      if !progressed {
+        break;
+      }
+    }
+    blocks
+  }
+
   /// One exported function/method declaration.
   pub(super) fn fn_decl(&self, item: &togi_hir::FnItem, exported_name: &str) -> String {
     let signature = togi_types::item_signature(self.db, self.package, self.file, item.id);
@@ -196,7 +241,29 @@ impl Ctx<'_> {
       .or_else(|| togi_types::fn_return_type(self.db, self.package, self.file, item.id))
       .or_else(|| inferred.return_type.clone())
       .unwrap_or_else(Type::unknown);
-    let ret = self.promise_ret(&ret, &row);
+    // Audit #58/M-H: a function whose row contains a `ctl`
+    // operation is emitted by codegen as a generator, so the
+    // declaration must be one too — a plain `(): R` signature
+    // types the runtime `Generator` object as `R`. (A row
+    // variable may instantiate to a `ctl` effect at some call
+    // sites; that case is not decidable here and stays plain.)
+    let has_ctl = row.effects.iter().any(|app| {
+      togi_types::effect_has_ctl(self.db, self.package, &app.decl)
+    });
+    let is_async = row
+      .effects
+      .iter()
+      .any(|app| app.decl.module == "core" && app.decl.name == "Async");
+    let ret = if has_ctl {
+      let inner = self.ty(&ret, true);
+      if is_async {
+        format!("AsyncGenerator<unknown, {inner}, unknown>")
+      } else {
+        format!("Generator<unknown, {inner}, unknown>")
+      }
+    } else {
+      self.promise_ret(&ret, &row)
+    };
     // ADR-0016 emission consequence: an exported function whose row
     // performs nothing carries `/* @__NO_SIDE_EFFECTS__ */` in the
     // emitted declaration, mirroring the emitted JavaScript.
@@ -205,10 +272,33 @@ impl Ctx<'_> {
     } else {
       ""
     };
+    let generator_star = if has_ctl { "*" } else { "" };
     format!(
-      "{pure_prefix}export function {exported_name}{}({}): {ret};",
+      "{pure_prefix}export function{generator_star} {exported_name}{}({}): {ret};",
       generics_str(&generics),
       param_text.join(", ")
     )
   }
+}
+
+/// Whether `text` contains `word` as a whole identifier.
+fn contains_word(text: &str, word: &str) -> bool {
+  let mut from = 0_usize;
+  while let Some(found) = text[from..].find(word) {
+    let start = from + found;
+    let end = start + word.len();
+    let before_ok = start == 0 || {
+      let ch = text[.. start].chars().next_back().expect("non-empty prefix");
+      !(ch.is_alphanumeric() || ch == '_' || ch == '$')
+    };
+    let after_ok = end >= text.len() || {
+      let ch = text[end..].chars().next().expect("non-empty suffix");
+      !(ch.is_alphanumeric() || ch == '_' || ch == '$')
+    };
+    if before_ok && after_ok {
+      return true;
+    }
+    from = start + 1;
+  }
+  false
 }

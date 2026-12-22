@@ -348,3 +348,27 @@ fn bench_single_check() {
   assert_eq!(probe_type(&result), ProjectedType::String);
   println!("single check_shadow_ts call: {elapsed:?}");
 }
+
+#[test]
+fn ambient_generator_declaration_in_dts_parses() {
+  // Audit #58: the emitted `export function*` declaration shape
+  // must parse as ambient TypeScript in a `.d.ts` (it is an error
+  // in a `.ts` body, TS1222, so it is checked from a sibling).
+  let project = TempProject::new();
+  let result = project.check(
+    "import { run } from './gen.js';\n\
+     const g: Generator<unknown, number, unknown> = run(1, { Abort: { abort: (m: string) => { throw new Error(m); } } });\n\
+     const n: number = g.next().value as number;\n",
+    &[],
+    &[(
+      "gen.d.ts",
+      "export function* run(x: number, handlers: { Abort: Abort }): Generator<unknown, number, unknown>;\n\
+       export interface Abort { abort(msg: string): never; }\n",
+    )],
+  );
+  assert!(
+    result.diagnostics.is_empty(),
+    "ambient generator declaration must parse and check: {:?}",
+    result.diagnostics
+  );
+}
