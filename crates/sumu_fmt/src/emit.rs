@@ -13,10 +13,9 @@ impl Formatter<'_> {
   /// top-level comma is a possible newline so the printer can break
   /// (and thus expand) the region on overflow.
   pub fn emit_inline_space(&mut self, index: usize, tok: &super::tokens::Tok) {
-    let width_closer = self
-      .close_to_pair
-      .get(&index)
-      .is_some_and(|&pair_index| self.pairs[pair_index].width_decided);
+    let width_closer = self.close_to_pair.get(&index).is_some_and(|&pair_index| {
+      self.pairs[pair_index].width_decided || self.pairs[pair_index].measured
+    });
     if index == 0 || self.at_line_start || width_closer || !needs_space(&self.toks[index - 1], tok)
     {
       return;

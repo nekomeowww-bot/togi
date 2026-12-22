@@ -50,6 +50,12 @@ pub struct Pair {
   /// Width fitting delegated to dprint at print time (call arguments
   /// not forced multiline by layout or comments).
   pub width_decided: bool,
+  /// Width fitting measured at build time by a trial flat replay
+  /// (parameter lists and other comma-list families): the flat layout
+  /// is only used when it fits by the actual column where the opener
+  /// is emitted, so following same-line content can never pull the
+  /// pair open the way the printer's save-point rollback does.
+  pub measured: bool,
 }
 
 #[derive(Debug, Clone)]

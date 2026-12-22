@@ -76,6 +76,11 @@ pub struct Formatter<'a> {
   pub flat_pair: Option<usize>,
   /// Pair whose expanded layout is being built (separators break).
   pub expand_pair: Option<usize>,
+  /// Hard newlines emitted while `counting_newlines` is set (a
+  /// measured pair's trial replay watches this to detect a flat
+  /// layout that needs a break inside).
+  pub newline_count: usize,
+  pub counting_newlines: bool,
 }
 
 impl<'a> Formatter<'a> {
@@ -105,6 +110,8 @@ impl<'a> Formatter<'a> {
       last_ends_newline: false,
       flat_pair: None,
       expand_pair: None,
+      newline_count: 0,
+      counting_newlines: false,
     }
   }
 
@@ -216,6 +223,12 @@ impl<'a> Formatter<'a> {
         index = self.emit_width_pair(pair_index);
         continue;
       }
+      if let Some(&pair_index) = self.open_to_pair.get(&index)
+        && self.pairs[pair_index].measured
+      {
+        index = self.emit_measured_pair(pair_index);
+        continue;
+      }
       self.emit_token(index);
       index += 1;
     }
@@ -241,6 +254,11 @@ impl<'a> Formatter<'a> {
     let after_opener = self.snapshot();
     let saved_flat = self.flat_pair;
     let saved_expand = self.expand_pair;
+    // This pair's layouts are conditional items, not text inserted
+    // into an enclosing measured trial: their internal hardlines
+    // must not count as breaks of an enclosing flat layout.
+    let saved_counting = self.counting_newlines;
+    self.counting_newlines = false;
     let top_commas = self.pairs[pair_index].top_commas.clone();
     let ends_with_comma = top_commas.last().is_some_and(|&comma| comma == close - 1);
     let element_count = if ends_with_comma {
@@ -290,6 +308,7 @@ impl<'a> Formatter<'a> {
     self.restore(after_flat);
     self.flat_pair = saved_flat;
     self.expand_pair = saved_expand;
+    self.counting_newlines = saved_counting;
 
     let region = InfoRegion::new(self.arena);
     let start_ln = LineNumber::new("sumuCallStart");
@@ -308,6 +327,85 @@ impl<'a> Formatter<'a> {
     self.items.push_info(end_ln);
     self.items.extend(region.gen_end(self.arena));
     self.items.push_reevaluation(reevaluation);
+
+    self.emit_token(close);
+    close + 1
+  }
+
+  /// Emits a measured pair (parameter lists and the other comma-list
+  /// families migrated one by one): the interior is replayed flat
+  /// into scratch items, and the flat layout is kept only when the
+  /// replay inserted no hard newline and its actual end column
+  /// (including the closer) fits the width. The decision never looks
+  /// past the closer, so a long following body cannot pull the pair
+  /// open — the failure that rules out the printer region here.
+  /// Exactly as for width-decided pairs, the flat layout drops a
+  /// comment-free trailing comma and the expanded layout inserts one.
+  /// Returns the index after the closer.
+  pub fn emit_measured_pair(&mut self, pair_index: usize) -> usize {
+    let (open, close) = {
+      let pair = &self.pairs[pair_index];
+      (pair.open, pair.close)
+    };
+    self.emit_token(open);
+    let opener_level = self
+      .stack
+      .iter()
+      .find(|&&(stack_pair, _)| stack_pair == pair_index)
+      .map_or(self.cur_line_level, |&(_, level)| level);
+    let after_opener = self.snapshot();
+    let saved_flat = self.flat_pair;
+    let saved_expand = self.expand_pair;
+    let saved_counting = self.counting_newlines;
+    let top_commas = self.pairs[pair_index].top_commas.clone();
+    let ends_with_comma = top_commas.last().is_some_and(|&comma| comma == close - 1);
+    let element_count = if ends_with_comma {
+      top_commas.len()
+    } else {
+      top_commas.len() + 1
+    };
+    let flat_drop_trailing = ends_with_comma
+      && !(self.pairs[pair_index].category == super::tokens::PairCategory::TupleList
+        && element_count == 1)
+      && top_commas
+        .iter()
+        .all(|&comma| !self.toks[comma].has_comment());
+
+    // Trial flat replay (plain spaces, no possible-newline marks).
+    let main_items = std::mem::replace(&mut self.items, PrintItems::new(self.arena));
+    self.flat_pair = None;
+    self.expand_pair = None;
+    self.counting_newlines = true;
+    let newlines_before = self.newline_count;
+    let flat_end = if flat_drop_trailing { close - 1 } else { close };
+    self.emit_range(open + 1, flat_end);
+    if super::spacing::needs_space(&self.toks[close - 1], &self.toks[close]) {
+      self.write_space();
+    }
+    self.adjust_indent(opener_level);
+    let fits = self.newline_count == newlines_before && self.col + 1 <= MAX_WIDTH;
+    let trial_items = std::mem::replace(&mut self.items, main_items);
+
+    if fits {
+      self.items.extend(trial_items);
+    } else {
+      // Expanded layout, built like a width-decided pair's: hardline
+      // separators, indent, trailing comma, closer on its own line.
+      // Newlines here still count for an enclosing measured trial.
+      drop(trial_items);
+      self.restore(after_opener);
+      self.flat_pair = None;
+      self.expand_pair = Some(pair_index);
+      self.emit_range(open + 1, close);
+      let insert_comma = !ends_with_comma && !self.toks[close - 1].trailing_line_comment;
+      if insert_comma {
+        self.write_text(",");
+      }
+      self.newline(opener_level, false);
+    }
+    self.flat_pair = saved_flat;
+    self.expand_pair = saved_expand;
+    self.counting_newlines = saved_counting;
 
     self.emit_token(close);
     close + 1
@@ -416,6 +514,9 @@ impl<'a> Formatter<'a> {
   }
 
   pub fn newline(&mut self, level: usize, blank: bool) {
+    if self.counting_newlines {
+      self.newline_count += 1;
+    }
     self.adjust_indent(level);
     self.items.push_signal(Signal::NewLine);
     if blank {

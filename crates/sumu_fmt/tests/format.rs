@@ -184,6 +184,27 @@ fn long_call_arguments_break_with_trailing_comma() {
 }
 
 #[test]
+fn measured_params_not_pulled_open_by_following_body() {
+  // F2: a long following body/return type on the same line must not
+  // expand a parameter list that itself fits (the printer-region
+  // pull-back this replaces), and the result is idempotent.
+  let tgx = "fn view(a) = <div title='{aaaaaaaaaaaaaaaaaaaaaaaaaaaa} {format(argumentNumberOne, argumentNumberTwo)}'>x</div>\n";
+  assert_eq!(assert_idempotent(tgx, FileKind::Tgx), tgx);
+
+  let source = "fn f(idx, total, joined, hasNeg, allPos, first, last, trimmed, replaced, repeated, sub) = '{idx} {total} {joined} {hasNeg} {allPos} {first} {last} {trimmed} {replaced} {repeated} {sub}'\n";
+  let out = assert_idempotent(&source, FileKind::Tg);
+  assert!(out.starts_with("fn f(idx, total,"), "{out}");
+  assert!(out.contains("sub) = '"), "{out}");
+
+  // Parameters that genuinely overflow still expand with a trailing
+  // comma, exactly once (idempotent).
+  let long = "fn f(argumentNumberOne: Int, argumentNumberTwo: Int, argumentNumberThree: Int, argumentNumberFour: Int) -> Int = argumentNumberOne\n";
+  let out = assert_idempotent(long, FileKind::Tg);
+  assert!(out.contains("argumentNumberOne: Int,\n"), "{out}");
+  assert!(out.contains("argumentNumberFour: Int,\n) -> Int"), "{out}");
+}
+
+#[test]
 fn parse_errors_refused() {
   let err = format_source("fn broken( {\n", FileKind::Tg);
   assert!(err.is_err());
