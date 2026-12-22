@@ -738,6 +738,50 @@ fn source_file_exports(
   out
 }
 
+/// The entry exports of the package a *relative* specifier
+/// reaches into from `file` (audit #57/B-1), when that owning
+/// package is not the importing package itself: resolves the
+/// specifier to a togi source file on disk, finds the nearest
+/// ancestor `package.json`, and expands its `"."` entry exports.
+/// `None` for same-package targets, non-source targets, and
+/// packages with no source entry.
+pub fn relative_source_entry_exports(
+  db: &dyn Db,
+  package: Package,
+  file: togi_db::SourceFile,
+  specifier: &str,
+) -> Option<BTreeSet<String>> {
+  let from_file = Path::new(package.root(db)).join(file.path(db));
+  let target = resolve_relative_source(&from_file, specifier)?;
+  let mut pkg_dir: Option<PathBuf> = None;
+  for ancestor in target.ancestors() {
+    if ancestor.join("package.json").is_file() {
+      pkg_dir = Some(ancestor.to_path_buf());
+      break;
+    }
+  }
+  let pkg_dir = pkg_dir?;
+  let norm = |path: &Path| {
+    path
+      .canonicalize()
+      .unwrap_or_else(|_| path.to_path_buf())
+  };
+  if norm(&pkg_dir) == norm(Path::new(package.root(db))) {
+    return None;
+  }
+  let pkg_json = fs_read_json(&pkg_dir.join("package.json"))?;
+  let targets = exports_source_targets(&pkg_dir, &pkg_json, "");
+  if targets.is_empty() {
+    return None;
+  }
+  let mut visited = BTreeSet::new();
+  let mut out = BTreeSet::new();
+  for target in &targets {
+    out.extend(source_file_exports(target, &mut visited, 0));
+  }
+  Some(out)
+}
+
 /// The exports of the entry module(s) a bare specifier resolves to,
 /// when the resolution lands on togi source (ADR-0031: "only the
 /// exports of the entry modules it names are public").

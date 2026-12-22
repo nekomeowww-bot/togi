@@ -89,6 +89,24 @@ pub fn module_type_diagnostics(db: &dyn Db, package: Package, file: SourceFile) 
 /// Relative intra-package imports are unaffected:
 /// an exported item is visible to every module of its package
 /// (ADR-0031's first half).
+/// The entry-export set a specifier is gated by: bare specifiers
+/// resolve through the named package (ADR-0031 as before), and a
+/// relative specifier that leaves the importing package into
+/// another package's source tree is gated by that package's entry
+/// (audit #57/B-1). Same-package relative imports return `None`.
+fn entry_exports_for_specifier(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+  source: &str,
+) -> Option<BTreeSet<String>> {
+  if crate::pkg_interface::split_bare(source).is_some() {
+    crate::pkg_interface::bare_source_entry_exports(db, package, source)
+  } else {
+    crate::pkg_interface::relative_source_entry_exports(db, package, file, source)
+  }
+}
+
 fn entry_boundary_diagnostics(
   db: &dyn Db,
   package: Package,
@@ -101,18 +119,40 @@ fn entry_boundary_diagnostics(
   let mut namespaces: Vec<(String, String, BTreeSet<String>)> = Vec::new();
   let with = togi_hir::module_item_tree_with_source_map(db, file);
   for item in &tree.items {
+    // Audit #57/B-2: `export { name } from 'pkg'` (bare or
+    // relative into another package) is checked against the same
+    // entry-export set as an import, at the specifier name.
+    if let Item::ExportNamed(item) = item
+      && let Some(source) = item.source.as_deref()
+    {
+      let exports = cache.entry(source.to_owned()).or_insert_with(|| {
+        entry_exports_for_specifier(db, package, file, source)
+      });
+      if let Some(exports) = exports {
+        let item_map = with.source_map.item(item.id);
+        for (specifier, range) in item.specifiers.iter().zip(&item_map.specifiers) {
+          if specifier.name == "*" || exports.contains(&specifier.name) {
+            continue;
+          }
+          let message = format!(
+            "module `{source}` does not export `{}` (only the exports of the \
+             entry module named by its package.json `exports` are public)",
+            specifier.name
+          );
+          diagnostics.push(Diagnostic::new(MISSING_EXPORT_CODE, message, *range));
+        }
+      }
+      continue;
+    }
     let Item::Import(item) = item else {
       continue;
     };
     let Some(source) = item.source.as_deref() else {
       continue;
     };
-    if crate::pkg_interface::split_bare(source).is_none() {
-      continue;
-    }
     let exports = cache
       .entry(source.to_owned())
-      .or_insert_with(|| crate::pkg_interface::bare_source_entry_exports(db, package, source));
+      .or_insert_with(|| entry_exports_for_specifier(db, package, file, source));
     let Some(exports) = exports else {
       continue;
     };
