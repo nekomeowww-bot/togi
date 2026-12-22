@@ -375,11 +375,43 @@ fn migrate_grit_nested_call_arguments_keep_paren_balance() {
 }
 
 #[test]
+fn migrate_grit_unwrap_capture_stays_within_assignment() {
+  // Grit captures are bounded at a top-level `=` (7df4761), so `$x`
+  // binds `foo` alone here — not `let v = foo` — and the rewrite is
+  // applied: `let v = unwrap(foo)` parses.
+  let dir = temp_dir("grit-unwrap-eq");
+  let rule_file = dir.join("unwrap.grit");
+  write(&rule_file, "`$x.unwrap()` => `unwrap($x)`\n");
+  let file = dir.join("main.tg");
+  write(
+    &file,
+    "fn load(foo: Option<Int>) -> Int {\n  let v = foo.unwrap()\n  v\n}\n",
+  );
+  let applied = sumu()
+    .args([
+      "migrate",
+      &rule_file.to_string_lossy(),
+      &file.to_string_lossy(),
+    ])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(applied.status.code(), Some(0), "{applied:?}");
+  assert_eq!(
+    fs::read_to_string(&file).expect("read back"),
+    "fn load(foo: Option<Int>) -> Int {\n  let v = unwrap(foo)\n  v\n}\n"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn migrate_refuses_a_rewrite_that_does_not_parse() {
   let dir = temp_dir("grit-refuse");
   let rule_file = dir.join("unwrap.grit");
-  // `$x` captures across the statement start: `let v = foo`.
-  write(&rule_file, "`$x.unwrap()` => `unwrap($x)`\n");
+  // The replacement itself breaks the syntax (`unwrap(foo +)`):
+  // captures no longer cross the `=` (see the test above), so a
+  // refusal case needs a rewrite whose output truly does not parse.
+  // The diagnostic-multiset gate in `report_result` must refuse it.
+  write(&rule_file, "`$x.unwrap()` => `unwrap($x +)`\n");
   let file = dir.join("main.tg");
   let source = "fn load(foo: Option<Int>) -> Int {\n  let v = foo.unwrap()\n  v\n}\n";
   write(&file, source);
