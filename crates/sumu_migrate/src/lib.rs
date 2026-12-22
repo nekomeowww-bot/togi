@@ -137,7 +137,8 @@ pub const MIGRATIONS: &[Migration] = &[
   },
   Migration {
     name: "remove-redundant-closure",
-    description: "rewrite redundant forwarding closures `x => f(x)` to `f`",
+    description: "rewrite redundant forwarding closures `x => f(x)` to a proven one-parameter \
+                  togi `f` (other callees are refused)",
   },
   Migration {
     name: DEPRECATED_REPLACEMENTS_NAME,

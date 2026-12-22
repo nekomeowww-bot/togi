@@ -81,12 +81,25 @@ fn rename_touches_identifiers_not_comments_or_strings() {
 
 #[test]
 fn redundant_closure_is_replaced_by_callee() {
-  let source = "fn f() = items.map(item => formatValue(item))\n";
+  let source = "fn formatValue(x: Int) -> Int = x\nfn f() = items.map(item => formatValue(item))\n";
   let result =
     apply_migration("remove-redundant-closure", source, FileKind::Tg).expect("known migration");
   assert!(result.changed);
   assert_eq!(result.edits, 1);
-  assert_eq!(result.output, "fn f() = items.map(formatValue)\n");
+  assert_eq!(
+    result.output,
+    "fn formatValue(x: Int) -> Int = x\nfn f() = items.map(formatValue)\n"
+  );
+
+  // A togi fn imported from a relative `.tg` module is a proven
+  // one-value callee site too (its compiled form ignores the extra
+  // callback arguments a host `map` passes).
+  let imported = "import { formatValue } from './fmt.tg'\n\
+                  fn f() = items.map(item => formatValue(item))\n";
+  let result =
+    apply_migration("remove-redundant-closure", imported, FileKind::Tg).expect("known migration");
+  assert!(result.changed, "{}", result.output);
+  assert!(result.output.contains("items.map(formatValue)"), "{}", result.output);
 
   for source in [
     "fn f() = items.map(item => formatValue(item.length))\n",
@@ -96,6 +109,32 @@ fn redundant_closure_is_replaced_by_callee() {
     let result =
       apply_migration("remove-redundant-closure", source, FileKind::Tg).expect("known migration");
     assert!(!result.changed, "{source}");
+  }
+}
+
+#[test]
+fn redundant_closure_refuses_callees_that_change_semantics() {
+  // Each case rewrote to a callee whose meaning differs from the
+  // closure: a JS builtin receiving the host callback's extra
+  // arguments (`Number.parseInt` reads the index as its radix), a
+  // callee expression re-evaluated per element (`mk()`),
+  // a call callee carrying a string literal, a declared fn of the
+  // wrong arity, an undeclared name (togi-ness unprovable), and a
+  // qualified/member callee.
+  for source in [
+    "fn f() = strs.map(s => Number.parseInt(s))\n",
+    "fn f() = xs.map(x => mk()(x))\n",
+    "fn lookup(k: String) -> fn(Int) -> Int = x => x + k.length\n\
+     fn f() = xs.map(x => lookup('a  b')(x))\n",
+    "fn pair(s: Int, radix: Int) -> Int = s\nfn f() = xs.map(x => pair(x))\n",
+    "fn f() = xs.map(x => mystery(x))\n",
+    "fn f() = xs.map(x => ns.formatValue(x))\n",
+    "fn formatValue(x: Int) -> Int = x\nfn f() = xs.map(x => other::formatValue(x))\n",
+  ] {
+    let result =
+      apply_migration("remove-redundant-closure", source, FileKind::Tg).expect("known migration");
+    assert!(!result.changed, "{source} -> {}", result.output);
+    assert_eq!(result.output, source, "{source}");
   }
 }
 

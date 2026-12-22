@@ -178,7 +178,7 @@ fn migrate_rename_and_redundant_closure() {
   let closure_file = dir.join("closure.tg");
   write(
     &closure_file,
-    "fn f() = items.map(item => formatValue(item))\n",
+    "fn formatValue(x: Int) -> Int = x\nfn f() = items.map(item => formatValue(item))\n",
   );
   let closure_arg = closure_file.to_string_lossy().into_owned();
   let applied = sumu()
@@ -188,7 +188,7 @@ fn migrate_rename_and_redundant_closure() {
   assert_eq!(applied.status.code(), Some(0), "{applied:?}");
   assert_eq!(
     fs::read_to_string(&closure_file).expect("read back"),
-    "fn f() = items.map(formatValue)\n"
+    "fn formatValue(x: Int) -> Int = x\nfn f() = items.map(formatValue)\n"
   );
   let _ = fs::remove_dir_all(&dir);
 }
