@@ -693,9 +693,31 @@ fn check_json_diagnostic_with_related_carries_related_array() {
   assert_eq!(status, 1, "--json check with a duplicate item must exit 1");
   assert!(
     stdout.contains(
-      "\"related\":[{\"message\":\"first defined here\",\"range\":{\"start\":3,\"end\":4}}]"
+      "\"related\":[{\"file\":\"main.tg\",\"message\":\"first defined here\",\
+       \"line\":1,\"column\":4,\"range\":{\"start\":3,\"end\":4}}]"
     ),
-    "stdout must carry the related location with message and range: {stdout}"
+    "stdout must carry the related location with file, message, line, column, and range: {stdout}"
+  );
+}
+
+#[test]
+fn check_json_missing_effects_fix_is_a_suggestion() {
+  let dir = root("json-missing-effects");
+  write(
+    &dir,
+    "main.tg",
+    "export fn greet() -> () {\n  console.log('hi')\n}\n",
+  );
+  let (status, stdout, _stderr) = run(&dir, &["main.tg", "--json"]);
+  assert_eq!(status, 1, "--json check with missing effects must exit 1");
+  assert!(
+    stdout.contains("\"code\":\"togi/missing-effects\""),
+    "stdout must carry togi/missing-effects: {stdout}"
+  );
+  assert!(
+    stdout
+      .contains("\"fixes\":[{\"message\":\"declare the row `with Js`\",\"safety\":\"suggestion\","),
+    "the declare-the-row fix must be a suggestion, not exact: {stdout}"
   );
 }
 
