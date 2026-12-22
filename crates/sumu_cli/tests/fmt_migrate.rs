@@ -403,3 +403,145 @@ fn migrate_refuses_a_rewrite_that_does_not_parse() {
   }
   let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[cfg(unix)]
+fn fmt_directory_symlink_cycle_terminates_and_skips_hidden_and_linked_dirs() {
+  // `a/link` cycles back into `a/`; `extlink` points outside the
+  // formatted dir. Neither may be descended (the old hand-rolled walk
+  // followed `is_dir()` symlinks), and dot-entries stay skipped.
+  let dir = temp_dir("fmt-symlink-cycle");
+  let outside = dir.join("outside");
+  write(&outside.join("victim.tg"), "let   victim = 1\n");
+  let root = dir.join("root");
+  let a_file = root.join("a.tg");
+  let b_file = root.join("b.tg");
+  write(&a_file, "let a = 1\n");
+  write(&b_file, "let b = 1\n");
+  write(&root.join(".secret.tg"), "let   secret = 1\n");
+  write(&root.join(".hdir/inner.tg"), "let   hidden = 1\n");
+  let a_dir = root.join("a-dir");
+  write(&a_dir.join("main.tg"), "let main = 1\n");
+  std::os::unix::fs::symlink("../a-dir", a_dir.join("link")).expect("cycle link");
+  std::os::unix::fs::symlink("../a-dir", a_dir.join("link2")).expect("second cycle link");
+  std::os::unix::fs::symlink("../outside", root.join("extlink")).expect("external link");
+
+  // Real files are formatted; hidden and linked-out files are not
+  // collected, so --check passes and the outside file is untouched.
+  let clean = sumu()
+    .args(["fmt", "--check", &root.to_string_lossy()])
+    .output()
+    .expect("run sumu fmt");
+  assert_eq!(clean.status.code(), Some(0), "{clean:?}");
+  assert_eq!(
+    fs::read_to_string(outside.join("victim.tg")).expect("read back"),
+    "let   victim = 1\n"
+  );
+
+  // Unformat the real files: --check names only the real paths, in
+  // sorted order, never a path through a link or a hidden entry.
+  write(&a_file, "let   a = 1\n");
+  write(&b_file, "let   b = 1\n");
+  write(&a_dir.join("main.tg"), "let   main = 1\n");
+  let dirty = sumu()
+    .args(["fmt", "--check", &root.to_string_lossy()])
+    .output()
+    .expect("run sumu fmt");
+  assert_eq!(dirty.status.code(), Some(1), "{dirty:?}");
+  let stderr = String::from_utf8_lossy(&dirty.stderr).into_owned();
+  assert!(stderr.contains("a.tg is not formatted"), "{stderr}");
+  assert!(stderr.contains("main.tg is not formatted"), "{stderr}");
+  assert!(!stderr.contains("link/"), "{stderr}");
+  assert!(!stderr.contains("extlink"), "{stderr}");
+  assert!(!stderr.contains(".secret"), "{stderr}");
+  assert!(!stderr.contains(".hdir"), "{stderr}");
+  assert!(!stderr.contains("victim"), "{stderr}");
+  let a_pos = stderr.find("a.tg").expect("a.tg in stderr");
+  let b_pos = stderr.find("b.tg").expect("b.tg in stderr");
+  assert!(a_pos < b_pos, "files must be sorted: {stderr}");
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(unix)]
+fn fmt_directory_collects_symlinked_tg_file_but_not_symlinked_dir() {
+  let dir = temp_dir("fmt-filelink");
+  let outside = dir.join("outside");
+  let target = outside.join("target.tg");
+  write(&target, "let   target = 1\n");
+  write(&outside.join("inner.tg"), "let   inner = 1\n");
+  let root = dir.join("root");
+  write(&root.join("ok.tg"), "let ok = 1\n");
+  // A symlinked `.tg` file is collected (and formatted through the
+  // link); a symlinked dir named `*.tg` is neither descended nor
+  // collected as a file.
+  std::os::unix::fs::symlink("../outside/target.tg", root.join("alias.tg")).expect("file link");
+  std::os::unix::fs::symlink("../outside", root.join("fake.tg")).expect("dir link");
+
+  let applied = sumu()
+    .args(["fmt", &root.to_string_lossy()])
+    .output()
+    .expect("run sumu fmt");
+  assert_eq!(applied.status.code(), Some(0), "{applied:?}");
+  assert_eq!(
+    fs::read_to_string(&target).expect("read back"),
+    "let target = 1\n"
+  );
+  assert_eq!(
+    fs::read_to_string(outside.join("inner.tg")).expect("read back"),
+    "let   inner = 1\n"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(unix)]
+fn fmt_explicit_hidden_and_symlinked_roots_are_walked() {
+  let dir = temp_dir("fmt-hidden-root");
+  let hidden_root = dir.join(".hiddenroot");
+  let hidden_file = hidden_root.join("inner.tg");
+  write(&hidden_file, "let   hidden = 1\n");
+  let checked = sumu()
+    .args(["fmt", "--check", &hidden_root.to_string_lossy()])
+    .output()
+    .expect("run sumu fmt");
+  assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+  assert!(
+    String::from_utf8_lossy(&checked.stderr).contains("inner.tg is not formatted"),
+    "{checked:?}"
+  );
+
+  let real_root = dir.join("real");
+  write(&real_root.join("inner.tg"), "let   real = 1\n");
+  let link_root = dir.join("linkroot");
+  std::os::unix::fs::symlink("real", &link_root).expect("root link");
+  let checked = sumu()
+    .args(["fmt", "--check", &link_root.to_string_lossy()])
+    .output()
+    .expect("run sumu fmt");
+  assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+  assert!(
+    String::from_utf8_lossy(&checked.stderr).contains("inner.tg is not formatted"),
+    "{checked:?}"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(unix)]
+fn migrate_directory_symlink_cycle_terminates() {
+  let dir = temp_dir("migrate-symlink-cycle");
+  let file = dir.join("a/main.tg");
+  write(&file, "fn f() -> String = \"hi\"\n");
+  std::os::unix::fs::symlink("../a", dir.join("a/link")).expect("cycle link");
+  let applied = sumu()
+    .args(["migrate", "double-quotes-to-single", &dir.to_string_lossy()])
+    .output()
+    .expect("run sumu migrate");
+  assert_eq!(applied.status.code(), Some(0), "{applied:?}");
+  assert_eq!(
+    fs::read_to_string(&file).expect("read back"),
+    "fn f() -> String = 'hi'\n"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}
