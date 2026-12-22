@@ -341,10 +341,18 @@ fn real_z3_discharges_loop_invariant_initiation_and_preservation() {
   // Initiation is unconditional (the runtime check runs at the loop
   // head even when the guard is false), so `i <= n` at `i = 0` needs
   // `n >= 0` from the hypotheses.
-  let good_src = LOOP_GOOD.replace(
-    "export fn f(n: Int) -> Int {",
-    "#[requires(n >= 0)]\nexport fn f(n: Int) -> Int {",
-  );
+  // Bounded above as well (S25): loop arithmetic must stay in
+  // the safe-integer range for the exact-integer proof to
+  // transfer to the emitted JavaScript.
+  let good_src = LOOP_GOOD
+    .replace(
+      "export fn f(n: Int) -> Int {",
+      "#[requires(n >= 0 && n <= 9007199254740990)]\nexport fn f(n: Int) -> Int {",
+    )
+    // State the lower bound too (S25): preservation otherwise
+    // admits unreachable `i << 0` models whose `i + 1` is outside
+    // the safe range, which the strengthened obligation refutes.
+    .replace("#[invariant(i <= n)]", "#[invariant(0 <= i && i <= n)]");
   let good = run_receipt(&good_src, None, &solver);
   let invariant = good
     .obligations
@@ -1098,8 +1106,12 @@ fn obligation_status<'a>(receipt: &'a super::VerificationReceipt, function: &str
 /// reported independently (see the counterexampled-callee test).
 #[test]
 fn modular_callee_ensures_proves_caller() {
-  let source = "#[ensures(result >= 0)]\n\
+  // Both bounded into the safe-integer range (S25) so the
+  // strengthened obligations stay exact in doubles.
+  let source = "#[requires(x >= -9007199254740991 && x <= 9007199254740991)]\n\
+                #[ensures(result >= 0)]\n\
                 fn absVal(x: Int) -> Int = if x >= 0 { x } else { -x }\n\
+                #[requires(x >= -9007199254740991 && x <= 9007199254740991)]\n\
                 #[ensures(result >= 0)]\n\
                 fn useAbs(x: Int) -> Int = absVal(x)\n";
   let solver = super::Z3Solver::new();
@@ -1133,9 +1145,7 @@ fn modular_callee_ensures_proves_caller() {
   let obligations = super::smt::emit_obligations(use_abs);
   assert_eq!(obligations.len(), 1, "{obligations:?}");
   assert!(
-    obligations[0]
-      .content
-      .contains("(assert (>= (absVal x) 0))"),
+    obligations[0].content.contains("(>= (absVal x) 0)"),
     "instantiated callee ensures missing from smt2:\n{}",
     obligations[0].content
   );
@@ -1148,6 +1158,7 @@ fn modular_counterexampled_callee_is_still_reported() {
   // counterexample in the same receipt (package verdict still fails).
   let source = "#[ensures(result >= 0)]\n\
                 fn buggy(x: Int) -> Int = -1\n\
+                #[requires(x >= -9007199254740991 && x <= 9007199254740991)]\n\
                 #[ensures(result >= 0)]\n\
                 fn useBuggy(x: Int) -> Int = buggy(x)\n";
   let solver = super::Z3Solver::new();
@@ -1207,12 +1218,15 @@ fn modular_callee_requires_gate_instantiation() {
   // Callee ensures are instantiated only under the callee's
   // requires (merged with parameter refinements): a caller whose
   // own requires establishes them proves; one without does not.
-  let source = "#[requires(x > 0)]\n\
+  // `pos` and `usePosReq` are also bounded above into the
+  // safe-integer range (S25); `usePos` stays unbounded and must
+  // not prove.
+  let source = "#[requires(x > 0 && x <= 9007199254740991)]\n\
                 #[ensures(result > 0)]\n\
                 fn pos(x: Int) -> Int = x\n\
                 #[ensures(result > 0)]\n\
                 fn usePos(x: Int) -> Int = pos(x)\n\
-                #[requires(x > 0)]\n\
+                #[requires(x > 0 && x <= 9007199254740991)]\n\
                 #[ensures(result > 0)]\n\
                 fn usePosReq(x: Int) -> Int = pos(x)\n";
   let solver = super::Z3Solver::new();
@@ -1243,8 +1257,12 @@ fn modular_recursive_callee_terminates_and_self_call_is_not_assumed() {
   // caller (emit must terminate: instantiation never unfolds the
   // callee body), but a function never assumes its own ensures at
   // its own recursive call site.
-  let source = "#[ensures(result >= 0)]\n\
+  // Bounded into the safe-integer range (S25): `x - 1` on the
+  // else branch then stays in range, as does the parameter.
+  let source = "#[requires(x >= -9007199254740991 && x <= 9007199254740991)]\n\
+                #[ensures(result >= 0)]\n\
                 fn countdown(x: Int) -> Int = if x <= 0 { 0 } else { countdown(x - 1) }\n\
+                #[requires(x >= -9007199254740991 && x <= 9007199254740991)]\n\
                 #[ensures(result >= 0)]\n\
                 fn useCountdown(x: Int) -> Int = countdown(x)\n\
                 #[ensures(result >= 0)]\n\
@@ -1289,4 +1307,41 @@ fn modular_effectful_callee_is_not_instantiated() {
     receipt.axioms.iter().any(|axiom| axiom.callee == "effAbs"),
     "effectful callee must be an axiom: {receipt:?}"
   );
+}
+
+/// S25 (audit #63-C3) at receipt level: `inc` with an unbounded
+/// `Int` parameter must not prove (it is false at `2^53` in the
+/// emitted JavaScript), while the same contract with the
+/// parameter bounded below the safe-integer ceiling proves.
+#[test]
+fn unbounded_int_inc_is_not_proven_but_bounded_inc_proves() {
+  let solver = super::Z3Solver::new();
+  let unbounded = "#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n";
+  let receipt = run_receipt(unbounded, None, &solver);
+  if receipt
+    .obligations
+    .iter()
+    .any(|o| o.solver_status.as_deref() == Some("unavailable"))
+  {
+    return;
+  }
+  assert_eq!(
+    obligation_status(&receipt, "inc"),
+    "counterexample",
+    "{receipt:?}"
+  );
+  assert!(
+    receipt.obligations.iter().any(|o| o.function == "inc"
+      && o
+        .counterexample
+        .as_deref()
+        .is_some_and(|model| model.contains("9007199254740992"))),
+    "model must witness x = 2^53: {receipt:?}"
+  );
+
+  let bounded = "#[requires(x > 0 && x <= 9007199254740990)]\n\
+                 #[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n";
+  let receipt = run_receipt(bounded, None, &solver);
+  assert_eq!(obligation_status(&receipt, "inc"), "proven", "{receipt:?}");
+  assert!(receipt.is_strictly_proven(), "{receipt:?}");
 }

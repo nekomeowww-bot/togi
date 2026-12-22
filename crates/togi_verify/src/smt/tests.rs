@@ -53,7 +53,14 @@ fn emits_proof_obligation_for_inc() {
   assert!(content.contains("(declare-const result Int)"), "{content}");
   assert!(content.contains("(assert (= result (+ x 1)))"), "{content}");
   assert!(content.contains("(assert (> x 0))"), "{content}");
-  assert!(content.contains("(assert (not (> result x)))"), "{content}");
+  // The negated goal is strengthened with the safe-integer range
+  // conjuncts (S25): the clause must hold *and* every modelled
+  // `Int` value must lie within `2^53 - 1`.
+  assert!(
+    content.contains("(assert (not (and (> result x)"),
+    "{content}"
+  );
+  assert!(content.contains("9007199254740991"), "{content}");
   assert!(content.contains("(check-sat)"), "{content}");
   assert!(content.contains("(get-model)"), "{content}");
 }
@@ -422,7 +429,10 @@ fn mock_solvers_have_no_identity() {
 
 #[test]
 fn real_z3_proves_inc_and_accepts_helper_requires() {
-  let source = "#[requires(x > 0)]\n#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n";
+  // Bounded into the safe-integer range, so the strengthened
+  // obligation (S25) is exact in doubles and z3 refutes it.
+  let source = "#[requires(x > 0 && x <= 9007199254740990)]\n\
+                #[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n";
   let function = lower(source, "inc");
   let obligations = emit_obligations(&function);
   assert_eq!(obligations.len(), 1, "{obligations:?}");
@@ -544,4 +554,122 @@ fn modular_self_and_recursive_contracts_do_not_unfold() {
     !script.contains("(assert (>= (spin x)"),
     "self-call must stay uninterpreted:\n{script}"
   );
+}
+
+/// S25 (audit #63-C3): an unbounded `Int` obligation must not
+/// prove. SMT `Int` is exact mathematics, but the emitted
+/// JavaScript `x + 1` rounds at `2^53`, so `result > x` is false
+/// at runtime for `x = 9007199254740992` while unbounded SMT
+/// arithmetic proves it for every `x`. The strengthened goal
+/// (clause *and* safe-range conjuncts) is satisfiable there.
+#[test]
+fn unbounded_int_inc_is_not_proven_by_real_z3() {
+  let source = "#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n";
+  let function = lower(source, "inc");
+  let obligations = emit_obligations(&function);
+  assert_eq!(obligations.len(), 1, "{obligations:?}");
+  let solver = Z3Solver::default();
+  match solver.check(&obligations[0].content) {
+    SolverResult::Unavailable(_) => {},
+    SolverResult::Sat(model) => {
+      assert!(
+        model.contains("9007199254740992"),
+        "counterexample model must witness the 2^53 boundary:\n{model}\n{}",
+        obligations[0].content
+      );
+    },
+    other => panic!(
+      "unbounded inc must not be unsat (proven), got {other:?}:\n{}",
+      obligations[0].content
+    ),
+  }
+}
+
+/// S25: the same contract with the parameter bounded inside the
+/// safe range (a runtime-enforced `requires`) still proves.
+#[test]
+fn bounded_int_inc_is_proven_by_real_z3() {
+  let source = "#[requires(x > 0 && x <= 9007199254740990)]\n\
+                #[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n";
+  let function = lower(source, "inc");
+  let obligations = emit_obligations(&function);
+  assert_eq!(obligations.len(), 1, "{obligations:?}");
+  let solver = Z3Solver::default();
+  match solver.check(&obligations[0].content) {
+    SolverResult::Unavailable(_) | SolverResult::Unsat => {},
+    other => panic!(
+      "bounded inc must prove, got {other:?}:\n{}",
+      obligations[0].content
+    ),
+  }
+}
+
+/// S25: multiplication overflow is modelled too, not just `+ 1`:
+/// `x * x` overflows the safe range for large `x` even though the
+/// parameter is only lower-bounded, while a small bound proves.
+#[test]
+fn int_mul_overflow_is_not_proven_but_bounded_product_proves() {
+  let solver = Z3Solver::default();
+  let unbounded = "#[requires(x >= 0)]\n#[ensures(result >= 0)]\n\
+                   fn sq(x: Int) -> Int = x * x\n";
+  let function = lower(unbounded, "sq");
+  let obligations = emit_obligations(&function);
+  assert_eq!(obligations.len(), 1, "{obligations:?}");
+  match solver.check(&obligations[0].content) {
+    SolverResult::Unavailable(_) => return,
+    SolverResult::Sat(_) => {},
+    other => panic!(
+      "unbounded square must not prove, got {other:?}:\n{}",
+      obligations[0].content
+    ),
+  }
+
+  let bounded = "#[requires(x >= 0 && x <= 10)]\n#[ensures(result == x * x)]\n\
+                 fn sq(x: Int) -> Int = x * x\n";
+  let function = lower(bounded, "sq");
+  let obligations = emit_obligations(&function);
+  assert_eq!(obligations.len(), 1, "{obligations:?}");
+  match solver.check(&obligations[0].content) {
+    SolverResult::Unavailable(_) | SolverResult::Unsat => {},
+    other => panic!(
+      "bounded square must prove, got {other:?}:\n{}",
+      obligations[0].content
+    ),
+  }
+}
+
+/// S25 script shape: params, `result`, and the arithmetic node
+/// each carry the `2^53 - 1` range condition, and a branch-only
+/// arithmetic node is conditioned on its branch.
+#[test]
+fn int_range_conditions_cover_params_result_arithmetic_and_branches() {
+  let source = "#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n";
+  let function = lower(source, "inc");
+  let script = emit_proof_obligation(&function, &function.ensures[0].expr.clone().unwrap())
+    .expect("obligation emits");
+  for needle in [
+    "(and (>= x (- 9007199254740991)) (<= x 9007199254740991))",
+    "(and (>= result (- 9007199254740991)) (<= result 9007199254740991))",
+    "(<= (+ x 1) 9007199254740991)",
+  ] {
+    assert!(script.contains(needle), "missing {needle}:\n{script}");
+  }
+
+  // `x - 1` executes only on the else branch, so its range
+  // condition is implied by the negated branch condition.
+  let source = "#[requires(x >= -9007199254740991 && x <= 9007199254740991)]\n\
+                #[ensures(result >= 0)]\n\
+                fn dec(x: Int) -> Int = if x <= 0 { 0 } else { x - 1 }\n";
+  let function = lower(source, "dec");
+  let script = emit_proof_obligation(&function, &function.ensures[0].expr.clone().unwrap())
+    .expect("obligation emits");
+  assert!(
+    script.contains("(=> (not (<= x 0)) (and (>= (- x 1)"),
+    "branch-conditioned range for x - 1:\n{script}"
+  );
+  let solver = Z3Solver::default();
+  match solver.check(&script) {
+    SolverResult::Unavailable(_) | SolverResult::Unsat => {},
+    other => panic!("bounded dec must prove, got {other:?}:\n{script}"),
+  }
 }

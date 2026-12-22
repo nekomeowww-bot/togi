@@ -1,6 +1,161 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use togi_kernel::MAX_SAFE_INTEGER;
+
 use crate::ir::{VBinaryOp, VContract, VExpr, VFunction, VType, VUnaryOp};
+
+/// The safe-integer range condition `expr` (already rendered) must
+/// satisfy for exact-integer SMT reasoning to match IEEE-754 double
+/// arithmetic: `-(2^53 - 1) <= expr <= 2^53 - 1`
+/// (`togi_kernel::MAX_SAFE_INTEGER`, the same bound the type checker
+/// applies to integer literals, ADR-0017). Runtime guarantees no
+/// more than that for a plain `Int` parameter or `+`/`-`/`*` result:
+/// codegen emits the bare JavaScript operators with no overflow
+/// guard, and only `Decode` / `Int::from` boundaries check
+/// `Number.isSafeInteger`. An `Int` value outside this range (e.g.
+/// `2^53`) makes `x + 1 == x` in JavaScript while SMT `Int`
+/// arithmetic is exact, so an obligation proved over unbounded
+/// `Int`s does not transfer to the emitted program.
+fn int_range_condition(rendered: &str) -> String {
+  format!("(and (>= {rendered} (- {MAX_SAFE_INTEGER})) (<= {rendered} {MAX_SAFE_INTEGER}))")
+}
+
+/// Wraps `condition` in an implication from the execution context
+/// (the conjunction of branch/short-circuit conditions under which
+/// `expr` evaluates), when there is one.
+fn contextual_condition(context: Option<&VExpr>, condition: String) -> String {
+  match context {
+    None => condition,
+    Some(context) => format!("(=> {} {condition})", emit_smt_expr(context)),
+  }
+}
+
+fn and_context(context: Option<&VExpr>, added: VExpr) -> VExpr {
+  match context {
+    None => added,
+    Some(existing) => VExpr::Binary(VBinaryOp::And, Box::new(existing.clone()), Box::new(added)),
+  }
+}
+
+/// Collects safe-range conditions for every `Int` arithmetic node
+/// (`+`, `-`, `*`, unary `-`, integer literal) that executes when
+/// `expr` runs under `context`, as described on
+/// [`int_range_condition`]. Branch conditions refine the context for
+/// `if` branches and `&&`/`||` right operands, which JavaScript
+/// evaluates conditionally; subexpressions of a call are collected
+/// (arguments evaluate), but a node containing a call is skipped:
+/// a pure callee's result safety is its own obligation's concern
+/// (see the modular semantics on `VContract`), and the caller's
+/// script cannot re-derive it from an `ensures` clause that states
+/// no upper bound.
+#[allow(
+  clippy::too_many_arguments,
+  reason = "one recursive walk over an obligation expression with its context"
+)]
+fn collect_int_range_conditions(
+  expr: &VExpr,
+  env: &[(String, VType)],
+  context: Option<&VExpr>,
+  out: &mut Vec<String>,
+) {
+  match expr {
+    VExpr::Var(_) | VExpr::BoolLit(_) => {},
+    VExpr::IntLit(value) =>
+      if !togi_kernel::is_safe_int(*value) {
+        let condition = contextual_condition(context, int_range_condition(&emit_smt_expr(expr)));
+        if !out.contains(&condition) {
+          out.push(condition);
+        }
+      },
+    VExpr::Unary(VUnaryOp::Neg, operand) => {
+      if infer_smt_type(expr, env) == Some(VType::Int) && expr.calls().is_empty() {
+        let condition = contextual_condition(context, int_range_condition(&emit_smt_expr(expr)));
+        if !out.contains(&condition) {
+          out.push(condition);
+        }
+      }
+      collect_int_range_conditions(operand, env, context, out);
+    },
+    VExpr::Unary(VUnaryOp::Not, operand) => {
+      collect_int_range_conditions(operand, env, context, out);
+    },
+    VExpr::Binary(op, left, right) => match op {
+      VBinaryOp::Add | VBinaryOp::Sub | VBinaryOp::Mul => {
+        if infer_smt_type(expr, env) == Some(VType::Int) && expr.calls().is_empty() {
+          let condition = contextual_condition(context, int_range_condition(&emit_smt_expr(expr)));
+          if !out.contains(&condition) {
+            out.push(condition);
+          }
+        }
+        collect_int_range_conditions(left, env, context, out);
+        collect_int_range_conditions(right, env, context, out);
+      },
+      VBinaryOp::And => {
+        collect_int_range_conditions(left, env, context, out);
+        let right_context = and_context(context, (**left).clone());
+        collect_int_range_conditions(right, env, Some(&right_context), out);
+      },
+      VBinaryOp::Or => {
+        collect_int_range_conditions(left, env, context, out);
+        let right_context = and_context(
+          context,
+          VExpr::Unary(VUnaryOp::Not, Box::new((**left).clone())),
+        );
+        collect_int_range_conditions(right, env, Some(&right_context), out);
+      },
+      _ => {
+        collect_int_range_conditions(left, env, context, out);
+        collect_int_range_conditions(right, env, context, out);
+      },
+    },
+    VExpr::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      collect_int_range_conditions(cond, env, context, out);
+      let then_context = and_context(context, (**cond).clone());
+      collect_int_range_conditions(then_branch, env, Some(&then_context), out);
+      let else_context = and_context(
+        context,
+        VExpr::Unary(VUnaryOp::Not, Box::new((**cond).clone())),
+      );
+      collect_int_range_conditions(else_branch, env, Some(&else_context), out);
+    },
+    VExpr::Let { name, value, body } => {
+      collect_int_range_conditions(value, env, context, out);
+      let value_ty = infer_smt_type(value, env).unwrap_or(VType::Int);
+      let mut inner: Vec<(String, VType)> = env.to_vec();
+      inner.push((name.clone(), value_ty));
+      collect_int_range_conditions(body, &inner, context, out);
+    },
+    VExpr::Call { args, .. } =>
+      for arg in args {
+        collect_int_range_conditions(arg, env, context, out);
+      },
+  }
+}
+
+/// The negated-goal assertion for one obligation: the clause must
+/// hold *and* every modelled `Int` value must lie in the safe
+/// range (see [`collect_int_range_conditions`] and the param/result
+/// conditions in the callers). `unsat` then proves the clause under
+/// the runtime-enforced hypotheses with all arithmetic exact in
+/// doubles; `sat` is a counterexample or an out-of-safe-range
+/// witness, never a proof. Without the range conjuncts, SMT would
+/// prove e.g. `x + 1 > x` for every `Int` `x`, which is false in
+/// the emitted JavaScript at `x = 2^53`.
+fn negated_goal_assert(clause: &VExpr, range_conditions: &[String]) -> String {
+  let clause_smt = emit_smt_expr(clause);
+  if range_conditions.is_empty() {
+    format!("(assert (not {clause_smt}))\n")
+  } else {
+    format!(
+      "(assert (not (and {clause_smt} {})))\n",
+      range_conditions.join(" ")
+    )
+  }
+}
 
 /// Whether `expr` contains `/` or `%`.
 ///
@@ -827,6 +982,93 @@ fn assert_hypotheses(function: &VFunction, out: &mut String) {
   }
 }
 
+/// Safe-range conjuncts for a proof obligation (see
+/// `negated_goal_assert`): every `Int` parameter the obligation
+/// actually mentions, an `Int` result whose body contains no call
+/// (a call's result safety is the callee obligation's concern, per
+/// modular semantics), and every executed `Int` arithmetic node in
+/// the body, the clause, and the runtime-enforced hypotheses
+/// (whose arithmetic the runtime guards evaluate in JavaScript,
+/// so it needs the same exactness condition).
+fn proof_obligation_range_conditions(
+  function: &VFunction,
+  body: &VExpr,
+  clause_expr: &VExpr,
+) -> Vec<String> {
+  let mut range_conditions: Vec<String> = Vec::new();
+  let mut used_vars: BTreeSet<String> = body.free_vars();
+  used_vars.extend(clause_expr.free_vars());
+  for clause in &function.requires {
+    if let Some(expr) = &clause.expr {
+      used_vars.extend(expr.free_vars());
+    }
+  }
+  for guard in &function.refinements {
+    if !guard.is_return
+      && let Some(expr) = &guard.expr
+    {
+      used_vars.extend(expr.free_vars());
+    }
+  }
+  for (name, ty) in &function.params {
+    if *ty == VType::Int && name != "result" && used_vars.contains(name) {
+      range_conditions.push(int_range_condition(&sanitize_smt_name(name)));
+    }
+  }
+  if function.return_type == VType::Int && body.calls().is_empty() {
+    range_conditions.push(int_range_condition("result"));
+  }
+  let mut env: Vec<(String, VType)> = function.params.clone();
+  env.push(("result".to_owned(), function.return_type.clone()));
+  collect_int_range_conditions(body, &env, None, &mut range_conditions);
+  collect_int_range_conditions(clause_expr, &env, None, &mut range_conditions);
+  for clause in &function.requires {
+    if let Some(expr) = &clause.expr {
+      collect_int_range_conditions(expr, &env, None, &mut range_conditions);
+    }
+  }
+  for guard in &function.refinements {
+    if !guard.is_return
+      && let Some(expr) = &guard.expr
+    {
+      collect_int_range_conditions(expr, &env, None, &mut range_conditions);
+    }
+  }
+  range_conditions.dedup();
+  range_conditions
+}
+
+/// Safe-range conjuncts for a loop-invariant obligation, as in
+/// [`proof_obligation_range_conditions`]: `Int` parameters and
+/// free `Int` locals the obligation declares, plus every executed
+/// `Int` arithmetic node in the roots. The loop locals are free
+/// SMT constants here, so their range must be part of the refuted
+/// goal exactly like a parameter's.
+fn loop_obligation_range_conditions(
+  function: &VFunction,
+  declared_env: &[(String, VType)],
+  declared: &BTreeSet<&str>,
+  int_vars: &BTreeSet<String>,
+  roots: &[&VExpr],
+) -> Vec<String> {
+  let mut range_conditions: Vec<String> = Vec::new();
+  for (name, ty) in &function.params {
+    if *ty == VType::Int && name != "result" && int_vars.contains(name) {
+      range_conditions.push(int_range_condition(&sanitize_smt_name(name)));
+    }
+  }
+  for name in int_vars {
+    if !declared.contains(name.as_str()) {
+      range_conditions.push(int_range_condition(&sanitize_smt_name(name)));
+    }
+  }
+  for root in roots {
+    collect_int_range_conditions(root, declared_env, None, &mut range_conditions);
+  }
+  range_conditions.dedup();
+  range_conditions
+}
+
 /// Emits the proof obligation for one clause.
 ///
 /// Parameters and `result` are declared, `result` is tied to the
@@ -908,7 +1150,8 @@ pub fn emit_proof_obligation(function: &VFunction, clause_expr: &VExpr) -> Optio
   for instantiation in &instantiations {
     out.push_str(&instantiation_assert(instantiation));
   }
-  out.push_str(&format!("(assert (not {}))\n", emit_smt_expr(clause_expr)));
+  let range_conditions = proof_obligation_range_conditions(function, body, clause_expr);
+  out.push_str(&negated_goal_assert(clause_expr, &range_conditions));
   out.push_str("(check-sat)\n(get-model)\n");
   Some(out)
 }
@@ -1282,7 +1525,9 @@ pub fn emit_loop_invariant_obligation(
   if let Some(guard) = guard {
     out.push_str(&format!("(assert {})\n", emit_smt_expr(guard)));
   }
-  out.push_str(&format!("(assert (not {}))\n", emit_smt_expr(target)));
+  let range_conditions =
+    loop_obligation_range_conditions(function, &declared_env, &declared, &int_vars, &roots);
+  out.push_str(&negated_goal_assert(target, &range_conditions));
   out.push_str("(check-sat)\n(get-model)\n");
   Some(out)
 }

@@ -4,9 +4,12 @@
 //! lowered pure function, the emitter produces a proof obligation:
 //! parameters and `result` are declared, `result` is tied to the
 //! lowered body, every `#[requires]` and parameter refinement is
-//! asserted, and the negation of the clause is asserted. `unsat`
-//! proves the clause; `sat` yields a counterexample model. When no
-//! solver is available the obligation stays `runtime-guarded`.
+//! asserted, and the negation of the clause — strengthened with
+//! safe-integer range conjuncts for every modelled `Int` value
+//! (S25: exact SMT integers vs. rounding double arithmetic) — is
+//! asserted. `unsat` proves the clause; `sat` yields a
+//! counterexample model. When no solver is available the
+//! obligation stays `runtime-guarded`.
 mod emit;
 mod obligation;
 mod solver;
