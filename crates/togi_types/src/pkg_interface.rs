@@ -276,37 +276,61 @@ fn cond_strings_with(value: &Json, preferred: &[&str], out: &mut Vec<String>) {
   }
 }
 
+fn is_dts_path(path: &Path) -> bool {
+  let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+    return false;
+  };
+  name.ends_with(".d.ts") || name.ends_with(".d.mts") || name.ends_with(".d.cts")
+}
+
 fn add_candidate(cands: &mut Vec<PathBuf>, pkg_dir: &Path, rel: &str) {
   let rel = rel.strip_prefix("./").unwrap_or(rel);
   if rel.is_empty() {
     return;
   }
   let path = pkg_dir.join(rel);
-  cands.push(path.clone());
+  if is_dts_path(&path) {
+    cands.push(path);
+    return;
+  }
   let name = path
     .file_name()
     .and_then(|n| n.to_str())
     .unwrap_or_default();
-  if matches!(
-    path.extension().and_then(|e| e.to_str()),
-    Some("js" | "mjs" | "cjs")
-  ) {
-    cands.push(path.with_extension("d.ts"));
-  } else if !name.contains('.') {
-    cands.push(path.with_extension("d.ts"));
-    cands.push(path.join("index.d.ts"));
+  match path.extension().and_then(|e| e.to_str()) {
+    Some("js") => {
+      cands.push(path.with_extension("d.ts"));
+    },
+    Some("mjs") => {
+      cands.push(path.with_extension("d.mts"));
+      cands.push(path.with_extension("d.ts"));
+    },
+    Some("cjs") => {
+      cands.push(path.with_extension("d.cts"));
+      cands.push(path.with_extension("d.ts"));
+    },
+    _ if !name.contains('.') => {
+      cands.push(path.with_extension("d.ts"));
+      cands.push(path.with_extension("d.mts"));
+      cands.push(path.with_extension("d.cts"));
+      cands.push(path.join("index.d.ts"));
+      cands.push(path.join("index.d.mts"));
+      cands.push(path.join("index.d.cts"));
+    },
+    _ => {},
   }
 }
 
 /// Resolves the `.d.ts` for `sub` under `pkg_dir` per `package.json`
 /// `exports` (`.`/`./sub`, string or condition object, `*` patterns),
-/// falling back to `types`/`typings`. First existing file wins. When
-/// `exports` is present and does not match `sub`, there is no fallback
-/// to direct-path / `index.d.ts` resolution (the exports boundary).
+/// falling back to `types`/`typings`. First existing declaration file
+/// wins. When `exports` is present and does not match `sub`, there is
+/// no fallback to direct-path / `index.d.ts` resolution (the exports
+/// boundary).
 fn resolve_dts(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Option<PathBuf> {
   dts_candidates(pkg_dir, pkg_json, sub)
     .into_iter()
-    .find(|p| p.is_file())
+    .find(|p| p.is_file() && is_dts_path(p))
 }
 
 /// The ordered `.d.ts` candidates for `sub` (see [`resolve_dts`]);
@@ -389,7 +413,7 @@ fn dts_candidates(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Vec<Pat
     if has_exports && !exports_matched {
       return Vec::new();
     }
-    if sub.is_empty() && (cands.is_empty() || !has_exports) {
+    if sub.is_empty() {
       for field in ["types", "typings"] {
         if let Some(s) = json.get(field).and_then(Json::as_str) {
           add_candidate(&mut cands, pkg_dir, s);
@@ -1553,9 +1577,7 @@ fn js_siblings(path: &Path) -> Vec<PathBuf> {
 /// select (other conditions, stale `index.js` fallbacks, `.ts`
 /// shadows) never count.
 fn selected_annotation_file(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Option<PathBuf> {
-  let selected_dts = dts_candidates(pkg_dir, pkg_json, sub)
-    .into_iter()
-    .find(|p| p.is_file());
+  let selected_dts = resolve_dts(pkg_dir, pkg_json, sub);
   let mut candidates: Vec<PathBuf> = Vec::new();
   let mut push = |path: PathBuf| {
     if !candidates.contains(&path) {
@@ -2203,14 +2225,16 @@ pub fn dts_text_for_specifier(
     let from_dir = file_abs
       .parent()
       .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
-    let base = from_dir.join(specifier);
-    let selected = [
-      base.clone(),
-      base.with_extension("d.ts"),
-      base.join("index.d.ts"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file() && p.to_string_lossy().contains(".d."))?;
+    let mut cands = Vec::new();
+    if matches!(specifier, "." | "..") {
+      let base = from_dir.join(specifier);
+      cands.push(base.join("index.d.ts"));
+      cands.push(base.join("index.d.mts"));
+      cands.push(base.join("index.d.cts"));
+    } else {
+      add_candidate(&mut cands, &from_dir, specifier);
+    }
+    let selected = cands.into_iter().find(|p| p.is_file() && is_dts_path(p))?;
     std::fs::read_to_string(selected).ok()
   }
 }
@@ -2847,5 +2871,140 @@ mod promise_param_tests {
       param_accepts_promise_in_text(text, "onClick", None, 0),
       None
     );
+  }
+}
+
+#[cfg(test)]
+mod resolve_dts_tests {
+  use std::path::PathBuf;
+
+  use super::{parse_json, resolve_dts};
+
+  fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+      "togi-types-resolve-dts-{name}-{}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+  }
+
+  fn write(dir: &std::path::Path, rel: &str, text: &str) -> PathBuf {
+    let path = dir.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    path
+  }
+
+  #[test]
+  fn resolve_dts_prefers_sibling_declarations_over_js_entries() {
+    let dir = temp_dir("sibling");
+    write(
+      &dir,
+      "dist/index.js",
+      "export function f(x) { return x; }\n",
+    );
+    write(
+      &dir,
+      "dist/index.d.ts",
+      "export function f(x: number): number;\n",
+    );
+    let js_json = parse_json("{\"exports\":{\".\":{\"import\":\"./dist/index.js\"}}}").unwrap();
+    assert_eq!(
+      resolve_dts(&dir, Some(&js_json), ""),
+      Some(dir.join("dist/index.d.ts"))
+    );
+
+    // `.mjs` prefers `.d.mts`, falling back to `.d.ts`, never `.mjs`.
+    write(&dir, "dist/esm.mjs", "export const x = 1;\n");
+    write(&dir, "dist/esm.d.ts", "export declare const x: number;\n");
+    let mjs_json = parse_json("{\"exports\":{\".\":{\"import\":\"./dist/esm.mjs\"}}}").unwrap();
+    assert_eq!(
+      resolve_dts(&dir, Some(&mjs_json), ""),
+      Some(dir.join("dist/esm.d.ts"))
+    );
+    write(&dir, "dist/esm.d.mts", "export declare const x: number;\n");
+    assert_eq!(
+      resolve_dts(&dir, Some(&mjs_json), ""),
+      Some(dir.join("dist/esm.d.mts"))
+    );
+
+    // `.cjs` prefers `.d.cts`, falling back to `.d.ts`, never `.cjs`.
+    write(&dir, "dist/cjs.cjs", "exports.x = 1;\n");
+    write(&dir, "dist/cjs.d.ts", "export declare const x: number;\n");
+    let cjs_json = parse_json("{\"exports\":{\".\":{\"require\":\"./dist/cjs.cjs\"}}}").unwrap();
+    assert_eq!(
+      resolve_dts(&dir, Some(&cjs_json), ""),
+      Some(dir.join("dist/cjs.d.ts"))
+    );
+    write(&dir, "dist/cjs.d.cts", "export declare const x: number;\n");
+    assert_eq!(
+      resolve_dts(&dir, Some(&cjs_json), ""),
+      Some(dir.join("dist/cjs.d.cts"))
+    );
+
+    // Non-declaration files (`.js`, `.ts`) alone never resolve as `.d.ts`.
+    write(&dir, "dist/only.js", "export const y = 1;\n");
+    let js_without_dts =
+      parse_json("{\"exports\":{\".\":{\"import\":\"./dist/only.js\"}}}").unwrap();
+    assert_eq!(resolve_dts(&dir, Some(&js_without_dts), ""), None);
+
+    write(&dir, "src/only.ts", "export const y: number = 1;\n");
+    let ts_source_only =
+      parse_json("{\"exports\":{\".\":{\"import\":\"./src/only.ts\"}}}").unwrap();
+    assert_eq!(resolve_dts(&dir, Some(&ts_source_only), ""), None);
+
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn resolve_dts_falls_back_to_top_level_types_when_js_export_has_no_sibling_dts() {
+    let dir = temp_dir("top-level-types");
+    write(
+      &dir,
+      "dist/index.js",
+      "export function f(x) { return x; }\n",
+    );
+    write(
+      &dir,
+      "types/index.d.ts",
+      "export function f(x: number): number;\n",
+    );
+    write(&dir, "internal.d.ts", "export function secret(): void;\n");
+
+    // Shorthand string `exports` pointing to JS with top-level `types`.
+    let str_json =
+      parse_json("{\"types\":\"./types/index.d.ts\",\"exports\":\"./dist/index.js\"}").unwrap();
+    assert_eq!(
+      resolve_dts(&dir, Some(&str_json), ""),
+      Some(dir.join("types/index.d.ts"))
+    );
+
+    // Condition-object `exports` pointing to JS with top-level `types`.
+    let obj_json = parse_json(
+      "{\"types\":\"./types/index.d.ts\",\"exports\":{\".\":{\"import\":\"./dist/index.js\"}}}",
+    )
+    .unwrap();
+    assert_eq!(
+      resolve_dts(&dir, Some(&obj_json), ""),
+      Some(dir.join("types/index.d.ts"))
+    );
+    // Unmatched subpath still respects the `exports` boundary.
+    assert_eq!(resolve_dts(&dir, Some(&obj_json), "internal"), None);
+
+    // Once a sibling `.d.ts` exists beside the exported JS entry,
+    // `exports` wins over top-level `types`.
+    write(
+      &dir,
+      "dist/index.d.ts",
+      "export function f(x: number): number;\n",
+    );
+    assert_eq!(
+      resolve_dts(&dir, Some(&obj_json), ""),
+      Some(dir.join("dist/index.d.ts"))
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }
