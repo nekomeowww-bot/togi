@@ -1,4 +1,4 @@
-import type { TogiEsbuildBuild } from '@togi-lang/unplugin'
+import type { PluginBuild } from 'esbuild'
 
 import path from 'node:path'
 
@@ -17,28 +17,56 @@ const mainPath = path.join(project, 'main.tg')
 const mathPath = path.join(project, 'math.tg')
 
 interface CapturedBuild {
-  build: TogiEsbuildBuild
-  onLoadCallback: (args: { path: string }) =>
-    | undefined
-    | { contents: string, loader: string, pluginData?: unknown }
+  onLoadCallback: OnLoadCallback
   onLoadFilter: RegExp
-  onResolveCallback: (args: { importer: string, path: string }) =>
-    | undefined
-    | { namespace?: string, path: string }
+  onResolveCallback: OnResolveCallback
   onResolveFilter: RegExp
 }
-
-const captureBuild = (options: { togiBin: string }): CapturedBuild => {
-  let captured = {} as CapturedBuild
-  const build: TogiEsbuildBuild = {
-    onLoad: (opts, callback) => {
-      captured = { ...captured, onLoadCallback: callback, onLoadFilter: opts.filter }
-    },
-    onResolve: (opts, callback) => {
-      captured = { ...captured, onResolveCallback: callback, onResolveFilter: opts.filter }
-    },
+type OnLoadCallback = (args: {
+  namespace?: string
+  path: string
+  suffix?: string
+}) => Promise<
+  | null
+  | undefined
+  | {
+    contents?: string
+    errors?: unknown[]
+    loader?: string
+    warnings?: unknown[]
+    watchFiles?: string[]
   }
-  togiEsbuildPlugin(options).setup(build)
+>
+
+type OnResolveCallback = (args: {
+  importer: string
+  kind?: string
+  path: string
+}) => Promise<undefined | { namespace?: string, path: string }>
+
+// API change (named): the hand-rolled `TogiEsbuildBuild` fake is gone.
+// `togiEsbuildPlugin()` now returns a real esbuild plugin built by the
+// unplugin esbuild adapter, whose `setup` expects a full `PluginBuild`;
+// this fake implements the subset the adapter calls (onStart/onEnd/
+// onResolve/onLoad plus `initialOptions`) and captures the callbacks
+// the adapter registers on the real build.
+const captureBuild = async (options: { togiBin: string }): Promise<CapturedBuild> => {
+  const captured = {} as CapturedBuild
+  const build = {
+    initialOptions: {},
+    onEnd: () => {},
+    onLoad: (opts: { filter: RegExp }, callback: OnLoadCallback) => {
+      captured.onLoadCallback = callback
+      captured.onLoadFilter = opts.filter
+    },
+    onResolve: (opts: { filter: RegExp }, callback: OnResolveCallback) => {
+      captured.onResolveCallback = callback
+      captured.onResolveFilter = opts.filter
+    },
+    onStart: () => {},
+  }
+  // eslint-disable-next-line @masknet/type-no-force-cast-via-top-type -- fake implements the subset of PluginBuild the adapter calls
+  await togiEsbuildPlugin(options).setup(build as unknown as PluginBuild)
   return captured
 }
 
@@ -49,20 +77,20 @@ describe('togiEsbuildPlugin', () => {
     expect(createTogiEsbuildPlugin).toBe(togiEsbuildPlugin)
   })
 
-  it('registers a .tg/.tgx load filter', () => {
-    const { onLoadFilter } = captureBuild({ togiBin: writeFakeTogi() })
+  it('registers a .tg/.tgx load filter', async () => {
+    const { onLoadFilter } = await captureBuild({ togiBin: writeFakeTogi() })
     expect(onLoadFilter.test('math.tg')).toBe(true)
     expect(onLoadFilter.test('view.tgx')).toBe(true)
     expect(onLoadFilter.test('util.ts')).toBe(false)
     expect(onLoadFilter.test('math.js')).toBe(false)
   })
 
-  it('loads compiled JavaScript with an inline source map', () => {
-    const { onLoadCallback } = captureBuild({ togiBin: writeFakeTogi() })
-    const loaded = onLoadCallback({ path: mainPath })
+  it('loads compiled JavaScript with an inline source map', async () => {
+    const { onLoadCallback } = await captureBuild({ togiBin: writeFakeTogi() })
+    const loaded = await onLoadCallback({ namespace: 'file', path: mainPath })
     expect(loaded?.loader).toBe('js')
     expect(loaded?.contents).toContain('export const value')
-    const marker = /sourceMappingURL=data:application\/json;base64,([A-Za-z0-9+/=]+)/.exec(
+    const marker = /sourceMappingURL=data:\S*?base64,([A-Za-z0-9+/=]+)/.exec(
       loaded?.contents ?? '',
     )
     expect(marker).not.toBeNull()
@@ -72,26 +100,33 @@ describe('togiEsbuildPlugin', () => {
     expect(map.sources).toEqual([mainPath])
   })
 
-  it('uses the jsx loader for preserved JSX output', () => {
+  it('uses the jsx loader for preserved JSX output', async () => {
     const jsxProject = writeTempProject({
       'tsconfig.json': '{ "compilerOptions": { "jsx": "preserve" } }\n',
       'view.tgx': 'export fn View() -> Int = 1\n',
     })
-    const { onLoadCallback } = captureBuild({ togiBin: writeFakeTogi() })
-    const loaded = onLoadCallback({ path: path.join(jsxProject, 'view.tgx') })
+    const { onLoadCallback } = await captureBuild({ togiBin: writeFakeTogi() })
+    const loaded = await onLoadCallback({
+      namespace: 'file',
+      path: path.join(jsxProject, 'view.tgx'),
+    })
     expect(loaded?.loader).toBe('jsx')
     expect(loaded?.contents).toContain('export const value')
   })
 
-  it('resolves emitted .js specifiers back to .tg sources', () => {
-    const { onResolveCallback, onResolveFilter } = captureBuild({
+  it('resolves emitted .js specifiers back to .tg sources', async () => {
+    const { onResolveCallback, onResolveFilter } = await captureBuild({
       togiBin: writeFakeTogi(),
     })
     expect(onResolveFilter.test('math.js')).toBe(true)
-    expect(onResolveCallback({ importer: mainPath, path: './math.js' })).toEqual({
-      path: mathPath,
-    })
-    expect(onResolveCallback({ importer: mainPath, path: './missing.js' })).toBeUndefined()
-    expect(onResolveCallback({ importer: mainPath, path: 'react' })).toBeUndefined()
+    expect(
+      await onResolveCallback({ importer: mainPath, kind: 'import-statement', path: './math.js' }),
+    ).toMatchObject({ namespace: 'togi', path: mathPath })
+    expect(
+      await onResolveCallback({ importer: mainPath, kind: 'import-statement', path: './missing.js' }),
+    ).toBeUndefined()
+    expect(
+      await onResolveCallback({ importer: mainPath, kind: 'import-statement', path: 'react' }),
+    ).toBeUndefined()
   })
 })

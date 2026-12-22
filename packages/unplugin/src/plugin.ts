@@ -1,11 +1,15 @@
-import type { CompileOptions, TogiSourceMap } from '@togi-lang/togi'
+import type { CompileOptions, CompileResult } from '@togi-lang/togi'
+import type { EsbuildPlugin, UnpluginInstance, VitePlugin } from 'unplugin'
 
 import path from 'node:path'
 
-import { Buffer } from 'node:buffer'
 import { existsSync } from 'node:fs'
 
 import { compileFile, isTogiPath, stripQuery } from '@togi-lang/togi'
+import { createUnplugin } from 'unplugin'
+
+/** An esbuild plugin that compiles `.tg` / `.tgx` modules. */
+export type TogiEsbuildPlugin = EsbuildPlugin
 
 /** The parts of Vite's hot-update context the plugin uses. */
 export interface TogiHotUpdateContext {
@@ -20,14 +24,8 @@ export interface TogiHotUpdateContext {
   timestamp: number
 }
 
-/** The minimal Vite / Rolldown / Rollup plugin shape this package returns. */
-export interface TogiPlugin {
-  enforce: 'pre'
-  handleHotUpdate: (context: TogiHotUpdateContext) => never[] | undefined
-  load: (id: string) => null | { code: string, map: TogiSourceMap }
-  name: 'togi'
-  resolveId: (source: string, importer?: string) => null | string
-}
+/** A Vite plugin (a Rollup-compatible plugin) that compiles `.tg` / `.tgx` modules. */
+export type TogiPlugin = VitePlugin
 
 /** Options for the bundler plugins. */
 export interface TogiPluginOptions extends CompileOptions {}
@@ -93,94 +91,100 @@ const cleanId = (id: string): string => {
 }
 
 /**
- * A zero-dependency Vite / Rolldown / Rollup plugin that compiles
- * `.tg` / `.tgx` modules with the `togi` binary.
+ * The universal togi plugin, created with `createUnplugin` from the
+ * `unplugin` package (github.com/unjs/unplugin). Framework accessors
+ * adapt the single factory to each bundler: `togi.vite()`,
+ * `togi.rollup()`, `togi.rolldown()`, `togi.esbuild()`,
+ * `togi.webpack()`, and so on. The shared hooks resolve relative
+ * `.tg` / `.tgx` specifiers — and the `.js` specifiers `togi build`
+ * emits for them when only the `.tg` source exists — and compile each
+ * module with `compileFile` from `@togi-lang/togi`, returning JavaScript
+ * with a source map pointing back at the `.tg` source.
+ *
+ * Framework-specific handling is declared where unplugin prescribes
+ * it: HMR invalidation under the `vite` override, and the esbuild
+ * resolve/load filters and loader under the `esbuild` override.
  */
-export const togiPlugin = (options: TogiPluginOptions = {}): TogiPlugin => ({
-  enforce: 'pre',
-  handleHotUpdate: (context) => {
-    if (!isTogiPath(context.file)) {
-      return undefined
-    }
-    const invalidate = context.server?.moduleGraph?.invalidateModule
-    if (invalidate !== undefined) {
-      const affected = new Set<unknown>(context.modules)
-      const byFile = context.server?.moduleGraph?.getModulesByFile(context.file)
-      if (byFile !== undefined) {
-        for (const mod of byFile) {
-          affected.add(mod)
+export const togi: UnpluginInstance<TogiPluginOptions | undefined, false> = createUnplugin<TogiPluginOptions | undefined, false>(
+  (rawOptions, meta) => {
+    const options: TogiPluginOptions = rawOptions ?? {}
+    // Preserved-JSX compiles must go through a `jsx` loader rather
+    // than `js`; remember each compile so the esbuild loader choice
+    // below can follow the compiler's own decision. Only the esbuild
+    // adapter asks for a loader, so only it needs the stash.
+    const trackCompiles = meta.framework === 'esbuild'
+    const compiled = new Map<string, CompileResult>()
+    return {
+      enforce: 'pre',
+      esbuild: {
+        loader: (_code, id) => {
+          const result = compiled.get(cleanId(id))
+          compiled.delete(cleanId(id))
+          return result?.extension === '.jsx' || result?.jsx ? 'jsx' : 'js'
+        },
+        onLoadFilter: /\.tgx?$/,
+        onResolveFilter: /\.(?:tgx?|jsx?)$/,
+      },
+      load: (id) => {
+        const filePath = cleanId(id)
+        if (!isTogiPath(filePath)) {
+          return null
         }
-      }
-      for (const mod of affected) {
-        invalidate(mod)
-      }
+        const result = compileFile(filePath, options)
+        if (trackCompiles) {
+          compiled.set(filePath, result)
+        }
+        const { code, map } = result
+        return { code, map }
+      },
+      name: 'togi',
+      resolveId: (source, importer) => resolveSpecifier(source, importer),
+      vite: {
+        handleHotUpdate: (context) => {
+          if (!isTogiPath(context.file)) {
+            return undefined
+          }
+          const affected = new Set<unknown>(context.modules)
+          const byFile = context.server?.moduleGraph?.getModulesByFile(context.file)
+          if (byFile) {
+            for (const mod of byFile) {
+              affected.add(mod)
+            }
+          }
+          for (const mod of affected) {
+            context.server?.moduleGraph?.invalidateModule(mod as never)
+          }
+          // No self-accepting boundary exists in compiled output, so Vite's
+          // default propagation performs a full reload with fresh modules.
+          return undefined
+        },
+      },
     }
-    // No self-accepting boundary exists in compiled output, so Vite's
-    // default propagation performs a full reload with fresh modules.
-    return undefined
   },
-  load: (id) => {
-    const filePath = cleanId(id)
-    if (!isTogiPath(filePath)) {
-      return null
-    }
-    const { code, map } = compileFile(filePath, options)
-    return { code, map }
-  },
-  name: 'togi',
-  resolveId: (source, importer) => resolveSpecifier(source, importer),
-})
+)
+
+/**
+ * The Vite plugin for togi, as before: `togiPlugin()` returns a plugin
+ * usable directly in a Vite config. For Rollup or Rolldown configs,
+ * prefer the matching framework accessors on {@link togi}
+ * (`togi.rollup()`, `togi.rolldown()`), whose types those bundlers
+ * accept directly.
+ */
+export const togiPlugin = (options: TogiPluginOptions = {}): TogiPlugin => togi.vite(options)
 
 /** Alias for {@link togiPlugin}. */
 export const createTogiPlugin = togiPlugin
 
-/** The parts of esbuild's plugin build object the plugin uses. */
-export interface TogiEsbuildBuild {
-  onLoad: (
-    options: { filter: RegExp, namespace?: string },
-    callback: (args: {
-      path: string
-    }) => undefined | { contents: string, loader: string, pluginData?: unknown },
-  ) => void
-  onResolve: (
-    options: { filter: RegExp, namespace?: string },
-    callback: (args: {
-      importer: string
-      path: string
-    }) => undefined | { namespace?: string, path: string },
-  ) => void
-}
-
-/** An esbuild plugin that compiles `.tg` / `.tgx` modules with the `togi` binary. */
-export interface TogiEsbuildPlugin {
-  name: 'togi'
-  setup: (build: TogiEsbuildBuild) => void
-}
-
 /**
- * The esbuild counterpart of {@link togiPlugin}. Emitted `.js`
- * specifiers whose `.tg` source exists resolve back to that source,
- * and compiled output carries its source map inline.
+ * The esbuild plugin for togi, as before: `togiEsbuildPlugin()`
+ * returns an esbuild plugin. (`togi.esbuild()` is the same plugin
+ * reached through the universal instance.)
  */
-export const togiEsbuildPlugin = (options: TogiPluginOptions = {}): TogiEsbuildPlugin => ({
-  name: 'togi',
-  setup: (build) => {
-    build.onResolve({ filter: /\.(js|jsx)$/ }, (args) => {
-      const resolved = resolveSpecifier(args.path, args.importer)
-      return resolved === null ? undefined : { path: resolved }
-    })
-    build.onLoad({ filter: /\.tgx?$/ }, (args) => {
-      const result = compileFile(args.path, options)
-      const { code, map } = result
-      const inlineMap = Buffer.from(JSON.stringify(map), 'utf8').toString('base64')
-      return {
-        contents: `${code.replace(/\n?$/, '\n')}//# sourceMappingURL=data:application/json;base64,${inlineMap}\n`,
-        // Preserved JSX must go through esbuild's JSX loader, not `js`.
-        loader: result.extension === '.jsx' || result.jsx ? 'jsx' : 'js',
-      }
-    })
-  },
-})
+export const togiEsbuildPlugin = (options: TogiPluginOptions = {}): TogiEsbuildPlugin =>
+  togi.esbuild(options)
 
 /** Alias for {@link togiEsbuildPlugin}. */
 export const createTogiEsbuildPlugin = togiEsbuildPlugin
+
+/** The default export is the universal {@link togi} unplugin instance. */
+export default togi

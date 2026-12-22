@@ -32,12 +32,15 @@ catalog:
   "@vscode/vsce": ^4.1.1
   eslint: ^10.12.0
   eslint-plugin-oxlint: ^1.87.0
+  esbuild: ^0.28.2
   jiti: ^2.7.0
   oxlint: ^1.87.0
   pkgroll: ^2.28.1
+  rollup: ^4.70.2
   skills: ^1.11.0
   tsdown: ^0.23.11
   turbo: ^2.11.7
   typescript: ~6.0.3
+  unplugin: ^3.8.0
   vitest: ^5.0.3
   vscode-languageclient: ^12.0.0
