@@ -30,7 +30,7 @@ use crate::{
     render_contract_tests,
     render_prop_tests,
   },
-  run::{EmitRequest, emit_package_and_link, prepare_temp, run_node},
+  run::{EmitRequest, emit_package_and_link, prepare_temp},
 };
 
 /// Options for `sumu test` beyond the target and name filter.
@@ -382,8 +382,11 @@ pub fn render_runner(
     let js_rel = Path::new(&disk.rel).with_extension("js");
     let _ = writeln!(
       imports,
-      "  await import('./{}'),",
-      js_rel.to_string_lossy().replace('\\', "/")
+      "  {},",
+      json_string(&format!(
+        "./{}",
+        js_rel.to_string_lossy().replace('\\', "/")
+      ))
     );
   }
   let filter_js = filter.map_or_else(|| "null".to_owned(), json_string);
@@ -433,12 +436,19 @@ pub fn render_runner(
   let json_js = if options.json { "true" } else { "false" };
   let std_js = format!("const sumuSeedOption = {seed_js};\n{STD_HANDLERS_JS}{SHRINK_JS}");
   let runner = format!(
-    "{prop_js}{contract_js}{std_js}const filter = {filter_js};\n\
+    "import {{ writeSync as sumuWriteSync }} from 'node:fs';\n{prop_js}{contract_js}{std_js}const filter = {filter_js};\n\
      const fuzz = {fuzz_js};\n\
      const snapshotUpdate = {snapshot_update_js};\n\
      const snapshotExpected = {snapshot_expected_js};\n\
      const jsonMode = {json_js};\n\
      const testResults = [];\n\
+     let sumuCurrentTest = 'loading test modules';\n\
+     let sumuRunCompleted = false;\n\
+     process.on('exit', () => {{\n\
+       if (!sumuRunCompleted) {{\n\
+         try {{ sumuWriteSync(2, 'sumu: test runner exited prematurely during ' + sumuCurrentTest + ' (no completion summary)\\n'); }} catch (ignored) {{}}\n\
+       }}\n\
+     }});\n\
      const sumuRealLog = console.log.bind(console);\n\
      let sumuCapturedOutput = null;\n\
      function sumuFormatConsoleArg(arg) {{\n\
@@ -489,7 +499,13 @@ pub fn render_runner(
          console.log('__sumu_snapshot_actual__ ' + JSON.stringify({{ name: name, expected: best.expected, actual: message.slice(best.prefix.length) }}));\n\
        }}\n\
      }}\n\
-     const modules = [\n{imports}];\n\
+     const modulePaths = [\n{imports}];\n\
+     const modules = [];\n\
+     for (const modulePath of modulePaths) {{\n\
+       sumuCurrentTest = 'loading module ' + modulePath;\n\
+       modules.push(await import(modulePath));\n\
+     }}\n\
+     sumuCurrentTest = '(no test running)';\n\
      let passed = 0;\n\
      let failed = 0;\n\
      for (const mod of modules) {{\n\
@@ -503,6 +519,7 @@ pub fn render_runner(
          }}\n\
          const meta = Object.prototype.hasOwnProperty.call(propTests, testName) ? propTests[testName] : null;\n\
          if (meta !== null) {{\n\
+           sumuCurrentTest = 'test ' + testName;\n\
            sumuBeginCapture();\n\
            let caseFailed = false;\n\
            for (let i = 0; i < meta.cases.length; i += 1) {{\n\
@@ -550,6 +567,7 @@ pub fn render_runner(
             }}\n\
            continue;\n\
          }}\n\
+         sumuCurrentTest = 'test ' + testName;\n\
          sumuBeginCapture();\n\
          try {{\n\
            await fn(sumuCaseHandlers(testName, 0, 1));\n\
@@ -572,6 +590,7 @@ pub fn render_runner(
        if (typeof fn !== 'function') {{\n\
          continue;\n\
        }}\n\
+       sumuCurrentTest = 'contract test ' + meta.name + ' (' + meta.fn + ')';\n\
        let ran = 0;\n\
        let caseFailed = false;\n\
        sumuBeginCapture();\n\
@@ -603,6 +622,7 @@ pub fn render_runner(
        }}\n\
      }}\n\
       if (jsonMode) {{ sumuRealLog(JSON.stringify({{ tests: testResults, passed: passed, failed: failed }})); }} else {{ console.log(`${{passed}} passed, ${{failed}} failed`); }}\n\
+     sumuRunCompleted = true;\n\
      process.exit(failed === 0 ? 0 : 1);\n"
   );
   runner
@@ -1517,6 +1537,56 @@ pub fn parse_summary(line: &str) -> Option<(usize, usize)> {
   Some((passed.parse().ok()?, failed.parse().ok()?))
 }
 
+/// Whether captured stdout holds the human summary line.
+fn has_summary(stdout: &str) -> bool {
+  stdout.lines().any(|line| parse_summary(line).is_some())
+}
+
+/// Whether captured stdout's last non-empty line is the JSON report
+/// object (`{"tests":…,"passed":…,"failed":…}`).
+fn has_json_report(stdout: &str) -> bool {
+  let Some(line) = stdout.lines().rev().find(|line| !line.trim().is_empty()) else {
+    return false;
+  };
+  serde_json::from_str::<serde_json::Value>(line).is_ok_and(|value| {
+    value.get("tests").is_some()
+      && value
+        .get("passed")
+        .is_some_and(serde_json::Value::is_number)
+      && value
+        .get("failed")
+        .is_some_and(serde_json::Value::is_number)
+  })
+}
+
+/// The test or module named by the runner's premature-exit marker
+/// on stderr, if present.
+fn premature_exit_during(stderr: &str) -> Option<&str> {
+  stderr.lines().find_map(|line| {
+    line
+      .strip_prefix("sumu: test runner exited prematurely during ")
+      .and_then(|rest| rest.strip_suffix(" (no completion summary)"))
+  })
+}
+
+/// Reports a runner run that ended without its completion summary
+/// (a test or module called `process.exit`, say) and returns the
+/// failure exit code: such a run never counts as passing, whatever
+/// code the child exited with.
+fn report_missing_summary(stderr: &str, json: bool) -> ExitCode {
+  let what = if json {
+    "JSON report"
+  } else {
+    "completion summary"
+  };
+  let during = premature_exit_during(stderr).map_or_else(
+    || " (no completion summary printed)".to_owned(),
+    |where_| format!(" during {where_}"),
+  );
+  togi_cli::report::print_message(&format!("test runner exited without a {what}{during}"));
+  ExitCode::from(2)
+}
+
 /// Writes pending inline rewrites, grouped per file in descending
 /// range order (so earlier offsets stay valid). A file whose
 /// recorded range no longer holds the recorded literal is refused
@@ -1975,16 +2045,93 @@ fn apply_snapshot_updates(
   (out, updated, write_failed)
 }
 
+/// Prints a captured runner run's output and returns its exit
+/// code — unless the completion summary (human line or JSON
+/// report) is missing because the child exited prematurely, which
+/// always fails. `--json` keeps stdout last so it stays the single
+/// report object; stderr passes through untouched.
+fn finish_captured_run(run: &CapturedNodeRun, json: bool) -> ExitCode {
+  if json {
+    if !run.stderr.is_empty() {
+      let _ = std::io::stderr().lock().write_all(run.stderr.as_bytes());
+    }
+    let _ = std::io::stdout().lock().write_all(run.stdout.as_bytes());
+    if !has_json_report(&run.stdout) {
+      return report_missing_summary(&run.stderr, true);
+    }
+  } else {
+    let _ = std::io::stdout().lock().write_all(run.stdout.as_bytes());
+    if !run.stderr.is_empty() {
+      let _ = std::io::stderr().lock().write_all(run.stderr.as_bytes());
+    }
+    if !has_summary(&run.stdout) {
+      return report_missing_summary(&run.stderr, false);
+    }
+  }
+  run.code
+}
+
 /// `--json` runs: capture so stdout stays the runner's single JSON
 /// report object; stderr passes through untouched and the node's
-/// exit code is the result.
+/// exit code is the result — unless the report is missing (the
+/// child exited prematurely), which always fails.
 fn run_node_json(runner_path: &Path) -> ExitCode {
-  let run = run_node_captured_timeout(runner_path, None);
-  if !run.stderr.is_empty() {
-    let _ = std::io::stderr().lock().write_all(run.stderr.as_bytes());
+  finish_captured_run(&run_node_captured_timeout(runner_path, None), true)
+}
+
+/// `--update` runs: capture the runner output, apply snapshot
+/// updates from it, and require the completion summary — a run
+/// that exited prematurely never counts as an update success.
+fn run_snapshot_update(
+  runner_path: &Path,
+  files: &[DiskFile],
+  sites: &[SnapshotSite],
+  origin_dir: &Path,
+  filter: Option<&str>,
+  options: TestOptions,
+  doctests: &[Doctest],
+) -> ExitCode {
+  let (code, stdout, stderr) = run_node_captured(runner_path);
+  if !stderr.is_empty() {
+    let _ = std::io::stderr().lock().write_all(stderr.as_bytes());
   }
-  let _ = std::io::stdout().lock().write_all(run.stdout.as_bytes());
-  run.code
+  let probe =
+    |site_index: usize, probe_expected: &str, original_name: &str, original_expected: &str| {
+      run_snapshot_probe(
+        files,
+        sites,
+        origin_dir,
+        filter,
+        options,
+        site_index,
+        probe_expected,
+        original_name,
+        original_expected,
+        doctests,
+      )
+    };
+  let (out, updated, write_failed) =
+    apply_snapshot_updates(&stdout, sites, files, origin_dir, Some(&probe));
+  let _ = std::io::stdout().lock().write_all(out.as_bytes());
+  if write_failed {
+    return ExitCode::from(2);
+  }
+  if !has_summary(&out) {
+    return report_missing_summary(&stderr, false);
+  }
+  if updated > 0 {
+    let failed = out
+      .lines()
+      .rev()
+      .find_map(parse_summary)
+      .map_or(1, |(_, failed)| failed);
+    return if failed == 0 {
+      ExitCode::SUCCESS
+    } else {
+      ExitCode::FAILURE
+    };
+  }
+  code
 }
 
 fn run_tests(
@@ -2050,48 +2197,20 @@ fn run_tests(
     return ExitCode::from(2);
   }
   if options.update {
-    let (code, stdout, stderr) = run_node_captured(&runner_path);
-    if !stderr.is_empty() {
-      let _ = std::io::stderr().lock().write_all(stderr.as_bytes());
-    }
-    let probe =
-      |site_index: usize, probe_expected: &str, original_name: &str, original_expected: &str| {
-        run_snapshot_probe(
-          files,
-          &sites,
-          origin_dir,
-          filter,
-          options,
-          site_index,
-          probe_expected,
-          original_name,
-          original_expected,
-          &doctests,
-        )
-      };
-    let (out, updated, write_failed) =
-      apply_snapshot_updates(&stdout, &sites, files, origin_dir, Some(&probe));
-    let _ = std::io::stdout().lock().write_all(out.as_bytes());
-    if write_failed {
-      return ExitCode::from(2);
-    }
-    if updated > 0 {
-      let failed = out
-        .lines()
-        .rev()
-        .find_map(parse_summary)
-        .map_or(1, |(_, failed)| failed);
-      return if failed == 0 {
-        ExitCode::SUCCESS
-      } else {
-        ExitCode::FAILURE
-      };
-    }
-    code
+    run_snapshot_update(
+      &runner_path,
+      files,
+      &sites,
+      origin_dir,
+      filter,
+      options,
+      &doctests,
+    )
   } else if options.json {
     run_node_json(&runner_path)
   } else {
-    run_node(&runner_path, &[])
+    // Captured, not inherited: see finish_captured_run.
+    finish_captured_run(&run_node_captured_timeout(&runner_path, None), false)
   }
 }
 
@@ -2246,5 +2365,25 @@ mod tests {
       )
       .is_none()
     );
+  }
+
+  #[test]
+  fn completion_summary_detection() {
+    assert!(super::has_summary("ok a\n2 passed, 0 failed\n"));
+    assert!(!super::has_summary("FAIL a: nope\n"));
+    assert!(!super::has_summary(""));
+    assert!(super::has_json_report(
+      "{\"tests\":[],\"passed\":0,\"failed\":0}\n"
+    ));
+    assert!(!super::has_json_report("FAIL a: nope\n"));
+    assert!(!super::has_json_report("{\"tests\":[]}"));
+    assert!(!super::has_json_report(""));
+    assert_eq!(
+      super::premature_exit_during(
+        "sumu: test runner exited prematurely during test sneaky (no completion summary)\n"
+      ),
+      Some("test sneaky")
+    );
+    assert_eq!(super::premature_exit_during("node: boom\n"), None);
   }
 }
