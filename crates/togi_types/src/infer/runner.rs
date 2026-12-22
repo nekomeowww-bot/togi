@@ -107,6 +107,7 @@ impl<'a> Checker<'a> {
       cast_arguments: body.casts.iter().map(|cast| cast.argument).collect(),
       allowed_casts: FxHashSet::default(),
       depth: 0,
+      depth_exceeded_reported: false,
       module_lets: BTreeMap::new(),
       module_taint_cache: std::cell::RefCell::new(BTreeMap::new()),
       module_prov_cache: std::cell::RefCell::new(BTreeMap::new()),

@@ -2,6 +2,7 @@ use super::{
   Checker,
   ConstructorKind,
   ConstructorTarget,
+  DEPTH_EXCEEDED_CODE,
   IssueAt,
   MAX_DEPTH,
   Pattern,
@@ -10,6 +11,7 @@ use super::{
   RowTail,
   Type,
   TypeData,
+  TypeIssue,
   VariantPatternField,
   VariantPatternInfo,
   pattern_field_runtime_key,
@@ -25,6 +27,19 @@ impl Checker<'_> {
 
   pub(super) fn bind_pattern(&mut self, id: PatternId, subject: Type) {
     if self.depth > MAX_DEPTH {
+      // Same fail-closed rule as `infer`: report once per body
+      // instead of silently leaving the deep bindings unbound.
+      if !self.depth_exceeded_reported {
+        self.depth_exceeded_reported = true;
+        self.issues.push(TypeIssue::new(
+          DEPTH_EXCEEDED_CODE,
+          format!(
+            "pattern is nested too deeply for type checking (depth exceeds {MAX_DEPTH}); \
+             split it into smaller patterns"
+          ),
+          IssueAt::Pattern(id),
+        ));
+      }
       return;
     }
     self.depth += 1;

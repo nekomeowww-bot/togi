@@ -90,6 +90,7 @@ use rustc_hash::FxHashSet;
 use togi_db::{
   AMBIGUOUS_OPERATION_CODE,
   AMBIGUOUS_VARIANT_CODE,
+  DEPTH_EXCEEDED_CODE,
   Db,
   Diagnostic,
   EFFECT_MISMATCH_CODE,
@@ -402,6 +403,9 @@ struct Checker<'a> {
   /// Remaining cast sites are reported at the end of the body.
   allowed_casts: FxHashSet<ExprId>,
   depth: usize,
+  /// Whether the depth guard already reported `togi/depth-exceeded`
+  /// for this body (one report per body, not one per deep node).
+  depth_exceeded_reported: bool,
   /// Types for top-level `let`s referenced from this body (annotation
   /// when written, else one cached variable per name).
   module_lets: BTreeMap<String, Type>,

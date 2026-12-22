@@ -622,6 +622,15 @@ A record construction or pattern supplies a field the type does not have.
 
 An `Int` is required where a refinement or operation needs one.
 
+<a id="togi-depth-exceeded"></a>
+
+### `togi/depth-exceeded`
+
+An expression (or pattern) is nested deeper than the type checker's or
+name resolution's recursion limit, so checking stopped there instead of
+silently treating the subtree as unchecked. Split it into smaller
+expressions.
+
 <a id="togi-recursive-inference"></a>
 
 ### `togi/recursive-inference`

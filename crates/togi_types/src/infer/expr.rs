@@ -4,6 +4,7 @@ use super::{
   CallArg,
   Checker,
   ConstructorKind,
+  DEPTH_EXCEEDED_CODE,
   Expr,
   ExprId,
   FxHashSet,
@@ -57,6 +58,21 @@ impl JsConversion {
 impl Checker<'_> {
   pub(super) fn infer(&mut self, id: ExprId, expected: Option<&Type>) -> Type {
     if self.depth > MAX_DEPTH {
+      // Fail closed: an unchecked subtree must not pass as `Extern`
+      // (which is assignable to and from every type). Report once
+      // per body; the `Extern` fallback only keeps inference total
+      // so the remaining nodes still get checked.
+      if !self.depth_exceeded_reported {
+        self.depth_exceeded_reported = true;
+        self.issues.push(TypeIssue::new(
+          DEPTH_EXCEEDED_CODE,
+          format!(
+            "expression is nested too deeply for type checking (depth exceeds {MAX_DEPTH}); \
+             split it into smaller expressions"
+          ),
+          IssueAt::Expr(id),
+        ));
+      }
       return Type::extern_();
     }
     // A cast argument inferred inside `unsafe { … }` is allowed

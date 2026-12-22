@@ -12,6 +12,11 @@ pub const UNRESOLVED_TYPE_CODE: &str = "togi/unresolved-type";
 /// The code of an item name defined twice in one namespace of a module.
 pub const DUPLICATE_ITEM_CODE: &str = "togi/duplicate-item";
 
+/// An expression nested deeper than the compiler's recursion limit
+/// (type inference or name resolution): checking stopped there
+/// instead of silently treating the subtree as unchecked.
+pub const DEPTH_EXCEEDED_CODE: &str = "togi/depth-exceeded";
+
 /// The code of an assignment to a binding not declared `mut`.
 pub const ASSIGN_TO_IMMUTABLE_CODE: &str = "togi/assign-to-immutable";
 
