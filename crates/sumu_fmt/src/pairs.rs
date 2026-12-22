@@ -179,7 +179,8 @@ pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<u
         )
       ))
       || (category == PairCategory::Block && stmts <= 1)
-      || category == PairCategory::Arms;
+      || category == PairCategory::Arms
+      || category == PairCategory::OpList;
     let measured = measured_family
       && !empty
       && !forced

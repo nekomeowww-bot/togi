@@ -318,6 +318,17 @@ fn measured_arms_expand_only_when_they_overflow() {
 }
 
 #[test]
+fn measured_op_lists_expand_only_when_they_overflow() {
+  let fits = "effect Abort { ctl abort(reason: String) -> Never }\n";
+  assert_eq!(assert_idempotent(fits, FileKind::Tg), fits);
+
+  let long = "effect Store { fn put(argumentNumberOne: String, argumentNumberTwo: String) -> Result<String, String> }\n";
+  let out = assert_idempotent(long, FileKind::Tg);
+  assert!(out.contains("{\n"), "{out}");
+  assert!(out.contains("fn put("), "{out}");
+}
+
+#[test]
 fn parse_errors_refused() {
   let err = format_source("fn broken( {\n", FileKind::Tg);
   assert!(err.is_err());
