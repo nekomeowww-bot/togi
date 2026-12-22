@@ -496,13 +496,29 @@ impl Checker<'_> {
       return Some(ty.clone());
     }
     // A top-level `let` (annotation cached) or function of this module.
+    // A generic function is not cached (N20): its type carries the
+    // fresh variables of one instantiation, so caching it would pin
+    // every later use in the body to the first use's instantiation
+    // (`id(1)` then `id('a')`). Each lookup re-instantiates instead.
     if let Some(ty) = self.module_binding(name) {
-      self.module_lets.insert(name.to_owned(), ty.clone());
+      let generic_fn = self.module_fn_item(name).is_some_and(|item| {
+        !item_signature(self.db, self.package, self.file, item)
+          .generic_params
+          .is_empty()
+      });
+      if !generic_fn {
+        self.module_lets.insert(name.to_owned(), ty.clone());
+      }
       return Some(ty);
     }
-    // An import.
+    // An import (same no-cache rule for a generic imported function).
     if let Some(ty) = self.import_binding_type(name) {
-      self.module_lets.insert(name.to_owned(), ty.clone());
+      let generic_fn = self
+        .imported_signature(name)
+        .is_some_and(|(sig, _)| !sig.generic_params.is_empty());
+      if !generic_fn {
+        self.module_lets.insert(name.to_owned(), ty.clone());
+      }
       return Some(ty);
     }
     if togi_hir::JS_GLOBALS.contains(&name) {

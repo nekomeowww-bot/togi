@@ -13,6 +13,17 @@ fn generic_call_infers_the_argument_type() {
   assert!(dump.contains("let picked: String"), "{dump}");
 }
 
+/// S20 N20: one generic function instantiated twice in one body
+/// (`id(1)` and `id('a')`) gets a fresh instantiation per use.
+#[test]
+fn generic_fn_instantiates_twice_in_one_body() {
+  use super::check;
+
+  let diagnostics =
+    check("fn id<T>(x: T) -> T = x\nfn use() -> Int = id(1) + id('a').length\n");
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
 #[test]
 fn dump_shows_inferred_types() {
   let source = "fn double(x: Int) = x * 2\n\nlet y: Int = double(21)\n";
