@@ -67,7 +67,15 @@ impl ModuleChecker<'_> {
         },
         Statement::Return(Some(expr)) => {
           self.return_boundary(index, *expr, found);
-          self.walk_expr_ret(index, *expr, false, found, 0, body_ret.clone(), body_ret.clone());
+          self.walk_expr_ret(
+            index,
+            *expr,
+            false,
+            found,
+            0,
+            body_ret.clone(),
+            body_ret.clone(),
+          );
         },
         Statement::Return(None)
         | Statement::Break

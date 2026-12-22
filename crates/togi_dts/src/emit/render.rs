@@ -173,15 +173,12 @@ impl Ctx<'_> {
       let mut progressed = false;
       for item in items {
         let (name, item_blocks): (String, Vec<String>) = match item {
-          Item::Struct(item) if !self.type_exported(item.exported, &item.name) => {
-            (item.name.clone(), self.struct_blocks(item))
-          },
-          Item::Enum(item) if !self.type_exported(item.exported, &item.name) => {
-            (item.name.clone(), self.enum_blocks(item))
-          },
-          Item::TypeAlias(item) if !self.type_exported(item.exported, &item.name) => {
-            (item.name.clone(), self.alias_blocks(item))
-          },
+          Item::Struct(item) if !self.type_exported(item.exported, &item.name) =>
+            (item.name.clone(), self.struct_blocks(item)),
+          Item::Enum(item) if !self.type_exported(item.exported, &item.name) =>
+            (item.name.clone(), self.enum_blocks(item)),
+          Item::TypeAlias(item) if !self.type_exported(item.exported, &item.name) =>
+            (item.name.clone(), self.alias_blocks(item)),
           _ => continue,
         };
         if done.contains(&name) || !contains_word(&text, &name) {
@@ -190,7 +187,9 @@ impl Ctx<'_> {
         done.push(name);
         progressed = true;
         if let Some(first) = item_blocks.into_iter().next() {
-          let decl = first.strip_prefix("export ").map_or(first.clone(), str::to_owned);
+          let decl = first
+            .strip_prefix("export ")
+            .map_or_else(|| first.clone(), str::to_owned);
           text.push('\n');
           text.push_str(&decl);
           blocks.push(decl);
@@ -247,9 +246,10 @@ impl Ctx<'_> {
     // types the runtime `Generator` object as `R`. (A row
     // variable may instantiate to a `ctl` effect at some call
     // sites; that case is not decidable here and stays plain.)
-    let has_ctl = row.effects.iter().any(|app| {
-      togi_types::effect_has_ctl(self.db, self.package, &app.decl)
-    });
+    let has_ctl = row
+      .effects
+      .iter()
+      .any(|app| togi_types::effect_has_ctl(self.db, self.package, &app.decl));
     let is_async = row
       .effects
       .iter()
@@ -284,15 +284,18 @@ impl Ctx<'_> {
 /// Whether `text` contains `word` as a whole identifier.
 fn contains_word(text: &str, word: &str) -> bool {
   let mut from = 0_usize;
-  while let Some(found) = text[from..].find(word) {
+  while let Some(found) = text[from ..].find(word) {
     let start = from + found;
     let end = start + word.len();
     let before_ok = start == 0 || {
-      let ch = text[.. start].chars().next_back().expect("non-empty prefix");
+      let ch = text[.. start]
+        .chars()
+        .next_back()
+        .expect("non-empty prefix");
       !(ch.is_alphanumeric() || ch == '_' || ch == '$')
     };
     let after_ok = end >= text.len() || {
-      let ch = text[end..].chars().next().expect("non-empty suffix");
+      let ch = text[end ..].chars().next().expect("non-empty suffix");
       !(ch.is_alphanumeric() || ch == '_' || ch == '$')
     };
     if before_ok && after_ok {

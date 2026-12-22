@@ -125,9 +125,9 @@ fn entry_boundary_diagnostics(
     if let Item::ExportNamed(item) = item
       && let Some(source) = item.source.as_deref()
     {
-      let exports = cache.entry(source.to_owned()).or_insert_with(|| {
-        entry_exports_for_specifier(db, package, file, source)
-      });
+      let exports = cache
+        .entry(source.to_owned())
+        .or_insert_with(|| entry_exports_for_specifier(db, package, file, source));
       if let Some(exports) = exports {
         let item_map = with.source_map.item(item.id);
         for (specifier, range) in item.specifiers.iter().zip(&item_map.specifiers) {

@@ -1381,12 +1381,12 @@ fn s7_51_unchecked_positions_report() {
                 }\n\
                 main()\n";
   let diagnostics = check_s7(source);
-  let extern_diags: Vec<_> = diagnostics
+  let extern_count = diagnostics
     .iter()
     .filter(|d| d.code() == EXTERN_TYPE_ERROR_CODE)
-    .collect();
+    .count();
   assert!(
-    extern_diags.len() >= 6,
+    extern_count >= 6,
     "expected >=6 boundary diagnostics across unchecked positions, got {diagnostics:?}"
   );
 }
@@ -1430,7 +1430,9 @@ fn s7_54_return_only_generic_is_not_contextually_any() {
                 }\n";
   let diagnostics = check_s7(source);
   assert!(
-    diagnostics.iter().any(|d| d.code() == EXTERN_TYPE_ERROR_CODE),
+    diagnostics
+      .iter()
+      .any(|d| d.code() == EXTERN_TYPE_ERROR_CODE),
     "return-only generic into Int must error, got {diagnostics:?}"
   );
 }
@@ -1444,7 +1446,9 @@ fn s7_54_index_signature_read_is_undefined_checked() {
                 }\n";
   let diagnostics = check_s7(source);
   assert!(
-    diagnostics.iter().any(|d| d.code() == EXTERN_TYPE_ERROR_CODE),
+    diagnostics
+      .iter()
+      .any(|d| d.code() == EXTERN_TYPE_ERROR_CODE),
     "index-signature read into Int must error, got {diagnostics:?}"
   );
 }

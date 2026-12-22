@@ -41,6 +41,14 @@ impl ModuleChecker<'_> {
   /// body tail, an explicit `return` value, or a branch/block tail
   /// inheriting one): a compound `Seq`/`If` built here stores it so
   /// emission can boundary-check its tail against it.
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "one tracing context: position, coverage, return and expected types"
+  )]
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per expression kind in the tracing walk"
+  )]
   pub(super) fn walk_expr_ret(
     &mut self,
     index: usize,
@@ -79,8 +87,16 @@ impl ModuleChecker<'_> {
       self.literal_boundaries(index, id, expected.clone(), found);
     }
     match expr {
-      Expr::Call { callee, args, .. } =>
-        self.walk_call(index, spine_covered, id, callee, &args, found, depth, expected.clone()),
+      Expr::Call { callee, args, .. } => self.walk_call(
+        index,
+        spine_covered,
+        id,
+        callee,
+        &args,
+        found,
+        depth,
+        expected.as_ref(),
+      ),
       Expr::New { callee, args } =>
         self.walk_new(index, spine_covered, callee, &args, found, depth),
       Expr::Member { object, .. } => self.walk_expr(index, object, spine_covered, found, depth + 1),
@@ -91,11 +107,8 @@ impl ModuleChecker<'_> {
           let key_ty = match object_ty.data() {
             TypeData::Array(_) | TypeData::Set(_) => Some(togi_types::Type::int()),
             TypeData::Map(key, _) => Some((**key).clone()),
-            TypeData::Nominal { decl, .. }
-              if decl.module == "core" && decl.name == "JsArray" =>
-            {
-              Some(togi_types::Type::int())
-            },
+            TypeData::Nominal { decl, .. } if decl.module == "core" && decl.name == "JsArray" =>
+              Some(togi_types::Type::int()),
             _ => None,
           };
           if let Some(key_ty) = key_ty {
@@ -163,8 +176,15 @@ impl ModuleChecker<'_> {
         self.walk_expr(index, start, false, found, depth + 1);
         self.walk_expr(index, end, false, found, depth + 1);
       },
-      Expr::Match { subject, arms } =>
-        self.walk_match_arm(index, subject, &arms, found, depth, ret.as_ref(), expected.as_ref()),
+      Expr::Match { subject, arms } => self.walk_match_arm(
+        index,
+        subject,
+        &arms,
+        found,
+        depth,
+        ret.as_ref(),
+        expected.as_ref(),
+      ),
       Expr::Closure { body, .. } => {
         self.closure_depth += 1;
         // Propagate `covered`: a closure already emitted inside an
@@ -179,7 +199,15 @@ impl ModuleChecker<'_> {
       },
       Expr::Return(Some(inner)) => {
         let inner_ret = self.return_position_ty(index, inner, found);
-        self.walk_expr_ret(index, inner, false, found, depth + 1, inner_ret.clone(), inner_ret);
+        self.walk_expr_ret(
+          index,
+          inner,
+          false,
+          found,
+          depth + 1,
+          inner_ret.clone(),
+          inner_ret,
+        );
       },
       Expr::Name(_)
       | Expr::Path(_)
@@ -210,6 +238,10 @@ impl ModuleChecker<'_> {
       .flatten()
   }
 
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "one tracing context: position, return and expected types"
+  )]
   pub(super) fn walk_block(
     &mut self,
     index: usize,
@@ -270,7 +302,15 @@ impl ModuleChecker<'_> {
         },
         Statement::Return(Some(expr)) => {
           let inner_ret = self.return_position_ty(index, *expr, found);
-          self.walk_expr_ret(index, *expr, false, found, depth, inner_ret.clone(), inner_ret);
+          self.walk_expr_ret(
+            index,
+            *expr,
+            false,
+            found,
+            depth,
+            inner_ret.clone(),
+            inner_ret,
+          );
         },
         Statement::Return(None)
         | Statement::Break
@@ -296,11 +336,15 @@ impl ModuleChecker<'_> {
       }
     }
     if let Some(tail) = tail {
-      let tail_expected = expected.clone().or_else(|| ret.clone());
+      let tail_expected = expected.or_else(|| ret.clone());
       self.walk_expr_ret(index, tail, false, found, depth, ret, tail_expected);
     }
   }
 
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "one tracing context: return and expected types"
+  )]
   fn walk_match_arm(
     &mut self,
     index: usize,
@@ -316,7 +360,15 @@ impl ModuleChecker<'_> {
       if let Some(guard) = arm.guard {
         self.walk_expr(index, guard, false, found, depth + 1);
       }
-      self.walk_expr_ret(index, arm.body, false, found, depth + 1, ret.cloned(), expected.cloned());
+      self.walk_expr_ret(
+        index,
+        arm.body,
+        false,
+        found,
+        depth + 1,
+        ret.cloned(),
+        expected.cloned(),
+      );
     }
   }
 
@@ -374,6 +426,10 @@ impl ModuleChecker<'_> {
     }
   }
 
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "one tracing context: call shape plus expected type"
+  )]
   fn walk_call(
     &mut self,
     index: usize,
@@ -383,7 +439,7 @@ impl ModuleChecker<'_> {
     args: &[togi_hir::CallArg],
     found: &mut Vec<Interaction>,
     depth: usize,
-    expected: Option<togi_types::Type>,
+    expected: Option<&togi_types::Type>,
   ) {
     self.param_boundaries(index, callee, args, found);
     self.ctor_boundaries(index, call_id, callee, args, expected, found);
@@ -392,13 +448,13 @@ impl ModuleChecker<'_> {
     // builtins, closures with known signatures): the bare-name
     // togi-function case already ran through `param_boundaries`
     // (which also covers named arguments).
-    let fn_params: Vec<togi_types::Type> = match self.contexts[index].expr_type(callee) {
-      Some(ty) => match ty.data() {
-        togi_types::TypeData::Function { params, .. } => params.clone(),
-        _ => Vec::new(),
-      },
-      None => Vec::new(),
-    };
+    let fn_params: Vec<togi_types::Type> =
+      self.contexts[index]
+        .expr_type(callee)
+        .map_or_else(Vec::new, |ty| match ty.data() {
+          togi_types::TypeData::Function { params, .. } => params.clone(),
+          _ => Vec::new(),
+        });
     let mut position = 0_usize;
     for arg in args {
       // A closure argument of an already-emitted extern call is
@@ -406,7 +462,10 @@ impl ModuleChecker<'_> {
       // its body must not be re-emitted as a detached interaction
       // (where its parameters would degrade to `any`).
       let arg_covered = spine_covered && self.is_wrapped_closure(index, call_arg_value(arg));
-      let is_positional = matches!(arg, togi_hir::CallArg::Positional(_) | togi_hir::CallArg::Spread(_));
+      let is_positional = matches!(
+        arg,
+        togi_hir::CallArg::Positional(_) | togi_hir::CallArg::Spread(_)
+      );
       let arg_expected = if is_positional {
         let expected = fn_params.get(position).cloned();
         position += 1;

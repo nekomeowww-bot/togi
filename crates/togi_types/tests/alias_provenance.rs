@@ -2141,9 +2141,10 @@ fn wrapping_shapes_do_not_inherit_dep_provenance() {
 fn s7_57_relative_path_into_other_package_is_gated() {
   // Audit #57/B-1: a relative specifier reaching into another
   // package's non-entry module bypasses the bare-specifier gate.
-  let diagnostics =
-    check_with_aa_source("import { secret } from './node_modules/aa/internal.tg'\n\
-                          fn main() -> Int = secret()\n");
+  let diagnostics = check_with_aa_source(
+    "import { secret } from './node_modules/aa/internal.tg'\n\
+                          fn main() -> Int = secret()\n",
+  );
   assert_missing_export(&diagnostics, "secret");
 }
 

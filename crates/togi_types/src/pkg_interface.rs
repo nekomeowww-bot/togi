@@ -738,13 +738,13 @@ fn source_file_exports(
   out
 }
 
-/// The entry exports of the package a *relative* specifier
-/// reaches into from `file` (audit #57/B-1), when that owning
-/// package is not the importing package itself: resolves the
-/// specifier to a togi source file on disk, finds the nearest
-/// ancestor `package.json`, and expands its `"."` entry exports.
-/// `None` for same-package targets, non-source targets, and
-/// packages with no source entry.
+/// The entry exports of the package a *relative* specifier reaches into.
+///
+/// Audit #57/B-1: resolves the specifier to a togi source file on
+/// disk, finds the nearest ancestor `package.json`, and expands
+/// its `"."` entry exports, when that owning package is not the
+/// importing package itself. `None` for same-package targets,
+/// non-source targets, and packages with no source entry.
 pub fn relative_source_entry_exports(
   db: &dyn Db,
   package: Package,
@@ -761,12 +761,14 @@ pub fn relative_source_entry_exports(
     }
   }
   let pkg_dir = pkg_dir?;
-  let norm = |path: &Path| {
-    path
-      .canonicalize()
-      .unwrap_or_else(|_| path.to_path_buf())
-  };
-  if norm(&pkg_dir) == norm(Path::new(package.root(db))) {
+  let norm = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+  // Same package when the owning package directory is the
+  // importing package's root or an ancestor of it (the CLI's
+  // package root may be a subdirectory such as `src/`); a
+  // directory *below* the root (e.g. under `node_modules/`) is a
+  // different package.
+  let root_norm = norm(Path::new(package.root(db)));
+  if root_norm.starts_with(norm(&pkg_dir)) {
     return None;
   }
   let pkg_json = fs_read_json(&pkg_dir.join("package.json"))?;

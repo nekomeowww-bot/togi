@@ -2175,12 +2175,7 @@ impl Checker<'_> {
   /// pure extern callee (the same sources as a direct call).
   /// Without this, `apply(console.log, s)` laundered the effect
   /// through the callee's empty declared row.
-  pub(super) fn note_extern_fn_coercion(
-    &mut self,
-    value: ExprId,
-    expected: &Type,
-    found: &Type,
-  ) {
+  pub(super) fn note_extern_fn_coercion(&mut self, value: ExprId, expected: &Type, found: &Type) {
     if !self.extern_fn_coercion(expected, found, 0) {
       return;
     }
@@ -2206,15 +2201,13 @@ impl Checker<'_> {
         .any(|member| self.extern_fn_coercion(member, &found, depth + 1)),
       (TypeData::Array(e), TypeData::Array(f))
       | (TypeData::Set(e), TypeData::Set(f))
-      | (TypeData::Promise(e), TypeData::Promise(f)) => {
-        self.extern_fn_coercion(e, f, depth + 1)
-      },
-      (TypeData::Map(ek, ev), TypeData::Map(fk, fv)) => {
-        self.extern_fn_coercion(ek, fk, depth + 1) || self.extern_fn_coercion(ev, fv, depth + 1)
-      },
-      (TypeData::Tuple(es), TypeData::Tuple(fs)) => es.iter().zip(fs.iter()).any(|(e, f)| {
-        self.extern_fn_coercion(e, f, depth + 1)
-      }),
+      | (TypeData::Promise(e), TypeData::Promise(f)) => self.extern_fn_coercion(e, f, depth + 1),
+      (TypeData::Map(ek, ev), TypeData::Map(fk, fv)) =>
+        self.extern_fn_coercion(ek, fk, depth + 1) || self.extern_fn_coercion(ev, fv, depth + 1),
+      (TypeData::Tuple(es), TypeData::Tuple(fs)) => es
+        .iter()
+        .zip(fs.iter())
+        .any(|(e, f)| self.extern_fn_coercion(e, f, depth + 1)),
       (TypeData::Record { fields: ef, .. }, TypeData::Record { fields: ff, .. }) =>
         ef.iter().any(|(name, expected_ty)| {
           ff.iter()
@@ -2223,14 +2216,19 @@ impl Checker<'_> {
         }),
       (
         TypeData::Nominal {
-          decl: edecl, args: eargs, ..
+          decl: edecl,
+          args: eargs,
+          ..
         },
         TypeData::Nominal {
-          decl: fdecl, args: fargs, ..
+          decl: fdecl,
+          args: fargs,
+          ..
         },
-      ) if edecl == fdecl => eargs.iter().zip(fargs.iter()).any(|(e, f)| {
-        self.extern_fn_coercion(e, f, depth + 1)
-      }),
+      ) if edecl == fdecl => eargs
+        .iter()
+        .zip(fargs.iter())
+        .any(|(e, f)| self.extern_fn_coercion(e, f, depth + 1)),
       _ => false,
     }
   }
