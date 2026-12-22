@@ -38,7 +38,17 @@ impl Server {
     let Some(word) = word_at_offset(&tokens, offset) else {
       return Ok(Json::Null);
     };
-    let locations = self.symbol_locations(doc, word, offset, true);
+    // A local binding renames scope-aware; when the scope data
+    // cannot resolve it confidently (or the new name would be
+    // captured), refuse with no edits instead of guessing by text.
+    let locations = match self.scoped_symbol_locations(doc, word, offset, true, Some(new_name)) {
+      Ok(Some(locations)) => locations,
+      Ok(None) => self.symbol_locations(doc, word, offset, true),
+      Err(reason) => {
+        eprintln!("[sumu-lsp] rename refused for `{word}`: {reason}");
+        return Ok(object(vec![("changes", object(Vec::new()))]));
+      },
+    };
     let mut changes: BTreeMap<String, Vec<Json>> = BTreeMap::new();
     for location in &locations {
       changes

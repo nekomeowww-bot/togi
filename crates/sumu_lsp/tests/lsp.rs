@@ -622,6 +622,114 @@ fn references_and_rename_skip_comments_and_strings() {
 }
 
 #[test]
+fn local_rename_and_references_are_scope_aware() {
+  // Regression: a local rename edited every same-name identifier
+  // in the file. Here the `x` in the `if` branch shadows the outer
+  // `x`; renaming either one must touch only its own scope, and
+  // renaming a local to a name an enclosing sibling binding would
+  // capture must refuse with no edits.
+  let source = "fn outer(c: Bool) -> Int {\n\
+                \x20 let x = 1\n\
+                \x20 let a = if c {\n\
+                \x20   let x = 2\n\
+                \x20   x\n\
+                \x20 } else {\n\
+                \x20   x\n\
+                \x20 }\n\
+                \x20 x + a\n\
+                }\n\
+                fn colliding() -> Int {\n\
+                \x20 let x = 1\n\
+                \x20 let y = 2\n\
+                \x20 x + y\n\
+                }\n";
+  let text_document = format!("{{\"uri\":\"{URI}\"}}");
+  let mut input = String::new();
+  input.push_str(&request(1, "initialize", "{}"));
+  input.push_str(&notification(
+    "textDocument/didOpen",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{URI}\",\"text\":\"{}\"}}}}",
+      json_escape(source)
+    ),
+  ));
+  // Rename the inner (branch) `x` declaration.
+  input.push_str(&request(
+    2,
+    "textDocument/rename",
+    &format!(
+      "{{\"textDocument\":{text_document},\"position\":{{\"line\":3,\"character\":8}},\"newName\":\"inner\"}}"
+    ),
+  ));
+  // Rename the outer `x` declaration.
+  input.push_str(&request(
+    3,
+    "textDocument/rename",
+    &format!(
+      "{{\"textDocument\":{text_document},\"position\":{{\"line\":1,\"character\":6}},\"newName\":\"outer\"}}"
+    ),
+  ));
+  // References of the inner `x` use.
+  input.push_str(&request(
+    4,
+    "textDocument/references",
+    &format!(
+      "{{\"textDocument\":{text_document},\"position\":{{\"line\":4,\"character\":4}},\"context\":{{\"includeDeclaration\":true}}}}"
+    ),
+  ));
+  // Renaming `x` to `y` where a sibling `let y` is in scope: refuse.
+  input.push_str(&request(
+    5,
+    "textDocument/rename",
+    &format!(
+      "{{\"textDocument\":{text_document},\"position\":{{\"line\":11,\"character\":6}},\"newName\":\"y\"}}"
+    ),
+  ));
+  input.push_str(&request(6, "shutdown", "null"));
+  input.push_str(&notification("exit", "null"));
+
+  let mut output: Vec<u8> = Vec::new();
+  let code = sumu_lsp::serve(Cursor::new(input.into_bytes()), &mut output)
+    .expect("serve scope-aware rename session");
+  assert_eq!(code, 0);
+  let messages = frames(&output);
+
+  // Inner rename: exactly the branch declaration and use.
+  let inner = by_id(&messages, 2);
+  assert_eq!(inner.matches("\"newText\":\"inner\"").count(), 2, "{inner}");
+  assert!(inner.contains("\"line\":3"), "{inner}");
+  assert!(inner.contains("\"line\":4"), "{inner}");
+  assert!(!inner.contains("\"line\":1"), "{inner}");
+  assert!(!inner.contains("\"line\":6"), "{inner}");
+  assert!(!inner.contains("\"line\":8"), "{inner}");
+
+  // Outer rename: declaration, `else` use and final use only.
+  let outer = by_id(&messages, 3);
+  assert_eq!(outer.matches("\"newText\":\"outer\"").count(), 3, "{outer}");
+  assert!(outer.contains("\"line\":1"), "{outer}");
+  assert!(outer.contains("\"line\":6"), "{outer}");
+  assert!(outer.contains("\"line\":8"), "{outer}");
+  assert!(!outer.contains("\"line\":3"), "{outer}");
+  assert!(!outer.contains("\"line\":4"), "{outer}");
+
+  // Inner references: declaration and use only.
+  let references = by_id(&messages, 4);
+  assert_eq!(
+    references.matches(&format!("\"uri\":\"{URI}\"")).count(),
+    2,
+    "{references}"
+  );
+  assert!(references.contains("\"line\":3"), "{references}");
+  assert!(references.contains("\"line\":4"), "{references}");
+  assert!(!references.contains("\"line\":6"), "{references}");
+
+  // Collision: no edits at all.
+  let refused = by_id(&messages, 5);
+  assert!(!refused.contains("newText"), "{refused}");
+  assert!(refused.contains("\"changes\":{}"), "{refused}");
+}
+
+#[test]
 fn related_locations_publish_as_related_information() {
   // A duplicate item's first definition rides along as LSP
   // relatedInformation on the duplicate-item diagnostic.
