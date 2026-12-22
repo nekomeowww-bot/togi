@@ -197,6 +197,26 @@ fn resolve_dts(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Option<Pat
     .find(|p| p.is_file() && is_dts_path(p))
 }
 
+/// The `.d.ts` path for `sub` under `pkg_dir`.
+///
+/// This is the first existing declaration candidate in the order
+/// this crate resolves bare packages (see [`resolve_dts`]), or
+/// `None` when no candidate exists. It is the path-based form for
+/// callers holding only a package directory and its parsed
+/// `package.json` (for example the lockfile, which hashes exactly
+/// the file returned here) rather than a `Db`/`Package`.
+/// `pkg_json` is `None` for a missing or unreadable manifest, which
+/// falls back to the conventional direct-path/`index.d.ts`
+/// candidates.
+#[must_use]
+pub fn resolved_dts_in(
+  pkg_dir: &Path,
+  pkg_json: Option<&serde_json::Value>,
+  sub: &str,
+) -> Option<PathBuf> {
+  resolve_dts(pkg_dir, pkg_json, sub)
+}
+
 /// The ordered `.d.ts` candidates for `sub` (see [`resolve_dts`]);
 /// empty when `exports` is present and does not match `sub`.
 fn dts_candidates(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Vec<PathBuf> {
@@ -2788,7 +2808,7 @@ mod promise_param_tests {
 mod resolve_dts_tests {
   use std::path::PathBuf;
 
-  use super::{parse_json, resolve_dts};
+  use super::{parse_json, resolve_dts, resolved_dts_in};
 
   fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -2915,6 +2935,59 @@ mod resolve_dts_tests {
       Some(dir.join("dist/index.d.ts"))
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn resolved_dts_in_breaks_pattern_score_ties_by_key_length() {
+    let dir = temp_dir("score-tie");
+    write(&dir, "a-a.d.ts", "export declare const a: number;\n");
+    write(&dir, "b-ab-c.d.ts", "export declare const b: number;\n");
+    // Both patterns match `./ab-cd` with the `*` at the same offset
+    // (score tie). The compiler's tiebreak is the longer key:
+    // `./*b-cd` (capture `a`) beats `./*d` (capture `ab-c`), even
+    // though `./*d` is lexicographically greater.
+    let json = parse_json(
+      "{\"exports\":{\
+       \"./*b-cd\":{\"types\":\"./a-*.d.ts\"},\
+       \"./*d\":{\"types\":\"./b-*.d.ts\"}}}",
+    )
+    .unwrap();
+    assert_eq!(
+      resolved_dts_in(&dir, Some(&json), "ab-cd"),
+      Some(dir.join("a-a.d.ts"))
+    );
+    assert_eq!(
+      resolve_dts(&dir, Some(&json), "ab-cd"),
+      Some(dir.join("a-a.d.ts"))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn resolved_dts_in_duplicate_keys_keep_last_value() {
+    let dir = temp_dir("dup-keys");
+    write(&dir, "a.d.ts", "export declare const a: number;\n");
+    write(&dir, "b.d.ts", "export declare const b: number;\n");
+    write(&dir, "dead.d.ts", "export declare const dead: number;\n");
+    // Duplicate keys keep the last value (`serde_json`, as Node):
+    // a duplicated `types` resolves to `b.d.ts`, and a duplicated
+    // `exports` resolves through its last value only.
+    let types_json = parse_json("{\"types\":\"./a.d.ts\",\"types\":\"./b.d.ts\"}").unwrap();
+    assert_eq!(
+      resolved_dts_in(&dir, Some(&types_json), ""),
+      Some(dir.join("b.d.ts"))
+    );
+    let exports_json = parse_json(
+      "{\"exports\":\"./dead.d.ts\",\
+       \"exports\":{\".\":{\"types\":\"./a.d.ts\"}},\
+       \"exports\":{\".\":{\"types\":\"./b.d.ts\"}}}",
+    )
+    .unwrap();
+    assert_eq!(
+      resolved_dts_in(&dir, Some(&exports_json), ""),
+      Some(dir.join("b.d.ts"))
+    );
     let _ = std::fs::remove_dir_all(&dir);
   }
 }

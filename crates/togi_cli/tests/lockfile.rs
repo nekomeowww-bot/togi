@@ -483,3 +483,100 @@ fn build_pins_togi_dep_when_exports_names_only_js_entry() {
     let _ = fs::remove_dir_all(&app);
   }
 }
+
+/// An app importing `dep-togi/ab-cd` from a dep whose manifest is
+/// `pkg_json` and which carries two byte-identical `@togi`
+/// declarations, `a-a.d.ts` and `b-ab-c.d.ts`. Which one the
+/// compiler reads is observable only through which file the lock
+/// pins: tampering the read file must drift, tampering the other
+/// must not.
+fn app_with_ambiguous_dep(name: &str, pkg_json: &str) -> PathBuf {
+  let app = root(name);
+  write(&app, "package.json", "{\n  \"name\": \"app\"\n}\n");
+  write(&app, "node_modules/dep-togi/package.json", pkg_json);
+  write(&app, "node_modules/dep-togi/a-a.d.ts", DEP_DTS);
+  write(&app, "node_modules/dep-togi/b-ab-c.d.ts", DEP_DTS);
+  write(&app, "node_modules/dep-togi/dead.d.ts", DEP_DTS);
+  write(
+    &app,
+    "src/main.tg",
+    "import { double } from 'dep-togi/ab-cd'\n\nlet y: Int = double(21)\nconsole.log(y)\n",
+  );
+  app
+}
+
+/// Build, then prove the lock pins `a-a.d.ts` (the file the compiler
+/// resolves `ab-cd` to for both manifests below): changing it drifts
+/// naming dep + entrypoint, changing `b-ab-c.d.ts` does not drift.
+fn assert_lock_pins_a_a(app: &Path) {
+  let (status, _stdout, stderr) = run_togi(app, "build", ".");
+  assert_eq!(status, 0, "first build must pass: {stderr}");
+  assert!(
+    app.join("togi.lock").is_file(),
+    "lock must be written: {stderr}"
+  );
+
+  let compiler_file = app.join("node_modules/dep-togi/a-a.d.ts");
+  write(
+    app,
+    "node_modules/dep-togi/a-a.d.ts",
+    &format!("{DEP_DTS} "),
+  );
+  let (status, _stdout, stderr) = run_togi(app, "check", ".");
+  assert_eq!(status, 2, "changing the compiler-read .d.ts must drift");
+  assert!(
+    stderr.contains("togi.lock") && stderr.contains("dep-togi") && stderr.contains("./ab-cd"),
+    "drift must name lockfile, dep and entrypoint:\n{stderr}"
+  );
+  fs::write(&compiler_file, DEP_DTS).unwrap();
+
+  write(
+    app,
+    "node_modules/dep-togi/b-ab-c.d.ts",
+    &format!("{DEP_DTS} "),
+  );
+  let (status, _stdout, stderr) = run_togi(app, "check", ".");
+  assert_eq!(
+    status, 0,
+    "changing a .d.ts the compiler never reads must not drift: {stderr}"
+  );
+  write(app, "node_modules/dep-togi/b-ab-c.d.ts", DEP_DTS);
+  let (status, _stdout, stderr) = run_togi(app, "check", ".");
+  assert_eq!(status, 0, "restored inputs must pass: {stderr}");
+}
+
+#[test]
+fn lock_pins_dts_the_compiler_reads_on_exports_score_tie() {
+  // Both patterns match `./ab-cd` with `*` at the same offset. The
+  // compiler breaks the tie by key length (`./*b-cd`, capture `a` →
+  // `a-a.d.ts`); a lexicographic tiebreak would pick `./*d`
+  // (capture `ab-c` → `b-ab-c.d.ts`) instead.
+  let app = app_with_ambiguous_dep(
+    "score-tie",
+    "{\n  \"name\": \"dep-togi\",\n  \"version\": \"1.2.3\",\n  \"exports\": {\n    \
+     \"./*b-cd\": { \"types\": \"./a-*.d.ts\" },\n    \
+     \"./*d\": { \"types\": \"./b-*.d.ts\" }\n  }\n}\n",
+  );
+  assert_lock_pins_a_a(&app);
+  let _ = fs::remove_dir_all(&app);
+}
+
+#[test]
+fn lock_pins_dts_the_compiler_reads_with_duplicate_manifest_keys() {
+  // Duplicate keys keep the last value (both parsers), and the
+  // surviving `exports` value is the score-tie manifest above, so
+  // the compiler still reads `a-a.d.ts` and the lock must pin it:
+  // the discarded first `exports` (`dead.d.ts`) and the duplicated
+  // `types` play no part.
+  let app = app_with_ambiguous_dep(
+    "dup-keys",
+    "{\n  \"name\": \"dep-togi\",\n  \"version\": \"1.2.3\",\n  \
+     \"types\": \"./dead.d.ts\",\n  \"types\": \"./b-ab-c.d.ts\",\n  \
+     \"exports\": { \"./ab-cd\": \"./dead.d.ts\" },\n  \
+     \"exports\": {\n    \
+     \"./*b-cd\": { \"types\": \"./a-*.d.ts\" },\n    \
+     \"./*d\": { \"types\": \"./b-*.d.ts\" }\n  }\n}\n",
+  );
+  assert_lock_pins_a_a(&app);
+  let _ = fs::remove_dir_all(&app);
+}
