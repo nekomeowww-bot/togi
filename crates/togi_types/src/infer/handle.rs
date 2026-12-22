@@ -215,18 +215,18 @@ impl Checker<'_> {
       self.instantiate_row_vars.clear();
       let map = self.instantiate_params(&clause.decl.owner, &clause.decl.generic_params, &[]);
       let ret_ty = Self::subst_params(&map, &clause.operation.ret);
-      // U5 (a): clause parameters are bound in a tracked scope and
-      // a plain parameter receives the unified all-facts transfer
+      // U5 (a)/U6: clause parameters are bound in a tracked scope
+      // and receive the unified all-facts transfer
       // (`apply_name_facts`, the name-based form of
       // `apply_pattern_facts`) from the operation call sites in
       // the handled expression in this body — the handler analogue
       // of a closure parameter's seeded replay. A pattern
-      // parameter has no pattern arena entry in HIR (handler
-      // lowering never destructures it; its bound names do not
-      // resolve), so it keeps the scope-only binding until that
-      // shape exists. An operation performed only inside a called
-      // function has no same-body call site and likewise stays
-      // scope-only.
+      // parameter is seeded under its fresh `$param<index>` name;
+      // the synthetic `let <pattern> = $param<index>` at the top of
+      // the clause body (HIR lowering) then replays the transfer
+      // through `apply_pattern_facts` per bound name. An operation
+      // performed only inside a called function has no same-body
+      // call site and likewise stays scope-only.
       let sources = self.op_call_sources(expr, &clause.operation.name, &clause.params);
       self.push_tracked_scope();
       let bind_before = self.bindings.len();
@@ -240,7 +240,7 @@ impl Checker<'_> {
           self.body_type(ty_id, true, IssueAt::Expr(clause.body))
         });
         let param_sources = sources.get(index).cloned().unwrap_or_default();
-        if param.pattern.is_none() && param.pattern_text.is_none() && !param_sources.is_empty() {
+        if !param_sources.is_empty() {
           self.record_param_transfer(&param.name, ty, &param_sources, bind_before);
         } else if let Some(scope) = self.scopes.last_mut() {
           scope.insert(param.name.clone(), ty);
@@ -274,10 +274,11 @@ impl Checker<'_> {
       Some(HandlerClause::Return { params, body }) => {
         let ret_ty =
           return_ret_ty.unwrap_or_else(|| expected.cloned().unwrap_or_else(|| self.fresh()));
-        // U5 (a): the return clause's first plain parameter is
-        // the handled expression's value — the same unified
-        // all-facts transfer as operation parameters, sourced
-        // from the handled expression itself.
+        // U5 (a)/U6: the return clause's first parameter is the
+        // handled expression's value — the same unified all-facts
+        // transfer as operation parameters, sourced from the
+        // handled expression itself; a pattern parameter is
+        // seeded under `$param<index>` for its synthetic let.
         self.push_tracked_scope();
         let bind_before = self.bindings.len();
         for (index, param) in params.iter().enumerate() {
@@ -288,7 +289,7 @@ impl Checker<'_> {
           } else {
             self.fresh()
           };
-          if index == 0 && param.pattern.is_none() && param.pattern_text.is_none() {
+          if index == 0 {
             self.record_param_transfer(&param.name, ty, &[expr], bind_before);
           } else if let Some(scope) = self.scopes.last_mut() {
             scope.insert(param.name.clone(), ty);
@@ -333,10 +334,11 @@ impl Checker<'_> {
       Some(first) if provs.iter().all(|candidate| candidate == first) => first.clone(),
       _ => None,
     };
-    // No pattern arena entry exists for a plain clause parameter;
-    // consumers read a binding's recorded pattern through
-    // `patterns.get`, which yields `None` at this sentinel index
-    // (never a `let` pattern shape).
+    // No pattern arena entry exists for the seeded name itself
+    // (plain name, or `$param<index>` ahead of the synthetic
+    // destructuring `let`); consumers read a binding's recorded
+    // pattern through `patterns.get`, which yields `None` at this
+    // sentinel index (never a `let` pattern shape).
     self.record_binding(name, ty, PatternId(u32::MAX));
     let taint_entries: Vec<(TaintSlot, JsConversion)> = taint.into_iter().collect();
     let alias_entries: Vec<(TaintSlot, ItemId)> = aliases.into_iter().collect();

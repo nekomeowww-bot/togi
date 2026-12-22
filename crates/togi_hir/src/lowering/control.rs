@@ -19,6 +19,7 @@ use super::{
   expr_label,
   lower_params,
   name_text,
+  syntax_parameters,
 };
 
 impl BodyBuilder {
@@ -123,14 +124,45 @@ impl BodyBuilder {
         AnyTogiHandlerClause::TogiReturnClause(clause) =>
           (clause.parameters().ok(), clause.body().ok(), None),
       };
-      let (params, _) = params.map_or_else(
+      let syntax_params = syntax_parameters(params.clone());
+      let (mut params, _) = params.map_or_else(
         || (Vec::new(), Vec::new()),
         |parameters| lower_params(&parameters, &mut self.types),
       );
+      // Destructure pattern parameters at the top of the clause
+      // body with synthetic `let <pattern> = $param<index>`
+      // statements, as for fn bodies (`statements.rs`), closures
+      // (`ops.rs`) and ops: the fresh `$param<index>` name is bound
+      // by the clause scope, and the synthetic let binds the
+      // pattern's names inside the body.
+      let param_lets = self.param_pattern_lets(&syntax_params, &mut params);
+      let body_range = body_node.as_ref().map_or(range, AstNode::range);
       let body = match body_node {
         Some(AnyTogiArmBody::TogiBlockExpression(block)) => self.lower_block_expr(&block),
         Some(AnyTogiArmBody::AnyTogiExpression(body_expr)) => self.lower_expr(&body_expr),
         None => self.unsupported_expr("bogus expressions".to_owned(), range, true),
+      };
+      let body = if param_lets.is_empty() {
+        body
+      } else {
+        match self.exprs.get(body.index()).cloned() {
+          Some(Expr::Block { statements, tail }) => {
+            let mut all = param_lets;
+            all.extend(statements);
+            self.exprs[body.index()] = Expr::Block {
+              statements: all,
+              tail,
+            };
+            body
+          },
+          _ => self.push_expr(
+            Expr::Block {
+              statements: param_lets,
+              tail: Some(body),
+            },
+            body_range,
+          ),
+        }
       };
       clauses.push(match op_name {
         Some(name) => HandlerClause::Operation { name, params, body },
