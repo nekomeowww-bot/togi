@@ -205,6 +205,31 @@ fn measured_params_not_pulled_open_by_following_body() {
 }
 
 #[test]
+fn measured_arrays_expand_only_when_they_overflow() {
+  // The array fits on its line even though following text overflows:
+  // only the following text breaks (at its own points), the array
+  // stays flat.
+  let source = "let xs = [1, 2, 3] |> map(x => x + argumentNumberOne + argumentNumberTwo + argumentNumberThree)\n";
+  let out = assert_idempotent(source, FileKind::Tg);
+  assert!(out.contains("[1, 2, 3]"), "{out}");
+
+  // An array that itself crosses the width expands with a trailing
+  // comma, idempotently; a fitting nested array inside an expanding
+  // call stays flat where it fits.
+  let long = "let xs = [argumentNumberOne, argumentNumberTwo, argumentNumberThree, argumentNumberFour, argumentNumberFive]\n";
+  let out = assert_idempotent(long, FileKind::Tg);
+  assert!(out.contains("[\n  argumentNumberOne,\n"), "{out}");
+  assert!(out.contains("argumentNumberFive,\n]\n"), "{out}");
+
+  let nested = "fn f() = wrap([argumentNumberOne, argumentNumberTwo], argumentNumberThree, argumentNumberFour, argumentNumberFive)\n";
+  let out = assert_idempotent(nested, FileKind::Tg);
+  assert!(
+    out.contains("[argumentNumberOne, argumentNumberTwo]"),
+    "{out}"
+  );
+}
+
+#[test]
 fn parse_errors_refused() {
   let err = format_source("fn broken( {\n", FileKind::Tg);
   assert!(err.is_err());

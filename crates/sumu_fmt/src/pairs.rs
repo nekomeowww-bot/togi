@@ -151,7 +151,14 @@ pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<u
       && !toks[open].in_template_element
       && !toks[open].in_single_line_template;
     let measured = matches!(category, PairCategory::CommaList | PairCategory::TupleList)
-      && toks[open].parent == Some(TogiSyntaxKind::TOGI_PARAMETERS)
+      && matches!(
+        toks[open].parent,
+        Some(
+          TogiSyntaxKind::TOGI_PARAMETERS
+            | TogiSyntaxKind::TOGI_ARRAY_EXPRESSION
+            | TogiSyntaxKind::TOGI_ARRAY_PATTERN
+        )
+      )
       && !empty
       && !forced
       && toks[close].leading_comments.is_empty()
