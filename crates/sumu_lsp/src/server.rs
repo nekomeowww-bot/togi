@@ -118,17 +118,16 @@ impl Server {
   /// Dispatch stays lenient exactly as before the framing swap: a
   /// response-shaped message has no method and is answered as an
   /// unknown-method request, and absent (or explicit `null`) params
-  /// behave as missing params. Params stay opaque: the wire `Value`
-  /// converts to the internal [`Json`] only here, at the boundary.
+  /// behave as missing params. Params stay opaque wire values.
   pub fn handle<W: Write>(&mut self, message: Message, writer: &mut W) -> io::Result<bool> {
     let (method, id, params) = match message {
       Message::Request(request) => {
-        let params = Json::from_value(request.params);
+        let params = request.params;
         let params = (!matches!(params, Json::Null)).then_some(params);
         (request.method, Some(request.id), params)
       },
       Message::Notification(notification) => {
-        let params = Json::from_value(notification.params);
+        let params = notification.params;
         let params = (!matches!(params, Json::Null)).then_some(params);
         (notification.method, None, params)
       },
@@ -191,7 +190,7 @@ impl Server {
           &notification(
             "textDocument/publishDiagnostics",
             object(vec![
-              ("uri", Json::Str(uri)),
+              ("uri", Json::String(uri)),
               ("diagnostics", Json::Array(Vec::new())),
             ]),
           ),
@@ -327,7 +326,7 @@ impl Server {
     match sumu_fmt::format_source(&doc.text, kind) {
       Ok(formatted) if formatted != doc.text => Json::Array(vec![object(vec![
         ("range", lsp_range(&doc.text, full_range(&doc.text))),
-        ("newText", Json::Str(formatted)),
+        ("newText", Json::String(formatted)),
       ])]),
       _ => Json::Null,
     }
@@ -347,8 +346,8 @@ impl Server {
         continue;
       };
       symbols.push(object(vec![
-        ("name", Json::Str(name)),
-        ("kind", Json::Int(kind)),
+        ("name", Json::String(name)),
+        ("kind", Json::Number(kind.into())),
         ("range", lsp_range(&doc.text, item_map.range)),
         (
           "selectionRange",

@@ -1,7 +1,7 @@
-//! JSON-RPC framing and message helpers: the boundary between the
-//! internal [`Json`] enum and the wire `lsp_server::Message`s.
+//! JSON-RPC framing and message helpers: wraps values in the wire
+//! `lsp_server::Message` envelopes.
 //! Framing itself is `lsp-server`'s (`Message::read`/`write`);
-//! this module only converts envelopes.
+//! this module only builds envelopes.
 
 use std::io::{self, Write};
 
@@ -11,7 +11,7 @@ use crate::json::{Json, object};
 
 /// Builds a success response envelope for `id` carrying `result`.
 pub fn response(id: RequestId, result: Json) -> Message {
-  Message::Response(Response::new_ok(id, result.into_value()))
+  Message::Response(Response::new_ok(id, result))
 }
 
 /// Builds an error response envelope for `id`.
@@ -23,7 +23,7 @@ pub fn error_response(id: RequestId, code: i32, message: String) -> Message {
 pub fn notification(method: &str, params: Json) -> Message {
   Message::Notification(Notification {
     method: method.to_owned(),
-    params: params.into_value(),
+    params,
   })
 }
 
@@ -33,7 +33,7 @@ pub fn initialize_result() -> Json {
     (
       "capabilities",
       object(vec![
-        ("textDocumentSync", Json::Int(2)), // Incremental
+        ("textDocumentSync", Json::Number(2.into())), // Incremental
         ("documentFormattingProvider", Json::Bool(true)),
         ("hoverProvider", Json::Bool(true)),
         ("definitionProvider", Json::Bool(true)),
@@ -48,7 +48,10 @@ pub fn initialize_result() -> Json {
           "completionProvider",
           object(vec![(
             "triggerCharacters",
-            Json::Array(vec![Json::Str(".".to_owned()), Json::Str(":".to_owned())]),
+            Json::Array(vec![
+              Json::String(".".to_owned()),
+              Json::String(":".to_owned()),
+            ]),
           )]),
         ),
       ]),
@@ -56,8 +59,11 @@ pub fn initialize_result() -> Json {
     (
       "serverInfo",
       object(vec![
-        ("name", Json::Str("sumu_lsp".to_owned())),
-        ("version", Json::Str(env!("CARGO_PKG_VERSION").to_owned())),
+        ("name", Json::String("sumu_lsp".to_owned())),
+        (
+          "version",
+          Json::String(env!("CARGO_PKG_VERSION").to_owned()),
+        ),
       ]),
     ),
   ])

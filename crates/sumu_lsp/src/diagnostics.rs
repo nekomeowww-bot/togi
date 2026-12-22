@@ -49,10 +49,10 @@ fn diagnostic_object(doc: &Document, found: Found) -> Json {
   let (start, end, severity, code, message, related) = found;
   let mut fields = vec![
     ("range", byte_range(&doc.text, start, end)),
-    ("severity", Json::Int(severity)),
-    ("code", Json::Str(code)),
-    ("message", Json::Str(message)),
-    ("source", Json::Str("togi/sumu".to_owned())),
+    ("severity", Json::Number(severity.into())),
+    ("code", Json::String(code)),
+    ("message", Json::String(message)),
+    ("source", Json::String("togi/sumu".to_owned())),
   ];
   if !related.is_empty() {
     let related = related
@@ -62,11 +62,11 @@ fn diagnostic_object(doc: &Document, found: Found) -> Json {
           (
             "location",
             object(vec![
-              ("uri", Json::Str(doc.uri.clone())),
+              ("uri", Json::String(doc.uri.clone())),
               ("range", byte_range(&doc.text, related_start, related_end)),
             ]),
           ),
-          ("message", Json::Str(related_message)),
+          ("message", Json::String(related_message)),
         ])
       })
       .collect();
@@ -104,7 +104,7 @@ impl Server {
       &notification(
         "textDocument/publishDiagnostics",
         object(vec![
-          ("uri", Json::Str(uri.to_owned())),
+          ("uri", Json::String(uri.to_owned())),
           ("diagnostics", Json::Array(diagnostics)),
         ]),
       ),
@@ -233,19 +233,19 @@ impl Server {
                   u32::from(edit.range.end()),
                 ),
               ),
-              ("newText", Json::Str(edit.replacement.clone())),
+              ("newText", Json::String(edit.replacement.clone())),
             ])
           })
           .collect();
         actions.push(object(vec![
-          ("title", Json::Str(fix.message.clone())),
-          ("kind", Json::Str("quickfix".to_owned())),
+          ("title", Json::String(fix.message.clone())),
+          ("kind", Json::String("quickfix".to_owned())),
           ("diagnostics", Json::Array(vec![published.clone()])),
           (
             "edit",
             object(vec![(
               "changes",
-              Json::Object(vec![(doc.uri.clone(), Json::Array(changes))]),
+              object(vec![(&doc.uri, Json::Array(changes))]),
             )]),
           ),
         ]));

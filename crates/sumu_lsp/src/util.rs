@@ -166,8 +166,8 @@ pub fn splice(text: &str, range: &Json, replacement: &str) -> String {
 
 pub fn lsp_position((line, character): (u32, u32)) -> Json {
   object(vec![
-    ("line", Json::Int(i64::from(line))),
-    ("character", Json::Int(i64::from(character))),
+    ("line", Json::Number(i64::from(line).into())),
+    ("character", Json::Number(i64::from(character).into())),
   ])
 }
 

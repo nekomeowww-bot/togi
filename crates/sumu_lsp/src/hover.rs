@@ -46,8 +46,8 @@ impl Server {
       (
         "contents",
         object(vec![
-          ("kind", Json::Str("markdown".to_owned())),
-          ("value", Json::Str(format!("```togi\n{text}\n```"))),
+          ("kind", Json::String("markdown".to_owned())),
+          ("value", Json::String(format!("```togi\n{text}\n```"))),
         ]),
       ),
       ("range", range),
@@ -65,7 +65,7 @@ impl Server {
       return Json::Null;
     };
     object(vec![
-      ("uri", Json::Str(doc.uri.clone())),
+      ("uri", Json::String(doc.uri.clone())),
       ("range", lsp_range(&doc.text, range)),
     ])
   }
@@ -88,7 +88,7 @@ impl Server {
         .filter(|(text, _)| text == word)
         .map(|(_, range)| {
           object(vec![
-            ("uri", Json::Str(doc.uri.clone())),
+            ("uri", Json::String(doc.uri.clone())),
             ("range", lsp_range(&doc.text, *range)),
           ])
         })

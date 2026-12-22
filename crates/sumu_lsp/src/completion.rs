@@ -48,9 +48,12 @@ impl Server {
     items
       .into_iter()
       .map(|(label, kind, detail)| {
-        let mut fields = vec![("label", Json::Str(label)), ("kind", Json::Int(kind))];
+        let mut fields = vec![
+          ("label", Json::String(label)),
+          ("kind", Json::Number(kind.into())),
+        ];
         if let Some(detail) = detail {
-          fields.push(("detail", Json::Str(detail)));
+          fields.push(("detail", Json::String(detail)));
         }
         object(fields)
       })

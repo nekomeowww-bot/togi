@@ -39,7 +39,7 @@ impl Server {
       .map(|(_, range)| {
         object(vec![
           ("range", lsp_range(&doc.text, *range)),
-          ("newText", Json::Str(new_name.to_owned())),
+          ("newText", Json::String(new_name.to_owned())),
         ])
       })
       .collect();
