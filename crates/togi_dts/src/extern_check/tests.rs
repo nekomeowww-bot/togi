@@ -1362,6 +1362,50 @@ fn extern_is_some_guard_narrows_nullable() {
 }
 
 #[test]
+fn extern_intrinsic_on_refined_option_receiver() {
+  // G3g: an intrinsic combinator on a G3f-refined receiver spells
+  // its decode conditional in the shadow program, not a literal
+  // `.map(…)` call on the narrowed payload type (TS2339), and a
+  // nested predicate on the refined receiver still narrows.
+  let diagnostics = check(
+    "let someOpt: Option<Int> = Some(7)\n\
+     console.log(someOpt.map(x => x + 1).unwrapOr(0))\n\
+     let picked: Option<Int> = if someOpt.isSome() { someOpt.map(x => x + 10) } else { None }\n\
+     console.log(picked.unwrapOr(0))\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "refined-receiver intrinsic must not TS2339, got {diagnostics:?}"
+  );
+
+  let diagnostics = check(
+    "export fn f(x: Option<Int>) -> Int with Js {\n\
+     \x20 let y = if x.isSome() { x.unwrapOr(0) } else { 0 }\n\
+     \x20 let z = if x.isSome() && x.isSome() { x.map(v => v + 1).unwrapOr(y) } else { y }\n\
+     \x20 z\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "refined-receiver combinators must not TS2339, got {diagnostics:?}"
+  );
+
+  // The conditional is real, not a permissive placeholder: a
+  // wrong member on the callback parameter still reports.
+  let diagnostics = check(
+    "export fn f(x: Option<Int>) -> Int with Js {\n\
+     \x20 if x.isSome() { x.map(v => v.toUpperCase()).unwrapOr(0) } else { 0 }\n\
+     }\n",
+  );
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert!(
+    diagnostics[0].message().contains("TS2339"),
+    "expected TS2339, got {}",
+    diagnostics[0].message()
+  );
+}
+
+#[test]
 fn extern_return_arrays_override_flips_projection() {
   // The providing package's `togi.returnArrays: "JsArray"` flips
   // returns to live `JsArray`, so the immutable push passes.

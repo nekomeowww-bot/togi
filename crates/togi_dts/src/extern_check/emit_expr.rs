@@ -503,6 +503,109 @@ impl Builder<'_> {
     false
   }
 
+  /// G3g: the shadow spelling of an `Option` intrinsic combinator
+  /// on a G3f-refined plain-name receiver: the decode conditional
+  /// runtime codegen emits (`recv == null ? … : …` over the
+  /// payload), so the call type-checks against the narrowed
+  /// receiver instead of reading as a missing method on `T`.
+  /// `false` (rolled back to the caller's typed placeholder) for
+  /// shapes with no conditional spelling.
+  pub(super) fn emit_refined_option_intrinsic(
+    &mut self,
+    id: ExprId,
+    object: ExprId,
+    name: &str,
+    args: &[CallArg],
+  ) -> bool {
+    let cp = self.checkpoint();
+    if !self.emit_refined_option_intrinsic_inner(id, object, name, args) {
+      self.rollback(cp);
+      return false;
+    }
+    true
+  }
+
+  fn emit_refined_option_intrinsic_inner(
+    &mut self,
+    id: ExprId,
+    object: ExprId,
+    name: &str,
+    args: &[CallArg],
+  ) -> bool {
+    let arg = args.first().map(call_arg_value);
+    self.text.push_str("((");
+    if !self.emit_expr(object) {
+      return false;
+    }
+    self.text.push_str(" == null) ? ");
+    // The decoded payload in the present branch: the receiver
+    // itself, narrowed by the null test.
+    match name {
+      "map" | "andThen" => {
+        let Some(arg) = arg else { return false };
+        self.text.push_str("undefined : (");
+        self.emit_arg(arg);
+        self.text.push_str(")(");
+        if !self.emit_expr(object) {
+          return false;
+        }
+        self.text.push_str("))");
+      },
+      "unwrapOr" => {
+        let Some(arg) = arg else { return false };
+        self.text.push('(');
+        self.emit_arg(arg);
+        self.text.push_str(") : ");
+        if !self.emit_expr(object) {
+          return false;
+        }
+        self.text.push(')');
+      },
+      "unwrapOrElse" | "orElse" => {
+        let Some(arg) = arg else { return false };
+        self.text.push('(');
+        self.emit_arg(arg);
+        self.text.push_str(")() : ");
+        if !self.emit_expr(object) {
+          return false;
+        }
+        self.text.push(')');
+      },
+      "unwrap" => {
+        self.placeholder(id);
+        self.text.push_str(" : ");
+        if !self.emit_expr(object) {
+          return false;
+        }
+        self.text.push(')');
+      },
+      "expect" => {
+        let Some(arg) = arg else { return false };
+        self.text.push('(');
+        self.emit_arg(arg);
+        self.text.push_str(", ");
+        self.placeholder(id);
+        self.text.push_str(") : ");
+        if !self.emit_expr(object) {
+          return false;
+        }
+        self.text.push(')');
+      },
+      "okOr" => {
+        let Some(arg) = arg else { return false };
+        self.text.push_str("{ ok: false, error: (");
+        self.emit_arg(arg);
+        self.text.push_str(") } : { ok: true, value: ");
+        if !self.emit_expr(object) {
+          return false;
+        }
+        self.text.push_str(" })");
+      },
+      _ => return false,
+    }
+    true
+  }
+
   #[allow(
     clippy::too_many_lines,
     reason = "one arm per call shape, mirroring the dispatch it feeds"
@@ -566,15 +669,25 @@ impl Builder<'_> {
     // or an `Option<T>`, whose shadow union is `T | undefined`)
     // spells the loose null test, which narrows both unions in
     // shadow TS (`el != null` in an `if`/`&&` guard or after an
-    // `isNone` early exit). Any other intrinsic/method call still
-    // bails to the typed placeholder below.
+    // `isNone` early exit). G3g: a recorded predicate intrinsic
+    // spells the same test on a G3f-refined receiver too (its
+    // recorded type is the payload, not the declared `Option`).
+    // Any other intrinsic/method call still bails to the typed
+    // placeholder below, except refined receivers (next block).
+    let recorded_option_intrinsic = self
+      .ctx
+      .types
+      .intrinsic_calls
+      .iter()
+      .any(|(call, record)| *call == id && !record.is_result);
     if args.is_empty()
       && let Some(Expr::Member { object, name }) = self.ctx.body.exprs.get(callee.index()).cloned()
       && matches!(name.as_str(), "isSome" | "isNone")
-      && self
-        .ctx
-        .expr_type(object)
-        .is_some_and(|ty| ty.is_extern() || ty.option_inner().is_some())
+      && (recorded_option_intrinsic
+        || self
+          .ctx
+          .expr_type(object)
+          .is_some_and(|ty| ty.is_extern() || ty.option_inner().is_some()))
     {
       let cp = self.checkpoint();
       self.text.push('(');
@@ -588,6 +701,29 @@ impl Builder<'_> {
         " == null)"
       });
       return true;
+    }
+    // G3g: an intrinsic combinator on a G3f-refined receiver
+    // (recorded type is the payload `T`, declared type is
+    // `Option<T>`) spells its runtime decode conditional, not a
+    // literal `.map(…)` call on the narrowed payload type.
+    if recorded_option_intrinsic
+      && let Some(Expr::Member { object, name }) = self.ctx.body.exprs.get(callee.index()).cloned()
+      && match self.ctx.body.exprs.get(object.index()) {
+        Some(Expr::Name(_)) => true,
+        Some(Expr::Path(segments)) => segments.len() == 1,
+        _ => false,
+      }
+      && self.ctx.expr_type(object).is_some_and(|ty| {
+        ty.option_inner().is_none()
+          && ty.result_args().is_none()
+          && !ty.is_extern()
+          && !matches!(
+            ty.data(),
+            togi_types::TypeData::Unknown | togi_types::TypeData::Var(_)
+          )
+      })
+    {
+      return self.emit_refined_option_intrinsic(id, object, &name, args);
     }
     if self
       .ctx

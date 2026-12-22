@@ -1,6 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "let someOpt: Option<Int> = Some(7)\nlet noneOpt: Option<Int> = None\n\nconsole.log(someOpt.unwrapOr(0))\nconsole.log(noneOpt.unwrapOr(9))\nconsole.log(someOpt.unwrapOrElse(() => 99))\nconsole.log(noneOpt.unwrapOrElse(() => 99))\nconsole.log(someOpt.map(x => x + 1).unwrapOr(0))\nconsole.log(noneOpt.map(x => x + 1).unwrapOr(0))\nconsole.log(someOpt.andThen(x => Some(x * 2)).unwrapOr(0))\nconsole.log(someOpt.andThen(x => None).unwrapOr(5))\nconsole.log(noneOpt.andThen(x => Some(x)).unwrapOr(6))\nconsole.log(noneOpt.orElse(() => Some(3)).unwrapOr(0))\nconsole.log(someOpt.orElse(() => Some(3)).unwrapOr(0))\nconsole.log(someOpt.isSome(), noneOpt.isSome(), someOpt.isNone(), noneOpt.isNone())\nconsole.log(someOpt.expect('need some'))\nconsole.log(someOpt.unwrap())\nconsole.log(JSON.stringify(someOpt.okOr('bad')))\nconsole.log(JSON.stringify(noneOpt.okOr('bad')))\nconsole.log([1, 2].find(x => x > 1).unwrapOr(0))\n\nlet okVal: Result<Int, String> = Ok(4)\nlet errVal: Result<Int, String> = Err('nope')\n\nconsole.log(okVal.isOk(), errVal.isOk(), okVal.isErr(), errVal.isErr())\nconsole.log(okVal.unwrapOr(0))\nconsole.log(errVal.unwrapOr(9))\nconsole.log(okVal.unwrapOrElse(e => e.length))\nconsole.log(errVal.unwrapOrElse(e => e.length))\nconsole.log(JSON.stringify(okVal.map(x => x + 1)))\nconsole.log(JSON.stringify(errVal.map(x => x + 1)))\nconsole.log(JSON.stringify(okVal.mapErr(e => '{e}!')))\nconsole.log(JSON.stringify(errVal.mapErr(e => '{e}!')))\nconsole.log(JSON.stringify(okVal.andThen(x => Ok(x + 1))))\nconsole.log(JSON.stringify(okVal.andThen(x => Err('later'))))\nconsole.log(JSON.stringify(errVal.andThen(x => Ok(x + 1))))\nconsole.log(JSON.stringify(errVal.orElse(e => Ok(e.length))))\nconsole.log(JSON.stringify(okVal.orElse(e => Ok(0))))\nconsole.log(JSON.stringify(okVal.ok()))\nconsole.log(errVal.ok())\nconsole.log(JSON.stringify(errVal.err()))\nconsole.log(okVal.err())\nconsole.log(okVal.expect('need ok'))\nconsole.log(okVal.unwrap())\n\nfn boomOpt(opt: Option<Int>) -> Int = opt.unwrap()\n\nlet caughtOpt = boomOpt(None).try\nconsole.log(caughtOpt.ok)\nconsole.log(caughtOpt.error.message)\n\nfn needOpt(opt: Option<Int>) -> Int = opt.expect('need a value')\n\nlet caughtExpect = needOpt(None).try\nconsole.log(caughtExpect.ok)\nconsole.log(caughtExpect.error.message)\n\nfn boomRes(result: Result<Int, String>) -> Int = result.unwrap()\n\nlet caughtRes = boomRes(Err('bad')).try\nconsole.log(caughtRes.ok)\nconsole.log(caughtRes.error.message)\n\nsomeOpt.unwrap()\nlet picked = if someOpt.isSome() { someOpt.map(x => x + 10) } else { None }\nconsole.log(picked.unwrapOr(0))\n\nlet mut stack = [5, 6]\nconsole.log(stack.pop().unwrapOr(0))\nconsole.log(stack.pop().unwrapOr(0))\nconsole.log(stack.pop().unwrapOr(9))\n"
+description: "let someOpt: Option<Int> = Some(7)\nlet noneOpt: Option<Int> = None\n\nconsole.log(someOpt.unwrapOr(0))\nconsole.log(noneOpt.unwrapOr(9))\nconsole.log(someOpt.unwrapOrElse(() => 99))\nconsole.log(noneOpt.unwrapOrElse(() => 99))\nconsole.log(someOpt.map(x => x + 1).unwrapOr(0))\nconsole.log(noneOpt.map(x => x + 1).unwrapOr(0))\nconsole.log(someOpt.andThen(x => Some(x * 2)).unwrapOr(0))\nconsole.log(someOpt.andThen(x => None).unwrapOr(5))\nconsole.log(noneOpt.andThen(x => Some(x)).unwrapOr(6))\nconsole.log(noneOpt.orElse(() => Some(3)).unwrapOr(0))\nconsole.log(someOpt.orElse(() => Some(3)).unwrapOr(0))\nconsole.log(someOpt.isSome(), noneOpt.isSome(), someOpt.isNone(), noneOpt.isNone())\nconsole.log(someOpt.expect('need some'))\nconsole.log(someOpt.unwrap())\nconsole.log(JSON.stringify(someOpt.okOr('bad')))\nconsole.log(JSON.stringify(noneOpt.okOr('bad')))\nconsole.log([1, 2].find(x => x > 1).unwrapOr(0))\n\nlet okVal: Result<Int, String> = Ok(4)\nlet errVal: Result<Int, String> = Err('nope')\n\nconsole.log(okVal.isOk(), errVal.isOk(), okVal.isErr(), errVal.isErr())\nconsole.log(okVal.unwrapOr(0))\nconsole.log(errVal.unwrapOr(9))\nconsole.log(okVal.unwrapOrElse(e => e.length))\nconsole.log(errVal.unwrapOrElse(e => e.length))\nconsole.log(JSON.stringify(okVal.map(x => x + 1)))\nconsole.log(JSON.stringify(errVal.map(x => x + 1)))\nconsole.log(JSON.stringify(okVal.mapErr(e => '{e}!')))\nconsole.log(JSON.stringify(errVal.mapErr(e => '{e}!')))\nconsole.log(JSON.stringify(okVal.andThen(x => Ok(x + 1))))\nconsole.log(JSON.stringify(okVal.andThen(x => Err('later'))))\nconsole.log(JSON.stringify(errVal.andThen(x => Ok(x + 1))))\nconsole.log(JSON.stringify(errVal.orElse(e => Ok(e.length))))\nconsole.log(JSON.stringify(okVal.orElse(e => Ok(0))))\nconsole.log(JSON.stringify(okVal.ok()))\nconsole.log(errVal.ok())\nconsole.log(JSON.stringify(errVal.err()))\nconsole.log(okVal.err())\nconsole.log(okVal.expect('need ok'))\nconsole.log(okVal.unwrap())\n\nfn boomOpt(opt: Option<Int>) -> Int = opt.unwrap()\n\nlet caughtOpt: Result<Int, Unknown> = boomOpt(None).try\nconsole.log(caughtOpt.ok)\nconsole.log(caughtOpt.error.message)\n\nfn needOpt(opt: Option<Int>) -> Int = opt.expect('need a value')\n\nlet caughtExpect: Result<Int, Unknown> = needOpt(None).try\nconsole.log(caughtExpect.ok)\nconsole.log(caughtExpect.error.message)\n\nfn boomRes(result: Result<Int, String>) -> Int = result.unwrap()\n\nlet caughtRes: Result<Int, Unknown> = boomRes(Err('bad')).try\nconsole.log(caughtRes.ok)\nconsole.log(caughtRes.error.message)\n\nsomeOpt.unwrap()\nlet picked: Option<Int> = if someOpt.isSome() { someOpt.map(x => x + 10) } else { None }\nconsole.log(picked.unwrapOr(0))\n\nlet mut stack = [5, 6]\nconsole.log(stack.pop().unwrapOr(0))\nconsole.log(stack.pop().unwrapOr(0))\nconsole.log(stack.pop().unwrapOr(9))\n"
 input_file: crates/togi_codegen/tests/fixtures/run/option_result_methods.tg
 ---
 ## JavaScript
@@ -479,29 +479,30 @@ if (_t135) {
   if (_t137 == null) {
     _t134 = undefined;
   } else {
-    _t134 = _t137 + 10;
+    const _t138 = typeof _t137 === 'symbol' && Symbol.keyFor(_t137) !== undefined && Symbol.keyFor(_t137).startsWith('togi.none:') ? parseInt(Symbol.keyFor(_t137).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t137).slice(10), 10) - 1)) : _t137;
+    _t134 = _t138 + 10;
   }
 } else {
   _t134 = undefined;
 }
 const picked = _t134;
-let _t138;
-const _t139 = picked;
-_t138 = _t139 == null ? 0 : _t139;
-console.log(_t138);
+let _t139;
+const _t140 = picked;
+_t139 = _t140 == null ? 0 : _t140;
+console.log(_t139);
 let stack = [5, 6];
-let _t140;
-const _t141 = stack.pop();
-_t140 = _t141 == null ? 0 : _t141;
-console.log(_t140);
-let _t142;
-const _t143 = stack.pop();
-_t142 = _t143 == null ? 0 : _t143;
-console.log(_t142);
-let _t144;
-const _t145 = stack.pop();
-_t144 = _t145 == null ? 9 : _t145;
-console.log(_t144);
+let _t141;
+const _t142 = stack.pop();
+_t141 = _t142 == null ? 0 : _t142;
+console.log(_t141);
+let _t143;
+const _t144 = stack.pop();
+_t143 = _t144 == null ? 0 : _t144;
+console.log(_t143);
+let _t145;
+const _t146 = stack.pop();
+_t145 = _t146 == null ? 9 : _t146;
+console.log(_t145);
 //# sourceMappingURL=option_result_methods.js.map
 
 ## Node
