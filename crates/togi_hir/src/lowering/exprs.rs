@@ -28,6 +28,7 @@ use super::{
   TogiBlockExpression,
   TypeBuilder,
   collect_items,
+  collect_items_from_root,
   lower_signature_parts,
   module_item_tree,
   name_text,
@@ -75,9 +76,7 @@ pub fn function_body_with_source_map(
     };
   };
   let parsed = togi_db::parse(db, file);
-  let cst_items = parsed
-    .module()
-    .map_or_else(Vec::new, |module| collect_items(&module));
+  let cst_items = collect_items_from_root(&parsed.syntax());
   let Some(cst_item) = cst_items.get(item.id().index()) else {
     return BodyWithSourceMap {
       body: Body::empty(Vec::new()),

@@ -26,6 +26,69 @@ fn return_mismatch_is_a_type_error() {
 }
 
 #[test]
+fn bogus_root_still_checks_well_formed_children() {
+  // S21 (#81, sh_c1): a top-level `count++` bogus-parses the whole file
+  // root, but the well-formed items around it are still checked.
+  let diagnostics = check(
+    "export fn foo() -> Int = 1\ncount++\nfn bad() -> Int = 'not an int'\nlet y: Int = undefinedName\n",
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/habit-increment")),
+    "{diagnostics:?}"
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/type-mismatch") && d.contains("expected Int, found String")),
+    "{diagnostics:?}"
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/unresolved-name") && d.contains("undefinedName")),
+    "{diagnostics:?}"
+  );
+  // The bogus statement itself stays skipped: no cascade for `count`.
+  assert!(
+    !diagnostics
+      .iter()
+      .any(|d| d.contains("togi/unresolved-name") && d.contains("`count`")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn bogus_root_from_bad_export_still_checks_children() {
+  // S21 (#81, sh_c3): `export const …` bogus-parses the root; the `fn`
+  // after it is checked anyway.
+  let diagnostics = check("export const x = 1\nfn bad() -> Int = 'not an int'\n");
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("expected a declaration after")),
+    "{diagnostics:?}"
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/type-mismatch") && d.contains("expected Int, found String")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn wholly_bogus_file_reports_only_the_root_diagnostic() {
+  let diagnostics = check("count++\n");
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert!(
+    diagnostics[0].contains("togi/habit-increment"),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
 fn duplicate_names_surface_through_module_diagnostics() {
   // The emission gate reads `module_diagnostics`, so a duplicate must
   // appear there (and block `.d.ts`/`.js` emission) for every shape.

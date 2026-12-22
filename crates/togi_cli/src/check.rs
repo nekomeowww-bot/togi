@@ -231,11 +231,11 @@ fn contract_attribute_ranges(
 ) -> BTreeMap<(String, String, String, usize), togi_syntax::TextRange> {
   let mut ranges = BTreeMap::new();
   for (disk, file_id) in files.iter().zip(file_ids) {
-    let Some(module) = togi_db::parse(db, *file_id).module() else {
-      continue;
-    };
+    // Walk the raw syntax root, not the typed module: a bogus root
+    // (S21, #81) still holds its well-formed declarations.
+    let root = togi_db::parse(db, *file_id).syntax();
     let mut counters: BTreeMap<(String, String), usize> = BTreeMap::new();
-    for node in module.syntax().descendants() {
+    for node in root.descendants() {
       match node.kind() {
         TogiSyntaxKind::TOGI_FN_DECLARATION => {
           let Some(decl) = TogiFnDeclaration::cast(node) else {

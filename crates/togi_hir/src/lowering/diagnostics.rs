@@ -11,7 +11,7 @@ use super::{
   UNKNOWN_VARIANT_CODE,
   UNRESOLVED_NAME_CODE,
   UNRESOLVED_TYPE_CODE,
-  collect_items,
+  collect_items_from_root,
   function_body_with_source_map,
   module_item_tree_with_source_map,
 };
@@ -29,11 +29,13 @@ pub(super) fn suppressed_ranges(parsed: &togi_db::ParsedFile) -> Vec<TextRange> 
     TOGI_BOGUS_STATEMENT,
     TOGI_BOGUS_TYPE,
   };
-  let Some(module) = parsed.module() else {
-    return Vec::new();
-  };
+  let root = parsed.syntax();
+  // Under a bogus root (S21, #81) the generic `TOGI_BOGUS` wrappers span
+  // the whole file over the recovered items, so they must not suppress:
+  // only the typed bogus nodes do. Under a module root the generic kind
+  // stays, as before.
+  let generic_is_wrapper = TogiModule::cast(root.clone()).is_none();
   let bogus_kinds = [
-    TOGI_BOGUS,
     TOGI_BOGUS_EXPRESSION,
     TOGI_BOGUS_ITEM,
     TOGI_BOGUS_MATCH_ARM,
@@ -42,10 +44,11 @@ pub(super) fn suppressed_ranges(parsed: &togi_db::ParsedFile) -> Vec<TextRange> 
     TOGI_BOGUS_TYPE,
   ];
   let overlaps = |a: TextRange, b: TextRange| a.start() <= b.end() && b.start() <= a.end();
-  let mut ranges: Vec<TextRange> = module
-    .syntax()
+  let mut ranges: Vec<TextRange> = root
     .descendants()
-    .filter(|node| bogus_kinds.contains(&node.kind()))
+    .filter(|node| {
+      bogus_kinds.contains(&node.kind()) || (!generic_is_wrapper && node.kind() == TOGI_BOGUS)
+    })
     .map(|node| node.text_range_with_trivia())
     .collect();
   let syntax_ranges: Vec<TextRange> = parsed
@@ -53,7 +56,7 @@ pub(super) fn suppressed_ranges(parsed: &togi_db::ParsedFile) -> Vec<TextRange> 
     .iter()
     .filter_map(Diagnostic::range)
     .collect();
-  for item in collect_items(&module) {
+  for item in collect_items_from_root(&root) {
     let range = item.range();
     if syntax_ranges.iter().any(|syntax| overlaps(range, *syntax))
       || ranges.iter().any(|bogus| overlaps(range, *bogus))

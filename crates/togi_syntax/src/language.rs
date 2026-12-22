@@ -185,6 +185,35 @@ impl SyntaxKind for TogiSyntaxKind {
   }
 }
 
+/// The well-formed top-level items under a bogus root, in source order.
+///
+/// A file whose root became [`TogiSyntaxKind::TOGI_BOGUS`] (an item the
+/// item-list slot cannot hold bogus-parses the list, then the module)
+/// still holds its well-formed items as direct children of generic bogus
+/// wrappers. Only generic [`TogiSyntaxKind::TOGI_BOGUS`] wrappers (and an
+/// item list, should one survive) are transparent: a typed bogus child
+/// (`TOGI_BOGUS_ITEM`, `TOGI_BOGUS_STATEMENT`, …) is itself broken, so its
+/// subtree stays skipped — recovering from a wholly bogus file yields no
+/// items, only the root diagnostic, with no cascades from its interior.
+#[must_use]
+pub fn bogus_root_items(root: &TogiSyntaxNode) -> Vec<AnyTogiItem> {
+  fn collect(node: &TogiSyntaxNode, items: &mut Vec<AnyTogiItem>) {
+    for child in node.children() {
+      let kind = child.kind();
+      if kind == TogiSyntaxKind::TOGI_BOGUS || kind == TogiSyntaxKind::TOGI_ITEM_LIST {
+        collect(&child, items);
+      } else if let Some(item) = AnyTogiItem::cast(child)
+        && kind != TogiSyntaxKind::TOGI_BOGUS_ITEM
+      {
+        items.push(item);
+      }
+    }
+  }
+  let mut items = Vec::new();
+  collect(root, &mut items);
+  items
+}
+
 impl TryFrom<TogiSyntaxKind> for TriviaPieceKind {
   type Error = ();
 

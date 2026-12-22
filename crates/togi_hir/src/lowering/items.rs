@@ -51,9 +51,7 @@ pub fn module_item_tree_with_source_map(
   file: SourceFile,
 ) -> ModuleItemTreeWithSourceMap {
   let parsed = togi_db::parse(db, file);
-  let cst_items = parsed
-    .module()
-    .map_or_else(Vec::new, |module| collect_items(&module));
+  let cst_items = collect_items_from_root(&parsed.syntax());
   let mut types = TypeBuilder::default();
   let mut items = Vec::new();
   let mut diagnostics = Vec::new();
@@ -131,6 +129,17 @@ pub(super) fn collect_items(module: &TogiModule) -> Vec<AnyTogiItem> {
     items.push(item);
   }
   items
+}
+
+/// Every top-level item of a syntax root: the module's item list, or —
+/// when the root bogus-parsed (S21, #81) — the well-formed items the
+/// bogus wrappers still hold, so they are lowered and checked instead of
+/// being hidden behind the root diagnostic.
+pub(super) fn collect_items_from_root(root: &togi_syntax::TogiSyntaxNode) -> Vec<AnyTogiItem> {
+  TogiModule::cast(root.clone()).map_or_else(
+    || togi_syntax::bogus_root_items(root),
+    |module| collect_items(&module),
+  )
 }
 
 pub(super) fn lower_fn_header(
