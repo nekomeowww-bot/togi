@@ -1,5 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
+assertion_line: 1089
 description: "--- main.tg\nimport { Shape } from './nope.tg'\n\nlet shapes = [Circle { radius: 1 }, Rect { width: 2, height: 3 }, Shape::Circle { radius: 4 }]\n\nfn f(s: Unknown) = match s {\n  Shape::Circle { radius: r } => r\n  _ => 0\n}\n"
 ---
 ## main.tg
@@ -11,4 +12,16 @@ togi/unresolved-module
  1 │ import { Shape } from './nope.tg'
    ·                       ───────────
  2 │ 
+   ╰────
+togi/needs-type-annotation
+
+  × top-level `let shapes` needs a type annotation: its inferred type
+  │ `Array<Unknown>` has an undetermined `Unknown` part outside a function
+  │ type; annotate the binding so every use shares one type (for a deliberate
+  │ dynamic value such as a `.try` error payload, annotate the hole `Unknown`)
+   ╭─[main.tg:3:5]
+ 2 │ 
+ 3 │ let shapes = [Circle { radius: 1 }, Rect { width: 2, height: 3 }, Shape::Circle { radius: 4 }]
+   ·     ──────
+ 4 │ 
    ╰────

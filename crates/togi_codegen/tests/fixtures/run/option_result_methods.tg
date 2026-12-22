@@ -62,7 +62,7 @@ console.log(caughtRes.ok)
 console.log(caughtRes.error.message)
 
 someOpt.unwrap()
-let picked = if someOpt.isSome() { someOpt.map(x => x + 10) } else { None }
+let picked: Option<Int> = if someOpt.isSome() { someOpt.map(x => x + 10) } else { None }
 console.log(picked.unwrapOr(0))
 
 let mut stack = [5, 6]
