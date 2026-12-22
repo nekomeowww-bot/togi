@@ -519,7 +519,7 @@ fn total() {
   let price = 10
   price + 2
 }
-let wrapped = (() => {
+let wrapped: Result<Int, Unknown> = (() => {
   let price = 10
   price + 2
 })().try
@@ -1275,7 +1275,7 @@ leftmost operator applies first.
 | `expr.await` | Waits for a promise. The enclosing function becomes a JS `async` function. This marks a suspension point: a place where other tasks can run. |
 
 ```togi build
-let parsed = JSON.parse('\{"a": 1}').try
+let parsed: Result<Unknown, Unknown> = JSON.parse('\{"a": 1}').try
 console.log(parsed.ok)
 fn valueOf(opt: Option<Int>) -> Option<Int> {
   let value = opt?
@@ -1330,7 +1330,7 @@ fn fail(flag: Bool) {
   'fine'
 }
 console.log(fail(false))
-let caught = fail(true).try
+let caught: Result<String, Unknown> = fail(true).try
 console.log(caught.ok)
 console.log(caught.error.message)
 ```
