@@ -187,6 +187,114 @@ fn aliased_user_net_without_fetch_operation_is_an_error() {
   );
 }
 
+/// The `code: message` diagnostics of one module through the whole HIR
+/// pipeline (module and body resolution included).
+fn module_diagnostics(source: &str) -> Vec<String> {
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tg".to_owned(), source.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, String::new(), vec![file]);
+  crate::module_diagnostics(&db, package, file)
+    .iter()
+    .map(|diagnostic| format!("{}: {}", diagnostic.code(), diagnostic.message()))
+    .collect()
+}
+
+fn duplicate_diagnostics(source: &str) -> Vec<String> {
+  module_diagnostics(source)
+    .into_iter()
+    .filter(|diagnostic| diagnostic.starts_with("togi/duplicate-item"))
+    .collect()
+}
+
+#[test]
+fn duplicate_parameter_names_are_rejected() {
+  for source in [
+    "fn k(a: Int, a: Int) -> Int = a\n",
+    "fn k(mut a: Int, a: Int) -> Int = a\n",
+    "let c = (x: Int, x: Int) => x\n",
+    "let c = (x, x) => x\n",
+  ] {
+    let diagnostics = duplicate_diagnostics(source);
+    assert_eq!(diagnostics.len(), 1, "{source:?}: {diagnostics:?}");
+    assert!(
+      diagnostics[0].contains("duplicate item name"),
+      "{diagnostics:?}"
+    );
+  }
+}
+
+#[test]
+fn duplicate_pattern_bindings_are_rejected() {
+  for source in [
+    "fn h(p: (Int, Int)) -> Int = match p {\n  (a, a) => a,\n}\n",
+    "struct S { x: Int }\nfn m(s: S) -> Int = match s { S { x, x } => x }\n",
+    "fn f() -> Int {\n  let (a, a) = (1, 2)\n  a\n}\n",
+    "fn f() -> Int {\n  let [a, a] = [1, 2]\n  a\n}\n",
+  ] {
+    let diagnostics = duplicate_diagnostics(source);
+    assert_eq!(diagnostics.len(), 1, "{source:?}: {diagnostics:?}");
+  }
+}
+
+#[test]
+fn duplicate_fields_variants_and_generics_are_rejected() {
+  for (source, name) in [
+    ("struct S { x: Int, x: String }\n", "`x`"),
+    ("enum E { A, A }\n", "`A`"),
+    ("enum E { A { x: Int, x: String } }\n", "`x`"),
+    ("enum E { A(Int, Int) }\n", ""), // unnamed: no duplicate possible
+    ("fn gen<T, T>(a: T) -> T = a\n", "`T`"),
+    ("struct S<T, T> { x: T }\n", "`T`"),
+    ("type R = { x: Int, x: String }\n", "`x`"),
+    ("fn f(r: { x: Int, x: String }) -> Int = r.x\n", "`x`"),
+  ] {
+    let diagnostics = duplicate_diagnostics(source);
+    if name.is_empty() {
+      assert!(diagnostics.is_empty(), "{source:?}: {diagnostics:?}");
+    } else {
+      assert_eq!(diagnostics.len(), 1, "{source:?}: {diagnostics:?}");
+      assert!(diagnostics[0].contains(name), "{source:?}: {diagnostics:?}");
+    }
+  }
+}
+
+#[test]
+fn duplicate_record_and_named_argument_keys_are_rejected() {
+  for source in [
+    "fn f() -> Int {\n  let r = { x: 1, x: 2 }\n  r.x\n}\n",
+    "struct S { x: Int, y: Int }\nfn f() -> S = S { x: 1, x: 2 }\n",
+  ] {
+    let diagnostics = duplicate_diagnostics(source);
+    assert_eq!(diagnostics.len(), 1, "{source:?}: {diagnostics:?}");
+  }
+}
+
+#[test]
+fn shadowing_and_distinct_names_stay_legal() {
+  for source in [
+    // Sequential `let` shadowing in one block.
+    "fn f() -> Int {\n  let x = 1\n  let x = 2\n  x\n}\n",
+    // A closure parameter shadowing the enclosing parameter.
+    "fn f(x: Int) -> Int {\n  let g = (x: Int) => x + 1\n  g(x)\n}\n",
+    // A parameter shadowing a module-level name.
+    "fn g() -> Int = 1\nfn f(g: Int) -> Int = g\n",
+    // Or-pattern alternatives binding the same name.
+    "enum E { A(Int), B(Int) }\nfn f(e: E) -> Int = match e {\n  A(a) | B(a) => a,\n}\n",
+    // Wildcard parameters bind nothing.
+    "fn f(_: Int, _: Int) -> Int = 0\n",
+    // Distinct names everywhere.
+    "struct S { x: Int, y: String }\nenum E { A, B(Int) }\nfn f(a: Int, b: Int) -> Int = a + b\n",
+    // Repeated nullary variant pattern binds nothing.
+    "enum E { A, B }\nfn f(e: (E, E)) -> Int = match e {\n  (A, A) => 1,\n  _ => 0,\n}\n",
+  ] {
+    let diagnostics = module_diagnostics(source);
+    assert!(
+      diagnostics.is_empty(),
+      "{source:?}: expected no diagnostics, got {diagnostics:?}"
+    );
+  }
+}
+
 #[test]
 fn suggestions_find_close_names() {
   let candidates: BTreeSet<String> = ["message", "count", "Number"]

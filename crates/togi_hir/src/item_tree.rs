@@ -318,6 +318,8 @@ pub struct ItemSourceMap {
   /// variant for an enum (parallel to its variants' fields), one inner
   /// vec for a struct. A bare field's range is the whole field.
   pub field_ranges: Vec<Vec<TextRange>>,
+  /// Variant-name ranges of an `enum` item, parallel to its variants.
+  pub variant_ranges: Vec<TextRange>,
   /// The declared effect row's whole range (`with …`) of a `fn` item,
   /// when written.
   pub effects: Option<TextRange>,

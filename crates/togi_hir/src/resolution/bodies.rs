@@ -140,6 +140,7 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
     expr_candidates: Vec::new(),
     pattern_candidates: Vec::new(),
     ctor_exprs: BTreeSet::new(),
+    pattern_binds: None,
     depth: 0,
     depth_exceeded_reported: false,
     closure_depth: 0,
@@ -246,6 +247,9 @@ pub(super) struct Resolver<'a> {
   pub(super) expr_candidates: Vec<(ExprId, Vec<ConstructorTarget>)>,
   pub(super) pattern_candidates: Vec<(PatternId, Vec<ConstructorTarget>)>,
   pub(super) ctor_exprs: BTreeSet<ExprId>,
+  /// Names bound by the pattern currently being bound, for duplicate
+  /// detection within that one pattern; `None` outside `bind_pattern`.
+  pub(super) pattern_binds: Option<BTreeMap<String, TextRange>>,
   pub(super) depth: usize,
   /// Whether the depth guard already reported `togi/depth-exceeded`
   /// for this body (one report per body, not one per deep node).

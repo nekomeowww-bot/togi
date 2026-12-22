@@ -295,6 +295,7 @@ pub(super) fn lower_enum_header(
   let (generic_params, generic_ranges) = lower_generic_params(decl.type_parameters());
   map.generic_params = generic_ranges;
   let mut variants = Vec::new();
+  let mut variant_ranges = Vec::new();
   let mut field_ranges = Vec::new();
   let list = decl.variants();
   for variant in &list {
@@ -308,6 +309,11 @@ pub(super) fn lower_enum_header(
       .name()
       .ok()
       .map_or_else(String::new, |name| name_text(&name));
+    variant_ranges.push(
+      variant
+        .name()
+        .map_or_else(|_| variant.range(), |name| name_range(&name)),
+    );
     let (fields, ranges) = variant.fields().map_or_else(
       || (Vec::new(), Vec::new()),
       |fields| lower_fields(&fields.fields(), types),
@@ -316,6 +322,7 @@ pub(super) fn lower_enum_header(
     variants.push(EnumVariant { name, fields });
   }
   map.field_ranges = field_ranges;
+  map.variant_ranges = variant_ranges;
   Item::Enum(EnumItem {
     id,
     name: name_text(&name_node),

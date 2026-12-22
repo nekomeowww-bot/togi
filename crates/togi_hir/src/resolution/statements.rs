@@ -14,6 +14,7 @@ use super::{
   TextRange,
   TypeId,
   TypeWalk,
+  duplicate_param_diagnostics,
   index_of_expr,
   is_js_global,
   walk_effect_terms,
@@ -277,6 +278,15 @@ impl Resolver<'_> {
         effects,
         range,
       );
+    }
+    {
+      let empty: Vec<TextRange> = Vec::new();
+      let ranges = self
+        .map
+        .closure_param_ranges
+        .get(index_of_expr(id))
+        .unwrap_or(&empty);
+      duplicate_param_diagnostics(params, ranges, self.expr_range(id), &mut self.diagnostics);
     }
     self.closure_depth += 1;
     self.push_scope();

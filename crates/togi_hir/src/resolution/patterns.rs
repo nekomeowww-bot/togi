@@ -31,6 +31,18 @@ use super::{
 };
 
 impl Resolver<'_> {
+  /// Binds a pattern with duplicate detection scoped to this one
+  /// pattern (nested recursive calls share the tracking).
+  pub(super) fn bind_pattern(&mut self, pattern: PatternId, test: bool) {
+    if self.pattern_binds.is_some() {
+      self.bind_pattern_inner(pattern, test);
+      return;
+    }
+    self.pattern_binds = Some(BTreeMap::new());
+    self.bind_pattern_inner(pattern, test);
+    self.pattern_binds = None;
+  }
+
   /// Binds a pattern's names and classifies its constructor uses on
   /// the way. In a *test* context (a match arm, `if let` / `while let`,
   /// a `let … else` pattern) a bare identifier that uniquely names a
@@ -41,7 +53,7 @@ impl Resolver<'_> {
     clippy::too_many_lines,
     reason = "one arm per pattern form, mirroring the HIR pattern enum"
   )]
-  pub(super) fn bind_pattern(&mut self, pattern: PatternId, test: bool) {
+  fn bind_pattern_inner(&mut self, pattern: PatternId, test: bool) {
     match self.body.patterns.get(index_of_pattern(pattern)).cloned() {
       Some(Pattern::Bind { name, mutable }) => self.bind_leaf(pattern, &name, mutable),
       Some(Pattern::Identifier { name, mutable }) => {
@@ -85,8 +97,18 @@ impl Resolver<'_> {
       Some(Pattern::Or(alternatives)) => {
         let range = self.pattern_range(pattern);
         let mut expected: Option<BTreeSet<String>> = None;
+        // Each alternative starts from the names bound outside the
+        // or-pattern, so alternatives binding the same name (the
+        // required shape) are not duplicates of each other. The first
+        // alternative's bindings become the pattern's bindings.
+        let base = self.pattern_binds.clone().unwrap_or_default();
+        let mut merged: Option<BTreeMap<String, TextRange>> = None;
         for alternative in &alternatives {
+          self.pattern_binds = Some(base.clone());
           self.bind_pattern(*alternative, test);
+          if merged.is_none() {
+            merged.clone_from(&self.pattern_binds);
+          }
           let classified: BTreeMap<PatternId, ResolvedPattern> =
             self.patterns.iter().cloned().collect();
           let binds: BTreeSet<String> = pattern_binds(
@@ -125,6 +147,7 @@ impl Resolver<'_> {
             Some(_) => {},
           }
         }
+        self.pattern_binds = Some(merged.unwrap_or(base));
       },
       Some(Pattern::Range { start, end, .. }) => {
         self.bind_pattern(start, test);

@@ -5,6 +5,7 @@ use super::{
   BindingKind,
   Body,
   ConstructorTarget,
+  DUPLICATE_ITEM_CODE,
   Diagnostic,
   ExprId,
   Item,
@@ -101,6 +102,31 @@ impl Resolver<'_> {
 
   pub(super) fn bind_leaf(&mut self, pattern: PatternId, name: &str, mutable: bool) {
     let range = self.pattern_range(pattern);
+    // Within one pattern a name may bind only once (or-pattern
+    // alternatives each start from the names bound outside them, so
+    // `a | a` stays legal). Later sequential `let`s shadow legally and
+    // never pass through here twice for one pattern.
+    if !name.is_empty()
+      && name != "_"
+      && let Some(bound) = &mut self.pattern_binds
+    {
+      match bound.get(name) {
+        Some(first) => {
+          let first = *first;
+          self.diagnostics.push(
+            Diagnostic::new(
+              DUPLICATE_ITEM_CODE,
+              format!("duplicate item name `{name}`"),
+              range,
+            )
+            .with_related("first defined here", first),
+          );
+        },
+        None => {
+          bound.insert(name.to_owned(), range);
+        },
+      }
+    }
     self.bind_with_range(name, mutable, Some(range));
   }
 

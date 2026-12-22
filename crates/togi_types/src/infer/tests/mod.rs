@@ -26,6 +26,27 @@ fn return_mismatch_is_a_type_error() {
 }
 
 #[test]
+fn duplicate_names_surface_through_module_diagnostics() {
+  // The emission gate reads `module_diagnostics`, so a duplicate must
+  // appear there (and block `.d.ts`/`.js` emission) for every shape.
+  for source in [
+    "struct S { x: Int, x: String }\n",
+    "enum E { A, A }\n",
+    "fn k(a: Int, a: Int) -> Int = a\n",
+    "let c = (x: Int, x: Int) => x\n",
+    "fn gen<T, T>(a: T) -> T = a\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/duplicate-item")),
+      "{source:?}: {diagnostics:?}"
+    );
+  }
+}
+
+#[test]
 fn unit_block_tail_mismatch_suggests_let_underscore_discard() {
   // A `-> ()` block whose tail expression is a non-Unit value: the
   // diagnostic must suggest `let _ = ...` (togi has no `;` terminator).

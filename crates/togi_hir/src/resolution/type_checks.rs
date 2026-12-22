@@ -7,6 +7,7 @@ use super::{
   JS_GLOBALS,
   MAX_DEPTH,
   ModuleItemTree,
+  Param,
   TextRange,
   TextSize,
   Type,
@@ -44,6 +45,61 @@ pub(super) fn check_keyed(
       firsts.insert(key.to_owned(), range);
     },
   }
+}
+
+/// Reports a repeated name within one declared list (parameters, fields,
+/// variants, generic parameters), at the second occurrence with a
+/// `first defined here` related location, like [`check_keyed`]. `_` and
+/// pattern placeholders bind nothing comparable and are skipped.
+fn check_name_list(entries: &[(String, TextRange)], diagnostics: &mut Vec<Diagnostic>) {
+  let mut firsts: BTreeMap<String, TextRange> = BTreeMap::new();
+  let mut reported: BTreeSet<(String, u32)> = BTreeSet::new();
+  for (name, range) in entries {
+    if name == "_" || name.starts_with('$') {
+      continue;
+    }
+    check_keyed(&mut firsts, name, name, *range, diagnostics, &mut reported);
+  }
+}
+
+/// Reports duplicate generic parameter names (`<T, T>`).
+fn check_generic_params(
+  params: &[String],
+  ranges: &[TextRange],
+  fallback: TextRange,
+  diagnostics: &mut Vec<Diagnostic>,
+) {
+  check_name_list(
+    &params
+      .iter()
+      .enumerate()
+      .map(|(index, name)| (name.clone(), ranges.get(index).copied().unwrap_or(fallback)))
+      .collect::<Vec<_>>(),
+    diagnostics,
+  );
+}
+
+/// Reports duplicate plain parameter names in one parameter list.
+/// Pattern parameters are skipped here: their bindings are checked where
+/// the pattern binds (see `bind_pattern`).
+pub(super) fn duplicate_param_diagnostics(
+  params: &[Param],
+  ranges: &[TextRange],
+  fallback: TextRange,
+  diagnostics: &mut Vec<Diagnostic>,
+) {
+  let entries: Vec<(String, TextRange)> = params
+    .iter()
+    .enumerate()
+    .filter(|(_, param)| param.pattern_text.is_none() && param.pattern.is_none())
+    .map(|(index, param)| {
+      (
+        param.name.clone(),
+        ranges.get(index).copied().unwrap_or(fallback),
+      )
+    })
+    .collect();
+  check_name_list(&entries, diagnostics);
 }
 
 /// Duplicate item names within each namespace. A name defined once as a
@@ -87,6 +143,25 @@ pub(super) fn duplicate_diagnostics(
           &mut diagnostics,
           &mut reported,
         );
+        duplicate_param_diagnostics(&item.params, &item_map.params, fallback, &mut diagnostics);
+        check_name_list(
+          &item
+            .generic_params
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+              (
+                name.clone(),
+                item_map
+                  .generic_params
+                  .get(index)
+                  .copied()
+                  .unwrap_or(fallback),
+              )
+            })
+            .collect::<Vec<_>>(),
+          &mut diagnostics,
+        );
       },
       Item::Import(item) =>
         for (binding, range) in item.bindings.iter().zip(&item_map.imports) {
@@ -116,6 +191,32 @@ pub(super) fn duplicate_diagnostics(
           &mut diagnostics,
           &mut reported,
         );
+        let field_ranges = item_map.field_ranges.first();
+        check_name_list(
+          &item
+            .fields
+            .iter()
+            .enumerate()
+            .filter_map(|(index, field)| {
+              field.name.clone().map(|name| {
+                (
+                  name,
+                  field_ranges
+                    .and_then(|ranges| ranges.get(index))
+                    .copied()
+                    .unwrap_or(fallback),
+                )
+              })
+            })
+            .collect::<Vec<_>>(),
+          &mut diagnostics,
+        );
+        check_generic_params(
+          &item.generic_params,
+          &item_map.generic_params,
+          fallback,
+          &mut diagnostics,
+        );
       },
       Item::Enum(item) => {
         check_keyed(
@@ -125,6 +226,52 @@ pub(super) fn duplicate_diagnostics(
           item_map.name.unwrap_or(fallback),
           &mut diagnostics,
           &mut reported,
+        );
+        check_name_list(
+          &item
+            .variants
+            .iter()
+            .enumerate()
+            .map(|(index, variant)| {
+              (
+                variant.name.clone(),
+                item_map
+                  .variant_ranges
+                  .get(index)
+                  .copied()
+                  .unwrap_or(fallback),
+              )
+            })
+            .collect::<Vec<_>>(),
+          &mut diagnostics,
+        );
+        for (index, variant) in item.variants.iter().enumerate() {
+          let field_ranges = item_map.field_ranges.get(index);
+          check_name_list(
+            &variant
+              .fields
+              .iter()
+              .enumerate()
+              .filter_map(|(field_index, field)| {
+                field.name.clone().map(|name| {
+                  (
+                    name,
+                    field_ranges
+                      .and_then(|ranges| ranges.get(field_index))
+                      .copied()
+                      .unwrap_or(fallback),
+                  )
+                })
+              })
+              .collect::<Vec<_>>(),
+            &mut diagnostics,
+          );
+        }
+        check_generic_params(
+          &item.generic_params,
+          &item_map.generic_params,
+          fallback,
+          &mut diagnostics,
         );
       },
       Item::TypeAlias(item) => {
@@ -136,6 +283,12 @@ pub(super) fn duplicate_diagnostics(
           &mut diagnostics,
           &mut reported,
         );
+        check_generic_params(
+          &item.generic_params,
+          &item_map.generic_params,
+          fallback,
+          &mut diagnostics,
+        );
       },
       Item::Effect(item) => {
         check_keyed(
@@ -146,6 +299,12 @@ pub(super) fn duplicate_diagnostics(
           &mut diagnostics,
           &mut reported,
         );
+        check_generic_params(
+          &item.generic_params,
+          &item_map.generic_params,
+          fallback,
+          &mut diagnostics,
+        );
       },
       Item::EffectAlias(item) => {
         check_keyed(
@@ -155,6 +314,12 @@ pub(super) fn duplicate_diagnostics(
           item_map.name.unwrap_or(fallback),
           &mut diagnostics,
           &mut reported,
+        );
+        check_generic_params(
+          &item.generic_params,
+          &item_map.generic_params,
+          fallback,
+          &mut diagnostics,
         );
       },
       Item::TopLevel(_)
@@ -216,10 +381,22 @@ pub(super) fn walk_type(
       for element in elements {
         walk_type(types, ranges, *element, scope, diagnostics, depth + 1);
       },
-    Type::Record(fields) =>
+    Type::Record(fields) => {
+      let mut seen: BTreeSet<&str> = BTreeSet::new();
       for field in fields {
+        if let Some(name) = field.name.as_deref()
+          && !name.is_empty()
+          && !seen.insert(name)
+        {
+          diagnostics.push(Diagnostic::new(
+            DUPLICATE_ITEM_CODE,
+            format!("duplicate item name `{name}`"),
+            range,
+          ));
+        }
         walk_type(types, ranges, field.ty, scope, diagnostics, depth + 1);
-      },
+      }
+    },
     Type::Function {
       params,
       ret,

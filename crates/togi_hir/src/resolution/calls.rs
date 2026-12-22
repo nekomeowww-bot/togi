@@ -1,9 +1,11 @@
 use super::{
+  BTreeMap,
   BTreeSet,
   CallArg,
   ConstructorKind,
   ConstructorTarget,
   DEPTH_EXCEEDED_CODE,
+  DUPLICATE_ITEM_CODE,
   Diagnostic,
   Expr,
   ExprId,
@@ -106,6 +108,13 @@ impl Resolver<'_> {
         self.expr_each(&elements);
       },
       Expr::Record { fields } => {
+        let fields = fields.clone();
+        let mut seen: BTreeMap<String, TextRange> = BTreeMap::new();
+        for field in &fields {
+          if let RecordField::Field { key, value } = field {
+            self.duplicate_key(&mut seen, key, self.expr_range(*value));
+          }
+        }
         let values: Vec<ExprId> = fields.iter().map(RecordField::value).collect();
         self.expr_each(&values);
       },
@@ -216,6 +225,32 @@ impl Resolver<'_> {
 }
 
 impl Resolver<'_> {
+  /// Reports `key` written twice in one record or named-argument list,
+  /// at the second occurrence with a related first occurrence.
+  pub(super) fn duplicate_key(
+    &mut self,
+    seen: &mut BTreeMap<String, TextRange>,
+    key: &str,
+    range: TextRange,
+  ) {
+    match seen.get(key) {
+      Some(first) => {
+        let first = *first;
+        self.diagnostics.push(
+          Diagnostic::new(
+            DUPLICATE_ITEM_CODE,
+            format!("duplicate item name `{key}`"),
+            range,
+          )
+          .with_related("first defined here", first),
+        );
+      },
+      None => {
+        seen.insert(key.to_owned(), range);
+      },
+    }
+  }
+
   pub(super) fn match_expr(&mut self, subject: ExprId, arms: &[crate::MatchArm]) {
     self.expr(subject);
     for arm in arms {
@@ -271,14 +306,16 @@ impl Resolver<'_> {
       .filter(|arg| matches!(arg, CallArg::Spread(_)))
       .count();
     let mut seen_named = false;
+    let mut named_keys: BTreeMap<String, TextRange> = BTreeMap::new();
     let mut positional_index = 0_usize;
     // Unnamed positional arguments of a multi-field constructor call,
     // reported once after the loop (see `check_positional_argument`).
     let mut unnamed_args: Vec<(TextRange, Option<String>)> = Vec::new();
     for (arg_index, arg) in args.iter().enumerate() {
       match arg {
-        CallArg::Named { value, .. } => {
-          let value = *value;
+        CallArg::Named { key, value } => {
+          let (key, value) = (key.clone(), *value);
+          self.duplicate_key(&mut named_keys, &key, self.expr_range(value));
           self.expr(value);
 
           seen_named = true;
