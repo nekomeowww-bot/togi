@@ -199,7 +199,7 @@ fn none_equality_is_a_habit_but_match_patterns_are_not() {
   );
 }
 
-/// S20 sh_b1: a match-arm guard ending in a bare identifier
+/// S20 `sh_b1`: a match-arm guard ending in a bare identifier
 /// (`v if v > limit => …`) must not swallow the arm's `=>` as an
 /// arrow-closure parameter.
 #[test]
@@ -217,7 +217,7 @@ fn match_arm_guard_ending_in_bare_ident_parses_clean() {
   );
 }
 
-/// S20 sh_b3/sh_b4: comparisons whose later `>` is followed by `(`
+/// S20 `sh_b3`/`sh_b4`: comparisons whose later `>` is followed by `(`
 /// are not a missing turbofish — the scan must not cross `&&` (or a
 /// following statement) looking for the closing `>`.
 #[test]
