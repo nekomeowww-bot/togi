@@ -199,6 +199,24 @@ fn none_equality_is_a_habit_but_match_patterns_are_not() {
   );
 }
 
+/// S20 sh_b1: a match-arm guard ending in a bare identifier
+/// (`v if v > limit => …`) must not swallow the arm's `=>` as an
+/// arrow-closure parameter.
+#[test]
+fn match_arm_guard_ending_in_bare_ident_parses_clean() {
+  let source = "fn size(n: Int, limit: Int) -> String = match n {\n  v if v > limit => 'big',\n  _ => 'small',\n}\n";
+  let parsed = parse(source, FileKind::Tg);
+  assert!(
+    !parsed.has_errors(),
+    "guard shape must parse clean: {:?}",
+    parsed
+      .diagnostics()
+      .iter()
+      .map(|d| d.message().to_owned())
+      .collect::<Vec<_>>()
+  );
+}
+
 #[test]
 fn unfixable_habits_carry_no_fix() {
   for name in UNFIXABLE {
