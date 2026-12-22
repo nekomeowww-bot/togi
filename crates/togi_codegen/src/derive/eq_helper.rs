@@ -47,6 +47,38 @@ impl<'x> EqStr<'x> {
     format!("{prefix}{}", self.counter)
   }
 
+  /// The decoded payload of an encoded `Option` operand (ADR-0015
+  /// mirror of `Emitter::decode_option_expr`): a marker shifts down
+  /// one level (marker 1 is the empty payload, `undefined`).
+  fn decoded_option(ty: &togi_types::Type, expr: &str) -> String {
+    if !ty.may_be_empty() {
+      return expr.to_owned();
+    }
+    ty.none_marker_max().map_or_else(
+      || {
+        format!(
+          "(typeof {expr} === 'symbol' && Symbol.keyFor({expr}) !== undefined && \
+           Symbol.keyFor({expr}).startsWith('togi.none:') ? \
+           (parseInt(Symbol.keyFor({expr}).slice(10), 10) === 1 ? undefined : \
+           Symbol.for('togi.none:' + (parseInt(Symbol.keyFor({expr}).slice(10), 10) - 1))) : {expr})"
+        )
+      },
+      |max| {
+        let mut alternate = expr.to_owned();
+        for level in (1 ..= max + 1).rev() {
+          let shifted = if level == 1 {
+            "undefined".to_owned()
+          } else {
+            format!("Symbol.for('togi.none:{}')", level - 1)
+          };
+          alternate =
+            format!("({expr} === Symbol.for('togi.none:{level}') ? {shifted} : {alternate})");
+        }
+        alternate
+      },
+    )
+  }
+
   fn comparator_arrow(&mut self, ty: &togi_types::Type, depth: usize) -> String {
     let x = self.fresh("_x");
     let y = self.fresh("_y");
@@ -111,7 +143,20 @@ impl<'x> EqStr<'x> {
           .first()
           .cloned()
           .unwrap_or_else(togi_types::Type::unknown);
-        let inner_eq = self.expr(&inner, a, b, depth + 1);
+        // ADR-0015: a possibly-empty payload is stored shifted (an
+        // inner `None` is a `togi.none:n` marker), so compare the
+        // decoded payloads, bound through an immediately-invoked
+        // arrow, never the encoded `Some` operands.
+        let inner_eq = if inner.may_be_empty() {
+          let l_name = self.fresh("_dl");
+          let r_name = self.fresh("_dr");
+          let body = self.expr(&inner, &l_name, &r_name, depth + 1);
+          let decoded_l = Self::decoded_option(&inner, a);
+          let decoded_r = Self::decoded_option(&inner, b);
+          format!("(({l_name}, {r_name}) => {body})({decoded_l}, {decoded_r})")
+        } else {
+          self.expr(&inner, a, b, depth + 1)
+        };
         format!(
           "(({a} === undefined && {b} === undefined) || ({a} !== undefined && {b} !== undefined && {inner_eq}))"
         )
@@ -178,9 +223,17 @@ impl<'x> EqStr<'x> {
         let body = if Emitter::eq_primitive_ty(&elem) {
           format!("{b}.has({elem_name})")
         } else {
-          let other_name = self.fresh("_o");
-          let inner = self.expr(&elem, &elem_name, &other_name, depth + 1);
-          format!("[...{b}].some(({other_name}) => {inner})")
+          // Multiset equality (see `eq_expr`): equal matching
+          // counts per element class, symmetric under many-to-one
+          // structural duplicates in a JS `Set`.
+          let left_other = self.fresh("_o");
+          let left_inner = self.expr(&elem, &elem_name, &left_other, depth + 1);
+          let right_other = self.fresh("_o");
+          let right_inner = self.expr(&elem, &elem_name, &right_other, depth + 1);
+          format!(
+            "[...{a}].filter(({left_other}) => {left_inner}).length === \
+             [...{b}].filter(({right_other}) => {right_inner}).length"
+          )
         };
         format!("({a}.size === {b}.size && [...{a}].every(({elem_name}) => {body}))")
       },
@@ -194,10 +247,20 @@ impl<'x> EqStr<'x> {
           let value_eq = self.expr(&value_ty, &value_a, &format!("{b}.get({key_a})"), depth + 1);
           format!("({b}.has({key_a}) && {value_eq})")
         } else {
-          let other_name = self.fresh("_o");
-          let key_eq = self.expr(&key_ty, &key_a, &format!("{other_name}[0]"), depth + 1);
-          let value_eq = self.expr(&value_ty, &value_a, &format!("{other_name}[1]"), depth + 1);
-          format!("[...{b}].some(({other_name}) => ({key_eq} && {value_eq}))")
+          // Multiset equality over entries (see `eq_expr`).
+          let entry_match = |ctx: &mut Self, other_name: &str| {
+            let key_eq = ctx.expr(&key_ty, &key_a, &format!("{other_name}[0]"), depth + 1);
+            let value_eq = ctx.expr(&value_ty, &value_a, &format!("{other_name}[1]"), depth + 1);
+            format!("({key_eq} && {value_eq})")
+          };
+          let left_other = self.fresh("_o");
+          let left_match = entry_match(self, &left_other);
+          let right_other = self.fresh("_o");
+          let right_match = entry_match(self, &right_other);
+          format!(
+            "[...{a}].filter(({left_other}) => {left_match}).length === \
+             [...{b}].filter(({right_other}) => {right_match}).length"
+          )
         };
         format!("({a}.size === {b}.size && [...{a}].every(({entry_name}) => {body}))")
       },

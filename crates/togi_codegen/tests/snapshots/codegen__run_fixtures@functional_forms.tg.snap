@@ -93,7 +93,7 @@ _t6 = 3 == null ? _togi_none_1 : 3;
 const nested = _t6;
 let _t7;
 _t7 = 3 == null ? _togi_none_1 : 3;
-console.log(nested === undefined && _t7 === undefined || nested !== undefined && _t7 !== undefined && (nested === undefined && _t7 === undefined || nested !== undefined && _t7 !== undefined && nested === _t7));
+console.log(nested === undefined && _t7 === undefined || nested !== undefined && _t7 !== undefined && ((_t8, _t9) => _t8 === undefined && _t9 === undefined || _t8 !== undefined && _t9 !== undefined && _t8 === _t9)(nested === _togi_none_1 ? undefined : nested, _t7 === _togi_none_1 ? undefined : _t7));
 const deep = [{
   ok: true,
   value: 1
@@ -115,8 +115,8 @@ console.log([{
   type: 'Circle',
   radius: 2
 }, 'Empty'].map(($capture) => widen(Shape$area($capture))));
-const _t8 = 10;
-console.log(inc(double(inc(_t8))));
+const _t10 = 10;
+console.log(inc(double(inc(_t10))));
 function announce(text, $h) {
   $h.Log.log(text);
   return text;
@@ -124,15 +124,15 @@ function announce(text, $h) {
 function quoted(text) {
   return '[' + text + ']';
 }
-let _t9;
+let _t11;
 {
   const $h = { Log: { log: (message) => {
     return console.log(`LOG ${message}`);
   } } };
-  const _t10 = 'hi';
-  _t9 = quoted(announce(_t10, $h));
+  const _t12 = 'hi';
+  _t11 = quoted(announce(_t12, $h));
 }
-console.log(_t9);
+console.log(_t11);
 //# sourceMappingURL=functional_forms.js.map
 
 ## Node

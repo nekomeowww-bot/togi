@@ -117,7 +117,36 @@ impl<'a> Emitter<'a> {
         &self.builder,
       ),
     ]);
-    let inner_eq = self.eq_expr(span, inner, l, r, depth + 1);
+    // ADR-0015: a possibly-empty payload is stored shifted (an
+    // inner `None` is a `togi.none:n` marker, not `undefined`), so
+    // the payload comparison must run on the decoded values, never
+    // on the encoded `Some` operands themselves.
+    let inner_eq = if inner.may_be_empty() {
+      let l_name = self.fresh_temp();
+      let r_name = self.fresh_temp();
+      let decoded_l = self.decode_option_expr(span, inner, || self.eq_operand_expr(span, l));
+      let decoded_r = self.decode_option_expr(span, inner, || self.eq_operand_expr(span, r));
+      let body = self.eq_expr(
+        span,
+        inner,
+        &EqOperand::Name(l_name.clone()),
+        &EqOperand::Name(r_name.clone()),
+        depth + 1,
+      );
+      let formal = self.formal_params(&[l_name, r_name], &[], span);
+      let arrow = Expression::new_arrow_function_expression(
+        span,
+        false,
+        None,
+        formal,
+        None,
+        ArrowFunctionBody::from(body),
+        &self.builder,
+      );
+      self.call_expr(span, arrow, vec![decoded_l, decoded_r])
+    } else {
+      self.eq_expr(span, inner, l, r, depth + 1)
+    };
     let both_some_eq = Expression::new_logical_expression(
       span,
       both_some,
@@ -321,6 +350,23 @@ impl<'a> Emitter<'a> {
     self.and_all(span, parts)
   }
 
+  /// `[...<haystack>].filter(<arrow>).length`: occurrences matching
+  /// an equality predicate, for multiset (count-per-element-class)
+  /// Set/Map equality.
+  fn eq_filter_count_expr(
+    &self,
+    span: Span,
+    haystack: &EqOperand,
+    arrow: Expression<'a>,
+  ) -> Expression<'a> {
+    let filtered = self.call_expr(
+      span,
+      self.member_expr(span, self.spread_operand_expr(span, haystack), "filter"),
+      vec![arrow],
+    );
+    self.member_expr(span, filtered, "length")
+  }
+
   fn eq_set_expr(
     &mut self,
     span: Span,
@@ -344,19 +390,31 @@ impl<'a> Emitter<'a> {
         vec![self.ident_expr(span, &elem_name)],
       )
     } else {
-      let other_name = self.fresh_temp();
-      let inner = self.eq_expr(
+      // Multiset equality: a one-way `every … some` containment is
+      // asymmetric when a JS `Set` holds structurally-equal but
+      // distinct elements (many-to-one matches). Equal sizes plus
+      // equal matching counts per element class is symmetric and
+      // injective, so element-class multiplicities must agree.
+      let count_in = |emitter: &mut Self, haystack: &EqOperand| {
+        let other_name = emitter.fresh_temp();
+        let inner = emitter.eq_expr(
+          span,
+          elem,
+          &EqOperand::Name(elem_name.clone()),
+          &EqOperand::Name(other_name.clone()),
+          depth + 1,
+        );
+        let arrow = emitter.one_param_arrow(span, &other_name, inner);
+        emitter.eq_filter_count_expr(span, haystack, arrow)
+      };
+      let left_count = count_in(self, l);
+      let right_count = count_in(self, r);
+      Expression::new_binary_expression(
         span,
-        elem,
-        &EqOperand::Name(elem_name.clone()),
-        &EqOperand::Name(other_name.clone()),
-        depth + 1,
-      );
-      let some_arrow = self.one_param_arrow(span, &other_name, inner);
-      self.call_expr(
-        span,
-        self.member_expr(span, self.spread_operand_expr(span, r), "some"),
-        vec![some_arrow],
+        left_count,
+        BinaryOperator::StrictEquality,
+        right_count,
+        &self.builder,
       )
     };
     let every_arrow = self.one_param_arrow(span, &elem_name, body);
@@ -406,20 +464,30 @@ impl<'a> Emitter<'a> {
       );
       self.and_all(span, vec![has, value_eq])
     } else {
-      let other_name = self.fresh_temp();
-      let other_key = EqOperand::Index(Box::new(EqOperand::Name(other_name.clone())), 0);
-      let other_value = EqOperand::Index(Box::new(EqOperand::Name(other_name.clone())), 1);
-      let key_eq = self.eq_expr(span, key_ty, &key_op, &other_key, depth + 1);
-      let value_eq = self.eq_expr(span, value_ty, &value_op, &other_value, depth + 1);
-      let some_arrow = self.one_param_arrow(
+      // Multiset equality over entries, as for `Set`: equal sizes
+      // plus equal matching counts per entry class, so duplicate
+      // structurally-equal keys cannot match many-to-one.
+      let count_in = |emitter: &mut Self, haystack: &EqOperand| {
+        let other_name = emitter.fresh_temp();
+        let other_key = EqOperand::Index(Box::new(EqOperand::Name(other_name.clone())), 0);
+        let other_value = EqOperand::Index(Box::new(EqOperand::Name(other_name.clone())), 1);
+        let key_eq = emitter.eq_expr(span, key_ty, &key_op, &other_key, depth + 1);
+        let value_eq = emitter.eq_expr(span, value_ty, &value_op, &other_value, depth + 1);
+        let arrow = emitter.one_param_arrow(
+          span,
+          &other_name,
+          emitter.and_all(span, vec![key_eq, value_eq]),
+        );
+        emitter.eq_filter_count_expr(span, haystack, arrow)
+      };
+      let left_count = count_in(self, l);
+      let right_count = count_in(self, r);
+      Expression::new_binary_expression(
         span,
-        &other_name,
-        self.and_all(span, vec![key_eq, value_eq]),
-      );
-      self.call_expr(
-        span,
-        self.member_expr(span, self.spread_operand_expr(span, r), "some"),
-        vec![some_arrow],
+        left_count,
+        BinaryOperator::StrictEquality,
+        right_count,
+        &self.builder,
       )
     };
     let every_arrow = self.one_param_arrow(span, &entry_name, body);

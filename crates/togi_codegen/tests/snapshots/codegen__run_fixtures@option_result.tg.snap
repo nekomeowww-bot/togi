@@ -18,7 +18,7 @@ console.log(first(undefined));
 console.log(JSON.stringify([1, 2]));
 let _t0;
 _t0 = undefined;
-console.log(_t0 === undefined && undefined === undefined || _t0 !== undefined && undefined !== undefined && _t0 === undefined);
+console.log(_t0 === undefined && undefined === undefined || _t0 !== undefined && undefined !== undefined && ((_t1, _t2) => _t1 === _t2)(typeof _t0 === 'symbol' && Symbol.keyFor(_t0) !== undefined && Symbol.keyFor(_t0).startsWith('togi.none:') ? parseInt(Symbol.keyFor(_t0).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t0).slice(10), 10) - 1)) : _t0, typeof undefined === 'symbol' && Symbol.keyFor(undefined) !== undefined && Symbol.keyFor(undefined).startsWith('togi.none:') ? parseInt(Symbol.keyFor(undefined).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(undefined).slice(10), 10) - 1)) : undefined));
 console.log(JSON.stringify({
   ok: true,
   value: 3
@@ -45,10 +45,10 @@ console.log(describe({
   error: 'no'
 }));
 function label(opt) {
-  const _t1 = opt;
-  const _t2 = typeof _t1 === 'symbol' && Symbol.keyFor(_t1) !== undefined && Symbol.keyFor(_t1).startsWith('togi.none:') ? parseInt(Symbol.keyFor(_t1).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t1).slice(10), 10) - 1)) : _t1;
-  if (_t1 !== undefined && _t2 != null) {
-    const text = _t2.text;
+  const _t3 = opt;
+  const _t4 = typeof _t3 === 'symbol' && Symbol.keyFor(_t3) !== undefined && Symbol.keyFor(_t3).startsWith('togi.none:') ? parseInt(Symbol.keyFor(_t3).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t3).slice(10), 10) - 1)) : _t3;
+  if (_t3 !== undefined && _t4 != null) {
+    const text = _t4.text;
     return text;
   } else {
     return 'none';
@@ -71,13 +71,13 @@ console.log(heading(undefined));
 function drain(stack) {
   let items = [...stack];
   let count = 0;
-  let _t3;
+  let _t5;
   for (;;) {
-    _t3 = items.pop();
-    if (!(_t3 !== undefined)) {
+    _t5 = items.pop();
+    if (!(_t5 !== undefined)) {
       break;
     }
-    const top = _t3;
+    const top = _t5;
     console.log(top);
     count = count + 1;
   }

@@ -15,23 +15,23 @@ let _t3;
 _t3 = new Map([['a', 1]]);
 let _t4;
 _t4 = new Map([['a', 1]]);
-console.log(_t3.size === _t4.size && [..._t3].every((_t5) => [..._t4].some((_t6) => _t5[0] === _t6[0] && _t5[1] === _t6[1])));
+console.log(_t3.size === _t4.size && [..._t3].every((_t5) => [..._t3].filter((_t6) => _t5[0] === _t6[0] && _t5[1] === _t6[1]).length === [..._t4].filter((_t7) => _t5[0] === _t7[0] && _t5[1] === _t7[1]).length));
 const numbers = [
   3,
   1,
   2
 ];
 console.log(new Set(numbers).has(1));
-const _t7 = new Map([['x', 9]]);
-let _t8;
-const _t9 = 'x';
-if (_t7.has(_t9)) {
-  const _t10 = _t7.get(_t9);
-  _t8 = _t10 == null ? _togi_none_1 : typeof _t10 === 'symbol' && Symbol.keyFor(_t10) !== undefined && Symbol.keyFor(_t10).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t10).slice(10), 10) + 1)) : _t10;
+const _t8 = new Map([['x', 9]]);
+let _t9;
+const _t10 = 'x';
+if (_t8.has(_t10)) {
+  const _t11 = _t8.get(_t10);
+  _t9 = _t11 == null ? _togi_none_1 : typeof _t11 === 'symbol' && Symbol.keyFor(_t11) !== undefined && Symbol.keyFor(_t11).startsWith('togi.none:') ? Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t11).slice(10), 10) + 1)) : _t11;
 } else {
-  _t8 = undefined;
+  _t9 = undefined;
 }
-console.log(_t8);
+console.log(_t9);
 let mapped = new Map([['k', 1]]);
 mapped.set('k', 2);
 console.log(mapped.get('k'));
