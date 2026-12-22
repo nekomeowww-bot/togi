@@ -259,6 +259,18 @@ fn measured_tuples_expand_only_when_they_overflow() {
 }
 
 #[test]
+fn measured_imports_expand_only_when_they_overflow() {
+  assert_eq!(
+    fmt("import { alpha, beta } from './mod.tg'\n"),
+    "import { alpha, beta } from './mod.tg'\n"
+  );
+  let long = "import { argumentNumberOne, argumentNumberTwo, argumentNumberThree, argumentNumberFour, argumentNumberFive } from './mod.tg'\n";
+  let out = assert_idempotent(long, FileKind::Tg);
+  assert!(out.contains("{\n  argumentNumberOne,\n"), "{out}");
+  assert!(out.contains("argumentNumberFive,\n}"), "{out}");
+}
+
+#[test]
 fn parse_errors_refused() {
   let err = format_source("fn broken( {\n", FileKind::Tg);
   assert!(err.is_err());
