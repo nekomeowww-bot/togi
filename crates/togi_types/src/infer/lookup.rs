@@ -506,14 +506,10 @@ impl Checker<'_> {
   fn instantiate_unknown_holes_in(&mut self, ty: &Type, in_function: bool) -> Type {
     match ty.data().clone() {
       TypeData::Unknown if in_function => self.fresh(),
-      TypeData::Unknown => ty.clone(),
-      TypeData::Array(elem) => {
-        Type::array(self.instantiate_unknown_holes_in(&elem, in_function))
-      },
+      TypeData::Array(elem) => Type::array(self.instantiate_unknown_holes_in(&elem, in_function)),
       TypeData::Set(elem) => Type::set(self.instantiate_unknown_holes_in(&elem, in_function)),
-      TypeData::Promise(elem) => {
-        Type::promise(self.instantiate_unknown_holes_in(&elem, in_function))
-      },
+      TypeData::Promise(elem) =>
+        Type::promise(self.instantiate_unknown_holes_in(&elem, in_function)),
       TypeData::Map(key, value) => Type::map(
         self.instantiate_unknown_holes_in(&key, in_function),
         self.instantiate_unknown_holes_in(&value, in_function),
@@ -524,7 +520,11 @@ impl Checker<'_> {
           .map(|elem| self.instantiate_unknown_holes_in(elem, in_function))
           .collect(),
       ),
-      TypeData::Function { params, ret, effects } => Type::function_with_effects(
+      TypeData::Function {
+        params,
+        ret,
+        effects,
+      } => Type::function_with_effects(
         params
           .iter()
           .map(|param| self.instantiate_unknown_holes_in(param, true))
@@ -536,7 +536,10 @@ impl Checker<'_> {
         fields: fields
           .iter()
           .map(|(name, field_ty)| {
-            (name.clone(), self.instantiate_unknown_holes_in(field_ty, in_function))
+            (
+              name.clone(),
+              self.instantiate_unknown_holes_in(field_ty, in_function),
+            )
           })
           .collect(),
         tail,

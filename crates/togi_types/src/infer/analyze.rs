@@ -52,19 +52,14 @@ impl Checker<'_> {
     );
     if useful.is_some() {
       let message = match kind {
-        "for" => {
+        "for" =>
           "refutable `for` pattern: a `for` pattern must match every element of its iterable"
-            .to_owned()
-        },
-        "let" => {
-          "refutable `let` pattern: a `let` pattern must match every value of its type; \
+            .to_owned(),
+        "let" => "refutable `let` pattern: a `let` pattern must match every value of its type; \
            use `let … else` or `match` for a pattern that can fail"
-            .to_owned()
-        },
-        _ => {
-          "refutable parameter pattern: a parameter pattern must match every value of its type"
-            .to_owned()
-        },
+          .to_owned(),
+        _ => "refutable parameter pattern: a parameter pattern must match every value of its type"
+          .to_owned(),
       };
       self.issues.push(TypeIssue::new(
         REFUTABLE_PARAMETER_CODE,

@@ -110,20 +110,22 @@ impl Checker<'_> {
     }
     match self.body.exprs.get(id.index()) {
       Some(Expr::Return(_) | Expr::Break | Expr::Continue) => true,
-      Some(Expr::Block { statements, tail }) => {
-        statements.iter().any(|statement| self.stmt_diverges(statement, depth + 1))
-          || tail.is_some_and(|tail| self.expr_diverges(tail, depth + 1))
-      },
+      Some(Expr::Block { statements, tail }) =>
+        statements
+          .iter()
+          .any(|statement| self.stmt_diverges(statement, depth + 1))
+          || tail.is_some_and(|tail| self.expr_diverges(tail, depth + 1)),
       Some(Expr::If {
         then_branch,
         else_branch: Some(else_branch),
         ..
-      }) => {
-        self.expr_diverges(*then_branch, depth + 1) && self.expr_diverges(*else_branch, depth + 1)
-      },
-      Some(Expr::Match { arms, .. }) => {
-        !arms.is_empty() && arms.iter().all(|arm| self.expr_diverges(arm.body, depth + 1))
-      },
+      }) =>
+        self.expr_diverges(*then_branch, depth + 1) && self.expr_diverges(*else_branch, depth + 1),
+      Some(Expr::Match { arms, .. }) =>
+        !arms.is_empty()
+          && arms
+            .iter()
+            .all(|arm| self.expr_diverges(arm.body, depth + 1)),
       _ => false,
     }
   }

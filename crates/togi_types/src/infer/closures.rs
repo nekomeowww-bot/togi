@@ -89,14 +89,13 @@ impl Checker<'_> {
           index: u16::try_from(index).unwrap_or(u16::MAX),
         };
         match expected_params.get(index) {
-          Some(expected_param) => {
+          Some(expected_param) =>
             if param.ty.is_some() {
               let expected_param = expected_param.clone();
               if !self.assignable_snapshot(&ty, &expected_param) {
                 self.mismatch(at, &expected_param, &ty);
               }
-            }
-          },
+            },
           None => {
             self.issues.push(TypeIssue::new(
               TYPE_MISMATCH_CODE,

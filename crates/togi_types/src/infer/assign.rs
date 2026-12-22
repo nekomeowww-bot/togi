@@ -227,8 +227,7 @@ impl Checker<'_> {
           // fields. A found open tail (a `{ a: Int }` parameter)
           // does not possess the missing field, so widening it to a
           // wider record fails, exactly like a closed row.
-          RowTail::Open => return false,
-          RowTail::Closed => return false,
+          RowTail::Open | RowTail::Closed => return false,
         },
       }
     }
