@@ -328,6 +328,7 @@ impl Discharge<'_> {
           let (start, end) = range.unwrap_or((0, 0));
           receipt.diagnostics.push(VerificationDiagnostic {
             file: self.file.to_owned(),
+            function: self.function_name.to_owned(),
             code: "togi/invariant-counterexample".to_owned(),
             message: format!(
               "loop invariant `{}` is false: {phase} has a counterexample",

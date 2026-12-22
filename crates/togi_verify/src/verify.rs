@@ -18,9 +18,16 @@ fn range_of(diagnostic: &Diagnostic) -> (u32, u32) {
   })
 }
 
-fn spec_slop(file: &str, message: &str, start: u32, end: u32) -> VerificationDiagnostic {
+fn spec_slop(
+  file: &str,
+  function: &str,
+  message: &str,
+  start: u32,
+  end: u32,
+) -> VerificationDiagnostic {
   VerificationDiagnostic {
     file: file.to_owned(),
+    function: function.to_owned(),
     code: "togi/spec-slop".to_owned(),
     message: message.to_owned(),
     severity: "warning".to_owned(),
@@ -188,6 +195,7 @@ fn collect(
       }
       receipt.diagnostics.push(VerificationDiagnostic {
         file: file_path.clone(),
+        function: String::new(),
         code: diagnostic.code().to_owned(),
         message: diagnostic.message().to_owned(),
         severity: if diagnostic.is_warning() {
@@ -316,6 +324,7 @@ fn check_result_slop(
         });
       receipt.spec_slop.push(spec_slop(
         &entry.file,
+        &entry.display_name,
         "ensures clause does not constrain result",
         start,
         end,
@@ -328,15 +337,20 @@ fn check_requires(
   function: &VFunction,
   solver: &dyn Solver,
   file: &str,
+  function_name: &str,
   receipt: &mut VerificationReceipt,
 ) -> bool {
   match smt::emit_requires_satisfiability(function) {
     Some(script) => match solver.check(&script) {
       SolverResult::Sat(_) => true,
       SolverResult::Unsat => {
-        receipt
-          .spec_slop
-          .push(spec_slop(file, "unsatisfiable requires", 0, 0));
+        receipt.spec_slop.push(spec_slop(
+          file,
+          function_name,
+          "unsatisfiable requires",
+          0,
+          0,
+        ));
         false
       },
       SolverResult::Unknown(_) | SolverResult::Unavailable(_) => false,
@@ -368,12 +382,18 @@ pub fn verify_package_with_solver(
   let functions = lower_all(&collected.pending, &collected.bodies, &pure, &mut receipt);
 
   for (index, (entry, with)) in collected.pending.iter().zip(&collected.bodies).enumerate() {
-    let function = &functions[index];
-    check_result_slop(entry, with, &mut receipt);
-    let requires_satisfied = check_requires(function, solver, &entry.file, &mut receipt);
     if !matches_only(only_prefix, &entry.file, &entry.display_name) {
       continue;
     }
+    let function = &functions[index];
+    check_result_slop(entry, with, &mut receipt);
+    let requires_satisfied = check_requires(
+      function,
+      solver,
+      &entry.file,
+      &entry.display_name,
+      &mut receipt,
+    );
     Discharge {
       file: &entry.file,
       function_name: &entry.display_name,

@@ -390,6 +390,43 @@ fn verify_check_lean_emitted_dir_exit_codes() {
 }
 
 #[test]
+fn verify_only_filters_and_names_spec_slop() {
+  let dir = root("only-slop");
+  write(
+    &dir,
+    "main.tg",
+    "#[ensures(result >= 0)]\n\
+     fn absVal(x: Int) -> Int = if x >= 0 { x } else { -x }\n\
+     #[ensures(x > 0)]\n\
+     fn vacuousFn(x: Int) -> Int = x\n",
+  );
+
+  let (status, stdout, stderr) = run(&dir, &[
+    dir.join("main.tg").to_str().unwrap(),
+    "--only",
+    "absVal",
+  ]);
+  assert_eq!(status, 0, "{stdout}\n{stderr}");
+  assert!(
+    !stdout.contains("spec-slop"),
+    "--only absVal must not print vacuousFn slop: {stdout}"
+  );
+
+  let (status, stdout, stderr) = run(&dir, &[
+    dir.join("main.tg").to_str().unwrap(),
+    "--only",
+    "vacuousFn",
+  ]);
+  assert_eq!(status, 0, "{stdout}\n{stderr}");
+  assert!(
+    stdout.contains("spec-slop")
+      && stdout.contains("vacuousFn")
+      && stdout.contains("does not constrain result"),
+    "selected-function slop must print with its name: {stdout}"
+  );
+}
+
+#[test]
 fn verify_package_directory() {
   let dir = root("package");
   write(&dir, "src/main.tg", CONTRACTED);

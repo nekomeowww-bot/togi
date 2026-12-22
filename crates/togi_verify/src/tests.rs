@@ -153,10 +153,11 @@ fn unsatisfiable_requires_is_spec_slop() {
   };
   let receipt = run_receipt(source, None, &solver);
   assert!(
-    receipt
-      .spec_slop
-      .iter()
-      .any(|d| d.code == "togi/spec-slop" && d.message.contains("unsatisfiable requires")),
+    receipt.spec_slop.iter().any(|d| {
+      d.code == "togi/spec-slop"
+        && d.function == "inc"
+        && d.message.contains("unsatisfiable requires")
+    }),
     "{receipt:?}"
   );
 }
@@ -764,6 +765,29 @@ fn js_only_exports_namespace_dep_call_axiom_names_sibling_dts() {
     "package tag from 'dep-togi' (node_modules/dep-togi/dist/index.d.ts): double",
     "{receipt:?}"
   );
+}
+
+#[test]
+fn spec_slop_is_filtered_by_only_and_names_function() {
+  let source = "#[ensures(result >= 0)]\n\
+                fn absVal(x: Int) -> Int = if x >= 0 { x } else { -x }\n\
+                #[ensures(x > 0)]\n\
+                fn vacuousFn(x: Int) -> Int = x\n";
+  let all = run_receipt(source, None, &unavailable());
+  assert!(
+    all.spec_slop.iter().any(|diagnostic| {
+      diagnostic.function == "vacuousFn" && diagnostic.message.contains("does not constrain result")
+    }),
+    "{all:?}"
+  );
+  let filtered = run_receipt(source, Some("absVal"), &unavailable());
+  assert!(
+    filtered.spec_slop.is_empty(),
+    "unselected-function slop must be filtered: {filtered:?}"
+  );
+  let selected = run_receipt(source, Some("vacuousFn"), &unavailable());
+  assert_eq!(selected.spec_slop.len(), 1, "{selected:?}");
+  assert_eq!(selected.spec_slop[0].function, "vacuousFn", "{selected:?}");
 }
 
 #[test]

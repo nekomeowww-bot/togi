@@ -54,6 +54,9 @@ pub struct ContractObligation {
 pub struct VerificationDiagnostic {
   /// Package-relative path of the file the diagnostic belongs to.
   pub file: String,
+  /// The owning function's name, or empty when the diagnostic is
+  /// not tied to one function.
+  pub function: String,
   /// The stable diagnostic code (`togi/…`).
   pub code: String,
   /// The diagnostic message.

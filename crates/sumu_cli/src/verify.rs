@@ -261,9 +261,14 @@ fn print_receipt(receipt: &togi_verify::VerificationReceipt) {
     }
   }
   for diagnostic in &receipt.spec_slop {
+    let function = if diagnostic.function.is_empty() {
+      String::new()
+    } else {
+      format!("{}: ", diagnostic.function)
+    };
     println!(
-      "  spec-slop {}: {} ({})",
-      diagnostic.file, diagnostic.message, diagnostic.code
+      "  spec-slop {} {}{} ({})",
+      diagnostic.file, function, diagnostic.message, diagnostic.code
     );
   }
   if !receipt.open_goals.is_empty() {
@@ -289,8 +294,9 @@ fn render_diagnostics_json_items(diagnostics: &[togi_verify::VerificationDiagnos
     }
     let _ = write!(
       out,
-      "{{\"file\":{},\"code\":{},\"severity\":{},\"message\":{},\"range\":{{\"start\":{},\"end\":{}}}}}",
+      "{{\"file\":{},\"function\":{},\"code\":{},\"severity\":{},\"message\":{},\"range\":{{\"start\":{},\"end\":{}}}}}",
       json_string(&diagnostic.file),
+      json_string(&diagnostic.function),
       json_string(&diagnostic.code),
       json_string(&diagnostic.severity),
       json_string(&diagnostic.message),
