@@ -78,6 +78,38 @@ impl Checker<'_> {
       } else {
         self.fresh()
       };
+      // #43: an annotated parameter must fit the expected parameter
+      // contravariantly, and the closure may not declare more
+      // parameters than the expected type has (fewer is fine, as in
+      // `assignable_function`). Snapshot so a failed check does not
+      // leave a generic instantiation half-bound.
+      if let Some((expected_params, _, _)) = &expected_fn {
+        let at = IssueAt::ClosureParam {
+          expr: id,
+          index: u16::try_from(index).unwrap_or(u16::MAX),
+        };
+        match expected_params.get(index) {
+          Some(expected_param) => {
+            if param.ty.is_some() {
+              let expected_param = expected_param.clone();
+              if !self.assignable_snapshot(&ty, &expected_param) {
+                self.mismatch(at, &expected_param, &ty);
+              }
+            }
+          },
+          None => {
+            self.issues.push(TypeIssue::new(
+              TYPE_MISMATCH_CODE,
+              format!(
+                "expected a function with {} parameter(s), found a closure with a parameter at position {} that the expected type does not have",
+                expected_params.len(),
+                index + 1
+              ),
+              at,
+            ));
+          },
+        }
+      }
       scope.insert(param.name.clone(), ty.clone());
       param_tys.push(ty);
       if let Some(pattern) = param.pattern {

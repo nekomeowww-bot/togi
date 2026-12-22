@@ -303,6 +303,37 @@ fn directly_called_closure_infers_its_argument_type() {
 }
 
 #[test]
+fn closure_param_annotation_checked_against_expected() {
+  // #43: an annotated closure parameter that does not fit the
+  // expected function type is a type error (and nothing else).
+  for source in [
+    "let f: fn(Int) -> Int = (s: String) => s.length\n",
+    "let f: fn(Int) -> Int = (a, b) => a + b.length\n",
+    "fn ap(f: fn(Int) -> Int) -> Int = f(1)\nlet r = ap((xs: Array<Int>) => xs.length)\n",
+    "fn apply<A, B>(f: fn(A) -> B, a: A) -> B = f(a)\nlet n: Int = apply((s: String) => s.length, 5)\n",
+    "fn compose<A, B, C>(f: fn(A) -> B, g: fn(B) -> C) -> fn(A) -> C = a => g(f(a))\nlet h = compose((n: Int) => 'x', (n: Int) => n + 1)\n",
+    "let xs: Array<Int> = [1]\nlet ys = xs.map((s: String) => s.length)\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+      "{source}: {diagnostics:?}"
+    );
+  }
+  // Matching annotations, supertype annotations, and fewer
+  // parameters than the expected type stay legal.
+  for source in [
+    "let f: fn(Int) -> Int = (n: Int) => n + 1\n",
+    "let f: fn(Int) -> Number = (n: Number) => n + 1\n",
+    "let f: fn(Int, Int) -> Int = (a: Int) => a\n",
+    "fn apply<A, B>(f: fn(A) -> B, a: A) -> B = f(a)\nlet n: Int = apply((s: String) => s.length, 'hi')\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+  }
+}
+
+#[test]
 fn nested_capture_in_an_inner_call_names_the_trap_and_the_fix() {
   // `_.price` lifts at `addTax`, not at the outer `map`: the error
   // must say so and point at the arrow/composition spellings.
