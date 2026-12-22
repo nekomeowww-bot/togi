@@ -163,6 +163,74 @@ impl<'a> Emitter<'a> {
     )
   }
 
+  /// `extern == option` with match-pattern semantics: the
+  /// `Option` side is `None` exactly when it encodes `undefined`,
+  /// and absence on the extern side is JS `null` (`== null`); a
+  /// `Some` payload must additionally be non-null on the extern
+  /// side and equal the decoded payload.
+  fn eq_extern_option_expr(
+    &mut self,
+    span: Span,
+    inner: &togi_types::Type,
+    ext: &str,
+    opt: &str,
+  ) -> Expression<'a> {
+    let opt_is_none = Expression::new_binary_expression(
+      span,
+      self.ident_expr(span, opt),
+      BinaryOperator::StrictEquality,
+      self.undefined_expr(span),
+      &self.builder,
+    );
+    let ext_is_null = Expression::new_binary_expression(
+      span,
+      self.ident_expr(span, ext),
+      BinaryOperator::Equality,
+      Expression::new_null_literal(span, &self.builder),
+      &self.builder,
+    );
+    let inner_eq = if inner.may_be_empty() {
+      let ext_name = self.fresh_temp();
+      let payload_name = self.fresh_temp();
+      let decoded = self.decode_option_expr(span, inner, || self.ident_expr(span, opt));
+      let body = self.eq_expr(
+        span,
+        inner,
+        &EqOperand::Name(ext_name.clone()),
+        &EqOperand::Name(payload_name.clone()),
+        1,
+      );
+      let formal = self.formal_params(&[ext_name, payload_name], &[], span);
+      let arrow = Expression::new_arrow_function_expression(
+        span,
+        false,
+        None,
+        formal,
+        None,
+        ArrowFunctionBody::from(body),
+        &self.builder,
+      );
+      self.call_expr(span, arrow, vec![self.ident_expr(span, ext), decoded])
+    } else {
+      self.eq_expr(
+        span,
+        inner,
+        &EqOperand::Name(ext.to_owned()),
+        &EqOperand::Name(opt.to_owned()),
+        1,
+      )
+    };
+    let ext_not_null = Expression::new_binary_expression(
+      span,
+      self.ident_expr(span, ext),
+      BinaryOperator::Inequality,
+      Expression::new_null_literal(span, &self.builder),
+      &self.builder,
+    );
+    let some_case = self.and_all(span, vec![ext_not_null, inner_eq]);
+    self.conditional_expr(span, opt_is_none, ext_is_null, some_case)
+  }
+
   fn eq_result_expr(
     &mut self,
     span: Span,
@@ -634,6 +702,28 @@ impl<'a> Emitter<'a> {
       l = capture;
     }
     sink.append(&mut r_sink);
+    // Type-directed extern-vs-Option equality (G3e), mirroring the
+    // `match_paths.rs` split: a JS `null` extern is absence under
+    // the loose `== null` test a `match` pattern uses, never the
+    // strict `=== undefined` of the `Option` encoding.
+    let extern_option = match (
+      self.expr_types.get(&left.0).cloned(),
+      self.expr_types.get(&right.0).cloned(),
+    ) {
+      (Some(lt), Some(rt)) if lt.is_extern() =>
+        rt.option_inner().map(|inner| (l.clone(), r.clone(), inner)),
+      (Some(lt), Some(rt)) if rt.is_extern() =>
+        lt.option_inner().map(|inner| (r.clone(), l.clone(), inner)),
+      _ => None,
+    };
+    if let Some((ext, opt, inner)) = extern_option {
+      let equality = self.eq_extern_option_expr(span, &inner, &ext, &opt);
+      return if negated {
+        Expression::new_unary_expression(span, UnaryOperator::LogicalNot, equality, &self.builder)
+      } else {
+        equality
+      };
+    }
     let structural_ty = [
       self.expr_types.get(&left.0).cloned(),
       self.expr_types.get(&right.0).cloned(),

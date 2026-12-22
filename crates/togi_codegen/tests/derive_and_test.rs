@@ -293,6 +293,75 @@ console.log('map sym:', m1 == m2, m2 == m1)\n";
   );
 }
 
+#[test]
+fn extern_option_equality_and_round_trip_runs_on_node() {
+  if !has_node() {
+    eprintln!("skipping node extern-option-eq test: no node on PATH");
+    return;
+  }
+  // G3e (audit sites #5/#10/#11/#12): an extern value is JS `null`
+  // when absent, while `None` encodes `undefined`. Comparing an
+  // extern against `None`/`Some(..)` must therefore read absence
+  // loosely (`== null`, as a `match` pattern does), and a `null`
+  // extern payload must round-trip through `Some(..).unwrap()` as
+  // `null`, not collapse to `undefined`.
+  let source = "\
+export fn elIsNone() -> Bool with Js {\n\
+  let el = document.getElementById('root')\n\
+  el == None\n\
+}\n\
+export fn elNotNone() -> Bool with Js {\n\
+  let el = document.getElementById('root')\n\
+  el != None\n\
+}\n\
+export fn reversedIsNone() -> Bool with Js {\n\
+  let el = document.getElementById('root')\n\
+  None == el\n\
+}\n\
+export fn guardDeref() -> String with Js {\n\
+  let el = document.getElementById('root')\n\
+  if el != None { el.id } else { 'no' }\n\
+}\n\
+export fn eqSomeInt(n: Int) -> Bool with Js {\n\
+  let el = document.getElementById('root')\n\
+  el == Some(n)\n\
+}\n\
+export fn eqSomeExtern() -> Bool with Js {\n\
+  let el = document.getElementById('root')\n\
+  let w = document.getElementById('root')\n\
+  el == Some(w)\n\
+}\n\
+export fn roundTripPreserves() -> Bool with Js {\n\
+  let el = document.getElementById('root')\n\
+  Some(el).unwrap() == el\n\
+}\n\
+export fn optIsNone(o: Option<Int>) -> Bool = o == None\n\
+export fn optEqSome(o: Option<Int>, n: Int) -> Bool = o == Some(n)\n";
+  let code = emit(source, false);
+  let stdout = run_node(
+    "extern-option-eq",
+    &code,
+    "import * as m from './m.js';\n\
+     globalThis.document = { getElementById: () => globalThis.__v };\n\
+     globalThis.__v = null;\n\
+     console.log(m.elIsNone(), m.elNotNone(), m.reversedIsNone());\n\
+     console.log(m.eqSomeInt(null), m.eqSomeExtern(), m.roundTripPreserves());\n\
+     console.log(m.guardDeref());\n\
+     globalThis.__v = 0;\n\
+     console.log(m.elIsNone(), m.elNotNone());\n\
+     globalThis.__v = { id: 'x1' };\n\
+     console.log(m.elIsNone(), m.elNotNone(), m.guardDeref());\n\
+     globalThis.__v = 5;\n\
+     console.log(m.eqSomeInt(5), m.roundTripPreserves());\n\
+     console.log(m.optIsNone(undefined), m.optEqSome(5, 5), m.optEqSome(undefined, 5));\n",
+  );
+  assert_eq!(
+    stdout.trim(),
+    "true false true\nfalse false true\nno\nfalse true\nfalse true x1\ntrue true\ntrue true false",
+    "extern/Option equality results:\n{stdout}\n{code}"
+  );
+}
+
 /// Compiles a multi-module package, emits every module to a temp
 /// dir, runs `entry` under node, and returns `(codes by path, stdout)`.
 fn compile_and_run_files(

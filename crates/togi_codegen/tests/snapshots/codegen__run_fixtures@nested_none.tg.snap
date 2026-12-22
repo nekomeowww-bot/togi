@@ -33,19 +33,19 @@ function describe3(opt) {
   }
 }
 let _t3;
-_t3 = undefined == null ? _togi_none_1 : undefined;
+_t3 = undefined === undefined ? _togi_none_1 : undefined;
 const nested = _t3;
 console.log(describe2(nested));
 console.log(describe2(undefined));
-console.log(describe2(7 == null ? _togi_none_1 : 7));
+console.log(describe2(7 === undefined ? _togi_none_1 : 7));
 let _t4;
-const _t5 = undefined == null ? _togi_none_1 : undefined;
-_t4 = _t5 == null ? _togi_none_1 : _t5 === _togi_none_1 ? _togi_none_2 : _t5;
+const _t5 = undefined === undefined ? _togi_none_1 : undefined;
+_t4 = _t5 === undefined ? _togi_none_1 : _t5 === _togi_none_1 ? _togi_none_2 : _t5;
 const deep = _t4;
 console.log(describe3(deep));
-const _t6 = 9 == null ? _togi_none_1 : 9;
-console.log(describe3(_t6 == null ? _togi_none_1 : _t6 === _togi_none_1 ? _togi_none_2 : _t6));
-console.log(describe3(undefined == null ? _togi_none_1 : undefined === _togi_none_1 ? _togi_none_2 : undefined));
+const _t6 = 9 === undefined ? _togi_none_1 : 9;
+console.log(describe3(_t6 === undefined ? _togi_none_1 : _t6 === _togi_none_1 ? _togi_none_2 : _t6));
+console.log(describe3(undefined === undefined ? _togi_none_1 : undefined === _togi_none_1 ? _togi_none_2 : undefined));
 console.log(describe3(undefined));
 function innerValue(opt) {
   const _t7 = opt === _togi_none_1 ? undefined : opt;
@@ -58,9 +58,9 @@ function innerValue(opt) {
     return -2;
   }
 }
-console.log(innerValue(undefined == null ? _togi_none_1 : undefined));
+console.log(innerValue(undefined === undefined ? _togi_none_1 : undefined));
 console.log(innerValue(undefined));
-console.log(innerValue(4 == null ? _togi_none_1 : 4));
+console.log(innerValue(4 === undefined ? _togi_none_1 : 4));
 function viaIfLet(opt) {
   const _t8 = opt;
   const _t9 = _t8 === _togi_none_1 ? undefined : _t8;
@@ -76,9 +76,9 @@ function viaIfLet(opt) {
     return 'outer none';
   }
 }
-console.log(viaIfLet(undefined == null ? _togi_none_1 : undefined));
+console.log(viaIfLet(undefined === undefined ? _togi_none_1 : undefined));
 console.log(viaIfLet(undefined));
-console.log(viaIfLet(3 == null ? _togi_none_1 : 3));
+console.log(viaIfLet(3 === undefined ? _togi_none_1 : 3));
 function viaLetElse(opt) {
   const _t10 = opt === _togi_none_1 ? undefined : opt;
   if (!(opt !== undefined)) {
@@ -92,7 +92,7 @@ function viaLetElse(opt) {
     return 'inner none';
   }
 }
-console.log(viaLetElse(undefined == null ? _togi_none_1 : undefined));
+console.log(viaLetElse(undefined === undefined ? _togi_none_1 : undefined));
 console.log(viaLetElse(undefined));
 function unwrapOuter(opt) {
   let _t11;
@@ -103,7 +103,7 @@ function unwrapOuter(opt) {
   return _t11;
 }
 let _t12;
-const _t13 = unwrapOuter(undefined == null ? _togi_none_1 : undefined);
+const _t13 = unwrapOuter(undefined === undefined ? _togi_none_1 : undefined);
 _t12 = _t13 == null;
 console.log(_t12);
 let _t14;
@@ -111,7 +111,7 @@ const _t15 = unwrapOuter(undefined);
 _t14 = _t15 == null;
 console.log(_t14);
 let _t16;
-const _t17 = unwrapOuter(5 == null ? _togi_none_1 : 5);
+const _t17 = unwrapOuter(5 === undefined ? _togi_none_1 : 5);
 _t16 = _t17 == null ? 0 : _t17;
 console.log(_t16);
 let _t18;
@@ -164,7 +164,7 @@ function lookupLabel(map, key) {
   const _t33 = key;
   if (_t31.has(_t33)) {
     const _t34 = _t31.get(_t33);
-    _t32 = _t34 == null ? _togi_none_1 : _t34;
+    _t32 = _t34 === undefined ? _togi_none_1 : _t34;
   } else {
     _t32 = undefined;
   }
@@ -188,7 +188,7 @@ let _t39;
 const _t40 = 'present';
 if (_t38.has(_t40)) {
   const _t41 = _t38.get(_t40);
-  _t39 = _t41 == null ? _togi_none_1 : _t41;
+  _t39 = _t41 === undefined ? _togi_none_1 : _t41;
 } else {
   _t39 = undefined;
 }
@@ -201,7 +201,7 @@ let _t45;
 const _t46 = 'absent';
 if (_t44.has(_t46)) {
   const _t47 = _t44.get(_t46);
-  _t45 = _t47 == null ? _togi_none_1 : _t47;
+  _t45 = _t47 === undefined ? _togi_none_1 : _t47;
 } else {
   _t45 = undefined;
 }
@@ -214,7 +214,7 @@ function popLabel(xs) {
   let _t50;
   if (_t49.length > 0) {
     const _t51 = _t49.pop();
-    _t50 = _t51 == null ? _togi_none_1 : _t51;
+    _t50 = _t51 === undefined ? _togi_none_1 : _t51;
   } else {
     _t50 = undefined;
   }
@@ -238,7 +238,7 @@ function atLabel(xs, index) {
   const _t56 = index;
   const _t57 = _t56 < 0 ? _t54.length + _t56 : _t56;
   if (_t57 >= 0 && _t57 < _t54.length) {
-    _t55 = _t54[_t57] == null ? _togi_none_1 : _t54[_t57];
+    _t55 = _t54[_t57] === undefined ? _togi_none_1 : _t54[_t57];
   } else {
     _t55 = undefined;
   }
@@ -256,7 +256,7 @@ function atLabel(xs, index) {
 console.log(atLabel([undefined], 0));
 console.log(atLabel([4], 0));
 console.log(atLabel([], 3));
-const boxed = [undefined, 2].map((value) => value == null ? _togi_none_1 : value);
+const boxed = [undefined, 2].map((value) => value === undefined ? _togi_none_1 : value);
 let _t59;
 const _t60 = boxed[0];
 const _t61 = _t60 === _togi_none_1 ? undefined : _t60;
@@ -289,7 +289,7 @@ let _t65;
 let _t67;
 const _t68 = okNone;
 if (_t68.ok === true) {
-  _t67 = _t68.value == null ? _togi_none_1 : _t68.value;
+  _t67 = _t68.value === undefined ? _togi_none_1 : _t68.value;
 } else {
   _t67 = undefined;
 }
@@ -300,7 +300,7 @@ let _t69;
 let _t71;
 const _t72 = okNone;
 if (_t72.ok === true) {
-  _t71 = _t72.value == null ? _togi_none_1 : _t72.value;
+  _t71 = _t72.value === undefined ? _togi_none_1 : _t72.value;
 } else {
   _t71 = undefined;
 }
@@ -321,7 +321,7 @@ function findLabel(xs) {
   for (let _t78 = 0; _t78 < _t75.length; _t78++) {
     const _t79 = _t75[_t78];
     if (_t77(_t79, _t78, _t75)) {
-      _t76 = _t79 == null ? _togi_none_1 : _t79;
+      _t76 = _t79 === undefined ? _togi_none_1 : _t79;
       break;
     }
   }

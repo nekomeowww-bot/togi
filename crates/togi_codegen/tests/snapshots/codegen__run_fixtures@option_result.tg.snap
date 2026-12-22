@@ -18,7 +18,7 @@ console.log(first(undefined));
 console.log(JSON.stringify([1, 2]));
 let _t0;
 _t0 = undefined;
-console.log(_t0 === undefined && undefined === undefined || _t0 !== undefined && undefined !== undefined && ((_t1, _t2) => _t1 === _t2)(typeof _t0 === 'symbol' && Symbol.keyFor(_t0) !== undefined && Symbol.keyFor(_t0).startsWith('togi.none:') ? parseInt(Symbol.keyFor(_t0).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t0).slice(10), 10) - 1)) : _t0, typeof undefined === 'symbol' && Symbol.keyFor(undefined) !== undefined && Symbol.keyFor(undefined).startsWith('togi.none:') ? parseInt(Symbol.keyFor(undefined).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(undefined).slice(10), 10) - 1)) : undefined));
+console.log(_t0 === undefined ? undefined == null : undefined != null && ((_t1, _t2) => _t1 === _t2)(undefined, typeof _t0 === 'symbol' && Symbol.keyFor(_t0) !== undefined && Symbol.keyFor(_t0).startsWith('togi.none:') ? parseInt(Symbol.keyFor(_t0).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t0).slice(10), 10) - 1)) : _t0));
 console.log(JSON.stringify({
   ok: true,
   value: 3

@@ -111,6 +111,38 @@ impl<'a> Emitter<'a> {
     )
   }
 
+  /// Whether an encoded payload reads as empty: strict
+  /// `=== undefined` for `Option` payloads (whose empty spelling
+  /// is only `undefined`/a marker, never JS `null`); the loose
+  /// `== null` for every other possibly-empty payload, where the
+  /// marker shift must also catch a JS `null` (an `Extern`
+  /// payload's absence spelling, preserved by the `Extern` decode
+  /// in [`Self::decode_option_expr`]).
+  pub fn empty_payload_test(
+    &self,
+    span: Span,
+    payload_ty: &togi_types::Type,
+    value: Expression<'a>,
+  ) -> Expression<'a> {
+    if payload_ty.option_inner().is_some() {
+      Expression::new_binary_expression(
+        span,
+        value,
+        BinaryOperator::StrictEquality,
+        self.undefined_expr(span),
+        &self.builder,
+      )
+    } else {
+      Expression::new_binary_expression(
+        span,
+        value,
+        BinaryOperator::Equality,
+        Expression::new_null_literal(span, &self.builder),
+        &self.builder,
+      )
+    }
+  }
+
   /// Encodes a payload of type `payload_ty` as an `Option` value
   /// (ADR-0015): the identity when the payload cannot be empty;
   /// otherwise an empty payload (`undefined`, or a marker `n`)
@@ -139,22 +171,10 @@ impl<'a> Emitter<'a> {
           alternate,
         );
       }
-      let is_null = Expression::new_binary_expression(
-        span,
-        make(),
-        BinaryOperator::Equality,
-        Expression::new_null_literal(span, &self.builder),
-        &self.builder,
-      );
+      let is_null = self.empty_payload_test(span, payload_ty, make());
       self.conditional_expr(span, is_null, self.none_symbol_expr(span, 1), alternate)
     } else {
-      let is_null = Expression::new_binary_expression(
-        span,
-        make(),
-        BinaryOperator::Equality,
-        Expression::new_null_literal(span, &self.builder),
-        &self.builder,
-      );
+      let is_null = self.empty_payload_test(span, payload_ty, make());
       let deeper = {
         let depth = Expression::new_binary_expression(
           span,
@@ -182,7 +202,9 @@ impl<'a> Emitter<'a> {
   /// Decodes an encoded `Option<T>` value to the encoded `T`
   /// (ADR-0015): the identity when `T` cannot be empty; otherwise
   /// a marker `n` shifts down one level (marker 1 is the empty
-  /// `T`: `undefined`), the mirror image of [`Self::encode_some_expr`].
+  /// `T`: `undefined`, except an `Extern` payload whose empty
+  /// marker is JS `null`), the mirror image of
+  /// [`Self::encode_some_expr`].
   pub fn decode_option_expr(
     &self,
     span: Span,
@@ -224,7 +246,14 @@ impl<'a> Emitter<'a> {
             self.lower_number(span, "1"),
             &self.builder,
           ),
-          self.undefined_expr(span),
+          // An `Extern` payload's empty marker stands for JS
+          // `null` (its absence spelling in the shadow type), not
+          // `undefined`: `Some(null)` must round-trip as `null`.
+          if payload_ty.is_extern() {
+            Expression::new_null_literal(span, &self.builder)
+          } else {
+            self.undefined_expr(span)
+          },
           self.none_symbol_dynamic_expr(
             span,
             Expression::new_binary_expression(

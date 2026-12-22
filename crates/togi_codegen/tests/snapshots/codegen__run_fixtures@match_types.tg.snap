@@ -37,8 +37,8 @@ function nested(opt) {
     return 'nothing';
   }
 }
-console.log(nested(3 == null ? _togi_none_1 : 3));
-console.log(nested(undefined == null ? _togi_none_1 : undefined));
+console.log(nested(3 === undefined ? _togi_none_1 : 3));
+console.log(nested(undefined === undefined ? _togi_none_1 : undefined));
 console.log(nested(undefined));
 function respond(result) {
   if (!result.ok && result.error.length > 3) {

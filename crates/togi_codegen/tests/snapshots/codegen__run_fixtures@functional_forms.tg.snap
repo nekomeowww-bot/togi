@@ -89,10 +89,10 @@ if (_t5 === 21) {
 }
 console.log(_t4);
 let _t6;
-_t6 = 3 == null ? _togi_none_1 : 3;
+_t6 = 3 === undefined ? _togi_none_1 : 3;
 const nested = _t6;
 let _t7;
-_t7 = 3 == null ? _togi_none_1 : 3;
+_t7 = 3 === undefined ? _togi_none_1 : 3;
 console.log(nested === undefined && _t7 === undefined || nested !== undefined && _t7 !== undefined && ((_t8, _t9) => _t8 === undefined && _t9 === undefined || _t8 !== undefined && _t9 !== undefined && _t8 === _t9)(nested === _togi_none_1 ? undefined : nested, _t7 === _togi_none_1 ? undefined : _t7));
 const deep = [{
   ok: true,
