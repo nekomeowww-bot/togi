@@ -430,3 +430,56 @@ fn untagged_replacement_dts_for_imported_locked_dep_drifts() {
   }
   let _ = fs::remove_dir_all(&app);
 }
+
+#[test]
+fn build_pins_togi_dep_when_exports_names_only_js_entry() {
+  let cases = [
+    (
+      "js-sibling",
+      "{\n  \"name\": \"dep-togi\",\n  \"version\": \"1.2.3\",\n  \"exports\": {\n    \".\": {\n      \"import\": \"./dist/index.js\"\n    }\n  }\n}\n",
+      "node_modules/dep-togi/dist/index.js",
+      "node_modules/dep-togi/dist/index.d.ts",
+    ),
+    (
+      "mjs-sibling",
+      "{\n  \"name\": \"dep-togi\",\n  \"version\": \"1.2.3\",\n  \"exports\": {\n    \".\": {\n      \"import\": \"./dist/index.mjs\"\n    }\n  }\n}\n",
+      "node_modules/dep-togi/dist/index.mjs",
+      "node_modules/dep-togi/dist/index.d.mts",
+    ),
+    (
+      "top-level-types",
+      "{\n  \"name\": \"dep-togi\",\n  \"version\": \"1.2.3\",\n  \"types\": \"./types/index.d.ts\",\n  \"exports\": \"./dist/index.js\"\n}\n",
+      "node_modules/dep-togi/dist/index.js",
+      "node_modules/dep-togi/types/index.d.ts",
+    ),
+  ];
+
+  for (name, pkg_json, js_rel, dts_rel) in cases {
+    let app = root(name);
+    write(&app, "package.json", "{\n  \"name\": \"app\"\n}\n");
+    write(&app, "node_modules/dep-togi/package.json", pkg_json);
+    write(&app, dts_rel, DEP_DTS);
+    write(
+      &app,
+      js_rel,
+      "export function double(x) { return x * 2; }\n",
+    );
+    write(
+      &app,
+      "src/main.tg",
+      "import { double } from 'dep-togi'\n\nconsole.log(double(21))\n",
+    );
+
+    let (status, _stdout, stderr) = run_togi(&app, "build", ".");
+    assert_eq!(status, 0, "{name}: build must pass: {stderr}");
+    let lock = app.join("togi.lock");
+    let text = fs::read_to_string(&lock).unwrap_or_else(|_| {
+      panic!("{name}: togi.lock must be written beside package.json: {stderr}")
+    });
+    assert!(
+      text.contains("\"dep-togi\"") && text.contains("\"version\": \"1.2.3\""),
+      "{name}: lock must pin dep-togi:\n{text}"
+    );
+    let _ = fs::remove_dir_all(&app);
+  }
+}

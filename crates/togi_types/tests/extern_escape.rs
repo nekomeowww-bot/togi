@@ -609,3 +609,73 @@ fn async_escape_via_bare_exports_types_and_deep_chains_is_rejected() {
     assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
   }
 }
+
+#[test]
+fn bare_exports_js_entry_resolves_sibling_and_top_level_dts() {
+  static COUNTER: AtomicUsize = AtomicUsize::new(0);
+  let dts = "/** @togi-interface 1 */\n\n\
+    /** @togi fn double(x: Int) -> Int */\n\
+    export function double(x: number): number;\n\
+    export declare const api: { register: (f: () => void) => void };\n";
+  let run = |pkg_json: &str, dts_rel: &str, main: &str| -> Vec<String> {
+    let dir = std::env::temp_dir().join(format!(
+      "togi-escape-js-export-{}-{}",
+      std::process::id(),
+      COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let pkg = dir.join("node_modules/dep-togi");
+    std::fs::create_dir_all(pkg.join("dist")).expect("dist dir");
+    std::fs::write(pkg.join("package.json"), pkg_json).expect("package.json");
+    let dts_path = pkg.join(dts_rel);
+    std::fs::create_dir_all(dts_path.parent().unwrap()).expect("dts dir");
+    std::fs::write(&dts_path, dts).expect("dts");
+    std::fs::write(
+      pkg.join("dist/index.js"),
+      "export function double(x) { return x * 2; }\nexport const api = {};\n",
+    )
+    .expect("index.js");
+    let db = Database::default();
+    let file = SourceFile::new(&db, "main.tg".to_owned(), main.to_owned(), FileKind::Tg);
+    let package = Package::new(&db, dir.to_string_lossy().into_owned(), vec![file]);
+    let diagnostics = togi_types::module_diagnostics(&db, package, file)
+      .iter()
+      .map(|diagnostic| format!("{}: {}", diagnostic.code(), diagnostic.message()))
+      .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    diagnostics
+  };
+
+  let cases = [
+    (
+      "{\n  \"name\": \"dep-togi\",\n  \"exports\": { \".\": { \"import\": \"./dist/index.js\" } }\n}\n",
+      "dist/index.d.ts",
+    ),
+    (
+      "{\n  \"name\": \"dep-togi\",\n  \"types\": \"./types/index.d.ts\",\n  \"exports\": \"./dist/index.js\"\n}\n",
+      "types/index.d.ts",
+    ),
+  ];
+
+  for (pkg_json, dts_rel) in cases {
+    // `@togi` interface typechecking must reject a String passed to `Int`.
+    let type_diags = run(
+      pkg_json,
+      dts_rel,
+      "import { double } from 'dep-togi'\nexport fn go() -> Int = double('bad')\n",
+    );
+    assert!(
+      type_diags.iter().any(|d| d.contains("togi/type-mismatch")),
+      "expected @togi interface type-mismatch for {dts_rel}, got {type_diags:?}"
+    );
+    // `Async` escape checking must read the declaration, not `dist/index.js`.
+    let escape_diags = run(
+      pkg_json,
+      dts_rel,
+      "import { api } from 'dep-togi'\n\
+       fn later() -> Int with Async = 1\n\
+       export fn go() -> () with Js = api.register(() => later().await)\n",
+    );
+    assert_async_rejected(&escape_diags);
+  }
+}

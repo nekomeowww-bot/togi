@@ -438,29 +438,54 @@ fn find_pkg_dir(root: &Path, pkg: &str) -> Option<PathBuf> {
   None
 }
 
-/// Path candidates for one `package.json`-relative target string,
-/// mirroring the compiler's own `.d.ts` resolution: the path itself,
-/// plus the `.d.ts` sibling of a JS path or the `index.d.ts` of an
-/// extensionless one.
+fn is_dts_path(path: &Path) -> bool {
+  let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+    return false;
+  };
+  name.ends_with(".d.ts") || name.ends_with(".d.mts") || name.ends_with(".d.cts")
+}
+
+/// Declaration path candidates for one `package.json`-relative target
+/// string, mirroring the compiler's own `.d.ts` resolution: a
+/// declaration file as written, the sibling declaration(s) of a JS
+/// path (`.js` → `.d.ts`, `.mjs` → `.d.mts`/`.d.ts`, `.cjs` →
+/// `.d.cts`/`.d.ts`), or the declaration/index forms of an
+/// extensionless one. Non-declaration files are never added.
 fn add_candidate(cands: &mut Vec<PathBuf>, pkg_dir: &Path, rel: &str) {
   let rel = rel.strip_prefix("./").unwrap_or(rel);
   if rel.is_empty() {
     return;
   }
   let path = pkg_dir.join(rel);
-  cands.push(path.clone());
+  if is_dts_path(&path) {
+    cands.push(path);
+    return;
+  }
   let name = path
     .file_name()
     .and_then(|n| n.to_str())
     .unwrap_or_default();
-  if matches!(
-    path.extension().and_then(|e| e.to_str()),
-    Some("js" | "mjs" | "cjs")
-  ) {
-    cands.push(path.with_extension("d.ts"));
-  } else if !name.contains('.') {
-    cands.push(path.with_extension("d.ts"));
-    cands.push(path.join("index.d.ts"));
+  match path.extension().and_then(|e| e.to_str()) {
+    Some("js") => {
+      cands.push(path.with_extension("d.ts"));
+    },
+    Some("mjs") => {
+      cands.push(path.with_extension("d.mts"));
+      cands.push(path.with_extension("d.ts"));
+    },
+    Some("cjs") => {
+      cands.push(path.with_extension("d.cts"));
+      cands.push(path.with_extension("d.ts"));
+    },
+    _ if !name.contains('.') => {
+      cands.push(path.with_extension("d.ts"));
+      cands.push(path.with_extension("d.mts"));
+      cands.push(path.with_extension("d.cts"));
+      cands.push(path.join("index.d.ts"));
+      cands.push(path.join("index.d.mts"));
+      cands.push(path.join("index.d.cts"));
+    },
+    _ => {},
   }
 }
 
@@ -572,7 +597,7 @@ fn resolve_dts(pkg_dir: &Path, pkg_json: Option<&serde_json::Value>, sub: &str) 
     if has_exports && !exports_matched {
       return None;
     }
-    if sub.is_empty() && (cands.is_empty() || !has_exports) {
+    if sub.is_empty() {
       for field in ["types", "typings"] {
         if let Some(s) = json.get(field).and_then(serde_json::Value::as_str) {
           add_candidate(&mut cands, pkg_dir, s);
@@ -580,7 +605,7 @@ fn resolve_dts(pkg_dir: &Path, pkg_json: Option<&serde_json::Value>, sub: &str) 
       }
     }
     if has_exports {
-      return cands.into_iter().find(|p| p.is_file());
+      return cands.into_iter().find(|p| p.is_file() && is_dts_path(p));
     }
   }
   if sub.is_empty() {
@@ -589,7 +614,7 @@ fn resolve_dts(pkg_dir: &Path, pkg_json: Option<&serde_json::Value>, sub: &str) 
   } else {
     add_candidate(&mut cands, pkg_dir, &format!("./{sub}"));
   }
-  cands.into_iter().find(|p| p.is_file())
+  cands.into_iter().find(|p| p.is_file() && is_dts_path(p))
 }
 
 /// The `*` capture when `key` (an `exports` key like `./dist/*`)

@@ -737,6 +737,36 @@ fn subpath_namespace_dep_call_axiom_names_the_subpath_file() {
 }
 
 #[test]
+fn js_only_exports_namespace_dep_call_axiom_names_sibling_dts() {
+  let dir = tempfile::tempdir().unwrap();
+  let root = dir.path();
+  write_dep(
+    root,
+    "node_modules/dep-togi/package.json",
+    "{\n  \"name\": \"dep-togi\",\n  \"exports\": {\n    \".\": {\n      \"import\": \"./dist/index.js\"\n    }\n  }\n}\n",
+  );
+  write_dep(root, "node_modules/dep-togi/dist/index.d.ts", TAGGED_DTS);
+  write_dep(
+    root,
+    "node_modules/dep-togi/dist/index.js",
+    "export function double(x) { return x * 2; }\n",
+  );
+  let source = "import * as dep from 'dep-togi'\n\n\
+                export fn bump(x: Int) -> Int = dep.double(x) + 1\n";
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tg".to_owned(), source.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, root.to_string_lossy().into_owned(), vec![file]);
+  let receipt = verify_package_with_solver(&db, package, None, &unavailable());
+  assert_eq!(receipt.axioms.len(), 1, "{receipt:?}");
+  assert_eq!(receipt.axioms[0].callee, "dep.double", "{receipt:?}");
+  assert_eq!(
+    receipt.axioms[0].reason,
+    "package tag from 'dep-togi' (node_modules/dep-togi/dist/index.d.ts): double",
+    "{receipt:?}"
+  );
+}
+
+#[test]
 fn ensures_without_result_is_spec_slop_even_without_solver() {
   let source = "#[ensures(x > 0)]\nfn f(x: Int) -> Int = x\n";
   let receipt = run_receipt(source, None, &unavailable());
