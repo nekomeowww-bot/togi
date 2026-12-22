@@ -443,6 +443,21 @@ mod tests {
     );
   }
 
+  #[test]
+  fn scan_pairs_window_stays_inside_container() {
+    // A domain enum whose pairs payload is NOT self-referential must
+    // not be flagged just because a later variant mentions Self.
+    let domain =
+      "enum ReceiverShape { Str, Array, Map, Record(Vec<(String, Type)>), Union(Vec<Self>) }";
+    assert!(
+      scan_text_for_json_value_types("x.rs", domain).is_empty(),
+      "domain enum with non-self pairs payload must not be flagged"
+    );
+    // The real pairs shape is still caught.
+    let json_like = "enum Val { Null, Bool, Str, Array(Vec<Self>), Object(Vec<(String, Self)>) }";
+    assert_eq!(scan_text_for_json_value_types("x.rs", json_like).len(), 1);
+  }
+
   fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
       return;
@@ -590,15 +605,35 @@ mod tests {
 
   /// The object-as-pairs signature: `Vec<(String, <self>)>`, a
   /// `Map<String, <self>>`, or similar, with whitespace removed.
+  /// The payload window ends at the matching container close, so a
+  /// following variant's `Self` (e.g. `Union(Vec<Self>)` after a
+  /// `Record(Vec<(String, Type)>)`) cannot be mistaken for the
+  /// pairs payload.
   fn has_pairs_payload(body: &str, name: &str) -> bool {
     let compact: String = body.chars().filter(|ch| !ch.is_whitespace()).collect();
-    for needle in ["Vec<(String,", "Map<String,", "IndexMap<String,"] {
+    // (needle, container depth just after the needle)
+    for (needle, depth) in [
+      ("Vec<(String,", 2usize),
+      ("Map<String,", 1),
+      ("IndexMap<String,", 1),
+    ] {
       let mut from = 0;
       while let Some(rel) = compact[from ..].find(needle) {
         let start = from + rel + needle.len();
-        let mut end = (start + 64).min(compact.len());
-        while end > start && !compact.is_char_boundary(end) {
-          end -= 1;
+        let mut end = compact.len();
+        let mut d = depth;
+        for (i, ch) in compact[start ..].char_indices() {
+          match ch {
+            '(' | '[' | '<' => d += 1,
+            ')' | ']' | '>' => {
+              d -= 1;
+              if d == 0 {
+                end = start + i;
+                break;
+              }
+            },
+            _ => {},
+          }
         }
         let window = &compact[start .. end];
         if body_has_token(window, name) || body_has_token(window, "Self") {
