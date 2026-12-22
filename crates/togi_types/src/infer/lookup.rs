@@ -420,14 +420,29 @@ impl Checker<'_> {
   }
 
   pub(super) fn module_binding(&mut self, name: &str) -> Option<Type> {
+    // Which bindings are visible mirrors HIR resolution
+    // (`resolution/bodies.rs`): a top-level statement body sees the
+    // top-level `let`s before it; a `fn` body (called later, if at
+    // all) sees them all. Within the visible set the *last* binding
+    // of a name wins (#45: shadowing resolves to the nearest
+    // binding, never the first).
+    let caller_is_top_level = matches!(
+      self.tree.items.get(self.item_id.index()),
+      Some(Item::TopLevel(_))
+    );
+    let mut found: Option<Type> = None;
     for item in self.tree.items.clone() {
+      if caller_is_top_level && item.id().index() >= self.item_id.index() {
+        break;
+      }
       match &item {
         Item::Function(fn_item) if fn_item.name == name && !fn_item.is_method() => {
-          return Some(self.module_fn_type(fn_item.id));
+          found = Some(self.module_fn_type(fn_item.id));
         },
         Item::TopLevel(top) => {
           if let Some(ty) = self.top_level_let_annotation(top.id, name) {
-            return Some(ty);
+            found = Some(ty);
+            continue;
           }
           // Only probe this item's inferred binding type when it
           // actually binds `name`: probing every top-level item would
@@ -443,9 +458,22 @@ impl Checker<'_> {
           }
           // An unannotated top-level `let` from an earlier item (or any
           // top-level `let` seen from a function body): reuse that
-          // item's inferred binding type when it is fully determined.
-          // Top-level-to-top-level lookups only go backwards in source
-          // order, so this chain cannot cycle.
+          // item's inferred binding type. Top-level-to-top-level
+          // lookups only go backwards in source order, so this chain
+          // cannot cycle.
+          //
+          // #44: a binding whose type still has undetermined parts
+          // (`contains_unknown`, pruned inference variables) used to
+          // be dropped here, so every later use got a fresh variable
+          // and the uses never had to agree. The stored type is now
+          // the binding's type at every use (cached in
+          // `module_lets` by `lookup`): holes outside a function
+          // type stay `Unknown`, so a use that needs a concrete
+          // type mismatches instead of re-typing the binding, while
+          // holes inside a function type are instantiation
+          // variables (`let g = Array::from` uses `g` at whatever
+          // element type the call has). An `Extern` binding likewise
+          // stays `Extern` instead of a fresh variable per use.
           if self.allows_top_infer(top.id)
             && !self.in_same_cyclic_scc(top.id)
             && let Some(bound) = infer_body(self.db, self.package, self.file, top.id)
@@ -453,16 +481,82 @@ impl Checker<'_> {
               .iter()
               .find(|binding| binding.name == name)
               .map(|binding| binding.ty.clone())
-            && !contains_unknown(&bound)
-            && !bound.is_extern()
           {
-            return Some(bound);
+            found = Some(self.instantiate_unknown_holes(&bound));
           }
         },
         _ => {},
       }
     }
-    None
+    found
+  }
+
+  /// Instantiates the `Unknown` holes of a stored top-level binding
+  /// type that sit inside a function type (#44): a stored function
+  /// (`let g = Array::from`) is instantiated at each use like a
+  /// module-level generic function. Holes outside any function type
+  /// (an empty array's element, `None`'s payload) stay `Unknown` —
+  /// they are undetermined, not generic — so a later use requiring
+  /// a concrete type is a mismatch (annotate the binding to pin
+  /// it) rather than a fresh variable that agrees with anything.
+  pub(super) fn instantiate_unknown_holes(&mut self, ty: &Type) -> Type {
+    self.instantiate_unknown_holes_in(ty, false)
+  }
+
+  fn instantiate_unknown_holes_in(&mut self, ty: &Type, in_function: bool) -> Type {
+    match ty.data().clone() {
+      TypeData::Unknown if in_function => self.fresh(),
+      TypeData::Unknown => ty.clone(),
+      TypeData::Array(elem) => {
+        Type::array(self.instantiate_unknown_holes_in(&elem, in_function))
+      },
+      TypeData::Set(elem) => Type::set(self.instantiate_unknown_holes_in(&elem, in_function)),
+      TypeData::Promise(elem) => {
+        Type::promise(self.instantiate_unknown_holes_in(&elem, in_function))
+      },
+      TypeData::Map(key, value) => Type::map(
+        self.instantiate_unknown_holes_in(&key, in_function),
+        self.instantiate_unknown_holes_in(&value, in_function),
+      ),
+      TypeData::Tuple(elems) => Type::tuple(
+        elems
+          .iter()
+          .map(|elem| self.instantiate_unknown_holes_in(elem, in_function))
+          .collect(),
+      ),
+      TypeData::Function { params, ret, effects } => Type::function_with_effects(
+        params
+          .iter()
+          .map(|param| self.instantiate_unknown_holes_in(param, true))
+          .collect(),
+        self.instantiate_unknown_holes_in(&ret, true),
+        effects,
+      ),
+      TypeData::Record { fields, tail } => Type::new(TypeData::Record {
+        fields: fields
+          .iter()
+          .map(|(name, field_ty)| {
+            (name.clone(), self.instantiate_unknown_holes_in(field_ty, in_function))
+          })
+          .collect(),
+        tail,
+      }),
+      TypeData::Nominal { decl, name, args } => Type::new(TypeData::Nominal {
+        decl,
+        name,
+        args: args
+          .iter()
+          .map(|arg| self.instantiate_unknown_holes_in(arg, in_function))
+          .collect(),
+      }),
+      TypeData::Union(members) => Type::new(TypeData::Union(
+        members
+          .iter()
+          .map(|member| self.instantiate_unknown_holes_in(member, in_function))
+          .collect(),
+      )),
+      _ => ty.clone(),
+    }
   }
 
   /// Whether inferring the top-level item `target` from this body is

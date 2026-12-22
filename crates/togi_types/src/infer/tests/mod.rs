@@ -334,6 +334,57 @@ fn closure_param_annotation_checked_against_expected() {
 }
 
 #[test]
+fn top_level_let_binding_type_is_stored_not_fresh_per_use() {
+  // #44: an underdetermined top-level `let` keeps one binding type
+  // for every later use; a use that needs a different concrete type
+  // is a mismatch instead of silently re-typing the binding.
+  for source in [
+    "let mut xs = []\nxs.push(1)\nlet t: Array<String> = xs\nlet s: String = t[0]\nconsole.log(s.length)\n",
+    "let mut cache = None\ncache = Some(1)\nlet s: Option<String> = cache\nlet n: Int = match s { Some(v) => v.length, None => 0 }\nconsole.log(n)\n",
+    "let mut m = Map::new()\nm.set('a', 1)\nlet v: Option<String> = m.get('a')\nconsole.log(v)\n",
+    "let mut xs = []\nfn useIt() -> String {\n  xs.push(1)\n  let s: String = xs[0]\n  s\n}\nconsole.log(useIt())\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+      "{source}: {diagnostics:?}"
+    );
+  }
+  // Annotated top-level bindings keep their declared type at every
+  // use, and a determined inferred binding flows normally.
+  for source in [
+    "let mut xs: Array<Int> = []\nxs.push(1)\nlet n: Int = xs[0]\nconsole.log(n)\n",
+    "let mut xs = [1]\nxs.push(2)\nlet n: Int = xs[0]\nconsole.log(n)\n",
+    "let x = 'a'\nlet n: Int = x.length\nconsole.log(n)\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+  }
+}
+
+#[test]
+fn top_level_shadowing_resolves_to_nearest_binding() {
+  // #45: a later top-level `let` shadows the earlier one for every
+  // later reference (top-level statements and function bodies).
+  for source in [
+    "let x: Int = 1\nlet x = 'a'\nlet y: Int = x\nfn f() -> Int = x\nconsole.log(y, f())\n",
+    "let x = 'a'\nlet x = x.length\nfn f() -> String = x\nconsole.log(f())\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+      "{source}: {diagnostics:?}"
+    );
+  }
+  // Shadowing with a compatible type stays legal, and the second
+  // binding's own initializer sees the first binding.
+  let diagnostics = check("let x: Int = 1\nlet x = 2\nlet y: Int = x\nconsole.log(y)\n");
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+  let diagnostics = check("let x = 'a'\nlet x = x.length\nlet n: Int = x\nconsole.log(n)\n");
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
 fn nested_capture_in_an_inner_call_names_the_trap_and_the_fix() {
   // `_.price` lifts at `addTax`, not at the outer `map`: the error
   // must say so and point at the arrow/composition spellings.
