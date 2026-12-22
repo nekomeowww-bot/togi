@@ -1,4 +1,5 @@
 use std::{
+  collections::BTreeMap,
   path::{Path, PathBuf},
   process::ExitCode,
 };
@@ -35,6 +36,37 @@ pub fn build(path: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode {
   }
 }
 
+/// Report inputs that differ only by `.tg`/`.tgx` extension.
+///
+/// Both emit `<stem>.d.ts`, outside JSX preserve they also emit the
+/// same `<stem>.js`, and in preserve mode the stale opposite-extension
+/// cleanup would delete the sibling's output, so one module silently
+/// overwrites the other. Naming the collision (rather than renaming
+/// outputs) keeps the documented output layout. Returns whether any
+/// collision was reported.
+fn report_output_stem_collisions(rels: &[&str], out_root: &Path) -> bool {
+  let mut by_stem: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+  for rel in rels {
+    let stem = Path::new(rel)
+      .with_extension("")
+      .to_string_lossy()
+      .replace('\\', "/");
+    by_stem.entry(stem).or_default().push(rel);
+  }
+  let mut reported = false;
+  for (stem, inputs) in by_stem.into_iter().filter(|(_, inputs)| inputs.len() > 1) {
+    reported = true;
+    eprintln!(
+      "error: output stem collision: {} share one output stem: both would write {} \
+       (and the same .js output outside JSX-preserve mode); rename one file so each \
+       module has its own stem",
+      inputs.join(", "),
+      out_root.join(format!("{stem}.d.ts")).display()
+    );
+  }
+  reported
+}
+
 fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode {
   let loaded = match load_package_dir(dir, "build") {
     Ok(loaded) => loaded,
@@ -48,6 +80,10 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode
   } = &loaded;
   let out_root = out_dir.map_or_else(|| dir.join("dist"), Path::to_path_buf);
   let guard = package_guard_root(dir, out_dir);
+  let rels: Vec<&str> = files.iter().map(|disk| disk.rel.as_str()).collect();
+  if report_output_stem_collisions(&rels, &out_root) {
+    return ExitCode::from(2);
+  }
   if let Err(code) = crate::lockfile::verify_lockfile(db, *package, file_ids) {
     return code;
   }
@@ -222,6 +258,9 @@ fn build_single_file(file: &Path, out_dir: Option<&Path>, json: bool) -> ExitCod
       )
     })
     .collect();
+  if report_output_stem_collisions(&rels, &layout_dir) {
+    return ExitCode::from(2);
+  }
   let guard_dir = out_dir.map(normalize_path);
   let guard = guard_dir.as_deref();
   if let Some(out_dir) = out_dir {

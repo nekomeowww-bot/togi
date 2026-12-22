@@ -1019,6 +1019,79 @@ fn build_preserve_multi_module_imports_jsx_and_mode_switch_cleans_stale() {
   );
 }
 
+#[test]
+fn build_package_tg_tgx_stem_collision_is_diagnosed() {
+  let dir = root("tg-tgx-stem-collision");
+  write(&dir, "src/foo.tg", "export fn a() -> Int = 1\n");
+  write(&dir, "src/foo.tgx", "export fn b() -> Int = 2\n");
+
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(status, 2, "stem collision must exit 2, stderr: {stderr}");
+  assert!(
+    stderr.contains("collision") && stderr.contains("foo.tg") && stderr.contains("foo.tgx"),
+    "the diagnostic must name both inputs, got:\n{stderr}"
+  );
+  assert!(
+    !dir.join("dist/foo.js").exists() && !dir.join("dist/foo.d.ts").exists(),
+    "no output may be written for a colliding stem"
+  );
+
+  // JSX preserve splits .js/.jsx but the .d.ts (and the stale-output
+  // cleanup) still collide, so the diagnostic must remain.
+  write(
+    &dir,
+    "tsconfig.json",
+    "{ \"compilerOptions\": { \"jsx\": \"preserve\", \"jsxImportSource\": \"solid-js\" } }\n",
+  );
+  let (status, _stdout, stderr) = run(&dir, ".");
+  assert_eq!(
+    status, 2,
+    "preserve-mode collision must exit 2, stderr: {stderr}"
+  );
+  assert!(
+    stderr.contains("foo.tg") && stderr.contains("foo.tgx"),
+    "the diagnostic must name both inputs, got:\n{stderr}"
+  );
+}
+
+#[test]
+fn build_single_file_importing_both_stems_is_diagnosed() {
+  let dir = root("tg-tgx-single-collision");
+  write(
+    &dir,
+    "main.tg",
+    "import { a } from './foo.tg'\nimport { b } from './foo.tgx'\n\nconsole.log(a() + b())\n",
+  );
+  write(&dir, "foo.tg", "export fn a() -> Int = 1\n");
+  write(&dir, "foo.tgx", "export fn b() -> Int = 2\n");
+
+  let (status, _stdout, stderr) = run(&dir, "main.tg");
+  assert_eq!(status, 2, "stem collision must exit 2, stderr: {stderr}");
+  assert!(
+    stderr.contains("collision") && stderr.contains("foo.tg") && stderr.contains("foo.tgx"),
+    "the diagnostic must name both inputs, got:\n{stderr}"
+  );
+  assert!(
+    !dir.join("foo.js").exists() && !dir.join("main.js").exists(),
+    "no output may be written for a colliding stem"
+  );
+}
+
+#[test]
+fn build_single_file_ignores_unimported_same_stem_sibling() {
+  // A single-file build of one file is unchanged: an unimported
+  // same-stem sibling is not part of the build and its output is not
+  // written, so there is nothing to collide with.
+  let dir = root("tg-tgx-single-sibling");
+  write(&dir, "foo.tg", "export fn a() -> Int = 1\n");
+  write(&dir, "foo.tgx", "export fn b() -> Int = 2\n");
+
+  let (status, _stdout, stderr) = run(&dir, "foo.tg");
+  assert_eq!(status, 0, "single-file build must succeed: {stderr}");
+  let js = fs::read_to_string(dir.join("foo.js")).unwrap();
+  assert!(js.contains("return 1"), "foo.js is foo.tg's output:\n{js}");
+}
+
 /// Every regular file under `dir`, as sorted `/` paths relative to it.
 fn files_under(dir: &Path) -> Vec<String> {
   fn walk(base: &Path, current: &Path, out: &mut Vec<String>) {
