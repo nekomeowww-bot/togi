@@ -363,3 +363,84 @@ fn extern_calls_become_axioms() {
   let json = super::axioms_json(&axioms);
   assert!(json.contains("\"callee\":\"external\""), "{json}");
 }
+
+/// G11(a): an obligation the receipt marks proven must be emitted
+/// with the real (Lean-checked) tactic proof, not `sorry`.
+#[test]
+fn proven_obligation_emits_real_proof_not_sorry() {
+  assert_real_lean(|checker| {
+    let source = "#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n";
+    let (inc, _axioms) = lower(source, "inc");
+    let mut receipt = VerificationReceipt::default();
+    receipt
+      .obligations
+      .push(crate::receipt::ContractObligation {
+        file: "main.tg".to_owned(),
+        function: "inc".to_owned(),
+        kind: "ensures".to_owned(),
+        name: None,
+        status: "proven".to_owned(),
+        counterexample: None,
+        solver_status: Some("unsat".to_owned()),
+        unsupported_reason: None,
+      });
+    let lean = emit_lean_module(&receipt, std::slice::from_ref(&inc));
+    assert!(lean.contains("omega"), "real proof expected:\n{lean}");
+    assert!(
+      !lean.contains("sorry"),
+      "proven theorem must not be sorry:\n{lean}"
+    );
+    assert!(lean.contains("PROVEN"), "proof must be labeled:\n{lean}");
+    let result = checker.check_source(&lean);
+    assert_eq!(
+      result,
+      LeanCheckResult::Proven,
+      "emitted module must check clean:\n{lean}"
+    );
+  });
+}
+
+/// G11(a): an unproven obligation stays `sorry` but is labeled STUB.
+#[test]
+fn unproven_obligation_emits_labeled_sorry_stub() {
+  let source = "#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n";
+  let (inc, _axioms) = lower(source, "inc");
+  let receipt = VerificationReceipt::default();
+  let lean = emit_lean_module(&receipt, std::slice::from_ref(&inc));
+  assert!(lean.contains(":= by sorry"), "{lean}");
+  assert!(lean.contains("STUB"), "stub must be labeled:\n{lean}");
+}
+
+/// G11(b): a match-bodied (unsupported, body-less) function's open
+/// goal must bind `result` to the call term, never print it unbound.
+#[test]
+fn match_open_goal_binds_result_to_call() {
+  let source = "#[ensures(result >= 0)]\n\
+                fn fromMatch(x: Int) -> Int = match x {\n\
+                  0 => 0\n\
+                  _ => x\n\
+                }\n";
+  let (function, _axioms) = lower(source, "fromMatch");
+  assert!(
+    function.body.is_none(),
+    "match body must be unsupported: {function:?}"
+  );
+  let clause = &function.ensures[0];
+  let goal = open_goal_for(
+    &function,
+    "ensures",
+    clause.name.as_deref(),
+    0,
+    clause.expr.as_ref().unwrap(),
+  );
+  assert!(
+    goal.lean_skeleton.contains("_root_.fromMatch x"),
+    "result must be bound to the call term: {}",
+    goal.lean_skeleton
+  );
+  assert!(
+    !goal.target.contains("result ≥"),
+    "unbound result in target: {}",
+    goal.target
+  );
+}

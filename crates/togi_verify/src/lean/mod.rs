@@ -2,10 +2,15 @@
 //!
 //! Effect-free functions from the Core Verification IR become Lean
 //! `def`s, and each `#[ensures]` clause (plus each return refinement)
-//! becomes a named theorem carrying the `#[requires]` hypotheses,
-//! proved `by sorry` — the open goal an agent or human closes
-//! incrementally. Every extern/effectful call is an axiom, listed in
-//! the manifest (`axioms.json` under `--emit-lean`).
+//! becomes a named theorem carrying the `#[requires]` hypotheses.
+//! A theorem whose obligation the receipt marks proven carries a
+//! real tactic proof, emitted only after a Lean check of that exact
+//! script passed (discharge retains the SMT verdict, not a proof
+//! term, so the proof is re-attempted with `candidate_proof`);
+//! every other theorem is a `by sorry` placeholder. Each theorem is
+//! labeled `PROVEN` or `STUB` in a comment above it so the two are
+//! never confused. Every extern/effectful call is an axiom, listed
+//! in the manifest (`axioms.json` under `--emit-lean`).
 //!
 //! Callee-name resolution (SV4): the scope is exactly the
 //! `functions` slice handed to the emitter. A call whose name (or
@@ -30,7 +35,13 @@ use crate::{
 
 pub mod checker;
 
-pub use checker::{LeanCheckResult, LeanChecker, LocalLeanChecker, try_prove_obligation};
+pub use checker::{
+  LeanCheckResult,
+  LeanChecker,
+  LocalLeanChecker,
+  candidate_proof,
+  try_prove_obligation,
+};
 
 /// One structured open goal (ADR-0029's agent-friendly loop): the
 /// goal's name, the facts available, the target to prove, and a
@@ -436,8 +447,31 @@ fn theorem_for_with_proof(
     .map(|(name, expr)| format!("{name} : {expr}"))
     .collect();
   let env = function_env(function);
+  // `result` is never a theorem parameter, so it must never reach
+  // the printed target unbound. With a body it is substituted by
+  // the body; without one (the body is outside the supported
+  // fragment, e.g. a `match`) it is bound to the call term
+  // `_root_.<fn> <params>`, which states exactly the ensures about
+  // the function's value and fails closed in Lean (no `def` is
+  // emitted for a body-less function) instead of coasting on a
+  // free `result`.
   let target = function.body.as_ref().map_or_else(
-    || emit_prop(target_expr, &env, callees, defs),
+    || {
+      let call = VExpr::Call {
+        name: function.function.clone(),
+        args: function
+          .params
+          .iter()
+          .map(|(name, _)| VExpr::Var(name.clone()))
+          .collect(),
+      };
+      emit_prop(
+        &target_expr.substitute("result", &call),
+        &env,
+        callees,
+        defs,
+      )
+    },
     |body| emit_prop(&target_expr.substitute("result", body), &env, callees, defs),
   );
   let mut header = format!("theorem {goal}");
@@ -476,15 +510,85 @@ pub fn open_goal_for(
   }
 }
 
+/// Renders one ensures theorem with its honesty label (G11).
+///
+/// An obligation the receipt marks `proven` gets the candidate
+/// tactic proof ([`candidate_proof`]) — but only once a real Lean
+/// check of that exact script passed, so the emitted file checks
+/// clean — preceded by a `PROVEN` comment naming the solver
+/// status. Everything else (unproven, or proven by SMT with no
+/// Lean proof found, or no Lean binary available to check) keeps
+/// `by sorry` preceded by a `STUB` comment, so a sorry-stub is
+/// never mistaken for a proven theorem. Discharge retains only
+/// the SMT verdict (unsat/sat/…), no proof term, so the Lean proof
+/// is re-attempted here rather than transcribed.
+#[allow(
+  clippy::format_push_string,
+  clippy::too_many_arguments,
+  reason = "one formatted append per line; the emit context is threaded explicitly"
+)]
+fn clause_theorem(
+  receipt: &VerificationReceipt,
+  functions: &[VFunction],
+  function: &VFunction,
+  callees: &BTreeMap<String, VType>,
+  defs: &BTreeMap<String, String>,
+  goal: &str,
+  obligation_name: Option<&str>,
+  expr: &VExpr,
+) -> String {
+  let obligation = receipt.obligations.iter().find(|obligation| {
+    obligation.kind == "ensures"
+      && obligation.function == function.function
+      && obligation.name.as_deref() == obligation_name
+  });
+  let proven = obligation.is_some_and(|obligation| obligation.status == "proven");
+  let mut out = String::new();
+  if proven
+    && try_prove_obligation(
+      &LocalLeanChecker::default(),
+      functions,
+      function,
+      goal,
+      expr,
+    ) == LeanCheckResult::Proven
+  {
+    let solver_status = obligation
+      .and_then(|obligation| obligation.solver_status.as_deref())
+      .unwrap_or("proven");
+    out.push_str(&format!(
+      "-- PROVEN by togi verify (solver_status: {solver_status}); proof checked with lean.\n"
+    ));
+    let proof = candidate_proof(functions);
+    let (skeleton, _, _) = theorem_for_with_proof(function, callees, defs, goal, expr, &proof);
+    out.push_str(&skeleton);
+  } else if proven {
+    let solver_status = obligation
+      .and_then(|obligation| obligation.solver_status.as_deref())
+      .unwrap_or("proven");
+    out.push_str(&format!(
+      "-- STUB: proven by togi SMT (solver_status: {solver_status}) but no Lean proof was found; the sorry below is a placeholder.\n"
+    ));
+    let (skeleton, _, _) = theorem_for(function, callees, defs, goal, expr);
+    out.push_str(&skeleton);
+  } else {
+    out.push_str("-- STUB: unproven obligation; the sorry below is a placeholder.\n");
+    let (skeleton, _, _) = theorem_for(function, callees, defs, goal, expr);
+    out.push_str(&skeleton);
+  }
+  out
+}
+
 /// Generates a Lean 4 module for `functions`: one `def` per pure
-/// function and one `theorem … := by sorry` per ensures obligation.
+/// function and one labeled theorem per ensures obligation
+/// (`PROVEN` with a Lean-checked tactic proof, or `STUB` with
+/// `by sorry`; see `clause_theorem`).
 #[must_use]
 #[allow(
   clippy::format_push_string,
   reason = "one formatted append per line reads clearer"
 )]
 pub fn emit_lean_module(receipt: &VerificationReceipt, functions: &[VFunction]) -> String {
-  let _ = receipt;
   let mut out = String::from(
     "-- Generated by `togi verify --emit-lean` (ADR-0029).\nset_option linter.unusedVariables false\n\n",
   );
@@ -512,7 +616,16 @@ pub fn emit_lean_module(receipt: &VerificationReceipt, functions: &[VFunction]) 
     for (index, clause) in function.ensures.iter().enumerate() {
       let Some(expr) = &clause.expr else { continue };
       let goal = goal_name(&function.function, "ensures", clause.name.as_deref(), index);
-      let (skeleton, _, _) = theorem_for(function, &callees, &defs, &goal, expr);
+      let skeleton = clause_theorem(
+        receipt,
+        functions,
+        function,
+        &callees,
+        &defs,
+        &goal,
+        clause.name.as_deref(),
+        expr,
+      );
       out.push_str(&skeleton);
       out.push_str("\n\n");
     }
@@ -522,7 +635,16 @@ pub fn emit_lean_module(receipt: &VerificationReceipt, functions: &[VFunction]) 
       }
       let Some(expr) = &guard.expr else { continue };
       let goal = goal_name(&function.function, "ensures", Some("return"), 0);
-      let (skeleton, _, _) = theorem_for(function, &callees, &defs, &goal, expr);
+      let skeleton = clause_theorem(
+        receipt,
+        functions,
+        function,
+        &callees,
+        &defs,
+        &goal,
+        Some("return"),
+        expr,
+      );
       out.push_str(&skeleton);
       out.push_str("\n\n");
     }

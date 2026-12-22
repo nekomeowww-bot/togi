@@ -207,6 +207,34 @@ impl LeanChecker for LocalLeanChecker {
   }
 }
 
+/// The candidate tactic proof for one obligation over `functions`.
+///
+/// `first | omega | decide | (simp_all <;> omega)`, plus a trailing
+/// alternative unfolding the emitted helper defs — `omega` alone
+/// treats a sibling call (`_root_.inc x`) as an opaque atom, so a
+/// true goal through a helper needs the helper's equation lemma in
+/// the simp set. `--emit-lean` reuses this exact tactic for proven
+/// obligations, but only after [`try_prove_obligation`] checked it.
+#[must_use]
+pub fn candidate_proof(functions: &[VFunction]) -> String {
+  let mut emitted_defs: BTreeSet<String> = BTreeSet::new();
+  for helper in functions {
+    if helper.body.is_some() {
+      emitted_defs.insert(lean_ident(&helper.function));
+    }
+  }
+  let unfold = if emitted_defs.is_empty() {
+    String::new()
+  } else {
+    let names: Vec<String> = emitted_defs
+      .iter()
+      .map(|name| format!("_root_.{name}"))
+      .collect();
+    format!(" | (simp_all [{}] <;> omega)", names.join(", "))
+  };
+  format!("first | omega | decide | (simp_all <;> omega){unfold}")
+}
+
 /// Tries to prove one `ensures` obligation with Lean 4.
 ///
 /// Emits every pure helper `def` of `functions` (in order,
@@ -265,20 +293,7 @@ pub fn try_prove_obligation(
       ));
     }
   }
-  // A trailing alternative unfolds the emitted helper defs:
-  // `omega` alone treats a sibling call (`_root_.inc x`) as an
-  // opaque atom, so a true goal through a helper needs the
-  // helper's equation lemma in the simp set.
-  let unfold = if emitted_defs.is_empty() {
-    String::new()
-  } else {
-    let names: Vec<String> = emitted_defs
-      .iter()
-      .map(|name| format!("_root_.{name}"))
-      .collect();
-    format!(" | (simp_all [{}] <;> omega)", names.join(", "))
-  };
-  let proof = format!("first | omega | decide | (simp_all <;> omega){unfold}");
+  let proof = candidate_proof(functions);
   let (skeleton, _, _) =
     super::theorem_for_with_proof(function, &callees, &defs, goal, clause_expr, &proof);
   script.push_str(&skeleton);
