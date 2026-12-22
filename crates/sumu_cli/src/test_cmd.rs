@@ -301,9 +301,12 @@ function sumuCaseHandlers(testName, caseIndex, caseCount) {
 /// re-invoking the test with freshly seeded handlers each trial, and
 /// keeps a substitution only while the failure reproduces (a `false`
 /// return for bool property tests, a throw otherwise; for
-/// contract-derived tests a case skipped by `requires`/refinement
-/// never counts as failing). Passes repeat until no substitution is
-/// accepted, bounded by a fixed trial budget, so shrinking is
+/// contract-derived tests a case skipped by the tested function's
+/// own `requires`/parameter refinement never counts as failing —
+/// matched exactly against that function's name, so a callee's
+/// violated precondition is a real failure, not a skip). Passes
+/// repeat until no substitution is accepted, bounded by a fixed
+/// trial budget, so shrinking is
 /// deterministic. Seed semantics: the printed seed stays the
 /// ORIGINAL failing case's seed (replaying it reruns that case and
 /// re-shrinks deterministically to the same line), while the printed
@@ -312,20 +315,31 @@ const SHRINK_JS: &str = r"
 function sumuValueKey(value) {
   return value === undefined ? 'undefined' : JSON.stringify(value);
 }
-async function sumuTrialOutcome(fn, args, makeHandlers, kind) {
+function sumuIsPreconditionSkip(message, fnName) {
+  const requiresPrefix = 'contract violation: requires in ';
+  if (message.startsWith(requiresPrefix)) {
+    const rest = message.slice(requiresPrefix.length);
+    return rest === fnName || rest.startsWith(fnName + ' (');
+  }
+  const refinementPrefix = 'refinement violation: parameter ';
+  if (message.startsWith(refinementPrefix)) {
+    return fnName !== null && message.endsWith(' in ' + fnName);
+  }
+  return false;
+}
+async function sumuTrialOutcome(fn, args, makeHandlers, kind, fnName) {
   try {
     const result = await fn(...args, makeHandlers());
     return { failed: kind === 'bool' && result === false, message: null };
   } catch (error) {
     const message = error && error.message ? error.message : String(error);
-    if (kind === 'contract'
-      && (message.includes('contract violation: requires') || message.includes('refinement violation: parameter'))) {
+    if (kind === 'contract' && sumuIsPreconditionSkip(message, fnName)) {
       return { failed: false, message: message };
     }
     return { failed: true, message: message };
   }
 }
-async function sumuShrinkCounterexample(fn, args, argDisplays, shrink, shrinkDisplays, makeHandlers, kind, originalMessage) {
+async function sumuShrinkCounterexample(fn, args, argDisplays, shrink, shrinkDisplays, makeHandlers, kind, originalMessage, fnName) {
   const pools = shrink || [];
   const displayPools = shrinkDisplays || [];
   let current = args.slice();
@@ -348,7 +362,7 @@ async function sumuShrinkCounterexample(fn, args, argDisplays, shrink, shrinkDis
         budget -= 1;
         const trial = current.slice();
         trial[param] = pool[candidate];
-        const outcome = await sumuTrialOutcome(fn, trial, makeHandlers, kind);
+        const outcome = await sumuTrialOutcome(fn, trial, makeHandlers, kind, fnName);
         if (outcome.failed) {
           current = trial;
           if (poolDisplays[candidate] !== undefined) { displays[param] = poolDisplays[candidate]; }
@@ -528,7 +542,7 @@ pub fn render_runner(
                 if (meta.bool && result === false) {{\n\
                   failed += 1;\n\
                   caseFailed = true;\n\
-                  const shrunk = await sumuShrinkCounterexample(fn, meta.cases[i], meta.argDisplays[i], meta.shrink, meta.shrinkDisplays, () => sumuCaseHandlers(testName, i, meta.cases.length), 'bool', null);\n\
+                  const shrunk = await sumuShrinkCounterexample(fn, meta.cases[i], meta.argDisplays[i], meta.shrink, meta.shrinkDisplays, () => sumuCaseHandlers(testName, i, meta.cases.length), 'bool', null, null);\n\
                   const display = shrunk.displays.join(', ');\n\
                   if (jsonMode) {{\n\
                     const entry = {{ name: testName, status: 'failed', counterexample: display, seed: meta.seeds[i] }};\n\
@@ -545,7 +559,7 @@ pub fn render_runner(
                failed += 1;\n\
                caseFailed = true;\n\
                 const message = error && error.message ? error.message : String(error);\n\
-                const shrunk = await sumuShrinkCounterexample(fn, meta.cases[i], meta.argDisplays[i], meta.shrink, meta.shrinkDisplays, () => sumuCaseHandlers(testName, i, meta.cases.length), meta.bool ? 'bool' : 'throw', message);\n\
+                const shrunk = await sumuShrinkCounterexample(fn, meta.cases[i], meta.argDisplays[i], meta.shrink, meta.shrinkDisplays, () => sumuCaseHandlers(testName, i, meta.cases.length), meta.bool ? 'bool' : 'throw', message, null);\n\
                 const display = shrunk.displays.join(', ');\n\
                 const failMessage = shrunk.message === null ? message : shrunk.message;\n\
                 if (jsonMode) {{\n\
@@ -600,12 +614,12 @@ pub fn render_runner(
            ran += 1;\n\
          }} catch (error) {{\n\
            const message = error && error.message ? error.message : String(error);\n\
-           if (message.includes('contract violation: requires') || message.includes('refinement violation: parameter')) {{\n\
+           if (sumuIsPreconditionSkip(message, meta.fn)) {{\n\
              continue;\n\
            }}\n\
            failed += 1;\n\
            caseFailed = true;\n\
-            const shrunk = await sumuShrinkCounterexample(fn, meta.cases[i], meta.argDisplays[i], meta.shrink, meta.shrinkDisplays, () => sumuCaseHandlers(meta.name, i, meta.cases.length), 'contract', message);\n\
+            const shrunk = await sumuShrinkCounterexample(fn, meta.cases[i], meta.argDisplays[i], meta.shrink, meta.shrinkDisplays, () => sumuCaseHandlers(meta.name, i, meta.cases.length), 'contract', message, meta.fn);\n\
             const display = shrunk.displays.join(', ');\n\
             const failMessage = shrunk.message === null ? message : shrunk.message;\n\
             if (jsonMode) {{ sumuPushResult({{ name: meta.name, status: 'failed', counterexample: display, seed: meta.seeds[i], message: failMessage }}); }} else {{ console.log(`FAIL ${{meta.name}} (counterexample: ${{display}}): ${{failMessage}} seed: ${{meta.seeds[i]}}`); }}\n\
