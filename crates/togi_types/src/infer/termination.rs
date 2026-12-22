@@ -342,7 +342,18 @@ fn is_smaller(body: &Body, id: ExprId, param: &str) -> bool {
 ///   literal that is not an integer (a float, an overflowing integer)
 ///   does not fold and is rejected.
 /// - a name, call, or member subtrahend (whose sign this syntactic
-///   check cannot see, as before) is accepted.
+///   check cannot see) is accepted. This is the documented
+///   `stay(n - k, k)` residual (SV3, re-confirmed S12a): with `k`
+///   unknown the subtrahend may be zero or negative, so the measure
+///   need not decrease. Closing it requires proving the subtrahend
+///   positive at the call site from guards/context — path-sensitive
+///   facts (enclosing `if` conditions, early-exit negations) that
+///   the recursive-call walk does not track (it records only
+///   guarded/shadowed). A sound fix must also decide call/member
+///   subtrahends (unknown sign by default) and only then flip the
+///   accepting test in `contracts.rs` deliberately, with that
+///   justification — not silently. Until then this acceptance is
+///   the accepted residual, not a proof.
 ///
 /// Every other composite form is rejected, however it evaluates:
 /// an `if`/`match`/block (parenthesized or not) such as
