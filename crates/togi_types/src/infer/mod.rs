@@ -428,6 +428,16 @@ struct Checker<'a> {
   /// is a cycle and carries no provenance).
   module_prov_cache: std::cell::RefCell<BTreeMap<String, (usize, Option<ExternProvenance>)>>,
   module_prov_in_progress: std::cell::RefCell<BTreeSet<String>>,
+  /// Memoized same-module fn return-taint results keyed by item,
+  /// storing the remaining hop budget computed with (taint is
+  /// monotone in budget, as for `module_taint_cache`), plus the
+  /// items currently being computed: a re-entrant call carries no
+  /// taint (its body's occurrences are already being scanned by
+  /// the enclosing frame with a larger budget) and poisons caching
+  /// of every result computed above it in this checker.
+  fn_taint_cache: std::cell::RefCell<BTreeMap<ItemId, (usize, Option<expr::JsConversion>)>>,
+  fn_taint_in_progress: std::cell::RefCell<BTreeSet<ItemId>>,
+  fn_taint_cuts: std::cell::Cell<usize>,
   /// Lazily fetched call-graph components of this module, keyed by item
   /// index: `(component id, cyclic)`.
   sccs: Option<BTreeMap<u32, (u32, bool)>>,

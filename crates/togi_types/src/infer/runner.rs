@@ -113,6 +113,9 @@ impl<'a> Checker<'a> {
       module_taint_cache: std::cell::RefCell::new(BTreeMap::new()),
       module_prov_cache: std::cell::RefCell::new(BTreeMap::new()),
       module_prov_in_progress: std::cell::RefCell::new(BTreeSet::new()),
+      fn_taint_cache: std::cell::RefCell::new(BTreeMap::new()),
+      fn_taint_in_progress: std::cell::RefCell::new(BTreeSet::new()),
+      fn_taint_cuts: std::cell::Cell::new(0),
       sccs: None,
     }
   }

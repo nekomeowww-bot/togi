@@ -1010,6 +1010,41 @@ impl Checker<'_> {
     if hop > 16 {
       return None;
     }
+    // Memoized by remaining hop budget (taint is monotone in
+    // budget): a result computed with at least this call's budget
+    // is reused. The scan depends only on `item` and the budget
+    // (its sequential locals seed from the item's own parameters),
+    // never on the call site. A re-entrant call to an item already
+    // being scanned carries no taint: the enclosing frame scans
+    // the same body with a larger budget, and taint is an
+    // existential over those occurrences, so the cut result equals
+    // the hop-bounded unfolding. Results computed above a cut are
+    // poisoned and never cached (a later top-level call must see
+    // the cut item's own occurrences).
+    let budget = 16 - hop;
+    if let Some((cached_budget, result)) = self.fn_taint_cache.borrow().get(&item).copied()
+      && cached_budget >= budget
+    {
+      return result;
+    }
+    if !self.fn_taint_in_progress.borrow_mut().insert(item) {
+      self.fn_taint_cuts.set(self.fn_taint_cuts.get() + 1);
+      return None;
+    }
+    let cuts_before = self.fn_taint_cuts.get();
+    let result = self.compute_fn_return_taint(item, hop);
+    self.fn_taint_in_progress.borrow_mut().remove(&item);
+    if self.fn_taint_cuts.get() == cuts_before {
+      let mut cache = self.fn_taint_cache.borrow_mut();
+      let entry = cache.entry(item).or_insert((0, None));
+      if budget > entry.0 {
+        *entry = (budget, result);
+      }
+    }
+    result
+  }
+
+  fn compute_fn_return_taint(&self, item: ItemId, hop: usize) -> Option<JsConversion> {
     let body = togi_hir::function_body(self.db, self.file, item);
     let mut locals: BTreeMap<String, Option<JsConversion>> = BTreeMap::new();
     for param in &body.params {
