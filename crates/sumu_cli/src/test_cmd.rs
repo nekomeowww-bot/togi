@@ -484,6 +484,38 @@ pub fn render_runner(
   options: TestOptions,
   snapshot_sites: &[SnapshotSite],
 ) -> String {
+  render_runner_with_doctest_skips(
+    db,
+    package,
+    files,
+    file_ids,
+    filter,
+    options,
+    snapshot_sites,
+    &[],
+  )
+}
+
+/// As [`render_runner`], additionally reporting each skipped
+/// doctest spelling (S13) from inside the runner, exactly like
+/// the existing contract/property skips: a `skip <name>: <reason>`
+/// line in text mode, a `skipped` entry in `--json` mode, and no
+/// change to the passed/failed counts.
+#[allow(
+  clippy::too_many_arguments,
+  clippy::too_many_lines,
+  reason = "the runner needs the package, the filter/mode options and both site lists; the runner is one generated JS program"
+)]
+fn render_runner_with_doctest_skips(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+  filter: Option<&str>,
+  options: TestOptions,
+  snapshot_sites: &[SnapshotSite],
+  skipped_doctests: &[SkippedDoctest],
+) -> String {
   let mut imports = String::new();
   for disk in files {
     let js_rel = Path::new(&disk.rel).with_extension("js");
@@ -541,6 +573,19 @@ pub fn render_runner(
     .seed
     .map_or_else(|| "null".to_owned(), |seed| json_string(&seed.to_string()));
   let json_js = if options.json { "true" } else { "false" };
+  let doctest_skips_js = {
+    let entries: Vec<String> = skipped_doctests
+      .iter()
+      .map(|skipped| {
+        format!(
+          "{{\"name\":{},\"message\":{}}}",
+          json_string(&skipped.test_name),
+          json_string(&skipped.reason)
+        )
+      })
+      .collect();
+    format!("[{}]", entries.join(","))
+  };
   let std_js = format!("const sumuSeedOption = {seed_js};\n{STD_HANDLERS_JS}{SHRINK_JS}");
   let runner = format!(
     "import {{ writeSync as sumuWriteSync }} from 'node:fs';\n{prop_js}{contract_js}{std_js}const filter = {filter_js};\n\
@@ -548,6 +593,7 @@ pub fn render_runner(
      const snapshotUpdate = {snapshot_update_js};\n\
      const snapshotExpected = {snapshot_expected_js};\n\
      const jsonMode = {json_js};\n\
+     const doctestSkips = {doctest_skips_js};\n\
      const testResults = [];\n\
      let sumuCurrentTest = 'loading test modules';\n\
      let sumuRunCompleted = false;\n\
@@ -689,6 +735,7 @@ pub fn render_runner(
          }}\n\
        }}\n\
      }}\n\
+     for (const skippedDoctest of doctestSkips) {{ if (jsonMode) {{ sumuPushResult({{ name: skippedDoctest.name, status: 'skipped', message: skippedDoctest.message }}); }} else {{ console.log(`skip ${{skippedDoctest.name}}: ${{skippedDoctest.message}}`); }} }}\n\
      for (const meta of contractTests) {{\n\
        if (filter !== null && !meta.fn.includes(filter)) {{\n\
          continue;\n\
@@ -1061,6 +1108,18 @@ pub struct Doctest {
   pub body: String,
 }
 
+/// One `@example` spelling that looks like an attempted example but
+/// is not run (S13): reported to the user as a named skip with the
+/// reason, never silently dropped. The name shares the
+/// `sumu_doctest_<owner>_<n>` scheme and index sequence with
+/// [`Doctest`], so an owner mixing run and skipped examples keeps
+/// one numbering in `@example` order.
+#[derive(Clone, Debug)]
+pub struct SkippedDoctest {
+  pub test_name: String,
+  pub reason: String,
+}
+
 /// The doc-comment text of one `/** … */` piece as plain lines: the
 /// delimiters removed and each line's leading `*` (plus one following
 /// space) stripped, so fenced example code keeps its own indentation.
@@ -1125,9 +1184,46 @@ fn inline_example_is_code(rest: &str) -> bool {
   if rest.trim().is_empty() || is_bare_single_token(rest) {
     return false;
   }
-  let probe = format!("fn __sumu_example_probe() {{\n{rest}\n}}\n");
-  let parsed = togi_syntax::parse(&probe, togi_syntax::FileKind::Tg);
+  let parsed = example_probe_parse(rest);
   !parsed.has_errors() && probe_top_level_contains_call(&parsed)
+}
+
+/// Parses `rest` as the body of a probe function, for the inline
+/// `@example` checks above and the skip reasons below.
+fn example_probe_parse(rest: &str) -> togi_syntax::Parse {
+  let probe = format!("fn __sumu_example_probe() {{\n{rest}\n}}\n");
+  togi_syntax::parse(&probe, togi_syntax::FileKind::Tg)
+}
+
+/// Why a non-code inline remainder is reported as a skipped
+/// doctest (S13), when it looks like an attempted example rather
+/// than a caption: its first token contains a call (`inspect(…`,
+/// `add(1, 2) == 999`), so a reader meant code. A remainder whose
+/// first token has no `(` (`Usage: add two numbers`, `add two
+/// numbers together`) or that is one bare token is prose and
+/// returns `None` — the caption handling above stays silent.
+fn inline_example_skip_reason(rest: &str) -> Option<String> {
+  if rest.trim().is_empty() || is_bare_single_token(rest) {
+    return None;
+  }
+  let first = rest.split_whitespace().next()?;
+  if !first.contains('(') {
+    return None;
+  }
+  if example_probe_parse(rest).has_errors() {
+    Some(
+      "inline @example does not parse as togi code \
+       (trailing prose after the code?); remove the trailing \
+       text or use a fenced block"
+        .to_owned(),
+    )
+  } else {
+    Some(
+      "inline @example is not a call statement; use inspect(...) \
+       or a fenced block"
+        .to_owned(),
+    )
+  }
 }
 
 /// Whether any top-level statement of the probe function body is
@@ -1224,17 +1320,30 @@ fn is_bare_single_token(rest: &str) -> bool {
     })
 }
 
-/// Every `@example` body in one doc comment's lines: fenced blocks
-/// (the documented form), and code trailing the tag on its own
-/// line. Lines following a bare `@example` tag are prose, never
-/// code, unless they open a fenced block — capturing prose as a
-/// doctest would make the generated test fail to compile and break
-/// the whole `sumu test` run under it. Prose between a bare tag
-/// (or a caption remainder) and a following fence is skipped, not
-/// captured, and does not hide the fence; the next `@tag` line (or
-/// the end of the comment) ends the search for that tag's fence.
-fn example_bodies(lines: &[String]) -> Vec<String> {
-  let mut bodies = Vec::new();
+/// The outcome of one `@example` tag in a doc comment: a body to
+/// run as a doctest, or a code-like spelling that is not run and
+/// must be reported as a named skip (S13) instead of vanishing.
+enum ExampleOutcome {
+  Run(String),
+  Skip(String),
+}
+
+/// Every `@example` outcome in one doc comment's lines: fenced
+/// blocks (the documented form), and code trailing the tag on its
+/// own line, run as doctests; code-like spellings in unsupported
+/// shapes, reported as skips. Lines following a bare `@example`
+/// tag are prose, never code, unless they open a fenced block —
+/// capturing prose as a doctest would make the generated test
+/// fail to compile and break the whole `sumu test` run under it.
+/// Prose between a bare tag (or a caption remainder) and a
+/// following fence is skipped, not captured, and does not hide
+/// the fence; the next `@tag` line (or the end of the comment)
+/// ends the search for that tag's fence. Pure prose after a bare
+/// tag with no fence produces no outcome at all (long-standing
+/// design); a following line that is itself code-like calls the
+/// tag an attempted example and yields a skip.
+fn example_outcomes(lines: &[String]) -> Vec<ExampleOutcome> {
+  let mut outcomes = Vec::new();
   let mut index = 0;
   while index < lines.len() {
     let line = lines[index].trim_start();
@@ -1250,11 +1359,13 @@ fn example_bodies(lines: &[String]) -> Vec<String> {
     index += 1;
     if rest.starts_with("```") {
       let body = example_body(&collect_fence(lines, &mut index));
-      if !body.is_empty() {
-        bodies.push(body);
-      }
+      outcomes.push(if body.is_empty() {
+        ExampleOutcome::Skip("empty fenced @example block".to_owned())
+      } else {
+        ExampleOutcome::Run(body)
+      });
     } else if !rest.is_empty() && inline_example_is_code(rest) {
-      bodies.push(rest.to_owned());
+      outcomes.push(ExampleOutcome::Run(rest.to_owned()));
     } else {
       // Bare tag, or a caption remainder that is not code: skip
       // prose lines until a fenced block (still this tag's example)
@@ -1268,9 +1379,11 @@ fn example_bodies(lines: &[String]) -> Vec<String> {
           index = next + 1;
           found_fence = true;
           let body = example_body(&collect_fence(lines, &mut index));
-          if !body.is_empty() {
-            bodies.push(body);
-          }
+          outcomes.push(if body.is_empty() {
+            ExampleOutcome::Skip("empty fenced @example block".to_owned())
+          } else {
+            ExampleOutcome::Run(body)
+          });
           break;
         }
         if trimmed.starts_with('@') {
@@ -1279,11 +1392,40 @@ fn example_bodies(lines: &[String]) -> Vec<String> {
         next += 1;
       }
       if !found_fence {
+        // No fence for this tag: a code-like remainder, or a
+        // code-like line after the bare tag, is an attempted
+        // example in an unsupported spelling — name it as a skip
+        // (S13) rather than dropping it without trace.
+        if let Some(reason) = inline_example_skip_reason(rest) {
+          outcomes.push(ExampleOutcome::Skip(reason));
+        } else if lines[index .. next]
+          .iter()
+          .any(|line| inline_example_is_code(line.trim()))
+        {
+          outcomes.push(ExampleOutcome::Skip(
+            "unfenced @example code after a bare tag is not run; \
+             use a fenced block or put the code on the @example line"
+              .to_owned(),
+          ));
+        }
         index = next;
       }
     }
   }
-  bodies
+  outcomes
+}
+
+/// Every runnable `@example` body in one doc comment's lines; see
+/// [`example_outcomes`] for the spellings that are skipped instead.
+#[cfg(test)]
+fn example_bodies(lines: &[String]) -> Vec<String> {
+  example_outcomes(lines)
+    .into_iter()
+    .filter_map(|outcome| match outcome {
+      ExampleOutcome::Run(body) => Some(body),
+      ExampleOutcome::Skip(_) => None,
+    })
+    .collect()
 }
 
 /// The declared name of a named CST item (function, struct, enum or
@@ -1335,8 +1477,32 @@ pub fn collect_doctests(
   file_ids: &[togi_db::SourceFile],
   filter: Option<&str>,
 ) -> Vec<Doctest> {
+  collect_doctest_outcomes(db, files, file_ids, filter).0
+}
+
+/// Every skipped `@example` spelling in the package (S13), with the
+/// same naming and filter as [`collect_doctests`], for reporting
+/// as `skip <name>: <reason>` lines instead of dropping them.
+pub fn collect_skipped_doctests(
+  db: &togi_db::Database,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+  filter: Option<&str>,
+) -> Vec<SkippedDoctest> {
+  collect_doctest_outcomes(db, files, file_ids, filter).1
+}
+
+/// Both doctest outcomes in the package, sharing one per-owner
+/// index sequence in `@example` order (see [`SkippedDoctest`]).
+fn collect_doctest_outcomes(
+  db: &togi_db::Database,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+  filter: Option<&str>,
+) -> (Vec<Doctest>, Vec<SkippedDoctest>) {
   use togi_syntax::AstNode as _;
   let mut doctests = Vec::new();
+  let mut skipped = Vec::new();
   for (file_index, file_id) in file_ids.iter().enumerate() {
     let Some(disk) = files.get(file_index) else {
       continue;
@@ -1373,7 +1539,7 @@ pub fn collect_doctests(
       // The item's position is only a fallback owner name; named
       // declarations carry theirs.
       let owner = declared_name(&item).unwrap_or_else(|| format!("item{index}"));
-      for (example_index, body) in example_bodies(&lines).into_iter().enumerate() {
+      for (example_index, outcome) in example_outcomes(&lines).into_iter().enumerate() {
         let stem = format!("sumu_doctest_{}_{}", doctest_ident(&owner), example_index);
         let mut test_name = stem.clone();
         let mut suffix = 1usize;
@@ -1385,15 +1551,18 @@ pub fn collect_doctests(
           continue;
         }
         taken.insert(test_name.clone());
-        doctests.push(Doctest {
-          file_index,
-          test_name,
-          body,
-        });
+        match outcome {
+          ExampleOutcome::Run(body) => doctests.push(Doctest {
+            file_index,
+            test_name,
+            body,
+          }),
+          ExampleOutcome::Skip(reason) => skipped.push(SkippedDoctest { test_name, reason }),
+        }
       }
     }
   }
-  doctests
+  (doctests, skipped)
 }
 
 /// The generated `#[test]` function running one doctest: the example
@@ -2260,6 +2429,7 @@ fn run_tests(
   );
   let sites = collect_snapshot_sites(db, original_package, files, file_ids, origin_dir, filter);
   let doctests = collect_doctests(db, files, file_ids, filter);
+  let skipped_doctests = collect_skipped_doctests(db, files, file_ids, filter);
   let transformed =
     build_transformed_package_with(files, &sites, origin_dir, options.update, None, &doctests);
   let (eff_db, eff_files, eff_ids): (&togi_db::Database, &[DiskFile], &[togi_db::SourceFile]) =
@@ -2298,7 +2468,16 @@ fn run_tests(
   }) {
     return code;
   }
-  let runner = render_runner(eff_db, package, eff_files, eff_ids, filter, options, &sites);
+  let runner = render_runner_with_doctest_skips(
+    eff_db,
+    package,
+    eff_files,
+    eff_ids,
+    filter,
+    options,
+    &sites,
+    &skipped_doctests,
+  );
   let runner_path = temp.path().join("run-tests.mjs");
   if let Err(error) = write_output(&runner_path, &runner) {
     togi_cli::report::print_error(format!("cannot write {}", runner_path.display()), error);
@@ -2326,7 +2505,7 @@ fn run_tests(
 mod tests {
   use togi_cli::workspace::DiskFile;
 
-  use super::{Doctest, collect_doctests, example_bodies};
+  use super::{Doctest, collect_doctests, collect_skipped_doctests, example_bodies};
 
   fn lines(text: &str) -> Vec<String> {
     text.lines().map(ToOwned::to_owned).collect()
@@ -2433,6 +2612,52 @@ mod tests {
     assert_eq!(doctests.len(), 1);
     assert_eq!(doctests[0].test_name, "sumu_doctest_mul_0");
     assert_eq!(doctests[0].body, "inspect(mul(2, 3), '6')");
+  }
+
+  #[test]
+  fn collect_skipped_doctests_names_code_like_spellings() {
+    // S13/#71: the three code-like spellings from the repro are
+    // collected as named skips (never run, never dropped), while
+    // pure prose after a bare tag stays silent and runnable forms
+    // on sibling items still collect as doctests.
+    let text = "/**\n * @example\n * inspect(add(1, 2), '999')\n */\nexport fn add(a: Int, b: Int) -> Int = a + b\n\n/** @example addEq(1, 2) == 999 */\nexport fn addEq(a: Int, b: Int) -> Int = a + b\n\n/** @example inspect(addProse(1, 2), '999') — wrong on purpose */\nexport fn addProse(a: Int, b: Int) -> Int = a + b\n\n/**\n * @example\n * Here is how you call it:\n * just add the numbers\n */\nexport fn prose(a: Int, b: Int) -> Int = a + b\n\n/** @example inspect(mul(2, 3), '6') */\nexport fn mul(a: Int, b: Int) -> Int = a * b\n";
+    let db = togi_db::Database::default();
+    let file_id = togi_db::SourceFile::new(
+      &db,
+      "m.tg".to_owned(),
+      text.to_owned(),
+      togi_syntax::FileKind::Tg,
+    );
+    let files = vec![DiskFile {
+      rel: "m.tg".to_owned(),
+      text: text.to_owned(),
+      kind: togi_syntax::FileKind::Tg,
+    }];
+    let skipped = collect_skipped_doctests(&db, &files, &[file_id], None);
+    let names: Vec<&str> = skipped.iter().map(|skip| skip.test_name.as_str()).collect();
+    assert_eq!(names, [
+      "sumu_doctest_add_0",
+      "sumu_doctest_addEq_0",
+      "sumu_doctest_addProse_0"
+    ]);
+    assert!(
+      skipped[0].reason.contains("unfenced @example"),
+      "{skipped:?}"
+    );
+    assert!(
+      skipped[1].reason.contains("is not a call statement"),
+      "{skipped:?}"
+    );
+    assert!(skipped[2].reason.contains("does not parse"), "{skipped:?}");
+    // The runnable sibling still collects, and nothing runs for
+    // the skipped spellings.
+    let doctests = collect_doctests(&db, &files, &[file_id], None);
+    assert_eq!(doctests.len(), 1);
+    assert_eq!(doctests[0].test_name, "sumu_doctest_mul_0");
+    assert_eq!(
+      example_bodies(&lines("@example\ninspect(add(1, 2), '4')")),
+      Vec::<String>::new()
+    );
   }
 
   #[test]

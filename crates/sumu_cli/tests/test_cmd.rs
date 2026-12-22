@@ -2083,6 +2083,82 @@ fn test_prose_after_bare_example_tag_is_not_a_doctest() {
 }
 
 #[test]
+fn test_code_like_example_spellings_are_reported_as_named_skips() {
+  if !has_node() {
+    eprintln!("skipping doctest-spelling skip test: no node on PATH");
+    return;
+  }
+  // S13/#71: three code-like `@example` spellings — a bare tag with
+  // the code on the next line, an inline `==` expression, and an
+  // inline call with trailing prose — were silently dropped from
+  // the test output (neither run nor reported). Each must now
+  // appear as a named skip with a reason, on both the text and
+  // `--json` surfaces, without changing the pass/fail counts; the
+  // fenced and inline-call forms on sibling items still run.
+  let dir = root("doctest-skipped-spellings");
+  write(
+    &dir,
+    "main.tg",
+    "/**\n * @example\n * inspect(add(1, 2), '999')\n */\n\
+     export fn add(a: Int, b: Int) -> Int = a + b\n\n\
+     /** @example addEq(1, 2) == 999 */\n\
+     export fn addEq(a: Int, b: Int) -> Int = a + b\n\n\
+     /** @example inspect(addProse(1, 2), '999') — wrong on purpose */\n\
+     export fn addProse(a: Int, b: Int) -> Int = a + b\n\n\
+     /** @example inspect(mul(2, 3), '6') */\n\
+     export fn mul(a: Int, b: Int) -> Int = a * b\n",
+  );
+
+  let (status, stdout, stderr) = run_sumu_test(&dir, &dir.join("main.tg"));
+  assert_eq!(
+    status, 0,
+    "skipped spellings must not fail the run, got:\n{stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("skip sumu_doctest_add_0: unfenced @example"),
+    "the bare-tag next-line spelling must be a named skip:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("skip sumu_doctest_addEq_0: inline @example is not a call statement"),
+    "the inline == spelling must be a named skip:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("skip sumu_doctest_addProse_0: inline @example does not parse"),
+    "the inline trailing-prose spelling must be a named skip:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("ok sumu_doctest_mul_0"),
+    "the inline-call example must still run:\n{stdout}"
+  );
+  assert!(stdout.contains("1 passed, 0 failed"), "{stdout}");
+
+  let (status, stdout, stderr) = run_sumu(&dir, &[
+    "test",
+    dir.join("main.tg").to_str().unwrap(),
+    "--json",
+  ]);
+  assert_eq!(
+    status, 0,
+    "skipped spellings must not fail the --json run, got:\n{stdout}\n{stderr}"
+  );
+  for name in [
+    "sumu_doctest_add_0",
+    "sumu_doctest_addEq_0",
+    "sumu_doctest_addProse_0",
+  ] {
+    assert!(
+      stdout.contains(&format!("{{\"name\":\"{name}\",\"status\":\"skipped\"")),
+      "the --json report must carry a skipped entry for {name}:\n{stdout}"
+    );
+  }
+  assert!(
+    stdout.contains("\"name\":\"sumu_doctest_mul_0\",\"status\":\"passed\""),
+    "the --json report must still run the inline-call example:\n{stdout}"
+  );
+  assert!(stdout.contains("\"passed\":1,\"failed\":0"), "{stdout}");
+}
+
+#[test]
 fn test_caption_example_and_prose_then_fence() {
   if !has_node() {
     eprintln!("skipping caption/prose-then-fence test: no node on PATH");
