@@ -4,7 +4,7 @@ import path from 'node:path'
 
 import { Buffer } from 'node:buffer'
 
-import { createTogiEsbuildPlugin, togiEsbuildPlugin } from '@togi-lang/unplugin'
+import { togi } from '@togi-lang/unplugin'
 import { describe, expect, it } from 'vitest'
 
 import { writeFakeTogi, writeTempProject } from './fake-togi'
@@ -44,8 +44,7 @@ type OnResolveCallback = (args: {
   path: string
 }) => Promise<undefined | { namespace?: string, path: string }>
 
-// API change (named): the hand-rolled `TogiEsbuildBuild` fake is gone.
-// `togiEsbuildPlugin()` now returns a real esbuild plugin built by the
+// `togi.esbuild()` returns a real esbuild plugin built by the
 // unplugin esbuild adapter, whose `setup` expects a full `PluginBuild`;
 // this fake implements the subset the adapter calls (onStart/onEnd/
 // onResolve/onLoad plus `initialOptions`) and captures the callbacks
@@ -66,15 +65,14 @@ const captureBuild = async (options: { togiBin: string }): Promise<CapturedBuild
     onStart: () => {},
   }
   // eslint-disable-next-line @masknet/type-no-force-cast-via-top-type -- fake implements the subset of PluginBuild the adapter calls
-  await togiEsbuildPlugin(options).setup(build as unknown as PluginBuild)
+  await togi.esbuild(options).setup(build as unknown as PluginBuild)
   return captured
 }
 
-describe('togiEsbuildPlugin', () => {
-  it('has the esbuild plugin shape and a create alias', () => {
-    expect(togiEsbuildPlugin().name).toBe('togi')
-    expect(typeof togiEsbuildPlugin().setup).toBe('function')
-    expect(createTogiEsbuildPlugin).toBe(togiEsbuildPlugin)
+describe('togi.esbuild()', () => {
+  it('has the esbuild plugin shape', () => {
+    expect(togi.esbuild().name).toBe('togi')
+    expect(typeof togi.esbuild().setup).toBe('function')
   })
 
   it('registers a .tg/.tgx load filter', async () => {

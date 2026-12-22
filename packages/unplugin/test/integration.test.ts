@@ -3,7 +3,7 @@ import path from 'node:path'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-import { togiPlugin } from '@togi-lang/unplugin'
+import { togi } from '@togi-lang/unplugin'
 import { describe, expect, it } from 'vitest'
 
 import { writeTempProject } from './fake-togi'
@@ -22,7 +22,7 @@ describe.skipIf(realBin === undefined)('real togi binary through the plugin', ()
       'math.tg': 'export fn add(a: Int, b: Int) -> Int = a + b\n',
     })
     // Hooks are plain functions at runtime (see plugin.test.ts).
-    const plugin = togiPlugin({ togiBin: bin }) as unknown as {
+    const plugin = togi.vite({ togiBin: bin }) as unknown as {
       load: (id: string) => null | { code: string, map: { sources: string[] } }
       resolveId: (source: string, importer?: string) => null | string
     }

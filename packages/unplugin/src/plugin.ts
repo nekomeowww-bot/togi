@@ -1,5 +1,5 @@
 import type { CompileOptions, CompileResult } from '@togi-lang/togi'
-import type { EsbuildPlugin, UnpluginInstance, VitePlugin } from 'unplugin'
+import type { UnpluginInstance } from 'unplugin'
 
 import path from 'node:path'
 
@@ -8,27 +8,8 @@ import { existsSync } from 'node:fs'
 import { compileFile, isTogiPath, stripQuery } from '@togi-lang/togi'
 import { createUnplugin } from 'unplugin'
 
-/** An esbuild plugin that compiles `.tg` / `.tgx` modules. */
-export type TogiEsbuildPlugin = EsbuildPlugin
-
-/** The parts of Vite's hot-update context the plugin uses. */
-export interface TogiHotUpdateContext {
-  file: string
-  modules: unknown[]
-  server?: {
-    moduleGraph?: {
-      getModulesByFile: (file: string) => Set<unknown> | undefined
-      invalidateModule: (module: unknown) => void
-    }
-  }
-  timestamp: number
-}
-
-/** A Vite plugin (a Rollup-compatible plugin) that compiles `.tg` / `.tgx` modules. */
-export type TogiPlugin = VitePlugin
-
-/** Options for the bundler plugins. */
-export interface TogiPluginOptions extends CompileOptions {}
+/** Options for the plugin: the same options `compileFile` accepts. */
+export interface TogiOptions extends CompileOptions {}
 
 /** Resolves a relative specifier against its importer, or `null` when left to the bundler. */
 const isRelativeSpecifier = (source: string): boolean =>
@@ -105,9 +86,9 @@ const cleanId = (id: string): string => {
  * it: HMR invalidation under the `vite` override, and the esbuild
  * resolve/load filters and loader under the `esbuild` override.
  */
-export const togi: UnpluginInstance<TogiPluginOptions | undefined, false> = createUnplugin<TogiPluginOptions | undefined, false>(
+export const togi: UnpluginInstance<TogiOptions | undefined, false> = createUnplugin<TogiOptions | undefined, false>(
   (rawOptions, meta) => {
-    const options: TogiPluginOptions = rawOptions ?? {}
+    const options: TogiOptions = rawOptions ?? {}
     // Preserved-JSX compiles must go through a `jsx` loader rather
     // than `js`; remember each compile so the esbuild loader choice
     // below can follow the compiler's own decision. Only the esbuild
@@ -163,28 +144,5 @@ export const togi: UnpluginInstance<TogiPluginOptions | undefined, false> = crea
   },
 )
 
-/**
- * The Vite plugin for togi, as before: `togiPlugin()` returns a plugin
- * usable directly in a Vite config. For Rollup or Rolldown configs,
- * prefer the matching framework accessors on {@link togi}
- * (`togi.rollup()`, `togi.rolldown()`), whose types those bundlers
- * accept directly.
- */
-export const togiPlugin = (options: TogiPluginOptions = {}): TogiPlugin => togi.vite(options)
-
-/** Alias for {@link togiPlugin}. */
-export const createTogiPlugin = togiPlugin
-
-/**
- * The esbuild plugin for togi, as before: `togiEsbuildPlugin()`
- * returns an esbuild plugin. (`togi.esbuild()` is the same plugin
- * reached through the universal instance.)
- */
-export const togiEsbuildPlugin = (options: TogiPluginOptions = {}): TogiEsbuildPlugin =>
-  togi.esbuild(options)
-
-/** Alias for {@link togiEsbuildPlugin}. */
-export const createTogiEsbuildPlugin = togiEsbuildPlugin
-
-/** The default export is the universal {@link togi} unplugin instance. */
+/** The default export is the {@link togi} unplugin instance. */
 export default togi

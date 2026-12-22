@@ -1,6 +1,6 @@
 import path from 'node:path'
 
-import { togi, togiEsbuildPlugin } from '@togi-lang/unplugin'
+import { togi } from '@togi-lang/unplugin'
 import { build } from 'esbuild'
 import { rollup } from 'rollup'
 import { describe, expect, it } from 'vitest'
@@ -49,7 +49,7 @@ describe('real bundler builds', () => {
       bundle: true,
       entryPoints: [path.join(project, 'main.js')],
       logLevel: 'silent',
-      plugins: [togiEsbuildPlugin({ togiBin: fakeBin })],
+      plugins: [togi.esbuild({ togiBin: fakeBin })],
       write: false,
     })
     const text = result.outputFiles[0]?.text ?? ''

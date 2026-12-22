@@ -1,32 +1,42 @@
-import type { TogiHotUpdateContext, TogiPlugin } from '@togi-lang/unplugin'
-
 import path from 'node:path'
 
 import { writeFileSync } from 'node:fs'
 
 import { TogiCompileError } from '@togi-lang/togi'
-import { createTogiPlugin, togi, togiPlugin } from '@togi-lang/unplugin'
+import { togi } from '@togi-lang/unplugin'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { writeFakeTogi, writeTempProject } from './fake-togi'
 
-// API change (named): `togiPlugin()` now returns a real Vite/Rollup
-// plugin from unplugin, whose hooks are typed as framework `Hook`
-// unions (function or `{ handler }` object) instead of the former
-// hand-rolled callable shape. At runtime unplugin leaves plain-function
-// hooks callable (and the e2e Rollup build exercises them through a
-// real bundler), so these tests view the plugin through the callable
-// shape to keep calling each hook directly.
 interface CallableHooks {
   enforce?: string
-  handleHotUpdate: (context: TogiHotUpdateContext) => unknown
+  handleHotUpdate: (context: HotUpdateContext) => unknown
   load: (id: string) => null | { code: string, map: { sources: string[] } }
   name: string
   resolveId: (source: string, importer?: string) => null | string
 }
 
-// eslint-disable-next-line @masknet/type-no-force-cast-via-top-type -- test-only view of runtime function hooks
-const callable = (plugin: TogiPlugin): CallableHooks => plugin as unknown as CallableHooks
+// Framework plugins type their hooks as `Hook` unions (function or
+// `{ handler }` object). At runtime unplugin leaves plain-function
+// hooks callable (and the e2e Rollup build exercises them through a
+// real bundler), so these tests view the plugin through the callable
+// shape to keep calling each hook directly.
+interface HotUpdateContext {
+  file: string
+  modules: unknown[]
+  server?: {
+    moduleGraph?: {
+      getModulesByFile: (file: string) => Set<unknown> | undefined
+      invalidateModule: (module: unknown) => void
+    }
+  }
+  timestamp: number
+}
+
+/* eslint-disable @masknet/type-no-force-cast-via-top-type -- test-only view of runtime function hooks */
+const callable = (plugin: ReturnType<typeof togi.vite>): CallableHooks =>
+  plugin as unknown as CallableHooks
+/* eslint-enable @masknet/type-no-force-cast-via-top-type */
 
 const fakeBin = writeFakeTogi()
 const project = writeTempProject({
@@ -42,12 +52,11 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-describe('togiPlugin', () => {
-  it('has the standard plugin shape and a createTogiPlugin alias', () => {
-    const plugin = callable(togiPlugin())
+describe('togi.vite()', () => {
+  it('has the standard plugin shape', () => {
+    const plugin = callable(togi.vite())
     expect(plugin.name).toBe('togi')
     expect(plugin.enforce).toBe('pre')
-    expect(createTogiPlugin).toBe(togiPlugin)
   })
 
   it('exposes framework factories on the unplugin instance', () => {
@@ -58,7 +67,7 @@ describe('togiPlugin', () => {
   })
 
   describe('resolveId', () => {
-    const plugin = callable(togiPlugin())
+    const plugin = callable(togi.vite())
 
     it('resolves relative .tg and .tgx specifiers against the importer', () => {
       expect(plugin.resolveId('./math.tg', mainPath)).toBe(mathPath)
@@ -88,25 +97,25 @@ describe('togiPlugin', () => {
 
   describe('load', () => {
     it('returns compiled code and source map for .tg files', () => {
-      const plugin = callable(togiPlugin({ togiBin: fakeBin }))
+      const plugin = callable(togi.vite({ togiBin: fakeBin }))
       const loaded = plugin.load(mainPath)
       expect(loaded?.code).toContain('export const value')
       expect(loaded?.map.sources).toEqual([mainPath])
     })
 
     it('strips bundler queries from ids', () => {
-      const plugin = callable(togiPlugin({ togiBin: fakeBin }))
+      const plugin = callable(togi.vite({ togiBin: fakeBin }))
       expect(plugin.load(`${mainPath}?import`)?.code).toContain('export const value')
     })
 
     it('returns null for files it does not handle', () => {
-      const plugin = callable(togiPlugin({ togiBin: fakeBin }))
+      const plugin = callable(togi.vite({ togiBin: fakeBin }))
       expect(plugin.load(path.join(project, 'util.ts'))).toBeNull()
     })
 
     it('propagates compiler diagnostics as typed errors', () => {
       vi.stubEnv('FAKE_TOGI_MODE', 'diagnostics')
-      const plugin = callable(togiPlugin({ togiBin: fakeBin }))
+      const plugin = callable(togi.vite({ togiBin: fakeBin }))
       let caught: unknown
       try {
         plugin.load(mainPath)
@@ -121,7 +130,7 @@ describe('togiPlugin', () => {
 
   describe('handleHotUpdate', () => {
     it('invalidates affected modules for .tg changes', () => {
-      const plugin = callable(togiPlugin())
+      const plugin = callable(togi.vite())
       const invalidated: unknown[] = []
       const fromContext = { id: 'context-module' }
       const fromGraph = { id: 'graph-module' }
@@ -143,7 +152,7 @@ describe('togiPlugin', () => {
     })
 
     it('does nothing for other files', () => {
-      const plugin = callable(togiPlugin())
+      const plugin = callable(togi.vite())
       const invalidated: unknown[] = []
       const result = plugin.handleHotUpdate({
         file: path.join(project, 'util.ts'),
@@ -163,7 +172,7 @@ describe('togiPlugin', () => {
     })
 
     it('tolerates a missing dev server', () => {
-      const plugin = callable(togiPlugin())
+      const plugin = callable(togi.vite())
       expect(() =>
         plugin.handleHotUpdate({ file: mainPath, modules: [], timestamp: 1 }),
       ).not.toThrow()
