@@ -3,6 +3,7 @@ use super::{
   Checker,
   EffectRow,
   EffectVar,
+  Expr,
   ExprId,
   IntrinsicCall,
   IssueAt,
@@ -38,6 +39,51 @@ impl Checker<'_> {
     } else {
       expected.option_inner()
     }
+  }
+
+  /// G3g: the declared `Option<T>` payload `T` for a plain-name
+  /// receiver currently refined to `T` by a G3f guard, else `None`.
+  /// The refinement is the topmost scope entry for the name; the
+  /// declared type is the first entry below it (or the live
+  /// binding's own type, for a post-exit refinement sharing the
+  /// subject `let`'s frame, or a cached module `let`). A genuine
+  /// binding at the payload type (an inner `let` shadowing the
+  /// subject) decides against refinement.
+  pub(super) fn refined_declared_inner(&self, callee: ExprId) -> Option<Type> {
+    let Expr::Member { object, .. } = self.body.exprs.get(callee.index()).cloned()? else {
+      return None;
+    };
+    let name = match self.body.exprs.get(object.index()) {
+      Some(Expr::Name(name)) => name.clone(),
+      Some(Expr::Path(segments)) if segments.len() == 1 => segments.first()?.clone(),
+      _ => return None,
+    };
+    let (frame, entry) = self
+      .scopes
+      .iter()
+      .enumerate()
+      .rev()
+      .find_map(|(index, scope)| scope.get(&name).map(|ty| (index, ty.clone())))?;
+    let entry = self.resolve(&entry);
+    if let Some(index) = self.live_binding_index(&name) {
+      let bound = self.resolve(&self.bindings[index].1.clone());
+      if let Some(inner) = bound.option_inner() {
+        let inner = self.resolve(&inner);
+        if inner == entry {
+          return Some(inner);
+        }
+      } else if bound == entry {
+        return None;
+      }
+    }
+    let declared = self.scopes[.. frame]
+      .iter()
+      .rev()
+      .find_map(|scope| scope.get(&name).cloned())
+      .or_else(|| self.module_lets.get(&name).cloned())?;
+    let inner = self.resolve(&declared).option_inner()?;
+    let inner = self.resolve(&inner);
+    (inner == entry).then_some(inner)
   }
 
   /// Types a call to an `Option`/`Result` intrinsic method
@@ -89,11 +135,21 @@ impl Checker<'_> {
     let pruned = self.resolve(object_ty);
     let result_only = matches!(name, "isOk" | "isErr" | "ok" | "err" | "mapErr");
     let option_only = matches!(name, "isSome" | "isNone" | "okOr");
+    // G3g: a G3f-refined receiver's current type is the payload,
+    // but intrinsic classification consults its declared type;
+    // ordinary uses keep the refined type.
+    let declared_inner = if pruned.option_inner().is_none() && pruned.result_args().is_none() {
+      self.refined_declared_inner(callee)
+    } else {
+      None
+    };
     let (is_result, ok_ty, err_ty): (bool, Type, Option<Type>) =
       if let Some(inner) = pruned.option_inner() {
         (false, inner, None)
       } else if let Some((ok, err)) = pruned.result_args() {
         (true, ok, Some(err))
+      } else if let Some(inner) = declared_inner {
+        (false, inner, None)
       } else if matches!(pruned.data(), TypeData::Unknown) {
         // ADR-0004: an undecoded `Unknown` receiver has no
         // Option/Result methods — decode it into a concrete type

@@ -309,6 +309,60 @@ fn predicate_guard_absent_side_still_errors() {
   }
 }
 
+// G3g: intrinsic classification consults the DECLARED receiver
+// type under a G3f refinement, so `x.map(...)` inside
+// `if x.isSome()` is still an `Option` intrinsic (not a literal
+// call on the refined payload type), while ordinary uses keep
+// the refined type.
+#[test]
+fn predicate_guard_intrinsic_uses_declared_receiver_type() {
+  for source in [
+    // The picked shape: `map` in the guard's true branch.
+    "fn f(x: Option<Int>) -> Option<Int> = if x.isSome() { x.map(v => v + 10) } else { None }\n",
+    // Other combinators on the refined receiver.
+    "fn f(x: Option<Int>) -> Int = if x.isSome() { x.unwrapOr(0) } else { 0 }\n",
+    "fn f(x: Option<Int>) -> Option<Int> = if x.isSome() { x.andThen(v => Some(v + 1)) } else { None }\n",
+    "fn f(x: Option<Int>) -> Int = if !x.isNone() { x.expect('here') } else { 0 }\n",
+    // A nested predicate on the refined receiver.
+    "fn f(x: Option<Int>) -> Option<Int> = if x.isSome() && x.isSome() { x.map(v => v + 1) } else { None }\n",
+    // Short-circuit rhs under the guard.
+    "fn f(x: Option<Int>) -> Bool = x.isSome() && x.map(v => v + 1).isSome()\n",
+    // Early exit: the intrinsic after the diverging guard.
+    "fn f(x: Option<Int>) -> Option<Int> {\n  if x.isNone() { return None }\n  x.map(v => v + 1)\n}\n",
+    // A top-level `let` subject (the picktest shape).
+    "let someOpt: Option<Int> = Some(7)\nfn f() -> Option<Int> = if someOpt.isSome() { someOpt.map(v => v + 10) } else { None }\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+  }
+}
+
+#[test]
+fn predicate_guard_intrinsic_shadowed_binding_still_errors() {
+  for source in [
+    // A genuine `Int` binding shadowing the refined subject is no
+    // `Option` receiver.
+    "fn f(x: Option<Int>) -> Int {\n  let x = 5\n  x.unwrapOr(0)\n}\n",
+    // A binding derived from the refined subject has the payload
+    // type, not the declared one.
+    "fn f(x: Option<Int>) -> Int {\n  if x.isSome() { let x = x + 1\n    x.unwrapOr(0) }\n}\n",
+    // A pipeline param shadowing the subject is no receiver either.
+    "fn f(x: Option<Int>) -> Int = if x.isSome() { [1].map(x => x.unwrapOr(0)).unwrapOr(0) } else { 0 }\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+      "{source}: {diagnostics:?}"
+    );
+  }
+  // The `Result` analog needs no refinement (and none is built):
+  // `map` on a `Result` inside `isOk()` classifies as before.
+  let diagnostics = check(&format!(
+    "{REC_DECL}fn f(r: Result<Rec, String>) -> Result<Int, String> = if r.isOk() {{ r.map(v => v.a) }} else {{ Err('no') }}\n"
+  ));
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
 #[test]
 fn predicate_guard_result_subject_is_not_refined() {
   // Scope (G3f): a `Result` subject is not the payload at runtime
