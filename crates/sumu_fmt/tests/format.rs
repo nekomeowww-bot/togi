@@ -230,6 +230,25 @@ fn measured_arrays_expand_only_when_they_overflow() {
 }
 
 #[test]
+fn measured_records_expand_only_when_they_overflow() {
+  // A short record stays flat before a long following expression.
+  let source = "let p = { x: 1, y: 2 } |> moveBy(argumentNumberOne, argumentNumberTwo, argumentNumberThree, argumentNumberFour)\n";
+  let out = assert_idempotent(source, FileKind::Tg);
+  assert!(out.contains("{ x: 1, y: 2 }"), "{out}");
+
+  let long = "let p = { argumentNumberOne: valueNumberOne, argumentNumberTwo: valueNumberTwo, argumentNumberThree: valueThree }\n";
+  let out = assert_idempotent(long, FileKind::Tg);
+  assert!(
+    out.contains("{\n  argumentNumberOne: valueNumberOne,\n"),
+    "{out}"
+  );
+  assert!(
+    out.contains("argumentNumberThree: valueThree,\n}\n"),
+    "{out}"
+  );
+}
+
+#[test]
 fn parse_errors_refused() {
   let err = format_source("fn broken( {\n", FileKind::Tg);
   assert!(err.is_err());

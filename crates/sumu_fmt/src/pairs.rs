@@ -157,6 +157,12 @@ pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<u
           TogiSyntaxKind::TOGI_PARAMETERS
             | TogiSyntaxKind::TOGI_ARRAY_EXPRESSION
             | TogiSyntaxKind::TOGI_ARRAY_PATTERN
+            | TogiSyntaxKind::TOGI_RECORD_EXPRESSION
+            | TogiSyntaxKind::TOGI_RECORD_PATTERN
+            | TogiSyntaxKind::TOGI_RECORD_TYPE
+            | TogiSyntaxKind::TOGI_STRUCT_FIELDS
+            | TogiSyntaxKind::TOGI_VARIANT_FIELDS
+            | TogiSyntaxKind::TOGI_VARIANT_PATTERN_ARGUMENTS
         )
       )
       && !empty
