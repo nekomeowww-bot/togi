@@ -47,6 +47,16 @@ use crate::{
 /// next line: the `|` must sit on the same line as the alternative before
 /// it, so a following match arm is never swallowed.
 pub fn parse_pattern(p: &mut TogiParser) -> ParsedSyntax {
+  // Tuple, array, record and variant patterns recurse through here.
+  if !p.enter_nesting() {
+    return Present(p.bogus_to_eof(TOGI_BOGUS_PATTERN));
+  }
+  let parsed = parse_pattern_counted(p);
+  p.exit_nesting();
+  parsed
+}
+
+fn parse_pattern_counted(p: &mut TogiParser) -> ParsedSyntax {
   let Present(first) = parse_range_pattern(p) else {
     return Absent;
   };

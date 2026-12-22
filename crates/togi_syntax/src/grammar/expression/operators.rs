@@ -65,7 +65,14 @@ pub(super) fn at_compose(p: &mut TogiParser) -> bool {
 /// `===`/`!==` are the JavaScript strict-equality habits: diagnosed with a
 /// fix to `==`/`!=`, and remapped so the expression parses as that operator.
 pub(super) fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
+  // Every nested expression (parentheses, arrays, records, call and index
+  // arguments, closure bodies, blocks) re-enters here, as does each operand
+  // of a right-associative operator chain: counting here bounds them all.
+  if !p.enter_nesting() {
+    return Present(p.bogus_to_eof(TOGI_BOGUS_EXPRESSION));
+  }
   let Present(mut left) = parse_unary(p, min_power) else {
+    p.exit_nesting();
     return Absent;
   };
   while !at_expression_end(p) && !at_type_argument_close(p) {
@@ -169,6 +176,7 @@ pub(super) fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
       .or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
     left = m.complete(p, node);
   }
+  p.exit_nesting();
   Present(left)
 }
 
@@ -176,8 +184,15 @@ pub(super) fn parse_unary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
   if p.at_ts(token_set![T![-], T![+], T![!]]) {
     let m = p.start();
     p.bump_any();
+    // A unary chain (`- - - …`) recurses here without re-entering
+    // `parse_binary`, so it counts its own levels.
+    if !p.enter_nesting() {
+      p.bogus_to_eof(TOGI_BOGUS_EXPRESSION);
+      return Present(m.complete(p, TOGI_UNARY_EXPRESSION));
+    }
     parse_unary(p, min_power)
       .or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    p.exit_nesting();
     return Present(m.complete(p, TOGI_UNARY_EXPRESSION));
   }
   let Present(primary) = parse_primary(p, min_power) else {

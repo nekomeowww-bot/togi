@@ -83,3 +83,80 @@ proptest! {
     assert_lossless(&mutate(source, &mutation, a, b));
   }
 }
+
+/// Parses on a thread with a large stack: libtest's default 2 MiB test
+/// threads are smaller than the stack 2000 nested parentheses need in a
+/// debug-profile build, which is a harness limit, not the parser's (the
+/// CLI and LSP parse on the 8 MiB main thread). Returns whether the parse
+/// had errors, its diagnostic messages, and whether the tree is lossless.
+fn parse_deep(source: &str) -> (bool, Vec<String>, bool) {
+  let source = source.to_owned();
+  std::thread::Builder::new()
+    .stack_size(64 << 20)
+    .spawn(move || {
+      let parse = parse(&source, FileKind::Tg);
+      (
+        parse.has_errors(),
+        parse
+          .diagnostics()
+          .iter()
+          .map(|d| d.message().to_owned())
+          .collect(),
+        parse.syntax().to_string() == source,
+      )
+    })
+    .unwrap()
+    .join()
+    .unwrap()
+}
+
+/// The nesting diagnostic every guarded descent bails with.
+fn has_nesting_diagnostic(source: &str) -> bool {
+  let (_, messages, _) = parse_deep(source);
+  messages
+    .iter()
+    .any(|m| m.contains("nesting exceeds maximum depth"))
+}
+
+/// `s::::` reached `parse_type_arguments` at EOF through the turbofish
+/// `bump(T![<])`, which panicked. It is a diagnostic now.
+#[test]
+fn truncated_turbofish_at_eof_is_a_diagnostic_not_a_panic() {
+  let parse = parse("s::::", FileKind::Tg);
+  assert!(parse.has_errors());
+  assert_lossless("s::::");
+}
+
+/// Moderate nesting still parses cleanly.
+#[test]
+fn two_thousand_parentheses_still_parse() {
+  let source = format!("let x = {}1{}\n", "(".repeat(2000), ")".repeat(2000));
+  let (has_errors, messages, lossless) = parse_deep(&source);
+  assert!(!has_errors, "{messages:?}");
+  assert!(lossless);
+}
+
+/// Deep nesting on every recursive-descent path bails with the nesting
+/// diagnostic instead of overflowing the stack.
+#[test]
+fn excessive_nesting_bails_cleanly_on_each_path() {
+  let cases = [
+    format!("let x = {}1{}\n", "(".repeat(20_000), ")".repeat(20_000)),
+    format!("let x = {}1{}\n", "[".repeat(20_000), "]".repeat(20_000)),
+    format!("let x = {}x\n", "- ".repeat(20_000)),
+    format!("let x = {}1{}\n", "f(".repeat(20_000), ")".repeat(20_000)),
+    format!(
+      "type T = {}Int{}\n",
+      "Array<".repeat(20_000),
+      ">".repeat(20_000)
+    ),
+    format!("let {}x{} = 1\n", "(".repeat(20_000), ")".repeat(20_000)),
+  ];
+  for source in &cases {
+    assert!(
+      has_nesting_diagnostic(source),
+      "no nesting diagnostic for {}…",
+      &source[.. source.len().min(40)]
+    );
+  }
+}

@@ -32,6 +32,17 @@ use crate::{TogiSyntaxKind::*, parser::TogiParser};
 /// A type, with unions and refinements around the primary forms:
 /// `'a' | Int where 0 <= self | 'b'`.
 pub fn parse_type(p: &mut TogiParser) -> ParsedSyntax {
+  // Type arguments (`Array<Array<…>>`), tuple types, record and function
+  // types all recurse through here; counting here bounds them all.
+  if !p.enter_nesting() {
+    return Present(p.bogus_to_eof(TOGI_BOGUS_TYPE));
+  }
+  let parsed = parse_type_counted(p);
+  p.exit_nesting();
+  parsed
+}
+
+fn parse_type_counted(p: &mut TogiParser) -> ParsedSyntax {
   let Present(first) = parse_refinement_type(p) else {
     return Absent;
   };

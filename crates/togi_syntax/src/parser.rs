@@ -17,6 +17,14 @@ use crate::{
   token_source::TogiTokenSource,
 };
 
+/// Maximum recursive-descent nesting the parser enters (expressions,
+/// types, patterns) before bailing with a diagnostic. The tree sink's own
+/// 3072-node cap runs only after recursive descent finishes, so without a
+/// parser-side cap a deeply nested file overflows the stack first. 2048
+/// keeps ordinary nesting (and 2000 nested parentheses) working while
+/// bounding stack use well below the overflow point.
+pub const MAX_NESTING_DEPTH: usize = 2048;
+
 pub struct TogiParser<'source> {
   context: ParserContext<TogiSyntaxKind>,
   source: TogiTokenSource<'source>,
@@ -56,6 +64,15 @@ pub struct TogiParser<'source> {
   /// `biome_parser` diagnostics carry hints but no edits, so fixes travel
   /// alongside and [`crate::SyntaxDiagnostic`] picks them up by span.
   fixes: Vec<(TextRange, Fix)>,
+  /// Current recursive-descent nesting depth (see [`MAX_NESTING_DEPTH`]):
+  /// entered by `parse_binary`, the `parse_unary` self-recursion,
+  /// `parse_type` and `parse_pattern`, the entries every other recursive
+  /// descent (parentheses, arrays, records, calls, type arguments, tuple
+  /// types, patterns) passes through.
+  nesting_depth: usize,
+  /// Whether the nesting-depth diagnostic has been reported already, so a
+  /// long unwind reports it once.
+  nesting_exceeded_reported: bool,
 }
 
 impl<'source> TogiParser<'source> {
@@ -72,6 +89,8 @@ impl<'source> TogiParser<'source> {
       call_argument_depth: 0,
       delimited_depth: 0,
       fixes: Vec::new(),
+      nesting_depth: 0,
+      nesting_exceeded_reported: false,
     }
   }
 
@@ -172,6 +191,43 @@ impl<'source> TogiParser<'source> {
     let result = parse(self);
     self.delimited_depth -= 1;
     result
+  }
+
+  /// Enters one level of recursive descent. Returns `false` (reporting the
+  /// nesting diagnostic once) when [`MAX_NESTING_DEPTH`] is already reached:
+  /// the caller must bail instead of descending (see
+  /// [`TogiParser::bogus_to_eof`]), and must not call
+  /// [`TogiParser::exit_nesting`] for the failed entry.
+  pub fn enter_nesting(&mut self) -> bool {
+    if self.nesting_depth >= MAX_NESTING_DEPTH {
+      if !self.nesting_exceeded_reported {
+        self.nesting_exceeded_reported = true;
+        self.error(self.err_builder(
+          format!("Syntax nesting exceeds maximum depth of {MAX_NESTING_DEPTH}."),
+          self.cur_range(),
+        ));
+      }
+      return false;
+    }
+    self.nesting_depth += 1;
+    true
+  }
+
+  /// Leaves one level entered by [`TogiParser::enter_nesting`].
+  pub const fn exit_nesting(&mut self) {
+    self.nesting_depth -= 1;
+  }
+
+  /// Bails out of excess nesting: swallows the rest of the input into one
+  /// bogus node, so the callers unwinding above find EOF (their expected
+  /// closers become diagnostics) instead of re-descending into the same
+  /// nested run. The input was already rejected by the nesting diagnostic.
+  pub fn bogus_to_eof(&mut self, kind: TogiSyntaxKind) -> CompletedMarker {
+    let m = self.start();
+    while !self.at(TogiSyntaxKind::EOF) {
+      self.bump_any();
+    }
+    m.complete(self, kind)
   }
 
   /// Attaches a machine-applicable fix to the diagnostic at `diagnostic`.

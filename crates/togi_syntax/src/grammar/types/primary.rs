@@ -141,6 +141,13 @@ pub fn parse_reference_type(p: &mut TogiParser) -> CompletedMarker {
 
 /// `<T, U>`
 pub fn parse_type_arguments(p: &mut TogiParser) {
+  // Callers do not all check the `<` (a turbofish after `::` at EOF, as in
+  // `s::::`, reaches here with none left): `bump` would panic there, so a
+  // missing `<` is a diagnostic and no node, not an assertion.
+  if !p.at(T![<]) {
+    p.error(expected_node("type arguments", p.cur_range(), p));
+    return;
+  }
   let m = p.start();
   p.bump(T![<]);
   p.with_type_arguments(|p| {
