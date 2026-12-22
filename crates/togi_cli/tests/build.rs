@@ -1153,6 +1153,47 @@ fn build_package_emits_computed_side_effects() {
 }
 
 #[test]
+fn build_package_manifest_carries_the_declared_type() {
+  // The emitted `package.json` shadows the source manifest inside the
+  // output directory. A declared `"type"` must survive as
+  // `"type":"module"` (emitted code is always ESM), including a
+  // declared `"commonjs"`, which inheriting verbatim would make Node
+  // parse the outputs as CommonJS. No declared type: unchanged.
+  for (name, manifest, expected) in [
+    (
+      "type-module",
+      "{\"name\":\"app\",\"type\":\"module\"}\n",
+      "{\"type\":\"module\",\"sideEffects\":false}\n",
+    ),
+    (
+      "type-commonjs",
+      "{\"name\":\"app\",\"type\":\"commonjs\"}\n",
+      "{\"type\":\"module\",\"sideEffects\":false}\n",
+    ),
+    (
+      "type-absent",
+      "{\"name\":\"app\"}\n",
+      "{\"sideEffects\":false}\n",
+    ),
+  ] {
+    let dir = root(name);
+    write(&dir, "package.json", manifest);
+    write(
+      &dir,
+      "src/math.tg",
+      "export fn add(a: Int, b: Int) -> Int = a + b\n",
+    );
+    let (status, _stdout, stderr) = run(&dir, ".");
+    assert_eq!(status, 0, "{name} package build failed: {stderr}");
+    assert_eq!(
+      fs::read_to_string(dir.join("dist/package.json")).unwrap(),
+      expected,
+      "{name} emitted manifest"
+    );
+  }
+}
+
+#[test]
 fn package_build_refuses_an_out_dir_that_holds_the_package() {
   // The emitted `package.json` (computed `sideEffects`) sits at the top
   // of the output directory, and a failed build removes it as stale

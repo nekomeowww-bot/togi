@@ -6,7 +6,13 @@ use std::{
 use crate::{
   json::{DiagSink, report_build_gate},
   paths::{common_ancestor, normalize_path},
-  workspace::{load_package_dir, remove_stale_output_below, single_package, write_output_below},
+  workspace::{
+    load_package_dir,
+    package_type_for_path,
+    remove_stale_output_below,
+    single_package,
+    write_output_below,
+  },
 };
 
 /// Compile the file or package at `path`; see `togi build --help`.
@@ -103,8 +109,13 @@ fn build_package_dir(dir: &Path, out_dir: Option<&Path>, json: bool) -> ExitCode
       return ExitCode::from(2);
     }
   }
-  if let Err(code) = write_side_effects_manifest(guard, &out_root, &effectful_modules, files.len())
-  {
+  if let Err(code) = write_side_effects_manifest(
+    guard,
+    &out_root,
+    &effectful_modules,
+    files.len(),
+    package_type_for_path(dir).as_deref(),
+  ) {
     return code;
   }
   if let Err(code) = crate::lockfile::record_lockfile(db, *package, file_ids) {
@@ -136,11 +147,23 @@ fn out_dir_holds_package(out_root: &Path, package_dir: &Path) -> bool {
 /// `sideEffects` (ADR-0016): `false` when no module runs effectful
 /// top-level code, `true` when every module does, else the list of
 /// modules that do (relative to the output directory).
+///
+/// `declared_type` is the source package's declared `"type"`. The
+/// emitted manifest shadows it inside the output directory, so a
+/// declared type is carried over as `"type":"module"`: emitted code
+/// is always ESM, and a typeless or `"commonjs"` manifest makes Node
+/// parse the `.js` outputs as `CommonJS` (`export` is a `SyntaxError`
+/// under `--no-experimental-detect-module`). For the same reason a
+/// declared `"commonjs"` is overridden to `"module"` rather than
+/// inherited verbatim or omitted — both leave the outputs unrunnable
+/// as emitted. With no declared type the manifest is unchanged
+/// (today's typeless shape).
 fn write_side_effects_manifest(
   guard: &Path,
   out_root: &Path,
   effectful_modules: &[String],
   total_modules: usize,
+  declared_type: Option<&str>,
 ) -> Result<(), ExitCode> {
   let side_effects = if effectful_modules.is_empty() {
     serde_json::Value::Bool(false)
@@ -154,8 +177,12 @@ fn write_side_effects_manifest(
         .collect(),
     )
   };
+  let type_field = match declared_type {
+    Some("module" | "commonjs") => "\"type\":\"module\",",
+    _ => "",
+  };
   let manifest = format!(
-    "{{\"sideEffects\":{}}}\n",
+    "{{{type_field}\"sideEffects\":{}}}\n",
     serde_json::to_string(&side_effects).unwrap_or_else(|_| "true".to_owned())
   );
   let manifest_path = out_root.join("package.json");

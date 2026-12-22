@@ -319,6 +319,56 @@ pub fn pure_functions_from_package_json(text: &str) -> Vec<String> {
   }
 }
 
+/// The declared `"type"` for `path`.
+///
+/// The nearest readable `package.json` at or above it decides,
+/// exactly as for [`strict_contracts_for_path`], and only a string
+/// value counts. `None` when no manifest is found or it declares no
+/// string `"type"`.
+#[must_use]
+pub fn package_type_for_path(path: &Path) -> Option<String> {
+  let start = if path.is_dir() {
+    path.to_path_buf()
+  } else {
+    path
+      .parent()
+      .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf)
+  };
+  for dir in start.ancestors() {
+    if let Ok(text) = fs::read_to_string(dir.join("package.json")) {
+      return package_type_from_package_json(&text);
+    }
+  }
+  None
+}
+
+/// Parses the declared `"type"` out of `package.json` text.
+#[must_use]
+pub fn package_type_from_package_json(text: &str) -> Option<String> {
+  let parsed = serde_json::from_str::<serde_json::Value>(text).ok()?;
+  parsed.get("type")?.as_str().map(ToOwned::to_owned)
+}
+
+#[cfg(test)]
+mod package_type_tests {
+  use super::package_type_from_package_json;
+
+  #[test]
+  fn reads_the_declared_type_only() {
+    assert_eq!(
+      package_type_from_package_json("{\"type\":\"module\"}").as_deref(),
+      Some("module")
+    );
+    assert_eq!(
+      package_type_from_package_json("{\"type\":\"commonjs\"}").as_deref(),
+      Some("commonjs")
+    );
+    assert_eq!(package_type_from_package_json("{\"name\":\"app\"}"), None);
+    assert_eq!(package_type_from_package_json("{\"type\":true}"), None);
+    assert_eq!(package_type_from_package_json("not json"), None);
+  }
+}
+
 #[cfg(test)]
 mod no_std_tests {
   use super::no_std_from_package_json;
