@@ -35,4 +35,3 @@ togi_syntax.workspace = true
 togi_types.workspace = true
 togi_verify.workspace = true
 tempfile.workspace = true
-walkdir.workspace = true

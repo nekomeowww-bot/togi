@@ -389,6 +389,58 @@ fn verify_check_lean_emitted_dir_exit_codes() {
   assert!(stdout.contains("lean: 1 file(s) checked"), "{stdout}");
 }
 
+/// SV4 #65: `--check-lean --emit-lean <dir>` must check only
+/// the files this run emitted, and must not clobber a
+/// hand-written proof already sitting at the emitted path.
+#[test]
+fn verify_check_lean_preserves_hand_proof_and_ignores_stray() {
+  if !lean_available() {
+    return;
+  }
+  let dir = root("check-lean-stray");
+  write(
+    &dir,
+    "main.tg",
+    "#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n",
+  );
+  let lean_dir = dir.join("lean");
+  std::fs::create_dir_all(&lean_dir).unwrap();
+  let hand_proof = "theorem inc_ensures_0 (x : Int) : ((x + 1) > x) := by omega\n";
+  std::fs::write(lean_dir.join("main.lean"), hand_proof).unwrap();
+  std::fs::write(
+    lean_dir.join("stray.lean"),
+    "theorem manual_proof : 1 = 1 := rfl\n",
+  )
+  .unwrap();
+  let envs: &[(&str, &str)] = &[
+    ("TOGI_Z3_BIN", "/nonexistent-togi-z3-for-tests"),
+    ("TOGI_LEAN_BIN", "lean"),
+  ];
+  let (status, stdout, stderr) = run_with_env(
+    &dir,
+    &[
+      dir.join("main.tg").to_str().unwrap(),
+      "--check-lean",
+      "--emit-lean",
+      lean_dir.to_str().unwrap(),
+    ],
+    envs,
+  );
+  assert_eq!(
+    status, 0,
+    "--check-lean over hand proof must pass: {stdout}\n{stderr}"
+  );
+  assert!(
+    stdout.contains("lean: 1 file(s) checked (1 proven"),
+    "only the emitted file counts (stray ignored): {stdout}"
+  );
+  assert_eq!(
+    std::fs::read_to_string(lean_dir.join("main.lean")).unwrap(),
+    hand_proof,
+    "hand-written proof must survive the check run"
+  );
+}
+
 #[test]
 fn verify_only_filters_and_names_spec_slop() {
   let dir = root("only-slop");

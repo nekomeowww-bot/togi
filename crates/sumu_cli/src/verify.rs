@@ -24,13 +24,19 @@ pub fn verify_command(
   {
     return code;
   }
-  if let Some(dir) = emit_lean
-    && let Err(code) = emit_lean_files(&receipt, dir)
-  {
-    return code;
+  // SV4 #65: `--check-lean` checks exactly the paths this run
+  // emitted (or skipped as pre-existing, see `emit_lean_files`),
+  // never a directory walk, so stray `.lean` files in the emit
+  // dir cannot inflate the proven count.
+  let mut emitted_lean: Vec<std::path::PathBuf> = Vec::new();
+  if let Some(dir) = emit_lean {
+    match emit_lean_files(&receipt, dir) {
+      Ok(paths) => emitted_lean = paths,
+      Err(code) => return code,
+    }
   }
   let lean_summary = if check_lean {
-    match check_lean_files(&receipt, emit_lean) {
+    match check_lean_files(&receipt, &emitted_lean, emit_lean.is_some()) {
       Ok(summary) => Some(summary),
       Err(code) => return code,
     }
@@ -82,16 +88,23 @@ struct LeanSummary {
   unavailable: usize,
 }
 
-/// Runs the local Lean checker over every emitted `.lean` file:
-/// under `emit_lean` when given, else in a freshly created
-/// temporary directory that is cleaned up afterwards.
+/// Runs the local Lean checker over the exact `.lean` paths
+/// emitted by this run. When `--emit-lean` was given those are
+/// `emitted` (already produced by the caller, hand proofs
+/// preserved); otherwise the files are emitted into a freshly
+/// created temporary directory, cleaned up afterwards, and only
+/// those paths are checked. The emit directory is never walked
+/// (SV4 #65), so unrelated `.lean` files cannot be counted.
 fn check_lean_files(
   receipt: &togi_verify::VerificationReceipt,
-  emit_lean: Option<&Path>,
+  emitted: &[std::path::PathBuf],
+  emit_lean_given: bool,
 ) -> Result<LeanSummary, ExitCode> {
   use togi_verify::lean::{LeanCheckResult, LeanChecker, LocalLeanChecker};
 
-  let temp_dir = if emit_lean.is_none() {
+  let temp_dir = if emit_lean_given {
+    None
+  } else {
     let dir = match tempfile::tempdir() {
       Ok(dir) => dir,
       Err(error) => {
@@ -99,14 +112,16 @@ fn check_lean_files(
         return Err(ExitCode::from(2));
       },
     };
-    emit_lean_files(receipt, dir.path())?;
     Some(dir)
-  } else {
-    None
   };
-  let dir: &Path = emit_lean
-    .or_else(|| temp_dir.as_ref().map(tempfile::TempDir::path))
-    .unwrap_or_else(|| Path::new("."));
+  let lean_files: Vec<std::path::PathBuf> = if emit_lean_given {
+    emitted.to_vec()
+  } else {
+    match &temp_dir {
+      Some(dir) => emit_lean_files(receipt, dir.path())?,
+      None => Vec::new(),
+    }
+  };
   let checker = LocalLeanChecker::default();
   let mut summary = LeanSummary {
     files: 0,
@@ -115,9 +130,6 @@ fn check_lean_files(
     failed: 0,
     unavailable: 0,
   };
-  let mut lean_files = Vec::new();
-  collect_lean_files(dir, &mut lean_files);
-  lean_files.sort();
   for file in &lean_files {
     summary.files += 1;
     match checker.check_file(file) {
@@ -137,21 +149,6 @@ fn check_lean_files(
     }
   }
   Ok(summary)
-}
-
-fn collect_lean_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-  for entry in walkdir::WalkDir::new(dir).into_iter().flatten() {
-    if entry.depth() == 0 {
-      continue;
-    }
-    let path = entry.path();
-    if path.is_dir() {
-      continue;
-    }
-    if path.extension().is_some_and(|ext| ext == "lean") {
-      out.push(path.to_path_buf());
-    }
-  }
 }
 
 fn verify_package_inputs(path: &Path) -> Option<LoadedPackage> {
@@ -186,7 +183,17 @@ fn emit_smt_files(receipt: &togi_verify::VerificationReceipt, dir: &Path) -> Res
   Ok(())
 }
 
-fn emit_lean_files(receipt: &togi_verify::VerificationReceipt, dir: &Path) -> Result<(), ExitCode> {
+/// Emits one `.lean` file per receipt source file under `dir`
+/// and returns the exact paths handled this run, in source-file
+/// order. A path that already exists is never overwritten (SV4
+/// #65): it is typically a hand-written completed proof at the
+/// emitted location, which the caller then checks as-is; delete
+/// it manually to regenerate the `sorry` skeleton. `axioms.json`
+/// is a generated manifest and is always rewritten.
+fn emit_lean_files(
+  receipt: &togi_verify::VerificationReceipt,
+  dir: &Path,
+) -> Result<Vec<std::path::PathBuf>, ExitCode> {
   if let Err(error) = fs::create_dir_all(dir) {
     togi_cli::report::print_error(format!("cannot create {}", dir.display()), error);
     return Err(ExitCode::from(2));
@@ -197,17 +204,23 @@ fn emit_lean_files(receipt: &togi_verify::VerificationReceipt, dir: &Path) -> Re
       files.push(function.file.clone());
     }
   }
+  let mut emitted = Vec::new();
   for file in &files {
     let lean_path = {
       let rel = Path::new(file);
       let stem = rel.with_extension("lean");
       dir.join(stem)
     };
+    if lean_path.exists() {
+      emitted.push(lean_path);
+      continue;
+    }
     let content = togi_verify::lean::emit_lean_for_file(receipt, &receipt.functions, file);
     if let Err(error) = write_output(&lean_path, &content) {
       togi_cli::report::print_error(format!("cannot write {}", lean_path.display()), error);
       return Err(ExitCode::from(2));
     }
+    emitted.push(lean_path);
   }
   let axioms_path = dir.join("axioms.json");
   if let Err(error) = write_output(
@@ -217,7 +230,7 @@ fn emit_lean_files(receipt: &togi_verify::VerificationReceipt, dir: &Path) -> Re
     togi_cli::report::print_error(format!("cannot write {}", axioms_path.display()), error);
     return Err(ExitCode::from(2));
   }
-  Ok(())
+  Ok(emitted)
 }
 
 fn print_receipt(receipt: &togi_verify::VerificationReceipt) {
