@@ -638,22 +638,27 @@ fn int_mul_overflow_is_not_proven_but_bounded_product_proves() {
   }
 }
 
-/// S25 script shape: params, `result`, and the arithmetic node
-/// each carry the `2^53 - 1` range condition, and a branch-only
-/// arithmetic node is conditioned on its branch.
+/// S25/S25b script shape: the arithmetic operand `x` and the
+/// arithmetic node `x + 1` each carry the `2^53 - 1` range
+/// condition; `result` carries none (it is tied to the body,
+/// whose node condition covers the computed value). A
+/// branch-only arithmetic node is conditioned on its branch.
 #[test]
-fn int_range_conditions_cover_params_result_arithmetic_and_branches() {
+fn int_range_conditions_scope_to_arithmetic_operands_and_branches() {
   let source = "#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n";
   let function = lower(source, "inc");
   let script = emit_proof_obligation(&function, &function.ensures[0].expr.clone().unwrap())
     .expect("obligation emits");
   for needle in [
     "(and (>= x (- 9007199254740991)) (<= x 9007199254740991))",
-    "(and (>= result (- 9007199254740991)) (<= result 9007199254740991))",
     "(<= (+ x 1) 9007199254740991)",
   ] {
     assert!(script.contains(needle), "missing {needle}:\n{script}");
   }
+  assert!(
+    !script.contains("(>= result (- 9007199254740991))"),
+    "result itself is not blanket-bounded:\n{script}"
+  );
 
   // `x - 1` executes only on the else branch, so its range
   // condition is implied by the negated branch condition.
@@ -671,5 +676,28 @@ fn int_range_conditions_cover_params_result_arithmetic_and_branches() {
   match solver.check(&script) {
     SolverResult::Unavailable(_) | SolverResult::Unsat => {},
     other => panic!("bounded dec must prove, got {other:?}:\n{script}"),
+  }
+}
+
+/// S25b: a variable used only in comparisons carries no
+/// safe-range condition and its (JS-exact) contract still
+/// proves unbounded — double comparison never rounds, unlike
+/// `x + 1`. This is the class the original blanket bounds
+/// refuted spuriously (e.g. loop initiation `0 <= n` at
+/// `n = 2^53`, ACS14).
+#[test]
+fn comparison_only_int_var_is_not_bounded_and_proves() {
+  let source = "#[requires(x > 0)]\n#[ensures(result > 0)]\nfn id(x: Int) -> Int = x\n";
+  let function = lower(source, "id");
+  let script = emit_proof_obligation(&function, &function.ensures[0].expr.clone().unwrap())
+    .expect("obligation emits");
+  assert!(
+    !script.contains("9007199254740991"),
+    "comparison-only obligation must carry no range conjunct:\n{script}"
+  );
+  let solver = Z3Solver::default();
+  match solver.check(&script) {
+    SolverResult::Unavailable(_) | SolverResult::Unsat => {},
+    other => panic!("identity must prove, got {other:?}:\n{script}"),
   }
 }

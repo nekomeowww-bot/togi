@@ -5,9 +5,10 @@
 //! parameters and `result` are declared, `result` is tied to the
 //! lowered body, every `#[requires]` and parameter refinement is
 //! asserted, and the negation of the clause — strengthened with
-//! safe-integer range conjuncts for every modelled `Int` value
-//! (S25: exact SMT integers vs. rounding double arithmetic) — is
-//! asserted. `unsat` proves the clause; `sat` yields a
+//! safe-integer range conjuncts for executed `Int` arithmetic
+//! nodes and their variable operands (S25: exact SMT integers vs.
+//! rounding double arithmetic; comparison-only variables are not
+//! bounded) — is asserted. `unsat` proves the clause; `sat` yields a
 //! counterexample model. When no solver is available the
 //! obligation stays `runtime-guarded`.
 mod emit;

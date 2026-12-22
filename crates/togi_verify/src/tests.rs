@@ -341,18 +341,15 @@ fn real_z3_discharges_loop_invariant_initiation_and_preservation() {
   // Initiation is unconditional (the runtime check runs at the loop
   // head even when the guard is false), so `i <= n` at `i = 0` needs
   // `n >= 0` from the hypotheses.
-  // Bounded above as well (S25): loop arithmetic must stay in
-  // the safe-integer range for the exact-integer proof to
-  // transfer to the emitted JavaScript.
-  let good_src = LOOP_GOOD
-    .replace(
-      "export fn f(n: Int) -> Int {",
-      "#[requires(n >= 0 && n <= 9007199254740990)]\nexport fn f(n: Int) -> Int {",
-    )
-    // State the lower bound too (S25): preservation otherwise
-    // admits unreachable `i << 0` models whose `i + 1` is outside
-    // the safe range, which the strengthened obligation refutes.
-    .replace("#[invariant(i <= n)]", "#[invariant(0 <= i && i <= n)]");
+  // Exactly the ACS14 good shape (S25b): `n` is only ever
+  // compared, never an arithmetic operand, so it carries no
+  // safe-range condition and initiation is not refuted at
+  // `n = 2^53`; the loop locals' substituted arithmetic lives
+  // in the preservation target, which likewise carries none.
+  let good_src = LOOP_GOOD.replace(
+    "export fn f(n: Int) -> Int {",
+    "#[requires(n >= 0)]\nexport fn f(n: Int) -> Int {",
+  );
   let good = run_receipt(&good_src, None, &solver);
   let invariant = good
     .obligations
