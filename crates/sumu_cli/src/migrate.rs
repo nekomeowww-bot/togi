@@ -124,6 +124,15 @@ pub fn migrate(args: MigrateArgs) -> ExitCode {
     return ExitCode::from(2);
   }
   let options = sumu_migrate::MigrationOptions { from, to };
+  // `@deprecated` replacements resolve across same-package modules:
+  // an imported deprecated name rewrites in the importing file, so
+  // the migration runs over each target's package source set (the
+  // nearest `package.json` root, else the file's directory) instead
+  // of file by file. Only targets are written; sibling modules are
+  // read-only context for resolving the declaring module.
+  if grit_rule.is_none() && canonical == sumu_migrate::DEPRECATED_REPLACEMENTS_NAME {
+    return migrate_package(&files, canonical, check);
+  }
   let mut io_error = false;
   let mut differs = false;
   for file in &files {
@@ -194,10 +203,150 @@ fn migrate_file(
     eprintln!("error: unknown migration '{name}'");
     return Err(ExitCode::from(2));
   };
+  Ok(report_result(
+    file, canonical, &source, &result, kind, check,
+  ))
+}
+
+/// Runs the `deprecated-replacements` migration over each target's
+/// same-package source set and reports/writes only the targets.
+fn migrate_package(files: &[PathBuf], canonical: &str, check: bool) -> ExitCode {
+  use std::collections::BTreeMap;
+  let mut groups: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+  for file in files {
+    groups
+      .entry(package_root_for(file))
+      .or_default()
+      .push(file.clone());
+  }
+  let mut io_error = false;
+  let mut differs = false;
+  for (root, targets) in &groups {
+    // Source set: every `.tg`/`.tgx` under the package root (hidden
+    // directories and `node_modules` skipped), unioned with the
+    // targets themselves. Unreadable context files are skipped; an
+    // unreadable target is an I/O error below.
+    let mut context: Vec<PathBuf> = package_context_files(root);
+    for target in targets {
+      let canonical_target = fs::canonicalize(target).unwrap_or_else(|_| target.clone());
+      if !context.contains(&canonical_target) {
+        context.push(canonical_target);
+      }
+    }
+    context.sort();
+    context.dedup();
+    let mut sources: Vec<(String, String, sumu_migrate::MigrationFileKind)> =
+      Vec::with_capacity(context.len());
+    let mut index_by_path: BTreeMap<PathBuf, usize> = BTreeMap::new();
+    for path in &context {
+      let Some(kind) = file_kind_for(path) else {
+        continue;
+      };
+      let Ok(text) = fs::read_to_string(path) else {
+        continue;
+      };
+      let rel = path
+        .strip_prefix(root)
+        .unwrap_or(path.as_path())
+        .to_string_lossy()
+        .replace('\\', "/");
+      index_by_path.insert(path.clone(), sources.len());
+      sources.push((rel, text, kind));
+    }
+    let results = sumu_migrate::apply_deprecated_replacements_package(&sources);
+    for target in targets {
+      let canonical_target = fs::canonicalize(target).unwrap_or_else(|_| target.clone());
+      let source = match fs::read_to_string(target) {
+        Ok(source) => source,
+        Err(error) => {
+          togi_cli::report::print_error(format!("cannot read {}", target.display()), error);
+          io_error = true;
+          continue;
+        },
+      };
+      let Some(index) = index_by_path.get(&canonical_target) else {
+        // The target was readable above but missing from the set
+        // (e.g. its kind is unknown): fall back to no change.
+        continue;
+      };
+      let Some(kind) = file_kind_for(target) else {
+        io_error = true;
+        continue;
+      };
+      match report_result(target, canonical, &source, &results[*index], kind, check) {
+        MigrateOutcome::Clean => {},
+        MigrateOutcome::Differs | MigrateOutcome::Refused => differs = true,
+        MigrateOutcome::IoError => io_error = true,
+      }
+    }
+  }
+  if io_error {
+    ExitCode::from(2)
+  } else if differs {
+    ExitCode::FAILURE
+  } else {
+    ExitCode::SUCCESS
+  }
+}
+
+/// The package root for `file`: the nearest ancestor directory
+/// holding a `package.json`, else the file's own directory.
+fn package_root_for(file: &Path) -> PathBuf {
+  let absolute = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+  let mut dir = absolute.parent().map(Path::to_path_buf);
+  while let Some(current) = dir {
+    if current.join("package.json").is_file() {
+      return current;
+    }
+    dir = current.parent().map(Path::to_path_buf);
+  }
+  absolute
+    .parent()
+    .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
+/// Every `.tg`/`.tgx` file under `root`, recursively, skipping
+/// hidden entries and `node_modules`.
+fn package_context_files(root: &Path) -> Vec<PathBuf> {
+  let mut found = Vec::new();
+  let mut stack = vec![root.to_path_buf()];
+  while let Some(current) = stack.pop() {
+    let Ok(entries) = fs::read_dir(&current) else {
+      continue;
+    };
+    for entry in entries.flatten() {
+      let path = entry.path();
+      let name = entry.file_name();
+      let name = name.to_string_lossy();
+      if name.starts_with('.') {
+        continue;
+      }
+      if path.is_dir() {
+        if name != "node_modules" {
+          stack.push(path);
+        }
+      } else if file_kind_for(&path).is_some() {
+        found.push(path);
+      }
+    }
+  }
+  found
+}
+
+/// Reports (or writes) one file's migration result, refusing a
+/// rewrite that would no longer parse.
+fn report_result(
+  file: &Path,
+  canonical: &str,
+  source: &str,
+  result: &sumu_migrate::MigrationResult,
+  kind: sumu_migrate::MigrationFileKind,
+  check: bool,
+) -> MigrateOutcome {
   if !result.changed {
-    Ok(MigrateOutcome::Clean)
+    MigrateOutcome::Clean
   } else if let Some(diagnostic) =
-    sumu_migrate::syntax_regression(&file.to_string_lossy(), &source, &result.output, kind)
+    sumu_migrate::syntax_regression(&file.to_string_lossy(), source, &result.output, kind)
   {
     eprintln!(
       "error: {}: migration '{canonical}' would produce code that does not parse; file left \
@@ -205,7 +354,7 @@ fn migrate_file(
       file.display()
     );
     eprintln!("{diagnostic}");
-    Ok(MigrateOutcome::Refused)
+    MigrateOutcome::Refused
   } else if check {
     eprintln!(
       "error: {} needs migration '{}' ({} edit(s))",
@@ -213,16 +362,16 @@ fn migrate_file(
       canonical,
       result.edits
     );
-    Ok(MigrateOutcome::Differs)
+    MigrateOutcome::Differs
   } else if let Err(error) = crate::atomic::replace_file(file, &result.output) {
     togi_cli::report::print_error(format!("cannot write {}", file.display()), error);
-    Ok(MigrateOutcome::IoError)
+    MigrateOutcome::IoError
   } else {
     println!(
       "{}: migrated ({canonical}, {} edit(s))",
       file.display(),
       result.edits
     );
-    Ok(MigrateOutcome::Clean)
+    MigrateOutcome::Clean
   }
 }

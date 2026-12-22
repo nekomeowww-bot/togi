@@ -381,7 +381,7 @@ pub fn lint_files_with_configs(
           config,
           receipt.as_ref(),
           file_workspace,
-          file_imported,
+          &file_imported,
         ),
       )
     })
@@ -395,7 +395,7 @@ fn lint_file_with_receipt(
   config: &LintConfig,
   receipt: Option<&togi_verify::VerificationReceipt>,
   workspace: Vec<LintDiagnostic>,
-  imported_deprecated: rules::tsdoc::ImportedDeprecated,
+  imported_deprecated: &rules::tsdoc::ImportedDeprecated,
 ) -> Vec<LintDiagnostic> {
   let parsed = togi_db::parse(db, file);
   let Some(module) = parsed.module() else {
@@ -431,7 +431,7 @@ fn lint_file_with_receipt(
   check_unused_imports(&mut state);
   check_architecture(&root, &file_path, &rules, &mut state);
   check_unproven_contracts(db, receipt, file, &root, &mut state);
-  check_tsdoc(&root, &imported_deprecated, &mut state);
+  check_tsdoc(&root, imported_deprecated, &mut state);
   for diagnostic in workspace {
     state.push(diagnostic);
   }

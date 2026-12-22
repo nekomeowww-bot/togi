@@ -160,7 +160,29 @@ pub fn lint(args: LintArgs) -> ExitCode {
   if read_ok.contains(&false) {
     io_error = true;
   }
-  let package = togi_db::Package::new(&db, common.to_string_lossy().into_owned(), file_ids.clone());
+  // The package also carries the sibling modules under the package
+  // root as read-only context: cross-file rules (the `@deprecated`
+  // registry behind `sumu/tsdoc-deprecated`, the workspace rules)
+  // resolve import bindings against them even when only one file
+  // was named. Only the target files are linted/reported below.
+  let mut package_files = file_ids.clone();
+  {
+    let known: std::collections::BTreeSet<String> = package_files
+      .iter()
+      .map(|file| file.path(&db).to_owned())
+      .collect();
+    for path in package_context_files(&common) {
+      let rel = relative_path(&common, &path);
+      if known.contains(&rel) {
+        continue;
+      }
+      if let Ok(source) = fs::read_to_string(&path) {
+        let kind = file_kind_for(&path).unwrap_or(sumu_fmt::FileKind::Tg);
+        package_files.push(togi_db::SourceFile::new(&db, rel, source, kind));
+      }
+    }
+  }
+  let package = togi_db::Package::new(&db, common.to_string_lossy().into_owned(), package_files);
   let findings = collect_findings(&db, package, &files, &file_ids, &read_ok);
   if json {
     println!("{}", render_json(&findings, &files, &sources));
@@ -194,6 +216,35 @@ pub fn lint(args: LintArgs) -> ExitCode {
   } else {
     ExitCode::SUCCESS
   }
+}
+
+/// Every `.tg`/`.tgx` file under `root`, recursively, skipping
+/// hidden entries and `node_modules` (sibling context for the
+/// package-level lint registries).
+fn package_context_files(root: &Path) -> Vec<PathBuf> {
+  let mut found = Vec::new();
+  let mut stack = vec![root.to_path_buf()];
+  while let Some(current) = stack.pop() {
+    let Ok(entries) = fs::read_dir(&current) else {
+      continue;
+    };
+    for entry in entries.flatten() {
+      let path = entry.path();
+      let name = entry.file_name();
+      let name = name.to_string_lossy();
+      if name.starts_with('.') {
+        continue;
+      }
+      if path.is_dir() {
+        if name != "node_modules" {
+          stack.push(path);
+        }
+      } else if file_kind_for(&path).is_some() {
+        found.push(path);
+      }
+    }
+  }
+  found
 }
 
 fn common_parent(files: &[PathBuf]) -> PathBuf {

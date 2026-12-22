@@ -1,6 +1,7 @@
 use super::{
   FileKind,
   MigrationOptions,
+  apply_deprecated_replacements_package,
   apply_migration,
   apply_migration_with_options,
   available_migrations,
@@ -313,6 +314,120 @@ fn deprecated_replacements_leave_cycles_alone() {
   let result =
     apply_migration("deprecated-replacements", source, FileKind::Tg).expect("known migration");
   assert!(!result.changed, "{}", result.output);
+}
+
+fn package_pair(declaring: &str, caller: &str) -> (String, String) {
+  let sources = [
+    (
+      "portfolio.tg".to_owned(),
+      declaring.to_owned(),
+      FileKind::Tg,
+    ),
+    ("caller.tg".to_owned(), caller.to_owned(), FileKind::Tg),
+  ];
+  let results = apply_deprecated_replacements_package(&sources);
+  (results[0].output.clone(), results[1].output.clone())
+}
+
+const DECLARING: &str = "/** @deprecated use computeFee instead */\n\
+                         export fn legacyFee() -> Int = 1\n\
+                         export fn computeFee() -> Int = 2\n";
+
+#[test]
+fn deprecated_cross_file_rewrites_import_and_calls() {
+  let caller = "import { legacyFee } from './portfolio.tg'\n\
+                export fn total() -> Int = legacyFee() + legacyFee()\n";
+  let (declaring_out, caller_out) = package_pair(DECLARING, caller);
+  assert_eq!(declaring_out, DECLARING, "declaring module untouched");
+  assert_eq!(
+    caller_out,
+    "import { computeFee } from './portfolio.tg'\n\
+     export fn total() -> Int = computeFee() + computeFee()\n"
+  );
+
+  // A same-file rewrite in the declaring module still applies in
+  // package mode, and the importer's own same-file tags rewrite too.
+  let declaring = format!("{DECLARING}export fn local() -> Int = legacyFee()\n");
+  let caller_same = "export fn total() -> Int = computeFee()\n";
+  let (declaring_out, caller_out) = package_pair(&declaring, caller_same);
+  assert!(
+    declaring_out.contains("export fn local() -> Int = computeFee()"),
+    "{declaring_out}"
+  );
+  assert_eq!(caller_out, caller_same);
+}
+
+#[test]
+fn deprecated_cross_file_shadow_and_reference_safety() {
+  // A parameter-shadowed site keeps referring to the parameter; the
+  // plain site and the import still rewrite.
+  let caller = "import { legacyFee } from './portfolio.tg'\n\
+                export fn byParam(legacyFee: Int) -> Int = legacyFee()\n\
+                export fn plain() -> Int = legacyFee()\n";
+  let (_, caller_out) = package_pair(DECLARING, caller);
+  assert!(caller_out.contains("import { computeFee }"), "{caller_out}");
+  assert!(
+    caller_out.contains("byParam(legacyFee: Int) -> Int = legacyFee()"),
+    "{caller_out}"
+  );
+  assert!(caller_out.contains("= computeFee()"), "{caller_out}");
+
+  // Only shadowed sites: no call through the binding, no rewrite.
+  let only_shadow = "import { legacyFee } from './portfolio.tg'\n\
+                     export fn byParam(legacyFee: Int) -> Int = legacyFee()\n";
+  let (_, out) = package_pair(DECLARING, only_shadow);
+  assert_eq!(out, only_shadow, "{out}");
+
+  // A non-call reference to the imported name strands if the import
+  // is renamed, so the whole binding stays.
+  let value_ref = "import { legacyFee } from './portfolio.tg'\n\
+                   export fn getIt() -> Int = legacyFee\n\
+                   export fn total() -> Int = legacyFee()\n";
+  let (_, out) = package_pair(DECLARING, value_ref);
+  assert_eq!(out, value_ref, "{out}");
+
+  // An aliased import is never rewritten (the alias would keep
+  // naming the old import if only the specifier changed).
+  let aliased = "import { legacyFee as oldFee } from './portfolio.tg'\n\
+                 export fn total() -> Int = oldFee()\n";
+  let (_, out) = package_pair(DECLARING, aliased);
+  assert_eq!(out, aliased, "{out}");
+}
+
+#[test]
+fn deprecated_cross_file_needs_exported_unbound_replacement() {
+  let caller = "import { legacyFee } from './portfolio.tg'\n\
+                export fn total() -> Int = legacyFee()\n";
+
+  // The replacement is not exported from the declaring module, so
+  // the caller cannot import it.
+  let unexported = "/** @deprecated use computeFee instead */\n\
+                    export fn legacyFee() -> Int = 1\n\
+                    fn computeFee() -> Int = 2\n";
+  let (_, out) = package_pair(unexported, caller);
+  assert_eq!(out, caller, "{out}");
+
+  // The replacement name is already bound in the caller.
+  let colliding = "import { legacyFee } from './portfolio.tg'\n\
+                   export fn computeFee() -> Int = 3\n\
+                   export fn total() -> Int = legacyFee()\n";
+  let (_, out) = package_pair(DECLARING, colliding);
+  assert_eq!(out, colliding, "{out}");
+
+  // A chain through another deprecated name in the declaring module
+  // resolves to the final replacement in one run.
+  let chained = "/** @deprecated use midFee instead */\n\
+                 export fn legacyFee() -> Int = 1\n\
+                 /** @deprecated use computeFee instead */\n\
+                 export fn midFee() -> Int = 2\n\
+                 export fn computeFee() -> Int = 3\n";
+  let (_, out) = package_pair(chained, caller);
+  assert_eq!(
+    out,
+    "import { computeFee } from './portfolio.tg'\n\
+     export fn total() -> Int = computeFee()\n",
+    "{out}"
+  );
 }
 
 #[test]

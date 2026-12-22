@@ -521,11 +521,11 @@ fn deprecated_imported_shadowed_calls_stay_clean() {
                 export fn byLet() -> Int {\n  let legacyFee = 1\n  legacyFee()\n}\n\
                 export fn plain() -> Int = legacyFee()\n";
   let diags = lint_package_pair("portfolio.tg", PORTFOLIO, "caller.tg", caller);
-  let deprecated: Vec<_> = diags
+  let deprecated = diags
     .iter()
     .filter(|diag| diag.code == DEPRECATED_CODE)
-    .collect();
-  assert_eq!(deprecated.len(), 1, "{diags:?}");
+    .count();
+  assert_eq!(deprecated, 1, "{diags:?}");
 
   // A same-file top-level `fn` of the same name rebinds the name
   // file-wide: the import never resolves, so nothing warns.

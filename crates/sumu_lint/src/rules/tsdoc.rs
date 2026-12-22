@@ -212,9 +212,9 @@ fn declaring_entries(root: &TogiSyntaxNode) -> BTreeMap<String, DeprecatedEntry>
           tags.insert(fn_name.clone(), text.trim().to_owned());
         }
         if decl.export_token().is_some() {
-          exports.insert(fn_name.clone(), fn_name.clone());
+          exports.insert(fn_name.clone(), fn_name);
         } else if is_default_export(&node) {
-          exports.insert("default".to_owned(), fn_name.clone());
+          exports.insert("default".to_owned(), fn_name);
         }
       },
       TogiSyntaxKind::TOGI_EXPORT_NAMED_DECLARATION => {
@@ -276,7 +276,7 @@ fn resolve_imported(
   // import of the same name is shadowed and must never resolve.
   let local_decls = top_level_fn_names(root);
   let mut resolved: ImportedDeprecated = BTreeMap::new();
-  let mut insert = |local: String, entry: &DeprecatedEntry, resolved: &mut ImportedDeprecated| {
+  let insert = |local: String, entry: &DeprecatedEntry, resolved: &mut ImportedDeprecated| {
     if !local.is_empty() && !local_decls.contains(&local) && !resolved.contains_key(&local) {
       resolved.insert(local, entry.clone());
     }

@@ -17,6 +17,12 @@
 //! Only call sites are rewritten: the deprecated declaration itself
 //! (and any non-call reference to its name) is left untouched.
 //!
+//! The package entry point additionally rewrites, for a name
+//! imported from a same-package module whose declaration carries the
+//! tag, the import specifier and every call site through that
+//! binding (see `deprecated_replacements_edits_package`); the
+//! declaring module itself is never edited by a cross-file rewrite.
+//!
 //! The migrate writer is stricter than the lint warning in three
 //! ways, because a rewrite must never change which binding a call
 //! resolves to: only top-level `fn` declarations enter the map (a
@@ -37,6 +43,7 @@ use togi_syntax::{
   TogiEffectAliasDeclaration,
   TogiEffectDeclaration,
   TogiEnumDeclaration,
+  TogiExportNamedDeclaration,
   TogiFnDeclaration,
   TogiForStatement,
   TogiIdentifierPattern,
@@ -124,6 +131,445 @@ pub fn deprecated_replacements_edits(source: &str, kind: FileKind) -> Vec<Edit> 
     });
   }
   edits
+}
+
+/// Edits for a whole same-package source set: each source's own
+/// same-file edits (see [`deprecated_replacements_edits`]) plus, for
+/// an imported name whose declaring module (resolved lexically from
+/// the relative specifier against `sources`' paths) exports a
+/// `@deprecated` free function with a plain replacement that is
+/// itself exported there, a rewrite of the import specifier and
+/// every unshadowed call site through that binding to the
+/// replacement. The import rewrite is all-or-nothing per binding: it
+/// is skipped when the binding is aliased or default, when a
+/// same-file top-level declaration or another binding already claims
+/// the replacement name, when the same local name is imported more
+/// than once, or when any unshadowed reference to the local name is
+/// not a rewritten call site (a value reference, a shadowed-site
+/// replacement, or a parenthesized callee would be left pointing at
+/// the renamed-away import). Results align with `sources`.
+#[must_use]
+pub fn deprecated_replacements_edits_package(
+  sources: &[(String, String, FileKind)],
+) -> Vec<Vec<Edit>> {
+  let paths: BTreeSet<String> = sources.iter().map(|(path, _, _)| path.clone()).collect();
+  let mut registry: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+  for (path, source, kind) in sources {
+    let parsed = togi_syntax::parse(source, *kind);
+    let root = parsed.syntax();
+    registry.insert(path.clone(), declaring_replacements(&root));
+  }
+  sources
+    .iter()
+    .map(|(path, source, kind)| {
+      let mut edits = deprecated_replacements_edits(source, *kind);
+      let parsed = togi_syntax::parse(source, *kind);
+      let root = parsed.syntax();
+      edits.extend(cross_file_edits(&root, path, &registry, &paths));
+      edits
+    })
+    .collect()
+}
+
+/// The exported `@deprecated` free functions of one module mapped by
+/// exported name to their replacement, for cross-file rewrites: only
+/// a plain (unqualified) replacement that is itself exported from
+/// this module can be imported by the caller, so qualified and
+/// unexported replacements never enter. Chains are already resolved
+/// by `collect_replacements`.
+fn declaring_replacements(root: &TogiSyntaxNode) -> BTreeMap<String, String> {
+  let replacements = collect_replacements(root);
+  let exports = exported_names(root);
+  let mut out: BTreeMap<String, String> = BTreeMap::new();
+  for (exported, local) in &exports {
+    if let Some(replacement) = replacements.get(local)
+      && is_plain_ident(replacement)
+      && exports.contains_key(replacement)
+    {
+      out.insert(exported.clone(), replacement.clone());
+    }
+  }
+  out
+}
+
+/// Exported name -> local function name for one module: `export fn`
+/// under its own name, `export default fn` under `default`, and
+/// `export { local as exported }` (no `from`) under its alias/name.
+/// Re-exports (`export … from '…'`) are out of scope.
+fn exported_names(root: &TogiSyntaxNode) -> BTreeMap<String, String> {
+  let mut exports: BTreeMap<String, String> = BTreeMap::new();
+  for node in root.descendants() {
+    match node.kind() {
+      TogiSyntaxKind::TOGI_FN_DECLARATION => {
+        let Some(decl) = TogiFnDeclaration::cast(node.clone()) else {
+          continue;
+        };
+        if decl.receiver().is_some() || is_nested_fn(&node) {
+          continue;
+        }
+        let Ok(name) = decl.name() else {
+          continue;
+        };
+        let fn_name = name_info(&name).0;
+        if fn_name.is_empty() {
+          continue;
+        }
+        if decl.export_token().is_some() {
+          exports.insert(fn_name.clone(), fn_name);
+        } else if node
+          .parent()
+          .is_some_and(|parent| parent.kind() == TogiSyntaxKind::TOGI_EXPORT_DEFAULT_DECLARATION)
+        {
+          exports.insert("default".to_owned(), fn_name);
+        }
+      },
+      TogiSyntaxKind::TOGI_EXPORT_NAMED_DECLARATION => {
+        let Some(decl) = TogiExportNamedDeclaration::cast(node) else {
+          continue;
+        };
+        if decl.source_clause().is_some() {
+          continue;
+        }
+        for spec in &decl.specifiers() {
+          let Ok(spec) = spec else {
+            continue;
+          };
+          let Ok(name_node) = spec.name() else {
+            continue;
+          };
+          let local = name_info(&name_node).0;
+          let exported = spec
+            .alias()
+            .map_or_else(|| local.clone(), |alias| name_info(&alias).0);
+          if !exported.is_empty() && !local.is_empty() {
+            exports.insert(exported, local);
+          }
+        }
+      },
+      _ => {},
+    }
+  }
+  exports
+}
+
+/// One import binding of a caller file being considered for a
+/// cross-file rewrite.
+struct ImportBinding {
+  local: String,
+  exported: String,
+  /// Range of the imported name token in the specifier; `None` when
+  /// rewriting it cannot express the change (alias or default).
+  spec_range: Option<TextRange>,
+  target: String,
+}
+
+/// Cross-file edits for one caller source: import-specifier and
+/// call-site rewrites for bindings whose declaring module is in
+/// `registry` (see [`deprecated_replacements_edits_package`]).
+fn cross_file_edits(
+  root: &TogiSyntaxNode,
+  from_path: &str,
+  registry: &BTreeMap<String, BTreeMap<String, String>>,
+  paths: &BTreeSet<String>,
+) -> Vec<Edit> {
+  let bindings = collect_shadow_bindings(root);
+  let local_decls = top_level_fn_names(root);
+  let bound_names = bound_names(root);
+  let imports = import_bindings(root, from_path, paths);
+  let mut edits = Vec::new();
+  for binding in &imports {
+    let Some(spec_range) = binding.spec_range else {
+      continue;
+    };
+    if imports
+      .iter()
+      .filter(|other| other.local == binding.local)
+      .count()
+      > 1
+    {
+      continue;
+    }
+    if local_decls.contains(&binding.local) {
+      continue;
+    }
+    let Some(replacement) = registry
+      .get(&binding.target)
+      .and_then(|entries| entries.get(&binding.exported))
+    else {
+      continue;
+    };
+    if replacement == &binding.local || bound_names.contains(replacement) {
+      continue;
+    }
+    let Some(calls) = call_sites(root, &binding.local, replacement, &bindings) else {
+      continue;
+    };
+    if calls.is_empty() {
+      continue;
+    }
+    edits.push(Edit {
+      start: u32::from(spec_range.start()) as usize,
+      end: u32::from(spec_range.end()) as usize,
+      replacement: replacement.clone(),
+    });
+    for range in calls {
+      edits.push(Edit {
+        start: u32::from(range.start()) as usize,
+        end: u32::from(range.end()) as usize,
+        replacement: replacement.clone(),
+      });
+    }
+  }
+  edits
+}
+
+/// The import bindings of `root` whose relative specifier resolves
+/// to a module path in `paths` (default and named imports;
+/// namespace imports bind no callable name here).
+fn import_bindings(
+  root: &TogiSyntaxNode,
+  from_path: &str,
+  paths: &BTreeSet<String>,
+) -> Vec<ImportBinding> {
+  let mut imports: Vec<ImportBinding> = Vec::new();
+  for node in root.descendants() {
+    if node.kind() != TogiSyntaxKind::TOGI_IMPORT_DECLARATION {
+      continue;
+    }
+    let Some(import) = TogiImportDeclaration::cast(node) else {
+      continue;
+    };
+    let Some(specifier) = module_specifier(import.source_clause()) else {
+      continue;
+    };
+    let Some(target) = resolve_relative(from_path, &specifier, paths) else {
+      continue;
+    };
+    if let Some(default) = import.default_specifier()
+      && let Ok(name) = default.name()
+    {
+      imports.push(ImportBinding {
+        local: name_info(&name).0,
+        exported: "default".to_owned(),
+        spec_range: None,
+        target: target.clone(),
+      });
+    }
+    if let Some(specifiers) = import.specifiers()
+      && let AnyTogiImportSpecifiers::TogiNamedImports(named) = specifiers
+    {
+      for spec in &named.specifiers() {
+        let Ok(spec) = spec else {
+          continue;
+        };
+        let Ok(exported_node) = spec.name() else {
+          continue;
+        };
+        let (local, spec_range) = spec.alias().map_or_else(
+          || {
+            let (name, range) = name_info(&exported_node);
+            (name, Some(range))
+          },
+          |alias| (name_info(&alias).0, None),
+        );
+        imports.push(ImportBinding {
+          local,
+          exported: name_info(&exported_node).0,
+          spec_range,
+          target: target.clone(),
+        });
+      }
+    }
+  }
+  imports
+}
+
+/// The ranges of every unshadowed call site of `local` in `root`,
+/// or `None` when rewriting the import would strand a reference:
+/// every unshadowed reference to the local name must be a plain call
+/// callee whose site also leaves `replacement` unshadowed.
+fn call_sites(
+  root: &TogiSyntaxNode,
+  local: &str,
+  replacement: &str,
+  bindings: &BTreeMap<String, Vec<TextRange>>,
+) -> Option<Vec<TextRange>> {
+  let mut calls: Vec<TextRange> = Vec::new();
+  for node in root.descendants() {
+    if node.kind() != TogiSyntaxKind::TOGI_PATH_EXPRESSION {
+      continue;
+    }
+    let Some(path_node) = TogiPathExpression::cast(node.clone()) else {
+      continue;
+    };
+    let segments = path_node.segments();
+    let mut iter = (&segments).into_iter();
+    let Some(Ok(first)) = iter.next() else {
+      continue;
+    };
+    if iter.next().is_some() {
+      continue;
+    }
+    let Some(name_node) = first.as_togi_name() else {
+      continue;
+    };
+    let (name, range) = name_info(name_node);
+    if name != local || is_shadowed(&name, range, bindings) {
+      continue;
+    }
+    if !is_call_callee(&node) || is_shadowed(replacement, range, bindings) {
+      return None;
+    }
+    calls.push(range);
+  }
+  Some(calls)
+}
+
+/// Whether `node` (a path expression) is the callee of its parent
+/// call expression.
+fn is_call_callee(node: &TogiSyntaxNode) -> bool {
+  let Some(parent) = node.parent() else {
+    return false;
+  };
+  if parent.kind() != TogiSyntaxKind::TOGI_CALL_EXPRESSION {
+    return false;
+  }
+  let Some(call) = TogiCallExpression::cast(parent) else {
+    return false;
+  };
+  call
+    .callee()
+    .is_ok_and(|callee| callee.syntax().text_trimmed_range() == node.text_trimmed_range())
+}
+
+/// The names of the top-level free `fn` declarations of `root`.
+fn top_level_fn_names(root: &TogiSyntaxNode) -> BTreeSet<String> {
+  let mut names: BTreeSet<String> = BTreeSet::new();
+  for node in root.descendants() {
+    if node.kind() != TogiSyntaxKind::TOGI_FN_DECLARATION {
+      continue;
+    }
+    let Some(decl) = TogiFnDeclaration::cast(node.clone()) else {
+      continue;
+    };
+    if decl.receiver().is_none()
+      && !is_nested_fn(&node)
+      && let Ok(name) = decl.name()
+    {
+      names.insert(name_info(&name).0);
+    }
+  }
+  names
+}
+
+/// Every name bound at the top level of `root`: declared functions
+/// (free functions only), types/effects, and imported local names.
+/// A cross-file replacement already in this set would collide.
+fn bound_names(root: &TogiSyntaxNode) -> BTreeSet<String> {
+  let mut bound = top_level_fn_names(root);
+  for node in root.descendants() {
+    let name_node = match node.kind() {
+      TogiSyntaxKind::TOGI_STRUCT_DECLARATION =>
+        TogiStructDeclaration::cast(node.clone()).and_then(|decl| decl.name().ok()),
+      TogiSyntaxKind::TOGI_ENUM_DECLARATION =>
+        TogiEnumDeclaration::cast(node.clone()).and_then(|decl| decl.name().ok()),
+      TogiSyntaxKind::TOGI_TYPE_ALIAS_DECLARATION =>
+        TogiTypeAliasDeclaration::cast(node.clone()).and_then(|decl| decl.name().ok()),
+      TogiSyntaxKind::TOGI_EFFECT_DECLARATION =>
+        TogiEffectDeclaration::cast(node.clone()).and_then(|decl| decl.name().ok()),
+      TogiSyntaxKind::TOGI_EFFECT_ALIAS_DECLARATION =>
+        TogiEffectAliasDeclaration::cast(node.clone()).and_then(|decl| decl.name().ok()),
+      TogiSyntaxKind::TOGI_IMPORT_DECLARATION => {
+        collect_import_names(&node, &mut bound);
+        None
+      },
+      _ => None,
+    };
+    if let Some(name) = name_node {
+      bound.insert(name_info(&name).0);
+    }
+  }
+  bound
+}
+
+/// The decoded module specifier of a `from '…'` clause, if any.
+fn module_specifier(clause: Option<togi_syntax::TogiModuleSourceClause>) -> Option<String> {
+  let token = clause?.source().ok()?.value().ok()?;
+  decode_string_token(token.text_trimmed())
+}
+
+/// Decodes a quoted import-specifier token to its contents, enough
+/// for the relative specifiers cross-file resolution reads.
+fn decode_string_token(token: &str) -> Option<String> {
+  let token = token.trim();
+  let (prefix, suffix) = if token.starts_with("'''") {
+    ("'''", "'''")
+  } else if token.starts_with('\'') {
+    ("'", "'")
+  } else if token.starts_with('"') {
+    ("\"", "\"")
+  } else {
+    return None;
+  };
+  let inner = token.strip_prefix(prefix)?.strip_suffix(suffix)?;
+  let mut decoded = String::with_capacity(inner.len());
+  let mut chars = inner.chars();
+  while let Some(character) = chars.next() {
+    if character == '\\' {
+      match chars.next() {
+        Some(escaped @ ('\\' | '\'' | '"')) => decoded.push(escaped),
+        Some(other) => {
+          decoded.push('\\');
+          decoded.push(other);
+        },
+        None => decoded.push('\\'),
+      }
+    } else {
+      decoded.push(character);
+    }
+  }
+  Some(decoded)
+}
+
+/// The package path a relative `specifier` written in the file at
+/// `from_path` names: the lexical join, then the extension and index
+/// candidates. `None` for bare specifiers and misses alike.
+fn resolve_relative(from_path: &str, specifier: &str, paths: &BTreeSet<String>) -> Option<String> {
+  if !specifier.starts_with("./") && !specifier.starts_with("../") {
+    return None;
+  }
+  let mut segments: Vec<&str> = from_path
+    .rsplit_once('/')
+    .map_or_else(Vec::new, |(dir, _)| dir.split('/').collect());
+  for segment in specifier.split('/') {
+    match segment {
+      "" | "." => {},
+      ".." =>
+        if matches!(segments.last().copied(), Some("..") | None) {
+          segments.push("..");
+        } else {
+          segments.pop();
+        },
+      other => segments.push(other),
+    }
+  }
+  let joined = segments.join("/");
+  entry_candidates(&joined)
+    .into_iter()
+    .find(|candidate| paths.contains(candidate))
+}
+
+/// The package-relative paths `rel` may name: itself, with a togi
+/// extension, or as a directory with an index module.
+fn entry_candidates(rel: &str) -> Vec<String> {
+  let mut out = vec![rel.to_owned()];
+  if !rel.rsplit('/').next().unwrap_or(rel).contains('.') {
+    out.push(format!("{rel}.tg"));
+    out.push(format!("{rel}.tgx"));
+    out.push(format!("{rel}/index.tg"));
+    out.push(format!("{rel}/index.tgx"));
+  }
+  out
 }
 
 /// The deprecated free functions of this file mapped to the

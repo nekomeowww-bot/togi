@@ -169,6 +169,28 @@ pub fn apply_migration(name: &str, source: &str, kind: FileKind) -> Option<Migra
   migration_by_name(name).map(|m| m.apply(source, kind))
 }
 
+/// Applies the `deprecated-replacements` migration to a whole
+/// same-package source set at once.
+///
+/// `sources` are (path, text, kind) triples whose paths are the
+/// package-relative paths relative import specifiers resolve
+/// against, and the results align with them. Besides each file's
+/// own same-file rewrites, a name imported from another module in
+/// the set whose declaration is `@deprecated` with an exported
+/// plain replacement rewrites its import specifier and call sites
+/// in the importing file. Modules outside the set (other packages,
+/// bare specifiers) never resolve.
+#[must_use]
+pub fn apply_deprecated_replacements_package(
+  sources: &[(String, String, FileKind)],
+) -> Vec<MigrationResult> {
+  deprecated::deprecated_replacements_edits_package(sources)
+    .into_iter()
+    .zip(sources)
+    .map(|(edits, (_, source, _))| finish(source, edits))
+    .collect()
+}
+
 /// Applies the named migration with explicit options; `None` if unknown.
 #[must_use]
 pub fn apply_migration_with_options(
