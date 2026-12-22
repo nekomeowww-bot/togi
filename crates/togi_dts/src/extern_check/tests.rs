@@ -1407,5 +1407,18 @@ fn s7_52_nonexistent_import_errors() {
   );
 }
 
+#[test]
+fn s7_53_shadow_syntax_error_fails_closed() {
+  let source = "import { takeStrs } from 'libpkg'\n\
+                export fn main() -> () with Js {\n\
+                \x20 let switch = 5\n\
+                \x20 takeStrs(switch)\n\
+                }\n";
+  let diagnostics = check_s7(source);
+  assert!(
+    !diagnostics.is_empty(),
+    "shadow syntax error must fail closed, got empty diagnostics"
+  );
+}
 
 

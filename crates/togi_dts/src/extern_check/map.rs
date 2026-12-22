@@ -75,6 +75,7 @@ pub(super) fn map_diagnostics(
 ) -> Vec<Diagnostic> {
   let mut seen: BTreeSet<(u32, u32, u32)> = BTreeSet::new();
   let mut out: Vec<Diagnostic> = Vec::new();
+  let mut fallback_used = false;
   for diagnostic in diagnostics {
     if matches!(diagnostic.code, 2307 | 7016) {
       continue;
@@ -94,8 +95,21 @@ pub(super) fn map_diagnostics(
     {
       continue;
     }
-    let Some(range) = mapped_range(diagnostic.start, diagnostic.end, spans) else {
-      continue;
+    // Fail closed (#53): a shadow syntax error (TS1xxx) or a
+    // program-creation failure (code 0, reported at offset 0) that
+    // lands outside every recorded span still surfaces once,
+    // mapped to the smallest recorded span, instead of dropping
+    // the whole shadow verdict.
+    let range = match mapped_range(diagnostic.start, diagnostic.end, spans) {
+      Some(range) => range,
+      None if diagnostic.code < 2000 && !fallback_used => {
+        fallback_used = true;
+        match spans.iter().min_by_key(|span| span.1 - span.0) {
+          Some((_, _, range)) => *range,
+          None => continue,
+        }
+      },
+      None => continue,
     };
     let start = u32::from(range.start());
     let end = u32::from(range.end());

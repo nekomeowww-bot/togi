@@ -171,12 +171,22 @@ pub fn check_shadow_ts(req: &ShadowCheckRequest<'_>) -> ShadowCheckResult {
       Err(message) => return failed(&message),
     };
 
-  let diagnostics = program
-    .get_semantic_diagnostics(&ctx, Some(file))
+  // Syntactic diagnostics first (#53): a shadow source tsrs
+  // cannot parse (a togi-valid identifier that is a TS keyword)
+  // must fail closed, not vanish into an empty semantic list.
+  let mut diagnostics: Vec<ShadowDiagnostic> = program
+    .get_syntactic_diagnostics(&ctx, Some(file))
     .iter()
     .filter(|diagnostic| diagnostic.file() == Some(file))
     .map(|diagnostic| shadow_diagnostic(diagnostic, req.source))
     .collect();
+  diagnostics.extend(
+    program
+      .get_semantic_diagnostics(&ctx, Some(file))
+      .iter()
+      .filter(|diagnostic| diagnostic.file() == Some(file))
+      .map(|diagnostic| shadow_diagnostic(diagnostic, req.source)),
+  );
 
   let mut probe_nodes: FxHashMap<String, P<Node>> = FxHashMap::default();
   for &statement in file.statements().nodes() {
