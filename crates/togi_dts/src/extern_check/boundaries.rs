@@ -89,14 +89,241 @@ impl ModuleChecker<'_> {
     let Some(params) = self.fn_params.get(name) else {
       return;
     };
-    for (position, arg) in args.iter().enumerate() {
+    let mut position = 0_usize;
+    for arg in args {
+      match arg {
+        CallArg::Positional(value) => {
+          if let Some((_, Some(ty))) = params.get(position) {
+            self.maybe_boundary(index, *value, ty.clone(), found);
+          }
+          position += 1;
+        },
+        CallArg::Named { key, value } => {
+          if let Some((_, Some(ty))) = params.iter().find(|(name, _)| name == key) {
+            self.maybe_boundary(index, *value, ty.clone(), found);
+          }
+        },
+        CallArg::Spread(_) => {},
+      }
+    }
+  }
+
+  /// The subject type of a `let` pattern (its annotation when
+  /// written, else the inferred type): the expected type threaded
+  /// into the initializer walk so composite literals decompose
+  /// against it (audit #51).
+  pub(super) fn pattern_subject_ty(
+    &self,
+    index: usize,
+    pattern: togi_hir::PatternId,
+  ) -> Option<Type> {
+    self.contexts[index]
+      .types
+      .pattern_types
+      .iter()
+      .find(|(pat, _)| *pat == pattern)
+      .map(|(_, ty)| ty.clone())
+  }
+
+  /// The type of the most recent binding named `name` in this
+  /// context (assignment targets resolve through it).
+  pub(super) fn binding_ty_by_name(&self, index: usize, name: &str) -> Option<Type> {
+    self.contexts[index]
+      .types
+      .bindings
+      .iter()
+      .rev()
+      .find(|binding| binding.name == name)
+      .map(|binding| binding.ty.clone())
+  }
+
+  /// The expected type of an assignment to `target`: a name's
+  /// binding type, an index's element type, a member's field type.
+  pub(super) fn assign_target_ty(&self, index: usize, target: ExprId) -> Option<Type> {
+    let ctx = &self.contexts[index];
+    match ctx.body.exprs.get(target.index())?.clone() {
+      Expr::Name(name) => self.binding_ty_by_name(index, &name),
+      Expr::Path(segments) if segments.len() == 1 => {
+        self.binding_ty_by_name(index, &segments[0])
+      },
+      Expr::Index { object, .. } => elem_ty_of(ctx.expr_type(object).as_ref()?),
+      Expr::Member { object, name } => {
+        let object_ty = ctx.expr_type(object)?;
+        self.field_ty(index, &object_ty, &name)
+      },
+      _ => None,
+    }
+  }
+
+  /// The field type `name` of `ty` (record field, or a struct
+  /// field of a nominal type in this package; generic parameters
+  /// in the field type are left unresolved rather than guessed).
+  pub(super) fn field_ty(&self, index: usize, ty: &Type, name: &str) -> Option<Type> {
+    let _ = index;
+    match ty.data() {
+      togi_types::TypeData::Record { fields, .. } => fields
+        .iter()
+        .find(|(field_name, _)| field_name == name)
+        .map(|(_, field_ty)| field_ty.clone()),
+      togi_types::TypeData::Nominal { decl, .. } => {
+        let file = togi_db::package_file(self.db, self.package, decl.module.clone())?;
+        let tree = togi_hir::module_item_tree(self.db, file);
+        let item = tree.items.iter().find_map(|item| match item {
+          togi_hir::Item::Struct(struct_item) if struct_item.name == decl.name => {
+            Some(struct_item.id)
+          },
+          _ => None,
+        })?;
+        let fields = togi_types::struct_fields(self.db, self.package, file, item);
+        fields
+          .fields
+          .iter()
+          .find(|field| field.name.as_deref() == Some(name))
+          .map(|field| field.ty.clone())
+          .filter(|field_ty| !mentions_param(field_ty))
+      },
+      _ => None,
+    }
+  }
+
+  /// Element-boundary checks for a composite literal at `id`
+  /// (array/tuple elements, record/struct fields) against the
+  /// effective expected type: the threaded annotation when
+  /// concrete, else the literal's own concrete composite type
+  /// (a struct literal's nominal type carries its field types).
+  pub(super) fn literal_boundaries(
+    &self,
+    index: usize,
+    id: ExprId,
+    expected: Option<Type>,
+    found: &mut Vec<Interaction>,
+  ) {
+    let ctx = &self.contexts[index];
+    let Some(expr) = ctx.body.exprs.get(id.index()).cloned() else {
+      return;
+    };
+    let eff = expected
+      .filter(is_concrete)
+      .or_else(|| ctx.expr_type(id).filter(is_concrete));
+    let Some(eff) = eff else { return };
+    match &expr {
+      Expr::Array(elems) | Expr::Tuple(elems) => {
+        use togi_types::TypeData;
+        let elem_tys: Vec<Option<Type>> = match eff.data() {
+          TypeData::Array(elem) | TypeData::Set(elem) | TypeData::Promise(elem) =>
+            elems.iter().map(|_| Some((**elem).clone())).collect(),
+          TypeData::Tuple(type_elems) => elems
+            .iter()
+            .enumerate()
+            .map(|(position, _)| type_elems.get(position).cloned())
+            .collect(),
+          _ => Vec::new(),
+        };
+        for (elem, elem_ty) in elems.iter().zip(elem_tys) {
+          if let Some(elem_ty) = elem_ty {
+            self.maybe_boundary(index, *elem, elem_ty, found);
+          }
+        }
+      },
+      Expr::Record { fields } => {
+        for field in fields {
+          let key = match field {
+            togi_hir::RecordField::Field { key, .. } => key.clone(),
+            togi_hir::RecordField::Spread(_) => continue,
+          };
+          if let Some(field_ty) = self.field_ty(index, &eff, &key) {
+            self.maybe_boundary(index, field.value(), field_ty, found);
+          }
+        }
+      },
+      _ => {},
+    }
+  }
+
+  /// Payload boundaries for an `Option`/`Result` constructor call
+  /// (`Some(extern)`, `Ok(extern)`): the payload type comes from
+  /// the call's own inferred type, so an annotated or returned
+  /// constructor is checked elementwise (audit #51).
+  pub(super) fn ctor_boundaries(
+    &self,
+    index: usize,
+    call_id: ExprId,
+    callee: ExprId,
+    args: &[CallArg],
+    expected: Option<Type>,
+    found: &mut Vec<Interaction>,
+  ) {
+    let ctx = &self.contexts[index];
+    let Some(togi_hir::ResolvedExpr::Constructor(target)) = ctx.resolved.get(&callee).cloned()
+    else {
+      return;
+    };
+    let ty = ctx.expr_type(call_id);
+    // Struct constructor: one boundary per field argument against
+    // the nominal type's field types (named or positional).
+    if let Some(nominal) = ty.clone().filter(|ty| {
+      matches!(ty.data(), togi_types::TypeData::Nominal { .. })
+    }) && target.enum_name.is_empty()
+      && target.name != "Some"
+      && target.name != "Ok"
+    {
+      let mut position = 0_usize;
+      for arg in args {
+        let (value, field_name) = match arg {
+          CallArg::Positional(value) => {
+            let field_name = target.fields.get(position).cloned().flatten();
+            position += 1;
+            (*value, field_name)
+          },
+          CallArg::Named { key, value } => (*value, Some(key.clone())),
+          CallArg::Spread(_) => continue,
+        };
+        if let Some(field_name) = field_name
+          && let Some(field_ty) = self.field_ty(index, &nominal, &field_name)
+        {
+          self.maybe_boundary(index, value, field_ty, found);
+        }
+      }
+      return;
+    }
+    // `Some(payload)` / `Ok(payload)`: the payload type comes from
+    // the threaded expected type first (the annotation the
+    // constructor was inferred against), else the call's type.
+    let payload = expected
+      .as_ref()
+      .and_then(Type::option_inner)
+      .or_else(|| expected.as_ref().and_then(|e| e.result_args()).map(|(ok, _)| ok))
+      .or_else(|| ty.as_ref().and_then(Type::option_inner))
+      .or_else(|| ty.as_ref().and_then(|t| t.result_args()).map(|(ok, _)| ok));
+    let Some(payload) = payload else { return };
+    for arg in args {
       let CallArg::Positional(value) = arg else {
         continue;
       };
-      if let Some(Some(ty)) = params.get(position) {
-        self.maybe_boundary(index, *value, ty.clone(), found);
-      }
+      self.maybe_boundary(index, *value, payload.clone(), found);
+      return;
     }
+  }
+
+  /// The first parameter type of the pipe target `right` when it
+  /// is a bare togi function name (audit #51: `extern |> fn`).
+  pub(super) fn pipe_first_param_ty(&self, index: usize, right: ExprId) -> Option<Type> {
+    let ctx = &self.contexts[index];
+    let name = match ctx.body.exprs.get(right.index()) {
+      Some(Expr::Name(name)) => name.as_str(),
+      Some(Expr::Path(segments)) if segments.len() == 1 => segments[0].as_str(),
+      Some(Expr::Call { callee, .. }) => match ctx.body.exprs.get(callee.index()) {
+        Some(Expr::Name(name)) => name.as_str(),
+        Some(Expr::Path(segments)) if segments.len() == 1 => segments[0].as_str(),
+        _ => return None,
+      },
+      _ => return None,
+    };
+    self
+      .fn_params
+      .get(name)
+      .and_then(|params| params.first())
+      .and_then(|(_, ty)| ty.clone())
   }
 
   /// Whether expr `id` is a member/index rooted at an `Extern` value.
@@ -199,5 +426,40 @@ impl ModuleChecker<'_> {
       },
       _ => false,
     }
+  }
+}
+
+/// The element type of a collection type (array/set/promise
+/// element, map value, `JsArray` element), for index assignment
+/// and index-expression expectations.
+fn elem_ty_of(ty: &Type) -> Option<Type> {
+  use togi_types::TypeData;
+  match ty.data() {
+    TypeData::Array(elem) | TypeData::Set(elem) | TypeData::Promise(elem) => {
+      Some((**elem).clone())
+    },
+    TypeData::Map(_, value) => Some((**value).clone()),
+    TypeData::Nominal { decl, args, .. } if decl.module == "core" && decl.name == "JsArray" => {
+      args.first().cloned()
+    },
+    _ => None,
+  }
+}
+
+/// Whether `ty` mentions a generic parameter anywhere.
+fn mentions_param(ty: &Type) -> bool {
+  use togi_types::TypeData;
+  match ty.data() {
+    TypeData::Param { .. } => true,
+    TypeData::Array(elem) | TypeData::Set(elem) | TypeData::Promise(elem) =>
+      mentions_param(elem),
+    TypeData::Map(key, value) => mentions_param(key) || mentions_param(value),
+    TypeData::Tuple(elems) | TypeData::Union(elems) => elems.iter().any(mentions_param),
+    TypeData::Nominal { args, .. } => args.iter().any(mentions_param),
+    TypeData::Record { fields, .. } => fields.iter().any(|(_, ty)| mentions_param(ty)),
+    TypeData::Function { params, ret, .. } => {
+      params.iter().any(mentions_param) || mentions_param(ret)
+    },
+    _ => false,
   }
 }

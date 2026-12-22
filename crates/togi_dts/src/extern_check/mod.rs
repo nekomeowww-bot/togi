@@ -168,7 +168,7 @@ struct ModuleChecker<'a> {
   /// Togi function name (local or imported from a `.tg` module) ->
   /// parameter types in order (`None` for unannotated): the boundary
   /// types for call arguments (ADR-0019 slice C).
-  fn_params: FxHashMap<String, Vec<Option<Type>>>,
+  fn_params: FxHashMap<String, Vec<(String, Option<Type>)>>,
   /// Closure nesting depth during interaction collection: a
   /// `return` inside a closure is checked against the closure's
   /// own return type, never the enclosing function's.

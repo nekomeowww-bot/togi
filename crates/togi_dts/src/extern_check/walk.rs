@@ -18,7 +18,22 @@ impl ModuleChecker<'_> {
     found: &mut Vec<Interaction>,
     depth: usize,
   ) {
-    self.walk_expr_ret(index, id, covered, found, depth, None);
+    self.walk_expr_ret(index, id, covered, found, depth, None, None);
+  }
+
+  /// [`Self::walk_expr`] with an expected type for `id` (the
+  /// annotation/`return`/parameter/assignment type it flows into),
+  /// so composite literals and branch values decompose against it
+  /// (audit #51).
+  pub(super) fn walk_expr_exp(
+    &mut self,
+    index: usize,
+    id: ExprId,
+    expected: Option<togi_types::Type>,
+    found: &mut Vec<Interaction>,
+    depth: usize,
+  ) {
+    self.walk_expr_ret(index, id, false, found, depth, None, expected);
   }
 
   /// Like [`Self::walk_expr`], carrying the declared return type of
@@ -34,6 +49,7 @@ impl ModuleChecker<'_> {
     found: &mut Vec<Interaction>,
     depth: usize,
     ret: Option<togi_types::Type>,
+    expected: Option<togi_types::Type>,
   ) {
     if depth > 256 {
       return;
@@ -45,6 +61,13 @@ impl ModuleChecker<'_> {
         kind: InteractionKind::Expr(id),
       });
     }
+    // Audit #51: a value flowing into a concrete expected type
+    // (annotation, return, parameter, assignment target, pipe
+    // input) is boundary-checked at this entry point; composite
+    // literals decompose below instead of matching here.
+    if let Some(expected_ty) = &expected {
+      self.maybe_boundary(index, id, expected_ty.clone(), found);
+    }
     let spine_covered = covered || root;
     // ADR-0024: classify mutating calls on extern receivers for
     // collection projection (deduped inside; visits here may repeat).
@@ -52,18 +75,37 @@ impl ModuleChecker<'_> {
     let Some(expr) = self.contexts[index].body.exprs.get(id.index()).cloned() else {
       return;
     };
+    if matches!(expr, Expr::Array(_) | Expr::Tuple(_) | Expr::Record { .. }) {
+      self.literal_boundaries(index, id, expected.clone(), found);
+    }
     match expr {
       Expr::Call { callee, args, .. } =>
-        self.walk_call(index, spine_covered, callee, &args, found, depth),
+        self.walk_call(index, spine_covered, id, callee, &args, found, depth, expected.clone()),
       Expr::New { callee, args } =>
         self.walk_new(index, spine_covered, callee, &args, found, depth),
       Expr::Member { object, .. } => self.walk_expr(index, object, spine_covered, found, depth + 1),
       Expr::Index { object, index: at } => {
         self.walk_expr(index, object, spine_covered, found, depth + 1);
+        if let Some(object_ty) = self.contexts[index].expr_type(object) {
+          use togi_types::TypeData;
+          let key_ty = match object_ty.data() {
+            TypeData::Array(_) | TypeData::Set(_) => Some(togi_types::Type::int()),
+            TypeData::Map(key, _) => Some((**key).clone()),
+            TypeData::Nominal { decl, .. }
+              if decl.module == "core" && decl.name == "JsArray" =>
+            {
+              Some(togi_types::Type::int())
+            },
+            _ => None,
+          };
+          if let Some(key_ty) = key_ty {
+            self.maybe_boundary(index, at, key_ty, found);
+          }
+        }
         self.walk_expr(index, at, false, found, depth + 1);
       },
       Expr::Await(inner) | Expr::Try(inner) | Expr::Propagate(inner) | Expr::Unsafe(inner) =>
-        self.walk_expr_ret(index, inner, covered, found, depth + 1, ret),
+        self.walk_expr_ret(index, inner, covered, found, depth + 1, ret, expected),
       Expr::Spread(inner) => self.walk_expr(index, inner, covered, found, depth + 1),
       Expr::Binary { left, right, .. } => {
         self.walk_expr(index, left, false, found, depth + 1);
@@ -98,14 +140,23 @@ impl ModuleChecker<'_> {
           });
         } else {
           self.walk_condition(index, condition, found);
-          self.walk_expr_ret(index, then_branch, false, found, depth + 1, ret.clone());
+          self.walk_expr_ret(
+            index,
+            then_branch,
+            false,
+            found,
+            depth + 1,
+            ret.clone(),
+            expected.clone(),
+          );
           if let Some(else_branch) = else_branch {
-            self.walk_expr_ret(index, else_branch, false, found, depth + 1, ret);
+            self.walk_expr_ret(index, else_branch, false, found, depth + 1, ret, expected);
           }
         }
       },
       Expr::Pipe { left, right } => {
-        self.walk_expr(index, left, false, found, depth + 1);
+        let pipe_expected = self.pipe_first_param_ty(index, right);
+        self.walk_expr_exp(index, left, pipe_expected, found, depth + 1);
         self.walk_expr(index, right, spine_covered, found, depth + 1);
       },
       Expr::Range { start, end, .. } => {
@@ -113,7 +164,7 @@ impl ModuleChecker<'_> {
         self.walk_expr(index, end, false, found, depth + 1);
       },
       Expr::Match { subject, arms } =>
-        self.walk_match_arm(index, subject, &arms, found, depth, ret.as_ref()),
+        self.walk_match_arm(index, subject, &arms, found, depth, ret.as_ref(), expected.as_ref()),
       Expr::Closure { body, .. } => {
         self.closure_depth += 1;
         // Propagate `covered`: a closure already emitted inside an
@@ -124,11 +175,11 @@ impl ModuleChecker<'_> {
       Expr::Handle { expr, clauses } => self.walk_handle(index, expr, &clauses, found, depth),
       Expr::Jsx { .. } => self.walk_jsx(index, id, spine_covered, found, depth),
       Expr::Block { statements, tail } => {
-        self.walk_block(index, &statements, tail, found, depth + 1, ret);
+        self.walk_block(index, &statements, tail, found, depth + 1, ret, expected);
       },
       Expr::Return(Some(inner)) => {
         let inner_ret = self.return_position_ty(index, inner, found);
-        self.walk_expr_ret(index, inner, false, found, depth + 1, inner_ret);
+        self.walk_expr_ret(index, inner, false, found, depth + 1, inner_ret.clone(), inner_ret);
       },
       Expr::Name(_)
       | Expr::Path(_)
@@ -167,6 +218,7 @@ impl ModuleChecker<'_> {
     found: &mut Vec<Interaction>,
     depth: usize,
     ret: Option<togi_types::Type>,
+    expected: Option<togi_types::Type>,
   ) {
     for (position, statement) in statements.iter().enumerate() {
       // Early-exit guard `if (cond) { return … }` followed by uses
@@ -191,7 +243,8 @@ impl ModuleChecker<'_> {
           ..
         } => {
           self.let_boundary(index, *pattern, *init, found);
-          self.walk_expr(index, *init, false, found, depth);
+          let init_expected = self.pattern_subject_ty(index, *pattern);
+          self.walk_expr_exp(index, *init, init_expected, found, depth);
           if let Some(else_block) = else_block {
             self.walk_expr(index, *else_block, false, found, depth);
           }
@@ -209,14 +262,15 @@ impl ModuleChecker<'_> {
           } else {
             self.walk_expr(index, *target, false, found, depth);
           }
-          self.walk_expr(index, *value, false, found, depth);
+          let value_expected = self.assign_target_ty(index, *target);
+          self.walk_expr_exp(index, *value, value_expected, found, depth);
         },
         Statement::Expr(expr) => {
           self.walk_expr(index, *expr, false, found, depth);
         },
         Statement::Return(Some(expr)) => {
           let inner_ret = self.return_position_ty(index, *expr, found);
-          self.walk_expr_ret(index, *expr, false, found, depth, inner_ret);
+          self.walk_expr_ret(index, *expr, false, found, depth, inner_ret.clone(), inner_ret);
         },
         Statement::Return(None)
         | Statement::Break
@@ -242,7 +296,8 @@ impl ModuleChecker<'_> {
       }
     }
     if let Some(tail) = tail {
-      self.walk_expr_ret(index, tail, false, found, depth, ret);
+      let tail_expected = expected.clone().or_else(|| ret.clone());
+      self.walk_expr_ret(index, tail, false, found, depth, ret, tail_expected);
     }
   }
 
@@ -254,13 +309,14 @@ impl ModuleChecker<'_> {
     found: &mut Vec<Interaction>,
     depth: usize,
     ret: Option<&togi_types::Type>,
+    expected: Option<&togi_types::Type>,
   ) {
     self.walk_expr(index, subject, false, found, depth + 1);
     for arm in arms {
       if let Some(guard) = arm.guard {
         self.walk_expr(index, guard, false, found, depth + 1);
       }
-      self.walk_expr_ret(index, arm.body, false, found, depth + 1, ret.cloned());
+      self.walk_expr_ret(index, arm.body, false, found, depth + 1, ret.cloned(), expected.cloned());
     }
   }
 
@@ -322,20 +378,55 @@ impl ModuleChecker<'_> {
     &mut self,
     index: usize,
     spine_covered: bool,
+    call_id: ExprId,
     callee: ExprId,
     args: &[togi_hir::CallArg],
     found: &mut Vec<Interaction>,
     depth: usize,
+    expected: Option<togi_types::Type>,
   ) {
     self.param_boundaries(index, callee, args, found);
+    self.ctor_boundaries(index, call_id, callee, args, expected, found);
     self.walk_expr(index, callee, spine_covered, found, depth + 1);
+    // Expected types from the callee's own function type (methods,
+    // builtins, closures with known signatures): the bare-name
+    // togi-function case already ran through `param_boundaries`
+    // (which also covers named arguments).
+    let fn_params: Vec<togi_types::Type> = match self.contexts[index].expr_type(callee) {
+      Some(ty) => match ty.data() {
+        togi_types::TypeData::Function { params, .. } => params.clone(),
+        _ => Vec::new(),
+      },
+      None => Vec::new(),
+    };
+    let mut position = 0_usize;
     for arg in args {
       // A closure argument of an already-emitted extern call is
       // emitted as a real arrow inside that call (ADR-0019), so
       // its body must not be re-emitted as a detached interaction
       // (where its parameters would degrade to `any`).
       let arg_covered = spine_covered && self.is_wrapped_closure(index, call_arg_value(arg));
-      self.walk_expr(index, call_arg_value(arg), arg_covered, found, depth + 1);
+      let is_positional = matches!(arg, togi_hir::CallArg::Positional(_) | togi_hir::CallArg::Spread(_));
+      let arg_expected = if is_positional {
+        let expected = fn_params.get(position).cloned();
+        position += 1;
+        expected
+      } else {
+        None
+      };
+      if arg_covered {
+        self.walk_expr(index, call_arg_value(arg), arg_covered, found, depth + 1);
+      } else {
+        self.walk_expr_ret(
+          index,
+          call_arg_value(arg),
+          false,
+          found,
+          depth + 1,
+          None,
+          arg_expected,
+        );
+      }
     }
   }
 
@@ -418,6 +509,7 @@ impl ModuleChecker<'_> {
       tail,
       &mut probe,
       depth,
+      tail_ret.clone(),
       tail_ret.clone(),
     );
     if probe.is_empty() {

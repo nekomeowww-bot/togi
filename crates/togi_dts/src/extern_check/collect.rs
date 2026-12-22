@@ -40,7 +40,8 @@ impl ModuleChecker<'_> {
           ..
         } => {
           self.let_boundary(index, *pattern, *init, found);
-          self.walk_expr(index, *init, false, found, 0);
+          let init_expected = self.pattern_subject_ty(index, *pattern);
+          self.walk_expr_exp(index, *init, init_expected, found, 0);
           if let Some(else_block) = else_block {
             self.walk_expr(index, *else_block, false, found, 0);
           }
@@ -58,14 +59,15 @@ impl ModuleChecker<'_> {
           } else {
             self.walk_expr(index, *target, false, found, 0);
           }
-          self.walk_expr(index, *value, false, found, 0);
+          let value_expected = self.assign_target_ty(index, *target);
+          self.walk_expr_exp(index, *value, value_expected, found, 0);
         },
         Statement::Expr(expr) => {
           self.walk_expr(index, *expr, false, found, 0);
         },
         Statement::Return(Some(expr)) => {
           self.return_boundary(index, *expr, found);
-          self.walk_expr_ret(index, *expr, false, found, 0, body_ret.clone());
+          self.walk_expr_ret(index, *expr, false, found, 0, body_ret.clone(), body_ret.clone());
         },
         Statement::Return(None)
         | Statement::Break
@@ -92,7 +94,7 @@ impl ModuleChecker<'_> {
     }
     if !seq_emitted && let Some(tail) = tail {
       self.return_boundary(index, tail, found);
-      self.walk_expr_ret(index, tail, false, found, 0, body_ret);
+      self.walk_expr_ret(index, tail, false, found, 0, body_ret.clone(), body_ret);
     }
   }
 

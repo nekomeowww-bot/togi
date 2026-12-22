@@ -1346,3 +1346,51 @@ fn extern_return_arrays_override_flips_projection() {
     "overridden JsArray return push must pass, got {diagnostics:?}"
   );
 }
+
+/// S7 fake package: `str(): string`, a `string[]` sink, a
+/// return-only generic, and an index-signature record.
+const S7_DTS: &str = "export declare function str(): string;\n\
+     export declare function takeStrs(xs: string[]): void;\n\
+     export declare function genNoInfer<T>(): T;\n\
+     export declare const idx: { [k: string]: number };\n";
+
+fn check_s7(source: &str) -> Vec<togi_db::Diagnostic> {
+  check_with_libpkg_dts(source, false, S7_DTS, &[])
+}
+
+#[test]
+fn s7_51_unchecked_positions_report() {
+  // Audit #51/#55: extern values reaching concrete togi types in
+  // non-let/return/bare-arg positions must produce diagnostics.
+  let source = "import { str } from 'libpkg'\n\
+                struct P { n: Int }\n\
+                fn takeInt(n: Int) -> Int = n + 1\n\
+                fn main() -> () with Js {\n\
+                \x20 let p = P { n: str() }\n\
+                \x20 let mut k: Int = 0\n\
+                \x20 k = str()\n\
+                \x20 let mut xs: Array<Int> = []\n\
+                \x20 xs.push(str())\n\
+                \x20 let ys: Array<Int> = [str()]\n\
+                \x20 let o: Option<Int> = Some(str())\n\
+                \x20 let t: (Int, Int) = (str(), 1)\n\
+                \x20 let q: { a: Int } = { a: str() }\n\
+                \x20 let w = str() |> takeInt\n\
+                \x20 let r: Result<Int, String> = Ok(str())\n\
+                \x20 console.log(p.n + 1, k + 1, xs[0], ys, o, t, q.a + 1, w, r)\n\
+                }\n\
+                main()\n";
+  let diagnostics = check_s7(source);
+  let extern_diags: Vec<_> = diagnostics
+    .iter()
+    .filter(|d| d.code() == EXTERN_TYPE_ERROR_CODE)
+    .collect();
+  assert!(
+    extern_diags.len() >= 6,
+    "expected >=6 boundary diagnostics across unchecked positions, got {diagnostics:?}"
+  );
+}
+
+
+
+

@@ -20,15 +20,16 @@ pub(super) fn togi_fn_params(
   file: SourceFile,
   tree: &ModuleItemTree,
   file_path: &str,
-) -> FxHashMap<String, Vec<Option<Type>>> {
-  let mut out: FxHashMap<String, Vec<Option<Type>>> = FxHashMap::default();
-  let params_of = |file: SourceFile, item: ItemId| -> Vec<Option<Type>> {
-    togi_types::item_signature(db, package, file, item)
-      .params
-      .iter()
-      .map(|param| param.ty.clone())
-      .collect()
-  };
+) -> FxHashMap<String, Vec<(String, Option<Type>)>> {
+  let mut out: FxHashMap<String, Vec<(String, Option<Type>)>> = FxHashMap::default();
+  let params_of =
+    |file: SourceFile, item: ItemId| -> Vec<(String, Option<Type>)> {
+      togi_types::item_signature(db, package, file, item)
+        .params
+        .iter()
+        .map(|param| (param.name.clone(), param.ty.clone()))
+        .collect()
+    };
   for item in &tree.items {
     if let Item::Function(fn_item) = item {
       let params = params_of(file, fn_item.id);
