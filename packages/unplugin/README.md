@@ -10,19 +10,27 @@ prescribes; this package adds no bundler of its own.
 ```ts
 import togi from '@togi-lang/unplugin'
 
-// Vite
+// Vite (vite.config.ts)
 export default {
   plugins: [togi.vite()],
 }
+```
 
-// Rollup
+```ts
+import togi from '@togi-lang/unplugin'
+
+// Rollup (rollup.config.ts)
 export default {
   plugins: [togi.rollup()],
 }
+```
 
-// esbuild
+```ts
+import togi from '@togi-lang/unplugin'
+
 import { build } from 'esbuild'
 
+// esbuild
 await build({ plugins: [togi.esbuild()] })
 ```
 
