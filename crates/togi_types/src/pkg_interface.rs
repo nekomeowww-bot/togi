@@ -55,9 +55,16 @@ impl Json {
   }
 }
 
+/// Maximum nesting of arrays/objects the JSON reader descends into:
+/// `package.json` files nest a handful deep, so past this the reader stops
+/// descending (yielding [`Json::Other`]) instead of recursing until the
+/// stack overflows on a hostile manifest. Valid manifests are unaffected.
+const MAX_JSON_DEPTH: usize = 128;
+
 struct JsonParser {
   chars: Vec<char>,
   pos: usize,
+  depth: usize,
 }
 
 impl JsonParser {
@@ -65,6 +72,7 @@ impl JsonParser {
     Self {
       chars: text.chars().collect(),
       pos: 0,
+      depth: 0,
     }
   }
 
@@ -85,6 +93,16 @@ impl JsonParser {
   }
 
   fn parse_value(&mut self) -> Json {
+    if self.depth >= MAX_JSON_DEPTH {
+      return Json::Other;
+    }
+    self.depth += 1;
+    let value = self.parse_value_inner();
+    self.depth -= 1;
+    value
+  }
+
+  fn parse_value_inner(&mut self) -> Json {
     self.ws();
     match self.peek() {
       Some('{') => {
@@ -2672,6 +2690,16 @@ mod pure_tests {
     assert_eq!(selected, dir.join("dist/index.js"));
     assert!(!file_annotates_pure(&selected, "sel"));
     let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn deeply_nested_json_stops_descending_instead_of_overflowing() {
+    let text = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    // Returns promptly (the depth cap yields `Other` past the limit)
+    // instead of recursing to a stack overflow.
+    assert!(parse_json(&text).is_some());
+    let object = format!("{}1{}", "{\"a\":".repeat(100_000), "}".repeat(100_000));
+    assert!(parse_json(&object).is_some());
   }
 
   #[test]
