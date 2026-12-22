@@ -50,6 +50,13 @@ fn double_quotes_become_single_quotes() {
     .expect("known migration");
   assert!(!result.changed);
   assert_eq!(result.edits, 0);
+
+  // A `\u{…}` escape survives conversion: escaping its `{` would
+  // turn it into the invalid `\u\{…}`.
+  let source = "fn f() -> String = \"u\\u{41}q\"\n";
+  let result =
+    apply_migration("double-quotes-to-single", source, FileKind::Tg).expect("known migration");
+  assert_eq!(result.output, "fn f() -> String = 'u\\u{41}q'\n");
 }
 
 #[test]
@@ -548,4 +555,17 @@ fn syntax_regression_allows_a_migration_that_removes_diagnostics() {
     syntax_regression("a.tg", source, source, FileKind::Tg),
     None
   );
+}
+
+#[test]
+fn syntax_regression_flags_a_new_diagnostic_even_when_the_count_drops() {
+  // `#76` repro shape: two double-quote diagnostics in, one
+  // *different* diagnostic out (`\u\{41}` is an invalid unicode
+  // escape). Comparing counts passes this; comparing the diagnostic
+  // multiset (code + message) must not.
+  let source = "fn f() -> String = \"hi\"\nfn g() -> String = \"u\\u{41}\"\n";
+  let broken = "fn f() -> String = 'hi'\nfn g() -> String = 'u\\u\\{41}'\n";
+  let rendered =
+    syntax_regression("a.tg", source, broken, FileKind::Tg).expect("a new diagnostic regresses");
+  assert!(rendered.contains("unicode"), "{rendered}");
 }

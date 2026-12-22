@@ -41,25 +41,53 @@ pub fn double_quotes_edits(source: &str, kind: FileKind) -> Vec<Edit> {
 
 /// Converts one double-quoted literal (quotes included) to the single-quoted
 /// togi form, escaping `'` and `{` (an interpolation opener there) and
-/// unescaping `\"`.
+/// unescaping `\"`. A `\u{…}` escape is copied verbatim: escaping its
+/// `{` would produce the invalid `\u\{…}`.
 fn double_to_single(text: &str) -> Option<String> {
   let inner = text.strip_prefix('"')?.strip_suffix('"')?;
   let mut out = String::with_capacity(text.len() + 2);
   out.push('\'');
-  let mut chars = inner.chars();
-  while let Some(ch) = chars.next() {
-    match ch {
-      '\\' => match chars.next() {
-        Some('"') => out.push('"'),
-        Some(other) => {
+  let chars: Vec<char> = inner.chars().collect();
+  let mut i = 0usize;
+  while i < chars.len() {
+    match chars[i] {
+      '\\' => {
+        if let Some(next) = chars.get(i + 1) {
+          if *next == '"' {
+            out.push('"');
+          } else {
+            out.push('\\');
+            out.push(*next);
+          }
+          i += 2;
+          // Carry a `\u{…}` escape through untouched.
+          if *next == 'u' && chars.get(i) == Some(&'{') {
+            while i < chars.len() {
+              let ch = chars[i];
+              out.push(ch);
+              i += 1;
+              if ch == '}' {
+                break;
+              }
+            }
+          }
+        } else {
           out.push('\\');
-          out.push(other);
-        },
-        None => out.push('\\'),
+          i += 1;
+        }
       },
-      '\'' => out.push_str("\\'"),
-      '{' => out.push_str("\\{"),
-      other => out.push(other),
+      '\'' => {
+        out.push_str("\\'");
+        i += 1;
+      },
+      '{' => {
+        out.push_str("\\{");
+        i += 1;
+      },
+      other => {
+        out.push(other);
+        i += 1;
+      },
     }
   }
   out.push('\'');

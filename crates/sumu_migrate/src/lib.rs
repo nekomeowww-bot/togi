@@ -72,22 +72,33 @@ pub struct MigrationResult {
 ///
 /// Rewrites work on text and tokens, so a rule can produce code that no
 /// longer parses (a metavariable that captured across a statement
-/// boundary, for example). Returns the first syntax diagnostic of
-/// `output`, rendered against `path`, when `output` has more syntax
-/// diagnostics than `source` had; `None` when the migration is safe to
-/// write. A source that already had diagnostics may keep them or lose
-/// them (the quote migration removes one per string).
+/// boundary, for example). Returns the first *new* syntax diagnostic
+/// of `output`, rendered against `path`; `None` when the migration is
+/// safe to write. "New" is by diagnostic multiset (stable code +
+/// message, position ignored): every diagnostic in `output` must be
+/// matched by one of the same kind in `source`. Comparing counts
+/// would let a migration that removes N diagnostics (the quote
+/// migration removes one per string) silently introduce up to N new
+/// ones — the `#76` case of two quote diagnostics becoming one
+/// invalid-unicode-escape diagnostic. A source that already had
+/// diagnostics may keep or lose them, but never gain different ones.
 #[must_use]
 pub fn syntax_regression(path: &str, source: &str, output: &str, kind: FileKind) -> Option<String> {
-  let before = togi_syntax::parse(source, kind).diagnostics().len();
-  let parsed = togi_syntax::parse(output, kind);
-  let after = parsed.diagnostics();
-  if after.len() <= before {
-    return None;
+  use std::collections::BTreeMap;
+  let mut remaining: BTreeMap<(String, String), usize> = BTreeMap::new();
+  for diagnostic in togi_syntax::parse(source, kind).diagnostics() {
+    *remaining
+      .entry((diagnostic.code().to_owned(), diagnostic.message().to_owned()))
+      .or_default() += 1;
   }
-  after
-    .first()
-    .map(|diagnostic| diagnostic.render(path, output))
+  for diagnostic in togi_syntax::parse(output, kind).diagnostics() {
+    let key = (diagnostic.code().to_owned(), diagnostic.message().to_owned());
+    match remaining.get_mut(&key) {
+      Some(count) if *count > 0 => *count -= 1,
+      _ => return Some(diagnostic.render(path, output)),
+    }
+  }
+  None
 }
 
 /// A built-in migration descriptor.

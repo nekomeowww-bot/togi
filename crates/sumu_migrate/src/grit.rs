@@ -8,7 +8,8 @@
 //! messages interpolate `$name` captures from the match (`$$` is a literal
 //! `$`). Patterns and
 //! replacements are tokenized like togi/JS code: `$name` matches one balanced
-//! expression (never crossing a top-level comma or an unmatched closer),
+//! expression (never crossing a top-level comma, assignment, or
+//! unmatched closer, nor a depth-0 line break that ends a statement),
 //! `$...name` matches zero or more comma-separated items, and a repeated
 //! `$name` must capture equal token text. Matching runs over significant
 //! CST tokens only, so comments are skipped and string literals are single
@@ -501,6 +502,11 @@ struct SigTok {
   start: usize,
   end: usize,
   jsx_role: JsxRole,
+  /// Whether a line break sits in the trivia before this token
+  /// (since the previous significant token): in togi a line break at
+  /// expression depth 0 ends the statement, so a capture must not
+  /// grow across one (`bar`⏎`(foo)` is two statements, not a call).
+  newline_before: bool,
 }
 
 fn significant_tokens(source: &str, kind: FileKind) -> Option<Vec<SigTok>> {
@@ -510,7 +516,7 @@ fn significant_tokens(source: &str, kind: FileKind) -> Option<Vec<SigTok>> {
   }
   let mut tokens = Vec::new();
   let mut pending: Option<JsxRole> = None;
-  collect_significant_tokens(&parsed.syntax(), &mut tokens, &mut pending);
+  collect_significant_tokens(source, &parsed.syntax(), &mut tokens, &mut pending);
   Some(tokens)
 }
 
@@ -520,6 +526,7 @@ fn significant_tokens(source: &str, kind: FileKind) -> Option<Vec<SigTok>> {
 /// `pending` is the role the next significant token should carry (set on
 /// entering a JSX opening/closing node, whose first token is its `<`).
 fn collect_significant_tokens(
+  source: &str,
   node: &TogiSyntaxNode,
   tokens: &mut Vec<SigTok>,
   pending: &mut Option<JsxRole>,
@@ -556,16 +563,23 @@ fn collect_significant_tokens(
         }
         let jsx_role = pending.take().unwrap_or(JsxRole::None);
         let range = token.text_trimmed_range();
+        let start = u32::from(range.start()) as usize;
+        let newline_before = tokens.last().is_some_and(|previous: &SigTok| {
+          source
+            .get(previous.end .. start)
+            .is_some_and(|gap| gap.contains('\n'))
+        });
         tokens.push(SigTok {
           kind: token.kind(),
           text: token.text_trimmed().to_owned(),
-          start: u32::from(range.start()) as usize,
+          start,
           end: u32::from(range.end()) as usize,
           jsx_role,
+          newline_before,
         });
       },
       TogiSyntaxElement::Node(child) => {
-        collect_significant_tokens(&child, tokens, pending);
+        collect_significant_tokens(source, &child, tokens, pending);
       },
     }
   }
@@ -591,12 +605,69 @@ const fn is_close(kind: TogiSyntaxKind) -> bool {
 }
 
 const fn is_top_stop(kind: TogiSyntaxKind) -> bool {
-  matches!(kind, TogiSyntaxKind::COMMA | TogiSyntaxKind::SEMICOLON)
+  // An assignment (`=`/`+=`/…) is a statement, never part of one
+  // expression, so a capture stops before it like at a comma (JSX
+  // attribute `=` sits inside JSX depth and is unaffected).
+  matches!(
+    kind,
+    TogiSyntaxKind::COMMA
+      | TogiSyntaxKind::SEMICOLON
+      | TogiSyntaxKind::EQ
+      | TogiSyntaxKind::PLUS_EQ
+      | TogiSyntaxKind::MINUS_EQ
+      | TogiSyntaxKind::STAR_EQ
+      | TogiSyntaxKind::SLASH_EQ
+      | TogiSyntaxKind::PERCENT_EQ
+  )
+}
+
+/// Whether the line break before `tokens[index]` ends the current
+/// statement for capture purposes: the previous token does not leave
+/// the expression open (a trailing operator/`=>`/`->`/`.` wraps to
+/// the next line) and this token does not continue a chain (`.`/`|>`
+/// at line start). A leading unary operator is a new statement in
+/// togi, so binary continuation is recognised only at line end.
+fn crosses_statement_break(tokens: &[SigTok], index: usize) -> bool {
+  use TogiSyntaxKind as K;
+  if !tokens[index].newline_before {
+    return false;
+  }
+  let previous = tokens[index - 1].kind;
+  if matches!(
+    previous,
+    K::PLUS
+      | K::MINUS
+      | K::STAR
+      | K::STAR2
+      | K::SLASH
+      | K::PERCENT
+      | K::EQ2
+      | K::NEQ
+      | K::LTEQ
+      | K::GTEQ
+      | K::AMP2
+      | K::PIPE2
+      | K::PIPE_GT
+      | K::PIPE
+      | K::DOT
+      | K::COLON
+      | K::COLON2
+      | K::QUESTION
+      | K::FAT_ARROW
+      | K::THIN_ARROW
+      | K::EQ
+      | K::IN_KW
+      | K::AS_KW
+  ) {
+    return false;
+  }
+  !matches!(tokens[index].kind, K::DOT | K::PIPE_GT)
 }
 
 /// End positions (exclusive token indices) a single metavariable starting
 /// at `start` may capture: it grows token by token but never crosses a
-/// top-level comma, semicolon, or unmatched closer. An end is only a
+/// top-level comma, semicolon, assignment, unmatched closer, or a
+/// depth-0 line break that ends the statement. An end is only a
 /// candidate once bracket depth is back to 0, so a comma (or any other
 /// literal) inside a nested `(...)`/`[...]`/`{...}` can never terminate
 /// the capture — e.g. `$url` in `` `fetchData($url, $opts)` `` must span
@@ -617,6 +688,9 @@ fn meta_ends(tokens: &[SigTok], start: usize) -> Vec<usize> {
       break;
     }
     if tok.jsx_role == JsxRole::CloseStart && jsx_depth == 0 {
+      break;
+    }
+    if j > start && depth == 0 && jsx_depth == 0 && crosses_statement_break(tokens, j) {
       break;
     }
     if is_open(kind) {
@@ -655,6 +729,12 @@ fn spread_item_ends(tokens: &[SigTok], start: usize) -> Vec<usize> {
       break;
     }
     if tok.jsx_role == JsxRole::CloseStart && jsx_depth == 0 {
+      break;
+    }
+    if depth == 0 && jsx_depth == 0 && is_top_stop(kind) && kind != TogiSyntaxKind::COMMA {
+      break;
+    }
+    if j > item_start && depth == 0 && jsx_depth == 0 && crosses_statement_break(tokens, j) {
       break;
     }
     if depth == 0 && jsx_depth == 0 && kind == TogiSyntaxKind::COMMA {
@@ -1612,6 +1692,28 @@ or { `legacy($x)` => `modern($x)` }\n";
 
     let generic = apply(rule, "fn f() = wrap(make::<Array<Int>>())\n");
     assert_eq!(generic.output, "fn f() = box(make::<Array<Int>>())\n");
+  }
+
+  #[test]
+  fn metavariable_does_not_cross_a_statement_line_break() {
+    // `#76` repro: `$x` must not swallow the preceding statement
+    // `bar` and merge two statements into `unwrap(bar (foo))`; it
+    // binds to the `(foo)` expression on its own line instead.
+    let result = apply(
+      "`$x.unwrap()` => `unwrap($x)`",
+      "fn f(foo: Opt, bar: Int) -> Int {\n  bar\n  (foo).unwrap()\n}\n",
+    );
+    assert_eq!(
+      result.output,
+      "fn f(foo: Opt, bar: Int) -> Int {\n  bar\n  unwrap((foo))\n}\n"
+    );
+    assert_eq!(result.edits, 1);
+
+    // A line break after an operator is a wrapped expression, not a
+    // statement boundary: the capture still spans it.
+    let wrapped = apply("`wrap($x)` => `box($x)`", "fn f() = wrap(a +\n  b)\n");
+    assert_eq!(wrapped.output, "fn f() = box(a +\n  b)\n");
+    assert_eq!(wrapped.edits, 1);
   }
 
   #[test]
