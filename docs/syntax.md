@@ -1137,6 +1137,23 @@ console.log(firstOrZero(None))
 console.log(doubled(Some(21)).unwrapOr(0))
 ```
 
+`isSome()` and `isNone()` are the guard idiom for an `Option`:
+inside `if opt.isSome() { ... }` (or after an
+`if opt.isNone() { return ... }` early exit) the value is present,
+so `opt.unwrap()` is the inner use. The same predicates guard a
+nullable JavaScript value — `document.getElementById(...)` returns
+`null` when the element is absent — and narrow it for later use.
+Comparing against `None` directly (`opt != None`) is accepted for
+compatibility, but the predicates are the taught form.
+
+```togi build
+fn show(opt: Option<Int>) -> String {
+  if opt.isSome() && opt.unwrap() > 0 { 'positive' } else { 'other' }
+}
+console.log(show(Some(1)))
+console.log(show(None))
+```
+
 ## Type checking
 
 The compiler checks togi's own types and reports mismatches as
