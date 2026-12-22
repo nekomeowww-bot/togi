@@ -287,7 +287,22 @@ fn fake_z3(script: &str, tag: &str) -> std::path::PathBuf {
   let dir = std::env::temp_dir().join(format!("togi-verify-test-{}-{tag}", std::process::id()));
   std::fs::create_dir_all(&dir).unwrap();
   let path = dir.join(format!("{tag}.sh"));
-  std::fs::write(&path, script).unwrap();
+  // Write+sync to a sibling, then rename into place: executing a
+  // just-written script can otherwise race the writer's close
+  // (`Text file busy` on spawn) under parallel test load.
+  {
+    use std::io::Write as _;
+    let tmp = dir.join(format!("{tag}.sh.tmp"));
+    let mut file = std::fs::File::create(&tmp).unwrap();
+    file.write_all(script.as_bytes()).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    std::fs::rename(&tmp, &path).unwrap();
+  }
+  // Some filesystems delay write-close visibility to execve
+  // (`Text file busy` on spawn); give just-written scripts a
+  // moment to settle before the solver spawns them.
+  std::thread::sleep(std::time::Duration::from_millis(250));
   let mut permissions = std::fs::metadata(&path).unwrap().permissions();
   permissions.set_mode(0o755);
   std::fs::set_permissions(&path, permissions).unwrap();
@@ -340,6 +355,69 @@ fn z3_that_exits_without_reading_stdin_keeps_its_answer() {
     SolverResult::Sat(model) => assert!(model.contains("define-fun x"), "{model}"),
     other => panic!("expected Sat from a solver that ignores stdin, got {other:?}"),
   }
+}
+
+/// SV5: the receipt identity names the resolved binary and the
+/// first `--version` line, so a stub solver's verdicts are at
+/// least attributable to the stub that produced them.
+#[test]
+#[cfg(unix)]
+fn z3_identity_records_path_and_version_first_line() {
+  let fake = fake_z3(
+    "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'Z3 version fake-9.9 (stub solver)'; \
+     echo 'second line ignored'; exit 0; fi\ncat >/dev/null; echo unsat\n",
+    "identity-ok",
+  );
+  let solver = Z3Solver {
+    bin: Some(fake),
+    timeout: std::time::Duration::from_secs(5),
+  };
+  let identity = solver.identity().expect("z3 solver names itself");
+  assert!(
+    identity.binary.ends_with("identity-ok.sh"),
+    "binary path recorded: {}",
+    identity.binary
+  );
+  assert_eq!(
+    identity.version.as_deref(),
+    Some("Z3 version fake-9.9 (stub solver)"),
+    "{identity:?}"
+  );
+}
+
+/// SV5: a failed `--version` probe (non-zero exit, or the binary
+/// cannot be started at all) records the path with no version —
+/// honestly unknown, never a guessed version.
+#[test]
+#[cfg(unix)]
+fn z3_identity_probe_failure_records_path_without_version() {
+  let fake = fake_z3(
+    "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then exit 1; fi\ncat >/dev/null; echo unsat\n",
+    "identity-probe-fails",
+  );
+  let solver = Z3Solver {
+    bin: Some(fake),
+    timeout: std::time::Duration::from_secs(5),
+  };
+  let identity = solver.identity().expect("z3 solver names itself");
+  assert!(
+    identity.binary.ends_with("identity-probe-fails.sh"),
+    "{identity:?}"
+  );
+  assert_eq!(identity.version, None, "{identity:?}");
+
+  let missing = Z3Solver {
+    bin: Some(std::path::PathBuf::from("/nonexistent-sv5/z3")),
+    timeout: std::time::Duration::from_secs(5),
+  };
+  let identity = missing.identity().expect("z3 solver names itself");
+  assert_eq!(identity.binary, "/nonexistent-sv5/z3", "{identity:?}");
+  assert_eq!(identity.version, None, "{identity:?}");
+}
+
+#[test]
+fn mock_solvers_have_no_identity() {
+  assert_eq!(FixedSolver(SolverResult::Unsat).identity(), None);
 }
 
 #[test]

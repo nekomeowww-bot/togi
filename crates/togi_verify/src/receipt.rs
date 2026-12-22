@@ -49,6 +49,24 @@ pub struct ContractObligation {
   pub unsupported_reason: Option<String>,
 }
 
+/// The solver binary consulted for a receipt (SV5).
+///
+/// Identity recording is attribution, not authentication: a stub
+/// solver on `PATH` (or named by `TOGI_Z3_BIN`) can print any
+/// `--version` line too, so a recorded path/version names who was
+/// asked, never proves who answered. `version` is the first line of
+/// `<binary> --version`, or `None` when that probe was unavailable
+/// (binary missing/unstartable, non-zero exit, empty output, or
+/// timeout) — recorded honestly as unknown, never guessed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SolverIdentity {
+  /// The resolved solver binary path (what `PATH`/`TOGI_Z3_BIN`
+  /// resolution selected, made concrete for display).
+  pub binary: String,
+  /// First line of the solver's `--version` output, when probed.
+  pub version: Option<String>,
+}
+
 /// One compiler diagnostic found while verifying a package.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VerificationDiagnostic {
@@ -92,6 +110,9 @@ pub struct VerificationReceipt {
   pub spec_slop: Vec<VerificationDiagnostic>,
   /// Every lowered pure function, after the `only_prefix` filter.
   pub functions: Vec<VFunction>,
+  /// The solver consulted for this receipt, when it can name one
+  /// (`None` for mock/test solvers, which have no binary identity).
+  pub solver_identity: Option<SolverIdentity>,
 }
 
 impl VerificationReceipt {

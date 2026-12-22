@@ -118,6 +118,15 @@ fn unsat_solver_proves_ensures() {
 }
 
 #[test]
+fn mock_solver_receipt_records_no_solver_identity() {
+  // SV5: a mock solver has no binary identity to attribute; the
+  // receipt must say so (None) instead of inventing one.
+  let source = "#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n";
+  let receipt = run_receipt(source, None, &unavailable());
+  assert_eq!(receipt.solver_identity, None, "{receipt:?}");
+}
+
+#[test]
 fn sat_solver_yields_counterexample() {
   let source = "#[requires(x > 0)]\n#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n";
   let solver = super::FnSolver {

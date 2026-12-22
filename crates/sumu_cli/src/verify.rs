@@ -248,6 +248,12 @@ fn print_receipt(receipt: &togi_verify::VerificationReceipt) {
     receipt.proven, receipt.runtime_guarded
   );
   println!("  diagnostics: {}", receipt.diagnostic_count());
+  if let Some(identity) = &receipt.solver_identity {
+    match &identity.version {
+      Some(version) => println!("  solver: {} ({version})", identity.binary),
+      None => println!("  solver: {} (version unavailable)", identity.binary),
+    }
+  }
   if !receipt.axioms.is_empty() {
     println!("  axioms: {}", receipt.axioms.len());
     for axiom in &receipt.axioms {
@@ -392,8 +398,21 @@ pub fn render_receipt_json(receipt: &togi_verify::VerificationReceipt) -> String
   open_goals.push(']');
   let diagnostics = render_diagnostics_json_items(&receipt.diagnostics);
   let spec_slop = render_diagnostics_json_items(&receipt.spec_slop);
+  let solver_identity = receipt.solver_identity.as_ref().map_or_else(
+    || "null".to_owned(),
+    |identity| {
+      let version = identity
+        .version
+        .as_ref()
+        .map_or_else(|| "null".to_owned(), |version| json_string(version));
+      format!(
+        "{{\"binary\":{},\"version\":{version}}}",
+        json_string(&identity.binary)
+      )
+    },
+  );
   format!(
-    "{{\"obligations\":{obligations},\"proven\":{},\"counterexamples\":{},\"runtime_guarded\":{},\"errors\":{},\"summary\":{{\"obligations\":{},\"proven\":{},\"counterexamples\":{},\"runtime_guarded\":{},\"errors\":{},\"diagnostics\":{}}},\"diagnostics\":{diagnostics},\"axioms\":{axioms},\"open_goals\":{open_goals},\"spec_slop\":{spec_slop}}}",
+    "{{\"solver_identity\":{solver_identity},\"obligations\":{obligations},\"proven\":{},\"counterexamples\":{},\"runtime_guarded\":{},\"errors\":{},\"summary\":{{\"obligations\":{},\"proven\":{},\"counterexamples\":{},\"runtime_guarded\":{},\"errors\":{},\"diagnostics\":{}}},\"diagnostics\":{diagnostics},\"axioms\":{axioms},\"open_goals\":{open_goals},\"spec_slop\":{spec_slop}}}",
     receipt.proven,
     receipt.counterexamples,
     receipt.runtime_guarded,

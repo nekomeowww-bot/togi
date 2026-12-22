@@ -1,9 +1,11 @@
 use std::{
   io::Write as _,
-  path::PathBuf,
+  path::{Path, PathBuf},
   process::{Command, Stdio},
   time::{Duration, Instant},
 };
+
+use crate::receipt::SolverIdentity;
 
 /// The outcome of one solver invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +38,14 @@ impl SolverResult {
 pub trait Solver {
   /// Checks `smt` and returns the solver's verdict.
   fn check(&self, smt: &str) -> SolverResult;
+
+  /// The identity to record on the receipt, when this solver has
+  /// one. Identity recording is attribution, not authentication:
+  /// a stub can fake `--version` too. The default records nothing;
+  /// mock/test solvers keep `None` rather than inventing a name.
+  fn identity(&self) -> Option<SolverIdentity> {
+    None
+  }
 }
 
 /// The `z3` process driver: resolves the binary from `TOGI_Z3_BIN` or
@@ -86,6 +96,85 @@ impl Z3Solver {
       _ => PathBuf::from("z3"),
     }
   }
+
+  /// Probes `<bin> --version` (bounded by `self.timeout`) and
+  /// returns its first output line. Any failure — the binary cannot
+  /// be started, exits non-zero, prints nothing, or times out —
+  /// is `None`: the receipt records the version as unavailable
+  /// rather than guessing. The probe never changes a verdict;
+  /// identity recording is attribution, not authentication (a stub
+  /// can fake `--version` too).
+  fn probe_version(&self, bin: &Path) -> Option<String> {
+    let mut child = Command::new(bin)
+      .arg("--version")
+      .stdin(Stdio::null())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped())
+      .spawn()
+      .ok()?;
+    let stdout_reader = child.stdout.take().map(spawn_reader);
+    let stderr_reader = child.stderr.take().map(spawn_reader);
+    let deadline = Instant::now() + self.timeout;
+    let status = loop {
+      match child.try_wait() {
+        Ok(Some(status)) => break status,
+        Ok(None) => {
+          if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            drop(join_reader(stdout_reader));
+            drop(join_reader(stderr_reader));
+            return None;
+          }
+          std::thread::sleep(Duration::from_millis(10));
+        },
+        Err(_) => {
+          let _ = child.kill();
+          let _ = child.wait();
+          drop(join_reader(stdout_reader));
+          drop(join_reader(stderr_reader));
+          return None;
+        },
+      }
+    };
+    if !status.success() {
+      drop(join_reader(stdout_reader));
+      drop(join_reader(stderr_reader));
+      return None;
+    }
+    let stdout = join_reader(stdout_reader);
+    drop(join_reader(stderr_reader));
+    String::from_utf8_lossy(&stdout)
+      .lines()
+      .next()
+      .map(str::trim)
+      .filter(|line| !line.is_empty())
+      .map(ToOwned::to_owned)
+  }
+}
+
+/// The concrete path to record for `bin`: resolution for display
+/// only (execution still uses `bin` exactly as before). A bare
+/// name is located on `PATH` when possible, so a `PATH` stub is
+/// recorded by the path actually selected, not just as `z3`; a
+/// path with a directory component is recorded as-is (canonical)
+/// when it exists. A name found nowhere stays bare.
+fn resolved_display_path(bin: &Path) -> PathBuf {
+  let has_directory = bin
+    .parent()
+    .is_some_and(|parent| !parent.as_os_str().is_empty());
+  if has_directory {
+    return std::fs::canonicalize(bin).unwrap_or_else(|_| bin.to_path_buf());
+  }
+  if let Some(paths) = std::env::var_os("PATH") {
+    for dir in std::env::split_paths(&paths) {
+      let candidate = dir.join(bin);
+      if candidate.is_file() {
+        return std::fs::canonicalize(&candidate).unwrap_or(candidate);
+      }
+    }
+  }
+  bin.to_path_buf()
 }
 
 /// The `-T:<secs>` argument for `timeout`: ceiling seconds, at least 1.
@@ -129,6 +218,18 @@ fn unknown_with_stderr(message: &str, stderr: &str) -> SolverResult {
 }
 
 impl Solver for Z3Solver {
+  fn identity(&self) -> Option<SolverIdentity> {
+    // Attribution, not authentication (see `probe_version`): the
+    // resolved path and `--version` first line of whatever binary
+    // `PATH`/`TOGI_Z3_BIN` selected, recorded as consulted.
+    let bin = self.binary();
+    let version = self.probe_version(&bin);
+    Some(SolverIdentity {
+      binary: resolved_display_path(&bin).display().to_string(),
+      version,
+    })
+  }
+
   fn check(&self, smt: &str) -> SolverResult {
     let bin = self.binary();
     let timeout_arg = z3_timeout_arg(self.timeout);

@@ -33,7 +33,13 @@ pub use ir::{
   VType,
 };
 pub use lean::OpenGoal;
-pub use receipt::{ContractObligation, VerificationDiagnostic, VerificationReceipt, json_string};
+pub use receipt::{
+  ContractObligation,
+  SolverIdentity,
+  VerificationDiagnostic,
+  VerificationReceipt,
+  json_string,
+};
 pub use smt::{FixedSolver, FnSolver, Solver, SolverResult, Z3Solver};
 pub use verify::{verify_package, verify_package_with_solver};
 

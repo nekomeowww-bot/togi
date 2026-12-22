@@ -69,9 +69,37 @@ fn mock_z3(dir: &Path, mode: &str) -> PathBuf {
     _ =>
       "input=$(cat); case \"$input\" in *\"(not \"*) echo unsat;; *) echo sat; echo '(model)';; esac",
   };
-  let script = format!("#!/bin/sh\n{verdict}\n");
+  let script = format!(
+    "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'Z3 version mock (test)'; exit 0; fi\n{verdict}\n"
+  );
   fs::write(&path, script).unwrap();
   fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+  settle_script();
+  path
+}
+
+/// A stub `z3` named `z3` in `dir/fakebin`: prints a fake
+/// `--version` line and `unsat` for every script (SV5 repro).
+#[cfg(unix)]
+fn settle_script() {
+  // Let a just-written script settle before exec (some
+  // filesystems delay write-close visibility: `Text file busy`).
+  std::thread::sleep(std::time::Duration::from_millis(250));
+}
+
+#[cfg(unix)]
+fn fake_z3_unsat(dir: &Path, version_exit: i32) -> PathBuf {
+  use std::os::unix::fs::PermissionsExt;
+
+  let fakebin = dir.join("fakebin");
+  fs::create_dir_all(&fakebin).unwrap();
+  let path = fakebin.join("z3");
+  let script = format!(
+    "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'Z3 version fake-9.9 (stub solver)'; exit {version_exit}; fi\ncat >/dev/null; echo unsat\n"
+  );
+  fs::write(&path, script).unwrap();
+  fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+  settle_script();
   path
 }
 
@@ -475,6 +503,81 @@ fn verify_only_filters_and_names_spec_slop() {
       && stdout.contains("vacuousFn")
       && stdout.contains("does not constrain result"),
     "selected-function slop must print with its name: {stdout}"
+  );
+}
+
+/// SV5: a stub solver that proves a false contract is recorded
+/// on the receipt by its resolved path and `--version` first line
+/// (text and JSON), via both `TOGI_Z3_BIN` and `PATH`; a failing
+/// probe records the path with the version honestly unavailable.
+#[cfg(unix)]
+#[test]
+fn verify_records_solver_identity_text_and_json() {
+  let dir = root("solver-identity");
+  write(
+    &dir,
+    "false.tg",
+    "#[ensures(result > x + 5)]\nfn f(x: Int) -> Int = x\n",
+  );
+  let target = dir.join("false.tg");
+  let target = target.to_str().unwrap();
+  let fake = fake_z3_unsat(&dir, 0);
+  let fake_display = fs::canonicalize(&fake).unwrap().display().to_string();
+
+  // Via TOGI_Z3_BIN: text surface.
+  let (status, stdout, stderr) =
+    run_with_env(&dir, &[target], &[("TOGI_Z3_BIN", fake.to_str().unwrap())]);
+  assert_eq!(
+    status, 0,
+    "stub proves the false contract: {stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("[proven]"), "{stdout}");
+  assert!(
+    stdout.contains(&format!(
+      "solver: {fake_display} (Z3 version fake-9.9 (stub solver))"
+    )),
+    "text receipt must name the stub path+version: {stdout}"
+  );
+
+  // Via TOGI_Z3_BIN: JSON surface.
+  let (status, stdout, stderr) = run_with_env(&dir, &[target, "--json"], &[(
+    "TOGI_Z3_BIN",
+    fake.to_str().unwrap(),
+  )]);
+  assert_eq!(status, 0, "{stdout}\n{stderr}");
+  let needle = format!(
+    "\"solver_identity\":{{\"binary\":\"{fake_display}\",\"version\":\"Z3 version fake-9.9 (stub solver)\"}}"
+  );
+  assert!(stdout.contains(&needle), "missing {needle} in: {stdout}");
+
+  // Via PATH (empty TOGI_Z3_BIN means "no override"): the bare
+  // name resolves to the stub's concrete path on the receipt.
+  let old_path = env::var("PATH").unwrap_or_default();
+  let path_var = format!("{}:{old_path}", dir.join("fakebin").display());
+  let (status, stdout, stderr) =
+    run_with_env(&dir, &[target], &[("TOGI_Z3_BIN", ""), ("PATH", &path_var)]);
+  assert_eq!(status, 0, "{stdout}\n{stderr}");
+  assert!(
+    stdout.contains("fakebin") && stdout.contains("Z3 version fake-9.9 (stub solver)"),
+    "PATH stub must be recorded by its fakebin path+version: {stdout}"
+  );
+
+  // Probe failure (non-zero --version exit): path recorded,
+  // version honestly unavailable/null.
+  let broken = fake_z3_unsat(&dir, 1);
+  let (status, stdout, stderr) = run_with_env(&dir, &[target, "--json"], &[(
+    "TOGI_Z3_BIN",
+    broken.to_str().unwrap(),
+  )]);
+  assert_eq!(status, 0, "{stdout}\n{stderr}");
+  assert!(
+    stdout.contains("\"version\":null"),
+    "failed probe must record an unknown version: {stdout}"
+  );
+  let broken_display = fs::canonicalize(&broken).unwrap().display().to_string();
+  assert!(
+    stdout.contains(&format!("\"binary\":\"{broken_display}\"")),
+    "failed probe must still record the path: {stdout}"
   );
 }
 

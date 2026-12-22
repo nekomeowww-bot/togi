@@ -459,7 +459,10 @@ pub fn verify_package_with_solver(
   only_prefix: Option<&str>,
   solver: &dyn Solver,
 ) -> VerificationReceipt {
-  let mut receipt = VerificationReceipt::default();
+  let mut receipt = VerificationReceipt {
+    solver_identity: solver.identity(),
+    ..Default::default()
+  };
   let collected = collect(db, package, only_prefix, &mut receipt);
   let pure = pure_callees(&collected.pending, &collected.bodies);
   let mut functions = lower_all(&collected.pending, &collected.bodies, &pure, &mut receipt);
