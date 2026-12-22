@@ -1648,3 +1648,326 @@ fn provenance_assigned_in_one_branch_only_drops_after_merge() {
     "branch-only provenance must drop, not verdict: {diagnostics:?}"
   );
 }
+
+/// Diagnostics of a `.tgx` `main` with a bare `dep-togi` resolving to `dts`.
+fn check_tgx_with_bare_dep(dts: &str, main: &str) -> Vec<String> {
+  let dir = temp_dir("tgx");
+  let pkg = dir.join("node_modules/dep-togi/dist");
+  std::fs::create_dir_all(&pkg).expect("pkg dir");
+  std::fs::write(
+    dir.join("node_modules/dep-togi/package.json"),
+    "{\n  \"name\": \"dep-togi\",\n  \"types\": \"./missing.d.ts\",\n  \"main\": \"./dist/index.js\",\n\
+     \n  \"exports\": {\n    \".\": {\n      \"types\": \"./dist/index.d.ts\",\n      \"import\": \"./dist/index.js\"\n    }\n  }\n}\n",
+  )
+  .expect("package.json");
+  std::fs::write(pkg.join("index.d.ts"), dts).expect("index.d.ts");
+  std::fs::write(
+    pkg.join("index.js"),
+    "export const api = {};\nexport const el = {};\n",
+  )
+  .expect("index.js");
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tgx".to_owned(), main.to_owned(), FileKind::Tgx);
+  let package = Package::new(&db, dir.to_string_lossy().into_owned(), vec![file]);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file)
+    .iter()
+    .map(|diagnostic| format!("{}: {}", diagnostic.code(), diagnostic.message()))
+    .collect();
+  let _ = std::fs::remove_dir_all(&dir);
+  diagnostics
+}
+
+fn assert_no_async_rejected(diagnostics: &[String]) {
+  assert!(
+    !diagnostics
+      .iter()
+      .any(|d| d.contains("togi/effect-mismatch") && d.contains("`Async`")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn dep_element_through_index_keeps_its_escape_verdict() {
+  // U4: `dep.apis[0]` carries the array member's provenance, so a
+  // member call on the element (direct or through a binding) is held
+  // to the element type's `.d.ts` verdicts.
+  let dts = "export declare const apis: {\n\
+    register: (f: () => void) => void\n\
+    }[];\n";
+  assert_async_rejected(&check_with_bare_dep(
+    dts,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js = dep.apis[0].register(() => later().await)\n"
+    ),
+  ));
+  assert_async_rejected(&check_with_bare_dep(
+    dts,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = dep.apis[0]\n\
+       api.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Clean control: a `Promise`-accepting element declaration stays clean.
+  let promise_dts = "export declare const apis: {\n\
+    register: (f: () => Promise<void>) => void\n\
+    }[];\n";
+  let diagnostics = check_with_bare_dep(
+    promise_dts,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js = dep.apis[0].register(() => later().await)\n"
+    ),
+  );
+  assert_no_async_rejected(&diagnostics);
+}
+
+#[test]
+fn awaited_dep_promise_result_keeps_its_escape_verdict() {
+  // U4: awaiting an `Async` call that resolves to a dep object
+  // unwraps to that object, which keeps the call result's
+  // provenance (an `Inline` provenance's `Promise<…>` wrapper is
+  // stripped by the arm). The awaited value's own verdicts then
+  // apply exactly as for the un-awaited object.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n\
+       fn getApiP() with Async = dep.api\n\
+       {LATER}export fn go() -> () with Js + Async {{\n\
+         let api = getApiP().await\n\
+         api.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Clean control: a `Promise`-accepting declaration on the
+  // awaited object stays clean.
+  let diagnostics = check_with_bare_dep(
+    PROMISE_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n\
+       fn getApiP() with Async = dep.api\n\
+       {LATER}export fn go() -> () with Js + Async {{\n\
+         let api = getApiP().await\n\
+         api.register(() => later().await)\n\
+       }}\n"
+    ),
+  );
+  assert_no_async_rejected(&diagnostics);
+  // Known gap, not the fold's: a dep call whose declared return is
+  // `Promise<…>` produces no call-result provenance upstream
+  // (`call_result_provenance` cannot resolve a `Promise<…>` return
+  // to an object inner), so awaiting it carries none either.
+  let diagnostics = check_with_bare_dep(
+    "export declare function getApiP(): Promise<{\n\
+     register: (f: () => void) => void\n\
+     }>;\n",
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js + Async {{\n\
+       let api = dep.getApiP().await\n\
+       api.register(() => later().await)\n\
+       }}\n"
+    ),
+  );
+  assert_no_async_rejected(&diagnostics);
+}
+
+#[test]
+fn propagated_dep_result_keeps_its_escape_verdict() {
+  // U4: `?` unwraps a `Result`/`Option` to the value inside, which
+  // keeps the wrapped value's provenance.
+  let dts = "export declare function getR(): {\n\
+    register: (f: () => void) => void\n\
+    };\n";
+  assert_async_rejected(&check_with_bare_dep(
+    dts,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> Result<Unknown, String> with Js {{\n\
+       let api = dep.getR()?\n\
+       api.register(() => later().await)\n\
+       Ok(())\n\
+       }}\n"
+    ),
+  ));
+  // Clean control: a `Promise`-accepting declaration stays clean.
+  let promise_dts = "export declare function getR(): {\n\
+    register: (f: () => Promise<void>) => void\n\
+    };\n";
+  let diagnostics = check_with_bare_dep(
+    promise_dts,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> Result<Unknown, String> with Js {{\n\
+       let api = dep.getR()?\n\
+       api.register(() => later().await)\n\
+       Ok(())\n\
+       }}\n"
+    ),
+  );
+  assert_no_async_rejected(&diagnostics);
+}
+
+#[test]
+fn handled_dep_value_keeps_provenance_only_without_a_return_clause() {
+  // U4: `handle expr { … }` with no `return` clause evaluates to
+  // `expr`'s value, so its provenance flows through; a `return`
+  // clause transforms the value, so the provenance does not carry.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n\
+       effect Touch {{ fn touch() -> Unknown }}\n\
+       fn withApi() with Touch + Js {{\n\
+         let _ = touch()\n\
+         dep.api\n\
+       }}\n\
+       {LATER}export fn go() -> () with Js {{\n\
+         let api = handle withApi() {{ touch() => 1 }}\n\
+         api.register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Return-clause control: the transformed value carries no
+  // provenance, so no `Async` escape verdict applies to it.
+  let diagnostics = check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let api = handle dep.getApi() {{ return(v) => v }}\n\
+       api.register(() => later().await)\n\
+       }}\n"
+    ),
+  );
+  assert_no_async_rejected(&diagnostics);
+}
+
+#[test]
+fn whole_record_and_array_values_propagate_only_on_must_agree() {
+  // U4: a record/array literal whose slots all carry the same dep
+  // provenance carries that provenance as a whole value; mixed
+  // literals carry none (must-agree).
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let a = [dep.api, dep.api]\n\
+       let b = a\n\
+       b[0].register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let r = {{ p: dep.api, q: dep.api }}\n\
+       let f = (x) => x.register(() => later().await)\n\
+       f(r)\n\
+       }}\n"
+    ),
+  ));
+  // Mixed-literal controls: the whole value disagrees, so neither
+  // spelling reaches an `Async` verdict.
+  for main in [
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let a = [dep.api, {{ x: 1 }}]\n\
+       a[0].register(() => later().await)\n\
+       }}\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let r = {{ p: dep.api, q: 1 }}\n\
+       let f = (x) => x.register(() => later().await)\n\
+       f(r)\n\
+       }}\n"
+    ),
+  ] {
+    assert_no_async_rejected(&check_with_bare_dep(VOID_DTS, &main));
+  }
+}
+
+#[test]
+fn spread_elements_keep_the_whole_array_provenance() {
+  // U4: `...dep.apis` spliced into an array literal contributes the
+  // spread value's provenance as that element's candidate for the
+  // whole-array must-agree.
+  let dts = "export declare const apis: {\n\
+    register: (f: () => void) => void\n\
+    }[];\n";
+  assert_async_rejected(&check_with_bare_dep(
+    dts,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let a = [...dep.apis]\n\
+       a[0].register(() => later().await)\n\
+       }}\n"
+    ),
+  ));
+  // Mixed control: a clean element alongside the spread drops the
+  // whole-array provenance.
+  let diagnostics = check_with_bare_dep(
+    dts,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let a = [...dep.apis, {{ x: 1 }}]\n\
+       a[0].register(() => later().await)\n\
+       }}\n"
+    ),
+  );
+  assert_no_async_rejected(&diagnostics);
+}
+
+#[test]
+fn wrapping_shapes_do_not_inherit_dep_provenance() {
+  // U4 documented-None arms: `Try` wraps its value in a `Result`,
+  // `New` builds a fresh instance, a `Template` is a string, and a
+  // `Jsx` element is a fresh element value — none of them *is* the
+  // dep object, so none inherits its provenance (no `Async` verdict
+  // may fire on the wrapped value as if it were the object).
+  let diagnostics = check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let r = dep.api.try\n\
+       r.register(() => later().await)\n\
+       }}\n"
+    ),
+  );
+  assert_no_async_rejected(&diagnostics);
+  let diagnostics = check_with_bare_dep(
+    "export declare const Widget: {\n  register: (f: () => void) => void\n};\n",
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let w = new dep.Widget()\n\
+       w.register(() => later().await)\n\
+       }}\n"
+    ),
+  );
+  assert_no_async_rejected(&diagnostics);
+  let diagnostics = check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let s = 'api: {{dep.api}}'\n\
+       s.register(() => later().await)\n\
+       }}\n"
+    ),
+  );
+  assert_no_async_rejected(&diagnostics);
+  let diagnostics = check_tgx_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let el = <div>{{dep.api}}</div>\n\
+       el.register(() => later().await)\n\
+       }}\n"
+    ),
+  );
+  assert!(
+    !diagnostics
+      .iter()
+      .any(|d| d.contains("unsupported") || d.contains("parse")),
+    "jsx shape must lower in .tgx: {diagnostics:?}"
+  );
+  assert_no_async_rejected(&diagnostics);
+}
