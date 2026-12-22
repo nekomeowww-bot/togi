@@ -149,12 +149,14 @@ fn builtin_map_get_is_option() {
 }
 
 #[test]
-fn builtin_json_parse_is_unknown() {
-  // `JSON.parse` returns `any`, which projects to `Unknown` (ADR-0004).
+fn builtin_json_parse_is_any() {
+  // `JSON.parse` returns `any`, which projects to `Any` (audit
+  // #54: kept distinct from `unknown` so an uninferred
+  // return-only generic can be told from an `any` value).
   let project = TempProject::new();
   let result = project.check_source("const __togi_probe_0 = JSON.parse('{}');\n");
   assert_no_diagnostics(&result);
-  assert_eq!(probe_type(&result), ProjectedType::Unknown);
+  assert_eq!(probe_type(&result), ProjectedType::Any);
 }
 
 const FAKE_FS_DTS: &str = "\

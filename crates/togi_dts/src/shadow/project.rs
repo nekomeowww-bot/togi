@@ -99,7 +99,10 @@ pub(super) fn project_type(
     return ProjectedType::Extern;
   }
   let flags = ty.flags();
-  if flags.intersects(TypeFlags::Any | TypeFlags::Unknown) {
+  if flags.intersects(TypeFlags::Any) {
+    return ProjectedType::Any;
+  }
+  if flags.intersects(TypeFlags::Unknown) {
     return ProjectedType::Unknown;
   }
   if flags.intersects(TypeFlags::Never) {

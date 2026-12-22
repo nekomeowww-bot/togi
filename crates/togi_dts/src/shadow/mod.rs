@@ -86,7 +86,9 @@ pub struct ShadowDiagnostic {
 ///
 /// Anything outside the subset (records, functions, classes, untagged
 /// unions, conditional/mapped types, ...) is [`ProjectedType::Extern`];
-/// `any` and `unknown` are [`ProjectedType::Unknown`] (ADR-0004).
+/// `unknown` is [`ProjectedType::Unknown`] and `any` is
+/// [`ProjectedType::Any`] (audit #54; both were one bucket
+/// under ADR-0004 before the boundary probe needed the split).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectedType {
   /// `string` (including string literals).
@@ -101,8 +103,12 @@ pub enum ProjectedType {
   Void,
   /// `never`.
   Never,
-  /// `any` or `unknown` (ADR-0004), or a probe that was not found.
+  /// `unknown`, or a probe that was not found.
   Unknown,
+  /// `any` (kept distinct from `Unknown`: an `any` boundary value
+  /// is the sanctioned untyped-package flow, while a top-level
+  /// `unknown` probe means an uninferred return-only generic).
+  Any,
   /// `Array<T>` / `readonly T[]` / `T[]` projected as a fresh value
   /// (a function return, ADR-0024).
   Array(Box<Self>),

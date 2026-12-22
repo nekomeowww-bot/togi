@@ -143,9 +143,7 @@ impl ModuleChecker<'_> {
     let ctx = &self.contexts[index];
     match ctx.body.exprs.get(target.index())?.clone() {
       Expr::Name(name) => self.binding_ty_by_name(index, &name),
-      Expr::Path(segments) if segments.len() == 1 => {
-        self.binding_ty_by_name(index, &segments[0])
-      },
+      Expr::Path(segments) if segments.len() == 1 => self.binding_ty_by_name(index, &segments[0]),
       Expr::Index { object, .. } => elem_ty_of(ctx.expr_type(object).as_ref()?),
       Expr::Member { object, name } => {
         let object_ty = ctx.expr_type(object)?;
@@ -169,9 +167,8 @@ impl ModuleChecker<'_> {
         let file = togi_db::package_file(self.db, self.package, decl.module.clone())?;
         let tree = togi_hir::module_item_tree(self.db, file);
         let item = tree.items.iter().find_map(|item| match item {
-          togi_hir::Item::Struct(struct_item) if struct_item.name == decl.name => {
-            Some(struct_item.id)
-          },
+          togi_hir::Item::Struct(struct_item) if struct_item.name == decl.name =>
+            Some(struct_item.id),
           _ => None,
         })?;
         let fields = togi_types::struct_fields(self.db, self.package, file, item);
@@ -225,7 +222,7 @@ impl ModuleChecker<'_> {
           }
         }
       },
-      Expr::Record { fields } => {
+      Expr::Record { fields } =>
         for field in fields {
           let key = match field {
             togi_hir::RecordField::Field { key, .. } => key.clone(),
@@ -234,8 +231,7 @@ impl ModuleChecker<'_> {
           if let Some(field_ty) = self.field_ty(index, &eff, &key) {
             self.maybe_boundary(index, field.value(), field_ty, found);
           }
-        }
-      },
+        },
       _ => {},
     }
   }
@@ -250,7 +246,7 @@ impl ModuleChecker<'_> {
     call_id: ExprId,
     callee: ExprId,
     args: &[CallArg],
-    expected: Option<Type>,
+    expected: Option<&Type>,
     found: &mut Vec<Interaction>,
   ) {
     let ctx = &self.contexts[index];
@@ -261,9 +257,10 @@ impl ModuleChecker<'_> {
     let ty = ctx.expr_type(call_id);
     // Struct constructor: one boundary per field argument against
     // the nominal type's field types (named or positional).
-    if let Some(nominal) = ty.clone().filter(|ty| {
-      matches!(ty.data(), togi_types::TypeData::Nominal { .. })
-    }) && target.enum_name.is_empty()
+    if let Some(nominal) = ty
+      .clone()
+      .filter(|ty| matches!(ty.data(), togi_types::TypeData::Nominal { .. }))
+      && target.enum_name.is_empty()
       && target.name != "Some"
       && target.name != "Ok"
     {
@@ -290,17 +287,16 @@ impl ModuleChecker<'_> {
     // the threaded expected type first (the annotation the
     // constructor was inferred against), else the call's type.
     let payload = expected
-      .as_ref()
       .and_then(Type::option_inner)
-      .or_else(|| expected.as_ref().and_then(|e| e.result_args()).map(|(ok, _)| ok))
+      .or_else(|| expected.and_then(Type::result_args).map(|(ok, _)| ok))
       .or_else(|| ty.as_ref().and_then(Type::option_inner))
-      .or_else(|| ty.as_ref().and_then(|t| t.result_args()).map(|(ok, _)| ok));
+      .or_else(|| ty.as_ref().and_then(Type::result_args).map(|(ok, _)| ok));
     let Some(payload) = payload else { return };
     for arg in args {
       let CallArg::Positional(value) = arg else {
         continue;
       };
-      self.maybe_boundary(index, *value, payload.clone(), found);
+      self.maybe_boundary(index, *value, payload, found);
       return;
     }
   }
@@ -435,13 +431,10 @@ impl ModuleChecker<'_> {
 fn elem_ty_of(ty: &Type) -> Option<Type> {
   use togi_types::TypeData;
   match ty.data() {
-    TypeData::Array(elem) | TypeData::Set(elem) | TypeData::Promise(elem) => {
-      Some((**elem).clone())
-    },
+    TypeData::Array(elem) | TypeData::Set(elem) | TypeData::Promise(elem) => Some((**elem).clone()),
     TypeData::Map(_, value) => Some((**value).clone()),
-    TypeData::Nominal { decl, args, .. } if decl.module == "core" && decl.name == "JsArray" => {
-      args.first().cloned()
-    },
+    TypeData::Nominal { decl, args, .. } if decl.module == "core" && decl.name == "JsArray" =>
+      args.first().cloned(),
     _ => None,
   }
 }
@@ -451,15 +444,60 @@ fn mentions_param(ty: &Type) -> bool {
   use togi_types::TypeData;
   match ty.data() {
     TypeData::Param { .. } => true,
-    TypeData::Array(elem) | TypeData::Set(elem) | TypeData::Promise(elem) =>
-      mentions_param(elem),
+    TypeData::Array(elem) | TypeData::Set(elem) | TypeData::Promise(elem) => mentions_param(elem),
     TypeData::Map(key, value) => mentions_param(key) || mentions_param(value),
     TypeData::Tuple(elems) | TypeData::Union(elems) => elems.iter().any(mentions_param),
     TypeData::Nominal { args, .. } => args.iter().any(mentions_param),
     TypeData::Record { fields, .. } => fields.iter().any(|(_, ty)| mentions_param(ty)),
-    TypeData::Function { params, ret, .. } => {
-      params.iter().any(mentions_param) || mentions_param(ret)
-    },
+    TypeData::Function { params, ret, .. } =>
+      params.iter().any(mentions_param) || mentions_param(ret),
     _ => false,
+  }
+}
+
+impl ModuleChecker<'_> {
+  /// Audit #54: a detached boundary whose probe type is
+  /// top-level `unknown` had no inference site for its generics
+  /// (a return-only type parameter inferred from the annotation
+  /// itself, or an `any`/`unknown` value), so the contextual
+  /// shadow assignment proved nothing. Diagnose it here at the
+  /// boundary value. Structured probe types keep the contextual
+  /// verdict (callback inference sites still propagate).
+  pub(super) fn boundary_probe_diagnostics(
+    &self,
+    probe_types: &[(String, crate::shadow::ProjectedType)],
+  ) -> Vec<togi_db::Diagnostic> {
+    let mut out = Vec::new();
+    let mut seen: Vec<(u32, u32, String)> = Vec::new();
+    for (index, interaction) in self.interactions.iter().enumerate() {
+      let InteractionKind::Boundary { value, ty } = &interaction.kind else {
+        continue;
+      };
+      let probe_name = format!("__togi_bprobe_{index}");
+      let Some((_, crate::shadow::ProjectedType::Unknown)) =
+        probe_types.iter().find(|(name, _)| name == &probe_name)
+      else {
+        continue;
+      };
+      let range = self.contexts[interaction.ctx].range(*value);
+      let ty_text = self.ts_type(ty, &[], false);
+      let key = (
+        u32::from(range.start()),
+        u32::from(range.end()),
+        ty_text.clone(),
+      );
+      if seen.contains(&key) {
+        continue;
+      }
+      seen.push(key);
+      out.push(togi_db::Diagnostic::new(
+        super::EXTERN_TYPE_ERROR_CODE,
+        format!(
+          "TS2322: Type 'unknown' is not assignable to type '{ty_text}' (value has no inferred type; a return-only generic or any/unknown cannot cross this boundary)"
+        ),
+        self.contexts[interaction.ctx].range(*value),
+      ));
+    }
+    out
   }
 }

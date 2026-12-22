@@ -84,11 +84,7 @@ impl<'a> ModuleChecker<'a> {
 
     let mut shadow = String::new();
     let mut spans: Vec<(usize, usize, TextRange)> = Vec::new();
-    for (line, range) in self
-      .import_lines
-      .iter()
-      .zip(self.import_line_ranges.iter())
-    {
+    for (line, range) in self.import_lines.iter().zip(self.import_line_ranges.iter()) {
       if let Some(range) = range {
         spans.push((shadow.len(), shadow.len() + line.len(), *range));
       }
@@ -115,6 +111,14 @@ impl<'a> ModuleChecker<'a> {
     // not recorded (see `emit_probe`).
     let mut probe_names: Vec<String> = Vec::new();
     let mut probe_origins: Vec<CollectionOrigin> = Vec::new();
+    // Audit #54: detached-boundary probes (see `emit_boundary`),
+    // read back to spot return-only generics left uninferred.
+    for (index, interaction) in self.interactions.iter().enumerate() {
+      if matches!(interaction.kind, InteractionKind::Boundary { .. }) {
+        probe_names.push(format!("__togi_bprobe_{index}"));
+        probe_origins.push(CollectionOrigin::Fresh);
+      }
+    }
     for (index, candidate) in self.projection_candidates.iter().enumerate() {
       let probe_name = format!("__togi_probe_{index}");
       shadow.push_str(&self.emit_probe(candidate, &probe_name));
@@ -151,6 +155,7 @@ impl<'a> ModuleChecker<'a> {
     });
     let mut diagnostics = map_diagnostics(&result.diagnostics, &spans);
     diagnostics.extend(self.projection_diagnostics(&result.probe_types));
+    diagnostics.extend(self.boundary_probe_diagnostics(&result.probe_types));
     diagnostics
   }
 
