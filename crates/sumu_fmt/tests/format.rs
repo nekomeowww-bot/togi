@@ -271,6 +271,18 @@ fn measured_imports_expand_only_when_they_overflow() {
 }
 
 #[test]
+fn measured_fn_type_params_expand_only_on_overflow() {
+  assert_eq!(
+    fmt("type F = fn(Int, String) -> Bool\n"),
+    "type F = fn(Int, String) -> Bool\n"
+  );
+  let long = "type F = fn(argumentNumberOneType, argumentNumberTwoType, argumentNumberThreeType, argumentNumberFour) -> Bool\n";
+  let out = assert_idempotent(long, FileKind::Tg);
+  assert!(out.contains("argumentNumberOneType,\n"), "{out}");
+  assert!(out.contains("argumentNumberFour,\n)"), "{out}");
+}
+
+#[test]
 fn parse_errors_refused() {
   let err = format_source("fn broken( {\n", FileKind::Tg);
   assert!(err.is_err());

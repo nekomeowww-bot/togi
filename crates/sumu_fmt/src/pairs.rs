@@ -150,6 +150,10 @@ pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<u
       && toks[close].leading_comments.is_empty()
       && !toks[open].in_template_element
       && !toks[open].in_single_line_template;
+    // `TOGI_ATTRIBUTE_ARGUMENTS` is deliberately absent: expanding an
+    // attribute list leaves the following item at a continuation
+    // indent on reformat (non-idempotent), so attributes keep the
+    // explicit heuristic until that interaction is fixed.
     let measured = matches!(category, PairCategory::CommaList | PairCategory::TupleList)
       && matches!(
         toks[open].parent,
@@ -168,6 +172,8 @@ pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<u
             | TogiSyntaxKind::TOGI_TUPLE_TYPE
             | TogiSyntaxKind::TOGI_NAMED_IMPORTS
             | TogiSyntaxKind::TOGI_EXPORT_NAMED_DECLARATION
+            | TogiSyntaxKind::TOGI_FUNCTION_TYPE_PARAMETERS
+            | TogiSyntaxKind::TOGI_ENUM_DECLARATION
         )
       )
       && !empty
