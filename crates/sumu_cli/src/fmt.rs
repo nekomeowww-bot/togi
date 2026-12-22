@@ -40,7 +40,10 @@ pub fn fmt(args: FmtArgs) -> ExitCode {
     None | Some("tg") => sumu_fmt::FileKind::Tg,
     Some("tgx") => sumu_fmt::FileKind::Tgx,
     Some(other) => {
-      eprintln!("error: unknown extension '{other}' (expected tg or tgx)");
+      eprintln!(
+        "error: unknown extension '{}' (expected tg or tgx)",
+        togi_syntax::escape_terminal_controls(other)
+      );
       return ExitCode::from(2);
     },
   };
@@ -123,14 +126,20 @@ pub fn collect_target_files(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, bool), E
       }
     } else if path.is_file() {
       if file_kind_for(path).is_none() {
-        eprintln!("error: {} is not a .tg or .tgx file", path.display());
+        eprintln!(
+          "error: {} is not a .tg or .tgx file",
+          togi_syntax::escape_terminal_controls(&path.display().to_string())
+        );
         return Err(ExitCode::from(2));
       }
       if seen.insert(dedupe_key(path)) {
         files.push(path.clone());
       }
     } else {
-      eprintln!("error: {} does not exist", path.display());
+      eprintln!(
+        "error: {} does not exist",
+        togi_syntax::escape_terminal_controls(&path.display().to_string())
+      );
       io_error = true;
     }
   }
@@ -152,15 +161,19 @@ fn format_file(file: &Path, check: bool) -> FileOutcome {
       return FileOutcome::IoError;
     },
   };
+  // Text output only: escape file names and formatter messages so a
+  // crafted path or source cannot inject terminal sequences.
+  let esc = togi_syntax::escape_terminal_controls;
+  let display = esc(&file.display().to_string());
   let Some(kind) = file_kind_for(file) else {
-    eprintln!("error: {} is not a .tg or .tgx file", file.display());
+    eprintln!("error: {display} is not a .tg or .tgx file");
     return FileOutcome::IoError;
   };
   let formatted = match sumu_fmt::format_source(&source, kind) {
     Ok(formatted) => formatted,
     Err(error) => {
       for message in &error.messages {
-        eprintln!("{}: {message}", file.display());
+        eprintln!("{}: {}", display, esc(message));
       }
       return FileOutcome::Failed;
     },
@@ -168,7 +181,7 @@ fn format_file(file: &Path, check: bool) -> FileOutcome {
   if formatted == source {
     FileOutcome::Clean
   } else if check {
-    eprintln!("error: {} is not formatted", file.display());
+    eprintln!("error: {display} is not formatted");
     FileOutcome::Differs
   } else if let Err(error) = crate::atomic::replace_file(file, &formatted) {
     togi_cli::report::print_error(format!("cannot write {}", file.display()), error);
@@ -201,7 +214,7 @@ pub fn fmt_stdin_source(
       },
     Err(error) => {
       for message in &error.messages {
-        eprintln!("{message}");
+        eprintln!("{}", togi_syntax::escape_terminal_controls(message));
       }
       (ExitCode::FAILURE, None)
     },
@@ -231,14 +244,20 @@ pub fn collect_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, ()> {
       }
     } else if path.is_file() {
       if file_kind_for(path).is_none() {
-        eprintln!("error: {} is not a .tg or .tgx file", path.display());
+        eprintln!(
+          "error: {} is not a .tg or .tgx file",
+          togi_syntax::escape_terminal_controls(&path.display().to_string())
+        );
         return Err(());
       }
       if seen.insert(dedupe_key(path)) {
         files.push(path.clone());
       }
     } else {
-      eprintln!("error: {} does not exist", path.display());
+      eprintln!(
+        "error: {} does not exist",
+        togi_syntax::escape_terminal_controls(&path.display().to_string())
+      );
       io_error = true;
     }
   }

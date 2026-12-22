@@ -149,14 +149,52 @@ impl Diagnostic {
   /// renders syntax diagnostics.
   #[must_use]
   pub fn render(&self, path: &str, source: &str) -> String {
-    togi_syntax::render_report(self.clone().into(), path, source)
+    let (diagnostic, escaped) = self.for_terminal_render(source);
+    togi_syntax::render_report(
+      diagnostic.into(),
+      &togi_syntax::escape_terminal_controls(path),
+      escaped.text(),
+    )
   }
 
   /// Like [`Self::render`], but terminal-aware (colors and clickable
   /// codes on an interactive terminal).
   #[must_use]
   pub fn render_terminal(&self, path: &str, source: &str) -> String {
-    togi_syntax::render_terminal_report(self.clone().into(), path, source)
+    let (diagnostic, escaped) = self.for_terminal_render(source);
+    togi_syntax::render_terminal_report(
+      diagnostic.into(),
+      &togi_syntax::escape_terminal_controls(path),
+      escaped.text(),
+    )
+  }
+
+  /// A clone ready for text rendering against `source`: visible text
+  /// (code, message, hint, fix and related labels) has terminal
+  /// control characters escaped, and ranges are remapped into the
+  /// escaped source returned alongside. The receiver is unchanged
+  /// (JSON output reads the original fields, and JSON encoding
+  /// already escapes controls).
+  fn for_terminal_render(&self, source: &str) -> (Self, togi_syntax::EscapedSource) {
+    let escaped = togi_syntax::EscapedSource::new(source);
+    let mut diagnostic = self.clone();
+    diagnostic.code = togi_syntax::escape_terminal_controls(&diagnostic.code);
+    diagnostic.message = togi_syntax::escape_terminal_controls(&diagnostic.message);
+    diagnostic.hint = diagnostic
+      .hint
+      .as_deref()
+      .map(togi_syntax::escape_terminal_controls);
+    for fix in &mut diagnostic.fixes {
+      fix.message = togi_syntax::escape_terminal_controls(&fix.message);
+    }
+    if let Some(range) = &mut diagnostic.range {
+      *range = escaped.remap_range(*range);
+    }
+    for related in &mut diagnostic.related {
+      related.message = togi_syntax::escape_terminal_controls(&related.message);
+      related.range = escaped.remap_range(related.range);
+    }
+    (diagnostic, escaped)
   }
 }
 

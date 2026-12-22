@@ -292,4 +292,43 @@ mod tests {
     let shared = Diagnostic::from_syntax(syntax);
     assert_eq!(shared.render("b.tg", source), syntax.render("b.tg", source));
   }
+
+  #[test]
+  fn render_escapes_terminal_controls_in_source_message_and_labels() {
+    // ESC/BEL bytes on the diagnosed line, plus ESC in the message,
+    // hint, and a related label: none may reach the terminal raw.
+    let source = "let x = '\u{1b}]0;pwned\u{7}'\n";
+    let range = togi_syntax::TextRange::new(9_u32.into(), 10_u32.into());
+    let diagnostic = Diagnostic::new("togi/unsupported", "bad \u{1b}]8;;evil\u{1b}\\ here", range)
+      .with_hint("try \u{7} instead")
+      .with_related("first \u{1b} here", range);
+    let rendered = diagnostic.render("f\u{1b}.tg", source);
+    assert!(
+      !rendered.as_bytes().contains(&0x1b),
+      "raw ESC in rendered diagnostic:\n{rendered}"
+    );
+    assert!(
+      !rendered.as_bytes().contains(&0x07),
+      "raw BEL in rendered diagnostic:\n{rendered}"
+    );
+    assert!(
+      rendered.contains("\\u{1b}]0;pwned\\u{7}"),
+      "source frame must show the payload escaped:\n{rendered}"
+    );
+    assert!(
+      rendered.contains("bad \\u{1b}]8;;evil\\u{1b}\\ here"),
+      "message must be escaped:\n{rendered}"
+    );
+    assert!(
+      rendered.contains("try \\u{7} instead") && rendered.contains("first \\u{1b} here"),
+      "hint and related label must be escaped:\n{rendered}"
+    );
+    assert!(
+      rendered.contains("f\\u{1b}.tg"),
+      "path must be escaped:\n{rendered}"
+    );
+    // The stored diagnostic keeps its raw fields (JSON encodes them).
+    assert_eq!(diagnostic.message(), "bad \u{1b}]8;;evil\u{1b}\\ here");
+    assert_eq!(diagnostic.hint(), Some("try \u{7} instead"));
+  }
 }

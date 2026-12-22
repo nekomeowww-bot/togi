@@ -194,12 +194,18 @@ pub fn lint(args: LintArgs) -> ExitCode {
         .find(|(_, path)| path.display().to_string() == finding.file)
         .map_or("", |(text, _)| text.as_str());
       let (line, column) = line_column(source, finding.start);
+      // Text output only (JSON above keeps raw text): a crafted file
+      // name or message must not inject terminal sequences.
+      let esc = togi_syntax::escape_terminal_controls;
       println!(
         "{}:{line}:{column}: {} {}: {}",
-        finding.file, finding.severity, finding.code, finding.message
+        esc(&finding.file),
+        finding.severity,
+        esc(&finding.code),
+        esc(&finding.message)
       );
       if let Some(hint) = &finding.hint {
-        println!("  hint: {hint}");
+        println!("  hint: {}", esc(hint));
       }
     }
   }

@@ -24,11 +24,13 @@ pub use crate::{
   diagnostics::{
     BRACE_INTERPOLATION_CODE,
     BRACE_INTERPOLATION_MESSAGE,
+    EscapedSource,
     Fix,
     FixSafety,
     SyntaxDiagnostic,
     TextEdit,
     error_code_url,
+    escape_terminal_controls,
     help_text,
     install_terminal_hook,
     render_report,

@@ -737,3 +737,31 @@ pub fn report_build_gate(
     || report_no_std_diagnostics(db, package, files, file_ids, root, sink)
     || report_extern_diagnostics(db, package, files, file_ids, root, sink)
 }
+
+#[cfg(test)]
+mod tests {
+  use super::DiagSink;
+
+  #[test]
+  fn json_sink_keeps_raw_message_and_encodes_controls() {
+    // JSON output is unchanged by terminal escaping: the collected
+    // message keeps the raw ESC byte, and JSON encoding spells it.
+    let range = togi_syntax::TextRange::new(0_u32.into(), 1_u32.into());
+    let diagnostic = togi_db::Diagnostic::new("togi/unsupported", "bad \u{1b} msg", range);
+    let mut sink = DiagSink::new(true);
+    sink.emit("f.tg", "x\n", &diagnostic);
+    let DiagSink::Json(collected) = sink else {
+      panic!("json sink expected");
+    };
+    assert_eq!(collected[0].message, "bad \u{1b} msg");
+    let encoded = serde_json::to_string(&collected).unwrap();
+    assert!(
+      !encoded.as_bytes().contains(&0x1b),
+      "raw ESC in JSON: {encoded}"
+    );
+    assert!(
+      encoded.contains("\\u001b"),
+      "JSON must encode ESC: {encoded}"
+    );
+  }
+}

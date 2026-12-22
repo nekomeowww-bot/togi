@@ -222,14 +222,49 @@ impl SyntaxDiagnostic {
   /// Renders the diagnostic with a code frame, as `togi parse` prints it.
   #[must_use]
   pub fn render(&self, path: &str, source: &str) -> String {
-    render_report(self.clone().into(), path, source)
+    let (diagnostic, escaped) = self.for_terminal_render(source);
+    render_report(
+      diagnostic.into(),
+      &escape_terminal_controls(path),
+      escaped.text(),
+    )
   }
 
   /// Like [`Self::render`], but terminal-aware (colors and clickable
   /// codes on an interactive terminal).
   #[must_use]
   pub fn render_terminal(&self, path: &str, source: &str) -> String {
-    render_terminal_report(self.clone().into(), path, source)
+    let (diagnostic, escaped) = self.for_terminal_render(source);
+    render_terminal_report(
+      diagnostic.into(),
+      &escape_terminal_controls(path),
+      escaped.text(),
+    )
+  }
+
+  /// A clone ready for text rendering against `source`: visible text
+  /// (message, hint, detail labels, fix messages) has terminal control
+  /// characters escaped, and spans are remapped into the escaped source
+  /// returned alongside. The receiver is unchanged (JSON output reads
+  /// the original fields, and JSON encoding already escapes controls).
+  fn for_terminal_render(&self, source: &str) -> (Self, EscapedSource) {
+    let escaped = EscapedSource::new(source);
+    let mut diagnostic = self.clone();
+    diagnostic.message = escape_terminal_controls(&diagnostic.message);
+    diagnostic.hint = diagnostic.hint.as_deref().map(escape_terminal_controls);
+    for (message, span) in &mut diagnostic.details {
+      *message = escape_terminal_controls(message);
+      if let Some(range) = span {
+        *span = Some(escaped.remap_range(*range));
+      }
+    }
+    for fix in &mut diagnostic.fixes {
+      fix.message = escape_terminal_controls(&fix.message);
+    }
+    if let Some(range) = &mut diagnostic.span {
+      *range = escaped.remap_range(*range);
+    }
+    (diagnostic, escaped)
   }
 }
 
@@ -328,6 +363,118 @@ pub fn help_text<'a>(
   (!lines.is_empty()).then(|| Box::new(lines.join("\n")) as Box<dyn fmt::Display + '_>)
 }
 
+/// Escapes terminal control characters in `text` for text rendering.
+///
+/// Every C0/C1 control character except tab and newline becomes a
+/// visible `\u{…}` escape, so crafted source or file names cannot
+/// inject terminal sequences (ESC, OSC, …) into a diagnostic frame.
+/// Text without such characters is returned unchanged.
+///
+/// Text rendering only: JSON output must keep the raw text, which
+/// JSON string encoding already escapes.
+#[must_use]
+pub fn escape_terminal_controls(text: &str) -> String {
+  const fn escapable(character: char) -> bool {
+    character.is_control() && character != '\t' && character != '\n'
+  }
+  if !text.chars().any(escapable) {
+    return text.to_owned();
+  }
+  let mut out = String::with_capacity(text.len());
+  for character in text.chars() {
+    if escapable(character) {
+      use std::fmt::Write as _;
+      let _ = write!(out, "\\u{{{:x}}}", u32::from(character));
+    } else {
+      out.push(character);
+    }
+  }
+  out
+}
+
+/// A source text with terminal controls escaped, plus its offset map.
+///
+/// See [`escape_terminal_controls`]. Spans taken against the original
+/// source can be remapped into the escaped text. When the source
+/// needs no escaping the text is the source itself and remapping is
+/// the identity.
+#[derive(Debug, Clone)]
+pub struct EscapedSource {
+  text: String,
+  /// `(old offset, new offset)` at each char boundary in the original,
+  /// including the end sentinel; empty when no escaping was needed.
+  offsets: Vec<(u32, u32)>,
+}
+
+impl EscapedSource {
+  /// Escapes `source` for terminal rendering, recording how byte
+  /// offsets shift.
+  #[must_use]
+  pub fn new(source: &str) -> Self {
+    if !source
+      .chars()
+      .any(|character| character.is_control() && character != '\t' && character != '\n')
+    {
+      return Self {
+        text: source.to_owned(),
+        offsets: Vec::new(),
+      };
+    }
+    let to_u32 = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+    let mut text = String::with_capacity(source.len());
+    let mut offsets = Vec::new();
+    for (old, character) in source.char_indices() {
+      offsets.push((to_u32(old), to_u32(text.len())));
+      if character.is_control() && character != '\t' && character != '\n' {
+        use std::fmt::Write as _;
+        let _ = write!(text, "\\u{{{:x}}}", u32::from(character));
+      } else {
+        text.push(character);
+      }
+    }
+    offsets.push((to_u32(source.len()), to_u32(text.len())));
+    Self { text, offsets }
+  }
+
+  /// The escaped source text.
+  #[must_use]
+  pub fn text(&self) -> &str {
+    &self.text
+  }
+
+  /// The range in the escaped text corresponding to `range` in the
+  /// original source.
+  #[must_use]
+  pub fn remap_range(&self, range: TextRange) -> TextRange {
+    if self.offsets.is_empty() {
+      return range;
+    }
+    TextRange::new(
+      self.remap_offset(u32::from(range.start())).into(),
+      self.remap_offset(u32::from(range.end())).into(),
+    )
+  }
+
+  fn remap_offset(&self, offset: u32) -> u32 {
+    match self.offsets.binary_search_by(|&(old, _)| old.cmp(&offset)) {
+      Ok(index) => self.offsets[index].1,
+      Err(0) => self.offsets[0].1,
+      Err(index) => {
+        // Inside a character (spans are normally boundary-aligned):
+        // keep the same intra-character distance, clamped to the
+        // character's replacement length.
+        let (old, new) = self.offsets[index - 1];
+        let width = self
+          .offsets
+          .get(index)
+          .map_or(u32::MAX, |&(_, next_new)| next_new - new)
+          .min(offset - old);
+        new + width
+      },
+    }
+  }
+}
+
 /// A byte range as a miette source span (offset, length).
 #[must_use]
 pub fn source_span(range: TextRange) -> miette::SourceSpan {
@@ -376,7 +523,13 @@ pub fn install_terminal_hook() {
 /// line. Pinned so snapshot output is deterministic.
 #[must_use]
 pub fn render_report(report: miette::Report, path: &str, source: &str) -> String {
-  let report = report.with_source_code(miette::NamedSource::new(path, source.to_owned()));
+  // Escaping is idempotent: typed diagnostics pre-escape and remap
+  // their spans (see `SyntaxDiagnostic::render`), so this only
+  // changes paths/sources a direct caller passes raw.
+  let report = report.with_source_code(miette::NamedSource::new(
+    escape_terminal_controls(path),
+    escape_terminal_controls(source),
+  ));
   let handler =
     miette::GraphicalReportHandler::new_themed(miette::GraphicalTheme::unicode_nocolor())
       .with_width(80)
@@ -399,7 +552,13 @@ pub fn render_report(report: miette::Report, path: &str, source: &str) -> String
 #[must_use]
 pub fn render_terminal_report(report: miette::Report, path: &str, source: &str) -> String {
   install_terminal_hook();
-  let report = report.with_source_code(miette::NamedSource::new(path, source.to_owned()));
+  // See `render_report`: idempotent escaping of path and source.
+  // Miette's own terminal colors/hyperlinks are added by the handler
+  // afterwards and are unaffected.
+  let report = report.with_source_code(miette::NamedSource::new(
+    escape_terminal_controls(path),
+    escape_terminal_controls(source),
+  ));
   let mut out = format!("{report:?}");
   if !out.ends_with('\n') {
     out.push('\n');
@@ -646,4 +805,75 @@ fn restyle_quotes(head: &str) -> String {
     out.push(character);
   }
   out
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{EscapedSource, escape_terminal_controls};
+
+  #[test]
+  fn escape_terminal_controls_escapes_c0_and_c1_except_tab_newline() {
+    assert_eq!(
+      escape_terminal_controls("a\u{1b}]0;x\u{7}\u{d}\u{85}b\tc\nd"),
+      "a\\u{1b}]0;x\\u{7}\\u{d}\\u{85}b\tc\nd"
+    );
+    // Clean text is returned unchanged.
+    assert_eq!(
+      escape_terminal_controls("plain 'text'\t\n"),
+      "plain 'text'\t\n"
+    );
+  }
+
+  #[test]
+  fn escaped_source_remaps_ranges_past_expansions() {
+    // `b` sits at old bytes 2..3; the ESC before it expands to 6 bytes.
+    let escaped = EscapedSource::new("a\u{1b}b\n");
+    assert_eq!(escaped.text(), "a\\u{1b}b\n");
+    let range = super::super::TextRange::new(2_u32.into(), 3_u32.into());
+    let remapped = escaped.remap_range(range);
+    assert_eq!(u32::from(remapped.start()), 7);
+    assert_eq!(u32::from(remapped.end()), 8);
+    assert_eq!(&escaped.text()[7 .. 8], "b");
+
+    // No escaping needed: text and ranges are the identity.
+    let clean = EscapedSource::new("ab\n");
+    assert_eq!(clean.text(), "ab\n");
+    assert_eq!(clean.remap_range(range), range);
+  }
+
+  #[test]
+  fn syntax_render_escapes_controls_in_frame_and_path() {
+    // The `\c` gives a syntax diagnostic on the line carrying the payload.
+    let source = "let x = '\u{1b}]0;pwned\u{7}\\c'\n";
+    let parsed = crate::parse(source, crate::FileKind::Tg);
+    let diagnostic = &parsed.diagnostics()[0];
+    let rendered = diagnostic.render("a\u{1b}.tg", source);
+    assert!(
+      !rendered.as_bytes().contains(&0x1b),
+      "raw ESC in rendered diagnostic:\n{rendered}"
+    );
+    assert!(
+      !rendered.as_bytes().contains(&0x07),
+      "raw BEL in rendered diagnostic:\n{rendered}"
+    );
+    assert!(
+      rendered.contains("\\u{1b}]0;pwned\\u{7}"),
+      "frame must show the payload escaped:\n{rendered}"
+    );
+    assert!(
+      rendered.contains("a\\u{1b}.tg"),
+      "path must be escaped:\n{rendered}"
+    );
+    // Terminal rendering likewise carries no source OSC sequence
+    // (miette's own SGR color codes, if any, are `\x1b[`, never `\x1b]`).
+    let terminal = diagnostic.render_terminal("a.tg", source);
+    assert!(
+      !terminal.contains("\u{1b}]"),
+      "raw OSC in terminal rendering:\n{terminal}"
+    );
+    assert!(
+      terminal.contains("\\u{1b}]0;pwned\\u{7}"),
+      "terminal frame must show the payload escaped:\n{terminal}"
+    );
+  }
 }

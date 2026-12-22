@@ -1050,3 +1050,54 @@ fn check_no_std_library_default_and_explicit_overrides() {
     "stderr must name togi/no-std: {stderr}"
   );
 }
+
+#[test]
+fn check_escapes_terminal_controls_in_diagnostic_frames() {
+  // ESC/OSC/BEL bytes in a string literal on the diagnosed line must
+  // never reach the terminal raw (S17 terminal injection): the frame
+  // shows visible escapes instead. Asserted at byte level on stderr;
+  // piped stderr carries no miette color codes of its own.
+  let dir = root("terminal-escapes");
+  write(&dir, "main.tg", "let x: Int = '\u{1b}]0;pwned\u{7}'\n");
+  let output = Command::new(bin())
+    .arg("check")
+    .arg(dir.join("main.tg"))
+    .output()
+    .unwrap();
+  assert_eq!(output.status.code(), Some(1));
+  assert!(
+    !output.stderr.contains(&0x1b),
+    "raw ESC byte in stderr: {:?}",
+    output.stderr
+  );
+  assert!(
+    !output.stderr.contains(&0x07),
+    "raw BEL byte in stderr: {:?}",
+    output.stderr
+  );
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(
+    stderr.contains("\\u{1b}]0;pwned\\u{7}"),
+    "frame must show the payload escaped: {stderr}"
+  );
+
+  // JSON mode keeps the data raw but JSON-encoded: no raw ESC byte,
+  // and the escape is spelled by the JSON encoder.
+  let output = Command::new(bin())
+    .arg("check")
+    .arg(dir.join("main.tg"))
+    .arg("--json")
+    .output()
+    .unwrap();
+  assert_eq!(output.status.code(), Some(1));
+  assert!(
+    !output.stdout.contains(&0x1b),
+    "raw ESC byte in JSON stdout: {:?}",
+    output.stdout
+  );
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  assert!(
+    stdout.starts_with('[') && stdout.contains("togi/"),
+    "JSON must carry the diagnostic as data: {stdout}"
+  );
+}
