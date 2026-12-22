@@ -1,5 +1,7 @@
 //! Rename for `sumu_lsp`.
 
+use std::collections::BTreeMap;
+
 use togi_syntax::TextRange;
 
 use super::{
@@ -10,7 +12,10 @@ use crate::json::{Json, object};
 
 impl Server {
   /// `textDocument/rename`: a `WorkspaceEdit` replacing every
-  /// matching identifier token (comments and strings untouched).
+  /// occurrence of the symbol under the cursor (comments and strings
+  /// untouched). A top-level togi symbol renames across files: its
+  /// definition, every importer's local uses (and aliased imported
+  /// token), and re-export specifiers.
   ///
   /// # Errors
   ///
@@ -33,20 +38,22 @@ impl Server {
     let Some(word) = word_at_offset(&tokens, offset) else {
       return Ok(Json::Null);
     };
-    let edits: Vec<Json> = tokens
-      .iter()
-      .filter(|(text, _)| text == word)
-      .map(|(_, range)| {
-        object(vec![
-          ("range", lsp_range(&doc.text, *range)),
+    let locations = self.symbol_locations(doc, word, offset, true);
+    let mut changes: BTreeMap<String, Vec<Json>> = BTreeMap::new();
+    for location in &locations {
+      changes
+        .entry(location.uri.clone())
+        .or_default()
+        .push(object(vec![
+          ("range", lsp_range(&location.text, location.range)),
           ("newText", Json::String(new_name.to_owned())),
-        ])
-      })
+        ]));
+    }
+    let changes: Vec<(&str, Json)> = changes
+      .iter()
+      .map(|(uri, edits)| (uri.as_str(), Json::Array(edits.clone())))
       .collect();
-    Ok(object(vec![(
-      "changes",
-      object(vec![(&doc.uri, Json::Array(edits))]),
-    )]))
+    Ok(object(vec![("changes", object(changes))]))
   }
 
   /// All `IDENT`/`JSX_IDENT` tokens of the document's CST, in source

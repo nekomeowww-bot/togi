@@ -917,3 +917,149 @@ fn hover_on_imported_js_name_carries_dts_jsdoc() {
 
   let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+#[allow(
+  clippy::too_many_lines,
+  reason = "one scripted workspace session, asserted step by step"
+)]
+fn workspace_navigation_spans_unopened_files() {
+  // G6: with a rootUri, only main.tg is opened; definition,
+  // references and rename still span the on-disk lib.tg / other.tg,
+  // and opening lib.tg overlays its snapshot.
+  static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+  let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+  let root = std::env::temp_dir().join(format!(
+    "sumu-lsp-workspace-test-{}-{unique}",
+    std::process::id()
+  ));
+  let _ = std::fs::remove_dir_all(&root);
+  std::fs::create_dir_all(&root).expect("create workspace fixture");
+  let write = |name: &str, text: &str| {
+    std::fs::write(root.join(name), text).expect("write fixture file");
+  };
+  let lib = "export fn helper(x: Int) -> Int = x + 1\n";
+  let main = "import { helper } from './lib.tg'\n\nexport fn useIt(x: Int) -> Int = helper(x)\n";
+  let other =
+    "import { helper } from './lib.tg'\n\nexport fn useOther(x: Int) -> Int = helper(x)\n";
+  write("lib.tg", lib);
+  write("main.tg", main);
+  write("other.tg", other);
+  let root_uri = format!("file://{}", root.display());
+  let lib_uri = format!("{root_uri}/lib.tg");
+  let main_uri = format!("{root_uri}/main.tg");
+  let other_uri = format!("{root_uri}/other.tg");
+  let main_doc = format!("{{\"uri\":\"{main_uri}\"}}");
+  let overlay_lib = "\n\nexport fn helper(x: Int) -> Int = x + 1\n";
+
+  let mut input = String::new();
+  input.push_str(&request(
+    1,
+    "initialize",
+    &format!("{{\"rootUri\":\"{root_uri}\",\"capabilities\":{{}}}}"),
+  ));
+  input.push_str(&notification("initialized", "{}"));
+  input.push_str(&notification(
+    "textDocument/didOpen",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{main_uri}\",\"languageId\":\"togi\",\"version\":1,\"text\":\"{}\"}}}}",
+      json_escape(main)
+    ),
+  ));
+  let at_helper =
+    format!("{{\"textDocument\":{main_doc},\"position\":{{\"line\":0,\"character\":11}}}}");
+  input.push_str(&request(2, "textDocument/definition", &at_helper));
+  input.push_str(&request(
+    3,
+    "textDocument/references",
+    &format!(
+      "{{\"textDocument\":{main_doc},\"position\":{{\"line\":0,\"character\":11}},\"context\":{{\"includeDeclaration\":true}}}}"
+    ),
+  ));
+  input.push_str(&request(
+    4,
+    "textDocument/rename",
+    &format!(
+      "{{\"textDocument\":{main_doc},\"position\":{{\"line\":0,\"character\":11}},\"newName\":\"assist\"}}"
+    ),
+  ));
+  input.push_str(&notification(
+    "textDocument/didOpen",
+    &format!(
+      "{{\"textDocument\":{{\"uri\":\"{lib_uri}\",\"languageId\":\"togi\",\"version\":1,\"text\":\"{}\"}}}}",
+      json_escape(overlay_lib)
+    ),
+  ));
+  input.push_str(&request(5, "textDocument/definition", &at_helper));
+  input.push_str(&request(6, "shutdown", "null"));
+  input.push_str(&notification("exit", "null"));
+
+  let messages = serve_session(input);
+
+  // main's diagnostics: the on-disk sibling resolves.
+  let publishes = publish_diagnostics(&messages);
+  assert!(
+    !publishes[0].contains("togi/unresolved-module"),
+    "{}",
+    publishes[0]
+  );
+
+  // Definition lands on helper's declaration in lib.tg (line 0,
+  // characters 10..16), not on main's import binding.
+  let definition = by_id(&messages, 2);
+  assert!(
+    definition.contains(&format!("\"uri\":\"{lib_uri}\"")),
+    "{definition}"
+  );
+  assert!(
+    definition
+      .contains("\"start\":{\"line\":0,\"character\":10},\"end\":{\"line\":0,\"character\":16}"),
+    "{definition}"
+  );
+
+  // References: definition + main's two + other.tg's two.
+  let references = by_id(&messages, 3);
+  assert_eq!(
+    references
+      .matches(&format!("\"uri\":\"{lib_uri}\""))
+      .count(),
+    1,
+    "{references}"
+  );
+  assert_eq!(
+    references
+      .matches(&format!("\"uri\":\"{main_uri}\""))
+      .count(),
+    2,
+    "{references}"
+  );
+  assert_eq!(
+    references
+      .matches(&format!("\"uri\":\"{other_uri}\""))
+      .count(),
+    2,
+    "{references}"
+  );
+
+  // Rename edits all three files (5 edits total).
+  let rename = by_id(&messages, 4);
+  assert_eq!(
+    rename.matches("\"newText\":\"assist\"").count(),
+    5,
+    "{rename}"
+  );
+  for uri in [&lib_uri, &main_uri, &other_uri] {
+    assert!(rename.contains(&format!("\"{uri}\"")), "{rename}");
+  }
+
+  // Overlay: with lib open (helper on line 2), definition follows
+  // the buffer, not the disk snapshot.
+  let overlaid = by_id(&messages, 5);
+  assert!(
+    overlaid.contains(&format!("\"uri\":\"{lib_uri}\"")),
+    "{overlaid}"
+  );
+  assert!(overlaid.contains("\"start\":{\"line\":2"), "{overlaid}");
+
+  let _ = std::fs::remove_dir_all(&root);
+}

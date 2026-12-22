@@ -90,7 +90,7 @@ pub fn uri_to_fs_path(uri: &str) -> Option<PathBuf> {
   // `file://host/path` names the same local path for an empty or
   // `localhost` host; anything else is not a local file we can walk.
   let path = match rest.split_once('/') {
-    Some(("", tail)) | Some(("localhost", tail)) => format!("/{tail}"),
+    Some(("" | "localhost", tail)) => format!("/{tail}"),
     Some((_, _)) => return None,
     None => rest.to_owned(),
   };
@@ -106,7 +106,10 @@ pub fn path_to_uri(path: &Path) -> String {
       b'A' ..= b'Z' | b'a' ..= b'z' | b'0' ..= b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
         uri.push(char::from(byte));
       },
-      _ => uri.push_str(&format!("%{byte:02X}")),
+      _ => {
+        use std::fmt::Write as _;
+        let _ = write!(uri, "%{byte:02X}");
+      },
     }
   }
   uri
@@ -308,7 +311,91 @@ mod tests {
     uri_to_fs_path,
     workspace_roots_from_initialize,
   };
-  use crate::json::Json;
+  use crate::{json::Json, server::Server};
+
+  fn fixture(name: &str) -> std::path::PathBuf {
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+      "sumu-lsp-{name}-test-{}-{unique}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create fixture root");
+    root
+  }
+
+  #[test]
+  fn indexed_definition_overlay_and_watched_lifecycle() {
+    let root = fixture("indexed-nav");
+    std::fs::write(
+      root.join("lib.tg"),
+      "export fn helper(x: Int) -> Int = x + 1\n",
+    )
+    .expect("write lib");
+    std::fs::write(
+      root.join("main.tg"),
+      "import { helper } from './lib.tg'\n\nexport fn useIt(x: Int) -> Int = helper(x)\n",
+    )
+    .expect("write main");
+    let lib_uri = format!("file://{}/lib.tg", root.display());
+    let main_uri = format!("file://{}/main.tg", root.display());
+    let at_helper: Json = serde_json::json!({
+      "textDocument": {"uri": main_uri},
+      "position": {"line": 0, "character": 11},
+    });
+
+    let mut server = Server::new();
+    server.set_workspace_roots(vec![root.clone()]);
+    assert_eq!(server.indexed.len(), 2, "both files indexed at initialize");
+
+    // Definition from the unopened main lands in the unopened lib.
+    let definition = server.definition(&at_helper).to_string();
+    assert!(
+      definition.contains(&format!("\"uri\":\"{lib_uri}\"")),
+      "{definition}"
+    );
+    assert!(definition.contains("\"line\":0"), "{definition}");
+
+    // Overlay precedence: an open lib buffer wins over its snapshot.
+    server.open_document(
+      lib_uri.clone(),
+      "\n\nexport fn helper(x: Int) -> Int = x + 1\n".to_owned(),
+    );
+    let overlaid = server.definition(&at_helper).to_string();
+    assert!(overlaid.contains("\"line\":2"), "overlay: {overlaid}");
+    server.docs.remove(&lib_uri);
+    server.rebuild_package();
+    let reverted = server.definition(&at_helper).to_string();
+    assert!(reverted.contains("\"line\":0"), "after close: {reverted}");
+
+    // Watched change re-reads the snapshot from disk.
+    std::fs::write(
+      root.join("lib.tg"),
+      "\nexport fn helper(x: Int) -> Int = x + 1\n",
+    )
+    .expect("rewrite lib");
+    server.handle_watched_files(&serde_json::json!({
+      "changes": [{"uri": lib_uri, "type": 2}],
+    }));
+    let refreshed = server.definition(&at_helper).to_string();
+    assert!(refreshed.contains("\"line\":1"), "watched: {refreshed}");
+
+    // Watched delete drops the snapshot; definition falls back to
+    // the import binding in main.
+    std::fs::remove_file(root.join("lib.tg")).expect("delete lib");
+    server.handle_watched_files(&serde_json::json!({
+      "changes": [{"uri": lib_uri, "type": 3}],
+    }));
+    assert!(!server.indexed.contains_key(&lib_uri));
+    let fallback = server.definition(&at_helper).to_string();
+    assert!(
+      fallback.contains(&format!("\"uri\":\"{main_uri}\"")),
+      "{fallback}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+  }
 
   #[test]
   fn roots_come_from_folders_then_root_uri_then_root_path() {
@@ -325,9 +412,11 @@ mod tests {
       std::path::PathBuf::from("/c")
     ]);
     let none: Json = serde_json::json!({"capabilities": {}});
-    assert!(workspace_roots_from_initialize(&none).is_empty());
+    assert_eq!(workspace_roots_from_initialize(&none), []
+      as [std::path::PathBuf; 0]);
     let untitled: Json = serde_json::json!({"rootUri": "untitled:Untitled-1"});
-    assert!(workspace_roots_from_initialize(&untitled).is_empty());
+    assert_eq!(workspace_roots_from_initialize(&untitled), []
+      as [std::path::PathBuf; 0]);
   }
 
   #[test]
@@ -364,7 +453,7 @@ mod tests {
     ] {
       write(rel);
     }
-    let found = collect_workspace_paths(&[root.clone()]);
+    let found = collect_workspace_paths(std::slice::from_ref(&root));
     let rels: Vec<String> = found
       .iter()
       .map(|path| {

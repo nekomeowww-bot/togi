@@ -15,6 +15,14 @@ use crate::{
   position::{position_to_offset, range_positions},
 };
 
+/// One occurrence of a symbol: the document it is in (URI plus the
+/// text ranges are computed against), and its byte range there.
+pub struct SymbolLocation {
+  pub uri: String,
+  pub text: String,
+  pub range: TextRange,
+}
+
 /// A local definition candidate found in a body.
 pub struct LocalDef {
   pub range: TextRange,

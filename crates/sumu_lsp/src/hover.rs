@@ -23,12 +23,28 @@ use togi_syntax::TextRange;
 
 use super::{
   server::{Document, Server},
-  util::{LocalDef, byte_range_usize, item_name, lsp_range, uri_parent_path, word_at_offset},
+  util::{
+    LocalDef,
+    SymbolLocation,
+    byte_range_usize,
+    item_name,
+    lsp_range,
+    uri_parent_path,
+    word_at_offset,
+  },
 };
 use crate::{
   json::{Json, object},
   position::identifier_at,
 };
+
+/// A top-level togi symbol identified by its defining file
+/// (package-relative path) and exported name there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonicalSymbol {
+  pub path: String,
+  pub name: String,
+}
 
 impl Server {
   pub fn hover(&self, params: &Json) -> Json {
@@ -61,6 +77,18 @@ impl Server {
     let Some((word, _, _)) = identifier_at(&doc.text, offset) else {
       return Json::Null;
     };
+    // Cross-file: an imported togi name (or a use of it) lands on
+    // its declaration in the defining file, through re-exports.
+    if self.local_at(doc, &word, offset).is_none()
+      && let Some(canon) = self.canonical_symbol(doc, &word, offset)
+      && let Some(target) = self.doc_for_path(&canon.path)
+      && let Some((_, Some(name_range))) = self.top_level_item_named(target, &canon.name)
+    {
+      return object(vec![
+        ("uri", Json::String(target.uri.clone())),
+        ("range", lsp_range(&target.text, name_range)),
+      ]);
+    }
     let Some(range) = self.definition_range(doc, &word, offset) else {
       return Json::Null;
     };
@@ -70,10 +98,12 @@ impl Server {
     ])
   }
 
-  /// `textDocument/references`: every `IDENT` token in the document
-  /// with the same text as the identifier under the cursor. Comments
-  /// and string literals are trivia/plain-string tokens in the CST,
-  /// never `IDENT`, so they are skipped automatically.
+  /// `textDocument/references`: every occurrence of the symbol
+  /// under the cursor — across indexed files for a top-level togi
+  /// symbol (definition file plus every importer), within the one
+  /// document otherwise. Comments and string literals are
+  /// trivia/plain-string tokens in the CST, never `IDENT`, so they
+  /// are skipped automatically.
   pub fn references(&self, params: &Json) -> Json {
     let Some((doc, offset)) = self.cursor_doc(params) else {
       return Json::Null;
@@ -82,14 +112,22 @@ impl Server {
     let Some(word) = word_at_offset(&tokens, offset) else {
       return Json::Null;
     };
+    let include_declaration = params
+      .get("context")
+      .and_then(|context| context.get("includeDeclaration"))
+      .and_then(Json::as_bool)
+      .unwrap_or(true);
+    let locations = self.symbol_locations(doc, word, offset, include_declaration);
+    if locations.is_empty() {
+      return Json::Null;
+    }
     Json::Array(
-      tokens
+      locations
         .iter()
-        .filter(|(text, _)| text == word)
-        .map(|(_, range)| {
+        .map(|location| {
           object(vec![
-            ("uri", Json::String(doc.uri.clone())),
-            ("range", lsp_range(&doc.text, *range)),
+            ("uri", Json::String(location.uri.clone())),
+            ("range", lsp_range(&location.text, location.range)),
           ])
         })
         .collect(),
@@ -108,6 +146,16 @@ impl Server {
       if item_name(item) == Some(word) {
         return self.top_level_hover(doc, item);
       }
+    }
+    // An imported togi name shows its declaration's signature from
+    // the defining file.
+    if let Some(canon) = self.canonical_symbol(doc, word, offset)
+      && canon.path != doc.path
+      && let Some(target) = self.doc_for_path(&canon.path)
+      && let Some((item, _)) = self.top_level_item_named(target, &canon.name)
+      && let Some(text) = self.top_level_hover(target, &item)
+    {
+      return Some(text);
     }
     // An imported JavaScript name carries its `.d.ts` JSDoc when
     // it has one (ADR-0010 row 10.3), above the inferred type the
@@ -239,6 +287,307 @@ impl Server {
       }
     }
     None
+  }
+
+  /// The top-level item named `name` in `doc` and its name-token
+  /// range, if it has one.
+  pub fn top_level_item_named(
+    &self,
+    doc: &Document,
+    name: &str,
+  ) -> Option<(Item, Option<TextRange>)> {
+    let with = togi_hir::module_item_tree_with_source_map(&self.db, doc.file);
+    for (item, item_map) in with.tree.items.iter().zip(&with.source_map.items) {
+      if item_name(item) == Some(name) {
+        return Some((item.clone(), item_map.name));
+      }
+    }
+    None
+  }
+
+  /// The canonical top-level togi symbol `word` at `offset` in
+  /// `doc` resolves to: its own top-level declaration, or the
+  /// declaration an imported binding fetches (through re-exports).
+  /// `None` for locals, JS imports and unresolved names.
+  pub fn canonical_symbol(
+    &self,
+    doc: &Document,
+    word: &str,
+    offset: usize,
+  ) -> Option<CanonicalSymbol> {
+    if self.local_at(doc, word, offset).is_some() {
+      return None;
+    }
+    let with = togi_hir::module_item_tree_with_source_map(&self.db, doc.file);
+    for item in &with.tree.items {
+      if item_name(item) == Some(word) {
+        return Some(CanonicalSymbol {
+          path: doc.path.clone(),
+          name: word.to_owned(),
+        });
+      }
+      if let Item::Import(import) = item {
+        for binding in &import.bindings {
+          if binding.local == word
+            && let Some(canon) = self.import_canonical(doc, import, binding)
+          {
+            return Some(canon);
+          }
+        }
+      }
+    }
+    None
+  }
+
+  /// The canonical symbol one import binding fetches, when its
+  /// specifier is a togi path present in the package.
+  pub fn import_canonical(
+    &self,
+    from_doc: &Document,
+    import: &togi_hir::ImportItem,
+    binding: &togi_hir::ImportBinding,
+  ) -> Option<CanonicalSymbol> {
+    let source = import.source.as_deref()?;
+    let target = togi_hir::resolve_togi_specifier(&from_doc.path, source)?;
+    self.chase_export(&target, &binding.imported, 0)
+  }
+
+  /// Follows `exported` from the file at `path` to its defining
+  /// file: a top-level declaration, an `export { … } from '…'`
+  /// forward, an `export { local }` of an imported binding, or an
+  /// `export * from '…'`. Depth-capped; cycles resolve to `None`.
+  pub fn chase_export(&self, path: &str, exported: &str, depth: usize) -> Option<CanonicalSymbol> {
+    if depth > 16 {
+      return None;
+    }
+    let doc = self.doc_for_path(path)?;
+    if self.top_level_item_named(doc, exported).is_some() {
+      return Some(CanonicalSymbol {
+        path: doc.path.clone(),
+        name: exported.to_owned(),
+      });
+    }
+    let with = togi_hir::module_item_tree_with_source_map(&self.db, doc.file);
+    for item in &with.tree.items {
+      match item {
+        Item::ExportNamed(forward) => {
+          for spec in &forward.specifiers {
+            if spec.exported() != exported {
+              continue;
+            }
+            if let Some(source) = forward.source.as_deref()
+              && let Some(target) = togi_hir::resolve_togi_specifier(&doc.path, source)
+            {
+              return self.chase_export(&target, &spec.name, depth + 1);
+            }
+            // `export { local }` where `local` is itself imported.
+            for other in &with.tree.items {
+              if let Item::Import(import) = other {
+                for binding in &import.bindings {
+                  if binding.local == spec.name {
+                    return self.import_canonical(doc, import, binding);
+                  }
+                }
+              }
+            }
+          }
+        },
+        Item::ExportAll(star) if star.name.is_none() => {
+          if let Some(source) = star.source.as_deref()
+            && let Some(target) = togi_hir::resolve_togi_specifier(&doc.path, source)
+            && let Some(canon) = self.chase_export(&target, exported, depth + 1)
+          {
+            return Some(canon);
+          }
+        },
+        _ => {},
+      }
+    }
+    None
+  }
+
+  /// Every occurrence of the symbol `word` at `offset` names, as
+  /// [`SymbolLocation`]s. A canonical top-level togi symbol spans
+  /// its defining file and every importer/re-exporter in the
+  /// effective documents; a JS import spans same-specifier
+  /// importers; anything else stays inside `doc` (the historical
+  /// token match). `include_declaration` drops the defining name
+  /// token in the canonical case.
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one branch per symbol kind (canonical togi, JS import, local fallback)"
+  )]
+  pub fn symbol_locations(
+    &self,
+    doc: &Document,
+    word: &str,
+    offset: usize,
+    include_declaration: bool,
+  ) -> Vec<SymbolLocation> {
+    if let Some(canon) = self.canonical_symbol(doc, word, offset) {
+      let mut locations: Vec<SymbolLocation> = Vec::new();
+      let mut seen: BTreeSet<(String, u32, u32)> = BTreeSet::new();
+      let push = |locations: &mut Vec<SymbolLocation>,
+                  seen: &mut BTreeSet<(String, u32, u32)>,
+                  other: &Document,
+                  range: TextRange| {
+        let key = (
+          other.uri.clone(),
+          u32::from(range.start()),
+          u32::from(range.end()),
+        );
+        if seen.insert(key) {
+          locations.push(SymbolLocation {
+            uri: other.uri.clone(),
+            text: other.text.clone(),
+            range,
+          });
+        }
+      };
+      if let Some(def_doc) = self.doc_for_path(&canon.path) {
+        let def_name_range = self
+          .top_level_item_named(def_doc, &canon.name)
+          .and_then(|(_, range)| range);
+        for (text, range) in self.identifier_tokens(def_doc) {
+          if text == canon.name && (include_declaration || Some(range) != def_name_range) {
+            push(&mut locations, &mut seen, def_doc, range);
+          }
+        }
+      }
+      for other in self.effective_documents() {
+        if other.path == canon.path {
+          continue;
+        }
+        let with = togi_hir::module_item_tree_with_source_map(&self.db, other.file);
+        let tokens = self.identifier_tokens(other);
+        for (item, item_map) in with.tree.items.iter().zip(&with.source_map.items) {
+          match item {
+            Item::Import(import) => {
+              for (index, binding) in import.bindings.iter().enumerate() {
+                if self.import_canonical(other, import, binding).as_ref() != Some(&canon) {
+                  continue;
+                }
+                for (text, range) in &tokens {
+                  if text == &binding.local {
+                    push(&mut locations, &mut seen, other, *range);
+                  }
+                }
+                // Aliased import: the imported-name token (inside
+                // the import item, not the local-name range) is
+                // renamed/referenced alongside the local uses.
+                if binding.imported != binding.local {
+                  let local_range = item_map.imports.get(index).copied();
+                  for (text, range) in &tokens {
+                    let inside = (u32::from(item_map.range.start()) as usize)
+                      <= u32::from(range.start()) as usize
+                      && (u32::from(range.end()) as usize)
+                        <= (u32::from(item_map.range.end()) as usize);
+                    if text == &binding.imported && inside && Some(*range) != local_range {
+                      push(&mut locations, &mut seen, other, *range);
+                    }
+                  }
+                }
+              }
+            },
+            Item::ExportNamed(forward) => {
+              let Some(source) = forward.source.as_deref() else {
+                continue;
+              };
+              let Some(target) = togi_hir::resolve_togi_specifier(&other.path, source) else {
+                continue;
+              };
+              for (index, spec) in forward.specifiers.iter().enumerate() {
+                if self.chase_export(&target, &spec.name, 0).as_ref() != Some(&canon) {
+                  continue;
+                }
+                if let Some(range) = item_map.specifiers.get(index).copied() {
+                  push(&mut locations, &mut seen, other, range);
+                }
+                if let Some(alias) = &spec.alias {
+                  for (text, range) in &tokens {
+                    let inside = (u32::from(item_map.range.start()) as usize)
+                      <= u32::from(range.start()) as usize
+                      && (u32::from(range.end()) as usize)
+                        <= (u32::from(item_map.range.end()) as usize);
+                    if text == alias && inside {
+                      push(&mut locations, &mut seen, other, *range);
+                    }
+                  }
+                }
+              }
+            },
+            _ => {},
+          }
+        }
+      }
+      locations.sort_by(|a, b| {
+        a.uri
+          .cmp(&b.uri)
+          .then_with(|| a.range.start().cmp(&b.range.start()))
+      });
+      return locations;
+    }
+    // A JS import: same specifier + imported name in other files.
+    let js_import = {
+      let with = togi_hir::module_item_tree_with_source_map(&self.db, doc.file);
+      with.tree.items.iter().find_map(|item| {
+        let Item::Import(import) = item else {
+          return None;
+        };
+        let source = import.source.as_deref()?;
+        if togi_hir::is_togi_specifier(source) {
+          return None;
+        }
+        import
+          .bindings
+          .iter()
+          .find(|binding| binding.local == word)
+          .map(|binding| (source.to_owned(), binding.imported.clone()))
+      })
+    };
+    if let Some((source, imported)) = js_import {
+      let mut locations = Vec::new();
+      for other in self.effective_documents() {
+        let with = togi_hir::module_item_tree_with_source_map(&self.db, other.file);
+        let locals: Vec<String> = with
+          .tree
+          .items
+          .iter()
+          .filter_map(|item| {
+            let Item::Import(import) = item else {
+              return None;
+            };
+            (import.source.as_deref() == Some(source.as_str())).then(|| import.bindings.clone())
+          })
+          .flatten()
+          .filter(|binding| binding.imported == imported)
+          .map(|binding| binding.local)
+          .collect();
+        if locals.is_empty() {
+          continue;
+        }
+        for (text, range) in self.identifier_tokens(other) {
+          if locals.contains(&text) {
+            locations.push(SymbolLocation {
+              uri: other.uri.clone(),
+              text: other.text.clone(),
+              range,
+            });
+          }
+        }
+      }
+      return locations;
+    }
+    self
+      .identifier_tokens(doc)
+      .into_iter()
+      .filter(|(text, _)| text == word)
+      .map(|(_, range)| SymbolLocation {
+        uri: doc.uri.clone(),
+        text: doc.text.clone(),
+        range,
+      })
+      .collect()
   }
 
   /// The nearest preceding local definition of `word` in the item
