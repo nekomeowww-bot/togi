@@ -826,3 +826,31 @@ fn unsafe_taint_or_pattern_union_and_callee_expression_taint() {
     "fn f(a: JsArray<Int>, c: Bool) -> Array<Int> = (match c { true => Array::from, false => Array::from })(a)\n",
   );
 }
+
+#[test]
+fn handler_clause_params_carry_unsafe_conversion_taint() {
+  // U5 (a): a plain handler-clause parameter receives the
+  // unified facts transfer from the values it can receive — the
+  // handled expression for a `return` clause, the operation call
+  // sites for an operation clause — so an unchecked-conversion
+  // value handed to a clause stays tainted inside the clause.
+  let ret = "fn f(a: JsArray<Int>) -> Array<Int> with Js {\n\
+       let _ = handle unsafe { Array::fromJsUnchecked } { return(g) => g(a) }\n\
+       []\n\
+       }\n";
+  assert_has_code(ret, "togi/type-mismatch");
+  assert!(rendered(ret).contains("unsafe"), "{}", rendered(ret));
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> with Js {\n\
+     let _ = handle unsafe { Array::fromJsUnchecked } { return(g) => unsafe { g(a) } }\n\
+     []\n\
+     }\n",
+  );
+  let op = "effect Feed { fn feed(x: fn(JsArray<Int>) -> Array<Int>) -> Int }\n\
+       fn f(a: JsArray<Int>) -> Array<Int> with Js + Feed {\n\
+       let _ = handle feed(unsafe { Array::fromJsUnchecked }) { feed(g) => g(a) }\n\
+       []\n\
+       }\n";
+  assert_has_code(op, "togi/type-mismatch");
+  assert!(rendered(op).contains("unsafe"), "{}", rendered(op));
+}

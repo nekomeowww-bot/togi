@@ -37,8 +37,10 @@ use super::{
 
 /// One call argument's traced dep provenance, in call order:
 /// `named` is the argument key for a named argument (`None` for a
-/// positional one, which also covers spreads, flagged by `spread`
-/// and carrying no usable per-parameter provenance). `ty` is the
+/// positional one). A non-literal spread stays one flagged entry
+/// carrying its source collection's whole provenance to its own
+/// positional slot (U5 (b)); literal spreads expand per element
+/// at evaluation time. `ty` is the
 /// argument's type as known at the traced call site (the traced
 /// scan fills it; the provenance-only walks leave it `None`).
 #[derive(Clone)]
@@ -56,17 +58,17 @@ type TypeSubs = BTreeMap<String, Type>;
 /// The provenance a call with evaluated arguments `args` gives the
 /// parameter at positional `index` (or named `param`): a named
 /// argument for the parameter wins, else the positional argument at
-/// that index; a spread or a missing argument carries none.
+/// that index; a missing argument carries none. A spread argument
+/// (U5 (b)) carries its source collection's whole provenance — a
+/// must-agree value, so every spliced element carries it — to its
+/// own positional slot only; literal spreads are expanded
+/// per-element at evaluation time and never reach here flagged.
 fn arg_prov_for(args: &[ArgProv], index: usize, param: &str) -> Option<ExternProvenance> {
   if let Some(arg) = args.iter().find(|arg| arg.named.as_deref() == Some(param)) {
-    return if arg.spread { None } else { arg.prov.clone() };
+    return arg.prov.clone();
   }
   let positional = args.iter().filter(|arg| arg.named.is_none()).nth(index)?;
-  if positional.spread {
-    None
-  } else {
-    positional.prov.clone()
-  }
+  positional.prov.clone()
 }
 
 /// The type a call with evaluated arguments `args` gives the
@@ -269,7 +271,7 @@ fn stmt_expr_children(stmt: &Statement) -> Vec<ExprId> {
   clippy::too_many_lines,
   reason = "one arm per expression kind in the reachability walk"
 )]
-fn expr_children(body: &Body, expr: &Expr) -> Vec<ExprId> {
+pub(super) fn expr_children(body: &Body, expr: &Expr) -> Vec<ExprId> {
   let _ = body;
   match expr {
     Expr::Name(_)
@@ -1005,6 +1007,64 @@ impl Checker<'_> {
         arg_name,
         arg_index,
       );
+    }
+    None
+  }
+
+  /// The `Promise` verdict for one constructor parameter of a
+  /// genuine extern class callee (`new dep.Foo(cb)`, U5 (c)): the
+  /// member/function verdicts above do not read class
+  /// declarations, so a `class Foo { constructor(…) }` declaration
+  /// in the callee's `.d.ts` votes here with the same
+  /// must-agree-over-overloads rule as `dts_param_accepts_promise`.
+  /// `None` when the callee is no tracked class or no constructor
+  /// decides.
+  pub(super) fn extern_ctor_param_accepts_promise(
+    &mut self,
+    callee: ExprId,
+    arg_index: usize,
+  ) -> Option<bool> {
+    let segments = self.path_segments(callee);
+    let head = segments.first()?;
+    if let Some(prov) = self.head_provenance(head) {
+      let class_name = match &prov {
+        ExternProvenance::Namespace(_) if segments.len() == 2 => segments[1].clone(),
+        ExternProvenance::Object {
+          object_name, chain, ..
+        } if chain.is_empty() && segments.len() == 1 => object_name.clone(),
+        _ => return None,
+      };
+      let text = self.read_extern_dts_text(provenance_source(&prov))?;
+      return dts_ctor_verdict(&text, &class_name, arg_index);
+    }
+    if self.scopes.iter().any(|scope| scope.contains_key(head)) || self.module_level_binds(head) {
+      return None;
+    }
+    for item in &self.tree.items {
+      let Item::Import(import) = item else {
+        continue;
+      };
+      let Some(binding) = import
+        .bindings
+        .iter()
+        .find(|binding| &binding.local == head)
+      else {
+        continue;
+      };
+      let source = import.source.as_deref()?;
+      let class_name = if binding.kind == togi_hir::ImportBindingKind::Namespace {
+        if segments.len() != 2 {
+          return None;
+        }
+        segments[1].clone()
+      } else {
+        if segments.len() != 1 {
+          return None;
+        }
+        binding.imported.clone()
+      };
+      let text = self.read_extern_dts_text(source)?;
+      return dts_ctor_verdict(&text, &class_name, arg_index);
     }
     None
   }
@@ -2313,31 +2373,63 @@ impl Checker<'_> {
     Some(out)
   }
 
+  /// The evaluated provenances of one spread argument's source
+  /// under `ctx` (U5 (b)): an array/tuple literal source expands
+  /// to one entry per element (each element's own provenance and
+  /// type, so positional mapping is exact); any other source
+  /// stays a single flagged entry carrying the collection's
+  /// whole provenance (must-agree over its elements, so the
+  /// element at the spread's own slot soundly carries it) and no
+  /// type (the collection type is not an element type). An
+  /// unknown source carries neither, as before.
+  fn spread_arg_provs(&self, ctx: &ProvCtx<'_>, source: ExprId, depth: usize) -> Vec<ArgProv> {
+    let body = body_of(ctx, &self.body);
+    match body.exprs.get(source.index()).cloned() {
+      Some(Expr::Array(elems) | Expr::Tuple(elems)) => elems
+        .iter()
+        .map(|elem| {
+          let (prov, ty) = self.value_provenance(ctx, *elem, depth + 1);
+          ArgProv {
+            named: None,
+            prov,
+            ty,
+            spread: false,
+          }
+        })
+        .collect(),
+      _ => vec![ArgProv {
+        named: None,
+        prov: self.value_provenance(ctx, source, depth + 1).0,
+        ty: None,
+        spread: true,
+      }],
+    }
+  }
+
   /// The evaluated provenances and types of one call's `args`
-  /// under `ctx`; a spread argument carries neither (its
-  /// per-parameter values are made unusable by `arg_prov_for`).
+  /// under `ctx`; a spread argument expands or carries its whole
+  /// provenance as in [`Self::spread_arg_provs`].
   fn eval_call_args(&self, ctx: &ProvCtx<'_>, args: &[CallArg], depth: usize) -> Vec<ArgProv> {
-    args
-      .iter()
-      .map(|arg| {
-        let (named, id, spread) = match arg {
-          CallArg::Positional(id) => (None, *id, false),
-          CallArg::Named { key, value } => (Some(key.clone()), *value, false),
-          CallArg::Spread(id) => (None, *id, true),
-        };
-        let (prov, ty) = if spread {
-          (None, None)
-        } else {
-          self.value_provenance(ctx, id, depth)
-        };
-        ArgProv {
-          named,
-          prov,
-          ty,
-          spread,
-        }
-      })
-      .collect()
+    let mut out = Vec::new();
+    for arg in args {
+      match arg {
+        CallArg::Positional(id) | CallArg::Named { value: id, .. } => {
+          let named = match arg {
+            CallArg::Named { key, .. } => Some(key.clone()),
+            _ => None,
+          };
+          let (prov, ty) = self.value_provenance(ctx, *id, depth);
+          out.push(ArgProv {
+            named,
+            prov,
+            ty,
+            spread: false,
+          });
+        },
+        CallArg::Spread(id) => out.extend(self.spread_arg_provs(ctx, *id, depth)),
+      }
+    }
+    out
   }
 
   /// The traced call provenance of resolved `closures` called
@@ -2515,22 +2607,20 @@ impl Checker<'_> {
   /// their argument types are not recorded in this checker.
   pub(super) fn scan_traced_call_escapes(&mut self, callee: ExprId, args: &[ArgRef]) {
     let empty = ProvCtx::traced();
-    let arg_provs: Vec<ArgProv> = args
-      .iter()
-      .map(|arg| {
-        let (prov, ty) = if arg.spread {
-          (None, None)
-        } else {
-          self.value_provenance(&empty, arg.expr, 0)
-        };
-        ArgProv {
+    let mut arg_provs: Vec<ArgProv> = Vec::new();
+    for arg in args {
+      if arg.spread {
+        arg_provs.extend(self.spread_arg_provs(&empty, arg.expr, 0));
+      } else {
+        let (prov, ty) = self.value_provenance(&empty, arg.expr, 0);
+        arg_provs.push(ArgProv {
           named: arg.named.clone(),
           prov,
           ty,
-          spread: arg.spread,
-        }
-      })
-      .collect();
+          spread: false,
+        });
+      }
+    }
     let Some(closures) = self.resolve_closure_value(&empty, callee, 0, &mut BTreeSet::new()) else {
       return;
     };
@@ -3916,6 +4006,74 @@ fn dts_top_level_fn_return_text(text: &str, name: &str) -> Option<String> {
 /// The declared parameter-list text of a top-level function `name`.
 fn dts_top_level_fn_params_text(text: &str, name: &str) -> Option<String> {
   dts_top_level_fn(text, name).map(|(params, _)| params)
+}
+
+/// The `Promise` verdict for one parameter of the constructor(s)
+/// of class `name` in `text`: any overload accepting a `Promise`
+/// allows, an undecidable overload keeps the answer undecided,
+/// and `Some(false)` needs every found constructor to concretely
+/// return a non-`Promise` type (mirroring
+/// `param_accepts_promise_in_text` for function declarations).
+fn dts_ctor_verdict(text: &str, name: &str, arg_index: usize) -> Option<bool> {
+  let params_texts = dts_class_ctor_params_texts(text, name);
+  if params_texts.is_empty() {
+    return None;
+  }
+  let mut undecided = false;
+  for params in &params_texts {
+    match dts_param_verdict(params, None, arg_index) {
+      Some(true) => return Some(true),
+      Some(false) => {},
+      None => undecided = true,
+    }
+  }
+  if undecided { None } else { Some(false) }
+}
+
+/// The parameter-list texts of every top-level `constructor(…)`
+/// of class `name` in `text` (depth-0 members of the class body).
+fn dts_class_ctor_params_texts(text: &str, name: &str) -> Vec<String> {
+  let Some(after) = dts_decl_after_name(text, &["class"], name) else {
+    return Vec::new();
+  };
+  let Some(open_rel) = text[after ..].find('{') else {
+    return Vec::new();
+  };
+  let open = after + open_rel;
+  let Some(close) = dts_matching(text, open, '{', '}') else {
+    return Vec::new();
+  };
+  let body = &text[open + 1 .. close];
+  let mut out = Vec::new();
+  let mut depth: i32 = 0;
+  let mut index = 0;
+  while index < body.len() {
+    let ch = body[index ..].chars().next().unwrap_or('\0');
+    match ch {
+      '{' => depth += 1,
+      '}' => depth -= 1,
+      _ if depth == 0 && body[index ..].starts_with("constructor") => {
+        let after_word = index + "constructor".len();
+        let tail = body[after_word ..].trim_start();
+        if tail.starts_with('(')
+          && body[.. index]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        {
+          let paren_open = body.len() - tail.len();
+          if let Some(paren_close) = dts_matching(body, paren_open, '(', ')') {
+            out.push(body[paren_open + 1 .. paren_close].to_owned());
+            index = paren_close + 1;
+            continue;
+          }
+        }
+      },
+      _ => {},
+    }
+    index += ch.len_utf8();
+  }
+  out
 }
 
 fn dts_top_level_fn(text: &str, name: &str) -> Option<(String, Option<String>)> {

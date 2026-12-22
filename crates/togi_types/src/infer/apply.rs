@@ -597,8 +597,68 @@ impl Checker<'_> {
     before: usize,
   ) {
     let bound = self.bound_pattern_selectors(pattern, before);
-    if self.pattern_is_plain_bind(pattern) {
-      for (index, _, _) in &bound {
+    let plain = self.pattern_is_plain_bind(pattern);
+    self.apply_bound_facts(
+      &bound,
+      plain,
+      taint_entries,
+      alias_entries,
+      genuines,
+      provenances,
+      before,
+    );
+  }
+
+  /// The name-based counterpart of [`Self::apply_pattern_facts`]
+  /// for a plain parameter bound by name with no pattern arena
+  /// entry (handler clause parameters, U5 (a)): the binding(s)
+  /// recorded at/after `before` under `name` take the entries
+  /// slot-for-slot (plain-bind semantics), plus the single
+  /// genuine-extern decision and dep provenance.
+  pub(super) fn apply_name_facts(
+    &mut self,
+    name: &str,
+    taint_entries: &[(TaintSlot, JsConversion)],
+    alias_entries: &[(TaintSlot, ItemId)],
+    genuine: bool,
+    prov: Option<ExternProvenance>,
+    before: usize,
+  ) {
+    let bound: Vec<(usize, String, Vec<Vec<TaintSlot>>)> = self
+      .bindings
+      .iter()
+      .enumerate()
+      .skip(before)
+      .filter(|(_, (bound_name, _, _))| bound_name == name)
+      .map(|(index, (bound_name, _, _))| (index, bound_name.clone(), Vec::new()))
+      .collect();
+    self.apply_bound_facts(
+      &bound,
+      true,
+      taint_entries,
+      alias_entries,
+      &[(name.to_owned(), genuine)],
+      &[(name.to_owned(), prov)],
+      before,
+    );
+  }
+
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "the unified writer core takes every transferred fact kind"
+  )]
+  fn apply_bound_facts(
+    &mut self,
+    bound: &[(usize, String, Vec<Vec<TaintSlot>>)],
+    plain: bool,
+    taint_entries: &[(TaintSlot, JsConversion)],
+    alias_entries: &[(TaintSlot, ItemId)],
+    genuines: &[(String, bool)],
+    provenances: &[(String, Option<ExternProvenance>)],
+    before: usize,
+  ) {
+    if plain {
+      for (index, _, _) in bound {
         for (slot, kind) in taint_entries {
           self
             .binding_facts
@@ -617,7 +677,7 @@ impl Checker<'_> {
         }
       }
     } else {
-      for (index, name, selectors) in &bound {
+      for (index, name, selectors) in bound {
         for (slot, kind) in taint_entries {
           // May-analysis: any alternative's selector reaching the
           // tainted entry taints the shared binding.
@@ -1189,6 +1249,11 @@ impl Checker<'_> {
       }
       return match self.body.patterns.get(pattern.index()) {
         Some(Pattern::Bind { mutable, .. } | Pattern::Identifier { mutable, .. }) => Some(*mutable),
+        // A binding with no pattern arena entry (a plain handler
+        // clause parameter, U5 (a)) carries no pattern mutability:
+        // undecided here, so callers fall back to the parameter
+        // scan that reads the declared `mut`.
+        None => None,
         _ => Some(false),
       };
     }
@@ -1664,9 +1729,17 @@ impl Checker<'_> {
           let mark = self.scope_binding_marks[position];
           // In a tracked frame, a live binding recorded in it (or a
           // still-live deeper tracked frame, which would have been
-          // the innermost frame instead) decides; names hoisted
+          // the innermost frame instead) decides; a binding with
+          // no pattern mutability (a plain handler clause
+          // parameter) defers to the parameter scan; names hoisted
           // into the frame without a pattern binding are immutable.
-          return Some(self.live_binding_mutable(name, mark).unwrap_or(false));
+          if let Some(mutable) = self.live_binding_mutable(name, mark) {
+            return Some(mutable);
+          }
+          if let Some(mutable) = self.closure_param_mutable(name, object) {
+            return Some(mutable);
+          }
+          return Some(false);
         }
         // An untracked frame is a closure/handle parameter frame.
         if let Some(mutable) = self.closure_param_mutable(name, object) {

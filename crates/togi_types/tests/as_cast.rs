@@ -309,3 +309,32 @@ fn cast_through_genuine_assigned_in_one_branch_only_is_rejected() {
     "branch-only genuine assignment must not launder the cast: {found:?}"
   );
 }
+
+#[test]
+fn cast_through_handler_clause_param_keeps_genuine_evidence() {
+  // U5 (a): a plain handler-clause parameter receives the
+  // unified facts transfer from the values it can receive, so a
+  // genuinely extern member handed to a clause keeps its cast
+  // allowance inside the clause (and a non-genuine one does not
+  // gain it).
+  let source = "import * as ns from 'libpkg'\n\
+                 export fn f(u: Unknown) -> Int with Js {\n\
+                 let _ = handle ns.take { return(h) => h(u as String) }\n\
+                 1\n\
+                 }\n";
+  let found = habit_casts(source);
+  assert!(
+    found.is_empty(),
+    "genuine return-clause param cast must pass: {found:?}"
+  );
+  let source = "export fn f<T>(g: T, u: Unknown) -> Int with Js {\n\
+                 let _ = handle g.take { return(h) => h(u as String) }\n\
+                 1\n\
+                 }\n";
+  let found = habit_casts(source);
+  assert_eq!(
+    found.len(),
+    1,
+    "non-genuine return-clause param cast must be reported: {found:?}"
+  );
+}

@@ -9,13 +9,18 @@ use super::{
   EFFECT_NAME_CLASH_CODE,
   Expr,
   ExprId,
+  ExternProvenance,
   HandlerClause,
   IssueAt,
+  ItemId,
   MISSING_HANDLER_CLAUSE_CODE,
+  PatternId,
   ResolvedClause,
   TYPE_MISMATCH_CODE,
+  TaintSlot,
   Type,
   TypeIssue,
+  expr::JsConversion,
 };
 
 impl Checker<'_> {
@@ -210,7 +215,21 @@ impl Checker<'_> {
       self.instantiate_row_vars.clear();
       let map = self.instantiate_params(&clause.decl.owner, &clause.decl.generic_params, &[]);
       let ret_ty = Self::subst_params(&map, &clause.operation.ret);
-      self.scopes.push(BTreeMap::new());
+      // U5 (a): clause parameters are bound in a tracked scope and
+      // a plain parameter receives the unified all-facts transfer
+      // (`apply_name_facts`, the name-based form of
+      // `apply_pattern_facts`) from the operation call sites in
+      // the handled expression in this body — the handler analogue
+      // of a closure parameter's seeded replay. A pattern
+      // parameter has no pattern arena entry in HIR (handler
+      // lowering never destructures it; its bound names do not
+      // resolve), so it keeps the scope-only binding until that
+      // shape exists. An operation performed only inside a called
+      // function has no same-body call site and likewise stays
+      // scope-only.
+      let sources = self.op_call_sources(expr, &clause.operation.name, &clause.params);
+      self.push_tracked_scope();
+      let bind_before = self.bindings.len();
       for (index, param) in clause.params.iter().enumerate() {
         let op_ty = clause
           .operation
@@ -220,7 +239,10 @@ impl Checker<'_> {
         let ty = param.ty.map_or(op_ty, |ty_id| {
           self.body_type(ty_id, true, IssueAt::Expr(clause.body))
         });
-        if let Some(scope) = self.scopes.last_mut() {
+        let param_sources = sources.get(index).cloned().unwrap_or_default();
+        if param.pattern.is_none() && param.pattern_text.is_none() && !param_sources.is_empty() {
+          self.record_param_transfer(&param.name, ty, &param_sources, bind_before);
+        } else if let Some(scope) = self.scopes.last_mut() {
           scope.insert(param.name.clone(), ty);
         }
       }
@@ -245,14 +267,19 @@ impl Checker<'_> {
       };
       let _ = self.infer(clause.body, Some(&body_expected));
       clause_ends.push(self.facts_snapshot());
-      self.scopes.pop();
+      self.pop_tracked_scope();
     }
     self.restore_facts(before_clauses.clone());
     let result = match return_clause {
       Some(HandlerClause::Return { params, body }) => {
         let ret_ty =
           return_ret_ty.unwrap_or_else(|| expected.cloned().unwrap_or_else(|| self.fresh()));
-        self.scopes.push(BTreeMap::new());
+        // U5 (a): the return clause's first plain parameter is
+        // the handled expression's value — the same unified
+        // all-facts transfer as operation parameters, sourced
+        // from the handled expression itself.
+        self.push_tracked_scope();
+        let bind_before = self.bindings.len();
         for (index, param) in params.iter().enumerate() {
           let ty = if let Some(ty_id) = param.ty {
             self.body_type(ty_id, true, IssueAt::Expr(*body))
@@ -261,13 +288,15 @@ impl Checker<'_> {
           } else {
             self.fresh()
           };
-          if let Some(scope) = self.scopes.last_mut() {
+          if index == 0 && param.pattern.is_none() && param.pattern_text.is_none() {
+            self.record_param_transfer(&param.name, ty, &[expr], bind_before);
+          } else if let Some(scope) = self.scopes.last_mut() {
             scope.insert(param.name.clone(), ty);
           }
         }
         let body_ty = self.infer(*body, Some(&ret_ty));
         clause_ends.push(self.facts_snapshot());
-        self.scopes.pop();
+        self.pop_tracked_scope();
         let _ = self.assignable(&ret_ty, &body_ty);
         ret_ty
       },
@@ -276,6 +305,123 @@ impl Checker<'_> {
     clause_ends.push(before_clauses);
     self.restore_merged_facts(&clause_ends);
     (result, false)
+  }
+
+  /// Records one plain clause parameter binding and transfers
+  /// every fact from `sources` (the values it can receive, U5
+  /// (a)): taint and fn-alias may-union slot-wise,
+  /// genuine-extern evidence and dep provenance must-agree —
+  /// the same aggregation `restore_merged_facts` applies at
+  /// branch merges — through the unified writer core. Entries
+  /// are decided before the binding records, as at a `let`.
+  fn record_param_transfer(&mut self, name: &str, ty: Type, sources: &[ExprId], before: usize) {
+    let mut taint: BTreeMap<TaintSlot, JsConversion> = BTreeMap::new();
+    let mut aliases: BTreeMap<TaintSlot, ItemId> = BTreeMap::new();
+    let mut genuine = !sources.is_empty();
+    let mut provs: Vec<Option<ExternProvenance>> = Vec::new();
+    for source in sources {
+      for (slot, kind) in self.value_taint_entries(*source) {
+        taint.entry(slot).or_insert(kind);
+      }
+      for (slot, item) in self.fn_alias_entries(*source) {
+        aliases.entry(slot).or_insert(item);
+      }
+      genuine = genuine && self.init_genuine_extern(*source).unwrap_or(false);
+      provs.push(self.init_provenance(*source));
+    }
+    let prov = match provs.first() {
+      Some(first) if provs.iter().all(|candidate| candidate == first) => first.clone(),
+      _ => None,
+    };
+    // No pattern arena entry exists for a plain clause parameter;
+    // consumers read a binding's recorded pattern through
+    // `patterns.get`, which yields `None` at this sentinel index
+    // (never a `let` pattern shape).
+    self.record_binding(name, ty, PatternId(u32::MAX));
+    let taint_entries: Vec<(TaintSlot, JsConversion)> = taint.into_iter().collect();
+    let alias_entries: Vec<(TaintSlot, ItemId)> = aliases.into_iter().collect();
+    self.apply_name_facts(name, &taint_entries, &alias_entries, genuine, prov, before);
+  }
+
+  /// The argument expressions each parameter of an `op` clause
+  /// can receive: every call to operation `op` in the handled
+  /// expression (same body), by positional index or parameter
+  /// name. Calls inside closures do not run during the handle
+  /// and are skipped; a spread stops positional collection from
+  /// that call (named arguments still map by name).
+  fn op_call_sources(
+    &self,
+    handled: ExprId,
+    op: &str,
+    params: &[togi_hir::Param],
+  ) -> Vec<Vec<ExprId>> {
+    let names: Vec<String> = params.iter().map(|param| param.name.clone()).collect();
+    let mut out: Vec<Vec<ExprId>> = vec![Vec::new(); params.len()];
+    self.collect_op_sources(handled, op, &names, &mut out, 0);
+    out
+  }
+
+  fn collect_op_sources(
+    &self,
+    id: ExprId,
+    op: &str,
+    names: &[String],
+    out: &mut [Vec<ExprId>],
+    depth: usize,
+  ) {
+    if depth > 256 {
+      return;
+    }
+    let Some(expr) = self.body.exprs.get(id.index()).cloned() else {
+      return;
+    };
+    match &expr {
+      Expr::Closure { .. } => {},
+      Expr::Call { callee, args, .. } => {
+        let is_op = match self.body.exprs.get(callee.index()).cloned() {
+          Some(Expr::Name(name) | Expr::Member { name, .. }) => name == op,
+          Some(Expr::Path(segments)) => segments.last().is_some_and(|last| last == op),
+          _ => false,
+        };
+        if is_op {
+          let mut positional = 0_usize;
+          let mut after_spread = false;
+          for arg in args {
+            match arg {
+              CallArg::Positional(arg_id) => {
+                if !after_spread && positional < out.len() {
+                  out[positional].push(*arg_id);
+                }
+                positional += 1;
+              },
+              CallArg::Named { key, value } => {
+                if let Some(index) = names.iter().position(|name| name == key) {
+                  out[index].push(*value);
+                }
+              },
+              CallArg::Spread(_) => after_spread = true,
+            }
+          }
+        }
+        self.collect_op_sources(*callee, op, names, out, depth + 1);
+        for arg in args {
+          let arg_id = match arg {
+            CallArg::Positional(arg_id)
+            | CallArg::Named { value: arg_id, .. }
+            | CallArg::Spread(arg_id) => *arg_id,
+          };
+          self.collect_op_sources(arg_id, op, names, out, depth + 1);
+        }
+      },
+      // A nested handle's own clauses receive its operations;
+      // only its handled expression can propagate this `op` out.
+      Expr::Handle { expr: inner, .. } =>
+        self.collect_op_sources(*inner, op, names, out, depth + 1),
+      _ =>
+        for child in super::lookup::expr_children(&self.body, &expr) {
+          self.collect_op_sources(child, op, names, out, depth + 1);
+        },
+    }
   }
 
   pub(super) fn infer_pipe(

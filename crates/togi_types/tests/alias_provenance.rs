@@ -1918,6 +1918,131 @@ fn spread_elements_keep_the_whole_array_provenance() {
 }
 
 #[test]
+fn handler_clause_plain_params_receive_dep_provenance() {
+  // U5 (a): plain handler-clause parameters receive the unified
+  // all-facts transfer from the values they can receive — the
+  // handled expression for a `return` clause, the operation call
+  // sites in the handled expression for an operation clause — so
+  // a dep object reaching a clause body keeps its `.d.ts` escape
+  // verdicts inside the clause.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let _ = handle dep.api {{ return(api) => api.register(() => later().await) }}\n\
+       }}\n"
+    ),
+  ));
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}effect Feed<T> {{ fn feed(x: T) -> Unknown }}\n\
+       export fn go() -> () with Js {{\n\
+       let _ = handle feed(dep.api) {{ feed(api) => api.register(() => later().await) }}\n\
+       }}\n"
+    ),
+  ));
+  // Promise-accepting control: the same shapes stay clean when
+  // the declared `register` accepts a `Promise`.
+  let diagnostics = check_with_bare_dep(
+    PROMISE_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let _ = handle dep.api {{ return(api) => api.register(() => later().await) }}\n\
+       }}\n"
+    ),
+  );
+  assert_no_async_rejected(&diagnostics);
+  // Must-agree control: two operation call sites disagreeing on
+  // provenance (and a cross-body call with no same-body site)
+  // carry none into the clause.
+  let diagnostics = check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}effect Feed<T> {{ fn feed(x: T) -> Unknown }}\n\
+       export fn go() -> () with Js {{\n\
+       let _ = handle (if true {{ feed(dep.api) }} else {{ feed(dep.el) }}) {{ feed(api) => api.register(() => later().await) }}\n\
+       }}\n"
+    ),
+  );
+  assert_no_async_rejected(&diagnostics);
+  let diagnostics = check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}effect Feed<T> {{ fn feed(x: T) -> Unknown }}\n\
+       fn src() -> Unknown with Feed<Unknown> + Js = feed(dep.api)\n\
+       export fn go() -> () with Js {{\n\
+       let _ = handle src() {{ feed(api) => api.register(() => later().await) }}\n\
+       }}\n"
+    ),
+  );
+  assert_no_async_rejected(&diagnostics);
+}
+
+#[test]
+fn spread_call_args_propagate_single_source_provenance() {
+  // U5 (b): a spread call argument propagates provenance when
+  // its source is one provenance-known value — per element for
+  // an array/tuple literal source, whole-collection (must-agree)
+  // for any other source — and stays `None` for an unknown or
+  // disagreeing source.
+  for main in [
+    // Non-literal source bound to a must-agree dep array.
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let f = (x) => x.register(() => later().await)\n\
+       let args = [dep.api, dep.api]\n\
+       f(...args)\n\
+       }}\n"
+    ),
+    // Literal source, single parameter.
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let f = (x) => x.register(() => later().await)\n\
+       f(...[dep.api])\n\
+       }}\n"
+    ),
+    // Literal source, second parameter from the second element.
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let f = (a, b) => b.register(() => later().await)\n\
+       f(...[1, dep.api])\n\
+       }}\n"
+    ),
+    // The traced result keeps the spread element's provenance.
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let f = (x) => x\n\
+       let y = f(...[dep.api])\n\
+       y.register(() => later().await)\n\
+       }}\n"
+    ),
+  ] {
+    assert_async_rejected(&check_with_bare_dep(VOID_DTS, &main));
+  }
+  // Controls: an unknown source and a mixed (disagreeing)
+  // non-literal source carry no provenance to any parameter.
+  for main in [
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let f = (x) => x.register(() => later().await)\n\
+       let args = [{{ x: 1 }}]\n\
+       f(...args)\n\
+       }}\n"
+    ),
+    format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let f = (x) => x.register(() => later().await)\n\
+       let args = [dep.api, {{ x: 1 }}]\n\
+       f(...args)\n\
+       }}\n"
+    ),
+  ] {
+    assert_no_async_rejected(&check_with_bare_dep(VOID_DTS, &main));
+  }
+}
+
+#[test]
 fn wrapping_shapes_do_not_inherit_dep_provenance() {
   // U4 documented-None arms: `Try` wraps its value in a `Result`,
   // `New` builds a fresh instance, a `Template` is a string, and a

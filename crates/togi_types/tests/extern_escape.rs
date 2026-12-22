@@ -256,6 +256,15 @@ fn assert_async_rejected(diagnostics: &[String]) {
   );
 }
 
+fn assert_no_async_rejected(diagnostics: &[String]) {
+  assert!(
+    !diagnostics
+      .iter()
+      .any(|d| d.contains("togi/effect-mismatch") && d.contains("`Async`")),
+    "{diagnostics:?}"
+  );
+}
+
 #[test]
 #[allow(
   clippy::too_many_lines,
@@ -678,4 +687,89 @@ fn bare_exports_js_entry_resolves_sibling_and_top_level_dts() {
     );
     assert_async_rejected(&escape_diags);
   }
+}
+
+#[test]
+fn ctl_and_async_callbacks_to_new_extern_class_are_rejected() {
+  // U5 (c): `new` on a genuine extern (JS) class runs the same
+  // escape check as a direct extern call — a `ctl` callback is
+  // rejected unconditionally, an `Async` callback when the
+  // constructor parameter's declared return does not accept a
+  // `Promise` — exactly once per argument.
+  let void_ctor = "export declare class Foo { constructor(f: () => void); }\n";
+  let ctl_main = "import * as dep from 'dep-togi'\n\
+       effect Abort { ctl abort(reason: String) -> Never }\n\
+       export fn go() -> () with Js + Abort {\n\
+       let _ = new dep.Foo(() => Abort::abort('x'))\n\
+       }\n";
+  let diagnostics = check_with_bare_dep(void_ctor, ctl_main);
+  assert_eq!(
+    diagnostics
+      .iter()
+      .filter(|d| d.contains("togi/effect-mismatch") && d.contains("ctl effect Abort"))
+      .count(),
+    1,
+    "{diagnostics:?}"
+  );
+  let async_main = "import * as dep from 'dep-togi'\n\
+       fn later() -> Int with Async = 1\n\
+       export fn go() -> () with Js {\n\
+       let _ = new dep.Foo(() => later().await)\n\
+       }\n";
+  assert_async_rejected(&check_with_bare_dep(void_ctor, async_main));
+  // A named-import class decides the same way.
+  let diagnostics = check_with_lib_dts(
+    void_ctor,
+    "import { Foo } from './lib.d.ts'\n\
+     fn later() -> Int with Async = 1\n\
+     export fn go() -> () with Js {\n\
+     let _ = new Foo(() => later().await)\n\
+     }\n",
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/effect-mismatch") && d.contains("`Async`")),
+    "{diagnostics:?}"
+  );
+  // Handled inside the callback, pure, and `Promise`-accepting
+  // constructor parameters stay clean.
+  for (dts, main) in [
+    (
+      void_ctor,
+      "import * as dep from 'dep-togi'\n\
+       fn later() -> Int with Async = 1\n\
+       export fn go() -> () with Js {\n\
+       let _ = new dep.Foo(() => { let _ = handle later() { return(v) => v }; 1 })\n\
+       }\n",
+    ),
+    (
+      void_ctor,
+      "import * as dep from 'dep-togi'\n\
+       export fn go() -> () with Js {\n\
+       let _ = new dep.Foo(() => { let _ = 1 })\n\
+       }\n",
+    ),
+    (
+      "export declare class Foo { constructor(f: () => Promise<void>); }\n",
+      async_main,
+    ),
+  ] {
+    assert_no_async_rejected(&check_with_bare_dep(dts, main));
+  }
+  // `new` on a non-genuine (generic-parameter) receiver is not a
+  // JS escape: no ctl verdict.
+  let diagnostics = check_with_bare_dep(
+    void_ctor,
+    "effect Abort { ctl abort(reason: String) -> Never }\n\
+     export fn go<T>(g: T) -> () with Js + Abort {\n\
+     let _ = new g.Foo(() => Abort::abort('x'))\n\
+     }\n",
+  );
+  assert!(
+    !diagnostics
+      .iter()
+      .any(|d| d.contains("togi/effect-mismatch") && d.contains("ctl effect Abort")),
+    "{diagnostics:?}"
+  );
 }

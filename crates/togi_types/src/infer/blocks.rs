@@ -89,7 +89,9 @@ impl Checker<'_> {
     // `apply_function` — including its genuine-extern root rule,
     // so `new g.Foo(…)` on a generic/parameter `g` (whose member
     // merely defaults to `Extern`) does not launder the cast.
-    if self.resolve(&callee_ty).is_extern() && self.callee_is_genuine_extern(callee) {
+    let genuine_extern_callee =
+      self.resolve(&callee_ty).is_extern() && self.callee_is_genuine_extern(callee);
+    if genuine_extern_callee {
       for arg in args {
         if self.cast_arguments.contains(arg) {
           self.allowed_casts.insert(*arg);
@@ -120,6 +122,22 @@ impl Checker<'_> {
           Some(ResolvedExpr::Constructor(_) | ResolvedExpr::Method(_))
         )
     });
+    // U5 (c): a `ctl`/`Async` function handed to a genuine extern
+    // (JS) constructor escapes to JavaScript exactly like a direct
+    // extern-call argument (see `apply_function`'s `Extern` arm):
+    // run the same escape check with the constructor parameter's
+    // declared promise verdict. The native `Map`/`Set` globals are
+    // typed separately below (their argument is a collection, not a
+    // JS callback parameter), and the cast allowance above is
+    // unaffected.
+    if genuine_extern_callee && global_collection.is_none() {
+      for (index, (arg, arg_ty)) in args.iter().zip(&arg_tys).enumerate() {
+        let promise_ok = self
+          .extern_param_accepts_promise(callee, None, index)
+          .or_else(|| self.extern_ctor_param_accepts_promise(callee, index));
+        self.check_function_escapes_to_js(*arg, arg_ty, promise_ok);
+      }
+    }
     if let Some(name) = &global_collection
       && args.len() == 1
       && let Some(arg_ty) = arg_tys.first()
