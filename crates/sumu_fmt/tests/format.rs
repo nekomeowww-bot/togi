@@ -249,6 +249,16 @@ fn measured_records_expand_only_when_they_overflow() {
 }
 
 #[test]
+fn measured_tuples_expand_only_when_they_overflow() {
+  // A one-element tuple keeps its comma when flat.
+  assert_eq!(fmt("let t = (x,)\n"), "let t = (x,)\n");
+  let long = "let t = (argumentNumberOne, argumentNumberTwo, argumentNumberThree, argumentNumberFour, argumentNumberFive)\n";
+  let out = assert_idempotent(long, FileKind::Tg);
+  assert!(out.contains("(\n  argumentNumberOne,\n"), "{out}");
+  assert!(out.contains("argumentNumberFive,\n)\n"), "{out}");
+}
+
+#[test]
 fn parse_errors_refused() {
   let err = format_source("fn broken( {\n", FileKind::Tg);
   assert!(err.is_err());
