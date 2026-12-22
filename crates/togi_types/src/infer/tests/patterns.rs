@@ -96,17 +96,15 @@ fn refutable_for_constructor_patterns_are_rejected() {
   // (Plain `let` destructuring and array-pattern `for` stay legal:
   // docs require irrefutability only of parameters, and array
   // destructuring is a corpus feature — see `new_syntax.tg`.)
-  for source in
-    ["let opts: Array<Option<Int>> = [Some(1), None]\nfor Some(x) in opts {\n  console.log(x)\n}\n"]
-  {
-    let diagnostics = check(source);
-    assert!(
-      diagnostics
-        .iter()
-        .any(|d| d.contains("togi/refutable-parameter")),
-      "{source}: {diagnostics:?}"
-    );
-  }
+  let source =
+    "let opts: Array<Option<Int>> = [Some(1), None]\nfor Some(x) in opts {\n  console.log(x)\n}\n";
+  let diagnostics = check(source);
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/refutable-parameter")),
+    "{source}: {diagnostics:?}"
+  );
   // Irrefutable patterns (and refutable ones under `let … else`
   // / `match`) stay legal.
   for source in [
