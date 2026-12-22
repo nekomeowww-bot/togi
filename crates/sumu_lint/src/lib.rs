@@ -362,13 +362,27 @@ pub fn lint_files_with_configs(
   // The workspace rules (`sumu/dead-code`, `sumu/barrel-reexport`)
   // are computed once from the whole package, like the receipt.
   let mut workspace = rules::workspace::workspace_diagnostics(db, package);
+  // The cross-file `@deprecated` registry (`sumu/tsdoc-deprecated`
+  // through an import binding) is likewise computed once.
+  let mut imported_deprecated = rules::tsdoc::package_imported_deprecated(db, package);
   files
     .iter()
     .map(|(file, config)| {
       let file_workspace = workspace.remove(file.path(db)).unwrap_or_default();
+      let file_imported = imported_deprecated
+        .remove(file.path(db))
+        .unwrap_or_default();
       (
         *file,
-        lint_file_with_receipt(db, package, *file, config, receipt.as_ref(), file_workspace),
+        lint_file_with_receipt(
+          db,
+          package,
+          *file,
+          config,
+          receipt.as_ref(),
+          file_workspace,
+          file_imported,
+        ),
       )
     })
     .collect()
@@ -381,6 +395,7 @@ fn lint_file_with_receipt(
   config: &LintConfig,
   receipt: Option<&togi_verify::VerificationReceipt>,
   workspace: Vec<LintDiagnostic>,
+  imported_deprecated: rules::tsdoc::ImportedDeprecated,
 ) -> Vec<LintDiagnostic> {
   let parsed = togi_db::parse(db, file);
   let Some(module) = parsed.module() else {
@@ -416,7 +431,7 @@ fn lint_file_with_receipt(
   check_unused_imports(&mut state);
   check_architecture(&root, &file_path, &rules, &mut state);
   check_unproven_contracts(db, receipt, file, &root, &mut state);
-  check_tsdoc(&root, &mut state);
+  check_tsdoc(&root, &imported_deprecated, &mut state);
   for diagnostic in workspace {
     state.push(diagnostic);
   }

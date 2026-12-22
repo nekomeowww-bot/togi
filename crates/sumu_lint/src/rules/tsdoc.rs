@@ -18,12 +18,18 @@
 //!
 //! The deprecated/throws registries are built from the free function
 //! declarations of the same file (lint is syntax-based per file, like
-//! the other rules here); cross-file and `.d.ts` `JSDoc` are not read.
-//! A call only counts when its callee is a plain unqualified name that
-//! no enclosing parameter or local binding shadows, so member calls
-//! (`s.oldFn(1)`), qualified calls (`other::oldFn(1)`), and free calls
-//! to a deprecated method's name never fire. Method `@deprecated` /
-//! `@throws` handling is out of scope here.
+//! the other rules here), plus one package-wide registry for
+//! `@deprecated`: an imported binding whose relative specifier
+//! resolves to another module of the same package looks that module's
+//! exported `@deprecated` entries up by the imported name, so a call
+//! through the import warns like a same-file call. `.d.ts` `JSDoc`
+//! and re-export chains through barrels are not read. A call only
+//! counts when its callee is a plain unqualified name that no
+//! enclosing parameter or local binding shadows (and, for an imported
+//! name, that no same-file top-level `fn` declaration rebinds), so
+//! member calls (`s.oldFn(1)`), qualified calls (`other::oldFn(1)`),
+//! and free calls to a deprecated method's name never fire. Method
+//! `@deprecated` / `@throws` handling is out of scope here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +41,7 @@ use togi_syntax::{
   TogiEffectAliasDeclaration,
   TogiEffectDeclaration,
   TogiEnumDeclaration,
+  TogiExportNamedDeclaration,
   TogiFnDeclaration,
   TogiForStatement,
   TogiIdentifierPattern,
@@ -62,6 +69,7 @@ use crate::{
   TSDOC_PARAM_CODE,
   TSDOC_THROWS_CODE,
   allow::State,
+  decode_string_token,
   rules::helpers::name_info,
 };
 
@@ -81,8 +89,21 @@ struct DocFacts {
   throws: Option<String>,
 }
 
-/// Checks the `TSDoc` rules over one file.
-pub fn check_tsdoc(root: &TogiSyntaxNode, state: &mut State) {
+/// One `@deprecated` registry entry: the resolved replacement name
+/// (when the tag names one that resolves in the declaring file) and
+/// the trimmed tag text.
+pub type DeprecatedEntry = (Option<String>, String);
+
+/// Per-file view of the package `@deprecated` registry: local import
+/// binding name -> the declaring module's entry for that import.
+pub type ImportedDeprecated = BTreeMap<String, DeprecatedEntry>;
+
+/// Checks the `TSDoc` rules over one file. `imported` holds the
+/// `@deprecated` entries this file's import bindings resolve to in
+/// other modules of the same package (see
+/// [`package_imported_deprecated`]); same-file declarations in
+/// `root` take precedence over it.
+pub fn check_tsdoc(root: &TogiSyntaxNode, imported: &ImportedDeprecated, state: &mut State) {
   let known_names = collect_known_names(root);
   let mut deprecated: BTreeMap<String, (Option<String>, String)> = BTreeMap::new();
   let mut throws: BTreeMap<String, Option<String>> = BTreeMap::new();
@@ -114,7 +135,263 @@ pub fn check_tsdoc(root: &TogiSyntaxNode, state: &mut State) {
     }
   }
   let bindings = collect_shadow_bindings(root);
-  check_tagged_calls(root, &deprecated, &throws, &bindings, state);
+  check_tagged_calls(root, &deprecated, &throws, imported, &bindings, state);
+}
+
+/// The package-wide `@deprecated` registry resolved per importing
+/// file: package-relative path -> local import binding -> the
+/// declaring module's entry. Computed once per lint batch from every
+/// file in `package` (like the workspace rules): a relative import
+/// specifier resolves lexically against the package paths (with the
+/// usual extension/index candidates), a named import looks its
+/// exported name up in the declaring module's exported `@deprecated`
+/// free functions, and a default import looks up the module's
+/// `export default` function. An import binding that a same-file
+/// top-level `fn` declaration rebinds never resolves here (the local
+/// declaration shadows the import file-wide); the first binding for a
+/// local name wins when imports collide. Bare specifiers and modules
+/// outside the package never resolve.
+#[must_use]
+pub fn package_imported_deprecated(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+) -> BTreeMap<String, ImportedDeprecated> {
+  let files: BTreeMap<String, togi_db::SourceFile> = package
+    .files(db)
+    .iter()
+    .map(|file| (file.path(db).to_owned(), *file))
+    .collect();
+  let paths: BTreeSet<String> = files.keys().cloned().collect();
+  let mut registry: BTreeMap<String, BTreeMap<String, DeprecatedEntry>> = BTreeMap::new();
+  for (path, file) in &files {
+    let root = togi_db::parse(db, *file).syntax();
+    registry.insert(path.clone(), declaring_entries(&root));
+  }
+  let mut out: BTreeMap<String, ImportedDeprecated> = BTreeMap::new();
+  for (path, file) in &files {
+    let root = togi_db::parse(db, *file).syntax();
+    let resolved = resolve_imported(&root, path, &registry, &paths);
+    if !resolved.is_empty() {
+      out.insert(path.clone(), resolved);
+    }
+  }
+  out
+}
+
+/// The exported `@deprecated` free functions of one module: exported
+/// name -> entry, with the replacement resolved against this file's
+/// known names exactly as the same-file registry resolves it. Only
+/// top-level free functions enter (a method's tag or a block-local
+/// `fn`'s tag can never be imported by name); the exported name is
+/// the declaration's own name for `export fn`, the specifier's alias
+/// (or name) for `export { … }` of a local binding, and `default` for
+/// an `export default fn`.
+fn declaring_entries(root: &TogiSyntaxNode) -> BTreeMap<String, DeprecatedEntry> {
+  let known = collect_known_names(root);
+  // Local free-function name -> `@deprecated` tag text.
+  let mut tags: BTreeMap<String, String> = BTreeMap::new();
+  // Exported name -> local free-function name.
+  let mut exports: BTreeMap<String, String> = BTreeMap::new();
+  for node in root.descendants() {
+    match node.kind() {
+      TogiSyntaxKind::TOGI_FN_DECLARATION => {
+        let Some(decl) = TogiFnDeclaration::cast(node.clone()) else {
+          continue;
+        };
+        if decl.receiver().is_some() || is_nested_fn(&node) {
+          continue;
+        }
+        let Ok(name) = decl.name() else {
+          continue;
+        };
+        let fn_name = name_info(&name).0;
+        if fn_name.is_empty() {
+          continue;
+        }
+        if let Some(text) = parse_doc_facts(&decl).deprecated {
+          tags.insert(fn_name.clone(), text.trim().to_owned());
+        }
+        if decl.export_token().is_some() {
+          exports.insert(fn_name.clone(), fn_name.clone());
+        } else if is_default_export(&node) {
+          exports.insert("default".to_owned(), fn_name.clone());
+        }
+      },
+      TogiSyntaxKind::TOGI_EXPORT_NAMED_DECLARATION => {
+        let Some(decl) = TogiExportNamedDeclaration::cast(node) else {
+          continue;
+        };
+        // `export { … } from '…'`: the binding lives in the target
+        // module, not here; re-export chains are out of scope.
+        if decl.source_clause().is_some() {
+          continue;
+        }
+        for spec in &decl.specifiers() {
+          let Ok(spec) = spec else {
+            continue;
+          };
+          let Ok(name_node) = spec.name() else {
+            continue;
+          };
+          let local = name_info(&name_node).0;
+          let exported = spec
+            .alias()
+            .map_or_else(|| local.clone(), |alias| name_info(&alias).0);
+          if !exported.is_empty() && !local.is_empty() {
+            exports.insert(exported, local);
+          }
+        }
+      },
+      _ => {},
+    }
+  }
+  let mut entries: BTreeMap<String, DeprecatedEntry> = BTreeMap::new();
+  for (exported, local) in &exports {
+    if let Some(text) = tags.get(local) {
+      entries.insert(
+        exported.clone(),
+        (replacement_from(text, &known), text.clone()),
+      );
+    }
+  }
+  entries
+}
+
+/// Whether `node` sits directly inside an `export default` declaration.
+fn is_default_export(node: &TogiSyntaxNode) -> bool {
+  node
+    .parent()
+    .is_some_and(|parent| parent.kind() == TogiSyntaxKind::TOGI_EXPORT_DEFAULT_DECLARATION)
+}
+
+/// The `@deprecated` entries `root`'s import bindings resolve to in
+/// the declaring modules of `registry`.
+fn resolve_imported(
+  root: &TogiSyntaxNode,
+  from_path: &str,
+  registry: &BTreeMap<String, BTreeMap<String, DeprecatedEntry>>,
+  paths: &BTreeSet<String>,
+) -> ImportedDeprecated {
+  // A same-file top-level `fn` rebinds the name file-wide, so an
+  // import of the same name is shadowed and must never resolve.
+  let local_decls = top_level_fn_names(root);
+  let mut resolved: ImportedDeprecated = BTreeMap::new();
+  let mut insert = |local: String, entry: &DeprecatedEntry, resolved: &mut ImportedDeprecated| {
+    if !local.is_empty() && !local_decls.contains(&local) && !resolved.contains_key(&local) {
+      resolved.insert(local, entry.clone());
+    }
+  };
+  for node in root.descendants() {
+    if node.kind() != TogiSyntaxKind::TOGI_IMPORT_DECLARATION {
+      continue;
+    }
+    let Some(import) = TogiImportDeclaration::cast(node) else {
+      continue;
+    };
+    let Some(specifier) = module_specifier(import.source_clause()) else {
+      continue;
+    };
+    let Some(target) = resolve_relative(from_path, &specifier, paths) else {
+      continue;
+    };
+    let Some(entries) = registry.get(&target) else {
+      continue;
+    };
+    if let Some(default) = import.default_specifier()
+      && let Ok(name) = default.name()
+      && let Some(entry) = entries.get("default")
+    {
+      insert(name_info(&name).0, entry, &mut resolved);
+    }
+    if let Some(specifiers) = import.specifiers()
+      && let AnyTogiImportSpecifiers::TogiNamedImports(named) = specifiers
+    {
+      for specifier in &named.specifiers() {
+        let Ok(specifier) = specifier else {
+          continue;
+        };
+        let Ok(exported_node) = specifier.name() else {
+          continue;
+        };
+        let Some(entry) = entries.get(&name_info(&exported_node).0) else {
+          continue;
+        };
+        let local = specifier
+          .alias()
+          .map_or_else(|| name_info(&exported_node).0, |alias| name_info(&alias).0);
+        insert(local, entry, &mut resolved);
+      }
+    }
+  }
+  resolved
+}
+
+/// The names of the top-level free `fn` declarations of `root`
+/// (methods excluded: they bind no bare name).
+fn top_level_fn_names(root: &TogiSyntaxNode) -> BTreeSet<String> {
+  let mut names: BTreeSet<String> = BTreeSet::new();
+  for node in root.descendants() {
+    if node.kind() != TogiSyntaxKind::TOGI_FN_DECLARATION {
+      continue;
+    }
+    let Some(decl) = TogiFnDeclaration::cast(node.clone()) else {
+      continue;
+    };
+    if decl.receiver().is_none()
+      && !is_nested_fn(&node)
+      && let Ok(name) = decl.name()
+    {
+      names.insert(name_info(&name).0);
+    }
+  }
+  names
+}
+
+/// The decoded module specifier of a `from '…'` clause, if any.
+fn module_specifier(clause: Option<togi_syntax::TogiModuleSourceClause>) -> Option<String> {
+  let token = clause?.source().ok()?.value().ok()?;
+  Some(decode_string_token(token.text_trimmed()))
+}
+
+/// The package path a relative `specifier` written in the file at
+/// `from_path` names: the lexical join, then the extension and index
+/// candidates. `None` for bare specifiers and misses alike.
+fn resolve_relative(from_path: &str, specifier: &str, paths: &BTreeSet<String>) -> Option<String> {
+  if !specifier.starts_with("./") && !specifier.starts_with("../") {
+    return None;
+  }
+  let mut segments: Vec<&str> = from_path
+    .rsplit_once('/')
+    .map_or_else(Vec::new, |(dir, _)| dir.split('/').collect());
+  for segment in specifier.split('/') {
+    match segment {
+      "" | "." => {},
+      ".." =>
+        if matches!(segments.last().copied(), Some("..") | None) {
+          segments.push("..");
+        } else {
+          segments.pop();
+        },
+      other => segments.push(other),
+    }
+  }
+  let joined = segments.join("/");
+  entry_candidates(&joined)
+    .into_iter()
+    .find(|candidate| paths.contains(candidate))
+}
+
+/// The package-relative paths `rel` may name: itself, with a togi
+/// extension, or as a directory with an index module.
+fn entry_candidates(rel: &str) -> Vec<String> {
+  let mut out = vec![rel.to_owned()];
+  if !rel.rsplit('/').next().unwrap_or(rel).contains('.') {
+    out.push(format!("{rel}.tg"));
+    out.push(format!("{rel}.tgx"));
+    out.push(format!("{rel}/index.tg"));
+    out.push(format!("{rel}/index.tgx"));
+  }
+  out
 }
 
 /// Every name a `@deprecated` replacement may resolve to in this file:
@@ -723,19 +1000,23 @@ fn check_param_tags(decl: &TogiFnDeclaration, fn_name: &str, facts: &DocFacts, s
   }
 }
 
-/// Warns at call sites of `@deprecated` / `@throws` free functions
-/// declared in this file. Only a plain unqualified callee name that no
-/// enclosing parameter/local binding shadows counts: member calls,
-/// qualified (`a::f`) calls, and shadowed names never fire, so a hit
-/// resolves to the same-file declaration carrying the tag.
+/// Warns at call sites of `@deprecated` free functions declared in
+/// this file or imported from a same-package module (`imported`,
+/// keyed by local binding) and of `@throws` free functions declared
+/// here. Only a plain unqualified callee name that no enclosing
+/// parameter/local binding shadows counts: member calls, qualified
+/// (`a::f`) calls, and shadowed names never fire, so a hit resolves
+/// to the declaration carrying the tag. A same-file declaration
+/// wins over an imported entry of the same name.
 fn check_tagged_calls(
   root: &TogiSyntaxNode,
   deprecated: &BTreeMap<String, (Option<String>, String)>,
   throws: &BTreeMap<String, Option<String>>,
+  imported: &ImportedDeprecated,
   bindings: &BTreeMap<String, Vec<TextRange>>,
   state: &mut State,
 ) {
-  if deprecated.is_empty() && throws.is_empty() {
+  if deprecated.is_empty() && throws.is_empty() && imported.is_empty() {
     return;
   }
   for node in root.descendants() {
@@ -774,7 +1055,10 @@ fn check_tagged_calls(
     if is_shadowed(&callee_name, range, bindings) {
       continue;
     }
-    if let Some((replacement, text)) = deprecated.get(&callee_name) {
+    if let Some((replacement, text)) = deprecated
+      .get(&callee_name)
+      .or_else(|| imported.get(&callee_name))
+    {
       let (message, hint) = match replacement {
         Some(new_name) => (
           format!("`{callee_name}` is deprecated; use `{new_name}` instead"),

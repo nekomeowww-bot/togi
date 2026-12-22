@@ -444,6 +444,101 @@ fn only_negated_use_falls_back_to_the_tag_text() {
   );
 }
 
+/// Lints `caller` in a two-file package whose other member is
+/// `declaring` at `declaring_path`, returning caller diagnostics.
+fn lint_package_pair(
+  declaring_path: &str,
+  declaring: &str,
+  caller_path: &str,
+  caller: &str,
+) -> Vec<super::LintDiagnostic> {
+  let db = togi_db::Database::default();
+  let declaring_file = togi_db::SourceFile::new(
+    &db,
+    declaring_path.to_owned(),
+    declaring.to_owned(),
+    togi_syntax::FileKind::Tg,
+  );
+  let caller_file = togi_db::SourceFile::new(
+    &db,
+    caller_path.to_owned(),
+    caller.to_owned(),
+    togi_syntax::FileKind::Tg,
+  );
+  let package = togi_db::Package::new(&db, String::new(), vec![declaring_file, caller_file]);
+  super::lint_file(&db, package, caller_file, &super::LintConfig::default())
+}
+
+const PORTFOLIO: &str = "/** @deprecated use computeFee instead */\n\
+                         export fn legacyFee() -> Int = 1\n\
+                         export fn computeFee() -> Int = 2\n";
+
+#[test]
+fn deprecated_imported_call_warns_naming_replacement() {
+  let caller = "import { legacyFee } from './portfolio.tg'\n\
+                export fn total() -> Int = legacyFee()\n";
+  let diags = lint_package_pair("portfolio.tg", PORTFOLIO, "caller.tg", caller);
+  let deprecated: Vec<_> = diags
+    .iter()
+    .filter(|diag| diag.code == DEPRECATED_CODE)
+    .collect();
+  assert_eq!(deprecated.len(), 1, "{diags:?}");
+  assert!(deprecated[0].message.contains("legacyFee"), "{diags:?}");
+  assert!(deprecated[0].message.contains("computeFee"), "{diags:?}");
+  assert_eq!(
+    &caller[usize::from(deprecated[0].range.start()) .. usize::from(deprecated[0].range.end())],
+    "legacyFee",
+    "{diags:?}"
+  );
+
+  // Through an alias, and across directories with `../` and an
+  // extensionless specifier.
+  let aliased = "import { legacyFee as oldFee } from '../portfolio'\n\
+                 export fn total() -> Int = oldFee()\n";
+  let diags = lint_package_pair("portfolio.tg", PORTFOLIO, "src/caller.tg", aliased);
+  let deprecated: Vec<_> = diags
+    .iter()
+    .filter(|diag| diag.code == DEPRECATED_CODE)
+    .collect();
+  assert_eq!(deprecated.len(), 1, "{diags:?}");
+  assert!(deprecated[0].message.contains("computeFee"), "{diags:?}");
+
+  // Without the import binding, a same-named call proves nothing.
+  let unimported = "export fn total() -> Int = legacyFee()\n";
+  let diags = lint_package_pair("portfolio.tg", PORTFOLIO, "caller.tg", unimported);
+  assert!(
+    diags.iter().all(|diag| diag.code != DEPRECATED_CODE),
+    "{diags:?}"
+  );
+}
+
+#[test]
+fn deprecated_imported_shadowed_calls_stay_clean() {
+  // A parameter or local named like the import shadows it at those
+  // sites, exactly as for a same-file declaration.
+  let caller = "import { legacyFee } from './portfolio.tg'\n\
+                export fn byParam(legacyFee: Int) -> Int = legacyFee()\n\
+                export fn byLet() -> Int {\n  let legacyFee = 1\n  legacyFee()\n}\n\
+                export fn plain() -> Int = legacyFee()\n";
+  let diags = lint_package_pair("portfolio.tg", PORTFOLIO, "caller.tg", caller);
+  let deprecated: Vec<_> = diags
+    .iter()
+    .filter(|diag| diag.code == DEPRECATED_CODE)
+    .collect();
+  assert_eq!(deprecated.len(), 1, "{diags:?}");
+
+  // A same-file top-level `fn` of the same name rebinds the name
+  // file-wide: the import never resolves, so nothing warns.
+  let local = "import { legacyFee } from './portfolio.tg'\n\
+               export fn legacyFee() -> Int = 3\n\
+               export fn total() -> Int = legacyFee()\n";
+  let diags = lint_package_pair("portfolio.tg", PORTFOLIO, "caller.tg", local);
+  assert!(
+    diags.iter().all(|diag| diag.code != DEPRECATED_CODE),
+    "{diags:?}"
+  );
+}
+
 #[test]
 fn throws_inside_enclosing_try_argument_still_warns() {
   let source = "/** @throws boom */\nexport fn mayFail(x: Int) -> Int = x\n\
