@@ -348,9 +348,17 @@ pub(super) fn ternary_ahead(p: &mut TogiParser) -> bool {
 }
 
 /// Whether a `<…>` type-argument run ahead is closed by a `>` that a call
-/// follows (`id<Int>(3)`), as opposed to comparisons.
+/// follows (`id<Int>(3)`), as opposed to comparisons. The scan must stay
+/// inside one would-be type-argument list: at the top level of the run
+/// (outside any `()`, `[]` or `{}` in it) an expression operator or a
+/// statement keyword ends the run, so `a < b && c > (d)` and a scan that
+/// reaches the next statement's `>` are comparisons, not a turbofish
+/// missing its `::`. (A refinement predicate or effect row written
+/// without the `::` at that level is then read as comparisons too —
+/// a missed habit hint, never a rejected valid program.)
 pub(super) fn turbofish_ahead(p: &mut TogiParser) -> bool {
   let mut depth = 0_i32;
+  let mut bracket = 0_i32;
   for index in 0 .. 64 {
     match p.lookahead(index) {
       T![<] => depth += 1,
@@ -360,7 +368,18 @@ pub(super) fn turbofish_ahead(p: &mut TogiParser) -> bool {
           return p.lookahead(index + 1) == T!['('];
         }
       },
-      EOF | T![;] => return false,
+      T!['('] | T!['['] | T!['{'] => bracket += 1,
+      T![')'] | T![']'] | T!['}'] => {
+        if bracket == 0 {
+          return false;
+        }
+        bracket -= 1;
+      },
+      EOF => return false,
+      T![&&] | T![||] | T![==] | T![!=] | T![===] | T![!==] | T![>=] | T![<=] | T![+]
+      | T![-] | T![*] | T![/] | T![%] | T![**] | T![=] | T![=>] | T![|>] | T![..]
+      | T![..=] | T![.] | T![?] | T![;] | T![let] | T![return] | T![for] | T![while]
+      | T![if] | T![else] | T![match] | T![handle] if bracket == 0 => return false,
       _ => {},
     }
   }

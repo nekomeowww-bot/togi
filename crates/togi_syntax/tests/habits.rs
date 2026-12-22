@@ -217,6 +217,38 @@ fn match_arm_guard_ending_in_bare_ident_parses_clean() {
   );
 }
 
+/// S20 sh_b3/sh_b4: comparisons whose later `>` is followed by `(`
+/// are not a missing turbofish — the scan must not cross `&&` (or a
+/// following statement) looking for the closing `>`.
+#[test]
+fn comparisons_before_parenthesized_operand_are_not_turbofish() {
+  for source in [
+    "fn inRange(a: Int, b: Int, c: Int, d: Int) -> Bool = a < b && c > (d)\n",
+    "fn g(a: Int, b: Int, c: Int, d: Int) -> Bool {\n  let ok = a < b\n  let t = c > (d)\n  ok && t\n}\n",
+  ] {
+    let parsed = parse(source, FileKind::Tg);
+    assert!(
+      !parsed.has_errors(),
+      "{source}: {:?}",
+      parsed
+        .diagnostics()
+        .iter()
+        .map(|d| d.message().to_owned())
+        .collect::<Vec<_>>()
+    );
+  }
+  // The true positive still fires: `id<Int>(3)` without `::`.
+  let parsed = parse("let a = id<Int>(3)\n", FileKind::Tg);
+  assert!(
+    parsed
+      .diagnostics()
+      .iter()
+      .any(|d| d.code() == "togi/habit-turbofish"),
+    "missing-turbofish habit must still fire: {:?}",
+    parsed.diagnostics()
+  );
+}
+
 #[test]
 fn unfixable_habits_carry_no_fix() {
   for name in UNFIXABLE {
