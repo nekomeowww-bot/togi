@@ -3,11 +3,18 @@
 //! Emission builds dprint-core print items instead of writing text
 //! directly: token texts and comments are string items, breaks are
 //! newline signals at an absolute indent level (tracked here and
-//! emitted as indent-signal deltas), and call-argument pairs that are
-//! not forced multiline are emitted as a dprint condition region
-//! (flat layout vs expanded layout, decided by the printer when the
-//! flat layout exceeds the width). Break/spacing decisions are the
-//! same ones the streaming emitter made; only the sink changed.
+//! emitted as indent-signal deltas). Pairs whose width fit is not
+//! forced by layout or comments come in two kinds: call arguments
+//! are emitted as a dprint condition region (flat layout vs expanded
+//! layout, decided by the printer when the flat layout exceeds the
+//! width), while parameter lists, comma lists, tuples, blocks, arms,
+//! and op lists are *measured* — a trial flat replay at emission
+//! decides flat vs expanded by the actual column where the opener
+//! lands, so following same-line content can never pull the pair
+//! open through the printer's possible-newline save point (the
+//! failure that rules the region out for those families). Break /
+//! spacing decisions are the same ones the streaming emitter made;
+//! only the sink and the width measurement changed.
 
 use dprint_core::formatting::{
   Arena,

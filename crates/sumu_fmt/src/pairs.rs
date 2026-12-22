@@ -109,6 +109,9 @@ pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<u
         has_line_comment || (!empty && (orig_multi || child_multi || too_long)),
       PairCategory::Arms | PairCategory::CommaList | PairCategory::TupleList =>
         has_line_comment || (!empty && (orig_multi || has_multi_token || child_multi || too_long)),
+      // Singles (grouping/indexing brackets) carry no width term at
+      // all, so there is no width heuristic to migrate: only forced
+      // layout breaks them, by design.
       PairCategory::Single => !empty && single_force,
     };
     // Pairs inside a template interpolation never break by width or by a

@@ -171,6 +171,12 @@ impl Formatter<'_> {
     Break::Inline
   }
 
+  /// Chain/binary breaks stay build-time measurements (actual
+  /// column plus one segment), deliberately not printer
+  /// possible-newlines: a printer save point at a chain operator
+  /// would be rolled back to by same-line text beyond the segment
+  /// (the parameter-list pull-back), while this measurement never
+  /// looks past the segment end.
   pub fn width_break(&self, index: usize, tok: &Tok) -> Option<Break> {
     let is_chain_op = matches!(
       tok.kind,
