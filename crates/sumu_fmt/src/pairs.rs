@@ -178,7 +178,8 @@ pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<u
             | TogiSyntaxKind::TOGI_ENUM_DECLARATION
         )
       ))
-      || (category == PairCategory::Block && stmts <= 1);
+      || (category == PairCategory::Block && stmts <= 1)
+      || category == PairCategory::Arms;
     let measured = measured_family
       && !empty
       && !forced

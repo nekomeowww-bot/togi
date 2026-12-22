@@ -296,6 +296,28 @@ fn measured_blocks_expand_only_when_they_overflow() {
 }
 
 #[test]
+fn measured_arms_expand_only_when_they_overflow() {
+  // Arms that fit stay on one line with their commas, even inside a
+  // longer following expression.
+  let fits = "fn f(part) = wrap(part => match part { Summary { text } => text, Text(_) => '' })\n";
+  let out = assert_idempotent(fits, FileKind::Tg);
+  assert!(
+    out.contains("match part { Summary { text } => text, Text(_) => '' }"),
+    "{out}"
+  );
+
+  // Arms that overflow expand newline-separated, commas dropped.
+  let long = "fn f(v) = match v { ArgumentNumberOne => someLongResultValueOne, ArgumentNumberTwo => someLongResultValueTwo, _ => fallbackValue }\n";
+  let out = assert_idempotent(long, FileKind::Tg);
+  assert!(
+    out.contains("ArgumentNumberOne => someLongResultValueOne\n"),
+    "{out}"
+  );
+  assert!(out.contains("_ => fallbackValue\n"), "{out}");
+  assert!(!out.contains("someLongResultValueOne,"), "{out}");
+}
+
+#[test]
 fn parse_errors_refused() {
   let err = format_source("fn broken( {\n", FileKind::Tg);
   assert!(err.is_err());
