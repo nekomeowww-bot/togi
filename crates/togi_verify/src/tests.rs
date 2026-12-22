@@ -802,3 +802,216 @@ fn ensures_without_result_is_spec_slop_even_without_solver() {
     "{receipt:?}"
   );
 }
+
+fn obligation_status<'a>(receipt: &'a super::VerificationReceipt, function: &str) -> &'a str {
+  receipt
+    .obligations
+    .iter()
+    .find(|obligation| obligation.function == function && obligation.kind == "ensures")
+    .map_or_else(
+      || panic!("no ensures obligation for {function}: {receipt:?}"),
+      |o| &o.status,
+    )
+}
+
+/// G4 (Gemini #4): same-package callee `ensures` are instantiated at
+/// call sites, so a caller relying on a proven callee contract is
+/// proven instead of getting a fabricated counterexample from an
+/// unconstrained uninterpreted callee. Chosen semantics: ASSUME ALL
+/// DECLARED (lowered, pure-context) callee contracts — standard
+/// modular Hoare semantics; the callee's own obligation is still
+/// reported independently (see the counterexampled-callee test).
+#[test]
+fn modular_callee_ensures_proves_caller() {
+  let source = "#[ensures(result >= 0)]\n\
+                fn absVal(x: Int) -> Int = if x >= 0 { x } else { -x }\n\
+                #[ensures(result >= 0)]\n\
+                fn useAbs(x: Int) -> Int = absVal(x)\n";
+  let solver = super::Z3Solver::new();
+  let receipt = run_receipt(source, None, &solver);
+  if obligation_status(&receipt, "absVal") == "runtime-guarded"
+    && receipt
+      .obligations
+      .iter()
+      .any(|o| o.solver_status.as_deref() == Some("unavailable"))
+  {
+    return;
+  }
+  assert_eq!(
+    obligation_status(&receipt, "absVal"),
+    "proven",
+    "{receipt:?}"
+  );
+  assert_eq!(
+    obligation_status(&receipt, "useAbs"),
+    "proven",
+    "{receipt:?}"
+  );
+  assert_eq!(receipt.counterexamples, 0, "{receipt:?}");
+  // The emitted .smt2 for the caller (the `sumu verify --emit-smt`
+  // path, via `receipt.functions`) carries the instantiated contract.
+  let use_abs = receipt
+    .functions
+    .iter()
+    .find(|function| function.function == "useAbs")
+    .expect("useAbs lowered");
+  let obligations = super::smt::emit_obligations(use_abs);
+  assert_eq!(obligations.len(), 1, "{obligations:?}");
+  assert!(
+    obligations[0]
+      .content
+      .contains("(assert (>= (absVal x) 0))"),
+    "instantiated callee ensures missing from smt2:\n{}",
+    obligations[0].content
+  );
+}
+
+#[test]
+fn modular_counterexampled_callee_is_still_reported() {
+  // Both directions of assume-all-declared: the caller proves under
+  // the declared contract, but the callee's own false ensures is a
+  // counterexample in the same receipt (package verdict still fails).
+  let source = "#[ensures(result >= 0)]\n\
+                fn buggy(x: Int) -> Int = -1\n\
+                #[ensures(result >= 0)]\n\
+                fn useBuggy(x: Int) -> Int = buggy(x)\n";
+  let solver = super::Z3Solver::new();
+  let receipt = run_receipt(source, None, &solver);
+  if receipt
+    .obligations
+    .iter()
+    .any(|o| o.solver_status.as_deref() == Some("unavailable"))
+  {
+    return;
+  }
+  assert_eq!(
+    obligation_status(&receipt, "buggy"),
+    "counterexample",
+    "{receipt:?}"
+  );
+  assert_eq!(
+    obligation_status(&receipt, "useBuggy"),
+    "proven",
+    "{receipt:?}"
+  );
+  assert_eq!(receipt.counterexamples, 1, "{receipt:?}");
+}
+
+#[test]
+fn modular_unsupported_callee_ensures_is_not_assumed() {
+  // A callee whose ensures clause is outside the SMT fragment
+  // (`/` here) stays runtime-guarded and contributes no contract:
+  // the caller must not be proven through it.
+  let source = "#[ensures(result / 2 >= 0)]\n\
+                fn half(x: Int) -> Int = x / 2\n\
+                #[ensures(result >= 0)]\n\
+                fn useHalf(x: Int) -> Int = half(x)\n";
+  let solver = super::Z3Solver::new();
+  let receipt = run_receipt(source, None, &solver);
+  if receipt
+    .obligations
+    .iter()
+    .any(|o| o.solver_status.as_deref() == Some("unavailable"))
+  {
+    return;
+  }
+  assert_eq!(
+    obligation_status(&receipt, "half"),
+    "runtime-guarded",
+    "{receipt:?}"
+  );
+  assert_ne!(
+    obligation_status(&receipt, "useHalf"),
+    "proven",
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn modular_callee_requires_gate_instantiation() {
+  // Callee ensures are instantiated only under the callee's
+  // requires (merged with parameter refinements): a caller whose
+  // own requires establishes them proves; one without does not.
+  let source = "#[requires(x > 0)]\n\
+                #[ensures(result > 0)]\n\
+                fn pos(x: Int) -> Int = x\n\
+                #[ensures(result > 0)]\n\
+                fn usePos(x: Int) -> Int = pos(x)\n\
+                #[requires(x > 0)]\n\
+                #[ensures(result > 0)]\n\
+                fn usePosReq(x: Int) -> Int = pos(x)\n";
+  let solver = super::Z3Solver::new();
+  let receipt = run_receipt(source, None, &solver);
+  if receipt
+    .obligations
+    .iter()
+    .any(|o| o.solver_status.as_deref() == Some("unavailable"))
+  {
+    return;
+  }
+  assert_eq!(obligation_status(&receipt, "pos"), "proven", "{receipt:?}");
+  assert_eq!(
+    obligation_status(&receipt, "usePosReq"),
+    "proven",
+    "{receipt:?}"
+  );
+  assert_ne!(
+    obligation_status(&receipt, "usePos"),
+    "proven",
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn modular_recursive_callee_terminates_and_self_call_is_not_assumed() {
+  // A recursive callee's contract may be used by a non-recursive
+  // caller (emit must terminate: instantiation never unfolds the
+  // callee body), but a function never assumes its own ensures at
+  // its own recursive call site.
+  let source = "#[ensures(result >= 0)]\n\
+                fn countdown(x: Int) -> Int = if x <= 0 { 0 } else { countdown(x - 1) }\n\
+                #[ensures(result >= 0)]\n\
+                fn useCountdown(x: Int) -> Int = countdown(x)\n\
+                #[ensures(result >= 0)]\n\
+                fn spin(x: Int) -> Int = spin(x)\n";
+  let solver = super::Z3Solver::new();
+  let receipt = run_receipt(source, None, &solver);
+  if receipt
+    .obligations
+    .iter()
+    .any(|o| o.solver_status.as_deref() == Some("unavailable"))
+  {
+    return;
+  }
+  assert_eq!(
+    obligation_status(&receipt, "useCountdown"),
+    "proven",
+    "{receipt:?}"
+  );
+  assert_ne!(
+    obligation_status(&receipt, "spin"),
+    "proven",
+    "self-recursive call must not assume its own ensures: {receipt:?}"
+  );
+}
+
+#[test]
+fn modular_effectful_callee_is_not_instantiated() {
+  // An effectful callee never appears as a pure `Call` in a pure
+  // caller (lowering rejects it), so no contract is instantiated
+  // and the caller stays runtime-guarded with an axiom entry.
+  let source = "#[ensures(result >= 0)]\n\
+                fn effAbs(x: Int) -> Int with Js = if x >= 0 { x } else { -x }\n\
+                #[ensures(result >= 0)]\n\
+                fn useEff(x: Int) -> Int = effAbs(x)\n";
+  let receipt = run_receipt(source, None, &unavailable());
+  assert_eq!(
+    obligation_status(&receipt, "useEff"),
+    "runtime-guarded",
+    "{receipt:?}"
+  );
+  assert!(
+    receipt.axioms.iter().any(|axiom| axiom.callee == "effAbs"),
+    "effectful callee must be an axiom: {receipt:?}"
+  );
+}

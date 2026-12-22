@@ -15,7 +15,7 @@ use super::{
   emit_smt_expr,
   z3_timeout_arg,
 };
-use crate::ir::{VBinaryOp, VClause, VExpr, VFunction, VType, lower_function};
+use crate::ir::{VBinaryOp, VClause, VContract, VExpr, VFunction, VType, lower_function};
 
 fn lower(source: &str, function: &str) -> crate::ir::VFunction {
   let db = Database::default();
@@ -111,6 +111,7 @@ fn manual_function(
     ensures,
     refinements: Vec::new(),
     loop_invariants: Vec::new(),
+    callee_contracts: Vec::new(),
   }
 }
 
@@ -390,4 +391,79 @@ fn requires_satisfiability_script_and_mock_verdicts() {
     unavailable.check(&script),
     SolverResult::Unavailable(_)
   ));
+}
+
+fn contract(name: &str, requires: Vec<VExpr>, ensures: Vec<VExpr>) -> VContract {
+  VContract {
+    names: vec![name.to_owned()],
+    function: name.to_owned(),
+    params: vec![("x".to_owned(), VType::Int)],
+    requires,
+    ensures,
+    calls: std::collections::BTreeSet::new(),
+  }
+}
+
+#[test]
+fn modular_instantiation_asserts_ensures_under_requires() {
+  // G4: a callee contract in the registry is instantiated at the
+  // call site, gated on the callee's requires (caller obligation).
+  let mut function = manual_function(
+    vec![("x".to_owned(), VType::Int)],
+    VType::Int,
+    call("pos", vec![var("x")]),
+    Vec::new(),
+    vec![clause(
+      "ensures",
+      bin(VBinaryOp::Gt, var("result"), VExpr::IntLit(0)),
+    )],
+  );
+  function.callee_contracts = vec![contract(
+    "pos",
+    vec![bin(VBinaryOp::Gt, var("x"), VExpr::IntLit(0))],
+    vec![bin(VBinaryOp::Gt, var("result"), VExpr::IntLit(0))],
+  )];
+  let ensures = function.ensures[0].expr.clone().unwrap();
+  let script = emit_proof_obligation(&function, &ensures).unwrap();
+  assert!(
+    script.contains("(assert (=> (> x 0) (> (pos x) 0)))"),
+    "{script}"
+  );
+  // Without requires the ensures is asserted unconditionally.
+  function.callee_contracts = vec![contract("pos", Vec::new(), vec![bin(
+    VBinaryOp::Ge,
+    var("result"),
+    VExpr::IntLit(0),
+  )])];
+  let script = emit_proof_obligation(&function, &ensures).unwrap();
+  assert!(script.contains("(assert (>= (pos x) 0))"), "{script}");
+}
+
+#[test]
+fn modular_self_and_recursive_contracts_do_not_unfold() {
+  // The caller's own contract is never instantiated at its own
+  // call sites (no circular self-assumption, no unfolding).
+  let mut function = manual_function(
+    vec![("x".to_owned(), VType::Int)],
+    VType::Int,
+    call("spin", vec![var("x")]),
+    Vec::new(),
+    vec![clause(
+      "ensures",
+      bin(VBinaryOp::Ge, var("result"), VExpr::IntLit(0)),
+    )],
+  );
+  function.function = "spin".to_owned();
+  function.callee_contracts = vec![contract("spin", Vec::new(), vec![bin(
+    VBinaryOp::Ge,
+    var("result"),
+    VExpr::IntLit(0),
+  )])];
+  let ensures = function.ensures[0].expr.clone().unwrap();
+  let script = emit_proof_obligation(&function, &ensures).unwrap();
+  assert!(script.contains("(declare-fun spin (Int) Int)"), "{script}");
+  assert!(
+    !script.contains("(assert (>= (spin x)"),
+    "self-call must stay uninterpreted:\n{script}"
+  );
 }

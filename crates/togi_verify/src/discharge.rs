@@ -63,6 +63,10 @@ impl Discharge<'_> {
       "proven".clone_into(&mut obligation.status);
       obligation.solver_status = Some("sat".to_owned());
     }
+    // `self.function` carries the package contract registry
+    // (`callee_contracts`, attached by `verify_package`), so the
+    // emitted script instantiates callee `ensures` at call sites
+    // (G4 modular semantics: see `VContract`).
     if !is_error
       && kind == "ensures"
       && let Some(expr) = clause_expr

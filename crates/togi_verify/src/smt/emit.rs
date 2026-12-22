@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ir::{VBinaryOp, VExpr, VFunction, VType, VUnaryOp};
+use crate::ir::{VBinaryOp, VContract, VExpr, VFunction, VType, VUnaryOp};
 
 /// Whether `expr` contains `/` or `%`.
 ///
@@ -503,6 +503,306 @@ fn declare_calls(function: &VFunction, roots: &[(&VExpr, Option<VType>)], out: &
   }
 }
 
+/// The plain (last `::` segment) name of a possibly qualified name.
+fn plain_segment(name: &str) -> &str {
+  name.rsplit("::").next().unwrap_or(name)
+}
+
+/// One callee contract instantiated at one call site: the callee's
+/// premises (its `#[requires]` plus parameter refinements, with
+/// the actual arguments substituted) and one `ensures` conclusion
+/// (with `result` bound to the call term itself).
+#[derive(Debug, Clone)]
+struct Instantiation {
+  premises: Vec<VExpr>,
+  conclusion: VExpr,
+}
+
+/// Lookup context for modular instantiation over one function's
+/// registry.
+struct ModularContext<'a> {
+  contracts: &'a [VContract],
+  by_name: BTreeMap<String, usize>,
+  /// Display names of contracts that can reach the caller through
+  /// the call graph (including the caller itself): instantiating
+  /// those would let a function assume its own (or a mutually
+  /// recursive partner's) ensures circularly, so they stay
+  /// uninterpreted in the caller's obligation.
+  excluded: BTreeSet<String>,
+}
+
+impl<'a> ModularContext<'a> {
+  fn new(function: &'a VFunction) -> Self {
+    let contracts = &function.callee_contracts;
+    let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
+    for (index, contract) in contracts.iter().enumerate() {
+      for name in &contract.names {
+        by_name.entry(name.clone()).or_insert(index);
+      }
+    }
+    let mut excluded = BTreeSet::new();
+    for (index, contract) in contracts.iter().enumerate() {
+      if reaches_contract(index, &function.function, contracts, &by_name) {
+        excluded.insert(contract.function.clone());
+      }
+    }
+    Self {
+      contracts,
+      by_name,
+      excluded,
+    }
+  }
+
+  fn contract_for(&self, name: &str) -> Option<usize> {
+    self
+      .by_name
+      .get(name)
+      .or_else(|| self.by_name.get(plain_segment(name)))
+      .copied()
+  }
+}
+
+/// Whether the contract at `start` is, or can reach by following
+/// body call names through the registry, the contract for
+/// `target_display`.
+fn reaches_contract(
+  start: usize,
+  target_display: &str,
+  contracts: &[VContract],
+  by_name: &BTreeMap<String, usize>,
+) -> bool {
+  let target_plain = plain_segment(target_display);
+  let mut visited: BTreeSet<usize> = BTreeSet::new();
+  let mut stack = vec![start];
+  while let Some(index) = stack.pop() {
+    if !visited.insert(index) {
+      continue;
+    }
+    let contract = &contracts[index];
+    if contract.function == target_display || plain_segment(&contract.function) == target_plain {
+      return true;
+    }
+    for call in &contract.calls {
+      if let Some(&next) = by_name
+        .get(call)
+        .or_else(|| by_name.get(plain_segment(call)))
+      {
+        stack.push(next);
+      } else if call == target_display || plain_segment(call) == target_plain {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+/// Simultaneous substitution (a sequential fold would rewrite
+/// variables captured inside an already-inserted argument).
+/// Returns `None` on capture: a replacement referencing a `let`
+/// binder's name would silently rebind under that binder.
+fn substitute_many(expr: &VExpr, subs: &[(String, VExpr)]) -> Option<VExpr> {
+  match expr {
+    VExpr::Var(name) => Some(
+      subs
+        .iter()
+        .find(|(from, _)| from == name)
+        .map_or_else(|| expr.clone(), |(_, to)| to.clone()),
+    ),
+    VExpr::IntLit(_) | VExpr::BoolLit(_) => Some(expr.clone()),
+    VExpr::Unary(op, operand) => Some(VExpr::Unary(*op, Box::new(substitute_many(operand, subs)?))),
+    VExpr::Binary(op, left, right) => Some(VExpr::Binary(
+      *op,
+      Box::new(substitute_many(left, subs)?),
+      Box::new(substitute_many(right, subs)?),
+    )),
+    VExpr::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => Some(VExpr::If {
+      cond: Box::new(substitute_many(cond, subs)?),
+      then_branch: Box::new(substitute_many(then_branch, subs)?),
+      else_branch: Box::new(substitute_many(else_branch, subs)?),
+    }),
+    VExpr::Let { name, value, body } => {
+      if subs.iter().any(|(_, to)| to.references(name)) {
+        return None;
+      }
+      let value = substitute_many(value, subs)?;
+      let inner: Vec<(String, VExpr)> = subs
+        .iter()
+        .filter(|(from, _)| from != name)
+        .cloned()
+        .collect();
+      Some(VExpr::Let {
+        name: name.clone(),
+        value: Box::new(value),
+        body: Box::new(substitute_many(body, &inner)?),
+      })
+    },
+    VExpr::Call { name, args } => {
+      let mut substituted = Vec::with_capacity(args.len());
+      for arg in args {
+        substituted.push(substitute_many(arg, subs)?);
+      }
+      Some(VExpr::Call {
+        name: name.clone(),
+        args: substituted,
+      })
+    },
+  }
+}
+
+/// Instantiates `contract` at the call term `call` (arity already
+/// checked by the caller), or `None` when a substitution captures.
+fn instantiate(contract: &VContract, call: &VExpr) -> Option<Vec<Instantiation>> {
+  let VExpr::Call { args, .. } = call else {
+    return None;
+  };
+  if contract.params.iter().any(|(name, _)| name == "result") {
+    return None;
+  }
+  let param_subs: Vec<(String, VExpr)> = contract
+    .params
+    .iter()
+    .zip(args)
+    .map(|((name, _), arg)| (name.clone(), arg.clone()))
+    .collect();
+  // Duplicate parameter names would make substitution ambiguous.
+  let param_names: BTreeSet<&str> = param_subs.iter().map(|(name, _)| name.as_str()).collect();
+  if param_names.len() != param_subs.len() {
+    return None;
+  }
+  let mut premises = Vec::with_capacity(contract.requires.len());
+  for require in &contract.requires {
+    premises.push(substitute_many(require, &param_subs)?);
+  }
+  let mut all_subs = param_subs;
+  all_subs.push(("result".to_owned(), call.clone()));
+  let mut out = Vec::with_capacity(contract.ensures.len());
+  for ensure in &contract.ensures {
+    let conclusion = substitute_many(ensure, &all_subs)?;
+    if contains_div_or_mod(&conclusion) || premises.iter().any(contains_div_or_mod) {
+      continue;
+    }
+    out.push(Instantiation {
+      premises: premises.clone(),
+      conclusion,
+    });
+  }
+  Some(out)
+}
+
+fn instantiation_key(instantiation: &Instantiation) -> String {
+  let mut key = String::new();
+  for premise in &instantiation.premises {
+    key.push_str(&emit_smt_expr(premise));
+    key.push(';');
+  }
+  key.push_str("=>");
+  key.push_str(&emit_smt_expr(&instantiation.conclusion));
+  key
+}
+
+/// Walks `expr` collecting one [`Instantiation`] per
+/// (call site, ensures clause) pair. Calls introduced by an
+/// instantiated ensures are themselves instantiated, with the
+/// callee pushed on `stack` so recursive and mutually recursive
+/// contracts terminate instead of unfolding forever. Calls in the
+/// original expression are walked at the caller's stack level.
+fn collect_from(
+  expr: &VExpr,
+  ctx: &ModularContext<'_>,
+  stack: &mut Vec<String>,
+  out: &mut Vec<Instantiation>,
+  seen: &mut BTreeSet<String>,
+) {
+  match expr {
+    VExpr::Call { name, args } => {
+      if let Some(index) = ctx.contract_for(name) {
+        let contract = &ctx.contracts[index];
+        if !ctx.excluded.contains(&contract.function)
+          && !stack.iter().any(|active| active == &contract.function)
+          && args.len() == contract.params.len()
+          && let Some(instantiations) = instantiate(contract, expr)
+        {
+          let mut fresh = Vec::new();
+          for instantiation in instantiations {
+            if seen.insert(instantiation_key(&instantiation)) {
+              fresh.push(instantiation);
+            }
+          }
+          for instantiation in &fresh {
+            out.push(instantiation.clone());
+          }
+          stack.push(contract.function.clone());
+          for instantiation in &fresh {
+            for premise in &instantiation.premises {
+              collect_from(premise, ctx, stack, out, seen);
+            }
+            collect_from(&instantiation.conclusion, ctx, stack, out, seen);
+          }
+          stack.pop();
+        }
+      }
+      for arg in args {
+        collect_from(arg, ctx, stack, out, seen);
+      }
+    },
+    VExpr::Unary(_, operand) => collect_from(operand, ctx, stack, out, seen),
+    VExpr::Binary(_, left, right) => {
+      collect_from(left, ctx, stack, out, seen);
+      collect_from(right, ctx, stack, out, seen);
+    },
+    VExpr::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      collect_from(cond, ctx, stack, out, seen);
+      collect_from(then_branch, ctx, stack, out, seen);
+      collect_from(else_branch, ctx, stack, out, seen);
+    },
+    VExpr::Let { value, body, .. } => {
+      collect_from(value, ctx, stack, out, seen);
+      collect_from(body, ctx, stack, out, seen);
+    },
+    VExpr::Var(_) | VExpr::IntLit(_) | VExpr::BoolLit(_) => {},
+  }
+}
+
+/// Every callee contract instantiated at a call site occurring in
+/// `roots`, deduplicated. Instantiation is per call site: the
+/// callee's ensures with its parameters bound to the actual
+/// arguments and `result` bound to the call term, asserted only
+/// under its requires — discharging those requires from the
+/// caller's hypotheses is therefore the caller's obligation, not
+/// an assumption (see [`VContract`]).
+fn collect_instantiations(ctx: &ModularContext<'_>, roots: &[&VExpr]) -> Vec<Instantiation> {
+  let mut out = Vec::new();
+  let mut seen = BTreeSet::new();
+  let mut stack = Vec::new();
+  for root in roots {
+    collect_from(root, ctx, &mut stack, &mut out, &mut seen);
+  }
+  out
+}
+
+fn instantiation_assert(instantiation: &Instantiation) -> String {
+  let conclusion = emit_smt_expr(&instantiation.conclusion);
+  match instantiation.premises.len() {
+    0 => format!("(assert {conclusion})\n"),
+    1 => format!(
+      "(assert (=> {} {conclusion}))\n",
+      emit_smt_expr(&instantiation.premises[0])
+    ),
+    _ => {
+      let premises: Vec<String> = instantiation.premises.iter().map(emit_smt_expr).collect();
+      format!("(assert (=> (and {}) {conclusion}))\n", premises.join(" "))
+    },
+  }
+}
+
 #[allow(
   clippy::format_push_string,
   reason = "one formatted append per line reads clearer"
@@ -526,9 +826,11 @@ fn assert_hypotheses(function: &VFunction, out: &mut String) {
 /// Emits the proof obligation for one clause.
 ///
 /// Parameters and `result` are declared, `result` is tied to the
-/// body, hypotheses are asserted, and the negation of the clause is
-/// asserted, followed by `(check-sat)`. Returns `None` when the body
-/// or clause did not lower.
+/// body, hypotheses are asserted, instantiated same-package
+/// callee contracts (see [`VContract`]) are asserted at their call
+/// sites, and the negation of the clause is asserted, followed by
+/// `(check-sat)`. Returns `None` when the body or clause did not
+/// lower.
 #[must_use]
 #[allow(
   clippy::format_push_string,
@@ -568,15 +870,40 @@ pub fn emit_proof_obligation(function: &VFunction, clause_expr: &VExpr) -> Optio
       roots.push((expr, Some(VType::Bool)));
     }
   }
+  // G4: instantiate same-package callee contracts at every call
+  // site in the body, the clause, and the hypotheses. Calls that
+  // instantiation introduces (inside a callee's ensures) also need
+  // declarations, so their expressions join the declare roots.
+  let ctx = ModularContext::new(function);
+  let root_exprs: Vec<&VExpr> = roots.iter().map(|(expr, _)| *expr).collect();
+  let instantiations = collect_instantiations(&ctx, &root_exprs);
+  let extra_exprs: Vec<VExpr> = instantiations
+    .iter()
+    .flat_map(|instantiation| {
+      instantiation
+        .premises
+        .iter()
+        .chain(std::iter::once(&instantiation.conclusion))
+        .cloned()
+        .collect::<Vec<VExpr>>()
+    })
+    .collect();
+  let mut declare_roots = roots.clone();
+  for expr in &extra_exprs {
+    declare_roots.push((expr, Some(VType::Bool)));
+  }
   let mut out = String::new();
   header(function, &mut out);
-  declare_calls(function, &roots, &mut out);
+  declare_calls(function, &declare_roots, &mut out);
   out.push_str(&format!(
     "(declare-const result {})\n",
     function.return_type.smt_name()
   ));
   out.push_str(&format!("(assert (= result {}))\n", emit_smt_expr(body)));
   assert_hypotheses(function, &mut out);
+  for instantiation in &instantiations {
+    out.push_str(&instantiation_assert(instantiation));
+  }
   out.push_str(&format!("(assert (not {}))\n", emit_smt_expr(clause_expr)));
   out.push_str("(check-sat)\n(get-model)\n");
   Some(out)
@@ -747,12 +1074,30 @@ pub fn emit_loop_invariant_obligation(
     .map(|(name, _)| name.as_str())
     .chain(std::iter::once("result"))
     .collect();
+  // G4: same modular instantiation as proof obligations, over the
+  // invariant/guard/hypothesis roots.
+  let ctx = ModularContext::new(function);
+  let instantiations = collect_instantiations(&ctx, &roots);
+  let extra_exprs: Vec<VExpr> = instantiations
+    .iter()
+    .flat_map(|instantiation| {
+      instantiation
+        .premises
+        .iter()
+        .chain(std::iter::once(&instantiation.conclusion))
+        .cloned()
+        .collect::<Vec<VExpr>>()
+    })
+    .collect();
   let mut out = String::new();
   header(function, &mut out);
-  let call_roots: Vec<(&VExpr, Option<VType>)> = roots
+  let mut call_roots: Vec<(&VExpr, Option<VType>)> = roots
     .iter()
     .map(|expr| (*expr, Some(VType::Bool)))
     .collect();
+  for expr in &extra_exprs {
+    call_roots.push((expr, Some(VType::Bool)));
+  }
   declare_calls(function, &call_roots, &mut out);
   for name in bool_vars.union(&int_vars) {
     if declared.contains(name.as_str()) {
@@ -769,6 +1114,9 @@ pub fn emit_loop_invariant_obligation(
     ));
   }
   assert_hypotheses(function, &mut out);
+  for instantiation in &instantiations {
+    out.push_str(&instantiation_assert(instantiation));
+  }
   for assumption in assumptions {
     out.push_str(&format!("(assert {})\n", emit_smt_expr(assumption)));
   }

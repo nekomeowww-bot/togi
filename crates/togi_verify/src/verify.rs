@@ -7,7 +7,7 @@ use togi_db::Diagnostic;
 
 use crate::{
   discharge::{Discharge, count_status, resolve_open_goal},
-  ir::{AxiomEntry, VFunction},
+  ir::{AxiomEntry, VContract, VFunction},
   receipt::{VerificationDiagnostic, VerificationReceipt},
   smt::{self, Solver, SolverResult, Z3Solver},
 };
@@ -285,6 +285,89 @@ fn pure_callees(
   pure_callees
 }
 
+/// Builds the modular contract registry (G4) from the lowered
+/// package: one [`VContract`] per pure callee (no effects, the
+/// same set [`pure_callees`] admits as pure `Call`s) whose every
+/// contract clause lowered without `/` or `%`. A callee with any
+/// unsupported/div-mod clause contributes no contract at all —
+/// an unlowered contract is never assumed. This reuses the
+/// existing whole-package `lower_all` seam; no new salsa query or
+/// per-file registry is introduced.
+fn callee_contracts(functions: &[VFunction], pure_callees: &BTreeSet<String>) -> Vec<VContract> {
+  let mut contracts = Vec::new();
+  for function in functions {
+    let plain = function
+      .function
+      .rsplit("::")
+      .next()
+      .unwrap_or(&function.function);
+    if !pure_callees.contains(&function.function) && !pure_callees.contains(plain) {
+      continue;
+    }
+    if function.params.iter().any(|(name, _)| name == "result") {
+      continue;
+    }
+    let lowered = |exprs: &[Option<crate::ir::VExpr>]| -> Option<Vec<crate::ir::VExpr>> {
+      let mut out = Vec::with_capacity(exprs.len());
+      for expr in exprs {
+        let expr = expr.as_ref()?;
+        if smt::contains_div_or_mod(expr) {
+          return None;
+        }
+        out.push(expr.clone());
+      }
+      Some(out)
+    };
+    let requires_exprs: Vec<Option<crate::ir::VExpr>> = function
+      .requires
+      .iter()
+      .map(|clause| clause.expr.clone())
+      .chain(
+        function
+          .refinements
+          .iter()
+          .filter(|guard| !guard.is_return)
+          .map(|guard| guard.expr.clone()),
+      )
+      .collect();
+    let ensures_exprs: Vec<Option<crate::ir::VExpr>> = function
+      .ensures
+      .iter()
+      .map(|clause| clause.expr.clone())
+      .chain(
+        function
+          .refinements
+          .iter()
+          .filter(|guard| guard.is_return)
+          .map(|guard| guard.expr.clone()),
+      )
+      .collect();
+    let (Some(requires), Some(ensures)) = (lowered(&requires_exprs), lowered(&ensures_exprs))
+    else {
+      continue;
+    };
+    if ensures.is_empty() {
+      continue;
+    }
+    let mut names = vec![function.function.clone()];
+    if plain != function.function && !names.iter().any(|name| name == plain) {
+      names.push(plain.to_owned());
+    }
+    contracts.push(VContract {
+      names,
+      function: function.function.clone(),
+      params: function.params.clone(),
+      requires,
+      ensures,
+      calls: function
+        .body
+        .as_ref()
+        .map_or_else(std::collections::BTreeSet::new, crate::ir::VExpr::calls),
+    });
+  }
+  contracts
+}
+
 fn lower_all(
   pending: &[PendingFunction],
   bodies: &[togi_hir::BodyWithSourceMap],
@@ -379,7 +462,15 @@ pub fn verify_package_with_solver(
   let mut receipt = VerificationReceipt::default();
   let collected = collect(db, package, only_prefix, &mut receipt);
   let pure = pure_callees(&collected.pending, &collected.bodies);
-  let functions = lower_all(&collected.pending, &collected.bodies, &pure, &mut receipt);
+  let mut functions = lower_all(&collected.pending, &collected.bodies, &pure, &mut receipt);
+  // G4: attach the same-package contract registry so discharge
+  // (and later `--emit-smt` over `receipt.functions`) instantiates
+  // callee `ensures` at call sites instead of leaving callees as
+  // unconstrained uninterpreted functions.
+  let contracts = callee_contracts(&functions, &pure);
+  for function in &mut functions {
+    function.callee_contracts.clone_from(&contracts);
+  }
 
   for (index, (entry, with)) in collected.pending.iter().zip(&collected.bodies).enumerate() {
     if !matches_only(only_prefix, &entry.file, &entry.display_name) {

@@ -19,6 +19,7 @@ pub use types::{
   AxiomEntry,
   VBinaryOp,
   VClause,
+  VContract,
   VExpr,
   VFunction,
   VLoopInvariant,

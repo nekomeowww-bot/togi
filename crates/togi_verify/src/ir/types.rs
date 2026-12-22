@@ -295,6 +295,51 @@ pub struct VLoopInvariant {
   pub unsupported_reason: Option<String>,
 }
 
+/// The declared contract of one same-package pure callee.
+///
+/// Carried on every lowered function in the package (see
+/// [`VFunction::callee_contracts`]) so SMT emission can instantiate
+/// it at call sites without a separate registry parameter.
+///
+/// Semantics (modular verification, G4): ALL declared contracts
+/// whose clauses lowered into the SMT fragment without `/` or `%`
+/// are assumed at call sites — the standard modular contract
+/// semantics in which a caller is checked against callee contracts
+/// and each callee body is checked against its own contracts
+/// separately. A caller verdict is therefore conditional on the
+/// callee contracts it used; the callee's own obligation is still
+/// reported independently in the receipt (a false callee `ensures`
+/// is a counterexample there, and compiled calls are additionally
+/// runtime-guarded), so assuming a contract never hides its
+/// refutation. Contracts with any unsupported or `/`/`%` clause are
+/// excluded entirely: an unlowered contract is not assumed.
+/// `ensures` are instantiated only under `requires` (the callee's
+/// `#[requires]` plus parameter refinements), so a caller that
+/// cannot establish the callee's requires from its own hypotheses
+/// does not get the contract for free.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VContract {
+  /// Names a call site may use for this callee: the display name
+  /// (`Type::method`) and the plain name, mirroring `pure_callees`.
+  pub names: Vec<String>,
+  /// The callee's display name (`Type::method` for a method).
+  pub function: String,
+  /// Callee parameters, in order: name and IR type.
+  pub params: Vec<(String, VType)>,
+  /// Premises: lowered `#[requires]` expressions followed by
+  /// parameter-refinement expressions (with `self` already bound
+  /// to the parameter name).
+  pub requires: Vec<VExpr>,
+  /// Conclusions: lowered `#[ensures]` expressions followed by
+  /// return-refinement expressions (`result` refers to the
+  /// callee's return value).
+  pub ensures: Vec<VExpr>,
+  /// Callee names called by the callee's lowered body, used to
+  /// keep recursive/mutually-recursive callees from assuming the
+  /// caller (and each other) circularly.
+  pub calls: BTreeSet<String>,
+}
+
 /// A pure function lowered into the Core Verification IR.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VFunction {
@@ -319,6 +364,13 @@ pub struct VFunction {
   pub refinements: Vec<VRefinement>,
   /// `#[invariant(...)]` clauses on `while` loops, in source order.
   pub loop_invariants: Vec<VLoopInvariant>,
+  /// Declared contracts of same-package pure callees, attached by
+  /// `verify_package` after lowering (empty for standalone
+  /// lowering): SMT emission instantiates them at call sites.
+  /// Carrying the registry here keeps emission working for the
+  /// receipt's `functions` (e.g. `--emit-smt`) with no extra
+  /// parameter threaded through callers.
+  pub callee_contracts: Vec<VContract>,
 }
 
 impl VFunction {

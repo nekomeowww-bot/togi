@@ -174,6 +174,8 @@ pub fn lower_function_with_package_tags(
     ensures,
     refinements,
     loop_invariants,
+    // Attached later by `verify_package` (see `VFunction`).
+    callee_contracts: Vec::new(),
   }
 }
 

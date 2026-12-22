@@ -22,7 +22,16 @@ mod verify;
 #[cfg(test)]
 mod tests;
 
-pub use ir::{AxiomEntry, VClause, VExpr, VFunction, VLoopInvariant, VRefinement, VType};
+pub use ir::{
+  AxiomEntry,
+  VClause,
+  VContract,
+  VExpr,
+  VFunction,
+  VLoopInvariant,
+  VRefinement,
+  VType,
+};
 pub use lean::OpenGoal;
 pub use receipt::{ContractObligation, VerificationDiagnostic, VerificationReceipt, json_string};
 pub use smt::{FixedSolver, FnSolver, Solver, SolverResult, Z3Solver};
