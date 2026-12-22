@@ -331,20 +331,29 @@ fn completion_advertised_and_returns_real_items() {
   assert!(initialize.contains("\".\""), "{initialize}");
   assert!(initialize.contains("\":\""), "{initialize}");
 
-  // After `point.`: Point fields and common methods.
+  // After `point.`: Point fields only — the blanket collection /
+  // Option methods do not apply to a struct receiver (G12).
   let member = by_id(&messages, 2);
   assert!(member.contains("\"label\":\"x\""), "{member}");
   assert!(member.contains("\"label\":\"y\""), "{member}");
-  assert!(member.contains("\"label\":\"map\""), "{member}");
-  assert!(member.contains("\"label\":\"isSome\""), "{member}");
-  assert!(member.contains("\"label\":\"unwrapOr\""), "{member}");
+  for absent in ["map", "isSome", "unwrapOr", "push", "keys", "toString"] {
+    assert!(
+      !member.contains(&format!("\"label\":\"{absent}\"")),
+      "blanket {absent} must not complete on Point: {member}"
+    );
+  }
 
-  // After `Shape::`: enum variants and associated helpers.
+  // After `Shape::`: enum variants; `Shape` derives no helpers, so
+  // the derived-associated names stay out (G12).
   let associated = by_id(&messages, 3);
   assert!(associated.contains("\"label\":\"Circle\""), "{associated}");
   assert!(associated.contains("\"label\":\"Empty\""), "{associated}");
-  assert!(associated.contains("\"label\":\"decode\""), "{associated}");
-  assert!(associated.contains("\"label\":\"inspect\""), "{associated}");
+  for absent in ["decode", "inspect", "encode", "new"] {
+    assert!(
+      !associated.contains(&format!("\"label\":\"{absent}\"")),
+      "helper {absent} must not complete on non-deriving Shape: {associated}"
+    );
+  }
 
   // At `total`: the filtered result keeps the local (and drops the
   // unrelated top-level items and keywords).
