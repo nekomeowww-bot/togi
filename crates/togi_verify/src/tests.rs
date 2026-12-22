@@ -50,6 +50,95 @@ fn clean_contracts_are_runtime_guarded_without_solver() {
   assert_eq!(receipt.open_goals[0].goal_name, "bump_hit");
 }
 
+fn obligation<'a>(
+  receipt: &'a super::VerificationReceipt,
+  function: &str,
+  kind: &str,
+) -> &'a super::ContractObligation {
+  receipt
+    .obligations
+    .iter()
+    .find(|obligation| obligation.function == function && obligation.kind == kind)
+    .unwrap_or_else(|| panic!("no {kind} obligation for {function}: {receipt:?}"))
+}
+
+#[test]
+fn total_obligation_is_proven_for_legit_termination() {
+  // S26 (m4 receipt half): a legit `#[total]`/`#[decreases]` function
+  // must appear on the receipt even though it has no contract clauses.
+  let source = "#[total]\n#[decreases(n)]\n\
+                fn fact(n: Int) -> Int = if n <= 0 { 1 } else { n * fact(n - 1) }\n";
+  let receipt = run_receipt(source, None, &unavailable());
+  let total = obligation(&receipt, "fact", "total");
+  assert_eq!(total.status, "proven", "{receipt:?}");
+  assert_eq!(total.name.as_deref(), Some("n"), "{receipt:?}");
+  assert_eq!(receipt.obligation_count(), 1, "{receipt:?}");
+  assert_eq!(receipt.proven, 1, "{receipt:?}");
+  assert!(receipt.is_strictly_proven(), "{receipt:?}");
+  assert!(receipt.diagnostics.is_empty(), "{receipt:?}");
+}
+
+#[test]
+fn total_obligation_is_an_error_when_termination_fails() {
+  let source = "#[total]\n#[decreases(n)]\nfn down(n: Int) -> Int = down(n - 1)\n";
+  let receipt = run_receipt(source, None, &unavailable());
+  let total = obligation(&receipt, "down", "total");
+  assert_eq!(total.status, "error", "{receipt:?}");
+  assert_eq!(receipt.errors, 1, "{receipt:?}");
+  assert_eq!(receipt.proven, 0, "{receipt:?}");
+  assert!(
+    receipt
+      .diagnostics
+      .iter()
+      .any(|d| d.code == "togi/termination" && d.severity == "error"),
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn total_obligation_is_an_error_for_number_measure() {
+  // The Number-measure diagnostic is reported at the item, not at a
+  // call site; it must still be attributed to this function's total
+  // obligation.
+  let source = "#[total]\n#[decreases(x)]\n\
+                fn frac(x: Number) -> Number = if x == 0 { 0 } else { frac(x - 1) }\n";
+  let receipt = run_receipt(source, None, &unavailable());
+  let total = obligation(&receipt, "frac", "total");
+  assert_eq!(total.status, "error", "{receipt:?}");
+  assert_eq!(receipt.errors, 1, "{receipt:?}");
+}
+
+#[test]
+fn total_obligation_respects_only_prefix() {
+  let source = "#[total]\n#[decreases(n)]\n\
+                fn fact(n: Int) -> Int = if n <= 0 { 1 } else { n * fact(n - 1) }\n";
+  let none = run_receipt(source, Some("nomatch"), &unavailable());
+  assert_eq!(none.obligation_count(), 0, "{none:?}");
+}
+
+#[test]
+fn param_refinement_is_a_runtime_guarded_obligation() {
+  // S26 (m4 receipt half): a parameter refinement (`x: Pos`) is an
+  // entry hypothesis the runtime guards at the boundary; it must be
+  // listed, not silently assumed. The return refinement keeps its
+  // existing `ensures` obligation below.
+  let source = "type Pos = Int where self > 0\n\
+                #[ensures(result == x + 1)]\n\
+                fn inc(x: Pos) -> Int = x + 1\n";
+  let receipt = run_receipt(source, None, &unavailable());
+  let refinement = obligation(&receipt, "inc", "refinement");
+  assert_eq!(refinement.name.as_deref(), Some("x"), "{receipt:?}");
+  assert_eq!(refinement.status, "runtime-guarded", "{receipt:?}");
+  assert_eq!(
+    obligation(&receipt, "inc", "ensures").status,
+    "runtime-guarded"
+  );
+  assert_eq!(receipt.obligation_count(), 2, "{receipt:?}");
+  assert_eq!(receipt.runtime_guarded, 2, "{receipt:?}");
+  assert_eq!(receipt.proven, 0, "{receipt:?}");
+  assert!(!receipt.is_strictly_proven(), "{receipt:?}");
+}
+
 #[test]
 fn broken_contract_is_an_error_obligation() {
   let source = "#[requires(x)]\nfn f(x: Int) -> Int = x\n";

@@ -33,8 +33,11 @@ pub struct ContractObligation {
   pub file: String,
   /// The owning function's name (`Type::name` for a method).
   pub function: String,
-  /// `"requires"`, `"ensures"`, or `"invariant"` (a struct
-  /// `#[invariant(...)]`, reported on `<Struct>::invariant_<i>`).
+  /// `"requires"`, `"ensures"`, `"invariant"` (a struct
+  /// `#[invariant(...)]`, reported on `<Struct>::invariant_<i>`),
+  /// `"total"` (`#[total]`/`#[decreases(...)]` termination, S26), or
+  /// `"refinement"` (a parameter refinement guard; return
+  /// refinements keep their existing `ensures` listing).
   pub kind: String,
   /// The clause label, when written (`#[requires(valid: …)]`).
   pub name: Option<String>,

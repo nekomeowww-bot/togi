@@ -132,6 +132,78 @@ fn verify_clean_contracts_print_receipt_and_exit_0() {
 }
 
 #[test]
+fn verify_receipt_lists_total_obligation() {
+  // S26 (m4 receipt half): a legit `#[total]` function with no
+  // contract clauses must not receipt as zero obligations.
+  let dir = root("total-listed");
+  write(
+    &dir,
+    "main.tg",
+    "#[total]\n#[decreases(n)]\n\
+     fn fact(n: Int) -> Int = if n <= 0 { 1 } else { n * fact(n - 1) }\n",
+  );
+
+  let (status, stdout, _) = run(&dir, &[dir.join("main.tg").to_str().unwrap()]);
+  assert_eq!(status, 0, "total-only file must verify: {stdout}");
+  assert!(
+    stdout.contains("contract obligations: 1 (0 runtime-guarded, 1 proven"),
+    "summary must count the total obligation: {stdout}"
+  );
+  assert!(
+    stdout.contains("fact total (n) [proven]"),
+    "text receipt must list the total obligation: {stdout}"
+  );
+
+  let (status, stdout, _) = run(&dir, &["--json", dir.join("main.tg").to_str().unwrap()]);
+  assert_eq!(status, 0, "{stdout}");
+  assert!(
+    stdout.contains("\"kind\":\"total\"") && stdout.contains("\"name\":\"n\""),
+    "JSON receipt must carry the total obligation: {stdout}"
+  );
+  assert!(
+    stdout.contains("\"summary\":{\"obligations\":1,\"proven\":1"),
+    "JSON summary must agree with the text receipt: {stdout}"
+  );
+}
+
+#[test]
+fn verify_receipt_lists_param_refinement() {
+  // S26 (m4 receipt half): a `Pos`-refined parameter must appear
+  // as a runtime-guarded refinement obligation, not only as a
+  // hypothesis inside open goals.
+  let dir = root("refinement-listed");
+  write(
+    &dir,
+    "main.tg",
+    "type Pos = Int where self > 0\n\
+     #[ensures(result == x + 1)]\n\
+     fn inc(x: Pos) -> Int = x + 1\n",
+  );
+
+  let (status, stdout, _) = run(&dir, &[dir.join("main.tg").to_str().unwrap()]);
+  assert_eq!(status, 0, "{stdout}");
+  assert!(
+    stdout.contains("inc refinement (x) [runtime-guarded]"),
+    "text receipt must list the refinement obligation: {stdout}"
+  );
+  assert!(
+    stdout.contains("contract obligations: 2 (2 runtime-guarded"),
+    "summary must count refinement + ensures: {stdout}"
+  );
+
+  let (status, stdout, _) = run(&dir, &["--json", dir.join("main.tg").to_str().unwrap()]);
+  assert_eq!(status, 0, "{stdout}");
+  assert!(
+    stdout.contains("\"kind\":\"refinement\"") && stdout.contains("\"name\":\"x\""),
+    "JSON receipt must carry the refinement obligation: {stdout}"
+  );
+  assert!(
+    stdout.contains("\"summary\":{\"obligations\":2"),
+    "JSON summary must agree with the text receipt: {stdout}"
+  );
+}
+
+#[test]
 fn verify_text_receipt_warns_when_solver_unavailable() {
   // `run` points `TOGI_Z3_BIN` at a nonexistent binary, so every
   // obligation is solver-unavailable: the text receipt must say so

@@ -4,11 +4,12 @@ use std::{
 };
 
 use togi_db::Diagnostic;
+use togi_kernel::ranges_overlap;
 
 use crate::{
   discharge::{Discharge, count_status, resolve_open_goal},
   ir::{AxiomEntry, VContract, VFunction},
-  receipt::{VerificationDiagnostic, VerificationReceipt},
+  receipt::{ContractObligation, VerificationDiagnostic, VerificationReceipt},
   smt::{self, Solver, SolverResult, Z3Solver},
 };
 
@@ -41,6 +42,12 @@ struct PendingFunction {
   display_name: String,
   plain_name: String,
   file_index: usize,
+  /// `#[total]` as written (S26); the termination checker skips
+  /// methods, recorded separately so the receipt can say so.
+  is_total: bool,
+  /// `#[decreases(...)]` argument text as written, when declared.
+  decreases: Option<String>,
+  is_method: bool,
   /// Callee names (as written in this file) whose type/purity came
   /// from another package's `@togi` tags, mapped to the receipt
   /// axiom reason naming that package and tag origin file.
@@ -253,6 +260,9 @@ fn collect(
         display_name: function,
         plain_name: item.name.clone(),
         file_index,
+        is_total: item.is_total,
+        decreases: item.decreases.clone(),
+        is_method: item.receiver.is_some(),
         package_tags: package_tags.clone(),
       });
       bodies.push(togi_hir::function_body_with_source_map(db, file, item.id));
@@ -502,6 +512,78 @@ fn check_requires(
   }
 }
 
+/// Whether a `togi/termination` error diagnostic in the receipt
+/// falls inside this function's own source ranges (its parameters,
+/// types, clauses, and body expressions — item-level termination
+/// diagnostics such as a `Number` measure land on the parameter).
+/// Diagnostics carry no owning function, so range attribution is
+/// the only link available here.
+fn termination_failed(
+  entry: &PendingFunction,
+  with: &togi_hir::BodyWithSourceMap,
+  receipt: &VerificationReceipt,
+) -> bool {
+  let map = &with.source_map;
+  let mut ranges: Vec<(u32, u32)> = Vec::new();
+  let collect_ranges = |ranges_in: &[togi_syntax::TextRange], ranges: &mut Vec<(u32, u32)>| {
+    for range in ranges_in {
+      ranges.push((u32::from(range.start()), u32::from(range.end())));
+    }
+  };
+  collect_ranges(&map.param_ranges, &mut ranges);
+  collect_ranges(&map.type_ranges, &mut ranges);
+  collect_ranges(&map.expr_ranges, &mut ranges);
+  collect_ranges(&map.requires_ranges, &mut ranges);
+  collect_ranges(&map.ensures_ranges, &mut ranges);
+  collect_ranges(&map.refinement_ranges, &mut ranges);
+  collect_ranges(&map.loop_invariant_ranges, &mut ranges);
+  receipt.diagnostics.iter().any(|diagnostic| {
+    diagnostic.file == entry.file
+      && diagnostic.code == "togi/termination"
+      && diagnostic.severity == "error"
+      && ranges
+        .iter()
+        .any(|&(start, end)| ranges_overlap(diagnostic.start, diagnostic.end, start, end))
+  })
+}
+
+/// Lists the `#[total]`/`#[decreases(...)]` termination verdict for
+/// one function (S26): the verdict is whatever the type checker's
+/// termination walk already decided — `proven` when no termination
+/// diagnostic lands in the function, `error` when one does.
+/// Methods are outside that walk, so they are listed
+/// `runtime-guarded`/`unsupported` rather than silently omitted.
+fn push_total_obligation(
+  entry: &PendingFunction,
+  with: &togi_hir::BodyWithSourceMap,
+  receipt: &mut VerificationReceipt,
+) {
+  if !entry.is_total && entry.decreases.is_none() {
+    return;
+  }
+  let (status, solver_status, unsupported_reason) = if entry.is_method {
+    (
+      "runtime-guarded",
+      Some("unsupported".to_owned()),
+      Some("termination check does not cover methods".to_owned()),
+    )
+  } else if termination_failed(entry, with, receipt) {
+    ("error", None, None)
+  } else {
+    ("proven", None, None)
+  };
+  receipt.obligations.push(ContractObligation {
+    file: entry.file.clone(),
+    function: entry.display_name.clone(),
+    kind: "total".to_owned(),
+    name: entry.decreases.as_ref().map(|text| text.trim().to_owned()),
+    status: status.to_owned(),
+    counterexample: None,
+    solver_status,
+    unsupported_reason,
+  });
+}
+
 fn matches_only(only_prefix: Option<&str>, file: &str, function: &str) -> bool {
   only_prefix.is_none_or(|prefix| file.starts_with(prefix) || function.starts_with(prefix))
 }
@@ -548,6 +630,7 @@ pub fn verify_package_with_solver(
       &entry.display_name,
       &mut receipt,
     );
+    push_total_obligation(entry, with, &mut receipt);
     Discharge {
       file: &entry.file,
       function_name: &entry.display_name,

@@ -131,13 +131,33 @@ impl Discharge<'_> {
         clause.expr.as_ref(),
       );
     }
-    for guard in &self.function.refinements {
+    for (guard_index, guard) in self.function.refinements.iter().enumerate() {
+      let range = with
+        .source_map
+        .refinement_ranges
+        .get(guard_index)
+        .map(|range| (u32::from(range.start()), u32::from(range.end())));
       if guard.is_return {
         self.push(
           receipt,
           "ensures",
           Some("return".to_owned()),
           None,
+          guard.unsupported_reason.clone(),
+          guard.expr.as_ref(),
+        );
+      } else {
+        // Parameter refinement (S26): an entry hypothesis the
+        // runtime guards at the boundary — listed so the receipt
+        // never silently assumes it. `push` discharges only
+        // `ensures` with the solver, so this stays
+        // `runtime-guarded` (or `error` over an error range,
+        // `unsupported` when it did not lower).
+        self.push(
+          receipt,
+          "refinement",
+          Some(guard.target.clone()),
+          range,
           guard.unsupported_reason.clone(),
           guard.expr.as_ref(),
         );
