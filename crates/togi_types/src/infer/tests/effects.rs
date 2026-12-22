@@ -372,3 +372,72 @@ export fn run() -> () {
     "{diagnostics:?}"
   );
 }
+
+#[test]
+fn top_level_alias_of_effect_polymorphic_fn_stays_polymorphic() {
+  // S27: a top-level `let` alias of an effect-polymorphic function
+  // re-instantiates its effect row at each use (a pure call first,
+  // then a handled `Fail` call), like the direct name does; the
+  // stored binding must not be closed to the pure row. An alias of
+  // a plain function still rejects an effectful callback.
+  let prefix = "\
+effect Fail {
+  ctl fail(msg: String) -> Never
+  ctl ask() -> Int
+}
+
+fn mapEff<A, B, e>(xs: Array<A>, f: fn(A) -> B with e) -> Array<B> with e {
+  let mut out: Array<B> = []
+  for x in xs {
+    out.push(f(x))
+  }
+  out
+}
+
+fn askOr(n: Int) -> Int with Fail {
+  if n < 0 {
+    ask()
+  } else {
+    n * 10
+  }
+}
+
+";
+  let source = format!(
+    "{prefix}\
+let myMap = mapEff
+
+console.log(JSON.stringify(myMap([1, 2, 3], x => x * 2)))
+
+console.log(JSON.stringify(handle myMap([2, -1], askOr) {{
+  ask() => resume(7)
+  fail(_) => [-1]
+}}))
+"
+  );
+  let diagnostics = check(&source);
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+  let source = format!(
+    "{prefix}\
+fn twice(xs: Array<Int>, f: fn(Int) -> Int) -> Array<Int> {{
+  let mut out: Array<Int> = []
+  for x in xs {{
+    out.push(f(x))
+  }}
+  out
+}}
+
+let plain = twice
+
+console.log(JSON.stringify(plain([1], askOr)))
+"
+  );
+  let diagnostics = check(&source);
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/effect-mismatch") && d.contains("Fail")),
+    "{diagnostics:?}"
+  );
+}

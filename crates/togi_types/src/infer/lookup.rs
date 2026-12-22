@@ -13,7 +13,9 @@ use super::{
   Body,
   CallArg,
   Checker,
+  EffectApp,
   EffectRow,
+  EffectVar,
   Expr,
   ExprId,
   ExternProvenance,
@@ -606,54 +608,98 @@ impl Checker<'_> {
   }
 
   /// Instantiates the `Unknown` holes of a stored top-level binding
-  /// type that sit inside a function type (S6b): a stored function
-  /// (`let g = Array::from`) is instantiated at each use like a
-  /// module-level generic function. Holes outside any function type
+  /// type that sit inside a function type (S6b), together with the
+  /// stored effect-row variables kept by binding storage: a stored
+  /// function (`let g = Array::from`, `let myMap = mapEff`) is
+  /// instantiated at each use like a module-level generic function,
+  /// effect rows included. Holes outside any function type
   /// (an empty array's element, `None`'s payload, a `.try` error
   /// slot) stay `Unknown` — they are undetermined, not generic —
   /// so a later use requiring a concrete type is a mismatch
   /// (annotate the binding to pin it) rather than a fresh variable
   /// that agrees with anything.
   pub(super) fn instantiate_unknown_holes(&mut self, ty: &Type) -> Type {
-    self.instantiate_unknown_holes_in(ty, false)
+    // One memo per instantiation: a stored row variable shared by
+    // an outer function row and a callback row (`with e` on both)
+    // must freshen to a single variable of this checker, or the
+    // call's result row and its callback row would disagree.
+    let mut row_memo: BTreeMap<u32, u32> = BTreeMap::new();
+    self.instantiate_unknown_holes_in(ty, false, &mut row_memo)
   }
 
-  fn instantiate_unknown_holes_in(&mut self, ty: &Type, in_function: bool) -> Type {
+  fn instantiate_unknown_holes_in(
+    &mut self,
+    ty: &Type,
+    in_function: bool,
+    row_memo: &mut BTreeMap<u32, u32>,
+  ) -> Type {
     match ty.data().clone() {
       TypeData::Unknown if in_function => self.fresh(),
-      TypeData::Array(elem) => Type::array(self.instantiate_unknown_holes_in(&elem, in_function)),
-      TypeData::Set(elem) => Type::set(self.instantiate_unknown_holes_in(&elem, in_function)),
+      TypeData::Array(elem) =>
+        Type::array(self.instantiate_unknown_holes_in(&elem, in_function, row_memo)),
+      TypeData::Set(elem) =>
+        Type::set(self.instantiate_unknown_holes_in(&elem, in_function, row_memo)),
       TypeData::Promise(elem) =>
-        Type::promise(self.instantiate_unknown_holes_in(&elem, in_function)),
+        Type::promise(self.instantiate_unknown_holes_in(&elem, in_function, row_memo)),
       TypeData::Map(key, value) => Type::map(
-        self.instantiate_unknown_holes_in(&key, in_function),
-        self.instantiate_unknown_holes_in(&value, in_function),
+        self.instantiate_unknown_holes_in(&key, in_function, row_memo),
+        self.instantiate_unknown_holes_in(&value, in_function, row_memo),
       ),
       TypeData::Tuple(elems) => Type::tuple(
         elems
           .iter()
-          .map(|elem| self.instantiate_unknown_holes_in(elem, in_function))
+          .map(|elem| self.instantiate_unknown_holes_in(elem, in_function, row_memo))
           .collect(),
       ),
       TypeData::Function {
         params,
         ret,
         effects,
-      } => Type::function_with_effects(
-        params
+      } => {
+        let params: Vec<Type> = params
           .iter()
-          .map(|param| self.instantiate_unknown_holes_in(param, true))
-          .collect(),
-        self.instantiate_unknown_holes_in(&ret, true),
-        effects,
-      ),
+          .map(|param| self.instantiate_unknown_holes_in(param, true, row_memo))
+          .collect();
+        let ret = self.instantiate_unknown_holes_in(&ret, true, row_memo);
+        // Stored row variables (kept by `prune_binding`) instantiate
+        // per use exactly like `Unknown` holes inside the function;
+        // effect arguments' holes freshen too. Rigid parameters
+        // pass through unchanged.
+        let effects = EffectRow {
+          effects: effects
+            .effects
+            .iter()
+            .map(|app| EffectApp {
+              decl: app.decl.clone(),
+              name: app.name.clone(),
+              args: app
+                .args
+                .iter()
+                .map(|arg| self.instantiate_unknown_holes_in(arg, true, row_memo))
+                .collect(),
+            })
+            .collect(),
+          vars: effects
+            .vars
+            .iter()
+            .map(|var| match var {
+              EffectVar::Var(id) => {
+                let fresh = *row_memo.entry(*id).or_insert_with(|| self.fresh_row_var());
+                EffectVar::Var(fresh)
+              },
+              param @ EffectVar::Param { .. } => param.clone(),
+            })
+            .collect(),
+        };
+        Type::function_with_effects(params, ret, effects)
+      },
       TypeData::Record { fields, tail } => Type::new(TypeData::Record {
         fields: fields
           .iter()
           .map(|(name, field_ty)| {
             (
               name.clone(),
-              self.instantiate_unknown_holes_in(field_ty, in_function),
+              self.instantiate_unknown_holes_in(field_ty, in_function, row_memo),
             )
           })
           .collect(),
@@ -664,13 +710,13 @@ impl Checker<'_> {
         name,
         args: args
           .iter()
-          .map(|arg| self.instantiate_unknown_holes_in(arg, in_function))
+          .map(|arg| self.instantiate_unknown_holes_in(arg, in_function, row_memo))
           .collect(),
       }),
       TypeData::Union(members) => Type::new(TypeData::Union(
         members
           .iter()
-          .map(|member| self.instantiate_unknown_holes_in(member, in_function))
+          .map(|member| self.instantiate_unknown_holes_in(member, in_function, row_memo))
           .collect(),
       )),
       _ => ty.clone(),

@@ -1237,7 +1237,10 @@ impl<'a> Checker<'a> {
       .iter()
       .map(|(name, ty, pattern)| BindingType {
         name: name.clone(),
-        ty: self.prune(ty),
+        // Stored bindings keep unbound row variables (see
+        // `prune_binding`): uses re-instantiate them per use, so an
+        // effect-polymorphic top-level alias stays polymorphic.
+        ty: self.prune_binding(ty),
         pattern: *pattern,
       })
       .collect();
