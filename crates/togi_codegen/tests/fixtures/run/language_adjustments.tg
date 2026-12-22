@@ -92,12 +92,12 @@ fn fail(flag: Bool) {
   'fine'
 }
 console.log(fail(false))
-let caught = fail(true).try
+let caught: Result<String, Unknown> = fail(true).try
 console.log(caught.ok)
 console.log(caught.error.message)
 
 fn impossible(x: Int) = unreachable('no x')
-let safe = impossible(3).try
+let safe: Result<Never, Unknown> = impossible(3).try
 console.log(safe.ok)
 console.log(safe.error.message)
 
@@ -112,13 +112,13 @@ fn explode() {
   let x = panic('letter')
   x
 }
-let caughtLetter = explode().try
+let caughtLetter: Result<String, Unknown> = explode().try
 console.log(caughtLetter.ok)
 console.log(caughtLetter.error.message)
 
 // `unreachable()` with no message throws `Error('unreachable')`.
 fn nowhere() = unreachable()
-let caughtNowhere = nowhere().try
+let caughtNowhere: Result<Never, Unknown> = nowhere().try
 console.log(caughtNowhere.ok)
 console.log(caughtNowhere.error.message)
 

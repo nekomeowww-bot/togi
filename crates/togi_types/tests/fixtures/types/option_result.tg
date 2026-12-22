@@ -62,14 +62,14 @@ let resPlain = okVal.unwrap()
 let converted = okOrErr(someVal)
 let propagated = valueOf(okVal)
 let propagatedOpt = valueOfOpt(someVal)
-let tried = tryText('1')
+let tried: Result<Unknown, Unknown> = tryText('1')
 
 let pending = makePending()
 let awaited = pending.await
 
 let nestedVal: Option<Option<Int>> = Some(None)
 let deepVal: Option<Option<Option<Int>>> = Some(Some(None))
-let wrappedNone = wrapValue(None)
+let wrappedNone: Option<Option<Unknown>> = wrapValue(None)
 let wrappedUnit = wrapValue(())
 let unitSlot: Option<()> = Some(())
 

@@ -22,14 +22,14 @@ let addOne = (opt: Option<Int>) => {
 console.log(addOne(Some(1)))
 console.log(addOne(None))
 
-let good = JSON.parse('\{"a": 1}').try
+let good: Result<Unknown, Unknown> = JSON.parse('\{"a": 1}').try
 console.log(JSON.stringify(good))
 
-let bad = JSON.parse('nope').try
+let bad: Result<Unknown, Unknown> = JSON.parse('nope').try
 console.log(bad.ok)
 console.log(bad.error.name)
 
-let thrown = eval('throw 42').try
+let thrown: Result<Unknown, Unknown> = eval('throw 42').try
 console.log(JSON.stringify(thrown))
 
 let boom = () => eval('throw \'kapow\'')

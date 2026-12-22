@@ -39,7 +39,8 @@ let sumPair = ((a, b)) => a + b
 console.log(sumPair((20, 22)))
 
 let personName = ({ name }) => name
-console.log(personName({ name: 'Bo', age: 3 }))
+let personArg = { name: 'Bo', age: 3 }
+console.log(personName(personArg))
 
 let annotated: fn((Int, Int)) -> Int = ((a, b)) => a * b
 console.log(annotated((6, 7)))

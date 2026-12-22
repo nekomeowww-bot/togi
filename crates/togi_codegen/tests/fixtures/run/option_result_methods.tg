@@ -45,19 +45,19 @@ console.log(okVal.unwrap())
 
 fn boomOpt(opt: Option<Int>) -> Int = opt.unwrap()
 
-let caughtOpt = boomOpt(None).try
+let caughtOpt: Result<Int, Unknown> = boomOpt(None).try
 console.log(caughtOpt.ok)
 console.log(caughtOpt.error.message)
 
 fn needOpt(opt: Option<Int>) -> Int = opt.expect('need a value')
 
-let caughtExpect = needOpt(None).try
+let caughtExpect: Result<Int, Unknown> = needOpt(None).try
 console.log(caughtExpect.ok)
 console.log(caughtExpect.error.message)
 
 fn boomRes(result: Result<Int, String>) -> Int = result.unwrap()
 
-let caughtRes = boomRes(Err('bad')).try
+let caughtRes: Result<Int, Unknown> = boomRes(Err('bad')).try
 console.log(caughtRes.ok)
 console.log(caughtRes.error.message)
 

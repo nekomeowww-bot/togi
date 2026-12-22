@@ -32,15 +32,15 @@ fn makeDelayed() = () => delayed('sync-fn').await
 
 console.log(makeDelayed()().await)
 
-let topValue = delayed('top-level').await
+let topValue: Unknown = delayed('top-level').await
 
 console.log(topValue)
 
-let settledOk = delayed('fine').await.try
+let settledOk: Result<Unknown, Unknown> = delayed('fine').await.try
 
 console.log(JSON.stringify(settledOk))
 
-let settledErr = failingWith('boom').await.try
+let settledErr: Result<Unknown, Unknown> = failingWith('boom').await.try
 
 console.log(JSON.stringify(settledErr))
 
@@ -53,7 +53,7 @@ fn attempt(ok: Bool) -> Unknown {
 console.log(attempt(true).await)
 console.log(JSON.stringify(attempt(false).await))
 
-let wrapped = delayed('rev').try.await
+let wrapped: Result<Unknown, Unknown> = delayed('rev').try.await
 
 console.log(wrapped.ok)
 console.log(wrapped.value.await)

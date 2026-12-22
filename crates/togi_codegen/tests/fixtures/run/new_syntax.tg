@@ -30,13 +30,13 @@ fn doubled() = (() => {
 console.log(doubled())
 
 // Postfix `.try` applies to the whole computation.
-let good = (() => {
+let good: Result<Int, Unknown> = (() => {
   let a = 2
   a * 3
 })().try
 console.log(JSON.stringify(good))
 
-let bad = (() => {
+let bad: Result<Int, Unknown> = (() => {
   JSON.parse('nope')
   1
 })().try
