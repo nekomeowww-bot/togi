@@ -265,24 +265,84 @@ fn collect(
   }
 }
 
+/// The dotted name of a HIR callee expression (`foo`, `Shape::Circle`,
+/// `ns.method`), when it is a plain name chain — mirroring the
+/// lowering in `ir::lower`, whose admission to the pure fragment
+/// also keys on this name.
+fn hir_callee_name(body: &togi_hir::Body, id: togi_hir::ExprId) -> Option<String> {
+  match body.expr(id) {
+    togi_hir::Expr::Name(name) => Some(name.clone()),
+    togi_hir::Expr::Path(segments) => Some(segments.join("::")),
+    togi_hir::Expr::Member { object, name } =>
+      hir_callee_name(body, *object).map(|base| format!("{base}.{name}")),
+    _ => None,
+  }
+}
+
+/// Every callee name called anywhere in a HIR body. A call through a
+/// computed callee (no plain name) is reported as `None`: it cannot
+/// be admitted as a pure call either.
+fn hir_body_call_names(body: &togi_hir::Body) -> Vec<Option<String>> {
+  body
+    .exprs
+    .iter()
+    .filter_map(|expr| match expr {
+      togi_hir::Expr::Call { callee, .. } => Some(hir_callee_name(body, *callee)),
+      _ => None,
+    })
+    .collect()
+}
+
+/// The set of callee names admitted as pure calls: functions whose
+/// declared effect row is empty *and* whose bodies only call admitted
+/// pure callees (a fixpoint, so direct and mutual recursion stay
+/// admitted). Declared-row purity alone is not enough: a function
+/// can declare no effects yet call an effect operation or an
+/// unverified callee in its body (`fn tick(x) { next() + x }`), and
+/// admitting it would model two distinct effectful calls as one
+/// deterministic term in callers' obligations.
 fn pure_callees(
   pending: &[PendingFunction],
   bodies: &[togi_hir::BodyWithSourceMap],
 ) -> BTreeSet<String> {
-  let mut pure_callees: BTreeSet<String> = BTreeSet::new();
-  for (entry, with) in pending.iter().zip(bodies) {
+  let mut candidates: BTreeSet<usize> = BTreeSet::new();
+  for (index, with) in bodies.iter().enumerate() {
     let has_effects = with
       .body
       .effects
       .as_ref()
       .is_some_and(|effects| !effects.is_empty());
     if !has_effects {
-      pure_callees.insert(entry.plain_name.clone());
-      pure_callees.insert(entry.display_name.clone());
+      candidates.insert(index);
     }
   }
-  pure_callees.remove("result");
-  pure_callees
+  let names_of = |candidates: &BTreeSet<usize>| -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for &index in candidates {
+      names.insert(pending[index].plain_name.clone());
+      names.insert(pending[index].display_name.clone());
+    }
+    names.remove("result");
+    names
+  };
+  loop {
+    let names = names_of(&candidates);
+    let mut impure: Vec<usize> = Vec::new();
+    for &index in &candidates {
+      let calls_foreign = hir_body_call_names(&bodies[index].body)
+        .iter()
+        .any(|name| name.as_ref().is_none_or(|name| !names.contains(name)));
+      if calls_foreign {
+        impure.push(index);
+      }
+    }
+    if impure.is_empty() {
+      return names;
+    }
+    for index in impure {
+      candidates.remove(&index);
+    }
+  }
 }
 
 /// Builds the modular contract registry (G4) from the lowered

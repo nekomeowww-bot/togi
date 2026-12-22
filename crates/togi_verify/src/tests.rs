@@ -317,6 +317,40 @@ fn loop_invariant_false_is_never_proven() {
 }
 
 #[test]
+fn loop_invariant_over_effectful_callee_is_not_proven() {
+  // `tick` calls the effect operation `next()` yet declares no
+  // effects, so it must not be admitted as a pure callee: the two
+  // `tick(0)` calls in preservation must not collapse into one
+  // deterministic term proving `a == b`.
+  let source = r"effect Counter { fn next() -> Int }
+fn tick(seed: Int) -> Int { next() + seed }
+export fn f(n: Int) -> Int with Counter {
+  let mut a = 0
+  let mut b = 0
+  #[invariant(a == b)]
+  while a < n {
+    a = a + tick(0)
+    b = b + tick(0)
+  }
+  a
+}
+";
+  let solver = super::FnSolver {
+    check_fn: |_smt: &str| SolverResult::Unsat,
+  };
+  let receipt = run_receipt(source, None, &solver);
+  assert_eq!(
+    receipt.obligations[0].status, "runtime-guarded",
+    "{receipt:?}"
+  );
+  assert_eq!(
+    receipt.obligations[0].solver_status.as_deref(),
+    Some("unsupported"),
+    "{receipt:?}"
+  );
+}
+
+#[test]
 fn loop_invariant_shadowed_in_body_is_not_proven() {
   // `x = x + 1` makes the outer `x` 1, but the shadowing `let x = 0`
   // must not rebind the substituted variable: the invariant refers to
