@@ -22,6 +22,7 @@ use super::{
   ItemId,
   MAX_DEPTH,
   MISSING_AWAIT_CODE,
+  NEEDS_TYPE_ANNOTATION_CODE,
   Package,
   Pattern,
   PatternId,
@@ -1044,6 +1045,43 @@ impl<'a> Checker<'a> {
     }
   }
 
+  /// Reports `togi/needs-type-annotation` for each unannotated
+  /// top-level `let` binding whose pruned type (after this item is
+  /// solved) still has an `Unknown` hole outside a function type
+  /// (S6b). The diagnostic names the binding and its inferred
+  /// type; a deliberate dynamic hole (a `.try` error payload) is
+  /// annotated (`Unknown`/`Extern`) to pass.
+  fn check_top_level_let_annotations(&mut self, bindings: &[BindingType]) {
+    for statement in self.body.statements.clone() {
+      let Statement::Let {
+        pattern, ty: None, ..
+      } = statement
+      else {
+        continue;
+      };
+      let mut leaves: Vec<(String, PatternId)> = Vec::new();
+      collect_pattern_leaves(&self.body, pattern, 0, &mut leaves);
+      for (name, leaf) in leaves {
+        if name == "_" {
+          continue;
+        }
+        let Some(binding) = bindings.iter().find(|binding| binding.pattern == leaf) else {
+          continue;
+        };
+        if super::lookup::undetermined_outside_function(&binding.ty) {
+          self.issues.push(TypeIssue::new(
+            NEEDS_TYPE_ANNOTATION_CODE,
+            format!(
+              "top-level `let {name}` needs a type annotation: its inferred type `{}` has an undetermined `Unknown` part outside a function type; annotate the binding so every use shares one type (for a deliberate dynamic value such as a `.try` error payload, annotate the hole `Unknown`)",
+              binding.ty
+            ),
+            IssueAt::Pattern(leaf),
+          ));
+        }
+      }
+    }
+  }
+
   #[allow(
     clippy::too_many_lines,
     reason = "the whole-body driver: seed, statements, tail, prune"
@@ -1191,7 +1229,7 @@ impl<'a> Checker<'a> {
         )
       })
       .collect();
-    let bindings = self
+    let bindings: Vec<BindingType> = self
       .bindings
       .iter()
       .map(|(name, ty, pattern)| BindingType {
@@ -1200,6 +1238,18 @@ impl<'a> Checker<'a> {
         pattern: *pattern,
       })
       .collect();
+    // S6b (Rust-style B′): a top-level `let` resolves once at its
+    // declaration; an undetermined binding (an `Unknown` hole
+    // outside a function type after this item is solved) is
+    // reported here, at the declaration, instead of being
+    // re-typed per use. Annotated bindings, fn-typed bindings
+    // (per-use instantiation), and `Extern` bindings are exempt.
+    if matches!(
+      self.tree.items.get(self.item_id.index()),
+      Some(Item::TopLevel(_))
+    ) {
+      self.check_top_level_let_annotations(&bindings);
+    }
     let param_types: Vec<Type> = param_vars.iter().map(|ty| self.prune(ty)).collect();
     // Effect-name clashes (ADR-0007): two different effects sharing
     // one name make a row unusable as a handlers object. Reported

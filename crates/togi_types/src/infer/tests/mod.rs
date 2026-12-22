@@ -356,19 +356,70 @@ fn closure_param_annotation_checked_against_expected() {
 
 #[test]
 fn top_level_let_binding_type_is_stored_not_fresh_per_use() {
-  // #44 is a design-stop (see `module_binding`): an *underdetermined*
-  // top-level `let` (`let mut xs = []`) is still re-typed freshly at
-  // every later use, because its stored `Unknown` holes are also
-  // legit per-use placeholders elsewhere (`.try` error payloads,
-  // stored generic functions). The checker-local half that does
-  // hold: annotated and fully determined bindings keep one stored
-  // type at every use. (The mismatch cases `xs.push(1)` then
-  // `let s: String = xs[0]` need whole-module inference or an
-  // annotation ruling — reported, not fixed here.)
+  // S6b (Rust-style B′): a top-level `let` type is resolved once at
+  // its declaration and stored; every later use reads that type.
+  // An undetermined binding (an `Unknown` hole outside a function
+  // type) is diagnosed at the declaration instead of being
+  // re-typed freshly per use (#44: `xs.push(1)` then `xs[0]` read
+  // as `String` used to check clean and print `undefined`).
+  for source in [
+    // `s` derives from `xs[0]` after `xs.push(1)`: `s.length` must
+    // no longer check clean (the declarations are undetermined).
+    "let mut xs = []\nxs.push(1)\nlet s = xs[0]\nconsole.log(s.length)\n",
+    "let mut xs = []\nxs.push(1)\nlet t: Array<String> = xs\nlet s: String = t[0]\nconsole.log(s.length)\n",
+    "let mut cache = None\ncache = Some(1)\nlet s: Option<String> = cache\nlet n: Int = match s { Some(v) => v.length, None => 0 }\nconsole.log(n)\n",
+    "let mut m = Map::new()\nm.set('a', 1)\nlet v: Option<String> = m.get('a')\nconsole.log(v)\n",
+    "let mut xs = []\nfn useIt() -> String {\n  xs.push(1)\n  let s: String = xs[0]\n  s\n}\nconsole.log(useIt())\n",
+    // Undetermined let used incompatibly twice, in one function.
+    "let hole = []\nfn f() -> Int {\n  hole.push(1)\n  let s: String = hole[0]\n  s.length\n}\nconsole.log(f())\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/needs-type-annotation")),
+      "{source}: {diagnostics:?}"
+    );
+  }
+  // Annotated and fully determined bindings keep one stored type
+  // at every use and stay legal.
   for source in [
     "let mut xs: Array<Int> = []\nxs.push(1)\nlet n: Int = xs[0]\nconsole.log(n)\n",
     "let mut xs = [1]\nxs.push(2)\nlet n: Int = xs[0]\nconsole.log(n)\n",
     "let x = 'a'\nlet n: Int = x.length\nconsole.log(n)\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+  }
+}
+
+#[test]
+fn top_level_try_hole_needs_dynamic_annotation() {
+  // ADR-0013 exception (S6b): a `.try` error payload is a deliberate
+  // dynamic hole, but an unannotated top-level `.try` binding is
+  // still undetermined at declaration; annotating the error slot
+  // dynamic (`Extern`) makes the binding (and `.error.message`)
+  // legal.
+  let unannotated = "let caught = JSON.parse('x').try\nconsole.log(caught.error.message)\n";
+  let diagnostics = check(unannotated);
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/needs-type-annotation") && d.contains("caught")),
+    "{diagnostics:?}"
+  );
+  let annotated = "fn fail() -> String = 'x'\nlet caught: Result<String, Unknown> = fail().try\nconsole.log(caught.error.message)\nconsole.log(caught.ok)\n";
+  let diagnostics = check(annotated);
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn top_level_generic_fn_binding_instantiates_per_use() {
+  // S6b exception: a binding whose value is a generic fn item
+  // keeps per-use generic instantiation (holes inside the fn type).
+  for source in [
+    "let g = Array::from\nfn f(a: JsArray<Int>) -> Array<Int> = g(a)\n",
+    "let g = Array::from\nfn f(a: JsArray<String>) -> Array<String> = g(a)\nfn h(b: JsArray<Int>) -> Array<Int> = g(b)\nconsole.log(f(['a']), h([1]))\n",
   ] {
     let diagnostics = check(source);
     assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");

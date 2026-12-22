@@ -460,6 +460,31 @@ fn reachable_exprs(body: &Body, root: ExprId) -> BTreeSet<usize> {
   seen
 }
 
+/// Whether `ty` has an `Unknown` hole outside any function type
+/// (S6b): such a top-level binding is undetermined at declaration
+/// and needs an annotation. Holes inside a function type are
+/// generic instantiation variables; `Extern` is a deliberate
+/// JS-side type, not a hole.
+pub(super) fn undetermined_outside_function(ty: &Type) -> bool {
+  match ty.data() {
+    TypeData::Unknown => true,
+    TypeData::Array(elem) | TypeData::Set(elem) | TypeData::Promise(elem) =>
+      undetermined_outside_function(elem),
+    TypeData::Map(key, value) =>
+      undetermined_outside_function(key) || undetermined_outside_function(value),
+    TypeData::Tuple(elems) | TypeData::Union(elems) =>
+      elems.iter().any(undetermined_outside_function),
+    TypeData::Record { fields, .. } => fields
+      .iter()
+      .any(|(_, field_ty)| undetermined_outside_function(field_ty)),
+    TypeData::Nominal { args, .. } => args.iter().any(undetermined_outside_function),
+    // Holes inside a function type instantiate per use (`let g =
+    // Array::from`); a function-typed binding is never itself
+    // undetermined at declaration.
+    _ => false,
+  }
+}
+
 impl Checker<'_> {
   pub(super) fn lookup(&mut self, name: &str) -> Option<Type> {
     for scope in self.scopes.iter().rev() {
@@ -525,27 +550,26 @@ impl Checker<'_> {
           }
           // An unannotated top-level `let` from an earlier item (or any
           // top-level `let` seen from a function body): reuse that
-          // item's inferred binding type when it is fully determined.
-          // Top-level-to-top-level lookups only go backwards in source
-          // order, so this chain cannot cycle.
+          // item's inferred binding type. Top-level-to-top-level
+          // lookups only go backwards in source order, so this chain
+          // cannot cycle.
           //
-          // #44 (design-stop, see the S6 report): a binding whose
-          // type still has undetermined parts (`contains_unknown`,
-          // pruned inference variables, or `Extern`) is dropped
-          // here, so every later use gets a fresh variable and the
-          // uses never had to agree (`let mut xs = []` then
-          // `xs.push(1)` then `let s: String = xs[0]` passed check
-          // and printed `undefined`). Sharing one binding type
-          // across items is not a checker-local fix: the stored
-          // type's `Unknown` holes are also legitimately
-          // per-use placeholders (a stored `.try` result's error
-          // payload, `let g = Array::from`), so keeping them strict
-          // rejects legal corpus programs. The sound options are
-          // whole-module inference for top-level items or an
-          // owner ruling that undetermined top-level bindings must
-          // be annotated; until then the nearest *determined*
-          // binding wins and an undetermined shadowing binding
-          // clears any earlier one.
+          // S6b (Rust-style B′, owner ruling 2026-12-22): a top-level
+          // binding's type is resolved ONCE at its declaration and
+          // stored; every use reads the stored type (cached in
+          // `module_lets` by `lookup`). Holes outside a function
+          // type stay `Unknown` — the declaring item reports them
+          // as `togi/needs-type-annotation` (see `runner.rs`), so a
+          // use requiring a concrete type mismatches instead of
+          // silently re-typing the binding per use (#44:
+          // `let mut xs = []`, `xs.push(1)`, `let s: String =
+          // xs[0]` used to check clean and print `undefined`).
+          // Holes *inside* a function type are instantiation
+          // variables instead: a stored generic fn item
+          // (`let g = Array::from`) is instantiated at each use
+          // like a module-level generic function. An `Extern`
+          // binding likewise stays `Extern` (a deliberate JS-side
+          // type, not an inference hole).
           if self.allows_top_infer(top.id)
             && !self.in_same_cyclic_scc(top.id)
             && let Some(bound) = infer_body(self.db, self.package, self.file, top.id)
@@ -553,10 +577,8 @@ impl Checker<'_> {
               .iter()
               .find(|binding| binding.name == name)
               .map(|binding| binding.ty.clone())
-            && !contains_unknown(&bound)
-            && !bound.is_extern()
           {
-            found = Some(bound);
+            found = Some(self.instantiate_unknown_holes(&bound));
           } else if binds_name {
             found = None;
           }
@@ -565,6 +587,78 @@ impl Checker<'_> {
       }
     }
     found
+  }
+
+  /// Instantiates the `Unknown` holes of a stored top-level binding
+  /// type that sit inside a function type (S6b): a stored function
+  /// (`let g = Array::from`) is instantiated at each use like a
+  /// module-level generic function. Holes outside any function type
+  /// (an empty array's element, `None`'s payload, a `.try` error
+  /// slot) stay `Unknown` — they are undetermined, not generic —
+  /// so a later use requiring a concrete type is a mismatch
+  /// (annotate the binding to pin it) rather than a fresh variable
+  /// that agrees with anything.
+  pub(super) fn instantiate_unknown_holes(&mut self, ty: &Type) -> Type {
+    self.instantiate_unknown_holes_in(ty, false)
+  }
+
+  fn instantiate_unknown_holes_in(&mut self, ty: &Type, in_function: bool) -> Type {
+    match ty.data().clone() {
+      TypeData::Unknown if in_function => self.fresh(),
+      TypeData::Array(elem) => Type::array(self.instantiate_unknown_holes_in(&elem, in_function)),
+      TypeData::Set(elem) => Type::set(self.instantiate_unknown_holes_in(&elem, in_function)),
+      TypeData::Promise(elem) =>
+        Type::promise(self.instantiate_unknown_holes_in(&elem, in_function)),
+      TypeData::Map(key, value) => Type::map(
+        self.instantiate_unknown_holes_in(&key, in_function),
+        self.instantiate_unknown_holes_in(&value, in_function),
+      ),
+      TypeData::Tuple(elems) => Type::tuple(
+        elems
+          .iter()
+          .map(|elem| self.instantiate_unknown_holes_in(elem, in_function))
+          .collect(),
+      ),
+      TypeData::Function {
+        params,
+        ret,
+        effects,
+      } => Type::function_with_effects(
+        params
+          .iter()
+          .map(|param| self.instantiate_unknown_holes_in(param, true))
+          .collect(),
+        self.instantiate_unknown_holes_in(&ret, true),
+        effects,
+      ),
+      TypeData::Record { fields, tail } => Type::new(TypeData::Record {
+        fields: fields
+          .iter()
+          .map(|(name, field_ty)| {
+            (
+              name.clone(),
+              self.instantiate_unknown_holes_in(field_ty, in_function),
+            )
+          })
+          .collect(),
+        tail,
+      }),
+      TypeData::Nominal { decl, name, args } => Type::new(TypeData::Nominal {
+        decl,
+        name,
+        args: args
+          .iter()
+          .map(|arg| self.instantiate_unknown_holes_in(arg, in_function))
+          .collect(),
+      }),
+      TypeData::Union(members) => Type::new(TypeData::Union(
+        members
+          .iter()
+          .map(|member| self.instantiate_unknown_holes_in(member, in_function))
+          .collect(),
+      )),
+      _ => ty.clone(),
+    }
   }
 
   /// Whether inferring the top-level item `target` from this body is

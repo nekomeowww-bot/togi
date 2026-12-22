@@ -359,8 +359,40 @@ impl Checker<'_> {
   /// fields) when a member access or call names no field of a
   /// receiver whose fields are known — the misspelling a newcomer
   /// meets as a silent `undefined` at runtime today.
+  /// Whether the member access at `id` reads a field of a `.try`
+  /// error slot: `<result>.error.<field>` where the result's error
+  /// type is the deliberate dynamic `Unknown` of ADR-0013 (S6b).
+  /// Thrown JS values are read field-wise (`error.message`), like
+  /// `Extern` member access; every other `Unknown` receiver keeps
+  /// the decode-first diagnostic below.
+  fn is_try_error_slot_access(&self, id: ExprId) -> bool {
+    let Some(Expr::Member { object, .. }) = self.body.exprs.get(id.index()) else {
+      return false;
+    };
+    let Some(Expr::Member {
+      object: inner,
+      name: slot,
+    }) = self.body.exprs.get(object.index())
+    else {
+      return false;
+    };
+    if slot != "error" {
+      return false;
+    }
+    let Some(inner_ty) = self.expr_types.get(inner) else {
+      return false;
+    };
+    let resolved = self.resolve(inner_ty);
+    match resolved.result_args() {
+      Some((_, err)) => matches!(self.resolve(&err).data(), TypeData::Unknown),
+      None => false,
+    }
+  }
+
   pub(super) fn check_no_field(&mut self, id: ExprId, object_ty: &Type, name: &str) {
-    if matches!(self.resolve(object_ty).data(), TypeData::Unknown) {
+    if matches!(self.resolve(object_ty).data(), TypeData::Unknown)
+      && !self.is_try_error_slot_access(id)
+    {
       self.issues.push(TypeIssue::new(
         togi_db::TYPE_MISMATCH_CODE,
         format!("cannot access field `{name}` on `Unknown`; decode it first"),

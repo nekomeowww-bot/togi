@@ -96,6 +96,15 @@ pub const TYPE_MISMATCH_CODE: &str = "togi/type-mismatch";
 /// (ADR-0003: parameter types are required).
 pub const MISSING_ANNOTATION_CODE: &str = "togi/missing-annotation";
 
+/// The code of a top-level `let` undetermined at declaration.
+///
+/// Its inferred type still has an `Unknown` hole outside a function
+/// type (an empty container, `None`, a `.try` error payload).
+/// Top-level bindings resolve once at declaration (S6b,
+/// Rust-style), so the hole must be annotated — never re-typed
+/// per use.
+pub const NEEDS_TYPE_ANNOTATION_CODE: &str = "togi/needs-type-annotation";
+
 /// The code of an exported function without a `-> Type` return annotation
 /// (ADR-0003: an exported return type is part of the interface).
 pub const MISSING_RETURN_TYPE_CODE: &str = "togi/missing-return-type";
