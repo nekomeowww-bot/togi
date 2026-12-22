@@ -141,6 +141,7 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
     pattern_candidates: Vec::new(),
     ctor_exprs: BTreeSet::new(),
     depth: 0,
+    depth_exceeded_reported: false,
     closure_depth: 0,
   };
   resolver.push_scope();
@@ -246,5 +247,8 @@ pub(super) struct Resolver<'a> {
   pub(super) pattern_candidates: Vec<(PatternId, Vec<ConstructorTarget>)>,
   pub(super) ctor_exprs: BTreeSet<ExprId>,
   pub(super) depth: usize,
+  /// Whether the depth guard already reported `togi/depth-exceeded`
+  /// for this body (one report per body, not one per deep node).
+  pub(super) depth_exceeded_reported: bool,
   pub(super) closure_depth: usize,
 }

@@ -3,6 +3,7 @@ use super::{
   CallArg,
   ConstructorKind,
   ConstructorTarget,
+  DEPTH_EXCEEDED_CODE,
   Diagnostic,
   Expr,
   ExprId,
@@ -28,6 +29,21 @@ impl Resolver<'_> {
   )]
   pub(super) fn expr(&mut self, id: ExprId) {
     if self.depth > MAX_DEPTH {
+      // Fail closed: names below this point would otherwise go
+      // unclassified with no diagnostic at all. Report once per
+      // body and stop descending (the stack guard this is).
+      if !self.depth_exceeded_reported {
+        self.depth_exceeded_reported = true;
+        let range = self.expr_range(id);
+        self.diagnostics.push(Diagnostic::new(
+          DEPTH_EXCEEDED_CODE,
+          format!(
+            "expression is nested too deeply for name resolution (depth exceeds {MAX_DEPTH}); \
+             split it into smaller expressions"
+          ),
+          range,
+        ));
+      }
       return;
     }
     let Some(expr) = self.body.exprs.get(index_of_expr(id)) else {
