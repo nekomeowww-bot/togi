@@ -2168,6 +2168,73 @@ impl Checker<'_> {
     }
   }
 
+  /// Audit #56/E-1: an `Extern` value coerced to a function type
+  /// (passed as a callback, bound to a `fn` type, returned as one)
+  /// performs `Js` at the coercion site, exactly as calling the
+  /// extern directly would — unless the value's path is a known
+  /// pure extern callee (the same sources as a direct call).
+  /// Without this, `apply(console.log, s)` laundered the effect
+  /// through the callee's empty declared row.
+  pub(super) fn note_extern_fn_coercion(
+    &mut self,
+    value: ExprId,
+    expected: &Type,
+    found: &Type,
+  ) {
+    if !self.extern_fn_coercion(expected, found, 0) {
+      return;
+    }
+    if is_pure_extern_callee(&self.path_segments(value)) || self.extern_callee_is_pure(value) {
+      return;
+    }
+    self.add_effect(native_js_app(), value);
+  }
+
+  /// Whether `found` is an `Extern` (possibly nested in the same
+  /// composite shape as `expected`) coerced into a function type.
+  fn extern_fn_coercion(&self, expected: &Type, found: &Type, depth: usize) -> bool {
+    if depth > 32 {
+      return false;
+    }
+    let expected = self.resolve(expected);
+    let found = self.resolve(found);
+    let (expected_data, found_data) = (expected.data().clone(), found.data().clone());
+    match (&expected_data, &found_data) {
+      (TypeData::Function { .. }, TypeData::Extern) => true,
+      (TypeData::Union(members), _) => members
+        .iter()
+        .any(|member| self.extern_fn_coercion(member, &found, depth + 1)),
+      (TypeData::Array(e), TypeData::Array(f))
+      | (TypeData::Set(e), TypeData::Set(f))
+      | (TypeData::Promise(e), TypeData::Promise(f)) => {
+        self.extern_fn_coercion(e, f, depth + 1)
+      },
+      (TypeData::Map(ek, ev), TypeData::Map(fk, fv)) => {
+        self.extern_fn_coercion(ek, fk, depth + 1) || self.extern_fn_coercion(ev, fv, depth + 1)
+      },
+      (TypeData::Tuple(es), TypeData::Tuple(fs)) => es.iter().zip(fs.iter()).any(|(e, f)| {
+        self.extern_fn_coercion(e, f, depth + 1)
+      }),
+      (TypeData::Record { fields: ef, .. }, TypeData::Record { fields: ff, .. }) =>
+        ef.iter().any(|(name, expected_ty)| {
+          ff.iter()
+            .find(|(found_name, _)| found_name == name)
+            .is_some_and(|(_, found_ty)| self.extern_fn_coercion(expected_ty, found_ty, depth + 1))
+        }),
+      (
+        TypeData::Nominal {
+          decl: edecl, args: eargs, ..
+        },
+        TypeData::Nominal {
+          decl: fdecl, args: fargs, ..
+        },
+      ) if edecl == fdecl => eargs.iter().zip(fargs.iter()).any(|(e, f)| {
+        self.extern_fn_coercion(e, f, depth + 1)
+      }),
+      _ => false,
+    }
+  }
+
   /// Reports a synthetic `_` capture (`$capture => …`) passed where a
   /// non-function is expected: the capture lifted the innermost call
   /// argument, so it can never satisfy this parameter — and a

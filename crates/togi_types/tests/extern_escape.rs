@@ -773,3 +773,33 @@ fn ctl_and_async_callbacks_to_new_extern_class_are_rejected() {
     "{diagnostics:?}"
   );
 }
+
+#[test]
+fn s7_56_extern_as_value_carries_js_effect() {
+  // Audit #56/E-1: passing an extern function as a value to a togi
+  // higher-order function must not launder the `Js` effect.
+  let diagnostics = check_with_lib_dts(
+    "export {};\n",
+    "fn apply(g: fn(String) -> (), s: String) -> () = g(s)\n\
+     export fn go() -> () = apply(console.log, 'hello')\n",
+  );
+  assert!(
+    diagnostics.iter().any(|d| d.contains("Js")),
+    "extern-as-value call site must require `Js`, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn s7_56_extern_bound_to_fn_type_carries_js_effect() {
+  let diagnostics = check_with_lib_dts(
+    "export {};\n",
+    "export fn go() -> () {\n\
+     \x20 let f: fn(String) -> () = console.log\n\
+     \x20 f('hello')\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.iter().any(|d| d.contains("Js")),
+    "extern coerced to fn type must require `Js`, got {diagnostics:?}"
+  );
+}

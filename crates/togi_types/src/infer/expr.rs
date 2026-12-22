@@ -95,6 +95,12 @@ impl Checker<'_> {
     {
       self.mismatch(IssueAt::Expr(id), expected_ty, &result);
     }
+    // Audit #56: an `Extern` value flowing into a function-typed
+    // expected type performs `Js` here (the direct-call arm in
+    // `apply_function` only sees calls on the extern itself).
+    if let Some(expected_ty) = expected {
+      self.note_extern_fn_coercion(id, expected_ty, &result);
+    }
     result
   }
 
