@@ -66,6 +66,31 @@ fn extern_subject_matches_option_arms() {
 }
 
 #[test]
+fn or_pattern_bindings_must_agree_on_type() {
+  // #47: one name bound by several or-alternatives at different
+  // types is a mismatch, not the last alternative's type.
+  for source in [
+    "let r: Result<Int, String> = Ok(1)\nlet k: String = match r { Ok(v) | Err(v) => v }\nconsole.log(k.length)\n",
+    "enum E { A { v: Int }, B { v: String } }\nfn f(e: E) -> String = match e { A { v } | B { v } => v }\n",
+    "fn g(t: (Int, String)) -> String = match t { (a, _) | (_, a) => a }\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+      "{source}: {diagnostics:?}"
+    );
+  }
+  // Alternatives binding the same name at the same type stay legal.
+  for source in [
+    "fn f(r: Result<Int, Int>) -> Int = match r { Ok(v) | Err(v) => v }\n",
+    "fn f(t: (Int, Int)) -> Int = match t { (a, _) | (_, a) => a }\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+  }
+}
+
+#[test]
 fn unreachable_arm_is_a_warning() {
   let diagnostics = diagnostics_of(
     "fn f(flag: Bool) -> String = match flag {\n  true => 'on'\n  false => 'off'\n  _ => 'other'\n}\n",

@@ -79,10 +79,53 @@ impl Checker<'_> {
           }
         }
       },
-      Pattern::Or(alts) =>
+      Pattern::Or(alts) => {
+        // #47: every alternative binds the same names, and a name
+        // bound at different types by different alternatives
+        // (`Ok(v) | Err(v)` with `v: Int` in one arm and
+        // `v: String` in the other) is a mismatch — the binding
+        // must not silently take the last alternative's type. The
+        // scope is reset to the first alternative's types so later
+        // uses still see a deterministic type.
+        let mut alt_bindings: Vec<Vec<(String, Type)>> = Vec::new();
         for alt in alts {
+          let start = self.bindings.len();
           self.bind_pattern(*alt, subject.clone());
-        },
+          alt_bindings.push(
+            self.bindings[start ..]
+              .iter()
+              .map(|(name, ty, _)| (name.clone(), ty.clone()))
+              .collect(),
+          );
+        }
+        if let Some(first) = alt_bindings.first().cloned() {
+          for (name, ty) in &first {
+            for other in alt_bindings.iter().skip(1) {
+              let Some((_, other_ty)) = other.iter().rev().find(|(n, _)| n == name) else {
+                continue;
+              };
+              if !self.assignable_snapshot(ty, other_ty)
+                || !self.assignable_snapshot(other_ty, ty)
+              {
+                let (found, expected) = (self.prune(other_ty), self.prune(ty));
+                self.issues.push(TypeIssue::new(
+                  super::TYPE_MISMATCH_CODE,
+                  format!(
+                    "or-pattern binds `{name}` at different types: expected {}, found {}",
+                    expected.print_abbreviated(),
+                    found.print_abbreviated()
+                  ),
+                  IssueAt::Pattern(id),
+                ));
+                if let Some(scope) = self.scopes.last_mut() {
+                  scope.insert(name.clone(), ty.clone());
+                }
+                break;
+              }
+            }
+          }
+        }
+      },
       Pattern::Range { start, end, .. } => {
         self.bind_pattern(*start, subject.clone());
         self.bind_pattern(*end, subject);
