@@ -66,6 +66,15 @@ fn strongInc() {\n  inspect(inc(0), '1')\n  inspect(inc(41), '42')\n}\n\n\
 #[test]\n\
 fn strongPos() {\n  inspect(pos(1), 'true')\n  inspect(pos(0), 'false')\n  inspect(pos(-1), 'false')\n}\n";
 
+/// Two identical literals on one line (`x + 2 * 2`): the `f(0) ==
+/// f(0)` test is invariant under every mutant, so all survive —
+/// including both `2` bumps, which must be distinguishable by
+/// column (first `2` at column 34, second at column 38).
+const IDENTICAL_LITERALS_WEAK: &str = "\
+export fn f(x: Int) -> Int = x + 2 * 2\n\n\
+#[test]\n\
+fn weakIdentical() { inspect(f(0) == f(0), 'true') }\n";
+
 /// A `+` inside a comment between the operands: the operator
 /// mutant must edit the real `+`, not the comment (editing the
 /// comment would leave the suite passing and falsely survive).
@@ -116,8 +125,8 @@ fn mutate_weak_test_reports_survivor_with_location_and_exits_1() {
     "a surviving mutant must be named, got:\n{stdout}"
   );
   assert!(
-    survivors.iter().any(|line| line.contains("m.tg:1:")),
-    "the survivor must carry the m.tg:<line> location of the `1` in `x + 1`:\n{stdout}"
+    survivors.iter().any(|line| line.contains("m.tg:1:36:")),
+    "the survivor must carry the m.tg:<line>:<col> location of the `1` in `x + 1` (column 36):\n{stdout}"
   );
 
   // Determinism: a second run names identical survivors.
@@ -127,6 +136,44 @@ fn mutate_weak_test_reports_survivor_with_location_and_exits_1() {
     survivor_lines(&stdout2),
     survivors,
     "both --mutate runs must name identical survivors"
+  );
+}
+
+#[test]
+fn mutate_identical_literals_on_one_line_have_distinguishable_survivors() {
+  if !has_node() {
+    eprintln!("skipping --mutate execution test: no node on PATH");
+    return;
+  }
+  let dir = root("identical");
+  write(&dir, "m.tg", IDENTICAL_LITERALS_WEAK);
+  let src = dir.join("m.tg");
+
+  let (status, stdout, stderr) = run_mutate(&dir, &src);
+  assert_eq!(
+    status, 1,
+    "surviving mutants must exit 1, got:\n{stdout}\n{stderr}"
+  );
+  let bumps: Vec<&str> = survivor_lines(&stdout)
+    .into_iter()
+    .filter(|line| line.contains("integer literal 2 -> 0"))
+    .collect();
+  assert_eq!(
+    bumps.len(),
+    2,
+    "both `2` literals must survive and be named:\n{stdout}"
+  );
+  assert_ne!(
+    bumps[0], bumps[1],
+    "the two survivors must differ:\n{stdout}"
+  );
+  assert!(
+    bumps.iter().any(|line| line.contains("m.tg:1:34:")),
+    "the first `2` survivor must carry column 34:\n{stdout}"
+  );
+  assert!(
+    bumps.iter().any(|line| line.contains("m.tg:1:38:")),
+    "the second `2` survivor must carry column 38:\n{stdout}"
   );
 }
 

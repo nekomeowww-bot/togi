@@ -65,7 +65,6 @@ struct Mutant {
   original: String,
   replacement: String,
   description: String,
-  line: usize,
 }
 
 /// The outcome of one captured suite run (baseline or mutant).
@@ -179,6 +178,20 @@ fn run_suite_once(
     stderr: run.stderr,
     timed_out: run.timed_out,
   }
+}
+
+/// Line/column (1-based, in characters) of byte `start` in
+/// `source`, mirroring the diagnostics helpers in `togi_cli::json`
+/// and `crate::lint` (both private to their modules).
+fn line_column(source: &str, start: usize) -> (usize, usize) {
+  let upto = start.min(source.len());
+  let prefix = &source[.. upto];
+  let line = prefix.matches('\n').count() + 1;
+  let column = prefix
+    .rsplit('\n')
+    .next()
+    .map_or(1, |last| last.chars().count() + 1);
+  (line, column)
 }
 
 /// The source range `(start, end)` bytes of `id` in `source_map`.
@@ -368,7 +381,6 @@ fn collect_mutants(
             .map(|range| (usize::from(range.start()), usize::from(range.end()))),
         );
       }
-      let line_of = |at: usize| disk.text[.. at.min(disk.text.len())].matches('\n').count() + 1;
       let clause_of = |range: (usize, usize)| {
         clause_ranges
           .iter()
@@ -413,7 +425,6 @@ fn collect_mutants(
             description: format!("comparison {original} -> {replacement}"),
             original,
             replacement,
-            line: line_of(op_range.0),
           });
           continue;
         }
@@ -444,7 +455,6 @@ fn collect_mutants(
                 original: original.to_owned(),
                 description: format!("integer literal {original} -> {replacement}"),
                 replacement,
-                line: line_of(range.0),
               });
             }
           },
@@ -477,7 +487,6 @@ fn collect_mutants(
               original,
               description,
               replacement,
-              line: line_of(op_range.0),
             });
           },
           _ => {},
@@ -577,15 +586,15 @@ pub fn run_mutation_tests(
 /// One per-mutant verdict line (`surviving mutant: …` /
 /// `timeout mutant: …`) with its source location.
 fn mutant_verdict_line(verdict: &str, files: &[DiskFile], mutant: &Mutant) -> String {
-  let rel = files
-    .get(mutant.file_index)
-    .map_or("?", |disk| disk.rel.as_str());
+  let disk = files.get(mutant.file_index);
+  let rel = disk.map_or("?", |disk| disk.rel.as_str());
+  let (line, column) = line_column(disk.map_or("", |disk| disk.text.as_str()), mutant.range.0);
   let clause = mutant
     .clause
     .map_or_else(String::new, |clause| format!(" ({clause} clause)"));
   format!(
-    "{verdict} mutant: {rel}:{}: {} in `{}`{clause} ({} -> {})",
-    mutant.line, mutant.description, mutant.function_name, mutant.original, mutant.replacement
+    "{verdict} mutant: {rel}:{line}:{column}: {} in `{}`{clause} ({} -> {})",
+    mutant.description, mutant.function_name, mutant.original, mutant.replacement
   )
 }
 
@@ -710,11 +719,9 @@ mod tests {
     let clauses: Vec<&Mutant> = mutants.iter().filter(|m| m.clause.is_some()).collect();
     assert_eq!(clauses.len(), 2, "{mutants:?}");
     assert_eq!(clauses[0].clause, Some("requires"), "{mutants:?}");
-    assert_eq!(clauses[0].line, 1, "{mutants:?}");
     assert_eq!(clauses[0].original, ">", "{mutants:?}");
     assert_eq!(clauses[0].replacement, "<", "{mutants:?}");
     assert_eq!(clauses[1].clause, Some("ensures"), "{mutants:?}");
-    assert_eq!(clauses[1].line, 2, "{mutants:?}");
     // Wholesale exclusion is gone for clauses, but literal bumps and
     // arithmetic swaps are still body-only: the `1` bump mutants
     // carry no clause, and no clause mutant edits the literal `0`.
@@ -736,9 +743,52 @@ mod tests {
     }];
     let line = mutant_verdict_line("surviving", &files, clauses[1]);
     assert!(
-      line.contains("(ensures clause)") && line.contains("m.tg:2:"),
-      "verdict must name the clause and its line: {line}"
+      line.contains("(ensures clause)") && line.contains("m.tg:2:18:"),
+      "verdict must name the clause and its line:col (`>` at 2:18): {line}"
     );
+    let line = mutant_verdict_line("surviving", &files, clauses[0]);
+    assert!(
+      line.contains("(requires clause)") && line.contains("m.tg:1:14:"),
+      "verdict must name the clause and its line:col (`>` at 1:14): {line}"
+    );
+  }
+
+  #[test]
+  fn identical_literals_on_one_line_have_distinguishable_verdicts() {
+    // G8: `x + 2 * 2` — the two `2` literals share a line, so a
+    // line-only location makes their survivors indistinguishable.
+    // Columns are 1-based character offsets of each literal's first
+    // byte: first `2` at byte 33 (column 34), second at byte 37
+    // (column 38) in `export fn f(x: Int) -> Int = x + 2 * 2`.
+    let source = "export fn f(x: Int) -> Int = x + 2 * 2\n";
+    let mutants = collect(source);
+    let files = vec![DiskFile {
+      rel: "m.tg".to_owned(),
+      text: source.to_owned(),
+      kind: FileKind::Tg,
+    }];
+    let bumps: Vec<&Mutant> = mutants
+      .iter()
+      .filter(|m| m.description == "integer literal 2 -> 0")
+      .collect();
+    assert_eq!(bumps.len(), 2, "{mutants:?}");
+    assert_eq!(bumps[0].range.0, 33, "{mutants:?}");
+    assert_eq!(bumps[1].range.0, 37, "{mutants:?}");
+    let lines: Vec<String> = bumps
+      .iter()
+      .map(|m| mutant_verdict_line("surviving", &files, m))
+      .collect();
+    assert!(
+      lines[0].contains("m.tg:1:34:"),
+      "first `2` survivor must carry column 34: {}",
+      lines[0]
+    );
+    assert!(
+      lines[1].contains("m.tg:1:38:"),
+      "second `2` survivor must carry column 38: {}",
+      lines[1]
+    );
+    assert_ne!(lines[0], lines[1]);
   }
 
   #[test]
