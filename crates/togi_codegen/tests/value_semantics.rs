@@ -598,9 +598,16 @@ fn imported_handler_clause_params_copy_on_entry() {
 fn or_pattern_record_bindings_copy() {
   // S4 round-2 MED: an or-pattern record binding copies like the
   // single-bind branch, so mutating it leaves the subject alone.
+  // S6b: the second element is a deliberate dynamic hole
+  // (`JSON.parse('1')`, typed `Extern`) rather than the literal `1`
+  // it was — a literal joins `Point`/`Int` to `Unknown`, S6b stores
+  // that type, and field access on `Unknown` is rejected. The
+  // `Extern` leaf stays uninformed, so the body-use fallback this
+  // test exercises still decides the copy; `first` (read-only,
+  // never field-assigned) aliases the subject's element.
   let stdout = compile_and_run(
     "or-pattern-record-copy",
-    "struct Point { x: Int, y: Int }\nlet pair = [Point { x: 1, y: 2 }, 1]\nlet result = match pair {\n  [p, 1] | [p, 2] => {\n    p.x = 9\n    p.x\n  }\n  _ => 0\n}\nconsole.log(result)\nconsole.log(pair[0].x)\n",
+    "struct Point { x: Int, y: Int }\nlet pair = [Point { x: 1, y: 2 }, JSON.parse('1')]\nlet [first, _] = pair\nlet result = match pair {\n  [p, 1] | [p, 2] => {\n    p.x = 9\n    p.x\n  }\n  _ => 0\n}\nconsole.log(result)\nconsole.log(first.x)\n",
   );
   assert_eq!(stdout, "9\n1\n");
 }
@@ -633,10 +640,14 @@ fn uninformed_pattern_leaves_copy_in_let_and_if_let() {
   // S4 round-3 MED: an uninformed pattern leaf (a record element of
   // a heterogeneous array subject) falls back to how the enclosing
   // body uses it in `let` (following statements) and `if let`
-  // (then-branch) too, not only in match arms.
+  // (then-branch) too, not only in match arms. S6b: the dynamic
+  // second element is `JSON.parse('1')` (`Extern`, uninformed but
+  // field-accessible) instead of a literal `1` (joins to `Unknown`,
+  // which S6b stores and rejects field access on); the subject is
+  // read back through the read-only `first`/`first2` leaves.
   let stdout = compile_and_run(
     "uninformed-pattern-let-iflet",
-    "struct Point { x: Int, y: Int }\nlet pair = [Point { x: 1, y: 2 }, 1]\nlet [q, 1] = pair\nq.x = 8\nconsole.log(pair[0].x)\nlet pair2 = [Point { x: 1, y: 2 }, 1]\nif let [p, 1] | [p, 2] = pair2 {\n  p.x = 7\n}\nconsole.log(pair2[0].x)\n",
+    "struct Point { x: Int, y: Int }\nlet pair = [Point { x: 1, y: 2 }, JSON.parse('1')]\nlet [first, _] = pair\nlet [q, 1] = pair\nq.x = 8\nconsole.log(first.x)\nlet pair2 = [Point { x: 1, y: 2 }, JSON.parse('1')]\nlet [first2, _] = pair2\nif let [p, 1] | [p, 2] = pair2 {\n  p.x = 7\n}\nconsole.log(first2.x)\n",
   );
   assert_eq!(stdout, "1\n1\n");
 }
@@ -646,10 +657,14 @@ fn top_level_pattern_leaf_copy_scans_later_fn_bodies() {
   // DeepSeek final-review MEDIUM: a top-level `let` pattern's
   // uninformed leaf falls back to uses in later items' bodies —
   // including a later `fn` capturing the leaf — so mutating it in
-  // that fn copies on bind and leaves the subject unchanged.
+  // that fn copies on bind and leaves the subject unchanged. S6b:
+  // the dynamic second element is `JSON.parse('1')` (`Extern`
+  // leaf, still uninformed) instead of a literal `1` (joins to
+  // `Unknown`, stored by S6b and rejected on field access); the
+  // subject is read back through the read-only `first` leaf.
   let stdout = compile_and_run(
     "top-level-pattern-later-fn",
-    "struct Point { x: Int, y: Int }\nlet pair = [Point { x: 1, y: 2 }, 1]\nlet [q, 1] = pair\nfn bump() -> Int {\n  q.x = 8\n  q.x\n}\nconsole.log(bump())\nconsole.log(pair[0].x)\n",
+    "struct Point { x: Int, y: Int }\nlet pair = [Point { x: 1, y: 2 }, JSON.parse('1')]\nlet [first, _] = pair\nlet [q, 1] = pair\nfn bump() -> Int {\n  q.x = 8\n  q.x\n}\nconsole.log(bump())\nconsole.log(first.x)\n",
   );
   assert_eq!(stdout, "8\n1\n");
 }
@@ -658,9 +673,13 @@ fn top_level_pattern_leaf_copy_scans_later_fn_bodies() {
 fn uninformed_pattern_leaves_copy_in_for_and_while_let() {
   // S4 round-3 MED (loop twins): the same body-use fallback decides
   // copies for uninformed leaves of `for` and `while let` patterns.
+  // S6b: the dynamic second element is `JSON.parse('1')` (`Extern`
+  // leaf, still uninformed) instead of a literal `1` (joins to
+  // `Unknown`, stored by S6b and rejected on field access); the
+  // subjects are read back through the read-only `first` leaves.
   let stdout = compile_and_run(
     "uninformed-pattern-for-whilelet",
-    "struct Point { x: Int, y: Int }\nlet pair = [Point { x: 1, y: 2 }, 1]\nlet pairs = [pair]\nfor [p, 1] in pairs {\n  p.x = 6\n}\nconsole.log(pair[0].x)\nlet pair2 = [Point { x: 1, y: 2 }, 1]\nwhile let [p, 1] = pair2 {\n  p.x = 5\n  break\n}\nconsole.log(pair2[0].x)\n",
+    "struct Point { x: Int, y: Int }\nlet pair = [Point { x: 1, y: 2 }, JSON.parse('1')]\nlet [first, _] = pair\nlet pairs = [pair]\nfor [p, 1] in pairs {\n  p.x = 6\n}\nconsole.log(first.x)\nlet pair2 = [Point { x: 1, y: 2 }, JSON.parse('1')]\nlet [first2, _] = pair2\nwhile let [p, 1] = pair2 {\n  p.x = 5\n  break\n}\nconsole.log(first2.x)\n",
   );
   assert_eq!(stdout, "1\n1\n");
 }
