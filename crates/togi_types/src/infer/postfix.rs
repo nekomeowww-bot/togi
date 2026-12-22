@@ -1,4 +1,5 @@
 use super::{
+  BinaryOp,
   Checker,
   Expr,
   ExprId,
@@ -179,6 +180,26 @@ impl Checker<'_> {
   ) -> Option<(Type, bool)> {
     let result = match expr {
       Expr::Binary { op, left, right } => {
+        // G3f: `&&`/`||` short-circuit, so the rhs is inferred
+        // under the lhs's refinements for the polarity that
+        // reaches it (`x.isSome() && x.field`). This is the sole
+        // inference site for binary operands; `binary_result`
+        // only sees pre-inferred types.
+        if matches!(op, BinaryOp::And | BinaryOp::Or) {
+          let left_ty = self.infer(*left, None);
+          self.check_bool(*left, &left_ty);
+          let refs = self.guard_refinements(*left, matches!(op, BinaryOp::And));
+          let pushed = !refs.is_empty();
+          if pushed {
+            self.push_guard_refinements(&refs);
+          }
+          let right_ty = self.infer(*right, None);
+          if pushed {
+            self.pop_guard_refinements();
+          }
+          self.check_bool(*right, &right_ty);
+          return Some((Type::bool_(), false));
+        }
         let left_ty = self.infer(*left, None);
         let right_ty = self.infer(*right, None);
         (
@@ -313,11 +334,31 @@ impl Checker<'_> {
         let cond_ty = self.infer(*cond, None);
         self.check_bool(*cond, &cond_ty);
         let before = self.facts_snapshot();
+        // G3f: each branch is inferred under the guard's
+        // refinements for its polarity (a scoped frame, popped
+        // afterwards); facts snapshots/merges run exactly as
+        // before, untouched by the refinement frames.
+        let then_refs = self.guard_refinements(*cond, true);
+        let then_pushed = !then_refs.is_empty();
+        if then_pushed {
+          self.push_guard_refinements(&then_refs);
+        }
         let then_ty = self.infer(then_branch, expected);
+        if then_pushed {
+          self.pop_guard_refinements();
+        }
         let then_end = self.facts_snapshot();
         self.restore_facts(before.clone());
         if let Some(else_id) = else_branch {
+          let else_refs = self.guard_refinements(*cond, false);
+          let else_pushed = !else_refs.is_empty();
+          if else_pushed {
+            self.push_guard_refinements(&else_refs);
+          }
           let else_ty = self.infer(else_id, expected);
+          if else_pushed {
+            self.pop_guard_refinements();
+          }
           let else_end = self.facts_snapshot();
           self.restore_merged_facts(&[before, then_end, else_end]);
           let joined = if expected.is_some() {
@@ -328,6 +369,13 @@ impl Checker<'_> {
           return (joined, expected.is_some());
         }
         self.restore_merged_facts(&[before, then_end]);
+        // G3f early exit: a diverging then-branch means control
+        // reaches what follows only on the guard's false side,
+        // so those refinements apply to the rest of the block.
+        if self.expr_diverges(then_branch, 0) {
+          let after_refs = self.guard_refinements(*cond, false);
+          self.apply_post_exit_refinements(&after_refs);
+        }
         (then_ty, expected.is_some())
       },
       IfCondition::Let { pattern, value } => {
@@ -414,11 +462,21 @@ impl Checker<'_> {
         &provenances,
         bind_before,
       );
-      if let Some(guard) = arm.guard {
+      // G3f: a match guard refines its subject variable in the
+      // arm body, exactly like an `if` condition's true side.
+      let guard_refs = arm.guard.map_or_else(Vec::new, |guard| {
         let guard_ty = self.infer(guard, None);
         self.check_bool(guard, &guard_ty);
+        self.guard_refinements(guard, true)
+      });
+      let guard_pushed = !guard_refs.is_empty();
+      if guard_pushed {
+        self.push_guard_refinements(&guard_refs);
       }
       let body_ty = self.infer(arm.body, expected);
+      if guard_pushed {
+        self.pop_guard_refinements();
+      }
       arm_ends.push(self.facts_snapshot());
       self.pop_tracked_scope();
       joined = Some(joined.map_or_else(

@@ -1,7 +1,9 @@
 use super::{
+  BinaryOp,
   Checker,
   ConstructorKind,
   ConstructorTarget,
+  Expr,
   ExprId,
   FieldSig,
   IssueAt,
@@ -9,10 +11,12 @@ use super::{
   Pat,
   PatternId,
   REFUTABLE_PARAMETER_CODE,
+  ResolvedExpr,
   Type,
   TypeData,
   TypeIssue,
   UNREACHABLE_ARM_CODE,
+  UnaryOp,
   pat_contains_opaque,
   print_pat,
 };
@@ -185,6 +189,183 @@ impl Checker<'_> {
         ),
         IssueAt::Expr(match_id),
       ));
+    }
+  }
+
+  /// G3f: the subject refinements a predicate guard establishes
+  /// when it has the given polarity: `(name, refined type)` pairs
+  /// for `Option` subjects known present. An `Option<T>` encodes
+  /// presence by identity (`Some(v)` is `v`), so under a
+  /// present-guard the subject variable itself has type `T`
+  /// (ticket g3f). Recognized forms: `x.isSome()`/`x.isNone()`
+  /// calls on a plain name, `x == None`/`x != None` (either side),
+  /// `!` flipping polarity, and `&&`/`||` composing the polarity
+  /// that holds on every path through the guard. `Result`
+  /// predicates deliberately refine nothing: a `Result` value is
+  /// not its payload at runtime, so substituting the payload type
+  /// for the subject would be unsound. `Extern` receivers refine
+  /// to themselves (identity), which needs no entry. Refinement
+  /// is purely type-side: it lives in ordinary scope frames (see
+  /// [`Self::push_guard_refinements`]) and never touches
+  /// `BindingFacts` snapshots/merges.
+  pub(super) fn guard_refinements(
+    &mut self,
+    cond: ExprId,
+    when_true: bool,
+  ) -> Vec<(String, Type)> {
+    let Some(expr) = self.body.exprs.get(cond.index()).cloned() else {
+      return Vec::new();
+    };
+    match &expr {
+      Expr::Unary {
+        op: UnaryOp::Not,
+        arg,
+      } => self.guard_refinements(*arg, !when_true),
+      Expr::Binary {
+        op: BinaryOp::And,
+        left,
+        right,
+      } if when_true => {
+        let mut refs = self.guard_refinements(*left, true);
+        refs.extend(self.guard_refinements(*right, true));
+        refs
+      },
+      Expr::Binary {
+        op: BinaryOp::Or,
+        left,
+        right,
+      } if !when_true => {
+        let mut refs = self.guard_refinements(*left, false);
+        refs.extend(self.guard_refinements(*right, false));
+        refs
+      },
+      Expr::Binary {
+        op: op @ (BinaryOp::Equal | BinaryOp::NotEqual),
+        left,
+        right,
+      } => {
+        // `x != None` is present exactly when true; `x == None`
+        // exactly when false.
+        let present = when_true == matches!(op, BinaryOp::NotEqual);
+        if !present {
+          return Vec::new();
+        }
+        let subject = if self.is_none_ctor(*right) {
+          self.subject_name(*left)
+        } else if self.is_none_ctor(*left) {
+          self.subject_name(*right)
+        } else {
+          None
+        };
+        subject
+          .and_then(|name| self.present_refinement(&name))
+          .into_iter()
+          .collect()
+      },
+      Expr::Call { callee, args, .. } => {
+        if !args.is_empty() {
+          return Vec::new();
+        }
+        let Some(Expr::Member { object, name }) =
+          self.body.exprs.get(callee.index()).cloned()
+        else {
+          return Vec::new();
+        };
+        let present_when_true = match name.as_str() {
+          "isSome" => true,
+          "isNone" => false,
+          _ => return Vec::new(),
+        };
+        if when_true != present_when_true {
+          return Vec::new();
+        }
+        self
+          .subject_name(object)
+          .and_then(|name| self.present_refinement(&name))
+          .into_iter()
+          .collect()
+      },
+      _ => Vec::new(),
+    }
+  }
+
+  /// The refined entry for a subject known present: its declared
+  /// `Option<T>` becomes `T`, for an immutable live binding only
+  /// (a `let mut` subject could be reassigned to `None` after the
+  /// guard, invalidating the refinement; parameters carry no
+  /// recorded binding and cannot be assigned).
+  fn present_refinement(&mut self, name: &str) -> Option<(String, Type)> {
+    if self.subject_binding_mutable(name) {
+      return None;
+    }
+    let declared = self.lookup(name)?;
+    let inner = self.resolve(&declared).option_inner()?;
+    Some((name.to_owned(), inner))
+  }
+
+  /// Whether `name`'s live recorded binding is `mut`.
+  fn subject_binding_mutable(&self, name: &str) -> bool {
+    let Some(index) = self.live_binding_index(name) else {
+      return false;
+    };
+    matches!(
+      self.body.patterns.get(self.bindings[index].2.index()),
+      Some(
+        togi_hir::Pattern::Bind { mutable: true, .. }
+          | togi_hir::Pattern::Identifier { mutable: true, .. }
+      )
+    )
+  }
+
+  /// The plain variable name an expression denotes, when it is
+  /// one (a one-segment path counts; member chains do not).
+  fn subject_name(&self, id: ExprId) -> Option<String> {
+    match self.body.exprs.get(id.index()) {
+      Some(Expr::Name(name)) => Some(name.clone()),
+      Some(Expr::Path(segments)) if segments.len() == 1 => segments.first().cloned(),
+      _ => None,
+    }
+  }
+
+  /// Whether the expression is the bare `None` constructor.
+  fn is_none_ctor(&self, id: ExprId) -> bool {
+    if let Some(ResolvedExpr::Constructor(target)) = self.resolved_exprs.get(&id) {
+      return target.kind == ConstructorKind::None;
+    }
+    match self.body.exprs.get(id.index()) {
+      Some(Expr::Name(name)) => name == "None",
+      Some(Expr::Path(segments)) => segments.last().is_some_and(|segment| segment == "None"),
+      _ => false,
+    }
+  }
+
+  /// Pushes a scope frame carrying `refs`, shadowing the declared
+  /// subject types until [`Self::pop_guard_refinements`]. The
+  /// refinements ride ordinary scopes, so inner `let`s shadow
+  /// them naturally and popping restores the declared types.
+  pub(super) fn push_guard_refinements(&mut self, refs: &[(String, Type)]) {
+    self.push_tracked_scope();
+    self.insert_refinements(refs);
+  }
+
+  /// Pops the frame [`Self::push_guard_refinements`] pushed.
+  pub(super) fn pop_guard_refinements(&mut self) {
+    self.pop_tracked_scope();
+  }
+
+  /// Applies `refs` to the innermost live scope frame, for the
+  /// early-exit shape (`if x.isNone() { return }`): the frame
+  /// dies with its enclosing block, so the refinement lasts
+  /// exactly to the end of that block.
+  pub(super) fn apply_post_exit_refinements(&mut self, refs: &[(String, Type)]) {
+    self.insert_refinements(refs);
+  }
+
+  fn insert_refinements(&mut self, refs: &[(String, Type)]) {
+    if let Some(scope) = self.scopes.last_mut() {
+      for (name, ty) in refs {
+        scope.insert(name.clone(), ty.clone());
+      }
     }
   }
 

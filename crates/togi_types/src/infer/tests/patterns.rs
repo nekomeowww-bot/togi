@@ -230,3 +230,97 @@ fn string_literal_escapes_match_literal_types() {
     "{diagnostics:?}"
   );
 }
+
+// G3f: predicate guards refine the subject variable (not only
+// pattern bindings). `Option<T>` uses the identity encoding, so
+// under a present-guard the subject itself has type `T`. Bare
+// `x.a` member access on an `Option` is lenient today, so the
+// shapes pass `x` where a `Rec` is required instead.
+const REC_DECL: &str = "struct Rec { a: Int }\nfn take(r: Rec) -> Int = r.a\n";
+
+#[test]
+fn predicate_guard_refines_subject_in_branch() {
+  for source in [
+    // Intrinsic true branch.
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Int = if x.isSome() {{ take(x) }} else {{ 0 }}\n"),
+    // Intrinsic negated.
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Int = if !x.isNone() {{ take(x) }} else {{ 0 }}\n"),
+    // Binary != None true branch and == None false branch.
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Int = if x != None {{ take(x) }} else {{ 0 }}\n"),
+    // `== None { <expr> }` trips the struct-literal habit lint
+    // (pre-existing syntax quirk, unrelated here; the `== None`
+    // early-exit shape is covered below), so the false-branch
+    // polarity uses `isNone` here.
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Int = if x.isNone() {{ 0 }} else {{ take(x) }}\n"),
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Int = if None != x {{ take(x) }} else {{ 0 }}\n"),
+  ] {
+    let diagnostics = check(&source);
+    assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+  }
+}
+
+#[test]
+fn predicate_guard_early_exit_refines_after() {
+  for source in [
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Int {{\n  if x.isNone() {{ return 0 }}\n  take(x)\n}}\n"),
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Int {{\n  if x == None {{ return 0 }}\n  take(x)\n}}\n"),
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Int {{\n  if !x.isSome() {{ return 0 }}\n  take(x)\n}}\n"),
+  ] {
+    let diagnostics = check(&source);
+    assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+  }
+}
+
+#[test]
+fn predicate_guard_refines_short_circuit_rhs() {
+  for source in [
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Bool = x.isSome() && take(x) == 1\n"),
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Bool = x.isNone() || take(x) == 1\n"),
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Bool = x != None && take(x) == 1\n"),
+  ] {
+    let diagnostics = check(&source);
+    assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+  }
+}
+
+#[test]
+fn predicate_guard_absent_side_still_errors() {
+  for source in [
+    // No guard at all.
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Int = take(x)\n"),
+    // Wrong branch of the guard.
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Int = if x.isSome() {{ 0 }} else {{ take(x) }}\n"),
+    // Non-diverging early exit does not refine afterwards.
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Int {{\n  if x.isNone() {{ 0 }}\n  take(x)\n}}\n"),
+    // The rhs of `&&` is not refined by the lhs's false side.
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Bool = x.isNone() && take(x) == 1\n"),
+    // A `let mut` subject is not refined (a later assignment
+    // could invalidate the guard's fact).
+    format!("{REC_DECL}fn f() -> Int {{\n  let mut x = Some(Rec {{ a: 1 }})\n  if x.isSome() {{ take(x) }} else {{ 0 }}\n}}\n"),
+    // Refinement does not leak into the next function.
+    format!("{REC_DECL}fn f(x: Option<Rec>) -> Int = if x.isSome() {{ take(x) }} else {{ 0 }}\nfn g(x: Option<Rec>) -> Int = take(x)\n"),
+  ] {
+    let diagnostics = check(&source);
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/type-mismatch")),
+      "{source}: {diagnostics:?}"
+    );
+  }
+}
+
+#[test]
+fn predicate_guard_result_subject_is_not_refined() {
+  // Scope (G3f): a `Result` subject is not the payload at runtime
+  // (no identity encoding), so `isOk()` must not refine it to `T`.
+  let diagnostics = check(&format!(
+    "{REC_DECL}fn f(r: Result<Rec, String>) -> Int = if r.isOk() {{ take(r) }} else {{ 0 }}\n"
+  ));
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/type-mismatch")),
+    "{diagnostics:?}"
+  );
+}
