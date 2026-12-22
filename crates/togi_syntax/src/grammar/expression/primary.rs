@@ -53,7 +53,11 @@ use crate::{
   TogiSyntaxKind::{self, *},
   parser::TogiParser,
 };
-pub(super) fn parse_primary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
+pub(super) fn parse_primary(
+  p: &mut TogiParser,
+  min_power: u8,
+  in_match_guard: bool,
+) -> ParsedSyntax {
   let parsed = match p.cur() {
     TOGI_NUMBER_LITERAL => literal(p, TOGI_NUMBER_LITERAL_EXPRESSION),
     TOGI_STRING_LITERAL
@@ -75,12 +79,16 @@ pub(super) fn parse_primary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
     IDENT if p.cur_text() == "typeof" => parse_typeof_habit(p),
     IDENT if p.cur_text() == "null" => parse_null_habit(p),
     T![/] => parse_regex_habit(p),
-    // A bare-ident arrow (`x => …`) is a closure only at the lowest
-    // binding power: as a binary operand (min_power > 0) the `=>` is
-    // somebody else's — in a match-arm guard (`v if v > limit => …`)
-    // it opens the arm body, and swallowing it here lost the arrow.
-    IDENT if min_power == 0 && p.lookahead(1) == T![=>] => parse_arrow_closure_ident(p),
-    T![mut] if min_power == 0 && p.lookahead(1) == IDENT && p.lookahead(2) == T![=>] =>
+    // A bare-ident arrow (`x => …`) is a closure everywhere a primary
+    // may start — a binary operand included (`1 |> a => …`, whose right
+    // operand parses at the pipe's binding power) — except directly in
+    // a match-arm guard (`v if v > limit => …`): there the `=>` after
+    // the guard opens the arm body, and swallowing it here lost the
+    // arrow. `in_match_guard` is set only by the guard's own operator
+    // recursion (see `parse_match_guard` in `operators.rs`); bracketed
+    // subexpressions inside a guard re-enter unsuppressed.
+    IDENT if !in_match_guard && p.lookahead(1) == T![=>] => parse_arrow_closure_ident(p),
+    T![mut] if !in_match_guard && p.lookahead(1) == IDENT && p.lookahead(2) == T![=>] =>
       parse_arrow_closure_ident(p),
     IDENT | T![self] => parse_path(p),
     T!['('] if arrow_parameters_ahead(p) => parse_arrow_closure_parameters(p),

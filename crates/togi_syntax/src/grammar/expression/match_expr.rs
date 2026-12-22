@@ -26,6 +26,7 @@ use super::{
     parse_parameters,
     pattern::parse_pattern,
   },
+  operators::parse_match_guard,
   record::parse_record,
 };
 #[allow(
@@ -126,7 +127,10 @@ pub(super) fn parse_match_arm(p: &mut TogiParser) -> ParsedSyntax {
   if p.at(T![if]) {
     let guard = p.start();
     p.bump(T![if]);
-    parse_expression(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    // Not `parse_expression`: in a guard a bare identifier must not
+    // swallow the arm's `=>` as an arrow closure (see
+    // `parse_match_guard` in `operators.rs`).
+    parse_match_guard(p).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
     guard.complete(p, TOGI_MATCH_GUARD);
   }
   let arrow_range = p.cur_range();

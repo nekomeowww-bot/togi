@@ -65,13 +65,29 @@ pub(super) fn at_compose(p: &mut TogiParser) -> bool {
 /// `===`/`!==` are the JavaScript strict-equality habits: diagnosed with a
 /// fix to `==`/`!=`, and remapped so the expression parses as that operator.
 pub(super) fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
+  parse_binary_inner(p, min_power, false)
+}
+
+/// A match-arm guard (`pattern if guard => …`): the guard's own operators
+/// parse as in [`parse_binary`], but a bare identifier there never opens
+/// an arrow closure — the `=>` after it is the arm's. The suppression
+/// travels only through this expression's own operator recursion
+/// ([`parse_binary_inner`]/[`parse_unary_inner`]): bracketed
+/// subexpressions inside the guard (call arguments, parentheses, …)
+/// re-enter through `parse_expression` unsuppressed, so
+/// `xs.any(x => …)` as a guard still parses its closure.
+pub(super) fn parse_match_guard(p: &mut TogiParser) -> ParsedSyntax {
+  parse_binary_inner(p, 0, true)
+}
+
+fn parse_binary_inner(p: &mut TogiParser, min_power: u8, in_match_guard: bool) -> ParsedSyntax {
   // Every nested expression (parentheses, arrays, records, call and index
   // arguments, closure bodies, blocks) re-enters here, as does each operand
   // of a right-associative operator chain: counting here bounds them all.
   if !p.enter_nesting() {
     return Present(p.bogus_to_eof(TOGI_BOGUS_EXPRESSION));
   }
-  let Present(mut left) = parse_unary(p, min_power) else {
+  let Present(mut left) = parse_unary_inner(p, min_power, in_match_guard) else {
     p.exit_nesting();
     return Absent;
   };
@@ -80,7 +96,7 @@ pub(super) fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
       if min_power > 6 {
         break;
       }
-      left = parse_strict_equality_habit(p, left);
+      left = parse_strict_equality_habit(p, left, in_match_guard);
       continue;
     }
     // `f >> g`: two adjacent `>`s (see `at_compose`). The first `>` becomes
@@ -94,7 +110,7 @@ pub(super) fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
       let m = left.precede(p);
       p.bump_remap(T![>>]);
       p.parse_as_skipped_trivia_tokens(|p| p.bump(T![>]));
-      parse_binary(p, COMPOSE_POWER + 1)
+      parse_binary_inner(p, COMPOSE_POWER + 1, in_match_guard)
         .or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
       left = m.complete(p, TOGI_COMPOSE_EXPRESSION);
       continue;
@@ -153,7 +169,11 @@ pub(super) fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
     let left_kind = left.kind(p);
     let m = left.precede(p);
     p.bump_any();
-    let right = parse_binary(p, if right_associative { power } else { power + 1 });
+    let right = parse_binary_inner(
+      p,
+      if right_associative { power } else { power + 1 },
+      in_match_guard,
+    );
     let right_info = match &right {
       Present(marker) => Some((marker.kind(p), marker.range(p))),
       Absent => None,
@@ -170,7 +190,11 @@ pub(super) fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
 
 /// One `===`/`!==` step of [`parse_binary`]: remap to `==`/`!=` and
 /// diagnose the JavaScript strict-equality habit with a fix.
-fn parse_strict_equality_habit(p: &mut TogiParser, left: CompletedMarker) -> CompletedMarker {
+fn parse_strict_equality_habit(
+  p: &mut TogiParser,
+  left: CompletedMarker,
+  in_match_guard: bool,
+) -> CompletedMarker {
   let strict_range = p.cur_range();
   let (remap, replacement, spelling) = if p.at(T![===]) {
     (T![==], "==", "===")
@@ -179,7 +203,8 @@ fn parse_strict_equality_habit(p: &mut TogiParser, left: CompletedMarker) -> Com
   };
   let m = left.precede(p);
   p.bump_remap(remap);
-  parse_binary(p, 7).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  parse_binary_inner(p, 7, in_match_guard)
+    .or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
   let completed = m.complete(p, TOGI_BINARY_EXPRESSION);
   p.error(
     p.err_builder(format!("`{spelling}` is not togi syntax"), strict_range)
@@ -199,6 +224,10 @@ fn parse_strict_equality_habit(p: &mut TogiParser, left: CompletedMarker) -> Com
 }
 
 pub(super) fn parse_unary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
+  parse_unary_inner(p, min_power, false)
+}
+
+fn parse_unary_inner(p: &mut TogiParser, min_power: u8, in_match_guard: bool) -> ParsedSyntax {
   if p.at_ts(token_set![T![-], T![+], T![!]]) {
     let m = p.start();
     p.bump_any();
@@ -208,12 +237,12 @@ pub(super) fn parse_unary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
       p.bogus_to_eof(TOGI_BOGUS_EXPRESSION);
       return Present(m.complete(p, TOGI_UNARY_EXPRESSION));
     }
-    parse_unary(p, min_power)
+    parse_unary_inner(p, min_power, in_match_guard)
       .or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
     p.exit_nesting();
     return Present(m.complete(p, TOGI_UNARY_EXPRESSION));
   }
-  let Present(primary) = parse_primary(p, min_power) else {
+  let Present(primary) = parse_primary(p, min_power, in_match_guard) else {
     return Absent;
   };
   Present(parse_postfix(p, primary))

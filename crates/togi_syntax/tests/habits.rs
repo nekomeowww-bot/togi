@@ -217,6 +217,55 @@ fn match_arm_guard_ending_in_bare_ident_parses_clean() {
   );
 }
 
+/// The guard suppression is scoped to the guard's own operators: a
+/// bare guard identifier (alone, negated, or piped into) still leaves
+/// the arm's `=>` in place, while a closure inside the guard's call
+/// arguments parses normally.
+#[test]
+fn match_arm_guard_bare_ident_shapes_parse_clean() {
+  for source in [
+    "fn f(n: Int, ready: Bool) -> String = match n {\n  v if ready => 'on',\n  _ => 'off',\n}\n",
+    "fn f(n: Int, ready: Bool) -> String = match n {\n  v if !ready => 'off',\n  _ => 'on',\n}\n",
+    "fn f(n: Int) -> String = match n {\n  v if v |> is_big => 'big',\n  _ => 'small',\n}\n",
+    "fn f(ns) -> String = match ns {\n  v if v.any(x => x > 0) => 'some',\n  _ => 'none',\n}\n",
+  ] {
+    let parsed = parse(source, FileKind::Tg);
+    assert!(
+      !parsed.has_errors(),
+      "{source}: {:?}",
+      parsed
+        .diagnostics()
+        .iter()
+        .map(|d| d.message().to_owned())
+        .collect::<Vec<_>>()
+    );
+  }
+}
+
+/// A bare-ident arrow as a pipe's right operand (`1 |> a => …`) is a
+/// closure: the operand parses above the pipe's binding power, so a
+/// power-based gate (the first S20 attempt) rejected it.
+#[test]
+fn pipe_into_bare_ident_arrow_parses_clean() {
+  for source in [
+    "fn f() -> Int = 1 |> a => a + 1\n",
+    "fn f() -> Int {\n  console.log(1 |> a => a + 1 |> b => b * 10)\n  0\n}\n",
+    "let nested = x => y => x + y\n",
+    "fn g() = [1, 2, 3].map(x => x * 2)\n",
+  ] {
+    let parsed = parse(source, FileKind::Tg);
+    assert!(
+      !parsed.has_errors(),
+      "{source}: {:?}",
+      parsed
+        .diagnostics()
+        .iter()
+        .map(|d| d.message().to_owned())
+        .collect::<Vec<_>>()
+    );
+  }
+}
+
 /// S20 `sh_b3`/`sh_b4`: comparisons whose later `>` is followed by `(`
 /// are not a missing turbofish — the scan must not cross `&&` (or a
 /// following statement) looking for the closing `>`.
