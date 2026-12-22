@@ -314,6 +314,10 @@ fn shadow_options(
     no_implicit_any: Tristate::True,
     strict_function_types: Tristate::True,
     no_implicit_this: Tristate::True,
+    // Index-signature reads are `T | undefined` (#54): an
+    // unchecked `idx['missing']` into a concrete binding errors
+    // instead of silently typing `undefined` as the element type.
+    no_unchecked_indexed_access: Tristate::True,
     no_emit: Tristate::True,
     skip_lib_check: Tristate::True,
     target: ScriptTarget::ES2022,

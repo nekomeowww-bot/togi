@@ -1421,4 +1421,30 @@ fn s7_53_shadow_syntax_error_fails_closed() {
   );
 }
 
+#[test]
+fn s7_54_return_only_generic_is_not_contextually_any() {
+  let source = "import { genNoInfer } from 'libpkg'\n\
+                export fn main() -> Int with Js {\n\
+                \x20 let n: Int = genNoInfer()\n\
+                \x20 n\n\
+                }\n";
+  let diagnostics = check_s7(source);
+  assert!(
+    diagnostics.iter().any(|d| d.code() == EXTERN_TYPE_ERROR_CODE),
+    "return-only generic into Int must error, got {diagnostics:?}"
+  );
+}
 
+#[test]
+fn s7_54_index_signature_read_is_undefined_checked() {
+  let source = "import { idx } from 'libpkg'\n\
+                export fn main() -> Int with Js {\n\
+                \x20 let m: Int = idx['missing']\n\
+                \x20 m\n\
+                }\n";
+  let diagnostics = check_s7(source);
+  assert!(
+    diagnostics.iter().any(|d| d.code() == EXTERN_TYPE_ERROR_CODE),
+    "index-signature read into Int must error, got {diagnostics:?}"
+  );
+}

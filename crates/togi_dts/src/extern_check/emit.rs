@@ -261,13 +261,21 @@ impl Builder<'_> {
       _ => (value, ty.clone()),
     };
     let target_text = self.checker.ts_type(&target_ty, &[], false);
+    // Probe first, assign second (#54): `const bound: T = <expr>`
+    // lets tsrs infer a return-only type parameter from `T`, so
+    // `genNoInfer<T>(): T` into an `Int` binding checked vacuously.
+    // The unannotated probe keeps the expression's own type.
     let start = self.text.len();
-    let _ = write!(self.text, "const __togi_bound_{index}: {target_text} = ");
+    let _ = write!(self.text, "const __togi_probe_{index} = ");
     let cp = self.checkpoint();
     if !self.emit_expr(emit_id) {
       self.rollback(cp);
       self.emit_arg(emit_id);
     }
+    let _ = write!(
+      self.text,
+      "; const __togi_bound_{index}: {target_text} = __togi_probe_{index};"
+    );
     self.record(start, self.ctx.range(value));
   }
 
@@ -290,11 +298,18 @@ impl Builder<'_> {
     let index = self.bound_counter;
     self.bound_counter += 1;
     let ty_text = self.checker.ts_type(ty, &[], false);
+    // Probe without the contextual type first (#54, as in
+    // `emit_boundary`): a return-position annotation must not
+    // supply type inference to the value it checks.
     let start = self.text.len();
-    let _ = write!(self.text, "const __togi_ret_{index}: {ty_text} = ");
+    let _ = write!(self.text, "const __togi_probe_{index} = ");
     self.emit_arg(value);
+    let _ = write!(
+      self.text,
+      "; const __togi_ret_{index}: {ty_text} = __togi_probe_{index};"
+    );
     self.record(start, self.ctx.range(value));
-    self.text.push_str(";\n");
+    self.text.push_str("\n");
   }
 
   /// Emits a `return` statement, through a typed boundary const
@@ -643,16 +658,24 @@ impl Builder<'_> {
       .filter(|binding| is_concrete(&binding.ty) && self.checker.externish(self.ctx_index, init))
       .map(|binding| self.checker.ts_type(&binding.ty.clone(), &[], false));
     let start = self.text.len();
-    self.text.push_str("let ");
-    self.text.push_str(&name);
     if let Some(annotation) = &annotation {
-      self.text.push_str(": ");
-      self.text.push_str(annotation);
-    }
-    self.text.push_str(" = ");
-    self.emit_arg(init);
-    if annotation.is_some() {
+      // Probe without the annotation first (#54): `let x: T = …`
+      // is contextual the same way `emit_boundary` was, so a
+      // return-only generic would infer `T` from the annotation.
+      let probe = self.bound_counter;
+      self.bound_counter += 1;
+      let _ = write!(self.text, "const __togi_probe_{probe} = ");
+      self.emit_arg(init);
+      let _ = write!(
+        self.text,
+        "; let {name}: {annotation} = __togi_probe_{probe}"
+      );
       self.record(start, self.ctx.range(init));
+    } else {
+      self.text.push_str("let ");
+      self.text.push_str(&name);
+      self.text.push_str(" = ");
+      self.emit_arg(init);
     }
     self.text.push_str(";\n");
     true
