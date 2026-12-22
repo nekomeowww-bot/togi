@@ -1,6 +1,6 @@
 ---
 source: crates/togi_codegen/tests/codegen.rs
-description: "fn first(opt: Option<Int>) = match opt {\n  Some(value) => value\n  None => 0\n}\n\nconsole.log(first(Some(42)))\nconsole.log(first(None))\nconsole.log(JSON.stringify(Some([1, 2])))\nconsole.log(None == undefined)\nconsole.log(JSON.stringify(Ok(3)))\nconsole.log(JSON.stringify(Err('bad')))\n\nfn describe(result: Result<String, String>) = match result {\n  Ok(value) => 'ok {value}'\n  Err(error) => 'err {error}'\n}\n\nconsole.log(describe(Ok('yes')))\nconsole.log(describe(Err('no')))\n\nfn label(opt: Option<Unknown>) {\n  if let Some({ text, .. }) = opt {\n    text\n  } else {\n    'none'\n  }\n}\n\nconsole.log(label(Some({ text: 'hi', extra: 1 })))\nconsole.log(label(None))\n\nfn heading(opt: Option<{ text: String }>) {\n  let Some({ text, .. }) = opt else {\n    return 'anon'\n  }\n  text\n}\n\nconsole.log(heading(Some({ text: 'Ada' })))\nconsole.log(heading(None))\n\nfn drain(stack: Array<Int>) {\n  let mut items = stack\n  let mut count = 0\n  while let Some(top) = items.pop() {\n    console.log(top)\n    count = count + 1\n  }\n  count\n}\n\nconsole.log(drain([1, 2, 3]))\n\nfn minusOne(opt: Option<Int>) = match opt {\n  Some(-1) => 'minus'\n  _ => 'else'\n}\n\nconsole.log(minusOne(Some(-1)))\nconsole.log(minusOne(Some(1)))\nconsole.log(minusOne(None))\n"
+description: "fn first(opt: Option<Int>) = match opt {\n  Some(value) => value\n  None => 0\n}\n\nconsole.log(first(Some(42)))\nconsole.log(first(None))\nconsole.log(JSON.stringify(Some([1, 2])))\nconsole.log(None.isNone())\nconsole.log(JSON.stringify(Ok(3)))\nconsole.log(JSON.stringify(Err('bad')))\n\nfn describe(result: Result<String, String>) = match result {\n  Ok(value) => 'ok {value}'\n  Err(error) => 'err {error}'\n}\n\nconsole.log(describe(Ok('yes')))\nconsole.log(describe(Err('no')))\n\nfn label(opt: Option<Unknown>) {\n  if let Some({ text, .. }) = opt {\n    text\n  } else {\n    'none'\n  }\n}\n\nconsole.log(label(Some({ text: 'hi', extra: 1 })))\nconsole.log(label(None))\n\nfn heading(opt: Option<{ text: String }>) {\n  let Some({ text, .. }) = opt else {\n    return 'anon'\n  }\n  text\n}\n\nconsole.log(heading(Some({ text: 'Ada' })))\nconsole.log(heading(None))\n\nfn drain(stack: Array<Int>) {\n  let mut items = stack\n  let mut count = 0\n  while let Some(top) = items.pop() {\n    console.log(top)\n    count = count + 1\n  }\n  count\n}\n\nconsole.log(drain([1, 2, 3]))\n\nfn minusOne(opt: Option<Int>) = match opt {\n  Some(-1) => 'minus'\n  _ => 'else'\n}\n\nconsole.log(minusOne(Some(-1)))\nconsole.log(minusOne(Some(1)))\nconsole.log(minusOne(None))\n"
 input_file: crates/togi_codegen/tests/fixtures/run/option_result.tg
 ---
 ## JavaScript
@@ -17,8 +17,9 @@ console.log(first(42));
 console.log(first(undefined));
 console.log(JSON.stringify([1, 2]));
 let _t0;
-_t0 = undefined;
-console.log(_t0 === undefined ? undefined == null : undefined != null && ((_t1, _t2) => _t1 === _t2)(undefined, typeof _t0 === 'symbol' && Symbol.keyFor(_t0) !== undefined && Symbol.keyFor(_t0).startsWith('togi.none:') ? parseInt(Symbol.keyFor(_t0).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t0).slice(10), 10) - 1)) : _t0));
+const _t1 = undefined;
+_t0 = _t1 == null;
+console.log(_t0);
 console.log(JSON.stringify({
   ok: true,
   value: 3
@@ -45,10 +46,10 @@ console.log(describe({
   error: 'no'
 }));
 function label(opt) {
-  const _t3 = opt;
-  const _t4 = typeof _t3 === 'symbol' && Symbol.keyFor(_t3) !== undefined && Symbol.keyFor(_t3).startsWith('togi.none:') ? parseInt(Symbol.keyFor(_t3).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t3).slice(10), 10) - 1)) : _t3;
-  if (_t3 !== undefined && _t4 != null) {
-    const text = _t4.text;
+  const _t2 = opt;
+  const _t3 = typeof _t2 === 'symbol' && Symbol.keyFor(_t2) !== undefined && Symbol.keyFor(_t2).startsWith('togi.none:') ? parseInt(Symbol.keyFor(_t2).slice(10), 10) === 1 ? undefined : Symbol.for('togi.none:' + (parseInt(Symbol.keyFor(_t2).slice(10), 10) - 1)) : _t2;
+  if (_t2 !== undefined && _t3 != null) {
+    const text = _t3.text;
     return text;
   } else {
     return 'none';
@@ -71,13 +72,13 @@ console.log(heading(undefined));
 function drain(stack) {
   let items = [...stack];
   let count = 0;
-  let _t5;
+  let _t4;
   for (;;) {
-    _t5 = items.pop();
-    if (!(_t5 !== undefined)) {
+    _t4 = items.pop();
+    if (!(_t4 !== undefined)) {
       break;
     }
-    const top = _t5;
+    const top = _t4;
     console.log(top);
     count = count + 1;
   }

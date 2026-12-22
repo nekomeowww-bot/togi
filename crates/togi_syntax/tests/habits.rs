@@ -43,6 +43,7 @@ const FIXABLE: &[&str] = &[
   "habit_strict_equality.tg",
   "habit_throw.tg",
   "habit_null_value.tg",
+  "habit_none_compare.tg",
   "habit_fn_record_body.tg",
   "habit_method_shorthand.tg",
   "habit_paren_pattern_fields.tg",
@@ -160,6 +161,42 @@ fn missing_close_brace_still_parses_later_items() {
     kinds.push(item.syntax().kind());
   }
   assert_eq!(kinds, vec![TogiSyntaxKind::TOGI_FN_DECLARATION; 3]);
+}
+
+/// G3d: equality against a bare `None` (either side, either
+/// operator) is `togi/habit-none-compare` suggesting the predicate
+/// guards; a match-arm `None` pattern is unaffected.
+#[test]
+fn none_equality_is_a_habit_but_match_patterns_are_not() {
+  for (source, suggestion) in [
+    ("let a = x != None\n", "x.isSome()"),
+    ("let a = None == x\n", "x.isNone()"),
+    ("let a = x == None\n", "x.isNone()"),
+  ] {
+    let parsed = parse(source, FileKind::Tg);
+    let rendered: String = parsed
+      .diagnostics()
+      .iter()
+      .map(|diagnostic| diagnostic.render("t", source))
+      .collect();
+    assert!(
+      parsed
+        .diagnostics()
+        .iter()
+        .any(|diagnostic| diagnostic.code() == "togi/habit-none-compare")
+        && rendered.contains(suggestion),
+      "{source}: {rendered}"
+    );
+  }
+  let parsed = parse(
+    "fn f(x: Option<Int>) = match x { Some(v) => v, None => 0 }\n",
+    FileKind::Tg,
+  );
+  assert!(
+    !parsed.has_errors(),
+    "match-arm `None` pattern must stay clean: {:?}",
+    parsed.diagnostics()
+  );
 }
 
 #[test]

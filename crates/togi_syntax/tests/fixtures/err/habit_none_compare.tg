@@ -1,0 +1,4 @@
+let a = x != None
+let b = None == x
+let c = x == None
+let d = x != None && y

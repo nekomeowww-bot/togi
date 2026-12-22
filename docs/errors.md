@@ -214,6 +214,14 @@ A habit diagnostic: syntax borrowed from another language that togi deliberately
 
 Example message: object method shorthand is not togi syntax
 
+<a id="togi-habit-none-compare"></a>
+
+### `togi/habit-none-compare`
+
+A habit diagnostic: syntax borrowed from another language that togi deliberately rejects, with a hint naming the togi form.
+
+Example message: `None` equality comparisons are not togi syntax
+
 <a id="togi-habit-null-value"></a>
 
 ### `togi/habit-null-value`

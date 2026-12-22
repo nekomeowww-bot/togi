@@ -11,7 +11,6 @@ use super::{
   Pat,
   PatternId,
   REFUTABLE_PARAMETER_CODE,
-  ResolvedExpr,
   Type,
   TypeData,
   TypeIssue,
@@ -198,9 +197,10 @@ impl Checker<'_> {
   /// presence by identity (`Some(v)` is `v`), so under a
   /// present-guard the subject variable itself has type `T`
   /// (ticket g3f). Recognized forms: `x.isSome()`/`x.isNone()`
-  /// calls on a plain name, `x == None`/`x != None` (either side),
-  /// `!` flipping polarity, and `&&`/`||` composing the polarity
-  /// that holds on every path through the guard. `Result`
+  /// calls on a plain name, `!` flipping polarity, and `&&`/`||`
+  /// composing the polarity that holds on every path through the
+  /// guard. (`== None`/`!= None` guards are a syntax habit since
+  /// G3d, so no binary form is recognized here.) `Result`
   /// predicates deliberately refine nothing: a `Result` value is
   /// not its payload at runtime, so substituting the payload type
   /// for the subject would be unsound. `Extern` receivers refine
@@ -208,11 +208,7 @@ impl Checker<'_> {
   /// is purely type-side: it lives in ordinary scope frames (see
   /// [`Self::push_guard_refinements`]) and never touches
   /// `BindingFacts` snapshots/merges.
-  pub(super) fn guard_refinements(
-    &mut self,
-    cond: ExprId,
-    when_true: bool,
-  ) -> Vec<(String, Type)> {
+  pub(super) fn guard_refinements(&mut self, cond: ExprId, when_true: bool) -> Vec<(String, Type)> {
     let Some(expr) = self.body.exprs.get(cond.index()).cloned() else {
       return Vec::new();
     };
@@ -239,35 +235,11 @@ impl Checker<'_> {
         refs.extend(self.guard_refinements(*right, false));
         refs
       },
-      Expr::Binary {
-        op: op @ (BinaryOp::Equal | BinaryOp::NotEqual),
-        left,
-        right,
-      } => {
-        // `x != None` is present exactly when true; `x == None`
-        // exactly when false.
-        let present = when_true == matches!(op, BinaryOp::NotEqual);
-        if !present {
-          return Vec::new();
-        }
-        let subject = if self.is_none_ctor(*right) {
-          self.subject_name(*left)
-        } else if self.is_none_ctor(*left) {
-          self.subject_name(*right)
-        } else {
-          None
-        };
-        subject
-          .and_then(|name| self.present_refinement(&name))
-          .into_iter()
-          .collect()
-      },
       Expr::Call { callee, args, .. } => {
         if !args.is_empty() {
           return Vec::new();
         }
-        let Some(Expr::Member { object, name }) =
-          self.body.exprs.get(callee.index()).cloned()
+        let Some(Expr::Member { object, name }) = self.body.exprs.get(callee.index()).cloned()
         else {
           return Vec::new();
         };
@@ -324,18 +296,6 @@ impl Checker<'_> {
       Some(Expr::Name(name)) => Some(name.clone()),
       Some(Expr::Path(segments)) if segments.len() == 1 => segments.first().cloned(),
       _ => None,
-    }
-  }
-
-  /// Whether the expression is the bare `None` constructor.
-  fn is_none_ctor(&self, id: ExprId) -> bool {
-    if let Some(ResolvedExpr::Constructor(target)) = self.resolved_exprs.get(&id) {
-      return target.kind == ConstructorKind::None;
-    }
-    match self.body.exprs.get(id.index()) {
-      Some(Expr::Name(name)) => name == "None",
-      Some(Expr::Path(segments)) => segments.last().is_some_and(|segment| segment == "None"),
-      _ => false,
     }
   }
 

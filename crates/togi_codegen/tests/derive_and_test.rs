@@ -300,27 +300,28 @@ fn extern_option_equality_and_round_trip_runs_on_node() {
     return;
   }
   // G3e (audit sites #5/#10/#11/#12): an extern value is JS `null`
-  // when absent, while `None` encodes `undefined`. Comparing an
-  // extern against `None`/`Some(..)` must therefore read absence
-  // loosely (`== null`, as a `match` pattern does), and a `null`
-  // extern payload must round-trip through `Some(..).unwrap()` as
-  // `null`, not collapse to `undefined`.
+  // when absent, while `None` encodes `undefined`. Testing an
+  // extern with the `isSome()`/`isNone()` predicates (G3d bans the
+  // `== None` spellings) and comparing it against `Some(..)` must
+  // therefore read absence loosely (`== null`, as a `match` pattern
+  // does), and a `null` extern payload must round-trip through
+  // `Some(..).unwrap()` as `null`, not collapse to `undefined`.
   let source = "\
 export fn elIsNone() -> Bool with Js {\n\
   let el = document.getElementById('root')\n\
-  el == None\n\
+  el.isNone()\n\
 }\n\
 export fn elNotNone() -> Bool with Js {\n\
   let el = document.getElementById('root')\n\
-  el != None\n\
+  el.isSome()\n\
 }\n\
 export fn reversedIsNone() -> Bool with Js {\n\
   let el = document.getElementById('root')\n\
-  None == el\n\
+  el.isNone()\n\
 }\n\
 export fn guardDeref() -> String with Js {\n\
   let el = document.getElementById('root')\n\
-  if el != None { el.id } else { 'no' }\n\
+  if el.isSome() { el.id } else { 'no' }\n\
 }\n\
 export fn eqSomeInt(n: Int) -> Bool with Js {\n\
   let el = document.getElementById('root')\n\
@@ -335,7 +336,7 @@ export fn roundTripPreserves() -> Bool with Js {\n\
   let el = document.getElementById('root')\n\
   Some(el).unwrap() == el\n\
 }\n\
-export fn optIsNone(o: Option<Int>) -> Bool = o == None\n\
+export fn optIsNone(o: Option<Int>) -> Bool = o.isNone()\n\
 export fn optEqSome(o: Option<Int>, n: Int) -> Bool = o == Some(n)\n";
   let code = emit(source, false);
   let stdout = run_node(

@@ -1,12 +1,12 @@
 ---
 source: crates/togi_syntax/tests/spec.rs
-description: "let a = b == null\n"
+description: "let a = null\n"
 input_file: crates/togi_syntax/tests/fixtures/err/habit_null_value.tg
 ---
-0: TOGI_MODULE@0..18
+0: TOGI_MODULE@0..13
   0: (empty)
-  1: TOGI_ITEM_LIST@0..17
-    0: TOGI_LET_STATEMENT@0..17
+  1: TOGI_ITEM_LIST@0..12
+    0: TOGI_LET_STATEMENT@0..12
       0: LET_KW@0..4 "let" [] [Whitespace(" ")]
       1: TOGI_IDENTIFIER_PATTERN@4..6
         0: (empty)
@@ -14,29 +14,22 @@ input_file: crates/togi_syntax/tests/fixtures/err/habit_null_value.tg
           0: IDENT@4..6 "a" [] [Whitespace(" ")]
       2: (empty)
       3: EQ@6..8 "=" [] [Whitespace(" ")]
-      4: TOGI_BINARY_EXPRESSION@8..17
-        0: TOGI_PATH_EXPRESSION@8..10
-          0: TOGI_PATH_SEGMENT_LIST@8..10
-            0: TOGI_NAME@8..10
-              0: IDENT@8..10 "b" [] [Whitespace(" ")]
-          1: (empty)
-        1: EQ2@10..13 "==" [] [Whitespace(" ")]
-        2: TOGI_BOGUS_EXPRESSION@13..17
-          0: IDENT@13..17 "null" [] []
+      4: TOGI_BOGUS_EXPRESSION@8..12
+        0: IDENT@8..12 "null" [] []
       5: (empty)
-  2: EOF@17..18 "" [Newline("\n")] []
+  2: EOF@12..13 "" [Newline("\n")] []
 
 ## Diagnostics
 
 togi/habit-null-value
 
   × `null` is not a togi value
-   ╭─[habit_null_value.tg:1:14]
- 1 │ let a = b == null
-   ·              ────
+   ╭─[habit_null_value.tg:1:9]
+ 1 │ let a = null
+   ·         ────
    ╰────
   help: write `None` for an absent `Option` value; `undefined` is accepted as
         a JS global, but togi has no `null`
         fix: replace `null` with `None`
 fix: replace `null` with `None`
-  13..17: "null" -> "None"
+  8..12: "null" -> "None"

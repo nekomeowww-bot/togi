@@ -1143,8 +1143,8 @@ inside `if opt.isSome() { ... }` (or after an
 so `opt.unwrap()` is the inner use. The same predicates guard a
 nullable JavaScript value — `document.getElementById(...)` returns
 `null` when the element is absent — and narrow it for later use.
-Comparing against `None` directly (`opt != None`) is accepted for
-compatibility, but the predicates are the taught form.
+Comparing against `None` directly (`opt == None`) is rejected:
+test presence with the predicates instead.
 
 ```togi build
 fn show(opt: Option<Int>) -> String {
@@ -1634,7 +1634,7 @@ Apply the fix and the code parses.
 | `user?.city` | `user.map(u => u.city)` for an `Option`, or `match` first: `match user { Some(u) => u.city, None => … }` — `?.` is not optional chaining |
 | `switch (x) { case 1: … }` | `match x { 1 => … }` |
 | `typeof x == 'string'` | a type-test pattern: `match x { String(s) => …, _ => … }` |
-| `x == null` | `x == None` for an absent `Option` value (`undefined` is accepted as a JS global; togi has no `null` value) |
+| `x == null` | `x.isNone()` for an absent `Option` value (`undefined` is accepted as a JS global; togi has no `null` value) |
 | `fn f(a, b = 2)`, `fn f(a?: Int)` | no default or optional parameters: take an `Option` (`b: Option<Int>`) and pass `None` for absent |
 | `fn f() { x: 1 }` | a record body is `= { x: 1 }` |
 | `{ greet() { … } }` | `greet: () => { … }` (a field holding a closure) |

@@ -6,7 +6,7 @@ fn first(opt: Option<Int>) = match opt {
 console.log(first(Some(42)))
 console.log(first(None))
 console.log(JSON.stringify(Some([1, 2])))
-console.log(None == undefined)
+console.log(None.isNone())
 console.log(JSON.stringify(Ok(3)))
 console.log(JSON.stringify(Err('bad')))
 

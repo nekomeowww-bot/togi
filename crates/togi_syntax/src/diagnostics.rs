@@ -714,6 +714,10 @@ pub const HABIT_CODES: &[(&str, &str)] = &[
   ("`typeof` is not togi syntax", "togi/habit-typeof"),
   ("`null` is not a togi value", "togi/habit-null-value"),
   (
+    "`None` equality comparisons are not togi syntax",
+    "togi/habit-none-compare",
+  ),
+  (
     "togi has no default parameters",
     "togi/habit-default-parameter",
   ),

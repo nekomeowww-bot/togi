@@ -1,0 +1,153 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "let a = x != None\nlet b = None == x\nlet c = x == None\nlet d = x != None && y\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_none_compare.tg
+---
+0: TOGI_MODULE@0..77
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..76
+    0: TOGI_LET_STATEMENT@0..17
+      0: LET_KW@0..4 "let" [] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@4..6
+        0: (empty)
+        1: TOGI_NAME@4..6
+          0: IDENT@4..6 "a" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@6..8 "=" [] [Whitespace(" ")]
+      4: TOGI_BINARY_EXPRESSION@8..17
+        0: TOGI_PATH_EXPRESSION@8..10
+          0: TOGI_PATH_SEGMENT_LIST@8..10
+            0: TOGI_NAME@8..10
+              0: IDENT@8..10 "x" [] [Whitespace(" ")]
+          1: (empty)
+        1: NEQ@10..13 "!=" [] [Whitespace(" ")]
+        2: TOGI_PATH_EXPRESSION@13..17
+          0: TOGI_PATH_SEGMENT_LIST@13..17
+            0: TOGI_NAME@13..17
+              0: IDENT@13..17 "None" [] []
+          1: (empty)
+      5: (empty)
+    1: TOGI_LET_STATEMENT@17..35
+      0: LET_KW@17..22 "let" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@22..24
+        0: (empty)
+        1: TOGI_NAME@22..24
+          0: IDENT@22..24 "b" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@24..26 "=" [] [Whitespace(" ")]
+      4: TOGI_BINARY_EXPRESSION@26..35
+        0: TOGI_PATH_EXPRESSION@26..31
+          0: TOGI_PATH_SEGMENT_LIST@26..31
+            0: TOGI_NAME@26..31
+              0: IDENT@26..31 "None" [] [Whitespace(" ")]
+          1: (empty)
+        1: EQ2@31..34 "==" [] [Whitespace(" ")]
+        2: TOGI_PATH_EXPRESSION@34..35
+          0: TOGI_PATH_SEGMENT_LIST@34..35
+            0: TOGI_NAME@34..35
+              0: IDENT@34..35 "x" [] []
+          1: (empty)
+      5: (empty)
+    2: TOGI_LET_STATEMENT@35..53
+      0: LET_KW@35..40 "let" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@40..42
+        0: (empty)
+        1: TOGI_NAME@40..42
+          0: IDENT@40..42 "c" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@42..44 "=" [] [Whitespace(" ")]
+      4: TOGI_BINARY_EXPRESSION@44..53
+        0: TOGI_PATH_EXPRESSION@44..46
+          0: TOGI_PATH_SEGMENT_LIST@44..46
+            0: TOGI_NAME@44..46
+              0: IDENT@44..46 "x" [] [Whitespace(" ")]
+          1: (empty)
+        1: EQ2@46..49 "==" [] [Whitespace(" ")]
+        2: TOGI_PATH_EXPRESSION@49..53
+          0: TOGI_PATH_SEGMENT_LIST@49..53
+            0: TOGI_NAME@49..53
+              0: IDENT@49..53 "None" [] []
+          1: (empty)
+      5: (empty)
+    3: TOGI_LET_STATEMENT@53..76
+      0: LET_KW@53..58 "let" [Newline("\n")] [Whitespace(" ")]
+      1: TOGI_IDENTIFIER_PATTERN@58..60
+        0: (empty)
+        1: TOGI_NAME@58..60
+          0: IDENT@58..60 "d" [] [Whitespace(" ")]
+      2: (empty)
+      3: EQ@60..62 "=" [] [Whitespace(" ")]
+      4: TOGI_BINARY_EXPRESSION@62..76
+        0: TOGI_BINARY_EXPRESSION@62..72
+          0: TOGI_PATH_EXPRESSION@62..64
+            0: TOGI_PATH_SEGMENT_LIST@62..64
+              0: TOGI_NAME@62..64
+                0: IDENT@62..64 "x" [] [Whitespace(" ")]
+            1: (empty)
+          1: NEQ@64..67 "!=" [] [Whitespace(" ")]
+          2: TOGI_PATH_EXPRESSION@67..72
+            0: TOGI_PATH_SEGMENT_LIST@67..72
+              0: TOGI_NAME@67..72
+                0: IDENT@67..72 "None" [] [Whitespace(" ")]
+            1: (empty)
+        1: AMP2@72..75 "&&" [] [Whitespace(" ")]
+        2: TOGI_PATH_EXPRESSION@75..76
+          0: TOGI_PATH_SEGMENT_LIST@75..76
+            0: TOGI_NAME@75..76
+              0: IDENT@75..76 "y" [] []
+          1: (empty)
+      5: (empty)
+  2: EOF@76..77 "" [Newline("\n")] []
+
+## Diagnostics
+
+togi/habit-none-compare
+
+  × `None` equality comparisons are not togi syntax
+   ╭─[habit_none_compare.tg:1:14]
+ 1 │ let a = x != None
+   ·              ────
+ 2 │ let b = None == x
+   ╰────
+  help: test presence with `x.isSome()` instead
+        fix: replace with `x.isSome()`
+fix: replace with `x.isSome()`
+  8..17: "x != None" -> "x.isSome()"
+togi/habit-none-compare
+
+  × `None` equality comparisons are not togi syntax
+   ╭─[habit_none_compare.tg:2:9]
+ 1 │ let a = x != None
+ 2 │ let b = None == x
+   ·         ────
+ 3 │ let c = x == None
+   ╰────
+  help: test presence with `x.isNone()` instead
+        fix: replace with `x.isNone()`
+fix: replace with `x.isNone()`
+  26..35: "None == x" -> "x.isNone()"
+togi/habit-none-compare
+
+  × `None` equality comparisons are not togi syntax
+   ╭─[habit_none_compare.tg:3:14]
+ 2 │ let b = None == x
+ 3 │ let c = x == None
+   ·              ────
+ 4 │ let d = x != None && y
+   ╰────
+  help: test presence with `x.isNone()` instead
+        fix: replace with `x.isNone()`
+fix: replace with `x.isNone()`
+  44..53: "x == None" -> "x.isNone()"
+togi/habit-none-compare
+
+  × `None` equality comparisons are not togi syntax
+   ╭─[habit_none_compare.tg:4:14]
+ 3 │ let c = x == None
+ 4 │ let d = x != None && y
+   ·              ────
+   ╰────
+  help: test presence with `x.isSome()` instead
+        fix: replace with `x.isSome()`
+fix: replace with `x.isSome()`
+  62..71: "x != None" -> "x.isSome()"

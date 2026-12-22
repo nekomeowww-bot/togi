@@ -80,30 +80,7 @@ pub(super) fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
       if min_power > 6 {
         break;
       }
-      let strict_range = p.cur_range();
-      let (remap, replacement, spelling) = if p.at(T![===]) {
-        (T![==], "==", "===")
-      } else {
-        (T![!=], "!=", "!==")
-      };
-      let m = left.precede(p);
-      p.bump_remap(remap);
-      parse_binary(p, 7).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
-      left = m.complete(p, TOGI_BINARY_EXPRESSION);
-      p.error(
-        p.err_builder(format!("`{spelling}` is not togi syntax"), strict_range)
-          .with_hint(format!(
-            "togi equality is `{replacement}` (SameValueZero, ADR-0025: `NaN == NaN` is true)"
-          )),
-      );
-      p.add_fix(strict_range, Fix {
-        safety: FixSafety::Exact,
-        message: format!("replace `{spelling}` with `{replacement}`"),
-        edits: vec![TextEdit {
-          range: strict_range,
-          replacement: replacement.to_owned(),
-        }],
-      });
+      left = parse_strict_equality_habit(p, left);
       continue;
     }
     // `f >> g`: two adjacent `>`s (see `at_compose`). The first `>` becomes
@@ -170,14 +147,55 @@ pub(super) fn parse_binary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
       });
     }
     let right_associative = p.at(T![**]);
+    // G3d: a bare `None` as an `==`/`!=` operand is a habit (below).
+    let equality_op = (p.at(T![==]) || p.at(T![!=])).then(|| p.cur_text().to_owned());
+    let left_range = left.range(p);
+    let left_kind = left.kind(p);
     let m = left.precede(p);
     p.bump_any();
-    parse_binary(p, if right_associative { power } else { power + 1 })
-      .or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+    let right = parse_binary(p, if right_associative { power } else { power + 1 });
+    let right_info = match &right {
+      Present(marker) => Some((marker.kind(p), marker.range(p))),
+      Absent => None,
+    };
+    right.or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
     left = m.complete(p, node);
+    if let Some(op) = equality_op {
+      diagnose_none_compare(p, &op, (left_kind, left_range), right_info);
+    }
   }
   p.exit_nesting();
   Present(left)
+}
+
+/// One `===`/`!==` step of [`parse_binary`]: remap to `==`/`!=` and
+/// diagnose the JavaScript strict-equality habit with a fix.
+fn parse_strict_equality_habit(p: &mut TogiParser, left: CompletedMarker) -> CompletedMarker {
+  let strict_range = p.cur_range();
+  let (remap, replacement, spelling) = if p.at(T![===]) {
+    (T![==], "==", "===")
+  } else {
+    (T![!=], "!=", "!==")
+  };
+  let m = left.precede(p);
+  p.bump_remap(remap);
+  parse_binary(p, 7).or_add_diagnostic(p, |p, range| expected_node("expression", range, p));
+  let completed = m.complete(p, TOGI_BINARY_EXPRESSION);
+  p.error(
+    p.err_builder(format!("`{spelling}` is not togi syntax"), strict_range)
+      .with_hint(format!(
+        "togi equality is `{replacement}` (SameValueZero, ADR-0025: `NaN == NaN` is true)"
+      )),
+  );
+  p.add_fix(strict_range, Fix {
+    safety: FixSafety::Exact,
+    message: format!("replace `{spelling}` with `{replacement}`"),
+    edits: vec![TextEdit {
+      range: strict_range,
+      replacement: replacement.to_owned(),
+    }],
+  });
+  completed
 }
 
 pub(super) fn parse_unary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
@@ -199,6 +217,99 @@ pub(super) fn parse_unary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
     return Absent;
   };
   Present(parse_postfix(p, primary))
+}
+
+/// The range of an operand when it is the bare `None` constructor
+/// (`None` or a qualified `…::None` path), else `None`.
+fn bare_none_range(p: &TogiParser, kind: TogiSyntaxKind, range: TextRange) -> Option<TextRange> {
+  if kind != TOGI_PATH_EXPRESSION {
+    return None;
+  }
+  let text = p
+    .source()
+    .text()
+    .get(usize::from(range.start()) .. usize::from(range.end()))?
+    .trim();
+  (text == "None" || text.ends_with("::None")).then_some(range)
+}
+
+/// G3d habit: `x == None`, `None != x` and kin are not togi syntax —
+/// presence is tested with the `isSome()`/`isNone()` predicate
+/// guards (G3c). Like `habit-null-value` this is a context-free
+/// syntax-layer ban: a user enum with a `None` variant compared for
+/// equality hits it too. Match-arm `None` patterns never reach this
+/// site (patterns are not binary expressions).
+fn diagnose_none_compare(
+  p: &mut TogiParser,
+  op: &str,
+  left: (TogiSyntaxKind, TextRange),
+  right: Option<(TogiSyntaxKind, TextRange)>,
+) {
+  let left_none = bare_none_range(p, left.0, left.1);
+  let right_none = right.and_then(|(kind, range)| bare_none_range(p, kind, range));
+  let Some(none_range) = left_none.or(right_none) else {
+    return;
+  };
+  let predicate = if op == "==" { "isNone" } else { "isSome" };
+  let (other, other_is_none) = if left_none.is_some() {
+    (right, right_none.is_some())
+  } else {
+    (Some(left), false)
+  };
+  let other_text = other
+    .and_then(|(_, range)| {
+      p.source()
+        .text()
+        .get(usize::from(range.start()) .. usize::from(range.end()))
+    })
+    .map(|text| text.trim().to_owned())
+    .filter(|text| !text.contains('\n'));
+  let hint = other_text.as_ref().map_or_else(
+    || "test an `Option` with `x.isSome()` / `x.isNone()`, or `match` first".to_owned(),
+    |text| format!("test presence with `{text}.{predicate}()` instead"),
+  );
+  p.error(
+    p.err_builder(
+      "`None` equality comparisons are not togi syntax",
+      none_range,
+    )
+    .with_hint(hint),
+  );
+  // A mechanical fix only when appending `.is…()` to the other
+  // operand keeps its meaning (postfix-shaped operands) and the
+  // whole comparison rewrites to that one call.
+  if other_is_none {
+    return;
+  }
+  let Some((other_kind, _)) = other else {
+    return;
+  };
+  let Some((_, right_range)) = right else {
+    return;
+  };
+  if !matches!(
+    other_kind,
+    TOGI_PATH_EXPRESSION
+      | TOGI_MEMBER_EXPRESSION
+      | TOGI_CALL_EXPRESSION
+      | TOGI_INDEX_EXPRESSION
+      | TOGI_PARENTHESIZED_EXPRESSION
+  ) {
+    return;
+  }
+  let Some(other_text) = other_text else {
+    return;
+  };
+  let whole = TextRange::new(left.1.start(), right_range.end());
+  let replacement = format!("{other_text}.{predicate}()");
+  p.add_fix(none_range, Fix {
+    safety: FixSafety::Exact,
+    message: format!("replace with `{replacement}`"),
+    edits: vec![TextEdit {
+      range: whole,
+      replacement,
+    }],
+  });
 }
 
 /// Whether the byte right after `range` in the source is `byte` (adjacent

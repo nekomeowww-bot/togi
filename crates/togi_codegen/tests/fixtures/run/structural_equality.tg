@@ -14,13 +14,13 @@ console.log(Some([1]) == Some([1]))
 console.log(Some([1]) != Some([2]))
 console.log(Some(None) == Some(None))
 console.log(Some(None) != Some(Some(1)))
-console.log(None == Some([1]))
-console.log(Some([1]) == None)
+console.log(None.isSome())
+console.log(Some([1]).isNone())
 
 let optArr: Option<Array<Int>> = None
 console.log(optArr == Some([1]))
 console.log(Some([1]) == optArr)
-console.log(optArr == None)
+console.log(optArr.isNone())
 
 let rec = { a: 1, b: 'x' }
 console.log(rec == { a: 1, b: 'x' })

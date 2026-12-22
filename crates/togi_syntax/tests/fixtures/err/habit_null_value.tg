@@ -1,1 +1,1 @@
-let a = b == null
+let a = null
