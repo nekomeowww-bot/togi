@@ -39,6 +39,7 @@ pub fn match_pairs(
           top_commas: Vec::new(),
           insert_trailing_comma: false,
           drop_commas: Vec::new(),
+          width_decided: false,
         });
         open_to_pair.insert(index, pair_index);
         opener_stack.push(pair_index);
@@ -123,7 +124,27 @@ pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<u
     } else {
       multiline
     };
-    pairs[pair_index].multiline = multiline;
+    // Call arguments not forced multiline by the original layout, a
+    // line comment, a multi-token token, or a forced child are
+    // printed through a dprint condition region instead of the width
+    // prefix heuristic (`too_long`): the flat layout overflows at
+    // width 100 or it does not. Other comma lists keep the explicit
+    // decision for now — extending the region to parameter lists, for
+    // example, lets a long following body pull the parameters open
+    // through the printer's possible-newline save point (measured:
+    // `fn view(a) = <div title='<long template>'>` expands its `(a)`).
+    // Template interpolations keep the explicit decision above (no
+    // width breaks are generated inside them).
+    let forced = has_line_comment || (!empty && (orig_multi || has_multi_token || child_multi));
+    let width_decided = category == PairCategory::CommaList
+      && toks[open].parent == Some(TogiSyntaxKind::TOGI_CALL_ARGUMENTS)
+      && !empty
+      && !forced
+      && toks[close].leading_comments.is_empty()
+      && !toks[open].in_template_element
+      && !toks[open].in_single_line_template;
+    pairs[pair_index].width_decided = width_decided;
+    pairs[pair_index].multiline = multiline && !width_decided;
     let top_commas = pairs[pair_index].top_commas.clone();
     let ends_with_comma =
       !top_commas.is_empty() && *top_commas.last().expect("non-empty checked") == close - 1;
@@ -134,7 +155,11 @@ pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<u
     } else {
       top_commas.len() + 1
     };
-    if category == PairCategory::Arms && multiline {
+    if width_decided {
+      // Trailing-comma insert/drop is part of the dprint region: the
+      // expanded layout inserts it, the flat layout drops a trailing
+      // comma (only when comment-free, as below).
+    } else if category == PairCategory::Arms && multiline {
       pairs[pair_index].drop_commas = top_commas;
     } else if matches!(category, PairCategory::CommaList | PairCategory::TupleList) {
       if multiline {

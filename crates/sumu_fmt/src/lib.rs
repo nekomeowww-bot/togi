@@ -73,7 +73,8 @@ pub fn format_source(source: &str, kind: FileKind) -> Result<String, FormatError
         .collect(),
     ));
   }
-  let formatted = Formatter::new(&parsed.syntax(), source).run();
+  let arena = dprint_core::formatting::Arena::new();
+  let formatted = Formatter::new(&parsed.syntax(), source.len(), &arena).run();
   // Round-trip guard: the output must re-parse cleanly to the same
   // tokens. Commas may legitimately be added/removed (trailing-comma and
   // arm-comma rules), so `significant_texts` ignores them — but comment

@@ -5,6 +5,38 @@ use togi_syntax::TogiSyntaxKind;
 use super::{formatter::Formatter, pairs::Break, spacing::needs_space};
 
 impl Formatter<'_> {
+  /// Inline-mode spacing before a token. A width-decided pair's
+  /// closer gets no space here: the space before it (record style
+  /// `{ .. }`) is part of the flat layout inside the region, and in
+  /// the expanded layout the closer follows a newline instead.
+  /// Inside a width-decided pair's flat layout, the separator after a
+  /// top-level comma is a possible newline so the printer can break
+  /// (and thus expand) the region on overflow.
+  pub fn emit_inline_space(&mut self, index: usize, tok: &super::tokens::Tok) {
+    let width_closer = self
+      .close_to_pair
+      .get(&index)
+      .is_some_and(|&pair_index| self.pairs[pair_index].width_decided);
+    if index == 0 || self.at_line_start || width_closer || !needs_space(&self.toks[index - 1], tok)
+    {
+      return;
+    }
+    let flat_separator = self
+      .flat_pair
+      .is_some_and(|pair_index| self.pairs[pair_index].top_commas.contains(&(index - 1)));
+    if flat_separator {
+      self
+        .items
+        .push_signal(dprint_core::formatting::Signal::SpaceOrNewLine);
+      self.any_output = true;
+      self.last_ends_space = true;
+      self.last_ends_newline = false;
+      self.col += 1;
+    } else {
+      self.write_space();
+    }
+  }
+
   pub fn emit_token(&mut self, index: usize) {
     let tok = self.toks[index].clone();
     let prev_is_jsx_text =
@@ -35,8 +67,7 @@ impl Formatter<'_> {
       && self.pairs[pair_index].insert_trailing_comma
       && !self.force_break
     {
-      self.out.push(',');
-      self.col += 1;
+      self.write_text(",");
     }
 
     let mut mode = brk;
@@ -53,7 +84,7 @@ impl Formatter<'_> {
         Break::Structural(level) | Break::Continuation(level) => {
           if !(first_comment && index == 0) {
             let blank = comment.newlines_before >= 2;
-            self.newline(level, blank && !self.out.is_empty());
+            self.newline(level, blank && self.any_output);
             self.write_indent_if_pending();
           }
           self.write_text(&comment.text);
@@ -65,10 +96,7 @@ impl Formatter<'_> {
 
     match mode {
       Break::Inline => {
-        if index > 0 && !self.at_line_start && needs_space(&self.toks[index - 1], &tok) {
-          self.out.push(' ');
-          self.col += 1;
-        }
+        self.emit_inline_space(index, &tok);
         self.write_indent_if_pending();
       },
       Break::Structural(level) => {

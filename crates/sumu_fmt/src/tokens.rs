@@ -37,6 +37,7 @@ pub enum PairCategory {
 }
 
 #[derive(Debug, Clone)]
+#[expect(clippy::struct_excessive_bools)]
 pub struct Pair {
   pub open: usize,
   pub close: usize,
@@ -46,6 +47,9 @@ pub struct Pair {
   pub top_commas: Vec<usize>,
   pub insert_trailing_comma: bool,
   pub drop_commas: Vec<usize>,
+  /// Width fitting delegated to dprint at print time (call arguments
+  /// not forced multiline by layout or comments).
+  pub width_decided: bool,
 }
 
 #[derive(Debug, Clone)]

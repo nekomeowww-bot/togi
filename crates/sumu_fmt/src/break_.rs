@@ -4,6 +4,16 @@ use togi_syntax::TogiSyntaxKind;
 
 use super::{MAX_WIDTH, formatter::Formatter, pairs::Break, tokens::Tok};
 
+const fn is_template_chunk(tok: &Tok) -> bool {
+  matches!(
+    tok.kind,
+    TogiSyntaxKind::TOGI_STRING_MIDDLE
+      | TogiSyntaxKind::TOGI_STRING_TAIL
+      | TogiSyntaxKind::TOGI_MULTILINE_STRING_MIDDLE
+      | TogiSyntaxKind::TOGI_MULTILINE_STRING_TAIL
+  )
+}
+
 impl Formatter<'_> {
   /// Break decision inside template interpolations. A chunk token
   /// (`}…` middle/tail) must hug the expression before it, and no break
@@ -14,13 +24,7 @@ impl Formatter<'_> {
   /// preserved; width-driven and pair-driven breaks are suppressed
   /// because their column/width accounting counts string text as code.
   pub const fn template_break(&self, tok: &Tok) -> Option<Break> {
-    let is_template_chunk = matches!(
-      tok.kind,
-      TogiSyntaxKind::TOGI_STRING_MIDDLE
-        | TogiSyntaxKind::TOGI_STRING_TAIL
-        | TogiSyntaxKind::TOGI_MULTILINE_STRING_MIDDLE
-        | TogiSyntaxKind::TOGI_MULTILINE_STRING_TAIL
-    );
+    let is_template_chunk = is_template_chunk(tok);
     if tok.in_single_line_template {
       return Some(Break::Inline);
     }
@@ -41,6 +45,25 @@ impl Formatter<'_> {
     None
   }
 
+  /// Building a width-decided pair's expanded layout: breaks after
+  /// its opener and top-level commas are structural. Template chunks
+  /// and single-line interpolations still hug (a newline would
+  /// terminate the string).
+  pub fn expand_break(&self, index: usize, tok: &Tok) -> Option<Break> {
+    let pair_index = self.expand_pair?;
+    let after_separator = index - 1 == self.pairs[pair_index].open
+      || self.pairs[pair_index].top_commas.contains(&(index - 1));
+    if !after_separator || tok.in_single_line_template || is_template_chunk(tok) {
+      return None;
+    }
+    let level = self
+      .stack
+      .iter()
+      .find(|&&(stack_pair, _)| stack_pair == pair_index)
+      .map_or(self.cur_line_level, |&(_, level)| level);
+    Some(Break::Structural(level + 1))
+  }
+
   pub fn decide_break(&self, index: usize) -> Break {
     if index == 0 {
       return Break::Inline;
@@ -55,6 +78,9 @@ impl Formatter<'_> {
       } else {
         Break::Inline
       };
+    }
+    if let Some(brk) = self.expand_break(index, tok) {
+      return brk;
     }
     if let Some(brk) = self.template_break(tok) {
       return brk;
