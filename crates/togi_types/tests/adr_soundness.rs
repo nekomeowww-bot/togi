@@ -854,3 +854,51 @@ fn handler_clause_params_carry_unsafe_conversion_taint() {
   assert_has_code(op, "togi/type-mismatch");
   assert!(rendered(op).contains("unsafe"), "{}", rendered(op));
 }
+
+#[test]
+fn handler_clause_pattern_params_resolve_and_carry_taint() {
+  // U6: a destructuring handler-clause parameter lowers to a
+  // synthetic `let <pattern> = $param<index>` at the top of the
+  // clause body (operation and return clauses alike), so the
+  // bound names resolve (no `togi/unresolved-name`) and the
+  // seeded `$param<index>` facts replay through the pattern:
+  // the tainted field stays tainted, a clean sibling does not.
+  assert_clean(
+    "effect Feed {\n  fn feed(x: { a: Int, b: Int }) -> Int\n}\n\
+     fn f() -> Int with Feed = handle feed({ a: 1, b: 2 }) {\n\
+       feed({ a, b }) => a + b\n\
+     }\n\
+     fn g() -> Int = handle { a: 1, b: 2 } {\n\
+       return({ a, b }) => a + b\n\
+     }\n",
+  );
+  let ret = "fn f(a: JsArray<Int>) -> Array<Int> with Js {\n\
+       let _ = handle unsafe { { g: Array::fromJsUnchecked } } { return({ g }) => g(a) }\n\
+       []\n\
+       }\n";
+  assert_has_code(ret, "togi/type-mismatch");
+  assert!(
+    !diagnostics(ret)
+      .iter()
+      .any(|d| d.code() == "togi/unresolved-name"),
+    "{}",
+    rendered(ret)
+  );
+  assert!(rendered(ret).contains("unsafe"), "{}", rendered(ret));
+  // Clean sibling field: only the tainted selector taints.
+  assert_clean(
+    "fn f(a: JsArray<Int>) -> Array<Int> with Js {\n\
+     let _ = handle unsafe { { g: Array::fromJsUnchecked, h: Array::from } } { return({ g, h }) => h(a) }\n\
+     []\n\
+     }\n",
+  );
+  // Operation clause, block body: the synthetic let prepends to
+  // the clause block.
+  let op = "effect Feed { fn feed(x: { g: fn(JsArray<Int>) -> Array<Int> }) -> Int }\n\
+       fn f(a: JsArray<Int>) -> Array<Int> with Js + Feed {\n\
+       let _ = handle feed({ g: unsafe { Array::fromJsUnchecked } }) { feed({ g }) => { g(a) } }\n\
+       []\n\
+       }\n";
+  assert_has_code(op, "togi/type-mismatch");
+  assert!(rendered(op).contains("unsafe"), "{}", rendered(op));
+}

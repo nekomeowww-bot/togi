@@ -1980,6 +1980,46 @@ fn handler_clause_plain_params_receive_dep_provenance() {
 }
 
 #[test]
+fn handler_clause_pattern_params_receive_dep_provenance() {
+  // U6: a destructuring handler-clause parameter is seeded
+  // under `$param<index>` (U5 (a)) and the synthetic
+  // `let <pattern> = $param<index>` at the top of the clause
+  // body replays the transfer per bound name, so a dep object
+  // destructured in a clause keeps its `.d.ts` escape verdict.
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let _ = handle dep.api {{ return({{ register }}) => register(() => later().await) }}\n\
+       }}\n"
+    ),
+  ));
+  // (The operation shape uses a concrete `Unknown` parameter:
+  // with a generic `T` the bound name's type stays a fresh
+  // variable and no extern verdict applies, exactly as for a
+  // destructured generic `fn` parameter.)
+  assert_async_rejected(&check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}effect Feed {{ fn feed(x: Unknown) -> Unknown }}\n\
+       export fn go() -> () with Js {{\n\
+       let _ = handle feed(dep.api) {{ feed({{ register }}) => register(() => later().await) }}\n\
+       }}\n"
+    ),
+  ));
+  // Promise-accepting control for the return-clause shape.
+  let diagnostics = check_with_bare_dep(
+    PROMISE_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       let _ = handle dep.api {{ return({{ register }}) => register(() => later().await) }}\n\
+       }}\n"
+    ),
+  );
+  assert_no_async_rejected(&diagnostics);
+}
+
+#[test]
 fn spread_call_args_propagate_single_source_provenance() {
   // U5 (b): a spread call argument propagates provenance when
   // its source is one provenance-known value — per element for
