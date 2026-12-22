@@ -47,7 +47,12 @@ impl Checker<'_> {
   /// inline emission. `None` when the name is no intrinsic, when
   /// `map` belongs to a collection receiver, or when the receiver
   /// is `Extern` (the interim hole: an ordinary member call,
-  /// unchecked). An `Unknown` receiver is rejected instead
+  /// unchecked), except the `isSome`/`isNone` predicates, which an
+  /// `Extern` receiver takes as the G3 nullable-domain guards
+  /// (`Option<Extern>`): recorded as intrinsics returning `Bool`,
+  /// so codegen emits the loose `!= null`/`== null` test that is
+  /// correct for a JavaScript `null` (and an `undefined` absence).
+  /// An `Unknown` receiver is rejected instead
   /// (ADR-0004). A variable receiver binds to the table the
   /// method name (or an expected `Option`/`Result` result) calls
   /// for; an ambiguous method defaults to `Option`, as `?` does.
@@ -105,6 +110,9 @@ impl Checker<'_> {
           let _ = self.infer(arg.expr, None);
         }
         return Some(Type::extern_());
+      } else if matches!(pruned.data(), TypeData::Extern) && matches!(name, "isSome" | "isNone") {
+        // G3(c): the predicate guards on a nullable extern value.
+        (false, Type::extern_(), None)
       } else if matches!(pruned.data(), TypeData::Extern)
         || name == "map" && !matches!(pruned.data(), TypeData::Var(_))
       {

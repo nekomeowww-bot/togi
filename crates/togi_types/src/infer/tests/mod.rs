@@ -588,6 +588,51 @@ fn missing_annotations_are_errors() {
   );
 }
 
+#[test]
+fn extern_is_some_is_a_bool_predicate_guard() {
+  // G3(c): `isSome()`/`isNone()` on a nullable extern value are
+  // `Bool` predicates (the Option<Extern> guard idiom), usable as
+  // `if`/`&&` conditions and early exits with the inner use after.
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+    \x20 let el = document.getElementById('root')\n\
+    \x20 if el.isSome() && el.id == 'x' { el.id } else { 'no' }\n\
+    }\n",
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+    \x20 let el = document.getElementById('root')\n\
+    \x20 if el.isNone() { return 'no' }\n\
+    \x20 el.id\n\
+    }\n",
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+  // The predicate is zero-argument: extra arguments report.
+  let diagnostics = check(
+    "export fn f() -> Bool with Js {\n\
+    \x20 let el = document.getElementById('root')\n\
+    \x20 el.isSome(1)\n\
+    }\n",
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("expected 0 arguments, found 1")),
+    "{diagnostics:?}"
+  );
+
+  // A non-Option/extern receiver still rejects the method.
+  let diagnostics = check("fn f(x: Int) -> Bool = x.isSome()\n");
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert!(
+    diagnostics[0].contains("`isSome` is an Option/Result method, found Int"),
+    "{diagnostics:?}"
+  );
+}
+
 mod calls;
 mod collections;
 mod effects;

@@ -54,3 +54,32 @@ fn js_free_export_is_annotated_in_js_and_dts() {
     "annotation sits on the pure export declaration:\n{dts}"
   );
 }
+
+#[test]
+fn extern_is_some_emits_loose_null_test_not_a_call() {
+  // G3(c) / audit #6: `isSome()`/`isNone()` on an `Extern`
+  // receiver are recorded intrinsics, so codegen emits the loose
+  // `!= null` / `== null` tests (correct for a JavaScript `null`
+  // absence and an `undefined` one) instead of a literal
+  // `el.isSome()` member call.
+  let source = "export fn f() -> String with Js {\n\
+    \x20 let el = document.getElementById('root')\n\
+    \x20 if el.isSome() { el.id } else { 'no' }\n\
+    }\n\
+    export fn g() -> String with Js {\n\
+    \x20 let el = document.getElementById('root')\n\
+    \x20 if el.isNone() { return 'no' }\n\
+    \x20 el.id\n\
+    }\n";
+  let (db, package, file) = module(source);
+  assert_clean(&db, package, file, source);
+  let code = togi_codegen::emit_js(&db, package, file)
+    .code
+    .expect("emission must produce code");
+  assert!(code.contains("!= null"), "isSome guard:\n{code}");
+  assert!(code.contains("== null"), "isNone guard:\n{code}");
+  assert!(
+    !code.contains(".isSome()") && !code.contains(".isNone()"),
+    "no literal predicate call may reach JavaScript:\n{code}"
+  );
+}
