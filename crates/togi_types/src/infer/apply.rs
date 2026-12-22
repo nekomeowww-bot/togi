@@ -868,7 +868,7 @@ impl Checker<'_> {
   /// a genuine extern: record/array literals are followed to the
   /// selected field/element; anything else is decided by the
   /// root walk in `init_genuine_extern`. Deliberately not merged
-  /// with `traced_provenance_for_selector` (lookup.rs): its record
+  /// with `value_for_selector` (lookup.rs): its record
   /// arm is any-field (a spread counts for any wanted field) where
   /// the traced walk is first-match, its block arm follows only
   /// the tail where the traced walk must-agrees over block exits,
@@ -937,15 +937,7 @@ impl Checker<'_> {
     .map(|(name, selectors)| {
       let mut candidates: Vec<Option<ExternProvenance>> = selectors
         .iter()
-        .map(|selector| {
-          self.traced_provenance_for_selector(
-            source,
-            selector,
-            0,
-            &BTreeSet::new(),
-            &BTreeMap::new(),
-          )
-        })
+        .map(|selector| self.provenance_for_selector(source, selector, 0))
         .collect();
       let prov = if !candidates.is_empty()
         && candidates
