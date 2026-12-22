@@ -1861,6 +1861,64 @@ fn test_contract_derived_ensures_failure() {
 }
 
 #[test]
+fn test_contract_int_counterexample_shrinks_to_exact_threshold() {
+  if !has_node() {
+    eprintln!("skipping Int shrink threshold test: no node on PATH");
+    return;
+  }
+  // The pool's smallest failing entry for `result < 50` is 100 (the
+  // pool has no 50); numeric shrinking must converge to exactly the
+  // failing threshold 50, in both directions.
+  for (name, source, needle) in [
+    (
+      "shrink-threshold-pos",
+      "#[ensures(result < 50)]\nexport fn capped(n: Int) -> Int = n\n",
+      "FAIL contract_capped (counterexample: 50): contract violation: ensures in capped seed: 123",
+    ),
+    (
+      "shrink-threshold-neg",
+      "#[ensures(result > -50)]\nexport fn floored(n: Int) -> Int = n\n",
+      "FAIL contract_floored (counterexample: -50): contract violation: ensures in floored seed: 123",
+    ),
+  ] {
+    let dir = root(name);
+    let src = dir.join("main.tg");
+    write(&dir, "main.tg", source);
+    let (status, stdout, stderr) =
+      run_sumu(&dir, &["test", src.to_str().unwrap(), "--seed", "123"]);
+    assert_eq!(status, 1, "a violating body must fail:\n{stdout}\n{stderr}");
+    assert!(
+      stdout.contains(needle),
+      "shrunk to the threshold:\n{stdout}"
+    );
+  }
+}
+
+#[test]
+fn test_int_shrink_never_reports_a_passing_value() {
+  if !has_node() {
+    eprintln!("skipping Int shrink non-monotone test: no node on PATH");
+    return;
+  }
+  // Non-monotone predicate: only 100 fails. The binary search between
+  // the passing 0 and the failing 100 must end at the failing value
+  // itself, never at a neighbouring passing one.
+  let dir = root("shrink-nonmonotone");
+  let src = dir.join("main.tg");
+  write(
+    &dir,
+    "main.tg",
+    "#[ensures(result != 100)]\nexport fn onlyHundred(n: Int) -> Int = n\n",
+  );
+  let (status, stdout, stderr) = run_sumu(&dir, &["test", src.to_str().unwrap(), "--seed", "123"]);
+  assert_eq!(status, 1, "a violating body must fail:\n{stdout}\n{stderr}");
+  assert!(
+    stdout.contains("FAIL contract_onlyHundred (counterexample: 100)"),
+    "the only failing value must be reported:\n{stdout}"
+  );
+}
+
+#[test]
 fn test_contract_derived_correct_body_passes() {
   if !has_node() {
     eprintln!("skipping contract-derived execution test: no node on PATH");

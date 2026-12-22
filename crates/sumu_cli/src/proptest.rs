@@ -449,6 +449,11 @@ fn prop_enum_candidates(
     .collect()
 }
 
+/// Every entry is a bare integer: the runner's numeric shrink phase
+/// (see `SHRINK_JS` in `test_cmd.rs`) recognizes a bare-`Int`
+/// parameter by exactly this shape — an all-integer pool of bare
+/// numbers — which the `Number` pool (fractions, exponents below 1)
+/// and every nested/`Option` pool deliberately do not have.
 const INT_POOL: [&str; 20] = [
   "0", "1", "-1", "42", "-100", "2", "-2", "100", "-1000", "7", "-7", "123456", "-999", "3", "-3",
   "10", "-10", "999999", "5", "-5",
@@ -1340,6 +1345,22 @@ mod tests {
       "{rendered}"
     );
     assert!(rendered.contains("\"cases\":[]"), "{rendered}");
+  }
+
+  #[test]
+  fn bare_int_shrink_pool_is_all_integers_unlike_number_pool() {
+    // The runner's numeric shrink phase keys on this distinction: a
+    // bare-Int pool is all bare integers, the Number pool is not.
+    let ints = prop_shrink_candidates(&PropArgType::Int);
+    assert!(
+      ints.iter().all(|value| value.js.parse::<i64>().is_ok()),
+      "Int shrink pool must stay all bare integers"
+    );
+    let numbers = prop_shrink_candidates(&PropArgType::Number);
+    assert!(
+      numbers.iter().any(|value| value.js.parse::<i64>().is_err()),
+      "Number shrink pool must keep a non-integer entry"
+    );
   }
 
   #[test]

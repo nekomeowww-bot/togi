@@ -310,7 +310,22 @@ function sumuCaseHandlers(testName, caseIndex, caseCount) {
 /// deterministic. Seed semantics: the printed seed stays the
 /// ORIGINAL failing case's seed (replaying it reruns that case and
 /// re-shrinks deterministically to the same line), while the printed
-/// counterexample is the shrunk one.
+/// counterexample is the shrunk one. After the pool passes, a bare
+/// `Int` parameter (detected from its pool: every entry a bare
+/// integer, which is exactly the `Int` pool's shape — `Number` pools
+/// carry fractions and nested/`Option` pools are not bare numbers)
+/// gets a numeric phase: probe a few bounds for a non-failing value
+/// (`0`, the half, the toward-zero neighbour, the away neighbour,
+/// `1`, `-1`), then binary-search between that passing bound and the
+/// failing value to an adjacent pass/fail pair. The search assumes
+/// nothing about monotonicity — on a non-monotone predicate it still
+/// ends at *some* adjacent failing boundary — and the adopted value
+/// is re-verified failing before it is reported, so a passing value
+/// is never printed as a counterexample. Evaluations are bounded
+/// twice over: the shared trial budget, plus a per-parameter cap of
+/// 32 (probes + search + the final re-verification), so adversarial
+/// predicates cannot make shrinking run away. All other parameter
+/// shapes keep the pool-only behaviour unchanged.
 const SHRINK_JS: &str = r"
 function sumuValueKey(value) {
   return value === undefined ? 'undefined' : JSON.stringify(value);
@@ -373,6 +388,84 @@ async function sumuShrinkCounterexample(fn, args, argDisplays, shrink, shrinkDis
         }
       }
     }
+  }
+  for (let param = 0; param < current.length && budget > 0; param += 1) {
+    const pool = pools[param] || [];
+    const poolDisplays = displayPools[param] || [];
+    const startValue = current[param];
+    const isBareIntPool = pool.length > 0 && pool.every(value => typeof value === 'number' && Number.isInteger(value));
+    if (!isBareIntPool || typeof startValue !== 'number' || !Number.isSafeInteger(startValue)) {
+      continue;
+    }
+    // Display template for a wrapped bare Int (a newtype): borrow the
+    // `Wrapper(<value>)` spelling from a pool entry, else plain digits.
+    let displayPrefix = '';
+    let displaySuffix = '';
+    for (let i = 0; i < pool.length; i += 1) {
+      const display = poolDisplays[i];
+      if (typeof display !== 'string') { continue; }
+      const needle = '(' + String(pool[i]) + ')';
+      const at = display.indexOf(needle);
+      if (at >= 0) {
+        displayPrefix = display.slice(0, at + 1);
+        displaySuffix = display.slice(at + needle.length - 1);
+        break;
+      }
+    }
+    let failing = startValue;
+    let passing = null;
+    let numericBudget = 32;
+    const sign = failing < 0 ? -1 : 1;
+    const probes = [];
+    const addProbe = value => {
+      if (Number.isSafeInteger(value) && value !== startValue && !probes.includes(value)) {
+        probes.push(value);
+      }
+    };
+    addProbe(0);
+    addProbe(Math.trunc(startValue / 2));
+    addProbe(startValue - sign);
+    addProbe(startValue + sign);
+    addProbe(1);
+    addProbe(-1);
+    for (const probe of probes) {
+      if (probe === failing || budget <= 0 || numericBudget <= 1) { continue; }
+      budget -= 1;
+      numericBudget -= 1;
+      const trial = current.slice();
+      trial[param] = probe;
+      const outcome = await sumuTrialOutcome(fn, trial, makeHandlers, kind, fnName);
+      if (outcome.failed) {
+        if (Math.abs(probe) < Math.abs(failing)) { failing = probe; }
+      } else {
+        passing = probe;
+        break;
+      }
+    }
+    while (passing !== null && Math.abs(failing - passing) > 1 && budget > 0 && numericBudget > 1) {
+      const mid = passing + Math.trunc((failing - passing) / 2);
+      if (mid === passing || mid === failing) { break; }
+      budget -= 1;
+      numericBudget -= 1;
+      const trial = current.slice();
+      trial[param] = mid;
+      const outcome = await sumuTrialOutcome(fn, trial, makeHandlers, kind, fnName);
+      if (outcome.failed) {
+        failing = mid;
+      } else {
+        passing = mid;
+      }
+    }
+    if (failing === startValue || budget <= 0 || numericBudget <= 0) { continue; }
+    budget -= 1;
+    numericBudget -= 1;
+    const trial = current.slice();
+    trial[param] = failing;
+    const outcome = await sumuTrialOutcome(fn, trial, makeHandlers, kind, fnName);
+    if (!outcome.failed) { continue; }
+    current[param] = failing;
+    displays[param] = displayPrefix + String(failing) + displaySuffix;
+    message = outcome.message;
   }
   return { displays: displays, message: message };
 }
