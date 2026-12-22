@@ -325,13 +325,13 @@ pub struct VLoopInvariant {
   pub invariant: Option<VExpr>,
   /// The lowered loop guard, when it is a plain expression.
   pub guard: Option<VExpr>,
-  /// The invariant at the first iteration point (initiation target):
-  /// checked under `initiation_guard`, the guard with the loop prefix
-  /// substituted, so an invariant like `i <= n` with `i = 0` before
-  /// the loop is judged where the loop actually iterates.
+  /// The invariant at loop entry (initiation target), after
+  /// substituting the simple bindings that precede the loop. It is
+  /// checked unconditionally (no guard): runtime invariant checks
+  /// run at the loop head even when the guard is already false, so a
+  /// guard-conditioned initiation would prove any invariant
+  /// vacuously on a loop that is never entered.
   pub initiation: Option<VExpr>,
-  /// The loop guard after substituting the loop prefix.
-  pub initiation_guard: Option<VExpr>,
   /// The invariant after one loop-body execution (preservation target).
   pub preservation: Option<VExpr>,
   /// Every invariant on the same loop, including this one.

@@ -249,21 +249,67 @@ fn loop_invariant_without_solver_is_runtime_guarded() {
 #[test]
 fn real_z3_discharges_loop_invariant_initiation_and_preservation() {
   let solver = super::Z3Solver::new();
-  let good = run_receipt(LOOP_GOOD, None, &solver);
-  if good.obligations[0].solver_status.as_deref() == Some("unavailable") {
+  // Initiation is unconditional (the runtime check runs at the loop
+  // head even when the guard is false), so `i <= n` at `i = 0` needs
+  // `n >= 0` from the hypotheses.
+  let good_src = LOOP_GOOD.replace(
+    "export fn f(n: Int) -> Int {",
+    "#[requires(n >= 0)]\nexport fn f(n: Int) -> Int {",
+  );
+  let good = run_receipt(&good_src, None, &solver);
+  let invariant = good
+    .obligations
+    .iter()
+    .find(|obligation| obligation.kind == "invariant");
+  if invariant.is_some_and(|obligation| obligation.solver_status.as_deref() == Some("unavailable"))
+  {
     return;
   }
-  assert_eq!(good.obligations[0].status, "proven", "{good:?}");
+  assert_eq!(
+    invariant.map(|obligation| obligation.status.as_str()),
+    Some("proven"),
+    "{good:?}"
+  );
   assert!(good.diagnostics.is_empty(), "{good:?}");
   // `s < 0` already fails initiation (`s` starts at 0).
   let bad = run_receipt(LOOP_BAD, None, &solver);
   assert_eq!(bad.obligations[0].status, "counterexample", "{bad:?}");
-  // An invariant that holds at entry but is not preserved: `i < n`
-  // holds at entry only when `0 < n`, so initiation refutes it for
-  // `n <= 0`; use `i <= n` with a body that overshoots instead.
-  let overshoot = LOOP_GOOD.replace("i = i + 1", "i = i + 2");
+  // An invariant that holds at entry but is not preserved: use
+  // `i < n + 1` with a body that overshoots by 2 instead.
+  let overshoot = good_src.replace("i = i + 1", "i = i + 2");
   let overshoot = overshoot.replace("i <= n", "i < n + 1");
   let receipt = run_receipt(&overshoot, None, &solver);
+  let invariant = receipt
+    .obligations
+    .iter()
+    .find(|obligation| obligation.kind == "invariant");
+  assert_eq!(
+    invariant.map(|obligation| obligation.status.as_str()),
+    Some("counterexample"),
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn loop_invariant_false_is_never_proven() {
+  // Runtime invariant checks run at the loop head even when the guard
+  // is already false, so initiation must not be guard-conditioned:
+  // `#[invariant(false)]` with `i = 10` and guard `i < 5` is refuted
+  // at initiation, never proven vacuously through the guard.
+  let source = r"export fn f(n: Int) -> Int {
+  let mut i = 10
+  #[invariant(false)]
+  while i < 5 {
+    i = i + 1
+  }
+  i
+}
+";
+  let solver = super::Z3Solver::new();
+  let receipt = run_receipt(source, None, &solver);
+  if receipt.obligations[0].solver_status.as_deref() == Some("unavailable") {
+    return;
+  }
   assert_eq!(
     receipt.obligations[0].status, "counterexample",
     "{receipt:?}"

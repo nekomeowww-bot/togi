@@ -148,10 +148,13 @@ impl Discharge<'_> {
 
   /// Discharges each `#[invariant(...)]` on a `while` loop (ADR-0029)
   /// as two obligations rolled into one receipt entry: initiation
-  /// (the invariant holds at the first iteration point, under the
-  /// prefix-substituted guard) and preservation (it holds
-  /// after one straight-line execution of the body, assuming it held
-  /// before together with the guard). Proven only when both are
+  /// (the invariant holds at the loop head on entry, unconditionally:
+  /// the runtime check runs at the head even when the guard is
+  /// already false, so conditioning initiation on the guard would
+  /// prove any invariant vacuously on a loop that is never entered)
+  /// and preservation (it holds after one straight-line execution of
+  /// the body, assuming it held before together with the guard).
+  /// Proven only when both are
   /// `unsat`; a counterexample in either is reported by name as an
   /// error diagnostic so `sumu verify` fails naming the invariant.
   ///
@@ -215,12 +218,7 @@ impl Discharge<'_> {
       let Some(target) = invariant.initiation.as_ref() else {
         continue;
       };
-      let script = smt::emit_loop_invariant_obligation(
-        self.function,
-        &[],
-        invariant.initiation_guard.as_ref(),
-        target,
-      );
+      let script = smt::emit_loop_invariant_obligation(self.function, &[], None, target);
       match script {
         None => {
           verdicts[index] = Some(InvariantVerdict::Unsupported);

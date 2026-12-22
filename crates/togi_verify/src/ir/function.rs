@@ -585,7 +585,7 @@ fn lower_loop_invariant_clauses(
         );
       }
     }
-    let (initiation, initiation_guard) = match (&predicate, loop_prefix(body, invariant.body)) {
+    let initiation = match (&predicate, loop_prefix(body, invariant.body)) {
       (Some(predicate), Some((prefix, false))) => {
         let mut env: Vec<(String, VExpr)> = Vec::new();
         let mut failed = None;
@@ -613,35 +613,27 @@ fn lower_loop_invariant_clauses(
         }
         if let Some(reason) = failed {
           note(reason);
-          (None, None)
-        } else {
+          None
+        } else if let Some(initiated) = apply_env(predicate, &env) {
           // A capture (`let` binder referenced by a substituted
-          // value) poisons the whole initiation, guard included.
-          let substituted_guard: Option<Option<VExpr>> =
-            guard.as_ref().map_or(Some(None), |guard_expr| {
-              apply_env(guard_expr, &env).map(Some)
-            });
-          if let (Some(initiated), Some(initiated_guard)) =
-            (apply_env(predicate, &env), substituted_guard)
-          {
-            (Some(initiated), initiated_guard)
-          } else {
-            note(
-              "loop invariant substitution captures a `let` binder: initiation is outside \
-               the straight-line SMT fragment"
-                .to_owned(),
-            );
-            (None, None)
-          }
+          // value) poisons initiation (see the `else` arm).
+          Some(initiated)
+        } else {
+          note(
+            "loop invariant substitution captures a `let` binder: initiation is outside \
+             the straight-line SMT fragment"
+              .to_owned(),
+          );
+          None
         }
       },
       (Some(_), Some((_, true))) => {
         note("loop prefix contains a statement outside the straight-line SMT fragment".to_owned());
-        (None, None)
+        None
       },
       _ => {
         note("loop statement was not found in the body".to_owned());
-        (None, None)
+        None
       },
     };
     let preservation = predicate.as_ref().and_then(|predicate| {
@@ -716,16 +708,14 @@ fn lower_loop_invariant_clauses(
       .filter(|(_, ty)| *ty == VType::Real)
       .map(|(name, _)| name.as_str())
       .collect();
-    let mentions_real_param = [&initiation, &initiation_guard, &preservation]
-      .iter()
-      .any(|expr| {
-        expr.as_ref().is_some_and(|expr| {
-          expr
-            .free_vars()
-            .iter()
-            .any(|name| real_params.contains(name.as_str()))
-        })
-      });
+    let mentions_real_param = [&initiation, &preservation].iter().any(|expr| {
+      expr.as_ref().is_some_and(|expr| {
+        expr
+          .free_vars()
+          .iter()
+          .any(|name| real_params.contains(name.as_str()))
+      })
+    });
     if mentions_real_param {
       note("loop invariant involves a `Number` variable: outside the Int SMT fragment".to_owned());
     }
@@ -735,7 +725,6 @@ fn lower_loop_invariant_clauses(
       invariant: predicate,
       guard,
       initiation,
-      initiation_guard,
       preservation,
       // Filled in after every clause is lowered: only jointly
       // supported siblings may be assumed (see below).
