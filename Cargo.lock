@@ -2602,6 +2602,7 @@ dependencies = [
  "insta",
  "rustc-hash",
  "salsa",
+ "serde_json",
  "strsim",
  "togi_db",
  "togi_hir",

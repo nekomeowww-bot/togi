@@ -16,6 +16,7 @@ workspace = true
 [dependencies]
 rustc-hash.workspace = true
 salsa.workspace = true
+serde_json.workspace = true
 strsim.workspace = true
 togi_db.workspace = true
 togi_hir.workspace = true

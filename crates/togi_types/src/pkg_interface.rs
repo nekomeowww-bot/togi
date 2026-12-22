@@ -9,14 +9,15 @@
 //! but whose header is gone (stripped by a tool) or unreadably new
 //! falls back to plain `.d.ts` projection with a one-time upgrade
 //! warning naming the restore. Self-contained (no `togi_dts`
-//! dependency, which would cycle) with a tiny JSON reader for
-//! `package.json`.
+//! dependency, which would cycle) reading `package.json` as a
+//! [`serde_json::Value`].
 
 use std::{
   collections::{BTreeMap, BTreeSet},
   path::{Path, PathBuf},
 };
 
+use serde_json::Value as Json;
 use togi_db::{Db, Package};
 
 use crate::ty::{DeclKey, EffectApp, EffectRow, Type};
@@ -29,170 +30,15 @@ pub const SUPPORTED_INTERFACE_VERSION: u32 = 1;
 /// The previous interface-format version, still read precisely.
 pub const PREVIOUS_INTERFACE_VERSION: u32 = 0;
 
-// ---------- minimal JSON ----------
-#[derive(Debug, Clone)]
-#[allow(clippy::use_self, reason = "variant payloads name the enum")]
-enum Json {
-  Str(String),
-  Obj(Vec<(String, Json)>),
-  Arr(Vec<Json>),
-  Other,
-}
+// ---------- package.json value ----------
 
-impl Json {
-  fn get(&self, key: &str) -> Option<&Self> {
-    match self {
-      Self::Obj(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
-      _ => None,
-    }
-  }
-
-  fn as_str(&self) -> Option<&str> {
-    match self {
-      Self::Str(s) => Some(s),
-      _ => None,
-    }
-  }
-}
-
-/// Maximum nesting of arrays/objects the JSON reader descends into:
-/// `package.json` files nest a handful deep, so past this the reader stops
-/// descending (yielding [`Json::Other`]) instead of recursing until the
-/// stack overflows on a hostile manifest. Valid manifests are unaffected.
-const MAX_JSON_DEPTH: usize = 128;
-
-struct JsonParser {
-  chars: Vec<char>,
-  pos: usize,
-  depth: usize,
-}
-
-impl JsonParser {
-  fn new(text: &str) -> Self {
-    Self {
-      chars: text.chars().collect(),
-      pos: 0,
-      depth: 0,
-    }
-  }
-
-  fn peek(&self) -> Option<char> {
-    self.chars.get(self.pos).copied()
-  }
-
-  fn bump(&mut self) -> Option<char> {
-    let c = self.peek()?;
-    self.pos += 1;
-    Some(c)
-  }
-
-  fn ws(&mut self) {
-    while matches!(self.peek(), Some(c) if c.is_whitespace()) {
-      self.pos += 1;
-    }
-  }
-
-  fn parse_value(&mut self) -> Json {
-    if self.depth >= MAX_JSON_DEPTH {
-      return Json::Other;
-    }
-    self.depth += 1;
-    let value = self.parse_value_inner();
-    self.depth -= 1;
-    value
-  }
-
-  fn parse_value_inner(&mut self) -> Json {
-    self.ws();
-    match self.peek() {
-      Some('{') => {
-        self.bump();
-        let mut entries = Vec::new();
-        loop {
-          self.ws();
-          if self.peek() == Some('}') {
-            self.bump();
-            break;
-          }
-          let Json::Str(key) = self.parse_value() else {
-            break;
-          };
-          self.ws();
-          if self.peek() == Some(':') {
-            self.bump();
-          }
-          let val = self.parse_value();
-          entries.push((key, val));
-          self.ws();
-          if self.peek() == Some(',') {
-            self.bump();
-          } else if self.peek() == Some('}') {
-            self.bump();
-            break;
-          } else {
-            break;
-          }
-        }
-        Json::Obj(entries)
-      },
-      Some('[') => {
-        self.bump();
-        let mut items = Vec::new();
-        loop {
-          self.ws();
-          if self.peek() == Some(']') {
-            self.bump();
-            break;
-          }
-          items.push(self.parse_value());
-          self.ws();
-          if self.peek() == Some(',') {
-            self.bump();
-          } else if self.peek() == Some(']') {
-            self.bump();
-            break;
-          } else {
-            break;
-          }
-        }
-        Json::Arr(items)
-      },
-      Some('"') => Json::Str(self.parse_string()),
-      _ => {
-        while matches!(self.peek(), Some(c) if !matches!(c, ','|'}'|']'|':') && !c.is_whitespace())
-        {
-          self.pos += 1;
-        }
-        Json::Other
-      },
-    }
-  }
-
-  fn parse_string(&mut self) -> String {
-    let mut out = String::new();
-    self.bump(); // opening quote
-    while let Some(c) = self.bump() {
-      match c {
-        '"' => break,
-        '\\' => match self.bump() {
-          Some('n') => out.push('\n'),
-          Some('t') => out.push('\t'),
-          Some('r') => out.push('\r'),
-          Some(other) => out.push(other),
-          None => break,
-        },
-        other => out.push(other),
-      }
-    }
-    out
-  }
-}
-
+/// Parses `package.json` text. Malformed (including >128-deep or
+/// trailing-comma) manifests yield `None`, which callers treat as
+/// "no manifest" (direct-path/`index.d.ts` fallback), exactly as an
+/// unreadable file does. Duplicate keys keep the last value, as
+/// `serde_json` (and Node) parse them.
 fn parse_json(text: &str) -> Option<Json> {
-  let mut p = JsonParser::new(text);
-  p.ws();
-  p.peek()?;
-  Some(p.parse_value())
+  serde_json::from_str(text).ok()
 }
 
 // ---------- package resolution ----------
@@ -271,14 +117,14 @@ fn cond_strings(value: &Json, out: &mut Vec<String>) {
 
 fn cond_strings_with(value: &Json, preferred: &[&str], out: &mut Vec<String>) {
   match value {
-    Json::Str(s) => out.push(s.clone()),
-    Json::Arr(items) =>
+    Json::String(s) => out.push(s.clone()),
+    Json::Array(items) =>
       for item in items {
         cond_strings_with(item, preferred, out);
       },
-    Json::Obj(entries) => {
+    Json::Object(entries) => {
       for key in preferred {
-        if let Some(v) = entries.iter().find(|(k, _)| k == key).map(|(_, v)| v) {
+        if let Some(v) = entries.get(*key) {
           let before = out.len();
           cond_strings_with(v, preferred, out);
           if out.len() > before {
@@ -290,7 +136,7 @@ fn cond_strings_with(value: &Json, preferred: &[&str], out: &mut Vec<String>) {
         cond_strings_with(v, preferred, out);
       }
     },
-    Json::Other => {},
+    _ => {},
   }
 }
 
@@ -364,21 +210,21 @@ fn dts_candidates(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Vec<Pat
     let mut has_exports = false;
     let mut exports_matched = false;
     match json.get("exports") {
-      Some(Json::Str(s)) => {
+      Some(Json::String(s)) => {
         has_exports = true;
         if sub.is_empty() {
           exports_matched = true;
           add_candidate(&mut cands, pkg_dir, s);
         }
       },
-      Some(Json::Obj(entries)) => {
+      Some(Json::Object(entries)) => {
         has_exports = true;
         // Conditional-exports shorthand (Node): keys not starting with
         // `.` are conditions for the package root `"."` only.
         if !entries.is_empty() && entries.iter().all(|(k, _)| !k.starts_with('.')) {
           if sub.is_empty() {
             exports_matched = true;
-            let whole = Json::Obj(entries.clone());
+            let whole = Json::Object(entries.clone());
             let mut strings = Vec::new();
             cond_strings(&whole, &mut strings);
             for s in strings {
@@ -410,7 +256,7 @@ fn dts_candidates(pkg_dir: &Path, pkg_json: Option<&Json>, sub: &str) -> Vec<Pat
           }
         }
       },
-      Some(Json::Arr(items)) => {
+      Some(Json::Array(items)) => {
         has_exports = true;
         if sub.is_empty() {
           exports_matched = true;
@@ -556,16 +402,16 @@ fn self_pkg_dir(root: &str, pkg: &str) -> Option<PathBuf> {
 /// (exports conditions, fallback arrays).
 fn all_strings(value: &Json, out: &mut Vec<String>) {
   match value {
-    Json::Str(s) => out.push(s.clone()),
-    Json::Arr(items) =>
+    Json::String(s) => out.push(s.clone()),
+    Json::Array(items) =>
       for item in items {
         all_strings(item, out);
       },
-    Json::Obj(entries) =>
+    Json::Object(entries) =>
       for (_, item) in entries {
         all_strings(item, out);
       },
-    Json::Other => {},
+    _ => {},
   }
 }
 
@@ -584,17 +430,17 @@ fn exports_source_targets(pkg_dir: &Path, pkg_json: &Json, sub: &str) -> Vec<Pat
   };
   let mut strings: Vec<String> = Vec::new();
   match pkg_json.get("exports") {
-    Some(Json::Str(s)) =>
+    Some(Json::String(s)) =>
       if sub.is_empty() {
         strings.push(s.clone());
       },
-    Some(Json::Arr(items)) =>
+    Some(Json::Array(items)) =>
       if sub.is_empty() {
         for item in items {
           all_strings(item, &mut strings);
         }
       },
-    Some(Json::Obj(entries)) => {
+    Some(Json::Object(entries)) => {
       // Conditional-exports shorthand (Node): keys not starting
       // with `.` are conditions for the package root `"."` only.
       if !entries.is_empty() && entries.iter().all(|(k, _)| !k.starts_with('.')) {
@@ -1452,10 +1298,10 @@ fn parse_fn_signature(signature: &str, module: &str) -> Option<Type> {
 /// an array of strings counts; every other shape reads as no list.
 fn pure_function_entries(json: &Json) -> Vec<String> {
   match json.get("togi").and_then(|togi| togi.get("pureFunctions")) {
-    Some(Json::Arr(items)) => items
+    Some(Json::Array(items)) => items
       .iter()
       .filter_map(|item| match item {
-        Json::Str(entry) => Some(entry.clone()),
+        Json::String(entry) => Some(entry.clone()),
         _ => None,
       })
       .collect(),
@@ -1523,18 +1369,18 @@ fn export_js_strings(pkg_json: &Json, sub: &str) -> Vec<String> {
     }
   };
   match exports {
-    Json::Str(_) | Json::Arr(_) =>
+    Json::String(_) | Json::Array(_) =>
       if sub.is_empty() {
         collect(exports, &ExportMatch::Exact);
       },
-    Json::Obj(entries)
+    Json::Object(entries)
       if !entries.is_empty() && entries.iter().all(|(k, _)| !k.starts_with('.')) =>
     {
       if sub.is_empty() {
         collect(exports, &ExportMatch::Exact);
       }
     },
-    Json::Obj(entries) => {
+    Json::Object(entries) => {
       let mut scored: Vec<(usize, &String, &Json, ExportMatch)> = Vec::new();
       for (k, v) in entries {
         if let Some(cap) = match_export_key(k, &key) {
@@ -1547,7 +1393,7 @@ fn export_js_strings(pkg_json: &Json, sub: &str) -> Vec<String> {
         collect(value, cap);
       }
     },
-    Json::Other => {},
+    _ => {},
   }
   strings
 }
@@ -2534,6 +2380,7 @@ mod pure_tests {
   use std::path::PathBuf;
 
   use super::{
+    Json,
     annotated_pure_names,
     file_annotates_pure,
     parse_json,
@@ -2693,13 +2540,48 @@ mod pure_tests {
   }
 
   #[test]
-  fn deeply_nested_json_stops_descending_instead_of_overflowing() {
+  fn deeply_nested_json_is_rejected_instead_of_overflowing() {
     let text = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
-    // Returns promptly (the depth cap yields `Other` past the limit)
-    // instead of recursing to a stack overflow.
-    assert!(parse_json(&text).is_some());
+    // serde_json fails the whole parse past its recursion limit,
+    // promptly and without a stack overflow; callers see `None`
+    // (the fallback path), never a partially-read manifest.
+    // Behaviour change from the hand parser, which capped descent
+    // at 128 and returned a partial value.
+    assert!(parse_json(&text).is_none());
     let object = format!("{}1{}", "{\"a\":".repeat(100_000), "}".repeat(100_000));
-    assert!(parse_json(&object).is_some());
+    assert!(parse_json(&object).is_none());
+  }
+
+  #[test]
+  fn manifest_duplicate_keys_last_wins() {
+    // Behaviour change: the hand parser kept the first value
+    // (`entries.iter().find(...)` in `Json::get`); serde_json (and
+    // Node/`JSON.parse`, and the lockfile parser) keep the last.
+    let json = parse_json("{\"types\":\"./a.d.ts\",\"types\":\"./b.d.ts\"}").unwrap();
+    assert_eq!(json.get("types").and_then(Json::as_str), Some("./b.d.ts"));
+  }
+
+  #[test]
+  fn manifest_trailing_comma_is_rejected() {
+    // Behaviour change: the hand parser tolerated trailing commas;
+    // serde_json rejects the manifest, so callers fall back as for
+    // any malformed `package.json`. No in-repo fixture relied on
+    // the leniency (checked 2026-12-22: every `package.json` parses
+    // strictly except an unrelated BOM lint fixture).
+    assert!(parse_json("{\"name\":\"x\",}").is_none());
+    assert!(parse_json("{\"name\":[\"x\",]}").is_none());
+  }
+
+  #[test]
+  fn manifest_unicode_escapes_decode() {
+    // Behaviour change (fix): the hand parser turned `\uXXXX` into
+    // the literal `u` plus digits, corrupting escaped paths/keys;
+    // serde_json decodes `\uXXXX` (including surrogate pairs).
+    let json = parse_json(r#"{"types":"./caf\u00e9.d.ts"}"#).unwrap();
+    assert_eq!(
+      json.get("types").and_then(Json::as_str),
+      Some("./café.d.ts")
+    );
   }
 
   #[test]
