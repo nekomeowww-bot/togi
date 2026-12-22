@@ -561,6 +561,34 @@ impl Builder<'_> {
       self.text.push(')');
       return true;
     }
+    // G3(c): an `isSome()`/`isNone()` predicate call on a nullable
+    // receiver (an `Extern` value, whose shadow union is `T | null`,
+    // or an `Option<T>`, whose shadow union is `T | undefined`)
+    // spells the loose null test, which narrows both unions in
+    // shadow TS (`el != null` in an `if`/`&&` guard or after an
+    // `isNone` early exit). Any other intrinsic/method call still
+    // bails to the typed placeholder below.
+    if args.is_empty()
+      && let Some(Expr::Member { object, name }) = self.ctx.body.exprs.get(callee.index()).cloned()
+      && matches!(name.as_str(), "isSome" | "isNone")
+      && self
+        .ctx
+        .expr_type(object)
+        .is_some_and(|ty| ty.is_extern() || ty.option_inner().is_some())
+    {
+      let cp = self.checkpoint();
+      self.text.push('(');
+      if !self.emit_expr(object) {
+        self.rollback(cp);
+        return false;
+      }
+      self.text.push_str(if name == "isSome" {
+        " != null)"
+      } else {
+        " == null)"
+      });
+      return true;
+    }
     if self
       .ctx
       .types

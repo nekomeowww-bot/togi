@@ -1329,6 +1329,82 @@ fn extern_none_guard_narrows_nullable() {
 }
 
 #[test]
+fn extern_is_some_guard_narrows_nullable() {
+  // G3(c): `el.isSome()` on an extern `HTMLElement | null` value
+  // spells `(el != null)` in the shadow program, narrowing the
+  // nullable union like the `!= None` guard above (and unlike a
+  // literal `el.isSome()` member call, which TS2339s).
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+    \x20 let el = document.getElementById('root')\n\
+    \x20 if el.isSome() { el.id } else { 'no' }\n\
+    }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "`isSome()` guard must narrow the nullable extern, got {diagnostics:?}"
+  );
+
+  // The `&&` chain narrows its right operand the same way.
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+    \x20 let el = document.getElementById('root')\n\
+    \x20 if el.isSome() && el.id == 'x' { el.id } else { 'no' }\n\
+    }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "`isSome() &&` guard must narrow, got {diagnostics:?}"
+  );
+
+  // `isNone()` early exit narrows the fallthrough.
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+    \x20 let el = document.getElementById('root')\n\
+    \x20 if el.isNone() { return 'no' }\n\
+    \x20 el.id\n\
+    }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "`isNone()` early exit must narrow, got {diagnostics:?}"
+  );
+
+  // A narrowed extern passes a non-null parameter position.
+  let dts = "export declare function createRoot(container: HTMLElement): void;\n";
+  let diagnostics = check_with_libpkg_dts(
+    "import { createRoot } from 'libpkg'\n\
+     export fn main() -> String with Js {\n\
+     \x20 let el = document.getElementById('root')\n\
+     \x20 if el.isSome() { createRoot(el) }\n\
+     \x20 'ok'\n\
+     }\n",
+    false,
+    dts,
+    &[],
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "`isSome()` guard must narrow for createRoot(el), got {diagnostics:?}"
+  );
+
+  // A wrong member inside the guard still reports (the narrowing
+  // is real, not a permissive placeholder).
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+    \x20 let el = document.getElementById('root')\n\
+    \x20 if el.isSome() { el.missingProp } else { 'no' }\n\
+    }\n",
+  );
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert!(
+    diagnostics[0].message().contains("TS2339"),
+    "expected TS2339, got {}",
+    diagnostics[0].message()
+  );
+}
+
+#[test]
 fn extern_return_arrays_override_flips_projection() {
   // The providing package's `togi.returnArrays: "JsArray"` flips
   // returns to live `JsArray`, so the immutable push passes.
