@@ -100,6 +100,124 @@ fn violated_ensures_throws_on_early_return() {
   assert_eq!(out, "5\n");
 }
 
+const LOOP_INVARIANT: &str = r"export fn sum(n: Int) -> Int {
+  let mut i = 0
+  let mut s = 0
+  #[invariant(i <= n)]
+  while i < n {
+    i = i + 1
+    s = s + i
+  }
+  s
+}
+";
+
+#[test]
+fn holding_loop_invariant_runs() {
+  let code = emit(LOOP_INVARIANT);
+  assert!(code.contains("contract violation: invariant"), "{code}");
+  let out = run(&code, "console.log(sum(4))");
+  assert_eq!(out, "10\n");
+}
+
+#[test]
+fn loop_invariant_violated_at_entry_throws() {
+  // `s < 0` is a counterexample invariant (false at entry, `s == 0`):
+  // covered by an emitted guard like a counterexample `ensures`.
+  let source = LOOP_INVARIANT.replace("i <= n", "s < 0");
+  let code = emit(&source);
+  let out = run(
+    &code,
+    "try { sum(3); console.log('no-throw') } catch (e) { console.log(e.message) }",
+  );
+  assert!(out.contains("contract violation: invariant"), "{out}");
+  assert!(out.contains("s < 0"), "{out}");
+  assert!(out.contains("sum"), "{out}");
+}
+
+#[test]
+fn loop_invariant_violated_mid_loop_throws() {
+  let source = r"export fn count() -> Int {
+  let mut i = 0
+  #[invariant(i <= 2)]
+  while i < 10 {
+    i = i + 1
+  }
+  i
+}
+";
+  let code = emit(source);
+  let out = run(
+    &code,
+    "try { count(); console.log('no-throw') } catch (e) { console.log(e.message) }",
+  );
+  assert!(out.contains("contract violation: invariant"), "{out}");
+  assert!(out.contains("i <= 2"), "{out}");
+}
+
+#[test]
+fn never_entered_loop_invariant_still_checked_at_entry() {
+  // Head checks run before the first condition evaluation: a loop
+  // whose condition is already false still asserts its invariant.
+  let source = r"export fn idle() -> Int {
+  let mut i = 10
+  #[invariant(i < 5)]
+  while i < 5 {
+    i = i + 1
+  }
+  i
+}
+";
+  let code = emit(source);
+  let out = run(
+    &code,
+    "try { console.log(idle()) } catch (e) { console.log(e.message) }",
+  );
+  assert!(out.contains("contract violation: invariant"), "{out}");
+  assert!(out.contains("i < 5"), "{out}");
+}
+
+#[test]
+fn second_loop_invariant_is_named() {
+  let source = LOOP_INVARIANT.replace(
+    "#[invariant(i <= n)]",
+    "#[invariant(i >= 0)]\n  #[invariant(s < 0)]",
+  );
+  let code = emit(&source);
+  let out = run(
+    &code,
+    "try { sum(2); console.log('no-throw') } catch (e) { console.log(e.message) }",
+  );
+  assert!(out.contains("s < 0"), "{out}");
+}
+
+#[test]
+fn loop_without_invariant_has_no_check_code() {
+  let source = LOOP_INVARIANT.replace("  #[invariant(i <= n)]\n", "");
+  let code = emit(&source);
+  assert!(!code.contains("contract violation"), "{code}");
+}
+
+#[test]
+fn while_let_loop_invariant_throws() {
+  let source = r"export fn probe() -> Int {
+  let mut n = 0
+  #[invariant(n == 0)]
+  while let Some(x) = Some(1) {
+    n = x
+  }
+  n
+}
+";
+  let code = emit(source);
+  let out = run(
+    &code,
+    "try { probe(); console.log('no-throw') } catch (e) { console.log(e.message) }",
+  );
+  assert!(out.contains("contract violation: invariant"), "{out}");
+  assert!(out.contains("n == 0"), "{out}");
+}
+
 #[test]
 fn no_contracts_no_check_code() {
   let code = emit("export fn plain(x: Int) -> Int = x + 1\n");

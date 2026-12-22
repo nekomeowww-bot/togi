@@ -240,6 +240,40 @@ impl<'a> Emitter<'a> {
     oxc_ast::ast::VariableDeclaration::boxed(span, kind, declarations, false, &self.builder)
   }
 
+  /// Emits the `#[invariant(...)]` runtime checks of the loop
+  /// identified by (`condition`, `loop_body`) into `sink`, in source
+  /// order (ADR-0029), mirroring the `ensures`/`requires` guard shape:
+  /// `contract violation: invariant in <fn> (<text>)`.
+  ///
+  /// Callers place the emitted statements at the loop head, before
+  /// the condition is evaluated, so they run on entry and at every
+  /// iteration — including a loop whose condition is already false:
+  /// reaching the head asserts the invariant even if the body never
+  /// runs. (Verification initiation is guard-conditioned instead;
+  /// the runtime check is deliberately stricter.)
+  pub fn emit_loop_invariant_checks(
+    &mut self,
+    condition: IfCondition,
+    loop_body: ExprId,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) {
+    for index in 0 .. body.loop_invariants.len() {
+      let invariant = body.loop_invariants[index].clone();
+      if invariant.condition != condition || invariant.body != loop_body {
+        continue;
+      }
+      let span = span_of(map.expr_range(invariant.expr));
+      let test = self.lower_expr(body, map, invariant.expr, sink);
+      sink.push(self.contract_check(span, test, "invariant", Some(&invariant.text)));
+    }
+  }
+
+  #[allow(
+    clippy::too_many_lines,
+    reason = "both while shapes (expression and let) with their head checks in one lowering"
+  )]
   pub fn lower_while_into(
     &mut self,
     condition: IfCondition,
@@ -252,6 +286,10 @@ impl<'a> Emitter<'a> {
       IfCondition::Expr(id) => span_of(map.expr_range(id)),
       IfCondition::Let { pattern, .. } => span_of(map.pattern_range(pattern)),
     };
+    // Invariant checks lower in the scope at the loop statement,
+    // before the condition and before the body scope opens.
+    let mut head_sink: Vec<Statement<'a>> = Vec::new();
+    self.emit_loop_invariant_checks(condition, loop_body, body, map, &mut head_sink);
     let mut body_sink = Vec::new();
     match condition {
       IfCondition::Expr(condition) => {
@@ -265,11 +303,36 @@ impl<'a> Emitter<'a> {
         self.push_scope();
         self.emit_block_contents(body, map, loop_body, &mut body_sink, ValueTarget::Discard);
         self.pop_scope();
-        if cond_sink.is_empty() {
+        if cond_sink.is_empty() && head_sink.is_empty() {
           sink.push(Statement::new_while_statement(
             span,
             test,
             self.block_statement(span, body_sink),
+            &self.builder,
+          ));
+        } else if !head_sink.is_empty() {
+          // Invariant checks precede the condition at the loop head:
+          // `for (;;) { <checks> <cond stmts> if (!(test)) break; body }`.
+          let mut loop_sink = head_sink;
+          loop_sink.append(&mut cond_sink);
+          loop_sink.push(Statement::new_if_statement(
+            span,
+            Expression::new_unary_expression(span, UnaryOperator::LogicalNot, test, &self.builder),
+            self.block_statement(span, vec![Statement::new_break_statement(
+              span,
+              None,
+              &self.builder,
+            )]),
+            None,
+            &self.builder,
+          ));
+          loop_sink.append(&mut body_sink);
+          sink.push(Statement::new_for_statement(
+            span,
+            None,
+            None,
+            None,
+            self.block_statement(span, loop_sink),
             &self.builder,
           ));
         } else {
@@ -328,6 +391,11 @@ impl<'a> Emitter<'a> {
           value_expr,
           &self.builder,
         );
+        // Invariant checks lead the iteration, before the value is
+        // evaluated (pattern bindings are not in their scope).
+        let mut merged_sink = head_sink;
+        merged_sink.append(&mut value_sink);
+        value_sink = merged_sink;
         value_sink.push(self.expr_statement(span, assign));
         if let Some(test) = test {
           value_sink.push(Statement::new_if_statement(

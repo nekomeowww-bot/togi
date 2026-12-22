@@ -292,8 +292,9 @@ impl BodyBuilder {
   /// single-argument `invariant`, or an `invariant` without exactly one
   /// argument, is a `togi/invalid-invariant` diagnostic, never a panic;
   /// `#[allow(...)]` stays a linter suppression. The clauses themselves
-  /// are not statements: codegen ignores them and verification consumes
-  /// them from [`crate::Body::loop_invariants`].
+  /// are not statements: codegen emits runtime checks for them at the
+  /// loop head and verification consumes them from
+  /// [`crate::Body::loop_invariants`].
   pub(super) fn lower_loop_invariants(
     &mut self,
     stmt: &togi_syntax::TogiWhileStatement,
