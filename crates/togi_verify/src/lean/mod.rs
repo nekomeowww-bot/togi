@@ -6,6 +6,19 @@
 //! proved `by sorry` — the open goal an agent or human closes
 //! incrementally. Every extern/effectful call is an axiom, listed in
 //! the manifest (`axioms.json` under `--emit-lean`).
+//!
+//! Callee-name resolution (SV4): the scope is exactly the
+//! `functions` slice handed to the emitter. A call whose name (or
+//! whose plain suffix after `::`/`.`) matches a function in scope
+//! is emitted as `_root_.<def-name>` — the root-qualified name of
+//! that function's emitted `def`. A call with no match in scope is
+//! emitted as `_root_.<lean_ident(name)>` too, so Lean reports an
+//! unknown constant and fails closed instead of capturing a
+//! prelude namesake (an unqualified `max` would otherwise resolve
+//! to `Max.max`, whose `max a b ≥ b` can "prove" a false goal, or
+//! be ambiguous when the module defines its own `max`). Defs stay
+//! at the root under their `lean_ident` name, so `_root_.max`
+//! unambiguously denotes the module's `def max`.
 
 use std::collections::BTreeMap;
 
@@ -108,16 +121,70 @@ fn callee_returns(functions: &[VFunction]) -> BTreeMap<String, VType> {
   out
 }
 
-fn emit_term(expr: &VExpr, env: &LeanEnv, callees: &BTreeMap<String, VType>) -> String {
+/// The callee-name scope for one emitter run: every alias a call
+/// site may use for a function in `functions` (its display name,
+/// the plain suffix after `::` or `.`, and the dotted display
+/// variant) mapped to that function's emitted, root-qualified
+/// `def` name (`_root_.<def>`; see the module docs). First
+/// definition wins on a plain-alias collision, mirroring
+/// [`callee_returns`].
+fn callee_defs(functions: &[VFunction]) -> BTreeMap<String, String> {
+  let mut out = BTreeMap::new();
+  for function in functions {
+    let qualified = format!("_root_.{}", lean_ident(&function.function));
+    out.insert(function.function.clone(), qualified.clone());
+    if let Some((receiver, plain)) = function.function.rsplit_once("::") {
+      out
+        .entry(format!("{receiver}.{plain}"))
+        .or_insert_with(|| qualified.clone());
+    }
+    let plain = function
+      .function
+      .rsplit("::")
+      .next()
+      .unwrap_or(&function.function);
+    let plain = plain.rsplit('.').next().unwrap_or(plain);
+    out.entry(plain.to_owned()).or_insert(qualified);
+  }
+  out
+}
+
+/// Resolves one IR call name to its emitted Lean callee name (see
+/// the module docs): the in-scope qualified `def` name when the
+/// name (or its plain suffix) is in `defs`, else the root-qualified
+/// `lean_ident` of the name as written, which Lean rejects as
+/// unknown rather than resolving to a prelude namesake.
+fn resolve_call(name: &str, defs: &BTreeMap<String, String>) -> String {
+  if let Some(qualified) = defs.get(name) {
+    return qualified.clone();
+  }
+  let plain = name.rsplit("::").next().unwrap_or(name);
+  let plain = plain.rsplit('.').next().unwrap_or(plain);
+  if plain != name
+    && let Some(qualified) = defs.get(plain)
+  {
+    return qualified.clone();
+  }
+  format!("_root_.{}", lean_ident(name))
+}
+
+fn emit_term(
+  expr: &VExpr,
+  env: &LeanEnv,
+  callees: &BTreeMap<String, VType>,
+  defs: &BTreeMap<String, String>,
+) -> String {
   match expr {
     VExpr::Var(name) => lean_ident(name),
     VExpr::IntLit(value) => value.to_string(),
     VExpr::BoolLit(value) => value.to_string(),
-    VExpr::Unary(VUnaryOp::Neg, operand) => format!("(-{})", emit_term(operand, env, callees)),
-    VExpr::Unary(VUnaryOp::Not, operand) => format!("(!{})", emit_term(operand, env, callees)),
+    VExpr::Unary(VUnaryOp::Neg, operand) =>
+      format!("(-{})", emit_term(operand, env, callees, defs)),
+    VExpr::Unary(VUnaryOp::Not, operand) =>
+      format!("(!{})", emit_term(operand, env, callees, defs)),
     VExpr::Binary(op, left, right) => {
-      let left = emit_term(left, env, callees);
-      let right = emit_term(right, env, callees);
+      let left = emit_term(left, env, callees, defs);
+      let right = emit_term(right, env, callees, defs);
       match op {
         VBinaryOp::Add => format!("({left} + {right})"),
         VBinaryOp::Sub => format!("({left} - {right})"),
@@ -140,9 +207,9 @@ fn emit_term(expr: &VExpr, env: &LeanEnv, callees: &BTreeMap<String, VType>) -> 
       else_branch,
     } => format!(
       "(if {} then {} else {})",
-      emit_term(cond, env, callees),
-      emit_term(then_branch, env, callees),
-      emit_term(else_branch, env, callees)
+      emit_term(cond, env, callees, defs),
+      emit_term(then_branch, env, callees, defs),
+      emit_term(else_branch, env, callees, defs)
     ),
     VExpr::Let { name, value, body } => {
       let value_ty = infer_lean_type(value, env, callees).unwrap_or(VType::Int);
@@ -151,32 +218,37 @@ fn emit_term(expr: &VExpr, env: &LeanEnv, callees: &BTreeMap<String, VType>) -> 
       format!(
         "(let {} := {}; {})",
         lean_ident(name),
-        emit_term(value, env, callees),
-        emit_term(body, &inner, callees)
+        emit_term(value, env, callees, defs),
+        emit_term(body, &inner, callees, defs)
       )
     },
     VExpr::Call { name, args } => {
-      let mut out = lean_ident(name);
+      let mut out = resolve_call(name, defs);
       for arg in args {
         out.push(' ');
-        out.push_str(&emit_term(arg, env, callees));
+        out.push_str(&emit_term(arg, env, callees, defs));
       }
       out
     },
   }
 }
 
-fn emit_prop(expr: &VExpr, env: &LeanEnv, callees: &BTreeMap<String, VType>) -> String {
+fn emit_prop(
+  expr: &VExpr,
+  env: &LeanEnv,
+  callees: &BTreeMap<String, VType>,
+  defs: &BTreeMap<String, String>,
+) -> String {
   match expr {
     VExpr::Binary(VBinaryOp::And, left, right) => format!(
       "({} ∧ {})",
-      emit_prop(left, env, callees),
-      emit_prop(right, env, callees)
+      emit_prop(left, env, callees, defs),
+      emit_prop(right, env, callees, defs)
     ),
     VExpr::Binary(VBinaryOp::Or, left, right) => format!(
       "({} ∨ {})",
-      emit_prop(left, env, callees),
-      emit_prop(right, env, callees)
+      emit_prop(left, env, callees, defs),
+      emit_prop(right, env, callees, defs)
     ),
     VExpr::Binary(op, left, right)
       if matches!(
@@ -199,20 +271,21 @@ fn emit_prop(expr: &VExpr, env: &LeanEnv, callees: &BTreeMap<String, VType>) -> 
       };
       format!(
         "({} {symbol} {})",
-        emit_term(left, env, callees),
-        emit_term(right, env, callees)
+        emit_term(left, env, callees, defs),
+        emit_term(right, env, callees, defs)
       )
     },
-    VExpr::Unary(VUnaryOp::Not, operand) => format!("(¬ {})", emit_prop(operand, env, callees)),
+    VExpr::Unary(VUnaryOp::Not, operand) =>
+      format!("(¬ {})", emit_prop(operand, env, callees, defs)),
     VExpr::If {
       cond,
       then_branch,
       else_branch,
     } => format!(
       "(if {} then {} else {})",
-      emit_prop(cond, env, callees),
-      emit_prop(then_branch, env, callees),
-      emit_prop(else_branch, env, callees)
+      emit_prop(cond, env, callees, defs),
+      emit_prop(then_branch, env, callees, defs),
+      emit_prop(else_branch, env, callees, defs)
     ),
     VExpr::Let { name, value, body } => {
       let value_ty = infer_lean_type(value, env, callees).unwrap_or(VType::Int);
@@ -221,13 +294,13 @@ fn emit_prop(expr: &VExpr, env: &LeanEnv, callees: &BTreeMap<String, VType>) -> 
       format!(
         "(let {} := {}; {})",
         lean_ident(name),
-        emit_term(value, env, callees),
-        emit_prop(body, &inner, callees)
+        emit_term(value, env, callees, defs),
+        emit_prop(body, &inner, callees, defs)
       )
     },
     // Any other Bool-valued expression used as a proposition: coerce
     // the Bool term to the proposition `<term> = true`.
-    other => format!("({} = true)", emit_term(other, env, callees)),
+    other => format!("({} = true)", emit_term(other, env, callees, defs)),
   }
 }
 
@@ -236,14 +309,14 @@ fn emit_prop(expr: &VExpr, env: &LeanEnv, callees: &BTreeMap<String, VType>) -> 
 /// result is a genuine `Bool`.
 #[must_use]
 pub fn emit_lean_term(expr: &VExpr) -> String {
-  emit_term(expr, &[], &BTreeMap::new())
+  emit_term(expr, &[], &BTreeMap::new(), &BTreeMap::new())
 }
 
 /// Renders an IR expression as a Lean 4 proposition (theorem targets
 /// and hypotheses): `∧`/`∨`/`¬`/`=`/`≠` with term operands.
 #[must_use]
 pub fn emit_lean_prop(expr: &VExpr) -> String {
-  emit_prop(expr, &[], &BTreeMap::new())
+  emit_prop(expr, &[], &BTreeMap::new(), &BTreeMap::new())
 }
 
 /// Renders an IR expression as Lean 4 in term context (see
@@ -293,7 +366,11 @@ pub fn goal_name(function: &str, kind: &str, name: Option<&str>, index: usize) -
   )
 }
 
-fn hypotheses(function: &VFunction, callees: &BTreeMap<String, VType>) -> Vec<(String, String)> {
+fn hypotheses(
+  function: &VFunction,
+  callees: &BTreeMap<String, VType>,
+  defs: &BTreeMap<String, String>,
+) -> Vec<(String, String)> {
   let env = function_env(function);
   let mut out = Vec::new();
   for (index, clause) in function.requires.iter().enumerate() {
@@ -304,7 +381,7 @@ fn hypotheses(function: &VFunction, callees: &BTreeMap<String, VType>) -> Vec<(S
       .unwrap_or_else(|| format!("req_{index}"));
     out.push((
       lean_ident(&format!("h_{label}")),
-      emit_prop(expr, &env, callees),
+      emit_prop(expr, &env, callees, defs),
     ));
   }
   for (index, guard) in function
@@ -316,7 +393,7 @@ fn hypotheses(function: &VFunction, callees: &BTreeMap<String, VType>) -> Vec<(S
     let Some(expr) = &guard.expr else { continue };
     out.push((
       lean_ident(&format!("h_ref_{index}")),
-      emit_prop(expr, &env, callees),
+      emit_prop(expr, &env, callees, defs),
     ));
   }
   out
@@ -329,10 +406,11 @@ fn hypotheses(function: &VFunction, callees: &BTreeMap<String, VType>) -> Vec<(S
 fn theorem_for(
   function: &VFunction,
   callees: &BTreeMap<String, VType>,
+  defs: &BTreeMap<String, String>,
   goal: &str,
   target_expr: &VExpr,
 ) -> (String, Vec<String>, String) {
-  theorem_for_with_proof(function, callees, goal, target_expr, "sorry")
+  theorem_for_with_proof(function, callees, defs, goal, target_expr, "sorry")
 }
 
 #[allow(
@@ -342,6 +420,7 @@ fn theorem_for(
 fn theorem_for_with_proof(
   function: &VFunction,
   callees: &BTreeMap<String, VType>,
+  defs: &BTreeMap<String, String>,
   goal: &str,
   target_expr: &VExpr,
   proof: &str,
@@ -351,15 +430,15 @@ fn theorem_for_with_proof(
     .iter()
     .map(|(name, ty)| format!("({} : {})", lean_ident(name), ty.lean_name()))
     .collect();
-  let hyps = hypotheses(function, callees);
+  let hyps = hypotheses(function, callees, defs);
   let hypothesis_strings: Vec<String> = hyps
     .iter()
     .map(|(name, expr)| format!("{name} : {expr}"))
     .collect();
   let env = function_env(function);
   let target = function.body.as_ref().map_or_else(
-    || emit_prop(target_expr, &env, callees),
-    |body| emit_prop(&target_expr.substitute("result", body), &env, callees),
+    || emit_prop(target_expr, &env, callees, defs),
+    |body| emit_prop(&target_expr.substitute("result", body), &env, callees, defs),
   );
   let mut header = format!("theorem {goal}");
   if !params.is_empty() {
@@ -384,7 +463,9 @@ pub fn open_goal_for(
 ) -> OpenGoal {
   let goal = goal_name(&function.function, kind, name, index);
   let callees = callee_returns(std::slice::from_ref(function));
-  let (skeleton, hypothesis_strings, target) = theorem_for(function, &callees, &goal, clause_expr);
+  let defs = callee_defs(std::slice::from_ref(function));
+  let (skeleton, hypothesis_strings, target) =
+    theorem_for(function, &callees, &defs, &goal, clause_expr);
   OpenGoal {
     file: function.file.clone(),
     function: function.function.clone(),
@@ -408,6 +489,7 @@ pub fn emit_lean_module(receipt: &VerificationReceipt, functions: &[VFunction]) 
     "-- Generated by `togi verify --emit-lean` (ADR-0029).\nset_option linter.unusedVariables false\n\n",
   );
   let callees = callee_returns(functions);
+  let defs = callee_defs(functions);
   for function in functions {
     let Some(body) = &function.body else { continue };
     let params: Vec<String> = function
@@ -418,7 +500,7 @@ pub fn emit_lean_module(receipt: &VerificationReceipt, functions: &[VFunction]) 
     let ret = function.return_type.lean_name();
     let name = lean_ident(&function.function);
     let env = function_env(function);
-    let body_term = emit_term(body, &env, &callees);
+    let body_term = emit_term(body, &env, &callees, &defs);
     if params.is_empty() {
       out.push_str(&format!("def {name} : {ret} := {body_term}\n\n"));
     } else {
@@ -430,7 +512,7 @@ pub fn emit_lean_module(receipt: &VerificationReceipt, functions: &[VFunction]) 
     for (index, clause) in function.ensures.iter().enumerate() {
       let Some(expr) = &clause.expr else { continue };
       let goal = goal_name(&function.function, "ensures", clause.name.as_deref(), index);
-      let (skeleton, _, _) = theorem_for(function, &callees, &goal, expr);
+      let (skeleton, _, _) = theorem_for(function, &callees, &defs, &goal, expr);
       out.push_str(&skeleton);
       out.push_str("\n\n");
     }
@@ -440,7 +522,7 @@ pub fn emit_lean_module(receipt: &VerificationReceipt, functions: &[VFunction]) 
       }
       let Some(expr) = &guard.expr else { continue };
       let goal = goal_name(&function.function, "ensures", Some("return"), 0);
-      let (skeleton, _, _) = theorem_for(function, &callees, &goal, expr);
+      let (skeleton, _, _) = theorem_for(function, &callees, &defs, &goal, expr);
       out.push_str(&skeleton);
       out.push_str("\n\n");
     }

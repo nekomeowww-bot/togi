@@ -11,6 +11,11 @@ pub struct Discharge<'a> {
   pub file: &'a str,
   pub function_name: &'a str,
   pub function: &'a VFunction,
+  /// Every lowered function in the package (SV4): the Lean
+  /// fallback emits same-file helpers from this slice so a call
+  /// in `function` resolves to its module `def` instead of a
+  /// Lean prelude namesake. Attached by `verify_package`.
+  pub helpers: &'a [VFunction],
   pub error_ranges: &'a [(u32, u32)],
   pub requires_satisfied: bool,
   pub solver: &'a dyn Solver,
@@ -84,11 +89,11 @@ impl Discharge<'_> {
         },
         SolverResult::Unknown(_) => {
           obligation.solver_status = Some("unknown".to_owned());
-          lean_fallback(&mut obligation, self.function, expr);
+          lean_fallback(&mut obligation, self.function, self.helpers, expr);
         },
         SolverResult::Unavailable(_) => {
           obligation.solver_status = Some("unavailable".to_owned());
-          lean_fallback(&mut obligation, self.function, expr);
+          lean_fallback(&mut obligation, self.function, self.helpers, expr);
         },
       }
     }
@@ -377,22 +382,36 @@ impl Discharge<'_> {
 /// solvers whose asserted `runtime-guarded` outcomes must stay
 /// deterministic regardless of a `lean` binary on `PATH`. The
 /// explicit `sumu verify --check-lean` path is itself the opt-in
-/// and always uses PATH discovery. (`Discharge` sees only its own
-/// function, so the script carries that function's `def` plus the
-/// theorem; cross-function helpers are not in scope here.)
-fn lean_fallback(obligation: &mut ContractObligation, function: &VFunction, expr: &VExpr) {
+/// and always uses PATH discovery. The script scope is the
+/// same-file slice of `helpers` (the module `function` belongs
+/// to, plus the function itself): cross-file callees are not
+/// emitted, and `_root_.`-qualified calls to callees outside the
+/// scope fail closed in Lean rather than resolving to a prelude
+/// namesake (SV4; see `lean::callee_defs`).
+fn lean_fallback(
+  obligation: &mut ContractObligation,
+  function: &VFunction,
+  helpers: &[VFunction],
+  expr: &VExpr,
+) {
   if std::env::var_os("TOGI_LEAN_BIN").is_none_or(|value| value.is_empty()) {
     return;
   }
+  let mut module: Vec<VFunction> = helpers
+    .iter()
+    .filter(|helper| helper.file == function.file)
+    .cloned()
+    .collect();
+  if !module
+    .iter()
+    .any(|helper| helper.function == function.function)
+  {
+    module.insert(0, function.clone());
+  }
   let goal = lean::goal_name(&function.function, "ensures", obligation.name.as_deref(), 0);
   let checker = lean::LocalLeanChecker::default();
-  if lean::try_prove_obligation(
-    &checker,
-    std::slice::from_ref(function),
-    function,
-    &goal,
-    expr,
-  ) == lean::LeanCheckResult::Proven
+  if lean::try_prove_obligation(&checker, &module, function, &goal, expr)
+    == lean::LeanCheckResult::Proven
   {
     "proven".clone_into(&mut obligation.status);
     obligation.solver_status = Some("lean-proven".to_owned());

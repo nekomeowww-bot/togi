@@ -489,6 +489,7 @@ pub fn verify_package_with_solver(
       file: &entry.file,
       function_name: &entry.display_name,
       function,
+      helpers: &functions,
       error_ranges: &collected.error_ranges_by_file[entry.file_index],
       requires_satisfied,
       solver,

@@ -17,11 +17,20 @@ use crate::{
 };
 
 fn lower(source: &str, function: &str) -> (crate::ir::VFunction, Vec<crate::ir::AxiomEntry>) {
+  lower_with_pure(source, function, &[])
+}
+
+fn lower_with_pure(
+  source: &str,
+  function: &str,
+  pure: &[&str],
+) -> (crate::ir::VFunction, Vec<crate::ir::AxiomEntry>) {
   let db = Database::default();
   let file = SourceFile::new(&db, "main.tg".to_owned(), source.to_owned(), FileKind::Tg);
   let _package = Package::new(&db, String::new(), vec![file]);
   let tree = togi_hir::module_item_tree(&db, file);
   let mut axioms = Vec::new();
+  let pure_callees: BTreeSet<String> = pure.iter().map(|name| (*name).to_owned()).collect();
   for item in &tree.items {
     if let togi_hir::Item::Function(item) = item
       && item.name == function
@@ -31,7 +40,7 @@ fn lower(source: &str, function: &str) -> (crate::ir::VFunction, Vec<crate::ir::
         "main.tg",
         &item.name,
         &with.body,
-        &BTreeSet::new(),
+        &pure_callees,
         &mut axioms,
       );
       return (lowered, axioms);
@@ -239,6 +248,107 @@ fn real_lean_rejects_broken_theorem() {
     assert!(
       matches!(result, LeanCheckResult::Failed(_)),
       "broken theorem must be rejected, got {result:?}"
+    );
+  });
+}
+
+/// SV4 #64: a module function named `max` must not be captured
+/// by (or ambiguous with) the Lean prelude `Max.max`. Calls are
+/// emitted `_root_.`-qualified (see `lean` module docs).
+#[test]
+fn lean_module_qualifies_prelude_colliding_callee() {
+  let source = "fn max(a: Int, b: Int) -> Int = a\n\
+                #[ensures(result >= b)]\n\
+                fn top(a: Int, b: Int) -> Int = max(a, b)\n";
+  let (max_fn, _axioms) = lower_with_pure(source, "max", &["max"]);
+  let (top, _axioms) = lower_with_pure(source, "top", &["max"]);
+  let receipt = VerificationReceipt::default();
+  let lean = emit_lean_module(&receipt, &[max_fn, top]);
+  assert!(
+    lean.contains("def max (a : Int) (b : Int) : Int := a"),
+    "{lean}"
+  );
+  assert!(
+    lean.contains(":= _root_.max a b"),
+    "call must be root-qualified: {lean}"
+  );
+  assert!(
+    lean.contains("(_root_.max a b ≥ b)"),
+    "theorem target must be root-qualified: {lean}"
+  );
+}
+
+#[test]
+fn real_lean_emitted_max_module_is_not_ambiguous() {
+  assert_real_lean(|checker| {
+    let source = "fn max(a: Int, b: Int) -> Int = a\n\
+                  #[ensures(result >= b)]\n\
+                  fn top(a: Int, b: Int) -> Int = max(a, b)\n";
+    let (max_fn, _axioms) = lower_with_pure(source, "max", &["max"]);
+    let (top, _axioms) = lower_with_pure(source, "top", &["max"]);
+    let receipt = VerificationReceipt::default();
+    let lean = emit_lean_module(&receipt, &[max_fn, top]);
+    match checker.check_source(&lean) {
+      LeanCheckResult::HasSorry(message) => {
+        assert!(message.contains("sorry"), "{message}");
+        assert!(!message.contains("Ambiguous"), "{message}");
+      },
+      other => panic!(
+        "expected HasSorry (not Ambiguous-max) for emitted max module, got {other:?}:\n{lean}"
+      ),
+    }
+  });
+}
+
+/// SV4 #64 fallback path: the false `top` ensures (`max` returns
+/// its first argument, so `result >= b` is refutable) must never
+/// be lean-proven — neither with the module helper in scope
+/// (`_root_.max` is the module def, and the goal is false) nor
+/// with only `top` in scope (`_root_.max` is then unknown, so
+/// Lean fails closed instead of capturing prelude `Max.max`,
+/// whose `max a b ≥ b` used to prove this false goal).
+#[test]
+fn real_lean_false_ensures_via_max_helper_not_proven() {
+  assert_real_lean(|checker| {
+    let source = "fn max(a: Int, b: Int) -> Int = a\n\
+                  #[ensures(result >= b)]\n\
+                  fn top(a: Int, b: Int) -> Int = max(a, b)\n";
+    let (max_fn, _axioms) = lower_with_pure(source, "max", &["max"]);
+    let (top, _axioms) = lower_with_pure(source, "top", &["max"]);
+    let goal = goal_name("top", "ensures", None, 0);
+    let expr = top.ensures[0].expr.as_ref().unwrap();
+    for functions in [&[max_fn, top.clone()][..], std::slice::from_ref(&top)] {
+      let result = try_prove_obligation(checker, functions, &top, &goal, expr);
+      assert!(
+        matches!(result, LeanCheckResult::Failed(_)),
+        "false ensured via max must fail, got {result:?}"
+      );
+    }
+  });
+}
+
+/// SV4 #64 helpers: a true ensures that calls a sibling helper
+/// proves when the module functions are passed as helpers.
+#[test]
+fn real_lean_true_ensures_via_sibling_helper_proves() {
+  assert_real_lean(|checker| {
+    let source = "fn inc(x: Int) -> Int = x + 1\n\
+                  #[ensures(result > x)]\n\
+                  fn top(x: Int) -> Int = inc(x)\n";
+    let (inc, _axioms) = lower_with_pure(source, "inc", &["inc"]);
+    let (top, _axioms) = lower_with_pure(source, "top", &["inc"]);
+    let goal = goal_name("top", "ensures", None, 0);
+    let result = try_prove_obligation(
+      checker,
+      &[inc, top.clone()],
+      &top,
+      &goal,
+      top.ensures[0].expr.as_ref().unwrap(),
+    );
+    assert_eq!(
+      result,
+      LeanCheckResult::Proven,
+      "true sibling ensures must prove"
     );
   });
 }

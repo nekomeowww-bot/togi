@@ -3,13 +3,14 @@
 //! outcome as proven, sorry-bearing, failed, or unavailable.
 
 use std::{
+  collections::BTreeSet,
   io::Write as _,
   path::{Path, PathBuf},
   process::{Command, Stdio},
   time::{Duration, Instant},
 };
 
-use super::{callee_returns, emit_term, function_env, lean_ident};
+use super::{callee_defs, callee_returns, emit_term, function_env, lean_ident};
 use crate::ir::VFunction;
 
 /// The outcome of one local Lean 4 check.
@@ -209,7 +210,10 @@ impl LeanChecker for LocalLeanChecker {
 /// Tries to prove one `ensures` obligation with Lean 4.
 ///
 /// Emits every pure helper `def` of `functions` (in order,
-/// including `function` itself so self/helper calls resolve),
+/// including `function` itself so self/helper calls resolve;
+/// calls are `_root_.`-qualified per `super::callee_defs`, so a
+/// callee absent from `functions` fails closed instead of
+/// resolving to a Lean prelude namesake),
 /// then `theorem <goal> <params> <requires-hypotheses> : <target>
 /// := by first | omega | decide | (simp_all <;> omega)`, and runs
 /// it through `checker`. The trailing `omega` matters: bare
@@ -233,8 +237,16 @@ pub fn try_prove_obligation(
 ) -> LeanCheckResult {
   let mut script = String::from("set_option linter.unusedVariables false\n\n");
   let callees = callee_returns(functions);
+  let defs = callee_defs(functions);
+  let mut emitted_defs: BTreeSet<String> = BTreeSet::new();
   for helper in functions {
     let Some(body) = &helper.body else { continue };
+    // One `def` per emitted name: a duplicate root `def` would
+    // fail the whole script, and the first definition is the one
+    // `_root_.` call resolution (see `callee_defs`) selects.
+    if !emitted_defs.insert(lean_ident(&helper.function)) {
+      continue;
+    }
     let params: Vec<String> = helper
       .params
       .iter()
@@ -243,7 +255,7 @@ pub fn try_prove_obligation(
     let ret = helper.return_type.lean_name();
     let name = lean_ident(&helper.function);
     let env = function_env(helper);
-    let body_term = emit_term(body, &env, &callees);
+    let body_term = emit_term(body, &env, &callees, &defs);
     if params.is_empty() {
       script.push_str(&format!("def {name} : {ret} := {body_term}\n\n"));
     } else {
@@ -253,13 +265,22 @@ pub fn try_prove_obligation(
       ));
     }
   }
-  let (skeleton, _, _) = super::theorem_for_with_proof(
-    function,
-    &callees,
-    goal,
-    clause_expr,
-    "first | omega | decide | (simp_all <;> omega)",
-  );
+  // A trailing alternative unfolds the emitted helper defs:
+  // `omega` alone treats a sibling call (`_root_.inc x`) as an
+  // opaque atom, so a true goal through a helper needs the
+  // helper's equation lemma in the simp set.
+  let unfold = if emitted_defs.is_empty() {
+    String::new()
+  } else {
+    let names: Vec<String> = emitted_defs
+      .iter()
+      .map(|name| format!("_root_.{name}"))
+      .collect();
+    format!(" | (simp_all [{}] <;> omega)", names.join(", "))
+  };
+  let proof = format!("first | omega | decide | (simp_all <;> omega){unfold}");
+  let (skeleton, _, _) =
+    super::theorem_for_with_proof(function, &callees, &defs, goal, clause_expr, &proof);
   script.push_str(&skeleton);
   script.push('\n');
   checker.check_source(&script)
