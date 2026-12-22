@@ -64,23 +64,74 @@ impl<'a> Emitter<'a> {
     first: Option<Expression<'a>>,
   ) -> ArenaVec<'a, Argument<'a>> {
     let mut arguments = ArenaVec::new_in(&self.builder);
+    // Arguments lower into private sinks and flush in order (see
+    // `lower_exprs_seq`), so a later argument's statements never run
+    // before an earlier argument is evaluated. The piped `first`
+    // value is operand zero: captured before any argument whose
+    // lowering emitted statements.
+    let first_id = args.first().map(|arg| match arg {
+      CallArg::Spread(id) | CallArg::Positional(id) | CallArg::Named { value: id, .. } => *id,
+    });
+    let mut lowered: Vec<(Vec<Statement<'a>>, Expression<'a>, Option<Span>, bool)> = Vec::new();
     if let Some(first) = first {
-      arguments.push(Argument::from(first));
+      lowered.push((
+        Vec::new(),
+        first,
+        first_id.map(|id| span_of(map.expr_range(id))),
+        false,
+      ));
     }
     for arg in args {
       match arg {
         CallArg::Spread(value_id) => {
           let arg_span = span_of(map.expr_range(*value_id));
-          let value = self.lower_expr(body, map, *value_id, sink);
-          arguments.push(Argument::new_spread_element(arg_span, value, &self.builder));
+          let (value, stmts) = {
+            let mut private: Vec<Statement<'a>> = Vec::new();
+            let value = self.lower_expr(body, map, *value_id, &mut private);
+            (value, private)
+          };
+          lowered.push((stmts, value, Some(arg_span), true));
         },
         CallArg::Positional(value_id)
         | CallArg::Named {
           value: value_id, ..
         } => {
-          let value = self.lower_expr(body, map, *value_id, sink);
-          arguments.push(Argument::from(value));
+          let arg_span = span_of(map.expr_range(*value_id));
+          let (value, stmts) = {
+            let mut private: Vec<Statement<'a>> = Vec::new();
+            let value = self.lower_expr(body, map, *value_id, &mut private);
+            (value, private)
+          };
+          lowered.push((stmts, value, Some(arg_span), false));
         },
+      }
+    }
+    let later_stmts: Vec<bool> = lowered
+      .iter()
+      .enumerate()
+      .map(|(index, _)| {
+        lowered[index + 1 ..]
+          .iter()
+          .any(|(stmts, _, _, _)| !stmts.is_empty())
+      })
+      .collect();
+    for (index, (mut stmts, value, span, spread)) in lowered.into_iter().enumerate() {
+      sink.append(&mut stmts);
+      let value =
+        if later_stmts[index] && !Self::is_temp_ident(&value) && !Self::is_literal_expr(&value) {
+          let span = span.unwrap_or_default();
+          self.capture_expr_temp(span, value, sink)
+        } else {
+          value
+        };
+      if spread {
+        arguments.push(Argument::new_spread_element(
+          span.unwrap_or_default(),
+          value,
+          &self.builder,
+        ));
+      } else {
+        arguments.push(Argument::from(value));
       }
     }
     arguments
@@ -95,26 +146,53 @@ impl<'a> Emitter<'a> {
   ) -> Option<Expression<'a>> {
     let (condition, then_tail, else_branch) = self.ternary_parts(body, id)?;
     let span = span_of(map.expr_range(id));
-    let test = self.lower_expr(body, map, condition, sink);
-    let consequent = self.lower_expr(body, map, then_tail, sink);
+    // Each part lowers into a private sink. A part whose lowering
+    // emitted statements (a `match`, a `Ref.set`, an invariant
+    // check, an `arg_temp`) cannot ride the shared `sink`: those
+    // statements would run unconditionally before the conditional
+    // even when their branch is untaken. Pure parts keep the
+    // inline conditional; any statement-emitting part switches the
+    // whole ternary to a result temporary assigned inside real
+    // `if`/`else` blocks, so untaken branches never execute.
+    let mut cond_sink: Vec<Statement<'a>> = Vec::new();
+    let test = self.lower_expr(body, map, condition, &mut cond_sink);
+    let mut then_sink: Vec<Statement<'a>> = Vec::new();
+    let consequent = self.lower_expr(body, map, then_tail, &mut then_sink);
+    let mut else_sink: Vec<Statement<'a>> = Vec::new();
     let alternate = match else_branch {
       None => self.ident_expr(span, "undefined"),
       Some(else_id) => match body.exprs.get(else_id.index()) {
         Some(Expr::Block { .. }) => {
           let tail = Self::branch_tail(body, else_id)?;
-          self.lower_expr(body, map, tail, sink)
+          self.lower_expr(body, map, tail, &mut else_sink)
         },
-        Some(Expr::If { .. }) => self.lower_ternary(else_id, body, map, sink)?,
+        Some(Expr::If { .. }) => self.lower_ternary(else_id, body, map, &mut else_sink)?,
         _ => return None,
       },
     };
-    Some(Expression::new_conditional_expression(
+    if cond_sink.is_empty() && then_sink.is_empty() && else_sink.is_empty() {
+      return Some(Expression::new_conditional_expression(
+        span,
+        test,
+        consequent,
+        alternate,
+        &self.builder,
+      ));
+    }
+    sink.append(&mut cond_sink);
+    let temp = self.fresh_temp();
+    sink.push(self.declare_temp(span, &temp));
+    then_sink.push(self.assign_to(span, &temp, consequent));
+    else_sink.push(self.assign_to(span, &temp, alternate));
+    let alternate_stmt = self.else_statement(span, else_sink);
+    sink.push(Statement::new_if_statement(
       span,
       test,
-      consequent,
-      alternate,
+      self.block_statement(span, then_sink),
+      Some(alternate_stmt),
       &self.builder,
-    ))
+    ));
+    Some(self.ident_expr(span, &temp))
   }
 
   #[allow(
@@ -178,7 +256,7 @@ impl<'a> Emitter<'a> {
         );
       }
       let saved_callee = self.callee.replace(callee);
-      let lowered_callee = self.lower_expr(body, map, callee, sink);
+      let lowered_callee = self.lower_callee_seq(callee, body, map, sink);
       self.callee = saved_callee;
       let first = self.lower_expr(body, map, left, sink);
       let mut arguments = self.lower_call_args(body, map, &args, sink, Some(first));
@@ -220,7 +298,7 @@ impl<'a> Emitter<'a> {
       expr
     } else {
       let saved_callee = self.callee.replace(right);
-      let lowered_callee = self.lower_expr(body, map, right, sink);
+      let lowered_callee = self.lower_callee_seq(right, body, map, sink);
       self.callee = saved_callee;
       let first = self.lower_expr(body, map, left, sink);
       let mut arguments = self.lower_args(body, map, &[], sink, Some(first));
@@ -251,23 +329,75 @@ impl<'a> Emitter<'a> {
     match op {
       BinaryOp::Equal | BinaryOp::NotEqual => self.lower_equality(id, body, map, sink),
       BinaryOp::And | BinaryOp::Or => {
-        let left = self.lower_expr(body, map, left, sink);
-        let right = self.lower_expr(body, map, right, sink);
-        Expression::new_logical_expression(
-          span,
-          left,
-          if op == BinaryOp::And {
-            LogicalOperator::And
-          } else {
-            LogicalOperator::Or
-          },
-          right,
-          &self.builder,
-        )
+        // The right operand lowers into a private sink: statements
+        // it emits must run only when the left operand does not
+        // short-circuit. Pure right operands keep the inline
+        // logical expression; statement-emitting ones become a
+        // result temporary assigned inside a real branch, with the
+        // left value captured first (it is the result on the
+        // short-circuit path and must be evaluated exactly once).
+        let mut left_sink: Vec<Statement<'a>> = Vec::new();
+        let left_expr = self.lower_expr(body, map, left, &mut left_sink);
+        let mut right_sink: Vec<Statement<'a>> = Vec::new();
+        let right_expr = self.lower_expr(body, map, right, &mut right_sink);
+        let logical = if op == BinaryOp::And {
+          LogicalOperator::And
+        } else {
+          LogicalOperator::Or
+        };
+        if right_sink.is_empty() {
+          sink.append(&mut left_sink);
+          return Expression::new_logical_expression(
+            span,
+            left_expr,
+            logical,
+            right_expr,
+            &self.builder,
+          );
+        }
+        sink.append(&mut left_sink);
+        let left_span = span_of(map.expr_range(left));
+        let left_temp = self.capture_expr_temp(left_span, left_expr, sink);
+        let temp = self.fresh_temp();
+        sink.push(self.declare_temp(span, &temp));
+        // `capture_expr_temp` returned the temporary reference;
+        // recover its name for the branch tests/assignments.
+        let left_name = match &left_temp {
+          Expression::Identifier(reference) => reference.name.as_str().to_owned(),
+          _ => unreachable!("capture_expr_temp returns an identifier"),
+        };
+        let left_id = self.ident_expr(left_span, &left_name);
+        let build_if = |emitter: &Self,
+                        test: Expression<'a>,
+                        first: Vec<Statement<'a>>,
+                        second: Vec<Statement<'a>>| {
+          Statement::new_if_statement(
+            span,
+            test,
+            emitter.block_statement(span, first),
+            Some(emitter.else_statement(span, second)),
+            &emitter.builder,
+          )
+        };
+        if op == BinaryOp::And {
+          right_sink.push(self.assign_to(span, &temp, right_expr));
+          let else_sink = vec![self.assign_to(span, &temp, self.ident_expr(left_span, &left_name))];
+          sink.push(build_if(self, left_id, right_sink, else_sink));
+        } else {
+          let then_sink = vec![self.assign_to(span, &temp, self.ident_expr(left_span, &left_name))];
+          right_sink.push(self.assign_to(span, &temp, right_expr));
+          sink.push(build_if(self, left_id, then_sink, right_sink));
+        }
+        self.ident_expr(span, &temp)
       },
       _ => {
-        let left = self.lower_expr(body, map, left, sink);
-        let right = self.lower_expr(body, map, right, sink);
+        let mut lowered = self
+          .lower_exprs_seq(&[left, right], body, map, sink)
+          .into_iter();
+        let (left, right) = (
+          lowered.next().expect("two operands lowered"),
+          lowered.next().expect("two operands lowered"),
+        );
         Expression::new_binary_expression(span, left, binary_operator(op), right, &self.builder)
       },
     }

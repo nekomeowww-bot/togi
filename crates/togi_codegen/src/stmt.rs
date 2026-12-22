@@ -29,7 +29,7 @@ use togi_hir::{
 
 use crate::{
   effects::handle::HandleParts,
-  emitter::{Emitter, assignment_operator, span_of},
+  emitter::{Emitter, assignment_operator, binary_operator, span_of},
   expr::{
     intrinsic::IntrinsicParts,
     match_expr::MatchParts,
@@ -443,6 +443,10 @@ impl<'a> Emitter<'a> {
     FunctionBody::boxed(span, ArenaVec::new_in(&self.builder), body, &self.builder)
   }
 
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per statement kind, the assignment arm included"
+  )]
   pub fn lower_statement_into(
     &mut self,
     body: &Body,
@@ -471,27 +475,117 @@ impl<'a> Emitter<'a> {
       } => {
         let (target, operator, value) = (*target, *operator, *value);
         let span = span_of(map.expr_range(target));
-        let lowered_target = self.lower_expr(body, map, target, sink);
-        let target = self.assignment_target(span, lowered_target);
+        // The right-hand side lowers into a private sink. When it
+        // emitted statements (a `match`, an `if`, a block), those
+        // statements must run after the target reference — and, for
+        // a compound or indexed assignment, after the target's
+        // object/index/old value are captured — otherwise the
+        // right-hand side's mutations leak into the target the
+        // final statement reads (`xs[i] = match … { i = 2; … }`
+        // wrote through the new `i`). Statement-free right-hand
+        // sides keep the existing single-statement emission.
+        let mut value_sink: Vec<Statement<'a>> = Vec::new();
+        let rhs = self.lower_expr(body, map, value, &mut value_sink);
         // Value semantics (ADR-0006): a plain `b = a` of a
         // collection read from an existing binding/member copies.
-        let value_id = value;
-        let value = self.lower_expr(body, map, value, sink);
-        let value = if operator.is_none() {
-          self.maybe_clone_collection(body, span, value_id, value)
+        let rhs = if operator.is_none() {
+          self.maybe_clone_collection(body, span, value, rhs)
         } else {
-          value
+          rhs
         };
-        sink.push(self.expr_statement(
-          span,
-          Expression::new_assignment_expression(
+        let temp_name = |expr: &Expression<'a>| match expr {
+          Expression::Identifier(reference) => reference.name.as_str().to_owned(),
+          _ => unreachable!("capture_expr_temp returns an identifier"),
+        };
+        let force_temp = |emitter: &mut Self, id: ExprId, sink: &mut Vec<Statement<'a>>| {
+          let mut private: Vec<Statement<'a>> = Vec::new();
+          let expr = emitter.lower_expr(body, map, id, &mut private);
+          sink.append(&mut private);
+          let id_span = span_of(map.expr_range(id));
+          emitter.capture_expr_temp(id_span, expr, sink)
+        };
+        let finish = |emitter: &Self,
+                      sink: &mut Vec<Statement<'a>>,
+                      target_expr: Expression<'a>,
+                      old: Option<Expression<'a>>,
+                      rhs: Expression<'a>| {
+          // With a captured old value the stored value is
+          // `old <op> rhs` under a plain assignment; using the
+          // compound operator too would add the current target
+          // value a second time.
+          let (value, assign_op) = match (operator, old) {
+            (Some(op), Some(old)) => (
+              Expression::new_binary_expression(
+                span,
+                old,
+                binary_operator(op),
+                rhs,
+                &emitter.builder,
+              ),
+              AssignmentOperator::Assign,
+            ),
+            _ => (rhs, assignment_operator(operator)),
+          };
+          sink.push(emitter.expr_statement(
             span,
-            assignment_operator(operator),
-            target,
-            value,
-            &self.builder,
-          ),
-        ));
+            Expression::new_assignment_expression(
+              span,
+              assign_op,
+              emitter.assignment_target(span, target_expr),
+              value,
+              &emitter.builder,
+            ),
+          ));
+        };
+        match body.expr(target).clone() {
+          Expr::Index { object, index } if !value_sink.is_empty() => {
+            let object_temp = force_temp(self, object, sink);
+            let object_name = temp_name(&object_temp);
+            let index_temp = force_temp(self, index, sink);
+            let index_name = temp_name(&index_temp);
+            let target_expr = Expression::new_computed_member_expression(
+              span,
+              self.ident_expr(span, &object_name),
+              self.ident_expr(span, &index_name),
+              false,
+              &self.builder,
+            );
+            let old = operator.map(|_| {
+              let current = Expression::new_computed_member_expression(
+                span,
+                self.ident_expr(span, &object_name),
+                self.ident_expr(span, &index_name),
+                false,
+                &self.builder,
+              );
+              self.capture_expr_temp(span, current, sink)
+            });
+            sink.append(&mut value_sink);
+            finish(self, sink, target_expr, old, rhs);
+          },
+          Expr::Member { object, name } if !value_sink.is_empty() => {
+            let object_temp = force_temp(self, object, sink);
+            let object_name = temp_name(&object_temp);
+            let target_expr = self.member_expr(span, self.ident_expr(span, &object_name), &name);
+            let old = operator.map(|_| {
+              let current = self.member_expr(span, self.ident_expr(span, &object_name), &name);
+              self.capture_expr_temp(span, current, sink)
+            });
+            sink.append(&mut value_sink);
+            finish(self, sink, target_expr, old, rhs);
+          },
+          Expr::Name(name) if !value_sink.is_empty() && operator.is_some() => {
+            let js = self.lookup(&name);
+            let old = self.capture_expr_temp(span, self.ident_expr(span, &js), sink);
+            sink.append(&mut value_sink);
+            finish(self, sink, self.ident_expr(span, &js), Some(old), rhs);
+          },
+          _ => {
+            let lowered_target = self.lower_expr(body, map, target, sink);
+            sink.append(&mut value_sink);
+            finish(self, sink, lowered_target, None, rhs);
+          },
+        }
       },
       HirStatement::Expr(expr) => {
         let expr = *expr;

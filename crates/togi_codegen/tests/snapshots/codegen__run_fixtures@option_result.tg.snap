@@ -72,7 +72,11 @@ function drain(stack) {
   let items = [...stack];
   let count = 0;
   let _t3;
-  while ((_t3 = items.pop()) && _t3 !== undefined) {
+  for (;;) {
+    _t3 = items.pop();
+    if (!(_t3 !== undefined)) {
+      break;
+    }
     const top = _t3;
     console.log(top);
     count = count + 1;

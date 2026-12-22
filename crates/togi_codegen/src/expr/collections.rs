@@ -50,23 +50,30 @@ impl<'a> Emitter<'a> {
     if elements.is_empty() && empty_is_undefined {
       return self.ident_expr(span, "undefined");
     }
+    // Elements lower sequentially (see `lower_exprs_seq`): a later
+    // element's statements run after earlier elements are evaluated.
+    let operand_ids: Vec<ExprId> = elements
+      .iter()
+      .map(|element| match body.exprs.get(element.index()) {
+        Some(Expr::Spread(inner)) => *inner,
+        _ => *element,
+      })
+      .collect();
+    let values = self.lower_exprs_seq(&operand_ids, body, map, sink);
     let mut lowered = ArenaVec::new_in(&self.builder);
-    for element in elements {
+    for ((element, value), operand_id) in elements.iter().zip(values).zip(operand_ids.iter()) {
       let element_span = span_of(map.expr_range(*element));
-      if let Some(Expr::Spread(inner)) = body.exprs.get(element.index()) {
-        let inner = *inner;
-        let value = self.lower_expr(body, map, inner, sink);
+      if let Some(Expr::Spread(_)) = body.exprs.get(element.index()) {
         lowered.push(ArrayExpressionElement::new_spread_element(
           element_span,
           value,
           &self.builder,
         ));
       } else {
-        let value = self.lower_expr(body, map, *element, sink);
         // Value semantics (ADR-0006): a collection read from an
         // existing binding/member/index is copied into the tuple or
         // array, so `let t = (a, a)` never aliases `a` twice.
-        let value = self.maybe_clone_collection(body, element_span, *element, value);
+        let value = self.maybe_clone_collection(body, element_span, *operand_id, value);
         lowered.push(value.into());
       }
     }
@@ -81,14 +88,16 @@ impl<'a> Emitter<'a> {
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
+    // Field values lower sequentially (see `lower_exprs_seq`).
+    let operand_ids: Vec<ExprId> = fields.iter().map(RecordField::value).collect();
+    let values = self.lower_exprs_seq(&operand_ids, body, map, sink);
     let mut properties = ArenaVec::new_in(&self.builder);
-    for field in fields {
+    for (field, lowered) in fields.iter().zip(values) {
       if let RecordField::Spread(value_id) = field {
         let field_span = span_of(map.expr_range(*value_id));
-        let value = self.lower_expr(body, map, *value_id, sink);
         properties.push(ObjectPropertyKind::SpreadProperty(SpreadElement::boxed(
           field_span,
-          value,
+          lowered,
           &self.builder,
         )));
         continue;
@@ -101,7 +110,6 @@ impl<'a> Emitter<'a> {
         continue;
       };
       let field_span = span_of(map.expr_range(*value_id));
-      let lowered = self.lower_expr(body, map, *value_id, sink);
       // Value semantics (ADR-0006): a collection field read from an
       // existing binding is copied into the record/struct, so
       // `Holder { xs: s_arr }` never aliases `s_arr`.
@@ -293,9 +301,9 @@ impl<'a> Emitter<'a> {
     map: &BodySourceMap,
     sink: &mut Vec<Statement<'a>>,
   ) -> Expression<'a> {
+    let values = self.lower_exprs_seq(exprs, body, map, sink);
     let mut lowered_exprs = ArenaVec::new_in(&self.builder);
-    for expr in exprs {
-      let value = self.lower_expr(body, map, *expr, sink);
+    for value in values {
       lowered_exprs.push(value);
     }
     let mut lowered_quasis = ArenaVec::new_in(&self.builder);
@@ -356,6 +364,10 @@ impl<'a> Emitter<'a> {
     ))
   }
 
+  #[allow(
+    clippy::too_many_lines,
+    reason = "both constructor argument shapes lower sequentially in one place"
+  )]
   pub fn lower_construct(
     &mut self,
     parts: ConstructParts<'_>,
@@ -388,60 +400,93 @@ impl<'a> Emitter<'a> {
       && target.fields.len() > 1
       && args.iter().any(|arg| matches!(arg, CallArg::Spread(_)))
     {
-      let mut properties = ArenaVec::new_in(&self.builder);
+      // Arguments lower sequentially (see `lower_exprs_seq` via
+      // `flush_operands_seq`): an earlier field's value is captured
+      // before a later field's statements run.
+      enum SpreadEntry {
+        Spread(Span),
+        Named(Span, String),
+        Pun(Span, String),
+        Dropped,
+      }
+      let mut entries: Vec<SpreadEntry> = Vec::new();
+      let mut arg_ids: Vec<ExprId> = Vec::new();
+      let mut probed: Vec<(Vec<Statement<'a>>, Expression<'a>)> = Vec::new();
       for arg in args {
-        match arg {
-          CallArg::Spread(value) => {
-            let value_span = span_of(map.expr_range(*value));
-            let spread_value = self.lower_expr(body, map, *value, sink);
+        let (value_id, entry) = match arg {
+          CallArg::Spread(value) => (*value, SpreadEntry::Spread(span_of(map.expr_range(*value)))),
+          CallArg::Named { key, value } => (
+            *value,
+            SpreadEntry::Named(span_of(map.expr_range(*value)), key.clone()),
+          ),
+          CallArg::Positional(value) => {
+            let entry = pun_field(*value).map_or(SpreadEntry::Dropped, |field| {
+              SpreadEntry::Pun(span_of(map.expr_range(*value)), field)
+            });
+            (*value, entry)
+          },
+        };
+        let value_span = span_of(map.expr_range(value_id));
+        let mut private: Vec<Statement<'a>> = Vec::new();
+        let lowered_value = self.lower_expr(body, map, value_id, &mut private);
+        // Value semantics (ADR-0006): constructor fields copy
+        // collections read from existing bindings (see
+        // `lower_record_expr`); a spread entry already copies by
+        // spreading, so it is not cloned again.
+        let lowered_value = if matches!(entry, SpreadEntry::Spread(_)) {
+          lowered_value
+        } else {
+          self.maybe_clone_collection(body, value_span, value_id, lowered_value)
+        };
+        entries.push(entry);
+        arg_ids.push(value_id);
+        probed.push((private, lowered_value));
+      }
+      let values = self.flush_operands_seq(&arg_ids, body, map, probed, sink);
+      let mut properties = ArenaVec::new_in(&self.builder);
+      for (entry, value) in entries.into_iter().zip(values) {
+        match entry {
+          SpreadEntry::Spread(value_span) => {
             properties.push(ObjectPropertyKind::SpreadProperty(SpreadElement::boxed(
               value_span,
-              spread_value,
+              value,
               &self.builder,
             )));
           },
-          CallArg::Named { key, value } => {
-            let value_span = span_of(map.expr_range(*value));
-            let lowered_value = self.lower_expr(body, map, *value, sink);
-            let lowered_value =
-              self.maybe_clone_collection(body, value_span, *value, lowered_value);
-            properties.push(self.field_property(value_span, key, lowered_value));
+          SpreadEntry::Named(value_span, key) => {
+            properties.push(self.field_property(value_span, &key, value));
           },
-          CallArg::Positional(value) => {
-            let value_span = span_of(map.expr_range(*value));
-            let lowered_value = self.lower_expr(body, map, *value, sink);
-            let lowered_value =
-              self.maybe_clone_collection(body, value_span, *value, lowered_value);
-            if let Some(field) = pun_field(*value) {
-              properties.push(self.field_property(value_span, &field, lowered_value));
-            }
+          SpreadEntry::Pun(value_span, field) => {
+            properties.push(self.field_property(value_span, &field, value));
           },
+          SpreadEntry::Dropped => {},
         }
       }
       let built = Expression::new_object_expression(span, properties, &self.builder);
       return self.guard_struct_invariants(span, target, built, sink);
     }
-    let mut lowered = Vec::new();
+    // Main path: same sequential lowering for constructor fields.
+    let mut keys: Vec<Option<String>> = Vec::new();
+    let mut arg_ids: Vec<ExprId> = Vec::new();
+    let mut probed: Vec<(Vec<Statement<'a>>, Expression<'a>)> = Vec::new();
     for arg in args {
-      match arg {
-        CallArg::Positional(value) | CallArg::Spread(value) => {
-          let field = pun_field(*value);
-          let arg_span = span_of(map.expr_range(*value));
-          let lowered_value = self.lower_expr(body, map, *value, sink);
-          // Value semantics (ADR-0006): constructor fields copy
-          // collections read from existing bindings (see
-          // `lower_record_expr`).
-          let value = self.maybe_clone_collection(body, arg_span, *value, lowered_value);
-          lowered.push((field, value));
-        },
-        CallArg::Named { key, value } => {
-          let arg_span = span_of(map.expr_range(*value));
-          let lowered_value = self.lower_expr(body, map, *value, sink);
-          let value = self.maybe_clone_collection(body, arg_span, *value, lowered_value);
-          lowered.push((Some(key.clone()), value));
-        },
-      }
+      let (value_id, key) = match arg {
+        CallArg::Positional(value) | CallArg::Spread(value) => (*value, pun_field(*value)),
+        CallArg::Named { key, value } => (*value, Some(key.clone())),
+      };
+      let arg_span = span_of(map.expr_range(value_id));
+      let mut private: Vec<Statement<'a>> = Vec::new();
+      let lowered_value = self.lower_expr(body, map, value_id, &mut private);
+      // Value semantics (ADR-0006): constructor fields copy
+      // collections read from existing bindings (see
+      // `lower_record_expr`).
+      let value = self.maybe_clone_collection(body, arg_span, value_id, lowered_value);
+      keys.push(key);
+      arg_ids.push(value_id);
+      probed.push((private, value));
     }
+    let values = self.flush_operands_seq(&arg_ids, body, map, probed, sink);
+    let lowered: Vec<(Option<String>, Expression<'a>)> = keys.into_iter().zip(values).collect();
     let (mut slots, extras) = Self::resolve_slots(target, lowered);
     if target.kind == ConstructorKind::Some
       && let Some(payload_ty) = call_id.and_then(|id| self.some_payloads.get(&id.0).cloned())

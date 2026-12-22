@@ -8,9 +8,9 @@ use oxc_ast::ast::{
   ForStatementInit,
   ForStatementLeft,
   IdentifierReference,
-  LogicalOperator,
   SimpleAssignmentTarget,
   Statement,
+  UnaryOperator,
   UpdateOperator,
   VariableDeclarationKind,
 };
@@ -99,10 +99,31 @@ impl<'a> Emitter<'a> {
         end,
         inclusive,
       } => {
-        let start_expr = self.lower_expr(body, map, *start, sink);
+        // Bounds lower into private sinks and flush in order, so
+        // the end bound's statements never run before the start
+        // bound is evaluated (captured first when they exist).
+        let mut start_sink: Vec<Statement<'a>> = Vec::new();
+        let start_expr = self.lower_expr(body, map, *start, &mut start_sink);
         let end_temp = self.fresh_temp();
         let end_span = span_of(map.expr_range(*end));
-        let end_expr = self.lower_expr(body, map, *end, sink);
+        let mut end_sink: Vec<Statement<'a>> = Vec::new();
+        let end_expr = self.lower_expr(body, map, *end, &mut end_sink);
+        sink.append(&mut start_sink);
+        // The end bound always lands in a temp declaration before
+        // the `for`, so any non-trivial end expression (a call, a
+        // read) would evaluate before the for-init start; capture
+        // the start first unless the end cannot observe order.
+        let capture_start = !Self::is_temp_ident(&start_expr)
+          && !Self::is_literal_expr(&start_expr)
+          && (!end_sink.is_empty()
+            || !(Self::is_temp_ident(&end_expr) || Self::is_literal_expr(&end_expr)));
+        let start_expr = if capture_start {
+          let start_span = span_of(map.expr_range(*start));
+          self.capture_expr_temp(start_span, start_expr, sink)
+        } else {
+          start_expr
+        };
+        sink.append(&mut end_sink);
         sink.push(self.variable_statement(
           end_span,
           VariableDeclarationKind::Const,
@@ -234,40 +255,57 @@ impl<'a> Emitter<'a> {
     let mut body_sink = Vec::new();
     match condition {
       IfCondition::Expr(condition) => {
-        let test = self.lower_expr(body, map, condition, sink);
+        // The condition lowers into a private sink: statements it
+        // emits (a `match` scrutinee arm, a short-circuit branch)
+        // belong inside the loop, re-evaluated every iteration —
+        // never hoisted above the loop where they would run once.
+        // A statement-free condition keeps the plain `while (test)`.
+        let mut cond_sink: Vec<Statement<'a>> = Vec::new();
+        let test = self.lower_expr(body, map, condition, &mut cond_sink);
         self.push_scope();
         self.emit_block_contents(body, map, loop_body, &mut body_sink, ValueTarget::Discard);
         self.pop_scope();
-        sink.push(Statement::new_while_statement(
-          span,
-          test,
-          self.block_statement(span, body_sink),
-          &self.builder,
-        ));
+        if cond_sink.is_empty() {
+          sink.push(Statement::new_while_statement(
+            span,
+            test,
+            self.block_statement(span, body_sink),
+            &self.builder,
+          ));
+        } else {
+          cond_sink.push(Statement::new_if_statement(
+            span,
+            Expression::new_unary_expression(span, UnaryOperator::LogicalNot, test, &self.builder),
+            self.block_statement(span, vec![Statement::new_break_statement(
+              span,
+              None,
+              &self.builder,
+            )]),
+            None,
+            &self.builder,
+          ));
+          cond_sink.append(&mut body_sink);
+          sink.push(Statement::new_for_statement(
+            span,
+            None,
+            None,
+            None,
+            self.block_statement(span, cond_sink),
+            &self.builder,
+          ));
+        }
       },
       IfCondition::Let { pattern, value } => {
+        // `while let Some(x) = next()`: the value is evaluated and
+        // assigned to the subject temporary at the top of every
+        // iteration, then the pattern test alone decides exit. The
+        // assignment must not double as the test (`(_t = v) && …`
+        // exits on a falsy payload such as `0`, `''`, or `false`),
+        // and the value's own statements run inside the loop.
         let subject = self.fresh_temp();
-        sink.push(self.declare_temp(span, &subject));
-        let value_expr = self.lower_expr(body, map, value, sink);
-        let assign = Expression::new_assignment_expression(
-          span,
-          AssignmentOperator::Assign,
-          AssignmentTarget::from(SimpleAssignmentTarget::AssignmentTargetIdentifier(
-            IdentifierReference::boxed(span, self.ident(&subject), &self.builder),
-          )),
-          value_expr,
-          &self.builder,
-        );
-        let test = match self.pattern_test(body, map, pattern, &subject, &mut Vec::new(), 0) {
-          Some(test) => Expression::new_logical_expression(
-            span,
-            assign,
-            LogicalOperator::And,
-            test,
-            &self.builder,
-          ),
-          None => assign,
-        };
+        let mut value_sink: Vec<Statement<'a>> = Vec::new();
+        let value_expr = self.lower_expr(body, map, value, &mut value_sink);
+        let test = self.pattern_test(body, map, pattern, &subject, &mut Vec::new(), 0);
         self.push_scope();
         let saved_decode_temps = std::mem::take(&mut self.decode_temps);
         {
@@ -281,10 +319,37 @@ impl<'a> Emitter<'a> {
         self.emit_block_contents(body, map, loop_body, &mut body_sink, ValueTarget::Discard);
         self.decode_temps = saved_decode_temps;
         self.pop_scope();
-        sink.push(Statement::new_while_statement(
+        let assign = Expression::new_assignment_expression(
           span,
-          test,
-          self.block_statement(span, body_sink),
+          AssignmentOperator::Assign,
+          AssignmentTarget::from(SimpleAssignmentTarget::AssignmentTargetIdentifier(
+            IdentifierReference::boxed(span, self.ident(&subject), &self.builder),
+          )),
+          value_expr,
+          &self.builder,
+        );
+        value_sink.push(self.expr_statement(span, assign));
+        if let Some(test) = test {
+          value_sink.push(Statement::new_if_statement(
+            span,
+            Expression::new_unary_expression(span, UnaryOperator::LogicalNot, test, &self.builder),
+            self.block_statement(span, vec![Statement::new_break_statement(
+              span,
+              None,
+              &self.builder,
+            )]),
+            None,
+            &self.builder,
+          ));
+        }
+        value_sink.append(&mut body_sink);
+        sink.push(self.declare_temp(span, &subject));
+        sink.push(Statement::new_for_statement(
+          span,
+          None,
+          None,
+          None,
+          self.block_statement(span, value_sink),
           &self.builder,
         ));
       },

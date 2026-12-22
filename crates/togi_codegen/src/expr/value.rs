@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use oxc_ast::ast::Statement;
+use oxc_ast::ast::{Expression, Statement, VariableDeclarationKind};
 use oxc_span::Span;
 use togi_hir::{self, Body, BodySourceMap, Expr, ExprId, IfCondition, Statement as HirStatement};
 
@@ -323,5 +323,142 @@ impl<'a> Emitter<'a> {
         sink.push(self.assign_to(span, target, value));
       },
     }
+  }
+
+  /// Whether `expr` is a read of a generated temporary (`_t123`):
+  /// generated code cannot be mutated by user code between the
+  /// temporary's declaration and a later read, so it never needs
+  /// re-materializing for evaluation order.
+  pub fn is_temp_ident(expr: &Expression<'_>) -> bool {
+    let Expression::Identifier(reference) = expr else {
+      return false;
+    };
+    let name = reference.name.as_str();
+    name
+      .strip_prefix("_t")
+      .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+  }
+
+  /// Whether `expr` reads no mutable state (a literal): later
+  /// statements cannot change what it evaluates to.
+  pub const fn is_literal_expr(expr: &Expression<'_>) -> bool {
+    matches!(
+      expr,
+      Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::RegExpLiteral(_)
+    )
+  }
+
+  /// Lowers a call callee into a private sink, flushing its
+  /// statements into `sink` in order and capturing the callee value
+  /// into a temporary (so later argument statements cannot change
+  /// it) — except a
+  /// member/index callee is never captured into a temporary: a
+  /// plain `_t(cb)` call loses the receiver a method call needs
+  /// for `this`, so the member expression stays inline (its own
+  /// statements flush first, in order).
+  pub fn lower_callee_seq(
+    &mut self,
+    id: ExprId,
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let mut private: Vec<Statement<'a>> = Vec::new();
+    let expr = self.lower_expr(body, map, id, &mut private);
+    if private.is_empty() || Self::is_temp_ident(&expr) {
+      sink.append(&mut private);
+      return expr;
+    }
+    sink.append(&mut private);
+    if matches!(
+      expr,
+      Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_)
+    ) {
+      return expr;
+    }
+    let span = span_of(map.expr_range(id));
+    let temp = self.fresh_temp();
+    sink.push(self.variable_statement(span, VariableDeclarationKind::Const, &temp, Some(expr)));
+    self.ident_expr(span, &temp)
+  }
+
+  /// Captures `expr`'s current value into a fresh temporary in
+  /// `sink` regardless of its shape (an assignment target's object,
+  /// index, or old value, read before the right-hand side runs).
+  pub fn capture_expr_temp(
+    &mut self,
+    span: Span,
+    expr: Expression<'a>,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Expression<'a> {
+    let temp = self.fresh_temp();
+    sink.push(self.variable_statement(span, VariableDeclarationKind::Const, &temp, Some(expr)));
+    self.ident_expr(span, &temp)
+  }
+
+  /// Lowers each operand of `ids` into a private sink, then flushes
+  /// the private sinks into `sink` in operand order, capturing
+  /// every operand that a later operand's statements could
+  /// re-order or mutate into a temporary first. Statement-free
+  /// operand lists return their expressions untouched, so pure
+  /// shapes keep their existing emission.
+  pub fn lower_exprs_seq(
+    &mut self,
+    ids: &[ExprId],
+    body: &Body,
+    map: &BodySourceMap,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Vec<Expression<'a>> {
+    let mut lowered: Vec<(Vec<Statement<'a>>, Expression<'a>)> = Vec::new();
+    for id in ids {
+      let mut private: Vec<Statement<'a>> = Vec::new();
+      let expr = self.lower_expr(body, map, *id, &mut private);
+      lowered.push((private, expr));
+    }
+    self.flush_operands_seq(ids, body, map, lowered, sink)
+  }
+
+  /// Flushes already-lowered operands (see [`Self::lower_exprs_seq`])
+  /// into `sink` in order, capturing an operand into a temporary
+  /// when a later operand emitted statements and the operand is
+  /// neither a literal nor a generated temporary.
+  pub fn flush_operands_seq(
+    &mut self,
+    ids: &[ExprId],
+    body: &Body,
+    map: &BodySourceMap,
+    lowered: Vec<(Vec<Statement<'a>>, Expression<'a>)>,
+    sink: &mut Vec<Statement<'a>>,
+  ) -> Vec<Expression<'a>> {
+    let later_stmts: Vec<bool> = lowered
+      .iter()
+      .enumerate()
+      .map(|(index, _)| {
+        lowered[index + 1 ..]
+          .iter()
+          .any(|(stmts, _)| !stmts.is_empty())
+      })
+      .collect();
+    let mut result = Vec::new();
+    for (index, (mut stmts, expr)) in lowered.into_iter().enumerate() {
+      sink.append(&mut stmts);
+      let capture = later_stmts[index]
+        && index + 1 < ids.len()
+        && !Self::is_temp_ident(&expr)
+        && !Self::is_literal_expr(&expr);
+      if capture {
+        let span = span_of(map.expr_range(ids[index]));
+        result.push(self.capture_expr_temp(span, expr, sink));
+      } else {
+        result.push(expr);
+      }
+    }
+    let _ = body;
+    result
   }
 }

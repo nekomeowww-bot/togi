@@ -34,7 +34,11 @@ function heading(user) {
 function drainPairs(pairs) {
   let i = 0;
   let _t2;
-  while ((_t2 = pairs[i]) && _t2 != null) {
+  for (;;) {
+    _t2 = pairs[i];
+    if (!(_t2 != null)) {
+      break;
+    }
     const a = _t2[0];
     const b = _t2[1];
     console.log(a + b);

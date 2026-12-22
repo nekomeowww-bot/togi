@@ -7,7 +7,7 @@ use oxc_ast::ast::{
   UnaryOperator,
 };
 use oxc_span::Span;
-use togi_hir::{self, BinaryOp, Body, BodySourceMap, Expr, ExprId};
+use togi_hir::{self, BinaryOp, Body, BodySourceMap, CallArg, Expr, ExprId};
 
 use crate::{
   derive::eq::{EqOperand, EqShape},
@@ -431,6 +431,81 @@ impl<'a> Emitter<'a> {
     self.and_all(span, vec![size_eq, every])
   }
 
+  /// Whether lowering `id` as an equality operand can run user
+  /// statements that mutate bindings (a flattening `match`/`if`/
+  /// block arm, a `Ref.set`/`update`): the shape whose statements
+  /// the shared sink would run before a simple-name left operand
+  /// is read. Constructor encoding and plain calls do not count.
+  #[allow(
+    clippy::match_same_arms,
+    reason = "binary and pipe operands recurse identically"
+  )]
+  pub fn operand_may_mutate(body: &Body, id: ExprId, depth: usize) -> bool {
+    if depth > 512 {
+      return true;
+    }
+    match body.exprs.get(id.index()) {
+      Some(Expr::Call { callee, args, .. }) => {
+        let is_ref_write = matches!(
+          body.exprs.get(callee.index()),
+          Some(Expr::Member { name, .. }) if matches!(name.as_str(), "set" | "update")
+        );
+        is_ref_write
+          || args.iter().any(|arg| {
+            let value = match arg {
+              CallArg::Positional(value)
+              | CallArg::Spread(value)
+              | CallArg::Named { value, .. } => *value,
+            };
+            Self::operand_may_mutate(body, value, depth + 1)
+          })
+          || (!matches!(body.exprs.get(callee.index()), Some(Expr::Path(_)))
+            && Self::operand_may_mutate(body, *callee, depth + 1))
+      },
+      Some(Expr::Match { .. } | Expr::Block { .. } | Expr::Unsafe(_) | Expr::Handle { .. }) => true,
+      Some(Expr::If {
+        condition,
+        then_branch,
+        else_branch,
+      }) =>
+        Self::operand_may_mutate(body, *then_branch, depth + 1)
+          || else_branch.is_some_and(|else_id| Self::operand_may_mutate(body, else_id, depth + 1))
+          || matches!(condition, togi_hir::IfCondition::Expr(cond)
+            if Self::operand_may_mutate(body, *cond, depth + 1)),
+      Some(Expr::Binary { left, right, .. }) =>
+        Self::operand_may_mutate(body, *left, depth + 1)
+          || Self::operand_may_mutate(body, *right, depth + 1),
+      Some(Expr::Unary { arg, .. } | Expr::Spread(arg) | Expr::Await(arg)) =>
+        Self::operand_may_mutate(body, *arg, depth + 1),
+      Some(Expr::Member { object, .. }) => Self::operand_may_mutate(body, *object, depth + 1),
+      Some(Expr::Index { object, index }) =>
+        Self::operand_may_mutate(body, *object, depth + 1)
+          || Self::operand_may_mutate(body, *index, depth + 1),
+      Some(Expr::Array(elements) | Expr::Tuple(elements)) => elements
+        .iter()
+        .any(|e| Self::operand_may_mutate(body, *e, depth + 1)),
+      Some(Expr::Record { fields }) => fields
+        .iter()
+        .any(|f| Self::operand_may_mutate(body, f.value(), depth + 1)),
+      Some(Expr::Pipe { left, right }) =>
+        Self::operand_may_mutate(body, *left, depth + 1)
+          || Self::operand_may_mutate(body, *right, depth + 1),
+      Some(Expr::New { callee, args }) =>
+        Self::operand_may_mutate(body, *callee, depth + 1)
+          || args
+            .iter()
+            .any(|a| Self::operand_may_mutate(body, *a, depth + 1)),
+      Some(Expr::Template { exprs, .. }) => exprs
+        .iter()
+        .any(|e| Self::operand_may_mutate(body, *e, depth + 1)),
+      _ => false,
+    }
+  }
+
+  #[allow(
+    clippy::too_many_lines,
+    reason = "operand preparation and the three equality shapes stay together"
+  )]
   pub fn lower_equality(
     &mut self,
     id: ExprId,
@@ -444,8 +519,11 @@ impl<'a> Emitter<'a> {
     };
     let negated = op == BinaryOp::NotEqual;
     if Self::is_non_nan_literal(body, left) || Self::is_non_nan_literal(body, right) {
-      let l = self.lower_expr(body, map, left, sink);
-      let r = self.lower_expr(body, map, right, sink);
+      let mut lowered = self
+        .lower_exprs_seq(&[left, right], body, map, sink)
+        .into_iter();
+      let l = lowered.next().expect("two operands lowered");
+      let r = lowered.next().expect("two operands lowered");
       let operator = if negated {
         BinaryOperator::StrictInequality
       } else {
@@ -453,22 +531,41 @@ impl<'a> Emitter<'a> {
       };
       return Expression::new_binary_expression(span, l, operator, r, &self.builder);
     }
-    let mut prepare = |emitter: &mut Self, id: ExprId| -> String {
-      if emitter.is_simple_name(body, id) {
-        match body.exprs.get(id.index()) {
-          Some(Expr::Name(name)) => emitter.lookup(name),
-          _ => String::new(),
+    // The right operand prepares into a private sink: when it
+    // emitted statements, a simple-name left operand is captured
+    // into a temporary first, so the right operand's mutations
+    // cannot change the value compared (`a == match … { a = 99; … }`).
+    let prepare =
+      |emitter: &mut Self, id: ExprId, target_sink: &mut Vec<Statement<'a>>| -> String {
+        if emitter.is_simple_name(body, id) {
+          match body.exprs.get(id.index()) {
+            Some(Expr::Name(name)) => emitter.lookup(name),
+            _ => String::new(),
+          }
+        } else {
+          let temp = emitter.fresh_temp();
+          let temp_span = span_of(map.expr_range(id));
+          target_sink.push(emitter.declare_temp(temp_span, &temp));
+          emitter.assign_expr_to(id, &temp, body, map, target_sink);
+          temp
         }
-      } else {
-        let temp = emitter.fresh_temp();
-        let temp_span = span_of(map.expr_range(id));
-        sink.push(emitter.declare_temp(temp_span, &temp));
-        emitter.assign_expr_to(id, &temp, body, map, sink);
-        temp
-      }
-    };
-    let l = prepare(self, left);
-    let r = prepare(self, right);
+      };
+    let l_simple = self.is_simple_name(body, left);
+    let mut l = prepare(self, left, sink);
+    let mut r_sink: Vec<Statement<'a>> = Vec::new();
+    let r = prepare(self, right, &mut r_sink);
+    if !r_sink.is_empty() && l_simple && Self::operand_may_mutate(body, right, 0) {
+      let capture = self.fresh_temp();
+      let left_span = span_of(map.expr_range(left));
+      sink.push(self.variable_statement(
+        left_span,
+        oxc_ast::ast::VariableDeclarationKind::Const,
+        &capture,
+        Some(self.ident_expr(left_span, &l)),
+      ));
+      l = capture;
+    }
+    sink.append(&mut r_sink);
     let structural_ty = [
       self.expr_types.get(&left.0).cloned(),
       self.expr_types.get(&right.0).cloned(),

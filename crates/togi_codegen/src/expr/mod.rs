@@ -161,7 +161,7 @@ impl<'a> Emitter<'a> {
         return self.ctl_request_expr(span, &target, args, body, map, sink);
       }
       let saved_callee = self.callee.replace(callee);
-      let lowered_callee = self.lower_expr(body, map, callee, sink);
+      let lowered_callee = self.lower_callee_seq(callee, body, map, sink);
       self.callee = saved_callee;
       let mut arguments = self.lower_call_args(body, map, args, sink, None);
       self.append_evidence_argument(span, &mut arguments, self.callee_needs_evidence(callee));
@@ -310,8 +310,13 @@ impl<'a> Emitter<'a> {
         Expression::new_static_member_expression(span, object_expr, property, false, &self.builder)
       },
       Expr::Index { object, index } => {
-        let object = self.lower_expr(body, map, object, sink);
-        let index = self.lower_expr(body, map, index, sink);
+        let mut lowered = self
+          .lower_exprs_seq(&[object, index], body, map, sink)
+          .into_iter();
+        let (object, index) = (
+          lowered.next().expect("two operands lowered"),
+          lowered.next().expect("two operands lowered"),
+        );
         Expression::new_computed_member_expression(span, object, index, false, &self.builder)
       },
       Expr::Call { callee, args, .. } =>
