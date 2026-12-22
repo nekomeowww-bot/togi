@@ -402,6 +402,117 @@ fn decreases_rejects_an_if_subtrahend_even_when_it_is_concretely_zero() {
 }
 
 #[test]
+fn decreases_rejects_a_recursive_call_without_a_base_case() {
+  // `down(n - 1)` is reached on every invocation: no conditional
+  // exit stops the recursion.
+  let bad = "#[total]\n#[decreases(n)]\n\
+             export fn down(n: Int) -> Int = down(n - 1)\n";
+  assert!(
+    diagnostics(bad)
+      .iter()
+      .any(|d| d.code() == "togi/termination" && d.message().contains("base case")),
+    "expected a termination diagnostic naming the missing base case, got:\n{}",
+    rendered(bad)
+  );
+
+  // An early-exit base case guards the call that follows it.
+  let early_exit = "#[total]\n#[decreases(n)]\n\
+                    export fn f(n: Int) -> Int {\n\
+                      if n <= 0 { return 0 }\n\
+                      f(n - 1)\n\
+                    }\n";
+  assert!(
+    diagnostics(early_exit).is_empty(),
+    "{}",
+    rendered(early_exit)
+  );
+}
+
+#[test]
+fn total_rejects_while_true_without_a_break() {
+  let bad = "#[total]\nexport fn spin(n: Int) -> Int {\n\
+               let mut i = 0\n\
+               while true { i = i + 1 }\n\
+               i\n\
+             }\n";
+  assert!(
+    diagnostics(bad)
+      .iter()
+      .any(|d| d.code() == "togi/termination" && d.message().contains("while true")),
+    "expected a termination diagnostic for `while true`, got:\n{}",
+    rendered(bad)
+  );
+
+  let good = "#[total]\nexport fn f(n: Int) -> Int {\n\
+                let mut i = 0\n\
+                while true {\n\
+                  if i >= n { break }\n\
+                  i = i + 1\n\
+                }\n\
+                i\n\
+              }\n";
+  assert!(diagnostics(good).is_empty(), "{}", rendered(good));
+}
+
+#[test]
+fn total_rejects_mutual_recursion_without_decreases() {
+  let bad = "#[total]\nexport fn ping(n: Int) -> Int = pong(n)\n\
+             #[total]\nexport fn pong(n: Int) -> Int = ping(n)\n";
+  assert!(
+    diagnostics(bad)
+      .iter()
+      .any(|d| d.code() == "togi/termination" && d.message().contains("total")),
+    "expected a termination diagnostic for the mutual cycle, got:\n{}",
+    rendered(bad)
+  );
+
+  // A mutual pair that decreases its measure behind a base case
+  // still passes.
+  let good = "#[total]\n#[decreases(n)]\n\
+              export fn ping(n: Int) -> Int { if n <= 0 { 0 } else { pong(n - 1) } }\n\
+              #[total]\n#[decreases(n)]\n\
+              export fn pong(n: Int) -> Int { if n <= 0 { 0 } else { ping(n - 1) } }\n";
+  assert!(diagnostics(good).is_empty(), "{}", rendered(good));
+}
+
+#[test]
+fn total_rejects_alias_hidden_recursion() {
+  let bad = "#[total]\nexport fn viaAlias(n: Int) -> Int {\n\
+               let g = viaAlias\n\
+               g(n)\n\
+             }\n";
+  assert!(
+    diagnostics(bad)
+      .iter()
+      .any(|d| d.code() == "togi/termination" && d.message().contains("total")),
+    "expected a termination diagnostic for the aliased call, got:\n{}",
+    rendered(bad)
+  );
+
+  // The same alias, decreasing behind a base case, passes.
+  let good = "#[total]\n#[decreases(n)]\n\
+              export fn f(n: Int) -> Int {\n\
+                let g = f\n\
+                if n <= 0 { 0 } else { g(n - 1) }\n\
+              }\n";
+  assert!(diagnostics(good).is_empty(), "{}", rendered(good));
+}
+
+#[test]
+fn decreases_rejects_a_number_measure() {
+  // A `Number` measure never reaches a base case by subtracting 1.
+  let bad = "#[total]\n#[decreases(x)]\n\
+             export fn frac(x: Number) -> Number = if x == 0 { 0 } else { frac(x - 1) }\n";
+  assert!(
+    diagnostics(bad)
+      .iter()
+      .any(|d| d.code() == "togi/termination" && d.message().contains("Number")),
+    "expected a termination diagnostic for the `Number` measure, got:\n{}",
+    rendered(bad)
+  );
+}
+
+#[test]
 fn loop_invariants_are_type_checked_like_contracts() {
   let bad = r"export fn f(n: Int) -> Int {
   let mut i = 0
