@@ -570,6 +570,103 @@ fn loop_invariant_pure_prefix_rhs_is_proven() {
   assert!(receipt.diagnostics.is_empty(), "{receipt:?}");
 }
 
+#[test]
+fn return_in_nested_block_is_not_proven() {
+  // Both branches `return`, so the function result is 1 or 2, never
+  // the trailing `10`: the ensures is false and must not prove even
+  // with a solver that answers unsat to everything.
+  let source = r"#[ensures(result == 10)]
+export fn f(c: Bool) -> Int {
+  let y = if c { return 1 } else { return 2 }
+  10
+}
+";
+  let solver = super::FnSolver {
+    check_fn: |_smt: &str| SolverResult::Unsat,
+  };
+  let receipt = run_receipt(source, None, &solver);
+  assert_eq!(receipt.obligations[0].kind, "ensures", "{receipt:?}");
+  assert_eq!(
+    receipt.obligations[0].status, "runtime-guarded",
+    "{receipt:?}"
+  );
+  assert!(
+    receipt.functions[0]
+      .unsupported_reason
+      .as_deref()
+      .is_some_and(|reason| reason.contains("nested block")),
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn loop_invariant_param_shadow_is_not_proven() {
+  // `let mut n = 0` shadows the parameter `n` that `requires`
+  // mentions: the loop variable starts at 0, so `ok` becomes 0 on
+  // the first iteration and `ok == 1` is false.
+  let source = r"#[requires(n >= 10)]
+export fn f(n: Int) -> Int {
+  let mut n = 0
+  let mut ok = 1
+  #[invariant(ok == 1)]
+  while n < 5 {
+    ok = if n >= 10 { 1 } else { 0 }
+    n = n + 1
+  }
+  ok
+}
+";
+  let solver = super::FnSolver {
+    check_fn: |_smt: &str| SolverResult::Unsat,
+  };
+  let receipt = run_receipt(source, None, &solver);
+  let invariant = receipt
+    .obligations
+    .iter()
+    .find(|obligation| obligation.kind == "invariant")
+    .unwrap();
+  assert_eq!(invariant.status, "runtime-guarded", "{receipt:?}");
+  assert!(
+    invariant
+      .unsupported_reason
+      .as_deref()
+      .is_some_and(|reason| reason.contains("shadow")),
+    "{receipt:?}"
+  );
+}
+
+#[test]
+fn loop_invariant_number_local_is_not_proven() {
+  // `x` is a `Number` local (`x = h`): `x <= 0 || x >= 1` holds for
+  // every integer but not for `x = -0.5`, which the loop reaches.
+  let source = r"export fn f(h: Number) -> Number {
+  let mut x = h
+  #[invariant(x <= 0 || x >= 1)]
+  while x < 0 {
+    x = x + 1
+  }
+  x
+}
+";
+  let solver = super::FnSolver {
+    check_fn: |_smt: &str| SolverResult::Unsat,
+  };
+  let receipt = run_receipt(source, None, &solver);
+  let invariant = receipt
+    .obligations
+    .iter()
+    .find(|obligation| obligation.kind == "invariant")
+    .unwrap();
+  assert_eq!(invariant.status, "runtime-guarded", "{receipt:?}");
+  assert!(
+    invariant
+      .unsupported_reason
+      .as_deref()
+      .is_some_and(|reason| reason.contains("Number")),
+    "{receipt:?}"
+  );
+}
+
 fn write_dep(root: &Path, rel: &str, text: &str) {
   let path = root.join(rel);
   fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -98,7 +98,7 @@ pub fn lower_function_with_package_tags(
       Some("effectful function is outside the pure SMT fragment".to_owned()),
     )
   } else {
-    match lowerer.block(body, &body.statements, body.tail) {
+    match lowerer.block(body, &body.statements, body.tail, true) {
       Ok(expr) => (Some(expr), None),
       Err(reason) => (None, Some(reason)),
     }
@@ -161,7 +161,8 @@ pub fn lower_function_with_package_tags(
     .collect();
 
   lowerer.substitutions.clear();
-  let loop_invariants = lower_loop_invariant_clauses(&mut lowerer, body);
+  let hypothesis_vars = hypothesis_free_vars(&requires, &refinements);
+  let loop_invariants = lower_loop_invariant_clauses(&mut lowerer, body, &params, &hypothesis_vars);
 
   VFunction {
     file: file.to_owned(),
@@ -177,6 +178,23 @@ pub fn lower_function_with_package_tags(
     // Attached later by `verify_package` (see `VFunction`).
     callee_contracts: Vec::new(),
   }
+}
+
+/// Every variable named by the function's entry hypotheses
+/// (`#[requires]` clauses and non-return refinements): assertions
+/// SMT emission makes over the entry parameters.
+fn hypothesis_free_vars(requires: &[VClause], refinements: &[VRefinement]) -> BTreeSet<String> {
+  requires
+    .iter()
+    .filter_map(|clause| clause.expr.as_ref())
+    .chain(
+      refinements
+        .iter()
+        .filter(|guard| !guard.is_return)
+        .filter_map(|guard| guard.expr.as_ref()),
+    )
+    .flat_map(VExpr::free_vars)
+    .collect()
 }
 
 /// One simple binding that can be substituted into an invariant: a
@@ -496,7 +514,12 @@ fn search_prefix_expr(
   clippy::too_many_lines,
   reason = "one clause lowering with its initiation and preservation sides"
 )]
-fn lower_loop_invariant_clauses(lowerer: &mut Lowerer<'_>, body: &Body) -> Vec<VLoopInvariant> {
+fn lower_loop_invariant_clauses(
+  lowerer: &mut Lowerer<'_>,
+  body: &Body,
+  params: &[(String, VType)],
+  hypothesis_vars: &BTreeSet<String>,
+) -> Vec<VLoopInvariant> {
   let mut clauses: Vec<VLoopInvariant> = Vec::new();
   let mut clause_bodies: Vec<togi_hir::ExprId> = Vec::new();
   for invariant in &body.loop_invariants {
@@ -528,6 +551,40 @@ fn lower_loop_invariant_clauses(lowerer: &mut Lowerer<'_>, body: &Body) -> Vec<V
         None
       },
     };
+    // A prefix or loop-body binding of a parameter name that the
+    // function's `#[requires]`/refinements mention rebinds the
+    // loop-head variable away from the entry parameter: SMT
+    // emission asserts those hypotheses over the entry parameter
+    // while the guard/invariant read the loop variable, and one
+    // shared name would conflate the two. Poison the clause
+    // instead of proving it over the wrong variable.
+    if let Some(predicate_expr) = &predicate {
+      let mut head_refs = predicate_expr.free_vars();
+      if let Some(guard_expr) = &guard {
+        head_refs.extend(guard_expr.free_vars());
+      }
+      let param_names: BTreeSet<&str> = params.iter().map(|(name, _)| name.as_str()).collect();
+      let is_shadowed_param = |name: &str| {
+        param_names.contains(name) && hypothesis_vars.contains(name) && head_refs.contains(name)
+      };
+      let prefix_shadow = loop_prefix(body, invariant.body)
+        .is_some_and(|(prefix, _)| prefix.iter().any(|binding| is_shadowed_param(&binding.0)));
+      let body_shadow = matches!(
+        body.expr(invariant.body),
+        togi_hir::Expr::Block { statements, .. }
+          if statements
+            .iter()
+            .filter_map(|statement| simple_binding(body, statement))
+            .any(|binding| is_shadowed_param(&binding.0))
+      );
+      if prefix_shadow || body_shadow {
+        note(
+          "loop variable shadows or rebinds a parameter named in requires/refinements: \
+           invariant is outside the straight-line SMT fragment"
+            .to_owned(),
+        );
+      }
+    }
     let (initiation, initiation_guard) = match (&predicate, loop_prefix(body, invariant.body)) {
       (Some(predicate), Some((prefix, false))) => {
         let mut env: Vec<(String, VExpr)> = Vec::new();
@@ -648,6 +705,30 @@ fn lower_loop_invariant_clauses(lowerer: &mut Lowerer<'_>, body: &Body) -> Vec<V
         None
       }
     });
+    // A `Number` (`Real`) parameter reaching an obligation —
+    // directly, through a prefix substitution (`let mut x = h`),
+    // or through a loop-body binding — would be emitted against
+    // integer literals and free locals sorted as `Int`, proving
+    // the invariant over the wrong sort (e.g. `x <= 0 || x >= 1`
+    // holds for every integer but not for `x = -0.5`). Poison.
+    let real_params: BTreeSet<&str> = params
+      .iter()
+      .filter(|(_, ty)| *ty == VType::Real)
+      .map(|(name, _)| name.as_str())
+      .collect();
+    let mentions_real_param = [&initiation, &initiation_guard, &preservation]
+      .iter()
+      .any(|expr| {
+        expr.as_ref().is_some_and(|expr| {
+          expr
+            .free_vars()
+            .iter()
+            .any(|name| real_params.contains(name.as_str()))
+        })
+      });
+    if mentions_real_param {
+      note("loop invariant involves a `Number` variable: outside the Int SMT fragment".to_owned());
+    }
     clause_bodies.push(invariant.body);
     clauses.push(VLoopInvariant {
       name: Some(invariant.text.clone()),

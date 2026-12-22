@@ -152,7 +152,7 @@ impl Lowerer<'_> {
           else_branch: Box::new(else_branch),
         })
       },
-      togi_hir::Expr::Block { statements, tail } => self.block(body, statements, *tail),
+      togi_hir::Expr::Block { statements, tail } => self.block(body, statements, *tail, false),
       togi_hir::Expr::Call { callee, args, .. } => {
         let Some(name) = callee_name(body, *callee) else {
           return Err("call through a computed callee is outside the SMT fragment".to_owned());
@@ -192,6 +192,7 @@ impl Lowerer<'_> {
     body: &Body,
     statements: &[togi_hir::Statement],
     tail: Option<ExprId>,
+    top_level: bool,
   ) -> Result<VExpr, String> {
     let mut current = match tail {
       Some(tail_id) => Some(self.expr(body, tail_id)?),
@@ -222,6 +223,14 @@ impl Lowerer<'_> {
           }
         },
         togi_hir::Statement::Return(Some(value_id)) => {
+          if !top_level {
+            // A `return` in a nested block (an `if` branch, a
+            // `let` initializer, …) exits the function, skipping
+            // the enclosing continuation; lowering it to the
+            // block's value would silently drop that distinction
+            // and prove contracts over the wrong result.
+            return Err("`return` inside a nested block is outside the SMT fragment".to_owned());
+          }
           current = Some(self.expr(body, *value_id)?);
         },
         togi_hir::Statement::Return(None) => {

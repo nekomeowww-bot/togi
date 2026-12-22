@@ -143,6 +143,51 @@ impl VExpr {
     }
   }
 
+  /// The variable names occurring free in this expression (names
+  /// bound by an enclosing `let` in the expression do not count).
+  #[must_use]
+  pub fn free_vars(&self) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    self.collect_free_vars(&mut BTreeSet::new(), &mut out);
+    out
+  }
+
+  fn collect_free_vars(&self, bound: &mut BTreeSet<String>, out: &mut BTreeSet<String>) {
+    match self {
+      Self::Var(name) =>
+        if !bound.contains(name) {
+          out.insert(name.clone());
+        },
+      Self::IntLit(_) | Self::BoolLit(_) => {},
+      Self::Unary(_, operand) => operand.collect_free_vars(bound, out),
+      Self::Binary(_, left, right) => {
+        left.collect_free_vars(bound, out);
+        right.collect_free_vars(bound, out);
+      },
+      Self::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        cond.collect_free_vars(bound, out);
+        then_branch.collect_free_vars(bound, out);
+        else_branch.collect_free_vars(bound, out);
+      },
+      Self::Let { name, value, body } => {
+        value.collect_free_vars(bound, out);
+        let inserted = bound.insert(name.clone());
+        body.collect_free_vars(bound, out);
+        if inserted {
+          bound.remove(name);
+        }
+      },
+      Self::Call { args, .. } =>
+        for arg in args {
+          arg.collect_free_vars(bound, out);
+        },
+    }
+  }
+
   /// The names of every function called anywhere in this expression.
   #[must_use]
   pub fn calls(&self) -> BTreeSet<String> {

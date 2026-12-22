@@ -164,8 +164,12 @@ fn header(function: &VFunction, out: &mut String) {
 
 fn infer_smt_type(expr: &VExpr, env: &[(String, VType)]) -> Option<VType> {
   match expr {
+    // Innermost binding wins: environments push `let` binders at
+    // the end, so a shadowed name must resolve to the binder, not
+    // to an outer parameter of the same name.
     VExpr::Var(name) => env
       .iter()
+      .rev()
       .find(|(entry, _)| entry == name)
       .map(|(_, ty)| ty.clone()),
     VExpr::IntLit(_) => Some(VType::Int),
@@ -956,43 +960,61 @@ pub fn emit_requires_satisfiability(function: &VFunction) -> Option<String> {
 /// Records the sort a variable's uses imply: `Bool` when every use is
 /// in a boolean position, `Int` when any use is arithmetic (a name
 /// used both ways defaults to `Int`, matching the opaque fallback).
+/// Declared sorts win over use-implied sorts: a use of a variable
+/// whose declared (or `let`-bound) type is `Real` (`Number`) is
+/// recorded in `real_vars`, as is every variable combined or
+/// compared with a `Real`-typed operand — declaring such a free
+/// local as `Int` would prove the obligation over the wrong sort.
 fn collect_var_sorts(
   expr: &VExpr,
   expected_bool: Option<bool>,
+  env: &[(String, VType)],
   bool_vars: &mut BTreeSet<String>,
   int_vars: &mut BTreeSet<String>,
+  real_vars: &mut BTreeSet<String>,
 ) {
   match expr {
-    VExpr::Var(name) => match expected_bool {
-      Some(true) => {
-        bool_vars.insert(name.clone());
-      },
-      Some(false) => {
-        int_vars.insert(name.clone());
-      },
-      None => {},
+    VExpr::Var(name) => {
+      if matches!(lookup_declared_type(env, name), Some(VType::Real)) {
+        real_vars.insert(name.clone());
+      }
+      match expected_bool {
+        Some(true) => {
+          bool_vars.insert(name.clone());
+        },
+        Some(false) => {
+          int_vars.insert(name.clone());
+        },
+        None => {},
+      }
     },
     VExpr::IntLit(_) | VExpr::BoolLit(_) => {},
     VExpr::Unary(VUnaryOp::Not, operand) => {
-      collect_var_sorts(operand, Some(true), bool_vars, int_vars);
+      collect_var_sorts(operand, Some(true), env, bool_vars, int_vars, real_vars);
     },
     VExpr::Unary(VUnaryOp::Neg, operand) => {
-      collect_var_sorts(operand, Some(false), bool_vars, int_vars);
+      collect_var_sorts(operand, Some(false), env, bool_vars, int_vars, real_vars);
     },
     VExpr::Binary(op, left, right) => match op {
       VBinaryOp::And | VBinaryOp::Or => {
-        collect_var_sorts(left, Some(true), bool_vars, int_vars);
-        collect_var_sorts(right, Some(true), bool_vars, int_vars);
+        collect_var_sorts(left, Some(true), env, bool_vars, int_vars, real_vars);
+        collect_var_sorts(right, Some(true), env, bool_vars, int_vars, real_vars);
       },
       VBinaryOp::Eq | VBinaryOp::Ne => {
-        let left_bool = matches!(**right, VExpr::BoolLit(_));
-        let right_bool = matches!(**left, VExpr::BoolLit(_));
-        collect_var_sorts(left, Some(left_bool), bool_vars, int_vars);
-        collect_var_sorts(right, Some(right_bool), bool_vars, int_vars);
+        record_real_operand_vars(left, right, env, real_vars);
+        record_real_operand_vars(right, left, env, real_vars);
+        let left_bool = matches!(**right, VExpr::BoolLit(_))
+          || matches!(infer_smt_type(right, env), Some(VType::Bool));
+        let right_bool = matches!(**left, VExpr::BoolLit(_))
+          || matches!(infer_smt_type(left, env), Some(VType::Bool));
+        collect_var_sorts(left, Some(left_bool), env, bool_vars, int_vars, real_vars);
+        collect_var_sorts(right, Some(right_bool), env, bool_vars, int_vars, real_vars);
       },
       _ => {
-        collect_var_sorts(left, Some(false), bool_vars, int_vars);
-        collect_var_sorts(right, Some(false), bool_vars, int_vars);
+        record_real_operand_vars(left, right, env, real_vars);
+        record_real_operand_vars(right, left, env, real_vars);
+        collect_var_sorts(left, Some(false), env, bool_vars, int_vars, real_vars);
+        collect_var_sorts(right, Some(false), env, bool_vars, int_vars, real_vars);
       },
     },
     VExpr::If {
@@ -1000,18 +1022,145 @@ fn collect_var_sorts(
       then_branch,
       else_branch,
     } => {
-      collect_var_sorts(cond, Some(true), bool_vars, int_vars);
-      collect_var_sorts(then_branch, expected_bool, bool_vars, int_vars);
-      collect_var_sorts(else_branch, expected_bool, bool_vars, int_vars);
+      collect_var_sorts(cond, Some(true), env, bool_vars, int_vars, real_vars);
+      collect_var_sorts(
+        then_branch,
+        expected_bool,
+        env,
+        bool_vars,
+        int_vars,
+        real_vars,
+      );
+      collect_var_sorts(
+        else_branch,
+        expected_bool,
+        env,
+        bool_vars,
+        int_vars,
+        real_vars,
+      );
     },
-    VExpr::Let { value, body, .. } => {
-      collect_var_sorts(value, None, bool_vars, int_vars);
-      collect_var_sorts(body, expected_bool, bool_vars, int_vars);
+    VExpr::Let { name, value, body } => {
+      let value_ty = infer_smt_type(value, env).unwrap_or(VType::Int);
+      collect_var_sorts(value, None, env, bool_vars, int_vars, real_vars);
+      let mut inner: Vec<(String, VType)> = env.to_vec();
+      inner.push((name.clone(), value_ty));
+      collect_var_sorts(body, expected_bool, &inner, bool_vars, int_vars, real_vars);
     },
     VExpr::Call { args, .. } =>
       for arg in args {
-        collect_var_sorts(arg, None, bool_vars, int_vars);
+        collect_var_sorts(arg, None, env, bool_vars, int_vars, real_vars);
       },
+  }
+}
+
+/// The declared type of `name` in `env`, innermost binding first.
+fn lookup_declared_type<'a>(env: &'a [(String, VType)], name: &str) -> Option<&'a VType> {
+  env
+    .iter()
+    .rev()
+    .find(|(entry, _)| entry == name)
+    .map(|(_, ty)| ty)
+}
+
+/// When `typed` infers as `Real`, every free variable of `other`
+/// takes the `Real` sort too (arithmetic and comparison operands
+/// share a sort), so `other`'s variables must not be declared `Int`.
+fn record_real_operand_vars(
+  other: &VExpr,
+  typed: &VExpr,
+  env: &[(String, VType)],
+  real_vars: &mut BTreeSet<String>,
+) {
+  if matches!(infer_smt_type(typed, env), Some(VType::Real)) {
+    real_vars.extend(other.free_vars());
+  }
+}
+
+/// Whether a `Real`-sorted variable would have to be declared by
+/// this obligation (i.e. it is neither a declared parameter nor
+/// `result`): such an obligation cannot be emitted soundly.
+fn has_undeclared_real_var(
+  real_vars: &BTreeSet<String>,
+  declared: &BTreeSet<&str>,
+  bool_vars: &BTreeSet<String>,
+  int_vars: &BTreeSet<String>,
+) -> bool {
+  real_vars.iter().any(|name| {
+    !declared.contains(name.as_str()) && (bool_vars.contains(name) || int_vars.contains(name))
+  })
+}
+
+/// Collects variable sorts over every expression an invariant
+/// obligation asserts: the assumptions, the guard, the target, and
+/// the entry hypotheses (`#[requires]`, non-return refinements).
+#[allow(
+  clippy::too_many_arguments,
+  reason = "the sort sets and roots of one obligation, passed together"
+)]
+fn collect_obligation_var_sorts(
+  function: &VFunction,
+  assumptions: &[VExpr],
+  guard: Option<&VExpr>,
+  target: &VExpr,
+  declared_env: &[(String, VType)],
+  bool_vars: &mut BTreeSet<String>,
+  int_vars: &mut BTreeSet<String>,
+  real_vars: &mut BTreeSet<String>,
+) {
+  for assumption in assumptions {
+    collect_var_sorts(
+      assumption,
+      Some(true),
+      declared_env,
+      bool_vars,
+      int_vars,
+      real_vars,
+    );
+  }
+  if let Some(guard) = guard {
+    collect_var_sorts(
+      guard,
+      Some(true),
+      declared_env,
+      bool_vars,
+      int_vars,
+      real_vars,
+    );
+  }
+  collect_var_sorts(
+    target,
+    Some(true),
+    declared_env,
+    bool_vars,
+    int_vars,
+    real_vars,
+  );
+  for clause in &function.requires {
+    if let Some(expr) = &clause.expr {
+      collect_var_sorts(
+        expr,
+        Some(true),
+        declared_env,
+        bool_vars,
+        int_vars,
+        real_vars,
+      );
+    }
+  }
+  for refinement in &function.refinements {
+    if !refinement.is_return
+      && let Some(expr) = &refinement.expr
+    {
+      collect_var_sorts(
+        expr,
+        Some(true),
+        declared_env,
+        bool_vars,
+        int_vars,
+        real_vars,
+      );
+    }
   }
 }
 
@@ -1054,26 +1203,36 @@ pub fn emit_loop_invariant_obligation(
   if roots.iter().any(|expr| contains_div_or_mod(expr)) {
     return None;
   }
+  let mut declared_env: Vec<(String, VType)> = function.params.clone();
+  declared_env.push(("result".to_owned(), function.return_type.clone()));
   let mut bool_vars: BTreeSet<String> = BTreeSet::new();
   let mut int_vars: BTreeSet<String> = BTreeSet::new();
-  for assumption in assumptions {
-    collect_var_sorts(assumption, Some(true), &mut bool_vars, &mut int_vars);
-  }
-  if let Some(guard) = guard {
-    collect_var_sorts(guard, Some(true), &mut bool_vars, &mut int_vars);
-  }
-  collect_var_sorts(target, Some(true), &mut bool_vars, &mut int_vars);
-  for clause in &function.requires {
-    if let Some(expr) = &clause.expr {
-      collect_var_sorts(expr, Some(true), &mut bool_vars, &mut int_vars);
-    }
-  }
+  let mut real_vars: BTreeSet<String> = BTreeSet::new();
+  collect_obligation_var_sorts(
+    function,
+    assumptions,
+    guard,
+    target,
+    &declared_env,
+    &mut bool_vars,
+    &mut int_vars,
+    &mut real_vars,
+  );
   let declared: BTreeSet<&str> = function
     .params
     .iter()
     .map(|(name, _)| name.as_str())
     .chain(std::iter::once("result"))
     .collect();
+  // A free local whose declared/inferred sort is `Real` cannot be
+  // declared here: only `Bool`/`Int` sorts are inferred for free
+  // locals, and guessing `Int` for a `Number` local proves the
+  // invariant over integers instead. Staying unemitted leaves the
+  // obligation runtime-guarded. Declared parameters are exempt:
+  // `header` declares them at their declared sort.
+  if has_undeclared_real_var(&real_vars, &declared, &bool_vars, &int_vars) {
+    return None;
+  }
   // G4: same modular instantiation as proof obligations, over the
   // invariant/guard/hypothesis roots.
   let ctx = ModularContext::new(function);
