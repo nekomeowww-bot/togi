@@ -13,6 +13,7 @@ mod position;
 mod rename;
 mod server;
 mod util;
+mod workspace;
 
 pub use crate::server::{serve, serve_stdio};
 

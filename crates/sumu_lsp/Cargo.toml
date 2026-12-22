@@ -19,6 +19,7 @@ lsp-server.workspace = true
 serde_json.workspace = true
 sumu_fmt.workspace = true
 sumu_lint.workspace = true
+walkdir.workspace = true
 togi_db.workspace = true
 togi_hir.workspace = true
 togi_syntax.workspace = true

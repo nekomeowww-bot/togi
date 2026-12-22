@@ -27,6 +27,7 @@ use crate::{
     text_document_uri,
     uri_to_path,
   },
+  workspace::workspace_roots_from_initialize,
 };
 
 /// One open document: its client URI, its package-relative path, the
@@ -39,10 +40,18 @@ pub struct Document {
 }
 
 /// The server state: one salsa database kept alive between edits, the
-/// open documents, and the package covering exactly those documents.
+/// open documents, their on-disk workspace snapshots, and the package
+/// covering open documents plus (for paths that are not open) the
+/// snapshots — an open buffer always wins over its snapshot.
 pub struct Server {
   pub db: Database,
   pub docs: BTreeMap<String, Document>,
+  /// Disk snapshots keyed by `file://` URI, built once at
+  /// `initialize` from the workspace roots (see `workspace`).
+  pub indexed: BTreeMap<String, Document>,
+  /// Workspace roots from `initialize` (`rootUri` /
+  /// `workspaceFolders`); empty in single-file mode.
+  pub workspace_roots: Vec<std::path::PathBuf>,
   pub package: Package,
   pub shutdown: bool,
   /// Session cache of `.d.ts` `JSDoc` lookups for imported JS names,
@@ -98,6 +107,8 @@ impl Server {
     Self {
       db,
       docs: BTreeMap::new(),
+      indexed: BTreeMap::new(),
+      workspace_roots: Vec::new(),
       package,
       shutdown: false,
       jsdoc_cache: std::cell::RefCell::new(BTreeMap::new()),
@@ -107,7 +118,20 @@ impl Server {
   }
 
   pub fn rebuild_package(&mut self) {
-    let files: Vec<SourceFile> = self.docs.values().map(|doc| doc.file).collect();
+    let open_paths: std::collections::BTreeSet<&str> =
+      self.docs.values().map(|doc| doc.path.as_str()).collect();
+    let mut files: Vec<SourceFile> = self
+      .docs
+      .values()
+      .chain(
+        self
+          .indexed
+          .values()
+          .filter(|doc| !open_paths.contains(doc.path.as_str())),
+      )
+      .map(|doc| doc.file)
+      .collect();
+    files.sort_by(|a, b| a.path(&self.db).cmp(b.path(&self.db)));
     self.package = Package::new(&self.db, String::new(), files);
   }
 
@@ -138,6 +162,12 @@ impl Server {
     match method {
       "exit" => return Ok(true),
       "initialized" | "$/cancelRequest" => return Ok(false),
+      "workspace/didChangeWatchedFiles" => {
+        if let Some(params) = params {
+          self.handle_watched_files(params);
+        }
+        return Ok(false);
+      },
       "textDocument/didOpen"
       | "textDocument/didChange"
       | "textDocument/didSave"
@@ -215,7 +245,15 @@ impl Server {
       return Ok(());
     };
     match method {
-      "initialize" => write_message(writer, &response(id, initialize_result()))?,
+      "initialize" => {
+        if let Some(params) = params {
+          let roots = workspace_roots_from_initialize(params);
+          if !roots.is_empty() {
+            self.set_workspace_roots(roots);
+          }
+        }
+        write_message(writer, &response(id, initialize_result()))?;
+      },
       "shutdown" => write_message(writer, &response(id, Json::Null))?,
       "textDocument/formatting" => {
         let result = params
@@ -360,7 +398,17 @@ impl Server {
 
   pub fn cursor_doc(&self, params: &Json) -> Option<(&Document, usize)> {
     let uri = text_document_uri(params)?;
-    let doc = self.docs.get(&uri)?;
+    // Open documents win; an unopened indexed file is addressable
+    // too, so definition/references/rename can start from a file
+    // the client never opened.
+    let doc = self.docs.get(&uri).or_else(|| {
+      let rel = uri_to_path(&uri);
+      self
+        .docs
+        .values()
+        .chain(self.indexed.values())
+        .find(|doc| doc.path == rel)
+    })?;
     let position = params.get("position")?;
     let line = position_u32(position, "line")?;
     let character = position_u32(position, "character")?;
