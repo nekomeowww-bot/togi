@@ -5,6 +5,7 @@ use super::{
   ArgRef,
   BTreeMap,
   BTreeSet,
+  BindingFacts,
   Body,
   Checker,
   DeclKey,
@@ -13,6 +14,7 @@ use super::{
   Expr,
   ExprId,
   ExternProvenance,
+  FactsMap,
   HirTypeId,
   IssueAt,
   Item,
@@ -23,7 +25,6 @@ use super::{
   SourceFile,
   Statement,
   TYPE_MISMATCH_CODE,
-  TaintMap,
   TaintSlot,
   Type,
   TypeData,
@@ -36,6 +37,21 @@ use super::{
   item_signature,
   native_js_app,
 };
+
+/// Must-analysis merge for one must-fact across boundary
+/// snapshots: the value survives only when every snapshot agrees
+/// on it (`None`/absent counts as a value here, so a fact decided
+/// in only one branch drops to no-evidence rather than leaking
+/// the branch's decision onto paths that never took it).
+fn must_agree<T: Clone + PartialEq>(values: impl Iterator<Item = Option<T>>) -> Option<T> {
+  let mut values = values;
+  let first = values.next()?;
+  if values.all(|value| value == first) {
+    first
+  } else {
+    None
+  }
+}
 
 impl Checker<'_> {
   /// Resolves a turbofish call (`id::<String>(…)`) to its function's
@@ -278,53 +294,84 @@ impl Checker<'_> {
       return self.module_binding_taint(name);
     }
     let index = index?;
-    self
-      .unsafe_tainted_bindings
-      .get(&(index, TaintSlot::Whole))
+    let facts = self.binding_facts.get(&index)?;
+    facts
+      .taint
+      .get(&TaintSlot::Whole)
       .copied()
-      .or_else(|| {
-        slot.and_then(|slot| {
-          self
-            .unsafe_tainted_bindings
-            .get(&(index, slot.clone()))
-            .copied()
-        })
-      })
+      .or_else(|| slot.and_then(|slot| facts.taint.get(slot).copied()))
   }
 
-  /// A snapshot of all taint slots, saved at a conditional
-  /// boundary so branch ends can be merged back may-style.
-  pub(super) fn taint_snapshot(&self) -> TaintMap {
-    self.unsafe_tainted_bindings.clone()
+  /// A snapshot of all binding facts, saved at a conditional
+  /// boundary so branch ends can be merged back.
+  pub(super) fn facts_snapshot(&self) -> FactsMap {
+    self.binding_facts.clone()
   }
 
-  /// Restores a taint snapshot wholesale.
-  pub(super) fn restore_taint(&mut self, snapshot: TaintMap) {
-    self.unsafe_tainted_bindings = snapshot;
+  /// Restores a facts snapshot wholesale.
+  pub(super) fn restore_facts(&mut self, snapshot: FactsMap) {
+    self.binding_facts = snapshot;
   }
 
-  /// Restores the union of `snapshots`: the may-analysis merge —
-  /// a slot is tainted after the boundary when it was tainted
-  /// before it or at the end of any branch that ran.
-  pub(super) fn restore_merged_taint(&mut self, snapshots: &[TaintMap]) {
-    let mut merged: TaintMap = TaintMap::new();
+  /// Restores the merge of `snapshots`, per field: taint and
+  /// fn-alias are may-facts (a slot is present after the boundary
+  /// when it was present before it or at the end of any branch
+  /// that ran; first snapshot wins a slot), while genuine-extern
+  /// evidence and dep provenance are must-facts (they survive
+  /// only when every snapshot agrees, else they drop to
+  /// no-evidence: genuine then falls back to root-name evidence,
+  /// provenance yields no `.d.ts` verdict, both conservative for
+  /// the gates they feed).
+  pub(super) fn restore_merged_facts(&mut self, snapshots: &[FactsMap]) {
+    let mut merged: FactsMap = FactsMap::new();
+    let mut indices: BTreeSet<usize> = BTreeSet::new();
     for snapshot in snapshots {
-      for (key, kind) in snapshot {
-        merged.entry(key.clone()).or_insert(*kind);
+      indices.extend(snapshot.keys().copied());
+    }
+    for index in indices {
+      let mut facts = BindingFacts::default();
+      for snapshot in snapshots {
+        if let Some(snapshot_facts) = snapshot.get(&index) {
+          for (slot, kind) in &snapshot_facts.taint {
+            facts.taint.entry(slot.clone()).or_insert(*kind);
+          }
+          for (slot, item) in &snapshot_facts.fn_alias {
+            facts.fn_alias.entry(slot.clone()).or_insert(*item);
+          }
+        }
+      }
+      facts.genuine = must_agree(
+        snapshots
+          .iter()
+          .map(|snapshot| snapshot.get(&index).and_then(|f| f.genuine)),
+      );
+      facts.provenance = must_agree(
+        snapshots
+          .iter()
+          .map(|snapshot| snapshot.get(&index).and_then(|f| f.provenance.clone())),
+      );
+      if !facts.is_empty() {
+        merged.insert(index, facts);
       }
     }
-    self.unsafe_tainted_bindings = merged;
+    self.binding_facts = merged;
   }
 
   /// Sets (or, for `None`, clears) one slot of one binding.
   fn set_slot_taint(&mut self, index: usize, slot: TaintSlot, kind: Option<JsConversion>) {
     match kind {
       Some(kind) => {
-        self.unsafe_tainted_bindings.insert((index, slot), kind);
+        self
+          .binding_facts
+          .entry(index)
+          .or_default()
+          .taint
+          .insert(slot, kind);
       },
-      None => {
-        self.unsafe_tainted_bindings.remove(&(index, slot));
-      },
+      None =>
+        if let Some(facts) = self.binding_facts.get_mut(&index) {
+          facts.taint.remove(&slot);
+        },
     }
   }
 
@@ -466,11 +513,15 @@ impl Checker<'_> {
         let (found, index) = self.live_binding_scan(&name);
         match (found, index) {
           (true, Some(source)) => self
-            .unsafe_tainted_bindings
-            .iter()
-            .filter(|((bound, _), _)| *bound == source)
-            .map(|((_, slot), kind)| (slot.clone(), *kind))
-            .collect(),
+            .binding_facts
+            .get(&source)
+            .map_or_else(Vec::new, |facts| {
+              facts
+                .taint
+                .iter()
+                .map(|(slot, kind)| (slot.clone(), *kind))
+                .collect()
+            }),
           (true, None) => Vec::new(),
           (false, _) => self
             .module_binding_taint(&name)
@@ -652,44 +703,95 @@ impl Checker<'_> {
     }
   }
 
-  /// Applies source taint `entries` to the bindings `pattern`
-  /// just recorded at/after `before`. A plain bind copies the
-  /// entries slot-for-slot (later member/index reads stay
-  /// field-sensitive); a destructuring bind takes the entry that
-  /// reaches its selector as its own `Whole` taint, so a plain
-  /// name read (`g(a)`) is caught.
-  pub(super) fn apply_pattern_taint(
+  /// Applies every transferred fact to the bindings `pattern`
+  /// just recorded at/after `before`: source taint `taint_entries`
+  /// and fn-alias `alias_entries` slot-wise (a plain bind copies
+  /// the entries slot-for-slot so later member/index reads stay
+  /// field-sensitive; a destructuring bind takes the entry that
+  /// reaches its selector as its own `Whole` taint/alias, so a
+  /// plain name read (`g(a)`) is caught), plus the precomputed
+  /// genuine-extern evidence and dep provenance per bound name.
+  /// Absence of positive genuine evidence is recorded as `false`
+  /// (not genuine), never left to a default-allow fallback; a
+  /// binding without provenance carries none.
+  pub(super) fn apply_pattern_facts(
     &mut self,
     pattern: PatternId,
-    entries: &[(TaintSlot, JsConversion)],
+    taint_entries: &[(TaintSlot, JsConversion)],
+    alias_entries: &[(TaintSlot, ItemId)],
+    genuines: &[(String, bool)],
+    provenances: &[(String, Option<ExternProvenance>)],
     before: usize,
   ) {
-    if entries.is_empty() {
-      return;
-    }
     let bound = self.bound_pattern_selectors(pattern, before);
     if self.pattern_is_plain_bind(pattern) {
       for (index, _, _) in &bound {
-        for (slot, kind) in entries {
+        for (slot, kind) in taint_entries {
           self
-            .unsafe_tainted_bindings
-            .insert((*index, slot.clone()), *kind);
+            .binding_facts
+            .entry(*index)
+            .or_default()
+            .taint
+            .insert(slot.clone(), *kind);
+        }
+        for (slot, item) in alias_entries {
+          self
+            .binding_facts
+            .entry(*index)
+            .or_default()
+            .fn_alias
+            .insert(slot.clone(), *item);
         }
       }
-      return;
-    }
-    for (index, name, selectors) in &bound {
-      for (slot, kind) in entries {
-        // May-analysis: any alternative's selector reaching the
-        // tainted entry taints the shared binding.
-        if selectors
-          .iter()
-          .any(|selector| Self::entry_reaches(selector, name, slot))
-        {
-          self
-            .unsafe_tainted_bindings
-            .insert((*index, TaintSlot::Whole), *kind);
+    } else {
+      for (index, name, selectors) in &bound {
+        for (slot, kind) in taint_entries {
+          // May-analysis: any alternative's selector reaching the
+          // tainted entry taints the shared binding.
+          if selectors
+            .iter()
+            .any(|selector| Self::entry_reaches(selector, name, slot))
+          {
+            self
+              .binding_facts
+              .entry(*index)
+              .or_default()
+              .taint
+              .insert(TaintSlot::Whole, *kind);
+          }
         }
+        for (slot, item) in alias_entries {
+          if selectors
+            .iter()
+            .any(|selector| Self::entry_reaches(selector, name, slot))
+          {
+            self
+              .binding_facts
+              .entry(*index)
+              .or_default()
+              .fn_alias
+              .insert(TaintSlot::Whole, *item);
+          }
+        }
+      }
+    }
+    let mut pending_genuine: Vec<(String, bool)> = genuines.to_vec();
+    let mut pending_prov: Vec<(String, Option<ExternProvenance>)> = provenances.to_vec();
+    for (index, (bound_name, _, _)) in self.bindings.iter().enumerate().skip(before) {
+      if let Some(position) = pending_genuine
+        .iter()
+        .rposition(|(name, _)| name == bound_name)
+      {
+        let (_, genuine) = pending_genuine.remove(position);
+        self.binding_facts.entry(index).or_default().genuine = Some(genuine);
+      }
+      if let Some(position) = pending_prov
+        .iter()
+        .rposition(|(name, _)| name == bound_name)
+      {
+        let (_, prov) = pending_prov.remove(position);
+        let facts = self.binding_facts.entry(index).or_default();
+        facts.provenance = prov;
       }
     }
   }
@@ -730,9 +832,9 @@ impl Checker<'_> {
         if found {
           let index = index?;
           return self
-            .fn_alias_bindings
-            .get(&(index, TaintSlot::Whole))
-            .copied();
+            .binding_facts
+            .get(&index)
+            .and_then(|facts| facts.fn_alias.get(&TaintSlot::Whole).copied());
         }
         self.module_fn_item(&name)
       },
@@ -777,16 +879,12 @@ impl Checker<'_> {
       return None;
     }
     let index = index?;
-    self
-      .fn_alias_bindings
-      .get(&(index, slot))
+    let facts = self.binding_facts.get(&index)?;
+    facts
+      .fn_alias
+      .get(&slot)
       .copied()
-      .or_else(|| {
-        self
-          .fn_alias_bindings
-          .get(&(index, TaintSlot::Whole))
-          .copied()
-      })
+      .or_else(|| facts.fn_alias.get(&TaintSlot::Whole).copied())
   }
 
   /// The fn-alias entries a value carries into a binding, slot
@@ -823,11 +921,15 @@ impl Checker<'_> {
         let (found, index) = self.live_binding_scan(&name);
         match (found, index) {
           (true, Some(source)) => self
-            .fn_alias_bindings
-            .iter()
-            .filter(|((bound, _), _)| *bound == source)
-            .map(|((_, slot), item)| (slot.clone(), *item))
-            .collect(),
+            .binding_facts
+            .get(&source)
+            .map_or_else(Vec::new, |facts| {
+              facts
+                .fn_alias
+                .iter()
+                .map(|(slot, item)| (slot.clone(), *item))
+                .collect()
+            }),
           (true, None) => Vec::new(),
           (false, _) => self
             .module_fn_item(&name)
@@ -838,41 +940,6 @@ impl Checker<'_> {
         .fn_alias_of_expr_depth(value, depth + 1)
         .map_or_else(Vec::new, |item| vec![(TaintSlot::Whole, item)]),
       _ => Vec::new(),
-    }
-  }
-
-  /// Applies source fn-alias `entries` to freshly recorded
-  /// pattern bindings, with the same plain/destructuring rules
-  /// as `apply_pattern_taint`.
-  pub(super) fn apply_pattern_alias(
-    &mut self,
-    pattern: PatternId,
-    entries: &[(TaintSlot, ItemId)],
-    before: usize,
-  ) {
-    if entries.is_empty() {
-      return;
-    }
-    let bound = self.bound_pattern_selectors(pattern, before);
-    if self.pattern_is_plain_bind(pattern) {
-      for (index, _, _) in &bound {
-        for (slot, item) in entries {
-          self.fn_alias_bindings.insert((*index, slot.clone()), *item);
-        }
-      }
-      return;
-    }
-    for (index, name, selectors) in &bound {
-      for (slot, item) in entries {
-        if selectors
-          .iter()
-          .any(|selector| Self::entry_reaches(selector, name, slot))
-        {
-          self
-            .fn_alias_bindings
-            .insert((*index, TaintSlot::Whole), *item);
-        }
-      }
     }
   }
 
@@ -967,26 +1034,6 @@ impl Checker<'_> {
     }
   }
 
-  /// Records precomputed genuine-extern provenance on the
-  /// bindings `pattern` just recorded. Absence of positive
-  /// evidence is recorded as `false` (not genuine), never left
-  /// to a default-allow fallback.
-  pub(super) fn apply_pattern_genuine(
-    &mut self,
-    pattern: PatternId,
-    genuines: &[(String, bool)],
-    before: usize,
-  ) {
-    let mut pending: Vec<(String, bool)> = genuines.to_vec();
-    for (index, (bound, _, _)) in self.bindings.iter().enumerate().skip(before) {
-      if let Some(position) = pending.iter().rposition(|(name, _)| name == bound) {
-        let (_, genuine) = pending.remove(position);
-        self.genuine_extern_bindings.insert(index, genuine);
-      }
-    }
-    let _ = pattern;
-  }
-
   /// Dep provenance per bound name of `pattern` for a value read
   /// from `source`, decided before the pattern binds (against the
   /// pre-bind bindings), through each name's selector: a whole
@@ -1036,37 +1083,15 @@ impl Checker<'_> {
     self.traced_provenance_for_selector(source, selector, depth, &BTreeSet::new(), &BTreeMap::new())
   }
 
-  /// Records precomputed dep provenance on the bindings `pattern`
-  /// just recorded; a binding without provenance carries none.
-  pub(super) fn apply_pattern_provenance(
-    &mut self,
-    pattern: PatternId,
-    provs: &[(String, Option<ExternProvenance>)],
-    before: usize,
-  ) {
-    let mut pending: Vec<(String, Option<ExternProvenance>)> = provs.to_vec();
-    for (index, (bound, _, _)) in self.bindings.iter().enumerate().skip(before) {
-      if let Some(position) = pending.iter().rposition(|(name, _)| name == bound) {
-        let (_, prov) = pending.remove(position);
-        match prov {
-          Some(prov) => {
-            self.extern_provenance_bindings.insert(index, prov);
-          },
-          None => {
-            self.extern_provenance_bindings.remove(&index);
-          },
-        }
-      }
-    }
-    let _ = pattern;
-  }
-
   /// The dep provenance recorded for `name`'s current binding at
-  /// its transfer (see `extern_provenance_bindings` in `mod.rs`).
+  /// its transfer (see `BindingFacts::provenance` in `mod.rs`).
   pub(super) fn binding_provenance(&self, name: &str) -> Option<ExternProvenance> {
-    self
-      .live_binding_index(name)
-      .and_then(|index| self.extern_provenance_bindings.get(&index).cloned())
+    self.live_binding_index(name).and_then(|index| {
+      self
+        .binding_facts
+        .get(&index)
+        .and_then(|facts| facts.provenance.clone())
+    })
   }
 
   /// Whether a scope frame this checker sees decisively binds
@@ -1076,7 +1101,7 @@ impl Checker<'_> {
   }
 
   /// The genuine-extern decision recorded for `name`'s current
-  /// binding at its `let` (see `genuine_extern_bindings` in
+  /// binding at its `let` (see `BindingFacts::genuine` in
   /// `mod.rs`): `Some(true)`/`Some(false)` when the initializer
   /// was a member access/call (or alias) whose genuineness was
   /// decided, `None` when no live local binding decides (a
@@ -1087,7 +1112,12 @@ impl Checker<'_> {
     if !found {
       return None;
     }
-    index.and_then(|index| self.genuine_extern_bindings.get(&index).copied())
+    index.and_then(|index| {
+      self
+        .binding_facts
+        .get(&index)
+        .and_then(|facts| facts.genuine)
+    })
   }
 
   /// `(a scope frame decisively binds name, its latest live
@@ -1166,35 +1196,29 @@ impl Checker<'_> {
         };
         if compound {
           let effective = self
-            .unsafe_tainted_bindings
-            .get(&(index, TaintSlot::Whole))
-            .copied()
+            .binding_facts
+            .get(&index)
+            .and_then(|facts| facts.taint.get(&TaintSlot::Whole).copied())
             .or_else(|| entries.first().map(|(_, kind)| *kind));
           self.set_slot_taint(index, TaintSlot::Whole, effective);
-          self.extern_provenance_bindings.remove(&index);
+          if let Some(facts) = self.binding_facts.get_mut(&index) {
+            facts.provenance = None;
+          }
           return;
         }
-        self
-          .unsafe_tainted_bindings
-          .retain(|(bound, _), _| *bound != index);
+        // Wholesale replace: a plain-name assignment rewrites
+        // every fact of the binding from the assigned value.
+        let facts = self.binding_facts.entry(index).or_default();
+        facts.taint.clear();
         for (slot, kind) in entries {
-          self.set_slot_taint(index, slot, Some(kind));
+          facts.taint.insert(slot, kind);
         }
-        self
-          .fn_alias_bindings
-          .retain(|(bound, _), _| *bound != index);
+        facts.fn_alias.clear();
         for (slot, item) in alias_entries {
-          self.fn_alias_bindings.insert((index, slot), item);
+          facts.fn_alias.insert(slot, item);
         }
-        self.genuine_extern_bindings.insert(index, genuine);
-        match provenance {
-          Some(prov) => {
-            self.extern_provenance_bindings.insert(index, prov);
-          },
-          None => {
-            self.extern_provenance_bindings.remove(&index);
-          },
-        }
+        facts.genuine = Some(genuine);
+        facts.provenance = provenance;
       },
       Some(Expr::Member { .. } | Expr::Index { .. }) => {
         let Some((root, slot, single_hop)) = self.chain_root_slot(target) else {
@@ -1223,15 +1247,22 @@ impl Checker<'_> {
         }
         match alias_item {
           Some(item) if !compound => {
-            self.fn_alias_bindings.insert((index, slot), item);
+            self
+              .binding_facts
+              .entry(index)
+              .or_default()
+              .fn_alias
+              .insert(slot, item);
           },
           _ if single_hop && !compound && matches!(slot, TaintSlot::Field(_)) => {
-            self.fn_alias_bindings.remove(&(index, slot));
+            if let Some(facts) = self.binding_facts.get_mut(&index) {
+              facts.fn_alias.remove(&slot);
+            }
           },
           _ => {},
         }
         if !genuine {
-          self.genuine_extern_bindings.insert(index, false);
+          self.binding_facts.entry(index).or_default().genuine = Some(false);
         }
       },
       _ => {},
@@ -1266,7 +1297,12 @@ impl Checker<'_> {
         self.set_slot_taint(index, slot.clone(), Some(kind));
       }
       if let Some(item) = alias_item {
-        self.fn_alias_bindings.insert((index, slot), item);
+        self
+          .binding_facts
+          .entry(index)
+          .or_default()
+          .fn_alias
+          .insert(slot, item);
       }
     }
   }

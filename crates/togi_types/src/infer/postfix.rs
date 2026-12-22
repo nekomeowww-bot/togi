@@ -300,24 +300,26 @@ impl Checker<'_> {
     else_branch: Option<ExprId>,
     expected: Option<&Type>,
   ) -> (Type, bool) {
-    // Taint is merged may-style at the branch boundary: the
+    // Binding facts are merged at the branch boundary: the
     // condition always runs, but each branch may not, so taint
     // after the `if` is the union of the pre-branch state and
-    // every branch end. A clean assignment on one path therefore
-    // never clears taint carried by the other path; straight-line
-    // flow inside a branch still applies while it is inferred.
+    // every branch end (a clean assignment on one path never
+    // clears taint carried by the other path), while genuine
+    // evidence and provenance survive only where every snapshot
+    // agrees. Straight-line flow inside a branch still applies
+    // while it is inferred.
     match condition {
       IfCondition::Expr(cond) => {
         let cond_ty = self.infer(*cond, None);
         self.check_bool(*cond, &cond_ty);
-        let before = self.taint_snapshot();
+        let before = self.facts_snapshot();
         let then_ty = self.infer(then_branch, expected);
-        let then_end = self.taint_snapshot();
-        self.restore_taint(before.clone());
+        let then_end = self.facts_snapshot();
+        self.restore_facts(before.clone());
         if let Some(else_id) = else_branch {
           let else_ty = self.infer(else_id, expected);
-          let else_end = self.taint_snapshot();
-          self.restore_merged_taint(&[before, then_end, else_end]);
+          let else_end = self.facts_snapshot();
+          self.restore_merged_facts(&[before, then_end, else_end]);
           let joined = if expected.is_some() {
             self.join_types(&then_ty, &else_ty)
           } else {
@@ -325,7 +327,7 @@ impl Checker<'_> {
           };
           return (joined, expected.is_some());
         }
-        self.restore_merged_taint(&[before, then_end]);
+        self.restore_merged_facts(&[before, then_end]);
         (then_ty, expected.is_some())
       },
       IfCondition::Let { pattern, value } => {
@@ -338,22 +340,26 @@ impl Checker<'_> {
         let alias_entries = self.fn_alias_entries(*value);
         let genuines = self.pattern_genuines(*value, *pattern, false);
         let provenances = self.pattern_provenances(*value, *pattern);
-        let before = self.taint_snapshot();
+        let before = self.facts_snapshot();
         self.push_tracked_scope();
         let bind_before = self.bindings.len();
         self.bind_pattern(*pattern, subject);
-        self.apply_pattern_taint(*pattern, &entries, bind_before);
-        self.apply_pattern_alias(*pattern, &alias_entries, bind_before);
-        self.apply_pattern_genuine(*pattern, &genuines, bind_before);
-        self.apply_pattern_provenance(*pattern, &provenances, bind_before);
+        self.apply_pattern_facts(
+          *pattern,
+          &entries,
+          &alias_entries,
+          &genuines,
+          &provenances,
+          bind_before,
+        );
         let then_ty = self.infer(then_branch, expected);
-        let then_end = self.taint_snapshot();
+        let then_end = self.facts_snapshot();
         self.pop_tracked_scope();
-        self.restore_taint(before.clone());
+        self.restore_facts(before.clone());
         if let Some(else_id) = else_branch {
           let else_ty = self.infer(else_id, expected);
-          let else_end = self.taint_snapshot();
-          self.restore_merged_taint(&[before, then_end, else_end]);
+          let else_end = self.facts_snapshot();
+          self.restore_merged_facts(&[before, then_end, else_end]);
           let joined = if expected.is_some() {
             self.join_types(&then_ty, &else_ty)
           } else {
@@ -361,7 +367,7 @@ impl Checker<'_> {
           };
           return (joined, expected.is_some());
         }
-        self.restore_merged_taint(&[before, then_end]);
+        self.restore_merged_facts(&[before, then_end]);
         (then_ty, expected.is_some())
       },
     }
@@ -384,12 +390,12 @@ impl Checker<'_> {
     );
     let mut joined: Option<Type> = None;
     // May-analysis: each arm is an alternative path, so every arm
-    // starts from the pre-match taint and the states at all arm
+    // starts from the pre-match facts and the states at all arm
     // ends (plus the pre-match state) are merged afterwards.
-    let before_match = self.taint_snapshot();
-    let mut arm_ends: Vec<super::TaintMap> = Vec::new();
+    let before_match = self.facts_snapshot();
+    let mut arm_ends: Vec<super::FactsMap> = Vec::new();
     for arm in arms {
-      self.restore_taint(before_match.clone());
+      self.restore_facts(before_match.clone());
       self.check_int_pattern_literal(arm.pattern, &subject_ty);
       // Pattern bindings are a transfer site: each arm's binds
       // inherit the subject's taint/alias/genuineness.
@@ -400,16 +406,20 @@ impl Checker<'_> {
       self.push_tracked_scope();
       let bind_before = self.bindings.len();
       self.bind_pattern(arm.pattern, subject_ty.clone());
-      self.apply_pattern_taint(arm.pattern, &entries, bind_before);
-      self.apply_pattern_alias(arm.pattern, &alias_entries, bind_before);
-      self.apply_pattern_genuine(arm.pattern, &genuines, bind_before);
-      self.apply_pattern_provenance(arm.pattern, &provenances, bind_before);
+      self.apply_pattern_facts(
+        arm.pattern,
+        &entries,
+        &alias_entries,
+        &genuines,
+        &provenances,
+        bind_before,
+      );
       if let Some(guard) = arm.guard {
         let guard_ty = self.infer(guard, None);
         self.check_bool(guard, &guard_ty);
       }
       let body_ty = self.infer(arm.body, expected);
-      arm_ends.push(self.taint_snapshot());
+      arm_ends.push(self.facts_snapshot());
       self.pop_tracked_scope();
       joined = Some(joined.map_or_else(
         || body_ty.clone(),
@@ -424,7 +434,7 @@ impl Checker<'_> {
     }
     let mut merged = vec![before_match];
     merged.extend(arm_ends);
-    self.restore_merged_taint(&merged);
+    self.restore_merged_facts(&merged);
     self.analyze_match(match_id, &subject_ty, arms);
     (joined.unwrap_or_else(Type::unit), expected.is_some())
   }

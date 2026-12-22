@@ -21,8 +21,8 @@ enum TaintSlot {
 
 /// Dep provenance of an extern object value (HIGH-3): where a binding's
 /// value comes from in a JS dependency's `.d.ts`, recorded at its
-/// `let`/assignment/pattern transfer alongside
-/// `genuine_extern_bindings`. The escape checks consult it for the
+/// `let`/assignment/pattern transfer alongside its genuine-
+/// extern evidence. The escape checks consult it for the
 /// receiver binding, so extracting `dep.api` into a local keeps the
 /// `.d.ts` verdicts of the member chain that produced it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,9 +46,45 @@ enum ExternProvenance {
   },
 }
 
-/// A snapshot of every binding's taint slots, for may-analysis
-/// merges at conditional boundaries.
-type TaintMap = BTreeMap<(usize, TaintSlot), expr::JsConversion>;
+/// Every per-binding fact transferred at a `let`/assignment/
+/// pattern boundary, unified so one snapshot type covers all
+/// four fields at conditional boundaries (U1): unsafe-conversion
+/// taint and same-module fn-alias are may-facts (union-merged),
+/// genuine-extern evidence and dep provenance are must-facts
+/// (`None` = no evidence, dropped when snapshots disagree).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct BindingFacts {
+  /// `bindings` indices tainted by an `unsafe`-wrapped
+  /// `fromJsUnchecked` conversion (ADR-0024), per slot.
+  taint: BTreeMap<TaintSlot, expr::JsConversion>,
+  /// Slots holding a reference to a same-module function
+  /// declaration, per slot.
+  fn_alias: BTreeMap<TaintSlot, ItemId>,
+  /// Whether the initializer's genuineness as an extern (JS)
+  /// callee was decided at the transfer: `true` when initialized
+  /// from a member access/call on a genuine JS-dependency
+  /// receiver (or such a name itself), `false` on any other
+  /// receiver, `None` when no evidence decides (consumers fall
+  /// back to root-name evidence).
+  genuine: Option<bool>,
+  /// Dep provenance ([`ExternProvenance`]) of the binding's
+  /// value, when a member access/call on a genuine JS-dep root
+  /// (or another provenance-tracked binding) produced it.
+  provenance: Option<ExternProvenance>,
+}
+
+impl BindingFacts {
+  fn is_empty(&self) -> bool {
+    self.taint.is_empty()
+      && self.fn_alias.is_empty()
+      && self.genuine.is_none()
+      && self.provenance.is_none()
+  }
+}
+
+/// A snapshot of every binding's facts, for merges at
+/// conditional boundaries.
+type FactsMap = BTreeMap<usize, BindingFacts>;
 
 use rustc_hash::FxHashSet;
 use togi_db::{
@@ -345,34 +381,18 @@ struct Checker<'a> {
   /// inferred: the `fromJsUnchecked` conversions (ADR-0024) are
   /// only allowed at depth > 0.
   unsafe_depth: usize,
-  /// `bindings` indices tainted by an `unsafe`-wrapped
-  /// `fromJsUnchecked` conversion (ADR-0024): calling such a
-  /// binding at unsafe depth 0 is rejected like a direct
-  /// outside-`unsafe` use, so aliasing the conversion as a value
-  /// cannot launder the gate. Keys are field-sensitive: a whole
-  /// binding, one named field of it, or its indexed elements.
-  unsafe_tainted_bindings: BTreeMap<(usize, TaintSlot), expr::JsConversion>,
-  /// `bindings` indices whose initializer's genuineness as an
-  /// extern (JS) callee was decided at the `let` (in `lets.rs`):
-  /// `true` when initialized from a member access/call on a
-  /// genuine JS-dependency receiver (or such a name itself),
-  /// `false` when on any other receiver. Mirrors
-  /// `unsafe_tainted_bindings` so an extracted member value
-  /// (`let h = g.take`) cannot launder a cast allowance.
-  genuine_extern_bindings: BTreeMap<usize, bool>,
-  /// `bindings` indices whose value carries dep provenance
-  /// ([`ExternProvenance`]), recorded at `let`/assignment/pattern
-  /// transfer through the same machinery as
-  /// `genuine_extern_bindings`: a binding initialized from a member
-  /// access/call on a genuine JS-dep root, or from another
-  /// provenance-tracked binding, keeps its `.d.ts` escape verdicts.
-  extern_provenance_bindings: BTreeMap<usize, ExternProvenance>,
-  /// `bindings` indices holding (by whole value or by slot) a
-  /// reference to a same-module function declaration, recorded at
-  /// `let`/assignment/pattern transfer through the same slot rules
-  /// as `unsafe_tainted_bindings`: a call through such an alias
-  /// resolves to the declaration's cross-body return taint.
-  fn_alias_bindings: BTreeMap<(usize, TaintSlot), ItemId>,
+  /// Per-binding transferred facts ([`BindingFacts`]): taint
+  /// (calling a tainted binding at unsafe depth 0 is rejected
+  /// like a direct outside-`unsafe` use, so aliasing the
+  /// conversion as a value cannot launder the gate), genuine-
+  /// extern evidence (so an extracted member value
+  /// (`let h = g.take`) cannot launder a cast allowance), dep
+  /// provenance (a binding from a genuine JS-dep root keeps its
+  /// `.d.ts` escape verdicts), and same-module fn-aliases (a
+  /// call through such an alias resolves to the declaration's
+  /// cross-body return taint). One map so snapshot/merge at
+  /// conditional boundaries covers every field.
+  binding_facts: FactsMap,
   /// Arguments of `as` casts in this body (ADR-0004): a cast lowers
   /// to its argument, so this set is where inference finds them.
   cast_arguments: FxHashSet<ExprId>,

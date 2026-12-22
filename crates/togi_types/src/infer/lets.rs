@@ -67,10 +67,14 @@ impl Checker<'_> {
     // entry reaching its selector as its own Whole taint/alias,
     // and its genuine-extern provenance is recorded (false when
     // there is no positive evidence).
-    self.apply_pattern_taint(pattern, &taint_entries, before);
-    self.apply_pattern_alias(pattern, &alias_entries, before);
-    self.apply_pattern_genuine(pattern, &pattern_genuines, before);
-    self.apply_pattern_provenance(pattern, &pattern_provenances, before);
+    self.apply_pattern_facts(
+      pattern,
+      &taint_entries,
+      &alias_entries,
+      &pattern_genuines,
+      &pattern_provenances,
+      before,
+    );
     if self.param_patterns.contains(&pattern) {
       self.check_refutable_parameter(pattern, &subject);
     }

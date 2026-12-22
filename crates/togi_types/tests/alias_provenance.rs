@@ -1601,3 +1601,50 @@ fn forwarded_callback_arguments_keep_their_effects_at_traced_sites() {
     assert!(diagnostics.is_empty(), "{diagnostics:?} for {main:?}");
   }
 }
+
+#[test]
+fn for_element_over_dep_array_keeps_provenance_for_member_call() {
+  // U1 (provenance-unification): a `for` element extracted from a
+  // dep array carries the iterable's dep provenance, so a member
+  // call on the element is held to the element type's `.d.ts`
+  // escape verdicts exactly like an extracted `let` alias.
+  let dts = "export declare const apis: {\n\
+    register: (f: () => void) => void\n\
+    }[];\n";
+  assert_async_rejected(&check_with_bare_dep(
+    dts,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go() -> () with Js {{\n\
+       for api in dep.apis {{\n\
+         api.register(() => later().await)\n\
+       }}\n\
+       }}\n"
+    ),
+  ));
+}
+
+#[test]
+fn provenance_assigned_in_one_branch_only_drops_after_merge() {
+  // U1 (provenance-unification): provenance is a must-fact. The
+  // outer binding carries no dep provenance until one branch
+  // assigns a dep object, so after the `if` the branches disagree:
+  // must-agree-or-drop merges to no provenance and no `.d.ts`
+  // verdict applies (rather than last-write-wins keeping the
+  // `then` branch's dep provenance).
+  let diagnostics = check_with_bare_dep(
+    VOID_DTS,
+    &format!(
+      "import * as dep from 'dep-togi'\n{LATER}export fn go(api0: Unknown, c: Bool) -> () with Js {{\n\
+       let mut api = api0\n\
+       if c {{ api = dep.api }}\n\
+       api.register(() => later().await)\n\
+       }}\n"
+    ),
+  );
+  assert!(
+    !diagnostics
+      .iter()
+      .any(|d| d.contains("togi/effect-mismatch") && d.contains("`Async`")),
+    "branch-only provenance must drop, not verdict: {diagnostics:?}"
+  );
+}

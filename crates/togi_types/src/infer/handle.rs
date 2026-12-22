@@ -199,13 +199,14 @@ impl Checker<'_> {
       .clone()
       .unwrap_or_else(|| expected.cloned().unwrap_or_else(|| expr_ty.clone()));
     // Clause bodies: ordinary code of the enclosing function.
-    // Each clause is a conditional path, so taint merges
-    // may-style over the handled expression's end state and
-    // every clause end.
-    let before_clauses = self.taint_snapshot();
-    let mut clause_ends: Vec<super::TaintMap> = Vec::new();
+    // Each clause is a conditional path, so facts merge over
+    // the handled expression's end state and every clause end
+    // (may-style for taint/alias, must-agree for genuine/
+    // provenance).
+    let before_clauses = self.facts_snapshot();
+    let mut clause_ends: Vec<super::FactsMap> = Vec::new();
     for clause in &resolved {
-      self.restore_taint(before_clauses.clone());
+      self.restore_facts(before_clauses.clone());
       self.instantiate_row_vars.clear();
       let map = self.instantiate_params(&clause.decl.owner, &clause.decl.generic_params, &[]);
       let ret_ty = Self::subst_params(&map, &clause.operation.ret);
@@ -243,10 +244,10 @@ impl Checker<'_> {
         ret_ty
       };
       let _ = self.infer(clause.body, Some(&body_expected));
-      clause_ends.push(self.taint_snapshot());
+      clause_ends.push(self.facts_snapshot());
       self.scopes.pop();
     }
-    self.restore_taint(before_clauses.clone());
+    self.restore_facts(before_clauses.clone());
     let result = match return_clause {
       Some(HandlerClause::Return { params, body }) => {
         let ret_ty =
@@ -265,7 +266,7 @@ impl Checker<'_> {
           }
         }
         let body_ty = self.infer(*body, Some(&ret_ty));
-        clause_ends.push(self.taint_snapshot());
+        clause_ends.push(self.facts_snapshot());
         self.scopes.pop();
         let _ = self.assignable(&ret_ty, &body_ty);
         ret_ty
@@ -273,7 +274,7 @@ impl Checker<'_> {
       _ => expr_ty,
     };
     clause_ends.push(before_clauses);
-    self.restore_merged_taint(&clause_ends);
+    self.restore_merged_facts(&clause_ends);
     (result, false)
   }
 

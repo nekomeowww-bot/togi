@@ -286,3 +286,26 @@ fn cast_inside_unsafe_is_allowed() {
   let found = habit_casts(source);
   assert!(found.is_empty(), "unsafe cast must pass: {found:?}");
 }
+
+#[test]
+fn cast_through_genuine_assigned_in_one_branch_only_is_rejected() {
+  // U1 (provenance-unification): genuineness is a must-fact. The
+  // outer binding starts non-genuine (`g.take` on a generic) and
+  // only the `then` branch assigns a genuine value, so after the
+  // `if` the binding's genuineness was decided on one path only:
+  // must-agree-or-drop merges it to no-evidence, which for a
+  // locally bound name means not genuine — the cast must be
+  // reported, not laundered through the branch assignment.
+  let source = "import * as ns from 'libpkg'\n\
+                export fn f<T>(g: T, u: Unknown, c: Bool) -> Int with Js {\n\
+                  let mut h = g.take\n\
+                  if c { h = ns.take }\n\
+                  h(u as String)\n\
+                }\n";
+  let found = habit_casts(source);
+  assert_eq!(
+    found.len(),
+    1,
+    "branch-only genuine assignment must not launder the cast: {found:?}"
+  );
+}

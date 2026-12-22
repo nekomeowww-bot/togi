@@ -230,11 +230,12 @@ impl Checker<'_> {
         self.process_for(*pattern, iterable, *body);
       },
       Statement::While { condition, body } => {
-        // May-analysis: the body may run zero times, so taint
-        // after the loop is the merge of the pre-loop state and
-        // the body-end state (a clean assignment in the body never
-        // cleans the zero-iteration path).
-        let before_loop = self.taint_snapshot();
+        // May-analysis: the body may run zero times, so facts
+        // after the loop merge the pre-loop state and the
+        // body-end state (a clean assignment in the body never
+        // cleans the zero-iteration path; must-facts decided
+        // only in the body drop to no-evidence).
+        let before_loop = self.facts_snapshot();
         self.push_tracked_scope();
         match condition {
           IfCondition::Expr(id) => {
@@ -248,16 +249,20 @@ impl Checker<'_> {
             let provenances = self.pattern_provenances(*value, *pattern);
             let bind_before = self.bindings.len();
             self.bind_pattern(*pattern, subject);
-            self.apply_pattern_taint(*pattern, &entries, bind_before);
-            self.apply_pattern_alias(*pattern, &alias_entries, bind_before);
-            self.apply_pattern_genuine(*pattern, &genuines, bind_before);
-            self.apply_pattern_provenance(*pattern, &provenances, bind_before);
+            self.apply_pattern_facts(
+              *pattern,
+              &entries,
+              &alias_entries,
+              &genuines,
+              &provenances,
+              bind_before,
+            );
           },
         }
         let _ = self.infer(*body, None);
-        let body_end = self.taint_snapshot();
+        let body_end = self.facts_snapshot();
         self.pop_tracked_scope();
-        self.restore_merged_taint(&[before_loop, body_end]);
+        self.restore_merged_facts(&[before_loop, body_end]);
       },
     }
   }
@@ -269,6 +274,7 @@ impl Checker<'_> {
     let mut elem_entries: Vec<(super::TaintSlot, super::expr::JsConversion)> = Vec::new();
     let mut elem_aliases: Vec<(super::TaintSlot, ItemId)> = Vec::new();
     let mut elem_genuines: Vec<(String, bool)> = Vec::new();
+    let mut elem_provenances: Vec<(String, Option<super::ExternProvenance>)> = Vec::new();
     let elem = match iterable {
       ForIterable::Range { start, end, .. } => {
         let start_ty = self.infer(*start, None);
@@ -295,21 +301,27 @@ impl Checker<'_> {
           .map(|(_, item)| (super::TaintSlot::Whole, item))
           .collect();
         elem_genuines = self.pattern_genuines(*id, pattern, true);
+        elem_provenances = self.pattern_provenances(*id, pattern);
         self.iter_elem_type_at(&iterated, Some(*id))
       },
     };
     // May-analysis, as for `while`: the body may run zero times.
-    let before_loop = self.taint_snapshot();
+    let before_loop = self.facts_snapshot();
     self.push_tracked_scope();
     let bind_before = self.bindings.len();
     self.bind_pattern(pattern, elem);
-    self.apply_pattern_taint(pattern, &elem_entries, bind_before);
-    self.apply_pattern_alias(pattern, &elem_aliases, bind_before);
-    self.apply_pattern_genuine(pattern, &elem_genuines, bind_before);
+    self.apply_pattern_facts(
+      pattern,
+      &elem_entries,
+      &elem_aliases,
+      &elem_genuines,
+      &elem_provenances,
+      bind_before,
+    );
     let _ = self.infer(body, None);
-    let body_end = self.taint_snapshot();
+    let body_end = self.facts_snapshot();
     self.pop_tracked_scope();
-    self.restore_merged_taint(&[before_loop, body_end]);
+    self.restore_merged_facts(&[before_loop, body_end]);
   }
 
   pub(super) fn process_assign(

@@ -120,10 +120,11 @@ impl Checker<'_> {
     // body performs is the closure's own row (generalised for named
     // functions only, ADR-0007).
     self.effect_frames.push(EffectFrame::default());
-    // A closure body runs only when called: taint state after
-    // the definition merges may-style over the pre-body state and
-    // the body end, while flow inside the body is straight-line.
-    let before_body = self.taint_snapshot();
+    // A closure body runs only when called: facts after the
+    // definition merge over the pre-body state and the body end
+    // (may-style for taint/alias, must-agree for genuine/
+    // provenance), while flow inside the body is straight-line.
+    let before_body = self.facts_snapshot();
     let mut deferred_body_ty: Option<Type> = None;
     if let Some(inner) = &annotated_body_expected {
       let _ = self.infer(body_id, Some(inner));
@@ -135,8 +136,8 @@ impl Checker<'_> {
       let body_ty = self.infer(body_id, None);
       let _ = self.assignable(&ret_ty, &body_ty);
     }
-    let body_end = self.taint_snapshot();
-    self.restore_merged_taint(&[before_body, body_end]);
+    let body_end = self.facts_snapshot();
+    self.restore_merged_facts(&[before_body, body_end]);
     let performed = self.effect_frames.pop().unwrap_or_default();
     self.return_stack.pop();
     self.scopes.pop();
