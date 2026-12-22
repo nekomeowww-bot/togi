@@ -2271,6 +2271,7 @@ dependencies = [
  "togi_syntax",
  "togi_types",
  "togi_verify",
+ "walkdir",
 ]
 
 [[package]]
