@@ -238,151 +238,27 @@ fn match_export_key(key: &str, wanted: &str) -> bool {
 
 /// The top-level keys of the `exports` object in `package.json` text
 /// (a string `exports` counts as just `"."`); `None` when absent or
-/// unparseable. A tiny scanner — no JSON dependency in this crate.
+/// unparseable. Parsed with `serde_json`, so a duplicated top-level
+/// `exports` key is last-wins (matching Node and the lockfile
+/// parser) and anything `serde_json` rejects — trailing commas,
+/// comments, a missing `:`, nesting past its depth limit — is
+/// `None`, i.e. the lenient no-diagnostic outcome.
 fn exports_keys(text: &str) -> Option<Vec<String>> {
-  let mut p = JsonScan {
-    chars: text.chars().collect(),
-    pos: 0,
-  };
-  p.ws();
-  if p.peek() != Some('{') {
-    return None;
-  }
-  p.bump();
-  loop {
-    p.ws();
-    if p.peek() == Some('}') {
-      return None;
-    }
-    let key = p.string()?;
-    p.ws();
-    if p.peek() == Some(':') {
-      p.bump();
-    }
-    if key == "exports" {
-      p.ws();
-      return match p.peek() {
-        Some('{') => {
-          p.bump();
-          let mut keys = Vec::new();
-          loop {
-            p.ws();
-            if p.peek() == Some('}') {
-              break;
-            }
-            keys.push(p.string()?);
-            p.ws();
-            if p.peek() == Some(':') {
-              p.bump();
-            }
-            p.skip_value();
-            p.ws();
-            if p.peek() == Some(',') {
-              p.bump();
-            } else {
-              break;
-            }
-          }
-          // Conditional-exports shorthand (Node): an `exports` object
-          // whose keys do not start with `.` (e.g. `{"types": …, "import": …}`)
-          // exports only the package root `"."`.
-          if !keys.is_empty() && keys.iter().all(|key| !key.starts_with('.')) {
-            Some(vec![".".to_owned()])
-          } else {
-            Some(keys)
-          }
-        },
-        Some('"') => {
-          p.string()?;
-          Some(vec![".".to_owned()])
-        },
-        _ => None,
-      };
-    }
-    p.skip_value();
-    p.ws();
-    if p.peek() == Some(',') {
-      p.bump();
-    } else {
-      return None;
-    }
-  }
-}
-
-struct JsonScan {
-  chars: Vec<char>,
-  pos: usize,
-}
-
-impl JsonScan {
-  fn peek(&self) -> Option<char> {
-    self.chars.get(self.pos).copied()
-  }
-
-  fn bump(&mut self) -> Option<char> {
-    let c = self.peek()?;
-    self.pos += 1;
-    Some(c)
-  }
-
-  fn ws(&mut self) {
-    while matches!(self.peek(), Some(c) if c.is_whitespace()) {
-      self.pos += 1;
-    }
-  }
-
-  fn string(&mut self) -> Option<String> {
-    self.ws();
-    if self.peek() != Some('"') {
-      return None;
-    }
-    self.bump();
-    let mut out = String::new();
-    while let Some(c) = self.bump() {
-      match c {
-        '"' => return Some(out),
-        '\\' => out.push(self.bump()?),
-        other => out.push(other),
+  let value: serde_json::Value = serde_json::from_str(text).ok()?;
+  match value.as_object()?.get("exports")? {
+    serde_json::Value::String(_) => Some(vec![".".to_owned()]),
+    serde_json::Value::Object(exports) => {
+      let keys: Vec<String> = exports.keys().cloned().collect();
+      // Conditional-exports shorthand (Node): an `exports` object
+      // whose keys do not start with `.` (e.g. `{"types": …, "import": …}`)
+      // exports only the package root `"."`.
+      if !keys.is_empty() && keys.iter().all(|key| !key.starts_with('.')) {
+        Some(vec![".".to_owned()])
+      } else {
+        Some(keys)
       }
-    }
-    None
-  }
-
-  fn skip_value(&mut self) {
-    self.ws();
-    match self.peek() {
-      Some('{' | '[') => {
-        let open = self.bump().unwrap_or('{');
-        let close = if open == '{' { '}' } else { ']' };
-        let mut depth = 1;
-        while let Some(c) = self.bump() {
-          if c == '"' {
-            // Skip a string body (with escapes).
-            while let Some(s) = self.bump() {
-              if s == '\\' {
-                let _ = self.bump();
-              } else if s == '"' {
-                break;
-              }
-            }
-          } else if c == open {
-            depth += 1;
-          } else if c == close {
-            depth -= 1;
-            if depth == 0 {
-              break;
-            }
-          }
-        }
-      },
-      Some('"') => {
-        let _ = self.string();
-      },
-      _ =>
-        while matches!(self.peek(), Some(c) if !matches!(c, ','|'}'|']') && !c.is_whitespace()) {
-          self.pos += 1;
-        },
-    }
+    },
+    _ => None,
   }
 }
 
@@ -633,4 +509,174 @@ pub(super) fn tag_clash_diagnostics(
     }
   }
   out
+}
+
+#[cfg(test)]
+mod tests {
+  use super::exports_keys;
+
+  // --- Valid manifests: outcomes identical before and after the
+  // serde_json swap (the `exports` boundary, ADR-0031).
+
+  #[test]
+  fn exports_object_keys_in_order() {
+    let keys = exports_keys(
+      r#"{"name":"x","exports":{".":"./index.js","./*.tg":"./*.tg","./dist/secret.js":"./dist/secret.js"}}"#,
+    );
+    assert_eq!(
+      keys,
+      Some(vec![
+        ".".to_owned(),
+        "./*.tg".to_owned(),
+        "./dist/secret.js".to_owned()
+      ])
+    );
+  }
+
+  #[test]
+  fn string_exports_counts_as_root() {
+    assert_eq!(
+      exports_keys(r#"{"exports":"./index.js"}"#),
+      Some(vec![".".to_owned()])
+    );
+  }
+
+  #[test]
+  fn conditional_exports_shorthand_counts_as_root() {
+    // Keys that do not start with `.` are conditions of the root entry.
+    assert_eq!(
+      exports_keys(r#"{"exports":{"types":"./index.d.ts","import":"./index.js"}}"#),
+      Some(vec![".".to_owned()])
+    );
+  }
+
+  #[test]
+  fn mixed_conditional_and_subpath_keys_stay_literal() {
+    assert_eq!(
+      exports_keys(r#"{"exports":{"types":"./index.d.ts",".":"./index.js"}}"#),
+      Some(vec!["types".to_owned(), ".".to_owned()])
+    );
+  }
+
+  #[test]
+  fn empty_exports_object_exports_nothing() {
+    assert_eq!(exports_keys(r#"{"exports":{}}"#), Some(Vec::new()));
+  }
+
+  #[test]
+  fn absent_or_non_object_exports_is_none() {
+    // `None` keeps the boundary lenient (no diagnostic).
+    assert_eq!(exports_keys(r#"{"name":"x"}"#), None);
+    assert_eq!(exports_keys(r#"{"exports":["./index.js"]}"#), None);
+    assert_eq!(exports_keys(r#"{"exports":42}"#), None);
+    assert_eq!(exports_keys(r#"{"exports":null}"#), None);
+    assert_eq!(exports_keys(r#"["./index.js"]"#), None);
+    assert_eq!(exports_keys("not json"), None);
+    assert_eq!(exports_keys(""), None);
+  }
+
+  // --- Intentional changes from the hand scanner to serde_json.
+  // Each flip is pinned here; `None` stays the lenient no-diagnostic
+  // outcome, so a now-unparseable manifest fails open exactly as an
+  // absent `exports` does.
+
+  #[test]
+  fn duplicate_exports_key_last_wins() {
+    // Was first-wins (hand scanner returned at the first `exports`);
+    // serde_json keeps the last value, matching Node, `JSON.parse`,
+    // and the lockfile parser.
+    assert_eq!(
+      exports_keys(r#"{"exports":{".":"./a.js"},"exports":{"./b":"./b.js"}}"#),
+      Some(vec!["./b".to_owned()])
+    );
+  }
+
+  #[test]
+  fn duplicate_exports_entry_keys_collapse() {
+    // Was preserved twice in the `Vec`; the caller only does an
+    // any-match over the keys, so collapsing is unobservable there.
+    assert_eq!(
+      exports_keys(r#"{"exports":{".":"./a.js",".":"./b.js"}}"#),
+      Some(vec![".".to_owned()])
+    );
+  }
+
+  #[test]
+  fn trailing_commas_are_unparseable() {
+    // The hand scanner tolerated a trailing comma in the `exports`
+    // object (and stopped before a top-level one after `exports`,
+    // or skipped one inside a preceding nested value). Strict JSON
+    // rejects all of these; npm/Node reject them too.
+    assert_eq!(
+      exports_keys(r#"{"exports":{".":"./a.js",}}"#),
+      None,
+      "trailing comma in exports object"
+    );
+    assert_eq!(
+      exports_keys(r#"{"exports":{".":"./a.js"},}"#),
+      None,
+      "trailing comma at top level"
+    );
+    assert_eq!(
+      exports_keys(r#"{"scripts":{"a":1",},"exports":{".":"./a.js"}}"#),
+      None,
+      "trailing comma in a preceding nested value"
+    );
+  }
+
+  #[test]
+  fn comments_are_unparseable() {
+    // A comment after the last entry used to be skipped over by the
+    // scanner's early return. `package.json` is strict JSON (no
+    // comments), unlike tsconfig.
+    assert_eq!(
+      exports_keys(r#"{"exports":{".":"./a.js" /* note */}}"#),
+      None
+    );
+  }
+
+  #[test]
+  fn backslash_u_escapes_are_decoded() {
+    // The hand scanner turned `\uXXXX` into the literal `uXXXX`,
+    // corrupting keys; serde_json decodes them (incl. in the
+    // `exports` key name itself).
+    assert_eq!(
+      exports_keys(r#"{"exports":{"./caf\u00e9.js":"./x.js"}}"#),
+      Some(vec!["./café.js".to_owned()])
+    );
+    assert_eq!(
+      exports_keys(r#"{"exp\u006frts":{".":"./a.js"}}"#),
+      Some(vec![".".to_owned()])
+    );
+  }
+
+  #[test]
+  fn trailing_content_is_unparseable() {
+    // The hand scanner stopped at the first `exports` and ignored
+    // whatever followed the top-level object.
+    assert_eq!(exports_keys(r#"{"exports":{".":"./a.js"}} trailing"#), None);
+  }
+
+  #[test]
+  fn missing_colon_is_unparseable() {
+    // The hand scanner treated the `:` after a key as optional.
+    assert_eq!(exports_keys(r#"{"exports" {".":"./a.js"}}"#), None);
+    assert_eq!(exports_keys(r#"{"exports":{"." "./a.js"}}"#), None);
+  }
+
+  #[test]
+  fn invalid_escape_is_unparseable() {
+    // The hand scanner turned `\x` into a literal `x`.
+    assert_eq!(exports_keys(r#"{"exports":{"./a\xb.js":"./x.js"}}"#), None);
+  }
+
+  #[test]
+  fn manifest_nested_beyond_the_depth_limit_is_unparseable() {
+    // The hand scanner's depth counter was uncapped; serde_json
+    // errors past its recursion limit, so the whole manifest is
+    // `None`. Real manifests nest far shallower than 128.
+    let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    let text = format!(r#"{{"deep":{deep},"exports":{{".":"./a.js"}}}}"#);
+    assert_eq!(exports_keys(&text), None);
+  }
 }

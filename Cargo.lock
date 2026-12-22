@@ -2542,6 +2542,7 @@ name = "togi_hir"
 version = "0.1.0"
 dependencies = [
  "salsa",
+ "serde_json",
  "strsim",
  "togi_db",
  "togi_syntax",
