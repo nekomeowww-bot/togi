@@ -254,6 +254,19 @@ fn print_receipt(receipt: &togi_verify::VerificationReceipt) {
       None => println!("  solver: {} (version unavailable)", identity.binary),
     }
   }
+  // A missing solver must be visible in the text receipt, not only
+  // in JSON `solver_status`: without this line a bare (non-strict)
+  // run is indistinguishable from solver-checked obligations.
+  let unavailable = receipt
+    .obligations
+    .iter()
+    .filter(|obligation| obligation.solver_status.as_deref() == Some("unavailable"))
+    .count();
+  if unavailable > 0 {
+    println!(
+      "  warning: solver unavailable for {unavailable} obligation(s); they were not solver-checked"
+    );
+  }
   if !receipt.axioms.is_empty() {
     println!("  axioms: {}", receipt.axioms.len());
     for axiom in &receipt.axioms {
@@ -268,9 +281,14 @@ fn print_receipt(receipt: &togi_verify::VerificationReceipt) {
       .name
       .as_ref()
       .map_or_else(String::new, |name| format!(" ({name})"));
+    let solver_suffix = if obligation.solver_status.as_deref() == Some("unavailable") {
+      " (solver unavailable)"
+    } else {
+      ""
+    };
     println!(
-      "  {}: {} {}{} [{}]",
-      obligation.file, obligation.function, obligation.kind, name, obligation.status,
+      "  {}: {} {}{} [{}]{}",
+      obligation.file, obligation.function, obligation.kind, name, obligation.status, solver_suffix,
     );
     if let Some(model) = &obligation.counterexample {
       println!(

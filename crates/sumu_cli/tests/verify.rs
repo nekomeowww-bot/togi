@@ -132,6 +132,49 @@ fn verify_clean_contracts_print_receipt_and_exit_0() {
 }
 
 #[test]
+fn verify_text_receipt_warns_when_solver_unavailable() {
+  // `run` points `TOGI_Z3_BIN` at a nonexistent binary, so every
+  // obligation is solver-unavailable: the text receipt must say so
+  // while the non-strict exit code stays 0.
+  let dir = root("solver-unavailable-text");
+  write(&dir, "main.tg", CONTRACTED);
+
+  let (status, stdout, stderr) = run(&dir, &[dir.join("main.tg").to_str().unwrap()]);
+  assert_eq!(status, 0, "non-strict must stay 0: {stdout}\n{stderr}");
+  assert!(
+    stdout.contains("warning: solver unavailable for 1 obligation(s)"),
+    "text receipt must warn: {stdout}"
+  );
+  assert!(
+    stdout.contains("(solver unavailable)"),
+    "obligation lines must name the unavailable solver: {stdout}"
+  );
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_text_receipt_no_warning_when_solver_available() {
+  let dir = root("solver-available-text");
+  write(
+    &dir,
+    "main.tg",
+    "#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n",
+  );
+  let z3 = mock_z3(&dir, "unsat");
+
+  let (status, stdout, stderr) = run_with_env(&dir, &[dir.join("main.tg").to_str().unwrap()], &[(
+    "TOGI_Z3_BIN",
+    z3.to_str().unwrap(),
+  )]);
+  assert_eq!(status, 0, "{stdout}\n{stderr}");
+  assert!(
+    !stdout.contains("solver unavailable"),
+    "available solver must not warn: {stdout}"
+  );
+  assert!(stdout.contains("[proven]"), "{stdout}");
+}
+
+#[test]
 fn verify_json_prints_structured_receipt() {
   let dir = root("json");
   write(&dir, "main.tg", CONTRACTED);
