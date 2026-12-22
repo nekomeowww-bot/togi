@@ -345,7 +345,27 @@ impl Builder<'_> {
       return false;
     }
     self.depth += 1;
-    let result = self.emit_expr_inner(id);
+    // An `as` cast lowers to its argument (ADR-0004), so the cast
+    // is forwarded here instead of in the expression match: the
+    // shadow program sees `(argument as unknown as T)` with the
+    // cast's asserted type (G3(a)). The `unknown` hop keeps a
+    // user-asserted cast from tripping TS2352's overlap test,
+    // while a wrong asserted type still fails assignability.
+    let result = if let Some((ty_text, range)) = self.cast_type_text(id) {
+      let cp = self.checkpoint();
+      let start = self.text.len();
+      self.text.push('(');
+      if self.emit_expr_inner(id) {
+        let _ = write!(self.text, " as unknown as {ty_text})");
+        self.record(start, range);
+        true
+      } else {
+        self.rollback(cp);
+        false
+      }
+    } else {
+      self.emit_expr_inner(id)
+    };
     self.depth -= 1;
     result
   }

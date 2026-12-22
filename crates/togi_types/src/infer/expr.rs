@@ -105,6 +105,13 @@ impl Checker<'_> {
   pub(super) fn check_casts(&mut self) {
     let mut reported: FxHashSet<ExprId> = FxHashSet::default();
     for cast in self.body.casts.clone() {
+      // Record the asserted type for the shadow checker (G3(a)):
+      // resolving here also surfaces an unresolvable cast type the
+      // same way an annotation would.
+      if let Some(ty) = cast.ty {
+        let asserted = self.body_type(ty, false, IssueAt::Expr(cast.argument));
+        self.cast_types.insert(cast.argument, asserted);
+      }
       if !self.allowed_casts.contains(&cast.argument) && reported.insert(cast.argument) {
         self.issues.push(TypeIssue::new(
           HABIT_AS_CAST_CODE,

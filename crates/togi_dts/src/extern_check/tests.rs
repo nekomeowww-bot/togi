@@ -1232,6 +1232,59 @@ fn extern_conditional_unclassifiable_call_plus_live_is_gated() {
 }
 
 #[test]
+fn extern_arg_as_cast_is_forwarded_to_shadow_checker() {
+  // G3(a): `rootEl as HTMLElement` is a direct argument of an extern
+  // call (ADR-0004 allows the cast there); the shadow program must
+  // see the cast, so the nullable `getElementById` result passes
+  // against `createRoot(container: HTMLElement)` instead of
+  // reporting the no-cast TS2345.
+  let dts = "export declare function createRoot(container: HTMLElement): void;\n";
+  let source = "import { createRoot } from 'libpkg'\n\
+                export fn main() -> String with Js {\n\
+                \x20 let rootEl = document.getElementById('root')\n\
+                \x20 createRoot(rootEl as HTMLElement)\n\
+                \x20 'ok'\n\
+                }\n";
+  let diagnostics = check_with_libpkg_dts(source, false, dts, &[]);
+  assert!(
+    diagnostics.is_empty(),
+    "cast extern argument must pass the shadow check, got {diagnostics:?}"
+  );
+
+  // The same call without the cast still reports TS2345.
+  let source = "import { createRoot } from 'libpkg'\n\
+                export fn main() -> String with Js {\n\
+                \x20 let rootEl = document.getElementById('root')\n\
+                \x20 createRoot(rootEl)\n\
+                \x20 'ok'\n\
+                }\n";
+  let diagnostics = check_with_libpkg_dts(source, false, dts, &[]);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert!(
+    diagnostics[0].message().contains("TS2345"),
+    "expected TS2345, got {}",
+    diagnostics[0].message()
+  );
+
+  // A cast to the wrong type still errors in the shadow check
+  // (here `as String` against an `HTMLElement` parameter).
+  let source = "import { createRoot } from 'libpkg'\n\
+                export fn main() -> String with Js {\n\
+                \x20 let rootEl = document.getElementById('root')\n\
+                \x20 createRoot(rootEl as String)\n\
+                \x20 'ok'\n\
+                }\n";
+  let diagnostics = check_with_libpkg_dts(source, false, dts, &[]);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert_eq!(diagnostics[0].code(), EXTERN_TYPE_ERROR_CODE);
+  assert_eq!(
+    u32::from(diagnostics[0].range().expect("range").start()),
+    offset_of(source, "rootEl as String"),
+    "diagnostic must point at the whole cast: {diagnostics:?}"
+  );
+}
+
+#[test]
 fn extern_return_arrays_override_flips_projection() {
   // The providing package's `togi.returnArrays: "JsArray"` flips
   // returns to live `JsArray`, so the immutable push passes.

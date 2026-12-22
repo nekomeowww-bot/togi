@@ -106,6 +106,7 @@ impl<'a> Checker<'a> {
       binding_facts: BTreeMap::new(),
       cast_arguments: body.casts.iter().map(|cast| cast.argument).collect(),
       allowed_casts: FxHashSet::default(),
+      cast_types: BTreeMap::new(),
       depth: 0,
       depth_exceeded_reported: false,
       module_lets: BTreeMap::new(),
@@ -1212,6 +1213,11 @@ impl<'a> Checker<'a> {
         .collect(),
       some_payloads: self
         .some_payloads
+        .iter()
+        .map(|(id, ty)| (*id, self.prune(ty)))
+        .collect(),
+      cast_types: self
+        .cast_types
         .iter()
         .map(|(id, ty)| (*id, self.prune(ty)))
         .collect(),

@@ -23,6 +23,115 @@ use super::{
 };
 
 impl Builder<'_> {
+  /// The shadow type text and full source range of the outermost
+  /// `as` cast on `id` (G3(a)), when one can be forwarded
+  /// faithfully: a concrete resolved cast type renders through
+  /// `ts_type`; a JavaScript-side name (`HTMLElement`, `THREE.Mesh`)
+  /// resolves to `Extern` in togi types, so the written HIR type is
+  /// rendered as-is (shadow imports/globals give it meaning).
+  /// Anything else (a type variable, `unknown`) keeps the old
+  /// cast-dropped behaviour rather than inventing a shadow type.
+  pub(super) fn cast_type_text(&self, id: ExprId) -> Option<(String, TextRange)> {
+    let cast = self
+      .ctx
+      .body
+      .casts
+      .iter()
+      .filter(|cast| cast.argument == id && cast.ty.is_some())
+      .max_by_key(|cast| {
+        cast
+          .ty
+          .and_then(|ty| self.ctx.source_map.type_ranges.get(ty.index()))
+          .map_or(0, |range| u32::from(range.end()))
+      })?;
+    let ty_id = cast.ty?;
+    let resolved = self.ctx.types.cast_type(id)?;
+    let ty_text = if is_concrete(resolved) {
+      self.checker.ts_type(resolved, &[], false)
+    } else if matches!(resolved.data(), togi_types::TypeData::Extern) {
+      self.written_ts_type(ty_id, 0)?
+    } else {
+      return None;
+    };
+    let arg_range = self.ctx.range(id);
+    let range = self
+      .ctx
+      .source_map
+      .type_ranges
+      .get(ty_id.index())
+      .filter(|ty_range| ty_range.end() >= arg_range.start())
+      .map_or(arg_range, |ty_range| {
+        TextRange::new(arg_range.start(), ty_range.end())
+      });
+    Some((ty_text, range))
+  }
+
+  /// Renders a written HIR type as shadow TypeScript for a cast to
+  /// a JavaScript-side name. `None` (the cast is dropped) for shapes
+  /// with no faithful shadow spelling.
+  fn written_ts_type(&self, ty_id: togi_hir::TypeId, depth: usize) -> Option<String> {
+    if depth > 32 {
+      return None;
+    }
+    let render = |this: &Self, id: togi_hir::TypeId| this.written_ts_type(id, depth + 1);
+    match self.ctx.body.types.get(ty_id.index())? {
+      togi_hir::Type::Reference { names, args } => {
+        let args: Option<Vec<String>> = args.iter().map(|arg| render(self, *arg)).collect();
+        let args = args?;
+        if names.len() == 1 {
+          match names[0].as_str() {
+            "Number" | "Int" => return Some("number".to_owned()),
+            "BigInt" => return Some("bigint".to_owned()),
+            "Bool" => return Some("boolean".to_owned()),
+            "String" => return Some("string".to_owned()),
+            "Never" => return Some("never".to_owned()),
+            "Unknown" => return Some("unknown".to_owned()),
+            "Array" | "JsArray" => {
+              return Some(format!("Array<{}>", args.first()?));
+            },
+            "Map" | "JsMap" => {
+              return Some(format!("Map<{}, {}>", args.first()?, args.get(1)?));
+            },
+            "Set" => return Some(format!("Set<{}>", args.first()?)),
+            "Promise" => return Some(format!("Promise<{}>", args.first()?)),
+            "Option" => return Some(format!("({} | undefined)", args.first()?)),
+            "Result" => return None,
+            _ => {},
+          }
+        }
+        if names.is_empty() || !names.iter().all(|name| is_ident(name)) {
+          return None;
+        }
+        let joined = names.join(".");
+        if args.is_empty() {
+          Some(joined)
+        } else {
+          Some(format!("{joined}<{}>", args.join(", ")))
+        }
+      },
+      togi_hir::Type::Tuple(elems) => {
+        if elems.is_empty() {
+          return None;
+        }
+        let parts: Option<Vec<String>> = elems.iter().map(|elem| render(self, *elem)).collect();
+        Some(format!("[{}]", parts?.join(", ")))
+      },
+      togi_hir::Type::Union(members) => {
+        if members.is_empty() {
+          return None;
+        }
+        let parts: Option<Vec<String>> =
+          members.iter().map(|member| render(self, *member)).collect();
+        Some(format!("({})", parts?.join(" | ")))
+      },
+      togi_hir::Type::Refined(inner) => render(self, *inner),
+      togi_hir::Type::Literal(text) => Some(text.trim().to_owned()),
+      togi_hir::Type::Record(_)
+      | togi_hir::Type::Function { .. }
+      | togi_hir::Type::Unsupported { .. } => None,
+    }
+  }
+
   pub(super) fn emit_expr_inner(&mut self, id: ExprId) -> bool {
     let start = self.text.len();
     let Some(expr) = self.ctx.body.exprs.get(id.index()).cloned() else {

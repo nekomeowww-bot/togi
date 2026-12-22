@@ -402,6 +402,11 @@ struct Checker<'a> {
   /// `unsafe { … }`, or as a direct argument of an extern (JS) call.
   /// Remaining cast sites are reported at the end of the body.
   allowed_casts: FxHashSet<ExprId>,
+  /// Resolved asserted type per cast argument (outermost cast
+  /// wins: `check_casts` visits casts in lowering order, inner
+  /// first, and overwrites). Pruned into
+  /// [`BodyTypes::cast_types`](super::BodyTypes::cast_types).
+  cast_types: BTreeMap<ExprId, Type>,
   depth: usize,
   /// Whether the depth guard already reported `togi/depth-exceeded`
   /// for this body (one report per body, not one per deep node).

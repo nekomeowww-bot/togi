@@ -58,6 +58,12 @@ pub struct BodyTypes {
   /// empty, codegen wraps an empty payload in the next
   /// `togi.none:n` marker (ADR-0015).
   pub some_payloads: Vec<(ExprId, Type)>,
+  /// The asserted type of each `as` cast, by the cast's argument
+  /// expression (the cast lowers to its argument, so the argument
+  /// is the only key available; several casts on one argument
+  /// record only the outermost). The extern shadow checker
+  /// (`togi_dts`) forwards the cast through this type.
+  pub cast_types: Vec<(ExprId, Type)>,
   /// Calls to the built-in `decode::<T>(raw)` (ADR-0009's inline form),
   /// by expression, with the concrete `T` pinned by the turbofish:
   /// codegen lowers each through its codec generator for `T`.
@@ -158,6 +164,18 @@ impl BodyTypes {
     self
       .expr_types
       .iter()
+      .find(|(expr, _)| *expr == id)
+      .map(|(_, ty)| ty)
+  }
+
+  /// The asserted type of an `as` cast whose argument is `id`, if
+  /// recorded (the outermost cast when several wrap one argument).
+  #[must_use]
+  pub fn cast_type(&self, id: ExprId) -> Option<&Type> {
+    self
+      .cast_types
+      .iter()
+      .rev()
       .find(|(expr, _)| *expr == id)
       .map(|(_, ty)| ty)
   }
