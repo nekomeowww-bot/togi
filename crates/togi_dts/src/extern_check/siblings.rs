@@ -57,6 +57,7 @@ impl ModuleChecker<'_> {
         .iter()
         .map(|(name, alias)| format!("{name} as {alias}"))
         .collect();
+      self.import_line_ranges.push(None);
       self.import_lines.push(format!(
         "import type {{ {} }} from {};",
         parts.join(", "),

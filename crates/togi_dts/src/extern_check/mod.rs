@@ -155,6 +155,10 @@ struct ModuleChecker<'a> {
   /// Foreign declaration -> shadow import alias.
   foreign_type_names: FxHashMap<DeclKey, String>,
   import_lines: Vec<String>,
+  /// Togi range for each `import_lines` entry (parallel), so
+  /// shadow diagnostics on import lines (TS2305 for a name the
+  /// package does not export) map instead of dropping (#52).
+  import_line_ranges: Vec<Option<TextRange>>,
   any_locals: Vec<String>,
   siblings: Vec<(String, String)>,
   contexts: Vec<BodyCtx>,

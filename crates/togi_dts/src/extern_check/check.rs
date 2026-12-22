@@ -57,6 +57,7 @@ impl<'a> ModuleChecker<'a> {
       local_type_names: FxHashMap::default(),
       foreign_type_names: FxHashMap::default(),
       import_lines: Vec::new(),
+      import_line_ranges: Vec::new(),
       any_locals: Vec::new(),
       siblings: Vec::new(),
       contexts: Vec::new(),
@@ -82,7 +83,15 @@ impl<'a> ModuleChecker<'a> {
     let local_decls = self.local_type_declarations();
 
     let mut shadow = String::new();
-    for line in &self.import_lines {
+    let mut spans: Vec<(usize, usize, TextRange)> = Vec::new();
+    for (line, range) in self
+      .import_lines
+      .iter()
+      .zip(self.import_line_ranges.iter())
+    {
+      if let Some(range) = range {
+        spans.push((shadow.len(), shadow.len() + line.len(), *range));
+      }
       shadow.push_str(line);
       shadow.push('\n');
     }
@@ -93,7 +102,6 @@ impl<'a> ModuleChecker<'a> {
       shadow.push_str(line);
       shadow.push('\n');
     }
-    let mut spans: Vec<(usize, usize, TextRange)> = Vec::new();
     for (index, interaction) in self.interactions.iter().enumerate() {
       let (block, block_spans) = self.emit_interaction(interaction, index);
       let offset = shadow.len();

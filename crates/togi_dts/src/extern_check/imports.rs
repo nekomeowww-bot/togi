@@ -1,6 +1,7 @@
 use std::{fmt::Write as _, path::PathBuf};
 
 use togi_hir::{ImportBindingKind, Item};
+use togi_syntax::TextRange;
 
 use super::{
   ModuleChecker,
@@ -14,6 +15,8 @@ impl ModuleChecker<'_> {
   /// installed types.
   pub(super) fn process_imports(&mut self) {
     let items = self.tree.items.clone();
+    let with_map = togi_hir::module_item_tree_with_source_map(self.db, self.file);
+    let item_range = |id: togi_hir::ItemId| with_map.source_map.item(id).range;
     for item in &items {
       match item {
         Item::Import(item) => {
@@ -21,7 +24,7 @@ impl ModuleChecker<'_> {
           if togi_hir::is_togi_specifier(spec) {
             continue;
           }
-          self.emit_import(item.bindings.as_slice(), spec);
+          self.emit_import(item.bindings.as_slice(), spec, item_range(item.id));
         },
         Item::ExportNamed(item) => {
           let Some(spec) = &item.source else { continue };
@@ -38,6 +41,7 @@ impl ModuleChecker<'_> {
                   .map_or_else(|| s.name.clone(), |alias| format!("{} as {alias}", s.name))
               })
               .collect();
+            self.import_line_ranges.push(Some(item_range(item.id)));
             self.import_lines.push(format!(
               "export {{ {} }} from {};",
               parts.join(", "),
@@ -55,6 +59,7 @@ impl ModuleChecker<'_> {
               || format!("export * from {};", quote_string(&shadow_spec)),
               |name| format!("export * as {name} from {};", quote_string(&shadow_spec)),
             );
+            self.import_line_ranges.push(Some(item_range(item.id)));
             self.import_lines.push(line);
           }
         },
@@ -82,7 +87,12 @@ impl ModuleChecker<'_> {
     }
   }
 
-  pub(super) fn emit_import(&mut self, bindings: &[togi_hir::ImportBinding], spec: &str) {
+  pub(super) fn emit_import(
+    &mut self,
+    bindings: &[togi_hir::ImportBinding],
+    spec: &str,
+    range: TextRange,
+  ) {
     let Some(shadow_spec) = self.installed_specifier(spec) else {
       for binding in bindings {
         if is_ident(&binding.local) && !self.any_locals.contains(&binding.local) {
@@ -92,6 +102,7 @@ impl ModuleChecker<'_> {
       return;
     };
     if bindings.is_empty() {
+      self.import_line_ranges.push(Some(range));
       self
         .import_lines
         .push(format!("import {};", quote_string(&shadow_spec)));
@@ -114,6 +125,7 @@ impl ModuleChecker<'_> {
       }
     }
     if let Some(ns) = namespace_name {
+      self.import_line_ranges.push(Some(range));
       self.import_lines.push(format!(
         "import * as {ns} from {};",
         quote_string(&shadow_spec)
@@ -131,6 +143,8 @@ impl ModuleChecker<'_> {
       let _ = write!(head, "{{ {} }}", named.join(", "));
     }
     let _ = write!(head, " from {};", quote_string(&shadow_spec));
+    let _ = range;
+    self.import_line_ranges.push(Some(range));
     self.import_lines.push(head);
   }
 

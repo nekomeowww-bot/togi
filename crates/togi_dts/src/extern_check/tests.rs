@@ -1391,6 +1391,21 @@ fn s7_51_unchecked_positions_report() {
   );
 }
 
+#[test]
+fn s7_52_nonexistent_import_errors() {
+  let source = "import { nope, str } from 'libpkg'\n\
+                export fn main() -> String with Js {\n\
+                \x20 nope('x')\n\
+                \x20 str()\n\
+                }\n";
+  let diagnostics = check_s7(source);
+  assert!(
+    diagnostics.iter().any(|d| d.message().contains("TS2305")
+      || d.message().contains("TS2614")
+      || d.message().contains("nope")),
+    "nonexistent import must error, got {diagnostics:?}"
+  );
+}
 
 
 
