@@ -3,13 +3,19 @@ use super::{
   Checker,
   Db,
   EffectRow,
+  ExternProvenance,
+  Item,
   ItemId,
   Package,
   SourceFile,
+  Statement,
   Type,
   call_graph_sccs,
   compute_scc_rows,
+  expr::JsConversion,
   item_signature,
+  lookup::{ArgProv, TracedCall},
+  pattern_names,
 };
 
 /// Infers one item's body. See the module docs for this round's scope.
@@ -193,4 +199,103 @@ fn fn_effect_row_cycle_fn(
   _item: ItemId,
 ) -> EffectRow {
   value
+}
+
+/// Whether any module-level `let` binds `name`, shared module-wide
+/// through salsa: the answer is a pure function of the module tree
+/// and its lowered top-level bodies, and every cross-body scan
+/// asks it per name it meets.
+#[salsa::tracked(returns(clone))]
+#[allow(
+  clippy::needless_pass_by_value,
+  reason = "salsa tracked inputs are stored by value"
+)]
+pub fn module_let_binds_q(db: &dyn Db, file: SourceFile, name: String) -> bool {
+  let tree = togi_hir::module_item_tree(db, file);
+  for item in &tree.items {
+    let Item::TopLevel(top) = item else {
+      continue;
+    };
+    let body = togi_hir::function_body(db, file, top.id);
+    for statement in &body.statements {
+      if let Statement::Let { pattern, .. } = statement
+        && pattern_names(&body, *pattern)
+          .iter()
+          .any(|bound| bound == &name)
+      {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+/// The unchecked-conversion taint of the module-level binding
+/// `name` computed with `budget` remaining cross-body hops (the
+/// depth-16 budget of the original per-checker scan, keyed here so
+/// every body in the module shares one computation per
+/// `(name, budget)`).
+#[salsa::tracked(returns(clone))]
+#[allow(
+  clippy::needless_pass_by_value,
+  reason = "salsa tracked inputs are stored by value"
+)]
+pub fn module_binding_taint_q(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+  name: String,
+  budget: u32,
+) -> Option<JsConversion> {
+  let checker = Checker::module_scan(db, package, file);
+  checker.compute_module_binding_taint(&name, 16usize.saturating_sub(budget as usize))
+}
+
+/// The dep provenance of the module-level binding `name` computed
+/// with `budget` remaining depth (see `module_binding_taint_q`).
+#[salsa::tracked(returns(clone))]
+#[allow(
+  clippy::needless_pass_by_value,
+  reason = "salsa tracked inputs are stored by value"
+)]
+pub fn module_binding_provenance_q(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+  name: String,
+  budget: u32,
+) -> Option<ExternProvenance> {
+  let checker = Checker::module_scan(db, package, file);
+  checker.compute_module_binding_provenance(&name, 16usize.saturating_sub(budget as usize))
+}
+
+/// The traced call provenance of the module-level closure binding
+/// `name` called with `args` at fold `depth`, shared module-wide:
+/// `None` is `Untraced`, `Some(prov)` is `Traced(prov)`. Callers
+/// only query it with var-free argument types (see
+/// `module_closure_call`), so the key is checker-independent; the
+/// `Hash` bound salsa puts on inputs keeps the key honest.
+#[salsa::tracked(returns(clone))]
+#[allow(
+  clippy::needless_pass_by_value,
+  reason = "salsa tracked inputs are stored by value"
+)]
+#[allow(
+  clippy::option_option,
+  reason = "outer None encodes Untraced, inner carries the traced provenance"
+)]
+pub fn module_closure_prov_q(
+  db: &dyn Db,
+  package: Package,
+  file: SourceFile,
+  name: String,
+  args: Vec<ArgProv>,
+  depth: u32,
+) -> Option<Option<ExternProvenance>> {
+  let checker = Checker::module_scan(db, package, file);
+  let memo = std::rc::Rc::new(std::cell::RefCell::new(rustc_hash::FxHashMap::default()));
+  match checker.module_closure_call_compute(&name, &args, depth as usize, &memo) {
+    TracedCall::Untraced => None,
+    TracedCall::Traced(prov) => Some(prov),
+  }
 }

@@ -1,3 +1,11 @@
+use std::{
+  cell::RefCell,
+  hash::{Hash, Hasher},
+  rc::Rc,
+};
+
+use rustc_hash::{FxHashMap, FxHasher};
+
 use super::{
   ArgRef,
   BTreeMap,
@@ -43,8 +51,8 @@ use super::{
 /// at evaluation time. `ty` is the
 /// argument's type as known at the traced call site (the traced
 /// scan fills it; the provenance-only walks leave it `None`).
-#[derive(Clone)]
-struct ArgProv {
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct ArgProv {
   named: Option<String>,
   prov: Option<ExternProvenance>,
   ty: Option<Type>,
@@ -142,30 +150,65 @@ enum ProvResolve {
 /// walk's separate shadowed set and the syntactic walk's
 /// sequential locals in one map; `type_subs` carries caller
 /// argument types under the same names.
+/// One fold-scoped memo of `value_provenance` results, shared by
+/// every context clone derived within a single fold (checker state
+/// the fold reads — recorded types, binding facts, substitutions —
+/// is frozen for the fold's duration, so `(body, expr, locals,
+/// type_subs, resolve, depth)` determines the result). Keyed by a
+/// structural hash pair of the folded body (`(0, 0)` for the
+/// checker's own body), never by pointer: foreign bodies arrive as
+/// fresh clones per resolution.
+type ProvMemoKey = (
+  (u64, u64),
+  ExprId,
+  Vec<(String, Option<ExternProvenance>)>,
+  Vec<(String, Type)>,
+  bool,
+  usize,
+);
+pub(super) type ProvMemo =
+  Rc<RefCell<FxHashMap<ProvMemoKey, (Option<ExternProvenance>, Option<Type>)>>>;
+
 #[derive(Clone)]
 struct ProvCtx<'a> {
   foreign: Option<&'a Body>,
   resolve: ProvResolve,
   locals: BTreeMap<String, Option<ExternProvenance>>,
   type_subs: TypeSubs,
+  memo: ProvMemo,
+  body_key: (u64, u64),
+}
+
+fn prov_body_key(body: &Body) -> (u64, u64) {
+  let mut first = FxHasher::default();
+  0u8.hash(&mut first);
+  body.hash(&mut first);
+  let mut second = FxHasher::default();
+  1u8.hash(&mut second);
+  body.hash(&mut second);
+  (first.finish(), second.finish())
 }
 
 impl<'a> ProvCtx<'a> {
-  const fn traced() -> Self {
+  fn traced() -> Self {
     Self {
       foreign: None,
       resolve: ProvResolve::Traced,
       locals: BTreeMap::new(),
       type_subs: BTreeMap::new(),
+      memo: Rc::new(RefCell::new(FxHashMap::default())),
+      body_key: (0, 0),
     }
   }
 
-  const fn foreign(body: &'a Body) -> Self {
+  fn foreign(body: &'a Body) -> Self {
     Self {
       foreign: Some(body),
       resolve: ProvResolve::Foreign,
       locals: BTreeMap::new(),
       type_subs: BTreeMap::new(),
+      memo: Rc::new(RefCell::new(FxHashMap::default())),
+      body_key: prov_body_key(body),
     }
   }
 }
@@ -182,6 +225,8 @@ struct ResolvedClosure {
   locals: BTreeMap<String, Option<ExternProvenance>>,
   type_subs: TypeSubs,
   resolve: ProvResolve,
+  memo: ProvMemo,
+  body_key: (u64, u64),
 }
 
 impl ResolvedClosure {
@@ -191,7 +236,28 @@ impl ResolvedClosure {
       resolve: self.resolve,
       locals: self.locals.clone(),
       type_subs: self.type_subs.clone(),
+      memo: self.memo.clone(),
+      body_key: self.body_key,
     }
+  }
+}
+
+/// Whether `ty` mentions an inference variable anywhere inside it
+/// (checker-local state that must never key a module-wide cache).
+fn type_contains_var(ty: &Type) -> bool {
+  match ty.data() {
+    TypeData::Var(_) => true,
+    TypeData::Array(elem) | TypeData::Set(elem) | TypeData::Promise(elem) =>
+      type_contains_var(elem),
+    TypeData::Map(key, value) => type_contains_var(key) || type_contains_var(value),
+    TypeData::Tuple(elems) | TypeData::Union(elems) => elems.iter().any(type_contains_var),
+    TypeData::Function { params, ret, .. } =>
+      params.iter().any(type_contains_var) || type_contains_var(ret),
+    TypeData::Record { fields, .. } => fields
+      .iter()
+      .any(|(_, field_ty)| type_contains_var(field_ty)),
+    TypeData::Nominal { args, .. } => args.iter().any(type_contains_var),
+    _ => false,
   }
 }
 
@@ -205,7 +271,8 @@ fn body_of<'c>(ctx: &ProvCtx<'c>, current: &'c Body) -> &'c Body {
 /// its provenance (`Traced`, possibly carrying none) or did not
 /// apply (`Untraced`, identifiers fall through to the declared
 /// return-type provenance).
-enum TracedCall {
+#[derive(Clone)]
+pub(super) enum TracedCall {
   Untraced,
   Traced(Option<ExternProvenance>),
 }
@@ -1489,6 +1556,40 @@ impl Checker<'_> {
     id: ExprId,
     depth: usize,
   ) -> (Option<ExternProvenance>, Option<Type>) {
+    let key: ProvMemoKey = (
+      ctx.body_key,
+      id,
+      ctx
+        .locals
+        .iter()
+        .map(|(name, prov)| (name.clone(), prov.clone()))
+        .collect(),
+      ctx
+        .type_subs
+        .iter()
+        .map(|(name, ty)| (name.clone(), ty.clone()))
+        .collect(),
+      ctx.resolve == ProvResolve::Foreign,
+      depth,
+    );
+    if let Some(hit) = ctx.memo.borrow().get(&key) {
+      return hit.clone();
+    }
+    let result = self.value_provenance_uncached(ctx, id, depth);
+    ctx.memo.borrow_mut().insert(key, result.clone());
+    result
+  }
+
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per expression kind in the unified fold"
+  )]
+  fn value_provenance_uncached(
+    &self,
+    ctx: &ProvCtx<'_>,
+    id: ExprId,
+    depth: usize,
+  ) -> (Option<ExternProvenance>, Option<Type>) {
     let recorded = self.recorded_type(ctx, id);
     if depth > 64 {
       return (None, recorded);
@@ -2262,6 +2363,8 @@ impl Checker<'_> {
           locals,
           type_subs,
           resolve: ctx.resolve,
+          memo: ctx.memo.clone(),
+          body_key: ctx.body_key,
         }])
       },
       Expr::Name(name) => {
@@ -2294,7 +2397,8 @@ impl Checker<'_> {
           for init in closure_binding_inits(&def_body, &name) {
             seen = true;
             let mut branch = visited.clone();
-            let def_ctx = ProvCtx::foreign(&def_body);
+            let mut def_ctx = ProvCtx::foreign(&def_body);
+            def_ctx.memo = ctx.memo.clone();
             let mut resolved =
               self.resolve_closure_value(&def_ctx, init, depth + 1, &mut branch)?;
             out.append(&mut resolved);
@@ -2555,10 +2659,10 @@ impl Checker<'_> {
             && (ctx.resolve == ProvResolve::Foreign || !self.name_locally_live(&name))
             && let Some(item) = self.module_fn_item(&name)
           {
-            return self.fn_return_provenance(item, args, depth);
+            return self.fn_return_provenance(item, args, depth, &ctx.memo);
           }
           if self.module_let_binds(&name)
-            && let TracedCall::Traced(traced) = self.module_closure_call(&name, args, depth)
+            && let TracedCall::Traced(traced) = self.module_closure_call(ctx, &name, args, depth)
           {
             return traced;
           }
@@ -3088,7 +3192,44 @@ impl Checker<'_> {
   /// `name` when every write to it module-wide resolves to closure
   /// value(s), evaluated in their defining bodies under the
   /// foreign fold. `Untraced` means no closure binding decides it.
-  fn module_closure_call(&self, name: &str, args: &[ArgProv], depth: usize) -> TracedCall {
+  fn module_closure_call(
+    &self,
+    caller: &ProvCtx<'_>,
+    name: &str,
+    args: &[ArgProv],
+    depth: usize,
+  ) -> TracedCall {
+    // Shared module-wide through the salsa query when the argument
+    // types carry no checker-local inference variables (a var's
+    // identity is per-checker; var-free types are module-global
+    // shapes, and the traced provenance depends only on them, the
+    // argument provenances and the exact depth): one computation
+    // per (name, args, depth) for the whole module instead of a
+    // re-trace per checked body and per provenance/type pass.
+    let var_free = args
+      .iter()
+      .all(|arg| arg.ty.as_ref().is_none_or(|ty| !type_contains_var(ty)));
+    if var_free {
+      return super::queries::module_closure_prov_q(
+        self.db,
+        self.package,
+        self.file,
+        name.to_owned(),
+        args.to_vec(),
+        u32::try_from(depth).unwrap_or(u32::MAX),
+      )
+      .map_or(TracedCall::Untraced, TracedCall::Traced);
+    }
+    self.module_closure_call_compute(name, args, depth, &caller.memo)
+  }
+
+  pub(super) fn module_closure_call_compute(
+    &self,
+    name: &str,
+    args: &[ArgProv],
+    depth: usize,
+    memo: &ProvMemo,
+  ) -> TracedCall {
     let mut closures: Vec<ResolvedClosure> = Vec::new();
     let mut seen = false;
     for item in &self.tree.items {
@@ -3100,7 +3241,8 @@ impl Checker<'_> {
         seen = true;
         let mut visited: BTreeSet<String> = BTreeSet::new();
         visited.insert(name.to_owned());
-        let ctx = ProvCtx::foreign(&body);
+        let mut ctx = ProvCtx::foreign(&body);
+        ctx.memo = memo.clone();
         let Some(mut resolved) = self.resolve_closure_value(&ctx, init, depth + 1, &mut visited)
         else {
           return TracedCall::Untraced;
@@ -3140,35 +3282,19 @@ impl Checker<'_> {
     if depth > 16 || !self.module_let_binds(name) {
       return None;
     }
-    // Memoized by remaining depth budget (taint is monotone in
-    // budget): a result computed with at least this call's budget
-    // is reused verbatim, keeping alias cycles between module
-    // bindings polynomial instead of exponential. A name already
-    // being computed is a cycle and carries no provenance.
-    let budget = 16 - depth;
-    if let Some((cached_budget, result)) = self.module_prov_cache.borrow().get(name).cloned()
-      && cached_budget >= budget
-    {
-      return result;
-    }
-    if !self
-      .module_prov_in_progress
-      .borrow_mut()
-      .insert(name.to_owned())
-    {
-      return None;
-    }
-    let result = self.compute_module_binding_provenance(name, depth);
-    self.module_prov_in_progress.borrow_mut().remove(name);
-    let mut cache = self.module_prov_cache.borrow_mut();
-    let entry = cache.entry(name.to_owned()).or_insert((0, None));
-    if budget > entry.0 {
-      *entry = (budget, result.clone());
-    }
-    result
+    // Memoized module-wide by remaining depth budget through the
+    // salsa query (provenance is monotone in budget), shared by
+    // every checked body instead of recomputed per body checker.
+    super::queries::module_binding_provenance_q(
+      self.db,
+      self.package,
+      self.file,
+      name.to_owned(),
+      u32::try_from(16 - depth).unwrap_or(0),
+    )
   }
 
-  fn compute_module_binding_provenance(
+  pub(super) fn compute_module_binding_provenance(
     &self,
     name: &str,
     depth: usize,
@@ -3614,12 +3740,14 @@ impl Checker<'_> {
     item: ItemId,
     args: &[ArgProv],
     depth: usize,
+    memo: &ProvMemo,
   ) -> Option<ExternProvenance> {
     if depth > 32 {
       return None;
     }
     let body = togi_hir::function_body(self.db, self.file, item);
-    let base = ProvCtx::foreign(&body);
+    let mut base = ProvCtx::foreign(&body);
+    base.memo = memo.clone();
     let seeded = self.seed_params(&base, &body.params, args);
     let (mut exits, final_ctx) = self.block_exits(&seeded, &body.statements, depth);
     if let Some(tail) = body.tail {

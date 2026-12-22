@@ -25,7 +25,7 @@ enum TaintSlot {
 /// extern evidence. The escape checks consult it for the
 /// receiver binding, so extracting `dep.api` into a local keeps the
 /// `.d.ts` verdicts of the member chain that produced it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ExternProvenance {
   /// The whole module namespace of the dependency at `source`.
   Namespace(String),
@@ -414,20 +414,6 @@ struct Checker<'a> {
   /// Types for top-level `let`s referenced from this body (annotation
   /// when written, else one cached variable per name).
   module_lets: BTreeMap<String, Type>,
-  /// Memoized module-binding taint results keyed by name, storing
-  /// the cross-body hop budget the result was computed with: a
-  /// result computed with at least the current call's remaining
-  /// budget is reused (taint is monotone in budget), which keeps
-  /// mutual alias cycles between module bindings polynomial.
-  module_taint_cache: std::cell::RefCell<BTreeMap<String, (usize, Option<expr::JsConversion>)>>,
-  /// Memoized module-binding provenance results keyed by name,
-  /// storing the remaining depth budget the result was computed
-  /// with (a result computed with at least the call's budget is
-  /// reused verbatim, as for `module_taint_cache`), plus the set
-  /// of names currently being computed (a re-entrant computation
-  /// is a cycle and carries no provenance).
-  module_prov_cache: std::cell::RefCell<BTreeMap<String, (usize, Option<ExternProvenance>)>>,
-  module_prov_in_progress: std::cell::RefCell<BTreeSet<String>>,
   /// Memoized same-module fn return-taint results keyed by item,
   /// storing the remaining hop budget computed with (taint is
   /// monotone in budget, as for `module_taint_cache`), plus the

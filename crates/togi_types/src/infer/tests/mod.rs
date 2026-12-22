@@ -594,3 +594,84 @@ mod effects;
 mod incrementality;
 mod inference;
 mod patterns;
+
+#[test]
+fn perf_recursive_fn_four_self_calls_completes() {
+  // S9/#13: a recursive fn without a return type with several
+  // self-calls used to replay its body per call site (branching
+  // 4^depth in the taint/provenance scans) and never finish; it
+  // must report `recursive-inference` promptly instead.
+  let start = std::time::Instant::now();
+  let diagnostics = check(
+    "fn fail(flag: Bool) {\n  let c1 = fail(true)\n  let c2 = fail(true)\n  let c3 = fail(true)\n  let c4 = fail(true)\n}\n",
+  );
+  assert!(
+    start.elapsed() < std::time::Duration::from_secs(10),
+    "recursive shape took {:?}",
+    start.elapsed()
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/recursive-inference")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
+fn perf_module_let_chain_completes() {
+  // S9/#15-P1: a 60-deep module `let` alias chain.
+  let mut source = String::from("let g0 = 1\n");
+  for i in 1 ..= 60 {
+    use std::fmt::Write as _;
+    let _ = writeln!(source, "let g{i} = g{}", i - 1);
+  }
+  source.push_str("export fn f() -> Int = g60\n");
+  let start = std::time::Instant::now();
+  let diagnostics = check(&source);
+  assert!(
+    start.elapsed() < std::time::Duration::from_secs(10),
+    "let-chain shape took {:?}",
+    start.elapsed()
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn perf_module_closure_chain_completes() {
+  // S9/#15-P2: a 24-deep module closure chain `f{i} = (x) => f{i-1}(x)`.
+  let mut source = String::from("let f0 = (x: Int) => x\n");
+  for i in 1 ..= 24 {
+    use std::fmt::Write as _;
+    let _ = writeln!(source, "let f{i} = (x: Int) => f{}(x)", i - 1);
+  }
+  source.push_str("export fn go() -> Int = f24(1)\n");
+  let start = std::time::Instant::now();
+  let diagnostics = check(&source);
+  assert!(
+    start.elapsed() < std::time::Duration::from_secs(10),
+    "module-closure shape took {:?}",
+    start.elapsed()
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn perf_nested_closure_chain_completes() {
+  // S9/#15-P3: a 12-deep local doubling closure chain
+  // `f{i} = (x) => f{i-1}(f{i-1}(x))` inside one body.
+  let mut source = String::from("export fn go() -> Int {\n  let f0 = (x: Int) => x\n");
+  for i in 1 ..= 12 {
+    use std::fmt::Write as _;
+    let _ = writeln!(source, "  let f{i} = (x: Int) => f{}(f{}(x))", i - 1, i - 1);
+  }
+  source.push_str("  f12(1)\n}\n");
+  let start = std::time::Instant::now();
+  let diagnostics = check(&source);
+  assert!(
+    start.elapsed() < std::time::Duration::from_secs(10),
+    "nested-closure shape took {:?}",
+    start.elapsed()
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}

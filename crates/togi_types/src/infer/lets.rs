@@ -372,26 +372,26 @@ impl Checker<'_> {
     if hop > 16 {
       return None;
     }
-    // Memoized by remaining hop budget: a result computed with
-    // at least this call's budget is reused verbatim (taint is
-    // monotone in budget), keeping alias cycles between module
-    // bindings polynomial instead of exponential.
-    let budget = 16 - hop;
-    if let Some((cached_budget, result)) = self.module_taint_cache.borrow().get(name).copied()
-      && cached_budget >= budget
-    {
-      return result;
-    }
-    let result = self.compute_module_binding_taint(name, hop);
-    let mut cache = self.module_taint_cache.borrow_mut();
-    let entry = cache.entry(name.to_owned()).or_insert((0, None));
-    if budget > entry.0 {
-      *entry = (budget, result);
-    }
-    result
+    // Memoized module-wide by remaining hop budget through the
+    // salsa query (taint is monotone in budget), so every body
+    // in the module shares one computation per (name, budget)
+    // instead of recomputing per checked body — the per-body
+    // checker lifecycle previously discarded the cache at every
+    // item boundary.
+    super::queries::module_binding_taint_q(
+      self.db,
+      self.package,
+      self.file,
+      name.to_owned(),
+      u32::try_from(16 - hop).unwrap_or(0),
+    )
   }
 
-  fn compute_module_binding_taint(&self, name: &str, hop: usize) -> Option<JsConversion> {
+  pub(super) fn compute_module_binding_taint(
+    &self,
+    name: &str,
+    hop: usize,
+  ) -> Option<JsConversion> {
     // Only a name a top-level `let` actually binds can be a
     // module binding with may-writes; anything else (function
     // names, unknowns) is clean here without scanning function
@@ -958,30 +958,11 @@ impl Checker<'_> {
 
   /// Whether any module-level `let` binds `name` (clean or not).
   pub(super) fn module_let_binds(&self, name: &str) -> bool {
-    for item in &self.tree.items {
-      let Item::TopLevel(top) = item else {
-        continue;
-      };
-      let body = togi_hir::function_body(self.db, self.file, top.id);
-      for statement in &body.statements {
-        if let Statement::Let { pattern, .. } = statement
-          && pattern_names(&body, *pattern)
-            .iter()
-            .any(|bound| bound == name)
-        {
-          return true;
-        }
-      }
-    }
-    false
+    // Shared across bodies through the salsa query: the answer is
+    // a pure function of the module tree (see `queries.rs`).
+    super::queries::module_let_binds_q(self.db, self.file, name.to_owned())
   }
 
-  /// The taint of calling the same-module function a callee
-  /// expression denotes — directly by name, through a local
-  /// binding alias (`let h = leak; h()`), or through a record/
-  /// container slot holding it (`{ leak }.leak()`, `r.leak()`) —
-  /// resolved by the shared `fn_alias_of_expr`: its
-  /// scan-visible return taint.
   fn module_fn_return_taint(&self, callee: ExprId) -> Option<JsConversion> {
     let item = self.fn_alias_of_expr(callee)?;
     self.fn_return_taint_depth(item, 0)
