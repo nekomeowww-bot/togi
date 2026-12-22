@@ -44,6 +44,28 @@ fn guarded_arm_does_not_cover_and_unknown_needs_a_catch_all() {
 }
 
 #[test]
+fn extern_subject_matches_option_arms() {
+  // G3(b): an `Extern` subject (a `getElementById` result) matched
+  // with `Some`/`None` reads as a nullable value: the two arms
+  // cover it, where previously only a catch-all did.
+  let diagnostics = check(
+    "fn f() -> String with Js {\n  let el = document.getElementById('root')\n  match el {\n    Some(_) => 'some'\n    None => 'none'\n  }\n}\n",
+  );
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+  // `Some` alone still does not cover the absent case.
+  let diagnostics = check(
+    "fn f() -> String with Js {\n  let el = document.getElementById('root')\n  match el {\n    Some(_) => 'some'\n  }\n}\n",
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.contains("togi/non-exhaustive-match") && d.contains("`None`")),
+    "{diagnostics:?}"
+  );
+}
+
+#[test]
 fn unreachable_arm_is_a_warning() {
   let diagnostics = diagnostics_of(
     "fn f(flag: Bool) -> String = match flag {\n  true => 'on'\n  false => 'off'\n  _ => 'other'\n}\n",

@@ -234,19 +234,39 @@ impl Builder<'_> {
     };
     let cp = self.checkpoint();
     self.text.push('(');
-    if !self.emit_expr(left) {
+    if !self.emit_guard_operand(left, right) {
       self.rollback(cp);
       return false;
     }
     self.text.push(' ');
     self.text.push_str(text);
     self.text.push(' ');
-    if !self.emit_expr(right) {
+    if !self.emit_guard_operand(right, left) {
       self.rollback(cp);
       return false;
     }
     self.text.push(')');
     true
+  }
+
+  /// Emits one equality operand. A bare `None` compared against an
+  /// `Extern`-typed value spells `null` (G3(b)): the extern union
+  /// is `T | null`, so `x !== undefined` would not narrow it the
+  /// way `x !== null` does; against a real `Option<T>` operand the
+  /// usual `undefined` spelling (which narrows `T | undefined`)
+  /// is kept.
+  fn emit_guard_operand(&mut self, id: ExprId, other: ExprId) -> bool {
+    let is_none = matches!(
+      self.ctx.resolved.get(&id),
+      Some(ResolvedExpr::Constructor(target)) if target.kind == ConstructorKind::None
+    );
+    if is_none && self.ctx.expr_type(other).is_some_and(|ty| ty.is_extern()) {
+      let start = self.text.len();
+      self.text.push_str("null");
+      self.record(start, self.ctx.range(id));
+      return true;
+    }
+    self.emit_expr(id)
   }
 
   pub(super) fn emit_unary(&mut self, op: UnaryOp, arg: ExprId) -> bool {

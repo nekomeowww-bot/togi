@@ -1285,6 +1285,50 @@ fn extern_arg_as_cast_is_forwarded_to_shadow_checker() {
 }
 
 #[test]
+fn extern_none_guard_narrows_nullable() {
+  // G3(b): `el != None` on an extern `HTMLElement | null` value
+  // must narrow in the shadow program (`!== null`), not read as
+  // `!== undefined` (TS18047): the extern union is a `null` union,
+  // unlike a togi `Option<T>` whose shadow shape is `T | undefined`.
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+    \x20 let el = document.getElementById('root')\n\
+    \x20 if el != None { el.id } else { 'no' }\n\
+    }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "`!= None` guard must narrow the nullable extern, got {diagnostics:?}"
+  );
+
+  // The reversed spelling narrows the same way.
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+    \x20 let el = document.getElementById('root')\n\
+    \x20 if None != el { el.id } else { 'no' }\n\
+    }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "reversed `None != el` guard must narrow, got {diagnostics:?}"
+  );
+
+  // A wrong member inside the guard still reports.
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+    \x20 let el = document.getElementById('root')\n\
+    \x20 if el != None { el.missingProp } else { 'no' }\n\
+    }\n",
+  );
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert!(
+    diagnostics[0].message().contains("TS2339"),
+    "expected TS2339, got {}",
+    diagnostics[0].message()
+  );
+}
+
+#[test]
 fn extern_return_arrays_override_flips_projection() {
   // The providing package's `togi.returnArrays: "JsArray"` flips
   // returns to live `JsArray`, so the immutable push passes.

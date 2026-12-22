@@ -87,6 +87,19 @@ impl Checker<'_> {
       .iter()
       .map(|arm| self.normalize_pattern(arm.pattern, &subject, 0))
       .collect();
+    // G3(b): an `Extern` subject whose arms are all `Option`
+    // constructors reads as a nullable value (`T | null` from
+    // JavaScript): analyze coverage against the `Option<Extern>`
+    // domain so `Some`/`None` cover it instead of demanding a
+    // catch-all. The subject stays open below (no proven-exhaustive
+    // record), so codegen keeps its runtime shape test/throw.
+    let open_subject = matches!(subject.data(), TypeData::Extern | TypeData::Unknown);
+    let subject =
+      if matches!(subject.data(), TypeData::Extern) && pats.iter().all(pat_is_option_ctor) {
+        Type::option(Type::extern_())
+      } else {
+        subject
+      };
     // Unreachable arms (a warning; emission continues).
     let mut prior: Vec<Vec<Pat>> = Vec::new();
     for (arm, pat) in arms.iter().zip(&pats) {
@@ -135,7 +148,6 @@ impl Checker<'_> {
       }
     }
     if witnesses.is_empty() {
-      let open_subject = matches!(subject.data(), TypeData::Extern | TypeData::Unknown);
       if !open_subject {
         self.exhaustive_matches.insert(match_id);
       }
@@ -182,5 +194,17 @@ impl Checker<'_> {
       },
       |origin| self.constructor_fields(origin, variant, &expected_args).0,
     )
+  }
+}
+
+/// Whether a normalized pattern is an `Option` constructor (`Some`
+/// or `None`), possibly under an or-pattern (G3(b)).
+fn pat_is_option_ctor(pat: &Pat) -> bool {
+  match pat {
+    Pat::Ctor(ctor) => {
+      matches!(&ctor.id, super::CtorId::Core(name) if name == "Some" || name == "None")
+    },
+    Pat::Or(alternatives) => alternatives.iter().all(pat_is_option_ctor),
+    _ => false,
   }
 }
