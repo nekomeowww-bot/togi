@@ -627,7 +627,7 @@ const fn is_top_stop(kind: TogiSyntaxKind) -> bool {
 /// the next line) and this token does not continue a chain (`.`/`|>`
 /// at line start). A leading unary operator is a new statement in
 /// togi, so binary continuation is recognised only at line end.
-fn crosses_statement_break(tokens: &[SigTok], index: usize) -> bool {
+const fn crosses_statement_break(tokens: &[SigTok], index: usize) -> bool {
   use TogiSyntaxKind as K;
   if !tokens[index].newline_before {
     return false;

@@ -164,7 +164,7 @@ fn fn_decl_arities(root: &TogiSyntaxNode) -> BTreeMap<String, Option<usize>> {
     if node.kind() != TogiSyntaxKind::TOGI_FN_DECLARATION {
       continue;
     }
-    let Some(decl) = TogiFnDeclaration::cast(node.clone()) else {
+    let Some(decl) = TogiFnDeclaration::cast(node) else {
       continue;
     };
     if decl.receiver().is_some() {
@@ -178,10 +178,7 @@ fn fn_decl_arities(root: &TogiSyntaxNode) -> BTreeMap<String, Option<usize>> {
       continue;
     }
     let count = decl.parameters().map_or(usize::MAX, |params| {
-      (&params.items())
-        .into_iter()
-        .filter(|item| item.is_ok())
-        .count()
+      (&params.items()).into_iter().flatten().count()
     });
     match arities.entry(name) {
       std::collections::btree_map::Entry::Vacant(entry) => {
@@ -204,7 +201,7 @@ fn imported_togi_names(root: &TogiSyntaxNode) -> BTreeSet<String> {
     if node.kind() != TogiSyntaxKind::TOGI_IMPORT_DECLARATION {
       continue;
     }
-    let Some(decl) = TogiImportDeclaration::cast(node.clone()) else {
+    let Some(decl) = TogiImportDeclaration::cast(node) else {
       continue;
     };
     let Some(specifier) = decl
@@ -226,9 +223,10 @@ fn imported_togi_names(root: &TogiSyntaxNode) -> BTreeSet<String> {
     let Some(inner) = inner else {
       continue;
     };
-    if !(inner.starts_with("./") || inner.starts_with("../"))
-      || !(inner.ends_with(".tg") || inner.ends_with(".tgx"))
-    {
+    let is_togi_module = std::path::Path::new(inner)
+      .extension()
+      .is_some_and(|ext| ext.eq_ignore_ascii_case("tg") || ext.eq_ignore_ascii_case("tgx"));
+    if !(inner.starts_with("./") || inner.starts_with("../")) || !is_togi_module {
       continue;
     }
     if let Some(default) = decl.default_specifier()
@@ -275,7 +273,7 @@ fn plain_callee_name(node: &TogiSyntaxNode) -> Option<String> {
   }
   let segment = first.ok()?;
   let name = segment.as_togi_name()?;
-  let text = name_text(&name);
+  let text = name_text(name);
   if text.is_empty() || node.to_string().trim() != text {
     return None;
   }
