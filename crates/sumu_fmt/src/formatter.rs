@@ -364,7 +364,10 @@ impl<'a> Formatter<'a> {
     } else {
       top_commas.len() + 1
     };
-    let flat_drop_trailing = ends_with_comma
+    let flat_drop_trailing = matches!(
+      self.pairs[pair_index].category,
+      super::tokens::PairCategory::CommaList | super::tokens::PairCategory::TupleList
+    ) && ends_with_comma
       && !(self.pairs[pair_index].category == super::tokens::PairCategory::TupleList
         && element_count == 1)
       && top_commas
@@ -386,28 +389,56 @@ impl<'a> Formatter<'a> {
     let fits = self.newline_count == newlines_before && self.col + 1 <= MAX_WIDTH;
     let trial_items = std::mem::replace(&mut self.items, main_items);
 
+    // Expanded layout. Block/arms/op-list pairs expand through the
+    // explicit layout:
+    // the pair is briefly marked multiline (and, for arms, its
+    // commas dropped) so the ordinary break decisions produce the
+    // expanded form, then restored after the closer. Comma lists
+    // expand through `expand_pair` as width-decided pairs do.
+    let mut restore_multiline: Option<(bool, Vec<usize>)> = None;
     if fits {
       self.items.extend(trial_items);
     } else {
-      // Expanded layout, built like a width-decided pair's: hardline
-      // separators, indent, trailing comma, closer on its own line.
-      // Newlines here still count for an enclosing measured trial.
       drop(trial_items);
       self.restore(after_opener);
       self.flat_pair = None;
-      self.expand_pair = Some(pair_index);
-      self.emit_range(open + 1, close);
-      let insert_comma = !ends_with_comma && !self.toks[close - 1].trailing_line_comment;
-      if insert_comma {
-        self.write_text(",");
+      self.expand_pair = None;
+      // Newlines here still count for an enclosing measured trial.
+      self.counting_newlines = true;
+      match self.pairs[pair_index].category {
+        super::tokens::PairCategory::CommaList | super::tokens::PairCategory::TupleList => {
+          self.expand_pair = Some(pair_index);
+          self.emit_range(open + 1, close);
+          let insert_comma = !ends_with_comma && !self.toks[close - 1].trailing_line_comment;
+          if insert_comma {
+            self.write_text(",");
+          }
+          self.newline(opener_level, false);
+        },
+        super::tokens::PairCategory::Block
+        | super::tokens::PairCategory::Arms
+        | super::tokens::PairCategory::OpList => {
+          let saved_drops = std::mem::take(&mut self.pairs[pair_index].drop_commas);
+          let saved_multiline = self.pairs[pair_index].multiline;
+          self.pairs[pair_index].multiline = true;
+          if self.pairs[pair_index].category == super::tokens::PairCategory::Arms {
+            self.pairs[pair_index].drop_commas = top_commas.clone();
+          }
+          restore_multiline = Some((saved_multiline, saved_drops));
+          self.emit_range(open + 1, close);
+        },
+        super::tokens::PairCategory::Single => {},
       }
-      self.newline(opener_level, false);
     }
     self.flat_pair = saved_flat;
     self.expand_pair = saved_expand;
     self.counting_newlines = saved_counting;
 
     self.emit_token(close);
+    if let Some((saved_multiline, saved_drops)) = restore_multiline {
+      self.pairs[pair_index].multiline = saved_multiline;
+      self.pairs[pair_index].drop_commas = saved_drops;
+    }
     close + 1
   }
 

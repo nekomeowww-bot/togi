@@ -283,6 +283,19 @@ fn measured_fn_type_params_expand_only_on_overflow() {
 }
 
 #[test]
+fn measured_blocks_expand_only_when_they_overflow() {
+  // Single-statement block that fits stays on one line.
+  let source = "fn f() { compute(x) }\n";
+  assert_eq!(assert_idempotent(source, FileKind::Tg), source);
+
+  // A single statement that crosses the width expands the block.
+  let long = "fn f() { argumentNumberOne + argumentNumberTwo + argumentNumberThree + argumentNumberFour + argumentX }\n";
+  let out = assert_idempotent(long, FileKind::Tg);
+  assert!(out.contains("{\n"), "{out}");
+  assert!(out.contains("argumentNumberOne +"), "{out}");
+}
+
+#[test]
 fn parse_errors_refused() {
   let err = format_source("fn broken( {\n", FileKind::Tg);
   assert!(err.is_err());

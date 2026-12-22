@@ -153,8 +153,10 @@ pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<u
     // `TOGI_ATTRIBUTE_ARGUMENTS` is deliberately absent: expanding an
     // attribute list leaves the following item at a continuation
     // indent on reformat (non-idempotent), so attributes keep the
-    // explicit heuristic until that interaction is fixed.
-    let measured = matches!(category, PairCategory::CommaList | PairCategory::TupleList)
+    // explicit heuristic until that interaction is fixed. Blocks are
+    // measured only with at most one statement: several statements
+    // always break (the explicit `stmts > 1` rule) regardless of fit.
+    let measured_family = (matches!(category, PairCategory::CommaList | PairCategory::TupleList)
       && matches!(
         toks[open].parent,
         Some(
@@ -175,7 +177,9 @@ pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<u
             | TogiSyntaxKind::TOGI_FUNCTION_TYPE_PARAMETERS
             | TogiSyntaxKind::TOGI_ENUM_DECLARATION
         )
-      )
+      ))
+      || (category == PairCategory::Block && stmts <= 1);
+    let measured = measured_family
       && !empty
       && !forced
       && toks[close].leading_comments.is_empty()
