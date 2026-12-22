@@ -25,7 +25,7 @@
 关于随附材料：
 
 - `areas/` 里提到的 `scratch/` 和 `bin/` 目录没有放进仓库。前者是 agent 的临时工作目录，后者是从 `64c0503` 构建的 `togi` / `sumu`。
-- `repro/` 里有几个名为 `togi` / `sumu` 的可执行文件，位于假的 `target/` 和 `node_modules/` 下。它们是只打印一行字的 shell 脚本，用来演示二进制查找问题，不是真正的构建产物。`repro/ts_symlink/proj/link.snap` 是一个故意指向目录外的符号链接。
+- `repro/` 里有几个名为 `togi` / `sumu` 的可执行文件，位于假的 `target/` 和 `node_modules/` 下。它们是 shell 脚本，只打印一行字并往旁边的 `EXECUTED.log` 追加一行，用来演示二进制查找问题，不是真正的构建产物。`repro/ts_symlink/proj/link.snap` 是一个故意指向目录外的符号链接。
 - 这些路径本来被 `.gitignore` 忽略，是强制加入的。
 
 修复时没有处理的相邻问题：
