@@ -54,13 +54,16 @@ impl<'a> Formatter<'a> {
     let count = self.toks.len();
     for index in 0 .. count {
       if self.drop_set().contains(&index) {
-        let comments: Vec<Comment> = self.toks[index].trailing_comments.clone();
+        // A dropped comma's comments must survive: emit its leading
+        // comments (in source order, before the trailing ones) at the
+        // nearest valid position — inline after the previous token for
+        // block comments, on a fresh arm-level line for line comments
+        // or after a preceding line comment (where inline text would be
+        // swallowed by that comment).
+        let mut comments: Vec<Comment> = self.toks[index].leading_comments.clone();
+        comments.extend(self.toks[index].trailing_comments.clone());
         for comment in &comments {
-          self.write_space_if_needed();
-          self.write_text(&comment.text);
-          if comment.line {
-            self.force_break = true;
-          }
+          self.emit_dropped_comma_comment(comment);
         }
         continue;
       }
@@ -83,6 +86,36 @@ impl<'a> Formatter<'a> {
       self.out.push('\n');
     }
     std::mem::take(&mut self.out)
+  }
+
+  /// Indent level for a comment salvaged from a dropped comma: one
+  /// below the enclosing multiline pair's opener (the arm/element
+  /// level), else a continuation level.
+  pub fn dropped_comment_level(&self) -> usize {
+    if let Some(&(pair_index, level)) = self.stack.last()
+      && self.pairs[pair_index].multiline
+    {
+      level + 1
+    } else {
+      self.continuation_level()
+    }
+  }
+
+  pub fn emit_dropped_comma_comment(&mut self, comment: &Comment) {
+    if comment.line || self.force_break {
+      if self.line_pending_indent.is_none() && !self.out.is_empty() && !self.at_line_start {
+        let level = self.dropped_comment_level();
+        self.newline(level, comment.newlines_before >= 2);
+      } else if self.line_pending_indent.is_none() && !self.out.is_empty() && self.at_line_start {
+        self.line_pending_indent = Some(self.dropped_comment_level());
+      }
+    } else {
+      self.write_space_if_needed();
+    }
+    self.write_text(&comment.text);
+    if comment.line {
+      self.force_break = true;
+    }
   }
 
   pub fn drop_set(&self) -> FxHashSet<usize> {

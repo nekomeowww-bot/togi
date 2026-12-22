@@ -326,6 +326,28 @@ pub fn collect_tokens(root: &TogiSyntaxNode) -> (Vec<Tok>, Vec<Comment>, FxHashM
   (toks, eof_comments, block_stmt_counts)
 }
 
+/// Every comment's text, in source order (leading and trailing trivia of
+/// every token, EOF included). The round-trip guard compares this
+/// sequence so a comment can never vanish silently; commas are allowed
+/// to differ (arm/trailing comma rules), comment text is not.
+pub fn comment_texts(root: &TogiSyntaxNode) -> Vec<String> {
+  let mut all_tokens: Vec<TogiSyntaxToken> = Vec::new();
+  collect_raw_tokens(root, &mut all_tokens);
+  let mut texts = Vec::new();
+  for token in &all_tokens {
+    for piece in token
+      .leading_trivia()
+      .pieces()
+      .chain(token.trailing_trivia().pieces())
+    {
+      if piece.kind().is_comment() {
+        texts.push(piece.text().to_owned());
+      }
+    }
+  }
+  texts
+}
+
 pub fn significant_texts(root: &TogiSyntaxNode) -> Vec<String> {
   let mut all_tokens: Vec<TogiSyntaxToken> = Vec::new();
   collect_raw_tokens(root, &mut all_tokens);

@@ -7,6 +7,17 @@ use super::{
   tokens::{PairCategory, Tok},
 };
 
+fn is_jsx_brace(tok: &Tok) -> bool {
+  tok.parent.is_some_and(|kind| {
+    matches!(
+      kind,
+      TogiSyntaxKind::TOGI_JSX_EXPRESSION_CHILD
+        | TogiSyntaxKind::TOGI_JSX_EXPRESSION_ATTRIBUTE_VALUE
+        | TogiSyntaxKind::TOGI_JSX_SPREAD_ATTRIBUTE
+    )
+  })
+}
+
 pub fn space_early(prev: &Tok, cur: &Tok) -> Option<bool> {
   use TogiSyntaxKind as K;
   if prev.kind == K::UNICODE_BOM {
@@ -92,6 +103,11 @@ pub fn space_early(prev: &Tok, cur: &Tok) -> Option<bool> {
     return Some(false);
   }
   if cur.kind == K::L_CURLY && cur.in_jsx && prev.kind == K::R_ANGLE {
+    return Some(false);
+  }
+  // Adjacent JSX expression children (`{a}{b}`): a space here would
+  // re-parse as JSX text, so the braces hug.
+  if cur.kind == K::L_CURLY && prev.kind == K::R_CURLY && is_jsx_brace(cur) && is_jsx_brace(prev) {
     return Some(false);
   }
   if cur.in_jsx_attr_init

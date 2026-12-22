@@ -54,7 +54,9 @@ impl std::error::Error for FormatError {}
 /// String literals, escapes and comments are preserved verbatim. An
 /// intentional blank line is preserved (runs of blank lines collapse to
 /// one). The output always parses to the same token sequence as the input
-/// (modulo commas in `match`/`handle` arm lists and trailing commas).
+/// (modulo commas in `match`/`handle` arm lists and trailing commas) and
+/// the same comment texts in the same order — comments attached to a
+/// dropped comma are re-emitted at the nearest valid position.
 ///
 /// # Errors
 ///
@@ -72,10 +74,15 @@ pub fn format_source(source: &str, kind: FileKind) -> Result<String, FormatError
     ));
   }
   let formatted = Formatter::new(&parsed.syntax(), source).run();
-  // Round-trip guard: the output must re-parse cleanly to the same tokens.
+  // Round-trip guard: the output must re-parse cleanly to the same
+  // tokens. Commas may legitimately be added/removed (trailing-comma and
+  // arm-comma rules), so `significant_texts` ignores them — but comment
+  // texts may not differ at all: a lost comment is refused, never
+  // silently dropped.
   let reparsed = togi_syntax::parse(&formatted, kind);
   if reparsed.has_errors()
     || significant_texts(&reparsed.syntax()) != significant_texts(&parsed.syntax())
+    || comment_texts(&reparsed.syntax()) != comment_texts(&parsed.syntax())
   {
     return Err(FormatError::new(vec![
       "internal error: formatted output does not round-trip".to_owned(),
@@ -114,7 +121,7 @@ mod spacing;
 mod tokens;
 
 use formatter::Formatter;
-use tokens::significant_texts;
+use tokens::{comment_texts, significant_texts};
 
 #[cfg(test)]
 mod tests;

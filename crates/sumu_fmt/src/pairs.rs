@@ -84,7 +84,10 @@ pub fn finish_pairs(toks: &[Tok], pairs: &mut [Pair], block_counts: &FxHashMap<u
     if close == usize::MAX {
       continue;
     }
-    let has_line_comment = (open + 1 ..= close).any(|index| toks[index].has_line_comment());
+    // The closer's own trailing line comment (`g(x) // c`) is outside
+    // the pair and must not explode it; a line comment leading the
+    // closer still forces multiline via `orig_multi` below.
+    let has_line_comment = (open + 1 .. close).any(|index| toks[index].has_line_comment());
     let has_multi_token = (open + 1 .. close).any(|index| toks[index].text.contains('\n'));
     let orig_multi = (open + 1 ..= close).any(|index| toks[index].leading_newlines > 0);
     let child_multi = pairs.iter().enumerate().any(|(other_index, other)| {

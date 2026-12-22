@@ -63,6 +63,81 @@ fn handle_arms_multiline_without_commas() {
 }
 
 #[test]
+fn comments_on_dropped_match_arm_commas_preserved() {
+  // F-0 repro: leading comments of a dropped multiline-arm comma were
+  // deleted silently. They are re-emitted at a valid position (block
+  // comment trails the previous arm; a line comment keeps its own
+  // arm-level line) and the result is idempotent.
+  let source = "fn f(a: Int, b: Int) -> Int = match a {\n  1 => a\n  /* lead */ , 2 => b // t\n  // own line\n  , _ => 0\n}\n";
+  let expected = "fn f(a: Int, b: Int) -> Int = match a {\n  1 => a /* lead */\n  2 => b // t\n  // own line\n  _ => 0\n}\n";
+  let out = assert_idempotent(source, FileKind::Tg);
+  assert_eq!(out, expected);
+  for comment in ["/* lead */", "// t", "// own line"] {
+    assert!(out.contains(comment), "{out}");
+  }
+}
+
+#[test]
+fn comments_around_dropped_commas_survive_variants() {
+  // Trailing line/block comments of a dropped comma, a leading block
+  // comment on its own line, and a leading line comment with no
+  // preceding trailing comment.
+  for (source, kept) in [
+    (
+      "fn f(a: Int) = match a {\n  1 => a, // after\n  _ => 0,\n}\n",
+      "// after",
+    ),
+    (
+      "fn f(a: Int) = match a {\n  1 => a, /* after */ 2 => a + 1\n  _ => 0,\n}\n",
+      "/* after */",
+    ),
+    (
+      "fn f(a: Int) = match a {\n  1 => a\n  /* own */\n  , _ => 0\n}\n",
+      "/* own */",
+    ),
+    (
+      "fn f(a: Int) = match a {\n  1 => a\n  // own line\n  , _ => 0\n}\n",
+      "// own line",
+    ),
+  ] {
+    let out = assert_idempotent(source, FileKind::Tg);
+    assert!(out.contains(kept), "{source} -> {out}");
+    assert!(!out.contains(",\n  _"), "{out}");
+  }
+}
+
+#[test]
+fn jsx_adjacent_expression_children_stay_glued() {
+  // F-1: `{a}{b}` was refused because a space re-parsed as JSX text.
+  let source = "fn view(a: String, b: String) = <p>{a}{b}</p>\n";
+  let out = assert_idempotent(source, FileKind::Tgx);
+  assert_eq!(out, source);
+}
+
+#[test]
+fn line_comment_before_closer_or_else_breaks_instead_of_refusing() {
+  // F-2: a closer/`else` glued onto a line comment was swallowed.
+  let out = assert_idempotent(
+    "fn f(t: Bool) {\n  let c = if t { 1 } // lc\n  else { 2 }\n  c\n}\n",
+    FileKind::Tg,
+  );
+  assert!(out.contains("// lc\n"), "{out}");
+  assert!(out.contains("else { 2 }"), "{out}");
+
+  let out = assert_idempotent("fn f() {\n  let c = [ // lc\n  ]\n  c\n}\n", FileKind::Tg);
+  assert!(out.contains("[ // lc\n"), "{out}");
+  assert!(out.contains("\n  ]\n"), "{out}");
+}
+
+#[test]
+fn trailing_line_comment_after_call_does_not_explode_it() {
+  // F-3: the closer's trailing comment forced the call multiline.
+  let source = "fn f(x: Int) -> Int {\n  let y = g(x) // c\n  (x)\n  y\n}\n";
+  let out = assert_idempotent(source, FileKind::Tg);
+  assert!(out.contains("let y = g(x) // c\n"), "{out}");
+}
+
+#[test]
 fn chains_and_pipes_continuation_indent() {
   let source = "fn f(users) {\n  users\n.filter(u => u.active)\n.map(u => u.name)\n}\n";
   let out = fmt(source);

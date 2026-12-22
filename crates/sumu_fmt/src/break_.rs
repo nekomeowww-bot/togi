@@ -48,7 +48,13 @@ impl Formatter<'_> {
     let tok = &self.toks[index];
     let prev = &self.toks[index - 1];
     if tok.kind == TogiSyntaxKind::ELSE_KW {
-      return Break::Inline;
+      // A preceding line comment owns the rest of its line: joining
+      // `else` onto it would swallow the keyword, so break instead.
+      return if self.force_break {
+        Break::Structural(self.stmt_level)
+      } else {
+        Break::Inline
+      };
     }
     if let Some(brk) = self.template_break(tok) {
       return brk;
@@ -61,6 +67,16 @@ impl Formatter<'_> {
           .iter()
           .find(|&&(stack_pair, _)| stack_pair == pair_index)
           .map_or(0, |&(_, level)| level);
+        return Break::Structural(level);
+      }
+      // An empty/non-breaking pair after a line comment (e.g.
+      // `[ // lc\n ]`) must still break, or the closer is swallowed.
+      if self.force_break {
+        let level = self
+          .stack
+          .iter()
+          .find(|&&(stack_pair, _)| stack_pair == pair_index)
+          .map_or(self.stmt_level, |&(_, level)| level);
         return Break::Structural(level);
       }
       return Break::Inline;
