@@ -669,7 +669,10 @@ fn resolve_chains_with_paths(
       && target != *name
     {
       resolved.insert(name.clone(), target);
-      chains.insert(name.clone(), path.iter().map(|part| (*part).clone()).collect());
+      chains.insert(
+        name.clone(),
+        path.iter().map(|part| (*part).clone()).collect(),
+      );
     }
   }
   (resolved, chains)

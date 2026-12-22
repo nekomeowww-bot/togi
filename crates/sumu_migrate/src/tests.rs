@@ -106,7 +106,11 @@ fn redundant_closure_is_replaced_by_callee() {
   let result =
     apply_migration("remove-redundant-closure", imported, FileKind::Tg).expect("known migration");
   assert!(result.changed, "{}", result.output);
-  assert!(result.output.contains("items.map(formatValue)"), "{}", result.output);
+  assert!(
+    result.output.contains("items.map(formatValue)"),
+    "{}",
+    result.output
+  );
 
   for source in [
     "fn f() = items.map(item => formatValue(item.length))\n",

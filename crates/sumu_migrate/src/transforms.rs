@@ -178,17 +178,19 @@ fn fn_decl_arities(root: &TogiSyntaxNode) -> BTreeMap<String, Option<usize>> {
       continue;
     }
     let count = decl.parameters().map_or(usize::MAX, |params| {
-      (&params.items()).into_iter().filter(|item| item.is_ok()).count()
+      (&params.items())
+        .into_iter()
+        .filter(|item| item.is_ok())
+        .count()
     });
     match arities.entry(name) {
       std::collections::btree_map::Entry::Vacant(entry) => {
         entry.insert(Some(count));
       },
-      std::collections::btree_map::Entry::Occupied(mut entry) => {
+      std::collections::btree_map::Entry::Occupied(mut entry) =>
         if *entry.get() != Some(count) {
           entry.insert(None);
-        }
-      },
+        },
     }
   }
   arities
@@ -216,7 +218,11 @@ fn imported_togi_names(root: &TogiSyntaxNode) -> BTreeSet<String> {
     let inner = specifier
       .strip_suffix('\'')
       .and_then(|text| text.strip_prefix('\''))
-      .or_else(|| specifier.strip_suffix('"').and_then(|text| text.strip_prefix('"')));
+      .or_else(|| {
+        specifier
+          .strip_suffix('"')
+          .and_then(|text| text.strip_prefix('"'))
+      });
     let Some(inner) = inner else {
       continue;
     };
@@ -279,7 +285,11 @@ fn plain_callee_name(node: &TogiSyntaxNode) -> Option<String> {
 /// Whether `name` is proven a one-parameter togi function at a
 /// `x => name(x)` site: declared here with one parameter, or imported
 /// from a relative togi module (see [`redundant_closure_edits`]).
-fn proven_one_param(name: &str, arities: &BTreeMap<String, Option<usize>>, imported: &BTreeSet<String>) -> bool {
+fn proven_one_param(
+  name: &str,
+  arities: &BTreeMap<String, Option<usize>>,
+  imported: &BTreeSet<String>,
+) -> bool {
   match arities.get(name) {
     Some(Some(1)) => true,
     Some(_) => false,

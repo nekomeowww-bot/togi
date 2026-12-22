@@ -88,11 +88,17 @@ pub fn syntax_regression(path: &str, source: &str, output: &str, kind: FileKind)
   let mut remaining: BTreeMap<(String, String), usize> = BTreeMap::new();
   for diagnostic in togi_syntax::parse(source, kind).diagnostics() {
     *remaining
-      .entry((diagnostic.code().to_owned(), diagnostic.message().to_owned()))
+      .entry((
+        diagnostic.code().to_owned(),
+        diagnostic.message().to_owned(),
+      ))
       .or_default() += 1;
   }
   for diagnostic in togi_syntax::parse(output, kind).diagnostics() {
-    let key = (diagnostic.code().to_owned(), diagnostic.message().to_owned());
+    let key = (
+      diagnostic.code().to_owned(),
+      diagnostic.message().to_owned(),
+    );
     match remaining.get_mut(&key) {
       Some(count) if *count > 0 => *count -= 1,
       _ => return Some(diagnostic.render(path, output)),
