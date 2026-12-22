@@ -67,7 +67,7 @@ pub fn verify_command(
     } else {
       ExitCode::FAILURE
     }
-  } else if receipt.diagnostics.is_empty() && receipt.errors == 0 {
+  } else if receipt.diagnostics.is_empty() && receipt.errors == 0 && receipt.counterexamples == 0 {
     ExitCode::SUCCESS
   } else {
     ExitCode::FAILURE

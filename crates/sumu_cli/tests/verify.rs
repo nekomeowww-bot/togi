@@ -292,6 +292,28 @@ fn verify_counterexample_fails_strict() {
   assert!(stdout.contains("define-fun x"), "{stdout}");
 }
 
+#[cfg(unix)]
+#[test]
+fn verify_counterexample_fails_non_strict() {
+  let dir = root("nonstrict-sat");
+  write(
+    &dir,
+    "main.tg",
+    "#[ensures(result > x)]\nfn inc(x: Int) -> Int = x + 1\n",
+  );
+  let z3 = mock_z3(&dir, "sat");
+
+  let (status, stdout, stderr) =
+    run_with_env(&dir, &[dir.join("main.tg").to_str().unwrap(), "--json"], &[
+      ("TOGI_Z3_BIN", z3.to_str().unwrap()),
+    ]);
+  assert_eq!(
+    status, 1,
+    "counterexample must fail non-strict: {stdout}\n{stderr}"
+  );
+  assert!(stdout.contains("\"counterexamples\":1"), "{stdout}");
+}
+
 #[test]
 fn verify_check_lean_emitted_dir_exit_codes() {
   if !lean_available() {
