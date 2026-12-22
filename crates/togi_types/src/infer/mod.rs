@@ -207,6 +207,7 @@ mod queries;
 mod record;
 mod rows;
 mod runner;
+mod selectors;
 mod stmts;
 mod termination;
 mod types;

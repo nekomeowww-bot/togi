@@ -32,6 +32,7 @@ use super::{
   infer_body,
   item_signature,
   pattern_names,
+  selectors::{SelectorValue, apply_selector, pattern_bind_selectors},
 };
 
 /// One call argument's traced dep provenance, in call order:
@@ -105,7 +106,7 @@ fn selector_agree_prov(
 ) -> Option<ExternProvenance> {
   let mut candidates: Vec<Option<ExternProvenance>> = selectors
     .iter()
-    .map(|selector| arg.and_then(|prov| provenance_apply_selector(prov.clone(), selector)))
+    .map(|selector| arg.and_then(|prov| apply_selector(prov.clone(), selector)))
     .collect();
   if !candidates.is_empty()
     && candidates
@@ -170,7 +171,7 @@ fn seed_syn_locals(
         // provenance from it, so seeding `None` here would clobber
         // the caller-arg provenance seeded for the bound names.
         locals.insert(param.name.clone(), arg.clone());
-        for (bound, selectors) in syn_pattern_selectors(body, pattern) {
+        for (bound, selectors) in pattern_bind_selectors(body, pattern, &|_, _| false) {
           locals.insert(bound, selector_agree_prov(arg.as_ref(), &selectors));
         }
       },
@@ -208,7 +209,7 @@ fn seed_param_subs(
         // the whole argument provenance so the destructure replay
         // re-derives the bound names from the caller's argument.
         subs.insert(param.name.clone(), arg.clone());
-        for (bound, selectors) in syn_pattern_selectors(body, pattern) {
+        for (bound, selectors) in pattern_bind_selectors(body, pattern, &|_, _| false) {
           subs.remove(&bound);
           shadowed.remove(&bound);
           subs.insert(bound, selector_agree_prov(arg.as_ref(), &selectors));
@@ -1730,7 +1731,7 @@ impl Checker<'_> {
     shadowed: &BTreeSet<String>,
     subs: &BTreeMap<String, Option<ExternProvenance>>,
   ) -> Vec<(String, Option<ExternProvenance>)> {
-    syn_pattern_selectors(&self.body, pattern)
+    pattern_bind_selectors(&self.body, pattern, &|_, _| false)
       .into_iter()
       .map(|(name, selectors)| {
         let mut candidates: Vec<Option<ExternProvenance>> = selectors
@@ -1850,7 +1851,7 @@ impl Checker<'_> {
       },
       _ => {
         let prov = self.init_provenance_depth(source, depth, shadowed, subs)?;
-        provenance_apply_selector(prov, selector)
+        apply_selector(prov, selector)
       },
     }
   }
@@ -2756,7 +2757,7 @@ impl Checker<'_> {
           if let Some(ty) = &arg {
             subs.insert(param.name.clone(), ty.clone());
           }
-          for (bound, selectors) in syn_pattern_selectors(&self.body, pattern) {
+          for (bound, selectors) in pattern_bind_selectors(&self.body, pattern, &|_, _| false) {
             subs.remove(&bound);
             if let Some(ty) = self.selector_agree_type(arg.as_ref(), &selectors) {
               subs.insert(bound, ty);
@@ -2786,7 +2787,7 @@ impl Checker<'_> {
     type_subs: &TypeSubs,
   ) -> Vec<(String, Option<Type>)> {
     let source_ty = self.substituted_type_of(source, depth, shadowed, subs, type_subs);
-    syn_pattern_selectors(&self.body, pattern)
+    pattern_bind_selectors(&self.body, pattern, &|_, _| false)
       .into_iter()
       .map(|(name, selectors)| {
         (
@@ -4282,7 +4283,7 @@ impl Checker<'_> {
     locals: &BTreeMap<String, Option<ExternProvenance>>,
     depth: usize,
   ) -> Vec<(String, Option<ExternProvenance>)> {
-    syn_pattern_selectors(body, pattern)
+    pattern_bind_selectors(body, pattern, &|_, _| false)
       .into_iter()
       .map(|(name, selectors)| {
         let mut candidates: Vec<Option<ExternProvenance>> = selectors
@@ -4650,7 +4651,7 @@ impl Checker<'_> {
       },
       _ => {
         let prov = self.syn_provenance(body, source, locals, depth)?;
-        provenance_apply_selector(prov, selector)
+        apply_selector(prov, selector)
       },
     }
   }
@@ -5201,20 +5202,16 @@ fn provenance_append_path(prov: ExternProvenance, segments: &[String]) -> Extern
 
 /// Applies a pattern selector to a provenance: field steps append
 /// to the chain (the first field of a namespace becomes its object
-/// root); an index step or a field step on an inline value with no
-/// matching member shape carries no provenance.
-pub(super) fn provenance_apply_selector(
-  prov: ExternProvenance,
-  selector: &[TaintSlot],
-) -> Option<ExternProvenance> {
-  let mut current = prov;
-  for slot in selector {
-    let TaintSlot::Field(field) = slot else {
+/// root); an index step carries no provenance.
+impl SelectorValue<TaintSlot> for ExternProvenance {
+  const FIRST_STEP_ONLY: bool = false;
+
+  fn selector_step(self, step: &TaintSlot) -> Option<Self> {
+    let TaintSlot::Field(field) = step else {
       return None;
     };
-    current = provenance_append(current, field);
+    Some(provenance_append(self, field))
   }
-  Some(current)
 }
 
 /// The dependency source a provenance reads its `.d.ts` from.
@@ -5290,108 +5287,6 @@ fn syn_merge_locals_back(
       outer.insert(name.clone(), prov.clone());
     }
   }
-}
-
-/// Binding names of `pattern` in `body` with their selectors: a
-/// syntactic copy of the checker's pattern-selector walk for
-/// bodies other than the one being checked.
-fn syn_pattern_selectors(body: &Body, pattern: PatternId) -> Vec<(String, Vec<Vec<TaintSlot>>)> {
-  fn walk(
-    body: &Body,
-    pattern: PatternId,
-    selector: &mut Vec<TaintSlot>,
-    out: &mut Vec<(String, Vec<Vec<TaintSlot>>)>,
-    depth: usize,
-  ) {
-    if depth > 64 {
-      return;
-    }
-    let Some(pat) = body.patterns.get(pattern.index()).cloned() else {
-      return;
-    };
-    match pat {
-      Pattern::Bind { name, .. } | Pattern::Identifier { name, .. } => {
-        out.push((name, vec![selector.clone()]));
-      },
-      Pattern::Tuple(subs) =>
-        for sub in subs {
-          selector.push(TaintSlot::Index);
-          walk(body, sub, selector, out, depth + 1);
-          selector.pop();
-        },
-      Pattern::Or(subs) => {
-        let mut collected: Vec<(String, Vec<Vec<TaintSlot>>, usize)> = Vec::new();
-        for (sub_index, sub) in subs.iter().enumerate() {
-          let mut sub_out = Vec::new();
-          walk(body, *sub, selector, &mut sub_out, depth + 1);
-          collected.extend(
-            sub_out
-              .into_iter()
-              .map(|(name, selectors)| (name, selectors, sub_index)),
-          );
-        }
-        let mut by_name: BTreeMap<String, (BTreeSet<usize>, Vec<Vec<TaintSlot>>)> = BTreeMap::new();
-        for (name, selectors, sub_index) in &collected {
-          let (seen, union) = by_name.entry(name.clone()).or_default();
-          seen.insert(*sub_index);
-          union.extend(selectors.iter().cloned());
-        }
-        for (name, selectors, _) in &mut collected {
-          if let Some((seen, union)) = by_name.get(name)
-            && seen.len() > 1
-          {
-            selectors.clone_from(union);
-          }
-        }
-        out.extend(
-          collected
-            .into_iter()
-            .map(|(name, selectors, _)| (name, selectors)),
-        );
-      },
-      Pattern::Array(elems) =>
-        for elem in elems {
-          match elem {
-            togi_hir::ArrayPatternElement::Pattern(sub)
-            | togi_hir::ArrayPatternElement::Rest(Some(sub)) => {
-              selector.push(TaintSlot::Index);
-              walk(body, sub, selector, out, depth + 1);
-              selector.pop();
-            },
-            togi_hir::ArrayPatternElement::Rest(None) => {},
-          }
-        },
-      Pattern::Record { fields, .. } =>
-        for field in fields {
-          selector.push(TaintSlot::Field(field.key.clone()));
-          walk(body, field.pattern, selector, out, depth + 1);
-          selector.pop();
-        },
-      Pattern::PathVariant { fields, .. } =>
-        for field in fields {
-          let bind_name = match body.patterns.get(field.pattern.index()) {
-            Some(Pattern::Bind { name, .. } | Pattern::Identifier { name, .. }) =>
-              Some(name.clone()),
-            _ => None,
-          };
-          let slot = field.name.as_ref().map_or_else(
-            || bind_name.map_or(TaintSlot::Index, TaintSlot::Field),
-            |name| TaintSlot::Field(name.clone()),
-          );
-          selector.push(slot);
-          walk(body, field.pattern, selector, out, depth + 1);
-          selector.pop();
-        },
-      Pattern::Range { start, end, .. } => {
-        walk(body, start, selector, out, depth + 1);
-        walk(body, end, selector, out, depth + 1);
-      },
-      Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. } => {},
-    }
-  }
-  let mut out = Vec::new();
-  walk(body, pattern, &mut Vec::new(), &mut out, 0);
-  out
 }
 
 /// A `d.ts` member call verdict: the parameter at `arg_index` (or

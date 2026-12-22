@@ -36,6 +36,7 @@ use super::{
   is_pure_extern_callee,
   item_signature,
   native_js_app,
+  selectors::{SelectorValue, apply_selector, pattern_bind_selectors},
 };
 
 /// Must-analysis merge for one must-fact across boundary
@@ -548,129 +549,6 @@ impl Checker<'_> {
     }
   }
 
-  /// Every name `pattern` binds, with the source-slot selectors
-  /// reaching it (record field names / `Index` for array, tuple
-  /// and positional elements, outermost first). Renamed binds
-  /// (`{ g: f2 }`) carry the field's selector, so taint recorded
-  /// under the field name reaches `f2`. A name bound by several
-  /// alternatives of an or-pattern carries every alternative's
-  /// selector: at runtime exactly one alternative matches, so
-  /// may-analysis consumers (taint, alias) take the union over
-  /// the list and must-analysis consumers (genuineness) the
-  /// intersection — never one arbitrary alternative's selector.
-  #[allow(clippy::too_many_lines, reason = "one arm per pattern kind")]
-  fn pattern_bind_selectors(&self, pattern: PatternId) -> Vec<(String, Vec<Vec<TaintSlot>>)> {
-    fn walk(
-      this: &Checker<'_>,
-      pattern: PatternId,
-      selector: &mut Vec<TaintSlot>,
-      out: &mut Vec<(String, Vec<Vec<TaintSlot>>)>,
-      depth: usize,
-    ) {
-      if depth > 64 {
-        return;
-      }
-      let Some(pat) = this.body.patterns.get(pattern.index()).cloned() else {
-        return;
-      };
-      // A resolved bare constructor binds no written sub-name.
-      if matches!(
-        this.resolved_patterns.get(&pattern),
-        Some(ResolvedPattern::Constructor(_))
-          if matches!(pat, Pattern::Bind { .. } | Pattern::Identifier { .. })
-      ) {
-        return;
-      }
-      match pat {
-        Pattern::Bind { name, .. } | Pattern::Identifier { name, .. } => {
-          out.push((name, vec![selector.clone()]));
-        },
-        Pattern::Tuple(subs) =>
-          for sub in subs {
-            selector.push(TaintSlot::Index);
-            walk(this, sub, selector, out, depth + 1);
-            selector.pop();
-          },
-        Pattern::Or(subs) => {
-          // Collect each alternative separately, then give every
-          // occurrence of a name bound by more than one
-          // alternative the union of all those alternatives'
-          // selectors for that name.
-          let mut collected: Vec<(String, Vec<Vec<TaintSlot>>, usize)> = Vec::new();
-          for (sub_index, sub) in subs.iter().enumerate() {
-            let mut sub_out = Vec::new();
-            walk(this, *sub, selector, &mut sub_out, depth + 1);
-            collected.extend(
-              sub_out
-                .into_iter()
-                .map(|(name, selectors)| (name, selectors, sub_index)),
-            );
-          }
-          let mut by_name: BTreeMap<String, (BTreeSet<usize>, Vec<Vec<TaintSlot>>)> =
-            BTreeMap::new();
-          for (name, selectors, sub_index) in &collected {
-            let (seen, union) = by_name.entry(name.clone()).or_default();
-            seen.insert(*sub_index);
-            union.extend(selectors.iter().cloned());
-          }
-          for (name, selectors, _) in &mut collected {
-            if let Some((seen, union)) = by_name.get(name)
-              && seen.len() > 1
-            {
-              selectors.clone_from(union);
-            }
-          }
-          out.extend(
-            collected
-              .into_iter()
-              .map(|(name, selectors, _)| (name, selectors)),
-          );
-        },
-        Pattern::Array(elems) =>
-          for elem in elems {
-            match elem {
-              togi_hir::ArrayPatternElement::Pattern(sub)
-              | togi_hir::ArrayPatternElement::Rest(Some(sub)) => {
-                selector.push(TaintSlot::Index);
-                walk(this, sub, selector, out, depth + 1);
-                selector.pop();
-              },
-              togi_hir::ArrayPatternElement::Rest(None) => {},
-            }
-          },
-        Pattern::Record { fields, .. } =>
-          for field in fields {
-            selector.push(TaintSlot::Field(field.key.clone()));
-            walk(this, field.pattern, selector, out, depth + 1);
-            selector.pop();
-          },
-        Pattern::PathVariant { fields, .. } =>
-          for field in fields {
-            let bind_name = match this.body.patterns.get(field.pattern.index()) {
-              Some(Pattern::Bind { name, .. } | Pattern::Identifier { name, .. }) =>
-                Some(name.clone()),
-              _ => None,
-            };
-            let slot = field.name.as_ref().map_or_else(
-              || bind_name.map_or(TaintSlot::Index, TaintSlot::Field),
-              |name| TaintSlot::Field(name.clone()),
-            );
-            selector.push(slot);
-            walk(this, field.pattern, selector, out, depth + 1);
-            selector.pop();
-          },
-        Pattern::Range { start, end, .. } => {
-          walk(this, start, selector, out, depth + 1);
-          walk(this, end, selector, out, depth + 1);
-        },
-        Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. } => {},
-      }
-    }
-    let mut out = Vec::new();
-    walk(self, pattern, &mut Vec::new(), &mut out, 0);
-    out
-  }
-
   /// The bindings recorded at/after `before` for `pattern`, each
   /// with its selectors (consumed in `pattern_names` order).
   fn bound_pattern_selectors(
@@ -678,8 +556,13 @@ impl Checker<'_> {
     pattern: PatternId,
     before: usize,
   ) -> Vec<(usize, String, Vec<Vec<TaintSlot>>)> {
-    let mut selectors: Vec<(String, Vec<Vec<TaintSlot>>)> = self
-      .pattern_bind_selectors(pattern)
+    let mut selectors: Vec<(String, Vec<Vec<TaintSlot>>)> =
+      pattern_bind_selectors(&self.body, pattern, &|id, pat| {
+        matches!(
+          self.resolved_patterns.get(&id),
+          Some(ResolvedPattern::Constructor(_))
+        ) && matches!(pat, Pattern::Bind { .. } | Pattern::Identifier { .. })
+      })
       .into_iter()
       .rev()
       .collect();
@@ -691,16 +574,6 @@ impl Checker<'_> {
       }
     }
     out
-  }
-
-  /// Whether a source-slot entry reaches a destructured bind.
-  fn entry_reaches(selector: &[TaintSlot], bound: &str, slot: &TaintSlot) -> bool {
-    match slot {
-      TaintSlot::Whole => true,
-      TaintSlot::Index => selector.contains(&TaintSlot::Index),
-      TaintSlot::Field(field) =>
-        bound == field || selector.contains(&TaintSlot::Field(field.clone())),
-    }
   }
 
   /// Applies every transferred fact to the bindings `pattern`
@@ -748,10 +621,9 @@ impl Checker<'_> {
         for (slot, kind) in taint_entries {
           // May-analysis: any alternative's selector reaching the
           // tainted entry taints the shared binding.
-          if selectors
-            .iter()
-            .any(|selector| Self::entry_reaches(selector, name, slot))
-          {
+          if selectors.iter().any(|selector| {
+            apply_selector(EntryReach::new(name, slot), selector).is_some_and(|reach| reach.reached)
+          }) {
             self
               .binding_facts
               .entry(*index)
@@ -761,10 +633,9 @@ impl Checker<'_> {
           }
         }
         for (slot, item) in alias_entries {
-          if selectors
-            .iter()
-            .any(|selector| Self::entry_reaches(selector, name, slot))
-          {
+          if selectors.iter().any(|selector| {
+            apply_selector(EntryReach::new(name, slot), selector).is_some_and(|reach| reach.reached)
+          }) {
             self
               .binding_facts
               .entry(*index)
@@ -954,24 +825,28 @@ impl Checker<'_> {
     pattern: PatternId,
     element: bool,
   ) -> Vec<(String, bool)> {
-    self
-      .pattern_bind_selectors(pattern)
-      .into_iter()
-      .map(|(name, selectors)| {
-        // Must-analysis counterpart of the or-pattern union: a
-        // shared bind is genuine only when every alternative's
-        // selector is genuine.
-        let genuine = if element && selectors.iter().all(Vec::is_empty) {
-          self.genuine_for_element(source)
-        } else {
-          !selectors.is_empty()
-            && selectors
-              .iter()
-              .all(|selector| self.genuine_for_selector(source, selector))
-        };
-        (name, genuine)
-      })
-      .collect()
+    pattern_bind_selectors(&self.body, pattern, &|id, pat| {
+      matches!(
+        self.resolved_patterns.get(&id),
+        Some(ResolvedPattern::Constructor(_))
+      ) && matches!(pat, Pattern::Bind { .. } | Pattern::Identifier { .. })
+    })
+    .into_iter()
+    .map(|(name, selectors)| {
+      // Must-analysis counterpart of the or-pattern union: a
+      // shared bind is genuine only when every alternative's
+      // selector is genuine.
+      let genuine = if element && selectors.iter().all(Vec::is_empty) {
+        self.genuine_for_element(source)
+      } else {
+        !selectors.is_empty()
+          && selectors
+            .iter()
+            .all(|selector| self.genuine_for_selector(source, selector))
+      };
+      (name, genuine)
+    })
+    .collect()
   }
 
   fn genuine_for_element(&self, source: ExprId) -> bool {
@@ -992,7 +867,13 @@ impl Checker<'_> {
   /// Whether the value at `selector` in `source` is positively
   /// a genuine extern: record/array literals are followed to the
   /// selected field/element; anything else is decided by the
-  /// root walk in `init_genuine_extern`.
+  /// root walk in `init_genuine_extern`. Deliberately not merged
+  /// with `traced_provenance_for_selector` (lookup.rs): its record
+  /// arm is any-field (a spread counts for any wanted field) where
+  /// the traced walk is first-match, its block arm follows only
+  /// the tail where the traced walk must-agrees over block exits,
+  /// and its bool/`init_genuine_extern` fallback differs from the
+  /// traced walk's provenance fallback.
   fn genuine_for_selector(&self, source: ExprId, selector: &[TaintSlot]) -> bool {
     self.genuine_for_selector_depth(source, selector, 0)
   }
@@ -1046,41 +927,38 @@ impl Checker<'_> {
     source: ExprId,
     pattern: PatternId,
   ) -> Vec<(String, Option<ExternProvenance>)> {
-    self
-      .pattern_bind_selectors(pattern)
-      .into_iter()
-      .map(|(name, selectors)| {
-        let mut candidates: Vec<Option<ExternProvenance>> = selectors
+    pattern_bind_selectors(&self.body, pattern, &|id, pat| {
+      matches!(
+        self.resolved_patterns.get(&id),
+        Some(ResolvedPattern::Constructor(_))
+      ) && matches!(pat, Pattern::Bind { .. } | Pattern::Identifier { .. })
+    })
+    .into_iter()
+    .map(|(name, selectors)| {
+      let mut candidates: Vec<Option<ExternProvenance>> = selectors
+        .iter()
+        .map(|selector| {
+          self.traced_provenance_for_selector(
+            source,
+            selector,
+            0,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+          )
+        })
+        .collect();
+      let prov = if !candidates.is_empty()
+        && candidates
           .iter()
-          .map(|selector| self.provenance_for_selector(source, selector, 0))
-          .collect();
-        let prov = if !candidates.is_empty()
-          && candidates
-            .iter()
-            .all(|candidate| candidate == &candidates[0])
-        {
-          candidates.remove(0)
-        } else {
-          None
-        };
-        (name, prov)
-      })
-      .collect()
-  }
-
-  /// Whether the value at `selector` in `source` carries dep
-  /// provenance: record/array literals are followed to the
-  /// selected field/element; anything else applies the selector
-  /// to the source's own provenance.
-  fn provenance_for_selector(
-    &self,
-    source: ExprId,
-    selector: &[TaintSlot],
-    depth: usize,
-  ) -> Option<ExternProvenance> {
-    // The traced selector walk (record/array literals followed,
-    // blocks scanned statement-wise for their tail).
-    self.traced_provenance_for_selector(source, selector, depth, &BTreeSet::new(), &BTreeMap::new())
+          .all(|candidate| candidate == &candidates[0])
+      {
+        candidates.remove(0)
+      } else {
+        None
+      };
+      (name, prov)
+    })
+    .collect()
   }
 
   /// The dep provenance recorded for `name`'s current binding at
@@ -2261,5 +2139,38 @@ impl Checker<'_> {
         IssueAt::Expr(arg),
       ));
     }
+  }
+}
+
+/// Whether a source-slot entry reaches a destructured bind,
+/// as a [`SelectorValue`]: the query is whether any step of the
+/// bind's selector reaches the entry (`Whole` always reaches; an
+/// `Index`/`Field(f)` entry reaches when the selector contains
+/// that step, or the bound name itself is the field).
+struct EntryReach<'a> {
+  slot: &'a TaintSlot,
+  reached: bool,
+}
+
+impl<'a> EntryReach<'a> {
+  fn new(bound: &str, slot: &'a TaintSlot) -> Self {
+    let reached =
+      matches!(slot, TaintSlot::Whole) || matches!(slot, TaintSlot::Field(field) if field == bound);
+    Self { slot, reached }
+  }
+}
+
+impl SelectorValue<TaintSlot> for EntryReach<'_> {
+  const FIRST_STEP_ONLY: bool = false;
+
+  fn selector_step(mut self, step: &TaintSlot) -> Option<Self> {
+    self.reached |= match self.slot {
+      TaintSlot::Whole => true,
+      TaintSlot::Index => step == &TaintSlot::Index,
+      TaintSlot::Field(field) => {
+        matches!(step, TaintSlot::Field(step_field) if step_field == field)
+      },
+    };
+    Some(self)
   }
 }

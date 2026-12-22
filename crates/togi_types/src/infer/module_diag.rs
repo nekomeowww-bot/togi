@@ -22,6 +22,7 @@ use super::{
   infer_body,
   infer_body_diagnostics,
   pattern_names,
+  selectors::{SelectorValue, apply_selector, pattern_bind_selectors},
   signature_diagnostics,
 };
 
@@ -199,7 +200,7 @@ fn ns_selector_agree_origin(
 ) -> Option<NsOrigin> {
   let mut candidates: Vec<Option<NsOrigin>> = selectors
     .iter()
-    .map(|selector| origin.and_then(|origin| ns_apply_selector(origin.clone(), selector)))
+    .map(|selector| origin.and_then(|origin| apply_selector(origin.clone(), selector)))
     .collect();
   if !candidates.is_empty()
     && candidates
@@ -233,7 +234,7 @@ fn ns_seed_params(
         // origin from it, so seeding `None` here would clobber the
         // caller-arg origin seeded for the bound names.
         seeded.insert(param.name.clone(), arg.clone());
-        for (bound, selectors) in ns_pattern_selectors(body, pattern) {
+        for (bound, selectors) in pattern_bind_selectors(body, pattern, &|_, _| false) {
           seeded.insert(bound, ns_selector_agree_origin(arg.as_ref(), &selectors));
         }
       },
@@ -514,7 +515,7 @@ fn namespace_alias_diagnostics(
         continue;
       };
       let (source, exports) = (&namespaces[index].1, &namespaces[index].2);
-      for (_name, selectors) in ns_pattern_selectors(body, pattern) {
+      for (_name, selectors) in pattern_bind_selectors(body, pattern, &|_, _| false) {
         for selector in &selectors {
           let Some(Some(field)) = selector.first() else {
             continue;
@@ -750,7 +751,7 @@ fn ns_write_origins(
     return Vec::new();
   };
   let init_origin = ns_origin_of_value(body, write.init, resolve, depth, ctx);
-  ns_pattern_selectors(body, pattern)
+  pattern_bind_selectors(body, pattern, &|_, _| false)
     .into_iter()
     .map(|(name, selectors)| {
       let mut candidates: Vec<Option<NsOrigin>> = selectors
@@ -758,7 +759,7 @@ fn ns_write_origins(
         .map(|selector| {
           init_origin
             .clone()
-            .and_then(|origin| ns_apply_selector(origin, selector))
+            .and_then(|origin| apply_selector(origin, selector))
         })
         .collect();
       let origin = if !candidates.is_empty()
@@ -1260,7 +1261,7 @@ fn ns_scan_pattern_overlay(
 ) -> BTreeMap<String, Option<NsOrigin>> {
   let source_origin = ns_origin_of_value(body, source, resolve, depth, ctx);
   let mut overlay = BTreeMap::new();
-  for (name, selectors) in ns_pattern_selectors(body, pattern) {
+  for (name, selectors) in pattern_bind_selectors(body, pattern, &|_, _| false) {
     overlay.insert(
       name,
       ns_selector_agree_origin(source_origin.as_ref(), &selectors),
@@ -1288,7 +1289,7 @@ fn ns_scan_destructure(
     return;
   };
   let fallback = scan.expr_ranges.get(source.index()).copied();
-  for (_name, selectors) in ns_pattern_selectors(body, pattern) {
+  for (_name, selectors) in pattern_bind_selectors(body, pattern, &|_, _| false) {
     let Some(Some(field)) = selectors.first().and_then(|s| s.first()) else {
       continue;
     };
@@ -1843,7 +1844,7 @@ fn ns_block_map(
           }
         } else {
           let init_origin = ns_origin_of_value(body, *init, &layered, depth + 1, ctx);
-          for (name, selectors) in ns_pattern_selectors(body, *pattern) {
+          for (name, selectors) in pattern_bind_selectors(body, *pattern, &|_, _| false) {
             map.insert(
               name,
               ns_selector_agree_origin(init_origin.as_ref(), &selectors),
@@ -2544,18 +2545,18 @@ fn ns_mark_closure(marked: &mut BTreeSet<usize>, body: &Body, id: ExprId, depth:
 
 /// Applies a pattern selector to an origin: the first field step
 /// of a namespace names that exported member; any selector of a
-/// member value derives from that member.
-fn ns_apply_selector(origin: NsOrigin, selector: &[Option<String>]) -> Option<NsOrigin> {
-  match selector.first() {
-    None => Some(origin),
-    Some(Some(field)) => Some(match origin {
-      NsOrigin::Namespace(index) => NsOrigin::Member(index, field.clone()),
-      member @ NsOrigin::Member(..) => member,
-    }),
-    Some(None) => match origin {
-      member @ NsOrigin::Member(..) => Some(member),
-      NsOrigin::Namespace(_) => None,
-    },
+/// member value derives from that member. Only the first step
+/// applies ([`SelectorValue::FIRST_STEP_ONLY`]); deeper steps
+/// derive from that member unchanged.
+impl SelectorValue<Option<String>> for NsOrigin {
+  const FIRST_STEP_ONLY: bool = true;
+
+  fn selector_step(self, step: &Option<String>) -> Option<Self> {
+    match (self, step) {
+      (Self::Namespace(index), Some(field)) => Some(Self::Member(index, field.clone())),
+      (member @ Self::Member(..), _) => Some(member),
+      (Self::Namespace(_), None) => None,
+    }
   }
 }
 
@@ -2602,106 +2603,6 @@ fn ns_fixed_point(
     candidate = next;
   }
   candidate
-}
-
-/// One name's pattern selectors (`Some(field)` per field step,
-/// `None` per index step).
-type NsSelectors = Vec<Vec<Option<String>>>;
-
-/// Binding names of `pattern` in `body` with their selectors.
-fn ns_pattern_selectors(body: &Body, pattern: PatternId) -> Vec<(String, NsSelectors)> {
-  fn walk(
-    body: &Body,
-    pattern: PatternId,
-    selector: &mut Vec<Option<String>>,
-    out: &mut Vec<(String, NsSelectors)>,
-    depth: usize,
-  ) {
-    if depth > 64 {
-      return;
-    }
-    let Some(pat) = body.patterns.get(pattern.index()).cloned() else {
-      return;
-    };
-    match pat {
-      Pattern::Bind { name, .. } | Pattern::Identifier { name, .. } => {
-        out.push((name, vec![selector.clone()]));
-      },
-      Pattern::Tuple(subs) =>
-        for sub in subs {
-          selector.push(None);
-          walk(body, sub, selector, out, depth + 1);
-          selector.pop();
-        },
-      Pattern::Or(subs) => {
-        let mut collected: Vec<(String, NsSelectors, usize)> = Vec::new();
-        for (sub_index, sub) in subs.iter().enumerate() {
-          let mut sub_out = Vec::new();
-          walk(body, *sub, selector, &mut sub_out, depth + 1);
-          collected.extend(
-            sub_out
-              .into_iter()
-              .map(|(name, selectors)| (name, selectors, sub_index)),
-          );
-        }
-        let mut by_name: BTreeMap<String, (BTreeSet<usize>, NsSelectors)> = BTreeMap::new();
-        for (name, selectors, sub_index) in &collected {
-          let (seen, union) = by_name.entry(name.clone()).or_default();
-          seen.insert(*sub_index);
-          union.extend(selectors.iter().cloned());
-        }
-        for (name, selectors, _) in &mut collected {
-          if let Some((seen, union)) = by_name.get(name)
-            && seen.len() > 1
-          {
-            selectors.clone_from(union);
-          }
-        }
-        out.extend(
-          collected
-            .into_iter()
-            .map(|(name, selectors, _)| (name, selectors)),
-        );
-      },
-      Pattern::Array(elems) =>
-        for elem in elems {
-          match elem {
-            togi_hir::ArrayPatternElement::Pattern(sub)
-            | togi_hir::ArrayPatternElement::Rest(Some(sub)) => {
-              selector.push(None);
-              walk(body, sub, selector, out, depth + 1);
-              selector.pop();
-            },
-            togi_hir::ArrayPatternElement::Rest(None) => {},
-          }
-        },
-      Pattern::Record { fields, .. } =>
-        for field in fields {
-          selector.push(Some(field.key.clone()));
-          walk(body, field.pattern, selector, out, depth + 1);
-          selector.pop();
-        },
-      Pattern::PathVariant { fields, .. } =>
-        for field in fields {
-          let bind_name = match body.patterns.get(field.pattern.index()) {
-            Some(Pattern::Bind { name, .. } | Pattern::Identifier { name, .. }) =>
-              Some(name.clone()),
-            _ => None,
-          };
-          selector.push(field.name.clone().or(bind_name));
-          walk(body, field.pattern, selector, out, depth + 1);
-          selector.pop();
-        },
-      Pattern::Range { start, end, .. } => {
-        walk(body, start, selector, out, depth + 1);
-        walk(body, end, selector, out, depth + 1);
-      },
-      Pattern::Wildcard | Pattern::Rest | Pattern::Literal(_) | Pattern::Unsupported { .. } => {},
-    }
-  }
-  let mut out = Vec::new();
-  walk(body, pattern, &mut Vec::new(), &mut out, 0);
-  out
 }
 
 /// Every parameter name of `body` (function, closure and handler
