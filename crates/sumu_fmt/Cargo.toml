@@ -14,6 +14,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+dprint-core.workspace = true
 rustc-hash.workspace = true
 togi_db.workspace = true
 togi_syntax.workspace = true

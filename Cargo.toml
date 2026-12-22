@@ -53,6 +53,9 @@ biome_string_case = "=0.7.3"
 biome_syntax_codegen = { git = "https://github.com/biomejs/biome", rev = "522d2c6b2754ca231033724e250a231de2c1bd87" }
 biome_ungrammar = { git = "https://github.com/biomejs/biome", rev = "522d2c6b2754ca231033724e250a231de2c1bd87" }
 
+# dprint-core: pre-1.0 formatter IR printer, pinned exactly; upstream ships weekly minors, bumps are deliberate.
+dprint-core = "=0.80.9"
+
 # salsa (ADR-0035): pre-1.0, pinned exactly.
 salsa = "=0.28.7"
 
