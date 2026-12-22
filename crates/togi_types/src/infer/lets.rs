@@ -45,7 +45,15 @@ impl Checker<'_> {
     let pattern_genuines = self.pattern_genuines(init, pattern, false);
     let pattern_provenances = self.pattern_provenances(init, pattern);
     if let Some(else_id) = else_block {
-      let _ = self.infer(else_id, Some(&Type::never()));
+      // #47: the `else` block must diverge. Inferring it against
+      // `Never` only catches a tail *value*; a block that falls
+      // through (statements only, or empty) types as `()` and used
+      // to pass, binding the guarded names from a failed match.
+      let issues_before = self.issues.len();
+      let else_ty = self.infer(else_id, Some(&Type::never()));
+      if !self.expr_diverges(else_id, 0) && self.issues.len() == issues_before {
+        self.mismatch(IssueAt::Expr(else_id), &Type::never(), &else_ty);
+      }
     }
     let subject = match &annotation {
       Some(ann) => {
@@ -81,6 +89,50 @@ impl Checker<'_> {
       // #47: a plain `let` pattern must match every value; a
       // refutable one needs `let … else` or `match`.
       self.check_irrefutable(pattern, &subject, "let");
+    }
+  }
+
+  /// Whether expression `id` cannot complete normally (#47):
+  /// it types as `Never`, or it is a `return`/`break`/`continue`
+  /// form, a block one of whose statements (or tail) diverges, an
+  /// `if` whose both branches diverge, or a `match` whose arms
+  /// all diverge. Anything else falls through.
+  pub(super) fn expr_diverges(&self, id: ExprId, depth: usize) -> bool {
+    if depth > 64 {
+      return false;
+    }
+    if self
+      .expr_types
+      .get(&id)
+      .is_some_and(|ty| self.resolve(ty).is_never())
+    {
+      return true;
+    }
+    match self.body.exprs.get(id.index()) {
+      Some(Expr::Return(_) | Expr::Break | Expr::Continue) => true,
+      Some(Expr::Block { statements, tail }) => {
+        statements.iter().any(|statement| self.stmt_diverges(statement, depth + 1))
+          || tail.is_some_and(|tail| self.expr_diverges(tail, depth + 1))
+      },
+      Some(Expr::If {
+        then_branch,
+        else_branch: Some(else_branch),
+        ..
+      }) => {
+        self.expr_diverges(*then_branch, depth + 1) && self.expr_diverges(*else_branch, depth + 1)
+      },
+      Some(Expr::Match { arms, .. }) => {
+        !arms.is_empty() && arms.iter().all(|arm| self.expr_diverges(arm.body, depth + 1))
+      },
+      _ => false,
+    }
+  }
+
+  fn stmt_diverges(&self, statement: &Statement, depth: usize) -> bool {
+    match statement {
+      Statement::Return(_) | Statement::Break | Statement::Continue => true,
+      Statement::Expr(id) => self.expr_diverges(*id, depth),
+      _ => false,
     }
   }
 

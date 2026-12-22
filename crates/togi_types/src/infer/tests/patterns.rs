@@ -122,6 +122,32 @@ fn refutable_for_and_let_patterns_are_rejected() {
 }
 
 #[test]
+fn let_else_block_must_diverge() {
+  // #47: the `else` block of a `let … else` must not fall through
+  // to the binding it guards — with or without a tail expression.
+  for source in [
+    "fn f(o: Option<Int>) -> Int {\n  let Some(x) = o else { console.log('none') }\n  x\n}\n",
+    "fn f(o: Option<Int>) -> Int {\n  let Some(x) = o else { }\n  x + 1\n}\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+      "{source}: {diagnostics:?}"
+    );
+  }
+  // A diverging `else` (return, panic, break-shaped tail values)
+  // stays legal.
+  for source in [
+    "fn f(o: Option<Int>) -> Int {\n  let Some(x) = o else { return 0 }\n  x\n}\n",
+    "fn f(o: Option<Int>) -> Int {\n  let Some(x) = o else { panic('none') }\n  x\n}\n",
+    "fn f(o: Option<Int>) -> Int {\n  let Some(x) = o else {\n    console.log('none')\n    return 0\n  }\n  x\n}\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+  }
+}
+
+#[test]
 fn unreachable_arm_is_a_warning() {
   let diagnostics = diagnostics_of(
     "fn f(flag: Bool) -> String = match flag {\n  true => 'on'\n  false => 'off'\n  _ => 'other'\n}\n",
